@@ -135,13 +135,16 @@ fn run_boxed_returns_the_exit_code_of_the_box() {
 }
 
 /// A session tree that cannot be made refuses the box before it spawns,
-/// in the session's own words (#415).
+/// in the session's own words (#415). The engine's `TMPDIR` stands
+/// outside the worktree, so the worktree refusal (#1091) is not what
+/// answers.
 #[test]
 fn run_boxed_refuses_when_its_session_cannot_be_made() {
     let mut env = EnvGuard::lock();
     let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
     env.set("PATH", stand_ins(dir.path(), 1));
-    let file = dir.path().join("not-a-directory");
+    let file = outside.path().join("not-a-directory");
     std::fs::write(&file, "").unwrap();
     env.set("TMPDIR", &file);
     let (artifacts, reach) = (artifact_root(dir.path()), sealed(dir.path()));
