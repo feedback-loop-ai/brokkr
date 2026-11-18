@@ -1,0 +1,146 @@
+//! #1091: every way Brokkr starts a seat's shell hands it a temporary
+//! directory it can write, its own, outside the worktree. Each kind runs
+//! `mktemp` with no arguments, then `mktemp -d`, in the environment that
+//! kind is handed, and the test reads where both landed: the workspace
+//! box's call (Linux), the unboxed `harness` and `open` exec dispatch
+//! (Linux and macOS; it is the only seat shell a macOS realm can start,
+//! for the `seatbelt` box is not built), and a harness's own shell, whose
+//! environment `adapters.rs` builds.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use super::*;
+
+/// What a seat's shell prints: the file and the directory `mktemp` made
+/// with its own defaults, then the `TMPDIR` it was handed.
+const MKTEMP: &str = "f=$(mktemp) && d=$(mktemp -d) && printf '%s\\n' \"$f\" \"$d\" \"$TMPDIR\"";
+
+/// The names of the entries directly under `dir`.
+fn names(dir: &Path) -> BTreeSet<String> {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect()
+}
+
+/// The two paths [`MKTEMP`] made, each under `tmp` as the shell saw it,
+/// by their names there; `TMPDIR` was `tmp`.
+fn made_under(stdout: &str, tmp: &str) -> BTreeSet<String> {
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 3, "{stdout}");
+    assert_eq!(lines[2], tmp, "{stdout}");
+    let prefix = format!("{tmp}/tmp.");
+    (lines[..2].iter())
+        .map(|path| {
+            assert!(path.starts_with(&prefix), "{path} is not under {tmp}");
+            path[tmp.len() + 1..].to_string()
+        })
+        .collect()
+}
+
+/// The workspace box: a call's `mktemp` lands in the private `/tmp` bound
+/// from the call's own scratch, owner-only, and in neither the worktree
+/// nor the engine's temporary directory.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_boxed_calls_mktemp_lands_in_its_own_private_tmp() {
+    if !can_create_namespace() {
+        skip_boundary_proof(
+            boundary_evidence_required(),
+            "this environment cannot create a bubblewrap namespace",
+        );
+        return;
+    }
+    let (_dir, root, work) = fixture();
+    let (spec, artifacts) = (HandsSpec::default(), artifact_root(&root));
+    let reach = sealed(&spec, &work, &root.join("home"));
+    let (scratch, session) = (root.join("scratch"), root.join("session"));
+    let ran = execute_in(
+        &require_bwrap().unwrap(),
+        &spec,
+        &work,
+        &artifacts,
+        &reach,
+        &scratch,
+        &session,
+        &[],
+        MKTEMP,
+        Duration::from_secs(30),
+    )
+    .unwrap();
+    assert_eq!(ran.exit_code, 0, "{}", ran.render());
+    let made = made_under(&ran.stdout, "/tmp");
+    let private = scratch.join("tmp");
+    // A worktree under the host's /tmp is mounted over the private one,
+    // so bubblewrap made its mount point there: that is not the seat's.
+    let mut held = names(&private);
+    let stub = work
+        .strip_prefix("/tmp")
+        .ok()
+        .and_then(|rest| rest.iter().next());
+    held.retain(|name| stub.is_none_or(|stub| stub.to_str() != Some(name)));
+    assert_eq!(held, made, "the box's /tmp is the call's own");
+    let mode = std::fs::metadata(&private).unwrap().permissions().mode();
+    assert_eq!(mode & 0o7777, 0o700);
+    assert_eq!(names(&work), BTreeSet::new(), "nothing in the worktree");
+    let host = std::env::temp_dir();
+    assert!(made.iter().all(|name| !host.join(name).exists()));
+}
+
+/// The unboxed dispatch, under `harness` and `open`: `mktemp` lands in
+/// the temporary directory its caller made for the attempt, which
+/// [`unboxed_environment`] names, never the engine's own. Not confined to
+/// Linux: this is the seat shell CI's macOS leg runs.
+#[test]
+fn an_unboxed_dispatchs_mktemp_lands_in_the_tmp_its_caller_made() {
+    let (_dir, root, work) = fixture();
+    let (private_home, private_tmp) = (root.join("attempt/home"), root.join("attempt/tmp"));
+    std::fs::create_dir_all(&private_home).unwrap();
+    std::fs::create_dir_all(&private_tmp).unwrap();
+    let path = std::env::var("PATH").unwrap_or_default();
+    let engine = BTreeMap::from([("PATH".to_string(), path)]);
+    let (home, spec) = (root.join("engine-home"), HandsSpec::default());
+    let table = unboxed_environment(&engine, &home, &spec, &[], &private_home, &private_tmp);
+    let out = Command::new("/bin/sh")
+        .args(["-c", MKTEMP])
+        .current_dir(&work)
+        .env_clear()
+        .envs(&table)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let made = made_under(&stdout, private_tmp.to_str().unwrap());
+    assert_eq!(names(&private_tmp), made);
+    assert_eq!(names(&work), BTreeSet::new(), "nothing in the worktree");
+}
+
+/// A harness's own shell (a claude or codex seat's native one, or dsh's
+/// child) is started by `adapters::harness_command`, which inherits the
+/// engine's environment: its `mktemp` lands in the engine's own temporary
+/// directory, shared with the host and never removed with the attempt.
+/// Closing it means handing that command a private directory, and
+/// `adapters.rs` is held by another branch (#1091).
+#[test]
+#[ignore = "#1091: adapters.rs held"]
+fn a_harness_shells_mktemp_lands_in_a_private_tmp_of_its_own() {
+    let (_dir, _root, work) = fixture();
+    let command = ["/bin/sh", "-c", MKTEMP].map(String::from);
+    let workdir = work.to_str().unwrap();
+    let mut harness = crate::adapters::harness_command(&command, workdir, &[], &[]).unwrap();
+    let out = harness.output().unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let stdout = String::from_utf8(out.stdout).unwrap();
+    let lines: Vec<&str> = stdout.lines().collect();
+    // What it made is removed before the verdict, so the host keeps none.
+    let _ = std::fs::remove_file(lines[0]);
+    let _ = std::fs::remove_dir(lines[1]);
+    let engines = std::env::temp_dir();
+    for path in &lines[..2] {
+        assert!(
+            !Path::new(path).starts_with(&engines),
+            "{path} is in the engine's shared temporary directory {}",
+            engines.display()
+        );
+    }
+}

@@ -19,6 +19,7 @@ mod server;
 mod sources;
 #[cfg(target_os = "linux")]
 mod store;
+mod tmpdir;
 
 fn spec_of(raw: Value) -> HandsSpec {
     HandsSpec::parse(&raw).unwrap()
