@@ -405,11 +405,11 @@ impl Workspace {
     }
 
     fn run(&self) -> (Option<i32>, Value, String) {
-        self.run_homed(&crate::engine::home_in(self.path()))
+        self.run_beside(self.path())
     }
 
-    /// [`Workspace::run`] under the HOME `home`.
-    fn run_homed(&self, home: &Path) -> (Option<i32>, Value, String) {
+    /// [`Workspace::run`] with HOME and TMPDIR in `beside` (#1091).
+    fn run_beside(&self, beside: &Path) -> (Option<i32>, Value, String) {
         let bundle = self.bundle_dir();
         let db = self.db();
         let realms = self.path().join("realms.json");
@@ -426,7 +426,10 @@ impl Workspace {
             args.extend(["--realms", realms.to_str().unwrap()]);
         }
         let mut command = crate::engine::brokkr_in(self.path());
-        let out = command.env("HOME", home).args(&args).output().unwrap();
+        command
+            .env("HOME", crate::engine::home_in(beside))
+            .env("TMPDIR", beside);
+        let out = command.args(&args).output().unwrap();
         let summary = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
         let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
         (out.status.code(), summary, stderr)
@@ -957,9 +960,9 @@ fn dialect_validate_expands_the_chiefs_change_and_records_tool_evidence() {
     std::fs::write(&dialect_path, dialect.to_string()).unwrap();
 
     // The validate step's box writes the operated tree, so the coordination
-    // root's HOME stands beside it: no boxed writer may reach that root.
+    // root's HOME and the box's session tree stand beside it (#1091).
     let beside = tempfile::tempdir().unwrap();
-    let (code, summary, stderr) = ws.run_homed(&crate::engine::home_in(beside.path()));
+    let (code, summary, stderr) = ws.run_beside(beside.path());
     assert_eq!(code, Some(2), "summary: {summary}; stderr: {stderr}");
     assert!(!stderr.contains(" is adopted "), "stderr: {stderr}");
     assert_eq!(summary["status"], "awaiting_operator");
