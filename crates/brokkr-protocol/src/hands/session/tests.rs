@@ -1264,3 +1264,94 @@ fn a_private_directory_replaced_after_the_walk_is_not_unchanged() {
     let missing = unchanged(&absent, below, held.as_fd()).unwrap_err();
     assert_eq!(missing.raw_os_error(), Some(Errno::NOENT.raw_os_error()));
 }
+
+/// The walk's refusal carried in `refused`, by type.
+fn unprivate(refused: &std::io::Error) -> Option<&Unprivate> {
+    refused.get_ref().and_then(|inner| inner.downcast_ref())
+}
+
+/// The mode bits of `path`.
+fn mode_of(path: &Path) -> u32 {
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+/// #1091 ar3, G5: a private directory another user owns is neither
+/// admitted nor narrowed. Through the walk's own seam, the engine's uid
+/// taken as one that owns nothing here, a standing leaf refuses as
+/// `Foreign`, whether the box would narrow it (0755) or the unboxed
+/// re-entry keep it (0700), and its mode is as it was; what the walk makes
+/// fresh is the engine's and is not judged. The words are pinned once.
+#[test]
+fn a_private_directory_another_user_owns_is_neither_admitted_nor_narrowed() {
+    let dir = tempfile::tempdir().unwrap();
+    let anchor = dir.path();
+    let owner = rustix::process::geteuid().as_raw();
+    for (name, mode, existing) in [
+        ("tmp", 0o755, Existing::Narrow),
+        ("home", 0o700, Existing::Keep),
+    ] {
+        let at = anchor.join(name);
+        std::fs::create_dir(&at).unwrap();
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).unwrap();
+        ENGINE_UID.set(Some(owner + 1));
+        let refused = private_dir(anchor, Path::new(name), existing).unwrap_err();
+        let foreign = Unprivate::Foreign {
+            path: at.clone(),
+            owner,
+            engine: owner + 1,
+        };
+        assert_eq!(unprivate(&refused), Some(&foreign), "{name}");
+        assert_eq!(mode_of(&at), mode, "{name}: left as it was found");
+    }
+    private_dir(anchor, Path::new("fresh/leaf"), Existing::Narrow).unwrap();
+    ENGINE_UID.set(None);
+    let foreign = Unprivate::Foreign {
+        path: anchor.join("tmp"),
+        owner,
+        engine: owner + 1,
+    };
+    assert_eq!(
+        foreign.to_string(),
+        format!(
+            "hands private directory '{}' is owned by uid {owner}, not by the engine's uid {}; \
+             it is left as it was found",
+            anchor.join("tmp").display(),
+            owner + 1
+        )
+    );
+}
+
+/// #1091 ar3, G5 and G1's stated trust: a parent below the anchor that
+/// already stands writable by its group refuses as `Writable`, before the
+/// leaf is made in it, and keeps its mode; one at 0700 is entered.
+#[test]
+fn a_parent_others_may_write_refuses_before_anything_is_made_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (anchor, parent) = (dir.path(), dir.path().join("scratch"));
+    std::fs::create_dir(&parent).unwrap();
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o775)).unwrap();
+    let refused = private_dir(anchor, Path::new("scratch/tmp"), Existing::Keep).unwrap_err();
+    let writable = Unprivate::Writable {
+        path: parent.clone(),
+        mode: 0o775,
+    };
+    assert_eq!(unprivate(&refused), Some(&writable));
+    assert_eq!(
+        (
+            mode_of(&parent),
+            std::fs::read_dir(&parent).unwrap().count()
+        ),
+        (0o775, 0)
+    );
+    assert_eq!(
+        writable.to_string(),
+        format!(
+            "hands private directory parent '{}' is writable by others than its owner (mode \
+             775), so another user could replace what stands below it; it is left as it was \
+             found",
+            parent.display()
+        )
+    );
+    std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+    private_dir(anchor, Path::new("scratch/tmp"), Existing::Keep).unwrap();
+}

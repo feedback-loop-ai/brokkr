@@ -98,12 +98,17 @@ fn create_lock(path: &Path) -> std::io::Result<File> {
 /// 0700 before it is descended, so a umask that masks the owner's own bits
 /// (0177, 0400, 0777) cannot leave one it cannot search.
 ///
-/// A parent another call made first is left as it stands. A leaf that
-/// already stood is narrowed to 0700 or kept as it stands, as `existing`
-/// says ([`Existing`]).
+/// What already stood is observed before anything is set on it: one
+/// another user owns refuses ([`Unprivate::Foreign`]), and so does a
+/// parent group or other may write ([`Unprivate::Writable`]); each is left
+/// as it was found. A parent another call made first is otherwise kept as
+/// it stands. A leaf that already stood is narrowed to 0700 or kept as it
+/// stands, as `existing` says ([`Existing`]).
 ///
 /// The trust that remains: the anchor and what stands above it are its
-/// caller's, as named. A box mounts the very directories the walk returned, so no
+/// caller's, as named. Below it every parent is owned by the engine's uid
+/// and writable by no one else, so only that uid can replace an entry the
+/// walk made. A box mounts the very directories the walk returned, so no
 /// replacement reaches it. An unboxed seat is handed their paths, held to
 /// the walk's directories once more just before its spawn ([`unchanged`]);
 /// after the spawn it runs with the engine uid's own authority, outside
@@ -167,20 +172,10 @@ fn names_below(below: &Path) -> std::io::Result<(Vec<&OsStr>, &OsStr)> {
     }
 }
 
-/// Why [`private_dir`] or [`unchanged`] refuses a directory it found,
-/// carried inside the `std::io::Error` each returns (#1091 ar3). Each
-/// leaves what it found as it was.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
-pub(crate) enum Unprivate {
-    /// What stands at the path now is not the directory the walk made
-    /// and checked there.
-    #[error(
-        "hands private directory '{}' is not the directory made and checked there: something \
-         replaced it",
-        path.display()
-    )]
-    Changed { path: PathBuf },
-}
+mod unprivate;
+#[cfg(test)]
+use unprivate::ENGINE_UID;
+use unprivate::{stood, Unprivate};
 
 /// Which part of [`private_dir`]'s walk a component is.
 #[derive(Debug, Clone, Copy)]
@@ -245,7 +240,7 @@ fn made(parent: &OwnedFd, name: &OsStr, at: &Path, part: Part) -> std::io::Resul
         Err(Errno::EXIST) => false,
         Err(errno) => return Err(said(errno)),
     };
-    let entered = entered(parent, name, at, fresh || part.narrows())?;
+    let entered = entered(parent, name, at, (fresh, part))?;
     #[cfg(test)]
     if let Some(step) = WALKED.with_borrow_mut(Option::take) {
         step(at);
@@ -253,29 +248,47 @@ fn made(parent: &OwnedFd, name: &OsStr, at: &Path, part: Part) -> std::io::Resul
     Ok(entered)
 }
 
-/// `name` in `parent` opened once, `O_PATH` and without following a link,
-/// and set to 0700 through that descriptor where `set` says: the one
-/// descriptor its mode is set through, its caller observes and the walk
-/// descends through.
+/// `name` in `parent` opened once, `O_PATH` and without following a link;
+/// observed through that descriptor where it already stood ([`stood`]);
+/// and set to 0700 through it where it is fresh or `part` narrows it: the
+/// one descriptor its mode is set through, its caller observes and the
+/// walk descends through.
 #[cfg(target_os = "linux")]
-fn entered(parent: &OwnedFd, name: &OsStr, _at: &Path, set: bool) -> std::io::Result<OwnedFd> {
+fn entered(
+    parent: &OwnedFd,
+    name: &OsStr,
+    at: &Path,
+    (fresh, part): (bool, Part),
+) -> std::io::Result<OwnedFd> {
     let flags = DESCEND | OFlags::NOFOLLOW;
     let opened = rustix::fs::openat(parent, name, flags, Mode::empty()).map_err(said)?;
-    if set {
+    if !fresh {
+        stood(&rustix::fs::fstat(&opened).map_err(said)?, at, part)?;
+    }
+    if fresh || part.narrows() {
         tree::set_opened_mode(&opened).map_err(said)?;
     }
     Ok(opened)
 }
 
-/// `name` in `parent` observed without following it, set to 0700 by name
-/// without following it where `set` says, then opened without following
+/// `name` in `parent` observed without following it, and judged where it
+/// already stood ([`stood`]); set to 0700 by name without following it
+/// where it is fresh or `part` narrows it; then opened without following
 /// it: the open is the object observed before it, by device and inode, or
 /// the component refuses ([`Unprivate::Changed`]). Unmeasured on Linux;
 /// CI's macOS leg runs it.
 #[cfg(not(target_os = "linux"))]
-fn entered(parent: &OwnedFd, name: &OsStr, at: &Path, set: bool) -> std::io::Result<OwnedFd> {
+fn entered(
+    parent: &OwnedFd,
+    name: &OsStr,
+    at: &Path,
+    (fresh, part): (bool, Part),
+) -> std::io::Result<OwnedFd> {
     let seen = rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(said)?;
-    if set {
+    if !fresh {
+        stood(&seen, at, part)?;
+    }
+    if fresh || part.narrows() {
         tree::set_dir_mode(parent, name).map_err(said)?;
     }
     let flags = DESCEND | OFlags::NOFOLLOW;
