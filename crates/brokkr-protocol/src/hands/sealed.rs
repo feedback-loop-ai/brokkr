@@ -302,9 +302,10 @@ fn source(path: &Path) -> Source {
 /// ([`Hidden::pin`]). Last, after every writable mount, the store is hidden
 /// wherever the box shows it ([`Hidden::hide`]); what was observed is
 /// returned, to be observed again once the argv is final
-/// ([`Hidden::confirm`]). A bind at `/tmp` or above it is refused before
-/// anything is mounted: mounted after the call's private `/tmp`, it would
-/// cover it, and the seat's `TMPDIR` would be the bind's (#1091).
+/// ([`Hidden::confirm`]). Each bind's destination is its spelling expanded
+/// under the sealed HOME, computed once ([`destination`]) and refused
+/// before anything is mounted where it is not one the box may mount
+/// ([`BindRefused`], #1091).
 pub(super) fn mount_binds(
     namespace: &mut Namespace,
     protected: &mut Protected,
@@ -313,18 +314,16 @@ pub(super) fn mount_binds(
     seen: (&Path, Option<&Path>),
     writes: OverlayWrites<'_>,
 ) -> std::io::Result<Hidden> {
-    let tmp = Path::new("/tmp");
-    if let Some(bind) = spec.binds.iter().find(|bind| tmp.starts_with(&bind.path)) {
-        return Err(std::io::Error::other(format!(
-            "hands.binds entry '{}' covers the call's private /tmp",
-            bind.path
-        )));
-    }
+    let hosts = (spec.binds.iter())
+        .map(|bind| destination(&bind.path, &sealed.home))
+        .collect::<Result<Vec<PathBuf>, BindRefused>>()
+        .map_err(std::io::Error::other)?;
     let root = (protected.held(), protected.ancestors());
     let store = Hidden::observe(spec, sealed, seen, root)?;
     store.pin_worktree(namespace);
-    for (index, (bind, source)) in spec.binds.iter().zip(&sealed.binds).enumerate() {
-        let (host, from) = (expand_home(&bind.path, &sealed.home), &source.path);
+    let binds = spec.binds.iter().zip(&sealed.binds).zip(hosts);
+    for (index, ((bind, source), host)) in binds.enumerate() {
+        let from = &source.path;
         if bind.mode != BindMode::Ro {
             protected.exclude(&host)?;
         }
@@ -345,4 +344,40 @@ pub(super) fn mount_binds(
     }
     store.hide(namespace);
     Ok(store)
+}
+
+/// Why a bind's destination is refused before anything is mounted (#1091).
+/// It is carried inside the `std::io::Error` the box's build returns.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum BindRefused {
+    /// Mounted after the call's private `/tmp`, a bind at `/tmp` or above
+    /// it would cover it, and the seat's `TMPDIR` would be the bind's.
+    #[error("hands.binds entry '{0}' covers the call's private /tmp")]
+    CoversTmp(String),
+    /// A `..` is not resolved for the seat: its authored path gets no
+    /// repair (0001).
+    #[error("hands.binds entry '{bind}' names its destination '{}' through '..'", .at.display())]
+    Parent { bind: String, at: PathBuf },
+    /// What the spelling expands to is empty or relative: no destination
+    /// inside the box.
+    #[error("hands.binds entry '{bind}' expands to '{}', which is not an absolute path", .at.display())]
+    Relative { bind: String, at: PathBuf },
+}
+
+/// The host path a bind authored as `bind` mounts at, its `~/` expanded
+/// under the sealed `home`: the one value both checked and mounted. A
+/// destination through `..`, one that is not absolute, or one at `/tmp` or
+/// above it is refused.
+fn destination(bind: &str, home: &Path) -> Result<PathBuf, BindRefused> {
+    let at = expand_home(bind, home);
+    let (bind, parent) = (bind.to_string(), std::path::Component::ParentDir);
+    if at.components().any(|component| component == parent) {
+        Err(BindRefused::Parent { bind, at })
+    } else if !at.is_absolute() {
+        Err(BindRefused::Relative { bind, at })
+    } else if Path::new("/tmp").starts_with(&at) {
+        Err(BindRefused::CoversTmp(bind))
+    } else {
+        Ok(at)
+    }
 }

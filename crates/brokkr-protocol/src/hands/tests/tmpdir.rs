@@ -10,6 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use super::*;
+use crate::hands::sealed::BindRefused;
 
 /// What a seat's shell prints: the file and the directory `mktemp` made
 /// with its own defaults, then the `TMPDIR`, `TMP` and `TEMP` it was
@@ -206,28 +207,89 @@ fn a_linked_call_scratch_refuses_the_box_and_leaves_its_target_alone() {
     );
 }
 
-/// #1091 review, F5: a bind at `/tmp`, or above it, would be mounted over
-/// the call's private `/tmp` and take the seat's `TMPDIR` from it, so the
-/// box refuses it, whatever its mode, before anything is mounted.
+/// A spec of the one bind `path`, at `mode`.
+fn one_bind(path: &str, mode: BindMode) -> HandsSpec {
+    let bind = Bind {
+        path: path.to_string(),
+        mode,
+        mask: Vec::new(),
+    };
+    HandsSpec {
+        binds: vec![bind],
+        ..HandsSpec::default()
+    }
+}
+
+/// The box's argv over a fresh worktree for `spec`, its binds' `~/` under
+/// `home`, or the bind refusal carried in its error, by type.
+fn bound(spec: &HandsSpec, home: Option<&Path>) -> Result<Vec<String>, BindRefused> {
+    let (_dir, root, work) = fixture();
+    let home = home.map_or_else(|| root.join("home"), Path::to_path_buf);
+    let reach = sealed(spec, &work, &home);
+    boxed_from(spec, &work, &artifact_root(&root), &reach, &root).map_err(|error| {
+        let refused = error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<BindRefused>());
+        refused
+            .cloned()
+            .unwrap_or_else(|| panic!("not a bind refusal: {error}"))
+    })
+}
+
+/// #1091 review, F2 (and 1091a's F5): a bind whose mounted destination is
+/// `/tmp` or above it would be mounted over the call's private `/tmp` and
+/// take the seat's `TMPDIR` from it, so the box refuses it, whatever its
+/// mode and however it is spelled, before anything is mounted: judged on
+/// the destination `~/` expands to, a `..` refused rather than resolved.
+/// A bind below `/tmp` still mounts.
 #[test]
-fn a_bind_that_covers_the_private_tmp_is_refused() {
-    for (path, mode) in [("/tmp", BindMode::Ro), ("/", BindMode::Rw)] {
-        let (_dir, root, work) = fixture();
-        let bind = Bind {
-            path: path.to_string(),
-            mode,
-            mask: Vec::new(),
-        };
-        let spec = HandsSpec {
-            binds: vec![bind],
-            ..HandsSpec::default()
-        };
-        let refused = workspace_argv(&spec, &work, &root).unwrap_err();
+fn a_bind_whose_destination_covers_the_private_tmp_is_refused_by_type() {
+    let tmp = Some(Path::new("/tmp"));
+    let covers = |bind: &str| BindRefused::CoversTmp(bind.to_string());
+    let parent = |bind: &str| BindRefused::Parent {
+        bind: bind.to_string(),
+        at: PathBuf::from(bind),
+    };
+    for (path, mode, home, refused) in [
+        ("/tmp", BindMode::Ro, None, covers("/tmp")),
+        ("/", BindMode::Rw, None, covers("/")),
+        ("~//tmp", BindMode::Ro, None, covers("~//tmp")),
+        ("~/", BindMode::Ro, tmp, covers("~/")),
+        ("/tmp/..", BindMode::Ro, None, parent("/tmp/..")),
+        ("/tmp/../tmp", BindMode::Ro, None, parent("/tmp/../tmp")),
+    ] {
+        let spec = one_bind(path, mode);
+        assert_eq!(bound(&spec, home), Err(refused.clone()), "{path}");
         assert_eq!(
             refused.to_string(),
-            format!("hands.binds entry '{path}' covers the call's private /tmp")
+            match &refused {
+                BindRefused::CoversTmp(_) =>
+                    format!("hands.binds entry '{path}' covers the call's private /tmp"),
+                _ => format!(
+                    "hands.binds entry '{path}' names its destination '{path}' through '..'"
+                ),
+            }
         );
     }
+    let argv = bound(&one_bind("/tmp/x", BindMode::Ro), None).unwrap();
+    assert!(argv.iter().any(|part| part == "/tmp/x"), "{argv:?}");
+}
+
+/// A bind whose spelling expands to no absolute path, under an empty HOME,
+/// has no destination in the box, and is refused with its own words.
+#[test]
+fn a_bind_that_expands_to_no_absolute_destination_is_refused() {
+    let refused = bound(&one_bind("~/tools", BindMode::Ro), Some(Path::new("")));
+    let at = PathBuf::from("tools");
+    let expected = BindRefused::Relative {
+        bind: "~/tools".to_string(),
+        at,
+    };
+    assert_eq!(refused, Err(expected.clone()));
+    assert_eq!(
+        expected.to_string(),
+        "hands.binds entry '~/tools' expands to 'tools', which is not an absolute path"
+    );
 }
 
 /// The unboxed dispatch, under `harness` and `open`: `mktemp` lands in
