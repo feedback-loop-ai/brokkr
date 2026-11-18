@@ -39,6 +39,13 @@ pub(crate) fn inherited_git_group_closed() -> (&'static str, &'static str) {
     ("GIT_CONFIG_COUNT", "0")
 }
 
+/// The names a seat's private temporary directory is exported under, the
+/// one list the workspace box and the unboxed dispatch read (#1091):
+/// `TMPDIR`, which `mktemp` and most tools read, and `TMP` and `TEMP`,
+/// which others read instead, so no tool falls back to a directory that
+/// is not the seat's.
+pub(crate) const TEMPORARY: [&str; 3] = ["TMPDIR", "TMP", "TEMP"];
+
 /// The workspace box's environment, in the order it is set: the fixed
 /// switches, then each toolchain home its own bind declares.
 pub(super) fn box_environment(spec: &HandsSpec, home: &Path) -> Vec<(&'static str, String)> {
@@ -53,14 +60,17 @@ pub(super) fn box_environment(spec: &HandsSpec, home: &Path) -> Vec<(&'static st
         ("HOME", SANDBOX_HOME.to_string()),
         ("USER", "runner".to_string()),
         ("LOGNAME", "runner".to_string()),
-        ("TMPDIR", "/tmp".to_string()),
+    ];
+    // The call's private tmp, bound at `/tmp` (`Workspace::opened`).
+    environment.extend(TEMPORARY.map(|name| (name, "/tmp".to_string())));
+    environment.extend([
         ("PATH", sandbox_path),
         ("LANG", "C.UTF-8".to_string()),
         ("LC_ALL", "C.UTF-8".to_string()),
         ("CI", "true".to_string()),
         ("DISABLE_AUTOUPDATER", "1".to_string()),
         ("DISABLE_TELEMETRY", "1".to_string()),
-    ];
+    ]);
     // Seat commits are unsigned (CONTRIBUTING); the signing wrapper and
     // its key are not in the box, and the repository config that names
     // them is outranked by this environment entry.

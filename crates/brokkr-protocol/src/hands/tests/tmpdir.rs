@@ -12,8 +12,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use super::*;
 
 /// What a seat's shell prints: the file and the directory `mktemp` made
-/// with its own defaults, then the `TMPDIR` it was handed.
-const MKTEMP: &str = "f=$(mktemp) && d=$(mktemp -d) && printf '%s\\n' \"$f\" \"$d\" \"$TMPDIR\"";
+/// with its own defaults, then the `TMPDIR`, `TMP` and `TEMP` it was
+/// handed.
+const MKTEMP: &str = "f=$(mktemp) && d=$(mktemp -d) && \
+    printf '%s\\n' \"$f\" \"$d\" \"$TMPDIR\" \"$TMP\" \"$TEMP\"";
 
 /// The names of the entries directly under `dir`.
 fn names(dir: &Path) -> BTreeSet<String> {
@@ -24,11 +26,10 @@ fn names(dir: &Path) -> BTreeSet<String> {
 }
 
 /// The two paths [`MKTEMP`] made, each under `tmp` as the shell saw it,
-/// by their names there; `TMPDIR` was `tmp`.
+/// by their names there; `TMPDIR`, `TMP` and `TEMP` were all `tmp`.
 fn made_under(stdout: &str, tmp: &str) -> BTreeSet<String> {
     let lines: Vec<&str> = stdout.lines().collect();
-    assert_eq!(lines.len(), 3, "{stdout}");
-    assert_eq!(lines[2], tmp, "{stdout}");
+    assert_eq!(lines[2..], [tmp; 3], "{stdout}");
     let prefix = format!("{tmp}/tmp.");
     (lines[..2].iter())
         .map(|path| {

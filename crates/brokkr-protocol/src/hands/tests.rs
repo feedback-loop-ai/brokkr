@@ -569,6 +569,7 @@ fn the_workspace_and_exec_argv_keep_their_exact_order_and_identity() {
                  --bind-fd <fd> {h}/pad {exec} \
                  --ro-bind-fd <fd> {w}/.forge/artifacts --setenv HOME {SANDBOX_HOME} \
                  --setenv USER runner --setenv LOGNAME runner --setenv TMPDIR /tmp \
+                 --setenv TMP /tmp --setenv TEMP /tmp \
                  --setenv PATH /runtime:{k}/bin:/usr/local/bin:/usr/bin:/bin \
                  --setenv LANG C.UTF-8 --setenv LC_ALL C.UTF-8 --setenv CI true \
                  --setenv DISABLE_AUTOUPDATER 1 --setenv DISABLE_TELEMETRY 1 \
@@ -1533,7 +1534,9 @@ fn the_unboxed_environment_hands_nothing_of_the_engines_over() {
         &private_tmp,
     );
     assert_eq!(table["HOME"], private_home.display().to_string());
-    assert_eq!(table["TMPDIR"], private_tmp.display().to_string());
+    for name in ["TMPDIR", "TMP", "TEMP"] {
+        assert_eq!(table[name], private_tmp.display().to_string(), "{name}");
+    }
     assert_eq!(table["PATH"], "/usr/local/bin:/usr/bin:/bin");
     assert_eq!(table["USER"], "carol");
     assert_eq!(table["LOGNAME"], "carol");
@@ -1742,6 +1745,8 @@ fn the_unboxed_environment_has_exact_keys_on_both_platforms() {
     let mut expected: BTreeSet<&str> = [
         "HOME",
         "TMPDIR",
+        "TMP",
+        "TEMP",
         "PATH",
         "USER",
         "LOGNAME",
@@ -1771,6 +1776,10 @@ fn the_unboxed_environment_has_exact_keys_on_both_platforms() {
         ("NPM_CONFIG_CACHE", ".npm"),
     ] {
         assert_eq!(table[key], home.join(dir).display().to_string(), "{key}");
+    }
+    // `TMP` and `TEMP` are set to the private tmp, never inherited (#1091).
+    for key in ["TMP", "TEMP"] {
+        assert_eq!(table[key], private_tmp.display().to_string(), "{key}");
     }
 
     // Names are matched exactly: another spelling of an allowed name is
@@ -1809,6 +1818,8 @@ fn the_unboxed_environment_has_exact_keys_on_both_platforms() {
     let expected: BTreeSet<&str> = [
         "HOME",
         "TMPDIR",
+        "TMP",
+        "TEMP",
         "LANG",
         "LC_ALL",
         "CI",

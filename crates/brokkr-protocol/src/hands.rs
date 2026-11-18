@@ -337,9 +337,10 @@ pub fn ids() -> (u32, u32) {
 /// the credentials the engine's environment carries never enter it —
 /// this sets exactly:
 ///
-/// - `HOME` and `TMPDIR`: the two private directories the caller created
-///   for the attempt, never the operator's own, because the real home
-///   carries `.ssh`, `.netrc` and `.cargo/credentials.toml`;
+/// - `HOME`, and `TMPDIR` with `TMP` and `TEMP`
+///   ([`environment::TEMPORARY`]): the two private directories the caller
+///   created for the attempt, never the operator's own, because the real
+///   home carries `.ssh`, `.netrc` and `.cargo/credentials.toml`;
 /// - `PATH`, `USER` and `LOGNAME`: the engine's own, each only when set
 ///   there — the box's fixed `PATH` names mounts that exist only inside a
 ///   namespace, and a `runner` name would not match the operator's uid;
@@ -369,7 +370,9 @@ pub fn unboxed_environment(
         table.insert(key.to_string(), value);
     };
     set("HOME", private_home.to_string_lossy().into_owned());
-    set("TMPDIR", private_tmp.to_string_lossy().into_owned());
+    for key in environment::TEMPORARY {
+        set(key, private_tmp.to_string_lossy().into_owned());
+    }
     for key in ["PATH", "USER", "LOGNAME", HANDS_BOX_ENV] {
         if let Some(value) = engine_env.get(key) {
             set(key, value.clone());
