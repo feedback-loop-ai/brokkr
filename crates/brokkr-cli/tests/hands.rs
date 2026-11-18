@@ -128,6 +128,17 @@ fn hands_serve_lists_one_tool_and_runs_it_in_the_box() {
     assert!(text.ends_with("[exit code: 0]"), "{text}");
 }
 
+/// A running `hands serve` pinged, answering: by then its session tree
+/// stands.
+fn pinged(server: &mut std::process::Child) {
+    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    writeln!(server.stdin.as_mut().unwrap(), "{ping}").unwrap();
+    let mut reply = String::new();
+    let mut out = std::io::BufReader::new(server.stdout.as_mut().unwrap());
+    std::io::BufRead::read_line(&mut out, &mut reply).unwrap();
+    assert_eq!(reply, "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{}}\n");
+}
+
 /// A `hands serve` whose temporary directory is `tmp`, answering: its
 /// session tree exists and its signal handler stands. Returns the server
 /// and its tree. Its worktree is `tmp/work`, so its session tree stands
@@ -153,15 +164,7 @@ fn serving(tmp: &Path) -> (std::process::Child, PathBuf) {
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
-    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
-    writeln!(server.stdin.as_mut().unwrap(), "{ping}").unwrap();
-    let mut reply = String::new();
-    std::io::BufRead::read_line(
-        &mut std::io::BufReader::new(server.stdout.as_mut().unwrap()),
-        &mut reply,
-    )
-    .unwrap();
-    assert_eq!(reply, "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{}}\n");
+    pinged(&mut server);
     let prefix = format!("brokkr-hands-serve-{}-", server.id());
     let trees: Vec<PathBuf> = std::fs::read_dir(tmp)
         .unwrap()
@@ -1095,4 +1098,189 @@ fn boxed_exec_settles_under_load() {
         cores * 2
     );
     assert_eq!(failed, Vec::<(usize, &str)>::new());
+}
+
+/// `command` asking Git only the repository's own rules: no global or
+/// system configuration, and no default excludes file, so the host's own
+/// ignore rules decide nothing here.
+fn own_git_rules<'c>(command: &'c mut Command, dir: &Path) -> &'c mut Command {
+    command
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("XDG_CONFIG_HOME", dir.join("xdg"))
+}
+
+/// A Git repository at `dir/work`, its `.gitignore` holding `ignore` and
+/// each of `tracked` committed, so `git status --porcelain` reads it clean.
+fn repository(dir: &Path, ignore: &str, tracked: &[&str]) -> PathBuf {
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join(".gitignore"), ignore).unwrap();
+    for file in tracked {
+        let at = work.join(file);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, "tracked\n").unwrap();
+    }
+    let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+    for args in [
+        &["init", "-q"][..],
+        &["add", "-A"],
+        &[who[0], who[1], who[2], who[3], "commit", "-q", "-m", "base"],
+    ] {
+        let git = own_git_rules(Command::new("git").args(args), dir)
+            .current_dir(&work)
+            .output();
+        let git = git.unwrap();
+        assert!(
+            git.status.success(),
+            "{}",
+            String::from_utf8_lossy(&git.stderr)
+        );
+    }
+    work
+}
+
+/// What `git status --porcelain` says of `work`, its own rules alone.
+fn porcelain(work: &Path, dir: &Path) -> String {
+    let mut git = Command::new("git");
+    own_git_rules(git.args(["status", "--porcelain", "--ignored=no"]), dir);
+    String::from_utf8(git.current_dir(work).output().unwrap().stdout).unwrap()
+}
+
+/// `brokkr hands <verb>` over `work`, its engine's TMPDIR `tmp`, its
+/// stdin closed: a refused placement exits before anything is made.
+fn verb_with_tmpdir(verb: &str, work: &Path, tmp: &Path, dir: &Path) -> std::process::Output {
+    let artifacts = artifact_root(&dir.join("state"));
+    let (work_arg, root_arg) = (work.to_str().unwrap(), artifacts.to_str().unwrap());
+    let mut command = Command::new(brokkr_bin());
+    command.args([
+        "hands",
+        verb,
+        "--workdir",
+        work_arg,
+        "--artifacts",
+        root_arg,
+    ]);
+    command.args(["--reach", &reach(work)]);
+    if verb == "exec" {
+        command.args(["--", "true"]);
+    }
+    let command = own_git_rules(command.env("TMPDIR", tmp), dir);
+    command.stdin(Stdio::null()).output().unwrap()
+}
+
+/// The words a placement inside `work`, at `root`, beneath no ignored
+/// path, is refused with, as the binary prints them.
+fn unignored(root: &Path, work: &Path) -> String {
+    format!(
+        "error: hands temporary directory '{}' resolves inside the worktree '{}' beneath no path \
+         Git ignores there, where a seat's change could include a session tree; give the engine \
+         a TMPDIR outside the worktree or beneath an ignored path\n",
+        root.display(),
+        work.display()
+    )
+}
+
+/// #1091 ar3, G4: `hands serve` whose engine TMPDIR is an unignored
+/// directory of its worktree refuses before any session entry exists:
+/// neither the directory nor a staged tree or `.owner.lock` is made, and
+/// `git status --porcelain` stays empty.
+#[test]
+fn serve_with_an_unignored_tmpdir_in_its_worktree_refuses_before_any_session_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let work = repository(&dir, "", &[]);
+    let tmp = work.join("tmp");
+    let served = verb_with_tmpdir("serve", &work, &tmp, &dir);
+    assert_eq!(served.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&served.stderr),
+        unignored(&tmp, &work)
+    );
+    assert!(!tmp.exists(), "nothing is made");
+    assert_eq!(porcelain(&work, &dir), "");
+}
+
+/// #1091 ar3, G4: a TMPDIR inside a worktree whose repository Git cannot
+/// read (its `.git` names a directory that is not there) refuses in Git's
+/// own words, through places.rs's asker, with nothing made.
+#[test]
+fn a_tmpdir_in_a_worktree_git_cannot_read_refuses_in_gits_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let work = dir.join("work");
+    std::fs::create_dir(&work).unwrap();
+    std::fs::write(work.join(".git"), "gitdir: /nonexistent-1091\n").unwrap();
+    let tmp = work.join("tmp");
+    let served = verb_with_tmpdir("serve", &work, &tmp, &dir);
+    let said = String::from_utf8_lossy(&served.stderr);
+    let head = format!(
+        "error: hands temporary directory '{}' resolves inside the worktree '{}', and Git could \
+         not say whether it is ignored there: git rev-parse answered exit status: 128: ",
+        tmp.display(),
+        work.display()
+    );
+    assert!(said.starts_with(&head), "{said}");
+    assert!(!tmp.exists(), "nothing is made");
+}
+
+/// #1091 ar3, G4: a TMPDIR spelled `beside/../work/new-temp`, `beside`
+/// standing and `new-temp` not, is judged where it resolves, inside the
+/// worktree, and `hands exec` refuses with nothing made.
+#[test]
+fn a_tmpdir_through_dotdot_into_the_worktree_refuses_with_nothing_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let work = repository(&dir, "", &[]);
+    std::fs::create_dir(dir.join("beside")).unwrap();
+    let tmp = dir.join("beside/../work/new-temp");
+    let ran = verb_with_tmpdir("exec", &work, &tmp, &dir);
+    assert_eq!(ran.status.code(), Some(1));
+    let refused = unignored(&work.join("new-temp"), &work);
+    assert_eq!(String::from_utf8_lossy(&ran.stderr), refused);
+    assert!(!work.join("new-temp").exists(), "nothing is made");
+    assert_eq!(porcelain(&work, &dir), "");
+}
+
+/// #1091 ar3, G4: no path is admitted by its name. In an adopter's layout
+/// (decision 0083), `.forge` tracked and `.brokkr/state` ignored, a TMPDIR
+/// under `.forge` refuses while one under `.brokkr/state` is admitted, and
+/// one outside the worktree is admitted too: each admitted server answers
+/// with its session tree under that TMPDIR, and the worktree reads clean.
+#[test]
+fn a_tmpdir_in_the_worktree_is_admitted_only_beneath_what_git_ignores() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let work = repository(&dir, "/.brokkr/state/\n", &[".forge/keep"]);
+    let forge = work.join(".forge/tmp");
+    let served = verb_with_tmpdir("serve", &work, &forge, &dir);
+    assert_eq!(
+        String::from_utf8_lossy(&served.stderr),
+        unignored(&forge, &work)
+    );
+    assert!(!forge.exists(), "nothing is made");
+    for tmp in [work.join(".brokkr/state/tmp"), dir.join("outside")] {
+        std::fs::create_dir_all(&tmp).unwrap();
+        let artifacts = artifact_root(&dir.join("state"));
+        let mut server = Command::new(brokkr_bin());
+        server.args(["hands", "serve", "--workdir", work.to_str().unwrap()]);
+        server.args([
+            "--artifacts",
+            artifacts.to_str().unwrap(),
+            "--reach",
+            &reach(&work),
+        ]);
+        let server = own_git_rules(server.env("TMPDIR", &tmp), &dir);
+        let mut server = server
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        pinged(&mut server);
+        let trees = std::fs::read_dir(&tmp).unwrap().count();
+        assert_eq!(trees, 1, "{}: its session tree", tmp.display());
+        assert_eq!(porcelain(&work, &dir), "", "{}", tmp.display());
+        drop(server.stdin.take());
+        assert!(server.wait().unwrap().success());
+    }
 }

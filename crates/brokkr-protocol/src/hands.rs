@@ -51,8 +51,8 @@ use namespace::{workspace::Boxed, Namespace, Profile};
 pub use overlay::{overlay_supported_with, OverlayWrites};
 pub use sealed::{drifted, seal, sealed_store, store_place, Sealed, SEALED_REACH, UNHIDDEN_STORE};
 pub use session::{
-    list_reapable_under, private_dir, reap_dead_sessions, unchanged, Existing, Listed, Reaped,
-    Session, SessionError,
+    list_reapable_under, private_dir, reap_dead_sessions, unchanged, Existing, Listed, Misplaced,
+    Placement, Reaped, Session, SessionError,
 };
 
 /// The boxed tool Brokkr serves. Claude Code names it `mcp__brokkr__workspace`.
@@ -607,8 +607,9 @@ fn rendered(bytes: &[u8], truncated: bool) -> String {
 
 /// Run one `bash -lc <command>` inside the box, bounded in time and
 /// output, built from the reach `sealed` (U8a2c). This call's scratch is
-/// removed afterwards; `session` is the caller's, and a session inside
-/// `workdir` but outside its run state is refused first (#1091).
+/// removed afterwards; `session` is the caller's. A server's session is
+/// placed by [`Placement::of`] before it is made ([`Session::placed`]),
+/// the one placement check serve, exec and each call share (#1091 ar3).
 pub fn execute(
     spec: &HandsSpec,
     workdir: &Path,
@@ -618,7 +619,6 @@ pub fn execute(
     command: &str,
     timeout: Duration,
 ) -> Result<Executed, String> {
-    session::outside_the_change_set(session, workdir)?;
     let bwrap = require_bwrap_for(spec)?;
     // The call's scratch is made by the walk from its session, owner-only
     // whatever the umask (#1091 ar3); its home and tmp are walked into it.
@@ -713,20 +713,20 @@ pub fn execute_in(
 /// dispatch. Returns the child's exit code. The box is single-shot, so
 /// its overlay binds write to RAM (`OverlayWrites::Ram`) and its session
 /// holds only the call's scratch (#504). It is built from the reach
-/// `sealed` (U8a2c). A temporary directory inside `workdir` but outside
-/// its run state is refused before the session is made (#1091).
+/// `sealed` (U8a2c). Its session is made only under the temporary
+/// directory `placement` proved for `workdir` ([`Placement::of`], #1091
+/// ar3).
 pub fn run_boxed(
     spec: &HandsSpec,
     workdir: &Path,
+    placement: &Placement,
     artifacts: &Path,
     sealed: &Sealed,
     bundle_root: Option<&Path>,
     command: &[String],
 ) -> Result<i32, String> {
-    let tmp = std::env::temp_dir();
-    session::outside_the_change_set(&tmp, workdir)?;
     let bwrap = require_bwrap_for(spec)?;
-    let session = Session::create_under(&tmp, "exec")?;
+    let session = Session::placed("exec", placement)?;
     let identity = git_identity(workdir);
     run_boxed_in(
         &bwrap,

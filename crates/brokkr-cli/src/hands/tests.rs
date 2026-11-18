@@ -8,12 +8,16 @@ fn reach(work: &std::path::Path) -> String {
     serde_json::to_string(&sealed).unwrap()
 }
 
+/// The session seam of a verb refused before any session is made.
+fn unreached(_: &str, _: &Placement) -> Result<Session, SessionError> {
+    panic!("no session is made")
+}
+
 /// U8a2c: a reach that does not read refuses both verbs with MB3's
 /// identity cause before any session or box is made.
 #[test]
 fn a_reach_that_does_not_read_refuses_both_verbs_before_any_box() {
     let tmp = tempfile::tempdir().unwrap();
-    let unreached = |_: &str| -> Result<Session, SessionError> { panic!("no session is made") };
     let (workdir, artifacts) = (tmp.path().to_path_buf(), tmp.path().join("artifacts"));
     let serve = HandsCommand::Serve {
         workdir: workdir.clone(),
@@ -47,7 +51,6 @@ fn a_reach_that_does_not_read_refuses_both_verbs_before_any_box() {
 #[test]
 fn a_reach_sealed_without_the_store_refuses_both_verbs_before_any_box() {
     let tmp = tempfile::tempdir().unwrap();
-    let unreached = |_: &str| -> Result<Session, SessionError> { panic!("no session is made") };
     let (workdir, artifacts) = (tmp.path().to_path_buf(), tmp.path().join("artifacts"));
     let mut sealed: serde_json::Value = serde_json::from_str(&reach(&workdir)).unwrap();
     assert_eq!(sealed["store"], serde_json::Value::Null);
@@ -156,7 +159,7 @@ fn a_session_that_cannot_lock_prints_the_lock_and_the_errno() {
     let tmp = tempfile::tempdir().unwrap();
     let nolck = || std::io::Error::from_raw_os_error(rustix::io::Errno::NOLCK.raw_os_error());
     let tree = tmp.path().join("brokkr-hands-serve-tree");
-    let refused = |label: &str| {
+    let refused = |label: &str, _: &Placement| {
         assert_eq!(label, "serve");
         Err(SessionError::Lock {
             path: tree.join(".owner.lock"),

@@ -3,11 +3,12 @@
 //! baseline, when both verbs gained the reach sealed at admission
 //! (decision 0065 slice two, U8a2c).
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use brokkr_protocol::broker::Refusal;
-use brokkr_protocol::hands::{self, Sealed, Session, SessionError};
+use brokkr_protocol::hands::{self, Placement, Sealed, Session, SessionError};
+use brokkr_runtime::places::SkipError;
 use clap::Subcommand;
 
 use crate::Exit;
@@ -57,7 +58,19 @@ pub enum HandsCommand {
 }
 
 pub(crate) fn run(command: HandsCommand) -> anyhow::Result<ExitCode> {
-    run_with(command, Session::create)
+    run_with(command, Session::placed)
+}
+
+/// The engine's temporary directory placed for a box over `workdir` by the
+/// one placement check, before any session entry is made (#1091 ar3): Git
+/// is asked through places.rs's asker, in its own words where it cannot
+/// answer.
+fn placement(workdir: &Path) -> anyhow::Result<Placement> {
+    let ignored = |dir: &Path, rel: &str| {
+        brokkr_runtime::places::git_ignored(dir, rel)
+            .map_err(|SkipError::Git { detail, .. }| detail)
+    };
+    Ok(Placement::of(&std::env::temp_dir(), workdir, ignored)?)
 }
 
 /// The reach `--reach` carries, read as the type it is: one that does not
@@ -71,7 +84,7 @@ fn parse_reach(reach: &str) -> anyhow::Result<Sealed> {
 /// fails to pin what a refused session prints.
 fn run_with(
     command: HandsCommand,
-    session: impl FnOnce(&str) -> Result<Session, SessionError>,
+    session: impl FnOnce(&str, &Placement) -> Result<Session, SessionError>,
 ) -> anyhow::Result<ExitCode> {
     let parse_spec = |spec: &str| -> anyhow::Result<hands::HandsSpec> {
         let raw: serde_json::Value = serde_json::from_str(spec)?;
@@ -87,8 +100,9 @@ fn run_with(
             let (spec, sealed) = (parse_spec(&spec)?, parse_reach(&reach)?);
             // The session outlives every call: overlay upper layers live
             // here until the harness closes the server's stdin, or a
-            // termination signal ends the server (#415).
-            let session = session("serve")?;
+            // termination signal ends the server (#415). Its place is
+            // proved first, so a refused one leaves nothing (#1091 ar3).
+            let session = session("serve", &placement(&workdir)?)?;
             session.remove_on_termination(Exit::of_signal)?;
             let stdin = std::io::stdin();
             let (input, output) = (stdin.lock(), std::io::stdout());
@@ -116,8 +130,16 @@ fn run_with(
                 Some("--") => command[1..].to_vec(),
                 _ => command,
             };
-            let bundle_root = bundle_root.as_deref();
-            let ran = hands::run_boxed(&spec, &workdir, &artifacts, &sealed, bundle_root, &command);
+            let (bundle_root, placed) = (bundle_root.as_deref(), placement(&workdir)?);
+            let ran = hands::run_boxed(
+                &spec,
+                &workdir,
+                &placed,
+                &artifacts,
+                &sealed,
+                bundle_root,
+                &command,
+            );
             let code = ran.map_err(anyhow::Error::msg)?;
             Ok(Exit::of_box(code).into())
         }

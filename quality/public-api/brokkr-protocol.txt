@@ -458,6 +458,19 @@ pub brokkr_protocol::hands::BindMode::Rw
 pub enum brokkr_protocol::hands::Existing
 pub brokkr_protocol::hands::Existing::Keep
 pub brokkr_protocol::hands::Existing::Narrow
+pub enum brokkr_protocol::hands::Misplaced
+pub brokkr_protocol::hands::Misplaced::Parent
+pub brokkr_protocol::hands::Misplaced::Parent::path: std::path::PathBuf
+pub brokkr_protocol::hands::Misplaced::Unasked
+pub brokkr_protocol::hands::Misplaced::Unasked::detail: alloc::string::String
+pub brokkr_protocol::hands::Misplaced::Unasked::root: std::path::PathBuf
+pub brokkr_protocol::hands::Misplaced::Unasked::workdir: std::path::PathBuf
+pub brokkr_protocol::hands::Misplaced::Unignored
+pub brokkr_protocol::hands::Misplaced::Unignored::root: std::path::PathBuf
+pub brokkr_protocol::hands::Misplaced::Unignored::workdir: std::path::PathBuf
+pub brokkr_protocol::hands::Misplaced::Unresolved
+pub brokkr_protocol::hands::Misplaced::Unresolved::cause: alloc::string::String
+pub brokkr_protocol::hands::Misplaced::Unresolved::path: std::path::PathBuf
 pub enum brokkr_protocol::hands::OverlayWrites<'a>
 pub brokkr_protocol::hands::OverlayWrites::Ram
 pub brokkr_protocol::hands::OverlayWrites::Session(&'a std::path::Path)
@@ -494,6 +507,9 @@ pub brokkr_protocol::hands::Listed::count: core::result::Result<core::option::Op
 pub brokkr_protocol::hands::Listed::tree: std::path::PathBuf
 impl brokkr_protocol::hands::Listed
 pub fn brokkr_protocol::hands::Listed::line_with(&self, fn(&str) -> alloc::string::String) -> alloc::string::String
+pub struct brokkr_protocol::hands::Placement
+impl brokkr_protocol::hands::Placement
+pub fn brokkr_protocol::hands::Placement::of<E: core::fmt::Display>(&std::path::Path, &std::path::Path, impl core::ops::function::FnOnce(&std::path::Path, &str) -> core::result::Result<bool, E>) -> core::result::Result<brokkr_protocol::hands::Placement, brokkr_protocol::hands::Misplaced>
 pub struct brokkr_protocol::hands::Reaped
 impl brokkr_protocol::hands::Reaped
 pub fn brokkr_protocol::hands::Reaped::kept(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&std::path::Path, alloc::string::String)>
@@ -533,6 +549,7 @@ pub struct brokkr_protocol::hands::Session
 impl brokkr_protocol::hands::Session
 pub fn brokkr_protocol::hands::Session::create(&str) -> core::result::Result<brokkr_protocol::hands::Session, brokkr_protocol::hands::SessionError>
 pub fn brokkr_protocol::hands::Session::path(&self) -> &std::path::Path
+pub fn brokkr_protocol::hands::Session::placed(&str, &brokkr_protocol::hands::Placement) -> core::result::Result<brokkr_protocol::hands::Session, brokkr_protocol::hands::SessionError>
 pub fn brokkr_protocol::hands::Session::remove_on_termination(&self, fn(i32) -> i32) -> core::result::Result<(), brokkr_protocol::hands::SessionError>
 impl core::ops::drop::Drop for brokkr_protocol::hands::Session
 pub fn brokkr_protocol::hands::Session::drop(&mut self)
@@ -571,7 +588,7 @@ pub fn brokkr_protocol::hands::probe_network_prefix(&alloc::collections::btree::
 pub fn brokkr_protocol::hands::reap_dead_sessions() -> brokkr_protocol::hands::Reaped
 pub fn brokkr_protocol::hands::require_bwrap() -> core::result::Result<std::path::PathBuf, alloc::string::String>
 pub fn brokkr_protocol::hands::require_bwrap_for(&brokkr_protocol::hands::HandsSpec) -> core::result::Result<std::path::PathBuf, alloc::string::String>
-pub fn brokkr_protocol::hands::run_boxed(&brokkr_protocol::hands::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, core::option::Option<&std::path::Path>, &[alloc::string::String]) -> core::result::Result<i32, alloc::string::String>
+pub fn brokkr_protocol::hands::run_boxed(&brokkr_protocol::hands::HandsSpec, &std::path::Path, &brokkr_protocol::hands::Placement, &std::path::Path, &brokkr_protocol::hands::Sealed, core::option::Option<&std::path::Path>, &[alloc::string::String]) -> core::result::Result<i32, alloc::string::String>
 pub fn brokkr_protocol::hands::run_boxed_in(&std::path::Path, &brokkr_protocol::hands::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, &std::path::Path, &[(alloc::string::String, alloc::string::String)], core::option::Option<&std::path::Path>, &[alloc::string::String]) -> core::result::Result<i32, alloc::string::String>
 pub fn brokkr_protocol::hands::seal(&brokkr_protocol::hands::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::GitFacts, core::option::Option<(&std::path::Path, &std::path::Path)>) -> brokkr_protocol::hands::Sealed
 pub fn brokkr_protocol::hands::sealed_store(&brokkr_protocol::hands::Sealed) -> core::option::Option<&std::path::Path>

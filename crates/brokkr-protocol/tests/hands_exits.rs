@@ -14,7 +14,14 @@
 mod env_guard;
 
 use brokkr_protocol::hands::{execute_in, git_facts, run_boxed, run_boxed_in, seal, Sealed};
-use brokkr_protocol::hands::{GitFacts, HandsSpec};
+use brokkr_protocol::hands::{GitFacts, HandsSpec, Placement};
+
+/// The engine's temporary directory placed for a box over `work`, which
+/// it stands outside: Git is never asked, and would answer "not ignored".
+fn placed(work: &Path) -> Placement {
+    let unasked = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(false);
+    Placement::of(&std::env::temp_dir(), work, unasked).unwrap()
+}
 use env_guard::EnvGuard;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -123,6 +130,7 @@ fn run_boxed_returns_the_exit_code_of_the_box() {
         run_boxed(
             &HandsSpec::default(),
             dir.path(),
+            &placed(dir.path()),
             &artifacts,
             &reach,
             None,
@@ -153,6 +161,7 @@ fn run_boxed_refuses_when_its_session_cannot_be_made() {
         run_boxed(
             &HandsSpec::default(),
             dir.path(),
+            &placed(dir.path()),
             &artifacts,
             &reach,
             None,

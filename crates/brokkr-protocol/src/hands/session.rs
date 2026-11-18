@@ -288,33 +288,8 @@ fn entered(parent: &OwnedFd, name: &OsStr, at: &Path, set: bool) -> std::io::Res
     Ok(opened)
 }
 
-/// The run's state in a worktree, which Git ignores (`.gitignore`'s
-/// `/.forge/`): the one place inside a worktree a session tree may stand.
-/// brokkr-runtime names the same directory `places::LIBRARY_STATE`.
-const RUN_STATE: &str = ".forge";
-
-/// Why a box call is refused before anything is made: its session tree
-/// would stand inside the call's worktree and outside its run state, so a
-/// seat's change could include the box's live backing files (#1091).
-#[derive(Debug, Error, PartialEq, Eq)]
-#[error(
-    "hands session tree '{}' stands inside the worktree '{}' and outside its {RUN_STATE}/, where \
-     a seat's change could include it; give the engine a TMPDIR outside the worktree",
-    tree.display(),
-    workdir.display()
-)]
-pub(crate) struct InWorktree {
-    tree: PathBuf,
-    workdir: PathBuf,
-}
-
-/// The call's worktree and the hands boundary report in text; this is
-/// where the refusal becomes it, once.
-impl From<InWorktree> for String {
-    fn from(refused: InWorktree) -> String {
-        refused.to_string()
-    }
-}
+mod placement;
+pub use placement::{Misplaced, Placement};
 
 /// Why a box call is refused before its box is built: its scratch could
 /// not be made in its session by the walk (#1091 ar3).
@@ -332,23 +307,6 @@ impl From<ScratchUnmade> for String {
     fn from(refused: ScratchUnmade) -> String {
         refused.to_string()
     }
-}
-
-/// Admit a session tree, or the temporary directory one will be made in,
-/// only where it stands outside `workdir` or under its run state, each
-/// compared as it resolves; one that does not stand yet is compared as
-/// spelled, made absolute.
-pub(crate) fn outside_the_change_set(tree: &Path, workdir: &Path) -> Result<(), InWorktree> {
-    let real = |path: &Path| {
-        std::fs::canonicalize(path)
-            .or_else(|_| std::path::absolute(path))
-            .unwrap_or_default()
-    };
-    let (tree, workdir) = (real(tree), real(workdir));
-    if tree.starts_with(&workdir) && !tree.starts_with(workdir.join(RUN_STATE)) {
-        return Err(InWorktree { tree, workdir });
-    }
-    Ok(())
 }
 
 /// An errno in the kernel's words, as `std::io::Error` prints it.
@@ -387,6 +345,14 @@ impl Session {
     /// A new session under the temporary directory (`TMPDIR` honoured).
     pub fn create(label: &str) -> Result<Session, SessionError> {
         Session::create_under(&std::env::temp_dir(), label)
+    }
+
+    /// A new session under the temporary directory `placement` proved
+    /// placed where no seat's change can include it (#1091 ar3): the
+    /// session of a box call over a worktree. Nothing is made before that
+    /// proof; the tree is made under the directory as it was resolved.
+    pub fn placed(label: &str, placement: &Placement) -> Result<Session, SessionError> {
+        Session::create_under(placement.root(), label)
     }
 
     /// A new session under `tmp`: a test hands in its own directory, so

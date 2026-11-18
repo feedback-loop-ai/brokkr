@@ -1035,50 +1035,138 @@ fn private_dir_walks_only_names_below_an_anchor_it_can_write() {
     );
 }
 
-/// #1091 ar2 review, F4: a session tree inside the call's worktree is
-/// admitted only under its ignored run state; one outside the worktree is
-/// admitted too. An unignored directory in the worktree refuses, whether
-/// it stands or not yet, each compared as it resolves.
+/// An asker that must not be asked: the placement resolved outside the
+/// worktree.
+fn unasked(_: &Path, _: &str) -> Result<bool, std::convert::Infallible> {
+    unreachable!("a placement outside the worktree asks Git nothing")
+}
+
+/// #1091 ar3, G4: the one placement check judges where the temporary
+/// directory resolves, its missing rest appended as names. Outside the
+/// worktree it is admitted as it resolved, Git unasked. Inside it, Git is
+/// asked in the resolved worktree of the path relative to it, and only a
+/// "yes" admits: `beside/../work/new-temp`, `beside` standing and
+/// `new-temp` not, resolves into the worktree.
 #[test]
-fn a_session_tree_in_the_worktree_is_admitted_only_under_its_run_state() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let work = root.join("work");
-    for made in [work.join("tmp"), work.join(".forge/tmp"), root.join("tmp")] {
+fn a_temporary_directory_is_placed_by_where_it_resolves_and_what_git_answers() {
+    let (_dir, root, work) = crate::hands::tests::fixture();
+    let beside = root.join("beside");
+    for made in [&beside, &root.join("tmp")] {
         std::fs::create_dir_all(made).unwrap();
     }
-    assert_eq!(
-        outside_the_change_set(&work.join(".forge/tmp"), &work),
-        Ok(())
-    );
-    assert_eq!(outside_the_change_set(&root.join("tmp"), &work), Ok(()));
-    for (tree, named) in [
-        (work.join("tmp"), work.join("tmp")),
-        (work.join("tmp/not-yet"), work.join("tmp/not-yet")),
-        (root.join("work/./tmp"), work.join("tmp")),
+    for (tmp, at) in [
+        (root.join("tmp"), root.join("tmp")),
+        (root.join("tmp/not/yet"), root.join("tmp/not/yet")),
+        (beside.join("../tmp"), root.join("tmp")),
     ] {
-        let refused = outside_the_change_set(&tree, &work).unwrap_err();
-        assert_eq!(
-            refused,
-            InWorktree {
-                tree: named.clone(),
-                workdir: work.clone()
-            },
-            "{}",
-            tree.display()
-        );
+        let placed = Placement::of(&tmp, &work, unasked).unwrap();
+        assert_eq!(placed.root(), at, "{}", tmp.display());
     }
-    let refused = outside_the_change_set(&work.join("tmp"), &work).unwrap_err();
+    let tmp = beside.join("../work/new-temp");
+    let asked = std::cell::RefCell::new(Vec::new());
+    let answer = |answer: Result<bool, &'static str>| {
+        let asked = &asked;
+        move |dir: &Path, rel: &str| {
+            asked
+                .borrow_mut()
+                .push((dir.to_path_buf(), rel.to_string()));
+            answer
+        }
+    };
+    let placed = Placement::of(&tmp, &work, answer(Ok(true))).unwrap();
+    assert_eq!(placed.root(), work.join("new-temp"));
+    let unignored = Misplaced::Unignored {
+        root: work.join("new-temp"),
+        workdir: work.clone(),
+    };
     assert_eq!(
-        String::from(refused),
-        format!(
-            "hands session tree '{}' stands inside the worktree '{}' and outside its .forge/, \
-             where a seat's change could include it; give the engine a TMPDIR outside the \
-             worktree",
-            work.join("tmp").display(),
-            work.display()
-        )
+        Placement::of(&tmp, &work, answer(Ok(false))),
+        Err(unignored)
     );
+    let unasked = Misplaced::Unasked {
+        root: work.join("new-temp"),
+        workdir: work.clone(),
+        detail: "git said no".to_string(),
+    };
+    assert_eq!(
+        Placement::of(&tmp, &work, answer(Err("git said no"))),
+        Err(unasked)
+    );
+    let each = (work.clone(), "new-temp".to_string());
+    assert_eq!(*asked.borrow(), [each.clone(), each.clone(), each]);
+    assert!(!work.join("new-temp").exists(), "nothing is made");
+}
+
+/// #1091 ar3, G4: what cannot be proved before it is made refuses, typed,
+/// and makes nothing: a missing rest that names `..` (`missing/../work`
+/// would land wherever `missing` is made), and an existing ancestor that
+/// does not resolve (a dangling link). Each variant's words are pinned
+/// here once.
+#[test]
+fn a_temporary_directory_whose_place_cannot_be_proved_refuses() {
+    let (_dir, root, work) = crate::hands::tests::fixture();
+    let through = root.join("missing/../work/x");
+    let parent = Misplaced::Parent {
+        path: through.clone(),
+    };
+    assert_eq!(Placement::of(&through, &work, unasked), Err(parent.clone()));
+    std::os::unix::fs::symlink(root.join("nowhere"), root.join("dangling")).unwrap();
+    let dangling = root.join("dangling/x");
+    let unresolved = Misplaced::Unresolved {
+        path: dangling.clone(),
+        cause: "No such file or directory (os error 2)".to_string(),
+    };
+    assert_eq!(
+        Placement::of(&dangling, &work, unasked),
+        Err(unresolved.clone())
+    );
+    assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2, "nothing made");
+    let (w, inside) = (work.display(), work.join("t"));
+    let texts = [
+        (
+            parent,
+            format!(
+                "hands temporary directory '{}' names its way through '..' below what stands, \
+                 so where it lands cannot be proved before it is made",
+                through.display()
+            ),
+        ),
+        (
+            unresolved,
+            format!(
+                "hands temporary directory '{}' cannot be resolved: No such file or directory \
+                 (os error 2)",
+                dangling.display()
+            ),
+        ),
+        (
+            Misplaced::Unignored {
+                root: inside.clone(),
+                workdir: work.clone(),
+            },
+            format!(
+                "hands temporary directory '{}' resolves inside the worktree '{w}' beneath no \
+                 path Git ignores there, where a seat's change could include a session tree; \
+                 give the engine a TMPDIR outside the worktree or beneath an ignored path",
+                inside.display()
+            ),
+        ),
+        (
+            Misplaced::Unasked {
+                root: inside.clone(),
+                workdir: work.clone(),
+                detail: "git said no".to_string(),
+            },
+            format!(
+                "hands temporary directory '{}' resolves inside the worktree '{w}', and Git \
+                 could not say whether it is ignored there: git said no",
+                inside.display()
+            ),
+        ),
+    ];
+    for (refused, words) in texts {
+        assert_eq!(refused.to_string(), words);
+    }
 }
 
 /// The device and inode `fd` holds.

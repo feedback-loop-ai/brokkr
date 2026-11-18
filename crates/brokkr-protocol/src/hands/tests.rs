@@ -44,8 +44,9 @@ fn sealed(spec: &HandsSpec, work: &Path, home: &Path) -> Sealed {
     seal(spec, home, work, &git_facts(work), None)
 }
 
-/// A canonical temporary root holding an existing worktree, `work`.
-fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+/// A canonical temporary root holding an existing worktree, `work`. The
+/// session's placement tests share it.
+pub(in crate::hands) fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let work = root.join("work");

@@ -208,7 +208,7 @@ pub(crate) enum Skip {
 /// refused by name rather than read as "pin everything" or "skip
 /// everything".
 #[derive(Debug, Error)]
-pub(crate) enum SkipError {
+pub enum SkipError {
     #[error(
         "asking git which trees the bundle at {} ignores failed ({detail}); a bundle's walk \
          skips a git-ignored tree only when git says so, never by guessing",
@@ -301,7 +301,7 @@ pub(crate) fn unpinned_holds(skip: Skip) -> &'static str {
 }
 
 mod ignored;
-use ignored::git_ignored;
+pub use ignored::git_ignored;
 #[cfg(test)]
 use ignored::git_refusal;
 

@@ -405,8 +405,11 @@ fn boxed_attacker() {
         .as_object()
         .is_some_and(|map| !map.is_empty());
     let reach = serde_json::from_str(&flag("--reach")).unwrap();
+    let tmp = std::env::temp_dir();
+    let placed = brokkr_protocol::hands::Placement::of(&tmp, &work, crate::places::git_ignored);
+    let (placed, inner) = (placed.unwrap(), &argv[inner..]);
     let ran =
-        brokkr_protocol::hands::run_boxed(&spec, &work, &artifacts, &reach, None, &argv[inner..]);
+        brokkr_protocol::hands::run_boxed(&spec, &work, &placed, &artifacts, &reach, None, inner);
     let mark = json!({"standing": standing, "ran": ran.is_ok()});
     std::fs::write(request.with_extension("ran"), mark.to_string()).unwrap();
 }
