@@ -318,7 +318,7 @@ fn a_link_at_a_private_directory_refuses_and_leaves_its_target_alone() {
     let path = dir.path().join("tmp");
     std::os::unix::fs::symlink(&target, &path).unwrap();
     let below = std::path::Path::new("tmp");
-    let refused = private_with(private_dir, ATTEMPT, dir.path(), below).unwrap_err();
+    let refused = private_with(kept, ATTEMPT, dir.path(), below).unwrap_err();
     assert_unmade(&refused, &path);
     let Unready::Unmade { cause, .. } = &refused else {
         unreachable!("assert_unmade matched Unmade")
@@ -360,6 +360,28 @@ fn a_private_directory_left_group_writable_refuses() {
         )
     );
     assert_eq!(mode(&path), 0o775, "not repaired");
+}
+
+/// #1091 ar2 review, F5: the unboxed path repairs nothing it did not make.
+/// A `home/` already standing at 0755 in the attempt's tree refuses the
+/// attempt as `Unnarrowed` and keeps 0755. A 0700 tree, as an earlier
+/// member of a panel or step of a sequence sharing the attempt made it,
+/// is re-entered.
+#[test]
+fn a_wider_leaf_standing_in_the_attempts_tree_refuses_and_is_kept_as_it_stands() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
+    engine.network_prefix = Some(false);
+    unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap();
+    unboxed(&mut engine, ids(), &HandsSpec::default()).expect("a 0700 tree is re-entered");
+    let home = root(&engine).join(ATTEMPT).join("home");
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let refused = unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap_err();
+    assert!(matches!(
+        &refused,
+        Unready::Unnarrowed { attempt, path, mode: 0o755 } if attempt == ATTEMPT && *path == home
+    ));
+    assert_eq!(mode(&home), 0o755, "kept as it stands");
 }
 
 /// A directory outside the run's state holding a real `<attempt>/home` and

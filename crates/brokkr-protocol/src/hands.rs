@@ -51,7 +51,8 @@ use namespace::{workspace::Boxed, Namespace, Profile};
 pub use overlay::{overlay_supported_with, OverlayWrites};
 pub use sealed::{drifted, seal, sealed_store, store_place, Sealed, SEALED_REACH, UNHIDDEN_STORE};
 pub use session::{
-    list_reapable_under, private_dir, reap_dead_sessions, Listed, Reaped, Session, SessionError,
+    list_reapable_under, private_dir, reap_dead_sessions, Existing, Listed, Reaped, Session,
+    SessionError,
 };
 
 /// The boxed tool Brokkr serves. Claude Code names it `mcp__brokkr__workspace`.

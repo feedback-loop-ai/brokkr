@@ -110,8 +110,9 @@ impl Workspace<'_> {
         let anchor = scratch.parent().unwrap_or(scratch);
         let call = scratch.strip_prefix(anchor).unwrap_or(scratch);
         std::fs::create_dir_all(anchor)?;
-        session::private_dir(anchor, &call.join("home"))?;
-        session::private_dir(anchor, &call.join("tmp"))?;
+        let narrow = session::Existing::Narrow;
+        session::private_dir(anchor, &call.join("home"), narrow)?;
+        session::private_dir(anchor, &call.join("tmp"), narrow)?;
         let mut namespace = Namespace::open(Profile::Workspace, spec.network);
         namespace.identity(&scratch.join("etc"))?;
         // U8a: the engine's own facts of the evidence, observed before any

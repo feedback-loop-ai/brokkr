@@ -89,9 +89,10 @@ fn create_lock(path: &Path) -> std::io::Result<File> {
 /// house's no-follow setter ([`tree::set_dir_mode`]) before it is opened
 /// to descend, so a umask that masks the owner's own bits (0177, 0400,
 /// 0777) cannot leave one it cannot search; that setter needs no read bit.
-/// A parent another call made first is left as it stands. The leaf, if it
-/// already stood, is narrowed to 0700 too.
-pub fn private_dir(anchor: &Path, below: &Path) -> std::io::Result<OwnedFd> {
+/// A parent another call made first is left as it stands. A leaf that
+/// already stood is narrowed to 0700 or kept as it stands, as `existing`
+/// says ([`Existing`]).
+pub fn private_dir(anchor: &Path, below: &Path, existing: Existing) -> std::io::Result<OwnedFd> {
     let names = below
         .components()
         .map(|component| match component {
@@ -106,10 +107,24 @@ pub fn private_dir(anchor: &Path, below: &Path) -> std::io::Result<OwnedFd> {
         })
         .collect::<std::io::Result<Vec<&OsStr>>>()?;
     let mut dir = rustix::fs::open(anchor, DESCEND, Mode::empty()).map_err(said)?;
+    let narrow = existing == Existing::Narrow;
     for (at, name) in names.iter().enumerate() {
-        dir = made(&dir, name, at + 1 == names.len())?;
+        dir = made(&dir, name, narrow && at + 1 == names.len())?;
     }
     Ok(dir)
+}
+
+/// What [`private_dir`] does with a leaf that already stands (#1091).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Existing {
+    /// Narrow it to 0700: the box's call scratch, as #570 pins.
+    Narrow,
+    /// Keep it as it stands, for its caller to observe: the unboxed seat
+    /// tree, which every member of a panel and every step of a sequence
+    /// re-enters, for they share one attempt's tree. Each finds the 0700
+    /// leaf the first made; a wider one is refused as it stands, never
+    /// repaired (0001).
+    Keep,
 }
 
 /// How the walk opens a directory to descend into it: Linux's `O_PATH`
@@ -122,12 +137,13 @@ const DESCEND: OFlags = OFlags::RDONLY
     .union(OFlags::CLOEXEC);
 
 /// One component of [`private_dir`]'s walk: `name` made in `parent` at
-/// 0700 and set to it, or, standing already, set only if it is the
-/// `leaf`; then opened from `parent` without following a link.
-fn made(parent: &OwnedFd, name: &OsStr, leaf: bool) -> std::io::Result<OwnedFd> {
+/// 0700 and set to it, or, standing already, set only if `narrow` says
+/// (a leaf the box narrows); then opened from `parent` without following
+/// a link.
+fn made(parent: &OwnedFd, name: &OsStr, narrow: bool) -> std::io::Result<OwnedFd> {
     match rustix::fs::mkdirat(parent, name, Mode::RWXU) {
         Ok(()) => tree::set_dir_mode(parent, name).map_err(said)?,
-        Err(Errno::EXIST) if leaf => tree::set_dir_mode(parent, name).map_err(said)?,
+        Err(Errno::EXIST) if narrow => tree::set_dir_mode(parent, name).map_err(said)?,
         Err(Errno::EXIST) => {}
         Err(errno) => return Err(said(errno)),
     }

@@ -1011,21 +1011,22 @@ fn a_tree_gone_between_the_probe_and_the_removal_is_not_kept() {
 /// an anchor its owner cannot write refuses the first mkdirat.
 #[test]
 fn private_dir_walks_only_names_below_an_anchor_it_can_write() {
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, narrow) = (tempfile::tempdir().unwrap(), Existing::Narrow);
     for below in ["a/../b", "/abs"] {
-        let refused = private_dir(dir.path(), Path::new(below)).unwrap_err();
+        let refused = private_dir(dir.path(), Path::new(below), narrow).unwrap_err();
         assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput, "{below}");
         assert_eq!(
             refused.to_string(),
             format!("'{below}' is not a path of names below its anchor")
         );
     }
-    let missing = private_dir(&dir.path().join("absent"), Path::new("home")).unwrap_err();
+    let absent = dir.path().join("absent");
+    let missing = private_dir(&absent, Path::new("home"), narrow).unwrap_err();
     assert_eq!(missing.raw_os_error(), Some(Errno::NOENT.raw_os_error()));
     let shut = dir.path().join("shut");
     std::fs::create_dir(&shut).unwrap();
     std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o500)).unwrap();
-    let refused = private_dir(&shut, Path::new("home")).unwrap_err();
+    let refused = private_dir(&shut, Path::new("home"), narrow).unwrap_err();
     assert_eq!(refused.raw_os_error(), Some(Errno::ACCESS.raw_os_error()));
     assert_eq!(std::fs::read_dir(&shut).unwrap().count(), 0, "nothing made");
     assert!(

@@ -9,7 +9,7 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use brokkr_protocol::hands::{private_dir, HandsSpec};
+use brokkr_protocol::hands::{private_dir, Existing, HandsSpec};
 use brokkr_store::StoreError;
 use thiserror::Error;
 
@@ -67,9 +67,18 @@ pub(super) enum Unready {
     },
 }
 
+/// The unboxed tree's maker: [`private_dir`], keeping a leaf that already
+/// stands as it stands. Every member of a panel and every step of a
+/// sequence shares one attempt's tree, so each after the first re-enters
+/// the 0700 leaf the first made; a wider leaf is observed and refused,
+/// not narrowed: this path repairs nothing it did not make (0001, #1091).
+fn kept(anchor: &Path, below: &Path) -> std::io::Result<OwnedFd> {
+    private_dir(anchor, below, Existing::Keep)
+}
+
 /// Make one private directory of the tree, `below` the run's state
 /// `anchor`, with `make`, then observe the directory it opened: one that
-/// is not exactly 0700 refuses. Production passes [`private_dir`], the
+/// is not exactly 0700 refuses. Production passes [`kept`], the
 /// box's own rule for its private HOME and `/tmp`, so the umask cannot
 /// widen either kind's (0071 ruling 5), and no link below the anchor is
 /// followed; a test passes a maker that leaves the umask's mode. The
@@ -154,8 +163,8 @@ pub(super) fn unboxed(
     // The anchor is the run's state; every component below it, the scratch
     // root included, is made or entered without following a link (#1091).
     let below = Path::new(SEAT_SCRATCH).join(ids.attempt);
-    private_with(private_dir, ids.attempt, &anchor, &below.join("home"))?;
-    private_with(private_dir, ids.attempt, &anchor, &below.join("tmp"))?;
+    private_with(kept, ids.attempt, &anchor, &below.join("home"))?;
+    private_with(kept, ids.attempt, &anchor, &below.join("tmp"))?;
     let (private_home, private_tmp) = (
         anchor.join(below.join("home")),
         anchor.join(below.join("tmp")),
