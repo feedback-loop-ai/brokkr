@@ -107,6 +107,10 @@ impl Workspace<'_> {
         // that, "Can't mkdir parents for /runtime/bundle". Symlinks stay as
         // the host spells them; only the relative prefix is resolved.
         let workdir = std::path::absolute(self.workdir)?;
+        // The worktree is mounted after the private /tmp: a workdir at /tmp
+        // or above it would cover it, so it refuses before anything is made
+        // (#1091 ar3). One below /tmp is mounted on top, as before.
+        sealed::workdir(&workdir).map_err(std::io::Error::other)?;
         let private_home = scratch.join("home");
         let private_tmp = scratch.join("tmp");
         // The anchor is the call's session tree, the scratch's parent: no

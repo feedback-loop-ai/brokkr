@@ -254,16 +254,12 @@ impl Bind {
                 .as_array()
                 .ok_or_else(|| format!("hands.binds entry '{path}' mask must be an array"))?;
             for name in names {
-                let name = name
-                    .as_str()
-                    .filter(|name| !name.is_empty() && !name.contains('/'))
-                    .ok_or_else(|| {
-                        format!(
-                            "hands.binds entry '{path}' mask names one file each, \
-                             without a slash"
-                        )
-                    })?;
-                mask.push(name.to_string());
+                let refused = || {
+                    let (bind, name) = (path.clone(), name.to_string());
+                    sealed::BindRefused::Mask { bind, name }.to_string()
+                };
+                let name = name.as_str().filter(|name| sealed::one_name(name));
+                mask.push(name.ok_or_else(refused)?.to_string());
             }
         }
         Ok(Bind { path, mode, mask })

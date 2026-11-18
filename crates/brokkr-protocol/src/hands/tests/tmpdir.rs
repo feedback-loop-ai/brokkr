@@ -378,7 +378,126 @@ fn a_bind_whose_destination_covers_the_private_tmp_is_refused_by_type() {
     let below = Path::new("/tmp").join(made.path().file_name().unwrap());
     let below = below.to_str().unwrap();
     let argv = bound(&one_bind(below, BindMode::Ro), None).unwrap();
-    assert!(argv.iter().any(|part| part == below), "{argv:?}");
+    let triple = ["--ro-bind-fd", below, below];
+    assert!(argv.windows(3).any(|words| words == triple), "{argv:?}");
+}
+
+/// #1091 ar3, G2: a mask names one file of its bind. One named `..`, `.`,
+/// or with a `/` refuses where the spec is parsed, in its own words, so no
+/// such mask reaches a box.
+#[test]
+fn a_mask_that_names_no_one_file_refuses_at_parse() {
+    for name in ["..", ".", "a/b", ""] {
+        let raw = json!({"kind": "workspace", "binds": [
+            {"path": "/tmp/x", "mode": "ro", "mask": [name]}
+        ]});
+        let refused = HandsSpec::parse(&raw).unwrap_err();
+        let expected = BindRefused::Mask {
+            bind: "/tmp/x".to_string(),
+            name: format!("\"{name}\""),
+        };
+        assert_eq!(refused, expected.to_string(), "{name}");
+    }
+    assert_eq!(
+        BindRefused::Mask {
+            bind: "/tmp/x".to_string(),
+            name: "\"..\"".to_string()
+        }
+        .to_string(),
+        "hands.binds entry '/tmp/x' mask \"..\" names no one file: a mask names one file each, \
+         not '.' or '..', and without a slash"
+    );
+}
+
+/// #1091 ar3, G2: a mask's mount passes the one destination check its
+/// bind's does. A mask `..` on a bind directly below `/tmp`, reached past
+/// the parse by building the spec itself, would mount `/dev/null` at
+/// `/tmp` through a parent component; the box refuses it by type before
+/// anything is mounted.
+#[test]
+fn a_masks_mount_whose_destination_covers_the_private_tmp_is_refused() {
+    let made = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+    let below = Path::new("/tmp").join(made.path().file_name().unwrap());
+    let mut spec = one_bind(below.to_str().unwrap(), BindMode::Ro);
+    spec.binds[0].mask = vec!["..".to_string()];
+    let expected = BindRefused::Parent {
+        bind: below.display().to_string(),
+        at: below.join(".."),
+    };
+    assert_eq!(bound(&spec, None), Err(expected));
+}
+
+/// The box over the workdir `work`, or the refusal its build met by type.
+fn worked(work: &Path) -> Result<Vec<String>, BindRefused> {
+    let (_dir, root, _) = fixture();
+    let spec = HandsSpec::default();
+    let reach = sealed(&spec, work, &root.join("home"));
+    let built = boxed_from(&spec, work, &artifact_root(&root), &reach, &root);
+    let refused = |error: std::io::Error| {
+        let inner = error.get_ref().and_then(|inner| inner.downcast_ref());
+        inner
+            .cloned()
+            .unwrap_or_else(|| panic!("not a bind refusal: {error}"))
+    };
+    let made = root.join("scratch").exists();
+    built
+        .map_err(refused)
+        .inspect_err(|_| assert!(!made, "nothing made"))
+}
+
+/// #1091 ar3, G2: the worktree is mounted after the call's private `/tmp`,
+/// so a workdir at `/tmp`, or above it at `/`, refuses by type before
+/// anything is made, its words pinned here once. One below `/tmp` is
+/// mounted on top of the private `/tmp` as before, flag, source and
+/// target together.
+#[test]
+fn a_workdir_at_or_above_the_private_tmp_refuses_and_one_below_mounts() {
+    for work in ["/tmp", "/"] {
+        let refused = BindRefused::Workdir(PathBuf::from(work));
+        assert_eq!(worked(Path::new(work)), Err(refused), "{work}");
+    }
+    assert_eq!(
+        BindRefused::Workdir(PathBuf::from("/tmp")).to_string(),
+        "the box's workdir '/tmp' would be mounted over the call's private /tmp: it is /tmp or \
+         above it, or names its way through '..'"
+    );
+    let made = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+    let below = Path::new("/tmp").join(made.path().file_name().unwrap());
+    let argv = worked(&below).unwrap();
+    let at = below.to_str().unwrap();
+    let triple = ["--bind-fd", at, at];
+    assert!(argv.windows(3).any(|words| words == triple), "{argv:?}");
+    #[cfg(target_os = "linux")]
+    launched_in(&below);
+}
+
+/// In a real namespace, where one can be built: a call over `work` runs.
+#[cfg(target_os = "linux")]
+fn launched_in(work: &Path) {
+    let Some(boxed) = boxable() else {
+        return;
+    };
+    let reach = sealed(&boxed.spec, work, &boxed.root.join("home"));
+    let ran = execute_in(
+        &require_bwrap().unwrap(),
+        &boxed.spec,
+        work,
+        &boxed.artifacts,
+        &reach,
+        &boxed.root.join("scratch"),
+        &boxed.root.join("session"),
+        &[],
+        "pwd",
+        Duration::from_secs(30),
+    )
+    .unwrap();
+    let pwd = format!("{}\n", work.display());
+    assert_eq!(
+        (ran.exit_code, ran.stdout.as_str()),
+        (0, pwd.as_str()),
+        "{}",
+        ran.render()
+    );
 }
 
 /// A bind whose spelling expands to no absolute path, under an empty HOME,

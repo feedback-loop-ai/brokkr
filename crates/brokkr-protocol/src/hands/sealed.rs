@@ -38,7 +38,7 @@ use serde::{Deserialize, Serialize};
 use super::evidence::Protected;
 use super::namespace::{namespace_path, Mount, Namespace};
 use super::overlay::overlay_argv;
-use super::{expand_home, git_dirs, BindMode, GitFacts, HandsSpec, OverlayWrites};
+use super::{expand_home, git_dirs, Bind, BindMode, GitFacts, HandsSpec, OverlayWrites};
 use crate::broker::Refusal;
 
 /// The secrets store each box hides, observed twice (U8h).
@@ -315,14 +315,14 @@ pub(super) fn mount_binds(
     writes: OverlayWrites<'_>,
 ) -> std::io::Result<Hidden> {
     let hosts = (spec.binds.iter())
-        .map(|bind| destination(&bind.path, &sealed.home))
-        .collect::<Result<Vec<PathBuf>, BindRefused>>()
+        .map(|bind| destinations(bind, &sealed.home))
+        .collect::<Result<Vec<_>, BindRefused>>()
         .map_err(std::io::Error::other)?;
     let root = (protected.held(), protected.ancestors());
     let store = Hidden::observe(spec, sealed, seen, root)?;
     store.pin_worktree(namespace);
     let binds = spec.binds.iter().zip(&sealed.binds).zip(hosts);
-    for (index, ((bind, source), host)) in binds.enumerate() {
+    for (index, ((bind, source), (host, masks))) in binds.enumerate() {
         let from = &source.path;
         if bind.mode != BindMode::Ro {
             protected.exclude(&host)?;
@@ -337,9 +337,9 @@ pub(super) fn mount_binds(
             }
         }
         store.pin(namespace, index);
-        for name in bind.mask.iter().filter(|name| from.join(name).exists()) {
-            let target = namespace_path(&host.join(name));
-            namespace.mount(Mount::RoBind, Path::new("/dev/null"), &target);
+        let masked = bind.mask.iter().zip(&masks);
+        for (_, at) in masked.filter(|(name, _)| from.join(name).exists()) {
+            namespace.mount(Mount::RoBind, Path::new("/dev/null"), &namespace_path(at));
         }
     }
     store.hide(namespace);
@@ -362,14 +362,63 @@ pub(crate) enum BindRefused {
     /// inside the box.
     #[error("hands.binds entry '{bind}' expands to '{}', which is not an absolute path", .at.display())]
     Relative { bind: String, at: PathBuf },
+    /// A mask names one file of its bind, never `.`, `..` or a path:
+    /// refused where the spec is parsed (#1091 ar3).
+    #[error(
+        "hands.binds entry '{bind}' mask {name} names no one file: a mask names one file each, \
+         not '.' or '..', and without a slash"
+    )]
+    Mask { bind: String, name: String },
+    /// The worktree is mounted after the call's private `/tmp`, so a
+    /// workdir at `/tmp` or above it, or one reaching it through `..`,
+    /// would cover it (#1091 ar3).
+    #[error(
+        "the box's workdir '{}' would be mounted over the call's private /tmp: it is /tmp or \
+         above it, or names its way through '..'",
+        .0.display()
+    )]
+    Workdir(PathBuf),
+}
+
+/// Whether `name` is one file's name a mask may hide: one normal path
+/// component, not empty, `.` or `..`, and holding no `/` (#1091 ar3).
+/// A name holding no `/` has at most one component, so its first is all.
+pub(super) fn one_name(name: &str) -> bool {
+    let first = Path::new(name).components().next();
+    !name.contains('/') && matches!(first, Some(std::path::Component::Normal(_)))
+}
+
+/// The workdir the box mounts after its private `/tmp`, admitted only
+/// where the one destination check admits it ([`mountable`]).
+pub(super) fn workdir(at: &Path) -> Result<(), BindRefused> {
+    mountable("", at.to_path_buf())
+        .map(drop)
+        .map_err(|_| BindRefused::Workdir(at.to_path_buf()))
+}
+
+/// The host paths a bind mounts at: its own ([`destination`]) and each of
+/// its masks' below it, each through the one destination check before
+/// anything is mounted, and each the value that is mounted (#1091 ar3).
+fn destinations(bind: &Bind, home: &Path) -> Result<(PathBuf, Vec<PathBuf>), BindRefused> {
+    let host = destination(&bind.path, home)?;
+    let masks = (bind.mask.iter())
+        .map(|name| mountable(&bind.path, host.join(name)))
+        .collect::<Result<_, _>>()?;
+    Ok((host, masks))
 }
 
 /// The host path a bind authored as `bind` mounts at, its `~/` expanded
-/// under the sealed `home`: the one value both checked and mounted. A
-/// destination through `..`, one that is not absolute, or one at `/tmp` or
-/// above it is refused.
+/// under the sealed `home`: the one value both checked and mounted
+/// ([`mountable`]).
 fn destination(bind: &str, home: &Path) -> Result<PathBuf, BindRefused> {
-    let at = expand_home(bind, home);
+    mountable(bind, expand_home(bind, home))
+}
+
+/// `at`, where a mount the box adds after its private `/tmp` lands, as
+/// authored in `bind`: the one destination check. A destination through
+/// `..`, one that is not absolute, or one at `/tmp` or above it is
+/// refused, so nothing mounted after the private `/tmp` covers it.
+fn mountable(bind: &str, at: PathBuf) -> Result<PathBuf, BindRefused> {
     let (bind, parent) = (bind.to_string(), std::path::Component::ParentDir);
     if at.components().any(|component| component == parent) {
         Err(BindRefused::Parent { bind, at })
