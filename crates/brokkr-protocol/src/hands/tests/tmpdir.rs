@@ -138,7 +138,7 @@ fn a_boxed_calls_mktemp_file_is_gone_when_the_call_ends_however_it_ends() {
     };
     let (root, work, spec) = (&boxed.root, &boxed.work, &boxed.spec);
     let (artifacts, reach) = (&boxed.artifacts, &boxed.reach);
-    let owner = Session::create_under(&root, "test").unwrap();
+    let owner = Session::create_under(root, "test").unwrap();
     let tree = owner.path().to_path_buf();
     let (long, short) = (Duration::from_secs(30), Duration::from_millis(300));
     let ends = [
@@ -147,7 +147,7 @@ fn a_boxed_calls_mktemp_file_is_gone_when_the_call_ends_however_it_ends() {
         ("mktemp && sleep 5", short, 124, true),
     ];
     for (command, timeout, code, timed_out) in ends {
-        let ran = execute(&spec, &work, &artifacts, &reach, &tree, command, timeout).unwrap();
+        let ran = execute(spec, work, artifacts, reach, &tree, command, timeout).unwrap();
         assert_eq!(
             (ran.exit_code, ran.timed_out),
             (code, timed_out),
