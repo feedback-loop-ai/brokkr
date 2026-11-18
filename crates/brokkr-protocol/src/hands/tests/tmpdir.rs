@@ -39,22 +39,58 @@ fn made_under(stdout: &str, tmp: &str) -> BTreeSet<String> {
         .collect()
 }
 
+/// A default workspace box's facts over a fresh worktree under `root`.
+#[cfg(target_os = "linux")]
+struct Boxable {
+    _dir: tempfile::TempDir,
+    root: PathBuf,
+    work: PathBuf,
+    spec: HandsSpec,
+    artifacts: PathBuf,
+    reach: Sealed,
+}
+
+/// [`Boxable`], or `None` with the proof skipped where no namespace can be
+/// built here.
+#[cfg(target_os = "linux")]
+fn boxable() -> Option<Boxable> {
+    if !can_create_namespace() {
+        skip_boundary_proof(
+            boundary_evidence_required(),
+            "this environment cannot create a bubblewrap namespace",
+        );
+        return None;
+    }
+    let (_dir, root, work) = fixture();
+    let (spec, artifacts) = (HandsSpec::default(), artifact_root(&root));
+    let reach = sealed(&spec, &work, &root.join("home"));
+    Some(Boxable {
+        _dir,
+        root,
+        work,
+        spec,
+        artifacts,
+        reach,
+    })
+}
+
 /// The workspace box: a call's `mktemp` lands in the private `/tmp` bound
 /// from the call's own scratch, owner-only, and in neither the worktree
 /// nor the engine's temporary directory.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_boxed_calls_mktemp_lands_in_its_own_private_tmp() {
-    if !can_create_namespace() {
-        skip_boundary_proof(
-            boundary_evidence_required(),
-            "this environment cannot create a bubblewrap namespace",
-        );
+    let Some(Boxable {
+        _dir,
+        root,
+        work,
+        spec,
+        artifacts,
+        reach,
+    }) = boxable()
+    else {
         return;
-    }
-    let (_dir, root, work) = fixture();
-    let (spec, artifacts) = (HandsSpec::default(), artifact_root(&root));
-    let reach = sealed(&spec, &work, &root.join("home"));
+    };
     let (scratch, session) = (root.join("scratch"), root.join("session"));
     let ran = execute_in(
         &require_bwrap().unwrap(),
@@ -97,16 +133,11 @@ fn a_boxed_calls_mktemp_lands_in_its_own_private_tmp() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_boxed_calls_mktemp_file_is_gone_when_the_call_ends_however_it_ends() {
-    if !can_create_namespace() {
-        skip_boundary_proof(
-            boundary_evidence_required(),
-            "this environment cannot create a bubblewrap namespace",
-        );
+    let Some(boxed) = boxable() else {
         return;
-    }
-    let (_dir, root, work) = fixture();
-    let (spec, artifacts) = (HandsSpec::default(), artifact_root(&root));
-    let reach = sealed(&spec, &work, &root.join("home"));
+    };
+    let (root, work, spec) = (&boxed.root, &boxed.work, &boxed.spec);
+    let (artifacts, reach) = (&boxed.artifacts, &boxed.reach);
     let owner = Session::create_under(&root, "test").unwrap();
     let tree = owner.path().to_path_buf();
     let (long, short) = (Duration::from_secs(30), Duration::from_millis(300));
