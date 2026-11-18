@@ -5,6 +5,7 @@
 //! is composed here too, so `engine.rs` keeps only the call site.
 
 use std::collections::BTreeMap;
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -66,27 +67,36 @@ pub(super) enum Unready {
     },
 }
 
-/// Make one private directory of the tree with `make`, then observe it:
-/// one that is not exactly 0700 refuses. Production passes
-/// [`private_dir`], the box's own rule for its
-/// private HOME and `/tmp`, so the umask cannot widen either kind's
-/// (0071 ruling 5); a test passes a maker that leaves the umask's mode.
+/// Make one private directory of the tree, `below` the run's state
+/// `anchor`, with `make`, then observe the directory it opened: one that
+/// is not exactly 0700 refuses. Production passes [`private_dir`], the
+/// box's own rule for its private HOME and `/tmp`, so the umask cannot
+/// widen either kind's (0071 ruling 5), and no link below the anchor is
+/// followed; a test passes a maker that leaves the umask's mode. The
+/// anchor itself is made by its path where it is absent. The mode
+/// is read from the descriptor, never by the path, which a link could
+/// redirect (#1091).
 fn private_with(
-    make: fn(&Path) -> std::io::Result<()>,
+    make: fn(&Path, &Path) -> std::io::Result<OwnedFd>,
     attempt: &str,
-    path: &Path,
+    anchor: &Path,
+    below: &Path,
 ) -> Result<(), Unready> {
+    let path = anchor.join(below);
     let unmade = |cause| Unready::Unmade {
         attempt: attempt.to_string(),
-        path: path.to_path_buf(),
+        path: path.clone(),
         cause,
     };
-    make(path).map_err(unmade)?;
-    let mode = std::fs::symlink_metadata(path).map_err(unmade)?.mode() & 0o7777;
+    // The run's state is trusted as the engine names it, and made if a
+    // fresh folder has none yet; the walk below it follows no link.
+    std::fs::create_dir_all(anchor).map_err(unmade)?;
+    let made = std::fs::File::from(make(anchor, below).map_err(unmade)?);
+    let mode = made.metadata().map_err(unmade)?.mode() & 0o7777;
     if mode != 0o700 {
         return Err(Unready::Unnarrowed {
             attempt: attempt.to_string(),
-            path: path.to_path_buf(),
+            path,
             mode,
         });
     }
@@ -132,7 +142,8 @@ pub(super) fn unboxed(
     ids: AttemptIds<'_>,
     spec: &HandsSpec,
 ) -> Result<Unboxed, Unready> {
-    let root = engine.run_local().join(SEAT_SCRATCH);
+    let anchor = engine.run_local();
+    let root = anchor.join(SEAT_SCRATCH);
     engine
         .store
         .record_seat_tree(&engine.run_id, ids.effect, ids.attempt, &root)
@@ -140,11 +151,15 @@ pub(super) fn unboxed(
             attempt: ids.attempt.to_string(),
             cause,
         })?;
-    let scratch = root.join(ids.attempt);
-    let private_home = scratch.join("home");
-    let private_tmp = scratch.join("tmp");
-    private_with(private_dir, ids.attempt, &private_home)?;
-    private_with(private_dir, ids.attempt, &private_tmp)?;
+    // The anchor is the run's state; every component below it, the scratch
+    // root included, is made or entered without following a link (#1091).
+    let below = Path::new(SEAT_SCRATCH).join(ids.attempt);
+    private_with(private_dir, ids.attempt, &anchor, &below.join("home"))?;
+    private_with(private_dir, ids.attempt, &anchor, &below.join("tmp"))?;
+    let (private_home, private_tmp) = (
+        anchor.join(below.join("home")),
+        anchor.join(below.join("tmp")),
+    );
     let engine_env: BTreeMap<String, String> = std::env::vars().collect();
     let identity = brokkr_protocol::hands::git_facts(&engine.workdir()).identity;
     let env = brokkr_protocol::hands::unboxed_environment(

@@ -449,46 +449,38 @@ fn entry_names(dir: &OwnedFd) -> Result<Vec<CString>, Errno> {
 /// target. The operator's 2026-09-26 ruling covers the tree, and this makes
 /// the change itself not follow.
 fn unseal_at<P: rustix::path::Arg>(dir: impl AsFd, name: P, path: &Path) -> Result<(), TreeError> {
-    set_dir_mode(dir, name, path)
+    io(path, set_dir_mode(dir, name))
 }
 
 /// What an unseal writes: owner read, write and search, and nothing else.
 const UNSEALED: Mode = Mode::from_bits_truncate(0o700);
 
+/// Set the directory `name` in `dir` to exactly 0700 without following a
+/// link at `name`: the house's one no-follow mode setter. The removal walk
+/// unseals through it, and a hands session's private directories are made
+/// owner-only through it (`hands::private_dir`, #1091). It needs no read
+/// bit on `name`, so a directory a umask left 0300 or 0000 is set too.
+///
 /// Linux opens the directory itself with `O_PATH`, needing no read bit, and
 /// changes it through the descriptor's `/proc/self/fd` name: that names the
 /// inode the no-follow open reached, so no later swap can redirect it.
 #[cfg(target_os = "linux")]
-fn set_dir_mode<P: rustix::path::Arg>(
-    dir: impl AsFd,
-    name: P,
-    path: &Path,
-) -> Result<(), TreeError> {
-    let opened = io(
-        path,
-        openat(
-            dir,
-            name,
-            OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-            Mode::empty(),
-        ),
+pub(crate) fn set_dir_mode<P: rustix::path::Arg>(dir: impl AsFd, name: P) -> Result<(), Errno> {
+    let opened = openat(
+        dir,
+        name,
+        OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::empty(),
     )?;
     let named = format!("/proc/self/fd/{}", opened.as_raw_fd());
-    io(path, chmodat(CWD, named, UNSEALED, AtFlags::empty()))
+    chmodat(CWD, named, UNSEALED, AtFlags::empty())
 }
 
 /// macOS's `fchmodat` takes `AT_SYMLINK_NOFOLLOW`, so the final component
 /// is changed without following it and the name needs no second open.
 #[cfg(not(target_os = "linux"))]
-fn set_dir_mode<P: rustix::path::Arg>(
-    dir: impl AsFd,
-    name: P,
-    path: &Path,
-) -> Result<(), TreeError> {
-    io(
-        path,
-        chmodat(dir, name, UNSEALED, AtFlags::SYMLINK_NOFOLLOW),
-    )
+pub(crate) fn set_dir_mode<P: rustix::path::Arg>(dir: impl AsFd, name: P) -> Result<(), Errno> {
+    chmodat(dir, name, UNSEALED, AtFlags::SYMLINK_NOFOLLOW)
 }
 
 /// Run one filesystem call and name `path` in whatever it refuses. One

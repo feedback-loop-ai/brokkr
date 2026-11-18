@@ -230,8 +230,9 @@ fn mode(path: &std::path::Path) -> u32 {
 
 /// The part this binary plays when a umask test re-executes it: alone in
 /// its process, so the umask it sets races no parallel test. The umask is
-/// the role marker's value, in octal, set once the fixture stands and
-/// before the attempt's tree, none of whose directories exists yet. Under
+/// the role marker's value, in octal, set once the fixture and the run's
+/// state stand and before the attempt's tree, none of whose directories
+/// exists yet. Under
 /// it the scratch root the tree makes, the attempt's directory and its
 /// `home/` and `tmp/` are 0700, and a `mktemp` in the seat's shell lands in
 /// its `tmp/`. Run on its own, it plays none.
@@ -245,6 +246,8 @@ fn umask_role() {
     let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
     engine.network_prefix = Some(false);
     let scratch = root(&engine);
+    // The run's state, the walk's anchor, stands as the engine made it.
+    std::fs::create_dir_all(engine.run_local()).unwrap();
     assert!(!scratch.exists(), "the attempt's parents are absent");
     rustix::process::umask(rustix::fs::Mode::from_bits_truncate(umask));
     let unboxed = unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap();
@@ -305,7 +308,8 @@ fn a_link_at_a_private_directory_refuses_and_leaves_its_target_alone() {
     std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
     let path = dir.path().join("tmp");
     std::os::unix::fs::symlink(&target, &path).unwrap();
-    let refused = private_with(private_dir, ATTEMPT, &path).unwrap_err();
+    let below = std::path::Path::new("tmp");
+    let refused = private_with(private_dir, ATTEMPT, dir.path(), below).unwrap_err();
     assert_unmade(&refused, &path);
     let Unready::Unmade { cause, .. } = &refused else {
         unreachable!("assert_unmade matched Unmade")
@@ -324,12 +328,15 @@ fn a_link_at_a_private_directory_refuses_and_leaves_its_target_alone() {
 fn a_private_directory_left_group_writable_refuses() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tmp");
-    let wide = |path: &std::path::Path| {
+    let wide = |anchor: &std::path::Path, below: &std::path::Path| {
         use std::os::unix::fs::PermissionsExt;
-        std::fs::create_dir(path)?;
-        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o775))
+        let path = anchor.join(below);
+        std::fs::create_dir(&path)?;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o775))?;
+        std::fs::File::open(&path).map(std::os::fd::OwnedFd::from)
     };
-    let refused = private_with(wide, ATTEMPT, &path).unwrap_err();
+    let below = std::path::Path::new("tmp");
+    let refused = private_with(wide, ATTEMPT, dir.path(), below).unwrap_err();
     assert!(matches!(
         &refused,
         Unready::Unnarrowed { attempt, path: named, mode: 0o775 }
@@ -344,4 +351,68 @@ fn a_private_directory_left_group_writable_refuses() {
         )
     );
     assert_eq!(mode(&path), 0o775, "not repaired");
+}
+
+/// A directory outside the run's state holding a real `<attempt>/home` and
+/// `<attempt>/tmp` at 0755, and the link planted at `link` to `target`,
+/// one of its directories: what a linked ancestor would redirect the
+/// tree's make into.
+fn outside_tree(link: &std::path::Path, target: &str) -> (tempfile::TempDir, PathBuf) {
+    use std::os::unix::fs::PermissionsExt;
+    let outside = tempfile::tempdir().unwrap();
+    let tree = outside.path().join("scratch").join(ATTEMPT);
+    for name in ["home", "tmp"] {
+        std::fs::create_dir_all(tree.join(name)).unwrap();
+    }
+    for path in [
+        tree.parent().unwrap(),
+        &tree,
+        &tree.join("home"),
+        &tree.join("tmp"),
+    ] {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::fs::create_dir_all(link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(outside.path().join(target), link).unwrap();
+    (outside, tree)
+}
+
+/// #1091 review, F1: a link at any component between the run's state and
+/// the tree's leaf refuses the attempt before anything outside the run's
+/// state changes: the scratch root linked out, then the attempt's own
+/// directory.
+#[test]
+fn a_linked_ancestor_of_the_tree_refuses_and_leaves_the_outside_tree_alone() {
+    let at_attempt = format!("scratch/{ATTEMPT}");
+    for (linked, target) in [
+        (SEAT_SCRATCH, "scratch"),
+        (at_attempt.as_str(), at_attempt.as_str()),
+    ] {
+        let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
+        engine.network_prefix = Some(false);
+        let link = engine.run_local().join(linked);
+        let (_outside, tree) = outside_tree(&link, target);
+        let refused = unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap_err();
+        assert_unmade(&refused, &root(&engine).join(ATTEMPT).join("home"));
+        let Unready::Unmade { cause, .. } = &refused else {
+            unreachable!("assert_unmade matched Unmade")
+        };
+        let refusals = [rustix::io::Errno::NOTDIR, rustix::io::Errno::LOOP];
+        let refusals = refusals.map(|errno| Some(errno.raw_os_error()));
+        assert!(
+            refusals.contains(&cause.raw_os_error()),
+            "{linked}: {cause}"
+        );
+        let outside = [
+            tree.parent().unwrap(),
+            &tree,
+            &tree.join("home"),
+            &tree.join("tmp"),
+        ];
+        assert_eq!(
+            outside.map(mode),
+            [0o755; 4],
+            "{linked}: the outside tree is untouched"
+        );
+    }
 }

@@ -103,10 +103,17 @@ impl Workspace<'_> {
         let workdir = std::path::absolute(self.workdir)?;
         let private_home = scratch.join("home");
         let private_tmp = scratch.join("tmp");
+        // The anchor is the call's session tree, the scratch's parent: no
+        // component from it to either leaf is followed through a link, and
+        // both are made before anything else is written in the scratch. The
+        // anchor is trusted as its caller names it, and made if absent.
+        let anchor = scratch.parent().unwrap_or(scratch);
+        let call = scratch.strip_prefix(anchor).unwrap_or(scratch);
+        std::fs::create_dir_all(anchor)?;
+        session::private_dir(anchor, &call.join("home"))?;
+        session::private_dir(anchor, &call.join("tmp"))?;
         let mut namespace = Namespace::open(Profile::Workspace, spec.network);
         namespace.identity(&scratch.join("etc"))?;
-        session::private_dir(&private_home)?;
-        session::private_dir(&private_tmp)?;
         // U8a: the engine's own facts of the evidence, observed before any
         // mount and never authored; no writable mount may alias it.
         let mut protected = evidence::Protected::observe(self.artifacts, &workdir)?;

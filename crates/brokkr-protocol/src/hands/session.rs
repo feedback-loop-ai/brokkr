@@ -27,11 +27,11 @@
 //! keeps the tree and says why. A tree it would reap but cannot remove
 //! it keeps and says too (#620).
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
-use std::os::fd::{AsFd, BorrowedFd};
-use std::os::unix::fs::DirBuilderExt;
-use std::path::{Path, PathBuf};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{FileType, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
@@ -68,51 +68,70 @@ fn create_lock(path: &Path) -> std::io::Result<File> {
     File::create(path)
 }
 
-/// Make one of a call's private directories in the session's scratch
-/// tree, owner-only whatever the caller's umask (#570). A
-/// `create_dir_all` directory takes the umask's mode: under 002, Ubuntu's
-/// default, the box's `/tmp` and its home would be group-writable 775,
-/// and the capability broker's ancestry guard refuses every plan whose
-/// path walks a group-writable directory. The mode goes to mkdir(2)
-/// itself, which no umask can widen, and the leaf is then set to exactly
-/// 0700, so one that already existed at a wider mode is narrowed too.
-/// The one home of that rule: the box's call scratch and the unboxed
-/// dispatch's seat tree (brokkr-runtime `engine::seat_tree`) both make
-/// their private HOME and TMPDIR here (#1091).
+/// Make one of a call's private directories, `below` the directory
+/// `anchor`, owner-only whatever the caller's umask (#570), and return it
+/// opened, so its caller observes the directory this made and not a name.
+/// A `create_dir_all` directory takes the umask's mode: under 002,
+/// Ubuntu's default, the box's `/tmp` and its home would be
+/// group-writable 775, and the capability broker's ancestry guard refuses
+/// every plan whose path walks a group-writable directory. The one home of
+/// that rule: the box's call scratch, anchored at the call's session tree,
+/// and the unboxed dispatch's seat tree (brokkr-runtime
+/// `engine::seat_tree`), anchored at the run's state, both make their
+/// private HOME and TMPDIR here (#1091).
 ///
-/// Each parent this makes is set to 0700 too, so a umask that masks the
-/// owner's own bits (0177, 0200) cannot leave one it cannot search. No
-/// mode is ever set through a symbolic link: each directory is opened
-/// without following one and set through that handle, so a link planted
-/// at the leaf refuses (`ENOTDIR` on Linux) and its target keeps its mode
-/// (#1091).
-pub fn private_dir(path: &Path) -> std::io::Result<()> {
-    let absent = |parent: &&Path| {
-        !parent.as_os_str().is_empty()
-            && std::fs::symlink_metadata(parent)
-                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-    };
-    let parents: Vec<&Path> = path.ancestors().skip(1).take_while(absent).collect();
-    for parent in parents.into_iter().rev() {
-        match std::fs::DirBuilder::new().mode(0o700).create(parent) {
-            Ok(()) => owner_only(parent)?,
-            // A sibling attempt made it first: it is not this call's to set.
-            Err(raced) if raced.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(cause) => return Err(cause),
-        }
+/// One walk from the anchor (#1091): the anchor is trusted as its caller
+/// names it and opened once; each component of `below` is made in its
+/// parent's descriptor with mkdirat(2) at 0700 and opened from that
+/// descriptor without following a link. A link at any component below
+/// the anchor refuses (`ENOTDIR` on Linux) before anything it reaches is
+/// changed. Each directory this makes is set to exactly 0700 through the
+/// house's no-follow setter ([`tree::set_dir_mode`]) before it is opened
+/// to descend, so a umask that masks the owner's own bits (0177, 0400,
+/// 0777) cannot leave one it cannot search; that setter needs no read bit.
+/// A parent another call made first is left as it stands. The leaf, if it
+/// already stood, is narrowed to 0700 too.
+pub fn private_dir(anchor: &Path, below: &Path) -> std::io::Result<OwnedFd> {
+    let names = below
+        .components()
+        .map(|component| match component {
+            Component::Normal(name) => Ok(name),
+            _ => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                format!(
+                    "'{}' is not a path of names below its anchor",
+                    below.display()
+                ),
+            )),
+        })
+        .collect::<std::io::Result<Vec<&OsStr>>>()?;
+    let mut dir = rustix::fs::open(anchor, DESCEND, Mode::empty()).map_err(said)?;
+    for (at, name) in names.iter().enumerate() {
+        dir = made(&dir, name, at + 1 == names.len())?;
     }
-    match std::fs::DirBuilder::new().mode(0o700).create(path) {
-        Err(cause) if cause.kind() != std::io::ErrorKind::AlreadyExists => Err(cause),
-        _ => owner_only(path),
-    }
+    Ok(dir)
 }
 
-/// Set the directory at `path` to exactly 0700 through a handle opened
-/// without following a link, so the mode reaches only a real directory.
-fn owner_only(path: &Path) -> std::io::Result<()> {
-    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let dir = rustix::fs::open(path, flags, Mode::empty()).map_err(said)?;
-    rustix::fs::fchmod(&dir, Mode::RWXU).map_err(said)
+/// How the walk opens a directory to descend into it: Linux's `O_PATH`
+/// needs no read bit; elsewhere the mode was set to 0700 first.
+#[cfg(target_os = "linux")]
+const DESCEND: OFlags = OFlags::PATH.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
+#[cfg(not(target_os = "linux"))]
+const DESCEND: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::CLOEXEC);
+
+/// One component of [`private_dir`]'s walk: `name` made in `parent` at
+/// 0700 and set to it, or, standing already, set only if it is the
+/// `leaf`; then opened from `parent` without following a link.
+fn made(parent: &OwnedFd, name: &OsStr, leaf: bool) -> std::io::Result<OwnedFd> {
+    match rustix::fs::mkdirat(parent, name, Mode::RWXU) {
+        Ok(()) => tree::set_dir_mode(parent, name).map_err(said)?,
+        Err(Errno::EXIST) if leaf => tree::set_dir_mode(parent, name).map_err(said)?,
+        Err(Errno::EXIST) => {}
+        Err(errno) => return Err(said(errno)),
+    }
+    rustix::fs::openat(parent, name, DESCEND | OFlags::NOFOLLOW, Mode::empty()).map_err(said)
 }
 
 /// An errno in the kernel's words, as `std::io::Error` prints it.

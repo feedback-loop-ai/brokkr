@@ -179,6 +179,33 @@ fn a_boxed_calls_mktemp_file_is_gone_when_the_call_ends_however_it_ends() {
     assert!(!tree.exists(), "the session's end removes its tree");
 }
 
+/// #1091 review, F1: the box's private HOME and `/tmp` are walked from the
+/// call's session tree, the scratch's parent. A call scratch planted as a
+/// link to a directory holding a real `home/` and `tmp/` at 0755 refuses
+/// the box before anything is made or set there: neither mode changes,
+/// and no identity is written into it.
+#[test]
+fn a_linked_call_scratch_refuses_the_box_and_leaves_its_target_alone() {
+    let (_dir, root, work) = fixture();
+    let outside = root.join("outside");
+    let held = [outside.clone(), outside.join("home"), outside.join("tmp")];
+    for path in &held {
+        std::fs::create_dir_all(path).unwrap();
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+    std::os::unix::fs::symlink(&outside, root.join("scratch")).unwrap();
+    let refused = workspace_argv(&HandsSpec::default(), &work, &root).unwrap_err();
+    let refusals = [rustix::io::Errno::NOTDIR, rustix::io::Errno::LOOP];
+    let refusals = refusals.map(|errno| Some(errno.raw_os_error()));
+    assert!(refusals.contains(&refused.raw_os_error()), "{refused}");
+    let modes = held.map(|path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777);
+    assert_eq!(modes, [0o755; 3], "the link's target is untouched");
+    assert_eq!(
+        names(&outside),
+        BTreeSet::from(["home".into(), "tmp".into()])
+    );
+}
+
 /// #1091 review, F5: a bind at `/tmp`, or above it, would be mounted over
 /// the call's private `/tmp` and take the seat's `TMPDIR` from it, so the
 /// box refuses it, whatever its mode, before anything is mounted.
