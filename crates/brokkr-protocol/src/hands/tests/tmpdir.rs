@@ -180,6 +180,142 @@ fn a_boxed_calls_mktemp_file_is_gone_when_the_call_ends_however_it_ends() {
     assert!(!tree.exists(), "the session's end removes its tree");
 }
 
+/// The part marker of the call's umask role (#1091 ar3): its value, in
+/// octal, is the umask the role makes its session and call under.
+#[cfg(target_os = "linux")]
+const CALL_UMASK_ROLE: &str = "BROKKR_HANDS_CALL_UMASK_ROLE";
+
+/// The modes of `paths`, in octal, as one line.
+#[cfg(target_os = "linux")]
+fn modes(paths: &[PathBuf]) -> String {
+    let mode = |path: &PathBuf| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    let modes: Vec<String> = paths
+        .iter()
+        .map(|path| format!("{:o}", mode(path)))
+        .collect();
+    modes.join(" ")
+}
+
+/// The part this binary plays when [`played_under`] re-executes it: alone
+/// in its process, so the umask it sets races no parallel test. Under the
+/// umask its marker names, set once the fixture stands, it makes a session
+/// and runs a real boxed call. Once the box holds its handles, the
+/// session, the call's scratch and its home and tmp are read: each is
+/// 0700. The call's `mktemp` lands in the box's `/tmp`. Run on its own, it
+/// plays none.
+#[cfg(target_os = "linux")]
+#[test]
+#[ignore = "played only when a test re-executes this binary"]
+fn call_umask_role() {
+    let Some(umask) = std::env::var_os(CALL_UMASK_ROLE) else {
+        return;
+    };
+    let umask = u32::from_str_radix(umask.to_str().unwrap(), 8).unwrap();
+    let Some(boxed) = boxable() else {
+        return;
+    };
+    let seen = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+    let (record, root) = (seen.clone(), boxed.root.clone());
+    rustix::process::umask(rustix::fs::Mode::from_bits_truncate(umask));
+    let owner = Session::create_under(&root, "umask");
+    let tree = owner.as_ref().map(|owner| owner.path().to_path_buf());
+    let at = tree.clone().unwrap_or_default();
+    super::super::sealed::OPENED.set(Some(Box::new(move || {
+        let call = std::fs::read_dir(&at).unwrap().flatten();
+        let call = call
+            .map(|entry| entry.path())
+            .find(|path| path.is_dir())
+            .unwrap();
+        let paths = [
+            at.clone(),
+            call.clone(),
+            call.join("home"),
+            call.join("tmp"),
+        ];
+        *record.borrow_mut() = modes(&paths);
+    })));
+    let (spec, work, long) = (&boxed.spec, &boxed.work, Duration::from_secs(30));
+    let ran = tree.map(|tree| {
+        execute(
+            spec,
+            work,
+            &boxed.artifacts,
+            &boxed.reach,
+            &tree,
+            MKTEMP,
+            long,
+        )
+    });
+    rustix::process::umask(rustix::fs::Mode::from_bits_truncate(0o022));
+    let ran = ran.unwrap().unwrap();
+    assert_eq!(ran.exit_code, 0, "under {umask:o}: {}", ran.render());
+    made_under(&ran.stdout, "/tmp");
+    assert_eq!(*seen.borrow(), "700 700 700 700", "under umask {umask:o}");
+}
+
+/// [`call_umask_role`] played under `umask`, only in the child this execs;
+/// libtest's `--exact` with no match exits 0 with nothing run, so
+/// "1 passed" is the proof the role ran.
+#[cfg(target_os = "linux")]
+fn played_under(umask: &str) {
+    let exact = "hands::tests::tmpdir::call_umask_role";
+    let seen = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", exact, "--ignored", "--nocapture"])
+        .env(CALL_UMASK_ROLE, umask)
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&seen.stdout);
+    let err = String::from_utf8_lossy(&seen.stderr);
+    assert!(seen.status.success(), "under {umask}: {out}{err}");
+    assert!(out.contains("1 passed"), "the role ran: {out}");
+}
+
+/// #1091 ar3, G3: a real boxed call makes its session, its call scratch
+/// and the scratch's home and tmp owner-only, and its `mktemp` lands in the
+/// box's `/tmp`, under every umask: none, Ubuntu's 002, one that masks the
+/// owner's read, and every bit.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_boxed_call_makes_its_session_and_scratch_owner_only_under_every_umask() {
+    for umask in ["000", "002", "400", "777"] {
+        played_under(umask);
+    }
+}
+
+/// #1091 ar3, G3: a call whose scratch cannot be made in its session, a
+/// session its owner cannot write, refuses in the scratch's own words
+/// before any box is built, and nothing is made.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_call_whose_scratch_cannot_be_made_refuses_in_its_own_words() {
+    let Some(boxed) = boxable() else {
+        return;
+    };
+    let session = boxed.root.join("session");
+    std::fs::create_dir(&session).unwrap();
+    std::fs::set_permissions(&session, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let (spec, long) = (&boxed.spec, Duration::from_secs(30));
+    let ran = execute(
+        spec,
+        &boxed.work,
+        &boxed.artifacts,
+        &boxed.reach,
+        &session,
+        MKTEMP,
+        long,
+    );
+    let refused = ran.unwrap_err();
+    let (head, tail) = (
+        format!("hands call scratch '{}/call-", session.display()),
+        "' could not be made in its session: Permission denied (os error 13)",
+    );
+    assert!(
+        refused.starts_with(&head) && refused.ends_with(tail),
+        "{refused}"
+    );
+    assert_eq!(names(&session), BTreeSet::new(), "nothing made");
+}
+
 /// How a test replaces the call's checked `tmp` once the box holds its
 /// handles: by another directory, or by a link to one.
 #[cfg(target_os = "linux")]

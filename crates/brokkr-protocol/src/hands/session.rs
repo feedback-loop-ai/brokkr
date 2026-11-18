@@ -316,6 +316,24 @@ impl From<InWorktree> for String {
     }
 }
 
+/// Why a box call is refused before its box is built: its scratch could
+/// not be made in its session by the walk (#1091 ar3).
+#[derive(Debug, Error)]
+#[error("hands call scratch '{}' could not be made in its session: {cause}", path.display())]
+pub(crate) struct ScratchUnmade {
+    pub(crate) path: PathBuf,
+    #[source]
+    pub(crate) cause: std::io::Error,
+}
+
+/// The hands boundary reports in text; this is where the refusal
+/// becomes it, once.
+impl From<ScratchUnmade> for String {
+    fn from(refused: ScratchUnmade) -> String {
+        refused.to_string()
+    }
+}
+
 /// Admit a session tree, or the temporary directory one will be made in,
 /// only where it stands outside `workdir` or under its run state, each
 /// compared as it resolves; one that does not stand yet is compared as
@@ -390,9 +408,14 @@ impl Session {
         );
         // Built under a name `owner_pid` rejects, so no reaper considers
         // the tree before its lock is held, and renamed into place after.
-        let staged = tmp.join(format!("{STAGING}{name}"));
+        let staging = format!("{STAGING}{name}");
+        let staged = tmp.join(&staging);
         let dir = tmp.join(name);
-        std::fs::create_dir_all(&staged)?;
+        // The temporary directory is the engine's, trusted as named and
+        // made if absent; the tree is made in it by the walk, owner-only
+        // through its descriptor whatever the umask (#1091 ar3).
+        std::fs::create_dir_all(tmp)?;
+        private_dir(tmp, Path::new(&staging), Existing::Narrow)?;
         let lock_file = create(&staged.join(LOCK)).inspect_err(|_| {
             // The directory removed is the one this call made a line
             // above, under a name `owner_pid` rejects, so no reaper

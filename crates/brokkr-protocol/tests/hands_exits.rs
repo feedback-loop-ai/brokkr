@@ -137,7 +137,8 @@ fn run_boxed_returns_the_exit_code_of_the_box() {
 /// A session tree that cannot be made refuses the box before it spawns,
 /// in the session's own words (#415). The engine's `TMPDIR` stands
 /// outside the worktree, so the worktree refusal (#1091) is not what
-/// answers.
+/// answers. It is a plain file, so making it, the walk's anchor, is
+/// refused before the tree is walked into it (#1091 ar3).
 #[test]
 fn run_boxed_refuses_when_its_session_cannot_be_made() {
     let mut env = EnvGuard::lock();
@@ -157,7 +158,7 @@ fn run_boxed_refuses_when_its_session_cannot_be_made() {
             None,
             &command("0")
         ),
-        Err("hands session: Not a directory (os error 20)".to_string())
+        Err("hands session: File exists (os error 17)".to_string())
     );
 }
 

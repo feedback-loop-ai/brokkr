@@ -620,8 +620,17 @@ pub fn execute(
 ) -> Result<Executed, String> {
     session::outside_the_change_set(session, workdir)?;
     let bwrap = require_bwrap_for(spec)?;
-    let scratch = session.join(format!("call-{}", uuid::Uuid::new_v4()));
-    io_context(std::fs::create_dir_all(&scratch), "scratch")?;
+    // The call's scratch is made by the walk from its session, owner-only
+    // whatever the umask (#1091 ar3); its home and tmp are walked into it.
+    // The session is the caller's anchor, trusted as named, made if absent.
+    let call = format!("call-{}", uuid::Uuid::new_v4());
+    let scratch = session.join(&call);
+    let made = std::fs::create_dir_all(session)
+        .and_then(|()| session::private_dir(session, Path::new(&call), session::Existing::Narrow));
+    made.map_err(|cause| session::ScratchUnmade {
+        path: scratch.clone(),
+        cause,
+    })?;
     let identity = git_identity(workdir);
     let result = execute_in(
         &bwrap, spec, workdir, artifacts, sealed, &scratch, session, &identity, command, timeout,

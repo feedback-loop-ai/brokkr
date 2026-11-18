@@ -339,11 +339,19 @@ fn identity_target(name: &str) -> String {
     format!("/etc/{name}")
 }
 
-/// Write the generated identity into `etc`.
+/// Write the generated identity into `etc`, made in its parent by the walk
+/// at 0700 and each file set to 0644 through its own handle, so the box
+/// can read them whatever the umask (#1091 ar3).
 fn generate(etc: &Path, resolver: Resolver) -> std::io::Result<()> {
-    std::fs::create_dir_all(etc)?;
+    use std::io::Write;
+    use std::os::unix::fs::PermissionsExt;
+    let below = Path::new(etc.file_name().unwrap_or_default());
+    let narrow = super::session::Existing::Narrow;
+    super::session::private_dir(etc.parent().unwrap_or(etc), below, narrow)?;
     for (name, text) in generated(resolver) {
-        std::fs::write(etc.join(name), text)?;
+        let mut file = std::fs::File::create(etc.join(name))?;
+        file.set_permissions(std::fs::Permissions::from_mode(0o644))?;
+        file.write_all(text.as_bytes())?;
     }
     Ok(())
 }
