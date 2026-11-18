@@ -610,7 +610,8 @@ fn rendered(bytes: &[u8], truncated: bool) -> String {
 
 /// Run one `bash -lc <command>` inside the box, bounded in time and
 /// output, built from the reach `sealed` (U8a2c). This call's scratch is
-/// removed afterwards; `session` is the caller's.
+/// removed afterwards; `session` is the caller's, and a session inside
+/// `workdir` but outside its run state is refused first (#1091).
 pub fn execute(
     spec: &HandsSpec,
     workdir: &Path,
@@ -620,6 +621,7 @@ pub fn execute(
     command: &str,
     timeout: Duration,
 ) -> Result<Executed, String> {
+    session::outside_the_change_set(session, workdir)?;
     let bwrap = require_bwrap_for(spec)?;
     let scratch = session.join(format!("call-{}", uuid::Uuid::new_v4()));
     io_context(std::fs::create_dir_all(&scratch), "scratch")?;
@@ -705,7 +707,8 @@ pub fn execute_in(
 /// dispatch. Returns the child's exit code. The box is single-shot, so
 /// its overlay binds write to RAM (`OverlayWrites::Ram`) and its session
 /// holds only the call's scratch (#504). It is built from the reach
-/// `sealed` (U8a2c).
+/// `sealed` (U8a2c). A temporary directory inside `workdir` but outside
+/// its run state is refused before the session is made (#1091).
 pub fn run_boxed(
     spec: &HandsSpec,
     workdir: &Path,
@@ -714,8 +717,10 @@ pub fn run_boxed(
     bundle_root: Option<&Path>,
     command: &[String],
 ) -> Result<i32, String> {
+    let tmp = std::env::temp_dir();
+    session::outside_the_change_set(&tmp, workdir)?;
     let bwrap = require_bwrap_for(spec)?;
-    let session = Session::create("exec")?;
+    let session = Session::create_under(&tmp, "exec")?;
     let identity = git_identity(workdir);
     run_boxed_in(
         &bwrap,

@@ -207,6 +207,32 @@ fn a_linked_call_scratch_refuses_the_box_and_leaves_its_target_alone() {
     );
 }
 
+/// #1091 ar2 review, F4: a box call whose session tree stands in its
+/// worktree, outside the run's ignored state (an engine `TMPDIR` that is
+/// an ordinary directory of the worktree), refuses before anything is
+/// made, so the box's live backing files are never in the change set.
+#[test]
+fn a_box_call_whose_session_tree_is_in_the_worktree_refuses_before_making_anything() {
+    let (_dir, root, work) = fixture();
+    let session = work.join("tmp").join("brokkr-hands-serve");
+    std::fs::create_dir_all(&session).unwrap();
+    let (spec, artifacts) = (HandsSpec::default(), artifact_root(&root));
+    let reach = sealed(&spec, &work, &root.join("home"));
+    let long = Duration::from_secs(30);
+    let refused = execute(&spec, &work, &artifacts, &reach, &session, MKTEMP, long).unwrap_err();
+    assert_eq!(
+        refused,
+        format!(
+            "hands session tree '{}' stands inside the worktree '{}' and outside its .forge/, \
+             where a seat's change could include it; give the engine a TMPDIR outside the \
+             worktree",
+            session.display(),
+            work.display()
+        )
+    );
+    assert_eq!(names(&session), BTreeSet::new(), "no call scratch is made");
+}
+
 /// A spec of the one bind `path`, at `mode`.
 fn one_bind(path: &str, mode: BindMode) -> HandsSpec {
     let bind = Bind {

@@ -130,10 +130,13 @@ fn hands_serve_lists_one_tool_and_runs_it_in_the_box() {
 
 /// A `hands serve` whose temporary directory is `tmp`, answering: its
 /// session tree exists and its signal handler stands. Returns the server
-/// and its tree.
+/// and its tree. Its worktree is `tmp/work`, so its session tree stands
+/// beside the worktree, never in it (#1091).
 fn serving(tmp: &Path) -> (std::process::Child, PathBuf) {
     let artifacts = artifact_root(&tmp.join("state"));
-    let (work_arg, root_arg) = (tmp.to_str().unwrap(), artifacts.to_str().unwrap());
+    let work = tmp.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let (work_arg, root_arg) = (work.to_str().unwrap(), artifacts.to_str().unwrap());
     let mut server = Command::new(brokkr_bin())
         .args([
             "hands",
@@ -143,7 +146,7 @@ fn serving(tmp: &Path) -> (std::process::Child, PathBuf) {
             "--artifacts",
             root_arg,
             "--reach",
-            &reach(tmp),
+            &reach(&work),
         ])
         .env("TMPDIR", tmp)
         .stdin(Stdio::piped())

@@ -1033,3 +1033,49 @@ fn private_dir_walks_only_names_below_an_anchor_it_can_write() {
         "nothing made for a refused path"
     );
 }
+
+/// #1091 ar2 review, F4: a session tree inside the call's worktree is
+/// admitted only under its ignored run state; one outside the worktree is
+/// admitted too. An unignored directory in the worktree refuses, whether
+/// it stands or not yet, each compared as it resolves.
+#[test]
+fn a_session_tree_in_the_worktree_is_admitted_only_under_its_run_state() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let work = root.join("work");
+    for made in [work.join("tmp"), work.join(".forge/tmp"), root.join("tmp")] {
+        std::fs::create_dir_all(made).unwrap();
+    }
+    assert_eq!(
+        outside_the_change_set(&work.join(".forge/tmp"), &work),
+        Ok(())
+    );
+    assert_eq!(outside_the_change_set(&root.join("tmp"), &work), Ok(()));
+    for (tree, named) in [
+        (work.join("tmp"), work.join("tmp")),
+        (work.join("tmp/not-yet"), work.join("tmp/not-yet")),
+        (root.join("work/./tmp"), work.join("tmp")),
+    ] {
+        let refused = outside_the_change_set(&tree, &work).unwrap_err();
+        assert_eq!(
+            refused,
+            InWorktree {
+                tree: named.clone(),
+                workdir: work.clone()
+            },
+            "{}",
+            tree.display()
+        );
+    }
+    let refused = outside_the_change_set(&work.join("tmp"), &work).unwrap_err();
+    assert_eq!(
+        String::from(refused),
+        format!(
+            "hands session tree '{}' stands inside the worktree '{}' and outside its .forge/, \
+             where a seat's change could include it; give the engine a TMPDIR outside the \
+             worktree",
+            work.join("tmp").display(),
+            work.display()
+        )
+    );
+}

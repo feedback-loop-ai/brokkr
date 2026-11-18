@@ -134,6 +134,51 @@ fn made(parent: &OwnedFd, name: &OsStr, leaf: bool) -> std::io::Result<OwnedFd> 
     rustix::fs::openat(parent, name, DESCEND | OFlags::NOFOLLOW, Mode::empty()).map_err(said)
 }
 
+/// The run's state in a worktree, which Git ignores (`.gitignore`'s
+/// `/.forge/`): the one place inside a worktree a session tree may stand.
+/// brokkr-runtime names the same directory `places::LIBRARY_STATE`.
+const RUN_STATE: &str = ".forge";
+
+/// Why a box call is refused before anything is made: its session tree
+/// would stand inside the call's worktree and outside its run state, so a
+/// seat's change could include the box's live backing files (#1091).
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error(
+    "hands session tree '{}' stands inside the worktree '{}' and outside its {RUN_STATE}/, where \
+     a seat's change could include it; give the engine a TMPDIR outside the worktree",
+    tree.display(),
+    workdir.display()
+)]
+pub(crate) struct InWorktree {
+    tree: PathBuf,
+    workdir: PathBuf,
+}
+
+/// The call's worktree and the hands boundary report in text; this is
+/// where the refusal becomes it, once.
+impl From<InWorktree> for String {
+    fn from(refused: InWorktree) -> String {
+        refused.to_string()
+    }
+}
+
+/// Admit a session tree, or the temporary directory one will be made in,
+/// only where it stands outside `workdir` or under its run state, each
+/// compared as it resolves; one that does not stand yet is compared as
+/// spelled, made absolute.
+pub(crate) fn outside_the_change_set(tree: &Path, workdir: &Path) -> Result<(), InWorktree> {
+    let real = |path: &Path| {
+        std::fs::canonicalize(path)
+            .or_else(|_| std::path::absolute(path))
+            .unwrap_or_default()
+    };
+    let (tree, workdir) = (real(tree), real(workdir));
+    if tree.starts_with(&workdir) && !tree.starts_with(workdir.join(RUN_STATE)) {
+        return Err(InWorktree { tree, workdir });
+    }
+    Ok(())
+}
+
 /// An errno in the kernel's words, as `std::io::Error` prints it.
 fn said(errno: Errno) -> std::io::Error {
     std::io::Error::from_raw_os_error(errno.raw_os_error())
