@@ -297,8 +297,13 @@ fn a_bind_whose_destination_covers_the_private_tmp_is_refused_by_type() {
             }
         );
     }
-    let argv = bound(&one_bind("/tmp/x", BindMode::Ro), None).unwrap();
-    assert!(argv.iter().any(|part| part == "/tmp/x"), "{argv:?}");
+    // A bind whose source is absent is not mounted, so the one below
+    // `/tmp` is a directory this test makes there, not a name it hopes for.
+    let made = tempfile::Builder::new().tempdir_in("/tmp").unwrap();
+    let below = Path::new("/tmp").join(made.path().file_name().unwrap());
+    let below = below.to_str().unwrap();
+    let argv = bound(&one_bind(below, BindMode::Ro), None).unwrap();
+    assert!(argv.iter().any(|part| part == below), "{argv:?}");
 }
 
 /// A bind whose spelling expands to no absolute path, under an empty HOME,
