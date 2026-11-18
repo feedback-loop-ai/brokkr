@@ -296,6 +296,15 @@ fn the_unboxed_trees_home_and_tmp_are_owner_only_under_umask_177() {
     played_under("177");
 }
 
+/// and ones that mask the owner's own read, or every bit, which leave each
+/// directory mkdir(2) makes 0300 or 0000: the walk sets its mode without
+/// a read bit before it opens one to descend (#1091 ar2 review, F3).
+#[test]
+fn the_unboxed_trees_home_and_tmp_are_owner_only_under_umask_400_and_777() {
+    played_under("400");
+    played_under("777");
+}
+
 /// #1091 review, F1: a link planted at a private directory's place is
 /// refused before any mode is set, so its target keeps its own: the
 /// production maker opens the leaf without following it.
