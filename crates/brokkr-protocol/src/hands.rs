@@ -627,7 +627,7 @@ pub fn execute(
     let result = execute_in(
         &bwrap, spec, workdir, artifacts, sealed, &scratch, session, &identity, command, timeout,
     );
-    let _ = std::fs::remove_dir_all(&scratch);
+    let _ = crate::tree::remove_tree(&scratch);
     result
 }
 

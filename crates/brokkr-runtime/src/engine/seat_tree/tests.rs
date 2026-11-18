@@ -228,25 +228,30 @@ fn mode(path: &std::path::Path) -> u32 {
     std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
 }
 
-/// The part this binary plays when
-/// `the_unboxed_trees_home_and_tmp_are_owner_only_under_umask_002`
-/// re-executes it: alone in its process, so the umask it sets races no
-/// parallel test. Under 002 the tree's `home/` and `tmp/` are 0700, and a
-/// `mktemp` in the seat's shell lands in its `tmp/`. Run on its own, it
-/// plays none.
+/// The part this binary plays when a umask test re-executes it: alone in
+/// its process, so the umask it sets races no parallel test. The umask is
+/// the role marker's value, in octal, set once the fixture stands and
+/// before the attempt's tree, none of whose directories exists yet. Under
+/// it the scratch root the tree makes, the attempt's directory and its
+/// `home/` and `tmp/` are 0700, and a `mktemp` in the seat's shell lands in
+/// its `tmp/`. Run on its own, it plays none.
 #[test]
 #[ignore = "played only when a test re-executes this binary"]
 fn umask_role() {
-    if std::env::var_os(UMASK_ROLE).is_none() {
+    let Some(umask) = std::env::var_os(UMASK_ROLE) else {
         return;
-    }
-    rustix::process::umask(rustix::fs::Mode::from_bits_truncate(0o002));
+    };
+    let umask = u32::from_str_radix(umask.to_str().unwrap(), 8).unwrap();
     let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
     engine.network_prefix = Some(false);
+    let scratch = root(&engine);
+    assert!(!scratch.exists(), "the attempt's parents are absent");
+    rustix::process::umask(rustix::fs::Mode::from_bits_truncate(umask));
     let unboxed = unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap();
-    let tree = root(&engine).join(ATTEMPT);
-    let modes = [mode(&tree.join("home")), mode(&tree.join("tmp"))];
-    assert_eq!(modes, [0o700, 0o700], "owner-only under umask 002");
+    let tree = scratch.join(ATTEMPT);
+    let made = [&scratch, &tree, &tree.join("home"), &tree.join("tmp")];
+    let modes = made.map(|path| mode(path));
+    assert_eq!(modes, [0o700; 4], "owner-only under umask {umask:o}");
     let out = std::process::Command::new("/bin/sh")
         .args(["-c", "mktemp"])
         .env_clear()
@@ -258,21 +263,59 @@ fn umask_role() {
     assert_eq!(made.parent(), Some(tree.join("tmp").as_path()));
 }
 
-/// #1091: the unboxed seat's private HOME and TMPDIR are 0700 under any
-/// umask, as the box's are. The umask is 002 only in the child this test
-/// execs; libtest's `--exact` with no match exits 0 with nothing run, so
+/// [`umask_role`] played under `umask`, only in the child this execs;
+/// libtest's `--exact` with no match exits 0 with nothing run, so
 /// "1 passed" is the proof the role ran.
-#[test]
-fn the_unboxed_trees_home_and_tmp_are_owner_only_under_umask_002() {
+fn played_under(umask: &str) {
     let exact = "engine::seat_tree::tests::umask_role";
     let seen = std::process::Command::new(std::env::current_exe().unwrap())
         .args(["--exact", exact, "--ignored"])
-        .env(UMASK_ROLE, "1")
+        .env(UMASK_ROLE, umask)
         .output()
         .unwrap();
     let out = String::from_utf8_lossy(&seen.stdout);
     assert!(seen.status.success(), "{out}");
     assert!(out.contains("1 passed"), "the role ran: {out}");
+}
+
+/// #1091: the unboxed seat's private HOME and TMPDIR are 0700 under any
+/// umask, as the box's are: Ubuntu's 002, which would leave them
+/// group-writable,
+#[test]
+fn the_unboxed_trees_home_and_tmp_are_owner_only_under_umask_002() {
+    played_under("002");
+}
+
+/// and one that masks the owner's own bits, which would leave a parent
+/// the tree makes unsearchable and a leaf 0600 (#1091 review, F2).
+#[test]
+fn the_unboxed_trees_home_and_tmp_are_owner_only_under_umask_177() {
+    played_under("177");
+}
+
+/// #1091 review, F1: a link planted at a private directory's place is
+/// refused before any mode is set, so its target keeps its own: the
+/// production maker opens the leaf without following it.
+#[test]
+fn a_link_at_a_private_directory_refuses_and_leaves_its_target_alone() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("operators");
+    std::fs::create_dir(&target).unwrap();
+    std::fs::set_permissions(&target, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = dir.path().join("tmp");
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    let refused = private_with(private_dir, ATTEMPT, &path).unwrap_err();
+    assert_unmade(&refused, &path);
+    let Unready::Unmade { cause, .. } = &refused else {
+        unreachable!("assert_unmade matched Unmade")
+    };
+    // Linux answers a link opened `O_DIRECTORY | O_NOFOLLOW` with
+    // `ENOTDIR`; `O_NOFOLLOW`'s own answer is `ELOOP`.
+    let refusals = [rustix::io::Errno::NOTDIR, rustix::io::Errno::LOOP];
+    let refusals = refusals.map(|errno| Some(errno.raw_os_error()));
+    assert!(refusals.contains(&cause.raw_os_error()), "{cause}");
+    assert_eq!(mode(&target), 0o755, "the link's target is untouched");
 }
 
 /// #1091: a private directory left wider than 0700 refuses the attempt

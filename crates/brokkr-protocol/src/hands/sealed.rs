@@ -302,7 +302,9 @@ fn source(path: &Path) -> Source {
 /// ([`Hidden::pin`]). Last, after every writable mount, the store is hidden
 /// wherever the box shows it ([`Hidden::hide`]); what was observed is
 /// returned, to be observed again once the argv is final
-/// ([`Hidden::confirm`]).
+/// ([`Hidden::confirm`]). A bind at `/tmp` or above it is refused before
+/// anything is mounted: mounted after the call's private `/tmp`, it would
+/// cover it, and the seat's `TMPDIR` would be the bind's (#1091).
 pub(super) fn mount_binds(
     namespace: &mut Namespace,
     protected: &mut Protected,
@@ -311,6 +313,13 @@ pub(super) fn mount_binds(
     seen: (&Path, Option<&Path>),
     writes: OverlayWrites<'_>,
 ) -> std::io::Result<Hidden> {
+    let tmp = Path::new("/tmp");
+    if let Some(bind) = spec.binds.iter().find(|bind| tmp.starts_with(&bind.path)) {
+        return Err(std::io::Error::other(format!(
+            "hands.binds entry '{}' covers the call's private /tmp",
+            bind.path
+        )));
+    }
     let root = (protected.held(), protected.ancestors());
     let store = Hidden::observe(spec, sealed, seen, root)?;
     store.pin_worktree(namespace);

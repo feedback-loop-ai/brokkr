@@ -30,7 +30,7 @@
 use std::fmt;
 use std::fs::File;
 use std::os::fd::{AsFd, BorrowedFd};
-use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{FileType, FlockOperation, Mode, OFlags};
@@ -79,12 +79,40 @@ fn create_lock(path: &Path) -> std::io::Result<File> {
 /// The one home of that rule: the box's call scratch and the unboxed
 /// dispatch's seat tree (brokkr-runtime `engine::seat_tree`) both make
 /// their private HOME and TMPDIR here (#1091).
+///
+/// Each parent this makes is set to 0700 too, so a umask that masks the
+/// owner's own bits (0177, 0200) cannot leave one it cannot search. No
+/// mode is ever set through a symbolic link: each directory is opened
+/// without following one and set through that handle, so a link planted
+/// at the leaf refuses (`ENOTDIR` on Linux) and its target keeps its mode
+/// (#1091).
 pub fn private_dir(path: &Path) -> std::io::Result<()> {
-    std::fs::DirBuilder::new()
-        .recursive(true)
-        .mode(0o700)
-        .create(path)?;
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700))
+    let absent = |parent: &&Path| {
+        !parent.as_os_str().is_empty()
+            && std::fs::symlink_metadata(parent)
+                .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    };
+    let parents: Vec<&Path> = path.ancestors().skip(1).take_while(absent).collect();
+    for parent in parents.into_iter().rev() {
+        match std::fs::DirBuilder::new().mode(0o700).create(parent) {
+            Ok(()) => owner_only(parent)?,
+            // A sibling attempt made it first: it is not this call's to set.
+            Err(raced) if raced.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(cause) => return Err(cause),
+        }
+    }
+    match std::fs::DirBuilder::new().mode(0o700).create(path) {
+        Err(cause) if cause.kind() != std::io::ErrorKind::AlreadyExists => Err(cause),
+        _ => owner_only(path),
+    }
+}
+
+/// Set the directory at `path` to exactly 0700 through a handle opened
+/// without following a link, so the mode reaches only a real directory.
+fn owner_only(path: &Path) -> std::io::Result<()> {
+    let flags = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let dir = rustix::fs::open(path, flags, Mode::empty()).map_err(said)?;
+    rustix::fs::fchmod(&dir, Mode::RWXU).map_err(said)
 }
 
 /// An errno in the kernel's words, as `std::io::Error` prints it.
