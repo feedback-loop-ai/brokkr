@@ -88,6 +88,52 @@ fn a_boxed_calls_mktemp_lands_in_its_own_private_tmp() {
     assert!(made.iter().all(|name| !host.join(name).exists()));
 }
 
+/// The box's acceptance: a call's `mktemp` succeeds, and when the call
+/// ends, by its own end, a kill inside it or its deadline's kill, its
+/// private tmp goes with the call's scratch, leaving the session's tree
+/// only its lock; the tree goes when the session ends. A SIGKILLed owner's
+/// tree is the hands reaper's (`hands::a_killed_calls_mktemp_file_is_reaped_with_its_servers_tree`,
+/// brokkr-cli).
+#[cfg(target_os = "linux")]
+#[test]
+fn a_boxed_calls_mktemp_file_is_gone_when_the_call_ends_however_it_ends() {
+    if !can_create_namespace() {
+        skip_boundary_proof(
+            boundary_evidence_required(),
+            "this environment cannot create a bubblewrap namespace",
+        );
+        return;
+    }
+    let (_dir, root, work) = fixture();
+    let (spec, artifacts) = (HandsSpec::default(), artifact_root(&root));
+    let reach = sealed(&spec, &work, &root.join("home"));
+    let owner = Session::create_under(&root, "test").unwrap();
+    let tree = owner.path().to_path_buf();
+    let (long, short) = (Duration::from_secs(30), Duration::from_millis(300));
+    let ends = [
+        (MKTEMP, long, 0, false),
+        ("mktemp && kill -9 $$", long, 137, false),
+        ("mktemp && sleep 5", short, 124, true),
+    ];
+    for (command, timeout, code, timed_out) in ends {
+        let ran = execute(&spec, &work, &artifacts, &reach, &tree, command, timeout).unwrap();
+        assert_eq!(
+            (ran.exit_code, ran.timed_out),
+            (code, timed_out),
+            "{command}: {}",
+            ran.render()
+        );
+        let left = names(&tree);
+        assert_eq!(
+            left,
+            BTreeSet::from([".owner.lock".to_string()]),
+            "{command}"
+        );
+    }
+    drop(owner);
+    assert!(!tree.exists(), "the session's end removes its tree");
+}
+
 /// The unboxed dispatch, under `harness` and `open`: `mktemp` lands in
 /// the temporary directory its caller made for the attempt, which
 /// [`unboxed_environment`] names, never the engine's own. Not confined to

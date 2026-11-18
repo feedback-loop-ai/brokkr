@@ -272,6 +272,55 @@ fn a_killed_servers_tree_is_reaped_at_the_next_start_and_a_live_ones_kept() {
     assert!(!live_tree.exists(), "SIGTERM removes the server's own tree");
 }
 
+/// The first file `mktemp` made in a call's private tmp under a server's
+/// `tree`, once one stands: the call's scratch is `call-<uuid>`.
+fn a_calls_temporary_file(tree: &Path) -> Option<PathBuf> {
+    let calls = std::fs::read_dir(tree).ok()?.flatten();
+    let tmps = calls.filter(|call| call.file_name().to_string_lossy().starts_with("call-"));
+    let made = tmps.filter_map(|call| std::fs::read_dir(call.path().join("tmp")).ok());
+    let mut made = made.flatten().flatten();
+    made.find(|file| file.file_name().to_string_lossy().starts_with("tmp."))
+        .map(|file| file.path())
+}
+
+/// #1091, the kill: a server SIGKILLed while its call's `mktemp` file
+/// stands in the call's private tmp leaves both in the server's tree, and
+/// the next start's hands reaper, the one that reaps every dead session,
+/// removes the tree and the file with it.
+#[test]
+fn a_killed_calls_mktemp_file_is_reaped_with_its_servers_tree() {
+    if !can_create_namespace() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut server, tree) = serving(tmp.path());
+    let call = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"workspace","arguments":{"command":"mktemp && sleep 60","timeoutMs":120000}}}"#;
+    writeln!(server.stdin.as_mut().unwrap(), "{call}").unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let made = loop {
+        if let Some(made) = a_calls_temporary_file(&tree) {
+            break made;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no mktemp file in {tree:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    server.kill().unwrap();
+    server.wait().unwrap();
+    assert!(made.is_file(), "SIGKILL runs no cleanup");
+
+    let started = start_run(tmp.path(), &reap_bundle(tmp.path()));
+    let stderr = String::from_utf8_lossy(&started.stderr);
+    let reaped = format!(
+        "hands: reaped {}: its owner is dead and holds no lock",
+        tree.display()
+    );
+    assert_eq!(stderr.lines().nth(1), Some(reaped.as_str()), "{stderr}");
+    assert!(!made.exists() && !tree.exists(), "the reaper took both");
+}
+
 /// #468: a hostile tree name reaches the terminal through the same safe
 /// renderer as every other operator-facing line. A directory planted
 /// under a shared `TMPDIR` whose name carries ESC, bidi, CR or LF bytes
