@@ -76,7 +76,10 @@ fn create_lock(path: &Path) -> std::io::Result<File> {
 /// path walks a group-writable directory. The mode goes to mkdir(2)
 /// itself, which no umask can widen, and the leaf is then set to exactly
 /// 0700, so one that already existed at a wider mode is narrowed too.
-pub(super) fn private_dir(path: &Path) -> std::io::Result<()> {
+/// The one home of that rule: the box's call scratch and the unboxed
+/// dispatch's seat tree (brokkr-runtime `engine::seat_tree`) both make
+/// their private HOME and TMPDIR here (#1091).
+pub fn private_dir(path: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)

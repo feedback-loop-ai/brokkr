@@ -5,9 +5,10 @@
 //! is composed here too, so `engine.rs` keeps only the call site.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::os::unix::fs::MetadataExt;
+use std::path::{Path, PathBuf};
 
-use brokkr_protocol::hands::HandsSpec;
+use brokkr_protocol::hands::{private_dir, HandsSpec};
 use brokkr_store::StoreError;
 use thiserror::Error;
 
@@ -51,6 +52,45 @@ pub(super) enum Unready {
         #[source]
         cause: std::io::Error,
     },
+    /// A private directory was made but is not owner-only: the attempt is
+    /// refused, and the directory is not repaired (0001, #1091).
+    #[error(
+        "the seat tree for attempt '{attempt}' is not owner-only at '{}': its mode is {mode:o}, \
+         not 700",
+        path.display()
+    )]
+    Unnarrowed {
+        attempt: String,
+        path: PathBuf,
+        mode: u32,
+    },
+}
+
+/// Make one private directory of the tree with `make`, then observe it:
+/// one that is not exactly 0700 refuses. Production passes
+/// [`private_dir`], the box's own rule for its
+/// private HOME and `/tmp`, so the umask cannot widen either kind's
+/// (0071 ruling 5); a test passes a maker that leaves the umask's mode.
+fn private_with(
+    make: fn(&Path) -> std::io::Result<()>,
+    attempt: &str,
+    path: &Path,
+) -> Result<(), Unready> {
+    let unmade = |cause| Unready::Unmade {
+        attempt: attempt.to_string(),
+        path: path.to_path_buf(),
+        cause,
+    };
+    make(path).map_err(unmade)?;
+    let mode = std::fs::symlink_metadata(path).map_err(unmade)?.mode() & 0o7777;
+    if mode != 0o700 {
+        return Err(Unready::Unnarrowed {
+            attempt: attempt.to_string(),
+            path: path.to_path_buf(),
+            mode,
+        });
+    }
+    Ok(())
 }
 
 /// What an unboxed exec dispatch's seat-tree step yielded: the three states
@@ -103,16 +143,8 @@ pub(super) fn unboxed(
     let scratch = root.join(ids.attempt);
     let private_home = scratch.join("home");
     let private_tmp = scratch.join("tmp");
-    std::fs::create_dir_all(&private_home).map_err(|cause| Unready::Unmade {
-        attempt: ids.attempt.to_string(),
-        path: private_home.clone(),
-        cause,
-    })?;
-    std::fs::create_dir_all(&private_tmp).map_err(|cause| Unready::Unmade {
-        attempt: ids.attempt.to_string(),
-        path: private_tmp.clone(),
-        cause,
-    })?;
+    private_with(private_dir, ids.attempt, &private_home)?;
+    private_with(private_dir, ids.attempt, &private_tmp)?;
     let engine_env: BTreeMap<String, String> = std::env::vars().collect();
     let identity = brokkr_protocol::hands::git_facts(&engine.workdir()).identity;
     let env = brokkr_protocol::hands::unboxed_environment(

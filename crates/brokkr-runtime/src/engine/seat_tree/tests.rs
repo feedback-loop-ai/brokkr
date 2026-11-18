@@ -218,3 +218,87 @@ fn an_unknown_queue_version_makes_the_tree_with_no_row() {
         .unwrap();
     assert_eq!(count, 0);
 }
+
+/// The part marker of the umask role (#1091): its presence plays the part.
+const UMASK_ROLE: &str = "BROKKR_SEAT_TREE_UMASK_ROLE";
+
+/// The mode bits of `path`.
+fn mode(path: &std::path::Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(path).unwrap().permissions().mode() & 0o7777
+}
+
+/// The part this binary plays when
+/// `the_unboxed_trees_home_and_tmp_are_owner_only_under_umask_002`
+/// re-executes it: alone in its process, so the umask it sets races no
+/// parallel test. Under 002 the tree's `home/` and `tmp/` are 0700, and a
+/// `mktemp` in the seat's shell lands in its `tmp/`. Run on its own, it
+/// plays none.
+#[test]
+#[ignore = "played only when a test re-executes this binary"]
+fn umask_role() {
+    if std::env::var_os(UMASK_ROLE).is_none() {
+        return;
+    }
+    rustix::process::umask(rustix::fs::Mode::from_bits_truncate(0o002));
+    let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
+    engine.network_prefix = Some(false);
+    let unboxed = unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap();
+    let tree = root(&engine).join(ATTEMPT);
+    let modes = [mode(&tree.join("home")), mode(&tree.join("tmp"))];
+    assert_eq!(modes, [0o700, 0o700], "owner-only under umask 002");
+    let out = std::process::Command::new("/bin/sh")
+        .args(["-c", "mktemp"])
+        .env_clear()
+        .envs(&unboxed.env)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let made = PathBuf::from(String::from_utf8(out.stdout).unwrap().trim_end());
+    assert_eq!(made.parent(), Some(tree.join("tmp").as_path()));
+}
+
+/// #1091: the unboxed seat's private HOME and TMPDIR are 0700 under any
+/// umask, as the box's are. The umask is 002 only in the child this test
+/// execs; libtest's `--exact` with no match exits 0 with nothing run, so
+/// "1 passed" is the proof the role ran.
+#[test]
+fn the_unboxed_trees_home_and_tmp_are_owner_only_under_umask_002() {
+    let exact = "engine::seat_tree::tests::umask_role";
+    let seen = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", exact, "--ignored"])
+        .env(UMASK_ROLE, "1")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&seen.stdout);
+    assert!(seen.status.success(), "{out}");
+    assert!(out.contains("1 passed"), "the role ran: {out}");
+}
+
+/// #1091: a private directory left wider than 0700 refuses the attempt
+/// with its own words and is not repaired (0001).
+#[test]
+fn a_private_directory_left_group_writable_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("tmp");
+    let wide = |path: &std::path::Path| {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::create_dir(path)?;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o775))
+    };
+    let refused = private_with(wide, ATTEMPT, &path).unwrap_err();
+    assert!(matches!(
+        &refused,
+        Unready::Unnarrowed { attempt, path: named, mode: 0o775 }
+            if attempt == ATTEMPT && *named == path
+    ));
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "the seat tree for attempt '{ATTEMPT}' is not owner-only at '{}': its mode is 775, \
+             not 700",
+            path.display()
+        )
+    );
+    assert_eq!(mode(&path), 0o775, "not repaired");
+}
