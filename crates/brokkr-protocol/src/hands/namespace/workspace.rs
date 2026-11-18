@@ -34,6 +34,10 @@ pub(in crate::hands) struct Workspace<'a> {
     pub(in crate::hands) bundle_root: Option<&'a Path>,
 }
 
+/// The box's private home and tmp, each by its host path and the
+/// descriptor the walk returned for it (#1091 ar3).
+type Private = Vec<(PathBuf, Option<OwnedFd>)>;
+
 /// A workspace box ready to enter: its argv, and the handle of each source
 /// the argv mounts by descriptor, by its host path, held until bubblewrap
 /// takes them (U8k).
@@ -53,7 +57,7 @@ impl Workspace<'_> {
             bundle_root,
             ..
         } = *self;
-        let (workdir, mut namespace, mut protected) = self.opened()?;
+        let (workdir, mut namespace, mut protected, private) = self.opened()?;
         let worktree = sealed.worktree();
         namespace.mount(Mount::Bind, worktree, &namespace_path(&workdir));
         if let Some(bundle_root) = bundle_root {
@@ -80,13 +84,15 @@ impl Workspace<'_> {
         for (key, value) in self.identity {
             namespace.setenv(key, value);
         }
-        self.finished(namespace, &protected, &store, &workdir, command)
+        self.finished(namespace, &protected, &store, (&workdir, private), command)
     }
 
     /// The box as it opens: its workdir as an absolute path, its namespace
-    /// with the identity and the private home and tmp mounted first, and the
-    /// evidence it protects observed before any other mount (U8a, U8a2c).
-    fn opened(&self) -> std::io::Result<(PathBuf, Namespace, evidence::Protected)> {
+    /// with the identity and the private home and tmp mounted first, the
+    /// evidence it protects observed before any other mount (U8a, U8a2c),
+    /// and the private home and tmp the walk opened, each by its host path,
+    /// for the box to mount from those very descriptors (#1091 ar3).
+    fn opened(&self) -> std::io::Result<(PathBuf, Namespace, evidence::Protected, Private)> {
         let Workspace {
             spec,
             sealed,
@@ -111,8 +117,8 @@ impl Workspace<'_> {
         let call = scratch.strip_prefix(anchor).unwrap_or(scratch);
         std::fs::create_dir_all(anchor)?;
         let narrow = session::Existing::Narrow;
-        session::private_dir(anchor, &call.join("home"), narrow)?;
-        session::private_dir(anchor, &call.join("tmp"), narrow)?;
+        let home = session::private_dir(anchor, &call.join("home"), narrow)?;
+        let tmp = session::private_dir(anchor, &call.join("tmp"), narrow)?;
         let mut namespace = Namespace::open(Profile::Workspace, spec.network);
         namespace.identity(&scratch.join("etc"))?;
         // U8a: the engine's own facts of the evidence, observed before any
@@ -128,7 +134,8 @@ impl Workspace<'_> {
         // rather than hidden beneath it.
         namespace.mount(Mount::Bind, &private_home, SANDBOX_HOME);
         namespace.mount(Mount::Bind, &private_tmp, "/tmp");
-        Ok((workdir, namespace, protected))
+        let private = vec![(private_home, Some(home)), (private_tmp, Some(tmp))];
+        Ok((workdir, namespace, protected, private))
     }
 
     /// The box made final: what was observed is observed again as the argv
@@ -137,13 +144,15 @@ impl Workspace<'_> {
     /// observation, and mounted from its handle, so bubblewrap never names it
     /// again, and what the box mounts from inside one, Git's config, the pins
     /// and the artifact root, opened beneath that handle as it was observed
-    /// (U8k).
+    /// (U8k). The private home and tmp join those handles, so bubblewrap
+    /// mounts the directories the walk opened and checked, by descriptor,
+    /// whatever stands at their paths by then (#1091 ar3).
     fn finished(
         &self,
         mut namespace: Namespace,
         protected: &evidence::Protected,
         store: &sealed::Hidden,
-        workdir: &Path,
+        (workdir, private): (&Path, Private),
         command: &[String],
     ) -> std::io::Result<Boxed> {
         let Workspace { spec, sealed, .. } = *self;
@@ -153,6 +162,7 @@ impl Workspace<'_> {
         let inner = sealed.retained().into_iter();
         let inner = inner.chain(store.beneath(sealed, workdir)).collect();
         opened.extend(sealed::beneath(&opened, inner)?);
+        opened.extend(private);
         let held = namespace.held(opened)?;
         let argv = namespace.enter(workdir, command);
         Ok(Boxed { argv, held })

@@ -462,8 +462,7 @@ const UNSEALED: Mode = Mode::from_bits_truncate(0o700);
 /// bit on `name`, so a directory a umask left 0300 or 0000 is set too.
 ///
 /// Linux opens the directory itself with `O_PATH`, needing no read bit, and
-/// changes it through the descriptor's `/proc/self/fd` name: that names the
-/// inode the no-follow open reached, so no later swap can redirect it.
+/// changes it through that descriptor ([`set_opened_mode`]).
 #[cfg(target_os = "linux")]
 pub(crate) fn set_dir_mode<P: rustix::path::Arg>(dir: impl AsFd, name: P) -> Result<(), Errno> {
     let opened = openat(
@@ -472,7 +471,17 @@ pub(crate) fn set_dir_mode<P: rustix::path::Arg>(dir: impl AsFd, name: P) -> Res
         OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )?;
-    let named = format!("/proc/self/fd/{}", opened.as_raw_fd());
+    set_opened_mode(&opened)
+}
+
+/// [`set_dir_mode`]'s descriptor form, the one setter both reach: set the
+/// directory `opened` already holds to exactly 0700 through its
+/// `/proc/self/fd` name, which names the inode the descriptor holds, so no
+/// swap of any name can redirect it. A caller that opened the directory
+/// itself sets, observes and descends through that one descriptor (#1091).
+#[cfg(target_os = "linux")]
+pub(crate) fn set_opened_mode(opened: impl AsFd) -> Result<(), Errno> {
+    let named = format!("/proc/self/fd/{}", opened.as_fd().as_raw_fd());
     chmodat(CWD, named, UNSEALED, AtFlags::empty())
 }
 

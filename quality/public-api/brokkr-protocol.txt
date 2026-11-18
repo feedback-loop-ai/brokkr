@@ -582,6 +582,7 @@ pub fn brokkr_protocol::hands::skip_boundary_proof(bool, &str)
 pub fn brokkr_protocol::hands::store_place(&std::path::Path) -> core::io::error::Result<std::path::PathBuf>
 pub fn brokkr_protocol::hands::tool_definition() -> serde_json::value::Value
 pub fn brokkr_protocol::hands::unboxed_environment(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, &std::path::Path, &brokkr_protocol::hands::HandsSpec, &[(alloc::string::String, alloc::string::String)], &std::path::Path, &std::path::Path) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+pub fn brokkr_protocol::hands::unchanged(&std::path::Path, &std::path::Path, std::os::fd::owned::BorrowedFd<'_>) -> core::io::error::Result<()>
 pub type brokkr_protocol::hands::Executor = dyn core::ops::function::Fn(&brokkr_protocol::hands::HandsSpec, &std::path::Path, &std::path::Path, &std::path::Path, &str, core::time::Duration) -> core::result::Result<brokkr_protocol::hands::Executed, alloc::string::String>
 pub mod brokkr_protocol::native_controls
 pub mod brokkr_protocol::native_controls::grammar

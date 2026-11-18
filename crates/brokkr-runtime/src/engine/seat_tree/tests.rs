@@ -384,6 +384,56 @@ fn a_wider_leaf_standing_in_the_attempts_tree_refuses_and_is_kept_as_it_stands()
     assert_eq!(mode(&home), 0o755, "kept as it stands");
 }
 
+/// #1091 ar3, G1: the unboxed seat is handed only the directories the walk
+/// made and checked. Its `tmp/` replaced after the check and before the
+/// spawn (the window [`CHECKED`] steps into), by another 0700 directory
+/// the engine's uid owns or by a link to one, refuses the attempt as
+/// `Changed` at that path, and the replacement keeps its one file.
+#[test]
+fn a_tmp_replaced_after_the_check_refuses_the_unboxed_spawn() {
+    let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
+    engine.network_prefix = Some(false);
+    let tmp = root(&engine).join(ATTEMPT).join("tmp");
+    let other = engine.run_local().join("other");
+    for linked in [false, true] {
+        let (at, elsewhere) = (tmp.clone(), other.clone());
+        let step = move || {
+            std::fs::rename(&at, at.with_extension(format!("old-{linked}"))).unwrap();
+            let made = if linked { &elsewhere } else { &at };
+            std::fs::create_dir(made).unwrap();
+            std::fs::write(made.join("replacement"), "").unwrap();
+            let owner_only = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+            std::fs::set_permissions(made, owner_only).unwrap();
+            if linked {
+                std::os::unix::fs::symlink(&elsewhere, &at).unwrap();
+            }
+        };
+        CHECKED.set(Some(Box::new(step)));
+        let refused = unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap_err();
+        assert!(
+            matches!(&refused, Unready::Changed { attempt, path, .. }
+                if attempt == ATTEMPT && *path == tmp),
+            "{linked}: {refused}"
+        );
+        let replaced = if linked { &other } else { &tmp };
+        let names = std::fs::read_dir(replaced).unwrap().count();
+        assert_eq!((names, mode(replaced)), (1, 0o700), "{linked}: untouched");
+        if !linked {
+            assert_eq!(
+                refused.to_string(),
+                format!(
+                    "the seat tree for attempt '{ATTEMPT}' changed at '{}' after it was made \
+                     and checked: hands private directory '{}' is not the directory made and \
+                     checked there: something replaced it",
+                    tmp.display(),
+                    tmp.display()
+                )
+            );
+            std::fs::remove_dir_all(&tmp).unwrap();
+        }
+    }
+}
+
 /// A directory outside the run's state holding a real `<attempt>/home` and
 /// `<attempt>/tmp` at 0755, and the link planted at `link` to `target`,
 /// one of its directories: what a linked ancestor would redirect the

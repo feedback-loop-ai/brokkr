@@ -26,6 +26,8 @@ const NAMED: [&str; 5] = [
 /// handle mounted read-only beneath it, a bind sealed absent not at all, and
 /// none by a flag that resolves its path. The box holds the handles its argv
 /// mounts, and not the Git directory's, which it opened and does not mount.
+/// The private home and tmp are mounted from the descriptors the walk that
+/// made them returned, by `--bind-fd` too (#1091 ar3).
 #[test]
 fn every_sealed_source_is_mounted_from_its_handle_and_none_by_its_path() {
     let (dir, root, _) = fixture();
@@ -51,8 +53,13 @@ fn every_sealed_source_is_mounted_from_its_handle_and_none_by_its_path() {
     let boxed = boxed.unwrap();
     let common = main.join(".git");
     let config = common.join("config");
+    let (home, tmp) = (
+        dir.path().join("scratch/home"),
+        dir.path().join("scratch/tmp"),
+    );
     let held: Vec<&PathBuf> = boxed.held().iter().map(|(path, _)| path).collect();
-    assert_eq!(held, [&linked, &common, &tools, &pad, &layer, &config]);
+    let mounted = [&linked, &common, &tools, &pad, &layer, &config, &home, &tmp];
+    assert_eq!(held, mounted);
     let raw = boxed.argv().join(" ");
     let n = boxed.held()[4].1.as_raw_fd();
     let lower = format!(
@@ -62,7 +69,7 @@ fn every_sealed_source_is_mounted_from_its_handle_and_none_by_its_path() {
     assert!(raw.contains(&lower), "{lower}: {raw}");
     let git_dir = common.join("worktrees/linked");
     let sealed = [
-        &linked, &git_dir, &common, &tools, &pad, &absent, &layer, &config,
+        &linked, &git_dir, &common, &tools, &pad, &absent, &layer, &config, &home, &tmp,
     ];
     let named: Vec<PathBuf> = (boxed.argv().windows(2))
         .filter(|pair| NAMED.contains(&pair[0].as_str()))
@@ -84,6 +91,10 @@ fn every_sealed_source_is_mounted_from_its_handle_and_none_by_its_path() {
         assert!(text.contains(&mounted), "{mounted}: {text}");
     }
     assert!(!text.contains(&absent.display().to_string()), "{text}");
+    for (source, target) in [(&home, SANDBOX_HOME), (&tmp, "/tmp")] {
+        let mounted = format!("--bind-fd {} {target} ", source.display());
+        assert!(text.contains(&mounted), "{mounted}: {text}");
+    }
 }
 
 /// An overlay over a source sealed where nothing stood refuses before any

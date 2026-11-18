@@ -562,7 +562,7 @@ fn the_workspace_and_exec_argv_keep_their_exact_order_and_identity() {
                     "--ro-bind {s}/etc/passwd /etc/passwd --ro-bind {s}/etc/group /etc/group \
                  --ro-bind {s}/etc/hosts /etc/hosts \
                  --ro-bind {s}/etc/nsswitch.conf /etc/nsswitch.conf \
-                 --bind {s}/home {SANDBOX_HOME} --bind {s}/tmp /tmp --bind-fd <fd> {w} \
+                 --bind-fd <fd> {SANDBOX_HOME} --bind-fd <fd> /tmp --bind-fd <fd> {w} \
                  {bundle} --bind-fd <fd> {c} --tmpfs {c}/hooks \
                  --ro-bind-fd <fd> {c}/config --bind-fd <fd> {w}/.forge {overlay} \
                  --ro-bind /dev/null {k}/credentials.toml --ro-bind-fd <fd> {h}/tools \

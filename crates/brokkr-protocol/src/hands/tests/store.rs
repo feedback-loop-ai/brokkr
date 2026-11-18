@@ -587,8 +587,8 @@ fn planned(
         planned.push((step(&["--ro-bind", &source, &shown]), None));
     }
     let (home, tmp) = (at(&scratch.join("home")), at(&scratch.join("tmp")));
-    planned.push((step(&["--bind", &home, "/runtime/home"]), None));
-    planned.push((step(&["--bind", &tmp, "/tmp"]), None));
+    planned.push((step(&["--bind-fd", &home, "/runtime/home"]), None));
+    planned.push((step(&["--bind-fd", &tmp, "/tmp"]), None));
     let both = |flag: &str, path: &Path| step(&[flag, &at(path), &at(path)]);
     planned.push((both("--bind-fd", work), Some(Held::Writable)));
     let bundled = step(&["--ro-bind", &at(bundle), "/runtime/bundle"]);

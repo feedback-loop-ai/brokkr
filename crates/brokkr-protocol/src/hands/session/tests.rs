@@ -1080,3 +1080,99 @@ fn a_session_tree_in_the_worktree_is_admitted_only_under_its_run_state() {
         )
     );
 }
+
+/// The device and inode `fd` holds.
+fn object(fd: impl std::os::fd::AsFd) -> (u64, u64) {
+    let stat = rustix::fs::fstat(fd).unwrap();
+    (stat.st_dev, stat.st_ino)
+}
+
+/// The device and inode at `path`, not following a link there.
+fn object_at(path: &Path) -> (u64, u64) {
+    use std::os::unix::fs::MetadataExt;
+    let found = std::fs::symlink_metadata(path).unwrap();
+    (found.dev(), found.ino())
+}
+
+/// Move the directory at `at` aside to its `.old` name and put another
+/// in its place at 0755, holding only a `replacement` file: what a writer
+/// does to an entry between the walk's mode set and its use.
+fn replaced(at: &Path) {
+    std::fs::rename(at, at.with_extension("old")).unwrap();
+    std::fs::create_dir(at).unwrap();
+    std::fs::write(at.join("replacement"), "").unwrap();
+    std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o755)).unwrap();
+}
+
+/// #1091 ar3, G1: each component's mode is set, observed and descended
+/// through the one descriptor the walk opened it by. A leaf replaced once
+/// its mode is set is not what the walk returns: the descriptor holds the
+/// 0700 directory moved aside. A parent replaced so is not what the walk
+/// descends into: the leaf is made in the parent it opened. Each
+/// replacement keeps its 0755 and its one file.
+#[test]
+fn the_walk_sets_observes_and_descends_through_one_descriptor() {
+    let dir = tempfile::tempdir().unwrap();
+    let anchor = dir.path();
+    let narrow = Existing::Narrow;
+    let step = || Some(Box::new(replaced) as Box<dyn FnOnce(&Path)>);
+    WALKED.set(step());
+    let leaf = private_dir(anchor, Path::new("tmp"), narrow).unwrap();
+    let moved = anchor.join("tmp.old");
+    assert_eq!(object(&leaf), object_at(&moved), "the leaf it set");
+    assert_ne!(object(&leaf), object_at(&anchor.join("tmp")));
+    let mode = rustix::fs::fstat(&leaf).unwrap().st_mode & 0o7777;
+    assert_eq!(mode, 0o700, "observed through the descriptor it set");
+    WALKED.set(step());
+    let leaf = private_dir(anchor, Path::new("call/home"), narrow).unwrap();
+    let moved = anchor.join("call.old/home");
+    assert_eq!(
+        object(&leaf),
+        object_at(&moved),
+        "made in the parent it opened"
+    );
+    for replacement in [anchor.join("tmp"), anchor.join("call")] {
+        let names = std::fs::read_dir(&replacement).unwrap().count();
+        assert_eq!(names, 1, "{}", replacement.display());
+        let mode = std::fs::metadata(&replacement)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o7777, 0o755, "{}", replacement.display());
+    }
+}
+
+/// #1091 ar3, G1: a private directory's path is held to the directory the
+/// walk returned for it. Standing as made, it is unchanged; replaced by
+/// another directory, it refuses by type with its words pinned here once;
+/// a parent replaced by a link refuses without following it; and a
+/// missing anchor refuses as the kernel says.
+#[test]
+fn a_private_directory_replaced_after_the_walk_is_not_unchanged() {
+    let dir = tempfile::tempdir().unwrap();
+    let anchor = dir.path();
+    let below = Path::new("call/tmp");
+    let held = private_dir(anchor, below, Existing::Narrow).unwrap();
+    unchanged(anchor, below, held.as_fd()).unwrap();
+    replaced(&anchor.join(below));
+    let refused = unchanged(anchor, below, held.as_fd()).unwrap_err();
+    let path = anchor.join(below);
+    let changed = Unprivate::Changed { path: path.clone() };
+    let inner = refused.get_ref().and_then(|inner| inner.downcast_ref());
+    assert_eq!(inner, Some(&changed));
+    assert_eq!(
+        changed.to_string(),
+        format!(
+            "hands private directory '{}' is not the directory made and checked there: \
+             something replaced it",
+            path.display()
+        )
+    );
+    std::fs::rename(anchor.join("call"), anchor.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(anchor.join("elsewhere"), anchor.join("call")).unwrap();
+    let linked = unchanged(anchor, below, held.as_fd()).unwrap_err();
+    assert_eq!(linked.raw_os_error(), Some(Errno::NOTDIR.raw_os_error()));
+    let absent = anchor.join("absent");
+    let missing = unchanged(&absent, below, held.as_fd()).unwrap_err();
+    assert_eq!(missing.raw_os_error(), Some(Errno::NOENT.raw_os_error()));
+}

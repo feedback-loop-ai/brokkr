@@ -5,7 +5,7 @@
 //! is composed here too, so `engine.rs` keeps only the call site.
 
 use std::collections::BTreeMap;
-use std::os::fd::OwnedFd;
+use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
@@ -65,6 +65,29 @@ pub(super) enum Unready {
         path: PathBuf,
         mode: u32,
     },
+    /// What stands at a private directory's path just before the spawn is
+    /// not the directory made and checked there: the seat would be handed
+    /// another, so the attempt is refused and nothing is changed (#1091).
+    #[error(
+        "the seat tree for attempt '{attempt}' changed at '{}' after it was made and checked: \
+         {cause}",
+        path.display()
+    )]
+    Changed {
+        attempt: String,
+        path: PathBuf,
+        #[source]
+        cause: std::io::Error,
+    },
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test's step once both private directories are made and checked
+    /// and before they are observed again for the spawn: the window where
+    /// an entry replaced would hand the seat another directory.
+    pub(super) static CHECKED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// The unboxed tree's maker: [`private_dir`], keeping a leaf that already
@@ -84,13 +107,14 @@ fn kept(anchor: &Path, below: &Path) -> std::io::Result<OwnedFd> {
 /// followed; a test passes a maker that leaves the umask's mode. The
 /// anchor itself is made by its path where it is absent. The mode
 /// is read from the descriptor, never by the path, which a link could
-/// redirect (#1091).
+/// redirect (#1091), and that descriptor is returned, for the spawn to be
+/// held to ([`unchanged`]).
 fn private_with(
     make: fn(&Path, &Path) -> std::io::Result<OwnedFd>,
     attempt: &str,
     anchor: &Path,
     below: &Path,
-) -> Result<(), Unready> {
+) -> Result<OwnedFd, Unready> {
     let path = anchor.join(below);
     let unmade = |cause| Unready::Unmade {
         attempt: attempt.to_string(),
@@ -108,6 +132,23 @@ fn private_with(
             path,
             mode,
         });
+    }
+    Ok(made.into())
+}
+
+/// Hold each private directory's path to the directory made and checked
+/// there, `held` (#1091 ar3): the last thing this module does before the
+/// environment naming them goes to the spawn. A path that no longer
+/// reaches it, walked from the anchor following no link, refuses.
+fn unchanged(attempt: &str, anchor: &Path, held: [(&Path, OwnedFd); 2]) -> Result<(), Unready> {
+    for (below, fd) in held {
+        brokkr_protocol::hands::unchanged(anchor, below, fd.as_fd()).map_err(|cause| {
+            Unready::Changed {
+                attempt: attempt.to_string(),
+                path: anchor.join(below),
+                cause,
+            }
+        })?;
     }
     Ok(())
 }
@@ -163,12 +204,10 @@ pub(super) fn unboxed(
     // The anchor is the run's state; every component below it, the scratch
     // root included, is made or entered without following a link (#1091).
     let below = Path::new(SEAT_SCRATCH).join(ids.attempt);
-    private_with(kept, ids.attempt, &anchor, &below.join("home"))?;
-    private_with(kept, ids.attempt, &anchor, &below.join("tmp"))?;
-    let (private_home, private_tmp) = (
-        anchor.join(below.join("home")),
-        anchor.join(below.join("tmp")),
-    );
+    let (home, tmp) = (below.join("home"), below.join("tmp"));
+    let home_fd = private_with(kept, ids.attempt, &anchor, &home)?;
+    let tmp_fd = private_with(kept, ids.attempt, &anchor, &tmp)?;
+    let (private_home, private_tmp) = (anchor.join(&home), anchor.join(&tmp));
     let engine_env: BTreeMap<String, String> = std::env::vars().collect();
     let identity = brokkr_protocol::hands::git_facts(&engine.workdir()).identity;
     let env = brokkr_protocol::hands::unboxed_environment(
@@ -181,6 +220,14 @@ pub(super) fn unboxed(
     );
     let (uid, gid) = brokkr_protocol::hands::ids();
     let passes = engine.network_narrowing(&env, uid, gid);
+    #[cfg(test)]
+    if let Some(step) = CHECKED.with_borrow_mut(Option::take) {
+        step();
+    }
+    // The last point this module owns before the spawn: what follows is
+    // `compose_at` (engine.rs) composing the site's spawn and the dispatch
+    // (engine/dispatch.rs) starting the seat with this environment.
+    unchanged(ids.attempt, &anchor, [(&home, home_fd), (&tmp, tmp_fd)])?;
     Ok(Unboxed {
         env,
         prefix: network_prefix_if(passes, uid, gid),

@@ -180,6 +180,81 @@ fn a_boxed_calls_mktemp_file_is_gone_when_the_call_ends_however_it_ends() {
     assert!(!tree.exists(), "the session's end removes its tree");
 }
 
+/// How a test replaces the call's checked `tmp` once the box holds its
+/// handles: by another directory, or by a link to one.
+#[cfg(target_os = "linux")]
+#[derive(Debug, Clone, Copy)]
+enum Replacement {
+    Directory,
+    Link,
+}
+
+/// #1091 ar3, G1, in real namespaces: the box mounts the very `tmp` the
+/// walk opened and checked. Once the box holds its handles (the window
+/// `sealed::OPENED` steps into), a marker is written into that `tmp`,
+/// which is then moved aside and replaced by another directory, or by a
+/// link to one, holding only a `replacement` file. The box's `/tmp` holds
+/// the marker and not the replacement, and nothing is written into the
+/// replacement: it is never mounted.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_box_mounts_the_tmp_it_checked_whatever_replaces_it_after_the_walk() {
+    let Some(boxed) = boxable() else {
+        return;
+    };
+    let (root, work) = (&boxed.root, &boxed.work);
+    for replacement in [Replacement::Directory, Replacement::Link] {
+        let scratch = root.join(format!("scratch-{replacement:?}"));
+        let (tmp, other) = (
+            scratch.join("tmp"),
+            root.join(format!("other-{replacement:?}")),
+        );
+        let (at, elsewhere) = (tmp.clone(), other.clone());
+        let step = move || {
+            std::fs::write(at.join("held"), "").unwrap();
+            std::fs::rename(&at, at.with_extension("old")).unwrap();
+            let made = match replacement {
+                Replacement::Directory => at.clone(),
+                Replacement::Link => elsewhere.clone(),
+            };
+            std::fs::create_dir(&made).unwrap();
+            std::fs::write(made.join("replacement"), "").unwrap();
+            if let Replacement::Link = replacement {
+                std::os::unix::fs::symlink(&elsewhere, &at).unwrap();
+            }
+        };
+        super::super::sealed::OPENED.set(Some(Box::new(step)));
+        let ran = execute_in(
+            &require_bwrap().unwrap(),
+            &boxed.spec,
+            work,
+            &boxed.artifacts,
+            &boxed.reach,
+            &scratch,
+            &root.join("session"),
+            &[],
+            "ls -A /tmp",
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        assert_eq!(ran.exit_code, 0, "{replacement:?}: {}", ran.render());
+        let stub = work
+            .strip_prefix("/tmp")
+            .ok()
+            .and_then(|rest| rest.iter().next());
+        let listed: BTreeSet<&str> = (ran.stdout.lines())
+            .filter(|name| stub.is_none_or(|stub| stub.to_str() != Some(name)))
+            .collect();
+        assert_eq!(listed, BTreeSet::from(["held"]), "{replacement:?}");
+        let replaced = match replacement {
+            Replacement::Directory => tmp,
+            Replacement::Link => other,
+        };
+        let left = BTreeSet::from(["replacement".to_string()]);
+        assert_eq!(names(&replaced), left, "{replacement:?}: never mounted");
+    }
+}
+
 /// #1091 review, F1: the box's private HOME and `/tmp` are walked from the
 /// call's session tree, the scratch's parent. A call scratch planted as a
 /// link to a directory holding a real `home/` and `tmp/` at 0755 refuses

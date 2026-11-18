@@ -33,7 +33,7 @@ use std::fs::File;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
 
-use rustix::fs::{FileType, FlockOperation, Mode, OFlags};
+use rustix::fs::{AtFlags, FileType, FlockOperation, Mode, OFlags, Stat};
 use rustix::io::Errno;
 use rustix::process::Pid;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
@@ -85,33 +85,118 @@ fn create_lock(path: &Path) -> std::io::Result<File> {
 /// parent's descriptor with mkdirat(2) at 0700 and opened from that
 /// descriptor without following a link. A link at any component below
 /// the anchor refuses (`ENOTDIR` on Linux) before anything it reaches is
-/// changed. Each directory this makes is set to exactly 0700 through the
-/// house's no-follow setter ([`tree::set_dir_mode`]) before it is opened
-/// to descend, so a umask that masks the owner's own bits (0177, 0400,
-/// 0777) cannot leave one it cannot search; that setter needs no read bit.
+/// changed.
+///
+/// One descriptor per component (#1091 ar3): on Linux each component is
+/// opened once, `O_PATH`, and that descriptor is the one its mode is set
+/// through ([`tree::set_opened_mode`]), the one its caller observes, and
+/// the one the next component is made in; the leaf's is returned, and a
+/// box mounts it by that descriptor. Elsewhere the mode is set by name
+/// without following a link, and the open that follows is held to the
+/// object the name stood for before it, by device and inode, or refused
+/// ([`Unprivate::Changed`]). Each directory this makes is set to exactly
+/// 0700 before it is descended, so a umask that masks the owner's own bits
+/// (0177, 0400, 0777) cannot leave one it cannot search.
+///
 /// A parent another call made first is left as it stands. A leaf that
 /// already stood is narrowed to 0700 or kept as it stands, as `existing`
 /// says ([`Existing`]).
+///
+/// The trust that remains: the anchor and what stands above it are its
+/// caller's, as named. A box mounts the very directories the walk returned, so no
+/// replacement reaches it. An unboxed seat is handed their paths, held to
+/// the walk's directories once more just before its spawn ([`unchanged`]);
+/// after the spawn it runs with the engine uid's own authority, outside
+/// any box (decision 0046 ruling 4), and what that uid does to its own
+/// tree is not this walk's to prevent.
 pub fn private_dir(anchor: &Path, below: &Path, existing: Existing) -> std::io::Result<OwnedFd> {
+    let (parents, leaf) = names_below(below)?;
+    let mut dir = rustix::fs::open(anchor, DESCEND, Mode::empty()).map_err(said)?;
+    let mut at = anchor.to_path_buf();
+    for name in parents {
+        at.push(name);
+        dir = made(&dir, name, &at, Part::Parent)?;
+    }
+    at.push(leaf);
+    made(&dir, leaf, &at, Part::Leaf(existing))
+}
+
+/// Whether the private directory `below` `anchor` is still the directory
+/// `held`, the one [`private_dir`] made and its caller checked there
+/// (#1091 ar3): the path walked again from the anchor, following no link
+/// at any component, and its last component observed without following
+/// it. Its device, inode, owner and mode must be `held`'s, or it refuses
+/// ([`Unprivate::Changed`]) and nothing is changed. The unboxed seat tree
+/// asks it just before the seat it names is spawned.
+pub fn unchanged(anchor: &Path, below: &Path, held: BorrowedFd<'_>) -> std::io::Result<()> {
+    let (parents, leaf) = names_below(below)?;
+    let mut dir = rustix::fs::open(anchor, DESCEND, Mode::empty()).map_err(said)?;
+    for name in parents {
+        dir = rustix::fs::openat(&dir, name, DESCEND | OFlags::NOFOLLOW, Mode::empty())
+            .map_err(said)?;
+    }
+    let now = rustix::fs::statat(&dir, leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(said)?;
+    let then = rustix::fs::fstat(held).map_err(said)?;
+    let seen = |stat: &Stat| (stat.st_dev, stat.st_ino, stat.st_uid, stat.st_mode);
+    if seen(&now) != seen(&then) {
+        let path = anchor.join(below);
+        return Err(std::io::Error::other(Unprivate::Changed { path }));
+    }
+    Ok(())
+}
+
+/// The components of `below`, each a name, as its parents and its leaf:
+/// anything else, or nothing, is not a path below an anchor.
+fn names_below(below: &Path) -> std::io::Result<(Vec<&OsStr>, &OsStr)> {
     let names = below
         .components()
         .map(|component| match component {
-            Component::Normal(name) => Ok(name),
-            _ => Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                format!(
-                    "'{}' is not a path of names below its anchor",
-                    below.display()
-                ),
-            )),
+            Component::Normal(name) => Some(name),
+            _ => None,
         })
-        .collect::<std::io::Result<Vec<&OsStr>>>()?;
-    let mut dir = rustix::fs::open(anchor, DESCEND, Mode::empty()).map_err(said)?;
-    let narrow = existing == Existing::Narrow;
-    for (at, name) in names.iter().enumerate() {
-        dir = made(&dir, name, narrow && at + 1 == names.len())?;
+        .collect::<Option<Vec<&OsStr>>>();
+    match names.as_deref() {
+        Some([parents @ .., leaf]) => Ok((parents.to_vec(), leaf)),
+        _ => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!(
+                "'{}' is not a path of names below its anchor",
+                below.display()
+            ),
+        )),
     }
-    Ok(dir)
+}
+
+/// Why [`private_dir`] or [`unchanged`] refuses a directory it found,
+/// carried inside the `std::io::Error` each returns (#1091 ar3). Each
+/// leaves what it found as it was.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub(crate) enum Unprivate {
+    /// What stands at the path now is not the directory the walk made
+    /// and checked there.
+    #[error(
+        "hands private directory '{}' is not the directory made and checked there: something \
+         replaced it",
+        path.display()
+    )]
+    Changed { path: PathBuf },
+}
+
+/// Which part of [`private_dir`]'s walk a component is.
+#[derive(Debug, Clone, Copy)]
+enum Part {
+    /// A parent: made at 0700, or, standing already, kept.
+    Parent,
+    /// The leaf, which an existing one is narrowed or kept as it says.
+    Leaf(Existing),
+}
+
+impl Part {
+    /// Whether a component that already stood is set to 0700: only a leaf
+    /// the box narrows.
+    fn narrows(self) -> bool {
+        matches!(self, Part::Leaf(Existing::Narrow))
+    }
 }
 
 /// What [`private_dir`] does with a leaf that already stands (#1091).
@@ -136,18 +221,71 @@ const DESCEND: OFlags = OFlags::RDONLY
     .union(OFlags::DIRECTORY)
     .union(OFlags::CLOEXEC);
 
-/// One component of [`private_dir`]'s walk: `name` made in `parent` at
-/// 0700 and set to it, or, standing already, set only if `narrow` says
-/// (a leaf the box narrows); then opened from `parent` without following
-/// a link.
-fn made(parent: &OwnedFd, name: &OsStr, narrow: bool) -> std::io::Result<OwnedFd> {
-    match rustix::fs::mkdirat(parent, name, Mode::RWXU) {
-        Ok(()) => tree::set_dir_mode(parent, name).map_err(said)?,
-        Err(Errno::EXIST) if narrow => tree::set_dir_mode(parent, name).map_err(said)?,
-        Err(Errno::EXIST) => {}
+/// A test's step handed a component's path.
+#[cfg(test)]
+type Walked = Box<dyn FnOnce(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// A test's step once [`made`] has set a component's mode and before
+    /// its caller observes or descends through it, handed the component's
+    /// path: the window where a walk that opened the name again would
+    /// reach whatever stands there now.
+    pub(in crate::hands) static WALKED: std::cell::RefCell<Option<Walked>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// One component of [`private_dir`]'s walk, `at` its path: `name` made in
+/// `parent` at 0700 and set to it, or, standing already, set only where
+/// `part` narrows it; opened from `parent` without following a link, and
+/// returned as that one open ([`entered`]).
+fn made(parent: &OwnedFd, name: &OsStr, at: &Path, part: Part) -> std::io::Result<OwnedFd> {
+    let fresh = match rustix::fs::mkdirat(parent, name, Mode::RWXU) {
+        Ok(()) => true,
+        Err(Errno::EXIST) => false,
         Err(errno) => return Err(said(errno)),
+    };
+    let entered = entered(parent, name, at, fresh || part.narrows())?;
+    #[cfg(test)]
+    if let Some(step) = WALKED.with_borrow_mut(Option::take) {
+        step(at);
     }
-    rustix::fs::openat(parent, name, DESCEND | OFlags::NOFOLLOW, Mode::empty()).map_err(said)
+    Ok(entered)
+}
+
+/// `name` in `parent` opened once, `O_PATH` and without following a link,
+/// and set to 0700 through that descriptor where `set` says: the one
+/// descriptor its mode is set through, its caller observes and the walk
+/// descends through.
+#[cfg(target_os = "linux")]
+fn entered(parent: &OwnedFd, name: &OsStr, _at: &Path, set: bool) -> std::io::Result<OwnedFd> {
+    let flags = DESCEND | OFlags::NOFOLLOW;
+    let opened = rustix::fs::openat(parent, name, flags, Mode::empty()).map_err(said)?;
+    if set {
+        tree::set_opened_mode(&opened).map_err(said)?;
+    }
+    Ok(opened)
+}
+
+/// `name` in `parent` observed without following it, set to 0700 by name
+/// without following it where `set` says, then opened without following
+/// it: the open is the object observed before it, by device and inode, or
+/// the component refuses ([`Unprivate::Changed`]). Unmeasured on Linux;
+/// CI's macOS leg runs it.
+#[cfg(not(target_os = "linux"))]
+fn entered(parent: &OwnedFd, name: &OsStr, at: &Path, set: bool) -> std::io::Result<OwnedFd> {
+    let seen = rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(said)?;
+    if set {
+        tree::set_dir_mode(parent, name).map_err(said)?;
+    }
+    let flags = DESCEND | OFlags::NOFOLLOW;
+    let opened = rustix::fs::openat(parent, name, flags, Mode::empty()).map_err(said)?;
+    let held = rustix::fs::fstat(&opened).map_err(said)?;
+    if (seen.st_dev, seen.st_ino) != (held.st_dev, held.st_ino) {
+        let path = at.to_path_buf();
+        return Err(std::io::Error::other(Unprivate::Changed { path }));
+    }
+    Ok(opened)
 }
 
 /// The run's state in a worktree, which Git ignores (`.gitignore`'s
