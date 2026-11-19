@@ -5,12 +5,26 @@ use super::*;
 use crate::hands::sealed::BindRefused;
 use crate::hands::{seal, GitFacts};
 
+/// A writable directory outside `/tmp` wherever the suite runs: the test
+/// binary's own build directory, which cargo has just written, else the
+/// crate's checkout. `/var/tmp` is absent inside the verify box.
+fn outside_tmp() -> PathBuf {
+    let built = std::env::current_exe()
+        .ok()
+        .and_then(|exe| exe.parent().map(Path::to_path_buf));
+    built
+        .into_iter()
+        .chain([PathBuf::from(env!("CARGO_MANIFEST_DIR"))])
+        .find(|dir| !dir.starts_with("/tmp") && !dir.starts_with("/private/tmp"))
+        .expect("a directory outside /tmp")
+}
+
 /// The Git mounts [`git`] emits for a reach whose common directory, sealed
 /// apart from a worktree outside `/tmp`, is `common`, after a private
 /// `/tmp`; and the box's refusal by type where the check refused one. The
 /// artifact root lies outside `/tmp` too, so no evidence rule speaks first.
 fn git_mounts(common: &Path) -> (Vec<PathBuf>, Option<BindRefused>) {
-    let outside = tempfile::Builder::new().tempdir_in("/var/tmp").unwrap();
+    let outside = tempfile::Builder::new().tempdir_in(outside_tmp()).unwrap();
     let (work, artifacts) = (
         outside.path().join("work"),
         outside.path().join("artifacts"),
