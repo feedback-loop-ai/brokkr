@@ -138,9 +138,17 @@ pub(super) fn stood(stat: &Stat, at: &Path, part: Part) -> std::io::Result<Optio
     Err(std::io::Error::other(refused))
 }
 
-/// A directory's permission bits.
+/// A directory's permission bits, as one width on every host: rustix
+/// aliases `Stat` to `libc::stat`, whose `st_mode` is a `u16` on Apple
+/// targets and a `u32` on Linux (#1091 ar4, decision 0063).
 pub(super) fn mode(stat: &Stat) -> u32 {
-    stat.st_mode & 0o7777
+    widened(stat.st_mode) & 0o7777
+}
+
+/// `bits` as a `u32`, `u32::from` whichever width the host's `st_mode`
+/// has: a generic, so Linux's `u32` to `u32` is no useless conversion.
+fn widened(bits: impl Into<u32>) -> u32 {
+    bits.into()
 }
 
 #[cfg(test)]

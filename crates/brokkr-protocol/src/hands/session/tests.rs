@@ -1316,7 +1316,10 @@ fn a_private_directory_replaced_after_the_walk_is_not_unchanged() {
     std::fs::rename(anchor.join("call"), anchor.join("elsewhere")).unwrap();
     std::os::unix::fs::symlink(anchor.join("elsewhere"), anchor.join("call")).unwrap();
     let linked = unchanged(opened, below, held.as_fd()).unwrap_err();
-    assert_eq!(linked.raw_os_error(), Some(Errno::NOTDIR.raw_os_error()));
+    // Linux answers a link opened `O_DIRECTORY | O_NOFOLLOW` with
+    // `ENOTDIR`; `O_NOFOLLOW`'s own answer, elsewhere, is `ELOOP`.
+    let refusals = [Errno::NOTDIR, Errno::LOOP].map(|errno| Some(errno.raw_os_error()));
+    assert!(refusals.contains(&linked.raw_os_error()), "{linked}");
     let moved = dir.path().with_extension("moved");
     std::fs::rename(anchor, &moved).unwrap();
     let missing = unchanged(opened, below, held.as_fd()).unwrap_err();

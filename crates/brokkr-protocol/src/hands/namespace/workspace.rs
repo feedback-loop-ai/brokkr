@@ -299,5 +299,8 @@ impl Boxed {
     }
 }
 
-#[cfg(test)]
+/// Linux only: on macOS `/tmp` is a link to `/private/tmp`, so a sealed
+/// common directory there is mounted at its canonical path, which no
+/// workspace box builds on that host anyway (`seatbelt` is unbuilt).
+#[cfg(all(test, target_os = "linux"))]
 mod tests;

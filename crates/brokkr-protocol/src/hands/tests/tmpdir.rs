@@ -492,7 +492,10 @@ fn a_bind_whose_destination_covers_the_private_tmp_is_refused_by_type() {
     let below = Path::new("/tmp").join(made.path().file_name().unwrap());
     let below = below.to_str().unwrap();
     let argv = bound(&one_bind(below, BindMode::Ro), None).unwrap();
-    let triple = ["--ro-bind-fd", below, below];
+    // The source is the sealed, canonical path (`/private/tmp/…` on macOS),
+    // the target the destination as spelled; each pinned (#1091 ar4).
+    let source = std::fs::canonicalize(below).unwrap();
+    let triple = ["--ro-bind-fd", source.to_str().unwrap(), below];
     assert!(argv.windows(3).any(|words| words == triple), "{argv:?}");
 }
 
@@ -579,7 +582,10 @@ fn a_workdir_at_or_above_the_private_tmp_refuses_and_one_below_mounts() {
     let below = Path::new("/tmp").join(made.path().file_name().unwrap());
     let argv = worked(&below).unwrap();
     let at = below.to_str().unwrap();
-    let triple = ["--bind-fd", at, at];
+    // The sealed worktree's canonical source, the workdir as spelled for
+    // its target: equal on Linux, `/private/tmp/…` and `/tmp/…` on macOS.
+    let source = std::fs::canonicalize(&below).unwrap();
+    let triple = ["--bind-fd", source.to_str().unwrap(), at];
     assert!(argv.windows(3).any(|words| words == triple), "{argv:?}");
     #[cfg(target_os = "linux")]
     launched_in(&below);
