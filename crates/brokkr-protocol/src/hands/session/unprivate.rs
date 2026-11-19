@@ -44,21 +44,69 @@ pub(crate) enum Unprivate {
         path.display()
     )]
     Changed { path: PathBuf },
+    /// What the walk opened where it had just made a directory is not the
+    /// one it made: mkdir(2) at 0700 leaves no bit for group or other,
+    /// whatever the umask (#1091 ar4).
+    #[error(
+        "hands private directory '{}' is not the directory just made there: its mode is \
+         {mode:o}, where the make leaves no bit for group or other; it is left as it was found",
+        path.display()
+    )]
+    Unmade { path: PathBuf, mode: u32 },
+    /// The directory made and checked is no longer owner-only at the last
+    /// look before it is handed to a seat (#1091 ar4).
+    #[error(
+        "hands private directory '{}' is mode {mode:o} at the last look before its use, not 700",
+        path.display()
+    )]
+    Widened { path: PathBuf, mode: u32 },
+}
+
+/// The directory `stat` observes, at `at`, as a seat may be handed it:
+/// owned by the engine's uid ([`Unprivate::Foreign`]) and exactly 0700
+/// ([`Unprivate::Widened`]), judged against those values (#1091 ar4).
+pub(super) fn owner_only(stat: &Stat, at: &Path) -> std::io::Result<()> {
+    let (owner, engine, path) = (stat.st_uid, engine_uid(), at.to_path_buf());
+    let mode = mode(stat);
+    let refused = match mode {
+        _ if owner != engine => Unprivate::Foreign {
+            path,
+            owner,
+            engine,
+        },
+        0o700 => return Ok(()),
+        _ => Unprivate::Widened { path, mode },
+    };
+    Err(std::io::Error::other(refused))
 }
 
 /// What the walk sets on the directory it entered at `at`, observed as
-/// `stat` before anything is set on it: one it made `fresh` is set to
-/// 0700; one that already stood is judged ([`stood`]).
+/// `stat` before anything is set on it: one that already stood is judged
+/// ([`stood`]). One it made `fresh` is set to 0700, once its open is shown
+/// to be what the make left (#1091 ar4): owned by the engine's uid
+/// ([`Unprivate::Foreign`]) and holding no bit beyond the owner's
+/// ([`Unprivate::Unmade`]), for whoever may write its parent could have
+/// put another in its place between the make and the open.
 pub(super) fn judged(
     stat: &Stat,
     at: &Path,
     (fresh, part): (bool, Part),
 ) -> std::io::Result<Option<Set>> {
-    let from = mode(stat);
-    match fresh {
-        true => Ok(Some(Set { from, to: 0o700 })),
-        false => stood(stat, at, part),
+    if !fresh {
+        return stood(stat, at, part);
     }
+    let (owner, engine, path) = (stat.st_uid, engine_uid(), at.to_path_buf());
+    let from = mode(stat);
+    let refused = match from & !0o700 {
+        _ if owner != engine => Unprivate::Foreign {
+            path,
+            owner,
+            engine,
+        },
+        0 => return Ok(Some(Set { from, to: 0o700 })),
+        _ => Unprivate::Unmade { path, mode: from },
+    };
+    Err(std::io::Error::other(refused))
 }
 
 /// A directory the walk found standing at `at`, observed before anything

@@ -1280,8 +1280,9 @@ fn mode_of(path: &Path) -> u32 {
 /// admitted nor narrowed. Through the walk's own seam, the engine's uid
 /// taken as one that owns nothing here, a standing leaf refuses as
 /// `Foreign`, whether the box would narrow it (0755) or the unboxed
-/// re-entry keep it (0700), and its mode is as it was; what the walk makes
-/// fresh is the engine's and is not judged. The words are pinned once.
+/// re-entry keep it (0700), and its mode is as it was; what the walk opens
+/// where it has just made a directory is judged too (#1091 ar4), and
+/// refuses before any mode is set on it. The words are pinned once.
 #[test]
 fn a_private_directory_another_user_owns_is_neither_admitted_nor_narrowed() {
     let dir = tempfile::tempdir().unwrap();
@@ -1304,7 +1305,13 @@ fn a_private_directory_another_user_owns_is_neither_admitted_nor_narrowed() {
         assert_eq!(unprivate(&refused), Some(&foreign), "{name}");
         assert_eq!(mode_of(&at), mode, "{name}: left as it was found");
     }
-    private_dir(opened, Path::new("fresh/leaf"), Existing::Narrow).unwrap();
+    let refused = private_dir(opened, Path::new("fresh"), Existing::Narrow).unwrap_err();
+    let fresh = Unprivate::Foreign {
+        path: anchor.join("fresh"),
+        owner,
+        engine: owner + 1,
+    };
+    assert_eq!(unprivate(&refused), Some(&fresh), "a fresh open is judged");
     ENGINE_UID.set(None);
     let foreign = Unprivate::Foreign {
         path: anchor.join("tmp"),
@@ -1431,4 +1438,86 @@ fn an_anchor_another_user_owns_refuses_and_nothing_is_made_in_it() {
         let held = (mode_of(&at), std::fs::read_dir(&at).unwrap().count());
         assert_eq!(held, (mode, 0), "{mode:o}: left as found");
     }
+}
+
+/// #1091 ar4, A2: the last look holds the directory made and checked to
+/// the values it was checked against, never to a second look at the same
+/// inode. Its mode widened in place refuses as `Widened`; its owner
+/// changed in place, through the walk's seam, refuses as `Foreign`; set
+/// back to 0700 and the engine's, it is unchanged. The words are pinned
+/// once.
+#[test]
+fn a_private_directory_changed_in_place_refuses_at_the_last_look() {
+    let dir = tempfile::tempdir().unwrap();
+    let (anchor, below) = (&Anchor::open(dir.path()).unwrap(), Path::new("call/tmp"));
+    let held = private_dir(anchor, below, Existing::Narrow).unwrap();
+    let path = dir.path().join(below);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let refused = unchanged(anchor, below, held.as_fd()).unwrap_err();
+    let widened = Unprivate::Widened {
+        path: path.clone(),
+        mode: 0o755,
+    };
+    assert_eq!(unprivate(&refused), Some(&widened));
+    assert_eq!(
+        widened.to_string(),
+        format!(
+            "hands private directory '{}' is mode 755 at the last look before its use, not 700",
+            path.display()
+        )
+    );
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let owner = rustix::process::geteuid().as_raw();
+    ENGINE_UID.set(Some(owner + 1));
+    let refused = unchanged(anchor, below, held.as_fd()).unwrap_err();
+    ENGINE_UID.set(None);
+    let foreign = Unprivate::Foreign {
+        path: dir.path().to_path_buf(),
+        owner,
+        engine: owner + 1,
+    };
+    assert_eq!(unprivate(&refused), Some(&foreign), "the anchor first");
+    ENGINE_UID.set(Some(owner + 1));
+    let leaf = owner_only(&rustix::fs::fstat(&held).unwrap(), &path).unwrap_err();
+    ENGINE_UID.set(None);
+    let foreign = Unprivate::Foreign {
+        path: path.clone(),
+        owner,
+        engine: owner + 1,
+    };
+    assert_eq!(
+        unprivate(&leaf),
+        Some(&foreign),
+        "the held leaf's own owner"
+    );
+    unchanged(anchor, below, held.as_fd()).unwrap();
+}
+
+/// #1091 ar4, A2: what the walk opens where it has just made a directory
+/// is judged before any mode is set through it. Another directory put in
+/// its place between the make and the open (the window [`MADE`] steps
+/// into), at 0755, refuses as `Unmade` and keeps its mode and its one
+/// file. The words are pinned once.
+#[test]
+fn an_entry_swapped_between_the_make_and_the_open_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let anchor = &Anchor::open(dir.path()).unwrap();
+    MADE.set(Some(Box::new(replaced)));
+    let refused = private_dir(anchor, Path::new("tmp"), Existing::Narrow).unwrap_err();
+    let path = dir.path().join("tmp");
+    let unmade = Unprivate::Unmade {
+        path: path.clone(),
+        mode: 0o755,
+    };
+    assert_eq!(unprivate(&refused), Some(&unmade));
+    let kept = (mode_of(&path), std::fs::read_dir(&path).unwrap().count());
+    assert_eq!(kept, (0o755, 1), "the replacement is left as it was found");
+    assert_eq!(
+        unmade.to_string(),
+        format!(
+            "hands private directory '{}' is not the directory just made there: its mode is \
+             755, where the make leaves no bit for group or other; it is left as it was found",
+            path.display()
+        )
+    );
 }

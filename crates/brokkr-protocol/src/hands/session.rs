@@ -33,7 +33,7 @@ use std::fs::File;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
 
-use rustix::fs::{AtFlags, FileType, FlockOperation, Mode, OFlags, Stat};
+use rustix::fs::{AtFlags, FileType, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
 use rustix::process::Pid;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
@@ -151,10 +151,13 @@ fn walk(
 /// (#1091 ar3): the path walked again from the anchor, following no link
 /// at any component, and its last component observed without following
 /// it. The anchor must still stand at its name and every parent be the
-/// engine's and writable by no one else (#1091 ar4). Its device, inode,
-/// owner and mode must be `held`'s, or it refuses ([`Unprivate::Changed`])
-/// and nothing is changed. The unboxed seat tree asks it just before the
-/// seat it names is spawned.
+/// engine's and writable by no one else (#1091 ar4). `held` itself must be
+/// owned by the engine's uid ([`Unprivate::Foreign`]) and exactly 0700
+/// ([`Unprivate::Widened`]), judged against those values and never against
+/// a second look at the same inode, which would report any change made to
+/// it in place; and the path must reach it, by device and inode
+/// ([`Unprivate::Changed`]). Each refuses and changes nothing. The unboxed
+/// seat tree asks it just before the seat it names is spawned.
 pub fn unchanged(anchor: &Anchor, below: &Path, held: BorrowedFd<'_>) -> std::io::Result<()> {
     let (parents, leaf) = names_below(below)?;
     anchor.standing()?;
@@ -175,9 +178,9 @@ pub fn unchanged(anchor: &Anchor, below: &Path, held: BorrowedFd<'_>) -> std::io
     let parent = dir.as_ref().map_or(anchor.as_fd(), AsFd::as_fd);
     let now = rustix::fs::statat(parent, leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(said)?;
     let then = rustix::fs::fstat(held).map_err(said)?;
-    let seen = |stat: &Stat| (stat.st_dev, stat.st_ino, stat.st_uid, stat.st_mode);
-    if seen(&now) != seen(&then) {
-        let path = anchor.path().join(below);
+    let path = anchor.path().join(below);
+    owner_only(&then, &path)?;
+    if (now.st_dev, now.st_ino) != (then.st_dev, then.st_ino) {
         return Err(std::io::Error::other(Unprivate::Changed { path }));
     }
     Ok(())
@@ -210,7 +213,7 @@ mod unprivate;
 pub use anchor::{Anchor, Narrowed};
 #[cfg(test)]
 use unprivate::ENGINE_UID;
-use unprivate::{judged, stood, Unprivate};
+use unprivate::{judged, owner_only, stood, Unprivate};
 
 /// Which part of [`private_dir`]'s walk a component is.
 #[derive(Debug, Clone, Copy)]
@@ -266,6 +269,11 @@ thread_local! {
     /// reach whatever stands there now.
     pub(in crate::hands) static WALKED: std::cell::RefCell<Option<Walked>> =
         const { std::cell::RefCell::new(None) };
+    /// A test's step between [`made`]'s mkdir(2) and its open: the window
+    /// where whoever may write the parent could put another directory in
+    /// the place of the one just made (#1091 ar4).
+    pub(in crate::hands) static MADE: std::cell::RefCell<Option<Walked>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// One component of [`private_dir`]'s walk, `at` its path: `name` made in
@@ -289,6 +297,10 @@ fn made_set(
         Err(Errno::EXIST) => false,
         Err(errno) => return Err(said(errno)),
     };
+    #[cfg(test)]
+    if let Some(step) = MADE.with_borrow_mut(Option::take) {
+        step(at);
+    }
     let entered = entered(parent, name, at, (fresh, part))?;
     #[cfg(test)]
     if let Some(step) = WALKED.with_borrow_mut(Option::take) {

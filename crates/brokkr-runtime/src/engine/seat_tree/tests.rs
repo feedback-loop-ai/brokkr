@@ -482,6 +482,41 @@ fn a_tmp_replaced_after_the_check_refuses_the_unboxed_spawn() {
     }
 }
 
+/// #1091 ar4, A2: the last look before the unboxed spawn enforces the
+/// owner and the mode, not only the identity. The checked `tmp/` widened
+/// in place to 0755 after the check (the same inode, at [`CHECKED`])
+/// refuses the attempt as `Changed` at that path in the walk's words, and
+/// is left as it was found.
+#[test]
+fn a_tmp_widened_in_place_after_the_check_refuses_the_unboxed_spawn() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
+    engine.network_prefix = Some(false);
+    let tmp = root(&engine).join(ATTEMPT).join("tmp");
+    let at = tmp.clone();
+    let widen = move || {
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    CHECKED.set(Some(Box::new(widen)));
+    let refused = unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap_err();
+    assert!(
+        matches!(&refused, Unready::Changed { attempt, path, .. }
+            if attempt == ATTEMPT && *path == tmp),
+        "{refused}"
+    );
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "the seat tree for attempt '{ATTEMPT}' changed at '{}' after it was made and \
+             checked: hands private directory '{}' is mode 755 at the last look before its use, \
+             not 700",
+            tmp.display(),
+            tmp.display()
+        )
+    );
+    assert_eq!(mode(&tmp), 0o755, "left as it was found");
+}
+
 /// A directory outside the run's state holding a real `<attempt>/home` and
 /// `<attempt>/tmp` at 0755, and the link planted at `link` to `target`,
 /// one of its directories: what a linked ancestor would redirect the
