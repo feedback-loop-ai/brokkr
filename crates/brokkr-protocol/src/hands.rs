@@ -607,22 +607,27 @@ fn rendered(bytes: &[u8], truncated: bool) -> String {
 
 /// Run one `bash -lc <command>` inside the box, bounded in time and
 /// output, built from the reach `sealed` (U8a2c). This call's scratch is
-/// removed afterwards; `session` is the caller's. A server's session is
-/// placed by [`Placement::of`] before it is made ([`Session::placed`]),
-/// the one placement check serve, exec and each call share (#1091 ar3).
+/// removed afterwards; `session` is the caller's, and only a session
+/// placed by [`Placement::of`] for this very workdir runs one
+/// ([`Session::placed_for`], #1091 ar3, ar4): serve's, exec's and doctor's
+/// probe's alike.
 pub fn execute(
     spec: &HandsSpec,
     workdir: &Path,
     artifacts: &Path,
     sealed: &Sealed,
-    session: &Path,
+    session: &Session,
     command: &str,
     timeout: Duration,
 ) -> Result<Executed, String> {
+    session
+        .placed_for(workdir)
+        .map_err(|refused| refused.to_string())?;
     let bwrap = require_bwrap_for(spec)?;
     // The call's scratch is made by the walk from its session, the checked
     // anchor, owner-only whatever the umask (#1091 ar3, ar4); its home and
     // tmp are walked into it.
+    let session = session.path();
     let scratch = session::call_scratch(session)?;
     let identity = git_identity(workdir);
     let result = execute_in(
@@ -708,7 +713,8 @@ pub fn execute_in(
 /// holds only the call's scratch (#504). It is built from the reach
 /// `sealed` (U8a2c). Its session is made only under the temporary
 /// directory `placement` proved for `workdir` ([`Placement::of`], #1091
-/// ar3).
+/// ar3); a placement proved for another workdir refuses before anything
+/// is made ([`Placement::proves`], #1091 ar4).
 pub fn run_boxed(
     spec: &HandsSpec,
     workdir: &Path,
@@ -718,6 +724,9 @@ pub fn run_boxed(
     bundle_root: Option<&Path>,
     command: &[String],
 ) -> Result<i32, String> {
+    placement
+        .proves(workdir)
+        .map_err(|refused| refused.to_string())?;
     let bwrap = require_bwrap_for(spec)?;
     let session = Session::placed("exec", placement)?;
     let identity = git_identity(workdir);

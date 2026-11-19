@@ -13,7 +13,7 @@ use brokkr_protocol::adapters::{
     dsh_composite_prepared, DshComposite, DshInvocation, DshPrepared, DshSeams, DshSelection,
     DshUnprepared, DshUnselected,
 };
-use brokkr_protocol::hands::{execute, git_facts, io_context, seal, HandsSpec, Session};
+use brokkr_protocol::hands::{execute, git_facts, io_context, seal, HandsSpec};
 use brokkr_runtime::agents::{Adapter, ResumeIdentity, ResumeStatus};
 #[cfg(test)]
 use brokkr_runtime::Presence;
@@ -117,9 +117,7 @@ fn probe_in_box(spec: &HandsSpec, workdir: &Path, program: &str) -> Result<Optio
     } else {
         format!("{} --version", shell_quote(program))
     };
-    let session = Session::create("doctor")
-        .map_err(String::from)
-        .map_err(unbuilt)?;
+    let session = crate::hands::placed("doctor", workdir).map_err(|e| unbuilt(e.to_string()))?;
     // The probe's own empty artifact root, outside the box's every mount
     // (U8a): doctor publishes nothing and reads no run's evidence.
     let artifacts = session.path().join("artifacts");
@@ -127,7 +125,7 @@ fn probe_in_box(spec: &HandsSpec, workdir: &Path, program: &str) -> Result<Optio
     // Doctor admits nothing, so it seals its own reach as it starts (U8a2c).
     let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     let reach = seal(spec, &home, workdir, &git_facts(workdir), None);
-    let (root, at) = (&artifacts, session.path());
+    let (root, at) = (&artifacts, &session);
     match execute(spec, workdir, root, &reach, at, &command, PROBE_TIMEOUT) {
         Ok(executed) => box_answer(&executed),
         Err(error) => Err(unbuilt(error)),
@@ -1060,5 +1058,7 @@ fn doctor_observed(
 
 #[cfg(test)]
 mod capability_tests;
+#[cfg(test)]
+mod placement_tests;
 #[cfg(test)]
 mod tests;

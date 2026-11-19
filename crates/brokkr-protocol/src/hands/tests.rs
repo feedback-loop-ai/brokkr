@@ -1027,15 +1027,12 @@ fn the_box_hides_the_host_and_holds_the_worktree() {
     let host_secret = dir.path().join("host-secret");
     std::fs::write(&host_secret, "never\n").unwrap();
     let spec = HandsSpec::default();
-    let owner = Session::create_under(dir.path(), "test").unwrap();
+    let owner = Session::placed_under(dir.path(), &workdir, "test");
     let (long, artifacts) = (Duration::from_secs(30), artifact_root(dir.path()));
     // The workspace tool over the worktree and session, beside the
     // engine's artifact root, built from the reach sealed for it.
     let run = |spec: &HandsSpec, command: &str, timeout| {
-        let (reach, at) = (
-            sealed(spec, &workdir, &dir.path().join("home")),
-            owner.path(),
-        );
+        let (reach, at) = (sealed(spec, &workdir, &dir.path().join("home")), &owner);
         execute(spec, &workdir, &artifacts, &reach, at, command, timeout).unwrap()
     };
 
@@ -1281,15 +1278,10 @@ fn git_works_in_the_box_and_cannot_plant_a_hook() {
     assert_eq!(git_facts(dir.path()).common_dir, None);
 
     let spec = HandsSpec::default();
-    let owner = Session::create_under(dir.path(), "git").unwrap();
-    let session = owner.path().to_path_buf();
+    let owner = Session::placed_under(dir.path(), &worktree, "git");
     let (long, artifacts) = (Duration::from_secs(30), artifact_root(dir.path()));
     let reach = sealed(&spec, &worktree, dir.path());
-    let run = |command: &str| {
-        execute(
-            &spec, &worktree, &artifacts, &reach, &session, command, long,
-        )
-    };
+    let run = |command: &str| execute(&spec, &worktree, &artifacts, &reach, &owner, command, long);
     let status = run("git status --porcelain && echo ok").unwrap();
     assert_eq!(status.exit_code, 0, "{}", status.render());
     let committed = run(
@@ -1361,7 +1353,7 @@ fn a_plain_repositorys_seat_commits_in_the_box() {
         git(&work, &["config", key, value]);
     }
     let spec = HandsSpec::default();
-    let owner = Session::create_under(&root, "plain").unwrap();
+    let owner = Session::placed_under(&root, &work, "plain");
     let (artifacts, reach) = (
         artifact_root(&root),
         sealed(&spec, &work, &root.join("home")),
@@ -1369,16 +1361,7 @@ fn a_plain_repositorys_seat_commits_in_the_box() {
     let command = "echo b > b.txt && git add b.txt && git commit -q -m boxed \
                    && git log -1 --format='%s %an %G?' && ls .git/hooks | wc -l";
     let long = Duration::from_secs(30);
-    let ran = execute(
-        &spec,
-        &work,
-        &artifacts,
-        &reach,
-        owner.path(),
-        command,
-        long,
-    )
-    .unwrap();
+    let ran = execute(&spec, &work, &artifacts, &reach, &owner, command, long).unwrap();
     assert_eq!(
         (ran.exit_code, ran.stdout.as_str()),
         (0, "boxed Host Operator N\n0\n"),

@@ -1,28 +1,49 @@
-//! Where a box call's session tree may stand (#1091 ar3): the one
+//! Where a box call's session tree may stand (#1091 ar3, ar4): the one
 //! placement check, run before any session entry is made, which serve,
-//! exec and every call they make share. The engine's temporary directory
-//! is resolved, never compared as spelled: outside the worktree it is
+//! exec, doctor's probe and every call they make share. The engine's
+//! temporary directory is resolved, never compared as spelled, against the
+//! Git worktree that contains the box's workdir: outside it, it is
 //! admitted; inside it, only beneath a path Git reports ignored in that
 //! repository, asked of the caller's asker (brokkr-runtime's
 //! `places::git_ignored`, which this crate cannot reach); anything else
-//! refuses. No path is admitted by its name.
+//! refuses. No path is admitted by its name. The proof holds the directory
+//! it resolved by descriptor and the workdir it proved by identity, so the
+//! session is made in the parent it proved and runs no box over another.
 
+use std::ffi::OsString;
 use std::fmt::Display;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
 
+use rustix::fs::Mode;
 use thiserror::Error;
 
 /// The proof that a temporary directory is placed where no seat's change
-/// can include a session tree made in it: the directory as it resolved,
-/// which the session is made under ([`super::Session::placed`]). Only
-/// [`Placement::of`] makes one.
-#[derive(Debug, Clone, PartialEq, Eq)]
+/// can include a session tree made in it, for one workdir: the directory as
+/// it resolved, its longest existing ancestor held open, the names below
+/// that ancestor not made yet, and the workdir it was proved for, by
+/// device and inode. A session is made from the held ancestor by the walk
+/// ([`super::Session::placed`]), never by name. Only [`Placement::of`]
+/// makes one.
+#[derive(Debug)]
 pub struct Placement {
     root: PathBuf,
+    held: OwnedFd,
+    rest: Vec<OsString>,
+    workdir: Proved,
+}
+
+/// The workdir a placement or a placed session was proved for: its path as
+/// it resolved, and its device and inode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Proved {
+    path: PathBuf,
+    object: (u64, u64),
 }
 
 /// Why a temporary directory is refused as a session tree's place, before
-/// anything is made in it (#1091 ar3).
+/// anything is made in it (#1091 ar3), or a placement or a session is
+/// refused for the box it was handed (#1091 ar4).
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub enum Misplaced {
     /// It, or the worktree, has an existing ancestor that does not
@@ -60,75 +81,151 @@ pub enum Misplaced {
         workdir: PathBuf,
         detail: String,
     },
+    /// The placement, or the session made under it, was proved for
+    /// another workdir than the box it is handed (#1091 ar4).
+    #[error(
+        "hands placement was proved for the workdir '{}', not for '{}'; no box runs over a \
+         workdir its session's placement did not prove",
+        proved.display(),
+        workdir.display()
+    )]
+    Elsewhere { proved: PathBuf, workdir: PathBuf },
+    /// A box call was handed a session made without a placement proof
+    /// (#1091 ar4).
+    #[error(
+        "hands session '{}' was made without a placement proof, so no box call runs in it",
+        session.display()
+    )]
+    Unplaced { session: PathBuf },
 }
 
 impl Placement {
     /// Prove where a session tree under the temporary directory `tmp` may
-    /// stand for a box over `workdir`. Each is resolved by canonicalizing
-    /// its longest existing ancestor and appending the rest as names; a
-    /// rest naming `..`, or an ancestor that does not resolve, refuses.
-    /// Resolved outside the worktree, it is admitted. Inside, it is
-    /// admitted only where `ignored` answers that Git ignores its path
-    /// relative to the worktree, asked in the resolved worktree; any other
-    /// answer refuses.
+    /// stand for a box over `workdir`, inside the Git worktree `worktree`
+    /// that contains it, as the caller found it (brokkr-runtime's
+    /// `places::root`). Each is resolved by canonicalizing its longest
+    /// existing ancestor and appending the rest as names; a rest naming
+    /// `..`, or an ancestor that does not resolve or cannot be opened as a
+    /// directory, refuses. Resolved outside the worktree, it is admitted.
+    /// Inside, it is admitted only where `ignored` answers that Git ignores
+    /// its path relative to the worktree, asked as the directory it will be
+    /// (a trailing `/`), in the resolved worktree; any other answer
+    /// refuses.
     pub fn of<E: Display>(
         tmp: &Path,
         workdir: &Path,
+        worktree: &Path,
         ignored: impl FnOnce(&Path, &str) -> Result<bool, E>,
     ) -> Result<Placement, Misplaced> {
-        let (root, workdir) = (resolved(tmp)?, resolved(workdir)?);
-        let Ok(rel) = root.strip_prefix(&workdir) else {
-            return Ok(Placement { root });
-        };
-        let unignored = || Misplaced::Unignored {
-            root: root.clone(),
-            workdir: workdir.clone(),
-        };
-        let rel = rel.to_str().ok_or_else(unignored)?;
-        match ignored(&workdir, rel) {
-            Ok(true) => Ok(Placement { root }),
-            Ok(false) => Err(unignored()),
-            Err(detail) => Err(Misplaced::Unasked {
-                detail: detail.to_string(),
-                root,
-                workdir,
-            }),
+        let (standing, rest) = resolved(tmp)?;
+        let root = rest.iter().fold(standing.clone(), |at, name| at.join(name));
+        let workdir = Proved::of(workdir)?;
+        let (worktree, _) = resolved(worktree)?;
+        if let Ok(rel) = root.strip_prefix(&worktree) {
+            let unignored = || Misplaced::Unignored {
+                root: root.clone(),
+                workdir: worktree.clone(),
+            };
+            let rel = rel.to_str().ok_or_else(unignored)?;
+            match ignored(&worktree, &format!("{rel}/")) {
+                Ok(true) => {}
+                Ok(false) => return Err(unignored()),
+                Err(detail) => {
+                    return Err(Misplaced::Unasked {
+                        detail: detail.to_string(),
+                        root,
+                        workdir: worktree,
+                    })
+                }
+            }
         }
+        let held = rustix::fs::open(&standing, super::DESCEND, Mode::empty())
+            .map_err(|errno| unresolved(tmp, super::said(errno)))?;
+        Ok(Placement {
+            root,
+            held,
+            rest,
+            workdir,
+        })
     }
 
     /// The temporary directory as it resolved.
     pub(super) fn root(&self) -> &Path {
         &self.root
     }
+
+    /// Its longest existing ancestor as it was resolved, held open, and the
+    /// names below it, which the session's walk makes or enters.
+    pub(super) fn held(&self) -> (BorrowedFd<'_>, &[OsString]) {
+        (self.held.as_fd(), &self.rest)
+    }
+
+    /// The workdir it was proved for.
+    pub(super) fn proved(&self) -> &Proved {
+        &self.workdir
+    }
+
+    /// This placement, for a box over `workdir`: the workdir it was proved
+    /// for, by device and inode, or refused ([`Misplaced::Elsewhere`]).
+    pub fn proves(&self, workdir: &Path) -> Result<(), Misplaced> {
+        self.workdir.proves(workdir)
+    }
+}
+
+impl Proved {
+    /// `workdir` as it resolves, with its device and inode.
+    fn of(workdir: &Path) -> Result<Proved, Misplaced> {
+        let path = std::fs::canonicalize(workdir).map_err(|cause| unresolved(workdir, cause))?;
+        let object = identity(&path).map_err(|cause| unresolved(workdir, cause))?;
+        Ok(Proved { path, object })
+    }
+
+    /// Whether `workdir` is the one proved, by device and inode, or the
+    /// refusal that names both.
+    pub(super) fn proves(&self, workdir: &Path) -> Result<(), Misplaced> {
+        let elsewhere = || Misplaced::Elsewhere {
+            proved: self.path.clone(),
+            workdir: workdir.to_path_buf(),
+        };
+        match identity(workdir) {
+            Ok(object) if object == self.object => Ok(()),
+            _ => Err(elsewhere()),
+        }
+    }
+}
+
+/// The device and inode `path` resolves to.
+fn identity(path: &Path) -> std::io::Result<(u64, u64)> {
+    use std::os::unix::fs::MetadataExt;
+    let found = std::fs::metadata(path)?;
+    Ok((found.dev(), found.ino()))
+}
+
+/// The refusal for `path`, whose ancestor does not resolve.
+fn unresolved(path: &Path, cause: std::io::Error) -> Misplaced {
+    Misplaced::Unresolved {
+        path: path.to_path_buf(),
+        cause: cause.to_string(),
+    }
 }
 
 /// `path` resolved: its longest existing ancestor (a link there counts as
-/// existing) canonicalized, and the rest appended as names. A rest that
+/// existing) canonicalized, and the rest as names below it. A rest that
 /// names `..` refuses ([`Misplaced::Parent`]), and an ancestor that does
 /// not resolve refuses ([`Misplaced::Unresolved`]).
-fn resolved(path: &Path) -> Result<PathBuf, Misplaced> {
-    let unresolved = |cause: std::io::Error| Misplaced::Unresolved {
-        path: path.to_path_buf(),
-        cause: cause.to_string(),
-    };
-    let absolute = std::path::absolute(path).map_err(unresolved)?;
+fn resolved(path: &Path) -> Result<(PathBuf, Vec<OsString>), Misplaced> {
+    let absolute = std::path::absolute(path).map_err(|cause| unresolved(path, cause))?;
     // The root always stands, so the search always ends.
     let standing = (absolute.ancestors())
         .find(|at| at.symlink_metadata().is_ok())
         .unwrap_or(Path::new("/"));
-    let mut resolved = std::fs::canonicalize(standing).map_err(unresolved)?;
-    for component in absolute
-        .strip_prefix(standing)
-        .unwrap_or(Path::new(""))
-        .components()
-    {
-        match component {
-            Component::Normal(name) => resolved.push(name),
-            _ => {
-                let path = path.to_path_buf();
-                return Err(Misplaced::Parent { path });
-            }
-        }
-    }
-    Ok(resolved)
+    let canonical = std::fs::canonicalize(standing).map_err(|cause| unresolved(path, cause))?;
+    let rest = absolute.strip_prefix(standing).unwrap_or(Path::new(""));
+    let names = rest.components().map(|component| match component {
+        Component::Normal(name) => Ok(name.to_os_string()),
+        _ => Err(Misplaced::Parent {
+            path: path.to_path_buf(),
+        }),
+    });
+    Ok((canonical, names.collect::<Result<_, _>>()?))
 }

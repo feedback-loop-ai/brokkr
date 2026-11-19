@@ -62,15 +62,25 @@ pub(crate) fn run(command: HandsCommand) -> anyhow::Result<ExitCode> {
 }
 
 /// The engine's temporary directory placed for a box over `workdir` by the
-/// one placement check, before any session entry is made (#1091 ar3): Git
-/// is asked through places.rs's asker, in its own words where it cannot
-/// answer.
-fn placement(workdir: &Path) -> anyhow::Result<Placement> {
+/// one placement check, before any session entry is made (#1091 ar3): the
+/// proof is against the Git worktree that contains the workdir, found by
+/// places.rs's own walk from its resolved path (#1091 ar4), and Git is
+/// asked through places.rs's asker, in its own words where it cannot
+/// answer. Serve, exec and doctor's probe each place their session here.
+pub(crate) fn placement(workdir: &Path) -> anyhow::Result<Placement> {
     let ignored = |dir: &Path, rel: &str| {
         brokkr_runtime::places::git_ignored(dir, rel)
             .map_err(|SkipError::Git { detail, .. }| detail)
     };
-    Ok(Placement::of(&std::env::temp_dir(), workdir, ignored)?)
+    let worktree = brokkr_runtime::places::root(&std::fs::canonicalize(workdir)?)?;
+    let tmp = std::env::temp_dir();
+    Ok(Placement::of(&tmp, workdir, &worktree, ignored)?)
+}
+
+/// A session `label` placed for a box over `workdir` ([`placement`]), or
+/// why none is: doctor's dialect probe takes its session here (#1091 ar4).
+pub(crate) fn placed(label: &str, workdir: &Path) -> anyhow::Result<Session> {
+    Ok(Session::placed(label, &placement(workdir)?)?)
 }
 
 /// The reach `--reach` carries, read as the type it is: one that does not
@@ -106,13 +116,15 @@ fn run_with(
             session.remove_on_termination(Exit::of_signal)?;
             let stdin = std::io::stdin();
             let (input, output) = (stdin.lock(), std::io::stdout());
-            let path = session.path();
+            let path = session.path().to_path_buf();
             let (work, root) = (&workdir, &artifacts);
-            // Every call's box is built from the one reach it was served.
-            let run: &hands::Executor = &move |spec, work, root, at, command, timeout| {
-                hands::execute(spec, work, root, &sealed, at, command, timeout)
+            // Every call's box is built from the one reach it was served, in
+            // the one session placed for its workdir, which it holds until
+            // the server ends (#1091 ar4).
+            let run: &hands::Executor = &move |spec, work, root, _, command, timeout| {
+                hands::execute(spec, work, root, &sealed, &session, command, timeout)
             };
-            hands::serve(input, output, work, root, path, &spec, run)?;
+            hands::serve(input, output, work, root, &path, &spec, run)?;
             Ok(Exit::Completed.into())
         }
         HandsCommand::Exec {

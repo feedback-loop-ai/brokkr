@@ -281,7 +281,7 @@ impl Admitted {
         let (deep, absent) = (linked.join("vendor/tools"), linked.join("cache"));
         let spec = binding(&[(&deep, "ro"), (&absent, "rw")]);
         let reach = sealed(&spec, &linked, &root.join("home"));
-        let session = Session::create_under(dir.path(), "test").unwrap();
+        let session = Session::placed_under(dir.path(), &linked, "test");
         let artifacts = artifact_root(dir.path());
         Some(Admitted {
             dir,
@@ -310,7 +310,7 @@ impl Admitted {
     /// The writer's next workspace call, running `command` in its box.
     fn call(&self, command: &str) -> Result<Executed, String> {
         let long = Duration::from_secs(30);
-        let at = self.session.path();
+        let at = &self.session;
         execute(
             &self.spec,
             &self.linked,

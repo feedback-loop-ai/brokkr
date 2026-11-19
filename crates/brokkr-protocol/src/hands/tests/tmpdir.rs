@@ -142,7 +142,7 @@ fn a_boxed_calls_mktemp_file_is_gone_when_the_call_ends_however_it_ends() {
     };
     let (root, work, spec) = (&boxed.root, &boxed.work, &boxed.spec);
     let (artifacts, reach) = (&boxed.artifacts, &boxed.reach);
-    let owner = Session::create_under(root, "test").unwrap();
+    let owner = Session::placed_under(root, work, "test");
     let tree = owner.path().to_path_buf();
     let (long, short) = (Duration::from_secs(30), Duration::from_millis(300));
     let ends = [
@@ -157,7 +157,7 @@ fn a_boxed_calls_mktemp_file_is_gone_when_the_call_ends_however_it_ends() {
         ),
     ];
     for (command, timeout, code, timed_out) in ends {
-        let ran = execute(spec, work, artifacts, reach, &tree, command, timeout).unwrap();
+        let ran = execute(spec, work, artifacts, reach, &owner, command, timeout).unwrap();
         assert_eq!(
             (ran.exit_code, ran.timed_out),
             (code, timed_out),
@@ -217,9 +217,8 @@ fn call_umask_role() {
     let seen = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
     let (record, root) = (seen.clone(), boxed.root.clone());
     rustix::process::umask(rustix::fs::Mode::from_bits_truncate(umask));
-    let owner = Session::create_under(&root, "umask");
-    let tree = owner.as_ref().map(|owner| owner.path().to_path_buf());
-    let at = tree.clone().unwrap_or_default();
+    let owner = Session::placed_under(&root, &boxed.work, "umask");
+    let at = owner.path().to_path_buf();
     super::super::sealed::OPENED.set(Some(Box::new(move || {
         let call = std::fs::read_dir(&at).unwrap().flatten();
         let call = call
@@ -235,19 +234,10 @@ fn call_umask_role() {
         *record.borrow_mut() = modes(&paths);
     })));
     let (spec, work, long) = (&boxed.spec, &boxed.work, Duration::from_secs(30));
-    let ran = tree.map(|tree| {
-        execute(
-            spec,
-            work,
-            &boxed.artifacts,
-            &boxed.reach,
-            &tree,
-            MKTEMP,
-            long,
-        )
-    });
+    let (artifacts, reach) = (&boxed.artifacts, &boxed.reach);
+    let ran = execute(spec, work, artifacts, reach, &owner, MKTEMP, long);
     rustix::process::umask(rustix::fs::Mode::from_bits_truncate(0o022));
-    let ran = ran.unwrap().unwrap();
+    let ran = ran.unwrap();
     assert_eq!(ran.exit_code, 0, "under {umask:o}: {}", ran.render());
     made_under(&ran.stdout, "/tmp");
     assert_eq!(*seen.borrow(), "700 700 700 700", "under umask {umask:o}");
@@ -304,8 +294,8 @@ fn a_call_whose_scratch_cannot_be_made_refuses_in_its_own_words() {
     let Some(boxed) = boxable() else {
         return;
     };
-    let session = boxed.root.join("session");
-    std::fs::create_dir(&session).unwrap();
+    let owner = Session::placed_under(&boxed.root, &boxed.work, "shut");
+    let session = owner.path().to_path_buf();
     std::fs::set_permissions(&session, std::fs::Permissions::from_mode(0o500)).unwrap();
     let (spec, long) = (&boxed.spec, Duration::from_secs(30));
     let ran = execute(
@@ -313,7 +303,7 @@ fn a_call_whose_scratch_cannot_be_made_refuses_in_its_own_words() {
         &boxed.work,
         &boxed.artifacts,
         &boxed.reach,
-        &session,
+        &owner,
         MKTEMP,
         long,
     );
@@ -326,7 +316,8 @@ fn a_call_whose_scratch_cannot_be_made_refuses_in_its_own_words() {
         refused.starts_with(&head) && refused.ends_with(tail),
         "{refused}"
     );
-    assert_eq!(names(&session), BTreeSet::new(), "nothing made");
+    let lock = BTreeSet::from([".owner.lock".to_string()]);
+    assert_eq!(names(&session), lock, "nothing made beside the lock");
 }
 
 /// How a test replaces the call's checked `tmp` once the box holds its

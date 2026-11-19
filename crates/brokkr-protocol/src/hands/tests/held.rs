@@ -204,7 +204,8 @@ fn a_source_replaced_after_the_last_observation_is_not_the_object_mounted() {
         {"path": layer, "mode": "overlay"}
     ]}));
     let reach = sealed(&spec, &work, &root.join("home"));
-    let (artifacts, session) = (artifact_root(dir.path()), dir.path().join("session"));
+    let artifacts = artifact_root(dir.path());
+    let session = Session::placed_under(dir.path(), &work, "test");
     let decoys = vec![work.clone(), tools.clone(), pad.clone(), layer.clone()];
     super::super::sealed::OPENED.set(Some(decoyed(decoys)));
     let (t, p, l) = (tools.display(), pad.display(), layer.display());
@@ -287,7 +288,8 @@ fn the_retained_common_directory_keeps_its_config_read_only_when_its_path_goes()
          touch {common}/hooks/post-commit && git {who} commit -q --allow-empty -m boxed && \
          echo committed"
     );
-    let (artifacts, session) = (artifact_root(dir.path()), dir.path().join("session"));
+    let artifacts = artifact_root(dir.path());
+    let session = Session::placed_under(dir.path(), &linked, "test");
     let long = Duration::from_secs(30);
     let ran = execute(&spec, &linked, &artifacts, &reach, &session, &command, long).unwrap();
     assert_eq!(ran.stdout, "read-only\ncommitted\n", "{}", ran.render());

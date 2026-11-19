@@ -27,13 +27,12 @@
 //! keeps the tree and says why. A tree it would reap but cannot remove
 //! it keeps and says too (#620).
 
-use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
-use rustix::fs::{AtFlags, FileType, FlockOperation, Mode, OFlags};
+use rustix::fs::{FileType, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
 use rustix::process::Pid;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
@@ -76,301 +75,20 @@ fn create_lock(tree: BorrowedFd<'_>) -> std::io::Result<File> {
     Ok(File::from(made))
 }
 
-/// Make one of a call's private directories, `below` the directory
-/// `anchor`, owner-only whatever the caller's umask (#570), and return it
-/// opened, so its caller observes the directory this made and not a name.
-/// A `create_dir_all` directory takes the umask's mode: under 002,
-/// Ubuntu's default, the box's `/tmp` and its home would be
-/// group-writable 775, and the capability broker's ancestry guard refuses
-/// every plan whose path walks a group-writable directory. The one home of
-/// that rule: the box's call scratch, anchored at the call's session tree,
-/// and the unboxed dispatch's seat tree (brokkr-runtime
-/// `engine::seat_tree`), anchored at the run's state, both make their
-/// private HOME and TMPDIR here (#1091).
-///
-/// One walk from the anchor (#1091): the anchor is trusted as its caller
-/// names it and opened once; each component of `below` is made in its
-/// parent's descriptor with mkdirat(2) at 0700 and opened from that
-/// descriptor without following a link. A link at any component below
-/// the anchor refuses (`ENOTDIR` on Linux) before anything it reaches is
-/// changed.
-///
-/// One descriptor per component (#1091 ar3): on Linux each component is
-/// opened once, `O_PATH`, and that descriptor is the one its mode is set
-/// through ([`tree::set_opened_mode`]), the one its caller observes, and
-/// the one the next component is made in; the leaf's is returned, and a
-/// box mounts it by that descriptor. Elsewhere the mode is set by name
-/// without following a link, and the open that follows is held to the
-/// object the name stood for before it, by device and inode, or refused
-/// ([`Unprivate::Changed`]). Each directory this makes is set to exactly
-/// 0700 before it is descended, so a umask that masks the owner's own bits
-/// (0177, 0400, 0777) cannot leave one it cannot search.
-///
-/// What already stood is observed before anything is set on it: one
-/// another user owns refuses ([`Unprivate::Foreign`]), and so does a
-/// parent group or other may write ([`Unprivate::Writable`]); each is left
-/// as it was found. A parent another call made first is otherwise kept as
-/// it stands. A leaf that already stood is narrowed to 0700 or kept as it
-/// stands, as `existing` says ([`Existing`]).
-///
-/// The anchor is checked as every component below it is ([`Anchor`],
-/// #1091 ar4): opened once, without following a link, as the walk's first
-/// component, and owned by the engine's uid; one group or other may write
-/// is narrowed, not refused, and the narrowing is the anchor's to report.
-///
-/// The trust that remains: what stands above the anchor is its caller's,
-/// as named: the library's `.forge` or an adopter's `.brokkr/state` for
-/// the unboxed seat tree, the engine's temporary directory for a box's
-/// session. The anchor and every parent below it are owned by the
-/// engine's uid and writable by no one else, so only that uid can replace
-/// an entry the walk made. A box mounts the very directories the walk
-/// returned, so no replacement reaches it. An unboxed seat is handed
-/// their paths, held to the walk's directories once more just before its
-/// spawn ([`unchanged`]); after the spawn it runs with the engine uid's
-/// own authority, outside any box (decision 0046 ruling 4), and what that
-/// uid does to its own tree is not this walk's to prevent.
-pub fn private_dir(anchor: &Anchor, below: &Path, existing: Existing) -> std::io::Result<OwnedFd> {
-    walk(anchor.as_fd(), anchor.path(), below, existing)
-}
-
-/// [`private_dir`]'s walk from the directory `start`, named `at`: each
-/// component of `below` made or entered in its parent's descriptor.
-fn walk(
-    start: BorrowedFd<'_>,
-    at: &Path,
-    below: &Path,
-    existing: Existing,
-) -> std::io::Result<OwnedFd> {
-    let (parents, leaf) = names_below(below)?;
-    let mut at = at.to_path_buf();
-    let mut dir: Option<OwnedFd> = None;
-    for name in parents {
-        at.push(name);
-        let parent = dir.as_ref().map_or(start, AsFd::as_fd);
-        dir = Some(made(parent, name, &at, Part::Parent)?);
-    }
-    at.push(leaf);
-    let parent = dir.as_ref().map_or(start, AsFd::as_fd);
-    made(parent, leaf, &at, Part::Leaf(existing))
-}
-
-/// Whether the private directory `below` `anchor` is still the directory
-/// `held`, the one [`private_dir`] made and its caller checked there
-/// (#1091 ar3): the path walked again from the anchor, following no link
-/// at any component, and its last component observed without following
-/// it. The anchor must still stand at its name and every parent be the
-/// engine's and writable by no one else (#1091 ar4). `held` itself must be
-/// owned by the engine's uid ([`Unprivate::Foreign`]) and exactly 0700
-/// ([`Unprivate::Widened`]), judged against those values and never against
-/// a second look at the same inode, which would report any change made to
-/// it in place; and the path must reach it, by device and inode
-/// ([`Unprivate::Changed`]). Each refuses and changes nothing. The unboxed
-/// seat tree asks it just before the seat it names is spawned.
-pub fn unchanged(anchor: &Anchor, below: &Path, held: BorrowedFd<'_>) -> std::io::Result<()> {
-    let (parents, leaf) = names_below(below)?;
-    anchor.standing()?;
-    let mut at = anchor.path().to_path_buf();
-    let mut dir: Option<OwnedFd> = None;
-    for name in parents {
-        at.push(name);
-        let parent = dir.as_ref().map_or(anchor.as_fd(), AsFd::as_fd);
-        let opened = rustix::fs::openat(parent, name, DESCEND | OFlags::NOFOLLOW, Mode::empty())
-            .map_err(said)?;
-        stood(
-            &rustix::fs::fstat(&opened).map_err(said)?,
-            &at,
-            Part::Parent,
-        )?;
-        dir = Some(opened);
-    }
-    let parent = dir.as_ref().map_or(anchor.as_fd(), AsFd::as_fd);
-    let now = rustix::fs::statat(parent, leaf, AtFlags::SYMLINK_NOFOLLOW).map_err(said)?;
-    let then = rustix::fs::fstat(held).map_err(said)?;
-    let path = anchor.path().join(below);
-    owner_only(&then, &path)?;
-    if (now.st_dev, now.st_ino) != (then.st_dev, then.st_ino) {
-        return Err(std::io::Error::other(Unprivate::Changed { path }));
-    }
-    Ok(())
-}
-
-/// The components of `below`, each a name, as its parents and its leaf:
-/// anything else, or nothing, is not a path below an anchor.
-fn names_below(below: &Path) -> std::io::Result<(Vec<&OsStr>, &OsStr)> {
-    let names = below
-        .components()
-        .map(|component| match component {
-            Component::Normal(name) => Some(name),
-            _ => None,
-        })
-        .collect::<Option<Vec<&OsStr>>>();
-    match names.as_deref() {
-        Some([parents @ .., leaf]) => Ok((parents.to_vec(), leaf)),
-        _ => Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            format!(
-                "'{}' is not a path of names below its anchor",
-                below.display()
-            ),
-        )),
-    }
-}
-
 mod anchor;
 mod unprivate;
+mod walk;
 pub(crate) use anchor::call_scratch;
 #[cfg(test)]
 pub(crate) use anchor::ScratchUnmade;
 pub use anchor::{Anchor, Narrowed};
 #[cfg(test)]
-use unprivate::ENGINE_UID;
-use unprivate::{judged, owner_only, stood, Unprivate};
-
-/// Which part of [`private_dir`]'s walk a component is.
-#[derive(Debug, Clone, Copy)]
-enum Part {
-    /// The anchor: made at 0700, or, standing already, kept, with any
-    /// group or other write removed (#1091 ar4).
-    Anchor,
-    /// A parent: made at 0700, or, standing already, kept.
-    Parent,
-    /// The leaf, which an existing one is narrowed or kept as it says.
-    Leaf(Existing),
-}
-
-/// A mode the walk set on a component it entered: the mode it found, and
-/// the one it set.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct Set {
-    from: u32,
-    to: u32,
-}
-
-/// What [`private_dir`] does with a leaf that already stands (#1091).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Existing {
-    /// Narrow it to 0700: the box's call scratch, as #570 pins.
-    Narrow,
-    /// Keep it as it stands, for its caller to observe: the unboxed seat
-    /// tree, which every member of a panel and every step of a sequence
-    /// re-enters, for they share one attempt's tree. Each finds the 0700
-    /// leaf the first made; a wider one is refused as it stands, never
-    /// repaired (0001).
-    Keep,
-}
-
-/// How the walk opens a directory to descend into it: Linux's `O_PATH`
-/// needs no read bit; elsewhere the mode was set to 0700 first.
-#[cfg(target_os = "linux")]
-const DESCEND: OFlags = OFlags::PATH.union(OFlags::DIRECTORY).union(OFlags::CLOEXEC);
-#[cfg(not(target_os = "linux"))]
-const DESCEND: OFlags = OFlags::RDONLY
-    .union(OFlags::DIRECTORY)
-    .union(OFlags::CLOEXEC);
-
-/// A test's step handed a component's path.
+use unprivate::{owner_only, ENGINE_UID};
+use unprivate::{stood, Unprivate};
+use walk::{made_set, walk, Part, Set, DESCEND};
+pub use walk::{private_dir, unchanged, Existing};
 #[cfg(test)]
-type Walked = Box<dyn FnOnce(&Path)>;
-
-#[cfg(test)]
-thread_local! {
-    /// A test's step once [`made`] has set a component's mode and before
-    /// its caller observes or descends through it, handed the component's
-    /// path: the window where a walk that opened the name again would
-    /// reach whatever stands there now.
-    pub(in crate::hands) static WALKED: std::cell::RefCell<Option<Walked>> =
-        const { std::cell::RefCell::new(None) };
-    /// A test's step between [`made`]'s mkdir(2) and its open: the window
-    /// where whoever may write the parent could put another directory in
-    /// the place of the one just made (#1091 ar4).
-    pub(in crate::hands) static MADE: std::cell::RefCell<Option<Walked>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// One component of [`private_dir`]'s walk, `at` its path: `name` made in
-/// `parent` at 0700 and set to it, or, standing already, judged and set
-/// only as `part` says ([`stood`]); opened from `parent` without following
-/// a link, and returned as that one open with the mode set on it, if any
-/// ([`entered`]).
-fn made(parent: BorrowedFd<'_>, name: &OsStr, at: &Path, part: Part) -> std::io::Result<OwnedFd> {
-    made_set(parent, name, at, part).map(|(opened, _)| opened)
-}
-
-/// [`made`], with the mode it set, which the anchor reports.
-fn made_set(
-    parent: BorrowedFd<'_>,
-    name: &OsStr,
-    at: &Path,
-    part: Part,
-) -> std::io::Result<(OwnedFd, Option<Set>)> {
-    let fresh = match rustix::fs::mkdirat(parent, name, Mode::RWXU) {
-        Ok(()) => true,
-        Err(Errno::EXIST) => false,
-        Err(errno) => return Err(said(errno)),
-    };
-    #[cfg(test)]
-    if let Some(step) = MADE.with_borrow_mut(Option::take) {
-        step(at);
-    }
-    let entered = entered(parent, name, at, (fresh, part))?;
-    #[cfg(test)]
-    if let Some(step) = WALKED.with_borrow_mut(Option::take) {
-        step(at);
-    }
-    Ok(entered)
-}
-
-/// `name` in `parent` opened once, `O_PATH` and without following a link;
-/// observed and judged through that descriptor ([`judged`]); and set
-/// through it to the mode the judgement gives: the one descriptor its mode
-/// is set through, its caller observes and the walk descends through.
-#[cfg(target_os = "linux")]
-fn entered(
-    parent: BorrowedFd<'_>,
-    name: &OsStr,
-    at: &Path,
-    (fresh, part): (bool, Part),
-) -> std::io::Result<(OwnedFd, Option<Set>)> {
-    let flags = DESCEND | OFlags::NOFOLLOW;
-    let opened = rustix::fs::openat(parent, name, flags, Mode::empty()).map_err(said)?;
-    let set = judged(
-        &rustix::fs::fstat(&opened).map_err(said)?,
-        at,
-        (fresh, part),
-    )?;
-    if let Some(Set { to, .. }) = set {
-        tree::set_opened_mode(&opened, Mode::from_bits_truncate(to)).map_err(said)?;
-    }
-    Ok((opened, set))
-}
-
-/// `name` in `parent` observed without following it, and judged
-/// ([`judged`]); set by name without following it to the mode the
-/// judgement gives; then opened without following it: the open is the
-/// object observed before it, by device and inode, or the component
-/// refuses ([`Unprivate::Changed`]). Unmeasured on Linux; CI's macOS leg
-/// runs it.
-#[cfg(not(target_os = "linux"))]
-fn entered(
-    parent: BorrowedFd<'_>,
-    name: &OsStr,
-    at: &Path,
-    (fresh, part): (bool, Part),
-) -> std::io::Result<(OwnedFd, Option<Set>)> {
-    let seen = rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(said)?;
-    let set = judged(&seen, at, (fresh, part))?;
-    if let Some(Set { to, .. }) = set {
-        tree::set_mode_at(parent, name, Mode::from_bits_truncate(to as _)).map_err(said)?;
-    }
-    let flags = DESCEND | OFlags::NOFOLLOW;
-    let opened = rustix::fs::openat(parent, name, flags, Mode::empty()).map_err(said)?;
-    let held = rustix::fs::fstat(&opened).map_err(said)?;
-    if (seen.st_dev, seen.st_ino) != (held.st_dev, held.st_ino) {
-        let path = at.to_path_buf();
-        return Err(std::io::Error::other(Unprivate::Changed { path }));
-    }
-    Ok((opened, set))
-}
+use walk::{MADE, WALKED};
 
 mod placement;
 pub use placement::{Misplaced, Placement};
@@ -405,10 +123,13 @@ impl From<SessionError> for String {
 pub struct Session {
     dir: PathBuf,
     lock: File,
+    /// The workdir its placement proved, where it was placed (#1091 ar4).
+    placed: Option<placement::Proved>,
 }
 
 impl Session {
-    /// A new session under the temporary directory (`TMPDIR` honoured).
+    /// A new session under the temporary directory (`TMPDIR` honoured),
+    /// placed nowhere: no box call runs in it ([`Session::placed_for`]).
     pub fn create(label: &str) -> Result<Session, SessionError> {
         Session::create_under(&std::env::temp_dir(), label)
     }
@@ -416,9 +137,29 @@ impl Session {
     /// A new session under the temporary directory `placement` proved
     /// placed where no seat's change can include it (#1091 ar3): the
     /// session of a box call over a worktree. Nothing is made before that
-    /// proof; the tree is made under the directory as it was resolved.
+    /// proof, and nothing by name (#1091 ar4): the names below the
+    /// ancestor the proof holds open are made or entered from its
+    /// descriptor by the walk, following no link, so the tree is made in
+    /// the parent proved; and the session keeps the workdir proved.
     pub fn placed(label: &str, placement: &Placement) -> Result<Session, SessionError> {
-        Session::create_under(placement.root(), label)
+        let (held, rest) = placement.held();
+        let root = placement.root();
+        let standing = root.ancestors().nth(rest.len()).unwrap_or(root);
+        let parent = walk::parents(held, standing, rest)?;
+        let mut session = Session::made_in(&parent, root, label, (flock, create_lock))?;
+        session.placed = Some(placement.proved().clone());
+        Ok(session)
+    }
+
+    /// Whether a box over `workdir` may run in this session: only one
+    /// placed, for that workdir, by device and inode (#1091 ar4).
+    pub fn placed_for(&self, workdir: &Path) -> Result<(), Misplaced> {
+        match &self.placed {
+            Some(proved) => proved.proves(workdir),
+            None => Err(Misplaced::Unplaced {
+                session: self.dir.clone(),
+            }),
+        }
     }
 
     /// A new session under `tmp`: a test hands in its own directory, so
@@ -427,11 +168,37 @@ impl Session {
         Session::create_in(tmp, label, flock, create_lock)
     }
 
+    /// A test's session under its own `tmp`, placed for a box over
+    /// `workdir` as production places one, Git answering "ignored" where
+    /// it is asked: the session every box test hands `execute`.
+    #[cfg(test)]
+    pub(in crate::hands) fn placed_under(tmp: &Path, workdir: &Path, label: &str) -> Session {
+        let ignored = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(true);
+        let placement = Placement::of(tmp, workdir, workdir, ignored).unwrap();
+        Session::placed(label, &placement).unwrap()
+    }
+
+    /// A new session under `tmp`, trusted as named and made if absent,
+    /// and no anchor: the host's `/tmp` is root's and sticky.
     fn create_in(
         tmp: &Path,
         label: &str,
         lock: Flock,
         create: Create,
+    ) -> Result<Session, SessionError> {
+        std::fs::create_dir_all(tmp)?;
+        let start = rustix::fs::open(tmp, DESCEND, Mode::empty()).map_err(said)?;
+        Session::made_in(&start, tmp, label, (lock, create))
+    }
+
+    /// A new session in the directory `parent` holds, named `tmp`: made in
+    /// it by the walk, owner-only through its descriptor whatever the
+    /// umask (#1091 ar3), and renamed into place in it once locked.
+    fn made_in(
+        parent: &OwnedFd,
+        tmp: &Path,
+        label: &str,
+        (lock, create): (Flock, Create),
     ) -> Result<Session, SessionError> {
         let name = format!(
             "{PREFIX}{label}-{}-{}",
@@ -442,14 +209,8 @@ impl Session {
         // the tree before its lock is held, and renamed into place after.
         let staging = format!("{STAGING}{name}");
         let staged = tmp.join(&staging);
-        let dir = tmp.join(name);
-        // The temporary directory is the engine's, trusted as named and
-        // made if absent, and no anchor: the host's `/tmp` is root's and
-        // sticky. The tree is made in it by the walk, owner-only through
-        // its descriptor whatever the umask (#1091 ar3).
-        std::fs::create_dir_all(tmp)?;
-        let start = rustix::fs::open(tmp, DESCEND, Mode::empty()).map_err(said)?;
-        let tree = walk(start.as_fd(), tmp, Path::new(&staging), Existing::Narrow)?;
+        let dir = tmp.join(&name);
+        let tree = walk(parent.as_fd(), tmp, Path::new(&staging), Existing::Narrow)?;
         let lock_file = create(tree.as_fd()).inspect_err(|_| {
             // The directory removed is the one this call made a line
             // above, under a name `owner_pid` rejects, so no reaper
@@ -467,6 +228,7 @@ impl Session {
         let mut session = Session {
             lock: lock_file,
             dir: staged,
+            placed: None,
         };
         // A session holding no lock would read as unowned the moment its
         // pid reads as dead, as it does from another pid namespace: it
@@ -476,7 +238,7 @@ impl Session {
             path: dir.join(LOCK),
             cause: said(errno),
         })?;
-        std::fs::rename(&session.dir, &dir)?;
+        rustix::fs::renameat(parent, &staging, parent, &name).map_err(said)?;
         session.dir = dir;
         Ok(session)
     }

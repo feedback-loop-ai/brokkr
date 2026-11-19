@@ -1114,7 +1114,7 @@ fn a_temporary_directory_is_placed_by_where_it_resolves_and_what_git_answers() {
         (root.join("tmp/not/yet"), root.join("tmp/not/yet")),
         (beside.join("../tmp"), root.join("tmp")),
     ] {
-        let placed = Placement::of(&tmp, &work, unasked).unwrap();
+        let placed = Placement::of(&tmp, &work, &work, unasked).unwrap();
         assert_eq!(placed.root(), at, "{}", tmp.display());
     }
     let tmp = beside.join("../work/new-temp");
@@ -1128,15 +1128,15 @@ fn a_temporary_directory_is_placed_by_where_it_resolves_and_what_git_answers() {
             answer
         }
     };
-    let placed = Placement::of(&tmp, &work, answer(Ok(true))).unwrap();
+    let placed = Placement::of(&tmp, &work, &work, answer(Ok(true))).unwrap();
     assert_eq!(placed.root(), work.join("new-temp"));
     let unignored = Misplaced::Unignored {
         root: work.join("new-temp"),
         workdir: work.clone(),
     };
     assert_eq!(
-        Placement::of(&tmp, &work, answer(Ok(false))),
-        Err(unignored)
+        Placement::of(&tmp, &work, &work, answer(Ok(false))).err(),
+        Some(unignored)
     );
     let unasked = Misplaced::Unasked {
         root: work.join("new-temp"),
@@ -1144,10 +1144,11 @@ fn a_temporary_directory_is_placed_by_where_it_resolves_and_what_git_answers() {
         detail: "git said no".to_string(),
     };
     assert_eq!(
-        Placement::of(&tmp, &work, answer(Err("git said no"))),
-        Err(unasked)
+        Placement::of(&tmp, &work, &work, answer(Err("git said no"))).err(),
+        Some(unasked)
     );
-    let each = (work.clone(), "new-temp".to_string());
+    // Asked as the directory it will be (#1091 ar4).
+    let each = (work.clone(), "new-temp/".to_string());
     assert_eq!(*asked.borrow(), [each.clone(), each.clone(), each]);
     assert!(!work.join("new-temp").exists(), "nothing is made");
 }
@@ -1164,7 +1165,8 @@ fn a_temporary_directory_whose_place_cannot_be_proved_refuses() {
     let parent = Misplaced::Parent {
         path: through.clone(),
     };
-    assert_eq!(Placement::of(&through, &work, unasked), Err(parent.clone()));
+    let refused = Placement::of(&through, &work, &work, unasked).err();
+    assert_eq!(refused, Some(parent.clone()));
     std::os::unix::fs::symlink(root.join("nowhere"), root.join("dangling")).unwrap();
     let dangling = root.join("dangling/x");
     let unresolved = Misplaced::Unresolved {
@@ -1172,8 +1174,8 @@ fn a_temporary_directory_whose_place_cannot_be_proved_refuses() {
         cause: "No such file or directory (os error 2)".to_string(),
     };
     assert_eq!(
-        Placement::of(&dangling, &work, unasked),
-        Err(unresolved.clone())
+        Placement::of(&dangling, &work, &work, unasked).err(),
+        Some(unresolved.clone())
     );
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2, "nothing made");
     let (w, inside) = (work.display(), work.join("t"));
@@ -1574,6 +1576,84 @@ fn an_entry_swapped_between_the_make_and_the_open_refuses() {
             "hands private directory '{}' is not the directory just made there: its mode is \
              755, where the make leaves no bit for group or other; it is left as it was found",
             path.display()
+        )
+    );
+}
+
+/// #1091 ar4, A5: the session is made from the ancestor its placement
+/// holds open, by the walk, never by name. A link to the worktree put in
+/// place of the missing suffix between the proof and the creation (the
+/// test's own step, between the two calls) refuses as the kernel says
+/// (`ENOTDIR` on Linux, `ELOOP` for `O_NOFOLLOW` elsewhere), and nothing
+/// is made through it; the same suffix left missing is made in the proved
+/// parent, owner-only.
+#[test]
+fn a_link_put_in_place_of_a_missing_suffix_after_the_proof_is_not_followed() {
+    let (_dir, root, work) = crate::hands::tests::fixture();
+    let outside = root.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let tmp = outside.join("missing/temp");
+    let placement = Placement::of(&tmp, &work, &work, unasked).unwrap();
+    std::os::unix::fs::symlink(&work, outside.join("missing")).unwrap();
+    let SessionError::Io(cause) = Session::placed("test", &placement).unwrap_err() else {
+        panic!("not the walk's refusal");
+    };
+    let refusals = [Errno::NOTDIR, Errno::LOOP].map(|errno| Some(errno.raw_os_error()));
+    assert!(refusals.contains(&cause.raw_os_error()), "{cause}");
+    assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0, "nothing made");
+    std::fs::remove_file(outside.join("missing")).unwrap();
+    let session = Session::placed("test", &placement).unwrap();
+    assert_eq!(session.path().parent(), Some(tmp.as_path()));
+    assert_eq!(mode_of(&outside.join("missing")), 0o700);
+    assert_eq!(mode_of(&tmp), 0o700);
+}
+
+/// #1091 ar4, A5: a placement, and a session placed by it, are bound to
+/// the workdir they proved, by device and inode. Handed another workdir,
+/// `proves`, `placed_for`, `run_boxed` and `execute` each refuse as
+/// `Elsewhere`; an unplaced session refuses every box call as `Unplaced`.
+/// Each refuses before a bubblewrap is looked for. The words are pinned
+/// once.
+#[test]
+fn a_placement_and_its_session_run_no_box_over_another_workdir() {
+    let (_dir, root, work) = crate::hands::tests::fixture();
+    let other = root.join("other");
+    std::fs::create_dir(&other).unwrap();
+    let placement = Placement::of(&root.join("tmp"), &work, &work, unasked).unwrap();
+    let elsewhere = Misplaced::Elsewhere {
+        proved: work.clone(),
+        workdir: other.clone(),
+    };
+    assert_eq!(placement.proves(&work), Ok(()));
+    assert_eq!(placement.proves(&other), Err(elsewhere.clone()));
+    let session = Session::placed("test", &placement).unwrap();
+    assert_eq!(session.placed_for(&other), Err(elsewhere.clone()));
+    let spec = crate::hands::HandsSpec::default();
+    let sealed = crate::hands::Sealed::default();
+    let (long, words) = (std::time::Duration::from_secs(1), elsewhere.to_string());
+    let boxed = crate::hands::run_boxed(&spec, &other, &placement, &root, &sealed, None, &[]);
+    assert_eq!(boxed, Err(words.clone()));
+    let called = crate::hands::execute(&spec, &other, &root, &sealed, &session, "true", long);
+    assert_eq!(called.err(), Some(words));
+    let unplaced = Session::create_under(&root.join("tmp"), "test").unwrap();
+    let called = crate::hands::execute(&spec, &work, &root, &sealed, &unplaced, "true", long);
+    let refused = Misplaced::Unplaced {
+        session: unplaced.path().to_path_buf(),
+    };
+    assert_eq!(called.err(), Some(refused.to_string()));
+    assert_eq!(
+        (elsewhere.to_string(), refused.to_string()),
+        (
+            format!(
+                "hands placement was proved for the workdir '{}', not for '{}'; no box runs over \
+                 a workdir its session's placement did not prove",
+                work.display(),
+                other.display()
+            ),
+            format!(
+                "hands session '{}' was made without a placement proof, so no box call runs in it",
+                unplaced.path().display()
+            )
         )
     );
 }

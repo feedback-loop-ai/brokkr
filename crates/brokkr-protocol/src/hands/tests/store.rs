@@ -60,7 +60,7 @@ impl Stored {
             .iter()
             .map(|(path, mode)| json!({"path": path, "mode": mode}))
             .collect::<Vec<_>>()}));
-        let session = Session::create_under(dir.path(), "test").unwrap();
+        let session = Session::placed_under(dir.path(), &work, "test");
         let artifacts = artifact_root(&root.join("run"));
         let mut stored = Stored {
             dir,
@@ -90,7 +90,7 @@ impl Stored {
     /// The next workspace call, as `hands serve` runs it, running
     /// `command` in its box.
     fn call(&self, command: &str) -> Result<Executed, String> {
-        let at = self.session.path();
+        let at = &self.session;
         let long = Duration::from_secs(30);
         let (spec, work, reach) = (&self.spec, &self.work, &self.reach);
         execute(spec, work, &self.artifacts, reach, at, command, long)
@@ -974,6 +974,9 @@ fn a_store_whose_folder_pins_would_uncover_the_git_directory_refuses() {
     std::fs::remove_dir(&linked.work).unwrap();
     let common = linked.root.join("repo/.git");
     linked_worktree(&linked.root.join("repo"), &linked.work);
+    // A workdir made again is another directory: its session is placed for
+    // it anew, as a session is bound to the workdir it proved (#1091 ar4).
+    linked.session = Session::placed_under(linked.dir.path(), &linked.work, "test");
     planted(&common.join("hooks/secrets.env"), FAKE);
     linked.reseal(common.join("hooks/secrets.env"));
     linked.refused(&Unhidden::Gitted(linked.store.clone()));

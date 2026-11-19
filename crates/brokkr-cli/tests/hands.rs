@@ -1293,26 +1293,66 @@ fn a_tmpdir_in_the_worktree_is_admitted_only_beneath_what_git_ignores() {
     assert!(!forge.exists(), "nothing is made");
     for tmp in [work.join(".brokkr/state/tmp"), dir.join("outside")] {
         std::fs::create_dir_all(&tmp).unwrap();
-        let artifacts = artifact_root(&dir.join("state"));
-        let mut server = Command::new(brokkr_bin());
-        server.args(["hands", "serve", "--workdir", work.to_str().unwrap()]);
-        server.args([
-            "--artifacts",
-            artifacts.to_str().unwrap(),
-            "--reach",
-            &reach(&work),
-        ]);
-        let server = own_git_rules(server.env("TMPDIR", &tmp), &dir);
-        let mut server = server
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        pinged(&mut server);
-        let trees = std::fs::read_dir(&tmp).unwrap().count();
-        assert_eq!(trees, 1, "{}: its session tree", tmp.display());
-        assert_eq!(porcelain(&work, &dir), "", "{}", tmp.display());
-        drop(server.stdin.take());
-        assert!(server.wait().unwrap().success());
+        serves_clean(&work, &tmp, &dir);
     }
+}
+
+/// `hands serve` over `work`, its engine's TMPDIR `tmp`, answers with its
+/// one session tree there, the worktree reading clean, and ends cleanly.
+fn serves_clean(work: &Path, tmp: &Path, dir: &Path) {
+    let artifacts = artifact_root(&dir.join("state"));
+    let mut server = Command::new(brokkr_bin());
+    server.args(["hands", "serve", "--workdir", work.to_str().unwrap()]);
+    server.args([
+        "--artifacts",
+        artifacts.to_str().unwrap(),
+        "--reach",
+        &reach(work),
+    ]);
+    let server = own_git_rules(server.env("TMPDIR", tmp), dir);
+    let mut server = server
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    pinged(&mut server);
+    let trees = std::fs::read_dir(tmp).unwrap().count();
+    assert_eq!(trees, 1, "{}: its session tree", tmp.display());
+    assert_eq!(porcelain(work, dir), "", "{}", tmp.display());
+    drop(server.stdin.take());
+    assert!(server.wait().unwrap().success());
+}
+
+/// #1091 ar4, A5, the adversarial position's case: the proof is against
+/// the Git worktree that contains the workdir, not the workdir as given.
+/// `hands serve --workdir <repo>/subdir` with `TMPDIR=<repo>/temp`, no
+/// ignore rule, refuses before any entry, in the worktree's words, and
+/// `git status` at the repository root shows nothing.
+#[test]
+fn a_tmpdir_beside_a_subdirectory_workdir_in_its_worktree_refuses_with_nothing_made() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let work = repository(&dir, "", &["subdir/keep"]);
+    let (subdir, tmp) = (work.join("subdir"), work.join("temp"));
+    let served = verb_with_tmpdir("serve", &subdir, &tmp, &dir);
+    assert_eq!(served.status.code(), Some(1));
+    assert_eq!(
+        String::from_utf8_lossy(&served.stderr),
+        unignored(&tmp, &work)
+    );
+    assert!(!tmp.exists(), "nothing is made");
+    assert_eq!(porcelain(&work, &dir), "");
+}
+
+/// #1091 ar4, A5: a TMPDIR that does not stand yet, exactly at a directory
+/// an `/ignored/` rule names, is asked of Git as the directory it will be
+/// (`./ignored/`), so it is admitted, made, and the worktree reads clean.
+#[test]
+fn a_missing_tmpdir_at_an_ignored_directory_is_admitted() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let work = repository(&dir, "/ignored/\n", &[]);
+    let tmp = work.join("ignored");
+    assert!(!tmp.exists());
+    serves_clean(&work, &tmp, &dir);
 }

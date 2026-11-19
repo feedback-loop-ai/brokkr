@@ -443,19 +443,11 @@ fn a_box_cannot_change_the_evidence_it_reads() {
     let artifact = publish(&artifacts, "evidence\n");
     let pad = made(&root, "pad");
     let spec = rw(&pad, "rw");
-    let owner = Session::create_under(dir.path(), "test").unwrap();
+    let owner = Session::placed_under(dir.path(), &work, "test");
     let long = Duration::from_secs(30);
     let reach = sealed(&spec, &work, &root.join("home"));
     let run = |command: &str| {
-        let ran = execute(
-            &spec,
-            &work,
-            &artifacts,
-            &reach,
-            owner.path(),
-            command,
-            long,
-        );
+        let ran = execute(&spec, &work, &artifacts, &reach, &owner, command, long);
         ran.unwrap()
     };
     let held = [&artifact, &artifacts, &work.join(".forge")];
@@ -540,7 +532,7 @@ fn a_box_cannot_reach_a_root_outside_every_bind() {
     let artifacts = made(&root, "adopter/.brokkr/state/artifacts");
     let artifact = publish(&artifacts, "evidence\n");
     let before = [identity(&artifact), identity(&artifacts)];
-    let owner = Session::create_under(dir.path(), "test").unwrap();
+    let owner = Session::placed_under(dir.path(), &work, "test");
     let (spec, long) = (HandsSpec::default(), Duration::from_secs(30));
     let reach = sealed(&spec, &work, &root.join("home"));
     let a = artifact.display();
@@ -551,15 +543,7 @@ fn a_box_cannot_reach_a_root_outside_every_bind() {
         format!("rm {a}"),
         format!("touch {}/sha256/planted", artifacts.display()),
     ] {
-        let tried = execute(
-            &spec,
-            &work,
-            &artifacts,
-            &reach,
-            owner.path(),
-            &tamper,
-            long,
-        );
+        let tried = execute(&spec, &work, &artifacts, &reach, &owner, &tamper, long);
         let tried = tried.unwrap();
         assert_ne!(tried.exit_code, 0, "{tamper}: {}", tried.render());
     }
@@ -568,7 +552,7 @@ fn a_box_cannot_reach_a_root_outside_every_bind() {
         &work,
         &artifacts,
         &reach,
-        owner.path(),
+        &owner,
         "echo w > made",
         long,
     );

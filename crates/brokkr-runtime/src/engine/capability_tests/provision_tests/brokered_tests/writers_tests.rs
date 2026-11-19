@@ -406,7 +406,9 @@ fn boxed_attacker() {
         .is_some_and(|map| !map.is_empty());
     let reach = serde_json::from_str(&flag("--reach")).unwrap();
     let tmp = std::env::temp_dir();
-    let placed = brokkr_protocol::hands::Placement::of(&tmp, &work, crate::places::git_ignored);
+    let worktree = crate::places::root(&work.canonicalize().unwrap()).unwrap();
+    let ignored = crate::places::git_ignored;
+    let placed = brokkr_protocol::hands::Placement::of(&tmp, &work, &worktree, ignored);
     let (placed, inner) = (placed.unwrap(), &argv[inner..]);
     let ran =
         brokkr_protocol::hands::run_boxed(&spec, &work, &placed, &artifacts, &reach, None, inner);

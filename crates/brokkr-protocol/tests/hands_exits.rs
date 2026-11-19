@@ -20,7 +20,7 @@ use brokkr_protocol::hands::{GitFacts, HandsSpec, Placement};
 /// it stands outside: Git is never asked, and would answer "not ignored".
 fn placed(work: &Path) -> Placement {
     let unasked = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(false);
-    Placement::of(&std::env::temp_dir(), work, unasked).unwrap()
+    Placement::of(&std::env::temp_dir(), work, work, unasked).unwrap()
 }
 use env_guard::EnvGuard;
 use std::os::unix::fs::PermissionsExt;
@@ -142,11 +142,11 @@ fn run_boxed_returns_the_exit_code_of_the_box() {
     assert_eq!(run("signal"), Ok(-1));
 }
 
-/// A session tree that cannot be made refuses the box before it spawns,
-/// in the session's own words (#415). The engine's `TMPDIR` stands
-/// outside the worktree, so the worktree refusal (#1091) is not what
-/// answers. It is a plain file, so making it, the walk's anchor, is
-/// refused before the tree is walked into it (#1091 ar3).
+/// A session tree that cannot be made refuses the box before it spawns
+/// (#415). The engine's `TMPDIR` stands outside the worktree, so the
+/// worktree refusal (#1091) is not what answers. It is a plain file, so
+/// the placement, which holds the directory it resolved open, refuses it
+/// in its own words before any session entry is made (#1091 ar4).
 #[test]
 fn run_boxed_refuses_when_its_session_cannot_be_made() {
     let mut env = EnvGuard::lock();
@@ -156,19 +156,16 @@ fn run_boxed_refuses_when_its_session_cannot_be_made() {
     let file = outside.path().join("not-a-directory");
     std::fs::write(&file, "").unwrap();
     env.set("TMPDIR", &file);
-    let (artifacts, reach) = (artifact_root(dir.path()), sealed(dir.path()));
+    let unasked = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(false);
+    let refused = Placement::of(&file, dir.path(), dir.path(), unasked).unwrap_err();
     assert_eq!(
-        run_boxed(
-            &HandsSpec::default(),
-            dir.path(),
-            &placed(dir.path()),
-            &artifacts,
-            &reach,
-            None,
-            &command("0")
-        ),
-        Err("hands session: File exists (os error 17)".to_string())
+        refused.to_string(),
+        format!(
+            "hands temporary directory '{}' cannot be resolved: Not a directory (os error 20)",
+            file.display()
+        )
     );
+    assert!(std::fs::metadata(&file).unwrap().is_file(), "nothing made");
 }
 
 /// A `git rev-parse` that fails names no directory, whatever it printed
