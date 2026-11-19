@@ -581,6 +581,71 @@ fn a_workdir_at_or_above_the_private_tmp_refuses_and_one_below_mounts() {
     launched_in(&below);
 }
 
+/// The destination of every mount in `argv`, the words after a box's
+/// private `/tmp`, in order, up to where the box enters its workdir.
+fn destinations_in(argv: &[String]) -> Vec<PathBuf> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < argv.len() {
+        let (arity, destination) = match argv[at].as_str() {
+            "--bind" | "--ro-bind" | "--bind-try" | "--ro-bind-try" | "--bind-fd"
+            | "--ro-bind-fd" => (3, 2),
+            "--overlay" => (4, 3),
+            "--tmpfs" | "--dir" | "--tmp-overlay" | "--ro-overlay" => (2, 1),
+            "--setenv" => (3, 0),
+            "--overlay-src" | "--perms" => (2, 0),
+            "--chdir" | "--" => break,
+            other => panic!("an argv word this walk does not know: {other}"),
+        };
+        if destination > 0 {
+            found.push(PathBuf::from(&argv[at + destination]));
+        }
+        at += arity;
+    }
+    found
+}
+
+/// #1091 ar4, A3: no mount bubblewrap is given after the private `/tmp`,
+/// authored or emitted, reaches its argv unchecked. A box over a Git
+/// worktree holding its artifact root, with a read-only, a writable and a
+/// masked overlay bind: every destination the argv names after the
+/// private `/tmp` is one the one destination check admitted, in order.
+#[test]
+fn every_destination_the_box_mounts_after_its_private_tmp_was_checked() {
+    let (_dir, root, work) = fixture();
+    super::git(&work, &["init", "-q"]);
+    let (tools, pad, layer) = (root.join("tools"), root.join("pad"), root.join("layer"));
+    for made in [&tools, &pad, &layer, &work.join(".forge/runs")] {
+        std::fs::create_dir_all(made).unwrap();
+    }
+    std::fs::write(layer.join("secret"), "").unwrap();
+    let spec = spec_of(json!({"kind": "workspace", "binds": [
+        {"path": tools, "mode": "ro"}, {"path": pad, "mode": "rw"},
+        {"path": layer, "mode": "overlay", "mask": ["secret"]}
+    ]}));
+    let reach = sealed(&spec, &work, &root.join("home"));
+    let artifacts = work.join(".forge/runs");
+    let boxed = held_from(&spec, &work, &artifacts, &reach, &root).unwrap();
+    let argv = boxed.argv();
+    let tmp = (argv.windows(3))
+        .position(|words| words[0] == "--bind-fd" && words[2] == "/tmp")
+        .expect("the private /tmp is mounted by its descriptor");
+    let after = destinations_in(&argv[tmp + 3..]);
+    assert!(after.contains(&work), "{after:?}");
+    assert!(after.contains(&work.join(".git/config")), "{after:?}");
+    assert!(after.contains(&layer.join("secret")), "{after:?}");
+    // An overlay's lower layer, held, is mounted read-only at the overlay's
+    // own target before the overlay (`Bind::held`): one checked
+    // destination, two mounts there.
+    let unchecked: Vec<_> = (after.iter())
+        .filter(|at| !boxed.checked().contains(at))
+        .collect();
+    assert_eq!(unchecked, Vec::<&PathBuf>::new(), "{argv:?}");
+    let mut once = after.clone();
+    once.dedup();
+    assert_eq!(once, boxed.checked());
+}
+
 /// In a real namespace, where one can be built: a call over `work` runs.
 #[cfg(target_os = "linux")]
 fn launched_in(work: &Path) {

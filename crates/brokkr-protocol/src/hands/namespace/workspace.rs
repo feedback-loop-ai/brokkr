@@ -45,6 +45,9 @@ type Private = Vec<(PathBuf, Option<OwnedFd>)>;
 pub(in crate::hands) struct Boxed {
     argv: Vec<String>,
     held: Vec<(PathBuf, OwnedFd)>,
+    /// Every destination the one check admitted after the private `/tmp`.
+    #[cfg(test)]
+    checked: Vec<PathBuf>,
 }
 
 impl Workspace<'_> {
@@ -136,9 +139,11 @@ impl Workspace<'_> {
         }
         // The private home and tmp go in BEFORE the worktree, so a worktree
         // that itself lives under /tmp is mounted on top of the private /tmp
-        // rather than hidden beneath it.
+        // rather than hidden beneath it. Every mount after the private /tmp,
+        // authored or the box's own, passes the one destination check
+        // (#1091 ar4).
         namespace.mount(Mount::Bind, &private_home, SANDBOX_HOME);
-        namespace.mount(Mount::Bind, &private_tmp, "/tmp");
+        namespace.private_tmp(&private_tmp);
         let private = vec![(private_home, Some(home)), (private_tmp, Some(tmp))];
         Ok((workdir, namespace, protected, private))
     }
@@ -169,8 +174,15 @@ impl Workspace<'_> {
         opened.extend(sealed::beneath(&opened, inner)?);
         opened.extend(private);
         let held = namespace.held(opened)?;
+        #[cfg(test)]
+        let checked = namespace.checked();
         let argv = namespace.enter(workdir, command);
-        Ok(Boxed { argv, held })
+        Ok(Boxed {
+            argv,
+            held,
+            #[cfg(test)]
+            checked,
+        })
     }
 }
 
@@ -278,4 +290,14 @@ impl Boxed {
     pub(in crate::hands) fn argv(&self) -> &[String] {
         &self.argv
     }
+
+    /// Every destination the one check admitted after the private `/tmp`,
+    /// in order (#1091 ar4).
+    #[cfg(test)]
+    pub(in crate::hands) fn checked(&self) -> &[PathBuf] {
+        &self.checked
+    }
 }
+
+#[cfg(test)]
+mod tests;

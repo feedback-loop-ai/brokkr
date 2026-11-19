@@ -378,6 +378,25 @@ pub(crate) enum BindRefused {
         .0.display()
     )]
     Workdir(PathBuf),
+    /// A mount the box emits for itself after the call's private `/tmp`,
+    /// the Git common directory, its hooks and config, the evidence pins
+    /// and the artifact root among them, would land at `/tmp` or above it,
+    /// or names its way there through `..` (#1091 ar4).
+    #[error(
+        "the box's own mount at '{}' would cover the call's private /tmp: it is /tmp or above \
+         it, or names its way through '..'",
+        .0.display()
+    )]
+    Emitted(PathBuf),
+}
+
+/// A destination the box emits for itself after its private `/tmp`,
+/// admitted only where the one destination check admits it
+/// ([`mountable`], #1091 ar4).
+pub(super) fn emitted(at: &Path) -> Result<(), BindRefused> {
+    mountable("", at.to_path_buf())
+        .map(drop)
+        .map_err(|_| BindRefused::Emitted(at.to_path_buf()))
 }
 
 /// Whether `name` is one file's name a mask may hide: one normal path

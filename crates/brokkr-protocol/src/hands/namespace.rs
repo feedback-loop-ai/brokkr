@@ -17,6 +17,7 @@ use super::SERVER_RESOLVER as RESOLV_CONF; // the name `sources` reads it by
 use super::{ids, Session, HANDS_BOX_ENV, HOST_TOOLCHAIN_BINDS, SANDBOX_HOME};
 use crate::broker::{Network, Reach, Refusal, Sources, Tree};
 
+mod covered;
 pub(super) mod entry;
 mod held;
 mod isolation;
@@ -101,13 +102,15 @@ pub(super) enum Resolver {
 /// so what a profile checks is exactly what it mounts, and every path the
 /// box sets up, mounted or made, so nothing later lands over one. Each
 /// mount's place in the argv and its kind are kept too, so a box can mount
-/// its sources from their checked handles instead.
+/// its sources from their checked handles instead. After a workspace box's
+/// private `/tmp`, every mount passes the one destination check (`covered`).
 #[derive(Debug)]
 pub(super) struct Namespace {
     argv: Vec<String>,
     paths: Vec<PathBuf>,
     targets: Vec<PathBuf>,
     binds: Vec<Bind>,
+    covered: covered::Covered,
 }
 
 /// One host source: where its flag lies in the argv, the source, where the
@@ -157,6 +160,7 @@ impl Namespace {
             paths: Vec::new(),
             targets: Vec::new(),
             binds: Vec::new(),
+            covered: covered::Covered::default(),
         };
         namespace.made("--proc", "/proc");
         namespace.made("--dev", "/dev");
@@ -210,14 +214,11 @@ impl Namespace {
         }
     }
 
-    /// `flag` making `target` inside the box: a skeleton or a tmpfs.
-    fn made(&mut self, flag: &str, target: &str) {
-        self.targets.push(PathBuf::from(target));
-        self.argv.extend([flag, target].map(String::from));
-    }
-
     /// Mount `host` at `target` inside the box.
     pub(super) fn mount(&mut self, mount: Mount, host: &Path, target: &str) {
+        if !self.admits(target) {
+            return;
+        }
         self.paths
             .extend([host.to_path_buf(), PathBuf::from(target)]);
         self.targets.push(PathBuf::from(target));
@@ -239,11 +240,6 @@ impl Namespace {
         self.mount(mount, host, &namespace_path(host));
     }
 
-    /// An empty tmpfs over `target`, hiding what lies beneath it.
-    pub(super) fn tmpfs(&mut self, target: &str) {
-        self.made("--tmpfs", target);
-    }
-
     /// A private directory: an empty tmpfs only its owner may enter,
     /// whatever umask the launcher runs under (#570).
     fn private(&mut self, target: &str) {
@@ -255,6 +251,9 @@ impl Namespace {
     /// `overlay_argv` serialized it for its writes, the source recorded as
     /// its lower layer (U8k).
     pub(super) fn overlay(&mut self, lower: &Path, target: &str, argv: Vec<String>) {
+        if !self.admits(target) {
+            return;
+        }
         self.binds.push(Bind {
             at: self.argv.len(),
             host: lower.to_path_buf(),
