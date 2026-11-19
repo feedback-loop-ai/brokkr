@@ -1949,7 +1949,9 @@ fn the_check_verdict_does_not_depend_on_hands_spec_home_or_git_facts() {
             &work,
             &work.join("artifacts"),
             &seal(&spec, &home, &work, &git, None),
-            &scratch,
+            // The call scratch's anchor is its parent, which must be the
+            // engine's own: the test's directory, never the host's /tmp.
+            &scratch.join("call"),
             &session,
             &git.identity,
             "true",
