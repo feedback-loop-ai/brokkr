@@ -432,6 +432,19 @@ fn a_wider_leaf_standing_in_the_attempts_tree_refuses_and_is_kept_as_it_stands()
     assert_eq!(mode(&home), 0o755, "kept as it stands");
 }
 
+/// The unboxed attempt with `step` taken at [`CHECKED`], refused as
+/// `Changed` at the attempt's `tmp`: the refusal, for its words.
+fn changed_at_checked(engine: &mut Engine, step: Box<dyn FnOnce()>, tmp: &Path) -> Unready {
+    CHECKED.set(Some(step));
+    let refused = unboxed(engine, ids(), &HandsSpec::default()).unwrap_err();
+    assert!(
+        matches!(&refused, Unready::Changed { attempt, path, .. }
+            if attempt == ATTEMPT && path == tmp),
+        "{refused}"
+    );
+    refused
+}
+
 /// #1091 ar3, G1: the unboxed seat is handed only the directories the walk
 /// made and checked. Its `tmp/` replaced after the check and before the
 /// spawn (the window [`CHECKED`] steps into), by another 0700 directory
@@ -456,13 +469,7 @@ fn a_tmp_replaced_after_the_check_refuses_the_unboxed_spawn() {
                 std::os::unix::fs::symlink(&elsewhere, &at).unwrap();
             }
         };
-        CHECKED.set(Some(Box::new(step)));
-        let refused = unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap_err();
-        assert!(
-            matches!(&refused, Unready::Changed { attempt, path, .. }
-                if attempt == ATTEMPT && *path == tmp),
-            "{linked}: {refused}"
-        );
+        let refused = changed_at_checked(&mut engine, Box::new(step), &tmp);
         let replaced = if linked { &other } else { &tmp };
         let names = std::fs::read_dir(replaced).unwrap().count();
         assert_eq!((names, mode(replaced)), (1, 0o700), "{linked}: untouched");
@@ -497,13 +504,7 @@ fn a_tmp_widened_in_place_after_the_check_refuses_the_unboxed_spawn() {
     let widen = move || {
         std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o755)).unwrap();
     };
-    CHECKED.set(Some(Box::new(widen)));
-    let refused = unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap_err();
-    assert!(
-        matches!(&refused, Unready::Changed { attempt, path, .. }
-            if attempt == ATTEMPT && *path == tmp),
-        "{refused}"
-    );
+    let refused = changed_at_checked(&mut engine, Box::new(widen), &tmp);
     assert_eq!(
         refused.to_string(),
         format!(

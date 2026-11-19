@@ -297,17 +297,29 @@ fn a_server_killed_under_umask_777_has_its_tree_reaped_at_the_next_start() {
     let lock = std::fs::metadata(tree.join(".owner.lock")).unwrap();
     let lock = lock.permissions().mode() & 0o7777;
     killed.kill().unwrap();
-    killed.wait().unwrap();
-    assert!(tree.is_dir(), "SIGKILL runs no cleanup");
-    let started = start_run(tmp.path(), &reap_bundle(tmp.path()));
-    let stderr = String::from_utf8_lossy(&started.stderr);
+    let killed = killed.wait().unwrap();
+    assert!(
+        !killed.success() && tree.is_dir(),
+        "SIGKILL runs no cleanup"
+    );
+    let (stderr, reaped) = reaping(tmp.path(), &tree);
+    assert!(stderr.lines().any(|line| line == reaped), "{stderr}");
+    assert!(!tree.exists(), "the start reaped the dead server's tree");
+    assert_eq!(lock, 0o600, "its lock was its owner's to read");
+}
+
+/// A start on `tmp`'s trees: what it said on stderr, and the line that
+/// says it reaped `tree`.
+fn reaping(tmp: &Path, tree: &Path) -> (String, String) {
+    let started = start_run(tmp, &reap_bundle(tmp));
     let reaped = format!(
         "hands: reaped {}: its owner is dead and holds no lock",
         tree.display()
     );
-    assert!(stderr.lines().any(|line| line == reaped), "{stderr}");
-    assert!(!tree.exists(), "the start reaped the dead server's tree");
-    assert_eq!(lock, 0o600, "its lock was its owner's to read");
+    (
+        String::from_utf8_lossy(&started.stderr).into_owned(),
+        reaped,
+    )
 }
 
 /// The first file `mktemp` made in a call's private tmp under a server's
@@ -349,12 +361,7 @@ fn a_killed_calls_mktemp_file_is_reaped_with_its_servers_tree() {
     server.wait().unwrap();
     assert!(made.is_file(), "SIGKILL runs no cleanup");
 
-    let started = start_run(tmp.path(), &reap_bundle(tmp.path()));
-    let stderr = String::from_utf8_lossy(&started.stderr);
-    let reaped = format!(
-        "hands: reaped {}: its owner is dead and holds no lock",
-        tree.display()
-    );
+    let (stderr, reaped) = reaping(tmp.path(), &tree);
     assert_eq!(stderr.lines().nth(1), Some(reaped.as_str()), "{stderr}");
     assert!(!made.exists() && !tree.exists(), "the reaper took both");
 }
@@ -1222,15 +1229,21 @@ fn serve_with_an_unignored_tmpdir_in_its_worktree_refuses_before_any_session_ent
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path().canonicalize().unwrap();
     let work = repository(&dir, "", &[]);
-    let tmp = work.join("tmp");
-    let served = verb_with_tmpdir("serve", &work, &tmp, &dir);
+    refused_unignored(&work, &work.join("tmp"), &work, &dir);
+}
+
+/// `hands serve --workdir <workdir>` with its engine's TMPDIR `tmp`,
+/// inside the worktree `work` beneath no ignored path: refused (exit 1) in
+/// the placement's words, `tmp` never made, `work`'s porcelain empty.
+fn refused_unignored(workdir: &Path, tmp: &Path, work: &Path, dir: &Path) {
+    let served = verb_with_tmpdir("serve", workdir, tmp, dir);
     assert_eq!(served.status.code(), Some(1));
     assert_eq!(
         String::from_utf8_lossy(&served.stderr),
-        unignored(&tmp, &work)
+        unignored(tmp, work)
     );
     assert!(!tmp.exists(), "nothing is made");
-    assert_eq!(porcelain(&work, &dir), "");
+    assert_eq!(porcelain(work, dir), "");
 }
 
 /// #1091 ar3, G4: a TMPDIR inside a worktree whose repository Git cannot
@@ -1333,15 +1346,7 @@ fn a_tmpdir_beside_a_subdirectory_workdir_in_its_worktree_refuses_with_nothing_m
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path().canonicalize().unwrap();
     let work = repository(&dir, "", &["subdir/keep"]);
-    let (subdir, tmp) = (work.join("subdir"), work.join("temp"));
-    let served = verb_with_tmpdir("serve", &subdir, &tmp, &dir);
-    assert_eq!(served.status.code(), Some(1));
-    assert_eq!(
-        String::from_utf8_lossy(&served.stderr),
-        unignored(&tmp, &work)
-    );
-    assert!(!tmp.exists(), "nothing is made");
-    assert_eq!(porcelain(&work, &dir), "");
+    refused_unignored(&work.join("subdir"), &work.join("temp"), &work, &dir);
 }
 
 /// #1091 ar4, A5: a TMPDIR that does not stand yet, exactly at a directory

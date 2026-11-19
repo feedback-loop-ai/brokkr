@@ -392,15 +392,18 @@ const LOCK_ROLE: &str = "BROKKR_SESSION_LOCK_UMASK_ROLE";
 
 #[test]
 fn a_lock_made_under_umask_777_is_reaped_once_its_owner_is_dead() {
-    let exact = "hands::session::tests::lock_umask_role";
-    let seen = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", exact, "--ignored"])
-        .env(LOCK_ROLE, "1")
-        .output()
-        .unwrap();
+    // Alone in its own process, so the umask it sets races no other test;
+    // libtest's "1 passed" proves the role ran, not only that none failed.
+    let mut role = std::process::Command::new(std::env::current_exe().unwrap());
+    role.env(LOCK_ROLE, "1");
+    let role = role.args([
+        "--ignored",
+        "--exact",
+        "hands::session::tests::lock_umask_role",
+    ]);
+    let seen = role.output().unwrap();
     let out = String::from_utf8_lossy(&seen.stdout);
-    assert!(seen.status.success(), "{out}");
-    assert!(out.contains("1 passed"), "the role ran: {out}");
+    assert!(seen.status.success() && out.contains("1 passed"), "{out}");
 }
 
 /// A lock file that is a FIFO, or a symlink to one, neither hangs the

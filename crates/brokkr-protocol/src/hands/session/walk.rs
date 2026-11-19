@@ -267,11 +267,16 @@ pub(super) fn made_set(
     Ok(entered)
 }
 
-/// `name` in `parent` opened once, `O_PATH` and without following a link;
-/// observed and judged through that descriptor ([`judged`]); and set
-/// through it to the mode the judgement gives: the one descriptor its mode
-/// is set through, its caller observes and the walk descends through.
-#[cfg(target_os = "linux")]
+/// `name` in `parent`, entered once. On Linux it is opened `O_PATH` and
+/// without following a link, observed and judged through that descriptor
+/// ([`judged`]), and set through it to the mode the judgement gives: the
+/// one descriptor its mode is set through, its caller observes and the walk
+/// descends through. Elsewhere it is observed without following it,
+/// judged, set by name without following it, then opened without
+/// following it: the open is the object observed before it, by device and
+/// inode, or the component refuses ([`Unprivate::Changed`]); unmeasured on
+/// Linux, CI's macOS leg runs it. One signature for both, its body split by
+/// platform (#1091 ar4).
 fn entered(
     parent: BorrowedFd<'_>,
     name: &OsStr,
@@ -279,42 +284,33 @@ fn entered(
     (fresh, part): (bool, Part),
 ) -> std::io::Result<(OwnedFd, Option<Set>)> {
     let flags = DESCEND | OFlags::NOFOLLOW;
-    let opened = rustix::fs::openat(parent, name, flags, Mode::empty()).map_err(said)?;
-    let set = judged(
-        &rustix::fs::fstat(&opened).map_err(said)?,
-        at,
-        (fresh, part),
-    )?;
-    if let Some(Set { to, .. }) = set {
-        tree::set_opened_mode(&opened, Mode::from_bits_truncate(to)).map_err(said)?;
-    }
-    Ok((opened, set))
-}
-
-/// `name` in `parent` observed without following it, and judged
-/// ([`judged`]); set by name without following it to the mode the
-/// judgement gives; then opened without following it: the open is the
-/// object observed before it, by device and inode, or the component
-/// refuses ([`Unprivate::Changed`]). Unmeasured on Linux; CI's macOS leg
-/// runs it.
-#[cfg(not(target_os = "linux"))]
-fn entered(
-    parent: BorrowedFd<'_>,
-    name: &OsStr,
-    at: &Path,
-    (fresh, part): (bool, Part),
-) -> std::io::Result<(OwnedFd, Option<Set>)> {
-    let seen = rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(said)?;
-    let set = judged(&seen, at, (fresh, part))?;
-    if let Some(Set { to, .. }) = set {
-        tree::set_mode_at(parent, name, Mode::from_bits_truncate(to as _)).map_err(said)?;
-    }
-    let flags = DESCEND | OFlags::NOFOLLOW;
-    let opened = rustix::fs::openat(parent, name, flags, Mode::empty()).map_err(said)?;
-    let held = rustix::fs::fstat(&opened).map_err(said)?;
-    if (seen.st_dev, seen.st_ino) != (held.st_dev, held.st_ino) {
-        let path = at.to_path_buf();
-        return Err(std::io::Error::other(Unprivate::Changed { path }));
-    }
-    Ok((opened, set))
+    #[cfg(target_os = "linux")]
+    let entered = {
+        let opened = rustix::fs::openat(parent, name, flags, Mode::empty()).map_err(said)?;
+        let set = judged(
+            &rustix::fs::fstat(&opened).map_err(said)?,
+            at,
+            (fresh, part),
+        )?;
+        if let Some(Set { to, .. }) = set {
+            tree::set_opened_mode(&opened, Mode::from_bits_truncate(to)).map_err(said)?;
+        }
+        (opened, set)
+    };
+    #[cfg(not(target_os = "linux"))]
+    let entered = {
+        let seen = rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(said)?;
+        let set = judged(&seen, at, (fresh, part))?;
+        if let Some(Set { to, .. }) = set {
+            tree::set_mode_at(parent, name, Mode::from_bits_truncate(to as _)).map_err(said)?;
+        }
+        let opened = rustix::fs::openat(parent, name, flags, Mode::empty()).map_err(said)?;
+        let held = rustix::fs::fstat(&opened).map_err(said)?;
+        if (seen.st_dev, seen.st_ino) != (held.st_dev, held.st_ino) {
+            let path = at.to_path_buf();
+            return Err(std::io::Error::other(Unprivate::Changed { path }));
+        }
+        (opened, set)
+    };
+    Ok(entered)
 }
