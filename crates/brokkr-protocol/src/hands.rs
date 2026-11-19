@@ -620,18 +620,10 @@ pub fn execute(
     timeout: Duration,
 ) -> Result<Executed, String> {
     let bwrap = require_bwrap_for(spec)?;
-    // The call's scratch is made by the walk from its session, owner-only
-    // whatever the umask (#1091 ar3); its home and tmp are walked into it.
-    // The session is the caller's anchor, trusted as named, made if absent.
-    let call = format!("call-{}", uuid::Uuid::new_v4());
-    let scratch = session.join(&call);
-    let made = session::Anchor::open(session).and_then(|anchor| {
-        session::private_dir(&anchor, Path::new(&call), session::Existing::Narrow)
-    });
-    made.map_err(|cause| session::ScratchUnmade {
-        path: scratch.clone(),
-        cause,
-    })?;
+    // The call's scratch is made by the walk from its session, the checked
+    // anchor, owner-only whatever the umask (#1091 ar3, ar4); its home and
+    // tmp are walked into it.
+    let scratch = session::call_scratch(session)?;
     let identity = git_identity(workdir);
     let result = execute_in(
         &bwrap, spec, workdir, artifacts, sealed, &scratch, session, &identity, command, timeout,

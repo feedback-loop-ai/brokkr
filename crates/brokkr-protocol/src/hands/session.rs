@@ -59,13 +59,21 @@ fn flock(fd: BorrowedFd<'_>) -> Result<(), Errno> {
     rustix::fs::flock(fd, FlockOperation::NonBlockingLockExclusive)
 }
 
-/// Create a session's lock file. The one seam a test fails: a
-/// filesystem that refuses the create — `ENOSPC` or `EDQUOT` on a full
-/// RAM `/tmp`, `EMFILE` — cannot be planted.
-type Create = fn(&Path) -> std::io::Result<File>;
+/// Create a session's lock file in the tree the walk made, `tree`. The
+/// one seam a test fails: a filesystem that refuses the create — `ENOSPC`
+/// or `EDQUOT` on a full RAM `/tmp`, `EMFILE` — cannot be planted.
+type Create = fn(BorrowedFd<'_>) -> std::io::Result<File>;
 
-fn create_lock(path: &Path) -> std::io::Result<File> {
-    File::create(path)
+/// The lock made in `tree`'s descriptor, never by name: created new and
+/// never through a link, then set to 0600 through its own descriptor,
+/// whatever the umask, so the reaper can open it again once its owner is
+/// dead (#1091 ar4). Under umask 0777 a lock made at the umask's mode is
+/// 0000: its live owner holds it, but the reaper could not reopen it.
+fn create_lock(tree: BorrowedFd<'_>) -> std::io::Result<File> {
+    let flags = OFlags::RDWR | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let made = rustix::fs::openat(tree, LOCK, flags, Mode::RUSR | Mode::WUSR).map_err(said)?;
+    rustix::fs::fchmod(&made, Mode::RUSR | Mode::WUSR).map_err(said)?;
+    Ok(File::from(made))
 }
 
 /// Make one of a call's private directories, `below` the directory
@@ -210,6 +218,9 @@ fn names_below(below: &Path) -> std::io::Result<(Vec<&OsStr>, &OsStr)> {
 
 mod anchor;
 mod unprivate;
+pub(crate) use anchor::call_scratch;
+#[cfg(test)]
+pub(crate) use anchor::ScratchUnmade;
 pub use anchor::{Anchor, Narrowed};
 #[cfg(test)]
 use unprivate::ENGINE_UID;
@@ -364,24 +375,6 @@ fn entered(
 mod placement;
 pub use placement::{Misplaced, Placement};
 
-/// Why a box call is refused before its box is built: its scratch could
-/// not be made in its session by the walk (#1091 ar3).
-#[derive(Debug, Error)]
-#[error("hands call scratch '{}' could not be made in its session: {cause}", path.display())]
-pub(crate) struct ScratchUnmade {
-    pub(crate) path: PathBuf,
-    #[source]
-    pub(crate) cause: std::io::Error,
-}
-
-/// The hands boundary reports in text; this is where the refusal
-/// becomes it, once.
-impl From<ScratchUnmade> for String {
-    fn from(refused: ScratchUnmade) -> String {
-        refused.to_string()
-    }
-}
-
 /// An errno in the kernel's words, as `std::io::Error` prints it.
 fn said(errno: Errno) -> std::io::Error {
     std::io::Error::from_raw_os_error(errno.raw_os_error())
@@ -456,8 +449,8 @@ impl Session {
         // its descriptor whatever the umask (#1091 ar3).
         std::fs::create_dir_all(tmp)?;
         let start = rustix::fs::open(tmp, DESCEND, Mode::empty()).map_err(said)?;
-        walk(start.as_fd(), tmp, Path::new(&staging), Existing::Narrow)?;
-        let lock_file = create(&staged.join(LOCK)).inspect_err(|_| {
+        let tree = walk(start.as_fd(), tmp, Path::new(&staging), Existing::Narrow)?;
+        let lock_file = create(tree.as_fd()).inspect_err(|_| {
             // The directory removed is the one this call made a line
             // above, under a name `owner_pid` rejects, so no reaper
             // would ever collect it: a lock file that cannot be created
@@ -636,6 +629,14 @@ impl Listed {
 enum Kept {
     #[error("its lock cannot be probed: {0}")]
     Unprobed(Unprobed),
+    /// Its lock is a mode its owner cannot read, as a server before #1091
+    /// ar4 made it under a umask that masked the owner's read: refused in
+    /// its own words, never read as an answer (#1091 ar4).
+    #[error(
+        "its lock {LOCK} is mode {0:03o}, which no reaper can open to probe: a server made it \
+         under a umask that masked its owner's read; remove the tree once its server is gone"
+    )]
+    Unreadable(u32),
     #[error("it cannot be removed: {0}")]
     Unremovable(Unremovable),
 }
@@ -669,6 +670,8 @@ enum Probe {
     Free,
     Held,
     Unprobed(Unprobed),
+    /// The lock's mode, which its owner cannot read (#1091 ar4).
+    Unreadable(u32),
 }
 
 /// Remove every session tree under the temporary directory whose owner
@@ -702,6 +705,7 @@ fn reap_dead_sessions_in(tmp: &Path, lock: Flock) -> Reaped {
     for (tree, dead) in candidates(tmp) {
         match probe(&tree, lock) {
             Probe::Unprobed(why) => reaped.kept.push((tree, Kept::Unprobed(why))),
+            Probe::Unreadable(mode) => reaped.kept.push((tree, Kept::Unreadable(mode))),
             answered if reapable(&answered, dead) => match remove_tree(&tree) {
                 Ok(Some(bytes)) => reaped.removed.push((tree, bytes)),
                 Ok(None) => {}
@@ -767,20 +771,22 @@ fn zombie(_: Pid) -> bool {
 /// the operator's ruling of 2026-09-28 reaped one only through 0.13.0,
 /// the transition's end. A lock file that is not a regular file, or that
 /// cannot be read, opened or locked for any reason but another's hold, is
-/// no answer. Nothing here blocks: the file is opened non-blocking, never
+/// no answer. One whose mode its owner cannot read refuses in its own words
+/// (#1091 ar4). Nothing here blocks: the file is opened non-blocking, never
 /// through a symlink.
 fn probe(tree: &Path, lock: Flock) -> Probe {
     let path = tree.join(LOCK);
-    match rustix::fs::lstat(&path) {
+    let mode = match rustix::fs::lstat(&path) {
         Err(Errno::NOENT) => return Probe::Unprobed(Unprobed::NoLock),
         Err(errno) => return Probe::Unprobed(Unprobed::Stat(errno)),
         Ok(stat) if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile => {
             return Probe::Unprobed(Unprobed::NotRegular)
         }
-        Ok(_) => {}
-    }
+        Ok(stat) => unprivate::mode(&stat),
+    };
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     match rustix::fs::open(&path, flags, Mode::empty()) {
+        Err(Errno::ACCESS) if mode & 0o400 == 0 => Probe::Unreadable(mode),
         Err(errno) => Probe::Unprobed(Unprobed::Open(errno)),
         Ok(fd) => match lock(fd.as_fd()) {
             Ok(()) => Probe::Free,

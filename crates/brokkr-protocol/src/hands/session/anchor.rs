@@ -106,3 +106,37 @@ impl AsFd for Anchor {
         self.fd.as_fd()
     }
 }
+
+/// Why a box call is refused before its box is built: its scratch could
+/// not be made in its session by the walk (#1091 ar3). Moved here beside
+/// the anchor it is made in, so `session.rs` stays within its ceiling
+/// (decision 0071 ruling 4).
+#[derive(Debug, Error)]
+#[error("hands call scratch '{}' could not be made in its session: {cause}", path.display())]
+pub(crate) struct ScratchUnmade {
+    pub(crate) path: PathBuf,
+    #[source]
+    pub(crate) cause: std::io::Error,
+}
+
+/// The hands boundary reports in text; this is where the refusal
+/// becomes it, once.
+impl From<ScratchUnmade> for String {
+    fn from(refused: ScratchUnmade) -> String {
+        refused.to_string()
+    }
+}
+
+/// A call's scratch, `call-<uuid>`, made by the walk in its session, the
+/// anchor, owner-only whatever the umask, or refused in its own words
+/// before any box is built: the typed seam `execute` reports through.
+pub(crate) fn call_scratch(session: &Path) -> Result<PathBuf, ScratchUnmade> {
+    let call = format!("call-{}", uuid::Uuid::new_v4());
+    let path = session.join(&call);
+    let made = Anchor::open(session)
+        .and_then(|anchor| super::private_dir(&anchor, Path::new(&call), super::Existing::Narrow));
+    match made {
+        Ok(_) => Ok(path),
+        Err(cause) => Err(ScratchUnmade { path, cause }),
+    }
+}

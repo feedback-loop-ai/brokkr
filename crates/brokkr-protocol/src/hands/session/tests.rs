@@ -57,7 +57,7 @@ fn refused(_: BorrowedFd<'_>) -> Result<(), Errno> {
 
 /// A filesystem that refuses the lock file's creation, as a full RAM
 /// `/tmp` answers `ENOSPC`.
-fn no_space(_: &Path) -> std::io::Result<File> {
+fn no_space(_: BorrowedFd<'_>) -> std::io::Result<File> {
     Err(std::io::Error::from_raw_os_error(
         Errno::NOSPC.raw_os_error(),
     ))
@@ -155,11 +155,11 @@ fn a_lock_file_that_cannot_be_created_leaves_no_staging_directory() {
 }
 
 /// A filesystem that plants a directory at the lock path first, as a
-/// writer racing the create would leave it, and then refuses the create
-/// the way the real one refuses a directory: `EISDIR`.
-fn a_directory_at_the_lock(path: &Path) -> std::io::Result<File> {
-    std::fs::create_dir(path)?;
-    File::create(path)
+/// writer racing the create would leave it, and then makes the lock as
+/// production does, which creates only a new file: `EEXIST` (#1091 ar4).
+fn a_directory_at_the_lock(tree: BorrowedFd<'_>) -> std::io::Result<File> {
+    rustix::fs::mkdirat(tree, LOCK, Mode::RWXU).map_err(said)?;
+    create_lock(tree)
 }
 
 /// A planted directory at `.owner.lock` leaves the staging tree
@@ -173,10 +173,10 @@ fn a_planted_directory_at_the_lock_leaves_no_staging_directory() {
     let SessionError::Io(cause) = &error else {
         panic!("{error:?}");
     };
-    assert_eq!(cause.raw_os_error(), Some(Errno::ISDIR.raw_os_error()));
+    assert_eq!(cause.raw_os_error(), Some(Errno::EXIST.raw_os_error()));
     assert_eq!(
         error.to_string(),
-        format!("hands session: {}", said(Errno::ISDIR))
+        format!("hands session: {}", said(Errno::EXIST))
     );
     assert_eq!(
         std::fs::read_dir(tmp.path()).unwrap().count(),
@@ -323,7 +323,7 @@ fn a_lock_that_cannot_be_probed_keeps_the_tree_and_says_so() {
     let mut kept = reaped.kept;
     kept.sort_by(|a, b| a.0.cmp(&b.0));
     let mut expected = vec![
-        (unopenable, Kept::Unprobed(Unprobed::Open(Errno::ACCESS))),
+        (unopenable, Kept::Unreadable(0o000)),
         (unsearchable, Kept::Unprobed(Unprobed::Stat(Errno::ACCESS))),
     ];
     expected.sort_by(|a, b| a.0.cmp(&b.0));
@@ -345,6 +345,62 @@ fn a_lock_that_cannot_be_probed_keeps_the_tree_and_says_so() {
             format!("opening .owner.lock: {}", said(Errno::ACCESS)),
         ]
     );
+    assert_eq!(
+        Kept::Unreadable(0o000).to_string(),
+        "its lock .owner.lock is mode 000, which no reaper can open to probe: a server made it \
+         under a umask that masked its owner's read; remove the tree once its server is gone"
+    );
+}
+
+/// #1091 ar4, A4: a session's lock is made in its tree's descriptor and
+/// set to 0600 there whatever the umask, so a reaper can open it again
+/// once its owner is dead. Under umask 0777, made in the role's own
+/// process, the lock a session takes is 0600; its tree moved to a dead
+/// pid's name and its lock released, as a SIGKILL leaves it, the reaper
+/// removes the tree.
+#[test]
+#[ignore = "played only when a test re-executes this binary"]
+fn lock_umask_role() {
+    if std::env::var_os(LOCK_ROLE).is_none() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    rustix::process::umask(Mode::from_bits_truncate(0o777));
+    let session = Session::create_in(tmp.path(), "serve", flock, create_lock).unwrap();
+    rustix::process::umask(Mode::from_bits_truncate(0o022));
+    let lock = session.path().join(LOCK);
+    assert_eq!(mode_of(&lock), 0o600, "the lock is its owner's to read");
+    let dead = tmp.path().join(format!(
+        "{PREFIX}serve-{}-{}",
+        dead_pid(),
+        uuid::Uuid::new_v4()
+    ));
+    std::fs::rename(session.path(), &dead).unwrap();
+    // Its drop finds nothing at its own name to remove, and closes the lock.
+    drop(session);
+    let reaped = reap_dead_sessions_in(tmp.path(), flock);
+    let removed: Vec<_> = reaped
+        .removed()
+        .map(|(tree, _)| tree.to_path_buf())
+        .collect();
+    assert_eq!((removed, reaped.kept), (vec![dead.clone()], Vec::new()));
+    assert!(!dead.exists());
+}
+
+/// The part marker of [`lock_umask_role`].
+const LOCK_ROLE: &str = "BROKKR_SESSION_LOCK_UMASK_ROLE";
+
+#[test]
+fn a_lock_made_under_umask_777_is_reaped_once_its_owner_is_dead() {
+    let exact = "hands::session::tests::lock_umask_role";
+    let seen = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", exact, "--ignored"])
+        .env(LOCK_ROLE, "1")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&seen.stdout);
+    assert!(seen.status.success(), "{out}");
+    assert!(out.contains("1 passed"), "the role ran: {out}");
 }
 
 /// A lock file that is a FIFO, or a symlink to one, neither hangs the

@@ -144,11 +144,19 @@ fn pinged(server: &mut std::process::Child) {
 /// and its tree. Its worktree is `tmp/work`, so its session tree stands
 /// beside the worktree, never in it (#1091).
 fn serving(tmp: &Path) -> (std::process::Child, PathBuf) {
+    serving_under(tmp, "022")
+}
+
+/// [`serving`], the server started under `umask`, set in its own shell
+/// before it execs, so no parallel test's umask moves.
+fn serving_under(tmp: &Path, umask: &str) -> (std::process::Child, PathBuf) {
     let artifacts = artifact_root(&tmp.join("state"));
     let work = tmp.join("work");
     std::fs::create_dir_all(&work).unwrap();
     let (work_arg, root_arg) = (work.to_str().unwrap(), artifacts.to_str().unwrap());
-    let mut server = Command::new(brokkr_bin())
+    let set = "umask \"$1\"; shift; exec \"$@\"";
+    let mut server = Command::new("/bin/sh")
+        .args(["-c", set, "sh", umask, brokkr_bin()])
         .args([
             "hands",
             "serve",
@@ -276,6 +284,30 @@ fn a_killed_servers_tree_is_reaped_at_the_next_start_and_a_live_ones_kept() {
     assert_eq!(live.wait().unwrap().code(), Some(143));
     drop(stdin);
     assert!(!live_tree.exists(), "SIGTERM removes the server's own tree");
+}
+
+/// #1091 ar4, A4: a server started under umask 0777 makes its lock 0600,
+/// so once it is SIGKILLed the next start's reaper can open it, and
+/// removes the dead tree.
+#[test]
+fn a_server_killed_under_umask_777_has_its_tree_reaped_at_the_next_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut killed, tree) = serving_under(tmp.path(), "777");
+    let lock = std::fs::metadata(tree.join(".owner.lock")).unwrap();
+    let lock = lock.permissions().mode() & 0o7777;
+    killed.kill().unwrap();
+    killed.wait().unwrap();
+    assert!(tree.is_dir(), "SIGKILL runs no cleanup");
+    let started = start_run(tmp.path(), &reap_bundle(tmp.path()));
+    let stderr = String::from_utf8_lossy(&started.stderr);
+    let reaped = format!(
+        "hands: reaped {}: its owner is dead and holds no lock",
+        tree.display()
+    );
+    assert!(stderr.lines().any(|line| line == reaped), "{stderr}");
+    assert!(!tree.exists(), "the start reaped the dead server's tree");
+    assert_eq!(lock, 0o600, "its lock was its owner's to read");
 }
 
 /// The first file `mktemp` made in a call's private tmp under a server's

@@ -284,10 +284,23 @@ fn a_boxed_call_makes_its_session_and_scratch_owner_only_under_every_umask() {
 
 /// #1091 ar3, G3: a call whose scratch cannot be made in its session, a
 /// session its owner cannot write, refuses in the scratch's own words
-/// before any box is built, and nothing is made.
+/// before any box is built, and nothing is made. The refusal is bound at
+/// its typed seam first (#1091 ar4): `ScratchUnmade`, at `call-<uuid>` in
+/// that session, the kernel's `EACCES` its cause.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_call_whose_scratch_cannot_be_made_refuses_in_its_own_words() {
+    let (_dir, root, _) = fixture();
+    let shut = root.join("session");
+    std::fs::create_dir(&shut).unwrap();
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let crate::hands::session::ScratchUnmade { path, cause } =
+        crate::hands::session::call_scratch(&shut).unwrap_err();
+    assert_eq!(path.parent(), Some(shut.as_path()));
+    let name = path.file_name().unwrap().to_str().unwrap();
+    assert!(name.starts_with("call-"), "{name}");
+    assert_eq!(cause.raw_os_error(), Some(libc::EACCES));
+    assert_eq!(names(&shut), BTreeSet::new(), "nothing made");
     let Some(boxed) = boxable() else {
         return;
     };
