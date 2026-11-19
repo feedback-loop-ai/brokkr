@@ -116,10 +116,11 @@ impl Workspace<'_> {
         // The anchor is the call's session tree, the scratch's parent: no
         // component from it to either leaf is followed through a link, and
         // both are made before anything else is written in the scratch. The
-        // anchor is trusted as its caller names it, and made if absent.
-        let anchor = scratch.parent().unwrap_or(scratch);
-        let call = scratch.strip_prefix(anchor).unwrap_or(scratch);
-        std::fs::create_dir_all(anchor)?;
+        // anchor is checked as they are (#1091 ar4): the session the walk
+        // made, the engine's at 0700.
+        let named = scratch.parent().unwrap_or(scratch);
+        let call = scratch.strip_prefix(named).unwrap_or(scratch);
+        let anchor = &session::Anchor::open(named)?;
         let narrow = session::Existing::Narrow;
         let home = session::private_dir(anchor, &call.join("home"), narrow)?;
         let tmp = session::private_dir(anchor, &call.join("tmp"), narrow)?;

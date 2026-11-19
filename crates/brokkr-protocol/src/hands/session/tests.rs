@@ -1005,28 +1005,27 @@ fn a_tree_gone_between_the_probe_and_the_removal_is_not_kept() {
     assert!(!tree.exists());
 }
 
-/// #1091: `private_dir`'s walk takes only names below its anchor, makes
-/// nothing from a missing anchor, and returns the kernel's refusal when a
-/// component cannot be made: a `..` or an absolute path is no name, and
-/// an anchor its owner cannot write refuses the first mkdirat.
+/// #1091: `private_dir`'s walk takes only names below its anchor and
+/// returns the kernel's refusal when a component cannot be made: a `..` or
+/// an absolute path is no name, and an anchor its owner cannot write
+/// refuses the first mkdirat.
 #[test]
 fn private_dir_walks_only_names_below_an_anchor_it_can_write() {
     let (dir, narrow) = (tempfile::tempdir().unwrap(), Existing::Narrow);
+    let anchor = Anchor::open(dir.path()).unwrap();
     for below in ["a/../b", "/abs"] {
-        let refused = private_dir(dir.path(), Path::new(below), narrow).unwrap_err();
+        let refused = private_dir(&anchor, Path::new(below), narrow).unwrap_err();
         assert_eq!(refused.kind(), std::io::ErrorKind::InvalidInput, "{below}");
         assert_eq!(
             refused.to_string(),
             format!("'{below}' is not a path of names below its anchor")
         );
     }
-    let absent = dir.path().join("absent");
-    let missing = private_dir(&absent, Path::new("home"), narrow).unwrap_err();
-    assert_eq!(missing.raw_os_error(), Some(Errno::NOENT.raw_os_error()));
     let shut = dir.path().join("shut");
     std::fs::create_dir(&shut).unwrap();
     std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o500)).unwrap();
-    let refused = private_dir(&shut, Path::new("home"), narrow).unwrap_err();
+    let shut_anchor = Anchor::open(&shut).unwrap();
+    let refused = private_dir(&shut_anchor, Path::new("home"), narrow).unwrap_err();
     assert_eq!(refused.raw_os_error(), Some(Errno::ACCESS.raw_os_error()));
     assert_eq!(std::fs::read_dir(&shut).unwrap().count(), 0, "nothing made");
     assert!(
@@ -1201,18 +1200,18 @@ fn replaced(at: &Path) {
 #[test]
 fn the_walk_sets_observes_and_descends_through_one_descriptor() {
     let dir = tempfile::tempdir().unwrap();
-    let anchor = dir.path();
+    let (anchor, opened) = (dir.path(), &Anchor::open(dir.path()).unwrap());
     let narrow = Existing::Narrow;
     let step = || Some(Box::new(replaced) as Box<dyn FnOnce(&Path)>);
     WALKED.set(step());
-    let leaf = private_dir(anchor, Path::new("tmp"), narrow).unwrap();
+    let leaf = private_dir(opened, Path::new("tmp"), narrow).unwrap();
     let moved = anchor.join("tmp.old");
     assert_eq!(object(&leaf), object_at(&moved), "the leaf it set");
     assert_ne!(object(&leaf), object_at(&anchor.join("tmp")));
     let mode = rustix::fs::fstat(&leaf).unwrap().st_mode & 0o7777;
     assert_eq!(mode, 0o700, "observed through the descriptor it set");
     WALKED.set(step());
-    let leaf = private_dir(anchor, Path::new("call/home"), narrow).unwrap();
+    let leaf = private_dir(opened, Path::new("call/home"), narrow).unwrap();
     let moved = anchor.join("call.old/home");
     assert_eq!(
         object(&leaf),
@@ -1233,17 +1232,17 @@ fn the_walk_sets_observes_and_descends_through_one_descriptor() {
 /// #1091 ar3, G1: a private directory's path is held to the directory the
 /// walk returned for it. Standing as made, it is unchanged; replaced by
 /// another directory, it refuses by type with its words pinned here once;
-/// a parent replaced by a link refuses without following it; and a
-/// missing anchor refuses as the kernel says.
+/// a parent replaced by a link refuses without following it; and an
+/// anchor moved from its name refuses as the kernel says.
 #[test]
 fn a_private_directory_replaced_after_the_walk_is_not_unchanged() {
     let dir = tempfile::tempdir().unwrap();
-    let anchor = dir.path();
+    let (anchor, opened) = (dir.path(), &Anchor::open(dir.path()).unwrap());
     let below = Path::new("call/tmp");
-    let held = private_dir(anchor, below, Existing::Narrow).unwrap();
-    unchanged(anchor, below, held.as_fd()).unwrap();
+    let held = private_dir(opened, below, Existing::Narrow).unwrap();
+    unchanged(opened, below, held.as_fd()).unwrap();
     replaced(&anchor.join(below));
-    let refused = unchanged(anchor, below, held.as_fd()).unwrap_err();
+    let refused = unchanged(opened, below, held.as_fd()).unwrap_err();
     let path = anchor.join(below);
     let changed = Unprivate::Changed { path: path.clone() };
     let inner = refused.get_ref().and_then(|inner| inner.downcast_ref());
@@ -1258,10 +1257,12 @@ fn a_private_directory_replaced_after_the_walk_is_not_unchanged() {
     );
     std::fs::rename(anchor.join("call"), anchor.join("elsewhere")).unwrap();
     std::os::unix::fs::symlink(anchor.join("elsewhere"), anchor.join("call")).unwrap();
-    let linked = unchanged(anchor, below, held.as_fd()).unwrap_err();
+    let linked = unchanged(opened, below, held.as_fd()).unwrap_err();
     assert_eq!(linked.raw_os_error(), Some(Errno::NOTDIR.raw_os_error()));
-    let absent = anchor.join("absent");
-    let missing = unchanged(&absent, below, held.as_fd()).unwrap_err();
+    let moved = dir.path().with_extension("moved");
+    std::fs::rename(anchor, &moved).unwrap();
+    let missing = unchanged(opened, below, held.as_fd()).unwrap_err();
+    std::fs::rename(&moved, anchor).unwrap();
     assert_eq!(missing.raw_os_error(), Some(Errno::NOENT.raw_os_error()));
 }
 
@@ -1284,7 +1285,7 @@ fn mode_of(path: &Path) -> u32 {
 #[test]
 fn a_private_directory_another_user_owns_is_neither_admitted_nor_narrowed() {
     let dir = tempfile::tempdir().unwrap();
-    let anchor = dir.path();
+    let (anchor, opened) = (dir.path(), &Anchor::open(dir.path()).unwrap());
     let owner = rustix::process::geteuid().as_raw();
     for (name, mode, existing) in [
         ("tmp", 0o755, Existing::Narrow),
@@ -1294,7 +1295,7 @@ fn a_private_directory_another_user_owns_is_neither_admitted_nor_narrowed() {
         std::fs::create_dir(&at).unwrap();
         std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).unwrap();
         ENGINE_UID.set(Some(owner + 1));
-        let refused = private_dir(anchor, Path::new(name), existing).unwrap_err();
+        let refused = private_dir(opened, Path::new(name), existing).unwrap_err();
         let foreign = Unprivate::Foreign {
             path: at.clone(),
             owner,
@@ -1303,7 +1304,7 @@ fn a_private_directory_another_user_owns_is_neither_admitted_nor_narrowed() {
         assert_eq!(unprivate(&refused), Some(&foreign), "{name}");
         assert_eq!(mode_of(&at), mode, "{name}: left as it was found");
     }
-    private_dir(anchor, Path::new("fresh/leaf"), Existing::Narrow).unwrap();
+    private_dir(opened, Path::new("fresh/leaf"), Existing::Narrow).unwrap();
     ENGINE_UID.set(None);
     let foreign = Unprivate::Foreign {
         path: anchor.join("tmp"),
@@ -1327,7 +1328,10 @@ fn a_private_directory_another_user_owns_is_neither_admitted_nor_narrowed() {
 #[test]
 fn a_parent_others_may_write_refuses_before_anything_is_made_in_it() {
     let dir = tempfile::tempdir().unwrap();
-    let (anchor, parent) = (dir.path(), dir.path().join("scratch"));
+    let (anchor, parent) = (
+        &Anchor::open(dir.path()).unwrap(),
+        dir.path().join("scratch"),
+    );
     std::fs::create_dir(&parent).unwrap();
     std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o775)).unwrap();
     let refused = private_dir(anchor, Path::new("scratch/tmp"), Existing::Keep).unwrap_err();
@@ -1354,4 +1358,77 @@ fn a_parent_others_may_write_refuses_before_anything_is_made_in_it() {
     );
     std::fs::set_permissions(&parent, std::fs::Permissions::from_mode(0o700)).unwrap();
     private_dir(anchor, Path::new("scratch/tmp"), Existing::Keep).unwrap();
+}
+
+/// #1091 ar4, A1: the walk's anchor is checked as every component below
+/// it is. One the engine owns that group or other may write, at 0777 as
+/// `create_dir_all` leaves it under umask 000 or at 0775 under 002, is
+/// narrowed to 0755 before anything is made in it, and the narrowing is
+/// the anchor's to report, its words pinned here once. One at 0700 is
+/// entered as it stands, and an absent one is made at 0700, each with
+/// nothing to report.
+#[test]
+fn an_anchor_others_may_write_is_narrowed_before_anything_is_made_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    for wide in [0o777, 0o775] {
+        let at = dir.path().join(format!("state-{wide:o}"));
+        std::fs::create_dir(&at).unwrap();
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(wide)).unwrap();
+        let anchor = Anchor::open(&at).unwrap();
+        let narrowed = Narrowed {
+            path: at.clone(),
+            from: wide,
+            to: 0o755,
+        };
+        assert_eq!(anchor.narrowed(), Some(&narrowed), "{wide:o}");
+        let held = (mode_of(&at), std::fs::read_dir(&at).unwrap().count());
+        assert_eq!(held, (0o755, 0), "{wide:o}: narrowed, nothing made");
+    }
+    let state = dir.path().join("state");
+    let narrowed = Narrowed {
+        path: state.clone(),
+        from: 0o775,
+        to: 0o755,
+    };
+    assert_eq!(
+        narrowed.to_string(),
+        format!(
+            "hands: anchor '{}' stood writable by others than its owner (mode 775); its group \
+             and other write were removed, leaving 755",
+            state.display()
+        )
+    );
+    let owner_only = dir.path().join("owner-only");
+    std::fs::create_dir(&owner_only).unwrap();
+    std::fs::set_permissions(&owner_only, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let anchor = Anchor::open(&owner_only).unwrap();
+    assert_eq!((anchor.narrowed(), mode_of(&owner_only)), (None, 0o700));
+    let absent = dir.path().join("absent");
+    let anchor = Anchor::open(&absent).unwrap();
+    assert_eq!((anchor.narrowed(), mode_of(&absent)), (None, 0o700));
+}
+
+/// #1091 ar4, A1: an anchor another user owns refuses as `Foreign`,
+/// through the walk's own seam, and is left as it was found with nothing
+/// made in it, whatever its mode.
+#[test]
+fn an_anchor_another_user_owns_refuses_and_nothing_is_made_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let owner = rustix::process::geteuid().as_raw();
+    for mode in [0o700, 0o777] {
+        let at = dir.path().join(format!("state-{mode:o}"));
+        std::fs::create_dir(&at).unwrap();
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(mode)).unwrap();
+        ENGINE_UID.set(Some(owner + 1));
+        let refused = Anchor::open(&at).unwrap_err();
+        ENGINE_UID.set(None);
+        let foreign = Unprivate::Foreign {
+            path: at.clone(),
+            owner,
+            engine: owner + 1,
+        };
+        assert_eq!(unprivate(&refused), Some(&foreign), "{mode:o}");
+        let held = (mode_of(&at), std::fs::read_dir(&at).unwrap().count());
+        assert_eq!(held, (mode, 0), "{mode:o}: left as found");
+    }
 }

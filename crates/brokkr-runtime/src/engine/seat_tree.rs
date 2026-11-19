@@ -9,7 +9,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use brokkr_protocol::hands::{private_dir, Existing, HandsSpec};
+use brokkr_protocol::hands::{private_dir, Anchor, Existing, HandsSpec};
 use brokkr_store::StoreError;
 use thiserror::Error;
 
@@ -95,8 +95,37 @@ thread_local! {
 /// sequence shares one attempt's tree, so each after the first re-enters
 /// the 0700 leaf the first made; a wider leaf is observed and refused,
 /// not narrowed: this path repairs nothing it did not make (0001, #1091).
-fn kept(anchor: &Path, below: &Path) -> std::io::Result<OwnedFd> {
+fn kept(anchor: &Anchor, below: &Path) -> std::io::Result<OwnedFd> {
     private_dir(anchor, below, Existing::Keep)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// What [`anchored`] reported, for a test to read.
+    pub(super) static REPORTED: std::cell::RefCell<Vec<String>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The run's state opened as the walk's anchor (#1091 ar4): checked as
+/// every directory below it is, made at 0700 where a fresh folder has none
+/// yet, and refused where another user owns it. One the engine owns that
+/// group or other may write, as Ubuntu's umask 002 leaves `.forge` or
+/// `.brokkr/state`, is narrowed through its descriptor by removing only
+/// those bits, and the narrowing is reported here, once, on the engine's
+/// stderr: the one place this module reaches the operator without a
+/// journal event of its own.
+fn anchored(attempt: &str, anchor: &Path) -> Result<Anchor, Unready> {
+    let opened = Anchor::open(anchor).map_err(|cause| Unready::Unmade {
+        attempt: attempt.to_string(),
+        path: anchor.to_path_buf(),
+        cause,
+    })?;
+    if let Some(narrowed) = opened.narrowed() {
+        eprintln!("{narrowed}");
+        #[cfg(test)]
+        REPORTED.with_borrow_mut(|lines| lines.push(narrowed.to_string()));
+    }
+    Ok(opened)
 }
 
 /// Make one private directory of the tree, `below` the run's state
@@ -104,26 +133,22 @@ fn kept(anchor: &Path, below: &Path) -> std::io::Result<OwnedFd> {
 /// is not exactly 0700 refuses. Production passes [`kept`], the
 /// box's own rule for its private HOME and `/tmp`, so the umask cannot
 /// widen either kind's (0071 ruling 5), and no link below the anchor is
-/// followed; a test passes a maker that leaves the umask's mode. The
-/// anchor itself is made by its path where it is absent. The mode
+/// followed; a test passes a maker that leaves the umask's mode. The mode
 /// is read from the descriptor, never by the path, which a link could
 /// redirect (#1091), and that descriptor is returned, for the spawn to be
 /// held to ([`unchanged`]).
 fn private_with(
-    make: fn(&Path, &Path) -> std::io::Result<OwnedFd>,
+    make: fn(&Anchor, &Path) -> std::io::Result<OwnedFd>,
     attempt: &str,
-    anchor: &Path,
+    anchor: &Anchor,
     below: &Path,
 ) -> Result<OwnedFd, Unready> {
-    let path = anchor.join(below);
+    let path = anchor.path().join(below);
     let unmade = |cause| Unready::Unmade {
         attempt: attempt.to_string(),
         path: path.clone(),
         cause,
     };
-    // The run's state is trusted as the engine names it, and made if a
-    // fresh folder has none yet; the walk below it follows no link.
-    std::fs::create_dir_all(anchor).map_err(unmade)?;
     let made = std::fs::File::from(make(anchor, below).map_err(unmade)?);
     let mode = made.metadata().map_err(unmade)?.mode() & 0o7777;
     if mode != 0o700 {
@@ -140,12 +165,12 @@ fn private_with(
 /// there, `held` (#1091 ar3): the last thing this module does before the
 /// environment naming them goes to the spawn. A path that no longer
 /// reaches it, walked from the anchor following no link, refuses.
-fn unchanged(attempt: &str, anchor: &Path, held: [(&Path, OwnedFd); 2]) -> Result<(), Unready> {
+fn unchanged(attempt: &str, anchor: &Anchor, held: [(&Path, OwnedFd); 2]) -> Result<(), Unready> {
     for (below, fd) in held {
         brokkr_protocol::hands::unchanged(anchor, below, fd.as_fd()).map_err(|cause| {
             Unready::Changed {
                 attempt: attempt.to_string(),
-                path: anchor.join(below),
+                path: anchor.path().join(below),
                 cause,
             }
         })?;
@@ -192,8 +217,8 @@ pub(super) fn unboxed(
     ids: AttemptIds<'_>,
     spec: &HandsSpec,
 ) -> Result<Unboxed, Unready> {
-    let anchor = engine.run_local();
-    let root = anchor.join(SEAT_SCRATCH);
+    let state = engine.run_local();
+    let root = state.join(SEAT_SCRATCH);
     engine
         .store
         .record_seat_tree(&engine.run_id, ids.effect, ids.attempt, &root)
@@ -201,13 +226,15 @@ pub(super) fn unboxed(
             attempt: ids.attempt.to_string(),
             cause,
         })?;
-    // The anchor is the run's state; every component below it, the scratch
-    // root included, is made or entered without following a link (#1091).
+    // The anchor is the run's state, checked first; every component below
+    // it, the scratch root included, is made or entered without following
+    // a link (#1091).
+    let anchor = anchored(ids.attempt, &state)?;
     let below = Path::new(SEAT_SCRATCH).join(ids.attempt);
     let (home, tmp) = (below.join("home"), below.join("tmp"));
     let home_fd = private_with(kept, ids.attempt, &anchor, &home)?;
     let tmp_fd = private_with(kept, ids.attempt, &anchor, &tmp)?;
-    let (private_home, private_tmp) = (anchor.join(&home), anchor.join(&tmp));
+    let (private_home, private_tmp) = (state.join(&home), state.join(&tmp));
     let engine_env: BTreeMap<String, String> = std::env::vars().collect();
     let identity = brokkr_protocol::hands::git_facts(&engine.workdir()).identity;
     let env = brokkr_protocol::hands::unboxed_environment(

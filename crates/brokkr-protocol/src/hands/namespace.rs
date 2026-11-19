@@ -347,7 +347,8 @@ fn generate(etc: &Path, resolver: Resolver) -> std::io::Result<()> {
     use std::os::unix::fs::PermissionsExt;
     let below = Path::new(etc.file_name().unwrap_or_default());
     let narrow = super::session::Existing::Narrow;
-    super::session::private_dir(etc.parent().unwrap_or(etc), below, narrow)?;
+    let anchor = super::session::Anchor::open(etc.parent().unwrap_or(etc))?;
+    super::session::private_dir(&anchor, below, narrow)?;
     for (name, text) in generated(resolver) {
         let mut file = std::fs::File::create(etc.join(name))?;
         file.set_permissions(std::fs::Permissions::from_mode(0o644))?;

@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use rustix::fs::Stat;
 use thiserror::Error;
 
-use super::Part;
+use super::{Existing, Part, Set};
 
 /// Why [`super::private_dir`] or [`super::unchanged`] refuses a directory
 /// it found, carried inside the `std::io::Error` each returns. Each leaves
@@ -46,26 +46,53 @@ pub(crate) enum Unprivate {
     Changed { path: PathBuf },
 }
 
+/// What the walk sets on the directory it entered at `at`, observed as
+/// `stat` before anything is set on it: one it made `fresh` is set to
+/// 0700; one that already stood is judged ([`stood`]).
+pub(super) fn judged(
+    stat: &Stat,
+    at: &Path,
+    (fresh, part): (bool, Part),
+) -> std::io::Result<Option<Set>> {
+    let from = mode(stat);
+    match fresh {
+        true => Ok(Some(Set { from, to: 0o700 })),
+        false => stood(stat, at, part),
+    }
+}
+
 /// A directory the walk found standing at `at`, observed before anything
 /// is set on it: one another user owns refuses ([`Unprivate::Foreign`]),
 /// and so does a parent group or other may write
 /// ([`Unprivate::Writable`]), for another user could replace what the
-/// walk makes below it. Either is left as it was found.
-pub(super) fn stood(stat: &Stat, at: &Path, part: Part) -> std::io::Result<()> {
+/// walk makes below it. Either is left as it was found. What is set on
+/// one that passes: 0700 on a leaf the box narrows; the anchor's own mode
+/// less group and other write on an anchor that had them (#1091 ar4);
+/// nothing on any other.
+pub(super) fn stood(stat: &Stat, at: &Path, part: Part) -> std::io::Result<Option<Set>> {
     let (owner, engine, path) = (stat.st_uid, engine_uid(), at.to_path_buf());
-    let mode = stat.st_mode & 0o7777;
-    let refused = if owner != engine {
-        Unprivate::Foreign {
+    let from = mode(stat);
+    let writable = from & 0o022 != 0;
+    let refused = match part {
+        _ if owner != engine => Unprivate::Foreign {
             path,
             owner,
             engine,
+        },
+        Part::Parent if writable => Unprivate::Writable { path, mode: from },
+        Part::Anchor if writable => {
+            let to = from & !0o022;
+            return Ok(Some(Set { from, to }));
         }
-    } else if matches!(part, Part::Parent) && mode & 0o022 != 0 {
-        Unprivate::Writable { path, mode }
-    } else {
-        return Ok(());
+        Part::Leaf(Existing::Narrow) => return Ok(Some(Set { from, to: 0o700 })),
+        Part::Anchor | Part::Parent | Part::Leaf(Existing::Keep) => return Ok(None),
     };
     Err(std::io::Error::other(refused))
+}
+
+/// A directory's permission bits.
+pub(super) fn mode(stat: &Stat) -> u32 {
+    stat.st_mode & 0o7777
 }
 
 #[cfg(test)]

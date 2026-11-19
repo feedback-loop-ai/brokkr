@@ -243,13 +243,22 @@ fn umask_role() {
         return;
     };
     let umask = u32::from_str_radix(umask.to_str().unwrap(), 8).unwrap();
-    let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
+    let (dir, mut engine) = engine(single_body(vec!["driver".into()]));
     engine.network_prefix = Some(false);
     let scratch = root(&engine);
     // The run's state, the walk's anchor, stands as the engine made it.
     std::fs::create_dir_all(engine.run_local()).unwrap();
     assert!(!scratch.exists(), "the attempt's parents are absent");
     rustix::process::umask(rustix::fs::Mode::from_bits_truncate(umask));
+    // An anchor a fresh folder has none of yet is made by the walk at 0700,
+    // not by `create_dir_all` at whatever the umask leaves (#1091 ar4).
+    let fresh = dir.path().join("fresh-state");
+    let anchor = anchored(ATTEMPT, &fresh).unwrap();
+    assert_eq!(
+        (anchor.narrowed(), mode(&fresh)),
+        (None, 0o700),
+        "{umask:o}"
+    );
     let unboxed = unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap();
     let tree = scratch.join(ATTEMPT);
     let made = [&scratch, &tree, &tree.join("home"), &tree.join("tmp")];
@@ -305,6 +314,43 @@ fn the_unboxed_trees_home_and_tmp_are_owner_only_under_umask_400_and_777() {
     played_under("777");
 }
 
+/// and none at all, under which `create_dir_all` would leave an absent run
+/// state 0777 for another user to rename its entries (#1091 ar4, A1).
+#[test]
+fn the_unboxed_trees_anchor_and_directories_are_owner_only_under_umask_000() {
+    played_under("000");
+}
+
+/// #1091 ar4, A1: the run's state, the walk's anchor, checked on the
+/// production path. Standing at 0777, as `create_dir_all` leaves it under
+/// umask 000, it is narrowed to 0755 and the narrowing reported once, and
+/// the tree is made below it; re-entered at 0755 it reports nothing.
+#[test]
+fn a_run_state_others_may_write_is_narrowed_reported_and_entered() {
+    use std::os::unix::fs::PermissionsExt;
+    let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
+    engine.network_prefix = Some(false);
+    let state = engine.run_local();
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o777)).unwrap();
+    REPORTED.take();
+    unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap();
+    let narrowed = brokkr_protocol::hands::Narrowed {
+        path: state.clone(),
+        from: 0o777,
+        to: 0o755,
+    };
+    assert_eq!(REPORTED.take(), [narrowed.to_string()]);
+    assert_eq!(mode(&state), 0o755);
+    assert_eq!(mode(&root(&engine).join(ATTEMPT).join("tmp")), 0o700);
+    unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap();
+    assert_eq!(
+        REPORTED.take(),
+        Vec::<String>::new(),
+        "re-entered as it stands"
+    );
+}
+
 /// #1091 review, F1: a link planted at a private directory's place is
 /// refused before any mode is set, so its target keeps its own: the
 /// production maker opens the leaf without following it.
@@ -318,7 +364,8 @@ fn a_link_at_a_private_directory_refuses_and_leaves_its_target_alone() {
     let path = dir.path().join("tmp");
     std::os::unix::fs::symlink(&target, &path).unwrap();
     let below = std::path::Path::new("tmp");
-    let refused = private_with(kept, ATTEMPT, dir.path(), below).unwrap_err();
+    let anchor = Anchor::open(dir.path()).unwrap();
+    let refused = private_with(kept, ATTEMPT, &anchor, below).unwrap_err();
     assert_unmade(&refused, &path);
     let Unready::Unmade { cause, .. } = &refused else {
         unreachable!("assert_unmade matched Unmade")
@@ -337,15 +384,16 @@ fn a_link_at_a_private_directory_refuses_and_leaves_its_target_alone() {
 fn a_private_directory_left_group_writable_refuses() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tmp");
-    let wide = |anchor: &std::path::Path, below: &std::path::Path| {
+    let wide = |anchor: &Anchor, below: &std::path::Path| {
         use std::os::unix::fs::PermissionsExt;
-        let path = anchor.join(below);
+        let path = anchor.path().join(below);
         std::fs::create_dir(&path)?;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o775))?;
         std::fs::File::open(&path).map(std::os::fd::OwnedFd::from)
     };
     let below = std::path::Path::new("tmp");
-    let refused = private_with(wide, ATTEMPT, dir.path(), below).unwrap_err();
+    let anchor = Anchor::open(dir.path()).unwrap();
+    let refused = private_with(wide, ATTEMPT, &anchor, below).unwrap_err();
     assert!(matches!(
         &refused,
         Unready::Unnarrowed { attempt, path: named, mode: 0o775 }

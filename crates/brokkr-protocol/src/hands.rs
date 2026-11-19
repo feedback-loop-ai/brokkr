@@ -51,8 +51,8 @@ use namespace::{workspace::Boxed, Namespace, Profile};
 pub use overlay::{overlay_supported_with, OverlayWrites};
 pub use sealed::{drifted, seal, sealed_store, store_place, Sealed, SEALED_REACH, UNHIDDEN_STORE};
 pub use session::{
-    list_reapable_under, private_dir, reap_dead_sessions, unchanged, Existing, Listed, Misplaced,
-    Placement, Reaped, Session, SessionError,
+    list_reapable_under, private_dir, reap_dead_sessions, unchanged, Anchor, Existing, Listed,
+    Misplaced, Narrowed, Placement, Reaped, Session, SessionError,
 };
 
 /// The boxed tool Brokkr serves. Claude Code names it `mcp__brokkr__workspace`.
@@ -625,8 +625,9 @@ pub fn execute(
     // The session is the caller's anchor, trusted as named, made if absent.
     let call = format!("call-{}", uuid::Uuid::new_v4());
     let scratch = session.join(&call);
-    let made = std::fs::create_dir_all(session)
-        .and_then(|()| session::private_dir(session, Path::new(&call), session::Existing::Narrow));
+    let made = session::Anchor::open(session).and_then(|anchor| {
+        session::private_dir(&anchor, Path::new(&call), session::Existing::Narrow)
+    });
     made.map_err(|cause| session::ScratchUnmade {
         path: scratch.clone(),
         cause,
