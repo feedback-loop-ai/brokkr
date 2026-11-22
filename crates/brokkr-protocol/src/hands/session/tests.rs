@@ -64,7 +64,7 @@ fn refused(_: BorrowedFd<'_>) -> Result<(), Errno> {
 
 /// A filesystem that refuses the lock file's creation, as a full RAM
 /// `/tmp` answers `ENOSPC`.
-fn no_space(_: BorrowedFd<'_>) -> std::io::Result<File> {
+pub(super) fn no_space(_: BorrowedFd<'_>) -> std::io::Result<File> {
     Err(std::io::Error::from_raw_os_error(
         Errno::NOSPC.raw_os_error(),
     ))

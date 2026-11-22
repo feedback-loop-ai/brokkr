@@ -408,7 +408,7 @@ fn a_placed_session_stands_in_its_run_states_session_root_owner_only() {
 /// artifact root's parent again (`Masks::Named` in `execute`), and the
 /// seat counts its own session's entries.
 #[test]
-fn a_boxs_masks_are_its_sessions_placements_whatever_its_artifact_root() {
+fn every_box_takes_its_masks_from_its_sessions_placement_whatever_its_artifact_root() {
     if !can_create_namespace() {
         return skip_boundary_proof(
             boundary_evidence_required(),

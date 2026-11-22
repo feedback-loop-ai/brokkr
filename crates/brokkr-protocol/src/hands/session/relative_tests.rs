@@ -15,12 +15,6 @@ fn swapped(at: &Path) {
     std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
-/// A filesystem that refuses the lock file's creation, as a full RAM
-/// `/tmp` answers `ENOSPC`.
-fn no_space(_: BorrowedFd<'_>) -> std::io::Result<File> {
-    Err(said(Errno::NOSPC))
-}
-
 /// The staging entry standing in `tmp` beside its moved original, empty:
 /// the replacement a refused make left as it was put.
 fn replacement_left(tmp: &Path) -> PathBuf {
@@ -54,11 +48,13 @@ fn replacement_left(tmp: &Path) -> PathBuf {
 fn a_refused_make_removes_only_the_staging_tree_it_made() {
     let tmp = tempfile::tempdir().unwrap();
     held::UNSTAGING.set(Some(Box::new(swapped)));
-    let error = Session::create_in(tmp.path(), "serve", flock, no_space).unwrap_err();
-    let SessionError::Io(cause) = &error else {
-        panic!("{error:?}");
+    let made = Session::create_in(tmp.path(), "serve", flock, tests::no_space);
+    let no_space = Some(Errno::NOSPC.raw_os_error());
+    let refused = match made {
+        Err(SessionError::Io(cause)) => cause.raw_os_error(),
+        other => panic!("not the create's refusal: {other:?}"),
     };
-    assert_eq!(cause.raw_os_error(), Some(Errno::NOSPC.raw_os_error()));
+    assert_eq!(refused, no_space, "the lock's create refused");
     replacement_left(tmp.path());
 
     let tmp = tempfile::tempdir().unwrap();

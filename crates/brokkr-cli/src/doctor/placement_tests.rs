@@ -47,12 +47,6 @@ fn the_probes_session_is_placed_or_the_probe_refuses() {
 #[test]
 fn the_probes_box_masks_its_run_states_seat_scratch_roots_in_both_layouts() {
     use std::os::unix::fs::PermissionsExt;
-    if !super::tests::can_create_namespace() {
-        return brokkr_protocol::hands::skip_boundary_proof(
-            brokkr_protocol::hands::boundary_evidence_required(),
-            "no namespace can be built here",
-        );
-    }
     for (folder, layout) in [(false, ".forge"), (true, ".brokkr/state")] {
         let dir = tempfile::tempdir().unwrap();
         let work = dir.path().canonicalize().unwrap().join("work");
@@ -72,6 +66,14 @@ fn the_probes_box_masks_its_run_states_seat_scratch_roots_in_both_layouts() {
         let script = format!("#!/bin/sh\nfind '{s}/hands' '{s}/scratch' -mindepth 1 | wc -l\n");
         std::fs::write(&probe, script).unwrap();
         std::fs::set_permissions(&probe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        // A box is built here, or the proof is skipped as every boundary
+        // proof is (decision 0054 ruling 9): the probe's own answer.
+        if probe_in_box(&HandsSpec::default(), &work, "sh").is_err() {
+            return brokkr_protocol::hands::skip_boundary_proof(
+                brokkr_protocol::hands::boundary_evidence_required(),
+                "no box can be built here",
+            );
+        }
         let seen = probe_in_box(&HandsSpec::default(), &work, "./probe");
         assert_eq!(seen, Ok(Some("0".to_string())), "{layout}");
     }

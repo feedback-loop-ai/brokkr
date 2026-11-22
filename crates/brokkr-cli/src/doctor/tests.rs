@@ -880,7 +880,7 @@ fn only_a_missing_command_reads_as_a_tool_the_box_cannot_see() {
 /// refused by the engine-owned marker, not by a kernel policy (decision
 /// 0043).
 #[cfg(target_os = "linux")]
-pub(super) fn can_create_namespace() -> bool {
+fn can_create_namespace() -> bool {
     if std::env::var_os(brokkr_protocol::hands::HANDS_BOX_ENV).is_some() {
         return false;
     }
@@ -917,8 +917,7 @@ fn a_host_only_dialect_tool_is_unreachable_in_the_gate_box() {
     let tool = tools.join("brokkr-218-fixture");
     std::fs::write(&tool, "#!/bin/sh\necho 'fixture 1.0.0'\n").unwrap();
     std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
-    // An adopter's folder (decision 0083): the probe's session is placed
-    // below its run state, `.brokkr/state` (#1091 ar8, P1).
+    // An adopter's folder (0083): the probe's run state is `.brokkr/state`.
     let work = dir.path().join("work");
     std::fs::create_dir_all(work.join(".brokkr")).unwrap();
 
