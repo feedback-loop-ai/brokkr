@@ -302,12 +302,78 @@ fn entered(
     parent: BorrowedFd<'_>,
     name: &OsStr,
     at: &Path,
+    found: (bool, Part),
+) -> std::io::Result<(OwnedFd, Option<Set>)> {
+    let opened = opened(parent, name, at)?;
+    let held = rustix::fs::fstat(&opened).map_err(said)?;
+    settled(parent, name, at, (opened, held), found)
+}
+
+/// `name` in `parent` opened without following a link, as [`entered`]
+/// opens every component.
+fn opened(parent: BorrowedFd<'_>, name: &OsStr, at: &Path) -> std::io::Result<OwnedFd> {
+    let flags = DESCEND | OFlags::NOFOLLOW;
+    rustix::fs::openat(parent, name, flags, Mode::empty())
+        .map_err(|errno| unopened(parent, name, at, errno))
+}
+
+/// What a fresh make ([`made_fresh`]) left at its name, for a caller that
+/// removes only what it made when the make is refused (#1091 ar10, P3).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Made {
+    /// Nothing: the mkdir(2) itself was refused.
+    Nothing,
+    /// An entry the make cannot name as its own: the mkdir(2) took, and
+    /// what stood at the name by the open was no directory it could open.
+    Unopened,
+    /// The directory the make opened there, by device and inode.
+    Opened((u64, u64)),
+}
+
+/// [`made`] of a leaf that must not stand yet, `name` in `parent` at `at`,
+/// narrowed to 0700 as a fresh leaf is: with what it left there beside
+/// the result, so a caller removing it on a refusal removes only the
+/// directory it opened (#1091 ar10, P3). One that already stands refuses
+/// (`EEXIST`) and is left as it stands.
+pub(super) fn made_fresh(
+    parent: BorrowedFd<'_>,
+    name: &OsStr,
+    at: &Path,
+) -> (Made, std::io::Result<OwnedFd>) {
+    if let Err(errno) = rustix::fs::mkdirat(parent, name, Mode::RWXU) {
+        return (Made::Nothing, Err(said(errno)));
+    }
+    #[cfg(test)]
+    if let Some(step) = MADE.with_borrow_mut(Option::take) {
+        step(at);
+    }
+    let opened = match opened(parent, name, at) {
+        Ok(opened) => opened,
+        Err(cause) => return (Made::Unopened, Err(cause)),
+    };
+    let held = match rustix::fs::fstat(&opened) {
+        Ok(held) => held,
+        Err(errno) => return (Made::Unopened, Err(said(errno))),
+    };
+    let made = Made::Opened(tree::identity_of(&held));
+    let fresh = (true, Part::Leaf(Existing::Narrow));
+    let settled = settled(parent, name, at, (opened, held), fresh).map(|(opened, _)| opened);
+    #[cfg(test)]
+    if let Some(step) = WALKED.with_borrow_mut(Option::take) {
+        step(at);
+    }
+    (made, settled)
+}
+
+/// The rest of [`entered`] once `opened` is open, `held` its stat: judged,
+/// set and held to its name.
+fn settled(
+    parent: BorrowedFd<'_>,
+    name: &OsStr,
+    at: &Path,
+    (opened, held): (OwnedFd, rustix::fs::Stat),
     (fresh, part): (bool, Part),
 ) -> std::io::Result<(OwnedFd, Option<Set>)> {
-    let flags = DESCEND | OFlags::NOFOLLOW;
-    let opened = rustix::fs::openat(parent, name, flags, Mode::empty())
-        .map_err(|errno| unopened(parent, name, at, errno))?;
-    let held = rustix::fs::fstat(&opened).map_err(said)?;
     let set = judged(&held, at, (fresh, part))?;
     #[cfg(test)]
     if let Some(step) = JUDGED.with_borrow_mut(Option::take) {

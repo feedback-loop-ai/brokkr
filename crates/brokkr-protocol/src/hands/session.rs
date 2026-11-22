@@ -27,12 +27,13 @@
 //! keeps the tree and says why. A tree it would reap but cannot remove
 //! it keeps and says too (#620).
 
+use std::ffi::OsStr;
 use std::fmt;
 use std::fs::File;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{AtFlags, FileType, FlockOperation, Mode, OFlags};
+use rustix::fs::{FileType, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
 use rustix::process::Pid;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
@@ -88,7 +89,7 @@ use unprivate::stood;
 pub(crate) use unprivate::Unprivate;
 #[cfg(test)]
 use unprivate::{owner_only, ENGINE_UID};
-use walk::{made_set, walk, Part, Set, DESCEND};
+use walk::{made_set, Part, Set, DESCEND};
 pub use walk::{private_dir, unchanged, Existing};
 #[cfg(test)]
 use walk::{JUDGED, MADE, WALKED};
@@ -244,31 +245,22 @@ impl Session {
         let staging = format!("{STAGING}{name}");
         let staged = tmp.join(&staging);
         let dir = tmp.join(&name);
-        let tree =
-            walk(parent.as_fd(), tmp, Path::new(&staging), Existing::Narrow).inspect_err(|_| {
-                // A walk refused after its make leaves the staging entry
-                // it made, under a name no reaper reads: it is removed in
-                // the parent, relative to its descriptor, and only while
-                // empty, so a replacement holding anything is left as the
-                // refusal found it (#1091 ar7, B5).
-                let _ = rustix::fs::unlinkat(parent, &staging, AtFlags::REMOVEDIR);
-            })?;
+        // A make refused after its mkdir(2) leaves the staging entry it
+        // made, under a name no reaper reads: it is removed in the held
+        // parent, and only while it is the directory the make opened there,
+        // by device and inode, so a replacement is left as the refusal
+        // found it, and said (#1091 ar7, B5; ar10, P3).
+        let at = OsStr::new(&staging);
+        let (made, tree) = walk::made_fresh(parent.as_fd(), at, &staged);
+        let tree = tree.inspect_err(|_| held::unstage(parent, at, &staged, made))?;
         let held = Held::of(parent, &staging, tree)?;
-        let lock_file = create(held.tree()).inspect_err(|_| {
-            // The directory removed is the one this call made a line
-            // above, under a name `owner_pid` rejects, so no reaper
-            // would ever collect it: a lock file that cannot be created
-            // must not leave it behind. Removing an empty directory in its
-            // held parent needs no new descriptor, so it clears the tree
-            // even when the create failed for want of one (`EMFILE`); the
-            // held removal is the fallback for a planted directory at
-            // `.owner.lock`, which leaves the tree non-empty. Neither
-            // reaches the tree by a name above it (#1091 ar7, B1). The
-            // create's own error is the one returned.
-            if rustix::fs::unlinkat(parent, &staging, AtFlags::REMOVEDIR).is_err() {
-                let _ = held.remove(&staged);
-            }
-        })?;
+        // The directory removed is the one this call made above, under a
+        // name `owner_pid` rejects, so no reaper would ever collect it: a
+        // lock file that cannot be created must not leave it behind, even
+        // when the create failed for want of a descriptor (`EMFILE`), and
+        // a replacement standing at its name by then is left. The
+        // create's own error is the one returned.
+        let lock_file = create(held.tree()).inspect_err(|_| held.unstage(&staged))?;
         let mut session = Session {
             lock: lock_file,
             dir: staged,
@@ -620,5 +612,7 @@ fn probe(tree: &Path, lock: Flock) -> Probe {
     }
 }
 
+#[cfg(test)]
+mod relative_tests;
 #[cfg(test)]
 mod tests;

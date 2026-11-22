@@ -134,6 +134,14 @@ pub(crate) enum Unheld {
         path.display()
     )]
     Replaced { path: PathBuf },
+    /// What stands at a name a make took could not be opened as the
+    /// directory it made, so nothing names it as the make's own: it is
+    /// left as it stands, never removed (#1091 ar10, P3).
+    #[error(
+        "hands: '{}' could not be opened as the directory made there, so it is left as it stands",
+        path.display()
+    )]
+    Unidentified { path: PathBuf },
     /// The removal walk's own refusal.
     #[error(transparent)]
     Tree(#[from] TreeError),

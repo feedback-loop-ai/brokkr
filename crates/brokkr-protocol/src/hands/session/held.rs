@@ -12,6 +12,7 @@ use std::path::Path;
 
 use rustix::fs::AtFlags;
 
+use super::walk::Made;
 use super::{said, Anchor, Unprivate};
 use crate::tree::{self, Unheld};
 
@@ -56,19 +57,33 @@ impl Held {
         self.name = OsString::from(name);
     }
 
-    /// The tree as the anchor a box call is made in, at `path`, its
-    /// published name: only while that name, in the held parent and
-    /// without following it, is still the tree, by device and inode
-    /// ([`Unprivate::Changed`]). The anchor is the held descriptor, never
-    /// a new open of the name.
-    pub(super) fn anchor(&self, path: &Path) -> std::io::Result<Anchor> {
+    /// Whether the tree's name, in the held parent and without following
+    /// it, is still the tree, by device and inode, `path` that name for
+    /// the words ([`Unprivate::Changed`]).
+    fn named(&self, path: &Path) -> std::io::Result<()> {
         let named = rustix::fs::statat(&self.parent, &self.name, AtFlags::SYMLINK_NOFOLLOW)
             .map_err(said)?;
         if tree::identity_of(&named) != self.object {
             let path = path.to_path_buf();
             return Err(std::io::Error::other(Unprivate::Changed { path }));
         }
+        Ok(())
+    }
+
+    /// The tree as the anchor a box call is made in, at `path`, its
+    /// published name: only while that name, in the held parent and
+    /// without following it, is still the tree, by device and inode
+    /// ([`Unprivate::Changed`]). The anchor is the held descriptor, never
+    /// a new open of the name.
+    pub(super) fn anchor(&self, path: &Path) -> std::io::Result<Anchor> {
+        self.named(path)?;
         Ok(Anchor::held(self.tree.try_clone()?, path.to_path_buf()))
+    }
+
+    /// Remove the staging tree a refused make left, `path` its name for
+    /// the words, only while its name is still the tree held ([`unstage`]).
+    pub(super) fn unstage(&self, path: &Path) {
+        unstage(&self.parent, &self.name, path, Made::Opened(self.object));
     }
 
     /// What removes the tree, for a thread that outlives this borrow.
@@ -105,6 +120,51 @@ impl Removal {
 pub(super) fn said_unless_removed(removed: Result<Option<u64>, Unheld>) {
     if let Err(replaced @ Unheld::Replaced { .. }) = removed {
         eprintln!("{replaced}");
+    }
+}
+
+/// A test's step handed a path.
+#[cfg(test)]
+type Step = Box<dyn FnOnce(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// A test's step before a refused make's staging tree is removed,
+    /// handed its path: the window where a removal by name would reach
+    /// whatever was put there since (#1091 ar10, P3).
+    pub(in crate::hands) static UNSTAGING: std::cell::RefCell<Option<Step>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// Remove the staging tree `name` a refused make left in the held
+/// directory `parent`, `path` its name for the words, only while it is the
+/// directory the make opened there (#1091 ar10, P3): checked by device and
+/// inode relative to the held parent, then removed there, while empty with
+/// no new descriptor (so a make refused for want of one, `EMFILE`, still
+/// leaves nothing), and otherwise by the held removal, which checks it
+/// again. A replacement, or an entry the make never opened, is left as it
+/// stands and said on stderr, the one place a refused make reaches the
+/// operator; a name the make never took is nothing of its own to remove.
+pub(super) fn unstage(parent: impl AsFd, name: &OsStr, path: &Path, made: Made) {
+    let left = |left: Unheld| eprintln!("{left}");
+    let path_buf = || path.to_path_buf();
+    let made = match made {
+        Made::Nothing => return,
+        Made::Unopened => return left(Unheld::Unidentified { path: path_buf() }),
+        Made::Opened(made) => made,
+    };
+    #[cfg(test)]
+    if let Some(step) = UNSTAGING.with_borrow_mut(Option::take) {
+        step(path);
+    }
+    match rustix::fs::statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(found) if tree::identity_of(&found) == made => {
+            if rustix::fs::unlinkat(&parent, name, AtFlags::REMOVEDIR).is_err() {
+                said_unless_removed(tree::remove_held(&parent, name, path, made));
+            }
+        }
+        Ok(_) => left(Unheld::Replaced { path: path_buf() }),
+        Err(_) => {}
     }
 }
 
