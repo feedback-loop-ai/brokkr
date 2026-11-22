@@ -19,7 +19,7 @@ use std::fmt::Display;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
 
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::Mode;
 use thiserror::Error;
 
 /// The proof that a run state's session root is placed where no seat's
@@ -205,9 +205,9 @@ impl Placement {
     /// --show-toplevel`, #1091 ar7, B2); no caller names it, and the proof
     /// binds it by device and inode. The session root is `state`'s
     /// [`SESSIONS`], whatever the engine's `TMPDIR` (#1091
-    /// ar8, P1). The run state's parent is resolved by canonicalizing its
-    /// longest existing ancestor, opened then without following a link, and
-    /// the rest is appended as names; a rest
+    /// ar8, P1). The run state's parent is resolved by opening its longest
+    /// existing ancestor and judging where what that open holds stands
+    /// (#1091 ar10, P3), and the rest is appended as names; a rest
     /// naming `..`, or an ancestor that does not resolve or cannot be opened
     /// as a directory, refuses. Resolved outside the worktree, it is
     /// admitted. Inside, it is admitted only where `ignored` answers that
@@ -400,16 +400,16 @@ impl Proved {
 }
 
 /// A test's step handed a path.
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 type Step = Box<dyn FnOnce(&Path)>;
 
-#[cfg(test)]
+#[cfg(all(test, target_os = "linux"))]
 thread_local! {
-    /// A test's step between the resolution of the longest existing
-    /// ancestor and its open, handed its resolved path: the
-    /// window where an open by name would reach whatever was put there
-    /// since (#1091 ar7).
-    pub(in crate::hands) static RESOLVED: std::cell::RefCell<Option<Step>> =
+    /// A test's step before the longest existing ancestor is opened, handed
+    /// its path: the window where a judgement made on a resolution taken
+    /// before the open would judge another directory than the one held
+    /// (#1091 ar7; ar10, P3).
+    pub(in crate::hands) static OPENING: std::cell::RefCell<Option<Step>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -443,8 +443,8 @@ fn unresolved(path: &Path, cause: std::io::Error) -> Misplaced {
 }
 
 /// `path` resolved, refusals naming `named`: its longest existing ancestor
-/// (a link there counts as existing) canonicalized and opened, and the
-/// rest as names below it. A rest that names `..` refuses
+/// (a link there counts as existing) opened, and named as the open holds
+/// it ([`opened_at`]), and the rest as names below it. A rest that names `..` refuses
 /// ([`Misplaced::Parent`]), and an ancestor that does not resolve or cannot
 /// be opened as a directory refuses ([`Misplaced::Unresolved`]).
 fn resolved(path: &Path, named: &Path) -> Result<(OwnedFd, PathBuf, Vec<OsString>), Misplaced> {
@@ -461,13 +461,41 @@ fn resolved(path: &Path, named: &Path) -> Result<(OwnedFd, PathBuf, Vec<OsString
         }),
     });
     let names = names.collect::<Result<_, _>>()?;
-    let canonical = std::fs::canonicalize(standing).map_err(|cause| unresolved(named, cause))?;
-    #[cfg(test)]
-    if let Some(step) = RESOLVED.with_borrow_mut(Option::take) {
-        step(&canonical);
-    }
-    let held = opened(&canonical).map_err(|cause| unresolved(named, cause))?;
+    let (held, canonical) = opened_at(standing).map_err(|cause| unresolved(named, cause))?;
     Ok((held, canonical, names))
+}
+
+/// The ancestor `standing` opened, and where the directory that open holds
+/// stands, as the kernel names the descriptor (#1091 ar10, P3): one open,
+/// the kernel's own resolution, and every judgement of the placement made
+/// on the path of what that open holds, never on a resolution taken before
+/// it. The path is held to the descriptor by device and inode, so a
+/// directory moved or removed since the open refuses.
+#[cfg(target_os = "linux")]
+fn opened_at(standing: &Path) -> std::io::Result<(OwnedFd, PathBuf)> {
+    use std::os::fd::AsRawFd;
+    #[cfg(test)]
+    if let Some(step) = OPENING.with_borrow_mut(Option::take) {
+        step(standing);
+    }
+    let held = rustix::fs::open(standing, super::DESCEND, Mode::empty()).map_err(super::said)?;
+    let named = std::fs::read_link(format!("/proc/self/fd/{}", held.as_raw_fd()))?;
+    let object = super::held::object(&held)?;
+    match identity(&named) {
+        Ok(found) if found == object => Ok((held, named)),
+        _ => Err(std::io::Error::from_raw_os_error(
+            rustix::io::Errno::NOENT.raw_os_error(),
+        )),
+    }
+}
+
+/// Elsewhere the ancestor is resolved, then opened from `/` one name at a
+/// time without following a link (#1091 ar7, B1): the macOS slice's to
+/// make descriptor-first, with the Seatbelt box (#1091 ar8, T2).
+#[cfg(not(target_os = "linux"))]
+fn opened_at(standing: &Path) -> std::io::Result<(OwnedFd, PathBuf)> {
+    let canonical = std::fs::canonicalize(standing)?;
+    Ok((opened(&canonical)?, canonical))
 }
 
 /// `canonical`, the ancestor as it resolved, opened from `/` one name at a
@@ -475,11 +503,12 @@ fn resolved(path: &Path, named: &Path) -> Result<(OwnedFd, PathBuf, Vec<OsString
 /// link (#1091 ar7, B1): a link or anything not a directory put at any of
 /// its names since it resolved refuses, and the descriptor returned is the
 /// directory those names reach now.
+#[cfg(not(target_os = "linux"))]
 fn opened(canonical: &Path) -> std::io::Result<OwnedFd> {
     let mut held = rustix::fs::open("/", super::DESCEND, Mode::empty()).map_err(super::said)?;
     for component in canonical.components() {
         if let Component::Normal(name) = component {
-            let flags = super::DESCEND | OFlags::NOFOLLOW;
+            let flags = super::DESCEND | rustix::fs::OFlags::NOFOLLOW;
             held = rustix::fs::openat(&held, name, flags, Mode::empty()).map_err(super::said)?;
         }
     }

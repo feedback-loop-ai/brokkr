@@ -1822,15 +1822,22 @@ fn a_placement_binds_the_worktree_git_names_and_refuses_another() {
     assert_eq!(words, expected);
 }
 
-/// #1091 ar7, B1: placement opens what it judges. The temporary
-/// directory's longest existing ancestor, standing outside the worktree
-/// when it resolves, is replaced by a link into the worktree between the
-/// resolution and the open (the window [`placement::RESOLVED`] steps
-/// into): the open, one name at a time without following a link, refuses
-/// as the kernel says, and nothing is made in the worktree.
+/// #1091 ar7, B1; ar10, P3, the placement step: placement judges the
+/// ancestor it opened, on that descriptor. The run state's longest existing
+/// ancestor, standing outside the worktree, is replaced by a link into the
+/// worktree just before its open (the window [`placement::OPENING`] steps
+/// into): the open reaches the worktree, and the placement is judged
+/// there, so it refuses as unignored, Git asked of the path relative to
+/// the worktree, and nothing is made in the worktree. Removal control:
+/// judge a resolution of the ancestor taken before its open, and the
+/// placement is admitted outside the worktree.
+#[cfg(target_os = "linux")]
 #[test]
-fn an_ancestor_replaced_between_its_resolution_and_its_open_refuses() {
+fn an_ancestor_replaced_before_its_open_is_judged_where_the_open_reached() {
     let (_dir, root, work) = crate::hands::tests::fixture();
+    let mut init = std::process::Command::new("git");
+    let init = init.args(["init", "-q"]).current_dir(&work).status();
+    assert!(init.unwrap().success());
     let outside = root.join("outside");
     std::fs::create_dir(&outside).unwrap();
     let to = work.clone();
@@ -1838,15 +1845,18 @@ fn an_ancestor_replaced_between_its_resolution_and_its_open_refuses() {
         std::fs::rename(at, at.with_extension("old")).unwrap();
         std::os::unix::fs::symlink(&to, at).unwrap();
     };
-    placement::RESOLVED.set(Some(Box::new(linked)));
-    let refused = Placement::of(&outside.join("temp"), &work, unasked).unwrap_err();
-    let Misplaced::Unresolved { path, cause } = refused else {
-        panic!("not refused as unresolved: {refused}");
+    placement::OPENING.set(Some(Box::new(linked)));
+    let asked = |_: &Path, rel: &str| Ok::<bool, std::convert::Infallible>(rel != "temp/hands/");
+    let refused = Placement::of(&outside.join("temp"), &work, asked).unwrap_err();
+    let unignored = Misplaced::Unignored {
+        root: work.join("temp").join(SESSIONS),
+        workdir: work.clone(),
     };
-    assert_eq!(path, outside.join("temp"));
-    let refusals = [Errno::NOTDIR, Errno::LOOP].map(|errno| said(errno).to_string());
-    assert!(refusals.contains(&cause), "{cause}");
-    assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0, "nothing made");
+    assert_eq!(refused, unignored);
+    let names = std::fs::read_dir(&work)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name());
+    assert_eq!(names.collect::<Vec<_>>(), [".git"], "nothing made");
 }
 
 /// #1091 ar7, B1: a box call runs in the tree its session holds, and only
