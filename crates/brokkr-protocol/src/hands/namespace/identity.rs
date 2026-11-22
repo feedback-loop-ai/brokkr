@@ -58,16 +58,27 @@ pub(super) fn identity(
     resolver: Resolver,
     asker: Asker<'_>,
 ) -> Result<(Session, PathBuf), Refusal> {
+    identity_in(&std::env::temp_dir(), profile, resolver, asker)
+}
+
+/// [`identity`] under the temporary directory `tmp`: a test hands in its
+/// own, so no test changes the process's `TMPDIR` under its siblings.
+fn identity_in(
+    tmp: &Path,
+    profile: &ServerProfile<'_>,
+    resolver: Resolver,
+    asker: Asker<'_>,
+) -> Result<(Session, PathBuf), Refusal> {
     (!in_private(profile.bootstrap))
         .then_some(())
         .ok_or(Refusal::Identity)?;
     let placed = match asker {
-        Some(ignored) => placement(&std::env::temp_dir(), profile.reach, ignored),
+        Some(ignored) => placement(tmp, profile.reach, ignored),
         None => Ok(None),
     };
     let scratch = match placed.or(Err(Refusal::Establishment))? {
         Some(placement) => Session::placed("server", &placement),
-        None => Session::create("server"),
+        None => Session::create_under(tmp, "server"),
     };
     let scratch = scratch.or(Err(Refusal::Establishment))?;
     let anchor = scratch.anchor().or(Err(Refusal::Establishment))?;

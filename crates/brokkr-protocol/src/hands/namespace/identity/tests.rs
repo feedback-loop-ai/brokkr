@@ -3,7 +3,6 @@
 
 use super::*;
 use crate::broker::Network;
-use crate::env_guard::EnvGuard;
 
 /// A Git checkout at `dir/repo` holding a stray, empty `.git` directory in
 /// `sub`, as B2's case does: Git names the checkout, not `sub`.
@@ -49,19 +48,17 @@ fn a_server_identity_tree_is_placed_against_the_checkout_its_reach_lies_in() {
         workdir: repo.clone(),
     };
     assert_eq!(placement(&inside, &reach, unignored).err(), Some(refusal));
-    let mut env = EnvGuard::lock();
-    env.set("TMPDIR", &inside);
-    let refused = identity(&profile, Resolver::Files, Some(unignored)).err();
+    let files = Resolver::Files;
+    let refused = identity_in(&inside, &profile, files, Some(unignored)).err();
     assert_eq!(refused, Some(Refusal::Establishment));
     assert!(!inside.exists(), "nothing is made in the checkout");
     for (tmp, asker) in [(&inside, ignored), (&outside, unignored)] {
-        env.set("TMPDIR", tmp);
-        let (session, etc) = identity(&profile, Resolver::Files, Some(asker)).unwrap();
+        let (session, etc) = identity_in(tmp, &profile, files, Some(asker)).unwrap();
         assert_eq!(session.path().parent(), Some(tmp.as_path()));
         assert_eq!(etc, session.path().join("etc"));
         assert_eq!(session.placed_for(&repo.join("sub")), Ok(()));
     }
-    let (unplaced, _) = identity(&profile, Resolver::Files, None).unwrap();
+    let (unplaced, _) = identity_in(&outside, &profile, files, None).unwrap();
     let session = unplaced.path().to_path_buf();
     let refused = Err(Misplaced::Unplaced { session });
     assert_eq!(unplaced.placed_for(&repo.join("sub")), refused);
