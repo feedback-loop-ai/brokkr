@@ -96,7 +96,11 @@ pub(super) fn owner_only(stat: &Stat, at: &Path) -> std::io::Result<()> {
 /// to be what the make left (#1091 ar4): owned by the engine's uid
 /// ([`Unprivate::Foreign`]) and holding no bit beyond the owner's
 /// ([`Unprivate::Unmade`]), for whoever may write its parent could have
-/// put another in its place between the make and the open.
+/// put another in its place between the make and the open. The one bit
+/// beyond the owner's a fresh directory may carry is the setgid bit Linux
+/// gives one made beneath a setgid parent (2700): the kernel's, not a
+/// widening, and the 0700 set through the descriptor clears it before
+/// anything is judged again (#1091 ar7, B5).
 pub(super) fn judged(
     stat: &Stat,
     at: &Path,
@@ -107,7 +111,7 @@ pub(super) fn judged(
     }
     let (owner, engine, path) = (stat.st_uid, engine_uid(), at.to_path_buf());
     let from = mode(stat);
-    let refused = match from & !0o700 {
+    let refused = match from & !0o700 & !INHERITED {
         _ if owner != engine => Unprivate::Foreign {
             path,
             owner,
@@ -118,6 +122,9 @@ pub(super) fn judged(
     };
     Err(std::io::Error::other(refused))
 }
+
+/// The setgid bit a directory made beneath a setgid parent inherits.
+const INHERITED: u32 = 0o2000;
 
 /// A directory the walk found standing at `at`, observed before anything
 /// is set on it: one another user owns refuses ([`Unprivate::Foreign`]),

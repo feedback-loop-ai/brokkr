@@ -1333,6 +1333,66 @@ fn an_entry_replaced_between_the_judgement_and_the_mode_set_keeps_its_mode() {
     }
 }
 
+/// A directory with the setgid bit, as a group-shared `TMPDIR` stands
+/// (2755), beneath which Linux makes every new directory 2700: shown here
+/// by a make of its own, so the session tests below are not vacuous.
+#[cfg(target_os = "linux")]
+fn setgid_parent(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::DirBuilderExt;
+    let shared = dir.join("shared");
+    std::fs::create_dir(&shared).unwrap();
+    std::fs::set_permissions(&shared, std::fs::Permissions::from_mode(0o2755)).unwrap();
+    assert_eq!(mode_of(&shared), 0o2755, "the parent holds its setgid bit");
+    let made = shared.join("made");
+    std::fs::DirBuilder::new()
+        .mode(0o700)
+        .create(&made)
+        .unwrap();
+    assert_eq!(
+        mode_of(&made),
+        0o2700,
+        "the kernel gives the bit to a child"
+    );
+    std::fs::remove_dir(made).unwrap();
+    shared
+}
+
+/// #1091 ar7, B5: beneath a setgid parent, a session is made 0700: the
+/// inherited bit is the kernel's, kept from the owner check and cleared
+/// through the descriptor before the tree is judged again.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_session_beneath_a_setgid_parent_is_made_owner_only() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = setgid_parent(dir.path());
+    let session = Session::create_in(&shared, "serve", flock, create_lock).unwrap();
+    assert_eq!(mode_of(session.path()), 0o700);
+}
+
+/// #1091 ar7, B5: a walk refused beneath a setgid parent, its fresh entry
+/// widened between the make and the open (the window [`MADE`] steps into),
+/// leaves no staging entry behind for no reaper to read.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_session_refused_beneath_a_setgid_parent_leaves_no_staging_entry() {
+    let dir = tempfile::tempdir().unwrap();
+    let shared = setgid_parent(dir.path());
+    let widened = |at: &Path| {
+        std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o775)).unwrap();
+    };
+    MADE.set(Some(Box::new(widened)));
+    let Err(SessionError::Io(cause)) = Session::create_in(&shared, "serve", flock, create_lock)
+    else {
+        panic!("the walk's refusal");
+    };
+    let unmade = matches!(
+        unprivate(&cause),
+        Some(Unprivate::Unmade { mode: 0o775, .. })
+    );
+    assert!(unmade, "{cause}");
+    assert_eq!(std::fs::read_dir(&shared).unwrap().count(), 0, "no staging");
+}
+
 /// #1091 ar3, G1: a private directory's path is held to the directory the
 /// walk returned for it. Standing as made, it is unchanged; replaced by
 /// another directory, it refuses by type with its words pinned here once;

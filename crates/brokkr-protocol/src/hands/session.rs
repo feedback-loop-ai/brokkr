@@ -32,7 +32,7 @@ use std::fs::File;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{FileType, FlockOperation, Mode, OFlags};
+use rustix::fs::{AtFlags, FileType, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
 use rustix::process::Pid;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
@@ -210,7 +210,15 @@ impl Session {
         let staging = format!("{STAGING}{name}");
         let staged = tmp.join(&staging);
         let dir = tmp.join(&name);
-        let tree = walk(parent.as_fd(), tmp, Path::new(&staging), Existing::Narrow)?;
+        let tree =
+            walk(parent.as_fd(), tmp, Path::new(&staging), Existing::Narrow).inspect_err(|_| {
+                // A walk refused after its make leaves the staging entry
+                // it made, under a name no reaper reads: it is removed in
+                // the parent, relative to its descriptor, and only while
+                // empty, so a replacement holding anything is left as the
+                // refusal found it (#1091 ar7, B5).
+                let _ = rustix::fs::unlinkat(parent, &staging, AtFlags::REMOVEDIR);
+            })?;
         let lock_file = create(tree.as_fd()).inspect_err(|_| {
             // The directory removed is the one this call made a line
             // above, under a name `owner_pid` rejects, so no reaper
