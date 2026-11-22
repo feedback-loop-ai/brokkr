@@ -63,18 +63,18 @@ pub(crate) fn run(command: HandsCommand) -> anyhow::Result<ExitCode> {
 
 /// The engine's temporary directory placed for a box over `workdir` by the
 /// one placement check, before any session entry is made (#1091 ar3): the
-/// proof is against the Git worktree that contains the workdir, found by
-/// places.rs's own walk from its resolved path (#1091 ar4), and Git is
-/// asked through places.rs's asker, in its own words where it cannot
-/// answer. Serve, exec and doctor's probe each place their session here.
+/// proof is against the Git worktree that contains the workdir, as Git
+/// itself names it from the workdir, never a caller's walk (#1091 ar7, B2),
+/// and Git is asked through places.rs's asker, in its own words where it
+/// cannot answer. Serve, exec and doctor's probe each place their session
+/// here.
 pub(crate) fn placement(workdir: &Path) -> anyhow::Result<Placement> {
     let ignored = |dir: &Path, rel: &str| {
         brokkr_runtime::places::git_ignored(dir, rel)
             .map_err(|SkipError::Git { detail, .. }| detail)
     };
-    let worktree = brokkr_runtime::places::root(&std::fs::canonicalize(workdir)?)?;
     let tmp = std::env::temp_dir();
-    Ok(Placement::of(&tmp, workdir, &worktree, ignored)?)
+    Ok(Placement::of(&tmp, workdir, ignored)?)
 }
 
 /// A session `label` placed for a box over `workdir` ([`placement`]), or

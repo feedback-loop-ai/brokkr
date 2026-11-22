@@ -464,10 +464,16 @@ pub brokkr_protocol::hands::Misplaced::Elsewhere::proved: std::path::PathBuf
 pub brokkr_protocol::hands::Misplaced::Elsewhere::workdir: std::path::PathBuf
 pub brokkr_protocol::hands::Misplaced::Parent
 pub brokkr_protocol::hands::Misplaced::Parent::path: std::path::PathBuf
+pub brokkr_protocol::hands::Misplaced::Rerooted
+pub brokkr_protocol::hands::Misplaced::Rerooted::proved: std::path::PathBuf
+pub brokkr_protocol::hands::Misplaced::Rerooted::worktree: std::path::PathBuf
 pub brokkr_protocol::hands::Misplaced::Unasked
 pub brokkr_protocol::hands::Misplaced::Unasked::detail: alloc::string::String
 pub brokkr_protocol::hands::Misplaced::Unasked::root: std::path::PathBuf
 pub brokkr_protocol::hands::Misplaced::Unasked::workdir: std::path::PathBuf
+pub brokkr_protocol::hands::Misplaced::Ungitted
+pub brokkr_protocol::hands::Misplaced::Ungitted::detail: alloc::string::String
+pub brokkr_protocol::hands::Misplaced::Ungitted::workdir: std::path::PathBuf
 pub brokkr_protocol::hands::Misplaced::Unignored
 pub brokkr_protocol::hands::Misplaced::Unignored::root: std::path::PathBuf
 pub brokkr_protocol::hands::Misplaced::Unignored::workdir: std::path::PathBuf
@@ -525,7 +531,7 @@ pub brokkr_protocol::hands::Narrowed::path: std::path::PathBuf
 pub brokkr_protocol::hands::Narrowed::to: u32
 pub struct brokkr_protocol::hands::Placement
 impl brokkr_protocol::hands::Placement
-pub fn brokkr_protocol::hands::Placement::of<E: core::fmt::Display>(&std::path::Path, &std::path::Path, &std::path::Path, impl core::ops::function::FnOnce(&std::path::Path, &str) -> core::result::Result<bool, E>) -> core::result::Result<brokkr_protocol::hands::Placement, brokkr_protocol::hands::Misplaced>
+pub fn brokkr_protocol::hands::Placement::of<E: core::fmt::Display>(&std::path::Path, &std::path::Path, impl core::ops::function::FnOnce(&std::path::Path, &str) -> core::result::Result<bool, E>) -> core::result::Result<brokkr_protocol::hands::Placement, brokkr_protocol::hands::Misplaced>
 pub fn brokkr_protocol::hands::Placement::proves(&self, &std::path::Path) -> core::result::Result<(), brokkr_protocol::hands::Misplaced>
 pub struct brokkr_protocol::hands::Reaped
 impl brokkr_protocol::hands::Reaped

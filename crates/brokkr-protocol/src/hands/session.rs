@@ -179,7 +179,7 @@ impl Session {
     #[cfg(test)]
     pub(in crate::hands) fn placed_under(tmp: &Path, workdir: &Path, label: &str) -> Session {
         let ignored = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(true);
-        let placement = Placement::of(tmp, workdir, workdir, ignored).unwrap();
+        let placement = Placement::of(tmp, workdir, ignored).unwrap();
         Session::placed(label, &placement).unwrap()
     }
 

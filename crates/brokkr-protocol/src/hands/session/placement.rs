@@ -31,6 +31,8 @@ pub struct Placement {
     held: OwnedFd,
     rest: Vec<OsString>,
     workdir: Proved,
+    /// The worktree Git named for the workdir (#1091 ar7, B2).
+    worktree: Proved,
 }
 
 /// The workdir a placement or a placed session was proved for: its path as
@@ -97,24 +99,41 @@ pub enum Misplaced {
         session.display()
     )]
     Unplaced { session: PathBuf },
+    /// A `.git` entry stands at the workdir or above it, and Git could not
+    /// name the worktree that contains it (#1091 ar7, B2).
+    #[error(
+        "hands workdir '{}' stands in a Git checkout, and Git could not name its worktree: \
+         {detail}",
+        workdir.display()
+    )]
+    Ungitted { workdir: PathBuf, detail: String },
+    /// The worktree a placement proved against is no longer the one Git
+    /// names for its workdir (#1091 ar7, B2).
+    #[error(
+        "hands placement was proved against the worktree '{}', but Git now names '{}' for its \
+         workdir; no box runs on a placement whose worktree is not its workdir's",
+        proved.display(),
+        worktree.display()
+    )]
+    Rerooted { proved: PathBuf, worktree: PathBuf },
 }
 
 impl Placement {
     /// Prove where a session tree under the temporary directory `tmp` may
-    /// stand for a box over `workdir`, inside the Git worktree `worktree`
-    /// that contains it, as the caller found it (brokkr-runtime's
-    /// `places::root`). Each is resolved by canonicalizing its longest
-    /// existing ancestor and appending the rest as names; a rest naming
-    /// `..`, or an ancestor that does not resolve or cannot be opened as a
-    /// directory, refuses. Resolved outside the worktree, it is admitted.
-    /// Inside, it is admitted only where `ignored` answers that Git ignores
-    /// its path relative to the worktree, asked as the directory it will be
-    /// (a trailing `/`), in the resolved worktree; any other answer
-    /// refuses.
+    /// stand for a box over `workdir`, inside the Git worktree that
+    /// contains it as Git itself answers from the workdir (`git rev-parse
+    /// --show-toplevel`, #1091 ar7, B2); no caller names it, and the proof
+    /// binds it by device and inode. The temporary directory is resolved by
+    /// canonicalizing its longest existing ancestor and appending the rest
+    /// as names; a rest naming `..`, or an ancestor that does not resolve or
+    /// cannot be opened as a directory, refuses. Resolved outside the
+    /// worktree, it is admitted. Inside, it is admitted only where `ignored`
+    /// answers that Git ignores its path relative to the worktree, asked as
+    /// the directory it will be (a trailing `/`), in the resolved worktree;
+    /// any other answer refuses.
     pub fn of<E: Display>(
         tmp: &Path,
         workdir: &Path,
-        worktree: &Path,
         ignored: impl FnOnce(&Path, &str) -> Result<bool, E>,
     ) -> Result<Placement, Misplaced> {
         let (standing, rest) = resolved(tmp)?;
@@ -128,30 +147,16 @@ impl Placement {
         let held = opened(&standing).map_err(|cause| unresolved(tmp, cause))?;
         let root = rest.iter().fold(standing.clone(), |at, name| at.join(name));
         let workdir = Proved::of(workdir)?;
-        let (worktree, _) = resolved(worktree)?;
-        if let Ok(rel) = root.strip_prefix(&worktree) {
-            let unignored = || Misplaced::Unignored {
-                root: root.clone(),
-                workdir: worktree.clone(),
-            };
-            let rel = rel.to_str().ok_or_else(unignored)?;
-            match ignored(&worktree, &format!("{rel}/")) {
-                Ok(true) => {}
-                Ok(false) => return Err(unignored()),
-                Err(detail) => {
-                    return Err(Misplaced::Unasked {
-                        detail: detail.to_string(),
-                        root,
-                        workdir: worktree,
-                    })
-                }
-            }
+        let worktree = Proved::of(&worktree_of(&workdir.path)?)?;
+        if let Ok(rel) = root.strip_prefix(&worktree.path) {
+            beneath_ignored(&root, rel, &worktree.path, ignored)?;
         }
         Ok(Placement {
             root,
             held,
             rest,
             workdir,
+            worktree,
         })
     }
 
@@ -172,9 +177,57 @@ impl Placement {
     }
 
     /// This placement, for a box over `workdir`: the workdir it was proved
-    /// for, by device and inode, or refused ([`Misplaced::Elsewhere`]).
+    /// for, by device and inode, or refused ([`Misplaced::Elsewhere`]); and
+    /// the worktree it proved against still Git's answer for that workdir,
+    /// by device and inode, or refused ([`Misplaced::Rerooted`], #1091 ar7).
     pub fn proves(&self, workdir: &Path) -> Result<(), Misplaced> {
-        self.workdir.proves(workdir)
+        self.workdir.proves(workdir)?;
+        let now = worktree_of(&self.workdir.path)?;
+        match identity(&now) {
+            Ok(object) if object == self.worktree.object => Ok(()),
+            _ => Err(Misplaced::Rerooted {
+                proved: self.worktree.path.clone(),
+                worktree: now,
+            }),
+        }
+    }
+}
+
+/// The Git worktree that contains `workdir`, as Git answers it
+/// ([`crate::hands::git::toplevel`]): the workdir itself where no
+/// repository holds it, refused in Git's words where one stands and Git
+/// cannot name it ([`Misplaced::Ungitted`]).
+fn worktree_of(workdir: &Path) -> Result<PathBuf, Misplaced> {
+    match crate::hands::git::toplevel(workdir) {
+        Ok(found) => Ok(found.unwrap_or_else(|| workdir.to_path_buf())),
+        Err(detail) => Err(Misplaced::Ungitted {
+            workdir: workdir.to_path_buf(),
+            detail,
+        }),
+    }
+}
+
+/// `root`, at `rel` inside `worktree`, admitted only where `ignored`
+/// answers that Git ignores it there, asked as the directory it will be.
+fn beneath_ignored<E: Display>(
+    root: &Path,
+    rel: &Path,
+    worktree: &Path,
+    ignored: impl FnOnce(&Path, &str) -> Result<bool, E>,
+) -> Result<(), Misplaced> {
+    let unignored = || Misplaced::Unignored {
+        root: root.to_path_buf(),
+        workdir: worktree.to_path_buf(),
+    };
+    let rel = rel.to_str().ok_or_else(unignored)?;
+    match ignored(worktree, &format!("{rel}/")) {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(unignored()),
+        Err(detail) => Err(Misplaced::Unasked {
+            detail: detail.to_string(),
+            root: root.to_path_buf(),
+            workdir: worktree.to_path_buf(),
+        }),
     }
 }
 

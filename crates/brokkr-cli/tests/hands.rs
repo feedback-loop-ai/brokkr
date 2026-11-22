@@ -1248,7 +1248,8 @@ fn refused_unignored(workdir: &Path, tmp: &Path, work: &Path, dir: &Path) {
 
 /// #1091 ar3, G4: a TMPDIR inside a worktree whose repository Git cannot
 /// read (its `.git` names a directory that is not there) refuses in Git's
-/// own words, through places.rs's asker, with nothing made.
+/// own words, with nothing made: since the worktree is Git's own answer
+/// (#1091 ar7, B2), at the question that names it.
 #[test]
 fn a_tmpdir_in_a_worktree_git_cannot_read_refuses_in_gits_words() {
     let dir = tempfile::tempdir().unwrap();
@@ -1260,9 +1261,8 @@ fn a_tmpdir_in_a_worktree_git_cannot_read_refuses_in_gits_words() {
     let served = verb_with_tmpdir("serve", &work, &tmp, &dir);
     let said = String::from_utf8_lossy(&served.stderr);
     let head = format!(
-        "error: hands temporary directory '{}' resolves inside the worktree '{}', and Git could \
-         not say whether it is ignored there: git rev-parse answered exit status: 128: ",
-        tmp.display(),
+        "error: hands workdir '{}' stands in a Git checkout, and Git could not name its \
+         worktree: git rev-parse answered exit status: 128: ",
         work.display()
     );
     assert!(said.starts_with(&head), "{said}");
@@ -1347,6 +1347,35 @@ fn a_tmpdir_beside_a_subdirectory_workdir_in_its_worktree_refuses_with_nothing_m
     let dir = dir.path().canonicalize().unwrap();
     let work = repository(&dir, "", &["subdir/keep"]);
     refused_unignored(&work.join("subdir"), &work.join("temp"), &work, &dir);
+}
+
+/// #1091 ar7, B2: the worktree is Git's own answer, not the first `.git`
+/// entry a walk meets. A stray, empty `.git` directory in a subdirectory
+/// of the checkout, the workdir there and `TMPDIR=<repo>/temp` with no
+/// ignore rule: a marker walk would name the subdirectory the worktree and
+/// admit the temporary directory beside it; Git names the checkout, and
+/// `hands serve` refuses before any entry, `git status` showing nothing.
+#[test]
+fn a_stray_git_entry_in_a_subdirectory_does_not_stand_for_the_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let work = repository(&dir, "", &["sub/keep"]);
+    std::fs::create_dir(work.join("sub/.git")).unwrap();
+    refused_unignored(&work.join("sub"), &work.join("temp"), &work, &dir);
+}
+
+/// #1091 ar7, B2: the same stray entry, the temporary directory beneath a
+/// path the checkout's own rules ignore: admitted, its session tree made
+/// there, and the worktree reads clean.
+#[test]
+fn a_stray_git_entry_leaves_an_ignored_tmpdir_admitted() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let work = repository(&dir, "/temp/\n", &["sub/keep"]);
+    std::fs::create_dir(work.join("sub/.git")).unwrap();
+    let tmp = work.join("temp");
+    std::fs::create_dir(&tmp).unwrap();
+    serves_clean(&work.join("sub"), &tmp, &dir);
 }
 
 /// #1091 ar4, A5: a TMPDIR that does not stand yet, exactly at a directory

@@ -20,7 +20,7 @@ use brokkr_protocol::hands::{GitFacts, HandsSpec, Placement};
 /// it stands outside: Git is never asked, and would answer "not ignored".
 fn placed(work: &Path) -> Placement {
     let unasked = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(false);
-    Placement::of(&std::env::temp_dir(), work, work, unasked).unwrap()
+    Placement::of(&std::env::temp_dir(), work, unasked).unwrap()
 }
 use env_guard::EnvGuard;
 use std::os::unix::fs::PermissionsExt;
@@ -157,7 +157,7 @@ fn run_boxed_refuses_when_its_session_cannot_be_made() {
     std::fs::write(&file, "").unwrap();
     env.set("TMPDIR", &file);
     let unasked = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(false);
-    let refused = Placement::of(&file, dir.path(), dir.path(), unasked).unwrap_err();
+    let refused = Placement::of(&file, dir.path(), unasked).unwrap_err();
     assert_eq!(
         refused.to_string(),
         format!(

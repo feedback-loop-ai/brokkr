@@ -86,6 +86,42 @@ pub(super) fn git_identity(workdir: &Path) -> Vec<(String, String)> {
     identity
 }
 
+/// The Git worktree that contains `workdir`, as Git itself answers it
+/// (#1091 ar7, B2): `git rev-parse --show-toplevel`, run in `workdir`, never
+/// a walk for a `.git` entry, which a stray one in a subdirectory, or a
+/// checkout whose metadata Git finds otherwise, would answer wrongly.
+/// `None` only where Git answers nothing and no `.git` entry stands at
+/// `workdir` or above it: no repository, so the workdir is its own
+/// worktree. Where one stands and Git cannot answer, its words are the
+/// refusal; nothing is guessed.
+pub(super) fn toplevel(workdir: &Path) -> Result<Option<PathBuf>, String> {
+    let answered = Command::new("git")
+        .args(["rev-parse", "--show-toplevel"])
+        .current_dir(workdir)
+        .output()
+        .ok();
+    match answered.as_ref().filter(|out| out.status.success()) {
+        Some(out) => Ok(Some(PathBuf::from(
+            String::from_utf8_lossy(&out.stdout).trim_end_matches('\n'),
+        ))),
+        None if !in_a_checkout(workdir) => Ok(None),
+        None => Err(answered.as_ref().map(refusal).unwrap_or_default()),
+    }
+}
+
+/// Whether a `.git` entry stands at `dir` or above it.
+fn in_a_checkout(dir: &Path) -> bool {
+    dir.ancestors()
+        .any(|at| at.join(".git").symlink_metadata().is_ok())
+}
+
+/// Git's own words for a question it did not answer: its status and its
+/// stderr.
+fn refusal(out: &std::process::Output) -> String {
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    format!("git rev-parse answered {}: {}", out.status, stderr.trim())
+}
+
 /// The two git directories `git rev-parse --git-dir --git-common-dir`
 /// printed: one path per line, in the order asked, and no trim — a path
 /// may end in a space. A path that itself spans a line makes the output
