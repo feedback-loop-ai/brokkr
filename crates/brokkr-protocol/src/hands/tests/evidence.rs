@@ -591,14 +591,14 @@ fn a_protection_mount_that_cannot_be_made_refuses_the_command() {
     let home = dir.path().join("home");
     let reach = sealed(&spec, &work, &home);
     let at = Anchor::open(dir.path()).unwrap();
+    let scratch = at.below(Path::new("scratch")).unwrap();
     let workspace = Workspace {
         masks: crate::hands::sealed::Masks::Named,
         spec: &spec,
         workdir: &work,
         artifacts: &artifacts,
         sealed: &reach,
-        session: &at,
-        call: Path::new("scratch"),
+        scratch: &scratch,
         writes: OverlayWrites::Ram,
         identity: &[],
         bundle_root: None,

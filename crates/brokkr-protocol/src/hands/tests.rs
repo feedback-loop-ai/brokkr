@@ -81,15 +81,14 @@ fn held_from(
     // into a struct literal.
     let session = Anchor::open(&dir.join("session"))?;
     let writes = OverlayWrites::Session(&session);
-    let at = Anchor::open(dir)?;
+    let scratch = Anchor::open(dir)?.below(Path::new("scratch"))?;
     let workspace = Workspace {
         masks: super::sealed::Masks::Named,
         spec,
         workdir: work,
         artifacts,
         sealed: reach,
-        session: &at,
-        call: Path::new("scratch"),
+        scratch: &scratch,
         writes,
         identity: &[],
         bundle_root: None,
@@ -326,7 +325,7 @@ fn the_namespace_is_built_from_an_empty_root_and_binds_what_the_spec_names() {
     // anchor, as a session's is (#1091 ar7).
     let build = |spec, workdir: &Path, scratch: &Path, identity, bundle_root: Option<&Path>| {
         let at = &Anchor::open(scratch.parent().unwrap())?;
-        let call = Path::new(scratch.file_name().unwrap());
+        let scratch = &at.below(Path::new(scratch.file_name().unwrap()))?;
         let held = Anchor::open(&session)?;
         let (writes, artifacts) = (OverlayWrites::Session(&held), &artifacts);
         let sealed = &sealed(spec, workdir, &home);
@@ -336,8 +335,7 @@ fn the_namespace_is_built_from_an_empty_root_and_binds_what_the_spec_names() {
             workdir,
             artifacts,
             sealed,
-            session: at,
-            call,
+            scratch,
             writes,
             identity,
             bundle_root,
@@ -464,14 +462,14 @@ fn the_namespace_is_built_from_an_empty_root_and_binds_what_the_spec_names() {
         Anchor::open(dir.path()).unwrap(),
     );
     std::fs::write(layered.join("overlay"), "").unwrap();
+    let scratch = at.below(Path::new("scratch")).unwrap();
     let workspace = Workspace {
         masks: super::sealed::Masks::Named,
         spec: &overlay_only,
         workdir: &workdir,
         artifacts: &artifacts,
         sealed: &reach,
-        session: &at,
-        call: Path::new("scratch"),
+        scratch: &scratch,
         writes: OverlayWrites::Session(&held),
         identity: none,
         bundle_root: None,
@@ -1160,15 +1158,17 @@ fn an_exec_box_writes_its_overlays_to_ram() {
     let spec = spec_of(json!({"kind": "workspace", "binds": [{"path": path, "mode": "overlay"}]}));
     let (home, none) = (dir.path().join("home"), &[]);
     let (at, artifacts) = (Anchor::open(dir.path()).unwrap(), artifact_root(dir.path()));
-    let reach = sealed(&spec, &workdir, &home);
+    let (reach, scratch) = (
+        sealed(&spec, &workdir, &home),
+        at.below(Path::new("scratch")),
+    );
     let workspace = Workspace {
         masks: super::sealed::Masks::Named,
         spec: &spec,
         workdir: &workdir,
         artifacts: &artifacts,
         sealed: &reach,
-        session: &at,
-        call: Path::new("scratch"),
+        scratch: &scratch.unwrap(),
         writes: OverlayWrites::Ram,
         identity: none,
         bundle_root: None,

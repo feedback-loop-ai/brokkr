@@ -96,6 +96,81 @@ fn a_git_common_directory_below_the_private_tmp_is_mounted_checked() {
     assert_eq!(checked, expected);
 }
 
+/// A default workspace box over `work`, its call's scratch `call` made and
+/// held in the session `held`, as `execute` holds one, sealed under `home`.
+fn boxed_in(
+    held: &session::Anchor,
+    work: &Path,
+    artifacts: &Path,
+    home: &Path,
+) -> std::io::Result<Boxed> {
+    let spec = HandsSpec::default();
+    let sealed = seal(&spec, home, work, &GitFacts::default(), None);
+    let scratch = held.below(Path::new("call"))?;
+    let workspace = Workspace {
+        masks: sealed::Masks::Named,
+        spec: &spec,
+        workdir: work,
+        artifacts,
+        sealed: &sealed,
+        scratch: &scratch,
+        writes: OverlayWrites::Ram,
+        identity: &[],
+        bundle_root: None,
+    };
+    workspace.boxed(&["true".to_string()])
+}
+
+/// #1091 ar10, P3, the call scratch step: the box makes its private home,
+/// tmp and identity files relative to the scratch it holds, never by a
+/// name through the session. The scratch moved aside and replaced by
+/// another directory once it is held (the window [`SCRATCHED`] steps
+/// into) gets nothing in the replacement: home, tmp and etc are made in
+/// the scratch moved aside, and the box, whose last look holds the
+/// scratch to its name, refuses it as changed. Removal control: make the
+/// children through the scratch's name again (`Anchor::open` of its path
+/// in `opened`), and they are made in the replacement.
+#[test]
+fn a_call_scratch_replaced_once_held_gets_nothing_made_in_its_place() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (work, artifacts) = (root.join("work"), root.join("artifacts"));
+    for made in [&work, &artifacts] {
+        std::fs::create_dir(made).unwrap();
+    }
+    let held = session::Anchor::open(&root.join("session")).unwrap();
+    let swapped = |at: &Path| {
+        std::fs::rename(at, at.with_extension("old")).unwrap();
+        std::fs::create_dir(at).unwrap();
+        std::fs::set_permissions(at, std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    SCRATCHED.set(Some(Box::new(swapped)));
+    let built = boxed_in(&held, &work, &artifacts, &root.join("home"));
+    let scratch = held.path().join("call");
+    let names = |at: &Path| {
+        let names = std::fs::read_dir(at)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name());
+        let mut names: Vec<_> = names.collect();
+        names.sort();
+        names
+    };
+    assert_eq!(
+        names(&scratch),
+        Vec::<std::ffi::OsString>::new(),
+        "the replacement"
+    );
+    assert_eq!(
+        names(&scratch.with_extension("old")),
+        ["etc", "home", "tmp"]
+    );
+    let changed = session::Unprivate::Changed { path: scratch };
+    let refused = built.unwrap_err();
+    let inner = refused.get_ref().and_then(|inner| inner.downcast_ref());
+    assert_eq!(inner, Some(&changed));
+}
+
 /// #1091 ar7, B3: the boxed home and tmp pass the unboxed seat's final
 /// admission on the descriptors the box mounts. Each widened to 0755 in
 /// place after the walk, the same inode at the same name (the window
@@ -111,8 +186,6 @@ fn a_private_directory_widened_in_place_after_the_walk_refuses_the_box() {
         for made in [&work, &artifacts] {
             std::fs::create_dir(made).unwrap();
         }
-        let spec = HandsSpec::default();
-        let sealed = seal(&spec, &root.join("home"), &work, &GitFacts::default(), None);
         let held = session::Anchor::open(&root.join("session")).unwrap();
         let widened = move |scratch: &Path| {
             let mode = std::fs::Permissions::from_mode(0o755);
@@ -121,19 +194,7 @@ fn a_private_directory_widened_in_place_after_the_walk_refuses_the_box() {
             }
         };
         FINISHING.set(Some(Box::new(widened)));
-        let workspace = Workspace {
-            masks: sealed::Masks::Named,
-            spec: &spec,
-            workdir: &work,
-            artifacts: &artifacts,
-            sealed: &sealed,
-            session: &held,
-            call: Path::new("call"),
-            writes: OverlayWrites::Ram,
-            identity: &[],
-            bundle_root: None,
-        };
-        let built = workspace.boxed(&["true".to_string()]);
+        let built = boxed_in(&held, &work, &artifacts, &root.join("home"));
         let Some(leaf) = leaf else {
             assert!(built.is_ok(), "left as made: {built:?}");
             continue;

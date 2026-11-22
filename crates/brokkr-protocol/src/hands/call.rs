@@ -14,18 +14,17 @@ use super::{
     OverlayWrites, Sealed, Workspace,
 };
 
-/// One bash command run in a box over `workdir`, its scratch `call` below
-/// the held directory `at`, bounded in time and output, its overlay binds
-/// writing in the held session `writes`: the body [`super::execute`] and
-/// [`super::execute_in`] share. A box call's `at` and `writes` are its
-/// session's one held tree.
+/// One bash command run in a box over `workdir`, its scratch held as
+/// `scratch`, bounded in time and output, its overlay binds writing in the
+/// held session `writes`: the body [`super::execute`] and
+/// [`super::execute_in`] share. A box call's `scratch` is made in its
+/// session's one held tree, `writes` (#1091 ar10, P3).
 pub(super) struct Bounded<'a> {
     pub(super) spec: &'a HandsSpec,
     pub(super) workdir: &'a Path,
     pub(super) artifacts: &'a Path,
     pub(super) sealed: &'a Sealed,
-    pub(super) at: &'a Anchor,
-    pub(super) call: &'a Path,
+    pub(super) scratch: &'a Anchor,
     pub(super) writes: &'a Anchor,
     pub(super) identity: &'a [(String, String)],
     pub(super) masks: Masks<'a>,
@@ -49,8 +48,7 @@ impl Bounded<'_> {
             workdir: self.workdir,
             artifacts: self.artifacts,
             sealed: self.sealed,
-            session: self.at,
-            call: self.call,
+            scratch: self.scratch,
             writes: OverlayWrites::Session(self.writes),
             identity: self.identity,
             bundle_root: None,
@@ -111,7 +109,8 @@ pub(super) struct Passed<'a> {
 }
 
 impl Passed<'_> {
-    /// Run `command` under `bwrap`, its scratch `call` in the held session.
+    /// Run `command` under `bwrap`, its scratch `call` made and held in the
+    /// held session.
     /// The engine's own executable is sealed beside the writer's reach as
     /// the box is built, for it is no writer's reach ([`Sealed::beside`]).
     pub(super) fn run(&self, bwrap: &Path, command: &[String]) -> Result<i32, String> {
@@ -125,13 +124,15 @@ impl Passed<'_> {
             mode: BindMode::Ro,
             mask: Vec::new(),
         }));
+        // The scratch is made in the held session and held itself, so all
+        // the box makes there is made relative to it (#1091 ar10, P3).
+        let scratch = self.session.below(Path::new("call"));
         let workspace = Workspace {
             spec: &with_self,
             workdir: self.workdir,
             artifacts: self.artifacts,
             sealed: &sealed,
-            session: self.session,
-            call: Path::new("call"),
+            scratch: &io_context(scratch, "namespace")?,
             writes: OverlayWrites::Ram,
             identity: self.identity,
             bundle_root: self.bundle_root,

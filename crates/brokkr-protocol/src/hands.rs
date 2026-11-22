@@ -631,15 +631,13 @@ pub fn execute(
     let bwrap = require_bwrap_for(spec)?;
     let scratch = session::call_scratch(&held)?;
     let identity = git_identity(workdir);
-    let (at, call, writes) = (&held, scratch.below(), &held);
     let bounded = call::Bounded {
         spec,
         workdir,
         artifacts,
         sealed,
-        at,
-        call,
-        writes,
+        scratch: scratch.held(),
+        writes: &held,
         identity: &identity,
         masks: sealed::Masks::Placed(session.placement()),
     };
@@ -666,15 +664,15 @@ pub fn execute_in(
 ) -> Result<Executed, String> {
     let parent = scratch.parent().unwrap_or(scratch);
     let call = scratch.strip_prefix(parent).unwrap_or(scratch);
-    let at = &io_context(Anchor::open(parent), "scratch")?;
+    let at = io_context(Anchor::open(parent), "scratch")?;
+    let scratch = &io_context(at.below(call), "scratch")?;
     let writes = &io_context(Anchor::open(session), "session")?;
     let bounded = call::Bounded {
         spec,
         workdir,
         artifacts,
         sealed,
-        at,
-        call,
+        scratch,
         writes,
         identity,
         masks: sealed::Masks::Named,

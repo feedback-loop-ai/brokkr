@@ -98,6 +98,20 @@ impl Anchor {
         }
     }
 
+    /// The private directory `name` below this anchor, made or narrowed to
+    /// 0700 by the walk ([`super::private_dir`]) and held as an anchor of
+    /// its own by the descriptor the walk returned (#1091 ar10, P3): what is
+    /// made below it is made relative to that descriptor, never by a name
+    /// through this anchor. A box call's scratch is held so.
+    pub(crate) fn below(&self, name: &Path) -> std::io::Result<Anchor> {
+        let fd = super::private_dir(self, name, super::Existing::Narrow)?;
+        Ok(Anchor {
+            fd,
+            path: self.path.join(name),
+            narrowed: None,
+        })
+    }
+
     /// The anchor as its caller named it.
     pub fn path(&self) -> &Path {
         &self.path
@@ -150,41 +164,45 @@ impl From<ScratchUnmade> for String {
     }
 }
 
-/// A call's scratch, made in its session's held tree, by the device and
-/// inode of the directory the walk returned for it (#1091 ar7, B1).
+/// A call's scratch, made in its session's held tree and held by the
+/// descriptor the walk returned for it, with its device and inode (#1091
+/// ar7, B1; ar10, P3).
 #[derive(Debug)]
 pub(crate) struct Scratch {
     name: String,
-    path: PathBuf,
+    held: Anchor,
     object: (u64, u64),
 }
 
 impl Scratch {
-    /// Its one name below its session, which the box's walk enters.
-    pub(crate) fn below(&self) -> &Path {
-        Path::new(&self.name)
+    /// The scratch held, the anchor the box makes its children in.
+    pub(crate) fn held(&self) -> &Anchor {
+        &self.held
     }
 
     /// Remove it in its session's held tree, `session`, while its name
     /// there is still the scratch held; a replacement is left and said.
     pub(crate) fn remove(self, session: &Anchor) {
         let name = std::ffi::OsStr::new(&self.name);
-        let removed = super::held::remove_below(session, name, &self.path, self.object);
+        let path = self.held.path();
+        let removed = super::held::remove_below(session, name, path, self.object);
         super::held::said_unless_removed(removed);
     }
 }
 
 /// A call's scratch, `call-<uuid>`, made by the walk in its session's held
-/// tree, the anchor, owner-only whatever the umask, or refused in its own
-/// words before any box is built: the typed seam `execute` reports
+/// tree, the anchor, owner-only whatever the umask, and held, or refused in
+/// its own words before any box is built: the typed seam `execute` reports
 /// through. The session is the descriptor it holds, never its name.
 pub(crate) fn call_scratch(session: &Anchor) -> Result<Scratch, ScratchUnmade> {
     let name = format!("call-{}", uuid::Uuid::new_v4());
-    let path = session.path().join(&name);
-    let made = super::private_dir(session, Path::new(&name), super::Existing::Narrow)
-        .and_then(super::held::object);
+    let made = session.below(Path::new(&name));
+    let made = made.and_then(|held| Ok((super::held::object(&held)?, held)));
     match made {
-        Ok(object) => Ok(Scratch { name, path, object }),
-        Err(cause) => Err(ScratchUnmade { path, cause }),
+        Ok((object, held)) => Ok(Scratch { name, held, object }),
+        Err(cause) => Err(ScratchUnmade {
+            path: session.path().join(&name),
+            cause,
+        }),
     }
 }

@@ -557,10 +557,12 @@ fn worked(work: &Path) -> Result<Vec<String>, BindRefused> {
             .cloned()
             .unwrap_or_else(|| panic!("not a bind refusal: {error}"))
     };
-    let made = root.join("scratch").exists();
+    // The scratch is its caller's, held before the box is built, as
+    // `execute` holds one (#1091 ar10, P3): the box made nothing in it.
+    let made = std::fs::read_dir(root.join("scratch")).map_or(0, Iterator::count);
     built
         .map_err(refused)
-        .inspect_err(|_| assert!(!made, "nothing made"))
+        .inspect_err(|_| assert_eq!(made, 0, "nothing made"))
 }
 
 /// #1091 ar3, G2: the worktree is mounted after the call's private `/tmp`,

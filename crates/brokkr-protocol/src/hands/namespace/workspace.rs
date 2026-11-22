@@ -17,10 +17,11 @@ use super::super::{evidence, sealed, session, HandsSpec, OverlayWrites, Sealed, 
 use super::{namespace_join, namespace_path, Mount, Namespace, Profile, SANDBOX_HOME};
 
 /// What one workspace box is built from. `artifacts` is the engine's
-/// run-local artifact root, which the box never writes (U8a). `call`, its
-/// scratch, holds this call's generated identity files and private home and
-/// tmp: names below `session`, the held tree the walk makes all three in,
-/// never reached by its name (#1091 ar7, B1); `writes` says where the upper layers
+/// run-local artifact root, which the box never writes (U8a). `scratch`,
+/// the call's scratch held by its descriptor, holds this call's generated
+/// identity files and private home and tmp, each made relative to that
+/// descriptor and never reached by a name through the session above it
+/// (#1091 ar7, B1; ar10, P3); `writes` says where the upper layers
 /// of overlay binds live: a session's are the seat's to remove when it
 /// ends. `sealed` is the reach the box is built from (U8a2c), its `~/` the
 /// sealed HOME; `identity` who the seat commits as; `bundle_root` the
@@ -32,8 +33,7 @@ pub(in crate::hands) struct Workspace<'a> {
     pub(in crate::hands) workdir: &'a Path,
     pub(in crate::hands) artifacts: &'a Path,
     pub(in crate::hands) sealed: &'a Sealed,
-    pub(in crate::hands) session: &'a session::Anchor,
-    pub(in crate::hands) call: &'a Path,
+    pub(in crate::hands) scratch: &'a session::Anchor,
     pub(in crate::hands) writes: OverlayWrites<'a>,
     pub(in crate::hands) identity: &'a [(String, String)],
     pub(in crate::hands) bundle_root: Option<&'a Path>,
@@ -60,6 +60,12 @@ thread_local! {
     /// window where a mode changed in place would reach bubblewrap
     /// (#1091 ar7, B3).
     pub(in crate::hands) static FINISHING: std::cell::RefCell<Option<Step>> =
+        const { std::cell::RefCell::new(None) };
+    /// A test's step once the box holds its call's scratch and before it
+    /// makes anything in it, handed the scratch: the window where a make by
+    /// a name through the session would reach whatever stands at the
+    /// scratch's name by then (#1091 ar10, P3).
+    pub(in crate::hands) static SCRATCHED: std::cell::RefCell<Option<Step>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -128,8 +134,7 @@ impl Workspace<'_> {
         let Workspace {
             spec,
             sealed,
-            session,
-            call,
+            scratch,
             ..
         } = *self;
         // The workdir is bound at its own path, and that path must be
@@ -144,18 +149,21 @@ impl Workspace<'_> {
         // or above it would cover it, so it refuses before anything is made
         // (#1091 ar3). One below /tmp is mounted on top, as before.
         sealed::workdir(&workdir).map_err(std::io::Error::other)?;
-        let scratch = session.path().join(call);
-        let (private_home, private_tmp) = (scratch.join("home"), scratch.join("tmp"));
-        // The anchor is the call's session tree, held: no component from it
-        // to either leaf is followed through a link, and both are made
-        // before anything else is written in the scratch. The anchor is the
-        // descriptor the session holds, never a new open of its name, and
-        // the scratch only names below it (#1091 ar7, B1).
+        let at = scratch.path();
+        let (private_home, private_tmp) = (at.join("home"), at.join("tmp"));
+        #[cfg(test)]
+        if let Some(step) = SCRATCHED.with_borrow_mut(Option::take) {
+            step(at);
+        }
+        // The anchor is the call's scratch, held: each leaf is made in the
+        // descriptor the scratch was made and opened by, following no link,
+        // and both before anything else is written there. Nothing is made
+        // by a name through the session above it (#1091 ar7, B1; ar10, P3).
         let narrow = session::Existing::Narrow;
-        let home = session::private_dir(session, &call.join("home"), narrow)?;
-        let tmp = session::private_dir(session, &call.join("tmp"), narrow)?;
+        let home = session::private_dir(scratch, Path::new("home"), narrow)?;
+        let tmp = session::private_dir(scratch, Path::new("tmp"), narrow)?;
         let mut namespace = Namespace::open(Profile::Workspace, spec.network);
-        let etc = namespace.identity(session, &call.join("etc"))?;
+        let etc = namespace.identity(scratch, Path::new("etc"))?;
         // U8a: the engine's own facts of the evidence, observed before any
         // mount and never authored; no writable mount may alias it.
         let mut protected = evidence::Protected::observe(self.artifacts, &workdir)?;
@@ -188,7 +196,7 @@ impl Workspace<'_> {
     /// they pass, on those very descriptors, the one final admission the
     /// unboxed seat's pass before its spawn ([`session::unchanged`], #1091
     /// ar7, B3): owned by the engine's uid, exactly 0700, and reached from
-    /// the held session by their names, following no link, as the same
+    /// the held scratch by their names, following no link, as the same
     /// device and inode. A mode changed in place since the walk refuses
     /// here. What follows is the argv's close and `Boxed::launch`, which
     /// hands the descriptors to bubblewrap.
@@ -217,11 +225,11 @@ impl Workspace<'_> {
         opened.extend(sealed::beneath(&opened, inner)?);
         #[cfg(test)]
         if let Some(step) = FINISHING.with_borrow_mut(Option::take) {
-            step(&self.session.path().join(self.call));
+            step(self.scratch.path());
         }
         let Private { dirs, files } = private;
         for (name, _, held) in &dirs {
-            session::unchanged(self.session, &self.call.join(name), held.as_fd())?;
+            session::unchanged(self.scratch, Path::new(name), held.as_fd())?;
         }
         let private = dirs
             .into_iter()
