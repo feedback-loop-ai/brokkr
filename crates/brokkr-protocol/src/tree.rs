@@ -46,7 +46,18 @@ pub enum TreeError {
         device: u64,
         tree: u64,
     },
+    /// A directory entry that is not the one the walk found at its name:
+    /// something replaced it between the walk's look and its open or its
+    /// unlink, and it is left as it stands (#1091 ar10, P3).
+    #[error("{} {REPLACED}", path.display())]
+    Replaced { path: PathBuf },
 }
+
+/// The cause after a `Replaced` path: one home for the words `Display` and
+/// [`TreeError::cause`] use.
+const REPLACED: &str =
+    "is not the directory the removal found there: something replaced it, and it is left as \
+     it stands";
 
 /// Two removal errors are one when they name the same path and the same
 /// cause: an errno for an io failure, the same two devices for a crossing.
@@ -70,8 +81,10 @@ impl PartialEq for TreeError {
                     tree: other_tree,
                 },
             ) => path == other && device == other_device && tree == other_tree,
-            (TreeError::Io { .. }, TreeError::Foreign { .. })
-            | (TreeError::Foreign { .. }, TreeError::Io { .. }) => false,
+            (TreeError::Replaced { path }, TreeError::Replaced { path: other }) => path == other,
+            (TreeError::Io { .. }, _)
+            | (TreeError::Foreign { .. }, _)
+            | (TreeError::Replaced { .. }, _) => false,
         }
     }
 }
@@ -82,10 +95,11 @@ impl TreeError {
     /// The refusal's cause alone, without its path: the reaper's kept line
     /// already names the tree, through `safe`, so the reason must not name
     /// a path a seat wrote inside the tree a second time.
-    pub(crate) fn cause(&self) -> String {
+    pub fn cause(&self) -> String {
         match self {
             TreeError::Io { cause, .. } => cause.to_string(),
             TreeError::Foreign { device, tree, .. } => foreign(*device, *tree),
+            TreeError::Replaced { .. } => REPLACED.to_string(),
         }
     }
 }
@@ -479,7 +493,8 @@ fn descend_entry(
     }
     walk.count(&stat);
     if FileType::from_raw_mode(stat.st_mode) == FileType::Directory {
-        descend_directory(dir, &child, name, tree_device, walk, device_of)
+        let found = (name, identity_of(&stat));
+        descend_directory(dir, &child, found, tree_device, walk, device_of)
     } else if walk.remove {
         io(&child, unlinkat(dir, name, AtFlags::empty()))
     } else {
@@ -492,28 +507,113 @@ fn descend_entry(
 /// that entry's own blocks counted (already, above) and the count's lower
 /// bound, whether the mode is 0000 or another owner's. That is the one rule
 /// the root's unreadable answer uses too.
+///
+/// A removal holds each directory it enters to the one it found (#1091
+/// ar10, P3): `found` is the entry's name and the device and inode the
+/// walk's look saw there. It is opened without following a link and its
+/// identity compared with that look's before anything in it is changed
+/// ([`held_child`]), and its name is held to it again, relative to the
+/// held parent, just before it is unlinked; a replacement at either step
+/// refuses as [`TreeError::Replaced`] and is left as it stands.
 fn descend_directory(
     dir: &OwnedFd,
     child: &Path,
-    name: &CString,
+    (name, found): (&CString, (u64, u64)),
     tree_device: u64,
     walk: &mut Walk,
     device_of: &impl Fn(&Path, u64) -> u64,
 ) -> Result<(), TreeError> {
-    if walk.remove {
-        unseal_at(dir, name, child)?;
+    if !walk.remove {
+        let opened = openat(dir, name, dir_flags(), Mode::empty());
+        if matches!(&opened, Err(Errno::ACCESS)) {
+            walk.unreadable(child);
+            return Ok(());
+        }
+        return descend(&io(child, opened)?, child, tree_device, walk, device_of);
     }
-    let opened = openat(dir, name, dir_flags(), Mode::empty());
-    if !walk.remove && matches!(&opened, Err(Errno::ACCESS)) {
-        walk.unreadable(child);
-        return Ok(());
+    #[cfg(test)]
+    if let Some(step) = ENTERING.with_borrow_mut(Option::take) {
+        step(child);
     }
-    let opened = io(child, opened)?;
+    let opened = held_child(dir, name, child, found)?;
     descend(&opened, child, tree_device, walk, device_of)?;
-    if walk.remove {
-        io(child, unlinkat(dir, name, AtFlags::REMOVEDIR))?;
+    #[cfg(test)]
+    if let Some(step) = UNLINKING.with_borrow_mut(Option::take) {
+        step(child);
     }
-    Ok(())
+    held_as(
+        child,
+        &io(child, statat(dir, name, AtFlags::SYMLINK_NOFOLLOW))?,
+        found,
+    )?;
+    io(child, unlinkat(dir, name, AtFlags::REMOVEDIR))
+}
+
+/// Whether `stat`, at `child`, is the directory `found` names: the one
+/// check a removal makes of each directory it enters and unlinks.
+fn held_as(child: &Path, stat: &Stat, found: (u64, u64)) -> Result<(), TreeError> {
+    match identity_of(stat) == found {
+        true => Ok(()),
+        false => Err(TreeError::Replaced {
+            path: child.to_path_buf(),
+        }),
+    }
+}
+
+/// The directory `name` in `dir` a removal enters, `child` its path for the
+/// words, held to `found` (#1091 ar10, P3). Linux opens it `O_PATH`
+/// without following a link, needing no bit, compares its identity, sets
+/// it to 0700 through that descriptor, and reopens that very inode for
+/// reading through its `/proc/self/fd` name: no step names it in `dir`
+/// again.
+#[cfg(target_os = "linux")]
+fn held_child(
+    dir: &OwnedFd,
+    name: &CString,
+    child: &Path,
+    found: (u64, u64),
+) -> Result<OwnedFd, TreeError> {
+    let flags = OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let pinned = io(child, openat(dir, name, flags, Mode::empty()))?;
+    held_as(child, &io(child, fstat(&pinned))?, found)?;
+    io(child, set_opened(&pinned, UNSEALED))?;
+    let named = format!("/proc/self/fd/{}", pinned.as_raw_fd());
+    let read = OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC;
+    let opened = io(child, openat(CWD, named, read, Mode::empty()))?;
+    held_as(child, &io(child, fstat(&opened))?, found)?;
+    Ok(opened)
+}
+
+/// Elsewhere the directory is unsealed by its name before it is opened,
+/// for one with no read bit cannot be opened to be set: the macOS slice's
+/// to make descriptor-first, with the Seatbelt box (#1091 ar8, T2). What
+/// it opens is still held to `found`.
+#[cfg(not(target_os = "linux"))]
+fn held_child(
+    dir: &OwnedFd,
+    name: &CString,
+    child: &Path,
+    found: (u64, u64),
+) -> Result<OwnedFd, TreeError> {
+    unseal_at(dir, name, child)?;
+    let opened = io(child, openat(dir, name, dir_flags(), Mode::empty()))?;
+    held_as(child, &io(child, fstat(&opened))?, found)?;
+    Ok(opened)
+}
+
+/// A test's step handed a path.
+#[cfg(test)]
+type Step = Box<dyn FnOnce(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// A test's step before a removal opens a directory it found, handed
+    /// its path: the window where an open by name reaches a replacement.
+    pub(crate) static ENTERING: std::cell::RefCell<Option<Step>> =
+        const { std::cell::RefCell::new(None) };
+    /// A test's step before a removal unlinks a directory it emptied.
+    pub(crate) static UNLINKING: std::cell::RefCell<Option<Step>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Every name in `dir`, or the errno the listing met. The whole listing is

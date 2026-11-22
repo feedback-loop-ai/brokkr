@@ -676,6 +676,9 @@ fn cause(error: &TreeError) -> String {
             "is on another filesystem (device {device}, not {tree}); a tree is removed on its own \
              filesystem"
         ),
+        // #1091 ar10, P3: the walk's own words, now that its cause is
+        // reachable from here.
+        replaced @ TreeError::Replaced { .. } => replaced.cause(),
     }
 }
 
