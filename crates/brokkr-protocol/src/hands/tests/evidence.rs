@@ -592,6 +592,7 @@ fn a_protection_mount_that_cannot_be_made_refuses_the_command() {
     let reach = sealed(&spec, &work, &home);
     let at = Anchor::open(dir.path()).unwrap();
     let workspace = Workspace {
+        masks: crate::hands::sealed::Masks::Named,
         spec: &spec,
         workdir: &work,
         artifacts: &artifacts,

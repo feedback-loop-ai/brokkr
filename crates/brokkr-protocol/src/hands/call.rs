@@ -8,6 +8,7 @@ use std::path::Path;
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 
+use super::sealed::Masks;
 use super::{
     drain_bounded, io_context, rendered, Anchor, Bind, BindMode, Executed, HandsSpec,
     OverlayWrites, Sealed, Workspace,
@@ -27,6 +28,7 @@ pub(super) struct Bounded<'a> {
     pub(super) call: &'a Path,
     pub(super) writes: &'a Anchor,
     pub(super) identity: &'a [(String, String)],
+    pub(super) masks: Masks<'a>,
 }
 
 impl Bounded<'_> {
@@ -52,6 +54,7 @@ impl Bounded<'_> {
             writes: OverlayWrites::Session(self.writes),
             identity: self.identity,
             bundle_root: None,
+            masks: self.masks,
         };
         let boxed = io_context(workspace.boxed(&inner), "namespace")?;
         let spawned = boxed.launch(bwrap, |bwrap| {
@@ -104,6 +107,7 @@ pub(super) struct Passed<'a> {
     pub(super) session: &'a Anchor,
     pub(super) identity: &'a [(String, String)],
     pub(super) bundle_root: Option<&'a Path>,
+    pub(super) masks: Masks<'a>,
 }
 
 impl Passed<'_> {
@@ -131,6 +135,7 @@ impl Passed<'_> {
             writes: OverlayWrites::Ram,
             identity: self.identity,
             bundle_root: self.bundle_root,
+            masks: self.masks,
         };
         let boxed = io_context(workspace.boxed(command), "namespace")?;
         let ran = boxed.launch(bwrap, |bwrap| {

@@ -122,6 +122,7 @@ fn a_private_directory_widened_in_place_after_the_walk_refuses_the_box() {
         };
         FINISHING.set(Some(Box::new(widened)));
         let workspace = Workspace {
+            masks: sealed::Masks::Named,
             spec: &spec,
             workdir: &work,
             artifacts: &artifacts,

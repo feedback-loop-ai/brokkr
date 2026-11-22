@@ -641,6 +641,7 @@ pub fn execute(
         call,
         writes,
         identity: &identity,
+        masks: sealed::Masks::Placed(session.placement()),
     };
     let result = bounded.run(&bwrap, command, timeout);
     scratch.remove(&held);
@@ -676,6 +677,7 @@ pub fn execute_in(
         call,
         writes,
         identity,
+        masks: sealed::Masks::Named,
     };
     bounded.run(bwrap, command, timeout)
 }
@@ -706,7 +708,7 @@ pub fn run_boxed(
     let session = Session::placed("exec", placement)?;
     // The box runs in the tree the session holds, never its name (#1091 ar7).
     let held = io_context(session.anchor(), "session")?;
-    let identity = git_identity(workdir);
+    let (identity, masks) = (git_identity(workdir), session.placement());
     let (session, identity) = (&held, &identity);
     let passed = call::Passed {
         spec,
@@ -716,6 +718,7 @@ pub fn run_boxed(
         session,
         identity,
         bundle_root,
+        masks: sealed::Masks::Placed(masks),
     };
     passed.run(&bwrap, command)
 }
@@ -743,6 +746,7 @@ pub fn run_boxed_in(
         session,
         identity,
         bundle_root,
+        masks: sealed::Masks::Named,
     };
     passed.run(bwrap, command)
 }

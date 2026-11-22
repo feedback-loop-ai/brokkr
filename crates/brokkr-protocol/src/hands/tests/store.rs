@@ -521,6 +521,7 @@ fn every_mount_the_box_makes_is_the_store_s_description_in_order() {
     let (spec, work, reach) = (&stored.spec, &stored.work, &stored.reach);
     let (at, held) = (Anchor::open(&dir).unwrap(), Anchor::open(&session).unwrap());
     let workspace = Workspace {
+        masks: super::super::sealed::Masks::Named,
         spec,
         workdir: work,
         artifacts: &stored.artifacts,

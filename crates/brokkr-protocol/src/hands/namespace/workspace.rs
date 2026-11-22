@@ -24,7 +24,9 @@ use super::{namespace_join, namespace_path, Mount, Namespace, Profile, SANDBOX_H
 /// of overlay binds live: a session's are the seat's to remove when it
 /// ends. `sealed` is the reach the box is built from (U8a2c), its `~/` the
 /// sealed HOME; `identity` who the seat commits as; `bundle_root` the
-/// bundle an exec box binds read-only.
+/// bundle an exec box binds read-only. `masks` says where the run state's
+/// seat scratch roots are taken from: a production box's from where its
+/// session was placed (#1091 ar10, M1), never from the artifact root.
 pub(in crate::hands) struct Workspace<'a> {
     pub(in crate::hands) spec: &'a HandsSpec,
     pub(in crate::hands) workdir: &'a Path,
@@ -35,6 +37,7 @@ pub(in crate::hands) struct Workspace<'a> {
     pub(in crate::hands) writes: OverlayWrites<'a>,
     pub(in crate::hands) identity: &'a [(String, String)],
     pub(in crate::hands) bundle_root: Option<&'a Path>,
+    pub(in crate::hands) masks: sealed::Masks<'a>,
 }
 
 /// The call's own: its private home and tmp, each by its name below the
@@ -97,8 +100,9 @@ impl Workspace<'_> {
         let seen = (workdir.as_path(), bundle_root);
         let writes = self.writes;
         // #1091 ar8, P1: the run state's seat scratch roots, masked wherever
-        // a writable mount shows them.
-        let masked = sealed::Masked::of(self.artifacts)?;
+        // a writable mount shows them, as the session's placement names
+        // them (#1091 ar10, M1).
+        let masked = self.masks.masked(self.artifacts)?;
         let held = (&mut protected, &masked);
         let store = sealed::mount_binds(&mut namespace, held, spec, sealed, seen, writes)?;
         // U8a: a root the worktree holds read-only, after every writable

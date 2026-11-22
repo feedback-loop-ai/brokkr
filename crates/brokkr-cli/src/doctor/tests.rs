@@ -880,7 +880,7 @@ fn only_a_missing_command_reads_as_a_tool_the_box_cannot_see() {
 /// refused by the engine-owned marker, not by a kernel policy (decision
 /// 0043).
 #[cfg(target_os = "linux")]
-fn can_create_namespace() -> bool {
+pub(super) fn can_create_namespace() -> bool {
     if std::env::var_os(brokkr_protocol::hands::HANDS_BOX_ENV).is_some() {
         return false;
     }

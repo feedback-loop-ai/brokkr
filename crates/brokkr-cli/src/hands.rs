@@ -95,11 +95,17 @@ fn anchored(workdir: &Path, artifacts: &Path) -> anyhow::Result<Placement> {
 /// A session `label` placed for a box over `workdir` in the run state a
 /// launch from it writes ([`placement`]; brokkr-runtime's `places`), or
 /// why none is: doctor's dialect probe takes its session here (#1091 ar4,
-/// ar8).
-pub(crate) fn placed(label: &str, workdir: &Path) -> anyhow::Result<Session> {
+/// ar8). With it comes that run state's artifact root, made if absent, the
+/// one its box is handed, as exec's and serve's are the engine's (#1091
+/// ar10, M1): the box's masks are its session's run state's, and the
+/// evidence it protects stands beside them.
+pub(crate) fn placed(label: &str, workdir: &Path) -> anyhow::Result<(Session, PathBuf)> {
     let state = brokkr_runtime::places::state_of(workdir)?;
     let state = brokkr_runtime::places::run_local(state.as_deref(), workdir);
-    Ok(Session::placed(label, &placement(workdir, &state)?)?)
+    let session = Session::placed(label, &placement(workdir, &state)?)?;
+    let artifacts = std::path::absolute(state.join("artifacts"))?;
+    std::fs::create_dir_all(&artifacts)?;
+    Ok((session, artifacts))
 }
 
 /// The reach `--reach` carries, read as the type it is: one that does not

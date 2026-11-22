@@ -53,7 +53,7 @@ mod opened;
 use opened::Expected;
 /// The run state's seat scratch roots, masked from every workspace box.
 mod masked;
-pub(in crate::hands) use masked::Masked;
+pub(in crate::hands) use masked::{Masked, Masks};
 #[cfg(test)]
 pub(super) use opened::OPENED;
 pub(super) use opened::{beneath, Beneath};

@@ -398,3 +398,38 @@ fn a_placed_session_stands_in_its_run_states_session_root_owner_only() {
         assert_eq!(mode & 0o7777, 0o700, "{made}");
     }
 }
+
+/// #1091 ar10, M1: a box's masks are taken from where its session was
+/// placed, whatever artifact root it is handed. A real box call over a
+/// worktree holding its run state, its session placed there as production
+/// places it, and handed an artifact root in no run state at all, as
+/// doctor's probe was handed one before ar10, still shows its seat both
+/// seat scratch roots empty. Removal control: take the masks from the
+/// artifact root's parent again (`Masks::Named` in `execute`), and the
+/// seat counts its own session's entries.
+#[test]
+fn a_boxs_masks_are_its_sessions_placements_whatever_its_artifact_root() {
+    if !can_create_namespace() {
+        return skip_boundary_proof(
+            boundary_evidence_required(),
+            "this environment cannot create a bubblewrap namespace",
+        );
+    }
+    let (_dir, root, work) = fixture();
+    git(&work, &["init", "-q"]);
+    let state = work.join(".forge");
+    let ignored =
+        |_: &Path, rel: &str| -> Result<bool, &'static str> { Ok(rel.starts_with(".forge/")) };
+    let placement = Placement::of(&state, &work, ignored).unwrap();
+    let session = Session::placed("test", &placement).unwrap();
+    let artifacts = root.join("elsewhere/artifacts");
+    std::fs::create_dir_all(&artifacts).unwrap();
+    let spec = HandsSpec::default();
+    let reach = sealed(&spec, &work, &root.join("home"));
+    let s = state.display();
+    let script = format!("find '{s}/{SESSIONS}' '{s}/{SEAT_SCRATCH}' -mindepth 1 | wc -l");
+    let timeout = Duration::from_secs(30);
+    let ran = execute(&spec, &work, &artifacts, &reach, &session, &script, timeout).unwrap();
+    let seen = (ran.exit_code, ran.stdout.as_str());
+    assert_eq!(seen, (0, "0\n"), "{}", ran.render());
+}

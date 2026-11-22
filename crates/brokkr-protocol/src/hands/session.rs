@@ -94,8 +94,8 @@ pub use walk::{private_dir, unchanged, Existing};
 use walk::{JUDGED, MADE, WALKED};
 
 mod placement;
-pub(crate) use placement::SESSIONS;
 pub use placement::{run_state, Misplaced, Placement, SEAT_SCRATCH};
+pub(crate) use placement::{Placed, SESSIONS};
 
 /// An errno in the kernel's words, as `std::io::Error` prints it.
 fn said(errno: Errno) -> std::io::Error {
@@ -129,8 +129,9 @@ impl From<SessionError> for String {
 pub struct Session {
     dir: PathBuf,
     lock: File,
-    /// The workdir its placement proved, where it was placed (#1091 ar4).
-    placed: Option<placement::Proved>,
+    /// The workdir its placement proved, where it was placed (#1091 ar4),
+    /// and the run state it was placed in (#1091 ar10, M1).
+    placed: Option<placement::Placed>,
     held: Held,
 }
 
@@ -174,15 +175,21 @@ impl Session {
         };
         let made = Session::made_in(&sessions, placement.root(), label, (flock, create_lock));
         let mut session = made?;
-        session.placed = Some(placement.proved().clone());
+        session.placed = Some(placement.placed());
         Ok(session)
+    }
+
+    /// Where this session was placed, if it was: what every box in it
+    /// takes its masks from (#1091 ar10, M1).
+    pub(crate) fn placement(&self) -> Option<&placement::Placed> {
+        self.placed.as_ref()
     }
 
     /// Whether a box over `workdir` may run in this session: only one
     /// placed, for that workdir, by device and inode (#1091 ar4).
     pub fn placed_for(&self, workdir: &Path) -> Result<(), Misplaced> {
         match &self.placed {
-            Some(proved) => proved.proves(workdir),
+            Some(placed) => placed.workdir.proves(workdir),
             None => Err(Misplaced::Unplaced {
                 session: self.dir.clone(),
             }),

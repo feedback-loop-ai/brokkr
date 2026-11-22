@@ -13,7 +13,7 @@ use brokkr_protocol::adapters::{
     dsh_composite_prepared, DshComposite, DshInvocation, DshPrepared, DshSeams, DshSelection,
     DshUnprepared, DshUnselected,
 };
-use brokkr_protocol::hands::{execute, git_facts, io_context, seal, HandsSpec};
+use brokkr_protocol::hands::{execute, git_facts, seal, HandsSpec};
 use brokkr_runtime::agents::{Adapter, ResumeIdentity, ResumeStatus};
 #[cfg(test)]
 use brokkr_runtime::Presence;
@@ -117,11 +117,10 @@ fn probe_in_box(spec: &HandsSpec, workdir: &Path, program: &str) -> Result<Optio
     } else {
         format!("{} --version", shell_quote(program))
     };
-    let session = crate::hands::placed("doctor", workdir).map_err(|e| unbuilt(e.to_string()))?;
-    // The probe's own empty artifact root, outside the box's every mount
-    // (U8a): doctor publishes nothing and reads no run's evidence.
-    let artifacts = session.path().join("artifacts");
-    io_context(std::fs::create_dir(&artifacts), "artifacts").map_err(unbuilt)?;
+    // Placed in the run state and handed its artifact root, as exec and
+    // serve are, so the box masks its seat scratch roots (#1091 ar10, M1).
+    let placed = crate::hands::placed("doctor", workdir);
+    let (session, artifacts) = placed.map_err(|e| unbuilt(e.to_string()))?;
     // Doctor admits nothing, so it seals its own reach as it starts (U8a2c).
     let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     let reach = seal(spec, &home, workdir, &git_facts(workdir), None);

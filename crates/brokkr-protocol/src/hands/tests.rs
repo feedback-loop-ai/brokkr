@@ -83,6 +83,7 @@ fn held_from(
     let writes = OverlayWrites::Session(&session);
     let at = Anchor::open(dir)?;
     let workspace = Workspace {
+        masks: super::sealed::Masks::Named,
         spec,
         workdir: work,
         artifacts,
@@ -330,6 +331,7 @@ fn the_namespace_is_built_from_an_empty_root_and_binds_what_the_spec_names() {
         let (writes, artifacts) = (OverlayWrites::Session(&held), &artifacts);
         let sealed = &sealed(spec, workdir, &home);
         let workspace = Workspace {
+            masks: super::sealed::Masks::Named,
             spec,
             workdir,
             artifacts,
@@ -463,6 +465,7 @@ fn the_namespace_is_built_from_an_empty_root_and_binds_what_the_spec_names() {
     );
     std::fs::write(layered.join("overlay"), "").unwrap();
     let workspace = Workspace {
+        masks: super::sealed::Masks::Named,
         spec: &overlay_only,
         workdir: &workdir,
         artifacts: &artifacts,
@@ -1159,6 +1162,7 @@ fn an_exec_box_writes_its_overlays_to_ram() {
     let (at, artifacts) = (Anchor::open(dir.path()).unwrap(), artifact_root(dir.path()));
     let reach = sealed(&spec, &workdir, &home);
     let workspace = Workspace {
+        masks: super::sealed::Masks::Named,
         spec: &spec,
         workdir: &workdir,
         artifacts: &artifacts,

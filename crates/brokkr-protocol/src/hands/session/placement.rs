@@ -68,6 +68,24 @@ pub(super) struct Proved {
     object: (u64, u64),
 }
 
+/// What a placed session keeps of its placement (#1091 ar10, M1): the
+/// workdir it was proved for and, where it was placed below a run state,
+/// that run state as the placement resolved it, the one place every box in
+/// the session takes its masks from ([`crate::hands::sealed::Masked::of`]).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Placed {
+    pub(super) workdir: Proved,
+    state: Option<PathBuf>,
+}
+
+impl Placed {
+    /// The run state the session was placed in, as its placement resolved
+    /// it: `None` for a session made in a temporary directory.
+    pub(crate) fn state(&self) -> Option<&Path> {
+        self.state.as_deref()
+    }
+}
+
 /// Why a temporary directory is refused as a session tree's place, before
 /// anything is made in it (#1091 ar3), or a placement or a session is
 /// refused for the box it was handed (#1091 ar4).
@@ -289,9 +307,17 @@ impl Placement {
         super::reap_dead_sessions_in(&self.root, super::flock)
     }
 
-    /// The workdir it was proved for.
-    pub(super) fn proved(&self) -> &Proved {
-        &self.workdir
+    /// What a session made under it keeps: the workdir it was proved for
+    /// and, for a run state, the run state as it resolved (#1091 ar10, M1).
+    pub(super) fn placed(&self) -> Placed {
+        let state = match self.kind {
+            Kind::State => Some(self.state().to_path_buf()),
+            Kind::Temporary => None,
+        };
+        Placed {
+            workdir: self.workdir.clone(),
+            state,
+        }
     }
 
     /// This placement, for a box over `workdir`: the workdir it was proved
