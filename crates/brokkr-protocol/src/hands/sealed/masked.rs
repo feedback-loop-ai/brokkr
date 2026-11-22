@@ -42,6 +42,30 @@ pub(in crate::hands) enum Unmasked {
          roots can be masked from it"
     )]
     Stateless,
+    /// A seat scratch root of its run state is absent, is not a directory
+    /// at its own name, or does not resolve, so it cannot be masked; the
+    /// box is never built with it unmasked (#1091 ar10, M2).
+    #[error(
+        "hands box: the run state's seat scratch root '{}' cannot be masked: {cause}; no box is \
+         built with it unmasked",
+        root.display()
+    )]
+    Unresolved { root: PathBuf, cause: String },
+}
+
+/// The seat scratch root `root` as it resolves: a directory standing at its
+/// own name, never through a link, or refused ([`Unmasked::Unresolved`]).
+fn resolved(root: &Path) -> Result<PathBuf, Unmasked> {
+    let unresolved = |cause: String| Unmasked::Unresolved {
+        root: root.to_path_buf(),
+        cause,
+    };
+    match std::fs::symlink_metadata(root) {
+        Ok(found) if found.is_dir() => {}
+        Ok(_) => return Err(unresolved("it is not a directory".to_string())),
+        Err(cause) => return Err(unresolved(cause.to_string())),
+    }
+    std::fs::canonicalize(root).map_err(|cause| unresolved(cause.to_string()))
 }
 
 /// Where a box takes its masks from (#1091 ar10, M1): every production
@@ -81,16 +105,28 @@ impl Masked {
     /// `artifacts` stands in ([`run_state`]), for the seams that name their
     /// own session by path and place none (`execute_in`, `run_boxed_in`):
     /// an artifact root that is not one refuses, typed, before anything is
-    /// mounted. No production path builds a box's masks here.
+    /// mounted. Such a seam places no session and makes no run state, so
+    /// it masks the roots that stand there and makes none; no production
+    /// path builds a box's masks here, and every production box refuses a
+    /// root that does not stand ([`Masked::at`]).
     fn named(artifacts: &Path) -> std::io::Result<Masked> {
-        Masked::at(run_state(artifacts).map_err(std::io::Error::other)?)
-    }
-
-    /// The seat scratch roots of the run state `state`, as each resolves.
-    fn at(state: &Path) -> std::io::Result<Masked> {
-        let roots = [SESSIONS, SEAT_SCRATCH].map(|root| std::fs::canonicalize(state.join(root)));
+        let state = run_state(artifacts).map_err(std::io::Error::other)?;
+        let roots = [SESSIONS, SEAT_SCRATCH].map(|root| resolved(&state.join(root)));
         Ok(Masked {
             roots: roots.into_iter().flatten().collect(),
+        })
+    }
+
+    /// The seat scratch roots of the run state `state`, as each resolves:
+    /// every one, or the box refuses (#1091 ar10, M2). A root that is
+    /// absent, is not a directory standing at its own name, or does not
+    /// resolve is never dropped from the set, which would build the box
+    /// with that root unmasked ([`Unmasked::Unresolved`]).
+    fn at(state: &Path) -> std::io::Result<Masked> {
+        let roots = [SESSIONS, SEAT_SCRATCH].map(|root| resolved(&state.join(root)));
+        let roots = roots.into_iter().collect::<Result<_, _>>();
+        Ok(Masked {
+            roots: roots.map_err(std::io::Error::other)?,
         })
     }
 

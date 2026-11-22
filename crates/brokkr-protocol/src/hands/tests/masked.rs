@@ -8,7 +8,7 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 
 use super::*;
-use crate::hands::sealed::BindRefused;
+use crate::hands::sealed::{BindRefused, Unmasked};
 use crate::hands::session::SESSIONS;
 
 /// A worktree under a fresh root, a Git repository, holding its run state
@@ -432,4 +432,53 @@ fn a_boxs_masks_are_its_sessions_placements_whatever_its_artifact_root() {
     let ran = execute(&spec, &work, &artifacts, &reach, &session, &script, timeout).unwrap();
     let seen = (ran.exit_code, ran.stdout.as_str());
     assert_eq!(seen, (0, "0\n"), "{}", ran.render());
+}
+
+/// #1091 ar10, M2: a box whose run state lacks a seat scratch root it must
+/// mask refuses, typed, before anything is spawned, and never builds with
+/// that root dropped. A session placed as production places it, its run
+/// state's `scratch/` then removed, refuses its call in the masks' own
+/// words, and the seat's command never runs; one replaced by a link to a
+/// directory refuses as no directory. Removal control: drop an unresolved
+/// root from the set again (`.flatten()` in `Masked::at`), and the box
+/// spawns and the command runs.
+#[test]
+fn a_run_state_missing_a_seat_scratch_root_refuses_the_box_before_spawn() {
+    let (_dir, root, work) = fixture();
+    let state = root.join("state");
+    let unasked = |_: &Path, _: &str| -> Result<bool, &'static str> { panic!("outside") };
+    let placement = Placement::of(&state, &work, unasked).unwrap();
+    let session = Session::placed("test", &placement).unwrap();
+    let (spec, ran) = (HandsSpec::default(), work.join("ran"));
+    let reach = sealed(&spec, &work, &root.join("home"));
+    let (artifacts, timeout) = (state.join("artifacts"), Duration::from_secs(30));
+    std::fs::create_dir(&artifacts).unwrap();
+    let script = format!("touch '{}'", ran.display());
+    let call = || execute(&spec, &work, &artifacts, &reach, &session, &script, timeout);
+    std::fs::remove_dir(state.join(SEAT_SCRATCH)).unwrap();
+    let absent = std::io::Error::from_raw_os_error(2).to_string();
+    let refused = |cause: &str| {
+        let unmasked = Unmasked::Unresolved {
+            root: state.join(SEAT_SCRATCH),
+            cause: cause.to_string(),
+        };
+        Err(format!("hands namespace: {unmasked}"))
+    };
+    assert_eq!(call().map(|ran| ran.render()), refused(&absent));
+    assert!(!ran.exists(), "the seat's command never ran");
+    std::fs::create_dir(root.join("elsewhere")).unwrap();
+    std::os::unix::fs::symlink(root.join("elsewhere"), state.join(SEAT_SCRATCH)).unwrap();
+    assert_eq!(
+        call().map(|ran| ran.render()),
+        refused("it is not a directory")
+    );
+    let unmasked = Unmasked::Unresolved {
+        root: PathBuf::from("/s/scratch"),
+        cause: "gone".to_string(),
+    };
+    assert_eq!(
+        unmasked.to_string(),
+        "hands box: the run state's seat scratch root '/s/scratch' cannot be masked: gone; no \
+         box is built with it unmasked"
+    );
 }
