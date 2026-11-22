@@ -105,7 +105,8 @@ pub(super) fn placement(
     let mut placed = None;
     for root in reach.writable.iter().chain(&reach.readable) {
         if root.is_dir() {
-            let placement = Placement::of(tmp, root, |dir: &Path, rel: &str| ignored(dir, rel))?;
+            let asked = |dir: &Path, rel: &str| ignored(dir, rel);
+            let placement = Placement::temporary(tmp, root, asked)?;
             placed.get_or_insert(placement);
         }
     }

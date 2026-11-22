@@ -58,7 +58,20 @@ impl Anchor {
         };
         std::fs::create_dir_all(above)?;
         let parent = rustix::fs::open(above, DESCEND, Mode::empty()).map_err(said)?;
-        let (fd, set) = made_set(parent.as_fd(), name, path, Part::Anchor)?;
+        Anchor::entered(parent.as_fd(), name, path)
+    }
+
+    /// The anchor `name` in the held directory `parent`, at `path`: made or
+    /// entered as the walk's first component and checked, as
+    /// [`Anchor::open`] does below the parent it opens by name. A placed
+    /// session's run state is entered here from the parent its placement
+    /// holds (#1091 ar8, P1).
+    pub(super) fn entered(
+        parent: BorrowedFd<'_>,
+        name: &std::ffi::OsStr,
+        path: &Path,
+    ) -> std::io::Result<Anchor> {
+        let (fd, set) = made_set(parent, name, path, Part::Anchor)?;
         // Only a narrowing removes a group or other write; a fresh anchor,
         // made at 0700 less the umask, had none to remove.
         let narrowed = set

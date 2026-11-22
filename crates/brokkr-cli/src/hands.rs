@@ -61,26 +61,45 @@ pub(crate) fn run(command: HandsCommand) -> anyhow::Result<ExitCode> {
     run_with(command, Session::placed)
 }
 
-/// The engine's temporary directory placed for a box over `workdir` by the
-/// one placement check, before any session entry is made (#1091 ar3): the
-/// proof is against the Git worktree that contains the workdir, as Git
-/// itself names it from the workdir, never a caller's walk (#1091 ar7, B2),
-/// and Git is asked through places.rs's asker, in its own words where it
-/// cannot answer. Serve, exec and doctor's probe each place their session
-/// here.
-pub(crate) fn placement(workdir: &Path) -> anyhow::Result<Placement> {
+/// The run state `state` placed for a box over `workdir` by the one
+/// placement check, before any session entry is made (#1091 ar3): every
+/// session tree stands in its session root, never under the engine's
+/// `TMPDIR` (#1091 ar8, P1); the proof is against the Git worktree that
+/// contains the workdir, as Git itself names it from the workdir, never a
+/// caller's walk (#1091 ar7, B2), and Git is asked through places.rs's
+/// asker, in its own words where it cannot answer. Serve, exec and
+/// doctor's probe each place their session here. Then the dead owners'
+/// trees in that root are reaped and said on stderr through the safe
+/// renderer, as a run's start says its own (#468): with no session under
+/// `TMPDIR`, the next hands start in the run state is the next start.
+pub(crate) fn placement(workdir: &Path, state: &Path) -> anyhow::Result<Placement> {
     let ignored = |dir: &Path, rel: &str| {
         brokkr_runtime::places::git_ignored(dir, rel)
             .map_err(|SkipError::Git { detail, .. }| detail)
     };
-    let tmp = std::env::temp_dir();
-    Ok(Placement::of(&tmp, workdir, ignored)?)
+    let placement = Placement::of(state, workdir, ignored)?;
+    let reaped = placement.reap();
+    eprint!(
+        "{}",
+        reaped.lines_with(|tree| crate::render::Safe::new(tree).as_str().to_owned())
+    );
+    Ok(placement)
 }
 
-/// A session `label` placed for a box over `workdir` ([`placement`]), or
-/// why none is: doctor's dialect probe takes its session here (#1091 ar4).
+/// The run state a box handed the artifact root `artifacts` anchors its
+/// session in: the engine's, whose `artifacts` it is (#1091 ar8, P1).
+fn anchored(workdir: &Path, artifacts: &Path) -> anyhow::Result<Placement> {
+    placement(workdir, hands::run_state(artifacts)?)
+}
+
+/// A session `label` placed for a box over `workdir` in the run state a
+/// launch from it writes ([`placement`]; brokkr-runtime's `places`), or
+/// why none is: doctor's dialect probe takes its session here (#1091 ar4,
+/// ar8).
 pub(crate) fn placed(label: &str, workdir: &Path) -> anyhow::Result<Session> {
-    Ok(Session::placed(label, &placement(workdir)?)?)
+    let state = brokkr_runtime::places::state_of(workdir)?;
+    let state = brokkr_runtime::places::run_local(state.as_deref(), workdir);
+    Ok(Session::placed(label, &placement(workdir, &state)?)?)
 }
 
 /// The reach `--reach` carries, read as the type it is: one that does not
@@ -112,7 +131,7 @@ fn run_with(
             // here until the harness closes the server's stdin, or a
             // termination signal ends the server (#415). Its place is
             // proved first, so a refused one leaves nothing (#1091 ar3).
-            let session = session("serve", &placement(&workdir)?)?;
+            let session = session("serve", &anchored(&workdir, &artifacts)?)?;
             session.remove_on_termination(Exit::of_signal)?;
             let stdin = std::io::stdin();
             let (input, output) = (stdin.lock(), std::io::stdout());
@@ -142,7 +161,7 @@ fn run_with(
                 Some("--") => command[1..].to_vec(),
                 _ => command,
             };
-            let (bundle_root, placed) = (bundle_root.as_deref(), placement(&workdir)?);
+            let (bundle_root, placed) = (bundle_root.as_deref(), anchored(&workdir, &artifacts)?);
             let ran = hands::run_boxed(
                 &spec,
                 &workdir,

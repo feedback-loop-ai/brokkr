@@ -467,6 +467,8 @@ pub brokkr_protocol::hands::Misplaced::Parent::path: std::path::PathBuf
 pub brokkr_protocol::hands::Misplaced::Rerooted
 pub brokkr_protocol::hands::Misplaced::Rerooted::proved: std::path::PathBuf
 pub brokkr_protocol::hands::Misplaced::Rerooted::worktree: std::path::PathBuf
+pub brokkr_protocol::hands::Misplaced::Unanchored
+pub brokkr_protocol::hands::Misplaced::Unanchored::artifacts: std::path::PathBuf
 pub brokkr_protocol::hands::Misplaced::Unasked
 pub brokkr_protocol::hands::Misplaced::Unasked::detail: alloc::string::String
 pub brokkr_protocol::hands::Misplaced::Unasked::root: std::path::PathBuf
@@ -533,6 +535,7 @@ pub struct brokkr_protocol::hands::Placement
 impl brokkr_protocol::hands::Placement
 pub fn brokkr_protocol::hands::Placement::of<E: core::fmt::Display>(&std::path::Path, &std::path::Path, impl core::ops::function::FnOnce(&std::path::Path, &str) -> core::result::Result<bool, E>) -> core::result::Result<brokkr_protocol::hands::Placement, brokkr_protocol::hands::Misplaced>
 pub fn brokkr_protocol::hands::Placement::proves(&self, &std::path::Path) -> core::result::Result<(), brokkr_protocol::hands::Misplaced>
+pub fn brokkr_protocol::hands::Placement::reap(&self) -> brokkr_protocol::hands::Reaped
 pub struct brokkr_protocol::hands::Reaped
 impl brokkr_protocol::hands::Reaped
 pub fn brokkr_protocol::hands::Reaped::kept(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&std::path::Path, alloc::string::String)>
@@ -585,6 +588,7 @@ pub const brokkr_protocol::hands::HANDS_BOX_ENV: &str
 pub const brokkr_protocol::hands::HOST_TOOLCHAIN_BINDS: &[&str]
 pub const brokkr_protocol::hands::SANDBOX_BUNDLE: &str
 pub const brokkr_protocol::hands::SEALED_REACH: &str
+pub const brokkr_protocol::hands::SEAT_SCRATCH: &str
 pub const brokkr_protocol::hands::SERVER_NAME: &str
 pub const brokkr_protocol::hands::SERVER_RESOLVER: &str
 pub const brokkr_protocol::hands::TOOL_NAME: &str
@@ -616,6 +620,7 @@ pub fn brokkr_protocol::hands::require_bwrap() -> core::result::Result<std::path
 pub fn brokkr_protocol::hands::require_bwrap_for(&brokkr_protocol::hands::HandsSpec) -> core::result::Result<std::path::PathBuf, alloc::string::String>
 pub fn brokkr_protocol::hands::run_boxed(&brokkr_protocol::hands::HandsSpec, &std::path::Path, &brokkr_protocol::hands::Placement, &std::path::Path, &brokkr_protocol::hands::Sealed, core::option::Option<&std::path::Path>, &[alloc::string::String]) -> core::result::Result<i32, alloc::string::String>
 pub fn brokkr_protocol::hands::run_boxed_in(&std::path::Path, &brokkr_protocol::hands::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, &std::path::Path, &[(alloc::string::String, alloc::string::String)], core::option::Option<&std::path::Path>, &[alloc::string::String]) -> core::result::Result<i32, alloc::string::String>
+pub fn brokkr_protocol::hands::run_state(&std::path::Path) -> core::result::Result<&std::path::Path, brokkr_protocol::hands::Misplaced>
 pub fn brokkr_protocol::hands::seal(&brokkr_protocol::hands::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::GitFacts, core::option::Option<(&std::path::Path, &std::path::Path)>) -> brokkr_protocol::hands::Sealed
 pub fn brokkr_protocol::hands::sealed_store(&brokkr_protocol::hands::Sealed) -> core::option::Option<&std::path::Path>
 pub fn brokkr_protocol::hands::serve<R: alloc::io::buf_read::BufRead, W: core::io::write::Write>(R, W, &std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::HandsSpec, &brokkr_protocol::hands::Executor) -> core::io::error::Result<()>

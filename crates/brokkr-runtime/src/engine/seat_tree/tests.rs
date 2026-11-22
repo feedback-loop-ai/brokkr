@@ -585,3 +585,20 @@ fn a_linked_ancestor_of_the_tree_refuses_and_leaves_the_outside_tree_alone() {
         );
     }
 }
+
+/// #1091 ar8, P1 (0071 ruling 5): the copies brokkr-protocol keeps of
+/// the run state's names, which it cannot reach here, held to their
+/// sources: the seat scratch root every box masks is this engine's
+/// `SEAT_SCRATCH`, and the run state a box's artifact root names is the
+/// run-local directory the engine made it in.
+#[test]
+fn the_protocols_run_state_names_are_the_engines() {
+    assert_eq!(brokkr_protocol::hands::SEAT_SCRATCH, SEAT_SCRATCH);
+    let (_dir, engine) = engine(single_body(vec!["driver".into()]));
+    let artifacts = crate::engine::artifacts::artifact_root(&engine.run_local());
+    let state = std::path::absolute(engine.run_local()).unwrap();
+    assert_eq!(
+        brokkr_protocol::hands::run_state(&artifacts),
+        Ok(state.as_path())
+    );
+}

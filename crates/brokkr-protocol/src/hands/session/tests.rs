@@ -1137,9 +1137,13 @@ fn a_temporary_directory_is_placed_by_where_it_resolves_and_what_git_answers() {
         (beside.join("../tmp"), root.join("tmp")),
     ] {
         let placed = Placement::of(&tmp, &work, unasked).unwrap();
-        assert_eq!(placed.root(), at, "{}", tmp.display());
+        assert_eq!(placed.root(), at.join(SESSIONS), "{}", tmp.display());
     }
     let tmp = beside.join("../work/new-temp");
+    // Inside a repository, Git is asked; a workdir none holds has no change
+    // set, and is admitted unasked (#1091 ar8).
+    assert!(Placement::of(&tmp, &work, unasked).is_ok());
+    crate::hands::tests::git(&work, &["init", "-q"]);
     let asked = std::cell::RefCell::new(Vec::new());
     let answer = |answer: Result<bool, &'static str>| {
         let asked = &asked;
@@ -1151,9 +1155,10 @@ fn a_temporary_directory_is_placed_by_where_it_resolves_and_what_git_answers() {
         }
     };
     let placed = Placement::of(&tmp, &work, answer(Ok(true))).unwrap();
-    assert_eq!(placed.root(), work.join("new-temp"));
+    let root = work.join("new-temp").join(SESSIONS);
+    assert_eq!(placed.root(), root);
     let unignored = Misplaced::Unignored {
-        root: work.join("new-temp"),
+        root: root.clone(),
         workdir: work.clone(),
     };
     assert_eq!(
@@ -1161,7 +1166,7 @@ fn a_temporary_directory_is_placed_by_where_it_resolves_and_what_git_answers() {
         Some(unignored)
     );
     let unasked = Misplaced::Unasked {
-        root: work.join("new-temp"),
+        root,
         workdir: work.clone(),
         detail: "git said no".to_string(),
     };
@@ -1170,7 +1175,7 @@ fn a_temporary_directory_is_placed_by_where_it_resolves_and_what_git_answers() {
         Some(unasked)
     );
     // Asked as the directory it will be (#1091 ar4).
-    let each = (work.clone(), "new-temp/".to_string());
+    let each = (work.clone(), "new-temp/hands/".to_string());
     assert_eq!(*asked.borrow(), [each.clone(), each.clone(), each]);
     assert!(!work.join("new-temp").exists(), "nothing is made");
 }
@@ -1205,16 +1210,15 @@ fn a_temporary_directory_whose_place_cannot_be_proved_refuses() {
         (
             parent,
             format!(
-                "hands temporary directory '{}' names its way through '..' below what stands, \
-                 so where it lands cannot be proved before it is made",
+                "hands run state '{}' names its way through '..' below what stands, so where it \
+                 lands cannot be proved before it is made",
                 through.display()
             ),
         ),
         (
             unresolved,
             format!(
-                "hands temporary directory '{}' cannot be resolved: No such file or directory \
-                 (os error 2)",
+                "hands run state '{}' cannot be resolved: No such file or directory (os error 2)",
                 dangling.display()
             ),
         ),
@@ -1224,9 +1228,9 @@ fn a_temporary_directory_whose_place_cannot_be_proved_refuses() {
                 workdir: work.clone(),
             },
             format!(
-                "hands temporary directory '{}' resolves inside the worktree '{w}' beneath no \
-                 path Git ignores there, where a seat's change could include a session tree; \
-                 give the engine a TMPDIR outside the worktree or beneath an ignored path",
+                "hands session root '{}' resolves inside the worktree '{w}' beneath no path Git \
+                 ignores there, where a seat's change could include a session tree; keep the \
+                 engine's run state outside the worktree or beneath an ignored path",
                 inside.display()
             ),
         ),
@@ -1237,8 +1241,8 @@ fn a_temporary_directory_whose_place_cannot_be_proved_refuses() {
                 detail: "git said no".to_string(),
             },
             format!(
-                "hands temporary directory '{}' resolves inside the worktree '{w}', and Git \
-                 could not say whether it is ignored there: git said no",
+                "hands session root '{}' resolves inside the worktree '{w}', and Git could not \
+                 say whether it is ignored there: git said no",
                 inside.display()
             ),
         ),
@@ -1712,7 +1716,7 @@ fn a_link_put_in_place_of_a_missing_suffix_after_the_proof_is_not_followed() {
     assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0, "nothing made");
     std::fs::remove_file(outside.join("missing")).unwrap();
     let session = Session::placed("test", &placement).unwrap();
-    assert_eq!(session.path().parent(), Some(tmp.as_path()));
+    assert_eq!(session.path().parent(), Some(tmp.join(SESSIONS).as_path()));
     assert_eq!(mode_of(&outside.join("missing")), 0o700);
     assert_eq!(mode_of(&tmp), 0o700);
 }

@@ -1,16 +1,20 @@
-//! Where a box call's session tree may stand (#1091 ar3, ar4): the one
-//! placement check, run before any session entry is made, which serve,
-//! exec, doctor's probe and every call they make share. The engine's
-//! temporary directory is resolved, never compared as spelled, against the
-//! Git worktree that contains the box's workdir: outside it, it is
-//! admitted; inside it, only beneath a path Git reports ignored in that
-//! repository, asked of the caller's asker (brokkr-runtime's
-//! `places::git_ignored`, which this crate cannot reach); anything else
-//! refuses. No path is admitted by its name. The proof holds the directory
-//! it resolved by descriptor and the workdir it proved by identity, so the
-//! session is made in the parent it proved and runs no box over another.
+//! Where a box call's session tree may stand (#1091 ar3, ar4, ar8): the
+//! one placement check, run before any session entry is made, which serve,
+//! exec, doctor's probe and every call they make share. Every session tree
+//! stands in one place, below the engine's run-state anchor, whatever the
+//! engine's `TMPDIR` (#1091 ar8, P1): `<state>/hands`, the library's
+//! `.forge` or an adopter's `.brokkr/state` as `state`, which the engine
+//! owns and every workspace box masks ([`SESSIONS`]). The
+//! run state is resolved, never compared as spelled, against the Git
+//! worktree that contains the box's workdir: outside it, it is admitted;
+//! inside it, only beneath a path Git reports ignored in that repository,
+//! asked of the caller's asker (brokkr-runtime's `places::git_ignored`,
+//! which this crate cannot reach); anything else refuses. No path is
+//! admitted by its name. The proof holds the directory it resolved by
+//! descriptor and the workdir it proved by identity, so the session is
+//! made in the parent it proved and runs no box over another.
 
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
@@ -18,21 +22,42 @@ use std::path::{Component, Path, PathBuf};
 use rustix::fs::{Mode, OFlags};
 use thiserror::Error;
 
-/// The proof that a temporary directory is placed where no seat's change
-/// can include a session tree made in it, for one workdir: the directory as
-/// it resolved, its longest existing ancestor held open, the names below
-/// that ancestor not made yet, and the workdir it was proved for, by
-/// device and inode. A session is made from the held ancestor by the walk
-/// ([`super::Session::placed`]), never by name. Only [`Placement::of`]
-/// makes one.
+/// The proof that a run state's session root is placed where no seat's
+/// change can include a session tree made in it, for one workdir: the
+/// root as it resolved, the longest existing ancestor of the run state's
+/// parent held open and the names below it not made yet, the run state's
+/// own name, and the workdir it was proved for, by device and inode. A
+/// session is made from the held ancestor by the walk, the run state
+/// entered as its anchor ([`super::Session::placed`]), never by name. Only
+/// [`Placement::of`] makes one.
 #[derive(Debug)]
 pub struct Placement {
     root: PathBuf,
     held: OwnedFd,
+    standing: PathBuf,
     rest: Vec<OsString>,
+    state: OsString,
     workdir: Proved,
-    /// The worktree Git named for the workdir (#1091 ar7, B2).
-    worktree: Proved,
+    /// The worktree Git named for the workdir (#1091 ar7, B2), and whether
+    /// a repository holds it at all (#1091 ar8).
+    worktree: (Proved, bool),
+    /// Where the session's tree is made: below a run state, or in a
+    /// temporary directory as before #1091 ar8 ([`Placement::temporary`]).
+    kind: Kind,
+}
+
+/// What a placement's directory is to the session made under it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    /// A run state: entered as the walk's anchor, checked and narrowed,
+    /// its [`SEAT_SCRATCH`] and [`SESSIONS`] made or narrowed to 0700, and
+    /// the tree made in its session root (#1091 ar8, P1).
+    State,
+    /// The engine's temporary directory, held itself as #1091 ar7 held it
+    /// and the tree made in it: a server box's identity tree, which the broker's sealed
+    /// sources pin there (#1091 ar8: its move below a run state is blocked
+    /// outside this unit).
+    Temporary,
 }
 
 /// The workdir a placement or a placed session was proved for: its path as
@@ -50,12 +75,12 @@ pub(super) struct Proved {
 pub enum Misplaced {
     /// It, or the worktree, has an existing ancestor that does not
     /// resolve: a dangling link, or one the engine cannot read.
-    #[error("hands temporary directory '{}' cannot be resolved: {cause}", path.display())]
+    #[error("hands run state '{}' cannot be resolved: {cause}", path.display())]
     Unresolved { path: PathBuf, cause: String },
     /// What does not stand yet names its way through `..`: where it would
     /// land is not known until it is made, so it is not admitted.
     #[error(
-        "hands temporary directory '{}' names its way through '..' below what stands, so where \
+        "hands run state '{}' names its way through '..' below what stands, so where \
          it lands cannot be proved before it is made",
         path.display()
     )]
@@ -63,9 +88,9 @@ pub enum Misplaced {
     /// It resolves inside the worktree, beneath no path Git reports
     /// ignored there, so a seat's change could include the session tree.
     #[error(
-        "hands temporary directory '{}' resolves inside the worktree '{}' beneath no path Git \
-         ignores there, where a seat's change could include a session tree; give the engine a \
-         TMPDIR outside the worktree or beneath an ignored path",
+        "hands session root '{}' resolves inside the worktree '{}' beneath no path Git ignores \
+         there, where a seat's change could include a session tree; keep the engine's run state \
+         outside the worktree or beneath an ignored path",
         root.display(),
         workdir.display()
     )]
@@ -73,7 +98,7 @@ pub enum Misplaced {
     /// It resolves inside the worktree, and Git could not say whether it
     /// is ignored there.
     #[error(
-        "hands temporary directory '{}' resolves inside the worktree '{}', and Git could not say \
+        "hands session root '{}' resolves inside the worktree '{}', and Git could not say \
          whether it is ignored there: {detail}",
         root.display(),
         workdir.display()
@@ -116,59 +141,152 @@ pub enum Misplaced {
         worktree.display()
     )]
     Rerooted { proved: PathBuf, worktree: PathBuf },
+    /// The artifact root a box was handed is not `artifacts` in a run
+    /// state, the one place its sessions are anchored (#1091 ar8, P1).
+    #[error(
+        "hands artifact root '{}' is not the '{ARTIFACTS}' directory of a run state, so no run \
+         state anchors the box's session tree",
+        artifacts.display()
+    )]
+    Unanchored { artifacts: PathBuf },
+}
+
+/// The run state's directory every box call's session tree stands in
+/// (#1091 ar8, P1), whatever the engine's `TMPDIR`: engine-owned and 0700,
+/// and masked from every workspace box.
+pub(crate) const SESSIONS: &str = "hands";
+
+/// The run state's directory the unboxed seat trees stand in, brokkr-
+/// runtime's `engine::SEAT_SCRATCH`, which this crate cannot reach: a copy
+/// held to its source by brokkr-runtime's `seat_tree` tests (0071 ruling
+/// 5). Every workspace box masks it beside [`SESSIONS`] (#1091 ar8, P1).
+pub const SEAT_SCRATCH: &str = "scratch";
+
+/// The artifact root's name in the run state (decision 0083), which the
+/// engine's `engine::boxed::artifact_root` makes and hands every box.
+const ARTIFACTS: &str = "artifacts";
+
+/// The run state the artifact root `artifacts` stands in: its parent, where
+/// it is the run state's [`ARTIFACTS`] directory, as the engine hands every
+/// box ([`Misplaced::Unanchored`] otherwise). A box's session is anchored
+/// there (#1091 ar8, P1).
+pub fn run_state(artifacts: &Path) -> Result<&Path, Misplaced> {
+    let unanchored = || Misplaced::Unanchored {
+        artifacts: artifacts.to_path_buf(),
+    };
+    match (artifacts.file_name(), artifacts.parent()) {
+        (Some(name), Some(state)) if name == ARTIFACTS && artifacts.is_absolute() => Ok(state),
+        _ => Err(unanchored()),
+    }
 }
 
 impl Placement {
-    /// Prove where a session tree under the temporary directory `tmp` may
-    /// stand for a box over `workdir`, inside the Git worktree that
-    /// contains it as Git itself answers from the workdir (`git rev-parse
+    /// Prove where a session tree below the run state `state` may stand
+    /// for a box over `workdir`, inside the Git worktree that contains it
+    /// as Git itself answers from the workdir (`git rev-parse
     /// --show-toplevel`, #1091 ar7, B2); no caller names it, and the proof
-    /// binds it by device and inode. The temporary directory is resolved by
-    /// canonicalizing its longest existing ancestor and appending the rest
-    /// as names; a rest naming `..`, or an ancestor that does not resolve or
-    /// cannot be opened as a directory, refuses. Resolved outside the
-    /// worktree, it is admitted. Inside, it is admitted only where `ignored`
-    /// answers that Git ignores its path relative to the worktree, asked as
-    /// the directory it will be (a trailing `/`), in the resolved worktree;
-    /// any other answer refuses.
+    /// binds it by device and inode. The session root is `state`'s
+    /// [`SESSIONS`], whatever the engine's `TMPDIR` (#1091
+    /// ar8, P1). The run state's parent is resolved by canonicalizing its
+    /// longest existing ancestor, opened then without following a link, and
+    /// the rest is appended as names; a rest
+    /// naming `..`, or an ancestor that does not resolve or cannot be opened
+    /// as a directory, refuses. Resolved outside the worktree, it is
+    /// admitted. Inside, it is admitted only where `ignored` answers that
+    /// Git ignores the session root relative to the worktree, asked as the
+    /// directory it will be (a trailing `/`), in the resolved worktree; any
+    /// other answer refuses. Nothing is made.
     pub fn of<E: Display>(
-        tmp: &Path,
+        state: &Path,
         workdir: &Path,
         ignored: impl FnOnce(&Path, &str) -> Result<bool, E>,
     ) -> Result<Placement, Misplaced> {
-        let (standing, rest) = resolved(tmp)?;
-        #[cfg(test)]
-        if let Some(step) = RESOLVED.with_borrow_mut(Option::take) {
-            step(&standing);
-        }
-        // Held before it is judged (#1091 ar7, B1): what is judged is the
-        // directory this descriptor reached, by the names it was reached by,
-        // no link among them, and what the session is made in.
-        let held = opened(&standing).map_err(|cause| unresolved(tmp, cause))?;
-        let root = rest.iter().fold(standing.clone(), |at, name| at.join(name));
+        Placement::proved_as(state, workdir, ignored, Kind::State)
+    }
+
+    /// The one check [`Placement::of`] and [`Placement::temporary`] share,
+    /// the root Git is asked of `dir`'s session root or `dir` itself, as
+    /// `kind` says.
+    fn proved_as<E: Display>(
+        dir: &Path,
+        workdir: &Path,
+        ignored: impl FnOnce(&Path, &str) -> Result<bool, E>,
+        kind: Kind,
+    ) -> Result<Placement, Misplaced> {
+        // A run state is entered as the walk's anchor, so its parent is
+        // what is held; a temporary directory is held itself, as #1091 ar7
+        // held it, and its session made directly in it.
+        let (above, name) = match kind {
+            Kind::State => parted(dir)?,
+            Kind::Temporary => (dir.to_path_buf(), OsString::new()),
+        };
+        let (held, standing, rest) = resolved(&above, dir)?;
+        let at = rest.iter().fold(standing.clone(), |at, part| at.join(part));
+        let root = match kind {
+            Kind::State => at.join(&name).join(SESSIONS),
+            Kind::Temporary => at,
+        };
         let workdir = Proved::of(workdir)?;
-        let worktree = Proved::of(&worktree_of(&workdir.path)?)?;
-        if let Ok(rel) = root.strip_prefix(&worktree.path) {
+        let (named, gitted) = worktree_of(&workdir.path)?;
+        let worktree = Proved::of(&named)?;
+        // A workdir no repository holds has no change set: nothing a tree
+        // in it could be included in (#1091 ar8, P1).
+        if let (Ok(rel), true) = (root.strip_prefix(&worktree.path), gitted) {
             beneath_ignored(&root, rel, &worktree.path, ignored)?;
         }
         Ok(Placement {
             root,
             held,
+            standing,
             rest,
+            state: name,
             workdir,
-            worktree,
+            worktree: (worktree, gitted),
+            kind,
         })
     }
 
-    /// The temporary directory as it resolved.
+    /// Prove where a session tree made directly in the temporary directory
+    /// `tmp` may stand for a box over `workdir`, by [`Placement::of`]'s one
+    /// check, `tmp` itself the root Git is asked of: the server box's
+    /// identity tree, as #1091 ar7 placed it.
+    pub(crate) fn temporary<E: Display>(
+        tmp: &Path,
+        workdir: &Path,
+        ignored: impl FnOnce(&Path, &str) -> Result<bool, E>,
+    ) -> Result<Placement, Misplaced> {
+        Placement::proved_as(tmp, workdir, ignored, Kind::Temporary)
+    }
+
+    /// What its directory is to the session made under it.
+    pub(super) fn kind(&self) -> Kind {
+        self.kind
+    }
+
+    /// The session root as it resolved: `<state>/hands`.
     pub(super) fn root(&self) -> &Path {
         &self.root
     }
 
-    /// Its longest existing ancestor as it was resolved, held open, and the
-    /// names below it, which the session's walk makes or enters.
-    pub(super) fn held(&self) -> (BorrowedFd<'_>, &[OsString]) {
-        (self.held.as_fd(), &self.rest)
+    /// The run state as it resolved, the session root's parent.
+    pub(super) fn state(&self) -> &Path {
+        self.root.parent().unwrap_or(&self.root)
+    }
+
+    /// The longest existing ancestor of the run state's parent as it was
+    /// resolved, held open, its path, the names below it, which the
+    /// session's walk makes or enters, and the run state's own name, which
+    /// it enters as its anchor.
+    pub(super) fn held(&self) -> (BorrowedFd<'_>, &Path, &[OsString], &OsStr) {
+        (self.held.as_fd(), &self.standing, &self.rest, &self.state)
+    }
+
+    /// Remove every dead owner's session tree in the session root, and keep,
+    /// saying why, each one whose lock cannot be probed: the next start's
+    /// reap, now that no session stands under `TMPDIR` (#1091 ar8, P1).
+    /// Nothing is made; an absent root reaps nothing.
+    pub fn reap(&self) -> super::Reaped {
+        super::reap_dead_sessions_in(&self.root, super::flock)
     }
 
     /// The workdir it was proved for.
@@ -182,11 +300,12 @@ impl Placement {
     /// by device and inode, or refused ([`Misplaced::Rerooted`], #1091 ar7).
     pub fn proves(&self, workdir: &Path) -> Result<(), Misplaced> {
         self.workdir.proves(workdir)?;
-        let now = worktree_of(&self.workdir.path)?;
+        let (proved, gitted) = &self.worktree;
+        let (now, named) = worktree_of(&self.workdir.path)?;
         match identity(&now) {
-            Ok(object) if object == self.worktree.object => Ok(()),
+            Ok(object) if object == proved.object && named == *gitted => Ok(()),
             _ => Err(Misplaced::Rerooted {
-                proved: self.worktree.path.clone(),
+                proved: proved.path.clone(),
                 worktree: now,
             }),
         }
@@ -194,12 +313,13 @@ impl Placement {
 }
 
 /// The Git worktree that contains `workdir`, as Git answers it
-/// ([`crate::hands::git::toplevel`]): the workdir itself where no
-/// repository holds it, refused in Git's words where one stands and Git
-/// cannot name it ([`Misplaced::Ungitted`]).
-fn worktree_of(workdir: &Path) -> Result<PathBuf, Misplaced> {
+/// ([`crate::hands::git::toplevel`]), and whether a repository holds it:
+/// the workdir itself, `false`, where none does; refused in Git's words
+/// where one stands and Git cannot name it ([`Misplaced::Ungitted`]).
+fn worktree_of(workdir: &Path) -> Result<(PathBuf, bool), Misplaced> {
     match crate::hands::git::toplevel(workdir) {
-        Ok(found) => Ok(found.unwrap_or_else(|| workdir.to_path_buf())),
+        Ok(Some(found)) => Ok((found, true)),
+        Ok(None) => Ok((workdir.to_path_buf(), false)),
         Err(detail) => Err(Misplaced::Ungitted {
             workdir: workdir.to_path_buf(),
             detail,
@@ -260,26 +380,25 @@ type Step = Box<dyn FnOnce(&Path)>;
 #[cfg(test)]
 thread_local! {
     /// A test's step between the resolution of the longest existing
-    /// ancestor and its open, handed its resolved path: the window where an
-    /// open by name would reach whatever was put there since (#1091 ar7).
+    /// ancestor and its open, handed its resolved path: the
+    /// window where an open by name would reach whatever was put there
+    /// since (#1091 ar7).
     pub(in crate::hands) static RESOLVED: std::cell::RefCell<Option<Step>> =
         const { std::cell::RefCell::new(None) };
 }
 
-/// `canonical`, the ancestor as it resolved, opened from `/` one name at a
-/// time, each in the descriptor of the one above and without following a
-/// link (#1091 ar7, B1): a link or anything not a directory put at any of
-/// its names since it resolved refuses, and the descriptor returned is the
-/// directory those names reach now.
-fn opened(canonical: &Path) -> std::io::Result<OwnedFd> {
-    let mut held = rustix::fs::open("/", super::DESCEND, Mode::empty()).map_err(super::said)?;
-    for component in canonical.components() {
-        if let Component::Normal(name) = component {
-            let flags = super::DESCEND | OFlags::NOFOLLOW;
-            held = rustix::fs::openat(&held, name, flags, Mode::empty()).map_err(super::said)?;
-        }
+/// The run state `state`, absolute, parted into its parent and its own
+/// name, which must be a name: one ending in `..` or `.` names no directory
+/// the walk can enter as an anchor ([`Misplaced::Parent`]).
+fn parted(state: &Path) -> Result<(PathBuf, OsString), Misplaced> {
+    let absolute = std::path::absolute(state).map_err(|cause| unresolved(state, cause))?;
+    let parent = || Misplaced::Parent {
+        path: state.to_path_buf(),
+    };
+    match (absolute.components().next_back(), absolute.parent()) {
+        (Some(Component::Normal(name)), Some(above)) => Ok((above.to_path_buf(), name.into())),
+        _ => Err(parent()),
     }
-    Ok(held)
 }
 
 /// The device and inode `path` resolves to.
@@ -297,23 +416,46 @@ fn unresolved(path: &Path, cause: std::io::Error) -> Misplaced {
     }
 }
 
-/// `path` resolved: its longest existing ancestor (a link there counts as
-/// existing) canonicalized, and the rest as names below it. A rest that
-/// names `..` refuses ([`Misplaced::Parent`]), and an ancestor that does
-/// not resolve refuses ([`Misplaced::Unresolved`]).
-fn resolved(path: &Path) -> Result<(PathBuf, Vec<OsString>), Misplaced> {
-    let absolute = std::path::absolute(path).map_err(|cause| unresolved(path, cause))?;
+/// `path` resolved, refusals naming `named`: its longest existing ancestor
+/// (a link there counts as existing) canonicalized and opened, and the
+/// rest as names below it. A rest that names `..` refuses
+/// ([`Misplaced::Parent`]), and an ancestor that does not resolve or cannot
+/// be opened as a directory refuses ([`Misplaced::Unresolved`]).
+fn resolved(path: &Path, named: &Path) -> Result<(OwnedFd, PathBuf, Vec<OsString>), Misplaced> {
+    let absolute = std::path::absolute(path).map_err(|cause| unresolved(named, cause))?;
     // The root always stands, so the search always ends.
     let standing = (absolute.ancestors())
         .find(|at| at.symlink_metadata().is_ok())
         .unwrap_or(Path::new("/"));
-    let canonical = std::fs::canonicalize(standing).map_err(|cause| unresolved(path, cause))?;
     let rest = absolute.strip_prefix(standing).unwrap_or(Path::new(""));
     let names = rest.components().map(|component| match component {
         Component::Normal(name) => Ok(name.to_os_string()),
         _ => Err(Misplaced::Parent {
-            path: path.to_path_buf(),
+            path: named.to_path_buf(),
         }),
     });
-    Ok((canonical, names.collect::<Result<_, _>>()?))
+    let names = names.collect::<Result<_, _>>()?;
+    let canonical = std::fs::canonicalize(standing).map_err(|cause| unresolved(named, cause))?;
+    #[cfg(test)]
+    if let Some(step) = RESOLVED.with_borrow_mut(Option::take) {
+        step(&canonical);
+    }
+    let held = opened(&canonical).map_err(|cause| unresolved(named, cause))?;
+    Ok((held, canonical, names))
+}
+
+/// `canonical`, the ancestor as it resolved, opened from `/` one name at a
+/// time, each in the descriptor of the one above and without following a
+/// link (#1091 ar7, B1): a link or anything not a directory put at any of
+/// its names since it resolved refuses, and the descriptor returned is the
+/// directory those names reach now.
+fn opened(canonical: &Path) -> std::io::Result<OwnedFd> {
+    let mut held = rustix::fs::open("/", super::DESCEND, Mode::empty()).map_err(super::said)?;
+    for component in canonical.components() {
+        if let Component::Normal(name) = component {
+            let flags = super::DESCEND | OFlags::NOFOLLOW;
+            held = rustix::fs::openat(&held, name, flags, Mode::empty()).map_err(super::said)?;
+        }
+    }
+    Ok(held)
 }

@@ -94,7 +94,8 @@ pub use walk::{private_dir, unchanged, Existing};
 use walk::{JUDGED, MADE, WALKED};
 
 mod placement;
-pub use placement::{Misplaced, Placement};
+pub(crate) use placement::SESSIONS;
+pub use placement::{run_state, Misplaced, Placement, SEAT_SCRATCH};
 
 /// An errno in the kernel's words, as `std::io::Error` prints it.
 fn said(errno: Errno) -> std::io::Error {
@@ -140,19 +141,39 @@ impl Session {
         Session::create_under(&std::env::temp_dir(), label)
     }
 
-    /// A new session under the temporary directory `placement` proved
-    /// placed where no seat's change can include it (#1091 ar3): the
+    /// A new session in the directory `placement` proved placed where no
+    /// seat's change can include it (#1091 ar3): the
     /// session of a box call over a worktree. Nothing is made before that
     /// proof, and nothing by name (#1091 ar4): the names below the
     /// ancestor the proof holds open are made or entered from its
     /// descriptor by the walk, following no link, so the tree is made in
     /// the parent proved; and the session keeps the workdir proved.
+    ///
+    /// The tree stands below the run state, never under `TMPDIR` (#1091 ar8,
+    /// P1): the run state is entered from the proved parent as the walk's
+    /// anchor, checked and narrowed as every anchor is ([`Anchor`]), its
+    /// narrowing said on stderr as the unboxed seat tree says its own; then
+    /// its two seat scratch roots, [`SESSIONS`] and [`SEAT_SCRATCH`], are
+    /// made or narrowed to 0700
+    /// in it, so the chain from the anchor to every tree is the engine's
+    /// alone and stands before any box masks it; and the tree is made in
+    /// the session root's descriptor.
     pub fn placed(label: &str, placement: &Placement) -> Result<Session, SessionError> {
-        let (held, rest) = placement.held();
-        let root = placement.root();
-        let standing = root.ancestors().nth(rest.len()).unwrap_or(root);
+        let (held, standing, rest, name) = placement.held();
         let parent = walk::parents(held, standing, rest)?;
-        let mut session = Session::made_in(&parent, root, label, (flock, create_lock))?;
+        let sessions = match placement.kind() {
+            placement::Kind::State => {
+                let state = Anchor::entered(parent.as_fd(), name, placement.state())?;
+                if let Some(narrowed) = state.narrowed() {
+                    eprintln!("{narrowed}");
+                }
+                private_dir(&state, Path::new(SEAT_SCRATCH), Existing::Narrow)?;
+                private_dir(&state, Path::new(SESSIONS), Existing::Narrow)?
+            }
+            placement::Kind::Temporary => parent,
+        };
+        let made = Session::made_in(&sessions, placement.root(), label, (flock, create_lock));
+        let mut session = made?;
         session.placed = Some(placement.proved().clone());
         Ok(session)
     }

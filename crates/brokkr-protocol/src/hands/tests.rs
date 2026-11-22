@@ -12,6 +12,8 @@ mod held;
 #[cfg(target_os = "linux")]
 mod launcher;
 #[cfg(target_os = "linux")]
+mod masked;
+#[cfg(target_os = "linux")]
 mod provision;
 mod sealed;
 mod server;
@@ -125,7 +127,7 @@ fn workspace_argv(spec: &HandsSpec, work: &Path, dir: &Path) -> std::io::Result<
 }
 
 /// `git` run with `args` in `repo`, which must succeed.
-fn git(repo: &Path, args: &[&str]) {
+pub(in crate::hands) fn git(repo: &Path, args: &[&str]) {
     let ran = Command::new("git").args(args).current_dir(repo).output();
     let ran = ran.unwrap();
     assert!(
