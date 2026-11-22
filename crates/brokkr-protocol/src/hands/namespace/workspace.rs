@@ -96,8 +96,11 @@ impl Workspace<'_> {
         // binds follow, and the store is hidden after every writable mount.
         let seen = (workdir.as_path(), bundle_root);
         let writes = self.writes;
-        let store =
-            sealed::mount_binds(&mut namespace, &mut protected, spec, sealed, seen, writes)?;
+        // #1091 ar8, P1: the run state's seat scratch roots, masked wherever
+        // a writable mount shows them.
+        let masked = sealed::Masked::of(self.artifacts)?;
+        let held = (&mut protected, &masked);
+        let store = sealed::mount_binds(&mut namespace, held, spec, sealed, seen, writes)?;
         // U8a: a root the worktree holds read-only, after every writable
         // mount; one outside every writable mount is never mounted at all.
         if let Some(root) = protected.held() {

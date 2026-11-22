@@ -1,8 +1,264 @@
 //! #1091 ar8, P1: every seat scratch tree stands below the run state, in
-//! its session and seat scratch roots.
+//! its session and seat scratch roots, and every workspace box masks each
+//! root a writable mount shows, so no boxed seat creates, renames or
+//! removes anything there.
 
 use super::*;
+use crate::hands::sealed::BindRefused;
 use crate::hands::session::SESSIONS;
+
+/// A worktree under a fresh root, a Git repository, holding its run state
+/// at `state` (relative), its artifact root and its two seat scratch roots
+/// standing at 0700 as a placed session leaves them: the box's argv, built
+/// over it, and the run state.
+fn masked_box(
+    state: &str,
+    spec: &HandsSpec,
+) -> (tempfile::TempDir, PathBuf, std::io::Result<Vec<String>>) {
+    let (dir, root, work) = fixture();
+    git(&work, &["init", "-q"]);
+    let state = work.join(state);
+    for made in [SESSIONS, SEAT_SCRATCH, "artifacts"] {
+        std::fs::create_dir_all(state.join(made)).unwrap();
+    }
+    for made in [SESSIONS, SEAT_SCRATCH] {
+        let perms = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(state.join(made), perms).unwrap();
+    }
+    let reach = sealed(spec, &work, &root.join("home"));
+    let argv = boxed_from(spec, &work, &state.join("artifacts"), &reach, &root);
+    (dir, state, argv)
+}
+
+/// Where `argv` masks `target`: the index of the target its `--perms 0700
+/// --tmpfs` names.
+fn masked_at(argv: &[String], target: &Path) -> Option<usize> {
+    let target = target.to_str().unwrap();
+    (argv.windows(4))
+        .position(|words| words == ["--perms", "0700", "--tmpfs", target])
+        .map(|at| at + 3)
+}
+
+/// Every mount in `argv` after `from` whose destination is `target` or
+/// holds it: a mount there would cover the mask.
+fn covering_after(argv: &[String], from: usize, target: &Path) -> Vec<String> {
+    let mut covering = Vec::new();
+    for (at, word) in argv.iter().enumerate().skip(from + 1) {
+        let flag = argv[at - 1].as_str();
+        let destination = matches!(flag, "--tmpfs" | "--dir")
+            || (at >= 2
+                && matches!(
+                    argv[at - 2].as_str(),
+                    "--bind"
+                        | "--ro-bind"
+                        | "--bind-try"
+                        | "--ro-bind-try"
+                        | "--bind-fd"
+                        | "--ro-bind-fd"
+                ));
+        if destination && target.starts_with(word) {
+            covering.push(word.clone());
+        }
+    }
+    covering
+}
+
+/// A library's worktree, its run state `.forge` in it, and an adopter's,
+/// its `.brokkr/state`: in each the box masks both seat scratch roots with
+/// an empty 0700 tmpfs, once the worktree and every pin of the chain to the
+/// artifact root are mounted, and nothing mounted after either covers it.
+/// Removal control: drop `Masked::mask`'s loop in `mount_binds`, and both
+/// layouts' roots go unmasked.
+#[test]
+fn both_layouts_run_state_seat_scratch_roots_are_masked_after_every_writable_mount() {
+    for state in [".forge", ".brokkr/state"] {
+        let (_dir, state, argv) = masked_box(state, &HandsSpec::default());
+        let argv = argv.unwrap();
+        let work = state.ancestors().find(|at| at.ends_with("work")).unwrap();
+        let worktree = (argv.windows(3))
+            .position(|words| {
+                ["--bind", "--bind-fd"].contains(&words[0].as_str()) && Path::new(&words[2]) == work
+            })
+            .expect("the worktree is bound read-write");
+        for root in [SESSIONS, SEAT_SCRATCH].map(|root| state.join(root)) {
+            let at = masked_at(&argv, &root).unwrap_or_else(|| panic!("{root:?}: {argv:?}"));
+            assert!(at > worktree, "{root:?} is masked after the worktree");
+            let covering = covering_after(&argv, at, &root);
+            assert_eq!(covering, Vec::<String>::new(), "{argv:?}");
+        }
+    }
+}
+
+/// A writable bind that is a seat scratch root, lies in one, or resolves
+/// into one through a link refuses, typed, before anything is mounted; the
+/// same bind read-only mounts, and is masked over like the rest of the
+/// root. Removal control: drop `Masked::outside`, and the writable binds
+/// mount.
+#[test]
+fn a_writable_bind_in_a_run_states_seat_scratch_root_refuses_by_type() {
+    let (dir, root, work) = fixture();
+    let state = work.join(".forge");
+    for made in ["hands/s/call", "scratch", "artifacts"] {
+        std::fs::create_dir_all(state.join(made)).unwrap();
+    }
+    let linked = root.join("linked");
+    std::os::unix::fs::symlink(state.join("hands/s"), &linked).unwrap();
+    let canonical = |root: &str| state.join(root).canonicalize().unwrap();
+    for (bind, at) in [
+        (state.join("hands"), canonical("hands")),
+        (state.join("hands/s/call"), canonical("hands")),
+        (state.join("scratch"), canonical("scratch")),
+        (linked.clone(), canonical("hands")),
+    ] {
+        let spec = tmpdir::one_bind(bind.to_str().unwrap(), BindMode::Rw);
+        let reach = sealed(&spec, &work, &root.join("home"));
+        let refused =
+            boxed_from(&spec, &work, &state.join("artifacts"), &reach, &root).unwrap_err();
+        let refused = refused
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<BindRefused>());
+        let masked = BindRefused::Masked {
+            bind: bind.display().to_string(),
+            root: at,
+        };
+        assert_eq!(refused, Some(&masked), "{}", bind.display());
+    }
+    let spec = tmpdir::one_bind(state.join("hands/s").to_str().unwrap(), BindMode::Ro);
+    let reach = sealed(&spec, &work, &root.join("home"));
+    let argv = boxed_from(&spec, &work, &state.join("artifacts"), &reach, &root).unwrap();
+    assert!(
+        masked_at(&argv, &state.join(SESSIONS)).is_some(),
+        "{argv:?}"
+    );
+    let refused = BindRefused::Masked {
+        bind: "b".to_string(),
+        root: dir.path().join("r"),
+    };
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "hands.binds entry 'b' lies in the run state's seat scratch root '{}', which no box \
+             may write",
+            dir.path().join("r").display()
+        )
+    );
+}
+
+/// An artifact root that is not a run state's `artifacts` anchors no
+/// session and refuses the box, typed, in its own words; the engine's
+/// spelling names its parent.
+#[test]
+fn an_artifact_root_that_is_no_run_states_refuses_the_box() {
+    let (_dir, root, work) = fixture();
+    let elsewhere = root.join("evidence");
+    std::fs::create_dir(&elsewhere).unwrap();
+    let spec = HandsSpec::default();
+    let reach = sealed(&spec, &work, &root.join("home"));
+    let refused = boxed_from(&spec, &work, &elsewhere, &reach, &root).unwrap_err();
+    let refused = refused
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<Misplaced>());
+    let unanchored = Misplaced::Unanchored {
+        artifacts: elsewhere.clone(),
+    };
+    assert_eq!(refused, Some(&unanchored));
+    assert_eq!(
+        unanchored.to_string(),
+        format!(
+            "hands artifact root '{}' is not the 'artifacts' directory of a run state, so no run \
+             state anchors the box's session tree",
+            elsewhere.display()
+        )
+    );
+    assert_eq!(
+        run_state(&root.join("state/artifacts")),
+        Ok(root.join("state").as_path())
+    );
+    let relative = Path::new("state/artifacts");
+    let refused = Err(Misplaced::Unanchored {
+        artifacts: relative.to_path_buf(),
+    });
+    assert_eq!(run_state(relative), refused);
+}
+
+/// What a seat tries on the anchor's chain from inside the box: in each
+/// seat scratch root it makes a file and a directory and removes the tree
+/// standing there; then it renames and removes the root itself, and renames
+/// the anchor. Each rename or removal that took prints its name.
+fn chain_script(state: &Path) -> String {
+    let state = state.display();
+    format!(
+        "for r in {SESSIONS} {SEAT_SCRATCH}; do \
+           touch '{state}'/$r/made; mkdir '{state}'/$r/dir; rm -rf '{state}'/$r/tree; \
+           mv '{state}'/$r '{state}'/$r.moved 2>/dev/null && echo moved-$r; \
+           rm -rf '{state}'/$r 2>/dev/null; [ -d '{state}'/$r ] || echo removed-$r; \
+         done 2>/dev/null; \
+         mv '{state}' '{state}.moved' 2>/dev/null && echo moved-anchor; \
+         rm -rf '{state}' 2>/dev/null; [ -d '{state}' ] || echo removed-anchor; echo end"
+    )
+}
+
+/// #1091 ar9, Q3: a real boxed call, in both layouts, cannot create,
+/// rename or remove anything in its run state's chain. A seat that tries
+/// every one ([`chain_script`]) changes only the mask: on the host each
+/// seat scratch root still holds just the tree that stood there, its file
+/// unchanged, and the anchor and both roots stand where they stood.
+/// Removal control: drop `Masked::mask`'s loop in `mount_binds`, and the
+/// seat removes both trees and makes its own entries on the host.
+#[test]
+fn a_boxed_seat_changes_nothing_in_its_run_states_chain() {
+    if !can_create_namespace() {
+        return skip_boundary_proof(
+            boundary_evidence_required(),
+            "this environment cannot create a bubblewrap namespace",
+        );
+    }
+    for layout in [".forge", ".brokkr/state"] {
+        let (_dir, root, work) = fixture();
+        git(&work, &["init", "-q"]);
+        let state = work.join(layout);
+        std::fs::create_dir_all(state.join("artifacts")).unwrap();
+        for made in [SESSIONS, SEAT_SCRATCH] {
+            std::fs::create_dir_all(state.join(made).join("tree")).unwrap();
+            std::fs::write(state.join(made).join("tree/held"), "engine's").unwrap();
+            let perms = std::fs::Permissions::from_mode(0o700);
+            std::fs::set_permissions(state.join(made), perms).unwrap();
+        }
+        let spec = HandsSpec::default();
+        let reach = sealed(&spec, &work, &root.join("home"));
+        let (scratch, session) = (root.join("scratch"), root.join("session"));
+        let (artifacts, script) = (state.join("artifacts"), chain_script(&state));
+        let ran = execute_in(
+            &require_bwrap().unwrap(),
+            &spec,
+            &work,
+            &artifacts,
+            &reach,
+            &scratch,
+            &session,
+            &[],
+            &script,
+            Duration::from_secs(30),
+        )
+        .unwrap();
+        assert_eq!(
+            (ran.exit_code, ran.stdout.as_str()),
+            (0, "end\n"),
+            "{layout}: {}",
+            ran.render()
+        );
+        for made in [SESSIONS, SEAT_SCRATCH] {
+            let names = std::fs::read_dir(state.join(made)).unwrap();
+            let names: Vec<_> = names.map(|entry| entry.unwrap().file_name()).collect();
+            assert_eq!(names, ["tree"], "{layout}: {made}");
+            let held = std::fs::read_to_string(state.join(made).join("tree/held")).unwrap();
+            assert_eq!(held, "engine's", "{layout}: {made}");
+        }
+        for moved in [SESSIONS, SEAT_SCRATCH].map(|root| state.join(format!("{root}.moved"))) {
+            assert!(!moved.exists(), "{layout}: {}", moved.display());
+        }
+    }
+}
 
 /// A placed session stands in its run state's session root, and its
 /// placement makes the chain the engine's alone: both seat scratch roots,

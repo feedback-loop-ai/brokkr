@@ -38,6 +38,18 @@ impl Namespace {
         self.made("--tmpfs", target);
     }
 
+    /// An empty 0700 tmpfs over `target`, a run state's seat scratch root
+    /// the box shows: what lies beneath is hidden, and the mount point
+    /// cannot be renamed or removed from inside the box (#1091 ar8, P1).
+    pub(in crate::hands) fn mask(&mut self, target: &str) {
+        if !self.admits(target) {
+            return;
+        }
+        self.targets.push(PathBuf::from(target));
+        self.argv
+            .extend(["--perms", "0700", "--tmpfs", target].map(String::from));
+    }
+
     /// Mount the call's private tmp, `host`, at `/tmp`; every mount after
     /// it passes the one destination check ([`Namespace::admits`]).
     pub(in crate::hands) fn private_tmp(&mut self, host: &Path) {

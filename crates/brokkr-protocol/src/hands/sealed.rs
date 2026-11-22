@@ -51,6 +51,9 @@ pub use hidden::{store_place, UNHIDDEN_STORE};
 /// Each source opened at the box's last observation, to mount (U8k).
 mod opened;
 use opened::Expected;
+/// The run state's seat scratch roots, masked from every workspace box.
+mod masked;
+pub(in crate::hands) use masked::Masked;
 #[cfg(test)]
 pub(super) use opened::OPENED;
 pub(super) use opened::{beneath, Beneath};
@@ -305,10 +308,13 @@ fn source(path: &Path) -> Source {
 /// ([`Hidden::confirm`]). Each bind's destination is its spelling expanded
 /// under the sealed HOME, computed once ([`destination`]) and refused
 /// before anything is mounted where it is not one the box may mount
-/// ([`BindRefused`], #1091).
+/// ([`BindRefused`], #1091). A writable bind lying in a run state's seat
+/// scratch root refuses, and once every writable mount and pin is made,
+/// each such root the worktree or a read-write bind shows is masked
+/// ([`Masked`], #1091 ar8, P1).
 pub(super) fn mount_binds(
     namespace: &mut Namespace,
-    protected: &mut Protected,
+    (protected, masked): (&mut Protected, &Masked),
     spec: &HandsSpec,
     sealed: &Sealed,
     seen: (&Path, Option<&Path>),
@@ -322,10 +328,15 @@ pub(super) fn mount_binds(
     let store = Hidden::observe(spec, sealed, seen, root)?;
     store.pin_worktree(namespace);
     let binds = spec.binds.iter().zip(&sealed.binds).zip(hosts);
+    let mut shown = vec![(sealed.worktree().to_path_buf(), seen.0.to_path_buf())];
     for (index, ((bind, source), (host, masks))) in binds.enumerate() {
         let from = &source.path;
         if bind.mode != BindMode::Ro {
             protected.exclude(&host)?;
+            (masked.outside(&bind.path, [from, &host])).map_err(std::io::Error::other)?;
+        }
+        if bind.mode == BindMode::Rw {
+            shown.push((from.clone(), host.clone()));
         }
         let target = namespace_path(&host);
         match bind.mode {
@@ -341,6 +352,9 @@ pub(super) fn mount_binds(
         for (_, at) in masked.filter(|(name, _)| from.join(name).exists()) {
             namespace.mount(Mount::RoBind, Path::new("/dev/null"), &namespace_path(at));
         }
+    }
+    for (source, at) in &shown {
+        masked.mask(namespace, source, at);
     }
     store.hide(namespace);
     Ok(store)
@@ -388,6 +402,15 @@ pub(crate) enum BindRefused {
         .0.display()
     )]
     Emitted(PathBuf),
+    /// A writable bind that lies in a run state's seat scratch root, which
+    /// every box masks: through it a seat could change a session's tree or
+    /// an unboxed seat's (#1091 ar8, P1).
+    #[error(
+        "hands.binds entry '{bind}' lies in the run state's seat scratch root '{}', which no box \
+         may write",
+        .root.display()
+    )]
+    Masked { bind: String, root: PathBuf },
 }
 
 /// A destination the box emits for itself after its private `/tmp`,

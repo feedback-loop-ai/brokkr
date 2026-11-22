@@ -424,7 +424,7 @@ fn a_linked_call_scratch_refuses_the_box_and_leaves_its_target_alone() {
 }
 
 /// A spec of the one bind `path`, at `mode`.
-fn one_bind(path: &str, mode: BindMode) -> HandsSpec {
+pub(super) fn one_bind(path: &str, mode: BindMode) -> HandsSpec {
     let bind = Bind {
         path: path.to_string(),
         mode,
@@ -626,7 +626,7 @@ fn every_destination_the_box_mounts_after_its_private_tmp_was_checked() {
     let (_dir, root, work) = fixture();
     super::git(&work, &["init", "-q"]);
     let (tools, pad, layer) = (root.join("tools"), root.join("pad"), root.join("layer"));
-    for made in [&tools, &pad, &layer, &work.join(".forge/runs")] {
+    for made in [&tools, &pad, &layer, &work.join(".forge/artifacts")] {
         std::fs::create_dir_all(made).unwrap();
     }
     std::fs::write(layer.join("secret"), "").unwrap();
@@ -635,7 +635,7 @@ fn every_destination_the_box_mounts_after_its_private_tmp_was_checked() {
         {"path": layer, "mode": "overlay", "mask": ["secret"]}
     ]}));
     let reach = sealed(&spec, &work, &root.join("home"));
-    let artifacts = work.join(".forge/runs");
+    let artifacts = work.join(".forge/artifacts");
     let boxed = held_from(&spec, &work, &artifacts, &reach, &root).unwrap();
     let argv = boxed.argv();
     let tmp = (argv.windows(3))
