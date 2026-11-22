@@ -405,9 +405,11 @@ fn boxed_attacker() {
         .as_object()
         .is_some_and(|map| !map.is_empty());
     let reach = serde_json::from_str(&flag("--reach")).unwrap();
-    let tmp = std::env::temp_dir();
+    // Anchored in the artifact root's run state, as `brokkr hands exec`
+    // places it, whatever the engine's `TMPDIR` (#1091 ar8, P1).
+    let state = brokkr_protocol::hands::run_state(&artifacts).unwrap();
     let ignored = crate::places::git_ignored;
-    let placed = brokkr_protocol::hands::Placement::of(&tmp, &work, ignored);
+    let placed = brokkr_protocol::hands::Placement::of(state, &work, ignored);
     let (placed, inner) = (placed.unwrap(), &argv[inner..]);
     let ran =
         brokkr_protocol::hands::run_boxed(&spec, &work, &placed, &artifacts, &reach, None, inner);
