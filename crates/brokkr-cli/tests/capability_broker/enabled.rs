@@ -220,7 +220,6 @@ struct Ended {
     cause: Option<String>,
 }
 
-/// Write `text` at `path`, making its directories.
 /// A fresh repository at `repo` that ignores its run state, as the library
 /// ignores `.forge/` and an adopter's folder `state/` (#1091 ar9, Q2):
 /// every box call's session tree stands there, and placement admits no
@@ -234,6 +233,7 @@ fn ignoring_run_state(repo: &Path) {
     );
 }
 
+/// Write `text` at `path`, making its directories.
 fn put(path: &Path, text: impl AsRef<[u8]>) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
