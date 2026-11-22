@@ -221,6 +221,19 @@ struct Ended {
 }
 
 /// Write `text` at `path`, making its directories.
+/// A fresh repository at `repo` that ignores its run state, as the library
+/// ignores `.forge/` and an adopter's folder `state/` (#1091 ar9, Q2):
+/// every box call's session tree stands there, and placement admits no
+/// unignored one inside the worktree. The rules are the repository's own,
+/// so the worktree holds no file the fixture did not write.
+fn ignoring_run_state(repo: &Path) {
+    crate::brokkr_folder::git(repo, &["init", "-q"]);
+    put(
+        &repo.join(".git/info/exclude"),
+        "/.forge/\n/.brokkr/state/\n",
+    );
+}
+
 fn put(path: &Path, text: impl AsRef<[u8]>) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, text).unwrap();
@@ -264,7 +277,7 @@ impl World {
         chmod(&base.join("home"), 0o700);
         chmod(&base.join("tmp"), 0o700);
         let repo = base.join("repo");
-        crate::brokkr_folder::git(&repo, &["init", "-q"]);
+        ignoring_run_state(&repo);
         // One world at a time: each attempt surveys and reobserves the host's
         // whole system set, unpruned (SD4), within the shared 30 s startup
         // bound, and a loaded host's concurrent surveys outlast it.

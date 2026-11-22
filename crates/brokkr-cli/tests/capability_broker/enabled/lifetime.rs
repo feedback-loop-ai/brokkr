@@ -42,7 +42,7 @@ impl<'w> Second<'w> {
     fn new(world: &'w World, writes: &Path) -> Second<'w> {
         let repo = world.base.join("second");
         std::fs::create_dir(&repo).unwrap();
-        crate::brokkr_folder::git(&repo, &["init", "-q"]);
+        super::ignoring_run_state(&repo);
         let signals = world.base.join("signals");
         std::fs::create_dir(&signals).unwrap();
         let (live, release) = (signals.join("second-live"), signals.join("second-go"));
