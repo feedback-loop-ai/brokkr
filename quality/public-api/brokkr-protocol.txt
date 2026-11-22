@@ -555,6 +555,8 @@ pub fn brokkr_protocol::hands::ServerBox::writers(&self) -> core::option::Option
 impl brokkr_protocol::hands::ServerBox
 pub fn brokkr_protocol::hands::ServerBox::launchers() -> alloc::vec::Vec<std::path::PathBuf>
 impl brokkr_protocol::hands::ServerBox
+pub fn brokkr_protocol::hands::ServerBox::prepare_placed(&brokkr_protocol::hands::ServerProgram, &brokkr_protocol::hands::ServerProfile<'_>, &dyn core::ops::function::Fn(&std::path::Path, &str) -> core::io::error::Result<bool>) -> core::result::Result<brokkr_protocol::hands::ServerBox, brokkr_protocol::broker::Refusal>
+impl brokkr_protocol::hands::ServerBox
 pub fn brokkr_protocol::hands::ServerBox::provision(&brokkr_protocol::hands::ServerProgram, &brokkr_protocol::hands::ServerProfile<'_>) -> core::result::Result<brokkr_protocol::broker::Sources, brokkr_protocol::broker::Refusal>
 pub struct brokkr_protocol::hands::ServerEntry
 pub struct brokkr_protocol::hands::ServerProfile<'a>

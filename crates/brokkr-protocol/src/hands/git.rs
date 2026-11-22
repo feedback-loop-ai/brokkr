@@ -92,14 +92,21 @@ pub(super) fn git_identity(workdir: &Path) -> Vec<(String, String)> {
 /// checkout whose metadata Git finds otherwise, would answer wrongly.
 /// `None` only where Git answers nothing and no `.git` entry stands at
 /// `workdir` or above it: no repository, so the workdir is its own
-/// worktree. Where one stands and Git cannot answer, its words are the
-/// refusal; nothing is guessed.
+/// worktree, and where Git answers that it is in none, as inside Git's own
+/// metadata (a `.git` directory, which a seat's reach may name): no
+/// worktree holds it. Where one stands and Git cannot answer, its words are
+/// the refusal; nothing is guessed.
 pub(super) fn toplevel(workdir: &Path) -> Result<Option<PathBuf>, String> {
-    let answered = Command::new("git")
-        .args(["rev-parse", "--show-toplevel"])
-        .current_dir(workdir)
-        .output()
-        .ok();
+    let ask = |question: &str| {
+        let mut asked = Command::new("git");
+        asked.args(["rev-parse", question]).current_dir(workdir);
+        asked.output().ok()
+    };
+    let inside = ask("--is-inside-work-tree");
+    if inside.is_some_and(|out| out.status.success() && out.stdout.starts_with(b"false")) {
+        return Ok(None);
+    }
+    let answered = ask("--show-toplevel");
     match answered.as_ref().filter(|out| out.status.success()) {
         Some(out) => Ok(Some(PathBuf::from(
             String::from_utf8_lossy(&out.stdout).trim_end_matches('\n'),

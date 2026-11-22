@@ -626,7 +626,7 @@ impl ServerBox {
         #[cfg(target_os = "linux")]
         return ServerBox::prepare_with(program, profile, &sources::Host::live());
         #[cfg(not(target_os = "linux"))]
-        ServerBox::prepared(program, profile, |_, _| Err(Refusal::Unavailable))
+        ServerBox::prepared(program, profile, |_, _| Err(Refusal::Unavailable), None)
     }
 
     /// [`ServerBox::prepare`] with `host` standing for this host's facts,
@@ -636,6 +636,18 @@ impl ServerBox {
         program: &ServerProgram,
         profile: &ServerProfile<'_>,
         host: &sources::Host<'_>,
+    ) -> Result<ServerBox, Refusal> {
+        ServerBox::observed_with(program, profile, host, None)
+    }
+
+    /// [`ServerBox::prepare_with`], its identity tree placed where `asker`
+    /// is Git's ([`ServerBox::prepare_placed`], #1091 ar7).
+    #[cfg(target_os = "linux")]
+    fn observed_with(
+        program: &ServerProgram,
+        profile: &ServerProfile<'_>,
+        host: &sources::Host<'_>,
+        asker: identity::Asker<'_>,
     ) -> Result<ServerBox, Refusal> {
         let launcher = std::cell::Cell::new(None);
         let observe = |namespace: &Namespace, made: Option<&Path>| {
@@ -648,7 +660,7 @@ impl ServerBox {
             });
             Ok((observed?, launcher.take()))
         };
-        ServerBox::prepared(program, profile, observe)
+        ServerBox::prepared(program, profile, observe, asker)
     }
 
     /// The box, `observe` reading the namespace and the directory its
@@ -658,6 +670,7 @@ impl ServerBox {
         program: &ServerProgram,
         profile: &ServerProfile<'_>,
         observe: impl FnOnce(&Namespace, Option<&Path>) -> Result<Launchable, Refusal>,
+        asker: identity::Asker<'_>,
     ) -> Result<ServerBox, Refusal> {
         let (network, resolver) = match profile.network {
             Network::Isolated => (false, Resolver::Files),
@@ -667,13 +680,13 @@ impl ServerBox {
         namespace.program_with(&program.tree, &program.executable, on_host)?;
         namespace.mount_in_place(Mount::RoBind, profile.bootstrap);
         namespace.resolving(resolver);
-        // The identity's places are checked now; its sources lie in a
-        // tree `Session::create` makes under `temporary` once reach clears.
+        // The identity's places are checked now; its sources lie in a tree
+        // made under `temporary`, placed, once reach clears (#1091 ar7).
         let places = generated(resolver).map(|(name, _)| PathBuf::from(identity_target(name)));
         let planned = [&namespace.paths[..], &places[..]].concat();
         let temporary = std::env::temp_dir();
         clear(program, &planned, &temporary, profile.reach)?;
-        let identity = identity(profile.bootstrap, resolver);
+        let identity = identity(profile, resolver, asker);
         let made = identity.as_ref().ok().map(|(_, etc)| etc.clone());
         if let Some(etc) = &made {
             namespace.generated_in(etc, resolver);
