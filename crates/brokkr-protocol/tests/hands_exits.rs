@@ -16,11 +16,13 @@ mod env_guard;
 use brokkr_protocol::hands::{execute_in, git_facts, run_boxed, run_boxed_in, seal, Sealed};
 use brokkr_protocol::hands::{GitFacts, HandsSpec, Placement};
 
-/// The engine's temporary directory placed for a box over `work`, which
-/// it stands outside: Git is never asked, and would answer "not ignored".
-fn placed(work: &Path) -> Placement {
+/// The run state `state` placed for a box over `work`, which it stands
+/// outside: Git is never asked, and would answer "not ignored". The state
+/// is the test's own, so the session root made in it is the engine's uid's
+/// (#1091 ar8, P1), whatever the host's `TMPDIR`.
+fn placed(state: &Path, work: &Path) -> Placement {
     let unasked = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(false);
-    Placement::of(&std::env::temp_dir(), work, unasked).unwrap()
+    Placement::of(state, work, unasked).unwrap()
 }
 use env_guard::EnvGuard;
 use std::os::unix::fs::PermissionsExt;
@@ -124,13 +126,15 @@ fn a_box_killed_by_a_signal_reports_minus_one() {
 fn run_boxed_returns_the_exit_code_of_the_box() {
     let mut env = EnvGuard::lock();
     let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
     env.set("PATH", stand_ins(dir.path(), 1));
     let (artifacts, reach) = (artifact_root(dir.path()), sealed(dir.path()));
+    let placement = placed(&state.path().join("state"), dir.path());
     let run = |text: &str| {
         run_boxed(
             &HandsSpec::default(),
             dir.path(),
-            &placed(dir.path()),
+            &placement,
             &artifacts,
             &reach,
             None,
@@ -143,10 +147,12 @@ fn run_boxed_returns_the_exit_code_of_the_box() {
 }
 
 /// A session tree that cannot be made refuses the box before it spawns
-/// (#415). The engine's `TMPDIR` stands outside the worktree, so the
-/// worktree refusal (#1091) is not what answers. It is a plain file, so
-/// the placement, which holds the directory it resolved open, refuses it
-/// in its own words before any session entry is made (#1091 ar4).
+/// (#415). The run state stands outside the worktree, so the worktree
+/// refusal (#1091) is not what answers. It is a plain file: the placement,
+/// which holds its parent and makes nothing, admits it, and the session
+/// the box would run in refuses when it enters the run state as its
+/// anchor (#1091 ar8, P1). The stand-in box is never reached, and the file
+/// is left as it was.
 #[test]
 fn run_boxed_refuses_when_its_session_cannot_be_made() {
     let mut env = EnvGuard::lock();
@@ -155,15 +161,21 @@ fn run_boxed_refuses_when_its_session_cannot_be_made() {
     env.set("PATH", stand_ins(dir.path(), 1));
     let file = outside.path().join("not-a-directory");
     std::fs::write(&file, "").unwrap();
-    env.set("TMPDIR", &file);
     let unasked = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(false);
-    let refused = Placement::of(&file, dir.path(), unasked).unwrap_err();
+    let placement = Placement::of(&file, dir.path(), unasked).unwrap();
+    let (artifacts, reach) = (artifact_root(dir.path()), sealed(dir.path()));
+    let refused = run_boxed(
+        &HandsSpec::default(),
+        dir.path(),
+        &placement,
+        &artifacts,
+        &reach,
+        None,
+        &command("0"),
+    );
     assert_eq!(
-        refused.to_string(),
-        format!(
-            "hands temporary directory '{}' cannot be resolved: Not a directory (os error 20)",
-            file.display()
-        )
+        refused,
+        Err("hands session: Not a directory (os error 20)".to_string())
     );
     assert!(std::fs::metadata(&file).unwrap().is_file(), "nothing made");
 }
