@@ -59,17 +59,26 @@ use crate::tree;
 /// component, and owned by the engine's uid; one group or other may write
 /// is narrowed, not refused, and the narrowing is the anchor's to report.
 ///
-/// The trust that remains: what stands above the anchor is its caller's,
-/// as named: the library's `.forge` or an adopter's `.brokkr/state` for
-/// the unboxed seat tree, the engine's temporary directory for a box's
-/// session. The anchor and every parent below it are owned by the
-/// engine's uid and writable by no one else, so only that uid can replace
-/// an entry the walk made. A box mounts the very directories the walk
-/// returned, so no replacement reaches it. An unboxed seat is handed
-/// their paths, held to the walk's directories once more just before its
-/// spawn ([`unchanged`]); after the spawn it runs with the engine uid's
-/// own authority, outside any box (decision 0046 ruling 4), and what that
-/// uid does to its own tree is not this walk's to prevent.
+/// The boundary below the chain (#1091 ar8, P1 and P2). The defended
+/// writers are other uids and the boxed seat; a process of the engine's
+/// own uid outside the box already holds the engine's authority and is its
+/// trust root (decision 0046 ruling 4; decision 0111, S1). Every seat
+/// scratch tree, a box call's session, its call scratch and overlay layers
+/// and the unboxed seat tree, stands only below the engine's run-state
+/// anchor, the library's `.forge` or an adopter's `.brokkr/state`, in its
+/// `hands` or `scratch` root. The anchor and every directory below it are
+/// the engine's and writable by no other uid, so no other uid can create,
+/// rename or remove an entry there; and every workspace box covers both
+/// roots with an empty tmpfs wherever a writable mount shows them, so no
+/// boxed seat can either. A path below that chain, handed to bubblewrap
+/// (the overlay's upper and work directories) or to an unboxed seat (its
+/// HOME, TMPDIR, TMP and TEMP), therefore names an entry no defended writer
+/// can change between the last look before the spawn ([`unchanged`], the
+/// one final admission both paths take) and its use. The broker's server
+/// identity tree is not yet below that chain: it is its own slice's
+/// (#1091 ar9, Q5). After the spawn an unboxed seat runs with the engine
+/// uid's own authority, outside any box, and what that uid does to its own
+/// tree is not this walk's to prevent.
 pub fn private_dir(anchor: &Anchor, below: &Path, existing: Existing) -> std::io::Result<OwnedFd> {
     walk(anchor.as_fd(), anchor.path(), below, existing)
 }

@@ -1,7 +1,11 @@
 //! #1091 ar8, P1: every seat scratch tree stands below the run state, in
 //! its session and seat scratch roots, and every workspace box masks each
 //! root a writable mount shows, so no boxed seat creates, renames or
-//! removes anything there.
+//! removes anything there; P2: below that chain, no other uid and no boxed
+//! seat can change an entry between the last look and use.
+
+use std::os::fd::AsFd;
+use std::os::unix::fs::MetadataExt;
 
 use super::*;
 use crate::hands::sealed::BindRefused;
@@ -257,6 +261,112 @@ fn a_boxed_seat_changes_nothing_in_its_run_states_chain() {
         for moved in [SESSIONS, SEAT_SCRATCH].map(|root| state.join(format!("{root}.moved"))) {
             assert!(!moved.exists(), "{layout}: {}", moved.display());
         }
+    }
+}
+
+/// The modes of `leaf` and every directory above it up to `top`, each with
+/// its owner, as a uid other than the engine's would meet them.
+fn chain_from(top: &Path, leaf: &Path) -> Vec<(PathBuf, u32, u32)> {
+    let chain = leaf.ancestors().take_while(|at| at.starts_with(top));
+    chain
+        .map(|at| {
+            let meta = std::fs::symlink_metadata(at).unwrap();
+            (
+                at.to_path_buf(),
+                meta.uid(),
+                meta.permissions().mode() & 0o7777,
+            )
+        })
+        .collect()
+}
+
+/// #1091 ar8, P2, the boundary below the chain, against another uid: a run
+/// state whose seat scratch roots stood open to every user (0777, as
+/// `create_dir_all` leaves them under umask 000) is closed before any tree
+/// is made, so at the last look before use ([`unchanged`]) every directory
+/// from the run state down to a call's private tmp is the engine's and
+/// writable by no other uid, which then can change nothing there before
+/// use. Removal control: skip narrowing the session root in
+/// `Session::placed` (`Existing::Keep`), and the root stays 0777 in the
+/// chain.
+#[test]
+fn another_uid_can_write_nothing_in_the_chain_at_the_last_look() {
+    let (_dir, root, work) = fixture();
+    let state = root.join("state");
+    for open in [SESSIONS, SEAT_SCRATCH] {
+        std::fs::create_dir_all(state.join(open)).unwrap();
+        std::fs::set_permissions(state.join(open), std::fs::Permissions::from_mode(0o777)).unwrap();
+    }
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o777)).unwrap();
+    let unasked = |_: &Path, _: &str| -> Result<bool, &'static str> { panic!("outside") };
+    let placement = Placement::of(&state, &work, unasked).unwrap();
+    let session = Session::placed("test", &placement).unwrap();
+    let anchor = session.anchor().unwrap();
+    let below = Path::new("call/tmp");
+    let held = private_dir(&anchor, below, Existing::Narrow).unwrap();
+    unchanged(&anchor, below, held.as_fd()).unwrap();
+    let engine = rustix::process::geteuid().as_raw();
+    let leaf = session.path().join(below);
+    let chain = chain_from(&state, &leaf);
+    assert_eq!(chain.len(), 5, "{chain:?}");
+    for (at, owner, mode) in chain {
+        assert_eq!(
+            (owner, mode & 0o022),
+            (engine, 0),
+            "{}: {mode:o}",
+            at.display()
+        );
+        let narrowed = if at == state { 0o755 } else { 0o700 };
+        assert_eq!(mode, narrowed, "{}", at.display());
+    }
+    let scratch = std::fs::metadata(state.join(SEAT_SCRATCH)).unwrap();
+    assert_eq!(scratch.permissions().mode() & 0o7777, 0o700);
+}
+
+/// #1091 ar8, P2, the boundary below the chain, against the boxed seat: a
+/// real box call over a worktree that holds its run state, placed there as
+/// production places it ([`run_boxed`]), shows its seat both seat scratch
+/// roots empty, so the seat reaches neither its own session tree, its call
+/// scratch nor its overlay layers by any name between the last look and
+/// use; a rename or mode change it tries there lands on the mask, and the
+/// session's own removal, which refuses a tree its name no longer reaches,
+/// leaves the session root empty. Removal control: drop `Masked::mask`'s
+/// loop in `mount_binds`, and the seat lists its session tree.
+#[test]
+fn the_boxed_seat_reaches_nothing_of_its_own_session_by_name() {
+    if !can_create_namespace() {
+        return skip_boundary_proof(
+            boundary_evidence_required(),
+            "this environment cannot create a bubblewrap namespace",
+        );
+    }
+    let (_dir, root, work) = fixture();
+    git(&work, &["init", "-q"]);
+    let state = work.join(".forge");
+    std::fs::create_dir_all(state.join("artifacts")).unwrap();
+    let (spec, seen) = (HandsSpec::default(), root.join("seen"));
+    let reach = sealed(&spec, &work, &root.join("home"));
+    let ignored =
+        |_: &Path, rel: &str| -> Result<bool, &'static str> { Ok(rel.starts_with(".forge/")) };
+    let placement = Placement::of(&state, &work, ignored).unwrap();
+    let (s, report) = (state.display(), work.join("seen"));
+    let script = format!(
+        "ls -A '{s}/{SESSIONS}' '{s}/{SEAT_SCRATCH}' > '{r}'; \
+         for e in '{s}/{SESSIONS}'/* '{s}/{SEAT_SCRATCH}'/*; do \
+           [ -e \"$e\" ] && chmod 777 \"$e\" && mv \"$e\" \"$e.moved\" && echo \"$e\" >> '{r}'; \
+         done; true",
+        r = report.display()
+    );
+    let command = ["sh".to_string(), "-c".to_string(), script];
+    let artifacts = state.join("artifacts");
+    let ran = run_boxed(&spec, &work, &placement, &artifacts, &reach, None, &command).unwrap();
+    assert_eq!(ran, 0);
+    std::fs::rename(&report, &seen).unwrap();
+    let listed = format!("{s}/{SESSIONS}:\n\n{s}/{SEAT_SCRATCH}:\n");
+    assert_eq!(std::fs::read_to_string(&seen).unwrap(), listed);
+    for root in [SESSIONS, SEAT_SCRATCH] {
+        let left = std::fs::read_dir(state.join(root)).unwrap().count();
+        assert_eq!(left, 0, "{root}: the session removed itself, nothing moved");
     }
 }
 
