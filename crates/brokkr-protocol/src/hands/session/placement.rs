@@ -15,7 +15,7 @@ use std::fmt::Display;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
 
-use rustix::fs::Mode;
+use rustix::fs::{Mode, OFlags};
 use thiserror::Error;
 
 /// The proof that a temporary directory is placed where no seat's change
@@ -118,6 +118,14 @@ impl Placement {
         ignored: impl FnOnce(&Path, &str) -> Result<bool, E>,
     ) -> Result<Placement, Misplaced> {
         let (standing, rest) = resolved(tmp)?;
+        #[cfg(test)]
+        if let Some(step) = RESOLVED.with_borrow_mut(Option::take) {
+            step(&standing);
+        }
+        // Held before it is judged (#1091 ar7, B1): what is judged is the
+        // directory this descriptor reached, by the names it was reached by,
+        // no link among them, and what the session is made in.
+        let held = opened(&standing).map_err(|cause| unresolved(tmp, cause))?;
         let root = rest.iter().fold(standing.clone(), |at, name| at.join(name));
         let workdir = Proved::of(workdir)?;
         let (worktree, _) = resolved(worktree)?;
@@ -139,8 +147,6 @@ impl Placement {
                 }
             }
         }
-        let held = rustix::fs::open(&standing, super::DESCEND, Mode::empty())
-            .map_err(|errno| unresolved(tmp, super::said(errno)))?;
         Ok(Placement {
             root,
             held,
@@ -192,6 +198,35 @@ impl Proved {
             _ => Err(elsewhere()),
         }
     }
+}
+
+/// A test's step handed a path.
+#[cfg(test)]
+type Step = Box<dyn FnOnce(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// A test's step between the resolution of the longest existing
+    /// ancestor and its open, handed its resolved path: the window where an
+    /// open by name would reach whatever was put there since (#1091 ar7).
+    pub(in crate::hands) static RESOLVED: std::cell::RefCell<Option<Step>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `canonical`, the ancestor as it resolved, opened from `/` one name at a
+/// time, each in the descriptor of the one above and without following a
+/// link (#1091 ar7, B1): a link or anything not a directory put at any of
+/// its names since it resolved refuses, and the descriptor returned is the
+/// directory those names reach now.
+fn opened(canonical: &Path) -> std::io::Result<OwnedFd> {
+    let mut held = rustix::fs::open("/", super::DESCEND, Mode::empty()).map_err(super::said)?;
+    for component in canonical.components() {
+        if let Component::Normal(name) = component {
+            let flags = super::DESCEND | OFlags::NOFOLLOW;
+            held = rustix::fs::openat(&held, name, flags, Mode::empty()).map_err(super::said)?;
+        }
+    }
+    Ok(held)
 }
 
 /// The device and inode `path` resolves to.

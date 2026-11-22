@@ -284,8 +284,9 @@ fn a_call_whose_scratch_cannot_be_made_refuses_in_its_own_words() {
     let shut = root.join("session");
     std::fs::create_dir(&shut).unwrap();
     std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let held = crate::hands::Anchor::open(&shut).unwrap();
     let crate::hands::session::ScratchUnmade { path, cause } =
-        crate::hands::session::call_scratch(&shut).unwrap_err();
+        crate::hands::session::call_scratch(&held).unwrap_err();
     assert_eq!(path.parent(), Some(shut.as_path()));
     let name = path.file_name().unwrap().to_str().unwrap();
     assert!(name.starts_with("call-"), "{name}");

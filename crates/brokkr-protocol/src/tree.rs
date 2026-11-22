@@ -123,6 +123,86 @@ pub fn count_tree(tree: &Path) -> Result<Option<Counted>, TreeError> {
     walk(tree, false, same_device)
 }
 
+/// Why a tree held by its descriptors was not removed (#1091 ar7, B1).
+#[derive(Debug, Error)]
+pub(crate) enum Unheld {
+    /// What stands at the tree's name in its held parent is not the tree
+    /// held: it is left as it stands, never removed.
+    #[error(
+        "hands: '{}' is not the tree made and held there: something replaced it, and it is left \
+         as it stands",
+        path.display()
+    )]
+    Replaced { path: PathBuf },
+    /// The removal walk's own refusal.
+    #[error(transparent)]
+    Tree(#[from] TreeError),
+}
+
+/// A directory's identity as a held tree is compared by: its device and
+/// inode, one width on either host.
+pub(crate) fn identity_of(stat: &Stat) -> (u64, u64) {
+    (stat_device(stat), stat.st_ino)
+}
+
+/// Remove the tree `name` in the held directory `parent`, `tree` its path
+/// for the words, only while it is the directory `held` names by device
+/// and inode (#1091 ar7, B1): opened from that descriptor without following
+/// a link and checked before any entry is removed, and checked again at
+/// the moment its own name is unlinked. Its parent is never reached by a
+/// name. A link, a file or another directory standing there is
+/// [`Unheld::Replaced`], and nothing of it is touched; an absent one is
+/// `None`. The tree is made by its owner at 0700, so its root needs no
+/// unseal.
+pub(crate) fn remove_held(
+    parent: impl AsFd,
+    name: &OsStr,
+    tree: &Path,
+    held: (u64, u64),
+) -> Result<Option<u64>, Unheld> {
+    let root = match openat(&parent, name, dir_flags(), Mode::empty()) {
+        Ok(root) => root,
+        Err(Errno::NOENT) => return Ok(None),
+        Err(cause) => return Err(unopened(tree, cause)),
+    };
+    let stat = io(tree, fstat(&root))?;
+    holding(&stat, tree, held)?;
+    let mut walk = Walk::new(true);
+    walk.count(&stat);
+    descend(&root, tree, stat_device(&stat), &mut walk, &same_device)?;
+    holding(
+        &io(tree, statat(&parent, name, AtFlags::SYMLINK_NOFOLLOW))?,
+        tree,
+        held,
+    )?;
+    io(tree, unlinkat(&parent, name, AtFlags::REMOVEDIR))?;
+    Ok(Some(walk.finish().bytes))
+}
+
+/// Whether `found`, at `tree`, is the directory `held` names: the one
+/// check [`remove_held`] makes before it removes anything and again before
+/// it unlinks the tree's own name.
+fn holding(found: &Stat, tree: &Path, held: (u64, u64)) -> Result<(), Unheld> {
+    match identity_of(found) == held {
+        true => Ok(()),
+        false => Err(Unheld::Replaced {
+            path: tree.to_path_buf(),
+        }),
+    }
+}
+
+/// A held tree's root that would not open: a link or a file standing at
+/// its name is a replacement ([`link_errno`]'s two answers), anything else
+/// the walk's own refusal.
+fn unopened(tree: &Path, cause: Errno) -> Unheld {
+    match link_errno(cause) {
+        Errno::NOTDIR => Unheld::Replaced {
+            path: tree.to_path_buf(),
+        },
+        cause => io_error(tree, cause).into(),
+    }
+}
+
 /// The device a stat reports, as a u64 on either supported host: rustix's
 /// `st_dev` is a u64 on Linux and an i32 on macOS.
 #[cfg(target_os = "linux")]

@@ -478,7 +478,7 @@ pub brokkr_protocol::hands::Misplaced::Unresolved::cause: alloc::string::String
 pub brokkr_protocol::hands::Misplaced::Unresolved::path: std::path::PathBuf
 pub enum brokkr_protocol::hands::OverlayWrites<'a>
 pub brokkr_protocol::hands::OverlayWrites::Ram
-pub brokkr_protocol::hands::OverlayWrites::Session(&'a std::path::Path)
+pub brokkr_protocol::hands::OverlayWrites::Session(&'a brokkr_protocol::hands::Anchor)
 pub enum brokkr_protocol::hands::SessionError
 pub brokkr_protocol::hands::SessionError::Io(core::io::error::Error)
 pub brokkr_protocol::hands::SessionError::Lock

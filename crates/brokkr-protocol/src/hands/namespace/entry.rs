@@ -352,6 +352,7 @@ impl Namespace {
             targets: Vec::new(),
             binds: Vec::new(),
             covered: super::covered::Covered::default(),
+            layers: Vec::new(),
         }
     }
 }

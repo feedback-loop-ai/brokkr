@@ -27,10 +27,11 @@
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
+mod call;
 pub(crate) mod environment;
 mod evidence;
 mod git;
@@ -623,20 +624,32 @@ pub fn execute(
     session
         .placed_for(workdir)
         .map_err(|refused| refused.to_string())?;
+    // The call runs in the tree the session holds, only while its published
+    // name is still that tree, and its scratch is made there by the walk,
+    // owner-only whatever the umask, and removed there (#1091 ar3, ar4, ar7).
+    let held = io_context(session.anchor(), "session")?;
     let bwrap = require_bwrap_for(spec)?;
-    // The call's scratch is made by the walk from its session, the checked
-    // anchor, owner-only whatever the umask (#1091 ar3, ar4); its home and
-    // tmp are walked into it.
-    let session = session.path();
-    let scratch = session::call_scratch(session)?;
+    let scratch = session::call_scratch(&held)?;
     let identity = git_identity(workdir);
-    let result = execute_in(
-        &bwrap, spec, workdir, artifacts, sealed, &scratch, session, &identity, command, timeout,
-    );
-    let _ = crate::tree::remove_tree(&scratch);
+    let (at, call, writes) = (&held, scratch.below(), &held);
+    let bounded = call::Bounded {
+        spec,
+        workdir,
+        artifacts,
+        sealed,
+        at,
+        call,
+        writes,
+        identity: &identity,
+    };
+    let result = bounded.run(&bwrap, command, timeout);
+    scratch.remove(&held);
     result
 }
 
+/// [`execute`]'s seam by path, for a test that names its own scratch and
+/// session: each opened here as an anchor, by name, the scratch made below
+/// its parent.
 #[expect(clippy::too_many_arguments, reason = "baseline 2026-09, #288")]
 pub fn execute_in(
     bwrap: &Path,
@@ -650,59 +663,21 @@ pub fn execute_in(
     command: &str,
     timeout: Duration,
 ) -> Result<Executed, String> {
-    let inner = vec![
-        "/bin/bash".to_string(),
-        "-lc".to_string(),
-        command.to_string(),
-    ];
-    let writes = OverlayWrites::Session(session);
-    let workspace = Workspace {
+    let parent = scratch.parent().unwrap_or(scratch);
+    let call = scratch.strip_prefix(parent).unwrap_or(scratch);
+    let at = &io_context(Anchor::open(parent), "scratch")?;
+    let writes = &io_context(Anchor::open(session), "session")?;
+    let bounded = call::Bounded {
         spec,
         workdir,
         artifacts,
         sealed,
-        scratch,
+        at,
+        call,
         writes,
         identity,
-        bundle_root: None,
     };
-    let boxed = io_context(workspace.boxed(&inner), "namespace")?;
-    let spawned = boxed.launch(bwrap, |bwrap| {
-        let bwrap = bwrap
-            .current_dir("/")
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin");
-        let bwrap = bwrap.stdin(Stdio::null()).stdout(Stdio::piped());
-        bwrap.stderr(Stdio::piped()).spawn()
-    });
-    let mut child = io_context(spawned, "could not spawn bwrap")?;
-    let stdout_pipe = child.stdout.take().expect("piped");
-    let stderr_pipe = child.stderr.take().expect("piped");
-    let stdout_thread = std::thread::spawn(move || drain_bounded(stdout_pipe));
-    let stderr_thread = std::thread::spawn(move || drain_bounded(stderr_pipe));
-    let started = Instant::now();
-    let mut timed_out = false;
-    let status = loop {
-        let waited = io_context(child.try_wait(), "wait")?;
-        if let Some(status) = waited {
-            break status;
-        }
-        if started.elapsed() >= timeout {
-            timed_out = true;
-            let _ = child.kill();
-            let reaped = io_context(child.wait(), "wait after kill");
-            break reaped?;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    let (stdout, stdout_cut) = stdout_thread.join().unwrap_or_default();
-    let (stderr, stderr_cut) = stderr_thread.join().unwrap_or_default();
-    Ok(Executed {
-        stdout: rendered(&stdout, stdout_cut),
-        stderr: rendered(&stderr, stderr_cut),
-        exit_code: status.code().unwrap_or(if timed_out { 124 } else { -1 }),
-        timed_out,
-    })
+    bounded.run(bwrap, command, timeout)
 }
 
 /// Run a whole command inside the box with its stdio passed through —
@@ -729,23 +704,24 @@ pub fn run_boxed(
         .map_err(|refused| refused.to_string())?;
     let bwrap = require_bwrap_for(spec)?;
     let session = Session::placed("exec", placement)?;
+    // The box runs in the tree the session holds, never its name (#1091 ar7).
+    let held = io_context(session.anchor(), "session")?;
     let identity = git_identity(workdir);
-    run_boxed_in(
-        &bwrap,
+    let (session, identity) = (&held, &identity);
+    let passed = call::Passed {
         spec,
         workdir,
         artifacts,
         sealed,
-        session.path(),
-        &identity,
+        session,
+        identity,
         bundle_root,
-        command,
-    )
+    };
+    passed.run(&bwrap, command)
 }
 
-/// [`run_boxed`] under `bwrap` in `session`. The engine's own executable is
-/// sealed beside the writer's reach as the box is built, for it is no
-/// writer's reach ([`Sealed::beside`]).
+/// [`run_boxed`] under `bwrap` in `session`, opened here as an anchor by
+/// name: the seam a test names its own session through.
 #[expect(clippy::too_many_arguments, reason = "baseline 2026-09, #288")]
 pub fn run_boxed_in(
     bwrap: &Path,
@@ -758,32 +734,17 @@ pub fn run_boxed_in(
     bundle_root: Option<&Path>,
     command: &[String],
 ) -> Result<i32, String> {
-    let exe = std::env::current_exe().ok();
-    let sealed = exe.iter().fold(sealed.clone(), |at, exe| at.beside(exe));
-    let mut with_self = spec.clone();
-    with_self.binds.extend(exe.iter().map(|exe| Bind {
-        path: exe.to_string_lossy().into_owned(),
-        mode: BindMode::Ro,
-        mask: Vec::new(),
-    }));
-    let scratch = session.join("call");
-    let workspace = Workspace {
-        spec: &with_self,
+    let session = &io_context(Anchor::open(session), "session")?;
+    let passed = call::Passed {
+        spec,
         workdir,
         artifacts,
-        sealed: &sealed,
-        scratch: &scratch,
-        writes: OverlayWrites::Ram,
+        sealed,
+        session,
         identity,
         bundle_root,
     };
-    let boxed = io_context(workspace.boxed(command), "namespace")?;
-    let ran = boxed.launch(bwrap, |bwrap| {
-        let bwrap = bwrap.current_dir("/").env_clear();
-        bwrap.env("PATH", "/usr/bin:/bin").status()
-    });
-    let status = io_context(ran, "could not spawn bwrap")?;
-    Ok(status.code().unwrap_or(-1))
+    passed.run(bwrap, command)
 }
 
 /// The tool as MCP lists it.

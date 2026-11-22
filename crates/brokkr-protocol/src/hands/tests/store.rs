@@ -11,6 +11,8 @@
 //! shown to do what operator ruling 3 of 2026-10-23 records. A box that
 //! hides it makes no nested user namespace (U8j).
 
+use std::time::Instant;
+
 use super::super::evidence::CONFIRMING;
 use super::super::sealed::{Drifted, Unhidden, OPENED, TABLE};
 use super::held::{decoyed, restored};
@@ -517,13 +519,15 @@ fn every_mount_the_box_makes_is_the_store_s_description_in_order() {
     std::fs::create_dir(&bundle).unwrap();
     let (scratch, session) = (dir.join("scratch"), dir.join("session"));
     let (spec, work, reach) = (&stored.spec, &stored.work, &stored.reach);
+    let (at, held) = (Anchor::open(&dir).unwrap(), Anchor::open(&session).unwrap());
     let workspace = Workspace {
         spec,
         workdir: work,
         artifacts: &stored.artifacts,
         sealed: reach,
-        scratch: &scratch,
-        writes: OverlayWrites::Session(&session),
+        session: &at,
+        call: Path::new("scratch"),
+        writes: OverlayWrites::Session(&held),
         identity: &[],
         bundle_root: Some(&bundle),
     };
@@ -584,7 +588,8 @@ fn planned(
     }
     for file in ["passwd", "group", "hosts", "nsswitch.conf"] {
         let (source, shown) = (at(&scratch.join("etc").join(file)), format!("/etc/{file}"));
-        planned.push((step(&["--ro-bind", &source, &shown]), None));
+        // Mounted from the handle it was written through (#1091 ar7).
+        planned.push((step(&["--ro-bind-fd", &source, &shown]), None));
     }
     let (home, tmp) = (at(&scratch.join("home")), at(&scratch.join("tmp")));
     planned.push((step(&["--bind-fd", &home, "/runtime/home"]), None));

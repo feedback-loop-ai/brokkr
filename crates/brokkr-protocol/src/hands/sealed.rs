@@ -332,8 +332,8 @@ pub(super) fn mount_binds(
             BindMode::Ro => namespace.mount(Mount::RoBindTry, from, &target),
             BindMode::Rw => namespace.mount(Mount::BindTry, from, &target),
             BindMode::Overlay => {
-                let argv = overlay_argv(from, &host, index, writes)?;
-                namespace.overlay(from, &target, argv);
+                let (argv, layers) = overlay_argv(from, &host, index, writes)?;
+                namespace.overlay(from, &target, argv, layers);
             }
         }
         store.pin(namespace, index);

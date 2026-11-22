@@ -77,15 +77,16 @@ fn held_from(
 ) -> std::io::Result<Boxed> {
     // Bound first: Rust 1.88, the MSRV, does not extend a temporary's life
     // into a struct literal.
-    let session = dir.join("session");
+    let session = Anchor::open(&dir.join("session"))?;
     let writes = OverlayWrites::Session(&session);
-    let scratch = dir.join("scratch");
+    let at = Anchor::open(dir)?;
     let workspace = Workspace {
         spec,
         workdir: work,
         artifacts,
         sealed: reach,
-        scratch: &scratch,
+        session: &at,
+        call: Path::new("scratch"),
         writes,
         identity: &[],
         bundle_root: None,
@@ -318,15 +319,21 @@ fn the_namespace_is_built_from_an_empty_root_and_binds_what_the_spec_names() {
     let none: &[(String, String)] = &[];
     // A box beside the engine's artifact root, its overlays in the session,
     // built from the reach sealed for it in its workdir as it stands.
+    // Its scratch is made below the scratch's parent, held as the walk's
+    // anchor, as a session's is (#1091 ar7).
     let build = |spec, workdir: &Path, scratch: &Path, identity, bundle_root: Option<&Path>| {
-        let (writes, artifacts) = (OverlayWrites::Session(&session), &artifacts);
+        let at = &Anchor::open(scratch.parent().unwrap())?;
+        let call = Path::new(scratch.file_name().unwrap());
+        let held = Anchor::open(&session)?;
+        let (writes, artifacts) = (OverlayWrites::Session(&held), &artifacts);
         let sealed = &sealed(spec, workdir, &home);
         let workspace = Workspace {
             spec,
             workdir,
             artifacts,
             sealed,
-            scratch,
+            session: at,
+            call,
             writes,
             identity,
             bundle_root,
@@ -443,20 +450,24 @@ fn the_namespace_is_built_from_an_empty_root_and_binds_what_the_spec_names() {
     // and so is an overlay layer that cannot be made.
     let blocked = dir.path().join("file");
     std::fs::write(&blocked, "").unwrap();
-    assert!(build(&open, &workdir, &blocked.join("etc"), none, None).is_err());
+    assert!(build(&open, &workdir, &blocked, none, None).is_err());
     let overlay_only =
         spec_of(json!({"kind": "workspace", "binds": [{"path": "/opt/x", "mode": "overlay"}]}));
-    let (reach, session) = (
-        sealed(&overlay_only, &workdir, &home),
-        blocked.join("session"),
+    let reach = sealed(&overlay_only, &workdir, &home);
+    let layered = dir.path().join("layered");
+    let (held, at) = (
+        Anchor::open(&layered).unwrap(),
+        Anchor::open(dir.path()).unwrap(),
     );
+    std::fs::write(layered.join("overlay"), "").unwrap();
     let workspace = Workspace {
         spec: &overlay_only,
         workdir: &workdir,
         artifacts: &artifacts,
         sealed: &reach,
-        scratch: &scratch,
-        writes: OverlayWrites::Session(&session),
+        session: &at,
+        call: Path::new("scratch"),
+        writes: OverlayWrites::Session(&held),
         identity: none,
         bundle_root: None,
     };
@@ -541,28 +552,29 @@ fn the_workspace_and_exec_argv_keep_their_exact_order_and_identity() {
     ]}));
     let reach = sealed(&spec, &work, &home);
     let (bwrap, record) = recording_bwrap(&root);
-    let expected =
-        |scratch: &Path, net: &str, bundle: &str, overlay: String, exec: &str, run: &str| {
-            let mut argv: Vec<String> = format!(
-                "bwrap --die-with-parent --new-session --unshare-user --disable-userns \
+    let expected = |net: &str, bundle: &str, overlay: String, exec: &str, run: &str| {
+        let mut argv: Vec<String> = format!(
+            "bwrap --die-with-parent --new-session --unshare-user --disable-userns \
              --assert-userns-disabled --unshare-pid --unshare-ipc --unshare-uts \
              --unshare-cgroup-try --cap-drop ALL {net} --clearenv \
              --setenv {HANDS_BOX_ENV} 1 --proc /proc --dev /dev --dir /runtime --dir /etc \
              --dir /home --dir /root --dir /run --dir /usr"
-            )
-            .split_whitespace()
-            .map(String::from)
-            .collect();
-            for host in HOST_TOOLCHAIN_BINDS {
-                argv.extend(["--ro-bind-try", host, host].map(String::from));
-            }
-            let (s, w, c) = (scratch.display(), work.display(), common.display());
-            let (k, h) = (cargo.display(), home.display());
-            argv.extend(
-                format!(
-                    "--ro-bind {s}/etc/passwd /etc/passwd --ro-bind {s}/etc/group /etc/group \
-                 --ro-bind {s}/etc/hosts /etc/hosts \
-                 --ro-bind {s}/etc/nsswitch.conf /etc/nsswitch.conf \
+        )
+        .split_whitespace()
+        .map(String::from)
+        .collect();
+        for host in HOST_TOOLCHAIN_BINDS {
+            argv.extend(["--ro-bind-try", host, host].map(String::from));
+        }
+        let (w, c) = (work.display(), common.display());
+        let (k, h) = (cargo.display(), home.display());
+        // The identity is mounted from the handles it was written
+        // through, in the call's held scratch (#1091 ar7).
+        argv.extend(
+            format!(
+                "--ro-bind-fd <fd> /etc/passwd --ro-bind-fd <fd> /etc/group \
+                 --ro-bind-fd <fd> /etc/hosts \
+                 --ro-bind-fd <fd> /etc/nsswitch.conf \
                  --bind-fd <fd> {SANDBOX_HOME} --bind-fd <fd> /tmp --bind-fd <fd> {w} \
                  {bundle} --bind-fd <fd> {c} --tmpfs {c}/hooks \
                  --ro-bind-fd <fd> {c}/config --bind-fd <fd> {w}/.forge {overlay} \
@@ -577,12 +589,12 @@ fn the_workspace_and_exec_argv_keep_their_exact_order_and_identity() {
                  --setenv GIT_CONFIG_PARAMETERS 'commit.gpgsign'='false' \
                  --setenv CARGO_HOME {k} \
                  --setenv GIT_AUTHOR_NAME Seat --chdir {w} -- {run}"
-                )
-                .split_whitespace()
-                .map(String::from),
-            );
-            argv
-        };
+            )
+            .split_whitespace()
+            .map(String::from),
+        );
+        argv
+    };
     let k = cargo.display();
     let layer = session.join("overlay/0");
     let lower = format!("--ro-bind-fd <fd> {k} --overlay-src /proc/self/fd/<fd>");
@@ -598,7 +610,7 @@ fn the_workspace_and_exec_argv_keep_their_exact_order_and_identity() {
     );
     assert_eq!(called.unwrap().exit_code, 0);
     let run = "/bin/bash -lc true";
-    let workspace_argv = expected(&scratch, "--unshare-net", "", workspace, "", run);
+    let workspace_argv = expected("--unshare-net", "", workspace, "", run);
     assert_eq!(unnumbered(recorded(&record)), workspace_argv);
 
     // The exec box: networked here, its overlays in RAM, the bundle, and
@@ -621,7 +633,7 @@ fn the_workspace_and_exec_argv_keep_their_exact_order_and_identity() {
     let bundled = format!("--ro-bind {} {SANDBOX_BUNDLE}", bundle.display());
     let exe = std::env::current_exe().unwrap();
     let exec = format!("--ro-bind-fd <fd> {e}", e = exe.display());
-    let exec_argv = expected(&session.join("call"), "", &bundled, ram, &exec, "true");
+    let exec_argv = expected("", &bundled, ram, &exec, "true");
     assert_eq!(unnumbered(recorded(&record)), exec_argv);
 }
 
@@ -631,9 +643,10 @@ fn the_workspace_and_exec_argv_keep_their_exact_order_and_identity() {
 #[test]
 fn the_generated_identity_is_the_engines_own_and_resolves_from_files() {
     let dir = tempfile::tempdir().unwrap();
-    let etc_dir = dir.path().canonicalize().unwrap().join("etc");
+    let held = Anchor::open(&dir.path().canonicalize().unwrap()).unwrap();
+    let etc_dir = held.path().join("etc");
     let mut namespace = Namespace::open(Profile::Workspace, false);
-    namespace.identity(&etc_dir).unwrap();
+    namespace.identity(&held, Path::new("etc")).unwrap();
     let (uid, gid) = ids();
     let etc = |name: &str| std::fs::read_to_string(etc_dir.join(name)).unwrap();
     assert_eq!(
@@ -1122,7 +1135,8 @@ fn the_box_hides_the_host_and_holds_the_worktree() {
         Duration::from_secs(1),
     )
     .unwrap_err();
-    assert!(blocked.contains("namespace"), "{blocked}");
+    // Its parent, a file, is no anchor to make it in (#1091 ar7).
+    assert_eq!(blocked, "hands scratch: Not a directory (os error 20)");
 }
 
 /// #504: a single-shot exec box's overlay writes to a tmpfs inside the
@@ -1140,14 +1154,15 @@ fn an_exec_box_writes_its_overlays_to_ram() {
     let path = tool.to_string_lossy().into_owned();
     let spec = spec_of(json!({"kind": "workspace", "binds": [{"path": path, "mode": "overlay"}]}));
     let (home, none) = (dir.path().join("home"), &[]);
-    let (scratch, artifacts) = (dir.path().join("scratch"), artifact_root(dir.path()));
+    let (at, artifacts) = (Anchor::open(dir.path()).unwrap(), artifact_root(dir.path()));
     let reach = sealed(&spec, &workdir, &home);
     let workspace = Workspace {
         spec: &spec,
         workdir: &workdir,
         artifacts: &artifacts,
         sealed: &reach,
-        scratch: &scratch,
+        session: &at,
+        call: Path::new("scratch"),
         writes: OverlayWrites::Ram,
         identity: none,
         bundle_root: None,

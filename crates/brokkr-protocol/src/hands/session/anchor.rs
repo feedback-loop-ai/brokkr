@@ -75,6 +75,16 @@ impl Anchor {
         })
     }
 
+    /// A held directory the walk made and checked, as an anchor at `path`:
+    /// a session's own tree, never opened again by its name (#1091 ar7).
+    pub(super) fn held(fd: OwnedFd, path: PathBuf) -> Anchor {
+        Anchor {
+            fd,
+            path,
+            narrowed: None,
+        }
+    }
+
     /// The anchor as its caller named it.
     pub fn path(&self) -> &Path {
         &self.path
@@ -127,16 +137,41 @@ impl From<ScratchUnmade> for String {
     }
 }
 
-/// A call's scratch, `call-<uuid>`, made by the walk in its session, the
-/// anchor, owner-only whatever the umask, or refused in its own words
-/// before any box is built: the typed seam `execute` reports through.
-pub(crate) fn call_scratch(session: &Path) -> Result<PathBuf, ScratchUnmade> {
-    let call = format!("call-{}", uuid::Uuid::new_v4());
-    let path = session.join(&call);
-    let made = Anchor::open(session)
-        .and_then(|anchor| super::private_dir(&anchor, Path::new(&call), super::Existing::Narrow));
+/// A call's scratch, made in its session's held tree, by the device and
+/// inode of the directory the walk returned for it (#1091 ar7, B1).
+#[derive(Debug)]
+pub(crate) struct Scratch {
+    name: String,
+    path: PathBuf,
+    object: (u64, u64),
+}
+
+impl Scratch {
+    /// Its one name below its session, which the box's walk enters.
+    pub(crate) fn below(&self) -> &Path {
+        Path::new(&self.name)
+    }
+
+    /// Remove it in its session's held tree, `session`, while its name
+    /// there is still the scratch held; a replacement is left and said.
+    pub(crate) fn remove(self, session: &Anchor) {
+        let name = std::ffi::OsStr::new(&self.name);
+        let removed = super::held::remove_below(session, name, &self.path, self.object);
+        super::held::said_unless_removed(removed);
+    }
+}
+
+/// A call's scratch, `call-<uuid>`, made by the walk in its session's held
+/// tree, the anchor, owner-only whatever the umask, or refused in its own
+/// words before any box is built: the typed seam `execute` reports
+/// through. The session is the descriptor it holds, never its name.
+pub(crate) fn call_scratch(session: &Anchor) -> Result<Scratch, ScratchUnmade> {
+    let name = format!("call-{}", uuid::Uuid::new_v4());
+    let path = session.path().join(&name);
+    let made = super::private_dir(session, Path::new(&name), super::Existing::Narrow)
+        .and_then(super::held::object);
     match made {
-        Ok(_) => Ok(path),
+        Ok(object) => Ok(Scratch { name, path, object }),
         Err(cause) => Err(ScratchUnmade { path, cause }),
     }
 }

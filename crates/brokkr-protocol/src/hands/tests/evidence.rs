@@ -588,14 +588,16 @@ fn a_protection_mount_that_cannot_be_made_refuses_the_command() {
         format!("echo ran > {}", ran.display()),
     ];
     let spec = HandsSpec::default();
-    let (home, scratch) = (dir.path().join("home"), dir.path().join("scratch"));
+    let home = dir.path().join("home");
     let reach = sealed(&spec, &work, &home);
+    let at = Anchor::open(dir.path()).unwrap();
     let workspace = Workspace {
         spec: &spec,
         workdir: &work,
         artifacts: &artifacts,
         sealed: &reach,
-        scratch: &scratch,
+        session: &at,
+        call: Path::new("scratch"),
         writes: OverlayWrites::Ram,
         identity: &[],
         bundle_root: None,

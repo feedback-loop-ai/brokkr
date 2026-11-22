@@ -58,7 +58,12 @@ fn every_sealed_source_is_mounted_from_its_handle_and_none_by_its_path() {
         dir.path().join("scratch/tmp"),
     );
     let held: Vec<&PathBuf> = boxed.held().iter().map(|(path, _)| path).collect();
+    // The generated identity is mounted from the handles it was written
+    // through, in the call's held scratch (#1091 ar7).
+    let etc = ["passwd", "group", "hosts", "nsswitch.conf"]
+        .map(|name| dir.path().join("scratch/etc").join(name));
     let mounted = [&linked, &common, &tools, &pad, &layer, &config, &home, &tmp];
+    let mounted: Vec<&PathBuf> = mounted.into_iter().chain(&etc).collect();
     assert_eq!(held, mounted);
     let raw = boxed.argv().join(" ");
     let n = boxed.held()[4].1.as_raw_fd();
@@ -71,6 +76,7 @@ fn every_sealed_source_is_mounted_from_its_handle_and_none_by_its_path() {
     let sealed = [
         &linked, &git_dir, &common, &tools, &pad, &absent, &layer, &config, &home, &tmp,
     ];
+    let sealed: Vec<&PathBuf> = sealed.into_iter().chain(&etc).collect();
     let named: Vec<PathBuf> = (boxed.argv().windows(2))
         .filter(|pair| NAMED.contains(&pair[0].as_str()))
         .map(|pair| PathBuf::from(&pair[1]))

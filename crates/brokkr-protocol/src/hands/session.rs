@@ -76,12 +76,14 @@ fn create_lock(tree: BorrowedFd<'_>) -> std::io::Result<File> {
 }
 
 mod anchor;
+mod held;
 mod unprivate;
 mod walk;
 pub(crate) use anchor::call_scratch;
 #[cfg(test)]
 pub(crate) use anchor::ScratchUnmade;
 pub use anchor::{Anchor, Narrowed};
+use held::Held;
 #[cfg(test)]
 use unprivate::{owner_only, ENGINE_UID};
 use unprivate::{stood, Unprivate};
@@ -118,13 +120,16 @@ impl From<SessionError> for String {
 }
 
 /// A session tree, locked while this value lives and removed when it
-/// drops.
+/// drops. It holds the tree by its descriptors for its whole life (#1091
+/// ar7, B1): every box call runs in the tree held, and its end removes the
+/// tree relative to its held parent, never by its published name.
 #[derive(Debug)]
 pub struct Session {
     dir: PathBuf,
     lock: File,
     /// The workdir its placement proved, where it was placed (#1091 ar4).
     placed: Option<placement::Proved>,
+    held: Held,
 }
 
 impl Session {
@@ -219,24 +224,27 @@ impl Session {
                 // refusal found it (#1091 ar7, B5).
                 let _ = rustix::fs::unlinkat(parent, &staging, AtFlags::REMOVEDIR);
             })?;
-        let lock_file = create(tree.as_fd()).inspect_err(|_| {
+        let held = Held::of(parent, &staging, tree)?;
+        let lock_file = create(held.tree()).inspect_err(|_| {
             // The directory removed is the one this call made a line
             // above, under a name `owner_pid` rejects, so no reaper
             // would ever collect it: a lock file that cannot be created
-            // must not leave it behind. `remove_dir` needs no descriptor,
-            // so it clears the empty tree even when the create failed for
-            // want of one (`EMFILE`), which the walk `remove_dir_all`
-            // opens would not survive; the walk is the fallback for a
-            // planted directory at `.owner.lock`, which leaves the tree
-            // non-empty. The create's own error is the one returned.
-            if std::fs::remove_dir(&staged).is_err() {
-                let _ = std::fs::remove_dir_all(&staged);
+            // must not leave it behind. Removing an empty directory in its
+            // held parent needs no new descriptor, so it clears the tree
+            // even when the create failed for want of one (`EMFILE`); the
+            // held removal is the fallback for a planted directory at
+            // `.owner.lock`, which leaves the tree non-empty. Neither
+            // reaches the tree by a name above it (#1091 ar7, B1). The
+            // create's own error is the one returned.
+            if rustix::fs::unlinkat(parent, &staging, AtFlags::REMOVEDIR).is_err() {
+                let _ = held.remove(&staged);
             }
         })?;
         let mut session = Session {
             lock: lock_file,
             dir: staged,
             placed: None,
+            held,
         };
         // A session holding no lock would read as unowned the moment its
         // pid reads as dead, as it does from another pid namespace: it
@@ -247,12 +255,29 @@ impl Session {
             cause: said(errno),
         })?;
         rustix::fs::renameat(parent, &staging, parent, &name).map_err(said)?;
+        session.held.renamed(&name);
         session.dir = dir;
         Ok(session)
     }
 
+    /// The tree's published name: what the operator and the reaper read.
+    /// No box call runs in it by that name ([`Session::anchor`]).
     pub fn path(&self) -> &Path {
         &self.dir
+    }
+
+    /// The tree a box call is made in: the held descriptor, as an anchor,
+    /// and only while the published name, in the held parent, is still
+    /// that tree (#1091 ar7, B1). A session renamed or replaced since it
+    /// was made refuses as [`Unprivate::Changed`].
+    pub(crate) fn anchor(&self) -> std::io::Result<Anchor> {
+        self.held.anchor(&self.dir)
+    }
+
+    /// Remove the tree through its held parent: refused, the replacement
+    /// left as it stands, where its name is no longer the tree held.
+    fn removed(&self) -> Result<Option<u64>, tree::Unheld> {
+        self.held.remove(&self.dir)
     }
 
     /// Remove the tree when SIGTERM, SIGINT or SIGHUP ends the process,
@@ -261,12 +286,12 @@ impl Session {
     /// For a server blocked on its stdin: its `Drop` never runs then.
     pub fn remove_on_termination(&self, code: fn(i32) -> i32) -> Result<(), SessionError> {
         let mut signals = Signals::new(TERMINATION)?;
-        let dir = self.dir.clone();
+        let (dir, removal) = (self.dir.clone(), self.held.removal()?);
         std::thread::spawn(move || {
             // `forever` ends only when the handle is closed, and nothing
             // closes it: the first item is the first signal.
             let signal = signals.forever().next().unwrap_or(SIGTERM);
-            let _ = remove_tree(&dir);
+            removal.remove(&dir);
             std::process::exit(code(signal));
         });
         Ok(())
@@ -275,7 +300,7 @@ impl Session {
 
 impl Drop for Session {
     fn drop(&mut self) {
-        let _ = remove_tree(&self.dir);
+        held::said_unless_removed(self.removed());
     }
 }
 

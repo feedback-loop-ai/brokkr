@@ -1766,3 +1766,113 @@ fn a_placement_and_its_session_run_no_box_over_another_workdir() {
         )
     );
 }
+
+/// #1091 ar7, B1: placement opens what it judges. The temporary
+/// directory's longest existing ancestor, standing outside the worktree
+/// when it resolves, is replaced by a link into the worktree between the
+/// resolution and the open (the window [`placement::RESOLVED`] steps
+/// into): the open, one name at a time without following a link, refuses
+/// as the kernel says, and nothing is made in the worktree.
+#[test]
+fn an_ancestor_replaced_between_its_resolution_and_its_open_refuses() {
+    let (_dir, root, work) = crate::hands::tests::fixture();
+    let outside = root.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    let to = work.clone();
+    let linked = move |at: &Path| {
+        std::fs::rename(at, at.with_extension("old")).unwrap();
+        std::os::unix::fs::symlink(&to, at).unwrap();
+    };
+    placement::RESOLVED.set(Some(Box::new(linked)));
+    let refused = Placement::of(&outside.join("temp"), &work, &work, unasked).unwrap_err();
+    let Misplaced::Unresolved { path, cause } = refused else {
+        panic!("not refused as unresolved: {refused}");
+    };
+    assert_eq!(path, outside.join("temp"));
+    let refusals = [Errno::NOTDIR, Errno::LOOP].map(|errno| said(errno).to_string());
+    assert!(refusals.contains(&cause), "{cause}");
+    assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0, "nothing made");
+}
+
+/// #1091 ar7, B1: a box call runs in the tree its session holds, and only
+/// while the published name is still that tree. Renamed away it refuses as
+/// the kernel says; renamed away and replaced by another directory it
+/// refuses as `Changed`, through `execute` as well, before any call
+/// scratch is made, and the replacement is left as it stands.
+#[test]
+fn a_session_renamed_or_replaced_before_use_refuses_the_call() {
+    let (_dir, root, work) = crate::hands::tests::fixture();
+    let placement = Placement::of(&root.join("tmp"), &work, &work, unasked).unwrap();
+    let session = Session::placed("test", &placement).unwrap();
+    let published = session.path().to_path_buf();
+    session.anchor().unwrap();
+    let moved = published.with_extension("moved");
+    std::fs::rename(&published, &moved).unwrap();
+    let renamed = session.anchor().unwrap_err();
+    assert_eq!(renamed.raw_os_error(), Some(Errno::NOENT.raw_os_error()));
+    std::fs::create_dir(&published).unwrap();
+    let replaced = session.anchor().unwrap_err();
+    let changed = Unprivate::Changed {
+        path: published.clone(),
+    };
+    assert_eq!(unprivate(&replaced), Some(&changed));
+    let spec = crate::hands::HandsSpec::default();
+    let sealed = crate::hands::Sealed::default();
+    let long = std::time::Duration::from_secs(1);
+    let called = crate::hands::execute(&spec, &work, &root, &sealed, &session, "true", long);
+    assert_eq!(called.err(), Some(format!("hands session: {changed}")));
+    assert_eq!(std::fs::read_dir(&published).unwrap().count(), 0);
+    assert_eq!(
+        std::fs::read_dir(&moved).unwrap().count(),
+        1,
+        "the lock alone"
+    );
+}
+
+/// #1091 ar7, B1: a session's end removes its tree relative to its held
+/// parent, only while its name is still the tree held. Replaced by another
+/// directory holding a file, the replacement is untouched and the refusal
+/// is typed, its words pinned once; standing as made, it is removed.
+#[test]
+fn a_session_replaced_before_its_cleanup_leaves_the_replacement() {
+    let tmp = tempfile::tempdir().unwrap();
+    let session = Session::create_in(tmp.path(), "serve", flock, create_lock).unwrap();
+    let published = session.path().to_path_buf();
+    std::fs::rename(&published, published.with_extension("moved")).unwrap();
+    std::fs::create_dir(&published).unwrap();
+    std::fs::write(published.join("kept"), "").unwrap();
+    let refused = session.removed().unwrap_err();
+    let tree::Unheld::Replaced { path } = &refused else {
+        panic!("not refused as replaced: {refused}");
+    };
+    assert_eq!(path, &published);
+    assert!(
+        published.join("kept").is_file(),
+        "the replacement is untouched"
+    );
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "hands: '{}' is not the tree made and held there: something replaced it, and it is \
+             left as it stands",
+            published.display()
+        )
+    );
+    // A link standing at the name, to the replacement, is one too.
+    std::fs::rename(&published, published.with_extension("kept")).unwrap();
+    std::os::unix::fs::symlink(published.with_extension("kept"), &published).unwrap();
+    let linked = session.removed().unwrap_err();
+    assert!(matches!(&linked, tree::Unheld::Replaced { .. }), "{linked}");
+    let made = Session::create_in(tmp.path(), "serve", flock, create_lock).unwrap();
+    // The tree held, unreadable, refuses in the walk's own words.
+    let shut = std::fs::Permissions::from_mode(0o000);
+    std::fs::set_permissions(made.path(), shut).unwrap();
+    let unreadable = made.removed().unwrap_err();
+    std::fs::set_permissions(made.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
+    let tree::Unheld::Tree(TreeError::Io { cause, .. }) = &unreadable else {
+        panic!("not the walk's refusal: {unreadable}");
+    };
+    assert_eq!(cause.raw_os_error(), Some(Errno::ACCESS.raw_os_error()));
+    assert!(matches!(made.removed(), Ok(Some(_))));
+    assert!(!made.path().exists());
+}
