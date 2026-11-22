@@ -917,8 +917,10 @@ fn a_host_only_dialect_tool_is_unreachable_in_the_gate_box() {
     let tool = tools.join("brokkr-218-fixture");
     std::fs::write(&tool, "#!/bin/sh\necho 'fixture 1.0.0'\n").unwrap();
     std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
+    // An adopter's folder (decision 0083): the probe's session is placed
+    // below its run state, `.brokkr/state` (#1091 ar8, P1).
     let work = dir.path().join("work");
-    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(work.join(".brokkr")).unwrap();
 
     // The host PATH finds the fixture, which is the reading doctor used to
     // take and report as green. PATH is prepended, never replaced, and
