@@ -5,18 +5,26 @@ use super::*;
 use crate::hands::sealed::BindRefused;
 use crate::hands::{seal, GitFacts};
 
-/// A writable directory outside `/tmp` wherever the suite runs: the test
-/// binary's own build directory, which cargo has just written, else the
-/// crate's checkout. `/var/tmp` is absent inside the verify box.
-fn outside_tmp() -> PathBuf {
+/// A fresh temporary directory made outside `/tmp` wherever the suite runs
+/// (#1091 ar7, B7): in the first of the engine's temporary directory, the
+/// shared-memory one every Linux host mounts, `/var/tmp`, the test
+/// binary's own build directory and the crate's checkout that stands
+/// outside `/tmp` and takes a new directory. A review scratch builds the
+/// checkout and its target under `/tmp`, and the verify box has no
+/// `/var/tmp`: `/dev/shm` answers both, so the guard always runs.
+fn outside_tmp() -> tempfile::TempDir {
     let built = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(Path::to_path_buf));
-    built
+    let fixed = ["/dev/shm", "/var/tmp"].map(PathBuf::from);
+    [std::env::temp_dir()]
         .into_iter()
+        .chain(fixed)
+        .chain(built)
         .chain([PathBuf::from(env!("CARGO_MANIFEST_DIR"))])
-        .find(|dir| !dir.starts_with("/tmp") && !dir.starts_with("/private/tmp"))
-        .expect("a directory outside /tmp")
+        .filter(|dir| !dir.starts_with("/tmp"))
+        .find_map(|dir| tempfile::Builder::new().tempdir_in(dir).ok())
+        .expect("a writable directory outside /tmp")
 }
 
 /// The Git mounts [`git`] emits for a reach whose common directory, sealed
@@ -24,7 +32,11 @@ fn outside_tmp() -> PathBuf {
 /// `/tmp`; and the box's refusal by type where the check refused one. The
 /// artifact root lies outside `/tmp` too, so no evidence rule speaks first.
 fn git_mounts(common: &Path) -> (Vec<PathBuf>, Option<BindRefused>) {
-    let outside = tempfile::Builder::new().tempdir_in(outside_tmp()).unwrap();
+    let outside = outside_tmp();
+    assert!(
+        !outside.path().starts_with("/tmp"),
+        "the guard is exercised"
+    );
     let (work, artifacts) = (
         outside.path().join("work"),
         outside.path().join("artifacts"),
