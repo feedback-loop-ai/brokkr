@@ -84,9 +84,10 @@ pub(crate) use anchor::call_scratch;
 pub(crate) use anchor::ScratchUnmade;
 pub use anchor::{Anchor, Narrowed};
 use held::Held;
+use unprivate::stood;
+pub(crate) use unprivate::Unprivate;
 #[cfg(test)]
 use unprivate::{owner_only, ENGINE_UID};
-use unprivate::{stood, Unprivate};
 use walk::{made_set, walk, Part, Set, DESCEND};
 pub use walk::{private_dir, unchanged, Existing};
 #[cfg(test)]

@@ -37,9 +37,28 @@ pub(in crate::hands) struct Workspace<'a> {
     pub(in crate::hands) bundle_root: Option<&'a Path>,
 }
 
-/// The box's private home and tmp, each by its host path and the
-/// descriptor the walk returned for it (#1091 ar3).
-type Private = Vec<(PathBuf, Option<OwnedFd>)>;
+/// The call's own: its private home and tmp, each by its name below the
+/// call's scratch, its host path and the descriptor the walk returned for
+/// it (#1091 ar3), and the identity's files by their paths and the handles
+/// they were written through (#1091 ar7).
+struct Private {
+    dirs: [(&'static str, PathBuf, OwnedFd); 2],
+    files: Vec<(PathBuf, OwnedFd)>,
+}
+
+/// A test's step handed a path.
+#[cfg(test)]
+type Step = Box<dyn FnOnce(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// A test's step at the box's last look, before its private home and
+    /// tmp are admitted the last time, handed the call's scratch: the
+    /// window where a mode changed in place would reach bubblewrap
+    /// (#1091 ar7, B3).
+    pub(in crate::hands) static FINISHING: std::cell::RefCell<Option<Step>> =
+        const { std::cell::RefCell::new(None) };
+}
 
 /// A workspace box ready to enter: its argv, and the handle of each source
 /// the argv mounts by descriptor, by its host path, held until bubblewrap
@@ -145,8 +164,8 @@ impl Workspace<'_> {
         // (#1091 ar4).
         namespace.mount(Mount::Bind, &private_home, SANDBOX_HOME);
         namespace.private_tmp(&private_tmp);
-        let mut private = vec![(private_home, Some(home)), (private_tmp, Some(tmp))];
-        private.extend(etc.into_iter().map(|(file, fd)| (file, Some(fd))));
+        let dirs = [("home", private_home, home), ("tmp", private_tmp, tmp)];
+        let private = Private { dirs, files: etc };
         Ok((workdir, namespace, protected, private))
     }
 
@@ -158,7 +177,14 @@ impl Workspace<'_> {
     /// and the artifact root, opened beneath that handle as it was observed
     /// (U8k). The private home and tmp join those handles, so bubblewrap
     /// mounts the directories the walk opened and checked, by descriptor,
-    /// whatever stands at their paths by then (#1091 ar3).
+    /// whatever stands at their paths by then (#1091 ar3), and only once
+    /// they pass, on those very descriptors, the one final admission the
+    /// unboxed seat's pass before its spawn ([`session::unchanged`], #1091
+    /// ar7, B3): owned by the engine's uid, exactly 0700, and reached from
+    /// the held session by their names, following no link, as the same
+    /// device and inode. A mode changed in place since the walk refuses
+    /// here. What follows is the argv's close and `Boxed::launch`, which
+    /// hands the descriptors to bubblewrap.
     fn finished(
         &self,
         mut namespace: Namespace,
@@ -182,7 +208,19 @@ impl Workspace<'_> {
         let inner = sealed.retained().into_iter();
         let inner = inner.chain(store.beneath(sealed, workdir)).collect();
         opened.extend(sealed::beneath(&opened, inner)?);
-        opened.extend(private);
+        #[cfg(test)]
+        if let Some(step) = FINISHING.with_borrow_mut(Option::take) {
+            step(&self.session.path().join(self.call));
+        }
+        let Private { dirs, files } = private;
+        for (name, _, held) in &dirs {
+            session::unchanged(self.session, &self.call.join(name), held.as_fd())?;
+        }
+        let private = dirs
+            .into_iter()
+            .map(|(_, path, fd)| (path, fd))
+            .chain(files);
+        opened.extend(private.map(|(path, fd)| (path, Some(fd))));
         let held = namespace.held(opened)?;
         #[cfg(test)]
         let checked = namespace.checked();

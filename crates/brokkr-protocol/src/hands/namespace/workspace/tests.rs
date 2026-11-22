@@ -95,3 +95,52 @@ fn a_git_common_directory_below_the_private_tmp_is_mounted_checked() {
     let expected = [common.clone(), common.join("hooks"), common.join("config")];
     assert_eq!(checked, expected);
 }
+
+/// #1091 ar7, B3: the boxed home and tmp pass the unboxed seat's final
+/// admission on the descriptors the box mounts. Each widened to 0755 in
+/// place after the walk, the same inode at the same name (the window
+/// [`FINISHING`] steps into), refuses the box as `Widened` before any
+/// handle reaches bubblewrap; left as made, the same box is built.
+#[test]
+fn a_private_directory_widened_in_place_after_the_walk_refuses_the_box() {
+    use std::os::unix::fs::PermissionsExt;
+    for leaf in [None, Some("home"), Some("tmp")] {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        let (work, artifacts) = (root.join("work"), root.join("artifacts"));
+        for made in [&work, &artifacts] {
+            std::fs::create_dir(made).unwrap();
+        }
+        let spec = HandsSpec::default();
+        let sealed = seal(&spec, &root.join("home"), &work, &GitFacts::default(), None);
+        let held = session::Anchor::open(&root.join("session")).unwrap();
+        let widened = move |scratch: &Path| {
+            let mode = std::fs::Permissions::from_mode(0o755);
+            if let Some(leaf) = leaf {
+                std::fs::set_permissions(scratch.join(leaf), mode).unwrap();
+            }
+        };
+        FINISHING.set(Some(Box::new(widened)));
+        let workspace = Workspace {
+            spec: &spec,
+            workdir: &work,
+            artifacts: &artifacts,
+            sealed: &sealed,
+            session: &held,
+            call: Path::new("call"),
+            writes: OverlayWrites::Ram,
+            identity: &[],
+            bundle_root: None,
+        };
+        let built = workspace.boxed(&["true".to_string()]);
+        let Some(leaf) = leaf else {
+            assert!(built.is_ok(), "left as made: {built:?}");
+            continue;
+        };
+        let refused = built.unwrap_err();
+        let path = held.path().join("call").join(leaf);
+        let widened = session::Unprivate::Widened { path, mode: 0o755 };
+        let inner = refused.get_ref().and_then(|inner| inner.downcast_ref());
+        assert_eq!(inner, Some(&widened), "{leaf}");
+    }
+}

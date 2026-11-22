@@ -330,13 +330,14 @@ enum Replacement {
     Link,
 }
 
-/// #1091 ar3, G1, in real namespaces: the box mounts the very `tmp` the
-/// walk opened and checked. Once the box holds its handles (the window
+/// #1091 ar3, G1, in real namespaces: the box mounts only the very `tmp`
+/// the walk opened and checked. Once the box holds its handles (the window
 /// `sealed::OPENED` steps into), a marker is written into that `tmp`,
 /// which is then moved aside and replaced by another directory, or by a
-/// link to one, holding only a `replacement` file. The box's `/tmp` holds
-/// the marker and not the replacement, and nothing is written into the
-/// replacement: it is never mounted.
+/// link to one, holding only a `replacement` file. Since its final
+/// admission holds the name to the descriptor (#1091 ar7, B3), the call
+/// refuses, and nothing is written into the replacement: it is never
+/// mounted.
 #[cfg(target_os = "linux")]
 #[test]
 fn a_box_mounts_the_tmp_it_checked_whatever_replaces_it_after_the_walk() {
@@ -377,16 +378,15 @@ fn a_box_mounts_the_tmp_it_checked_whatever_replaces_it_after_the_walk() {
             "ls -A /tmp",
             Duration::from_secs(30),
         )
-        .unwrap();
-        assert_eq!(ran.exit_code, 0, "{replacement:?}: {}", ran.render());
-        let stub = work
-            .strip_prefix("/tmp")
-            .ok()
-            .and_then(|rest| rest.iter().next());
-        let listed: BTreeSet<&str> = (ran.stdout.lines())
-            .filter(|name| stub.is_none_or(|stub| stub.to_str() != Some(name)))
-            .collect();
-        assert_eq!(listed, BTreeSet::from(["held"]), "{replacement:?}");
+        .unwrap_err();
+        // The held `tmp` passes its last admission only while its name
+        // still reaches it (#1091 ar7, B3): the call refuses, as G1 allows.
+        let changed = format!(
+            "hands namespace: hands private directory '{}' is not the directory made and checked \
+             there: something replaced it",
+            tmp.display()
+        );
+        assert_eq!(ran, changed, "{replacement:?}");
         let replaced = match replacement {
             Replacement::Directory => tmp,
             Replacement::Link => other,
