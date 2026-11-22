@@ -471,37 +471,45 @@ pub(crate) fn set_dir_mode<P: rustix::path::Arg>(dir: impl AsFd, name: P) -> Res
         OFlags::PATH | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
         Mode::empty(),
     )?;
-    set_opened_mode(&opened, UNSEALED)
+    set_opened(&opened, UNSEALED)
 }
 
-/// [`set_dir_mode`]'s descriptor form, the one setter both reach: set the
-/// directory `opened` already holds to exactly `mode` through its
-/// `/proc/self/fd` name, which names the inode the descriptor holds, so no
+/// The descriptor form, the one setter the hands walk reaches on every
+/// host: set the directory `opened` already holds to exactly `mode`, so no
 /// swap of any name can redirect it. A caller that opened the directory
 /// itself sets, observes and descends through that one descriptor (#1091).
 /// The hands walk passes 0700, or, narrowing its anchor, the anchor's own
-/// mode less group and other write (#1091 ar4).
+/// mode less group and other write (#1091 ar4), and never sets a mode by
+/// name (#1091 ar7, B4).
+pub(crate) fn set_opened_mode(opened: impl AsFd, mode: u32) -> Result<(), Errno> {
+    #[cfg(target_os = "linux")]
+    let mode = Mode::from_bits_truncate(mode);
+    #[cfg(not(target_os = "linux"))]
+    let mode = Mode::from_bits_truncate(mode as _);
+    set_opened(opened, mode)
+}
+
+/// Linux's `O_PATH` descriptor takes no `fchmod`: the change goes through
+/// its `/proc/self/fd` name, which names the inode the descriptor holds.
 #[cfg(target_os = "linux")]
-pub(crate) fn set_opened_mode(opened: impl AsFd, mode: Mode) -> Result<(), Errno> {
+fn set_opened(opened: impl AsFd, mode: Mode) -> Result<(), Errno> {
     let named = format!("/proc/self/fd/{}", opened.as_fd().as_raw_fd());
     chmodat(CWD, named, mode, AtFlags::empty())
 }
 
-/// macOS's `fchmodat` takes `AT_SYMLINK_NOFOLLOW`, so the final component
-/// is changed without following it and the name needs no second open.
+/// Elsewhere the walk's descriptor is opened for reading, and `fchmod`
+/// changes it.
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn set_dir_mode<P: rustix::path::Arg>(dir: impl AsFd, name: P) -> Result<(), Errno> {
-    set_mode_at(dir, name, UNSEALED)
+fn set_opened(opened: impl AsFd, mode: Mode) -> Result<(), Errno> {
+    rustix::fs::fchmod(opened, mode)
 }
 
-/// [`set_dir_mode`] to `mode`, for the hands walk's anchor (#1091 ar4).
+/// macOS's `fchmodat` takes `AT_SYMLINK_NOFOLLOW`, so the removal walk's
+/// unseal changes the final component without following it: a directory
+/// it must unseal may have no read bit to open it by.
 #[cfg(not(target_os = "linux"))]
-pub(crate) fn set_mode_at<P: rustix::path::Arg>(
-    dir: impl AsFd,
-    name: P,
-    mode: Mode,
-) -> Result<(), Errno> {
-    chmodat(dir, name, mode, AtFlags::SYMLINK_NOFOLLOW)
+pub(crate) fn set_dir_mode<P: rustix::path::Arg>(dir: impl AsFd, name: P) -> Result<(), Errno> {
+    chmodat(dir, name, UNSEALED, AtFlags::SYMLINK_NOFOLLOW)
 }
 
 /// Run one filesystem call and name `path` in whatever it refuses. One

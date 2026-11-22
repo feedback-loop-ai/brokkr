@@ -35,16 +35,17 @@ use crate::tree;
 /// the anchor refuses (`ENOTDIR` on Linux) before anything it reaches is
 /// changed.
 ///
-/// One descriptor per component (#1091 ar3): on Linux each component is
-/// opened once, `O_PATH`, and that descriptor is the one its mode is set
-/// through ([`tree::set_opened_mode`]), the one its caller observes, and
-/// the one the next component is made in; the leaf's is returned, and a
-/// box mounts it by that descriptor. Elsewhere the mode is set by name
-/// without following a link, and the open that follows is held to the
-/// object the name stood for before it, by device and inode, or refused
+/// One descriptor per component (#1091 ar3, ar7): each component is
+/// opened once, without following a link, and that descriptor is the one
+/// it is judged by, the one its mode is set through
+/// ([`tree::set_opened_mode`]), the one its caller observes, and the one
+/// the next component is made in; the leaf's is returned, and a box mounts
+/// it by that descriptor. No mode is set by name, on any host; the name is
+/// held to the descriptor after the set, by device and inode, or refused
 /// ([`Unprivate::Changed`]). Each directory this makes is set to exactly
-/// 0700 before it is descended, so a umask that masks the owner's own bits
-/// (0177, 0400, 0777) cannot leave one it cannot search.
+/// 0700 before it is descended, so on Linux, whose `O_PATH` needs no bit, a
+/// umask that masks the owner's own bits (0177, 0400, 0777) cannot leave
+/// one it cannot search; elsewhere one left without read refuses.
 ///
 /// What already stood is observed before anything is set on it: one
 /// another user owns refuses ([`Unprivate::Foreign`]), and so does a
@@ -267,16 +268,27 @@ pub(super) fn made_set(
     Ok(entered)
 }
 
-/// `name` in `parent`, entered once. On Linux it is opened `O_PATH` and
-/// without following a link, observed and judged through that descriptor
-/// ([`judged`]), and set through it to the mode the judgement gives: the
-/// one descriptor its mode is set through, its caller observes and the walk
-/// descends through. Elsewhere it is observed without following it,
-/// judged, set by name without following it, then opened without
-/// following it: the open is the object observed before it, by device and
-/// inode, or the component refuses ([`Unprivate::Changed`]); unmeasured on
-/// Linux, CI's macOS leg runs it. One signature for both, its body split by
-/// platform (#1091 ar4).
+#[cfg(test)]
+thread_local! {
+    /// A test's step between [`entered`]'s judgement of the descriptor it
+    /// opened and the mode it sets through it, handed the component's path:
+    /// the window where a walk that set the mode by name would reach
+    /// whatever stands there now (#1091 ar7, B4).
+    pub(in crate::hands) static JUDGED: std::cell::RefCell<Option<Walked>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// `name` in `parent`, entered once, on every host alike (#1091 ar7, B4):
+/// opened first, without following a link; observed and judged through
+/// that descriptor ([`judged`]); set through it to the mode the judgement
+/// gives ([`tree::set_opened_mode`]), never by name; and only then held to
+/// its name, by device and inode, so an entry replaced at any point since
+/// the open refuses ([`Unprivate::Changed`]) and keeps whatever mode it
+/// had. That one descriptor is the one its caller observes and the walk
+/// descends through. Linux opens it `O_PATH`, needing no bit at all.
+/// Elsewhere it needs read: a directory a umask left without it cannot be
+/// opened to be set, and refuses in its own words ([`unopened`]);
+/// unmeasured here, the Apple targets are unbuilt on this host.
 fn entered(
     parent: BorrowedFd<'_>,
     name: &OsStr,
@@ -284,33 +296,42 @@ fn entered(
     (fresh, part): (bool, Part),
 ) -> std::io::Result<(OwnedFd, Option<Set>)> {
     let flags = DESCEND | OFlags::NOFOLLOW;
-    #[cfg(target_os = "linux")]
-    let entered = {
-        let opened = rustix::fs::openat(parent, name, flags, Mode::empty()).map_err(said)?;
-        let set = judged(
-            &rustix::fs::fstat(&opened).map_err(said)?,
-            at,
-            (fresh, part),
-        )?;
-        if let Some(Set { to, .. }) = set {
-            tree::set_opened_mode(&opened, Mode::from_bits_truncate(to)).map_err(said)?;
-        }
-        (opened, set)
-    };
-    #[cfg(not(target_os = "linux"))]
-    let entered = {
-        let seen = rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(said)?;
-        let set = judged(&seen, at, (fresh, part))?;
-        if let Some(Set { to, .. }) = set {
-            tree::set_mode_at(parent, name, Mode::from_bits_truncate(to as _)).map_err(said)?;
-        }
-        let opened = rustix::fs::openat(parent, name, flags, Mode::empty()).map_err(said)?;
-        let held = rustix::fs::fstat(&opened).map_err(said)?;
-        if (seen.st_dev, seen.st_ino) != (held.st_dev, held.st_ino) {
-            let path = at.to_path_buf();
-            return Err(std::io::Error::other(Unprivate::Changed { path }));
-        }
-        (opened, set)
-    };
-    Ok(entered)
+    let opened = rustix::fs::openat(parent, name, flags, Mode::empty())
+        .map_err(|errno| unopened(parent, name, at, errno))?;
+    let held = rustix::fs::fstat(&opened).map_err(said)?;
+    let set = judged(&held, at, (fresh, part))?;
+    #[cfg(test)]
+    if let Some(step) = JUDGED.with_borrow_mut(Option::take) {
+        step(at);
+    }
+    if let Some(Set { to, .. }) = set {
+        tree::set_opened_mode(&opened, to).map_err(said)?;
+    }
+    let named = rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW).map_err(said)?;
+    if (named.st_dev, named.st_ino) != (held.st_dev, held.st_ino) {
+        let path = at.to_path_buf();
+        return Err(std::io::Error::other(Unprivate::Changed { path }));
+    }
+    Ok((opened, set))
+}
+
+/// The refusal of an open [`entered`] could not make. Linux's `O_PATH`
+/// needs no bit, so its errno is the kernel's own.
+#[cfg(target_os = "linux")]
+fn unopened(_: BorrowedFd<'_>, _: &OsStr, _: &Path, errno: Errno) -> std::io::Error {
+    said(errno)
+}
+
+/// Elsewhere a directory without its owner's read cannot be opened, and so
+/// cannot be set through a descriptor: refused as [`Unprivate::Unopened`],
+/// its mode observed without following it and nothing changed.
+#[cfg(not(target_os = "linux"))]
+fn unopened(parent: BorrowedFd<'_>, name: &OsStr, at: &Path, errno: Errno) -> std::io::Error {
+    match rustix::fs::statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(stat) if errno == Errno::ACCESS => std::io::Error::other(Unprivate::Unopened {
+            path: at.to_path_buf(),
+            mode: super::unprivate::mode(&stat),
+        }),
+        _ => said(errno),
+    }
 }

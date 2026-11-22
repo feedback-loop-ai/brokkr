@@ -60,6 +60,16 @@ pub(crate) enum Unprivate {
         path.display()
     )]
     Widened { path: PathBuf, mode: u32 },
+    /// Off Linux, a directory whose owner's read a umask masked cannot be
+    /// opened, so the walk cannot set its mode through a descriptor, and
+    /// it sets none by name (#1091 ar7, B4).
+    #[cfg(not(target_os = "linux"))]
+    #[error(
+        "hands private directory '{}' is mode {mode:o}, which this host cannot open to set \
+         through its descriptor; it is left as it was found",
+        path.display()
+    )]
+    Unopened { path: PathBuf, mode: u32 },
 }
 
 /// The directory `stat` observes, at `at`, as a seat may be handed it:

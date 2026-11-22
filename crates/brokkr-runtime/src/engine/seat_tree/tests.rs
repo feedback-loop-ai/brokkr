@@ -307,7 +307,11 @@ fn the_unboxed_trees_home_and_tmp_are_owner_only_under_umask_177() {
 
 /// and ones that mask the owner's own read, or every bit, which leave each
 /// directory mkdir(2) makes 0300 or 0000: the walk sets its mode without
-/// a read bit before it opens one to descend (#1091 ar2 review, F3).
+/// a read bit before it opens one to descend (#1091 ar2 review, F3). On
+/// Linux, whose `O_PATH` open needs no bit: elsewhere the walk sets no mode
+/// by name (#1091 ar7, B4) and refuses, typed, as the session's lock role
+/// pins.
+#[cfg(target_os = "linux")]
 #[test]
 fn the_unboxed_trees_home_and_tmp_are_owner_only_under_umask_400_and_777() {
     played_under("400");

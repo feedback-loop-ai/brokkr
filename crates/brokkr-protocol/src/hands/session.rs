@@ -88,7 +88,7 @@ use unprivate::{stood, Unprivate};
 use walk::{made_set, walk, Part, Set, DESCEND};
 pub use walk::{private_dir, unchanged, Existing};
 #[cfg(test)]
-use walk::{MADE, WALKED};
+use walk::{JUDGED, MADE, WALKED};
 
 mod placement;
 pub use placement::{Misplaced, Placement};

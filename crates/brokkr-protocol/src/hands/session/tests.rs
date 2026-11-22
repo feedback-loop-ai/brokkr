@@ -366,11 +366,30 @@ fn lock_umask_role() {
     }
     let tmp = tempfile::tempdir().unwrap();
     rustix::process::umask(Mode::from_bits_truncate(0o777));
-    let session = Session::create_in(tmp.path(), "serve", flock, create_lock).unwrap();
+    let made = Session::create_in(tmp.path(), "serve", flock, create_lock);
     rustix::process::umask(Mode::from_bits_truncate(0o022));
+    // Off Linux the walk's open needs a read bit the umask masked, and it
+    // sets no mode by name (#1091 ar7, B4): the session refuses, typed.
+    // Unbuilt on this host.
+    #[cfg(not(target_os = "linux"))]
+    {
+        let Err(SessionError::Io(cause)) = made else {
+            panic!("the walk's refusal");
+        };
+        let unopened = matches!(unprivate(&cause), Some(Unprivate::Unopened { mode: 0, .. }));
+        assert!(unopened, "{cause}");
+    }
+    #[cfg(target_os = "linux")]
+    reaped_once_dead(made.unwrap(), tmp.path());
+}
+
+/// [`lock_umask_role`]'s session, made under umask 0777: its lock is
+/// 0600, and its tree moved to a dead pid's name is reaped.
+#[cfg(target_os = "linux")]
+fn reaped_once_dead(session: Session, tmp: &Path) {
     let lock = session.path().join(LOCK);
     assert_eq!(mode_of(&lock), 0o600, "the lock is its owner's to read");
-    let dead = tmp.path().join(format!(
+    let dead = tmp.join(format!(
         "{PREFIX}serve-{}-{}",
         dead_pid(),
         uuid::Uuid::new_v4()
@@ -378,7 +397,7 @@ fn lock_umask_role() {
     std::fs::rename(session.path(), &dead).unwrap();
     // Its drop finds nothing at its own name to remove, and closes the lock.
     drop(session);
-    let reaped = reap_dead_sessions_in(tmp.path(), flock);
+    let reaped = reap_dead_sessions_in(tmp, flock);
     let removed: Vec<_> = reaped
         .removed()
         .map(|(tree, _)| tree.to_path_buf())
@@ -1287,6 +1306,30 @@ fn the_walk_sets_observes_and_descends_through_one_descriptor() {
             .permissions()
             .mode();
         assert_eq!(mode & 0o7777, 0o755, "{}", replacement.display());
+    }
+}
+
+/// #1091 ar7, B4: the walk never sets a mode by name. An entry replaced
+/// between the judgement of the descriptor the walk opened and the mode it
+/// sets (the window [`JUDGED`] steps into), whether the walk made it or
+/// found it standing at 0755 to narrow, keeps the replacement's 0755 and
+/// its one file, and the walk refuses as `Changed`. The Apple targets,
+/// whose open needs a read bit, are unbuilt on this host.
+#[test]
+fn an_entry_replaced_between_the_judgement_and_the_mode_set_keeps_its_mode() {
+    let dir = tempfile::tempdir().unwrap();
+    let opened = &Anchor::open(dir.path()).unwrap();
+    let standing = dir.path().join("standing");
+    std::fs::create_dir(&standing).unwrap();
+    std::fs::set_permissions(&standing, std::fs::Permissions::from_mode(0o755)).unwrap();
+    for name in ["fresh", "standing"] {
+        JUDGED.set(Some(Box::new(replaced)));
+        let refused = private_dir(opened, Path::new(name), Existing::Narrow).unwrap_err();
+        let path = dir.path().join(name);
+        let changed = Unprivate::Changed { path: path.clone() };
+        assert_eq!(unprivate(&refused), Some(&changed), "{name}");
+        let kept = (mode_of(&path), std::fs::read_dir(&path).unwrap().count());
+        assert_eq!(kept, (0o755, 1), "{name}: the replacement keeps its mode");
     }
 }
 
