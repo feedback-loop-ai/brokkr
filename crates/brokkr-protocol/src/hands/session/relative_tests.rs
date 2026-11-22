@@ -72,3 +72,47 @@ fn a_refused_make_removes_only_the_staging_tree_it_made() {
     let refused = cause.get_ref().and_then(|inner| inner.downcast_ref());
     assert_eq!(refused, Some(&changed));
 }
+
+/// What a session make refused with, as the walk's own variant.
+fn changed_by(made: Result<Session, SessionError>) -> Unprivate {
+    let Err(SessionError::Io(cause)) = made else {
+        panic!("the session was published: {made:?}");
+    };
+    let refused = cause.get_ref().and_then(|inner| inner.downcast_ref());
+    refused.cloned().unwrap_or_else(|| panic!("{cause}"))
+}
+
+/// The publication step: the rename that publishes a session's tree is
+/// made relative to its held parent, and the names on either side of it
+/// are held to the tree. A staging entry replaced before the publication
+/// refuses at its staging name, and one replaced between that check and
+/// the rename refuses at its published name; each replacement is left
+/// as it was put, empty, and no session is published. Removal controls:
+/// drop the check before the rename, and the first refuses at the
+/// published name instead; drop the check after it, and the second is
+/// published over the replacement.
+#[test]
+fn a_session_is_published_only_while_its_names_are_its_tree() {
+    let tmp = tempfile::tempdir().unwrap();
+    held::PUBLISHING.set(Some(Box::new(swapped)));
+    let made = Session::create_in(tmp.path(), "serve", flock, create_lock);
+    let staging = replacement_left(tmp.path());
+    assert_eq!(changed_by(made), Unprivate::Changed { path: staging });
+
+    let tmp = tempfile::tempdir().unwrap();
+    held::RENAMING.set(Some(Box::new(swapped)));
+    let made = Session::create_in(tmp.path(), "serve", flock, create_lock);
+    let names = std::fs::read_dir(tmp.path()).unwrap();
+    let names: Vec<_> = names.map(|entry| entry.unwrap().path()).collect();
+    let published = names
+        .iter()
+        .find(|name| owner_pid(&name.file_name().unwrap().to_string_lossy()).is_some());
+    let published = published.unwrap_or_else(|| panic!("{names:?}")).clone();
+    assert_eq!(
+        names.len(),
+        2,
+        "the replacement published and the original aside: {names:?}"
+    );
+    assert_eq!(std::fs::read_dir(&published).unwrap().count(), 0);
+    assert_eq!(changed_by(made), Unprivate::Changed { path: published });
+}

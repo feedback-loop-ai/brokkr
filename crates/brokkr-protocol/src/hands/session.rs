@@ -275,8 +275,9 @@ impl Session {
             path: dir.join(LOCK),
             cause: said(errno),
         })?;
-        rustix::fs::renameat(parent, &staging, parent, &name).map_err(said)?;
-        session.held.renamed(&name);
+        // Published relative to the held parent, the names on either side
+        // of the rename held to the tree (#1091 ar10, P3).
+        session.held.publish(&name, (&session.dir, &dir))?;
         session.dir = dir;
         Ok(session)
     }

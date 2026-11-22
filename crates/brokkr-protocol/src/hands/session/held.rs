@@ -52,9 +52,30 @@ impl Held {
         self.tree.as_fd()
     }
 
-    /// The tree renamed to `name` in its parent: the same object.
-    pub(super) fn renamed(&mut self, name: &str) {
+    /// The tree published as `name` in its held parent (#1091 ar10, P3):
+    /// its staging name, at `staged`, held to the tree before the rename,
+    /// the rename made relative to the held parent, and the published
+    /// name, at `dir`, held to the tree after it. Either replaced refuses
+    /// ([`Unprivate::Changed`]), and the session's end leaves the
+    /// replacement as it stands: no session is published whose tree does
+    /// not stand at its name.
+    pub(super) fn publish(
+        &mut self,
+        name: &str,
+        (staged, dir): (&Path, &Path),
+    ) -> std::io::Result<()> {
+        #[cfg(test)]
+        if let Some(step) = PUBLISHING.with_borrow_mut(Option::take) {
+            step(staged);
+        }
+        self.named(staged)?;
+        #[cfg(test)]
+        if let Some(step) = RENAMING.with_borrow_mut(Option::take) {
+            step(staged);
+        }
+        rustix::fs::renameat(&self.parent, &self.name, &self.parent, name).map_err(said)?;
         self.name = OsString::from(name);
+        self.named(dir)
     }
 
     /// Whether the tree's name, in the held parent and without following
@@ -133,6 +154,12 @@ thread_local! {
     /// handed its path: the window where a removal by name would reach
     /// whatever was put there since (#1091 ar10, P3).
     pub(in crate::hands) static UNSTAGING: std::cell::RefCell<Option<Step>> =
+        const { std::cell::RefCell::new(None) };
+    /// A test's step before a tree's publication checks its staging name.
+    pub(in crate::hands) static PUBLISHING: std::cell::RefCell<Option<Step>> =
+        const { std::cell::RefCell::new(None) };
+    /// A test's step between that check and the rename.
+    pub(in crate::hands) static RENAMING: std::cell::RefCell<Option<Step>> =
         const { std::cell::RefCell::new(None) };
 }
 
