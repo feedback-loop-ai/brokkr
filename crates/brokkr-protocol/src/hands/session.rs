@@ -33,7 +33,7 @@ use std::fs::File;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
 
-use rustix::fs::{FileType, FlockOperation, Mode, OFlags};
+use rustix::fs::{AtFlags, FileType, FlockOperation, Mode, OFlags};
 use rustix::io::Errno;
 use rustix::process::Pid;
 use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
@@ -326,31 +326,103 @@ impl Drop for Session {
     }
 }
 
-/// Remove a session's tree whole, through the one removal walk (decision
-/// 0104 ruling 8): it makes every directory owner-writable before removing
-/// its entries, so overlayfs work directories need no separate unseal.
-fn remove_tree(tree: &Path) -> Result<Option<u64>, TreeError> {
-    tree::remove_tree(tree)
+/// How the reaper opens a session root to list it: for reading, and never
+/// through a link at its own name.
+const LISTED: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+/// One tree a reaping read in its held session root: its name there, its
+/// path for the words, the descriptor it was opened by there, its device
+/// and inode, and whether its owner's pid reads dead.
+struct Candidate {
+    name: std::ffi::OsString,
+    tree: PathBuf,
+    held: OwnedFd,
+    object: (u64, u64),
+    dead: bool,
 }
 
-/// The trees under `tmp` the reaper reads: a dead owner's, or one holding
-/// no lock file whatever its pid answers. What each probe says decides.
-fn candidates(tmp: &Path) -> Vec<(PathBuf, bool)> {
-    std::fs::read_dir(tmp)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_dir()))
-        .map(|entry| entry.path())
-        .filter_map(|tree| {
-            let pid = owner_pid(tree.file_name()?.to_str()?)?;
-            let dead = !alive(pid);
+/// The trees in the held session root `root`, at `tmp`, the reaper reads:
+/// a dead owner's, or one holding no lock file whatever its pid answers.
+/// Each is opened relative to the root without following a link, and its
+/// probe reads it by that descriptor, so what is removed is only the tree
+/// the probe identified (#1091 ar10, P3). What each probe says decides.
+fn candidates(root: BorrowedFd<'_>, tmp: &Path) -> Vec<Candidate> {
+    use std::os::unix::ffi::OsStrExt;
+    let Ok(listed) = rustix::fs::Dir::read_from(root) else {
+        return Vec::new();
+    };
+    let opened = |name: &OsStr| {
+        let flags = DESCEND | OFlags::NOFOLLOW;
+        let held = rustix::fs::openat(root, name, flags, Mode::empty()).ok()?;
+        Some((held::object(&held).ok()?, held))
+    };
+    (listed.flatten())
+        .filter_map(|entry| {
+            let name = OsStr::from_bytes(entry.file_name().to_bytes()).to_os_string();
+            let pid = owner_pid(name.to_str()?)?;
+            let ((object, held), dead) = (opened(&name)?, !alive(pid));
             // A lockless tree is read whatever its pid answers: the pid
             // may be reused here or be a foreign namespace's, and the
             // tree is kept and said, never reaped.
-            (dead || lockless(&tree)).then_some((tree, dead))
+            let read = dead || lockless(held.as_fd());
+            let tree = tmp.join(&name);
+            read.then_some(Candidate {
+                name,
+                tree,
+                held,
+                object,
+                dead,
+            })
         })
         .collect()
+}
+
+/// The session root `tmp`, opened to be listed: the caller's temporary
+/// directory, trusted as named, as a session made there is.
+fn listed(tmp: &Path) -> Option<OwnedFd> {
+    rustix::fs::open(tmp, LISTED.difference(OFlags::NOFOLLOW), Mode::empty()).ok()
+}
+
+/// Remove the tree `found`, which its probe identified, relative to the
+/// held root `root`, only while its name there is still that tree
+/// ([`tree::remove_held`], #1091 ar10, P3): its root is set to 0700 through
+/// the descriptor the probe read it by first, so a tree whose root a umask
+/// sealed is still reached.
+fn removed(root: BorrowedFd<'_>, found: &Candidate) -> Result<Option<u64>, Kept> {
+    #[cfg(test)]
+    if let Some(step) = PROBED.with_borrow_mut(Option::take) {
+        step(&found.tree);
+    }
+    let unsealed = tree::set_opened_mode(&found.held, 0o700).map_err(said);
+    let unsealed = unsealed.map_err(|cause| tree::TreeError::Io {
+        path: found.tree.clone(),
+        cause,
+    });
+    unsealed.map_err(|error| Kept::Unremovable(Unremovable(error)))?;
+    match tree::remove_held(root, &found.name, &found.tree, found.object) {
+        Ok(removed) => Ok(removed),
+        Err(tree::Unheld::Tree(error)) => Err(Kept::Unremovable(Unremovable(error))),
+        Err(tree::Unheld::Replaced { .. } | tree::Unheld::Unidentified { .. }) => {
+            Err(Kept::Replaced)
+        }
+    }
+}
+
+/// A test's step handed a path.
+#[cfg(test)]
+type Step = Box<dyn FnOnce(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// A test's step once a reaping's probe answered that a tree may go and
+    /// before it is removed, handed the tree's path: the window where a
+    /// removal by name would reach whatever was put there since (#1091
+    /// ar10, P3).
+    static PROBED: std::cell::RefCell<Option<Step>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// Why a reaped tree was removed, as the start prints it.
@@ -456,6 +528,10 @@ enum Kept {
     Unreadable(u32),
     #[error("it cannot be removed: {0}")]
     Unremovable(Unremovable),
+    /// What stood at its name by its removal was not the tree its probe
+    /// identified: left as it stands (#1091 ar10, P3).
+    #[error("it was replaced after its probe, and it is left as it stands")]
+    Replaced,
 }
 
 /// The error a tree's removal met, as the walk names it: the cause alone.
@@ -507,28 +583,36 @@ pub fn list_reapable_under(tmp: &Path) -> Vec<Listed> {
 }
 
 fn list_reapable_in(tmp: &Path, lock: Flock) -> Vec<Listed> {
-    candidates(tmp)
+    let Some(root) = listed(tmp) else {
+        return Vec::new();
+    };
+    candidates(root.as_fd(), tmp)
         .into_iter()
-        .filter(|(tree, dead)| reapable(&probe(tree, lock), *dead))
-        .map(|(tree, _)| Listed {
-            count: tree::count_tree(&tree),
-            tree,
+        .filter(|found| reapable(&probe(found.held.as_fd(), lock), found.dead))
+        .map(|found| Listed {
+            count: tree::count_tree(&found.tree),
+            tree: found.tree,
         })
         .collect()
 }
 
 fn reap_dead_sessions_in(tmp: &Path, lock: Flock) -> Reaped {
+    listed(tmp).map_or_else(Reaped::default, |root| reap_in(root.as_fd(), tmp, lock))
+}
+
+/// The reaping of the held session root `root`, at `tmp`: each tree read
+/// and probed relative to it, and removed only as its probe identified it
+/// (#1091 ar10, P3).
+fn reap_in(root: BorrowedFd<'_>, tmp: &Path, lock: Flock) -> Reaped {
     let mut reaped = Reaped::default();
-    for (tree, dead) in candidates(tmp) {
-        match probe(&tree, lock) {
-            Probe::Unprobed(why) => reaped.kept.push((tree, Kept::Unprobed(why))),
-            Probe::Unreadable(mode) => reaped.kept.push((tree, Kept::Unreadable(mode))),
-            answered if reapable(&answered, dead) => match remove_tree(&tree) {
-                Ok(Some(bytes)) => reaped.removed.push((tree, bytes)),
+    for found in candidates(root, tmp) {
+        match probe(found.held.as_fd(), lock) {
+            Probe::Unprobed(why) => reaped.kept.push((found.tree, Kept::Unprobed(why))),
+            Probe::Unreadable(mode) => reaped.kept.push((found.tree, Kept::Unreadable(mode))),
+            answered if reapable(&answered, found.dead) => match removed(root, &found) {
+                Ok(Some(bytes)) => reaped.removed.push((found.tree, bytes)),
                 Ok(None) => {}
-                Err(error) => reaped
-                    .kept
-                    .push((tree, Kept::Unremovable(Unremovable(error)))),
+                Err(kept) => reaped.kept.push((found.tree, kept)),
             },
             Probe::Free | Probe::Held => {}
         }
@@ -546,9 +630,10 @@ fn reapable(answered: &Probe, dead: bool) -> bool {
 
 /// Whether a tree whose name the reaper read holds no lock file: a
 /// server from before #415 left it. A failed stat is not a missing lock;
-/// `probe` says what it met.
-fn lockless(tree: &Path) -> bool {
-    matches!(rustix::fs::lstat(tree.join(LOCK)), Err(Errno::NOENT))
+/// `probe` says what it met. The tree is the one held open.
+fn lockless(tree: BorrowedFd<'_>) -> bool {
+    let found = rustix::fs::statat(tree, LOCK, AtFlags::SYMLINK_NOFOLLOW);
+    matches!(found, Err(Errno::NOENT))
 }
 
 /// The pid in `brokkr-hands-<label>-<pid>-<uuid>`.
@@ -590,10 +675,9 @@ fn zombie(_: Pid) -> bool {
 /// cannot be read, opened or locked for any reason but another's hold, is
 /// no answer. One whose mode its owner cannot read refuses in its own words
 /// (#1091 ar4). Nothing here blocks: the file is opened non-blocking, never
-/// through a symlink.
-fn probe(tree: &Path, lock: Flock) -> Probe {
-    let path = tree.join(LOCK);
-    let mode = match rustix::fs::lstat(&path) {
+/// through a symlink, and relative to the tree held open (#1091 ar10, P3).
+fn probe(tree: BorrowedFd<'_>, lock: Flock) -> Probe {
+    let mode = match rustix::fs::statat(tree, LOCK, AtFlags::SYMLINK_NOFOLLOW) {
         Err(Errno::NOENT) => return Probe::Unprobed(Unprobed::NoLock),
         Err(errno) => return Probe::Unprobed(Unprobed::Stat(errno)),
         Ok(stat) if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile => {
@@ -602,7 +686,7 @@ fn probe(tree: &Path, lock: Flock) -> Probe {
         Ok(stat) => unprivate::mode(&stat),
     };
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    match rustix::fs::open(&path, flags, Mode::empty()) {
+    match rustix::fs::openat(tree, LOCK, flags, Mode::empty()) {
         Err(Errno::ACCESS) if mode & 0o400 == 0 => Probe::Unreadable(mode),
         Err(errno) => Probe::Unprobed(Unprobed::Open(errno)),
         Ok(fd) => match lock(fd.as_fd()) {

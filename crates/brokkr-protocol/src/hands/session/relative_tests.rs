@@ -116,3 +116,47 @@ fn a_session_is_published_only_while_its_names_are_its_tree() {
     assert_eq!(std::fs::read_dir(&published).unwrap().count(), 0);
     assert_eq!(changed_by(made), Unprivate::Changed { path: published });
 }
+
+/// The reap step: the next start's reap removes only the tree its probe
+/// identified, relative to the root it holds. A dead owner's free tree,
+/// replaced once its probe answered (`PROBED`) by a directory holding a
+/// file, is kept and said as replaced, and the replacement keeps its
+/// file. Removal control: remove the probed tree by its path again
+/// (`tree::remove_tree` in `removed`), and the replacement is reaped.
+#[test]
+fn the_reap_removes_only_the_tree_its_probe_identified() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tree = tests::unheld(tmp.path(), "serve", &tests::dead_pid().to_string());
+    let replaced = |at: &Path| {
+        swapped(at);
+        std::fs::write(at.join("kept"), "").unwrap();
+    };
+    PROBED.set(Some(Box::new(replaced)));
+    let reaped = reap_dead_sessions_in(tmp.path(), flock);
+    assert_eq!(reaped.removed().count(), 0, "{reaped}");
+    let why = "it was replaced after its probe, and it is left as it stands".to_string();
+    assert_eq!(reaped.kept().collect::<Vec<_>>(), [(tree.as_path(), why)]);
+    assert!(tree.join("kept").exists(), "the replacement keeps its file");
+}
+
+/// #1091 ar9's correctness HIGH, reached by the reap step: a placed
+/// start reaps through no link. A run state whose session root is a link
+/// to a directory holding a dead owner's free tree reaps nothing, and the
+/// tree stands. Removal control: open the session root by its path,
+/// following it, and the tree there is reaped.
+#[test]
+fn a_placed_reap_follows_no_link_to_its_session_root() {
+    let (_dir, root, work) = crate::hands::tests::fixture();
+    let (state, elsewhere) = (root.join("state"), root.join("elsewhere"));
+    for made in [&state, &elsewhere] {
+        std::fs::create_dir(made).unwrap();
+    }
+    std::os::unix::fs::symlink(&elsewhere, state.join(SESSIONS)).unwrap();
+    let tree = tests::unheld(&elsewhere, "serve", &tests::dead_pid().to_string());
+    let outside = |_: &Path, _: &str| -> Result<bool, std::convert::Infallible> {
+        unreachable!("a run state outside the worktree asks Git nothing")
+    };
+    let placement = Placement::of(&state, &work, outside).unwrap();
+    assert_eq!(placement.reap(), Reaped::default());
+    assert!(tree.exists(), "the tree beyond the link stands");
+}

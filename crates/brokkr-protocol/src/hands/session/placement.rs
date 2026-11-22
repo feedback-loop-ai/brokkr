@@ -302,9 +302,48 @@ impl Placement {
     /// Remove every dead owner's session tree in the session root, and keep,
     /// saying why, each one whose lock cannot be probed: the next start's
     /// reap, now that no session stands under `TMPDIR` (#1091 ar8, P1).
-    /// Nothing is made; an absent root reaps nothing.
+    /// Nothing is made; an absent root reaps nothing. The root is reached
+    /// from the ancestor the proof holds, one name at a time and following
+    /// no link (#1091 ar10, P3), so a link standing at the run state or its
+    /// session root reaps nothing anywhere: the session made next refuses
+    /// it in its own words.
     pub fn reap(&self) -> super::Reaped {
-        super::reap_dead_sessions_in(&self.root, super::flock)
+        let Some(root) = self.session_root() else {
+            return super::Reaped::default();
+        };
+        super::reap_in(root.as_fd(), &self.root, super::flock)
+    }
+
+    /// The session root, opened for listing from the held ancestor through
+    /// the names below it, none followed through a link; `None` where any
+    /// is absent or no directory.
+    fn session_root(&self) -> Option<OwnedFd> {
+        let state = [self.state.as_os_str(), OsStr::new(SESSIONS)];
+        let names: Vec<&OsStr> = match self.kind {
+            Kind::State => self
+                .rest
+                .iter()
+                .map(OsString::as_os_str)
+                .chain(state)
+                .collect(),
+            Kind::Temporary => self.rest.iter().map(OsString::as_os_str).collect(),
+        };
+        let mut at = self.held.try_clone().ok()?;
+        for name in names {
+            let flags = super::DESCEND | rustix::fs::OFlags::NOFOLLOW;
+            at = rustix::fs::openat(&at, name, flags, Mode::empty()).ok()?;
+        }
+        // Linux's `O_PATH` descriptor lists nothing: the very directory it
+        // holds is reopened for reading through its own `/proc/self/fd`
+        // name, never by a name in its parent again. Elsewhere the walk's
+        // descriptor is opened for reading already.
+        #[cfg(target_os = "linux")]
+        let at = {
+            let named = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&at));
+            let listed = super::LISTED.difference(rustix::fs::OFlags::NOFOLLOW);
+            rustix::fs::open(named.as_str(), listed, Mode::empty()).ok()?
+        };
+        Some(at)
     }
 
     /// What a session made under it keeps: the workdir it was proved for

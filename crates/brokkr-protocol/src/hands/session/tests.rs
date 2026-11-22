@@ -2,8 +2,15 @@ use std::os::unix::fs::PermissionsExt;
 
 use super::*;
 
+/// What the reaper's probe answers for the tree at `tree`, opened as the
+/// reaper opens one.
+fn probed(tree: &Path) -> Probe {
+    let held = rustix::fs::open(tree, DESCEND, Mode::empty()).unwrap();
+    probe(held.as_fd(), flock)
+}
+
 /// A pid no process holds: a child that has exited and been waited for.
-fn dead_pid() -> u32 {
+pub(super) fn dead_pid() -> u32 {
     let mut child = std::process::Command::new("true").spawn().unwrap();
     child.wait().unwrap();
     child.id()
@@ -20,7 +27,7 @@ fn planted(tmp: &Path, label: &str, pid: &str) -> PathBuf {
 /// holds: what a dead owner leaves when its lock file outlives it. The
 /// reaper reads it as free; a tree with no lock file at all is no longer
 /// reaped (0.13.0).
-fn unheld(tmp: &Path, label: &str, pid: &str) -> PathBuf {
+pub(super) fn unheld(tmp: &Path, label: &str, pid: &str) -> PathBuf {
     let tree = planted(tmp, label, pid);
     std::fs::write(tree.join(LOCK), "").unwrap();
     tree
@@ -83,7 +90,7 @@ fn a_session_is_locked_while_it_lives_and_removed_when_it_drops() {
         owner_pid(name).map(|pid| pid.as_raw_nonzero().get()),
         Some(i32::try_from(std::process::id()).unwrap())
     );
-    assert_eq!(probe(&tree, flock), Probe::Held, "the owner holds the lock");
+    assert_eq!(probed(&tree), Probe::Held, "the owner holds the lock");
     assert_eq!(reap_dead_sessions_in(tmp.path(), flock), Reaped::default());
     assert!(tree.is_dir());
     drop(session);
@@ -617,7 +624,7 @@ fn a_tree_mid_creation_is_never_reapable() {
     let name = session.path().file_name().unwrap().to_str().unwrap();
     assert_eq!(seen, [format!("{STAGING}{name}")]);
     assert_eq!(owner_pid(&seen[0]), None);
-    assert_eq!(probe(session.path(), flock), Probe::Held);
+    assert_eq!(probed(session.path()), Probe::Held);
     let now: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().collect();
     assert_eq!(now.len(), 1);
     assert_eq!(now[0].as_ref().unwrap().file_name(), name);
