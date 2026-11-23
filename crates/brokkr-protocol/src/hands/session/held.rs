@@ -195,6 +195,44 @@ pub(super) fn unstage(parent: impl AsFd, name: &OsStr, path: &Path, made: Made) 
     }
 }
 
+/// How a reaping opens a tree `name` in its held session root.
+pub(super) type Open = fn(BorrowedFd<'_>, &OsStr) -> Result<OwnedFd, rustix::io::Errno>;
+
+/// The tree `name` in the held root `root`, opened as a directory without
+/// following a link, and nothing changed: how the listing opens a tree.
+pub(super) fn opened(root: BorrowedFd<'_>, name: &OsStr) -> Result<OwnedFd, rustix::io::Errno> {
+    let flags = super::DESCEND | rustix::fs::OFlags::NOFOLLOW;
+    rustix::fs::openat(root, name, flags, rustix::fs::Mode::empty())
+}
+
+/// How the reap opens a tree. Linux's `O_PATH` needs no bit, so a root its
+/// owner can search but not read opens as it stands ([`opened`]), and is
+/// unsealed through that descriptor before its removal.
+#[cfg(target_os = "linux")]
+pub(super) const UNSEALING: Open = opened;
+
+/// Elsewhere the open reads, so the reap opens a root its owner can search
+/// but not read only after unsealing it ([`unsealed`], #1091 ar11, R3).
+#[cfg(not(target_os = "linux"))]
+pub(super) const UNSEALING: Open = unsealed;
+
+/// The tree `name` in the held root `root`, opened after it is unsealed
+/// where its open is refused for want of read: set to 0700 by name in the
+/// held root, without following a link at it ([`tree::set_dir_mode`]), the
+/// macOS slice's by-name step (#1091 ar8, T2), then opened as [`opened`]
+/// opens it; what it opens is the tree the reap identifies and removes.
+/// Unmeasured here: the Apple targets are not built on this host.
+#[cfg(not(target_os = "linux"))]
+fn unsealed(root: BorrowedFd<'_>, name: &OsStr) -> Result<OwnedFd, rustix::io::Errno> {
+    match opened(root, name) {
+        Err(rustix::io::Errno::ACCESS) => {
+            tree::set_dir_mode(root, name)?;
+            opened(root, name)
+        }
+        found => found,
+    }
+}
+
 /// The device and inode of the directory `held` holds, for its removal.
 pub(super) fn object(held: impl AsFd) -> std::io::Result<(u64, u64)> {
     Ok(tree::identity_of(&rustix::fs::fstat(held).map_err(said)?))

@@ -358,9 +358,13 @@ struct Candidate {
 /// size is reaped in one pass under a fixed descriptor limit. A tree that
 /// cannot be opened, for want of a descriptor or anything else but its
 /// being gone, is kept and said ([`Kept::Unopened`]), never dropped.
+/// Each tree is opened by `open`: the reap's unseals a root its owner can
+/// search but not read before it opens it where the open needs read
+/// ([`held::UNSEALING`]); the listing's changes nothing ([`held::opened`]).
 fn candidates<'root>(
     root: BorrowedFd<'root>,
     tmp: &Path,
+    open: held::Open,
 ) -> impl Iterator<Item = Result<Candidate, (PathBuf, Errno)>> + 'root {
     use std::os::unix::ffi::OsStrExt;
     let listed = rustix::fs::Dir::read_from(root).into_iter().flatten();
@@ -374,20 +378,19 @@ fn candidates<'root>(
     let tmp = tmp.to_path_buf();
     named
         .into_iter()
-        .filter_map(move |(name, pid)| candidate(root, tmp.join(&name), name, pid))
+        .filter_map(move |(name, pid)| candidate(root, tmp.join(&name), (name, pid), open))
 }
 
 /// The tree `name` in the held root `root`, at `tree`, whose owner's pid is
-/// `pid`, opened and read: `None` where it is gone or is a live owner's
-/// that holds a lock file, and the errno where it cannot be opened.
+/// `pid`, opened by `open` and read: `None` where it is gone or is a live
+/// owner's that holds a lock file, and the errno where it cannot be opened.
 fn candidate(
     root: BorrowedFd<'_>,
     tree: PathBuf,
-    name: std::ffi::OsString,
-    pid: Pid,
+    (name, pid): (std::ffi::OsString, Pid),
+    open: held::Open,
 ) -> Option<Result<Candidate, (PathBuf, Errno)>> {
-    let flags = DESCEND | OFlags::NOFOLLOW;
-    let opened = rustix::fs::openat(root, &name, flags, Mode::empty());
+    let opened = open(root, &name);
     let (stat, held) = match opened.and_then(|fd| Ok((rustix::fs::fstat(&fd)?, fd))) {
         Err(Errno::NOENT) => return None,
         Err(errno) => return Some(Err((tree, errno))),
@@ -637,7 +640,9 @@ fn list_in(root: BorrowedFd<'_>, tmp: &Path, lock: Flock) -> Vec<Listed> {
             tree,
         }),
     };
-    candidates(root, tmp).filter_map(listing).collect()
+    (candidates(root, tmp, held::opened))
+        .filter_map(listing)
+        .collect()
 }
 
 fn reap_dead_sessions_in(tmp: &Path, lock: Flock) -> Reaped {
@@ -649,7 +654,7 @@ fn reap_dead_sessions_in(tmp: &Path, lock: Flock) -> Reaped {
 /// (#1091 ar10, P3).
 fn reap_in(root: BorrowedFd<'_>, tmp: &Path, lock: Flock) -> Reaped {
     let mut reaped = Reaped::default();
-    for found in candidates(root, tmp) {
+    for found in candidates(root, tmp, held::UNSEALING) {
         let found = match found {
             Ok(found) => found,
             Err((tree, errno)) => {

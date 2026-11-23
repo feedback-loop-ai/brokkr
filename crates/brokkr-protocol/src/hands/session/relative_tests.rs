@@ -203,13 +203,19 @@ fn the_reap_removes_only_the_tree_its_probe_identified() {
 
 /// The reap's unseal: a dead owner's free tree whose root its owner can
 /// search but not read is set to 0700 through the descriptor its probe
-/// read it by, and reaped. Removal control: no unseal in `removed`, and
-/// the tree is kept as unremovable.
+/// read it by, and reaped. On every host (#1091 ar11, R3): where the
+/// reap's open needs read, it opens the root only after unsealing it
+/// (`held::UNSEALING`; the Apple build is unmeasured here), and the
+/// listing, which changes nothing, leaves the root at 0100. Removal
+/// control: no unseal in `removed`, and the tree is kept as unremovable.
 #[test]
 fn the_reap_unseals_a_probed_root_it_cannot_read_and_removes_it() {
     let tmp = tempfile::tempdir().unwrap();
     let tree = tests::unheld(tmp.path(), "serve", &tests::dead_pid().to_string());
     std::fs::set_permissions(&tree, std::fs::Permissions::from_mode(0o100)).unwrap();
+    list_reapable_in(tmp.path(), flock);
+    let mode = std::fs::metadata(&tree).unwrap().permissions().mode() & 0o7777;
+    assert_eq!(mode, 0o100, "the listing unseals nothing");
     let reaped = reap_dead_sessions_in(tmp.path(), flock);
     assert_eq!(reaped.removed().count(), 1, "{reaped}");
     assert_eq!(reaped.kept().count(), 0, "{reaped}");
