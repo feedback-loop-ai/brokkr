@@ -120,8 +120,7 @@ fn anchored(workdir: &Path, artifacts: &Path) -> anyhow::Result<Placement> {
 /// ar10, M1): the box's masks are its session's run state's, and the
 /// evidence it protects stands beside them.
 pub(crate) fn placed(label: &str, workdir: &Path) -> anyhow::Result<(Session, PathBuf)> {
-    let state = brokkr_runtime::places::state_of(workdir)?;
-    let state = brokkr_runtime::places::run_local(state.as_deref(), workdir);
+    let state = brokkr_runtime::places::run_state(workdir)?;
     let session = Session::placed(label, &placement(workdir, &state)?)?;
     let artifacts = std::path::absolute(state.join("artifacts"))?;
     std::fs::create_dir_all(&artifacts)?;

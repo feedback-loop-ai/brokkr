@@ -420,6 +420,7 @@ fn a_dry_run_never_counts_a_gone_row() {
         Ok(empty.path().to_path_buf()),
         super::same_device,
         |_| panic!("a gone row is never counted"),
+        None,
     )
     .unwrap();
 
@@ -438,7 +439,7 @@ fn a_dry_run_lists_a_kept_tree_with_its_reason() {
     failed_on_completed(&mut fixture.store, RUN, ATTEMPT);
     let tree = fixture.here(RUN, ATTEMPT);
 
-    let plan = plan(&fixture.store).unwrap();
+    let plan = plan(&fixture.store, None).unwrap();
 
     assert!(tree.exists());
     assert!(plan.removed().is_empty());

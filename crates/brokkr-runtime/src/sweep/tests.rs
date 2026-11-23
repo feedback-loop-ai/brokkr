@@ -312,7 +312,7 @@ fn walk(
     remove: impl Fn(&Path) -> Result<Option<u64>, TreeError>,
 ) -> Swept {
     let held = held(fixture);
-    pass_with(&mut fixture.store, &held, device_of, remove).unwrap()
+    pass_with(&mut fixture.store, &held, device_of, remove, None).unwrap()
 }
 
 /// The one reason a pass kept a tree.
@@ -951,7 +951,7 @@ fn a_dry_run_lists_what_a_pass_would_remove_without_removing_it() {
     let freed = bytes(&tree);
     seat(&mut fixture.store, RUN2, EFFECT, ATTEMPT2, &fixture.root);
 
-    let plan = plan(&fixture.store).unwrap();
+    let plan = plan(&fixture.store, None).unwrap();
 
     assert!(tree.exists());
     assert_eq!(plan.removed().len(), 2);
@@ -968,7 +968,7 @@ fn a_dry_run_lists_a_dead_hands_tree_with_its_size() {
     std::fs::write(tree.join(".owner.lock"), "").unwrap();
     let freed = bytes(&tree);
 
-    let plan = plan(&fixture.store).unwrap();
+    let plan = plan(&fixture.store, None).unwrap();
 
     assert!(tree.exists());
     assert_eq!(plan.removed()[0].path, tree);
@@ -996,8 +996,8 @@ fn state_hands_tree(state: &Path) -> PathBuf {
 /// with its size by the dry run, which removes nothing, and removed and
 /// recorded as hands by the pass; a run state whose chain is not admitted
 /// is listed as its session root with the reaper's refusal, and its tree
-/// stands. Removal control: drop the run state's half (`run_state`
-/// answering `None`), and the dry run lists nothing and the pass removes
+/// stands. Removal control: drop the run state's half (the state handed
+/// as `None`), and the dry run lists nothing and the pass removes
 /// nothing.
 #[test]
 fn the_sweep_and_its_dry_run_see_the_run_states_session_root() {
@@ -1005,8 +1005,10 @@ fn the_sweep_and_its_dry_run_see_the_run_states_session_root() {
     let mut fixture = Fixture::new();
     let tree = state_hands_tree(&fixture.tmp);
     let freed = bytes(&tree);
+    let state = Some(fixture.tmp.clone());
+    let state = state.as_deref();
 
-    let planned = plan(&fixture.store).unwrap();
+    let planned = plan(&fixture.store, state).unwrap();
     assert!(tree.exists());
     assert_eq!(planned.removed().len(), 1);
     assert_eq!(
@@ -1014,7 +1016,10 @@ fn the_sweep_and_its_dry_run_see_the_run_states_session_root() {
         (&tree, Some(freed))
     );
 
-    let (swept, generation) = pass_one(&mut fixture.store);
+    let held = crate::dispatch::take_dispatch(&mut fixture.store);
+    let held = held.unwrap().unwrap();
+    let (swept, generation) = (pass_in(&mut fixture.store, &held, state), held.generation.0);
+    let swept = swept.unwrap();
     assert!(!tree.exists());
     assert_eq!(removed(&swept).bytes, Some(freed));
     let sweeps = fixture.store.tree_sweeps().unwrap();
@@ -1030,7 +1035,7 @@ fn the_sweep_and_its_dry_run_see_the_run_states_session_root() {
     std::fs::write(tree.join(".owner.lock"), "").unwrap();
     let widened = std::fs::Permissions::from_mode(0o755);
     std::fs::set_permissions(fixture.tmp.join("hands"), widened).unwrap();
-    let planned = plan(&fixture.store).unwrap();
+    let planned = plan(&fixture.store, state).unwrap();
     let failed = planned
         .failed()
         .iter()
@@ -1242,6 +1247,7 @@ fn a_plan_count_that_refuses_is_reported_and_removes_nothing() {
                 cause: std::io::Error::from_raw_os_error(13),
             })
         },
+        None,
     )
     .unwrap();
 
@@ -1270,6 +1276,7 @@ fn a_plan_that_cannot_read_every_name_says_at_least() {
                 unreadable: Some(PathBuf::from("/x/sealed")),
             }))
         },
+        None,
     )
     .unwrap();
 
@@ -1596,7 +1603,7 @@ fn a_relative_or_non_utf8_tmpdir_refuses_the_hands_half() {
     for (value, reason) in cases {
         let mut env = EnvGuard::lock();
         env.set("TMPDIR", &value);
-        let plan = plan(&store).unwrap();
+        let plan = plan(&store, None).unwrap();
         assert_eq!(plan.hands, Some(reason.clone()));
         assert!(plan.removed().is_empty());
         assert!(plan.kept().is_empty());
@@ -1612,7 +1619,7 @@ fn a_relative_or_non_utf8_tmpdir_refuses_the_hands_half() {
     }
     let mut env = EnvGuard::lock();
     env.remove("TMPDIR");
-    let plan = plan(&store).unwrap();
+    let plan = plan(&store, None).unwrap();
     assert_eq!(plan.hands, None);
     drop(env);
 }

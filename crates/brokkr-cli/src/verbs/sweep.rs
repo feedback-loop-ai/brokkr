@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::{anyhow, Result};
+use brokkr_runtime::places::PlacesError;
 use brokkr_runtime::sweep::{self as sweep_run, SweepError};
 
 use crate::cli_args::SweepArgs;
@@ -22,10 +23,18 @@ pub(crate) fn sweep(
     out: &mut impl Write,
 ) -> Result<ExitCode> {
     let db = journal.journal(workspace)?;
+    // #1091 ar12, M1: the workspace's own run state, wherever its journal
+    // lives; a workspace with no place for one has none to reap.
+    let state = match brokkr_runtime::places::run_state(workspace) {
+        Ok(state) => Some(state),
+        Err(PlacesError::NoPlace { .. }) => None,
+        Err(refused) => return Err(refused.into()),
+    };
+    let state = state.as_deref();
     let report = match dry {
         true => {
             let store = open_journal(&db, Access::Read)?;
-            sweep_run::plan(&store)?
+            sweep_run::plan(&store, state)?
         }
         false => {
             let mut store = open_journal(&db, Access::Append)?;
@@ -33,7 +42,7 @@ pub(crate) fn sweep(
                 Ok(held) => held,
                 Err(refused) => return Err(anyhow!(refused)),
             };
-            match sweep_run::pass(&mut store, &held) {
+            match sweep_run::pass_in(&mut store, &held, state) {
                 // The removal completed but its sweep row did not: paint
                 // the report of every removal made beside the refusal, and
                 // exit non-zero rather than claiming the pass recorded it.

@@ -228,6 +228,60 @@ fn a_pass_removes_records_and_prints_its_lines() {
     assert_eq!(rows[0].generation, 1);
 }
 
+/// A run state at `state`, its chain the engine's at 0700, holding a dead
+/// owner's free session tree in its session root: the tree.
+fn dead_session(state: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    for root in [state, &state.join("hands"), &state.join("scratch")] {
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut exited = std::process::Command::new("true").spawn().unwrap();
+    exited.wait().unwrap();
+    let uuid = "123e4567-e89b-12d3-a456-426614174000";
+    let name = format!("brokkr-hands-serve-{}-{uuid}", exited.id());
+    let tree = state.join("hands").join(name);
+    std::fs::create_dir(&tree).unwrap();
+    std::fs::write(tree.join(".owner.lock"), "").unwrap();
+    tree
+}
+
+/// #1091 ar12, M1: the sweep and its dry run reap the workspace's own run
+/// state, wherever its journal lives. A library workspace whose journal is
+/// kept elsewhere, by `--db`, has its `.forge/hands` listed by the dry run
+/// and swept by the pass; an admitted `hands` beside that journal, which
+/// is no run state of the workspace's, is never listed or touched.
+/// Removal control: take the journal's parent for the run state again,
+/// and the dry run lists the tree beside the journal, not the workspace's.
+#[test]
+fn the_sweep_reaps_the_workspaces_run_state_wherever_its_journal_lives() {
+    let (_env, places) = own_host();
+    let (workspace, journal) = (places.join("workspace"), places.join("journal"));
+    let (ours, beside) = (
+        dead_session(&workspace.join(".forge")),
+        dead_session(&journal),
+    );
+    let database = db(&journal);
+    drop(Store::open(&database).unwrap());
+    let said = dry_run(&workspace, &database);
+    assert_eq!(
+        said.lines().next(),
+        Some(format!("sweep: would remove {}: 0 bytes", ours.display()).as_str()),
+        "{said}"
+    );
+    assert!(!said.contains(&beside.display().to_string()), "{said}");
+    assert!(ours.exists(), "a dry run removes nothing");
+    let mut out = Vec::new();
+    let exit = sweep(&workspace, parsed(&database, false), &mut out).unwrap();
+    assert_eq!(exit, completed());
+    let said = String::from_utf8(out).unwrap();
+    assert!(!ours.exists(), "the workspace's tree is swept: {said}");
+    assert!(
+        beside.exists(),
+        "the tree beside the journal stands: {said}"
+    );
+}
+
 #[test]
 fn a_record_refusal_prints_the_removal_and_exits_non_zero() {
     let (_env, places, database, store, tree, freed) = ready("run");

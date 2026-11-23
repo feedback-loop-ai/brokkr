@@ -1962,6 +1962,7 @@ pub fn brokkr_runtime::places::resolved(&std::path::Path) -> core::io::error::Re
 pub fn brokkr_runtime::places::resolving_shelf(brokkr_runtime::places::Origin, &std::path::Path) -> core::result::Result<brokkr_runtime::places::ResolvedShelf<'_>, brokkr_runtime::places::PlacesError>
 pub fn brokkr_runtime::places::root(&std::path::Path) -> core::result::Result<std::path::PathBuf, brokkr_runtime::places::PlacesError>
 pub fn brokkr_runtime::places::run_local(core::option::Option<&std::path::Path>, &std::path::Path) -> std::path::PathBuf
+pub fn brokkr_runtime::places::run_state(&std::path::Path) -> core::result::Result<std::path::PathBuf, brokkr_runtime::places::PlacesError>
 pub fn brokkr_runtime::places::state_of(&std::path::Path) -> core::result::Result<core::option::Option<std::path::PathBuf>, brokkr_runtime::places::PlacesError>
 pub mod brokkr_runtime::realms
 pub enum brokkr_runtime::realms::WorldError
@@ -2061,7 +2062,8 @@ impl brokkr_runtime::sweep::Swept
 pub fn brokkr_runtime::sweep::Swept::lines_with(&self, fn(&str) -> alloc::string::String, bool) -> alloc::string::String
 pub fn brokkr_runtime::sweep::kept(&brokkr_store::Store) -> core::result::Result<alloc::vec::Vec<brokkr_runtime::sweep::Kept>, brokkr_runtime::sweep::SweepError>
 pub fn brokkr_runtime::sweep::pass(&mut brokkr_store::Store, &brokkr_runtime::dispatch::Dispatcher) -> core::result::Result<brokkr_runtime::sweep::Swept, brokkr_runtime::sweep::SweepError>
-pub fn brokkr_runtime::sweep::plan(&brokkr_store::Store) -> core::result::Result<brokkr_runtime::sweep::Swept, brokkr_runtime::sweep::SweepError>
+pub fn brokkr_runtime::sweep::pass_in(&mut brokkr_store::Store, &brokkr_runtime::dispatch::Dispatcher, core::option::Option<&std::path::Path>) -> core::result::Result<brokkr_runtime::sweep::Swept, brokkr_runtime::sweep::SweepError>
+pub fn brokkr_runtime::sweep::plan(&brokkr_store::Store, core::option::Option<&std::path::Path>) -> core::result::Result<brokkr_runtime::sweep::Swept, brokkr_runtime::sweep::SweepError>
 pub enum brokkr_runtime::Aggregate
 pub brokkr_runtime::Aggregate::ReviewPanel
 pub brokkr_runtime::Aggregate::UnanimousPass

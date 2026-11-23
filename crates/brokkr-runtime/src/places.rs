@@ -690,6 +690,15 @@ pub fn run_local(state: Option<&Path>, workdir: &Path) -> PathBuf {
     state.map_or_else(|| workdir.join(LIBRARY_STATE), Path::to_path_buf)
 }
 
+/// The run state a launch from `workspace` writes in: its layout's state
+/// ([`state_of`]), or the library's run-local directory ([`run_local`]).
+/// Where a box's session stands, whichever journal the workspace keeps:
+/// what doctor's probe places its session in and `brokkr sweep` reaps
+/// (#1091 ar12, M1).
+pub fn run_state(workspace: &Path) -> Result<PathBuf, PlacesError> {
+    Ok(run_local(state_of(workspace)?.as_deref(), workspace))
+}
+
 /// The library the layer at `dir`, its canonical directory, composes its
 /// base from (decision 0017): a folder bundle's ([`folder_bundle`]) is
 /// its shelf, `.brokkr/recipes`, never the repository root, a directory
