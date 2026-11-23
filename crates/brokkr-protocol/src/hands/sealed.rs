@@ -231,6 +231,27 @@ impl Sealed {
         self.git.as_ref().map(|git| git.common.path.as_path())
     }
 
+    /// The Git common directory, where there is one outside the worktree:
+    /// the box mounts it read-write at its own path. One inside the
+    /// worktree is shown through the worktree's own mount.
+    pub(super) fn common_outside(&self) -> Option<&Path> {
+        (self.common()).filter(|common| !common.starts_with(self.worktree()))
+    }
+
+    /// Every writable view the box generates itself, each its host source
+    /// and where the box shows it (#1091 ar12, H2): the worktree, at the
+    /// workdir `workdir`, and a Git common directory outside it, at its
+    /// own path ([`Sealed::common_outside`]). The one inventory the scan
+    /// and the masks read beside the authored writable binds
+    /// ([`mount_binds`]), so no generated writable mount is left out of
+    /// either.
+    pub(super) fn generated(&self, workdir: &Path) -> Vec<(PathBuf, PathBuf)> {
+        let worktree = (self.worktree().to_path_buf(), workdir.to_path_buf());
+        let common =
+            (self.common_outside()).map(|common| (common.to_path_buf(), common.to_path_buf()));
+        std::iter::once(worktree).chain(common).collect()
+    }
+
     /// What the box holds of the Git common directory it retains (decision
     /// 0043 ruling 6, U8k): its `config`, opened beneath that directory's
     /// own handle and one regular file; and, where the worktree holds the
@@ -312,10 +333,12 @@ fn source(path: &Path) -> Source {
 /// before anything is mounted where it is not one the box may mount
 /// ([`BindRefused`], #1091). A writable bind lying in a run state's seat
 /// scratch root refuses, and once every writable mount and pin is made,
-/// each such root the worktree or a read-write bind shows is masked
-/// ([`Masked`], #1091 ar8, P1); a writable view showing any other run
-/// state's seat scratch root refuses first ([`Masked::alone`], #1091 ar11,
-/// R1).
+/// each such root a writable view shows is masked ([`Masked`], #1091 ar8,
+/// P1); a writable view showing any other run state's seat scratch root
+/// refuses first ([`Masked::alone`], #1091 ar11, R1). The writable views
+/// are every one the box generates ([`Sealed::generated`]: the worktree
+/// and an outside Git common directory, #1091 ar12, H2) and every
+/// read-write bind.
 pub(super) fn mount_binds(
     namespace: &mut Namespace,
     (protected, masked): (&mut Protected, &Masked),
@@ -332,7 +355,7 @@ pub(super) fn mount_binds(
     let store = Hidden::observe(spec, sealed, seen, root)?;
     store.pin_worktree(namespace);
     let binds = spec.binds.iter().zip(&sealed.binds).zip(hosts);
-    let mut shown = vec![(sealed.worktree().to_path_buf(), seen.0.to_path_buf())];
+    let mut shown = sealed.generated(seen.0);
     for (index, ((bind, source), (host, masks))) in binds.enumerate() {
         let from = &source.path;
         if bind.mode != BindMode::Ro {

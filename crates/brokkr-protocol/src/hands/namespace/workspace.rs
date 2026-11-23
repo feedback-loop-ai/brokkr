@@ -298,9 +298,11 @@ fn git(
         .strip_prefix(worktree)
         .ok()
         .map(|rest| workdir.join(rest));
-    if inside.is_none() {
-        protected.exclude(common)?;
-        namespace.mount_in_place(Mount::Bind, common);
+    // #1091 ar12, H2: mounted read-write, it is one of the box's generated
+    // writable views, scanned and masked as the worktree is.
+    if let Some(outside) = sealed.common_outside() {
+        protected.exclude(outside)?;
+        namespace.mount_in_place(Mount::Bind, outside);
     }
     let seen = inside.unwrap_or_else(|| common.to_path_buf());
     namespace.tmpfs(&namespace_join(&namespace_path(&seen), Path::new("hooks")));

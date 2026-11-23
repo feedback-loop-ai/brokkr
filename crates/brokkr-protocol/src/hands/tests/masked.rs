@@ -633,6 +633,37 @@ fn a_run_state_is_never_placed_through_a_link() {
     );
 }
 
+/// #1091 ar12, H2: the Git common directory a linked worktree's box mounts
+/// read-write is one of its writable views, scanned as the worktree is. A
+/// second run state's seat scratch roots at a layout position in that
+/// common directory refuse the box's build, typed, naming the common
+/// directory and the second state's `hands`. Removal control: leave the
+/// generated mount out of the inventory (`Sealed::generated` the worktree
+/// alone), and the build returns an argv.
+#[test]
+fn a_box_whose_git_common_directory_shows_another_run_states_scratch_refuses() {
+    let (_dir, root, _) = fixture();
+    let (main, linked) = (root.join("main"), root.join("linked"));
+    linked_worktree(&main, &linked);
+    let other = main.join(".git/nested/.forge");
+    for made in [SESSIONS, SEAT_SCRATCH] {
+        std::fs::create_dir_all(other.join(made)).unwrap();
+    }
+    let ignored = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(true);
+    let state = root.join("state");
+    let session = Session::placed("test", &Placement::of(&state, &linked, ignored).unwrap());
+    let (session, artifacts) = (session.unwrap(), state.join("artifacts"));
+    std::fs::create_dir_all(&artifacts).unwrap();
+    let spec = HandsSpec::default();
+    let reach = sealed(&spec, &linked, &root.join("home"));
+    let built = placed_built(&spec, &linked, &artifacts, &reach, &session);
+    let shown = Unmasked::Shown {
+        view: main.join(".git"),
+        root: other.join(SESSIONS),
+    };
+    assert_eq!(unmasked_by(built), shown);
+}
+
 /// #1091 ar11, R1, the walk's bound: it finishes or the box refuses. A
 /// worktree standing inside a run state's seat scratch root refuses at
 /// that root; one holding a directory the walk cannot read refuses there;
