@@ -69,6 +69,72 @@ fn a_refused_make_removes_only_the_staging_tree_it_made() {
     assert_eq!(refused, Some(&changed));
 }
 
+/// The staging step's other ends: a make whose mkdir(2) is refused has
+/// nothing of its own to remove, and removes nothing; one whose entry was
+/// replaced by a file before its open cannot name the entry as its own,
+/// and leaves it, said; and one whose entry is gone by its rollback finds
+/// nothing to remove.
+#[test]
+fn a_make_that_never_held_its_staging_tree_removes_nothing() {
+    let tmp = tempfile::tempdir().unwrap();
+    let sealed = tmp.path().join("sealed");
+    std::fs::create_dir(&sealed).unwrap();
+    std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o500)).unwrap();
+    let refused = Session::create_in(&sealed, "serve", flock, create_lock).unwrap_err();
+    let SessionError::Io(cause) = &refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!(cause.raw_os_error(), Some(Errno::ACCESS.raw_os_error()));
+    assert_eq!(std::fs::read_dir(&sealed).unwrap().count(), 0);
+
+    let tmp = tempfile::tempdir().unwrap();
+    let filed = |at: &Path| {
+        std::fs::remove_dir(at).unwrap();
+        std::fs::write(at, "a file").unwrap();
+    };
+    walk::MADE.set(Some(Box::new(filed)));
+    Session::create_in(tmp.path(), "serve", flock, create_lock).unwrap_err();
+    let names = std::fs::read_dir(tmp.path()).unwrap();
+    let names: Vec<_> = names.map(|entry| entry.unwrap().path()).collect();
+    assert_eq!(names.len(), 1, "{names:?}");
+    assert_eq!(std::fs::read_to_string(&names[0]).unwrap(), "a file");
+    let unidentified = tree::Unheld::Unidentified {
+        path: PathBuf::from("/s"),
+    };
+    assert_eq!(
+        unidentified.to_string(),
+        "hands: '/s' could not be opened as the directory made there, so it is left as it stands"
+    );
+
+    let tmp = tempfile::tempdir().unwrap();
+    let gone = |at: &Path| std::fs::remove_dir(at).unwrap();
+    held::UNSTAGING.set(Some(Box::new(gone)));
+    Session::create_in(tmp.path(), "serve", flock, tests::no_space).unwrap_err();
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0);
+}
+
+/// The placement step's own last look: the name the descriptor gives is
+/// held to it, so a directory put at that name after the open is named
+/// refuses as unresolved, and nothing is made.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_placement_whose_open_is_renamed_before_its_name_is_held_refuses() {
+    let (_dir, root, work) = crate::hands::tests::fixture();
+    let outside = root.join("outside");
+    std::fs::create_dir(&outside).unwrap();
+    placement::NAMED.set(Some(Box::new(swapped)));
+    let unasked = |_: &Path, _: &str| -> Result<bool, std::convert::Infallible> {
+        unreachable!("refused before Git is asked")
+    };
+    let refused = Placement::of(&outside.join("state"), &work, unasked).unwrap_err();
+    let unresolved = Misplaced::Unresolved {
+        path: outside.join("state"),
+        cause: said(Errno::NOENT).to_string(),
+    };
+    assert_eq!(refused, unresolved);
+    assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+}
+
 /// What a session make refused with, as the walk's own variant.
 fn changed_by(made: Result<Session, SessionError>) -> Unprivate {
     let Err(SessionError::Io(cause)) = made else {
@@ -135,6 +201,21 @@ fn the_reap_removes_only_the_tree_its_probe_identified() {
     assert!(tree.join("kept").exists(), "the replacement keeps its file");
 }
 
+/// The reap's unseal: a dead owner's free tree whose root its owner can
+/// search but not read is set to 0700 through the descriptor its probe
+/// read it by, and reaped. Removal control: no unseal in `removed`, and
+/// the tree is kept as unremovable.
+#[test]
+fn the_reap_unseals_a_probed_root_it_cannot_read_and_removes_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tree = tests::unheld(tmp.path(), "serve", &tests::dead_pid().to_string());
+    std::fs::set_permissions(&tree, std::fs::Permissions::from_mode(0o100)).unwrap();
+    let reaped = reap_dead_sessions_in(tmp.path(), flock);
+    assert_eq!(reaped.removed().count(), 1, "{reaped}");
+    assert_eq!(reaped.kept().count(), 0, "{reaped}");
+    assert!(!tree.exists(), "the unreadable tree is reaped");
+}
+
 /// #1091 ar9's correctness HIGH, reached by the reap step: a placed
 /// start reaps through no link. A run state whose session root is a link
 /// to a directory holding a dead owner's free tree reaps nothing, and the
@@ -155,4 +236,8 @@ fn a_placed_reap_follows_no_link_to_its_session_root() {
     let placement = Placement::of(&state, &work, outside).unwrap();
     assert_eq!(placement.reap(), Reaped::default());
     assert!(tree.exists(), "the tree beyond the link stands");
+    // A temporary directory's placement reaps in the directory it holds.
+    let placement = Placement::temporary(&elsewhere, &work, outside).unwrap();
+    assert_eq!(placement.reap().removed().count(), 1);
+    assert!(!tree.exists(), "the tree in the held directory is reaped");
 }

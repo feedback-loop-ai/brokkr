@@ -472,6 +472,21 @@ fn a_run_state_missing_a_seat_scratch_root_refuses_the_box_before_spawn() {
         call().map(|ran| ran.render()),
         refused("it is not a directory")
     );
+    // A session placed in a temporary directory, in no run state, has no
+    // run state to take masks from, and refuses so.
+    let ignored = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(true);
+    let temporary = Placement::temporary(&root.join("temp"), &work, ignored).unwrap();
+    let stateless = Session::placed("test", &temporary).unwrap();
+    let called = execute(
+        &spec, &work, &artifacts, &reach, &stateless, &script, timeout,
+    );
+    let refused = format!("hands namespace: {}", Unmasked::Stateless);
+    assert_eq!(called.map(|ran| ran.render()), Err(refused));
+    assert_eq!(
+        Unmasked::Stateless.to_string(),
+        "hands box: its session was placed in no run state, so no run state's seat scratch \
+         roots can be masked from it"
+    );
     let unmasked = Unmasked::Unresolved {
         root: PathBuf::from("/s/scratch"),
         cause: "gone".to_string(),

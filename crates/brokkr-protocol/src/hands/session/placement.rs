@@ -450,6 +450,10 @@ thread_local! {
     /// (#1091 ar7; ar10, P3).
     pub(in crate::hands) static OPENING: std::cell::RefCell<Option<Step>> =
         const { std::cell::RefCell::new(None) };
+    /// A test's step once the open is named, before that name is held to
+    /// it, handed the name.
+    pub(in crate::hands) static NAMED: std::cell::RefCell<Option<Step>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// The run state `state`, absolute, parted into its parent and its own
@@ -519,6 +523,10 @@ fn opened_at(standing: &Path) -> std::io::Result<(OwnedFd, PathBuf)> {
     }
     let held = rustix::fs::open(standing, super::DESCEND, Mode::empty()).map_err(super::said)?;
     let named = std::fs::read_link(format!("/proc/self/fd/{}", held.as_raw_fd()))?;
+    #[cfg(test)]
+    if let Some(step) = NAMED.with_borrow_mut(Option::take) {
+        step(&named);
+    }
     let object = super::held::object(&held)?;
     match identity(&named) {
         Ok(found) if found == object => Ok((held, named)),

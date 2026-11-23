@@ -53,19 +53,17 @@ pub(in crate::hands) enum Unmasked {
     Unresolved { root: PathBuf, cause: String },
 }
 
-/// The seat scratch root `root` as it resolves: a directory standing at its
-/// own name, never through a link, or refused ([`Unmasked::Unresolved`]).
-fn resolved(root: &Path) -> Result<PathBuf, Unmasked> {
-    let unresolved = |cause: String| Unmasked::Unresolved {
-        root: root.to_path_buf(),
-        cause,
+/// The seat scratch root `root` of a run state its placement resolved: a
+/// directory standing at its own name, never through a link, or refused
+/// ([`Unmasked::Unresolved`]). The run state is the placement's own
+/// resolution, so the root's path is the one every mount is judged by.
+fn standing(root: PathBuf) -> Result<PathBuf, Unmasked> {
+    let cause = match std::fs::symlink_metadata(&root) {
+        Ok(found) if found.is_dir() => return Ok(root),
+        Ok(_) => "it is not a directory".to_string(),
+        Err(cause) => cause.to_string(),
     };
-    match std::fs::symlink_metadata(root) {
-        Ok(found) if found.is_dir() => {}
-        Ok(_) => return Err(unresolved("it is not a directory".to_string())),
-        Err(cause) => return Err(unresolved(cause.to_string())),
-    }
-    std::fs::canonicalize(root).map_err(|cause| unresolved(cause.to_string()))
+    Err(Unmasked::Unresolved { root, cause })
 }
 
 /// Where a box takes its masks from (#1091 ar10, M1): every production
@@ -111,7 +109,7 @@ impl Masked {
     /// root that does not stand ([`Masked::at`]).
     fn named(artifacts: &Path) -> std::io::Result<Masked> {
         let state = run_state(artifacts).map_err(std::io::Error::other)?;
-        let roots = [SESSIONS, SEAT_SCRATCH].map(|root| resolved(&state.join(root)));
+        let roots = [SESSIONS, SEAT_SCRATCH].map(|root| std::fs::canonicalize(state.join(root)));
         Ok(Masked {
             roots: roots.into_iter().flatten().collect(),
         })
@@ -123,7 +121,7 @@ impl Masked {
     /// resolve is never dropped from the set, which would build the box
     /// with that root unmasked ([`Unmasked::Unresolved`]).
     fn at(state: &Path) -> std::io::Result<Masked> {
-        let roots = [SESSIONS, SEAT_SCRATCH].map(|root| resolved(&state.join(root)));
+        let roots = [SESSIONS, SEAT_SCRATCH].map(|root| standing(state.join(root)));
         let roots = roots.into_iter().collect::<Result<_, _>>();
         Ok(Masked {
             roots: roots.map_err(std::io::Error::other)?,

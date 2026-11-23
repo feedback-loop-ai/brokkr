@@ -351,16 +351,14 @@ struct Candidate {
 /// the probe identified (#1091 ar10, P3). What each probe says decides.
 fn candidates(root: BorrowedFd<'_>, tmp: &Path) -> Vec<Candidate> {
     use std::os::unix::ffi::OsStrExt;
-    let Ok(listed) = rustix::fs::Dir::read_from(root) else {
-        return Vec::new();
-    };
+    let listed = rustix::fs::Dir::read_from(root).into_iter().flatten();
     let opened = |name: &OsStr| {
         let flags = DESCEND | OFlags::NOFOLLOW;
         let held = rustix::fs::openat(root, name, flags, Mode::empty()).ok()?;
         Some((held::object(&held).ok()?, held))
     };
     (listed.flatten())
-        .filter_map(|entry| {
+        .filter_map(|entry: rustix::fs::DirEntry| {
             let name = OsStr::from_bytes(entry.file_name().to_bytes()).to_os_string();
             let pid = owner_pid(name.to_str()?)?;
             let ((object, held), dead) = (opened(&name)?, !alive(pid));
@@ -389,19 +387,15 @@ fn listed(tmp: &Path) -> Option<OwnedFd> {
 /// Remove the tree `found`, which its probe identified, relative to the
 /// held root `root`, only while its name there is still that tree
 /// ([`tree::remove_held`], #1091 ar10, P3): its root is set to 0700 through
-/// the descriptor the probe read it by first, so a tree whose root a umask
-/// sealed is still reached.
+/// the descriptor the probe read it by first, so a tree whose root its
+/// owner can search but not read is still reached. A root that will not
+/// take the mode is the held removal's own refusal, which opens it next.
 fn removed(root: BorrowedFd<'_>, found: &Candidate) -> Result<Option<u64>, Kept> {
     #[cfg(test)]
     if let Some(step) = PROBED.with_borrow_mut(Option::take) {
         step(&found.tree);
     }
-    let unsealed = tree::set_opened_mode(&found.held, 0o700).map_err(said);
-    let unsealed = unsealed.map_err(|cause| tree::TreeError::Io {
-        path: found.tree.clone(),
-        cause,
-    });
-    unsealed.map_err(|error| Kept::Unremovable(Unremovable(error)))?;
+    let _refused_by_the_removal = tree::set_opened_mode(&found.held, 0o700);
     match tree::remove_held(root, &found.name, &found.tree, found.object) {
         Ok(removed) => Ok(removed),
         Err(tree::Unheld::Tree(error)) => Err(Kept::Unremovable(Unremovable(error))),
@@ -583,11 +577,8 @@ pub fn list_reapable_under(tmp: &Path) -> Vec<Listed> {
 }
 
 fn list_reapable_in(tmp: &Path, lock: Flock) -> Vec<Listed> {
-    let Some(root) = listed(tmp) else {
-        return Vec::new();
-    };
-    candidates(root.as_fd(), tmp)
-        .into_iter()
+    let found = listed(tmp).map(|root| candidates(root.as_fd(), tmp));
+    (found.into_iter().flatten())
         .filter(|found| reapable(&probe(found.held.as_fd(), lock), found.dead))
         .map(|found| Listed {
             count: tree::count_tree(&found.tree),

@@ -347,13 +347,11 @@ pub(super) fn made_fresh(
     if let Some(step) = MADE.with_borrow_mut(Option::take) {
         step(at);
     }
-    let opened = match opened(parent, name, at) {
-        Ok(opened) => opened,
+    let looked = opened(parent, name, at)
+        .and_then(|opened| Ok((rustix::fs::fstat(&opened).map_err(said)?, opened)));
+    let (held, opened) = match looked {
+        Ok(looked) => looked,
         Err(cause) => return (Made::Unopened, Err(cause)),
-    };
-    let held = match rustix::fs::fstat(&opened) {
-        Ok(held) => held,
-        Err(errno) => return (Made::Unopened, Err(said(errno))),
     };
     let made = Made::Opened(tree::identity_of(&held));
     let fresh = (true, Part::Leaf(Existing::Narrow));

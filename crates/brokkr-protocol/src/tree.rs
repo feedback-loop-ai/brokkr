@@ -82,9 +82,11 @@ impl PartialEq for TreeError {
                 },
             ) => path == other && device == other_device && tree == other_tree,
             (TreeError::Replaced { path }, TreeError::Replaced { path: other }) => path == other,
-            (TreeError::Io { .. }, _)
-            | (TreeError::Foreign { .. }, _)
-            | (TreeError::Replaced { .. }, _) => false,
+            (TreeError::Io { .. }, TreeError::Foreign { .. } | TreeError::Replaced { .. })
+            | (TreeError::Foreign { .. }, TreeError::Io { .. } | TreeError::Replaced { .. })
+            | (TreeError::Replaced { .. }, TreeError::Io { .. } | TreeError::Foreign { .. }) => {
+                false
+            }
         }
     }
 }
