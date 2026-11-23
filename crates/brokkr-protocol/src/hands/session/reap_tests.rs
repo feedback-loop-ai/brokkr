@@ -158,3 +158,100 @@ fn a_run_state_with_no_session_root_reaps_nothing() {
     std::fs::remove_dir_all(&state).unwrap();
     assert_eq!(placement.reap(), Reaped::default());
 }
+
+/// The env a parent test sets on this re-executed binary, naming the
+/// directory whose backlog its child reaps under a low descriptor limit.
+const BACKLOG_ROLE: &str = "BROKKR_HANDS_TEST_BACKLOG";
+
+/// The descriptor limit the child reaps under.
+const LIMIT: u64 = 24;
+
+/// The backlog it reaps: more dead trees than the limit has descriptors.
+const BACKLOG: usize = 40;
+
+/// Played in a child of the test binary, which keeps its lowered
+/// descriptor limit away from parallel tests: the backlog the parent
+/// planted, reaped in one pass under [`LIMIT`] descriptors.
+#[test]
+#[ignore = "played only when a parent test re-executes this binary"]
+fn backlog_role() {
+    let Some(tmp) = std::env::var_os(BACKLOG_ROLE) else {
+        return;
+    };
+    let mut limit = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut limit) },
+        0
+    );
+    limit.rlim_cur = limit.rlim_cur.min(LIMIT as libc::rlim_t);
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_NOFILE, &limit) }, 0);
+    let reaped = reap_dead_sessions_in(Path::new(&tmp), flock);
+    assert_eq!(
+        (reaped.removed().count(), reaped.kept().count()),
+        (BACKLOG, 0),
+        "{reaped}"
+    );
+}
+
+/// #1091 ar11, R3: the reap holds one tree's descriptor at a time, so a
+/// backlog of more dead owners' free trees than the process has
+/// descriptors is reaped whole in one pass. Removal control: open every
+/// candidate before probing any again (`candidates` collecting its opened
+/// trees), and the child's reap leaves trees behind.
+#[test]
+fn a_backlog_is_reaped_in_one_pass_under_a_fixed_descriptor_limit() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dead = tests::dead_pid().to_string();
+    for _ in 0..BACKLOG {
+        tests::unheld(tmp.path(), "serve", &dead);
+    }
+    let played = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "hands::session::reap_tests::backlog_role",
+            "--ignored",
+        ])
+        .env(BACKLOG_ROLE, tmp.path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&played.stdout);
+    assert!(
+        played.status.success(),
+        "{said}{}",
+        String::from_utf8_lossy(&played.stderr)
+    );
+    assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0, "{said}");
+}
+
+/// #1091 ar11, R3: a tree the reap cannot open is never dropped. An entry
+/// with a session's name that is no directory is kept and said by the
+/// reap, and listed with its refusal by the listing. Removal control: drop
+/// an unopened tree again (`candidate` answering `None` for it), and the
+/// reap says nothing of it.
+#[test]
+fn a_tree_the_reap_cannot_open_is_kept_and_said() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dead = tests::dead_pid().to_string();
+    let entry = tests::unheld(tmp.path(), "serve", &dead);
+    std::fs::remove_dir_all(&entry).unwrap();
+    std::fs::write(&entry, "no directory").unwrap();
+    let why = format!("it cannot be opened to be probed: {}", said(Errno::NOTDIR));
+    let reaped = reap_dead_sessions_in(tmp.path(), flock);
+    assert_eq!(reaped.kept().collect::<Vec<_>>(), [(entry.as_path(), why)]);
+    let listed = list_reapable_in(tmp.path(), flock);
+    let refused = TreeError::Io {
+        path: entry.clone(),
+        cause: said(Errno::NOTDIR),
+    };
+    assert_eq!(
+        listed,
+        [Listed {
+            tree: entry,
+            count: Err(refused)
+        }]
+    );
+}

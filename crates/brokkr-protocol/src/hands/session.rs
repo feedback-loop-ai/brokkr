@@ -351,33 +351,61 @@ struct Candidate {
 /// Each is opened relative to the root without following a link, and its
 /// probe reads it by that descriptor, so what is removed is only the tree
 /// the probe identified (#1091 ar10, P3). What each probe says decides.
-fn candidates(root: BorrowedFd<'_>, tmp: &Path) -> Vec<Candidate> {
+///
+/// The root is listed whole first, by name, holding no descriptor per
+/// tree; each tree is opened only when its turn comes, and its descriptor
+/// is gone before the next is opened (#1091 ar11, R3), so a backlog of any
+/// size is reaped in one pass under a fixed descriptor limit. A tree that
+/// cannot be opened, for want of a descriptor or anything else but its
+/// being gone, is kept and said ([`Kept::Unopened`]), never dropped.
+fn candidates<'root>(
+    root: BorrowedFd<'root>,
+    tmp: &Path,
+) -> impl Iterator<Item = Result<Candidate, (PathBuf, Errno)>> + 'root {
     use std::os::unix::ffi::OsStrExt;
     let listed = rustix::fs::Dir::read_from(root).into_iter().flatten();
-    let opened = |name: &OsStr| {
-        let flags = DESCEND | OFlags::NOFOLLOW;
-        let held = rustix::fs::openat(root, name, flags, Mode::empty()).ok()?;
-        Some((held::object(&held).ok()?, held))
-    };
-    (listed.flatten())
+    let named: Vec<(std::ffi::OsString, Pid)> = (listed.flatten())
         .filter_map(|entry: rustix::fs::DirEntry| {
             let name = OsStr::from_bytes(entry.file_name().to_bytes()).to_os_string();
             let pid = owner_pid(name.to_str()?)?;
-            let ((object, held), dead) = (opened(&name)?, !alive(pid));
-            // A lockless tree is read whatever its pid answers: the pid
-            // may be reused here or be a foreign namespace's, and the
-            // tree is kept and said, never reaped.
-            let read = dead || lockless(held.as_fd());
-            let tree = tmp.join(&name);
-            read.then_some(Candidate {
-                name,
-                tree,
-                held,
-                object,
-                dead,
-            })
+            Some((name, pid))
         })
-        .collect()
+        .collect();
+    let tmp = tmp.to_path_buf();
+    named
+        .into_iter()
+        .filter_map(move |(name, pid)| candidate(root, tmp.join(&name), name, pid))
+}
+
+/// The tree `name` in the held root `root`, at `tree`, whose owner's pid is
+/// `pid`, opened and read: `None` where it is gone or is a live owner's
+/// that holds a lock file, and the errno where it cannot be opened.
+fn candidate(
+    root: BorrowedFd<'_>,
+    tree: PathBuf,
+    name: std::ffi::OsString,
+    pid: Pid,
+) -> Option<Result<Candidate, (PathBuf, Errno)>> {
+    let flags = DESCEND | OFlags::NOFOLLOW;
+    let opened = rustix::fs::openat(root, &name, flags, Mode::empty());
+    let (stat, held) = match opened.and_then(|fd| Ok((rustix::fs::fstat(&fd)?, fd))) {
+        Err(Errno::NOENT) => return None,
+        Err(errno) => return Some(Err((tree, errno))),
+        Ok(looked) => looked,
+    };
+    let dead = !alive(pid);
+    // A lockless tree is read whatever its pid answers: the pid may be
+    // reused here or be a foreign namespace's, and the tree is kept and
+    // said, never reaped.
+    let read = dead || lockless(held.as_fd());
+    let object = tree::identity_of(&stat);
+    read.then_some(Ok(Candidate {
+        name,
+        tree,
+        held,
+        object,
+        dead,
+    }))
 }
 
 /// The session root `tmp`, opened to be listed: the caller's temporary
@@ -528,6 +556,11 @@ enum Kept {
     /// identified: left as it stands (#1091 ar10, P3).
     #[error("it was replaced after its probe, and it is left as it stands")]
     Replaced,
+    /// It could not be opened to be probed, for want of a descriptor or
+    /// anything else but its being gone: kept and said, never dropped
+    /// (#1091 ar11, R3).
+    #[error("it cannot be opened to be probed: {}", said(*.0))]
+    Unopened(Errno),
     /// The session root's chain is not one the engine would place a
     /// session below: nothing in it is touched (#1091 ar11, R2).
     #[error("its run state is not admitted, so nothing in it is reaped: {0}")]
@@ -587,15 +620,24 @@ fn list_reapable_in(tmp: &Path, lock: Flock) -> Vec<Listed> {
 }
 
 /// The listing of the held session root `root`, at `tmp`: each tree the
-/// reaping would remove there, with its count.
+/// reaping would remove there, with its count, and each it could not open
+/// with that refusal as its count, one tree's descriptor held at a time
+/// (#1091 ar11, R3).
 fn list_in(root: BorrowedFd<'_>, tmp: &Path, lock: Flock) -> Vec<Listed> {
-    (candidates(root, tmp).into_iter())
-        .filter(|found| reapable(&probe(found.held.as_fd(), lock), found.dead))
-        .map(|found| Listed {
+    let listing = |found: Result<Candidate, (PathBuf, Errno)>| match found {
+        Ok(found) => reapable(&probe(found.held.as_fd(), lock), found.dead).then(|| Listed {
             count: tree::count_tree(&found.tree),
             tree: found.tree,
-        })
-        .collect()
+        }),
+        Err((tree, errno)) => Some(Listed {
+            count: Err(TreeError::Io {
+                path: tree.clone(),
+                cause: said(errno),
+            }),
+            tree,
+        }),
+    };
+    candidates(root, tmp).filter_map(listing).collect()
 }
 
 fn reap_dead_sessions_in(tmp: &Path, lock: Flock) -> Reaped {
@@ -608,6 +650,13 @@ fn reap_dead_sessions_in(tmp: &Path, lock: Flock) -> Reaped {
 fn reap_in(root: BorrowedFd<'_>, tmp: &Path, lock: Flock) -> Reaped {
     let mut reaped = Reaped::default();
     for found in candidates(root, tmp) {
+        let found = match found {
+            Ok(found) => found,
+            Err((tree, errno)) => {
+                reaped.kept.push((tree, Kept::Unopened(errno)));
+                continue;
+            }
+        };
         match probe(found.held.as_fd(), lock) {
             Probe::Unprobed(why) => reaped.kept.push((found.tree, Kept::Unprobed(why))),
             Probe::Unreadable(mode) => reaped.kept.push((found.tree, Kept::Unreadable(mode))),

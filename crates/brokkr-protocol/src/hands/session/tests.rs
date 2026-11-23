@@ -531,10 +531,15 @@ fn only_a_tree_whose_owner_is_dead_and_unlocked_is_reaped() {
             .collect::<Vec<_>>(),
         expected
     );
-    assert_eq!(
-        reaped.kept,
-        vec![(unreadable, Kept::Unprobed(Unprobed::NotRegular))]
-    );
+    // A file at a session's name cannot be opened as its tree: kept and
+    // said, never dropped (#1091 ar11, R3).
+    let mut said = vec![
+        (unreadable, Kept::Unprobed(Unprobed::NotRegular)),
+        (file.clone(), Kept::Unopened(Errno::NOTDIR)),
+    ];
+    said.sort_by(|a, b| a.0.cmp(&b.0));
+    reaped.kept.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(reaped.kept, said);
     for tree in &expected {
         assert!(!tree.exists(), "{}", tree.display());
     }
