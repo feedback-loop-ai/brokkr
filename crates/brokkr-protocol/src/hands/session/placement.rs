@@ -332,7 +332,8 @@ impl Placement {
     /// each root exactly 0700. A chain the session made next would refuse,
     /// or a link in it, is kept whole and said, every tree in it as it
     /// stood. A temporary directory's placement reaps the directory it
-    /// holds, as #1091 ar7 held it.
+    /// resolved to, admitted as the engine's temporary directory is
+    /// (#1091 ar12, H3).
     pub fn reap(&self) -> super::Reaped {
         let (flock, root) = (super::flock, &self.root);
         match (self.kind, self.parent()) {
@@ -340,10 +341,7 @@ impl Placement {
             (Kind::State, Some(at)) => {
                 super::admitted::reaped(at.as_fd(), &self.state, self.state(), flock)
             }
-            (Kind::Temporary, Some(at)) => (super::admitted::listable(at).ok())
-                .map_or_else(super::Reaped::default, |at| {
-                    super::reap_in(at.as_fd(), root, flock)
-                }),
+            (Kind::Temporary, Some(_)) => super::reaped_beside(root, None, flock),
         }
     }
 

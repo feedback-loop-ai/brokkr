@@ -94,9 +94,12 @@ pub(crate) fn placement(workdir: &Path, state: &Path) -> anyhow::Result<Placemen
 /// temporary directory, and in the run state `state`'s session root once
 /// its chain is admitted, where every box's session stands (#1091 ar8, P1;
 /// ar11, R3), so a run, resume or rerun collects a killed server's tree
-/// with no hands start between.
+/// with no hands start between. The temporary directory is admitted by
+/// its descriptors too, and one that is the run state's own root is left
+/// to the run state's admission (#1091 ar12, H3).
 pub(crate) fn reap_at_start(state: &Path) {
-    let reaped = [hands::reap_dead_sessions(), hands::reap_run_state(state)];
+    let ambient = hands::reap_dead_sessions(Some(state));
+    let reaped = [ambient, hands::reap_run_state(state)];
     for reaped in reaped {
         let safe = |tree: &str| crate::render::Safe::new(tree).as_str().to_owned();
         eprint!("{}", reaped.lines_with(safe));

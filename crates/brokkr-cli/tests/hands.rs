@@ -395,6 +395,73 @@ fn a_runs_start_reaps_a_dead_tree_in_its_run_states_session_root() {
     assert!(!tree.exists(), "the start reaped the dead tree");
 }
 
+/// #1091 ar12, H3: no cleanup of the engine's temporary directory runs
+/// before its admission. A library's run state whose session root is a
+/// real directory at 0755, a chain the run state's admission refuses,
+/// holding a dead owner's free tree at 0500: an ordinary run's start, the
+/// sweep's dry run and its pass, each with `TMPDIR` aliasing that session
+/// root, by its own path and through a link, leave the tree and both
+/// modes, and none names the tree. Removal control: open the temporary
+/// directory as named, following a link, and judge nothing
+/// (`admitted::temporary` listing it at once), and the start reaps the
+/// tree.
+#[test]
+fn a_temporary_directory_aliasing_a_rejected_session_root_is_never_reaped() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let (state, alias) = (tmp.path().join(".forge"), tmp.path().join("alias"));
+    let sessions = state.join("hands");
+    for root in [&state, &sessions, &state.join("scratch")] {
+        std::fs::create_dir_all(root).unwrap();
+        mode(root, 0o700);
+    }
+    let uuid = "123e4567-e89b-12d3-a456-426614174000";
+    let tree = sessions.join(format!("brokkr-hands-serve-{}-{uuid}", dead_pid()));
+    std::fs::create_dir(&tree).unwrap();
+    unheld(&tree);
+    std::os::unix::fs::symlink(".forge/hands", &alias).unwrap();
+    let (bundle, db) = (reap_bundle(tmp.path()), state.join("forge.db"));
+    let journal = ["--db", db.to_str().unwrap()];
+    let run = [
+        "run",
+        "--bundle",
+        bundle.to_str().unwrap(),
+        "--feature",
+        "reap",
+    ];
+    let run = [
+        &run[..],
+        &journal,
+        &["--repo", tmp.path().to_str().unwrap()],
+    ]
+    .concat();
+    let (dry, pass) = (
+        ["sweep", "--dry-run", journal[0], journal[1]],
+        ["sweep", journal[0], journal[1]],
+    );
+    // The journal the dry run opens, made by a pass whose `TMPDIR` is
+    // the test's own, once the run state's chain is one it refuses.
+    mode(&sessions, 0o755);
+    let made = brokkr_in(tmp.path()).args(pass).output().unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    for aliased in [&sessions, &alias] {
+        for args in [&dry[..], &pass, &run] {
+            mode(&sessions, 0o755);
+            mode(&tree, 0o500);
+            let mut command = brokkr_in(tmp.path());
+            let ran = command.env("TMPDIR", aliased).args(args).output().unwrap();
+            let (out, err) = (ran.stdout, ran.stderr);
+            let said = String::from_utf8_lossy(&[out, err].concat()).into_owned();
+            assert!(ran.status.success() || args[0] == "run", "{args:?}: {said}");
+            assert!(tree.is_dir(), "{args:?} over {aliased:?}: {said}");
+            assert_eq!((mode_of(&sessions), mode_of(&tree)), (0o755, 0o500));
+            assert!(!said.contains(&tree.display().to_string()), "{said}");
+        }
+    }
+    mode(&tree, 0o700);
+}
+
 /// The next start on [`serving`]'s run state: what it said on stderr, and
 /// the line that says it reaped `tree`.
 fn reaping(tmp: &Path, tree: &Path) -> (String, String) {

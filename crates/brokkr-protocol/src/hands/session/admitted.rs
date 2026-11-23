@@ -15,7 +15,7 @@ use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 use thiserror::Error;
 
-use super::unprivate::{owned_only, stood_as};
+use super::unprivate::{engine_uid, mode, owned_only, stood_as};
 use super::{said, Part, Unprivate, DESCEND, SEAT_SCRATCH, SESSIONS};
 
 /// Why a run state's session root is not reaped: a link, an entry that is
@@ -56,19 +56,114 @@ pub fn list_reapable_in_state(state: &Path) -> Vec<super::Listed> {
     let Some((parent, name)) = above(state) else {
         return Vec::new();
     };
-    let root = state.join(SESSIONS);
-    match entered(parent.as_fd(), name, state) {
+    let admitted = entered(parent.as_fd(), name, state).map_err(super::Kept::Unadmitted);
+    listing(admitted, &state.join(SESSIONS), super::flock)
+}
+
+/// The reaping of the session root at `root`, once its admission
+/// answered `admitted`: nothing where nothing stands to reap, the root
+/// reaped through the descriptor admitted, or the root kept whole and
+/// said with the refusal, every tree in it as it stood.
+pub(super) fn reaping(
+    admitted: Result<Option<OwnedFd>, super::Kept>,
+    root: &Path,
+    lock: super::Flock,
+) -> super::Reaped {
+    match admitted {
+        Ok(None) => super::Reaped::default(),
+        Ok(Some(listed)) => super::reap_in(listed.as_fd(), root, lock),
+        Err(why) => super::Reaped {
+            kept: vec![(root.to_path_buf(), why)],
+            ..super::Reaped::default()
+        },
+    }
+}
+
+/// The listing of the session root at `root`, once its admission
+/// answered `admitted`, as [`reaping`] reaps it: a refused root is listed
+/// as itself, its count the refusal, never dropped.
+pub(super) fn listing(
+    admitted: Result<Option<OwnedFd>, super::Kept>,
+    root: &Path,
+    lock: super::Flock,
+) -> Vec<super::Listed> {
+    match admitted {
         Ok(found) => found.map_or_else(Vec::new, |listed| {
-            super::list_in(listed.as_fd(), &root, super::flock)
+            super::list_in(listed.as_fd(), root, lock)
         }),
         Err(why) => vec![super::Listed {
             count: Err(crate::tree::TreeError::Io {
-                path: root.clone(),
-                cause: std::io::Error::other(super::Kept::Unadmitted(why)),
+                path: root.to_path_buf(),
+                cause: std::io::Error::other(why),
             }),
-            tree: root,
+            tree: root.to_path_buf(),
         }],
     }
+}
+
+/// The engine's temporary directory `tmp`, admitted and opened for
+/// listing before any reap or listing touches it (#1091 ar12, H3), as a
+/// run state's session root is ([`entered`]): what stands above it is its
+/// caller's, trusted as named; `tmp` itself is opened in it as a directory
+/// following no link, and both are judged through their descriptors
+/// ([`shared`]) before anything is listed. An absent directory holds no
+/// tree to reap (`None`). Nor does the session root or the seat scratch
+/// root of the run state `beside`, which this run reaps through that run
+/// state's own admission ([`reap_run_state`]): a temporary directory that
+/// is one of them, by device and inode, is left to it, so no reap of the
+/// temporary directory touches a tree the run state's chain refuses.
+pub(super) fn temporary(tmp: &Path, beside: Option<&Path>) -> Result<Option<OwnedFd>, Unadmitted> {
+    let Some((parent, name)) = above(tmp) else {
+        return Ok(None);
+    };
+    let (held, stat) = match looked(parent.as_fd(), name, tmp.to_path_buf()) {
+        Err(Unadmitted::Unopened(_, Errno::NOENT)) => return Ok(None),
+        found => found?,
+    };
+    let up = tmp.parent().unwrap_or(tmp);
+    let up_stat =
+        rustix::fs::fstat(&parent).map_err(|errno| Unadmitted::Unopened(up.into(), errno))?;
+    shared(&up_stat, up)?;
+    shared(&stat, tmp)?;
+    let object = crate::tree::identity_of(&stat);
+    let theirs = |state: &Path| {
+        [SESSIONS, SEAT_SCRATCH].into_iter().any(|root| {
+            std::fs::symlink_metadata(state.join(root)).is_ok_and(|found| {
+                use std::os::unix::fs::MetadataExt;
+                (found.dev(), found.ino()) == object
+            })
+        })
+    };
+    if beside.is_some_and(theirs) {
+        return Ok(None);
+    }
+    Ok(listable(held).ok())
+}
+
+/// A temporary directory, or the directory above it, judged as `stat`
+/// observes it through its descriptor (#1091 ar12, H3): owned by the
+/// engine's uid, or by root where it is sticky, as a shared `/tmp` is
+/// ([`Unprivate::Foreign`]); and writable by neither group nor other
+/// ([`Unprivate::Writable`]) unless it is sticky, where no other uid can
+/// rename or remove what the engine made in it. So no defended writer, no
+/// other uid, can replace a tree between its probe and its removal (#1091
+/// ar8, T1). A run state's own roots, which must be exactly 0700, are
+/// judged by that run state's admission instead ([`temporary`]).
+fn shared(stat: &rustix::fs::Stat, at: &Path) -> Result<(), Unadmitted> {
+    let (owner, engine, path) = (stat.st_uid, engine_uid(), at.to_path_buf());
+    let mode = mode(stat);
+    let sticky = mode & 0o1000 != 0;
+    let refused = match mode {
+        _ if owner != engine && !(sticky && owner == 0) => Unprivate::Foreign {
+            path,
+            owner,
+            engine,
+        },
+        _ if sticky => return Ok(()),
+        _ if mode & 0o022 != 0 => Unprivate::Writable { path, mode },
+        _ => return Ok(()),
+    };
+    Err(Unadmitted::Refused(refused))
 }
 
 /// The directory above the run state `state`, opened as named, and the run
@@ -90,15 +185,8 @@ pub(super) fn reaped(
     state: &Path,
     lock: super::Flock,
 ) -> super::Reaped {
-    let root = state.join(SESSIONS);
-    match entered(parent, name, state) {
-        Ok(None) => super::Reaped::default(),
-        Ok(Some(listed)) => super::reap_in(listed.as_fd(), &root, lock),
-        Err(why) => super::Reaped {
-            kept: vec![(root, super::Kept::Unadmitted(why))],
-            ..super::Reaped::default()
-        },
-    }
+    let admitted = entered(parent, name, state).map_err(super::Kept::Unadmitted);
+    reaping(admitted, &state.join(SESSIONS), lock)
 }
 
 /// The run state `name` in `parent`, at `state`, its session root admitted

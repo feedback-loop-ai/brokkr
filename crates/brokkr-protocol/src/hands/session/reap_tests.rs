@@ -146,6 +146,122 @@ fn a_run_state_named_by_its_path_is_reaped_once_admitted() {
     assert!(!tree.exists());
 }
 
+/// What makes a temporary directory at `up/tmp` one the reap refuses.
+type Untrust = fn(&Path, &Path);
+
+/// #1091 ar12, H3: the engine's temporary directory is admitted by the
+/// descriptors the reap holds before anything in it is touched. One whose
+/// parent another user owns, one whose parent group may write, one other
+/// may write that is not sticky, and a link at its own name: each keeps
+/// its dead owner's free tree and that tree's mode, and says why, and the
+/// listing lists the directory with that refusal and no tree. A sticky one
+/// other may write is reaped. And a temporary directory that is the run
+/// state's own session root is left to the run state's admission, which
+/// refuses it. Removal control: open the temporary directory as named,
+/// following a link, and judge nothing (`admitted::temporary` listing it
+/// at once), and every refused directory's tree is removed.
+#[test]
+fn a_temporary_directory_is_admitted_before_anything_in_it_is_reaped() {
+    let engine = rustix::process::geteuid().as_raw();
+    let refusals: [(&str, Untrust); 4] = [
+        ("foreign", |_, _| {
+            ENGINE_UID.set(Some(rustix::process::geteuid().as_raw() + 1))
+        }),
+        ("writable parent", |up, _| moded(up, 0o770)),
+        ("writable", |_, tmp| moded(tmp, 0o777)),
+        ("linked", |up, tmp| {
+            std::fs::rename(tmp, up.join("real")).unwrap();
+            std::os::unix::fs::symlink(up.join("real"), tmp).unwrap();
+        }),
+    ];
+    let dead = tests::dead_pid().to_string();
+    for (case, untrust) in refusals {
+        let dir = tempfile::tempdir().unwrap();
+        let (up, tmp) = (dir.path().join("up"), dir.path().join("up/tmp"));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let tree = tests::unheld(&tmp, "serve", &dead);
+        moded(&tree, 0o500);
+        untrust(&up, &tmp);
+        let (reaped, listed) = (
+            reap_dead_sessions_in(&tmp, flock),
+            list_reapable_in(&tmp, flock),
+        );
+        ENGINE_UID.set(None);
+        let why = match case {
+            "foreign" => admitted::Unadmitted::Refused(Unprivate::Foreign {
+                path: up.clone(),
+                owner: engine,
+                engine: engine + 1,
+            }),
+            "writable parent" => admitted::Unadmitted::Refused(Unprivate::Writable {
+                path: up.clone(),
+                mode: 0o770,
+            }),
+            "writable" => admitted::Unadmitted::Refused(Unprivate::Writable {
+                path: tmp.clone(),
+                mode: 0o777,
+            }),
+            // A link opened as a directory without following it: ENOTDIR
+            // on Linux, ELOOP elsewhere (unmeasured here).
+            _ if cfg!(target_os = "linux") => {
+                admitted::Unadmitted::Unopened(tmp.clone(), Errno::NOTDIR)
+            }
+            _ => admitted::Unadmitted::Unopened(tmp.clone(), Errno::LOOP),
+        };
+        let why = Kept::Untrusted(why);
+        let kept: Vec<_> = reaped
+            .kept()
+            .map(|(at, why)| (at.to_path_buf(), why))
+            .collect();
+        assert_eq!(reaped.removed().count(), 0, "{case}: {reaped}");
+        assert_eq!(kept, [(tmp.clone(), why.to_string())], "{case}");
+        let refused = TreeError::Io {
+            path: tmp.clone(),
+            cause: std::io::Error::other(why),
+        };
+        let listed: Vec<_> = listed
+            .into_iter()
+            .map(|found| (found.tree, found.count))
+            .collect();
+        assert_eq!(listed, [(tmp.clone(), Err(refused))], "{case}");
+        let tree = up
+            .join(if case == "linked" { "real" } else { "tmp" })
+            .join(tree.file_name().unwrap());
+        assert_eq!(
+            mode_of(&tree),
+            0o500,
+            "{case}: the tree stands, and keeps its mode"
+        );
+        moded(&up, 0o700);
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let tree = tests::unheld(dir.path(), "serve", &dead);
+    moded(dir.path(), 0o1777);
+    assert_eq!(
+        reap_dead_sessions_in(dir.path(), flock).removed().count(),
+        1
+    );
+    assert!(
+        !tree.exists(),
+        "a sticky temporary directory's dead tree is reaped"
+    );
+    moded(dir.path(), 0o700);
+
+    let (_dir, root, work) = crate::hands::tests::fixture();
+    let (state, tree, _) = chain(&root, &work);
+    moded(&state.join(SESSIONS), 0o755);
+    let sessions = state.join(SESSIONS);
+    let beside = reaped_beside(&sessions, Some(&state), flock);
+    assert_eq!(
+        beside,
+        Reaped::default(),
+        "left to the run state's admission"
+    );
+    assert_eq!(listed_beside(&sessions, Some(&state), flock), []);
+    assert_eq!(reap_run_state(&state).removed().count(), 0);
+    assert_eq!(mode_of(&tree), 0o500, "the tree stands, and keeps its mode");
+}
+
 /// A start whose run state stands without a session root, or not at all,
 /// reaps nothing and says nothing.
 #[test]

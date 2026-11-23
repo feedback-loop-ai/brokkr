@@ -191,7 +191,7 @@ thread_local! {
 
 /// The engine's effective uid, which every directory the walk finds
 /// standing must be owned by.
-fn engine_uid() -> u32 {
+pub(super) fn engine_uid() -> u32 {
     #[cfg(test)]
     if let Some(uid) = ENGINE_UID.get() {
         return uid;

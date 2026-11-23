@@ -411,12 +411,6 @@ fn candidate(
     }))
 }
 
-/// The session root `tmp`, opened to be listed: the caller's temporary
-/// directory, trusted as named, as a session made there is.
-fn listed(tmp: &Path) -> Option<OwnedFd> {
-    rustix::fs::open(tmp, LISTED.difference(OFlags::NOFOLLOW), Mode::empty()).ok()
-}
-
 /// Remove the tree `found`, which its probe identified, relative to the
 /// held root `root`, only while its name there is still that tree
 /// ([`tree::remove_held`], #1091 ar10, P3): its root is set to 0700 through
@@ -568,6 +562,10 @@ enum Kept {
     /// session below: nothing in it is touched (#1091 ar11, R2).
     #[error("its run state is not admitted, so nothing in it is reaped: {0}")]
     Unadmitted(admitted::Unadmitted),
+    /// The engine's temporary directory is not one the reap admits, by the
+    /// descriptors it holds: nothing in it is touched (#1091 ar12, H3).
+    #[error("the temporary directory is not admitted, so nothing in it is reaped: {0}")]
+    Untrusted(admitted::Unadmitted),
 }
 
 /// The error a tree's removal met, as the walk names it: the cause alone.
@@ -605,21 +603,35 @@ enum Probe {
 
 /// Remove every session tree under the temporary directory whose owner
 /// is dead, and keep, saying why, each one whose lock cannot be probed.
-pub fn reap_dead_sessions() -> Reaped {
-    reap_dead_sessions_in(&std::env::temp_dir(), flock)
+/// The directory is admitted by the descriptors the reap holds before
+/// anything in it is touched (#1091 ar12, H3: [`admitted::temporary`]),
+/// and one that is the session root or seat scratch root of the run state
+/// `beside`, which its own admitted reap answers for, is left to it.
+pub fn reap_dead_sessions(beside: Option<&Path>) -> Reaped {
+    reaped_beside(&std::env::temp_dir(), beside, flock)
 }
 
-/// The trees the reaping would remove under `tmp`, in the directory's order.
-/// Nothing is removed. A tree whose count failed is listed with the walk's
-/// refusal, and one gone before the count is listed as gone; neither is
-/// dropped, and a count that met an unreadable directory names its lower
-/// bound and that directory.
-pub fn list_reapable_under(tmp: &Path) -> Vec<Listed> {
-    list_reapable_in(tmp, flock)
+/// The trees the reaping would remove under `tmp`, in the directory's order,
+/// admitted as the reaping admits it, `beside` as it takes it. Nothing is
+/// removed. A tree whose count failed is listed with the walk's refusal,
+/// and one gone before the count is listed as gone; neither is dropped,
+/// and a count that met an unreadable directory names its lower bound and
+/// that directory. A directory that is not admitted is listed as itself,
+/// its count the refusal.
+pub fn list_reapable_under(tmp: &Path, beside: Option<&Path>) -> Vec<Listed> {
+    listed_beside(tmp, beside, flock)
 }
 
+/// [`list_reapable_under`], beside no run state, with the lock a test fails.
+#[cfg(test)]
 fn list_reapable_in(tmp: &Path, lock: Flock) -> Vec<Listed> {
-    listed(tmp).map_or_else(Vec::new, |root| list_in(root.as_fd(), tmp, lock))
+    listed_beside(tmp, None, lock)
+}
+
+/// The listing of the temporary directory `tmp`, once admitted.
+fn listed_beside(tmp: &Path, beside: Option<&Path>, lock: Flock) -> Vec<Listed> {
+    let admitted = admitted::temporary(tmp, beside).map_err(Kept::Untrusted);
+    admitted::listing(admitted, tmp, lock)
 }
 
 /// The listing of the held session root `root`, at `tmp`: each tree the
@@ -645,8 +657,17 @@ fn list_in(root: BorrowedFd<'_>, tmp: &Path, lock: Flock) -> Vec<Listed> {
         .collect()
 }
 
+/// [`reap_dead_sessions`] in `tmp`, beside no run state, with the lock a
+/// test fails.
+#[cfg(test)]
 fn reap_dead_sessions_in(tmp: &Path, lock: Flock) -> Reaped {
-    listed(tmp).map_or_else(Reaped::default, |root| reap_in(root.as_fd(), tmp, lock))
+    reaped_beside(tmp, None, lock)
+}
+
+/// The reaping of the temporary directory `tmp`, once admitted.
+fn reaped_beside(tmp: &Path, beside: Option<&Path>, lock: Flock) -> Reaped {
+    let admitted = admitted::temporary(tmp, beside).map_err(Kept::Untrusted);
+    admitted::reaping(admitted, tmp, lock)
 }
 
 /// The reaping of the held session root `root`, at `tmp`: each tree read

@@ -493,14 +493,17 @@ fn pass_hands(
     swept: &mut Swept,
     refusal: &mut Option<String>,
 ) {
+    let state = run_state(store);
+    // #1091 ar12, H3: the temporary directory is admitted by the reaper,
+    // and one that is the run state's own root is left to its admission.
     let tmp = match hands_tmp() {
-        Ok(_) => Some(hands::reap_dead_sessions()),
+        Ok(_) => Some(hands::reap_dead_sessions(state.as_deref())),
         Err(reason) => {
             swept.hands = Some(reason);
             None
         }
     };
-    let state = run_state(store).map(|state| hands::reap_run_state(&state));
+    let state = state.map(|state| hands::reap_run_state(&state));
     for reaped in tmp.into_iter().chain(state) {
         record_reaped(store, held, &reaped, (swept, refusal));
     }
@@ -587,15 +590,17 @@ fn plan_with(
             },
         }
     }
+    let state = run_state(store);
     match tmp {
-        Ok(tmp) => plan_hands(&tmp, &mut swept),
+        Ok(tmp) => plan_hands(&tmp, state.as_deref(), &mut swept),
         Err(reason) => swept.hands = Some(reason),
     }
     // The journal's run state's session root, as the pass reaps it
     // (#1091 ar11, R3).
-    let state = run_state(store).into_iter();
     plan_hands_with(
-        state.flat_map(|at| hands::list_reapable_in_state(&at)),
+        state
+            .iter()
+            .flat_map(|at| hands::list_reapable_in_state(at)),
         &mut swept,
     );
     Ok(swept)
@@ -617,9 +622,10 @@ fn removed(path: PathBuf, counted: Option<tree::Counted>) -> Removed {
     }
 }
 
-/// The trees the hands reaper would remove under `tmp`, with their sizes.
-fn plan_hands(tmp: &Path, swept: &mut Swept) {
-    plan_hands_with(hands::list_reapable_under(tmp).into_iter(), swept);
+/// The trees the hands reaper would remove under `tmp`, with their sizes,
+/// beside the run state `state`, as the pass reaps it (#1091 ar12, H3).
+fn plan_hands(tmp: &Path, state: Option<&Path>, swept: &mut Swept) {
+    plan_hands_with(hands::list_reapable_under(tmp, state).into_iter(), swept);
 }
 
 /// [`plan_hands`] over one listing, so a count that refuses is provable

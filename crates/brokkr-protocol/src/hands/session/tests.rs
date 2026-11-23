@@ -766,7 +766,7 @@ fn the_listing_removes_nothing_and_counts_what_the_reaping_would() {
     let expected = crate::tree::count_tree(&tree).unwrap().unwrap().bytes;
 
     assert_eq!(
-        list_reapable_under(tmp.path()),
+        list_reapable_under(tmp.path(), None),
         vec![Listed {
             tree: tree.clone(),
             count: Ok(Some(crate::tree::Counted {
@@ -776,7 +776,7 @@ fn the_listing_removes_nothing_and_counts_what_the_reaping_would() {
         }]
     );
     assert_eq!(
-        list_reapable_under(tmp.path())[0].line_with(|path| path.to_owned()),
+        list_reapable_under(tmp.path(), None)[0].line_with(|path| path.to_owned()),
         format!("hands: listed {}: {expected} bytes\n", tree.display())
     );
     assert!(
@@ -994,7 +994,7 @@ fn the_listing_names_a_lower_bound_and_the_unreadable_directory() {
     let whole = crate::tree::count_tree(&tree).unwrap().unwrap().bytes;
     set_mode(&work, 0o000);
 
-    let listed = list_reapable_under(tmp.path());
+    let listed = list_reapable_under(tmp.path(), None);
     assert_eq!(listed.len(), 1);
     let counted = listed[0].count.as_ref().unwrap().as_ref().unwrap();
     assert_eq!(counted.unreadable.as_deref(), Some(work.as_path()));
