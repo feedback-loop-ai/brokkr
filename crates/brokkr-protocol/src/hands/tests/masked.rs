@@ -616,12 +616,18 @@ fn a_run_state_is_never_placed_through_a_link() {
     std::fs::create_dir_all(&artifacts).unwrap();
     let spec = HandsSpec::default();
     let reach = sealed(&spec, &work, &root.join("home"));
-    let ran = work.join("ran");
-    let script = format!("touch '{}'", ran.display());
-    let timeout = Duration::from_secs(30);
-    let called = execute(&spec, &work, &artifacts, &reach, &session, &script, timeout);
-    assert_eq!(called.map(|ran| ran.exit_code).ok(), Some(0));
-    assert!(ran.exists(), "the box over the worktree spawned");
+    let built = placed_built(&spec, &work, &artifacts, &reach, &session);
+    assert_eq!(built.map(|_| ()).map_err(|cause| cause.to_string()), Ok(()));
+    // Spawning needs a namespace, which a boxed verify cannot nest; the
+    // build above is the refusal's whole decision, so it stands alone there.
+    if can_create_namespace() {
+        let ran = work.join("ran");
+        let script = format!("touch '{}'", ran.display());
+        let timeout = Duration::from_secs(30);
+        let called = execute(&spec, &work, &artifacts, &reach, &session, &script, timeout);
+        assert_eq!(called.map(|ran| ran.exit_code).ok(), Some(0));
+        assert!(ran.exists(), "the box over the worktree spawned");
+    }
     assert_eq!(
         linked.to_string(),
         format!(
