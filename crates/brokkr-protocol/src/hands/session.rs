@@ -59,6 +59,19 @@ fn flock(fd: BorrowedFd<'_>) -> Result<(), Errno> {
     rustix::fs::flock(fd, FlockOperation::NonBlockingLockExclusive)
 }
 
+/// Whether a dead owner's lock at `fd` is free, learned by taking it with
+/// `lock` and releasing it at once. The release is explicit, never left to
+/// the descriptor's close: a child another thread forks meanwhile inherits
+/// the lock's open file description and holds the lock until its exec, so
+/// the next probe of the same tree would read it held and keep a tree that
+/// is free. An unlock releases the description wherever it is held; one
+/// that fails leaves only that brief hold, so its answer is not read.
+fn lock_is_free(fd: BorrowedFd<'_>, lock: Flock) -> Result<(), Errno> {
+    lock(fd)?;
+    let _released_or_held_until_close = rustix::fs::flock(fd, FlockOperation::Unlock);
+    Ok(())
+}
+
 /// Create a session's lock file in the tree the walk made, `tree`. The
 /// one seam a test fails: a filesystem that refuses the create — `ENOSPC`
 /// or `EDQUOT` on a full RAM `/tmp`, `EMFILE` — cannot be planted.
@@ -757,7 +770,7 @@ fn probe(tree: BorrowedFd<'_>, lock: Flock) -> Probe {
     match rustix::fs::openat(tree, LOCK, flags, Mode::empty()) {
         Err(Errno::ACCESS) if mode & 0o400 == 0 => Probe::Unreadable(mode),
         Err(errno) => Probe::Unprobed(Unprobed::Open(errno)),
-        Ok(fd) => match lock(fd.as_fd()) {
+        Ok(fd) => match lock_is_free(fd.as_fd(), lock) {
             Ok(()) => Probe::Free,
             Err(Errno::WOULDBLOCK) => Probe::Held,
             Err(errno) => Probe::Unprobed(Unprobed::Lock(errno)),

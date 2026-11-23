@@ -442,3 +442,39 @@ fn a_tree_the_reap_cannot_open_is_kept_and_said() {
         }]
     );
 }
+
+thread_local! {
+    /// The lock descriptions [`inherited`] took, each held by a duplicate
+    /// as a child forked meanwhile holds it until its exec.
+    static INHERITED: std::cell::RefCell<Vec<OwnedFd>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The reap's lock, its description duplicated once it is taken, as a
+/// child that another thread forks between the lock and its close
+/// inherits it.
+fn inherited(fd: BorrowedFd<'_>) -> Result<(), Errno> {
+    flock(fd)?;
+    let held = rustix::io::dup(fd)?;
+    INHERITED.with_borrow_mut(|inherited| inherited.push(held));
+    Ok(())
+}
+
+/// A probe releases the free lock it took, so a child forked while it
+/// held the lock, still holding its description, never makes the next
+/// probe read a dead owner's free tree held: listed, then reaped whole.
+/// Removal control: leave the release to the close (`lock_is_free`
+/// answering `lock(fd)` alone), and the reap reads the tree held and
+/// removes nothing.
+#[test]
+fn a_probes_lock_is_released_though_a_forked_child_holds_its_description() {
+    let tmp = tempfile::tempdir().unwrap();
+    let tree = tests::unheld(tmp.path(), "serve", &tests::dead_pid().to_string());
+    let listed = list_reapable_in(tmp.path(), inherited);
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].tree, tree);
+    let reaped = reap_dead_sessions_in(tmp.path(), inherited);
+    let removed: Vec<&Path> = reaped.removed().map(|(tree, _)| tree).collect();
+    assert_eq!((removed, reaped.kept().count()), (vec![tree.as_path()], 0));
+    assert!(!tree.exists());
+}

@@ -263,7 +263,7 @@ fn removable_unread(root: BorrowedFd<'_>, name: &OsStr) -> bool {
     let lock = Path::new(name).join(super::LOCK);
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     let opened = rustix::fs::openat(root, &lock, flags, rustix::fs::Mode::empty());
-    opened.is_ok_and(|lock| super::flock(lock.as_fd()).is_ok())
+    opened.is_ok_and(|lock| super::lock_is_free(lock.as_fd(), super::flock).is_ok())
 }
 
 /// The device and inode of the directory `held` holds, for its removal.
