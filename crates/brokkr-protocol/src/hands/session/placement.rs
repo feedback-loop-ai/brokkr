@@ -599,8 +599,10 @@ fn descended(at: BorrowedFd<'_>, name: &OsStr) -> Result<Option<OwnedFd>, rustix
 /// a link at any refuses ([`Misplaced::Linked`]). What is absent is the
 /// walk's to make, and what is no directory its to refuse.
 fn anchored(at: BorrowedFd<'_>, name: &OsStr, state: &Path, named: &Path) -> Result<(), Misplaced> {
-    let Some(held) = descended(at, name).map_err(|errno| refused(named, state, errno))? else {
-        return Ok(());
+    let held = match descended(at, name) {
+        Ok(Some(held)) => held,
+        Ok(None) | Err(rustix::io::Errno::NOTDIR) => return Ok(()),
+        Err(errno) => return Err(refused(named, state, errno)),
     };
     for root in [SESSIONS, SEAT_SCRATCH] {
         let found = rustix::fs::statat(&held, root, rustix::fs::AtFlags::SYMLINK_NOFOLLOW);
