@@ -235,12 +235,20 @@ fn a_placed_reap_follows_no_link_to_its_session_root() {
     for made in [&state, &elsewhere] {
         std::fs::create_dir(made).unwrap();
     }
-    std::os::unix::fs::symlink(&elsewhere, state.join(SESSIONS)).unwrap();
     let tree = tests::unheld(&elsewhere, "serve", &tests::dead_pid().to_string());
     let outside = |_: &Path, _: &str| -> Result<bool, std::convert::Infallible> {
         unreachable!("a run state outside the worktree asks Git nothing")
     };
+    // The link is put there once the start is placed: placed through it,
+    // the start is refused first (#1091 ar12, H1).
     let placement = Placement::of(&state, &work, outside).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, state.join(SESSIONS)).unwrap();
+    let linked = Misplaced::Linked {
+        state: state.clone(),
+        at: state.join(SESSIONS),
+    };
+    let replaced = Placement::of(&state, &work, outside).map(|_| ());
+    assert_eq!(replaced, Err(linked));
     // A link opened as a directory without following it: ENOTDIR on
     // Linux, ELOOP elsewhere (unmeasured here).
     #[cfg(target_os = "linux")]

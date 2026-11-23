@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use super::super::namespace::{namespace_path, Namespace};
-use super::super::session::{run_state, Placed, SEAT_SCRATCH, SESSIONS};
+use super::super::session::{run_state, Placed, ANCHORS, SEAT_SCRATCH, SESSIONS};
 use super::BindRefused;
 
 /// The roots a box masks, as each resolves: one that does not stand is
@@ -112,10 +112,6 @@ fn bound() -> usize {
     }
     WALKED_MOST
 }
-
-/// The run-state anchors a seat scratch root stands in, as the layouts
-/// name them: a library's `.forge`, and an adopter's `.brokkr/state`.
-const ANCHORS: [&[&str]; 2] = [&[".forge"], &[".brokkr", "state"]];
 
 /// Whether `path` stands where a run state's seat scratch root does: its
 /// name [`SESSIONS`] or [`SEAT_SCRATCH`], directly in a run-state anchor

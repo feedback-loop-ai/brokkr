@@ -584,6 +584,55 @@ fn a_box_whose_writable_view_shows_another_run_states_scratch_refuses_before_spa
     );
 }
 
+/// #1091 ar12, H1: no run state is placed through a link. In R1's own
+/// setup, a boxed seat of the first state plants `nested/.brokkr ->
+/// ../zzz` in its writable worktree, where a nested adopter has no
+/// `.brokkr` yet: the nested state's placement refuses, typed, before
+/// anything is made, so nothing stands below `zzz`, and a box over the
+/// worktree spawns. Removal control: follow the link again (open the
+/// names below the repository's root following it), and the nested
+/// state's roots stand at `zzz/state`, and the box spawns with them
+/// writable.
+#[test]
+fn a_run_state_is_never_placed_through_a_link() {
+    let (_dir, root, work) = fixture();
+    let ignored = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(true);
+    let (state, nested) = (root.join("state"), work.join("nested"));
+    std::fs::create_dir_all(work.join("zzz")).unwrap();
+    std::fs::create_dir(&nested).unwrap();
+    git(&work, &["init", "-q"]);
+    git(&nested, &["init", "-q"]);
+    std::os::unix::fs::symlink("../zzz", nested.join(".brokkr")).unwrap();
+    let adopter = nested.join(".brokkr/state");
+    let refused = Placement::of(&adopter, &nested, ignored).map(|_| ());
+    let linked = Misplaced::Linked {
+        state: adopter.clone(),
+        at: nested.join(".brokkr"),
+    };
+    assert_eq!(refused, Err(linked.clone()));
+    assert!(!work.join("zzz/state").exists(), "nothing is made");
+    let session = Session::placed("test", &Placement::of(&state, &work, ignored).unwrap());
+    let (session, artifacts) = (session.unwrap(), state.join("artifacts"));
+    std::fs::create_dir_all(&artifacts).unwrap();
+    let spec = HandsSpec::default();
+    let reach = sealed(&spec, &work, &root.join("home"));
+    let ran = work.join("ran");
+    let script = format!("touch '{}'", ran.display());
+    let timeout = Duration::from_secs(30);
+    let called = execute(&spec, &work, &artifacts, &reach, &session, &script, timeout);
+    assert_eq!(called.map(|ran| ran.exit_code).ok(), Some(0));
+    assert!(ran.exists(), "the box over the worktree spawned");
+    assert_eq!(
+        linked.to_string(),
+        format!(
+            "hands run state '{}' would be placed through '{}', which is a link; no run state \
+             is placed through one, so its sessions and seat scratch stand only where it is named",
+            adopter.display(),
+            nested.join(".brokkr").display()
+        )
+    );
+}
+
 /// #1091 ar11, R1, the walk's bound: it finishes or the box refuses. A
 /// worktree standing inside a run state's seat scratch root refuses at
 /// that root; one holding a directory the walk cannot read refuses there;

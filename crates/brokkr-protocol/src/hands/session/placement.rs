@@ -167,7 +167,25 @@ pub enum Misplaced {
         artifacts.display()
     )]
     Unanchored { artifacts: PathBuf },
+    /// A link stands between the run state's repository root and its
+    /// anchor, at the anchor, or at one of its seat scratch roots: no run
+    /// state is placed through one, so its sessions and seat scratch stand
+    /// only where it is named (#1091 ar12, H1).
+    #[error(
+        "hands run state '{}' would be placed through '{}', which is a link; no run state is \
+         placed through one, so its sessions and seat scratch stand only where it is named",
+        state.display(),
+        at.display()
+    )]
+    Linked { state: PathBuf, at: PathBuf },
 }
+
+/// The run-state anchors, as the layouts name them from the repository's
+/// root down: a library's `.forge`, and an adopter's `.brokkr/state`
+/// (decision 0083). brokkr-runtime's `places::LIBRARY_STATE`, `FOLDER` and
+/// `STATE`, which this crate cannot reach: copies held to their sources by
+/// brokkr-runtime's `seat_tree` tests (0071 ruling 5).
+pub(crate) const ANCHORS: [&[&str]; 2] = [&[".forge"], &[".brokkr", "state"]];
 
 /// The run state's directory every box call's session tree stands in
 /// (#1091 ar8, P1), whatever the engine's `TMPDIR`: engine-owned and 0700,
@@ -238,7 +256,10 @@ impl Placement {
             Kind::State => parted(dir)?,
             Kind::Temporary => (dir.to_path_buf(), OsString::new()),
         };
-        let (held, standing, rest) = resolved(&above, dir)?;
+        let (held, standing, rest) = match kind {
+            Kind::State => unlinked(&above, &name, dir)?,
+            Kind::Temporary => resolved(&above, dir)?,
+        };
         let at = rest.iter().fold(standing.clone(), |at, part| at.join(part));
         let root = match kind {
             Kind::State => at.join(&name).join(SESSIONS),
@@ -498,6 +519,114 @@ fn resolved(path: &Path, named: &Path) -> Result<(OwnedFd, PathBuf, Vec<OsString
     let names = names.collect::<Result<_, _>>()?;
     let (held, canonical) = opened_at(standing).map_err(|cause| unresolved(named, cause))?;
     Ok((held, canonical, names))
+}
+
+/// The run state `name` in `above`, `named` for the words, resolved
+/// following no link below its repository's root (#1091 ar12, H1): the
+/// root its layout names ([`rooted`]) resolved and held as [`resolved`]
+/// holds an ancestor, trusted as named (#1091 ar8, T1); then every name
+/// from it down to the run state's parent opened in the descriptor above
+/// it without following a link, the first absent one and those below it
+/// left for the walk to make, which follows none either; and, where the
+/// parent stands, the run state and its seat scratch roots each looked at
+/// as they stand at their own names ([`anchored`]). A link anywhere on that
+/// chain refuses ([`Misplaced::Linked`]), so the run state's resolved path
+/// is always its named path below the root.
+fn unlinked(
+    above: &Path,
+    name: &OsStr,
+    named: &Path,
+) -> Result<(OwnedFd, PathBuf, Vec<OsString>), Misplaced> {
+    let (base, between) = rooted(above, name);
+    let (mut held, mut standing, mut rest) = resolved(&base, named)?;
+    let mut between = between.into_iter();
+    if rest.is_empty() {
+        for part in between.by_ref() {
+            let at = standing.join(&part);
+            match descended(held.as_fd(), &part).map_err(|errno| refused(named, &at, errno))? {
+                Some(below) => (held, standing) = (below, at),
+                None => {
+                    rest.push(part);
+                    break;
+                }
+            }
+        }
+    }
+    rest.extend(between);
+    if rest.is_empty() {
+        anchored(held.as_fd(), name, &standing.join(name), named)?;
+    }
+    Ok((held, standing, rest))
+}
+
+/// The repository root the run state `name` in `above` stands below, as
+/// its layout names it ([`ANCHORS`]), and the names from that root down to
+/// `above`: a library's `.forge` stands in its root, an adopter's `state`
+/// in the root's `.brokkr`. A run state at no layout position is rooted at
+/// its own parent, so only the run state and its roots are looked at.
+fn rooted(above: &Path, name: &OsStr) -> (PathBuf, Vec<OsString>) {
+    let state = above.join(name);
+    for anchor in ANCHORS {
+        let tail = state.iter().rev().take(anchor.len());
+        let at = tail.eq(anchor.iter().rev().map(OsStr::new));
+        if let (true, Some(root)) = (at, state.ancestors().nth(anchor.len())) {
+            let between = anchor[..anchor.len() - 1].iter().map(OsString::from);
+            return (root.to_path_buf(), between.collect());
+        }
+    }
+    (above.to_path_buf(), Vec::new())
+}
+
+/// `name` in `at`, opened as a directory without following a link: `None`
+/// where nothing stands there, `LOOP` for a link, `NOTDIR` for anything
+/// else that is no directory.
+fn descended(at: BorrowedFd<'_>, name: &OsStr) -> Result<Option<OwnedFd>, rustix::io::Errno> {
+    use rustix::{fs::FileType, io::Errno};
+    match rustix::fs::statat(at, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
+        Err(Errno::NOENT) => return Ok(None),
+        Err(errno) => return Err(errno),
+        Ok(found) => match FileType::from_raw_mode(found.st_mode) {
+            FileType::Directory => {}
+            FileType::Symlink => return Err(Errno::LOOP),
+            _ => return Err(Errno::NOTDIR),
+        },
+    }
+    let flags = super::DESCEND | rustix::fs::OFlags::NOFOLLOW;
+    rustix::fs::openat(at, name, flags, Mode::empty()).map(Some)
+}
+
+/// The run state `name` in its held parent `at`, at `state`, and its two
+/// seat scratch roots, each looked at where it stands, following no link:
+/// a link at any refuses ([`Misplaced::Linked`]). What is absent is the
+/// walk's to make, and what is no directory its to refuse.
+fn anchored(at: BorrowedFd<'_>, name: &OsStr, state: &Path, named: &Path) -> Result<(), Misplaced> {
+    let Some(held) = descended(at, name).map_err(|errno| refused(named, state, errno))? else {
+        return Ok(());
+    };
+    for root in [SESSIONS, SEAT_SCRATCH] {
+        let found = rustix::fs::statat(&held, root, rustix::fs::AtFlags::SYMLINK_NOFOLLOW);
+        if found.is_ok_and(|found| {
+            rustix::fs::FileType::from_raw_mode(found.st_mode) == rustix::fs::FileType::Symlink
+        }) {
+            return Err(refused(named, &state.join(root), rustix::io::Errno::LOOP));
+        }
+    }
+    Ok(())
+}
+
+/// The refusal for the run state `named`, met at `at` with `errno`: a link
+/// there is [`Misplaced::Linked`]; anything else does not resolve.
+fn refused(named: &Path, at: &Path, errno: rustix::io::Errno) -> Misplaced {
+    match errno {
+        rustix::io::Errno::LOOP => Misplaced::Linked {
+            state: named.to_path_buf(),
+            at: at.to_path_buf(),
+        },
+        _ => Misplaced::Unresolved {
+            path: named.to_path_buf(),
+            cause: format!("{}: {}", at.display(), super::said(errno)),
+        },
+    }
 }
 
 /// The ancestor `standing` opened, and where the directory that open holds
