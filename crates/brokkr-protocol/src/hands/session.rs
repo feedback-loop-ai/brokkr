@@ -77,7 +77,12 @@ fn create_lock(tree: BorrowedFd<'_>) -> std::io::Result<File> {
 }
 
 mod admitted;
-pub use admitted::{list_reapable_in_state, reap_run_state};
+use admitted::reaped_beside;
+#[cfg(test)]
+use admitted::{list_reapable_in, listed_beside, reap_dead_sessions_in};
+pub use admitted::{
+    list_reapable_in_state, list_reapable_under, reap_dead_sessions, reap_run_state,
+};
 mod anchor;
 mod held;
 mod unprivate;
@@ -361,24 +366,30 @@ struct Candidate {
 /// Each tree is opened by `open`: the reap's unseals a root its owner can
 /// search but not read before it opens it where the open needs read
 /// ([`held::UNSEALING`]); the listing's changes nothing ([`held::opened`]).
+/// The root that cannot be listed, for want of a descriptor or anything
+/// else, and an entry that cannot be read refuse the whole listing with
+/// that errno, never read as an empty root (#1091 ar12, M2).
 fn candidates<'root>(
     root: BorrowedFd<'root>,
     tmp: &Path,
     open: held::Open,
-) -> impl Iterator<Item = Result<Candidate, (PathBuf, Errno)>> + 'root {
+) -> Result<impl Iterator<Item = Result<Candidate, (PathBuf, Errno)>> + 'root, Errno> {
     use std::os::unix::ffi::OsStrExt;
-    let listed = rustix::fs::Dir::read_from(root).into_iter().flatten();
-    let named: Vec<(std::ffi::OsString, Pid)> = (listed.flatten())
-        .filter_map(|entry: rustix::fs::DirEntry| {
-            let name = OsStr::from_bytes(entry.file_name().to_bytes()).to_os_string();
-            let pid = owner_pid(name.to_str()?)?;
-            Some((name, pid))
-        })
-        .collect();
+    let mut named: Vec<(std::ffi::OsString, Pid)> = Vec::new();
+    #[cfg(test)]
+    if let Some(step) = LISTING.with_borrow_mut(Option::take) {
+        step(tmp);
+    }
+    for entry in rustix::fs::Dir::read_from(root)? {
+        let name = OsStr::from_bytes(entry?.file_name().to_bytes()).to_os_string();
+        if let Some(pid) = name.to_str().and_then(owner_pid) {
+            named.push((name, pid));
+        }
+    }
     let tmp = tmp.to_path_buf();
-    named
+    Ok(named
         .into_iter()
-        .filter_map(move |(name, pid)| candidate(root, tmp.join(&name), (name, pid), open))
+        .filter_map(move |(name, pid)| candidate(root, tmp.join(&name), (name, pid), open)))
 }
 
 /// The tree `name` in the held root `root`, at `tree`, whose owner's pid is
@@ -443,6 +454,11 @@ thread_local! {
     /// removal by name would reach whatever was put there since (#1091
     /// ar10, P3).
     static PROBED: std::cell::RefCell<Option<Step>> =
+        const { std::cell::RefCell::new(None) };
+    /// A test's step just before a session root is listed, handed its
+    /// path: the window where a want of descriptors meets the root's own
+    /// listing (#1091 ar12, M2).
+    static LISTING: std::cell::RefCell<Option<Step>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -566,6 +582,12 @@ enum Kept {
     /// descriptors it holds: nothing in it is touched (#1091 ar12, H3).
     #[error("the temporary directory is not admitted, so nothing in it is reaped: {0}")]
     Untrusted(admitted::Unadmitted),
+    /// The admitted session root could not be reopened to be listed, or
+    /// listed, or one of its entries read, for want of a descriptor or
+    /// anything else: nothing in it is reaped, and that is said, never
+    /// read as an empty root (#1091 ar12, M2).
+    #[error("it cannot be listed: {}", said(*.0))]
+    Unlisted(Errno),
 }
 
 /// The error a tree's removal met, as the walk names it: the cause alone.
@@ -601,44 +623,18 @@ enum Probe {
     Unreadable(u32),
 }
 
-/// Remove every session tree under the temporary directory whose owner
-/// is dead, and keep, saying why, each one whose lock cannot be probed.
-/// The directory is admitted by the descriptors the reap holds before
-/// anything in it is touched (#1091 ar12, H3: [`admitted::temporary`]),
-/// and one that is the session root or seat scratch root of the run state
-/// `beside`, which its own admitted reap answers for, is left to it.
-pub fn reap_dead_sessions(beside: Option<&Path>) -> Reaped {
-    reaped_beside(&std::env::temp_dir(), beside, flock)
-}
-
-/// The trees the reaping would remove under `tmp`, in the directory's order,
-/// admitted as the reaping admits it, `beside` as it takes it. Nothing is
-/// removed. A tree whose count failed is listed with the walk's refusal,
-/// and one gone before the count is listed as gone; neither is dropped,
-/// and a count that met an unreadable directory names its lower bound and
-/// that directory. A directory that is not admitted is listed as itself,
-/// its count the refusal.
-pub fn list_reapable_under(tmp: &Path, beside: Option<&Path>) -> Vec<Listed> {
-    listed_beside(tmp, beside, flock)
-}
-
-/// [`list_reapable_under`], beside no run state, with the lock a test fails.
-#[cfg(test)]
-fn list_reapable_in(tmp: &Path, lock: Flock) -> Vec<Listed> {
-    listed_beside(tmp, None, lock)
-}
-
-/// The listing of the temporary directory `tmp`, once admitted.
-fn listed_beside(tmp: &Path, beside: Option<&Path>, lock: Flock) -> Vec<Listed> {
-    let admitted = admitted::temporary(tmp, beside).map_err(Kept::Untrusted);
-    admitted::listing(admitted, tmp, lock)
-}
-
 /// The listing of the held session root `root`, at `tmp`: each tree the
 /// reaping would remove there, with its count, and each it could not open
 /// with that refusal as its count, one tree's descriptor held at a time
 /// (#1091 ar11, R3).
 fn list_in(root: BorrowedFd<'_>, tmp: &Path, lock: Flock) -> Vec<Listed> {
+    let unlisted = |errno: Errno| Listed {
+        tree: tmp.to_path_buf(),
+        count: Err(TreeError::Io {
+            path: tmp.to_path_buf(),
+            cause: std::io::Error::other(Kept::Unlisted(errno)),
+        }),
+    };
     let listing = |found: Result<Candidate, (PathBuf, Errno)>| match found {
         Ok(found) => reapable(&probe(found.held.as_fd(), lock), found.dead).then(|| Listed {
             count: tree::count_tree(&found.tree),
@@ -652,22 +648,10 @@ fn list_in(root: BorrowedFd<'_>, tmp: &Path, lock: Flock) -> Vec<Listed> {
             tree,
         }),
     };
-    (candidates(root, tmp, held::opened))
-        .filter_map(listing)
-        .collect()
-}
-
-/// [`reap_dead_sessions`] in `tmp`, beside no run state, with the lock a
-/// test fails.
-#[cfg(test)]
-fn reap_dead_sessions_in(tmp: &Path, lock: Flock) -> Reaped {
-    reaped_beside(tmp, None, lock)
-}
-
-/// The reaping of the temporary directory `tmp`, once admitted.
-fn reaped_beside(tmp: &Path, beside: Option<&Path>, lock: Flock) -> Reaped {
-    let admitted = admitted::temporary(tmp, beside).map_err(Kept::Untrusted);
-    admitted::reaping(admitted, tmp, lock)
+    match candidates(root, tmp, held::opened) {
+        Ok(found) => found.filter_map(listing).collect(),
+        Err(errno) => vec![unlisted(errno)],
+    }
 }
 
 /// The reaping of the held session root `root`, at `tmp`: each tree read
@@ -675,7 +659,14 @@ fn reaped_beside(tmp: &Path, beside: Option<&Path>, lock: Flock) -> Reaped {
 /// (#1091 ar10, P3).
 fn reap_in(root: BorrowedFd<'_>, tmp: &Path, lock: Flock) -> Reaped {
     let mut reaped = Reaped::default();
-    for found in candidates(root, tmp, held::UNSEALING) {
+    let found = match candidates(root, tmp, held::UNSEALING) {
+        Ok(found) => found,
+        Err(errno) => {
+            reaped.kept.push((tmp.to_path_buf(), Kept::Unlisted(errno)));
+            return reaped;
+        }
+    };
+    for found in found {
         let found = match found {
             Ok(found) => found,
             Err((tree, errno)) => {

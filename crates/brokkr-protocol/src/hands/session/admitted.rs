@@ -43,9 +43,71 @@ pub(super) enum Unadmitted {
 /// reaches and judges them ([`super::Placement::reap`]). An absent run
 /// state, or one with no session root, reaps nothing.
 pub fn reap_run_state(state: &Path) -> super::Reaped {
-    above(state).map_or_else(super::Reaped::default, |(parent, name)| {
-        reaped(parent.as_fd(), name, state, super::flock)
-    })
+    let admitted = named(state).map_err(super::Kept::Unadmitted);
+    reaping(admitted, &state.join(SESSIONS), super::flock)
+}
+
+/// The run state at `state`, reached from the directory above it opened as
+/// named ([`above`]), its session root admitted ([`entered`]).
+fn named(state: &Path) -> Result<Option<OwnedFd>, Unadmitted> {
+    match above(state)? {
+        Some((parent, name)) => entered(parent.as_fd(), name, state),
+        None => Ok(None),
+    }
+}
+
+/// Remove every session tree under the temporary directory whose owner
+/// is dead, and keep, saying why, each one whose lock cannot be probed.
+/// The directory is admitted by the descriptors the reap holds before
+/// anything in it is touched (#1091 ar12, H3: [`temporary`]), and one that
+/// is the session root or seat scratch root of the run state `beside`,
+/// which its own admitted reap answers for, is left to it.
+pub fn reap_dead_sessions(beside: Option<&Path>) -> super::Reaped {
+    reaped_beside(&std::env::temp_dir(), beside, super::flock)
+}
+
+/// The trees the reaping would remove under `tmp`, in the directory's order,
+/// admitted as the reaping admits it, `beside` as it takes it. Nothing is
+/// removed. A tree whose count failed is listed with the walk's refusal,
+/// and one gone before the count is listed as gone; neither is dropped,
+/// and a count that met an unreadable directory names its lower bound and
+/// that directory. A directory that is not admitted is listed as itself,
+/// its count the refusal.
+pub fn list_reapable_under(tmp: &Path, beside: Option<&Path>) -> Vec<super::Listed> {
+    listed_beside(tmp, beside, super::flock)
+}
+
+/// [`list_reapable_under`], beside no run state, with the lock a test fails.
+#[cfg(test)]
+pub(super) fn list_reapable_in(tmp: &Path, lock: super::Flock) -> Vec<super::Listed> {
+    listed_beside(tmp, None, lock)
+}
+
+/// [`reap_dead_sessions`] in `tmp`, beside no run state, with the lock a
+/// test fails.
+#[cfg(test)]
+pub(super) fn reap_dead_sessions_in(tmp: &Path, lock: super::Flock) -> super::Reaped {
+    reaped_beside(tmp, None, lock)
+}
+
+/// The listing of the temporary directory `tmp`, once admitted.
+pub(super) fn listed_beside(
+    tmp: &Path,
+    beside: Option<&Path>,
+    lock: super::Flock,
+) -> Vec<super::Listed> {
+    let admitted = temporary(tmp, beside).map_err(super::Kept::Untrusted);
+    listing(admitted, tmp, lock)
+}
+
+/// The reaping of the temporary directory `tmp`, once admitted.
+pub(super) fn reaped_beside(
+    tmp: &Path,
+    beside: Option<&Path>,
+    lock: super::Flock,
+) -> super::Reaped {
+    let admitted = temporary(tmp, beside).map_err(super::Kept::Untrusted);
+    reaping(admitted, tmp, lock)
 }
 
 /// The trees [`reap_run_state`] would remove in the run state `state`'s
@@ -53,23 +115,30 @@ pub fn reap_run_state(state: &Path) -> super::Reaped {
 /// that is not admitted is listed as its session root, its count the
 /// refusal ([`super::Kept::Unadmitted`]'s words), never dropped.
 pub fn list_reapable_in_state(state: &Path) -> Vec<super::Listed> {
-    let Some((parent, name)) = above(state) else {
-        return Vec::new();
-    };
-    let admitted = entered(parent.as_fd(), name, state).map_err(super::Kept::Unadmitted);
+    let admitted = named(state).map_err(super::Kept::Unadmitted);
     listing(admitted, &state.join(SESSIONS), super::flock)
+}
+
+/// The session root an admission answered `admitted` with, reopened for
+/// listing ([`listable`]): a reopen that fails is the typed refusal
+/// [`super::Kept::Unlisted`], never an absent root (#1091 ar12, M2).
+fn reopened(
+    admitted: Result<Option<OwnedFd>, super::Kept>,
+) -> Result<Option<OwnedFd>, super::Kept> {
+    let reopen = |root| listable(root).map_err(super::Kept::Unlisted);
+    admitted?.map(reopen).transpose()
 }
 
 /// The reaping of the session root at `root`, once its admission
 /// answered `admitted`: nothing where nothing stands to reap, the root
-/// reaped through the descriptor admitted, or the root kept whole and
-/// said with the refusal, every tree in it as it stood.
+/// reopened for listing and reaped through that descriptor, or the root
+/// kept whole and said with the refusal, every tree in it as it stood.
 pub(super) fn reaping(
     admitted: Result<Option<OwnedFd>, super::Kept>,
     root: &Path,
     lock: super::Flock,
 ) -> super::Reaped {
-    match admitted {
+    match reopened(admitted) {
         Ok(None) => super::Reaped::default(),
         Ok(Some(listed)) => super::reap_in(listed.as_fd(), root, lock),
         Err(why) => super::Reaped {
@@ -87,7 +156,7 @@ pub(super) fn listing(
     root: &Path,
     lock: super::Flock,
 ) -> Vec<super::Listed> {
-    match admitted {
+    match reopened(admitted) {
         Ok(found) => found.map_or_else(Vec::new, |listed| {
             super::list_in(listed.as_fd(), root, lock)
         }),
@@ -101,8 +170,8 @@ pub(super) fn listing(
     }
 }
 
-/// The engine's temporary directory `tmp`, admitted and opened for
-/// listing before any reap or listing touches it (#1091 ar12, H3), as a
+/// The engine's temporary directory `tmp`, admitted and handed back, held,
+/// before any reap or listing touches it (#1091 ar12, H3), as a
 /// run state's session root is ([`entered`]): what stands above it is its
 /// caller's, trusted as named; `tmp` itself is opened in it as a directory
 /// following no link, and both are judged through their descriptors
@@ -113,7 +182,7 @@ pub(super) fn listing(
 /// is one of them, by device and inode, is left to it, so no reap of the
 /// temporary directory touches a tree the run state's chain refuses.
 pub(super) fn temporary(tmp: &Path, beside: Option<&Path>) -> Result<Option<OwnedFd>, Unadmitted> {
-    let Some((parent, name)) = above(tmp) else {
+    let Some((parent, name)) = above(tmp)? else {
         return Ok(None);
     };
     let (held, stat) = match looked(parent.as_fd(), name, tmp.to_path_buf()) {
@@ -137,7 +206,7 @@ pub(super) fn temporary(tmp: &Path, beside: Option<&Path>) -> Result<Option<Owne
     if beside.is_some_and(theirs) {
         return Ok(None);
     }
-    Ok(listable(held).ok())
+    Ok(Some(held))
 }
 
 /// A temporary directory, or the directory above it, judged as `stat`
@@ -167,10 +236,18 @@ fn shared(stat: &rustix::fs::Stat, at: &Path) -> Result<(), Unadmitted> {
 }
 
 /// The directory above the run state `state`, opened as named, and the run
-/// state's own name in it; `None` where either is not there.
-fn above(state: &Path) -> Option<(OwnedFd, &OsStr)> {
-    let parent = rustix::fs::open(state.parent()?, DESCEND, Mode::empty()).ok()?;
-    Some((parent, state.file_name()?))
+/// state's own name in it; `None` where either is not there. An open that
+/// fails for any other cause, a want of descriptors included, is the typed
+/// refusal, never an absent root (#1091 ar12, M2).
+fn above(state: &Path) -> Result<Option<(OwnedFd, &OsStr)>, Unadmitted> {
+    let (Some(up), Some(name)) = (state.parent(), state.file_name()) else {
+        return Ok(None);
+    };
+    match rustix::fs::open(up, DESCEND, Mode::empty()) {
+        Ok(parent) => Ok(Some((parent, name))),
+        Err(Errno::NOENT | Errno::NOTDIR) => Ok(None),
+        Err(errno) => Err(Unadmitted::Unopened(up.to_path_buf(), errno)),
+    }
 }
 
 /// The reaping of the run state `name` in the held directory `parent`, at
@@ -190,7 +267,8 @@ pub(super) fn reaped(
 }
 
 /// The run state `name` in `parent`, at `state`, its session root admitted
-/// and opened for listing once the chain is (#1091 ar11, R2): the run
+/// and handed back once the chain is (#1091 ar11, R2), to be reopened for
+/// listing by its caller ([`reaping`], [`listing`]): the run
 /// state, its session root and its seat scratch root each opened as a
 /// directory without following a link, the latter two in the run state's
 /// descriptor, and each observed through its own; the run state owned by
@@ -218,7 +296,7 @@ pub(super) fn entered(
     stood_as(&stat, state, Part::Parent).map_err(Unadmitted::Refused)?;
     owned_only(&root_stat, &sessions).map_err(Unadmitted::Refused)?;
     owned_only(&scratch_stat, &scratch).map_err(Unadmitted::Refused)?;
-    Ok(listable(root).ok())
+    Ok(Some(root))
 }
 
 /// `name` in `held`, at `at`, opened as a directory without following a

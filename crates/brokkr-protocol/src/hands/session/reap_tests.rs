@@ -146,6 +146,25 @@ fn a_run_state_named_by_its_path_is_reaped_once_admitted() {
     assert!(!tree.exists());
 }
 
+/// That a reaping and a listing of the root `root` each refused it whole
+/// with `why`: the reap removed nothing and kept the root alone, saying
+/// `why`, and the listing listed the root alone, its count `why`.
+fn kept_whole((reaped, listed): (&Reaped, Vec<Listed>), root: &Path, why: Kept) {
+    let kept: Vec<_> = (reaped.kept())
+        .map(|(at, why)| (at.to_path_buf(), why))
+        .collect();
+    assert_eq!(reaped.removed().count(), 0, "{reaped}");
+    assert_eq!(kept, [(root.to_path_buf(), why.to_string())]);
+    let refused = TreeError::Io {
+        path: root.to_path_buf(),
+        cause: std::io::Error::other(why),
+    };
+    let listed: Vec<_> = (listed.into_iter())
+        .map(|found| (found.tree, found.count))
+        .collect();
+    assert_eq!(listed, [(root.to_path_buf(), Err(refused))]);
+}
+
 /// What makes a temporary directory at `up/tmp` one the reap refuses.
 type Untrust = fn(&Path, &Path);
 
@@ -208,22 +227,7 @@ fn a_temporary_directory_is_admitted_before_anything_in_it_is_reaped() {
             }
             _ => admitted::Unadmitted::Unopened(tmp.clone(), Errno::LOOP),
         };
-        let why = Kept::Untrusted(why);
-        let kept: Vec<_> = reaped
-            .kept()
-            .map(|(at, why)| (at.to_path_buf(), why))
-            .collect();
-        assert_eq!(reaped.removed().count(), 0, "{case}: {reaped}");
-        assert_eq!(kept, [(tmp.clone(), why.to_string())], "{case}");
-        let refused = TreeError::Io {
-            path: tmp.clone(),
-            cause: std::io::Error::other(why),
-        };
-        let listed: Vec<_> = listed
-            .into_iter()
-            .map(|found| (found.tree, found.count))
-            .collect();
-        assert_eq!(listed, [(tmp.clone(), Err(refused))], "{case}");
+        kept_whole((&reaped, listed), &tmp, Kept::Untrusted(why));
         let tree = up
             .join(if case == "linked" { "real" } else { "tmp" })
             .join(tree.file_name().unwrap());
@@ -341,6 +345,73 @@ fn a_backlog_is_reaped_in_one_pass_under_a_fixed_descriptor_limit() {
         String::from_utf8_lossy(&played.stderr)
     );
     assert_eq!(std::fs::read_dir(tmp.path()).unwrap().count(), 0, "{said}");
+}
+
+/// The env a parent test sets on this re-executed binary, naming the
+/// temporary directory its child reaps and lists short of descriptors.
+const LISTING_ROLE: &str = "BROKKR_HANDS_TEST_LISTING";
+
+/// Played in a child of the test binary, which keeps its want of
+/// descriptors away from parallel tests: the planted dead owner's free
+/// tree, listed and then reaped with every descriptor the process may hold
+/// taken at the root's listing (the `LISTING` step), on `/dev/null`. Each
+/// says the root cannot be listed, typed, and the tree stands.
+#[test]
+#[ignore = "played only when a parent test re-executes this binary"]
+fn listing_role() {
+    let Some(tmp) = std::env::var_os(LISTING_ROLE).map(PathBuf::from) else {
+        return;
+    };
+    let tree = std::fs::read_dir(&tmp).unwrap().next().unwrap().unwrap();
+    let held = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+    let exhaust = |held: std::rc::Rc<std::cell::RefCell<Vec<OwnedFd>>>| -> Step {
+        Box::new(move |_| loop {
+            let flags = OFlags::RDONLY | OFlags::CLOEXEC;
+            match rustix::fs::open("/dev/null", flags, Mode::empty()) {
+                Ok(fd) => held.borrow_mut().push(fd),
+                Err(errno) => break assert_eq!(errno, Errno::MFILE),
+            }
+        })
+    };
+    LISTING.set(Some(exhaust(held.clone())));
+    let listed = list_reapable_in(&tmp, flock);
+    held.borrow_mut().clear();
+    LISTING.set(Some(exhaust(held.clone())));
+    let reaped = reap_dead_sessions_in(&tmp, flock);
+    held.borrow_mut().clear();
+    kept_whole((&reaped, listed), &tmp, Kept::Unlisted(Errno::MFILE));
+    assert!(tree.path().is_dir(), "the tree stands");
+}
+
+/// #1091 ar12, M2: a root listing failure is typed, for the reap and the
+/// dry run, never absence or an empty result. In a child, a dead owner's
+/// free tree's root is listed and reaped with every descriptor taken at
+/// the root's listing: both say "it cannot be listed: Too many open files"
+/// of the root, and the tree stands. Removal control: read the root's
+/// listing as empty again (`candidates` flattening `Dir::read_from` and
+/// its entries), and the child's listing and reap say nothing.
+#[test]
+fn a_root_listing_failure_is_said_by_the_reap_and_the_dry_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    tests::unheld(tmp.path(), "serve", &tests::dead_pid().to_string());
+    let played = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "hands::session::reap_tests::listing_role",
+            "--ignored",
+        ])
+        .env(LISTING_ROLE, tmp.path())
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&played.stdout);
+    let stderr = String::from_utf8_lossy(&played.stderr);
+    assert!(played.status.success(), "{out}{stderr}");
+    assert!(out.contains("1 passed"), "{out}");
+    assert_eq!(
+        Kept::Unlisted(Errno::MFILE).to_string(),
+        format!("it cannot be listed: {}", said(Errno::MFILE))
+    );
 }
 
 /// #1091 ar11, R3: a tree the reap cannot open is never dropped. An entry
