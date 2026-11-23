@@ -245,16 +245,22 @@ fn start_run(tmp: &Path, bundle: &Path) -> std::process::Output {
 /// tree in the run state's session root, never under `TMPDIR`, it is the
 /// start that reaps them (#1091 ar8, P1).
 fn next_start(tmp: &Path) -> String {
+    let started = started_in(tmp);
+    assert!(started.status.success(), "{started:?}");
+    String::from_utf8_lossy(&started.stderr).into_owned()
+}
+
+/// A hands start over `tmp/work` in the run state `tmp/state`, its stdin
+/// closed so it ends once its session stands, or once it is refused.
+fn started_in(tmp: &Path) -> std::process::Output {
     let (work, artifacts) = (tmp.join("work"), tmp.join("state/artifacts"));
-    let started = Command::new(brokkr_bin())
+    Command::new(brokkr_bin())
         .args(["hands", "serve", "--workdir", work.to_str().unwrap()])
         .args(["--artifacts", artifacts.to_str().unwrap()])
         .args(["--reach", &reach(&work)])
         .stdin(Stdio::null())
         .output()
-        .unwrap();
-    assert!(started.status.success(), "{started:?}");
-    String::from_utf8_lossy(&started.stderr).into_owned()
+        .unwrap()
 }
 
 /// #415, both halves: a SIGKILLed server leaves its tree, and the next
@@ -341,16 +347,10 @@ fn a_start_in_a_rejected_run_state_leaves_its_trees_and_their_modes() {
     std::fs::create_dir_all(&tree).unwrap();
     unheld(&tree);
     std::fs::write(state.join("scratch"), "").unwrap();
-    let artifacts = artifact_root(&state);
+    artifact_root(&state);
     mode(&sessions, 0o755);
     mode(&tree, 0o500);
-    let started = Command::new(brokkr_bin())
-        .args(["hands", "serve", "--workdir", work.to_str().unwrap()])
-        .args(["--artifacts", artifacts.to_str().unwrap()])
-        .args(["--reach", &reach(&work)])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap();
+    let started = started_in(tmp.path());
     let stderr = String::from_utf8_lossy(&started.stderr);
     assert!(!started.status.success(), "{stderr}");
     let kept = format!(
