@@ -501,7 +501,8 @@ fn summarize(state: &RunState, events: &[brokkr_core::EventEnvelope]) -> Value {
 }
 
 /// Drive a started run to its ending. The start first reaps the scratch
-/// trees of hands servers whose owners died and says each on stderr,
+/// trees of hands sessions whose owners died, in the engine's temporary
+/// directory and the run state (`hands::reap_at_start`), says each on stderr,
 /// through the same safe renderer as every other operator-facing line —
 /// a hostile tree name must not reach the terminal as written (#468) —
 /// journaling nothing (#415). Then the conclusion's anchor and keep-ref
@@ -511,11 +512,7 @@ fn drive_to_end(
     engine: &mut brokkr_runtime::Engine,
     drive: impl FnOnce(&mut brokkr_runtime::Engine) -> Result<DriveEnd, EngineError>,
 ) -> Result<ExitCode> {
-    let reaped = brokkr_protocol::hands::reap_dead_sessions();
-    eprint!(
-        "{}",
-        reaped.lines_with(|tree| render::Safe::new(tree).as_str().to_owned())
-    );
+    hands::reap_at_start(&engine.run_state());
     let end = drive(engine)?;
     for gap in &end.gaps {
         eprintln!("{gap}");

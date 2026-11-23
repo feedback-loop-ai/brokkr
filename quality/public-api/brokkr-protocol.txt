@@ -605,6 +605,7 @@ pub fn brokkr_protocol::hands::handle(&str, &std::path::Path, &std::path::Path, 
 pub fn brokkr_protocol::hands::home_dir(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> std::path::PathBuf
 pub fn brokkr_protocol::hands::ids() -> (u32, u32)
 pub fn brokkr_protocol::hands::io_context<T>(core::io::error::Result<T>, &str) -> core::result::Result<T, alloc::string::String>
+pub fn brokkr_protocol::hands::list_reapable_in_state(&std::path::Path) -> alloc::vec::Vec<brokkr_protocol::hands::Listed>
 pub fn brokkr_protocol::hands::list_reapable_under(&std::path::Path) -> alloc::vec::Vec<brokkr_protocol::hands::Listed>
 pub fn brokkr_protocol::hands::mcp_config(&std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, &brokkr_protocol::hands::HandsSpec) -> serde_json::value::Value
 pub fn brokkr_protocol::hands::namespace_join(&str, &std::path::Path) -> alloc::string::String
@@ -616,6 +617,7 @@ pub fn brokkr_protocol::hands::parse_version(&str) -> core::option::Option<(u32,
 pub fn brokkr_protocol::hands::private_dir(&brokkr_protocol::hands::Anchor, &std::path::Path, brokkr_protocol::hands::Existing) -> core::io::error::Result<std::os::fd::owned::OwnedFd>
 pub fn brokkr_protocol::hands::probe_network_prefix(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, u32, u32) -> bool
 pub fn brokkr_protocol::hands::reap_dead_sessions() -> brokkr_protocol::hands::Reaped
+pub fn brokkr_protocol::hands::reap_run_state(&std::path::Path) -> brokkr_protocol::hands::Reaped
 pub fn brokkr_protocol::hands::require_bwrap() -> core::result::Result<std::path::PathBuf, alloc::string::String>
 pub fn brokkr_protocol::hands::require_bwrap_for(&brokkr_protocol::hands::HandsSpec) -> core::result::Result<std::path::PathBuf, alloc::string::String>
 pub fn brokkr_protocol::hands::run_boxed(&brokkr_protocol::hands::HandsSpec, &std::path::Path, &brokkr_protocol::hands::Placement, &std::path::Path, &brokkr_protocol::hands::Sealed, core::option::Option<&std::path::Path>, &[alloc::string::String]) -> core::result::Result<i32, alloc::string::String>

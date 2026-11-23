@@ -482,19 +482,48 @@ fn record_removal(
 
 /// Run the hands reaper and record each dead owner's free tree it removes,
 /// keeping every removal and refusal in the report it is handed. A `TMPDIR`
-/// that is not absolute or not UTF-8 refuses the half before the reaper
-/// reads it, so a relative tree is never removed of the host's.
+/// that is not absolute or not UTF-8 refuses the temporary directory's
+/// half before the reaper reads it, so a relative tree is never removed of
+/// the host's. The journal's run state's session root, where every box's
+/// session stands, is reaped beside it once its chain is admitted
+/// ([`run_state`], #1091 ar11, R3).
 fn pass_hands(
     store: &mut Store,
     held: &Dispatcher,
     swept: &mut Swept,
     refusal: &mut Option<String>,
 ) {
-    if let Err(reason) = hands_tmp() {
-        swept.hands = Some(reason);
-        return;
+    let tmp = match hands_tmp() {
+        Ok(_) => Some(hands::reap_dead_sessions()),
+        Err(reason) => {
+            swept.hands = Some(reason);
+            None
+        }
+    };
+    let state = run_state(store).map(|state| hands::reap_run_state(&state));
+    for reaped in tmp.into_iter().chain(state) {
+        record_reaped(store, held, &reaped, (swept, refusal));
     }
-    let reaped = hands::reap_dead_sessions();
+}
+
+/// The run state the journal `store` stands in, where every layout keeps
+/// its journal (`places::JOURNAL`: the library's `.forge`, an adopter's
+/// `.brokkr/state`): the one whose session root the sweep reaps beside the
+/// engine's temporary directory (#1091 ar11, R3). A journal named
+/// elsewhere has no session root beside it, and reaps nothing there.
+fn run_state(store: &Store) -> Option<PathBuf> {
+    let journal = std::path::absolute(store.path()).ok()?;
+    journal.parent().map(Path::to_path_buf)
+}
+
+/// Record each tree one reaping removed, and keep each it kept with the
+/// reaper's reason.
+fn record_reaped(
+    store: &mut Store,
+    held: &Dispatcher,
+    reaped: &hands::Reaped,
+    (swept, refusal): (&mut Swept, &mut Option<String>),
+) {
     for (path, bytes) in reaped.removed() {
         record_removal(
             store,
@@ -562,6 +591,13 @@ fn plan_with(
         Ok(tmp) => plan_hands(&tmp, &mut swept),
         Err(reason) => swept.hands = Some(reason),
     }
+    // The journal's run state's session root, as the pass reaps it
+    // (#1091 ar11, R3).
+    let state = run_state(store).into_iter();
+    plan_hands_with(
+        state.flat_map(|at| hands::list_reapable_in_state(&at)),
+        &mut swept,
+    );
     Ok(swept)
 }
 

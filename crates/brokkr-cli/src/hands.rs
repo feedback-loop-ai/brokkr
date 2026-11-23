@@ -89,6 +89,20 @@ pub(crate) fn placement(workdir: &Path, state: &Path) -> anyhow::Result<Placemen
     Ok(placement)
 }
 
+/// A run's start reaping the trees of hands sessions whose owners died,
+/// each said on stderr through the safe renderer (#468): in the engine's
+/// temporary directory, and in the run state `state`'s session root once
+/// its chain is admitted, where every box's session stands (#1091 ar8, P1;
+/// ar11, R3), so a run, resume or rerun collects a killed server's tree
+/// with no hands start between.
+pub(crate) fn reap_at_start(state: &Path) {
+    let reaped = [hands::reap_dead_sessions(), hands::reap_run_state(state)];
+    for reaped in reaped {
+        let safe = |tree: &str| crate::render::Safe::new(tree).as_str().to_owned();
+        eprint!("{}", reaped.lines_with(safe));
+    }
+}
+
 /// The run state a box handed the artifact root `artifacts` anchors its
 /// session in: the engine's, whose `artifacts` it is (#1091 ar8, P1).
 fn anchored(workdir: &Path, artifacts: &Path) -> anyhow::Result<Placement> {

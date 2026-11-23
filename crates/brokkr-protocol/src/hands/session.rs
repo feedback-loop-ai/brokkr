@@ -77,6 +77,7 @@ fn create_lock(tree: BorrowedFd<'_>) -> std::io::Result<File> {
 }
 
 mod admitted;
+pub use admitted::{list_reapable_in_state, reap_run_state};
 mod anchor;
 mod held;
 mod unprivate;
@@ -582,8 +583,13 @@ pub fn list_reapable_under(tmp: &Path) -> Vec<Listed> {
 }
 
 fn list_reapable_in(tmp: &Path, lock: Flock) -> Vec<Listed> {
-    let found = listed(tmp).map(|root| candidates(root.as_fd(), tmp));
-    (found.into_iter().flatten())
+    listed(tmp).map_or_else(Vec::new, |root| list_in(root.as_fd(), tmp, lock))
+}
+
+/// The listing of the held session root `root`, at `tmp`: each tree the
+/// reaping would remove there, with its count.
+fn list_in(root: BorrowedFd<'_>, tmp: &Path, lock: Flock) -> Vec<Listed> {
+    (candidates(root, tmp).into_iter())
         .filter(|found| reapable(&probe(found.held.as_fd(), lock), found.dead))
         .map(|found| Listed {
             count: tree::count_tree(&found.tree),

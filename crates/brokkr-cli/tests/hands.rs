@@ -366,6 +366,35 @@ fn a_start_in_a_rejected_run_state_leaves_its_trees_and_their_modes() {
     mode(&tree, 0o700);
 }
 
+/// #1091 ar11, R3: an ordinary run's start reaps its run state's session
+/// root, where every box's session stands, beside the engine's temporary
+/// directory, with no hands start between. A dead owner's free tree in
+/// `<repo>/.forge/hands`, its chain the engine's at 0700, is reaped and
+/// said by `brokkr run`. Removal control: reap only the temporary
+/// directory again (`reap_at_start` without `reap_run_state`), and the
+/// tree stands.
+#[test]
+fn a_runs_start_reaps_a_dead_tree_in_its_run_states_session_root() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join(".forge");
+    for root in [&state, &state.join("hands"), &state.join("scratch")] {
+        std::fs::create_dir_all(root).unwrap();
+        mode(root, 0o700);
+    }
+    let uuid = "123e4567-e89b-12d3-a456-426614174000";
+    let tree = (state.join("hands")).join(format!("brokkr-hands-serve-{}-{uuid}", dead_pid()));
+    std::fs::create_dir(&tree).unwrap();
+    unheld(&tree);
+    let started = start_run(tmp.path(), &reap_bundle(tmp.path()));
+    let stderr = String::from_utf8_lossy(&started.stderr);
+    let reaped = format!(
+        "hands: reaped {}: its owner is dead and holds no lock",
+        tree.display()
+    );
+    assert!(stderr.lines().any(|line| line == reaped), "{stderr}");
+    assert!(!tree.exists(), "the start reaped the dead tree");
+}
+
 /// The next start on [`serving`]'s run state: what it said on stderr, and
 /// the line that says it reaped `tree`.
 fn reaping(tmp: &Path, tree: &Path) -> (String, String) {

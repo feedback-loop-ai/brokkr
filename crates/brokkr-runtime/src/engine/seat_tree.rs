@@ -209,6 +209,16 @@ impl Made {
     }
 }
 
+impl Engine {
+    /// The run state this run's seat trees stand in, the unboxed ones in
+    /// its `scratch` and every box's session in its `hands` (#1091 ar8,
+    /// P1): what a run's start reaps beside the engine's temporary
+    /// directory (#1091 ar11, R3).
+    pub fn run_state(&self) -> PathBuf {
+        self.run_local()
+    }
+}
+
 /// The unboxed spawn's environment, its tree made only once its row is
 /// recorded. A refused record or an unmade tree is the spawn's refusal, so
 /// no tree is made after a refused append.

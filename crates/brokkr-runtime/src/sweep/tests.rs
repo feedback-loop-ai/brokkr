@@ -976,6 +976,75 @@ fn a_dry_run_lists_a_dead_hands_tree_with_its_size() {
     assert_eq!(fixture.store.tree_sweeps().unwrap(), vec![]);
 }
 
+/// A dead owner's free hands tree in the session root of the run state
+/// `state`, its chain the engine's at 0700 as a placed session leaves it.
+fn state_hands_tree(state: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    for root in ["hands", "scratch"] {
+        std::fs::create_dir(state.join(root)).unwrap();
+        let owner_only = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(state.join(root), owner_only).unwrap();
+    }
+    let tree = hands_tree(&state.join("hands"), exited_pid(), "state");
+    std::fs::write(tree.join(".owner.lock"), "").unwrap();
+    tree
+}
+
+/// #1091 ar11, R3: the sweep and its dry run see the journal's run
+/// state's session root, where every box's session stands, beside the
+/// engine's temporary directory. A dead owner's free tree there is listed
+/// with its size by the dry run, which removes nothing, and removed and
+/// recorded as hands by the pass; a run state whose chain is not admitted
+/// is listed as its session root with the reaper's refusal, and its tree
+/// stands. Removal control: drop the run state's half (`run_state`
+/// answering `None`), and the dry run lists nothing and the pass removes
+/// nothing.
+#[test]
+fn the_sweep_and_its_dry_run_see_the_run_states_session_root() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut fixture = Fixture::new();
+    let tree = state_hands_tree(&fixture.tmp);
+    let freed = bytes(&tree);
+
+    let planned = plan(&fixture.store).unwrap();
+    assert!(tree.exists());
+    assert_eq!(planned.removed().len(), 1);
+    assert_eq!(
+        (&planned.removed()[0].path, planned.removed()[0].bytes),
+        (&tree, Some(freed))
+    );
+
+    let (swept, generation) = pass_one(&mut fixture.store);
+    assert!(!tree.exists());
+    assert_eq!(removed(&swept).bytes, Some(freed));
+    let sweeps = fixture.store.tree_sweeps().unwrap();
+    let recorded = sweeps
+        .iter()
+        .map(|row| (row.kind, &row.path, row.generation));
+    assert_eq!(
+        recorded.collect::<Vec<_>>(),
+        [(Closed::Hands, &tree, generation)]
+    );
+
+    let tree = hands_tree(&fixture.tmp.join("hands"), exited_pid(), "widened");
+    std::fs::write(tree.join(".owner.lock"), "").unwrap();
+    let widened = std::fs::Permissions::from_mode(0o755);
+    std::fs::set_permissions(fixture.tmp.join("hands"), widened).unwrap();
+    let planned = plan(&fixture.store).unwrap();
+    let failed = planned
+        .failed()
+        .iter()
+        .map(|failed| (&failed.path, &failed.cause));
+    let why = format!(
+        "its run state is not admitted, so nothing in it is reaped: hands private directory \
+         '{}' is mode 755 at the last look before its use, not 700",
+        fixture.tmp.join("hands").display()
+    );
+    let refused = (&fixture.tmp.join("hands"), &FailedCause::Walk(why));
+    assert_eq!(failed.collect::<Vec<_>>(), [refused]);
+    assert!(tree.exists(), "the refused root's tree stands");
+}
+
 #[test]
 fn a_queue_that_does_not_record_sweeps_refuses_the_removal() {
     let mut fixture = Fixture::new();

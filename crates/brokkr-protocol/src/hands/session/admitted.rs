@@ -32,6 +32,52 @@ pub(super) enum Unadmitted {
     Unopened(std::path::PathBuf, Errno),
 }
 
+/// Remove every dead owner's session tree in the run state `state`'s
+/// session root, once its chain is admitted, and keep, saying why, each
+/// one the reap cannot answer for (#1091 ar11, R3): what an ordinary run's
+/// start and the sweep reap beside the engine's temporary directory, now
+/// that every box's session stands below the run state (#1091 ar8, P1).
+/// What stands above the run state is its caller's, trusted as named, as a
+/// walk's anchor's parent is ([`super::Anchor::open`]); the run state and
+/// the chain below it are reached and judged as a placed start's reap
+/// reaches and judges them ([`super::Placement::reap`]). An absent run
+/// state, or one with no session root, reaps nothing.
+pub fn reap_run_state(state: &Path) -> super::Reaped {
+    above(state).map_or_else(super::Reaped::default, |(parent, name)| {
+        reaped(parent.as_fd(), name, state, super::flock)
+    })
+}
+
+/// The trees [`reap_run_state`] would remove in the run state `state`'s
+/// session root, with what each would free; nothing is removed. A chain
+/// that is not admitted is listed as its session root, its count the
+/// refusal ([`super::Kept::Unadmitted`]'s words), never dropped.
+pub fn list_reapable_in_state(state: &Path) -> Vec<super::Listed> {
+    let Some((parent, name)) = above(state) else {
+        return Vec::new();
+    };
+    let root = state.join(SESSIONS);
+    match entered(parent.as_fd(), name, state) {
+        Ok(found) => found.map_or_else(Vec::new, |listed| {
+            super::list_in(listed.as_fd(), &root, super::flock)
+        }),
+        Err(why) => vec![super::Listed {
+            count: Err(crate::tree::TreeError::Io {
+                path: root.clone(),
+                cause: std::io::Error::other(super::Kept::Unadmitted(why)),
+            }),
+            tree: root,
+        }],
+    }
+}
+
+/// The directory above the run state `state`, opened as named, and the run
+/// state's own name in it; `None` where either is not there.
+fn above(state: &Path) -> Option<(OwnedFd, &OsStr)> {
+    let parent = rustix::fs::open(state.parent()?, DESCEND, Mode::empty()).ok()?;
+    Some((parent, state.file_name()?))
+}
+
 /// The reaping of the run state `name` in the held directory `parent`, at
 /// `state` (#1091 ar11, R2): entered following no link and its chain
 /// admitted ([`admitted`]) before its session root is reaped

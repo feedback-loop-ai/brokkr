@@ -125,6 +125,27 @@ fn a_reap_touches_no_tree_before_its_chain_is_admitted() {
     assert!(!tree.exists(), "an admitted chain's dead tree is reaped");
 }
 
+/// #1091 ar11, R3: a run's start and the sweep reach a run state by its
+/// path. One whose parent does not stand reaps and lists nothing; one
+/// whose chain is admitted is reaped as a placed start reaps it, and
+/// listed first with what each tree would free.
+#[test]
+fn a_run_state_named_by_its_path_is_reaped_once_admitted() {
+    let (_dir, root, work) = crate::hands::tests::fixture();
+    let absent = root.join("absent/state");
+    assert_eq!(reap_run_state(&absent), Reaped::default());
+    assert_eq!(list_reapable_in_state(&absent), []);
+    let (state, tree, _) = chain(&root, &work);
+    moded(&tree, 0o700);
+    let listed = list_reapable_in_state(&state);
+    assert_eq!(
+        listed.iter().map(|found| &found.tree).collect::<Vec<_>>(),
+        [&tree]
+    );
+    assert_eq!(reap_run_state(&state).removed().count(), 1);
+    assert!(!tree.exists());
+}
+
 /// A start whose run state stands without a session root, or not at all,
 /// reaps nothing and says nothing.
 #[test]
