@@ -53,9 +53,9 @@ mod opened;
 use opened::Expected;
 /// The run state's seat scratch roots, masked from every workspace box.
 mod masked;
-#[cfg(test)]
-pub(in crate::hands) use masked::Unmasked;
 pub(in crate::hands) use masked::{Masked, Masks};
+#[cfg(test)]
+pub(in crate::hands) use masked::{Unmasked, WALK_BOUND};
 #[cfg(test)]
 pub(super) use opened::OPENED;
 pub(super) use opened::{beneath, Beneath};
@@ -313,7 +313,9 @@ fn source(path: &Path) -> Source {
 /// ([`BindRefused`], #1091). A writable bind lying in a run state's seat
 /// scratch root refuses, and once every writable mount and pin is made,
 /// each such root the worktree or a read-write bind shows is masked
-/// ([`Masked`], #1091 ar8, P1).
+/// ([`Masked`], #1091 ar8, P1); a writable view showing any other run
+/// state's seat scratch root refuses first ([`Masked::alone`], #1091 ar11,
+/// R1).
 pub(super) fn mount_binds(
     namespace: &mut Namespace,
     (protected, masked): (&mut Protected, &Masked),
@@ -356,6 +358,9 @@ pub(super) fn mount_binds(
         }
     }
     for (source, at) in &shown {
+        // #1091 ar11, R1: a writable view showing a seat scratch root
+        // the masks do not cover refuses before anything spawns.
+        masked.alone(source).map_err(std::io::Error::other)?;
         masked.mask(namespace, source, at);
     }
     store.hide(namespace);

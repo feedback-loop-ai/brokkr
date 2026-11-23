@@ -497,3 +497,160 @@ fn a_run_state_missing_a_seat_scratch_root_refuses_the_box_before_spawn() {
          box is built with it unmasked"
     );
 }
+
+/// The box a production call in `session` builds over `work`, handed
+/// `artifacts` and built from `reach`, its masks taken from the session's
+/// placement as `execute` takes them: the builder boundary a refusal is
+/// matched at, typed, before anything spawns.
+fn placed_built(
+    spec: &HandsSpec,
+    work: &Path,
+    artifacts: &Path,
+    reach: &Sealed,
+    session: &Session,
+) -> std::io::Result<Vec<String>> {
+    let held = session.anchor()?;
+    let scratch = crate::hands::session::call_scratch(&held).map_err(|unmade| unmade.cause)?;
+    let workspace = Workspace {
+        masks: crate::hands::sealed::Masks::Placed(session.placement()),
+        spec,
+        workdir: work,
+        artifacts,
+        sealed: reach,
+        scratch: scratch.held(),
+        writes: OverlayWrites::Session(&held),
+        identity: &[],
+        bundle_root: None,
+    };
+    workspace.boxed(&one("true")).map(described)
+}
+
+/// What a box's build refused with, as the masks' own variant.
+fn unmasked_by(built: std::io::Result<Vec<String>>) -> Unmasked {
+    let cause = built.expect_err("the box was built");
+    let refused = cause.get_ref().and_then(|inner| inner.downcast_ref());
+    refused.cloned().unwrap_or_else(|| panic!("{cause}"))
+}
+
+/// #1091 ar11, R1: a box refuses, before anything spawns, when a writable
+/// view shows another run state's seat scratch roots, which its masks do
+/// not cover. Two live run states, each with its session placed as
+/// production places one: an adopter's `.brokkr/state` nested in the
+/// first's writable worktree, and a library's `.forge` at the root of
+/// another worktree a box of the first state runs over. Each box's build
+/// refuses, typed, naming the view and the second state's `hands`, and the
+/// seat's command never runs. Removal control: skip the check
+/// (`masked.alone` in `mount_binds`), and both builds return an argv with
+/// the second state's roots writable.
+#[test]
+fn a_box_whose_writable_view_shows_another_run_states_scratch_refuses_before_spawn() {
+    let (_dir, root, work) = fixture();
+    let ignored = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(true);
+    let place = |state: &Path, work: &Path| {
+        Session::placed("test", &Placement::of(state, work, ignored).unwrap()).unwrap()
+    };
+    let state = root.join("state");
+    let artifacts = state.join("artifacts");
+    let library = root.join("library");
+    std::fs::create_dir(&library).unwrap();
+    let (nested, at_root) = (work.join("nested/.brokkr/state"), library.join(".forge"));
+    for (view, other) in [(&work, &nested), (&library, &at_root)] {
+        git(view, &["init", "-q"]);
+        let (session, _other) = (place(&state, view), place(other, view));
+        std::fs::create_dir_all(&artifacts).unwrap();
+        let spec = HandsSpec::default();
+        let reach = sealed(&spec, view, &root.join("home"));
+        let built = placed_built(&spec, view, &artifacts, &reach, &session);
+        let shown = Unmasked::Shown {
+            view: view.to_path_buf(),
+            root: other.join(SESSIONS),
+        };
+        assert_eq!(unmasked_by(built), shown);
+        let ran = view.join("ran");
+        let script = format!("touch '{}'", ran.display());
+        let timeout = Duration::from_secs(30);
+        let called = execute(&spec, view, &artifacts, &reach, &session, &script, timeout);
+        assert_eq!(called.map(|ran| ran.exit_code).ok(), None);
+        assert!(!ran.exists(), "the seat's command never ran");
+    }
+    let shown = Unmasked::Shown {
+        view: PathBuf::from("/w"),
+        root: PathBuf::from("/w/.forge/hands"),
+    };
+    assert_eq!(
+        shown.to_string(),
+        "hands box: the writable view '/w' shows the run-state seat scratch root \
+         '/w/.forge/hands', which is not one this box masks; no box is built with it writable"
+    );
+}
+
+/// #1091 ar11, R1, the walk's bound: it finishes or the box refuses. A
+/// worktree standing inside a run state's seat scratch root refuses at
+/// that root; one holding a directory the walk cannot read refuses there;
+/// and one holding more directories than the walk's bound refuses as
+/// unbounded. Each is refused at the build, typed. Removal controls:
+/// drop the ancestors' look, the read's refusal or the bound, and each
+/// build returns an argv.
+#[test]
+fn the_walk_of_a_writable_view_finishes_or_refuses_the_box() {
+    let (_dir, root, _) = fixture();
+    let state = root.join("state");
+    let artifacts = state.join("artifacts");
+    let (inside, plain) = (
+        root.join("other/.forge/scratch/attempt"),
+        root.join("plain"),
+    );
+    for view in [&inside, &plain] {
+        std::fs::create_dir_all(view.join("a/b")).unwrap();
+    }
+    let ignored = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(true);
+    let built = |view: &Path| {
+        let placement = Placement::of(&state, view, ignored).unwrap();
+        let session = Session::placed("test", &placement).unwrap();
+        std::fs::create_dir_all(&artifacts).unwrap();
+        let (spec, home) = (HandsSpec::default(), root.join("home"));
+        let reach = sealed(&spec, view, &home);
+        unmasked_by(placed_built(&spec, view, &artifacts, &reach, &session))
+    };
+    let shown = Unmasked::Shown {
+        view: inside.clone(),
+        root: root.join("other/.forge/scratch"),
+    };
+    assert_eq!(built(&inside), shown);
+
+    let unread = plain.join("a/b");
+    std::fs::set_permissions(&unread, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let refused = built(&plain);
+    std::fs::set_permissions(&unread, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let denied = std::io::Error::from_raw_os_error(libc::EACCES).to_string();
+    let unwalked = Unmasked::Unwalked {
+        view: plain.clone(),
+        dir: unread,
+        cause: denied,
+    };
+    assert_eq!(refused, unwalked);
+
+    crate::hands::sealed::WALK_BOUND.set(Some(2));
+    let refused = built(&plain);
+    crate::hands::sealed::WALK_BOUND.set(None);
+    assert_eq!(refused, Unmasked::Unbounded { view: plain });
+    let words = [
+        Unmasked::Unbounded {
+            view: PathBuf::from("/w"),
+        },
+        Unmasked::Unwalked {
+            view: PathBuf::from("/w"),
+            dir: PathBuf::from("/w/d"),
+            cause: "denied".to_string(),
+        },
+    ];
+    assert_eq!(
+        words.map(|refused| refused.to_string()),
+        [
+            "hands box: the writable view '/w' holds more than 100000 directories, so the walk \
+             for another run state's seat scratch roots cannot finish; no box is built over it",
+            "hands box: '/w/d' in the writable view '/w' cannot be read: denied; the walk for \
+             another run state's seat scratch roots cannot finish, so no box is built over it",
+        ]
+    );
+}
