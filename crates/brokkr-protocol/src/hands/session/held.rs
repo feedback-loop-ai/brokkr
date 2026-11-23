@@ -216,21 +216,54 @@ pub(super) const UNSEALING: Open = opened;
 #[cfg(not(target_os = "linux"))]
 pub(super) const UNSEALING: Open = unsealed;
 
-/// The tree `name` in the held root `root`, opened after it is unsealed
-/// where its open is refused for want of read: set to 0700 by name in the
-/// held root, without following a link at it ([`tree::set_dir_mode`]), the
-/// macOS slice's by-name step (#1091 ar8, T2), then opened as [`opened`]
-/// opens it; what it opens is the tree the reap identifies and removes.
-/// Unmeasured here: the Apple targets are not built on this host.
+/// The tree `name` in the held root `root`, opened as [`opened`] opens it,
+/// after it is unsealed where that open is refused for want of read
+/// ([`unsealed_by`]). Unmeasured here: the Apple targets are not built on
+/// this host.
 #[cfg(not(target_os = "linux"))]
 fn unsealed(root: BorrowedFd<'_>, name: &OsStr) -> Result<OwnedFd, rustix::io::Errno> {
-    match opened(root, name) {
-        Err(rustix::io::Errno::ACCESS) => {
+    unsealed_by(opened, root, name)
+}
+
+/// The tree `name` in the held root `root`, opened by `open`; where that
+/// open is refused for want of read, the tree is unsealed and opened again,
+/// but only once its liveness is known (#1091 ar12, M3): its owner's pid
+/// reads dead and its lock, reached through the tree by search alone, is
+/// free ([`removable_unread`]). Only then is it set to 0700 by name in the
+/// held root, without following a link at it ([`tree::set_dir_mode`]), the
+/// macOS slice's by-name step (#1091 ar8, T2). A live owner's tree, one
+/// whose lock is held, missing or cannot be probed, keeps its mode, a
+/// search-only one included, and its refused open is the reap's to say.
+#[cfg(any(test, not(target_os = "linux")))]
+pub(super) fn unsealed_by(
+    open: Open,
+    root: BorrowedFd<'_>,
+    name: &OsStr,
+) -> Result<OwnedFd, rustix::io::Errno> {
+    match open(root, name) {
+        Err(rustix::io::Errno::ACCESS) if removable_unread(root, name) => {
             tree::set_dir_mode(root, name)?;
-            opened(root, name)
+            open(root, name)
         }
         found => found,
     }
+}
+
+/// Whether the tree `name` in the held root `root`, which cannot be read,
+/// is one the reap would remove, learned without changing it: its owner's
+/// pid, from its name, reads dead, and its lock, opened through the tree's
+/// name by search alone and not through a link at its own, is free.
+#[cfg(any(test, not(target_os = "linux")))]
+fn removable_unread(root: BorrowedFd<'_>, name: &OsStr) -> bool {
+    use rustix::fs::OFlags;
+    let pid = name.to_str().and_then(super::owner_pid);
+    if pid.is_none_or(super::alive) {
+        return false;
+    }
+    let lock = Path::new(name).join(super::LOCK);
+    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let opened = rustix::fs::openat(root, &lock, flags, rustix::fs::Mode::empty());
+    opened.is_ok_and(|lock| super::flock(lock.as_fd()).is_ok())
 }
 
 /// The device and inode of the directory `held` holds, for its removal.

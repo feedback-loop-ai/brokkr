@@ -36,7 +36,7 @@ pub(super) fn unheld(tmp: &Path, label: &str, pid: &str) -> PathBuf {
 /// A live session whose tree is renamed to record `pid`, as a live owner
 /// whose pid reads dead here looks: its lock still holds. The session is
 /// returned so the lock lives as long as the caller keeps it.
-fn held_under(tmp: &Path, pid: &str) -> (Session, PathBuf) {
+pub(super) fn held_under(tmp: &Path, pid: &str) -> (Session, PathBuf) {
     let session = Session::create_in(tmp, "serve", flock, create_lock).unwrap();
     let tree = tmp.join(format!("{PREFIX}serve-{pid}-{}", uuid::Uuid::new_v4()));
     std::fs::rename(session.path(), &tree).unwrap();
