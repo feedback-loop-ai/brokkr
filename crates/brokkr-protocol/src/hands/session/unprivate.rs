@@ -76,6 +76,12 @@ pub(crate) enum Unprivate {
 /// owned by the engine's uid ([`Unprivate::Foreign`]) and exactly 0700
 /// ([`Unprivate::Widened`]), judged against those values (#1091 ar4).
 pub(super) fn owner_only(stat: &Stat, at: &Path) -> std::io::Result<()> {
+    owned_only(stat, at).map_err(std::io::Error::other)
+}
+
+/// [`owner_only`]'s judgement, its refusal typed: what a reap admits a
+/// run state's seat scratch roots by (#1091 ar11, R2).
+pub(super) fn owned_only(stat: &Stat, at: &Path) -> Result<(), Unprivate> {
     let (owner, engine, path) = (stat.st_uid, engine_uid(), at.to_path_buf());
     let mode = mode(stat);
     let refused = match mode {
@@ -87,7 +93,7 @@ pub(super) fn owner_only(stat: &Stat, at: &Path) -> std::io::Result<()> {
         0o700 => return Ok(()),
         _ => Unprivate::Widened { path, mode },
     };
-    Err(std::io::Error::other(refused))
+    Err(refused)
 }
 
 /// What the walk sets on the directory it entered at `at`, observed as
@@ -135,6 +141,12 @@ const INHERITED: u32 = 0o2000;
 /// less group and other write on an anchor that had them (#1091 ar4);
 /// nothing on any other.
 pub(super) fn stood(stat: &Stat, at: &Path, part: Part) -> std::io::Result<Option<Set>> {
+    stood_as(stat, at, part).map_err(std::io::Error::other)
+}
+
+/// [`stood`]'s judgement, its refusal typed: what a reap admits a run
+/// state by (#1091 ar11, R2).
+pub(super) fn stood_as(stat: &Stat, at: &Path, part: Part) -> Result<Option<Set>, Unprivate> {
     let (owner, engine, path) = (stat.st_uid, engine_uid(), at.to_path_buf());
     let from = mode(stat);
     let writable = from & 0o022 != 0;
@@ -152,7 +164,7 @@ pub(super) fn stood(stat: &Stat, at: &Path, part: Part) -> std::io::Result<Optio
         Part::Leaf(Existing::Narrow) => return Ok(Some(Set { from, to: 0o700 })),
         Part::Anchor | Part::Parent | Part::Leaf(Existing::Keep) => return Ok(None),
     };
-    Err(std::io::Error::other(refused))
+    Err(refused)
 }
 
 /// A directory's permission bits, as one width on every host: rustix

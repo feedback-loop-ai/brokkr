@@ -302,47 +302,39 @@ impl Placement {
     /// Remove every dead owner's session tree in the session root, and keep,
     /// saying why, each one whose lock cannot be probed: the next start's
     /// reap, now that no session stands under `TMPDIR` (#1091 ar8, P1).
-    /// Nothing is made; an absent root reaps nothing. The root is reached
-    /// from the ancestor the proof holds, one name at a time and following
-    /// no link (#1091 ar10, P3), so a link standing at the run state or its
-    /// session root reaps nothing anywhere: the session made next refuses
-    /// it in its own words.
+    /// Nothing is made; an absent root reaps nothing. The run state is
+    /// reached from the ancestor the proof holds, one name at a time and
+    /// following no link (#1091 ar10, P3), and its chain is admitted before
+    /// anything in it is touched (#1091 ar11, R2): the run state, its
+    /// session root and its seat scratch root, each by its descriptor,
+    /// owned by the engine's uid, the run state writable by no one else and
+    /// each root exactly 0700. A chain the session made next would refuse,
+    /// or a link in it, is kept whole and said, every tree in it as it
+    /// stood. A temporary directory's placement reaps the directory it
+    /// holds, as #1091 ar7 held it.
     pub fn reap(&self) -> super::Reaped {
-        let Some(root) = self.session_root() else {
-            return super::Reaped::default();
-        };
-        super::reap_in(root.as_fd(), &self.root, super::flock)
+        let (flock, root) = (super::flock, &self.root);
+        match (self.kind, self.parent()) {
+            (_, None) => super::Reaped::default(),
+            (Kind::State, Some(at)) => {
+                super::admitted::reaped(at.as_fd(), &self.state, self.state(), flock)
+            }
+            (Kind::Temporary, Some(at)) => (super::admitted::listable(at).ok())
+                .map_or_else(super::Reaped::default, |at| {
+                    super::reap_in(at.as_fd(), root, flock)
+                }),
+        }
     }
 
-    /// The session root, opened for listing from the held ancestor through
-    /// the names below it, none followed through a link; `None` where any
-    /// is absent or no directory.
-    fn session_root(&self) -> Option<OwnedFd> {
-        let state = [self.state.as_os_str(), OsStr::new(SESSIONS)];
-        let names: Vec<&OsStr> = match self.kind {
-            Kind::State => self
-                .rest
-                .iter()
-                .map(OsString::as_os_str)
-                .chain(state)
-                .collect(),
-            Kind::Temporary => self.rest.iter().map(OsString::as_os_str).collect(),
-        };
+    /// The run state's parent, or a temporary directory itself, opened
+    /// from the held ancestor through the names below it, none followed
+    /// through a link; `None` where any is absent or no directory.
+    fn parent(&self) -> Option<OwnedFd> {
         let mut at = self.held.try_clone().ok()?;
-        for name in names {
+        for name in &self.rest {
             let flags = super::DESCEND | rustix::fs::OFlags::NOFOLLOW;
             at = rustix::fs::openat(&at, name, flags, Mode::empty()).ok()?;
         }
-        // Linux's `O_PATH` descriptor lists nothing: the very directory it
-        // holds is reopened for reading through its own `/proc/self/fd`
-        // name, never by a name in its parent again. Elsewhere the walk's
-        // descriptor is opened for reading already.
-        #[cfg(target_os = "linux")]
-        let at = {
-            let named = format!("/proc/self/fd/{}", std::os::fd::AsRawFd::as_raw_fd(&at));
-            let listed = super::LISTED.difference(rustix::fs::OFlags::NOFOLLOW);
-            rustix::fs::open(named.as_str(), listed, Mode::empty()).ok()?
-        };
         Some(at)
     }
 

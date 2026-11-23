@@ -76,6 +76,7 @@ fn create_lock(tree: BorrowedFd<'_>) -> std::io::Result<File> {
     Ok(File::from(made))
 }
 
+mod admitted;
 mod anchor;
 mod held;
 mod unprivate;
@@ -526,6 +527,10 @@ enum Kept {
     /// identified: left as it stands (#1091 ar10, P3).
     #[error("it was replaced after its probe, and it is left as it stands")]
     Replaced,
+    /// The session root's chain is not one the engine would place a
+    /// session below: nothing in it is touched (#1091 ar11, R2).
+    #[error("its run state is not admitted, so nothing in it is reaped: {0}")]
+    Unadmitted(admitted::Unadmitted),
 }
 
 /// The error a tree's removal met, as the walk names it: the cause alone.
@@ -688,6 +693,8 @@ fn probe(tree: BorrowedFd<'_>, lock: Flock) -> Probe {
     }
 }
 
+#[cfg(test)]
+mod reap_tests;
 #[cfg(test)]
 mod relative_tests;
 #[cfg(test)]

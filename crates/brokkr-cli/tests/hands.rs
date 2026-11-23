@@ -321,6 +321,51 @@ fn a_server_killed_under_umask_777_has_its_tree_reaped_at_the_next_start() {
     assert_eq!(lock, 0o600, "its lock was its owner's to read");
 }
 
+/// #1091 ar11, R2: no reap touches a tree before its chain is admitted. A
+/// run state whose session root is a real directory at 0755, holding a
+/// dead owner's free tree at 0500, and whose seat scratch root is a file:
+/// a start in it refuses, as its session cannot be placed there, and its
+/// reap kept the root whole and said why, so the tree and both modes
+/// stand as they were. Removal control: reap before admitting again (the
+/// judgement in the protocol's `admitted::entered` skipped), and the tree
+/// is removed.
+#[test]
+fn a_start_in_a_rejected_run_state_leaves_its_trees_and_their_modes() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join("state");
+    let (sessions, work) = (sessions(tmp.path()), tmp.path().join("work"));
+    std::fs::create_dir_all(&work).unwrap();
+    let uuid = "123e4567-e89b-12d3-a456-426614174000";
+    let tree = sessions.join(format!("brokkr-hands-serve-{}-{uuid}", dead_pid()));
+    std::fs::create_dir_all(&tree).unwrap();
+    unheld(&tree);
+    std::fs::write(state.join("scratch"), "").unwrap();
+    let artifacts = artifact_root(&state);
+    mode(&sessions, 0o755);
+    mode(&tree, 0o500);
+    let started = Command::new(brokkr_bin())
+        .args(["hands", "serve", "--workdir", work.to_str().unwrap()])
+        .args(["--artifacts", artifacts.to_str().unwrap()])
+        .args(["--reach", &reach(&work)])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&started.stderr);
+    assert!(!started.status.success(), "{stderr}");
+    let kept = format!(
+        "hands: kept {}: its run state is not admitted, so nothing in it is reaped: {}: Not a \
+         directory (os error 20)",
+        sessions.display(),
+        state.join("scratch").display()
+    );
+    assert_eq!(stderr.lines().next(), Some(kept.as_str()), "{stderr}");
+    let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    assert!(tree.is_dir(), "the tree stands");
+    assert_eq!((mode_of(&sessions), mode_of(&tree)), (0o755, 0o500));
+    mode(&tree, 0o700);
+}
+
 /// The next start on [`serving`]'s run state: what it said on stderr, and
 /// the line that says it reaped `tree`.
 fn reaping(tmp: &Path, tree: &Path) -> (String, String) {

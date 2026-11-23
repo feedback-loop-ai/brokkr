@@ -218,9 +218,10 @@ fn the_reap_unseals_a_probed_root_it_cannot_read_and_removes_it() {
 
 /// #1091 ar9's correctness HIGH, reached by the reap step: a placed
 /// start reaps through no link. A run state whose session root is a link
-/// to a directory holding a dead owner's free tree reaps nothing, and the
-/// tree stands. Removal control: open the session root by its path,
-/// following it, and the tree there is reaped.
+/// to a directory holding a dead owner's free tree reaps nothing, keeps
+/// the root whole and says so (#1091 ar11, R2), and the tree stands.
+/// Removal control: open the session root by its path, following it, and
+/// the tree there is reaped.
 #[test]
 fn a_placed_reap_follows_no_link_to_its_session_root() {
     let (_dir, root, work) = crate::hands::tests::fixture();
@@ -234,7 +235,22 @@ fn a_placed_reap_follows_no_link_to_its_session_root() {
         unreachable!("a run state outside the worktree asks Git nothing")
     };
     let placement = Placement::of(&state, &work, outside).unwrap();
-    assert_eq!(placement.reap(), Reaped::default());
+    // A link opened as a directory without following it: ENOTDIR on
+    // Linux, ELOOP elsewhere (unmeasured here).
+    #[cfg(target_os = "linux")]
+    let linked = said(Errno::NOTDIR);
+    #[cfg(not(target_os = "linux"))]
+    let linked = said(Errno::LOOP);
+    let why = format!(
+        "its run state is not admitted, so nothing in it is reaped: {}: {linked}",
+        state.join(SESSIONS).display()
+    );
+    let kept = placement.reap();
+    assert_eq!(kept.removed().count(), 0, "{kept}");
+    assert_eq!(
+        kept.kept().collect::<Vec<_>>(),
+        [(state.join(SESSIONS).as_path(), why)]
+    );
     assert!(tree.exists(), "the tree beyond the link stands");
     // A temporary directory's placement reaps in the directory it holds.
     let placement = Placement::temporary(&elsewhere, &work, outside).unwrap();

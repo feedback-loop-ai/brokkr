@@ -69,7 +69,10 @@ pub(crate) fn run(command: HandsCommand) -> anyhow::Result<ExitCode> {
 /// caller's walk (#1091 ar7, B2), and Git is asked through places.rs's
 /// asker, in its own words where it cannot answer. Serve, exec and
 /// doctor's probe each place their session here. Then the dead owners'
-/// trees in that root are reaped and said on stderr through the safe
+/// trees in that root are reaped, only once the run state's chain is
+/// admitted by the descriptors the placement holds (#1091 ar11, R2), so a
+/// chain the session made next refuses is never cleaned, and said on
+/// stderr through the safe
 /// renderer, as a run's start says its own (#468): with no session under
 /// `TMPDIR`, the next hands start in the run state is the next start.
 pub(crate) fn placement(workdir: &Path, state: &Path) -> anyhow::Result<Placement> {
