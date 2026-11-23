@@ -589,6 +589,7 @@ pub const brokkr_protocol::hands::BOUNDARY_EVIDENCE_ENV: &str
 pub const brokkr_protocol::hands::BOUNDARY_IS_THE_REALMS: &str
 pub const brokkr_protocol::hands::HANDS_BOX_ENV: &str
 pub const brokkr_protocol::hands::HOST_TOOLCHAIN_BINDS: &[&str]
+pub const brokkr_protocol::hands::RUN_STATE_ANCHORS: [&[&str]; 2]
 pub const brokkr_protocol::hands::SANDBOX_BUNDLE: &str
 pub const brokkr_protocol::hands::SEALED_REACH: &str
 pub const brokkr_protocol::hands::SEAT_SCRATCH: &str

@@ -54,7 +54,7 @@ pub use sealed::{drifted, seal, sealed_store, store_place, Sealed, SEALED_REACH,
 pub use session::{
     list_reapable_in_state, list_reapable_under, private_dir, reap_dead_sessions, reap_run_state,
     run_state, unchanged, Anchor, Existing, Listed, Misplaced, Narrowed, Placement, Reaped,
-    Session, SessionError, SEAT_SCRATCH,
+    Session, SessionError, RUN_STATE_ANCHORS, SEAT_SCRATCH,
 };
 
 /// The boxed tool Brokkr serves. Claude Code names it `mcp__brokkr__workspace`.

@@ -102,8 +102,8 @@ pub use walk::{private_dir, unchanged, Existing};
 use walk::{JUDGED, MADE, WALKED};
 
 mod placement;
-pub use placement::{run_state, Misplaced, Placement, SEAT_SCRATCH};
-pub(crate) use placement::{Placed, ANCHORS, SESSIONS};
+pub use placement::{run_state, Misplaced, Placement, RUN_STATE_ANCHORS, SEAT_SCRATCH};
+pub(crate) use placement::{Placed, SESSIONS};
 
 /// An errno in the kernel's words, as `std::io::Error` prints it.
 fn said(errno: Errno) -> std::io::Error {

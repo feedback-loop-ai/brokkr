@@ -184,8 +184,9 @@ pub enum Misplaced {
 /// root down: a library's `.forge`, and an adopter's `.brokkr/state`
 /// (decision 0083). brokkr-runtime's `places::LIBRARY_STATE`, `FOLDER` and
 /// `STATE`, which this crate cannot reach: copies held to their sources by
-/// brokkr-runtime's `seat_tree` tests (0071 ruling 5).
-pub(crate) const ANCHORS: [&[&str]; 2] = [&[".forge"], &[".brokkr", "state"]];
+/// brokkr-runtime's `seat_tree` parity test (0071 ruling 5; #1091 ar12,
+/// L1), which is this item's consumer outside the crate.
+pub const RUN_STATE_ANCHORS: [&[&str]; 2] = [&[".forge"], &[".brokkr", "state"]];
 
 /// The run state's directory every box call's session tree stands in
 /// (#1091 ar8, P1), whatever the engine's `TMPDIR`: engine-owned and 0700,
@@ -558,13 +559,13 @@ fn unlinked(
 }
 
 /// The repository root the run state `name` in `above` stands below, as
-/// its layout names it ([`ANCHORS`]), and the names from that root down to
+/// its layout names it ([`RUN_STATE_ANCHORS`]), and the names from that root down to
 /// `above`: a library's `.forge` stands in its root, an adopter's `state`
 /// in the root's `.brokkr`. A run state at no layout position is rooted at
 /// its own parent, so only the run state and its roots are looked at.
 fn rooted(above: &Path, name: &OsStr) -> (PathBuf, Vec<OsString>) {
     let state = above.join(name);
-    for anchor in ANCHORS {
+    for anchor in RUN_STATE_ANCHORS {
         let tail = state.iter().rev().take(anchor.len());
         let at = tail.eq(anchor.iter().rev().map(OsStr::new));
         if let (true, Some(root)) = (at, state.ancestors().nth(anchor.len())) {

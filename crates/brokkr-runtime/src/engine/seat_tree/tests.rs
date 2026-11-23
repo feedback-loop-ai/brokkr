@@ -590,10 +590,16 @@ fn a_linked_ancestor_of_the_tree_refuses_and_leaves_the_outside_tree_alone() {
 /// the run state's names, which it cannot reach here, held to their
 /// sources: the seat scratch root every box masks is this engine's
 /// `SEAT_SCRATCH`, and the run state a box's artifact root names is the
-/// run-local directory the engine made it in.
+/// run-local directory the engine made it in. The run-state anchors the
+/// box's walk refuses another state's scratch at, and placement roots a
+/// run state by, are the layouts' own names (#1091 ar12, L1): a library's
+/// `.forge` and an adopter's `.brokkr/state`.
 #[test]
 fn the_protocols_run_state_names_are_the_engines() {
     assert_eq!(brokkr_protocol::hands::SEAT_SCRATCH, SEAT_SCRATCH);
+    use crate::places::{FOLDER, LIBRARY_STATE, STATE};
+    let anchors: [&[&str]; 2] = [&[LIBRARY_STATE], &[FOLDER, STATE]];
+    assert_eq!(brokkr_protocol::hands::RUN_STATE_ANCHORS, anchors);
     let (_dir, engine) = engine(single_body(vec!["driver".into()]));
     let artifacts = crate::engine::artifacts::artifact_root(&engine.run_local());
     let state = std::path::absolute(engine.run_local()).unwrap();

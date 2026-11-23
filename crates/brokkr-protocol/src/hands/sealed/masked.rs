@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use super::super::namespace::{namespace_path, Namespace};
-use super::super::session::{run_state, Placed, ANCHORS, SEAT_SCRATCH, SESSIONS};
+use super::super::session::{run_state, Placed, RUN_STATE_ANCHORS, SEAT_SCRATCH, SESSIONS};
 use super::BindRefused;
 
 /// The roots a box masks, as each resolves: one that does not stand is
@@ -115,14 +115,14 @@ fn bound() -> usize {
 
 /// Whether `path` stands where a run state's seat scratch root does: its
 /// name [`SESSIONS`] or [`SEAT_SCRATCH`], directly in a run-state anchor
-/// ([`ANCHORS`]).
+/// ([`RUN_STATE_ANCHORS`]).
 fn at_position(path: &Path) -> bool {
     let mut names = path.iter().rev();
     let Some(name) = names.next() else {
         return false;
     };
     let above: Vec<_> = names.take(2).collect();
-    let anchored = ANCHORS.iter().any(|anchor| {
+    let anchored = RUN_STATE_ANCHORS.iter().any(|anchor| {
         let rev = anchor.iter().rev();
         rev.zip(&above)
             .filter(|(want, got)| **want == **got)
