@@ -490,7 +490,8 @@ fn a_temporary_directory_aliasing_a_rejected_session_root_is_never_reaped() {
 /// `TMPDIR` through a link at its parent (`up -> other/.forge`): an
 /// ordinary run's start, the sweep's dry run and its pass each leave the
 /// tree and both modes, none names the tree, and each says the temporary
-/// directory is refused at that link. Removal control: open the directory
+/// directory is refused at that link, typed as a link (`Misplaced::Linked`,
+/// ar14 M5). Removal control: open the directory
 /// above the temporary directory as named again, following a link
 /// (admitted.rs's old `above`), and the start reaps the tree.
 #[test]
@@ -501,9 +502,11 @@ fn a_link_at_a_parent_of_the_temporary_directory_refuses_its_reap() {
     let aliased = up.join("hands");
     let said = never_reaped(tmp.path(), &other.join("hands"), &[&aliased]);
     let kept = format!(
-        " {}: the temporary directory is not admitted, so nothing in it is reaped: {}: Too many \
-         levels of symbolic links (os error 40)\n",
+        " {}: the temporary directory is not admitted, so nothing in it is reaped: hands run \
+         state '{}' would be placed through '{}', which is a link; no run state is placed \
+         through one, so its sessions and seat scratch stand only where it is named\n",
         aliased.display(),
+        tmp.path().display(),
         up.display()
     );
     for said in said {
