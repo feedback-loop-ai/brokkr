@@ -190,3 +190,30 @@ fn a_keyed_reap_walks_to_its_root_and_follows_no_link() {
     std::fs::set_permissions(keyed.path(), std::fs::Permissions::from_mode(0o700)).unwrap();
     assert_eq!(reap_keyed(&keyed).removed().count(), 1);
 }
+
+/// #1091 ar14, M5: a link at a run state's own name, entered as an anchor
+/// by the one opener, is `Misplaced::Linked`, as one on its chain is, and
+/// nothing is made through it. Removal control: drop the final component's
+/// look (`RunState::anchor` without its `descended`), and the walk's
+/// untyped refusal answers.
+#[test]
+fn a_link_at_a_run_states_own_name_is_linked() {
+    let (_dir, root, work) = fixture();
+    let (state, elsewhere) = (work.join(".forge"), root.join("elsewhere"));
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, &state).unwrap();
+    let refused = super::super::RunState::of(&state).unwrap().anchor().err();
+    let linked = crate::hands::Misplaced::Linked {
+        state: state.clone(),
+        at: state.clone(),
+    };
+    let Some(super::super::Unanchored::Misplaced(misplaced)) = refused else {
+        panic!("not the typed link: {refused:?}");
+    };
+    assert_eq!(misplaced, linked);
+    assert_eq!(
+        std::fs::read_dir(&elsewhere).unwrap().count(),
+        0,
+        "nothing made"
+    );
+}

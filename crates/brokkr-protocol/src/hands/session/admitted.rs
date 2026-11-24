@@ -337,7 +337,10 @@ type Reached = (OwnedFd, Stat, (OwnedFd, Stat));
 /// where either is absent.
 fn reached(tmp: &Path) -> Result<Option<Reached>, Unadmitted> {
     let reached = super::opener::unlinked_from_root(tmp);
-    let reached = reached.map_err(|(at, errno)| Unadmitted::Unopened(at, errno))?;
+    let reached = reached.map_err(|(at, errno)| match errno {
+        Errno::LOOP => linked_at(at),
+        errno => Unadmitted::Unopened(at, errno),
+    })?;
     let Some((parent, name)) = reached else {
         return Ok(None);
     };
@@ -535,8 +538,24 @@ fn looked(
     let looked = opened.and_then(|fd| Ok((rustix::fs::fstat(&fd)?, fd)));
     match looked {
         Ok((stat, fd)) => Ok((fd, stat)),
+        Err(Errno::LOOP | Errno::NOTDIR) if linked(held, name) => Err(linked_at(at)),
         Err(errno) => Err(Unadmitted::Unopened(at, errno)),
     }
+}
+
+/// Whether `name` in `held` is a link, observed without following it.
+fn linked(held: BorrowedFd<'_>, name: &OsStr) -> bool {
+    let found = rustix::fs::statat(held, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW);
+    let kind = found.map(|found| rustix::fs::FileType::from_raw_mode(found.st_mode));
+    kind == Ok(rustix::fs::FileType::Symlink)
+}
+
+/// The refusal of a link met at `at`, on a run state's chain or at a root
+/// a reap would enter: [`super::Misplaced::Linked`] at every entry point
+/// (#1091 ar14, M5), its run state the directory holding it.
+fn linked_at(at: std::path::PathBuf) -> Unadmitted {
+    let state = at.parent().unwrap_or(&at).to_path_buf();
+    Unadmitted::Misplaced(super::Misplaced::Linked { state, at })
 }
 
 /// The session root `fd` holds, opened for listing. Linux's `O_PATH`

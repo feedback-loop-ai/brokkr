@@ -249,12 +249,12 @@ fn a_temporary_directory_is_admitted_before_anything_in_it_is_reaped() {
                 path: tmp.clone(),
                 mode: 0o777,
             }),
-            // A link opened as a directory without following it: ENOTDIR
-            // on Linux, ELOOP elsewhere (unmeasured here).
-            _ if cfg!(target_os = "linux") => {
-                admitted::Unadmitted::Unopened(tmp.clone(), Errno::NOTDIR)
-            }
-            _ => admitted::Unadmitted::Unopened(tmp.clone(), Errno::LOOP),
+            // A link at the temporary directory's own name: `Linked` on
+            // every host (#1091 ar14, M5).
+            _ => admitted::Unadmitted::Misplaced(Misplaced::Linked {
+                state: up.clone(),
+                at: tmp.clone(),
+            }),
         };
         kept_whole((&reaped, listed), &tmp, Kept::Untrusted(why));
         let tree = up
@@ -336,7 +336,11 @@ fn a_link_at_a_parent_component_refuses_the_reap_and_its_dry_run() {
     kept_whole((&refused.0, refused.1), &named.join(SESSIONS), why);
     std::os::unix::fs::symlink("real/state", root.join("up")).unwrap();
     let tmp = root.join("up").join(SESSIONS);
-    let at = admitted::Unadmitted::Unopened(root.join("up"), Errno::LOOP);
+    // A link at the ambient TMPDIR's parent is `Linked` (#1091 ar14, M5).
+    let at = admitted::Unadmitted::Misplaced(Misplaced::Linked {
+        state: root.clone(),
+        at: root.join("up"),
+    });
     let refused = (
         reap_dead_sessions_in(&tmp, flock),
         list_reapable_in(&tmp, flock),

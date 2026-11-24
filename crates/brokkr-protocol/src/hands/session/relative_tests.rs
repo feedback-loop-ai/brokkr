@@ -293,16 +293,13 @@ fn a_placed_reap_follows_no_link_to_its_session_root() {
     let state = keyed.path();
     std::fs::create_dir(state.join(SEAT_SCRATCH)).unwrap();
     std::os::unix::fs::symlink(&elsewhere, state.join(SESSIONS)).unwrap();
-    // A link opened as a directory without following it: ENOTDIR on
-    // Linux, ELOOP elsewhere (unmeasured here).
-    #[cfg(target_os = "linux")]
-    let linked = said(Errno::NOTDIR);
-    #[cfg(not(target_os = "linux"))]
-    let linked = said(Errno::LOOP);
-    let why = format!(
-        "its run state is not admitted, so nothing in it is reaped: {}: {linked}",
-        state.join(SESSIONS).display()
-    );
+    // A link at the session root is `Linked` on every host (#1091 ar14,
+    // M5).
+    let linked = Misplaced::Linked {
+        state: state.clone(),
+        at: state.join(SESSIONS),
+    };
+    let why = format!("its run state is not admitted, so nothing in it is reaped: {linked}");
     let kept = placement.reap();
     assert_eq!(kept.removed().count(), 0, "{kept}");
     assert_eq!(

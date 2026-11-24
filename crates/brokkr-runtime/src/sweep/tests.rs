@@ -824,7 +824,12 @@ fn a_link_swapped_onto_a_legacy_rows_chain_after_its_shape_check_is_refused() {
             swap();
             hands::remove_seat_tree(path)
         });
-        let refusal = format!("{}: Not a directory (os error 20)", at.display());
+        // Typed `Linked` at the link, whichever component (#1091 ar14, M5).
+        let linked = hands::Misplaced::Linked {
+            state: at.parent().unwrap().to_path_buf(),
+            at: at.clone(),
+        };
+        let refusal = linked.to_string();
         let failed = swept
             .failed()
             .iter()
@@ -1096,7 +1101,11 @@ fn the_dispatchers_sweep_keeps_a_tree_whose_sibling_seat_scratch_root_is_refused
         let (swept, _) = pass_one(&mut fixture.store);
 
         let refused = match sibling {
-            "linked" => format!("{}: Not a directory (os error 20)", scratch.display()),
+            "linked" => hands::Misplaced::Linked {
+                state: state.clone(),
+                at: scratch.clone(),
+            }
+            .to_string(),
             "missing" => format!(
                 "{}: No such file or directory (os error 2)",
                 scratch.display()

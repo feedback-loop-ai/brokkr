@@ -88,6 +88,11 @@ impl RunState {
     pub fn anchor(&self) -> Result<Anchor, Unanchored> {
         let (held, standing, rest) = self.chain()?;
         let parent = super::walk::parents(held.as_fd(), &standing, &rest)?;
+        // A link at the run state's own name is `Linked` too (#1091 ar14,
+        // M5), never the walk's untyped refusal.
+        if let Err(Errno::LOOP) = descended(parent.as_fd(), &self.name) {
+            return Err(refused(&self.path, &self.path, Errno::LOOP).into());
+        }
         let anchor = Anchor::entered(parent.as_fd(), &self.name, &self.path)?;
         Ok(anchor.reached_by(self.clone()))
     }
