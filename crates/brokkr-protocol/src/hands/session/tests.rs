@@ -1837,7 +1837,7 @@ fn a_placement_binds_the_worktree_git_names_and_refuses_another() {
 /// #1091 ar7, B1; ar10, P3, the placement step: placement judges the
 /// ancestor it opened, on that descriptor. The run state's longest existing
 /// ancestor, standing outside the worktree, is replaced by a link into the
-/// worktree just before its open (the window [`placement::OPENING`] steps
+/// worktree just before its open (the window [`opener::OPENING`] steps
 /// into): the open reaches the worktree, and the placement is judged
 /// there, so it refuses as unignored, Git asked of the path relative to
 /// the worktree, and nothing is made in the worktree. Removal control:
@@ -1857,7 +1857,7 @@ fn an_ancestor_replaced_before_its_open_is_judged_where_the_open_reached() {
         std::fs::rename(at, at.with_extension("old")).unwrap();
         std::os::unix::fs::symlink(&to, at).unwrap();
     };
-    placement::OPENING.set(Some(Box::new(linked)));
+    opener::OPENING.set(Some(Box::new(linked)));
     let asked = |_: &Path, rel: &str| Ok::<bool, std::convert::Infallible>(rel != "temp/hands/");
     let refused = Placement::of(&outside.join("temp"), &work, asked).unwrap_err();
     let unignored = Misplaced::Unignored {

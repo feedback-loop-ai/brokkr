@@ -16,7 +16,7 @@ use rustix::io::Errno;
 use thiserror::Error;
 
 use super::unprivate::{engine_uid, mode, owned_only, stood_as};
-use super::{said, Part, Unprivate, DESCEND, SEAT_SCRATCH, SESSIONS};
+use super::{said, Part, RunState, Unprivate, DESCEND, SEAT_SCRATCH, SESSIONS};
 
 /// Why a run state's session root is not reaped: a link, an entry that is
 /// no directory or one that cannot be opened in the chain, or a directory
@@ -30,6 +30,10 @@ pub(super) enum Unadmitted {
     /// no link, or observed.
     #[error("{}: {}", .0.display(), said(*.1))]
     Unopened(std::path::PathBuf, Errno),
+    /// The chain could not be reached by the one opener: a link on it, or
+    /// a name on it that does not resolve (#1091 ar13, O1).
+    #[error("{0}")]
+    Misplaced(super::Misplaced),
 }
 
 /// Remove every dead owner's session tree in the run state `state`'s
@@ -37,8 +41,8 @@ pub(super) enum Unadmitted {
 /// one the reap cannot answer for (#1091 ar11, R3): what an ordinary run's
 /// start and the sweep reap beside the engine's temporary directory, now
 /// that every box's session stands below the run state (#1091 ar8, P1).
-/// What stands above the run state is its caller's, trusted as named, as a
-/// walk's anchor's parent is ([`super::Anchor::open`]); the run state and
+/// The run state is reached from its repository's root by the one opener,
+/// following no link (#1091 ar13, O1: [`named`]); the run state and
 /// the chain below it are reached and judged as a placed start's reap
 /// reaches and judges them ([`super::Placement::reap`]). An absent run
 /// state, or one with no session root, reaps nothing.
@@ -47,11 +51,15 @@ pub fn reap_run_state(state: &Path) -> super::Reaped {
     reaping(admitted, &state.join(SESSIONS), super::flock)
 }
 
-/// The run state at `state`, reached from the directory above it opened as
-/// named ([`above`]), its session root admitted ([`entered`]).
+/// The run state at `state`, its parent reached from its repository's root
+/// by the one opener, following no link (#1091 ar13, O1:
+/// [`RunState::parent`]), its session root admitted ([`entered`]). A link
+/// on the chain, or a name on it that cannot be opened, a want of
+/// descriptors included, is the typed refusal, never an absent root.
 fn named(state: &Path) -> Result<Option<OwnedFd>, Unadmitted> {
-    match above(state)? {
-        Some((parent, name)) => entered(parent.as_fd(), name, state),
+    let run = RunState::of(state).map_err(Unadmitted::Misplaced)?;
+    match run.parent().map_err(Unadmitted::Misplaced)? {
+        Some(parent) => entered(parent.as_fd(), run.name(), state),
         None => Ok(None),
     }
 }
@@ -172,9 +180,11 @@ pub(super) fn listing(
 
 /// The engine's temporary directory `tmp`, admitted and handed back, held,
 /// before any reap or listing touches it (#1091 ar12, H3), as a
-/// run state's session root is ([`entered`]): what stands above it is its
-/// caller's, trusted as named; `tmp` itself is opened in it as a directory
-/// following no link, and both are judged through their descriptors
+/// run state's session root is ([`entered`]): the directory above it is
+/// reached from `/` by the one opener, following no link at any name
+/// (#1091 ar13, O1), so a link anywhere on its path refuses; `tmp` itself
+/// is opened in it as a directory following no link, and both are judged
+/// through their descriptors
 /// ([`shared`]) before anything is listed. An absent directory holds no
 /// tree to reap (`None`). Nor does the session root or the seat scratch
 /// root of the run state `beside`, which this run reaps through that run
@@ -182,10 +192,12 @@ pub(super) fn listing(
 /// is one of them, by device and inode, is left to it, so no reap of the
 /// temporary directory touches a tree the run state's chain refuses.
 pub(super) fn temporary(tmp: &Path, beside: Option<&Path>) -> Result<Option<OwnedFd>, Unadmitted> {
-    let Some((parent, name)) = above(tmp)? else {
+    let reached = super::opener::unlinked_from_root(tmp);
+    let reached = reached.map_err(|(at, errno)| Unadmitted::Unopened(at, errno))?;
+    let Some((parent, name)) = reached else {
         return Ok(None);
     };
-    let (held, stat) = match looked(parent.as_fd(), name, tmp.to_path_buf()) {
+    let (held, stat) = match looked(parent.as_fd(), &name, tmp.to_path_buf()) {
         Err(Unadmitted::Unopened(_, Errno::NOENT)) => return Ok(None),
         found => found?,
     };
@@ -233,21 +245,6 @@ fn shared(stat: &rustix::fs::Stat, at: &Path) -> Result<(), Unadmitted> {
         _ => return Ok(()),
     };
     Err(Unadmitted::Refused(refused))
-}
-
-/// The directory above the run state `state`, opened as named, and the run
-/// state's own name in it; `None` where either is not there. An open that
-/// fails for any other cause, a want of descriptors included, is the typed
-/// refusal, never an absent root (#1091 ar12, M2).
-fn above(state: &Path) -> Result<Option<(OwnedFd, &OsStr)>, Unadmitted> {
-    let (Some(up), Some(name)) = (state.parent(), state.file_name()) else {
-        return Ok(None);
-    };
-    match rustix::fs::open(up, DESCEND, Mode::empty()) {
-        Ok(parent) => Ok(Some((parent, name))),
-        Err(Errno::NOENT | Errno::NOTDIR) => Ok(None),
-        Err(errno) => Err(Unadmitted::Unopened(up.to_path_buf(), errno)),
-    }
 }
 
 /// The reaping of the run state `name` in the held directory `parent`, at

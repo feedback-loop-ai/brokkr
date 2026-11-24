@@ -546,6 +546,40 @@ fn outside_tree(link: &std::path::Path, target: &str) -> (tempfile::TempDir, Pat
     (outside, tree)
 }
 
+/// #1091 ar13, O1, the adversarial's plant: a nested adopter `B` at
+/// `W/nested` inside a writable worktree `W`, whose `.brokkr/state` holds
+/// no `hands` or `scratch` yet, past its layout check; then a seat writing
+/// `W` moves `.brokkr` to `W/zzz` and puts a link to it in its place. B's
+/// unboxed seat scratch is refused, typed as a link at `.brokkr`, and
+/// nothing is made under `W/zzz`. Removal control: open the anchor's parent
+/// by name again (`Anchor::open`'s old `create_dir_all` and `DESCEND` open,
+/// which `anchored` called), and the seat's HOME and tmp are made at
+/// `W/zzz/state/scratch`.
+#[test]
+fn a_link_put_at_brokkr_after_the_layout_check_refuses_the_unboxed_scratch() {
+    let (dir, mut engine) = engine(single_body(vec!["driver".into()]));
+    engine.network_prefix = Some(false);
+    let w = dir.path().canonicalize().unwrap().join("work");
+    let nested = w.join("nested");
+    let state = nested.join(".brokkr/state");
+    std::fs::create_dir_all(&state).unwrap();
+    engine.state = Some(state.clone());
+    std::fs::rename(nested.join(".brokkr"), w.join("zzz")).unwrap();
+    std::os::unix::fs::symlink("../zzz", nested.join(".brokkr")).unwrap();
+    let refused = unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap_err();
+    let linked = Misplaced::Linked {
+        state: state.clone(),
+        at: nested.join(".brokkr"),
+    };
+    assert!(
+        matches!(&refused, Unready::Misplaced { attempt, cause }
+            if attempt == ATTEMPT && *cause == linked),
+        "{refused}"
+    );
+    let made: Vec<_> = std::fs::read_dir(w.join("zzz/state")).unwrap().collect();
+    assert!(made.is_empty(), "nothing is made under W/zzz: {made:?}");
+}
+
 /// #1091 review, F1: a link at any component between the run's state and
 /// the tree's leaf refuses the attempt before anything outside the run's
 /// state changes: the scratch root linked out, then the attempt's own

@@ -122,7 +122,7 @@ fn a_placement_whose_open_is_renamed_before_its_name_is_held_refuses() {
     let (_dir, root, work) = crate::hands::tests::fixture();
     let outside = root.join("outside");
     std::fs::create_dir(&outside).unwrap();
-    placement::NAMED.set(Some(Box::new(swapped)));
+    opener::NAMED.set(Some(Box::new(swapped)));
     let unasked = |_: &Path, _: &str| -> Result<bool, std::convert::Infallible> {
         unreachable!("refused before Git is asked")
     };

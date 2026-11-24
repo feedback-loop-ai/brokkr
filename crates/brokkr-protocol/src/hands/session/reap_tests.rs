@@ -266,6 +266,58 @@ fn a_temporary_directory_is_admitted_before_anything_in_it_is_reaped() {
     assert_eq!(mode_of(&tree), 0o500, "the tree stands, and keeps its mode");
 }
 
+/// #1091 ar13, O1: no reap or dry run reaches a session root through a link
+/// at a parent component. An adopter's run state, its chain the engine's
+/// at 0700 and holding a dead owner's free tree at 0500, moved to `real`
+/// with `.brokkr` a link to it: the run state's reap and its listing each
+/// refuse at `.brokkr`, typed as a link on its chain. Its session root,
+/// named as the temporary directory through a link at its parent: the
+/// temporary directory's reap and listing each refuse at that link. The
+/// tree and its modes stand, and neither listing names it. Removal
+/// control: open the directory above each as named again, following a
+/// link (admitted.rs's old `above`), and both reaps remove the tree.
+#[test]
+fn a_link_at_a_parent_component_refuses_the_reap_and_its_dry_run() {
+    let (_dir, root, _work) = crate::hands::tests::fixture();
+    let real = root.join("real");
+    let state = real.join("state");
+    for made in [
+        &real,
+        &state,
+        &state.join(SESSIONS),
+        &state.join(SEAT_SCRATCH),
+    ] {
+        std::fs::create_dir_all(made).unwrap();
+        moded(made, 0o700);
+    }
+    let tree = tests::unheld(
+        &state.join(SESSIONS),
+        "serve",
+        &tests::dead_pid().to_string(),
+    );
+    moded(&tree, 0o500);
+    std::os::unix::fs::symlink("real", root.join(".brokkr")).unwrap();
+    let named = root.join(".brokkr/state");
+    let linked = Misplaced::Linked {
+        state: named.clone(),
+        at: root.join(".brokkr"),
+    };
+    let why = Kept::Unadmitted(admitted::Unadmitted::Misplaced(linked));
+    let refused = (reap_run_state(&named), list_reapable_in_state(&named));
+    kept_whole((&refused.0, refused.1), &named.join(SESSIONS), why);
+    std::os::unix::fs::symlink("real/state", root.join("up")).unwrap();
+    let tmp = root.join("up").join(SESSIONS);
+    let at = admitted::Unadmitted::Unopened(root.join("up"), Errno::LOOP);
+    let refused = (
+        reap_dead_sessions_in(&tmp, flock),
+        list_reapable_in(&tmp, flock),
+    );
+    kept_whole((&refused.0, refused.1), &tmp, Kept::Untrusted(at));
+    assert_eq!(mode_of(&tree), 0o500, "the tree stands, and keeps its mode");
+    assert_eq!(mode_of(&state.join(SESSIONS)), 0o700);
+    moded(&tree, 0o700);
+}
+
 /// A start whose run state stands without a session root, or not at all,
 /// reaps nothing and says nothing.
 #[test]

@@ -114,6 +114,8 @@ pub use walk::{private_dir, unchanged, Existing};
 #[cfg(test)]
 use walk::{JUDGED, MADE, WALKED};
 
+mod opener;
+pub use opener::{RunState, Unanchored};
 mod placement;
 pub use placement::{run_state, Misplaced, Placement, RUN_STATE_ANCHORS, SEAT_SCRATCH};
 pub(crate) use placement::{Placed, SESSIONS};
@@ -234,7 +236,9 @@ impl Session {
     }
 
     /// A new session under `tmp`, trusted as named and made if absent,
-    /// and no anchor: the host's `/tmp` is root's and sticky.
+    /// and no anchor: the host's `/tmp` is root's and sticky. No run state's
+    /// folder: a server box's identity tree, whose place below a run state
+    /// is its own slice's (#1091 ar9, Q5; B6).
     fn create_in(
         tmp: &Path,
         label: &str,

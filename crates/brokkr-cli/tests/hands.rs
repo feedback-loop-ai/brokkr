@@ -407,11 +407,54 @@ fn a_runs_start_reaps_a_dead_tree_in_its_run_states_session_root() {
 /// tree.
 #[test]
 fn a_temporary_directory_aliasing_a_rejected_session_root_is_never_reaped() {
-    use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();
-    let (state, alias) = (tmp.path().join(".forge"), tmp.path().join("alias"));
-    let sessions = state.join("hands");
-    for root in [&state, &sessions, &state.join("scratch")] {
+    let (sessions, alias) = (tmp.path().join(".forge/hands"), tmp.path().join("alias"));
+    std::os::unix::fs::symlink(".forge/hands", &alias).unwrap();
+    never_reaped(tmp.path(), &sessions, &[&sessions, &alias]);
+}
+
+/// #1091 ar13, O1: no reap reaches a session root through a link at a
+/// parent component of the engine's temporary directory. Another
+/// library's run state beside the workspace's, its session root a real
+/// directory at 0755 holding a dead owner's free tree at 0500, named as
+/// `TMPDIR` through a link at its parent (`up -> other/.forge`): an
+/// ordinary run's start, the sweep's dry run and its pass each leave the
+/// tree and both modes, none names the tree, and each says the temporary
+/// directory is refused at that link. Removal control: open the directory
+/// above the temporary directory as named again, following a link
+/// (admitted.rs's old `above`), and the start reaps the tree.
+#[test]
+fn a_link_at_a_parent_of_the_temporary_directory_refuses_its_reap() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (up, other) = (tmp.path().join("up"), tmp.path().join("other/.forge"));
+    std::os::unix::fs::symlink("other/.forge", &up).unwrap();
+    let aliased = up.join("hands");
+    let said = never_reaped(tmp.path(), &other.join("hands"), &[&aliased]);
+    let kept = format!(
+        " {}: the temporary directory is not admitted, so nothing in it is reaped: {}: Too many \
+         levels of symbolic links (os error 40)\n",
+        aliased.display(),
+        up.display()
+    );
+    for said in said {
+        assert!(said.contains(&kept), "{said}");
+    }
+}
+
+/// A dead owner's free tree at 0500 in the session root `sessions` at
+/// 0755, a chain its run state's admission refuses, beside the library's
+/// own run state at `tmp`: an ordinary run's start, the sweep's dry run and
+/// its pass there, each with `TMPDIR` at each of `aliases`, leave the tree
+/// and both modes, and none names the tree. What each said.
+fn never_reaped(tmp: &Path, sessions: &Path, aliases: &[&Path]) -> Vec<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let state = tmp.join(".forge");
+    let theirs = sessions.parent().unwrap();
+    for root in [&state, &state.join("hands"), &state.join("scratch")] {
+        std::fs::create_dir_all(root).unwrap();
+        mode(root, 0o700);
+    }
+    for root in [theirs, sessions, &theirs.join("scratch")] {
         std::fs::create_dir_all(root).unwrap();
         mode(root, 0o700);
     }
@@ -419,8 +462,7 @@ fn a_temporary_directory_aliasing_a_rejected_session_root_is_never_reaped() {
     let tree = sessions.join(format!("brokkr-hands-serve-{}-{uuid}", dead_pid()));
     std::fs::create_dir(&tree).unwrap();
     unheld(&tree);
-    std::os::unix::fs::symlink(".forge/hands", &alias).unwrap();
-    let (bundle, db) = (reap_bundle(tmp.path()), state.join("forge.db"));
+    let (bundle, db) = (reap_bundle(tmp), state.join("forge.db"));
     let journal = ["--db", db.to_str().unwrap()];
     let run = [
         "run",
@@ -429,37 +471,35 @@ fn a_temporary_directory_aliasing_a_rejected_session_root_is_never_reaped() {
         "--feature",
         "reap",
     ];
-    let run = [
-        &run[..],
-        &journal,
-        &["--repo", tmp.path().to_str().unwrap()],
-    ]
-    .concat();
+    let run = [&run[..], &journal, &["--repo", tmp.to_str().unwrap()]].concat();
     let (dry, pass) = (
         ["sweep", "--dry-run", journal[0], journal[1]],
         ["sweep", journal[0], journal[1]],
     );
     // The journal the dry run opens, made by a pass whose `TMPDIR` is
     // the test's own, once the run state's chain is one it refuses.
-    mode(&sessions, 0o755);
-    let made = brokkr_in(tmp.path()).args(pass).output().unwrap();
+    mode(sessions, 0o755);
+    let made = brokkr_in(tmp).args(pass).output().unwrap();
     assert!(made.status.success(), "{made:?}");
     let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
-    for aliased in [&sessions, &alias] {
+    let mut saids = Vec::new();
+    for aliased in aliases {
         for args in [&dry[..], &pass, &run] {
-            mode(&sessions, 0o755);
+            mode(sessions, 0o755);
             mode(&tree, 0o500);
-            let mut command = brokkr_in(tmp.path());
+            let mut command = brokkr_in(tmp);
             let ran = command.env("TMPDIR", aliased).args(args).output().unwrap();
             let (out, err) = (ran.stdout, ran.stderr);
             let said = String::from_utf8_lossy(&[out, err].concat()).into_owned();
             assert!(ran.status.success() || args[0] == "run", "{args:?}: {said}");
             assert!(tree.is_dir(), "{args:?} over {aliased:?}: {said}");
-            assert_eq!((mode_of(&sessions), mode_of(&tree)), (0o755, 0o500));
+            assert_eq!((mode_of(sessions), mode_of(&tree)), (0o755, 0o500));
             assert!(!said.contains(&tree.display().to_string()), "{said}");
+            saids.push(said);
         }
     }
     mode(&tree, 0o700);
+    saids
 }
 
 /// The next start on [`serving`]'s run state: what it said on stderr, and

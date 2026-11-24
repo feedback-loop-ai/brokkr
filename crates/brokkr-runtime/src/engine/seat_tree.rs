@@ -9,7 +9,9 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use brokkr_protocol::hands::{private_dir, Anchor, Existing, HandsSpec};
+use brokkr_protocol::hands::{
+    private_dir, Anchor, Existing, HandsSpec, Misplaced, RunState, Unanchored,
+};
 use brokkr_store::StoreError;
 use thiserror::Error;
 
@@ -65,6 +67,15 @@ pub(super) enum Unready {
         path: PathBuf,
         mode: u32,
     },
+    /// The run's state cannot be reached by the one opener, following no
+    /// link from its repository's root (#1091 ar13, O1): a link on its
+    /// chain, or a name there that does not resolve. Nothing is made.
+    #[error("the seat tree for attempt '{attempt}' is not placed: {cause}")]
+    Misplaced {
+        attempt: String,
+        #[source]
+        cause: Misplaced,
+    },
     /// What stands at a private directory's path just before the spawn is
     /// not the directory made and checked there: the seat would be handed
     /// another, so the attempt is refused and nothing is changed (#1091).
@@ -106,7 +117,10 @@ thread_local! {
         const { std::cell::RefCell::new(Vec::new()) };
 }
 
-/// The run's state opened as the walk's anchor (#1091 ar4): checked as
+/// The run's state opened as the walk's anchor (#1091 ar4) by the one
+/// opener (#1091 ar13, O1: [`RunState::anchor`]): reached from its
+/// repository's root following no link, so a link at `.brokkr` refuses
+/// ([`Unready::Misplaced`]) before anything is made; checked as
 /// every directory below it is, made at 0700 where a fresh folder has none
 /// yet, and refused where another user owns it. One the engine owns that
 /// group or other may write, as Ubuntu's umask 002 leaves `.forge` or
@@ -115,10 +129,18 @@ thread_local! {
 /// stderr: the one place this module reaches the operator without a
 /// journal event of its own.
 fn anchored(attempt: &str, anchor: &Path) -> Result<Anchor, Unready> {
-    let opened = Anchor::open(anchor).map_err(|cause| Unready::Unmade {
-        attempt: attempt.to_string(),
-        path: anchor.to_path_buf(),
-        cause,
+    let opened = RunState::of(anchor).map_err(Unanchored::Misplaced);
+    let opened = opened.and_then(|state| state.anchor());
+    let opened = opened.map_err(|refused| match refused {
+        Unanchored::Misplaced(cause) => Unready::Misplaced {
+            attempt: attempt.to_string(),
+            cause,
+        },
+        Unanchored::Unmade(cause) => Unready::Unmade {
+            attempt: attempt.to_string(),
+            path: anchor.to_path_buf(),
+            cause,
+        },
     })?;
     if let Some(narrowed) = opened.narrowed() {
         eprintln!("{narrowed}");

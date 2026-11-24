@@ -17,10 +17,11 @@
 use std::ffi::{OsStr, OsString};
 use std::fmt::Display;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
-use rustix::fs::Mode;
 use thiserror::Error;
+
+use super::opener::{self, identity, unresolved, RunState};
 
 /// The proof that a run state's session root is placed where no seat's
 /// change can include a session tree made in it, for one workdir: the
@@ -251,15 +252,15 @@ impl Placement {
         kind: Kind,
     ) -> Result<Placement, Misplaced> {
         // A run state is entered as the walk's anchor, so its parent is
-        // what is held; a temporary directory is held itself, as #1091 ar7
-        // held it, and its session made directly in it.
-        let (above, name) = match kind {
-            Kind::State => parted(dir)?,
-            Kind::Temporary => (dir.to_path_buf(), OsString::new()),
-        };
-        let (held, standing, rest) = match kind {
-            Kind::State => unlinked(&above, &name, dir)?,
-            Kind::Temporary => resolved(&above, dir)?,
+        // what is held, reached by the one opener (#1091 ar13, O1); a
+        // temporary directory is held itself, as #1091 ar7 held it, and its
+        // session made directly in it.
+        let ((held, standing, rest), name) = match kind {
+            Kind::State => {
+                let state = RunState::of(dir)?;
+                (state.reached()?, state.name().to_os_string())
+            }
+            Kind::Temporary => (opener::resolved(dir, dir)?, OsString::new()),
         };
         let at = rest.iter().fold(standing.clone(), |at, part| at.join(part));
         let root = match kind {
@@ -348,12 +349,12 @@ impl Placement {
 
     /// The run state's parent, or a temporary directory itself, opened
     /// from the held ancestor through the names below it, none followed
-    /// through a link; `None` where any is absent or no directory.
+    /// through a link ([`opener::descended`]); `None` where any is absent
+    /// or no directory.
     fn parent(&self) -> Option<OwnedFd> {
         let mut at = self.held.try_clone().ok()?;
         for name in &self.rest {
-            let flags = super::DESCEND | rustix::fs::OFlags::NOFOLLOW;
-            at = rustix::fs::openat(&at, name, flags, Mode::empty()).ok()?;
+            at = opener::descended(at.as_fd(), name).ok()??;
         }
         Some(at)
     }
@@ -448,238 +449,4 @@ impl Proved {
             _ => Err(elsewhere()),
         }
     }
-}
-
-/// A test's step handed a path.
-#[cfg(all(test, target_os = "linux"))]
-type Step = Box<dyn FnOnce(&Path)>;
-
-#[cfg(all(test, target_os = "linux"))]
-thread_local! {
-    /// A test's step before the longest existing ancestor is opened, handed
-    /// its path: the window where a judgement made on a resolution taken
-    /// before the open would judge another directory than the one held
-    /// (#1091 ar7; ar10, P3).
-    pub(in crate::hands) static OPENING: std::cell::RefCell<Option<Step>> =
-        const { std::cell::RefCell::new(None) };
-    /// A test's step once the open is named, before that name is held to
-    /// it, handed the name.
-    pub(in crate::hands) static NAMED: std::cell::RefCell<Option<Step>> =
-        const { std::cell::RefCell::new(None) };
-}
-
-/// The run state `state`, absolute, parted into its parent and its own
-/// name, which must be a name: one ending in `..` or `.` names no directory
-/// the walk can enter as an anchor ([`Misplaced::Parent`]).
-fn parted(state: &Path) -> Result<(PathBuf, OsString), Misplaced> {
-    let absolute = std::path::absolute(state).map_err(|cause| unresolved(state, cause))?;
-    let parent = || Misplaced::Parent {
-        path: state.to_path_buf(),
-    };
-    match (absolute.components().next_back(), absolute.parent()) {
-        (Some(Component::Normal(name)), Some(above)) => Ok((above.to_path_buf(), name.into())),
-        _ => Err(parent()),
-    }
-}
-
-/// The device and inode `path` resolves to.
-fn identity(path: &Path) -> std::io::Result<(u64, u64)> {
-    use std::os::unix::fs::MetadataExt;
-    let found = std::fs::metadata(path)?;
-    Ok((found.dev(), found.ino()))
-}
-
-/// The refusal for `path`, whose ancestor does not resolve.
-fn unresolved(path: &Path, cause: std::io::Error) -> Misplaced {
-    Misplaced::Unresolved {
-        path: path.to_path_buf(),
-        cause: cause.to_string(),
-    }
-}
-
-/// `path` resolved, refusals naming `named`: its longest existing ancestor
-/// (a link there counts as existing) opened, and named as the open holds
-/// it ([`opened_at`]), and the rest as names below it. A rest that names `..` refuses
-/// ([`Misplaced::Parent`]), and an ancestor that does not resolve or cannot
-/// be opened as a directory refuses ([`Misplaced::Unresolved`]).
-fn resolved(path: &Path, named: &Path) -> Result<(OwnedFd, PathBuf, Vec<OsString>), Misplaced> {
-    let absolute = std::path::absolute(path).map_err(|cause| unresolved(named, cause))?;
-    // The root always stands, so the search always ends.
-    let standing = (absolute.ancestors())
-        .find(|at| at.symlink_metadata().is_ok())
-        .unwrap_or(Path::new("/"));
-    let rest = absolute.strip_prefix(standing).unwrap_or(Path::new(""));
-    let names = rest.components().map(|component| match component {
-        Component::Normal(name) => Ok(name.to_os_string()),
-        _ => Err(Misplaced::Parent {
-            path: named.to_path_buf(),
-        }),
-    });
-    let names = names.collect::<Result<_, _>>()?;
-    let (held, canonical) = opened_at(standing).map_err(|cause| unresolved(named, cause))?;
-    Ok((held, canonical, names))
-}
-
-/// The run state `name` in `above`, `named` for the words, resolved
-/// following no link below its repository's root (#1091 ar12, H1): the
-/// root its layout names ([`rooted`]) resolved and held as [`resolved`]
-/// holds an ancestor, trusted as named (#1091 ar8, T1); then every name
-/// from it down to the run state's parent opened in the descriptor above
-/// it without following a link, the first absent one and those below it
-/// left for the walk to make, which follows none either; and, where the
-/// parent stands, the run state and its seat scratch roots each looked at
-/// as they stand at their own names ([`anchored`]). A link anywhere on that
-/// chain refuses ([`Misplaced::Linked`]), so the run state's resolved path
-/// is always its named path below the root.
-fn unlinked(
-    above: &Path,
-    name: &OsStr,
-    named: &Path,
-) -> Result<(OwnedFd, PathBuf, Vec<OsString>), Misplaced> {
-    let (base, between) = rooted(above, name);
-    let (mut held, mut standing, mut rest) = resolved(&base, named)?;
-    let mut between = between.into_iter();
-    if rest.is_empty() {
-        for part in between.by_ref() {
-            let at = standing.join(&part);
-            match descended(held.as_fd(), &part).map_err(|errno| refused(named, &at, errno))? {
-                Some(below) => (held, standing) = (below, at),
-                None => {
-                    rest.push(part);
-                    break;
-                }
-            }
-        }
-    }
-    rest.extend(between);
-    if rest.is_empty() {
-        anchored(held.as_fd(), name, &standing.join(name), named)?;
-    }
-    Ok((held, standing, rest))
-}
-
-/// The repository root the run state `name` in `above` stands below, as
-/// its layout names it ([`RUN_STATE_ANCHORS`]), and the names from that root down to
-/// `above`: a library's `.forge` stands in its root, an adopter's `state`
-/// in the root's `.brokkr`. A run state at no layout position is rooted at
-/// its own parent, so only the run state and its roots are looked at.
-fn rooted(above: &Path, name: &OsStr) -> (PathBuf, Vec<OsString>) {
-    let state = above.join(name);
-    for anchor in RUN_STATE_ANCHORS {
-        let tail = state.iter().rev().take(anchor.len());
-        let at = tail.eq(anchor.iter().rev().map(OsStr::new));
-        if let (true, Some(root)) = (at, state.ancestors().nth(anchor.len())) {
-            let between = anchor[..anchor.len() - 1].iter().map(OsString::from);
-            return (root.to_path_buf(), between.collect());
-        }
-    }
-    (above.to_path_buf(), Vec::new())
-}
-
-/// `name` in `at`, opened as a directory without following a link: `None`
-/// where nothing stands there, `LOOP` for a link, `NOTDIR` for anything
-/// else that is no directory.
-fn descended(at: BorrowedFd<'_>, name: &OsStr) -> Result<Option<OwnedFd>, rustix::io::Errno> {
-    use rustix::{fs::FileType, io::Errno};
-    match rustix::fs::statat(at, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
-        Err(Errno::NOENT) => return Ok(None),
-        Err(errno) => return Err(errno),
-        Ok(found) => match FileType::from_raw_mode(found.st_mode) {
-            FileType::Directory => {}
-            FileType::Symlink => return Err(Errno::LOOP),
-            _ => return Err(Errno::NOTDIR),
-        },
-    }
-    let flags = super::DESCEND | rustix::fs::OFlags::NOFOLLOW;
-    rustix::fs::openat(at, name, flags, Mode::empty()).map(Some)
-}
-
-/// The run state `name` in its held parent `at`, at `state`, and its two
-/// seat scratch roots, each looked at where it stands, following no link:
-/// a link at any refuses ([`Misplaced::Linked`]). What is absent is the
-/// walk's to make, and what is no directory its to refuse.
-fn anchored(at: BorrowedFd<'_>, name: &OsStr, state: &Path, named: &Path) -> Result<(), Misplaced> {
-    let held = match descended(at, name) {
-        Ok(Some(held)) => held,
-        Ok(None) | Err(rustix::io::Errno::NOTDIR) => return Ok(()),
-        Err(errno) => return Err(refused(named, state, errno)),
-    };
-    for root in [SESSIONS, SEAT_SCRATCH] {
-        let found = rustix::fs::statat(&held, root, rustix::fs::AtFlags::SYMLINK_NOFOLLOW);
-        if found.is_ok_and(|found| {
-            rustix::fs::FileType::from_raw_mode(found.st_mode) == rustix::fs::FileType::Symlink
-        }) {
-            return Err(refused(named, &state.join(root), rustix::io::Errno::LOOP));
-        }
-    }
-    Ok(())
-}
-
-/// The refusal for the run state `named`, met at `at` with `errno`: a link
-/// there is [`Misplaced::Linked`]; anything else does not resolve.
-fn refused(named: &Path, at: &Path, errno: rustix::io::Errno) -> Misplaced {
-    match errno {
-        rustix::io::Errno::LOOP => Misplaced::Linked {
-            state: named.to_path_buf(),
-            at: at.to_path_buf(),
-        },
-        _ => Misplaced::Unresolved {
-            path: named.to_path_buf(),
-            cause: format!("{}: {}", at.display(), super::said(errno)),
-        },
-    }
-}
-
-/// The ancestor `standing` opened, and where the directory that open holds
-/// stands, as the kernel names the descriptor (#1091 ar10, P3): one open,
-/// the kernel's own resolution, and every judgement of the placement made
-/// on the path of what that open holds, never on a resolution taken before
-/// it. The path is held to the descriptor by device and inode, so a
-/// directory moved or removed since the open refuses.
-#[cfg(target_os = "linux")]
-fn opened_at(standing: &Path) -> std::io::Result<(OwnedFd, PathBuf)> {
-    use std::os::fd::AsRawFd;
-    #[cfg(test)]
-    if let Some(step) = OPENING.with_borrow_mut(Option::take) {
-        step(standing);
-    }
-    let held = rustix::fs::open(standing, super::DESCEND, Mode::empty()).map_err(super::said)?;
-    let named = std::fs::read_link(format!("/proc/self/fd/{}", held.as_raw_fd()))?;
-    #[cfg(test)]
-    if let Some(step) = NAMED.with_borrow_mut(Option::take) {
-        step(&named);
-    }
-    let object = super::held::object(&held)?;
-    match identity(&named) {
-        Ok(found) if found == object => Ok((held, named)),
-        _ => Err(std::io::Error::from_raw_os_error(
-            rustix::io::Errno::NOENT.raw_os_error(),
-        )),
-    }
-}
-
-/// Elsewhere the ancestor is resolved, then opened from `/` one name at a
-/// time without following a link (#1091 ar7, B1): the macOS slice's to
-/// make descriptor-first, with the Seatbelt box (#1091 ar8, T2).
-#[cfg(not(target_os = "linux"))]
-fn opened_at(standing: &Path) -> std::io::Result<(OwnedFd, PathBuf)> {
-    let canonical = std::fs::canonicalize(standing)?;
-    Ok((opened(&canonical)?, canonical))
-}
-
-/// `canonical`, the ancestor as it resolved, opened from `/` one name at a
-/// time, each in the descriptor of the one above and without following a
-/// link (#1091 ar7, B1): a link or anything not a directory put at any of
-/// its names since it resolved refuses, and the descriptor returned is the
-/// directory those names reach now.
-#[cfg(not(target_os = "linux"))]
-fn opened(canonical: &Path) -> std::io::Result<OwnedFd> {
-    let mut held = rustix::fs::open("/", super::DESCEND, Mode::empty()).map_err(super::said)?;
-    for component in canonical.components() {
-        if let Component::Normal(name) = component {
-            let flags = super::DESCEND | rustix::fs::OFlags::NOFOLLOW;
-            held = rustix::fs::openat(&held, name, flags, Mode::empty()).map_err(super::said)?;
-        }
-    }
-    Ok(held)
 }
