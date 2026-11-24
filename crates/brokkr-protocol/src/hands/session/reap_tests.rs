@@ -483,6 +483,84 @@ fn a_root_listing_failure_is_said_by_the_reap_and_the_dry_run() {
     );
 }
 
+/// The env a parent test sets on this re-executed binary, naming the
+/// directory its child places a run state in and reaps short of descriptors.
+const CLONING_ROLE: &str = "BROKKR_HANDS_TEST_CLONING";
+
+/// Played in a child of the test binary, which keeps its want of
+/// descriptors away from parallel tests: a placement over the run state
+/// [`chain`] makes, with a dead owner's free tree, reaped and then listed
+/// by path with every descriptor the process may hold taken first, on
+/// `/dev/null`. The reap keeps the session root whole, typed as its held
+/// parent's clone refused at the held ancestor; the dry run lists it with
+/// the opener's refusal; the tree stands.
+#[test]
+#[ignore = "played only when a parent test re-executes this binary"]
+fn cloning_role() {
+    let Some(root) = std::env::var_os(CLONING_ROLE).map(PathBuf::from) else {
+        return;
+    };
+    let work = root.join("work");
+    let (state, tree, placement) = chain(&root, &work);
+    let mut held = Vec::new();
+    let exhausted = loop {
+        let flags = OFlags::RDONLY | OFlags::CLOEXEC;
+        match rustix::fs::open("/dev/null", flags, Mode::empty()) {
+            Ok(fd) => held.push(fd),
+            Err(errno) => break errno,
+        }
+    };
+    let (reaped, listed) = (placement.reap(), list_reapable_in_state(&state));
+    held.clear();
+    assert_eq!(exhausted, Errno::MFILE);
+    let unopened = admitted::Unadmitted::Unopened(root.clone(), Errno::MFILE);
+    assert_eq!(
+        reaped,
+        admitted::kept_whole(&state.join(SESSIONS), Kept::Unadmitted(unopened))
+    );
+    let unresolved = Misplaced::Unresolved {
+        path: state.clone(),
+        cause: said(Errno::MFILE).to_string(),
+    };
+    let why = Kept::Unadmitted(admitted::Unadmitted::Misplaced(unresolved));
+    let refused = TreeError::Io {
+        path: state.join(SESSIONS),
+        cause: std::io::Error::other(why),
+    };
+    let listed: Vec<_> = (listed.into_iter())
+        .map(|found| (found.tree, found.count))
+        .collect();
+    assert_eq!(listed, [(state.join(SESSIONS), Err(refused))]);
+    assert!(tree.is_dir(), "the tree stands");
+}
+
+/// #1091 ar13, M4: `Placement::reap`'s failure to reach its held parent is
+/// typed, never read as absence. In a child, every descriptor taken before
+/// a start's reap: its first step, cloning the held ancestor, meets EMFILE,
+/// and the reap keeps the session root whole saying so; the dry run of the
+/// same run state says the opener's refusal; the dead owner's free tree
+/// stands. Removal control: map the clone's failure to an empty reap again
+/// (`Placement::parent`'s `try_clone().ok()?`), and the child's reap says
+/// nothing.
+#[test]
+fn a_reap_that_cannot_reach_its_held_parent_says_so() {
+    let (_dir, root, _work) = crate::hands::tests::fixture();
+    let played = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "hands::session::reap_tests::cloning_role",
+            "--ignored",
+        ])
+        .env(CLONING_ROLE, &root)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&played.stdout);
+    let stderr = String::from_utf8_lossy(&played.stderr);
+    assert!(played.status.success(), "{out}{stderr}");
+    assert!(out.contains("1 passed"), "{out}");
+}
+
 /// #1091 ar11, R3: a tree the reap cannot open is never dropped. An entry
 /// with a session's name that is no directory is kept and said by the
 /// reap, and listed with its refusal by the listing. Removal control: drop

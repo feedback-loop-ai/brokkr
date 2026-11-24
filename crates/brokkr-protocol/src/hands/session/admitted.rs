@@ -147,10 +147,16 @@ pub(super) fn reaping(
     match reopened(admitted) {
         Ok(None) => super::Reaped::default(),
         Ok(Some(listed)) => super::reap_in(listed.as_fd(), root, lock),
-        Err(why) => super::Reaped {
-            kept: vec![(root.to_path_buf(), why)],
-            ..super::Reaped::default()
-        },
+        Err(why) => kept_whole(root, why),
+    }
+}
+
+/// A reaping that kept the root at `root` whole, saying `why`, and touched
+/// nothing in it.
+pub(super) fn kept_whole(root: &Path, why: super::Kept) -> super::Reaped {
+    super::Reaped {
+        kept: vec![(root.to_path_buf(), why)],
+        ..super::Reaped::default()
     }
 }
 

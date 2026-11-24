@@ -21,6 +21,9 @@ use std::path::{Path, PathBuf};
 
 use thiserror::Error;
 
+use rustix::io::Errno;
+
+use super::admitted::Unadmitted;
 use super::opener::{self, identity, unresolved, RunState};
 
 /// The proof that a run state's session root is placed where no seat's
@@ -338,25 +341,40 @@ impl Placement {
     /// (#1091 ar12, H3).
     pub fn reap(&self) -> super::Reaped {
         let (flock, root) = (super::flock, &self.root);
+        let refused = match self.kind {
+            Kind::State => super::Kept::Unadmitted,
+            Kind::Temporary => super::Kept::Untrusted,
+        };
         match (self.kind, self.parent()) {
-            (_, None) => super::Reaped::default(),
-            (Kind::State, Some(at)) => {
+            (_, Ok(None)) => super::Reaped::default(),
+            (_, Err(why)) => super::admitted::kept_whole(root, refused(why)),
+            (Kind::State, Ok(Some(at))) => {
                 super::admitted::reaped(at.as_fd(), &self.state, self.state(), flock)
             }
-            (Kind::Temporary, Some(_)) => super::reaped_beside(root, None, flock),
+            (Kind::Temporary, Ok(Some(_))) => super::reaped_beside(root, None, flock),
         }
     }
 
     /// The run state's parent, or a temporary directory itself, opened
     /// from the held ancestor through the names below it, none followed
-    /// through a link ([`opener::descended`]); `None` where any is absent
-    /// or no directory.
-    fn parent(&self) -> Option<OwnedFd> {
-        let mut at = self.held.try_clone().ok()?;
+    /// through a link ([`opener::descended`]); `None` only where a name is
+    /// absent. A held ancestor that cannot be cloned, a want of descriptors
+    /// included, or a name that cannot be opened as a directory is the
+    /// typed refusal at that name, never absence (#1091 ar13, M4).
+    fn parent(&self) -> Result<Option<OwnedFd>, Unadmitted> {
+        let mut at = self.standing.clone();
+        let unopened = |at: &Path, errno| Unadmitted::Unopened(at.to_path_buf(), errno);
+        let errno = |cause: std::io::Error| Errno::from_io_error(&cause).unwrap_or(Errno::IO);
+        let mut held = (self.held.try_clone()).map_err(|cause| unopened(&at, errno(cause)))?;
         for name in &self.rest {
-            at = opener::descended(at.as_fd(), name).ok()??;
+            at.push(name);
+            match opener::descended(held.as_fd(), name) {
+                Ok(Some(below)) => held = below,
+                Ok(None) => return Ok(None),
+                Err(errno) => return Err(unopened(&at, errno)),
+            }
         }
-        Some(at)
+        Ok(Some(held))
     }
 
     /// What a session made under it keeps: the workdir it was proved for
