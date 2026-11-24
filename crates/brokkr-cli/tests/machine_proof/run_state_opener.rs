@@ -1,0 +1,216 @@
+//! #1091 ar13, O2: no production code outside the one opener opens or
+//! makes a run state's folder. Every production call of a primitive that
+//! opens or makes a file or directory by path or in a held directory, in
+//! the trees that place, make, reap or probe a run state's folders, listed
+//! by its file below the crates directory and the function it sits in,
+//! with the one-line reason it stands. A new call fails this test until it
+//! is listed here with its reason.
+
+use std::path::{Path, PathBuf};
+
+/// The trees that place, make, reap or probe a run state's folders: the
+/// protocol's hands and broker sources, the engine, places and the sweep,
+/// and the CLI's hands, sweep and doctor sources.
+const TREES: [&str; 16] = [
+    "brokkr-protocol/src/hands.rs",
+    "brokkr-protocol/src/hands",
+    "brokkr-protocol/src/broker.rs",
+    "brokkr-protocol/src/broker",
+    "brokkr-runtime/src/engine.rs",
+    "brokkr-runtime/src/engine",
+    "brokkr-runtime/src/places.rs",
+    "brokkr-runtime/src/places",
+    "brokkr-runtime/src/sweep.rs",
+    "brokkr-runtime/src/sweep",
+    "brokkr-cli/src/hands.rs",
+    "brokkr-cli/src/hands",
+    "brokkr-cli/src/verbs/sweep.rs",
+    "brokkr-cli/src/verbs/sweep",
+    "brokkr-cli/src/doctor.rs",
+    "brokkr-cli/src/doctor",
+];
+
+/// The primitives that open or make a file or a directory.
+const PRIMITIVES: [&str; 8] = [
+    "fs::open(",
+    "openat(",
+    "mkdirat(",
+    "create_dir_all(",
+    "create_dir(",
+    "File::open(",
+    "OpenOptions",
+    "DirBuilder",
+];
+
+/// Whether `path` is test code: a `tests.rs`, a `*_tests.rs`, or any file
+/// below a `tests` or `*_tests` directory.
+fn is_test(path: &Path) -> bool {
+    path.iter().any(|part| {
+        let part = part.to_str().unwrap_or_default();
+        let part = part.strip_suffix(".rs").unwrap_or(part);
+        part == "tests" || part.ends_with("_tests")
+    })
+}
+
+/// Each production call of each primitive in `TREES`, as its file below
+/// the crates directory, the function it sits in and the primitive. A
+/// comment line and a `use` line are no call.
+fn calls() -> Vec<(String, String, &'static str)> {
+    let crates_dir = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
+    let mut files: Vec<PathBuf> = Vec::new();
+    let mut stack: Vec<PathBuf> = TREES.iter().map(|tree| crates_dir.join(tree)).collect();
+    while let Some(at) = stack.pop() {
+        if at.is_dir() {
+            stack.extend(
+                std::fs::read_dir(&at)
+                    .unwrap()
+                    .map(|entry| entry.unwrap().path()),
+            );
+        } else if at.extension().is_some_and(|ext| ext == "rs") && !is_test(&at) {
+            files.push(at);
+        }
+    }
+    let mut found = Vec::new();
+    for path in files {
+        let file = path
+            .strip_prefix(crates_dir)
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .to_string();
+        let content = std::fs::read_to_string(&path).unwrap();
+        let mut function = String::new();
+        for line in content.lines() {
+            let code = line.trim_start();
+            if code.starts_with("//") || code.starts_with("use ") {
+                continue;
+            }
+            if let Some(at) = code.find("fn ") {
+                let named = code[at + 3..].split(['(', '<']).next().unwrap_or_default();
+                function = named.to_string();
+            }
+            for primitive in PRIMITIVES {
+                for _ in code.matches(primitive) {
+                    found.push((file.clone(), function.clone(), primitive));
+                }
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+/// The opener, protocol hands/session/opener.rs: the one code that opens a
+/// run state's anchor and every component from its repository's root down
+/// to it, following no link.
+const OPENER: &str = "the opener";
+
+/// Below a descriptor the opener handed: the walk, the reap and the probe
+/// open or make a name in a directory held open, following no link there,
+/// and never reach a run state's folder by a path.
+const HELD: &str = "a name in a held directory, reached from the opener, following no link";
+
+/// The protocol's sources, by file and function, with what each call
+/// opens or makes and why it stands.
+const PROTOCOL: &[(&str, &str, &str, &str)] = &[
+    ("brokkr-protocol/src/broker/ledger.rs", "open", "openat(", "the broker's ledger file, in the attempt's protected directory below the coordination root: no run state's folder"),
+    ("brokkr-protocol/src/broker/ledger/retention.rs", "staged", "openat(", "a retained response's stage, beside its ledger below the coordination root: no run state's folder"),
+    ("brokkr-protocol/src/hands/namespace/identity.rs", "generate", "openat(", "a server box's identity file, made in the identity tree's held descriptor: a file, not a folder"),
+    ("brokkr-protocol/src/hands/namespace/sources.rs", "handle", "openat(", "a sealed mount source re-observed in its held parent: what a box mounts, which the masks keep from every run state's roots"),
+    ("brokkr-protocol/src/hands/namespace/sources/host.rs", "mount_table", "File::open(", "/proc/self/mountinfo: no run state's folder"),
+    ("brokkr-protocol/src/hands/namespace/sources/host.rs", "readable", "fs::open(", "a regular file reopened through its own path handle: not a folder"),
+    ("brokkr-protocol/src/hands/namespace/sources/host.rs", "root", "fs::open(", "the host's `/`, every observation's start: no run state's folder"),
+    ("brokkr-protocol/src/hands/sealed/opened.rs", "below", "openat(", "Git's config, a pinned folder or the artifact root, beneath a sealed source's handle, no link followed: no seat scratch root"),
+    ("brokkr-protocol/src/hands/sealed/opened.rs", "handle", "OpenOptions", "a sealed source's path handle for the box to mount: the worktree and authored binds, which the masks and R1's scan keep from every run state's roots"),
+    ("brokkr-protocol/src/hands/session.rs", "create_in", "create_dir_all(", "the engine's TMPDIR for a server box's identity tree (B6, deferred): no run state's folder"),
+    ("brokkr-protocol/src/hands/session.rs", "create_in", "fs::open(", "the engine's TMPDIR for a server box's identity tree (B6, deferred): no run state's folder"),
+    ("brokkr-protocol/src/hands/session.rs", "create_lock", "openat(", HELD),
+    ("brokkr-protocol/src/hands/session.rs", "probe", "openat(", HELD),
+    ("brokkr-protocol/src/hands/session/admitted.rs", "listable", "fs::open(", "the admitted root's own descriptor reopened through /proc/self/fd, never a name"),
+    ("brokkr-protocol/src/hands/session/admitted.rs", "looked", "openat(", HELD),
+    ("brokkr-protocol/src/hands/session/held.rs", "opened", "openat(", HELD),
+    ("brokkr-protocol/src/hands/session/held.rs", "removable_unread", "openat(", HELD),
+    ("brokkr-protocol/src/hands/session/opener.rs", "descended", "openat(", OPENER),
+    ("brokkr-protocol/src/hands/session/opener.rs", "opened", "fs::open(", OPENER),
+    ("brokkr-protocol/src/hands/session/opener.rs", "opened", "openat(", OPENER),
+    ("brokkr-protocol/src/hands/session/opener.rs", "opened_at", "fs::open(", OPENER),
+    ("brokkr-protocol/src/hands/session/opener.rs", "unlinked_from_root", "fs::open(", OPENER),
+    ("brokkr-protocol/src/hands/session/walk.rs", "made_fresh", "mkdirat(", HELD),
+    ("brokkr-protocol/src/hands/session/walk.rs", "made_set", "mkdirat(", HELD),
+    ("brokkr-protocol/src/hands/session/walk.rs", "opened", "openat(", HELD),
+    ("brokkr-protocol/src/hands/session/walk.rs", "unchanged", "openat(", HELD),
+];
+
+/// The engine's, places' and the sweep's sources.
+const RUNTIME: &[(&str, &str, &str, &str)] = &[
+    ("brokkr-runtime/src/engine/artifacts.rs", "private", "openat(", "an attempt's evidence below the coordination root: no run state's folder"),
+    ("brokkr-runtime/src/engine/artifacts.rs", "provisioned", "openat(", "an attempt's evidence below the coordination root: no run state's folder"),
+    ("brokkr-runtime/src/engine/artifacts.rs", "read", "openat(", "an evidence file in its held directory: not a folder"),
+    ("brokkr-runtime/src/engine/artifacts.rs", "retained", "openat(", "the artifact root `<state>/artifacts` and its digests, read: no hands or scratch"),
+    ("brokkr-runtime/src/engine/artifacts.rs", "retained", "openat(", "the artifact root `<state>/artifacts` and its digests, read: no hands or scratch"),
+    ("brokkr-runtime/src/engine/artifacts.rs", "rooted", "mkdirat(", "the artifact root's `sha256`, in its held descriptor: no hands or scratch"),
+    ("brokkr-runtime/src/engine/artifacts.rs", "rooted", "openat(", "the artifact root `<state>/artifacts` and its digests: no hands or scratch"),
+    ("brokkr-runtime/src/engine/artifacts.rs", "rooted", "openat(", "the artifact root `<state>/artifacts` and its digests: no hands or scratch"),
+    ("brokkr-runtime/src/engine/artifacts.rs", "written", "openat(", "a published artifact file in its held directory: not a folder"),
+    ("brokkr-runtime/src/engine/boxed.rs", "kept_store", "create_dir_all(", "the run-local directory for the secrets store, never hands or scratch, which only the opener makes, refusing a link on the chain first"),
+    ("brokkr-runtime/src/engine/boxed.rs", "make_root", "DirBuilder", "the artifact root `<state>/artifacts`: no hands or scratch, which only the opener makes, refusing a link on the chain first"),
+    ("brokkr-runtime/src/engine/boxed.rs", "make_store", "OpenOptions", "the secrets store file: not a folder"),
+    ("brokkr-runtime/src/engine/broker.rs", "protected_with", "openat(", "the coordination root's protected walk from `/`: no run state's folder"),
+    ("brokkr-runtime/src/engine/broker.rs", "sealed", "openat(", "a plan file below the coordination root: no run state's folder"),
+    ("brokkr-runtime/src/engine/broker.rs", "written", "mkdirat(", "an attempt's control directory below the coordination root: no run state's folder"),
+    ("brokkr-runtime/src/engine/broker.rs", "written", "openat(", "an attempt's control directory below the coordination root: no run state's folder"),
+    ("brokkr-runtime/src/engine/broker/evidence/destination.rs", "child", "openat(", "an archive destination (decision 0105): no run state's folder"),
+    ("brokkr-runtime/src/engine/broker/evidence/destination.rs", "create", "openat(", "an archive file: not a folder"),
+    ("brokkr-runtime/src/engine/broker/evidence/destination.rs", "descendants", "mkdirat(", "an archive destination (decision 0105): no run state's folder"),
+    ("brokkr-runtime/src/engine/broker/evidence/destination.rs", "directory", "openat(", "an archive destination (decision 0105): no run state's folder"),
+    ("brokkr-runtime/src/engine/broker/evidence/destination.rs", "sha256_dir", "mkdirat(", "an archive destination's digests (decision 0105): no run state's folder"),
+    ("brokkr-runtime/src/engine/broker/exclusion.rs", "shown_once", "File::open(", "/proc/self/mountinfo: no run state's folder"),
+    ("brokkr-runtime/src/engine/broker/historical.rs", "regular", "openat(", "a historical broker file: not a folder"),
+    ("brokkr-runtime/src/engine/broker/inventory.rs", "entered", "openat(", "an attempt's inventory below the coordination root: no run state's folder"),
+    ("brokkr-runtime/src/engine/broker/root/mod.rs", "locked_existing", "openat(", "the coordination root's lock file: not a folder"),
+    ("brokkr-runtime/src/engine/broker/root/mod.rs", "regular_at", "openat(", "a regular file below the coordination root: not a folder"),
+    ("brokkr-runtime/src/engine/broker/root/mod.rs", "step", "mkdirat(", "the coordination root's walk from HOME: no run state's folder"),
+    ("brokkr-runtime/src/engine/broker/root/mod.rs", "step", "openat(", "the coordination root's walk from HOME: no run state's folder"),
+    ("brokkr-runtime/src/engine/broker/root/mod.rs", "step_existing", "openat(", "the coordination root's walk from HOME: no run state's folder"),
+    ("brokkr-runtime/src/engine/broker/root/mod.rs", "walked", "openat(", "the coordination root's walk from `/`: no run state's folder"),
+    ("brokkr-runtime/src/engine/broker/root/seal.rs", "staged_as", "openat(", "a staged seal file below the coordination root: not a folder"),
+    ("brokkr-runtime/src/engine/broker/sources.rs", "observed", "File::open(", "/proc/self/mountinfo: no run state's folder"),
+    ("brokkr-runtime/src/engine/dispatch.rs", "execute_with", "create_dir_all(", "the run-local `results`, never hands or scratch, which only the opener makes, refusing a link on the chain first"),
+];
+
+/// The CLI's hands, sweep and doctor sources.
+const CLI: &[(&str, &str, &str, &str)] = &[(
+    "brokkr-cli/src/hands.rs",
+    "placed",
+    "create_dir_all(",
+    "the artifact root `<state>/artifacts`, after the opener placed the session: no hands or scratch",
+)];
+
+/// #1091 ar13, O2: every production call of an open or a make in the
+/// trees that reach a run state's folders is the opener's, or listed with
+/// the reason it stands, exactly: a new call fails until it is listed, and
+/// a listed call that is gone fails until its line is. Only the opener
+/// opens a run state's anchor or a component above it: a reason is
+/// [`OPENER`] exactly where its file is the opener's.
+/// Removal control: one `create_dir_all` of the run state's scratch in
+/// the engine's seat tree (`unboxed`), and this fails naming
+/// `brokkr-runtime/src/engine/seat_tree.rs` and `unboxed`.
+#[test]
+fn no_production_code_but_the_opener_opens_a_run_states_folder() {
+    let inventory = [PROTOCOL, RUNTIME, CLI].concat();
+    let mut listed: Vec<(String, String, &str)> = (inventory.iter())
+        .map(|(file, function, primitive, _)| (file.to_string(), function.to_string(), *primitive))
+        .collect();
+    listed.sort();
+    let found = calls();
+    let unlisted: Vec<_> = found.iter().filter(|call| !listed.contains(call)).collect();
+    let gone: Vec<_> = listed.iter().filter(|call| !found.contains(call)).collect();
+    assert_eq!(
+        found, listed,
+        "unlisted: {unlisted:#?}\nlisted but gone: {gone:#?}"
+    );
+    let opener = |(file, _, _, why): &&(&str, &str, &str, &str)| {
+        file.ends_with("session/opener.rs") == (*why == OPENER)
+    };
+    assert!(inventory.iter().all(|call| opener(&call)));
+}
