@@ -14,15 +14,24 @@
 mod env_guard;
 
 use brokkr_protocol::hands::{execute_in, git_facts, run_boxed, run_boxed_in, seal, Sealed};
-use brokkr_protocol::hands::{GitFacts, HandsSpec, Placement};
+use brokkr_protocol::hands::{GitFacts, HandsSpec, Keyed, Placement};
 
-/// The run state `state` placed for a box over `work`, which it stands
-/// outside: Git is never asked, and would answer "not ignored". The state
-/// is the test's own, so the session root made in it is the engine's uid's
-/// (#1091 ar8, P1), whatever the host's `TMPDIR`.
+/// The run state `state` placed for a box over `work`: its root under a
+/// HOME of the test's own beside it, `state`'s parent's `home`, outside the
+/// worktree, so Git is never asked, and would answer "not ignored" (#1091
+/// ar8, P1; ar14, W2), whatever the host's `TMPDIR`.
 fn placed(state: &Path, work: &Path) -> Placement {
     let unasked = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(false);
-    Placement::of(state, work, unasked).unwrap()
+    Placement::of(&keyed(state), work, unasked).unwrap()
+}
+
+/// The root of the run state `state` under the HOME `state`'s parent's
+/// `home`, made 0700 (#1091 ar14, W2).
+fn keyed(state: &Path) -> Keyed {
+    let home = state.parent().unwrap().canonicalize().unwrap().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    Keyed::of(&home, state)
 }
 use env_guard::EnvGuard;
 use std::os::unix::fs::PermissionsExt;
@@ -159,10 +168,13 @@ fn run_boxed_refuses_when_its_session_cannot_be_made() {
     let dir = tempfile::tempdir().unwrap();
     let outside = tempfile::tempdir().unwrap();
     env.set("PATH", stand_ins(dir.path(), 1));
-    let file = outside.path().join("not-a-directory");
+    // The run state's root stands; its seat scratch root is a plain file.
+    let root = keyed(&outside.path().join("state"));
+    root.anchor().unwrap();
+    let file = root.path().join("scratch");
     std::fs::write(&file, "").unwrap();
     let unasked = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(false);
-    let placement = Placement::of(&file, dir.path(), unasked).unwrap();
+    let placement = Placement::of(&root, dir.path(), unasked).unwrap();
     let (artifacts, reach) = (artifact_root(dir.path()), sealed(dir.path()));
     let refused = run_boxed(
         &HandsSpec::default(),

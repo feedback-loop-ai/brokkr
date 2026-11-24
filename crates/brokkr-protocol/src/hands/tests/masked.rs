@@ -10,6 +10,7 @@ use std::os::unix::fs::MetadataExt;
 use super::*;
 use crate::hands::sealed::{BindRefused, Unmasked};
 use crate::hands::session::SESSIONS;
+use crate::hands::tests::homed;
 
 /// A worktree under a fresh root, a Git repository, holding its run state
 /// at `state` (relative), its artifact root and its two seat scratch roots
@@ -281,25 +282,25 @@ fn chain_from(top: &Path, leaf: &Path) -> Vec<(PathBuf, u32, u32)> {
 }
 
 /// #1091 ar8, P2, the boundary below the chain, against another uid: a run
-/// state whose seat scratch roots stood open to every user (0777, as
+/// state's root whose seat scratch roots stood open to every user (0777, as
 /// `create_dir_all` leaves them under umask 000) is closed before any tree
 /// is made, so at the last look before use ([`unchanged`]) every directory
-/// from the run state down to a call's private tmp is the engine's and
-/// writable by no other uid, which then can change nothing there before
-/// use. Removal control: skip narrowing the session root in
+/// from the run state's root down to a call's private tmp is the engine's
+/// and writable by no other uid, which then can change nothing there
+/// before use. Removal control: skip narrowing the session root in
 /// `Session::placed` (`Existing::Keep`), and the root stays 0777 in the
 /// chain.
 #[test]
 fn another_uid_can_write_nothing_in_the_chain_at_the_last_look() {
     let (_dir, root, work) = fixture();
-    let state = root.join("state");
+    let unasked = |_: &Path, _: &str| -> Result<bool, &'static str> { panic!("outside") };
+    let keyed = homed(&root);
+    let placement = Placement::of(&keyed, &work, unasked).unwrap();
+    let state = keyed.path();
     for open in [SESSIONS, SEAT_SCRATCH] {
         std::fs::create_dir_all(state.join(open)).unwrap();
         std::fs::set_permissions(state.join(open), std::fs::Permissions::from_mode(0o777)).unwrap();
     }
-    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o777)).unwrap();
-    let unasked = |_: &Path, _: &str| -> Result<bool, &'static str> { panic!("outside") };
-    let placement = Placement::of(&state, &work, unasked).unwrap();
     let session = Session::placed("test", &placement).unwrap();
     let anchor = session.anchor().unwrap();
     let below = Path::new("call/tmp");
@@ -316,22 +317,21 @@ fn another_uid_can_write_nothing_in_the_chain_at_the_last_look() {
             "{}: {mode:o}",
             at.display()
         );
-        let narrowed = if at == state { 0o755 } else { 0o700 };
-        assert_eq!(mode, narrowed, "{}", at.display());
+        assert_eq!(mode, 0o700, "{}", at.display());
     }
     let scratch = std::fs::metadata(state.join(SEAT_SCRATCH)).unwrap();
     assert_eq!(scratch.permissions().mode() & 0o7777, 0o700);
 }
 
-/// #1091 ar8, P2, the boundary below the chain, against the boxed seat: a
-/// real box call over a worktree that holds its run state, placed there as
-/// production places it ([`run_boxed`]), shows its seat both seat scratch
-/// roots empty, so the seat reaches neither its own session tree, its call
-/// scratch nor its overlay layers by any name between the last look and
-/// use; a rename or mode change it tries there lands on the mask, and the
-/// session's own removal, which refuses a tree its name no longer reaches,
-/// leaves the session root empty. Removal control: drop `Masked::mask`'s
-/// loop in `mount_binds`, and the seat lists its session tree.
+/// #1091 ar8, P2, the boundary below the chain, against the boxed seat; ar14,
+/// W2: a real box call over a worktree that holds its run state's anchor,
+/// placed as production places it ([`run_boxed`]), finds neither its own
+/// session tree, its call scratch nor its overlay layers by any name: they
+/// stand under the engine's protected per-user root, which the box shows
+/// nowhere, so nothing the seat tries there lands, and the session's own
+/// removal leaves its session root empty. Removal control: put the session
+/// back under `<state>/hands` (`Placement::of` rooted at the run state's
+/// anchor), and the seat lists and moves its session tree.
 #[test]
 fn the_boxed_seat_reaches_nothing_of_its_own_session_by_name() {
     if !can_create_namespace() {
@@ -342,49 +342,54 @@ fn the_boxed_seat_reaches_nothing_of_its_own_session_by_name() {
     }
     let (_dir, root, work) = fixture();
     git(&work, &["init", "-q"]);
-    let state = work.join(".forge");
-    std::fs::create_dir_all(state.join("artifacts")).unwrap();
+    let anchor = work.join(".forge");
+    std::fs::create_dir_all(anchor.join("artifacts")).unwrap();
     let (spec, seen) = (HandsSpec::default(), root.join("seen"));
+    let keyed = homed(&root);
     let reach = sealed(&spec, &work, &root.join("home"));
     let ignored =
         |_: &Path, rel: &str| -> Result<bool, &'static str> { Ok(rel.starts_with(".forge/")) };
-    let placement = Placement::of(&state, &work, ignored).unwrap();
-    let (s, report) = (state.display(), work.join("seen"));
+    let placement = Placement::of(&keyed, &work, ignored).unwrap();
+    let (s, report) = (keyed.path().display().to_string(), work.join("seen"));
     let script = format!(
-        "ls -A '{s}/{SESSIONS}' '{s}/{SEAT_SCRATCH}' > '{r}'; \
+        "ls -A '{s}/{SESSIONS}' '{s}/{SEAT_SCRATCH}' > '{r}' 2>/dev/null; \
          for e in '{s}/{SESSIONS}'/* '{s}/{SEAT_SCRATCH}'/*; do \
            [ -e \"$e\" ] && chmod 777 \"$e\" && mv \"$e\" \"$e.moved\" && echo \"$e\" >> '{r}'; \
          done; true",
         r = report.display()
     );
     let command = ["sh".to_string(), "-c".to_string(), script];
-    let artifacts = state.join("artifacts");
+    let artifacts = anchor.join("artifacts");
     let ran = run_boxed(&spec, &work, &placement, &artifacts, &reach, None, &command).unwrap();
     assert_eq!(ran, 0);
     std::fs::rename(&report, &seen).unwrap();
-    let listed = format!("{s}/{SESSIONS}:\n\n{s}/{SEAT_SCRATCH}:\n");
-    assert_eq!(std::fs::read_to_string(&seen).unwrap(), listed);
+    assert_eq!(
+        std::fs::read_to_string(&seen).unwrap(),
+        "",
+        "the seat saw nothing"
+    );
     for root in [SESSIONS, SEAT_SCRATCH] {
-        let left = std::fs::read_dir(state.join(root)).unwrap().count();
+        let left = std::fs::read_dir(keyed.path().join(root)).unwrap().count();
         assert_eq!(left, 0, "{root}: the session removed itself, nothing moved");
     }
 }
 
-/// A placed session stands in its run state's session root, and its
-/// placement makes the chain the engine's alone: both seat scratch roots,
-/// standing wider, are narrowed to 0700 before the tree is made in the
-/// session root.
+/// A placed session stands in its run state's root's session root, and
+/// its placement makes the chain the engine's alone: both seat scratch
+/// roots, standing wider, are narrowed to 0700 before the tree is made in
+/// the session root.
 #[test]
 fn a_placed_session_stands_in_its_run_states_session_root_owner_only() {
     let (_dir, root, work) = fixture();
-    let state = root.join("state");
+    let unasked = |_: &Path, _: &str| -> Result<bool, &'static str> { panic!("outside") };
+    let keyed = homed(&root);
+    let placement = Placement::of(&keyed, &work, unasked).unwrap();
+    let state = keyed.path();
     for (made, mode) in [(SESSIONS, 0o755), (SEAT_SCRATCH, 0o775)] {
         std::fs::create_dir_all(state.join(made)).unwrap();
         let perms = std::fs::Permissions::from_mode(mode);
         std::fs::set_permissions(state.join(made), perms).unwrap();
     }
-    let unasked = |_: &Path, _: &str| -> Result<bool, &'static str> { panic!("outside") };
-    let placement = Placement::of(&state, &work, unasked).unwrap();
     let session = Session::placed("test", &placement).unwrap();
     assert_eq!(
         session.path().parent(),
@@ -399,14 +404,15 @@ fn a_placed_session_stands_in_its_run_states_session_root_owner_only() {
     }
 }
 
-/// #1091 ar10, M1: a box's masks are taken from where its session was
-/// placed, whatever artifact root it is handed. A real box call over a
-/// worktree holding its run state, its session placed there as production
-/// places it, and handed an artifact root in no run state at all, as
-/// doctor's probe was handed one before ar10, still shows its seat both
-/// seat scratch roots empty. Removal control: take the masks from the
-/// artifact root's parent again (`Masks::Named` in `execute`), and the
-/// seat counts its own session's entries.
+/// #1091 ar10, M1; ar14, W2: a box's masks are taken from where its session
+/// was placed, whatever artifact root it is handed: the legacy seat scratch
+/// roots at the layout positions of the worktree its placement proved. A
+/// real box call over a worktree whose `.forge` still holds a legacy tree
+/// in each root, its session placed as production places it, and handed an
+/// artifact root in no run state at all, as doctor's probe was handed one
+/// before ar10, still shows its seat both roots empty. Removal control:
+/// take the masks from the artifact root's parent again (`Masks::Named` in
+/// `execute`), and the seat counts the legacy trees.
 #[test]
 fn every_box_takes_its_masks_from_its_sessions_placement_whatever_its_artifact_root() {
     if !can_create_namespace() {
@@ -418,9 +424,14 @@ fn every_box_takes_its_masks_from_its_sessions_placement_whatever_its_artifact_r
     let (_dir, root, work) = fixture();
     git(&work, &["init", "-q"]);
     let state = work.join(".forge");
+    for legacy in [SESSIONS, SEAT_SCRATCH] {
+        std::fs::create_dir_all(state.join(legacy).join("tree")).unwrap();
+    }
     let ignored =
         |_: &Path, rel: &str| -> Result<bool, &'static str> { Ok(rel.starts_with(".forge/")) };
-    let placement = Placement::of(&state, &work, ignored).unwrap();
+    homed(&root);
+    let keyed = Keyed::of(&root.join("home"), &state);
+    let placement = Placement::of(&keyed, &work, ignored).unwrap();
     let session = Session::placed("test", &placement).unwrap();
     let artifacts = root.join("elsewhere/artifacts");
     std::fs::create_dir_all(&artifacts).unwrap();
@@ -434,48 +445,36 @@ fn every_box_takes_its_masks_from_its_sessions_placement_whatever_its_artifact_r
     assert_eq!(seen, (0, "0\n"), "{}", ran.render());
 }
 
-/// #1091 ar10, M2: a box whose run state lacks a seat scratch root it must
-/// mask refuses, typed, before anything is spawned, and never builds with
-/// that root dropped. A session placed as production places it, its run
-/// state's `scratch/` then removed, refuses at the box's build as
-/// `Unmasked::Unresolved` naming that root (#1091 ar11, R3: the variant
-/// and its root, matched at the builder boundary, not a rendered string),
-/// and its call never runs the seat's command; one replaced by a link to a
-/// directory refuses as no directory. Removal control: drop an unresolved
-/// root from the set again (`.flatten()` in `Masked::at`), and the box is
-/// built and the command runs.
+/// #1091 ar14, W2: a worktree with no legacy seat scratch root at its
+/// layout positions needs no mask, and its box is built; a session placed
+/// in a temporary directory, in no run state, has no worktree to take masks
+/// from, and refuses, typed, before anything is spawned, its call never
+/// running the seat's command. Removal control: answer a stateless
+/// session's masks with none (`Masked::of` defaulting), and the
+/// temporary session's box is built.
 #[test]
-fn a_run_state_missing_a_seat_scratch_root_refuses_the_box_before_spawn() {
+fn a_box_needs_no_legacy_mask_but_a_stateless_session_refuses_before_spawn() {
     let (_dir, root, work) = fixture();
     let state = root.join("state");
     let unasked = |_: &Path, _: &str| -> Result<bool, &'static str> { panic!("outside") };
-    let placement = Placement::of(&state, &work, unasked).unwrap();
+    let placement = Placement::of(&homed(&root), &work, unasked).unwrap();
     let session = Session::placed("test", &placement).unwrap();
     let (spec, ran) = (HandsSpec::default(), work.join("ran"));
     let reach = sealed(&spec, &work, &root.join("home"));
     let (artifacts, timeout) = (state.join("artifacts"), Duration::from_secs(30));
-    std::fs::create_dir(&artifacts).unwrap();
+    std::fs::create_dir_all(&artifacts).unwrap();
     let script = format!("touch '{}'", ran.display());
     let built = |session: &Session| placed_built(&spec, &work, &artifacts, &reach, session);
     let call = |session: &Session| {
         let called = execute(&spec, &work, &artifacts, &reach, session, &script, timeout);
         called.map(|ran| ran.exit_code).ok()
     };
-    std::fs::remove_dir(state.join(SEAT_SCRATCH)).unwrap();
-    let absent = std::io::Error::from_raw_os_error(2).to_string();
-    let unresolved = |cause: &str| Unmasked::Unresolved {
-        root: state.join(SEAT_SCRATCH),
-        cause: cause.to_string(),
-    };
-    assert_eq!(unmasked_by(built(&session)), unresolved(&absent));
-    assert_eq!(call(&session), None);
-    assert!(!ran.exists(), "the seat's command never ran");
-    std::fs::create_dir(root.join("elsewhere")).unwrap();
-    std::os::unix::fs::symlink(root.join("elsewhere"), state.join(SEAT_SCRATCH)).unwrap();
-    let linked = unresolved("it is not a directory");
-    assert_eq!(unmasked_by(built(&session)), linked);
+    let built_ok = built(&session)
+        .map(|_| ())
+        .map_err(|cause| cause.to_string());
+    assert_eq!(built_ok, Ok(()), "no legacy root, no mask, a box");
     // A session placed in a temporary directory, in no run state, has no
-    // run state to take masks from, and refuses so.
+    // worktree to take masks from, and refuses so.
     let ignored = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(true);
     let temporary = Placement::temporary(&root.join("temp"), &work, ignored).unwrap();
     let stateless = Session::placed("test", &temporary).unwrap();
@@ -486,15 +485,6 @@ fn a_run_state_missing_a_seat_scratch_root_refuses_the_box_before_spawn() {
         Unmasked::Stateless.to_string(),
         "hands box: its session was placed in no run state, so no run state's seat scratch \
          roots can be masked from it"
-    );
-    let unmasked = Unmasked::Unresolved {
-        root: PathBuf::from("/s/scratch"),
-        cause: "gone".to_string(),
-    };
-    assert_eq!(
-        unmasked.to_string(),
-        "hands box: the run state's seat scratch root '/s/scratch' cannot be masked: gone; no \
-         box is built with it unmasked"
     );
 }
 
@@ -534,20 +524,24 @@ fn unmasked_by(built: std::io::Result<Vec<String>>) -> Unmasked {
 
 /// #1091 ar11, R1: a box refuses, before anything spawns, when a writable
 /// view shows another run state's seat scratch roots, which its masks do
-/// not cover. Two live run states, each with its session placed as
-/// production places one: an adopter's `.brokkr/state` nested in the
-/// first's writable worktree, and a library's `.forge` at the root of
-/// another worktree a box of the first state runs over. Each box's build
-/// refuses, typed, naming the view and the second state's `hands`, and the
-/// seat's command never runs. Removal control: skip the check
-/// (`masked.alone` in `mount_binds`), and both builds return an argv with
-/// the second state's roots writable.
+/// not cover. Two run states, the second's legacy seat scratch roots
+/// standing as an engine before #1091 ar14 left them, live: an adopter's
+/// `.brokkr/state` nested in the first's writable worktree, and a
+/// library's `.forge` at the root of another worktree a box of the first
+/// state runs over. Each box's build refuses, typed, naming the view and
+/// the second state's `hands`, and the seat's command never runs. Removal
+/// control: skip the check (`masked.alone` in `mount_binds`), and both
+/// builds return an argv with the second state's roots writable.
 #[test]
 fn a_box_whose_writable_view_shows_another_run_states_scratch_refuses_before_spawn() {
     let (_dir, root, work) = fixture();
     let ignored = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(true);
     let place = |state: &Path, work: &Path| {
-        Session::placed("test", &Placement::of(state, work, ignored).unwrap()).unwrap()
+        Session::placed(
+            "test",
+            &Placement::of(&homed(state), work, ignored).unwrap(),
+        )
+        .unwrap()
     };
     let state = root.join("state");
     let artifacts = state.join("artifacts");
@@ -556,7 +550,10 @@ fn a_box_whose_writable_view_shows_another_run_states_scratch_refuses_before_spa
     let (nested, at_root) = (work.join("nested/.brokkr/state"), library.join(".forge"));
     for (view, other) in [(&work, &nested), (&library, &at_root)] {
         git(view, &["init", "-q"]);
-        let (session, _other) = (place(&state, view), place(other, view));
+        for legacy in [SESSIONS, SEAT_SCRATCH] {
+            std::fs::create_dir_all(other.join(legacy)).unwrap();
+        }
+        let session = place(&state, view);
         std::fs::create_dir_all(&artifacts).unwrap();
         let spec = HandsSpec::default();
         let reach = sealed(&spec, view, &root.join("home"));
@@ -584,17 +581,17 @@ fn a_box_whose_writable_view_shows_another_run_states_scratch_refuses_before_spa
     );
 }
 
-/// #1091 ar12, H1: no run state is placed through a link. In R1's own
-/// setup, a boxed seat of the first state plants `nested/.brokkr ->
-/// ../zzz` in its writable worktree, where a nested adopter has no
-/// `.brokkr` yet: the nested state's placement refuses, typed, before
-/// anything is made, so nothing stands below `zzz`, and a box over the
-/// worktree spawns. Removal control: follow the link again (open the
-/// names below the repository's root following it), and the nested
-/// state's roots stand at `zzz/state`, and the box spawns with them
-/// writable.
+/// #1091 ar12, H1; ar14, W2: no run state's hands or scratch is placed in
+/// a worktree, so a link there moves none. In R1's own setup, a boxed seat
+/// of the first state plants `nested/.brokkr -> ../zzz` in its writable
+/// worktree, where a nested adopter has no `.brokkr` yet: the nested
+/// state's session is placed under its root at its key, under the engine's
+/// protected per-user root, nothing stands below `zzz`, and a box over the
+/// worktree spawns. Removal control: put the session back under
+/// `<state>/hands` (`Placement::of` rooted at the run state's anchor), and
+/// the nested state's roots stand at `zzz/state`, and the box refuses them.
 #[test]
-fn a_run_state_is_never_placed_through_a_link() {
+fn a_run_states_session_is_never_placed_in_the_worktree() {
     let (_dir, root, work) = fixture();
     let ignored = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(true);
     let (state, nested) = (root.join("state"), work.join("nested"));
@@ -604,14 +601,23 @@ fn a_run_state_is_never_placed_through_a_link() {
     git(&nested, &["init", "-q"]);
     std::os::unix::fs::symlink("../zzz", nested.join(".brokkr")).unwrap();
     let adopter = nested.join(".brokkr/state");
-    let refused = Placement::of(&adopter, &nested, ignored).map(|_| ());
-    let linked = Misplaced::Linked {
-        state: adopter.clone(),
-        at: nested.join(".brokkr"),
-    };
-    assert_eq!(refused, Err(linked.clone()));
-    assert!(!work.join("zzz/state").exists(), "nothing is made");
-    let session = Session::placed("test", &Placement::of(&state, &work, ignored).unwrap());
+    homed(&root);
+    let keyed = Keyed::of(&root.join("home"), &adopter);
+    let theirs = Session::placed("test", &Placement::of(&keyed, &nested, ignored).unwrap());
+    let theirs = theirs.unwrap();
+    assert!(
+        theirs.path().starts_with(keyed.path().join(SESSIONS)),
+        "{theirs:?}"
+    );
+    assert_eq!(
+        std::fs::read_dir(work.join("zzz")).unwrap().count(),
+        0,
+        "nothing in zzz"
+    );
+    let session = Session::placed(
+        "test",
+        &Placement::of(&homed(&state), &work, ignored).unwrap(),
+    );
     let (session, artifacts) = (session.unwrap(), state.join("artifacts"));
     std::fs::create_dir_all(&artifacts).unwrap();
     let spec = HandsSpec::default();
@@ -628,15 +634,6 @@ fn a_run_state_is_never_placed_through_a_link() {
         assert_eq!(called.map(|ran| ran.exit_code).ok(), Some(0));
         assert!(ran.exists(), "the box over the worktree spawned");
     }
-    assert_eq!(
-        linked.to_string(),
-        format!(
-            "hands run state '{}' would be placed through '{}', which is a link; no run state \
-             is placed through one, so its sessions and seat scratch stand only where it is named",
-            adopter.display(),
-            nested.join(".brokkr").display()
-        )
-    );
 }
 
 /// #1091 ar12, H2: the Git common directory a linked worktree's box mounts
@@ -657,7 +654,8 @@ fn a_box_whose_git_common_directory_shows_another_run_states_scratch_refuses() {
     }
     let ignored = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(true);
     let state = root.join("state");
-    let session = Session::placed("test", &Placement::of(&state, &linked, ignored).unwrap());
+    let placement = Placement::of(&homed(&state), &linked, ignored).unwrap();
+    let session = Session::placed("test", &placement);
     let (session, artifacts) = (session.unwrap(), state.join("artifacts"));
     std::fs::create_dir_all(&artifacts).unwrap();
     let spec = HandsSpec::default();
@@ -691,7 +689,7 @@ fn the_walk_of_a_writable_view_finishes_or_refuses_the_box() {
     }
     let ignored = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(true);
     let built = |view: &Path| {
-        let placement = Placement::of(&state, view, ignored).unwrap();
+        let placement = Placement::of(&homed(&state), view, ignored).unwrap();
         let session = Session::placed("test", &placement).unwrap();
         std::fs::create_dir_all(&artifacts).unwrap();
         let (spec, home) = (HandsSpec::default(), root.join("home"));

@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use brokkr_protocol::hands;
+use brokkr_protocol::hands::{self, Keyed};
 use brokkr_protocol::tree::{self, TreeError};
 use brokkr_store::{SeatTree, Store, StoreError, Swept as Closed, TreeSweepRecord};
 use thiserror::Error;
@@ -319,14 +319,19 @@ pub fn pass(store: &mut Store, held: &Dispatcher) -> Result<Swept, SweepError> {
     pass_in(store, held, None)
 }
 
-/// [`pass`], reaping beside the temporary directory the session root of
-/// `state`, the run state of the workspace the sweep runs in, as
-/// `places::run_state` resolves it, wherever its journal lives (#1091
-/// ar12, M1).
+/// The run state of the workspace a sweep runs in, as `places::run_state`
+/// resolves it, wherever its journal lives (#1091 ar12, M1): its anchor in
+/// the worktree, which a legacy session root stands in, and its root under
+/// the engine's protected per-user root, where its hands and scratch stand
+/// (#1091 ar14, W2).
+pub type Workspace<'a> = (&'a Path, &'a Keyed);
+
+/// [`pass`], reaping beside the temporary directory the session roots of
+/// `state`, the run state of the workspace the sweep runs in ([`Workspace`]).
 pub fn pass_in(
     store: &mut Store,
     held: &Dispatcher,
-    state: Option<&Path>,
+    state: Option<Workspace<'_>>,
 ) -> Result<Swept, SweepError> {
     pass_with(store, held, same_device, tree::remove_tree, state)
 }
@@ -339,7 +344,7 @@ fn pass_with(
     held: &Dispatcher,
     device_of: impl Fn(&Path, u64) -> u64,
     remove: impl Fn(&Path) -> Result<Option<u64>, TreeError>,
-    state: Option<&Path>,
+    state: Option<Workspace<'_>>,
 ) -> Result<Swept, SweepError> {
     held.took(store.journal()?)?;
     let verdicts = eligibility::decide(store, &device_of)?;
@@ -500,25 +505,29 @@ fn record_removal(
 /// keeping every removal and refusal in the report it is handed. A `TMPDIR`
 /// that is not absolute or not UTF-8 refuses the temporary directory's
 /// half before the reaper reads it, so a relative tree is never removed of
-/// the host's. The workspace's run state `state`, where every box's
-/// session stands, has its session root reaped beside it once its chain
-/// is admitted (#1091 ar11, R3), wherever the journal lives (ar12, M1).
+/// the host's. The workspace's run state `state` has its legacy session
+/// root reaped beside it once its chain is admitted (#1091 ar11, R3),
+/// wherever the journal lives (ar12, M1), and the session root of its root
+/// under the protected per-user root, where every box's session stands
+/// (#1091 ar14, W2).
 fn pass_hands(
     store: &mut Store,
     held: &Dispatcher,
-    state: Option<&Path>,
+    state: Option<Workspace<'_>>,
     (swept, refusal): (&mut Swept, &mut Option<String>),
 ) {
     // #1091 ar12, H3: the temporary directory is admitted by the reaper,
     // and one that is the run state's own root is left to its admission.
     let tmp = match hands_tmp() {
-        Ok(_) => Some(hands::reap_dead_sessions(state)),
+        Ok(_) => Some(hands::reap_dead_sessions(state.map(|(state, _)| state))),
         Err(reason) => {
             swept.hands = Some(reason);
             None
         }
     };
-    let state = state.map(hands::reap_run_state);
+    let state = state
+        .into_iter()
+        .flat_map(|(state, keyed)| [hands::reap_run_state(state), hands::reap_keyed(keyed)]);
     for reaped in tmp.into_iter().chain(state) {
         record_reaped(store, held, &reaped, (swept, refusal));
     }
@@ -557,7 +566,7 @@ fn record_reaped(
 /// remove; a lockless hands tree it would keep is not on this listing.
 /// The run state `state` is listed as [`pass_in`] reaps it (#1091 ar12,
 /// M1).
-pub fn plan(store: &Store, state: Option<&Path>) -> Result<Swept, SweepError> {
+pub fn plan(store: &Store, state: Option<Workspace<'_>>) -> Result<Swept, SweepError> {
     plan_with(store, hands_tmp(), same_device, tree::count_tree, state)
 }
 
@@ -581,7 +590,7 @@ fn plan_with(
     tmp: Result<PathBuf, KeptReason>,
     device_of: impl Fn(&Path, u64) -> u64,
     count: impl Fn(&Path) -> Result<Option<tree::Counted>, TreeError>,
-    state: Option<&Path>,
+    state: Option<Workspace<'_>>,
 ) -> Result<Swept, SweepError> {
     let verdicts = eligibility::decide(store, &device_of)?;
     let mut swept = Swept::default();
@@ -599,12 +608,16 @@ fn plan_with(
         }
     }
     match tmp {
-        Ok(tmp) => plan_hands(&tmp, state, &mut swept),
+        Ok(tmp) => plan_hands(&tmp, state.map(|(state, _)| state), &mut swept),
         Err(reason) => swept.hands = Some(reason),
     }
-    // The workspace's run state's session root, as the pass reaps it
-    // (#1091 ar11, R3; ar12, M1).
-    let listed = state.into_iter().flat_map(hands::list_reapable_in_state);
+    // The workspace's run state's session roots, legacy and under the
+    // protected per-user root, as the pass reaps them (#1091 ar11, R3;
+    // ar12, M1; ar14, W2).
+    let listed = state.into_iter().flat_map(|(state, keyed)| {
+        let legacy = hands::list_reapable_in_state(state);
+        legacy.into_iter().chain(hands::list_reapable_keyed(keyed))
+    });
     plan_hands_with(listed, &mut swept);
     Ok(swept)
 }

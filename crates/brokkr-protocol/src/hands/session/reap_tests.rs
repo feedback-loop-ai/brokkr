@@ -18,27 +18,26 @@ fn moded(path: &Path, mode: u32) {
     std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode)).unwrap();
 }
 
-/// A run state at `root/state` as a placed session leaves it, every link
-/// of its chain the engine's at 0700, holding a dead owner's free tree in
-/// its session root, whose own root is 0500: the run state, the tree, and
-/// the placement a start over `work` holds.
+/// A run state's root under a HOME of the test's own in `root`, as a
+/// placed session leaves it, every link of its chain the engine's at 0700,
+/// holding a dead owner's free tree in its session root, whose own root is
+/// 0500: the root, the tree, and the placement a start over `work` holds,
+/// which made the root by the protected walk (#1091 ar14, W2).
 fn chain(root: &Path, work: &Path) -> (PathBuf, PathBuf, Placement) {
-    let state = root.join("state");
-    for made in [&state, &state.join(SESSIONS), &state.join(SEAT_SCRATCH)] {
+    let outside = |_: &Path, _: &str| -> Result<bool, std::convert::Infallible> {
+        unreachable!("a run state outside the worktree asks Git nothing")
+    };
+    let keyed = crate::hands::tests::homed(root);
+    let placement = Placement::of(&keyed, work, outside).unwrap();
+    let state = keyed.path();
+    for made in [&state.join(SESSIONS), &state.join(SEAT_SCRATCH)] {
         std::fs::create_dir_all(made).unwrap();
         moded(made, 0o700);
     }
     let dead = tests::dead_pid().to_string();
     let tree = tests::unheld(&state.join(SESSIONS), "serve", &dead);
     moded(&tree, 0o500);
-    let outside = |_: &Path, _: &str| -> Result<bool, std::convert::Infallible> {
-        unreachable!("a run state outside the worktree asks Git nothing")
-    };
-    (
-        state.clone(),
-        tree,
-        Placement::of(&state, work, outside).unwrap(),
-    )
+    (state, tree, placement)
 }
 
 /// What makes a run state's chain one the reap refuses, given the state.
@@ -521,7 +520,8 @@ fn cloning_role() {
     let (reaped, listed) = (placement.reap(), list_reapable_in_state(&state));
     held.clear();
     assert_eq!(exhausted, Errno::MFILE);
-    let unopened = admitted::Unadmitted::Unopened(root.clone(), Errno::MFILE);
+    // The root is held: the reap's first open is its session root's.
+    let unopened = admitted::Unadmitted::Unopened(state.join(SESSIONS), Errno::MFILE);
     assert_eq!(
         reaped,
         admitted::kept_whole(&state.join(SESSIONS), Kept::Unadmitted(unopened))

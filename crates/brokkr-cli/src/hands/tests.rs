@@ -1,9 +1,14 @@
 use super::*;
 
 /// The reach a default box in `work` is sealed as `--reach` carries it,
-/// its HOME beside the worktree (U8a2c).
+/// its HOME beside the worktree (U8a2c), made 0700 and canonical: the
+/// test's own, which the run state's root stands under (#1091 ar14, W2).
 fn reach(work: &std::path::Path) -> String {
-    let (spec, home) = (hands::HandsSpec::default(), work.join("home"));
+    use std::os::unix::fs::PermissionsExt;
+    let home = work.parent().unwrap().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (spec, home) = (hands::HandsSpec::default(), home.canonicalize().unwrap());
     let sealed = hands::seal(&spec, &home, work, &hands::git_facts(work), None);
     serde_json::to_string(&sealed).unwrap()
 }
@@ -51,7 +56,8 @@ fn a_reach_that_does_not_read_refuses_both_verbs_before_any_box() {
 #[test]
 fn a_reach_sealed_without_the_store_refuses_both_verbs_before_any_box() {
     let tmp = tempfile::tempdir().unwrap();
-    let (workdir, artifacts) = (tmp.path().to_path_buf(), tmp.path().join("artifacts"));
+    let (workdir, artifacts) = (tmp.path().join("work"), tmp.path().join("artifacts"));
+    std::fs::create_dir(&workdir).unwrap();
     let mut sealed: serde_json::Value = serde_json::from_str(&reach(&workdir)).unwrap();
     assert_eq!(sealed["store"], serde_json::Value::Null);
     sealed.as_object_mut().unwrap().remove("store");
@@ -166,10 +172,12 @@ fn a_session_that_cannot_lock_prints_the_lock_and_the_errno() {
             cause: nolck(),
         })
     };
+    let work = tmp.path().join("work");
+    std::fs::create_dir(&work).unwrap();
     let serve = HandsCommand::Serve {
-        workdir: tmp.path().to_path_buf(),
+        workdir: work.clone(),
         artifacts: tmp.path().join("artifacts"),
-        reach: reach(tmp.path()),
+        reach: reach(&work),
         spec: "\"workspace\"".to_string(),
     };
     let error = run_with(serve, refused).unwrap_err();

@@ -9,6 +9,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use anyhow::{anyhow, Result};
+use brokkr_protocol::hands::Keyed;
 use brokkr_runtime::places::PlacesError;
 use brokkr_runtime::sweep::{self as sweep_run, SweepError};
 
@@ -30,7 +31,12 @@ pub(crate) fn sweep(
         Err(PlacesError::NoPlace { .. }) => None,
         Err(refused) => return Err(refused.into()),
     };
-    let state = state.as_deref();
+    // #1091 ar14, W2: and its root under the person's protected per-user
+    // root, where its hands and scratch stand.
+    let keyed = state
+        .as_deref()
+        .map(|state| Keyed::of(&crate::hands::home(), state));
+    let state = state.as_deref().zip(keyed.as_ref());
     let report = match dry {
         true => {
             let store = open_journal(&db, Access::Read)?;

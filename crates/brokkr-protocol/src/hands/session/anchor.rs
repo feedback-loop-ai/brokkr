@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use rustix::fs::AtFlags;
 use thiserror::Error;
 
-use super::{made_set, said, Part, RunState, Set, Unanchored, Unprivate};
+use super::{made_set, said, Keyed, Part, RunState, Set, Unanchored, Unprivate};
 
 /// The anchor of [`super::private_dir`]'s walk, opened and checked: owned
 /// by the engine's effective uid and writable by neither group nor other.
@@ -18,9 +18,18 @@ pub struct Anchor {
     fd: OwnedFd,
     path: PathBuf,
     narrowed: Option<Narrowed>,
-    /// The run state it was entered as, by the one opener (#1091 ar13,
-    /// O1): its last look reaches it the same way again.
-    reached: Option<RunState>,
+    /// How it was reached: as a run state, by the one opener (#1091 ar13,
+    /// O1), or as a run state's root under the protected root, by the
+    /// protected walk (#1091 ar14, W2). Its last look reaches it the same
+    /// way again.
+    reached: Option<Reach>,
+}
+
+/// How an anchor was reached, which its last look takes again.
+#[derive(Debug)]
+enum Reach {
+    State(RunState),
+    Keyed(Keyed),
 }
 
 /// An anchor that stood writable by group or other, which the walk
@@ -62,8 +71,21 @@ impl Anchor {
     /// reaches it by the one opener again ([`Anchor::standing`]).
     pub(super) fn reached_by(self, state: RunState) -> Anchor {
         Anchor {
-            reached: Some(state),
+            reached: Some(Reach::State(state)),
             ..self
+        }
+    }
+
+    /// The run state's root `keyed`, held as `fd` once the protected walk
+    /// made and judged it (#1091 ar14, W2): its last look walks to it
+    /// again ([`Anchor::standing`]). The walk left it the engine's alone,
+    /// so it is never narrowed.
+    pub(super) fn keyed(fd: OwnedFd, keyed: Keyed) -> Anchor {
+        Anchor {
+            fd,
+            path: keyed.path(),
+            narrowed: None,
+            reached: Some(Reach::Keyed(keyed)),
         }
     }
 
@@ -136,12 +158,18 @@ impl Anchor {
     /// path through it ([`super::unchanged`]). A run state entered by the
     /// one opener is reached by it again, following no link on its chain
     /// (#1091 ar13, O1), so a link put on the chain since it was entered
-    /// refuses.
+    /// refuses; a run state's root under the protected root is walked to
+    /// again, judged as it was made (#1091 ar14, W2).
     pub(super) fn standing(&self) -> std::io::Result<()> {
         let held = rustix::fs::fstat(&self.fd).map_err(said)?;
         super::stood(&held, &self.path, Part::Parent)?;
         let named = match &self.reached {
-            Some(state) => state.looked_now()?,
+            Some(Reach::State(state)) => state.looked_now()?,
+            Some(Reach::Keyed(keyed)) => {
+                let walked = keyed.standing().map_err(std::io::Error::other)?;
+                let walked = walked.ok_or_else(|| said(rustix::io::Errno::NOENT))?;
+                rustix::fs::fstat(&walked).map_err(said)?
+            }
             None => rustix::fs::statat(rustix::fs::CWD, &self.path, AtFlags::SYMLINK_NOFOLLOW)
                 .map_err(said)?,
         };

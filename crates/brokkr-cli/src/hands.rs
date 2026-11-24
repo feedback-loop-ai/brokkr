@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use brokkr_protocol::broker::Refusal;
-use brokkr_protocol::hands::{self, Placement, Sealed, Session, SessionError};
+use brokkr_protocol::hands::{self, Keyed, Placement, Sealed, Session, SessionError};
 use brokkr_runtime::places::SkipError;
 use clap::Subcommand;
 
@@ -61,10 +61,11 @@ pub(crate) fn run(command: HandsCommand) -> anyhow::Result<ExitCode> {
     run_with(command, Session::placed)
 }
 
-/// The run state `state` placed for a box over `workdir` by the one
-/// placement check, before any session entry is made (#1091 ar3): every
-/// session tree stands in its session root, never under the engine's
-/// `TMPDIR` (#1091 ar8, P1); the proof is against the Git worktree that
+/// The run state whose root is `keyed` placed for a box over `workdir` by
+/// the one placement check, before any session entry is made (#1091 ar3):
+/// every session tree stands in its session root under the engine's
+/// protected per-user root, never in the worktree and never under the
+/// engine's `TMPDIR` (#1091 ar14, W2); the proof is against the Git worktree that
 /// contains the workdir, as Git itself names it from the workdir, never a
 /// caller's walk (#1091 ar7, B2), and Git is asked through places.rs's
 /// asker, in its own words where it cannot answer. Serve, exec and
@@ -75,12 +76,12 @@ pub(crate) fn run(command: HandsCommand) -> anyhow::Result<ExitCode> {
 /// stderr through the safe
 /// renderer, as a run's start says its own (#468): with no session under
 /// `TMPDIR`, the next hands start in the run state is the next start.
-pub(crate) fn placement(workdir: &Path, state: &Path) -> anyhow::Result<Placement> {
+pub(crate) fn placement(workdir: &Path, keyed: &Keyed) -> anyhow::Result<Placement> {
     let ignored = |dir: &Path, rel: &str| {
         brokkr_runtime::places::git_ignored(dir, rel)
             .map_err(|SkipError::Git { detail, .. }| detail)
     };
-    let placement = Placement::of(state, workdir, ignored)?;
+    let placement = Placement::of(keyed, workdir, ignored)?;
     let reaped = placement.reap();
     eprint!(
         "{}",
@@ -91,15 +92,21 @@ pub(crate) fn placement(workdir: &Path, state: &Path) -> anyhow::Result<Placemen
 
 /// A run's start reaping the trees of hands sessions whose owners died,
 /// each said on stderr through the safe renderer (#468): in the engine's
-/// temporary directory, and in the run state `state`'s session root once
-/// its chain is admitted, where every box's session stands (#1091 ar8, P1;
-/// ar11, R3), so a run, resume or rerun collects a killed server's tree
-/// with no hands start between. The temporary directory is admitted by
-/// its descriptors too, and one that is the run state's own root is left
-/// to the run state's admission (#1091 ar12, H3).
-pub(crate) fn reap_at_start(state: &Path) {
+/// temporary directory, in the run state `state`'s legacy session root in
+/// the worktree once its chain is admitted (#1091 ar11, R3), and in the
+/// session root of its root `keyed` under the engine's protected per-user
+/// root, where every box's session stands now (#1091 ar14, W2), so a run,
+/// resume or rerun collects a killed server's tree with no hands start
+/// between. The temporary directory is admitted by its descriptors too,
+/// and one that is the run state's own legacy root is left to the run
+/// state's admission (#1091 ar12, H3).
+pub(crate) fn reap_at_start(state: &Path, keyed: &Keyed) {
     let ambient = hands::reap_dead_sessions(Some(state));
-    let reaped = [ambient, hands::reap_run_state(state)];
+    let reaped = [
+        ambient,
+        hands::reap_run_state(state),
+        hands::reap_keyed(keyed),
+    ];
     for reaped in reaped {
         let safe = |tree: &str| crate::render::Safe::new(tree).as_str().to_owned();
         eprint!("{}", reaped.lines_with(safe));
@@ -107,24 +114,53 @@ pub(crate) fn reap_at_start(state: &Path) {
 }
 
 /// The run state a box handed the artifact root `artifacts` anchors its
-/// session in: the engine's, whose `artifacts` it is (#1091 ar8, P1).
-fn anchored(workdir: &Path, artifacts: &Path) -> anyhow::Result<Placement> {
-    placement(workdir, hands::run_state(artifacts)?)
+/// session in: the engine's, whose `artifacts` it is (#1091 ar8, P1), its
+/// root under the HOME `sealed` carries.
+fn anchored(workdir: &Path, artifacts: &Path, sealed: &Sealed) -> anyhow::Result<Placement> {
+    let keyed = Keyed::of(sealed.home(), hands::run_state(artifacts)?);
+    placement(workdir, &keyed)
 }
 
-/// A session `label` placed for a box over `workdir` in the run state a
-/// launch from it writes ([`placement`]; brokkr-runtime's `places`), or
-/// why none is: doctor's dialect probe takes its session here (#1091 ar4,
-/// ar8). With it comes that run state's artifact root, made if absent, the
-/// one its box is handed, as exec's and serve's are the engine's (#1091
-/// ar10, M1): the box's masks are its session's run state's, and the
-/// evidence it protects stands beside them.
-pub(crate) fn placed(label: &str, workdir: &Path) -> anyhow::Result<(Session, PathBuf)> {
+/// A session `label` placed for a box over `workdir` in the root under
+/// `home`, the person's own, of the run state a launch from it writes
+/// ([`placement`]; brokkr-runtime's `places`), or why none is: doctor's
+/// dialect probe takes its session here (#1091 ar4, ar8; ar14, W2). With
+/// it comes that run state's artifact root, made if absent, the one its
+/// box is handed, as exec's and serve's are the engine's (#1091 ar10, M1).
+pub(crate) fn placed(
+    label: &str,
+    workdir: &Path,
+    home: &Path,
+) -> anyhow::Result<(Session, PathBuf)> {
     let state = brokkr_runtime::places::run_state(workdir)?;
-    let session = Session::placed(label, &placement(workdir, &state)?)?;
+    let keyed = Keyed::of(home, &state);
+    let session = Session::placed(label, &placement(workdir, &keyed)?)?;
     let artifacts = std::path::absolute(state.join("artifacts"))?;
     std::fs::create_dir_all(&artifacts)?;
     Ok((session, artifacts))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The HOME a unit test hands the CLI's own verbs: the seam that keeps
+    /// every test's run-state root under a HOME of its own.
+    pub(crate) static HOME: std::cell::RefCell<PathBuf> = std::cell::RefCell::default();
+}
+
+/// The HOME the CLI's own verbs (doctor's probe, `brokkr sweep`) take the
+/// run state's root under (#1091 ar14, W2): they run as the person, whose
+/// HOME is the engine's, read as the broker reads it
+/// ([`hands::engine_home`]); as named where it does not resolve, which the
+/// protected walk refuses. A unit test has its own ([`HOME`]), empty
+/// unless it sets one, so no test reaches the real HOME.
+pub(crate) fn home() -> PathBuf {
+    #[cfg(test)]
+    return HOME.with_borrow(Clone::clone);
+    #[cfg(not(test))]
+    {
+        let environment = std::env::vars().collect();
+        hands::engine_home(&environment).unwrap_or_default()
+    }
 }
 
 /// The reach `--reach` carries, read as the type it is: one that does not
@@ -156,7 +192,7 @@ fn run_with(
             // here until the harness closes the server's stdin, or a
             // termination signal ends the server (#415). Its place is
             // proved first, so a refused one leaves nothing (#1091 ar3).
-            let session = session("serve", &anchored(&workdir, &artifacts)?)?;
+            let session = session("serve", &anchored(&workdir, &artifacts, &sealed)?)?;
             session.remove_on_termination(Exit::of_signal)?;
             let stdin = std::io::stdin();
             let (input, output) = (stdin.lock(), std::io::stdout());
@@ -186,7 +222,8 @@ fn run_with(
                 Some("--") => command[1..].to_vec(),
                 _ => command,
             };
-            let (bundle_root, placed) = (bundle_root.as_deref(), anchored(&workdir, &artifacts)?);
+            let placed = anchored(&workdir, &artifacts, &sealed)?;
+            let bundle_root = bundle_root.as_deref();
             let ran = hands::run_boxed(
                 &spec,
                 &workdir,

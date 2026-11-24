@@ -31,9 +31,21 @@ fn exec() -> Vec<String> {
         .to_vec()
 }
 
-/// The root the engine joins an attempt id to.
+/// The root the engine joins an attempt id to: the seat scratch root of
+/// its run state's root under the test's own HOME (#1091 ar14, W2).
 fn root(engine: &Engine) -> PathBuf {
-    engine.run_local().join(SEAT_SCRATCH)
+    engine.keyed().path().join(SEAT_SCRATCH)
+}
+
+/// [`root`], made as the walk makes it: the run state's root by the
+/// protected walk, the scratch root in it at 0700.
+fn made_root(engine: &Engine) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    engine.keyed().anchor().unwrap();
+    let root = root(engine);
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    root
 }
 
 /// The attempt's one row, as the engine's own journal reads it.
@@ -65,8 +77,7 @@ fn assert_unmade(refused: &Unready, path: &std::path::Path) {
 fn the_row_lands_before_the_tree() {
     let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
     engine.network_prefix = Some(false);
-    let root = root(&engine);
-    std::fs::create_dir_all(&root).unwrap();
+    let root = made_root(&engine);
     // A file where the tree would go: the row's append has already
     // happened by the time `create_dir_all` fails.
     std::fs::write(root.join(ATTEMPT), "").unwrap();
@@ -246,16 +257,17 @@ fn umask_role() {
     let (dir, mut engine) = engine(single_body(vec!["driver".into()]));
     engine.network_prefix = Some(false);
     let scratch = root(&engine);
-    // The run's state, the walk's anchor, stands as the engine made it.
-    std::fs::create_dir_all(engine.run_local()).unwrap();
     assert!(!scratch.exists(), "the attempt's parents are absent");
     rustix::process::umask(rustix::fs::Mode::from_bits_truncate(umask));
-    // An anchor a fresh folder has none of yet is made by the walk at 0700,
-    // not by `create_dir_all` at whatever the umask leaves (#1091 ar4).
-    let fresh = dir.path().join("fresh-state");
+    // The run state's root, the walk's anchor, absent yet, is made by the
+    // protected walk at 0700, whatever the umask (#1091 ar4; ar14, W2).
+    let fresh = Keyed::of(
+        &dir.path().canonicalize().unwrap().join("home"),
+        &dir.path().join("x"),
+    );
     let anchor = anchored(ATTEMPT, &fresh).unwrap();
     assert_eq!(
-        (anchor.narrowed(), mode(&fresh)),
+        (anchor.narrowed(), mode(&fresh.path())),
         (None, 0o700),
         "{umask:o}"
     );
@@ -325,34 +337,40 @@ fn the_unboxed_trees_anchor_and_directories_are_owner_only_under_umask_000() {
     played_under("000");
 }
 
-/// #1091 ar4, A1: the run's state, the walk's anchor, checked on the
-/// production path. Standing at 0777, as `create_dir_all` leaves it under
-/// umask 000, it is narrowed to 0755 and the narrowing reported once, and
-/// the tree is made below it; re-entered at 0755 it reports nothing.
+/// #1091 ar4, A1; ar14, W2: the run state's root, the walk's anchor,
+/// checked on the production path. Standing at 0777 under the protected
+/// per-user root, it is refused, typed as the protected walk's refusal
+/// there, and nothing is made below it or repaired; at 0700 the tree is
+/// made below it. Removal control: judge the root by the shared rule
+/// (`private` false for the key), and the tree is made in a root another
+/// user may write.
 #[test]
-fn a_run_state_others_may_write_is_narrowed_reported_and_entered() {
+fn a_run_states_root_others_may_write_refuses_the_unboxed_scratch() {
     use std::os::unix::fs::PermissionsExt;
     let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
     engine.network_prefix = Some(false);
-    let state = engine.run_local();
-    std::fs::create_dir_all(&state).unwrap();
+    let state = engine.keyed().path();
+    engine.keyed().anchor().unwrap();
     std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o777)).unwrap();
-    REPORTED.take();
-    unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap();
-    let narrowed = brokkr_protocol::hands::Narrowed {
-        path: state.clone(),
-        from: 0o777,
-        to: 0o755,
+    let refused = unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap_err();
+    let exposed = Unprotected::Exposed {
+        at: state.clone(),
+        owner: brokkr_protocol::hands::ids().0,
+        mode: 0o777,
     };
-    assert_eq!(REPORTED.take(), [narrowed.to_string()]);
-    assert_eq!(mode(&state), 0o755);
-    assert_eq!(mode(&root(&engine).join(ATTEMPT).join("tmp")), 0o700);
-    unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap();
-    assert_eq!(
-        REPORTED.take(),
-        Vec::<String>::new(),
-        "re-entered as it stands"
+    assert!(
+        matches!(&refused, Unready::Unprotected { attempt, cause }
+            if attempt == ATTEMPT && *cause == exposed),
+        "{refused}"
     );
+    assert_eq!(
+        (mode(&state), root(&engine).exists()),
+        (0o777, false),
+        "nothing made, nothing repaired"
+    );
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o700)).unwrap();
+    unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap();
+    assert_eq!(mode(&root(&engine).join(ATTEMPT).join("tmp")), 0o700);
 }
 
 /// #1091 review, F1: a link planted at a private directory's place is
@@ -459,7 +477,7 @@ fn a_tmp_replaced_after_the_check_refuses_the_unboxed_spawn() {
     let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
     engine.network_prefix = Some(false);
     let tmp = root(&engine).join(ATTEMPT).join("tmp");
-    let other = engine.run_local().join("other");
+    let other = engine.keyed().path().join("other");
     for linked in [false, true] {
         let (at, elsewhere) = (tmp.clone(), other.clone());
         let step = move || {
@@ -546,17 +564,17 @@ fn outside_tree(link: &std::path::Path, target: &str) -> (tempfile::TempDir, Pat
     (outside, tree)
 }
 
-/// #1091 ar13, O1, the adversarial's plant: a nested adopter `B` at
-/// `W/nested` inside a writable worktree `W`, whose `.brokkr/state` holds
-/// no `hands` or `scratch` yet, past its layout check; then a seat writing
-/// `W` moves `.brokkr` to `W/zzz` and puts a link to it in its place. B's
-/// unboxed seat scratch is refused, typed as a link at `.brokkr`, and
-/// nothing is made under `W/zzz`. Removal control: open the anchor's parent
-/// by name again (`Anchor::open`'s old `create_dir_all` and `DESCEND` open,
-/// which `anchored` called), and the seat's HOME and tmp are made at
-/// `W/zzz/state/scratch`.
+/// #1091 ar13, O1, the adversarial's plant; ar14, W2: a nested adopter `B`
+/// at `W/nested` inside a writable worktree `W`, whose `.brokkr/state`
+/// holds no `hands` or `scratch` yet, past its layout check; then a seat
+/// writing `W` moves `.brokkr` to `W/zzz` and puts a link to it in its
+/// place. B's unboxed seat HOME and tmp stand under its run state's root at
+/// its key, under the engine's protected per-user root, and nothing is made
+/// under `W/zzz`. Removal control: anchor the unboxed scratch at the run
+/// state again (`RunState::anchor` of `run_local`), and the seat is refused
+/// at the link, its HOME and tmp under no root of the engine's.
 #[test]
-fn a_link_put_at_brokkr_after_the_layout_check_refuses_the_unboxed_scratch() {
+fn a_link_put_at_brokkr_after_the_layout_check_moves_no_unboxed_scratch() {
     let (dir, mut engine) = engine(single_body(vec!["driver".into()]));
     engine.network_prefix = Some(false);
     let w = dir.path().canonicalize().unwrap().join("work");
@@ -566,16 +584,20 @@ fn a_link_put_at_brokkr_after_the_layout_check_refuses_the_unboxed_scratch() {
     engine.state = Some(state.clone());
     std::fs::rename(nested.join(".brokkr"), w.join("zzz")).unwrap();
     std::os::unix::fs::symlink("../zzz", nested.join(".brokkr")).unwrap();
-    let refused = unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap_err();
-    let linked = Misplaced::Linked {
-        state: state.clone(),
-        at: nested.join(".brokkr"),
+    // Composed as the dispatch composes an unboxed exec seat's spawn.
+    engine.boundary = Boundary::Open;
+    let hands = Some(&HandsSpec::default());
+    let spawn = engine.compose_at(None, ids(), false, exec(), hands, None, "r.json");
+    assert_eq!(spawn.refusal, None);
+    let brokkr_protocol::process::SpawnEnv::Exactly(env) = &spawn.env else {
+        panic!("an unboxed spawn's environment is its own: {:?}", spawn.env);
     };
-    assert!(
-        matches!(&refused, Unready::Misplaced { attempt, cause }
-            if attempt == ATTEMPT && *cause == linked),
-        "{refused}"
-    );
+    let tree = engine.keyed().path().join(SEAT_SCRATCH).join(ATTEMPT);
+    let (home, tmp) = (tree.join("home"), tree.join("tmp"));
+    let named = |key: &str| env.get(key).map(PathBuf::from);
+    assert_eq!((named("HOME"), named("TMPDIR")), (Some(home), Some(tmp)));
+    let rows = engine.store.seat_trees(&engine.run_id).unwrap();
+    assert_eq!(rows[0].root, engine.keyed().path().join(SEAT_SCRATCH));
     let made: Vec<_> = std::fs::read_dir(w.join("zzz/state")).unwrap().collect();
     assert!(made.is_empty(), "nothing is made under W/zzz: {made:?}");
 }
@@ -593,7 +615,8 @@ fn a_linked_ancestor_of_the_tree_refuses_and_leaves_the_outside_tree_alone() {
     ] {
         let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
         engine.network_prefix = Some(false);
-        let link = engine.run_local().join(linked);
+        engine.keyed().anchor().unwrap();
+        let link = engine.keyed().path().join(linked);
         let (_outside, tree) = outside_tree(&link, target);
         let refused = unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap_err();
         assert_unmade(&refused, &root(&engine).join(ATTEMPT).join("home"));

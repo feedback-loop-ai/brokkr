@@ -34,6 +34,10 @@ pub(super) enum Unadmitted {
     /// a name on it that does not resolve (#1091 ar13, O1).
     #[error("{0}")]
     Misplaced(super::Misplaced),
+    /// The run state's root under the engine's protected per-user root
+    /// could not be reached by the protected walk (#1091 ar14, W2).
+    #[error("{0}")]
+    Unprotected(crate::protected::Unprotected),
 }
 
 /// Remove every dead owner's session tree in the run state `state`'s
@@ -300,22 +304,6 @@ fn shared(stat: &rustix::fs::Stat, at: &Path) -> Result<(), Unadmitted> {
     Err(Unadmitted::Refused(refused))
 }
 
-/// The reaping of the run state `name` in the held directory `parent`, at
-/// `state` (#1091 ar11, R2): entered following no link and its chain
-/// admitted ([`admitted`]) before its session root is reaped
-/// ([`super::reap_in`]). An absent run state, or one with no session root,
-/// reaps nothing; one the engine would not place a session below is kept
-/// whole, and said, its trees untouched.
-pub(super) fn reaped(
-    parent: BorrowedFd<'_>,
-    name: &OsStr,
-    state: &Path,
-    lock: super::Flock,
-) -> super::Reaped {
-    let admitted = entered(parent, name, state).map_err(super::Kept::Unadmitted);
-    reaping(admitted, &state.join(SESSIONS), lock)
-}
-
 /// The run state `name` in `parent`, at `state`, its session root admitted
 /// and handed back once the chain is (#1091 ar11, R2), to be reopened for
 /// listing by its caller ([`reaping`], [`listing`]): the run
@@ -337,16 +325,73 @@ pub(super) fn entered(
         Err(Unadmitted::Unopened(_, Errno::NOENT)) => return Ok(None),
         found => found?,
     };
+    stood_as(&stat, state, Part::Parent).map_err(Unadmitted::Refused)?;
+    roots(held.as_fd(), state)
+}
+
+/// The session root of the run state `held` holds, at `state`, handed back
+/// once it and the seat scratch root are admitted: each opened in `held`
+/// as a directory without following a link, observed through its own
+/// descriptor, owned by the engine's uid and exactly 0700
+/// ([`owned_only`]). An absent session root holds no tree (`None`). What
+/// a legacy run state's admission ([`entered`]) and a run state's root
+/// under the protected root (#1091 ar14, W2: [`reap_keyed`],
+/// [`super::Placement::reap`]) both judge below the directory they hold.
+pub(super) fn roots(held: BorrowedFd<'_>, state: &Path) -> Result<Option<OwnedFd>, Unadmitted> {
     let (sessions, scratch) = (state.join(SESSIONS), state.join(SEAT_SCRATCH));
-    let (root, root_stat) = match looked(held.as_fd(), OsStr::new(SESSIONS), sessions.clone()) {
+    let (root, root_stat) = match looked(held, OsStr::new(SESSIONS), sessions.clone()) {
         Err(Unadmitted::Unopened(_, Errno::NOENT)) => return Ok(None),
         found => found?,
     };
-    let (_, scratch_stat) = looked(held.as_fd(), OsStr::new(SEAT_SCRATCH), scratch.clone())?;
-    stood_as(&stat, state, Part::Parent).map_err(Unadmitted::Refused)?;
+    let (_, scratch_stat) = looked(held, OsStr::new(SEAT_SCRATCH), scratch.clone())?;
     owned_only(&root_stat, &sessions).map_err(Unadmitted::Refused)?;
     owned_only(&scratch_stat, &scratch).map_err(Unadmitted::Refused)?;
     Ok(Some(root))
+}
+
+/// Remove every dead owner's session tree in the session root of the run
+/// state's root `keyed` under the engine's protected per-user root, once
+/// its chain is admitted, and keep, saying why, each one the reap cannot
+/// answer for (#1091 ar14, W2): what a run's start and the sweep reap
+/// beside the legacy run state and the temporary directory. The root is
+/// reached by the protected walk from `/`, making nothing and following no
+/// link, every component judged, and its roots admitted from its
+/// descriptor ([`roots`]). An absent root reaps nothing.
+pub fn reap_keyed(keyed: &super::Keyed) -> super::Reaped {
+    let admitted = keyed_roots(keyed).map_err(super::Kept::Unadmitted);
+    reaping(admitted, &keyed.path().join(SESSIONS), super::flock)
+}
+
+/// The trees [`reap_keyed`] would remove, with what each would free;
+/// nothing is removed, and a chain that is not admitted is listed as its
+/// session root, its count the refusal.
+pub fn list_reapable_keyed(keyed: &super::Keyed) -> Vec<super::Listed> {
+    let admitted = keyed_roots(keyed).map_err(super::Kept::Unadmitted);
+    listing(admitted, &keyed.path().join(SESSIONS), super::flock)
+}
+
+/// The session root of `keyed`, reached by the protected walk and
+/// admitted ([`held_roots`]).
+fn keyed_roots(keyed: &super::Keyed) -> Result<Option<OwnedFd>, Unadmitted> {
+    match keyed.standing().map_err(Unadmitted::Unprotected)? {
+        Some(held) => held_roots(held.as_fd(), &keyed.path()),
+        None => Ok(None),
+    }
+}
+
+/// The session root of the run state's root `held` holds, at `state`, once
+/// the root, as its descriptor observes it now, is the engine's and
+/// writable by no one else ([`stood_as`]) and its roots are admitted
+/// ([`roots`]): the judgement a reap makes of a root it holds, so one
+/// changed since the walk reached it is kept whole.
+pub(super) fn held_roots(
+    held: BorrowedFd<'_>,
+    state: &Path,
+) -> Result<Option<OwnedFd>, Unadmitted> {
+    let unopened = |errno| Unadmitted::Unopened(state.to_path_buf(), errno);
+    let stat = rustix::fs::fstat(held).map_err(unopened)?;
+    stood_as(&stat, state, Part::Parent).map_err(Unadmitted::Refused)?;
+    roots(held, state)
 }
 
 /// `name` in `held`, at `at`, opened as a directory without following a

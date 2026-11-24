@@ -93,9 +93,8 @@ mod admitted;
 use admitted::reaped_beside;
 #[cfg(test)]
 use admitted::{list_reapable_in, listed_beside, reap_dead_sessions_in};
-pub use admitted::{
-    list_reapable_in_state, list_reapable_under, reap_dead_sessions, reap_run_state,
-};
+pub use admitted::{list_reapable_in_state, list_reapable_keyed, list_reapable_under};
+pub use admitted::{reap_dead_sessions, reap_keyed, reap_run_state};
 mod anchor;
 mod held;
 mod unprivate;
@@ -114,6 +113,8 @@ pub use walk::{private_dir, unchanged, Existing};
 #[cfg(test)]
 use walk::{JUDGED, MADE, WALKED};
 
+mod keyed;
+pub use keyed::{engine_home, Keyed, StateKey, Unkeyed, RUN_STATES};
 mod opener;
 pub use opener::{RunState, Unanchored};
 mod placement;
@@ -173,24 +174,19 @@ impl Session {
     /// descriptor by the walk, following no link, so the tree is made in
     /// the parent proved; and the session keeps the workdir proved.
     ///
-    /// The tree stands below the run state, never under `TMPDIR` (#1091 ar8,
-    /// P1): the run state is entered from the proved parent as the walk's
-    /// anchor, checked and narrowed as every anchor is ([`Anchor`]), its
-    /// narrowing said on stderr as the unboxed seat tree says its own; then
-    /// its two seat scratch roots, [`SESSIONS`] and [`SEAT_SCRATCH`], are
-    /// made or narrowed to 0700
-    /// in it, so the chain from the anchor to every tree is the engine's
-    /// alone and stands before any box masks it; and the tree is made in
-    /// the session root's descriptor.
+    /// The tree stands below the run state's root under the engine's
+    /// protected per-user root, never in the worktree and never under
+    /// `TMPDIR` (#1091 ar14, W2): the root the placement's protected walk
+    /// made and holds, the engine's alone, is the walk's anchor; its two
+    /// seat scratch roots, [`SESSIONS`] and [`SEAT_SCRATCH`], are made or
+    /// narrowed to 0700 in it from that descriptor; and the tree is made in
+    /// the session root's descriptor. Nothing is reached by a path again.
     pub fn placed(label: &str, placement: &Placement) -> Result<Session, SessionError> {
-        let (held, standing, rest, name) = placement.held();
+        let (held, standing, rest) = placement.held();
         let parent = walk::parents(held, standing, rest)?;
         let sessions = match placement.kind() {
             placement::Kind::State => {
-                let state = Anchor::entered(parent.as_fd(), name, placement.state())?;
-                if let Some(narrowed) = state.narrowed() {
-                    eprintln!("{narrowed}");
-                }
+                let state = Anchor::held(parent, standing.to_path_buf());
                 private_dir(&state, Path::new(SEAT_SCRATCH), Existing::Narrow)?;
                 private_dir(&state, Path::new(SESSIONS), Existing::Narrow)?
             }
@@ -231,7 +227,7 @@ impl Session {
     #[cfg(test)]
     pub(in crate::hands) fn placed_under(tmp: &Path, workdir: &Path, label: &str) -> Session {
         let ignored = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(true);
-        let placement = Placement::of(tmp, workdir, ignored).unwrap();
+        let placement = Placement::of(&crate::hands::tests::homed(tmp), workdir, ignored).unwrap();
         Session::placed(label, &placement).unwrap()
     }
 

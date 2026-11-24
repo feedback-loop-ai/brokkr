@@ -1,6 +1,7 @@
 use std::os::unix::fs::PermissionsExt;
 
 use super::*;
+use crate::hands::tests::homed;
 
 /// What the reaper's probe answers for the tree at `tree`, opened as the
 /// reaper opens one.
@@ -1148,13 +1149,13 @@ fn a_temporary_directory_is_placed_by_where_it_resolves_and_what_git_answers() {
         (root.join("tmp/not/yet"), root.join("tmp/not/yet")),
         (beside.join("../tmp"), root.join("tmp")),
     ] {
-        let placed = Placement::of(&tmp, &work, unasked).unwrap();
-        assert_eq!(placed.root(), at.join(SESSIONS), "{}", tmp.display());
+        let placed = Placement::temporary(&tmp, &work, unasked).unwrap();
+        assert_eq!(placed.root(), at, "{}", tmp.display());
     }
     let tmp = beside.join("../work/new-temp");
     // Inside a repository, Git is asked; a workdir none holds has no change
     // set, and is admitted unasked (#1091 ar8).
-    assert!(Placement::of(&tmp, &work, unasked).is_ok());
+    assert!(Placement::temporary(&tmp, &work, unasked).is_ok());
     crate::hands::tests::git(&work, &["init", "-q"]);
     let asked = std::cell::RefCell::new(Vec::new());
     let answer = |answer: Result<bool, &'static str>| {
@@ -1166,15 +1167,15 @@ fn a_temporary_directory_is_placed_by_where_it_resolves_and_what_git_answers() {
             answer
         }
     };
-    let placed = Placement::of(&tmp, &work, answer(Ok(true))).unwrap();
-    let root = work.join("new-temp").join(SESSIONS);
+    let placed = Placement::temporary(&tmp, &work, answer(Ok(true))).unwrap();
+    let root = work.join("new-temp");
     assert_eq!(placed.root(), root);
     let unignored = Misplaced::Unignored {
         root: root.clone(),
         workdir: work.clone(),
     };
     assert_eq!(
-        Placement::of(&tmp, &work, answer(Ok(false))).err(),
+        Placement::temporary(&tmp, &work, answer(Ok(false))).err(),
         Some(unignored)
     );
     let unasked = Misplaced::Unasked {
@@ -1183,11 +1184,11 @@ fn a_temporary_directory_is_placed_by_where_it_resolves_and_what_git_answers() {
         detail: "git said no".to_string(),
     };
     assert_eq!(
-        Placement::of(&tmp, &work, answer(Err("git said no"))).err(),
+        Placement::temporary(&tmp, &work, answer(Err("git said no"))).err(),
         Some(unasked)
     );
     // Asked as the directory it will be (#1091 ar4).
-    let each = (work.clone(), "new-temp/hands/".to_string());
+    let each = (work.clone(), "new-temp/".to_string());
     assert_eq!(*asked.borrow(), [each.clone(), each.clone(), each]);
     assert!(!work.join("new-temp").exists(), "nothing is made");
 }
@@ -1204,7 +1205,7 @@ fn a_temporary_directory_whose_place_cannot_be_proved_refuses() {
     let parent = Misplaced::Parent {
         path: through.clone(),
     };
-    let refused = Placement::of(&through, &work, unasked).err();
+    let refused = Placement::temporary(&through, &work, unasked).err();
     assert_eq!(refused, Some(parent.clone()));
     std::os::unix::fs::symlink(root.join("nowhere"), root.join("dangling")).unwrap();
     let dangling = root.join("dangling/x");
@@ -1213,7 +1214,7 @@ fn a_temporary_directory_whose_place_cannot_be_proved_refuses() {
         cause: "No such file or directory (os error 2)".to_string(),
     };
     assert_eq!(
-        Placement::of(&dangling, &work, unasked).err(),
+        Placement::temporary(&dangling, &work, unasked).err(),
         Some(unresolved.clone())
     );
     assert_eq!(std::fs::read_dir(&root).unwrap().count(), 2, "nothing made");
@@ -1718,7 +1719,7 @@ fn a_link_put_in_place_of_a_missing_suffix_after_the_proof_is_not_followed() {
     let outside = root.join("outside");
     std::fs::create_dir(&outside).unwrap();
     let tmp = outside.join("missing/temp");
-    let placement = Placement::of(&tmp, &work, unasked).unwrap();
+    let placement = Placement::temporary(&tmp, &work, unasked).unwrap();
     std::os::unix::fs::symlink(&work, outside.join("missing")).unwrap();
     let SessionError::Io(cause) = Session::placed("test", &placement).unwrap_err() else {
         panic!("not the walk's refusal");
@@ -1728,7 +1729,7 @@ fn a_link_put_in_place_of_a_missing_suffix_after_the_proof_is_not_followed() {
     assert_eq!(std::fs::read_dir(&work).unwrap().count(), 0, "nothing made");
     std::fs::remove_file(outside.join("missing")).unwrap();
     let session = Session::placed("test", &placement).unwrap();
-    assert_eq!(session.path().parent(), Some(tmp.join(SESSIONS).as_path()));
+    assert_eq!(session.path().parent(), Some(tmp.as_path()));
     assert_eq!(mode_of(&outside.join("missing")), 0o700);
     assert_eq!(mode_of(&tmp), 0o700);
 }
@@ -1744,7 +1745,7 @@ fn a_placement_and_its_session_run_no_box_over_another_workdir() {
     let (_dir, root, work) = crate::hands::tests::fixture();
     let other = root.join("other");
     std::fs::create_dir(&other).unwrap();
-    let placement = Placement::of(&root.join("tmp"), &work, unasked).unwrap();
+    let placement = Placement::of(&homed(&root), &work, unasked).unwrap();
     let elsewhere = Misplaced::Elsewhere {
         proved: work.clone(),
         workdir: other.clone(),
@@ -1791,7 +1792,7 @@ fn a_placement_and_its_session_run_no_box_over_another_workdir() {
 #[test]
 fn a_placement_binds_the_worktree_git_names_and_refuses_another() {
     let (_dir, root, work) = crate::hands::tests::fixture();
-    let placement = Placement::of(&root.join("tmp"), &work, unasked).unwrap();
+    let placement = Placement::of(&homed(&root), &work, unasked).unwrap();
     assert_eq!(placement.proves(&work), Ok(()));
     let git = |args: &[&str], at: &Path| {
         let mut git = std::process::Command::new("git");
@@ -1807,7 +1808,8 @@ fn a_placement_binds_the_worktree_git_names_and_refuses_another() {
     };
     assert_eq!(placement.proves(&work), Err(rerooted.clone()));
     std::fs::write(work.join(".git"), "not a gitfile\n").unwrap();
-    let refused = Placement::of(&root.join("tmp"), &work, unasked).unwrap_err();
+    let other = homed(&root.join("tmp"));
+    let refused = Placement::of(&other, &work, unasked).unwrap_err();
     let Misplaced::Ungitted { workdir, detail } = &refused else {
         panic!("not refused as ungitted: {refused}");
     };
@@ -1816,7 +1818,7 @@ fn a_placement_binds_the_worktree_git_names_and_refuses_another() {
         detail.starts_with("git rev-parse answered exit status: 128: "),
         "{detail}"
     );
-    assert!(!root.join("tmp").exists(), "nothing is made");
+    assert!(!other.path().exists(), "nothing is made");
     let words = (rerooted.to_string(), refused.to_string());
     let expected = (
         format!(
@@ -1858,10 +1860,10 @@ fn an_ancestor_replaced_before_its_open_is_judged_where_the_open_reached() {
         std::os::unix::fs::symlink(&to, at).unwrap();
     };
     opener::OPENING.set(Some(Box::new(linked)));
-    let asked = |_: &Path, rel: &str| Ok::<bool, std::convert::Infallible>(rel != "temp/hands/");
-    let refused = Placement::of(&outside.join("temp"), &work, asked).unwrap_err();
+    let asked = |_: &Path, rel: &str| Ok::<bool, std::convert::Infallible>(rel != "temp/");
+    let refused = Placement::temporary(&outside.join("temp"), &work, asked).unwrap_err();
     let unignored = Misplaced::Unignored {
-        root: work.join("temp").join(SESSIONS),
+        root: work.join("temp"),
         workdir: work.clone(),
     };
     assert_eq!(refused, unignored);
@@ -1879,7 +1881,7 @@ fn an_ancestor_replaced_before_its_open_is_judged_where_the_open_reached() {
 #[test]
 fn a_session_renamed_or_replaced_before_use_refuses_the_call() {
     let (_dir, root, work) = crate::hands::tests::fixture();
-    let placement = Placement::of(&root.join("tmp"), &work, unasked).unwrap();
+    let placement = Placement::of(&homed(&root), &work, unasked).unwrap();
     let session = Session::placed("test", &placement).unwrap();
     let published = session.path().to_path_buf();
     session.anchor().unwrap();

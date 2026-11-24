@@ -51,11 +51,10 @@ use namespace::workspace::Workspace;
 use namespace::{workspace::Boxed, Namespace, Profile};
 pub use overlay::{overlay_supported_with, OverlayWrites};
 pub use sealed::{drifted, seal, sealed_store, store_place, Sealed, SEALED_REACH, UNHIDDEN_STORE};
-pub use session::{
-    list_reapable_in_state, list_reapable_under, private_dir, reap_dead_sessions, reap_run_state,
-    run_state, unchanged, Anchor, Existing, Listed, Misplaced, Narrowed, Placement, Reaped,
-    RunState, Session, SessionError, Unanchored, RUN_STATE_ANCHORS, SEAT_SCRATCH,
-};
+#[rustfmt::skip] pub use session::{engine_home, list_reapable_keyed, reap_keyed, Keyed, StateKey, Unkeyed, RUN_STATES};
+#[rustfmt::skip] pub use session::{list_reapable_in_state, list_reapable_under, private_dir, reap_dead_sessions, reap_run_state};
+#[rustfmt::skip] pub use session::{run_state, unchanged, Anchor, Existing, Listed, Misplaced, Narrowed, Placement, Reaped};
+#[rustfmt::skip] pub use session::{RunState, Session, SessionError, Unanchored, RUN_STATE_ANCHORS, SEAT_SCRATCH};
 
 /// The boxed tool Brokkr serves. Claude Code names it `mcp__brokkr__workspace`.
 pub const SERVER_NAME: &str = "brokkr";

@@ -7,11 +7,12 @@
 use super::*;
 
 /// The probe over an adopter's Git worktree (decision 0083) whose run
-/// state `.brokkr/state` Git does not ignore refuses in the placement's own
-/// words, as a box that could not be built, and nothing is made there. The
-/// engine's TMPDIR is the process's, outside the worktree, so it is the run
-/// state that refuses, never the TMPDIR. The probe never reaches a
-/// bubblewrap.
+/// state `.brokkr/state` Git does not ignore places its session under that
+/// run state's root under the person's protected per-user root, never in
+/// the worktree (#1091 ar14, W2): no `hands` or `scratch` is made in
+/// `.brokkr/state`, and the root's session root stands. A HOME that names
+/// nothing the walk can reach refuses the probe in the walk's own words, as
+/// a box that could not be built.
 #[test]
 fn the_probes_session_is_placed_or_the_probe_refuses() {
     let dir = tempfile::tempdir().unwrap();
@@ -21,17 +22,24 @@ fn the_probes_session_is_placed_or_the_probe_refuses() {
     let mut init = Command::new("git");
     let init = init.args(["init", "-q"]).current_dir(&work).status();
     assert!(init.unwrap().success());
-    let probed = probe_in_box(&HandsSpec::default(), &work, "sh");
-    let root = work.join(".brokkr/state/hands");
-    let refused = format!(
-        "the box could not be built: hands session root '{}' resolves inside the worktree \
-         '{}' beneath no path Git ignores there, where a seat's change could include a session \
-         tree; keep the engine's run state outside the worktree or beneath an ignored path",
-        root.display(),
-        work.display()
+    crate::hands::HOME.set(dir.join("absent"));
+    let refused = probe_in_box(&HandsSpec::default(), &work, "sh");
+    let absent = brokkr_protocol::protected::Unprotected::Absent(dir.join("absent"));
+    let words = format!("the box could not be built: hands run state root: {absent}");
+    assert_eq!(refused, Err(words));
+    std::fs::create_dir(dir.join("home")).unwrap();
+    crate::hands::HOME.set(dir.join("home"));
+    // A box is built here or not; the placement stands before either.
+    let _probed = probe_in_box(&HandsSpec::default(), &work, "sh");
+    let state = work.join(".brokkr/state");
+    let keyed = brokkr_protocol::hands::Keyed::of(&dir.join("home"), &state);
+    assert!(
+        keyed.path().join("hands").is_dir(),
+        "the session root stands"
     );
-    assert_eq!(probed, Err(refused));
-    assert!(!work.join(".brokkr/state").exists(), "nothing is made");
+    for legacy in ["hands", "scratch"] {
+        assert!(!state.join(legacy).exists(), "no {legacy} in the worktree");
+    }
 }
 
 /// #1091 ar10, M1: doctor's probe box masks its run state's seat scratch
@@ -50,6 +58,9 @@ fn the_probes_box_masks_its_run_states_seat_scratch_roots_in_both_layouts() {
     for (folder, layout) in [(false, ".forge"), (true, ".brokkr/state")] {
         let dir = tempfile::tempdir().unwrap();
         let work = dir.path().canonicalize().unwrap().join("work");
+        let home = dir.path().canonicalize().unwrap().join("home");
+        std::fs::create_dir(&home).unwrap();
+        crate::hands::HOME.set(home);
         let made = if folder {
             work.join(".brokkr")
         } else {

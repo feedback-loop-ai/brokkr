@@ -56,6 +56,19 @@ pub(in crate::hands) fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     (dir, root, work)
 }
 
+/// The root of the run state `tmp` names under a HOME of the test's own,
+/// `tmp/home`, made (#1091 ar14, W2): no test's run-state root stands
+/// under the real HOME.
+pub(in crate::hands) fn homed(tmp: &Path) -> super::Keyed {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tmp.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    for made in [tmp, &home] {
+        std::fs::set_permissions(made, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    super::Keyed::of(&home, tmp)
+}
+
 /// The argv of a workspace box of `spec` over `work`, handed `artifacts`
 /// and built from `reach`, its private tree and its session under `dir`
 /// (the box makes them), no git identity and no bundle (U8a2c).

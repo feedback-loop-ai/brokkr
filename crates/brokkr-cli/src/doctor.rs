@@ -117,12 +117,12 @@ fn probe_in_box(spec: &HandsSpec, workdir: &Path, program: &str) -> Result<Optio
     } else {
         format!("{} --version", shell_quote(program))
     };
-    // Placed in the run state and handed its artifact root, as exec and
-    // serve are, so the box masks its seat scratch roots (#1091 ar10, M1).
-    let placed = crate::hands::placed("doctor", workdir);
+    // Placed and handed its artifact root as exec and serve are (#1091 ar10,
+    // M1), its reach sealed as it starts (U8a2c), under the person's HOME,
+    // which its run state's root stands under (#1091 ar14, W2).
+    let home = crate::hands::home();
+    let placed = crate::hands::placed("doctor", workdir, &home);
     let (session, artifacts) = placed.map_err(|e| unbuilt(e.to_string()))?;
-    // Doctor admits nothing, so it seals its own reach as it starts (U8a2c).
-    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
     let reach = seal(spec, &home, workdir, &git_facts(workdir), None);
     let (root, at) = (&artifacts, &session);
     match execute(spec, workdir, root, &reach, at, &command, PROBE_TIMEOUT) {

@@ -141,6 +141,10 @@ pub fn step(
         .then_some(())
         .ok_or_else(|| Unprotected::Home(at.to_path_buf()))?;
     if make && mkdirat(parent, name, Mode::RWXU).is_ok() {
+        // What the walk made is set to 0700 through a no-follow handle, so
+        // a umask that masks the owner's bits leaves it enterable (#1091
+        // ar14, W2); one that stood is judged as it stands.
+        crate::tree::set_dir_mode(parent, name).map_err(unopened)?;
         synced(parent).map_err(unopened)?;
     }
     let held = match openat(parent, name, directory(), Mode::empty()) {

@@ -920,6 +920,8 @@ fn a_host_only_dialect_tool_is_unreachable_in_the_gate_box() {
     // An adopter's folder (0083): the probe's run state is `.brokkr/state`.
     let work = dir.path().join("work");
     std::fs::create_dir_all(work.join(".brokkr")).unwrap();
+    // Its root stands under the test's own HOME (#1091 ar14, W2).
+    crate::hands::HOME.set(dir.path().canonicalize().unwrap().join("home"));
 
     // The host PATH finds the fixture, which is the reading doctor used to
     // take and report as green. PATH is prepended, never replaced, and

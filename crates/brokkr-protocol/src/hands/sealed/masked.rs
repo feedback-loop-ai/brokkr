@@ -1,14 +1,17 @@
-//! The run state's seat scratch roots, masked from every workspace box
-//! (#1091 ar8, P1). Every session tree, call scratch, overlay layer and
-//! unboxed seat tree stands only below the engine's run-state anchor, in
-//! [`SESSIONS`] and [`SEAT_SCRATCH`], a chain the engine owns at 0700. A
-//! library's `.forge` and an adopter's `.brokkr/state` inside its
-//! repository lie in the worktree the box binds read-write, so a seat could
-//! create, rename or remove entries there. The box answers that: each root
-//! the worktree or a read-write bind shows is covered by an empty 0700 tmpfs
-//! once every writable mount and pin is made, so a seat sees and changes
-//! only that tmpfs, and the mount point itself cannot be renamed or removed
-//! from inside the box. The anchor above them is pinned already: the
+//! A run state's legacy seat scratch roots, masked from every workspace box
+//! (#1091 ar8, P1; ar14, W2). Every session tree, call scratch, overlay
+//! layer and unboxed seat tree stands under the engine's protected
+//! per-user root now, `HOME/.local/state/brokkr/run-states/<key>/`, which
+//! no box's writable view may hold (sealed.rs's `unkept`). An engine before
+//! #1091 ar14 left them in [`SESSIONS`] and [`SEAT_SCRATCH`] at the run
+//! state's anchor, a library's `.forge` or an adopter's `.brokkr/state`,
+//! inside the worktree the box binds read-write, where a seat could create,
+//! rename or remove entries. The box answers those trees: each of its own
+//! run state's legacy roots the worktree or a read-write bind shows is
+//! covered by an empty 0700 tmpfs once every writable mount and pin is
+//! made, so a seat sees and changes only that tmpfs, and the mount point
+//! itself cannot be renamed or removed from inside the box. The anchor
+//! above them is pinned already: the
 //! artifact root beside them is held read-only, and every directory between
 //! the worktree and it is a mount of its own (U8a). A writable bind lying in
 //! a root refuses before anything is mounted, and one holding the anchor is
@@ -23,7 +26,9 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use super::super::namespace::{namespace_path, Namespace};
-use super::super::session::{run_state, Placed, RUN_STATE_ANCHORS, SEAT_SCRATCH, SESSIONS};
+use super::super::session::{
+    run_state, Placed, StateKey, RUN_STATE_ANCHORS, SEAT_SCRATCH, SESSIONS,
+};
 use super::BindRefused;
 
 /// The roots a box masks, as each resolves: one that does not stand is
@@ -45,15 +50,6 @@ pub(in crate::hands) enum Unmasked {
          roots can be masked from it"
     )]
     Stateless,
-    /// A seat scratch root of its run state is absent, is not a directory
-    /// at its own name, or does not resolve, so it cannot be masked; the
-    /// box is never built with it unmasked (#1091 ar10, M2).
-    #[error(
-        "hands box: the run state's seat scratch root '{}' cannot be masked: {cause}; no box is \
-         built with it unmasked",
-        root.display()
-    )]
-    Unresolved { root: PathBuf, cause: String },
     /// A writable view shows a run-state seat scratch root that is not one
     /// of this box's own masked roots: another run state's, at a library's
     /// `.forge` or an adopter's `.brokkr/state`, or one the view lies in.
@@ -151,19 +147,6 @@ fn directories(view: &Path, dir: &Path) -> Result<Vec<PathBuf>, Unmasked> {
     Ok(found)
 }
 
-/// The seat scratch root `root` of a run state its placement resolved: a
-/// directory standing at its own name, never through a link, or refused
-/// ([`Unmasked::Unresolved`]). The run state is the placement's own
-/// resolution, so the root's path is the one every mount is judged by.
-fn standing(root: PathBuf) -> Result<PathBuf, Unmasked> {
-    let cause = match std::fs::symlink_metadata(&root) {
-        Ok(found) if found.is_dir() => return Ok(root),
-        Ok(_) => "it is not a directory".to_string(),
-        Err(cause) => cause.to_string(),
-    };
-    Err(Unmasked::Unresolved { root, cause })
-}
-
 /// Where a box takes its masks from (#1091 ar10, M1): every production
 /// box from its session's placement; only the seams that name their own
 /// session by path and place none (`execute_in`, `run_boxed_in`) from the
@@ -187,14 +170,41 @@ impl Masks<'_> {
 }
 
 impl Masked {
-    /// The seat scratch roots of the run state `placed` proved and made
-    /// them in, where its session was placed (#1091 ar10, M1): never the
+    /// The legacy seat scratch roots of the worktree `placed` proved its
+    /// session's placement against (#1091 ar10, M1; ar14, W2): never the
     /// artifact root's parent, which is no proof of where the session
     /// stands. A session placed nowhere, or in no run state, refuses
     /// ([`Unmasked::Stateless`]).
     fn of(placed: Option<&Placed>) -> std::io::Result<Masked> {
-        let state = placed.and_then(Placed::state).ok_or(Unmasked::Stateless);
-        Masked::at(state.map_err(std::io::Error::other)?)
+        let legacy = placed.and_then(Placed::legacy).ok_or(Unmasked::Stateless);
+        let (worktree, key) = legacy.map_err(std::io::Error::other)?;
+        Ok(Masked::legacy(worktree, key))
+    }
+
+    /// The seat scratch roots at the layout positions of `worktree`, its
+    /// `.forge` and `.brokkr/state`, of the run state `key` names, each that
+    /// stands there as a directory at its own canonical name: trees an
+    /// engine before #1091 ar14 left in the worktree, which no engine makes
+    /// there now, for a run state's hands and scratch stand under the
+    /// engine's protected per-user root, which no box's writable view may
+    /// hold (sealed.rs's `unkept`). Another run state's are not this box's
+    /// to mask, and the walk refuses them ([`Masked::alone`]). One that is
+    /// absent is shown by no mount and needs no mask; one reached through
+    /// a link is not at its name, and the walk refuses it where a view
+    /// shows it at a layout position.
+    fn legacy(worktree: &Path, key: &StateKey) -> Masked {
+        let anchors = RUN_STATE_ANCHORS
+            .iter()
+            .map(|anchor| (anchor.iter()).fold(worktree.to_path_buf(), |at, name| at.join(name)));
+        let anchors = anchors.filter(|anchor| StateKey::of(anchor) == *key);
+        let roots = anchors.flat_map(|state| [SESSIONS, SEAT_SCRATCH].map(|root| state.join(root)));
+        let standing = |root: &PathBuf| {
+            let canonical = std::fs::canonicalize(root).is_ok_and(|found| found == *root);
+            canonical && std::fs::symlink_metadata(root).is_ok_and(|found| found.is_dir())
+        };
+        Masked {
+            roots: roots.filter(standing).collect(),
+        }
     }
 
     /// The seat scratch roots of the run state the artifact root
@@ -210,19 +220,6 @@ impl Masked {
         let roots = [SESSIONS, SEAT_SCRATCH].map(|root| std::fs::canonicalize(state.join(root)));
         Ok(Masked {
             roots: roots.into_iter().flatten().collect(),
-        })
-    }
-
-    /// The seat scratch roots of the run state `state`, as each resolves:
-    /// every one, or the box refuses (#1091 ar10, M2). A root that is
-    /// absent, is not a directory standing at its own name, or does not
-    /// resolve is never dropped from the set, which would build the box
-    /// with that root unmasked ([`Unmasked::Unresolved`]).
-    fn at(state: &Path) -> std::io::Result<Masked> {
-        let roots = [SESSIONS, SEAT_SCRATCH].map(|root| standing(state.join(root)));
-        let roots = roots.into_iter().collect::<Result<_, _>>();
-        Ok(Masked {
-            roots: roots.map_err(std::io::Error::other)?,
         })
     }
 

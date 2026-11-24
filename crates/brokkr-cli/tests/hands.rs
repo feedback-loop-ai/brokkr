@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
-use crate::engine::{brokkr_in, dead_pid};
+use crate::engine::{brokkr_in, dead_pid, home_in};
 
 fn brokkr_bin() -> &'static str {
     env!("CARGO_BIN_EXE_brokkr")
@@ -35,13 +35,17 @@ fn reach_of(spec: &brokkr_protocol::hands::HandsSpec, home: &Path, work: &Path) 
     serde_json::to_string(&seal(spec, home, work, &git_facts(work), None)).unwrap()
 }
 
-/// [`reach_of`] the default box, its HOME beside the worktree.
+/// [`reach_of`] the default box, its HOME beside the worktree, the test's
+/// own and made ([`home_in`]): the run state's root stands under it
+/// (#1091 ar14, W2).
 fn reach(work: &Path) -> String {
-    reach_of(
-        &Default::default(),
-        &work.parent().unwrap().join("home"),
-        work,
-    )
+    reach_of(&Default::default(), &home_in(work.parent().unwrap()), work)
+}
+
+/// The root of the run state `state` under the HOME [`reach`] seals beside
+/// the worktree `tmp/work` (#1091 ar14, W2).
+fn keyed(tmp: &Path, state: &Path) -> brokkr_protocol::hands::Keyed {
+    brokkr_protocol::hands::Keyed::of(&home_in(tmp), state)
 }
 
 /// Ask the boundary itself, quietly, before a test claims it can build a box.
@@ -140,9 +144,10 @@ fn pinged(server: &mut std::process::Child) {
 }
 
 /// The session root of the run state `tmp/state` that [`serving`] hands
-/// its server, where every session tree stands (#1091 ar8, P1).
+/// its server, where every session tree stands: its root's, under the
+/// HOME its reach seals (#1091 ar8, P1; ar14, W2).
 fn sessions(tmp: &Path) -> PathBuf {
-    tmp.join("state/hands")
+    keyed(tmp, &tmp.join("state")).path().join("hands")
 }
 
 /// A `hands serve` whose temporary directory is `tmp`, answering: its
@@ -339,7 +344,10 @@ fn a_server_killed_under_umask_777_has_its_tree_reaped_at_the_next_start() {
 fn a_start_in_a_rejected_run_state_leaves_its_trees_and_their_modes() {
     use std::os::unix::fs::PermissionsExt;
     let tmp = tempfile::tempdir().unwrap();
-    let state = tmp.path().join("state");
+    // The run state's root, under the test's HOME, made by the walk.
+    let root = keyed(tmp.path(), &tmp.path().join("state"));
+    root.anchor().unwrap();
+    let state = root.path();
     let (sessions, work) = (sessions(tmp.path()), tmp.path().join("work"));
     std::fs::create_dir_all(&work).unwrap();
     let uuid = "123e4567-e89b-12d3-a456-426614174000";
@@ -347,7 +355,7 @@ fn a_start_in_a_rejected_run_state_leaves_its_trees_and_their_modes() {
     std::fs::create_dir_all(&tree).unwrap();
     unheld(&tree);
     std::fs::write(state.join("scratch"), "").unwrap();
-    artifact_root(&state);
+    artifact_root(&tmp.path().join("state"));
     mode(&sessions, 0o755);
     mode(&tree, 0o500);
     let started = started_in(tmp.path());
@@ -872,8 +880,11 @@ fn boxed_verify_seat_reports_pass_and_quotes_a_real_failure() {
     let work = verifier_workspace();
     let artifacts = artifact_root(work.path());
     let parsed = brokkr_protocol::hands::HandsSpec::parse(&serde_json::from_str(&spec).unwrap());
-    // Sealed under the operator's HOME, which its toolchain binds name.
-    let sealed = reach_of(&parsed.unwrap(), Path::new(&home), work.path());
+    // Its toolchain binds name the operator's HOME by absolute path; the
+    // reach seals a HOME of the test's own, which the run state's root
+    // stands under, never the operator's (#1091 ar14, W2).
+    let homes = tempfile::tempdir().unwrap();
+    let sealed = reach_of(&parsed.unwrap(), &home_in(homes.path()), work.path());
     for (failing, expected) in [(false, "pass"), (true, "fail")] {
         if failing {
             std::fs::write(work.path().join("FAIL"), "fail this named test\n").unwrap();
@@ -1395,7 +1406,10 @@ fn verb_in_state(verb: &str, work: &Path, state: &Path, dir: &Path) -> std::proc
         "--artifacts",
         root_arg,
     ]);
-    command.args(["--reach", &reach(work)]);
+    command.args([
+        "--reach",
+        &reach_of(&Default::default(), &home_in(dir), work),
+    ]);
     if verb == "exec" {
         command.args(["--", "true"]);
     }
@@ -1403,42 +1417,36 @@ fn verb_in_state(verb: &str, work: &Path, state: &Path, dir: &Path) -> std::proc
     command.stdin(Stdio::null()).output().unwrap()
 }
 
-/// The words a placement inside `work`, its session root `root`, beneath
-/// no ignored path, is refused with, as the binary prints them.
-fn unignored(root: &Path, work: &Path) -> String {
-    format!(
-        "error: hands session root '{}' resolves inside the worktree '{}' beneath no path Git \
-         ignores there, where a seat's change could include a session tree; keep the engine's \
-         run state outside the worktree or beneath an ignored path\n",
-        root.display(),
-        work.display()
-    )
-}
-
-/// #1091 ar3, G4, as ar8 places it: `hands serve` whose run state is an
-/// unignored directory of its worktree refuses before any session entry
-/// exists: no session root, staged tree or `.owner.lock` is made, and
-/// `git status --porcelain` stays empty.
+/// #1091 ar3, G4; ar14, W2: `hands serve` whose run state is an unignored
+/// directory of its worktree places its session under that run state's
+/// root under the engine's protected per-user root, never in the worktree:
+/// no session root, staged tree or `.owner.lock` is made in it, and `git
+/// status --porcelain` stays empty. Removal control: put the session back
+/// under `<state>/hands`, and the placement is refused as unignored.
 #[test]
-fn serve_with_an_unignored_run_state_in_its_worktree_refuses_before_any_session_entry() {
+fn serve_with_an_unignored_run_state_in_its_worktree_places_its_session_outside_it() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path().canonicalize().unwrap();
     let work = repository(&dir, "", &[]);
-    refused_unignored(&work, &work.join("state"), &work, &dir);
+    served_outside(&work, &work.join("state"), &work, &dir);
 }
 
 /// `hands serve --workdir <workdir>` in the run state `state`, inside the
-/// worktree `work` beneath no ignored path: refused (exit 1) in the
-/// placement's words, no session root made, `work`'s porcelain empty.
-fn refused_unignored(workdir: &Path, state: &Path, work: &Path, dir: &Path) {
+/// worktree `work` beneath no ignored path, its stdin closed: it served and
+/// ended, its session made and removed under the run state's root under the
+/// HOME its reach seals, none in `state`, and `work`'s porcelain empty.
+fn served_outside(workdir: &Path, state: &Path, work: &Path, dir: &Path) {
     let served = verb_in_state("serve", workdir, state, dir);
-    assert_eq!(served.status.code(), Some(1));
-    let root = state.canonicalize().unwrap().join("hands");
+    assert!(served.status.success(), "{served:?}");
+    let root = keyed(dir, &state.canonicalize().unwrap())
+        .path()
+        .join("hands");
     assert_eq!(
-        String::from_utf8_lossy(&served.stderr),
-        unignored(&root, work)
+        std::fs::read_dir(&root).unwrap().count(),
+        0,
+        "made and removed"
     );
-    assert!(!root.exists(), "nothing is made");
+    assert!(!state.join("hands").exists(), "nothing in the worktree");
     assert_eq!(porcelain(work, dir), "");
 }
 
@@ -1465,52 +1473,42 @@ fn a_run_state_in_a_worktree_git_cannot_read_refuses_in_gits_words() {
     assert!(!state.join("hands").exists(), "nothing is made");
 }
 
-/// #1091 ar3, G4: a run state spelled `beside/../work/new-state`, `beside`
-/// standing, is judged where it resolves, inside the worktree, and `hands
-/// exec` refuses with nothing made.
+/// #1091 ar3, G4; ar14, W2: a run state spelled
+/// `beside/../work/new-state`, `beside` standing, is a name for its key,
+/// and `hands serve` places its session with nothing made in the worktree.
 #[test]
-fn a_run_state_through_dotdot_into_the_worktree_refuses_with_nothing_made() {
+fn a_run_state_through_dotdot_into_the_worktree_makes_nothing_there() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path().canonicalize().unwrap();
     let work = repository(&dir, "", &[]);
     std::fs::create_dir(dir.join("beside")).unwrap();
     let state = dir.join("beside/../work/new-state");
-    let ran = verb_in_state("exec", &work, &state, &dir);
-    assert_eq!(ran.status.code(), Some(1));
-    let refused = unignored(&work.join("new-state/hands"), &work);
-    assert_eq!(String::from_utf8_lossy(&ran.stderr), refused);
-    assert!(!work.join("new-state/hands").exists(), "nothing is made");
-    assert_eq!(porcelain(&work, &dir), "");
+    served_outside(&work, &state, &work, &dir);
 }
 
-/// #1091 ar3, G4: no path is admitted by its name. In an adopter's layout
-/// (decision 0083), `.forge` tracked and `.brokkr/state` ignored, a run
-/// state `.forge` refuses while `.brokkr/state` is admitted, and one
-/// outside the worktree is admitted too: each admitted server answers with
-/// its session tree in that run state's session root, and the worktree
-/// reads clean.
+/// #1091 ar3, G4; ar14, W2: no run state's session stands in the worktree,
+/// whatever Git ignores. In an adopter's layout (decision 0083), `.forge`
+/// tracked and `.brokkr/state` ignored, each, and one outside the worktree
+/// too, answers with its session tree in its root under the protected
+/// per-user root, and the worktree reads clean.
 #[test]
-fn a_run_state_in_the_worktree_is_admitted_only_beneath_what_git_ignores() {
+fn every_run_states_session_stands_outside_the_worktree_whatever_git_ignores() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path().canonicalize().unwrap();
     let work = repository(&dir, "/.brokkr/state/\n", &[".forge/keep"]);
-    let forge = work.join(".forge");
-    let served = verb_in_state("serve", &work, &forge, &dir);
-    let root = forge.join("hands");
-    assert_eq!(
-        String::from_utf8_lossy(&served.stderr),
-        unignored(&root, &work)
-    );
-    assert!(!root.exists(), "nothing is made");
-    for state in [work.join(".brokkr/state"), dir.join("outside")] {
+    for state in [
+        work.join(".forge"),
+        work.join(".brokkr/state"),
+        dir.join("outside"),
+    ] {
         serves_clean(&work, &state, &dir.join("engine-tmp"), &dir);
     }
 }
 
 /// `hands serve` over `work` in the run state `state`, its engine's
-/// TMPDIR `tmp`, answers with its one session tree in the run state's
-/// session root and none under `tmp`, the worktree reading clean, and ends
-/// cleanly.
+/// TMPDIR `tmp`, answers with its one session tree in the session root of
+/// the run state's root under the HOME its reach seals and none under
+/// `tmp`, the worktree reading clean, and ends cleanly.
 fn serves_clean(work: &Path, state: &Path, tmp: &Path, dir: &Path) {
     let artifacts = artifact_root(state);
     std::fs::create_dir_all(tmp).unwrap();
@@ -1521,7 +1519,7 @@ fn serves_clean(work: &Path, state: &Path, tmp: &Path, dir: &Path) {
         "--artifacts",
         artifacts.to_str().unwrap(),
         "--reach",
-        &reach(work),
+        &reach_of(&Default::default(), &home_in(dir), work),
     ]);
     let server = own_git_rules(server.env("TMPDIR", tmp), dir);
     let mut server = server
@@ -1530,8 +1528,12 @@ fn serves_clean(work: &Path, state: &Path, tmp: &Path, dir: &Path) {
         .spawn()
         .unwrap();
     pinged(&mut server);
-    let trees = std::fs::read_dir(state.join("hands")).unwrap().count();
+    let root = keyed(dir, &state.canonicalize().unwrap())
+        .path()
+        .join("hands");
+    let trees = std::fs::read_dir(root).unwrap().count();
     assert_eq!(trees, 1, "{}: its session tree", state.display());
+    assert!(!state.join("hands").exists(), "{}", state.display());
     let after = std::fs::read_dir(tmp).unwrap().count();
     assert_eq!(after, before, "nothing under TMPDIR {}", tmp.display());
     assert_eq!(porcelain(work, dir), "", "{}", state.display());
@@ -1558,32 +1560,29 @@ fn an_engine_tmpdir_under_an_ignored_part_of_the_worktree_holds_no_session_tree(
     );
 }
 
-/// #1091 ar4, A5, the adversarial position's case: the proof is against
-/// the Git worktree that contains the workdir, not the workdir as given.
-/// `hands serve --workdir <repo>/subdir` with its run state `<repo>/state`,
-/// no ignore rule, refuses before any entry, in the worktree's words, and
-/// `git status` at the repository root shows nothing.
+/// #1091 ar4, A5, the adversarial position's case; ar14, W2: `hands serve
+/// --workdir <repo>/subdir` with its run state `<repo>/state`, no ignore
+/// rule, places its session outside the worktree, and `git status` at the
+/// repository root shows nothing.
 #[test]
-fn a_run_state_beside_a_subdirectory_workdir_in_its_worktree_refuses_with_nothing_made() {
+fn a_run_state_beside_a_subdirectory_workdir_in_its_worktree_makes_nothing_there() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path().canonicalize().unwrap();
     let work = repository(&dir, "", &["subdir/keep"]);
-    refused_unignored(&work.join("subdir"), &work.join("state"), &work, &dir);
+    served_outside(&work.join("subdir"), &work.join("state"), &work, &dir);
 }
 
-/// #1091 ar7, B2: the worktree is Git's own answer, not the first `.git`
-/// entry a walk meets. A stray, empty `.git` directory in a subdirectory
-/// of the checkout, the workdir there and the run state `<repo>/state`
-/// with no ignore rule: a marker walk would name the subdirectory the
-/// worktree and admit the run state beside it; Git names the checkout, and
-/// `hands serve` refuses before any entry, `git status` showing nothing.
+/// #1091 ar7, B2; ar14, W2: a stray, empty `.git` directory in a
+/// subdirectory of the checkout, the workdir there and the run state
+/// `<repo>/state` with no ignore rule: `hands serve` places its session
+/// outside the worktree, `git status` showing nothing.
 #[test]
 fn a_stray_git_entry_in_a_subdirectory_does_not_stand_for_the_worktree() {
     let dir = tempfile::tempdir().unwrap();
     let dir = dir.path().canonicalize().unwrap();
     let work = repository(&dir, "", &["sub/keep"]);
     std::fs::create_dir(work.join("sub/.git")).unwrap();
-    refused_unignored(&work.join("sub"), &work.join("state"), &work, &dir);
+    served_outside(&work.join("sub"), &work.join("state"), &work, &dir);
 }
 
 /// #1091 ar7, B2: the same stray entry, the run state beneath a path the

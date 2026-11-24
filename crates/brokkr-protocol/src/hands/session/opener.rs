@@ -24,8 +24,8 @@ use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 use thiserror::Error;
 
-use super::placement::{Misplaced, RUN_STATE_ANCHORS, SESSIONS};
-use super::{said, Anchor, DESCEND, SEAT_SCRATCH};
+use super::placement::{Misplaced, RUN_STATE_ANCHORS};
+use super::{said, Anchor, DESCEND};
 
 /// A run state as its layout names it (#1091 ar13, O1): the repository's
 /// root, trusted as named, the names from it down to the run state's
@@ -117,22 +117,6 @@ impl RunState {
             }
         }
         rest.extend(between);
-        Ok((held, standing, rest))
-    }
-
-    /// [`RunState::chain`], and, where the run state's parent stands, the
-    /// run state and its seat scratch roots each looked at as they stand at
-    /// their own names ([`anchored`]): what placement holds (#1091 ar12, H1).
-    pub(super) fn reached(&self) -> Result<Reached, Misplaced> {
-        let (held, standing, rest) = self.chain()?;
-        if rest.is_empty() {
-            anchored(
-                held.as_fd(),
-                &self.name,
-                &standing.join(&self.name),
-                &self.path,
-            )?;
-        }
         Ok((held, standing, rest))
     }
 
@@ -249,27 +233,6 @@ pub(super) fn descended(at: BorrowedFd<'_>, name: &OsStr) -> Result<Option<Owned
     }
     let flags = DESCEND | OFlags::NOFOLLOW;
     rustix::fs::openat(at, name, flags, Mode::empty()).map(Some)
-}
-
-/// The run state `name` in its held parent `at`, at `state`, and its two
-/// seat scratch roots, each looked at where it stands, following no link:
-/// a link at any refuses ([`Misplaced::Linked`]). What is absent is the
-/// walk's to make, and what is no directory its to refuse.
-fn anchored(at: BorrowedFd<'_>, name: &OsStr, state: &Path, named: &Path) -> Result<(), Misplaced> {
-    let held = match descended(at, name) {
-        Ok(Some(held)) => held,
-        Ok(None) | Err(Errno::NOTDIR) => return Ok(()),
-        Err(errno) => return Err(refused(named, state, errno)),
-    };
-    for root in [SESSIONS, SEAT_SCRATCH] {
-        let found = rustix::fs::statat(&held, root, rustix::fs::AtFlags::SYMLINK_NOFOLLOW);
-        if found.is_ok_and(|found| {
-            rustix::fs::FileType::from_raw_mode(found.st_mode) == rustix::fs::FileType::Symlink
-        }) {
-            return Err(refused(named, &state.join(root), Errno::LOOP));
-        }
-    }
-    Ok(())
 }
 
 /// The refusal for the run state `named`, met at `at` with `errno`: a link

@@ -224,6 +224,11 @@ pub(super) fn set_inline_resume(
 pub(super) fn engine(body: SeatBody) -> (tempfile::TempDir, Engine) {
     let dir = tempfile::tempdir().unwrap();
     std::fs::create_dir(dir.path().join("work")).unwrap();
+    // #1091 ar14, W2: the engine's HOME is the test's own, so its run
+    // state's root never stands under the real HOME.
+    let home = dir.path().canonicalize().unwrap().join("home");
+    std::fs::create_dir(&home).unwrap();
+    super::seat_tree::HOME.set(Some(home));
     let store = Store::open(&dir.path().join("forge.db")).unwrap();
     let engine = Engine::start(
         store,

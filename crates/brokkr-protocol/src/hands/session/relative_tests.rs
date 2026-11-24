@@ -126,7 +126,7 @@ fn a_placement_whose_open_is_renamed_before_its_name_is_held_refuses() {
     let unasked = |_: &Path, _: &str| -> Result<bool, std::convert::Infallible> {
         unreachable!("refused before Git is asked")
     };
-    let refused = Placement::of(&outside.join("state"), &work, unasked).unwrap_err();
+    let refused = Placement::temporary(&outside.join("state"), &work, unasked).unwrap_err();
     let unresolved = Misplaced::Unresolved {
         path: outside.join("state"),
         cause: said(Errno::NOENT).to_string(),
@@ -281,24 +281,18 @@ fn a_tree_is_unsealed_only_once_its_owner_is_dead_and_its_lock_free() {
 #[test]
 fn a_placed_reap_follows_no_link_to_its_session_root() {
     let (_dir, root, work) = crate::hands::tests::fixture();
-    let (state, elsewhere) = (root.join("state"), root.join("elsewhere"));
-    for made in [&state, &elsewhere] {
-        std::fs::create_dir(made).unwrap();
-    }
+    let elsewhere = root.join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
     let tree = tests::unheld(&elsewhere, "serve", &tests::dead_pid().to_string());
     let outside = |_: &Path, _: &str| -> Result<bool, std::convert::Infallible> {
         unreachable!("a run state outside the worktree asks Git nothing")
     };
-    // The link is put there once the start is placed: placed through it,
-    // the start is refused first (#1091 ar12, H1).
-    let placement = Placement::of(&state, &work, outside).unwrap();
+    // The link is put in the run state's root once the start is placed.
+    let keyed = crate::hands::tests::homed(&root);
+    let placement = Placement::of(&keyed, &work, outside).unwrap();
+    let state = keyed.path();
+    std::fs::create_dir(state.join(SEAT_SCRATCH)).unwrap();
     std::os::unix::fs::symlink(&elsewhere, state.join(SESSIONS)).unwrap();
-    let linked = Misplaced::Linked {
-        state: state.clone(),
-        at: state.join(SESSIONS),
-    };
-    let replaced = Placement::of(&state, &work, outside).map(|_| ());
-    assert_eq!(replaced, Err(linked));
     // A link opened as a directory without following it: ENOTDIR on
     // Linux, ELOOP elsewhere (unmeasured here).
     #[cfg(target_os = "linux")]

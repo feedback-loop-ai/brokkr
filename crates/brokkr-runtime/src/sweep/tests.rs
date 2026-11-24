@@ -19,7 +19,7 @@ use std::process::Command;
 
 use brokkr_core::ending::Ending;
 use brokkr_core::envelope::{EventEnvelope, EventType};
-use brokkr_protocol::hands::Listed;
+use brokkr_protocol::hands::{Keyed, Listed};
 use brokkr_protocol::tree::{self, TreeError};
 use brokkr_store::{Store, Swept as Closed};
 use serde_json::{json, Value};
@@ -1030,6 +1030,50 @@ fn state_hands_tree(state: &Path) -> PathBuf {
     tree
 }
 
+/// The root of the run state `at` names under a HOME of the test's own,
+/// `at/home`, made 0700 (#1091 ar14, W2).
+fn homed(at: &Path) -> Keyed {
+    let home = at.canonicalize().unwrap().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    Keyed::of(&home, at)
+}
+
+/// #1091 ar14, W2: the sweep and its dry run see the session root of the
+/// workspace's run state's root under the protected per-user root, where
+/// every box's session stands. A dead owner's free tree there is listed
+/// with its size by the dry run, which removes nothing, and removed and
+/// recorded as hands by the pass. Removal control: drop the root's half
+/// (`reap_keyed` and `list_reapable_keyed` out of `pass_hands` and
+/// `plan_with`), and the dry run lists nothing and the pass removes
+/// nothing.
+#[test]
+fn the_sweep_and_its_dry_run_see_the_run_states_root_under_the_protected_root() {
+    let mut fixture = Fixture::new();
+    let keyed = homed(&fixture.tmp);
+    keyed.anchor().unwrap();
+    let tree = state_hands_tree(&keyed.path());
+    let freed = bytes(&tree);
+    let state = Some((fixture.tmp.as_path(), &keyed));
+
+    let planned = plan(&fixture.store, state).unwrap();
+    assert!(tree.exists());
+    let listed = planned
+        .removed()
+        .iter()
+        .map(|found| (&found.path, found.bytes));
+    assert_eq!(listed.collect::<Vec<_>>(), [(&tree, Some(freed))]);
+
+    let held = crate::dispatch::take_dispatch(&mut fixture.store);
+    let held = held.unwrap().unwrap();
+    let swept = pass_in(&mut fixture.store, &held, state).unwrap();
+    assert!(!tree.exists());
+    assert_eq!(removed(&swept).bytes, Some(freed));
+    let sweeps = fixture.store.tree_sweeps().unwrap();
+    let recorded = sweeps.iter().map(|row| (row.kind, &row.path));
+    assert_eq!(recorded.collect::<Vec<_>>(), [(Closed::Hands, &tree)]);
+}
+
 /// #1091 ar11, R3: the sweep and its dry run see the journal's run
 /// state's session root, where every box's session stands, beside the
 /// engine's temporary directory. A dead owner's free tree there is listed
@@ -1045,8 +1089,8 @@ fn the_sweep_and_its_dry_run_see_the_run_states_session_root() {
     let mut fixture = Fixture::new();
     let tree = state_hands_tree(&fixture.tmp);
     let freed = bytes(&tree);
-    let state = Some(fixture.tmp.clone());
-    let state = state.as_deref();
+    let keyed = homed(&fixture.tmp);
+    let state = Some((fixture.tmp.as_path(), &keyed));
 
     let planned = plan(&fixture.store, state).unwrap();
     assert!(tree.exists());

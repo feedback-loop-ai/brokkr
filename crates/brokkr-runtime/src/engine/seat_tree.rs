@@ -9,9 +9,8 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use brokkr_protocol::hands::{
-    private_dir, Anchor, Existing, HandsSpec, Misplaced, RunState, Unanchored,
-};
+use brokkr_protocol::hands::{private_dir, Anchor, Existing, HandsSpec, Keyed};
+use brokkr_protocol::protected::Unprotected;
 use brokkr_store::StoreError;
 use thiserror::Error;
 
@@ -67,14 +66,15 @@ pub(super) enum Unready {
         path: PathBuf,
         mode: u32,
     },
-    /// The run's state cannot be reached by the one opener, following no
-    /// link from its repository's root (#1091 ar13, O1): a link on its
-    /// chain, or a name there that does not resolve. Nothing is made.
+    /// The run state's root under the engine's protected per-user root
+    /// cannot be reached by the protected walk (#1091 ar14, W2): a link,
+    /// a component another user owns or someone else may write, or a HOME
+    /// that names none. Nothing is made below it.
     #[error("the seat tree for attempt '{attempt}' is not placed: {cause}")]
-    Misplaced {
+    Unprotected {
         attempt: String,
         #[source]
-        cause: Misplaced,
+        cause: Unprotected,
     },
     /// What stands at a private directory's path just before the spawn is
     /// not the directory made and checked there: the seat would be handed
@@ -110,44 +110,19 @@ fn kept(anchor: &Anchor, below: &Path) -> std::io::Result<OwnedFd> {
     private_dir(anchor, below, Existing::Keep)
 }
 
-#[cfg(test)]
-thread_local! {
-    /// What [`anchored`] reported, for a test to read.
-    pub(super) static REPORTED: std::cell::RefCell<Vec<String>> =
-        const { std::cell::RefCell::new(Vec::new()) };
-}
-
-/// The run's state opened as the walk's anchor (#1091 ar4) by the one
-/// opener (#1091 ar13, O1: [`RunState::anchor`]): reached from its
-/// repository's root following no link, so a link at `.brokkr` refuses
-/// ([`Unready::Misplaced`]) before anything is made; checked as
-/// every directory below it is, made at 0700 where a fresh folder has none
-/// yet, and refused where another user owns it. One the engine owns that
-/// group or other may write, as Ubuntu's umask 002 leaves `.forge` or
-/// `.brokkr/state`, is narrowed through its descriptor by removing only
-/// those bits, and the narrowing is reported here, once, on the engine's
-/// stderr: the one place this module reaches the operator without a
-/// journal event of its own.
-fn anchored(attempt: &str, anchor: &Path) -> Result<Anchor, Unready> {
-    let opened = RunState::of(anchor).map_err(Unanchored::Misplaced);
-    let opened = opened.and_then(|state| state.anchor());
-    let opened = opened.map_err(|refused| match refused {
-        Unanchored::Misplaced(cause) => Unready::Misplaced {
-            attempt: attempt.to_string(),
-            cause,
-        },
-        Unanchored::Unmade(cause) => Unready::Unmade {
-            attempt: attempt.to_string(),
-            path: anchor.to_path_buf(),
-            cause,
-        },
-    })?;
-    if let Some(narrowed) = opened.narrowed() {
-        eprintln!("{narrowed}");
-        #[cfg(test)]
-        REPORTED.with_borrow_mut(|lines| lines.push(narrowed.to_string()));
-    }
-    Ok(opened)
+/// The run state's root under the engine's protected per-user root,
+/// `HOME/.local/state/brokkr/run-states/<key>/`, opened as the walk's
+/// anchor (#1091 ar14, W2: [`Keyed::anchor`]): reached by the protected
+/// walk from `/`, every component judged and none followed through a link,
+/// and made the engine's alone at 0700 where absent. Nothing of the
+/// worktree is opened, so a link a boxed seat plants on the run state's
+/// chain there moves nothing; a refusal is typed
+/// ([`Unready::Unprotected`]) before anything is made below the root.
+fn anchored(attempt: &str, keyed: &Keyed) -> Result<Anchor, Unready> {
+    keyed.anchor().map_err(|cause| Unready::Unprotected {
+        attempt: attempt.to_string(),
+        cause,
+    })
 }
 
 /// Make one private directory of the tree, `below` the run's state
@@ -232,12 +207,42 @@ impl Made {
 }
 
 impl Engine {
-    /// The run state this run's seat trees stand in, the unboxed ones in
-    /// its `scratch` and every box's session in its `hands` (#1091 ar8,
-    /// P1): what a run's start reaps beside the engine's temporary
-    /// directory (#1091 ar11, R3).
+    /// The run state this run's journal, results, artifacts and store
+    /// stand in, its anchor in the worktree: what a run's start reaps a
+    /// legacy session root of beside the engine's temporary directory
+    /// (#1091 ar11, R3; ar14, L1).
     pub fn run_state(&self) -> PathBuf {
         self.run_local()
+    }
+
+    /// The root this run state's hands and scratch stand in, under the
+    /// engine's protected per-user root (#1091 ar14, W2): its key under
+    /// the engine's HOME ([`home`]).
+    pub fn keyed(&self) -> Keyed {
+        Keyed::of(&home().unwrap_or_default(), &self.run_local())
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The HOME a unit test hands its engine: the seam that keeps every
+    /// test's run-state root under a HOME of its own.
+    pub(in crate::engine) static HOME: std::cell::RefCell<Option<PathBuf>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// The engine's HOME, which its run states' roots stand under: the one the
+/// broker resolves ([`brokkr_protocol::hands::engine_home`]), read from the
+/// engine's environment. A unit test has none unless it hands one of its
+/// own ([`HOME`]), so no test reaches the real HOME; none refuses every
+/// unboxed seat, typed, as a HOME that names nothing does.
+pub(crate) fn home() -> Option<PathBuf> {
+    #[cfg(test)]
+    return HOME.with_borrow(Clone::clone);
+    #[cfg(not(test))]
+    {
+        let environment: BTreeMap<String, String> = std::env::vars().collect();
+        brokkr_protocol::hands::engine_home(&environment)
     }
 }
 
@@ -249,8 +254,8 @@ pub(super) fn unboxed(
     ids: AttemptIds<'_>,
     spec: &HandsSpec,
 ) -> Result<Unboxed, Unready> {
-    let state = engine.run_local();
-    let root = state.join(SEAT_SCRATCH);
+    let keyed = engine.keyed();
+    let root = keyed.path().join(SEAT_SCRATCH);
     engine
         .store
         .record_seat_tree(&engine.run_id, ids.effect, ids.attempt, &root)
@@ -258,15 +263,15 @@ pub(super) fn unboxed(
             attempt: ids.attempt.to_string(),
             cause,
         })?;
-    // The anchor is the run's state, checked first; every component below
-    // it, the scratch root included, is made or entered without following
-    // a link (#1091).
-    let anchor = anchored(ids.attempt, &state)?;
+    // The anchor is the run state's root, reached by the protected walk;
+    // every component below it, the scratch root included, is made or
+    // entered from its descriptor without following a link (#1091 ar14).
+    let anchor = anchored(ids.attempt, &keyed)?;
     let below = Path::new(SEAT_SCRATCH).join(ids.attempt);
     let (home, tmp) = (below.join("home"), below.join("tmp"));
     let home_fd = private_with(kept, ids.attempt, &anchor, &home)?;
     let tmp_fd = private_with(kept, ids.attempt, &anchor, &tmp)?;
-    let (private_home, private_tmp) = (state.join(&home), state.join(&tmp));
+    let (private_home, private_tmp) = (anchor.path().join(&home), anchor.path().join(&tmp));
     let engine_env: BTreeMap<String, String> = std::env::vars().collect();
     let identity = brokkr_protocol::hands::git_facts(&engine.workdir()).identity;
     let env = brokkr_protocol::hands::unboxed_environment(

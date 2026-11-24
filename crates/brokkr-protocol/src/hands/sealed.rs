@@ -216,8 +216,10 @@ impl Sealed {
         Ok(())
     }
 
-    /// The HOME the binds' `~/` named.
-    pub(super) fn home(&self) -> &Path {
+    /// The HOME the binds' `~/` named: the engine's, under whose protected
+    /// per-user root a server's and an exec box's run state's root stands
+    /// (#1091 ar14, W2).
+    pub fn home(&self) -> &Path {
         &self.home
     }
 
