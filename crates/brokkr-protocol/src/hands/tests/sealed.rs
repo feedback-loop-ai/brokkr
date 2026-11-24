@@ -519,3 +519,45 @@ fn a_writers_own_box_cannot_redirect_a_later_box_through_its_git_pointer() {
     writer.refused(&main, "its commondir");
     assert_eq!(writer.protected(), before, "the other repository unchanged");
 }
+
+/// #1091 ar14, W3: a reach names the run state's root a server and an exec
+/// box place their session in only by the key admission sealed beside its
+/// HOME: a reach sealing none refuses as `Keyless`, one whose HOME is not
+/// absolute as `Homeless`, typed, each in MB3's words pinned here once; a
+/// sealed key round-trips the wire, and a reach sealed without one writes
+/// no key at all.
+#[test]
+fn a_reach_names_its_run_states_root_only_by_its_sealed_key() {
+    use super::super::{Keyed, Rootless, StateKey};
+    let (_dir, root, work) = fixture();
+    let spec = HandsSpec::default();
+    let home = root.join("home");
+    let keyless = seal(&spec, &home, &work, &GitFacts::default(), None);
+    assert_eq!(keyless.keyed(), Err(Rootless::Keyless));
+    let key = StateKey::of(&root.join("state"));
+    let keyed = keyless.clone().for_run_state(key.clone());
+    let wire: Sealed = serde_json::from_str(&serde_json::to_string(&keyed).unwrap()).unwrap();
+    assert_eq!(wire.keyed(), Ok(Keyed::new(&home, key.clone())));
+    let wire = serde_json::to_string(&keyless).unwrap();
+    assert!(!wire.contains("run_state"), "{wire}");
+    let relative = seal(&spec, Path::new("h"), &work, &GitFacts::default(), None);
+    let homeless = relative.for_run_state(key).keyed();
+    assert_eq!(homeless, Err(Rootless::Homeless("h".into())));
+    let identity = crate::broker::Refusal::Identity;
+    assert_eq!(
+        [
+            Rootless::Keyless.to_string(),
+            Rootless::Homeless("h".into()).to_string()
+        ],
+        [
+            format!(
+                "{identity}: the box's reach seals no run state's key, so no session of it is \
+                 placed"
+            ),
+            format!(
+                "{identity}: the box's reach seals no absolute HOME ('h'), so no run state's root \
+                 stands under it"
+            ),
+        ]
+    );
+}

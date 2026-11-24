@@ -113,12 +113,12 @@ pub(crate) fn reap_at_start(state: &Path, keyed: &Keyed) {
     }
 }
 
-/// The run state a box handed the artifact root `artifacts` anchors its
-/// session in: the engine's, whose `artifacts` it is (#1091 ar8, P1), its
-/// root under the HOME `sealed` carries.
-fn anchored(workdir: &Path, artifacts: &Path, sealed: &Sealed) -> anyhow::Result<Placement> {
-    let keyed = Keyed::of(sealed.home(), hands::run_state(artifacts)?);
-    placement(workdir, &keyed)
+/// The run state's root a box of the reach `sealed` places its session in:
+/// the key admission sealed beside the engine's HOME, never the artifact
+/// root's parent (#1091 ar14, W3); a reach with no key or no HOME refuses,
+/// typed ([`hands::Rootless`]).
+fn anchored(workdir: &Path, sealed: &Sealed) -> anyhow::Result<Placement> {
+    placement(workdir, &sealed.keyed()?)
 }
 
 /// A session `label` placed for a box over `workdir` in the root under
@@ -192,7 +192,7 @@ fn run_with(
             // here until the harness closes the server's stdin, or a
             // termination signal ends the server (#415). Its place is
             // proved first, so a refused one leaves nothing (#1091 ar3).
-            let session = session("serve", &anchored(&workdir, &artifacts, &sealed)?)?;
+            let session = session("serve", &anchored(&workdir, &sealed)?)?;
             session.remove_on_termination(Exit::of_signal)?;
             let stdin = std::io::stdin();
             let (input, output) = (stdin.lock(), std::io::stdout());
@@ -222,7 +222,7 @@ fn run_with(
                 Some("--") => command[1..].to_vec(),
                 _ => command,
             };
-            let placed = anchored(&workdir, &artifacts, &sealed)?;
+            let placed = anchored(&workdir, &sealed)?;
             let bundle_root = bundle_root.as_deref();
             let ran = hands::run_boxed(
                 &spec,

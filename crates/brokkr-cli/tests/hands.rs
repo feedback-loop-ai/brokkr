@@ -29,17 +29,30 @@ fn artifact_root(dir: &Path) -> PathBuf {
 }
 
 /// The reach a box of `spec` in `work` is sealed under `home`, as
-/// `--reach` carries it to both verbs (U8a2c).
-fn reach_of(spec: &brokkr_protocol::hands::HandsSpec, home: &Path, work: &Path) -> String {
-    use brokkr_protocol::hands::{git_facts, seal};
-    serde_json::to_string(&seal(spec, home, work, &git_facts(work), None)).unwrap()
+/// `--reach` carries it to both verbs (U8a2c), sealing the key of the run
+/// state `state`, as admission does (#1091 ar14, W3).
+fn reach_of(
+    spec: &brokkr_protocol::hands::HandsSpec,
+    home: &Path,
+    work: &Path,
+    state: &Path,
+) -> String {
+    use brokkr_protocol::hands::{git_facts, seal, StateKey};
+    let sealed = seal(spec, home, work, &git_facts(work), None);
+    serde_json::to_string(&sealed.for_run_state(StateKey::of(state))).unwrap()
 }
 
 /// [`reach_of`] the default box, its HOME beside the worktree, the test's
-/// own and made ([`home_in`]): the run state's root stands under it
-/// (#1091 ar14, W2).
+/// own and made ([`home_in`]): the root of the run state `state` beside the
+/// worktree stands under it (#1091 ar14, W2).
 fn reach(work: &Path) -> String {
-    reach_of(&Default::default(), &home_in(work.parent().unwrap()), work)
+    let beside = work.parent().unwrap();
+    reach_of(
+        &Default::default(),
+        &home_in(beside),
+        work,
+        &beside.join("state"),
+    )
 }
 
 /// The root of the run state `state` under the HOME [`reach`] seals beside
@@ -266,6 +279,55 @@ fn started_in(tmp: &Path) -> std::process::Output {
         .stdin(Stdio::null())
         .output()
         .unwrap()
+}
+
+/// #1091 ar14, W3: `hands serve` and `hands exec` take the run state's
+/// root from the key their reach seals, never from `--artifacts`' parent.
+/// Handed an artifact root at no layout position, `elsewhere/artifacts`,
+/// neither places anything beside it, and serve's session stands under the
+/// root of the run state the reach names. A reach that seals no key
+/// refuses serve, typed, before any session entry. Removal control: derive
+/// the run state from `--artifacts` again (`hands::run_state` in the CLI's
+/// `anchored`), and serve's session stands under `elsewhere`'s root, not
+/// the sealed one, and the keyless reach serves.
+#[test]
+fn serve_and_exec_take_the_run_states_key_never_the_artifacts_parent() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (work, elsewhere) = (tmp.path().join("work"), tmp.path().join("elsewhere"));
+    std::fs::create_dir_all(&work).unwrap();
+    let artifacts = artifact_root(&elsewhere);
+    let verb = |verb: &str, reach: &str| {
+        let mut command = Command::new(brokkr_bin());
+        command.args(["hands", verb, "--workdir", work.to_str().unwrap()]);
+        command.args(["--artifacts", artifacts.to_str().unwrap(), "--reach", reach]);
+        if verb == "exec" {
+            command.args(["--", "true"]);
+        }
+        command.stdin(Stdio::null()).output().unwrap()
+    };
+    let served = verb("serve", &reach(&work));
+    assert!(served.status.success(), "{served:?}");
+    let root = keyed(tmp.path(), &tmp.path().join("state")).path();
+    assert!(root.join("hands").is_dir(), "its session root stands");
+    if can_create_namespace() {
+        let ran = verb("exec", &reach(&work));
+        assert!(ran.status.success(), "{ran:?}");
+    }
+    let beside: Vec<_> = std::fs::read_dir(&elsewhere).unwrap().collect();
+    assert_eq!(beside.len(), 1, "the artifact root alone: {beside:?}");
+    let home = home_in(tmp.path());
+    let spec = brokkr_protocol::hands::HandsSpec::default();
+    let facts = brokkr_protocol::hands::git_facts(&work);
+    let keyless = brokkr_protocol::hands::seal(&spec, &home, &work, &facts, None);
+    let refused = verb("serve", &serde_json::to_string(&keyless).unwrap());
+    let rootless = brokkr_protocol::hands::Rootless::Keyless;
+    assert_eq!(
+        (
+            refused.status.code(),
+            String::from_utf8_lossy(&refused.stderr)
+        ),
+        (Some(1), format!("error: {rootless}\n").into())
+    );
 }
 
 /// #415, both halves: a SIGKILLed server leaves its tree, and the next
@@ -868,7 +930,12 @@ fn boxed_verify_seat_reports_pass_and_quotes_a_real_failure() {
     if !can_create_namespace() {
         return;
     }
-    let home = std::env::var("HOME").unwrap();
+    // A HOME of the test's own, the operator's toolchain linked in it, which
+    // the reach seals and the run state's root stands under, never the
+    // operator's (#1091 ar14, W2).
+    let homes = tempfile::tempdir().unwrap();
+    let own = crate::engine::toolchain_home_in(homes.path());
+    let home = own.display();
     let spec = serde_json::json!({
         "kind": "workspace", "network": false,
         "binds": [
@@ -880,11 +947,7 @@ fn boxed_verify_seat_reports_pass_and_quotes_a_real_failure() {
     let work = verifier_workspace();
     let artifacts = artifact_root(work.path());
     let parsed = brokkr_protocol::hands::HandsSpec::parse(&serde_json::from_str(&spec).unwrap());
-    // Its toolchain binds name the operator's HOME by absolute path; the
-    // reach seals a HOME of the test's own, which the run state's root
-    // stands under, never the operator's (#1091 ar14, W2).
-    let homes = tempfile::tempdir().unwrap();
-    let sealed = reach_of(&parsed.unwrap(), &home_in(homes.path()), work.path());
+    let sealed = reach_of(&parsed.unwrap(), &own, work.path(), work.path());
     for (failing, expected) in [(false, "pass"), (true, "fail")] {
         if failing {
             std::fs::write(work.path().join("FAIL"), "fail this named test\n").unwrap();
@@ -1408,7 +1471,7 @@ fn verb_in_state(verb: &str, work: &Path, state: &Path, dir: &Path) -> std::proc
     ]);
     command.args([
         "--reach",
-        &reach_of(&Default::default(), &home_in(dir), work),
+        &reach_of(&Default::default(), &home_in(dir), work, state),
     ]);
     if verb == "exec" {
         command.args(["--", "true"]);
@@ -1519,7 +1582,7 @@ fn serves_clean(work: &Path, state: &Path, tmp: &Path, dir: &Path) {
         "--artifacts",
         artifacts.to_str().unwrap(),
         "--reach",
-        &reach_of(&Default::default(), &home_in(dir), work),
+        &reach_of(&Default::default(), &home_in(dir), work, state),
     ]);
     let server = own_git_rules(server.env("TMPDIR", tmp), dir);
     let mut server = server

@@ -38,6 +38,7 @@ use serde::{Deserialize, Serialize};
 use super::evidence::Protected;
 use super::namespace::{namespace_path, Mount, Namespace};
 use super::overlay::overlay_argv;
+use super::session::{Keyed, StateKey};
 use super::{expand_home, git_dirs, Bind, BindMode, GitFacts, HandsSpec, OverlayWrites};
 use crate::broker::Refusal;
 
@@ -81,6 +82,30 @@ pub struct Sealed {
     binds: Vec<Source>,
     #[serde(deserialize_with = "Option::deserialize")]
     store: Option<Store>,
+    /// The key of the run state whose root under `home` a server's and an
+    /// exec box's session stands in (#1091 ar14, W3), sealed by admission
+    /// beside the HOME; never read from the artifact root.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    run_state: Option<StateKey>,
+}
+
+/// Why a reach names no run state's root to place a session in, so no
+/// server or exec box is placed from it (#1091 ar14, W3): MB3's identity
+/// cause.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Rootless {
+    #[error(
+        "{}: the box's reach seals no run state's key, so no session of it is placed",
+        Refusal::Identity
+    )]
+    Keyless,
+    #[error(
+        "{}: the box's reach seals no absolute HOME ('{}'), so no run state's root stands \
+         under it",
+        Refusal::Identity,
+        .0.display()
+    )]
+    Homeless(PathBuf),
 }
 
 /// The worktree's Git directory and Git common directory, as sealed.
@@ -170,6 +195,7 @@ pub fn seal(
             .map(|bind| source(&expand_home(&bind.path, home)))
             .collect(),
         store: store.map(Store::sealed),
+        run_state: None,
     }
 }
 
@@ -216,11 +242,32 @@ impl Sealed {
         Ok(())
     }
 
-    /// The HOME the binds' `~/` named: the engine's, under whose protected
-    /// per-user root a server's and an exec box's run state's root stands
-    /// (#1091 ar14, W2).
-    pub fn home(&self) -> &Path {
+    /// The HOME the binds' `~/` named: the engine's.
+    pub(super) fn home(&self) -> &Path {
         &self.home
+    }
+
+    /// This reach, sealing beside its HOME the key of the run state `key`
+    /// names: what admission hands a server and an exec box, so each places
+    /// its session in that run state's root (#1091 ar14, W3).
+    pub fn for_run_state(self, key: StateKey) -> Sealed {
+        Sealed {
+            run_state: Some(key),
+            ..self
+        }
+    }
+
+    /// The run state's root under the engine's protected per-user root
+    /// this reach names: its sealed key under its sealed HOME, the HOME
+    /// the broker resolved for the engine (#1091 ar14, W3). A reach with no
+    /// key, or a HOME that is not absolute, refuses, typed: a server or an
+    /// exec box never takes its run state from its artifact root.
+    pub fn keyed(&self) -> Result<Keyed, Rootless> {
+        let key = self.run_state.clone().ok_or(Rootless::Keyless)?;
+        match self.home.is_absolute() {
+            true => Ok(Keyed::new(&self.home, key)),
+            false => Err(Rootless::Homeless(self.home.clone())),
+        }
     }
 
     /// The worktree's canonical path.

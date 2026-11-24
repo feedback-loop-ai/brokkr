@@ -347,6 +347,8 @@ fn dispatched(claude: &mut Claude, case: &str, (spec, attack): (&HandsSpec, &str
     let git = brokkr_protocol::hands::git_facts(&work);
     let home = claude.fixture.root.join("home");
     let reach = brokkr_protocol::hands::seal(spec, &home, &work, &git, None);
+    let key = brokkr_protocol::hands::StateKey::of(&engine.run_local());
+    let reach = reach.for_run_state(key);
     let boxed = (
         &*crate::argv::tests::ENGINE,
         artifacts.as_path(),
@@ -405,11 +407,10 @@ fn boxed_attacker() {
         .as_object()
         .is_some_and(|map| !map.is_empty());
     let reach: brokkr_protocol::hands::Sealed = serde_json::from_str(&flag("--reach")).unwrap();
-    // Anchored in the artifact root's run state's root under the sealed
-    // HOME, as `brokkr hands exec` places it, whatever the engine's
-    // `TMPDIR` (#1091 ar8, P1; ar14, W2).
-    let state = brokkr_protocol::hands::run_state(&artifacts).unwrap();
-    let keyed = brokkr_protocol::hands::Keyed::of(reach.home(), state);
+    // Anchored in the run state's root its reach seals, as `brokkr hands
+    // exec` places it, whatever the engine's `TMPDIR` (#1091 ar8, P1;
+    // ar14, W3).
+    let keyed = reach.keyed().unwrap();
     let ignored = crate::places::git_ignored;
     let placed = brokkr_protocol::hands::Placement::of(&keyed, &work, ignored);
     let (placed, inner) = (placed.unwrap(), &argv[inner..]);

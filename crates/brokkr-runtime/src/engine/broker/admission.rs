@@ -290,6 +290,27 @@ pub(super) enum Reach {
     Unbounded,
 }
 
+impl Reach {
+    /// This reach, a boxed one's sealed reach sealing the run state's key
+    /// `key` beside its HOME (#1091 ar14, W3).
+    fn for_run_state(self, key: &hands::StateKey) -> Reach {
+        match self {
+            Reach::Boxed {
+                writable,
+                readable,
+                sources,
+                sealed,
+            } => Reach::Boxed {
+                writable,
+                readable,
+                sources,
+                sealed: Box::new(sealed.for_run_state(key.clone())),
+            },
+            Reach::Unbounded => Reach::Unbounded,
+        }
+    }
+}
+
 /// One attempt's claim on its worktree, which admission compares and
 /// seals, and the authored hands its boxed writers' reach was resolved
 /// from, which the door rebuilds it from.
@@ -490,15 +511,19 @@ impl Engine {
         let (git, store) = (hands::git_facts(workdir), || self.kept_store().sealed());
         let boxed = built_boundary(self.boundary) == Ok(BuiltBoundary::Namespace);
         let (mut writers, mut boxes) = (Vec::new(), Vec::new());
+        // #1091 ar14, W3: every box's reach seals the run state's key.
+        let key = hands::StateKey::of(&self.run_local());
+        let sealed =
+            |spec: &HandsSpec| boxed_reach(spec, home, workdir, &git, store()).for_run_state(&key);
         for (at, _) in invocation_sites(body) {
             let label = site_label(site, &at);
             let reach = match self.runtime_hands(&label).filter(|_| boxed) {
                 Some(spec) => {
                     if let Some(own) = self.hands_for(&label).filter(|own| *own != spec) {
-                        let sealed = boxed_reach(&own, home, workdir, &git, store());
+                        let sealed = sealed(&own);
                         boxes.push((own, sealed));
                     }
-                    let reach = boxed_reach(&spec, home, workdir, &git, store());
+                    let reach = sealed(&spec);
                     boxes.push((spec, reach.clone()));
                     reach
                 }
