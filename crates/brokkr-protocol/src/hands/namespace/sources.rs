@@ -61,7 +61,7 @@ pub(in crate::hands) const LIMITS: Limits = Limits {
     entries: 1_000_000,
     depth: 64,
     hops: 40,
-    mounts: 65_536,
+    mounts: super::mountinfo::MOUNT_RECORDS,
 };
 
 /// The buffer a directory source's listings are read through, once for

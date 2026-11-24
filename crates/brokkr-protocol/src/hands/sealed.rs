@@ -42,6 +42,13 @@ use super::session::{Keyed, StateKey};
 use super::{expand_home, git_dirs, Bind, BindMode, GitFacts, HandsSpec, OverlayWrites};
 use crate::broker::Refusal;
 
+/// Linux mount aliases of the protected run-state root (#1091 ar15, H2).
+#[cfg(any(target_os = "linux", test))]
+mod bound;
+#[cfg(target_os = "linux")]
+use bound::confirm as confirm_mounts;
+#[cfg(all(test, target_os = "linux"))]
+pub(in crate::hands) use bound::{Bound, Unmapped, TABLE as MOUNT_TABLE};
 /// The secrets store each box hides, observed twice (U8h).
 mod hidden;
 pub(super) use hidden::Hidden;
@@ -360,6 +367,25 @@ fn source(path: &Path) -> Source {
     Source { path, identity }
 }
 
+/// The secrets store and writable views prepared for a workspace box.
+pub(super) struct MountedViews {
+    pub(super) store: hidden::Hidden,
+    shown: Vec<(PathBuf, PathBuf)>,
+}
+
+impl MountedViews {
+    /// Open the sealed sources once and judge the writable handles before
+    /// the namespace uses them.
+    pub(super) fn opened(
+        &self,
+        sealed: &Sealed,
+    ) -> std::io::Result<Vec<(PathBuf, Option<std::os::fd::OwnedFd>)>> {
+        let opened = sealed.opened()?;
+        confirm_mounts(sealed.home(), &self.shown, &opened)?;
+        Ok(opened)
+    }
+}
+
 /// Mount each of `spec`'s binds into `namespace` from the source `sealed`
 /// holds for it, at the path its authored spelling names under the sealed
 /// HOME: read-only, read-write or as an overlay whose upper layer lives
@@ -395,7 +421,7 @@ pub(super) fn mount_binds(
     sealed: &Sealed,
     seen: (&Path, Option<&Path>),
     writes: OverlayWrites<'_>,
-) -> std::io::Result<Hidden> {
+) -> std::io::Result<MountedViews> {
     let hosts = (spec.binds.iter())
         .map(|bind| destinations(bind, &sealed.home))
         .collect::<Result<Vec<_>, BindRefused>>()
@@ -431,16 +457,11 @@ pub(super) fn mount_binds(
     }
     shown_views(namespace, masked, sealed.home(), &shown)?;
     store.hide(namespace);
-    Ok(store)
+    Ok(MountedViews { store, shown })
 }
 
-/// Each writable view the box shows, `shown`, as its host source and where
-/// the box shows it, judged before anything spawns and masked: one holding
-/// the engine's protected per-user root under `home`, any of its ancestors
-/// or HOME, or lying inside it refuses (#1091 ar14, W4: [`Kept::refuse`]);
-/// one showing a seat scratch root the masks do not cover refuses (#1091
-/// ar11, R1: [`Masked::alone`]); and each of the box's own legacy roots it
-/// shows is masked ([`Masked::mask`]).
+/// Judge and mask each writable view by its host path. Linux mount aliases
+/// are checked separately from the descriptors used by the box.
 fn shown_views(
     namespace: &mut Namespace,
     masked: &Masked,
@@ -456,6 +477,17 @@ fn shown_views(
     Ok(())
 }
 
+/// macOS has no Linux bind mounts. The identity exclusion in
+/// `shown_views` applies, and the Seatbelt box remains deferred (T2).
+#[cfg(not(target_os = "linux"))]
+fn confirm_mounts(
+    _: &Path,
+    _: &[(PathBuf, PathBuf)],
+    _: &[(PathBuf, Option<std::os::fd::OwnedFd>)],
+) -> std::io::Result<()> {
+    Ok(())
+}
+
 /// The engine's protected per-user root under `home`, where every run
 /// state's hands and scratch stand, as no writable view may hold it
 /// (#1091 ar14, W4): `HOME/.local/state/brokkr/run-states`, by the
@@ -467,12 +499,17 @@ pub(crate) struct Kept {
     exclusion: Exclusion,
 }
 
-/// The [`Kept`] root under the sealed `home`, observed, or the refusal.
-fn unkept(home: &Path) -> Result<Kept, Unkept> {
+/// The protected run-state root under the engine's sealed HOME.
+fn kept_root(home: &Path) -> PathBuf {
     let names = crate::protected::STATE
         .iter()
         .chain(&[super::session::RUN_STATES]);
-    let root = names.fold(home.to_path_buf(), |at, name| at.join(name));
+    names.fold(home.to_path_buf(), |at, name| at.join(name))
+}
+
+/// The [`Kept`] root under the sealed `home`, observed, or the refusal.
+fn unkept(home: &Path) -> Result<Kept, Unkept> {
+    let root = kept_root(home);
     let unobserved = |cause: super::evidence::Unprotected| Unkept::Unobserved {
         root: root.clone(),
         cause: cause.to_string(),

@@ -10,6 +10,7 @@ use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
 use super::{identity, Identity, Record};
+pub(in crate::hands) use crate::hands::namespace::mountinfo::Contained;
 
 /// The artifact root as the verdict reads it: its canonical path, the
 /// mount the kernel names for it, and the identity of every directory on
@@ -26,17 +27,6 @@ pub(in crate::hands) struct Root<'r> {
 pub(in crate::hands) struct Source {
     pub(in crate::hands) path: PathBuf,
     pub(in crate::hands) mount: Contained,
-}
-
-/// The mount an object lies on, as the kernel answers for it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::hands) enum Contained {
-    /// The mount id the kernel names.
-    Mount(u64),
-    /// An answer that carries no mount id.
-    Unnamed,
-    /// No answer, and why.
-    Unobserved(ErrorKind),
 }
 
 /// A layer as observed: the directory it resolves to, canonical, and its
@@ -98,9 +88,25 @@ pub(in crate::hands) fn observed(
 
 /// The mount the object at `at` lies on, by its own entry, as `statx`
 /// names it.
-pub(super) fn contained(at: &Path) -> Contained {
+pub(in crate::hands) fn contained(at: &Path) -> Contained {
     use rustix::fs::{statx, AtFlags, StatxFlags, CWD};
-    match statx(CWD, at, AtFlags::SYMLINK_NOFOLLOW, StatxFlags::MNT_ID) {
+    answered(statx(
+        CWD,
+        at,
+        AtFlags::SYMLINK_NOFOLLOW,
+        StatxFlags::MNT_ID,
+    ))
+}
+
+/// The mount the kernel names for the sealed handle itself.
+pub(in crate::hands) fn contained_in(fd: std::os::fd::BorrowedFd<'_>) -> Contained {
+    use rustix::fs::{statx, AtFlags, StatxFlags};
+    answered(statx(fd, "", AtFlags::EMPTY_PATH, StatxFlags::MNT_ID))
+}
+
+fn answered(found: rustix::io::Result<rustix::fs::Statx>) -> Contained {
+    use rustix::fs::StatxFlags;
+    match found {
         Err(errno) => Contained::Unobserved(kind(errno.into())),
         Ok(held) => named(held.stx_mask & StatxFlags::MNT_ID.bits(), held.stx_mnt_id),
     }

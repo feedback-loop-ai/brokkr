@@ -110,7 +110,7 @@ impl Workspace<'_> {
         // them (#1091 ar10, M1).
         let masked = self.masks.masked(self.artifacts)?;
         let held = (&mut protected, &masked);
-        let store = sealed::mount_binds(&mut namespace, held, spec, sealed, seen, writes)?;
+        let views = sealed::mount_binds(&mut namespace, held, spec, sealed, seen, writes)?;
         // U8a: a root the worktree holds read-only, after every writable
         // mount; one outside every writable mount is never mounted at all.
         if let Some(root) = protected.held() {
@@ -122,7 +122,7 @@ impl Workspace<'_> {
         for (key, value) in self.identity {
             namespace.setenv(key, value);
         }
-        self.finished(namespace, &protected, &store, (&workdir, private), command)
+        self.finished(namespace, &protected, &views, (&workdir, private), command)
     }
 
     /// The box as it opens: its workdir as an absolute path, its namespace
@@ -204,13 +204,13 @@ impl Workspace<'_> {
         &self,
         mut namespace: Namespace,
         protected: &evidence::Protected,
-        store: &sealed::Hidden,
+        views: &sealed::MountedViews,
         (workdir, private): (&Path, Private),
         command: &[String],
     ) -> std::io::Result<Boxed> {
         let Workspace { spec, sealed, .. } = *self;
         protected.confirm()?;
-        store.confirm(sealed, spec, workdir)?;
+        views.store.confirm(sealed, spec, workdir)?;
         // An overlay's layers go to bubblewrap by name: each name is held
         // to the directory the walk made there, at this last look (#1091
         // ar7, B1).
@@ -219,9 +219,9 @@ impl Workspace<'_> {
                 session::unchanged(anchor, below, held.as_fd())?;
             }
         }
-        let mut opened = sealed.opened()?;
+        let mut opened = views.opened(sealed)?;
         let inner = sealed.retained().into_iter();
-        let inner = inner.chain(store.beneath(sealed, workdir)).collect();
+        let inner = inner.chain(views.store.beneath(sealed, workdir)).collect();
         opened.extend(sealed::beneath(&opened, inner)?);
         #[cfg(test)]
         if let Some(step) = FINISHING.with_borrow_mut(Option::take) {

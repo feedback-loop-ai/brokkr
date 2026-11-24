@@ -143,6 +143,8 @@ mod options;
 #[cfg(target_os = "linux")]
 mod verdict;
 
+#[cfg(target_os = "linux")]
+pub(super) use observed::{contained, contained_in};
 #[cfg(all(test, target_os = "linux"))]
 pub(super) use observed::{named, numbered, observed};
 #[cfg(all(test, target_os = "linux"))]
