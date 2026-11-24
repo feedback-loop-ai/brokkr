@@ -167,18 +167,9 @@ pub(super) fn stood_as(stat: &Stat, at: &Path, part: Part) -> Result<Option<Set>
     Err(refused)
 }
 
-/// A directory's permission bits, as one width on every host: rustix
-/// aliases `Stat` to `libc::stat`, whose `st_mode` is a `u16` on Apple
-/// targets and a `u32` on Linux (#1091 ar4, decision 0063).
-pub(super) fn mode(stat: &Stat) -> u32 {
-    widened(stat.st_mode) & 0o7777
-}
-
-/// `bits` as a `u32`, `u32::from` whichever width the host's `st_mode`
-/// has: a generic, so Linux's `u32` to `u32` is no useless conversion.
-fn widened(bits: impl Into<u32>) -> u32 {
-    bits.into()
-}
+/// A directory's permission bits, as one width on every host (#1091 ar4,
+/// decision 0063): the protected walk's one reading (#1091 ar14, W1).
+pub(super) use crate::protected::mode;
 
 #[cfg(test)]
 thread_local! {

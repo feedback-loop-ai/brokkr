@@ -1,0 +1,195 @@
+//! The protected walk, moved from the broker (#1091 ar14, W1): a link at
+//! any component, a group-writable shared directory and another user's
+//! directory each refuse, typed, and the private names stand at 0700
+//! whatever the umask.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use super::*;
+
+/// The private names one run state's root takes below [`STATE`].
+const PRIVATE: [&str; 2] = ["run-states", "k"];
+
+/// A HOME of a test's own, in a temporary directory whose every ancestor
+/// the walk admits; `None` where the host offers none, said as the
+/// boundary proofs say a skip.
+pub(crate) fn home() -> Option<(tempfile::TempDir, PathBuf)> {
+    let candidates = [
+        std::env::temp_dir(),
+        PathBuf::from("/tmp"),
+        "/var/tmp".into(),
+    ];
+    let found = candidates.iter().find_map(|at| {
+        let at = std::fs::canonicalize(at).ok()?;
+        let dir = tempfile::tempdir_in(&at).ok()?;
+        let home = std::fs::canonicalize(dir.path()).ok()?.join("home");
+        std::fs::create_dir(&home).ok()?;
+        let below = Below {
+            shared: &[],
+            private: &[],
+            made: false,
+        };
+        walk_with(&home, below, &|_| Ok(()))
+            .ok()
+            .map(|_| (dir, home))
+    });
+    if found.is_none() {
+        let required = crate::hands::boundary_evidence_required();
+        crate::hands::skip_boundary_proof(required, "no protected location for a HOME");
+    }
+    found
+}
+
+/// The walk to the private names under `home`, made.
+fn walked(home: &Path) -> Result<OwnedFd, Unprotected> {
+    let below = Below {
+        shared: &STATE,
+        private: &PRIVATE,
+        made: true,
+    };
+    walk_with(home, below, &|_| Ok(()))
+}
+
+/// `home` and the names below it a walk takes, each as a path.
+fn chain(home: &Path) -> Vec<PathBuf> {
+    let names = STATE.iter().chain(&PRIVATE);
+    let mut at = home.to_path_buf();
+    names
+        .map(|name| {
+            at.push(name);
+            at.clone()
+        })
+        .collect()
+}
+
+/// A link at any component, HOME's own included, refuses as that
+/// component, and nothing is made through it: its target stays empty.
+#[test]
+fn a_link_at_any_component_refuses_as_that_component() {
+    let Some((dir, home)) = home() else {
+        return;
+    };
+    let planted = chain(&home);
+    for (index, at) in planted.iter().enumerate() {
+        let target = dir.path().join(format!("target-{index}"));
+        std::fs::create_dir(&target).unwrap();
+        for made in &planted[..index] {
+            std::fs::create_dir_all(made).unwrap();
+            std::fs::set_permissions(made, std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        std::os::unix::fs::symlink(&target, at).unwrap();
+        assert_eq!(walked(&home).err(), Some(Unprotected::Linked(at.clone())));
+        assert_eq!(
+            std::fs::read_dir(&target).unwrap().count(),
+            0,
+            "nothing made there"
+        );
+        std::fs::remove_file(at).unwrap();
+    }
+    let linked = home.with_file_name("linked-home");
+    std::os::unix::fs::symlink(&home, &linked).unwrap();
+    assert_eq!(walked(&linked).err(), Some(Unprotected::Linked(linked)));
+}
+
+/// A shared directory group or other may write refuses, as observed: a
+/// group-writable `.local/state`.
+#[test]
+fn a_group_writable_shared_directory_refuses() {
+    let Some((_dir, home)) = home() else {
+        return;
+    };
+    let state = home.join(".local/state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o770)).unwrap();
+    let refused = walked(&home).err();
+    let owner = crate::hands::ids().0;
+    let exposed = Unprotected::Exposed {
+        at: state,
+        owner,
+        mode: 0o770,
+    };
+    assert_eq!(refused, Some(exposed));
+    assert!(
+        !home.join(".local/state/brokkr").exists(),
+        "nothing made below it"
+    );
+}
+
+/// Another user's directory refuses, shared or private: the walk's seam
+/// reports `brokkr` as another uid's, which a test cannot chown.
+#[test]
+fn another_users_directory_refuses() {
+    let Some((_dir, home)) = home() else {
+        return;
+    };
+    FOREIGN.set(Some("brokkr".into()));
+    let refused = walked(&home).err();
+    FOREIGN.set(None);
+    let Some(Unprotected::Exposed { at, owner, .. }) = refused else {
+        panic!("another user's directory refuses: {refused:?}");
+    };
+    assert_eq!(at, home.join(".local/state/brokkr"));
+    assert_eq!(owner, crate::hands::ids().0.wrapping_add(1));
+    assert!(!home.join(".local/state/brokkr/run-states").exists());
+}
+
+/// A private name that stands wider than 0700 refuses as it stands: the
+/// walk repairs nothing.
+#[test]
+fn a_private_name_that_stands_wider_refuses() {
+    let Some((_dir, home)) = home() else {
+        return;
+    };
+    let run_states = home.join(".local/state/brokkr/run-states");
+    std::fs::create_dir_all(&run_states).unwrap();
+    std::fs::set_permissions(&run_states, std::fs::Permissions::from_mode(0o750)).unwrap();
+    let refused = walked(&home).err();
+    let Some(Unprotected::Exposed { at, mode, .. }) = refused else {
+        panic!("a wider private name refuses: {refused:?}");
+    };
+    assert_eq!((at, mode), (run_states, 0o750));
+}
+
+/// The environment key the umask role reads its umask from.
+const UMASK_ROLE: &str = "BROKKR_TEST_PROTECTED_UMASK";
+
+/// Under umask 002, Ubuntu's default, the private names are made 0700,
+/// and the shared ones carry no group or other write; made in a child
+/// this test executes, so no other test's makes run under its umask.
+#[test]
+fn the_private_names_are_0700_under_umask_002() {
+    let exact = "protected::tests::umask_role";
+    let seen = Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", exact, "--ignored", "--nocapture"])
+        .env(UMASK_ROLE, "002")
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&seen.stdout);
+    let err = String::from_utf8_lossy(&seen.stderr);
+    assert!(seen.status.success(), "{out}{err}");
+    assert!(out.contains("1 passed"), "the role ran: {out}");
+}
+
+/// [`the_private_names_are_0700_under_umask_002`]'s role.
+#[test]
+#[ignore = "played only when a test re-executes this binary"]
+fn umask_role() {
+    let Some(umask) = std::env::var_os(UMASK_ROLE) else {
+        return;
+    };
+    let umask = u32::from_str_radix(umask.to_str().unwrap(), 8).unwrap();
+    let Some((_dir, home)) = home() else {
+        return;
+    };
+    rustix::process::umask(Mode::from_bits_truncate(umask));
+    let made = walked(&home);
+    rustix::process::umask(Mode::from_bits_truncate(0o022));
+    let held = made.unwrap();
+    let modes: Vec<u32> = (chain(&home).iter())
+        .map(|at| std::fs::metadata(at).unwrap().permissions().mode() & 0o7777)
+        .collect();
+    assert_eq!(modes, [0o700; 5], "every name made at 0700 under {umask:o}");
+    assert_eq!(mode(&fstat(&held).unwrap()), 0o700);
+}

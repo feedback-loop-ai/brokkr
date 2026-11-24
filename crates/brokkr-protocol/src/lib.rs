@@ -16,6 +16,7 @@ pub mod oneshot;
 pub mod overrides;
 pub mod probe;
 pub mod process;
+pub mod protected;
 pub mod secret;
 mod served_home;
 mod transcript;
