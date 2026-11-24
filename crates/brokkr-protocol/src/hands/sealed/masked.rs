@@ -27,7 +27,7 @@ use thiserror::Error;
 
 use super::super::namespace::{namespace_path, Namespace};
 use super::super::session::{
-    run_state, Placed, StateKey, RUN_STATE_ANCHORS, SEAT_SCRATCH, SESSIONS,
+    layout_of, run_state, Placed, StateKey, RUN_STATE_ANCHORS, SEAT_SCRATCH, SESSIONS,
 };
 use super::BindRefused;
 
@@ -110,22 +110,16 @@ fn bound() -> usize {
 }
 
 /// Whether `path` stands where a run state's seat scratch root does: its
-/// name [`SESSIONS`] or [`SEAT_SCRATCH`], directly in a run-state anchor
-/// ([`RUN_STATE_ANCHORS`]).
+/// name [`SESSIONS`] or [`SEAT_SCRATCH`], directly in a run-state anchor,
+/// as the one reading of a layout position reads it (#1091 ar14, L2:
+/// [`layout_of`], which placement's rooting and the ambient admission
+/// share).
 fn at_position(path: &Path) -> bool {
-    let mut names = path.iter().rev();
-    let Some(name) = names.next() else {
-        return false;
-    };
-    let above: Vec<_> = names.take(2).collect();
-    let anchored = RUN_STATE_ANCHORS.iter().any(|anchor| {
-        let rev = anchor.iter().rev();
-        rev.zip(&above)
-            .filter(|(want, got)| **want == **got)
-            .count()
-            == anchor.len()
-    });
-    (name == SESSIONS || name == SEAT_SCRATCH) && anchored
+    let named = |name: &std::ffi::OsStr| name == SESSIONS || name == SEAT_SCRATCH;
+    let anchored = path
+        .parent()
+        .is_some_and(|state| layout_of(state).is_some());
+    path.file_name().is_some_and(named) && anchored
 }
 
 /// The directories standing in `dir`, in the view `view`, in name order; a

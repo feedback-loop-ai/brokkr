@@ -117,6 +117,7 @@ use walk::{JUDGED, MADE, WALKED};
 mod keyed;
 pub use keyed::{engine_home, Keyed, StateKey, Unkeyed, RUN_STATES};
 mod opener;
+pub(crate) use opener::layout_of;
 pub use opener::{RunState, Unanchored};
 mod placement;
 pub use placement::{run_state, Misplaced, Placement, RUN_STATE_ANCHORS, SEAT_SCRATCH};
