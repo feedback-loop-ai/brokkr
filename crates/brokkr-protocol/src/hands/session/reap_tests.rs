@@ -318,6 +318,23 @@ fn a_link_at_a_parent_component_refuses_the_reap_and_its_dry_run() {
     moded(&tree, 0o700);
 }
 
+/// #1091 ar13, M2: the default Linux temporary directory is admitted for
+/// ambient cleanup. Its parent, the real `/`, is root's and not sticky,
+/// and no one else may write it: the dry run with `TMPDIR` at the real
+/// `/tmp` lists no refusal of `/tmp` itself. A writable parent stays
+/// refused (`a_temporary_directory_is_admitted_before_anything_in_it_is_reaped`).
+/// Removal control: judge the parent by `shared` alone again, and `/tmp`
+/// is listed refused as `/`'s Foreign owner.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_default_temporary_directory_is_admitted_below_a_root_owned_parent() {
+    let tmp = Path::new("/tmp");
+    let refused: Vec<_> = (list_reapable_under(tmp, None).into_iter())
+        .filter(|listed| listed.tree == tmp)
+        .collect();
+    assert_eq!(refused, []);
+}
+
 /// A start whose run state stands without a session root, or not at all,
 /// reaps nothing and says nothing.
 #[test]

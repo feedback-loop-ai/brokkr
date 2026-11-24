@@ -198,7 +198,7 @@ pub(super) fn temporary(tmp: &Path, beside: Option<&Path>) -> Result<Option<Owne
         return Ok(None);
     };
     let up = tmp.parent().unwrap_or(tmp);
-    shared(&up_stat, up).map_err(untrusted)?;
+    shared_above(&up_stat, up).map_err(untrusted)?;
     shared(&stat, tmp).map_err(untrusted)?;
     let object = crate::tree::identity_of(&stat);
     let theirs = |state: &Path| {
@@ -251,6 +251,21 @@ fn laid_out(tmp: &Path, (up_stat, stat): (&Stat, &Stat)) -> Result<(), Unadmitte
     }
     stood_as(up_stat, up, Part::Parent).map_err(Unadmitted::Refused)?;
     owned_only(stat, tmp).map_err(Unadmitted::Refused)
+}
+
+/// The directory above a temporary directory, judged as `stat` observes it
+/// (#1091 ar13, M2): one owned by root or by the engine's uid and writable
+/// by neither group nor other is admitted, as the usual root-owned, not
+/// sticky `/` above Linux's default `/tmp` is, for no defended writer can
+/// change it; anything else is judged as the temporary directory itself is
+/// ([`shared`]), so a group- or other-writable parent stays refused unless
+/// it is a sticky one root owns.
+fn shared_above(stat: &Stat, at: &Path) -> Result<(), Unadmitted> {
+    let owner = stat.st_uid;
+    match (owner == 0 || owner == engine_uid()) && mode(stat) & 0o022 == 0 {
+        true => Ok(()),
+        false => shared(stat, at),
+    }
 }
 
 /// A temporary directory, or the directory above it, judged as `stat`
