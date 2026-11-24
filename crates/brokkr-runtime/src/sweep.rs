@@ -333,7 +333,9 @@ pub fn pass_in(
     held: &Dispatcher,
     state: Option<Workspace<'_>>,
 ) -> Result<Swept, SweepError> {
-    pass_with(store, held, same_device, tree::remove_tree, state)
+    // #1091 ar14, L1: a seat tree is removed only from its admitted root's
+    // held descriptor, its chain reached following no link.
+    pass_with(store, held, same_device, hands::remove_seat_tree, state)
 }
 
 /// [`pass`], with the walk and the device check a test drives: the seams
@@ -567,7 +569,13 @@ fn record_reaped(
 /// The run state `state` is listed as [`pass_in`] reaps it (#1091 ar12,
 /// M1).
 pub fn plan(store: &Store, state: Option<Workspace<'_>>) -> Result<Swept, SweepError> {
-    plan_with(store, hands_tmp(), same_device, tree::count_tree, state)
+    plan_with(
+        store,
+        hands_tmp(),
+        same_device,
+        hands::count_seat_tree,
+        state,
+    )
 }
 
 /// Every tree the journal keeps, with the reason it gives, derived by the

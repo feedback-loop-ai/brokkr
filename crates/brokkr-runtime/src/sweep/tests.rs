@@ -247,8 +247,11 @@ fn completed(store: &mut Store, run: &str) {
     append(store, run, EventType::RunCompleted, json!({}), None);
 }
 
+/// A legacy seat scratch root in `dir`, at a library's layout position,
+/// `.forge/scratch`, as an engine before #1091 ar14 recorded one: the only
+/// legacy root a pass removes from (#1091 ar14, L1).
 fn scratch(dir: &Path) -> PathBuf {
-    let root = dir.join("scratch");
+    let root = dir.join(".forge/scratch");
     std::fs::create_dir_all(&root).unwrap();
     root
 }
@@ -789,6 +792,85 @@ fn a_tree_on_another_filesystem_is_kept() {
         &KeptReason::Shape(ShapeReason::ForeignFilesystem)
     );
     assert_eq!(fixture.store.tree_sweeps().unwrap(), vec![]);
+}
+
+/// #1091 ar14, L1, ar13's adversarial plant: a legacy row's chain gains a
+/// link at `.forge` or at `scratch`, swapped in after the row's shape check
+/// (in the removal's own seam, just before the production removal runs):
+/// the pass refuses it, typed by the opener and the admission, closes no
+/// row, and the linked-to directory and its modes survive; the dry run,
+/// planted the same way, counts nothing there. On the clean chain the same
+/// rows are removed (every other pass here). Removal control: remove through
+/// the path form again (`tree::remove_tree` in `pass_in`), and the
+/// planted target is deleted.
+#[test]
+fn a_link_swapped_onto_a_legacy_rows_chain_after_its_shape_check_is_refused() {
+    for linked in [".forge", ".forge/scratch"] {
+        let mut fixture = Fixture::new();
+        let (tree, _) = fixture.closed(ATTEMPT);
+        let (run, elsewhere) = (fixture.tmp.join("run"), fixture.tmp.join("elsewhere"));
+        let at = run.join(linked);
+        let planted = elsewhere.join(tree.strip_prefix(&at).unwrap());
+        std::fs::create_dir_all(planted.join("kept")).unwrap();
+        std::fs::set_permissions(&planted, std::fs::Permissions::from_mode(0o750)).unwrap();
+        let swapped = std::cell::Cell::new(false);
+        let swap = || {
+            if !swapped.replace(true) {
+                std::fs::rename(&at, at.with_extension("moved")).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, &at).unwrap();
+            }
+        };
+        let swept = walk(&mut fixture, super::same_device, |path| {
+            swap();
+            hands::remove_seat_tree(path)
+        });
+        let refusal = format!("{}: Not a directory (os error 20)", at.display());
+        let failed = swept
+            .failed()
+            .iter()
+            .map(|failed| (&failed.path, failed.cause.to_string()));
+        assert_eq!(
+            failed.collect::<Vec<_>>(),
+            [(&tree, refusal.clone())],
+            "{linked}"
+        );
+        let mode = std::fs::metadata(&planted).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(
+            (planted.join("kept").is_dir(), mode),
+            (true, 0o750),
+            "{linked}"
+        );
+        assert_eq!(fixture.store.tree_sweeps().unwrap(), vec![], "{linked}");
+        // The dry run, the chain restored and planted again past its check.
+        std::fs::remove_file(&at).unwrap();
+        std::fs::rename(at.with_extension("moved"), &at).unwrap();
+        swapped.set(false);
+        let tmp = Ok(fixture.tmp.clone());
+        let planned = plan_with(
+            &fixture.store,
+            tmp,
+            super::same_device,
+            |path| {
+                swap();
+                hands::count_seat_tree(path)
+            },
+            None,
+        );
+        let planned = planned.unwrap();
+        let counted = planned
+            .removed()
+            .iter()
+            .filter(|found| found.path == tree)
+            .count();
+        let failed = planned
+            .failed()
+            .iter()
+            .map(|failed| (&failed.path, failed.cause.to_string()));
+        assert_eq!(
+            (counted, failed.collect::<Vec<_>>()),
+            (0, vec![(&tree, refusal)])
+        );
+    }
 }
 
 #[test]

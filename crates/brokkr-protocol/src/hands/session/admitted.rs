@@ -38,6 +38,106 @@ pub(super) enum Unadmitted {
     /// could not be reached by the protected walk (#1091 ar14, W2).
     #[error("{0}")]
     Unprotected(crate::protected::Unprotected),
+    /// A seat tree's root is no run state's seat scratch root: not
+    /// `scratch` at a layout position, nor under the protected per-user
+    /// root (#1091 ar14, L1).
+    #[error(
+        "'{}' is no run state's seat scratch root, at a layout position or under the protected \
+         per-user root, so no tree in it is removed or counted",
+        .0.display()
+    )]
+    Unlaid(std::path::PathBuf),
+}
+
+/// Remove the seat tree `tree` a seat_trees row names, whole, only from its
+/// seat scratch root's held descriptor once that root's chain is admitted
+/// (#1091 ar14, L1): a root under the protected per-user root reached by
+/// the protected walk, a legacy root at a layout position by the one
+/// opener, following no link at any component, and the run state and the
+/// root each the engine's and writable by no one else. Any other root, or
+/// one not admitted, is the walk's refusal at the root, carrying the typed
+/// [`Unadmitted`]; nothing is touched. An absent root holds no tree.
+pub fn remove_seat_tree(tree: &Path) -> Result<Option<u64>, crate::tree::TreeError> {
+    match seat_root(tree)? {
+        Some((root, name)) => crate::tree::remove_tree_in(root.as_fd(), name, tree),
+        None => Ok(None),
+    }
+}
+
+/// What [`remove_seat_tree`] would free, counted from the same held root.
+pub fn count_seat_tree(
+    tree: &Path,
+) -> Result<Option<crate::tree::Counted>, crate::tree::TreeError> {
+    match seat_root(tree)? {
+        Some((root, name)) => crate::tree::count_tree_in(root.as_fd(), name, tree),
+        None => Ok(None),
+    }
+}
+
+/// The admitted seat scratch root holding `tree`, held, and the tree's
+/// name in it: `None` where the root does not stand.
+fn seat_root(tree: &Path) -> Result<Option<(OwnedFd, &OsStr)>, crate::tree::TreeError> {
+    let (root, name) = match (tree.parent(), tree.file_name()) {
+        (Some(root), Some(name)) => (root, name),
+        _ => return Err(refused_at(tree, Unadmitted::Unlaid(tree.to_path_buf()))),
+    };
+    let held = match super::Keyed::of_scratch(root) {
+        Some(keyed) => keyed_scratch(&keyed),
+        None => legacy_scratch(root),
+    };
+    let held = held.map_err(|why| refused_at(root, why))?;
+    Ok(held.map(|held| (held, name)))
+}
+
+/// The refusal of a seat tree's root at `root`: the walk's own, carrying
+/// `why`.
+fn refused_at(root: &Path, why: Unadmitted) -> crate::tree::TreeError {
+    crate::tree::TreeError::Io {
+        path: root.to_path_buf(),
+        cause: std::io::Error::other(why),
+    }
+}
+
+/// The seat scratch root of `keyed`, its root reached by the protected
+/// walk making nothing.
+fn keyed_scratch(keyed: &super::Keyed) -> Result<Option<OwnedFd>, Unadmitted> {
+    match keyed.standing().map_err(Unadmitted::Unprotected)? {
+        Some(held) => scratch_in(held.as_fd(), &keyed.path()),
+        None => Ok(None),
+    }
+}
+
+/// The legacy seat scratch root `root`, `scratch` at a layout position, its
+/// run state's parent reached by the one opener ([`RunState::parent`]), the
+/// run state entered following no link and judged as a parent is.
+fn legacy_scratch(root: &Path) -> Result<Option<OwnedFd>, Unadmitted> {
+    let state = root
+        .parent()
+        .filter(|state| super::opener::layout_of(state).is_some());
+    let state = state.filter(|_| root.file_name() == Some(OsStr::new(SEAT_SCRATCH)));
+    let state = state.ok_or_else(|| Unadmitted::Unlaid(root.to_path_buf()))?;
+    let run = RunState::of(state).map_err(Unadmitted::Misplaced)?;
+    let Some(parent) = run.parent().map_err(Unadmitted::Misplaced)? else {
+        return Ok(None);
+    };
+    let (held, stat) = match looked(parent.as_fd(), run.name(), state.to_path_buf()) {
+        Err(Unadmitted::Unopened(_, Errno::NOENT)) => return Ok(None),
+        found => found?,
+    };
+    stood_as(&stat, state, Part::Parent).map_err(Unadmitted::Refused)?;
+    scratch_in(held.as_fd(), state)
+}
+
+/// The seat scratch root in the run state `held` holds, at `state`, opened
+/// following no link and the engine's and writable by no one else.
+fn scratch_in(held: BorrowedFd<'_>, state: &Path) -> Result<Option<OwnedFd>, Unadmitted> {
+    let scratch = state.join(SEAT_SCRATCH);
+    let (root, stat) = match looked(held, OsStr::new(SEAT_SCRATCH), scratch.clone()) {
+        Err(Unadmitted::Unopened(_, Errno::NOENT)) => return Ok(None),
+        found => found?,
+    };
+    stood_as(&stat, &scratch, Part::Parent).map_err(Unadmitted::Refused)?;
+    Ok(Some(root))
 }
 
 /// Remove every dead owner's session tree in the run state `state`'s

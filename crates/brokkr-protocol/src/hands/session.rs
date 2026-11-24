@@ -91,6 +91,7 @@ fn create_lock(tree: BorrowedFd<'_>) -> std::io::Result<File> {
 
 mod admitted;
 use admitted::reaped_beside;
+pub use admitted::{count_seat_tree, remove_seat_tree};
 #[cfg(test)]
 use admitted::{list_reapable_in, listed_beside, reap_dead_sessions_in};
 pub use admitted::{list_reapable_in_state, list_reapable_keyed, list_reapable_under};
@@ -650,7 +651,7 @@ fn list_in(root: BorrowedFd<'_>, tmp: &Path, lock: Flock) -> Vec<Listed> {
     };
     let listing = |found: Result<Candidate, (PathBuf, Errno)>| match found {
         Ok(found) => reapable(&probe(found.held.as_fd(), lock), found.dead).then(|| Listed {
-            count: tree::count_tree(&found.tree),
+            count: tree::count_tree_in(root, &found.name, &found.tree),
             tree: found.tree,
         }),
         Err((tree, errno)) => Some(Listed {

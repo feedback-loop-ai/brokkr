@@ -16,7 +16,7 @@ use std::collections::HashSet;
 use std::ffi::{CString, OsStr};
 #[cfg(target_os = "linux")]
 use std::os::fd::AsRawFd;
-use std::os::fd::{AsFd, OwnedFd};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
@@ -126,7 +126,10 @@ pub struct Counted {
 
 /// Remove `tree` whole and return the bytes it freed, or `None` when it was
 /// already absent. A partial removal returns the first error and leaves the
-/// rest, so the caller records nothing and a later pass tries again.
+/// rest, so the caller records nothing and a later pass tries again. Its
+/// parent is opened by its path, following a link there: no production
+/// code reaches a run state's tree by it (#1091 ar14, L1), which only the
+/// held form does ([`remove_tree_in`]); tests and the sweep's seams keep it.
 pub fn remove_tree(tree: &Path) -> Result<Option<u64>, TreeError> {
     walk(tree, true, same_device).map(|counted| counted.map(|counted| counted.bytes))
 }
@@ -134,9 +137,32 @@ pub fn remove_tree(tree: &Path) -> Result<Option<u64>, TreeError> {
 /// What [`remove_tree`] would free, counting the same inodes and removing
 /// nothing: the listing form a `--dry-run` paints. A directory the count
 /// cannot read makes the figure a lower bound rather than an error; one the
-/// walk cannot stat is still the walk's refusal.
+/// walk cannot stat is still the walk's refusal. By path, as
+/// [`remove_tree`]; the held form is [`count_tree_in`].
 pub fn count_tree(tree: &Path) -> Result<Option<Counted>, TreeError> {
     walk(tree, false, same_device)
+}
+
+/// [`remove_tree`] of the tree `name` in the held directory `parent`,
+/// `tree` its path for the words (#1091 ar14, L1): its parent is never
+/// reached by a path, and the tree is opened from it following no link.
+pub fn remove_tree_in(
+    parent: BorrowedFd<'_>,
+    name: &OsStr,
+    tree: &Path,
+) -> Result<Option<u64>, TreeError> {
+    let counted = walk_in(parent, name, tree, true, same_device)?;
+    Ok(counted.map(|counted| counted.bytes))
+}
+
+/// [`count_tree`] of the tree `name` in the held directory `parent`, as
+/// [`remove_tree_in`] reaches it (#1091 ar14, L1).
+pub fn count_tree_in(
+    parent: BorrowedFd<'_>,
+    name: &OsStr,
+    tree: &Path,
+) -> Result<Option<Counted>, TreeError> {
+    walk_in(parent, name, tree, false, same_device)
 }
 
 /// Why a tree held by its descriptors was not removed (#1091 ar7, B1).
@@ -284,35 +310,34 @@ fn open_parent(parent: &Path, tree: &Path) -> Result<Option<OwnedFd>, TreeError>
     }
 }
 
-/// The root a walk opened, with the parent descriptor and name it was
-/// opened from: the root is unlinked from the same parent, never by path.
-struct Opened<'a> {
+/// The root a walk opened from its parent's descriptor, and what it
+/// observed of it: the root is unlinked from that same parent, never by
+/// path.
+struct Opened {
     root: OwnedFd,
     stat: Stat,
-    parent: OwnedFd,
-    name: &'a OsStr,
 }
 
 /// What opening the root found.
-enum Root<'a> {
-    Opened(Opened<'a>),
+enum Root {
+    Opened(Opened),
     Absent,
     /// A listing's root it can stat but not read: its own blocks are
     /// counted and the count is a lower bound naming it.
     Unreadable(Stat),
 }
 
-/// Open the root from its parent, never by its whole path. A removal
-/// unseals the root before opening it, so an overlay's 0200 directory is
-/// reached; a listing never changes a mode.
-fn open_root<'a>(tree: &'a Path, remove: bool) -> Result<Root<'a>, TreeError> {
-    let (parent, name) = root_name(tree)?;
-    let parent = match open_parent(parent, tree)? {
-        Some(parent) => parent,
-        None => return Ok(Root::Absent),
-    };
+/// Open the root `name` from its held parent, never by its whole path. A
+/// removal unseals the root before opening it, so an overlay's 0200
+/// directory is reached; a listing never changes a mode.
+fn open_root(
+    parent: BorrowedFd<'_>,
+    name: &OsStr,
+    tree: &Path,
+    remove: bool,
+) -> Result<Root, TreeError> {
     if remove {
-        unseal_root(&parent, name, tree)?;
+        unseal_root(parent, name, tree)?;
     }
     open_final(parent, name, tree, remove)
 }
@@ -320,7 +345,7 @@ fn open_root<'a>(tree: &'a Path, remove: bool) -> Result<Root<'a>, TreeError> {
 /// Unseal the root before opening it for removal, refusing an entry that is
 /// not a directory. An absent root is left to the open, which answers
 /// [`Root::Absent`].
-fn unseal_root(parent: &OwnedFd, name: &OsStr, tree: &Path) -> Result<(), TreeError> {
+fn unseal_root(parent: BorrowedFd<'_>, name: &OsStr, tree: &Path) -> Result<(), TreeError> {
     match statat(parent, name, AtFlags::SYMLINK_NOFOLLOW) {
         Ok(stat) if FileType::from_raw_mode(stat.st_mode) == FileType::Directory => {
             unseal_at(parent, name, tree)
@@ -334,22 +359,20 @@ fn unseal_root(parent: &OwnedFd, name: &OsStr, tree: &Path) -> Result<(), TreeEr
 /// Open the root by its final name from its parent's descriptor. A listing
 /// that is refused the read still counts the root's own blocks and names it
 /// as the first unreadable path.
-fn open_final<'a>(
-    parent: OwnedFd,
-    name: &'a OsStr,
+fn open_final(
+    parent: BorrowedFd<'_>,
+    name: &OsStr,
     tree: &Path,
     remove: bool,
-) -> Result<Root<'a>, TreeError> {
-    match openat(&parent, name, dir_flags(), Mode::empty()) {
+) -> Result<Root, TreeError> {
+    match openat(parent, name, dir_flags(), Mode::empty()) {
         Ok(root) => Ok(Root::Opened(Opened {
             stat: io(tree, fstat(&root))?,
             root,
-            parent,
-            name,
         })),
         Err(Errno::NOENT) => Ok(Root::Absent),
         Err(cause) => match (remove, cause) {
-            (false, Errno::ACCESS) => Ok(Root::Unreadable(stat_root(&parent, name, tree)?)),
+            (false, Errno::ACCESS) => Ok(Root::Unreadable(stat_root(parent, name, tree)?)),
             _ => Err(io_error(tree, link_errno(cause))),
         },
     }
@@ -368,7 +391,7 @@ fn link_errno(cause: Errno) -> Errno {
 
 /// The root's stat, named in whatever refuses it: a listing refused the
 /// open still counts the root's own blocks.
-fn stat_root(parent: &OwnedFd, name: &OsStr, tree: &Path) -> Result<Stat, TreeError> {
+fn stat_root(parent: BorrowedFd<'_>, name: &OsStr, tree: &Path) -> Result<Stat, TreeError> {
     io(tree, statat(parent, name, AtFlags::SYMLINK_NOFOLLOW))
 }
 
@@ -421,7 +444,24 @@ fn walk(
     remove: bool,
     device_of: impl Fn(&Path, u64) -> u64,
 ) -> Result<Option<Counted>, TreeError> {
-    let opened = match open_root(tree, remove)? {
+    let (parent, name) = root_name(tree)?;
+    match open_parent(parent, tree)? {
+        Some(parent) => walk_in(parent.as_fd(), name, tree, remove, device_of),
+        None => Ok(None),
+    }
+}
+
+/// [`walk`] of the root `name` in the held directory `parent`, `tree` its
+/// path for the words: the root opened from that descriptor following no
+/// link, and unlinked from it.
+fn walk_in(
+    parent: BorrowedFd<'_>,
+    name: &OsStr,
+    tree: &Path,
+    remove: bool,
+    device_of: impl Fn(&Path, u64) -> u64,
+) -> Result<Option<Counted>, TreeError> {
+    let opened = match open_root(parent, name, tree, remove)? {
         Root::Absent => return Ok(None),
         Root::Unreadable(stat) => {
             let mut walk = Walk::new(false);
@@ -436,10 +476,7 @@ fn walk(
     walk.count(&opened.stat);
     descend(&opened.root, tree, tree_device, &mut walk, &device_of)?;
     if remove {
-        io(
-            tree,
-            unlinkat(&opened.parent, opened.name, AtFlags::REMOVEDIR),
-        )?;
+        io(tree, unlinkat(parent, name, AtFlags::REMOVEDIR))?;
     }
     Ok(Some(walk.finish()))
 }

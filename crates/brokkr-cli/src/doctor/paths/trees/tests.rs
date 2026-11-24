@@ -85,7 +85,7 @@ fn a_tree_no_row_names_is_listed_with_its_size_and_never_removed() {
     let dir = tempdir();
     let mut store = journal(dir.path());
     succeeded(&mut store, "11111111-1111-4111-8111-111111111111");
-    let root = dir.path().join("scratch");
+    let root = dir.path().join(".forge/scratch");
     let named = root.join("11111111-1111-4111-8111-111111111111");
     let orphan = root.join("orphan\x1b[2J");
     std::fs::create_dir_all(&named).unwrap();
@@ -139,7 +139,7 @@ fn a_journal_with_no_seat_rows_adds_no_line_and_a_gone_root_is_reported() {
     let dir = tempdir();
     let mut store = journal(dir.path());
     succeeded(&mut store, "11111111-1111-4111-8111-111111111111");
-    let root = dir.path().join("missing").join("scratch");
+    let root = dir.path().join("missing").join(".forge/scratch");
     store
         .record_seat_tree(RUN, "effect", "11111111-1111-4111-8111-111111111111", &root)
         .unwrap();
@@ -153,14 +153,22 @@ fn a_journal_with_no_seat_rows_adds_no_line_and_a_gone_root_is_reported() {
     );
 }
 
+/// A legacy seat scratch root at a library's layout position in `dir`,
+/// made: the only legacy root doctor counts a tree in (#1091 ar14, L1).
+fn laid(dir: &Path) -> PathBuf {
+    let root = dir.join(".forge/scratch");
+    std::fs::create_dir_all(&root).unwrap();
+    root
+}
+
 #[test]
 fn a_count_that_finds_the_tree_gone_or_refuses_is_a_warning() {
     let dir = tempdir();
     let _store = journal(dir.path());
     let mut report = empty_report();
-    let gone = dir.path().join("gone");
+    let gone = laid(dir.path()).join("gone");
     line(&mut report, &gone);
-    let file = dir.path().join("file");
+    let file = laid(dir.path()).join("file");
     std::fs::write(&file, b"x").unwrap();
     line(&mut report, &file);
     assert!(report.healthy);
@@ -186,9 +194,9 @@ fn a_count_that_finds_the_tree_gone_or_refuses_is_a_warning() {
 fn a_kept_count_that_finds_the_tree_gone_or_refuses_still_names_its_reason() {
     let dir = tempdir();
     let mut report = empty_report();
-    let gone = dir.path().join("gone");
+    let gone = laid(dir.path()).join("gone");
     kept_line(&mut report, &gone, "its attempt ended failed");
-    let file = dir.path().join("file");
+    let file = laid(dir.path()).join("file");
     std::fs::write(&file, b"x").unwrap();
     kept_line(&mut report, &file, "its attempt ended failed");
     assert!(report.healthy);
@@ -215,7 +223,7 @@ fn a_kept_count_that_finds_the_tree_gone_or_refuses_still_names_its_reason() {
 #[test]
 fn a_hostile_kept_name_and_reason_are_stripped_from_the_line() {
     let dir = tempdir();
-    let tree = dir.path().join("kept\x1b[2Jname");
+    let tree = laid(dir.path()).join("kept\x1b[2Jname");
     std::fs::create_dir_all(&tree).unwrap();
     let reason = "its attempt ended \x1b[2Jfailed";
     let mut report = empty_report();
@@ -239,7 +247,7 @@ fn a_hostile_kept_name_and_reason_are_stripped_from_the_line() {
 /// A tree with one sealed directory, and the count that reads only its
 /// lower bound. The caller restores the directory's mode.
 fn sealed_tree(dir: &Path) -> (PathBuf, brokkr_protocol::tree::Counted) {
-    let tree = dir.join("tree");
+    let tree = laid(dir).join("tree");
     let sealed = tree.join("sealed");
     std::fs::create_dir_all(&sealed).unwrap();
     std::fs::write(sealed.join("data"), b"x").unwrap();
@@ -332,11 +340,11 @@ fn a_root_that_is_not_its_own_canonical_path_is_named() {
     let dir = tempdir();
     let mut store = journal(dir.path());
     let real = dir.path().join("real");
-    let root = real.join("scratch");
+    let root = real.join(".forge/scratch");
     std::fs::create_dir_all(root.join("orphan")).unwrap();
     let link = dir.path().join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
-    let named_root = link.join("scratch");
+    let named_root = link.join(".forge/scratch");
     store
         .record_seat_tree(
             RUN,
@@ -371,7 +379,7 @@ fn a_root_that_is_not_its_own_canonical_path_is_named() {
 #[test]
 fn an_entry_that_vanishes_before_its_stat_adds_no_line() {
     let dir = tempdir();
-    let root = dir.path().join("scratch");
+    let root = dir.path().join(".forge/scratch");
     std::fs::create_dir_all(root.join("orphan")).unwrap();
     let mut report = empty_report();
 
@@ -386,7 +394,7 @@ fn an_entry_that_vanishes_before_its_stat_adds_no_line() {
 #[test]
 fn an_unreadable_root_adds_no_line_and_is_left_alone() {
     let dir = tempdir();
-    let root = dir.path().join("scratch");
+    let root = dir.path().join(".forge/scratch");
     let orphan = root.join("orphan");
     std::fs::create_dir_all(&orphan).unwrap();
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o300)).unwrap();
@@ -407,7 +415,7 @@ fn an_unreadable_root_adds_no_line_and_is_left_alone() {
 fn a_tree_recreated_at_a_closed_rows_path_is_named_with_its_size() {
     let dir = tempdir();
     let mut store = journal(dir.path());
-    let root = dir.path().join("scratch");
+    let root = dir.path().join(".forge/scratch");
     std::fs::create_dir_all(&root).unwrap();
     let attempt = "11111111-1111-4111-8111-111111111111";
     let tree = root.join(attempt);

@@ -8,7 +8,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use brokkr_protocol::tree::count_tree;
+// #1091 ar14, L1: a seat tree is counted only from its admitted seat
+// scratch root's held descriptor, never through its path.
+use brokkr_protocol::hands::count_seat_tree as count_tree;
 use brokkr_runtime::sweep;
 use brokkr_store::{SeatTree, Store, StoreError};
 
