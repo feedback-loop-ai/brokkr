@@ -1063,6 +1063,63 @@ fn the_dispatchers_sweep_keeps_a_tree_in_a_rejected_session_root_as_its_temporar
     assert_eq!(fixture.store.tree_sweeps().unwrap(), vec![]);
 }
 
+/// #1091 ar14, M3: the ambient admission requires what a run state's
+/// requires, its sibling root included. `TMPDIR` another workspace's
+/// `.forge/hands` at 0700, holding a dead owner's free tree, beside a
+/// `scratch` that is a link, missing, or 0755: the dispatcher's sweep keeps
+/// the tree as its run state's refusal at `scratch`, as `brokkr sweep` and a
+/// run's start do, and records nothing. Removal control: judge `tmp` alone
+/// again (`laid_out` without the sibling), and the pass removes the tree.
+#[test]
+fn the_dispatchers_sweep_keeps_a_tree_whose_sibling_seat_scratch_root_is_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    for sibling in ["linked", "missing", "widened"] {
+        let mut fixture = Fixture::new();
+        let state = fixture.tmp.join("workspace/.forge");
+        let (sessions, scratch) = (state.join("hands"), state.join("scratch"));
+        std::fs::create_dir_all(&sessions).unwrap();
+        for (root, mode) in [(&state, 0o700), (&sessions, 0o700)] {
+            std::fs::set_permissions(root, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+        match sibling {
+            "linked" => std::os::unix::fs::symlink(&fixture.tmp, &scratch).unwrap(),
+            "widened" => {
+                std::fs::create_dir(&scratch).unwrap();
+                std::fs::set_permissions(&scratch, std::fs::Permissions::from_mode(0o755)).unwrap();
+            }
+            _ => {}
+        }
+        let tree = hands_tree(&sessions, exited_pid(), "dead");
+        std::fs::write(tree.join(".owner.lock"), "").unwrap();
+        fixture._env.set("TMPDIR", &sessions);
+
+        let (swept, _) = pass_one(&mut fixture.store);
+
+        let refused = match sibling {
+            "linked" => format!("{}: Not a directory (os error 20)", scratch.display()),
+            "missing" => format!(
+                "{}: No such file or directory (os error 2)",
+                scratch.display()
+            ),
+            _ => format!(
+                "hands private directory '{}' is mode 755 at the last look before its use, not \
+                 700",
+                scratch.display()
+            ),
+        };
+        let why = format!("its run state is not admitted, so nothing in it is reaped: {refused}");
+        assert!(tree.exists(), "{sibling}");
+        let kept = swept.kept().iter().map(|kept| (&kept.path, &kept.reason));
+        let expected = KeptReason::Hands(why);
+        assert_eq!(
+            kept.collect::<Vec<_>>(),
+            [(&sessions, &expected)],
+            "{sibling}"
+        );
+        assert_eq!(fixture.store.tree_sweeps().unwrap(), vec![], "{sibling}");
+    }
+}
+
 #[test]
 fn a_dry_run_lists_what_a_pass_would_remove_without_removing_it() {
     let mut fixture = Fixture::new();

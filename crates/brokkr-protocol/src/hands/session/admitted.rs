@@ -304,7 +304,7 @@ pub(super) fn listing(
 /// ar13, M1), whoever calls: the dispatcher's sweep has no `beside`.
 pub(super) fn temporary(tmp: &Path, beside: Option<&Path>) -> Result<Option<OwnedFd>, super::Kept> {
     let untrusted = super::Kept::Untrusted;
-    let Some((held, stat, up_stat)) = reached(tmp).map_err(untrusted)? else {
+    let Some((held, stat, (parent, up_stat))) = reached(tmp).map_err(untrusted)? else {
         return Ok(None);
     };
     let up = tmp.parent().unwrap_or(tmp);
@@ -322,15 +322,20 @@ pub(super) fn temporary(tmp: &Path, beside: Option<&Path>) -> Result<Option<Owne
     if beside.is_some_and(theirs) {
         return Ok(None);
     }
-    laid_out(tmp, (&up_stat, &stat)).map_err(super::Kept::Unadmitted)?;
+    let up = (parent.as_fd(), &up_stat);
+    laid_out(tmp, up, &stat).map_err(super::Kept::Unadmitted)?;
     Ok(Some(held))
 }
 
+/// What [`reached`] holds: the temporary directory and its observation,
+/// and the directory above it, held, and its observation.
+type Reached = (OwnedFd, Stat, (OwnedFd, Stat));
+
 /// The temporary directory `tmp`, held, as observed, and the directory
-/// above it as observed, that directory reached from `/` by the one opener
-/// (#1091 ar13, O1) and `tmp` opened in it following no link; `None` where
-/// either is absent.
-fn reached(tmp: &Path) -> Result<Option<(OwnedFd, Stat, Stat)>, Unadmitted> {
+/// above it, held, as observed, that directory reached from `/` by the one
+/// opener (#1091 ar13, O1) and `tmp` opened in it following no link; `None`
+/// where either is absent.
+fn reached(tmp: &Path) -> Result<Option<Reached>, Unadmitted> {
     let reached = super::opener::unlinked_from_root(tmp);
     let reached = reached.map_err(|(at, errno)| Unadmitted::Unopened(at, errno))?;
     let Some((parent, name)) = reached else {
@@ -343,24 +348,36 @@ fn reached(tmp: &Path) -> Result<Option<(OwnedFd, Stat, Stat)>, Unadmitted> {
     let up = tmp.parent().unwrap_or(tmp);
     let up_stat =
         rustix::fs::fstat(&parent).map_err(|errno| Unadmitted::Unopened(up.into(), errno))?;
-    Ok(Some((held, stat, up_stat)))
+    Ok(Some((held, stat, (parent, up_stat))))
 }
 
 /// A temporary directory `tmp` at a layout position, a run state's
 /// [`SESSIONS`] or [`SEAT_SCRATCH`] below a library's `.forge` or an
 /// adopter's `.brokkr/state` ([`super::opener::layout_of`]), judged as
-/// that run state's own admission judges it ([`entered`], #1091 ar13, M1):
-/// the run state above it the engine's and writable by no one else, and
-/// `tmp` the engine's and exactly 0700. Anywhere else it is no run state's
-/// root, and [`shared`]'s judgement is the whole.
-fn laid_out(tmp: &Path, (up_stat, stat): (&Stat, &Stat)) -> Result<(), Unadmitted> {
-    let up = tmp.parent().unwrap_or(tmp);
+/// that run state's own admission judges it ([`entered`], #1091 ar13, M1;
+/// ar14, M3): the run state above it, held as `up`, the engine's and
+/// writable by no one else, and both its roots, `tmp` and its sibling, each
+/// opened in it following no link, the engine's and exactly 0700; a
+/// sibling missing, a link or wider refuses. Anywhere else it is no run
+/// state's root, and [`shared`]'s judgement is the whole.
+fn laid_out(
+    tmp: &Path,
+    (up, up_stat): (BorrowedFd<'_>, &Stat),
+    stat: &Stat,
+) -> Result<(), Unadmitted> {
+    let state = tmp.parent().unwrap_or(tmp);
     let named = |name: &OsStr| name == SESSIONS || name == SEAT_SCRATCH;
-    if !tmp.file_name().is_some_and(named) || super::opener::layout_of(up).is_none() {
+    if !tmp.file_name().is_some_and(named) || super::opener::layout_of(state).is_none() {
         return Ok(());
     }
-    stood_as(up_stat, up, Part::Parent).map_err(Unadmitted::Refused)?;
-    owned_only(stat, tmp).map_err(Unadmitted::Refused)
+    stood_as(up_stat, state, Part::Parent).map_err(Unadmitted::Refused)?;
+    owned_only(stat, tmp).map_err(Unadmitted::Refused)?;
+    for root in [SESSIONS, SEAT_SCRATCH] {
+        let at = state.join(root);
+        let (_, stat) = looked(up, OsStr::new(root), at.clone())?;
+        owned_only(&stat, &at).map_err(Unadmitted::Refused)?;
+    }
+    Ok(())
 }
 
 /// The directory above a temporary directory, judged as `stat` observes it
