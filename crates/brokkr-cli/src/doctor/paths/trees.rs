@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 // #1091 ar14, L1: a seat tree is counted only from its admitted seat
 // scratch root's held descriptor, never through its path.
-use brokkr_protocol::hands::count_seat_tree as count_tree;
+use brokkr_protocol::hands::count_seat_tree;
 use brokkr_runtime::sweep;
 use brokkr_store::{SeatTree, Store, StoreError};
 
@@ -154,7 +154,7 @@ fn line_closed(report: &mut Report, path: &Path) {
 /// named it, or none.
 fn line_saying(report: &mut Report, path: &Path, saying: &str) {
     let named = safe(&path.display().to_string());
-    match count_tree(path) {
+    match count_seat_tree(path) {
         Ok(Some(counted)) => match counted.unreadable {
             Some(_) => report.warn(
                 "tree",
@@ -179,7 +179,7 @@ fn line_saying(report: &mut Report, path: &Path, saying: &str) {
 pub(super) fn kept_line(report: &mut Report, path: &Path, reason: &str) {
     let named = safe(&path.display().to_string());
     let reason = safe(reason);
-    match count_tree(path) {
+    match count_seat_tree(path) {
         Ok(Some(counted)) => match counted.unreadable {
             Some(_) => report.warn(
                 "tree",

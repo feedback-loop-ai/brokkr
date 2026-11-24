@@ -9,13 +9,17 @@
 use std::path::{Path, PathBuf};
 
 /// The trees that place, make, reap or probe a run state's folders: the
-/// protocol's hands and broker sources, the engine, places and the sweep,
-/// and the CLI's hands, sweep and doctor sources.
-const TREES: [&str; 16] = [
+/// protocol's hands and broker sources, its removal walk (`tree.rs`) and
+/// protected walk (`protected.rs`, #1091 ar14, W1), the engine, places and
+/// the sweep, and the CLI's hands, sweep and doctor sources, the doctor's
+/// paths among them (#1091 ar14, M2).
+const TREES: [&str; 18] = [
     "brokkr-protocol/src/hands.rs",
     "brokkr-protocol/src/hands",
     "brokkr-protocol/src/broker.rs",
     "brokkr-protocol/src/broker",
+    "brokkr-protocol/src/tree.rs",
+    "brokkr-protocol/src/protected.rs",
     "brokkr-runtime/src/engine.rs",
     "brokkr-runtime/src/engine",
     "brokkr-runtime/src/places.rs",
@@ -30,16 +34,33 @@ const TREES: [&str; 16] = [
     "brokkr-cli/src/doctor",
 ];
 
-/// The primitives that open or make a file or a directory.
-const PRIMITIVES: [&str; 8] = [
+/// The primitives that open, make, list, count or remove a file or a
+/// directory: listing (`read_dir`, `Dir::read_from`), `openat2`, and the
+/// removal walk's path and held forms joined the opens and makes (#1091
+/// ar14, M2).
+///
+/// The matcher reads one line at a time for these spellings, and so cannot
+/// see: a call split across lines between its name and its `(`; a
+/// primitive imported or re-exported under another name (`use ... as`); one
+/// reached through a function pointer or a macro; or a `std::fs` call
+/// spelled as a method (`Path::read_dir`). A token or syntax matcher is the
+/// next round's (P4).
+const PRIMITIVES: [&str; 15] = [
     "fs::open(",
     "openat(",
+    "openat2(",
     "mkdirat(",
     "create_dir_all(",
     "create_dir(",
     "File::open(",
     "OpenOptions",
     "DirBuilder",
+    "read_dir(",
+    "Dir::read_from(",
+    "remove_tree(",
+    "count_tree(",
+    "remove_tree_in(",
+    "count_tree_in(",
 ];
 
 /// Whether `path` is test code: a `tests.rs`, a `*_tests.rs`, or any file
@@ -120,6 +141,25 @@ const HELD: &str = "a name in a held directory, reached from the opener, followi
 const ANCHOR: &str = "the run state's anchor and results, artifacts or the store's folder in it, \
      made by path, through a link standing on its chain: it holds no hands or scratch";
 
+/// The protected walk, protocol protected.rs (#1091 ar14, W1): from `/`,
+/// one plain name at a time, no link followed, every component judged; how
+/// a run state's root under the protected per-user root, and the broker's
+/// coordination root, are reached.
+const WALK: &str = "the protected walk from `/`, following no link, every component judged";
+
+/// A seat tree or a session tree in the seat scratch or session root a
+/// reap, a removal or a count holds, that root reached by the protected
+/// walk or the opener and admitted (#1091 ar14, L1).
+const ADMITTED: &str = "a tree in a held, admitted root, reached by the protected walk or the \
+     opener, following no link";
+
+/// The removal walk below a root it holds: each entry opened or listed in
+/// its held parent, following no link.
+const BELOW: &str = "an entry below a tree held open, following no link";
+
+/// A function's own definition line, which the matcher reads as its name.
+const DEFINED: &str = "its own definition: no call";
+
 /// The protocol's sources, by file and function, with what each call
 /// opens or makes and why it stands.
 const PROTOCOL: &[(&str, &str, &str, &str)] = &[
@@ -148,6 +188,29 @@ const PROTOCOL: &[(&str, &str, &str, &str)] = &[
     ("brokkr-protocol/src/hands/session/walk.rs", "made_set", "mkdirat(", HELD),
     ("brokkr-protocol/src/hands/session/walk.rs", "opened", "openat(", HELD),
     ("brokkr-protocol/src/hands/session/walk.rs", "unchanged", "openat(", HELD),
+    ("brokkr-protocol/src/hands/evidence.rs", "published", "read_dir(", "the artifact root's `sha256` digests, listed: no hands or scratch"),
+    ("brokkr-protocol/src/hands/sealed/masked.rs", "directories", "read_dir(", "a writable view's directories, listed by path to find another run state's seat scratch root (R1's walk), never entered as one: nothing is opened, made or removed below it"),
+    ("brokkr-protocol/src/hands/sealed/opened.rs", "below", "openat2(", "Git's config, a pinned folder or the artifact root, beneath a sealed source's handle, no link followed: no seat scratch root"),
+    ("brokkr-protocol/src/hands/session.rs", "candidates", "Dir::read_from(", ADMITTED),
+    ("brokkr-protocol/src/hands/session.rs", "list_in", "count_tree_in(", ADMITTED),
+    ("brokkr-protocol/src/hands/session/admitted.rs", "count_seat_tree", "count_tree_in(", ADMITTED),
+    ("brokkr-protocol/src/hands/session/admitted.rs", "remove_seat_tree", "remove_tree_in(", ADMITTED),
+    ("brokkr-protocol/src/protected.rs", "step", "mkdirat(", WALK),
+    ("brokkr-protocol/src/protected.rs", "step", "openat(", WALK),
+    ("brokkr-protocol/src/protected.rs", "walk_with", "openat(", WALK),
+    ("brokkr-protocol/src/tree.rs", "count_tree", "count_tree(", DEFINED),
+    ("brokkr-protocol/src/tree.rs", "count_tree_in", "count_tree_in(", DEFINED),
+    ("brokkr-protocol/src/tree.rs", "descend_directory", "openat(", BELOW),
+    ("brokkr-protocol/src/tree.rs", "entry_names", "Dir::read_from(", BELOW),
+    ("brokkr-protocol/src/tree.rs", "held_child", "openat(", BELOW),
+    ("brokkr-protocol/src/tree.rs", "held_child", "openat(", BELOW),
+    ("brokkr-protocol/src/tree.rs", "held_child", "openat(", BELOW),
+    ("brokkr-protocol/src/tree.rs", "open_final", "openat(", "a tree's root in its held parent, following no link"),
+    ("brokkr-protocol/src/tree.rs", "open_parent", "openat(", "the path forms' parent, opened by path, following a link there: no production code removes or counts a run state's tree by them (#1091 ar14, L1), only tests and the sweep's test seams"),
+    ("brokkr-protocol/src/tree.rs", "remove_held", "openat(", "a session's own tree in its held parent, following no link"),
+    ("brokkr-protocol/src/tree.rs", "remove_tree", "remove_tree(", DEFINED),
+    ("brokkr-protocol/src/tree.rs", "remove_tree_in", "remove_tree_in(", DEFINED),
+    ("brokkr-protocol/src/tree.rs", "set_dir_mode", "openat(", "a directory in its held parent, opened O_PATH following no link to set its mode"),
 ];
 
 /// The engine's, places' and the sweep's sources.
@@ -332,10 +395,21 @@ const RUNTIME: &[(&str, &str, &str, &str)] = &[
         "create_dir_all(",
         ANCHOR,
     ),
+    ("brokkr-runtime/src/engine/broker/admission.rs", "evidence", "read_dir(", "the artifact root `<state>/artifacts`, listed for whether it holds evidence: no hands or scratch"),
+    ("brokkr-runtime/src/engine/broker/evidence.rs", "digests", "read_dir(", "an attempt's evidence below the coordination root, listed: no run state's folder"),
+    ("brokkr-runtime/src/engine/broker/evidence.rs", "removed_tree", "read_dir(", "an archived evidence tree below the coordination root, listed: no run state's folder"),
+    ("brokkr-runtime/src/engine/broker/evidence.rs", "validated", "read_dir(", "an attempt's evidence below the coordination root, listed: no run state's folder"),
+    ("brokkr-runtime/src/engine/broker/evidence/destination.rs", "empty", "Dir::read_from(", "an archive destination (decision 0105), listed: no run state's folder"),
+    ("brokkr-runtime/src/engine/broker/fold.rs", "expected", "Dir::read_from(", "an attempt's directory below the coordination root, listed: no run state's folder"),
+    ("brokkr-runtime/src/engine/broker/historical.rs", "verified_with", "read_dir(", "a historical attempt's digests below the coordination root, listed: no run state's folder"),
+    ("brokkr-runtime/src/engine/broker/inventory.rs", "listed", "Dir::read_from(", "the protected inventory below the coordination root, listed: no run state's folder"),
+    ("brokkr-runtime/src/places.rs", "library", "read_dir(", "a library's `recipes`, listed to choose its layout: no run state's folder"),
 ];
 
 /// The CLI's hands, sweep and doctor sources.
-const CLI: &[(&str, &str, &str, &str)] = &[(
+const CLI: &[(&str, &str, &str, &str)] = &[
+    ("brokkr-cli/src/doctor/paths/trees.rs", "list_with", "read_dir(", "a seat scratch root the journal names, listed by path for its entries' names only: each is counted from the root's admitted, held descriptor (`count_seat_tree`), never through this listing"),
+    (
     "brokkr-cli/src/hands.rs",
     "placed",
     "create_dir_all(",
@@ -350,7 +424,9 @@ const CLI: &[(&str, &str, &str, &str)] = &[(
 /// [`OPENER`] exactly where its file is the opener's.
 /// Removal control: one `create_dir_all` of the run state's scratch in
 /// the engine's seat tree (`unboxed`), and this fails naming
-/// `brokkr-runtime/src/engine/seat_tree.rs` and `unboxed`.
+/// `brokkr-runtime/src/engine/seat_tree.rs` and `unboxed`; one `read_dir`
+/// of `<state>/scratch` in the engine's `run_state` (#1091 ar14, M2), and
+/// this fails naming that file and `run_state`.
 #[test]
 fn no_production_code_but_the_opener_opens_a_run_states_folder() {
     let inventory = [PROTOCOL, RUNTIME, CLI].concat();
