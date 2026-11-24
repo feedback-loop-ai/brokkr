@@ -120,12 +120,10 @@ fn legacy_scratch(root: &Path) -> Result<Option<OwnedFd>, Unadmitted> {
     let Some(parent) = run.parent().map_err(Unadmitted::Misplaced)? else {
         return Ok(None);
     };
-    let (held, stat) = match looked(parent.as_fd(), run.name(), state.to_path_buf()) {
-        Err(Unadmitted::Unopened(_, Errno::NOENT)) => return Ok(None),
-        found => found?,
-    };
-    stood_as(&stat, state, Part::Parent).map_err(Unadmitted::Refused)?;
-    scratch_in(held.as_fd(), state)
+    match judged(parent.as_fd(), run.name(), state)? {
+        Some(held) => scratch_in(held.as_fd(), state),
+        None => Ok(None),
+    }
 }
 
 /// The seat scratch root in the run state `held` holds, at `state`, opened
@@ -453,12 +451,27 @@ pub(super) fn entered(
     name: &OsStr,
     state: &Path,
 ) -> Result<Option<OwnedFd>, Unadmitted> {
+    match judged(parent, name, state)? {
+        Some(held) => roots(held.as_fd(), state),
+        None => Ok(None),
+    }
+}
+
+/// The run state `name` in `parent`, at `state`, entered following no link
+/// and the engine's and writable by no one else ([`stood_as`], as a walk's
+/// parent is judged), held; `None` where it is absent. What [`entered`] and
+/// a legacy seat scratch root's admission both enter a run state by.
+fn judged(
+    parent: BorrowedFd<'_>,
+    name: &OsStr,
+    state: &Path,
+) -> Result<Option<OwnedFd>, Unadmitted> {
     let (held, stat) = match looked(parent, name, state.to_path_buf()) {
         Err(Unadmitted::Unopened(_, Errno::NOENT)) => return Ok(None),
         found => found?,
     };
     stood_as(&stat, state, Part::Parent).map_err(Unadmitted::Refused)?;
-    roots(held.as_fd(), state)
+    Ok(Some(held))
 }
 
 /// The session root of the run state `held` holds, at `state`, handed back

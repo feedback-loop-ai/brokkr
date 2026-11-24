@@ -176,11 +176,9 @@ fn the_private_names_are_0700_under_umask_002() {
 #[test]
 #[ignore = "played only when a test re-executes this binary"]
 fn umask_role() {
-    let Some(umask) = std::env::var_os(UMASK_ROLE) else {
-        return;
-    };
-    let umask = u32::from_str_radix(umask.to_str().unwrap(), 8).unwrap();
-    let Some((_dir, home)) = home() else {
+    let role = std::env::var(UMASK_ROLE).ok();
+    let umask = role.and_then(|octal| u32::from_str_radix(&octal, 8).ok());
+    let (Some(umask), Some((_dir, home))) = (umask, home()) else {
         return;
     };
     rustix::process::umask(Mode::from_bits_truncate(umask));

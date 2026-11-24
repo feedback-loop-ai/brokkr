@@ -146,7 +146,7 @@ pub fn count_tree(tree: &Path) -> Result<Option<Counted>, TreeError> {
 /// [`remove_tree`] of the tree `name` in the held directory `parent`,
 /// `tree` its path for the words (#1091 ar14, L1): its parent is never
 /// reached by a path, and the tree is opened from it following no link.
-pub fn remove_tree_in(
+pub(crate) fn remove_tree_in(
     parent: BorrowedFd<'_>,
     name: &OsStr,
     tree: &Path,
@@ -157,7 +157,7 @@ pub fn remove_tree_in(
 
 /// [`count_tree`] of the tree `name` in the held directory `parent`, as
 /// [`remove_tree_in`] reaches it (#1091 ar14, L1).
-pub fn count_tree_in(
+pub(crate) fn count_tree_in(
     parent: BorrowedFd<'_>,
     name: &OsStr,
     tree: &Path,

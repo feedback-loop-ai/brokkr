@@ -115,7 +115,8 @@ pub use walk::{private_dir, unchanged, Existing};
 use walk::{JUDGED, MADE, WALKED};
 
 mod keyed;
-pub use keyed::{engine_home, Keyed, StateKey, Unkeyed, RUN_STATES};
+pub(crate) use keyed::RUN_STATES;
+pub use keyed::{engine_home, Keyed, StateKey, Unkeyed};
 mod opener;
 pub(crate) use opener::layout_of;
 pub use opener::{RunState, Unanchored};

@@ -429,18 +429,31 @@ pub(super) fn mount_binds(
             namespace.mount(Mount::RoBind, Path::new("/dev/null"), &namespace_path(at));
         }
     }
-    let kept = unkept(sealed.home())?;
-    for (source, at) in &shown {
-        // #1091 ar14, W4: no writable view holds the engine's protected
-        // per-user root, any of its ancestors or HOME, or lies inside it.
+    shown_views(namespace, masked, sealed.home(), &shown)?;
+    store.hide(namespace);
+    Ok(store)
+}
+
+/// Each writable view the box shows, `shown`, as its host source and where
+/// the box shows it, judged before anything spawns and masked: one holding
+/// the engine's protected per-user root under `home`, any of its ancestors
+/// or HOME, or lying inside it refuses (#1091 ar14, W4: [`Kept::refuse`]);
+/// one showing a seat scratch root the masks do not cover refuses (#1091
+/// ar11, R1: [`Masked::alone`]); and each of the box's own legacy roots it
+/// shows is masked ([`Masked::mask`]).
+fn shown_views(
+    namespace: &mut Namespace,
+    masked: &Masked,
+    home: &Path,
+    shown: &[(PathBuf, PathBuf)],
+) -> std::io::Result<()> {
+    let kept = unkept(home)?;
+    for (source, at) in shown {
         kept.refuse(source)?;
-        // #1091 ar11, R1: a writable view showing a seat scratch root
-        // the masks do not cover refuses before anything spawns.
         masked.alone(source).map_err(std::io::Error::other)?;
         masked.mask(namespace, source, at);
     }
-    store.hide(namespace);
-    Ok(store)
+    Ok(())
 }
 
 /// The engine's protected per-user root under `home`, where every run
@@ -456,7 +469,9 @@ pub(crate) struct Kept {
 
 /// The [`Kept`] root under the sealed `home`, observed, or the refusal.
 fn unkept(home: &Path) -> Result<Kept, Unkept> {
-    let names = crate::protected::STATE.iter().chain(&[super::RUN_STATES]);
+    let names = crate::protected::STATE
+        .iter()
+        .chain(&[super::session::RUN_STATES]);
     let root = names.fold(home.to_path_buf(), |at, name| at.join(name));
     let unobserved = |cause: super::evidence::Unprotected| Unkept::Unobserved {
         root: root.clone(),

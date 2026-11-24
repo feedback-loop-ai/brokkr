@@ -167,7 +167,7 @@ pub fn step(
 /// A directory's permission bits, as one width on every host: rustix
 /// aliases `Stat` to `libc::stat`, whose `st_mode` is a `u16` on Apple
 /// targets and a `u32` on Linux (#1091 ar4, decision 0063).
-pub fn mode(stat: &Stat) -> u32 {
+pub(crate) fn mode(stat: &Stat) -> u32 {
     widened(stat.st_mode) & 0o7777
 }
 

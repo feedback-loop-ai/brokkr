@@ -20,7 +20,7 @@ use super::Anchor;
 use crate::protected::{self, Below, Unprotected, STATE};
 
 /// The protected root's directory of run states, below [`STATE`].
-pub const RUN_STATES: &str = "run-states";
+pub(crate) const RUN_STATES: &str = "run-states";
 
 /// The engine's HOME as an environment table states it: `HOME`
 /// ([`crate::hands::home_dir`]), absolute and canonical, or `None`. The one
@@ -126,7 +126,7 @@ impl Keyed {
     /// `<home>/.local/state/brokkr/run-states/<key>/scratch`, read back
     /// into its HOME and key by its names alone: `None` for any other
     /// path. Nothing is opened; the walk judges the HOME it names.
-    pub fn of_scratch(scratch: &Path) -> Option<Keyed> {
+    pub(crate) fn of_scratch(scratch: &Path) -> Option<Keyed> {
         let mut names = scratch.iter().rev();
         (names.next()? == std::ffi::OsStr::new(super::SEAT_SCRATCH)).then_some(())?;
         let key = StateKey::try_from(names.next()?.to_str()?.to_string()).ok()?;
@@ -140,7 +140,7 @@ impl Keyed {
     }
 
     /// The key.
-    pub fn key(&self) -> &StateKey {
+    pub(crate) fn key(&self) -> &StateKey {
         &self.key
     }
 

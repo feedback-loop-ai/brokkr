@@ -484,12 +484,16 @@ pub brokkr_protocol::hands::Misplaced::Unignored::root: std::path::PathBuf
 pub brokkr_protocol::hands::Misplaced::Unignored::workdir: std::path::PathBuf
 pub brokkr_protocol::hands::Misplaced::Unplaced
 pub brokkr_protocol::hands::Misplaced::Unplaced::session: std::path::PathBuf
+pub brokkr_protocol::hands::Misplaced::Unprotected(brokkr_protocol::protected::Unprotected)
 pub brokkr_protocol::hands::Misplaced::Unresolved
 pub brokkr_protocol::hands::Misplaced::Unresolved::cause: alloc::string::String
 pub brokkr_protocol::hands::Misplaced::Unresolved::path: std::path::PathBuf
 pub enum brokkr_protocol::hands::OverlayWrites<'a>
 pub brokkr_protocol::hands::OverlayWrites::Ram
 pub brokkr_protocol::hands::OverlayWrites::Session(&'a brokkr_protocol::hands::Anchor)
+pub enum brokkr_protocol::hands::Rootless
+pub brokkr_protocol::hands::Rootless::Homeless(std::path::PathBuf)
+pub brokkr_protocol::hands::Rootless::Keyless
 pub enum brokkr_protocol::hands::SessionError
 pub brokkr_protocol::hands::SessionError::Io(core::io::error::Error)
 pub brokkr_protocol::hands::SessionError::Lock
@@ -528,6 +532,12 @@ pub brokkr_protocol::hands::HandsSpec::network: bool
 impl brokkr_protocol::hands::HandsSpec
 pub fn brokkr_protocol::hands::HandsSpec::parse(&serde_json::value::Value) -> core::result::Result<brokkr_protocol::hands::HandsSpec, alloc::string::String>
 pub fn brokkr_protocol::hands::HandsSpec::to_value(&self) -> serde_json::value::Value
+pub struct brokkr_protocol::hands::Keyed
+impl brokkr_protocol::hands::Keyed
+pub fn brokkr_protocol::hands::Keyed::anchor(&self) -> core::result::Result<brokkr_protocol::hands::Anchor, brokkr_protocol::protected::Unprotected>
+pub fn brokkr_protocol::hands::Keyed::new(&std::path::Path, brokkr_protocol::hands::StateKey) -> brokkr_protocol::hands::Keyed
+pub fn brokkr_protocol::hands::Keyed::of(&std::path::Path, &std::path::Path) -> brokkr_protocol::hands::Keyed
+pub fn brokkr_protocol::hands::Keyed::path(&self) -> std::path::PathBuf
 pub struct brokkr_protocol::hands::Listed
 pub brokkr_protocol::hands::Listed::count: core::result::Result<core::option::Option<brokkr_protocol::tree::Counted>, brokkr_protocol::tree::TreeError>
 pub brokkr_protocol::hands::Listed::tree: std::path::PathBuf
@@ -539,7 +549,7 @@ pub brokkr_protocol::hands::Narrowed::path: std::path::PathBuf
 pub brokkr_protocol::hands::Narrowed::to: u32
 pub struct brokkr_protocol::hands::Placement
 impl brokkr_protocol::hands::Placement
-pub fn brokkr_protocol::hands::Placement::of<E: core::fmt::Display>(&std::path::Path, &std::path::Path, impl core::ops::function::FnOnce(&std::path::Path, &str) -> core::result::Result<bool, E>) -> core::result::Result<brokkr_protocol::hands::Placement, brokkr_protocol::hands::Misplaced>
+pub fn brokkr_protocol::hands::Placement::of<E: core::fmt::Display>(&brokkr_protocol::hands::Keyed, &std::path::Path, impl core::ops::function::FnOnce(&std::path::Path, &str) -> core::result::Result<bool, E>) -> core::result::Result<brokkr_protocol::hands::Placement, brokkr_protocol::hands::Misplaced>
 pub fn brokkr_protocol::hands::Placement::proves(&self, &std::path::Path) -> core::result::Result<(), brokkr_protocol::hands::Misplaced>
 pub fn brokkr_protocol::hands::Placement::reap(&self) -> brokkr_protocol::hands::Reaped
 pub struct brokkr_protocol::hands::Reaped
@@ -554,6 +564,9 @@ impl brokkr_protocol::hands::RunState
 pub fn brokkr_protocol::hands::RunState::anchor(&self) -> core::result::Result<brokkr_protocol::hands::Anchor, brokkr_protocol::hands::Unanchored>
 pub fn brokkr_protocol::hands::RunState::of(&std::path::Path) -> core::result::Result<brokkr_protocol::hands::RunState, brokkr_protocol::hands::Misplaced>
 pub struct brokkr_protocol::hands::Sealed
+impl brokkr_protocol::hands::Sealed
+pub fn brokkr_protocol::hands::Sealed::for_run_state(self, brokkr_protocol::hands::StateKey) -> brokkr_protocol::hands::Sealed
+pub fn brokkr_protocol::hands::Sealed::keyed(&self) -> core::result::Result<brokkr_protocol::hands::Keyed, brokkr_protocol::hands::Rootless>
 pub struct brokkr_protocol::hands::ServerBox
 impl brokkr_protocol::hands::ServerBox
 pub fn brokkr_protocol::hands::ServerBox::entry(&mut self, u32) -> core::result::Result<brokkr_protocol::hands::ServerEntry, brokkr_protocol::broker::Refusal>
@@ -592,6 +605,16 @@ pub fn brokkr_protocol::hands::Session::placed_for(&self, &std::path::Path) -> c
 pub fn brokkr_protocol::hands::Session::remove_on_termination(&self, fn(i32) -> i32) -> core::result::Result<(), brokkr_protocol::hands::SessionError>
 impl core::ops::drop::Drop for brokkr_protocol::hands::Session
 pub fn brokkr_protocol::hands::Session::drop(&mut self)
+pub struct brokkr_protocol::hands::StateKey(_)
+impl brokkr_protocol::hands::StateKey
+pub fn brokkr_protocol::hands::StateKey::as_str(&self) -> &str
+pub fn brokkr_protocol::hands::StateKey::of(&std::path::Path) -> brokkr_protocol::hands::StateKey
+impl core::convert::From<brokkr_protocol::hands::StateKey> for alloc::string::String
+pub fn alloc::string::String::from(brokkr_protocol::hands::StateKey) -> alloc::string::String
+impl core::convert::TryFrom<alloc::string::String> for brokkr_protocol::hands::StateKey
+pub type brokkr_protocol::hands::StateKey::Error = brokkr_protocol::hands::Unkeyed
+pub fn brokkr_protocol::hands::StateKey::try_from(alloc::string::String) -> core::result::Result<brokkr_protocol::hands::StateKey, brokkr_protocol::hands::Unkeyed>
+pub struct brokkr_protocol::hands::Unkeyed(_)
 pub const brokkr_protocol::hands::BOUNDARY_EVIDENCE_ENV: &str
 pub const brokkr_protocol::hands::BOUNDARY_IS_THE_REALMS: &str
 pub const brokkr_protocol::hands::HANDS_BOX_ENV: &str
@@ -607,8 +630,10 @@ pub const brokkr_protocol::hands::UNHIDDEN_STORE: &str
 pub const brokkr_protocol::hands::UNPROTECTED_EVIDENCE: &str
 pub fn brokkr_protocol::hands::boundary_evidence_required() -> bool
 pub fn brokkr_protocol::hands::bwrap_on(&std::ffi::os_str::OsStr) -> core::result::Result<std::path::PathBuf, alloc::string::String>
+pub fn brokkr_protocol::hands::count_seat_tree(&std::path::Path) -> core::result::Result<core::option::Option<brokkr_protocol::tree::Counted>, brokkr_protocol::tree::TreeError>
 pub fn brokkr_protocol::hands::drain_bounded<R: alloc::io::read::Read>(R) -> (alloc::vec::Vec<u8>, bool)
 pub fn brokkr_protocol::hands::drifted(&brokkr_protocol::hands::Sealed, &brokkr_protocol::hands::HandsSpec, &std::path::Path) -> core::option::Option<std::path::PathBuf>
+pub fn brokkr_protocol::hands::engine_home(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> core::option::Option<std::path::PathBuf>
 pub fn brokkr_protocol::hands::execute(&brokkr_protocol::hands::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, &brokkr_protocol::hands::Session, &str, core::time::Duration) -> core::result::Result<brokkr_protocol::hands::Executed, alloc::string::String>
 pub fn brokkr_protocol::hands::execute_in(&std::path::Path, &brokkr_protocol::hands::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, &std::path::Path, &std::path::Path, &[(alloc::string::String, alloc::string::String)], &str, core::time::Duration) -> core::result::Result<brokkr_protocol::hands::Executed, alloc::string::String>
 pub fn brokkr_protocol::hands::git_facts(&std::path::Path) -> brokkr_protocol::hands::GitFacts
@@ -617,6 +642,7 @@ pub fn brokkr_protocol::hands::home_dir(&alloc::collections::btree::map::BTreeMa
 pub fn brokkr_protocol::hands::ids() -> (u32, u32)
 pub fn brokkr_protocol::hands::io_context<T>(core::io::error::Result<T>, &str) -> core::result::Result<T, alloc::string::String>
 pub fn brokkr_protocol::hands::list_reapable_in_state(&std::path::Path) -> alloc::vec::Vec<brokkr_protocol::hands::Listed>
+pub fn brokkr_protocol::hands::list_reapable_keyed(&brokkr_protocol::hands::Keyed) -> alloc::vec::Vec<brokkr_protocol::hands::Listed>
 pub fn brokkr_protocol::hands::list_reapable_under(&std::path::Path, core::option::Option<&std::path::Path>) -> alloc::vec::Vec<brokkr_protocol::hands::Listed>
 pub fn brokkr_protocol::hands::mcp_config(&std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, &brokkr_protocol::hands::HandsSpec) -> serde_json::value::Value
 pub fn brokkr_protocol::hands::namespace_join(&str, &std::path::Path) -> alloc::string::String
@@ -628,7 +654,9 @@ pub fn brokkr_protocol::hands::parse_version(&str) -> core::option::Option<(u32,
 pub fn brokkr_protocol::hands::private_dir(&brokkr_protocol::hands::Anchor, &std::path::Path, brokkr_protocol::hands::Existing) -> core::io::error::Result<std::os::fd::owned::OwnedFd>
 pub fn brokkr_protocol::hands::probe_network_prefix(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, u32, u32) -> bool
 pub fn brokkr_protocol::hands::reap_dead_sessions(core::option::Option<&std::path::Path>) -> brokkr_protocol::hands::Reaped
+pub fn brokkr_protocol::hands::reap_keyed(&brokkr_protocol::hands::Keyed) -> brokkr_protocol::hands::Reaped
 pub fn brokkr_protocol::hands::reap_run_state(&std::path::Path) -> brokkr_protocol::hands::Reaped
+pub fn brokkr_protocol::hands::remove_seat_tree(&std::path::Path) -> core::result::Result<core::option::Option<u64>, brokkr_protocol::tree::TreeError>
 pub fn brokkr_protocol::hands::require_bwrap() -> core::result::Result<std::path::PathBuf, alloc::string::String>
 pub fn brokkr_protocol::hands::require_bwrap_for(&brokkr_protocol::hands::HandsSpec) -> core::result::Result<std::path::PathBuf, alloc::string::String>
 pub fn brokkr_protocol::hands::run_boxed(&brokkr_protocol::hands::HandsSpec, &std::path::Path, &brokkr_protocol::hands::Placement, &std::path::Path, &brokkr_protocol::hands::Sealed, core::option::Option<&std::path::Path>, &[alloc::string::String]) -> core::result::Result<i32, alloc::string::String>
@@ -1153,6 +1181,29 @@ pub fn brokkr_protocol::process::DriverProcess::probing(self) -> Self
 pub fn brokkr_protocol::process::DriverProcess::run_attempt(self, &str, &str, &str, &str, serde_json::value::Value, impl core::ops::function::FnMut(&serde_json::value::Value)) -> brokkr_protocol::AttemptReport
 pub fn brokkr_protocol::process::DriverProcess::run_attempt_resuming(self, &str, &str, &str, &str, serde_json::value::Value, core::option::Option<alloc::string::String>, impl core::ops::function::FnMut(&serde_json::value::Value)) -> brokkr_protocol::AttemptReport
 pub fn brokkr_protocol::process::DriverProcess::spawn(&[alloc::string::String], &std::path::Path, core::option::Option<core::time::Duration>, &brokkr_protocol::process::SpawnEnv) -> core::result::Result<Self, brokkr_protocol::process::SpawnError>
+pub mod brokkr_protocol::protected
+pub enum brokkr_protocol::protected::Unprotected
+pub brokkr_protocol::protected::Unprotected::Absent(std::path::PathBuf)
+pub brokkr_protocol::protected::Unprotected::Exposed
+pub brokkr_protocol::protected::Unprotected::Exposed::at: std::path::PathBuf
+pub brokkr_protocol::protected::Unprotected::Exposed::mode: u32
+pub brokkr_protocol::protected::Unprotected::Exposed::owner: u32
+pub brokkr_protocol::protected::Unprotected::Home(std::path::PathBuf)
+pub brokkr_protocol::protected::Unprotected::Linked(std::path::PathBuf)
+pub brokkr_protocol::protected::Unprotected::NotDirectory(std::path::PathBuf)
+pub brokkr_protocol::protected::Unprotected::Unopened(std::path::PathBuf, rustix::backend::io::errno::Errno)
+pub struct brokkr_protocol::protected::Below<'a>
+pub brokkr_protocol::protected::Below::made: bool
+pub brokkr_protocol::protected::Below::private: &'a [&'a str]
+pub brokkr_protocol::protected::Below::shared: &'a [&'a str]
+pub const brokkr_protocol::protected::STATE: [&str; 3]
+pub fn brokkr_protocol::protected::alone(&rustix::backend::fs::types::Stat, u32) -> bool
+pub fn brokkr_protocol::protected::directory() -> rustix::backend::fs::types::OFlags
+pub fn brokkr_protocol::protected::owned(&rustix::backend::fs::types::Stat, u32, bool) -> bool
+pub fn brokkr_protocol::protected::plain(&std::ffi::os_str::OsStr) -> bool
+pub fn brokkr_protocol::protected::step(&std::os::fd::owned::OwnedFd, &std::ffi::os_str::OsStr, &std::path::Path, (bool, bool), brokkr_protocol::protected::Synced<'_>) -> core::result::Result<std::os::fd::owned::OwnedFd, brokkr_protocol::protected::Unprotected>
+pub fn brokkr_protocol::protected::walk_with(&std::path::Path, brokkr_protocol::protected::Below<'_>, brokkr_protocol::protected::Synced<'_>) -> core::result::Result<std::os::fd::owned::OwnedFd, brokkr_protocol::protected::Unprotected>
+pub type brokkr_protocol::protected::Synced<'s> = &'s dyn core::ops::function::Fn(&std::os::fd::owned::OwnedFd) -> rustix::io::errno::Result<()>
 pub mod brokkr_protocol::secret
 pub struct brokkr_protocol::secret::BoundSecret
 impl brokkr_protocol::secret::BoundSecret

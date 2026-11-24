@@ -1672,6 +1672,7 @@ pub fn brokkr_runtime::engine::Engine::start(brokkr_store::Store, brokkr_runtime
 pub fn brokkr_runtime::engine::Engine::start_in_world(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>, core::option::Option<brokkr_runtime::realms::World>, core::option::Option<brokkr_core::entry::RunEntry>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::engine::EngineError>
 pub fn brokkr_runtime::engine::Engine::start_with_dispatch(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>, brokkr_core::dispatch::DispatchEnvelopeV2) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::engine::EngineError>
 impl brokkr_runtime::engine::Engine
+pub fn brokkr_runtime::engine::Engine::keyed(&self) -> brokkr_protocol::hands::session::keyed::Keyed
 pub fn brokkr_runtime::engine::Engine::run_state(&self) -> std::path::PathBuf
 pub struct brokkr_runtime::engine::FencedCommand<'a>
 pub brokkr_runtime::engine::FencedCommand::command: brokkr_runtime::CommandWord<'a>
@@ -2062,8 +2063,9 @@ impl brokkr_runtime::sweep::Swept
 pub fn brokkr_runtime::sweep::Swept::lines_with(&self, fn(&str) -> alloc::string::String, bool) -> alloc::string::String
 pub fn brokkr_runtime::sweep::kept(&brokkr_store::Store) -> core::result::Result<alloc::vec::Vec<brokkr_runtime::sweep::Kept>, brokkr_runtime::sweep::SweepError>
 pub fn brokkr_runtime::sweep::pass(&mut brokkr_store::Store, &brokkr_runtime::dispatch::Dispatcher) -> core::result::Result<brokkr_runtime::sweep::Swept, brokkr_runtime::sweep::SweepError>
-pub fn brokkr_runtime::sweep::pass_in(&mut brokkr_store::Store, &brokkr_runtime::dispatch::Dispatcher, core::option::Option<&std::path::Path>) -> core::result::Result<brokkr_runtime::sweep::Swept, brokkr_runtime::sweep::SweepError>
-pub fn brokkr_runtime::sweep::plan(&brokkr_store::Store, core::option::Option<&std::path::Path>) -> core::result::Result<brokkr_runtime::sweep::Swept, brokkr_runtime::sweep::SweepError>
+pub fn brokkr_runtime::sweep::pass_in(&mut brokkr_store::Store, &brokkr_runtime::dispatch::Dispatcher, core::option::Option<brokkr_runtime::sweep::Workspace<'_>>) -> core::result::Result<brokkr_runtime::sweep::Swept, brokkr_runtime::sweep::SweepError>
+pub fn brokkr_runtime::sweep::plan(&brokkr_store::Store, core::option::Option<brokkr_runtime::sweep::Workspace<'_>>) -> core::result::Result<brokkr_runtime::sweep::Swept, brokkr_runtime::sweep::SweepError>
+pub type brokkr_runtime::sweep::Workspace<'a> = (&'a std::path::Path, &'a brokkr_protocol::hands::session::keyed::Keyed)
 pub enum brokkr_runtime::Aggregate
 pub brokkr_runtime::Aggregate::ReviewPanel
 pub brokkr_runtime::Aggregate::UnanimousPass
@@ -2427,6 +2429,7 @@ pub fn brokkr_runtime::engine::Engine::start(brokkr_store::Store, brokkr_runtime
 pub fn brokkr_runtime::engine::Engine::start_in_world(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>, core::option::Option<brokkr_runtime::realms::World>, core::option::Option<brokkr_core::entry::RunEntry>) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::engine::EngineError>
 pub fn brokkr_runtime::engine::Engine::start_with_dispatch(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>, brokkr_core::dispatch::DispatchEnvelopeV2) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::engine::EngineError>
 impl brokkr_runtime::engine::Engine
+pub fn brokkr_runtime::engine::Engine::keyed(&self) -> brokkr_protocol::hands::session::keyed::Keyed
 pub fn brokkr_runtime::engine::Engine::run_state(&self) -> std::path::PathBuf
 pub struct brokkr_runtime::FencedCommand<'a>
 pub brokkr_runtime::FencedCommand::command: brokkr_runtime::CommandWord<'a>
