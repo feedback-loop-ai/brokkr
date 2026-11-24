@@ -77,15 +77,10 @@ fn artifact_root(dir: &Path) -> PathBuf {
 }
 
 /// The reach a default box in `dir` is sealed, Git asked through the PATH
-/// in force (U8a2c).
-fn sealed(dir: &Path) -> Sealed {
-    seal(
-        &HandsSpec::default(),
-        &dir.join("home"),
-        dir,
-        &git_facts(dir),
-        None,
-    )
+/// in force (U8a2c). Its HOME, `home`, stands outside `dir`: a box whose
+/// writable view holds HOME is refused before it spawns (#1091 ar14, W4).
+fn sealed(dir: &Path, home: &Path) -> Sealed {
+    seal(&HandsSpec::default(), home, dir, &git_facts(dir), None)
 }
 
 /// A box killed by a signal has no exit code, and says so as `-1`, both
@@ -93,9 +88,9 @@ fn sealed(dir: &Path) -> Sealed {
 #[test]
 fn a_box_killed_by_a_signal_reports_minus_one() {
     let _env = EnvGuard::lock();
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let bwrap = stand_ins(dir.path(), 1).join("bwrap");
-    let (spec, reach) = (HandsSpec::default(), sealed(dir.path()));
+    let (spec, reach) = (HandsSpec::default(), sealed(dir.path(), home.path()));
     let session = dir.path().join("session");
     let artifacts = artifact_root(dir.path());
     let executed = execute_in(
@@ -137,8 +132,9 @@ fn run_boxed_returns_the_exit_code_of_the_box() {
     let dir = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
     env.set("PATH", stand_ins(dir.path(), 1));
-    let (artifacts, reach) = (artifact_root(dir.path()), sealed(dir.path()));
     let placement = placed(&state.path().join("state"), dir.path());
+    let home = state.path().join("home");
+    let (artifacts, reach) = (artifact_root(dir.path()), sealed(dir.path(), &home));
     let run = |text: &str| {
         run_boxed(
             &HandsSpec::default(),
@@ -175,7 +171,8 @@ fn run_boxed_refuses_when_its_session_cannot_be_made() {
     std::fs::write(&file, "").unwrap();
     let unasked = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(false);
     let placement = Placement::of(&root, dir.path(), unasked).unwrap();
-    let (artifacts, reach) = (artifact_root(dir.path()), sealed(dir.path()));
+    let home = outside.path().join("home");
+    let (artifacts, reach) = (artifact_root(dir.path()), sealed(dir.path(), &home));
     let refused = run_boxed(
         &HandsSpec::default(),
         dir.path(),
