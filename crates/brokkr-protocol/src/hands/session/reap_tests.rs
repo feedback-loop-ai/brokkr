@@ -190,7 +190,10 @@ type Untrust = fn(&Path, &Path);
 
 /// #1091 ar12, H3: the engine's temporary directory is admitted by the
 /// descriptors the reap holds before anything in it is touched. One whose
-/// parent another user owns, one whose parent group may write, one other
+/// parent another user owns, one whose parent group may write, one whose
+/// parent the engine owns sticky and world-writable (#1091 ar14, M4: only
+/// a sticky parent root owns is admitted; removal control: accept any
+/// sticky parent again, `shared` for the parent, and it is reaped), one other
 /// may write that is not sticky, and a link at its own name: each keeps
 /// its dead owner's free tree and that tree's mode, and says why, and the
 /// listing lists the directory with that refusal and no tree. A sticky one
@@ -202,11 +205,13 @@ type Untrust = fn(&Path, &Path);
 #[test]
 fn a_temporary_directory_is_admitted_before_anything_in_it_is_reaped() {
     let engine = rustix::process::geteuid().as_raw();
-    let refusals: [(&str, Untrust); 4] = [
+    let refusals: [(&str, Untrust); 5] = [
         ("foreign", |_, _| {
             ENGINE_UID.set(Some(rustix::process::geteuid().as_raw() + 1))
         }),
         ("writable parent", |up, _| moded(up, 0o770)),
+        // #1091 ar14, M4: sticky, but the engine's, not root's.
+        ("sticky parent", |up, _| moded(up, 0o1777)),
         ("writable", |_, tmp| moded(tmp, 0o777)),
         ("linked", |up, tmp| {
             std::fs::rename(tmp, up.join("real")).unwrap();
@@ -235,6 +240,10 @@ fn a_temporary_directory_is_admitted_before_anything_in_it_is_reaped() {
             "writable parent" => admitted::Unadmitted::Refused(Unprivate::Writable {
                 path: up.clone(),
                 mode: 0o770,
+            }),
+            "sticky parent" => admitted::Unadmitted::Refused(Unprivate::Writable {
+                path: up.clone(),
+                mode: 0o1777,
             }),
             "writable" => admitted::Unadmitted::Refused(Unprivate::Writable {
                 path: tmp.clone(),

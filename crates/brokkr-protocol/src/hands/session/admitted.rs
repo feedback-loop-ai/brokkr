@@ -381,18 +381,30 @@ fn laid_out(
 }
 
 /// The directory above a temporary directory, judged as `stat` observes it
-/// (#1091 ar13, M2): one owned by root or by the engine's uid and writable
-/// by neither group nor other is admitted, as the usual root-owned, not
-/// sticky `/` above Linux's default `/tmp` is, for no defended writer can
-/// change it; anything else is judged as the temporary directory itself is
-/// ([`shared`]), so a group- or other-writable parent stays refused unless
-/// it is a sticky one root owns.
+/// by the protected walk's one rule (#1091 ar13, M2; ar14, M4:
+/// [`crate::protected::owned`]): the engine's or root's and writable by no
+/// one else, as the usual root-owned, not sticky `/` above Linux's default
+/// `/tmp` is, or root-owned and sticky. A sticky parent the engine owns,
+/// group- or other-writable, is refused ([`Unprivate::Writable`]), and one
+/// another user owns as [`Unprivate::Foreign`].
 fn shared_above(stat: &Stat, at: &Path) -> Result<(), Unadmitted> {
-    let owner = stat.st_uid;
-    match (owner == 0 || owner == engine_uid()) && mode(stat) & 0o022 == 0 {
-        true => Ok(()),
-        false => shared(stat, at),
+    let (owner, engine) = (stat.st_uid, engine_uid());
+    if crate::protected::owned(stat, engine, false) {
+        return Ok(());
     }
+    let path = at.to_path_buf();
+    let refused = match owner == engine || owner == 0 {
+        true => Unprivate::Writable {
+            path,
+            mode: mode(stat),
+        },
+        false => Unprivate::Foreign {
+            path,
+            owner,
+            engine,
+        },
+    };
+    Err(Unadmitted::Refused(refused))
 }
 
 /// A temporary directory, or the directory above it, judged as `stat`
