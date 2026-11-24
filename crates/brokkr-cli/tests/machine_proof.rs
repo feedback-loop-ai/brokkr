@@ -3405,7 +3405,6 @@ fn brokkr_tui_is_a_listed_read_verb_that_refuses_a_pipe_and_writes_nothing() {
         "and the journal"
     );
 }
-
 mod egress;
 #[cfg(unix)]
 mod entered_run;

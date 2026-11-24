@@ -155,6 +155,11 @@ fn kept_whole((reaped, listed): (&Reaped, Vec<Listed>), root: &Path, why: Kept) 
         .collect();
     assert_eq!(reaped.removed().count(), 0, "{reaped}");
     assert_eq!(kept, [(root.to_path_buf(), why.to_string())]);
+    listed_whole(listed, root, why);
+}
+
+/// That a listing listed the root `root` alone, its count `why`.
+fn listed_whole(listed: Vec<Listed>, root: &Path, why: Kept) {
     let refused = TreeError::Io {
         path: root.to_path_buf(),
         cause: std::io::Error::other(why),
@@ -163,6 +168,22 @@ fn kept_whole((reaped, listed): (&Reaped, Vec<Listed>), root: &Path, why: Kept) 
         .map(|found| (found.tree, found.count))
         .collect();
     assert_eq!(listed, [(root.to_path_buf(), Err(refused))]);
+}
+
+/// The ignored test `role` of this module played in a child of the test
+/// binary, `env` naming `at` for it: it ran, and passed.
+fn played(role: &str, env: &str, at: &Path) {
+    let exact = format!("hands::session::reap_tests::{role}");
+    let played = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &exact, "--ignored"])
+        .env(env, at)
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&played.stdout);
+    let stderr = String::from_utf8_lossy(&played.stderr);
+    assert!(played.status.success(), "{out}{stderr}");
+    assert!(out.contains("1 passed"), "{out}");
 }
 
 /// What makes a temporary directory at `up/tmp` one the reap refuses.
@@ -463,20 +484,7 @@ fn listing_role() {
 fn a_root_listing_failure_is_said_by_the_reap_and_the_dry_run() {
     let tmp = tempfile::tempdir().unwrap();
     tests::unheld(tmp.path(), "serve", &tests::dead_pid().to_string());
-    let played = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "hands::session::reap_tests::listing_role",
-            "--ignored",
-        ])
-        .env(LISTING_ROLE, tmp.path())
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
-    let out = String::from_utf8_lossy(&played.stdout);
-    let stderr = String::from_utf8_lossy(&played.stderr);
-    assert!(played.status.success(), "{out}{stderr}");
-    assert!(out.contains("1 passed"), "{out}");
+    played("listing_role", LISTING_ROLE, tmp.path());
     assert_eq!(
         Kept::Unlisted(Errno::MFILE).to_string(),
         format!("it cannot be listed: {}", said(Errno::MFILE))
@@ -523,14 +531,7 @@ fn cloning_role() {
         cause: said(Errno::MFILE).to_string(),
     };
     let why = Kept::Unadmitted(admitted::Unadmitted::Misplaced(unresolved));
-    let refused = TreeError::Io {
-        path: state.join(SESSIONS),
-        cause: std::io::Error::other(why),
-    };
-    let listed: Vec<_> = (listed.into_iter())
-        .map(|found| (found.tree, found.count))
-        .collect();
-    assert_eq!(listed, [(state.join(SESSIONS), Err(refused))]);
+    listed_whole(listed, &state.join(SESSIONS), why);
     assert!(tree.is_dir(), "the tree stands");
 }
 
@@ -545,20 +546,7 @@ fn cloning_role() {
 #[test]
 fn a_reap_that_cannot_reach_its_held_parent_says_so() {
     let (_dir, root, _work) = crate::hands::tests::fixture();
-    let played = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "hands::session::reap_tests::cloning_role",
-            "--ignored",
-        ])
-        .env(CLONING_ROLE, &root)
-        .stdin(std::process::Stdio::null())
-        .output()
-        .unwrap();
-    let out = String::from_utf8_lossy(&played.stdout);
-    let stderr = String::from_utf8_lossy(&played.stderr);
-    assert!(played.status.success(), "{out}{stderr}");
-    assert!(out.contains("1 passed"), "{out}");
+    played("cloning_role", CLONING_ROLE, &root);
 }
 
 /// #1091 ar11, R3: a tree the reap cannot open is never dropped. An entry

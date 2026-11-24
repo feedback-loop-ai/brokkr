@@ -141,7 +141,7 @@ impl Anchor {
         let held = rustix::fs::fstat(&self.fd).map_err(said)?;
         super::stood(&held, &self.path, Part::Parent)?;
         let named = match &self.reached {
-            Some(state) => state.restat()?,
+            Some(state) => state.looked_now()?,
             None => rustix::fs::statat(rustix::fs::CWD, &self.path, AtFlags::SYMLINK_NOFOLLOW)
                 .map_err(said)?,
         };

@@ -84,7 +84,7 @@ impl RunState {
     /// standing yet made there at 0700 by the walk, which follows none
     /// either, and the run state made or entered and checked as every
     /// anchor is ([`Anchor`]). The anchor's last look before a spawn
-    /// reaches it the same way again ([`RunState::restat`]).
+    /// reaches it the same way again ([`RunState::looked_now`]).
     pub fn anchor(&self) -> Result<Anchor, Unanchored> {
         let (held, standing, rest) = self.chain()?;
         let parent = super::walk::parents(held.as_fd(), &standing, &rest)?;
@@ -147,7 +147,7 @@ impl RunState {
     /// The run state, observed without following it, as its chain reaches
     /// it now: the last look an anchor takes before a seat is handed a path
     /// through it ([`Anchor`]'s `standing`).
-    pub(super) fn restat(&self) -> std::io::Result<rustix::fs::Stat> {
+    pub(super) fn looked_now(&self) -> std::io::Result<rustix::fs::Stat> {
         let unreached = |refused: Misplaced| std::io::Error::other(refused);
         let parent = self.parent().map_err(unreached)?;
         let parent = parent.ok_or_else(|| said(Errno::NOENT))?;
