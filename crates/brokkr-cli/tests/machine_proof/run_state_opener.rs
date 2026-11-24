@@ -110,6 +110,16 @@ const OPENER: &str = "the opener";
 /// and never reach a run state's folder by a path.
 const HELD: &str = "a name in a held directory, reached from the opener, following no link";
 
+/// The run state's anchor in the worktree and what the engine keeps in it,
+/// made by path (#1091 ar14, M1): `results`, `artifacts` and the store's
+/// folder, the anchor and a missing `.brokkr` above it made through a link
+/// that stands there, not by the opener. What it makes holds no hands or
+/// scratch: those stand under the protected per-user root, which no box can
+/// write (W2), so a link here moves no seat scratch; the evidence root's own
+/// checks judge `artifacts` before a box is handed it.
+const ANCHOR: &str = "the run state's anchor and results, artifacts or the store's folder in it, \
+     made by path, through a link standing on its chain: it holds no hands or scratch";
+
 /// The protocol's sources, by file and function, with what each call
 /// opens or makes and why it stands.
 const PROTOCOL: &[(&str, &str, &str, &str)] = &[
@@ -142,36 +152,186 @@ const PROTOCOL: &[(&str, &str, &str, &str)] = &[
 
 /// The engine's, places' and the sweep's sources.
 const RUNTIME: &[(&str, &str, &str, &str)] = &[
-    ("brokkr-runtime/src/engine/artifacts.rs", "private", "openat(", "an attempt's evidence below the coordination root: no run state's folder"),
-    ("brokkr-runtime/src/engine/artifacts.rs", "provisioned", "openat(", "an attempt's evidence below the coordination root: no run state's folder"),
-    ("brokkr-runtime/src/engine/artifacts.rs", "read", "openat(", "an evidence file in its held directory: not a folder"),
-    ("brokkr-runtime/src/engine/artifacts.rs", "retained", "openat(", "the artifact root `<state>/artifacts` and its digests, read: no hands or scratch"),
-    ("brokkr-runtime/src/engine/artifacts.rs", "retained", "openat(", "the artifact root `<state>/artifacts` and its digests, read: no hands or scratch"),
-    ("brokkr-runtime/src/engine/artifacts.rs", "rooted", "mkdirat(", "the artifact root's `sha256`, in its held descriptor: no hands or scratch"),
-    ("brokkr-runtime/src/engine/artifacts.rs", "rooted", "openat(", "the artifact root `<state>/artifacts` and its digests: no hands or scratch"),
-    ("brokkr-runtime/src/engine/artifacts.rs", "rooted", "openat(", "the artifact root `<state>/artifacts` and its digests: no hands or scratch"),
-    ("brokkr-runtime/src/engine/artifacts.rs", "written", "openat(", "a published artifact file in its held directory: not a folder"),
-    ("brokkr-runtime/src/engine/boxed.rs", "kept_store", "create_dir_all(", "the run-local directory for the secrets store, never hands or scratch, which only the opener makes, refusing a link on the chain first"),
-    ("brokkr-runtime/src/engine/boxed.rs", "make_root", "DirBuilder", "the artifact root `<state>/artifacts`: no hands or scratch, which only the opener makes, refusing a link on the chain first"),
-    ("brokkr-runtime/src/engine/boxed.rs", "make_store", "OpenOptions", "the secrets store file: not a folder"),
-    ("brokkr-runtime/src/engine/broker.rs", "sealed", "openat(", "a plan file below the coordination root: no run state's folder"),
-    ("brokkr-runtime/src/engine/broker.rs", "written", "mkdirat(", "an attempt's control directory below the coordination root: no run state's folder"),
-    ("brokkr-runtime/src/engine/broker.rs", "written", "openat(", "an attempt's control directory below the coordination root: no run state's folder"),
-    ("brokkr-runtime/src/engine/broker/evidence/destination.rs", "child", "openat(", "an archive destination (decision 0105): no run state's folder"),
-    ("brokkr-runtime/src/engine/broker/evidence/destination.rs", "create", "openat(", "an archive file: not a folder"),
-    ("brokkr-runtime/src/engine/broker/evidence/destination.rs", "descendants", "mkdirat(", "an archive destination (decision 0105): no run state's folder"),
-    ("brokkr-runtime/src/engine/broker/evidence/destination.rs", "directory", "openat(", "an archive destination (decision 0105): no run state's folder"),
-    ("brokkr-runtime/src/engine/broker/evidence/destination.rs", "sha256_dir", "mkdirat(", "an archive destination's digests (decision 0105): no run state's folder"),
-    ("brokkr-runtime/src/engine/broker/exclusion.rs", "shown_once", "File::open(", "/proc/self/mountinfo: no run state's folder"),
-    ("brokkr-runtime/src/engine/broker/historical.rs", "regular", "openat(", "a historical broker file: not a folder"),
-    ("brokkr-runtime/src/engine/broker/inventory.rs", "entered", "openat(", "an attempt's inventory below the coordination root: no run state's folder"),
-    ("brokkr-runtime/src/engine/broker/root/mod.rs", "locked_existing", "openat(", "the coordination root's lock file: not a folder"),
-    ("brokkr-runtime/src/engine/broker/root/mod.rs", "regular_at", "openat(", "a regular file below the coordination root: not a folder"),
-    ("brokkr-runtime/src/engine/broker/root/mod.rs", "step_existing", "openat(", "the coordination root's walk from HOME: no run state's folder"),
-    ("brokkr-runtime/src/engine/broker/root/mod.rs", "walked", "openat(", "the coordination root's walk from `/`: no run state's folder"),
-    ("brokkr-runtime/src/engine/broker/root/seal.rs", "staged_as", "openat(", "a staged seal file below the coordination root: not a folder"),
-    ("brokkr-runtime/src/engine/broker/sources.rs", "observed", "File::open(", "/proc/self/mountinfo: no run state's folder"),
-    ("brokkr-runtime/src/engine/dispatch.rs", "execute_with", "create_dir_all(", "the run-local `results`, never hands or scratch, which only the opener makes, refusing a link on the chain first"),
+    (
+        "brokkr-runtime/src/engine/artifacts.rs",
+        "private",
+        "openat(",
+        "an attempt's evidence below the coordination root: no run state's folder",
+    ),
+    (
+        "brokkr-runtime/src/engine/artifacts.rs",
+        "provisioned",
+        "openat(",
+        "an attempt's evidence below the coordination root: no run state's folder",
+    ),
+    (
+        "brokkr-runtime/src/engine/artifacts.rs",
+        "read",
+        "openat(",
+        "an evidence file in its held directory: not a folder",
+    ),
+    (
+        "brokkr-runtime/src/engine/artifacts.rs",
+        "retained",
+        "openat(",
+        "the artifact root `<state>/artifacts` and its digests, read: no hands or scratch",
+    ),
+    (
+        "brokkr-runtime/src/engine/artifacts.rs",
+        "retained",
+        "openat(",
+        "the artifact root `<state>/artifacts` and its digests, read: no hands or scratch",
+    ),
+    (
+        "brokkr-runtime/src/engine/artifacts.rs",
+        "rooted",
+        "mkdirat(",
+        "the artifact root's `sha256`, in its held descriptor: no hands or scratch",
+    ),
+    (
+        "brokkr-runtime/src/engine/artifacts.rs",
+        "rooted",
+        "openat(",
+        "the artifact root `<state>/artifacts` and its digests: no hands or scratch",
+    ),
+    (
+        "brokkr-runtime/src/engine/artifacts.rs",
+        "rooted",
+        "openat(",
+        "the artifact root `<state>/artifacts` and its digests: no hands or scratch",
+    ),
+    (
+        "brokkr-runtime/src/engine/artifacts.rs",
+        "written",
+        "openat(",
+        "a published artifact file in its held directory: not a folder",
+    ),
+    (
+        "brokkr-runtime/src/engine/boxed.rs",
+        "kept_store",
+        "create_dir_all(",
+        ANCHOR,
+    ),
+    (
+        "brokkr-runtime/src/engine/boxed.rs",
+        "make_root",
+        "DirBuilder",
+        ANCHOR,
+    ),
+    (
+        "brokkr-runtime/src/engine/boxed.rs",
+        "make_store",
+        "OpenOptions",
+        "the secrets store file: not a folder",
+    ),
+    (
+        "brokkr-runtime/src/engine/broker.rs",
+        "sealed",
+        "openat(",
+        "a plan file below the coordination root: no run state's folder",
+    ),
+    (
+        "brokkr-runtime/src/engine/broker.rs",
+        "written",
+        "mkdirat(",
+        "an attempt's control directory below the coordination root: no run state's folder",
+    ),
+    (
+        "brokkr-runtime/src/engine/broker.rs",
+        "written",
+        "openat(",
+        "an attempt's control directory below the coordination root: no run state's folder",
+    ),
+    (
+        "brokkr-runtime/src/engine/broker/evidence/destination.rs",
+        "child",
+        "openat(",
+        "an archive destination (decision 0105): no run state's folder",
+    ),
+    (
+        "brokkr-runtime/src/engine/broker/evidence/destination.rs",
+        "create",
+        "openat(",
+        "an archive file: not a folder",
+    ),
+    (
+        "brokkr-runtime/src/engine/broker/evidence/destination.rs",
+        "descendants",
+        "mkdirat(",
+        "an archive destination (decision 0105): no run state's folder",
+    ),
+    (
+        "brokkr-runtime/src/engine/broker/evidence/destination.rs",
+        "directory",
+        "openat(",
+        "an archive destination (decision 0105): no run state's folder",
+    ),
+    (
+        "brokkr-runtime/src/engine/broker/evidence/destination.rs",
+        "sha256_dir",
+        "mkdirat(",
+        "an archive destination's digests (decision 0105): no run state's folder",
+    ),
+    (
+        "brokkr-runtime/src/engine/broker/exclusion.rs",
+        "shown_once",
+        "File::open(",
+        "/proc/self/mountinfo: no run state's folder",
+    ),
+    (
+        "brokkr-runtime/src/engine/broker/historical.rs",
+        "regular",
+        "openat(",
+        "a historical broker file: not a folder",
+    ),
+    (
+        "brokkr-runtime/src/engine/broker/inventory.rs",
+        "entered",
+        "openat(",
+        "an attempt's inventory below the coordination root: no run state's folder",
+    ),
+    (
+        "brokkr-runtime/src/engine/broker/root/mod.rs",
+        "locked_existing",
+        "openat(",
+        "the coordination root's lock file: not a folder",
+    ),
+    (
+        "brokkr-runtime/src/engine/broker/root/mod.rs",
+        "regular_at",
+        "openat(",
+        "a regular file below the coordination root: not a folder",
+    ),
+    (
+        "brokkr-runtime/src/engine/broker/root/mod.rs",
+        "step_existing",
+        "openat(",
+        "the coordination root's walk from HOME: no run state's folder",
+    ),
+    (
+        "brokkr-runtime/src/engine/broker/root/mod.rs",
+        "walked",
+        "openat(",
+        "the coordination root's walk from `/`: no run state's folder",
+    ),
+    (
+        "brokkr-runtime/src/engine/broker/root/seal.rs",
+        "staged_as",
+        "openat(",
+        "a staged seal file below the coordination root: not a folder",
+    ),
+    (
+        "brokkr-runtime/src/engine/broker/sources.rs",
+        "observed",
+        "File::open(",
+        "/proc/self/mountinfo: no run state's folder",
+    ),
+    (
+        "brokkr-runtime/src/engine/dispatch.rs",
+        "execute_with",
+        "create_dir_all(",
+        ANCHOR,
+    ),
 ];
 
 /// The CLI's hands, sweep and doctor sources.
@@ -179,7 +339,7 @@ const CLI: &[(&str, &str, &str, &str)] = &[(
     "brokkr-cli/src/hands.rs",
     "placed",
     "create_dir_all(",
-    "the artifact root `<state>/artifacts`, after the opener placed the session: no hands or scratch",
+    ANCHOR,
 )];
 
 /// #1091 ar13, O2: every production call of an open or a make in the
