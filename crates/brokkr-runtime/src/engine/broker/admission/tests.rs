@@ -488,6 +488,8 @@ impl Engine {
         let store = self.kept_store().clone();
         let git = hands::git_facts(&workdir);
         let reach = boxed_reach(spec, home, &workdir, &git, store.sealed());
+        // Its run state's key, as admission seals it (#1091 ar14, W3).
+        let reach = reach.for_run_state(&hands::StateKey::of(&self.run_local()));
         self.reach.boxes.push((spec.clone(), reach));
     }
 

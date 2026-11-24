@@ -786,8 +786,11 @@ fn the_rendering_labels_every_section_and_output_is_bounded_while_draining() {
 #[test]
 fn a_toolchain_variable_is_set_by_its_own_bind_only() {
     let dir = tempfile::tempdir().unwrap();
+    // A worktree beside the HOME, never holding it (#1091 ar14, W4).
+    let work = dir.path().join("work");
+    std::fs::create_dir(&work).unwrap();
     let toolchain = |raw: Value| -> Vec<String> {
-        let argv = workspace_argv(&spec_of(raw), dir.path(), dir.path()).unwrap();
+        let argv = workspace_argv(&spec_of(raw), &work, dir.path()).unwrap();
         argv.windows(2)
             .filter(|pair| pair[0] == "--setenv")
             .map(|pair| pair[1].clone())

@@ -8,7 +8,7 @@ use std::os::fd::AsFd;
 use std::os::unix::fs::MetadataExt;
 
 use super::*;
-use crate::hands::sealed::{BindRefused, Unmasked};
+use crate::hands::sealed::{BindRefused, Unkept, Unmasked};
 use crate::hands::session::SESSIONS;
 use crate::hands::tests::homed;
 
@@ -736,5 +736,62 @@ fn the_walk_of_a_writable_view_finishes_or_refuses_the_box() {
             "hands box: '/w/d' in the writable view '/w' cannot be read: denied; the walk for \
              another run state's seat scratch roots cannot finish, so no box is built over it",
         ]
+    );
+}
+
+/// #1091 ar14, W4: a box's writable view never holds the engine's
+/// protected per-user root's chain. A read-write bind at HOME, at
+/// `~/.local`, `~/.local/state` or `~/.local/state/brokkr`, or inside the
+/// root, `run-states/<key>`, is each refused, typed, at the box's build,
+/// before anything spawns; one at `~/.cache` is built. The box's own
+/// session binds, made below the root from held descriptors, are no view.
+/// Removal control: drop the refusal (`kept.refuse` in `mount_binds`), and
+/// the HOME case builds.
+#[test]
+fn a_writable_view_holding_the_protected_roots_chain_refuses_before_spawn() {
+    let (_dir, root, work) = fixture();
+    homed(&root);
+    let (home, state) = (root.join("home"), root.join("state"));
+    let unasked = |_: &Path, _: &str| -> Result<bool, &'static str> { panic!("outside") };
+    let keyed = Keyed::of(&home, &state);
+    let session = Session::placed("test", &Placement::of(&keyed, &work, unasked).unwrap()).unwrap();
+    let artifacts = state.join("artifacts");
+    std::fs::create_dir_all(&artifacts).unwrap();
+    std::fs::create_dir_all(home.join(".cache")).unwrap();
+    let built = |view: &Path| {
+        let bind = serde_json::json!({"path": view, "mode": "rw"});
+        let raw = serde_json::json!({"kind": "workspace", "binds": [bind]});
+        let spec = HandsSpec::parse(&raw).unwrap();
+        let reach = sealed(&spec, &work, &home);
+        placed_built(&spec, &work, &artifacts, &reach, &session)
+    };
+    let kept = home.join(".local/state/brokkr/run-states");
+    let chain = [".", ".local", ".local/state", ".local/state/brokkr"].map(|at| home.join(at));
+    let views = chain.into_iter().chain([keyed.path()]);
+    for view in views {
+        let view = view.canonicalize().unwrap();
+        let refused = built(&view).expect_err("the box was built");
+        let refused = refused
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<Unkept>());
+        let held = Unkept::Held {
+            view: view.clone(),
+            root: kept.clone(),
+        };
+        assert_eq!(refused, Some(&held), "{}", view.display());
+    }
+    let cache = built(&home.join(".cache"))
+        .map(|_| ())
+        .map_err(|cause| cause.to_string());
+    assert_eq!(cache, Ok(()), "a writable ~/.cache is admitted");
+    let held = Unkept::Held {
+        view: PathBuf::from("/h"),
+        root: PathBuf::from("/h/.local/state/brokkr/run-states"),
+    };
+    assert_eq!(
+        held.to_string(),
+        "hands box: the writable view '/h' holds the engine's protected per-user root \
+         '/h/.local/state/brokkr/run-states', one of its ancestors or HOME, or lies inside it; \
+         no box is built with it writable"
     );
 }

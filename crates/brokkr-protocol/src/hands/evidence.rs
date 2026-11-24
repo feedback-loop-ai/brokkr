@@ -110,8 +110,7 @@ type Identity = (u64, u64);
 pub(super) struct Protected {
     root: PathBuf,
     chain: Option<Vec<PathBuf>>,
-    identity: Identity,
-    holders: BTreeSet<Identity>,
+    exclusion: Exclusion,
     fixed: Vec<Fixed>,
     excluded: Vec<(PathBuf, Option<Identity>)>,
     #[cfg(target_os = "linux")]
@@ -176,10 +175,7 @@ impl Protected {
         let own = directory(root)?;
         published(&root.join(DIGESTS))?;
         let canonical = std::fs::canonicalize(root).map_err(unobserved(root))?;
-        let holders = (canonical.ancestors())
-            .map(|holder| std::fs::metadata(holder).map(|found| identity(&found)))
-            .collect::<std::io::Result<_>>()
-            .map_err(unobserved(&canonical))?;
+        let holders = holders_of(&canonical)?;
         // macOS has no bubblewrap box and no mount table this reads
         // (decision 0063): the pathname and identity checks stand there
         // alone, as before.
@@ -188,8 +184,10 @@ impl Protected {
         let mut protected = Protected {
             root: root.to_path_buf(),
             chain: None,
-            identity: own,
-            holders,
+            exclusion: Exclusion {
+                identity: Some(own),
+                holders,
+            },
             fixed: Vec::new(),
             excluded: Vec::new(),
             #[cfg(target_os = "linux")]
@@ -235,7 +233,7 @@ impl Protected {
             let root = observed::Root {
                 canonical: &self.mounts.canonical,
                 own: self.mounts.own,
-                holders: &self.holders,
+                holders: &self.exclusion.holders,
             };
             let facts = observed::observed(records, &root, &self.mounts.sources);
             verdict::reached(records, &root, &facts)?;
@@ -278,7 +276,7 @@ impl Protected {
     pub(super) fn exclude(&mut self, host: &Path) -> Result<(), Unprotected> {
         let found = resolved(host)?;
         if let Some((canonical, found)) = &found {
-            if self.holders.contains(found) || self.inside(canonical)? {
+            if self.exclusion.excludes(canonical, found)? {
                 return Err(Unprotected::Alias(host.to_path_buf()));
             }
             #[cfg(target_os = "linux")]
@@ -292,19 +290,86 @@ impl Protected {
     /// Whether the canonical directory `at` is the root or holds it.
     fn holds(&self, at: &Path) -> Result<bool, Unprotected> {
         let found = std::fs::metadata(at).map_err(unobserved(at))?;
-        Ok(self.holders.contains(&identity(&found)))
+        Ok(self.exclusion.holders.contains(&identity(&found)))
     }
 
     /// Whether the canonical path `at` is the root or lies inside it.
     fn inside(&self, at: &Path) -> Result<bool, Unprotected> {
+        self.exclusion.inside(at)
+    }
+}
+
+/// What a writable or overlay mount may neither be, hold nor lie inside,
+/// judged by device and inode on canonical paths, so a link or a second
+/// mount naming the same directory is the same directory: the root's
+/// identity where it stands, and the identity of every directory holding it
+/// on its canonical path, its own included. The evidence root's
+/// ([`Protected::exclude`]), and the engine's protected per-user root's,
+/// which no box's writable view may hold (#1091 ar14, W4: sealed.rs's
+/// `unkept`).
+#[derive(Debug)]
+pub(super) struct Exclusion {
+    identity: Option<Identity>,
+    holders: BTreeSet<Identity>,
+}
+
+impl Exclusion {
+    /// The exclusion of `root`, which need not stand yet: the identities of
+    /// its longest standing ancestor and every directory holding that, on
+    /// its canonical path, and `root`'s own where it stands. Nothing lies
+    /// inside a root that does not stand.
+    pub(super) fn of(root: &Path) -> Result<Exclusion, Unprotected> {
+        let standing = (root.ancestors()).find(|at| at.symlink_metadata().is_ok());
+        let standing = standing.unwrap_or(Path::new("/"));
+        let canonical = std::fs::canonicalize(standing).map_err(unobserved(standing))?;
+        let identity = match standing == root {
+            true => Some(identity(
+                &std::fs::metadata(&canonical).map_err(unobserved(root))?,
+            )),
+            false => None,
+        };
+        let holders = holders_of(&canonical)?;
+        Ok(Exclusion { identity, holders })
+    }
+
+    /// Whether the directory `found`, at the canonical path `canonical`, is
+    /// the root or one of its holders, or lies inside the root.
+    fn excludes(&self, canonical: &Path, found: &Identity) -> Result<bool, Unprotected> {
+        Ok(self.holders.contains(found) || self.inside(canonical)?)
+    }
+
+    /// Whether `host`, as it resolves, is the root or one of its holders, or
+    /// lies inside the root: what a writable view must not be. An absent
+    /// `host` mounts nothing.
+    pub(super) fn holds_or_lies_in(&self, host: &Path) -> Result<bool, Unprotected> {
+        match resolved(host)? {
+            Some((canonical, found)) => self.excludes(&canonical, &found),
+            None => Ok(false),
+        }
+    }
+
+    /// Whether the canonical path `at` is the root or lies inside it.
+    fn inside(&self, at: &Path) -> Result<bool, Unprotected> {
+        let Some(own) = self.identity else {
+            return Ok(false);
+        };
         for holder in at.ancestors() {
             let found = std::fs::metadata(holder).map_err(unobserved(holder))?;
-            if identity(&found) == self.identity {
+            if identity(&found) == own {
                 return Ok(true);
             }
         }
         Ok(false)
     }
+}
+
+/// The identity of every directory on the canonical path `canonical`, its
+/// own included.
+fn holders_of(canonical: &Path) -> Result<BTreeSet<Identity>, Unprotected> {
+    (canonical.ancestors())
+        .map(|holder| std::fs::metadata(holder).map(|found| identity(&found)))
+        .collect::<std::io::Result<_>>()
+        .map_err(unobserved(canonical))
 }
 
 /// Each directory from `workdir`'s child down to the parent of `root`,

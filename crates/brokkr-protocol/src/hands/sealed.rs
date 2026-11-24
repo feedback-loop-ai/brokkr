@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use super::evidence::Protected;
+use super::evidence::{Exclusion, Protected};
 use super::namespace::{namespace_path, Mount, Namespace};
 use super::overlay::overlay_argv;
 use super::session::{Keyed, StateKey};
@@ -429,7 +429,11 @@ pub(super) fn mount_binds(
             namespace.mount(Mount::RoBind, Path::new("/dev/null"), &namespace_path(at));
         }
     }
+    let kept = unkept(sealed.home())?;
     for (source, at) in &shown {
+        // #1091 ar14, W4: no writable view holds the engine's protected
+        // per-user root, any of its ancestors or HOME, or lies inside it.
+        kept.refuse(source)?;
         // #1091 ar11, R1: a writable view showing a seat scratch root
         // the masks do not cover refuses before anything spawns.
         masked.alone(source).map_err(std::io::Error::other)?;
@@ -437,6 +441,77 @@ pub(super) fn mount_binds(
     }
     store.hide(namespace);
     Ok(store)
+}
+
+/// The engine's protected per-user root under `home`, where every run
+/// state's hands and scratch stand, as no writable view may hold it
+/// (#1091 ar14, W4): `HOME/.local/state/brokkr/run-states`, by the
+/// exclusion a protected evidence root gets ([`Exclusion`], which
+/// [`Protected::exclude`] judges by too). Its holders are HOME and every
+/// directory above it, `.local`, `.local/state` and `.local/state/brokkr`.
+pub(crate) struct Kept {
+    root: PathBuf,
+    exclusion: Exclusion,
+}
+
+/// The [`Kept`] root under the sealed `home`, observed, or the refusal.
+fn unkept(home: &Path) -> Result<Kept, Unkept> {
+    let names = crate::protected::STATE.iter().chain(&[super::RUN_STATES]);
+    let root = names.fold(home.to_path_buf(), |at, name| at.join(name));
+    let unobserved = |cause: super::evidence::Unprotected| Unkept::Unobserved {
+        root: root.clone(),
+        cause: cause.to_string(),
+    };
+    let exclusion = Exclusion::of(&root).map_err(unobserved)?;
+    Ok(Kept { root, exclusion })
+}
+
+impl Kept {
+    /// Refuse the writable view `view`, a source the box mounts read-write,
+    /// where it is the root or holds it, HOME among its holders, or lies
+    /// inside it ([`Unkept::Held`]). A box's own session binds, which the
+    /// engine makes from held descriptors below the root, are no writable
+    /// view here.
+    fn refuse(&self, view: &Path) -> Result<(), Unkept> {
+        let unobserved = |cause: super::evidence::Unprotected| Unkept::Unobserved {
+            root: self.root.clone(),
+            cause: cause.to_string(),
+        };
+        match self.exclusion.holds_or_lies_in(view).map_err(unobserved)? {
+            true => Err(Unkept::Held {
+                view: view.to_path_buf(),
+                root: self.root.clone(),
+            }),
+            false => Ok(()),
+        }
+    }
+}
+
+/// Why a box is refused before anything spawns: a writable view holds the
+/// engine's protected per-user root, one of its ancestors or HOME, or lies
+/// inside it, where a seat could change a run state's hands or scratch, or
+/// that root cannot be observed (#1091 ar14, W4).
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum Unkept {
+    #[error(
+        "hands box: the writable view '{}' holds the engine's protected per-user root '{}', one \
+         of its ancestors or HOME, or lies inside it; no box is built with it writable",
+        view.display(),
+        root.display()
+    )]
+    Held { view: PathBuf, root: PathBuf },
+    #[error(
+        "hands box: the engine's protected per-user root '{}' cannot be observed: {cause}; no box \
+         is built",
+        root.display()
+    )]
+    Unobserved { root: PathBuf, cause: String },
+}
+
+impl From<Unkept> for std::io::Error {
+    fn from(unkept: Unkept) -> Self {
+        std::io::Error::other(unkept)
+    }
 }
 
 /// Why a bind's destination is refused before anything is mounted (#1091).
