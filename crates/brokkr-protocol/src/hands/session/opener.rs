@@ -211,15 +211,26 @@ fn parted(state: &Path) -> Result<(PathBuf, OsString), Misplaced> {
 /// its own parent, so only the run state and its roots are looked at.
 fn rooted(above: &Path, name: &OsStr) -> (PathBuf, Vec<OsString>) {
     let state = above.join(name);
-    for anchor in RUN_STATE_ANCHORS {
+    match layout_of(&state) {
+        Some((root, anchor)) => {
+            let between = anchor[..anchor.len() - 1].iter().map(OsString::from);
+            (root.to_path_buf(), between.collect())
+        }
+        None => (above.to_path_buf(), Vec::new()),
+    }
+}
+
+/// The repository root `state` stands below and the layout's anchor names
+/// it ends with ([`RUN_STATE_ANCHORS`]), where it is a run state's anchor
+/// by its names: the one reading of a layout position, which placement's
+/// rooting and the temporary directory's admission share (#1091 ar13, M1).
+pub(super) fn layout_of(state: &Path) -> Option<(&Path, &'static [&'static str])> {
+    RUN_STATE_ANCHORS.into_iter().find_map(|anchor| {
         let tail = state.iter().rev().take(anchor.len());
         let at = tail.eq(anchor.iter().rev().map(OsStr::new));
-        if let (true, Some(root)) = (at, state.ancestors().nth(anchor.len())) {
-            let between = anchor[..anchor.len() - 1].iter().map(OsString::from);
-            return (root.to_path_buf(), between.collect());
-        }
-    }
-    (above.to_path_buf(), Vec::new())
+        let root = state.ancestors().nth(anchor.len())?;
+        at.then_some((root, anchor))
+    })
 }
 
 /// `name` in `at`, opened as a directory without following a link: `None`

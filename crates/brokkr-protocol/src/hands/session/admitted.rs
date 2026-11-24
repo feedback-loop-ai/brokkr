@@ -11,7 +11,7 @@ use std::ffi::OsStr;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
 
-use rustix::fs::{Mode, OFlags};
+use rustix::fs::{Mode, OFlags, Stat};
 use rustix::io::Errno;
 use thiserror::Error;
 
@@ -104,8 +104,7 @@ pub(super) fn listed_beside(
     beside: Option<&Path>,
     lock: super::Flock,
 ) -> Vec<super::Listed> {
-    let admitted = temporary(tmp, beside).map_err(super::Kept::Untrusted);
-    listing(admitted, tmp, lock)
+    listing(temporary(tmp, beside), tmp, lock)
 }
 
 /// The reaping of the temporary directory `tmp`, once admitted.
@@ -114,8 +113,7 @@ pub(super) fn reaped_beside(
     beside: Option<&Path>,
     lock: super::Flock,
 ) -> super::Reaped {
-    let admitted = temporary(tmp, beside).map_err(super::Kept::Untrusted);
-    reaping(admitted, tmp, lock)
+    reaping(temporary(tmp, beside), tmp, lock)
 }
 
 /// The trees [`reap_run_state`] would remove in the run state `state`'s
@@ -190,22 +188,18 @@ pub(super) fn listing(
 /// root of the run state `beside`, which this run reaps through that run
 /// state's own admission ([`reap_run_state`]): a temporary directory that
 /// is one of them, by device and inode, is left to it, so no reap of the
-/// temporary directory touches a tree the run state's chain refuses.
-pub(super) fn temporary(tmp: &Path, beside: Option<&Path>) -> Result<Option<OwnedFd>, Unadmitted> {
-    let reached = super::opener::unlinked_from_root(tmp);
-    let reached = reached.map_err(|(at, errno)| Unadmitted::Unopened(at, errno))?;
-    let Some((parent, name)) = reached else {
+/// temporary directory touches a tree the run state's chain refuses. And
+/// one at a layout position, any run state's `hands` or `scratch`, is
+/// judged as that run state's admission judges it ([`laid_out`], #1091
+/// ar13, M1), whoever calls: the dispatcher's sweep has no `beside`.
+pub(super) fn temporary(tmp: &Path, beside: Option<&Path>) -> Result<Option<OwnedFd>, super::Kept> {
+    let untrusted = super::Kept::Untrusted;
+    let Some((held, stat, up_stat)) = reached(tmp).map_err(untrusted)? else {
         return Ok(None);
     };
-    let (held, stat) = match looked(parent.as_fd(), &name, tmp.to_path_buf()) {
-        Err(Unadmitted::Unopened(_, Errno::NOENT)) => return Ok(None),
-        found => found?,
-    };
     let up = tmp.parent().unwrap_or(tmp);
-    let up_stat =
-        rustix::fs::fstat(&parent).map_err(|errno| Unadmitted::Unopened(up.into(), errno))?;
-    shared(&up_stat, up)?;
-    shared(&stat, tmp)?;
+    shared(&up_stat, up).map_err(untrusted)?;
+    shared(&stat, tmp).map_err(untrusted)?;
     let object = crate::tree::identity_of(&stat);
     let theirs = |state: &Path| {
         [SESSIONS, SEAT_SCRATCH].into_iter().any(|root| {
@@ -218,7 +212,45 @@ pub(super) fn temporary(tmp: &Path, beside: Option<&Path>) -> Result<Option<Owne
     if beside.is_some_and(theirs) {
         return Ok(None);
     }
+    laid_out(tmp, (&up_stat, &stat)).map_err(super::Kept::Unadmitted)?;
     Ok(Some(held))
+}
+
+/// The temporary directory `tmp`, held, as observed, and the directory
+/// above it as observed, that directory reached from `/` by the one opener
+/// (#1091 ar13, O1) and `tmp` opened in it following no link; `None` where
+/// either is absent.
+fn reached(tmp: &Path) -> Result<Option<(OwnedFd, Stat, Stat)>, Unadmitted> {
+    let reached = super::opener::unlinked_from_root(tmp);
+    let reached = reached.map_err(|(at, errno)| Unadmitted::Unopened(at, errno))?;
+    let Some((parent, name)) = reached else {
+        return Ok(None);
+    };
+    let (held, stat) = match looked(parent.as_fd(), &name, tmp.to_path_buf()) {
+        Err(Unadmitted::Unopened(_, Errno::NOENT)) => return Ok(None),
+        found => found?,
+    };
+    let up = tmp.parent().unwrap_or(tmp);
+    let up_stat =
+        rustix::fs::fstat(&parent).map_err(|errno| Unadmitted::Unopened(up.into(), errno))?;
+    Ok(Some((held, stat, up_stat)))
+}
+
+/// A temporary directory `tmp` at a layout position, a run state's
+/// [`SESSIONS`] or [`SEAT_SCRATCH`] below a library's `.forge` or an
+/// adopter's `.brokkr/state` ([`super::opener::layout_of`]), judged as
+/// that run state's own admission judges it ([`entered`], #1091 ar13, M1):
+/// the run state above it the engine's and writable by no one else, and
+/// `tmp` the engine's and exactly 0700. Anywhere else it is no run state's
+/// root, and [`shared`]'s judgement is the whole.
+fn laid_out(tmp: &Path, (up_stat, stat): (&Stat, &Stat)) -> Result<(), Unadmitted> {
+    let up = tmp.parent().unwrap_or(tmp);
+    let named = |name: &OsStr| name == SESSIONS || name == SEAT_SCRATCH;
+    if !tmp.file_name().is_some_and(named) || super::opener::layout_of(up).is_none() {
+        return Ok(());
+    }
+    stood_as(up_stat, up, Part::Parent).map_err(Unadmitted::Refused)?;
+    owned_only(stat, tmp).map_err(Unadmitted::Refused)
 }
 
 /// A temporary directory, or the directory above it, judged as `stat`

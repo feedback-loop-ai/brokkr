@@ -941,6 +941,46 @@ fn a_hands_tree_with_no_lock_is_kept_and_reported() {
     assert_eq!(fixture.store.tree_sweeps().unwrap(), vec![]);
 }
 
+/// #1091 ar13, M1: the dispatcher's sweep, which hands the reaper no run
+/// state, judges a `TMPDIR` at a layout position as that run state's own
+/// admission does. `TMPDIR` a workspace's `.forge/hands` at 0755, holding a
+/// dead owner's free tree: the tree is kept as its run state's refusal,
+/// as `brokkr sweep` and a run's start keep it, and nothing is recorded.
+/// Removal control: judge only `shared` again (`admitted::temporary`
+/// without `laid_out`), and the pass removes the tree.
+#[test]
+fn the_dispatchers_sweep_keeps_a_tree_in_a_rejected_session_root_as_its_temporary_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut fixture = Fixture::new();
+    let state = fixture.tmp.join("workspace/.forge");
+    let sessions = state.join("hands");
+    for (root, mode) in [
+        (&state, 0o700),
+        (&sessions, 0o755),
+        (&state.join("scratch"), 0o700),
+    ] {
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(mode)).unwrap();
+    }
+    let tree = hands_tree(&sessions, exited_pid(), "dead");
+    std::fs::write(tree.join(".owner.lock"), "").unwrap();
+    fixture._env.set("TMPDIR", &sessions);
+
+    let (swept, _) = pass_one(&mut fixture.store);
+
+    assert!(tree.exists());
+    assert!(swept.removed().is_empty());
+    let why = format!(
+        "its run state is not admitted, so nothing in it is reaped: hands private directory '{}' \
+         is mode 755 at the last look before its use, not 700",
+        sessions.display()
+    );
+    assert_eq!(swept.kept().len(), 1);
+    assert_eq!(swept.kept()[0].path, sessions);
+    assert_eq!(swept.kept()[0].reason, KeptReason::Hands(why));
+    assert_eq!(fixture.store.tree_sweeps().unwrap(), vec![]);
+}
+
 #[test]
 fn a_dry_run_lists_what_a_pass_would_remove_without_removing_it() {
     let mut fixture = Fixture::new();
