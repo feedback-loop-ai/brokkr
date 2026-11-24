@@ -142,7 +142,8 @@ fn count(db: &Path, sql: &str) -> i64 {
 fn ready(name: &str) -> (EnvGuard, PathBuf, PathBuf, Store, PathBuf, u64) {
     let (env, places) = own_host();
     let database = db(&places);
-    let root = scratch(&places.join(name).join("scratch"));
+    // A legacy root at a layout position, as production rows are (#1091 ar14).
+    let root = scratch(&places.join(name).join(".forge/scratch"));
     let mut store = Store::open(&database).unwrap();
     succeeded_run(&mut store);
     seat(&mut store, &root);
