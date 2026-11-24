@@ -251,19 +251,19 @@ pub(super) fn unsealed_by(
 
 /// Whether the tree `name` in the held root `root`, which cannot be read,
 /// is one the reap would remove, learned without changing it: its owner's
-/// pid, from its name, reads dead, and its lock, opened through the tree's
-/// name by search alone and not through a link at its own, is free.
+/// pid, from its name, reads dead, and its lock, reached through the
+/// tree's name by search alone and not through a link at its own, answers
+/// free to the reaper's own typed probe (#1091 ar13, M3: [`super::probe_at`]),
+/// so a directory or anything else that is no regular file at the lock's
+/// name keeps the tree as the reap would.
 #[cfg(any(test, not(target_os = "linux")))]
 fn removable_unread(root: BorrowedFd<'_>, name: &OsStr) -> bool {
-    use rustix::fs::OFlags;
     let pid = name.to_str().and_then(super::owner_pid);
     if pid.is_none_or(super::alive) {
         return false;
     }
     let lock = Path::new(name).join(super::LOCK);
-    let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let opened = rustix::fs::openat(root, &lock, flags, rustix::fs::Mode::empty());
-    opened.is_ok_and(|lock| super::lock_is_free(lock.as_fd(), super::flock).is_ok())
+    super::probe_at(root, &lock, super::flock) == super::Probe::Free
 }
 
 /// The device and inode of the directory `held` holds, for its removal.

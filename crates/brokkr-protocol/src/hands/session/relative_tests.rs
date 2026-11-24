@@ -226,11 +226,15 @@ fn the_reap_unseals_a_probed_root_it_cannot_read_and_removes_it() {
 /// tree is unsealed only once its liveness is known. Played here by an
 /// open that needs read (`O_RDONLY`, not Linux's `O_PATH`), in the shared
 /// code (`held::unsealed_by`): a search-only (0100) tree whose owner is
-/// this live process, and a dead owner's whose lock is held, each keep
-/// their refused open and their 0100; a dead owner's free one is unsealed
-/// to 0700 and opened. The Apple build stays unverified here. Removal
-/// control: unseal before learning liveness (the gate dropped), and both
-/// kept trees are widened to 0700.
+/// this live process, a dead owner's whose lock is held, and (#1091 ar13,
+/// M3) a dead owner's with a directory at its lock's name, which the
+/// reaper's own probe refuses as no regular file, each keep their refused
+/// open and their 0100; a dead owner's free one is unsealed to 0700 and
+/// opened. The Apple build stays unverified here, and its by-name chmod
+/// stays the macOS slice's (T2). Removal controls: unseal before learning
+/// liveness (the gate dropped), and every kept tree is widened to 0700;
+/// open and lock the lock entry with no regular-file check again (ar12's
+/// `removable_unread`), and the directory-locked tree is widened.
 #[test]
 fn a_tree_is_unsealed_only_once_its_owner_is_dead_and_its_lock_free() {
     let tmp = tempfile::tempdir().unwrap();
@@ -243,11 +247,14 @@ fn a_tree_is_unsealed_only_once_its_owner_is_dead_and_its_lock_free() {
     let live = tests::unheld(tmp.path(), "serve", &std::process::id().to_string());
     let (_session, locked) = tests::held_under(tmp.path(), &dead);
     let free = tests::unheld(tmp.path(), "serve", &dead);
+    let directory = tests::unheld(tmp.path(), "serve", &dead);
+    std::fs::remove_file(directory.join(LOCK)).unwrap();
+    std::fs::create_dir(directory.join(LOCK)).unwrap();
     let mode = |tree: &Path| std::fs::metadata(tree).unwrap().permissions().mode() & 0o7777;
-    for tree in [&live, &locked, &free] {
+    for tree in [&live, &locked, &free, &directory] {
         std::fs::set_permissions(tree, std::fs::Permissions::from_mode(0o100)).unwrap();
     }
-    for kept in [&live, &locked] {
+    for kept in [&live, &locked, &directory] {
         let opened = held::unsealed_by(reading, root.as_fd(), kept.file_name().unwrap());
         assert_eq!(opened.map(drop), Err(Errno::ACCESS), "{}", kept.display());
         assert_eq!(
@@ -260,7 +267,7 @@ fn a_tree_is_unsealed_only_once_its_owner_is_dead_and_its_lock_free() {
     let opened = held::unsealed_by(reading, root.as_fd(), free.file_name().unwrap());
     assert!(opened.is_ok(), "{opened:?}");
     assert_eq!(mode(&free), 0o700, "the dead owner's free tree is unsealed");
-    for tree in [&live, &locked] {
+    for tree in [&live, &locked, &directory] {
         std::fs::set_permissions(tree, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
 }

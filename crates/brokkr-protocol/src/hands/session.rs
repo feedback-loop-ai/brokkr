@@ -762,7 +762,15 @@ fn zombie(_: Pid) -> bool {
 /// (#1091 ar4). Nothing here blocks: the file is opened non-blocking, never
 /// through a symlink, and relative to the tree held open (#1091 ar10, P3).
 fn probe(tree: BorrowedFd<'_>, lock: Flock) -> Probe {
-    let mode = match rustix::fs::statat(tree, LOCK, AtFlags::SYMLINK_NOFOLLOW) {
+    probe_at(tree, Path::new(LOCK), lock)
+}
+
+/// [`probe`] of the lock at `at` in the held directory `dir`: the tree's
+/// own [`LOCK`], or, for a tree that cannot be opened to be read, its lock
+/// reached through the tree's name by search alone (#1091 ar13, M3), so
+/// the read-open fallback widens nothing the reaper's own check refuses.
+fn probe_at(tree: BorrowedFd<'_>, at: &Path, lock: Flock) -> Probe {
+    let mode = match rustix::fs::statat(tree, at, AtFlags::SYMLINK_NOFOLLOW) {
         Err(Errno::NOENT) => return Probe::Unprobed(Unprobed::NoLock),
         Err(errno) => return Probe::Unprobed(Unprobed::Stat(errno)),
         Ok(stat) if FileType::from_raw_mode(stat.st_mode) != FileType::RegularFile => {
@@ -771,7 +779,7 @@ fn probe(tree: BorrowedFd<'_>, lock: Flock) -> Probe {
         Ok(stat) => unprivate::mode(&stat),
     };
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    match rustix::fs::openat(tree, LOCK, flags, Mode::empty()) {
+    match rustix::fs::openat(tree, at, flags, Mode::empty()) {
         Err(Errno::ACCESS) if mode & 0o400 == 0 => Probe::Unreadable(mode),
         Err(errno) => Probe::Unprobed(Unprobed::Open(errno)),
         Ok(fd) => match lock_is_free(fd.as_fd(), lock) {
