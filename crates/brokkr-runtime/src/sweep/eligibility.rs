@@ -16,10 +16,11 @@ use std::path::{Path, PathBuf};
 
 use brokkr_core::envelope::{EventEnvelope, EventType};
 use brokkr_core::fold::{fold, Run};
+use brokkr_protocol::hands;
 use brokkr_store::{SeatTree, Store};
 use uuid::Uuid;
 
-use super::{HeldReason, KeptReason, ShapeReason, SCRATCH};
+use super::{HeldReason, KeptReason, LegacyReason, ShapeReason, SCRATCH};
 
 /// What the row decided: remove it, close it as gone, or keep it for one
 /// stated reason.
@@ -295,6 +296,13 @@ fn verdict(
     device_of: &impl Fn(&Path, u64) -> u64,
 ) -> Verdict {
     let path = row.root.join(&row.attempt_id);
+    // #1091 ar15, H1: a row whose root is at an old layout position in a
+    // worktree is kept and listed by its names alone: nothing there is
+    // observed, counted or removed.
+    if hands::legacy_seat_root(&row.root) {
+        let reason = KeptReason::Legacy(LegacyReason::Row);
+        return Verdict::Kept { path, reason };
+    }
     let same_root =
         roots.get(&row.run_id).and_then(|root| root.as_deref()) == Some(row.root.as_path());
     let presence = match shaped(&row, same_root, device_of) {

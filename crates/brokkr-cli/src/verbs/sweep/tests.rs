@@ -91,9 +91,22 @@ fn succeeded_run(store: &mut Store) {
     );
 }
 
-fn scratch(root: &Path) -> PathBuf {
-    std::fs::create_dir_all(root).unwrap();
-    root.to_path_buf()
+/// The seat scratch root of the run state `dir/.forge` under the test's
+/// own HOME `dir/home`, made by the protected walk at 0700, as the engine
+/// records one (#1091 ar14, W2): the only root a pass removes from (#1091
+/// ar15, H1).
+fn scratch(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let (home, state) = (dir.join("home"), dir.join(".forge"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    crate::hands::HOME.set(home.clone());
+    let keyed = brokkr_protocol::hands::Keyed::of(&home, &state);
+    keyed.anchor().unwrap();
+    let root = keyed.path().join("scratch");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    root
 }
 
 fn plant(root: &Path) -> PathBuf {
@@ -142,8 +155,8 @@ fn count(db: &Path, sql: &str) -> i64 {
 fn ready(name: &str) -> (EnvGuard, PathBuf, PathBuf, Store, PathBuf, u64) {
     let (env, places) = own_host();
     let database = db(&places);
-    // A legacy root at a layout position, as production rows are (#1091 ar14).
-    let root = scratch(&places.join(name).join(".forge/scratch"));
+    // A root under the protected per-user root, as the engine records one.
+    let root = scratch(&places.join(name));
     let mut store = Store::open(&database).unwrap();
     succeeded_run(&mut store);
     seat(&mut store, &root);
@@ -249,27 +262,36 @@ fn dead_session(state: &Path) -> PathBuf {
 
 /// #1091 ar12, M1: the sweep and its dry run reap the workspace's own run
 /// state, wherever its journal lives. A library workspace whose journal is
-/// kept elsewhere, by `--db`, has its `.forge/hands` listed by the dry run
-/// and swept by the pass; an admitted `hands` beside that journal, which
-/// is no run state of the workspace's, is never listed or touched.
-/// Removal control: take the journal's parent for the run state again,
-/// and the dry run lists the tree beside the journal, not the workspace's.
+/// kept elsewhere, by `--db`, has its root under the protected per-user
+/// root listed by the dry run and swept by the pass; its `.forge/hands`, an
+/// old layout position, is listed as kept by both and stands (#1091 ar15,
+/// H1); an admitted `hands` beside that journal, which is no run state of
+/// the workspace's, is never listed or touched. Removal control: take the
+/// journal's parent for the run state again, and the dry run lists the
+/// tree beside the journal, not the workspace's.
 #[test]
 fn the_sweep_reaps_the_workspaces_run_state_wherever_its_journal_lives() {
     let (_env, places) = own_host();
     let (workspace, journal) = (places.join("workspace"), places.join("journal"));
-    let (ours, beside) = (
-        dead_session(&workspace.join(".forge")),
+    let state = workspace.join(".forge");
+    let root = scratch(&workspace).parent().unwrap().to_path_buf();
+    std::fs::remove_dir(root.join("scratch")).unwrap();
+    let (ours, legacy, beside) = (
+        dead_session(&root),
+        dead_session(&state),
         dead_session(&journal),
     );
     let database = db(&journal);
     drop(Store::open(&database).unwrap());
-    let said = dry_run(&workspace, &database);
-    assert_eq!(
-        said.lines().next(),
-        Some(format!("sweep: would remove {}: 0 bytes", ours.display()).as_str()),
-        "{said}"
+    let kept = format!(
+        "sweep: kept {}: a tree at an old layout position in the worktree, which the engine \
+         never counts or removes: remove it by hand",
+        state.join("hands").display()
     );
+    let said = dry_run(&workspace, &database);
+    let first = format!("sweep: would remove {}: 0 bytes", ours.display());
+    assert_eq!(said.lines().next(), Some(first.as_str()), "{said}");
+    assert!(said.lines().any(|line| line == kept), "{said}");
     assert!(!said.contains(&beside.display().to_string()), "{said}");
     assert!(ours.exists(), "a dry run removes nothing");
     let mut out = Vec::new();
@@ -277,6 +299,8 @@ fn the_sweep_reaps_the_workspaces_run_state_wherever_its_journal_lives() {
     assert_eq!(exit, completed());
     let said = String::from_utf8(out).unwrap();
     assert!(!ours.exists(), "the workspace's tree is swept: {said}");
+    assert!(said.lines().any(|line| line == kept), "{said}");
+    assert!(legacy.exists(), "the legacy tree stands: {said}");
     assert!(
         beside.exists(),
         "the tree beside the journal stands: {said}"

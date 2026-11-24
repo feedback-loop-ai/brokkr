@@ -90,12 +90,12 @@ fn create_lock(tree: BorrowedFd<'_>) -> std::io::Result<File> {
 }
 
 mod admitted;
-use admitted::reaped_beside;
-pub use admitted::{count_seat_tree, remove_seat_tree};
 #[cfg(test)]
-use admitted::{list_reapable_in, listed_beside, reap_dead_sessions_in};
-pub use admitted::{list_reapable_in_state, list_reapable_keyed, list_reapable_under};
-pub use admitted::{reap_dead_sessions, reap_keyed, reap_run_state};
+use admitted::list_reapable_in;
+use admitted::reap_dead_sessions_in;
+pub use admitted::{count_seat_tree, remove_seat_tree};
+pub use admitted::{list_reapable_keyed, list_reapable_under};
+pub use admitted::{reap_dead_sessions, reap_keyed};
 mod anchor;
 mod held;
 mod unprivate;
@@ -119,7 +119,7 @@ pub(crate) use keyed::RUN_STATES;
 pub use keyed::{engine_home, Keyed, StateKey, Unkeyed};
 mod opener;
 pub(crate) use opener::layout_of;
-pub use opener::{RunState, Unanchored};
+pub use opener::{legacy_seat_root, legacy_trees, Legacy, RunState, Unanchored};
 mod placement;
 pub use placement::{run_state, Misplaced, Placement, RUN_STATE_ANCHORS, SEAT_SCRATCH};
 pub(crate) use placement::{Placed, SESSIONS};
@@ -789,6 +789,8 @@ fn probe_at(tree: BorrowedFd<'_>, at: &Path, lock: Flock) -> Probe {
     }
 }
 
+#[cfg(test)]
+mod legacy_tests;
 #[cfg(test)]
 mod reap_tests;
 #[cfg(test)]

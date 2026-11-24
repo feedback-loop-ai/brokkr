@@ -92,21 +92,15 @@ pub(crate) fn placement(workdir: &Path, keyed: &Keyed) -> anyhow::Result<Placeme
 
 /// A run's start reaping the trees of hands sessions whose owners died,
 /// each said on stderr through the safe renderer (#468): in the engine's
-/// temporary directory, in the run state `state`'s legacy session root in
-/// the worktree once its chain is admitted (#1091 ar11, R3), and in the
-/// session root of its root `keyed` under the engine's protected per-user
-/// root, where every box's session stands now (#1091 ar14, W2), so a run,
-/// resume or rerun collects a killed server's tree with no hands start
-/// between. The temporary directory is admitted by its descriptors too,
-/// and one that is the run state's own legacy root is left to the run
-/// state's admission (#1091 ar12, H3).
-pub(crate) fn reap_at_start(state: &Path, keyed: &Keyed) {
-    let ambient = hands::reap_dead_sessions(Some(state));
-    let reaped = [
-        ambient,
-        hands::reap_run_state(state),
-        hands::reap_keyed(keyed),
-    ];
+/// temporary directory, admitted by its descriptors (#1091 ar12, H3), and
+/// in the session root of the run state's root `keyed` under the engine's
+/// protected per-user root, where every box's session stands now (#1091
+/// ar14, W2), so a run, resume or rerun collects a killed server's tree
+/// with no hands start between. A tree at an old layout position in the
+/// worktree is never reaped (#1091 ar15, H1): `brokkr sweep` and doctor
+/// list it for the operator.
+pub(crate) fn reap_at_start(keyed: &Keyed) {
+    let reaped = [hands::reap_dead_sessions(), hands::reap_keyed(keyed)];
     for reaped in reaped {
         let safe = |tree: &str| crate::render::Safe::new(tree).as_str().to_owned();
         eprint!("{}", reaped.lines_with(safe));

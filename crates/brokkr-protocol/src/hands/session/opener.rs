@@ -1,20 +1,20 @@
-//! The one opener of a run state's folders (#1091 ar13, O1): its anchor,
-//! the library's `.forge` or an adopter's `.brokkr/state`, and every
-//! component from the repository's root down to it. No other production
-//! code opens or makes one: placement ([`super::Placement::of`] and its
-//! reap), the unboxed seat scratch's anchor ([`RunState::anchor`]), a run's
-//! start and the sweep reaping a run state or the engine's temporary
-//! directory, and their dry run each reach it here. Below the anchor, its
-//! `hands` and `scratch` and every folder under them are made or entered
-//! from the descriptor this hands back, by the walk, following no link
-//! either. The repository's root is trusted as named, and what stands
-//! above it, as T1 rules (#1091 ar8); from it down, each component is
-//! opened in the descriptor above it with `openat` and made with
-//! `mkdirat`, never through a link: a link at any refuses
-//! ([`Misplaced::Linked`]). crates/brokkr-cli's `machine_proof` holds every
-//! other open or make in the hands, sweep and doctor sources to its listed
-//! reason (O2). Split from `placement.rs` so that file stays within its
-//! ceiling (decision 0071 ruling 4).
+//! The one opener of a run state's folders in a worktree (#1091 ar13, O1):
+//! its anchor, the library's `.forge` or an adopter's `.brokkr/state`, and
+//! every component from the repository's root down to it. A run state's
+//! `hands` and `scratch` stand under the engine's protected per-user root
+//! now (#1091 ar14, W2), so what reaches a worktree here is: the listing
+//! of the trees at the old layout positions ([`legacy_trees`], #1091 ar15,
+//! H1), which the sweep and doctor show and nothing counts or removes; the
+//! by-path anchor a test seam names ([`RunState::anchor`]); the engine's
+//! temporary directory, reached from `/` ([`unlinked_from_root`]); and a
+//! server box's identity tree's directory ([`resolved`]). From the
+//! repository's root down, each component is opened in the descriptor
+//! above it with `openat` and made with `mkdirat`, never through a link: a
+//! link at any refuses ([`Misplaced::Linked`]), or is listed as linked.
+//! crates/brokkr-cli's `machine_proof` holds every other open or make in
+//! the hands, sweep and doctor sources to its listed reason (O2). Split
+//! from `placement.rs` so that file stays within its ceiling (decision
+//! 0071 ruling 4).
 
 use std::ffi::{OsStr, OsString};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
@@ -24,7 +24,7 @@ use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 use thiserror::Error;
 
-use super::placement::{Misplaced, RUN_STATE_ANCHORS};
+use super::placement::{Misplaced, RUN_STATE_ANCHORS, SEAT_SCRATCH, SESSIONS};
 use super::{said, Anchor, DESCEND};
 
 /// A run state as its layout names it (#1091 ar13, O1): the repository's
@@ -71,11 +71,6 @@ impl RunState {
             between,
             name,
         })
-    }
-
-    /// The run state's own name in its parent.
-    pub(super) fn name(&self) -> &OsStr {
-        &self.name
     }
 
     /// The run state entered as a walk's anchor, for the unboxed seat
@@ -126,8 +121,8 @@ impl RunState {
     }
 
     /// The run state's parent, held, reached by [`RunState::chain`]: what
-    /// a reap and its dry run enter the run state from. `None` where a name
-    /// on the chain is absent, which holds no tree to reap.
+    /// an anchor's last look enters the run state from. `None` where a
+    /// name on the chain is absent.
     pub(super) fn parent(&self) -> Result<Option<OwnedFd>, Misplaced> {
         let (held, _, rest) = self.chain()?;
         Ok(rest.is_empty().then_some(held))
@@ -177,6 +172,82 @@ pub(super) fn unlinked_from_root(
         }
     }
     Ok(Some((held, name.to_os_string())))
+}
+
+/// What stands at one of a run state's old layout positions in its
+/// worktree (#1091 ar15, H1): the engine never counts, removes or reads
+/// through a tree there, and lists it for the operator to remove by hand.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Legacy {
+    /// A directory stands at the run state's `hands` or `scratch`.
+    Standing(PathBuf),
+    /// A link stands at this component, from the repository's root down:
+    /// nothing through it is read.
+    Linked(PathBuf),
+    /// This component could not be observed, with the kernel's errno.
+    Unread(PathBuf, Errno),
+}
+
+/// The trees at the old layout positions of the run state `state`, its
+/// `hands` and `scratch` in a library's `.forge` or an adopter's
+/// `.brokkr/state`, listed read-only (#1091 ar15, H1). No component is
+/// opened by path or through a link: what stands above the repository's
+/// root is trusted as named (#1091 ar8, T1) and opened, the root opened in
+/// it following no link, and each component from it down to the run state
+/// in the one above, following none; the trees themselves are only
+/// observed, never opened. A link at any component is listed as linked,
+/// and nothing below it is read. A run state at no layout position, or one
+/// a name of whose chain is absent or no directory, lists nothing.
+pub fn legacy_trees(state: &Path) -> Vec<Legacy> {
+    let Some((root, anchor)) = layout_of(state) else {
+        return Vec::new();
+    };
+    let (Some(above), Some(name)) = (root.parent(), root.file_name()) else {
+        return Vec::new();
+    };
+    let mut held = match rustix::fs::open(above, DESCEND, Mode::empty()) {
+        Ok(held) => held,
+        Err(errno) => return vec![Legacy::Unread(above.to_path_buf(), errno)],
+    };
+    let mut at = above.to_path_buf();
+    for part in std::iter::once(name).chain(anchor.iter().map(OsStr::new)) {
+        at.push(part);
+        match descended(held.as_fd(), part) {
+            Ok(Some(below)) => held = below,
+            Ok(None) | Err(Errno::NOTDIR) => return Vec::new(),
+            Err(Errno::LOOP) => return vec![Legacy::Linked(at)],
+            Err(errno) => return vec![Legacy::Unread(at, errno)],
+        }
+    }
+    let trees = [SESSIONS, SEAT_SCRATCH].into_iter();
+    trees
+        .filter_map(|tree| observed(held.as_fd(), &at, tree))
+        .collect()
+}
+
+/// Whether `root`, a seat_trees row's root, is a seat scratch root at an
+/// old layout position, `scratch` in a library's `.forge` or an adopter's
+/// `.brokkr/state`, by its names alone (#1091 ar15, H1): nothing is opened.
+/// The sweep keeps and lists every tree such a row names.
+pub fn legacy_seat_root(root: &Path) -> bool {
+    let laid = |state: &Path| layout_of(state).is_some();
+    root.file_name() == Some(OsStr::new(SEAT_SCRATCH)) && root.parent().is_some_and(laid)
+}
+
+/// The tree `name` in the run state `held` holds, at `state`, observed
+/// following no link and never opened.
+fn observed(held: BorrowedFd<'_>, state: &Path, name: &str) -> Option<Legacy> {
+    use rustix::fs::FileType;
+    let at = state.join(name);
+    match rustix::fs::statat(held, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW) {
+        Ok(found) => match FileType::from_raw_mode(found.st_mode) {
+            FileType::Directory => Some(Legacy::Standing(at)),
+            FileType::Symlink => Some(Legacy::Linked(at)),
+            _ => None,
+        },
+        Err(Errno::NOENT) => None,
+        Err(errno) => Some(Legacy::Unread(at, errno)),
+    }
 }
 
 /// The run state `state`, absolute, parted into its parent and its own

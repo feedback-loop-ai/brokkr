@@ -124,27 +124,6 @@ fn a_reap_touches_no_tree_before_its_chain_is_admitted() {
     assert!(!tree.exists(), "an admitted chain's dead tree is reaped");
 }
 
-/// #1091 ar11, R3: a run's start and the sweep reach a run state by its
-/// path. One whose parent does not stand reaps and lists nothing; one
-/// whose chain is admitted is reaped as a placed start reaps it, and
-/// listed first with what each tree would free.
-#[test]
-fn a_run_state_named_by_its_path_is_reaped_once_admitted() {
-    let (_dir, root, work) = crate::hands::tests::fixture();
-    let absent = root.join("absent/state");
-    assert_eq!(reap_run_state(&absent), Reaped::default());
-    assert_eq!(list_reapable_in_state(&absent), []);
-    let (state, tree, _) = chain(&root, &work);
-    moded(&tree, 0o700);
-    let listed = list_reapable_in_state(&state);
-    assert_eq!(
-        listed.iter().map(|found| &found.tree).collect::<Vec<_>>(),
-        [&tree]
-    );
-    assert_eq!(reap_run_state(&state).removed().count(), 1);
-    assert!(!tree.exists());
-}
-
 /// That a reaping and a listing of the root `root` each refused it whole
 /// with `why`: the reap removed nothing and kept the root alone, saying
 /// `why`, and the listing listed the root alone, its count `why`.
@@ -197,9 +176,7 @@ type Untrust = fn(&Path, &Path);
 /// may write that is not sticky, and a link at its own name: each keeps
 /// its dead owner's free tree and that tree's mode, and says why, and the
 /// listing lists the directory with that refusal and no tree. A sticky one
-/// other may write is reaped. And a temporary directory that is the run
-/// state's own session root is left to the run state's admission, which
-/// refuses it. Removal control: open the temporary directory as named,
+/// other may write is reaped. Removal control: open the temporary directory as named,
 /// following a link, and judge nothing (`admitted::temporary` listing it
 /// at once), and every refused directory's tree is removed.
 #[test]
@@ -279,32 +256,43 @@ fn a_temporary_directory_is_admitted_before_anything_in_it_is_reaped() {
         "a sticky temporary directory's dead tree is reaped"
     );
     moded(dir.path(), 0o700);
+}
 
-    let (_dir, root, work) = crate::hands::tests::fixture();
-    let (state, tree, _) = chain(&root, &work);
-    moded(&state.join(SESSIONS), 0o755);
-    let sessions = state.join(SESSIONS);
-    let beside = reaped_beside(&sessions, Some(&state), flock);
-    assert_eq!(
-        beside,
-        Reaped::default(),
-        "left to the run state's admission"
-    );
-    assert_eq!(listed_beside(&sessions, Some(&state), flock), []);
-    assert_eq!(reap_run_state(&state).removed().count(), 0);
-    assert_eq!(mode_of(&tree), 0o500, "the tree stands, and keeps its mode");
+/// #1091 ar15, H1: a temporary directory at an old layout position, a
+/// library's `.forge/hands` or an adopter's `.brokkr/state/scratch` whose
+/// chain is the engine's at 0700, is never reaped or counted: the reap and
+/// the listing each keep it whole as `Legacy`, and its dead owner's free
+/// tree stands. Removal control: admit a layout position again (`laid_out`
+/// answering `Ok`), and the reap removes the tree.
+#[test]
+fn a_temporary_directory_at_an_old_layout_position_is_never_reaped() {
+    let dead = tests::dead_pid().to_string();
+    for laid in [".forge/hands", ".brokkr/state/scratch"] {
+        let dir = tempfile::tempdir().unwrap();
+        let tmp = dir.path().join(laid);
+        std::fs::create_dir_all(&tmp).unwrap();
+        for at in tmp.ancestors().take_while(|at| *at != dir.path()) {
+            moded(at, 0o700);
+        }
+        let tree = tests::unheld(&tmp, "serve", &dead);
+        let refused = (
+            reap_dead_sessions_in(&tmp, flock),
+            list_reapable_in(&tmp, flock),
+        );
+        let why = Kept::Unadmitted(admitted::Unadmitted::Legacy(tmp.clone()));
+        kept_whole((&refused.0, refused.1), &tmp, why);
+        assert!(tree.is_dir(), "{laid}: the tree stands");
+    }
 }
 
 /// #1091 ar13, O1: no reap or dry run reaches a session root through a link
-/// at a parent component. An adopter's run state, its chain the engine's
-/// at 0700 and holding a dead owner's free tree at 0500, moved to `real`
-/// with `.brokkr` a link to it: the run state's reap and its listing each
-/// refuse at `.brokkr`, typed as a link on its chain. Its session root,
-/// named as the temporary directory through a link at its parent: the
-/// temporary directory's reap and listing each refuse at that link. The
-/// tree and its modes stand, and neither listing names it. Removal
-/// control: open the directory above each as named again, following a
-/// link (admitted.rs's old `above`), and both reaps remove the tree.
+/// at a parent component. A run state's session root, its chain the
+/// engine's at 0700 and holding a dead owner's free tree at 0500, named as
+/// the temporary directory through a link at its parent: the temporary
+/// directory's reap and listing each refuse at that link. The tree and its
+/// modes stand, and the listing does not name it. Removal control: open
+/// the directory above as named again, following a link (admitted.rs's
+/// old `above`), and the reap removes the tree.
 #[test]
 fn a_link_at_a_parent_component_refuses_the_reap_and_its_dry_run() {
     let (_dir, root, _work) = crate::hands::tests::fixture();
@@ -325,15 +313,6 @@ fn a_link_at_a_parent_component_refuses_the_reap_and_its_dry_run() {
         &tests::dead_pid().to_string(),
     );
     moded(&tree, 0o500);
-    std::os::unix::fs::symlink("real", root.join(".brokkr")).unwrap();
-    let named = root.join(".brokkr/state");
-    let linked = Misplaced::Linked {
-        state: named.clone(),
-        at: root.join(".brokkr"),
-    };
-    let why = Kept::Unadmitted(admitted::Unadmitted::Misplaced(linked));
-    let refused = (reap_run_state(&named), list_reapable_in_state(&named));
-    kept_whole((&refused.0, refused.1), &named.join(SESSIONS), why);
     std::os::unix::fs::symlink("real/state", root.join("up")).unwrap();
     let tmp = root.join("up").join(SESSIONS);
     // A link at the ambient TMPDIR's parent is `Linked` (#1091 ar14, M5).
@@ -362,7 +341,7 @@ fn a_link_at_a_parent_component_refuses_the_reap_and_its_dry_run() {
 #[test]
 fn the_default_temporary_directory_is_admitted_below_a_root_owned_parent() {
     let tmp = Path::new("/tmp");
-    let refused: Vec<_> = (list_reapable_under(tmp, None).into_iter())
+    let refused: Vec<_> = (list_reapable_under(tmp).into_iter())
         .filter(|listed| listed.tree == tmp)
         .collect();
     assert_eq!(refused, []);
@@ -509,11 +488,10 @@ const CLONING_ROLE: &str = "BROKKR_HANDS_TEST_CLONING";
 
 /// Played in a child of the test binary, which keeps its want of
 /// descriptors away from parallel tests: a placement over the run state
-/// [`chain`] makes, with a dead owner's free tree, reaped and then listed
-/// by path with every descriptor the process may hold taken first, on
-/// `/dev/null`. The reap keeps the session root whole, typed as its held
-/// parent's clone refused at the held ancestor; the dry run lists it with
-/// the opener's refusal; the tree stands.
+/// [`chain`] makes, with a dead owner's free tree, reaped with every
+/// descriptor the process may hold taken first, on `/dev/null`. The reap
+/// keeps the session root whole, typed as its session root unopened; the
+/// tree stands.
 #[test]
 #[ignore = "played only when a parent test re-executes this binary"]
 fn cloning_role() {
@@ -530,7 +508,7 @@ fn cloning_role() {
             Err(errno) => break errno,
         }
     };
-    let (reaped, listed) = (placement.reap(), list_reapable_in_state(&state));
+    let reaped = placement.reap();
     held.clear();
     assert_eq!(exhausted, Errno::MFILE);
     // The root is held: the reap's first open is its session root's.
@@ -539,21 +517,14 @@ fn cloning_role() {
         reaped,
         admitted::kept_whole(&state.join(SESSIONS), Kept::Unadmitted(unopened))
     );
-    let unresolved = Misplaced::Unresolved {
-        path: state.clone(),
-        cause: said(Errno::MFILE).to_string(),
-    };
-    let why = Kept::Unadmitted(admitted::Unadmitted::Misplaced(unresolved));
-    listed_whole(listed, &state.join(SESSIONS), why);
     assert!(tree.is_dir(), "the tree stands");
 }
 
 /// #1091 ar13, M4: `Placement::reap`'s failure to reach its held parent is
 /// typed, never read as absence. In a child, every descriptor taken before
 /// a start's reap: its first step, cloning the held ancestor, meets EMFILE,
-/// and the reap keeps the session root whole saying so; the dry run of the
-/// same run state says the opener's refusal; the dead owner's free tree
-/// stands. Removal control: map the clone's failure to an empty reap again
+/// and the reap keeps the session root whole saying so; the dead owner's
+/// free tree stands. Removal control: map the clone's failure to an empty reap again
 /// (`Placement::parent`'s `try_clone().ok()?`), and the child's reap says
 /// nothing.
 #[test]

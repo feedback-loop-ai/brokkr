@@ -60,6 +60,61 @@ pub(crate) enum KeptReason {
     /// The hands reaper kept the tree for its own reason, whose words are
     /// the reaper's (a lock it could not probe, a walk it could not do).
     Hands(String),
+    /// The tree stands at an old layout position in a worktree, which the
+    /// engine never counts or removes (#1091 ar15, H1).
+    Legacy(LegacyReason),
+}
+
+/// What the sweep saw at an old layout position (#1091 ar15, H1), its own
+/// closed set: a seat_trees row naming a root there, a tree standing
+/// there, a link on its chain, or a component it could not observe.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum LegacyReason {
+    Row,
+    Standing,
+    Linked,
+    Unread(rustix::io::Errno),
+}
+
+impl LegacyReason {
+    /// The kept line of one tree the listing found.
+    fn kept(found: hands::Legacy) -> Kept {
+        let (path, reason) = match found {
+            hands::Legacy::Standing(path) => (path, LegacyReason::Standing),
+            hands::Legacy::Linked(path) => (path, LegacyReason::Linked),
+            hands::Legacy::Unread(path, errno) => (path, LegacyReason::Unread(errno)),
+        };
+        Kept {
+            path,
+            reason: KeptReason::Legacy(reason),
+        }
+    }
+}
+
+impl std::fmt::Display for LegacyReason {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let words = match self {
+            LegacyReason::Row => {
+                "its root is at an old layout position in the worktree, which the engine never \
+                 counts or removes: remove it by hand"
+            }
+            LegacyReason::Standing => {
+                "a tree at an old layout position in the worktree, which the engine never counts \
+                 or removes: remove it by hand"
+            }
+            LegacyReason::Linked => {
+                "a link on the chain of an old layout position, so nothing through it is read"
+            }
+            LegacyReason::Unread(errno) => {
+                let cause = std::io::Error::from_raw_os_error(errno.raw_os_error());
+                return write!(
+                    f,
+                    "an old layout position that could not be observed: {cause}"
+                );
+            }
+        };
+        f.write_str(words)
+    }
 }
 
 /// The reasons the pass's own reading holds a row for, its own closed set:
@@ -104,6 +159,7 @@ impl std::fmt::Display for KeptReason {
             KeptReason::TmpdirNotUtf8 => "its TMPDIR is not UTF-8",
             KeptReason::Shape(reason) => return reason.fmt(f),
             KeptReason::Held(reason) => return reason.fmt(f),
+            KeptReason::Legacy(reason) => return reason.fmt(f),
             KeptReason::Hands(words) => words,
         };
         f.write_str(words)
@@ -197,6 +253,18 @@ impl Kept {
     /// than the journal shows.
     pub fn reason(&self) -> String {
         self.reason.to_string()
+    }
+
+    /// The kept line of one tree the listing of a run state's old layout
+    /// positions found (#1091 ar15, H1), as the sweep says it.
+    pub fn legacy(found: hands::Legacy) -> Kept {
+        LegacyReason::kept(found)
+    }
+
+    /// Whether it stands at an old layout position, so no count is taken
+    /// of it (#1091 ar15, H1).
+    pub fn is_legacy(&self) -> bool {
+        matches!(self.reason, KeptReason::Legacy(_))
     }
 }
 
@@ -321,7 +389,8 @@ pub fn pass(store: &mut Store, held: &Dispatcher) -> Result<Swept, SweepError> {
 
 /// The run state of the workspace a sweep runs in, as `places::run_state`
 /// resolves it, wherever its journal lives (#1091 ar12, M1): its anchor in
-/// the worktree, which a legacy session root stands in, and its root under
+/// the worktree, whose old layout positions are listed and never touched
+/// (#1091 ar15, H1), and its root under
 /// the engine's protected per-user root, where its hands and scratch stand
 /// (#1091 ar14, W2).
 pub type Workspace<'a> = (&'a Path, &'a Keyed);
@@ -507,32 +576,39 @@ fn record_removal(
 /// keeping every removal and refusal in the report it is handed. A `TMPDIR`
 /// that is not absolute or not UTF-8 refuses the temporary directory's
 /// half before the reaper reads it, so a relative tree is never removed of
-/// the host's. The workspace's run state `state` has its legacy session
-/// root reaped beside it once its chain is admitted (#1091 ar11, R3),
-/// wherever the journal lives (ar12, M1), and the session root of its root
-/// under the protected per-user root, where every box's session stands
-/// (#1091 ar14, W2).
+/// the host's. The workspace's run state `state` has the session root of
+/// its root under the protected per-user root reaped beside it, where
+/// every box's session stands (#1091 ar14, W2), wherever the journal lives
+/// (ar12, M1); the trees at its old layout positions in the worktree are
+/// listed as kept, never counted or removed (#1091 ar15, H1: [`legacy`]).
 fn pass_hands(
     store: &mut Store,
     held: &Dispatcher,
     state: Option<Workspace<'_>>,
     (swept, refusal): (&mut Swept, &mut Option<String>),
 ) {
-    // #1091 ar12, H3: the temporary directory is admitted by the reaper,
-    // and one that is the run state's own root is left to its admission.
+    // #1091 ar12, H3: the temporary directory is admitted by the reaper;
+    // ar15, H1: one at an old layout position is never reaped.
     let tmp = match hands_tmp() {
-        Ok(_) => Some(hands::reap_dead_sessions(state.map(|(state, _)| state))),
+        Ok(_) => Some(hands::reap_dead_sessions()),
         Err(reason) => {
             swept.hands = Some(reason);
             None
         }
     };
-    let state = state
-        .into_iter()
-        .flat_map(|(state, keyed)| [hands::reap_run_state(state), hands::reap_keyed(keyed)]);
-    for reaped in tmp.into_iter().chain(state) {
+    let keyed = state.map(|(_, keyed)| hands::reap_keyed(keyed));
+    for reaped in tmp.into_iter().chain(keyed) {
         record_reaped(store, held, &reaped, (swept, refusal));
     }
+    legacy(state, swept);
+}
+
+/// The trees at the old layout positions of the workspace's run state,
+/// each kept and said with what stands there, read following no link and
+/// never counted or removed (#1091 ar15, H1: [`hands::legacy_trees`]).
+fn legacy(state: Option<Workspace<'_>>, swept: &mut Swept) {
+    let found = state.map_or_else(Vec::new, |(state, _)| hands::legacy_trees(state));
+    swept.kept.extend(found.into_iter().map(LegacyReason::kept));
 }
 
 /// Record each tree one reaping removed, and keep each it kept with the
@@ -616,17 +692,18 @@ fn plan_with(
         }
     }
     match tmp {
-        Ok(tmp) => plan_hands(&tmp, state.map(|(state, _)| state), &mut swept),
+        Ok(tmp) => plan_hands(&tmp, &mut swept),
         Err(reason) => swept.hands = Some(reason),
     }
-    // The workspace's run state's session roots, legacy and under the
-    // protected per-user root, as the pass reaps them (#1091 ar11, R3;
-    // ar12, M1; ar14, W2).
-    let listed = state.into_iter().flat_map(|(state, keyed)| {
-        let legacy = hands::list_reapable_in_state(state);
-        legacy.into_iter().chain(hands::list_reapable_keyed(keyed))
-    });
+    // The workspace's run state's session root under the protected
+    // per-user root, as the pass reaps it (#1091 ar11, R3; ar12, M1; ar14,
+    // W2), and its old layout positions listed as the pass lists them
+    // (#1091 ar15, H1).
+    let listed = state
+        .into_iter()
+        .flat_map(|(_, keyed)| hands::list_reapable_keyed(keyed));
     plan_hands_with(listed, &mut swept);
+    legacy(state, &mut swept);
     Ok(swept)
 }
 
@@ -647,9 +724,9 @@ fn removed(path: PathBuf, counted: Option<tree::Counted>) -> Removed {
 }
 
 /// The trees the hands reaper would remove under `tmp`, with their sizes,
-/// beside the run state `state`, as the pass reaps it (#1091 ar12, H3).
-fn plan_hands(tmp: &Path, state: Option<&Path>, swept: &mut Swept) {
-    plan_hands_with(hands::list_reapable_under(tmp, state).into_iter(), swept);
+/// as the pass reaps it (#1091 ar12, H3).
+fn plan_hands(tmp: &Path, swept: &mut Swept) {
+    plan_hands_with(hands::list_reapable_under(tmp).into_iter(), swept);
 }
 
 /// [`plan_hands`] over one listing, so a count that refuses is provable

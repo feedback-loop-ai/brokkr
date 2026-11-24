@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 // #1091 ar14, L1: a seat tree is counted only from its admitted seat
 // scratch root's held descriptor, never through its path.
-use brokkr_protocol::hands::count_seat_tree;
+use brokkr_protocol::hands::{self, count_seat_tree};
 use brokkr_runtime::sweep;
 use brokkr_store::{SeatTree, Store, StoreError};
 
@@ -28,19 +28,43 @@ pub(super) fn report(report: &mut Report, store: &Store) {
             return;
         }
     };
-    for (root, named) in by_root(&rows, &open) {
+    // #1091 ar15, H1: a root at an old layout position is never read; its
+    // rows' trees are kept by the sweep and said below, uncounted.
+    let roots = by_root(&rows, &open).into_iter();
+    for (root, named) in roots.filter(|(root, _)| !hands::legacy_seat_root(root)) {
         list(report, &root, &named);
     }
     report_kept(report, store);
 }
 
+/// Each tree at an old layout position of the run state `state`, listed
+/// read-only following no link, never counted or removed (#1091 ar15, H1:
+/// [`hands::legacy_trees`]): a warning naming the path for the operator to
+/// remove by hand, or the link that stands on its chain.
+pub(super) fn report_legacy(report: &mut Report, state: &Path) {
+    for found in hands::legacy_trees(state) {
+        let kept = sweep::Kept::legacy(found);
+        legacy_line(report, kept.path(), &kept.reason());
+    }
+}
+
+/// One tree the engine never counts: its path and the sweep's reason.
+fn legacy_line(report: &mut Report, path: &Path, reason: &str) {
+    let named = safe(&path.display().to_string());
+    report.warn("tree", format!("{named}: kept: {}", safe(reason)));
+}
+
 /// Each tree the sweep would keep, by the sweep's own derivation, with its
-/// reason and the bytes the count gives. Doctor only paints the verdict.
+/// reason and the bytes the count gives; one at an old layout position
+/// uncounted (#1091 ar15, H1). Doctor only paints the verdict.
 fn report_kept(report: &mut Report, store: &Store) {
     match sweep::kept(store) {
         Ok(kept) => {
             for kept in kept {
-                kept_line(report, kept.path(), &kept.reason());
+                match kept.is_legacy() {
+                    true => legacy_line(report, kept.path(), &kept.reason()),
+                    false => kept_line(report, kept.path(), &kept.reason()),
+                }
             }
         }
         Err(error) => report.warn("tree", format!("kept trees not read: {error}")),

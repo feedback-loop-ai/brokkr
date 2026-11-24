@@ -192,6 +192,7 @@ pub(super) fn report_folder(
     };
     let personal = defaults.personal.as_ref();
     report_folder_with(report, &defaults.found, personal, compile, shelved);
+    super::paths::report_legacy(report, workspace);
     if default_folder(&defaults.found).is_some() {
         let lines = crate::dsh_key::of_folder(&defaults.adapters, workspace, kept.as_ref());
         report_keys(report, &lines);

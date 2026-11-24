@@ -41,6 +41,15 @@ pub(super) fn report_database(report: &mut Report, db: Result<&Path, &FolderErro
     }
 }
 
+/// The trees at the old layout positions of the run state a launch from
+/// `workspace` writes in, listed read-only and never counted or removed
+/// (#1091 ar15, H1). A workspace whose layout cannot be read lists none:
+/// the folder lines already say why.
+pub(super) fn report_legacy(report: &mut Report, workspace: &Path) {
+    let state = brokkr_runtime::places::run_state(workspace);
+    trees::report_legacy(report, state.as_deref().unwrap_or(workspace));
+}
+
 /// Every run whose summary row stands at its head and is not its fold's
 /// (decision 0089 ruling 4), and every run that does not load wherever
 /// its row stands (ruling 7: the sweep reads every run whole), read one

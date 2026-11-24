@@ -180,6 +180,7 @@ const PROTOCOL: &[(&str, &str, &str, &str)] = &[
     ("brokkr-protocol/src/hands/session/admitted.rs", "looked", "openat(", HELD),
     ("brokkr-protocol/src/hands/session/held.rs", "opened", "openat(", HELD),
     ("brokkr-protocol/src/hands/session/opener.rs", "descended", "openat(", OPENER),
+    ("brokkr-protocol/src/hands/session/opener.rs", "legacy_trees", "fs::open(", OPENER),
     ("brokkr-protocol/src/hands/session/opener.rs", "opened", "fs::open(", OPENER),
     ("brokkr-protocol/src/hands/session/opener.rs", "opened", "openat(", OPENER),
     ("brokkr-protocol/src/hands/session/opener.rs", "opened_at", "fs::open(", OPENER),

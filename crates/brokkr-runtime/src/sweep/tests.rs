@@ -248,12 +248,17 @@ fn completed(store: &mut Store, run: &str) {
     append(store, run, EventType::RunCompleted, json!({}), None);
 }
 
-/// A legacy seat scratch root in `dir`, at a library's layout position,
-/// `.forge/scratch`, as an engine before #1091 ar14 recorded one: the only
-/// legacy root a pass removes from (#1091 ar14, L1).
+/// The seat scratch root of the run state `dir/.forge` under a HOME of the
+/// test's own in `dir`, made by the protected walk at 0700, as the engine
+/// records one (#1091 ar14, W2): the only root a pass removes from (#1091
+/// ar15, H1).
 fn scratch(dir: &Path) -> PathBuf {
-    let root = dir.join(".forge/scratch");
+    std::fs::create_dir_all(dir).unwrap();
+    let keyed = homed(dir);
+    keyed.anchor().unwrap();
+    let root = keyed.path().join("scratch");
     std::fs::create_dir_all(&root).unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
     root
 }
 
@@ -954,34 +959,31 @@ fn swept_from_tmpdir(fixture: &mut Fixture, sessions: &Path) -> (PathBuf, Swept)
     (tree, pass_one(&mut fixture.store).0)
 }
 
-/// #1091 ar13, M1: the dispatcher's sweep, which hands the reaper no run
-/// state, judges a `TMPDIR` at a layout position as that run state's own
-/// admission does. `TMPDIR` a workspace's `.forge/hands` at 0755, holding a
-/// dead owner's free tree: the tree is kept as its run state's refusal,
-/// as `brokkr sweep` and a run's start keep it, and nothing is recorded.
-/// Removal control: judge only `shared` again (`admitted::temporary`
-/// without `laid_out`), and the pass removes the tree.
+/// #1091 ar15, H1: the dispatcher's sweep never reaps a `TMPDIR` at an old
+/// layout position. `TMPDIR` a workspace's `.forge/hands`, its chain the
+/// engine's at 0700, holding a dead owner's free tree: the tree is kept as
+/// the layout position's refusal, as `brokkr sweep` and a run's start keep
+/// it, and nothing is recorded. Removal control: judge only `shared` again
+/// (`admitted::temporary` without `laid_out`), and the pass removes the
+/// tree.
 #[test]
 fn the_dispatchers_sweep_keeps_a_tree_in_a_rejected_session_root_as_its_temporary_directory() {
     use std::os::unix::fs::PermissionsExt;
     let mut fixture = Fixture::new();
     let state = fixture.tmp.join("workspace/.forge");
     let sessions = state.join("hands");
-    for (root, mode) in [
-        (&state, 0o700),
-        (&sessions, 0o755),
-        (&state.join("scratch"), 0o700),
-    ] {
+    for root in [&state, &sessions, &state.join("scratch")] {
         std::fs::create_dir_all(root).unwrap();
-        std::fs::set_permissions(root, std::fs::Permissions::from_mode(mode)).unwrap();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
     let (tree, swept) = swept_from_tmpdir(&mut fixture, &sessions);
 
     assert!(tree.exists());
     assert!(swept.removed().is_empty());
     let why = format!(
-        "its run state is not admitted, so nothing in it is reaped: hands private directory '{}' \
-         is mode 755 at the last look before its use, not 700",
+        "its run state is not admitted, so nothing in it is reaped: '{}' stands at an old \
+         layout position in a worktree, so nothing in it is removed or counted: remove it by \
+         hand",
         sessions.display()
     );
     assert_eq!(swept.kept().len(), 1);
@@ -1046,66 +1048,6 @@ fn homed(at: &Path) -> Keyed {
     std::fs::create_dir_all(&home).unwrap();
     std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
     Keyed::of(&home, at)
-}
-
-/// #1091 ar11, R3: the sweep and its dry run see the journal's run
-/// state's session root, where every box's session stands, beside the
-/// engine's temporary directory. A dead owner's free tree there is listed
-/// with its size by the dry run, which removes nothing, and removed and
-/// recorded as hands by the pass; a run state whose chain is not admitted
-/// is listed as its session root with the reaper's refusal, and its tree
-/// stands. Removal control: drop the run state's half (the state handed
-/// as `None`), and the dry run lists nothing and the pass removes
-/// nothing.
-#[test]
-fn the_sweep_and_its_dry_run_see_the_run_states_session_root() {
-    use std::os::unix::fs::PermissionsExt;
-    let mut fixture = Fixture::new();
-    let tree = state_hands_tree(&fixture.tmp);
-    let freed = bytes(&tree);
-    let keyed = homed(&fixture.tmp);
-    let state = Some((fixture.tmp.as_path(), &keyed));
-
-    let planned = plan(&fixture.store, state).unwrap();
-    assert!(tree.exists());
-    assert_eq!(planned.removed().len(), 1);
-    assert_eq!(
-        (&planned.removed()[0].path, planned.removed()[0].bytes),
-        (&tree, Some(freed))
-    );
-
-    let held = crate::dispatch::take_dispatch(&mut fixture.store);
-    let held = held.unwrap().unwrap();
-    let (swept, generation) = (pass_in(&mut fixture.store, &held, state), held.generation.0);
-    let swept = swept.unwrap();
-    assert!(!tree.exists());
-    assert_eq!(removed(&swept).bytes, Some(freed));
-    let sweeps = fixture.store.tree_sweeps().unwrap();
-    let recorded = sweeps
-        .iter()
-        .map(|row| (row.kind, &row.path, row.generation));
-    assert_eq!(
-        recorded.collect::<Vec<_>>(),
-        [(Closed::Hands, &tree, generation)]
-    );
-
-    let tree = hands_tree(&fixture.tmp.join("hands"), exited_pid(), "widened");
-    std::fs::write(tree.join(".owner.lock"), "").unwrap();
-    let widened = std::fs::Permissions::from_mode(0o755);
-    std::fs::set_permissions(fixture.tmp.join("hands"), widened).unwrap();
-    let planned = plan(&fixture.store, state).unwrap();
-    let failed = planned
-        .failed()
-        .iter()
-        .map(|failed| (&failed.path, &failed.cause));
-    let why = format!(
-        "its run state is not admitted, so nothing in it is reaped: hands private directory \
-         '{}' is mode 755 at the last look before its use, not 700",
-        fixture.tmp.join("hands").display()
-    );
-    let refused = (&fixture.tmp.join("hands"), &FailedCause::Walk(why));
-    assert_eq!(failed.collect::<Vec<_>>(), [refused]);
-    assert!(tree.exists(), "the refused root's tree stands");
 }
 
 #[test]

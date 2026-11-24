@@ -336,7 +336,7 @@ impl Placement {
             Kind::Temporary => match self.parent() {
                 Ok(None) => super::Reaped::default(),
                 Err(why) => super::admitted::kept_whole(root, super::Kept::Untrusted(why)),
-                Ok(Some(_)) => super::reaped_beside(root, None, flock),
+                Ok(Some(_)) => super::reap_dead_sessions_in(root, flock),
             },
         }
     }

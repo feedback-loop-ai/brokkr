@@ -436,15 +436,15 @@ fn a_start_in_a_rejected_run_state_leaves_its_trees_and_their_modes() {
     mode(&tree, 0o700);
 }
 
-/// #1091 ar11, R3: an ordinary run's start reaps its run state's session
-/// root, where every box's session stands, beside the engine's temporary
-/// directory, with no hands start between. A dead owner's free tree in
-/// `<repo>/.forge/hands`, its chain the engine's at 0700, is reaped and
-/// said by `brokkr run`. Removal control: reap only the temporary
-/// directory again (`reap_at_start` without `reap_run_state`), and the
-/// tree stands.
+/// #1091 ar15, H1: an ordinary run's start never reaps, counts or names a
+/// tree at an old layout position. A dead owner's free tree in
+/// `<repo>/.forge/hands`, its chain the engine's at 0700, stands after
+/// `brokkr run`, and nothing the start says names it. Removal control: the
+/// parent commit's `reap_at_start`, which called `reap_run_state`, reaps
+/// it (this test inverts that commit's
+/// `a_runs_start_reaps_a_dead_tree_in_its_run_states_session_root`).
 #[test]
-fn a_runs_start_reaps_a_dead_tree_in_its_run_states_session_root() {
+fn a_runs_start_never_reaps_a_tree_at_an_old_layout_position() {
     let tmp = tempfile::tempdir().unwrap();
     let state = tmp.path().join(".forge");
     for root in [&state, &state.join("hands"), &state.join("scratch")] {
@@ -457,12 +457,8 @@ fn a_runs_start_reaps_a_dead_tree_in_its_run_states_session_root() {
     unheld(&tree);
     let started = start_run(tmp.path(), &reap_bundle(tmp.path()));
     let stderr = String::from_utf8_lossy(&started.stderr);
-    let reaped = format!(
-        "hands: reaped {}: its owner is dead and holds no lock",
-        tree.display()
-    );
-    assert!(stderr.lines().any(|line| line == reaped), "{stderr}");
-    assert!(!tree.exists(), "the start reaped the dead tree");
+    assert!(!stderr.contains(&tree.display().to_string()), "{stderr}");
+    assert!(tree.is_dir(), "the legacy tree stands: {stderr}");
 }
 
 /// #1091 ar12, H3: no cleanup of the engine's temporary directory runs

@@ -17,6 +17,23 @@ fn tempdir() -> tempfile::TempDir {
     tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
 }
 
+/// The seat scratch root of the run state `dir/.forge` under a HOME of the
+/// test's own, `dir/home`, made by the protected walk at 0700, as the
+/// engine records one (#1091 ar14, W2): the only root doctor counts a tree
+/// in (#1091 ar15, H1).
+pub(super) fn laid(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    let home = dir.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let keyed = brokkr_protocol::hands::Keyed::of(&home, &dir.join(".forge"));
+    keyed.anchor().unwrap();
+    let root = keyed.path().join("scratch");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    root
+}
+
 /// A journal of `runs`, each created and started, written and closed.
 fn journal(dir: &Path, runs: &[&str]) -> PathBuf {
     let db = dir.join("forge.db");
@@ -328,7 +345,7 @@ fn a_tree_no_row_names_is_warned_after_the_database_line_and_kept() {
     let db = journal(dir.path(), &[]);
     requested(&db, "seated");
     succeeded(&db, "seated", "fx", "11111111-1111-4111-8111-111111111111");
-    let root = dir.path().join(".forge/scratch");
+    let root = laid(dir.path());
     let named = root.join("11111111-1111-4111-8111-111111111111");
     let orphan = root.join("orphan");
     std::fs::create_dir_all(&named).unwrap();
@@ -380,7 +397,7 @@ fn a_kept_attempt_tree_is_warned_with_its_reason_after_the_database_line() {
     requested(&db, "kept");
     let attempt = "22222222-2222-4222-8222-222222222222";
     indeterminate(&db, "kept", "fx", attempt);
-    let root = dir.path().join(".forge/scratch");
+    let root = laid(dir.path());
     let tree = root.join(attempt);
     std::fs::create_dir_all(&tree).unwrap();
     std::fs::write(tree.join("data"), b"x").unwrap();
