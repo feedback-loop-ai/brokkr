@@ -20,7 +20,7 @@ use brokkr_protocol::hands;
 use brokkr_store::{SeatTree, Store};
 use uuid::Uuid;
 
-use super::{HeldReason, KeptReason, LegacyReason, ShapeReason, SCRATCH};
+use super::{HeldReason, KeptReason, LegacyReason, ShapeReason, Workspace, SCRATCH};
 
 /// What the row decided: remove it, close it as gone, or keep it for one
 /// stated reason.
@@ -126,6 +126,7 @@ impl Terminal {
 pub(super) fn decide(
     store: &Store,
     device_of: &impl Fn(&Path, u64) -> u64,
+    workspace: Option<Workspace<'_>>,
 ) -> Result<Vec<Verdict>, brokkr_store::StoreError> {
     let rows = store.open_seat_trees()?;
     let mut roots: HashMap<String, Option<PathBuf>> = HashMap::new();
@@ -135,7 +136,8 @@ pub(super) fn decide(
             continue;
         }
         let all = store.seat_trees(&row.run_id)?;
-        roots.insert(row.run_id.clone(), one_root(&all));
+        let root = one_root(&all).or_else(|| migrated_root(&all, workspace));
+        roots.insert(row.run_id.clone(), root);
         facts.insert(row.run_id.clone(), Facts::of(store, &row.run_id));
     }
     let mut verdicts = Vec::with_capacity(rows.len());
@@ -155,6 +157,18 @@ fn one_root(rows: &[SeatTree]) -> Option<PathBuf> {
         1 => roots.into_iter().next().map(Path::to_path_buf),
         _ => None,
     }
+}
+
+/// A run resumed across the upgrade may record one transition, from its
+/// workspace's legacy scratch to that workspace's keyed scratch. The
+/// oldest row must name the legacy root and no row may switch back.
+fn migrated_root(rows: &[SeatTree], workspace: Option<Workspace<'_>>) -> Option<PathBuf> {
+    let (state, keyed) = workspace?;
+    let legacy = state.join(SCRATCH);
+    let current = keyed.path().join(SCRATCH);
+    let (first, rest) = rows.split_first()?;
+    let mut after = rest.iter().skip_while(|row| row.root == legacy);
+    (first.root == legacy && after.all(|row| row.root == current)).then_some(current)
 }
 
 impl Facts {

@@ -142,3 +142,92 @@ fn a_legacy_tree_is_listed_and_never_counted_or_removed() {
         assert_eq!(snapshot(&ws), before, "linked {linked}: nothing moved");
     }
 }
+
+#[test]
+fn only_the_legacy_to_own_keyed_transition_releases_the_keyed_tree() {
+    use brokkr_store::Swept as Recorded;
+
+    for (closed, own, legacy_first) in [
+        (false, true, true),
+        (true, true, true),
+        (false, false, true),
+        (false, true, false),
+    ] {
+        let mut fixture = Fixture::new();
+        let ws = fixture.tmp.join("repo");
+        let state = ws.join(".brokkr/state");
+        let legacy = state.join("scratch");
+        std::fs::create_dir_all(&legacy).unwrap();
+        homed(&ws);
+        let keyed = Keyed::of(&ws.join("home"), &state);
+        let root = keyed.path().join("scratch");
+        keyed.anchor().unwrap();
+        std::fs::create_dir(&root).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let unrelated = fixture.root.clone();
+        let actual = if own { &root } else { &unrelated };
+        failed_then_succeeded(&mut fixture);
+        let held = crate::dispatch::take_dispatch(&mut fixture.store)
+            .unwrap()
+            .unwrap();
+
+        if !legacy_first {
+            fixture.seated(RUN, ATTEMPT2, actual);
+        }
+        let old_tree = fixture.seated(RUN, ATTEMPT, &legacy);
+        if closed {
+            let row = fixture.store.seat_trees(RUN).unwrap().pop().unwrap();
+            fixture
+                .store
+                .record_tree_sweep(
+                    Recorded::Scratch(row.seq),
+                    &old_tree,
+                    None,
+                    held.generation.0,
+                )
+                .unwrap();
+        }
+        let tree = if legacy_first {
+            fixture.seated(RUN, ATTEMPT2, actual)
+        } else {
+            actual.join(ATTEMPT2)
+        };
+        let before = snapshot(&legacy);
+        let workspace = Some((state.as_path(), &keyed));
+        let expected = if own && legacy_first {
+            vec![tree.clone()]
+        } else {
+            vec![]
+        };
+        let planned = plan(&fixture.store, workspace).unwrap();
+        assert_eq!(
+            planned
+                .removed()
+                .iter()
+                .map(|found| found.path.clone())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert!(tree.exists());
+        let swept = pass_in(&mut fixture.store, &held, workspace).unwrap();
+        assert_eq!(
+            swept
+                .removed()
+                .iter()
+                .map(|found| found.path.clone())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(tree.exists(), expected.is_empty());
+        let kept = kept_all(&swept);
+        if expected.is_empty() {
+            assert!(kept.contains(&(tree, KeptReason::Shape(ShapeReason::AnotherRoot))));
+        }
+        if !closed {
+            assert!(kept.contains(&(old_tree, KeptReason::Legacy(LegacyReason::Row))));
+        }
+        assert!(kept.contains(&(legacy.clone(), KeptReason::Legacy(LegacyReason::Standing))));
+        assert_eq!(kept_all(&planned), kept);
+        assert_eq!(snapshot(&legacy), before);
+    }
+}

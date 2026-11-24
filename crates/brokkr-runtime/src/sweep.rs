@@ -418,7 +418,7 @@ fn pass_with(
     state: Option<Workspace<'_>>,
 ) -> Result<Swept, SweepError> {
     held.took(store.journal()?)?;
-    let verdicts = eligibility::decide(store, &device_of)?;
+    let verdicts = eligibility::decide(store, &device_of, state)?;
     let mut swept = Swept::default();
     let mut refusal = None;
     for verdict in verdicts {
@@ -658,7 +658,7 @@ pub fn plan(store: &Store, state: Option<Workspace<'_>>) -> Result<Swept, SweepE
 /// same eligibility the pass and the dry run read. Doctor paints each one;
 /// it removes nothing and reads no hands tree.
 pub fn kept(store: &Store) -> Result<Vec<Kept>, SweepError> {
-    let verdicts = eligibility::decide(store, &same_device)?;
+    let verdicts = eligibility::decide(store, &same_device, None)?;
     Ok(verdicts
         .into_iter()
         .filter_map(|verdict| match verdict {
@@ -676,7 +676,7 @@ fn plan_with(
     count: impl Fn(&Path) -> Result<Option<tree::Counted>, TreeError>,
     state: Option<Workspace<'_>>,
 ) -> Result<Swept, SweepError> {
-    let verdicts = eligibility::decide(store, &device_of)?;
+    let verdicts = eligibility::decide(store, &device_of, state)?;
     let mut swept = Swept::default();
     for verdict in verdicts {
         match keeps(&mut swept, verdict) {
