@@ -93,7 +93,7 @@ mod admitted;
 #[cfg(test)]
 use admitted::list_reapable_in;
 use admitted::reap_dead_sessions_in;
-pub use admitted::{count_seat_tree, remove_seat_tree};
+pub use admitted::{count_seat_tree, remove_seat_tree, SeatScratch};
 pub use admitted::{list_reapable_keyed, list_reapable_under};
 pub use admitted::{reap_dead_sessions, reap_keyed};
 mod anchor;

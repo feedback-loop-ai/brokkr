@@ -16,6 +16,7 @@ mod trees;
 /// the secrets store.
 pub(super) struct Paths<'a> {
     pub(super) db: Result<&'a Path, &'a FolderError>,
+    pub(super) workspace: Option<&'a Path>,
     pub(super) library_root: &'a Path,
     pub(super) adapters_root: &'a Path,
     pub(super) secrets_store: &'a Path,
@@ -26,7 +27,11 @@ pub(super) struct Paths<'a> {
 /// opens, creating, enabling WAL and migrating. A journal with no place
 /// is a warning naming the refusal a run would give, and nothing is
 /// created: doctor reports and never refuses (decision 0046's Addendum).
-pub(super) fn report_database(report: &mut Report, db: Result<&Path, &FolderError>) {
+pub(super) fn report_database(
+    report: &mut Report,
+    db: Result<&Path, &FolderError>,
+    workspace: Option<&Path>,
+) {
     match db.map(|db| (db, Store::open(db))) {
         Ok((db, Ok(store))) => {
             report.ok(
@@ -34,7 +39,12 @@ pub(super) fn report_database(report: &mut Report, db: Result<&Path, &FolderErro
                 format!("{} opens (WAL, append-only triggers)", db.display()),
             );
             report_summaries(report, &store);
-            trees::report(report, &store);
+            let local = workspace
+                .and_then(|path| crate::verbs::sweep::workspace_state(path).ok().flatten());
+            let state = local
+                .as_ref()
+                .map(|(state, keyed)| (state.as_path(), keyed));
+            trees::report(report, &store, state);
         }
         Ok((db, Err(e))) => report.missing("database", format!("{}: {e}", db.display())),
         Err(none) => report.warn("database", format!("none: {none}")),

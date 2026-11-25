@@ -103,7 +103,7 @@ fn a_tree_no_row_names_is_listed_with_its_size_and_never_removed() {
         .bytes;
 
     let mut report = empty_report();
-    self::report(&mut report, &store);
+    self::report(&mut report, &store, None);
 
     assert!(
         report.healthy,
@@ -126,7 +126,7 @@ fn a_tree_no_row_names_is_listed_with_its_size_and_never_removed() {
 /// a refusal.
 fn no_line(store: &Store) -> Vec<String> {
     let mut report = empty_report();
-    self::report(&mut report, store);
+    self::report(&mut report, store, None);
     assert!(report.healthy);
     report.lines
 }
@@ -266,7 +266,7 @@ fn one_warning_after(store: &Store, statement: &str) -> String {
         .execute_batch(statement)
         .unwrap();
     let mut report = empty_report();
-    self::report(&mut report, store);
+    self::report(&mut report, store, None);
     assert!(report.healthy);
     assert_eq!(report.lines.len(), 1);
     report.lines[0].clone()
@@ -285,7 +285,7 @@ fn a_kept_trees_read_that_refuses_is_a_warning() {
         .execute_batch("DROP TABLE tree_sweeps")
         .unwrap();
     let mut report = empty_report();
-    report_kept(&mut report, &store);
+    report_kept(&mut report, &store, None);
 
     assert!(report.healthy);
     assert_eq!(report.lines.len(), 1);
@@ -350,7 +350,7 @@ fn a_root_that_is_not_its_own_canonical_path_is_named() {
         .unwrap();
 
     let mut report = empty_report();
-    self::report(&mut report, &store);
+    self::report(&mut report, &store, None);
 
     assert!(report.healthy);
     assert_eq!(
@@ -382,12 +382,65 @@ fn an_entry_that_vanishes_before_its_stat_adds_no_line() {
     std::fs::create_dir_all(root.join("orphan")).unwrap();
     let mut report = empty_report();
 
-    list_with(&mut report, &root, &Named::default(), |_| {
-        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
-    });
+    let held = SeatScratch::open(&root).unwrap().unwrap();
+    list_held_with(
+        &mut report,
+        &root,
+        &Named::default(),
+        &held,
+        |held, name| {
+            std::fs::remove_dir(root.join(name)).unwrap();
+            held.is_directory(name)
+        },
+    );
 
     assert!(report.healthy);
     assert!(report.lines.is_empty());
+}
+
+#[test]
+fn a_swapped_root_is_listed_and_counted_from_its_admitted_descriptor() {
+    let dir = tempdir();
+    let root = laid(dir.path());
+    let moved = root.with_extension("moved");
+    let original = root.join("original");
+    let replacement = root.join("replacement");
+    std::fs::create_dir(&original).unwrap();
+    std::fs::write(original.join("kept"), b"original data").unwrap();
+    let bytes = count_seat_tree(&original).unwrap().unwrap().bytes;
+    let mut report = empty_report();
+
+    list_with(&mut report, &root, &Named::default(), || {
+        std::fs::rename(&root, &moved).unwrap();
+        std::fs::create_dir_all(&replacement).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(replacement.join("kept"), b"replacement data").unwrap();
+    });
+
+    assert_line(
+        &report,
+        format!(
+            "warn     tree: {}: {bytes} bytes, named by no seat tree",
+            original.display()
+        ),
+    );
+    assert_eq!(
+        std::fs::read(moved.join("original/kept")).unwrap(),
+        b"original data"
+    );
+    assert_eq!(
+        std::fs::read(replacement.join("kept")).unwrap(),
+        b"replacement data"
+    );
+
+    let held = SeatScratch::open(&root).unwrap().unwrap();
+    let parent = OsStr::new("..");
+    assert!(!held.is_directory(parent));
+    let refused = held.count(parent).unwrap_err();
+    assert!(
+        matches!(refused, TreeError::Io { path, cause } if path == root.join(parent)
+        && cause.raw_os_error() == Some(rustix::io::Errno::INVAL.raw_os_error()))
+    );
 }
 
 #[test]
@@ -487,7 +540,7 @@ fn a_legacy_tree_is_listed_and_never_counted_or_read() {
             std::os::unix::fs::symlink(dir.path().join("real"), &state).unwrap();
         }
         let mut report = empty_report();
-        self::report(&mut report, &store);
+        self::report(&mut report, &store, None);
         report_legacy(&mut report, &state);
         let at = |path: &Path, reason: &str| {
             format!("warn     tree: {}: kept: {reason}", path.display())
@@ -513,4 +566,41 @@ fn a_legacy_tree_is_listed_and_never_counted_or_read() {
             "linked {linked}: nothing moves"
         );
     }
+}
+
+#[test]
+fn doctor_reports_the_legacy_row_without_keeping_eligible_keyed_scratch() {
+    use brokkr_protocol::hands::Keyed;
+
+    let dir = tempdir();
+    let mut store = journal(dir.path());
+    let workspace = dir.path().join("workspace");
+    let state = workspace.join(".brokkr/state");
+    let legacy = state.join("scratch");
+    std::fs::create_dir_all(&legacy).unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let keyed = Keyed::of(&home, &state);
+    let current = keyed.path().join("scratch");
+    keyed.anchor().unwrap();
+    let old_attempt = "11111111-1111-4111-8111-111111111111";
+    let attempt = "22222222-2222-4222-8222-222222222222";
+    succeeded(&mut store, attempt);
+    store
+        .record_seat_tree(RUN, "effect", old_attempt, &legacy)
+        .unwrap();
+    store
+        .record_seat_tree(RUN, "effect", attempt, &current)
+        .unwrap();
+    std::fs::create_dir_all(current.join(attempt)).unwrap();
+    std::fs::set_permissions(&current, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut report = empty_report();
+
+    self::report(&mut report, &store, Some((&state, &keyed)));
+
+    assert_line(
+        &report,
+        format!("warn     tree: {}: kept: its root is at an old layout position in the worktree, which the engine never counts or removes: remove it by hand", legacy.join(old_attempt).display()),
+    );
+    assert!(current.join(attempt).is_dir());
 }

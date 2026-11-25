@@ -177,6 +177,7 @@ const PROTOCOL: &[(&str, &str, &str, &str)] = &[
     ("brokkr-protocol/src/hands/session.rs", "create_lock", "openat(", HELD),
     ("brokkr-protocol/src/hands/session.rs", "probe_at", "openat(", HELD),
     ("brokkr-protocol/src/hands/session/admitted.rs", "listable", "fs::open(", "the admitted root's own descriptor reopened through /proc/self/fd, never a name"),
+    ("brokkr-protocol/src/hands/session/admitted.rs", "names", "Dir::read_from(", ADMITTED),
     ("brokkr-protocol/src/hands/session/admitted.rs", "looked", "openat(", HELD),
     ("brokkr-protocol/src/hands/session/held.rs", "opened", "openat(", HELD),
     ("brokkr-protocol/src/hands/session/opener.rs", "descended", "openat(", OPENER),
@@ -194,11 +195,11 @@ const PROTOCOL: &[(&str, &str, &str, &str)] = &[
     ("brokkr-protocol/src/hands/sealed/opened.rs", "below", "openat2(", "Git's config, a pinned folder or the artifact root, beneath a sealed source's handle, no link followed: no seat scratch root"),
     ("brokkr-protocol/src/hands/session.rs", "candidates", "Dir::read_from(", ADMITTED),
     ("brokkr-protocol/src/hands/session.rs", "list_in", "count_tree_in(", ADMITTED),
-    ("brokkr-protocol/src/hands/session/admitted.rs", "count_seat_tree", "count_tree_in(", ADMITTED),
+    ("brokkr-protocol/src/hands/session/admitted.rs", "count_at", "count_tree_in(", ADMITTED),
     ("brokkr-protocol/src/hands/session/admitted.rs", "remove_seat_tree", "remove_tree_in(", ADMITTED),
-    ("brokkr-protocol/src/protected.rs", "step", "mkdirat(", WALK),
-    ("brokkr-protocol/src/protected.rs", "step", "openat(", WALK),
-    ("brokkr-protocol/src/protected.rs", "walk_with", "openat(", WALK),
+    ("brokkr-protocol/src/protected.rs", "step_with", "mkdirat(", WALK),
+    ("brokkr-protocol/src/protected.rs", "step_with", "openat(", WALK),
+    ("brokkr-protocol/src/protected.rs", "walk", "openat(", WALK),
     ("brokkr-protocol/src/tree.rs", "count_tree", "count_tree(", DEFINED),
     ("brokkr-protocol/src/tree.rs", "count_tree_in", "count_tree_in(", DEFINED),
     ("brokkr-protocol/src/tree.rs", "descend_directory", "openat(", BELOW),
@@ -408,9 +409,7 @@ const RUNTIME: &[(&str, &str, &str, &str)] = &[
 ];
 
 /// The CLI's hands, sweep and doctor sources.
-const CLI: &[(&str, &str, &str, &str)] = &[
-    ("brokkr-cli/src/doctor/paths/trees.rs", "list_with", "read_dir(", "a seat scratch root the journal names, listed by path for its entries' names only: each is counted from the root's admitted, held descriptor (`count_seat_tree`), never through this listing"),
-    (
+const CLI: &[(&str, &str, &str, &str)] = &[(
     "brokkr-cli/src/hands.rs",
     "placed",
     "create_dir_all(",

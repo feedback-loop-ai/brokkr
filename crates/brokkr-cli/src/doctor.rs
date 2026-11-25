@@ -613,9 +613,6 @@ pub(crate) fn doctor(
         Ok(Some(world)) => world.boundary_for(&workspace),
         _ => Boundary::Namespace,
     };
-    // The database line checks the journal every other verb opens (#374):
-    // `--db`, else the one the map names, else the default. A map that
-    // will not load is its own line below, and names no journal here.
     let db = db
         .map(|db| Ok(db.to_path_buf()))
         .unwrap_or_else(|| match &world {
@@ -628,6 +625,7 @@ pub(crate) fn doctor(
         &inspected,
         Paths {
             db: db.as_deref().map_err(|none| *none),
+            workspace: Some(&workspace),
             library_root: &defaults.agents,
             adapters_root: &defaults.adapters,
             secrets_store: &defaults.secrets,
@@ -924,6 +922,7 @@ fn doctor_in(
         &inspected,
         Paths {
             db: Ok(db),
+            workspace: None,
             library_root,
             adapters_root,
             secrets_store,
@@ -946,6 +945,7 @@ fn doctor_observed(
 ) -> (Report, Availability) {
     let Paths {
         db,
+        workspace,
         library_root,
         adapters_root,
         secrets_store,
@@ -1032,7 +1032,7 @@ fn doctor_observed(
     });
     let seats = bundle.seats(declared.as_ref());
     report_ambient_credentials(&mut report, adapters_root, secrets_store, seats, ambient);
-    paths::report_database(&mut report, db);
+    paths::report_database(&mut report, db, workspace);
 
     if let Some((dir, result)) = bundle.line() {
         match result {

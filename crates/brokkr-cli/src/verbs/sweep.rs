@@ -58,7 +58,7 @@ pub(crate) fn sweep(
 
 /// The invoking workspace's run state and its keyed root, whichever
 /// journal it uses. A workspace without a layout has no session root.
-pub(super) fn workspace_state(workspace: &Path) -> Result<Option<(PathBuf, Keyed)>, PlacesError> {
+pub(crate) fn workspace_state(workspace: &Path) -> Result<Option<(PathBuf, Keyed)>, PlacesError> {
     match brokkr_runtime::places::run_state(workspace) {
         Ok(state) => {
             let keyed = Keyed::of(&crate::hands::home(), &state);

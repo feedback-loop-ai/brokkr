@@ -655,7 +655,13 @@ pub fn plan(store: &Store, state: Option<Workspace<'_>>) -> Result<Swept, SweepE
 /// same eligibility the pass and the dry run read. Doctor paints each one;
 /// it removes nothing and reads no hands tree.
 pub fn kept(store: &Store) -> Result<Vec<Kept>, SweepError> {
-    let verdicts = eligibility::decide(store, &same_device, None)?;
+    kept_in(store, None)
+}
+
+/// Kept trees with the invoking workspace available for the upgrade
+/// transition, as the sweep and its dry run judge it.
+pub fn kept_in(store: &Store, state: Option<Workspace<'_>>) -> Result<Vec<Kept>, SweepError> {
+    let verdicts = eligibility::decide(store, &same_device, state)?;
     Ok(verdicts
         .into_iter()
         .filter_map(|verdict| match verdict {

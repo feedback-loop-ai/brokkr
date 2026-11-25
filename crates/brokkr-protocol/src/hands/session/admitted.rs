@@ -7,11 +7,12 @@
 //! `session.rs` so that file stays within its ceiling (decision 0071
 //! ruling 4).
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::path::Path;
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Path, PathBuf};
 
-use rustix::fs::{Mode, OFlags, Stat};
+use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat};
 use rustix::io::Errno;
 use thiserror::Error;
 
@@ -69,7 +70,7 @@ pub(super) enum Unadmitted {
 /// typed [`Unadmitted`]; nothing is touched. An absent root holds no tree.
 pub fn remove_seat_tree(tree: &Path) -> Result<Option<u64>, crate::tree::TreeError> {
     match seat_root(tree)? {
-        Some((root, name)) => crate::tree::remove_tree_in(root.as_fd(), name, tree),
+        Some((root, name)) => crate::tree::remove_tree_in(root.held.as_fd(), name, tree),
         None => Ok(None),
     }
 }
@@ -79,24 +80,84 @@ pub fn count_seat_tree(
     tree: &Path,
 ) -> Result<Option<crate::tree::Counted>, crate::tree::TreeError> {
     match seat_root(tree)? {
-        Some((root, name)) => crate::tree::count_tree_in(root.as_fd(), name, tree),
+        Some((root, name)) => root.count_at(name, tree),
         None => Ok(None),
+    }
+}
+
+/// A seat scratch root admitted through the protected walk. Readers use
+/// this same directory for enumeration, entry checks and counts.
+#[derive(Debug)]
+pub struct SeatScratch {
+    held: OwnedFd,
+    path: PathBuf,
+}
+
+impl SeatScratch {
+    /// Open only a keyed seat scratch root, without creating anything.
+    pub fn open(root: &Path) -> Result<Option<SeatScratch>, crate::tree::TreeError> {
+        let held = match super::Keyed::of_scratch(root) {
+            Some(keyed) => keyed_scratch(&keyed),
+            None => Err(Unadmitted::Unlaid(root.to_path_buf())),
+        };
+        let held = held.map_err(|why| refused_at(root, why))?;
+        Ok(held.map(|held| SeatScratch {
+            held,
+            path: root.to_path_buf(),
+        }))
+    }
+
+    /// The names in the held directory. An individual unreadable entry
+    /// is skipped, as in doctor's previous directory listing.
+    pub fn names(&self) -> std::io::Result<impl Iterator<Item = OsString>> {
+        let readable = listable(self.held.try_clone()?)?;
+        let dir = rustix::fs::Dir::read_from(&readable)?;
+        Ok(dir.flatten().filter_map(|entry| {
+            let name = OsStr::from_bytes(entry.file_name().to_bytes());
+            crate::protected::plain(name).then(|| name.to_os_string())
+        }))
+    }
+
+    /// Whether the plain entry name describes a directory, without
+    /// following a link and using the descriptor that listed it.
+    pub fn is_directory(&self, name: &OsStr) -> bool {
+        crate::protected::plain(name)
+            && rustix::fs::statat(&self.held, name, AtFlags::SYMLINK_NOFOLLOW)
+                .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Directory)
+    }
+
+    /// Count a plain entry by the held root, without removing anything.
+    pub fn count(
+        &self,
+        name: &OsStr,
+    ) -> Result<Option<crate::tree::Counted>, crate::tree::TreeError> {
+        let path = self.path.join(name);
+        if !crate::protected::plain(name) {
+            return Err(crate::tree::TreeError::Io {
+                path,
+                cause: said(Errno::INVAL),
+            });
+        }
+        self.count_at(name, &path)
+    }
+
+    fn count_at(
+        &self,
+        name: &OsStr,
+        path: &Path,
+    ) -> Result<Option<crate::tree::Counted>, crate::tree::TreeError> {
+        crate::tree::count_tree_in(self.held.as_fd(), name, path)
     }
 }
 
 /// The admitted seat scratch root holding `tree`, held, and the tree's
 /// name in it: `None` where the root does not stand.
-fn seat_root(tree: &Path) -> Result<Option<(OwnedFd, &OsStr)>, crate::tree::TreeError> {
+fn seat_root(tree: &Path) -> Result<Option<(SeatScratch, &OsStr)>, crate::tree::TreeError> {
     let (root, name) = match (tree.parent(), tree.file_name()) {
         (Some(root), Some(name)) => (root, name),
         _ => return Err(refused_at(tree, Unadmitted::Unlaid(tree.to_path_buf()))),
     };
-    let held = match super::Keyed::of_scratch(root) {
-        Some(keyed) => keyed_scratch(&keyed),
-        None => Err(Unadmitted::Unlaid(root.to_path_buf())),
-    };
-    let held = held.map_err(|why| refused_at(root, why))?;
-    Ok(held.map(|held| (held, name)))
+    Ok(SeatScratch::open(root)?.map(|held| (held, name)))
 }
 
 /// The refusal of a seat tree's root at `root`: the walk's own, carrying
