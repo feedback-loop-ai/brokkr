@@ -27,7 +27,7 @@ mod start;
 
 pub use lock::{dispatched, take_dispatch, Dispatcher};
 pub use pass::{
-    pass, pass_in, BoundOutcome, Contended, Ended, Ending, Held, Left, Passed, Reclaimed, Seams,
+    pass_in, BoundOutcome, Contended, Ended, Ending, Held, Left, Passed, Reclaimed, Seams,
     Spawning, Stage, Started, Subject, SweepOutcome, SweepRefused,
 };
 pub use reconcile::{reconcile, Settled};

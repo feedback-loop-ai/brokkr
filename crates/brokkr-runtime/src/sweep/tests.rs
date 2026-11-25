@@ -275,7 +275,7 @@ fn seat(store: &mut Store, run: &str, effect: &str, attempt: &str, root: &Path) 
 fn pass_one(store: &mut Store) -> (Swept, i64) {
     let held = crate::dispatch::take_dispatch(store).unwrap().unwrap();
     let generation = held.generation.0;
-    (pass(store, &held).unwrap(), generation)
+    (pass_in(store, &held, None).unwrap(), generation)
 }
 
 /// The bytes `tree` holds, counted before a pass removes it.
@@ -362,7 +362,7 @@ fn kept_saying(fixture: &mut Fixture, tree: &Path, reason: KeptReason, words: &s
 /// Run a pass under the journal's own dispatcher and hand back its refusal.
 fn pass_refusal(fixture: &mut Fixture) -> SweepError {
     let held = held(fixture);
-    pass(&mut fixture.store, &held).unwrap_err()
+    pass_in(&mut fixture.store, &held, None).unwrap_err()
 }
 
 /// Make every `tree_sweeps` insert fail, so a complete removal's record
@@ -748,7 +748,7 @@ fn a_pass_refuses_a_dispatcher_that_took_another_journal() {
     let tree = plant(&root, ATTEMPT);
     seat(&mut second, RUN, EFFECT, ATTEMPT, &root);
 
-    let refused = pass(&mut second, &held).unwrap_err();
+    let refused = pass_in(&mut second, &held, None).unwrap_err();
 
     assert!(matches!(
         refused,
@@ -1057,7 +1057,7 @@ fn a_queue_that_does_not_record_sweeps_refuses_the_removal() {
         .execute_batch("UPDATE meta SET value = '5' WHERE key = 'queue_schema';")
         .unwrap();
 
-    let refused = pass(&mut fixture.store, &held).unwrap_err();
+    let refused = pass_in(&mut fixture.store, &held, None).unwrap_err();
 
     assert!(!tree.exists());
     assert_eq!(record_refusal(&refused).removed()[0].path, tree);
@@ -1608,7 +1608,7 @@ fn a_relative_or_non_utf8_tmpdir_refuses_the_hands_half() {
         assert!(said.contains("sweep: hands trees kept: "), "{said}");
         if matches!(reason, KeptReason::Tmpdir(TmpdirReason::Relative)) {
             let held = crate::dispatch::take_dispatch(&mut store).unwrap().unwrap();
-            let swept = pass(&mut store, &held).unwrap();
+            let swept = pass_in(&mut store, &held, None).unwrap();
             assert_eq!(
                 swept.hands,
                 Some(KeptReason::Tmpdir(TmpdirReason::Relative))

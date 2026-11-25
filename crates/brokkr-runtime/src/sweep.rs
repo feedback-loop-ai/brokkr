@@ -138,7 +138,7 @@ pub struct Swept {
 pub enum SweepError {
     #[error(transparent)]
     Store(#[from] StoreError),
-    /// The dispatcher handed to [`pass`] took another journal, so nothing
+    /// The dispatcher handed to [`pass_in`] took another journal, so nothing
     /// was read or written.
     #[error(transparent)]
     Dispatcher(#[from] crate::dispatch::DispatcherError),
@@ -218,14 +218,6 @@ impl Swept {
     }
 }
 
-/// Run one pass under `store`'s dispatch lock. `held` is the proof of the
-/// lock: slice 6's dispatcher hands its own, and each removal records its
-/// generation. Use [`pass_in`] where the invoking workspace is known,
-/// so the pass also reaches that workspace's session root.
-pub fn pass(store: &mut Store, held: &Dispatcher) -> Result<Swept, SweepError> {
-    pass_in(store, held, None)
-}
-
 /// The run state of the workspace a sweep runs in, as `places::run_state`
 /// resolves it, wherever its journal lives (#1091 ar12, M1): its anchor in
 /// the worktree, whose old layout positions are listed and never touched
@@ -234,8 +226,9 @@ pub fn pass(store: &mut Store, held: &Dispatcher) -> Result<Swept, SweepError> {
 /// (#1091 ar14, W2).
 pub type Workspace<'a> = (&'a Path, &'a Keyed);
 
-/// [`pass`], reaping beside the temporary directory the session roots of
-/// `state`, the run state of the workspace the sweep runs in ([`Workspace`]).
+/// Run one pass under the dispatch lock `held`. Each removal records its
+/// generation. Reap ambient sessions and, when available, the invoking
+/// workspace's keyed sessions ([`Workspace`]).
 pub fn pass_in(
     store: &mut Store,
     held: &Dispatcher,
@@ -246,7 +239,7 @@ pub fn pass_in(
     pass_with(store, held, same_device, hands::remove_seat_tree, state)
 }
 
-/// [`pass`], with the walk and the device check a test drives: the seams
+/// [`pass_in`], with the walk and the device check a test drives: the seams
 /// 5c1's removal walk has, so a foreign device and a partial removal are
 /// provable on one host.
 fn pass_with(
@@ -512,12 +505,6 @@ pub fn plan(store: &Store, state: Option<Workspace<'_>>) -> Result<Swept, SweepE
 /// Every tree the journal keeps, with the reason it gives, derived by the
 /// same eligibility the pass and the dry run read. Doctor paints each one;
 /// it removes nothing and reads no hands tree.
-pub fn kept(store: &Store) -> Result<Vec<Kept>, SweepError> {
-    kept_in(store, None)
-}
-
-/// Kept trees with the invoking workspace available for the upgrade
-/// transition, as the sweep and its dry run judge it.
 pub fn kept_in(store: &Store, state: Option<Workspace<'_>>) -> Result<Vec<Kept>, SweepError> {
     let verdicts = eligibility::decide(store, &same_device, state)?;
     Ok(verdicts

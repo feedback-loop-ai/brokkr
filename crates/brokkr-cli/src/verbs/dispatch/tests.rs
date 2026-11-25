@@ -161,7 +161,7 @@ fn set_bound_two_governs_the_next_pass() {
         stands: || Ok(()),
         spawn: |_: &Spawn| Ok(Spawned { pid: 1 }),
     };
-    let passed = dispatch::pass(&mut store, &held, &host, OsString::new(), seams).unwrap();
+    let passed = dispatch::pass_in(&mut store, &held, &host, OsString::new(), seams, None).unwrap();
     assert!(matches!(
         passed.bound,
         Some(dispatch::BoundOutcome::Read(bound)) if bound == NonZeroU32::new(2).unwrap()

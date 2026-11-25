@@ -222,22 +222,8 @@ pub struct Passed {
 /// and the boundary tool search path `host_path`: reconcile, sweep, read
 /// the bound, judge the queue and start each admitted entry, reporting what
 /// it did. A typed [`Ending`] carries the report [`Ended::passed`].
-pub fn pass<S, P>(
-    store: &mut Store,
-    dispatcher: &Dispatcher,
-    host: &Host<'_>,
-    host_path: OsString,
-    seams: Seams<S, P>,
-) -> Result<Passed, Box<Ended>>
-where
-    S: FnMut() -> Result<(), Ending>,
-    P: FnMut(&Spawn) -> Result<Spawned, SpawnFailed>,
-{
-    pass_in(store, dispatcher, host, host_path, seams, None)
-}
-
-/// A dispatcher pass with the run state of the invoking workspace,
-/// independent of where its journal lives.
+/// When provided, use the run state of the invoking workspace, wherever
+/// the journal lives.
 pub fn pass_in<S, P>(
     store: &mut Store,
     dispatcher: &Dispatcher,
@@ -277,7 +263,7 @@ struct Watch<O> {
     launch: start::Launch,
 }
 
-/// [`pass`], with the private seams of [`Watch`]: the tests that bind
+/// [`pass_in`], with the private seams of [`Watch`]: the tests that bind
 /// ruling 1's fixed order and ruling 2's disposals, private so no
 /// production consumer carries an observer or a fault.
 fn pass_with<S, P, O>(

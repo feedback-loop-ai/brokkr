@@ -7,7 +7,7 @@ use std::path::Path;
 
 use brokkr_store::Store;
 
-use super::super::super::{pass, Ended, Ending, Passed, Seams, Spawn, SpawnFailed, Spawned};
+use super::super::super::{pass_in, Ended, Ending, Passed, Seams, Spawn, SpawnFailed, Spawned};
 use crate::admission::Host;
 use crate::dispatch::Dispatcher;
 
@@ -32,7 +32,7 @@ where
     S: FnMut() -> Result<(), Ending>,
     P: FnMut(&Spawn) -> Result<Spawned, SpawnFailed>,
 {
-    pass(store, dispatcher, &host(file), OsString::new(), seams)
+    pass_in(store, dispatcher, &host(file), OsString::new(), seams, None)
 }
 
 /// A stand that always stands.
