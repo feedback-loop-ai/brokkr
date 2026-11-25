@@ -305,6 +305,7 @@ fn the_pass_runs_reconcile_sweep_bound_judge_and_start_in_that_order() {
         OsString::new(),
         seams,
         watching(|step| record.borrow_mut().push(step)),
+        None,
     )
     .unwrap();
     assert_eq!(passed.started.len(), 1);
@@ -1193,6 +1194,7 @@ fn a_contended_judge_is_reported_and_claims_nothing() {
             conn.execute_batch("BEGIN IMMEDIATE").unwrap();
             *lock.borrow_mut() = Some(conn);
         }),
+        None,
     )
     .unwrap();
     let conn = held.borrow_mut().take();
@@ -1374,6 +1376,7 @@ fn faulted(
         OsString::new(),
         quiet(),
         watch,
+        None,
     )
     .unwrap()
 }
@@ -1434,4 +1437,41 @@ fn a_contended_disposal_is_retried_until_it_lands_with_no_other_claim() {
             ("hold".into(), second),
         ]
     );
+}
+
+#[test]
+fn the_dispatchers_sweep_reaps_the_workspaces_keyed_sessions() {
+    use brokkr_protocol::hands::Keyed;
+    use brokkr_store::Swept as Recorded;
+
+    let mut fixture = Fixture::new();
+    let state = fixture.root.join(".forge");
+    let home = fixture.root.join("home");
+    std::fs::create_dir(&home).unwrap();
+    let keyed = Keyed::of(&home, &state);
+    keyed.anchor().unwrap();
+    let tree = crate::sweep::tests::state_hands_tree(&keyed.path());
+    let held = take_dispatch(&mut fixture.store).unwrap().unwrap();
+    let mut passed = Passed::default();
+
+    sweep_once(
+        &mut fixture.store,
+        &held,
+        &mut passed,
+        Some((&state, &keyed)),
+    )
+    .unwrap();
+
+    let Some(SweepOutcome::Swept(swept)) = passed.sweep else {
+        panic!("the dispatcher's sweep did not finish: {:?}", passed.sweep);
+    };
+    let removed: Vec<_> = swept
+        .removed()
+        .iter()
+        .map(|removed| &removed.path)
+        .collect();
+    assert_eq!(removed, [&tree]);
+    assert!(!tree.exists());
+    let rows = fixture.store.tree_sweeps().unwrap();
+    assert_eq!((rows[0].kind, &rows[0].path), (Recorded::Hands, &tree));
 }

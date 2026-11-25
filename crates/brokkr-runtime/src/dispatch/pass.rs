@@ -233,11 +233,28 @@ where
     S: FnMut() -> Result<(), Ending>,
     P: FnMut(&Spawn) -> Result<Spawned, SpawnFailed>,
 {
+    pass_in(store, dispatcher, host, host_path, seams, None)
+}
+
+/// A dispatcher pass with the run state of the invoking workspace,
+/// independent of where its journal lives.
+pub fn pass_in<S, P>(
+    store: &mut Store,
+    dispatcher: &Dispatcher,
+    host: &Host<'_>,
+    host_path: OsString,
+    seams: Seams<S, P>,
+    workspace: Option<sweep::Workspace<'_>>,
+) -> Result<Passed, Box<Ended>>
+where
+    S: FnMut() -> Result<(), Ending>,
+    P: FnMut(&Spawn) -> Result<Spawned, SpawnFailed>,
+{
     let watch = Watch {
         observe: |_| {},
         launch: crate::launch::start,
     };
-    pass_with(store, dispatcher, host, host_path, seams, watch)
+    pass_with(store, dispatcher, host, host_path, seams, watch, workspace)
 }
 
 /// The private seams a test hands [`pass_with`]: `observe` records each
@@ -258,6 +275,7 @@ fn pass_with<S, P, O>(
     host_path: OsString,
     seams: Seams<S, P>,
     mut watch: Watch<O>,
+    workspace: Option<sweep::Workspace<'_>>,
 ) -> Result<Passed, Box<Ended>>
 where
     S: FnMut() -> Result<(), Ending>,
@@ -268,7 +286,7 @@ where
     match run(
         store,
         dispatcher,
-        host,
+        (host, workspace),
         host_path,
         seams,
         &mut passed,
@@ -284,7 +302,7 @@ where
 fn run<S, P, O>(
     store: &mut Store,
     dispatcher: &Dispatcher,
-    host: &Host<'_>,
+    (host, workspace): (&Host<'_>, Option<sweep::Workspace<'_>>),
     host_path: OsString,
     mut seams: Seams<S, P>,
     passed: &mut Passed,
@@ -305,7 +323,7 @@ where
     }
     // 0106d spends an entry's retry budget here.
     observe(Stage::Sweep);
-    sweep_once(store, dispatcher, passed)?;
+    sweep_once(store, dispatcher, passed, workspace)?;
     observe(Stage::Bound);
     let Some(bound) = read_bound(store, passed)? else {
         return Ok(());
@@ -460,8 +478,9 @@ fn sweep_once(
     store: &mut Store,
     dispatcher: &Dispatcher,
     passed: &mut Passed,
+    workspace: Option<sweep::Workspace<'_>>,
 ) -> Result<(), Ending> {
-    record_sweep(passed, sweep::pass(store, dispatcher))
+    record_sweep(passed, sweep::pass_in(store, dispatcher, workspace))
 }
 
 /// Keep a sweep's report or its record refusal, and split a store refusal:

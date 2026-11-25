@@ -1029,7 +1029,7 @@ fn a_dry_run_lists_a_dead_hands_tree_with_its_size() {
 
 /// A dead owner's free hands tree in the session root of the run state
 /// `state`, its chain the engine's at 0700 as a placed session leaves it.
-fn state_hands_tree(state: &Path) -> PathBuf {
+pub(crate) fn state_hands_tree(state: &Path) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
     for root in ["hands", "scratch"] {
         std::fs::create_dir(state.join(root)).unwrap();

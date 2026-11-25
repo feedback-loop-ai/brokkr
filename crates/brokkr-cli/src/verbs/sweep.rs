@@ -5,7 +5,7 @@
 //! the lock for a pass, and paints each line through [`Safe`].
 
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{anyhow, Result};
@@ -24,19 +24,10 @@ pub(crate) fn sweep(
     out: &mut impl Write,
 ) -> Result<ExitCode> {
     let db = journal.journal(workspace)?;
-    // #1091 ar12, M1: the workspace's own run state, wherever its journal
-    // lives; a workspace with no place for one has none to reap.
-    let state = match brokkr_runtime::places::run_state(workspace) {
-        Ok(state) => Some(state),
-        Err(PlacesError::NoPlace { .. }) => None,
-        Err(refused) => return Err(refused.into()),
-    };
-    // #1091 ar14, W2: and its root under the person's protected per-user
-    // root, where its hands and scratch stand.
-    let keyed = state
-        .as_deref()
-        .map(|state| Keyed::of(&crate::hands::home(), state));
-    let state = state.as_deref().zip(keyed.as_ref());
+    let local = workspace_state(workspace)?;
+    let state = local
+        .as_ref()
+        .map(|(state, keyed)| (state.as_path(), keyed));
     let report = match dry {
         true => {
             let store = open_journal(&db, Access::Read)?;
@@ -63,6 +54,19 @@ pub(crate) fn sweep(
     };
     out.write_all(report.lines_with(safe, dry).as_bytes())?;
     Ok(Exit::Completed.into())
+}
+
+/// The invoking workspace's run state and its keyed root, whichever
+/// journal it uses. A workspace without a layout has no session root.
+pub(super) fn workspace_state(workspace: &Path) -> Result<Option<(PathBuf, Keyed)>, PlacesError> {
+    match brokkr_runtime::places::run_state(workspace) {
+        Ok(state) => {
+            let keyed = Keyed::of(&crate::hands::home(), &state);
+            Ok(Some((state, keyed)))
+        }
+        Err(PlacesError::NoPlace { .. }) => Ok(None),
+        Err(refused) => Err(refused),
+    }
 }
 
 /// The safe renderer every operator line uses (#468).

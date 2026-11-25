@@ -70,8 +70,20 @@ fn once(workspace: &Path, args: DispatchArgs, out: &mut impl Write) -> Result<Ex
         stands: || binary.stands(),
         spawn: |spawn: &Spawn| driver(&binary, &journal, spawn),
     };
-    let passed =
-        on_this_host(|host| Ok(dispatch::pass(&mut store, &held, host, host_path(), seams)))?;
+    let passed = on_this_host(|host| {
+        let local = super::sweep::workspace_state(workspace)?;
+        let state = local
+            .as_ref()
+            .map(|(state, keyed)| (state.as_path(), keyed));
+        Ok(dispatch::pass_in(
+            &mut store,
+            &held,
+            host,
+            host_path(),
+            seams,
+            state,
+        ))
+    })?;
     let (lines, exit) = match passed {
         Ok(passed) => (report::passed(&passed, &journal), Exit::Completed),
         Err(ended) => (report::ended(&ended, &journal), Exit::Failed),

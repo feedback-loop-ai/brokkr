@@ -379,10 +379,8 @@ impl Swept {
 
 /// Run one pass under `store`'s dispatch lock. `held` is the proof of the
 /// lock: slice 6's dispatcher hands its own, and each removal records its
-/// generation. The dispatcher's pass serves a realm, no one workspace, so
-/// it reaps no run state's session root: each is reaped by its runs'
-/// starts, and by `brokkr sweep` in its workspace ([`pass_in`], #1091
-/// ar12, M1).
+/// generation. Use [`pass_in`] where the invoking workspace is known,
+/// so the pass also reaches that workspace's session root.
 pub fn pass(store: &mut Store, held: &Dispatcher) -> Result<Swept, SweepError> {
     pass_in(store, held, None)
 }
@@ -818,4 +816,4 @@ fn cause(error: &TreeError) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
