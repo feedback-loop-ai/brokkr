@@ -83,7 +83,7 @@ pub const SEALED_REACH: &str = "sealed_reach";
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sealed {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(default, deserialize_with = "read_home", serialize_with = "write_home")]
     home: Option<PathBuf>,
     worktree: Source,
     git: Option<Git>,
@@ -95,6 +95,21 @@ pub struct Sealed {
     /// beside the HOME; never read from the artifact root.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     run_state: Option<StateKey>,
+}
+
+/// Decode an empty HOME in an older reach as absence.
+fn read_home<'de, D: serde::Deserializer<'de>>(read: D) -> Result<Option<PathBuf>, D::Error> {
+    PathBuf::deserialize(read).map(present_home)
+}
+
+/// Keep the original wire spelling of an unsealed HOME for checked commands.
+fn write_home<S: serde::Serializer>(home: &Option<PathBuf>, write: S) -> Result<S::Ok, S::Error> {
+    home.as_deref().unwrap_or(Path::new("")).serialize(write)
+}
+
+/// The empty HOME spelling carries no path.
+fn present_home(home: PathBuf) -> Option<PathBuf> {
+    (!home.as_os_str().is_empty()).then_some(home)
 }
 
 /// Why a reach names no run state's root to place a session in, so no
@@ -193,7 +208,7 @@ pub fn seal(
 ) -> Sealed {
     let dirs = git.git_dir.as_deref().zip(git.common_dir.as_deref());
     Sealed {
-        home: Some(home.to_path_buf()),
+        home: present_home(home.to_path_buf()),
         worktree: source(workdir),
         git: dirs.map(|(dir, common)| Git {
             dir: source(dir),

@@ -561,3 +561,15 @@ fn a_reach_names_its_run_states_root_only_by_its_sealed_key() {
         ]
     );
 }
+
+#[test]
+fn an_empty_home_on_the_wire_round_trips_as_typed_absence() {
+    use super::super::{Rootless, StateKey};
+
+    let keyed = Sealed::default().for_run_state(StateKey::of(Path::new("/work/.forge")));
+    let wire = serde_json::to_value(&keyed).unwrap();
+    assert_eq!(wire["home"].as_str(), Some(""));
+    let read: Sealed = serde_json::from_value(wire).unwrap();
+    assert_eq!(read, keyed);
+    assert_eq!(read.keyed(), Err(Rootless::Homeless(None)));
+}
