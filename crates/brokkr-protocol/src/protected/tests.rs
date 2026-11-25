@@ -49,7 +49,7 @@ fn walked(home: &Path) -> Result<OwnedFd, Unprotected> {
         private: &PRIVATE,
         made: true,
     };
-    walk_with(home, below, &|_| Ok(()))
+    run_state_with(home, below, &|_| Ok(()))
 }
 
 /// `home` and the names below it a walk takes, each as a path.
@@ -135,21 +135,31 @@ fn another_users_directory_refuses() {
     assert!(!home.join(".local/state/brokkr/run-states").exists());
 }
 
-/// A private name that stands wider than 0700 refuses as it stands: the
-/// walk repairs nothing.
+/// Both existing private names must be exactly 0700. The walk judges
+/// their actual modes, including special bits, and repairs neither.
 #[test]
-fn a_private_name_that_stands_wider_refuses() {
+fn both_run_state_components_require_exactly_0700() {
     let Some((_dir, home)) = home() else {
         return;
     };
-    let run_states = home.join(".local/state/brokkr/run-states");
-    std::fs::create_dir_all(&run_states).unwrap();
-    std::fs::set_permissions(&run_states, std::fs::Permissions::from_mode(0o750)).unwrap();
-    let refused = walked(&home).err();
-    let Some(Unprotected::Exposed { at, mode, .. }) = refused else {
-        panic!("a wider private name refuses: {refused:?}");
-    };
-    assert_eq!((at, mode), (run_states, 0o750));
+    walked(&home).unwrap();
+    let owner = crate::hands::ids().0;
+    for at in &chain(&home)[STATE.len()..] {
+        for mode in [0o500, 0o2700, 0o750, 0o700] {
+            std::fs::set_permissions(at, std::fs::Permissions::from_mode(mode)).unwrap();
+            let refused = walked(&home).err();
+            let expected = (mode != 0o700).then_some(Unprotected::Exposed {
+                at: at.clone(),
+                owner,
+                mode,
+            });
+            assert_eq!(refused, expected);
+            assert_eq!(
+                std::fs::metadata(at).unwrap().permissions().mode() & 0o7777,
+                mode
+            );
+        }
+    }
 }
 
 /// The environment key the umask role reads its umask from.
@@ -159,11 +169,22 @@ const UMASK_ROLE: &str = "BROKKR_TEST_PROTECTED_UMASK";
 /// and the shared ones carry no group or other write; made in a child
 /// this test executes, so no other test's makes run under its umask.
 #[test]
-fn the_private_names_are_0700_under_umask_002() {
+fn the_run_state_walk_makes_0700_under_any_umask() {
+    for mask in ["002", "777"] {
+        umask_child(mask);
+    }
+}
+
+#[test]
+fn the_broker_keeps_mkdir_modes_under_a_restrictive_umask() {
+    umask_child("200");
+}
+
+fn umask_child(mask: &str) {
     let exact = "protected::tests::umask_role";
     let seen = Command::new(std::env::current_exe().unwrap())
         .args(["--exact", exact, "--ignored", "--nocapture"])
-        .env(UMASK_ROLE, "002")
+        .env(UMASK_ROLE, mask)
         .output()
         .unwrap();
     let out = String::from_utf8_lossy(&seen.stdout);
@@ -172,7 +193,7 @@ fn the_private_names_are_0700_under_umask_002() {
     assert!(out.contains("1 passed"), "the role ran: {out}");
 }
 
-/// [`the_private_names_are_0700_under_umask_002`]'s role.
+/// The subprocess role. Only this child changes its process umask.
 #[test]
 #[ignore = "played only when a test re-executes this binary"]
 fn umask_role() {
@@ -181,13 +202,51 @@ fn umask_role() {
     let (Some(umask), Some((_dir, home))) = (umask, home()) else {
         return;
     };
-    rustix::process::umask(Mode::from_bits_truncate(umask));
+    if umask == 0o200 {
+        assert_broker_umask(&home);
+        return;
+    }
+    let before = rustix::process::umask(Mode::from_bits_truncate(umask));
     let made = walked(&home);
-    rustix::process::umask(Mode::from_bits_truncate(0o022));
+    rustix::process::umask(before);
     let held = made.unwrap();
     let modes: Vec<u32> = (chain(&home).iter())
         .map(|at| std::fs::metadata(at).unwrap().permissions().mode() & 0o7777)
         .collect();
     assert_eq!(modes, [0o700; 5], "every name made at 0700 under {umask:o}");
     assert_eq!(mode(&fstat(&held).unwrap()), 0o700);
+}
+
+/// As the broker's walk did before ar14, mkdir under this umask leaves
+/// a shared component at 0500, then cannot make the name below it.
+/// An owner-only final component at 0500 is still admitted.
+fn assert_broker_umask(home: &Path) {
+    let child = home.join(".local");
+    let private = home.join("capabilities");
+    let sync = |_: &OwnedFd| Ok(());
+    let shared_walk = Below {
+        shared: &STATE,
+        private: &[],
+        made: true,
+    };
+    let private_walk = Below {
+        shared: &[],
+        private: &["capabilities"],
+        made: true,
+    };
+    let before = rustix::process::umask(Mode::from_bits_truncate(0o200));
+    let shared_result = walk_with(home, shared_walk, &sync);
+    let private_result = walk_with(home, private_walk, &sync);
+    rustix::process::umask(before);
+
+    assert_eq!(
+        shared_result.err(),
+        Some(Unprotected::Absent(child.join("state")))
+    );
+    assert_eq!(mode(&fstat(&private_result.unwrap()).unwrap()), 0o500);
+    for dir in [child, private] {
+        let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o7777;
+        assert_eq!(mode, 0o500);
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
 }

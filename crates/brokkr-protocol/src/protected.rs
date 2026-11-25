@@ -5,7 +5,7 @@
 //! `engine/broker/root`'s `step`), and `lock_file`'s `alone` with it, so the
 //! capability broker and the hands of a run state call one home: the
 //! broker's `capabilities` root and a run state's `run-states/<key>` root
-//! are reached by the same walk, its behaviour unchanged.
+//! are reached by the same walk with their respective mode rules.
 //!
 //! The walk starts at `/` and takes one plain name at a time, each opened in
 //! the descriptor above it as a directory without following a link: a link
@@ -14,9 +14,10 @@
 //! and writable by no one else, or root-owned and sticky. The shared names
 //! below HOME, [`STATE`], are made where absent and judged the same way.
 //! The private names below them are made where absent and must be this
-//! user's alone ([`alone`]): made at 0700, which no umask widens. A
-//! directory that gains a name is handed to the walk's `synced` before the
-//! walk goes on.
+//! user's alone. The broker keeps the mode left by mkdir and the umask.
+//! Run-state walks normalize newly created components, and both private
+//! run-state components must have mode 0700. The walk syncs the parent
+//! after creating each component.
 
 use std::ffi::OsStr;
 use std::os::fd::OwnedFd;
@@ -83,16 +84,46 @@ pub fn walk_with(
     below: Below<'_>,
     synced: Synced<'_>,
 ) -> Result<OwnedFd, Unprotected> {
+    walk(home, below, (Rule::Shared, Rule::BrokerPrivate), synced)
+}
+
+/// The run-state form, with exact private modes even under a restrictive
+/// umask.
+pub(crate) fn run_state_with(
+    home: &Path,
+    below: Below<'_>,
+    synced: Synced<'_>,
+) -> Result<OwnedFd, Unprotected> {
+    walk(
+        home,
+        below,
+        (Rule::RunStateShared, Rule::RunStatePrivate),
+        synced,
+    )
+}
+
+fn walk(
+    home: &Path,
+    below: Below<'_>,
+    (shared, private): (Rule, Rule),
+    synced: Synced<'_>,
+) -> Result<OwnedFd, Unprotected> {
     let homed = home_names(home)?;
     let mut at = PathBuf::from("/");
     let mut held = openat(CWD, "/", directory(), Mode::empty())
         .map_err(|errno| Unprotected::Unopened(at.clone(), errno))?;
-    let shared = (below.shared.iter()).map(|name| (OsStr::new(*name), below.made, false));
-    let private = (below.private.iter()).map(|name| (OsStr::new(*name), below.made, true));
-    let homed = homed.into_iter().map(|name| (name, false, false));
-    for (name, make, private) in homed.chain(shared).chain(private) {
+    let shared = below
+        .shared
+        .iter()
+        .map(|name| (OsStr::new(name), below.made, shared));
+    let private = below
+        .private
+        .iter()
+        .map(|name| (OsStr::new(name), below.made, private));
+    let homed = homed.into_iter().map(|name| (name, false, Rule::Shared));
+    for (name, make, rule) in homed.chain(shared).chain(private) {
         at.push(name);
-        held = step(&held, name, &at, (make, private), synced)?;
+        held = step_with(&held, name, &at, (make, rule), synced)?;
     }
     Ok(held)
 }
@@ -136,15 +167,53 @@ pub fn step(
     (make, private): (bool, bool),
     synced: Synced<'_>,
 ) -> Result<OwnedFd, Unprotected> {
+    let rule = if private {
+        Rule::BrokerPrivate
+    } else {
+        Rule::Shared
+    };
+    step_with(parent, name, at, (make, rule), synced)
+}
+
+/// How the broker and run-state walks judge existing and new components.
+#[derive(Clone, Copy)]
+enum Rule {
+    Shared,
+    BrokerPrivate,
+    RunStateShared,
+    RunStatePrivate,
+}
+
+impl Rule {
+    fn normalize(self, parent: &OwnedFd, name: &OsStr) -> rustix::io::Result<()> {
+        match self {
+            Rule::Shared | Rule::BrokerPrivate => Ok(()),
+            Rule::RunStateShared | Rule::RunStatePrivate => crate::tree::set_dir_mode(parent, name),
+        }
+    }
+
+    fn admits(self, stat: &Stat, user: u32) -> bool {
+        match self {
+            Rule::Shared | Rule::RunStateShared => owned(stat, user, false),
+            Rule::BrokerPrivate => alone(stat, user),
+            Rule::RunStatePrivate => (stat.st_uid == user) & (mode(stat) == 0o700),
+        }
+    }
+}
+
+fn step_with(
+    parent: &OwnedFd,
+    name: &OsStr,
+    at: &Path,
+    (make, rule): (bool, Rule),
+    synced: Synced<'_>,
+) -> Result<OwnedFd, Unprotected> {
     let unopened = |errno| Unprotected::Unopened(at.to_path_buf(), errno);
     plain(name)
         .then_some(())
         .ok_or_else(|| Unprotected::Home(at.to_path_buf()))?;
     if make && mkdirat(parent, name, Mode::RWXU).is_ok() {
-        // What the walk made is set to 0700 through a no-follow handle, so
-        // a umask that masks the owner's bits leaves it enterable (#1091
-        // ar14, W2); one that stood is judged as it stands.
-        crate::tree::set_dir_mode(parent, name).map_err(unopened)?;
+        rule.normalize(parent, name).map_err(unopened)?;
         synced(parent).map_err(unopened)?;
     }
     let held = match openat(parent, name, directory(), Mode::empty()) {
@@ -154,7 +223,7 @@ pub fn step(
         Err(errno) => return Err(unopened(errno)),
     };
     let stat = judged(fstat(&held).map_err(unopened)?, name);
-    match owned(&stat, user(), private) {
+    match rule.admits(&stat, user()) {
         true => Ok(held),
         false => Err(Unprotected::Exposed {
             at: at.to_path_buf(),

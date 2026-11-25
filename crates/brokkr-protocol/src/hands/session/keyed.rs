@@ -181,7 +181,7 @@ impl Keyed {
             private: &[RUN_STATES, self.key.as_str()],
             made,
         };
-        protected::walk_with(&self.home, below, &|parent| rustix::fs::fsync(parent))
+        protected::run_state_with(&self.home, below, &|parent| rustix::fs::fsync(parent))
     }
 }
 
