@@ -281,6 +281,95 @@ fn started_in(tmp: &Path) -> std::process::Output {
         .unwrap()
 }
 
+/// The launch's overlay version probe runs after layout discovery. At
+/// that instant the test moves the adopter's folder. The boxed exec
+/// reaches session placement before the evidence check refuses the
+/// redirected artifact root. The stub never enters a namespace.
+fn redirect_on_overlay_probe(root: &Path) -> std::ffi::OsString {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = root.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let probe = bin.join("bwrap");
+    std::fs::write(
+        &probe,
+        r#"#!/bin/sh
+if [ "$1" = --version ]; then
+    if [ ! -L .brokkr ]; then
+        mv .brokkr ../zzz && ln -s ../zzz .brokkr || exit 1
+    fi
+    printf 'bubblewrap 0.11.0\n'
+    exit 0
+fi
+exit 65
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(probe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let existing = std::env::var_os("PATH").unwrap();
+    let paths = std::iter::once(bin).chain(std::env::split_paths(&existing));
+    std::env::join_paths(paths).unwrap()
+}
+
+#[test]
+fn the_boxed_dispatch_places_its_session_after_the_adopter_folder_moves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let outer = repository(&root, "/nested/\n", &[]);
+    let checkout = repository(&outer, "/.brokkr/state/\n", &[".brokkr/marker"]);
+    let nested = outer.join("nested");
+    std::fs::rename(checkout, &nested).unwrap();
+    let state = nested.join(".brokkr/state");
+    std::fs::create_dir(&state).unwrap();
+    let home = home_in(&root);
+    let keyed = brokkr_protocol::hands::Keyed::of(&home, &state).path();
+    let overlay = root.join("cache");
+    std::fs::create_dir(&overlay).unwrap();
+    let bundle = reap_bundle(&root);
+    let config = bundle.join("bundle.json");
+    let mut authored: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    authored["seats"]["work"]["limits"] =
+        serde_json::json!({"max_attempts": 1, "timeout_seconds": 10});
+    authored["seats"]["work"]["hands"] =
+        serde_json::json!({"kind": "workspace", "binds": [{"path": overlay, "mode": "overlay"}]});
+    std::fs::write(config, authored.to_string()).unwrap();
+
+    let db = root.join("run.db");
+    let mut command = Command::new(brokkr_bin());
+    command
+        .current_dir(&nested)
+        .env("HOME", &home)
+        .env("TMPDIR", &root)
+        .env("PATH", redirect_on_overlay_probe(&root))
+        .args([
+            "run",
+            "--no-view",
+            "--feature",
+            "redirected adopter",
+            "--bundle",
+        ])
+        .arg(&bundle)
+        .arg("--db")
+        .arg(&db);
+    let ran = own_git_rules(&mut command, &root).output().unwrap();
+
+    let redirected = outer.join("zzz/state");
+    assert_eq!(
+        std::fs::read_link(nested.join(".brokkr")).unwrap(),
+        Path::new("../zzz")
+    );
+    assert!(redirected.join("results").is_dir(), "{ran:?}");
+    assert!(redirected.join("artifacts").is_dir(), "{ran:?}");
+    assert!(redirected.join("secrets.env").is_file(), "{ran:?}");
+    assert_eq!(ran.status.code(), Some(2), "{ran:?}");
+    let sessions = keyed.join("hands");
+    assert_eq!(std::fs::read_dir(&sessions).unwrap().count(), 0, "{ran:?}");
+    assert!(keyed.join("scratch").is_dir(), "{ran:?}");
+    for name in ["hands", "scratch"] {
+        assert!(!redirected.join(name).exists());
+    }
+}
+
 /// #1091 ar14, W3: `hands serve` and `hands exec` take the run state's
 /// root from the key their reach seals, never from `--artifacts`' parent.
 /// Handed an artifact root at no layout position, `elsewhere/artifacts`,

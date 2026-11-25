@@ -564,42 +564,70 @@ fn outside_tree(link: &std::path::Path, target: &str) -> (tempfile::TempDir, Pat
     (outside, tree)
 }
 
-/// #1091 ar13, O1, the adversarial's plant; ar14, W2: a nested adopter `B`
-/// at `W/nested` inside a writable worktree `W`, whose `.brokkr/state`
-/// holds no `hands` or `scratch` yet, past its layout check; then a seat
-/// writing `W` moves `.brokkr` to `W/zzz` and puts a link to it in its
-/// place. B's unboxed seat HOME and tmp stand under its run state's root at
-/// its key, under the engine's protected per-user root, and nothing is made
-/// under `W/zzz`. Removal control: anchor the unboxed scratch at the run
-/// state again (`RunState::anchor` of `run_local`), and the seat is refused
-/// at the link, its HOME and tmp under no root of the engine's.
+/// The unboxed half of W2, driven through the engine's normal dispatch.
+/// The old layout is redirected after discovery. The driver writes the
+/// HOME and TMPDIR it used while those directories still stand.
 #[test]
-fn a_link_put_at_brokkr_after_the_layout_check_moves_no_unboxed_scratch() {
+fn a_link_after_layout_discovery_moves_no_unboxed_dispatch_scratch() {
+    use std::os::unix::fs::PermissionsExt;
+
     let (dir, mut engine) = engine(single_body(vec!["driver".into()]));
     engine.network_prefix = Some(false);
-    let w = dir.path().canonicalize().unwrap().join("work");
-    let nested = w.join("nested");
+    engine.boundary = Boundary::Open;
+    set_site_hands(&mut engine.bundle, "work", HandsSpec::default());
+    let dir = dir.path().canonicalize().unwrap();
+    let outer = dir.join("work");
+    let nested = outer.join("nested");
     let state = nested.join(".brokkr/state");
     std::fs::create_dir_all(&state).unwrap();
-    engine.state = Some(state.clone());
-    std::fs::rename(nested.join(".brokkr"), w.join("zzz")).unwrap();
+    engine.repo = nested.clone();
+    engine.state = crate::places::state_of(&nested).unwrap();
+    assert_eq!(engine.state.as_ref(), Some(&state));
+
+    let recorder = dir.join("record-environment");
+    let env_log = nested.join("env.log");
+    std::fs::write(
+        &recorder,
+        r#"#!/bin/sh
+test -d "$HOME" && test -d "$TMPDIR" || exit 2
+printf '%s\n' "$HOME" "$TMPDIR" > env.log
+exit 1
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&recorder, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let work = engine.bundle.seats.get_mut("work").unwrap();
+    work.body = single_body(vec![
+        recorder.to_str().unwrap().into(),
+        "driver".into(),
+        "exec".into(),
+    ]);
+    work.limits.max_attempts = 1;
+
+    let target = outer.join("zzz");
+    std::fs::rename(nested.join(".brokkr"), &target).unwrap();
     std::os::unix::fs::symlink("../zzz", nested.join(".brokkr")).unwrap();
-    // Composed as the dispatch composes an unboxed exec seat's spawn.
-    engine.boundary = Boundary::Open;
-    let hands = Some(&HandsSpec::default());
-    let spawn = engine.compose_at(None, ids(), false, exec(), hands, None, "r.json");
-    assert_eq!(spawn.refusal, None);
-    let brokkr_protocol::process::SpawnEnv::Exactly(env) = &spawn.env else {
-        panic!("an unboxed spawn's environment is its own: {:?}", spawn.env);
-    };
-    let tree = engine.keyed().path().join(SEAT_SCRATCH).join(ATTEMPT);
-    let (home, tmp) = (tree.join("home"), tree.join("tmp"));
-    let named = |key: &str| env.get(key).map(PathBuf::from);
-    assert_eq!((named("HOME"), named("TMPDIR")), (Some(home), Some(tmp)));
+    let keyed = engine.keyed();
+    engine.drive().unwrap();
+
     let rows = engine.store.seat_trees(&engine.run_id).unwrap();
-    assert_eq!(rows[0].root, engine.keyed().path().join(SEAT_SCRATCH));
-    let made: Vec<_> = std::fs::read_dir(w.join("zzz/state")).unwrap().collect();
-    assert!(made.is_empty(), "nothing is made under W/zzz: {made:?}");
+    let [row] = rows.as_slice() else {
+        panic!("one dispatched scratch row, got {rows:?}")
+    };
+    assert_eq!(row.root, keyed.path().join(SEAT_SCRATCH));
+    let attempt = row.root.join(&row.attempt_id);
+    let saw: Vec<_> = std::fs::read_to_string(env_log)
+        .unwrap()
+        .lines()
+        .map(PathBuf::from)
+        .collect();
+    assert_eq!(saw, [attempt.join("home"), attempt.join("tmp")]);
+
+    let redirected = target.join("state");
+    assert!(redirected.join("results").is_dir());
+    for name in ["hands", SEAT_SCRATCH] {
+        assert!(!redirected.join(name).exists());
+    }
 }
 
 /// #1091 review, F1: a link at any component between the run's state and
