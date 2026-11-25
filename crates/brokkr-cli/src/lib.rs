@@ -512,7 +512,7 @@ fn drive_to_end(
     engine: &mut brokkr_runtime::Engine,
     drive: impl FnOnce(&mut brokkr_runtime::Engine) -> Result<DriveEnd, EngineError>,
 ) -> Result<ExitCode> {
-    hands::reap_at_start(&engine.keyed());
+    hands::reap_at_start(engine.keyed().as_ref());
     let end = drive(engine)?;
     for gap in &end.gaps {
         eprintln!("{gap}");

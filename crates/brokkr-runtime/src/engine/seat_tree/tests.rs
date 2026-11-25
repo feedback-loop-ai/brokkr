@@ -34,14 +34,14 @@ fn exec() -> Vec<String> {
 /// The root the engine joins an attempt id to: the seat scratch root of
 /// its run state's root under the test's own HOME (#1091 ar14, W2).
 fn root(engine: &Engine) -> PathBuf {
-    engine.keyed().path().join(SEAT_SCRATCH)
+    engine.keyed().unwrap().path().join(SEAT_SCRATCH)
 }
 
 /// [`root`], made as the walk makes it: the run state's root by the
 /// protected walk, the scratch root in it at 0700.
 fn made_root(engine: &Engine) -> PathBuf {
     use std::os::unix::fs::PermissionsExt;
-    engine.keyed().anchor().unwrap();
+    engine.keyed().unwrap().anchor().unwrap();
     let root = root(engine);
     std::fs::create_dir_all(&root).unwrap();
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -71,6 +71,22 @@ fn assert_unmade(refused: &Unready, path: &std::path::Path) {
         )),
         "{words}"
     );
+}
+
+#[test]
+fn unboxed_scratch_without_engine_home_has_no_root_to_record() {
+    let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
+    HOME.set(None);
+    let refused = unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap_err();
+    assert!(
+        matches!(&refused, Unready::Homeless { attempt } if attempt == ATTEMPT),
+        "{refused:?}",
+    );
+    assert_eq!(
+        refused.to_string(),
+        format!("the seat tree for attempt '{ATTEMPT}' is not placed: the engine has no HOME"),
+    );
+    assert_eq!(engine.store.seat_trees(&engine.run_id).unwrap().len(), 0);
 }
 
 #[test]
@@ -349,8 +365,8 @@ fn a_run_states_root_others_may_write_refuses_the_unboxed_scratch() {
     use std::os::unix::fs::PermissionsExt;
     let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
     engine.network_prefix = Some(false);
-    let state = engine.keyed().path();
-    engine.keyed().anchor().unwrap();
+    let state = engine.keyed().unwrap().path();
+    engine.keyed().unwrap().anchor().unwrap();
     std::fs::set_permissions(&state, std::fs::Permissions::from_mode(0o777)).unwrap();
     let refused = unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap_err();
     let exposed = Unprotected::Exposed {
@@ -477,7 +493,7 @@ fn a_tmp_replaced_after_the_check_refuses_the_unboxed_spawn() {
     let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
     engine.network_prefix = Some(false);
     let tmp = root(&engine).join(ATTEMPT).join("tmp");
-    let other = engine.keyed().path().join("other");
+    let other = engine.keyed().unwrap().path().join("other");
     for linked in [false, true] {
         let (at, elsewhere) = (tmp.clone(), other.clone());
         let step = move || {
@@ -607,7 +623,7 @@ exit 1
     let target = outer.join("zzz");
     std::fs::rename(nested.join(".brokkr"), &target).unwrap();
     std::os::unix::fs::symlink("../zzz", nested.join(".brokkr")).unwrap();
-    let keyed = engine.keyed();
+    let keyed = engine.keyed().unwrap();
     engine.drive().unwrap();
 
     let rows = engine.store.seat_trees(&engine.run_id).unwrap();
@@ -643,8 +659,8 @@ fn a_linked_ancestor_of_the_tree_refuses_and_leaves_the_outside_tree_alone() {
     ] {
         let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
         engine.network_prefix = Some(false);
-        engine.keyed().anchor().unwrap();
-        let link = engine.keyed().path().join(linked);
+        engine.keyed().unwrap().anchor().unwrap();
+        let link = engine.keyed().unwrap().path().join(linked);
         let (_outside, tree) = outside_tree(&link, target);
         let refused = unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap_err();
         assert_unmade(&refused, &root(&engine).join(ATTEMPT).join("home"));

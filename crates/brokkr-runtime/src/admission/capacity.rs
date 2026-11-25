@@ -260,7 +260,7 @@ impl<'h> Measure<'h> {
         let cooling = cooling::Leg::Held(&self.cooling);
         let runs = runs::ceiling(config, self.host.file);
         let (running, runs) = ceilings(config, self.live.iter(), &entry.lanes, runs, cooling)?;
-        floors(config, self.host, entry.scratch)?;
+        floors(config, self.host, entry.scratch.as_deref())?;
         boxed(config, &running, entry.boxed)?;
         Ok(Room {
             journal: self.journal,
@@ -429,41 +429,35 @@ impl Room {
     }
 }
 
-/// Where a free-space floor was measured: the place the host
-/// configuration names, at the path it resolved to, or the path it names.
+/// Where to measure a free-space floor: a named place with its resolved
+/// filesystem path when available, or an explicit path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Measured {
-    Place { place: Place, path: PathBuf },
+    Place { place: Place, path: Option<PathBuf> },
     Path(PathBuf),
 }
 
 impl Measured {
     /// Where `at` is measured for an entry whose seat scratch is
     /// `scratch`, on a host whose temp directory is `temp`.
-    fn of(at: &At, scratch: &Path, temp: &Path) -> Measured {
-        let place = |place: Place, path: &Path| Measured::Place {
+    fn of(at: &At, scratch: Option<&Path>, temp: &Path) -> Measured {
+        let place = |place: Place, path: Option<&Path>| Measured::Place {
             place,
-            path: path.to_path_buf(),
+            path: path.map(Path::to_path_buf),
         };
         match at {
             At::Place(Place::SeatScratch) => place(Place::SeatScratch, scratch),
-            At::Place(Place::Temp) => place(Place::Temp, temp),
+            At::Place(Place::Temp) => place(Place::Temp, Some(temp)),
             At::Path(path) => Measured::Path(path.0.clone()),
         }
     }
 
-    /// A seat-scratch floor with no engine HOME has no filesystem to
-    /// measure. In particular, its relative keyed path is not a probe
-    /// against the dispatcher's current directory.
+    /// Probe only places that resolved to a path.
     fn free(&self, probe: &dyn Fn(&Path) -> io::Result<u64>) -> io::Result<u64> {
         match self {
+            Measured::Place { path: None, .. } => Err(io::Error::from(ErrorKind::NotFound)),
             Measured::Place {
-                place: Place::SeatScratch,
-                path,
-            } if !path.is_absolute() => Err(io::Error::from(ErrorKind::NotFound)),
-            Measured::Place {
-                place: Place::SeatScratch | Place::Temp,
-                path,
+                path: Some(path), ..
             }
             | Measured::Path(path) => probe(path),
         }
@@ -473,20 +467,27 @@ impl Measured {
 impl fmt::Display for Measured {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Measured::Place { place, path } => {
-                write!(f, "the {place} filesystem at {}", path.display())
-            }
+            Measured::Place { place, path } => measured_place(f, *place, path.as_deref()),
             Measured::Path(path) => write!(f, "the filesystem at {}", path.display()),
         }
+    }
+}
+
+/// The filesystem of a named place. Seat scratch cannot resolve to a
+/// filesystem if the engine has no HOME.
+fn measured_place(f: &mut fmt::Formatter<'_>, place: Place, path: Option<&Path>) -> fmt::Result {
+    match path {
+        Some(path) => write!(f, "the {place} filesystem at {}", path.display()),
+        None => write!(f, "the {place} filesystem without an engine HOME"),
     }
 }
 
 /// Each free-space floor, in the file's order, held: the free bytes on
 /// the filesystem it names at or above it. Every floor is measured and
 /// judged by its own number, whichever other floor shares its filesystem.
-fn floors(config: &HostConfig, host: &Host<'_>, scratch: PathBuf) -> Result<(), Capacity> {
+fn floors(config: &HostConfig, host: &Host<'_>, scratch: Option<&Path>) -> Result<(), Capacity> {
     config.floors.0.iter().try_for_each(|declared| {
-        let at = Measured::of(&declared.at, &scratch, host.temp);
+        let at = Measured::of(&declared.at, scratch, host.temp);
         let floor = declared.floor_bytes.get();
         match at.free(host.free) {
             Err(error) => Err(Capacity::FloorUnmeasured {
@@ -596,7 +597,7 @@ struct Live {
 struct Entry {
     lanes: BTreeSet<Lane>,
     boxed: bool,
-    scratch: PathBuf,
+    scratch: Option<PathBuf>,
     digest: String,
 }
 

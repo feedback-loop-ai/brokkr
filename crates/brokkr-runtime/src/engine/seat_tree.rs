@@ -68,14 +68,17 @@ pub(super) enum Unready {
     },
     /// The run state's root under the engine's protected per-user root
     /// cannot be reached by the protected walk (#1091 ar14, W2): a link,
-    /// a component another user owns or someone else may write, or a HOME
-    /// that names none. Nothing is made below it.
+    /// or a component another user owns or someone else may write.
+    /// Nothing is made below it.
     #[error("the seat tree for attempt '{attempt}' is not placed: {cause}")]
     Unprotected {
         attempt: String,
         #[source]
         cause: Unprotected,
     },
+    /// The engine has no HOME under which to record and place this tree.
+    #[error("the seat tree for attempt '{attempt}' is not placed: the engine has no HOME")]
+    Homeless { attempt: String },
     /// What stands at a private directory's path just before the spawn is
     /// not the directory made and checked there: the seat would be handed
     /// another, so the attempt is refused and nothing is changed (#1091).
@@ -217,10 +220,15 @@ impl Engine {
 
     /// The root this run state's hands and scratch stand in, under the
     /// engine's protected per-user root (#1091 ar14, W2): its key under
-    /// the engine's HOME ([`home`]).
-    pub fn keyed(&self) -> Keyed {
-        Keyed::of(&home().unwrap_or_default(), &self.run_local())
+    /// the engine's HOME, when the engine resolves one ([`home`]).
+    pub fn keyed(&self) -> Option<Keyed> {
+        keyed(&self.run_local())
     }
+}
+
+/// The run state's keyed root, when the engine has a HOME.
+pub(crate) fn keyed(state: &Path) -> Option<Keyed> {
+    home().map(|home| Keyed::of(&home, state))
 }
 
 #[cfg(test)]
@@ -246,15 +254,11 @@ pub(crate) fn home() -> Option<PathBuf> {
     }
 }
 
-/// The unboxed spawn's environment, its tree made only once its row is
-/// recorded. A refused record or an unmade tree is the spawn's refusal, so
-/// no tree is made after a refused append.
-pub(super) fn unboxed(
-    engine: &mut Engine,
-    ids: AttemptIds<'_>,
-    spec: &HandsSpec,
-) -> Result<Unboxed, Unready> {
-    let keyed = engine.keyed();
+/// Record the rooted attempt before opening or making its scratch tree.
+fn recorded_anchor(engine: &mut Engine, ids: AttemptIds<'_>) -> Result<Anchor, Unready> {
+    let keyed = engine.keyed().ok_or_else(|| Unready::Homeless {
+        attempt: ids.attempt.to_string(),
+    })?;
     let root = keyed.path().join(SEAT_SCRATCH);
     engine
         .store
@@ -263,10 +267,20 @@ pub(super) fn unboxed(
             attempt: ids.attempt.to_string(),
             cause,
         })?;
-    // The anchor is the run state's root, reached by the protected walk;
-    // every component below it, the scratch root included, is made or
-    // entered from its descriptor without following a link (#1091 ar14).
-    let anchor = anchored(ids.attempt, &keyed)?;
+    // The protected walk holds the root even when the worktree's anchor
+    // moves. Every scratch component below it is reached from its handle.
+    anchored(ids.attempt, &keyed)
+}
+
+/// The unboxed spawn's environment, its tree made only once its row is
+/// recorded. A refused record or an unmade tree is the spawn's refusal, so
+/// no tree is made after a refused append.
+pub(super) fn unboxed(
+    engine: &mut Engine,
+    ids: AttemptIds<'_>,
+    spec: &HandsSpec,
+) -> Result<Unboxed, Unready> {
+    let anchor = recorded_anchor(engine, ids)?;
     let below = Path::new(SEAT_SCRATCH).join(ids.attempt);
     let (home, tmp) = (below.join("home"), below.join("tmp"));
     let home_fd = private_with(kept, ids.attempt, &anchor, &home)?;

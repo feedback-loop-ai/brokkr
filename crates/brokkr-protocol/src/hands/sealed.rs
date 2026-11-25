@@ -83,8 +83,8 @@ pub const SEALED_REACH: &str = "sealed_reach";
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sealed {
-    #[serde(default)]
-    home: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    home: Option<PathBuf>,
     worktree: Source,
     git: Option<Git>,
     binds: Vec<Source>,
@@ -111,9 +111,9 @@ pub enum Rootless {
         "{}: the box's reach seals no absolute HOME ('{}'), so no run state's root stands \
          under it",
         Refusal::Identity,
-        .0.display()
+        .0.as_deref().unwrap_or(Path::new("")).display()
     )]
-    Homeless(PathBuf),
+    Homeless(Option<PathBuf>),
 }
 
 /// The worktree's Git directory and Git common directory, as sealed.
@@ -193,7 +193,7 @@ pub fn seal(
 ) -> Sealed {
     let dirs = git.git_dir.as_deref().zip(git.common_dir.as_deref());
     Sealed {
-        home: home.to_path_buf(),
+        home: Some(home.to_path_buf()),
         worktree: source(workdir),
         git: dirs.map(|(dir, common)| Git {
             dir: source(dir),
@@ -219,7 +219,7 @@ pub fn drifted(sealed: &Sealed, spec: &HandsSpec, workdir: &Path) -> Option<Path
         common_dir,
         identity: Vec::new(),
     };
-    let now = seal(spec, &sealed.home, workdir, &git, None);
+    let now = seal(spec, sealed.home(), workdir, &git, None);
     let (was, now) = (sealed.sources(), now.sources());
     let at = (0..was.len().max(now.len())).find(|&at| was.get(at) != now.get(at))?;
     let moved = was.get(at).or(now.get(at));
@@ -252,7 +252,7 @@ impl Sealed {
 
     /// The HOME the binds' `~/` named: the engine's.
     pub(super) fn home(&self) -> &Path {
-        &self.home
+        self.home.as_deref().unwrap_or(Path::new(""))
     }
 
     /// This reach, sealing beside its HOME the key of the run state `key`
@@ -272,10 +272,11 @@ impl Sealed {
     /// exec box never takes its run state from its artifact root.
     pub fn keyed(&self) -> Result<Keyed, Rootless> {
         let key = self.run_state.clone().ok_or(Rootless::Keyless)?;
-        match self.home.is_absolute() {
-            true => Ok(Keyed::new(&self.home, key)),
-            false => Err(Rootless::Homeless(self.home.clone())),
-        }
+        self.home
+            .as_deref()
+            .filter(|home| home.is_absolute())
+            .map(|home| Keyed::new(home, key))
+            .ok_or_else(|| Rootless::Homeless(self.home.clone()))
     }
 
     /// The worktree's canonical path.
@@ -424,7 +425,7 @@ pub(super) fn mount_binds(
     writes: OverlayWrites<'_>,
 ) -> std::io::Result<MountedViews> {
     let hosts = (spec.binds.iter())
-        .map(|bind| destinations(bind, &sealed.home))
+        .map(|bind| destinations(bind, sealed.home()))
         .collect::<Result<Vec<_>, BindRefused>>()
         .map_err(std::io::Error::other)?;
     let root = (protected.held(), protected.ancestors());

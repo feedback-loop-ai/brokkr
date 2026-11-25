@@ -359,12 +359,11 @@ impl QueuedLaunch {
     /// The keyed root holding this run's seat scratch and boxed sessions.
     /// It may not exist yet, so the free-space probe can measure its
     /// deepest standing ancestor under the engine's HOME.
-    pub(crate) fn scratch(&self) -> Result<PathBuf, LaunchError> {
+    pub(crate) fn scratch(&self) -> Result<Option<PathBuf>, LaunchError> {
         let state = crate::places::state_of(&self.workspace)?;
         let operated = self.operated(&self.workspace);
         let state = crate::places::run_local(state.as_deref(), &operated);
-        let home = crate::engine::seat_tree::home().unwrap_or_default();
-        Ok(brokkr_protocol::hands::Keyed::of(&home, &state).path())
+        Ok(crate::engine::seat_tree::keyed(&state).map(|keyed| keyed.path()))
     }
 
     /// The repository the entry operates, anchored to `workspace`: the

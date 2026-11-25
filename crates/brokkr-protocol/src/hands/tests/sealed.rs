@@ -542,12 +542,12 @@ fn a_reach_names_its_run_states_root_only_by_its_sealed_key() {
     assert!(!wire.contains("run_state"), "{wire}");
     let relative = seal(&spec, Path::new("h"), &work, &GitFacts::default(), None);
     let homeless = relative.for_run_state(key).keyed();
-    assert_eq!(homeless, Err(Rootless::Homeless("h".into())));
+    assert_eq!(homeless, Err(Rootless::Homeless(Some("h".into()))));
     let identity = crate::broker::Refusal::Identity;
     assert_eq!(
         [
             Rootless::Keyless.to_string(),
-            Rootless::Homeless("h".into()).to_string()
+            Rootless::Homeless(Some("h".into())).to_string()
         ],
         [
             format!(

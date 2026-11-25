@@ -99,9 +99,12 @@ pub(crate) fn placement(workdir: &Path, keyed: &Keyed) -> anyhow::Result<Placeme
 /// with no hands start between. A tree at an old layout position in the
 /// worktree is never reaped (#1091 ar15, H1): `brokkr sweep` and doctor
 /// list it for the operator.
-pub(crate) fn reap_at_start(keyed: &Keyed) {
-    let reaped = [hands::reap_dead_sessions(), hands::reap_keyed(keyed)];
-    for reaped in reaped {
+pub(crate) fn reap_at_start(keyed: Option<&Keyed>) {
+    let reaped = [
+        Some(hands::reap_dead_sessions()),
+        keyed.map(hands::reap_keyed),
+    ];
+    for reaped in reaped.into_iter().flatten() {
         let safe = |tree: &str| crate::render::Safe::new(tree).as_str().to_owned();
         eprint!("{}", reaped.lines_with(safe));
     }

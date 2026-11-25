@@ -860,7 +860,7 @@ fn the_seat_scratch_floor_follows_home_across_filesystems() {
             vec![Reason::Capacity(Capacity::FloorLow {
                 at: Measured::Place {
                     place: Place::SeatScratch,
-                    path: scratch.clone(),
+                    path: Some(scratch.clone()),
                 },
                 free: home_free,
                 floor: 1024,
@@ -870,18 +870,29 @@ fn the_seat_scratch_floor_follows_home_across_filesystems() {
         };
         assert_eq!(reasons, expected);
     }
+}
 
+#[test]
+fn a_seat_scratch_floor_without_engine_home_is_unmeasured() {
+    let mut fixture = Fixture::new();
+    fixture.queue();
+    let declared = ceilings(1, 1, json!({}));
     crate::engine::seat_tree::HOME.set(None);
+
     let (reasons, asked) = measured(&fixture, &declared, |_| Ok(PLENTY));
-    assert!(asked.is_empty());
-    let unplaced = brokkr_protocol::hands::Keyed::of(Path::new(""), &repository.join(".forge"));
+    let at = Measured::Place {
+        place: Place::SeatScratch,
+        path: None,
+    };
+    assert_eq!(asked.len(), 0);
+    assert_eq!(
+        at.to_string(),
+        "the seat-scratch filesystem without an engine HOME"
+    );
     assert_eq!(
         reasons,
         [Reason::Capacity(Capacity::FloorUnmeasured {
-            at: Measured::Place {
-                place: Place::SeatScratch,
-                path: unplaced.path()
-            },
+            at,
             kind: io::ErrorKind::NotFound,
         })]
     );
@@ -901,7 +912,7 @@ fn a_floor_waits_below_its_free_bytes_naming_it_and_admits_at_or_above() {
     };
     let scratch = Measured::Place {
         place: Place::SeatScratch,
-        path: fixture.scratch(),
+        path: Some(fixture.scratch()),
     };
     assert_eq!(measured(&fixture, &declared, |_| Ok(1024)).0, vec![]);
     assert_eq!(
@@ -911,7 +922,7 @@ fn a_floor_waits_below_its_free_bytes_naming_it_and_admits_at_or_above() {
     let temp = floored(&declared, json!([{"place": "temp", "floor_bytes": 1024}]));
     let temped = Measured::Place {
         place: Place::Temp,
-        path: TEMP.into(),
+        path: Some(TEMP.into()),
     };
     assert_eq!(
         measured(&fixture, &temp, |_| Ok(1023)).0,
@@ -974,7 +985,7 @@ fn an_exact_integral_floor_token_keeps_the_admission_guard() {
         vec![Reason::Capacity(Capacity::FloorLow {
             at: Measured::Place {
                 place: Place::Temp,
-                path: TEMP.into(),
+                path: Some(TEMP.into()),
             },
             free: probe,
             floor: 9_007_199_254_740_993,
