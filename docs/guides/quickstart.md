@@ -265,6 +265,14 @@ handed is a thing that runs, and it prints every path it wrote.
 What the folder holds:
 
 ```
+The engine checks HOME before placing a box session, using the capability
+broker's ownership rule. A group-writable HOME, such as mode 0775 on a
+host set up with umask 002, prevents every box session from starting.
+
+Replacing the binary under a live run ends it. A reach sealed by an
+engine before keyed run-state roots carries no key. After an in-place
+upgrade, both `hands serve` and `hands exec` refuse those reaches.
+
 .brokkr/.gitignore           # one line, state/: what a run writes stays out of git
 .brokkr/bundle.json          # five seats: three model offices and two exec gates, boxed under namespace only
 .brokkr/policy.json          # forge.phase-machine/v1, seven phases, nineteen rules
