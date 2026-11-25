@@ -452,9 +452,20 @@ impl Measured {
         }
     }
 
-    fn path(&self) -> &Path {
+    /// A seat-scratch floor with no engine HOME has no filesystem to
+    /// measure. In particular, its relative keyed path is not a probe
+    /// against the dispatcher's current directory.
+    fn free(&self, probe: &dyn Fn(&Path) -> io::Result<u64>) -> io::Result<u64> {
         match self {
-            Measured::Place { path, .. } | Measured::Path(path) => path,
+            Measured::Place {
+                place: Place::SeatScratch,
+                path,
+            } if !path.is_absolute() => Err(io::Error::from(ErrorKind::NotFound)),
+            Measured::Place {
+                place: Place::SeatScratch | Place::Temp,
+                path,
+            }
+            | Measured::Path(path) => probe(path),
         }
     }
 }
@@ -477,7 +488,7 @@ fn floors(config: &HostConfig, host: &Host<'_>, scratch: PathBuf) -> Result<(), 
     config.floors.0.iter().try_for_each(|declared| {
         let at = Measured::of(&declared.at, &scratch, host.temp);
         let floor = declared.floor_bytes.get();
-        match (host.free)(at.path()) {
+        match at.free(host.free) {
             Err(error) => Err(Capacity::FloorUnmeasured {
                 at,
                 kind: error.kind(),

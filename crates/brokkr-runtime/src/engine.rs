@@ -78,7 +78,7 @@ use worktree::git_dirty;
 pub use worktree::git_head;
 mod replay;
 mod route_overlay;
-mod seat_tree;
+pub(crate) mod seat_tree;
 pub(crate) mod sequence;
 pub(in crate::engine) use seat_tree::AttemptIds;
 mod start;

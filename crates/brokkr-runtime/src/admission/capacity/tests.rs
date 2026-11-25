@@ -33,6 +33,7 @@ pub(crate) const BY: Attribution<'static> = Attribution {
 /// names.
 pub(crate) struct Fixture {
     _dir: tempfile::TempDir,
+    home: tempfile::TempDir,
     pub(crate) root: PathBuf,
     pub(crate) store: Store,
 }
@@ -40,6 +41,8 @@ pub(crate) struct Fixture {
 impl Fixture {
     pub(crate) fn new() -> Fixture {
         let dir = tempfile::tempdir().unwrap();
+        let home = tempfile::tempdir().unwrap();
+        crate::engine::seat_tree::HOME.set(Some(home.path().canonicalize().unwrap()));
         let root = dir.path().canonicalize().unwrap();
         for sub in ["agents/charters", "adapters", "bundle/roles"] {
             std::fs::create_dir_all(root.join(sub)).unwrap();
@@ -63,6 +66,7 @@ impl Fixture {
         let fixture = Fixture {
             store,
             _dir: dir,
+            home,
             root,
         };
         fixture.write(
@@ -163,7 +167,8 @@ impl Fixture {
 
     /// The seat scratch an entry queued here measures by default.
     fn scratch(&self) -> PathBuf {
-        self.root.join(".forge/scratch")
+        let home = self.home.path().canonicalize().unwrap();
+        brokkr_protocol::hands::Keyed::of(&home, &self.root.join(".forge")).path()
     }
 
     /// A run that is running now and whose manifest says `manifest`.
@@ -829,10 +834,57 @@ fn each_floor_is_measured_where_it_names_in_the_files_order() {
     let declared = floored(&ceilings(1, 1, json!({})), floors);
     let (reasons, asked) = measured(&fixture, &declared, |_| Ok(PLENTY));
     assert_eq!(reasons, vec![]);
-    // The seat scratch is the entry's own operated repository's, the temp
-    // directory the injected one, and a path is measured as written.
+    // Scratch lives under the engine's HOME, temp is injected, and an
+    // explicit path is measured as written.
     let paths: [PathBuf; 3] = [fixture.scratch(), TEMP.into(), "/var/brokkr-floor".into()];
     assert_eq!(asked, paths);
+}
+
+#[test]
+fn the_seat_scratch_floor_follows_home_across_filesystems() {
+    let mut fixture = Fixture::new();
+    fixture.queue();
+    let scratch = fixture.scratch();
+    let repository = fixture.root.clone();
+    let declared = ceilings(1, 1, json!({}));
+    for (home_free, repo_free) in [(512, 2048), (2048, 512)] {
+        let (reasons, asked) = measured(&fixture, &declared, |path| {
+            if path.starts_with(&repository) {
+                Ok(repo_free)
+            } else {
+                Ok(home_free)
+            }
+        });
+        assert_eq!(asked, [scratch.clone()]);
+        let expected = if home_free < 1024 {
+            vec![Reason::Capacity(Capacity::FloorLow {
+                at: Measured::Place {
+                    place: Place::SeatScratch,
+                    path: scratch.clone(),
+                },
+                free: home_free,
+                floor: 1024,
+            })]
+        } else {
+            vec![]
+        };
+        assert_eq!(reasons, expected);
+    }
+
+    crate::engine::seat_tree::HOME.set(None);
+    let (reasons, asked) = measured(&fixture, &declared, |_| Ok(PLENTY));
+    assert!(asked.is_empty());
+    let unplaced = brokkr_protocol::hands::Keyed::of(Path::new(""), &repository.join(".forge"));
+    assert_eq!(
+        reasons,
+        [Reason::Capacity(Capacity::FloorUnmeasured {
+            at: Measured::Place {
+                place: Place::SeatScratch,
+                path: unplaced.path()
+            },
+            kind: io::ErrorKind::NotFound,
+        })]
+    );
 }
 
 #[test]

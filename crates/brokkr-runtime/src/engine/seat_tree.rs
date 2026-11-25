@@ -227,7 +227,7 @@ impl Engine {
 thread_local! {
     /// The HOME a unit test hands its engine: the seam that keeps every
     /// test's run-state root under a HOME of its own.
-    pub(in crate::engine) static HOME: std::cell::RefCell<Option<PathBuf>> =
+    pub(crate) static HOME: std::cell::RefCell<Option<PathBuf>> =
         const { std::cell::RefCell::new(None) };
 }
 
