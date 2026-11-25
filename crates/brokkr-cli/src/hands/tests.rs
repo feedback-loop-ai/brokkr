@@ -14,6 +14,24 @@ fn reach(work: &std::path::Path) -> String {
     serde_json::to_string(&sealed.for_run_state(key)).unwrap()
 }
 
+/// A test's seat scratch root made by the production private-directory
+/// walk under its own HOME. CLI doctor and sweep use the same fixture.
+pub(crate) fn keyed_scratch(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let home = dir.join("home");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&home)
+        .unwrap();
+    let keyed = Keyed::of(&home, &dir.join(".forge"));
+    let anchor = keyed.anchor().unwrap();
+    let scratch = Path::new(hands::SEAT_SCRATCH);
+    hands::private_dir(&anchor, scratch, hands::Existing::Keep).unwrap();
+    anchor.path().join(scratch)
+}
+
 /// The session seam of a verb refused before any session is made.
 fn unreached(_: &str, _: &Placement) -> Result<Session, SessionError> {
     panic!("no session is made")

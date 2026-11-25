@@ -254,7 +254,19 @@ where
         observe: |_| {},
         launch: crate::launch::start,
     };
-    pass_with(store, dispatcher, host, host_path, seams, watch, workspace)
+    let context = PassContext {
+        host,
+        host_path,
+        workspace,
+    };
+    pass_with(store, dispatcher, context, seams, watch)
+}
+
+/// Host observations and workspace identity for this pass.
+struct PassContext<'a> {
+    host: &'a Host<'a>,
+    host_path: OsString,
+    workspace: Option<sweep::Workspace<'a>>,
 }
 
 /// The private seams a test hands [`pass_with`]: `observe` records each
@@ -271,11 +283,9 @@ struct Watch<O> {
 fn pass_with<S, P, O>(
     store: &mut Store,
     dispatcher: &Dispatcher,
-    host: &Host<'_>,
-    host_path: OsString,
+    context: PassContext<'_>,
     seams: Seams<S, P>,
     mut watch: Watch<O>,
-    workspace: Option<sweep::Workspace<'_>>,
 ) -> Result<Passed, Box<Ended>>
 where
     S: FnMut() -> Result<(), Ending>,
@@ -283,15 +293,7 @@ where
     O: FnMut(Stage),
 {
     let mut passed = Passed::default();
-    match run(
-        store,
-        dispatcher,
-        (host, workspace),
-        host_path,
-        seams,
-        &mut passed,
-        &mut watch,
-    ) {
+    match run(store, dispatcher, context, seams, &mut passed, &mut watch) {
         Ok(()) => Ok(passed),
         Err(ending) => Err(Box::new(Ended { ending, passed })),
     }
@@ -302,8 +304,11 @@ where
 fn run<S, P, O>(
     store: &mut Store,
     dispatcher: &Dispatcher,
-    (host, workspace): (&Host<'_>, Option<sweep::Workspace<'_>>),
-    host_path: OsString,
+    PassContext {
+        host,
+        host_path,
+        workspace,
+    }: PassContext<'_>,
     mut seams: Seams<S, P>,
     passed: &mut Passed,
     watch: &mut Watch<O>,

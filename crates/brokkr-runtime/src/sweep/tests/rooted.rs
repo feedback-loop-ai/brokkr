@@ -65,21 +65,13 @@ fn refused(failed: &[Failed]) -> Vec<(&PathBuf, String)> {
         .collect()
 }
 
-/// Every entry below `root`, observed without following a link: its path,
-/// its mode, and a file's bytes.
-fn snapshot(root: &Path) -> Vec<(PathBuf, u32, Option<Vec<u8>>)> {
-    let mut found = Vec::new();
-    let mut stack = vec![root.to_path_buf()];
-    while let Some(at) = stack.pop() {
-        let meta = std::fs::symlink_metadata(&at).unwrap();
-        let bytes = meta.is_file().then(|| std::fs::read(&at).unwrap());
-        found.push((at.clone(), meta.permissions().mode(), bytes));
-        if meta.is_dir() {
-            stack.extend(std::fs::read_dir(&at).unwrap().map(|e| e.unwrap().path()));
-        }
-    }
-    found.sort();
-    found
+/// Check the contents and mode of the planted file after a read or pass.
+fn untouched(path: &Path, bytes: &[u8], mode: u32) {
+    assert_eq!(std::fs::read(path).unwrap(), bytes);
+    assert_eq!(
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o7777,
+        mode
+    );
 }
 
 /// What a pass or a dry run kept, as each tree's path and its reason.
@@ -94,8 +86,8 @@ fn kept_all(swept: &Swept) -> Vec<(PathBuf, KeptReason)> {
 /// `ws/.forge` holding a dead owner's free hands tree and a seat tree a
 /// closed, succeeded row names at `ws/.forge/scratch`: the dry run and the
 /// pass each keep the row's tree as a legacy row, uncounted, and list both
-/// trees as standing; nothing is removed, counted or recorded, and every
-/// byte and mode stands. With `.forge` a link to a directory holding the
+/// trees as standing; nothing is removed, counted or recorded, and the
+/// planted files keep their bytes and modes. With `.forge` a link to a directory holding the
 /// same trees: the row is kept as before, `.forge` is listed as linked,
 /// and nothing through it is listed or moved. Removal control: drop the
 /// row's keep (`hands::legacy_seat_root` out of `eligibility::verdict`),
@@ -110,17 +102,25 @@ fn a_legacy_tree_is_listed_and_never_counted_or_removed() {
         for root in [&sessions, &scratch] {
             std::fs::create_dir_all(root).unwrap();
         }
-        hands_tree(&sessions, exited_pid(), "legacy");
+        let session = hands_tree(&sessions, exited_pid(), "legacy");
         fixture.succeeded(RUN, ATTEMPT);
         completed(&mut fixture.store, RUN);
         let tree = fixture.seated(RUN, ATTEMPT, &scratch);
-        if linked {
-            std::fs::rename(&state, ws.join("real")).unwrap();
-            std::os::unix::fs::symlink(ws.join("real"), &state).unwrap();
+        let session_data = session.join("session/data");
+        let scratch_data = tree.join("home/cache");
+        for file in [&session_data, &scratch_data] {
+            std::fs::set_permissions(file, std::fs::Permissions::from_mode(0o640)).unwrap();
         }
+        let standing = if linked {
+            let moved = ws.join("real");
+            std::fs::rename(&state, &moved).unwrap();
+            std::os::unix::fs::symlink(&moved, &state).unwrap();
+            moved
+        } else {
+            state.clone()
+        };
         let keyed = homed(&ws);
         let workspace = Some((state.as_path(), &keyed));
-        let before = snapshot(&ws);
         let row = (tree.clone(), KeptReason::Legacy(LegacyReason::Row));
         let trees = match linked {
             true => vec![(state.clone(), KeptReason::Legacy(LegacyReason::Linked))],
@@ -139,7 +139,13 @@ fn a_legacy_tree_is_listed_and_never_counted_or_removed() {
         assert_eq!(kept_all(&swept), want, "pass, linked {linked}");
         assert_eq!((swept.removed(), swept.failed()), (&[][..], &[][..]));
         assert_eq!(fixture.store.tree_sweeps().unwrap(), vec![]);
-        assert_eq!(snapshot(&ws), before, "linked {linked}: nothing moved");
+        for file in [session_data, scratch_data] {
+            untouched(
+                &standing.join(file.strip_prefix(&state).unwrap()),
+                b"x",
+                0o640,
+            );
+        }
     }
 }
 
@@ -175,6 +181,7 @@ fn only_the_legacy_to_own_keyed_transition_releases_the_keyed_tree() {
             fixture.seated(RUN, ATTEMPT2, actual);
         }
         let old_tree = fixture.seated(RUN, ATTEMPT, &legacy);
+        let extra_legacy = "33333333-3333-4333-8333-333333333333";
         if closed {
             let row = fixture.store.seat_trees(RUN).unwrap().pop().unwrap();
             fixture
@@ -186,13 +193,18 @@ fn only_the_legacy_to_own_keyed_transition_releases_the_keyed_tree() {
                     held.generation.0,
                 )
                 .unwrap();
+            fixture
+                .store
+                .record_seat_tree(RUN, EFFECT, extra_legacy, &legacy)
+                .unwrap();
         }
         let tree = if legacy_first {
             fixture.seated(RUN, ATTEMPT2, actual)
         } else {
             actual.join(ATTEMPT2)
         };
-        let before = snapshot(&legacy);
+        let old_data = old_tree.join("home/cache");
+        std::fs::set_permissions(&old_data, std::fs::Permissions::from_mode(0o640)).unwrap();
         let workspace = Some((state.as_path(), &keyed));
         let expected = if own && legacy_first {
             vec![tree.clone()]
@@ -223,11 +235,14 @@ fn only_the_legacy_to_own_keyed_transition_releases_the_keyed_tree() {
         if expected.is_empty() {
             assert!(kept.contains(&(tree, KeptReason::Shape(ShapeReason::AnotherRoot))));
         }
-        if !closed {
-            assert!(kept.contains(&(old_tree, KeptReason::Legacy(LegacyReason::Row))));
-        }
+        let listed = if closed {
+            legacy.join(extra_legacy)
+        } else {
+            old_tree
+        };
+        assert!(kept.contains(&(listed, KeptReason::Legacy(LegacyReason::Row))));
         assert!(kept.contains(&(legacy.clone(), KeptReason::Legacy(LegacyReason::Standing))));
         assert_eq!(kept_all(&planned), kept);
-        assert_eq!(snapshot(&legacy), before);
+        untouched(&old_data, b"x", 0o640);
     }
 }

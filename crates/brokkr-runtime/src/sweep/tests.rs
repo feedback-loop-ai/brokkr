@@ -254,12 +254,9 @@ fn completed(store: &mut Store, run: &str) {
 /// ar15, H1).
 fn scratch(dir: &Path) -> PathBuf {
     std::fs::create_dir_all(dir).unwrap();
-    let keyed = homed(dir);
-    keyed.anchor().unwrap();
-    let root = keyed.path().join("scratch");
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
-    root
+    let anchor = homed(dir).anchor().unwrap();
+    hands::private_dir(&anchor, Path::new(SCRATCH), hands::Existing::Keep).unwrap();
+    anchor.path().join(SCRATCH)
 }
 
 fn plant(root: &Path, attempt: &str) -> PathBuf {
@@ -940,7 +937,10 @@ fn a_hands_tree_with_no_lock_is_kept_and_reported() {
     assert!(tree.exists());
     assert_eq!(swept.kept().len(), 1);
     let kept = &swept.kept()[0];
-    assert!(matches!(kept.reason, KeptReason::Hands(_)));
+    let KeptReason::Hands(cause) = &kept.reason else {
+        panic!("expected the lockless hands refusal: {:?}", kept.reason);
+    };
+    assert_eq!(cause.legacy_root(), None);
     assert_eq!(kept.reason(), "its lock cannot be probed: it holds no lock file; trees from before #415 are no longer reaped (0.13.0)");
     assert_eq!(fixture.store.tree_sweeps().unwrap(), vec![]);
 }

@@ -17,22 +17,7 @@ fn tempdir() -> tempfile::TempDir {
     tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
 }
 
-/// The seat scratch root of the run state `dir/.forge` under a HOME of the
-/// test's own, `dir/home`, made by the protected walk at 0700, as the
-/// engine records one (#1091 ar14, W2): the only root doctor counts a tree
-/// in (#1091 ar15, H1).
-pub(super) fn laid(dir: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let home = dir.join("home");
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let keyed = brokkr_protocol::hands::Keyed::of(&home, &dir.join(".forge"));
-    keyed.anchor().unwrap();
-    let root = keyed.path().join("scratch");
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
-    root
-}
+pub(super) use crate::hands::tests::keyed_scratch as laid;
 
 /// A journal of `runs`, each created and started, written and closed.
 fn journal(dir: &Path, runs: &[&str]) -> PathBuf {

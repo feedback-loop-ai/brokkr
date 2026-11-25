@@ -739,6 +739,47 @@ fn the_walk_of_a_writable_view_finishes_or_refuses_the_box() {
     );
 }
 
+/// One keyed session used by writable-view admission tests.
+struct ProtectedViews {
+    _dir: tempfile::TempDir,
+    work: PathBuf,
+    home: PathBuf,
+    artifacts: PathBuf,
+    keyed: Keyed,
+    session: Session,
+}
+
+impl ProtectedViews {
+    fn new() -> Self {
+        let (dir, root, work) = fixture();
+        homed(&root);
+        let home = root.join("home");
+        let state = root.join("state");
+        let keyed = Keyed::of(&home, &state);
+        let unasked = |_: &Path, _: &str| -> Result<bool, &'static str> { panic!("outside") };
+        let placement = Placement::of(&keyed, &work, unasked).unwrap();
+        let session = Session::placed("test", &placement).unwrap();
+        let artifacts = state.join("artifacts");
+        std::fs::create_dir_all(&artifacts).unwrap();
+        std::fs::create_dir(home.join(".cache")).unwrap();
+        Self {
+            _dir: dir,
+            work,
+            home,
+            artifacts,
+            keyed,
+            session,
+        }
+    }
+
+    fn build(&self, view: &Path) -> std::io::Result<Vec<String>> {
+        let raw = serde_json::json!({"kind": "workspace", "binds": [{"path": view, "mode": "rw"}]});
+        let spec = HandsSpec::parse(&raw).unwrap();
+        let reach = sealed(&spec, &self.work, &self.home);
+        placed_built(&spec, &self.work, &self.artifacts, &reach, &self.session)
+    }
+}
+
 /// #1091 ar14, W4: a box's writable view never holds the engine's
 /// protected per-user root's chain. A read-write bind at HOME, at
 /// `~/.local`, `~/.local/state` or `~/.local/state/brokkr`, or inside the
@@ -749,28 +790,14 @@ fn the_walk_of_a_writable_view_finishes_or_refuses_the_box() {
 /// the HOME case builds.
 #[test]
 fn a_writable_view_holding_the_protected_roots_chain_refuses_before_spawn() {
-    let (_dir, root, work) = fixture();
-    homed(&root);
-    let (home, state) = (root.join("home"), root.join("state"));
-    let unasked = |_: &Path, _: &str| -> Result<bool, &'static str> { panic!("outside") };
-    let keyed = Keyed::of(&home, &state);
-    let session = Session::placed("test", &Placement::of(&keyed, &work, unasked).unwrap()).unwrap();
-    let artifacts = state.join("artifacts");
-    std::fs::create_dir_all(&artifacts).unwrap();
-    std::fs::create_dir_all(home.join(".cache")).unwrap();
-    let built = |view: &Path| {
-        let bind = serde_json::json!({"path": view, "mode": "rw"});
-        let raw = serde_json::json!({"kind": "workspace", "binds": [bind]});
-        let spec = HandsSpec::parse(&raw).unwrap();
-        let reach = sealed(&spec, &work, &home);
-        placed_built(&spec, &work, &artifacts, &reach, &session)
-    };
+    let fixture = ProtectedViews::new();
+    let home = &fixture.home;
     let kept = home.join(".local/state/brokkr/run-states");
     let chain = [".", ".local", ".local/state", ".local/state/brokkr"].map(|at| home.join(at));
-    let views = chain.into_iter().chain([keyed.path()]);
+    let views = chain.into_iter().chain([fixture.keyed.path()]);
     for view in views {
         let view = view.canonicalize().unwrap();
-        let refused = built(&view).expect_err("the box was built");
+        let refused = fixture.build(&view).expect_err("the box was built");
         let refused = refused
             .get_ref()
             .and_then(|inner| inner.downcast_ref::<Unkept>());
@@ -780,7 +807,8 @@ fn a_writable_view_holding_the_protected_roots_chain_refuses_before_spawn() {
         };
         assert_eq!(refused, Some(&held), "{}", view.display());
     }
-    let cache = built(&home.join(".cache"))
+    let cache = fixture
+        .build(&home.join(".cache"))
         .map(|_| ())
         .map_err(|cause| cause.to_string());
     assert_eq!(cache, Ok(()), "a writable ~/.cache is admitted");
@@ -800,31 +828,18 @@ fn a_writable_view_holding_the_protected_roots_chain_refuses_before_spawn() {
 /// every writable source. With the mount table unreadable, a box whose one
 /// read-write bind is `~/.cache`, which the identity exclusion admits, is
 /// refused at its build, typed, before anything spawns; with the table
-/// readable it is built. Removal control: drop the judgment from the
-/// pre-spawn path (`unbound`, its table read and each source's judgment,
-/// out of `shown_views`), and the box is built with the table unreadable.
+/// readable it is built. Skipping the check of the sealed handles admits
+/// the box with the table unreadable.
 #[cfg(target_os = "linux")]
 #[test]
 fn an_unreadable_mount_table_refuses_every_box_before_spawn() {
     use crate::hands::sealed::{Bound, Unmapped, MOUNT_TABLE};
-    let (_dir, root, work) = fixture();
-    homed(&root);
-    let (home, state) = (root.join("home"), root.join("state"));
-    let unasked = |_: &Path, _: &str| -> Result<bool, &'static str> { panic!("outside") };
-    let keyed = Keyed::of(&home, &state);
-    let session = Session::placed("test", &Placement::of(&keyed, &work, unasked).unwrap()).unwrap();
-    let artifacts = state.join("artifacts");
-    std::fs::create_dir_all(&artifacts).unwrap();
+    let fixture = ProtectedViews::new();
+    let home = &fixture.home;
     let cache = home.join(".cache");
-    std::fs::create_dir_all(&cache).unwrap();
-    let bind = serde_json::json!({"path": cache, "mode": "rw"});
-    let raw = serde_json::json!({"kind": "workspace", "binds": [bind]});
-    let spec = HandsSpec::parse(&raw).unwrap();
-    let reach = sealed(&spec, &work, &home);
     let denied = std::io::ErrorKind::PermissionDenied;
     MOUNT_TABLE.set(Some(Err(std::io::Error::from(denied))));
-    let refused = placed_built(&spec, &work, &artifacts, &reach, &session).expect_err("built");
-    MOUNT_TABLE.set(None);
+    let refused = fixture.build(&cache).expect_err("built");
     let refused = refused
         .get_ref()
         .and_then(|inner| inner.downcast_ref::<Bound>());
@@ -833,14 +848,9 @@ fn an_unreadable_mount_table_refuses_every_box_before_spawn() {
         cause: Unmapped::Unread(denied),
     };
     assert_eq!(refused, Some(&unmapped));
-    let built = placed_built(&spec, &work, &artifacts, &reach, &session);
+    let built = fixture.build(&cache);
     assert_eq!(built.map(|_| ()).map_err(|cause| cause.to_string()), Ok(()));
-    // A read-write bind sealed where nothing stood mounts nothing, and is
-    // not judged.
-    let bind = serde_json::json!({"path": home.join("absent"), "mode": "rw"});
-    let raw = serde_json::json!({"kind": "workspace", "binds": [bind]});
-    let spec = HandsSpec::parse(&raw).unwrap();
-    let reach = sealed(&spec, &work, &home);
-    let built = placed_built(&spec, &work, &artifacts, &reach, &session);
+    // A bind sealed absent mounts nothing.
+    let built = fixture.build(&home.join("absent"));
     assert_eq!(built.map(|_| ()).map_err(|cause| cause.to_string()), Ok(()));
 }

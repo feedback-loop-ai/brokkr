@@ -60,6 +60,14 @@ fn one_pass_pid(
     (passed, seen)
 }
 
+fn test_context<'a>(host: &'a Host<'a>) -> PassContext<'a> {
+    PassContext {
+        host,
+        host_path: OsString::new(),
+        workspace: None,
+    }
+}
+
 /// The private seams with `observe` and the real launch.
 fn watching<O: FnMut(Stage)>(observe: O) -> Watch<O> {
     Watch {
@@ -301,11 +309,9 @@ fn the_pass_runs_reconcile_sweep_bound_judge_and_start_in_that_order() {
     let passed = pass_with(
         &mut fixture.store,
         &dispatcher,
-        &host(&file),
-        OsString::new(),
+        test_context(&host(&file)),
         seams,
         watching(|step| record.borrow_mut().push(step)),
-        None,
     )
     .unwrap();
     assert_eq!(passed.started.len(), 1);
@@ -1181,8 +1187,7 @@ fn a_contended_judge_is_reported_and_claims_nothing() {
     let passed = pass_with(
         &mut fixture.store,
         &dispatcher,
-        &host(&host_file),
-        OsString::new(),
+        test_context(&host(&host_file)),
         quiet(),
         watching(move |stage| {
             if stage != Stage::Judge {
@@ -1194,7 +1199,6 @@ fn a_contended_judge_is_reported_and_claims_nothing() {
             conn.execute_batch("BEGIN IMMEDIATE").unwrap();
             *lock.borrow_mut() = Some(conn);
         }),
-        None,
     )
     .unwrap();
     let conn = held.borrow_mut().take();
@@ -1372,11 +1376,9 @@ fn faulted(
     pass_with(
         &mut fixture.store,
         dispatcher,
-        &host,
-        OsString::new(),
+        test_context(&host),
         quiet(),
         watch,
-        None,
     )
     .unwrap()
 }

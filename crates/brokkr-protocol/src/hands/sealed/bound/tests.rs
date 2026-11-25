@@ -129,6 +129,20 @@ fn a_mount_table_that_does_not_place_a_source_refuses() {
         "hands box: the mount table does not place '/w': the kernel names no mount for it; no \
          box is built"
     );
+    #[cfg(target_os = "linux")]
+    {
+        let (_dir, root, work) = crate::hands::tests::fixture();
+        crate::hands::tests::homed(&root);
+        let views = [(work.clone(), work.clone())];
+        let missing = confirm(&root.join("home"), &views, &[]);
+        assert_eq!(
+            missing,
+            Err(Bound::Unmapped {
+                at: work,
+                cause: Unmapped::Unrecorded,
+            })
+        );
+    }
     let found = placed(
         &[],
         Contained::Unobserved(std::io::ErrorKind::NotFound),

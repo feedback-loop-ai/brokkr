@@ -8,8 +8,10 @@
 //! ruling 4).
 
 use std::ffi::{OsStr, OsString};
-use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
-use std::os::unix::ffi::OsStrExt;
+use std::os::{
+    fd::{AsFd, BorrowedFd, OwnedFd},
+    unix::ffi::OsStrExt,
+};
 use std::path::{Path, PathBuf};
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, Stat};

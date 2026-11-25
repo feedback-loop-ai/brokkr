@@ -96,17 +96,8 @@ fn succeeded_run(store: &mut Store) {
 /// records one (#1091 ar14, W2): the only root a pass removes from (#1091
 /// ar15, H1).
 fn scratch(dir: &Path) -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
-    let (home, state) = (dir.join("home"), dir.join(".forge"));
-    std::fs::create_dir_all(&home).unwrap();
-    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
-    crate::hands::HOME.set(home.clone());
-    let keyed = brokkr_protocol::hands::Keyed::of(&home, &state);
-    keyed.anchor().unwrap();
-    let root = keyed.path().join("scratch");
-    std::fs::create_dir_all(&root).unwrap();
-    std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
-    root
+    crate::hands::HOME.set(dir.join("home"));
+    crate::hands::tests::keyed_scratch(dir)
 }
 
 fn plant(root: &Path) -> PathBuf {
