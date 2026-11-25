@@ -166,19 +166,53 @@ fn a_keyed_reap_walks_to_its_root_and_follows_no_link() {
     let brokkr = root.join("home/.local/state/brokkr");
     std::fs::create_dir_all(&brokkr).unwrap();
     std::os::unix::fs::symlink(&elsewhere, brokkr.join(RUN_STATES)).unwrap();
-    let linked = crate::protected::Unprotected::Linked(brokkr.join(RUN_STATES));
-    let why =
-        super::super::Kept::Unadmitted(super::super::admitted::Unadmitted::Unprotected(linked));
+    use super::super::{admitted::Unadmitted, Kept};
+    use crate::tree::TreeError;
+
+    let linked = Unprotected::Linked(brokkr.join(RUN_STATES));
+    let unadmitted = Unadmitted::Unprotected(linked);
+    let why = Kept::Unadmitted(unadmitted.clone());
     let reaped = reap_keyed(&keyed);
     assert_eq!(reaped.removed().count(), 0, "{reaped}");
-    let kept: Vec<_> = reaped
-        .kept()
-        .map(|(at, why)| (at.to_path_buf(), why))
-        .collect();
-    assert_eq!(kept, [(keyed.path().join("hands"), why.to_string())]);
+    let [(path, kept)] = reaped.kept.as_slice() else {
+        panic!("expected one kept root: {reaped:?}");
+    };
+    let sessions = keyed.path().join("hands");
+    assert_eq!((path, kept), (&sessions, &why));
     let listed = list_reapable_keyed(&keyed);
-    assert_eq!(listed.len(), 1);
-    assert_eq!(listed[0].tree, keyed.path().join("hands"));
+    let [found] = listed.as_slice() else {
+        panic!("expected one refused listing: {listed:?}")
+    };
+    let Err(TreeError::Io { path, cause }) = &found.count else {
+        panic!("expected the typed listing refusal: {found:?}");
+    };
+    assert_eq!((&found.tree, path), (&sessions, &sessions));
+    assert_eq!(
+        cause
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<Kept>()),
+        Some(&why)
+    );
+
+    let scratch = keyed.path().join(SEAT_SCRATCH);
+    let attempt = scratch.join("attempt");
+    let outside = key.join(SEAT_SCRATCH).join("attempt");
+    std::fs::create_dir(&outside).unwrap();
+    let remove = crate::hands::remove_seat_tree(&attempt).unwrap_err();
+    let count = crate::hands::count_seat_tree(&attempt).unwrap_err();
+    for refused in [remove, count] {
+        let TreeError::Io { path, cause } = refused else {
+            panic!("expected a root refusal: {refused:?}");
+        };
+        assert_eq!(path, scratch);
+        assert_eq!(
+            cause
+                .get_ref()
+                .and_then(|inner| inner.downcast_ref::<Unadmitted>()),
+            Some(&unadmitted)
+        );
+    }
+    assert!(outside.is_dir());
     assert!(tree.is_dir(), "the tree beyond the link stands");
     std::fs::remove_file(brokkr.join(RUN_STATES)).unwrap();
     std::fs::rename(&elsewhere, brokkr.join(RUN_STATES)).unwrap();

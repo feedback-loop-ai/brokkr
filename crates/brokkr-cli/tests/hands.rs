@@ -286,13 +286,8 @@ fn started_in(tmp: &Path) -> std::process::Output {
 /// reaches session placement before the evidence check refuses the
 /// redirected artifact root. The stub never enters a namespace.
 fn redirect_on_overlay_probe(root: &Path) -> std::ffi::OsString {
-    use std::os::unix::fs::PermissionsExt;
-
-    let bin = root.join("bin");
-    std::fs::create_dir(&bin).unwrap();
-    let probe = bin.join("bwrap");
-    std::fs::write(
-        &probe,
+    bwrap_stub(
+        root,
         r#"#!/bin/sh
 if [ "$1" = --version ]; then
     if [ ! -L .brokkr ]; then
@@ -304,7 +299,15 @@ fi
 exit 65
 "#,
     )
-    .unwrap();
+}
+
+fn bwrap_stub(root: &Path, script: &str) -> std::ffi::OsString {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = root.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let probe = bin.join("bwrap");
+    std::fs::write(&probe, script).unwrap();
     std::fs::set_permissions(probe, std::fs::Permissions::from_mode(0o700)).unwrap();
     let existing = std::env::var_os("PATH").unwrap();
     let paths = std::iter::once(bin).chain(std::env::split_paths(&existing));
@@ -370,53 +373,42 @@ fn the_boxed_dispatch_places_its_session_after_the_adopter_folder_moves() {
     }
 }
 
-/// #1091 ar14, W3: `hands serve` and `hands exec` take the run state's
-/// root from the key their reach seals, never from `--artifacts`' parent.
-/// Handed an artifact root at no layout position, `elsewhere/artifacts`,
-/// neither places anything beside it, and serve's session stands under the
-/// root of the run state the reach names. A reach that seals no key
-/// refuses serve, typed, before any session entry. Removal control: derive
-/// the run state from `--artifacts` again (`hands::run_state` in the CLI's
-/// `anchored`), and serve's session stands under `elsewhere`'s root, not
-/// the sealed one, and the keyless reach serves.
+/// Each verb uses its own fresh sealed key, independently of the
+/// artifacts path. The exec stub returns without running a seat.
 #[test]
-fn serve_and_exec_take_the_run_states_key_never_the_artifacts_parent() {
+fn serve_and_exec_each_place_a_session_at_their_sealed_key() {
     let tmp = tempfile::tempdir().unwrap();
     let (work, elsewhere) = (tmp.path().join("work"), tmp.path().join("elsewhere"));
     std::fs::create_dir_all(&work).unwrap();
     let artifacts = artifact_root(&elsewhere);
-    let verb = |verb: &str, reach: &str| {
+    let home = home_in(tmp.path());
+    let path = bwrap_stub(tmp.path(), "#!/bin/sh\nexit 65\n");
+    for (verb, code) in [("serve", 0), ("exec", 65)] {
+        let state = tmp.path().join(format!("{verb}-state"));
+        let reach = reach_of(&Default::default(), &home, &work, &state);
+        let sessions = keyed(tmp.path(), &state).path().join("hands");
+        assert!(!sessions.exists());
         let mut command = Command::new(brokkr_bin());
         command.args(["hands", verb, "--workdir", work.to_str().unwrap()]);
-        command.args(["--artifacts", artifacts.to_str().unwrap(), "--reach", reach]);
+        command.args([
+            "--artifacts",
+            artifacts.to_str().unwrap(),
+            "--reach",
+            &reach,
+        ]);
+        command.env("PATH", &path).env("HOME", &home);
         if verb == "exec" {
             command.args(["--", "true"]);
         }
-        command.stdin(Stdio::null()).output().unwrap()
-    };
-    let served = verb("serve", &reach(&work));
-    assert!(served.status.success(), "{served:?}");
-    let root = keyed(tmp.path(), &tmp.path().join("state")).path();
-    assert!(root.join("hands").is_dir(), "its session root stands");
-    if can_create_namespace() {
-        let ran = verb("exec", &reach(&work));
-        assert!(ran.status.success(), "{ran:?}");
+        let ran = command.stdin(Stdio::null()).output().unwrap();
+        assert_eq!(ran.status.code(), Some(code), "{ran:?}");
+        assert_eq!(std::fs::read_dir(&sessions).unwrap().count(), 0);
     }
-    let beside: Vec<_> = std::fs::read_dir(&elsewhere).unwrap().collect();
-    assert_eq!(beside.len(), 1, "the artifact root alone: {beside:?}");
-    let home = home_in(tmp.path());
-    let spec = brokkr_protocol::hands::HandsSpec::default();
-    let facts = brokkr_protocol::hands::git_facts(&work);
-    let keyless = brokkr_protocol::hands::seal(&spec, &home, &work, &facts, None);
-    let refused = verb("serve", &serde_json::to_string(&keyless).unwrap());
-    let rootless = brokkr_protocol::hands::Rootless::Keyless;
-    assert_eq!(
-        (
-            refused.status.code(),
-            String::from_utf8_lossy(&refused.stderr)
-        ),
-        (Some(1), format!("error: {rootless}\n").into())
-    );
+    let beside: Vec<_> = std::fs::read_dir(&elsewhere)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(beside, [artifacts]);
 }
 
 /// #415, both halves: a SIGKILLed server leaves its tree, and the next

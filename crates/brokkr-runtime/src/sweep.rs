@@ -57,9 +57,8 @@ pub(crate) enum KeptReason {
     /// A reason the pass's own reading gives, grouped so neither `Display`
     /// reaches ruling 4's ceiling.
     Held(HeldReason),
-    /// The hands reaper kept the tree for its own reason, whose words are
-    /// the reaper's (a lock it could not probe, a walk it could not do).
-    Hands(String),
+    /// The hands reaper kept the tree with this cause.
+    Hands(hands::ReapCause),
     /// The tree stands at an old layout position in a worktree, which the
     /// engine never counts or removes (#1091 ar15, H1).
     Legacy(LegacyReason),
@@ -160,7 +159,7 @@ impl std::fmt::Display for KeptReason {
             KeptReason::Shape(reason) => return reason.fmt(f),
             KeptReason::Held(reason) => return reason.fmt(f),
             KeptReason::Legacy(reason) => return reason.fmt(f),
-            KeptReason::Hands(words) => words,
+            KeptReason::Hands(reason) => return reason.fmt(f),
         };
         f.write_str(words)
     }
@@ -596,7 +595,7 @@ fn pass_hands(
     };
     let keyed = state.map(|(_, keyed)| hands::reap_keyed(keyed));
     for reaped in tmp.into_iter().chain(keyed) {
-        record_reaped(store, held, &reaped, (swept, refusal));
+        record_reaped(store, held, reaped, (swept, refusal));
     }
     legacy(state, swept);
 }
@@ -614,7 +613,7 @@ fn legacy(state: Option<Workspace<'_>>, swept: &mut Swept) {
 fn record_reaped(
     store: &mut Store,
     held: &Dispatcher,
-    reaped: &hands::Reaped,
+    reaped: hands::Reaped,
     (swept, refusal): (&mut Swept, &mut Option<String>),
 ) {
     for (path, bytes) in reaped.removed() {
@@ -628,9 +627,9 @@ fn record_reaped(
             refusal,
         );
     }
-    for (path, reason) in reaped.kept() {
+    for (path, reason) in reaped.into_kept() {
         swept.kept.push(Kept {
-            path: path.to_path_buf(),
+            path,
             reason: KeptReason::Hands(reason),
         });
     }

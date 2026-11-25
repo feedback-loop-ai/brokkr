@@ -491,6 +491,26 @@ pub struct Reaped {
     kept: Vec<(PathBuf, Kept)>,
 }
 
+/// A typed reason from the hands reaper, kept whole until display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReapCause(std::sync::Arc<Kept>);
+
+impl ReapCause {
+    /// The old worktree layout root when that is why the reaper refused.
+    pub fn legacy_root(&self) -> Option<&Path> {
+        if let Kept::Unadmitted(admitted::Unadmitted::Legacy(root)) = self.0.as_ref() {
+            return Some(root);
+        }
+        None
+    }
+}
+
+impl fmt::Display for ReapCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
 impl Reaped {
     /// The trees this reaping removed, each with the bytes it freed.
     pub fn removed(&self) -> impl Iterator<Item = (&Path, u64)> {
@@ -504,6 +524,13 @@ impl Reaped {
         self.kept
             .iter()
             .map(|(tree, why)| (tree.as_path(), why.to_string()))
+    }
+
+    /// Consume this report to keep the causes typed for the caller.
+    pub fn into_kept(self) -> impl Iterator<Item = (PathBuf, ReapCause)> {
+        self.kept
+            .into_iter()
+            .map(|(path, why)| (path, ReapCause(std::sync::Arc::new(why))))
     }
 
     /// The reaping said on lines, one per tree, each tree's path through

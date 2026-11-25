@@ -83,6 +83,7 @@ pub const SEALED_REACH: &str = "sealed_reach";
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Sealed {
+    #[serde(default)]
     home: PathBuf,
     worktree: Source,
     git: Option<Git>,

@@ -86,6 +86,41 @@ fn a_reach_sealed_without_the_store_refuses_both_verbs_before_any_box() {
     assert_eq!(run_with(exec, unreached).unwrap_err().to_string(), refused);
 }
 
+#[test]
+fn both_hands_verbs_preserve_typed_missing_home_and_key() {
+    use hands::Rootless;
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().join("work");
+    let artifacts = dir.path().join("elsewhere/artifacts");
+    std::fs::create_dir(&workdir).unwrap();
+    let reach = reach(&workdir);
+    for (field, expected) in [
+        ("home", Rootless::Homeless(PathBuf::new())),
+        ("run_state", Rootless::Keyless),
+    ] {
+        let mut sealed: serde_json::Value = serde_json::from_str(&reach).unwrap();
+        sealed.as_object_mut().unwrap().remove(field).unwrap();
+        let serve = HandsCommand::Serve {
+            workdir: workdir.clone(),
+            artifacts: artifacts.clone(),
+            reach: sealed.to_string(),
+            spec: "\"workspace\"".to_string(),
+        };
+        let exec = HandsCommand::Exec {
+            workdir: workdir.clone(),
+            artifacts: artifacts.clone(),
+            reach: sealed.to_string(),
+            bundle_root: None,
+            spec: "\"workspace\"".to_string(),
+            command: vec!["true".to_string()],
+        };
+        for command in [serve, exec] {
+            let refused = run_with(command, unreached).unwrap_err();
+            assert_eq!(refused.downcast_ref::<Rootless>(), Some(&expected));
+        }
+    }
+}
+
 /// Decision 0043 through the in-process verb: a boxed command runs whole
 /// and returns its own code, built from the reach `--reach` carries
 /// (U8a2c), and a spec that does not parse is refused before anything

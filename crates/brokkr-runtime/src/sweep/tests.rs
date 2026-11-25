@@ -939,14 +939,9 @@ fn a_hands_tree_with_no_lock_is_kept_and_reported() {
 
     assert!(tree.exists());
     assert_eq!(swept.kept().len(), 1);
-    assert_eq!(
-        swept.kept()[0].reason,
-        KeptReason::Hands(
-            "its lock cannot be probed: it holds no lock file; trees from before #415 are no \
-             longer reaped (0.13.0)"
-                .to_string()
-        )
-    );
+    let kept = &swept.kept()[0];
+    assert!(matches!(kept.reason, KeptReason::Hands(_)));
+    assert_eq!(kept.reason(), "its lock cannot be probed: it holds no lock file; trees from before #415 are no longer reaped (0.13.0)");
     assert_eq!(fixture.store.tree_sweeps().unwrap(), vec![]);
 }
 
@@ -980,15 +975,14 @@ fn the_dispatchers_sweep_keeps_a_tree_in_a_rejected_session_root_as_its_temporar
 
     assert!(tree.exists());
     assert!(swept.removed().is_empty());
-    let why = format!(
-        "its run state is not admitted, so nothing in it is reaped: '{}' stands at an old \
-         layout position in a worktree, so nothing in it is removed or counted: remove it by \
-         hand",
-        sessions.display()
-    );
-    assert_eq!(swept.kept().len(), 1);
-    assert_eq!(swept.kept()[0].path, sessions);
-    assert_eq!(swept.kept()[0].reason, KeptReason::Hands(why));
+    let [kept] = swept.kept() else {
+        panic!("expected one kept session root: {swept:?}");
+    };
+    assert_eq!(kept.path, sessions);
+    let KeptReason::Hands(why) = &kept.reason else {
+        panic!("expected a hands refusal: {:?}", kept.reason);
+    };
+    assert_eq!(why.legacy_root(), Some(sessions.as_path()));
     assert_eq!(fixture.store.tree_sweeps().unwrap(), vec![]);
 }
 
@@ -1704,7 +1698,6 @@ fn every_kept_reason_has_words() {
         KeptReason::Held(HeldReason::LateEvent),
         KeptReason::Held(HeldReason::Vanished),
         KeptReason::Held(HeldReason::NotReached),
-        KeptReason::Hands("the reaper's words".to_string()),
     ] {
         assert!(!reason.to_string().is_empty(), "{reason:?}");
     }
