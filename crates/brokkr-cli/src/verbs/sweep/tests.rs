@@ -26,7 +26,7 @@ const ATTEMPT: &str = "11111111-1111-4111-8111-111111111111";
 /// nothing of the host's. The directory is kept, not deleted: another
 /// test's `tempfile::tempdir()` can stand inside it while the guard holds
 /// `TMPDIR`, and deleting it would take that test's journal with it.
-fn own_host() -> (EnvGuard, PathBuf) {
+pub(in crate::verbs) fn own_host() -> (EnvGuard, PathBuf) {
     let mut env = EnvGuard::lock();
     let places = tempfile::Builder::new()
         .prefix("brokkr-sweep-")
@@ -251,6 +251,13 @@ fn dead_session(state: &Path) -> PathBuf {
     tree
 }
 
+/// Plant a dead session below the invoking workspace's keyed root.
+pub(in crate::verbs) fn keyed_dead_session(workspace: &Path) -> PathBuf {
+    std::fs::create_dir_all(workspace.join(".forge")).unwrap();
+    let scratch = scratch(workspace);
+    dead_session(scratch.parent().unwrap())
+}
+
 /// #1091 ar12, M1: the sweep and its dry run reap the workspace's own run
 /// state, wherever its journal lives. A library workspace whose journal is
 /// kept elsewhere, by `--db`, has its root under the protected per-user
@@ -265,10 +272,8 @@ fn the_sweep_reaps_the_workspaces_run_state_wherever_its_journal_lives() {
     let (_env, places) = own_host();
     let (workspace, journal) = (places.join("workspace"), places.join("journal"));
     let state = workspace.join(".forge");
-    let root = scratch(&workspace).parent().unwrap().to_path_buf();
-    std::fs::remove_dir(root.join("scratch")).unwrap();
     let (ours, legacy, beside) = (
-        dead_session(&root),
+        keyed_dead_session(&workspace),
         dead_session(&state),
         dead_session(&journal),
     );
