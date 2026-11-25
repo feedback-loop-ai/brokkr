@@ -855,7 +855,7 @@ fn the_seat_scratch_floor_follows_home_across_filesystems() {
                 Ok(home_free)
             }
         });
-        assert_eq!(asked, [scratch.clone()]);
+        assert_eq!(asked.as_slice(), std::slice::from_ref(&scratch));
         let expected = if home_free < 1024 {
             vec![Reason::Capacity(Capacity::FloorLow {
                 at: Measured::Place {

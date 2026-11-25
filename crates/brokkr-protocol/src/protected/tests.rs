@@ -243,7 +243,7 @@ fn assert_broker_umask(home: &Path) {
         shared_result.err(),
         Some(Unprotected::Absent(child.join("state")))
     );
-    assert_eq!(mode(&fstat(&private_result.unwrap()).unwrap()), 0o500);
+    assert_eq!(mode(&fstat(private_result.unwrap()).unwrap()), 0o500);
     for dir in [child, private] {
         let mode = std::fs::metadata(&dir).unwrap().permissions().mode() & 0o7777;
         assert_eq!(mode, 0o500);
