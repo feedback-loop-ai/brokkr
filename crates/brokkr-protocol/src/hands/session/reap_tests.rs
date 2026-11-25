@@ -265,23 +265,29 @@ fn a_temporary_directory_is_admitted_before_anything_in_it_is_reaped() {
 /// tree stands. Removal control: admit a layout position again (`laid_out`
 /// answering `Ok`), and the reap removes the tree.
 #[test]
-fn a_temporary_directory_at_an_old_layout_position_is_never_reaped() {
+fn a_temporary_directory_at_or_below_an_old_layout_position_is_never_reaped() {
     let dead = tests::dead_pid().to_string();
     for laid in [".forge/hands", ".brokkr/state/scratch"] {
         let dir = tempfile::tempdir().unwrap();
-        let tmp = dir.path().join(laid);
-        std::fs::create_dir_all(&tmp).unwrap();
-        for at in tmp.ancestors().take_while(|at| *at != dir.path()) {
-            moded(at, 0o700);
+        let root = dir.path().join(laid);
+        for tmp in [root.clone(), root.join("nested/tmp")] {
+            std::fs::create_dir_all(&tmp).unwrap();
+            for at in tmp.ancestors().take_while(|at| *at != dir.path()) {
+                moded(at, 0o700);
+            }
+            let tree = tests::unheld(&tmp, "serve", &dead);
+            let reaped = reap_dead_sessions_in(&tmp, flock);
+            let listed = list_reapable_in(&tmp, flock);
+            let why = Kept::Unadmitted(admitted::Unadmitted::Legacy(root.clone()));
+            assert_eq!(reaped.kept, [(tmp.clone(), why)]);
+            assert_eq!(reaped.removed().count(), 0);
+            listed_whole(
+                listed,
+                &tmp,
+                Kept::Unadmitted(admitted::Unadmitted::Legacy(root.clone())),
+            );
+            assert!(tree.is_dir(), "{laid}: the tree stands");
         }
-        let tree = tests::unheld(&tmp, "serve", &dead);
-        let refused = (
-            reap_dead_sessions_in(&tmp, flock),
-            list_reapable_in(&tmp, flock),
-        );
-        let why = Kept::Unadmitted(admitted::Unadmitted::Legacy(tmp.clone()));
-        kept_whole((&refused.0, refused.1), &tmp, why);
-        assert!(tree.is_dir(), "{laid}: the tree stands");
     }
 }
 

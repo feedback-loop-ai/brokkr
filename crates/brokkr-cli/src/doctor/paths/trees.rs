@@ -60,15 +60,17 @@ fn legacy_line(report: &mut Report, path: &Path, reason: &str) {
 /// uncounted (#1091 ar15, H1). Doctor only paints the verdict.
 fn report_kept(report: &mut Report, store: &Store, state: Option<sweep::Workspace<'_>>) {
     match sweep::kept_in(store, state) {
-        Ok(kept) => {
-            for kept in kept {
-                match kept.is_legacy() {
-                    true => legacy_line(report, kept.path(), &kept.reason()),
-                    false => kept_line(report, kept.path(), &kept.reason()),
-                }
-            }
-        }
+        Ok(kept) => kept
+            .into_iter()
+            .for_each(|kept| kept_warning(report, &kept)),
         Err(error) => report.warn("tree", format!("kept trees not read: {error}")),
+    }
+}
+
+fn kept_warning(report: &mut Report, kept: &sweep::Kept) {
+    match kept.is_legacy() {
+        true => legacy_line(report, kept.path(), &kept.reason()),
+        false => kept_line(report, kept.path(), &kept.reason()),
     }
 }
 

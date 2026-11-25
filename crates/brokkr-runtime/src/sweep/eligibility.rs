@@ -317,6 +317,17 @@ fn verdict(
         let reason = KeptReason::Legacy(LegacyReason::Row);
         return Verdict::Kept { path, reason };
     }
+    keyed_verdict(row, path, roots, facts, device_of)
+}
+
+/// Decide a row after rejecting old worktree positions by name.
+fn keyed_verdict(
+    row: SeatTree,
+    path: PathBuf,
+    roots: &HashMap<String, Option<PathBuf>>,
+    facts: &Facts,
+    device_of: &impl Fn(&Path, u64) -> u64,
+) -> Verdict {
     let same_root =
         roots.get(&row.run_id).and_then(|root| root.as_deref()) == Some(row.root.as_path());
     let presence = match shaped(&row, same_root, device_of) {

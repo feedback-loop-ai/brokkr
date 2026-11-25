@@ -56,7 +56,8 @@ pub(super) fn report_database(
 /// (#1091 ar15, H1). A workspace whose layout cannot be read lists none:
 /// the folder lines already say why.
 pub(super) fn report_legacy(report: &mut Report, workspace: &Path) {
-    let state = brokkr_runtime::places::run_state(workspace);
+    let state = brokkr_runtime::places::run_state(workspace)
+        .or_else(|refused| crate::verbs::sweep::refused_legacy_state(&refused).ok_or(refused));
     trees::report_legacy(report, state.as_deref().unwrap_or(workspace));
 }
 

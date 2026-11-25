@@ -1588,10 +1588,13 @@ fn a_relative_or_non_utf8_tmpdir_refuses_the_hands_half() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = journal(dir.path());
     let cases: [(OsString, KeptReason); 2] = [
-        (OsString::from("relative/tmp"), KeptReason::TmpdirRelative),
+        (
+            OsString::from("relative/tmp"),
+            KeptReason::Tmpdir(TmpdirReason::Relative),
+        ),
         (
             OsString::from_vec(b"/tmp/brokkr-not-utf8-\xff".to_vec()),
-            KeptReason::TmpdirNotUtf8,
+            KeptReason::Tmpdir(TmpdirReason::NotUtf8),
         ),
     ];
     for (value, reason) in cases {
@@ -1603,10 +1606,13 @@ fn a_relative_or_non_utf8_tmpdir_refuses_the_hands_half() {
         assert!(plan.kept().is_empty());
         let said = plan.lines_with(safe, true);
         assert!(said.contains("sweep: hands trees kept: "), "{said}");
-        if matches!(reason, KeptReason::TmpdirRelative) {
+        if matches!(reason, KeptReason::Tmpdir(TmpdirReason::Relative)) {
             let held = crate::dispatch::take_dispatch(&mut store).unwrap().unwrap();
             let swept = pass(&mut store, &held).unwrap();
-            assert_eq!(swept.hands, Some(KeptReason::TmpdirRelative));
+            assert_eq!(
+                swept.hands,
+                Some(KeptReason::Tmpdir(TmpdirReason::Relative))
+            );
             assert!(swept.removed().is_empty());
         }
         drop(env);
@@ -1692,8 +1698,8 @@ fn every_kept_reason_has_words() {
         KeptReason::Shape(ShapeReason::ForeignFilesystem),
         KeptReason::RunCannotBeRead,
         KeptReason::RunDoesNotFold,
-        KeptReason::TmpdirRelative,
-        KeptReason::TmpdirNotUtf8,
+        KeptReason::Tmpdir(TmpdirReason::Relative),
+        KeptReason::Tmpdir(TmpdirReason::NotUtf8),
         KeptReason::Held(HeldReason::RunNotEnded),
         KeptReason::Held(HeldReason::LateEvent),
         KeptReason::Held(HeldReason::Vanished),

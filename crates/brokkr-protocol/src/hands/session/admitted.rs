@@ -292,6 +292,7 @@ pub(super) fn listing(
 /// calls ([`laid_out`], #1091 ar15, H1): it is kept whole, and the sweep
 /// and doctor list such trees for the operator ([`super::legacy_trees`]).
 pub(super) fn temporary(tmp: &Path) -> Result<Option<OwnedFd>, super::Kept> {
+    laid_out(tmp).map_err(super::Kept::Unadmitted)?;
     let untrusted = super::Kept::Untrusted;
     let Some((held, stat, up_stat)) = reached(tmp).map_err(untrusted)? else {
         return Ok(None);
@@ -299,7 +300,6 @@ pub(super) fn temporary(tmp: &Path) -> Result<Option<OwnedFd>, super::Kept> {
     let up = tmp.parent().unwrap_or(tmp);
     shared_above(&up_stat, up).map_err(untrusted)?;
     shared(&stat, tmp).map_err(untrusted)?;
-    laid_out(tmp).map_err(super::Kept::Unadmitted)?;
     Ok(Some(held))
 }
 
@@ -330,18 +330,45 @@ fn reached(tmp: &Path) -> Result<Option<Reached>, Unadmitted> {
     Ok(Some((held, stat, up_stat)))
 }
 
-/// A temporary directory `tmp` at an old layout position, a run state's
-/// [`SESSIONS`] or [`SEAT_SCRATCH`] below a library's `.forge` or an
-/// adopter's `.brokkr/state` ([`super::opener::layout_of`]), refused
-/// ([`Unadmitted::Legacy`], #1091 ar15, H1): the engine never reaps or
-/// counts a tree in a worktree. Anywhere else it is no run state's root,
-/// and [`shared`]'s judgement is the whole.
+/// Refuse TMPDIR at or below a legacy tree before reaching any component.
 fn laid_out(tmp: &Path) -> Result<(), Unadmitted> {
-    let state = tmp.parent().unwrap_or(tmp);
-    let named = |name: &OsStr| name == SESSIONS || name == SEAT_SCRATCH;
-    match tmp.file_name().is_some_and(named) && super::opener::layout_of(state).is_some() {
-        true => Err(Unadmitted::Legacy(tmp.to_path_buf())),
-        false => Ok(()),
+    let legacy = tmp.ancestors().find(|at| {
+        let state = at.parent().unwrap_or(at);
+        let named = |name: &OsStr| name == SESSIONS || name == SEAT_SCRATCH;
+        at.file_name().is_some_and(named) && super::opener::layout_of(state).is_some()
+    });
+    match legacy {
+        Some(root) => Err(Unadmitted::Legacy(root.to_path_buf())),
+        None => Ok(()),
+    }
+}
+
+/// A typed reason from the hands reaper, kept whole until display.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReapCause(std::sync::Arc<super::Kept>);
+
+impl ReapCause {
+    /// The old worktree layout root when that is why the reaper refused.
+    pub fn legacy_root(&self) -> Option<&Path> {
+        if let super::Kept::Unadmitted(Unadmitted::Legacy(root)) = self.0.as_ref() {
+            return Some(root);
+        }
+        None
+    }
+}
+
+impl std::fmt::Display for ReapCause {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl super::Reaped {
+    /// Consume this report to keep the causes typed for the caller.
+    pub fn into_kept(self) -> impl Iterator<Item = (PathBuf, ReapCause)> {
+        self.kept
+            .into_iter()
+            .map(|(path, why)| (path, ReapCause(std::sync::Arc::new(why))))
     }
 }
 

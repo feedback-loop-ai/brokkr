@@ -411,6 +411,46 @@ fn serve_and_exec_each_place_a_session_at_their_sealed_key() {
     assert_eq!(beside, [artifacts]);
 }
 
+#[test]
+fn sweep_and_doctor_list_a_linked_adopter_folder_without_reading_through_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let repo = repository(&root, "/.brokkr/\n", &[]);
+    let outside = root.join("outside/state/scratch");
+    std::fs::create_dir_all(&outside).unwrap();
+    let data = outside.join("preserved");
+    std::fs::write(&data, b"legacy data").unwrap();
+    let link = repo.join(".brokkr");
+    std::os::unix::fs::symlink("../outside", &link).unwrap();
+    let home = home_in(&root);
+    let db = root.join("journal.db");
+    drop(brokkr_store::Store::open(&db).unwrap());
+    let reason = "a link on the chain of an old layout position, so nothing through it is read";
+
+    for args in [&["sweep"][..], &["sweep", "--dry-run"], &["doctor"]] {
+        let mut command = Command::new(brokkr_bin());
+        command
+            .current_dir(&repo)
+            .env("HOME", &home)
+            .args(args)
+            .arg("--db")
+            .arg(&db);
+        let result = own_git_rules(&mut command, &root).output().unwrap();
+        let said = String::from_utf8(result.stdout).unwrap();
+        let expected = match args[0] {
+            "doctor" => format!("warn     tree: {}: kept: {reason}", link.display()),
+            "sweep" => format!("sweep: kept {}: {reason}", link.display()),
+            _ => unreachable!(),
+        };
+        assert!(
+            said.lines().any(|line| line == expected),
+            "{args:?}: {said}"
+        );
+        assert_eq!(std::fs::read(&data).unwrap(), b"legacy data");
+        assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("../outside"));
+    }
+}
+
 /// #415, both halves: a SIGKILLed server leaves its tree, and the next
 /// start reaps it while a live server's tree stays; SIGTERM ends a server
 /// that removes its own tree on the way out.

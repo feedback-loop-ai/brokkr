@@ -10,7 +10,7 @@ use std::process::ExitCode;
 
 use anyhow::{anyhow, Result};
 use brokkr_protocol::hands::Keyed;
-use brokkr_runtime::places::PlacesError;
+use brokkr_runtime::places::{PlacesError, FOLDER, STATE};
 use brokkr_runtime::sweep::{self as sweep_run, SweepError};
 
 use crate::cli_args::SweepArgs;
@@ -23,8 +23,8 @@ pub(crate) fn sweep(
     SweepArgs { dry, journal }: SweepArgs,
     out: &mut impl Write,
 ) -> Result<ExitCode> {
+    let local = report_workspace(workspace, out)?;
     let db = journal.journal(workspace)?;
-    let local = workspace_state(workspace)?;
     let state = local
         .as_ref()
         .map(|(state, keyed)| (state.as_path(), keyed));
@@ -54,6 +54,25 @@ pub(crate) fn sweep(
     };
     out.write_all(report.lines_with(safe, dry).as_bytes())?;
     Ok(Exit::Completed.into())
+}
+
+/// Report a legacy link even when that link invalidates layout discovery
+/// and the sweep cannot open a journal.
+fn report_workspace(workspace: &Path, out: &mut impl Write) -> Result<Option<(PathBuf, Keyed)>> {
+    let found = workspace_state(workspace);
+    if let Some(state) = found.as_ref().err().and_then(refused_legacy_state) {
+        out.write_all(sweep_run::legacy_lines_with(&state, safe).as_bytes())?;
+    }
+    found.map_err(Into::into)
+}
+
+/// A root whose adopter folder refused is still a name for the legacy
+/// listing. The opener decides whether that component is a link.
+pub(crate) fn refused_legacy_state(refused: &PlacesError) -> Option<PathBuf> {
+    if let PlacesError::NotADirectory { root } = refused {
+        return Some(root.join(FOLDER).join(STATE));
+    }
+    None
 }
 
 /// The invoking workspace's run state and its keyed root, whichever
