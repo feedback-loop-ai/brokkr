@@ -502,6 +502,7 @@ pub(super) fn shown_elsewhere(
     mount: u64,
     canonical: &Path,
 ) -> Result<Vec<Record>, Unprotected> {
+    use super::namespace::mountinfo::mounts_at_or_below;
     use super::namespace::sources::{host::aliases, host::records, LIMITS};
     let unmapped = Unprotected::Unmapped(canonical.to_path_buf());
     let Ok(records) = records(table, LIMITS.mounts) else {
@@ -512,8 +513,7 @@ pub(super) fn shown_elsewhere(
     let Some((own, rest)) = held else {
         return Err(unmapped);
     };
-    let nested = (records.iter()).filter(|record| record.id != own.id);
-    let nested = nested.filter(|record| record.point.starts_with(canonical));
+    let nested = mounts_at_or_below(&records, canonical).filter(|record| record.id != own.id);
     let parts = std::iter::once((own, own.root.join(rest)))
         .chain(nested.map(|record| (record, record.root.clone())));
     for (record, part) in parts {

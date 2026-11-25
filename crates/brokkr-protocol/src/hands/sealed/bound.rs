@@ -9,9 +9,11 @@
 //! mount: the filesystem's device, and the mount's root joined with the way
 //! below its mount point. A source on the root's filesystem whose place
 //! lies inside `run-states`, or on the chain from that filesystem's root
-//! to `run-states`, is refused ([`Bound::Inside`]); a mount table that
-//! cannot be read, or that does not place a source or the root, refuses
-//! too ([`Bound::Unmapped`]), never admits.
+//! to `run-states`, is refused ([`Bound::Inside`]). Bubblewrap binds
+//! recursively, so the same judgment applies to the filesystem root of
+//! every record mounted at or below a writable source. A table that cannot
+//! be read or place a source or the protected root refuses too
+//! ([`Bound::Unmapped`]).
 //!
 //! Off Linux nothing here runs: no box is a bubblewrap namespace built from
 //! bind mounts, and the host has no bind mount to alias the root, so the
@@ -19,7 +21,9 @@
 
 use std::path::{Path, PathBuf};
 
-use super::super::namespace::mountinfo::{records, Contained, Record, MOUNT_RECORDS};
+use super::super::namespace::mountinfo::{
+    mounts_at_or_below, records, Contained, Record, MOUNT_RECORDS,
+};
 
 /// Where an object stands within its filesystem: the filesystem's device,
 /// as the mount table numbers it, and the way from that filesystem's root.
@@ -75,14 +79,14 @@ impl From<Bound> for std::io::Error {
 /// filesystem and the source's place lies inside the root's, or holds it.
 pub(super) fn judged(
     source: &Path,
-    at: &Place,
+    (dev, within): ((u32, u32), &Path),
     (root, place): (&Path, &Place),
 ) -> Result<(), Bound> {
-    let near = at.within.starts_with(&place.within) || place.within.starts_with(&at.within);
-    match at.dev == place.dev && near {
+    let near = within.starts_with(&place.within) || place.within.starts_with(within);
+    match dev == place.dev && near {
         true => Err(Bound::Inside {
             view: source.to_path_buf(),
-            within: at.within.clone(),
+            within: within.to_path_buf(),
             root: root.to_path_buf(),
         }),
         false => Ok(()),
@@ -127,15 +131,19 @@ impl Mounted {
     }
 
     /// Refuse the writable source `source`, on the mount `mount`, where
-    /// the table places it inside the root or on its chain, or does not
-    /// place it.
+    /// the source or any mount at or below it shows the protected root's
+    /// inside or chain. A source the table does not place also refuses.
     pub(in crate::hands) fn refuse(&self, source: &Path, mount: Contained) -> Result<(), Bound> {
         let unmapped = |cause| Bound::Unmapped {
             at: source.to_path_buf(),
             cause,
         };
         let at = placed(&self.records, mount, source).map_err(unmapped)?;
-        judged(source, &at, (&self.root, &self.place))
+        let root = (self.root.as_path(), &self.place);
+        judged(source, (at.dev, &at.within), root).and_then(|()| {
+            mounts_at_or_below(&self.records, source)
+                .try_for_each(|record| judged(source, (record.dev, &record.root), root))
+        })
     }
 }
 

@@ -23,7 +23,7 @@ fn place(dev: (u32, u32), within: &str) -> Place {
 #[test]
 fn a_source_placed_inside_the_root_or_on_its_chain_is_refused() {
     let root = (Path::new(ROOT), &place((8, 1), ROOT));
-    let judge = |at: &Place| judged(Path::new("/srv/view"), at, root);
+    let judge = |at: &Place| judged(Path::new("/srv/view"), (at.dev, &at.within), root);
     let inside = |within: &str| Bound::Inside {
         view: PathBuf::from("/srv/view"),
         within: PathBuf::from(within),
@@ -96,6 +96,42 @@ fn a_bind_of_the_roots_inside_is_refused_and_an_unrelated_bind_admitted() {
     assert_eq!(refuse("/srv/src", 4), Ok(()));
     assert_eq!(refuse("/data", 5), Ok(()));
     assert_eq!(refuse("/home/u/src", 1), Ok(()));
+}
+
+/// A source on the base mount is admitted alone. Each recursive mount
+/// must then pass the same judgment, including at the source itself.
+#[test]
+fn a_recursive_bind_judges_every_mount_at_or_below_the_source() {
+    let source = Path::new("/srv/view");
+    let standing = (Path::new("/home/u"), Contained::Mount(1));
+    let check = |table: &str| {
+        let mounted = Mounted::of_table(Path::new(ROOT), standing, Ok(table.into())).unwrap();
+        mounted.refuse(source, Contained::Mount(1))
+    };
+    assert_eq!(check(PLANTED), Ok(()));
+    let scratch = format!("{ROOT}/k/scratch");
+    for (point, dev, within, refused) in [
+        ("/srv/view/sub", "8:1", scratch.as_str(), true),
+        ("/srv/view/sub", "8:1", ROOT, true),
+        ("/srv/view/sub", "8:1", "/home/u", true),
+        ("/srv/view/sub", "8:1", "/home/u/src", false),
+        ("/srv/view/sub", "8:2", scratch.as_str(), false),
+        ("/srv/view/sub/deep", "8:1", scratch.as_str(), true),
+        ("/srv/view", "8:1", scratch.as_str(), true),
+        ("/srv/view-other/sub", "8:1", scratch.as_str(), false),
+    ] {
+        let table = format!("{PLANTED}6 1 {dev} {within} {point} rw - ext4 /dev/sda rw\n");
+        let inside = Bound::Inside {
+            view: source.to_path_buf(),
+            within: PathBuf::from(within),
+            root: PathBuf::from(ROOT),
+        };
+        assert_eq!(
+            check(&table),
+            if refused { Err(inside) } else { Ok(()) },
+            "{point} {dev} {within}"
+        );
+    }
 }
 
 /// #1091 ar15, H2: a mount table that cannot be read or does not parse,

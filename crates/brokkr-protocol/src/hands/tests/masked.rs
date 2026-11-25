@@ -854,3 +854,43 @@ fn an_unreadable_mount_table_refuses_every_box_before_spawn() {
     let built = fixture.build(&home.join("absent"));
     assert_eq!(built.map(|_| ()).map_err(|cause| cause.to_string()), Ok(()));
 }
+
+#[test]
+fn recursive_mounts_in_generated_views_and_rw_binds_refuse_before_spawn() {
+    use crate::hands::evidence::contained;
+    use crate::hands::namespace::mountinfo::Contained;
+    use crate::hands::sealed::{Bound, MOUNT_TABLE};
+
+    let fixture = ProtectedViews::new();
+    let cache = fixture.home.join(".cache");
+    let root = fixture.home.join(".local/state/brokkr/run-states");
+    let within = fixture.keyed.path().join("scratch");
+    let Contained::Mount(id) = contained(&root) else {
+        panic!("the protected root's mount must be named");
+    };
+    for view in [&fixture.work, &cache] {
+        let point = view.join("sub");
+        let table = format!(
+            "{id} 0 8:1 / / rw - ext4 /dev/sda1 rw\n\
+             {} {id} 8:1 {} {} rw - ext4 /dev/sda1 rw\n",
+            id + 1,
+            within.display(),
+            point.display(),
+        );
+        MOUNT_TABLE.set(Some(Ok(table.into_bytes())));
+        let refused = fixture
+            .build(&cache)
+            .expect_err("box built with a protected submount");
+        let refused = refused
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<Bound>());
+        assert_eq!(
+            refused,
+            Some(&Bound::Inside {
+                view: view.clone(),
+                within: within.clone(),
+                root: root.clone(),
+            }),
+        );
+    }
+}

@@ -3,7 +3,7 @@
 use std::ffi::OsString;
 use std::io::ErrorKind;
 use std::os::unix::ffi::OsStringExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use crate::broker::Refusal;
 
@@ -36,6 +36,16 @@ pub(in crate::hands) struct Record {
     pub(in crate::hands) filesystem: OsString,
     pub(in crate::hands) source: OsString,
     pub(in crate::hands) supers: Vec<Vec<u8>>,
+}
+
+/// Every mount whose point is at or below the canonical path `source`.
+pub(in crate::hands) fn mounts_at_or_below<'a>(
+    records: &'a [Record],
+    source: &'a Path,
+) -> impl Iterator<Item = &'a Record> {
+    records
+        .iter()
+        .filter(move |record| record.point.starts_with(source))
 }
 
 /// The local filesystems whose identity the observer proves; overlay,
