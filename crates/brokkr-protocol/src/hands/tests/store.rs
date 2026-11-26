@@ -539,7 +539,8 @@ fn every_mount_the_box_makes_is_the_store_s_description_in_order() {
     assert_eq!(emitted(&argv), steps, "{argv:?}");
     let protected = Protected::observe(&stored.artifacts, work).unwrap();
     let artifacts = (protected.held(), protected.ancestors());
-    let hidden = Hidden::observe(spec, reach, (work, Some(&bundle)), artifacts).unwrap();
+    let homed = (reach, reach.home().unwrap());
+    let hidden = Hidden::observe(spec, homed, (work, Some(&bundle)), artifacts).unwrap();
     let canonical = |at: &Path| std::fs::canonicalize(at).unwrap_or(at.to_path_buf());
     let described: Vec<(Held, PathBuf, String)> = (hidden.mounts().iter())
         .map(|mount| (mount.held, mount.host.clone(), namespace_path(&mount.shown)))

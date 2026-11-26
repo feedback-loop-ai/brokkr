@@ -91,7 +91,7 @@ impl Workspace<'_> {
             bundle_root,
             ..
         } = *self;
-        let (workdir, mut namespace, mut protected, private) = self.opened()?;
+        let ((workdir, home), mut namespace, mut protected, private) = self.opened()?;
         let worktree = sealed.worktree();
         namespace.mount(Mount::Bind, worktree, &namespace_path(&workdir));
         if let Some(bundle_root) = bundle_root {
@@ -110,13 +110,14 @@ impl Workspace<'_> {
         // them (#1091 ar10, M1).
         let masked = self.masks.masked(self.artifacts)?;
         let held = (&mut protected, &masked);
-        let views = sealed::mount_binds(&mut namespace, held, spec, sealed, seen, writes)?;
+        let reach = (sealed, home.as_path());
+        let views = sealed::mount_binds(&mut namespace, held, spec, reach, seen, writes)?;
         // U8a: a root the worktree holds read-only, after every writable
         // mount; one outside every writable mount is never mounted at all.
         if let Some(root) = protected.held() {
             namespace.mount_in_place(Mount::RoBind, root);
         }
-        for (key, value) in box_environment(spec, sealed.home()) {
+        for (key, value) in box_environment(spec, views.home()) {
             namespace.setenv(key, &value);
         }
         for (key, value) in self.identity {
@@ -125,12 +126,15 @@ impl Workspace<'_> {
         self.finished(namespace, &protected, &views, (&workdir, private), command)
     }
 
-    /// The box as it opens: its workdir as an absolute path, its namespace
+    /// The box as it opens: its workdir as an absolute path beside the
+    /// absolute HOME its reach was confirmed under (#1091 ar17, L4), its namespace
     /// with the identity and the private home and tmp mounted first, the
     /// evidence it protects observed before any other mount (U8a, U8a2c),
     /// and the private home and tmp the walk opened, each by its host path,
     /// for the box to mount from those very descriptors (#1091 ar3).
-    fn opened(&self) -> std::io::Result<(PathBuf, Namespace, evidence::Protected, Private)> {
+    fn opened(
+        &self,
+    ) -> std::io::Result<((PathBuf, PathBuf), Namespace, evidence::Protected, Private)> {
         let Workspace {
             spec,
             sealed,
@@ -168,7 +172,7 @@ impl Workspace<'_> {
         // mount and never authored; no writable mount may alias it.
         let mut protected = evidence::Protected::observe(self.artifacts, &workdir)?;
         // U8a2c: the reach sealed for the box, observed again before any mount.
-        sealed.confirm(spec, &workdir)?;
+        let sealed_home = sealed.confirm(spec, &workdir)?.to_path_buf();
         for private in [&private_home, &private_tmp] {
             protected.exclude(private)?;
         }
@@ -181,7 +185,7 @@ impl Workspace<'_> {
         namespace.private_tmp(&private_tmp);
         let dirs = [("home", private_home, home), ("tmp", private_tmp, tmp)];
         let private = Private { dirs, files: etc };
-        Ok((workdir, namespace, protected, private))
+        Ok(((workdir, sealed_home), namespace, protected, private))
     }
 
     /// The box made final: what was observed is observed again as the argv

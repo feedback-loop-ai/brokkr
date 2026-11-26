@@ -113,7 +113,7 @@ fn both_hands_verbs_preserve_typed_missing_home_and_key() {
     std::fs::create_dir(&workdir).unwrap();
     let reach = reach(&workdir);
     for (field, expected) in [
-        ("home", Rootless::Homeless(None)),
+        ("home", Rootless::Homeless),
         ("run_state", Rootless::Keyless),
     ] {
         let mut sealed: serde_json::Value = serde_json::from_str(&reach).unwrap();

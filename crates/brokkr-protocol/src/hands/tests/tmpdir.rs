@@ -688,20 +688,22 @@ fn launched_in(work: &Path) {
     );
 }
 
-/// A bind whose spelling expands to no absolute path, under an empty HOME,
-/// has no destination in the box, and is refused with its own words.
+/// A bind whose spelling expands to no absolute path has no destination in
+/// the box, and is refused with its own words. An empty HOME no longer
+/// reaches it: that reach refuses first, typed (#1091 ar17, L4), so the
+/// relative destination is spelled so here, under the absolute HOME.
 #[test]
 fn a_bind_that_expands_to_no_absolute_destination_is_refused() {
-    let refused = bound(&one_bind("~/tools", BindMode::Ro), Some(Path::new("")));
+    let refused = bound(&one_bind("tools", BindMode::Ro), None);
     let at = PathBuf::from("tools");
     let expected = BindRefused::Relative {
-        bind: "~/tools".to_string(),
+        bind: "tools".to_string(),
         at,
     };
     assert_eq!(refused, Err(expected.clone()));
     assert_eq!(
         expected.to_string(),
-        "hands.binds entry '~/tools' expands to 'tools', which is not an absolute path"
+        "hands.binds entry 'tools' expands to 'tools', which is not an absolute path"
     );
 }
 

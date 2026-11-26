@@ -542,12 +542,13 @@ fn a_reach_names_its_run_states_root_only_by_its_sealed_key() {
     assert!(!wire.contains("run_state"), "{wire}");
     let relative = seal(&spec, Path::new("h"), &work, &GitFacts::default(), None);
     let homeless = relative.for_run_state(key).keyed();
-    assert_eq!(homeless, Err(Rootless::Homeless(Some("h".into()))));
+    assert_eq!(homeless, Err(Rootless::Relative("h".into())));
     let identity = crate::broker::Refusal::Identity;
     assert_eq!(
         [
             Rootless::Keyless.to_string(),
-            Rootless::Homeless(Some("h".into())).to_string()
+            Rootless::Relative("h".into()).to_string(),
+            Rootless::Homeless.to_string(),
         ],
         [
             format!(
@@ -558,8 +559,49 @@ fn a_reach_names_its_run_states_root_only_by_its_sealed_key() {
                 "{identity}: the box's reach seals no absolute HOME ('h'), so no run state's root \
                  stands under it"
             ),
+            format!(
+                "{identity}: the box's reach seals no absolute HOME (''), so no run state's root \
+                 stands under it"
+            ),
         ]
     );
+}
+
+/// #1091 ar17, L4: a reach that seals no HOME, or one that is not
+/// absolute, reaches no reader of the HOME. The box refuses it, typed, at
+/// its first confirmation ([`Sealed::confirm`]), before its binds'
+/// destinations, the store's observation, the protected root's views and
+/// mounts or its environment read one; those take the HOME it confirmed
+/// by type. The re-observation admission runs names its worktree, as one
+/// that never rechecks clean. The same reach under its absolute HOME
+/// builds. Removal controls: `Sealed::confirm` reading the HOME as
+/// `self.home().unwrap_or(Path::new(""))` refuses the HOME-less box by
+/// another cause than `Drifted::Rootless`; `drifted` re-observing it under
+/// the empty path answers `None`.
+#[test]
+fn a_reach_without_an_absolute_home_refuses_before_any_reader_of_it() {
+    use super::super::Rootless;
+    let (_dir, root, work) = fixture();
+    let (_, spec) = tools_bound(&root);
+    let home = root.join("home");
+    std::fs::create_dir(&home).unwrap();
+    let dir = root.join("box");
+    std::fs::create_dir(&dir).unwrap();
+    assert!(built(&spec, &work, &sealed(&spec, &work, &home), &dir).is_ok());
+    for (spelled, refused) in [
+        ("", Rootless::Homeless),
+        ("h", Rootless::Relative("h".into())),
+    ] {
+        let reach = sealed(&spec, &work, Path::new(spelled));
+        let built = built(&spec, &work, &reach, &dir);
+        assert_eq!(drifted_of(built), Drifted::Rootless(refused), "{spelled:?}");
+        assert_eq!(
+            super::super::drifted(&reach, &spec, &work),
+            Some(work.clone())
+        );
+    }
+    let under = sealed(&spec, &work, &home);
+    assert_eq!(super::super::drifted(&under, &spec, &work), None);
 }
 
 #[test]
@@ -571,5 +613,5 @@ fn an_empty_home_on_the_wire_round_trips_as_typed_absence() {
     assert_eq!(wire["home"].as_str(), Some(""));
     let read: Sealed = serde_json::from_value(wire).unwrap();
     assert_eq!(read, keyed);
-    assert_eq!(read.keyed(), Err(Rootless::Homeless(None)));
+    assert_eq!(read.keyed(), Err(Rootless::Homeless));
 }

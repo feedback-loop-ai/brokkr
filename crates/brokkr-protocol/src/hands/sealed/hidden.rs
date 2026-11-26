@@ -220,18 +220,19 @@ thread_local! {
 }
 
 impl Hidden {
-    /// Observe the store `sealed` seals for a box of `spec` seen at
+    /// Observe the store the `reach` seals, beside the absolute HOME it
+    /// was confirmed under (#1091 ar17, L4), for a box of `spec` seen at
     /// `workdir` and handed `bundle`, beside the artifact root `held` and
     /// the `chain` of folders the worktree holds above it (U8a). A store
     /// the root holds refuses: the root is mounted read-only after the
     /// hide, so its mount would show the store again (ruling 9).
     pub(in crate::hands) fn observe(
         spec: &HandsSpec,
-        sealed: &Sealed,
+        reach: (&Sealed, &Path),
         (workdir, bundle): (&Path, Option<&Path>),
         (held, chain): (Option<&Path>, &[PathBuf]),
     ) -> Result<Hidden, Unhidden> {
-        let observed = observe(spec, sealed, (workdir, bundle), (held, chain))?;
+        let observed = observe(spec, reach, (workdir, bundle), (held, chain))?;
         if let Some((seen, root)) = observed.seen.as_ref().zip(held) {
             let spelled = namespace_path(root);
             let mut targets = seen.targets.iter();
@@ -297,9 +298,10 @@ impl Hidden {
         spec: &HandsSpec,
         workdir: &Path,
     ) -> std::io::Result<()> {
-        sealed.confirm(spec, workdir)?;
+        let home = sealed.confirm(spec, workdir)?;
         let artifacts = (self.root.as_deref(), self.chain.as_slice());
-        let again = observe(spec, sealed, (workdir, self.bundle.as_deref()), artifacts)?;
+        let seen = (workdir, self.bundle.as_deref());
+        let again = observe(spec, (sealed, home), seen, artifacts)?;
         let place = sealed.store().unwrap_or(Path::new(""));
         (again == self.observed)
             .then_some(())
@@ -336,11 +338,11 @@ impl Hidden {
 /// [`present`], [`judged`], [`pinned`] or [`placed`] needs.
 fn observe(
     spec: &HandsSpec,
-    sealed: &Sealed,
+    (sealed, home): (&Sealed, &Path),
     seen: (&Path, Option<&Path>),
     (root, chain): (Option<&Path>, &[PathBuf]),
 ) -> Result<Observed, Unhidden> {
-    let mounts = mounted(spec, sealed, seen);
+    let mounts = mounted(spec, (sealed, home), seen);
     let worktree = sealed.worktree();
     let chained = chain.iter().map(|at| Mounted {
         host: worktree.join(at.strip_prefix(seen.0).unwrap_or(at)),
@@ -416,7 +418,7 @@ fn present<'s>(store: Option<&'s Store>, mounts: &[Mounted]) -> Result<Option<&'
 /// never seals a store in, before the worktree.
 fn mounted(
     spec: &HandsSpec,
-    sealed: &Sealed,
+    (sealed, home): (&Sealed, &Path),
     (workdir, bundle): (&Path, Option<&Path>),
 ) -> Vec<Mounted> {
     let worktree = sealed.worktree();
@@ -440,7 +442,7 @@ fn mounted(
     let binds = spec.binds.iter().zip(&sealed.binds).enumerate();
     mounted.extend(binds.map(|(index, (bind, source))| Mounted {
         host: source.path.clone(),
-        shown: expand_home(&bind.path, sealed.home()),
+        shown: expand_home(&bind.path, home),
         held: match bind.mode {
             BindMode::Rw => Held::Writable,
             BindMode::Ro => Held::ReadOnly,

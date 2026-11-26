@@ -122,13 +122,20 @@ pub enum Rootless {
         Refusal::Identity
     )]
     Keyless,
+    /// The reach seals no HOME at all.
+    #[error(
+        "{}: the box's reach seals no absolute HOME (''), so no run state's root stands under it",
+        Refusal::Identity
+    )]
+    Homeless,
+    /// The reach seals a HOME that is not absolute.
     #[error(
         "{}: the box's reach seals no absolute HOME ('{}'), so no run state's root stands \
          under it",
         Refusal::Identity,
-        .0.as_deref().unwrap_or(Path::new("")).display()
+        .0.display()
     )]
-    Homeless(Option<PathBuf>),
+    Relative(PathBuf),
 }
 
 /// The worktree's Git directory and Git common directory, as sealed.
@@ -175,6 +182,10 @@ pub(super) enum Drifted {
         .0.display()
     )]
     Unheld(PathBuf),
+    /// The reach seals no absolute HOME its binds' `~/` and the protected
+    /// run-state root stand under (#1091 ar17, L4).
+    #[error(transparent)]
+    Rootless(#[from] Rootless),
 }
 
 #[cfg(test)]
@@ -226,15 +237,30 @@ pub fn seal(
 /// was sealed (`spec`'s binds under its HOME, the Git directories Git names
 /// in `workdir`), no longer resolves as sealed: the one sealed in its
 /// place, or, where only the observation names a path there, that one;
-/// none where every one resolves as sealed.
+/// none where every one resolves as sealed. A reach that seals no absolute
+/// HOME cannot be observed again under it, so it never rechecks clean: its
+/// worktree is the one named (#1091 ar17, L4).
 pub fn drifted(sealed: &Sealed, spec: &HandsSpec, workdir: &Path) -> Option<PathBuf> {
+    match sealed.absolute_home() {
+        Ok(home) => drifted_under(sealed, home, spec, workdir),
+        Err(_) => Some(sealed.worktree().to_path_buf()),
+    }
+}
+
+/// [`drifted`] for a reach whose sealed HOME is `home`.
+fn drifted_under(
+    sealed: &Sealed,
+    home: &Path,
+    spec: &HandsSpec,
+    workdir: &Path,
+) -> Option<PathBuf> {
     let (git_dir, common_dir) = git_dirs(workdir);
     let git = GitFacts {
         git_dir,
         common_dir,
         identity: Vec::new(),
     };
-    let now = seal(spec, sealed.home(), workdir, &git, None);
+    let now = seal(spec, home, workdir, &git, None);
     let (was, now) = (sealed.sources(), now.sources());
     let at = (0..was.len().max(now.len())).find(|&at| was.get(at) != now.get(at))?;
     let moved = was.get(at).or(now.get(at));
@@ -251,23 +277,36 @@ pub fn sealed_store(sealed: &Sealed) -> Option<&Path> {
 
 impl Sealed {
     /// Refuse a box of `spec` in `workdir` this reach does not seal, or
-    /// whose reach no longer resolves as sealed ([`drifted`]).
-    pub(super) fn confirm(&self, spec: &HandsSpec, workdir: &Path) -> Result<(), Drifted> {
+    /// whose reach no longer resolves as sealed ([`drifted`]), or that
+    /// seals no absolute HOME ([`Drifted::Rootless`]); the HOME it is
+    /// confirmed under, the one every later step of the box reads.
+    pub(super) fn confirm(&self, spec: &HandsSpec, workdir: &Path) -> Result<&Path, Drifted> {
         let covered = self.worktree.identity.is_some() & (self.binds.len() == spec.binds.len());
         covered.then_some(()).ok_or(Drifted::Unsealed)?;
-        if let Some(moved) = drifted(self, spec, workdir) {
+        let home = self.absolute_home()?;
+        if let Some(moved) = drifted_under(self, home, spec, workdir) {
             return Err(Drifted::Moved(moved));
         }
         #[cfg(test)]
         if let Some(step) = CONFIRMED.with_borrow_mut(Option::take) {
             step();
         }
-        Ok(())
+        Ok(home)
     }
 
-    /// The HOME the binds' `~/` named: the engine's.
-    pub(super) fn home(&self) -> &Path {
-        self.home.as_deref().unwrap_or(Path::new(""))
+    /// The HOME the binds' `~/` named, the engine's, where one is sealed.
+    pub(super) fn home(&self) -> Option<&Path> {
+        self.home.as_deref()
+    }
+
+    /// The sealed HOME where it is absolute, or why none is: the one
+    /// refusal every reader of the HOME takes it through (#1091 ar17, L4).
+    fn absolute_home(&self) -> Result<&Path, Rootless> {
+        match self.home() {
+            None => Err(Rootless::Homeless),
+            Some(home) if home.is_absolute() => Ok(home),
+            Some(home) => Err(Rootless::Relative(home.to_path_buf())),
+        }
     }
 
     /// This reach, sealing beside its HOME the key of the run state `key`
@@ -287,11 +326,7 @@ impl Sealed {
     /// exec box never takes its run state from its artifact root.
     pub fn keyed(&self) -> Result<Keyed, Rootless> {
         let key = self.run_state.clone().ok_or(Rootless::Keyless)?;
-        self.home
-            .as_deref()
-            .filter(|home| home.is_absolute())
-            .map(|home| Keyed::new(home, key))
-            .ok_or_else(|| Rootless::Homeless(self.home.clone()))
+        self.absolute_home().map(|home| Keyed::new(home, key))
     }
 
     /// The worktree's canonical path.
@@ -388,6 +423,8 @@ fn source(path: &Path) -> Source {
 pub(super) struct MountedViews {
     pub(super) store: hidden::Hidden,
     shown: Vec<(PathBuf, PathBuf)>,
+    /// The absolute HOME the reach was confirmed under ([`Sealed::confirm`]).
+    home: PathBuf,
 }
 
 impl MountedViews {
@@ -398,8 +435,13 @@ impl MountedViews {
         sealed: &Sealed,
     ) -> std::io::Result<Vec<(PathBuf, Option<std::os::fd::OwnedFd>)>> {
         let opened = sealed.opened()?;
-        confirm_mounts(sealed.home(), &self.shown, &opened)?;
+        confirm_mounts(&self.home, &self.shown, &opened)?;
         Ok(opened)
+    }
+
+    /// The absolute HOME the box's binds and environment stand under.
+    pub(super) fn home(&self) -> &Path {
+        &self.home
     }
 }
 
@@ -430,21 +472,22 @@ impl MountedViews {
 /// refuses first ([`Masked::alone`], #1091 ar11, R1). The writable views
 /// are every one the box generates ([`Sealed::generated`]: the worktree
 /// and an outside Git common directory, #1091 ar12, H2) and every
-/// read-write bind.
+/// read-write bind. `home` is the absolute HOME [`Sealed::confirm`]
+/// confirmed `sealed` under (#1091 ar17, L4).
 pub(super) fn mount_binds(
     namespace: &mut Namespace,
     (protected, masked): (&mut Protected, &Masked),
     spec: &HandsSpec,
-    sealed: &Sealed,
+    (sealed, home): (&Sealed, &Path),
     seen: (&Path, Option<&Path>),
     writes: OverlayWrites<'_>,
 ) -> std::io::Result<MountedViews> {
     let hosts = (spec.binds.iter())
-        .map(|bind| destinations(bind, sealed.home()))
+        .map(|bind| destinations(bind, home))
         .collect::<Result<Vec<_>, BindRefused>>()
         .map_err(std::io::Error::other)?;
     let root = (protected.held(), protected.ancestors());
-    let store = Hidden::observe(spec, sealed, seen, root)?;
+    let store = Hidden::observe(spec, (sealed, home), seen, root)?;
     store.pin_worktree(namespace);
     let binds = spec.binds.iter().zip(&sealed.binds).zip(hosts);
     let mut shown = sealed.generated(seen.0);
@@ -472,9 +515,10 @@ pub(super) fn mount_binds(
             namespace.mount(Mount::RoBind, Path::new("/dev/null"), &namespace_path(at));
         }
     }
-    shown_views(namespace, masked, sealed.home(), &shown)?;
+    shown_views(namespace, masked, home, &shown)?;
     store.hide(namespace);
-    Ok(MountedViews { store, shown })
+    let home = home.to_path_buf();
+    Ok(MountedViews { store, shown, home })
 }
 
 /// Judge and mask each writable view by its host path. Linux mount aliases
