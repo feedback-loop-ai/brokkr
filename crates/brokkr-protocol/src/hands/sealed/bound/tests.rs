@@ -5,6 +5,7 @@
 use super::*;
 
 /// The protected root, as a test's HOME names it.
+const HOME: &str = "/home/u";
 const ROOT: &str = "/home/u/.local/state/brokkr/run-states";
 
 /// A place on the device `dev` at `within`.
@@ -22,7 +23,11 @@ fn place(dev: (u32, u32), within: &str) -> Place {
 /// root's own place on 8:2, are admitted.
 #[test]
 fn a_source_placed_inside_the_root_or_on_its_chain_is_refused() {
-    let root = (Path::new(ROOT), &place((8, 1), ROOT));
+    let places = Places {
+        root: place((8, 1), ROOT),
+        chain: Vec::new(),
+    };
+    let root = (Path::new(ROOT), &places);
     let judge = |at: &Place| judged(Path::new("/srv/view"), (at.dev, &at.within), root);
     let inside = |within: &str| Bound::Inside {
         view: PathBuf::from("/srv/view"),
@@ -41,9 +46,9 @@ fn a_source_placed_inside_the_root_or_on_its_chain_is_refused() {
     assert_eq!(judge(&place((8, 2), &scratch)), Ok(()));
     assert_eq!(
         inside("/r/k").to_string(),
-        "hands box: the writable source '/srv/view' shows '/r/k' of the filesystem the engine's \
-         protected per-user root '/home/u/.local/state/brokkr/run-states' stands on, inside \
-         that root or on the way to it; no box is built with it writable"
+        "hands box: the writable source '/srv/view' shows '/r/k' in its filesystem, inside the \
+         engine's protected per-user root '/home/u/.local/state/brokkr/run-states' or on the way \
+         to it; no box is built with it writable"
     );
 }
 
@@ -62,8 +67,14 @@ const PLANTED: &str = "\
 /// The planted table with the root's deepest standing ancestor, `/home/u`,
 /// on the mount `/` (1).
 fn planted() -> Mounted {
-    let standing = (Path::new("/home/u"), Contained::Mount(1));
-    Mounted::of_table(Path::new(ROOT), standing, Ok(PLANTED.into())).unwrap()
+    on_home_mount(Ok(PLANTED.into()), Contained::Mount(1)).unwrap()
+}
+
+/// The table `table` placed with HOME the root's deepest standing ancestor
+/// and every chain directory on the one mount `mount`: the chain unbroken.
+fn on_home_mount(table: std::io::Result<Vec<u8>>, mount: Contained) -> Result<Mounted, Bound> {
+    let home = Path::new(HOME);
+    Mounted::of_table(home, Path::new(ROOT), home, table, |_| mount)
 }
 
 /// #1091 ar15, H2: a planted mount table, parsed by the one mountinfo
@@ -103,9 +114,8 @@ fn a_bind_of_the_roots_inside_is_refused_and_an_unrelated_bind_admitted() {
 #[test]
 fn a_recursive_bind_judges_every_mount_at_or_below_the_source() {
     let source = Path::new("/srv/view");
-    let standing = (Path::new("/home/u"), Contained::Mount(1));
     let check = |table: &str| {
-        let mounted = Mounted::of_table(Path::new(ROOT), standing, Ok(table.into())).unwrap();
+        let mounted = on_home_mount(Ok(table.into()), Contained::Mount(1)).unwrap();
         mounted.refuse(source, Contained::Mount(1))
     };
     assert_eq!(check(PLANTED), Ok(()));
@@ -134,26 +144,101 @@ fn a_recursive_bind_judges_every_mount_at_or_below_the_source() {
     }
 }
 
+/// #1091 ar17, H2c: each chain directory is placed by its own mount. With
+/// run-states a mount of its own on HOME's device and on another,
+/// `.local/state` a mount of its own, `.local/state/brokkr` one, and HOME
+/// on another filesystem than run-states, the writable source is admitted
+/// on its own; a record below it of a chain directory, or of run-states,
+/// on that directory's filesystem is refused, as the source and below it;
+/// an unrelated directory on either filesystem is admitted. Removal
+/// control: judge against the root's place alone (`Places::shows` without
+/// the chain), and the first case, run-states on 8:1 with a nested record
+/// of `.local/state/brokkr`, is admitted.
+#[test]
+fn a_recursive_bind_judges_each_directory_across_a_mount_crossing() {
+    let source = Path::new("/srv/view");
+    let sub = source.join("sub");
+    for (point, device, alias_device, alias) in [
+        (ROOT, "8:1", "8:1", "/home/u/.local/state/brokkr"),
+        (ROOT, "8:2", "8:1", "/home/u/.local/state/brokkr"),
+        ("/home/u/.local/state", "8:2", "8:2", "/data/state/brokkr"),
+        (
+            "/home/u/.local/state/brokkr",
+            "8:2",
+            "8:2",
+            "/data/state/run-states",
+        ),
+        (ROOT, "8:2", "8:1", HOME),
+    ] {
+        let table = format!("{PLANTED}6 1 {device} /data/state {point} rw - ext4 /dev/sda rw\n");
+        let mounted = |table: String| {
+            let mount_at = |at: &Path| {
+                if at.starts_with(point) {
+                    Contained::Mount(6)
+                } else {
+                    Contained::Mount(1)
+                }
+            };
+            let root = Path::new(ROOT);
+            Mounted::of_table(Path::new(HOME), root, root, Ok(table.into()), mount_at).unwrap()
+        };
+        let bare = Contained::Mount(1);
+        assert_eq!(mounted(table.clone()).refuse(source, bare), Ok(()));
+        let nested = |dev, within| {
+            mounted(format!(
+                "{table}7 1 {dev} {within} {} rw - ext4 /dev/sda rw\n",
+                sub.display()
+            ))
+        };
+        let inside = |view: &Path| Bound::Inside {
+            view: view.to_path_buf(),
+            within: PathBuf::from(alias),
+            root: PathBuf::from(ROOT),
+        };
+        let unsafe_view = nested(alias_device, alias);
+        assert_eq!(
+            unsafe_view.refuse(source, bare),
+            Err(inside(source)),
+            "{point} {device} {alias}"
+        );
+        assert_eq!(
+            unsafe_view.refuse(&sub, Contained::Mount(7)),
+            Err(inside(&sub))
+        );
+        assert_eq!(nested("8:1", "/home/u/src").refuse(source, bare), Ok(()));
+        assert_eq!(nested(device, "/data/other").refuse(source, bare), Ok(()));
+    }
+}
+
 /// #1091 ar15, H2: a mount table that cannot be read or does not parse,
 /// and a source or a root the kernel names no mount for, or whose mount no
 /// record holds, each refuses, typed, and never admits.
 #[test]
 fn a_mount_table_that_does_not_place_a_source_refuses() {
     let root = Path::new(ROOT);
-    let standing = (Path::new("/home/u"), Contained::Mount(1));
     let unmapped = |at: &str, cause| Bound::Unmapped {
         at: PathBuf::from(at),
         cause,
     };
     let unread = Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied));
-    let refused = Mounted::of_table(root, standing, unread).err();
+    let named = Contained::Mount(1);
+    let refused = on_home_mount(unread, named).err();
     let denied = Unmapped::Unread(std::io::ErrorKind::PermissionDenied);
     assert_eq!(refused, Some(unmapped(ROOT, denied)));
-    let refused = Mounted::of_table(root, standing, Ok(b"not a table\n".to_vec())).err();
+    let refused = on_home_mount(Ok(b"not a table\n".to_vec()), named).err();
     assert_eq!(refused, Some(unmapped(ROOT, Unmapped::Unparsed)));
-    let unnamed = (Path::new("/home/u"), Contained::Unnamed);
-    let refused = Mounted::of_table(root, unnamed, Ok(PLANTED.into())).err();
+    let refused = on_home_mount(Ok(PLANTED.into()), Contained::Unnamed).err();
     assert_eq!(refused, Some(unmapped(ROOT, Unmapped::Unnamed)));
+    let mount_at = |at: &Path| {
+        if at == root {
+            named
+        } else {
+            Contained::Mount(9)
+        }
+    };
+    let refused =
+        Mounted::of_table(Path::new(HOME), root, root, Ok(PLANTED.into()), mount_at).err();
+    assert_eq!(refused, Some(unmapped(ROOT, Unmapped::Unrecorded)));
     let mounted = planted();
     let refused = mounted.refuse(Path::new("/srv/src"), Contained::Mount(9));
     assert_eq!(refused, Err(unmapped("/srv/src", Unmapped::Unrecorded)));

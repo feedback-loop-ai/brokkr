@@ -7,12 +7,12 @@
 //! read-write bind, is placed within its filesystem by the mount the
 //! kernel names for its sealed handle and the mount table's record of that
 //! mount: the filesystem's device, and the mount's root joined with the way
-//! below its mount point. A source on the root's filesystem whose place
-//! lies inside `run-states`, or on the chain from that filesystem's root
-//! to `run-states`, is refused ([`Bound::Inside`]). Bubblewrap binds
-//! recursively, so the same judgment applies to the filesystem root of
-//! every record mounted at or below a writable source. A table that cannot
-//! be read or place a source or the protected root refuses too
+//! below its mount point. Each directory from HOME to `run-states` is
+//! placed by its own mount. A source that shows any of those directories
+//! or anything inside `run-states` is refused ([`Bound::Inside`]). Bubblewrap
+//! binds recursively, so the same judgment applies to the filesystem root
+//! of every record mounted at or below a writable source. A table that
+//! cannot be read or place a source or the protected chain refuses too
 //! ([`Bound::Unmapped`]).
 //!
 //! Off Linux nothing here runs: no box is a bubblewrap namespace built from
@@ -39,9 +39,8 @@ pub(super) struct Place {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Bound {
     #[error(
-        "hands box: the writable source '{}' shows '{}' of the filesystem the engine's \
-         protected per-user root '{}' stands on, inside that root or on the way to it; no box \
-         is built with it writable",
+        "hands box: the writable source '{}' shows '{}' in its filesystem, inside the engine's \
+         protected per-user root '{}' or on the way to it; no box is built with it writable",
         view.display(),
         within.display(),
         root.display()
@@ -74,16 +73,66 @@ impl From<Bound> for std::io::Error {
     }
 }
 
-/// Whether the writable source `source`, placed at `at`, may be shown when
-/// the root `root` is placed at `place`: refused where both stand on one
-/// filesystem and the source's place lies inside the root's, or holds it.
-pub(super) fn judged(
+/// The run-state root and the directories on its chain up to HOME.
+struct Places {
+    root: Place,
+    chain: Vec<Place>,
+}
+
+impl Places {
+    /// Place the root `root` and every directory from it up to `home`,
+    /// `home` included, each by its own mount: the one `mount_at` names
+    /// for it where it stands above `standing`, the root's deepest
+    /// standing ancestor, and `standing`'s mount at or below it. Every
+    /// place comes from the one placing helper, [`placed`].
+    fn of(
+        home: &Path,
+        root: &Path,
+        standing: &Path,
+        records: &[Record],
+        mut mount_at: impl FnMut(&Path) -> Contained,
+    ) -> Result<Self, Unmapped> {
+        let standing_mount = mount_at(standing);
+        let root_place = placed(records, standing_mount, root)?;
+        let chain = root
+            .ancestors()
+            .skip(1)
+            .take_while(|at| at.starts_with(home));
+        let chain = chain
+            .map(|at| {
+                let mount = if at.starts_with(standing) {
+                    standing_mount
+                } else {
+                    mount_at(at)
+                };
+                placed(records, mount, at)
+            })
+            .collect::<Result<_, _>>()?;
+        Ok(Self {
+            root: root_place,
+            chain,
+        })
+    }
+
+    /// Whether this filesystem location shows the root's inside or any
+    /// directory on its chain. Only run-states also excludes descendants.
+    fn shows(&self, dev: (u32, u32), within: &Path) -> bool {
+        self.chain
+            .iter()
+            .chain([&self.root])
+            .any(|at| dev == at.dev && at.within.starts_with(within))
+            || (dev == self.root.dev && within.starts_with(&self.root.within))
+    }
+}
+
+/// Whether the writable source `source`, placed at `at`, may be shown
+/// given the protected root and the places on its chain.
+fn judged(
     source: &Path,
     (dev, within): ((u32, u32), &Path),
-    (root, place): (&Path, &Place),
+    (root, places): (&Path, &Places),
 ) -> Result<(), Bound> {
-    let near = within.starts_with(&place.within) || place.within.starts_with(within);
-    match dev == place.dev && near {
+    match places.shows(dev, within) {
         true => Err(Bound::Inside {
             view: source.to_path_buf(),
             within: within.to_path_buf(),
@@ -93,20 +142,22 @@ pub(super) fn judged(
     }
 }
 
-/// The mount table read once, and the protected root placed in it.
+/// The mount table read once, and the protected root and chain placed in it.
 pub(in crate::hands) struct Mounted {
     records: Vec<Record>,
     root: PathBuf,
-    place: Place,
+    places: Places,
 }
 
 impl Mounted {
-    /// Place the root using the table `table` and its deepest
-    /// standing ancestor `standing` on the mount `mount`.
-    pub(in crate::hands) fn of_table(
+    /// Place each directory from HOME through the root using the table
+    /// and the mount the observer names for its deepest standing ancestor.
+    fn of_table(
+        home: &Path,
         root: &Path,
-        (standing, mount): (&Path, Contained),
+        standing: &Path,
         table: std::io::Result<Vec<u8>>,
+        mount_at: impl FnMut(&Path) -> Contained,
     ) -> Result<Mounted, Bound> {
         let unmapped = |cause| Bound::Unmapped {
             at: root.to_path_buf(),
@@ -114,19 +165,12 @@ impl Mounted {
         };
         let table = table.map_err(|cause| unmapped(Unmapped::Unread(cause.kind())))?;
         let records = records(&table, MOUNT_RECORDS).map_err(|_| unmapped(Unmapped::Unparsed))?;
-        let place = placed(&records, mount, standing).map_err(unmapped)?;
-        let rest = root
-            .strip_prefix(standing)
-            .expect("standing is an ancestor of the protected root");
-        let place = Place {
-            within: place.within.join(rest),
-            ..place
-        };
+        let places = Places::of(home, root, standing, &records, mount_at).map_err(unmapped)?;
         let root = root.to_path_buf();
         Ok(Mounted {
             records,
             root,
-            place,
+            places,
         })
     }
 
@@ -139,7 +183,7 @@ impl Mounted {
             cause,
         };
         let at = placed(&self.records, mount, source).map_err(unmapped)?;
-        let root = (self.root.as_path(), &self.place);
+        let root = (self.root.as_path(), &self.places);
         judged(source, (at.dev, &at.within), root).and_then(|()| {
             mounts_at_or_below(&self.records, source)
                 .try_for_each(|record| judged(source, (record.dev, &record.root), root))
@@ -172,12 +216,14 @@ mod linux {
 
     impl Mounted {
         /// The mount table as `/proc/self/mountinfo` shows it now, and the
-        /// root `root` placed in it: its deepest standing ancestor by the
-        /// mount the kernel names for it, and the names below.
-        pub(in crate::hands) fn of(root: &Path) -> Result<Mounted, Bound> {
+        /// root and its chain from HOME placed in it. For each standing
+        /// directory the kernel identifies the deepest visible mount, even
+        /// where another record's mount point is shadowed.
+        pub(in crate::hands) fn of(home: &Path) -> Result<Mounted, Bound> {
+            let root = super::super::kept_root(home);
             let standing = (root.ancestors()).find(|at| at.symlink_metadata().is_ok());
             let standing = standing.unwrap_or(Path::new("/"));
-            Mounted::of_table(root, (standing, contained(standing)), table())
+            Mounted::of_table(home, &root, standing, table(), contained)
         }
     }
 
@@ -209,7 +255,7 @@ pub(in crate::hands) fn confirm(
 ) -> Result<(), Bound> {
     use std::os::fd::AsFd;
 
-    let mounted = Mounted::of(&super::kept_root(home))?;
+    let mounted = Mounted::of(home)?;
     for (source, _) in sources {
         let (_, held) = opened
             .iter()
