@@ -216,8 +216,9 @@ fn a_recursive_bind_judges_each_directory_across_a_mount_crossing() {
 /// of `/home` on the parent filesystem (8:1) is refused while `/srv/view`
 /// alone is admitted; with `/home` its own mount (8:2 at `/home`), a
 /// nested record of `/home`'s root on 8:2 is refused; a nested record of
-/// `/` on 8:1 is refused in both layouts; unrelated directories (`/usr` on
-/// 8:1, `/home/other` on 8:2, `/other` on 8:3) are admitted. Removal
+/// `/` on 8:1 is refused in both layouts; unrelated directories (`/usr`
+/// and `/home/other` on 8:1, `/home/other` as `(8:2, '/other')` on 8:2,
+/// and `/home/u/other` as `(8:3, '/other')` on 8:3) are admitted. Removal
 /// control: stop the chain at HOME again, and the first case (`/home` on
 /// 8:1 when HOME is 8:3) is admitted.
 #[test]
@@ -277,13 +278,13 @@ fn the_chain_runs_up_to_root_across_mounts_above_home() {
         HOME,
         "8:3",
         &[("8:1", "/home"), ("8:1", "/")],
-        &[("8:1", "/usr"), ("8:3", "/other")],
+        &[("8:1", "/usr"), ("8:1", "/home/other"), ("8:3", "/other")],
     );
     check(
         "/home",
         "8:2",
         &[("8:2", "/"), ("8:1", "/")],
-        &[("8:1", "/usr"), ("8:2", "/home/other")],
+        &[("8:1", "/usr"), ("8:2", "/other")],
     );
 }
 
