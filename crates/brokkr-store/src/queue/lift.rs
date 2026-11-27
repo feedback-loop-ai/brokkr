@@ -374,43 +374,31 @@ fn insert_grants(
     Ok(ids)
 }
 
+const GRANT_COLUMNS: &str = "seq, command_id, run_id, effect_id, site, rounds, probe,
+    provider, route, until_at, operator, reason, recorded_at";
+
 fn verify_grant_target(
     tx: &Connection,
     lift: LiftId,
     start: &ProbeStart<'_>,
 ) -> Result<(), StoreError> {
-    let found: Option<(String, String, String, i64, String, String, String)> = tx
-        .query_row(
-            "SELECT run_id, effect_id, site, rounds, probe, provider, route
-             FROM provider_lifts WHERE seq = ?1",
-            [lift.0],
-            |row| {
-                Ok((
-                    row.get(0)?,
-                    row.get(1)?,
-                    row.get(2)?,
-                    row.get(3)?,
-                    row.get(4)?,
-                    row.get(5)?,
-                    row.get(6)?,
-                ))
-            },
-        )
-        .optional()?;
-    let matches = found.as_ref().is_some_and(|grant| {
+    let sql = format!("SELECT {GRANT_COLUMNS} FROM provider_lifts WHERE seq = ?1");
+    let raw = tx.query_row(&sql, [lift.0], RawGrant::read).optional()?;
+    let grant = raw.map(RawGrant::typed).transpose()?;
+    let matches = grant.as_ref().is_some_and(|grant| {
         (
-            grant.0.as_str(),
-            grant.1.as_str(),
-            grant.2.as_str(),
-            grant.3,
-            grant.4.as_str(),
-            grant.5.as_str(),
-            grant.6.as_str(),
+            grant.run_id.as_str(),
+            grant.effect_id.as_str(),
+            grant.site.as_str(),
+            grant.rounds,
+            grant.probe.as_str(),
+            grant.provider.as_str(),
+            grant.route.as_str(),
         ) == (
             start.run_id,
             start.effect_id,
             start.site,
-            start.rounds as i64,
+            start.rounds,
             start.probe,
             start.provider,
             start.route,
@@ -598,18 +586,18 @@ fn read_unconsumed_lifts(
     run_id: &str,
     effect_id: &str,
 ) -> Result<Vec<LiftGrant>, StoreError> {
-    let mut statement = conn.prepare(
-        "SELECT l.seq, l.command_id, l.run_id, l.effect_id, l.site, l.rounds, l.probe,
-                l.provider, l.route, l.until_at, l.operator, l.reason, l.recorded_at
-         FROM provider_lifts AS l
-         WHERE l.run_id = ?1
-           AND l.effect_id = ?2
+    let sql = format!(
+        "SELECT {GRANT_COLUMNS}
+         FROM provider_lifts
+         WHERE run_id = ?1
+           AND effect_id = ?2
            AND NOT EXISTS (
                SELECT 1 FROM provider_lift_probes AS p
-               WHERE p.kind = 'start' AND p.lift = l.seq
+               WHERE p.kind = 'start' AND p.lift = provider_lifts.seq
            )
-         ORDER BY l.seq",
-    )?;
+         ORDER BY seq"
+    );
+    let mut statement = conn.prepare(&sql)?;
     let raw = statement.query_map(params![run_id, effect_id], RawGrant::read)?;
     let rows = raw.collect::<Result<Vec<_>, _>>()?;
     rows.into_iter().map(RawGrant::typed).collect()

@@ -797,3 +797,45 @@ fn a_per_run_lift_requires_a_fence_and_its_own_runs_grants() {
     assert_eq!(store.load("run-a").unwrap().len(), 2);
     assert_eq!(lift_count(&store), 0);
 }
+
+/// Consuming a lift grant in `start_probe` decodes the grant through the same
+/// typed reader as `unconsumed_lifts`: a grant with an unreadable `until_at`
+/// or `recorded_at` refuses by name (`LiftTime`) and records no consumption.
+#[test]
+fn a_probe_start_refuses_an_unreadable_grant_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    planted_run(&store, "run-a");
+
+    for (seq, cmd, tok, until_at, recorded_at) in [
+        (1_i64, "c1", "t-bad-until", i64::MAX, 100_i64),
+        (2_i64, "c2", "t-bad-rec", 100_i64, i64::MAX),
+    ] {
+        store
+            .conn
+            .execute(
+                "INSERT INTO provider_lifts
+                    (command_id, run_id, effect_id, site, rounds, probe, provider, route,
+                     until_at, operator, reason, recorded_at)
+                 VALUES (?1, 'run-a', 'eff-1', '', 1, ?2, 'claude', 'first',
+                         ?3, 'op', 'why', ?4)",
+                rusqlite::params![cmd, tok, until_at, recorded_at],
+            )
+            .unwrap();
+        let err = store
+            .start_probe(
+                &probe_start(tok, Some(LiftId(seq)), "run-a", "eff-1", "", 1),
+                at(10),
+            )
+            .unwrap_err();
+        assert_eq!(
+            err.to_string(),
+            format!("the journal's provider lift {seq} records a time it cannot read")
+        );
+        assert!(matches!(
+            err,
+            StoreError::Queue(QueueRefusal::LiftTime { seq: got }) if got == seq
+        ));
+    }
+    assert_eq!(probe_count(&store), 0);
+}
