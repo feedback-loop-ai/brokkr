@@ -417,15 +417,27 @@ fn verify_grant_target(
     Ok(())
 }
 
-fn start_conflict(err: rusqlite::Error, start: &ProbeStart<'_>) -> StoreError {
-    let text = err.to_string();
-    if text == "UNIQUE constraint failed: provider_lift_probes.lift" {
-        return QueueRefusal::LiftAlreadyConsumed {
-            lift: start.lift.map_or(0, |id| id.0),
+fn unique_message(err: &rusqlite::Error) -> Option<&str> {
+    match err {
+        rusqlite::Error::SqliteFailure(failure, Some(message))
+            if failure.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE =>
+        {
+            Some(message.as_str())
         }
-        .into();
+        _ => None,
     }
-    if text
+}
+
+fn start_conflict(err: rusqlite::Error, start: &ProbeStart<'_>) -> StoreError {
+    let Some(message) = unique_message(&err) else {
+        return StoreError::Sqlite(err);
+    };
+    if let Some(lift) = start.lift {
+        if message == "UNIQUE constraint failed: provider_lift_probes.lift" {
+            return QueueRefusal::LiftAlreadyConsumed { lift: lift.0 }.into();
+        }
+    }
+    if message
         == "UNIQUE constraint failed: provider_lift_probes.probe, provider_lift_probes.site, provider_lift_probes.rounds"
     {
         return QueueRefusal::ProbeAlreadyStarted(Box::new(StartedProbeKey {
@@ -439,7 +451,7 @@ fn start_conflict(err: rusqlite::Error, start: &ProbeStart<'_>) -> StoreError {
 }
 
 fn answer_conflict(err: rusqlite::Error, start: ProbeStartId) -> StoreError {
-    if err.to_string() == "UNIQUE constraint failed: provider_lift_probes.start_seq" {
+    if unique_message(&err) == Some("UNIQUE constraint failed: provider_lift_probes.start_seq") {
         QueueRefusal::ProbeAlreadyAnswered { start_seq: start.0 }.into()
     } else {
         StoreError::Sqlite(err)

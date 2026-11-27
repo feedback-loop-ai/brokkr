@@ -839,3 +839,147 @@ fn a_probe_start_refuses_an_unreadable_grant_by_name() {
     }
     assert_eq!(probe_count(&store), 0);
 }
+
+/// Probe start/answer conflicts are typed only when SQLite's extended error
+/// code is `SQLITE_CONSTRAINT_UNIQUE` naming the exact index. A trigger
+/// refusal carrying the same display text, or a unique failure on another
+/// index, stays `StoreError::Sqlite`.
+#[test]
+fn trigger_refusals_and_other_unique_indexes_stay_sqlite_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    planted_run(&store, "run-a");
+
+    // A trigger raising the lift uniqueness text on an unlifted start stays
+    // StoreError::Sqlite instead of becoming LiftAlreadyConsumed { lift: 0 }.
+    store
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER fake_lift_unique
+             BEFORE INSERT ON provider_lift_probes
+             WHEN NEW.kind = 'start' AND NEW.probe = 'trig-lift'
+             BEGIN
+                 SELECT RAISE(ABORT, 'UNIQUE constraint failed: provider_lift_probes.lift');
+             END;
+             CREATE TRIGGER fake_start_unique
+             BEFORE INSERT ON provider_lift_probes
+             WHEN NEW.kind = 'start' AND NEW.probe = 'trig-start'
+             BEGIN
+                 SELECT RAISE(ABORT, 'UNIQUE constraint failed: provider_lift_probes.probe, provider_lift_probes.site, provider_lift_probes.rounds');
+             END;
+             CREATE TRIGGER fake_answer_unique
+             BEFORE INSERT ON provider_lift_probes
+             WHEN NEW.kind = 'answer'
+             BEGIN
+                 SELECT RAISE(ABORT, 'UNIQUE constraint failed: provider_lift_probes.start_seq');
+             END;",
+        )
+        .unwrap();
+
+    for probe_name in ["trig-lift", "trig-start"] {
+        let err = store
+            .start_probe(
+                &probe_start(probe_name, None, "run-a", "eff-1", "", 1),
+                at(10),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(
+                err,
+                StoreError::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
+                    if failure.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER
+            ),
+            "{probe_name}: {err:?}"
+        );
+    }
+
+    let real_start = store
+        .start_probe(
+            &probe_start("real-p", None, "run-a", "eff-1", "", 1),
+            at(11),
+        )
+        .unwrap();
+    let ans_err = store.answer_probe(real_start.id, at(12)).unwrap_err();
+    assert!(
+        matches!(
+            ans_err,
+            StoreError::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
+                if failure.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER
+        ),
+        "answer trigger: {ans_err:?}"
+    );
+
+    // Drop the fake triggers; a lifted start colliding on (probe, site, rounds)
+    // with an existing unlifted start still refuses ProbeAlreadyStarted, and a
+    // unique constraint on an unrelated column stays StoreError::Sqlite.
+    store
+        .conn
+        .execute_batch(
+            "DROP TRIGGER fake_lift_unique;
+             DROP TRIGGER fake_start_unique;
+             DROP TRIGGER fake_answer_unique;",
+        )
+        .unwrap();
+
+    let ids = store
+        .grant_lifts(
+            &[grant("cmd-c1", "run-a", "eff-1", "", 1, "real-p")],
+            at(12),
+        )
+        .unwrap();
+    let dup_start = store
+        .start_probe(
+            &probe_start("real-p", Some(ids[0]), "run-a", "eff-1", "", 1),
+            at(13),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            dup_start,
+            StoreError::Queue(QueueRefusal::ProbeAlreadyStarted(_))
+        ),
+        "{dup_start:?}"
+    );
+
+    // Unrelated unique indexes stay StoreError::Sqlite for both start and answer.
+    store
+        .conn
+        .execute_batch(
+            "CREATE UNIQUE INDEX extra_start_effect
+                 ON provider_lift_probes (effect_id) WHERE kind = 'start';
+             CREATE UNIQUE INDEX extra_answer_time
+                 ON provider_lift_probes (answered_at) WHERE kind = 'answer';",
+        )
+        .unwrap();
+    let other_start = store
+        .start_probe(
+            &probe_start("other-p", None, "run-a", "eff-1", "", 2),
+            at(14),
+        )
+        .unwrap_err();
+    assert!(
+        matches!(
+            other_start,
+            StoreError::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
+                if failure.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+        ),
+        "{other_start:?}"
+    );
+
+    let start2 = store
+        .start_probe(
+            &probe_start("other-p2", None, "run-a", "eff-2", "", 1),
+            at(15),
+        )
+        .unwrap();
+    store.answer_probe(real_start.id, at(20)).unwrap();
+    let other_ans = store.answer_probe(start2.id, at(20)).unwrap_err();
+    assert!(
+        matches!(
+            other_ans,
+            StoreError::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
+                if failure.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+        ),
+        "{other_ans:?}"
+    );
+}
