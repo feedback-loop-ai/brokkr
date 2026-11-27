@@ -868,12 +868,24 @@ fn recursive_mounts_in_generated_views_and_rw_binds_refuse_before_spawn() {
     let Contained::Mount(id) = contained(&root) else {
         panic!("the protected root's mount must be named");
     };
+    let mut ids: Vec<u64> = root
+        .ancestors()
+        .map(|at| match contained(at) {
+            Contained::Mount(mount) => mount,
+            other => panic!("mount for {} must be named: {other:?}", at.display()),
+        })
+        .collect();
+    ids.sort_unstable();
+    ids.dedup();
+    let nested_id = ids.iter().copied().max().unwrap() + 1;
+    let base: String = ids
+        .iter()
+        .map(|mount| format!("{mount} 0 8:1 / / rw - ext4 /dev/sda1 rw\n"))
+        .collect();
     for view in [&fixture.work, &cache] {
         let point = view.join("sub");
         let table = format!(
-            "{id} 0 8:1 / / rw - ext4 /dev/sda1 rw\n\
-             {} {id} 8:1 {} {} rw - ext4 /dev/sda1 rw\n",
-            id + 1,
+            "{base}{nested_id} {id} 8:1 {} {} rw - ext4 /dev/sda1 rw\n",
             within.display(),
             point.display(),
         );
