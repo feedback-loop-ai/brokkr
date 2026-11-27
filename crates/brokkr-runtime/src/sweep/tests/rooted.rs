@@ -489,7 +489,10 @@ fn shared_journal_migration_refuses_other_workspace_switch_back_and_unanchored_l
         .join("scratch");
 
     assert_eq!(eligibility::migrated_root(&[]), None);
-    assert_eq!(eligibility::migrated_root(&[legacy.clone()]), None);
+    assert_eq!(
+        eligibility::migrated_root(std::slice::from_ref(&legacy)),
+        None
+    );
     assert_eq!(
         eligibility::migrated_root(&[
             row(1, PathBuf::from("ws-b/.brokkr/state/scratch")),
