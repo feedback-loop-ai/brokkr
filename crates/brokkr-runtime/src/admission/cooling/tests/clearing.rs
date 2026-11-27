@@ -22,7 +22,7 @@ fn an_admission_and_a_claim_admit_after_an_answered_probe_clears_an_unexpired_ro
         "run-b",
         &[row("beta", "cloud", end, "rate limited")],
     );
-    started_run(&mut fixture.store, "run-a");
+    stopped_run(&mut fixture.store, "run-a");
 
     let start = fixture
         .store
@@ -77,7 +77,7 @@ fn a_row_recorded_during_or_after_the_probe_still_refuses_the_pass_and_the_claim
         "run-b",
         &[row("beta", "cloud", end, "before probe")],
     );
-    started_run(&mut fixture.store, "run-a");
+    stopped_run(&mut fixture.store, "run-a");
 
     let start = fixture
         .store
