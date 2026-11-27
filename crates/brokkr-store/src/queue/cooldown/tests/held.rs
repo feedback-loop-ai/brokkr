@@ -70,7 +70,7 @@ fn a_version_6_queue_migrates_to_version_7_and_keeps_its_cool_downs_ordinary() {
     drop(store);
 
     let mut store = crate::queue::tests::opened_whole(&dir.path().join("forge.db"));
-    assert_eq!(crate::queue::queue_schema(&store.conn).unwrap(), Some(7));
+    assert_eq!(crate::queue::queue_schema(&store.conn).unwrap(), Some(8));
     assert_eq!(store.cooldowns_in_force(at(0)).unwrap(), held);
     assert_eq!(kinds(&store.conn), vec![(None, None)]);
     // And the migrated table takes a held row.
@@ -572,7 +572,7 @@ fn a_settlement_the_table_does_not_write_refuses_and_ends_none() {
 fn a_hold_on_a_queue_this_binary_does_not_write_refuses_by_name() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = journal(dir.path());
-    for version in ["6", "8"] {
+    for version in ["6", "9"] {
         store
             .conn
             .execute(
@@ -607,7 +607,7 @@ fn a_held_row_on_a_queue_this_binary_does_not_write_refuses_its_event() {
     let mut store = journal(dir.path());
     store
         .conn
-        .execute("UPDATE meta SET value = '8' WHERE key = 'queue_schema'", [])
+        .execute("UPDATE meta SET value = '9' WHERE key = 'queue_schema'", [])
         .unwrap();
     let before = store.load("run-a").unwrap().len();
     let mut held = row("a", "claude", "first", at(60));

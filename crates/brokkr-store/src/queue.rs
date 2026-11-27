@@ -33,6 +33,7 @@ mod cooldown;
 mod driven;
 mod entry;
 mod holder;
+mod lift;
 mod refusal;
 pub(crate) mod storage;
 
@@ -422,9 +423,13 @@ fn entries(
     between: &mut dyn FnMut(),
 ) -> Result<Vec<QueueEntry>, StoreError> {
     let (payload, pin, latched) = match stored {
-        Stored::V2 | Stored::V3 | Stored::V4 | Stored::V5 | Stored::V6 | Stored::V7 => {
-            (PINNED_PAYLOAD, PINNED_SEQ, true)
-        }
+        Stored::V2
+        | Stored::V3
+        | Stored::V4
+        | Stored::V5
+        | Stored::V6
+        | Stored::V7
+        | Stored::V8 => (PINNED_PAYLOAD, PINNED_SEQ, true),
         Stored::V1 => ("payload", "NULL", false),
     };
     let mut entries = conn.prepare(&format!(

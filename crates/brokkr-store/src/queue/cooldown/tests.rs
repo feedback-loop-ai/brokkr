@@ -920,7 +920,7 @@ fn a_cool_down_reader_refuses_an_unknown_queue_version() {
     ] {
         assert_eq!(
             error.to_string(),
-            "queue storage 9 unsupported (want 7)",
+            "queue storage 9 unsupported (want 8)",
             "{error:?}"
         );
         assert!(matches!(
