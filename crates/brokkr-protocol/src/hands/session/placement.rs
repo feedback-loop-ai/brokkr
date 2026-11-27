@@ -420,9 +420,9 @@ fn worktree_of(workdir: &Path) -> Result<(PathBuf, bool), Misplaced> {
     match crate::hands::git::toplevel(workdir) {
         Ok(Some(found)) => Ok((found, true)),
         Ok(None) => Ok((workdir.to_path_buf(), false)),
-        Err(detail) => Err(Misplaced::Ungitted {
+        Err(cause) => Err(Misplaced::Ungitted {
             workdir: workdir.to_path_buf(),
-            detail,
+            detail: cause.to_string(),
         }),
     }
 }

@@ -96,23 +96,50 @@ pub(super) fn git_identity(workdir: &Path) -> Vec<(String, String)> {
 /// metadata (a `.git` directory, which a seat's reach may name): no
 /// worktree holds it. Where one stands and Git cannot answer, its words are
 /// the refusal; nothing is guessed.
-pub(super) fn toplevel(workdir: &Path) -> Result<Option<PathBuf>, String> {
-    let ask = |question: &str| {
-        let mut asked = Command::new("git");
-        asked.args(["rev-parse", question]).current_dir(workdir);
-        asked.output().ok()
-    };
+/// Why `git rev-parse --show-toplevel` did not name a worktree in a
+/// checkout (#1091 ar18, L5).
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub(super) enum ToplevelError {
+    /// Git itself could not be invoked in the workdir.
+    #[error("git rev-parse could not be run: {0}")]
+    Invoke(std::io::ErrorKind),
+    /// Git ran and answered with a non-zero status.
+    #[error("git rev-parse answered {status}: {stderr}")]
+    Answered {
+        status: std::process::ExitStatus,
+        stderr: String,
+    },
+}
+
+pub(super) fn toplevel(workdir: &Path) -> Result<Option<PathBuf>, ToplevelError> {
+    toplevel_with(workdir, |question| {
+        Command::new("git")
+            .args(["rev-parse", question])
+            .current_dir(workdir)
+            .output()
+    })
+}
+
+/// [`toplevel`] with a substitutable Git invocation seam so both
+/// [`ToplevelError`] variants are exercised without mutating `PATH`.
+fn toplevel_with(
+    workdir: &Path,
+    mut ask: impl FnMut(&str) -> std::io::Result<std::process::Output>,
+) -> Result<Option<PathBuf>, ToplevelError> {
     let inside = ask("--is-inside-work-tree");
-    if inside.is_some_and(|out| out.status.success() && out.stdout.starts_with(b"false")) {
+    if inside.is_ok_and(|out| out.status.success() && out.stdout.starts_with(b"false")) {
         return Ok(None);
     }
-    let answered = ask("--show-toplevel");
-    match answered.as_ref().filter(|out| out.status.success()) {
-        Some(out) => Ok(Some(PathBuf::from(
+    match ask("--show-toplevel") {
+        Ok(out) if out.status.success() => Ok(Some(PathBuf::from(
             String::from_utf8_lossy(&out.stdout).trim_end_matches('\n'),
         ))),
-        None if !in_a_checkout(workdir) => Ok(None),
-        None => Err(answered.as_ref().map(refusal).unwrap_or_default()),
+        _ if !in_a_checkout(workdir) => Ok(None),
+        Ok(out) => Err(ToplevelError::Answered {
+            status: out.status,
+            stderr: String::from_utf8_lossy(&out.stderr).trim().to_string(),
+        }),
+        Err(cause) => Err(ToplevelError::Invoke(cause.kind())),
     }
 }
 
@@ -120,13 +147,6 @@ pub(super) fn toplevel(workdir: &Path) -> Result<Option<PathBuf>, String> {
 fn in_a_checkout(dir: &Path) -> bool {
     dir.ancestors()
         .any(|at| at.join(".git").symlink_metadata().is_ok())
-}
-
-/// Git's own words for a question it did not answer: its status and its
-/// stderr.
-fn refusal(out: &std::process::Output) -> String {
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    format!("git rev-parse answered {}: {}", out.status, stderr.trim())
 }
 
 /// The two git directories `git rev-parse --git-dir --git-common-dir`
@@ -148,3 +168,6 @@ pub(super) fn parse_git_dirs(reported: &str) -> (Option<PathBuf>, Option<PathBuf
         _ => (None, None),
     }
 }
+
+#[cfg(test)]
+mod tests;
