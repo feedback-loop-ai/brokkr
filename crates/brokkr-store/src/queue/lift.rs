@@ -16,12 +16,14 @@ use brokkr_core::envelope::EventEnvelope;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use time::OffsetDateTime;
 
-use super::refusal::{LiftGrantRun, LiftGrantTarget, QueueRefusal, StartedProbeKey};
+use super::refusal::{LiftGrantRun, QueueRefusal, StartedProbeKey};
 use super::storage::{cool_downs_writable, queue_stored, Stored};
 use crate::{chain, patiently, CooldownAppend, Store, StoreError};
 
 mod duplicates;
+mod grant;
 pub(super) use duplicates::refuse_lift_duplicates;
+use grant::{integer_time, read_unconsumed_lifts, verify_grant_target};
 
 /// Version 8's grant table, by name.
 pub(super) const LIFT_TABLE: &str = "provider_lifts";
@@ -225,19 +227,6 @@ pub struct StartedProbe {
     pub cleared_through_seq: i64,
 }
 
-fn integer_time(raw: rusqlite::types::Value) -> Option<OffsetDateTime> {
-    match raw {
-        rusqlite::types::Value::Integer(seconds) => {
-            OffsetDateTime::from_unix_timestamp(seconds).ok()
-        }
-        _ => None,
-    }
-}
-
-fn lift_time(raw: rusqlite::types::Value, seq: i64) -> Result<OffsetDateTime, StoreError> {
-    integer_time(raw).ok_or_else(|| QueueRefusal::LiftTime { seq }.into())
-}
-
 fn probe_time(raw: rusqlite::types::Value, seq: i64) -> Result<OffsetDateTime, StoreError> {
     integer_time(raw).ok_or_else(|| QueueRefusal::LiftProbeTime { seq }.into())
 }
@@ -384,49 +373,6 @@ fn insert_grants(
     Ok(ids)
 }
 
-const GRANT_COLUMNS: &str = "seq, command_id, run_id, effect_id, site, rounds, probe,
-    provider, route, until_at, operator, reason, recorded_at";
-
-fn verify_grant_target(
-    tx: &Connection,
-    lift: LiftId,
-    start: &ProbeStart<'_>,
-) -> Result<(), StoreError> {
-    let sql = format!("SELECT {GRANT_COLUMNS} FROM provider_lifts WHERE seq = ?1");
-    let raw = tx.query_row(&sql, [lift.0], RawGrant::read).optional()?;
-    let grant = raw.map(RawGrant::typed).transpose()?;
-    let matches = grant.as_ref().is_some_and(|grant| {
-        (
-            grant.run_id.as_str(),
-            grant.effect_id.as_str(),
-            grant.site.as_str(),
-            grant.rounds,
-            grant.probe.as_str(),
-            grant.provider.as_str(),
-            grant.route.as_str(),
-        ) == (
-            start.run_id,
-            start.effect_id,
-            start.site,
-            start.rounds,
-            start.probe,
-            start.provider,
-            start.route,
-        )
-    });
-    if !matches {
-        return Err(QueueRefusal::LiftGrantMismatch(Box::new(LiftGrantTarget {
-            lift: lift.0,
-            run_id: start.run_id.to_string(),
-            effect_id: start.effect_id.to_string(),
-            site: start.site.to_string(),
-            rounds: start.rounds,
-        }))
-        .into());
-    }
-    Ok(())
-}
-
 fn unique_message(err: &rusqlite::Error) -> Option<&str> {
     match err {
         rusqlite::Error::SqliteFailure(failure, Some(message))
@@ -547,82 +493,6 @@ pub(super) fn answer_probe_in(
         )
         .map_err(|err| answer_conflict(err, start))?;
     Ok(ProbeAnswerId(seq))
-}
-
-struct RawGrant {
-    seq: i64,
-    command_id: String,
-    run_id: String,
-    effect_id: String,
-    site: String,
-    rounds: i64,
-    probe: String,
-    provider: String,
-    route: String,
-    until_at: rusqlite::types::Value,
-    operator: String,
-    reason: String,
-    recorded_at: rusqlite::types::Value,
-}
-
-impl RawGrant {
-    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawGrant> {
-        Ok(RawGrant {
-            seq: row.get(0)?,
-            command_id: row.get(1)?,
-            run_id: row.get(2)?,
-            effect_id: row.get(3)?,
-            site: row.get(4)?,
-            rounds: row.get(5)?,
-            probe: row.get(6)?,
-            provider: row.get(7)?,
-            route: row.get(8)?,
-            until_at: row.get(9)?,
-            operator: row.get(10)?,
-            reason: row.get(11)?,
-            recorded_at: row.get(12)?,
-        })
-    }
-
-    fn typed(self) -> Result<LiftGrant, StoreError> {
-        Ok(LiftGrant {
-            id: LiftId(self.seq),
-            command_id: self.command_id,
-            run_id: self.run_id,
-            effect_id: self.effect_id,
-            site: self.site,
-            rounds: self.rounds as u64,
-            probe: self.probe,
-            provider: self.provider,
-            route: self.route,
-            until_at: lift_time(self.until_at, self.seq)?,
-            operator: self.operator,
-            reason: self.reason,
-            recorded_at: lift_time(self.recorded_at, self.seq)?,
-        })
-    }
-}
-
-fn read_unconsumed_lifts(
-    conn: &Connection,
-    run_id: &str,
-    effect_id: &str,
-) -> Result<Vec<LiftGrant>, StoreError> {
-    let sql = format!(
-        "SELECT {GRANT_COLUMNS}
-         FROM provider_lifts
-         WHERE run_id = ?1
-           AND effect_id = ?2
-           AND NOT EXISTS (
-               SELECT 1 FROM provider_lift_probes AS p
-               WHERE p.kind = 'start' AND p.lift = provider_lifts.seq
-           )
-         ORDER BY seq"
-    );
-    let mut statement = conn.prepare(&sql)?;
-    let raw = statement.query_map(params![run_id, effect_id], RawGrant::read)?;
-    let rows = raw.collect::<Result<Vec<_>, _>>()?;
-    rows.into_iter().map(RawGrant::typed).collect()
 }
 
 impl Store {

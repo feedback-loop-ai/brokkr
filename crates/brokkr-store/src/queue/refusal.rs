@@ -332,6 +332,11 @@ pub enum QueueRefusal {
     /// named by its `seq` (decision 0106 ruling 3, slice 0106c1).
     #[error("the journal's provider lift {seq} records a time it cannot read")]
     LiftTime { seq: i64 },
+    /// A `provider_lifts` row whose stored column does not match its storage
+    /// class or CHECK constraint, named by its `seq` (decision 0106 ruling 3,
+    /// slice 0106c1).
+    #[error("the journal's provider lift {seq} records a field it cannot read")]
+    LiftRow { seq: i64 },
     /// A `provider_lift_probes` row whose stored instant this reader cannot
     /// spell, named by its `seq` (decision 0106 ruling 3, slice 0106c1).
     #[error("the journal's provider lift probe {seq} records a time it cannot read")]

@@ -474,6 +474,7 @@ fn queue_refusal(refusal: QueueRefusal) -> Queue {
         | QueueRefusal::ProbeNotAStart { .. }
         | QueueRefusal::ProbeAlreadyAnswered { .. }
         | QueueRefusal::LiftTime { .. }
+        | QueueRefusal::LiftRow { .. }
         | QueueRefusal::LiftProbeTime { .. }
         | QueueRefusal::LiftProbeKind { .. }
         | QueueRefusal::LiftProbeSnapshot { .. }
