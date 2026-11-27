@@ -74,7 +74,7 @@ fn planted() -> Mounted {
 /// and every chain directory on the one mount `mount`: the chain unbroken.
 fn on_home_mount(table: std::io::Result<Vec<u8>>, mount: Contained) -> Result<Mounted, Bound> {
     let home = Path::new(HOME);
-    Mounted::of_table(home, Path::new(ROOT), home, table, |_| mount)
+    Mounted::of_table(Path::new(ROOT), home, table, |_| mount)
 }
 
 /// #1091 ar15, H2: a planted mount table, parsed by the one mountinfo
@@ -180,7 +180,7 @@ fn a_recursive_bind_judges_each_directory_across_a_mount_crossing() {
                 }
             };
             let root = Path::new(ROOT);
-            Mounted::of_table(Path::new(HOME), root, root, Ok(table.into()), mount_at).unwrap()
+            Mounted::of_table(root, root, Ok(table.into()), mount_at).unwrap()
         };
         let bare = Contained::Mount(1);
         assert_eq!(mounted(table.clone()).refuse(source, bare), Ok(()));
@@ -210,6 +210,83 @@ fn a_recursive_bind_judges_each_directory_across_a_mount_crossing() {
     }
 }
 
+/// #1091 ar18, F1: the chain runs from run-states up to `/`, `/` included,
+/// so no chain directory's mount-point dentry lies on an unplaced
+/// filesystem. With HOME its own mount (8:3 at `/home/u`), a nested record
+/// of `/home` on the parent filesystem (8:1) is refused while `/srv/view`
+/// alone is admitted; with `/home` its own mount (8:2 at `/home`), a
+/// nested record of `/home`'s root on 8:2 is refused; a nested record of
+/// `/` on 8:1 is refused in both layouts; unrelated directories (`/usr` on
+/// 8:1, `/home/other` on 8:2, `/other` on 8:3) are admitted. Removal
+/// control: stop the chain at HOME again, and the first case (`/home` on
+/// 8:1 when HOME is 8:3) is admitted.
+#[test]
+fn the_chain_runs_up_to_root_across_mounts_above_home() {
+    let source = Path::new("/srv/view");
+    let sub = source.join("sub");
+    let bare = Contained::Mount(1);
+    let root = Path::new(ROOT);
+    let check = |point: &str, device: &str, refused: &[(&str, &str)], admitted: &[(&str, &str)]| {
+        let base = format!("{PLANTED}6 1 {device} / {point} rw - ext4 /dev/sdc1 rw\n");
+        let load = |table: String| {
+            let mount_at = |at: &Path| {
+                if at.starts_with(point) {
+                    Contained::Mount(6)
+                } else {
+                    bare
+                }
+            };
+            Mounted::of_table(root, root, Ok(table.into()), mount_at).unwrap()
+        };
+        assert_eq!(load(base.clone()).refuse(source, bare), Ok(()));
+        let with_sub = |dev: &str, within: &str| {
+            load(format!(
+                "{base}7 1 {dev} {within} {} rw - ext4 /dev/sda1 rw\n",
+                sub.display()
+            ))
+        };
+        for &(dev, within) in refused {
+            let expected = |view: &Path| {
+                Err(Bound::Inside {
+                    view: view.to_path_buf(),
+                    within: PathBuf::from(within),
+                    root: PathBuf::from(ROOT),
+                })
+            };
+            let mounted = with_sub(dev, within);
+            assert_eq!(
+                mounted.refuse(source, bare),
+                expected(source),
+                "{point} {device} <- {dev} {within}"
+            );
+            assert_eq!(
+                mounted.refuse(&sub, Contained::Mount(7)),
+                expected(&sub),
+                "{point} {device} <- {dev} {within} (direct)"
+            );
+        }
+        for &(dev, within) in admitted {
+            assert_eq!(
+                with_sub(dev, within).refuse(source, bare),
+                Ok(()),
+                "{point} {device} admits {dev} {within}"
+            );
+        }
+    };
+    check(
+        HOME,
+        "8:3",
+        &[("8:1", "/home"), ("8:1", "/")],
+        &[("8:1", "/usr"), ("8:3", "/other")],
+    );
+    check(
+        "/home",
+        "8:2",
+        &[("8:2", "/"), ("8:1", "/")],
+        &[("8:1", "/usr"), ("8:2", "/home/other")],
+    );
+}
+
 /// #1091 ar15, H2: a mount table that cannot be read or does not parse,
 /// and a source or a root the kernel names no mount for, or whose mount no
 /// record holds, each refuses, typed, and never admits.
@@ -236,8 +313,7 @@ fn a_mount_table_that_does_not_place_a_source_refuses() {
             Contained::Mount(9)
         }
     };
-    let refused =
-        Mounted::of_table(Path::new(HOME), root, root, Ok(PLANTED.into()), mount_at).err();
+    let refused = Mounted::of_table(root, root, Ok(PLANTED.into()), mount_at).err();
     assert_eq!(refused, Some(unmapped(ROOT, Unmapped::Unrecorded)));
     let mounted = planted();
     let refused = mounted.refuse(Path::new("/srv/src"), Contained::Mount(9));

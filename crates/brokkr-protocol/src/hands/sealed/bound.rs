@@ -7,7 +7,7 @@
 //! read-write bind, is placed within its filesystem by the mount the
 //! kernel names for its sealed handle and the mount table's record of that
 //! mount: the filesystem's device, and the mount's root joined with the way
-//! below its mount point. Each directory from HOME to `run-states` is
+//! below its mount point. Each directory from `/` to `run-states` is
 //! placed by its own mount. A source that shows any of those directories
 //! or anything inside `run-states` is refused ([`Bound::Inside`]). Bubblewrap
 //! binds recursively, so the same judgment applies to the filesystem root
@@ -73,20 +73,19 @@ impl From<Bound> for std::io::Error {
     }
 }
 
-/// The run-state root and the directories on its chain up to HOME.
+/// The run-state root and every ancestor on its chain up to `/`, `/` included.
 struct Places {
     root: Place,
     chain: Vec<Place>,
 }
 
 impl Places {
-    /// Place the root `root` and every directory from it up to `home`,
-    /// `home` included, each by its own mount: the one `mount_at` names
-    /// for it where it stands above `standing`, the root's deepest
-    /// standing ancestor, and `standing`'s mount at or below it. Every
-    /// place comes from the one placing helper, [`placed`].
+    /// Place the root `root` and every ancestor from it up to `/`, `/`
+    /// included, each by its own mount: the one `mount_at` names for it
+    /// where it stands above `standing`, the root's deepest standing
+    /// ancestor, and `standing`'s mount at or below it. Every place comes
+    /// from the one placing helper, [`placed`].
     fn of(
-        home: &Path,
         root: &Path,
         standing: &Path,
         records: &[Record],
@@ -97,8 +96,6 @@ impl Places {
         let chain = root
             .ancestors()
             .skip(1)
-            .take_while(|at| at.starts_with(home));
-        let chain = chain
             .map(|at| {
                 let mount = if at.starts_with(standing) {
                     standing_mount
@@ -150,10 +147,9 @@ pub(in crate::hands) struct Mounted {
 }
 
 impl Mounted {
-    /// Place each directory from HOME through the root using the table
-    /// and the mount the observer names for its deepest standing ancestor.
+    /// Place each directory from `/` through the root using the table
+    /// and the mount the observer names for each standing ancestor.
     fn of_table(
-        home: &Path,
         root: &Path,
         standing: &Path,
         table: std::io::Result<Vec<u8>>,
@@ -165,7 +161,7 @@ impl Mounted {
         };
         let table = table.map_err(|cause| unmapped(Unmapped::Unread(cause.kind())))?;
         let records = records(&table, MOUNT_RECORDS).map_err(|_| unmapped(Unmapped::Unparsed))?;
-        let places = Places::of(home, root, standing, &records, mount_at).map_err(unmapped)?;
+        let places = Places::of(root, standing, &records, mount_at).map_err(unmapped)?;
         let root = root.to_path_buf();
         Ok(Mounted {
             records,
@@ -216,14 +212,14 @@ mod linux {
 
     impl Mounted {
         /// The mount table as `/proc/self/mountinfo` shows it now, and the
-        /// root and its chain from HOME placed in it. For each standing
+        /// root and its chain up to `/` placed in it. For each standing
         /// directory the kernel identifies the deepest visible mount, even
         /// where another record's mount point is shadowed.
         pub(in crate::hands) fn of(home: &Path) -> Result<Mounted, Bound> {
             let root = super::super::kept_root(home);
             let standing = (root.ancestors()).find(|at| at.symlink_metadata().is_ok());
             let standing = standing.unwrap_or(Path::new("/"));
-            Mounted::of_table(home, &root, standing, table(), contained)
+            Mounted::of_table(&root, standing, table(), contained)
         }
     }
 
