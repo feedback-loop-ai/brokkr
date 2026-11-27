@@ -86,16 +86,6 @@ pub(super) fn git_identity(workdir: &Path) -> Vec<(String, String)> {
     identity
 }
 
-/// The Git worktree that contains `workdir`, as Git itself answers it
-/// (#1091 ar7, B2): `git rev-parse --show-toplevel`, run in `workdir`, never
-/// a walk for a `.git` entry, which a stray one in a subdirectory, or a
-/// checkout whose metadata Git finds otherwise, would answer wrongly.
-/// `None` only where Git answers nothing and no `.git` entry stands at
-/// `workdir` or above it: no repository, so the workdir is its own
-/// worktree, and where Git answers that it is in none, as inside Git's own
-/// metadata (a `.git` directory, which a seat's reach may name): no
-/// worktree holds it. Where one stands and Git cannot answer, its words are
-/// the refusal; nothing is guessed.
 /// Why `git rev-parse --show-toplevel` did not name a worktree in a
 /// checkout (#1091 ar18, L5).
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -111,6 +101,16 @@ pub(super) enum ToplevelError {
     },
 }
 
+/// The Git worktree that contains `workdir`, as Git itself answers it
+/// (#1091 ar7, B2): `git rev-parse --show-toplevel`, run in `workdir`, never
+/// a walk for a `.git` entry, which a stray one in a subdirectory, or a
+/// checkout whose metadata Git finds otherwise, would answer wrongly.
+/// `None` only where Git answers nothing and no `.git` entry stands at
+/// `workdir` or above it: no repository, so the workdir is its own
+/// worktree, and where Git answers that it is in none, as inside Git's own
+/// metadata (a `.git` directory, which a seat's reach may name): no
+/// worktree holds it. Where one stands and Git cannot answer, its words are
+/// the refusal; nothing is guessed.
 pub(super) fn toplevel(workdir: &Path) -> Result<Option<PathBuf>, ToplevelError> {
     toplevel_with(workdir, |question| {
         Command::new("git")
