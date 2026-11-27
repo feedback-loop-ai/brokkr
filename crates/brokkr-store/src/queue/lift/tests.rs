@@ -306,4 +306,5 @@ fn the_lift_tables_are_append_only() {
     );
 }
 
+mod clearing;
 mod writers;

@@ -60,7 +60,7 @@ use uuid::Uuid;
 
 use super::beside::standing_now;
 use super::holder::{holds, latest};
-use super::storage::{queue_stored, wait_row, WAITS};
+use super::storage::{queue_stored, wait_row, Stored, WAITS};
 use super::{
     exists, leave_order, read_word, record, set_standing, standing, Attribution, Cooldown, EntryId,
     EntryState, QueueEntry, QueueRefusal, Seen, Standing, Wait,
@@ -337,7 +337,7 @@ fn claim_in<R>(
     let entry = over.entry.id;
     claimable(tx, entry, over.entry.seen())?;
     let waits = awaited(tx, entry)?;
-    let cooling = super::cooldown::in_force(tx, over.now.unix_timestamp())?;
+    let cooling = super::cooldown::in_force(tx, over.now.unix_timestamp(), Stored::V8)?;
     let moved = moved(tx, over.high_water)?;
     let facts = ClaimFacts {
         journal: journal_id(tx)?,

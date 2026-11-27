@@ -18,7 +18,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-use super::storage::{cool_downs_held, cool_downs_writable};
+use super::lift::verify_probes;
+use super::storage::{cool_downs_held, cool_downs_stored, cool_downs_writable, Stored};
 use super::QueueRefusal;
 use crate::{patiently, Store, StoreError};
 
@@ -297,10 +298,58 @@ const ROWS: &str = "seq, site, provider, route, until_at, reason, retry_after_se
 /// refusal that commits its renewed row and ends its hold between them
 /// leaves neither visible, and the route reads open though it was held in
 /// every committed state.
-pub(super) fn in_force(conn: &Connection, now: i64) -> Result<Vec<Cooldown>, StoreError> {
-    let sql = format!("SELECT {ROWS} FROM provider_cooldowns WHERE until_at > ?1 ORDER BY seq");
+fn holds_probes(stored: Stored) -> bool {
+    match stored {
+        Stored::V7 | Stored::V8 => true,
+        Stored::V1 | Stored::V2 | Stored::V3 | Stored::V4 | Stored::V5 | Stored::V6 => false,
+    }
+}
+
+fn holds_lifts(stored: Stored) -> bool {
+    match stored {
+        Stored::V8 => true,
+        Stored::V1
+        | Stored::V2
+        | Stored::V3
+        | Stored::V4
+        | Stored::V5
+        | Stored::V6
+        | Stored::V7 => false,
+    }
+}
+
+pub(super) fn in_force(
+    conn: &Connection,
+    now: i64,
+    stored: Stored,
+) -> Result<Vec<Cooldown>, StoreError> {
+    let cleared = holds_lifts(stored);
+    let sql = if cleared {
+        format!(
+            "SELECT {ROWS} FROM provider_cooldowns AS c
+             WHERE c.until_at > ?1
+               AND c.seq > COALESCE(
+                   (SELECT MAX(s.cleared_through_seq)
+                    FROM provider_lift_probes AS s
+                    JOIN provider_lift_probes AS a ON a.start_seq = s.seq
+                    WHERE s.kind = 'start'
+                      AND a.kind = 'answer'
+                      AND s.provider = c.provider
+                      AND s.route = c.route),
+                   0
+               )
+             ORDER BY c.seq"
+        )
+    } else {
+        format!("SELECT {ROWS} FROM provider_cooldowns WHERE until_at > ?1 ORDER BY seq")
+    };
     let mut rows = read_rows(conn, &sql, now)?;
-    rows.extend(hold::standing(conn)?);
+    if holds_probes(stored) {
+        rows.extend(hold::standing(conn)?);
+    }
+    if cleared {
+        verify_probes(conn)?;
+    }
     Ok(rows)
 }
 
@@ -371,8 +420,9 @@ fn aggregate(
     provider: &str,
     route: &str,
     now: i64,
+    stored: Stored,
 ) -> Result<Option<CooldownAggregate>, StoreError> {
-    let held = in_force(conn, now)?
+    let held = in_force(conn, now, stored)?
         .iter()
         .filter(|row| row.provider == provider && row.route == route)
         .fold(None, |held, row| Some(CooldownAggregate::joined(held, row)));
@@ -417,9 +467,6 @@ fn held_rounds(
     event_seq: u64,
     site: &str,
 ) -> Result<BTreeMap<u64, Held>, StoreError> {
-    if !cool_downs_writable(conn)? {
-        return Ok(BTreeMap::new());
-    }
     const HELD_ROUNDS: &str = "SELECT rounds, max_seconds FROM provider_cooldowns
          WHERE run_id = ?1 AND event_seq = ?2 AND site = ?3 AND held = 1";
     let mut statement = conn.prepare(HELD_ROUNDS)?;
@@ -479,8 +526,8 @@ impl Store {
     ) -> Result<Option<CooldownAggregate>, StoreError> {
         patiently("cooldown", self.patience, &self.path, || {
             self.read_snapshot(|| {
-                if cool_downs_held(&self.conn)? {
-                    aggregate(&self.conn, provider, route, now.unix_timestamp())
+                if let Some(stored) = cool_downs_stored(&self.conn)? {
+                    aggregate(&self.conn, provider, route, now.unix_timestamp(), stored)
                 } else {
                     Ok(None)
                 }
@@ -496,8 +543,8 @@ impl Store {
     pub fn cooldowns_in_force(&self, now: OffsetDateTime) -> Result<Vec<Cooldown>, StoreError> {
         patiently("cooldowns_in_force", self.patience, &self.path, || {
             self.read_snapshot(|| {
-                if cool_downs_held(&self.conn)? {
-                    in_force(&self.conn, now.unix_timestamp())
+                if let Some(stored) = cool_downs_stored(&self.conn)? {
+                    in_force(&self.conn, now.unix_timestamp(), stored)
                 } else {
                     Ok(Vec::new())
                 }
@@ -583,7 +630,7 @@ impl Store {
         site: &str,
     ) -> Result<BTreeMap<u64, Held>, StoreError> {
         patiently("cooldown_held_rounds", self.patience, &self.path, || {
-            if cool_downs_held(&self.conn)? {
+            if cool_downs_stored(&self.conn)?.is_some_and(holds_probes) {
                 held_rounds(&self.conn, run_id, event_seq, site)
             } else {
                 Ok(BTreeMap::new())

@@ -770,11 +770,17 @@ pub(crate) fn queue_stored(conn: &Connection) -> Result<Option<Stored>, StoreErr
 /// 2 or 3 queue is from before the table, and no queue at all holds none;
 /// a version this binary does not know refuses, because only its own
 /// binary can say what it holds.
-pub(super) fn cool_downs_held(conn: &Connection) -> Result<bool, StoreError> {
+pub(super) fn cool_downs_stored(conn: &Connection) -> Result<Option<Stored>, StoreError> {
     match queue_stored(conn)? {
-        Some(Stored::V4 | Stored::V5 | Stored::V6 | Stored::V7 | Stored::V8) => Ok(true),
-        Some(Stored::V1 | Stored::V2 | Stored::V3) | None => Ok(false),
+        Some(stored @ (Stored::V4 | Stored::V5 | Stored::V6 | Stored::V7 | Stored::V8)) => {
+            Ok(Some(stored))
+        }
+        Some(Stored::V1 | Stored::V2 | Stored::V3) | None => Ok(None),
     }
+}
+
+pub(super) fn cool_downs_held(conn: &Connection) -> Result<bool, StoreError> {
+    Ok(cool_downs_stored(conn)?.is_some())
 }
 
 /// Does the queue hold the cool-down table a rows-bearing append writes?
