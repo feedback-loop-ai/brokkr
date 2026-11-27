@@ -528,7 +528,7 @@ fn a_writers_own_box_cannot_redirect_a_later_box_through_its_git_pointer() {
 /// no key at all.
 #[test]
 fn a_reach_names_its_run_states_root_only_by_its_sealed_key() {
-    use super::super::{Keyed, Rootless, StateKey};
+    use super::super::{Keyed, RelativeHome, Rootless, StateKey};
     let (_dir, root, work) = fixture();
     let spec = HandsSpec::default();
     let home = root.join("home");
@@ -542,12 +542,13 @@ fn a_reach_names_its_run_states_root_only_by_its_sealed_key() {
     assert!(!wire.contains("run_state"), "{wire}");
     let relative = seal(&spec, Path::new("h"), &work, &GitFacts::default(), None);
     let homeless = relative.for_run_state(key).keyed();
-    assert_eq!(homeless, Err(Rootless::Relative("h".into())));
+    let relative_home = RelativeHome::new("h".into()).unwrap();
+    assert_eq!(homeless, Err(Rootless::Relative(relative_home.clone())));
     let identity = crate::broker::Refusal::Identity;
     assert_eq!(
         [
             Rootless::Keyless.to_string(),
-            Rootless::Relative("h".into()).to_string(),
+            Rootless::Relative(relative_home).to_string(),
             Rootless::Homeless.to_string(),
         ],
         [
@@ -580,7 +581,7 @@ fn a_reach_names_its_run_states_root_only_by_its_sealed_key() {
 /// the empty path answers `None`.
 #[test]
 fn a_reach_without_an_absolute_home_refuses_before_any_reader_of_it() {
-    use super::super::Rootless;
+    use super::super::{RelativeHome, Rootless};
     let (_dir, root, work) = fixture();
     let (_, spec) = tools_bound(&root);
     let home = root.join("home");
@@ -590,7 +591,10 @@ fn a_reach_without_an_absolute_home_refuses_before_any_reader_of_it() {
     assert!(built(&spec, &work, &sealed(&spec, &work, &home), &dir).is_ok());
     for (spelled, refused) in [
         ("", Rootless::Homeless),
-        ("h", Rootless::Relative("h".into())),
+        (
+            "h",
+            Rootless::Relative(RelativeHome::new("h".into()).unwrap()),
+        ),
     ] {
         let reach = sealed(&spec, &work, Path::new(spelled));
         let built = built(&spec, &work, &reach, &dir);
@@ -614,4 +618,18 @@ fn an_empty_home_on_the_wire_round_trips_as_typed_absence() {
     let read: Sealed = serde_json::from_value(wire).unwrap();
     assert_eq!(read, keyed);
     assert_eq!(read.keyed(), Err(Rootless::Homeless));
+}
+
+/// #1091 ar18, L3: `Rootless::Relative` holds a `RelativeHome` whose
+/// constructor admits only non-empty relative paths, refusing empty and
+/// absolute paths. Removal control: dropping either check in
+/// `RelativeHome::new` admits the corresponding refused shape.
+#[test]
+fn a_relative_home_refuses_empty_and_absolute_paths() {
+    use super::super::RelativeHome;
+
+    assert_eq!(RelativeHome::new(PathBuf::new()), None);
+    assert_eq!(RelativeHome::new(PathBuf::from("/")), None);
+    assert_eq!(RelativeHome::new(PathBuf::from("/home/u")), None);
+    assert!(RelativeHome::new(PathBuf::from("h")).is_some());
 }

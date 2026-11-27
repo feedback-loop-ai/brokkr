@@ -112,6 +112,18 @@ fn present_home(home: PathBuf) -> Option<PathBuf> {
     (!home.as_os_str().is_empty()).then_some(home)
 }
 
+/// A non-empty relative path sealed as HOME: never empty and never absolute
+/// (#1091 ar18, L3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelativeHome(PathBuf);
+
+impl RelativeHome {
+    /// `path` where it is neither empty nor absolute, or `None` otherwise.
+    pub fn new(path: PathBuf) -> Option<Self> {
+        (!path.as_os_str().is_empty() && !path.is_absolute()).then_some(Self(path))
+    }
+}
+
 /// Why a reach names no run state's root to place a session in, so no
 /// server or exec box is placed from it (#1091 ar14, W3): MB3's identity
 /// cause.
@@ -133,9 +145,9 @@ pub enum Rootless {
         "{}: the box's reach seals no absolute HOME ('{}'), so no run state's root stands \
          under it",
         Refusal::Identity,
-        .0.display()
+        .0.0.display()
     )]
-    Relative(PathBuf),
+    Relative(RelativeHome),
 }
 
 /// The worktree's Git directory and Git common directory, as sealed.
@@ -303,9 +315,10 @@ impl Sealed {
     /// refusal every reader of the HOME takes it through (#1091 ar17, L4).
     fn absolute_home(&self) -> Result<&Path, Rootless> {
         match self.home() {
-            None => Err(Rootless::Homeless),
             Some(home) if home.is_absolute() => Ok(home),
-            Some(home) => Err(Rootless::Relative(home.to_path_buf())),
+            other => Err(other
+                .and_then(|home| RelativeHome::new(home.to_path_buf()))
+                .map_or(Rootless::Homeless, Rootless::Relative)),
         }
     }
 
