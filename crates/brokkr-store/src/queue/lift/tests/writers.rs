@@ -571,12 +571,10 @@ fn an_unreadable_lift_row_refuses_by_name() {
         .execute_batch(
             "DROP TABLE provider_lift_probes;
              CREATE TABLE provider_lift_probes (
-                 seq INTEGER PRIMARY KEY,
-                 kind TEXT NOT NULL,
-                 cleared_through_seq INTEGER,
-                 started_at INTEGER,
-                 answered_at INTEGER,
-                 lift INTEGER
+                 seq INTEGER PRIMARY KEY, kind TEXT NOT NULL, probe TEXT, lift INTEGER,
+                 run_id TEXT, effect_id TEXT, site TEXT, rounds INTEGER, provider TEXT,
+                 route TEXT, cleared_through_seq INTEGER, started_at INTEGER,
+                 start_seq INTEGER, answered_at INTEGER
              );
              INSERT INTO provider_lift_probes (seq, kind, started_at) VALUES (7, 'bogus', 100);",
         )

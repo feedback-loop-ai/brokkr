@@ -14,11 +14,13 @@ use std::collections::BTreeMap;
 
 use brokkr_core::envelope::{EventEnvelope, EventType};
 use brokkr_core::{provider_waits, Held};
+use rusqlite::types::Value;
 use rusqlite::{params, Connection, OptionalExtension};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-use super::lift::{cleared_by, cleared_in_force_sql, verify_probes};
+use super::lift::grant::{cell, integer_time, non_empty_text};
+use super::lift::{apply_cutoffs, decode_probe_cutoffs};
 use super::storage::{cool_downs_held, cool_downs_stored, cool_downs_writable, Stored};
 use super::QueueRefusal;
 use crate::{patiently, Store, StoreError};
@@ -318,55 +320,52 @@ fn holds_lifts(stored: Stored) -> bool {
     }
 }
 
+/// Candidate cool-down query for [`in_force`]: fetches every row whose
+/// `until_at` is not an SQLite integer alongside unexpired integer rows, so a
+/// malformed instant (such as REAL `99.5` at `now = 100`) is decoded and
+/// refused by name rather than filtered out in SQL.
+pub(super) fn in_force_candidates_sql() -> String {
+    format!(
+        "SELECT {ROWS} FROM provider_cooldowns
+         WHERE typeof(until_at) <> 'integer' OR until_at > ?1
+         ORDER BY seq"
+    )
+}
+
 pub(super) fn in_force(
     conn: &Connection,
     now: i64,
     stored: Stored,
 ) -> Result<Vec<Cooldown>, StoreError> {
-    let cleared = holds_lifts(stored);
-    let mut rows = if cleared {
-        read_rows_cleared(conn, now)?
+    let candidates = read_candidates(conn, now)?;
+    let holds = if holds_probes(stored) {
+        hold::standing(conn)?
     } else {
-        let sql = format!("SELECT {ROWS} FROM provider_cooldowns WHERE until_at > ?1 ORDER BY seq");
-        read_rows(conn, &sql, now)?
+        Vec::new()
     };
-    if holds_probes(stored) {
-        rows.extend(hold::standing(conn)?);
-    }
-    if cleared {
-        verify_probes(conn)?;
-    }
+    let mut rows = if holds_lifts(stored) {
+        let cutoffs = decode_probe_cutoffs(conn)?;
+        apply_cutoffs(candidates, &cutoffs)
+    } else {
+        candidates.into_iter().map(|(_, row)| row).collect()
+    };
+    rows.extend(holds);
     Ok(rows)
 }
 
-/// Every unexpired cool-down row at `now`, decoded before answered-probe
-/// clearing drops it so an unreadable row refuses by name even when covered.
-fn read_rows_cleared(conn: &Connection, now: i64) -> Result<Vec<Cooldown>, StoreError> {
-    let sql = cleared_in_force_sql(ROWS);
+/// Every candidate cool-down row at `now`, decoded with its `seq` before
+/// answered-probe clearing drops any covered row in Rust.
+fn read_candidates(conn: &Connection, now: i64) -> Result<Vec<(i64, Cooldown)>, StoreError> {
+    let sql = in_force_candidates_sql();
     let mut statement = conn.prepare(&sql)?;
-    let raw = statement.query_map([now], |row| {
-        Ok((Raw::read(row)?, row.get::<_, rusqlite::types::Value>(9)?))
-    })?;
-    let rows = raw.collect::<Result<Vec<_>, _>>()?;
-    let mut kept = Vec::with_capacity(rows.len());
-    for (raw, cutoff) in rows {
-        let seq = raw.seq;
-        let cooldown = raw.typed()?;
-        if !cleared_by(seq, &cutoff) {
-            kept.push(cooldown);
-        }
-    }
-    Ok(kept)
-}
-
-/// The rows `sql` selects at `now`, each read and typed once: the one
-/// home of the prepare, the query and the refusal-by-row the in-force
-/// readers share.
-fn read_rows(conn: &Connection, sql: &str, now: i64) -> Result<Vec<Cooldown>, StoreError> {
-    let mut statement = conn.prepare(sql)?;
     let raw = statement.query_map([now], Raw::read)?;
     let rows = raw.collect::<Result<Vec<_>, _>>()?;
-    rows.into_iter().map(Raw::typed).collect()
+    rows.into_iter()
+        .map(|row| {
+            let seq = row.seq;
+            row.typed().map(|cooldown| (seq, cooldown))
+        })
+        .collect()
 }
 
 /// A row's columns as SQLite hands them over, before its instants are
@@ -375,13 +374,13 @@ fn read_rows(conn: &Connection, sql: &str, now: i64) -> Result<Vec<Cooldown>, St
 struct Raw {
     seq: i64,
     site: String,
-    provider: String,
-    route: String,
-    until: i64,
+    provider: Value,
+    route: Value,
+    until: Value,
     reason: String,
     retry_after: Option<i64>,
     rounds: i64,
-    recorded: i64,
+    recorded: Value,
 }
 
 impl Raw {
@@ -389,26 +388,26 @@ impl Raw {
         Ok(Raw {
             seq: row.get(0)?,
             site: row.get(1)?,
-            provider: row.get(2)?,
-            route: row.get(3)?,
-            until: row.get(4)?,
+            provider: cell(row, 2),
+            route: cell(row, 3),
+            until: cell(row, 4),
             reason: row.get(5)?,
             retry_after: row.get(6)?,
             rounds: row.get(7)?,
-            recorded: row.get(8)?,
+            recorded: cell(row, 8),
         })
     }
 
     fn typed(self) -> Result<Cooldown, StoreError> {
         Ok(Cooldown {
             site: self.site,
-            provider: self.provider,
-            route: self.route,
-            until_at: time_of(self.until, self.seq)?,
+            provider: cooldown_named(self.provider, self.seq)?,
+            route: cooldown_named(self.route, self.seq)?,
+            until_at: cooldown_time(self.until, self.seq)?,
             reason: self.reason,
             retry_after_seconds: self.retry_after.map(|retry| retry as u64),
             rounds: self.rounds as u64,
-            recorded_at: time_of(self.recorded, self.seq)?,
+            recorded_at: cooldown_time(self.recorded, self.seq)?,
             probe: false,
         })
     }
@@ -438,8 +437,18 @@ fn aggregate(
 /// A stored instant this reader can name, or the row's refusal: a whole
 /// number of seconds outside `time`'s range is never guessed at.
 fn time_of(seconds: i64, seq: i64) -> Result<OffsetDateTime, StoreError> {
-    OffsetDateTime::from_unix_timestamp(seconds)
-        .map_err(|_| QueueRefusal::CooldownTime { seq }.into())
+    cooldown_time(Value::Integer(seconds), seq)
+}
+
+/// A stored instant cell this reader can name, or the row's refusal: a
+/// non-integer cell or a whole number of seconds outside `time`'s range is
+/// never guessed at.
+fn cooldown_time(raw: Value, seq: i64) -> Result<OffsetDateTime, StoreError> {
+    integer_time(raw).ok_or_else(|| QueueRefusal::CooldownTime { seq }.into())
+}
+
+fn cooldown_named(raw: Value, seq: i64) -> Result<String, StoreError> {
+    non_empty_text(raw).ok_or_else(|| QueueRefusal::CooldownRow { seq }.into())
 }
 
 /// One site's rounds on an event, in round order: the attempt's own row and

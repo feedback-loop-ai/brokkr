@@ -308,6 +308,7 @@ fn the_lift_tables_are_append_only() {
 
 mod clearing;
 mod decode;
+mod probe_decode;
 mod writers;
 
 /// A version-8 journal that has lost one of `provider_lift_probes`'s three

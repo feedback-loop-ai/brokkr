@@ -44,13 +44,18 @@ pub(crate) fn any_text(raw: Value) -> Option<String> {
     }
 }
 
+/// A SQLite INTEGER cell at least `1`.
+pub(super) fn positive_i64(raw: Value) -> Option<i64> {
+    match raw {
+        Value::Integer(n) if n >= 1 => Some(n),
+        _ => None,
+    }
+}
+
 /// A SQLite INTEGER cell at least `1`, decoded as `u64` without casting
 /// negative integers.
 pub(crate) fn positive_u64(raw: Value) -> Option<u64> {
-    match raw {
-        Value::Integer(n) if n >= 1 => Some(n as u64),
-        _ => None,
-    }
+    positive_i64(raw).map(|n| n as u64)
 }
 
 /// A SQLite INTEGER Unix timestamp (UTC seconds) in `time`'s representable
@@ -223,7 +228,7 @@ pub(super) fn read_unconsumed_lifts(
            AND effect_id = ?2
            AND NOT EXISTS (
                SELECT 1 FROM provider_lift_probes AS p
-               WHERE p.kind = 'start' AND p.lift = provider_lifts.seq
+               WHERE p.lift = provider_lifts.seq
            )
          ORDER BY seq"
     );

@@ -153,6 +153,11 @@ pub enum QueueRefusal {
     /// seconds outside `time`'s range is never read as a wait.
     #[error("the journal's provider cool-down {seq} records a time it cannot read")]
     CooldownTime { seq: i64 },
+    /// A `provider_cooldowns` row whose stored column does not match its
+    /// storage class or CHECK constraint, named by its `seq` (decision 0103
+    /// ruling 2 as amended, slice 0106c1).
+    #[error("the journal's provider cool-down {seq} records a field it cannot read")]
+    CooldownRow { seq: i64 },
     /// A lost unique cool-down index over duplicated rows (0103, slice 4d1):
     /// the run, event seq, site and round of the duplicate, boxed so the
     /// error stays small as the store's callers carry it.
@@ -351,6 +356,24 @@ pub enum QueueRefusal {
     /// 0106c1).
     #[error("the journal's provider lift probe {seq} records a snapshot it cannot read")]
     LiftProbeSnapshot { seq: i64 },
+    /// A `provider_lift_probes` row whose stored columns do not match its
+    /// kind's storage class, CHECK constraint or NULL shape, named by its
+    /// `seq` (decision 0106 ruling 3, slice 0106c1).
+    #[error("the journal's provider lift probe {seq} records a row it cannot read")]
+    LiftProbeRow { seq: i64 },
+    /// A `provider_lift_probes` `'answer'` row whose `start_seq` does not name
+    /// a `'start'` row with a lower `seq`, named by its `seq` (decision 0106
+    /// ruling 3, slice 0106c1).
+    #[error("the journal's provider lift probe answer {seq} does not follow an earlier start")]
+    LiftProbeAnswerOrder { seq: i64 },
+    /// A `provider_lift_probes` `'start'` row whose consumed `lift` grant is
+    /// missing or does not authorize that start's run, effect, site, round,
+    /// token, provider and route, named by the start's `seq` and the grant's
+    /// `lift` (decision 0106 ruling 3, slice 0106c1).
+    #[error(
+        "the journal's provider lift probe {seq} consumes lift grant {lift} which does not authorize it"
+    )]
+    LiftProbeGrant { seq: i64, lift: i64 },
     /// A per-run lift append (`append_with_lifts`) without a head fence
     /// (decision 0106 ruling 3, slice 0106c1). Nothing was written.
     #[error(

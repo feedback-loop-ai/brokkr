@@ -21,9 +21,12 @@ use super::storage::{cool_downs_writable, queue_stored, Stored};
 use crate::{chain, patiently, CooldownAppend, Store, StoreError};
 
 mod duplicates;
-mod grant;
+pub(super) mod grant;
+mod probe;
 pub(super) use duplicates::refuse_lift_duplicates;
-use grant::{integer_time, read_unconsumed_lifts, verify_grant_target};
+use grant::{cell, read_unconsumed_lifts, verify_grant_target};
+pub(super) use probe::{apply_cutoffs, decode_probe_cutoffs};
+use probe::{decode_probe_kind, ProbeKind};
 
 /// Version 8's grant table, by name.
 pub(super) const LIFT_TABLE: &str = "provider_lifts";
@@ -227,114 +230,6 @@ pub struct StartedProbe {
     pub cleared_through_seq: i64,
 }
 
-fn probe_time(raw: rusqlite::types::Value, seq: i64) -> Result<OffsetDateTime, StoreError> {
-    integer_time(raw).ok_or_else(|| QueueRefusal::LiftProbeTime { seq }.into())
-}
-
-/// The in-force cool-down query with a per-route clearing CTE (decision 0106
-/// ruling 3, slice 0106c1): computes `MAX(cleared_through_seq)` once per
-/// answered `(provider, route)` and attaches it to every unexpired candidate
-/// row so the caller decodes every row before clearing drops it.
-pub(super) fn cleared_in_force_sql(rows: &str) -> String {
-    format!(
-        "WITH cleared AS (
-             SELECT s.provider AS cleared_provider,
-                    s.route AS cleared_route,
-                    MAX(s.cleared_through_seq) AS cutoff
-             FROM provider_lift_probes AS a
-             JOIN provider_lift_probes AS s ON s.seq = a.start_seq
-             WHERE a.kind = 'answer'
-               AND s.kind = 'start'
-             GROUP BY s.provider, s.route
-         )
-         SELECT {rows}, cl.cutoff
-         FROM provider_cooldowns AS c
-         LEFT JOIN cleared AS cl
-           ON cl.cleared_provider = c.provider AND cl.cleared_route = c.route
-         WHERE c.until_at > ?1
-         ORDER BY c.seq"
-    )
-}
-
-/// Whether `cutoff` from [`cleared_in_force_sql`] covers cool-down `seq`.
-pub(super) fn cleared_by(seq: i64, cutoff: &rusqlite::types::Value) -> bool {
-    match cutoff {
-        rusqlite::types::Value::Null => false,
-        rusqlite::types::Value::Integer(limit) => seq <= *limit,
-        // SQLite sorts non-integer values above integers; treat them as
-        // clearing here so `verify_probes` (in the same snapshot) is the
-        // single authority that refuses them.
-        _ => true,
-    }
-}
-
-fn probe_snapshot(
-    raw: rusqlite::types::Value,
-    max_cooldown_seq: i64,
-    seq: i64,
-) -> Result<(), StoreError> {
-    match raw {
-        rusqlite::types::Value::Integer(n) if (0..=max_cooldown_seq).contains(&n) => Ok(()),
-        _ => Err(QueueRefusal::LiftProbeSnapshot { seq }.into()),
-    }
-}
-
-/// Verify that every row in `provider_lift_probes` carries a known `kind`
-/// (`'start'` or `'answer'`), a readable stored instant, and — for a `'start'`
-/// row — an integer `cleared_through_seq` between `0` and the highest
-/// `provider_cooldowns.seq` the queue has issued. `provider_cooldowns` is
-/// append-only (`provider_cooldowns_append_only_delete` aborts DELETE and
-/// `seq` is `INTEGER PRIMARY KEY` without `AUTOINCREMENT`), so
-/// `COALESCE(MAX(seq), 0)` is that exact bound. A row the store did not write
-/// refuses the read by its `seq`, so a clearing or consumption is never
-/// inferred from one that does not read.
-struct RawProbe {
-    seq: i64,
-    kind: String,
-    started_at: rusqlite::types::Value,
-    answered_at: rusqlite::types::Value,
-    cleared_through_seq: rusqlite::types::Value,
-    max_cooldown_seq: i64,
-}
-
-impl RawProbe {
-    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawProbe> {
-        Ok(RawProbe {
-            seq: row.get(0)?,
-            kind: row.get(1)?,
-            started_at: row.get(2)?,
-            answered_at: row.get(3)?,
-            cleared_through_seq: row.get(4)?,
-            max_cooldown_seq: row.get(5)?,
-        })
-    }
-
-    fn verify(self) -> Result<(), StoreError> {
-        match self.kind.as_str() {
-            "start" => {
-                probe_time(self.started_at, self.seq)?;
-                probe_snapshot(self.cleared_through_seq, self.max_cooldown_seq, self.seq)
-            }
-            "answer" => probe_time(self.answered_at, self.seq).map(|_| ()),
-            _ => Err(QueueRefusal::LiftProbeKind { seq: self.seq }.into()),
-        }
-    }
-}
-
-pub(super) fn verify_probes(conn: &Connection) -> Result<(), StoreError> {
-    let mut statement = conn.prepare(
-        "SELECT seq, kind, started_at, answered_at, cleared_through_seq,
-                (SELECT COALESCE(MAX(seq), 0) FROM provider_cooldowns)
-         FROM provider_lift_probes
-         ORDER BY seq",
-    )?;
-    let raw = statement.query_map([], RawProbe::read)?;
-    for row in raw {
-        row?.verify()?;
-    }
-    Ok(())
-}
-
 fn insert_grants(
     tx: &Connection,
     grants: &[NewLiftGrant<'_>],
@@ -473,14 +368,17 @@ pub(super) fn answer_probe_in(
     if !cool_downs_writable(tx)? {
         return Err(QueueRefusal::LiftUnstorable.into());
     }
-    let kind: Option<String> = tx
+    let kind = tx
         .query_row(
             "SELECT kind FROM provider_lift_probes WHERE seq = ?1",
             [start.0],
-            |row| row.get(0),
+            |row| Ok(cell(row, 0)),
         )
         .optional()?;
-    if kind.as_deref() != Some("start") {
+    let Some(kind) = kind else {
+        return Err(QueueRefusal::ProbeNotAStart { seq: start.0 }.into());
+    };
+    if !matches!(decode_probe_kind(kind, start.0)?, ProbeKind::Start) {
         return Err(QueueRefusal::ProbeNotAStart { seq: start.0 }.into());
     }
     let seq: i64 = tx
@@ -594,7 +492,7 @@ impl Store {
         patiently("unconsumed_lifts", self.patience, &self.path, || {
             self.read_snapshot(|| match queue_stored(&self.conn)? {
                 Some(Stored::V8) => {
-                    verify_probes(&self.conn)?;
+                    decode_probe_cutoffs(&self.conn)?;
                     read_unconsumed_lifts(&self.conn, run_id, effect_id)
                 }
                 Some(

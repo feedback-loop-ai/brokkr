@@ -290,3 +290,489 @@ fn an_unreadable_cooldown_row_covered_by_an_answered_probe_refuses_the_pass_and_
         "claim returned {claim_err:?}"
     );
 }
+
+fn assert_pass_and_claim_refuse(
+    fixture: &mut Fixture,
+    file: &Path,
+    room: &crate::admission::capacity::Room,
+    at_time: OffsetDateTime,
+    label: &str,
+    pred: impl Fn(&AdmissionError) -> bool,
+) {
+    let pass_err = pass_at(&fixture.store, file, at_time).unwrap_err();
+    assert!(pred(&pass_err), "{label}: pass returned {pass_err:?}");
+    let claim_err = room
+        .claim_at(
+            &mut fixture.store,
+            Generation(1),
+            "admitted",
+            &mut || true,
+            at_time,
+        )
+        .unwrap_err();
+    assert!(pred(&claim_err), "{label}: claim returned {claim_err:?}");
+}
+
+/// HIGH 1: a `'start'` row with a BLOB `probe` token refuses both the pass and
+/// the claim by name (`LiftProbeRow { seq }`).
+#[test]
+fn a_blob_probe_token_refuses_the_pass_and_the_claim() {
+    let (mut fixture, file, room) = room_before_rows();
+    let t = base();
+    refuse(
+        &mut fixture.store,
+        "run-b",
+        &[row("beta", "cloud", at(3600), "held")],
+    );
+    stopped_run(&mut fixture.store, "run-a");
+
+    let conn = rusqlite::Connection::open(fixture.root.join("forge.db")).unwrap();
+    let start_seq: i64 = conn
+        .query_row(
+            "INSERT INTO provider_lift_probes
+                (kind, probe, run_id, effect_id, site, rounds, provider, route,
+                 cleared_through_seq, started_at)
+             VALUES ('start', X'70726f6265', 'run-a', 'eff-1', '', 1, 'beta', 'cloud', 1, ?1)
+             RETURNING seq",
+            [(t - Duration::seconds(5)).unix_timestamp()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    drop(conn);
+    fixture
+        .store
+        .answer_probe(brokkr_store::ProbeStartId(start_seq), t)
+        .unwrap();
+
+    assert_pass_and_claim_refuse(
+        &mut fixture,
+        &file,
+        &room,
+        at(600),
+        "blob-probe",
+        |e| matches!(e, AdmissionError::Store(StoreError::Queue(QueueRefusal::LiftProbeRow { seq })) if *seq == start_seq),
+    );
+}
+
+/// HIGH 2: an `'answer'` whose `seq` precedes its start's refuses both the
+/// pass and the claim by name (`LiftProbeAnswerOrder { seq }`).
+#[test]
+fn an_answer_preceding_its_start_refuses_the_pass_and_the_claim() {
+    let (mut fixture, file, room) = room_before_rows();
+    let t = base();
+    refuse(
+        &mut fixture.store,
+        "run-b",
+        &[row("beta", "cloud", at(3600), "held")],
+    );
+    stopped_run(&mut fixture.store, "run-a");
+
+    let conn = rusqlite::Connection::open(fixture.root.join("forge.db")).unwrap();
+    conn.execute_batch(&format!(
+        "PRAGMA defer_foreign_keys = ON;
+         BEGIN;
+         INSERT INTO provider_lift_probes (seq, kind, start_seq, answered_at)
+         VALUES (1, 'answer', 2, {});
+         INSERT INTO provider_lift_probes
+            (seq, kind, probe, run_id, effect_id, site, rounds, provider, route,
+             cleared_through_seq, started_at)
+         VALUES (2, 'start', 'p-late', 'run-a', 'eff-1', '', 1, 'beta', 'cloud', 1, {});
+         COMMIT;",
+        t.unix_timestamp(),
+        (t - Duration::seconds(5)).unix_timestamp(),
+    ))
+    .unwrap();
+    drop(conn);
+
+    assert_pass_and_claim_refuse(
+        &mut fixture,
+        &file,
+        &room,
+        at(600),
+        "answer-before-start",
+        |e| {
+            matches!(
+                e,
+                AdmissionError::Store(StoreError::Queue(QueueRefusal::LiftProbeAnswerOrder {
+                    seq: 1
+                }))
+            )
+        },
+    );
+}
+
+/// HIGH 3: a planted start consuming a grant for another run/route refuses the
+/// pass and the claim by name (`LiftProbeGrant { seq, lift }`).
+#[test]
+fn a_lifted_start_consuming_a_mismatched_grant_refuses_the_pass_and_the_claim() {
+    let (mut fixture, file, room) = room_before_rows();
+    let t = base();
+    refuse(
+        &mut fixture.store,
+        "run-b",
+        &[row("beta", "cloud", at(3600), "held")],
+    );
+    stopped_run(&mut fixture.store, "run-a");
+
+    let lift = fixture
+        .store
+        .grant_lifts(
+            &[brokkr_store::NewLiftGrant {
+                command_id: "cmd-1",
+                run_id: "run-b",
+                effect_id: "eff-other",
+                site: "",
+                rounds: 1,
+                probe: "tok-other",
+                provider: "beta",
+                route: "other",
+                until_at: at(3600),
+                operator: "op",
+                reason: "recover",
+            }],
+            t - Duration::seconds(10),
+        )
+        .unwrap()[0]
+        .0;
+
+    let conn = rusqlite::Connection::open(fixture.root.join("forge.db")).unwrap();
+    let start_seq: i64 = conn
+        .query_row(
+            "INSERT INTO provider_lift_probes
+                (kind, probe, lift, run_id, effect_id, site, rounds, provider, route,
+                 cleared_through_seq, started_at)
+             VALUES ('start', 'probe-a', ?1, 'run-a', 'eff-1', '', 1, 'beta', 'cloud', 1, ?2)
+             RETURNING seq",
+            rusqlite::params![lift, (t - Duration::seconds(5)).unix_timestamp()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    drop(conn);
+    fixture
+        .store
+        .answer_probe(brokkr_store::ProbeStartId(start_seq), t)
+        .unwrap();
+
+    assert_pass_and_claim_refuse(
+        &mut fixture,
+        &file,
+        &room,
+        at(600),
+        "mismatched-grant",
+        |e| {
+            matches!(
+                e,
+                AdmissionError::Store(StoreError::Queue(QueueRefusal::LiftProbeGrant { seq, lift: got }))
+                    if *seq == start_seq && *got == lift
+            )
+        },
+    );
+}
+
+/// HIGH 4: decreasing snapshots across starts refuse both the pass and the
+/// claim by name (`LiftProbeSnapshot { seq }`).
+#[test]
+fn decreasing_probe_snapshots_refuse_the_pass_and_the_claim() {
+    let (mut fixture, file, room) = room_before_rows();
+    let t = base();
+    refuse(
+        &mut fixture.store,
+        "run-b",
+        &[row("beta", "cloud", at(3600), "first")],
+    );
+    stopped_run(&mut fixture.store, "run-a");
+
+    let conn = rusqlite::Connection::open(fixture.root.join("forge.db")).unwrap();
+    let s1: i64 = conn
+        .query_row(
+            "INSERT INTO provider_lift_probes
+                (kind, probe, run_id, effect_id, site, rounds, provider, route,
+                 cleared_through_seq, started_at)
+             VALUES ('start', 'p-1', 'run-a', 'eff-1', '', 1, 'beta', 'cloud', 2, ?1)
+             RETURNING seq",
+            [(t - Duration::seconds(10)).unix_timestamp()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    drop(conn);
+    let s2 = fixture
+        .store
+        .start_probe(
+            &ProbeStart {
+                probe: "p-2",
+                lift: None,
+                run_id: "run-a",
+                effect_id: "eff-1",
+                site: "",
+                rounds: 2,
+                provider: "beta",
+                route: "cloud",
+            },
+            t - Duration::seconds(5),
+        )
+        .unwrap();
+    refuse(
+        &mut fixture.store,
+        "run-c",
+        &[row("beta", "cloud", at(3600), "second")],
+    );
+    fixture
+        .store
+        .answer_probe(brokkr_store::ProbeStartId(s1), t)
+        .unwrap();
+
+    assert_pass_and_claim_refuse(
+        &mut fixture,
+        &file,
+        &room,
+        at(600),
+        "decreasing-snapshot",
+        |e| {
+            matches!(
+                e,
+                AdmissionError::Store(StoreError::Queue(QueueRefusal::LiftProbeSnapshot { seq }))
+                    if *seq == s2.id.0
+            )
+        },
+    );
+}
+
+/// Kind LOW and Shape LOW: INTEGER/BLOB `kind` and an `'answer'` carrying
+/// `lift` or another start column refuse both the pass and the claim by name.
+#[test]
+fn bad_probe_kind_and_answer_shape_refuse_the_pass_and_the_claim() {
+    let t = base();
+    for (label, bad_kind) in [
+        ("int-kind", rusqlite::types::Value::Integer(7)),
+        ("blob-kind", rusqlite::types::Value::Blob(b"start".to_vec())),
+    ] {
+        let (mut fixture, file, room) = room_before_rows();
+        let conn = rusqlite::Connection::open(fixture.root.join("forge.db")).unwrap();
+        conn.execute_batch(
+            "DROP TABLE provider_lift_probes;
+             CREATE TABLE provider_lift_probes (
+                 seq INTEGER PRIMARY KEY, kind BLOB, probe TEXT, lift INTEGER,
+                 run_id TEXT, effect_id TEXT, site TEXT, rounds INTEGER, provider TEXT,
+                 route TEXT, cleared_through_seq INTEGER, started_at INTEGER,
+                 start_seq INTEGER, answered_at INTEGER
+             );",
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO provider_lift_probes (seq, kind, started_at) VALUES (7, ?1, ?2)",
+            rusqlite::params![bad_kind, t.unix_timestamp()],
+        )
+        .unwrap();
+        drop(conn);
+        assert_pass_and_claim_refuse(&mut fixture, &file, &room, at(600), label, |e| {
+            matches!(
+                e,
+                AdmissionError::Store(StoreError::Queue(QueueRefusal::LiftProbeKind { seq: 7 }))
+            )
+        });
+    }
+
+    for (label, sql_col, val) in [
+        (
+            "answer-with-lift",
+            "lift",
+            rusqlite::types::Value::Integer(1),
+        ),
+        (
+            "answer-with-probe",
+            "probe",
+            rusqlite::types::Value::Text("p-x".into()),
+        ),
+    ] {
+        let (mut fixture, file, room) = room_before_rows();
+        stopped_run(&mut fixture.store, "run-a");
+        let start = fixture
+            .store
+            .start_probe(
+                &ProbeStart {
+                    probe: "p-ok",
+                    lift: None,
+                    run_id: "run-a",
+                    effect_id: "eff-1",
+                    site: "",
+                    rounds: 1,
+                    provider: "beta",
+                    route: "cloud",
+                },
+                t - Duration::seconds(5),
+            )
+            .unwrap();
+        let conn = rusqlite::Connection::open(fixture.root.join("forge.db")).unwrap();
+        conn.execute_batch("PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;")
+            .unwrap();
+        let ans_seq: i64 = conn
+            .query_row(
+                &format!(
+                    "INSERT INTO provider_lift_probes (kind, start_seq, answered_at, {sql_col})
+                     VALUES ('answer', ?1, ?2, ?3) RETURNING seq"
+                ),
+                rusqlite::params![start.id.0, t.unix_timestamp(), val],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute_batch("PRAGMA ignore_check_constraints = OFF; PRAGMA foreign_keys = ON;")
+            .unwrap();
+        drop(conn);
+        assert_pass_and_claim_refuse(&mut fixture, &file, &room, at(600), label, |e| {
+            matches!(
+                e,
+                AdmissionError::Store(StoreError::Queue(QueueRefusal::LiftProbeRow { seq }))
+                    if *seq == ans_seq
+            )
+        });
+    }
+}
+
+/// D-C (HIGH 5 and cool-down LOW): REAL `until_at` of 99.5 read at 100 and
+/// TEXT `until_at`, each covered by an answered probe and each uncovered,
+/// refuse both the pass and the claim as `CooldownTime { seq }`.
+#[test]
+fn real_and_text_cooldown_until_refuse_pass_and_claim_covered_and_uncovered() {
+    let cases: [(&str, rusqlite::types::Value, bool); 4] = [
+        ("real-uncovered", rusqlite::types::Value::Real(99.5), false),
+        ("real-covered", rusqlite::types::Value::Real(99.5), true),
+        (
+            "text-uncovered",
+            rusqlite::types::Value::Text("x".into()),
+            false,
+        ),
+        (
+            "text-covered",
+            rusqlite::types::Value::Text("x".into()),
+            true,
+        ),
+    ];
+    let check = OffsetDateTime::from_unix_timestamp(100).unwrap();
+
+    for (label, bad_until, covered) in cases {
+        let (mut fixture, file, room) = room_before_rows();
+        let event = stopped_run(&mut fixture.store, "run-planted");
+        stopped_run(&mut fixture.store, "run-a");
+
+        let conn = rusqlite::Connection::open(fixture.root.join("forge.db")).unwrap();
+        conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+            .unwrap();
+        conn.execute(
+            "INSERT INTO provider_cooldowns
+                (run_id, event_seq, site, provider, route, until_at, reason, rounds, recorded_at)
+             VALUES ('run-planted', ?1, '', 'beta', 'cloud', ?2, 'bad', 1, 50)",
+            rusqlite::params![event.seq as i64, bad_until],
+        )
+        .unwrap();
+        conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
+            .unwrap();
+        drop(conn);
+
+        if covered {
+            let start = fixture
+                .store
+                .start_probe(
+                    &ProbeStart {
+                        probe: "probe-a",
+                        lift: None,
+                        run_id: "run-a",
+                        effect_id: "eff-1",
+                        site: "",
+                        rounds: 1,
+                        provider: "beta",
+                        route: "cloud",
+                    },
+                    OffsetDateTime::from_unix_timestamp(90).unwrap(),
+                )
+                .unwrap();
+            fixture
+                .store
+                .answer_probe(start.id, OffsetDateTime::from_unix_timestamp(95).unwrap())
+                .unwrap();
+        }
+
+        assert_pass_and_claim_refuse(&mut fixture, &file, &room, check, label, |e| {
+            matches!(
+                e,
+                AdmissionError::Store(StoreError::Queue(QueueRefusal::CooldownTime { seq: 1 }))
+            )
+        });
+    }
+}
+
+/// A valid multi-route history of several starts and answers still admits both
+/// the pass and the claim on cleared routes.
+#[test]
+fn a_valid_multi_route_probe_history_admits_cleared_routes_through_pass_and_claim() {
+    let (mut fixture, file, room) = room_before_rows();
+    let t = base();
+    let end = at(3600);
+    refuse(
+        &mut fixture.store,
+        "run-b",
+        &[row("beta", "cloud", end, "first-cloud")],
+    );
+    refuse(
+        &mut fixture.store,
+        "run-c",
+        &[row("beta", "other", end, "first-other")],
+    );
+    stopped_run(&mut fixture.store, "run-a");
+
+    let s1 = fixture
+        .store
+        .start_probe(
+            &ProbeStart {
+                probe: "p-1",
+                lift: None,
+                run_id: "run-a",
+                effect_id: "eff-1",
+                site: "",
+                rounds: 1,
+                provider: "beta",
+                route: "other",
+            },
+            t - Duration::seconds(20),
+        )
+        .unwrap();
+    refuse(
+        &mut fixture.store,
+        "run-d",
+        &[row("beta", "cloud", end, "second-cloud")],
+    );
+    let s2 = fixture
+        .store
+        .start_probe(
+            &ProbeStart {
+                probe: "p-2",
+                lift: None,
+                run_id: "run-a",
+                effect_id: "eff-1",
+                site: "",
+                rounds: 2,
+                provider: "beta",
+                route: "cloud",
+            },
+            t - Duration::seconds(10),
+        )
+        .unwrap();
+    fixture
+        .store
+        .answer_probe(s1.id, t - Duration::seconds(5))
+        .unwrap();
+    fixture.store.answer_probe(s2.id, t).unwrap();
+
+    let judged = judged_in(&fixture.store, &file, at(600));
+    assert!(judged[0].room.is_some());
+    assert_eq!(verdicts(judged), vec![Vec::<Reason>::new()]);
+    assert!(room
+        .claim_at(
+            &mut fixture.store,
+            Generation(1),
+            "admitted",
+            &mut || true,
+            at(600),
+        )
+        .unwrap()
+        .is_ok());
+}

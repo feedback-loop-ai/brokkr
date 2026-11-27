@@ -4,8 +4,10 @@
 //! writable open by the duplicated key rather than failing on SQLite's own
 //! `CREATE UNIQUE INDEX` constraint text.
 
+use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension};
 
+use super::grant::{any_text, cell, non_empty_text, positive_u64};
 use super::{LIFT_ANSWER_INDEX, LIFT_CONSUMED_INDEX, LIFT_PROBE_TABLE, LIFT_START_INDEX};
 use crate::queue::refusal::{QueueRefusal, StartedProbeKey};
 use crate::schema::objects;
@@ -36,27 +38,32 @@ pub(crate) fn refuse_lift_duplicates(conn: &Connection) -> Result<(), StoreError
 }
 
 fn refuse_start_duplicate(conn: &Connection) -> Result<(), StoreError> {
-    let duplicate: Option<(String, String, i64)> = conn
+    let duplicate: Option<(i64, Value, Value, Value)> = conn
         .query_row(
-            "SELECT probe, site, rounds FROM provider_lift_probes
+            "SELECT MIN(seq), probe, site, rounds FROM provider_lift_probes
              WHERE kind = 'start'
              GROUP BY probe, site, rounds HAVING COUNT(*) > 1
              ORDER BY probe, site, rounds LIMIT 1",
             [],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            |row| Ok((row.get(0)?, cell(row, 1), cell(row, 2), cell(row, 3))),
         )
         .optional()?;
-    match duplicate {
-        Some((probe, site, rounds)) => Err(QueueRefusal::LiftProbeStartDuplicate(Box::new(
-            StartedProbeKey {
-                probe,
-                site,
-                rounds: rounds as u64,
-            },
-        ))
-        .into()),
-        None => Ok(()),
-    }
+    let Some((seq, probe, site, rounds)) = duplicate else {
+        return Ok(());
+    };
+    let (Some(probe), Some(site), Some(rounds)) =
+        (non_empty_text(probe), any_text(site), positive_u64(rounds))
+    else {
+        return Err(QueueRefusal::LiftProbeRow { seq }.into());
+    };
+    Err(
+        QueueRefusal::LiftProbeStartDuplicate(Box::new(StartedProbeKey {
+            probe,
+            site,
+            rounds,
+        }))
+        .into(),
+    )
 }
 
 fn refuse_consumed_duplicate(conn: &Connection) -> Result<(), StoreError> {

@@ -544,34 +544,46 @@ fn an_unreadable_cooldown_row_refuses_even_when_an_answered_probe_covers_it() {
     }
 }
 
-/// The in-force clearing query materializes per-route cut-offs once in a CTE
-/// rather than running a correlated subquery per candidate cool-down row.
+/// The in-force read scans candidate cool-downs once and `provider_lift_probes`
+/// once in `seq` order, with no correlated subquery or SQL aggregate CTE; the
+/// per-route cut-offs are computed in Rust from decoded rows.
 #[test]
 fn the_in_force_clearing_computes_cutoffs_once_per_route() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("forge.db")).unwrap();
-    let sql = super::super::cleared_in_force_sql(
-        "c.seq, c.site, c.provider, c.route, c.until_at, c.reason, c.retry_after_seconds, c.rounds, c.recorded_at",
-    );
-    let plan: Vec<String> = store
+
+    let candidates_sql = crate::queue::cooldown::in_force_candidates_sql();
+    let candidates_plan: Vec<String> = store
         .conn
-        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+        .prepare(&format!("EXPLAIN QUERY PLAN {candidates_sql}"))
         .unwrap()
         .query_map([0_i64], |row| row.get(3))
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
+    assert_eq!(candidates_plan, vec!["SCAN provider_cooldowns"]);
+
+    let probes_plan: Vec<String> = store
+        .conn
+        .prepare(&format!(
+            "EXPLAIN QUERY PLAN {}",
+            super::super::probe::PROBES_SQL
+        ))
+        .unwrap()
+        .query_map([], |row| row.get(3))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
     assert!(
-        plan.iter().any(|step| step == "MATERIALIZE cleared"),
-        "expected materialized CTE, got {plan:?}"
+        probes_plan
+            .iter()
+            .any(|step| step == "SCAN provider_lift_probes"),
+        "expected single probe table scan, got {probes_plan:?}"
     );
     assert!(
-        plan.iter().all(|step| !step.contains("CORRELATED")),
-        "expected no correlated subquery, got {plan:?}"
-    );
-    assert!(
-        plan.iter()
-            .any(|step| step.contains("AUTOMATIC COVERING INDEX")),
-        "expected automatic covering index join, got {plan:?}"
+        probes_plan
+            .iter()
+            .all(|step| !step.contains("CORRELATED") && !step.contains("TEMP B-TREE")),
+        "expected no correlated subquery or temp b-tree, got {probes_plan:?}"
     );
 }

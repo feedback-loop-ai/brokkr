@@ -454,6 +454,7 @@ fn queue_refusal(refusal: QueueRefusal) -> Queue {
         | QueueRefusal::Unmeasured { .. }
         | QueueRefusal::TableLost { .. }
         | QueueRefusal::CooldownTime { .. }
+        | QueueRefusal::CooldownRow { .. }
         | QueueRefusal::CooldownDuplicate(_)
         | QueueRefusal::CooldownRoundEvent { .. }
         | QueueRefusal::CooldownRoundWait { .. }
@@ -478,6 +479,9 @@ fn queue_refusal(refusal: QueueRefusal) -> Queue {
         | QueueRefusal::LiftProbeTime { .. }
         | QueueRefusal::LiftProbeKind { .. }
         | QueueRefusal::LiftProbeSnapshot { .. }
+        | QueueRefusal::LiftProbeRow { .. }
+        | QueueRefusal::LiftProbeAnswerOrder { .. }
+        | QueueRefusal::LiftProbeGrant { .. }
         | QueueRefusal::LiftAppendUnfenced { .. }
         | QueueRefusal::LiftGrantRunMismatch(_)
         | QueueRefusal::LiftProbeStartDuplicate(_)
