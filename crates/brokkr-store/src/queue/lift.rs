@@ -232,30 +232,106 @@ fn probe_time(seconds: Option<i64>, seq: i64) -> Result<OffsetDateTime, StoreErr
         .ok_or_else(|| QueueRefusal::LiftProbeTime { seq }.into())
 }
 
+/// The in-force cool-down query with a per-route clearing CTE (decision 0106
+/// ruling 3, slice 0106c1): computes `MAX(cleared_through_seq)` once per
+/// answered `(provider, route)` and attaches it to every unexpired candidate
+/// row so the caller decodes every row before clearing drops it.
+pub(super) fn cleared_in_force_sql(rows: &str) -> String {
+    format!(
+        "WITH cleared AS (
+             SELECT s.provider AS cleared_provider,
+                    s.route AS cleared_route,
+                    MAX(s.cleared_through_seq) AS cutoff
+             FROM provider_lift_probes AS a
+             JOIN provider_lift_probes AS s ON s.seq = a.start_seq
+             WHERE a.kind = 'answer'
+               AND s.kind = 'start'
+             GROUP BY s.provider, s.route
+         )
+         SELECT {rows}, cl.cutoff
+         FROM provider_cooldowns AS c
+         LEFT JOIN cleared AS cl
+           ON cl.cleared_provider = c.provider AND cl.cleared_route = c.route
+         WHERE c.until_at > ?1
+         ORDER BY c.seq"
+    )
+}
+
+/// Whether `cutoff` from [`cleared_in_force_sql`] covers cool-down `seq`.
+pub(super) fn cleared_by(seq: i64, cutoff: &rusqlite::types::Value) -> bool {
+    match cutoff {
+        rusqlite::types::Value::Null => false,
+        rusqlite::types::Value::Integer(limit) => seq <= *limit,
+        // SQLite sorts non-integer values above integers; treat them as
+        // clearing here so `verify_probes` (in the same snapshot) is the
+        // single authority that refuses them.
+        _ => true,
+    }
+}
+
+fn probe_snapshot(
+    raw: rusqlite::types::Value,
+    max_cooldown_seq: i64,
+    seq: i64,
+) -> Result<(), StoreError> {
+    match raw {
+        rusqlite::types::Value::Integer(n) if (0..=max_cooldown_seq).contains(&n) => Ok(()),
+        _ => Err(QueueRefusal::LiftProbeSnapshot { seq }.into()),
+    }
+}
+
 /// Verify that every row in `provider_lift_probes` carries a known `kind`
-/// (`'start'` or `'answer'`) and a readable stored instant: a row the store
-/// did not write refuses the read by its `seq`, so a clearing or consumption
-/// is never inferred from one that does not read.
+/// (`'start'` or `'answer'`), a readable stored instant, and — for a `'start'`
+/// row — an integer `cleared_through_seq` between `0` and the highest
+/// `provider_cooldowns.seq` the queue has issued. `provider_cooldowns` is
+/// append-only (`provider_cooldowns_append_only_delete` aborts DELETE and
+/// `seq` is `INTEGER PRIMARY KEY` without `AUTOINCREMENT`), so
+/// `COALESCE(MAX(seq), 0)` is that exact bound. A row the store did not write
+/// refuses the read by its `seq`, so a clearing or consumption is never
+/// inferred from one that does not read.
+struct RawProbe {
+    seq: i64,
+    kind: String,
+    started_at: Option<i64>,
+    answered_at: Option<i64>,
+    cleared_through_seq: rusqlite::types::Value,
+    max_cooldown_seq: i64,
+}
+
+impl RawProbe {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawProbe> {
+        Ok(RawProbe {
+            seq: row.get(0)?,
+            kind: row.get(1)?,
+            started_at: row.get(2)?,
+            answered_at: row.get(3)?,
+            cleared_through_seq: row.get(4)?,
+            max_cooldown_seq: row.get(5)?,
+        })
+    }
+
+    fn verify(self) -> Result<(), StoreError> {
+        match self.kind.as_str() {
+            "start" => {
+                probe_time(self.started_at, self.seq)?;
+                probe_snapshot(self.cleared_through_seq, self.max_cooldown_seq, self.seq)
+            }
+            "answer" => probe_time(self.answered_at, self.seq).map(|_| ()),
+            _ => Err(QueueRefusal::LiftProbeKind { seq: self.seq }.into()),
+        }
+    }
+}
+
 pub(super) fn verify_probes(conn: &Connection) -> Result<(), StoreError> {
     let mut statement = conn.prepare(
-        "SELECT seq, kind, started_at, answered_at FROM provider_lift_probes ORDER BY seq",
+        "SELECT seq, kind, started_at, answered_at, cleared_through_seq,
+                (SELECT COALESCE(MAX(seq), 0) FROM provider_cooldowns)
+         FROM provider_lift_probes
+         ORDER BY seq",
     )?;
-    let raw = statement.query_map([], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, Option<i64>>(2)?,
-            row.get::<_, Option<i64>>(3)?,
-        ))
-    })?;
+    let raw = statement.query_map([], RawProbe::read)?;
     for row in raw {
-        let (seq, kind, started, answered) = row?;
-        let instant = match kind.as_str() {
-            "start" => started,
-            "answer" => answered,
-            _ => return Err(QueueRefusal::LiftProbeKind { seq }.into()),
-        };
-        probe_time(instant, seq)?;
+        row?.verify()?;
     }
     Ok(())
 }

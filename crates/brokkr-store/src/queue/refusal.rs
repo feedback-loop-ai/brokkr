@@ -331,6 +331,12 @@ pub enum QueueRefusal {
     /// named by its `seq` (decision 0106 ruling 3, slice 0106c1).
     #[error("the journal's provider lift probe {seq} records a kind it cannot read")]
     LiftProbeKind { seq: i64 },
+    /// A `provider_lift_probes` `'start'` row whose `cleared_through_seq` is
+    /// not a whole number between `0` and the highest `provider_cooldowns.seq`
+    /// the queue has issued, named by its `seq` (decision 0106 ruling 3, slice
+    /// 0106c1).
+    #[error("the journal's provider lift probe {seq} records a snapshot it cannot read")]
+    LiftProbeSnapshot { seq: i64 },
     /// A command on an entry the dispatcher has claimed and not yet
     /// linked, returned or held (decision 0095 ruling 1).
     #[error("queue entry {0} is launching; the dispatcher links, returns or holds it first")]

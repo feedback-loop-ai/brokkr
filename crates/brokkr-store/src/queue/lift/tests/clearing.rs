@@ -355,3 +355,223 @@ fn a_cleared_row_no_longer_holds_a_probe_hold_or_a_retry_start() {
         .unwrap();
     store.hold_probe(&hold, at(16)).unwrap();
 }
+
+fn plant_corrupt_start(store: &Store, probe_name: &str, snapshot: &dyn rusqlite::ToSql) -> i64 {
+    store
+        .conn
+        .execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    let seq: i64 = store
+        .conn
+        .query_row(
+            "INSERT INTO provider_lift_probes
+                (kind, probe, run_id, effect_id, site, rounds, provider, route,
+                 cleared_through_seq, started_at)
+             VALUES ('start', ?1, 'run-a', 'eff', '', 1, 'claude', 'first', ?2, ?3)
+             RETURNING seq",
+            rusqlite::params![probe_name, snapshot, at(0).unix_timestamp()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    store
+        .conn
+        .execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+    seq
+}
+
+/// Every start row's `cleared_through_seq` must be an integer between `0` and
+/// the highest `provider_cooldowns.seq` the queue has issued. A TEXT, REAL,
+/// negative, or above-max snapshot refuses every reader by name with the
+/// start's `seq` (`LiftProbeSnapshot`).
+#[test]
+fn a_start_with_an_unreadable_snapshot_refuses_every_reader() {
+    let hold = ProbeHold {
+        run_id: "run-a",
+        attempt_id: "att-1",
+        site: "",
+        provider: "claude",
+        route: "first",
+        deadline: at(120),
+    };
+    let retry_event = || CooldownAppend {
+        run_id: "run-a",
+        fenced: None,
+        event_type: EventType::EffectStarted,
+        payload: json!({"effect_id": "eff", "attempt_id": "att-2"}),
+        causation_id: None,
+        attempt_id: None,
+    };
+
+    let cases: [(&str, rusqlite::types::Value, &str); 5] = [
+        ("text", rusqlite::types::Value::Text("x".into()), "text"),
+        ("real", rusqlite::types::Value::Real(1.5), "real"),
+        ("negative", rusqlite::types::Value::Integer(-1), "integer"),
+        ("above-max", rusqlite::types::Value::Integer(3), "integer"),
+        (
+            "i64-max",
+            rusqlite::types::Value::Integer(i64::MAX),
+            "integer",
+        ),
+    ];
+
+    for (label, bad_snapshot, expected_type) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+        planted_run(&store, "run-a");
+        planted_run(&store, "run-b");
+
+        // seq 1 before probe, then corrupt start + answer, then seq 2 after probe.
+        append_cooling(&mut store, "run-b", "claude", "first", at(3600), "before");
+        let start_seq = plant_corrupt_start(&store, "p-corrupt", &bad_snapshot);
+        let stored_type: String = store
+            .conn
+            .query_row(
+                "SELECT typeof(cleared_through_seq) FROM provider_lift_probes WHERE seq = ?1",
+                [start_seq],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(stored_type, expected_type, "{label}");
+        store
+            .answer_probe(crate::ProbeStartId(start_seq), at(5))
+            .unwrap();
+        append_cooling(&mut store, "run-b", "claude", "first", at(3600), "after");
+
+        let expected_text = format!(
+            "the journal's provider lift probe {start_seq} records a snapshot it cannot read"
+        );
+        for err in [
+            store.cooldowns_in_force(at(600)).unwrap_err(),
+            store.cooldown("claude", "first", at(600)).unwrap_err(),
+            store.hold_probe(&hold, at(600)).unwrap_err(),
+            store
+                .append_clear(retry_event(), &[("claude", "first")], at(600))
+                .unwrap_err(),
+            store.unconsumed_lifts("run-a", "eff").unwrap_err(),
+        ] {
+            assert_eq!(err.to_string(), expected_text, "{label}");
+            assert!(
+                matches!(
+                    err,
+                    StoreError::Queue(QueueRefusal::LiftProbeSnapshot { seq }) if seq == start_seq
+                ),
+                "{label}: {err:?}"
+            );
+        }
+    }
+
+    // On an empty provider_cooldowns table, snapshot 0 is valid and snapshot 1 refuses.
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    planted_run(&store, "run-a");
+    let valid = store
+        .start_probe(&probe("p-zero", "run-a", "claude", "first", 1), at(0))
+        .unwrap();
+    assert_eq!(valid.cleared_through_seq, 0);
+    assert_eq!(store.cooldowns_in_force(at(10)).unwrap(), vec![]);
+
+    let bad_empty = plant_corrupt_start(&store, "p-one", &1_i64);
+    let err = store.cooldowns_in_force(at(10)).unwrap_err();
+    assert!(matches!(
+        err,
+        StoreError::Queue(QueueRefusal::LiftProbeSnapshot { seq }) if seq == bad_empty
+    ));
+}
+
+/// Every in-force cool-down candidate row is decoded before answered-probe
+/// clearing drops it: an unreadable cool-down row (`until_at = i64::MAX`)
+/// covered by a valid answered probe still refuses by name (`CooldownTime`)
+/// across every reader.
+#[test]
+fn an_unreadable_cooldown_row_refuses_even_when_an_answered_probe_covers_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    planted_run(&store, "run-a");
+    planted_run(&store, "run-b");
+    let ev = store
+        .append_next("run-b", EventType::EffectFailed, json!({}), None, None)
+        .unwrap();
+
+    store
+        .conn
+        .execute(
+            "INSERT INTO provider_cooldowns
+                (run_id, event_seq, site, provider, route, until_at, reason, rounds, recorded_at)
+             VALUES ('run-b', ?1, '', 'claude', 'first', ?2, 'bad', 1, ?3)",
+            rusqlite::params![ev.seq as i64, i64::MAX, at(0).unix_timestamp()],
+        )
+        .unwrap();
+
+    let start = store
+        .start_probe(&probe("p-1", "run-a", "claude", "first", 1), at(5))
+        .unwrap();
+    assert_eq!(start.cleared_through_seq, 1);
+    store.answer_probe(start.id, at(10)).unwrap();
+
+    let hold = ProbeHold {
+        run_id: "run-a",
+        attempt_id: "att-1",
+        site: "",
+        provider: "claude",
+        route: "first",
+        deadline: at(120),
+    };
+    let retry_event = || CooldownAppend {
+        run_id: "run-a",
+        fenced: None,
+        event_type: EventType::EffectStarted,
+        payload: json!({"effect_id": "eff", "attempt_id": "att-2"}),
+        causation_id: None,
+        attempt_id: None,
+    };
+
+    for err in [
+        store.cooldowns_in_force(at(600)).unwrap_err(),
+        store.cooldown("claude", "first", at(600)).unwrap_err(),
+        store.hold_probe(&hold, at(600)).unwrap_err(),
+        store
+            .append_clear(retry_event(), &[("claude", "first")], at(600))
+            .unwrap_err(),
+    ] {
+        assert!(
+            matches!(
+                err,
+                StoreError::Queue(QueueRefusal::CooldownTime { seq: 1 })
+            ),
+            "{err:?}"
+        );
+    }
+}
+
+/// The in-force clearing query materializes per-route cut-offs once in a CTE
+/// rather than running a correlated subquery per candidate cool-down row.
+#[test]
+fn the_in_force_clearing_computes_cutoffs_once_per_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("forge.db")).unwrap();
+    let sql = super::super::cleared_in_force_sql(
+        "c.seq, c.site, c.provider, c.route, c.until_at, c.reason, c.retry_after_seconds, c.rounds, c.recorded_at",
+    );
+    let plan: Vec<String> = store
+        .conn
+        .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+        .unwrap()
+        .query_map([0_i64], |row| row.get(3))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(
+        plan.iter().any(|step| step == "MATERIALIZE cleared"),
+        "expected materialized CTE, got {plan:?}"
+    );
+    assert!(
+        plan.iter().all(|step| !step.contains("CORRELATED")),
+        "expected no correlated subquery, got {plan:?}"
+    );
+    assert!(
+        plan.iter()
+            .any(|step| step.contains("AUTOMATIC COVERING INDEX")),
+        "expected automatic covering index join, got {plan:?}"
+    );
+}

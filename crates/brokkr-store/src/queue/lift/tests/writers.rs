@@ -573,6 +573,7 @@ fn an_unreadable_lift_row_refuses_by_name() {
              CREATE TABLE provider_lift_probes (
                  seq INTEGER PRIMARY KEY,
                  kind TEXT NOT NULL,
+                 cleared_through_seq INTEGER,
                  started_at INTEGER,
                  answered_at INTEGER,
                  lift INTEGER

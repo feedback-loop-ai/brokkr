@@ -476,6 +476,7 @@ fn queue_refusal(refusal: QueueRefusal) -> Queue {
         | QueueRefusal::LiftTime { .. }
         | QueueRefusal::LiftProbeTime { .. }
         | QueueRefusal::LiftProbeKind { .. }
+        | QueueRefusal::LiftProbeSnapshot { .. }
         | QueueRefusal::Launching(_)
         | QueueRefusal::InFlight(_)
         | QueueRefusal::Unseen(_)

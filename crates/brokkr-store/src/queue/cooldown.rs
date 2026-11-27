@@ -18,7 +18,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-use super::lift::verify_probes;
+use super::lift::{cleared_by, cleared_in_force_sql, verify_probes};
 use super::storage::{cool_downs_held, cool_downs_stored, cool_downs_writable, Stored};
 use super::QueueRefusal;
 use crate::{patiently, Store, StoreError};
@@ -324,26 +324,12 @@ pub(super) fn in_force(
     stored: Stored,
 ) -> Result<Vec<Cooldown>, StoreError> {
     let cleared = holds_lifts(stored);
-    let sql = if cleared {
-        format!(
-            "SELECT {ROWS} FROM provider_cooldowns AS c
-             WHERE c.until_at > ?1
-               AND c.seq > COALESCE(
-                   (SELECT MAX(s.cleared_through_seq)
-                    FROM provider_lift_probes AS s
-                    JOIN provider_lift_probes AS a ON a.start_seq = s.seq
-                    WHERE s.kind = 'start'
-                      AND a.kind = 'answer'
-                      AND s.provider = c.provider
-                      AND s.route = c.route),
-                   0
-               )
-             ORDER BY c.seq"
-        )
+    let mut rows = if cleared {
+        read_rows_cleared(conn, now)?
     } else {
-        format!("SELECT {ROWS} FROM provider_cooldowns WHERE until_at > ?1 ORDER BY seq")
+        let sql = format!("SELECT {ROWS} FROM provider_cooldowns WHERE until_at > ?1 ORDER BY seq");
+        read_rows(conn, &sql, now)?
     };
-    let mut rows = read_rows(conn, &sql, now)?;
     if holds_probes(stored) {
         rows.extend(hold::standing(conn)?);
     }
@@ -351,6 +337,26 @@ pub(super) fn in_force(
         verify_probes(conn)?;
     }
     Ok(rows)
+}
+
+/// Every unexpired cool-down row at `now`, decoded before answered-probe
+/// clearing drops it so an unreadable row refuses by name even when covered.
+fn read_rows_cleared(conn: &Connection, now: i64) -> Result<Vec<Cooldown>, StoreError> {
+    let sql = cleared_in_force_sql(ROWS);
+    let mut statement = conn.prepare(&sql)?;
+    let raw = statement.query_map([now], |row| {
+        Ok((Raw::read(row)?, row.get::<_, rusqlite::types::Value>(9)?))
+    })?;
+    let rows = raw.collect::<Result<Vec<_>, _>>()?;
+    let mut kept = Vec::with_capacity(rows.len());
+    for (raw, cutoff) in rows {
+        let seq = raw.seq;
+        let cooldown = raw.typed()?;
+        if !cleared_by(seq, &cutoff) {
+            kept.push(cooldown);
+        }
+    }
+    Ok(kept)
 }
 
 /// The rows `sql` selects at `now`, each read and typed once: the one
