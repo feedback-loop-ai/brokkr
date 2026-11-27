@@ -347,3 +347,81 @@ fn a_mount_table_that_does_not_place_a_source_refuses() {
     );
     assert_eq!(found, Err(Unmapped::Unnamed));
 }
+
+/// #1091 ar19, H1: no box spawns while any record's mount point lies strictly
+/// inside `run-states`, compared by path component. An interior mount at
+/// `<run-states>/<key>` on 8:2 refuses both with a nested bind of that 8:2
+/// directory beneath an unrelated writable source and with no nested bind at
+/// all; a deeper interior mount at `<run-states>/<key>/scratch/x` on 8:3
+/// refuses too. `run-states` itself as a mount point and prefix-sharing
+/// siblings (`<run-states>-other`, `<run-states>x`) are not inside and are
+/// judged as before. Removal control: drop `refuse_interior_mount` from
+/// `Mounted::of_table`, and the first planted case is admitted.
+#[test]
+fn a_mount_strictly_inside_run_states_refuses_every_box() {
+    let source = Path::new("/srv/view");
+    let sub = source.join("sub");
+    let root = Path::new(ROOT);
+    let bare = Contained::Mount(1);
+    let check = |table: String, mount_at: &dyn Fn(&Path) -> Contained| {
+        Mounted::of_table(root, root, Ok(table.into()), |at| mount_at(at))
+            .and_then(|mounted| mounted.refuse(source, bare))
+    };
+
+    let keyed = format!("{ROOT}/k");
+    let interior = format!("{PLANTED}6 1 8:2 / {keyed} rw - ext4 /dev/sdb1 rw\n");
+    let nested = format!(
+        "{interior}7 1 8:2 / {} rw - ext4 /dev/sdb1 rw\n",
+        sub.display()
+    );
+    let refused_keyed = Bound::InteriorMount {
+        point: PathBuf::from(&keyed),
+        root: PathBuf::from(ROOT),
+    };
+    assert_eq!(check(nested, &|_| bare), Err(refused_keyed.clone()));
+    assert_eq!(check(interior, &|_| bare), Err(refused_keyed.clone()));
+    assert_eq!(
+        refused_keyed.to_string(),
+        format!(
+            "hands box: a mount stands at '{keyed}', inside '{ROOT}'; no box is built while a \
+             mount stands inside the engine's protected per-user root"
+        )
+    );
+
+    let deep = format!("{ROOT}/k/scratch/x");
+    let deeper = format!("{PLANTED}6 1 8:3 / {deep} rw - ext4 /dev/sdc1 rw\n");
+    assert_eq!(
+        check(deeper, &|_| bare),
+        Err(Bound::InteriorMount {
+            point: PathBuf::from(&deep),
+            root: PathBuf::from(ROOT),
+        })
+    );
+
+    let own_mount = format!("{PLANTED}6 1 8:2 /data/root {ROOT} rw - ext4 /dev/sdb1 rw\n");
+    let on_root = |at: &Path| {
+        if at == root {
+            Contained::Mount(6)
+        } else {
+            bare
+        }
+    };
+    assert_eq!(check(own_mount.clone(), &on_root), Ok(()));
+    let exposed_own = format!(
+        "{own_mount}7 1 8:2 /data/root/k/scratch {} rw - ext4 /dev/sdb1 rw\n",
+        sub.display()
+    );
+    assert_eq!(
+        check(exposed_own, &on_root),
+        Err(Bound::Inside {
+            view: source.to_path_buf(),
+            within: PathBuf::from("/data/root/k/scratch"),
+            root: PathBuf::from(ROOT),
+        })
+    );
+
+    for sibling in [format!("{ROOT}-other"), format!("{ROOT}x")] {
+        let table = format!("{PLANTED}6 1 8:2 / {sibling} rw - ext4 /dev/sdb1 rw\n");
+        assert_eq!(check(table, &|_| bare), Ok(()), "{sibling}");
+    }
+}

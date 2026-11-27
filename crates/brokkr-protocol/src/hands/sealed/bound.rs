@@ -13,7 +13,9 @@
 //! binds recursively, so the same judgment applies to the filesystem root
 //! of every record mounted at or below a writable source. A table that
 //! cannot be read or place a source or the protected chain refuses too
-//! ([`Bound::Unmapped`]).
+//! ([`Bound::Unmapped`]), and any record whose mount point lies strictly
+//! inside `run-states` refuses outright before any source is judged
+//! ([`Bound::InteriorMount`], #1091 ar19, H1).
 //!
 //! Off Linux nothing here runs: no box is a bubblewrap namespace built from
 //! bind mounts, and the host has no bind mount to alias the root, so the
@@ -50,6 +52,13 @@ pub(crate) enum Bound {
         within: PathBuf,
         root: PathBuf,
     },
+    #[error(
+        "hands box: a mount stands at '{}', inside '{}'; no box is built while a mount stands \
+         inside the engine's protected per-user root",
+        point.display(),
+        root.display()
+    )]
+    InteriorMount { point: PathBuf, root: PathBuf },
     #[error("hands box: the mount table does not place '{}': {cause}; no box is built", at.display())]
     Unmapped { at: PathBuf, cause: Unmapped },
 }
@@ -148,20 +157,22 @@ pub(in crate::hands) struct Mounted {
 
 impl Mounted {
     /// Place each directory from `/` through the root using the table
-    /// and the mount the observer names for each standing ancestor.
+    /// and the mount the observer names for each standing ancestor. Refuses
+    /// outright when any record's mount point lies strictly inside `root`
+    /// (#1091 ar19, H1).
     fn of_table(
         root: &Path,
         standing: &Path,
         table: std::io::Result<Vec<u8>>,
         mount_at: impl FnMut(&Path) -> Contained,
     ) -> Result<Mounted, Bound> {
-        let unmapped = |cause| Bound::Unmapped {
-            at: root.to_path_buf(),
-            cause,
-        };
-        let table = table.map_err(|cause| unmapped(Unmapped::Unread(cause.kind())))?;
-        let records = records(&table, MOUNT_RECORDS).map_err(|_| unmapped(Unmapped::Unparsed))?;
-        let places = Places::of(root, standing, &records, mount_at).map_err(unmapped)?;
+        let records = load_records(root, table)?;
+        refuse_interior_mount(&records, root)?;
+        let places =
+            Places::of(root, standing, &records, mount_at).map_err(|cause| Bound::Unmapped {
+                at: root.to_path_buf(),
+                cause,
+            })?;
         let root = root.to_path_buf();
         Ok(Mounted {
             records,
@@ -184,6 +195,33 @@ impl Mounted {
             mounts_at_or_below(&self.records, source)
                 .try_for_each(|record| judged(source, (record.dev, &record.root), root))
         })
+    }
+}
+
+/// Read and parse the mount table for `root`, refusing unreadable or
+/// malformed tables as [`Bound::Unmapped`].
+fn load_records(root: &Path, table: std::io::Result<Vec<u8>>) -> Result<Vec<Record>, Bound> {
+    let unmapped = |cause| Bound::Unmapped {
+        at: root.to_path_buf(),
+        cause,
+    };
+    let table = table.map_err(|cause| unmapped(Unmapped::Unread(cause.kind())))?;
+    records(&table, MOUNT_RECORDS).map_err(|_| unmapped(Unmapped::Unparsed))
+}
+
+/// Refuse the mount table when any record's mount point lies strictly inside
+/// the protected per-user root `root`, compared by path component (#1091 ar19,
+/// H1). `root` itself being a mount point is not inside.
+fn refuse_interior_mount(records: &[Record], root: &Path) -> Result<(), Bound> {
+    match records
+        .iter()
+        .find(|record| record.point != root && record.point.starts_with(root))
+    {
+        Some(record) => Err(Bound::InteriorMount {
+            point: record.point.clone(),
+            root: root.to_path_buf(),
+        }),
+        None => Ok(()),
     }
 }
 
