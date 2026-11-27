@@ -53,8 +53,8 @@ pub use lift::{
     LiftGrant, LiftId, NewLiftGrant, ProbeAnswerId, ProbeStart, ProbeStartId, StartedProbe,
 };
 pub use refusal::{
-    CooldownDuplicate, CooldownRoundMismatch, LiftGrantTarget, QueueRefusal, StartedProbeKey,
-    UnsettledHold, UnwrittenHold, UnwrittenRow,
+    CooldownDuplicate, CooldownRoundMismatch, LiftGrantRun, LiftGrantTarget, QueueRefusal,
+    StartedProbeKey, UnsettledHold, UnwrittenHold, UnwrittenRow,
 };
 #[cfg(test)]
 use storage::QUEUE_SCHEMA;

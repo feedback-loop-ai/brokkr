@@ -113,9 +113,9 @@ pub use page::{keyed, place_of, Keyed, Paged, RowRefusal, Unread};
 pub use queue::{
     claim_stands, Attribution, Claim, ClaimFacts, Claiming, Cooldown, CooldownAggregate,
     CooldownDuplicate, CooldownRound, CooldownRoundMismatch, Cooling, Disposal, EntryId,
-    EntryState, Generation, Latch, LiftGrant, LiftGrantTarget, LiftId, NewEntry, NewLiftGrant,
-    NotAWait, ProbeAnswerId, ProbeHold, ProbeHoldId, ProbeStart, ProbeStartId, QueueCommand,
-    QueueEntry, QueueRefusal, RoundAppend, RowEnd, Seen, StartRefusal, StartedProbe,
+    EntryState, Generation, Latch, LiftGrant, LiftGrantRun, LiftGrantTarget, LiftId, NewEntry,
+    NewLiftGrant, NotAWait, ProbeAnswerId, ProbeHold, ProbeHoldId, ProbeStart, ProbeStartId,
+    QueueCommand, QueueEntry, QueueRefusal, RoundAppend, RowEnd, Seen, StartRefusal, StartedProbe,
     StartedProbeKey, UnsettledHold, UnwrittenHold, UnwrittenRow, Wait, WaitOn,
 };
 pub use redact::{redact_export, Redactor};

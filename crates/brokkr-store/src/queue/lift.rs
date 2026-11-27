@@ -16,7 +16,7 @@ use brokkr_core::envelope::EventEnvelope;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use time::OffsetDateTime;
 
-use super::refusal::{LiftGrantTarget, QueueRefusal, StartedProbeKey};
+use super::refusal::{LiftGrantRun, LiftGrantTarget, QueueRefusal, StartedProbeKey};
 use super::storage::{cool_downs_writable, queue_stored, Stored};
 use crate::{chain, patiently, CooldownAppend, Store, StoreError};
 
@@ -617,14 +617,28 @@ fn read_unconsumed_lifts(
 
 impl Store {
     /// Append `event` and `grants` atomically in one `Immediate` transaction
-    /// (decision 0106 ruling 3, slice 0106c1): a moved fence writes nothing,
-    /// and a refused grant rolls the event back with it.
+    /// (decision 0106 ruling 3, slice 0106c1): `event.fenced` is required,
+    /// every grant must name `event.run_id`, a moved fence writes nothing, and
+    /// a refused grant rolls the event back with it.
     pub fn append_with_lifts(
         &mut self,
         event: CooldownAppend<'_>,
         grants: &[NewLiftGrant<'_>],
         now: OffsetDateTime,
     ) -> Result<(EventEnvelope, Vec<LiftId>), StoreError> {
+        if event.fenced.is_none() {
+            return Err(QueueRefusal::LiftAppendUnfenced {
+                run_id: event.run_id.to_string(),
+            }
+            .into());
+        }
+        if let Some(other) = grants.iter().find(|grant| grant.run_id != event.run_id) {
+            return Err(QueueRefusal::LiftGrantRunMismatch(Box::new(LiftGrantRun {
+                event_run: event.run_id.to_string(),
+                grant_run: other.run_id.to_string(),
+            }))
+            .into());
+        }
         let (conn, carried) = (&mut self.conn, self.carried.as_ref());
         let (landed, ids, settled) =
             patiently("append_with_lifts", self.patience, &self.path, || {

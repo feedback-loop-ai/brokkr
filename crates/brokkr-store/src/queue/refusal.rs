@@ -83,6 +83,15 @@ pub struct LiftGrantTarget {
     pub rounds: u64,
 }
 
+/// The event run and mismatched grant run a
+/// [`QueueRefusal::LiftGrantRunMismatch`] names (decision 0106 ruling 3, slice
+/// 0106c1), boxed so the store's error stays small.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiftGrantRun {
+    pub event_run: String,
+    pub grant_run: String,
+}
+
 /// Why the queue refused, with the operator's text. Nothing was written.
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum QueueRefusal {
@@ -337,6 +346,22 @@ pub enum QueueRefusal {
     /// 0106c1).
     #[error("the journal's provider lift probe {seq} records a snapshot it cannot read")]
     LiftProbeSnapshot { seq: i64 },
+    /// A per-run lift append (`append_with_lifts`) without a head fence
+    /// (decision 0106 ruling 3, slice 0106c1). Nothing was written.
+    #[error(
+        "the journal's per-run lift append for run '{run_id}' requires a head fence; nothing was \
+         written"
+    )]
+    LiftAppendUnfenced { run_id: String },
+    /// A per-run lift append (`append_with_lifts`) carrying a grant whose
+    /// `run_id` differs from the event's own run (decision 0106 ruling 3,
+    /// slice 0106c1). Nothing was written.
+    #[error(
+        "the journal's per-run lift append for run '{}' cannot write a grant for run '{}'; \
+         nothing was written",
+        .0.event_run, .0.grant_run
+    )]
+    LiftGrantRunMismatch(Box<LiftGrantRun>),
     /// A command on an entry the dispatcher has claimed and not yet
     /// linked, returned or held (decision 0095 ruling 1).
     #[error("queue entry {0} is launching; the dispatcher links, returns or holds it first")]

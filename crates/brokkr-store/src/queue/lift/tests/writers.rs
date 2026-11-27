@@ -8,7 +8,7 @@ use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 
 use super::planted_run;
-use crate::queue::refusal::{LiftGrantTarget, QueueRefusal, StartedProbeKey};
+use crate::queue::refusal::{LiftGrantRun, LiftGrantTarget, QueueRefusal, StartedProbeKey};
 use crate::{
     CooldownAppend, Cooling, LiftGrant, LiftId, NewLiftGrant, ProbeStart, ProbeStartId, Store,
     StoreError,
@@ -615,7 +615,7 @@ fn an_older_queue_holds_no_lift_and_its_writers_refuse() {
     let path = dir.path().join("forge.db");
     let mut store = Store::open(&path).unwrap();
     planted_run(&store, "run-a");
-    store
+    let head = store
         .append_next("run-a", EventType::RunStarted, json!({}), None, None)
         .unwrap();
 
@@ -670,7 +670,7 @@ fn an_older_queue_holds_no_lift_and_its_writers_refuse() {
             .append_with_lifts(
                 CooldownAppend {
                     run_id: "run-a",
-                    fenced: None,
+                    fenced: Some((head.seq, &head.event_hash)),
                     event_type: EventType::OperatorCommanded,
                     payload: json!({"command_id": "cmd-1", "command": "stop", "operator": "op", "reason": "recover"}),
                     causation_id: None,
@@ -696,4 +696,104 @@ fn an_older_queue_holds_no_lift_and_its_writers_refuse() {
     assert_eq!(store.load("run-a").unwrap().len(), 1);
     assert_eq!(lift_count(&store), 0);
     assert_eq!(probe_count(&store), 0);
+}
+
+/// `append_with_lifts` requires a head fence and refuses any grant naming a
+/// different run than the event, writing neither the event nor any grant.
+#[test]
+fn a_per_run_lift_requires_a_fence_and_its_own_runs_grants() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    planted_run(&store, "run-a");
+    planted_run(&store, "run-b");
+    let first = store
+        .append_next("run-a", EventType::RunStarted, json!({}), None, None)
+        .unwrap();
+    let second = store
+        .append_next("run-a", EventType::RunStopped, json!({}), None, None)
+        .unwrap();
+
+    // Unfenced call refuses by name and writes nothing.
+    let unfenced = store
+        .append_with_lifts(
+            CooldownAppend {
+                run_id: "run-a",
+                fenced: None,
+                event_type: EventType::OperatorCommanded,
+                payload: json!({"command_id": "cmd-u", "command": "stop", "operator": "op", "reason": "recover"}),
+                causation_id: None,
+                attempt_id: None,
+            },
+            &[grant("cmd-u", "run-a", "eff-1", "", 1, "tok-u")],
+            at(10),
+        )
+        .unwrap_err();
+    assert_eq!(
+        unfenced.to_string(),
+        "the journal's per-run lift append for run 'run-a' requires a head fence; nothing was \
+         written"
+    );
+    assert!(matches!(
+        unfenced,
+        StoreError::Queue(QueueRefusal::LiftAppendUnfenced { ref run_id }) if run_id == "run-a"
+    ));
+    assert_eq!(store.load("run-a").unwrap().len(), 2);
+    assert_eq!(lift_count(&store), 0);
+
+    // A grant for another run refuses by name, and neither the event nor the
+    // earlier own-run grant lands.
+    let cross_run = store
+        .append_with_lifts(
+            CooldownAppend {
+                run_id: "run-a",
+                fenced: Some((second.seq, &second.event_hash)),
+                event_type: EventType::OperatorCommanded,
+                payload: json!({"command_id": "cmd-x", "command": "stop", "operator": "op", "reason": "recover"}),
+                causation_id: None,
+                attempt_id: None,
+            },
+            &[
+                grant("cmd-x", "run-a", "eff-1", "a", 1, "tok-xa"),
+                grant("cmd-x", "run-b", "eff-1", "b", 1, "tok-xb"),
+            ],
+            at(11),
+        )
+        .unwrap_err();
+    let expected = QueueRefusal::LiftGrantRunMismatch(Box::new(LiftGrantRun {
+        event_run: "run-a".into(),
+        grant_run: "run-b".into(),
+    }));
+    assert_eq!(
+        cross_run.to_string(),
+        "the journal's per-run lift append for run 'run-a' cannot write a grant for run 'run-b'; \
+         nothing was written"
+    );
+    assert!(matches!(cross_run, StoreError::Queue(r) if r == expected));
+    assert_eq!(store.load("run-a").unwrap().len(), 2);
+    assert_eq!(lift_count(&store), 0);
+
+    // A moved fence refuses with HeadMoved and writes nothing.
+    let moved = store
+        .append_with_lifts(
+            CooldownAppend {
+                run_id: "run-a",
+                fenced: Some((first.seq, &first.event_hash)),
+                event_type: EventType::OperatorCommanded,
+                payload: json!({"command_id": "cmd-m", "command": "stop", "operator": "op", "reason": "recover"}),
+                causation_id: None,
+                attempt_id: None,
+            },
+            &[grant("cmd-m", "run-a", "eff-1", "", 1, "tok-m")],
+            at(12),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        moved,
+        StoreError::HeadMoved {
+            expected_seq: 1,
+            found_seq: 2
+        }
+    ));
+    assert_eq!(store.load("run-a").unwrap().len(), 2);
+    assert_eq!(lift_count(&store), 0);
 }
