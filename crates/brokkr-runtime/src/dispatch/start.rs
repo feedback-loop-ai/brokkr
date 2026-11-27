@@ -467,6 +467,15 @@ fn queue_refusal(refusal: QueueRefusal) -> Queue {
         | QueueRefusal::StartHeld(_)
         | QueueRefusal::ProbeHoldUnsettled(_)
         | QueueRefusal::ProbeHoldUnended(_)
+        | QueueRefusal::LiftUnstorable
+        | QueueRefusal::ProbeAlreadyStarted(_)
+        | QueueRefusal::LiftAlreadyConsumed { .. }
+        | QueueRefusal::LiftGrantMismatch(_)
+        | QueueRefusal::ProbeNotAStart { .. }
+        | QueueRefusal::ProbeAlreadyAnswered { .. }
+        | QueueRefusal::LiftTime { .. }
+        | QueueRefusal::LiftProbeTime { .. }
+        | QueueRefusal::LiftProbeKind { .. }
         | QueueRefusal::Launching(_)
         | QueueRefusal::InFlight(_)
         | QueueRefusal::Unseen(_)
