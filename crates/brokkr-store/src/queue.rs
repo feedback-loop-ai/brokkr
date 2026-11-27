@@ -49,9 +49,12 @@ pub use cooldown::{
 use entry::UnknownWord;
 use entry::{read_word, Standing};
 pub use entry::{EntryState, Latch, NewEntry, NotAWait, QueueCommand, WaitOn};
+pub use lift::{
+    LiftGrant, LiftId, NewLiftGrant, ProbeAnswerId, ProbeStart, ProbeStartId, StartedProbe,
+};
 pub use refusal::{
-    CooldownDuplicate, CooldownRoundMismatch, QueueRefusal, UnsettledHold, UnwrittenHold,
-    UnwrittenRow,
+    CooldownDuplicate, CooldownRoundMismatch, LiftGrantTarget, QueueRefusal, StartedProbeKey,
+    UnsettledHold, UnwrittenHold, UnwrittenRow,
 };
 #[cfg(test)]
 use storage::QUEUE_SCHEMA;

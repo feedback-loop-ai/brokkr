@@ -291,11 +291,25 @@ pub struct Landed {
 /// anything is written, and its refusal writes nothing (fix round
 /// 0106b1r14, R1).
 pub(crate) fn append_once(
-    (conn, carried): (&mut Connection, Option<&summary::Carried>),
+    store: (&mut Connection, Option<&summary::Carried>),
     event: &CooldownAppend<'_>,
     cooldowns: &[Cooling],
     admit: &dyn Fn(&Connection) -> Result<(), StoreError>,
 ) -> Result<(crate::Landed, summary::Settled), StoreError> {
+    let (landed, (), settled) = append_once_beside(store, event, cooldowns, admit, &|_| Ok(()))?;
+    Ok((landed, settled))
+}
+
+/// [`append_once`] with an additional transactional write `beside` that lands
+/// in the same `Immediate` transaction as the event, or rolls the event back
+/// with it on refusal (decision 0106 ruling 3, slice 0106c1).
+pub(crate) fn append_once_beside<T>(
+    (conn, carried): (&mut Connection, Option<&summary::Carried>),
+    event: &CooldownAppend<'_>,
+    cooldowns: &[Cooling],
+    admit: &dyn Fn(&Connection) -> Result<(), StoreError>,
+    beside: &dyn Fn(&Connection) -> Result<T, StoreError>,
+) -> Result<(crate::Landed, T, summary::Settled), StoreError> {
     let tx = conn.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
     let (last_seq, previous_hash) = head_of(&tx, event.run_id)?;
     if let Some((expected_seq, expected_hash)) = event.fenced {
@@ -323,6 +337,7 @@ pub(crate) fn append_once(
         event.attempt_id.clone(),
     )?;
     let held_rows = insert_cooldowns(&tx, &envelope, cooldowns)?;
+    let written = beside(&tx)?;
     let found = (last_seq, previous_hash.as_str());
     let settled = summary::judge(&tx, carried, found, std::slice::from_ref(&envelope))?;
     tx.commit()?;
@@ -330,5 +345,5 @@ pub(crate) fn append_once(
         envelope,
         held_rows,
     };
-    Ok((landed, settled))
+    Ok((landed, written, settled))
 }

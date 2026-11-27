@@ -61,6 +61,28 @@ pub struct UnsettledHold {
     pub attempt_id: String,
 }
 
+/// The `(probe, site, rounds)` key a [`QueueRefusal::ProbeAlreadyStarted`]
+/// names (decision 0106 ruling 3, slice 0106c1), boxed so the store's error
+/// stays small.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartedProbeKey {
+    pub probe: String,
+    pub site: String,
+    pub rounds: u64,
+}
+
+/// The lift grant and probe target a [`QueueRefusal::LiftGrantMismatch`]
+/// names (decision 0106 ruling 3, slice 0106c1), boxed so the store's error
+/// stays small.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiftGrantTarget {
+    pub lift: i64,
+    pub run_id: String,
+    pub effect_id: String,
+    pub site: String,
+    pub rounds: u64,
+}
+
 /// Why the queue refused, with the operator's text. Nothing was written.
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum QueueRefusal {
@@ -252,6 +274,63 @@ pub enum QueueRefusal {
         .0.run_id, .0.attempt_id
     )]
     ProbeHoldUnended(Box<UnsettledHold>),
+    /// A lift grant or probe write on a queue whose storage version this
+    /// binary does not write (decision 0106 ruling 3, slice 0106c1). Nothing
+    /// was written.
+    #[error(
+        "the journal's queue storage is not one this binary writes, so it takes no lift or probe \
+         record and nothing was written"
+    )]
+    LiftUnstorable,
+    /// A second probe start for the same `(probe, site, rounds)` key
+    /// (decision 0106 ruling 3, slice 0106c1). Nothing was written.
+    #[error(
+        "the journal's provider lift probes already recorded a start for probe '{}' site '{}' \
+         round {}; nothing was written",
+        .0.probe, .0.site, .0.rounds
+    )]
+    ProbeAlreadyStarted(Box<StartedProbeKey>),
+    /// A second probe start consuming the same lift grant `lift` (decision
+    /// 0106 ruling 3, slice 0106c1). Nothing was written.
+    #[error(
+        "the journal's provider lift grant {lift} was already consumed by a probe; nothing was \
+         written"
+    )]
+    LiftAlreadyConsumed { lift: i64 },
+    /// A probe start naming a lift grant that does not exist or whose run,
+    /// effect, site, round, probe, provider or route differs from the start
+    /// (decision 0106 ruling 3, slice 0106c1). Nothing was written.
+    #[error(
+        "the journal's provider lift grant {} does not authorize run '{}' effect '{}' site '{}' \
+         round {}; nothing was written",
+        .0.lift, .0.run_id, .0.effect_id, .0.site, .0.rounds
+    )]
+    LiftGrantMismatch(Box<LiftGrantTarget>),
+    /// A probe answer naming a row that does not exist or is not a `'start'`
+    /// row (decision 0106 ruling 3, slice 0106c1). Nothing was written.
+    #[error(
+        "the journal's provider lift probe {seq} is not a probe start, so no answer was written"
+    )]
+    ProbeNotAStart { seq: i64 },
+    /// A second probe answer naming the same start row (decision 0106 ruling
+    /// 3, slice 0106c1). Nothing was written.
+    #[error(
+        "the journal's provider lift probe start {start_seq} was already answered; nothing was \
+         written"
+    )]
+    ProbeAlreadyAnswered { start_seq: i64 },
+    /// A `provider_lifts` row whose stored instant this reader cannot spell,
+    /// named by its `seq` (decision 0106 ruling 3, slice 0106c1).
+    #[error("the journal's provider lift {seq} records a time it cannot read")]
+    LiftTime { seq: i64 },
+    /// A `provider_lift_probes` row whose stored instant this reader cannot
+    /// spell, named by its `seq` (decision 0106 ruling 3, slice 0106c1).
+    #[error("the journal's provider lift probe {seq} records a time it cannot read")]
+    LiftProbeTime { seq: i64 },
+    /// A `provider_lift_probes` row whose stored kind this reader cannot read,
+    /// named by its `seq` (decision 0106 ruling 3, slice 0106c1).
+    #[error("the journal's provider lift probe {seq} records a kind it cannot read")]
+    LiftProbeKind { seq: i64 },
     /// A command on an entry the dispatcher has claimed and not yet
     /// linked, returned or held (decision 0095 ruling 1).
     #[error("queue entry {0} is launching; the dispatcher links, returns or holds it first")]

@@ -12,6 +12,14 @@
 //! `answered_at`. Both tables' instants are Unix seconds (UTC), never text,
 //! for the reason version 4's are.
 
+use brokkr_core::envelope::EventEnvelope;
+use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use time::OffsetDateTime;
+
+use super::refusal::{LiftGrantTarget, QueueRefusal, StartedProbeKey};
+use super::storage::{cool_downs_writable, queue_stored, Stored};
+use crate::{chain, patiently, CooldownAppend, Store, StoreError};
+
 /// Version 8's grant table, by name.
 pub(super) const LIFT_TABLE: &str = "provider_lifts";
 
@@ -140,6 +148,499 @@ CREATE TRIGGER IF NOT EXISTS provider_lift_probes_append_only_delete
     BEFORE DELETE ON provider_lift_probes
     BEGIN SELECT RAISE(ABORT, 'provider lift probes are append-only'); END;
 "#;
+
+/// A written `provider_lifts` grant row, by its `seq`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct LiftId(pub i64);
+
+/// A written `provider_lift_probes` `'start'` row, by its `seq`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ProbeStartId(pub i64);
+
+/// A written `provider_lift_probes` `'answer'` row, by its `seq`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ProbeAnswerId(pub i64);
+
+/// One lift grant to write into `provider_lifts`: one authorized
+/// `(run, effect, site, round, probe)` under one command.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NewLiftGrant<'a> {
+    pub command_id: &'a str,
+    pub run_id: &'a str,
+    pub effect_id: &'a str,
+    /// The invocation-site tag, `''` for a single seat.
+    pub site: &'a str,
+    pub rounds: u64,
+    /// The unique token this grant authorizes for one probe.
+    pub probe: &'a str,
+    pub provider: &'a str,
+    pub route: &'a str,
+    pub until_at: OffsetDateTime,
+    pub operator: &'a str,
+    pub reason: &'a str,
+}
+
+/// One `provider_lifts` grant row as a reader holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiftGrant {
+    pub id: LiftId,
+    pub command_id: String,
+    pub run_id: String,
+    pub effect_id: String,
+    pub site: String,
+    pub rounds: u64,
+    pub probe: String,
+    pub provider: String,
+    pub route: String,
+    pub until_at: OffsetDateTime,
+    pub operator: String,
+    pub reason: String,
+    pub recorded_at: OffsetDateTime,
+}
+
+/// One probe's start to write into `provider_lift_probes`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ProbeStart<'a> {
+    /// The grant's token for a lifted probe, or the probe's own attempt id.
+    pub probe: &'a str,
+    /// The lift grant this probe consumes, if any.
+    pub lift: Option<LiftId>,
+    pub run_id: &'a str,
+    pub effect_id: &'a str,
+    /// The invocation-site tag, `''` for a single seat.
+    pub site: &'a str,
+    pub rounds: u64,
+    pub provider: &'a str,
+    pub route: &'a str,
+}
+
+/// What starting a probe wrote: its row id and the `provider_cooldowns.seq`
+/// snapshot it took inside its `Immediate` transaction.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct StartedProbe {
+    pub id: ProbeStartId,
+    pub cleared_through_seq: i64,
+}
+
+fn lift_time(seconds: i64, seq: i64) -> Result<OffsetDateTime, StoreError> {
+    OffsetDateTime::from_unix_timestamp(seconds).map_err(|_| QueueRefusal::LiftTime { seq }.into())
+}
+
+fn probe_time(seconds: Option<i64>, seq: i64) -> Result<OffsetDateTime, StoreError> {
+    seconds
+        .and_then(|s| OffsetDateTime::from_unix_timestamp(s).ok())
+        .ok_or_else(|| QueueRefusal::LiftProbeTime { seq }.into())
+}
+
+/// Verify that every row in `provider_lift_probes` carries a known `kind`
+/// (`'start'` or `'answer'`) and a readable stored instant: a row the store
+/// did not write refuses the read by its `seq`, so a clearing or consumption
+/// is never inferred from one that does not read.
+pub(super) fn verify_probes(conn: &Connection) -> Result<(), StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT seq, kind, started_at, answered_at FROM provider_lift_probes ORDER BY seq",
+    )?;
+    let raw = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, Option<i64>>(2)?,
+            row.get::<_, Option<i64>>(3)?,
+        ))
+    })?;
+    for row in raw {
+        let (seq, kind, started, answered) = row?;
+        let instant = match kind.as_str() {
+            "start" => started,
+            "answer" => answered,
+            _ => return Err(QueueRefusal::LiftProbeKind { seq }.into()),
+        };
+        probe_time(instant, seq)?;
+    }
+    Ok(())
+}
+
+fn insert_grants(
+    tx: &Connection,
+    grants: &[NewLiftGrant<'_>],
+    now: OffsetDateTime,
+) -> Result<Vec<LiftId>, StoreError> {
+    if !cool_downs_writable(tx)? {
+        return Err(QueueRefusal::LiftUnstorable.into());
+    }
+    let recorded = now.unix_timestamp();
+    let mut ids = Vec::with_capacity(grants.len());
+    for grant in grants {
+        let seq: i64 = tx.query_row(
+            "INSERT INTO provider_lifts
+                (command_id, run_id, effect_id, site, rounds, probe, provider, route,
+                 until_at, operator, reason, recorded_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             RETURNING seq",
+            params![
+                grant.command_id,
+                grant.run_id,
+                grant.effect_id,
+                grant.site,
+                grant.rounds as i64,
+                grant.probe,
+                grant.provider,
+                grant.route,
+                grant.until_at.unix_timestamp(),
+                grant.operator,
+                grant.reason,
+                recorded,
+            ],
+            |row| row.get(0),
+        )?;
+        ids.push(LiftId(seq));
+    }
+    Ok(ids)
+}
+
+fn verify_grant_target(
+    tx: &Connection,
+    lift: LiftId,
+    start: &ProbeStart<'_>,
+) -> Result<(), StoreError> {
+    let found: Option<(String, String, String, i64, String, String, String)> = tx
+        .query_row(
+            "SELECT run_id, effect_id, site, rounds, probe, provider, route
+             FROM provider_lifts WHERE seq = ?1",
+            [lift.0],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                ))
+            },
+        )
+        .optional()?;
+    let matches = found.as_ref().is_some_and(|grant| {
+        (
+            grant.0.as_str(),
+            grant.1.as_str(),
+            grant.2.as_str(),
+            grant.3,
+            grant.4.as_str(),
+            grant.5.as_str(),
+            grant.6.as_str(),
+        ) == (
+            start.run_id,
+            start.effect_id,
+            start.site,
+            start.rounds as i64,
+            start.probe,
+            start.provider,
+            start.route,
+        )
+    });
+    if !matches {
+        return Err(QueueRefusal::LiftGrantMismatch(Box::new(LiftGrantTarget {
+            lift: lift.0,
+            run_id: start.run_id.to_string(),
+            effect_id: start.effect_id.to_string(),
+            site: start.site.to_string(),
+            rounds: start.rounds,
+        }))
+        .into());
+    }
+    Ok(())
+}
+
+fn start_conflict(err: rusqlite::Error, start: &ProbeStart<'_>) -> StoreError {
+    let text = err.to_string();
+    if text == "UNIQUE constraint failed: provider_lift_probes.lift" {
+        return QueueRefusal::LiftAlreadyConsumed {
+            lift: start.lift.map_or(0, |id| id.0),
+        }
+        .into();
+    }
+    if text
+        == "UNIQUE constraint failed: provider_lift_probes.probe, provider_lift_probes.site, provider_lift_probes.rounds"
+    {
+        return QueueRefusal::ProbeAlreadyStarted(Box::new(StartedProbeKey {
+            probe: start.probe.to_string(),
+            site: start.site.to_string(),
+            rounds: start.rounds,
+        }))
+        .into();
+    }
+    StoreError::Sqlite(err)
+}
+
+fn answer_conflict(err: rusqlite::Error, start: ProbeStartId) -> StoreError {
+    if err.to_string() == "UNIQUE constraint failed: provider_lift_probes.start_seq" {
+        QueueRefusal::ProbeAlreadyAnswered { start_seq: start.0 }.into()
+    } else {
+        StoreError::Sqlite(err)
+    }
+}
+
+/// Record one probe's `'start'` row inside an open `Immediate` transaction:
+/// reads `COALESCE(MAX(seq), 0)` from `provider_cooldowns` as
+/// `cleared_through_seq`, validates any named grant's target, and inserts the
+/// row once per `(probe, site, rounds)` and once per consumed grant.
+pub(super) fn start_probe_in(
+    tx: &Connection,
+    start: &ProbeStart<'_>,
+    now: OffsetDateTime,
+) -> Result<StartedProbe, StoreError> {
+    if !cool_downs_writable(tx)? {
+        return Err(QueueRefusal::LiftUnstorable.into());
+    }
+    if let Some(lift) = start.lift {
+        verify_grant_target(tx, lift, start)?;
+    }
+    let cleared_through_seq: i64 = tx.query_row(
+        "SELECT COALESCE(MAX(seq), 0) FROM provider_cooldowns",
+        [],
+        |row| row.get(0),
+    )?;
+    let seq: i64 = tx
+        .query_row(
+            "INSERT INTO provider_lift_probes
+                (kind, probe, lift, run_id, effect_id, site, rounds, provider, route,
+                 cleared_through_seq, started_at)
+             VALUES ('start', ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+             RETURNING seq",
+            params![
+                start.probe,
+                start.lift.map(|id| id.0),
+                start.run_id,
+                start.effect_id,
+                start.site,
+                start.rounds as i64,
+                start.provider,
+                start.route,
+                cleared_through_seq,
+                now.unix_timestamp(),
+            ],
+            |row| row.get(0),
+        )
+        .map_err(|err| start_conflict(err, start))?;
+    Ok(StartedProbe {
+        id: ProbeStartId(seq),
+        cleared_through_seq,
+    })
+}
+
+/// Record one probe's `'answer'` row inside an open `Immediate` transaction:
+/// refuses if `start` does not name an existing `'start'` row or if that
+/// start was already answered.
+pub(super) fn answer_probe_in(
+    tx: &Connection,
+    start: ProbeStartId,
+    now: OffsetDateTime,
+) -> Result<ProbeAnswerId, StoreError> {
+    if !cool_downs_writable(tx)? {
+        return Err(QueueRefusal::LiftUnstorable.into());
+    }
+    let kind: Option<String> = tx
+        .query_row(
+            "SELECT kind FROM provider_lift_probes WHERE seq = ?1",
+            [start.0],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if kind.as_deref() != Some("start") {
+        return Err(QueueRefusal::ProbeNotAStart { seq: start.0 }.into());
+    }
+    let seq: i64 = tx
+        .query_row(
+            "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
+             VALUES ('answer', ?1, ?2)
+             RETURNING seq",
+            params![start.0, now.unix_timestamp()],
+            |row| row.get(0),
+        )
+        .map_err(|err| answer_conflict(err, start))?;
+    Ok(ProbeAnswerId(seq))
+}
+
+struct RawGrant {
+    seq: i64,
+    command_id: String,
+    run_id: String,
+    effect_id: String,
+    site: String,
+    rounds: i64,
+    probe: String,
+    provider: String,
+    route: String,
+    until_at: i64,
+    operator: String,
+    reason: String,
+    recorded_at: i64,
+}
+
+impl RawGrant {
+    fn read(row: &rusqlite::Row<'_>) -> rusqlite::Result<RawGrant> {
+        Ok(RawGrant {
+            seq: row.get(0)?,
+            command_id: row.get(1)?,
+            run_id: row.get(2)?,
+            effect_id: row.get(3)?,
+            site: row.get(4)?,
+            rounds: row.get(5)?,
+            probe: row.get(6)?,
+            provider: row.get(7)?,
+            route: row.get(8)?,
+            until_at: row.get(9)?,
+            operator: row.get(10)?,
+            reason: row.get(11)?,
+            recorded_at: row.get(12)?,
+        })
+    }
+
+    fn typed(self) -> Result<LiftGrant, StoreError> {
+        Ok(LiftGrant {
+            id: LiftId(self.seq),
+            command_id: self.command_id,
+            run_id: self.run_id,
+            effect_id: self.effect_id,
+            site: self.site,
+            rounds: self.rounds as u64,
+            probe: self.probe,
+            provider: self.provider,
+            route: self.route,
+            until_at: lift_time(self.until_at, self.seq)?,
+            operator: self.operator,
+            reason: self.reason,
+            recorded_at: lift_time(self.recorded_at, self.seq)?,
+        })
+    }
+}
+
+fn read_unconsumed_lifts(
+    conn: &Connection,
+    run_id: &str,
+    effect_id: &str,
+) -> Result<Vec<LiftGrant>, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT l.seq, l.command_id, l.run_id, l.effect_id, l.site, l.rounds, l.probe,
+                l.provider, l.route, l.until_at, l.operator, l.reason, l.recorded_at
+         FROM provider_lifts AS l
+         WHERE l.run_id = ?1
+           AND l.effect_id = ?2
+           AND NOT EXISTS (
+               SELECT 1 FROM provider_lift_probes AS p
+               WHERE p.kind = 'start' AND p.lift = l.seq
+           )
+         ORDER BY l.seq",
+    )?;
+    let raw = statement.query_map(params![run_id, effect_id], RawGrant::read)?;
+    let rows = raw.collect::<Result<Vec<_>, _>>()?;
+    rows.into_iter().map(RawGrant::typed).collect()
+}
+
+impl Store {
+    /// Append `event` and `grants` atomically in one `Immediate` transaction
+    /// (decision 0106 ruling 3, slice 0106c1): a moved fence writes nothing,
+    /// and a refused grant rolls the event back with it.
+    pub fn append_with_lifts(
+        &mut self,
+        event: CooldownAppend<'_>,
+        grants: &[NewLiftGrant<'_>],
+        now: OffsetDateTime,
+    ) -> Result<(EventEnvelope, Vec<LiftId>), StoreError> {
+        let (conn, carried) = (&mut self.conn, self.carried.as_ref());
+        let (landed, ids, settled) =
+            patiently("append_with_lifts", self.patience, &self.path, || {
+                chain::append_once_beside((conn, carried), &event, &[], &|_| Ok(()), &|tx| {
+                    insert_grants(tx, grants, now)
+                })
+            })?;
+        self.settle((event.run_id, 1), settled);
+        Ok((landed.envelope, ids))
+    }
+
+    /// Write `grants` in one `Immediate` transaction with no run event, for a
+    /// provider-wide lift (decision 0106 ruling 3, slice 0106c1).
+    pub fn grant_lifts(
+        &mut self,
+        grants: &[NewLiftGrant<'_>],
+        now: OffsetDateTime,
+    ) -> Result<Vec<LiftId>, StoreError> {
+        patiently("grant_lifts", self.patience, &self.path, || {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let ids = insert_grants(&tx, grants, now)?;
+            tx.commit()?;
+            Ok(ids)
+        })
+    }
+
+    /// Record one probe's `'start'` row in one `Immediate` transaction
+    /// (decision 0106 ruling 3, slice 0106c1).
+    pub fn start_probe(
+        &mut self,
+        start: &ProbeStart<'_>,
+        now: OffsetDateTime,
+    ) -> Result<StartedProbe, StoreError> {
+        patiently("start_probe", self.patience, &self.path, || {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let started = start_probe_in(&tx, start, now)?;
+            tx.commit()?;
+            Ok(started)
+        })
+    }
+
+    /// Record one probe's `'answer'` row in one `Immediate` transaction
+    /// (decision 0106 ruling 3, slice 0106c1).
+    pub fn answer_probe(
+        &mut self,
+        start: ProbeStartId,
+        now: OffsetDateTime,
+    ) -> Result<ProbeAnswerId, StoreError> {
+        patiently("answer_probe", self.patience, &self.path, || {
+            let tx = self
+                .conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let answer = answer_probe_in(&tx, start, now)?;
+            tx.commit()?;
+            Ok(answer)
+        })
+    }
+
+    /// The lift grants for `(run_id, effect_id)` that no probe `'start'` has
+    /// consumed, in `seq` order (decision 0106 ruling 3, slice 0106c1). A
+    /// queue older than version 8 holds none and errors on nothing; an
+    /// unknown version refuses by name; any unreadable lift or probe row
+    /// refuses by name with its `seq`.
+    pub fn unconsumed_lifts(
+        &self,
+        run_id: &str,
+        effect_id: &str,
+    ) -> Result<Vec<LiftGrant>, StoreError> {
+        patiently("unconsumed_lifts", self.patience, &self.path, || {
+            self.read_snapshot(|| match queue_stored(&self.conn)? {
+                Some(Stored::V8) => {
+                    verify_probes(&self.conn)?;
+                    read_unconsumed_lifts(&self.conn, run_id, effect_id)
+                }
+                Some(
+                    Stored::V1
+                    | Stored::V2
+                    | Stored::V3
+                    | Stored::V4
+                    | Stored::V5
+                    | Stored::V6
+                    | Stored::V7,
+                )
+                | None => Ok(Vec::new()),
+            })
+        })
+    }
+}
 
 #[cfg(test)]
 mod tests;

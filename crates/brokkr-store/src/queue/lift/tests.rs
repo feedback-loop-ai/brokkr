@@ -3,7 +3,6 @@
 //! queue version.
 
 use rusqlite::Connection;
-use serde_json::json;
 
 use super::{
     LIFT_ANSWER_INDEX, LIFT_CONSUMED_INDEX, LIFT_PROBE_TABLE, LIFT_START_INDEX, LIFT_TABLE,
@@ -38,10 +37,8 @@ fn lift_objects(conn: &Connection) -> Vec<String> {
         .unwrap()
 }
 
-fn planted_run(store: &mut Store, run_id: &str) {
-    store
-        .create_run(run_id, "feature", "bundle", &json!({"run": run_id}))
-        .unwrap();
+fn planted_run(store: &Store, run_id: &str) {
+    crate::test_support::plant_run(&store.conn, run_id, "{}").unwrap();
 }
 
 /// Every older queue version (1 through 7) migrates to version 8 on its next
@@ -205,8 +202,8 @@ fn a_lost_lift_guard_is_repaired_and_a_lost_lift_table_refused() {
 #[test]
 fn the_lift_tables_are_append_only() {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&mut store, "run-a");
+    let store = Store::open(&dir.path().join("forge.db")).unwrap();
+    planted_run(&store, "run-a");
 
     store
         .conn
@@ -308,3 +305,5 @@ fn the_lift_tables_are_append_only() {
         "{start_with_start_seq}"
     );
 }
+
+mod writers;
