@@ -8,7 +8,9 @@ use std::collections::BTreeSet;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use super::observed::{Block, Contained, Facts, Root, RunStates, Source};
+use super::observed::{
+    Block, BlockExt, Contained, Facts, Root, RunStates, Source, BLOCK_EXT_MAJOR, LOOP_MAJOR,
+};
 use super::options::{dotted, path, whole, written};
 use super::{Record, Unprotected};
 use crate::hands::namespace::mountinfo::{is_overlay, overlapping};
@@ -93,24 +95,41 @@ fn contained(records: &[Record], source: &Source) -> Result<u64, Unprotected> {
     }
 }
 
+/// What the edge must observe for the verdict: written layers of judged
+/// overlays, sources of judged mounts of unknown type, and major-259 devices
+/// whose sysfs backing distinguishes NVMe from loop partitions (#1091 ar20,
+/// H3).
+#[derive(Debug, Default)]
+pub(in crate::hands) struct Wanted {
+    pub(in crate::hands) layers: BTreeSet<PathBuf>,
+    pub(in crate::hands) blocks: BTreeSet<PathBuf>,
+    pub(in crate::hands) block_exts: BTreeSet<(u32, u32)>,
+}
+
 /// What the edge must observe for the verdict on `records`: the upper and
-/// work directories each judged overlay names, and the source of each
-/// judged mount of an unknown type. Nothing is wanted where the judged
-/// set or a record's options refuse, which [`reached`] reports.
-pub(in crate::hands) fn wanted(
-    records: &[Record],
-    root: &Root<'_>,
-    sources: &[Source],
-) -> (BTreeSet<PathBuf>, BTreeSet<PathBuf>) {
-    let (mut layers, mut blocks) = (BTreeSet::new(), BTreeSet::new());
+/// work directories each judged overlay names, the source of each judged
+/// mount of an unknown type, and each judged mount's major-259 device.
+/// Nothing is wanted where the judged set or a record's options refuse,
+/// which [`reached`] reports.
+pub(in crate::hands) fn wanted(records: &[Record], root: &Root<'_>, sources: &[Source]) -> Wanted {
+    let mut wanted = Wanted::default();
     for record in judged(records, root, sources).unwrap_or_default() {
-        match kind(record) {
-            Kind::Overlay => layers.extend(written(&record.supers).unwrap_or_default()),
-            Kind::Unknown => blocks.extend(path(record.source.as_bytes())),
-            Kind::Local | Kind::Stacked => {}
-        }
+        collect_wanted(&mut wanted, record);
     }
-    (layers, blocks)
+    wanted
+}
+
+fn collect_wanted(wanted: &mut Wanted, record: &Record) {
+    if record.dev.0 == BLOCK_EXT_MAJOR {
+        wanted.block_exts.insert(record.dev);
+    }
+    match kind(record) {
+        Kind::Overlay => wanted
+            .layers
+            .extend(written(&record.supers).unwrap_or_default()),
+        Kind::Unknown => wanted.blocks.extend(path(record.source.as_bytes())),
+        Kind::Local | Kind::Stacked => {}
+    }
 }
 
 /// The verdict on every mount of `records` the box reaches, that holds a
@@ -152,17 +171,38 @@ fn one(
         return Err(Unprotected::Nested(at()));
     }
     match (kind(record), record.id == root.own) {
-        (Kind::Local, _) => Ok(()),
+        (Kind::Local, _) => refuse_loop(record, facts),
         (Kind::Overlay, false) => overlay(record, root, run_states, facts),
         (Kind::Overlay, true) | (Kind::Stacked, _) => Err(Unprotected::Stacked(at())),
-        (Kind::Unknown, _) => {
-            let source = path(record.source.as_bytes());
-            let block = source.and_then(|source| facts.blocks.get(&source));
-            match block {
-                Some(Block::Device(number)) if *number == record.dev => Ok(()),
-                _ => Err(Unprotected::Stacked(at())),
-            }
-        }
+        (Kind::Unknown, _) => judge_unknown(record, facts),
+    }
+}
+
+/// Refuse a judged mount whose device is a loop device (major 7) or a
+/// partition of one (major 259 whose sysfs entry does not prove it
+/// non-loop), as [`Unprotected::Stacked`] (#1091 ar20, H3).
+fn refuse_loop(record: &Record, facts: &Facts) -> Result<(), Unprotected> {
+    let stacked = || Err(Unprotected::Stacked(record.point.clone()));
+    match record.dev.0 {
+        LOOP_MAJOR => stacked(),
+        BLOCK_EXT_MAJOR => match facts.block_exts.get(&record.dev) {
+            Some(BlockExt::Plain) => Ok(()),
+            _ => stacked(),
+        },
+        _ => Ok(()),
+    }
+}
+
+/// Judge a mount of an unknown filesystem type: it may not be loop-backed,
+/// and its source must be observed as a block device of the mount's own
+/// number (H5, #1091 ar20 H3).
+fn judge_unknown(record: &Record, facts: &Facts) -> Result<(), Unprotected> {
+    refuse_loop(record, facts)?;
+    let source = path(record.source.as_bytes());
+    let block = source.and_then(|source| facts.blocks.get(&source));
+    match block {
+        Some(Block::Device(number)) if *number == record.dev => Ok(()),
+        _ => Err(Unprotected::Stacked(record.point.clone())),
     }
 }
 

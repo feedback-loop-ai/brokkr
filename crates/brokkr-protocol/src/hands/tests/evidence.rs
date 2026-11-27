@@ -9,13 +9,13 @@
 use std::os::unix::fs::MetadataExt;
 
 #[cfg(target_os = "linux")]
-use super::super::evidence::{named, numbered, observed};
+use super::super::evidence::{block_ext_in, named, numbered, observed};
 #[cfg(target_os = "linux")]
 use super::super::evidence::{reached, shown_elsewhere, wanted};
 #[cfg(target_os = "linux")]
 use super::super::evidence::{unaliased_on, unaliased_with};
 #[cfg(target_os = "linux")]
-use super::super::evidence::{Block, Contained, Facts, Root, RunStates, Seen, Source};
+use super::super::evidence::{Block, BlockExt, Contained, Facts, Root, RunStates, Seen, Source};
 use super::super::evidence::{Protected, Unprotected};
 #[cfg(target_os = "linux")]
 use super::super::namespace::sources::host::Record;
@@ -957,6 +957,7 @@ struct Observe<'o> {
     mounts: &'o [(&'o str, Contained)],
     layers: &'o [(&'o str, Seen)],
     blocks: &'o [(&'o str, Block)],
+    block_exts: &'o [((u32, u32), BlockExt)],
 }
 
 #[cfg(target_os = "linux")]
@@ -1024,20 +1025,25 @@ fn rule(
             mount: observe.mount(records, path),
         })
         .collect();
-    let (layers, blocks) = wanted(records, &root, &sources);
+    let wanted = wanted(records, &root, &sources);
     let found = |at: &PathBuf| {
         observe
             .blocks
             .iter()
             .find(|(path, _)| Path::new(path) == at)
     };
+    let ext = |dev: &(u32, u32)| observe.block_exts.iter().find(|(seen, _)| seen == dev);
     let absent = Block::Unobserved(std::io::ErrorKind::NotFound);
+    let unseen_ext = BlockExt::Unobserved(std::io::ErrorKind::NotFound);
     let facts = Facts {
-        layers: (layers.into_iter())
+        layers: (wanted.layers.into_iter())
             .map(|at| (at.clone(), observe.layer(&at)))
             .collect(),
-        blocks: (blocks.into_iter())
+        blocks: (wanted.blocks.into_iter())
             .map(|at| (at.clone(), found(&at).map_or(absent, |(_, block)| *block)))
+            .collect(),
+        block_exts: (wanted.block_exts.into_iter())
+            .map(|dev| (dev, ext(&dev).map_or(unseen_ext, |(_, state)| *state)))
             .collect(),
         sources,
     };
@@ -1466,6 +1472,7 @@ fn the_edge_observes_each_fact_the_verdict_reads() {
         typed(own + 3, &point, "overlay", "overlay", &writing(&worker)),
         typed(own + 1, &format!("{lower}/m"), "vfat", "/dev/null", "rw"),
         typed(own + 2, &format!("{lower}/n"), "vfat", &worker, "rw"),
+        line(own + 4, "259:999999", "/", &format!("{lower}/ext")),
     ];
     let records = super::super::namespace::sources::host::records(&table(&lines), 64).unwrap();
     let canonical = work.join(".forge/artifacts");
@@ -1488,6 +1495,13 @@ fn the_edge_observes_each_fact_the_verdict_reads() {
         (absent, Block::Unobserved(std::io::ErrorKind::NotFound)),
     ]);
     assert_eq!(facts.blocks, blocks);
+    assert_eq!(
+        facts.block_exts,
+        std::collections::BTreeMap::from([(
+            (259, 999_999),
+            BlockExt::Unobserved(std::io::ErrorKind::NotFound),
+        )])
+    );
     let mask = StatxFlags::MNT_ID.bits();
     assert_eq!(
         [named(mask, 9), named(0, 9)],
@@ -1815,5 +1829,122 @@ fn a_judged_overlay_whose_observed_layer_reaches_run_states_refuses() {
             bad_home.join(".local"),
             std::io::ErrorKind::NotFound,
         ))
+    );
+}
+
+/// #1091 ar20, H3: in the evidence verdict's judged set, a loop device (major
+/// 7) or a partition of one (major 259 whose sysfs parent holds `loop/`, or
+/// whose sysfs entry cannot be read) refuses as `Unprotected::Stacked`. An
+/// NVMe partition (259:N, planted as `BlockExt::Plain`) beneath a writable
+/// source and a loop mount beneath no writable source are judged as today.
+/// Removal control: drop the loop check from `refuse_loop`, and the major-7
+/// loop mount beneath `/w` is admitted.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_loop_backed_mount_in_the_judged_set_refuses_as_stacked() {
+    let own = line(21, "8:1", "/", "/");
+
+    // Loop mount (7:3) beneath writable source `/w`: refused.
+    let loop_mount = line(30, "7:3", "/", "/w/loop");
+    assert_eq!(
+        verdict(&own, &[loop_mount], ROOT, &SOURCES),
+        Err(Unprotected::Stacked("/w/loop".into()))
+    );
+
+    // Loop mount (7:3) beneath no writable source: admitted.
+    let outside_loop = line(30, "7:3", "/", "/snap/foo/1");
+    assert_eq!(verdict(&own, &[outside_loop], ROOT, &SOURCES), Ok(()));
+
+    // Loop partition (259:0) beneath `/w`: refused.
+    let part = line(30, "259:0", "/", "/w/part");
+    let obs_loop = Observe {
+        block_exts: &[((259, 0), BlockExt::Loop)],
+        ..Observe::default()
+    };
+    assert_eq!(
+        judge(&[own.clone(), part], ROOT, &SOURCES, &obs_loop),
+        Err(Unprotected::Stacked("/w/part".into()))
+    );
+
+    // NVMe partition (259:1, not loop) beneath `/w`: admitted.
+    let nvme = line(30, "259:1", "/", "/w/nvme");
+    let obs_nvme = Observe {
+        block_exts: &[((259, 1), BlockExt::Plain)],
+        ..Observe::default()
+    };
+    assert_eq!(
+        judge(&[own.clone(), nvme], ROOT, &SOURCES, &obs_nvme),
+        Ok(())
+    );
+
+    // Unreadable sysfs entry for judged major-259 mount: refused fail-closed.
+    let unreadable = line(30, "259:2", "/", "/w/unreadable");
+    let obs_unreadable = Observe {
+        block_exts: &[(
+            (259, 2),
+            BlockExt::Unobserved(std::io::ErrorKind::PermissionDenied),
+        )],
+        ..Observe::default()
+    };
+    assert_eq!(
+        judge(&[own.clone(), unreadable], ROOT, &SOURCES, &obs_unreadable),
+        Err(Unprotected::Stacked("/w/unreadable".into()))
+    );
+
+    // Unknown filesystem (vfat) on a loop device refuses even with a matching block device;
+    // on a plain NVMe partition with a matching block device it passes.
+    let vfat_loop = "30 1 7:3 / /w/vfat rw,relatime - vfat /dev/loop3 rw".to_string();
+    let obs_vfat_loop = Observe {
+        blocks: &[("/dev/loop3", Block::Device((7, 3)))],
+        ..Observe::default()
+    };
+    assert_eq!(
+        judge(&[own.clone(), vfat_loop], ROOT, &SOURCES, &obs_vfat_loop),
+        Err(Unprotected::Stacked("/w/vfat".into()))
+    );
+    let vfat_nvme = "30 1 259:1 / /w/vfat rw,relatime - vfat /dev/nvme0n1p1 rw".to_string();
+    let obs_vfat_nvme = Observe {
+        blocks: &[("/dev/nvme0n1p1", Block::Device((259, 1)))],
+        block_exts: &[((259, 1), BlockExt::Plain)],
+        ..Observe::default()
+    };
+    assert_eq!(
+        judge(&[own, vfat_nvme], ROOT, &SOURCES, &obs_vfat_nvme),
+        Ok(())
+    );
+
+    // Edge sysfs probe `block_ext_in`: loop partition, NVMe partition, absent,
+    // root target (no parent), and unreadable `loop` entry.
+    let (_dir, root, _work) = fixture();
+    let sysfs = made(&root, "sys/dev/block");
+    let loop_parent = made(&root, "sys/devices/virtual/block/loop0");
+    let loop_part = made(&loop_parent, "loop0p1");
+    let _loop_dir = made(&loop_parent, "loop");
+    std::os::unix::fs::symlink(&loop_part, sysfs.join("259:0")).unwrap();
+    let nvme_part = made(&root, "sys/devices/pci/nvme0n1/nvme0n1p1");
+    std::os::unix::fs::symlink(&nvme_part, sysfs.join("259:1")).unwrap();
+    std::os::unix::fs::symlink("/", sysfs.join("259:3")).unwrap();
+    let bad_parent = made(&root, "sys/devices/bad");
+    let bad_part = made(&bad_parent, "badp1");
+    std::os::unix::fs::symlink("loop", bad_parent.join("loop")).unwrap();
+    std::os::unix::fs::symlink(&bad_part, sysfs.join("259:4")).unwrap();
+    let bad_kind = std::fs::metadata(bad_parent.join("loop"))
+        .unwrap_err()
+        .kind();
+    assert_ne!(bad_kind, std::io::ErrorKind::NotFound);
+
+    assert_eq!(block_ext_in(&sysfs, (259, 0)), BlockExt::Loop);
+    assert_eq!(block_ext_in(&sysfs, (259, 1)), BlockExt::Plain);
+    assert_eq!(
+        block_ext_in(&sysfs, (259, 2)),
+        BlockExt::Unobserved(std::io::ErrorKind::NotFound)
+    );
+    assert_eq!(
+        block_ext_in(&sysfs, (259, 3)),
+        BlockExt::Unobserved(std::io::ErrorKind::NotFound)
+    );
+    assert_eq!(
+        block_ext_in(&sysfs, (259, 4)),
+        BlockExt::Unobserved(bad_kind)
     );
 }

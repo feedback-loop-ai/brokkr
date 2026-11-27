@@ -157,12 +157,12 @@ pub(super) mod options;
 #[cfg(target_os = "linux")]
 mod verdict;
 
+#[cfg(all(test, target_os = "linux"))]
+pub(super) use observed::{block_ext_in, named, numbered, observed};
 #[cfg(target_os = "linux")]
 pub(super) use observed::{contained, contained_in};
 #[cfg(all(test, target_os = "linux"))]
-pub(super) use observed::{named, numbered, observed};
-#[cfg(all(test, target_os = "linux"))]
-pub(super) use observed::{Block, Contained, Facts, Root, RunStates, Seen, Source};
+pub(super) use observed::{Block, BlockExt, Contained, Facts, Root, RunStates, Seen, Source};
 #[cfg(all(test, target_os = "linux"))]
 pub(super) use verdict::{reached, wanted};
 
