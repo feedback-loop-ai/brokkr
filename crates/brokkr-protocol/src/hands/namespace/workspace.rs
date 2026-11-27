@@ -213,7 +213,7 @@ impl Workspace<'_> {
         command: &[String],
     ) -> std::io::Result<Boxed> {
         let Workspace { spec, sealed, .. } = *self;
-        protected.confirm()?;
+        protected.confirm(views.home())?;
         views.store.confirm(sealed, spec, workdir)?;
         // An overlay's layers go to bubblewrap by name: each name is held
         // to the directory the walk made there, at this last look (#1091

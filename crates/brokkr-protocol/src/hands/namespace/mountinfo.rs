@@ -48,6 +48,20 @@ pub(in crate::hands) fn mounts_at_or_below<'a>(
         .filter(move |record| record.point.starts_with(source))
 }
 
+/// The overlay filesystem's names.
+const OVERLAY: [&str; 2] = ["overlay", "overlayfs"];
+
+/// Whether `record` is an overlay mount (`overlay` or `overlayfs`).
+pub(in crate::hands) fn is_overlay(record: &Record) -> bool {
+    let filesystem = record.filesystem.as_os_str();
+    OVERLAY.iter().any(|name| filesystem == *name)
+}
+
+/// Whether one path is the other or lies inside it, compared by path component.
+pub(in crate::hands) fn overlapping(one: &Path, other: &Path) -> bool {
+    one.starts_with(other) | other.starts_with(one)
+}
+
 /// The local filesystems whose identity the observer proves; overlay,
 /// FUSE, network and anything else are not proved.
 const LOCAL: [&str; 9] = [

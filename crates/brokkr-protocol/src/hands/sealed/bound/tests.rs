@@ -47,7 +47,8 @@ fn a_source_placed_inside_the_root_or_on_its_chain_is_refused() {
     assert_eq!(
         inside("/r/k").to_string(),
         "hands box: the writable source '/srv/view' shows '/r/k' in its filesystem, inside the \
-         engine's protected per-user root '/home/u/.local/state/brokkr/run-states' or on the way \
+         engine's \
+             protected per-user root '/home/u/.local/state/brokkr/run-states' or on the way \
          to it; no box is built with it writable"
     );
 }
@@ -385,7 +386,8 @@ fn a_mount_strictly_inside_run_states_refuses_every_box() {
         refused_keyed.to_string(),
         format!(
             "hands box: a mount stands at '{keyed}', inside '{ROOT}'; no box is built while a \
-             mount stands inside the engine's protected per-user root"
+             mount stands inside the engine's \
+             protected per-user root"
         )
     );
 
@@ -424,5 +426,117 @@ fn a_mount_strictly_inside_run_states_refuses_every_box() {
     for sibling in [format!("{ROOT}-other"), format!("{ROOT}x")] {
         let table = format!("{PLANTED}6 1 8:2 / {sibling} rw - ext4 /dev/sdb1 rw\n");
         assert_eq!(check(table, &|_| bare), Ok(()), "{sibling}");
+    }
+}
+
+/// #1091 ar20, H2a: no box is built while any overlay record in the mount table
+/// has a written layer (upper or work directory) that is `run-states`, lies
+/// inside it, or holds it, compared by path component, or has an unparseable
+/// option list. Covers the adversarial probe beneath `/srv/view`, at `/srv/view`
+/// itself, an unreached overlay anywhere in the table, `run-states` itself and
+/// its holders (parent and `/`), prefix-sharing siblings (`<run-states>-other`)
+/// and unrelated layers, a read-only overlay, and unparseable options. Removal
+/// control: drop `refuse_overlay_layer` from `refuse_table`, and the unreached
+/// overlay case is admitted.
+#[test]
+fn an_overlay_writing_into_run_states_refuses_every_box() {
+    let source = Path::new("/srv/view");
+    let root = Path::new(ROOT);
+    let bare = Contained::Mount(1);
+    let with_overlay = |point: &str, supers: &str| {
+        format!(
+            "{PLANTED}7 1 0:50 / {point} rw - overlay overlay {supers}
+"
+        )
+    };
+    let check = |table: String, mount: Contained| {
+        Mounted::of_table(root, root, Ok(table.into()), |_| bare)
+            .and_then(|mounted| mounted.refuse(source, mount))
+    };
+
+    let up = format!("{ROOT}/k/scratch/up");
+    let work = format!("{ROOT}/k/scratch/work");
+    let probe = format!("rw,lowerdir=/l,upperdir={up},workdir={work}");
+
+    let refused = |point: &str, layer: &str| {
+        Err(Bound::OverlayWrite {
+            point: PathBuf::from(point),
+            layer: PathBuf::from(layer),
+            root: PathBuf::from(ROOT),
+        })
+    };
+
+    // Adversarial probe: beneath /srv/view and at /srv/view itself.
+    assert_eq!(
+        check(with_overlay("/srv/view/sub", &probe), bare),
+        refused("/srv/view/sub", &up)
+    );
+    assert_eq!(
+        check(with_overlay("/srv/view", &probe), Contained::Mount(7)),
+        refused("/srv/view", &up)
+    );
+    // Unreached overlay anywhere in the table: refused by (a) alone.
+    assert_eq!(
+        check(with_overlay("/elsewhere/ov", &probe), bare),
+        refused("/elsewhere/ov", &up)
+    );
+    // Workdir inside run-states while upperdir is unrelated.
+    let work_only = format!("rw,lowerdir=/l,upperdir=/tmp/up,workdir={work}");
+    assert_eq!(
+        check(with_overlay("/elsewhere/ov", &work_only), bare),
+        refused("/elsewhere/ov", &work)
+    );
+    // Upperdir is run-states itself, its parent, or `/`.
+    for holder in [ROOT, "/home/u/.local/state/brokkr", "/"] {
+        let supers = format!("rw,lowerdir=/l,upperdir={holder},workdir=/tmp/work");
+        assert_eq!(
+            check(with_overlay("/srv/view/sub", &supers), bare),
+            refused("/srv/view/sub", holder),
+            "{holder}"
+        );
+    }
+
+    // Operator words pinned once.
+    let err = Bound::OverlayWrite {
+        point: PathBuf::from("/srv/view/sub"),
+        layer: PathBuf::from(&up),
+        root: PathBuf::from(ROOT),
+    };
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "hands box: the overlay at '/srv/view/sub' writes layer '{up}', inside or holding \
+             '{ROOT}'; no box is \
+         built while an overlay it reaches writes inside the engine's \
+             protected per-user root"
+        )
+    );
+
+    // Sibling prefix `<run-states>-other`, unrelated directory, and read-only overlay pass.
+    for supers in [
+        format!("rw,lowerdir=/l,upperdir={ROOT}-other/up,workdir={ROOT}-other/work"),
+        "rw,lowerdir=/l,upperdir=/tmp/up,workdir=/tmp/work".to_string(),
+        "ro,lowerdir=/l".to_string(),
+    ] {
+        assert_eq!(
+            check(with_overlay("/srv/view/sub", &supers), bare),
+            Ok(()),
+            "{supers}"
+        );
+    }
+
+    // Unparseable overlay options (both non-whole and malformed written layers) refuse as Unparsed.
+    for bad in [
+        "rw,,lowerdir=/l,upperdir=/tmp/up,workdir=/tmp/work",
+        "rw,lowerdir=/l,upperdir=/tmp/up",
+    ] {
+        assert_eq!(
+            check(with_overlay("/elsewhere/ov", bad), bare),
+            Err(Bound::Unmapped {
+                at: PathBuf::from("/elsewhere/ov"),
+                cause: Unmapped::Unparsed,
+            }),
+            "{bad}"
+        );
     }
 }

@@ -162,7 +162,7 @@ pub(in crate::hands) fn acl(fd: BorrowedFd<'_>) -> Acl {
     }
 }
 
-pub(in crate::hands) use super::super::mountinfo::{records, unescaped, Record};
+pub(in crate::hands) use super::super::mountinfo::{records, Record};
 
 /// Every place outside the mount `own` where the object at `inside` on
 /// `dev` is mounted too, or part of it is, as a record's point and the

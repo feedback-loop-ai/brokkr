@@ -8,11 +8,11 @@ use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::path::PathBuf;
 
-use crate::hands::namespace::sources::host::unescaped;
+use crate::hands::namespace::mountinfo::unescaped;
 
 /// Whether every super option of a judged mount is whole: none empty, and
 /// each one's escapes three octal digits up to `\377`, none a NUL.
-pub(super) fn whole(supers: &[Vec<u8>]) -> bool {
+pub(in crate::hands) fn whole(supers: &[Vec<u8>]) -> bool {
     supers.iter().all(|option| unescaped(option).is_some())
 }
 
@@ -68,7 +68,7 @@ impl Layer {
 /// every layer a strict [`path`]; at least one layer read, and an upper
 /// directory exactly where there is a work directory, once. Any other
 /// option is not a layer.
-pub(super) fn written(supers: &[Vec<u8>]) -> Option<Vec<PathBuf>> {
+pub(in crate::hands) fn written(supers: &[Vec<u8>]) -> Option<Vec<PathBuf>> {
     let (mut read, mut upper, mut work) = (Vec::new(), Vec::new(), Vec::new());
     for option in supers {
         let at = option.iter().position(|byte| *byte == b'=');

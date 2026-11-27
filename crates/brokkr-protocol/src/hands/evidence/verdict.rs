@@ -8,9 +8,10 @@ use std::collections::BTreeSet;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use super::observed::{Block, Contained, Facts, Root, Source};
+use super::observed::{Block, Contained, Facts, Root, RunStates, Source};
 use super::options::{dotted, path, whole, written};
 use super::{Record, Unprotected};
+use crate::hands::namespace::mountinfo::{is_overlay, overlapping};
 
 /// How a judged mount's filesystem is judged.
 enum Kind {
@@ -22,9 +23,6 @@ enum Kind {
     /// Any other, proved only by a block device of its own number.
     Unknown,
 }
-
-/// The overlay filesystem's names.
-const OVERLAY: [&str; 2] = ["overlay", "overlayfs"];
 
 /// Stacking and remote filesystems, whose backing a device and inode do
 /// not prove apart from the root; every `fuse.` subtype is one too.
@@ -46,9 +44,9 @@ const STACKED: [&str; 12] = [
 /// How `record`'s filesystem is judged.
 fn kind(record: &Record) -> Kind {
     let filesystem = record.filesystem.as_os_str();
-    let named = |names: &[&str]| names.iter().any(|name| filesystem == *name);
+    let stacked = STACKED.iter().any(|name| filesystem == *name);
     let fused = filesystem.as_bytes().starts_with(b"fuse.");
-    match (record.local, named(&OVERLAY), named(&STACKED) | fused) {
+    match (record.local, is_overlay(record), stacked | fused) {
         (true, _, _) => Kind::Local,
         (false, true, _) => Kind::Overlay,
         (false, false, true) => Kind::Stacked,
@@ -122,10 +120,11 @@ pub(in crate::hands) fn wanted(
 pub(in crate::hands) fn reached(
     records: &[Record],
     root: &Root<'_>,
+    run_states: &RunStates<'_>,
     facts: &Facts,
 ) -> Result<(), Unprotected> {
     for record in judged(records, root, &facts.sources)? {
-        one(record, root, facts)?;
+        one(record, root, run_states, facts)?;
     }
     Ok(())
 }
@@ -138,7 +137,12 @@ pub(in crate::hands) fn reached(
 /// refuses like a stacking or remote one; an unknown one passes only where
 /// the edge observed its source to be a block device of the mount's own
 /// number (H5).
-fn one(record: &Record, root: &Root<'_>, facts: &Facts) -> Result<(), Unprotected> {
+fn one(
+    record: &Record,
+    root: &Root<'_>,
+    run_states: &RunStates<'_>,
+    facts: &Facts,
+) -> Result<(), Unprotected> {
     let at = || record.point.clone();
     let spelled = [&record.point, &record.root].map(|at| path(at.as_os_str().as_bytes()));
     if spelled.contains(&None) | !whole(&record.supers) {
@@ -149,7 +153,7 @@ fn one(record: &Record, root: &Root<'_>, facts: &Facts) -> Result<(), Unprotecte
     }
     match (kind(record), record.id == root.own) {
         (Kind::Local, _) => Ok(()),
-        (Kind::Overlay, false) => overlay(record, root, facts),
+        (Kind::Overlay, false) => overlay(record, root, run_states, facts),
         (Kind::Overlay, true) | (Kind::Stacked, _) => Err(Unprotected::Stacked(at())),
         (Kind::Unknown, _) => {
             let source = path(record.source.as_bytes());
@@ -168,14 +172,40 @@ fn one(record: &Record, root: &Root<'_>, facts: &Facts) -> Result<(), Unprotecte
 /// write through it copies the file up into its upper directory first, so
 /// one inside the root, or one this namespace cannot see, is never
 /// written.
-fn overlay(record: &Record, root: &Root<'_>, facts: &Facts) -> Result<(), Unprotected> {
-    let at = || record.point.clone();
-    let written = written(&record.supers).ok_or_else(|| Unprotected::Unparsed(at()))?;
+fn overlay(
+    record: &Record,
+    root: &Root<'_>,
+    run_states: &RunStates<'_>,
+    facts: &Facts,
+) -> Result<(), Unprotected> {
+    let written =
+        written(&record.supers).ok_or_else(|| Unprotected::Unparsed(record.point.clone()))?;
     for layer in &written {
-        let (canonical, identity) = seen(record, layer, facts)?;
-        if root.holders.contains(&identity) | overlapping(&canonical, root.canonical) {
-            return Err(Unprotected::Overlaid(at()));
-        }
+        judge_layer(record, layer, root, run_states, facts)?;
+    }
+    Ok(())
+}
+
+/// Judge one observed written layer of `record` against both the artifact
+/// root and the engine's protected per-user root (`run-states`, #1091 ar20,
+/// H2b).
+fn judge_layer(
+    record: &Record,
+    layer: &Path,
+    root: &Root<'_>,
+    run_states: &RunStates<'_>,
+    facts: &Facts,
+) -> Result<(), Unprotected> {
+    let (canonical, identity) = seen(record, layer, facts)?;
+    if root.holders.contains(&identity) | overlapping(&canonical, root.canonical) {
+        return Err(Unprotected::Overlaid(record.point.clone()));
+    }
+    if run_states.holders.contains(&identity) | overlapping(&canonical, run_states.canonical) {
+        return Err(Unprotected::OverlaidRunStates {
+            point: record.point.clone(),
+            layer: canonical,
+            root: run_states.canonical.to_path_buf(),
+        });
     }
     Ok(())
 }
@@ -189,9 +219,4 @@ fn seen(
 ) -> Result<(PathBuf, super::Identity), Unprotected> {
     let unfollowed = |kind| Unprotected::Unfollowed(record.point.clone(), layer.into(), kind);
     facts.layer(layer).map_err(unfollowed)
-}
-
-/// Whether one path is the other or lies inside it.
-fn overlapping(one: &Path, other: &Path) -> bool {
-    one.starts_with(other) | other.starts_with(one)
 }

@@ -574,7 +574,7 @@ pub(crate) struct Kept {
 }
 
 /// The protected run-state root under the engine's sealed HOME.
-fn kept_root(home: &Path) -> PathBuf {
+pub(super) fn kept_root(home: &Path) -> PathBuf {
     let names = crate::protected::STATE
         .iter()
         .chain(&[super::session::RUN_STATES]);

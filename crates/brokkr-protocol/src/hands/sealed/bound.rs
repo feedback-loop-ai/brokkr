@@ -23,8 +23,9 @@
 
 use std::path::{Path, PathBuf};
 
+use super::super::evidence::options::{whole, written};
 use super::super::namespace::mountinfo::{
-    mounts_at_or_below, records, Contained, Record, MOUNT_RECORDS,
+    is_overlay, mounts_at_or_below, overlapping, records, Contained, Record, MOUNT_RECORDS,
 };
 
 /// Where an object stands within its filesystem: the filesystem's device,
@@ -59,6 +60,19 @@ pub(crate) enum Bound {
         root.display()
     )]
     InteriorMount { point: PathBuf, root: PathBuf },
+    #[error(
+        "hands box: the overlay at '{}' writes layer '{}', inside or holding \
+             '{}'; no box is \
+         built while an overlay it reaches writes inside the engine's protected per-user root",
+        point.display(),
+        layer.display(),
+        root.display()
+    )]
+    OverlayWrite {
+        point: PathBuf,
+        layer: PathBuf,
+        root: PathBuf,
+    },
     #[error("hands box: the mount table does not place '{}': {cause}; no box is built", at.display())]
     Unmapped { at: PathBuf, cause: Unmapped },
 }
@@ -167,7 +181,7 @@ impl Mounted {
         mount_at: impl FnMut(&Path) -> Contained,
     ) -> Result<Mounted, Bound> {
         let records = load_records(root, table)?;
-        refuse_interior_mount(&records, root)?;
+        refuse_table(&records, root)?;
         let places =
             Places::of(root, standing, &records, mount_at).map_err(|cause| Bound::Unmapped {
                 at: root.to_path_buf(),
@@ -207,6 +221,39 @@ fn load_records(root: &Path, table: std::io::Result<Vec<u8>>) -> Result<Vec<Reco
     };
     let table = table.map_err(|cause| unmapped(Unmapped::Unread(cause.kind())))?;
     records(&table, MOUNT_RECORDS).map_err(|_| unmapped(Unmapped::Unparsed))
+}
+
+/// Refuse the mount table before any source is judged: no mount point may lie
+/// strictly inside `root` (#1091 ar19, H1), and no overlay record may have an
+/// unparseable option list or a written layer overlapping `root` (#1091 ar20,
+/// H2a).
+fn refuse_table(records: &[Record], root: &Path) -> Result<(), Bound> {
+    refuse_interior_mount(records, root)?;
+    refuse_overlay_layer(records, root)
+}
+
+/// Refuse the mount table when any overlay record has an unparseable option
+/// list or a written layer (upper or work directory) that is `root`, lies
+/// inside it, or holds it, compared by path component (#1091 ar20, H2a).
+fn refuse_overlay_layer(records: &[Record], root: &Path) -> Result<(), Bound> {
+    for record in records.iter().filter(|record| is_overlay(record)) {
+        let unparsed = || Bound::Unmapped {
+            at: record.point.clone(),
+            cause: Unmapped::Unparsed,
+        };
+        let layers = whole(&record.supers)
+            .then(|| written(&record.supers))
+            .flatten()
+            .ok_or_else(unparsed)?;
+        if let Some(layer) = layers.into_iter().find(|layer| overlapping(layer, root)) {
+            return Err(Bound::OverlayWrite {
+                point: record.point.clone(),
+                layer,
+                root: root.to_path_buf(),
+            });
+        }
+    }
+    Ok(())
 }
 
 /// Refuse the mount table when any record's mount point lies strictly inside

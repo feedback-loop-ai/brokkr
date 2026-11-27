@@ -15,7 +15,7 @@ use super::super::evidence::{reached, shown_elsewhere, wanted};
 #[cfg(target_os = "linux")]
 use super::super::evidence::{unaliased_on, unaliased_with};
 #[cfg(target_os = "linux")]
-use super::super::evidence::{Block, Contained, Facts, Root, Seen, Source};
+use super::super::evidence::{Block, Contained, Facts, Root, RunStates, Seen, Source};
 use super::super::evidence::{Protected, Unprotected};
 #[cfg(target_os = "linux")]
 use super::super::namespace::sources::host::Record;
@@ -653,9 +653,10 @@ fn a_directory_or_source_changed_after_its_observation_refuses() {
         for host in [&pad, &root.join("absent")] {
             protected.exclude(host).unwrap();
         }
-        assert_eq!(protected.confirm(), Ok(()), "{name}");
+        let home = root.join("home");
+        assert_eq!(protected.confirm(&home), Ok(()), "{name}");
         let changed = change(&root, &work, &artifacts);
-        let refused = protected.confirm();
+        let refused = protected.confirm(&home);
         assert_eq!(refused, Err(Unprotected::Changed(changed)), "{name}");
     }
     let at = Path::new("/w/.forge");
@@ -1011,6 +1012,12 @@ fn rule(
         own: 21,
         holders: &holders,
     };
+    let run_states_path = Path::new(RUN_STATES);
+    let run_states_holders = run_states_path.ancestors().map(known).collect();
+    let run_states = RunStates {
+        canonical: run_states_path,
+        holders: &run_states_holders,
+    };
     let sources: Vec<Source> = (sources.iter().map(Path::new))
         .map(|path| Source {
             path: path.to_path_buf(),
@@ -1034,7 +1041,7 @@ fn rule(
             .collect(),
         sources,
     };
-    reached(records, &root, &facts)
+    reached(records, &root, &run_states, &facts)
 }
 
 /// [`judge`] over the root's own mount `own` then `extra`, observed by
@@ -1061,6 +1068,10 @@ const SOURCES: [&str; 6] = ["/w", "/s/rw", "/s/ov", "/g/common", "/p/home", "/p/
 /// The root of the recorded box, inside its worktree, on mount 21.
 #[cfg(target_os = "linux")]
 const ROOT: &str = "/w/.forge/artifacts";
+
+/// The engine's protected per-user root (`run-states`) in recorded verdicts.
+#[cfg(target_os = "linux")]
+const RUN_STATES: &str = "/home/u/.local/state/brokkr/run-states";
 
 /// An overlay reading `/l` that writes through `upper` and `work`.
 #[cfg(target_os = "linux")]
@@ -1639,6 +1650,16 @@ fn each_mount_verdict_states_the_managed_writer_refusal() {
              holding it",
         ),
         (
+            Unprotected::OverlaidRunStates {
+                point: at.clone(),
+                layer: "/home/u/.local/state/brokkr/run-states/k/up".into(),
+                root: RUN_STATES.into(),
+            },
+            "the overlay at '/w/v' writes layer '/home/u/.local/state/brokkr/run-states/k/up', \
+             inside or holding '/home/u/.local/state/brokkr/run-states'; no box is built while an \
+             overlay it reaches writes inside the engine's protected per-user root",
+        ),
+        (
             Unprotected::Unfollowed(at.clone(), "/oldroot/u".into(), kind),
             "the overlay at '/w/v' names the layer '/oldroot/u', which cannot be observed: \
              permission denied",
@@ -1674,4 +1695,125 @@ fn the_box_confirms_its_observation_as_its_argv_is_final() {
     super::super::evidence::CONFIRMING.set(Some(Box::new(step)));
     let built = boxed(&spec, &work, &artifacts, dir.path());
     assert_eq!(refused(built), Unprotected::Changed(artifacts));
+}
+
+/// #1091 ar20, H2b: for every overlay the evidence verdict judges (at or under
+/// a writable source), an observed written layer that is `run-states`, lies
+/// inside it, or holds it — by canonical path (catching a symlink spelling
+/// outside `run-states`) or by identity — refuses as `OverlaidRunStates`.
+/// Prefix-sharing siblings (`<run-states>-other`) and unrelated layers pass,
+/// unobservable layers keep refusing as `Unfollowed`, and an unobservable
+/// `run-states` in `Protected::confirm` refuses as `Unobserved`. Removal
+/// control: drop the `run_states` check from `judge_layer`, and the
+/// symlink-resolved layer inside `run-states` is admitted.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_judged_overlay_whose_observed_layer_reaches_run_states_refuses() {
+    let own = line(21, "8:1", "/", "/");
+    let up = format!("{RUN_STATES}/k/scratch/up");
+    let work = format!("{RUN_STATES}/k/scratch/work");
+    let refused = |point: &str, layer: &str| {
+        Err(Unprotected::OverlaidRunStates {
+            point: point.into(),
+            layer: layer.into(),
+            root: RUN_STATES.into(),
+        })
+    };
+
+    // Direct spelling beneath `/w` and at `/w` itself.
+    let probe = writes(&up, &work);
+    assert_eq!(
+        verdict(&own, &[overlay("/w/sub", &probe)], ROOT, &SOURCES),
+        refused("/w/sub", &up)
+    );
+    assert_eq!(
+        verdict(&own, &[overlay("/w", &probe)], ROOT, &SOURCES),
+        refused("/w", &up)
+    );
+    // Run-states itself and its holders (parent, HOME); `/` holds both roots and also refuses.
+    for holder in [RUN_STATES, "/home/u/.local/state/brokkr", "/home/u"] {
+        assert_eq!(
+            verdict(
+                &own,
+                &[overlay("/w/sub", &writes(holder, "/wk"))],
+                ROOT,
+                &SOURCES
+            ),
+            refused("/w/sub", holder),
+            "{holder}"
+        );
+    }
+    assert_eq!(
+        verdict(
+            &own,
+            &[overlay("/w/sub", &writes("/", "/wk"))],
+            ROOT,
+            &SOURCES
+        ),
+        Err(Unprotected::Overlaid("/w/sub".into()))
+    );
+
+    // Layer spelled outside run-states whose observed canonical path lies inside it (symlink case).
+    let layers = [(
+        "/srv/link/up",
+        Ok((PathBuf::from(&up), known(Path::new(&up)))),
+    )];
+    let observe = Observe {
+        layers: &layers,
+        ..Observe::default()
+    };
+    let lines = [
+        own.clone(),
+        overlay("/w/sub", &writes("/srv/link/up", "/wk")),
+    ];
+    assert_eq!(
+        judge(&lines, ROOT, &SOURCES, &observe),
+        refused("/w/sub", &up)
+    );
+
+    // Layer spelled outside run-states whose observed identity matches a holder of run-states.
+    let holder_id = known(Path::new("/home/u/.local/state/brokkr"));
+    let layers = [("/mnt/alias", Ok((PathBuf::from("/mnt/alias"), holder_id)))];
+    let observe = Observe {
+        layers: &layers,
+        ..Observe::default()
+    };
+    let lines = [own.clone(), overlay("/w/sub", &writes("/mnt/alias", "/wk"))];
+    assert_eq!(
+        judge(&lines, ROOT, &SOURCES, &observe),
+        refused("/w/sub", "/mnt/alias")
+    );
+
+    // Sibling prefix `<run-states>-other` and unrelated layers pass.
+    let sibling = writes(
+        &format!("{RUN_STATES}-other/up"),
+        &format!("{RUN_STATES}-other/work"),
+    );
+    assert_eq!(
+        verdict(&own, &[overlay("/w/sub", &sibling)], ROOT, &SOURCES),
+        Ok(())
+    );
+    assert_eq!(
+        verdict(
+            &own,
+            &[overlay("/w/sub", &writes("/u", "/wk"))],
+            ROOT,
+            &SOURCES
+        ),
+        Ok(())
+    );
+
+    // Unobservable run-states (dangling symlink at `.local`) refuses in `Protected::confirm`.
+    let (_dir, root, work) = fixture();
+    let artifacts = library(&work);
+    let bad_home = made(&root, "bad-home");
+    std::os::unix::fs::symlink(bad_home.join("missing"), bad_home.join(".local")).unwrap();
+    let protected = Protected::observe(&artifacts, &work).unwrap();
+    assert_eq!(
+        protected.confirm(&bad_home),
+        Err(Unprotected::Unobserved(
+            bad_home.join(".local"),
+            std::io::ErrorKind::NotFound,
+        ))
+    );
 }
