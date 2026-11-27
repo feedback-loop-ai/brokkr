@@ -59,7 +59,7 @@ fn a_journal_whose_rows_agree_with_their_folds_adds_no_line() {
     let dir = tempdir();
     let db = journal(dir.path(), &["r1", "r2"]);
     let mut report = report();
-    report_database(&mut report, Ok(&db), None);
+    report_database(&mut report, Ok(&db));
     assert!(report.healthy);
     assert_eq!(
         report.lines,
@@ -83,7 +83,7 @@ fn a_row_at_its_head_that_is_not_its_fold_s_is_a_failure_named_by_its_column() {
              WHERE run_id = 'corrupt';",
     );
     let mut report = report();
-    report_database(&mut report, Ok(&db), None);
+    report_database(&mut report, Ok(&db));
     assert!(!report.healthy);
     assert_eq!(
         report.lines[1..],
@@ -125,7 +125,7 @@ fn a_run_that_does_not_load_is_a_failure_behind_its_head_and_at_it() {
     for (place, statements) in [("behind its head", ""), ("at its head", to_its_head)] {
         edit(&db, statements);
         let mut report = report();
-        report_database(&mut report, Ok(&db), None);
+        report_database(&mut report, Ok(&db));
         assert!(!report.healthy, "{place}");
         assert_eq!(report.lines[1..], [unread], "{place}");
     }
@@ -161,7 +161,7 @@ fn an_event_index_that_is_not_its_events_is_a_failure_named_by_its_seq() {
          INSERT INTO event_index (run_id, seq) VALUES ('stray', 9), ('absent', 4);",
     );
     let mut report = report();
-    report_database(&mut report, Ok(&db), None);
+    report_database(&mut report, Ok(&db));
     assert!(!report.healthy);
     assert_eq!(
         report.lines[1..],
@@ -261,7 +261,7 @@ fn a_seat_row_at_its_head_that_is_not_its_fold_s_is_a_failure_named_by_its_colum
     requested(&db, "seated");
     edit(&db, "UPDATE seat_summary SET seat = 'other'");
     let mut report = report();
-    report_database(&mut report, Ok(&db), None);
+    report_database(&mut report, Ok(&db));
     assert!(!report.healthy);
     assert_eq!(
         report.lines[1..],
@@ -288,7 +288,7 @@ fn seat_rows_and_heads_of_no_run_are_failures_named_as_strays() {
          INSERT INTO seat_head (run_id, folded_seq, folded_hash) VALUES ('hollow', 0, 'h');",
     );
     let mut report = report();
-    report_database(&mut report, Ok(&db), None);
+    report_database(&mut report, Ok(&db));
     assert!(!report.healthy);
     assert_eq!(
         report.lines[1..],
@@ -352,7 +352,7 @@ fn a_tree_no_row_names_is_warned_after_the_database_line_and_kept() {
     drop(store);
 
     let mut report = report();
-    report_database(&mut report, Ok(&db), None);
+    report_database(&mut report, Ok(&db));
 
     assert!(report.healthy, "an unrecorded tree is a warning");
     assert_eq!(
@@ -397,7 +397,7 @@ fn a_kept_attempt_tree_is_warned_with_its_reason_after_the_database_line() {
     drop(store);
 
     let mut report = report();
-    report_database(&mut report, Ok(&db), None);
+    report_database(&mut report, Ok(&db));
 
     assert!(report.healthy, "a kept tree is a warning");
     assert_eq!(

@@ -2063,7 +2063,7 @@ pub fn brokkr_runtime::sweep::Kept::reason(&self) -> alloc::string::String
 pub struct brokkr_runtime::sweep::Swept
 impl brokkr_runtime::sweep::Swept
 pub fn brokkr_runtime::sweep::Swept::lines_with(&self, fn(&str) -> alloc::string::String, bool) -> alloc::string::String
-pub fn brokkr_runtime::sweep::kept_in(&brokkr_store::Store, core::option::Option<brokkr_runtime::sweep::Workspace<'_>>) -> core::result::Result<alloc::vec::Vec<brokkr_runtime::sweep::Kept>, brokkr_runtime::sweep::SweepError>
+pub fn brokkr_runtime::sweep::kept_in(&brokkr_store::Store) -> core::result::Result<alloc::vec::Vec<brokkr_runtime::sweep::Kept>, brokkr_runtime::sweep::SweepError>
 pub fn brokkr_runtime::sweep::legacy_lines_with(&std::path::Path, fn(&str) -> alloc::string::String) -> alloc::string::String
 pub fn brokkr_runtime::sweep::pass_in(&mut brokkr_store::Store, &brokkr_runtime::dispatch::Dispatcher, core::option::Option<brokkr_runtime::sweep::Workspace<'_>>) -> core::result::Result<brokkr_runtime::sweep::Swept, brokkr_runtime::sweep::SweepError>
 pub fn brokkr_runtime::sweep::plan(&brokkr_store::Store, core::option::Option<brokkr_runtime::sweep::Workspace<'_>>) -> core::result::Result<brokkr_runtime::sweep::Swept, brokkr_runtime::sweep::SweepError>

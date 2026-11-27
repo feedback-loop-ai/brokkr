@@ -625,7 +625,6 @@ pub(crate) fn doctor(
         &inspected,
         Paths {
             db: db.as_deref().map_err(|none| *none),
-            workspace: Some(&workspace),
             library_root: &defaults.agents,
             adapters_root: &defaults.adapters,
             secrets_store: &defaults.secrets,
@@ -922,7 +921,6 @@ fn doctor_in(
         &inspected,
         Paths {
             db: Ok(db),
-            workspace: None,
             library_root,
             adapters_root,
             secrets_store,
@@ -945,7 +943,6 @@ fn doctor_observed(
 ) -> (Report, Availability) {
     let Paths {
         db,
-        workspace,
         library_root,
         adapters_root,
         secrets_store,
@@ -1032,7 +1029,7 @@ fn doctor_observed(
     });
     let seats = bundle.seats(declared.as_ref());
     report_ambient_credentials(&mut report, adapters_root, secrets_store, seats, ambient);
-    paths::report_database(&mut report, db, workspace);
+    paths::report_database(&mut report, db);
 
     if let Some((dir, result)) = bundle.line() {
         match result {

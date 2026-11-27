@@ -21,7 +21,7 @@ use crate::render::Safe;
 /// Report each directory under a root the seat-tree rows name that no open
 /// row names, then each tree the sweep would keep with its reason. A
 /// journal with no rows adds no line.
-pub(super) fn report(report: &mut Report, store: &Store, state: Option<sweep::Workspace<'_>>) {
+pub(super) fn report(report: &mut Report, store: &Store) {
     let (rows, open) = match rows(store) {
         Ok(rows) => rows,
         Err(error) => {
@@ -35,7 +35,7 @@ pub(super) fn report(report: &mut Report, store: &Store, state: Option<sweep::Wo
     for (root, named) in roots.filter(|(root, _)| !hands::legacy_seat_root(root)) {
         list(report, &root, &named);
     }
-    report_kept(report, store, state);
+    report_kept(report, store);
 }
 
 /// Each tree at an old layout position of the run state `state`, listed
@@ -58,8 +58,8 @@ fn legacy_line(report: &mut Report, path: &Path, reason: &str) {
 /// Each tree the sweep would keep, by the sweep's own derivation, with its
 /// reason and the bytes the count gives; one at an old layout position
 /// uncounted (#1091 ar15, H1). Doctor only paints the verdict.
-fn report_kept(report: &mut Report, store: &Store, state: Option<sweep::Workspace<'_>>) {
-    match sweep::kept_in(store, state) {
+fn report_kept(report: &mut Report, store: &Store) {
+    match sweep::kept_in(store) {
         Ok(kept) => kept
             .into_iter()
             .for_each(|kept| kept_warning(report, &kept)),

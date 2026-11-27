@@ -103,7 +103,7 @@ fn a_tree_no_row_names_is_listed_with_its_size_and_never_removed() {
         .bytes;
 
     let mut report = empty_report();
-    self::report(&mut report, &store, None);
+    self::report(&mut report, &store);
 
     assert!(
         report.healthy,
@@ -126,7 +126,7 @@ fn a_tree_no_row_names_is_listed_with_its_size_and_never_removed() {
 /// a refusal.
 fn no_line(store: &Store) -> Vec<String> {
     let mut report = empty_report();
-    self::report(&mut report, store, None);
+    self::report(&mut report, store);
     assert!(report.healthy);
     report.lines
 }
@@ -266,7 +266,7 @@ fn one_warning_after(store: &Store, statement: &str) -> String {
         .execute_batch(statement)
         .unwrap();
     let mut report = empty_report();
-    self::report(&mut report, store, None);
+    self::report(&mut report, store);
     assert!(report.healthy);
     assert_eq!(report.lines.len(), 1);
     report.lines[0].clone()
@@ -285,7 +285,7 @@ fn a_kept_trees_read_that_refuses_is_a_warning() {
         .execute_batch("DROP TABLE tree_sweeps")
         .unwrap();
     let mut report = empty_report();
-    report_kept(&mut report, &store, None);
+    report_kept(&mut report, &store);
 
     assert!(report.healthy);
     assert_eq!(report.lines.len(), 1);
@@ -350,7 +350,7 @@ fn a_root_that_is_not_its_own_canonical_path_is_named() {
         .unwrap();
 
     let mut report = empty_report();
-    self::report(&mut report, &store, None);
+    self::report(&mut report, &store);
 
     assert!(report.healthy);
     assert_eq!(
@@ -540,7 +540,7 @@ fn a_legacy_tree_is_listed_and_never_counted_or_read() {
             std::os::unix::fs::symlink(dir.path().join("real"), &state).unwrap();
         }
         let mut report = empty_report();
-        self::report(&mut report, &store, None);
+        self::report(&mut report, &store);
         report_legacy(&mut report, &state);
         let at = |path: &Path, reason: &str| {
             format!("warn     tree: {}: kept: {reason}", path.display())
@@ -596,7 +596,7 @@ fn doctor_reports_the_legacy_row_without_keeping_eligible_keyed_scratch() {
     std::fs::set_permissions(&current, std::fs::Permissions::from_mode(0o700)).unwrap();
     let mut report = empty_report();
 
-    self::report(&mut report, &store, Some((&state, &keyed)));
+    self::report(&mut report, &store);
 
     assert_line(
         &report,

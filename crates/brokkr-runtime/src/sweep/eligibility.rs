@@ -20,7 +20,7 @@ use brokkr_protocol::hands::{self, Keyed};
 use brokkr_store::{SeatTree, Store};
 use uuid::Uuid;
 
-use super::{HeldReason, KeptReason, LegacyReason, ShapeReason, Workspace, SCRATCH};
+use super::{HeldReason, KeptReason, LegacyReason, ShapeReason, SCRATCH};
 
 /// What the row decided: remove it, close it as gone, or keep it for one
 /// stated reason.
@@ -126,7 +126,6 @@ impl Terminal {
 pub(super) fn decide(
     store: &Store,
     device_of: &impl Fn(&Path, u64) -> u64,
-    workspace: Option<Workspace<'_>>,
 ) -> Result<Vec<Verdict>, brokkr_store::StoreError> {
     let rows = store.open_seat_trees()?;
     let mut roots: HashMap<String, Option<PathBuf>> = HashMap::new();
@@ -136,7 +135,7 @@ pub(super) fn decide(
             continue;
         }
         let all = store.seat_trees(&row.run_id)?;
-        let root = one_root(&all).or_else(|| migrated_root(&all, workspace));
+        let root = one_root(&all).or_else(|| migrated_root(&all));
         roots.insert(row.run_id.clone(), root);
         facts.insert(row.run_id.clone(), Facts::of(store, &row.run_id));
     }
@@ -161,40 +160,42 @@ fn one_root(rows: &[SeatTree]) -> Option<PathBuf> {
 
 /// A run resumed across the upgrade may record one transition, from its own
 /// workspace's legacy scratch to that workspace's keyed scratch (#1091 ar19,
-/// M1). The oldest row must name an absolute legacy scratch root, every later
-/// row after the legacy prefix must name that workspace's keyed scratch root,
-/// and no row may switch back.
-pub(super) fn migrated_root(
-    rows: &[SeatTree],
-    workspace: Option<Workspace<'_>>,
-) -> Option<PathBuf> {
+/// M1; ar20, M2). The oldest row must name an absolute legacy scratch root,
+/// every later row after the legacy prefix must name one root in the engine's
+/// keyed scratch layout for that workspace's key (under the HOME that root
+/// itself names, never the caller's), and no row may switch back.
+pub(super) fn migrated_root(rows: &[SeatTree]) -> Option<PathBuf> {
     let (first, rest) = rows.split_first()?;
-    let current = keyed_for_legacy(&first.root, workspace)?;
     let mut after = rest.iter().skip_while(|row| row.root == first.root);
+    let current = keyed_for_legacy(&first.root, after.next().map(|row| row.root.as_path()))?;
     after.all(|row| row.root == current).then_some(current)
 }
 
-/// The keyed scratch root of the workspace whose legacy scratch root is
-/// `legacy`, derived from the run's own legacy row. Computes the workspace's
-/// key via [`hands::StateKey::of`] (which canonicalizes the legacy root's
-/// repository root on disk when present) under the engine HOME carried by
-/// `workspace`, or [`crate::engine::seat_tree::home`] when no invoking
-/// workspace is supplied.
-fn keyed_for_legacy(legacy: &Path, workspace: Option<Workspace<'_>>) -> Option<PathBuf> {
+/// The keyed scratch root `candidate` where it matches the workspace key
+/// derived from `legacy` under the HOME `candidate` itself names.
+fn keyed_for_legacy(legacy: &Path, candidate: Option<&Path>) -> Option<PathBuf> {
+    let key = legacy_key(legacy)?;
+    keyed_candidate(candidate?, key)
+}
+
+/// The workspace key derived from an absolute legacy seat scratch root.
+fn legacy_key(legacy: &Path) -> Option<hands::StateKey> {
     let state = legacy
         .parent()
         .filter(|_| legacy.is_absolute() && hands::legacy_seat_root(legacy))?;
-    let key = hands::StateKey::of(state);
-    match workspace {
-        Some((_, keyed)) => {
-            let mut path = keyed.path();
-            path.set_file_name(key.as_str());
-            Some(path.join(SCRATCH))
-        }
-        None => {
-            crate::engine::seat_tree::home().map(|home| Keyed::new(&home, key).path().join(SCRATCH))
-        }
-    }
+    Some(hands::StateKey::of(state))
+}
+
+/// Whether `candidate` equals `Keyed::new(home, key).path().join(SCRATCH)` for
+/// the absolute `home` `candidate` itself names (its trailing components are
+/// the keyed run-states layout `Keyed::new` builds followed by `scratch`).
+fn keyed_candidate(candidate: &Path, key: hands::StateKey) -> Option<PathBuf> {
+    let suffix = Keyed::new(Path::new(""), key.clone()).path().join(SCRATCH);
+    let home = suffix
+        .components()
+        .try_fold(candidate, |at, _| at.parent())?;
+    let expected = Keyed::new(home, key).path().join(SCRATCH);
+    (home.is_absolute() && expected.as_os_str() == candidate.as_os_str()).then_some(expected)
 }
 
 impl Facts {
