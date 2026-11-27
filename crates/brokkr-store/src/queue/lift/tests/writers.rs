@@ -908,16 +908,21 @@ fn trigger_refusals_and_other_unique_indexes_stay_sqlite_errors() {
         ),
         "answer trigger: {ans_err:?}"
     );
+}
 
-    // Drop the fake triggers; a lifted start colliding on (probe, site, rounds)
-    // with an existing unlifted start still refuses ProbeAlreadyStarted, and a
-    // unique constraint on an unrelated column stays StoreError::Sqlite.
-    store
-        .conn
-        .execute_batch(
-            "DROP TRIGGER fake_lift_unique;
-             DROP TRIGGER fake_start_unique;
-             DROP TRIGGER fake_answer_unique;",
+/// A lifted start colliding with an existing unlifted start on `(probe, site,
+/// rounds)` refuses `ProbeAlreadyStarted`, and unique failures on unrelated
+/// indexes stay `StoreError::Sqlite` for both starts and answers.
+#[test]
+fn other_unique_indexes_stay_sqlite_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    planted_run(&store, "run-a");
+
+    let real_start = store
+        .start_probe(
+            &probe_start("real-p", None, "run-a", "eff-1", "", 1),
+            at(11),
         )
         .unwrap();
 
@@ -1044,6 +1049,16 @@ fn non_integer_lift_and_probe_instants_refuse_by_name() {
             "consume seq {seq}: {consume_err:?}"
         );
     }
+}
+
+/// Non-integer (TEXT) `started_at` and `answered_at` instants in
+/// `provider_lift_probes` refuse by name (`LiftProbeTime`) rather than
+/// escaping as `StoreError::Sqlite(InvalidColumnType)`.
+#[test]
+fn non_integer_probe_instants_refuse_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("forge.db")).unwrap();
+    planted_run(&store, "run-a");
 
     // TEXT started_at refuses LiftProbeTime.
     store
