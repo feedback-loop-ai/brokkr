@@ -506,9 +506,6 @@ pub brokkr_protocol::hands::SessionError::Lock::cause: core::io::error::Error
 pub brokkr_protocol::hands::SessionError::Lock::path: std::path::PathBuf
 impl core::convert::From<brokkr_protocol::hands::SessionError> for alloc::string::String
 pub fn alloc::string::String::from(brokkr_protocol::hands::SessionError) -> alloc::string::String
-pub enum brokkr_protocol::hands::Unanchored
-pub brokkr_protocol::hands::Unanchored::Misplaced(brokkr_protocol::hands::Misplaced)
-pub brokkr_protocol::hands::Unanchored::Unmade(core::io::error::Error)
 pub struct brokkr_protocol::hands::Anchor
 impl brokkr_protocol::hands::Anchor
 pub fn brokkr_protocol::hands::Anchor::narrowed(&self) -> core::option::Option<&brokkr_protocol::hands::Narrowed>
@@ -574,10 +571,6 @@ pub fn brokkr_protocol::hands::Reaped::fmt(&self, &mut core::fmt::Formatter<'_>)
 pub struct brokkr_protocol::hands::RelativeHome(_)
 impl brokkr_protocol::hands::RelativeHome
 pub fn brokkr_protocol::hands::RelativeHome::new(std::path::PathBuf) -> core::option::Option<Self>
-pub struct brokkr_protocol::hands::RunState
-impl brokkr_protocol::hands::RunState
-pub fn brokkr_protocol::hands::RunState::anchor(&self) -> core::result::Result<brokkr_protocol::hands::Anchor, brokkr_protocol::hands::Unanchored>
-pub fn brokkr_protocol::hands::RunState::of(&std::path::Path) -> core::result::Result<brokkr_protocol::hands::RunState, brokkr_protocol::hands::Misplaced>
 pub struct brokkr_protocol::hands::Sealed
 impl brokkr_protocol::hands::Sealed
 pub fn brokkr_protocol::hands::Sealed::for_run_state(self, brokkr_protocol::hands::StateKey) -> brokkr_protocol::hands::Sealed

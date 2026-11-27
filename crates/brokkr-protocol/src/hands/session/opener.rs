@@ -36,7 +36,7 @@ use super::{said, Anchor, DESCEND};
 /// state itself is entered below what is trusted. Only [`RunState::of`]
 /// makes one, and every folder of a run state is opened from one.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct RunState {
+pub(super) struct RunState {
     path: PathBuf,
     root: PathBuf,
     between: Vec<OsString>,
@@ -47,7 +47,7 @@ pub struct RunState {
 /// reached through a link, or does not resolve ([`Misplaced`]), or a
 /// directory of its chain could not be made or entered.
 #[derive(Debug, Error)]
-pub enum Unanchored {
+pub(super) enum Unanchored {
     #[error(transparent)]
     Misplaced(#[from] Misplaced),
     #[error(transparent)]
@@ -62,7 +62,7 @@ impl RunState {
     /// The run state `state`, absolute and parted by its layout into its
     /// repository's root and the names below it. Nothing is opened. A
     /// name ending in `..` or `.` names no directory ([`Misplaced::Parent`]).
-    pub fn of(state: &Path) -> Result<RunState, Misplaced> {
+    pub(super) fn of(state: &Path) -> Result<RunState, Misplaced> {
         let (above, name) = parted(state)?;
         let (root, between) = rooted(&above, &name);
         Ok(RunState {
@@ -80,7 +80,7 @@ impl RunState {
     /// either, and the run state made or entered and checked as every
     /// anchor is ([`Anchor`]). The anchor's last look before a spawn
     /// reaches it the same way again ([`RunState::looked_now`]).
-    pub fn anchor(&self) -> Result<Anchor, Unanchored> {
+    pub(super) fn anchor(&self) -> Result<Anchor, Unanchored> {
         let (held, standing, rest) = self.chain()?;
         let parent = super::walk::parents(held.as_fd(), &standing, &rest)?;
         // A link at the run state's own name is `Linked` too (#1091 ar14,

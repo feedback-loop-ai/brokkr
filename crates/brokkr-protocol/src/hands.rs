@@ -54,7 +54,7 @@ pub use overlay::{overlay_supported_with, OverlayWrites};
 #[rustfmt::skip] pub use session::{count_seat_tree, engine_home, list_reapable_keyed, reap_keyed, remove_seat_tree, Keyed, SeatScratch, StateKey, Unkeyed};
 #[rustfmt::skip] pub use session::{legacy_seat_root, legacy_trees, list_reapable_under, private_dir, reap_dead_sessions, Legacy};
 #[rustfmt::skip] pub use session::{run_state, unchanged, Anchor, Existing, Listed, Misplaced, Narrowed, Placement, ReapCause, Reaped};
-#[rustfmt::skip] pub use session::{RunState, Session, SessionError, Unanchored, RUN_STATE_ANCHORS, SEAT_SCRATCH};
+#[rustfmt::skip] pub use session::{Session, SessionError, RUN_STATE_ANCHORS, SEAT_SCRATCH};
 
 /// The boxed tool Brokkr serves. Claude Code names it `mcp__brokkr__workspace`.
 pub const SERVER_NAME: &str = "brokkr";
