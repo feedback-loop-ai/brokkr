@@ -479,6 +479,9 @@ fn queue_refusal(refusal: QueueRefusal) -> Queue {
         | QueueRefusal::LiftProbeSnapshot { .. }
         | QueueRefusal::LiftAppendUnfenced { .. }
         | QueueRefusal::LiftGrantRunMismatch(_)
+        | QueueRefusal::LiftProbeStartDuplicate(_)
+        | QueueRefusal::LiftProbeConsumedDuplicate { .. }
+        | QueueRefusal::LiftProbeAnswerDuplicate { .. }
         | QueueRefusal::Launching(_)
         | QueueRefusal::InFlight(_)
         | QueueRefusal::Unseen(_)

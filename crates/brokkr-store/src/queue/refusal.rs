@@ -362,6 +362,29 @@ pub enum QueueRefusal {
         .0.event_run, .0.grant_run
     )]
     LiftGrantRunMismatch(Box<LiftGrantRun>),
+    /// A lost unique index `provider_lift_probes_start_once` over duplicated
+    /// start rows (decision 0106 ruling 3, slice 0106c1): the `(probe, site,
+    /// rounds)` key, boxed so the error stays small.
+    #[error(
+        "the journal's provider lift probes hold probe '{}' site '{}' round {} more than once; \
+         the lost unique index is not rebuilt over them",
+        .0.probe, .0.site, .0.rounds
+    )]
+    LiftProbeStartDuplicate(Box<StartedProbeKey>),
+    /// A lost unique index `provider_lift_probes_lift_once` over duplicated
+    /// grant consumptions (decision 0106 ruling 3, slice 0106c1).
+    #[error(
+        "the journal's provider lift probes consume lift grant {lift} more than once; the lost \
+         unique index is not rebuilt over them"
+    )]
+    LiftProbeConsumedDuplicate { lift: i64 },
+    /// A lost unique index `provider_lift_probes_answer_once` over duplicated
+    /// answer rows (decision 0106 ruling 3, slice 0106c1).
+    #[error(
+        "the journal's provider lift probes answer start {start_seq} more than once; the lost \
+         unique index is not rebuilt over them"
+    )]
+    LiftProbeAnswerDuplicate { start_seq: i64 },
     /// A command on an entry the dispatcher has claimed and not yet
     /// linked, returned or held (decision 0095 ruling 1).
     #[error("queue entry {0} is launching; the dispatcher links, returns or holds it first")]

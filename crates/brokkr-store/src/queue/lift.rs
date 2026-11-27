@@ -20,6 +20,9 @@ use super::refusal::{LiftGrantRun, LiftGrantTarget, QueueRefusal, StartedProbeKe
 use super::storage::{cool_downs_writable, queue_stored, Stored};
 use crate::{chain, patiently, CooldownAppend, Store, StoreError};
 
+mod duplicates;
+pub(super) use duplicates::refuse_lift_duplicates;
+
 /// Version 8's grant table, by name.
 pub(super) const LIFT_TABLE: &str = "provider_lifts";
 

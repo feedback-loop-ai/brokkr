@@ -308,3 +308,100 @@ fn the_lift_tables_are_append_only() {
 
 mod clearing;
 mod writers;
+
+/// A version-8 journal that has lost one of `provider_lift_probes`'s three
+/// unique partial indexes and holds duplicate rows refuses its next writable
+/// open by name rather than failing on SQLite's `CREATE UNIQUE INDEX` text.
+#[test]
+fn a_lost_lift_unique_index_over_a_duplicate_refuses_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. Lost provider_lift_probes_lift_once with two starts naming the same lift.
+    let lift_path = dir.path().join("dup-lift.db");
+    let store = Store::open(&lift_path).unwrap();
+    planted_run(&store, "run-a");
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO provider_lifts
+                (command_id, run_id, effect_id, site, rounds, probe, provider, route,
+                 until_at, operator, reason, recorded_at)
+             VALUES ('c1', 'run-a', 'eff-1', '', 1, 'tok-1', 'claude', 'first',
+                     1000, 'op', 'why', 900);
+             DROP INDEX provider_lift_probes_lift_once;
+             INSERT INTO provider_lift_probes
+                (kind, probe, lift, run_id, effect_id, site, rounds, provider, route,
+                 cleared_through_seq, started_at)
+             VALUES ('start', 'tok-1', 1, 'run-a', 'eff-1', '', 1, 'claude', 'first', 0, 910),
+                    ('start', 'tok-2', 1, 'run-a', 'eff-1', '', 2, 'claude', 'first', 0, 911);",
+        )
+        .unwrap();
+    drop(store);
+    let err = Store::open(&lift_path).err().expect("refused");
+    assert_eq!(
+        err.to_string(),
+        "the journal's provider lift probes consume lift grant 1 more than once; the lost unique \
+         index is not rebuilt over them"
+    );
+    assert!(matches!(
+        err,
+        StoreError::Queue(QueueRefusal::LiftProbeConsumedDuplicate { lift: 1 })
+    ));
+
+    // 2. Lost provider_lift_probes_start_once with two starts for one (probe, site, rounds).
+    let start_path = dir.path().join("dup-start.db");
+    let store = Store::open(&start_path).unwrap();
+    planted_run(&store, "run-a");
+    store
+        .conn
+        .execute_batch(
+            "DROP INDEX provider_lift_probes_start_once;
+             INSERT INTO provider_lift_probes
+                (kind, probe, run_id, effect_id, site, rounds, provider, route,
+                 cleared_through_seq, started_at)
+             VALUES ('start', 'p-dup', 'run-a', 'eff-1', 's1', 2, 'claude', 'first', 0, 910),
+                    ('start', 'p-dup', 'run-a', 'eff-1', 's1', 2, 'claude', 'first', 0, 911);",
+        )
+        .unwrap();
+    drop(store);
+    let err = Store::open(&start_path).err().expect("refused");
+    let expected = QueueRefusal::LiftProbeStartDuplicate(Box::new(crate::StartedProbeKey {
+        probe: "p-dup".into(),
+        site: "s1".into(),
+        rounds: 2,
+    }));
+    assert_eq!(
+        err.to_string(),
+        "the journal's provider lift probes hold probe 'p-dup' site 's1' round 2 more than once; \
+         the lost unique index is not rebuilt over them"
+    );
+    assert!(matches!(err, StoreError::Queue(r) if r == expected));
+
+    // 3. Lost provider_lift_probes_answer_once with two answers for one start_seq.
+    let ans_path = dir.path().join("dup-answer.db");
+    let store = Store::open(&ans_path).unwrap();
+    planted_run(&store, "run-a");
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO provider_lift_probes
+                (kind, probe, run_id, effect_id, site, rounds, provider, route,
+                 cleared_through_seq, started_at)
+             VALUES ('start', 'p-1', 'run-a', 'eff-1', '', 1, 'claude', 'first', 0, 910);
+             DROP INDEX provider_lift_probes_answer_once;
+             INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
+             VALUES ('answer', 1, 920), ('answer', 1, 921);",
+        )
+        .unwrap();
+    drop(store);
+    let err = Store::open(&ans_path).err().expect("refused");
+    assert_eq!(
+        err.to_string(),
+        "the journal's provider lift probes answer start 1 more than once; the lost unique index \
+         is not rebuilt over them"
+    );
+    assert!(matches!(
+        err,
+        StoreError::Queue(QueueRefusal::LiftProbeAnswerDuplicate { start_seq: 1 })
+    ));
+}

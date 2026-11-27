@@ -5,8 +5,8 @@
 use rusqlite::{params, Connection, OptionalExtension};
 
 use super::lift::{
-    LIFT_ANSWER_INDEX, LIFT_CONSUMED_INDEX, LIFT_PROBE_TABLE, LIFT_START_INDEX, LIFT_TABLE,
-    MIGRATION_QUEUE_V8,
+    refuse_lift_duplicates, LIFT_ANSWER_INDEX, LIFT_CONSUMED_INDEX, LIFT_PROBE_TABLE,
+    LIFT_START_INDEX, LIFT_TABLE, MIGRATION_QUEUE_V8,
 };
 use super::{CooldownDuplicate, EntryId, Latch, QueueRefusal, Wait};
 use crate::schema::{all_present, holds, objects};
@@ -673,6 +673,7 @@ pub(crate) fn migrate_queue(conn: &Connection) -> Result<(), StoreError> {
     conn.execute_batch(MIGRATION_QUEUE_V6)?;
     add_cool_down_kinds(conn)?;
     conn.execute_batch(MIGRATION_QUEUE_V7_HOLDS)?;
+    refuse_lift_duplicates(conn)?;
     conn.execute_batch(MIGRATION_QUEUE_V8)?;
     record_queue_version(conn)
 }
