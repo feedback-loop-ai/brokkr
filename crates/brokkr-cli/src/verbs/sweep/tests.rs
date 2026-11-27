@@ -284,8 +284,12 @@ fn the_sweep_reaps_the_workspaces_run_state_wherever_its_journal_lives() {
          never counts or removes: remove it by hand",
         state.join("hands").display()
     );
+    let freed = brokkr_protocol::tree::count_tree(&ours)
+        .unwrap()
+        .unwrap()
+        .bytes;
     let said = dry_run(&workspace, &database);
-    let first = format!("sweep: would remove {}: 0 bytes", ours.display());
+    let first = format!("sweep: would remove {}: {freed} bytes", ours.display());
     assert_eq!(said.lines().next(), Some(first.as_str()), "{said}");
     assert!(said.lines().any(|line| line == kept), "{said}");
     assert!(!said.contains(&beside.display().to_string()), "{said}");
