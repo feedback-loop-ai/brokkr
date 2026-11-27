@@ -498,7 +498,7 @@ pub brokkr_protocol::hands::OverlayWrites::Session(&'a brokkr_protocol::hands::A
 pub enum brokkr_protocol::hands::Rootless
 pub brokkr_protocol::hands::Rootless::Homeless
 pub brokkr_protocol::hands::Rootless::Keyless
-pub brokkr_protocol::hands::Rootless::Relative(brokkr_protocol::hands::RelativeHome)
+pub brokkr_protocol::hands::Rootless::Relative(brokkr_protocol::hands::sealed::RelativeHome)
 pub enum brokkr_protocol::hands::SessionError
 pub brokkr_protocol::hands::SessionError::Io(core::io::error::Error)
 pub brokkr_protocol::hands::SessionError::Lock
@@ -568,9 +568,6 @@ pub fn brokkr_protocol::hands::Reaped::lines_with(&self, fn(&str) -> alloc::stri
 pub fn brokkr_protocol::hands::Reaped::removed(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&std::path::Path, u64)>
 impl core::fmt::Display for brokkr_protocol::hands::Reaped
 pub fn brokkr_protocol::hands::Reaped::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub struct brokkr_protocol::hands::RelativeHome(_)
-impl brokkr_protocol::hands::RelativeHome
-pub fn brokkr_protocol::hands::RelativeHome::new(std::path::PathBuf) -> core::option::Option<Self>
 pub struct brokkr_protocol::hands::Sealed
 impl brokkr_protocol::hands::Sealed
 pub fn brokkr_protocol::hands::Sealed::for_run_state(self, brokkr_protocol::hands::StateKey) -> brokkr_protocol::hands::Sealed

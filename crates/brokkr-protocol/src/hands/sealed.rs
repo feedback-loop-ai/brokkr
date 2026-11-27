@@ -119,7 +119,7 @@ pub struct RelativeHome(PathBuf);
 
 impl RelativeHome {
     /// `path` where it is neither empty nor absolute, or `None` otherwise.
-    pub fn new(path: PathBuf) -> Option<Self> {
+    pub(crate) fn new(path: PathBuf) -> Option<Self> {
         (!path.as_os_str().is_empty() && !path.is_absolute()).then_some(Self(path))
     }
 }

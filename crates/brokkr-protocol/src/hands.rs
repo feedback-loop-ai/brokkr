@@ -50,7 +50,7 @@ use namespace::workspace::Workspace;
 #[cfg(test)]
 use namespace::{workspace::Boxed, Namespace, Profile};
 pub use overlay::{overlay_supported_with, OverlayWrites};
-#[rustfmt::skip] pub use sealed::{drifted, seal, sealed_store, store_place, RelativeHome, Rootless, Sealed, SEALED_REACH, UNHIDDEN_STORE};
+#[rustfmt::skip] pub use sealed::{drifted, seal, sealed_store, store_place, Rootless, Sealed, SEALED_REACH, UNHIDDEN_STORE};
 #[rustfmt::skip] pub use session::{count_seat_tree, engine_home, list_reapable_keyed, reap_keyed, remove_seat_tree, Keyed, SeatScratch, StateKey, Unkeyed};
 #[rustfmt::skip] pub use session::{legacy_seat_root, legacy_trees, list_reapable_under, private_dir, reap_dead_sessions, Legacy};
 #[rustfmt::skip] pub use session::{run_state, unchanged, Anchor, Existing, Listed, Misplaced, Narrowed, Placement, ReapCause, Reaped};

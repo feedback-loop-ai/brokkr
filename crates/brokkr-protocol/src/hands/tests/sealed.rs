@@ -528,7 +528,8 @@ fn a_writers_own_box_cannot_redirect_a_later_box_through_its_git_pointer() {
 /// no key at all.
 #[test]
 fn a_reach_names_its_run_states_root_only_by_its_sealed_key() {
-    use super::super::{Keyed, RelativeHome, Rootless, StateKey};
+    use super::super::sealed::RelativeHome;
+    use super::super::{Keyed, Rootless, StateKey};
     let (_dir, root, work) = fixture();
     let spec = HandsSpec::default();
     let home = root.join("home");
@@ -581,7 +582,8 @@ fn a_reach_names_its_run_states_root_only_by_its_sealed_key() {
 /// the empty path answers `None`.
 #[test]
 fn a_reach_without_an_absolute_home_refuses_before_any_reader_of_it() {
-    use super::super::{RelativeHome, Rootless};
+    use super::super::sealed::RelativeHome;
+    use super::super::Rootless;
     let (_dir, root, work) = fixture();
     let (_, spec) = tools_bound(&root);
     let home = root.join("home");
@@ -626,7 +628,7 @@ fn an_empty_home_on_the_wire_round_trips_as_typed_absence() {
 /// `RelativeHome::new` admits the corresponding refused shape.
 #[test]
 fn a_relative_home_refuses_empty_and_absolute_paths() {
-    use super::super::RelativeHome;
+    use super::super::sealed::RelativeHome;
 
     assert_eq!(RelativeHome::new(PathBuf::new()), None);
     assert_eq!(RelativeHome::new(PathBuf::from("/")), None);
