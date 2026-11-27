@@ -246,3 +246,166 @@ fn only_the_legacy_to_own_keyed_transition_releases_the_keyed_tree() {
         untouched(&old_data, b"x", 0o640);
     }
 }
+
+/// Guard that sets `crate::engine::seat_tree::HOME` and restores the previous
+/// value on drop so tests never leak thread-local HOME state.
+struct HomeSlot(Option<PathBuf>);
+
+impl HomeSlot {
+    fn set(home: Option<PathBuf>) -> Self {
+        let prev =
+            crate::engine::seat_tree::HOME.with_borrow_mut(|slot| std::mem::replace(slot, home));
+        Self(prev)
+    }
+}
+
+impl Drop for HomeSlot {
+    fn drop(&mut self) {
+        let prev = self.0.take();
+        crate::engine::seat_tree::HOME.with_borrow_mut(|slot| *slot = prev);
+    }
+}
+
+/// Prepare one workspace under a shared `home`: creates its legacy scratch
+/// directory and its anchored, 0700 keyed scratch directory.
+fn migrated_workspace(root: &Path, home: &Path, name: &str) -> (PathBuf, PathBuf, Keyed, PathBuf) {
+    let ws = root.join(name);
+    let state = ws.join(".brokkr/state");
+    let legacy = state.join("scratch");
+    std::fs::create_dir_all(&legacy).unwrap();
+    let keyed = Keyed::of(home, &state);
+    let keyed_scratch = keyed.path().join("scratch");
+    keyed.anchor().unwrap();
+    std::fs::create_dir(&keyed_scratch).unwrap();
+    std::fs::set_permissions(&keyed_scratch, std::fs::Permissions::from_mode(0o700)).unwrap();
+    (state, legacy, keyed, keyed_scratch)
+}
+
+/// Record a completed run whose first attempt failed and second succeeded.
+fn record_migrated_run(store: &mut Store, run: &str) {
+    opened_failed(store, run, ATTEMPT);
+    started(store, run, ATTEMPT2);
+    succeeded(store, run, ATTEMPT2);
+    completed(store, run);
+}
+
+/// The removed paths reported by a plan or pass.
+fn removed_paths(swept: &Swept) -> Vec<PathBuf> {
+    swept
+        .removed()
+        .iter()
+        .map(|found| found.path.clone())
+        .collect()
+}
+
+/// #1091 ar19, M1: the legacy-to-keyed transition is read from the run's own
+/// rows, never keyed to the sweep caller's workspace. In a shared journal,
+/// B's legacy row followed by B's own keyed row is judged by its facts when
+/// swept from A (or with no invoking workspace when engine HOME is known),
+/// rather than kept as `AnotherRoot`. Removal control: key `migrated_root` to
+/// the caller's workspace again, and sweeping B's transition from A fails with
+/// `AnotherRoot`.
+#[test]
+fn shared_journal_migration_follows_the_runs_own_workspace() {
+    let mut fixture = Fixture::new();
+    let home = fixture.tmp.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let (state_a, _, keyed_a, _) = migrated_workspace(&fixture.tmp, &home, "ws-a");
+    let (_, legacy_b, _, scratch_b) = migrated_workspace(&fixture.tmp, &home, "ws-b");
+    let ws_a = Some((state_a.as_path(), &keyed_a));
+
+    record_migrated_run(&mut fixture.store, RUN);
+    let old_tree = fixture.seated(RUN, ATTEMPT, &legacy_b);
+    let old_data = old_tree.join("home/cache");
+    std::fs::set_permissions(&old_data, std::fs::Permissions::from_mode(0o640)).unwrap();
+    let b_tree = fixture.seated(RUN, ATTEMPT2, &scratch_b);
+
+    let planned = plan(&fixture.store, ws_a).unwrap();
+    assert_eq!(removed_paths(&planned), vec![b_tree.clone()]);
+
+    {
+        let _absent = HomeSlot::set(None);
+        let homeless = plan(&fixture.store, None).unwrap();
+        assert_eq!(homeless.removed(), []);
+        assert!(kept_all(&homeless)
+            .contains(&(b_tree.clone(), KeptReason::Shape(ShapeReason::AnotherRoot))));
+    }
+    {
+        let _present = HomeSlot::set(Some(home));
+        let standalone = plan(&fixture.store, None).unwrap();
+        assert_eq!(removed_paths(&standalone), vec![b_tree.clone()]);
+    }
+
+    let held = crate::dispatch::take_dispatch(&mut fixture.store)
+        .unwrap()
+        .unwrap();
+    let swept = pass_in(&mut fixture.store, &held, ws_a).unwrap();
+    assert_eq!(removed_paths(&swept), vec![b_tree.clone()]);
+    assert!(!b_tree.exists());
+    untouched(&old_data, b"x", 0o640);
+}
+
+/// #1091 ar19, M1: a transition to another workspace's keyed scratch, a switch
+/// back to legacy, a relative legacy root, or an empty history each refuse
+/// migration and keep the keyed tree as `AnotherRoot`.
+#[test]
+fn shared_journal_migration_refuses_other_workspace_switch_back_and_unanchored_legacy() {
+    let mut fixture = Fixture::new();
+    let home = fixture.tmp.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let (state_a, _, keyed_a, scratch_a) = migrated_workspace(&fixture.tmp, &home, "ws-a");
+    let (state_b, legacy_b, keyed_b, scratch_b) = migrated_workspace(&fixture.tmp, &home, "ws-b");
+    let ws_a = Some((state_a.as_path(), &keyed_a));
+    let ws_b = Some((state_b.as_path(), &keyed_b));
+
+    // B's legacy row then A's keyed row: AnotherRoot from both A and B.
+    let run_cross = "run-sweep-cross";
+    record_migrated_run(&mut fixture.store, run_cross);
+    fixture.seated(run_cross, ATTEMPT, &legacy_b);
+    let a_tree = fixture.seated(run_cross, ATTEMPT2, &scratch_a);
+
+    // Switch back (B legacy -> B keyed -> B legacy): AnotherRoot from both A and B.
+    let run_back = "run-sweep-back";
+    let attempt3 = "33333333-3333-4333-8333-333333333333";
+    record_migrated_run(&mut fixture.store, run_back);
+    fixture.seated(run_back, ATTEMPT, &legacy_b);
+    let back_tree = fixture.seated(run_back, ATTEMPT2, &scratch_b);
+    fixture
+        .store
+        .record_seat_tree(run_back, EFFECT, attempt3, &legacy_b)
+        .unwrap();
+
+    // Relative legacy row cannot derive a workspace key: AnotherRoot.
+    let run_rel = "run-sweep-rel";
+    record_migrated_run(&mut fixture.store, run_rel);
+    let conn = rusqlite::Connection::open(fixture.store.path()).unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON")
+        .unwrap();
+    conn.execute(
+        "INSERT INTO seat_trees (run_id, effect_id, attempt_id, root, recorded_at)
+         VALUES (?1, ?2, ?3, 'ws-b/.brokkr/state/scratch', 0)",
+        rusqlite::params![run_rel, EFFECT, ATTEMPT],
+    )
+    .unwrap();
+    let rel_tree = fixture.seated(run_rel, ATTEMPT2, &scratch_b);
+
+    for caller in [ws_a, ws_b] {
+        let planned = plan(&fixture.store, caller).unwrap();
+        assert_eq!(planned.removed(), []);
+        let kept = kept_all(&planned);
+        for tree in [&a_tree, &back_tree, &rel_tree] {
+            assert!(kept.contains(&(tree.clone(), KeptReason::Shape(ShapeReason::AnotherRoot))));
+        }
+    }
+    let held = crate::dispatch::take_dispatch(&mut fixture.store)
+        .unwrap()
+        .unwrap();
+    let swept = pass_in(&mut fixture.store, &held, ws_a).unwrap();
+    assert_eq!(swept.removed(), []);
+    assert!(a_tree.exists() && back_tree.exists() && rel_tree.exists());
+    assert_eq!(eligibility::migrated_root(&[], ws_a), None);
+}

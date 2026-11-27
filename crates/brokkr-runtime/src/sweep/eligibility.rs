@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 
 use brokkr_core::envelope::{EventEnvelope, EventType};
 use brokkr_core::fold::{fold, Run};
-use brokkr_protocol::hands;
+use brokkr_protocol::hands::{self, Keyed};
 use brokkr_store::{SeatTree, Store};
 use uuid::Uuid;
 
@@ -159,16 +159,42 @@ fn one_root(rows: &[SeatTree]) -> Option<PathBuf> {
     }
 }
 
-/// A run resumed across the upgrade may record one transition, from its
-/// workspace's legacy scratch to that workspace's keyed scratch. The
-/// oldest row must name the legacy root and no row may switch back.
-fn migrated_root(rows: &[SeatTree], workspace: Option<Workspace<'_>>) -> Option<PathBuf> {
-    let (state, keyed) = workspace?;
-    let legacy = state.join(SCRATCH);
-    let current = keyed.path().join(SCRATCH);
+/// A run resumed across the upgrade may record one transition, from its own
+/// workspace's legacy scratch to that workspace's keyed scratch (#1091 ar19,
+/// M1). The oldest row must name an absolute legacy scratch root, every later
+/// row after the legacy prefix must name that workspace's keyed scratch root,
+/// and no row may switch back.
+pub(super) fn migrated_root(
+    rows: &[SeatTree],
+    workspace: Option<Workspace<'_>>,
+) -> Option<PathBuf> {
     let (first, rest) = rows.split_first()?;
-    let mut after = rest.iter().skip_while(|row| row.root == legacy);
-    (first.root == legacy && after.all(|row| row.root == current)).then_some(current)
+    let current = keyed_for_legacy(&first.root, workspace)?;
+    let mut after = rest.iter().skip_while(|row| row.root == first.root);
+    after.all(|row| row.root == current).then_some(current)
+}
+
+/// The keyed scratch root of the workspace whose legacy scratch root is
+/// `legacy`, derived from the run's own legacy row. Computes the workspace's
+/// key via [`hands::StateKey::of`] (which canonicalizes the legacy root's
+/// repository root on disk when present) under the engine HOME carried by
+/// `workspace`, or [`crate::engine::seat_tree::home`] when no invoking
+/// workspace is supplied.
+fn keyed_for_legacy(legacy: &Path, workspace: Option<Workspace<'_>>) -> Option<PathBuf> {
+    let state = legacy
+        .parent()
+        .filter(|_| legacy.is_absolute() && hands::legacy_seat_root(legacy))?;
+    let key = hands::StateKey::of(state);
+    match workspace {
+        Some((_, keyed)) => {
+            let mut path = keyed.path();
+            path.set_file_name(key.as_str());
+            Some(path.join(SCRATCH))
+        }
+        None => {
+            crate::engine::seat_tree::home().map(|home| Keyed::new(&home, key).path().join(SCRATCH))
+        }
+    }
 }
 
 impl Facts {
