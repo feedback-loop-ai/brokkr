@@ -222,14 +222,21 @@ pub struct StartedProbe {
     pub cleared_through_seq: i64,
 }
 
-fn lift_time(seconds: i64, seq: i64) -> Result<OffsetDateTime, StoreError> {
-    OffsetDateTime::from_unix_timestamp(seconds).map_err(|_| QueueRefusal::LiftTime { seq }.into())
+fn integer_time(raw: rusqlite::types::Value) -> Option<OffsetDateTime> {
+    match raw {
+        rusqlite::types::Value::Integer(seconds) => {
+            OffsetDateTime::from_unix_timestamp(seconds).ok()
+        }
+        _ => None,
+    }
 }
 
-fn probe_time(seconds: Option<i64>, seq: i64) -> Result<OffsetDateTime, StoreError> {
-    seconds
-        .and_then(|s| OffsetDateTime::from_unix_timestamp(s).ok())
-        .ok_or_else(|| QueueRefusal::LiftProbeTime { seq }.into())
+fn lift_time(raw: rusqlite::types::Value, seq: i64) -> Result<OffsetDateTime, StoreError> {
+    integer_time(raw).ok_or_else(|| QueueRefusal::LiftTime { seq }.into())
+}
+
+fn probe_time(raw: rusqlite::types::Value, seq: i64) -> Result<OffsetDateTime, StoreError> {
+    integer_time(raw).ok_or_else(|| QueueRefusal::LiftProbeTime { seq }.into())
 }
 
 /// The in-force cool-down query with a per-route clearing CTE (decision 0106
@@ -292,8 +299,8 @@ fn probe_snapshot(
 struct RawProbe {
     seq: i64,
     kind: String,
-    started_at: Option<i64>,
-    answered_at: Option<i64>,
+    started_at: rusqlite::types::Value,
+    answered_at: rusqlite::types::Value,
     cleared_through_seq: rusqlite::types::Value,
     max_cooldown_seq: i64,
 }
@@ -549,10 +556,10 @@ struct RawGrant {
     probe: String,
     provider: String,
     route: String,
-    until_at: i64,
+    until_at: rusqlite::types::Value,
     operator: String,
     reason: String,
-    recorded_at: i64,
+    recorded_at: rusqlite::types::Value,
 }
 
 impl RawGrant {

@@ -983,3 +983,132 @@ fn trigger_refusals_and_other_unique_indexes_stay_sqlite_errors() {
         "{other_ans:?}"
     );
 }
+
+/// Non-integer (TEXT) instants in `provider_lifts` and `provider_lift_probes`
+/// refuse by name (`LiftTime` / `LiftProbeTime`) rather than escaping as
+/// `StoreError::Sqlite(InvalidColumnType)`.
+#[test]
+fn non_integer_lift_and_probe_instants_refuse_by_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    planted_run(&store, "run-a");
+
+    store
+        .conn
+        .execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO provider_lifts
+                (command_id, run_id, effect_id, site, rounds, probe, provider, route,
+                 until_at, operator, reason, recorded_at)
+             VALUES ('c1', 'run-a', 'eff-1', '', 1, 't-text-until', 'claude', 'first',
+                     '2099-01-01T00:00:00Z', 'op', 'why', 100)",
+            [],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO provider_lifts
+                (command_id, run_id, effect_id, site, rounds, probe, provider, route,
+                 until_at, operator, reason, recorded_at)
+             VALUES ('c2', 'run-a', 'eff-2', '', 1, 't-text-rec', 'claude', 'first',
+                     100, 'op', 'why', 'not-seconds')",
+            [],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+
+    for (seq, effect, tok) in [
+        (1_i64, "eff-1", "t-text-until"),
+        (2_i64, "eff-2", "t-text-rec"),
+    ] {
+        let list_err = store.unconsumed_lifts("run-a", effect).unwrap_err();
+        assert!(
+            matches!(list_err, StoreError::Queue(QueueRefusal::LiftTime { seq: got }) if got == seq),
+            "list seq {seq}: {list_err:?}"
+        );
+        let consume_err = store
+            .start_probe(
+                &probe_start(tok, Some(LiftId(seq)), "run-a", effect, "", 1),
+                at(10),
+            )
+            .unwrap_err();
+        assert!(
+            matches!(consume_err, StoreError::Queue(QueueRefusal::LiftTime { seq: got }) if got == seq),
+            "consume seq {seq}: {consume_err:?}"
+        );
+    }
+
+    // TEXT started_at refuses LiftProbeTime.
+    store
+        .conn
+        .execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    let bad_start: i64 = store
+        .conn
+        .query_row(
+            "INSERT INTO provider_lift_probes
+                (kind, probe, run_id, effect_id, site, rounds, provider, route,
+                 cleared_through_seq, started_at)
+             VALUES ('start', 'p-text-start', 'run-a', 'eff-3', '', 1, 'claude', 'first',
+                     0, '2099-01-01T00:00:00Z')
+             RETURNING seq",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    store
+        .conn
+        .execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+    for err in [
+        store.unconsumed_lifts("run-a", "eff-3").unwrap_err(),
+        store.cooldowns_in_force(at(10)).unwrap_err(),
+    ] {
+        assert!(
+            matches!(err, StoreError::Queue(QueueRefusal::LiftProbeTime { seq }) if seq == bad_start),
+            "bad start: {err:?}"
+        );
+    }
+
+    // TEXT answered_at refuses LiftProbeTime.
+    let dir2 = tempfile::tempdir().unwrap();
+    let mut store2 = Store::open(&dir2.path().join("forge.db")).unwrap();
+    planted_run(&store2, "run-a");
+    let valid_start = store2
+        .start_probe(&probe_start("p-ok", None, "run-a", "eff-1", "", 1), at(10))
+        .unwrap();
+    store2
+        .conn
+        .execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    let bad_answer: i64 = store2
+        .conn
+        .query_row(
+            "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
+             VALUES ('answer', ?1, '2099-01-01T00:00:00Z')
+             RETURNING seq",
+            [valid_start.id.0],
+            |row| row.get(0),
+        )
+        .unwrap();
+    store2
+        .conn
+        .execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+    for err in [
+        store2.unconsumed_lifts("run-a", "eff-1").unwrap_err(),
+        store2.cooldowns_in_force(at(10)).unwrap_err(),
+    ] {
+        assert!(
+            matches!(err, StoreError::Queue(QueueRefusal::LiftProbeTime { seq }) if seq == bad_answer),
+            "bad answer: {err:?}"
+        );
+    }
+}
