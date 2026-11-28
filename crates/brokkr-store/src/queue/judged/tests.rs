@@ -65,6 +65,36 @@ fn append_cooling(
     store.append_with_cooldowns(event, &[row]).unwrap();
 }
 
+pub(in crate::queue) fn plant_answered_probe(
+    store: &Store,
+    probe: &str,
+    cleared_through_seq: i64,
+    started_at: OffsetDateTime,
+    answered_at: OffsetDateTime,
+) -> i64 {
+    let start_seq: i64 = store
+        .conn
+        .query_row(
+            "INSERT INTO provider_lift_probes
+                (kind, probe, run_id, effect_id, site, rounds, provider, route,
+                 cleared_through_seq, started_at)
+             VALUES ('start', ?1, 'run-a', 'eff', '', 1, 'claude', 'first', ?2, ?3)
+             RETURNING seq",
+            params![probe, cleared_through_seq, started_at.unix_timestamp()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
+             VALUES ('answer', ?1, ?2)",
+            params![start_seq, answered_at.unix_timestamp()],
+        )
+        .unwrap();
+    start_seq
+}
+
 fn assert_in_force_readers_refuse(
     store: &mut Store,
     now: OffsetDateTime,
@@ -1293,26 +1323,7 @@ fn invalid_expired_max_cooldown_row_refuses_snapshot_bound_and_start_probe() {
     assert!(is_bound_refusal(&start_err), "{start_err:?}");
 
     // Plant the repro start (cleared_through_seq 999) and its answer directly.
-    let start_seq: i64 = store
-        .conn
-        .query_row(
-            "INSERT INTO provider_lift_probes
-                (kind, probe, run_id, effect_id, site, rounds, provider, route,
-                 cleared_through_seq, started_at)
-             VALUES ('start', 'p-repro', 'run-a', 'eff', '', 1, 'claude', 'first', 999, ?1)
-             RETURNING seq",
-            [at(5).unix_timestamp()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    store
-        .conn
-        .execute(
-            "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
-             VALUES ('answer', ?1, ?2)",
-            params![start_seq, at(10).unix_timestamp()],
-        )
-        .unwrap();
+    let start_seq = plant_answered_probe(&store, "p-repro", 999, at(5), at(10));
 
     assert_in_force_readers_refuse(&mut store, at(60), true, is_bound_refusal);
     assert!(is_bound_refusal(

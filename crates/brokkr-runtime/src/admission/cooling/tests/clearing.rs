@@ -219,16 +219,16 @@ fn a_start_with_an_unreadable_snapshot_refuses_the_pass_and_the_claim() {
 }
 
 /// An unreadable cool-down row (`until_at = i64::MAX`) refuses `start_probe`
-/// (snapshot-bound judgment) and, even when covered by a valid answered probe
-/// planted on disk, still refuses both the pass and the claim by name
-/// (`CooldownTime`).
+/// (snapshot-bound judgment) and, even when a valid expired cool-down at seq 2
+/// satisfies the A1 snapshot bound and a valid answered probe covers seq 1,
+/// still refuses both the pass and the claim by name (`CooldownTime`).
 #[test]
 fn an_unreadable_cooldown_row_covered_by_an_answered_probe_refuses_the_pass_and_the_claim() {
     let (mut fixture, file, room) = room_before_rows();
     let t = base();
     let check = at(600);
     let event = stopped_run(&mut fixture.store, "run-planted");
-    stopped_run(&mut fixture.store, "run-a");
+    let event_a = stopped_run(&mut fixture.store, "run-a");
 
     let conn = rusqlite::Connection::open(fixture.root.join("forge.db")).unwrap();
     conn.execute(
@@ -265,6 +265,19 @@ fn an_unreadable_cooldown_row_covered_by_an_answered_probe_refuses_the_pass_and_
     );
 
     let conn = rusqlite::Connection::open(fixture.root.join("forge.db")).unwrap();
+    // Valid expired cool-down at seq 2 so decode_bound_seq succeeds and only
+    // candidate decoding refuses seq 1.
+    conn.execute(
+        "INSERT INTO provider_cooldowns
+            (run_id, event_seq, site, provider, route, until_at, reason, rounds, recorded_at)
+         VALUES ('run-a', ?1, '', 'beta', 'cloud', ?2, 'valid-expired', 1, ?3)",
+        rusqlite::params![
+            event_a.seq as i64,
+            (t + Duration::seconds(60)).unix_timestamp(),
+            t.unix_timestamp(),
+        ],
+    )
+    .unwrap();
     plant_answered_probe(
         &conn,
         "probe-a",
@@ -667,8 +680,9 @@ fn bad_probe_kind_and_answer_shape_refuse_the_pass_and_the_claim() {
 }
 
 /// D-C (HIGH 5 and cool-down LOW): REAL `until_at` of 99.5 read at 100 and
-/// TEXT `until_at`, each covered by an answered probe and each uncovered,
-/// refuse both the pass and the claim as `CooldownTime { seq }`.
+/// TEXT `until_at`, each covered by an answered probe (with a valid expired
+/// seq 2 above it so the A1 snapshot bound succeeds) and each uncovered, refuse
+/// both the pass and the claim as `TableConstraint(Check(UntilIsSeconds))`.
 #[test]
 fn real_and_text_cooldown_until_refuse_pass_and_claim_covered_and_uncovered() {
     let cases: [(&str, rusqlite::types::Value, bool); 4] = [
@@ -690,7 +704,7 @@ fn real_and_text_cooldown_until_refuse_pass_and_claim_covered_and_uncovered() {
     for (label, bad_until, covered) in cases {
         let (mut fixture, file, room) = room_before_rows();
         let event = stopped_run(&mut fixture.store, "run-planted");
-        stopped_run(&mut fixture.store, "run-a");
+        let event_a = stopped_run(&mut fixture.store, "run-a");
 
         let conn = rusqlite::Connection::open(fixture.root.join("forge.db")).unwrap();
         conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
@@ -708,6 +722,15 @@ fn real_and_text_cooldown_until_refuse_pass_and_claim_covered_and_uncovered() {
 
         if covered {
             let conn = rusqlite::Connection::open(fixture.root.join("forge.db")).unwrap();
+            // Valid expired cool-down at seq 2 so decode_bound_seq succeeds and
+            // only candidate decoding refuses seq 1.
+            conn.execute(
+                "INSERT INTO provider_cooldowns
+                    (run_id, event_seq, site, provider, route, until_at, reason, rounds, recorded_at)
+                 VALUES ('run-a', ?1, '', 'beta', 'cloud', 90, 'valid-expired', 1, 50)",
+                rusqlite::params![event_a.seq as i64],
+            )
+            .unwrap();
             plant_answered_probe(&conn, "probe-a", 1, 90, 95);
         }
 

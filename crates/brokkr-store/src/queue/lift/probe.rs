@@ -11,7 +11,8 @@
 //! - every `'answer'` row's `start_seq` names a `'start'` row (not another
 //!   `'answer'`);
 //! - `'start'` rows' `cleared_through_seq` never decrease in `seq` order and
-//!   never exceed `COALESCE(MAX(provider_cooldowns.seq), 0)`;
+//!   never exceed the judged highest-`seq` `provider_cooldowns` row (`0` when
+//!   empty, decoded via `decode_bound_seq`);
 //! - `(probe, site, rounds)`, consumed `lift`, and answered `start_seq` are
 //!   unique across the table;
 //! - every `'start'` carrying a `lift` names a grant that decodes and

@@ -511,17 +511,21 @@ fn a_start_with_an_unreadable_snapshot_refuses_every_reader() {
 }
 
 /// Every in-force cool-down candidate row is decoded before answered-probe
-/// clearing drops it: an unreadable cool-down row (`until_at = i64::MAX`)
-/// covered by a valid answered probe still refuses by name (`CooldownTime`)
-/// across every reader.
+/// clearing drops it: an unreadable cool-down row (`until_at = i64::MAX`) at
+/// seq 1, with a valid expired cool-down at seq 2 above it (so the A1 snapshot
+/// bound decodes cleanly) and a valid answered probe covering seq 1, still
+/// refuses by name (`CooldownTime { seq: 1 }`) across every reader.
 #[test]
 fn an_unreadable_cooldown_row_refuses_even_when_an_answered_probe_covers_it() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
     planted_run(&store, "run-a");
     planted_run(&store, "run-b");
-    let ev = store
+    let ev_b = store
         .append_next("run-b", EventType::EffectFailed, json!({}), None, None)
+        .unwrap();
+    let ev_a = store
+        .append_next("run-a", EventType::EffectFailed, json!({}), None, None)
         .unwrap();
 
     store
@@ -530,7 +534,7 @@ fn an_unreadable_cooldown_row_refuses_even_when_an_answered_probe_covers_it() {
             "INSERT INTO provider_cooldowns
                 (run_id, event_seq, site, provider, route, until_at, reason, rounds, recorded_at)
              VALUES ('run-b', ?1, '', 'claude', 'first', ?2, 'bad', 1, ?3)",
-            rusqlite::params![ev.seq as i64, i64::MAX, at(0).unix_timestamp()],
+            rusqlite::params![ev_b.seq as i64, i64::MAX, at(0).unix_timestamp()],
         )
         .unwrap();
 
@@ -544,26 +548,23 @@ fn an_unreadable_cooldown_row_refuses_even_when_an_answered_probe_covers_it() {
         ),
         "start_probe must refuse an unreadable bound row: {start_err:?}"
     );
-    let start_seq: i64 = store
-        .conn
-        .query_row(
-            "INSERT INTO provider_lift_probes
-                (kind, probe, run_id, effect_id, site, rounds, provider, route,
-                 cleared_through_seq, started_at)
-             VALUES ('start', 'p-1', 'run-a', 'eff', '', 1, 'claude', 'first', 1, ?1)
-             RETURNING seq",
-            [at(5).unix_timestamp()],
-            |r| r.get(0),
-        )
-        .unwrap();
+
+    // Plant a valid expired cool-down at seq 2 above unreadable seq 1 so
+    // decode_bound_seq succeeds and only candidate decoding can refuse seq 1.
     store
         .conn
         .execute(
-            "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
-             VALUES ('answer', ?1, ?2)",
-            rusqlite::params![start_seq, at(10).unix_timestamp()],
+            "INSERT INTO provider_cooldowns
+                (run_id, event_seq, site, provider, route, until_at, reason, rounds, recorded_at)
+             VALUES ('run-a', ?1, '', 'claude', 'first', ?2, 'valid-expired', 1, ?3)",
+            rusqlite::params![
+                ev_a.seq as i64,
+                at(100).unix_timestamp(),
+                at(0).unix_timestamp()
+            ],
         )
         .unwrap();
+    crate::queue::judged::tests::plant_answered_probe(&store, "p-1", 1, at(5), at(10));
 
     let hold = ProbeHold {
         run_id: "run-a",
@@ -629,29 +630,61 @@ fn the_in_force_clearing_computes_cutoffs_once_per_route() {
         ]
     );
 
-    let probes_plan: Vec<String> = store
+    let probes_plan: Vec<(i64, i64, String)> = store
         .conn
         .prepare(&format!(
             "EXPLAIN QUERY PLAN {}",
             crate::queue::judged::probes_sql()
         ))
         .unwrap()
-        .query_map([], |row| row.get(3))
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(3)?)))
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
+    let parents: std::collections::HashMap<i64, i64> = probes_plan
+        .iter()
+        .map(|(id, parent, _)| (*id, *parent))
+        .collect();
+    let bound_ids: Vec<i64> = probes_plan
+        .iter()
+        .filter(|(_, _, detail)| detail == "MATERIALIZE bound")
+        .map(|(id, _, _)| *id)
+        .collect();
+    assert_eq!(
+        bound_ids.len(),
+        1,
+        "expected bound CTE materialized once, got {probes_plan:?}"
+    );
+    let bound_id = bound_ids[0];
+    let under_bound = |mut id: i64| {
+        while let Some(&parent) = parents.get(&id) {
+            if parent == bound_id {
+                return true;
+            }
+            if parent == 0 {
+                break;
+            }
+            id = parent;
+        }
+        false
+    };
+    assert!(
+        probes_plan.iter().any(|(_, parent, detail)| {
+            *parent == 0 && (detail == "SCAN p" || detail == "SCAN provider_lift_probes AS p")
+        }),
+        "expected single top-level probe table scan, got {probes_plan:?}"
+    );
     assert!(
         probes_plan
             .iter()
-            .any(|step| step == "SCAN p" || step == "SCAN provider_lift_probes AS p"),
-        "expected single probe table scan, got {probes_plan:?}"
-    );
-    assert!(
-        probes_plan.iter().any(|step| step == "MATERIALIZE bound"),
-        "expected bound CTE materialized once, got {probes_plan:?}"
-    );
-    assert!(
-        probes_plan.iter().all(|step| !step.contains("TEMP B-TREE")),
+            .all(|(_, _, detail)| !detail.contains("TEMP B-TREE")),
         "expected no temp b-tree, got {probes_plan:?}"
+    );
+    assert!(
+        probes_plan
+            .iter()
+            .filter(|(_, _, detail)| detail.contains("CORRELATED"))
+            .all(|(id, _, _)| under_bound(*id)),
+        "correlated steps are permitted only inside MATERIALIZE bound, got {probes_plan:?}"
     );
 }

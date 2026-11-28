@@ -686,4 +686,4 @@ pub(super) fn read_cooldown_candidates(
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

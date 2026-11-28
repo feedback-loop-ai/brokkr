@@ -322,9 +322,10 @@ fn answer_conflict(err: rusqlite::Error, start: ProbeStartId) -> StoreError {
 }
 
 /// Record one probe's `'start'` row inside an open `Immediate` transaction:
-/// reads `COALESCE(MAX(seq), 0)` from `provider_cooldowns` as
-/// `cleared_through_seq`, validates any named grant's target, and inserts the
-/// row once per `(probe, site, rounds)` and once per consumed grant.
+/// reads the judged highest-`seq` `provider_cooldowns` row (`0` when empty)
+/// via [`judged_max_cooldown_seq`] as `cleared_through_seq`, validates any
+/// named grant's target, and inserts the row once per `(probe, site, rounds)`
+/// and once per consumed grant.
 pub(super) fn start_probe_in(
     tx: &Connection,
     start: &ProbeStart<'_>,
