@@ -887,8 +887,12 @@ fn a_valid_multi_route_probe_history_clears_each_route_to_its_highest_answer() {
         .unwrap();
     append_cooling(&mut store, "run-b", "claude", "second", at(3600), "s-4");
 
-    store.answer_probe(s1.id, at(5)).unwrap();
-    store.answer_probe(s2.id, at(6)).unwrap();
+    assert_eq!(s1.cleared_through_seq, 1);
+    assert_eq!(s2.cleared_through_seq, 3);
+    // Answer the higher-snapshot start before the lower-snapshot start on the
+    // same route so last-answer-wins fails while max-snapshot still clears f-3.
+    store.answer_probe(s2.id, at(5)).unwrap();
+    store.answer_probe(s1.id, at(6)).unwrap();
     store.answer_probe(s3.id, at(7)).unwrap();
 
     let in_force = store.cooldowns_in_force(at(60)).unwrap();

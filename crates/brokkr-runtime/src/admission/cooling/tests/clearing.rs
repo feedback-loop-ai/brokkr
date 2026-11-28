@@ -721,18 +721,33 @@ fn a_valid_multi_route_probe_history_admits_cleared_routes_through_pass_and_clai
         "run-b",
         &[row("beta", "cloud", end, "first-cloud")],
     );
+    stopped_run(&mut fixture.store, "run-a");
+    let s_cloud_low = fixture
+        .store
+        .start_probe(
+            &ProbeStart {
+                probe: "p-cloud-low",
+                lift: None,
+                run_id: "run-a",
+                effect_id: "eff-1",
+                site: "",
+                rounds: 1,
+                provider: "beta",
+                route: "cloud",
+            },
+            t - Duration::seconds(30),
+        )
+        .unwrap();
     refuse(
         &mut fixture.store,
         "run-c",
         &[row("beta", "other", end, "first-other")],
     );
-    stopped_run(&mut fixture.store, "run-a");
-
-    let s1 = fixture
+    let s_other = fixture
         .store
         .start_probe(
             &ProbeStart {
-                probe: "p-1",
+                probe: "p-other",
                 lift: None,
                 run_id: "run-a",
                 effect_id: "eff-1",
@@ -749,11 +764,11 @@ fn a_valid_multi_route_probe_history_admits_cleared_routes_through_pass_and_clai
         "run-d",
         &[row("beta", "cloud", end, "second-cloud")],
     );
-    let s2 = fixture
+    let s_cloud_high = fixture
         .store
         .start_probe(
             &ProbeStart {
-                probe: "p-2",
+                probe: "p-cloud-high",
                 lift: None,
                 run_id: "run-a",
                 effect_id: "eff-1",
@@ -765,11 +780,19 @@ fn a_valid_multi_route_probe_history_admits_cleared_routes_through_pass_and_clai
             t - Duration::seconds(10),
         )
         .unwrap();
+    assert_eq!(s_cloud_low.cleared_through_seq, 1);
+    assert_eq!(s_cloud_high.cleared_through_seq, 3);
+    // Answer the cutoff-3 start BEFORE the cutoff-1 start on beta/cloud so
+    // last-answer-wins leaves second-cloud uncleared and fails both pass and claim.
     fixture
         .store
-        .answer_probe(s1.id, t - Duration::seconds(5))
+        .answer_probe(s_cloud_high.id, t - Duration::seconds(5))
         .unwrap();
-    fixture.store.answer_probe(s2.id, t).unwrap();
+    fixture
+        .store
+        .answer_probe(s_cloud_low.id, t - Duration::seconds(2))
+        .unwrap();
+    fixture.store.answer_probe(s_other.id, t).unwrap();
 
     let judged = judged_in(&fixture.store, &file, at(600));
     assert!(judged[0].room.is_some());
