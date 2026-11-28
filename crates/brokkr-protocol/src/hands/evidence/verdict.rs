@@ -143,7 +143,7 @@ pub(in crate::hands) fn reached(
     facts: &Facts,
 ) -> Result<(), Unprotected> {
     for record in judged(records, root, &facts.sources)? {
-        one(record, root, run_states, facts)?;
+        one(records, record, root, run_states, facts)?;
     }
     Ok(())
 }
@@ -157,6 +157,7 @@ pub(in crate::hands) fn reached(
 /// the edge observed its source to be a block device of the mount's own
 /// number (H5).
 fn one(
+    records: &[Record],
     record: &Record,
     root: &Root<'_>,
     run_states: &RunStates<'_>,
@@ -172,7 +173,7 @@ fn one(
     }
     match (kind(record), record.id == root.own) {
         (Kind::Local, _) => refuse_loop(record, facts),
-        (Kind::Overlay, false) => overlay(record, root, run_states, facts),
+        (Kind::Overlay, false) => overlay(records, record, root, run_states, facts),
         (Kind::Overlay, true) | (Kind::Stacked, _) => Err(Unprotected::Stacked(at())),
         (Kind::Unknown, _) => judge_unknown(record, facts),
     }
@@ -213,6 +214,7 @@ fn judge_unknown(record: &Record, facts: &Facts) -> Result<(), Unprotected> {
 /// one inside the root, or one this namespace cannot see, is never
 /// written.
 fn overlay(
+    records: &[Record],
     record: &Record,
     root: &Root<'_>,
     run_states: &RunStates<'_>,
@@ -221,15 +223,16 @@ fn overlay(
     let written =
         written(&record.supers).ok_or_else(|| Unprotected::Unparsed(record.point.clone()))?;
     for layer in &written {
-        judge_layer(record, layer, root, run_states, facts)?;
+        judge_layer(records, record, layer, root, run_states, facts)?;
     }
     Ok(())
 }
 
 /// Judge one observed written layer of `record` against both the artifact
-/// root and the engine's protected per-user root (`run-states`, #1091 ar20,
-/// H2b).
+/// root and the engine's protected per-user root (`run-states`, #1091 ar20 H2b,
+/// ar21 H4b).
 fn judge_layer(
+    records: &[Record],
     record: &Record,
     layer: &Path,
     root: &Root<'_>,
@@ -240,10 +243,42 @@ fn judge_layer(
     if root.holders.contains(&identity) | overlapping(&canonical, root.canonical) {
         return Err(Unprotected::Overlaid(record.point.clone()));
     }
-    if run_states.holders.contains(&identity) | overlapping(&canonical, run_states.canonical) {
+    judge_run_states_layer(
+        records,
+        &record.point,
+        layer,
+        &canonical,
+        identity,
+        run_states,
+    )
+}
+
+/// Judge one observed written layer against `run-states` by holder identity,
+/// canonical spelling, and placement in `records` (#1091 ar20 H2b, ar21 H4b).
+/// Where placement decides rather than spelling, the refusal names the spelled
+/// layer as the table shows it.
+fn judge_run_states_layer(
+    records: &[Record],
+    point: &Path,
+    spelled: &Path,
+    canonical: &Path,
+    identity: super::Identity,
+    run_states: &RunStates<'_>,
+) -> Result<(), Unprotected> {
+    if run_states.holders.contains(&identity) | overlapping(canonical, run_states.canonical) {
         return Err(Unprotected::OverlaidRunStates {
-            point: record.point.clone(),
-            layer: canonical,
+            point: point.to_path_buf(),
+            layer: canonical.to_path_buf(),
+            root: run_states.canonical.to_path_buf(),
+        });
+    }
+    let Some(at) = crate::hands::sealed::bound::place_at(records, canonical) else {
+        return Err(Unprotected::Unmapped(canonical.to_path_buf()));
+    };
+    if run_states.places.shows(at.dev, &at.within) {
+        return Err(Unprotected::OverlaidRunStates {
+            point: point.to_path_buf(),
+            layer: spelled.to_path_buf(),
             root: run_states.canonical.to_path_buf(),
         });
     }

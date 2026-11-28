@@ -31,9 +31,9 @@ use super::super::namespace::mountinfo::{
 /// Where an object stands within its filesystem: the filesystem's device,
 /// as the mount table numbers it, and the way from that filesystem's root.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Place {
-    pub(super) dev: (u32, u32),
-    pub(super) within: PathBuf,
+pub(in crate::hands) struct Place {
+    pub(in crate::hands) dev: (u32, u32),
+    pub(in crate::hands) within: PathBuf,
 }
 
 /// Why a box is refused before it spawns: a writable source is a mount of
@@ -97,7 +97,7 @@ impl From<Bound> for std::io::Error {
 }
 
 /// The run-state root and every ancestor on its chain up to `/`, `/` included.
-struct Places {
+pub(in crate::hands) struct Places {
     root: Place,
     chain: Vec<Place>,
 }
@@ -108,7 +108,7 @@ impl Places {
     /// where it stands above `standing`, the root's deepest standing
     /// ancestor, and `standing`'s mount at or below it. Every place comes
     /// from the one placing helper, [`placed`].
-    fn of(
+    pub(in crate::hands) fn of(
         root: &Path,
         standing: &Path,
         records: &[Record],
@@ -136,7 +136,7 @@ impl Places {
 
     /// Whether this filesystem location shows the root's inside or any
     /// directory on its chain. Only run-states also excludes descendants.
-    fn shows(&self, dev: (u32, u32), within: &Path) -> bool {
+    pub(in crate::hands) fn shows(&self, dev: (u32, u32), within: &Path) -> bool {
         self.chain
             .iter()
             .chain([&self.root])
@@ -181,12 +181,8 @@ impl Mounted {
         mount_at: impl FnMut(&Path) -> Contained,
     ) -> Result<Mounted, Bound> {
         let records = load_records(root, table)?;
-        refuse_table(&records, root)?;
-        let places =
-            Places::of(root, standing, &records, mount_at).map_err(|cause| Bound::Unmapped {
-                at: root.to_path_buf(),
-                cause,
-            })?;
+        refuse_interior_mount(&records, root)?;
+        let places = place_and_check_overlays(&records, root, standing, mount_at)?;
         let root = root.to_path_buf();
         Ok(Mounted {
             records,
@@ -223,19 +219,30 @@ fn load_records(root: &Path, table: std::io::Result<Vec<u8>>) -> Result<Vec<Reco
     records(&table, MOUNT_RECORDS).map_err(|_| unmapped(Unmapped::Unparsed))
 }
 
-/// Refuse the mount table before any source is judged: no mount point may lie
-/// strictly inside `root` (#1091 ar19, H1), and no overlay record may have an
-/// unparseable option list or a written layer overlapping `root` (#1091 ar20,
-/// H2a).
-fn refuse_table(records: &[Record], root: &Path) -> Result<(), Bound> {
-    refuse_interior_mount(records, root)?;
-    refuse_overlay_layer(records, root)
+/// Place `root` and its chain in `records`, then refuse any overlay record in
+/// `records` whose written layers do not parse, cannot be placed in the table,
+/// overlap `root`, or stand at a place showing `root` or its chain (#1091 ar20
+/// H2a, ar21 H4a).
+fn place_and_check_overlays(
+    records: &[Record],
+    root: &Path,
+    standing: &Path,
+    mount_at: impl FnMut(&Path) -> Contained,
+) -> Result<Places, Bound> {
+    let places =
+        Places::of(root, standing, records, mount_at).map_err(|cause| Bound::Unmapped {
+            at: root.to_path_buf(),
+            cause,
+        })?;
+    refuse_overlay_layer(records, root, &places)?;
+    Ok(places)
 }
 
-/// Refuse the mount table when any overlay record has an unparseable option
-/// list or a written layer (upper or work directory) that is `root`, lies
-/// inside it, or holds it, compared by path component (#1091 ar20, H2a).
-fn refuse_overlay_layer(records: &[Record], root: &Path) -> Result<(), Bound> {
+/// Refuse the mount table when any overlay record has an unparseable written
+/// layer or a written layer (upper or work directory) that overlaps `root`,
+/// cannot be placed in `records`, or stands at a place showing `root` or its
+/// chain (#1091 ar20 H2a, ar21 H4a).
+fn refuse_overlay_layer(records: &[Record], root: &Path, places: &Places) -> Result<(), Bound> {
     for record in records.iter().filter(|record| is_overlay(record)) {
         let unparsed = || Bound::Unmapped {
             at: record.point.clone(),
@@ -245,15 +252,54 @@ fn refuse_overlay_layer(records: &[Record], root: &Path) -> Result<(), Bound> {
             .then(|| written_layers(&record.supers))
             .flatten()
             .ok_or_else(unparsed)?;
-        if let Some(layer) = layers.into_iter().find(|layer| overlapping(layer, root)) {
-            return Err(Bound::OverlayWrite {
-                point: record.point.clone(),
-                layer,
-                root: root.to_path_buf(),
-            });
-        }
+        layers.into_iter().try_for_each(|layer| {
+            judge_overlay_layer(records, &record.point, layer, root, places)
+        })?;
     }
     Ok(())
+}
+
+/// Refuse one written overlay layer when no mount record in `records` holds
+/// it, when its spelling overlaps `root`, or when its placement shows `root`
+/// or its chain (#1091 ar21, H4a). Where placement decides, the refusal names
+/// the spelled layer as the table shows it.
+fn judge_overlay_layer(
+    records: &[Record],
+    point: &Path,
+    layer: PathBuf,
+    root: &Path,
+    places: &Places,
+) -> Result<(), Bound> {
+    let Some(at) = place_at(records, &layer) else {
+        return Err(Bound::Unmapped {
+            at: layer,
+            cause: Unmapped::Unrecorded,
+        });
+    };
+    if overlapping(&layer, root) || places.shows(at.dev, &at.within) {
+        return Err(Bound::OverlayWrite {
+            point: point.to_path_buf(),
+            layer,
+            root: root.to_path_buf(),
+        });
+    }
+    Ok(())
+}
+
+/// Place an absolute path `at` purely from the mount table: the record whose
+/// mount point is `at`'s deepest ancestor by component (where several records
+/// share that point, the last in table order, which is on top), giving that
+/// record's device and its root joined with the way below its mount point
+/// (#1091 ar21, H4).
+pub(in crate::hands) fn place_at(records: &[Record], at: &Path) -> Option<Place> {
+    let (record, below) = records
+        .iter()
+        .filter_map(|record| Some((record, at.strip_prefix(&record.point).ok()?)))
+        .max_by_key(|(record, _)| record.point.components().count())?;
+    Some(Place {
+        dev: record.dev,
+        within: record.root.join(below),
+    })
 }
 
 /// Refuse the mount table when any record's mount point lies strictly inside

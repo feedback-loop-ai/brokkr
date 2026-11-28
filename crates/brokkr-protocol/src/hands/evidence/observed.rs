@@ -22,11 +22,13 @@ pub(in crate::hands) struct Root<'r> {
 }
 
 /// The engine's protected per-user root (`run-states`) as the verdict reads
-/// it: its canonical path and the identity of every standing directory on that
-/// path that holds it, its own included when it stands (#1091 ar20, H2b).
+/// it: its canonical path, the identity of every standing directory on that
+/// path that holds it (its own included when it stands), and its placed
+/// filesystem locations up to `/` (#1091 ar20 H2b, ar21 H4b).
 pub(in crate::hands) struct RunStates<'r> {
     pub(in crate::hands) canonical: &'r Path,
     pub(in crate::hands) holders: &'r BTreeSet<Identity>,
+    pub(in crate::hands) places: &'r crate::hands::sealed::bound::Places,
 }
 
 /// A writable source by its canonical path, and the mount it lies on as

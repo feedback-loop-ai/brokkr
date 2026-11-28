@@ -44,7 +44,7 @@ use crate::broker::Refusal;
 
 /// Linux mount aliases of the protected run-state root (#1091 ar15, H2).
 #[cfg(any(target_os = "linux", test))]
-mod bound;
+pub(super) mod bound;
 #[cfg(target_os = "linux")]
 use bound::confirm as confirm_mounts;
 #[cfg(all(test, target_os = "linux"))]

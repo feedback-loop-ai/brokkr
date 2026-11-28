@@ -202,6 +202,8 @@ impl Protected {
             chain: None,
             exclusion: Exclusion {
                 canonical: canonical.clone(),
+                #[cfg(target_os = "linux")]
+                standing: canonical.clone(),
                 identity: Some(own),
                 holders,
             },
@@ -266,9 +268,20 @@ impl Protected {
     }
 
     /// Judge every mount in the box's reach against the artifact root and the
-    /// engine's protected per-user root under `home` (#1091 ar20, H2b).
+    /// engine's protected per-user root under `home` (#1091 ar20 H2b, ar21 H4b).
     #[cfg(target_os = "linux")]
     fn confirm_mounts(&self, home: &Path) -> Result<(), Unprotected> {
+        self.confirm_mounts_with(home, observed::contained)
+    }
+
+    /// [`Self::confirm_mounts`] with `mount_at` naming the mount of each
+    /// standing directory on `run-states`'s chain (#1091 ar21, H4b).
+    #[cfg(target_os = "linux")]
+    pub(super) fn confirm_mounts_with(
+        &self,
+        home: &Path,
+        mount_at: impl FnMut(&Path) -> observed::Contained,
+    ) -> Result<(), Unprotected> {
         let records = &self.mounts.records;
         let root = observed::Root {
             canonical: &self.mounts.canonical,
@@ -276,9 +289,13 @@ impl Protected {
             holders: &self.exclusion.holders,
         };
         let kept = Exclusion::of(&super::sealed::kept_root(home))?;
+        let places =
+            super::sealed::bound::Places::of(&kept.canonical, &kept.standing, records, mount_at)
+                .map_err(|_| Unprotected::Unmapped(kept.canonical.clone()))?;
         let run_states = observed::RunStates {
             canonical: &kept.canonical,
             holders: &kept.holders,
+            places: &places,
         };
         let facts = observed::observed(records, &root, &self.mounts.sources);
         verdict::reached(records, &root, &run_states, &facts)
@@ -339,6 +356,8 @@ impl Protected {
 #[derive(Debug)]
 pub(super) struct Exclusion {
     canonical: PathBuf,
+    #[cfg(target_os = "linux")]
+    standing: PathBuf,
     identity: Option<Identity>,
     holders: BTreeSet<Identity>,
 }
@@ -366,6 +385,8 @@ impl Exclusion {
         let holders = holders_of(&base)?;
         Ok(Exclusion {
             canonical,
+            #[cfg(target_os = "linux")]
+            standing: base,
             identity,
             holders,
         })

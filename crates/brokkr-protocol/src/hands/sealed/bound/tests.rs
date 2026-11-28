@@ -552,3 +552,95 @@ fn an_overlay_writing_into_run_states_refuses_every_box() {
         Ok(())
     );
 }
+
+/// #1091 ar21, H4a: a written overlay layer is judged by where it stands in
+/// the mount table (deepest ancestor by component, last record on ties), never
+/// solely by its spelling. Aliases of `run-states`, of its descendants, and of
+/// its parent refuse naming the spelled layer as the table shows it; unrelated
+/// binds on the same device and matching paths on another device pass; stacked
+/// records at one mount point follow the top (last) record; and an absolute
+/// layer no record holds refuses as `Unmapped`. Removal control: drop
+/// `places.shows` from `judge_overlay_layer`, and `adv_probe_overlay_through_alias`
+/// is admitted.
+#[test]
+fn an_overlay_written_layer_is_judged_by_its_placement_in_the_table() {
+    let source = Path::new("/srv/view");
+    let root = Path::new(ROOT);
+    let bare = Contained::Mount(1);
+    let check = |table: String| {
+        Mounted::of_table(root, root, Ok(table.into()), |_| bare)
+            .and_then(|mounted| mounted.refuse(source, bare))
+    };
+    let refused = |point: &str, layer: &str| {
+        Err(Bound::OverlayWrite {
+            point: PathBuf::from(point),
+            layer: PathBuf::from(layer),
+            root: PathBuf::from(ROOT),
+        })
+    };
+
+    // Adversarial probe `adv_probe_overlay_through_alias`: PLANTED binds run-states at `/srv/states`.
+    let alias_probe = format!(
+        "{PLANTED}7 1 0:50 / /srv/view/sub rw - overlay overlay rw,lowerdir=/l,upperdir=/srv/states/k/scratch/up,workdir=/srv/states/k/scratch/work\n"
+    );
+    assert_eq!(
+        check(alias_probe),
+        refused("/srv/view/sub", "/srv/states/k/scratch/up")
+    );
+
+    // Correctness variant: bind of a descendant inside run-states at `/mnt/layers/up`.
+    let descendant_table = format!(
+        "{PLANTED}41 1 8:1 {ROOT}/k/up /mnt/layers/up rw,relatime - ext4 /dev/sda1 rw\n7 1 0:50 / /srv/view/sub rw - overlay overlay rw,lowerdir=/l,upperdir=/mnt/layers/up,workdir=/tmp/work\n"
+    );
+    assert_eq!(
+        check(descendant_table),
+        refused("/srv/view/sub", "/mnt/layers/up")
+    );
+
+    // Bind of run-states' parent at `/srv/parent`, upperdir inside run-states through it.
+    let parent_table = format!(
+        "{PLANTED}42 1 8:1 /home/u/.local/state/brokkr /srv/parent rw,relatime - ext4 /dev/sda1 rw\n7 1 0:50 / /srv/view/sub rw - overlay overlay rw,lowerdir=/l,upperdir=/srv/parent/run-states/k/up,workdir=/tmp/work\n"
+    );
+    assert_eq!(
+        check(parent_table),
+        refused("/srv/view/sub", "/srv/parent/run-states/k/up")
+    );
+
+    // Another device (8:2) with matching within (`/data` in PLANTED), and unrelated bind on 8:1 (`/srv/src`).
+    for supers in [
+        "rw,lowerdir=/l,upperdir=/data/up,workdir=/data/work",
+        "rw,lowerdir=/l,upperdir=/srv/src/up,workdir=/srv/src/work",
+    ] {
+        let table = format!("{PLANTED}7 1 0:50 / /srv/view/sub rw - overlay overlay {supers}\n");
+        assert_eq!(check(table), Ok(()), "{supers}");
+    }
+
+    // Stacked records at `/srv/stack`: last record in table order (top) decides.
+    let top_unrelated = format!(
+        "{PLANTED}43 1 8:1 {ROOT} /srv/stack rw,relatime - ext4 /dev/sda1 rw\n44 1 8:1 /home/u/src /srv/stack rw,relatime - ext4 /dev/sda1 rw\n7 1 0:50 / /srv/view/sub rw - overlay overlay rw,lowerdir=/l,upperdir=/srv/stack/k/up,workdir=/tmp/work\n"
+    );
+    assert_eq!(check(top_unrelated), Ok(()));
+
+    let top_alias = format!(
+        "{PLANTED}43 1 8:1 /home/u/src /srv/stack rw,relatime - ext4 /dev/sda1 rw\n44 1 8:1 {ROOT} /srv/stack rw,relatime - ext4 /dev/sda1 rw\n7 1 0:50 / /srv/view/sub rw - overlay overlay rw,lowerdir=/l,upperdir=/srv/stack/k/up,workdir=/tmp/work\n"
+    );
+    assert_eq!(
+        check(top_alias),
+        refused("/srv/view/sub", "/srv/stack/k/up")
+    );
+
+    // An absolute written layer held by no record in the table refuses as Unmapped.
+    let no_root_table = "7 1 0:50 / /srv/view/sub rw - overlay overlay rw,lowerdir=/l,upperdir=/elsewhere/up,workdir=/elsewhere/work\n";
+    let parsed = records(no_root_table.as_bytes(), MOUNT_RECORDS).unwrap();
+    let places = Places {
+        root: place((8, 1), ROOT),
+        chain: Vec::new(),
+    };
+    assert_eq!(
+        refuse_overlay_layer(&parsed, root, &places),
+        Err(Bound::Unmapped {
+            at: PathBuf::from("/elsewhere/up"),
+            cause: Unmapped::Unrecorded,
+        })
+    );
+}

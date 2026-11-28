@@ -958,6 +958,7 @@ struct Observe<'o> {
     layers: &'o [(&'o str, Seen)],
     blocks: &'o [(&'o str, Block)],
     block_exts: &'o [((u32, u32), BlockExt)],
+    run_states_places: Option<&'o super::super::sealed::bound::Places>,
 }
 
 #[cfg(target_os = "linux")]
@@ -968,7 +969,8 @@ impl Observe<'_> {
         let placed = (records.iter())
             .filter(|record| at.starts_with(&record.point))
             .max_by_key(|record| record.point.components().count());
-        named.map_or(Contained::Mount(placed.unwrap().id), |(_, mount)| *mount)
+        let fallback = placed.map_or(Contained::Unnamed, |record| Contained::Mount(record.id));
+        named.map_or(fallback, |(_, mount)| *mount)
     }
 
     /// What the recorded edge sees of the layer `at`.
@@ -1015,9 +1017,19 @@ fn rule(
     };
     let run_states_path = Path::new(RUN_STATES);
     let run_states_holders = run_states_path.ancestors().map(known).collect();
+    let derived_places = observe.run_states_places.is_none().then(|| {
+        super::super::sealed::bound::Places::of(run_states_path, run_states_path, records, |at| {
+            observe.mount(records, at)
+        })
+        .expect("planted table places RUN_STATES")
+    });
     let run_states = RunStates {
         canonical: run_states_path,
         holders: &run_states_holders,
+        places: observe
+            .run_states_places
+            .or(derived_places.as_ref())
+            .unwrap(),
     };
     let sources: Vec<Source> = (sources.iter().map(Path::new))
         .map(|path| Source {
@@ -1948,3 +1960,6 @@ fn a_loop_backed_mount_in_the_judged_set_refuses_as_stacked() {
         BlockExt::Unobserved(bad_kind)
     );
 }
+
+#[cfg(target_os = "linux")]
+mod layers;
