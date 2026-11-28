@@ -876,6 +876,8 @@ fn the_migration_allowances_lower_to_the_inline_lists_they_replace() {
     }
 }
 
+const QWEN4_CHARTER: &str = "charters/qwen4.md";
+
 /// Which seat layout [`qwen4_bundle_tree`] writes for `implement` and `review`.
 enum Qwen4Seats<'a> {
     /// `qwen4-worker` work seat at the given effort and `opus-judge` gate seat.
@@ -891,59 +893,145 @@ enum Qwen4Seats<'a> {
     InlineEffort(&'a str),
 }
 
-/// Construct the common worker and gate seat payloads once so their result
-/// declarations cannot drift across `qwen4-max` tests.
-fn qwen4_seats_json(seats: &Qwen4Seats<'_>) -> (serde_json::Value, serde_json::Value) {
-    const WORK_RESULTS: [&str; 1] = ["pass"];
-    const REVIEW_RESULTS: [&str; 3] = ["clean", "residual", "security-hold"];
+#[derive(Clone, Copy)]
+enum Qwen4Agent<'a> {
+    Worker(&'a str),
+    Judge,
+}
 
-    let default_work = serde_json::json!({
-        "agent": "qwen4-worker",
-        "class": "work",
-        "results": WORK_RESULTS,
-    });
-    let default_gate = serde_json::json!({
-        "agent": "opus-judge",
-        "class": "gate",
-        "results": REVIEW_RESULTS,
-    });
-    match seats {
-        Qwen4Seats::WorkAndGate(_) => (default_work, default_gate),
-        Qwen4Seats::WorkAndPanel(_) => (
-            default_work,
-            serde_json::json!({
-                "results": REVIEW_RESULTS,
-                "aggregate": "review-panel",
-                "panel": {
-                    "correctness": {"agent": "qwen4-worker", "class": "work"},
-                    "security": {"agent": "opus-judge", "class": "work"},
-                },
-            }),
-        ),
-        Qwen4Seats::UntrustedGate(_) => (
-            default_work,
-            serde_json::json!({
-                "agent": "qwen4-worker",
-                "class": "gate",
-                "results": REVIEW_RESULTS,
-            }),
-        ),
-        Qwen4Seats::InlineEffort(inline_effort) => (
-            serde_json::json!({
-                "role": "role.md",
-                "class": "work",
-                "results": WORK_RESULTS,
-                "driver": {
-                    "command": [
-                        "{brokkr}", "driver", "dsh", "--",
-                        "--model", "dashscope/qwen4-max",
-                        "--effort", inline_effort,
-                    ]
-                }
-            }),
-            default_gate,
-        ),
+impl Qwen4Agent<'_> {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Worker(_) => "qwen4-worker",
+            Self::Judge => "opus-judge",
+        }
     }
+
+    fn definition(self) -> serde_json::Value {
+        let (description, model, effort) = match self {
+            Self::Worker(effort) => (
+                "Probes qwen4-max on the shipped dsh adapter.",
+                "qwen4-max",
+                effort,
+            ),
+            Self::Judge => (
+                "Trusted judge standing beside the qwen4-max work seat.",
+                "opus",
+                "high",
+            ),
+        };
+        serde_json::json!({
+            "description": description,
+            "charter": QWEN4_CHARTER,
+            "models": [model],
+            "efforts": {model: effort},
+        })
+    }
+}
+
+enum Qwen4Seat<'a> {
+    Agent(Qwen4Agent<'a>, SeatClass),
+    Panel([(&'static str, Qwen4Agent<'a>); 2]),
+    Inline { role: &'static str, effort: &'a str },
+}
+
+impl Qwen4Seats<'_> {
+    fn seats(&self) -> [Qwen4Seat<'_>; 2] {
+        let worker = |effort| Qwen4Seat::Agent(Qwen4Agent::Worker(effort), SeatClass::Work);
+        let gate = |agent| Qwen4Seat::Agent(agent, SeatClass::Gate);
+        let judge = Qwen4Agent::Judge;
+        match *self {
+            Self::WorkAndGate(effort) => [worker(effort), gate(judge)],
+            Self::WorkAndPanel(effort) => [
+                worker(effort),
+                Qwen4Seat::Panel([
+                    ("correctness", Qwen4Agent::Worker(effort)),
+                    ("security", judge),
+                ]),
+            ],
+            Self::UntrustedGate(effort) => [worker(effort), gate(Qwen4Agent::Worker(effort))],
+            Self::InlineEffort(effort) => [
+                Qwen4Seat::Inline {
+                    role: "role.md",
+                    effort,
+                },
+                gate(judge),
+            ],
+        }
+    }
+}
+
+fn qwen4_seat_json(seat: &Qwen4Seat<'_>, results: &[&str]) -> serde_json::Value {
+    match seat {
+        Qwen4Seat::Agent(agent, class) => {
+            let class = match class {
+                SeatClass::Work => "work",
+                SeatClass::Gate => "gate",
+            };
+            serde_json::json!({"agent": agent.name(), "class": class, "results": results})
+        }
+        Qwen4Seat::Panel(members) => {
+            let panel: BTreeMap<_, _> = members
+                .iter()
+                .map(|(name, agent)| {
+                    (
+                        *name,
+                        serde_json::json!({"agent": agent.name(), "class": "work"}),
+                    )
+                })
+                .collect();
+            serde_json::json!({"results": results, "aggregate": "review-panel", "panel": panel})
+        }
+        Qwen4Seat::Inline { role, effort } => serde_json::json!({
+            "role": role,
+            "class": "work",
+            "results": results,
+            "driver": {
+                "command": [
+                    "{brokkr}", "driver", "dsh", "--",
+                    "--model", "dashscope/qwen4-max",
+                    "--effort", effort,
+                ]
+            }
+        }),
+    }
+}
+
+fn write_qwen4_seat_files<'a>(
+    bundle: &std::path::Path,
+    agents: &std::path::Path,
+    seats: &[Qwen4Seat<'a>],
+) {
+    let mut definitions = BTreeMap::new();
+    let mut reference = |agent: Qwen4Agent<'a>| {
+        definitions.insert(format!("{}.json", agent.name()), agent);
+    };
+    for seat in seats {
+        match seat {
+            Qwen4Seat::Agent(agent, _) => reference(*agent),
+            Qwen4Seat::Panel(members) => members.iter().for_each(|(_, agent)| reference(*agent)),
+            Qwen4Seat::Inline { role, .. } => {
+                std::fs::write(bundle.join(role), "Inline role.\n").unwrap();
+            }
+        }
+    }
+    std::fs::create_dir_all(agents.join("charters")).unwrap();
+    std::fs::write(agents.join(QWEN4_CHARTER), "Probe charter.\n").unwrap();
+    for (name, agent) in &definitions {
+        let bytes = serde_json::to_vec_pretty(&agent.definition()).unwrap();
+        std::fs::write(agents.join(name), bytes).unwrap();
+    }
+    let written: BTreeSet<_> = std::fs::read_dir(agents)
+        .unwrap()
+        .map(|entry| entry.unwrap())
+        .filter(|entry| entry.file_type().unwrap().is_file())
+        .map(|entry| entry.file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(
+        written,
+        definitions.into_keys().collect(),
+        "agent files must match seat references"
+    );
 }
 
 /// Build a minimal two-phase bundle under `root` for exercising `qwen4-max`
@@ -952,45 +1040,10 @@ fn qwen4_seats_json(seats: &Qwen4Seats<'_>) -> (serde_json::Value, serde_json::V
 fn qwen4_bundle_tree(root: &std::path::Path, seats: Qwen4Seats<'_>) -> (PathBuf, PathBuf) {
     let agents = root.join("agents");
     let bundle = root.join("bundle");
-    std::fs::create_dir_all(agents.join("charters")).unwrap();
     std::fs::create_dir_all(&bundle).unwrap();
-    std::fs::write(agents.join("charters/qwen4.md"), "Probe charter.\n").unwrap();
-    if matches!(seats, Qwen4Seats::InlineEffort(_)) {
-        std::fs::write(bundle.join("role.md"), "Inline role.\n").unwrap();
-    }
-    let worker_effort = match seats {
-        Qwen4Seats::WorkAndGate(effort)
-        | Qwen4Seats::WorkAndPanel(effort)
-        | Qwen4Seats::UntrustedGate(effort) => Some(effort),
-        Qwen4Seats::InlineEffort(_) => None,
-    };
-    if let Some(effort) = worker_effort {
-        let worker = serde_json::json!({
-            "description": "Probes qwen4-max on the shipped dsh adapter.",
-            "charter": "charters/qwen4.md",
-            "models": ["qwen4-max"],
-            "efforts": {"qwen4-max": effort},
-        });
-        std::fs::write(
-            agents.join("qwen4-worker.json"),
-            serde_json::to_vec_pretty(&worker).unwrap(),
-        )
-        .unwrap();
-    }
-    if !matches!(seats, Qwen4Seats::UntrustedGate(_)) {
-        let judge = serde_json::json!({
-            "description": "Trusted judge standing beside the qwen4-max work seat.",
-            "charter": "charters/qwen4.md",
-            "models": ["opus"],
-            "efforts": {"opus": "high"},
-        });
-        std::fs::write(
-            agents.join("opus-judge.json"),
-            serde_json::to_vec_pretty(&judge).unwrap(),
-        )
-        .unwrap();
-    }
-    let (work_seat, review_seat) = qwen4_seats_json(&seats);
+    let layout = seats.seats();
+    let [work_seat, review_seat] = &layout;
+    write_qwen4_seat_files(&bundle, &agents, &layout);
     let table = serde_json::json!({
         "phases": ["implement", "review", "done"],
         "initial": "implement",
@@ -1013,8 +1066,8 @@ fn qwen4_bundle_tree(root: &std::path::Path, seats: Qwen4Seats<'_>) -> (PathBuf,
         "description": "Probes qwen4-max compilation against the shipped dsh adapter.",
         "policy": "phase-machine.json",
         "seats": {
-            "implement": work_seat,
-            "review": review_seat,
+            "implement": qwen4_seat_json(work_seat, &["pass"]),
+            "review": qwen4_seat_json(review_seat, &["clean", "residual", "security-hold"]),
         }
     });
     std::fs::write(
