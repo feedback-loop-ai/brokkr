@@ -71,16 +71,14 @@ fn lift_time(raw: Value, seq: i64) -> Result<OffsetDateTime, StoreError> {
     integer_time(raw).ok_or_else(|| QueueRefusal::LiftTime { seq }.into())
 }
 
-fn lift_named(raw: Value, seq: i64) -> Result<String, StoreError> {
-    non_empty_text(raw).ok_or_else(|| QueueRefusal::LiftRow { seq }.into())
-}
-
 fn lift_text(raw: Value, seq: i64) -> Result<String, StoreError> {
     any_text(raw).ok_or_else(|| QueueRefusal::LiftRow { seq }.into())
 }
 
-fn lift_rounds(raw: Value, seq: i64) -> Result<u64, StoreError> {
-    positive_u64(raw).ok_or_else(|| QueueRefusal::LiftRow { seq }.into())
+fn lift_rounds(raw: Value) -> u64 {
+    // SQLite's `lift_rounds_whole` CHECK is judged before decoding; bound by
+    // `queue::judged::tests::v8_ddl_checks_refuse_each_single_row_violation`.
+    positive_u64(raw).expect("SQLite quick_check verified rounds is a positive integer")
 }
 
 /// The seven target fields a lift grant authorizes on a probe start.
@@ -154,17 +152,17 @@ impl RawGrant {
         let seq = self.seq;
         Ok(LiftGrant {
             id: LiftId(seq),
-            command_id: lift_named(self.command_id, seq)?,
-            run_id: lift_named(self.run_id, seq)?,
-            effect_id: lift_named(self.effect_id, seq)?,
+            command_id: lift_text(self.command_id, seq)?,
+            run_id: lift_text(self.run_id, seq)?,
+            effect_id: lift_text(self.effect_id, seq)?,
             site: lift_text(self.site, seq)?,
-            rounds: lift_rounds(self.rounds, seq)?,
-            probe: lift_named(self.probe, seq)?,
-            provider: lift_named(self.provider, seq)?,
-            route: lift_named(self.route, seq)?,
+            rounds: lift_rounds(self.rounds),
+            probe: lift_text(self.probe, seq)?,
+            provider: lift_text(self.provider, seq)?,
+            route: lift_text(self.route, seq)?,
             until_at: lift_time(self.until_at, seq)?,
-            operator: lift_named(self.operator, seq)?,
-            reason: lift_named(self.reason, seq)?,
+            operator: lift_text(self.operator, seq)?,
+            reason: lift_text(self.reason, seq)?,
             recorded_at: lift_time(self.recorded_at, seq)?,
         })
     }

@@ -414,10 +414,6 @@ pub enum QueueRefusal {
     /// spell, named by its `seq` (decision 0106 ruling 3, slice 0106c1).
     #[error("the journal's provider lift probe {seq} records a time it cannot read")]
     LiftProbeTime { seq: i64 },
-    /// A `provider_lift_probes` row whose stored kind this reader cannot read,
-    /// named by its `seq` (decision 0106 ruling 3, slice 0106c1).
-    #[error("the journal's provider lift probe {seq} records a kind it cannot read")]
-    LiftProbeKind { seq: i64 },
     /// A `provider_lift_probes` `'start'` row whose `cleared_through_seq` is
     /// not a whole number between `0` and the highest `provider_cooldowns.seq`
     /// the queue has issued, named by its `seq` (decision 0106 ruling 3, slice

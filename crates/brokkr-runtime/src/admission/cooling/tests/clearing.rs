@@ -325,6 +325,8 @@ fn a_blob_probe_token_refuses_the_pass_and_the_claim() {
     stopped_run(&mut fixture.store, "run-a");
 
     let conn = rusqlite::Connection::open(fixture.root.join("forge.db")).unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     let start_seq: i64 = conn
         .query_row(
             "INSERT INTO provider_lift_probes
@@ -336,11 +338,14 @@ fn a_blob_probe_token_refuses_the_pass_and_the_claim() {
             |r| r.get(0),
         )
         .unwrap();
-    drop(conn);
-    fixture
-        .store
-        .answer_probe(brokkr_store::ProbeStartId(start_seq), t)
+    conn.execute(
+        "INSERT INTO provider_lift_probes (kind, start_seq, answered_at) VALUES ('answer', ?1, ?2)",
+        rusqlite::params![start_seq, t.unix_timestamp()],
+    )
+    .unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
         .unwrap();
+    drop(conn);
 
     assert_pass_and_claim_refuse(
         &mut fixture,
@@ -348,7 +353,7 @@ fn a_blob_probe_token_refuses_the_pass_and_the_claim() {
         &room,
         at(600),
         "blob-probe",
-        |e| matches!(e, AdmissionError::Store(StoreError::Queue(QueueRefusal::LiftProbeRow { seq })) if *seq == start_seq),
+        |e| matches!(e, AdmissionError::Store(StoreError::Queue(QueueRefusal::TableConstraint(v))) if v.table == "provider_lift_probes" && v.seq == Some(start_seq)),
     );
 }
 
@@ -367,7 +372,8 @@ fn an_answer_preceding_its_start_refuses_the_pass_and_the_claim() {
 
     let conn = rusqlite::Connection::open(fixture.root.join("forge.db")).unwrap();
     conn.execute_batch(&format!(
-        "PRAGMA defer_foreign_keys = ON;
+        "PRAGMA ignore_check_constraints = ON;
+         PRAGMA defer_foreign_keys = ON;
          BEGIN;
          INSERT INTO provider_lift_probes (seq, kind, start_seq, answered_at)
          VALUES (1, 'answer', 2, {});
@@ -375,7 +381,8 @@ fn an_answer_preceding_its_start_refuses_the_pass_and_the_claim() {
             (seq, kind, probe, run_id, effect_id, site, rounds, provider, route,
              cleared_through_seq, started_at)
          VALUES (2, 'start', 'p-late', 'run-a', 'eff-1', '', 1, 'beta', 'cloud', 1, {});
-         COMMIT;",
+         COMMIT;
+         PRAGMA ignore_check_constraints = OFF;",
         t.unix_timestamp(),
         (t - Duration::seconds(5)).unix_timestamp(),
     ))
@@ -391,9 +398,8 @@ fn an_answer_preceding_its_start_refuses_the_pass_and_the_claim() {
         |e| {
             matches!(
                 e,
-                AdmissionError::Store(StoreError::Queue(QueueRefusal::LiftProbeAnswerOrder {
-                    seq: 1
-                }))
+                AdmissionError::Store(StoreError::Queue(QueueRefusal::TableConstraint(v)))
+                    if v.table == "provider_lift_probes" && v.seq == Some(1)
             )
         },
     );

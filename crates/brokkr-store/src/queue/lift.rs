@@ -63,43 +63,53 @@ pub(super) const LIFT_ANSWER_INDEX: &str = "provider_lift_probes_answer_once";
 /// and DELETE raise.
 pub(super) const MIGRATION_QUEUE_V8: &str = r#"
 CREATE TABLE IF NOT EXISTS provider_lifts (
-    seq INTEGER PRIMARY KEY,
-    command_id TEXT NOT NULL CONSTRAINT lift_command_named CHECK (length(command_id) > 0),
-    run_id TEXT NOT NULL REFERENCES runs(run_id),
-    effect_id TEXT NOT NULL CONSTRAINT lift_effect_named CHECK (length(effect_id) > 0),
-    site TEXT NOT NULL,
+    seq INTEGER PRIMARY KEY CONSTRAINT lift_seq_positive CHECK (seq >= 1),
+    command_id TEXT NOT NULL CONSTRAINT lift_command_named
+        CHECK (typeof(command_id) = 'text' AND length(command_id) > 0),
+    run_id TEXT NOT NULL REFERENCES runs(run_id) CONSTRAINT lift_run_named
+        CHECK (typeof(run_id) = 'text' AND length(run_id) > 0),
+    effect_id TEXT NOT NULL CONSTRAINT lift_effect_named
+        CHECK (typeof(effect_id) = 'text' AND length(effect_id) > 0),
+    site TEXT NOT NULL CONSTRAINT lift_site_is_text CHECK (typeof(site) = 'text'),
     rounds INTEGER NOT NULL CONSTRAINT lift_rounds_whole
         CHECK (typeof(rounds) = 'integer' AND rounds >= 1),
-    probe TEXT NOT NULL UNIQUE CONSTRAINT lift_probe_named CHECK (length(probe) > 0),
-    provider TEXT NOT NULL CONSTRAINT lift_provider_named CHECK (length(provider) > 0),
-    route TEXT NOT NULL CONSTRAINT lift_route_named CHECK (length(route) > 0),
+    probe TEXT NOT NULL UNIQUE CONSTRAINT lift_probe_named
+        CHECK (typeof(probe) = 'text' AND length(probe) > 0),
+    provider TEXT NOT NULL CONSTRAINT lift_provider_named
+        CHECK (typeof(provider) = 'text' AND length(provider) > 0),
+    route TEXT NOT NULL CONSTRAINT lift_route_named
+        CHECK (typeof(route) = 'text' AND length(route) > 0),
     until_at INTEGER NOT NULL CONSTRAINT lift_until_is_seconds
         CHECK (typeof(until_at) = 'integer'),
-    operator TEXT NOT NULL CONSTRAINT lift_operator_named CHECK (length(operator) > 0),
-    reason TEXT NOT NULL CONSTRAINT lift_reason_named CHECK (length(reason) > 0),
+    operator TEXT NOT NULL CONSTRAINT lift_operator_named
+        CHECK (typeof(operator) = 'text' AND length(operator) > 0),
+    reason TEXT NOT NULL CONSTRAINT lift_reason_named
+        CHECK (typeof(reason) = 'text' AND length(reason) > 0),
     recorded_at INTEGER NOT NULL CONSTRAINT lift_recorded_is_seconds
         CHECK (typeof(recorded_at) = 'integer'),
     UNIQUE (command_id, run_id, effect_id, site, rounds)
 );
 CREATE TABLE IF NOT EXISTS provider_lift_probes (
-    seq INTEGER PRIMARY KEY,
+    seq INTEGER PRIMARY KEY CONSTRAINT lift_probe_seq_positive CHECK (seq >= 1),
     kind TEXT NOT NULL CONSTRAINT lift_probe_kind_named
-        CHECK (kind IN ('start', 'answer')),
+        CHECK (typeof(kind) = 'text' AND kind IN ('start', 'answer')),
     probe TEXT CONSTRAINT lift_probe_token_named
-        CHECK (probe IS NULL OR length(probe) > 0),
+        CHECK (probe IS NULL OR (typeof(probe) = 'text' AND length(probe) > 0)),
     lift INTEGER REFERENCES provider_lifts(seq)
         CONSTRAINT lift_probe_lift_whole
         CHECK (lift IS NULL OR (typeof(lift) = 'integer' AND lift >= 1)),
-    run_id TEXT REFERENCES runs(run_id),
+    run_id TEXT REFERENCES runs(run_id) CONSTRAINT lift_probe_run_named
+        CHECK (run_id IS NULL OR (typeof(run_id) = 'text' AND length(run_id) > 0)),
     effect_id TEXT CONSTRAINT lift_probe_effect_named
-        CHECK (effect_id IS NULL OR length(effect_id) > 0),
-    site TEXT,
+        CHECK (effect_id IS NULL OR (typeof(effect_id) = 'text' AND length(effect_id) > 0)),
+    site TEXT CONSTRAINT lift_probe_site_is_text
+        CHECK (site IS NULL OR typeof(site) = 'text'),
     rounds INTEGER CONSTRAINT lift_probe_rounds_whole
         CHECK (rounds IS NULL OR (typeof(rounds) = 'integer' AND rounds >= 1)),
     provider TEXT CONSTRAINT lift_probe_provider_named
-        CHECK (provider IS NULL OR length(provider) > 0),
+        CHECK (provider IS NULL OR (typeof(provider) = 'text' AND length(provider) > 0)),
     route TEXT CONSTRAINT lift_probe_route_named
-        CHECK (route IS NULL OR length(route) > 0),
+        CHECK (route IS NULL OR (typeof(route) = 'text' AND length(route) > 0)),
     cleared_through_seq INTEGER CONSTRAINT lift_probe_cleared_whole
         CHECK (cleared_through_seq IS NULL
             OR (typeof(cleared_through_seq) = 'integer' AND cleared_through_seq >= 0)),
@@ -110,6 +120,7 @@ CREATE TABLE IF NOT EXISTS provider_lift_probes (
         CHECK (start_seq IS NULL OR (typeof(start_seq) = 'integer' AND start_seq >= 1)),
     answered_at INTEGER CONSTRAINT lift_probe_answered_is_seconds
         CHECK (answered_at IS NULL OR typeof(answered_at) = 'integer'),
+    CONSTRAINT lift_probe_answer_after_start CHECK (start_seq IS NULL OR start_seq < seq),
     CONSTRAINT lift_probe_columns_match_kind CHECK (
         (kind = 'start'
             AND probe IS NOT NULL
@@ -383,7 +394,7 @@ pub(super) fn answer_probe_in(
     let Some(kind) = kind else {
         return Err(QueueRefusal::ProbeNotAStart { seq: start.0 }.into());
     };
-    if !matches!(decode_probe_kind(kind, start.0)?, ProbeKind::Start) {
+    if !matches!(decode_probe_kind(kind), ProbeKind::Start) {
         return Err(QueueRefusal::ProbeNotAStart { seq: start.0 }.into());
     }
     let seq: i64 = tx

@@ -176,6 +176,10 @@ fn a_start_with_a_blob_probe_token_refuses_every_reader() {
     planted_run(&store, "run-b");
     append_cooling(&mut store, "run-b", "claude", "first", at(3600), "held");
 
+    store
+        .conn
+        .execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
     let start_seq: i64 = store
         .conn
         .query_row(
@@ -188,17 +192,25 @@ fn a_start_with_a_blob_probe_token_refuses_every_reader() {
             |r| r.get(0),
         )
         .unwrap();
-    store.answer_probe(ProbeStartId(start_seq), at(10)).unwrap();
+    store.conn.execute(
+        "INSERT INTO provider_lift_probes (kind, start_seq, answered_at) VALUES ('answer', ?1, ?2)",
+        rusqlite::params![start_seq, at(10).unix_timestamp()],
+    ).unwrap();
+    store
+        .conn
+        .execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
 
-    let text =
-        format!("the journal's provider lift probe {start_seq} records a row it cannot read");
-    assert_all_readers_refuse(
-        &mut store,
-        at(60),
-        true,
-        &text,
-        |e| matches!(e, StoreError::Queue(QueueRefusal::LiftProbeRow { seq }) if *seq == start_seq),
+    let text = format!(
+        "the journal's provider_lift_probes row {start_seq} violates CHECK constraint failed in provider_lift_probes"
     );
+    assert_all_readers_refuse(&mut store, at(60), true, &text, |e| {
+        matches!(
+            e,
+            StoreError::Queue(QueueRefusal::TableConstraint(v))
+                if v.table == "provider_lift_probes" && v.seq == Some(start_seq)
+        )
+    });
 }
 
 /// HIGH 2: an `'answer'` row whose `seq` precedes its start's (admitted by
@@ -214,7 +226,8 @@ fn an_answer_preceding_its_start_refuses_every_reader() {
     store
         .conn
         .execute_batch(&format!(
-            "PRAGMA defer_foreign_keys = ON;
+            "PRAGMA ignore_check_constraints = ON;
+             PRAGMA defer_foreign_keys = ON;
              BEGIN;
              INSERT INTO provider_lift_probes (seq, kind, start_seq, answered_at)
              VALUES (1, 'answer', 2, {});
@@ -222,19 +235,62 @@ fn an_answer_preceding_its_start_refuses_every_reader() {
                 (seq, kind, probe, run_id, effect_id, site, rounds, provider, route,
                  cleared_through_seq, started_at)
              VALUES (2, 'start', 'p-late', 'run-a', 'eff', '', 1, 'claude', 'first', 1, {});
-             COMMIT;",
+             COMMIT;
+             PRAGMA ignore_check_constraints = OFF;",
             at(10).unix_timestamp(),
             at(5).unix_timestamp(),
         ))
         .unwrap();
-
-    let text = "the journal's provider lift probe answer 1 does not follow an earlier start";
-    assert_all_readers_refuse(&mut store, at(60), true, text, |e| {
+    let check_text = "the journal's provider_lift_probes row 1 violates CHECK constraint failed in provider_lift_probes";
+    assert_all_readers_refuse(&mut store, at(60), true, check_text, |e| {
         matches!(
             e,
-            StoreError::Queue(QueueRefusal::LiftProbeAnswerOrder { seq: 1 })
+            StoreError::Queue(QueueRefusal::TableConstraint(v))
+                if v.table == "provider_lift_probes" && v.seq == Some(1)
         )
     });
+
+    // An answer with start_seq < seq naming another answer refuses LiftProbeAnswerOrder.
+    let dir2 = tempfile::tempdir().unwrap();
+    let mut store2 = Store::open(&dir2.path().join("forge.db")).unwrap();
+    planted_run(&store2, "run-a");
+    planted_run(&store2, "run-b");
+    append_cooling(&mut store2, "run-b", "claude", "first", at(3600), "held");
+    let s1 = store2
+        .start_probe(
+            &ProbeStart {
+                probe: "p-1",
+                lift: None,
+                run_id: "run-a",
+                effect_id: "eff",
+                site: "",
+                rounds: 1,
+                provider: "claude",
+                route: "first",
+            },
+            at(5),
+        )
+        .unwrap();
+    let a1 = store2.answer_probe(s1.id, at(10)).unwrap();
+    let bad_ans: i64 = store2
+        .conn
+        .query_row(
+            "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
+             VALUES ('answer', ?1, ?2) RETURNING seq",
+            rusqlite::params![a1.0, at(11).unix_timestamp()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let order_text = format!(
+        "the journal's provider lift probe answer {bad_ans} does not follow an earlier start"
+    );
+    assert_all_readers_refuse(
+        &mut store2,
+        at(60),
+        true,
+        &order_text,
+        |e| matches!(e, StoreError::Queue(QueueRefusal::LiftProbeAnswerOrder { seq }) if *seq == bad_ans),
+    );
 }
 
 /// HIGH 4: decreasing `cleared_through_seq` across `'start'` rows in `seq`
@@ -488,43 +544,17 @@ fn a_start_with_malformed_columns_or_answer_fields_refuses_every_reader() {
         planted_run(&store, "run-a");
         planted_run(&store, "run-b");
         append_cooling(&mut store, "run-b", "claude", "first", at(3600), "held");
-        let is_blob = matches!(&bad, Value::Blob(_));
         let seq = plant_probe_override(&store, start_defaults(), col, bad);
-        if is_blob {
-            let text =
-                format!("the journal's provider lift probe {seq} records a row it cannot read");
-            assert_all_readers_refuse(
-                &mut store,
-                at(60),
-                true,
-                &text,
-                |e| matches!(e, StoreError::Queue(QueueRefusal::LiftProbeRow { seq: got }) if *got == seq),
-            );
-        } else if col == "run_id" {
-            let text = format!(
-                "the journal's provider_lift_probes row {seq} violates foreign key to runs"
-            );
-            assert_all_readers_refuse(&mut store, at(60), true, &text, |e| {
-                matches!(
-                    e,
-                    StoreError::Queue(QueueRefusal::TableConstraint(v))
-                        if v.table == "provider_lift_probes"
-                            && v.constraint == "foreign key to runs"
-                            && v.seq == Some(seq)
-                )
-            });
-        } else {
-            let text = format!(
-                "the journal's provider_lift_probes row {seq} violates CHECK constraint failed in provider_lift_probes"
-            );
-            assert_all_readers_refuse(&mut store, at(60), true, &text, |e| {
-                matches!(
-                    e,
-                    StoreError::Queue(QueueRefusal::TableConstraint(v))
-                        if v.table == "provider_lift_probes" && v.seq == Some(seq)
-                )
-            });
-        }
+        let text = format!(
+            "the journal's provider_lift_probes row {seq} violates CHECK constraint failed in provider_lift_probes"
+        );
+        assert_all_readers_refuse(&mut store, at(60), true, &text, |e| {
+            matches!(
+                e,
+                StoreError::Queue(QueueRefusal::TableConstraint(v))
+                    if v.table == "provider_lift_probes" && v.seq == Some(seq)
+            )
+        });
     }
 }
 

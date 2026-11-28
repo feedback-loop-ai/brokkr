@@ -329,7 +329,12 @@ fn ghost_run_start_and_grant_refuse_every_reader() {
             .answer_probe(ProbeStartId(start_seq), at(20))
             .unwrap_err()
     ));
+}
 
+/// HIGH 1 (ghost-run grant): a grant naming a missing run refuses
+/// `unconsumed_lifts`, `start_probe`, and every in-force reader.
+#[test]
+fn ghost_run_grant_refuses_every_reader() {
     let dir2 = tempfile::tempdir().unwrap();
     let mut store2 = Store::open(&dir2.path().join("forge.db")).unwrap();
     planted_run(&store2, "run-a");
@@ -620,9 +625,10 @@ fn altered_check_extra_trigger_and_missing_index_refuse_every_reader() {
     let mut store3 = Store::open(&dir3.path().join("forge.db")).unwrap();
     planted_run(&store3, "run-a");
     let one_check_changed = MIGRATION_QUEUE_V8.replace(
-        "CONSTRAINT lift_operator_named CHECK (length(operator) > 0)",
-        "CONSTRAINT lift_operator_named CHECK (length(operator) >= 0)",
+        "CHECK (typeof(operator) = 'text' AND length(operator) > 0)",
+        "CHECK (typeof(operator) = 'text' AND length(operator) >= 0)",
     );
+    assert_ne!(one_check_changed, MIGRATION_QUEUE_V8);
     store3
         .conn
         .execute_batch(&format!(
@@ -752,4 +758,106 @@ fn schema_drift_and_constraint_display_and_value_ref_helpers() {
     assert_eq!(bad_opt_text, None);
     assert_eq!(bad_opt_i64, None);
     assert_eq!(bad_i64, None);
+}
+
+/// V (HIGH 4 lift half + single-row DDL facts): every new CHECK in v8 refuses
+/// its violating row directly at INSERT and through S when bypassed, while a
+/// fresh v8 store admits `cleared_through_seq = 0` and all valid rows.
+#[test]
+fn v8_ddl_checks_refuse_each_single_row_violation() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    planted_run(&store, "run-a");
+    let zero_snap = store
+        .start_probe(
+            &ProbeStart {
+                probe: "p-zero",
+                lift: None,
+                run_id: "run-a",
+                effect_id: "eff",
+                site: "",
+                rounds: 1,
+                provider: "claude",
+                route: "first",
+            },
+            at(1),
+        )
+        .unwrap();
+    assert_eq!(zero_snap.cleared_through_seq, 0);
+    store.answer_probe(zero_snap.id, at(2)).unwrap();
+    assert_eq!(store.cooldowns_in_force(at(10)).unwrap(), vec![]);
+
+    let lift_cases: [(&str, &str); 10] = [
+        ("seq_zero", "INSERT INTO provider_lifts (seq, command_id, run_id, effect_id, site, rounds, probe, provider, route, until_at, operator, reason, recorded_at) VALUES (0, 'c', 'run-a', 'e', '', 1, 't', 'claude', 'first', 100, 'op', 'why', 50)"),
+        ("blob_command", "INSERT INTO provider_lifts (command_id, run_id, effect_id, site, rounds, probe, provider, route, until_at, operator, reason, recorded_at) VALUES (X'63', 'run-a', 'e', '', 1, 't', 'claude', 'first', 100, 'op', 'why', 50)"),
+        ("blob_run", "INSERT INTO provider_lifts (command_id, run_id, effect_id, site, rounds, probe, provider, route, until_at, operator, reason, recorded_at) VALUES ('c', X'72756e2d61', 'e', '', 1, 't', 'claude', 'first', 100, 'op', 'why', 50)"),
+        ("blob_effect", "INSERT INTO provider_lifts (command_id, run_id, effect_id, site, rounds, probe, provider, route, until_at, operator, reason, recorded_at) VALUES ('c', 'run-a', X'65', '', 1, 't', 'claude', 'first', 100, 'op', 'why', 50)"),
+        ("blob_site", "INSERT INTO provider_lifts (command_id, run_id, effect_id, site, rounds, probe, provider, route, until_at, operator, reason, recorded_at) VALUES ('c', 'run-a', 'e', X'73', 1, 't', 'claude', 'first', 100, 'op', 'why', 50)"),
+        ("blob_probe", "INSERT INTO provider_lifts (command_id, run_id, effect_id, site, rounds, probe, provider, route, until_at, operator, reason, recorded_at) VALUES ('c', 'run-a', 'e', '', 1, X'74', 'claude', 'first', 100, 'op', 'why', 50)"),
+        ("blob_provider", "INSERT INTO provider_lifts (command_id, run_id, effect_id, site, rounds, probe, provider, route, until_at, operator, reason, recorded_at) VALUES ('c', 'run-a', 'e', '', 1, 't', X'63', 'first', 100, 'op', 'why', 50)"),
+        ("blob_route", "INSERT INTO provider_lifts (command_id, run_id, effect_id, site, rounds, probe, provider, route, until_at, operator, reason, recorded_at) VALUES ('c', 'run-a', 'e', '', 1, 't', 'claude', X'66', 100, 'op', 'why', 50)"),
+        ("blob_operator", "INSERT INTO provider_lifts (command_id, run_id, effect_id, site, rounds, probe, provider, route, until_at, operator, reason, recorded_at) VALUES ('c', 'run-a', 'e', '', 1, 't', 'claude', 'first', 100, X'6f', 'why', 50)"),
+        ("blob_reason", "INSERT INTO provider_lifts (command_id, run_id, effect_id, site, rounds, probe, provider, route, until_at, operator, reason, recorded_at) VALUES ('c', 'run-a', 'e', '', 1, 't', 'claude', 'first', 100, 'op', X'77', 50)"),
+    ];
+    for (label, sql) in lift_cases {
+        let d = tempfile::tempdir().unwrap();
+        let mut st = Store::open(&d.path().join("forge.db")).unwrap();
+        planted_run(&st, "run-a");
+        assert!(
+            st.conn.execute(sql, []).is_err(),
+            "{label}: DDL must refuse"
+        );
+        st.conn
+            .execute_batch(&format!(
+                "PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON; {sql};
+             PRAGMA ignore_check_constraints = OFF; PRAGMA foreign_keys = ON;"
+            ))
+            .unwrap();
+        let want_seq = if label == "seq_zero" { 0 } else { 1 };
+        assert_in_force_readers_refuse(
+            &mut st,
+            at(60),
+            true,
+            |e| matches!(e, StoreError::Queue(QueueRefusal::TableConstraint(v)) if v.table == LIFT_TABLE && v.seq == Some(want_seq)),
+        );
+    }
+}
+
+/// V (probes half): every new v8 CHECK on `provider_lift_probes` refuses
+/// at INSERT and through S when bypassed.
+#[test]
+fn v8_probe_ddl_checks_refuse_each_single_row_violation() {
+    let probe_cases: [(&str, &str, i64); 10] = [
+        ("seq_zero", "INSERT INTO provider_lift_probes (seq, kind, probe, run_id, effect_id, site, rounds, provider, route, cleared_through_seq, started_at) VALUES (0, 'start', 'p', 'run-a', 'e', '', 1, 'claude', 'first', 0, 50)", 0),
+        ("blob_kind", "INSERT INTO provider_lift_probes (kind, probe, run_id, effect_id, site, rounds, provider, route, cleared_through_seq, started_at) VALUES (X'7374617274', 'p', 'run-a', 'e', '', 1, 'claude', 'first', 0, 50)", 1),
+        ("blob_probe", "INSERT INTO provider_lift_probes (kind, probe, run_id, effect_id, site, rounds, provider, route, cleared_through_seq, started_at) VALUES ('start', X'70', 'run-a', 'e', '', 1, 'claude', 'first', 0, 50)", 1),
+        ("blob_run", "INSERT INTO provider_lift_probes (kind, probe, run_id, effect_id, site, rounds, provider, route, cleared_through_seq, started_at) VALUES ('start', 'p', X'72756e2d61', 'e', '', 1, 'claude', 'first', 0, 50)", 1),
+        ("blob_effect", "INSERT INTO provider_lift_probes (kind, probe, run_id, effect_id, site, rounds, provider, route, cleared_through_seq, started_at) VALUES ('start', 'p', 'run-a', X'65', '', 1, 'claude', 'first', 0, 50)", 1),
+        ("blob_site", "INSERT INTO provider_lift_probes (kind, probe, run_id, effect_id, site, rounds, provider, route, cleared_through_seq, started_at) VALUES ('start', 'p', 'run-a', 'e', X'73', 1, 'claude', 'first', 0, 50)", 1),
+        ("blob_provider", "INSERT INTO provider_lift_probes (kind, probe, run_id, effect_id, site, rounds, provider, route, cleared_through_seq, started_at) VALUES ('start', 'p', 'run-a', 'e', '', 1, X'63', 'first', 0, 50)", 1),
+        ("blob_route", "INSERT INTO provider_lift_probes (kind, probe, run_id, effect_id, site, rounds, provider, route, cleared_through_seq, started_at) VALUES ('start', 'p', 'run-a', 'e', '', 1, 'claude', X'66', 0, 50)", 1),
+        ("answer_self", "INSERT INTO provider_lift_probes (seq, kind, start_seq, answered_at) VALUES (1, 'answer', 1, 50)", 1),
+        ("answer_future", "INSERT INTO provider_lift_probes (seq, kind, start_seq, answered_at) VALUES (1, 'answer', 2, 50)", 1),
+    ];
+    for (label, sql, want_seq) in probe_cases {
+        let d = tempfile::tempdir().unwrap();
+        let mut st = Store::open(&d.path().join("forge.db")).unwrap();
+        planted_run(&st, "run-a");
+        assert!(
+            st.conn.execute(sql, []).is_err(),
+            "{label}: DDL must refuse"
+        );
+        st.conn
+            .execute_batch(&format!(
+                "PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON; {sql};
+             PRAGMA ignore_check_constraints = OFF; PRAGMA foreign_keys = ON;"
+            ))
+            .unwrap();
+        assert_in_force_readers_refuse(
+            &mut st,
+            at(60),
+            true,
+            |e| matches!(e, StoreError::Queue(QueueRefusal::TableConstraint(v)) if v.table == LIFT_PROBE_TABLE && v.seq == Some(want_seq)),
+        );
+    }
 }

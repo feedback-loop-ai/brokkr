@@ -110,18 +110,45 @@ pub(super) const LIFT_NOT_NULLS: &[&str] = &[
 ];
 
 pub(super) const LIFT_CHECKS: &[(&str, &str)] = &[
-    ("lift_command_named", "length(command_id) > 0"),
-    ("lift_effect_named", "length(effect_id) > 0"),
+    ("lift_seq_positive", "seq >= 1"),
+    (
+        "lift_command_named",
+        "typeof(command_id) = 'text' AND length(command_id) > 0",
+    ),
+    (
+        "lift_run_named",
+        "typeof(run_id) = 'text' AND length(run_id) > 0",
+    ),
+    (
+        "lift_effect_named",
+        "typeof(effect_id) = 'text' AND length(effect_id) > 0",
+    ),
+    ("lift_site_is_text", "typeof(site) = 'text'"),
     (
         "lift_rounds_whole",
         "typeof(rounds) = 'integer' AND rounds >= 1",
     ),
-    ("lift_probe_named", "length(probe) > 0"),
-    ("lift_provider_named", "length(provider) > 0"),
-    ("lift_route_named", "length(route) > 0"),
+    (
+        "lift_probe_named",
+        "typeof(probe) = 'text' AND length(probe) > 0",
+    ),
+    (
+        "lift_provider_named",
+        "typeof(provider) = 'text' AND length(provider) > 0",
+    ),
+    (
+        "lift_route_named",
+        "typeof(route) = 'text' AND length(route) > 0",
+    ),
     ("lift_until_is_seconds", "typeof(until_at) = 'integer'"),
-    ("lift_operator_named", "length(operator) > 0"),
-    ("lift_reason_named", "length(reason) > 0"),
+    (
+        "lift_operator_named",
+        "typeof(operator) = 'text' AND length(operator) > 0",
+    ),
+    (
+        "lift_reason_named",
+        "typeof(reason) = 'text' AND length(reason) > 0",
+    ),
     (
         "lift_recorded_is_seconds",
         "typeof(recorded_at) = 'integer'",
@@ -131,49 +158,22 @@ pub(super) const LIFT_CHECKS: &[(&str, &str)] = &[
 pub(super) const PROBE_NOT_NULLS: &[&str] = &["kind"];
 
 pub(super) const PROBE_CHECKS: &[(&str, &str)] = &[
-    ("lift_probe_kind_named", "kind IN ('start', 'answer')"),
-    (
-        "lift_probe_token_named",
-        "probe IS NULL OR length(probe) > 0",
-    ),
-    (
-        "lift_probe_lift_whole",
-        "lift IS NULL OR (typeof(lift) = 'integer' AND lift >= 1)",
-    ),
-    (
-        "lift_probe_effect_named",
-        "effect_id IS NULL OR length(effect_id) > 0",
-    ),
-    (
-        "lift_probe_rounds_whole",
-        "rounds IS NULL OR (typeof(rounds) = 'integer' AND rounds >= 1)",
-    ),
-    (
-        "lift_probe_provider_named",
-        "provider IS NULL OR length(provider) > 0",
-    ),
-    (
-        "lift_probe_route_named",
-        "route IS NULL OR length(route) > 0",
-    ),
-    (
-        "lift_probe_cleared_whole",
-        "cleared_through_seq IS NULL OR (typeof(cleared_through_seq) = 'integer' AND cleared_through_seq >= 0)",
-    ),
-    (
-        "lift_probe_started_is_seconds",
-        "started_at IS NULL OR typeof(started_at) = 'integer'",
-    ),
-    (
-        "lift_probe_start_seq_whole",
-        "start_seq IS NULL OR (typeof(start_seq) = 'integer' AND start_seq >= 1)",
-    ),
-    (
-        "lift_probe_answered_is_seconds",
-        "answered_at IS NULL OR typeof(answered_at) = 'integer'",
-    ),
-    (
-        "lift_probe_columns_match_kind",
+    ("lift_probe_seq_positive", "seq >= 1"),
+    ("lift_probe_kind_named", "typeof(kind) = 'text' AND kind IN ('start', 'answer')"),
+    ("lift_probe_token_named", "probe IS NULL OR (typeof(probe) = 'text' AND length(probe) > 0)"),
+    ("lift_probe_lift_whole", "lift IS NULL OR (typeof(lift) = 'integer' AND lift >= 1)"),
+    ("lift_probe_run_named", "run_id IS NULL OR (typeof(run_id) = 'text' AND length(run_id) > 0)"),
+    ("lift_probe_effect_named", "effect_id IS NULL OR (typeof(effect_id) = 'text' AND length(effect_id) > 0)"),
+    ("lift_probe_site_is_text", "site IS NULL OR typeof(site) = 'text'"),
+    ("lift_probe_rounds_whole", "rounds IS NULL OR (typeof(rounds) = 'integer' AND rounds >= 1)"),
+    ("lift_probe_provider_named", "provider IS NULL OR (typeof(provider) = 'text' AND length(provider) > 0)"),
+    ("lift_probe_route_named", "route IS NULL OR (typeof(route) = 'text' AND length(route) > 0)"),
+    ("lift_probe_cleared_whole", "cleared_through_seq IS NULL OR (typeof(cleared_through_seq) = 'integer' AND cleared_through_seq >= 0)"),
+    ("lift_probe_started_is_seconds", "started_at IS NULL OR typeof(started_at) = 'integer'"),
+    ("lift_probe_start_seq_whole", "start_seq IS NULL OR (typeof(start_seq) = 'integer' AND start_seq >= 1)"),
+    ("lift_probe_answered_is_seconds", "answered_at IS NULL OR typeof(answered_at) = 'integer'"),
+    ("lift_probe_answer_after_start", "start_seq IS NULL OR start_seq < seq"),
+    ("lift_probe_columns_match_kind",
         "(kind = 'start' AND probe IS NOT NULL AND run_id IS NOT NULL AND effect_id IS NOT NULL AND site IS NOT NULL AND rounds IS NOT NULL AND provider IS NOT NULL AND route IS NOT NULL AND cleared_through_seq IS NOT NULL AND started_at IS NOT NULL AND start_seq IS NULL AND answered_at IS NULL) OR (kind = 'answer' AND probe IS NULL AND lift IS NULL AND run_id IS NULL AND effect_id IS NULL AND site IS NULL AND rounds IS NULL AND provider IS NULL AND route IS NULL AND cleared_through_seq IS NULL AND started_at IS NULL AND start_seq IS NOT NULL AND answered_at IS NOT NULL)",
     ),
 ];

@@ -212,23 +212,15 @@ fn every_grant_column_refuses_wrong_storage_class_or_check_by_name() {
         planted_run(&store, "run-a");
         let seq = plant_grant_override(&store, col, bad);
 
-        let expect_constraint = label.ends_with("_empty") || col == "run_id";
         let check = |err: &StoreError, ctx: &str| {
-            if expect_constraint {
-                assert!(
-                    matches!(
-                        err,
-                        StoreError::Queue(QueueRefusal::TableConstraint(v))
-                            if v.table == "provider_lifts" && v.seq == Some(seq)
-                    ),
-                    "{label} {ctx}: {err:?}"
-                );
-            } else {
-                assert!(
-                    matches!(err, StoreError::Queue(QueueRefusal::LiftRow { seq: got }) if *got == seq),
-                    "{label} {ctx}: {err:?}"
-                );
-            }
+            assert!(
+                matches!(
+                    err,
+                    StoreError::Queue(QueueRefusal::TableConstraint(v))
+                        if v.table == "provider_lifts" && v.seq == Some(seq)
+                ),
+                "{label} {ctx}: {err:?}"
+            );
         };
         let err = store.start_probe(&start_for(seq), at(10)).unwrap_err();
         check(&err, "start_probe");

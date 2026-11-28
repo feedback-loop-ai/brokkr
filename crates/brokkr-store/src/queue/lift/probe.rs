@@ -26,7 +26,7 @@ use rusqlite::{Connection, Row};
 use time::OffsetDateTime;
 
 use super::grant::{
-    any_text, cell, grant_matches_start, integer_time, non_empty_text, positive_i64, positive_u64,
+    any_text, cell, grant_matches_start, integer_time, positive_i64, positive_u64,
     read_grant_by_id, StartTarget,
 };
 use super::LiftId;
@@ -54,13 +54,13 @@ pub(super) enum ProbeKind {
     Answer,
 }
 
-/// Decode `provider_lift_probes.kind` strictly by SQLite storage class and
-/// vocabulary, refusing any non-TEXT or unknown value as `LiftProbeKind { seq }`.
-pub(super) fn decode_probe_kind(raw: Value, seq: i64) -> Result<ProbeKind, StoreError> {
+/// Decode `provider_lift_probes.kind` after SQLite's `lift_probe_kind_named`
+/// CHECK verified `typeof(kind) = 'text' AND kind IN ('start', 'answer')`
+/// (bound by `queue::judged::tests::v8_ddl_checks_refuse_each_single_row_violation`).
+pub(super) fn decode_probe_kind(raw: Value) -> ProbeKind {
     match raw {
-        Value::Text(kind) if kind == "start" => Ok(ProbeKind::Start),
-        Value::Text(kind) if kind == "answer" => Ok(ProbeKind::Answer),
-        _ => Err(QueueRefusal::LiftProbeKind { seq }.into()),
+        Value::Text(kind) if kind == "start" => ProbeKind::Start,
+        _ => ProbeKind::Answer,
     }
 }
 
@@ -68,39 +68,27 @@ fn probe_time(raw: Value, seq: i64) -> Result<OffsetDateTime, StoreError> {
     integer_time(raw).ok_or_else(|| QueueRefusal::LiftProbeTime { seq }.into())
 }
 
-fn probe_named(raw: Value, seq: i64) -> Result<String, StoreError> {
-    non_empty_text(raw).ok_or_else(|| QueueRefusal::LiftProbeRow { seq }.into())
-}
-
 fn probe_text(raw: Value, seq: i64) -> Result<String, StoreError> {
     any_text(raw).ok_or_else(|| QueueRefusal::LiftProbeRow { seq }.into())
 }
 
-fn probe_rounds(raw: Value, seq: i64) -> Result<u64, StoreError> {
-    positive_u64(raw).ok_or_else(|| QueueRefusal::LiftProbeRow { seq }.into())
-}
-
-fn probe_optional_lift(raw: Value, seq: i64) -> Result<Option<LiftId>, StoreError> {
+fn probe_optional_lift(raw: Value) -> Option<LiftId> {
     match raw {
-        Value::Null => Ok(None),
-        other => positive_i64(other)
-            .map(|id| Some(LiftId(id)))
-            .ok_or_else(|| QueueRefusal::LiftProbeRow { seq }.into()),
+        Value::Null => None,
+        other => Some(LiftId(
+            positive_i64(other).expect("SQLite quick_check verified lift is a positive integer"),
+        )),
     }
 }
 
 fn probe_snapshot(raw: Value, max_cooldown_seq: i64, seq: i64) -> Result<i64, StoreError> {
-    match raw {
-        Value::Integer(n) if (0..=max_cooldown_seq).contains(&n) => Ok(n),
-        _ => Err(QueueRefusal::LiftProbeSnapshot { seq }.into()),
-    }
-}
-
-fn require_nulls(values: &[Value], seq: i64) -> Result<(), StoreError> {
-    if values.iter().all(|value| *value == Value::Null) {
-        Ok(())
+    let Value::Integer(n) = raw else {
+        return Err(QueueRefusal::LiftProbeSnapshot { seq }.into());
+    };
+    if n <= max_cooldown_seq {
+        Ok(n)
     } else {
-        Err(QueueRefusal::LiftProbeRow { seq }.into())
+        Err(QueueRefusal::LiftProbeSnapshot { seq }.into())
     }
 }
 
@@ -168,7 +156,7 @@ impl RawProbe {
 
     fn decode(mut self) -> Result<DecodedProbe, StoreError> {
         let kind = std::mem::replace(&mut self.kind, Value::Null);
-        match decode_probe_kind(kind, self.seq)? {
+        match decode_probe_kind(kind) {
             ProbeKind::Start => decode_start(self).map(DecodedProbe::Start),
             ProbeKind::Answer => decode_answer(self).map(DecodedProbe::Answer),
         }
@@ -179,17 +167,17 @@ fn decode_start(raw: RawProbe) -> Result<DecodedStart, StoreError> {
     let seq = raw.seq;
     probe_time(raw.started_at, seq)?;
     let cleared_through_seq = probe_snapshot(raw.cleared_through_seq, raw.max_cooldown_seq, seq)?;
-    require_nulls(&[raw.start_seq, raw.answered_at], seq)?;
     Ok(DecodedStart {
         seq,
-        probe: probe_named(raw.probe, seq)?,
-        lift: probe_optional_lift(raw.lift, seq)?,
-        run_id: probe_named(raw.run_id, seq)?,
-        effect_id: probe_named(raw.effect_id, seq)?,
+        probe: probe_text(raw.probe, seq)?,
+        lift: probe_optional_lift(raw.lift),
+        run_id: probe_text(raw.run_id, seq)?,
+        effect_id: probe_text(raw.effect_id, seq)?,
         site: probe_text(raw.site, seq)?,
-        rounds: probe_rounds(raw.rounds, seq)?,
-        provider: probe_named(raw.provider, seq)?,
-        route: probe_named(raw.route, seq)?,
+        rounds: positive_u64(raw.rounds)
+            .expect("SQLite quick_check verified rounds is a positive integer"),
+        provider: probe_text(raw.provider, seq)?,
+        route: probe_text(raw.route, seq)?,
         cleared_through_seq,
     })
 }
@@ -197,22 +185,8 @@ fn decode_start(raw: RawProbe) -> Result<DecodedStart, StoreError> {
 fn decode_answer(raw: RawProbe) -> Result<DecodedAnswer, StoreError> {
     let seq = raw.seq;
     probe_time(raw.answered_at, seq)?;
-    let start_seq = positive_i64(raw.start_seq).ok_or(QueueRefusal::LiftProbeRow { seq })?;
-    require_nulls(
-        &[
-            raw.probe,
-            raw.lift,
-            raw.run_id,
-            raw.effect_id,
-            raw.site,
-            raw.rounds,
-            raw.provider,
-            raw.route,
-            raw.cleared_through_seq,
-            raw.started_at,
-        ],
-        seq,
-    )?;
+    let start_seq = positive_i64(raw.start_seq)
+        .expect("SQLite quick_check verified start_seq is a positive integer");
     Ok(DecodedAnswer { seq, start_seq })
 }
 
