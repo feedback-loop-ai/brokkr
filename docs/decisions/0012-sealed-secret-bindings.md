@@ -195,3 +195,21 @@ masked the first and left the second's other bytes readable.
 3. **The guard sees what the masker would.** The final guard refuses
    bytes holding a bound value whose start an earlier match covers, as it
    refuses any other occurrence.
+
+## Addendum (2026-11-29, #1461)
+
+Status: accepted (operator, 2026-11-29, #1461 comment 7246536428: "all sounds good, much better than now")
+
+Layer 2 originally defaulted to a single workspace-local store (`.forge/secrets.env`, later `.brokkr/state/secrets.env` under decision 0083). On a host running several repositories, operators either copied keys into every workspace or left provider keys in the launching shell's ambient environment. This addendum amends layer 2 and pins how a run selects and keeps its store, under rulings A–C:
+
+- **Host store place and modes (ruling A).** One machine-wide host store lives at `secrets.env` beside `host.json` in `$XDG_CONFIG_HOME/brokkr`, else `$HOME/.config/brokkr` (`places::host_secrets` / `places::host_secrets_here`). Any directory Brokkr creates for the host store is created with mode `0700`, applied only to directories it creates (an existing parent such as `~/.config` or an existing `brokkr/` keeps its mode). The file itself is created with mode `0600` through the existing atomic `store_set`, and any store wider than `0600` is refused naming its path.
+- **One whole store per run (ruling B).** Layer 2's default is resolved through one shared resolver in strict order:
+  1. `--secrets-file` (reason: `flag`);
+  2. the workspace store (`.brokkr/state/secrets.env` or `<workdir>/.forge/secrets.env`) if that file exists (reason: `workspace`);
+  3. the host store if that file exists (reason: `host`);
+  4. today's workspace spelling when neither file exists (reason: `default`).
+
+  Each run, `brokkr system secrets`, `brokkr system probe harness` and `brokkr doctor` use this one resolver. There is no per-name fallthrough between stores: a workspace store that exists wins whole even when it lacks a name the host store holds. Under U8h rulings 17 and 18, a run resolves its store once, seat inputs name that canonical place, and a boxed seat's reach seals it even when the host store stands outside the workdir and the run-local folder.
+- **Managing the host store (`--host`).** `brokkr system secrets set|list|remove` accept `--host` (conflicting with `--secrets-file`) to target the host store directly. `set --host` creates missing configuration directories `0700` and writes the file `0600` from stdin. Without `--host` or `--secrets-file`, the secrets verbs use ruling B's resolver and `set` prints the store path and reason (`flag`, `workspace`, `host`, or `default`) — names only, never a value.
+- **Explicit route declarations unchanged (ruling C).** An agent or seat still declares its route's credential explicitly; nothing binds implicitly, and decision 0040 ruling 4 is unchanged. `brokkr doctor` names the resolved store and why, then reports per route whether both halves (store membership and a declaring seat) bind the credential or the ambient environment supplies it.
+- **A run keeps the store it started with.** A run records its resolved store place in `run/started` (`secrets_store`). Continuations (`brokkr resume --run`, `brokkr queue dispatch drive`, and `brokkr runs operator retry --run --member`) re-resolve the store through the same resolver and refuse with a typed error (`LaunchError::SecretsStoreChanged`) naming both places if the order would now pick a different store (for example, if the host store or workspace store was created in between). An operator who needs to continue an older run passes `--secrets-file <started-store>` explicitly; nothing switches stores silently.

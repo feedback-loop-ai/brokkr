@@ -136,8 +136,9 @@ pub(super) struct DoctorArgs {
     #[arg(long)]
     pub(super) db: Option<PathBuf>,
     /// Operator-side secrets store, so doctor can say which declared
-    /// credentials a route is taking from the ambient environment
-    /// instead (default .brokkr/state/secrets.env, else .forge/secrets.env).
+    /// credentials a route binds or takes from the ambient environment
+    /// (default: workspace store if it exists, else host store if it exists,
+    /// else .brokkr/state/secrets.env or .forge/secrets.env).
     #[arg(long)]
     pub(super) secrets_file: Option<PathBuf>,
 }
@@ -173,7 +174,8 @@ pub(super) struct DeliveryArgs {
     #[arg(long)]
     pub(super) recipes_dir: Option<PathBuf>,
     /// Operator-side secrets store for seats with declared bindings
-    /// (default .brokkr/state/secrets.env, or <workdir>/.forge/secrets.env).
+    /// (default: workspace store if it exists, else host store if it exists,
+    /// else .brokkr/state/secrets.env or <workdir>/.forge/secrets.env).
     #[arg(long)]
     pub(super) secrets_file: Option<PathBuf>,
 }
@@ -737,7 +739,7 @@ pub(super) struct ProbeHarnessArgs {
     /// this file. Its content is never read. Repeatable.
     #[arg(long = "credential-file")]
     pub(super) credential_files: Vec<String>,
-    /// The secrets store each `--credential` is read from (default .brokkr/state/secrets.env, or a library's .forge/secrets.env).
+    /// The secrets store each `--credential` is read from (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or .forge/secrets.env).
     #[arg(long)]
     pub(super) secrets_file: Option<PathBuf>,
     /// The directory holding the adapter files `--adapter` names (default .brokkr/adapters, else adapters).
