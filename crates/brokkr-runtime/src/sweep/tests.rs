@@ -1774,15 +1774,7 @@ fn a_root_that_cannot_be_canonicalized_is_kept() {
     let looped = fixture.tmp.join("loop");
     std::os::unix::fs::symlink(&looped, &looped).unwrap();
     let root = looped.join("scratch");
-    let conn = rusqlite::Connection::open(fixture.store.path()).unwrap();
-    conn.execute_batch("PRAGMA ignore_check_constraints = ON")
-        .unwrap();
-    conn.execute(
-        "INSERT INTO seat_trees (run_id, effect_id, attempt_id, root, recorded_at)
-         VALUES (?1, ?2, ?3, ?4, 0)",
-        rusqlite::params![RUN, EFFECT, ATTEMPT, root.to_str().unwrap()],
-    )
-    .unwrap();
+    insert_unchecked_seat_tree(&fixture.store, RUN, ATTEMPT, &root);
 
     let reason = kept_after_pass(&mut fixture);
 
@@ -1812,4 +1804,18 @@ fn safe(text: &str) -> String {
     text.chars()
         .filter(|character| !character.is_control() && *character != '\u{202e}')
         .collect()
+}
+
+/// Insert a `seat_trees` row bypassing the schema CHECK constraints, for tests
+/// exercising shape verdicts on malformed or non-canonical roots.
+fn insert_unchecked_seat_tree(store: &Store, run_id: &str, attempt_id: &str, root: &Path) {
+    let conn = rusqlite::Connection::open(store.path()).unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON")
+        .unwrap();
+    conn.execute(
+        "INSERT INTO seat_trees (run_id, effect_id, attempt_id, root, recorded_at)
+         VALUES (?1, ?2, ?3, ?4, 0)",
+        rusqlite::params![run_id, EFFECT, attempt_id, root.to_str().unwrap()],
+    )
+    .unwrap();
 }

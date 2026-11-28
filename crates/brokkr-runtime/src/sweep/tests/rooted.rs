@@ -545,20 +545,12 @@ fn a_trailing_slash_first_post_legacy_row_takes_root_not_canonical() {
     let _legacy_tree = shared.fixture.seated(run_id, ATTEMPT, &shared.b.legacy);
     let trailing_tree = trailing_root.join(trailing_attempt);
     std::fs::create_dir_all(&trailing_tree).unwrap();
-    let conn = rusqlite::Connection::open(shared.fixture.store.path()).unwrap();
-    conn.execute_batch("PRAGMA ignore_check_constraints = ON")
-        .unwrap();
-    conn.execute(
-        "INSERT INTO seat_trees (run_id, effect_id, attempt_id, root, recorded_at)
-         VALUES (?1, ?2, ?3, ?4, 0)",
-        rusqlite::params![
-            run_id,
-            EFFECT,
-            trailing_attempt,
-            trailing_root.to_str().unwrap()
-        ],
-    )
-    .unwrap();
+    insert_unchecked_seat_tree(
+        &shared.fixture.store,
+        run_id,
+        trailing_attempt,
+        &trailing_root,
+    );
     let canonical_tree = shared
         .fixture
         .seated(run_id, canonical_attempt, &shared.b.scratch);

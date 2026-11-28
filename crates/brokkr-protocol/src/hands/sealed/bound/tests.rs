@@ -429,6 +429,15 @@ fn a_mount_strictly_inside_run_states_refuses_every_box() {
     }
 }
 
+/// Expected `Bound::OverlayWrite` refusal against `ROOT`.
+fn overlay_write(point: &str, layer: &str) -> Result<(), Bound> {
+    Err(Bound::OverlayWrite {
+        point: PathBuf::from(point),
+        layer: PathBuf::from(layer),
+        root: PathBuf::from(ROOT),
+    })
+}
+
 /// #1091 ar20, H2a: no box is built while any overlay record in the mount table
 /// has a written layer (upper or work directory) that is `run-states`, lies
 /// inside it, or holds it, compared by path component, or has an unparseable
@@ -458,40 +467,32 @@ fn an_overlay_writing_into_run_states_refuses_every_box() {
     let work = format!("{ROOT}/k/scratch/work");
     let probe = format!("rw,lowerdir=/l,upperdir={up},workdir={work}");
 
-    let refused = |point: &str, layer: &str| {
-        Err(Bound::OverlayWrite {
-            point: PathBuf::from(point),
-            layer: PathBuf::from(layer),
-            root: PathBuf::from(ROOT),
-        })
-    };
-
     // Adversarial probe: beneath /srv/view and at /srv/view itself.
     assert_eq!(
         check(with_overlay("/srv/view/sub", &probe), bare),
-        refused("/srv/view/sub", &up)
+        overlay_write("/srv/view/sub", &up)
     );
     assert_eq!(
         check(with_overlay("/srv/view", &probe), Contained::Mount(7)),
-        refused("/srv/view", &up)
+        overlay_write("/srv/view", &up)
     );
     // Unreached overlay anywhere in the table: refused by (a) alone.
     assert_eq!(
         check(with_overlay("/elsewhere/ov", &probe), bare),
-        refused("/elsewhere/ov", &up)
+        overlay_write("/elsewhere/ov", &up)
     );
     // Workdir inside run-states while upperdir is unrelated.
     let work_only = format!("rw,lowerdir=/l,upperdir=/tmp/up,workdir={work}");
     assert_eq!(
         check(with_overlay("/elsewhere/ov", &work_only), bare),
-        refused("/elsewhere/ov", &work)
+        overlay_write("/elsewhere/ov", &work)
     );
     // Upperdir is run-states itself, its parent, or `/`.
     for holder in [ROOT, "/home/u/.local/state/brokkr", "/"] {
         let supers = format!("rw,lowerdir=/l,upperdir={holder},workdir=/tmp/work");
         assert_eq!(
             check(with_overlay("/srv/view/sub", &supers), bare),
-            refused("/srv/view/sub", holder),
+            overlay_write("/srv/view/sub", holder),
             "{holder}"
         );
     }
@@ -571,21 +572,13 @@ fn an_overlay_written_layer_is_judged_by_its_placement_in_the_table() {
         Mounted::of_table(root, root, Ok(table.into()), |_| bare)
             .and_then(|mounted| mounted.refuse(source, bare))
     };
-    let refused = |point: &str, layer: &str| {
-        Err(Bound::OverlayWrite {
-            point: PathBuf::from(point),
-            layer: PathBuf::from(layer),
-            root: PathBuf::from(ROOT),
-        })
-    };
-
     // Adversarial probe `adv_probe_overlay_through_alias`: PLANTED binds run-states at `/srv/states`.
     let alias_probe = format!(
         "{PLANTED}7 1 0:50 / /srv/view/sub rw - overlay overlay rw,lowerdir=/l,upperdir=/srv/states/k/scratch/up,workdir=/srv/states/k/scratch/work\n"
     );
     assert_eq!(
         check(alias_probe),
-        refused("/srv/view/sub", "/srv/states/k/scratch/up")
+        overlay_write("/srv/view/sub", "/srv/states/k/scratch/up")
     );
 
     // Correctness variant: bind of a descendant inside run-states at `/mnt/layers/up`.
@@ -594,7 +587,7 @@ fn an_overlay_written_layer_is_judged_by_its_placement_in_the_table() {
     );
     assert_eq!(
         check(descendant_table),
-        refused("/srv/view/sub", "/mnt/layers/up")
+        overlay_write("/srv/view/sub", "/mnt/layers/up")
     );
 
     // Bind of run-states' parent at `/srv/parent`, upperdir inside run-states through it.
@@ -603,7 +596,7 @@ fn an_overlay_written_layer_is_judged_by_its_placement_in_the_table() {
     );
     assert_eq!(
         check(parent_table),
-        refused("/srv/view/sub", "/srv/parent/run-states/k/up")
+        overlay_write("/srv/view/sub", "/srv/parent/run-states/k/up")
     );
 
     // Another device (8:2) with matching within (`/data` in PLANTED), and unrelated bind on 8:1 (`/srv/src`).
@@ -626,7 +619,7 @@ fn an_overlay_written_layer_is_judged_by_its_placement_in_the_table() {
     );
     assert_eq!(
         check(top_alias),
-        refused("/srv/view/sub", "/srv/stack/k/up")
+        overlay_write("/srv/view/sub", "/srv/stack/k/up")
     );
 
     // An absolute written layer held by no record in the table refuses as Unmapped.
