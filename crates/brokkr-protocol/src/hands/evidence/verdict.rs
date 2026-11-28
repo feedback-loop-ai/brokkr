@@ -111,18 +111,21 @@ pub(in crate::hands) struct Wanted {
 /// mount of an unknown type, and each judged mount's major-259 device.
 /// Nothing is wanted where the judged set or a record's options refuse,
 /// which [`reached`] reports.
-pub(in crate::hands) fn wanted(records: &[Record], root: &Root<'_>, sources: &[Source]) -> Wanted {
+pub(in crate::hands) fn wanted(
+    records: &[Record],
+    root: &Root<'_>,
+    run_states_own: u64,
+    sources: &[Source],
+) -> Wanted {
     let mut wanted = Wanted::default();
     for record in judged(records, root, sources).unwrap_or_default() {
-        collect_wanted(&mut wanted, record);
+        collect_wanted(&mut wanted, record, own_mount(record, root, run_states_own));
     }
     wanted
 }
 
-fn collect_wanted(wanted: &mut Wanted, record: &Record) {
-    if record.dev.0 == BLOCK_EXT_MAJOR {
-        wanted.block_exts.insert(record.dev);
-    }
+fn collect_wanted(wanted: &mut Wanted, record: &Record, own: bool) {
+    collect_block_ext(wanted, record, own);
     match kind(record) {
         Kind::Overlay => wanted
             .layers
@@ -130,6 +133,19 @@ fn collect_wanted(wanted: &mut Wanted, record: &Record) {
         Kind::Unknown => wanted.blocks.extend(path(record.source.as_bytes())),
         Kind::Local | Kind::Stacked => {}
     }
+}
+
+fn collect_block_ext(wanted: &mut Wanted, record: &Record, own: bool) {
+    if !own && record.dev.0 == BLOCK_EXT_MAJOR {
+        wanted.block_exts.insert(record.dev);
+    }
+}
+
+/// Whether `record` is one of the two own mounts exempted from the loop rule:
+/// the evidence root's own mount or the mount holding `run-states` (#1091
+/// ar21, M3).
+fn own_mount(record: &Record, root: &Root<'_>, run_states_own: u64) -> bool {
+    record.id == root.own || record.id == run_states_own
 }
 
 /// The verdict on every mount of `records` the box reaches, that holds a
@@ -172,10 +188,25 @@ fn one(
         return Err(Unprotected::Nested(at()));
     }
     match (kind(record), record.id == root.own) {
-        (Kind::Local, _) => refuse_loop(record, facts),
+        (Kind::Local, _) => judge_local(record, root, run_states, facts),
         (Kind::Overlay, false) => overlay(records, record, root, run_states, facts),
         (Kind::Overlay, true) | (Kind::Stacked, _) => Err(Unprotected::Stacked(at())),
-        (Kind::Unknown, _) => judge_unknown(record, facts),
+        (Kind::Unknown, _) => judge_unknown(record, root, run_states, facts),
+    }
+}
+
+/// Apply the loop rule to a judged mount unless it is one of the two own
+/// mounts (the evidence root's own mount or the mount holding `run-states`,
+/// #1091 ar21 M3).
+fn judge_local(
+    record: &Record,
+    root: &Root<'_>,
+    run_states: &RunStates<'_>,
+    facts: &Facts,
+) -> Result<(), Unprotected> {
+    match own_mount(record, root, run_states.own) {
+        true => Ok(()),
+        false => refuse_loop(record, facts),
     }
 }
 
@@ -194,11 +225,17 @@ fn refuse_loop(record: &Record, facts: &Facts) -> Result<(), Unprotected> {
     }
 }
 
-/// Judge a mount of an unknown filesystem type: it may not be loop-backed,
-/// and its source must be observed as a block device of the mount's own
-/// number (H5, #1091 ar20 H3).
-fn judge_unknown(record: &Record, facts: &Facts) -> Result<(), Unprotected> {
-    refuse_loop(record, facts)?;
+/// Judge a mount of an unknown filesystem type: it may not be loop-backed
+/// (unless it is one of the two own mounts, #1091 ar21 M3), and its source
+/// must be observed as a block device of the mount's own number (H5, #1091
+/// ar20 H3).
+fn judge_unknown(
+    record: &Record,
+    root: &Root<'_>,
+    run_states: &RunStates<'_>,
+    facts: &Facts,
+) -> Result<(), Unprotected> {
+    judge_local(record, root, run_states, facts)?;
     let source = path(record.source.as_bytes());
     let block = source.and_then(|source| facts.blocks.get(&source));
     match block {

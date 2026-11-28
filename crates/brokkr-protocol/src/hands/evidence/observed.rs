@@ -27,6 +27,7 @@ pub(in crate::hands) struct Root<'r> {
 /// filesystem locations up to `/` (#1091 ar20 H2b, ar21 H4b).
 pub(in crate::hands) struct RunStates<'r> {
     pub(in crate::hands) canonical: &'r Path,
+    pub(in crate::hands) own: u64,
     pub(in crate::hands) holders: &'r BTreeSet<Identity>,
     pub(in crate::hands) places: &'r crate::hands::sealed::bound::Places,
 }
@@ -99,6 +100,7 @@ impl Facts {
 pub(in crate::hands) fn observed(
     records: &[Record],
     root: &Root<'_>,
+    run_states_own: u64,
     sources: &[PathBuf],
 ) -> Facts {
     let sources: Vec<Source> = (sources.iter())
@@ -107,7 +109,7 @@ pub(in crate::hands) fn observed(
             mount: contained(path),
         })
         .collect();
-    let wanted = super::verdict::wanted(records, root, &sources);
+    let wanted = super::verdict::wanted(records, root, run_states_own, &sources);
     let layers = wanted.layers.into_iter().map(|at| (seen(&at), at));
     let blocks = wanted.blocks.into_iter().map(|at| (block(&at), at));
     let block_exts = wanted

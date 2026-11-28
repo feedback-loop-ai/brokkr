@@ -112,10 +112,31 @@ impl Places {
         root: &Path,
         standing: &Path,
         records: &[Record],
-        mut mount_at: impl FnMut(&Path) -> Contained,
+        mount_at: impl FnMut(&Path) -> Contained,
     ) -> Result<Self, Unmapped> {
+        Self::of_inner(root, standing, records, mount_at).map(|(_, places)| places)
+    }
+
+    /// [`Self::of`], also returning the mount id holding `root` (its deepest
+    /// standing ancestor's mount id, #1091 ar21 M3).
+    #[cfg(target_os = "linux")]
+    pub(in crate::hands) fn of_owned(
+        root: &Path,
+        standing: &Path,
+        records: &[Record],
+        mount_at: impl FnMut(&Path) -> Contained,
+    ) -> Result<(u64, Self), Unmapped> {
+        Self::of_inner(root, standing, records, mount_at)
+    }
+
+    fn of_inner(
+        root: &Path,
+        standing: &Path,
+        records: &[Record],
+        mut mount_at: impl FnMut(&Path) -> Contained,
+    ) -> Result<(u64, Self), Unmapped> {
         let standing_mount = mount_at(standing);
-        let root_place = placed(records, standing_mount, root)?;
+        let (own, root_place) = placed_id(records, standing_mount, root)?;
         let chain = root
             .ancestors()
             .skip(1)
@@ -128,10 +149,13 @@ impl Places {
                 placed(records, mount, at)
             })
             .collect::<Result<_, _>>()?;
-        Ok(Self {
-            root: root_place,
-            chain,
-        })
+        Ok((
+            own,
+            Self {
+                root: root_place,
+                chain,
+            },
+        ))
     }
 
     /// Whether this filesystem location shows the root's inside or any
@@ -322,16 +346,23 @@ fn refuse_interior_mount(records: &[Record], root: &Path) -> Result<(), Bound> {
 /// mount's record: its device, and its root joined with the way from
 /// its mount point to `at`.
 fn placed(records: &[Record], mount: Contained, at: &Path) -> Result<Place, Unmapped> {
+    placed_id(records, mount, at).map(|(_, place)| place)
+}
+
+fn placed_id(records: &[Record], mount: Contained, at: &Path) -> Result<(u64, Place), Unmapped> {
     let Contained::Mount(id) = mount else {
         return Err(Unmapped::Unnamed);
     };
     let record = records.iter().find(|record| record.id == id);
     let held = record.and_then(|record| Some((record, at.strip_prefix(&record.point).ok()?)));
     let (record, below) = held.ok_or(Unmapped::Unrecorded)?;
-    Ok(Place {
-        dev: record.dev,
-        within: record.root.join(below),
-    })
+    Ok((
+        id,
+        Place {
+            dev: record.dev,
+            within: record.root.join(below),
+        },
+    ))
 }
 
 #[cfg(target_os = "linux")]

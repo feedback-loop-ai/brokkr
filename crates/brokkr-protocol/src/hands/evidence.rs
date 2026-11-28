@@ -289,15 +289,20 @@ impl Protected {
             holders: &self.exclusion.holders,
         };
         let kept = Exclusion::of(&super::sealed::kept_root(home))?;
-        let places =
-            super::sealed::bound::Places::of(&kept.canonical, &kept.standing, records, mount_at)
-                .map_err(|_| Unprotected::Unmapped(kept.canonical.clone()))?;
+        let (own, places) = super::sealed::bound::Places::of_owned(
+            &kept.canonical,
+            &kept.standing,
+            records,
+            mount_at,
+        )
+        .map_err(|_| Unprotected::Unmapped(kept.canonical.clone()))?;
         let run_states = observed::RunStates {
             canonical: &kept.canonical,
+            own,
             holders: &kept.holders,
             places: &places,
         };
-        let facts = observed::observed(records, &root, &self.mounts.sources);
+        let facts = observed::observed(records, &root, run_states.own, &self.mounts.sources);
         verdict::reached(records, &root, &run_states, &facts)
     }
 

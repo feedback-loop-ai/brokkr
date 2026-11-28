@@ -1018,17 +1018,22 @@ fn rule(
     let run_states_path = Path::new(RUN_STATES);
     let run_states_holders = run_states_path.ancestors().map(known).collect();
     let derived_places = observe.run_states_places.is_none().then(|| {
-        super::super::sealed::bound::Places::of(run_states_path, run_states_path, records, |at| {
-            observe.mount(records, at)
-        })
+        super::super::sealed::bound::Places::of_owned(
+            run_states_path,
+            run_states_path,
+            records,
+            |at| observe.mount(records, at),
+        )
         .expect("planted table places RUN_STATES")
     });
+    let run_states_own = derived_places.as_ref().map_or(21, |(own, _)| *own);
     let run_states = RunStates {
         canonical: run_states_path,
+        own: run_states_own,
         holders: &run_states_holders,
         places: observe
             .run_states_places
-            .or(derived_places.as_ref())
+            .or(derived_places.as_ref().map(|(_, places)| places))
             .unwrap(),
     };
     let sources: Vec<Source> = (sources.iter().map(Path::new))
@@ -1037,7 +1042,7 @@ fn rule(
             mount: observe.mount(records, path),
         })
         .collect();
-    let wanted = wanted(records, &root, &sources);
+    let wanted = wanted(records, &root, run_states.own, &sources);
     let found = |at: &PathBuf| {
         observe
             .blocks
@@ -1494,7 +1499,7 @@ fn the_edge_observes_each_fact_the_verdict_reads() {
         own,
         holders: &holders,
     };
-    let facts = observed(&records, &at, std::slice::from_ref(&work));
+    let facts = observed(&records, &at, own, std::slice::from_ref(&work));
     assert_eq!(facts.sources[0].mount, Contained::Mount(own));
     let layers = std::collections::BTreeMap::from([
         (work.clone(), Ok((work.clone(), identity(&work)))),
@@ -1961,5 +1966,7 @@ fn a_loop_backed_mount_in_the_judged_set_refuses_as_stacked() {
     );
 }
 
+#[cfg(target_os = "linux")]
+mod backing;
 #[cfg(target_os = "linux")]
 mod layers;
