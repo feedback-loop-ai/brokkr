@@ -537,24 +537,30 @@ fn a_folder_bundle_whose_layout_cannot_be_read_refuses_a_base() {
     assert!(pinned);
 }
 
-/// The personal shelf stands beside `host.json`, in the one directory
-/// `host_file` finds it in (#697): under `$XDG_CONFIG_HOME`, else
-/// `$HOME/.config`, and refused in its words where neither is absolute.
-#[test]
-fn the_personal_shelf_stands_beside_the_host_file() {
+fn assert_beside_host_file(
+    file_name: &str,
+    lookup: fn(
+        Option<std::ffi::OsString>,
+        Option<std::ffi::OsString>,
+    ) -> Result<PathBuf, crate::admission::HostError>,
+) {
     let placed = |xdg: Option<&str>, home: Option<&str>| {
         let (xdg, home) = (xdg.map(Into::into), home.map(Into::into));
-        let shelf = super::personal_shelf(xdg.clone(), home.clone()).map_err(|e| e.to_string());
+        let found = lookup(xdg.clone(), home.clone()).map_err(|e| e.to_string());
         let host = crate::admission::host_file(xdg, home).map_err(|e| e.to_string());
-        (shelf, host.map(|file| file.with_file_name("recipes")))
+        (found, host.map(|file| file.with_file_name(file_name)))
     };
-    for (xdg, home, shelf) in [
-        (Some("/x"), Some("/h"), "/x/brokkr/recipes"),
-        (None, Some("/h"), "/h/.config/brokkr/recipes"),
-        (Some("relative"), Some("/h"), "/h/.config/brokkr/recipes"),
+    for (xdg, home, expected) in [
+        (Some("/x"), Some("/h"), format!("/x/brokkr/{file_name}")),
+        (None, Some("/h"), format!("/h/.config/brokkr/{file_name}")),
+        (
+            Some("relative"),
+            Some("/h"),
+            format!("/h/.config/brokkr/{file_name}"),
+        ),
     ] {
         let (found, beside) = placed(xdg, home);
-        assert_eq!(found, Ok(PathBuf::from(shelf)), "{xdg:?}");
+        assert_eq!(found, Ok(PathBuf::from(expected)), "{xdg:?}");
         assert_eq!(found, beside, "{xdg:?}");
     }
     let unplaced = "no host configuration can be found: neither XDG_CONFIG_HOME nor HOME \
@@ -562,6 +568,26 @@ fn the_personal_shelf_stands_beside_the_host_file() {
     let (found, beside) = placed(None, Some("relative"));
     assert_eq!(found, Err(unplaced.to_string()));
     assert_eq!(found, beside);
+    assert!(matches!(
+        lookup(None, None),
+        Err(crate::admission::HostError::Unplaced)
+    ));
+}
+
+/// The personal shelf stands beside `host.json`, in the one directory
+/// `host_file` finds it in (#697): under `$XDG_CONFIG_HOME`, else
+/// `$HOME/.config`, and refused in its words where neither is absolute.
+#[test]
+fn the_personal_shelf_stands_beside_the_host_file() {
+    assert_beside_host_file("recipes", super::personal_shelf);
+}
+
+/// The host secrets store stands beside `host.json` (#1461 ruling A):
+/// `secrets.env` under `$XDG_CONFIG_HOME/brokkr`, else `$HOME/.config/brokkr`,
+/// refused with `HostError::Unplaced` where neither names an absolute directory.
+#[test]
+fn the_host_secrets_store_stands_beside_the_host_file() {
+    assert_beside_host_file("secrets.env", super::host_secrets);
 }
 
 /// #908: a path that does not start with a name has no first name, and a
