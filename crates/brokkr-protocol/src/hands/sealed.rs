@@ -71,10 +71,13 @@ pub const SEALED_REACH: &str = "sealed_reach";
 #[serde(deny_unknown_fields)]
 pub struct Sealed {
     home: PathBuf,
+    #[serde(deserialize_with = "crate::object::one")]
     worktree: Source,
+    #[serde(default, deserialize_with = "crate::object::optional")]
     git: Option<Git>,
+    #[serde(deserialize_with = "crate::object::list")]
     binds: Vec<Source>,
-    #[serde(deserialize_with = "Option::deserialize")]
+    #[serde(deserialize_with = "crate::object::optional")]
     store: Option<Store>,
 }
 
@@ -82,7 +85,9 @@ pub struct Sealed {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Git {
+    #[serde(deserialize_with = "crate::object::one")]
     dir: Source,
+    #[serde(deserialize_with = "crate::object::one")]
     common: Source,
 }
 

@@ -1407,7 +1407,7 @@ fn decode_serving(inputs: Option<&Value>) -> Result<SealedServing, Fault> {
         "serving.isolation".to_string(),
         "is not an MCP isolation intent",
     );
-    let isolation = serde::Deserialize::deserialize(&inputs["isolation"]).map_err(|_| unread)?;
+    let isolation = crate::object::one(&inputs["isolation"]).map_err(|_| unread)?;
     let (dialect, at) = (&inputs["dialect"], "serving.dialect");
     let members = ["permissions", "sandbox", "hands", "boundary", "stands"];
     closed(dialect, at, &members)?;

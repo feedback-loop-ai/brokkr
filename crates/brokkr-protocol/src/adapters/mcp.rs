@@ -196,7 +196,7 @@ fn hands_transport<'a>(
 /// its type (U8a2c); one absent or unread seals nothing, which no hands
 /// server the engine composes carries and no box is built from.
 fn sealed_reach(input: &Value) -> Sealed {
-    let carried = input.get(SEALED_REACH).cloned().map(serde_json::from_value);
+    let carried = input.get(SEALED_REACH).map(crate::object::one);
     carried.and_then(Result::ok).unwrap_or_default()
 }
 

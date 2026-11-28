@@ -181,6 +181,77 @@ fn the_hands_are_bound_to_the_reach_the_engine_sealed() {
     }
 }
 
+#[test]
+fn start_reach_and_each_nested_record_are_objects() {
+    let input = json!({SEALED_REACH: {
+        "home": "/home/writer",
+        "worktree": {"path": "/work", "identity": [1, 2]},
+        "git": {
+            "dir": {"path": "/git/worktrees/writer", "identity": [3, 4]},
+            "common": {"path": "/git", "identity": [3, 5]},
+        },
+        "binds": [{"path": "/cache", "identity": [6, 7]}],
+        "store": {"place": "/store", "spelling": "/store-link"},
+    }});
+    let recorded = &input[SEALED_REACH];
+    assert_eq!(
+        serde_json::to_value(sealed_reach(&input)).unwrap(),
+        *recorded
+    );
+
+    let sealed = reach();
+    let written = json!({SEALED_REACH: serde_json::to_value(&sealed).unwrap()});
+    assert_eq!(sealed_reach(&written), sealed);
+    assert_eq!(written[SEALED_REACH]["store"], Value::Null);
+    assert_eq!(written[SEALED_REACH]["git"], Value::Null);
+
+    let mut no_git = written.clone();
+    no_git[SEALED_REACH].as_object_mut().unwrap().remove("git");
+    assert_eq!(sealed_reach(&no_git), sealed);
+
+    let records: [(&str, &[&str]); 7] = [
+        ("", &["home", "worktree", "git", "binds", "store"]),
+        ("/worktree", &["path", "identity"]),
+        ("/git", &["dir", "common"]),
+        ("/git/dir", &["path", "identity"]),
+        ("/git/common", &["path", "identity"]),
+        ("/binds/0", &["path", "identity"]),
+        ("/store", &["place", "spelling"]),
+    ];
+    for (path, keys) in records {
+        let object = recorded.pointer(path).unwrap();
+        let array = Value::Array(keys.iter().map(|key| object[*key].clone()).collect());
+        let mut malformed = input.clone();
+        *malformed[SEALED_REACH].pointer_mut(path).unwrap() = array;
+        assert_eq!(
+            sealed_reach(&malformed),
+            Sealed::default(),
+            "record at {path:?}"
+        );
+    }
+
+    for (path, field) in [
+        ("", "worktree"),
+        ("", "binds"),
+        ("", "store"),
+        ("/git", "dir"),
+        ("/git", "common"),
+    ] {
+        let mut malformed = input.clone();
+        malformed[SEALED_REACH]
+            .pointer_mut(path)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert_eq!(
+            sealed_reach(&malformed),
+            Sealed::default(),
+            "missing {path}/{field}"
+        );
+    }
+}
+
 /// Sealed serving inputs declaring the default typed hands under `stands`.
 fn hands_under(stands: SealedBoundary) -> Value {
     let dialect = crate::native_controls::SealedDialect {

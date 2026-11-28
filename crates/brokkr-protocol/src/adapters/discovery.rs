@@ -23,6 +23,7 @@ const CARRIER: &str = "capability_servers";
 #[derive(Debug, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Selected {
+    #[serde(deserialize_with = "crate::object::list")]
     servers: Vec<Server>,
     // Present, as `null` or a name: never read as absent.
     #[serde(deserialize_with = "Option::deserialize")]
@@ -46,7 +47,7 @@ impl Selected {
     /// tool outside decision 0069's grammar. Like the hands notice's, an
     /// absent or malformed carrier supplies nothing.
     fn read(input: &Value) -> Option<Selected> {
-        let selected = Selected::deserialize(input.get(CARRIER)?).ok()?;
+        let selected: Selected = crate::object::one(input.get(CARRIER)?).ok()?;
         let mut named = BTreeSet::new();
         let servers = selected.servers.iter().all(|server| {
             SealedBroker::server(&server.capability).as_ref() == Some(&server.server)

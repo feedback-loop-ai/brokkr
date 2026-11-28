@@ -181,6 +181,33 @@ fn a_carrier_that_is_not_the_engines_supplies_no_guidance() {
     }
 }
 
+#[test]
+fn start_capability_selection_and_its_servers_are_objects() {
+    let carrier = named(json!("tool_search"));
+    let seat = boxed(json!({"capability_servers": carrier}));
+    assert_eq!(
+        capabilities_contract(&seat),
+        format!("{HELD}{SERVED}{LOAD}")
+    );
+
+    let server = &carrier["servers"][0];
+    for (path, array) in [
+        ("", json!([carrier["servers"], carrier["discovery_tool"]])),
+        (
+            "/servers/0",
+            json!([server["server"], server["capability"], server["tools"]]),
+        ),
+    ] {
+        let mut malformed = seat.clone();
+        *malformed["capability_servers"].pointer_mut(path).unwrap() = array;
+        assert_eq!(
+            capabilities_contract(&malformed),
+            HELD,
+            "record at {path:?}"
+        );
+    }
+}
+
 /// The guidance names each tool exactly as a call to it is observed: the
 /// name `capability_calls` shows for a Claude call to that server's tool,
 /// and reads back as that server and tool, so the name's two homes cannot

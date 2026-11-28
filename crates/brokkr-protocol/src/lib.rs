@@ -14,6 +14,7 @@ pub mod dsh_sandbox;
 pub mod fake;
 pub mod hands;
 pub mod native_controls;
+mod object;
 pub mod oneshot;
 pub mod overrides;
 pub mod probe;
