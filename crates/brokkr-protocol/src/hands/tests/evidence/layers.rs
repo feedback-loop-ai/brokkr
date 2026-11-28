@@ -359,3 +359,31 @@ fn observed_layer_placement_refuses_disagreement_and_unproved_mounts() {
         Err(Unprotected::Unmapped("/u".into()))
     );
 }
+
+/// #1091 ar22, L1: one parser owns written-layer pairing and decoding for both
+/// `written` (verdict path) and `written_layers` (table path). An `upperdir`
+/// without a `workdir` refuses on both paths, and dropping the `paired` guard
+/// from `parse_written` admits it on both.
+#[test]
+fn an_upperdir_without_workdir_refuses_on_both_overlay_paths() {
+    use crate::hands::evidence::options::{written, written_layers};
+
+    let unpaired: Vec<Vec<u8>> = ["rw", "lowerdir=/l", "upperdir=/tmp/up"]
+        .into_iter()
+        .map(|s| s.as_bytes().to_vec())
+        .collect();
+    assert_eq!(written(&unpaired), None);
+    assert_eq!(written_layers(&unpaired), None);
+
+    // End-to-end verdict path refuses as Unparsed.
+    let own = child_line(21, 0, "8:1", "/", "/");
+    assert_eq!(
+        verdict(
+            &own,
+            &[overlay("/w/sub", "rw,lowerdir=/l,upperdir=/tmp/up")],
+            ROOT,
+            &SOURCES,
+        ),
+        Err(Unprotected::Unparsed("/w/sub".into()))
+    );
+}

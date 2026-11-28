@@ -35,26 +35,36 @@ pub(super) fn dotted(bytes: &[u8]) -> bool {
     parts.any(|part| matches!(part, b"." | b".."))
 }
 
-/// The super option that names a layer.
-enum Layer {
+/// A read-only overlay layer option.
+enum ReadLayer {
     /// A legacy `lowerdir`, every lower and data layer in one value.
     Lowers,
     /// One `lowerdir+` or `datadir+`, which the kernel takes as given.
     Read,
+}
+
+/// A written overlay layer option.
+enum WrittenLayer {
     /// The `upperdir`, which the kernel unescapes.
     Upper,
     /// The `workdir`, which the kernel unescapes.
     Work,
 }
 
+/// The super option that names a layer.
+enum Layer {
+    Read(ReadLayer),
+    Written(WrittenLayer),
+}
+
 impl Layer {
     /// The layer the super option `key` names; `None` for any other.
     fn named(key: &[u8]) -> Option<Layer> {
         match key {
-            b"lowerdir" => Some(Layer::Lowers),
-            b"lowerdir+" | b"datadir+" => Some(Layer::Read),
-            b"upperdir" => Some(Layer::Upper),
-            b"workdir" => Some(Layer::Work),
+            b"lowerdir" => Some(Layer::Read(ReadLayer::Lowers)),
+            b"lowerdir+" | b"datadir+" => Some(Layer::Read(ReadLayer::Read)),
+            b"upperdir" => Some(Layer::Written(WrittenLayer::Upper)),
+            b"workdir" => Some(Layer::Written(WrittenLayer::Work)),
             _ => None,
         }
     }
@@ -69,45 +79,72 @@ impl Layer {
 /// directory exactly where there is a work directory, once. Any other
 /// option is not a layer.
 pub(in crate::hands) fn written(supers: &[Vec<u8>]) -> Option<Vec<PathBuf>> {
+    parse_written(supers, true)
+}
+
+/// Only the `upperdir` and `workdir` of an overlay's super options, strictly:
+/// both or neither, once, decoded and paired by [`parse_written`] without
+/// inspecting lower and data layers (#1091 ar21 L1, ar22 L1), so containerd
+/// and Docker compact lowerdirs (`lowerdir=l/AB:l/CD`) elsewhere in the mount
+/// table are not refused.
+pub(in crate::hands) fn written_layers(supers: &[Vec<u8>]) -> Option<Vec<PathBuf>> {
+    parse_written(supers, false)
+}
+
+/// One parser owning the decoding and pairing of `upperdir` and `workdir`
+/// (#1091 ar22, L1); `inspect_read` controls whether lower and data layer
+/// options are also inspected and required.
+fn parse_written(supers: &[Vec<u8>], inspect_read: bool) -> Option<Vec<PathBuf>> {
     let (mut read, mut upper, mut work) = (Vec::new(), Vec::new(), Vec::new());
     for option in supers {
-        let at = option.iter().position(|byte| *byte == b'=');
-        let Some(layer) = Layer::named(&option[..at.unwrap_or(option.len())]) else {
-            continue;
-        };
-        let value = shown(&option[at? + 1..])?;
+        let (layer, raw) = split_layer(option, inspect_read)?;
         match layer {
-            Layer::Lowers => read.extend(lowers(&value)?),
-            Layer::Read => read.push(path(&value)?),
-            Layer::Upper => upper.push(path(&plain(&value)?)?),
-            Layer::Work => work.push(path(&plain(&value)?)?),
+            None => continue,
+            Some(Layer::Read(kind)) => push_read(kind, raw, &mut read)?,
+            Some(Layer::Written(which)) => {
+                let target = match which {
+                    WrittenLayer::Upper => &mut upper,
+                    WrittenLayer::Work => &mut work,
+                };
+                target.push(decode_written(raw)?);
+            }
         }
     }
-    let whole = !read.is_empty() & matches!((upper.len(), work.len()), (0, 0) | (1, 1));
+    let paired = matches!((upper.len(), work.len()), (0, 0) | (1, 1));
+    let whole = (!inspect_read || !read.is_empty()) && paired;
     upper.append(&mut work);
     whole.then_some(upper)
 }
 
-/// Only the `upperdir` and `workdir` of an overlay's super options, strictly:
-/// both or neither, once, each decoded as `seq_show_option` and `ovl_unescape`
-/// read it and a strict [`path`]. Lower and data layers are not parsed here
-/// (#1091 ar21, L1), so containerd and Docker compact lowerdirs
-/// (`lowerdir=l/AB:l/CD`) elsewhere in the mount table are not refused.
-pub(in crate::hands) fn written_layers(supers: &[Vec<u8>]) -> Option<Vec<PathBuf>> {
-    let (mut upper, mut work) = (Vec::new(), Vec::new());
-    for option in supers {
-        let at = option.iter().position(|byte| *byte == b'=');
-        let target = match &option[..at.unwrap_or(option.len())] {
-            b"upperdir" => &mut upper,
-            b"workdir" => &mut work,
-            _ => continue,
-        };
-        let value = shown(&option[at? + 1..])?;
-        target.push(path(&plain(&value)?)?);
+/// Split one overlay option into its classified [`Layer`] and raw value bytes,
+/// returning `Some((None, b""))` when the option is ignored and `None` when a
+/// recognized inspected layer option carries no `=`.
+fn split_layer(option: &[u8], inspect_read: bool) -> Option<(Option<Layer>, &[u8])> {
+    let at = option.iter().position(|byte| *byte == b'=');
+    let Some(layer) = Layer::named(&option[..at.unwrap_or(option.len())]) else {
+        return Some((None, b""));
+    };
+    if !inspect_read && matches!(layer, Layer::Read(_)) {
+        return Some((None, b""));
     }
-    let paired = matches!((upper.len(), work.len()), (0, 0) | (1, 1));
-    upper.append(&mut work);
-    paired.then_some(upper)
+    Some((Some(layer), &option[at? + 1..]))
+}
+
+/// Decode one read-only overlay layer option (`lowerdir`, `lowerdir+`, or
+/// `datadir+`) and append its strict paths to `read`.
+fn push_read(kind: ReadLayer, raw: &[u8], read: &mut Vec<PathBuf>) -> Option<()> {
+    let value = shown(raw)?;
+    match kind {
+        ReadLayer::Lowers => read.extend(lowers(&value)?),
+        ReadLayer::Read => read.push(path(&value)?),
+    }
+    Some(())
+}
+
+/// Decode one written overlay layer option (`upperdir` or `workdir`) through
+/// `seq_show_option`, `ovl_unescape`, and strict [`path`].
+fn decode_written(raw: &[u8]) -> Option<PathBuf> {
+    path(&plain(&shown(raw)?)?)
 }
 
 /// The bytes the kernel's `seq_show_option` escapes in an option value,
