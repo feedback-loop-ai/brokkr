@@ -203,9 +203,10 @@ impl Protected {
             root: root.to_path_buf(),
             chain: None,
             exclusion: Exclusion {
+                #[cfg(target_os = "linux")]
                 canonical: canonical.clone(),
                 #[cfg(target_os = "linux")]
-                standing: canonical.clone(),
+                standing: canonical,
                 identity: Some(own),
                 holders,
             },
@@ -362,6 +363,7 @@ impl Protected {
 /// `unkept`).
 #[derive(Debug)]
 pub(super) struct Exclusion {
+    #[cfg(target_os = "linux")]
     canonical: PathBuf,
     #[cfg(target_os = "linux")]
     standing: PathBuf,
@@ -379,10 +381,11 @@ impl Exclusion {
         let standing = (root.ancestors()).find(|at| at.symlink_metadata().is_ok());
         let standing = standing.unwrap_or(Path::new("/"));
         let base = std::fs::canonicalize(standing).map_err(unobserved(standing))?;
-        let tail = root
-            .strip_prefix(standing)
-            .expect("standing is an ancestor of root");
-        let canonical = base.join(tail);
+        #[cfg(target_os = "linux")]
+        let canonical = base.join(
+            root.strip_prefix(standing)
+                .expect("standing is an ancestor of root"),
+        );
         let identity = match standing == root {
             true => Some(identity(
                 &std::fs::metadata(&base).map_err(unobserved(root))?,
@@ -391,6 +394,7 @@ impl Exclusion {
         };
         let holders = holders_of(&base)?;
         Ok(Exclusion {
+            #[cfg(target_os = "linux")]
             canonical,
             #[cfg(target_os = "linux")]
             standing: base,
