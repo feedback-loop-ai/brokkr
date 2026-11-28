@@ -1,9 +1,10 @@
 //! What the edge observes for the mount verdict (decision 0065 slice two,
 //! U8a; H4, H5, SC4): once, before [`super::verdict::reached`] reads it,
 //! the mount each writable source lies on, each layer a judged overlay
-//! names, and the source of each judged mount of an unknown type. Every
-//! failure is kept as the fact it is, its error kind whole, and the
-//! verdict refuses on it; the verdict itself makes no filesystem call.
+//! names, each judged mount source's block device, and each backing block
+//! device tree under `/sys`. Every failure is kept as the fact it is, its
+//! error kind whole, and the verdict refuses on it; the verdict itself
+//! makes no filesystem call.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::ErrorKind;
@@ -22,9 +23,10 @@ pub(in crate::hands) struct Root<'r> {
 }
 
 /// The engine's protected per-user root (`run-states`) as the verdict reads
-/// it: its canonical path, the identity of every standing directory on that
-/// path that holds it (its own included when it stands), and its placed
-/// filesystem locations up to `/` (#1091 ar20 H2b, ar21 H4b).
+/// it: its canonical path, its own mount id, the identity of every standing
+/// directory on that path that holds it (its own included when it stands),
+/// and its placed filesystem locations up to `/` (#1091 ar20 H2b, ar21 H4b,
+/// M3).
 pub(in crate::hands) struct RunStates<'r> {
     pub(in crate::hands) canonical: &'r Path,
     pub(in crate::hands) own: u64,
@@ -47,9 +49,9 @@ pub(in crate::hands) type Seen = Result<(PathBuf, Identity), ErrorKind>;
 /// The Linux major device number for loop devices.
 pub(super) const LOOP_MAJOR: u32 = 7;
 
-/// The Linux extended block major device number shared by NVMe and loop
-/// partitions.
-pub(super) const BLOCK_EXT_MAJOR: u32 = 259;
+/// Maximum number of block-device sysfs directories inspected while tracing
+/// one mount's backing before refusing fail-closed (#1091 ar21, H5).
+pub(in crate::hands) const BACKING_LIMIT: usize = 64;
 
 /// What a mount's source is, observed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,27 +64,41 @@ pub(in crate::hands) enum Block {
     Unobserved(ErrorKind),
 }
 
-/// Whether a judged major-259 block device is backed by a loop device,
-/// observed through `/sys/dev/block/<major>:<minor>` (#1091 ar20, H3).
+/// A block device whose sysfs backing the edge observes: either the device
+/// itself (with its parents and slaves) or every member of the btrfs
+/// filesystem containing it (#1091 ar21, H5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::hands) struct BackingTarget {
+    pub(in crate::hands) dev: (u32, u32),
+    pub(in crate::hands) btrfs: bool,
+}
+
+/// Whether a judged block device (and for btrfs, every member of its
+/// filesystem) is backed by a loop device, observed through `/sys/dev/block`
+/// and `/sys/fs/btrfs` (#1091 ar21, H5; folds ar20's `BlockExt`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(in crate::hands) enum BlockExt {
-    /// Not backed by a loop device (for example, an NVMe disk or partition).
+pub(in crate::hands) enum Backing {
+    /// Every backing block device was followed to its base without finding a
+    /// loop device.
     Plain,
-    /// A partition of a loop device (its parent in sysfs holds `loop/`).
+    /// At least one backing block device (itself, a partition parent, a slave,
+    /// or a btrfs member) is a loop device.
     Loop,
-    /// Sysfs could not be read or resolved for this device.
+    /// The sysfs device walk exceeded [`BACKING_LIMIT`].
+    TooDeep,
+    /// A sysfs entry could not be read or resolved.
     Unobserved(ErrorKind),
 }
 
 /// Everything the verdict reads beside the table: each writable source,
-/// each layer, each unknown-type source, and each major-259 device backing
-/// the edge observed for it.
+/// each layer, each mount source's block device, and each block device's
+/// sysfs backing.
 #[derive(Debug, Default)]
 pub(in crate::hands) struct Facts {
     pub(in crate::hands) sources: Vec<Source>,
     pub(in crate::hands) layers: BTreeMap<PathBuf, Seen>,
     pub(in crate::hands) blocks: BTreeMap<PathBuf, Block>,
-    pub(in crate::hands) block_exts: BTreeMap<(u32, u32), BlockExt>,
+    pub(in crate::hands) backings: BTreeMap<BackingTarget, Backing>,
 }
 
 impl Facts {
@@ -93,19 +109,59 @@ impl Facts {
         seen.unwrap_or(Err(ErrorKind::NotFound))
     }
 
-    /// What was observed of major-259 device `dev`: one the edge never
+    /// What was observed of mount source `source`: one the edge never
     /// observed is unobserved.
-    pub(super) fn block_ext(&self, dev: (u32, u32)) -> BlockExt {
-        self.block_exts
-            .get(&dev)
+    pub(super) fn block(&self, source: &Path) -> Block {
+        self.blocks
+            .get(source)
             .copied()
-            .unwrap_or(BlockExt::Unobserved(ErrorKind::NotFound))
+            .unwrap_or(Block::Unobserved(ErrorKind::NotFound))
+    }
+
+    /// What backing was observed of `target`: one the edge never observed is
+    /// unobserved.
+    pub(super) fn backing(&self, target: BackingTarget) -> Backing {
+        self.backings
+            .get(&target)
+            .copied()
+            .unwrap_or(Backing::Unobserved(ErrorKind::NotFound))
     }
 }
 
+/// Backing targets to walk through sysfs from `wanted` and the observed
+/// source `blocks` (#1091 ar21, H5).
+pub(in crate::hands) fn backing_targets(
+    wanted: &super::verdict::Wanted,
+    blocks: &BTreeMap<PathBuf, Block>,
+) -> BTreeSet<BackingTarget> {
+    let mut targets: BTreeSet<BackingTarget> = wanted
+        .backing_devs
+        .iter()
+        .map(|&dev| BackingTarget { dev, btrfs: false })
+        .collect();
+    for source in &wanted.block_sources {
+        if let Some(Block::Device(dev)) = blocks.get(source) {
+            targets.insert(BackingTarget {
+                dev: *dev,
+                btrfs: false,
+            });
+        }
+    }
+    for source in &wanted.btrfs_sources {
+        if let Some(Block::Device(dev)) = blocks.get(source) {
+            targets.insert(BackingTarget {
+                dev: *dev,
+                btrfs: true,
+            });
+        }
+    }
+    targets
+}
+
 /// Observe, for the verdict on `records` beside the `root`, the mount each
-/// of the canonical writable `sources` lies on, then each layer and
-/// source the judged mounts need ([`super::verdict::wanted`]).
+/// of the canonical writable `sources` lies on, then each layer, mount
+/// source block device, and sysfs backing tree the judged mounts need
+/// ([`super::verdict::wanted`]).
 pub(in crate::hands) fn observed(
     records: &[Record],
     root: &Root<'_>,
@@ -119,16 +175,24 @@ pub(in crate::hands) fn observed(
         })
         .collect();
     let wanted = super::verdict::wanted(records, root, run_states_own, &sources);
-    let layers = wanted.layers.into_iter().map(|at| (seen(&at), at));
-    let blocks = wanted.blocks.into_iter().map(|at| (block(&at), at));
-    let block_exts = wanted
-        .block_exts
+    let layers = wanted
+        .layers
+        .iter()
+        .map(|at| (at.clone(), seen(at)))
+        .collect();
+    let blocks: BTreeMap<PathBuf, Block> = wanted
+        .blocks
+        .iter()
+        .map(|at| (at.clone(), block(at)))
+        .collect();
+    let backings = backing_targets(&wanted, &blocks)
         .into_iter()
-        .map(|dev| (dev, block_ext(dev)));
+        .map(|target| (target, backing(target)))
+        .collect();
     Facts {
-        layers: layers.map(|(seen, at)| (at, seen)).collect(),
-        blocks: blocks.map(|(block, at)| (at, block)).collect(),
-        block_exts: block_exts.collect(),
+        layers,
+        blocks,
+        backings,
         sources,
     }
 }
@@ -197,30 +261,119 @@ pub(in crate::hands) fn numbered(device: bool, number: u64) -> Block {
     }
 }
 
-/// Observe whether a major-259 device is backed by a loop device through
-/// `/sys/dev/block/<major>:<minor>`.
-fn block_ext(dev: (u32, u32)) -> BlockExt {
-    block_ext_in(Path::new("/sys/dev/block"), dev)
+/// Observe whether `target` is backed by a loop device under `/sys`.
+fn backing(target: BackingTarget) -> Backing {
+    backing_in(Path::new("/sys"), target)
 }
 
-/// Observe whether a major-259 device `dev` under `sysfs` (in production,
-/// `/sys/dev/block`) is a loop partition: resolve `<sysfs>/<major>:<minor>`
-/// and check whether its parent device directory holds a `loop/` entry.
-/// Any unreadable or unresolvable sysfs entry returns [`BlockExt::Unobserved`]
-/// so the verdict refuses fail-closed (#1091 ar20, H3).
-pub(in crate::hands) fn block_ext_in(sysfs: &Path, dev: (u32, u32)) -> BlockExt {
-    let entry = sysfs.join(format!("{}:{}", dev.0, dev.1));
-    let canonical = match std::fs::canonicalize(&entry) {
+/// Observe whether `target` is backed by a loop device under `sysfs` (in
+/// production, `/sys`): resolve `<sysfs>/dev/block/<major>:<minor>`, for btrfs
+/// collect every member in `<sysfs>/fs/btrfs/<fsid>/devices/`, and walk each
+/// block device directory through its partition parent (`partition`) and
+/// `slaves/`, returning [`Backing::Loop`] if any device has major 7 or holds
+/// `loop/`, [`Backing::TooDeep`] past [`BACKING_LIMIT`], or
+/// [`Backing::Unobserved`] on any unreadable sysfs entry (#1091 ar21, H5).
+pub(in crate::hands) fn backing_in(sysfs: &Path, target: BackingTarget) -> Backing {
+    if target.dev.0 == LOOP_MAJOR {
+        return Backing::Loop;
+    }
+    let entry = sysfs
+        .join("dev/block")
+        .join(format!("{}:{}", target.dev.0, target.dev.1));
+    let start = match std::fs::canonicalize(&entry) {
         Ok(path) => path,
-        Err(error) => return BlockExt::Unobserved(kind(error)),
+        Err(error) => return Backing::Unobserved(kind(error)),
     };
-    let Some(parent) = canonical.parent() else {
-        return BlockExt::Unobserved(ErrorKind::NotFound);
+    let seeds = match target.btrfs {
+        true => match btrfs_members(sysfs, &start) {
+            Ok(members) => members,
+            Err(error) => return Backing::Unobserved(error),
+        },
+        false => vec![start],
     };
-    match std::fs::metadata(parent.join("loop")) {
-        Ok(_) => BlockExt::Loop,
-        Err(error) if error.kind() == ErrorKind::NotFound => BlockExt::Plain,
-        Err(error) => BlockExt::Unobserved(kind(error)),
+    walk_backing(seeds)
+}
+
+/// Every member block device's canonical sysfs directory for the btrfs
+/// filesystem under `<sysfs>/fs/btrfs/<fsid>/devices/` that includes `start`.
+fn btrfs_members(sysfs: &Path, start: &Path) -> Result<Vec<PathBuf>, ErrorKind> {
+    let paths: Vec<PathBuf> = std::fs::read_dir(sysfs.join("fs/btrfs"))
+        .and_then(|entries| {
+            entries
+                .map(|entry| entry.map(|entry| entry.path()))
+                .collect()
+        })
+        .map_err(kind)?;
+    for path in paths {
+        let Some(members) = read_sysfs_links(&path.join("devices"))? else {
+            continue;
+        };
+        if members.iter().any(|member| member == start) {
+            return Ok(members);
+        }
+    }
+    Err(ErrorKind::NotFound)
+}
+
+/// Follow each canonical sysfs block-device directory in `queue` through its
+/// partition parent and `slaves/`, bounded by [`BACKING_LIMIT`].
+fn walk_backing(mut queue: Vec<PathBuf>) -> Backing {
+    let mut visited = BTreeSet::new();
+    while let Some(dir) = queue.pop() {
+        if !visited.insert(dir.clone()) {
+            continue;
+        }
+        if visited.len() > BACKING_LIMIT {
+            return Backing::TooDeep;
+        }
+        match inspect_device(&dir, &mut queue) {
+            Ok(true) => return Backing::Loop,
+            Ok(false) => {}
+            Err(error) => return Backing::Unobserved(error),
+        }
+    }
+    Backing::Plain
+}
+
+/// Inspect one canonical block-device sysfs directory `dir`: return `Ok(true)`
+/// if `dir/loop` exists, otherwise enqueue its partition parent (when
+/// `dir/partition` exists) and every entry of `dir/slaves/`.
+fn inspect_device(dir: &Path, queue: &mut Vec<PathBuf>) -> Result<bool, ErrorKind> {
+    let parent = dir.parent().ok_or(ErrorKind::NotFound)?;
+    if sysfs_exists(&dir.join("loop"))? {
+        return Ok(true);
+    }
+    if sysfs_exists(&dir.join("partition"))? {
+        queue.push(parent.to_path_buf());
+    }
+    if let Some(slaves) = read_sysfs_links(&dir.join("slaves"))? {
+        queue.extend(slaves);
+    }
+    Ok(false)
+}
+
+/// Canonical target of every entry in a sysfs link directory (`slaves/` or
+/// `devices/`): `Ok(None)` when the directory itself is absent (`NotFound`),
+/// `Err` on any other read or resolution failure.
+fn read_sysfs_links(dir: &Path) -> Result<Option<Vec<PathBuf>>, ErrorKind> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(kind(error)),
+    };
+    let targets: std::io::Result<Vec<PathBuf>> = entries
+        .map(|entry| entry.and_then(|entry| std::fs::canonicalize(entry.path())))
+        .collect();
+    targets.map(Some).map_err(kind)
+}
+
+/// Whether a sysfs attribute or subdirectory exists: `Ok(false)` only on
+/// `NotFound`, `Err` on any other error.
+fn sysfs_exists(path: &Path) -> Result<bool, ErrorKind> {
+    match std::fs::metadata(path) {
+        Ok(_) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(kind(error)),
     }
 }
 

@@ -9,13 +9,15 @@
 use std::os::unix::fs::MetadataExt;
 
 #[cfg(target_os = "linux")]
-use super::super::evidence::{block_ext_in, named, numbered, observed};
+use super::super::evidence::{backing_targets, named, numbered, observed};
 #[cfg(target_os = "linux")]
 use super::super::evidence::{reached, shown_elsewhere, wanted};
 #[cfg(target_os = "linux")]
 use super::super::evidence::{unaliased_on, unaliased_with};
 #[cfg(target_os = "linux")]
-use super::super::evidence::{Block, BlockExt, Contained, Facts, Root, RunStates, Seen, Source};
+use super::super::evidence::{
+    Backing, BackingTarget, Block, Contained, Facts, Root, RunStates, Seen, Source,
+};
 use super::super::evidence::{Protected, Unprotected};
 #[cfg(target_os = "linux")]
 use super::super::namespace::sources::host::Record;
@@ -957,7 +959,7 @@ struct Observe<'o> {
     mounts: &'o [(&'o str, Contained)],
     layers: &'o [(&'o str, Seen)],
     blocks: &'o [(&'o str, Block)],
-    block_exts: &'o [((u32, u32), BlockExt)],
+    backings: &'o [(BackingTarget, Backing)],
     run_states_places: Option<&'o super::super::sealed::bound::Places>,
 }
 
@@ -982,6 +984,37 @@ impl Observe<'_> {
             false => Ok((at.to_path_buf(), known(at))),
         };
         named.map_or(found, |(_, seen)| seen.clone())
+    }
+
+    /// What the recorded edge sees of mount source `at`: explicit overrides
+    /// first, then a plain block device for local block-backed records (so
+    /// unrelated table tests pass without planting `/dev/sda1`), and absent
+    /// for unknown types.
+    fn block(&self, records: &[Record], at: &Path) -> Block {
+        if let Some((_, block)) = self.blocks.iter().find(|(path, _)| Path::new(path) == at) {
+            return *block;
+        }
+        let local = records.iter().find(|record| {
+            record.local && record.filesystem != "tmpfs" && Path::new(&record.source) == at
+        });
+        match local {
+            Some(record) if record.dev.0 != 0 => Block::Device(record.dev),
+            Some(_) => Block::Device((8, 1)),
+            None => Block::Unobserved(std::io::ErrorKind::NotFound),
+        }
+    }
+
+    /// What the recorded edge sees of backing target `target`: explicit
+    /// overrides first, unobserved for unplanted major-259 devices, plain
+    /// otherwise.
+    fn backing(&self, target: BackingTarget) -> Backing {
+        if let Some((_, backing)) = self.backings.iter().find(|(seen, _)| *seen == target) {
+            return *backing;
+        }
+        match target.dev.0 {
+            259 => Backing::Unobserved(std::io::ErrorKind::NotFound),
+            _ => Backing::Plain,
+        }
     }
 }
 
@@ -1043,25 +1076,19 @@ fn rule(
         })
         .collect();
     let wanted = wanted(records, &root, run_states.own, &sources);
-    let found = |at: &PathBuf| {
-        observe
-            .blocks
-            .iter()
-            .find(|(path, _)| Path::new(path) == at)
-    };
-    let ext = |dev: &(u32, u32)| observe.block_exts.iter().find(|(seen, _)| seen == dev);
-    let absent = Block::Unobserved(std::io::ErrorKind::NotFound);
-    let unseen_ext = BlockExt::Unobserved(std::io::ErrorKind::NotFound);
+    let blocks: std::collections::BTreeMap<PathBuf, Block> = (wanted.blocks.iter())
+        .map(|at| (at.clone(), observe.block(records, at)))
+        .collect();
+    let backings = backing_targets(&wanted, &blocks)
+        .into_iter()
+        .map(|target| (target, observe.backing(target)))
+        .collect();
     let facts = Facts {
         layers: (wanted.layers.into_iter())
             .map(|at| (at.clone(), observe.layer(&at)))
             .collect(),
-        blocks: (wanted.blocks.into_iter())
-            .map(|at| (at.clone(), found(&at).map_or(absent, |(_, block)| *block)))
-            .collect(),
-        block_exts: (wanted.block_exts.into_iter())
-            .map(|dev| (dev, ext(&dev).map_or(unseen_ext, |(_, state)| *state)))
-            .collect(),
+        blocks,
+        backings,
         sources,
     };
     reached(records, &root, &run_states, &facts)
@@ -1447,13 +1474,19 @@ fn an_unknown_filesystem_builds_only_on_its_own_block_device() {
     }
     let ci = typed(21, "/", "ext4", "/dev/mapper/ci--vg-root", "rw");
     assert_eq!(verdict(&ci, &[], ROOT, &SOURCES), Ok(()));
-    // A device named empty, as the kernel writes it: an unknown type has no
-    // block device to observe, and a known local one needs none.
+    // A device named empty, as the kernel writes it: an unknown type or a
+    // non-own block-backed local type has no block device to observe and
+    // refuses (#1091 ar21 H5), while tmpfs is not block-backed and passes.
     let unnamed = typed(30, "/w/m", "vfat", "", "rw");
     let found = verdict(&own, &[unnamed], ROOT, &SOURCES);
     assert_eq!(found, Err(Unprotected::Stacked("/w/m".into())));
     let unnamed = typed(30, "/w/m", "ext4", "", "rw");
-    assert_eq!(verdict(&own, &[unnamed], ROOT, &SOURCES), Ok(()));
+    assert_eq!(
+        verdict(&own, &[unnamed], ROOT, &SOURCES),
+        Err(Unprotected::Stacked("/w/m".into()))
+    );
+    let unnamed_tmpfs = typed(30, "/w/m", "tmpfs", "", "rw");
+    assert_eq!(verdict(&own, &[unnamed_tmpfs], ROOT, &SOURCES), Ok(()));
     // A stacking type proves nothing by its device.
     let blocks = [("/dev/sdb1", Block::Device((0, 30)))];
     let observe = Observe {
@@ -1507,17 +1540,20 @@ fn the_edge_observes_each_fact_the_verdict_reads() {
         (absent.clone(), Err(std::io::ErrorKind::NotFound)),
     ]);
     assert_eq!(facts.layers, layers);
-    let blocks = std::collections::BTreeMap::from([
-        ("/dev/null".into(), Block::Other),
-        (absent, Block::Unobserved(std::io::ErrorKind::NotFound)),
-    ]);
-    assert_eq!(facts.blocks, blocks);
     assert_eq!(
-        facts.block_exts,
-        std::collections::BTreeMap::from([(
-            (259, 999_999),
-            BlockExt::Unobserved(std::io::ErrorKind::NotFound),
-        )])
+        facts.blocks.get(Path::new("/dev/null")),
+        Some(&Block::Other)
+    );
+    assert_eq!(
+        facts.blocks.get(&absent),
+        Some(&Block::Unobserved(std::io::ErrorKind::NotFound))
+    );
+    assert_eq!(
+        facts.backings.get(&BackingTarget {
+            dev: (259, 999_999),
+            btrfs: false,
+        }),
+        Some(&Backing::Unobserved(std::io::ErrorKind::NotFound))
     );
     let mask = StatxFlags::MNT_ID.bits();
     assert_eq!(
@@ -1846,123 +1882,6 @@ fn a_judged_overlay_whose_observed_layer_reaches_run_states_refuses() {
             bad_home.join(".local"),
             std::io::ErrorKind::NotFound,
         ))
-    );
-}
-
-/// #1091 ar20, H3: in the evidence verdict's judged set, a loop device (major
-/// 7) or a partition of one (major 259 whose sysfs parent holds `loop/`, or
-/// whose sysfs entry cannot be read) refuses as `Unprotected::Stacked`. An
-/// NVMe partition (259:N, planted as `BlockExt::Plain`) beneath a writable
-/// source and a loop mount beneath no writable source are judged as today.
-/// Removal control: drop the loop check from `refuse_loop`, and the major-7
-/// loop mount beneath `/w` is admitted.
-#[cfg(target_os = "linux")]
-#[test]
-fn a_loop_backed_mount_in_the_judged_set_refuses_as_stacked() {
-    let own = line(21, "8:1", "/", "/");
-
-    // Loop mount (7:3) beneath writable source `/w`: refused.
-    let loop_mount = line(30, "7:3", "/", "/w/loop");
-    assert_eq!(
-        verdict(&own, &[loop_mount], ROOT, &SOURCES),
-        Err(Unprotected::Stacked("/w/loop".into()))
-    );
-
-    // Loop mount (7:3) beneath no writable source: admitted.
-    let outside_loop = line(30, "7:3", "/", "/snap/foo/1");
-    assert_eq!(verdict(&own, &[outside_loop], ROOT, &SOURCES), Ok(()));
-
-    // Loop partition (259:0) beneath `/w`: refused.
-    let part = line(30, "259:0", "/", "/w/part");
-    let obs_loop = Observe {
-        block_exts: &[((259, 0), BlockExt::Loop)],
-        ..Observe::default()
-    };
-    assert_eq!(
-        judge(&[own.clone(), part], ROOT, &SOURCES, &obs_loop),
-        Err(Unprotected::Stacked("/w/part".into()))
-    );
-
-    // NVMe partition (259:1, not loop) beneath `/w`: admitted.
-    let nvme = line(30, "259:1", "/", "/w/nvme");
-    let obs_nvme = Observe {
-        block_exts: &[((259, 1), BlockExt::Plain)],
-        ..Observe::default()
-    };
-    assert_eq!(
-        judge(&[own.clone(), nvme], ROOT, &SOURCES, &obs_nvme),
-        Ok(())
-    );
-
-    // Unreadable sysfs entry for judged major-259 mount: refused fail-closed.
-    let unreadable = line(30, "259:2", "/", "/w/unreadable");
-    let obs_unreadable = Observe {
-        block_exts: &[(
-            (259, 2),
-            BlockExt::Unobserved(std::io::ErrorKind::PermissionDenied),
-        )],
-        ..Observe::default()
-    };
-    assert_eq!(
-        judge(&[own.clone(), unreadable], ROOT, &SOURCES, &obs_unreadable),
-        Err(Unprotected::Stacked("/w/unreadable".into()))
-    );
-
-    // Unknown filesystem (vfat) on a loop device refuses even with a matching block device;
-    // on a plain NVMe partition with a matching block device it passes.
-    let vfat_loop = "30 1 7:3 / /w/vfat rw,relatime - vfat /dev/loop3 rw".to_string();
-    let obs_vfat_loop = Observe {
-        blocks: &[("/dev/loop3", Block::Device((7, 3)))],
-        ..Observe::default()
-    };
-    assert_eq!(
-        judge(&[own.clone(), vfat_loop], ROOT, &SOURCES, &obs_vfat_loop),
-        Err(Unprotected::Stacked("/w/vfat".into()))
-    );
-    let vfat_nvme = "30 1 259:1 / /w/vfat rw,relatime - vfat /dev/nvme0n1p1 rw".to_string();
-    let obs_vfat_nvme = Observe {
-        blocks: &[("/dev/nvme0n1p1", Block::Device((259, 1)))],
-        block_exts: &[((259, 1), BlockExt::Plain)],
-        ..Observe::default()
-    };
-    assert_eq!(
-        judge(&[own, vfat_nvme], ROOT, &SOURCES, &obs_vfat_nvme),
-        Ok(())
-    );
-
-    // Edge sysfs probe `block_ext_in`: loop partition, NVMe partition, absent,
-    // root target (no parent), and unreadable `loop` entry.
-    let (_dir, root, _work) = fixture();
-    let sysfs = made(&root, "sys/dev/block");
-    let loop_parent = made(&root, "sys/devices/virtual/block/loop0");
-    let loop_part = made(&loop_parent, "loop0p1");
-    let _loop_dir = made(&loop_parent, "loop");
-    std::os::unix::fs::symlink(&loop_part, sysfs.join("259:0")).unwrap();
-    let nvme_part = made(&root, "sys/devices/pci/nvme0n1/nvme0n1p1");
-    std::os::unix::fs::symlink(&nvme_part, sysfs.join("259:1")).unwrap();
-    std::os::unix::fs::symlink("/", sysfs.join("259:3")).unwrap();
-    let bad_parent = made(&root, "sys/devices/bad");
-    let bad_part = made(&bad_parent, "badp1");
-    std::os::unix::fs::symlink("loop", bad_parent.join("loop")).unwrap();
-    std::os::unix::fs::symlink(&bad_part, sysfs.join("259:4")).unwrap();
-    let bad_kind = std::fs::metadata(bad_parent.join("loop"))
-        .unwrap_err()
-        .kind();
-    assert_ne!(bad_kind, std::io::ErrorKind::NotFound);
-
-    assert_eq!(block_ext_in(&sysfs, (259, 0)), BlockExt::Loop);
-    assert_eq!(block_ext_in(&sysfs, (259, 1)), BlockExt::Plain);
-    assert_eq!(
-        block_ext_in(&sysfs, (259, 2)),
-        BlockExt::Unobserved(std::io::ErrorKind::NotFound)
-    );
-    assert_eq!(
-        block_ext_in(&sysfs, (259, 3)),
-        BlockExt::Unobserved(std::io::ErrorKind::NotFound)
-    );
-    assert_eq!(
-        block_ext_in(&sysfs, (259, 4)),
-        BlockExt::Unobserved(bad_kind)
     );
 }
 

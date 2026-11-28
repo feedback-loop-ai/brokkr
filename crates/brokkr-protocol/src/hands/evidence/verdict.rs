@@ -9,7 +9,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::observed::{
-    Block, BlockExt, Contained, Facts, Root, RunStates, Source, BLOCK_EXT_MAJOR, LOOP_MAJOR,
+    Backing, BackingTarget, Block, Contained, Facts, Root, RunStates, Source, LOOP_MAJOR,
 };
 use super::options::{dotted, path, whole, written};
 use super::{Record, Unprotected};
@@ -56,6 +56,17 @@ fn kind(record: &Record) -> Kind {
     }
 }
 
+/// Whether `record` is a block-backed local filesystem (every member of
+/// `mountinfo::LOCAL` except `tmpfs`, #1091 ar21 H5).
+fn is_block_local(record: &Record) -> bool {
+    record.local && record.filesystem != "tmpfs"
+}
+
+/// Whether `record` is a btrfs mount.
+fn is_btrfs(record: &Record) -> bool {
+    record.filesystem == "btrfs"
+}
+
 /// Every mount of `records` the verdict judges: (1) one whose point lies
 /// at or under a writable source, which the box binds whole with every
 /// mount below it; (2) the one each source lies on, as the edge observed
@@ -96,21 +107,22 @@ fn contained(records: &[Record], source: &Source) -> Result<u64, Unprotected> {
 }
 
 /// What the edge must observe for the verdict: written layers of judged
-/// overlays, sources of judged mounts of unknown type, and major-259 devices
-/// whose sysfs backing distinguishes NVMe from loop partitions (#1091 ar20,
-/// H3).
+/// overlays, sources of judged block-backed local and unknown mounts, and
+/// non-zero mount device numbers whose sysfs backing must be proved free of
+/// loop devices (#1091 ar21, H5).
 #[derive(Debug, Default)]
 pub(in crate::hands) struct Wanted {
     pub(in crate::hands) layers: BTreeSet<PathBuf>,
     pub(in crate::hands) blocks: BTreeSet<PathBuf>,
-    pub(in crate::hands) block_exts: BTreeSet<(u32, u32)>,
+    pub(in crate::hands) block_sources: BTreeSet<PathBuf>,
+    pub(in crate::hands) btrfs_sources: BTreeSet<PathBuf>,
+    pub(in crate::hands) backing_devs: BTreeSet<(u32, u32)>,
 }
 
 /// What the edge must observe for the verdict on `records`: the upper and
-/// work directories each judged overlay names, the source of each judged
-/// mount of an unknown type, and each judged mount's major-259 device.
-/// Nothing is wanted where the judged set or a record's options refuse,
-/// which [`reached`] reports.
+/// work directories each judged overlay names, and the source and backing
+/// devices of each judged block-backed mount. Nothing is wanted where the
+/// judged set or a record's options refuse, which [`reached`] reports.
 pub(in crate::hands) fn wanted(
     records: &[Record],
     root: &Root<'_>,
@@ -125,19 +137,42 @@ pub(in crate::hands) fn wanted(
 }
 
 fn collect_wanted(wanted: &mut Wanted, record: &Record, own: bool) {
-    collect_block_ext(wanted, record, own);
     match kind(record) {
         Kind::Overlay => wanted
             .layers
             .extend(written(&record.supers).unwrap_or_default()),
-        Kind::Unknown => wanted.blocks.extend(path(record.source.as_bytes())),
-        Kind::Local | Kind::Stacked => {}
+        Kind::Local => collect_local_backing(wanted, record, own),
+        Kind::Unknown => collect_unknown_backing(wanted, record, own),
+        Kind::Stacked => {}
     }
 }
 
-fn collect_block_ext(wanted: &mut Wanted, record: &Record, own: bool) {
-    if !own && record.dev.0 == BLOCK_EXT_MAJOR {
-        wanted.block_exts.insert(record.dev);
+fn collect_local_backing(wanted: &mut Wanted, record: &Record, own: bool) {
+    if own || !is_block_local(record) {
+        return;
+    }
+    let btrfs = is_btrfs(record);
+    if let Some(source) = path(record.source.as_bytes()) {
+        wanted.blocks.insert(source.clone());
+        match btrfs {
+            true => wanted.btrfs_sources.insert(source),
+            false => wanted.block_sources.insert(source),
+        };
+    }
+    if !btrfs && record.dev.0 != 0 {
+        wanted.backing_devs.insert(record.dev);
+    }
+}
+
+fn collect_unknown_backing(wanted: &mut Wanted, record: &Record, own: bool) {
+    if let Some(source) = path(record.source.as_bytes()) {
+        wanted.blocks.insert(source.clone());
+        if !own {
+            wanted.block_sources.insert(source);
+        }
+    }
+    if !own && record.dev.0 != 0 {
+        wanted.backing_devs.insert(record.dev);
     }
 }
 
@@ -167,11 +202,12 @@ pub(in crate::hands) fn reached(
 /// What backs one judged mount: its point, its root and every super
 /// option must read strictly. A mount strictly inside the root refuses
 /// whatever its type, so the root's region is one region of one
-/// filesystem (H7). A local filesystem passes; an overlay is judged by
-/// what it writes ([`overlay`]), except as the root's own mount, which
-/// refuses like a stacking or remote one; an unknown one passes only where
-/// the edge observed its source to be a block device of the mount's own
-/// number (H5).
+/// filesystem (H7). A local filesystem passes only when it is `tmpfs`, an
+/// own mount, or a block-backed mount proved free of loop backing; an
+/// overlay is judged by what it writes ([`overlay`]), except as the root's
+/// own mount, which refuses like a stacking or remote one; an unknown one
+/// passes only where the edge observed its source to be a block device of
+/// the mount's own number and (unless an own mount) free of loop backing.
 fn one(
     records: &[Record],
     record: &Record,
@@ -195,10 +231,23 @@ fn one(
     }
 }
 
-/// Apply the loop rule to a judged mount unless it is one of the two own
-/// mounts (the evidence root's own mount or the mount holding `run-states`,
-/// #1091 ar21 M3).
+/// Apply the loop-backing rule to a judged local mount unless it is `tmpfs`
+/// or one of the two own mounts (`root.own` or `run_states.own`, #1091 ar21
+/// M3, H5).
 fn judge_local(
+    record: &Record,
+    root: &Root<'_>,
+    run_states: &RunStates<'_>,
+    facts: &Facts,
+) -> Result<(), Unprotected> {
+    match is_block_local(record) && !own_mount(record, root, run_states.own) {
+        true => refuse_loop(record, facts),
+        false => Ok(()),
+    }
+}
+
+/// Apply the loop-backing rule to a judged non-own mount (#1091 ar21 M3, H5).
+fn judge_non_own_loop(
     record: &Record,
     root: &Root<'_>,
     run_states: &RunStates<'_>,
@@ -210,38 +259,92 @@ fn judge_local(
     }
 }
 
-/// Refuse a judged mount whose device is a loop device (major 7) or a
-/// partition of one (major 259 whose sysfs entry does not prove it
-/// non-loop), as [`Unprotected::Stacked`] (#1091 ar20, H3).
+/// Refuse a judged block-backed mount whose device or backing device tree
+/// includes a loop device, whose source is not observed as a block device,
+/// or whose sysfs backing cannot be proved plain (#1091 ar20 H3, ar21 H5).
 fn refuse_loop(record: &Record, facts: &Facts) -> Result<(), Unprotected> {
-    let stacked = || Err(Unprotected::Stacked(record.point.clone()));
-    match record.dev.0 {
-        LOOP_MAJOR => stacked(),
-        BLOCK_EXT_MAJOR => match facts.block_ext(record.dev) {
-            BlockExt::Plain => Ok(()),
-            BlockExt::Loop | BlockExt::Unobserved(_) => stacked(),
+    if record.dev.0 == LOOP_MAJOR {
+        return Err(Unprotected::Stacked(record.point.clone()));
+    }
+    let source_dev = source_device(record, facts)?;
+    let btrfs = is_btrfs(record);
+    judge_backing(
+        record,
+        BackingTarget {
+            dev: source_dev,
+            btrfs,
         },
-        _ => Ok(()),
+        facts,
+    )?;
+    judge_record_dev(record, source_dev, btrfs, facts)
+}
+
+/// Observe `record.source` as a block device number, refusing as
+/// [`Unprotected::Stacked`] if unparsed or not a block device (#1091 ar21
+/// H5, L3).
+fn source_device(record: &Record, facts: &Facts) -> Result<(u32, u32), Unprotected> {
+    let stacked = || Err(Unprotected::Stacked(record.point.clone()));
+    let Some(source) = path(record.source.as_bytes()) else {
+        return stacked();
+    };
+    match facts.block(&source) {
+        Block::Device(dev) => Ok(dev),
+        Block::Other | Block::Unobserved(_) => stacked(),
+    }
+}
+
+/// For non-btrfs mounts with a non-zero mount device number differing from
+/// the source node's device, verify `record.dev`'s sysfs backing as well so
+/// a post-mount `/dev` rename cannot mask a loop-backed device.
+fn judge_record_dev(
+    record: &Record,
+    source_dev: (u32, u32),
+    btrfs: bool,
+    facts: &Facts,
+) -> Result<(), Unprotected> {
+    match !btrfs && record.dev.0 != 0 && record.dev != source_dev {
+        true => judge_backing(
+            record,
+            BackingTarget {
+                dev: record.dev,
+                btrfs: false,
+            },
+            facts,
+        ),
+        false => Ok(()),
+    }
+}
+
+/// Refuse `record` as [`Unprotected::Stacked`] unless `target` is non-loop
+/// and observed as [`Backing::Plain`]; every [`Backing`] arm is named
+/// explicitly (#1091 ar21 L3, H5).
+fn judge_backing(record: &Record, target: BackingTarget, facts: &Facts) -> Result<(), Unprotected> {
+    let stacked = || Err(Unprotected::Stacked(record.point.clone()));
+    if target.dev.0 == LOOP_MAJOR {
+        return stacked();
+    }
+    match facts.backing(target) {
+        Backing::Plain => Ok(()),
+        Backing::Loop | Backing::TooDeep | Backing::Unobserved(_) => stacked(),
     }
 }
 
 /// Judge a mount of an unknown filesystem type: it may not be loop-backed
 /// (unless it is one of the two own mounts, #1091 ar21 M3), and its source
 /// must be observed as a block device of the mount's own number (H5, #1091
-/// ar20 H3).
+/// ar20 H3, ar21 H5).
 fn judge_unknown(
     record: &Record,
     root: &Root<'_>,
     run_states: &RunStates<'_>,
     facts: &Facts,
 ) -> Result<(), Unprotected> {
-    judge_local(record, root, run_states, facts)?;
-    let source = path(record.source.as_bytes());
-    let block = source.and_then(|source| facts.blocks.get(&source));
-    match block {
-        Some(Block::Device(number)) if *number == record.dev => Ok(()),
-        _ => Err(Unprotected::Stacked(record.point.clone())),
+    judge_non_own_loop(record, root, run_states, facts)?;
+    let source_dev = source_device(record, facts)?;
+    if source_dev != record.dev {
+        return Err(Unprotected::Stacked(record.point.clone()));
     }
+    Ok(())
 }
 
 /// A judged overlay the root does not stand on, by what it writes: its
