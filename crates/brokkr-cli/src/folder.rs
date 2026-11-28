@@ -490,6 +490,7 @@ pub(crate) struct Found {
 impl DoctorDefaults {
     /// The defaults for a doctor run in `cwd`, `secrets` its flag, with no
     /// host store consulted (unit tests pass one via [`Self::of_in`]).
+    #[cfg(test)]
     pub(crate) fn of(cwd: PathBuf, secrets: Option<PathBuf>) -> DoctorDefaults {
         Self::of_in(cwd, secrets, None)
     }

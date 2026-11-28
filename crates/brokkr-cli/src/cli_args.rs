@@ -23,6 +23,8 @@ mod moved;
 #[cfg(test)]
 pub(crate) use moved::old_spellings;
 pub(crate) use moved::respelled;
+mod secrets;
+pub(super) use secrets::SecretsCmd;
 mod tree;
 
 use std::path::PathBuf;
@@ -54,33 +56,6 @@ pub(super) struct InitArgs {
     /// claude, codex and dsh on PATH); scaffolded for even where PATH lacks it.
     #[arg(long, value_enum)]
     pub(super) cli: Option<crate::init::Cli>,
-}
-
-#[derive(clap::Subcommand)]
-pub(super) enum SecretsCmd {
-    /// Bind NAME to a value read from STDIN (never argv — the CLI obeys
-    /// its own injection discipline). Creates the store 0600.
-    Set {
-        /// The name a seat's declared binding asks for.
-        name: String,
-        /// The store file, created 0600 when absent (default .brokkr/state/secrets.env, or a library's .forge/secrets.env).
-        #[arg(long)]
-        secrets_file: Option<PathBuf>,
-    },
-    /// Print bound names, one per line — names, never values.
-    List {
-        /// The store file to read (default .brokkr/state/secrets.env, or a library's .forge/secrets.env).
-        #[arg(long)]
-        secrets_file: Option<PathBuf>,
-    },
-    /// Remove NAME from the store.
-    Remove {
-        /// The bound name to remove.
-        name: String,
-        /// The store file to remove it from (default .brokkr/state/secrets.env, or a library's .forge/secrets.env).
-        #[arg(long)]
-        secrets_file: Option<PathBuf>,
-    },
 }
 
 #[derive(clap::Args)]
