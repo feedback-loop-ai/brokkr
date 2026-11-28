@@ -432,6 +432,20 @@ fn a_mount_strictly_inside_run_states_refuses_every_box() {
     }
 }
 
+/// Check `table` with `ROOT` on mount 1 and `source` on mount 1, no loops.
+fn check_bare(table: &str, source: &str) -> Result<(), Bound> {
+    let root = Path::new(ROOT);
+    let bare = Contained::Mount(1);
+    Mounted::of_table(
+        root,
+        root,
+        Ok(table.as_bytes().to_vec()),
+        Ok(Vec::new()),
+        |_| bare,
+    )
+    .and_then(|mounted| mounted.refuse(Path::new(source), bare))
+}
+
 /// Expected `Bound::OverlayWrite` refusal against `ROOT`.
 fn overlay_write(point: &str, layer: &str) -> Result<(), Bound> {
     Err(Bound::OverlayWrite {
@@ -568,13 +582,8 @@ fn an_overlay_writing_into_run_states_refuses_every_box() {
 /// is admitted.
 #[test]
 fn an_overlay_written_layer_is_judged_by_its_placement_in_the_table() {
-    let source = Path::new("/srv/view");
     let root = Path::new(ROOT);
-    let bare = Contained::Mount(1);
-    let check = |table: String| {
-        Mounted::of_table(root, root, Ok(table.into()), Ok(Vec::new()), |_| bare)
-            .and_then(|mounted| mounted.refuse(source, bare))
-    };
+    let check = |table: String| check_bare(&table, "/srv/view");
     // Adversarial probe `adv_probe_overlay_through_alias`: PLANTED binds run-states at `/srv/states`.
     let alias_probe = format!(
         "{PLANTED}7 1 0:50 / /srv/view/sub rw - overlay overlay rw,lowerdir=/l,upperdir=/srv/states/k/scratch/up,workdir=/srv/states/k/scratch/work\n"
@@ -652,11 +661,7 @@ fn an_overlay_written_layer_is_judged_by_its_placement_in_the_table() {
 fn path_mount_walk_resolves_through_parent_hierarchy() {
     let source = Path::new("/x/view");
     let root = Path::new(ROOT);
-    let bare = Contained::Mount(1);
-    let check = |table: String| {
-        Mounted::of_table(root, root, Ok(table.into()), Ok(Vec::new()), |_| bare)
-            .and_then(|mounted| mounted.refuse(source, bare))
-    };
+    let check = |table: String| check_bare(&table, "/x/view");
 
     // Adversarial probe `adv21_probe_shadowed_child_table`: 6 at `/srv` (parent 1)
     // shadows 5 at `/srv/run-states` (parent 1), so `/srv/run-states/k/up` resolves
@@ -747,13 +752,7 @@ fn path_mount_walk_resolves_through_parent_hierarchy() {
 /// paths refuse fail-closed in the kernel-style mount walk.
 #[test]
 fn path_mount_walk_refuses_ambiguous_rootless_looping_and_relative_inputs() {
-    let source = Path::new("/x/view");
-    let root = Path::new(ROOT);
-    let bare = Contained::Mount(1);
-    let check = |table: String| {
-        Mounted::of_table(root, root, Ok(table.into()), Ok(Vec::new()), |_| bare)
-            .and_then(|mounted| mounted.refuse(source, bare))
-    };
+    let check = |table: String| check_bare(&table, "/x/view");
     let parsed_stack = records(PLANTED.as_bytes(), MOUNT_RECORDS).unwrap();
 
     // Table with two roots at `/` (no single root) and table with ambiguous siblings refuse.

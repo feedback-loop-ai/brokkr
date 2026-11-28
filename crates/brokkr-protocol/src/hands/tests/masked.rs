@@ -912,24 +912,37 @@ fn recursive_mounts_in_generated_views_and_rw_binds_refuse_before_spawn() {
 /// `/sys/block` cannot be read or a bound loop device is backed inside
 /// `run-states`.
 #[cfg(target_os = "linux")]
+fn assert_bound_refusal(
+    fixture: &ProtectedViews,
+    cache: &Path,
+    expected: crate::hands::sealed::Bound,
+) {
+    let refused = fixture.build(cache).expect_err("built");
+    let found = refused
+        .get_ref()
+        .and_then(|inner| inner.downcast_ref::<crate::hands::sealed::Bound>());
+    assert_eq!(found, Some(&expected));
+}
+
+#[cfg(target_os = "linux")]
 #[test]
 fn an_unreadable_or_inside_loop_backing_refuses_every_box_before_spawn() {
     use crate::hands::sealed::{Bound, LoopBacking, LOOP_BACKINGS};
 
-    let fixture = ProtectedViews::new();
-    let cache = fixture.home.join(".cache");
-    let root = fixture.home.join(".local/state/brokkr/run-states");
     let denied = std::io::ErrorKind::PermissionDenied;
+    let fixture = ProtectedViews::new();
+    let (cache, root) = (
+        fixture.home.join(".cache"),
+        crate::hands::sealed::kept_root(&fixture.home),
+    );
     LOOP_BACKINGS.set(Some(Err((PathBuf::from("/sys/block"), denied))));
-    let refused = fixture.build(&cache).expect_err("built");
-    assert_eq!(
-        refused
-            .get_ref()
-            .and_then(|inner| inner.downcast_ref::<Bound>()),
-        Some(&Bound::LoopUnread {
+    assert_bound_refusal(
+        &fixture,
+        &cache,
+        Bound::LoopUnread {
             at: PathBuf::from("/sys/block"),
             cause: denied,
-        })
+        },
     );
 
     let img = root.join("k/disk.img");
@@ -937,15 +950,13 @@ fn an_unreadable_or_inside_loop_backing_refuses_every_box_before_spawn() {
         device: PathBuf::from("loop4"),
         backing: img.clone(),
     }])));
-    let refused = fixture.build(&cache).expect_err("built");
-    assert_eq!(
-        refused
-            .get_ref()
-            .and_then(|inner| inner.downcast_ref::<Bound>()),
-        Some(&Bound::LoopBacking {
+    assert_bound_refusal(
+        &fixture,
+        &cache,
+        Bound::LoopBacking {
             device: PathBuf::from("loop4"),
             backing: img,
             root,
-        })
+        },
     );
 }

@@ -1858,39 +1858,29 @@ fn a_judged_overlay_whose_observed_layer_reaches_run_states_refuses() {
         Err(Unprotected::Overlaid("/w/sub".into()))
     );
 
-    // Layer spelled outside run-states whose observed canonical path lies inside it (symlink case).
-    let layers = [(
-        "/srv/link/up",
-        Ok(seen_layer(&up, known(Path::new(&up)), Contained::Mount(21))),
-    )];
-    let observe = Observe {
-        layers: &layers,
-        ..Observe::default()
-    };
-    let lines = [
-        own.clone(),
-        overlay("/w/sub", &writes("/srv/link/up", "/wk")),
-    ];
-    assert_eq!(
-        judge(&lines, ROOT, &SOURCES, &observe),
-        refused("/w/sub", &up)
-    );
-
-    // Layer spelled outside run-states whose observed identity matches a holder of run-states.
+    // Observed canonical path inside run-states (symlink) or holder identity match.
     let holder_id = known(Path::new("/home/u/.local/state/brokkr"));
-    let layers = [(
-        "/mnt/alias",
-        Ok(seen_layer("/mnt/alias", holder_id, Contained::Mount(21))),
-    )];
-    let observe = Observe {
-        layers: &layers,
-        ..Observe::default()
-    };
-    let lines = [own.clone(), overlay("/w/sub", &writes("/mnt/alias", "/wk"))];
-    assert_eq!(
-        judge(&lines, ROOT, &SOURCES, &observe),
-        refused("/w/sub", "/mnt/alias")
-    );
+    for (spelled, canonical, id, expected) in [
+        (
+            "/srv/link/up",
+            up.as_str(),
+            known(Path::new(&up)),
+            up.as_str(),
+        ),
+        ("/mnt/alias", "/mnt/alias", holder_id, "/mnt/alias"),
+    ] {
+        let layers = [(spelled, Ok(seen_layer(canonical, id, Contained::Mount(21))))];
+        let observe = Observe {
+            layers: &layers,
+            ..Observe::default()
+        };
+        let lines = [own.clone(), overlay("/w/sub", &writes(spelled, "/wk"))];
+        assert_eq!(
+            judge(&lines, ROOT, &SOURCES, &observe),
+            refused("/w/sub", expected),
+            "{spelled}"
+        );
+    }
 
     // Sibling prefix `<run-states>-other` and unrelated layers pass.
     let sibling = writes(
