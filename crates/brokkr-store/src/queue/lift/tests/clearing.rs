@@ -433,14 +433,43 @@ fn a_start_with_an_unreadable_snapshot_refuses_every_reader() {
             )
             .unwrap();
         assert_eq!(stored_type, expected_type, "{label}");
-        store
-            .answer_probe(crate::ProbeStartId(start_seq), at(5))
-            .unwrap();
+        let check_violated = matches!(label, "text" | "real" | "negative");
+        if check_violated {
+            let ans_err = store
+                .answer_probe(crate::ProbeStartId(start_seq), at(5))
+                .unwrap_err();
+            assert!(
+                matches!(
+                    &ans_err,
+                    StoreError::Queue(QueueRefusal::TableConstraint(v))
+                        if v.table == "provider_lift_probes" && v.seq == Some(start_seq)
+                ),
+                "{label} answer_probe: {ans_err:?}"
+            );
+            store
+                .conn
+                .execute(
+                    "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
+                     VALUES ('answer', ?1, ?2)",
+                    rusqlite::params![start_seq, at(5).unix_timestamp()],
+                )
+                .unwrap();
+        } else {
+            store
+                .answer_probe(crate::ProbeStartId(start_seq), at(5))
+                .unwrap();
+        }
         append_cooling(&mut store, "run-b", "claude", "first", at(3600), "after");
 
-        let expected_text = format!(
-            "the journal's provider lift probe {start_seq} records a snapshot it cannot read"
-        );
+        let expected_text = if check_violated {
+            format!(
+                "the journal's provider_lift_probes row {start_seq} violates CHECK constraint failed in provider_lift_probes"
+            )
+        } else {
+            format!(
+                "the journal's provider lift probe {start_seq} records a snapshot it cannot read"
+            )
+        };
         for err in [
             store.cooldowns_in_force(at(600)).unwrap_err(),
             store.cooldown("claude", "first", at(600)).unwrap_err(),
@@ -451,13 +480,24 @@ fn a_start_with_an_unreadable_snapshot_refuses_every_reader() {
             store.unconsumed_lifts("run-a", "eff").unwrap_err(),
         ] {
             assert_eq!(err.to_string(), expected_text, "{label}");
-            assert!(
-                matches!(
-                    err,
-                    StoreError::Queue(QueueRefusal::LiftProbeSnapshot { seq }) if seq == start_seq
-                ),
-                "{label}: {err:?}"
-            );
+            if check_violated {
+                assert!(
+                    matches!(
+                        &err,
+                        StoreError::Queue(QueueRefusal::TableConstraint(v))
+                            if v.table == "provider_lift_probes" && v.seq == Some(start_seq)
+                    ),
+                    "{label}: {err:?}"
+                );
+            } else {
+                assert!(
+                    matches!(
+                        err,
+                        StoreError::Queue(QueueRefusal::LiftProbeSnapshot { seq }) if seq == start_seq
+                    ),
+                    "{label}: {err:?}"
+                );
+            }
         }
     }
 
@@ -552,7 +592,8 @@ fn the_in_force_clearing_computes_cutoffs_once_per_route() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("forge.db")).unwrap();
 
-    let candidates_sql = crate::queue::cooldown::in_force_candidates_sql();
+    let candidates_sql =
+        crate::queue::judged::cooldown_candidates_sql(crate::queue::storage::Stored::V8);
     let candidates_plan: Vec<String> = store
         .conn
         .prepare(&format!("EXPLAIN QUERY PLAN {candidates_sql}"))
@@ -561,7 +602,16 @@ fn the_in_force_clearing_computes_cutoffs_once_per_route() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    assert_eq!(candidates_plan, vec!["SCAN provider_cooldowns"]);
+    assert_eq!(
+        candidates_plan,
+        vec![
+            "SCAN provider_cooldowns",
+            "CORRELATED SCALAR SUBQUERY 1",
+            "SEARCH _r USING COVERING INDEX sqlite_autoindex_runs_1 (run_id=?)",
+            "CORRELATED SCALAR SUBQUERY 2",
+            "SEARCH _e USING COVERING INDEX sqlite_autoindex_events_1 (run_id=? AND seq=?)",
+        ]
+    );
 
     let probes_plan: Vec<String> = store
         .conn

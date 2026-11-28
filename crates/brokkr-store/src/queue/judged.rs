@@ -1,0 +1,632 @@
+//! SQLite-judged schema and constraint verification for `provider_cooldowns`,
+//! `provider_lifts`, and `provider_lift_probes` (decision 0106 slice 0106c1,
+//! #1035; operator ruling of 2026-11-28).
+//!
+//! Before any reader relies on rows from these tables, it confirms that
+//! `sqlite_schema` holds the exact canonical objects (table, indexes including
+//! SQLite autoindexes, and triggers) with their canonical SQL text for the
+//! queue's stored version. Canonical objects and pre-built SQL queries are
+//! materialized once per process inside [`CANONICAL`] from an in-memory
+//! connection running the store's own migrations, costing no migration and no
+//! SQL formatting per read.
+//!
+//! Constraint enforcement is chosen per table:
+//! - `provider_lifts` and `provider_lift_probes` are small and every row
+//!   affects clearing or grant consumption, so SQLite's whole-table
+//!   `PRAGMA quick_check(<table>)` (CHECK, NOT NULL, affinity, B-tree) and
+//!   `PRAGMA foreign_key_check(<table>)` run directly; when `quick_check`
+//!   refuses, one `LIMIT 1` lookup pinpoints the offending row's `seq`.
+//! - `provider_cooldowns` holds all historical expired rows (100,000+ rows in
+//!   long-lived journals), so its NOT NULL, DDL CHECK expressions, and foreign
+//!   key lookups (`runs`, `events`) are evaluated by SQLite inside the
+//!   candidate `SELECT` on the rows the read relies on, in the same statement
+//!   and snapshot.
+
+use std::collections::BTreeMap;
+use std::sync::OnceLock;
+
+use rusqlite::types::ValueRef;
+use rusqlite::{Connection, OptionalExtension, Row};
+use time::OffsetDateTime;
+
+use super::cooldown::Cooldown;
+use super::lift::{LIFT_PROBE_TABLE, LIFT_TABLE, MIGRATION_QUEUE_V8};
+use super::refusal::{QueueRefusal, QueueSchemaDrift, SchemaDriftKind, TableConstraintViolation};
+use super::storage::{add_cool_down_kinds, Stored, COOLDOWN_TABLE, MIGRATION_QUEUE_V4};
+use crate::schema::MIGRATION_V1;
+use crate::StoreError;
+
+/// One row of `sqlite_schema` belonging to a judged table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SchemaObject {
+    pub(super) kind: String,
+    pub(super) name: String,
+    pub(super) sql: Option<String>,
+}
+
+struct CanonicalSchemas {
+    cooldowns_v4: Vec<SchemaObject>,
+    cooldowns_v7: Vec<SchemaObject>,
+    lifts_v8: Vec<SchemaObject>,
+    probes_v8: Vec<SchemaObject>,
+    cooldown_v4_sql: String,
+    cooldown_v7_sql: String,
+    pinpoint_lifts_sql: String,
+    pinpoint_probes_sql: String,
+}
+
+static CANONICAL: OnceLock<CanonicalSchemas> = OnceLock::new();
+
+pub(super) const COOLDOWN_NOT_NULLS: &[&str] = &[
+    "run_id",
+    "event_seq",
+    "site",
+    "provider",
+    "route",
+    "until_at",
+    "reason",
+    "rounds",
+    "recorded_at",
+];
+
+pub(super) const COOLDOWN_CHECKS_V4: &[(&str, &str)] = &[
+    ("provider_named", "length(provider) > 0"),
+    ("route_named", "length(route) > 0"),
+    ("until_is_seconds", "typeof(until_at) = 'integer'"),
+    ("reason_named", "length(reason) > 0"),
+    (
+        "retry_after_positive",
+        "retry_after_seconds IS NULL OR (typeof(retry_after_seconds) = 'integer' AND retry_after_seconds > 0)",
+    ),
+    ("rounds_whole", "typeof(rounds) = 'integer' AND rounds >= 1"),
+    ("recorded_is_seconds", "typeof(recorded_at) = 'integer'"),
+    ("until_after_record", "until_at > recorded_at"),
+];
+
+pub(super) const COOLDOWN_CHECKS_V7: &[(&str, &str)] = &[
+    (
+        "max_positive",
+        "max_seconds IS NULL OR (typeof(max_seconds) = 'integer' AND max_seconds > 0)",
+    ),
+    (
+        "held_names_its_maximum",
+        "(held IS NULL AND max_seconds IS NULL) OR (held IS 1 AND max_seconds IS NOT NULL)",
+    ),
+];
+
+pub(super) const LIFT_NOT_NULLS: &[&str] = &[
+    "command_id",
+    "run_id",
+    "effect_id",
+    "site",
+    "rounds",
+    "probe",
+    "provider",
+    "route",
+    "until_at",
+    "operator",
+    "reason",
+    "recorded_at",
+];
+
+pub(super) const LIFT_CHECKS: &[(&str, &str)] = &[
+    ("lift_command_named", "length(command_id) > 0"),
+    ("lift_effect_named", "length(effect_id) > 0"),
+    (
+        "lift_rounds_whole",
+        "typeof(rounds) = 'integer' AND rounds >= 1",
+    ),
+    ("lift_probe_named", "length(probe) > 0"),
+    ("lift_provider_named", "length(provider) > 0"),
+    ("lift_route_named", "length(route) > 0"),
+    ("lift_until_is_seconds", "typeof(until_at) = 'integer'"),
+    ("lift_operator_named", "length(operator) > 0"),
+    ("lift_reason_named", "length(reason) > 0"),
+    (
+        "lift_recorded_is_seconds",
+        "typeof(recorded_at) = 'integer'",
+    ),
+];
+
+pub(super) const PROBE_NOT_NULLS: &[&str] = &["kind"];
+
+pub(super) const PROBE_CHECKS: &[(&str, &str)] = &[
+    ("lift_probe_kind_named", "kind IN ('start', 'answer')"),
+    (
+        "lift_probe_token_named",
+        "probe IS NULL OR length(probe) > 0",
+    ),
+    (
+        "lift_probe_lift_whole",
+        "lift IS NULL OR (typeof(lift) = 'integer' AND lift >= 1)",
+    ),
+    (
+        "lift_probe_effect_named",
+        "effect_id IS NULL OR length(effect_id) > 0",
+    ),
+    (
+        "lift_probe_rounds_whole",
+        "rounds IS NULL OR (typeof(rounds) = 'integer' AND rounds >= 1)",
+    ),
+    (
+        "lift_probe_provider_named",
+        "provider IS NULL OR length(provider) > 0",
+    ),
+    (
+        "lift_probe_route_named",
+        "route IS NULL OR length(route) > 0",
+    ),
+    (
+        "lift_probe_cleared_whole",
+        "cleared_through_seq IS NULL OR (typeof(cleared_through_seq) = 'integer' AND cleared_through_seq >= 0)",
+    ),
+    (
+        "lift_probe_started_is_seconds",
+        "started_at IS NULL OR typeof(started_at) = 'integer'",
+    ),
+    (
+        "lift_probe_start_seq_whole",
+        "start_seq IS NULL OR (typeof(start_seq) = 'integer' AND start_seq >= 1)",
+    ),
+    (
+        "lift_probe_answered_is_seconds",
+        "answered_at IS NULL OR typeof(answered_at) = 'integer'",
+    ),
+    (
+        "lift_probe_columns_match_kind",
+        "(kind = 'start' AND probe IS NOT NULL AND run_id IS NOT NULL AND effect_id IS NOT NULL AND site IS NOT NULL AND rounds IS NOT NULL AND provider IS NOT NULL AND route IS NOT NULL AND cleared_through_seq IS NOT NULL AND started_at IS NOT NULL AND start_seq IS NULL AND answered_at IS NULL) OR (kind = 'answer' AND probe IS NULL AND lift IS NULL AND run_id IS NULL AND effect_id IS NULL AND site IS NULL AND rounds IS NULL AND provider IS NULL AND route IS NULL AND cleared_through_seq IS NULL AND started_at IS NULL AND start_seq IS NOT NULL AND answered_at IS NOT NULL)",
+    ),
+];
+
+fn canonical() -> &'static CanonicalSchemas {
+    CANONICAL.get_or_init(build_canonical)
+}
+
+fn build_canonical() -> CanonicalSchemas {
+    let conn = Connection::open_in_memory().expect("in-memory sqlite opens for canonical schema");
+    conn.execute_batch(MIGRATION_V1)
+        .expect("v1 migration applies in memory");
+    conn.execute_batch(MIGRATION_QUEUE_V4)
+        .expect("queue v4 migration applies in memory");
+    let cooldowns_v4 =
+        read_table_objects(&conn, COOLDOWN_TABLE).expect("canonical v4 schema reads from memory");
+    add_cool_down_kinds(&conn).expect("queue v7 cool-down columns apply in memory");
+    let cooldowns_v7 =
+        read_table_objects(&conn, COOLDOWN_TABLE).expect("canonical v7 schema reads from memory");
+    conn.execute_batch(MIGRATION_QUEUE_V8)
+        .expect("queue v8 migration applies in memory");
+    let lifts_v8 =
+        read_table_objects(&conn, LIFT_TABLE).expect("canonical v8 lift schema reads from memory");
+    let probes_v8 = read_table_objects(&conn, LIFT_PROBE_TABLE)
+        .expect("canonical v8 probe schema reads from memory");
+    CanonicalSchemas {
+        cooldowns_v4,
+        cooldowns_v7,
+        lifts_v8,
+        probes_v8,
+        cooldown_v4_sql: build_cooldown_candidates_sql(false),
+        cooldown_v7_sql: build_cooldown_candidates_sql(true),
+        pinpoint_lifts_sql: build_pinpoint_sql(LIFT_TABLE, LIFT_NOT_NULLS, LIFT_CHECKS),
+        pinpoint_probes_sql: build_pinpoint_sql(LIFT_PROBE_TABLE, PROBE_NOT_NULLS, PROBE_CHECKS),
+    }
+}
+
+fn build_cooldown_candidates_sql(include_v7: bool) -> String {
+    let mut clauses = Vec::new();
+    for col in COOLDOWN_NOT_NULLS {
+        clauses.push(format!("WHEN {col} IS NULL THEN '{col} NOT NULL'"));
+    }
+    for (name, expr) in COOLDOWN_CHECKS_V4 {
+        clauses.push(format!("WHEN NOT ({expr}) THEN '{name}'"));
+    }
+    if include_v7 {
+        for (name, expr) in COOLDOWN_CHECKS_V7 {
+            clauses.push(format!("WHEN NOT ({expr}) THEN '{name}'"));
+        }
+    }
+    clauses.push(
+        "WHEN NOT EXISTS (SELECT 1 FROM runs AS _r WHERE _r.run_id = provider_cooldowns.run_id) \
+         THEN 'foreign key to runs'"
+            .into(),
+    );
+    clauses.push(
+        "WHEN NOT EXISTS (SELECT 1 FROM events AS _e \
+         WHERE _e.run_id = provider_cooldowns.run_id AND _e.seq = provider_cooldowns.event_seq) \
+         THEN 'foreign key to events'"
+            .into(),
+    );
+    format!(
+        "SELECT seq, site, provider, route, until_at, reason, retry_after_seconds, rounds, \
+         recorded_at, CASE {} ELSE NULL END \
+         FROM provider_cooldowns \
+         WHERE typeof(until_at) <> 'integer' OR until_at > ?1 \
+         ORDER BY seq",
+        clauses.join(" ")
+    )
+}
+
+fn build_pinpoint_sql(table: &'static str, not_nulls: &[&str], checks: &[(&str, &str)]) -> String {
+    let mut preds = Vec::with_capacity(not_nulls.len() + checks.len());
+    for col in not_nulls {
+        preds.push(format!("{col} IS NULL"));
+    }
+    for (_, expr) in checks {
+        preds.push(format!("NOT ({expr})"));
+    }
+    format!(
+        "SELECT seq FROM {table} WHERE {} ORDER BY seq LIMIT 1",
+        preds.join(" OR ")
+    )
+}
+
+/// Whether `stored` declares version 7's `max_seconds` and `held` columns on
+/// `provider_cooldowns`.
+fn has_v7_cooldowns(stored: Stored) -> bool {
+    match stored {
+        Stored::V7 | Stored::V8 => true,
+        Stored::V1 | Stored::V2 | Stored::V3 | Stored::V4 | Stored::V5 | Stored::V6 => false,
+    }
+}
+
+/// Whether `stored` holds version 8's lift and probe tables.
+fn has_v8_lifts(stored: Stored) -> bool {
+    match stored {
+        Stored::V8 => true,
+        Stored::V1
+        | Stored::V2
+        | Stored::V3
+        | Stored::V4
+        | Stored::V5
+        | Stored::V6
+        | Stored::V7 => false,
+    }
+}
+
+/// The candidate cool-down `SELECT` for `stored`, evaluating `provider_cooldowns`'s
+/// NOT NULL, DDL CHECK, and foreign key constraints on every returned row in
+/// the same statement and snapshot.
+pub(super) fn cooldown_candidates_sql(stored: Stored) -> &'static str {
+    let schemas = canonical();
+    if has_v7_cooldowns(stored) {
+        &schemas.cooldown_v7_sql
+    } else {
+        &schemas.cooldown_v4_sql
+    }
+}
+
+/// Read column `idx` as a UTF-8 `String` strictly by SQLite TEXT storage class,
+/// using `row.get_ref` and `ValueRef` (never `get_unwrap` or typed `get`).
+pub(crate) fn read_text(row: &Row<'_>, idx: usize) -> Option<String> {
+    match row.get_ref(idx) {
+        Ok(ValueRef::Text(bytes)) => std::str::from_utf8(bytes).ok().map(str::to_owned),
+        _ => None,
+    }
+}
+
+/// Read column `idx` as an optional UTF-8 `String` (`NULL` -> `Some(None)`,
+/// valid UTF-8 `TEXT` -> `Some(Some(text))`, any other storage class or invalid
+/// UTF-8 -> `None`).
+pub(crate) fn read_opt_text(row: &Row<'_>, idx: usize) -> Option<Option<String>> {
+    match row.get_ref(idx) {
+        Ok(ValueRef::Null) => Some(None),
+        Ok(ValueRef::Text(bytes)) => std::str::from_utf8(bytes).ok().map(|s| Some(s.to_owned())),
+        _ => None,
+    }
+}
+
+/// Read column `idx` as an `i64` strictly by SQLite INTEGER storage class.
+pub(crate) fn read_i64(row: &Row<'_>, idx: usize) -> Option<i64> {
+    match row.get_ref(idx) {
+        Ok(ValueRef::Integer(n)) => Some(n),
+        _ => None,
+    }
+}
+
+/// Read column `idx` as an optional `i64` strictly by SQLite NULL/INTEGER
+/// storage class.
+pub(crate) fn read_opt_i64(row: &Row<'_>, idx: usize) -> Option<Option<i64>> {
+    match row.get_ref(idx) {
+        Ok(ValueRef::Null) => Some(None),
+        Ok(ValueRef::Integer(n)) => Some(Some(n)),
+        _ => None,
+    }
+}
+
+fn read_table_objects(conn: &Connection, table: &str) -> Result<Vec<SchemaObject>, StoreError> {
+    let mut stmt = conn.prepare(
+        "SELECT type, name, sql
+         FROM sqlite_schema
+         WHERE lower(tbl_name) = ?1
+         ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name",
+    )?;
+    let rows = stmt.query_map([table], |row| {
+        Ok(SchemaObject {
+            kind: read_text(row, 0).unwrap_or_default(),
+            name: read_text(row, 1).unwrap_or_default(),
+            sql: read_opt_text(row, 2).flatten(),
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+fn read_all_judged_objects(
+    conn: &Connection,
+    include_lifts: bool,
+) -> Result<BTreeMap<String, Vec<SchemaObject>>, StoreError> {
+    let sql = if include_lifts {
+        "SELECT lower(tbl_name), type, name, sql
+         FROM sqlite_schema
+         WHERE lower(tbl_name) IN ('provider_cooldowns', 'provider_lifts', 'provider_lift_probes')
+         ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name"
+    } else {
+        "SELECT lower(tbl_name), type, name, sql
+         FROM sqlite_schema
+         WHERE lower(tbl_name) = 'provider_cooldowns'
+         ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name"
+    };
+    let mut stmt = conn.prepare(sql)?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            read_text(row, 0).unwrap_or_default(),
+            SchemaObject {
+                kind: read_text(row, 1).unwrap_or_default(),
+                name: read_text(row, 2).unwrap_or_default(),
+                sql: read_opt_text(row, 3).flatten(),
+            },
+        ))
+    })?;
+    let mut by_table: BTreeMap<String, Vec<SchemaObject>> = BTreeMap::new();
+    for entry in rows {
+        let (tbl, obj) = entry?;
+        by_table.entry(tbl).or_default().push(obj);
+    }
+    Ok(by_table)
+}
+
+fn compare_table_schema(
+    table: &'static str,
+    actual: &[SchemaObject],
+    expected: &[SchemaObject],
+) -> Result<(), StoreError> {
+    for want in expected {
+        let found = actual
+            .iter()
+            .find(|obj| obj.kind == want.kind && obj.name == want.name);
+        match found {
+            None => {
+                return Err(QueueRefusal::TableSchema(Box::new(QueueSchemaDrift {
+                    table,
+                    kind: want.kind.clone(),
+                    object: want.name.clone(),
+                    drift: SchemaDriftKind::Missing,
+                }))
+                .into());
+            }
+            Some(obj) if obj.sql != want.sql => {
+                return Err(QueueRefusal::TableSchema(Box::new(QueueSchemaDrift {
+                    table,
+                    kind: want.kind.clone(),
+                    object: want.name.clone(),
+                    drift: SchemaDriftKind::Changed,
+                }))
+                .into());
+            }
+            Some(_) => {}
+        }
+    }
+    for obj in actual {
+        if !expected
+            .iter()
+            .any(|want| want.kind == obj.kind && want.name == obj.name)
+        {
+            return Err(QueueRefusal::TableSchema(Box::new(QueueSchemaDrift {
+                table,
+                kind: obj.kind.clone(),
+                object: obj.name.clone(),
+                drift: SchemaDriftKind::Extra,
+            }))
+            .into());
+        }
+    }
+    Ok(())
+}
+
+/// Confirm that `sqlite_schema` holds the exact canonical objects (table,
+/// indexes, and triggers, with canonical SQL text) for every judged table
+/// present at `stored`.
+pub(super) fn judge_schema(conn: &Connection, stored: Stored) -> Result<(), StoreError> {
+    let schemas = canonical();
+    let include_lifts = has_v8_lifts(stored);
+    let actual = read_all_judged_objects(conn, include_lifts)?;
+    let expected_cooldowns = if has_v7_cooldowns(stored) {
+        &schemas.cooldowns_v7
+    } else {
+        &schemas.cooldowns_v4
+    };
+    let empty: &[SchemaObject] = &[];
+    compare_table_schema(
+        COOLDOWN_TABLE,
+        actual.get(COOLDOWN_TABLE).map_or(empty, Vec::as_slice),
+        expected_cooldowns,
+    )?;
+    if include_lifts {
+        compare_table_schema(
+            LIFT_TABLE,
+            actual.get(LIFT_TABLE).map_or(empty, Vec::as_slice),
+            &schemas.lifts_v8,
+        )?;
+        compare_table_schema(
+            LIFT_PROBE_TABLE,
+            actual.get(LIFT_PROBE_TABLE).map_or(empty, Vec::as_slice),
+            &schemas.probes_v8,
+        )?;
+    }
+    Ok(())
+}
+
+fn quick_check_table(
+    conn: &Connection,
+    table: &'static str,
+    pragma_sql: &str,
+    pinpoint_sql: &str,
+) -> Result<(), StoreError> {
+    let message: String = conn.query_row(pragma_sql, [], |row| {
+        Ok(read_text(row, 0).unwrap_or_default())
+    })?;
+    if message == "ok" {
+        return Ok(());
+    }
+    let seq = conn
+        .query_row(pinpoint_sql, [], |row| Ok(read_i64(row, 0)))
+        .optional()?
+        .flatten();
+    Err(
+        QueueRefusal::TableConstraint(Box::new(TableConstraintViolation {
+            table,
+            constraint: message,
+            seq,
+        }))
+        .into(),
+    )
+}
+
+fn foreign_key_check_table(
+    conn: &Connection,
+    table: &'static str,
+    pragma_sql: &str,
+) -> Result<(), StoreError> {
+    let violation: Option<(Option<i64>, String)> = conn
+        .query_row(pragma_sql, [], |row| {
+            Ok((read_i64(row, 1), read_text(row, 2).unwrap_or_default()))
+        })
+        .optional()?;
+    if let Some((seq, parent)) = violation {
+        return Err(
+            QueueRefusal::TableConstraint(Box::new(TableConstraintViolation {
+                table,
+                constraint: format!("foreign key to {parent}"),
+                seq,
+            }))
+            .into(),
+        );
+    }
+    Ok(())
+}
+
+/// Judge every row of `provider_lifts` and `provider_lift_probes` through
+/// SQLite's own `PRAGMA quick_check(<table>)` and
+/// `PRAGMA foreign_key_check(<table>)` in the caller's active snapshot.
+pub(super) fn judge_lift_constraints(conn: &Connection) -> Result<(), StoreError> {
+    let schemas = canonical();
+    quick_check_table(
+        conn,
+        LIFT_TABLE,
+        "PRAGMA quick_check(provider_lifts)",
+        &schemas.pinpoint_lifts_sql,
+    )?;
+    foreign_key_check_table(conn, LIFT_TABLE, "PRAGMA foreign_key_check(provider_lifts)")?;
+    quick_check_table(
+        conn,
+        LIFT_PROBE_TABLE,
+        "PRAGMA quick_check(provider_lift_probes)",
+        &schemas.pinpoint_probes_sql,
+    )?;
+    foreign_key_check_table(
+        conn,
+        LIFT_PROBE_TABLE,
+        "PRAGMA foreign_key_check(provider_lift_probes)",
+    )?;
+    Ok(())
+}
+
+/// Read column `idx` as an `OffsetDateTime` strictly by SQLite INTEGER storage
+/// class (Unix seconds UTC).
+pub(crate) fn read_time(row: &Row<'_>, idx: usize) -> Option<OffsetDateTime> {
+    read_i64(row, idx).and_then(|seconds| OffsetDateTime::from_unix_timestamp(seconds).ok())
+}
+
+/// Read `N` SQLite TEXT columns strictly by storage class and UTF-8 validity.
+pub(crate) fn read_texts<const N: usize>(
+    row: &Row<'_>,
+    cols: [usize; N],
+    err: impl Fn() -> StoreError,
+) -> Result<[String; N], StoreError> {
+    let mut out = Vec::with_capacity(N);
+    for idx in cols {
+        out.push(read_text(row, idx).ok_or_else(&err)?);
+    }
+    Ok(out.try_into().expect("pushed N text columns"))
+}
+
+/// Read `N` SQLite INTEGER timestamp columns strictly by storage class and
+/// `time` range.
+pub(crate) fn read_times<const N: usize>(
+    row: &Row<'_>,
+    cols: [usize; N],
+    err: impl Fn() -> StoreError,
+) -> Result<[OffsetDateTime; N], StoreError> {
+    let mut out = Vec::with_capacity(N);
+    for idx in cols {
+        out.push(read_time(row, idx).ok_or_else(&err)?);
+    }
+    Ok(out.try_into().expect("pushed N time columns"))
+}
+
+fn decode_candidate_row(row: &Row<'_>) -> Result<(i64, Cooldown), StoreError> {
+    let seq = read_i64(row, 0).expect("provider_cooldowns.seq is INTEGER PRIMARY KEY");
+    if let Some(constraint) = read_opt_text(row, 9).flatten() {
+        return Err(
+            QueueRefusal::TableConstraint(Box::new(TableConstraintViolation {
+                table: COOLDOWN_TABLE,
+                constraint,
+                seq: Some(seq),
+            }))
+            .into(),
+        );
+    }
+    if seq < 1 {
+        return Err(QueueRefusal::CooldownRow { seq }.into());
+    }
+    let row_err = || StoreError::from(QueueRefusal::CooldownRow { seq });
+    let time_err = || StoreError::from(QueueRefusal::CooldownTime { seq });
+    let [site, provider, route, reason] = read_texts(row, [1, 2, 3, 5], row_err)?;
+    let [until_at, recorded_at] = read_times(row, [4, 8], time_err)?;
+    let retry_after_seconds = read_opt_i64(row, 6)
+        .expect("SQLite verified retry_after_seconds is NULL or positive integer")
+        .map(|seconds| seconds as u64);
+    let rounds = read_i64(row, 7).expect("SQLite verified rounds is a positive integer") as u64;
+    Ok((
+        seq,
+        Cooldown {
+            site,
+            provider,
+            route,
+            until_at,
+            reason,
+            retry_after_seconds,
+            rounds,
+            recorded_at,
+            probe: false,
+        },
+    ))
+}
+
+/// Read every candidate cool-down row at `now`, judging `provider_cooldowns`'s
+/// NOT NULL, DDL CHECK and foreign key constraints in the same statement and
+/// decoding each row with its `seq`.
+pub(super) fn read_cooldown_candidates(
+    conn: &Connection,
+    now: i64,
+    stored: Stored,
+) -> Result<Vec<(i64, Cooldown)>, StoreError> {
+    let mut statement = conn.prepare(cooldown_candidates_sql(stored))?;
+    let rows = statement.query_map([now], |row| Ok(decode_candidate_row(row)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row??);
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests;

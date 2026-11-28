@@ -428,7 +428,17 @@ fn a_probe_is_answered_once() {
         )
         .unwrap();
     let blocked = store.answer_probe(s2.id, at(19)).unwrap_err();
-    assert!(matches!(blocked, StoreError::Sqlite(_)), "{blocked:?}");
+    assert!(
+        matches!(
+            &blocked,
+            StoreError::Queue(QueueRefusal::TableSchema(drift))
+                if drift.table == "provider_lift_probes"
+                    && drift.kind == "trigger"
+                    && drift.object == "block_answer"
+                    && drift.drift == crate::SchemaDriftKind::Extra
+        ),
+        "{blocked:?}"
+    );
     assert_eq!(probe_count(&store), 3);
 }
 
@@ -582,24 +592,30 @@ fn an_unreadable_lift_row_refuses_by_name() {
     let bad_kind = store2.unconsumed_lifts("run-a", "eff-1").unwrap_err();
     assert_eq!(
         bad_kind.to_string(),
-        "the journal's provider lift probe 7 records a kind it cannot read"
+        "the journal's provider_lift_probes schema has changed table 'provider_lift_probes'"
     );
     assert!(matches!(
-        bad_kind,
-        StoreError::Queue(QueueRefusal::LiftProbeKind { seq: 7 })
+        &bad_kind,
+        StoreError::Queue(QueueRefusal::TableSchema(drift))
+            if drift.table == "provider_lift_probes"
+                && drift.drift == crate::SchemaDriftKind::Changed
     ));
 
-    store2
+    let dir3 = tempfile::tempdir().unwrap();
+    let store3 = Store::open(&dir3.path().join("forge.db")).unwrap();
+    store3
         .conn
         .execute_batch(
-            "DELETE FROM provider_lift_probes;
-             INSERT INTO provider_lift_probes (seq, kind, answered_at) VALUES (8, 'answer', NULL);",
+            "PRAGMA ignore_check_constraints = ON;
+             INSERT INTO provider_lift_probes (seq, kind, started_at) VALUES (7, 'bogus', 100);
+             PRAGMA ignore_check_constraints = OFF;",
         )
         .unwrap();
-    let null_time = store2.unconsumed_lifts("run-a", "eff-1").unwrap_err();
+    let bad_kind_row = store3.unconsumed_lifts("run-a", "eff-1").unwrap_err();
     assert!(matches!(
-        null_time,
-        StoreError::Queue(QueueRefusal::LiftProbeTime { seq: 8 })
+        &bad_kind_row,
+        StoreError::Queue(QueueRefusal::TableConstraint(v))
+            if v.table == "provider_lift_probes" && v.seq == Some(7)
     ));
 }
 
@@ -883,29 +899,40 @@ fn trigger_refusals_and_other_unique_indexes_stay_sqlite_errors() {
             .unwrap_err();
         assert!(
             matches!(
-                err,
-                StoreError::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
-                    if failure.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER
+                &err,
+                StoreError::Queue(QueueRefusal::TableSchema(drift))
+                    if drift.table == "provider_lift_probes"
+                        && drift.kind == "trigger"
+                        && drift.drift == crate::SchemaDriftKind::Extra
             ),
             "{probe_name}: {err:?}"
         );
     }
-
-    let real_start = store
-        .start_probe(
-            &probe_start("real-p", None, "run-a", "eff-1", "", 1),
-            at(11),
-        )
-        .unwrap();
-    let ans_err = store.answer_probe(real_start.id, at(12)).unwrap_err();
-    assert!(
-        matches!(
-            ans_err,
-            StoreError::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
-                if failure.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER
-        ),
-        "answer trigger: {ans_err:?}"
+    let trig_err = rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error {
+            code: rusqlite::ErrorCode::ConstraintViolation,
+            extended_code: rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER,
+        },
+        Some("UNIQUE constraint failed: provider_lift_probes.lift".into()),
     );
+    assert!(matches!(
+        super::super::start_conflict(
+            trig_err,
+            &probe_start("trig-lift", None, "run-a", "eff-1", "", 1)
+        ),
+        StoreError::Sqlite(_)
+    ));
+    let ans_trig = rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error {
+            code: rusqlite::ErrorCode::ConstraintViolation,
+            extended_code: rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER,
+        },
+        Some("UNIQUE constraint failed: provider_lift_probes.start_seq".into()),
+    );
+    assert!(matches!(
+        super::super::answer_conflict(ans_trig, ProbeStartId(1)),
+        StoreError::Sqlite(_)
+    ));
 }
 
 /// A lifted start colliding with an existing unlifted start on `(probe, site,
@@ -962,29 +989,40 @@ fn other_unique_indexes_stay_sqlite_errors() {
         .unwrap_err();
     assert!(
         matches!(
-            other_start,
-            StoreError::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
-                if failure.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
+            &other_start,
+            StoreError::Queue(QueueRefusal::TableSchema(drift))
+                if drift.table == "provider_lift_probes"
+                    && drift.kind == "index"
+                    && drift.drift == crate::SchemaDriftKind::Extra
         ),
         "{other_start:?}"
     );
-
-    let start2 = store
-        .start_probe(
-            &probe_start("other-p2", None, "run-a", "eff-2", "", 1),
-            at(15),
-        )
-        .unwrap();
-    store.answer_probe(real_start.id, at(20)).unwrap();
-    let other_ans = store.answer_probe(start2.id, at(20)).unwrap_err();
-    assert!(
-        matches!(
-            other_ans,
-            StoreError::Sqlite(rusqlite::Error::SqliteFailure(failure, _))
-                if failure.extended_code == rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE
-        ),
-        "{other_ans:?}"
+    let _ = real_start;
+    let other_uniq = rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error {
+            code: rusqlite::ErrorCode::ConstraintViolation,
+            extended_code: rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE,
+        },
+        Some("UNIQUE constraint failed: provider_lift_probes.effect_id".into()),
     );
+    assert!(matches!(
+        super::super::start_conflict(
+            other_uniq,
+            &probe_start("other-p", None, "run-a", "eff-1", "", 2)
+        ),
+        StoreError::Sqlite(_)
+    ));
+    let other_ans_uniq = rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error {
+            code: rusqlite::ErrorCode::ConstraintViolation,
+            extended_code: rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE,
+        },
+        Some("UNIQUE constraint failed: provider_lift_probes.answered_at".into()),
+    );
+    assert!(matches!(
+        super::super::answer_conflict(other_ans_uniq, ProbeStartId(1)),
+        StoreError::Sqlite(_)
+    ));
 }
 
 /// Non-integer (TEXT) instants in `provider_lifts` and `provider_lift_probes`
@@ -992,59 +1030,59 @@ fn other_unique_indexes_stay_sqlite_errors() {
 /// `StoreError::Sqlite(InvalidColumnType)`.
 #[test]
 fn non_integer_lift_and_probe_instants_refuse_by_name() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
-
-    store
-        .conn
-        .execute_batch("PRAGMA ignore_check_constraints = ON;")
-        .unwrap();
-    store
-        .conn
-        .execute(
-            "INSERT INTO provider_lifts
-                (command_id, run_id, effect_id, site, rounds, probe, provider, route,
-                 until_at, operator, reason, recorded_at)
-             VALUES ('c1', 'run-a', 'eff-1', '', 1, 't-text-until', 'claude', 'first',
+    let cases = [
+        (
+            "until",
+            "eff-1",
+            "t-text-until",
+            "VALUES ('c1', 'run-a', 'eff-1', '', 1, 't-text-until', 'claude', 'first',
                      '2099-01-01T00:00:00Z', 'op', 'why', 100)",
-            [],
-        )
-        .unwrap();
-    store
-        .conn
-        .execute(
-            "INSERT INTO provider_lifts
-                (command_id, run_id, effect_id, site, rounds, probe, provider, route,
-                 until_at, operator, reason, recorded_at)
-             VALUES ('c2', 'run-a', 'eff-2', '', 1, 't-text-rec', 'claude', 'first',
+        ),
+        (
+            "recorded",
+            "eff-2",
+            "t-text-rec",
+            "VALUES ('c2', 'run-a', 'eff-2', '', 1, 't-text-rec', 'claude', 'first',
                      100, 'op', 'why', 'not-seconds')",
-            [],
-        )
-        .unwrap();
-    store
-        .conn
-        .execute_batch("PRAGMA ignore_check_constraints = OFF;")
-        .unwrap();
-
-    for (seq, effect, tok) in [
-        (1_i64, "eff-1", "t-text-until"),
-        (2_i64, "eff-2", "t-text-rec"),
-    ] {
+        ),
+    ];
+    for (label, effect, tok, values_sql) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+        planted_run(&store, "run-a");
+        store
+            .conn
+            .execute_batch(&format!(
+                "PRAGMA ignore_check_constraints = ON;
+                 INSERT INTO provider_lifts
+                    (command_id, run_id, effect_id, site, rounds, probe, provider, route,
+                     until_at, operator, reason, recorded_at)
+                 {values_sql};
+                 PRAGMA ignore_check_constraints = OFF;"
+            ))
+            .unwrap();
         let list_err = store.unconsumed_lifts("run-a", effect).unwrap_err();
         assert!(
-            matches!(list_err, StoreError::Queue(QueueRefusal::LiftTime { seq: got }) if got == seq),
-            "list seq {seq}: {list_err:?}"
+            matches!(
+                &list_err,
+                StoreError::Queue(QueueRefusal::TableConstraint(v))
+                    if v.table == "provider_lifts" && v.seq == Some(1)
+            ),
+            "{label} list: {list_err:?}"
         );
         let consume_err = store
             .start_probe(
-                &probe_start(tok, Some(LiftId(seq)), "run-a", effect, "", 1),
+                &probe_start(tok, Some(LiftId(1)), "run-a", effect, "", 1),
                 at(10),
             )
             .unwrap_err();
         assert!(
-            matches!(consume_err, StoreError::Queue(QueueRefusal::LiftTime { seq: got }) if got == seq),
-            "consume seq {seq}: {consume_err:?}"
+            matches!(
+                &consume_err,
+                StoreError::Queue(QueueRefusal::TableConstraint(v))
+                    if v.table == "provider_lifts" && v.seq == Some(1)
+            ),
+            "{label} consume: {consume_err:?}"
         );
     }
 }
@@ -1085,7 +1123,11 @@ fn non_integer_probe_instants_refuse_by_name() {
         store.cooldowns_in_force(at(10)).unwrap_err(),
     ] {
         assert!(
-            matches!(err, StoreError::Queue(QueueRefusal::LiftProbeTime { seq }) if seq == bad_start),
+            matches!(
+                &err,
+                StoreError::Queue(QueueRefusal::TableConstraint(v))
+                    if v.table == "provider_lift_probes" && v.seq == Some(bad_start)
+            ),
             "bad start: {err:?}"
         );
     }
@@ -1120,7 +1162,11 @@ fn non_integer_probe_instants_refuse_by_name() {
         store2.cooldowns_in_force(at(10)).unwrap_err(),
     ] {
         assert!(
-            matches!(err, StoreError::Queue(QueueRefusal::LiftProbeTime { seq }) if seq == bad_answer),
+            matches!(
+                &err,
+                StoreError::Queue(QueueRefusal::TableConstraint(v))
+                    if v.table == "provider_lift_probes" && v.seq == Some(bad_answer)
+            ),
             "bad answer: {err:?}"
         );
     }

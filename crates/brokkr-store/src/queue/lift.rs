@@ -16,6 +16,7 @@ use brokkr_core::envelope::EventEnvelope;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use time::OffsetDateTime;
 
+use super::judged::{judge_lift_constraints, judge_schema};
 use super::refusal::{LiftGrantRun, QueueRefusal, StartedProbeKey};
 use super::storage::{cool_downs_writable, queue_stored, Stored};
 use crate::{chain, patiently, CooldownAppend, Store, StoreError};
@@ -321,6 +322,8 @@ pub(super) fn start_probe_in(
     if !cool_downs_writable(tx)? {
         return Err(QueueRefusal::LiftUnstorable.into());
     }
+    judge_schema(tx, Stored::V8)?;
+    judge_lift_constraints(tx)?;
     if let Some(lift) = start.lift {
         verify_grant_target(tx, lift, start)?;
     }
@@ -368,6 +371,8 @@ pub(super) fn answer_probe_in(
     if !cool_downs_writable(tx)? {
         return Err(QueueRefusal::LiftUnstorable.into());
     }
+    judge_schema(tx, Stored::V8)?;
+    judge_lift_constraints(tx)?;
     let kind = tx
         .query_row(
             "SELECT kind FROM provider_lift_probes WHERE seq = ?1",
@@ -492,6 +497,8 @@ impl Store {
         patiently("unconsumed_lifts", self.patience, &self.path, || {
             self.read_snapshot(|| match queue_stored(&self.conn)? {
                 Some(Stored::V8) => {
+                    judge_schema(&self.conn, Stored::V8)?;
+                    judge_lift_constraints(&self.conn)?;
                     decode_probe_cutoffs(&self.conn)?;
                     read_unconsumed_lifts(&self.conn, run_id, effect_id)
                 }

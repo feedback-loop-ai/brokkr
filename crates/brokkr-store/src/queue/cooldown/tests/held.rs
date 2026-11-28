@@ -180,7 +180,11 @@ fn a_probe_hold_is_in_force_until_it_ends_whatever_the_time() {
     assert_eq!(store.cooldowns_in_force(at(10)).unwrap().len(), 1);
     store
         .conn
-        .execute("UPDATE meta SET value = '6' WHERE key = 'queue_schema'", [])
+        .execute_batch(
+            "ALTER TABLE provider_cooldowns DROP COLUMN held;
+             ALTER TABLE provider_cooldowns DROP COLUMN max_seconds;
+             UPDATE meta SET value = '6' WHERE key = 'queue_schema';",
+        )
         .unwrap();
     assert_eq!(store.cooldowns_in_force(at(10)).unwrap(), []);
 }

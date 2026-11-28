@@ -92,20 +92,24 @@ fn a_grant_with_an_empty_operator_refuses_listing_and_consumption() {
     planted_run(&store, "run-a");
 
     let seq = plant_grant_override(&store, "operator", Value::Text(String::new()));
-    let expected = format!("the journal's provider lift {seq} records a field it cannot read");
+    let expected = format!(
+        "the journal's provider_lifts row {seq} violates CHECK constraint failed in provider_lifts"
+    );
 
     let list_err = store.unconsumed_lifts("run-a", "eff-1").unwrap_err();
     assert_eq!(list_err.to_string(), expected);
     assert!(matches!(
-        list_err,
-        StoreError::Queue(QueueRefusal::LiftRow { seq: got }) if got == seq
+        &list_err,
+        StoreError::Queue(QueueRefusal::TableConstraint(v))
+            if v.table == "provider_lifts" && v.seq == Some(seq)
     ));
 
     let consume_err = store.start_probe(&start_for(seq), at(10)).unwrap_err();
     assert_eq!(consume_err.to_string(), expected);
     assert!(matches!(
-        consume_err,
-        StoreError::Queue(QueueRefusal::LiftRow { seq: got }) if got == seq
+        &consume_err,
+        StoreError::Queue(QueueRefusal::TableConstraint(v))
+            if v.table == "provider_lifts" && v.seq == Some(seq)
     ));
 
     let probe_count: i64 = store
@@ -139,7 +143,11 @@ fn grant_rounds_below_one_or_non_integer_refuse_by_name() {
             store.start_probe(&start_for(seq), at(10)).unwrap_err(),
         ] {
             assert!(
-                matches!(err, StoreError::Queue(QueueRefusal::LiftRow { seq: got }) if got == seq),
+                matches!(
+                    &err,
+                    StoreError::Queue(QueueRefusal::TableConstraint(v))
+                        if v.table == "provider_lifts" && v.seq == Some(seq)
+                ),
                 "{label}: {err:?}"
             );
         }
@@ -204,20 +212,29 @@ fn every_grant_column_refuses_wrong_storage_class_or_check_by_name() {
         planted_run(&store, "run-a");
         let seq = plant_grant_override(&store, col, bad);
 
+        let expect_constraint = label.ends_with("_empty") || col == "run_id";
+        let check = |err: &StoreError, ctx: &str| {
+            if expect_constraint {
+                assert!(
+                    matches!(
+                        err,
+                        StoreError::Queue(QueueRefusal::TableConstraint(v))
+                            if v.table == "provider_lifts" && v.seq == Some(seq)
+                    ),
+                    "{label} {ctx}: {err:?}"
+                );
+            } else {
+                assert!(
+                    matches!(err, StoreError::Queue(QueueRefusal::LiftRow { seq: got }) if *got == seq),
+                    "{label} {ctx}: {err:?}"
+                );
+            }
+        };
         let err = store.start_probe(&start_for(seq), at(10)).unwrap_err();
-        assert!(
-            matches!(err, StoreError::Queue(QueueRefusal::LiftRow { seq: got }) if got == seq),
-            "{label} start_probe: {err:?}"
-        );
+        check(&err, "start_probe");
         if reachable_by_list {
             let list_err = store.unconsumed_lifts("run-a", "eff-1").unwrap_err();
-            assert!(
-                matches!(
-                    list_err,
-                    StoreError::Queue(QueueRefusal::LiftRow { seq: got }) if got == seq
-                ),
-                "{label} unconsumed_lifts: {list_err:?}"
-            );
+            check(&list_err, "unconsumed_lifts");
         }
     }
 
@@ -234,7 +251,11 @@ fn every_grant_column_refuses_wrong_storage_class_or_check_by_name() {
             store.start_probe(&start_for(seq), at(10)).unwrap_err(),
         ] {
             assert!(
-                matches!(err, StoreError::Queue(QueueRefusal::LiftTime { seq: got }) if got == seq),
+                matches!(
+                    &err,
+                    StoreError::Queue(QueueRefusal::TableConstraint(v))
+                        if v.table == "provider_lifts" && v.seq == Some(seq)
+                ),
                 "{label}: {err:?}"
             );
         }

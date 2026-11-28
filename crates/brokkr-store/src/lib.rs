@@ -115,8 +115,9 @@ pub use queue::{
     CooldownDuplicate, CooldownRound, CooldownRoundMismatch, Cooling, Disposal, EntryId,
     EntryState, Generation, Latch, LiftGrant, LiftGrantRun, LiftGrantTarget, LiftId, NewEntry,
     NewLiftGrant, NotAWait, ProbeAnswerId, ProbeHold, ProbeHoldId, ProbeStart, ProbeStartId,
-    QueueCommand, QueueEntry, QueueRefusal, RoundAppend, RowEnd, Seen, StartRefusal, StartedProbe,
-    StartedProbeKey, UnsettledHold, UnwrittenHold, UnwrittenRow, Wait, WaitOn,
+    QueueCommand, QueueEntry, QueueRefusal, QueueSchemaDrift, RoundAppend, RowEnd, SchemaDriftKind,
+    Seen, StartRefusal, StartedProbe, StartedProbeKey, TableConstraintViolation, UnsettledHold,
+    UnwrittenHold, UnwrittenRow, Wait, WaitOn,
 };
 pub use redact::{redact_export, Redactor};
 pub use run_read::RunRead;

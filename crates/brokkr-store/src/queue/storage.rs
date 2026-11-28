@@ -326,7 +326,7 @@ CREATE TRIGGER IF NOT EXISTS dispatch_settings_append_only_delete
 /// a `unixepoch(text)` CHECK passes on malformed text because the
 /// function returns NULL and a NULL CHECK passes. The reader converts
 /// them. An expired row is history and is never deleted.
-const MIGRATION_QUEUE_V4: &str = r#"
+pub(super) const MIGRATION_QUEUE_V4: &str = r#"
 CREATE TABLE IF NOT EXISTS provider_cooldowns (
     seq INTEGER PRIMARY KEY,
     run_id TEXT NOT NULL REFERENCES runs(run_id),
@@ -430,7 +430,7 @@ CREATE TRIGGER IF NOT EXISTS tree_sweeps_append_only_delete
 /// `max_seconds` after `recorded_at`. SQLite has no `ADD COLUMN IF NOT
 /// EXISTS`, so presence is asked rather than an error swallowed, and
 /// `max_seconds` comes first because `held`'s CHECK names it.
-const MIGRATION_QUEUE_V7: [(&str, &str); 2] = [
+pub(super) const MIGRATION_QUEUE_V7: [(&str, &str); 2] = [
     (
         "max_seconds",
         "ALTER TABLE provider_cooldowns ADD COLUMN max_seconds INTEGER
@@ -489,7 +489,7 @@ CREATE TRIGGER IF NOT EXISTS probe_holds_kept
 "#;
 
 /// Add version 7's columns that `provider_cooldowns` does not declare yet.
-fn add_cool_down_kinds(conn: &Connection) -> Result<(), StoreError> {
+pub(super) fn add_cool_down_kinds(conn: &Connection) -> Result<(), StoreError> {
     for (column, statement) in MIGRATION_QUEUE_V7 {
         if !holds(conn, COOLDOWN_TABLE, [column])? {
             conn.execute(statement, [])?;
@@ -550,7 +550,7 @@ const QUEUE_TRIGGERS: [&str; 34] = [
 /// The version 4 table and the unique index on it, by name beyond the
 /// migration's DDL: the intact check asks for both, and a lost index over
 /// rows that already hold a duplicate is refused by its key.
-const COOLDOWN_TABLE: &str = "provider_cooldowns";
+pub(super) const COOLDOWN_TABLE: &str = "provider_cooldowns";
 const COOLDOWN_INDEX: &str = "provider_cooldowns_once";
 
 /// The indexes the migrations install, by name, so an open can ask whether

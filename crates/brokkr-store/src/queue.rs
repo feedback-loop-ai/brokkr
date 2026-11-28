@@ -33,6 +33,7 @@ mod cooldown;
 mod driven;
 mod entry;
 mod holder;
+mod judged;
 mod lift;
 mod refusal;
 pub(crate) mod storage;
@@ -54,7 +55,8 @@ pub use lift::{
 };
 pub use refusal::{
     CooldownDuplicate, CooldownRoundMismatch, LiftGrantRun, LiftGrantTarget, QueueRefusal,
-    StartedProbeKey, UnsettledHold, UnwrittenHold, UnwrittenRow,
+    QueueSchemaDrift, SchemaDriftKind, StartedProbeKey, TableConstraintViolation, UnsettledHold,
+    UnwrittenHold, UnwrittenRow,
 };
 #[cfg(test)]
 use storage::QUEUE_SCHEMA;

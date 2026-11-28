@@ -19,6 +19,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
+use super::judged;
 use super::lift::grant::{cell, integer_time, non_empty_text};
 use super::lift::{apply_cutoffs, decode_probe_cutoffs};
 use super::storage::{cool_downs_held, cool_downs_stored, cool_downs_writable, Stored};
@@ -324,26 +325,20 @@ fn holds_lifts(stored: Stored) -> bool {
 /// `until_at` is not an SQLite integer alongside unexpired integer rows, so a
 /// malformed instant (such as REAL `99.5` at `now = 100`) is decoded and
 /// refused by name rather than filtered out in SQL.
-pub(super) fn in_force_candidates_sql() -> String {
-    format!(
-        "SELECT {ROWS} FROM provider_cooldowns
-         WHERE typeof(until_at) <> 'integer' OR until_at > ?1
-         ORDER BY seq"
-    )
-}
-
 pub(super) fn in_force(
     conn: &Connection,
     now: i64,
     stored: Stored,
 ) -> Result<Vec<Cooldown>, StoreError> {
-    let candidates = read_candidates(conn, now)?;
+    judged::judge_schema(conn, stored)?;
+    let candidates = judged::read_cooldown_candidates(conn, now, stored)?;
     let holds = if holds_probes(stored) {
         hold::standing(conn)?
     } else {
         Vec::new()
     };
     let mut rows = if holds_lifts(stored) {
+        judged::judge_lift_constraints(conn)?;
         let cutoffs = decode_probe_cutoffs(conn)?;
         apply_cutoffs(candidates, &cutoffs)
     } else {
@@ -351,21 +346,6 @@ pub(super) fn in_force(
     };
     rows.extend(holds);
     Ok(rows)
-}
-
-/// Every candidate cool-down row at `now`, decoded with its `seq` before
-/// answered-probe clearing drops any covered row in Rust.
-fn read_candidates(conn: &Connection, now: i64) -> Result<Vec<(i64, Cooldown)>, StoreError> {
-    let sql = in_force_candidates_sql();
-    let mut statement = conn.prepare(&sql)?;
-    let raw = statement.query_map([now], Raw::read)?;
-    let rows = raw.collect::<Result<Vec<_>, _>>()?;
-    rows.into_iter()
-        .map(|row| {
-            let seq = row.seq;
-            row.typed().map(|cooldown| (seq, cooldown))
-        })
-        .collect()
 }
 
 /// A row's columns as SQLite hands them over, before its instants are

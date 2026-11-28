@@ -487,6 +487,8 @@ fn queue_refusal(refusal: QueueRefusal) -> Queue {
         | QueueRefusal::LiftProbeStartDuplicate(_)
         | QueueRefusal::LiftProbeConsumedDuplicate { .. }
         | QueueRefusal::LiftProbeAnswerDuplicate { .. }
+        | QueueRefusal::TableSchema(_)
+        | QueueRefusal::TableConstraint(_)
         | QueueRefusal::Launching(_)
         | QueueRefusal::InFlight(_)
         | QueueRefusal::Unseen(_)

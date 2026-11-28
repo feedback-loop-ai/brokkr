@@ -392,10 +392,20 @@ fn a_lost_cool_down_table_refuses_only_what_reads_or_writes_rows() {
     assert_eq!(store.load("run-a").unwrap().len(), 2, "the event landed");
 
     let error = store.cooldowns_in_force(at(0)).unwrap_err();
-    assert!(matches!(error, StoreError::Sqlite(_)), "{error:?}");
+    assert!(
+        matches!(
+            &error,
+            StoreError::Queue(QueueRefusal::TableSchema(drift))
+                if drift.table == "provider_cooldowns"
+                    && drift.kind == "table"
+                    && drift.object == "provider_cooldowns"
+                    && drift.drift == crate::SchemaDriftKind::Missing
+        ),
+        "{error:?}"
+    );
     assert_eq!(
         error.to_string(),
-        "sqlite: no such table: provider_cooldowns"
+        "the journal's provider_cooldowns schema is missing table 'provider_cooldowns' (no such table: provider_cooldowns)"
     );
 }
 

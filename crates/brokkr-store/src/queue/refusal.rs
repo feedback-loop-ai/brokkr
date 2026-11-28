@@ -92,6 +92,74 @@ pub struct LiftGrantRun {
     pub grant_run: String,
 }
 
+/// How a judged queue table's stored `sqlite_schema` departed from its
+/// canonical objects (decision 0106 slice 0106c1, #1035).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SchemaDriftKind {
+    Missing,
+    Changed,
+    Extra,
+}
+
+/// One non-canonical object found in `sqlite_schema` for a judged queue table
+/// (decision 0106 slice 0106c1, #1035), boxed so [`QueueRefusal`] stays small.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct QueueSchemaDrift {
+    pub table: &'static str,
+    pub kind: String,
+    pub object: String,
+    pub drift: SchemaDriftKind,
+}
+
+impl std::fmt::Display for QueueSchemaDrift {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.drift {
+            SchemaDriftKind::Missing => write!(
+                f,
+                "the journal's {} schema is missing {} '{}' (no such {}: {})",
+                self.table, self.kind, self.object, self.kind, self.object
+            ),
+            SchemaDriftKind::Changed => write!(
+                f,
+                "the journal's {} schema has changed {} '{}'",
+                self.table, self.kind, self.object
+            ),
+            SchemaDriftKind::Extra => write!(
+                f,
+                "the journal's {} schema has unexpected {} '{}'",
+                self.table, self.kind, self.object
+            ),
+        }
+    }
+}
+
+/// One SQLite constraint violation (`NOT NULL`, `CHECK`, or `FOREIGN KEY`)
+/// reported on a judged queue table (decision 0106 slice 0106c1, #1035), boxed
+/// so [`QueueRefusal`] stays small.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TableConstraintViolation {
+    pub table: &'static str,
+    pub constraint: String,
+    pub seq: Option<i64>,
+}
+
+impl std::fmt::Display for TableConstraintViolation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.seq {
+            Some(seq) => write!(
+                f,
+                "the journal's {} row {} violates {}",
+                self.table, seq, self.constraint
+            ),
+            None => write!(
+                f,
+                "the journal's {} violates {}",
+                self.table, self.constraint
+            ),
+        }
+    }
+}
+
 /// Why the queue refused, with the operator's text. Nothing was written.
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum QueueRefusal {
@@ -413,6 +481,16 @@ pub enum QueueRefusal {
          unique index is not rebuilt over them"
     )]
     LiftProbeAnswerDuplicate { start_seq: i64 },
+    /// A judged queue table's stored `sqlite_schema` is missing a canonical
+    /// object, carries altered DDL, or holds an extra object (decision 0106
+    /// slice 0106c1, #1035).
+    #[error("{}", .0)]
+    TableSchema(Box<QueueSchemaDrift>),
+    /// A row of a judged queue table violates one of its SQLite `NOT NULL`,
+    /// `CHECK`, or `FOREIGN KEY` constraints (decision 0106 slice 0106c1,
+    /// #1035).
+    #[error("{}", .0)]
+    TableConstraint(Box<TableConstraintViolation>),
     /// A command on an entry the dispatcher has claimed and not yet
     /// linked, returned or held (decision 0095 ruling 1).
     #[error("queue entry {0} is launching; the dispatcher links, returns or holds it first")]

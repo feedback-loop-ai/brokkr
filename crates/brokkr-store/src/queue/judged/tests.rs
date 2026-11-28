@@ -1,0 +1,755 @@
+//! Tests for SQLite-judged canonical schemas and constraints (decision 0106
+//! slice 0106c1, #1035; fix round 0106c1r5 item S).
+
+use brokkr_core::envelope::EventType;
+use rusqlite::{params, Connection};
+use serde_json::json;
+use time::OffsetDateTime;
+
+use super::{
+    canonical, read_table_objects, COOLDOWN_CHECKS_V4, COOLDOWN_CHECKS_V7, LIFT_CHECKS,
+    PROBE_CHECKS,
+};
+use crate::queue::lift::{LIFT_PROBE_TABLE, LIFT_TABLE, MIGRATION_QUEUE_V8};
+use crate::queue::storage::{COOLDOWN_TABLE, MIGRATION_QUEUE_V4, MIGRATION_QUEUE_V7};
+use crate::queue::{QueueRefusal, QueueSchemaDrift, SchemaDriftKind, TableConstraintViolation};
+use crate::{
+    CooldownAppend, Cooling, LiftId, ProbeHold, ProbeStart, ProbeStartId, Store, StoreError,
+};
+
+fn at(seconds: i64) -> OffsetDateTime {
+    let base = OffsetDateTime::now_utc().unix_timestamp();
+    OffsetDateTime::from_unix_timestamp(base + seconds).unwrap()
+}
+
+fn planted_run(store: &Store, run_id: &str) {
+    store
+        .conn
+        .execute(
+            "INSERT INTO runs (run_id, feature, bundle_name, manifest, created_at)
+             VALUES (?1, 'f', 'b', '{}', '2026-01-01T00:00:00Z')",
+            [run_id],
+        )
+        .unwrap();
+}
+
+fn append_cooling(
+    store: &mut Store,
+    run_id: &str,
+    provider: &str,
+    route: &str,
+    until_at: OffsetDateTime,
+    reason: &str,
+) {
+    let event = CooldownAppend {
+        run_id,
+        fenced: None,
+        event_type: EventType::EffectFailed,
+        payload: json!({"effect_id": "eff", "error": reason}),
+        causation_id: None,
+        attempt_id: None,
+    };
+    let row = Cooling {
+        site: String::new(),
+        provider: provider.into(),
+        route: route.into(),
+        until_at,
+        reason: reason.into(),
+        retry_after_seconds: None,
+        rounds: 1,
+        held: None,
+    };
+    store.append_with_cooldowns(event, &[row]).unwrap();
+}
+
+fn assert_in_force_readers_refuse(
+    store: &mut Store,
+    now: OffsetDateTime,
+    check_unconsumed: bool,
+    pred: impl Fn(&StoreError) -> bool,
+) {
+    let hold = ProbeHold {
+        run_id: "run-a",
+        attempt_id: "att-1",
+        site: "",
+        provider: "claude",
+        route: "first",
+        deadline: at(3600),
+    };
+    let retry_event = || CooldownAppend {
+        run_id: "run-a",
+        fenced: None,
+        event_type: EventType::EffectStarted,
+        payload: json!({"effect_id": "eff", "attempt_id": "att-2"}),
+        causation_id: None,
+        attempt_id: None,
+    };
+    let mut errors = vec![
+        store.cooldowns_in_force(now).unwrap_err(),
+        store.cooldown("claude", "first", now).unwrap_err(),
+        store.hold_probe(&hold, now).unwrap_err(),
+        store
+            .append_clear(retry_event(), &[("claude", "first")], now)
+            .unwrap_err(),
+    ];
+    if check_unconsumed {
+        errors.push(store.unconsumed_lifts("run-a", "eff").unwrap_err());
+    }
+    for err in errors {
+        assert!(pred(&err), "{err:?} ({err})");
+    }
+}
+
+/// Normalize whitespace in DDL text so multi-line CHECK expressions compare
+/// verbatim against the constants in `judged.rs`.
+fn collapse_ws(text: &str) -> String {
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// Extract every `CONSTRAINT <name> CHECK (<expr>)` from `ddl`, balancing
+/// nested parentheses.
+fn extract_named_checks(ddl: &str) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    let mut rest = ddl;
+    while let Some(pos) = rest.find("CONSTRAINT ") {
+        let after = &rest[pos + "CONSTRAINT ".len()..];
+        let mut parts = after.splitn(2, char::is_whitespace);
+        let name = parts.next().unwrap().trim().to_string();
+        let tail = parts.next().unwrap_or("").trim_start();
+        if let Some(after_check) = tail.strip_prefix("CHECK") {
+            let trimmed = after_check.trim_start();
+            assert!(
+                trimmed.starts_with('('),
+                "expected '(' after CHECK in {name}"
+            );
+            let mut depth = 0usize;
+            let mut end = None;
+            for (idx, ch) in trimmed.char_indices() {
+                match ch {
+                    '(' => depth += 1,
+                    ')' => {
+                        depth -= 1;
+                        if depth == 0 {
+                            end = Some(idx);
+                            break;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+            let close = end.expect("balanced parentheses in CHECK");
+            let expr = collapse_ws(&trimmed[1..close]);
+            out.push((name, expr));
+            rest = &trimmed[close + 1..];
+        } else {
+            rest = tail;
+        }
+    }
+    out
+}
+
+/// Pin every CHECK expression evaluated in `judged.rs` verbatim to the DDL in
+/// `MIGRATION_QUEUE_V4`, `MIGRATION_QUEUE_V7`, and `MIGRATION_QUEUE_V8`.
+#[test]
+fn ddl_check_expressions_are_pinned_to_the_migrations() {
+    let v4_checks = extract_named_checks(MIGRATION_QUEUE_V4);
+    let expected_v4: Vec<(String, String)> = COOLDOWN_CHECKS_V4
+        .iter()
+        .map(|(n, e)| ((*n).to_string(), collapse_ws(e)))
+        .collect();
+    assert_eq!(v4_checks, expected_v4);
+
+    let v7_ddl: String = MIGRATION_QUEUE_V7
+        .iter()
+        .map(|(_, sql)| *sql)
+        .collect::<Vec<_>>()
+        .join("\n");
+    let v7_checks = extract_named_checks(&v7_ddl);
+    let expected_v7: Vec<(String, String)> = COOLDOWN_CHECKS_V7
+        .iter()
+        .map(|(n, e)| ((*n).to_string(), collapse_ws(e)))
+        .collect();
+    assert_eq!(v7_checks, expected_v7);
+
+    let v8_checks = extract_named_checks(MIGRATION_QUEUE_V8);
+    let expected_v8: Vec<(String, String)> = LIFT_CHECKS
+        .iter()
+        .chain(PROBE_CHECKS.iter())
+        .map(|(n, e)| ((*n).to_string(), collapse_ws(e)))
+        .collect();
+    assert_eq!(v8_checks, expected_v8);
+}
+
+/// Pin the canonical `sqlite_schema` objects for fresh v8 stores, stores
+/// migrated from v4/v6/v7 to v8, and older read-only v4/v6/v7 stores; all are
+/// admitted.
+#[test]
+fn canonical_schema_pins_fresh_migrated_and_older_stores() {
+    let schemas = canonical();
+    // Fresh v8 store matches canonical v7 cool-downs and v8 lift/probe objects.
+    let fresh_dir = tempfile::tempdir().unwrap();
+    let fresh = Store::open(&fresh_dir.path().join("forge.db")).unwrap();
+    assert_eq!(
+        read_table_objects(&fresh.conn, COOLDOWN_TABLE).unwrap(),
+        schemas.cooldowns_v7
+    );
+    assert_eq!(
+        read_table_objects(&fresh.conn, LIFT_TABLE).unwrap(),
+        schemas.lifts_v8
+    );
+    assert_eq!(
+        read_table_objects(&fresh.conn, LIFT_PROBE_TABLE).unwrap(),
+        schemas.probes_v8
+    );
+    assert_eq!(fresh.cooldowns_in_force(at(0)).unwrap(), vec![]);
+
+    // Older v4/v6 read-only store (without held/max_seconds or lift tables)
+    // matches canonical v4 objects and reads cleanly, and after migration to v8
+    // matches canonical v7 cool-downs and v8 lift tables and reads cleanly.
+    for version in ["4", "6"] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("forge.db");
+        let mut store = Store::open(&path).unwrap();
+        planted_run(&store, "run-a");
+        append_cooling(&mut store, "run-a", "claude", "first", at(3600), "held");
+        store
+            .conn
+            .execute_batch(&format!(
+                "DROP TABLE provider_lift_probes;
+                 DROP TABLE provider_lifts;
+                 DROP TABLE probe_holds;
+                 ALTER TABLE provider_cooldowns DROP COLUMN held;
+                 ALTER TABLE provider_cooldowns DROP COLUMN max_seconds;
+                 UPDATE meta SET value = '{version}' WHERE key = 'queue_schema';"
+            ))
+            .unwrap();
+        assert_eq!(
+            read_table_objects(&store.conn, COOLDOWN_TABLE).unwrap(),
+            schemas.cooldowns_v4,
+            "v{version} schema must match canonical v4"
+        );
+        drop(store);
+
+        let ro = Store::open_read_only(&path).unwrap();
+        assert_eq!(ro.cooldowns_in_force(at(0)).unwrap().len(), 1);
+        assert_eq!(ro.unconsumed_lifts("run-a", "eff").unwrap(), vec![]);
+        drop(ro);
+
+        // Migrate to v8 and confirm canonical v8 schema admits.
+        let migrated = Store::open(&path).unwrap();
+        assert_eq!(
+            read_table_objects(&migrated.conn, COOLDOWN_TABLE).unwrap(),
+            schemas.cooldowns_v7
+        );
+        assert_eq!(
+            read_table_objects(&migrated.conn, LIFT_TABLE).unwrap(),
+            schemas.lifts_v8
+        );
+        assert_eq!(
+            read_table_objects(&migrated.conn, LIFT_PROBE_TABLE).unwrap(),
+            schemas.probes_v8
+        );
+        assert_eq!(migrated.cooldowns_in_force(at(0)).unwrap().len(), 1);
+    }
+
+    // Older v7 read-only store (with held/max_seconds, without lift tables).
+    let dir7 = tempfile::tempdir().unwrap();
+    let path7 = dir7.path().join("forge.db");
+    let mut store7 = Store::open(&path7).unwrap();
+    planted_run(&store7, "run-a");
+    append_cooling(&mut store7, "run-a", "claude", "first", at(3600), "held");
+    store7
+        .conn
+        .execute_batch(
+            "DROP TABLE provider_lift_probes;
+             DROP TABLE provider_lifts;
+             UPDATE meta SET value = '7' WHERE key = 'queue_schema';",
+        )
+        .unwrap();
+    drop(store7);
+    let ro7 = Store::open_read_only(&path7).unwrap();
+    assert_eq!(ro7.cooldowns_in_force(at(0)).unwrap().len(), 1);
+    drop(ro7);
+    let migrated7 = Store::open(&path7).unwrap();
+    assert_eq!(migrated7.cooldowns_in_force(at(0)).unwrap().len(), 1);
+}
+
+/// HIGH 1 (ghost run): a start naming a run that does not exist (planted with
+/// `foreign_keys = OFF`, as the sqlite3 shell defaults to) refuses every
+/// in-force reader, `unconsumed_lifts`, and `answer_probe` by name; a ghost-run
+/// grant refuses `unconsumed_lifts`, `start_probe`, and in-force readers.
+#[test]
+fn ghost_run_start_and_grant_refuse_every_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    planted_run(&store, "run-a");
+    append_cooling(&mut store, "run-a", "claude", "first", at(3600), "held");
+
+    store
+        .conn
+        .execute_batch("PRAGMA foreign_keys = OFF;")
+        .unwrap();
+    let start_seq: i64 = store
+        .conn
+        .query_row(
+            "INSERT INTO provider_lift_probes
+                (kind, probe, run_id, effect_id, site, rounds, provider, route,
+                 cleared_through_seq, started_at)
+             VALUES ('start', 'p-ghost', 'ghost', 'eff', '', 1, 'claude', 'first', 1, ?1)
+             RETURNING seq",
+            [at(5).unix_timestamp()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
+             VALUES ('answer', ?1, ?2)",
+            params![start_seq, at(10).unix_timestamp()],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute_batch("PRAGMA foreign_keys = ON;")
+        .unwrap();
+
+    let is_ghost_probe = |e: &StoreError| {
+        matches!(
+            e,
+            StoreError::Queue(QueueRefusal::TableConstraint(v))
+                if v.table == LIFT_PROBE_TABLE
+                    && v.constraint == "foreign key to runs"
+                    && v.seq == Some(start_seq)
+        )
+    };
+    assert_in_force_readers_refuse(&mut store, at(60), true, is_ghost_probe);
+    assert!(is_ghost_probe(
+        &store
+            .answer_probe(ProbeStartId(start_seq), at(20))
+            .unwrap_err()
+    ));
+
+    let dir2 = tempfile::tempdir().unwrap();
+    let mut store2 = Store::open(&dir2.path().join("forge.db")).unwrap();
+    planted_run(&store2, "run-a");
+    store2
+        .conn
+        .execute_batch("PRAGMA foreign_keys = OFF;")
+        .unwrap();
+    let grant_seq: i64 = store2
+        .conn
+        .query_row(
+            "INSERT INTO provider_lifts
+                (command_id, run_id, effect_id, site, rounds, probe, provider, route,
+                 until_at, operator, reason, recorded_at)
+             VALUES ('c1', 'ghost', 'eff', '', 1, 'tok-g', 'claude', 'first', ?1, 'op', 'why', ?2)
+             RETURNING seq",
+            params![at(3600).unix_timestamp(), at(0).unix_timestamp()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    store2
+        .conn
+        .execute_batch("PRAGMA foreign_keys = ON;")
+        .unwrap();
+
+    let is_ghost_grant = |e: &StoreError| {
+        matches!(
+            e,
+            StoreError::Queue(QueueRefusal::TableConstraint(v))
+                if v.table == LIFT_TABLE
+                    && v.constraint == "foreign key to runs"
+                    && v.seq == Some(grant_seq)
+        )
+    };
+    assert!(is_ghost_grant(
+        &store2.unconsumed_lifts("ghost", "eff").unwrap_err()
+    ));
+    let consume_err = store2
+        .start_probe(
+            &ProbeStart {
+                probe: "tok-g",
+                lift: Some(LiftId(grant_seq)),
+                run_id: "ghost",
+                effect_id: "eff",
+                site: "",
+                rounds: 1,
+                provider: "claude",
+                route: "first",
+            },
+            at(10),
+        )
+        .unwrap_err();
+    assert!(is_ghost_grant(&consume_err));
+    assert_in_force_readers_refuse(&mut store2, at(60), true, is_ghost_grant);
+}
+
+/// HIGH 2 (SQLite length() vs Rust is_empty()): a NUL-leading probe token
+/// (`CAST(X'0070' AS TEXT)`) and a NUL-leading grant operator
+/// (`CAST(X'006F' AS TEXT)`) refuse by name through SQLite's own CHECK judge.
+#[test]
+fn nul_leading_probe_token_and_grant_operator_refuse_every_reader() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    planted_run(&store, "run-a");
+    append_cooling(&mut store, "run-a", "claude", "first", at(3600), "held");
+
+    store
+        .conn
+        .execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    let start_seq: i64 = store
+        .conn
+        .query_row(
+            "INSERT INTO provider_lift_probes
+                (kind, probe, run_id, effect_id, site, rounds, provider, route,
+                 cleared_through_seq, started_at)
+             VALUES ('start', CAST(X'0070' AS TEXT), 'run-a', 'eff', '', 1,
+                     'claude', 'first', 1, ?1)
+             RETURNING seq",
+            [at(5).unix_timestamp()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
+             VALUES ('answer', ?1, ?2)",
+            params![start_seq, at(10).unix_timestamp()],
+        )
+        .unwrap();
+    store
+        .conn
+        .execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+
+    assert_in_force_readers_refuse(&mut store, at(60), true, |e| {
+        matches!(
+            e,
+            StoreError::Queue(QueueRefusal::TableConstraint(v))
+                if v.table == LIFT_PROBE_TABLE && v.seq == Some(start_seq)
+        )
+    });
+
+    let dir2 = tempfile::tempdir().unwrap();
+    let mut store2 = Store::open(&dir2.path().join("forge.db")).unwrap();
+    planted_run(&store2, "run-a");
+    store2
+        .conn
+        .execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    let grant_seq: i64 = store2
+        .conn
+        .query_row(
+            "INSERT INTO provider_lifts
+                (command_id, run_id, effect_id, site, rounds, probe, provider, route,
+                 until_at, operator, reason, recorded_at)
+             VALUES ('c1', 'run-a', 'eff', '', 1, 'tok-nul', 'claude', 'first', ?1,
+                     CAST(X'006F' AS TEXT), 'why', ?2)
+             RETURNING seq",
+            params![at(3600).unix_timestamp(), at(0).unix_timestamp()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    store2
+        .conn
+        .execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+
+    let is_grant_err = |e: &StoreError| {
+        matches!(
+            e,
+            StoreError::Queue(QueueRefusal::TableConstraint(v))
+                if v.table == LIFT_TABLE && v.seq == Some(grant_seq)
+        )
+    };
+    assert!(is_grant_err(
+        &store2.unconsumed_lifts("run-a", "eff").unwrap_err()
+    ));
+    assert!(is_grant_err(
+        &store2
+            .start_probe(
+                &ProbeStart {
+                    probe: "tok-nul",
+                    lift: Some(LiftId(grant_seq)),
+                    run_id: "run-a",
+                    effect_id: "eff",
+                    site: "",
+                    rounds: 1,
+                    provider: "claude",
+                    route: "first",
+                },
+                at(10),
+            )
+            .unwrap_err()
+    ));
+    assert_in_force_readers_refuse(&mut store2, at(60), true, is_grant_err);
+}
+
+/// HIGH 3 & HIGH 4 (cool-down half): malformed cool-down candidates (empty
+/// reason, rounds -1, recorded_at after until_at, negative retry-after, BLOB
+/// site, missing event parent, and seq 0) refuse every in-force reader by name
+/// even when covered by an answered probe.
+#[test]
+fn malformed_cooldown_candidates_and_seq_zero_refuse_even_when_covered() {
+    let cols = "(run_id, event_seq, site, provider, route, until_at, reason, retry_after_seconds, rounds, recorded_at)";
+    let cases: [(&str, String, Option<&str>); 7] = [
+        ("empty_reason", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 1, '', 'claude', 'first', 4000000000, '', NULL, 1, 100)"), Some("reason_named")),
+        ("rounds_neg", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 1, '', 'claude', 'first', 4000000000, 'why', NULL, -1, 100)"), Some("rounds_whole")),
+        ("recorded_after_until", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 1, '', 'claude', 'first', 4000000200, 'why', NULL, 1, 4000000300)"), Some("until_after_record")),
+        ("neg_retry_after", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 1, '', 'claude', 'first', 4000000000, 'why', -5, 1, 100)"), Some("retry_after_positive")),
+        ("missing_event_parent", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 999, '', 'claude', 'first', 4000000000, 'why', NULL, 1, 100)"), Some("foreign key to events")),
+        ("blob_site", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 1, X'73697465', 'claude', 'first', 4000000000, 'why', NULL, 1, 100)"), None),
+        ("seq_zero", "INSERT INTO provider_cooldowns (seq, run_id, event_seq, site, provider, route, until_at, reason, rounds, recorded_at) VALUES (0, 'run-b', 1, '', 'claude', 'first', 4000000000, 'why', 1, 100)".into(), None),
+    ];
+
+    for (label, insert_sql, expected_constraint) in cases {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+        planted_run(&store, "run-a");
+        planted_run(&store, "run-b");
+        store
+            .append_next("run-b", EventType::EffectFailed, json!({}), None, None)
+            .unwrap();
+        store
+            .conn
+            .execute_batch(&format!(
+                "PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;
+                 {insert_sql};
+                 PRAGMA ignore_check_constraints = OFF; PRAGMA foreign_keys = ON;"
+            ))
+            .unwrap();
+        let start = store
+            .start_probe(
+                &ProbeStart {
+                    probe: "p-1",
+                    lift: None,
+                    run_id: "run-a",
+                    effect_id: "eff",
+                    site: "",
+                    rounds: 1,
+                    provider: "claude",
+                    route: "first",
+                },
+                at(5),
+            )
+            .unwrap();
+        store.answer_probe(start.id, at(10)).unwrap();
+
+        let expected_seq = if label == "seq_zero" { 0 } else { 1 };
+        assert_in_force_readers_refuse(&mut store, at(60), false, |e| match expected_constraint {
+            Some(name) => matches!(
+                e,
+                StoreError::Queue(QueueRefusal::TableConstraint(v))
+                    if v.table == COOLDOWN_TABLE
+                        && v.constraint == name
+                        && v.seq == Some(expected_seq)
+            ),
+            None => matches!(
+                e,
+                StoreError::Queue(QueueRefusal::CooldownRow { seq }) if *seq == expected_seq
+            ),
+        });
+    }
+}
+
+/// HIGH 5 & schema-drift tests: `provider_lifts` recreated without UNIQUE
+/// constraints, `provider_lifts` with canonical table SQL text but its unique
+/// autoindex dropped, a DDL changed by one CHECK, an extra trigger on a lift
+/// table (including uppercase table name), and a missing index all refuse by
+/// typed `TableSchema` naming the table and object.
+#[test]
+fn schema_drift_refuses_every_reader_naming_table_and_object() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    planted_run(&store, "run-a");
+    let no_unique_sql = MIGRATION_QUEUE_V8
+        .replace("probe TEXT NOT NULL UNIQUE ", "probe TEXT NOT NULL ")
+        .replace(
+            ",\n    UNIQUE (command_id, run_id, effect_id, site, rounds)",
+            "",
+        );
+    store
+        .conn
+        .execute_batch(&format!(
+            "DROP TABLE provider_lift_probes; DROP TABLE provider_lifts; {no_unique_sql}"
+        ))
+        .unwrap();
+    assert_in_force_readers_refuse(&mut store, at(60), true, |e| {
+        matches!(
+            e,
+            StoreError::Queue(QueueRefusal::TableSchema(d))
+                if d.table == LIFT_TABLE
+                    && d.kind == "table"
+                    && d.object == LIFT_TABLE
+                    && d.drift == SchemaDriftKind::Changed
+        )
+    });
+
+    let dir2 = tempfile::tempdir().unwrap();
+    let mut store2 = Store::open(&dir2.path().join("forge.db")).unwrap();
+    planted_run(&store2, "run-a");
+    store2
+        .conn
+        .execute_batch(
+            "PRAGMA writable_schema = ON;
+             DELETE FROM sqlite_schema
+              WHERE type = 'index' AND name = 'sqlite_autoindex_provider_lifts_1';
+             PRAGMA writable_schema = OFF;",
+        )
+        .unwrap();
+    assert_in_force_readers_refuse(&mut store2, at(60), true, |e| {
+        matches!(
+            e,
+            StoreError::Queue(QueueRefusal::TableSchema(d))
+                if d.table == LIFT_TABLE
+                    && d.kind == "index"
+                    && d.object == "sqlite_autoindex_provider_lifts_1"
+                    && d.drift == SchemaDriftKind::Missing
+        )
+    });
+}
+
+/// Altered CHECK, extra trigger on a lift table (case-insensitive), and a
+/// missing cool-down index each refuse every reader by typed `TableSchema`.
+#[test]
+fn altered_check_extra_trigger_and_missing_index_refuse_every_reader() {
+    let dir3 = tempfile::tempdir().unwrap();
+    let mut store3 = Store::open(&dir3.path().join("forge.db")).unwrap();
+    planted_run(&store3, "run-a");
+    let one_check_changed = MIGRATION_QUEUE_V8.replace(
+        "CONSTRAINT lift_operator_named CHECK (length(operator) > 0)",
+        "CONSTRAINT lift_operator_named CHECK (length(operator) >= 0)",
+    );
+    store3
+        .conn
+        .execute_batch(&format!(
+            "DROP TABLE provider_lift_probes; DROP TABLE provider_lifts; {one_check_changed}"
+        ))
+        .unwrap();
+    assert_in_force_readers_refuse(&mut store3, at(60), true, |e| {
+        matches!(
+            e,
+            StoreError::Queue(QueueRefusal::TableSchema(d))
+                if d.table == LIFT_TABLE
+                    && d.kind == "table"
+                    && d.object == LIFT_TABLE
+                    && d.drift == SchemaDriftKind::Changed
+        )
+    });
+
+    let dir4 = tempfile::tempdir().unwrap();
+    let mut store4 = Store::open(&dir4.path().join("forge.db")).unwrap();
+    planted_run(&store4, "run-a");
+    store4
+        .conn
+        .execute_batch(
+            "CREATE TRIGGER sneaky_lift BEFORE INSERT ON PROVIDER_LIFTS
+             BEGIN SELECT 1; END;",
+        )
+        .unwrap();
+    assert_in_force_readers_refuse(&mut store4, at(60), true, |e| {
+        matches!(
+            e,
+            StoreError::Queue(QueueRefusal::TableSchema(d))
+                if d.table == LIFT_TABLE
+                    && d.kind == "trigger"
+                    && d.object == "sneaky_lift"
+                    && d.drift == SchemaDriftKind::Extra
+        )
+    });
+
+    let dir5 = tempfile::tempdir().unwrap();
+    let mut store5 = Store::open(&dir5.path().join("forge.db")).unwrap();
+    planted_run(&store5, "run-a");
+    store5
+        .conn
+        .execute_batch("DROP INDEX provider_cooldowns_once;")
+        .unwrap();
+    assert_in_force_readers_refuse(&mut store5, at(60), true, |e| {
+        matches!(
+            e,
+            StoreError::Queue(QueueRefusal::TableSchema(d))
+                if d.table == COOLDOWN_TABLE
+                    && d.kind == "index"
+                    && d.object == "provider_cooldowns_once"
+                    && d.drift == SchemaDriftKind::Missing
+        )
+    });
+}
+
+/// Pin the operator Display strings for `QueueSchemaDrift` and
+/// `TableConstraintViolation` (both `Some(seq)` and `None`) and verify
+/// `read_opt_text` / `read_opt_i64` storage-class edge arms.
+#[test]
+fn schema_drift_and_constraint_display_and_value_ref_helpers() {
+    let missing = QueueSchemaDrift {
+        table: LIFT_TABLE,
+        kind: "index".into(),
+        object: "idx".into(),
+        drift: SchemaDriftKind::Missing,
+    };
+    assert_eq!(
+        missing.to_string(),
+        "the journal's provider_lifts schema is missing index 'idx' (no such index: idx)"
+    );
+    let changed = QueueSchemaDrift {
+        table: LIFT_TABLE,
+        kind: "table".into(),
+        object: LIFT_TABLE.into(),
+        drift: SchemaDriftKind::Changed,
+    };
+    assert_eq!(
+        changed.to_string(),
+        "the journal's provider_lifts schema has changed table 'provider_lifts'"
+    );
+    let extra = QueueSchemaDrift {
+        table: LIFT_TABLE,
+        kind: "trigger".into(),
+        object: "rogue".into(),
+        drift: SchemaDriftKind::Extra,
+    };
+    assert_eq!(
+        extra.to_string(),
+        "the journal's provider_lifts schema has unexpected trigger 'rogue'"
+    );
+
+    let with_seq = TableConstraintViolation {
+        table: LIFT_TABLE,
+        constraint: "lift_operator_named".into(),
+        seq: Some(3),
+    };
+    assert_eq!(
+        with_seq.to_string(),
+        "the journal's provider_lifts row 3 violates lift_operator_named"
+    );
+    let no_seq = TableConstraintViolation {
+        table: LIFT_TABLE,
+        constraint: "malformed database page".into(),
+        seq: None,
+    };
+    assert_eq!(
+        no_seq.to_string(),
+        "the journal's provider_lifts violates malformed database page"
+    );
+
+    let conn = Connection::open_in_memory().unwrap();
+    let (bad_opt_text, bad_opt_i64, bad_i64): (
+        Option<Option<String>>,
+        Option<Option<i64>>,
+        Option<i64>,
+    ) = conn
+        .query_row("SELECT 42, 'text', X'01'", [], |row| {
+            Ok((
+                super::read_opt_text(row, 0),
+                super::read_opt_i64(row, 1),
+                super::read_i64(row, 2),
+            ))
+        })
+        .unwrap();
+    assert_eq!(bad_opt_text, None);
+    assert_eq!(bad_opt_i64, None);
+    assert_eq!(bad_i64, None);
+}

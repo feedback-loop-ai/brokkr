@@ -264,17 +264,48 @@ fn driven_failing(engine: &mut Engine, table: &str) {
     driven_raising(engine, table, &format!("ABORT, 'forced {table} failure'"));
 }
 
-/// Force every insert into `table` to `RAISE(raise)`, drive `engine`, and
-/// see it park once.
+/// Force every insert into `table` to `RAISE(raise)`, drive `engine`, drop the
+/// injected trigger, and see it park once.
 pub(super) fn driven_raising(engine: &mut Engine, table: &str, raise: &str) {
+    let conn = rusqlite::Connection::open(engine.store.path()).unwrap();
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER forced_insert BEFORE INSERT ON {table}
+         BEGIN SELECT RAISE({raise}); END;"
+    ))
+    .unwrap();
+    engine.drive().unwrap();
+    conn.execute_batch("DROP TRIGGER forced_insert;").unwrap();
+    assert_eq!(standing(engine), (Status::AwaitingOperator, 1));
+}
+
+/// Wait for the barrier probe to start (after `hold_probe` has succeeded), then
+/// install `forced_insert` on `table` and release the probe so its renewal
+/// insert hits the trigger; drop the trigger once `engine.drive()` returns.
+fn driven_raising_on_probe(dir: &Path, engine: &mut Engine, table: &str, raise: &str) {
+    let (started, release) = (dir.join("work.started"), dir.join("work.release"));
+    let journal = engine.store.path().to_path_buf();
+    let ddl = format!(
+        "CREATE TRIGGER forced_insert BEFORE INSERT ON {table}
+         BEGIN SELECT RAISE({raise}); END;"
+    );
+    let arm = std::thread::spawn(move || {
+        let begun = std::time::Instant::now();
+        while !started.exists() {
+            assert!(begun.elapsed().as_secs() < 30, "the probe never started");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        rusqlite::Connection::open(&journal)
+            .unwrap()
+            .execute_batch(&ddl)
+            .unwrap();
+        std::fs::write(release, "").unwrap();
+    });
+    engine.drive().unwrap();
+    arm.join().unwrap();
     rusqlite::Connection::open(engine.store.path())
         .unwrap()
-        .execute_batch(&format!(
-            "CREATE TRIGGER forced_insert BEFORE INSERT ON {table}
-             BEGIN SELECT RAISE({raise}); END;"
-        ))
+        .execute_batch("DROP TRIGGER forced_insert;")
         .unwrap();
-    engine.drive().unwrap();
     assert_eq!(standing(engine), (Status::AwaitingOperator, 1));
 }
 
@@ -286,8 +317,12 @@ pub(super) fn driven_raising(engine: &mut Engine, table: &str, raise: &str) {
 fn a_probe_round_the_store_cannot_take_leaves_its_route_held_until_it_is_settled() {
     own_engine!();
     let (dir, mut engine, _now, probe_at, gates) = probing(Probed::BarrierRefuse);
-    std::fs::write(dir.path().join("work.release"), "").unwrap();
-    driven_failing(&mut engine, "provider_cooldowns");
+    driven_raising_on_probe(
+        dir.path(),
+        &mut engine,
+        "provider_cooldowns",
+        "ABORT, 'forced provider_cooldowns failure'",
+    );
     assert_eq!(logs(dir.path(), "work"), ["attempt:refuse", "probe"]);
     held_until_settled(&engine, &gates, probe_at);
 }
@@ -300,8 +335,7 @@ fn a_probe_round_the_store_cannot_take_leaves_its_route_held_until_it_is_settled
 fn a_probe_round_the_table_does_not_write_ends_no_hold() {
     own_engine!();
     let (dir, mut engine, _now, probe_at, gates) = probing(Probed::BarrierRefuse);
-    std::fs::write(dir.path().join("work.release"), "").unwrap();
-    driven_raising(&mut engine, "provider_cooldowns", "IGNORE");
+    driven_raising_on_probe(dir.path(), &mut engine, "provider_cooldowns", "IGNORE");
     assert_eq!(logs(dir.path(), "work"), ["attempt:refuse", "probe"]);
     let parked = (engine.store.load(&engine.run_id).unwrap().into_iter())
         .find(|event| event.event_type == EventType::RunParked)
@@ -348,8 +382,12 @@ fn no_lock_state_and_no_journal_name_ends_a_hold() {
     let alias = dir.path().join("alias.db");
     std::os::unix::fs::symlink(engine.store.path(), &alias).unwrap();
     let aliased = Arc::new(Mutex::new(Gates::over(&alias, probe_at)));
-    std::fs::write(dir.path().join("work.release"), "").unwrap();
-    driven_failing(&mut engine, "provider_cooldowns");
+    driven_raising_on_probe(
+        dir.path(),
+        &mut engine,
+        "provider_cooldowns",
+        "ABORT, 'forced provider_cooldowns failure'",
+    );
     let (end, later) = (
         hold_end_of(probe_at),
         hold_end_of(probe_at) + time::Duration::days(1),
