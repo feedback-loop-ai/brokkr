@@ -1892,8 +1892,11 @@ fn a_unit_that_covers_a_toolchain_spelling_or_control_target_fails() {
 
 #[test]
 fn the_check_verdict_does_not_depend_on_hands_spec_home_or_git_facts() {
-    use brokkr_protocol::hands::{execute_in, git_facts, seal, Bind, BindMode, HandsSpec};
-    use std::path::PathBuf;
+    use brokkr_protocol::hands::{
+        boundary_evidence_required, execute_in, git_facts, seal, skip_boundary_proof, Bind,
+        BindMode, HandsSpec, HANDS_BOX_ENV,
+    };
+    use std::path::Path;
 
     let inputs = fixed_inputs();
     let profile = fixed_profile(&inputs);
@@ -1901,56 +1904,54 @@ fn the_check_verdict_does_not_depend_on_hands_spec_home_or_git_facts() {
         check_startup_candidate(&profile, ledger, &STARTUP_NEGATIVE_ALLOWANCES, &inputs).is_ok()
     };
     assert!(verdict(&STARTUP_RULE_LEDGER));
-
+    if std::env::var_os(HANDS_BOX_ENV).is_some() {
+        skip_boundary_proof(
+            boundary_evidence_required(),
+            "a seat's hands box hides /sys, so H7 refuses a live box build",
+        );
+        return;
+    }
     let scratch = std::env::temp_dir().join(format!("brokkr-hands-test-{}", std::process::id()));
     // The box observes an existing worktree, its artifact root (U8a) and an overlay's source (U8k).
     let [session, work, cache] = ["session", "work", "cache"].map(|name| scratch.join(name));
     std::fs::create_dir_all(work.join("artifacts")).unwrap();
     std::fs::create_dir_all(&cache).unwrap();
+    let spec_with = |network, path: String, mode| HandsSpec {
+        network,
+        binds: vec![Bind {
+            path,
+            mode,
+            mask: Vec::new(),
+        }],
+    };
+    let ro = spec_with(false, "~/.rustup".into(), BindMode::Ro);
+    let ov = spec_with(
+        true,
+        cache.to_string_lossy().into_owned(),
+        BindMode::Overlay,
+    );
     // The second and third boxes stand in a repository, the reach each is
     // built from sealed as it stands (U8a2c).
-    let varied: [(HandsSpec, PathBuf, bool); 3] = [
-        (HandsSpec::default(), PathBuf::from("/Users/runner"), false),
-        (
-            HandsSpec {
-                network: false,
-                binds: vec![Bind {
-                    path: "~/.rustup".to_string(),
-                    mode: BindMode::Ro,
-                    mask: Vec::new(),
-                }],
-            },
-            PathBuf::from("/home/other"),
-            true,
-        ),
-        (
-            HandsSpec {
-                network: true,
-                binds: vec![Bind {
-                    path: cache.to_string_lossy().into_owned(),
-                    mode: BindMode::Overlay,
-                    mask: Vec::new(),
-                }],
-            },
-            PathBuf::from("/Users/runner"),
-            true,
-        ),
+    let varied = [
+        (HandsSpec::default(), "/Users/runner", false),
+        (ro, "/home/other", true),
+        (ov, "/Users/runner", true),
     ];
+    let mut expected: Vec<String> = HOST_TOOLCHAIN_BINDS.iter().map(|s| s.to_string()).collect();
+    expected.sort();
     for (spec, home, repository) in varied {
         let mut init = std::process::Command::new("git");
         let init = init.args(["init", "-q"]).current_dir(&work);
         assert!(!repository || init.status().unwrap().success());
         let git = git_facts(&work);
         // The launch that holds the box's handles (U8k), `echo` standing in
-        // for bubblewrap: what it prints is the argv bubblewrap would read.
+        // for bubblewrap; the call scratch's anchor is its parent, never /tmp.
         let echoed = execute_in(
-            std::path::Path::new("/bin/echo"),
+            Path::new("/bin/echo"),
             &spec,
             &work,
             &work.join("artifacts"),
-            &seal(&spec, &home, &work, &git, None),
-            // The call scratch's anchor is its parent, which must be the
-            // engine's own: the test's directory, never the host's /tmp.
+            &seal(&spec, Path::new(home), &work, &git, None),
             &scratch.join("call"),
             &session,
             &git.identity,
@@ -1964,26 +1965,15 @@ fn the_check_verdict_does_not_depend_on_hands_spec_home_or_git_facts() {
             .filter(|pair| pair[0] == "--ro-bind-try")
             .map(|pair| pair[1].to_string())
             .collect();
-        let mut expected: Vec<String> = HOST_TOOLCHAIN_BINDS
-            .iter()
-            .map(|source| source.to_string())
-            .collect();
         sources.sort();
-        expected.sort();
         // A declared bind and Git's config are mounted from their handles,
         // never by `--ro-bind-try`, and one sealed absent not at all (U8k).
-        assert_eq!(
-            sources, expected,
-            "the --ro-bind-try sources must be exactly the host-toolchain set"
-        );
+        assert_eq!(sources, expected, "--ro-bind-try must match host-toolchain");
         // Git's config where the box shows the repository the worktree holds.
         let config = work.join(".git/config").to_string_lossy().into_owned();
         let held = |at: &[&str]| at[0] == "--ro-bind-fd" && at[2] == config;
         assert_eq!(argv.windows(3).any(held), repository, "{argv:?}");
-        assert!(
-            verdict(&STARTUP_RULE_LEDGER),
-            "the check is independent of hands facts"
-        );
+        assert!(verdict(&STARTUP_RULE_LEDGER), "check is hands-independent");
     }
     let _ = std::fs::remove_dir_all(&scratch);
 }
