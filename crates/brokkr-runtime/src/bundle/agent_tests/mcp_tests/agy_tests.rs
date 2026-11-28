@@ -527,18 +527,36 @@ fn the_agy_examples_boxed_store_read_is_measured_and_a_secret_passes_the_store_r
     }
 }
 
-/// Read the guide's pipe-led model table, through the last contiguous row.
+/// Split one trimmed table row, allowing either of its outer pipes to be omitted.
+fn agy_table_cells(line: &str) -> impl Iterator<Item = &str> {
+    let line = line.strip_prefix('|').unwrap_or(line);
+    let line = line.strip_suffix('|').unwrap_or(line);
+    line.split('|').map(str::trim)
+}
+
+/// Read the guide's model table up to its first blank line.
 fn agy_model_table(guide: &str) -> Vec<Vec<&str>> {
     let header = ["Alias", "Agy model", "Efforts"];
-    let mut rows = guide.lines().map(str::trim).map(|line| {
-        let cells = line.strip_prefix('|')?;
-        let cells = cells.strip_suffix('|').unwrap_or(cells);
-        Some(cells.split('|').map(str::trim).collect::<Vec<_>>())
-    });
+    let mut rows = guide.lines().map(str::trim);
     rows.by_ref()
-        .find(|row| row.as_deref() == Some(&header))
+        .find(|line| agy_table_cells(line).eq(header))
         .expect("agy model table header");
-    rows.skip(1).map_while(std::convert::identity).collect()
+    let block_start = regex::Regex::new(concat!(
+        r"^(?:#{1,6}(?:[ \t]|$)|`{3,}[^`]*$|~{3,}|>|",
+        r"(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)|",
+        r"(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$)",
+    ))
+    .unwrap();
+    rows.skip(1)
+        .take_while(|line| !line.is_empty())
+        .map(|line| {
+            assert!(
+                !block_start.is_match(line),
+                "block in agy model table: {line}"
+            );
+            agy_table_cells(line).collect()
+        })
+        .collect()
 }
 
 /// The provider-adapters guide's agy model table matches every alias in

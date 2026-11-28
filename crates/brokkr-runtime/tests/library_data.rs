@@ -893,6 +893,7 @@ enum Qwen4Seats<'a> {
     InlineEffort(&'a str),
 }
 
+/// Agent definitions the Qwen fixture can write for a seat reference.
 #[derive(Clone, Copy)]
 enum Qwen4Agent<'a> {
     Worker(&'a str),
@@ -929,6 +930,7 @@ impl Qwen4Agent<'_> {
     }
 }
 
+/// The agent, panel or inline form seated by a Qwen fixture layout.
 enum Qwen4Seat<'a> {
     Agent(Qwen4Agent<'a>, SeatClass),
     Panel([(&'static str, Qwen4Agent<'a>); 2]),
@@ -961,6 +963,7 @@ impl Qwen4Seats<'_> {
     }
 }
 
+/// Render one Qwen fixture seat as it appears in `bundle.json`.
 fn qwen4_seat_json(seat: &Qwen4Seat<'_>, results: &[&str]) -> serde_json::Value {
     match seat {
         Qwen4Seat::Agent(agent, class) => {
@@ -997,6 +1000,8 @@ fn qwen4_seat_json(seat: &Qwen4Seat<'_>, results: &[&str]) -> serde_json::Value 
     }
 }
 
+/// Write the charter, agent definitions and any inline role from the layout.
+/// The file check reads the written seats so it can catch drift in these writes.
 fn write_qwen4_seat_files<'a>(
     bundle: &std::path::Path,
     agents: &std::path::Path,
@@ -1004,7 +1009,14 @@ fn write_qwen4_seat_files<'a>(
 ) {
     let mut definitions = BTreeMap::new();
     let mut reference = |agent: Qwen4Agent<'a>| {
-        definitions.insert(format!("{}.json", agent.name()), agent);
+        if let Some(previous) = definitions.insert(format!("{}.json", agent.name()), agent) {
+            assert_eq!(
+                previous.definition(),
+                agent.definition(),
+                "conflicting definitions for {}",
+                agent.name()
+            );
+        }
     };
     for seat in seats {
         match seat {
@@ -1021,6 +1033,33 @@ fn write_qwen4_seat_files<'a>(
         let bytes = serde_json::to_vec_pretty(&agent.definition()).unwrap();
         std::fs::write(agents.join(name), bytes).unwrap();
     }
+}
+
+fn assert_qwen4_seat_files(bundle: &std::path::Path, agents: &std::path::Path) {
+    #[derive(serde::Deserialize)]
+    struct WrittenBundle {
+        seats: BTreeMap<String, WrittenSeat>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct WrittenSeat {
+        agent: Option<String>,
+        role: Option<String>,
+        #[serde(default)]
+        panel: BTreeMap<String, WrittenSeat>,
+    }
+
+    let bytes = std::fs::read(bundle.join("bundle.json")).unwrap();
+    let manifest: WrittenBundle = serde_json::from_slice(&bytes).unwrap();
+    let mut seats = manifest
+        .seats
+        .values()
+        .flat_map(|seat| std::iter::once(seat).chain(seat.panel.values()));
+    let expected = seats
+        .clone()
+        .filter_map(|seat| seat.agent.as_ref())
+        .map(|name| format!("{name}.json"))
+        .collect();
     let written: BTreeSet<_> = std::fs::read_dir(agents)
         .unwrap()
         .map(|entry| entry.unwrap())
@@ -1029,8 +1068,15 @@ fn write_qwen4_seat_files<'a>(
         .collect();
     assert_eq!(
         written,
-        definitions.into_keys().collect(),
-        "agent files must match seat references"
+        expected,
+        "agent files must match seat references in {}",
+        bundle.display()
+    );
+    assert_eq!(
+        bundle.join("role.md").is_file(),
+        seats.any(|seat| seat.role.is_some()),
+        "role.md must match seat references in {}",
+        bundle.display()
     );
 }
 
@@ -1075,6 +1121,7 @@ fn qwen4_bundle_tree(root: &std::path::Path, seats: Qwen4Seats<'_>) -> (PathBuf,
         serde_json::to_vec_pretty(&manifest).unwrap(),
     )
     .unwrap();
+    assert_qwen4_seat_files(&bundle, &agents);
     (bundle, agents)
 }
 
