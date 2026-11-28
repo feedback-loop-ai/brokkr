@@ -374,7 +374,9 @@ fn the_boxed_dispatch_places_its_session_after_the_adopter_folder_moves() {
 }
 
 /// Each verb uses its own fresh sealed key, independently of the
-/// artifacts path. The exec stub returns without running a seat.
+/// artifacts path. The exec stub returns without running a seat; inside a
+/// hands box (`/sys` unmounted), `exec` still places and cleans up its
+/// session at its sealed key before H7's `/sys/block` scan refuses the box.
 #[test]
 fn serve_and_exec_each_place_a_session_at_their_sealed_key() {
     let tmp = tempfile::tempdir().unwrap();
@@ -383,6 +385,7 @@ fn serve_and_exec_each_place_a_session_at_their_sealed_key() {
     let artifacts = artifact_root(&elsewhere);
     let home = home_in(tmp.path());
     let path = bwrap_stub(tmp.path(), "#!/bin/sh\nexit 65\n");
+    let boxed = std::env::var_os(brokkr_protocol::hands::HANDS_BOX_ENV).is_some();
     for (verb, code) in [("serve", 0), ("exec", 65)] {
         let state = tmp.path().join(format!("{verb}-state"));
         let reach = reach_of(&Default::default(), &home, &work, &state);
@@ -401,7 +404,14 @@ fn serve_and_exec_each_place_a_session_at_their_sealed_key() {
             command.args(["--", "true"]);
         }
         let ran = command.stdin(Stdio::null()).output().unwrap();
-        assert_eq!(ran.status.code(), Some(code), "{ran:?}");
+        if boxed && verb == "exec" {
+            let refusal = "error: hands namespace: hands box: loop backing at '/sys/block' \
+                           cannot be read (entity not found); no box is built\n";
+            assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+            assert_eq!(String::from_utf8_lossy(&ran.stderr), refusal);
+        } else {
+            assert_eq!(ran.status.code(), Some(code), "{ran:?}");
+        }
         assert_eq!(std::fs::read_dir(&sessions).unwrap().count(), 0);
     }
     let beside: Vec<_> = std::fs::read_dir(&elsewhere)
