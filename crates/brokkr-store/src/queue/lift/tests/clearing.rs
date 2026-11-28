@@ -434,10 +434,10 @@ fn a_start_with_an_unreadable_snapshot_refuses_every_reader() {
             .unwrap();
         assert_eq!(stored_type, expected_type, "{label}");
         let check_violated = matches!(label, "text" | "real" | "negative");
+        let ans_err = store
+            .answer_probe(crate::ProbeStartId(start_seq), at(5))
+            .unwrap_err();
         if check_violated {
-            let ans_err = store
-                .answer_probe(crate::ProbeStartId(start_seq), at(5))
-                .unwrap_err();
             assert!(
                 matches!(
                     &ans_err,
@@ -446,19 +446,23 @@ fn a_start_with_an_unreadable_snapshot_refuses_every_reader() {
                 ),
                 "{label} answer_probe: {ans_err:?}"
             );
-            store
-                .conn
-                .execute(
-                    "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
-                     VALUES ('answer', ?1, ?2)",
-                    rusqlite::params![start_seq, at(5).unix_timestamp()],
-                )
-                .unwrap();
         } else {
-            store
-                .answer_probe(crate::ProbeStartId(start_seq), at(5))
-                .unwrap();
+            assert!(
+                matches!(
+                    &ans_err,
+                    StoreError::Queue(QueueRefusal::LiftProbeSnapshot { seq }) if *seq == start_seq
+                ),
+                "{label} answer_probe: {ans_err:?}"
+            );
         }
+        store
+            .conn
+            .execute(
+                "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
+                 VALUES ('answer', ?1, ?2)",
+                rusqlite::params![start_seq, at(5).unix_timestamp()],
+            )
+            .unwrap();
         append_cooling(&mut store, "run-b", "claude", "first", at(3600), "after");
 
         let expected_text = if check_violated {

@@ -13,10 +13,10 @@
 //! for the reason version 4's are.
 
 use brokkr_core::envelope::EventEnvelope;
-use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
+use rusqlite::{params, Connection, TransactionBehavior};
 use time::OffsetDateTime;
 
-use super::judged::{judge_lift_constraints, judge_schema, read_text};
+use super::judged::{judge_lift_constraints, judge_schema};
 use super::refusal::{LiftGrantRun, QueueRefusal, StartedProbeKey};
 use super::storage::{cool_downs_writable, queue_stored, Stored};
 use crate::{chain, patiently, CooldownAppend, Store, StoreError};
@@ -26,8 +26,8 @@ pub(super) mod grant;
 mod probe;
 pub(super) use duplicates::refuse_lift_duplicates;
 use grant::{read_unconsumed_lifts, verify_grant_target};
+use probe::decode_probes;
 pub(super) use probe::{apply_cutoffs, decode_probe_cutoffs};
-use probe::{decode_probe_kind, ProbeKind};
 
 /// Version 8's grant table, by name.
 pub(super) const LIFT_TABLE: &str = "provider_lifts";
@@ -384,20 +384,8 @@ pub(super) fn answer_probe_in(
     }
     judge_schema(tx, Stored::V8)?;
     judge_lift_constraints(tx)?;
-    let kind = tx
-        .query_row(
-            "SELECT kind FROM provider_lift_probes WHERE seq = ?1",
-            [start.0],
-            |row| Ok(read_text(row, 0)),
-        )
-        .optional()?;
-    let Some(kind) = kind else {
-        return Err(QueueRefusal::ProbeNotAStart { seq: start.0 }.into());
-    };
-    if !matches!(
-        kind.as_deref().map(decode_probe_kind),
-        Some(ProbeKind::Start)
-    ) {
+    let probes = decode_probes(tx)?;
+    if !probes.starts.contains(&start.0) {
         return Err(QueueRefusal::ProbeNotAStart { seq: start.0 }.into());
     }
     let seq: i64 = tx
@@ -513,8 +501,8 @@ impl Store {
                 Some(Stored::V8) => {
                     judge_schema(&self.conn, Stored::V8)?;
                     judge_lift_constraints(&self.conn)?;
-                    decode_probe_cutoffs(&self.conn)?;
-                    read_unconsumed_lifts(&self.conn, run_id, effect_id)
+                    let probes = decode_probes(&self.conn)?;
+                    read_unconsumed_lifts(&self.conn, run_id, effect_id, &probes.consumed_lifts)
                 }
                 Some(
                     Stored::V1

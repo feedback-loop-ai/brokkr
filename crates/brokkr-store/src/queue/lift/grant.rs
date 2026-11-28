@@ -11,7 +11,7 @@
 
 use std::collections::HashSet;
 
-use rusqlite::{params, Connection, Row};
+use rusqlite::{Connection, Row};
 
 use super::{LiftGrant, LiftId, ProbeStart};
 use crate::queue::judged::{read_i64, read_texts, read_times};
@@ -153,30 +153,20 @@ pub(super) fn verify_grant_target(
     Ok(())
 }
 
-/// Read and decode every unconsumed lift grant for `(run_id, effect_id)` in
-/// `seq` order, verifying table-wide grant uniqueness first.
+/// Read and decode every `provider_lifts` row before filtering for unconsumed
+/// grants matching `(run_id, effect_id)` in `seq` order, verifying table-wide
+/// grant uniqueness first.
 pub(super) fn read_unconsumed_lifts(
     conn: &Connection,
     run_id: &str,
     effect_id: &str,
+    consumed: &HashSet<LiftId>,
 ) -> Result<Vec<LiftGrant>, StoreError> {
-    read_all_grants(conn)?;
-    let sql = format!(
-        "SELECT {GRANT_COLUMNS}
-         FROM provider_lifts
-         WHERE run_id = ?1
-           AND effect_id = ?2
-           AND NOT EXISTS (
-               SELECT 1 FROM provider_lift_probes AS p
-               WHERE p.lift = provider_lifts.seq
-           )
-         ORDER BY seq"
-    );
-    let mut statement = conn.prepare(&sql)?;
-    let rows = statement.query_map(params![run_id, effect_id], |row| Ok(decode_grant_row(row)))?;
-    let mut out = Vec::new();
-    for row in rows {
-        out.push(row??);
-    }
-    Ok(out)
+    let grants = read_all_grants(conn)?;
+    Ok(grants
+        .into_iter()
+        .filter(|grant| {
+            grant.run_id == run_id && grant.effect_id == effect_id && !consumed.contains(&grant.id)
+        })
+        .collect())
 }

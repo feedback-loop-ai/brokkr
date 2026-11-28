@@ -1021,3 +1021,169 @@ fn grant_uniqueness_recheck_refuses_duplicate_token_and_command_key() {
         StoreError::Queue(QueueRefusal::LiftGrantDuplicate { seq: 2 })
     ));
 }
+
+/// L1: `answer_probe_in` decodes its target start through the shared probe
+/// decoder, refusing a start with invalid UTF-8 bytes without writing an answer.
+#[test]
+fn answer_probe_decodes_target_start_through_shared_decoder() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    planted_run(&store, "run-a");
+    let start_seq: i64 = store
+        .conn
+        .query_row(
+            "INSERT INTO provider_lift_probes
+                (kind, probe, run_id, effect_id, site, rounds, provider, route,
+                 cleared_through_seq, started_at)
+             VALUES ('start', CAST(X'FF' AS TEXT), 'run-a', 'eff', '', 1,
+                     'claude', 'first', 0, ?1)
+             RETURNING seq",
+            [at(5).unix_timestamp()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let err = store
+        .answer_probe(ProbeStartId(start_seq), at(10))
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            StoreError::Queue(QueueRefusal::LiftProbeRow { seq }) if seq == start_seq
+        ),
+        "expected LiftProbeRow, got {err:?}"
+    );
+    let answers: i64 = store
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM provider_lift_probes WHERE kind = 'answer'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(answers, 0);
+}
+
+/// L2: grant listing decodes every grant row before filtering by `(run_id, effect_id)`
+/// so invalid-UTF8 or BLOB `effect_id` rows refuse by name instead of returning empty.
+#[test]
+fn unconsumed_lifts_decodes_all_grants_before_filtering() {
+    // Invalid UTF-8 TEXT passes v8 CHECKs and FKs; decoding all grants refuses by name.
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("utf8.db")).unwrap();
+    planted_run(&store, "run-a");
+    let seq: i64 = store
+        .conn
+        .query_row(
+            "INSERT INTO provider_lifts
+                (command_id, run_id, effect_id, site, rounds, probe, provider, route,
+                 until_at, operator, reason, recorded_at)
+             VALUES ('cmd-1', 'run-a', CAST(X'FF' AS TEXT), '', 1, 'tok-1',
+                     'claude', 'first', ?1, 'op', 'why', ?2)
+             RETURNING seq",
+            params![at(3600).unix_timestamp(), at(0).unix_timestamp()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let err = store.unconsumed_lifts("run-a", "eff").unwrap_err();
+    assert!(
+        matches!(err, StoreError::Queue(QueueRefusal::LiftRow { seq: got }) if got == seq),
+        "expected LiftRow, got {err:?}"
+    );
+
+    // BLOB effect_id (checks bypassed) also refuses by name rather than returning empty.
+    let blob_dir = tempfile::tempdir().unwrap();
+    let blob_store = Store::open(&blob_dir.path().join("blob.db")).unwrap();
+    planted_run(&blob_store, "run-a");
+    blob_store
+        .conn
+        .execute_batch("PRAGMA ignore_check_constraints = ON;")
+        .unwrap();
+    let blob_seq: i64 = blob_store
+        .conn
+        .query_row(
+            "INSERT INTO provider_lifts
+                (command_id, run_id, effect_id, site, rounds, probe, provider, route,
+                 until_at, operator, reason, recorded_at)
+             VALUES ('cmd-1', 'run-a', X'656666', '', 1, 'tok-1',
+                     'claude', 'first', ?1, 'op', 'why', ?2)
+             RETURNING seq",
+            params![at(3600).unix_timestamp(), at(0).unix_timestamp()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    blob_store
+        .conn
+        .execute_batch("PRAGMA ignore_check_constraints = OFF;")
+        .unwrap();
+    let err = blob_store.unconsumed_lifts("run-a", "eff").unwrap_err();
+    assert!(
+        matches!(
+            err,
+            StoreError::Queue(QueueRefusal::TableConstraint(ref v))
+                if v.table == "provider_lifts" && v.seq == Some(blob_seq)
+        ),
+        "expected TableConstraint, got {err:?}"
+    );
+}
+
+/// L3: `lift/duplicates.rs` reads `lift` and `start_seq` keys by `ValueRef`
+/// storage class and refuses non-INTEGER keys by name (`LiftProbeRow { seq }`).
+#[test]
+fn duplicate_open_refuses_non_integer_lift_and_start_seq_keys_by_name() {
+    // 1. Non-INTEGER duplicate `lift` key with `provider_lift_probes_lift_once` dropped.
+    let dir1 = tempfile::tempdir().unwrap();
+    let path1 = dir1.path().join("blob-lift.db");
+    let store1 = Store::open(&path1).unwrap();
+    planted_run(&store1, "run-a");
+    store1
+        .conn
+        .execute_batch(
+            "DROP INDEX provider_lift_probes_lift_once;
+             PRAGMA foreign_keys = OFF;
+             PRAGMA ignore_check_constraints = ON;
+             INSERT INTO provider_lift_probes
+                (kind, probe, lift, run_id, effect_id, site, rounds, provider, route,
+                 cleared_through_seq, started_at)
+             VALUES ('start', 'p-1', X'F1', 'run-a', 'eff', '', 1, 'claude', 'first', 0, 10),
+                    ('start', 'p-2', X'F1', 'run-a', 'eff', '', 2, 'claude', 'first', 0, 11);
+             PRAGMA ignore_check_constraints = OFF;
+             PRAGMA foreign_keys = ON;",
+        )
+        .unwrap();
+    drop(store1);
+    let err1 = Store::open(&path1).err().expect("refused");
+    assert!(
+        matches!(
+            err1,
+            StoreError::Queue(QueueRefusal::LiftProbeRow { seq: 1 })
+        ),
+        "expected LiftProbeRow for BLOB lift, got {err1:?}"
+    );
+
+    // 2. Non-INTEGER duplicate `start_seq` key with `provider_lift_probes_answer_once` dropped.
+    let dir2 = tempfile::tempdir().unwrap();
+    let path2 = dir2.path().join("blob-start-seq.db");
+    let store2 = Store::open(&path2).unwrap();
+    store2
+        .conn
+        .execute_batch(
+            "DROP INDEX provider_lift_probes_answer_once;
+             PRAGMA foreign_keys = OFF;
+             PRAGMA ignore_check_constraints = ON;
+             INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
+             VALUES ('answer', X'F1', 10),
+                    ('answer', X'F1', 11);
+             PRAGMA ignore_check_constraints = OFF;
+             PRAGMA foreign_keys = ON;",
+        )
+        .unwrap();
+    drop(store2);
+    let err2 = Store::open(&path2).err().expect("refused");
+    assert!(
+        matches!(
+            err2,
+            StoreError::Queue(QueueRefusal::LiftProbeRow { seq: 1 })
+        ),
+        "expected LiftProbeRow for BLOB start_seq, got {err2:?}"
+    );
+}

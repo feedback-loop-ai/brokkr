@@ -326,9 +326,20 @@ fn decreasing_snapshots_across_starts_refuse_every_reader() {
         .unwrap();
     assert_eq!(s2.cleared_through_seq, 1);
     append_cooling(&mut store, "run-b", "claude", "first", at(3600), "second");
-    store.answer_probe(ProbeStartId(s1), at(10)).unwrap();
-
     let bad = s2.id.0;
+    let ans_err = store.answer_probe(ProbeStartId(s1), at(10)).unwrap_err();
+    assert!(matches!(
+        ans_err,
+        StoreError::Queue(QueueRefusal::LiftProbeSnapshot { seq }) if seq == bad
+    ));
+    store
+        .conn
+        .execute(
+            "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
+             VALUES ('answer', ?1, ?2)",
+            rusqlite::params![s1, at(10).unix_timestamp()],
+        )
+        .unwrap();
     let text = format!("the journal's provider lift probe {bad} records a snapshot it cannot read");
     assert_all_readers_refuse(
         &mut store,
@@ -402,7 +413,22 @@ fn a_lifted_start_with_a_mismatched_grant_refuses_every_reader() {
                 |r| r.get(0),
             )
             .unwrap();
-        store.answer_probe(ProbeStartId(start_seq), at(10)).unwrap();
+        let ans_err = store
+            .answer_probe(ProbeStartId(start_seq), at(10))
+            .unwrap_err();
+        assert!(matches!(
+            ans_err,
+            StoreError::Queue(QueueRefusal::LiftProbeGrant { seq, lift: got })
+                if seq == start_seq && got == lift
+        ));
+        store
+            .conn
+            .execute(
+                "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
+                 VALUES ('answer', ?1, ?2)",
+                rusqlite::params![start_seq, at(10).unix_timestamp()],
+            )
+            .unwrap();
 
         let text = format!(
             "the journal's provider lift probe {start_seq} consumes lift grant {lift} which does \

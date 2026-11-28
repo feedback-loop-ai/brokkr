@@ -75,35 +75,49 @@ fn refuse_start_duplicate(conn: &Connection) -> Result<(), StoreError> {
 }
 
 fn refuse_consumed_duplicate(conn: &Connection) -> Result<(), StoreError> {
-    let duplicate: Option<i64> = conn
+    let duplicate: Option<(i64, Option<i64>)> = conn
         .query_row(
-            "SELECT lift FROM provider_lift_probes
+            "SELECT MIN(seq), lift FROM provider_lift_probes
              WHERE lift IS NOT NULL
              GROUP BY lift HAVING COUNT(*) > 1
              ORDER BY lift LIMIT 1",
             [],
-            |row| row.get(0),
+            |row| {
+                Ok((
+                    read_i64(row, 0).expect("MIN(seq) is an integer on non-empty group"),
+                    read_i64(row, 1),
+                ))
+            },
         )
         .optional()?;
     match duplicate {
-        Some(lift) => Err(QueueRefusal::LiftProbeConsumedDuplicate { lift }.into()),
+        Some((_, Some(lift))) => Err(QueueRefusal::LiftProbeConsumedDuplicate { lift }.into()),
+        Some((seq, None)) => Err(QueueRefusal::LiftProbeRow { seq }.into()),
         None => Ok(()),
     }
 }
 
 fn refuse_answer_duplicate(conn: &Connection) -> Result<(), StoreError> {
-    let duplicate: Option<i64> = conn
+    let duplicate: Option<(i64, Option<i64>)> = conn
         .query_row(
-            "SELECT start_seq FROM provider_lift_probes
+            "SELECT MIN(seq), start_seq FROM provider_lift_probes
              WHERE kind = 'answer'
              GROUP BY start_seq HAVING COUNT(*) > 1
              ORDER BY start_seq LIMIT 1",
             [],
-            |row| row.get(0),
+            |row| {
+                Ok((
+                    read_i64(row, 0).expect("MIN(seq) is an integer on non-empty group"),
+                    read_i64(row, 1),
+                ))
+            },
         )
         .optional()?;
     match duplicate {
-        Some(start_seq) => Err(QueueRefusal::LiftProbeAnswerDuplicate { start_seq }.into()),
+        Some((_, Some(start_seq))) => {
+            Err(QueueRefusal::LiftProbeAnswerDuplicate { start_seq }.into())
+        }
+        Some((seq, None)) => Err(QueueRefusal::LiftProbeRow { seq }.into()),
         None => Ok(()),
     }
 }

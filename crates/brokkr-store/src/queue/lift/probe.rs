@@ -43,7 +43,7 @@ pub(super) const PROBES_SQL: &str =
 
 /// The closed set of `provider_lift_probes.kind` values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum ProbeKind {
+enum ProbeKind {
     Start,
     Answer,
 }
@@ -51,7 +51,7 @@ pub(super) enum ProbeKind {
 /// Decode `provider_lift_probes.kind` after SQLite's `lift_probe_kind_named`
 /// CHECK verified `typeof(kind) = 'text' AND kind IN ('start', 'answer')`
 /// (bound by `queue::judged::tests::v8_probe_ddl_checks_refuse_each_single_row_violation`).
-pub(super) fn decode_probe_kind(kind: &str) -> ProbeKind {
+fn decode_probe_kind(kind: &str) -> ProbeKind {
     if kind == "start" {
         ProbeKind::Start
     } else {
@@ -223,10 +223,17 @@ fn verify_consumed_grant(
     Ok(())
 }
 
+/// Decoded summary of `provider_lift_probes`: per-route clearing cut-offs,
+/// the set of valid `start` row `seq`s, and the set of consumed lift grant ids.
+pub(super) struct ProbeSummary {
+    pub(super) cutoffs: RouteCutoffs,
+    pub(super) starts: HashSet<i64>,
+    pub(super) consumed_lifts: HashSet<LiftId>,
+}
+
 /// Read `provider_lift_probes` once in `seq` order, validate every cross-row
-/// invariant and once-guard, and return the per-route highest answered
-/// `cleared_through_seq` cut-offs computed in Rust.
-pub(crate) fn decode_probe_cutoffs(conn: &Connection) -> Result<RouteCutoffs, StoreError> {
+/// invariant and once-guard, and return the decoded summary.
+pub(super) fn decode_probes(conn: &Connection) -> Result<ProbeSummary, StoreError> {
     let mut statement = conn.prepare(PROBES_SQL)?;
     let rows = statement.query_map([], |row| Ok(decode_probe_row(row)))?;
     let mut ledger = ProbeLedger::default();
@@ -236,7 +243,18 @@ pub(crate) fn decode_probe_cutoffs(conn: &Connection) -> Result<RouteCutoffs, St
             DecodedProbe::Answer(answer) => ledger.record_answer(answer)?,
         }
     }
-    Ok(ledger.cutoffs)
+    Ok(ProbeSummary {
+        cutoffs: ledger.cutoffs,
+        starts: ledger.starts.into_keys().collect(),
+        consumed_lifts: ledger.seen_lifts,
+    })
+}
+
+/// Read `provider_lift_probes` once in `seq` order, validate every cross-row
+/// invariant and once-guard, and return the per-route highest answered
+/// `cleared_through_seq` cut-offs computed in Rust.
+pub(crate) fn decode_probe_cutoffs(conn: &Connection) -> Result<RouteCutoffs, StoreError> {
+    Ok(decode_probes(conn)?.cutoffs)
 }
 
 /// Drop every decoded cool-down candidate whose `seq` is at or below its
