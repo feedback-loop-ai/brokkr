@@ -670,7 +670,10 @@ fn probe_table_duplicates_refuse_readers_and_malformed_duplicate_refuses_open() 
             )),
         }
     }
+}
 
+#[test]
+fn malformed_duplicate_start_refuses_writable_open() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("bad-dup.db");
     let store = Store::open(&path).unwrap();

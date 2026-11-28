@@ -384,6 +384,27 @@ fn plant_corrupt_start(store: &Store, probe_name: &str, snapshot: &dyn rusqlite:
 /// the highest `provider_cooldowns.seq` the queue has issued. A TEXT, REAL,
 /// negative, or above-max snapshot refuses every reader by name with the
 /// start's `seq` (`LiftProbeSnapshot`).
+fn assert_snapshot_refusal(err: &StoreError, start_seq: i64, check_violated: bool, label: &str) {
+    if check_violated {
+        assert!(
+            matches!(
+                err,
+                StoreError::Queue(QueueRefusal::TableConstraint(v))
+                    if v.table == "provider_lift_probes" && v.seq == Some(start_seq)
+            ),
+            "{label}: {err:?}"
+        );
+    } else {
+        assert!(
+            matches!(
+                err,
+                StoreError::Queue(QueueRefusal::LiftProbeSnapshot { seq }) if *seq == start_seq
+            ),
+            "{label}: {err:?}"
+        );
+    }
+}
+
 #[test]
 fn a_start_with_an_unreadable_snapshot_refuses_every_reader() {
     let hold = ProbeHold {
@@ -437,24 +458,7 @@ fn a_start_with_an_unreadable_snapshot_refuses_every_reader() {
         let ans_err = store
             .answer_probe(crate::ProbeStartId(start_seq), at(5))
             .unwrap_err();
-        if check_violated {
-            assert!(
-                matches!(
-                    &ans_err,
-                    StoreError::Queue(QueueRefusal::TableConstraint(v))
-                        if v.table == "provider_lift_probes" && v.seq == Some(start_seq)
-                ),
-                "{label} answer_probe: {ans_err:?}"
-            );
-        } else {
-            assert!(
-                matches!(
-                    &ans_err,
-                    StoreError::Queue(QueueRefusal::LiftProbeSnapshot { seq }) if *seq == start_seq
-                ),
-                "{label} answer_probe: {ans_err:?}"
-            );
-        }
+        assert_snapshot_refusal(&ans_err, start_seq, check_violated, label);
         store
             .conn
             .execute(
@@ -484,24 +488,7 @@ fn a_start_with_an_unreadable_snapshot_refuses_every_reader() {
             store.unconsumed_lifts("run-a", "eff").unwrap_err(),
         ] {
             assert_eq!(err.to_string(), expected_text, "{label}");
-            if check_violated {
-                assert!(
-                    matches!(
-                        &err,
-                        StoreError::Queue(QueueRefusal::TableConstraint(v))
-                            if v.table == "provider_lift_probes" && v.seq == Some(start_seq)
-                    ),
-                    "{label}: {err:?}"
-                );
-            } else {
-                assert!(
-                    matches!(
-                        err,
-                        StoreError::Queue(QueueRefusal::LiftProbeSnapshot { seq }) if seq == start_seq
-                    ),
-                    "{label}: {err:?}"
-                );
-            }
+            assert_snapshot_refusal(&err, start_seq, check_violated, label);
         }
     }
 

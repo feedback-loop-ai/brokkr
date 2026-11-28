@@ -36,8 +36,15 @@ pub(crate) fn refuse_lift_duplicates(conn: &Connection) -> Result<(), StoreError
     Ok(())
 }
 
+struct StartDuplicateRow {
+    seq: i64,
+    probe: Option<String>,
+    site: Option<String>,
+    rounds: Option<i64>,
+}
+
 fn refuse_start_duplicate(conn: &Connection) -> Result<(), StoreError> {
-    let duplicate: Option<(i64, Option<String>, Option<String>, Option<i64>)> = conn
+    let duplicate = conn
         .query_row(
             "SELECT MIN(seq), probe, site, rounds FROM provider_lift_probes
              WHERE kind = 'start'
@@ -45,16 +52,22 @@ fn refuse_start_duplicate(conn: &Connection) -> Result<(), StoreError> {
              ORDER BY probe, site, rounds LIMIT 1",
             [],
             |row| {
-                Ok((
-                    read_i64(row, 0).expect("MIN(seq) is an integer on non-empty group"),
-                    read_text(row, 1),
-                    read_text(row, 2),
-                    read_i64(row, 3),
-                ))
+                Ok(StartDuplicateRow {
+                    seq: read_i64(row, 0).expect("MIN(seq) is an integer on non-empty group"),
+                    probe: read_text(row, 1),
+                    site: read_text(row, 2),
+                    rounds: read_i64(row, 3),
+                })
             },
         )
         .optional()?;
-    let Some((seq, probe, site, rounds)) = duplicate else {
+    let Some(StartDuplicateRow {
+        seq,
+        probe,
+        site,
+        rounds,
+    }) = duplicate
+    else {
         return Ok(());
     };
     let (Some(probe), Some(site), Some(rounds)) = (

@@ -576,7 +576,10 @@ fn an_unreadable_lift_row_refuses_by_name() {
         bad_start,
         StoreError::Queue(QueueRefusal::LiftProbeTime { seq: 1 })
     ));
+}
 
+#[test]
+fn bogus_probe_kind_refuses_by_schema_or_constraint() {
     let dir2 = tempfile::tempdir().unwrap();
     let store2 = Store::open(&dir2.path().join("forge.db")).unwrap();
     store2

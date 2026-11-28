@@ -108,6 +108,21 @@ fn collapse_ws(text: &str) -> String {
 
 /// Extract every `CONSTRAINT <name> CHECK (<expr>)` from `ddl`, balancing
 /// nested parentheses.
+fn find_matching_paren(s: &str) -> usize {
+    let mut depth = 0usize;
+    for (idx, ch) in s.char_indices() {
+        if ch == '(' {
+            depth += 1;
+        } else if ch == ')' {
+            depth -= 1;
+            if depth == 0 {
+                return idx;
+            }
+        }
+    }
+    panic!("balanced parentheses in CHECK");
+}
+
 fn extract_named_checks(ddl: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();
     let mut rest = ddl;
@@ -122,22 +137,7 @@ fn extract_named_checks(ddl: &str) -> Vec<(String, String)> {
                 trimmed.starts_with('('),
                 "expected '(' after CHECK in {name}"
             );
-            let mut depth = 0usize;
-            let mut end = None;
-            for (idx, ch) in trimmed.char_indices() {
-                match ch {
-                    '(' => depth += 1,
-                    ')' => {
-                        depth -= 1;
-                        if depth == 0 {
-                            end = Some(idx);
-                            break;
-                        }
-                    }
-                    _ => {}
-                }
-            }
-            let close = end.expect("balanced parentheses in CHECK");
+            let close = find_matching_paren(trimmed);
             let expr = collapse_ws(&trimmed[1..close]);
             out.push((name, expr));
             rest = &trimmed[close + 1..];
