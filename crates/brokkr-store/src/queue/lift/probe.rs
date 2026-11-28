@@ -18,7 +18,7 @@
 //! - every `'start'` carrying a `lift` names a grant that decodes and
 //!   authorizes all seven target fields of that start.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::{Connection, Row};
 
@@ -136,7 +136,7 @@ struct ProbeLedger {
     seen_keys: HashSet<(String, String, u64)>,
     seen_lifts: HashSet<LiftId>,
     seen_answers: HashSet<i64>,
-    grants: Option<HashMap<LiftId, LiftGrant>>,
+    grants: Option<BTreeMap<LiftId, LiftGrant>>,
     cutoffs: RouteCutoffs,
 }
 
@@ -230,6 +230,7 @@ pub(super) struct ProbeSummary {
     pub(super) cutoffs: RouteCutoffs,
     pub(super) starts: HashSet<i64>,
     pub(super) consumed_lifts: HashSet<LiftId>,
+    pub(super) grants: Option<BTreeMap<LiftId, LiftGrant>>,
 }
 
 /// Read `provider_lift_probes` once in `seq` order, validate every cross-row
@@ -253,6 +254,7 @@ pub(super) fn decode_probes(conn: &Connection) -> Result<ProbeSummary, StoreErro
         cutoffs: ledger.cutoffs,
         starts: ledger.starts.into_keys().collect(),
         consumed_lifts: ledger.seen_lifts,
+        grants: ledger.grants,
     })
 }
 

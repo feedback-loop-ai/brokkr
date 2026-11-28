@@ -499,7 +499,13 @@ impl Store {
                     judge_schema(&self.conn, Stored::V8)?;
                     judge_lift_constraints(&self.conn)?;
                     let probes = decode_probes(&self.conn)?;
-                    read_unconsumed_lifts(&self.conn, run_id, effect_id, &probes.consumed_lifts)
+                    read_unconsumed_lifts(
+                        &self.conn,
+                        run_id,
+                        effect_id,
+                        &probes.consumed_lifts,
+                        probes.grants,
+                    )
                 }
                 Some(
                     Stored::V1

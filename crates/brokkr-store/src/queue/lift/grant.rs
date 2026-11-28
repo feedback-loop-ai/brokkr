@@ -9,7 +9,7 @@
 //! panicking. Grant uniqueness (`probe`, and `(command_id, run_id, effect_id,
 //! site, rounds)`) is re-checked in Rust across all decoded grants.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 
 use rusqlite::{Connection, Row};
 
@@ -110,7 +110,7 @@ pub(crate) fn verify_grant_uniqueness(grants: &[LiftGrant]) -> Result<(), StoreE
 
 /// Read and decode every `provider_lifts` row in `seq` order and verify grant
 /// uniqueness across the table.
-pub(super) fn read_all_grants(conn: &Connection) -> Result<Vec<LiftGrant>, StoreError> {
+fn read_all_grants(conn: &Connection) -> Result<Vec<LiftGrant>, StoreError> {
     let sql = format!("SELECT {GRANT_COLUMNS} FROM provider_lifts ORDER BY seq");
     let mut statement = conn.prepare(&sql)?;
     let rows = statement.query_map([], |row| Ok(decode_grant_row(row)))?;
@@ -123,11 +123,12 @@ pub(super) fn read_all_grants(conn: &Connection) -> Result<Vec<LiftGrant>, Store
 }
 
 /// Read and decode every `provider_lifts` row once, verify table-wide grant
-/// uniqueness once, and index the decoded grants by [`LiftId`] for O(1) lookup
-/// across lifted probe starts (fix round 0106c1r6, A2).
+/// uniqueness once, and index the decoded grants by [`LiftId`] in ascending
+/// `seq` order for reuse across lifted starts and `unconsumed_lifts` (fix
+/// round 0106c1r6, A2).
 pub(super) fn read_grants_by_id(
     conn: &Connection,
-) -> Result<HashMap<LiftId, LiftGrant>, StoreError> {
+) -> Result<BTreeMap<LiftId, LiftGrant>, StoreError> {
     Ok(read_all_grants(conn)?
         .into_iter()
         .map(|grant| (grant.id, grant))
@@ -141,8 +142,8 @@ pub(super) fn verify_grant_target(
     lift: LiftId,
     start: &ProbeStart<'_>,
 ) -> Result<(), StoreError> {
-    let grants = read_all_grants(tx)?;
-    let grant = grants.iter().find(|grant| grant.id == lift);
+    let grants = read_grants_by_id(tx)?;
+    let grant = grants.get(&lift);
     let target = StartTarget {
         run_id: start.run_id,
         effect_id: start.effect_id,
@@ -165,18 +166,23 @@ pub(super) fn verify_grant_target(
     Ok(())
 }
 
-/// Read and decode every `provider_lifts` row before filtering for unconsumed
-/// grants matching `(run_id, effect_id)` in `seq` order, verifying table-wide
-/// grant uniqueness first.
+/// Filter every decoded `provider_lifts` row for unconsumed grants matching
+/// `(run_id, effect_id)` in `seq` order, reusing grants already decoded by
+/// `decode_probes` when present so `unconsumed_lifts` decodes grants at most
+/// once per read.
 pub(super) fn read_unconsumed_lifts(
     conn: &Connection,
     run_id: &str,
     effect_id: &str,
     consumed: &HashSet<LiftId>,
+    cached_grants: Option<BTreeMap<LiftId, LiftGrant>>,
 ) -> Result<Vec<LiftGrant>, StoreError> {
-    let grants = read_all_grants(conn)?;
+    let grants = match cached_grants {
+        Some(grants) => grants,
+        None => read_grants_by_id(conn)?,
+    };
     Ok(grants
-        .into_iter()
+        .into_values()
         .filter(|grant| {
             grant.run_id == run_id && grant.effect_id == effect_id && !consumed.contains(&grant.id)
         })
