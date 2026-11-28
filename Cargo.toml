@@ -3,6 +3,7 @@ resolver = "2"
 members = [
     "crates/brokkr-core",
     "crates/brokkr-store",
+    "crates/brokkr-store-pg",
     "crates/brokkr-protocol",
     "crates/brokkr-runtime",
     "crates/brokkr-view",

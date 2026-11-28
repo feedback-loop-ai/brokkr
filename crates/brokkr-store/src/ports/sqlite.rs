@@ -9,7 +9,7 @@
 //! `SqlitePorts` is strictly co-located with its wrapped [`Store`]: its
 //! projection methods verify that inputs match the local `runs`/`events`
 //! tables and refresh [`Store`]'s own read-model tables cleanly. Dedicated
-//! decoupled SQLite projections (`index.db`) belong to Slice 2 (decision 0126
+//! decoupled SQLite projections (`index.db`) belong to Slice 2 (decision 0128
 //! ruling 4).
 
 use std::collections::BTreeMap;
@@ -227,6 +227,17 @@ fn plan_index_sync(
     }
 }
 
+fn apply_index_plan(tx: &Connection, run_id: &str, plan: IndexSyncPlan) -> Result<(), StoreError> {
+    match plan {
+        IndexSyncPlan::Current | IndexSyncPlan::Refresh => Ok(()),
+        IndexSyncPlan::Incremental => event_index::index_run(tx, run_id),
+        IndexSyncPlan::Rebuild => {
+            tx.execute("DELETE FROM event_index WHERE run_id = ?1", params![run_id])?;
+            event_index::index_run(tx, run_id)
+        }
+    }
+}
+
 fn sync_event_index(
     tx: &Connection,
     run_id: &str,
@@ -236,15 +247,10 @@ fn sync_event_index(
     let reading = event_index::first_unindexed(tx, run_id, events)?;
     let ordinals = event_index::ordinal::check(tx, run_id, events)?;
     let plan = plan_index_sync(tx, run_id, reading, ordinals)?;
-    match plan {
-        IndexSyncPlan::Current => return Ok(()),
-        IndexSyncPlan::Refresh => {}
-        IndexSyncPlan::Incremental => event_index::index_run(tx, run_id)?,
-        IndexSyncPlan::Rebuild => {
-            tx.execute("DELETE FROM event_index WHERE run_id = ?1", params![run_id])?;
-            event_index::index_run(tx, run_id)?;
-        }
+    if plan == IndexSyncPlan::Current {
+        return Ok(());
     }
+    apply_index_plan(tx, run_id, plan)?;
     if plan != IndexSyncPlan::Rebuild && ordinals == OrdinalState::Behind {
         event_index::ordinal::renumber(tx, run_id)?;
     }

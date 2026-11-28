@@ -1,4 +1,4 @@
-//! Local split-backend tests (decision 0126 ruling 4, Slice 2):
+//! Local split-backend tests (decision 0128 ruling 4, Slice 2):
 //! - [`FsEventLog`] conformance, path-traversal & symlink safety, corruption
 //!   detection, and multi-thread concurrency stress tests
 //! - Trigger-free [`SqliteProjectionStore`] schema, monotonicity, divergence

@@ -45,7 +45,7 @@ fn seed_monolith(db: &Path) -> Store {
     let mut store = Store::open(db).unwrap();
     let m1 = json!({"engine": "0.15.0", "feature": "alpha", "bundle_name": "self"});
     store.create_run("run-alpha", "alpha", "self", &m1).unwrap();
-    store
+    let started = store
         .append_next(
             "run-alpha",
             EventType::RunStarted,
@@ -72,7 +72,18 @@ fn seed_monolith(db: &Path) -> Store {
     store
         .create_run("run-beta", "beta-bare", "self", &json!({}))
         .unwrap();
-    store
+    drop(store);
+    // Align `run-alpha`'s `runs.created_at` with `RunStarted.recorded_at` so a
+    // second-boundary tick between `create_run` and `append_next(RunStarted)`
+    // cannot make `Store::list_runs()` disagree with `SqliteProjectionStore::list_runs()`.
+    let conn = rusqlite::Connection::open(db).unwrap();
+    conn.execute(
+        "UPDATE runs SET created_at = ?1 WHERE run_id = 'run-alpha'",
+        rusqlite::params![started.recorded_at],
+    )
+    .unwrap();
+    drop(conn);
+    Store::open(db).unwrap()
 }
 
 #[test]
@@ -1012,4 +1023,82 @@ fn journal_migrate_accepts_started_run_whose_runs_row_metadata_differs_from_run_
         "runs-unstarted-feature".to_string(),
         source_unstarted_created,
     )));
+}
+
+#[test]
+fn journal_cli_parse_empty_dir_migrate_and_sidecar_removal_edges() {
+    use clap::Parser;
+
+    let parsed_reindex = Cli::try_parse_from([
+        "brokkr",
+        "journal",
+        "reindex",
+        "--runs",
+        "/tmp/runs",
+        "--index",
+        "/tmp/index.db",
+    ])
+    .unwrap();
+    assert!(matches!(
+        parsed_reindex.command,
+        Cmd::Grouped(GroupedCmd::Split(SplitCmd::Reindex(_)))
+    ));
+
+    let parsed_migrate =
+        Cli::try_parse_from(["brokkr", "journal", "migrate", "--to", "/tmp/split"]).unwrap();
+    assert!(matches!(
+        parsed_migrate.command,
+        Cmd::Grouped(GroupedCmd::Split(SplitCmd::Migrate(_)))
+    ));
+
+    // Migrating into a pre-existing empty directory exercises the in-place publish success path.
+    let dir = tempdir().unwrap();
+    let db = dir.path().join("forge.db");
+    let _store = seed_monolith(&db);
+    drop(_store);
+    let empty_target = dir.path().join("preexisting-empty");
+    fs::create_dir(&empty_target).unwrap();
+    let ro = Store::open_read_only(&db).unwrap();
+    let report = migrate_report(&ro, &db, &empty_target).unwrap();
+    drop(ro);
+    assert_eq!((report.runs, report.events), (2, 3));
+    assert!(empty_target.join("runs").is_dir());
+    assert!(empty_target.join("index.db").is_file());
+
+    // In-place publish success path (target.in_place == true).
+    let in_place_staging = tempfile::tempdir_in(dir.path()).unwrap();
+    fs::create_dir(in_place_staging.path().join("runs")).unwrap();
+    fs::write(in_place_staging.path().join("index.db"), b"idx").unwrap();
+    let in_place_target = dir.path().join("in-place-ok");
+    fs::create_dir(&in_place_target).unwrap();
+    publish_staged_migration_with(
+        in_place_staging,
+        &PreparedTarget {
+            normalized: in_place_target.clone(),
+            parent: dir.path().to_path_buf(),
+            in_place: true,
+        },
+        |src, dst| fs::rename(src, dst),
+    )
+    .unwrap();
+    assert!(in_place_target.join("runs").is_dir());
+    assert!(in_place_target.join("index.db").is_file());
+
+    // verify_projection_counts rejects both event-count and run-count mismatches.
+    assert!(matches!(
+        verify_projection_counts((2, 3, 2, 1)),
+        Err(SplitError::ProjectionMismatch { .. })
+    ));
+    assert!(matches!(
+        verify_projection_counts((2, 3, 1, 3)),
+        Err(SplitError::ProjectionMismatch { .. })
+    ));
+
+    // remove_sidecar_if_exists reports non-NotFound errors (directory at sidecar path).
+    let dir_sidecar = dir.path().join("index.db-wal");
+    fs::create_dir(&dir_sidecar).unwrap();
+    assert!(matches!(
+        remove_sidecar_if_exists(&dir_sidecar),
+        Err(SplitError::SidecarRemovalFailed { .. })
+    ));
 }

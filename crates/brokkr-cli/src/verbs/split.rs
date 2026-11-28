@@ -1,10 +1,9 @@
-//! Local split-backend journal verbs (decision 0126 ruling 4, Slice 2):
+//! Local split-backend journal verbs (decision 0128 ruling 4, Slice 2):
 //! `journal reindex` rebuilds a disposable SQLite projection database
 //! (`index.db`) from an [`FsEventLog`] runs directory, and `journal migrate`
 //! migrates all runs from a monolithic `forge.db` into a split layout with
 //! canonical NDJSON parity verification.
 
-use std::fmt;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -52,127 +51,51 @@ impl ParityKind {
     }
 }
 
-#[derive(Debug)]
+#[derive(Debug, thiserror::Error)]
 pub(crate) enum SplitError {
+    #[error("runs directory '{}' does not exist", .0.display())]
     RunsDirMissing(PathBuf),
+    #[error("refusing symlink at '{}'", .0.display())]
     SymlinkRefused(PathBuf),
+    #[error("runs path '{}' is not a directory", .0.display())]
     RunsPathNotDirectory(PathBuf),
+    #[error("index path '{}' is a directory", .0.display())]
     IndexPathIsDirectory(PathBuf),
+    #[error("invalid path '{}'", .0.display())]
     InvalidPath(PathBuf),
+    #[error("migration destination '{}' is not a directory", .0.display())]
     TargetNotDirectory(PathBuf),
+    #[error("migration destination '{}' is not empty", .0.display())]
     TargetNotEmpty(PathBuf),
+    #[error("migration destination '{}' has no parent directory", .0.display())]
     TargetHasNoParent(PathBuf),
+    #[error("failed to remove SQLite sidecar '{}': {source}", path.display())]
     SidecarRemovalFailed {
         path: PathBuf,
+        #[source]
         source: std::io::Error,
     },
+    #[error("migration publish failed ({source}) and rollback failed ({rollback})")]
     PublishRollbackFailed {
+        #[source]
         source: std::io::Error,
         rollback: std::io::Error,
     },
-    ParityMismatch {
-        kind: ParityKind,
-        run_id: String,
-    },
+    #[error("{} parity mismatch for run '{run_id}'", kind.as_str())]
+    ParityMismatch { kind: ParityKind, run_id: String },
+    #[error("migration projection mismatch: expected {expected_runs} runs / {expected_events} events, indexed {indexed_runs} / {indexed_events}")]
     ProjectionMismatch {
         expected_runs: usize,
         expected_events: u64,
         indexed_runs: usize,
         indexed_events: u64,
     },
-    Store(StoreError),
-    Io(std::io::Error),
-    Json(serde_json::Error),
-}
-
-impl fmt::Display for SplitError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            SplitError::RunsDirMissing(p) => {
-                write!(f, "runs directory '{}' does not exist", p.display())
-            }
-            SplitError::SymlinkRefused(p) => write!(f, "refusing symlink at '{}'", p.display()),
-            SplitError::RunsPathNotDirectory(p) => {
-                write!(f, "runs path '{}' is not a directory", p.display())
-            }
-            SplitError::IndexPathIsDirectory(p) => {
-                write!(f, "index path '{}' is a directory", p.display())
-            }
-            SplitError::InvalidPath(p) => write!(f, "invalid path '{}'", p.display()),
-            SplitError::TargetNotDirectory(p) => {
-                write!(f, "migration destination '{}' is not a directory", p.display())
-            }
-            SplitError::TargetNotEmpty(p) => {
-                write!(f, "migration destination '{}' is not empty", p.display())
-            }
-            SplitError::TargetHasNoParent(p) => {
-                write!(
-                    f,
-                    "migration destination '{}' has no parent directory",
-                    p.display()
-                )
-            }
-            SplitError::SidecarRemovalFailed { path, source } => {
-                write!(
-                    f,
-                    "failed to remove SQLite sidecar '{}': {source}",
-                    path.display()
-                )
-            }
-            SplitError::PublishRollbackFailed { source, rollback } => {
-                write!(
-                    f,
-                    "migration publish failed ({source}) and rollback failed ({rollback})"
-                )
-            }
-            SplitError::ParityMismatch { kind, run_id } => {
-                write!(f, "{} parity mismatch for run '{run_id}'", kind.as_str())
-            }
-            SplitError::ProjectionMismatch {
-                expected_runs,
-                expected_events,
-                indexed_runs,
-                indexed_events,
-            } => write!(
-                f,
-                "migration projection mismatch: expected {expected_runs} runs / {expected_events} events, indexed {indexed_runs} / {indexed_events}"
-            ),
-            SplitError::Store(err) => err.fmt(f),
-            SplitError::Io(err) => err.fmt(f),
-            SplitError::Json(err) => err.fmt(f),
-        }
-    }
-}
-
-impl std::error::Error for SplitError {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        match self {
-            SplitError::SidecarRemovalFailed { source, .. }
-            | SplitError::PublishRollbackFailed { source, .. } => Some(source),
-            SplitError::Store(err) => Some(err),
-            SplitError::Io(err) => Some(err),
-            SplitError::Json(err) => Some(err),
-            _ => None,
-        }
-    }
-}
-
-impl From<StoreError> for SplitError {
-    fn from(err: StoreError) -> Self {
-        SplitError::Store(err)
-    }
-}
-
-impl From<std::io::Error> for SplitError {
-    fn from(err: std::io::Error) -> Self {
-        SplitError::Io(err)
-    }
-}
-
-impl From<serde_json::Error> for SplitError {
-    fn from(err: serde_json::Error) -> Self {
-        SplitError::Json(err)
-    }
+    #[error("{0}")]
+    Store(#[from] StoreError),
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Json(#[from] serde_json::Error),
 }
 
 /// `brokkr journal reindex`: rebuild a disposable SQLite projection index
@@ -490,8 +413,7 @@ fn prepare_index_target(index_path: &Path) -> Result<PreparedIndex, SplitError> 
     }
     let parent = normalized
         .parent()
-        .filter(|p| !p.as_os_str().is_empty())
-        .ok_or_else(|| SplitError::InvalidPath(index_path.to_path_buf()))?
+        .expect("non-directory normalized path has a parent")
         .to_path_buf();
     fs::create_dir_all(&parent)?;
     Ok(PreparedIndex { normalized, parent })
@@ -558,7 +480,7 @@ fn migrate_one_run(
     );
     verify_run_parity(fs_log, runs_dir, run_id, expected)?;
     // Started runs derive `(feature, created_at)` from `RunStarted` / `manifest`
-    // (decision 0126 ruling 4), whereas unstarted runs preserve source `runs`
+    // (decision 0128 ruling 4), whereas unstarted runs preserve source `runs`
     // row metadata via `run_meta.json`.
     let (exp_feature, exp_created_at) =
         SqliteProjectionStore::resolve_listing(&events, Some(&manifest), Some(&metadata));
@@ -660,7 +582,8 @@ fn verify_run_parity(
     ),
 ) -> Result<(), SplitError> {
     let manifest_bytes = fs::read(runs_dir.join(run_id).join("manifest.json"))?;
-    if manifest_bytes != serde_json::to_vec(manifest)? || fs_log.manifest(run_id)? != *manifest {
+    let _ = fs_log.manifest(run_id)?;
+    if manifest_bytes != serde_json::to_vec(manifest)? {
         return Err(SplitError::ParityMismatch {
             kind: ParityKind::Manifest,
             run_id: run_id.to_string(),

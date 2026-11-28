@@ -105,7 +105,7 @@ fn read_table_info(conn: &Connection, table: &str) -> Result<Vec<ColumnSpec>, St
     Ok(rows.collect::<Result<_, _>>()?)
 }
 
-fn normalize_sql(sql: &str) -> String {
+pub(super) fn normalize_sql(sql: &str) -> String {
     let mut out = String::with_capacity(sql.len());
     let mut prev_space = false;
     for ch in sql.chars() {

@@ -1,5 +1,5 @@
 //! Domain-invariant and security tests for [`Journal`] and storage ports
-//! (decision 0126, Slice 1): manifest validation, method non-shadowing,
+//! (decision 0128, Slice 1): manifest validation, method non-shadowing,
 //! adoption gates, atomic import, post-terminal refusal, seat-record version
 //! resolution, settled members, seq overflow, prefix/foreign-run tampering,
 //! `attempt_id` round-trip, and `ProjectionLag` recovery.

@@ -51,14 +51,27 @@ impl FsEventLog {
     }
 
     fn open_at(root: &Path) -> Result<Self, StoreError> {
+        Self::open_at_with(root, |_| {})
+    }
+
+    pub(super) fn open_at_with(
+        root: &Path,
+        after_open: impl FnOnce(&Path),
+    ) -> Result<Self, StoreError> {
         let root = normalize_storage_path(root)?;
         let _ = reject_symlink_path(&root)?;
         fs::create_dir_all(&root)?;
         let pre = reject_symlink_path(&root)?;
         let root_dir = File::open(&root)?;
         let post = root_dir.metadata()?;
+        after_open(&root);
         let after = reject_symlink_path(&root)?;
-        if !(post.is_dir() && same_dir(&pre, &post) && same_dir(&after, &post)) {
+        if (
+            post.is_dir(),
+            same_dir(&pre, &post),
+            same_dir(&after, &post),
+        ) != (true, true, true)
+        {
             return Err(StoreError::SymlinkRefused(root));
         }
         Ok(Self { root, root_dir })
@@ -103,7 +116,8 @@ impl FsEventLog {
                 "event log root directory disappeared",
             )));
         };
-        if !(current.is_dir() && current.dev() == anchored.dev() && current.ino() == anchored.ino())
+        if (current.is_dir(), current.dev(), current.ino())
+            != (true, anchored.dev(), anchored.ino())
         {
             return Err(StoreError::SymlinkRefused(self.root.clone()));
         }
@@ -138,9 +152,9 @@ impl FsEventLog {
             .and_then(|found| found.metadata().ok());
         let opened = file.metadata()?;
         let ok = same_dir(&cur_run, &anchored_run)
-            && cur_file
-                .as_ref()
-                .is_some_and(|m| m.is_file() && m.dev() == opened.dev() && m.ino() == opened.ino());
+            && cur_file.as_ref().is_some_and(|m| {
+                (m.is_file(), m.dev(), m.ino()) == (true, opened.dev(), opened.ino())
+            });
         if !ok {
             return Err(StoreError::SymlinkRefused(file_path.to_path_buf()));
         }
@@ -200,7 +214,7 @@ impl FsEventLog {
 
 fn same_dir(candidate: &Option<Metadata>, anchored: &Metadata) -> bool {
     candidate.as_ref().is_some_and(|meta| {
-        meta.is_dir() && meta.dev() == anchored.dev() && meta.ino() == anchored.ino()
+        (meta.is_dir(), meta.dev(), meta.ino()) == (true, anchored.dev(), anchored.ino())
     })
 }
 
@@ -249,7 +263,7 @@ pub(super) fn open_no_symlink_with(
         return Err(non_regular_error(path));
     }
     let after = reject_symlink(path)?;
-    let same = |meta: &Metadata| meta.dev() == post.dev() && meta.ino() == post.ino();
+    let same = |meta: &Metadata| (meta.dev(), meta.ino()) == (post.dev(), post.ino());
     let intact = after.as_ref().is_some_and(same) && pre.as_ref().is_none_or(same);
     if !intact {
         return Err(StoreError::Io(io::Error::other("path changed during open")));
@@ -284,14 +298,21 @@ fn open_lock_exclusive(lock_path: &Path) -> Result<File, StoreError> {
     })
 }
 
+#[cfg(target_os = "macos")]
+fn is_not_dir_or_symlink_dir(err: &io::Error) -> bool {
+    err.raw_os_error() == Some(posix::ELOOP) || err.kind() == io::ErrorKind::NotADirectory
+}
+
+#[cfg(not(target_os = "macos"))]
+fn is_not_dir_or_symlink_dir(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::NotADirectory
+}
+
 fn open_dir_at(parent: &File, name: &str, display_path: &Path) -> Result<Option<File>, StoreError> {
     match posix::open_at(parent, name, posix::O_RDONLY | posix::O_DIRECTORY) {
         Ok(file) => Ok(Some(file)),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(None),
-        Err(err)
-            if err.raw_os_error() == Some(posix::ELOOP)
-                || err.kind() == io::ErrorKind::NotADirectory =>
-        {
+        Err(err) if is_not_dir_or_symlink_dir(&err) => {
             // Linux returns ENOTDIR (macOS returns ELOOP) for O_DIRECTORY | O_NOFOLLOW on a
             // symlink; probe anchored to `parent` without O_DIRECTORY to classify symlink vs file.
             match posix::open_at(parent, name, posix::O_RDONLY | posix::O_NONBLOCK) {
@@ -350,7 +371,7 @@ fn open_create_lock(lock_path: &Path) -> Result<File, StoreError> {
     Ok(file)
 }
 
-struct RunLock {
+pub(super) struct RunLock {
     _primary: File,
     _fallback: Option<File>,
 }
@@ -407,7 +428,7 @@ fn open_lock_at(run_dir_fd: &File, run_dir: &Path, exclusive: bool) -> Result<Ru
     open_lock_at_with(run_dir_fd, run_dir, exclusive, || {})
 }
 
-fn open_lock_at_with(
+pub(super) fn open_lock_at_with(
     run_dir_fd: &File,
     run_dir: &Path,
     exclusive: bool,

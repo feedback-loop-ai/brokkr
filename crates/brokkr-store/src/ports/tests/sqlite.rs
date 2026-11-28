@@ -1,5 +1,5 @@
 //! Co-located [`SqlitePorts`] conformance, tamper, divergence, projection,
-//! feature-sync, coordination, and end-to-end [`Journal`] tests (decision 0126,
+//! feature-sync, coordination, and end-to-end [`Journal`] tests (decision 0128,
 //! Slice 1).
 
 use std::cell::Cell;
@@ -189,6 +189,7 @@ fn sqlite_store_satisfies_coordination_port() {
         reason: "429 rate limited".to_string(),
         retry_after_seconds: Some(7200),
         rounds: 1,
+        held: None,
     };
     store
         .append_with_cooldowns(
@@ -1987,4 +1988,8 @@ fn colocated_apply_envelopes_rebuilds_lagging_rows_with_cross_kind_corruption() 
         assert_eq!(facts_seq, Some(4));
     }
     assert!(store.summary_disagreements().unwrap().is_empty());
+    assert!(matches!(
+        ports.run_metadata("no-such-run"),
+        Err(StoreError::RunNotFound(_))
+    ));
 }

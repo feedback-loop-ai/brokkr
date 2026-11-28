@@ -1,4 +1,4 @@
-//! Conformance and domain-facade tests for [`crate::ports`] (decision 0126).
+//! Conformance and domain-facade tests for [`crate::ports`] (decision 0128).
 //!
 //! Includes a zero-SQLite in-memory implementation of [`EventLog`],
 //! [`ProjectionStore`], and [`CoordinationStore`] to prove [`Journal`]
@@ -861,6 +861,7 @@ fn memory_journal_coordination_enqueue_list_and_cooldowns() {
         retry_after_seconds: Some(600),
         rounds: 1,
         recorded_at: rfc3339("2026-11-25T12:00:00Z"),
+        probe: false,
     });
     assert_eq!(
         journal
@@ -1288,6 +1289,7 @@ fn assert_invalid_standalone_path(bad: &std::path::Path) {
     ));
 }
 
+mod coverage_edges;
 mod invariants;
 mod split;
 mod split_hardening;

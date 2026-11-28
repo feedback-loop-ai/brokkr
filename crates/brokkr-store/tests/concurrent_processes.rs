@@ -157,7 +157,7 @@ fn parallel_processes_writing_different_runs_share_one_journal() {
 }
 
 // ---------------------------------------------------------------------------
-// Slice 2 (decision 0126 R4): Multi-process FsEventLog stress tests
+// Slice 2 (decision 0128 R4): Multi-process FsEventLog stress tests
 // ---------------------------------------------------------------------------
 
 const FS_ROOT_VAR: &str = "BROKKR_STORE_FS_CONCURRENT_ROOT";
