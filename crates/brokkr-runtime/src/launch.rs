@@ -29,6 +29,7 @@ use crate::realms::{World, WorldError};
 use crate::{Bundle, Engine, EngineError};
 
 mod queued;
+mod secrets;
 
 pub(crate) use queued::HeldAndNow;
 pub use queued::{Encoding, HeldWorld, MapSource, QueuedLaunch};
@@ -272,6 +273,21 @@ pub enum LaunchError {
     Compile(#[from] CompileError),
     #[error(transparent)]
     Store(#[from] StoreError),
+    /// A continued or resumed run would now resolve a different secrets store
+    /// than the one it started with (decision 0012 addendum, #1461).
+    #[error(
+        "run '{run_id}' started with secrets store '{}', which differs from the store '{}' \
+         resolved now (decision 0012); pass --secrets-file '{}' to keep the store the run \
+         started with",
+        .started.display(),
+        .now.display(),
+        .started.display()
+    )]
+    SecretsStoreChanged {
+        run_id: String,
+        started: PathBuf,
+        now: PathBuf,
+    },
     #[error(transparent)]
     Engine(#[from] EngineError),
 }
@@ -315,9 +331,20 @@ pub fn start(
     run: NewRun,
     notice: &mut dyn FnMut(&str),
 ) -> Result<Engine, LaunchError> {
-    // Refused in the same breath as a missing or malformed map, before a
-    // recipe is resolved, a bundle compiled, an envelope read or a
-    // journal created.
+    start_with_host(
+        request,
+        run,
+        notice,
+        crate::places::host_secrets_here().ok(),
+    )
+}
+
+pub(crate) fn start_with_host(
+    request: LaunchRequest,
+    run: NewRun,
+    notice: &mut dyn FnMut(&str),
+    host_secrets: Option<PathBuf>,
+) -> Result<Engine, LaunchError> {
     refuse_realms_with_dispatch(&run)?;
     let state = state_of(&request.workspace)?;
     let bundle = admit_new(&request, run.map.world())?;
@@ -328,6 +355,8 @@ pub fn start(
         Some(path) => Some(read_dispatch(path, run.map.world(), &bundle, notice)?),
         None => None,
     };
+    let chosen = secrets::resolve_launch_store(&request, state.as_deref(), host_secrets);
+    let recorded = crate::places::normalized_store_place(&chosen.path);
     let store = Store::open(&request.journal)?;
     let entry = run
         .entry
@@ -337,10 +366,24 @@ pub fn start(
     let (feature, repo) = (&run.feature, request.repo);
     let begun = (run.map.into_world(), entry);
     let mut engine = match envelope {
-        Some(envelope) => Engine::start_with_dispatch(store, bundle, feature, repo, envelope)?,
-        None => Engine::start_claimed(store, bundle, feature, repo, begun, run.claim)?,
+        Some(envelope) => Engine::start_dispatched_with_store(
+            store,
+            bundle,
+            feature,
+            repo,
+            envelope,
+            Some(&recorded),
+        )?,
+        None => Engine::start_claimed(
+            store,
+            bundle,
+            feature,
+            repo,
+            begun,
+            (run.claim, Some(recorded.as_path())),
+        )?,
     };
-    engine.secrets_file = request.secrets;
+    engine.secrets_file = Some(chosen.path);
     engine.state = state;
     engine.cooldown.host = crate::engine::cooldown::host_file_here();
     Ok(engine)
@@ -349,21 +392,20 @@ pub fn start(
 /// Continue `run` under its exact pinned bundle, compiled in the world
 /// and realm its own manifest pinned.
 pub fn resume(request: LaunchRequest, run: &str) -> Result<Engine, LaunchError> {
-    let state = state_of(&request.workspace)?;
-    let store = Store::open(&request.journal)?;
-    resume_with(store, state, request, run)
+    resume_with_host(request, run, crate::places::host_secrets_here().ok())
 }
 
-fn resume_with(
-    store: Store,
-    state: Option<PathBuf>,
+pub(crate) fn resume_with_host(
     request: LaunchRequest,
     run: &str,
+    host_secrets: Option<PathBuf>,
 ) -> Result<Engine, LaunchError> {
-    resumed_with(store, state, request, run, Engine::resume)
+    let state = state_of(&request.workspace)?;
+    let store = Store::open(&request.journal)?;
+    resumed_with(store, state, request, run, host_secrets, Engine::resume)
 }
 
-/// [`resume_with`], with the constructor that decides whether this entry
+/// [`resume_with_host`], with the constructor that decides whether this entry
 /// drives: `retry --member` reads and commands a run a live driver may
 /// hold and drives nothing, so it resumes without the run lock (decision
 /// 0108 ruling 2).
@@ -372,6 +414,7 @@ fn resumed_with(
     state: Option<PathBuf>,
     request: LaunchRequest,
     run: &str,
+    host_secrets: Option<PathBuf>,
     resume: fn(Store, Bundle, &str, Option<PathBuf>) -> Result<Engine, EngineError>,
 ) -> Result<Engine, LaunchError> {
     let manifest = store.manifest(run)?;
@@ -381,16 +424,11 @@ fn resumed_with(
     let bundle = compile_from_manifest(&request.workspace, leaf, &manifest, repo)
         .map_err(|error| unreproducible(run, error))?;
     refuse_unboxable(&bundle, &request.host_path)?;
+    let chosen = secrets::resolve_launch_store(&request, state.as_deref(), host_secrets);
     let mut engine = resume(store, bundle, run, request.repo)?;
-    // Decision 0057, on decision 0046's Addendum's terms: a resumed run
-    // is fenced where a new one is, before `drive()` and so before any
-    // seat spawns. The world it holds comes from its own manifest and has
-    // met no disk (`World::from_manifest` resolves no crossing,
-    // deliberately), so without this a run would carry on over bytes its
-    // journal never saw. A Looper-bound run carries no world at all and
-    // has nothing to fence.
     fence_crossings(engine.world.as_ref(), &request.workspace)?;
-    engine.secrets_file = request.secrets;
+    secrets::check_started_store(&engine, run, &chosen.path)?;
+    engine.secrets_file = Some(chosen.path);
     engine.state = state;
     engine.cooldown.host = crate::engine::cooldown::host_file_here();
     Ok(engine)
@@ -404,13 +442,31 @@ pub fn operator_retry_members(
     operator: &str,
     reason: &str,
 ) -> Result<crate::MemberRetryOutcome, LaunchError> {
+    operator_retry_members_with_host(
+        request,
+        run,
+        names,
+        operator,
+        reason,
+        crate::places::host_secrets_here().ok(),
+    )
+}
+
+pub(crate) fn operator_retry_members_with_host(
+    request: LaunchRequest,
+    run: &str,
+    names: &[String],
+    operator: &str,
+    reason: &str,
+    host_secrets: Option<PathBuf>,
+) -> Result<crate::MemberRetryOutcome, LaunchError> {
     let state = state_of(&request.workspace)?;
     let mut store = Store::open(&request.journal)?;
     let read = match Engine::read_member_retry(&mut store, run)? {
         Ok(read) => read,
         Err(outcome) => return Ok(outcome),
     };
-    let mut engine = resumed_with(store, state, request, run, Engine::resumed)?;
+    let mut engine = resumed_with(store, state, request, run, host_secrets, Engine::resumed)?;
     Ok(engine.retry_members(read, names, operator, reason)?)
 }
 
@@ -427,8 +483,18 @@ pub fn rerun(
     let store = Store::open(&request.journal)?;
     let feature = source_feature(&store, run)?;
     let bundle = admit_new(&request, world.as_ref())?;
-    let mut engine = Engine::start_in_world(store, bundle, &feature, request.repo, world, None)?;
-    engine.secrets_file = request.secrets;
+    let host_secrets = crate::places::host_secrets_here().ok();
+    let chosen = secrets::resolve_launch_store(&request, state.as_deref(), host_secrets);
+    let recorded = crate::places::normalized_store_place(&chosen.path);
+    let mut engine = Engine::start_claimed(
+        store,
+        bundle,
+        &feature,
+        request.repo,
+        (world, None),
+        (None, Some(recorded.as_path())),
+    )?;
+    engine.secrets_file = Some(chosen.path);
     engine.state = state;
     engine.cooldown.host = crate::engine::cooldown::host_file_here();
     Ok(engine)

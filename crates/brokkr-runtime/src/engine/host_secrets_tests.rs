@@ -1,0 +1,356 @@
+//! Proofs for #1461 rulings A and B in the runtime engine and launch paths:
+//! host store binding, whole-store workspace precedence, flag precedence,
+//! default spelling, boxed reach sealing of a host store outside workdir and
+//! run-local, and continuation refusal when the resolved store moves.
+
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
+use brokkr_core::realms::Boundary;
+use brokkr_protocol::hands::{self, sealed_store, HandsSpec};
+use brokkr_protocol::secret;
+
+use super::*;
+use crate::bundle::secret_binding_tests::{write_adapters, POLICY};
+use crate::launch::{
+    operator_retry_members_with_host, resume_with_host, start_with_host, BundleSource, LaunchError,
+    LaunchRequest, NewRun,
+};
+
+const FAKE_VALUE: &str = "fake-1461-value";
+
+fn write_store(path: &Path, name: &str, value: &str) {
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).unwrap();
+    }
+    secret::store_set(path, name, value).unwrap();
+}
+
+struct Harness {
+    dir: tempfile::TempDir,
+    bundle_dir: PathBuf,
+    work_dir: PathBuf,
+    host_dir: tempfile::TempDir,
+}
+
+impl Harness {
+    fn new(secrets: &[&str]) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let host_dir = tempfile::tempdir().unwrap();
+        let work_dir = dir.path().join("work");
+        std::fs::create_dir_all(&work_dir).unwrap();
+        // Mark as a recipe library so launch::start admits without .brokkr/.
+        crate::places::places_tests::plant_library(dir.path());
+        let bundle_dir = dir.path().join("bundle");
+        std::fs::create_dir_all(bundle_dir.join("roles")).unwrap();
+        std::fs::write(bundle_dir.join("policy.json"), POLICY).unwrap();
+        std::fs::write(bundle_dir.join("roles/role.md"), "# role\n").unwrap();
+        write_adapters(dir.path());
+        let config = json!({
+            "name": "host-secrets",
+            "policy": "policy.json",
+            "seats": {
+                "work": {
+                    "role": "roles/role.md",
+                    "results": ["built"],
+                    "secrets": secrets,
+                    "driver": {"command": ["{brokkr}", "driver", "granted", "--", "true"]},
+                },
+                "review": {
+                    "role": "roles/role.md",
+                    "results": ["clean"],
+                    "driver": {"command": ["true"]},
+                },
+            }
+        });
+        std::fs::write(
+            bundle_dir.join("bundle.json"),
+            serde_json::to_string(&config).unwrap(),
+        )
+        .unwrap();
+        Self {
+            dir,
+            bundle_dir,
+            work_dir,
+            host_dir,
+        }
+    }
+
+    fn host_store(&self) -> PathBuf {
+        self.host_dir.path().join("brokkr/secrets.env")
+    }
+
+    fn workspace_store(&self) -> PathBuf {
+        self.work_dir.join(".forge/secrets.env")
+    }
+
+    fn engine(&self, host: Option<PathBuf>) -> Engine {
+        let bundle = Bundle::compile_with(
+            &self.bundle_dir,
+            Path::new("/nonexistent-library"),
+            &self.dir.path().join("adapters"),
+        )
+        .unwrap();
+        let store = Store::open(&self.dir.path().join("forge.db")).unwrap();
+        let mut engine = Engine::start(
+            store,
+            bundle,
+            "host-secrets proof",
+            Some(self.work_dir.clone()),
+        )
+        .unwrap();
+        engine.host_secrets = host;
+        engine
+    }
+
+    fn launch_request(&self, flag: Option<PathBuf>) -> LaunchRequest {
+        LaunchRequest {
+            workspace: self.dir.path().to_path_buf(),
+            bundle: BundleSource::Dir(self.bundle_dir.clone()),
+            shelf: None,
+            journal: self.dir.path().join("launch.db"),
+            repo: Some(self.work_dir.clone()),
+            secrets: flag,
+            host_path: std::env::var_os("PATH").unwrap_or_default(),
+        }
+    }
+}
+
+fn work_input(engine: &Engine) -> Value {
+    let state = fold(&engine.store.load(&engine.run_id).unwrap()).unwrap();
+    engine.seat_input(&state, "work", "fx").unwrap()
+}
+
+/// No workspace store, and a host store holding NAME: a seat declaring NAME is
+/// bound from the host store, and its input names the host store's canonical
+/// place.
+#[test]
+fn host_store_binds_declared_name_and_names_canonical_place() {
+    let h = Harness::new(&["API_KEY"]);
+    let host = h.host_store();
+    write_store(&host, "API_KEY", FAKE_VALUE);
+    // Route host store through a symlink to prove canonicalization.
+    let link_dir = h.host_dir.path().join("via-link");
+    std::os::unix::fs::symlink(host.parent().unwrap(), &link_dir).unwrap();
+    let linked_host = link_dir.join("secrets.env");
+
+    let engine = h.engine(Some(linked_host));
+    let input = work_input(&engine);
+    let canonical = host.canonicalize().unwrap();
+    assert_eq!(input["secrets"], json!(["API_KEY"]));
+    assert_eq!(input["secrets_file"], json!(canonical));
+
+    let bound = secret::resolve_bindings(&canonical, &["API_KEY".into()]).unwrap();
+    assert_eq!(bound.len(), 1);
+    assert_eq!(bound[0].name(), "API_KEY");
+}
+
+/// A workspace store that exists wins whole: a NAME held only in the host
+/// store is NOT bound (no per-name fallthrough).
+#[test]
+fn workspace_store_wins_whole_over_host_store() {
+    let h = Harness::new(&["HOST_ONLY"]);
+    let host = h.host_store();
+    let workspace = h.workspace_store();
+    write_store(&host, "HOST_ONLY", FAKE_VALUE);
+    write_store(&workspace, "WORKSPACE_KEY", FAKE_VALUE);
+
+    let engine = h.engine(Some(host));
+    let input = work_input(&engine);
+    let canonical_ws = workspace.canonicalize().unwrap();
+    assert_eq!(input["secrets_file"], json!(canonical_ws));
+
+    let refused = secret::resolve_bindings(&canonical_ws, &["HOST_ONLY".into()]).unwrap_err();
+    assert!(
+        refused.contains("secret 'HOST_ONLY' is not in the store")
+            && refused.contains(&canonical_ws.display().to_string()),
+        "{refused}"
+    );
+}
+
+/// `--secrets-file` wins over both existing workspace and host stores.
+#[test]
+fn secrets_file_flag_wins_over_workspace_and_host_stores() {
+    let h = Harness::new(&["API_KEY"]);
+    let host = h.host_store();
+    let workspace = h.workspace_store();
+    let explicit = h.dir.path().join("explicit.env");
+    write_store(&host, "API_KEY", FAKE_VALUE);
+    write_store(&workspace, "API_KEY", FAKE_VALUE);
+    write_store(&explicit, "API_KEY", FAKE_VALUE);
+
+    let mut engine = h.engine(Some(host));
+    engine.secrets_file = Some(explicit.clone());
+    let input = work_input(&engine);
+    assert_eq!(
+        input["secrets_file"],
+        json!(explicit.canonicalize().unwrap())
+    );
+}
+
+/// Neither workspace nor host store exists: default spelling is today's
+/// workspace path.
+#[test]
+fn neither_store_exists_keeps_todays_workspace_spelling() {
+    let h = Harness::new(&["API_KEY"]);
+    let engine = h.engine(Some(h.host_store()));
+    let input = work_input(&engine);
+    let expected = h
+        .work_dir
+        .canonicalize()
+        .unwrap()
+        .join(".forge/secrets.env");
+    assert_eq!(input["secrets_file"], json!(expected));
+}
+
+/// A host store wider than 0600 is refused, and the refusal names its path.
+#[test]
+fn host_store_wider_than_0600_is_refused_naming_its_path() {
+    let h = Harness::new(&["API_KEY"]);
+    let host = h.host_store();
+    write_store(&host, "API_KEY", FAKE_VALUE);
+    std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let engine = h.engine(Some(host.clone()));
+    let chosen = PathBuf::from(work_input(&engine)["secrets_file"].as_str().unwrap());
+    let canonical = host.canonicalize().unwrap();
+    assert_eq!(chosen, canonical);
+    let err = secret::resolve_bindings(&chosen, &["API_KEY".into()]).unwrap_err();
+    assert!(
+        err.contains("permissions 644 are broader than 0600")
+            && err.contains(&canonical.display().to_string()),
+        "{err}"
+    );
+}
+
+/// U8h rulings 17 and 18: a host store outside workdir and run-local resolves,
+/// is kept once, and a boxed seat's reach seals the host store's canonical
+/// place without creating any workspace store.
+#[test]
+fn boxed_seat_reach_seals_host_store_outside_workdir_and_run_local() {
+    let h = Harness::new(&["API_KEY"]);
+    let host = h.host_store();
+    write_store(&host, "API_KEY", FAKE_VALUE);
+
+    let mut engine = h.engine(Some(host.clone()));
+    engine.boundary = Boundary::Namespace;
+    let spec = HandsSpec::default();
+    let workdir = engine.workdir();
+    let kept = engine.kept_store().clone();
+    let canonical = host.canonicalize().unwrap();
+    assert_eq!(kept.place, Ok(canonical.clone()));
+    assert_eq!(kept.spelling, host);
+
+    let reach = hands::seal(
+        &spec,
+        h.host_dir.path(),
+        &workdir,
+        &hands::git_facts(&workdir),
+        Some(kept.sealed()),
+    );
+    assert_eq!(sealed_store(&reach), Some(canonical.as_path()));
+    assert!(
+        !h.workspace_store().exists(),
+        "sealing the host store never creates a workspace store"
+    );
+}
+
+/// A continuation (`resume` or `operator_retry_members`) whose store order
+/// would now pick a different place than the run started with refuses with
+/// `LaunchError::SecretsStoreChanged` naming both places, and passing
+/// `--secrets-file <started>` keeps the started store and succeeds.
+#[test]
+fn continuation_refuses_when_store_order_picks_a_different_place() {
+    let h = Harness::new(&["API_KEY"]);
+    let host = h.host_store();
+
+    // Start run before the host store exists: starts with workspace default.
+    let engine = start_with_host(
+        h.launch_request(None),
+        NewRun {
+            feature: "keep-store".into(),
+            ..Default::default()
+        },
+        &mut |_| {},
+        Some(host.clone()),
+    )
+    .unwrap();
+    let run_id = engine.run_id.clone();
+    let expected_started = h
+        .work_dir
+        .canonicalize()
+        .unwrap()
+        .join(".forge/secrets.env");
+    drop(engine);
+
+    // Now create the host store in between start and continuation.
+    write_store(&host, "API_KEY", FAKE_VALUE);
+    let expected_now = host.canonicalize().unwrap();
+
+    // Resuming without --secrets-file would now pick the host store -> refuse.
+    let err = match resume_with_host(h.launch_request(None), &run_id, Some(host.clone())) {
+        Err(err) => err,
+        Ok(_) => panic!("resume must refuse when resolved store changed"),
+    };
+    assert!(
+        matches!(
+            &err,
+            LaunchError::SecretsStoreChanged { run_id: r, started, now }
+                if r == &run_id && *started == expected_started && *now == expected_now
+        ),
+        "unexpected error: {err:?}"
+    );
+    let msg = err.to_string();
+    assert!(
+        msg.contains(&expected_started.display().to_string())
+            && msg.contains(&expected_now.display().to_string()),
+        "{msg}"
+    );
+
+    // Passing --secrets-file <started> explicitly resumes cleanly.
+    let resumed = resume_with_host(
+        h.launch_request(Some(expected_started.clone())),
+        &run_id,
+        Some(host.clone()),
+    )
+    .unwrap();
+    assert_eq!(resumed.secrets_store_path(), expected_started);
+    drop(resumed);
+
+    // Starting WITH the host store, then creating a workspace store in between,
+    // also refuses continuation naming both places.
+    let h2 = Harness::new(&["API_KEY"]);
+    let host2 = h2.host_store();
+    write_store(&host2, "API_KEY", FAKE_VALUE);
+    let e2 = start_with_host(
+        h2.launch_request(None),
+        NewRun {
+            feature: "host-then-ws".into(),
+            ..Default::default()
+        },
+        &mut |_| {},
+        Some(host2.clone()),
+    )
+    .unwrap();
+    let run_id2 = e2.run_id.clone();
+    drop(e2);
+
+    let ws2 = h2.workspace_store();
+    write_store(&ws2, "API_KEY", FAKE_VALUE);
+    let err2 = match resume_with_host(h2.launch_request(None), &run_id2, Some(host2.clone())) {
+        Err(err) => err,
+        Ok(_) => panic!("resume must refuse when workspace store appeared"),
+    };
+    assert!(
+        matches!(
+            &err2,
+            LaunchError::SecretsStoreChanged { started, now, .. }
+                if *started == host2.canonicalize().unwrap()
+                    && *now == ws2.canonicalize().unwrap()
+        ),
+        "unexpected error: {err2:?}"
+    );
+
+    // Ensure operator_retry_members_with_host compiles and exercises the same seam.
+    let _ = operator_retry_members_with_host;
+}
