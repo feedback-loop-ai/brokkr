@@ -25,7 +25,6 @@ use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
 
-use super::fold::Object;
 use super::keep::{self, KeepNotice, ParentError, SourceErrno};
 use super::rejoin::{
     self, CopyPoint, CopyState, DestDir, RejoinCaps, RejoinNotice, RejoinRollback,
@@ -390,8 +389,7 @@ pub(super) fn check_owned_target(
     let raw = input
         .pointer("/resume_context/owned_target")
         .ok_or(OwnedTargetError::Absent)?;
-    let Object(target) =
-        Object::<OwnedTarget>::deserialize(raw).map_err(|_| OwnedTargetError::Malformed)?;
+    let target: OwnedTarget = crate::object::one(raw).map_err(|_| OwnedTargetError::Malformed)?;
     if target.provider_id != offered
         || target.persistence_locator != offered
         || target.persistence_home.is_empty()

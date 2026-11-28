@@ -1,46 +1,22 @@
-//! Wire types and map-only object reader for Antigravity CLI's stdout stream
-//! (`#1200`, `#1227`).
+//! Wire types for Antigravity CLI's stdout stream (`#1200`, `#1227`).
 //!
 //! Wherever the agy driver reads a JSON object into a typed struct from bytes
-//! it did not write itself, [`Object`] requires a JSON map at every depth of
-//! the struct so an array in the place of an object is never read by position.
-//! Likewise, every name enum the fold reads ([`Event`], [`StepType`],
+//! it did not write itself, [`crate::object`] requires a JSON map at every
+//! depth of the struct so an array in the place of an object is never read by
+//! position. Likewise, every name enum the fold reads ([`Event`], [`StepType`],
 //! [`StepState`], [`Status`]) is read strictly from a JSON string via
 //! [`read_name`], never a one-key object or another JSON type.
 
 use std::fmt;
-use std::marker::PhantomData;
 
-use serde::de::value::MapAccessDeserializer;
-use serde::de::{IgnoredAny, MapAccess, Visitor};
+use serde::de::{DeserializeOwned, IgnoredAny, MapAccess, Visitor};
 use serde::{Deserialize, Deserializer};
 
 use super::SIGNED_OUT;
+use crate::object;
 
-/// Deserializes `T` strictly from a JSON object (`{...}`), rejecting JSON
-/// arrays that serde's derived struct reader would otherwise accept by
-/// position (`#1227`).
-#[derive(Default)]
-pub(in crate::adapters::agy) struct Object<T>(pub(in crate::adapters::agy) T);
-
-impl<'de, T: Deserialize<'de>> Deserialize<'de> for Object<T> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct ObjectVisitor<T>(PhantomData<T>);
-
-        impl<'de, T: Deserialize<'de>> Visitor<'de> for ObjectVisitor<T> {
-            type Value = Object<T>;
-
-            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-                formatter.write_str("a JSON object")
-            }
-
-            fn visit_map<A: MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
-                T::deserialize(MapAccessDeserializer::new(map)).map(Object)
-            }
-        }
-
-        deserializer.deserialize_map(ObjectVisitor(PhantomData))
-    }
+fn read_row<T: DeserializeOwned>(text: &str) -> Option<T> {
+    object::json(text, |reader| object::one(reader)).ok()
 }
 
 /// Deserializes a name strictly from a JSON string, rejecting serde's derived
@@ -100,30 +76,22 @@ impl Event {
     pub(super) fn typed(self, text: &str, rejoined: bool) -> Option<Row> {
         match self {
             Event::Init => Self::typed_init(text).map(Row::Init),
-            Event::StepUpdate if !rejoined => serde_json::from_str::<Object<ColdStepRow>>(text)
-                .ok()
-                .map(|Object(r)| {
-                    Row::Step(Step {
-                        step_type: r.step_update.0.step_type,
-                        state: r.step_update.0.state,
-                        usage: Object::default(),
-                    })
-                }),
-            Event::StepUpdate => serde_json::from_str::<Object<StepRow>>(text)
-                .ok()
-                .map(|Object(row)| Row::Step(row.step_update.0)),
-            Event::Result => serde_json::from_str::<Object<ResultRow>>(text)
-                .ok()
-                .map(|Object(row)| Row::Result(row.result.0)),
+            Event::StepUpdate if !rejoined => read_row::<ColdStepRow>(text).map(|r| {
+                Row::Step(Step {
+                    step_type: r.step_update.step_type,
+                    state: r.step_update.state,
+                    usage: Usage::default(),
+                })
+            }),
+            Event::StepUpdate => read_row::<StepRow>(text).map(|row| Row::Step(row.step_update)),
+            Event::Result => read_row::<ResultRow>(text).map(|row| Row::Result(row.result)),
         }
     }
 
     /// The `init` row `text` holds, typed through the same map-only reader
     /// [`Self::typed`] uses (K1).
     pub(super) fn typed_init(text: &str) -> Option<Init> {
-        serde_json::from_str::<Object<InitRow>>(text)
-            .ok()
-            .map(|Object(row)| row.init.0)
+        read_row::<InitRow>(text).map(|row| row.init)
     }
 }
 
@@ -243,12 +211,14 @@ pub(in crate::adapters::agy) fn read_conversation_id(text: &str) -> Conversation
 
 #[derive(Deserialize)]
 struct InitRow {
-    init: Object<Init>,
+    #[serde(deserialize_with = "object::one")]
+    init: Init,
 }
 
 #[derive(Deserialize)]
 struct ColdStepRow {
-    step_update: Object<ColdStep>,
+    #[serde(deserialize_with = "object::one")]
+    step_update: ColdStep,
 }
 
 #[derive(Deserialize)]
@@ -259,12 +229,14 @@ struct ColdStep {
 
 #[derive(Deserialize)]
 struct StepRow {
-    step_update: Object<Step>,
+    #[serde(deserialize_with = "object::one")]
+    step_update: Step,
 }
 
 #[derive(Deserialize)]
 struct ResultRow {
-    result: Object<Ending>,
+    #[serde(deserialize_with = "object::one")]
+    result: Ending,
 }
 
 #[derive(Deserialize)]
@@ -276,8 +248,8 @@ pub(super) struct Init {
 pub(super) struct Step {
     pub(super) step_type: StepType,
     pub(super) state: StepState,
-    #[serde(default)]
-    pub(super) usage: Object<Usage>,
+    #[serde(default, deserialize_with = "object::one")]
+    pub(super) usage: Usage,
 }
 
 #[derive(PartialEq, Eq)]
@@ -318,11 +290,11 @@ pub(super) struct Ending {
     pub(super) status: Status,
     #[serde(default)]
     pub(super) response: String,
-    #[serde(default)]
-    pub(super) usage: Object<Usage>,
+    #[serde(default, deserialize_with = "object::one")]
+    pub(super) usage: Usage,
     pub(super) num_turns: Option<u64>,
-    #[serde(default)]
-    pub(super) denied_actions: Vec<Object<Denied>>,
+    #[serde(default, deserialize_with = "object::list")]
+    pub(super) denied_actions: Vec<Denied>,
     pub(super) error: Option<String>,
 }
 

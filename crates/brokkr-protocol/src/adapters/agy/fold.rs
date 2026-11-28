@@ -42,7 +42,7 @@ use crate::PreSessionRefusal;
 
 mod wire;
 
-pub(super) use wire::{read_conversation_id, Conversation, Event, Object};
+pub(super) use wire::{read_conversation_id, Conversation, Event};
 use wire::{Ending, Init, Row, Status, Step, StepState, StepType, Tags, Usage};
 
 /// The words agy writes when it is signed out, in a result's `error` and on
@@ -359,7 +359,7 @@ impl<'a> AgyFold<'a> {
     /// A model response that is done is one turn, journaled on the pin; any
     /// `usage` carried on a step row accumulates into this invocation's own sum.
     fn step(&mut self, step: &Step, emit: &mut impl FnMut(&Emitted)) {
-        self.step_usage.add(&step.usage.0);
+        self.step_usage.add(&step.usage);
         if (&step.step_type, &step.state) != (&StepType::AgentResponse, &StepState::Done) {
             return;
         }
@@ -377,16 +377,14 @@ impl<'a> AgyFold<'a> {
         if rejoined {
             record_usage(&self.step_usage, session_meta);
         } else {
-            record_usage(&result.usage.0, session_meta);
+            record_usage(&result.usage, session_meta);
             if let Some(turns) = result.num_turns.filter(|t| *t > 0) {
                 session_meta.insert("num_turns".into(), Value::from(turns));
             }
         }
         if !result.denied_actions.is_empty() {
             let actions = result.denied_actions.iter();
-            let named = actions
-                .map(|Object(denied)| self.named(&denied.action))
-                .collect();
+            let named = actions.map(|denied| self.named(&denied.action)).collect();
             self.fault = Some(Fault::Failed(Failure::Denied(named)));
         }
         self.ending = Some(result);

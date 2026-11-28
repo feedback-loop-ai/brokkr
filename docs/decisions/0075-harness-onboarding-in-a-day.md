@@ -832,15 +832,12 @@ and the seventh measurement on 1.5.14 (`l2-*`, `l2b-*`).
   explicit `null` in the place of `step_update.usage` on a rejoin (the turn's
   sole source of use) or in the place of a defaulted member (`result.response`,
   `result.usage`, `result.denied_actions`, or a token count in `usage`) leaves
-  the row unreadable and fails the turn. Stated limit (`#1448`): the sealed
-  members of the start input
-  (`serving_inputs`, the sealed reach, and any other member a driver reads
-  through readers every harness shares) are written by the engine in the same
-  binary and read by shared code outside agy's modules; written as a positional
-  array they carry the same values as the object form, so the positional form
-  reaches no launch the object form does not. Holding those shared readers to
-  objects is a change across every harness and is tracked on its own as
-  `#1448`, not made here.
+  the row unreadable and fails the turn. The shared start-input readers
+  (`serving_inputs`, the sealed reach, `capability_servers`, and the other
+  records every harness reads) are held to JSON objects at every depth by
+  main's shared object reader (`crate::object`, `#1448`), and agy's own
+  readers — its stdout rows, hook calls, and `resume_context.owned_target` —
+  read through that same module.
 - **Built, not switched on.** `docs/examples/adapters/agy.json` keeps
   `resume.stream-work-site.status: "unsupported"` (recording the 1.5.14 and
   1.5.18 measurements and that the launch awaits a live measurement through
@@ -849,8 +846,8 @@ and the seventh measurement on 1.5.14 (`l2-*`, `l2b-*`).
 - **Not built in this slice.** Flipping `stream-work-site` to `supported` and
   naming its four evidence references (slice 3, waiting on a live rejoin
   measured through `brokkr driver agy`), an MCP isolation row for rejoin in
-  `agy.json`, opening engine offers for agy seats, holding shared start-input
-  readers to JSON objects (`#1448`), and the shared reaper of `#1323`.
+  `agy.json`, opening engine offers for agy seats, and the shared reaper of
+  `#1323`.
 - **Not measured.** A rejoin launched through `brokkr driver agy` itself; a
   turn killed mid-command and its rejoin on 1.5.18 (measured on 1.5.14 only in
   the seventh measurement); the Claude slugs; and macOS.
