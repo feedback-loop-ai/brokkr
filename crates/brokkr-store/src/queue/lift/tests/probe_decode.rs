@@ -202,7 +202,7 @@ fn a_start_with_a_blob_probe_token_refuses_every_reader() {
         .unwrap();
 
     let text = format!(
-        "the journal's provider_lift_probes row {start_seq} violates CHECK constraint failed in provider_lift_probes"
+        "the journal's provider_lift_probes row {start_seq} violates lift_probe_token_named"
     );
     assert_all_readers_refuse(&mut store, at(60), true, &text, |e| {
         matches!(
@@ -241,7 +241,8 @@ fn an_answer_preceding_its_start_refuses_every_reader() {
             at(5).unix_timestamp(),
         ))
         .unwrap();
-    let check_text = "the journal's provider_lift_probes row 1 violates CHECK constraint failed in provider_lift_probes";
+    let check_text =
+        "the journal's provider_lift_probes row 1 violates lift_probe_answer_after_start";
     assert_all_readers_refuse(&mut store, at(60), true, check_text, |e| {
         matches!(
             e,
@@ -485,7 +486,7 @@ fn non_text_probe_kind_refuses_readers_and_answer_probe_by_name() {
                 e,
                 StoreError::Queue(QueueRefusal::TableSchema(drift))
                     if drift.table == "provider_lift_probes"
-                        && drift.kind == "table"
+                        && drift.kind == crate::SchemaObjectKind::Table
                         && drift.drift == crate::SchemaDriftKind::Changed
             )
         });
@@ -535,14 +536,19 @@ fn an_answer_carrying_lift_or_any_start_column_refuses_every_reader() {
             )
             .unwrap();
         let seq = plant_probe_override(&store, answer_defaults(start.id.0), col, bad);
-        let text = format!(
-            "the journal's provider_lift_probes row {seq} violates CHECK constraint failed in provider_lift_probes"
-        );
+        let check = if col == "start_seq" {
+            crate::SchemaCheck::LiftProbeStartSeqWhole
+        } else {
+            crate::SchemaCheck::LiftProbeColumnsMatchKind
+        };
+        let text = format!("the journal's provider_lift_probes row {seq} violates {check}");
         assert_all_readers_refuse(&mut store, at(60), true, &text, |e| {
             matches!(
                 e,
                 StoreError::Queue(QueueRefusal::TableConstraint(v))
-                    if v.table == "provider_lift_probes" && v.seq == Some(seq)
+                    if v.table == "provider_lift_probes"
+                        && v.constraint == crate::TableConstraint::Check(check)
+                        && v.seq == Some(seq)
             )
         });
     }
@@ -552,33 +558,73 @@ fn an_answer_carrying_lift_or_any_start_column_refuses_every_reader() {
 /// reader by name (`LiftProbeRow { seq }`).
 #[test]
 fn a_start_with_malformed_columns_or_answer_fields_refuses_every_reader() {
-    let bad_cols: [(&str, Value); 10] = [
-        ("start_seq", Value::Integer(1)),
-        ("answered_at", Value::Integer(at(10).unix_timestamp())),
-        ("probe", Value::Text(String::new())),
-        ("lift", Value::Integer(0)),
-        ("run_id", Value::Text(String::new())),
-        ("effect_id", Value::Blob(b"eff".to_vec())),
-        ("site", Value::Blob(b"s".to_vec())),
-        ("rounds", Value::Integer(0)),
-        ("provider", Value::Text(String::new())),
-        ("route", Value::Blob(b"first".to_vec())),
+    let bad_cols: [(&str, Value, crate::SchemaCheck); 10] = [
+        (
+            "start_seq",
+            Value::Integer(1),
+            crate::SchemaCheck::LiftProbeAnswerAfterStart,
+        ),
+        (
+            "answered_at",
+            Value::Integer(at(10).unix_timestamp()),
+            crate::SchemaCheck::LiftProbeColumnsMatchKind,
+        ),
+        (
+            "probe",
+            Value::Text(String::new()),
+            crate::SchemaCheck::LiftProbeTokenNamed,
+        ),
+        (
+            "lift",
+            Value::Integer(0),
+            crate::SchemaCheck::LiftProbeLiftWhole,
+        ),
+        (
+            "run_id",
+            Value::Text(String::new()),
+            crate::SchemaCheck::LiftProbeRunNamed,
+        ),
+        (
+            "effect_id",
+            Value::Blob(b"eff".to_vec()),
+            crate::SchemaCheck::LiftProbeEffectNamed,
+        ),
+        (
+            "site",
+            Value::Blob(b"s".to_vec()),
+            crate::SchemaCheck::LiftProbeSiteIsText,
+        ),
+        (
+            "rounds",
+            Value::Integer(0),
+            crate::SchemaCheck::LiftProbeRoundsWhole,
+        ),
+        (
+            "provider",
+            Value::Text(String::new()),
+            crate::SchemaCheck::LiftProbeProviderNamed,
+        ),
+        (
+            "route",
+            Value::Blob(b"first".to_vec()),
+            crate::SchemaCheck::LiftProbeRouteNamed,
+        ),
     ];
-    for (col, bad) in bad_cols {
+    for (col, bad, check) in bad_cols {
         let dir = tempfile::tempdir().unwrap();
         let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
         planted_run(&store, "run-a");
         planted_run(&store, "run-b");
         append_cooling(&mut store, "run-b", "claude", "first", at(3600), "held");
         let seq = plant_probe_override(&store, start_defaults(), col, bad);
-        let text = format!(
-            "the journal's provider_lift_probes row {seq} violates CHECK constraint failed in provider_lift_probes"
-        );
+        let text = format!("the journal's provider_lift_probes row {seq} violates {check}");
         assert_all_readers_refuse(&mut store, at(60), true, &text, |e| {
             matches!(
                 e,
                 StoreError::Queue(QueueRefusal::TableConstraint(v))
-                    if v.table == "provider_lift_probes" && v.seq == Some(seq)
+                    if v.table == "provider_lift_probes"
+                        && v.constraint == crate::TableConstraint::Check(check)
+                        && v.seq == Some(seq)
             )
         });
     }
@@ -651,7 +697,7 @@ fn probe_table_duplicates_refuse_readers_and_malformed_duplicate_refuses_open() 
             &err,
             StoreError::Queue(QueueRefusal::TableSchema(drift))
                 if drift.table == "provider_lift_probes"
-                    && drift.kind == "index"
+                    && drift.kind == crate::SchemaObjectKind::Index
                     && drift.object == expected_index
                     && drift.drift == crate::SchemaDriftKind::Missing
         ));
@@ -757,7 +803,7 @@ fn malformed_cooldown_candidates_refuse_every_reader_covered_or_uncovered() {
                     start_err,
                     StoreError::Queue(QueueRefusal::TableConstraint(ref v))
                         if v.table == "provider_cooldowns"
-                            && v.constraint == "until_is_seconds"
+                            && v.constraint == crate::TableConstraint::Check(crate::SchemaCheck::UntilIsSeconds)
                             && v.seq == Some(1)
                 ),
                 "{start_err:?}"
@@ -789,7 +835,7 @@ fn malformed_cooldown_candidates_refuse_every_reader_covered_or_uncovered() {
                 e,
                 StoreError::Queue(QueueRefusal::TableConstraint(v))
                     if v.table == "provider_cooldowns"
-                        && v.constraint == "until_is_seconds"
+                        && v.constraint == crate::TableConstraint::Check(crate::SchemaCheck::UntilIsSeconds)
                         && v.seq == Some(1)
             )
         });
@@ -843,17 +889,19 @@ fn malformed_cooldown_provider_or_route_refuses_every_reader() {
         if matches!(&prov, Value::Text(t) if t.is_empty())
             || matches!(&route, Value::Text(t) if t.is_empty())
         {
-            let cname = if col == "provider" {
-                "provider_named"
+            let check = if col == "provider" {
+                crate::SchemaCheck::ProviderNamed
             } else {
-                "route_named"
+                crate::SchemaCheck::RouteNamed
             };
-            let text = format!("the journal's provider_cooldowns row 1 violates {cname}");
+            let text = format!("the journal's provider_cooldowns row 1 violates {check}");
             assert_all_readers_refuse(&mut store, at(60), false, &text, |e| {
                 matches!(
                     e,
                     StoreError::Queue(QueueRefusal::TableConstraint(v))
-                        if v.table == "provider_cooldowns" && v.constraint == cname && v.seq == Some(1)
+                        if v.table == "provider_cooldowns"
+                            && v.constraint == crate::TableConstraint::Check(check)
+                            && v.seq == Some(1)
                 )
             });
         } else {
@@ -992,7 +1040,7 @@ fn a_lifted_start_with_missing_or_malformed_grant_refuses_every_reader() {
             e,
             StoreError::Queue(QueueRefusal::TableConstraint(v))
                 if v.table == "provider_lift_probes"
-                    && v.constraint == "foreign key to provider_lifts"
+                    && v.constraint == crate::TableConstraint::ForeignKey(crate::ForeignKeyParent::ProviderLifts)
                     && v.seq == Some(seq)
         )
     });
@@ -1022,8 +1070,7 @@ fn a_lifted_start_with_missing_or_malformed_grant_refuses_every_reader() {
         .execute_batch("PRAGMA ignore_check_constraints = OFF;")
         .unwrap();
     let seq2 = plant_probe_override(&store2, start_defaults(), "lift", Value::Integer(1));
-    let text2 =
-        "the journal's provider_lifts row 1 violates CHECK constraint failed in provider_lifts";
+    let text2 = "the journal's provider_lifts row 1 violates lift_operator_named";
     assert_eq!(
         store2
             .answer_probe(ProbeStartId(seq2), at(10))

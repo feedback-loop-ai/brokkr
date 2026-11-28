@@ -36,6 +36,7 @@ mod holder;
 mod judged;
 mod lift;
 mod refusal;
+mod schema_refusal;
 pub(crate) mod storage;
 
 pub use beside::Seen;
@@ -54,9 +55,10 @@ pub use lift::{
     LiftGrant, LiftId, NewLiftGrant, ProbeAnswerId, ProbeStart, ProbeStartId, StartedProbe,
 };
 pub use refusal::{
-    CooldownDuplicate, CooldownRoundMismatch, LiftGrantRun, LiftGrantTarget, QueueRefusal,
-    QueueSchemaDrift, SchemaDriftKind, StartedProbeKey, TableConstraintViolation, UnsettledHold,
-    UnwrittenHold, UnwrittenRow,
+    CooldownDuplicate, CooldownRoundMismatch, ForeignKeyParent, LiftGrantRun, LiftGrantTarget,
+    NotNullColumn, QueueRefusal, QueueSchemaDrift, SchemaCheck, SchemaDriftKind, SchemaObjectKind,
+    StartedProbeKey, TableConstraint, TableConstraintViolation, UnsettledHold, UnwrittenHold,
+    UnwrittenRow,
 };
 #[cfg(test)]
 use storage::QUEUE_SCHEMA;

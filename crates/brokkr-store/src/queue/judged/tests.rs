@@ -12,7 +12,10 @@ use super::{
 };
 use crate::queue::lift::{LIFT_PROBE_TABLE, LIFT_TABLE, MIGRATION_QUEUE_V8};
 use crate::queue::storage::{COOLDOWN_TABLE, MIGRATION_QUEUE_V4, MIGRATION_QUEUE_V7};
-use crate::queue::{QueueRefusal, QueueSchemaDrift, SchemaDriftKind, TableConstraintViolation};
+use crate::queue::{
+    ForeignKeyParent, NotNullColumn, QueueRefusal, QueueSchemaDrift, SchemaCheck, SchemaDriftKind,
+    SchemaObjectKind, TableConstraint, TableConstraintViolation,
+};
 use crate::{
     CooldownAppend, Cooling, LiftId, ProbeHold, ProbeStart, ProbeStartId, Store, StoreError,
 };
@@ -319,7 +322,7 @@ fn ghost_run_start_and_grant_refuse_every_reader() {
             e,
             StoreError::Queue(QueueRefusal::TableConstraint(v))
                 if v.table == LIFT_PROBE_TABLE
-                    && v.constraint == "foreign key to runs"
+                    && v.constraint == TableConstraint::ForeignKey(ForeignKeyParent::Runs)
                     && v.seq == Some(start_seq)
         )
     };
@@ -364,7 +367,7 @@ fn ghost_run_grant_refuses_every_reader() {
             e,
             StoreError::Queue(QueueRefusal::TableConstraint(v))
                 if v.table == LIFT_TABLE
-                    && v.constraint == "foreign key to runs"
+                    && v.constraint == TableConstraint::ForeignKey(ForeignKeyParent::Runs)
                     && v.seq == Some(grant_seq)
         )
     };
@@ -500,12 +503,12 @@ fn nul_leading_probe_token_and_grant_operator_refuse_every_reader() {
 #[test]
 fn malformed_cooldown_candidates_and_seq_zero_refuse_even_when_covered() {
     let cols = "(run_id, event_seq, site, provider, route, until_at, reason, retry_after_seconds, rounds, recorded_at)";
-    let cases: [(&str, String, Option<&str>); 7] = [
-        ("empty_reason", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 1, '', 'claude', 'first', 4000000000, '', NULL, 1, 100)"), Some("reason_named")),
-        ("rounds_neg", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 1, '', 'claude', 'first', 4000000000, 'why', NULL, -1, 100)"), Some("rounds_whole")),
-        ("recorded_after_until", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 1, '', 'claude', 'first', 4000000200, 'why', NULL, 1, 4000000300)"), Some("until_after_record")),
-        ("neg_retry_after", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 1, '', 'claude', 'first', 4000000000, 'why', -5, 1, 100)"), Some("retry_after_positive")),
-        ("missing_event_parent", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 999, '', 'claude', 'first', 4000000000, 'why', NULL, 1, 100)"), Some("foreign key to events")),
+    let cases: [(&str, String, Option<TableConstraint>); 7] = [
+        ("empty_reason", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 1, '', 'claude', 'first', 4000000000, '', NULL, 1, 100)"), Some(TableConstraint::Check(SchemaCheck::ReasonNamed))),
+        ("rounds_neg", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 1, '', 'claude', 'first', 4000000000, 'why', NULL, -1, 100)"), Some(TableConstraint::Check(SchemaCheck::RoundsWhole))),
+        ("recorded_after_until", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 1, '', 'claude', 'first', 4000000200, 'why', NULL, 1, 4000000300)"), Some(TableConstraint::Check(SchemaCheck::UntilAfterRecord))),
+        ("neg_retry_after", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 1, '', 'claude', 'first', 4000000000, 'why', -5, 1, 100)"), Some(TableConstraint::Check(SchemaCheck::RetryAfterPositive))),
+        ("missing_event_parent", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 999, '', 'claude', 'first', 4000000000, 'why', NULL, 1, 100)"), Some(TableConstraint::ForeignKey(ForeignKeyParent::Events))),
         ("blob_site", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 1, X'73697465', 'claude', 'first', 4000000000, 'why', NULL, 1, 100)"), None),
         ("seq_zero", "INSERT INTO provider_cooldowns (seq, run_id, event_seq, site, provider, route, until_at, reason, rounds, recorded_at) VALUES (0, 'run-b', 1, '', 'claude', 'first', 4000000000, 'why', 1, 100)".into(), None),
     ];
@@ -527,12 +530,12 @@ fn malformed_cooldown_candidates_and_seq_zero_refuse_even_when_covered() {
             ))
             .unwrap();
         let expected_seq = if label == "seq_zero" { 0 } else { 1 };
-        let matches_err = |e: &StoreError| match expected_constraint {
+        let matches_err = |e: &StoreError| match &expected_constraint {
             Some(name) => matches!(
                 e,
                 StoreError::Queue(QueueRefusal::TableConstraint(v))
                     if v.table == COOLDOWN_TABLE
-                        && v.constraint == name
+                        && v.constraint == *name
                         && v.seq == Some(expected_seq)
             ),
             None => matches!(
@@ -611,7 +614,7 @@ fn schema_drift_refuses_every_reader_naming_table_and_object() {
             e,
             StoreError::Queue(QueueRefusal::TableSchema(d))
                 if d.table == LIFT_TABLE
-                    && d.kind == "table"
+                    && d.kind == SchemaObjectKind::Table
                     && d.object == LIFT_TABLE
                     && d.drift == SchemaDriftKind::Changed
         )
@@ -634,7 +637,7 @@ fn schema_drift_refuses_every_reader_naming_table_and_object() {
             e,
             StoreError::Queue(QueueRefusal::TableSchema(d))
                 if d.table == LIFT_TABLE
-                    && d.kind == "index"
+                    && d.kind == SchemaObjectKind::Index
                     && d.object == "sqlite_autoindex_provider_lifts_1"
                     && d.drift == SchemaDriftKind::Missing
         )
@@ -664,7 +667,7 @@ fn altered_check_extra_trigger_and_missing_index_refuse_every_reader() {
             e,
             StoreError::Queue(QueueRefusal::TableSchema(d))
                 if d.table == LIFT_TABLE
-                    && d.kind == "table"
+                    && d.kind == SchemaObjectKind::Table
                     && d.object == LIFT_TABLE
                     && d.drift == SchemaDriftKind::Changed
         )
@@ -685,7 +688,7 @@ fn altered_check_extra_trigger_and_missing_index_refuse_every_reader() {
             e,
             StoreError::Queue(QueueRefusal::TableSchema(d))
                 if d.table == LIFT_TABLE
-                    && d.kind == "trigger"
+                    && d.kind == SchemaObjectKind::Trigger
                     && d.object == "sneaky_lift"
                     && d.drift == SchemaDriftKind::Extra
         )
@@ -703,7 +706,7 @@ fn altered_check_extra_trigger_and_missing_index_refuse_every_reader() {
             e,
             StoreError::Queue(QueueRefusal::TableSchema(d))
                 if d.table == COOLDOWN_TABLE
-                    && d.kind == "index"
+                    && d.kind == SchemaObjectKind::Index
                     && d.object == "provider_cooldowns_once"
                     && d.drift == SchemaDriftKind::Missing
         )
@@ -717,7 +720,7 @@ fn altered_check_extra_trigger_and_missing_index_refuse_every_reader() {
 fn schema_drift_and_constraint_display_and_value_ref_helpers() {
     let missing = QueueSchemaDrift {
         table: LIFT_TABLE,
-        kind: "index".into(),
+        kind: SchemaObjectKind::Index,
         object: "idx".into(),
         drift: SchemaDriftKind::Missing,
     };
@@ -727,7 +730,7 @@ fn schema_drift_and_constraint_display_and_value_ref_helpers() {
     );
     let changed = QueueSchemaDrift {
         table: LIFT_TABLE,
-        kind: "table".into(),
+        kind: SchemaObjectKind::Table,
         object: LIFT_TABLE.into(),
         drift: SchemaDriftKind::Changed,
     };
@@ -737,7 +740,7 @@ fn schema_drift_and_constraint_display_and_value_ref_helpers() {
     );
     let extra = QueueSchemaDrift {
         table: LIFT_TABLE,
-        kind: "trigger".into(),
+        kind: SchemaObjectKind::Trigger,
         object: "rogue".into(),
         drift: SchemaDriftKind::Extra,
     };
@@ -748,16 +751,38 @@ fn schema_drift_and_constraint_display_and_value_ref_helpers() {
 
     let with_seq = TableConstraintViolation {
         table: LIFT_TABLE,
-        constraint: "lift_operator_named".into(),
+        constraint: TableConstraint::Check(SchemaCheck::LiftOperatorNamed),
         seq: Some(3),
     };
     assert_eq!(
         with_seq.to_string(),
         "the journal's provider_lifts row 3 violates lift_operator_named"
     );
+    let not_null = TableConstraintViolation {
+        table: COOLDOWN_TABLE,
+        constraint: TableConstraint::NotNull(NotNullColumn::Reason),
+        seq: Some(4),
+    };
+    assert_eq!(
+        not_null.to_string(),
+        "the journal's provider_cooldowns row 4 violates reason NOT NULL"
+    );
+    let fk = TableConstraintViolation {
+        table: LIFT_PROBE_TABLE,
+        constraint: TableConstraint::ForeignKey(ForeignKeyParent::ProviderLiftProbes),
+        seq: Some(5),
+    };
+    assert_eq!(
+        fk.to_string(),
+        "the journal's provider_lift_probes row 5 violates foreign key to provider_lift_probes"
+    );
     let no_seq = TableConstraintViolation {
         table: LIFT_TABLE,
-        constraint: "malformed database page".into(),
+        constraint: TableConstraint::Unmapped {
+            table: LIFT_TABLE,
+            seq: None,
+            detail: "malformed database page".into(),
+        },
         seq: None,
     };
     assert_eq!(
@@ -1244,7 +1269,7 @@ fn invalid_expired_max_cooldown_row_refuses_snapshot_bound_and_start_probe() {
             e,
             StoreError::Queue(QueueRefusal::TableConstraint(v))
                 if v.table == COOLDOWN_TABLE
-                    && v.constraint == "reason_named"
+                    && v.constraint == TableConstraint::Check(SchemaCheck::ReasonNamed)
                     && v.seq == Some(1000)
         )
     };
@@ -1435,4 +1460,137 @@ fn two_lifted_starts_consuming_two_grants_clear_and_refuse_mismatch() {
                 if *seq == bad_seq && *lift == grants2[1].0
         )
     });
+}
+
+/// Fix round 0106c1r6, I2: `quick_check_table` maps canonical DDL violations to
+/// typed `TableConstraint::{NotNull, Check}` (never raw SQLite `quick_check`
+/// text), and `QueueSchemaDrift.kind` distinguishes `Table`, `Index`, and
+/// `Trigger`.
+#[test]
+fn typed_schema_kinds_and_mapped_constraints_refuse_by_typed_name() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("forge.db")).unwrap();
+    planted_run(&store, "run-a");
+    store
+        .conn
+        .execute_batch(
+            "PRAGMA ignore_check_constraints = ON;
+             INSERT INTO provider_lifts
+                (command_id, run_id, effect_id, site, rounds, probe, provider, route,
+                 until_at, operator, reason, recorded_at)
+             VALUES ('c1', 'run-a', 'eff', '', 1, 'tok', 'claude', 'first', 200, '', 'why', 100);
+             PRAGMA ignore_check_constraints = OFF;",
+        )
+        .unwrap();
+    let err = store.cooldowns_in_force(at(60)).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "the journal's provider_lifts row 1 violates lift_operator_named"
+    );
+    assert!(
+        matches!(
+            err,
+            StoreError::Queue(QueueRefusal::TableConstraint(ref v))
+                if v.table == LIFT_TABLE
+                    && v.constraint == TableConstraint::Check(SchemaCheck::LiftOperatorNamed)
+                    && v.seq == Some(1)
+        ),
+        "expected typed Check(LiftOperatorNamed), got {err:?}"
+    );
+    assert_eq!(SchemaObjectKind::Table.as_str(), "table");
+    assert_eq!(SchemaObjectKind::Index.as_str(), "index");
+    assert_eq!(SchemaObjectKind::Trigger.as_str(), "trigger");
+}
+
+/// Fix round 0106c1r6, I2: violations SQLite reports without a mapped canonical
+/// constraint fall into `TableConstraint::Unmapped` carrying the table and
+/// `seq`, and every canonical foreign-key parent maps by variant.
+#[test]
+fn unmapped_quick_check_and_foreign_key_violations_carry_table_and_seq() {
+    let mem = Connection::open_in_memory().unwrap();
+    mem.execute_batch(
+        "CREATE TABLE custom_tbl (seq INTEGER PRIMARY KEY, x INTEGER CHECK (x > 10));
+         PRAGMA ignore_check_constraints = ON;
+         INSERT INTO custom_tbl (seq, x) VALUES (7, 1);
+         PRAGMA ignore_check_constraints = OFF;",
+    )
+    .unwrap();
+    let unmapped_qc = super::quick_check_table(
+        &mem,
+        "custom_tbl",
+        "PRAGMA quick_check(custom_tbl)",
+        "SELECT seq, NULL FROM custom_tbl WHERE 0",
+        &[],
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            unmapped_qc,
+            StoreError::Queue(QueueRefusal::TableConstraint(ref v))
+                if v.table == "custom_tbl"
+                    && v.seq.is_none()
+                    && matches!(
+                        &v.constraint,
+                        TableConstraint::Unmapped {
+                            table: "custom_tbl",
+                            seq: None,
+                            detail,
+                        } if detail.contains("CHECK")
+                    )
+        ),
+        "expected Unmapped quick_check violation, got {unmapped_qc:?}"
+    );
+
+    mem.execute_batch(
+        "CREATE TABLE other_parent (id TEXT PRIMARY KEY);
+         CREATE TABLE custom_child (seq INTEGER PRIMARY KEY, pid TEXT REFERENCES other_parent(id));
+         PRAGMA foreign_keys = OFF;
+         INSERT INTO custom_child (seq, pid) VALUES (9, 'missing');",
+    )
+    .unwrap();
+    let unmapped_fk = super::foreign_key_check_table(
+        &mem,
+        "custom_child",
+        "PRAGMA foreign_key_check(custom_child)",
+    )
+    .unwrap_err();
+    assert_eq!(
+        unmapped_fk.to_string(),
+        "the journal's custom_child row 9 violates foreign key to other_parent"
+    );
+    assert!(
+        matches!(
+            unmapped_fk,
+            StoreError::Queue(QueueRefusal::TableConstraint(ref v))
+                if v.table == "custom_child"
+                    && v.seq == Some(9)
+                    && matches!(
+                        &v.constraint,
+                        TableConstraint::Unmapped {
+                            table: "custom_child",
+                            seq: Some(9),
+                            detail,
+                        } if detail == "foreign key to other_parent"
+                    )
+        ),
+        "expected Unmapped FK violation, got {unmapped_fk:?}"
+    );
+
+    assert_eq!(
+        super::parse_foreign_key_parent("runs"),
+        Some(ForeignKeyParent::Runs)
+    );
+    assert_eq!(
+        super::parse_foreign_key_parent("events"),
+        Some(ForeignKeyParent::Events)
+    );
+    assert_eq!(
+        super::parse_foreign_key_parent("provider_lifts"),
+        Some(ForeignKeyParent::ProviderLifts)
+    );
+    assert_eq!(
+        super::parse_foreign_key_parent("provider_lift_probes"),
+        Some(ForeignKeyParent::ProviderLiftProbes)
+    );
+    assert_eq!(super::parse_foreign_key_parent("other_parent"), None);
 }

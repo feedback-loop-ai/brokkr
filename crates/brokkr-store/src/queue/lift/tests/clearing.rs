@@ -471,7 +471,7 @@ fn a_start_with_an_unreadable_snapshot_refuses_every_reader() {
 
         let expected_text = if check_violated {
             format!(
-                "the journal's provider_lift_probes row {start_seq} violates CHECK constraint failed in provider_lift_probes"
+                "the journal's provider_lift_probes row {start_seq} violates lift_probe_cleared_whole"
             )
         } else {
             format!(

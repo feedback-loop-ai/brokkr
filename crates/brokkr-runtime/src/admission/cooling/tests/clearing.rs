@@ -702,7 +702,7 @@ fn real_and_text_cooldown_until_refuse_pass_and_claim_covered_and_uncovered() {
                 e,
                 AdmissionError::Store(StoreError::Queue(QueueRefusal::TableConstraint(v)))
                     if v.table == "provider_cooldowns"
-                        && v.constraint == "until_is_seconds"
+                        && v.constraint == brokkr_store::TableConstraint::Check(brokkr_store::SchemaCheck::UntilIsSeconds)
                         && v.seq == Some(1)
             )
         });
@@ -866,7 +866,7 @@ fn ghost_run_and_nul_token_starts_refuse_pass_and_claim() {
                 AdmissionError::Store(StoreError::Queue(QueueRefusal::TableConstraint(v)))
                     if v.table == "provider_lift_probes"
                         && v.seq == Some(1)
-                        && (!is_fk || v.constraint == "foreign key to runs")
+                        && (!is_fk || v.constraint == brokkr_store::TableConstraint::ForeignKey(brokkr_store::ForeignKeyParent::Runs))
             )
         });
     }
@@ -879,11 +879,11 @@ fn malformed_cooldown_candidates_and_schema_drift_refuse_pass_and_claim() {
     let t = base();
     let end = at(3600).unix_timestamp();
     let cols = "(run_id, event_seq, site, provider, route, until_at, reason, retry_after_seconds, rounds, recorded_at)";
-    let row_cases: [(&str, String, Option<&str>); 6] = [
-        ("empty-reason", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 1, '', 'beta', 'cloud', {end}, '', NULL, 1, 100)"), Some("reason_named")),
-        ("rounds-neg", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 1, '', 'beta', 'cloud', {end}, 'why', NULL, -1, 100)"), Some("rounds_whole")),
-        ("neg-retry", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 1, '', 'beta', 'cloud', {end}, 'why', -5, 1, 100)"), Some("retry_after_positive")),
-        ("missing-event", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 999, '', 'beta', 'cloud', {end}, 'why', NULL, 1, 100)"), Some("foreign key to events")),
+    let row_cases: [(&str, String, Option<brokkr_store::TableConstraint>); 6] = [
+        ("empty-reason", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 1, '', 'beta', 'cloud', {end}, '', NULL, 1, 100)"), Some(brokkr_store::TableConstraint::Check(brokkr_store::SchemaCheck::ReasonNamed))),
+        ("rounds-neg", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 1, '', 'beta', 'cloud', {end}, 'why', NULL, -1, 100)"), Some(brokkr_store::TableConstraint::Check(brokkr_store::SchemaCheck::RoundsWhole))),
+        ("neg-retry", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 1, '', 'beta', 'cloud', {end}, 'why', -5, 1, 100)"), Some(brokkr_store::TableConstraint::Check(brokkr_store::SchemaCheck::RetryAfterPositive))),
+        ("missing-event", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 999, '', 'beta', 'cloud', {end}, 'why', NULL, 1, 100)"), Some(brokkr_store::TableConstraint::ForeignKey(brokkr_store::ForeignKeyParent::Events))),
         ("blob-site", format!("INSERT INTO provider_cooldowns {cols} VALUES ('run-b', 1, X'73', 'beta', 'cloud', {end}, 'why', NULL, 1, 100)"), None),
         ("seq-zero", format!("INSERT INTO provider_cooldowns (seq, run_id, event_seq, site, provider, route, until_at, reason, rounds, recorded_at) VALUES (0, 'run-b', 1, '', 'beta', 'cloud', {end}, 'why', 1, 100)"), None),
     ];
@@ -917,9 +917,9 @@ fn malformed_cooldown_candidates_and_schema_drift_refuse_pass_and_claim() {
         .unwrap();
         drop(conn);
         assert_pass_and_claim_refuse(&mut fixture, &file, &room, at(600), label, |e| {
-            match constraint {
+            match &constraint {
                 Some(c) => {
-                    matches!(e, AdmissionError::Store(StoreError::Queue(QueueRefusal::TableConstraint(v))) if v.table == "provider_cooldowns" && v.constraint == c && v.seq == Some(want_seq))
+                    matches!(e, AdmissionError::Store(StoreError::Queue(QueueRefusal::TableConstraint(v))) if v.table == "provider_cooldowns" && v.constraint == *c && v.seq == Some(want_seq))
                 }
                 None => {
                     matches!(e, AdmissionError::Store(StoreError::Queue(QueueRefusal::CooldownRow { seq })) if *seq == want_seq)
@@ -1052,7 +1052,7 @@ fn invalid_expired_max_cooldown_refuses_pass_and_claim() {
             e,
             AdmissionError::Store(StoreError::Queue(QueueRefusal::TableConstraint(v)))
                 if v.table == "provider_cooldowns"
-                    && v.constraint == "reason_named"
+                    && v.constraint == brokkr_store::TableConstraint::Check(brokkr_store::SchemaCheck::ReasonNamed)
                     && v.seq == Some(1000)
         )
     });

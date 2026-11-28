@@ -433,7 +433,7 @@ fn a_probe_is_answered_once() {
             &blocked,
             StoreError::Queue(QueueRefusal::TableSchema(drift))
                 if drift.table == "provider_lift_probes"
-                    && drift.kind == "trigger"
+                    && drift.kind == crate::SchemaObjectKind::Trigger
                     && drift.object == "block_answer"
                     && drift.drift == crate::SchemaDriftKind::Extra
         ),
@@ -907,7 +907,7 @@ fn trigger_refusals_and_other_unique_indexes_stay_sqlite_errors() {
                 &err,
                 StoreError::Queue(QueueRefusal::TableSchema(drift))
                     if drift.table == "provider_lift_probes"
-                        && drift.kind == "trigger"
+                        && drift.kind == crate::SchemaObjectKind::Trigger
                         && drift.drift == crate::SchemaDriftKind::Extra
             ),
             "{probe_name}: {err:?}"
@@ -997,7 +997,7 @@ fn other_unique_indexes_stay_sqlite_errors() {
             &other_start,
             StoreError::Queue(QueueRefusal::TableSchema(drift))
                 if drift.table == "provider_lift_probes"
-                    && drift.kind == "index"
+                    && drift.kind == crate::SchemaObjectKind::Index
                     && drift.drift == crate::SchemaDriftKind::Extra
         ),
         "{other_start:?}"

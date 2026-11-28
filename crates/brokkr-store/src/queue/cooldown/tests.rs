@@ -397,7 +397,7 @@ fn a_lost_cool_down_table_refuses_only_what_reads_or_writes_rows() {
             &error,
             StoreError::Queue(QueueRefusal::TableSchema(drift))
                 if drift.table == "provider_cooldowns"
-                    && drift.kind == "table"
+                    && drift.kind == crate::SchemaObjectKind::Table
                     && drift.object == "provider_cooldowns"
                     && drift.drift == crate::SchemaDriftKind::Missing
         ),

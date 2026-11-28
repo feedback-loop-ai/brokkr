@@ -92,9 +92,7 @@ fn a_grant_with_an_empty_operator_refuses_listing_and_consumption() {
     planted_run(&store, "run-a");
 
     let seq = plant_grant_override(&store, "operator", Value::Text(String::new()));
-    let expected = format!(
-        "the journal's provider_lifts row {seq} violates CHECK constraint failed in provider_lifts"
-    );
+    let expected = format!("the journal's provider_lifts row {seq} violates lift_operator_named");
 
     let list_err = store.unconsumed_lifts("run-a", "eff-1").unwrap_err();
     assert_eq!(list_err.to_string(), expected);
