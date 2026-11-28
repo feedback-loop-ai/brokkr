@@ -43,9 +43,30 @@ impl Reads {
 
     /// Every read of the file at `path` from now on.
     pub(crate) fn on(path: PathBuf) -> Reads {
-        let watch = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).unwrap();
-        inotify::add_watch(&watch, &path, WatchFlags::ACCESS).unwrap();
+        let watch = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC)
+            .unwrap_or_else(|error| Self::watch_setup_failed("inotify_init", error));
+        inotify::add_watch(&watch, &path, WatchFlags::ACCESS)
+            .unwrap_or_else(|error| Self::watch_setup_failed("inotify_add_watch", error));
         Reads { path, watch }
+    }
+
+    fn watch_setup_failed(call: &str, error: rustix::io::Errno) -> ! {
+        use rustix::io::Errno;
+        let limit = match error {
+            Errno::MFILE => {
+                " EMFILE can mean the host's fs.inotify.max_user_instances limit, \
+                 shared by every process of the user, was reached."
+            }
+            Errno::NOSPC => {
+                " ENOSPC can mean the host's fs.inotify.max_user_watches limit, \
+                 shared by every process of the user, was reached."
+            }
+            _ => "",
+        };
+        panic!(
+            "{call} failed (errno {}: {error}). The test did not reach the code under test.{limit}",
+            error.raw_os_error()
+        );
     }
 
     /// The reads seen since last asked; identical reads unseen between
