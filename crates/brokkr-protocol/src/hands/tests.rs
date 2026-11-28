@@ -444,22 +444,7 @@ fn the_namespace_is_built_from_an_empty_root_and_binds_what_the_spec_names() {
     let argv = build(&open, &workdir, &scratch, none, None).unwrap();
     assert!(!argv.iter().any(|part| part == "--unshare-net"));
 
-    // A relative workdir is bound and entered at its absolute path — a
-    // relative destination would land the worktree over the box's root
-    // and shadow /runtime before the bundle mounts there — and the empty
-    // path, which has no absolute form, is an error rather than a box
-    // rooted nowhere.
-    let relative = build(&open, Path::new("."), &scratch, none, None).unwrap();
-    let here = std::path::absolute(".").unwrap();
-    let here = namespace_path(&here);
-    let relative_text = relative.join(" ");
-    assert!(
-        relative_text.contains(&format!("--bind-fd {here} {here}")),
-        "{relative_text}"
-    );
-    assert!(relative_text.contains(&format!("--chdir {here} --")));
-    assert!(!relative.iter().any(|part| part == "."));
-    assert!(build(&open, Path::new(""), &scratch, none, None).is_err());
+    assert_relative_workdir(|workdir| build(&open, workdir, &scratch, none, None));
 
     // A scratch that cannot be created is an error, never a half box;
     // and so is an overlay layer that cannot be made.
@@ -488,6 +473,35 @@ fn the_namespace_is_built_from_an_empty_root_and_binds_what_the_spec_names() {
         bundle_root: None,
     };
     assert!(workspace.boxed(&one("true")).is_err());
+}
+
+/// A relative workdir is bound and entered at its absolute path — a
+/// relative destination would land the worktree over the box's root
+/// and shadow /runtime before the bundle mounts there — and the empty
+/// path, which has no absolute form, is an error rather than a box
+/// rooted nowhere. Inside a seat's hands box, `.` is a bind-mounted
+/// host block filesystem while `/dev` hides block devices and `/sys` is
+/// unmounted, so H5 rightly refuses it (#1091 ar21, H5).
+#[cfg(unix)]
+fn assert_relative_workdir(build: impl Fn(&Path) -> std::io::Result<Vec<String>>) {
+    if server::boxed() {
+        skip_boundary_proof(
+            boundary_evidence_required(),
+            "a seat's hands box hides /dev block devices and /sys, so H5 refuses a bind-mounted host workdir",
+        );
+    } else {
+        let relative = build(Path::new(".")).unwrap();
+        let here = std::path::absolute(".").unwrap();
+        let here = namespace_path(&here);
+        let relative_text = relative.join(" ");
+        assert!(
+            relative_text.contains(&format!("--bind-fd {here} {here}")),
+            "{relative_text}"
+        );
+        assert!(relative_text.contains(&format!("--chdir {here} --")));
+        assert!(!relative.iter().any(|part| part == "."));
+    }
+    assert!(build(Path::new("")).is_err());
 }
 
 /// A stand-in `bwrap` in `dir` that records the argv its caller hands it,
