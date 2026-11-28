@@ -158,6 +158,7 @@ fn inspect_args(db: &Path, run: &str, json: bool, call: Option<&str>) -> Inspect
         run,
         realms,
         db,
+        store: None,
         json,
         phase,
         seat,

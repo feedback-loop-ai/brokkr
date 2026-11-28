@@ -728,7 +728,8 @@ fn a_broken_map_compiles_no_folder_given_or_found_under_no_map() {
         "realm '",
     ];
     let doctor = |given: Option<&Path>| {
-        let report = super::super::doctor(given, Some(&root.join("forge.db")), &defaults, None);
+        let report =
+            super::super::doctor(given, (Some(&root.join("forge.db")), None), &defaults, None);
         (report.lines.into_iter())
             .filter(|line| read.iter().any(|at| line.contains(at)))
             .collect::<Vec<_>>()

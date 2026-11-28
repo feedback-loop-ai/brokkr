@@ -1212,3 +1212,108 @@ fn projection_list_runs_sorts_unescaped_timestamps_in_byte_order() {
         ]
     );
 }
+
+#[test]
+fn config_redaction_with_password_and_store_read_only_and_metadata() {
+    use crate::PgConfig;
+    use brokkr_store::ports::RunMetadata;
+
+    let cfg = PgConfig::parse("postgres://alice:supersecret@db.internal:5433/brokkr").unwrap();
+    assert_eq!(
+        cfg.redacted_url(),
+        "postgres://alice:***@db.internal:5433/brokkr"
+    );
+    let dbg = format!("{cfg:?}");
+    assert!(!dbg.contains("supersecret"), "Debug leaked secret: {dbg}");
+    assert!(dbg.contains("[REDACTED]"));
+
+    let no_pw = cfg.clone().with_password(None).unwrap();
+    assert_eq!(
+        no_pw.redacted_url(),
+        "postgres://alice@db.internal:5433/brokkr"
+    );
+    let ipv6 = PgConfig::parse("postgres://alice@[::1]:5432/brokkr").unwrap();
+    assert_eq!(ipv6.redacted_url(), "postgres://alice@[::1]:5432/brokkr");
+    let nul_err = no_pw.with_password(Some("bad\0pw".into())).unwrap_err();
+    assert!(matches!(nul_err, PgError::InvalidUrl(_)));
+
+    // connect_read_only on an uninitialized DB refuses without any DDL/write.
+    let server = MockPgServer::start();
+    let err = PgStore::connect_read_only(&server.config()).err().unwrap();
+    assert!(matches!(err, PgError::IncompatibleSchema(_)));
+    {
+        let db = server.db.lock().unwrap();
+        for q in &db.queries {
+            assert!(
+                !q.starts_with("CREATE")
+                    && !q.starts_with("INSERT")
+                    && !q.starts_with("UPDATE")
+                    && !q.starts_with("DELETE")
+                    && !q.starts_with("LOCK")
+                    && !q.starts_with("DROP")
+                    && !q.contains("pg_advisory_xact_lock"),
+                "read-only connect issued mutating query: {q}"
+            );
+        }
+    }
+
+    // Initialize once via connect(), create an unstarted run with metadata, rebuild.
+    let writer = PgStore::connect(&server.config()).unwrap();
+    let manifest = sample_manifest("manifest-feat");
+    let meta = RunMetadata {
+        feature: "override-feat".into(),
+        created_at: "2026-11-28T00:00:00Z".into(),
+        list_order: Some(1),
+    };
+    writer
+        .create_run_with_metadata("pg-unstarted", &manifest, &meta)
+        .unwrap();
+    assert!(matches!(
+        writer.create_run_with_metadata("pg-unstarted", &manifest, &meta),
+        Err(StoreError::RunExists(_))
+    ));
+    assert_eq!(writer.rebuild_from(&writer).unwrap(), 0);
+    drop(writer);
+
+    // Clear query log and connect strictly read-only.
+    server.db.lock().unwrap().queries.clear();
+    let ro = PgStore::connect_read_only(&server.config()).unwrap();
+    assert_eq!(ro.list_run_ids().unwrap(), vec!["pg-unstarted"]);
+    assert_eq!(
+        ro.list_runs().unwrap(),
+        vec![(
+            "pg-unstarted".to_string(),
+            "override-feat".to_string(),
+            "2026-11-28T00:00:00Z".to_string()
+        )]
+    );
+    assert!(ro
+        .active_cooldowns("2026-11-28T00:00:00Z")
+        .unwrap()
+        .is_empty());
+    {
+        let db = server.db.lock().unwrap();
+        for q in &db.queries {
+            assert!(
+                !q.starts_with("CREATE")
+                    && !q.starts_with("INSERT")
+                    && !q.starts_with("UPDATE")
+                    && !q.starts_with("DELETE")
+                    && !q.starts_with("LOCK")
+                    && !q.starts_with("DROP")
+                    && !q.contains("pg_advisory_xact_lock"),
+                "read-only operations issued mutating query: {q}"
+            );
+        }
+    }
+
+    // Missing schema_meta column -> IncompatibleSchema.
+    server
+        .db
+        .lock()
+        .unwrap()
+        .omit_columns
+        .insert(("brokkr_pg_schema_meta".into(), "version".into()));
+    let err = PgStore::connect_read_only(&server.config()).err().unwrap();
+    assert!(matches!(err, PgError::IncompatibleSchema(_)));
+}

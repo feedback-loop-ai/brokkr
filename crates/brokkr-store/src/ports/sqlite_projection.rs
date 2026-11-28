@@ -178,7 +178,32 @@ impl SqliteProjectionStore {
     /// `-wal`/`-shm` sidecar creation, no schema creation, and no upgrade.
     pub fn inspect_read_only(path: impl AsRef<Path>) -> Result<(), StoreError> {
         let normalized = normalize_storage_path(path.as_ref())?;
-        inspect_read_only_inner(&normalized).map_err(|err| damage::classified(&normalized, err))
+        read_only_projection(&normalized, "projection_inspect", |_, _| Ok(()))
+            .map_err(|err| damage::classified(&normalized, err))
+    }
+
+    /// List projected runs from an existing SQLite projection database
+    /// strictly untouched in read-only mode (creating no file, `-wal`, or
+    /// `-shm`, and performing no schema mutation).
+    pub fn list_runs_read_only(
+        path: impl AsRef<Path>,
+    ) -> Result<Vec<(String, String, String)>, StoreError> {
+        let normalized = normalize_storage_path(path.as_ref())?;
+        read_only_projection(
+            &normalized,
+            "projection_list_runs",
+            |tx, state| match state {
+                ProjectionSchemaState::Ready | ProjectionSchemaState::UpgradeMeta => {
+                    query_projected_runs(tx)
+                }
+                ProjectionSchemaState::Fresh => Err(StoreError::Damaged {
+                    journal: normalized.clone(),
+                    damage: crate::Damage::NoSchema,
+                }),
+                ProjectionSchemaState::UpgradeLegacyV1 => Err(foreign_projection_db(&normalized)),
+            },
+        )
+        .map_err(|err| damage::classified(&normalized, err))
     }
 
     /// Resolve a run's `(feature, created_at)` listing metadata using the
@@ -211,19 +236,31 @@ struct ProjectedEventRow {
     payload: String,
 }
 
-fn inspect_read_only_inner(normalized: &Path) -> Result<(), StoreError> {
+fn read_only_projection<T>(
+    normalized: &Path,
+    op: &'static str,
+    f: impl FnOnce(&Transaction<'_>, ProjectionSchemaState) -> Result<T, StoreError>,
+) -> Result<T, StoreError> {
     let _ = reject_non_regular_file(normalized)?;
     let _ = reject_symlink(&sqlite_sidecar_path(normalized, "-wal"))?;
     let _ = reject_symlink(&sqlite_sidecar_path(normalized, "-shm"))?;
     crate::untouched::read_connection_untouched(normalized, |conn| {
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        patiently("projection_inspect", BUSY_TIMEOUT, normalized, || {
+        let mut f = Some(f);
+        patiently(op, BUSY_TIMEOUT, normalized, || {
             let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Deferred)?;
-            let _ = inspect_projection_schema(&tx, normalized)?;
+            let state = inspect_projection_schema(&tx, normalized)?;
+            let out = f.take().expect("projection read closure")(&tx, state)?;
             tx.commit()?;
-            Ok(())
+            Ok(out)
         })
     })
+}
+
+fn query_projected_runs(conn: &Connection) -> Result<Vec<(String, String, String)>, StoreError> {
+    let mut stmt = conn.prepare(LIST_PROJECTED_RUNS_SQL)?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 fn foreign_projection_db(path: &Path) -> StoreError {
@@ -533,9 +570,7 @@ impl ProjectionStore for SqliteProjectionStore {
 
     fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError> {
         patiently("projection_list_runs", self.patience, &self.path, || {
-            let mut stmt = self.conn.prepare(LIST_PROJECTED_RUNS_SQL)?;
-            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            query_projected_runs(&self.conn)
         })
     }
 

@@ -1435,6 +1435,7 @@ fn brokkr_runs_pages_one_hearth_by_a_cursor_it_reads_at_the_edge() {
     let args = crate::cli_args::RunsArgs {
         realms: Some(dir.path().join("realms.json")),
         db: None,
+        store: None,
         json: true,
         limit: Some(2),
         ..Default::default()

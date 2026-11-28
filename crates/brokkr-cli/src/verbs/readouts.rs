@@ -19,6 +19,8 @@ use serde_json::json;
 use crate::cli_args::{CompareArgs, CostsArgs, InspectArgs, LedgerArgs, RealmsArgs};
 use crate::cli_args::{ReplayArgs, RunsArgs, SeatsArgs, TuiArgs, UiArgs, WatchArgs};
 use crate::run_pages::{self, Rows, Shows};
+use crate::store_target::read::{self as port_read, PortRunsAsk, PortTarget};
+use crate::store_target::StoreTarget;
 use crate::{compare, fleet, ledger, realms, render, run_view, selector, tui};
 use crate::{hearths_of, journal_of, now_rfc3339, open_journal, resolve_in_hearths};
 use crate::{summarize, ui_journal, watch_loop, Access, Exit, Invocation};
@@ -146,6 +148,43 @@ pub(crate) fn inspect(
     inspect_with(workspace, args, out, &run_pages::viewed)
 }
 
+enum LoadedInspect {
+    Sqlite(Box<(Store, Rows)>),
+    Port(Vec<brokkr_core::EventEnvelope>),
+}
+
+type LoadedView = (
+    brokkr_view::RunView,
+    String,
+    brokkr_core::RunState,
+    LoadedInspect,
+);
+
+fn load_inspect_target(
+    workspace: &Path,
+    target: &StoreTarget,
+    run: &str,
+    shows: Shows,
+    now: &str,
+    read: Reads<'_>,
+) -> Result<LoadedView> {
+    match target {
+        StoreTarget::Sqlite(db) => {
+            let (v, s, r, st, rows) =
+                run_view_of(workspace, None, Some(db.clone()), run, shows, now, read)?;
+            Ok((v, r, st, LoadedInspect::Sqlite(Box::new((s, rows)))))
+        }
+        StoreTarget::Fs(d) => {
+            let (v, r, st, evs) = port_read::inspect_load(PortTarget::Fs(d), run, now)?;
+            Ok((v, r, st, LoadedInspect::Port(evs)))
+        }
+        StoreTarget::Postgres(c) => {
+            let (v, r, st, evs) = port_read::inspect_load(PortTarget::Postgres(c), run, now)?;
+            Ok((v, r, st, LoadedInspect::Port(evs)))
+        }
+    }
+}
+
 /// [`inspect`], its run read by `read`.
 fn inspect_with(
     workspace: &Path,
@@ -153,6 +192,7 @@ fn inspect_with(
         run,
         realms,
         db,
+        store,
         json,
         phase,
         seat,
@@ -164,8 +204,11 @@ fn inspect_with(
 ) -> Result<ExitCode> {
     let whole = json || capability_call.is_some();
     let now = crate::now_rfc3339();
-    let (view, store, run, state, rows) =
-        run_view_of(workspace, realms, db, &run, Shows::of(whole), &now, read)?;
+    let target = StoreTarget::resolve_from_env(store.as_deref(), db, &mut || {
+        journal_of(workspace, realms.clone(), None)
+    })?;
+    let (view, run, state, loaded) =
+        load_inspect_target(workspace, &target, &run, Shows::of(whole), &now, read)?;
     if let Some(call_id) = capability_call {
         let repo = repo.as_deref().unwrap_or(workspace);
         return print_call(repo, &view, &call_id, json, out);
@@ -173,7 +216,6 @@ fn inspect_with(
     if json {
         return print_served(view, out);
     }
-    // clap's ArgGroup already rules the two mutually exclusive.
     let scope = match (phase, seat) {
         (Some(phase), _) => Some(brokkr_view::Scope::Phase(phase)),
         (None, Some(seat)) => Some(brokkr_view::Scope::Seat(seat)),
@@ -182,19 +224,13 @@ fn inspect_with(
     let lens = brokkr_view::lens_for(&view, scope.as_ref())
         .map_err(|error| anyhow::Error::msg(render::scope_refusal(&error)))?;
     let frame = render::inspect(&view, lens.as_ref(), true, &now, &render::Style::detect());
-    // The verdicts block reads the gate verdicts the journal records, a
-    // sequence step's checkpoint and a panel member's marker among them,
-    // each under its own seat (fix round 0109a1r3, M3), through the run's
-    // fold, so a repaired run's late tail records no verdict, as the frame
-    // shows none (fix round 0109a1r5, V5), and only as far as the frame's
-    // own head, `state.seq`, so a verdict appended between the frame's
-    // read and this one shows on no frame that predates it (fix round
-    // 0109a1r7, X6). Unscoped, it reads within the frame's budget
-    // ([`verdict_rows`]); a scope reads the journal whole.
-    let read = match (scope, rows) {
-        (Some(_), _) => VerdictRows::whole(store.load(&run)?),
-        (None, Rows::Whole(events)) => VerdictRows::whole(events),
-        (None, Rows::Trail(trail)) => verdict_rows(&store, &run, state.seq, trail)?,
+    let read = match (scope, loaded) {
+        (Some(_), LoadedInspect::Sqlite(inner)) => VerdictRows::whole(inner.0.load(&run)?),
+        (None, LoadedInspect::Sqlite(inner)) => match inner.1 {
+            Rows::Trail(trail) => verdict_rows(&inner.0, &run, state.seq, trail)?,
+            Rows::Whole(events) => VerdictRows::whole(events),
+        },
+        (_, LoadedInspect::Port(events)) => VerdictRows::whole(events),
     };
     let gates = brokkr_view::gate_records_within(&read.events, Some(&state), read.unread);
     let gates: Vec<_> = (gates.iter())
@@ -568,6 +604,7 @@ pub(crate) fn runs(workspace: &Path, args: RunsArgs) -> Result<ExitCode> {
     let RunsArgs {
         realms,
         db,
+        store,
         json,
         limit,
         after,
@@ -580,6 +617,19 @@ pub(crate) fn runs(workspace: &Path, args: RunsArgs) -> Result<ExitCode> {
         ending,
         needs_operator,
         hide_settled,
+    };
+    let now = now_rfc3339();
+    let ask = PortRunsAsk {
+        json,
+        limit,
+        after: after.as_ref(),
+        run: run.as_deref(),
+        filter,
+        now: &now,
+    };
+    let db = match port_read::maybe_runs_port(store.as_deref(), db, ask)? {
+        Ok(code) => return Ok(code),
+        Err(db) => db,
     };
     let hearths = hearths_of(workspace, realms.clone(), db.clone())?;
     // A world with several hearths lists each one under its own

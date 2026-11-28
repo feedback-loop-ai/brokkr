@@ -32,8 +32,8 @@ The verbs nest under fourteen roots: decision 0113's twelve, decision 0119's `co
 - [`brokkr journal verify`](#brokkr-journal-verify): Verify an exported journal offline: chain, envelopes, fold
 - [`brokkr journal backup`](#brokkr-journal-backup): Back up a whole journal — one consistent snapshot taken while writers may run, plus the versioned inventory that declares its boundary and makes the backup complete
 - [`brokkr journal restore`](#brokkr-journal-restore): Restore a journal backup into a new location, after the inventory, the snapshot's digest, SQLite's integrity, every chain and the counts all pass. It starts nothing
-- [`brokkr journal reindex`](#brokkr-journal-reindex): Rebuild a disposable SQLite projection index (`index.db`) from a filesystem event-log runs directory
-- [`brokkr journal migrate`](#brokkr-journal-migrate): Migrate all runs from a monolithic SQLite journal (`forge.db`) into a split layout (`<to>/runs` and rebuilt `<to>/index.db`), verifying canonical NDJSON parity atomically without modifying the source
+- [`brokkr journal reindex`](#brokkr-journal-reindex): Rebuild read-model projections from the event log (`index.db` from a filesystem `runs` directory, or PostgreSQL projections via `--store`)
+- [`brokkr journal migrate`](#brokkr-journal-migrate): Migrate all runs from monolithic SQLite (`forge.db`) or local split `fs:<dir>` into a split layout or PostgreSQL (`postgres://...`), verifying canonical NDJSON and projection parity without modifying the source
 - [`brokkr journal anchor`](#brokkr-journal-anchor): Anchor a run's journal head in refs/forge/&lt;run&gt; (tamper evidence), or verify the existing anchor with --check
 - [`brokkr journal keep-refs`](#brokkr-journal-keep-refs): Keep-refs: the git objects a run's journal cites, held by refs/forge/keep/&lt;run&gt;/&lt;sha&gt; so a squash-merge, a branch delete and a gc cannot collect the evidence the journal names. Runs plant these themselves at conclusion; these verbs cover the runs that concluded before the mechanism existed, and the deliberate letting-go that is the operator's alone
 - [`brokkr journal keep-refs plant`](#brokkr-journal-keep-refs-plant): Plant a keep-ref for every object the run's journal cites. Idempotent: replanting moves nothing
@@ -190,6 +190,7 @@ Usage: brokkr doctor [OPTIONS]
 | `--bundle <BUNDLE>` |  |  | A bundle directory to compile and check as well (default the found .brokkr/ folder, compiled once for the whole report and its folder line) |
 | `--realms <REALMS>` |  |  | The world's map whose realm house declarations doctor checks (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal whose database doctor opens. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://...`). Falls back to `BROKKR_STORE_URL` when neither `--store` nor `--db` is given |
 | `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store, so doctor can say which declared credentials a route is taking from the ambient environment instead (default .brokkr/state/secrets.env, else .forge/secrets.env) |
 
 ## brokkr completions
@@ -217,6 +218,7 @@ Usage: brokkr runs [OPTIONS]
 | --- | --- | --- | --- |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://...`). Falls back to `BROKKR_STORE_URL` when neither `--store` nor `--db` is given |
 | `--json` |  |  | Emit the view model verbatim — this is what scripts read |
 | `--limit <N>` |  |  | Print one page of at most N runs, and where the next page starts (`next`) |
 | `--after <CURSOR>` |  |  | Print the page after this cursor: a page's `next` |
@@ -237,6 +239,7 @@ Usage: brokkr runs list [OPTIONS]
 | --- | --- | --- | --- |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://...`). Falls back to `BROKKR_STORE_URL` when neither `--store` nor `--db` is given |
 | `--json` |  |  | Emit the view model verbatim — this is what scripts read |
 | `--limit <N>` |  |  | Print one page of at most N runs, and where the next page starts (`next`) |
 | `--after <CURSOR>` |  |  | Print the page after this cursor: a page's `next` |
@@ -258,6 +261,7 @@ Usage: brokkr runs inspect [OPTIONS] --run <RUN>
 | `--run <RUN>` |  | yes | Full run id, a unique run-id prefix, or `latest` |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
+| `--store <TARGET>` |  |  | Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://...`). Falls back to `BROKKR_STORE_URL` when neither `--store` nor `--db` is given |
 | `--json` |  |  | Emit the view model verbatim — this is what scripts read |
 | `--phase <PHASE>` |  |  | Scope the readout to one phase |
 | `--seat <SEAT>` |  |  | Scope the readout to one seat, by label or participant key |
@@ -507,7 +511,7 @@ Usage: brokkr journal restore --from <FROM> --to <TO>
 
 ## brokkr journal reindex
 
-Rebuild a disposable SQLite projection index (`index.db`) from a filesystem event-log runs directory
+Rebuild read-model projections from the event log (`index.db` from a filesystem `runs` directory, or PostgreSQL projections via `--store`)
 
 ```text
 Usage: brokkr journal reindex [OPTIONS]
@@ -517,12 +521,13 @@ Usage: brokkr journal reindex [OPTIONS]
 | --- | --- | --- | --- |
 | `--runs <RUNS>` |  |  | The filesystem event-log runs directory to read from (default: `runs` beside the workspace journal) |
 | `--index <INDEX>` |  |  | The disposable SQLite projection index database to rebuild (default: `index.db` beside the workspace journal) |
+| `--store <TARGET>` |  |  | Storage backend target (`fs:<dir>` or `postgres://...`). Falls back to `BROKKR_STORE_URL` when `--store`, `--db`, `--runs`, and `--index` are omitted |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
 
 ## brokkr journal migrate
 
-Migrate all runs from a monolithic SQLite journal (`forge.db`) into a split layout (`<to>/runs` and rebuilt `<to>/index.db`), verifying canonical NDJSON parity atomically without modifying the source
+Migrate all runs from monolithic SQLite (`forge.db`) or local split `fs:<dir>` into a split layout or PostgreSQL (`postgres://...`), verifying canonical NDJSON and projection parity without modifying the source
 
 ```text
 Usage: brokkr journal migrate [OPTIONS] --to <TO>
@@ -530,7 +535,8 @@ Usage: brokkr journal migrate [OPTIONS] --to <TO>
 
 | Argument | Default | Selector | Description |
 | --- | --- | --- | --- |
-| `--to <TO>` |  |  | The target directory for the split layout (`<to>/runs` and `<to>/index.db`); it must be absent or empty, and nothing in it is overwritten |
+| `--from <SOURCE>` |  |  | Optional source store (`sqlite:<path>` or `fs:<dir>`). Omit to read the workspace SQLite journal (`--db` or default) |
+| `--to <TO>` |  |  | Destination directory / `fs:<dir>` (must be absent or empty) or target PostgreSQL URL (`postgres://...`, must be empty) |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
 

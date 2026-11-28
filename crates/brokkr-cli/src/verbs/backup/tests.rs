@@ -81,6 +81,7 @@ fn inspected(workspace: &Path, db: &Path, run: &str) -> String {
         run: run.into(),
         realms: None,
         db: Some(db.to_path_buf()),
+        store: None,
         json: true,
         phase: None,
         seat: None,

@@ -100,7 +100,8 @@ fn journal_migrate_and_reindex_end_to_end_preserve_ndjson_and_listing_parity() {
     let split_dir = dir.path().join("split");
     let exit = run(Cli {
         command: Cmd::Grouped(GroupedCmd::Split(SplitCmd::Migrate(MigrateArgs {
-            to: split_dir.clone(),
+            from: None,
+            to: split_dir.to_string_lossy().into_owned(),
             journal: JournalArgs {
                 realms: None,
                 db: Some(db.clone()),
@@ -148,6 +149,7 @@ fn journal_migrate_and_reindex_end_to_end_preserve_ndjson_and_listing_parity() {
         command: Cmd::Grouped(GroupedCmd::Split(SplitCmd::Reindex(ReindexArgs {
             runs: Some(runs_dir.clone()),
             index: Some(index_path.clone()),
+            store: None,
             journal: JournalArgs {
                 realms: None,
                 db: None,
@@ -195,6 +197,7 @@ fn journal_reindex_uses_workspace_defaults_and_refuses_bad_paths() {
         ReindexArgs {
             runs: None,
             index: None,
+            store: None,
             journal: JournalArgs {
                 realms: None,
                 db: Some(db),
@@ -386,7 +389,8 @@ fn journal_migrate_fails_atomically_after_staging_valid_run_and_normalizes_targe
     let err = migrate(
         dir.path(),
         MigrateArgs {
-            to: dest.clone(),
+            from: None,
+            to: dest.to_string_lossy().into_owned(),
             journal: JournalArgs {
                 realms: None,
                 db: Some(db.clone()),

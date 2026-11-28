@@ -81,6 +81,14 @@ pub(crate) fn format_canonical_ndjson(events: &[EventEnvelope]) -> Result<String
     Ok(out)
 }
 
+/// Validate every seat record in `events` and format the verified stream as
+/// canonical NDJSON.
+#[doc(hidden)]
+pub fn export_canonical_ndjson(events: &[EventEnvelope]) -> Result<String, StoreError> {
+    crate::seat_record::validate_events(events)?;
+    format_canonical_ndjson(events)
+}
+
 /// Validate that `manifest` is a JSON object and, if `"engine"`, `"feature"`,
 /// or `"bundle_name"` is present, that each is a JSON string (refusing
 /// non-string `"engine"` rather than silently treating it as absent/V1, and

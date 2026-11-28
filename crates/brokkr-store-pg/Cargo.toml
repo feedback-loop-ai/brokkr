@@ -15,6 +15,11 @@ workspace = true
 [[test]]
 name = "it"
 
+[features]
+# In-process PostgreSQL v3 wire-protocol mock server for offline CLI tests.
+# Only dev-dependencies enable it.
+test-support = []
+
 [dependencies]
 brokkr-core = { workspace = true }
 brokkr-store = { workspace = true }

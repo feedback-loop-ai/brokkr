@@ -32,10 +32,13 @@ mod wire;
 
 #[cfg(test)]
 mod coord_tests;
-#[cfg(test)]
-mod mock_pg_tests;
+#[doc(hidden)]
+#[cfg(any(test, feature = "test-support"))]
+pub mod mock_pg_tests;
 #[cfg(test)]
 mod ports_tests;
+#[cfg(any(test, feature = "test-support"))]
+mod wire_frame_tests;
 #[cfg(test)]
 mod wire_tests;
 
@@ -54,6 +57,15 @@ fn connect_initialized(
 ) -> Result<Mutex<PgClient>, PgError> {
     let mut client = PgClient::connect(config)?;
     schema::init_schema(&mut client, kind)?;
+    Ok(Mutex::new(client))
+}
+
+fn connect_read_only_checked(
+    config: &PgConfig,
+    kind: schema::SchemaKind,
+) -> Result<Mutex<PgClient>, PgError> {
+    let mut client = PgClient::connect(config)?;
+    schema::verify_schema_read_only(&mut client, kind)?;
     Ok(Mutex::new(client))
 }
 
@@ -270,6 +282,32 @@ impl PgStore {
             projections: connect_initialized(config, schema::SchemaKind::Projection)?,
             coordination: connect_initialized(config, schema::SchemaKind::Coordination)?,
         })
+    }
+
+    /// Connect to an already-initialized PostgreSQL store strictly read-only,
+    /// verifying schema compatibility without running any DDL or write queries.
+    pub fn connect_read_only(config: &PgConfig) -> Result<Self, PgError> {
+        Ok(Self {
+            event_log: connect_read_only_checked(config, schema::SchemaKind::EventLog)?,
+            projections: connect_read_only_checked(config, schema::SchemaKind::Projection)?,
+            coordination: connect_read_only_checked(config, schema::SchemaKind::Coordination)?,
+        })
+    }
+
+    /// Persist a new run with its immutable `manifest` verbatim plus explicit
+    /// listing `metadata` (used when migrating unstarted runs).
+    pub fn create_run_with_metadata(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        metadata: &RunMetadata,
+    ) -> Result<(), StoreError> {
+        event_log::create_run_with_metadata(
+            &mut lock_client(&self.event_log),
+            run_id,
+            manifest,
+            metadata,
+        )
     }
 }
 

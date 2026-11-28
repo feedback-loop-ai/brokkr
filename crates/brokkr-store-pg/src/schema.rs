@@ -15,10 +15,6 @@ pub(crate) const CURRENT_SCHEMA_VERSION: i64 = 3;
 /// serializing concurrent first-open schema initialization.
 const SCHEMA_INIT_LOCK_KEY: i64 = 0x6272_6f6b_7363_686d;
 const ACQUIRE_SCHEMA_LOCK_SQL: &str = "SELECT pg_advisory_xact_lock($1::bigint)";
-const SCHEMA_META_DDL: &str = "CREATE TABLE IF NOT EXISTS brokkr_pg_schema_meta (
-    component TEXT PRIMARY KEY,
-    version INTEGER NOT NULL
-)";
 const SELECT_TABLE_COLUMNS_SQL: &str = "SELECT column_name, data_type, is_nullable
     FROM information_schema.columns
     WHERE table_schema = current_schema() AND table_name = $1";
@@ -48,6 +44,7 @@ const SELECT_LEGACY_INDEX_SQL: &str = "SELECT 1
 #[derive(Clone, Copy)]
 pub(crate) enum PgColType {
     Text,
+    Integer,
     BigInt,
     BigSerial,
     Jsonb,
@@ -57,6 +54,7 @@ impl PgColType {
     fn ddl_type(self) -> &'static str {
         match self {
             Self::Text => "TEXT",
+            Self::Integer => "INTEGER",
             Self::BigInt => "BIGINT",
             Self::BigSerial => "BIGSERIAL",
             Self::Jsonb => "JSONB",
@@ -66,6 +64,7 @@ impl PgColType {
     pub(crate) fn information_schema_type(self) -> &'static str {
         match self {
             Self::Text => "text",
+            Self::Integer => "integer",
             Self::BigInt | Self::BigSerial => "bigint",
             Self::Jsonb => "jsonb",
         }
@@ -164,7 +163,7 @@ pub(crate) enum SchemaKind {
 }
 
 impl SchemaKind {
-    #[cfg(test)]
+    #[cfg(any(test, feature = "test-support"))]
     pub(crate) const ALL: [Self; 3] = [Self::EventLog, Self::Projection, Self::Coordination];
 
     fn component(self) -> &'static str {
@@ -193,6 +192,17 @@ impl SchemaKind {
         }
     }
 }
+
+pub(crate) const SCHEMA_META_TABLE: TableSpec = TableSpec {
+    name: "brokkr_pg_schema_meta",
+    columns: &[
+        col!("component", Text, false, "PRIMARY KEY"),
+        col!("version", Integer, false, ""),
+    ],
+    checks: &[],
+    table_constraints: &[],
+    indexes: &[],
+};
 
 const EVENT_LOG_TABLES: &[TableSpec] = &[
     TableSpec {
@@ -349,7 +359,7 @@ pub(crate) fn init_schema(client: &mut PgClient, kind: SchemaKind) -> Result<(),
         |tx| {
             let lock_key = SCHEMA_INIT_LOCK_KEY.to_string();
             tx.query(ACQUIRE_SCHEMA_LOCK_SQL, &[Some(lock_key.as_str())])?;
-            tx.query(SCHEMA_META_DDL, &[])?;
+            tx.query(&SCHEMA_META_TABLE.create_table_sql(), &[])?;
             let tables = kind.tables();
             for table in tables {
                 tx.query(&table.create_table_sql(), &[])?;
@@ -365,6 +375,26 @@ pub(crate) fn init_schema(client: &mut PgClient, kind: SchemaKind) -> Result<(),
             }
             drop_legacy_indexes(tx, kind.legacy_indexes())?;
             verify_schema_version(tx, kind.component())
+        },
+        |err| err,
+    )
+}
+
+/// Verify that `kind`'s PostgreSQL tables, constraints, and schema version
+/// already match [`CURRENT_SCHEMA_VERSION`] without executing any DDL,
+/// advisory lock, table lock, or write statement.
+pub(crate) fn verify_schema_read_only(
+    client: &mut PgClient,
+    kind: SchemaKind,
+) -> Result<(), PgError> {
+    client.in_transaction(
+        |tx| {
+            verify_table_columns(tx, &SCHEMA_META_TABLE)?;
+            for table in kind.tables() {
+                verify_table_columns(tx, table)?;
+                verify_table_checks(tx, table)?;
+            }
+            verify_schema_version_read_only(tx, kind.component())
         },
         |err| err,
     )
@@ -495,6 +525,10 @@ fn verify_schema_version(tx: &mut PgClient, component: &str) -> Result<(), PgErr
     let version = CURRENT_SCHEMA_VERSION.to_string();
     let params = [Some(component), Some(version.as_str())];
     tx.query(UPSERT_SCHEMA_META_SQL, &params)?;
+    verify_schema_version_read_only(tx, component)
+}
+
+fn verify_schema_version_read_only(tx: &mut PgClient, component: &str) -> Result<(), PgError> {
     let res = tx.query(SELECT_SCHEMA_META_SQL, &[Some(component)])?;
     let found = res.rows.first().map(|row| row.get_i64(0)).transpose()?;
     if found != Some(CURRENT_SCHEMA_VERSION) {

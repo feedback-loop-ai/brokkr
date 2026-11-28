@@ -160,6 +160,10 @@ pub(super) struct DoctorArgs {
     /// either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db.
     #[arg(long)]
     pub(super) db: Option<PathBuf>,
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://...`). Falls back to
+    /// `BROKKR_STORE_URL` when neither `--store` nor `--db` is given.
+    #[arg(long, value_name = "TARGET", conflicts_with = "db")]
+    pub(super) store: Option<String>,
     /// Operator-side secrets store, so doctor can say which declared
     /// credentials a route is taking from the ambient environment
     /// instead (default .brokkr/state/secrets.env, else .forge/secrets.env).
@@ -401,6 +405,10 @@ pub(super) struct InspectArgs {
     /// .brokkr/state/forge.db, or a library's .forge/forge.db.
     #[arg(long)]
     pub(super) db: Option<PathBuf>,
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://...`). Falls back to
+    /// `BROKKR_STORE_URL` when neither `--store` nor `--db` is given.
+    #[arg(long, value_name = "TARGET", conflicts_with = "db")]
+    pub(super) store: Option<String>,
     /// Emit the view model verbatim — this is what scripts read.
     #[arg(long)]
     pub(super) json: bool,
@@ -587,6 +595,10 @@ pub(super) struct RunsArgs {
     /// .brokkr/state/forge.db, or a library's .forge/forge.db.
     #[arg(long)]
     pub(super) db: Option<PathBuf>,
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://...`). Falls back to
+    /// `BROKKR_STORE_URL` when neither `--store` nor `--db` is given.
+    #[arg(long, value_name = "TARGET", conflicts_with = "db")]
+    pub(super) store: Option<String>,
     /// Emit the view model verbatim — this is what scripts read.
     #[arg(long)]
     pub(super) json: bool,

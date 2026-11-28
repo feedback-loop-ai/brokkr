@@ -377,6 +377,7 @@ dependencies = [
  "brokkr-protocol",
  "brokkr-runtime",
  "brokkr-store",
+ "brokkr-store-pg",
  "brokkr-view",
  "clap",
  "clap_complete",

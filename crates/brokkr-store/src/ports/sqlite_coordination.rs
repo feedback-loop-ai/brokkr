@@ -14,13 +14,14 @@ use brokkr_core::envelope::EventEnvelope;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::{
-    patiently, queue, Attribution, Cooldown, EntryId, NewEntry, QueueEntry, StoreError,
-    BUSY_TIMEOUT,
+    damage, patiently, queue, Attribution, Cooldown, Damage, EntryId, NewEntry, QueueEntry,
+    StoreError, BUSY_TIMEOUT,
 };
 
 use super::sqlite_schema::{read_user_version, ExpectedSchema, SchemaMatch};
 use super::{
-    extract_cooldowns, open_standalone_store, parse_clock, read_verified_log,
+    extract_cooldowns, normalize_storage_path, open_standalone_store, parse_clock,
+    read_verified_log, reject_non_regular_file, reject_symlink, sqlite_sidecar_path,
     validate_cooldown_envelopes, CooldownBatch, CoordinationStore, EventLog,
 };
 
@@ -74,6 +75,33 @@ impl SqliteCoordinationStore {
             path: owned,
             patience: BUSY_TIMEOUT,
         })
+    }
+
+    /// Inspect an existing SQLite coordination database strictly untouched in
+    /// read-only mode (creating no file, `-wal`, or `-shm`, and performing no
+    /// schema mutation).
+    pub fn inspect_read_only(path: impl AsRef<Path>) -> Result<(), StoreError> {
+        let normalized = normalize_storage_path(path.as_ref())?;
+        read_only_coordination(&normalized, "coordination_inspect", |_, _| Ok(()))
+            .map_err(|err| damage::classified(&normalized, err))
+    }
+
+    /// Read active provider cooldowns from an existing SQLite coordination
+    /// database strictly untouched in read-only mode.
+    pub fn active_cooldowns_read_only(
+        path: impl AsRef<Path>,
+        now: &str,
+    ) -> Result<Vec<Cooldown>, StoreError> {
+        let parsed = parse_clock(now)?;
+        let normalized = normalize_storage_path(path.as_ref())?;
+        read_only_coordination(&normalized, "cooldowns_in_force", |tx, state| match state {
+            CoordinationSchemaState::Ready => queue::cooldowns_in_force_conn(tx, parsed),
+            CoordinationSchemaState::Fresh => Err(StoreError::Damaged {
+                journal: normalized.clone(),
+                damage: Damage::NoSchema,
+            }),
+        })
+        .map_err(|err| damage::classified(&normalized, err))
     }
 
     /// Return the path to this coordination database file.
@@ -133,6 +161,27 @@ fn apply_derived(
         inserted += queue::insert_cooldowns_idempotent(tx, run_id, *seq, recorded_at, rows)?;
     }
     Ok(inserted)
+}
+
+fn read_only_coordination<T>(
+    normalized: &Path,
+    op: &'static str,
+    f: impl FnOnce(&Transaction<'_>, CoordinationSchemaState) -> Result<T, StoreError>,
+) -> Result<T, StoreError> {
+    let _ = reject_non_regular_file(normalized)?;
+    let _ = reject_symlink(&sqlite_sidecar_path(normalized, "-wal"))?;
+    let _ = reject_symlink(&sqlite_sidecar_path(normalized, "-shm"))?;
+    crate::untouched::read_connection_untouched(normalized, |conn| {
+        conn.busy_timeout(BUSY_TIMEOUT)?;
+        let mut f = Some(f);
+        patiently(op, BUSY_TIMEOUT, normalized, || {
+            let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Deferred)?;
+            let state = inspect_coordination_schema(&tx, normalized)?;
+            let out = f.take().expect("coordination read closure")(&tx, state)?;
+            tx.commit()?;
+            Ok(out)
+        })
+    })
 }
 
 fn foreign_coordination_db(path: &Path) -> StoreError {

@@ -1,5 +1,6 @@
 //! PostgreSQL connection configuration parsed from `postgres://` URLs.
 
+use std::fmt;
 use std::net::Ipv6Addr;
 use std::time::Duration;
 
@@ -13,7 +14,7 @@ pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 pub const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// Connection settings for [`crate::PgStore`] and its port adapters.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct PgConfig {
     pub host: String,
     pub port: u16,
@@ -22,6 +23,20 @@ pub struct PgConfig {
     pub database: String,
     pub connect_timeout: Duration,
     pub io_timeout: Duration,
+}
+
+impl fmt::Debug for PgConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PgConfig")
+            .field("host", &self.host)
+            .field("port", &self.port)
+            .field("user", &self.user)
+            .field("password", &self.password.as_ref().map(|_| "[REDACTED]"))
+            .field("database", &self.database)
+            .field("connect_timeout", &self.connect_timeout)
+            .field("io_timeout", &self.io_timeout)
+            .finish()
+    }
 }
 
 impl PgConfig {
@@ -76,6 +91,33 @@ impl PgConfig {
     pub fn with_io_timeout(mut self, timeout: Duration) -> Self {
         self.io_timeout = timeout;
         self
+    }
+
+    /// Set or replace the password, refusing NUL bytes so wire startup cannot
+    /// truncate credentials.
+    pub fn with_password(mut self, password: Option<String>) -> Result<Self, PgError> {
+        if password
+            .as_deref()
+            .is_some_and(|p| p.as_bytes().contains(&0))
+        {
+            return Err(PgError::InvalidUrl("NUL byte not allowed in password"));
+        }
+        self.password = password;
+        Ok(self)
+    }
+
+    /// Format this target for operator diagnostics with any password redacted.
+    pub fn redacted_url(&self) -> String {
+        let auth = match &self.password {
+            Some(_) => format!("{}:***", self.user),
+            None => self.user.clone(),
+        };
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
+        format!("postgres://{auth}@{host}:{}/{}", self.port, self.database)
     }
 
     pub(crate) fn host_port(&self) -> (&str, u16) {

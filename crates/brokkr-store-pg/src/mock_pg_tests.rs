@@ -10,17 +10,17 @@ use brokkr_core::envelope::{EventEnvelope, EventType};
 use brokkr_store::ports::NewEvent;
 use serde_json::{json, Value};
 
-use crate::wire_tests::{
+use crate::wire_frame_tests::{
     data_row_payload, error_payload, read_client_frame, read_startup, row_description_payload,
     send_frame,
 };
 use crate::PgConfig;
 
-pub(crate) fn sample_manifest(feature: &str) -> Value {
+pub fn sample_manifest(feature: &str) -> Value {
     json!({ "engine": "0.15.2", "feature": feature, "bundle_name": "fast" })
 }
 
-pub(crate) fn sealed_env(
+pub fn sealed_env(
     run_id: &str,
     seq: u64,
     prev: &str,
@@ -38,7 +38,7 @@ pub(crate) fn sealed_env(
     .seal(run_id, seq, format!("ev-{run_id}-{seq}"), prev)
 }
 
-pub(crate) type QueueRow = (
+pub type QueueRow = (
     String,
     i64,
     String,
@@ -47,7 +47,7 @@ pub(crate) type QueueRow = (
     Option<String>,
     String,
 );
-pub(crate) type CooldownDbRow = (
+pub type CooldownDbRow = (
     String,
     i64,
     String,
@@ -59,8 +59,8 @@ pub(crate) type CooldownDbRow = (
     i64,
     i64,
 );
-pub(crate) type EventDbRow = (String, String, String, String, String);
-pub(crate) type ProjEventRow = (
+pub type EventDbRow = (String, String, String, String, String);
+pub type ProjEventRow = (
     String,
     String,
     Option<String>,
@@ -71,7 +71,7 @@ pub(crate) type ProjEventRow = (
 );
 
 #[derive(Clone, Default)]
-pub(crate) enum MockSearchPath {
+pub enum MockSearchPath {
     #[default]
     Public,
     Schemas(Vec<String>),
@@ -91,45 +91,45 @@ impl MockSearchPath {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct MockDb {
-    pub(crate) run_next_order: i64,
-    pub(crate) run_orders: BTreeMap<String, i64>,
-    pub(crate) runs: BTreeMap<String, (String, String, String)>,
-    pub(crate) runs_jsonb: BTreeMap<String, Option<String>>,
-    pub(crate) events: BTreeMap<(String, i64), EventDbRow>,
-    pub(crate) events_jsonb: BTreeMap<(String, i64), Option<String>>,
-    pub(crate) proj_runs: BTreeMap<String, (String, String, String, i64, String)>,
-    pub(crate) proj_events: BTreeMap<(String, i64), ProjEventRow>,
-    pub(crate) proj_events_jsonb: BTreeMap<(String, i64), Option<String>>,
-    pub(crate) schema_meta: BTreeMap<String, i64>,
-    pub(crate) search_path: MockSearchPath,
-    pub(crate) indexes: BTreeMap<(String, String), String>,
-    pub(crate) omit_columns: BTreeSet<(String, String)>,
-    pub(crate) override_column_meta: BTreeMap<(String, String), (String, String)>,
-    pub(crate) omit_checks: BTreeSet<(String, String)>,
-    pub(crate) override_check_defs: BTreeMap<(String, String), String>,
-    pub(crate) queue_next_id: i64,
-    pub(crate) queue_entries: BTreeMap<i64, QueueRow>,
-    pub(crate) queue_waits: BTreeMap<(i64, i64), String>,
-    pub(crate) cooldown_next_seq: i64,
-    pub(crate) cooldowns: BTreeMap<i64, CooldownDbRow>,
-    pub(crate) locked_queue_ids: BTreeSet<i64>,
-    pub(crate) queries: Vec<String>,
-    pub(crate) force_next_error: Option<(String, String)>,
-    pub(crate) force_insert_event_error: Option<(String, String)>,
-    pub(crate) force_empty_returning: bool,
-    pub(crate) force_zero_cooldown_insert: bool,
+pub struct MockDb {
+    pub run_next_order: i64,
+    pub run_orders: BTreeMap<String, i64>,
+    pub runs: BTreeMap<String, (String, String, String)>,
+    pub runs_jsonb: BTreeMap<String, Option<String>>,
+    pub events: BTreeMap<(String, i64), EventDbRow>,
+    pub events_jsonb: BTreeMap<(String, i64), Option<String>>,
+    pub proj_runs: BTreeMap<String, (String, String, String, i64, String)>,
+    pub proj_events: BTreeMap<(String, i64), ProjEventRow>,
+    pub proj_events_jsonb: BTreeMap<(String, i64), Option<String>>,
+    pub schema_meta: BTreeMap<String, i64>,
+    pub search_path: MockSearchPath,
+    pub indexes: BTreeMap<(String, String), String>,
+    pub omit_columns: BTreeSet<(String, String)>,
+    pub override_column_meta: BTreeMap<(String, String), (String, String)>,
+    pub omit_checks: BTreeSet<(String, String)>,
+    pub override_check_defs: BTreeMap<(String, String), String>,
+    pub queue_next_id: i64,
+    pub queue_entries: BTreeMap<i64, QueueRow>,
+    pub queue_waits: BTreeMap<(i64, i64), String>,
+    pub cooldown_next_seq: i64,
+    pub cooldowns: BTreeMap<i64, CooldownDbRow>,
+    pub locked_queue_ids: BTreeSet<i64>,
+    pub queries: Vec<String>,
+    pub force_next_error: Option<(String, String)>,
+    pub force_insert_event_error: Option<(String, String)>,
+    pub force_empty_returning: bool,
+    pub force_zero_cooldown_insert: bool,
 }
 
-pub(crate) struct MockPgServer {
-    pub(crate) port: u16,
-    pub(crate) db: Arc<Mutex<MockDb>>,
+pub struct MockPgServer {
+    pub port: u16,
+    pub db: Arc<Mutex<MockDb>>,
     stop: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
 }
 
 impl MockPgServer {
-    pub(crate) fn start() -> Self {
+    pub fn start() -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind mock pg");
         listener.set_nonblocking(true).expect("nonblocking");
         let port = listener.local_addr().unwrap().port();
@@ -165,12 +165,12 @@ impl MockPgServer {
         }
     }
 
-    pub(crate) fn config(&self) -> PgConfig {
-        PgConfig::parse(&format!(
-            "postgres://brokkr:pw@127.0.0.1:{}/brokkr",
-            self.port
-        ))
-        .unwrap()
+    pub fn url(&self) -> String {
+        format!("postgres://brokkr:pw@127.0.0.1:{}/brokkr", self.port)
+    }
+
+    pub fn config(&self) -> PgConfig {
+        PgConfig::parse(&self.url()).unwrap()
     }
 }
 
@@ -347,6 +347,9 @@ fn exec_sql(
 }
 
 fn mock_table_spec(table: &str) -> Option<&'static crate::schema::TableSpec> {
+    if table == crate::schema::SCHEMA_META_TABLE.name {
+        return Some(&crate::schema::SCHEMA_META_TABLE);
+    }
     crate::schema::SchemaKind::ALL
         .into_iter()
         .flat_map(|kind| kind.tables().iter())

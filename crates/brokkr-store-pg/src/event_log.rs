@@ -48,6 +48,23 @@ pub(crate) fn create_run(
     insert_run_row(client, run_id, manifest, feature, created_at)
 }
 
+pub(crate) fn create_run_with_metadata(
+    client: &mut PgClient,
+    run_id: &str,
+    manifest: &Value,
+    metadata: &RunMetadata,
+) -> Result<(), StoreError> {
+    validate_run_id(run_id)?;
+    validate_manifest(run_id, manifest)?;
+    insert_run_row(
+        client,
+        run_id,
+        manifest,
+        &metadata.feature,
+        &metadata.created_at,
+    )
+}
+
 pub(crate) fn append_envelopes(
     client: &mut PgClient,
     run_id: &str,

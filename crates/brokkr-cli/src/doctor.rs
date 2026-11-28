@@ -37,18 +37,25 @@ pub(crate) struct Report {
 }
 
 impl Report {
-    fn ok(&mut self, what: &str, detail: String) {
+    pub(crate) fn ok(&mut self, what: &str, detail: String) {
         self.lines.push(format!("ok       {what}: {detail}"));
     }
-    fn warn(&mut self, what: &str, detail: String) {
+    pub(crate) fn warn(&mut self, what: &str, detail: String) {
         self.lines.push(format!("warn     {what}: {detail}"));
     }
-    fn missing(&mut self, what: &str, detail: String) {
+    pub(crate) fn missing(&mut self, what: &str, detail: String) {
         self.healthy = false;
         self.lines.push(format!("MISSING  {what}: {detail}"));
     }
     pub(crate) fn render(&self) -> String {
         self.lines.join("\n")
+    }
+    #[cfg(test)]
+    pub(crate) fn empty() -> Self {
+        Self {
+            healthy: true,
+            lines: Vec::new(),
+        }
     }
 }
 
@@ -567,7 +574,7 @@ fn ambient_variable(name: &str) -> bool {
 
 pub(crate) fn doctor(
     bundle: Option<&Path>,
-    db: Option<&Path>,
+    (db, store): (Option<&Path>, Option<&str>),
     defaults: &crate::folder::DoctorDefaults,
     realms: Option<&Path>,
 ) -> Report {
@@ -585,21 +592,13 @@ pub(crate) fn doctor(
         Ok(Some(world)) => world.boundary_for(&workspace),
         _ => Boundary::Namespace,
     };
-    // The database line checks the journal every other verb opens (#374):
-    // `--db`, else the one the map names, else the default. A map that
-    // will not load is its own line below, and names no journal here.
-    let db = db
-        .map(|db| Ok(db.to_path_buf()))
-        .unwrap_or_else(|| match &world {
-            Ok(Some(world)) => Ok(world.journal()),
-            _ => defaults.journal(),
-        });
+    let resolved = paths::resolve_store(db, store, &world, defaults);
     let mapped = world.as_ref().ok().and_then(Option::as_ref);
     let inspected = folder::bundle(bundle, defaults, realms, &world);
     let (mut report, availability) = doctor_observed(
         &inspected,
         Paths {
-            db: db.as_deref().map_err(|none| *none),
+            db: resolved.as_probe(),
             library_root: &defaults.agents,
             adapters_root: &defaults.adapters,
             secrets_store: &defaults.secrets,
@@ -895,7 +894,7 @@ fn doctor_in(
     doctor_observed(
         &inspected,
         Paths {
-            db: Ok(db),
+            db: paths::StoreProbe::Sqlite(Ok(db)),
             library_root,
             adapters_root,
             secrets_store,
@@ -1004,7 +1003,7 @@ fn doctor_observed(
     });
     let seats = bundle.seats(declared.as_ref());
     report_ambient_credentials(&mut report, adapters_root, secrets_store, seats, ambient);
-    paths::report_database(&mut report, db);
+    paths::report_store(&mut report, db);
 
     if let Some((dir, result)) = bundle.line() {
         match result {

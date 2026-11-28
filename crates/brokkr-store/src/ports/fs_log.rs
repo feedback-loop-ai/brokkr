@@ -50,6 +50,12 @@ impl FsEventLog {
         Self::open_at(root.as_ref())
     }
 
+    /// Open an existing filesystem event log strictly read-only, never
+    /// creating `root` or any sidecar file.
+    pub fn open_read_only(root: impl AsRef<Path>) -> Result<Self, StoreError> {
+        Self::open_at_mode(root.as_ref(), false, |_| {})
+    }
+
     fn open_at(root: &Path) -> Result<Self, StoreError> {
         Self::open_at_with(root, |_| {})
     }
@@ -58,9 +64,32 @@ impl FsEventLog {
         root: &Path,
         after_open: impl FnOnce(&Path),
     ) -> Result<Self, StoreError> {
+        Self::open_at_mode(root, true, after_open)
+    }
+
+    fn open_at_mode(
+        root: &Path,
+        create: bool,
+        after_open: impl FnOnce(&Path),
+    ) -> Result<Self, StoreError> {
         let root = normalize_storage_path(root)?;
-        let _ = reject_symlink_path(&root)?;
-        fs::create_dir_all(&root)?;
+        let existing = reject_symlink_path(&root)?;
+        if create {
+            fs::create_dir_all(&root)?;
+        } else {
+            let Some(meta) = existing else {
+                return Err(StoreError::Io(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("event log root does not exist: {}", root.display()),
+                )));
+            };
+            if !meta.is_dir() {
+                return Err(StoreError::Io(io::Error::new(
+                    io::ErrorKind::NotADirectory,
+                    format!("event log root is not a directory: {}", root.display()),
+                )));
+            }
+        }
         let pre = reject_symlink_path(&root)?;
         let root_dir = File::open(&root)?;
         let post = root_dir.metadata()?;
