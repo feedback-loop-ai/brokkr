@@ -608,14 +608,14 @@ fn an_overlay_written_layer_is_judged_by_its_placement_in_the_table() {
         assert_eq!(check(table), Ok(()), "{supers}");
     }
 
-    // Stacked records at `/srv/stack`: last record in table order (top) decides.
+    // Stacked records at `/srv/stack`: the later mount (44) has the earlier one (43) as parent.
     let top_unrelated = format!(
-        "{PLANTED}43 1 8:1 {ROOT} /srv/stack rw,relatime - ext4 /dev/sda1 rw\n44 1 8:1 /home/u/src /srv/stack rw,relatime - ext4 /dev/sda1 rw\n7 1 0:50 / /srv/view/sub rw - overlay overlay rw,lowerdir=/l,upperdir=/srv/stack/k/up,workdir=/tmp/work\n"
+        "{PLANTED}43 1 8:1 {ROOT} /srv/stack rw,relatime - ext4 /dev/sda1 rw\n44 43 8:1 /home/u/src /srv/stack rw,relatime - ext4 /dev/sda1 rw\n7 1 0:50 / /srv/view/sub rw - overlay overlay rw,lowerdir=/l,upperdir=/srv/stack/k/up,workdir=/tmp/work\n"
     );
     assert_eq!(check(top_unrelated), Ok(()));
 
     let top_alias = format!(
-        "{PLANTED}43 1 8:1 /home/u/src /srv/stack rw,relatime - ext4 /dev/sda1 rw\n44 1 8:1 {ROOT} /srv/stack rw,relatime - ext4 /dev/sda1 rw\n7 1 0:50 / /srv/view/sub rw - overlay overlay rw,lowerdir=/l,upperdir=/srv/stack/k/up,workdir=/tmp/work\n"
+        "{PLANTED}43 1 8:1 /home/u/src /srv/stack rw,relatime - ext4 /dev/sda1 rw\n44 43 8:1 {ROOT} /srv/stack rw,relatime - ext4 /dev/sda1 rw\n7 1 0:50 / /srv/view/sub rw - overlay overlay rw,lowerdir=/l,upperdir=/srv/stack/k/up,workdir=/tmp/work\n"
     );
     assert_eq!(
         check(top_alias),
@@ -636,4 +636,165 @@ fn an_overlay_written_layer_is_judged_by_its_placement_in_the_table() {
             cause: Unmapped::Unrecorded,
         })
     );
+}
+
+/// #1091 ar22, H6: a path's mount is resolved by the kernel's parent-id walk
+/// rather than a flat deepest-prefix scan. Covers: `adv21_probe_shadowed_child_table`,
+/// correctness's `/mnt/layers` variant, two records stacked at `/`, an unshadowed
+/// deeper child, a table without a single root (two roots or ambiguous siblings),
+/// a looping parent chain, and a relative path. Removal control: put the flat
+/// deepest-prefix rule back in `place_at`, and `adv21_probe_shadowed_child_table`
+/// is admitted.
+#[test]
+fn path_mount_walk_resolves_through_parent_hierarchy() {
+    let source = Path::new("/x/view");
+    let root = Path::new(ROOT);
+    let bare = Contained::Mount(1);
+    let check = |table: String| {
+        Mounted::of_table(root, root, Ok(table.into()), |_| bare)
+            .and_then(|mounted| mounted.refuse(source, bare))
+    };
+
+    // Adversarial probe `adv21_probe_shadowed_child_table`: 6 at `/srv` (parent 1)
+    // shadows 5 at `/srv/run-states` (parent 1), so `/srv/run-states/k/up` resolves
+    // through 6 into `<run-states>/k/up`.
+    let shadowed_probe = concat!(
+        "1 0 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+        "5 1 0:40 / /srv/run-states rw,relatime - tmpfs tmpfs rw\n",
+        "6 1 8:1 /home/u/.local/state/brokkr /srv rw,relatime - ext4 /dev/sda1 rw\n",
+        "7 1 0:50 / /x/view/sub rw - overlay overlay ",
+        "rw,lowerdir=/l,upperdir=/srv/run-states/k/up,workdir=/srv/run-states/k/work\n",
+    );
+    assert_eq!(
+        check(shadowed_probe.to_string()),
+        overlay_write("/x/view/sub", "/srv/run-states/k/up")
+    );
+
+    // Deeper child mounted on top of 6 (parent 6, not shadowed): resolves to 5 (tmpfs), admitted.
+    let unshadowed = concat!(
+        "1 0 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+        "6 1 8:1 /home/u/.local/state/brokkr /srv rw,relatime - ext4 /dev/sda1 rw\n",
+        "5 6 0:40 / /srv/run-states rw,relatime - tmpfs tmpfs rw\n",
+        "7 1 0:50 / /x/view/sub rw - overlay overlay ",
+        "rw,lowerdir=/l,upperdir=/srv/run-states/k/up,workdir=/srv/run-states/k/work\n",
+    );
+    assert_eq!(check(unshadowed.to_string()), Ok(()));
+
+    // Correctness's `/mnt/layers` variant: child 3 at `/mnt/layers/k` (parent 2, 8:2)
+    // shadowed by 4 stacked over 2 at `/mnt/layers` (parent 2, binding run-states).
+    let mnt_layers = format!(
+        "1 0 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n\
+         2 1 8:3 / /mnt/layers rw,relatime - ext4 /dev/sdc1 rw\n\
+         3 2 8:2 / /mnt/layers/k rw,relatime - ext4 /dev/sdb1 rw\n\
+         4 2 8:1 {ROOT} /mnt/layers rw,relatime - ext4 /dev/sda1 rw\n\
+         7 1 0:50 / /x/view/sub rw - overlay overlay \
+         rw,lowerdir=/l,upperdir=/mnt/layers/k/up,workdir=/mnt/layers/k/work\n"
+    );
+    assert_eq!(
+        check(mnt_layers),
+        overlay_write("/x/view/sub", "/mnt/layers/k/up")
+    );
+
+    // Two records stacked at `/`: top record (2, parent 1) decides.
+    let stacked_root_alias = concat!(
+        "1 0 8:2 / / rw,relatime - ext4 /dev/sdb1 rw\n",
+        "2 1 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+        "7 2 0:50 / /x/view/sub rw - overlay overlay ",
+        "rw,lowerdir=/l,upperdir=/home/u/.local/state/brokkr/run-states/k/up,workdir=/tmp/work\n",
+    );
+    let mounted_top_alias = Mounted::of_table(root, root, Ok(stacked_root_alias.into()), |_| {
+        Contained::Mount(2)
+    });
+    assert_eq!(
+        mounted_top_alias.map(|_| ()),
+        overlay_write("/x/view/sub", &format!("{ROOT}/k/up"))
+    );
+
+    let stacked_root_other = concat!(
+        "1 0 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+        "2 1 8:2 / / rw,relatime - ext4 /dev/sdb1 rw\n",
+        "7 2 0:50 / /x/view/sub rw - overlay overlay ",
+        "rw,lowerdir=/l,upperdir=/srv/up,workdir=/srv/work\n",
+    );
+    let mounted_top_other = Mounted::of_table(root, root, Ok(stacked_root_other.into()), |_| {
+        Contained::Mount(2)
+    })
+    .unwrap();
+    assert_eq!(
+        mounted_top_other.refuse(source, Contained::Mount(2)),
+        Ok(())
+    );
+    let parsed_stack = records(stacked_root_other.as_bytes(), MOUNT_RECORDS).unwrap();
+    assert_eq!(
+        place_at(&parsed_stack, Path::new("/srv/up")),
+        Some(place((8, 2), "/srv/up"))
+    );
+}
+
+/// #1091 ar22, H6: tables without a single root, tables with ambiguous sibling
+/// mounts at the same `(parent, point)`, looping parent chains, and relative
+/// paths refuse fail-closed in the kernel-style mount walk.
+#[test]
+fn path_mount_walk_refuses_ambiguous_rootless_looping_and_relative_inputs() {
+    let source = Path::new("/x/view");
+    let root = Path::new(ROOT);
+    let bare = Contained::Mount(1);
+    let check = |table: String| {
+        Mounted::of_table(root, root, Ok(table.into()), |_| bare)
+            .and_then(|mounted| mounted.refuse(source, bare))
+    };
+    let parsed_stack = records(PLANTED.as_bytes(), MOUNT_RECORDS).unwrap();
+
+    // Table with two roots at `/` (no single root) and table with ambiguous siblings refuse.
+    let two_roots = concat!(
+        "1 0 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+        "2 0 8:2 / / rw,relatime - ext4 /dev/sdb1 rw\n",
+        "7 1 0:50 / /x/view/sub rw - overlay overlay rw,lowerdir=/l,upperdir=/tmp/up,workdir=/tmp/work\n",
+    );
+    assert_eq!(
+        check(two_roots.to_string()),
+        Err(Bound::Unmapped {
+            at: PathBuf::from("/tmp/up"),
+            cause: Unmapped::Unrecorded,
+        })
+    );
+
+    let ambiguous_children = concat!(
+        "1 0 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
+        "43 1 8:1 /home/u/src /srv/stack rw,relatime - ext4 /dev/sda1 rw\n",
+        "44 1 8:1 /home/u/other /srv/stack rw,relatime - ext4 /dev/sda1 rw\n",
+        "7 1 0:50 / /x/view/sub rw - overlay overlay rw,lowerdir=/l,upperdir=/srv/stack/up,workdir=/tmp/work\n",
+    );
+    assert_eq!(
+        check(ambiguous_children.to_string()),
+        Err(Bound::Unmapped {
+            at: PathBuf::from("/srv/stack/up"),
+            cause: Unmapped::Unrecorded,
+        })
+    );
+
+    // Relative path and looping parent chain return `None` from `resolve_record` / `place_at`.
+    assert_eq!(
+        resolve_record(&parsed_stack, Path::new("relative/up")),
+        None
+    );
+    let rec = |id, parent, point: &str| Record {
+        id,
+        parent,
+        dev: (8, 1),
+        root: PathBuf::from("/"),
+        point: PathBuf::from(point),
+        writable: true,
+        local: true,
+        filesystem: "ext4".into(),
+        source: "/dev/sda1".into(),
+        supers: vec![b"rw".to_vec()],
+    };
+    let looping = [
+        rec(1, 0, "/"),
+        rec(2, 1, "/srv"),
+        rec(3, 2, "/srv"),
+        rec(2, 3, "/srv"),
+    ];
+    assert_eq!(place_at(&looping, Path::new("/srv/up")), None);
 }

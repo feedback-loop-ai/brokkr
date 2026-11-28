@@ -163,7 +163,7 @@ pub(super) use observed::{backing_in, backing_targets, named, numbered, observed
 pub(super) use observed::{contained, contained_in};
 #[cfg(all(test, target_os = "linux"))]
 pub(super) use observed::{
-    Backing, BackingTarget, Block, Contained, Facts, Root, RunStates, Seen, Source,
+    Backing, BackingTarget, Block, Contained, Facts, ObservedLayer, Root, RunStates, Seen, Source,
 };
 #[cfg(all(test, target_os = "linux"))]
 pub(super) use verdict::{reached, wanted};

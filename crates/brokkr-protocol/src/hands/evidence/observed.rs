@@ -42,9 +42,17 @@ pub(in crate::hands) struct Source {
     pub(in crate::hands) mount: Contained,
 }
 
-/// A layer as observed: the directory it resolves to, canonical, and its
-/// identity, or why it does not resolve to one.
-pub(in crate::hands) type Seen = Result<(PathBuf, Identity), ErrorKind>;
+/// A layer directory observed on the host: its canonical path, its device and
+/// inode identity, and the mount the kernel names for it (#1091 ar22, H6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::hands) struct ObservedLayer {
+    pub(in crate::hands) canonical: PathBuf,
+    pub(in crate::hands) identity: Identity,
+    pub(in crate::hands) mount: Contained,
+}
+
+/// A layer as observed, or why it does not resolve to a directory.
+pub(in crate::hands) type Seen = Result<ObservedLayer, ErrorKind>;
 
 /// The Linux major device number for loop devices.
 pub(super) const LOOP_MAJOR: u32 = 7;
@@ -237,7 +245,11 @@ fn seen(layer: &Path) -> Seen {
     let canonical = std::fs::canonicalize(layer).map_err(kind)?;
     let found = std::fs::metadata(&canonical).map_err(kind)?;
     match found.is_dir() {
-        true => Ok((canonical, identity(&found))),
+        true => Ok(ObservedLayer {
+            mount: contained(&canonical),
+            canonical,
+            identity: identity(&found),
+        }),
         false => Err(ErrorKind::NotADirectory),
     }
 }

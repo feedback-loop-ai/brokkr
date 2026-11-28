@@ -16,7 +16,7 @@ use super::super::evidence::{reached, shown_elsewhere, wanted};
 use super::super::evidence::{unaliased_on, unaliased_with};
 #[cfg(target_os = "linux")]
 use super::super::evidence::{
-    Backing, BackingTarget, Block, Contained, Facts, Root, RunStates, Seen, Source,
+    Backing, BackingTarget, Block, Contained, Facts, ObservedLayer, Root, RunStates, Seen, Source,
 };
 use super::super::evidence::{Protected, Unprotected};
 #[cfg(target_os = "linux")]
@@ -675,7 +675,23 @@ fn a_directory_or_source_changed_after_its_observation_refuses() {
 /// mounted at `point`, with octal escapes as the kernel writes them.
 #[cfg(target_os = "linux")]
 fn line(id: u64, dev: &str, root: &str, point: &str) -> String {
-    format!("{id} 1 {dev} {root} {point} rw,relatime shared:1 - ext4 /dev/sda1 rw")
+    child_line(id, 1, dev, root, point)
+}
+
+/// One recorded mount table line with an explicit `parent` mount id.
+#[cfg(target_os = "linux")]
+fn child_line(id: u64, parent: u64, dev: &str, root: &str, point: &str) -> String {
+    format!("{id} {parent} {dev} {root} {point} rw,relatime shared:1 - ext4 /dev/sda1 rw")
+}
+
+/// One observed overlay layer fact for tests.
+#[cfg(target_os = "linux")]
+fn seen_layer(canonical: &str, identity: (u64, u64), mount: Contained) -> ObservedLayer {
+    ObservedLayer {
+        canonical: PathBuf::from(canonical),
+        identity,
+        mount,
+    }
 }
 
 /// A recorded mount table of `lines`, each ended as the kernel ends it.
@@ -976,12 +992,22 @@ impl Observe<'_> {
     }
 
     /// What the recorded edge sees of the layer `at`.
-    fn layer(&self, at: &Path) -> Seen {
+    fn layer(&self, records: &[Record], at: &Path) -> Seen {
         let named = self.layers.iter().find(|(path, _)| Path::new(path) == at);
         let unseen = at.starts_with("/var/lib/docker") | at.starts_with("/oldroot");
         let found = match unseen {
             true => Err(std::io::ErrorKind::NotFound),
-            false => Ok((at.to_path_buf(), known(at))),
+            false => {
+                let mount = crate::hands::sealed::bound::resolve_record(records, at).map_or_else(
+                    || self.mount(records, at),
+                    |record| Contained::Mount(record.id),
+                );
+                Ok(ObservedLayer {
+                    canonical: at.to_path_buf(),
+                    identity: known(at),
+                    mount,
+                })
+            }
         };
         named.map_or(found, |(_, seen)| seen.clone())
     }
@@ -1085,7 +1111,7 @@ fn rule(
         .collect();
     let facts = Facts {
         layers: (wanted.layers.into_iter())
-            .map(|at| (at.clone(), observe.layer(&at)))
+            .map(|at| (at.clone(), observe.layer(records, &at)))
             .collect(),
         blocks,
         backings,
@@ -1201,7 +1227,11 @@ fn an_overlay_the_box_reaches_that_writes_into_the_root_refuses() {
     // An upper directory another name for the root, by its identity.
     let alias = [(
         "/mnt/alias",
-        Ok(("/mnt/alias".into(), known(Path::new(ROOT)))),
+        Ok(seen_layer(
+            "/mnt/alias",
+            known(Path::new(ROOT)),
+            Contained::Mount(21),
+        )),
     )];
     let observe = Observe {
         layers: &alias,
@@ -1535,7 +1565,14 @@ fn the_edge_observes_each_fact_the_verdict_reads() {
     let facts = observed(&records, &at, own, std::slice::from_ref(&work));
     assert_eq!(facts.sources[0].mount, Contained::Mount(own));
     let layers = std::collections::BTreeMap::from([
-        (work.clone(), Ok((work.clone(), identity(&work)))),
+        (
+            work.clone(),
+            Ok(ObservedLayer {
+                canonical: work.clone(),
+                identity: identity(&work),
+                mount: Contained::Mount(own),
+            }),
+        ),
         (file, Err(std::io::ErrorKind::NotADirectory)),
         (absent.clone(), Err(std::io::ErrorKind::NotFound)),
     ]);
@@ -1823,7 +1860,7 @@ fn a_judged_overlay_whose_observed_layer_reaches_run_states_refuses() {
     // Layer spelled outside run-states whose observed canonical path lies inside it (symlink case).
     let layers = [(
         "/srv/link/up",
-        Ok((PathBuf::from(&up), known(Path::new(&up)))),
+        Ok(seen_layer(&up, known(Path::new(&up)), Contained::Mount(21))),
     )];
     let observe = Observe {
         layers: &layers,
@@ -1840,7 +1877,10 @@ fn a_judged_overlay_whose_observed_layer_reaches_run_states_refuses() {
 
     // Layer spelled outside run-states whose observed identity matches a holder of run-states.
     let holder_id = known(Path::new("/home/u/.local/state/brokkr"));
-    let layers = [("/mnt/alias", Ok((PathBuf::from("/mnt/alias"), holder_id)))];
+    let layers = [(
+        "/mnt/alias",
+        Ok(seen_layer("/mnt/alias", holder_id, Contained::Mount(21))),
+    )];
     let observe = Observe {
         layers: &layers,
         ..Observe::default()

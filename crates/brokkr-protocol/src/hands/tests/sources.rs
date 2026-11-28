@@ -300,6 +300,7 @@ fn the_mount_table_is_read_strictly_and_within_its_bound() {
     );
     let parsed = parse(text.as_bytes(), 3).unwrap();
     let mut first = mounted(36, (98, 0), "/mnt1", "/mnt/parent", true);
+    first.parent = 35;
     (first.filesystem, first.source) = ("ext3".into(), "/dev/root".into());
     first.supers = vec![b"rw".to_vec(), b"errors=continue".to_vec()];
     assert_eq!(parsed[0], first);
@@ -364,6 +365,7 @@ fn the_mount_table_is_read_strictly_and_within_its_bound() {
 fn mounted(id: u64, dev: (u32, u32), root: &str, point: &str, writable: bool) -> Record {
     Record {
         id,
+        parent: 0,
         dev,
         root: PathBuf::from(root),
         point: PathBuf::from(point),

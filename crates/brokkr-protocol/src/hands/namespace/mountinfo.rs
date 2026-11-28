@@ -28,6 +28,7 @@ pub(in crate::hands) enum Contained {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::hands) struct Record {
     pub(in crate::hands) id: u64,
+    pub(in crate::hands) parent: u64,
     pub(in crate::hands) dev: (u32, u32),
     pub(in crate::hands) root: PathBuf,
     pub(in crate::hands) point: PathBuf,
@@ -108,12 +109,13 @@ fn record(line: &[u8]) -> Result<Record, Refusal> {
     // A pseudo filesystem's root names no path (nsfs: `mnt:[4026532867]`).
     let named = point.is_absolute() & (root.is_absolute() | !local);
     let parsed = (number(id), number(parent), device(dev), writable(options));
-    let (true, (Some(id), Some(_), Some(dev), Some(writable))) = (named, parsed) else {
+    let (true, (Some(id), Some(parent), Some(dev), Some(writable))) = (named, parsed) else {
         return Err(Refusal::Identity);
     };
     let supers = supers.split(|byte| *byte == b',').map(<[u8]>::to_vec);
     Ok(Record {
         id,
+        parent,
         dev,
         root,
         point,

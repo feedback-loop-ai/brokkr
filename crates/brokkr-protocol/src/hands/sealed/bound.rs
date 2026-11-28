@@ -310,20 +310,70 @@ fn judge_overlay_layer(
     Ok(())
 }
 
-/// Place an absolute path `at` purely from the mount table: the record whose
-/// mount point is `at`'s deepest ancestor by component (where several records
-/// share that point, the last in table order, which is on top), giving that
-/// record's device and its root joined with the way below its mount point
-/// (#1091 ar21, H4).
-pub(in crate::hands) fn place_at(records: &[Record], at: &Path) -> Option<Place> {
-    let (record, below) = records
-        .iter()
-        .filter_map(|record| Some((record, at.strip_prefix(&record.point).ok()?)))
-        .max_by_key(|(record, _)| record.point.components().count())?;
+/// Project an absolute path `at` through `record`: its device, and its root
+/// joined with the way below `record.point` (#1091 ar22, H6).
+fn project(record: &Record, at: &Path) -> Option<Place> {
+    let below = at.strip_prefix(&record.point).ok()?;
     Some(Place {
         dev: record.dev,
         within: record.root.join(below),
     })
+}
+
+/// The namespace's single root record: the unique record at `/` whose parent
+/// id names no record in `records` (#1091 ar22, H6).
+fn root_record(records: &[Record]) -> Option<&Record> {
+    let mut roots = records.iter().filter(|record| {
+        record.point == Path::new("/") && !records.iter().any(|other| other.id == record.parent)
+    });
+    let root = roots.next()?;
+    roots.next().is_none().then_some(root)
+}
+
+/// The unique child of `parent` mounted at `point`: `Some(None)` if none
+/// exists, `Some(Some(child))` if one exists, or `None` if multiple records
+/// claim the same `(parent, point)`.
+fn child_at<'r>(records: &'r [Record], parent: u64, point: &Path) -> Option<Option<&'r Record>> {
+    let mut children = records
+        .iter()
+        .filter(|record| record.parent == parent && record.point == point);
+    let first = children.next();
+    children.next().is_none().then_some(first)
+}
+
+/// Resolve an absolute path `at` through `records` the way the kernel does
+/// (#1091 ar22, H6): start at the namespace's single root record at `/` whose
+/// parent id names no record in `records`, then at each prefix from `/`
+/// downward follow the child record whose parent id is the current record's id
+/// and whose mount point is that prefix, repeating at the same prefix while
+/// stacked mounts exist. Returns `None` when `at` is not absolute, when
+/// `records` has no single root or has ambiguous children, or when a parent
+/// chain exceeds `records.len()` (loops).
+pub(in crate::hands) fn resolve_record<'r>(records: &'r [Record], at: &Path) -> Option<&'r Record> {
+    if !at.is_absolute() {
+        return None;
+    }
+    let mut current = root_record(records)?;
+    let mut steps = 0usize;
+    let mut prefixes: Vec<&Path> = at.ancestors().collect();
+    prefixes.reverse();
+    for prefix in prefixes {
+        while let Some(next) = child_at(records, current.id, prefix)? {
+            steps += 1;
+            if steps > records.len() {
+                return None;
+            }
+            current = next;
+        }
+    }
+    Some(current)
+}
+
+/// Place an absolute path `at` purely from the mount table by walking the
+/// mount hierarchy as the kernel does ([`resolve_record`]) and projecting
+/// through [`project`] (#1091 ar21 H4, ar22 H6).
+pub(in crate::hands) fn place_at(records: &[Record], at: &Path) -> Option<Place> {
+    resolve_record(records, at).and_then(|record| project(record, at))
 }
 
 /// Refuse the mount table when any record's mount point lies strictly inside
@@ -349,20 +399,17 @@ fn placed(records: &[Record], mount: Contained, at: &Path) -> Result<Place, Unma
     placed_id(records, mount, at).map(|(_, place)| place)
 }
 
-fn placed_id(records: &[Record], mount: Contained, at: &Path) -> Result<(u64, Place), Unmapped> {
+pub(in crate::hands) fn placed_id(
+    records: &[Record],
+    mount: Contained,
+    at: &Path,
+) -> Result<(u64, Place), Unmapped> {
     let Contained::Mount(id) = mount else {
         return Err(Unmapped::Unnamed);
     };
     let record = records.iter().find(|record| record.id == id);
-    let held = record.and_then(|record| Some((record, at.strip_prefix(&record.point).ok()?)));
-    let (record, below) = held.ok_or(Unmapped::Unrecorded)?;
-    Ok((
-        id,
-        Place {
-            dev: record.dev,
-            within: record.root.join(below),
-        },
-    ))
+    let place = record.and_then(|record| project(record, at));
+    place.map(|place| (id, place)).ok_or(Unmapped::Unrecorded)
 }
 
 #[cfg(target_os = "linux")]

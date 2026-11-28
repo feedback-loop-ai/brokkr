@@ -9,11 +9,13 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
 use super::observed::{
-    Backing, BackingTarget, Block, Contained, Facts, Root, RunStates, Source, LOOP_MAJOR,
+    Backing, BackingTarget, Block, Contained, Facts, ObservedLayer, Root, RunStates, Source,
+    LOOP_MAJOR,
 };
 use super::options::{dotted, path, whole, written};
 use super::{Record, Unprotected};
 use crate::hands::namespace::mountinfo::{is_overlay, overlapping};
+use crate::hands::sealed::bound::{placed_id, resolve_record, Place};
 
 /// How a judged mount's filesystem is judged.
 enum Kind {
@@ -379,59 +381,68 @@ fn judge_layer(
     run_states: &RunStates<'_>,
     facts: &Facts,
 ) -> Result<(), Unprotected> {
-    let (canonical, identity) = seen(record, layer, facts)?;
-    if root.holders.contains(&identity) | overlapping(&canonical, root.canonical) {
+    let observed = seen(record, layer, facts)?;
+    if root.holders.contains(&observed.identity) | overlapping(&observed.canonical, root.canonical)
+    {
         return Err(Unprotected::Overlaid(record.point.clone()));
     }
-    judge_run_states_layer(
-        records,
-        &record.point,
-        layer,
-        &canonical,
-        identity,
-        run_states,
-    )
+    judge_run_states_layer(records, &record.point, layer, &observed, run_states)
 }
 
 /// Judge one observed written layer against `run-states` by holder identity,
-/// canonical spelling, and placement in `records` (#1091 ar20 H2b, ar21 H4b).
-/// Where placement decides rather than spelling, the refusal names the spelled
-/// layer as the table shows it.
+/// canonical spelling, and observed-mount placement cross-checked against the
+/// mount-table walk (#1091 ar20 H2b, ar21 H4b, ar22 H6). Where placement
+/// decides rather than spelling, the refusal names the spelled layer as the
+/// table shows it.
 fn judge_run_states_layer(
     records: &[Record],
     point: &Path,
     spelled: &Path,
-    canonical: &Path,
-    identity: super::Identity,
+    observed: &ObservedLayer,
     run_states: &RunStates<'_>,
 ) -> Result<(), Unprotected> {
-    if run_states.holders.contains(&identity) | overlapping(canonical, run_states.canonical) {
+    if run_states.holders.contains(&observed.identity)
+        | overlapping(&observed.canonical, run_states.canonical)
+    {
         return Err(Unprotected::OverlaidRunStates {
             point: point.to_path_buf(),
-            layer: canonical.to_path_buf(),
+            layer: observed.canonical.clone(),
             root: run_states.canonical.to_path_buf(),
         });
     }
-    let Some(at) = crate::hands::sealed::bound::place_at(records, canonical) else {
-        return Err(Unprotected::Unmapped(canonical.to_path_buf()));
-    };
-    if run_states.places.shows(at.dev, &at.within) {
-        return Err(Unprotected::OverlaidRunStates {
-            point: point.to_path_buf(),
-            layer: spelled.to_path_buf(),
-            root: run_states.canonical.to_path_buf(),
-        });
+    place_observed_layer(records, observed).and_then(|at| {
+        if run_states.places.shows(at.dev, &at.within) {
+            return Err(Unprotected::OverlaidRunStates {
+                point: point.to_path_buf(),
+                layer: spelled.to_path_buf(),
+                root: run_states.canonical.to_path_buf(),
+            });
+        }
+        Ok(())
+    })
+}
+
+/// Place an observed overlay layer by its observed mount id through
+/// [`placed_id`], refusing when its mount could not be observed, does not
+/// place the layer, or disagrees with the mount-table walk
+/// ([`resolve_record`], #1091 ar22 H6).
+fn place_observed_layer(
+    records: &[Record],
+    observed: &ObservedLayer,
+) -> Result<Place, Unprotected> {
+    if let Contained::Unobserved(kind) = observed.mount {
+        return Err(Unprotected::Unobserved(observed.canonical.clone(), kind));
     }
-    Ok(())
+    let unmapped = || Unprotected::Unmapped(observed.canonical.clone());
+    let (id, at) =
+        placed_id(records, observed.mount, &observed.canonical).map_err(|_| unmapped())?;
+    let walked = resolve_record(records, &observed.canonical).ok_or_else(unmapped)?;
+    (walked.id == id).then_some(at).ok_or_else(unmapped)
 }
 
 /// The directory `layer` of the overlay `record` was observed to be,
 /// refused by why it was not.
-fn seen(
-    record: &Record,
-    layer: &Path,
-    facts: &Facts,
-) -> Result<(PathBuf, super::Identity), Unprotected> {
+fn seen(record: &Record, layer: &Path, facts: &Facts) -> Result<ObservedLayer, Unprotected> {
     let unfollowed = |kind| Unprotected::Unfollowed(record.point.clone(), layer.into(), kind);
     facts.layer(layer).map_err(unfollowed)
 }
