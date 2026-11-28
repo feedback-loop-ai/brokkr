@@ -171,11 +171,12 @@ pub(super) fn migrated_root(rows: &[SeatTree]) -> Option<PathBuf> {
     after.all(|row| row.root == current).then_some(current)
 }
 
-/// The keyed scratch root `candidate` where it matches the workspace key
-/// derived from `legacy` under the HOME `candidate` itself names.
+/// The keyed scratch root `candidate` where it parses through
+/// [`Keyed::of_scratch`] for the workspace key derived from `legacy` under an
+/// absolute HOME (#1091 ar20 M2, ar21 L2).
 fn keyed_for_legacy(legacy: &Path, candidate: Option<&Path>) -> Option<PathBuf> {
     let key = legacy_key(legacy)?;
-    keyed_candidate(candidate?, key)
+    matching_keyed(candidate?, &key)
 }
 
 /// The workspace key derived from an absolute legacy seat scratch root.
@@ -186,16 +187,13 @@ fn legacy_key(legacy: &Path) -> Option<hands::StateKey> {
     Some(hands::StateKey::of(state))
 }
 
-/// Whether `candidate` equals `Keyed::new(home, key).path().join(SCRATCH)` for
-/// the absolute `home` `candidate` itself names (its trailing components are
-/// the keyed run-states layout `Keyed::new` builds followed by `scratch`).
-fn keyed_candidate(candidate: &Path, key: hands::StateKey) -> Option<PathBuf> {
-    let suffix = Keyed::new(Path::new(""), key.clone()).path().join(SCRATCH);
-    let home = suffix
-        .components()
-        .try_fold(candidate, |at, _| at.parent())?;
-    let expected = Keyed::new(home, key).path().join(SCRATCH);
-    (home.is_absolute() && expected.as_os_str() == candidate.as_os_str()).then_some(expected)
+/// The keyed scratch root parsed from `candidate` through
+/// [`Keyed::of_scratch`] when its key matches `key` and its HOME is absolute
+/// (#1091 ar21, L2). Component-wise matching leaves non-canonical spellings
+/// (such as a trailing slash) to the `RootNotCanonical` shape verdict.
+fn matching_keyed(candidate: &Path, key: &hands::StateKey) -> Option<PathBuf> {
+    let keyed = Keyed::of_scratch(candidate)?;
+    (keyed.key() == key && keyed.path().is_absolute()).then(|| keyed.path().join(SCRATCH))
 }
 
 impl Facts {

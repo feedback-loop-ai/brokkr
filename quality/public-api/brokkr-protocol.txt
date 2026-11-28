@@ -537,8 +537,10 @@ pub fn brokkr_protocol::hands::HandsSpec::to_value(&self) -> serde_json::value::
 pub struct brokkr_protocol::hands::Keyed
 impl brokkr_protocol::hands::Keyed
 pub fn brokkr_protocol::hands::Keyed::anchor(&self) -> core::result::Result<brokkr_protocol::hands::Anchor, brokkr_protocol::protected::Unprotected>
+pub fn brokkr_protocol::hands::Keyed::key(&self) -> &brokkr_protocol::hands::StateKey
 pub fn brokkr_protocol::hands::Keyed::new(&std::path::Path, brokkr_protocol::hands::StateKey) -> brokkr_protocol::hands::Keyed
 pub fn brokkr_protocol::hands::Keyed::of(&std::path::Path, &std::path::Path) -> brokkr_protocol::hands::Keyed
+pub fn brokkr_protocol::hands::Keyed::of_scratch(&std::path::Path) -> core::option::Option<brokkr_protocol::hands::Keyed>
 pub fn brokkr_protocol::hands::Keyed::path(&self) -> std::path::PathBuf
 pub struct brokkr_protocol::hands::Listed
 pub brokkr_protocol::hands::Listed::count: core::result::Result<core::option::Option<brokkr_protocol::tree::Counted>, brokkr_protocol::tree::TreeError>

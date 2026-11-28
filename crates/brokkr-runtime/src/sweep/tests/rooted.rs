@@ -520,3 +520,53 @@ fn shared_journal_migration_refuses_other_workspace_switch_back_and_unanchored_l
         None
     );
 }
+
+/// #1091 ar21, L2: a first post-legacy row with the correct keyed components
+/// and a trailing slash parses through `Keyed::of_scratch` instead of marking
+/// the whole transition `AnotherRoot`. That row takes `RootNotCanonical`, and
+/// a subsequent canonical keyed row remains eligible for removal. Removal
+/// control: require byte equality on the first post-legacy row, and the
+/// trailing-slash row becomes `AnotherRoot` while the canonical row is kept.
+#[test]
+fn a_trailing_slash_first_post_legacy_row_takes_root_not_canonical() {
+    let mut shared = SharedJournal::with_homes("home-a", "home-b");
+    let run_id = "run-trailing-slash";
+    let trailing_attempt = "55555555-5555-4555-8555-555555555555";
+    let canonical_attempt = "66666666-6666-4666-8666-666666666666";
+    let trailing_root = PathBuf::from(format!("{}/", shared.b.scratch.display()));
+
+    opened_failed(&mut shared.fixture.store, run_id, ATTEMPT);
+    started(&mut shared.fixture.store, run_id, trailing_attempt);
+    failed(&mut shared.fixture.store, run_id, trailing_attempt);
+    started(&mut shared.fixture.store, run_id, canonical_attempt);
+    succeeded(&mut shared.fixture.store, run_id, canonical_attempt);
+    completed(&mut shared.fixture.store, run_id);
+
+    let _legacy_tree = shared.fixture.seated(run_id, ATTEMPT, &shared.b.legacy);
+    let trailing_tree = trailing_root.join(trailing_attempt);
+    std::fs::create_dir_all(&trailing_tree).unwrap();
+    let conn = rusqlite::Connection::open(shared.fixture.store.path()).unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON")
+        .unwrap();
+    conn.execute(
+        "INSERT INTO seat_trees (run_id, effect_id, attempt_id, root, recorded_at)
+         VALUES (?1, ?2, ?3, ?4, 0)",
+        rusqlite::params![
+            run_id,
+            EFFECT,
+            trailing_attempt,
+            trailing_root.to_str().unwrap()
+        ],
+    )
+    .unwrap();
+    let canonical_tree = shared
+        .fixture
+        .seated(run_id, canonical_attempt, &shared.b.scratch);
+
+    let planned = plan(&shared.fixture.store, shared.a.as_workspace()).unwrap();
+    assert_eq!(removed_paths(&planned), vec![canonical_tree]);
+    assert!(planned.kept().iter().any(|kept| {
+        kept.path == trailing_tree
+            && kept.reason == KeptReason::Shape(ShapeReason::RootNotCanonical)
+    }));
+}
