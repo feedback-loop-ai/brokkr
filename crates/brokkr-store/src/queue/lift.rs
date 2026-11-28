@@ -16,7 +16,7 @@ use brokkr_core::envelope::EventEnvelope;
 use rusqlite::{params, Connection, TransactionBehavior};
 use time::OffsetDateTime;
 
-use super::judged::{judge_lift_constraints, judge_schema};
+use super::judged::{judge_lift_constraints, judge_schema, judged_max_cooldown_seq};
 use super::refusal::{LiftGrantRun, QueueRefusal, StartedProbeKey};
 use super::storage::{cool_downs_writable, queue_stored, Stored};
 use crate::{chain, patiently, CooldownAppend, Store, StoreError};
@@ -338,11 +338,7 @@ pub(super) fn start_probe_in(
     if let Some(lift) = start.lift {
         verify_grant_target(tx, lift, start)?;
     }
-    let cleared_through_seq: i64 = tx.query_row(
-        "SELECT COALESCE(MAX(seq), 0) FROM provider_cooldowns",
-        [],
-        |row| row.get(0),
-    )?;
+    let cleared_through_seq = judged_max_cooldown_seq(tx)?;
     let seq: i64 = tx
         .query_row(
             "INSERT INTO provider_lift_probes

@@ -24,22 +24,15 @@ use rusqlite::{Connection, Row};
 use super::grant::{grant_matches_start, read_all_grants, StartTarget};
 use super::LiftId;
 use crate::queue::cooldown::Cooldown;
-use crate::queue::judged::{read_i64, read_opt_i64, read_text, read_texts, read_time};
+use crate::queue::judged::{
+    decode_bound_seq, probes_sql, read_i64, read_opt_i64, read_text, read_texts, read_time,
+};
 use crate::queue::refusal::{QueueRefusal, StartedProbeKey};
 use crate::StoreError;
 
 /// Per-`(provider, route)` highest answered `cleared_through_seq` snapshot,
 /// computed in Rust from decoded `provider_lift_probes` rows.
 pub(crate) type RouteCutoffs = HashMap<String, HashMap<String, i64>>;
-
-/// The single `SELECT` that reads `provider_lift_probes` in `seq` order along
-/// with the queue's highest issued cool-down `seq` in the same snapshot.
-pub(super) const PROBES_SQL: &str =
-    "SELECT seq, kind, probe, lift, run_id, effect_id, site, rounds,
-            provider, route, cleared_through_seq, started_at, start_seq, answered_at,
-            (SELECT COALESCE(MAX(seq), 0) FROM provider_cooldowns)
-     FROM provider_lift_probes
-     ORDER BY seq";
 
 /// The closed set of `provider_lift_probes.kind` values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -82,19 +75,21 @@ enum DecodedProbe {
     Answer(DecodedAnswer),
 }
 
-fn decode_probe_row(row: &Row<'_>) -> Result<DecodedProbe, StoreError> {
+fn decode_probe_row(row: &Row<'_>, max_cooldown_seq: i64) -> Result<DecodedProbe, StoreError> {
     let seq = read_i64(row, 0).expect("provider_lift_probes.seq is INTEGER PRIMARY KEY");
     let kind_text = read_text(row, 1).expect("SQLite verified kind is UTF-8 'start' or 'answer'");
     match decode_probe_kind(&kind_text) {
-        ProbeKind::Start => decode_start(row, seq).map(DecodedProbe::Start),
+        ProbeKind::Start => decode_start(row, seq, max_cooldown_seq).map(DecodedProbe::Start),
         ProbeKind::Answer => decode_answer(row, seq).map(DecodedProbe::Answer),
     }
 }
 
-fn decode_start(row: &Row<'_>, seq: i64) -> Result<DecodedStart, StoreError> {
+fn decode_start(
+    row: &Row<'_>,
+    seq: i64,
+    max_cooldown_seq: i64,
+) -> Result<DecodedStart, StoreError> {
     read_time(row, 11).ok_or(QueueRefusal::LiftProbeTime { seq })?;
-    let max_cooldown_seq =
-        read_i64(row, 14).expect("COALESCE(MAX(seq), 0) from provider_cooldowns is integer");
     let cleared_through_seq =
         read_i64(row, 10).expect("SQLite verified cleared_through_seq is non-negative integer");
     if cleared_through_seq > max_cooldown_seq {
@@ -234,11 +229,16 @@ pub(super) struct ProbeSummary {
 /// Read `provider_lift_probes` once in `seq` order, validate every cross-row
 /// invariant and once-guard, and return the decoded summary.
 pub(super) fn decode_probes(conn: &Connection) -> Result<ProbeSummary, StoreError> {
-    let mut statement = conn.prepare(PROBES_SQL)?;
-    let rows = statement.query_map([], |row| Ok(decode_probe_row(row)))?;
+    let mut statement = conn.prepare(probes_sql())?;
+    let mut rows = statement.query([])?;
     let mut ledger = ProbeLedger::default();
-    for row in rows {
-        match row?? {
+    let mut bound: Option<i64> = None;
+    while let Some(row) = rows.next()? {
+        let max_cooldown_seq = match bound {
+            Some(seq) => seq,
+            None => *bound.insert(decode_bound_seq(row, 14)?),
+        };
+        match decode_probe_row(row, max_cooldown_seq)? {
             DecodedProbe::Start(start) => ledger.record_start(conn, start)?,
             DecodedProbe::Answer(answer) => ledger.record_answer(answer)?,
         }

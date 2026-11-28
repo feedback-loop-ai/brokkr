@@ -737,7 +737,7 @@ fn malformed_cooldown_candidates_refuse_every_reader_covered_or_uncovered() {
             .execute_batch("PRAGMA ignore_check_constraints = OFF;")
             .unwrap();
         if covered {
-            let start = store
+            let start_err = store
                 .start_probe(
                     &ProbeStart {
                         probe: "p-1",
@@ -751,9 +751,36 @@ fn malformed_cooldown_candidates_refuse_every_reader_covered_or_uncovered() {
                     },
                     OffsetDateTime::from_unix_timestamp(90).unwrap(),
                 )
+                .unwrap_err();
+            assert!(
+                matches!(
+                    start_err,
+                    StoreError::Queue(QueueRefusal::TableConstraint(ref v))
+                        if v.table == "provider_cooldowns"
+                            && v.constraint == "until_is_seconds"
+                            && v.seq == Some(1)
+                ),
+                "{start_err:?}"
+            );
+            let start_seq: i64 = store
+                .conn
+                .query_row(
+                    "INSERT INTO provider_lift_probes
+                        (kind, probe, run_id, effect_id, site, rounds, provider, route,
+                         cleared_through_seq, started_at)
+                     VALUES ('start', 'p-1', 'run-a', 'eff', '', 1, 'claude', 'first', 1, 90)
+                     RETURNING seq",
+                    [],
+                    |r| r.get(0),
+                )
                 .unwrap();
             store
-                .answer_probe(start.id, OffsetDateTime::from_unix_timestamp(95).unwrap())
+                .conn
+                .execute(
+                    "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
+                     VALUES ('answer', ?1, 95)",
+                    [start_seq],
+                )
                 .unwrap();
         }
         let text = "the journal's provider_cooldowns row 1 violates until_is_seconds";

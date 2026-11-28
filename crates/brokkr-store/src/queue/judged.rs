@@ -51,6 +51,8 @@ struct CanonicalSchemas {
     probes_v8: Vec<SchemaObject>,
     cooldown_v4_sql: String,
     cooldown_v7_sql: String,
+    cooldown_max_seq_v7_sql: String,
+    probes_v8_sql: String,
     pinpoint_lifts_sql: String,
     pinpoint_probes_sql: String,
 }
@@ -206,12 +208,14 @@ fn build_canonical() -> CanonicalSchemas {
         probes_v8,
         cooldown_v4_sql: build_cooldown_candidates_sql(false),
         cooldown_v7_sql: build_cooldown_candidates_sql(true),
+        cooldown_max_seq_v7_sql: build_cooldown_max_seq_sql(),
+        probes_v8_sql: build_probes_sql(),
         pinpoint_lifts_sql: build_pinpoint_sql(LIFT_TABLE, LIFT_NOT_NULLS, LIFT_CHECKS),
         pinpoint_probes_sql: build_pinpoint_sql(LIFT_PROBE_TABLE, PROBE_NOT_NULLS, PROBE_CHECKS),
     }
 }
 
-fn build_cooldown_candidates_sql(include_v7: bool) -> String {
+fn build_cooldown_case(include_v7: bool) -> String {
     let mut clauses = Vec::new();
     for col in COOLDOWN_NOT_NULLS {
         clauses.push(format!("WHEN {col} IS NULL THEN '{col} NOT NULL'"));
@@ -235,13 +239,48 @@ fn build_cooldown_candidates_sql(include_v7: bool) -> String {
          THEN 'foreign key to events'"
             .into(),
     );
+    format!("CASE {} ELSE NULL END", clauses.join(" "))
+}
+
+fn build_cooldown_candidates_sql(include_v7: bool) -> String {
+    let case_expr = build_cooldown_case(include_v7);
     format!(
         "SELECT seq, site, provider, route, until_at, reason, retry_after_seconds, rounds, \
-         recorded_at, CASE {} ELSE NULL END \
+         recorded_at, {case_expr} \
          FROM provider_cooldowns \
          WHERE typeof(until_at) <> 'integer' OR until_at > ?1 \
-         ORDER BY seq",
-        clauses.join(" ")
+         ORDER BY seq"
+    )
+}
+
+fn build_cooldown_max_seq_sql() -> String {
+    let case_expr = build_cooldown_case(true);
+    format!(
+        "SELECT seq, site, provider, route, until_at, reason, retry_after_seconds, rounds, \
+         recorded_at, {case_expr} \
+         FROM provider_cooldowns \
+         ORDER BY seq DESC \
+         LIMIT 1"
+    )
+}
+
+fn build_probes_sql() -> String {
+    let case_expr = build_cooldown_case(true);
+    format!(
+        "WITH bound AS MATERIALIZED (\
+             SELECT seq, site, provider, route, until_at, reason, retry_after_seconds, rounds, \
+                    recorded_at, {case_expr} AS violation \
+             FROM provider_cooldowns \
+             ORDER BY seq DESC \
+             LIMIT 1\
+         ) \
+         SELECT p.seq, p.kind, p.probe, p.lift, p.run_id, p.effect_id, p.site, p.rounds, \
+                p.provider, p.route, p.cleared_through_seq, p.started_at, p.start_seq, \
+                p.answered_at, b.seq, b.site, b.provider, b.route, b.until_at, b.reason, \
+                b.retry_after_seconds, b.rounds, b.recorded_at, b.violation \
+         FROM provider_lift_probes AS p \
+         LEFT JOIN bound AS b ON 1 = 1 \
+         ORDER BY p.seq"
     )
 }
 
@@ -292,6 +331,13 @@ pub(super) fn cooldown_candidates_sql(stored: Stored) -> &'static str {
     } else {
         &schemas.cooldown_v4_sql
     }
+}
+
+/// The single `SELECT` that reads `provider_lift_probes` in `seq` order along
+/// with the highest-`seq` `provider_cooldowns` row judged by the canonical v7
+/// `CASE` in the same statement and snapshot (fix round 0106c1r6, A1).
+pub(crate) fn probes_sql() -> &'static str {
+    &canonical().probes_v8_sql
 }
 
 /// Read column `idx` as a UTF-8 `String` strictly by SQLite TEXT storage class,
@@ -572,9 +618,9 @@ pub(crate) fn read_times<const N: usize>(
     Ok(out.try_into().expect("pushed N time columns"))
 }
 
-fn decode_candidate_row(row: &Row<'_>) -> Result<(i64, Cooldown), StoreError> {
-    let seq = read_i64(row, 0).expect("provider_cooldowns.seq is INTEGER PRIMARY KEY");
-    if let Some(constraint) = read_opt_text(row, 9).flatten() {
+fn decode_cooldown_at(row: &Row<'_>, base: usize) -> Result<(i64, Cooldown), StoreError> {
+    let seq = read_i64(row, base).expect("provider_cooldowns.seq is INTEGER PRIMARY KEY");
+    if let Some(constraint) = read_opt_text(row, base + 9).flatten() {
         return Err(
             QueueRefusal::TableConstraint(Box::new(TableConstraintViolation {
                 table: COOLDOWN_TABLE,
@@ -589,12 +635,14 @@ fn decode_candidate_row(row: &Row<'_>) -> Result<(i64, Cooldown), StoreError> {
     }
     let row_err = || StoreError::from(QueueRefusal::CooldownRow { seq });
     let time_err = || StoreError::from(QueueRefusal::CooldownTime { seq });
-    let [site, provider, route, reason] = read_texts(row, [1, 2, 3, 5], row_err)?;
-    let [until_at, recorded_at] = read_times(row, [4, 8], time_err)?;
-    let retry_after_seconds = read_opt_i64(row, 6)
+    let [site, provider, route, reason] =
+        read_texts(row, [base + 1, base + 2, base + 3, base + 5], row_err)?;
+    let [until_at, recorded_at] = read_times(row, [base + 4, base + 8], time_err)?;
+    let retry_after_seconds = read_opt_i64(row, base + 6)
         .expect("SQLite verified retry_after_seconds is NULL or positive integer")
         .map(|seconds| seconds as u64);
-    let rounds = read_i64(row, 7).expect("SQLite verified rounds is a positive integer") as u64;
+    let rounds =
+        read_i64(row, base + 7).expect("SQLite verified rounds is a positive integer") as u64;
     Ok((
         seq,
         Cooldown {
@@ -611,6 +659,32 @@ fn decode_candidate_row(row: &Row<'_>) -> Result<(i64, Cooldown), StoreError> {
     ))
 }
 
+/// Decode the joined `bound` cool-down row starting at column `base` of
+/// [`probes_sql`], returning `0` when `provider_cooldowns` is empty and
+/// refusing by name if the highest-`seq` row violates any constraint or fails
+/// to decode (fix round 0106c1r6, A1).
+pub(crate) fn decode_bound_seq(row: &Row<'_>, base: usize) -> Result<i64, StoreError> {
+    if matches!(row.get_ref(base), Ok(ValueRef::Null)) {
+        return Ok(0);
+    }
+    let (seq, _) = decode_cooldown_at(row, base)?;
+    Ok(seq)
+}
+
+/// Read `MAX(seq)` from `provider_cooldowns` (`0` when empty), judging the
+/// highest-`seq` row with the canonical v7 `CASE` and decoder in the same
+/// statement and snapshot (fix round 0106c1r6, A1).
+pub(crate) fn judged_max_cooldown_seq(conn: &Connection) -> Result<i64, StoreError> {
+    let mut statement = conn.prepare(&canonical().cooldown_max_seq_v7_sql)?;
+    let bound = statement
+        .query_row([], |row| Ok(decode_cooldown_at(row, 0)))
+        .optional()?;
+    match bound {
+        None => Ok(0),
+        Some(decoded) => Ok(decoded?.0),
+    }
+}
+
 /// Read every candidate cool-down row at `now`, judging `provider_cooldowns`'s
 /// NOT NULL, DDL CHECK and foreign key constraints in the same statement and
 /// decoding each row with its `seq`.
@@ -620,7 +694,7 @@ pub(super) fn read_cooldown_candidates(
     stored: Stored,
 ) -> Result<Vec<(i64, Cooldown)>, StoreError> {
     let mut statement = conn.prepare(cooldown_candidates_sql(stored))?;
-    let rows = statement.query_map([now], |row| Ok(decode_candidate_row(row)))?;
+    let rows = statement.query_map([now], |row| Ok(decode_cooldown_at(row, 0)))?;
     let mut out = Vec::new();
     for row in rows {
         out.push(row??);

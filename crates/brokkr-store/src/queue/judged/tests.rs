@@ -526,7 +526,23 @@ fn malformed_cooldown_candidates_and_seq_zero_refuse_even_when_covered() {
                  PRAGMA ignore_check_constraints = OFF; PRAGMA foreign_keys = ON;"
             ))
             .unwrap();
-        let start = store
+        let expected_seq = if label == "seq_zero" { 0 } else { 1 };
+        let matches_err = |e: &StoreError| match expected_constraint {
+            Some(name) => matches!(
+                e,
+                StoreError::Queue(QueueRefusal::TableConstraint(v))
+                    if v.table == COOLDOWN_TABLE
+                        && v.constraint == name
+                        && v.seq == Some(expected_seq)
+            ),
+            None => matches!(
+                e,
+                StoreError::Queue(QueueRefusal::CooldownRow { seq }) if *seq == expected_seq
+            ),
+        };
+        // A1: start_probe judges the highest-seq cool-down row too, so it refuses
+        // before recording a snapshot over the malformed row.
+        let start_err = store
             .start_probe(
                 &ProbeStart {
                     probe: "p-1",
@@ -540,23 +556,31 @@ fn malformed_cooldown_candidates_and_seq_zero_refuse_even_when_covered() {
                 },
                 at(5),
             )
+            .unwrap_err();
+        assert!(matches_err(&start_err), "{label}: {start_err:?}");
+        // Plant the covering start + answer directly so every in-force reader is
+        // still tested against a covered malformed candidate.
+        let start_seq: i64 = store
+            .conn
+            .query_row(
+                "INSERT INTO provider_lift_probes
+                    (kind, probe, run_id, effect_id, site, rounds, provider, route,
+                     cleared_through_seq, started_at)
+                 VALUES ('start', 'p-1', 'run-a', 'eff', '', 1, 'claude', 'first', ?1, ?2)
+                 RETURNING seq",
+                params![expected_seq.max(0), at(5).unix_timestamp()],
+                |r| r.get(0),
+            )
             .unwrap();
-        store.answer_probe(start.id, at(10)).unwrap();
-
-        let expected_seq = if label == "seq_zero" { 0 } else { 1 };
-        assert_in_force_readers_refuse(&mut store, at(60), false, |e| match expected_constraint {
-            Some(name) => matches!(
-                e,
-                StoreError::Queue(QueueRefusal::TableConstraint(v))
-                    if v.table == COOLDOWN_TABLE
-                        && v.constraint == name
-                        && v.seq == Some(expected_seq)
-            ),
-            None => matches!(
-                e,
-                StoreError::Queue(QueueRefusal::CooldownRow { seq }) if *seq == expected_seq
-            ),
-        });
+        store
+            .conn
+            .execute(
+                "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
+                 VALUES ('answer', ?1, ?2)",
+                params![start_seq, at(10).unix_timestamp()],
+            )
+            .unwrap();
+        assert_in_force_readers_refuse(&mut store, at(60), false, matches_err);
     }
 }
 
@@ -1186,4 +1210,141 @@ fn duplicate_open_refuses_non_integer_lift_and_start_seq_keys_by_name() {
         ),
         "expected LiftProbeRow for BLOB start_seq, got {err2:?}"
     );
+}
+
+/// Fix round 0106c1r6, A1: an invalid expired cool-down row planted above a
+/// live row cannot widen the snapshot bound (`PROBES_SQL` or `start_probe_in`).
+/// Every reader (`cooldowns_in_force`, `cooldown`, `hold_probe`, `append_clear`,
+/// `unconsumed_lifts`, `answer_probe`, and `start_probe`) refuses by name on
+/// the planted row's `seq`.
+#[test]
+fn invalid_expired_max_cooldown_row_refuses_snapshot_bound_and_start_probe() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    planted_run(&store, "run-a");
+    append_cooling(&mut store, "run-a", "claude", "first", at(3600), "live");
+
+    // Exact A1 repro: expired cool-down at seq 1000 breaking FK runs, FK events,
+    // reason_named, and rounds_whole, plus a start with cleared_through_seq 999
+    // and its answer.
+    store
+        .conn
+        .execute_batch(
+            "PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;
+             INSERT INTO provider_cooldowns
+                (seq, run_id, event_seq, site, provider, route, until_at, reason,
+                 retry_after_seconds, rounds, recorded_at)
+             VALUES (1000, 'ghost', 99, '', 'claude', 'first', 2, '', NULL, 0, 1);
+             PRAGMA ignore_check_constraints = OFF; PRAGMA foreign_keys = ON;",
+        )
+        .unwrap();
+
+    let is_bound_refusal = |e: &StoreError| {
+        matches!(
+            e,
+            StoreError::Queue(QueueRefusal::TableConstraint(v))
+                if v.table == COOLDOWN_TABLE
+                    && v.constraint == "reason_named"
+                    && v.seq == Some(1000)
+        )
+    };
+
+    // Even before any probe row exists, start_probe_in refuses the unjudged bound.
+    let start_err = store
+        .start_probe(
+            &ProbeStart {
+                probe: "p-live",
+                lift: None,
+                run_id: "run-a",
+                effect_id: "eff",
+                site: "",
+                rounds: 1,
+                provider: "claude",
+                route: "first",
+            },
+            at(5),
+        )
+        .unwrap_err();
+    assert!(is_bound_refusal(&start_err), "{start_err:?}");
+
+    // Plant the repro start (cleared_through_seq 999) and its answer directly.
+    let start_seq: i64 = store
+        .conn
+        .query_row(
+            "INSERT INTO provider_lift_probes
+                (kind, probe, run_id, effect_id, site, rounds, provider, route,
+                 cleared_through_seq, started_at)
+             VALUES ('start', 'p-repro', 'run-a', 'eff', '', 1, 'claude', 'first', 999, ?1)
+             RETURNING seq",
+            [at(5).unix_timestamp()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
+             VALUES ('answer', ?1, ?2)",
+            params![start_seq, at(10).unix_timestamp()],
+        )
+        .unwrap();
+
+    assert_in_force_readers_refuse(&mut store, at(60), true, is_bound_refusal);
+    assert!(is_bound_refusal(
+        &store
+            .answer_probe(ProbeStartId(start_seq), at(20))
+            .unwrap_err()
+    ));
+}
+
+/// Fix round 0106c1r6, A1: a valid history whose highest cool-down row has
+/// already expired still bounds `start_probe_in` and clears earlier live rows
+/// when answered, exactly as before.
+#[test]
+fn valid_expired_highest_cooldown_still_bounds_and_clears() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    planted_run(&store, "run-a");
+    planted_run(&store, "run-b");
+    append_cooling(&mut store, "run-a", "claude", "first", at(3600), "live");
+    // A second valid cool-down on another route that is already expired at at(60).
+    let expired_until = at(10);
+    let expired_event = store
+        .append_next("run-b", EventType::EffectFailed, json!({}), None, None)
+        .unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO provider_cooldowns
+                (run_id, event_seq, site, provider, route, until_at, reason,
+                 retry_after_seconds, rounds, recorded_at)
+             VALUES ('run-b', ?1, '', 'codex', 'other', ?2, 'valid expired', NULL, 1, ?3)",
+            params![
+                expired_event.seq as i64,
+                expired_until.unix_timestamp(),
+                at(0).unix_timestamp()
+            ],
+        )
+        .unwrap();
+
+    let started = store
+        .start_probe(
+            &ProbeStart {
+                probe: "p-valid-exp",
+                lift: None,
+                run_id: "run-a",
+                effect_id: "eff",
+                site: "",
+                rounds: 1,
+                provider: "claude",
+                route: "first",
+            },
+            at(20),
+        )
+        .unwrap();
+    assert_eq!(started.cleared_through_seq, 2);
+    store.answer_probe(started.id, at(30)).unwrap();
+
+    assert!(store.cooldowns_in_force(at(60)).unwrap().is_empty());
+    assert!(store.cooldown("claude", "first", at(60)).unwrap().is_none());
 }

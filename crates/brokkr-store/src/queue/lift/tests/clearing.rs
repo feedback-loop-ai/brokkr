@@ -534,11 +534,36 @@ fn an_unreadable_cooldown_row_refuses_even_when_an_answered_probe_covers_it() {
         )
         .unwrap();
 
-    let start = store
+    let start_err = store
         .start_probe(&probe("p-1", "run-a", "claude", "first", 1), at(5))
+        .unwrap_err();
+    assert!(
+        matches!(
+            start_err,
+            StoreError::Queue(QueueRefusal::CooldownTime { seq: 1 })
+        ),
+        "start_probe must refuse an unreadable bound row: {start_err:?}"
+    );
+    let start_seq: i64 = store
+        .conn
+        .query_row(
+            "INSERT INTO provider_lift_probes
+                (kind, probe, run_id, effect_id, site, rounds, provider, route,
+                 cleared_through_seq, started_at)
+             VALUES ('start', 'p-1', 'run-a', 'eff', '', 1, 'claude', 'first', 1, ?1)
+             RETURNING seq",
+            [at(5).unix_timestamp()],
+            |r| r.get(0),
+        )
         .unwrap();
-    assert_eq!(start.cleared_through_seq, 1);
-    store.answer_probe(start.id, at(10)).unwrap();
+    store
+        .conn
+        .execute(
+            "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
+             VALUES ('answer', ?1, ?2)",
+            rusqlite::params![start_seq, at(10).unix_timestamp()],
+        )
+        .unwrap();
 
     let hold = ProbeHold {
         run_id: "run-a",
@@ -608,7 +633,7 @@ fn the_in_force_clearing_computes_cutoffs_once_per_route() {
         .conn
         .prepare(&format!(
             "EXPLAIN QUERY PLAN {}",
-            super::super::probe::PROBES_SQL
+            crate::queue::judged::probes_sql()
         ))
         .unwrap()
         .query_map([], |row| row.get(3))
@@ -618,13 +643,15 @@ fn the_in_force_clearing_computes_cutoffs_once_per_route() {
     assert!(
         probes_plan
             .iter()
-            .any(|step| step == "SCAN provider_lift_probes"),
+            .any(|step| step == "SCAN p" || step == "SCAN provider_lift_probes AS p"),
         "expected single probe table scan, got {probes_plan:?}"
     );
     assert!(
-        probes_plan
-            .iter()
-            .all(|step| !step.contains("CORRELATED") && !step.contains("TEMP B-TREE")),
-        "expected no correlated subquery or temp b-tree, got {probes_plan:?}"
+        probes_plan.iter().any(|step| step == "MATERIALIZE bound"),
+        "expected bound CTE materialized once, got {probes_plan:?}"
+    );
+    assert!(
+        probes_plan.iter().all(|step| !step.contains("TEMP B-TREE")),
+        "expected no temp b-tree, got {probes_plan:?}"
     );
 }
