@@ -7,8 +7,8 @@ use serde_json::json;
 use time::OffsetDateTime;
 
 use super::{
-    canonical, read_table_objects, COOLDOWN_CHECKS_V4, COOLDOWN_CHECKS_V7, LIFT_CHECKS,
-    PROBE_CHECKS,
+    canonical, read_table_objects, COOLDOWN_CHECKS_V4, COOLDOWN_CHECKS_V7, COOLDOWN_NOT_NULLS,
+    LIFT_CHECKS, LIFT_NOT_NULLS, PROBE_CHECKS, PROBE_NOT_NULLS,
 };
 use crate::queue::lift::{LIFT_PROBE_TABLE, LIFT_TABLE, MIGRATION_QUEUE_V8};
 use crate::queue::storage::{COOLDOWN_TABLE, MIGRATION_QUEUE_V4, MIGRATION_QUEUE_V7};
@@ -1637,5 +1637,91 @@ fn schema_object_kind_parses_exhaustively_and_sql_filter_excludes_views() {
     assert!(
         objs.is_empty(),
         "views must be excluded by SQL filter: {objs:?}"
+    );
+}
+
+/// Fix round 0106c1r6 (rulings 2 and 9): pin every `NotNullColumn` and
+/// `ForeignKeyParent` variant's `Display` name and hold `COOLDOWN_NOT_NULLS`,
+/// `LIFT_NOT_NULLS`, `PROBE_NOT_NULLS`, and `ForeignKeyParent` to the live
+/// canonical v8 DDL via SQLite's `PRAGMA table_info` and `PRAGMA foreign_key_list`.
+#[test]
+fn ddl_not_null_columns_and_foreign_key_parents_are_pinned_to_the_migrations() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(&dir.path().join("forge.db")).unwrap();
+
+    let not_null_cols = |table: &str| -> Vec<String> {
+        let mut stmt = store
+            .conn
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .unwrap();
+        stmt.query_map([], |row| {
+            let name: String = row.get(1)?;
+            let notnull: i64 = row.get(3)?;
+            Ok((name, notnull))
+        })
+        .unwrap()
+        .map(Result::unwrap)
+        .filter(|(_, notnull)| *notnull == 1)
+        .map(|(name, _)| name)
+        .collect()
+    };
+
+    assert_eq!(
+        not_null_cols(COOLDOWN_TABLE),
+        COOLDOWN_NOT_NULLS
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        not_null_cols(LIFT_TABLE),
+        LIFT_NOT_NULLS
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(
+        not_null_cols(LIFT_PROBE_TABLE),
+        PROBE_NOT_NULLS
+            .iter()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    );
+
+    let fk_parents = |table: &str| -> std::collections::BTreeSet<String> {
+        let mut stmt = store
+            .conn
+            .prepare(&format!("PRAGMA foreign_key_list({table})"))
+            .unwrap();
+        stmt.query_map([], |row| row.get::<_, String>(2))
+            .unwrap()
+            .map(Result::unwrap)
+            .collect()
+    };
+
+    assert_eq!(
+        fk_parents(COOLDOWN_TABLE),
+        [ForeignKeyParent::Runs, ForeignKeyParent::Events]
+            .into_iter()
+            .map(|p| p.to_string())
+            .collect()
+    );
+    assert_eq!(
+        fk_parents(LIFT_TABLE),
+        [ForeignKeyParent::Runs]
+            .into_iter()
+            .map(|p| p.to_string())
+            .collect()
+    );
+    assert_eq!(
+        fk_parents(LIFT_PROBE_TABLE),
+        [
+            ForeignKeyParent::Runs,
+            ForeignKeyParent::ProviderLifts,
+            ForeignKeyParent::ProviderLiftProbes,
+        ]
+        .into_iter()
+        .map(|p| p.to_string())
+        .collect()
     );
 }

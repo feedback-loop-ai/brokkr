@@ -22,7 +22,7 @@ pub enum SchemaObjectKind {
 
 impl SchemaObjectKind {
     /// The `sqlite_schema.type` word this kind names.
-    pub const fn as_str(self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
             Self::Table => "table",
             Self::Index => "index",
@@ -72,46 +72,43 @@ impl std::fmt::Display for QueueSchemaDrift {
 
 /// A `NOT NULL` column on a judged queue table (decision 0071 ruling 3,
 /// decision 0106 slice 0106c1, #1035).
-#[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NotNullColumn {
-    RunId = 0,
-    EventSeq = 1,
-    Site = 2,
-    Provider = 3,
-    Route = 4,
-    UntilAt = 5,
-    Reason = 6,
-    Rounds = 7,
-    RecordedAt = 8,
-    CommandId = 9,
-    EffectId = 10,
-    Probe = 11,
-    Operator = 12,
-    Kind = 13,
+    RunId,
+    EventSeq,
+    Site,
+    Provider,
+    Route,
+    UntilAt,
+    Reason,
+    Rounds,
+    RecordedAt,
+    CommandId,
+    EffectId,
+    Probe,
+    Operator,
+    Kind,
 }
 
 impl NotNullColumn {
-    const NAMES: [&'static str; 14] = [
-        "run_id",
-        "event_seq",
-        "site",
-        "provider",
-        "route",
-        "until_at",
-        "reason",
-        "rounds",
-        "recorded_at",
-        "command_id",
-        "effect_id",
-        "probe",
-        "operator",
-        "kind",
-    ];
-
     /// The column's SQL name in the canonical schema.
-    pub const fn as_str(self) -> &'static str {
-        Self::NAMES[self as usize]
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::RunId => "run_id",
+            Self::EventSeq => "event_seq",
+            Self::Site => "site",
+            Self::Provider => "provider",
+            Self::Route => "route",
+            Self::UntilAt => "until_at",
+            Self::Reason => "reason",
+            Self::Rounds => "rounds",
+            Self::RecordedAt => "recorded_at",
+            Self::CommandId => "command_id",
+            Self::EffectId => "effect_id",
+            Self::Probe => "probe",
+            Self::Operator => "operator",
+            Self::Kind => "kind",
+        }
     }
 }
 
@@ -121,98 +118,77 @@ impl std::fmt::Display for NotNullColumn {
     }
 }
 
-/// A named `CHECK` constraint from the canonical DDL of `provider_cooldowns`,
-/// `provider_lifts`, or `provider_lift_probes` (decision 0071 ruling 3,
-/// decision 0106 slice 0106c1, #1035).
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SchemaCheck {
-    ProviderNamed = 0,
-    RouteNamed = 1,
-    UntilIsSeconds = 2,
-    ReasonNamed = 3,
-    RetryAfterPositive = 4,
-    RoundsWhole = 5,
-    RecordedIsSeconds = 6,
-    UntilAfterRecord = 7,
-    MaxPositive = 8,
-    HeldNamesItsMaximum = 9,
-    LiftSeqPositive = 10,
-    LiftCommandNamed = 11,
-    LiftRunNamed = 12,
-    LiftEffectNamed = 13,
-    LiftSiteIsText = 14,
-    LiftRoundsWhole = 15,
-    LiftProbeNamed = 16,
-    LiftProviderNamed = 17,
-    LiftRouteNamed = 18,
-    LiftUntilIsSeconds = 19,
-    LiftOperatorNamed = 20,
-    LiftReasonNamed = 21,
-    LiftRecordedIsSeconds = 22,
-    LiftProbeSeqPositive = 23,
-    LiftProbeKindNamed = 24,
-    LiftProbeTokenNamed = 25,
-    LiftProbeLiftWhole = 26,
-    LiftProbeRunNamed = 27,
-    LiftProbeEffectNamed = 28,
-    LiftProbeSiteIsText = 29,
-    LiftProbeRoundsWhole = 30,
-    LiftProbeProviderNamed = 31,
-    LiftProbeRouteNamed = 32,
-    LiftProbeClearedWhole = 33,
-    LiftProbeStartedIsSeconds = 34,
-    LiftProbeStartSeqWhole = 35,
-    LiftProbeAnsweredIsSeconds = 36,
-    LiftProbeAnswerAfterStart = 37,
-    LiftProbeColumnsMatchKind = 38,
+/// Define [`SchemaCheck`] with each variant paired directly with its canonical
+/// SQL `CONSTRAINT` name in one table, so reordering or adding a variant cannot
+/// drift from its name while [`SchemaCheck::as_str`] stays within decision 0071
+/// ruling 4's cyclomatic-complexity ceiling of 15 (a 39-arm `match` would be
+/// CC 40).
+macro_rules! define_schema_checks {
+    ($($(#[$meta:meta])* $variant:ident => $name:literal),+ $(,)?) => {
+        /// A named `CHECK` constraint from the canonical DDL of `provider_cooldowns`,
+        /// `provider_lifts`, or `provider_lift_probes` (decision 0071 ruling 3,
+        /// decision 0106 slice 0106c1, #1035).
+        #[repr(u8)]
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        pub enum SchemaCheck {
+            $($(#[$meta])* $variant),+
+        }
+
+        impl SchemaCheck {
+            const NAMES: &'static [&'static str] = &[$($name),+];
+        }
+    };
+}
+
+define_schema_checks! {
+    ProviderNamed => "provider_named",
+    RouteNamed => "route_named",
+    UntilIsSeconds => "until_is_seconds",
+    ReasonNamed => "reason_named",
+    RetryAfterPositive => "retry_after_positive",
+    RoundsWhole => "rounds_whole",
+    RecordedIsSeconds => "recorded_is_seconds",
+    UntilAfterRecord => "until_after_record",
+    MaxPositive => "max_positive",
+    HeldNamesItsMaximum => "held_names_its_maximum",
+    LiftSeqPositive => "lift_seq_positive",
+    LiftCommandNamed => "lift_command_named",
+    LiftRunNamed => "lift_run_named",
+    LiftEffectNamed => "lift_effect_named",
+    LiftSiteIsText => "lift_site_is_text",
+    LiftRoundsWhole => "lift_rounds_whole",
+    LiftProbeNamed => "lift_probe_named",
+    LiftProviderNamed => "lift_provider_named",
+    LiftRouteNamed => "lift_route_named",
+    LiftUntilIsSeconds => "lift_until_is_seconds",
+    LiftOperatorNamed => "lift_operator_named",
+    LiftReasonNamed => "lift_reason_named",
+    LiftRecordedIsSeconds => "lift_recorded_is_seconds",
+    LiftProbeSeqPositive => "lift_probe_seq_positive",
+    LiftProbeKindNamed => "lift_probe_kind_named",
+    LiftProbeTokenNamed => "lift_probe_token_named",
+    LiftProbeLiftWhole => "lift_probe_lift_whole",
+    LiftProbeRunNamed => "lift_probe_run_named",
+    LiftProbeEffectNamed => "lift_probe_effect_named",
+    LiftProbeSiteIsText => "lift_probe_site_is_text",
+    LiftProbeRoundsWhole => "lift_probe_rounds_whole",
+    LiftProbeProviderNamed => "lift_probe_provider_named",
+    LiftProbeRouteNamed => "lift_probe_route_named",
+    LiftProbeClearedWhole => "lift_probe_cleared_whole",
+    LiftProbeStartedIsSeconds => "lift_probe_started_is_seconds",
+    LiftProbeStartSeqWhole => "lift_probe_start_seq_whole",
+    LiftProbeAnsweredIsSeconds => "lift_probe_answered_is_seconds",
+    LiftProbeAnswerAfterStart => "lift_probe_answer_after_start",
+    LiftProbeColumnsMatchKind => "lift_probe_columns_match_kind",
 }
 
 impl SchemaCheck {
-    const NAMES: [&'static str; 39] = [
-        "provider_named",
-        "route_named",
-        "until_is_seconds",
-        "reason_named",
-        "retry_after_positive",
-        "rounds_whole",
-        "recorded_is_seconds",
-        "until_after_record",
-        "max_positive",
-        "held_names_its_maximum",
-        "lift_seq_positive",
-        "lift_command_named",
-        "lift_run_named",
-        "lift_effect_named",
-        "lift_site_is_text",
-        "lift_rounds_whole",
-        "lift_probe_named",
-        "lift_provider_named",
-        "lift_route_named",
-        "lift_until_is_seconds",
-        "lift_operator_named",
-        "lift_reason_named",
-        "lift_recorded_is_seconds",
-        "lift_probe_seq_positive",
-        "lift_probe_kind_named",
-        "lift_probe_token_named",
-        "lift_probe_lift_whole",
-        "lift_probe_run_named",
-        "lift_probe_effect_named",
-        "lift_probe_site_is_text",
-        "lift_probe_rounds_whole",
-        "lift_probe_provider_named",
-        "lift_probe_route_named",
-        "lift_probe_cleared_whole",
-        "lift_probe_started_is_seconds",
-        "lift_probe_start_seq_whole",
-        "lift_probe_answered_is_seconds",
-        "lift_probe_answer_after_start",
-        "lift_probe_columns_match_kind",
-    ];
-
     /// The `CONSTRAINT <name>` identifier in the canonical DDL.
-    pub const fn as_str(self) -> &'static str {
+    ///
+    /// Indexed into the paired table emitted by `define_schema_checks!` to keep
+    /// cyclomatic complexity at 1 (decision 0071 ruling 4 caps new functions at
+    /// 15, which a 39-arm `match` would exceed).
+    pub(crate) const fn as_str(self) -> &'static str {
         Self::NAMES[self as usize]
     }
 }
@@ -226,21 +202,23 @@ impl std::fmt::Display for SchemaCheck {
 /// A parent table referenced by a canonical `FOREIGN KEY` constraint on a
 /// judged queue table (decision 0071 ruling 3, decision 0106 slice 0106c1,
 /// #1035).
-#[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ForeignKeyParent {
-    Runs = 0,
-    Events = 1,
-    ProviderLifts = 2,
-    ProviderLiftProbes = 3,
+    Runs,
+    Events,
+    ProviderLifts,
+    ProviderLiftProbes,
 }
 
 impl ForeignKeyParent {
-    const NAMES: [&'static str; 4] = ["runs", "events", "provider_lifts", "provider_lift_probes"];
-
     /// The parent table's SQL name.
-    pub const fn as_str(self) -> &'static str {
-        Self::NAMES[self as usize]
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Runs => "runs",
+            Self::Events => "events",
+            Self::ProviderLifts => "provider_lifts",
+            Self::ProviderLiftProbes => "provider_lift_probes",
+        }
     }
 }
 
