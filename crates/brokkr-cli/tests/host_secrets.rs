@@ -42,6 +42,39 @@ impl HostSecretsFixture {
         self.repo.join(".brokkr/state/secrets.env")
     }
 
+    fn run_in(&self, cwd: &Path, args: &[&str]) -> Output {
+        crate::built::brokkr(args)
+            .current_dir(cwd)
+            .env("XDG_CONFIG_HOME", &self.xdg)
+            .env("HOME", &self.home)
+            .env("TMPDIR", self.dir.path())
+            .output()
+            .unwrap()
+    }
+
+    fn export_journal(&self, cwd: &Path, db: &Path, run_id: &str) -> Vec<u8> {
+        let export_dir = self.dir.path().join("export");
+        let out = self.run_in(
+            cwd,
+            &[
+                "journal",
+                "export",
+                "--run",
+                run_id,
+                "--db",
+                db.to_str().unwrap(),
+                "--out",
+                export_dir.to_str().unwrap(),
+            ],
+        );
+        assert!(
+            out.status.success(),
+            "export failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        std::fs::read(export_dir.join(format!("{run_id}.ndjson"))).unwrap()
+    }
+
     fn run_cli(&self, args: &[&str], stdin_data: Option<&str>) -> Output {
         let mut cmd = crate::built::brokkr(args);
         cmd.current_dir(&self.repo)
@@ -380,21 +413,18 @@ fn host_store_wider_than_0600_is_refused_naming_its_path() {
 #[test]
 fn host_store_journal_invariant_masks_all_listed_encodings() {
     let fx = HostSecretsFixture::new();
-    // Use a separate library directory so .brokkr/state/secrets.env does not exist.
     let lib = fx.dir.path().join("lib");
     let workdir = fx.dir.path().join("work");
     std::fs::create_dir_all(&lib).unwrap();
     std::fs::create_dir_all(&workdir).unwrap();
     init_git_repo(&workdir);
 
-    // Put the secret in the HOST store via `system secrets set --host`.
     fx.run_ok(
         &["system", "secrets", "set", "API_TOKEN", "--host"],
         Some(&format!("{FAKE_SECRET}\n")),
     );
     assert!(!workdir.join(".forge/secrets.env").exists());
 
-    // Write every listed encoding into needles.txt for the leaky seat script.
     let mut needles = Vec::new();
     for (_, encode) in brokkr_protocol::secret::NEEDLE_ENCODINGS {
         needles.extend_from_slice(&encode(FAKE_SECRET.as_bytes()));
@@ -411,33 +441,27 @@ mkdir -p "$(dirname "$result_path")"
 printf '{"result":"complete","notes":"argv=%s env=%s leaks=%s"}\n' "$1" "$API_TOKEN" "$(tr '\n' ' ' < needles.txt)" > "$result_path"
 "#;
     let (bundle, db) = write_exec_bundle(&lib, script, &["API_TOKEN"]);
-
-    // Run WITHOUT --secrets-file so the run resolves to the host store.
-    let mut cmd = crate::built::brokkr([
-        "run",
-        "--bundle",
-        bundle.to_str().unwrap(),
-        "--feature",
-        "host-store-0012-proof",
-        "--db",
-        db.to_str().unwrap(),
-        "--repo",
-        workdir.to_str().unwrap(),
-        "--no-view",
-    ]);
-    let out = cmd
-        .current_dir(&lib)
-        .env("XDG_CONFIG_HOME", &fx.xdg)
-        .env("HOME", &fx.home)
-        .env("TMPDIR", fx.dir.path())
-        .output()
-        .unwrap();
-    let stdout = String::from_utf8_lossy(&out.stdout);
+    let out = fx.run_in(
+        &lib,
+        &[
+            "run",
+            "--bundle",
+            bundle.to_str().unwrap(),
+            "--feature",
+            "host-store-0012-proof",
+            "--db",
+            db.to_str().unwrap(),
+            "--repo",
+            workdir.to_str().unwrap(),
+            "--no-view",
+        ],
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success(),
-        "run failed (code {:?})\nstdout: {stdout}\nstderr: {stderr}",
-        out.status.code()
+        "run failed (code {:?})\nstdout: {}\nstderr: {stderr}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stdout)
     );
     let run_id = stderr
         .lines()
@@ -446,30 +470,7 @@ printf '{"result":"complete","notes":"argv=%s env=%s leaks=%s"}\n' "$1" "$API_TO
         .trim()
         .to_string();
 
-    let export_dir = fx.dir.path().join("export");
-    let mut exp = crate::built::brokkr([
-        "journal",
-        "export",
-        "--run",
-        &run_id,
-        "--db",
-        db.to_str().unwrap(),
-        "--out",
-        export_dir.to_str().unwrap(),
-    ]);
-    let exp_out = exp
-        .current_dir(&lib)
-        .env("XDG_CONFIG_HOME", &fx.xdg)
-        .env("HOME", &fx.home)
-        .output()
-        .unwrap();
-    assert!(
-        exp_out.status.success(),
-        "export failed: {}",
-        String::from_utf8_lossy(&exp_out.stderr)
-    );
-
-    let journal = std::fs::read(export_dir.join(format!("{run_id}.ndjson"))).unwrap();
+    let journal = fx.export_journal(&lib, &db, &run_id);
     for (label, encode) in brokkr_protocol::secret::NEEDLE_ENCODINGS {
         let needle = encode(FAKE_SECRET.as_bytes());
         assert!(
@@ -507,7 +508,6 @@ fn cli_resume_refuses_when_host_store_is_created_between_start_and_resume() {
     std::fs::create_dir_all(&workdir).unwrap();
     init_git_repo(&workdir);
 
-    // Seat exits non-zero so the run parks cleanly at `work`.
     let script = "#!/bin/sh\nexit 1\n";
     let (bundle, db) = write_exec_bundle(&lib, script, &[]);
     let bundle_json = bundle.join("bundle.json");
@@ -521,25 +521,21 @@ fn cli_resume_refuses_when_host_store_is_created_between_start_and_resume() {
     ]));
     std::fs::write(&bundle_json, serde_json::to_vec(&cfg).unwrap()).unwrap();
 
-    // Start run with NO host store and NO workspace store (uses workspace default).
-    let out = crate::built::brokkr([
-        "run",
-        "--bundle",
-        bundle.to_str().unwrap(),
-        "--feature",
-        "resume-refusal-proof",
-        "--db",
-        db.to_str().unwrap(),
-        "--repo",
-        workdir.to_str().unwrap(),
-        "--no-view",
-    ])
-    .current_dir(&lib)
-    .env("XDG_CONFIG_HOME", &fx.xdg)
-    .env("HOME", &fx.home)
-    .env("TMPDIR", fx.dir.path())
-    .output()
-    .unwrap();
+    let out = fx.run_in(
+        &lib,
+        &[
+            "run",
+            "--bundle",
+            bundle.to_str().unwrap(),
+            "--feature",
+            "resume-refusal-proof",
+            "--db",
+            db.to_str().unwrap(),
+            "--repo",
+            workdir.to_str().unwrap(),
+            "--no-view",
+        ],
+    );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "expected park (2): {stderr}");
     let run_id = stderr
@@ -549,31 +545,26 @@ fn cli_resume_refuses_when_host_store_is_created_between_start_and_resume() {
         .trim()
         .to_string();
 
-    // Create the host store between start and resume.
     fx.run_ok(
         &["system", "secrets", "set", "API_TOKEN", "--host"],
         Some("fake-1461-value\n"),
     );
 
-    // Resume without --secrets-file refuses naming both places.
-    let resumed = crate::built::brokkr([
-        "resume",
-        "--run",
-        &run_id,
-        "--bundle",
-        bundle.to_str().unwrap(),
-        "--db",
-        db.to_str().unwrap(),
-        "--repo",
-        workdir.to_str().unwrap(),
-        "--no-view",
-    ])
-    .current_dir(&lib)
-    .env("XDG_CONFIG_HOME", &fx.xdg)
-    .env("HOME", &fx.home)
-    .env("TMPDIR", fx.dir.path())
-    .output()
-    .unwrap();
+    let resumed = fx.run_in(
+        &lib,
+        &[
+            "resume",
+            "--run",
+            &run_id,
+            "--bundle",
+            bundle.to_str().unwrap(),
+            "--db",
+            db.to_str().unwrap(),
+            "--repo",
+            workdir.to_str().unwrap(),
+            "--no-view",
+        ],
+    );
     assert!(!resumed.status.success(), "resume must refuse");
     let err = String::from_utf8_lossy(&resumed.stderr);
     let started = workdir.canonicalize().unwrap().join(".forge/secrets.env");
