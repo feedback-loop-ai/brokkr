@@ -413,8 +413,9 @@ level 2).
   to mode 0700 through that verified handle with `fchmod`, while an existing
   directory's mode is never changed. When the umask makes a directory the
   keeper has just created impossible for its owner to open, no transcript is
-  kept and that directory is removed through `unlink_if_same` so nothing of the
-  attempt remains (a umask that leaves a newly created directory openable, such
+  kept and removal of that directory through `unlink_if_same` is attempted (an
+  unlink I/O error can leave the staged directory after persistence is refused;
+  a umask that leaves a newly created directory openable, such
   as 0100 leaving mode 0600, is opened, set to 0700 through the verified
   handle, and keeps the transcript); a replaced entry is left untouched
   (`KeepNotice::ReplacedDirectory`) with nothing kept. The `agy-conversations` parent is checked to be a real directory
@@ -607,3 +608,249 @@ addendum (`#1227`, decision 0075 level 2, slice 1 of 2; launch is slice 2).
 - **Not measured.** Real work-seat database and brain sizes (the 113 measured
   conversations were short lab turns); macOS; and any Antigravity CLI version
   other than 1.5.14 for rejoin.
+
+## Addendum — 2026-11-27, Antigravity CLI level 2 rejoin launch
+
+Addendum status: proposed
+
+Launching an Antigravity CLI work seat to rejoin a kept conversation with
+`--conversation <id>` extends the 2026-11-26 kept-rejoin-state addendum
+(`#1227`, decision 0075 level 2, slice 2 of 3; enabling `stream-work-site` is
+slice 3). The facts below come from the ninth measurement on Antigravity CLI
+1.5.18 (`docs/evidence/adapters/agy-cli-1-5.md`, `l2c-01` through `l2c-22`)
+and the seventh measurement on 1.5.14 (`l2-*`, `l2b-*`).
+
+- **Shared resume machinery, fail-closed target coordinates, and restore whole.**
+  `brokkr driver agy` declares `resume` offer receipt in its capabilities and
+  decides every offered conversation through the shared machinery
+  (`resume_gate`, `agy_resumes` over `Isolated::resumes`, `LaunchPlan`, `LaunchHold`,
+  `Confirmation`, `LaunchTerminal`, `originating_harness_version`, the shared
+  `version_qualifies` predicate used by `qualify`, and `agy --version` probed
+  once per invocation under the engine HOME with
+  `AGY_CLI_DISABLE_AUTO_UPDATE=true`, decision 0124). Restrictions (engine
+  HOME, login link, gate hook, MCP set, `--mode`, `--model`, `--effort`, and
+  `--settings`) are always composed fresh for the launch before any kept
+  conversation is read, matching `l2c-08`, `l2c-10`, `l2c-11`, and `l2c-17`
+  through `l2c-22`; a rejoin's launch differs from a cold launch only by the
+  restored state and `--conversation <id>`. On a rejoin, as on a cold launch,
+  the final workspace admission check (`unconfigured`) runs immediately before
+  spawning `agy`, after the restore has completed.
+  - **Root address and `persistent: true`.** An agy root's address is the kept
+    `transcript` object published on the same `harness-started` checkpoint row
+    as `root_session`: `{"kind": "agy-conversation", "locator": "<uuid>",
+    "home": "<operator HOME>/.local/state/brokkr/agy-conversations"}` — the
+    exact coordinates `eligible_offer` reads to build `owned_target`. A
+    `root_session` is recorded with `persistent: true` only when both rejoin
+    state was kept whole and that transcript address is published beside it;
+    whenever the address cannot be published (for instance, `transcript` kind
+    is undeclared or `transcript.jsonl` was not kept), rejoin state is not
+    kept and `root_session` carries `persistent: false` with a typed
+    `RejoinNotice::AddressUnavailable` notice.
+  - **Fail-closed `owned_target` verification.** The agy reader admits
+    strictly the three members the engine writes under
+    `resume_context.owned_target` (`provider_id`, `persistence_locator`,
+    `persistence_home`): any unknown member, or anything absent, null, empty,
+    of the wrong type, unreadable, or naming a `provider_id` or
+    `persistence_locator` other than the offered UUID declines cold with
+    `unverified-harness` before locking or restoring, and a canonicalized
+    `persistence_home` that differs from the operator's `agy-conversations`
+    parent declines cold with `instance-changed`.
+  - **Whole-state restore or cold decline.** Before spawn, the driver copies
+    the kept `conversation.db` and `brain/` from
+    `<operator HOME>/.local/state/brokkr/agy-conversations/<id>/rejoin/` into
+    `<engine HOME>/.gemini/antigravity-cli/conversations/<id>.db` and
+    `<engine HOME>/.gemini/antigravity-cli/brain/<id>/` with operator-only
+    modes (`0700`/`0600` through `fchmod`), reusing slice 1's bounds (128 MiB,
+    4,096 entries, 16 levels), no-symlink traversal, and
+    regular-file/directory checks. If the shape is not enabled
+    (`unsupported-resume`), boundary/hands or MCP isolation does not cover it —
+    on the agy path, because Antigravity CLI has never rejoined before and has
+    no pre-fence "as before" rejoin behaviour, a rejoin is taken only when the
+    start input carries no sealed intent at all (a driver run by hand) or when
+    the sealed isolation was built and admits the resume of agy's shape, so a
+    sealed intent the standing fence let through unbuilt declines cold before
+    the lock (`restrictions-unavailable`), the offered id is not a lowercase UUID
+    (`invalid-session-id`), `owned_target` fails as above
+    (`unverified-harness` or `instance-changed`), the installed version is
+    unreadable, `resume_context.originating_harness_version` is absent, null,
+    non-string, or empty (every `agy-conversation` root carries its
+    `harness_version`, so an absent or unreadable originating version declines
+    before locking or restoring without altering the shared reader for other
+    harnesses), `version_qualifies` fails (`unverified-harness`), bindings
+    would rewrite either confirmed-rejoin launch row form (see below), or the
+    lock is held or any kept part is absent, non-regular, linked, empty
+    (including a zero-byte `conversation.db`, which keeping also refuses with
+    `persistent: false` and a typed notice so nothing un-restorable is ever
+    recorded as rejoinable), over a bound, or unreadable (`unverified-harness`,
+    matching DSH's retained-store rule in decision 0056, with a typed
+    non-echoing `RestoreNotice` on stderr), anything partly written to the engine HOME is removed, the lock
+    is released, no `--conversation` reaches `agy`, and the seat runs cold
+    recording `launch: "cold"` and the bounded `resume_refusal` token.
+- **Same-user stated limit carried by reference.** Restoring kept state and
+  holding the advisory lock operate under the same stated limit as the
+  2026-11-24 and 2026-11-26 addenda (operator rulings of 2026-11-25 and
+  2026-11-26 on `#1227`) and share mechanisms (m1)–(m4): a process of the
+  operator's own user modifying the kept tree or engine HOME during a turn, or
+  ignoring the advisory lock, is a stated limit, not a defect to close.
+  Masking checks judge the exact `harness-started` row the hold is about to
+  publish through one shared builder (including `resume_refusal` on declined
+  offers, withholding `root_session` and `transcript` and keeping nothing
+  rejoinable when a binding would rewrite that cold row); what becomes of a
+  launch row whose own fixed words (`agy`, `cold`, or a refusal token) equal a
+  bound value is the same question across every adapter and is tracked on its
+  own (`#1242`).
+- **One turn at a time on a conversation.** Before restoring, the driver takes
+  one non-blocking exclusive advisory `flock` on
+  `<operator HOME>/.local/state/brokkr/agy-conversations/<id>/.rejoin.lock`
+  (opened with `O_NOFOLLOW | O_CLOEXEC`, mode `0600` on create, regular-file
+  verified, created only when `rejoin/` exists) and holds it across restore,
+  take-out, turn, post-turn keep, and put-back or set-aside cleanup, releasing
+  every `flock` by an explicit unlock (`LOCK_UN`) before closing the descriptor
+  on every path out via RAII drop so a forked child holding a pre-exec copy of
+  the descriptor cannot keep the lock held past the lease. A refusal that
+  depends only on the offer and the seat (the shape assessment,
+  `declared_root_session_kind`, boundary/hands or MCP isolation, the offered
+  id, `owned_target`, the installed and originating versions, and the
+  launch-row masking check) is decided before the lock is opened or created. A
+  refusal that depends on what the kept state holds (such as an empty or
+  missing database, a missing `brain/`, an unsafe entry, or an over-bound tree)
+  is decided under the conversation's lock, because only the lock makes the
+  kept state one turn's to read; it writes nothing to the engine's HOME
+  (rolling back anything partly written) and releases the lock on the way out.
+  Because `agy` does not keep concurrent rejoins apart (`l2c-14`, `l2c-15`), a
+  launch that finds the lock held declines cold (`unverified-harness` with
+  `RestoreNotice::LockHeld`).
+- **Confirmation from `init`, and a stray or unconfirmable first line is
+  stopped.** Because `agy` exits 0 with `SUCCESS` under a new conversation id
+  when given an unknown id, a malformed id, or a HOME without the database
+  (`l2c-04`, `l2c-05`, `l2c-07`), stderr warnings never decide. On a rejoin,
+  until the offered conversation's `init` has confirmed it, that confirmation
+  is the only stdout line that is read: a rejoin is confirmed only when the
+  first stdout line is a well-typed `init` row whose `conversation_id` equals
+  the offered UUID (`LaunchHold` returns `Confirmation::Resumed`). Any other
+  first line — not UTF-8, not JSON, a row of a known event that does not read
+  as its type or names `event` twice, a row of any other event, a `result`, or
+  an `init` naming another or no conversation however malformed the rest of it
+  is — leaves the launch unsettled and stops `agy` immediately at that line on
+  the same path a mismatched `init` takes, emitting no `harness-started` and
+  no `root_session`, keeping nothing, putting the set-aside `rejoin/` back at
+  the live path by one `renameat`, and ending unsettled (`lost`, no result
+  sent) through `run_seat`'s shared path. All twenty-two recorded streams of
+  the ninth measurement begin with `init`, and a shape is pinned to its
+  measured version, so this refuses nothing that was measured; a cold launch
+  folds unchanged.
+- **Crash-safe live-path invariant: no restorable older copy exists at the
+  live path once `agy` starts.** From the moment a rejoin's `agy` process is
+  started until the keep after it has published, no restorable copy of the
+  conversation's older state exists at the live `rejoin/` path. A `rejoin/` at
+  the live path is only ever put there by one `renameat` of a complete staged
+  copy (`.rejoin.next.<pid>.<seq>`), and only ever taken away by one
+  `renameat` to a non-live sibling name (`.rejoin.aside.<pid>.<seq>`) that
+  restore never reads:
+  - Before starting `agy` on a rejoin (after restoring into the engine HOME),
+    the driver renames the live `rejoin/` aside to `.rejoin.aside.<pid>.<seq>`.
+  - It puts that copy back at `rejoin/` by one `renameat` only when the rejoin
+    was never confirmed (`agy` was not started — including workspace admission
+    failing after restore or spawn failing — or exited `Unconfirmed` or
+    `Mismatch`).
+  - Once `init.conversation_id` confirms the offered UUID, put-back is
+    permanently disarmed. After a confirmed rejoin, whatever the turn's
+    outcome (passed, failed with `ERROR`/non-zero exit/malformed row, killed,
+    pin not confirmed including `model_substituted` or `model_unconfirmed`,
+    transcript address unavailable, keep failure, or masked root), the live
+    path holds either the turn's end state staged whole under slice 1's rules
+    and published by one `renameat` (with `transcript.jsonl` atomically
+    replaced), or nothing. A crash at any point leaves the live path whole or
+    empty, never torn and never old.
+  - Copies set aside under `.rejoin.aside.*` (and any rolled-back staging
+    names) are removed best-effort via `openat` + `O_NOFOLLOW` +
+    `unlink_if_same` while the lock is still held on drop, and are otherwise
+    left under those non-live names for the shared reaper of `#1323`.
+  - Wherever the tree's rules allow publishing a root after a confirmed rejoin
+    that kept nothing (any non-refused-to-start, unmasked turn whose pin was
+    not confirmed, whose transcript address was unavailable, or whose rejoin
+    keep failed), the driver publishes `root_session` with `persistent: false`
+    (and no `transcript` address) on the `launch: "resumed"` checkpoint so the
+    journal's newest root tells the truth and `eligible_offer` stops at it
+    without searching behind it. Everything a confirmed rejoin's launch row
+    carries is known before `agy` starts: the harness word, `resumed`, the
+    offered id, the kind, the observed version, and the transcript address.
+    Before the lock and the restore, the driver builds the row a confirmed
+    rejoin would have to publish in each form it can take (the root with
+    `persistent: true` and its address; the root with `persistent: false` and
+    no address) with the same builder that publishes it; if the seat's
+    bindings would rewrite any byte of either, the offer declines cold with
+    `unverified-harness`, because a root that cannot be recorded as observed
+    is not one to rejoin. No confirmed rejoin can therefore meet a masked row
+    or emit a stamped `launch: "resumed"` row without `root_session` (keeping
+    every emitted resumed row valid under frozen
+    `contracts/seat-record.v8.schema.json`).
+- **Rejoined turns count their own use only (decision 0056 ruling 9), and cold
+  folding is unchanged.** On a confirmed rejoin, `result.usage`,
+  `result.num_turns`, and `result.duration_seconds` are conversation running
+  totals (`l2c-02`, `l2c-03`, `l2c-11`, `l2c-13`), so nothing is taken from
+  them: the turn's token counts are the sum of its own `step_update` rows'
+  `usage` (adding `cache_read_tokens` back into inclusive `input_tokens`,
+  matching cold turns), and `num_turns` is omitted from the seat record
+  because `result.num_turns` counts cumulative user prompts with no
+  per-invocation delta field (while each completed `agent_response` step still
+  emits its own `seat-turn` checkpoint). Cold turns keep the pre-slice
+  `step_update` decoder that ignores `step_update.usage` (so a step row with
+  malformed `usage` does not fail a cold turn; its figures come from
+  `result.usage` as before, `l2c-01`, `l2c-10`). On a rejoin, where
+  `step_update.usage` is the only source of the turn's use, `step_update.usage`
+  is a field the fold reads, so under the fold's standing row-integrity rule an
+  unreadable or duplicate-key `step_update.usage` fails the turn with
+  `Failure::Unread(Event::StepUpdate)`, matching how `result.usage` behaves on
+  a cold turn. The `result` row is read whole as its measured type on a cold
+  turn and on a rejoin alike: a `result` whose members (including
+  `result.usage` and `result.num_turns`) do not read as that type is a
+  malformed row and fails the turn, whether or not this launch takes a figure
+  from the member. Alongside the duplicate-key row-integrity rule, every typed
+  JSON object struct read by the agy driver's own modules — the rows `agy`
+  writes on stdout on a cold turn and on a rejoin alike (`init`, `step_update`
+  and its `usage`, `result` and its `usage` and `denied_actions`), the hook
+  calls on `gate`'s stdin, any state kept on disk, and the offer coordinates in
+  `resume_context` that agy's module reads itself (`owned_target` and
+  `originating_harness_version`) — is held strictly to a JSON object at every
+  depth of the struct, so an array in the place of that object is never read
+  by position; every recorded stream writes objects, so this refuses nothing
+  measured. Likewise, every name the agy driver reads (`event`,
+  `step_update.step_type`, `step_update.state`, and `result.status`) is held
+  strictly to a JSON string, never a one-key object or any other JSON type: for
+  `event`, any non-string names no event the fold knows and is treated as any
+  other line naming none (so it never confirms a rejoin); for `step_type`,
+  `state`, and `status`, any non-string leaves the row unreadable and fails the
+  turn as an unread row of its event, on a cold turn and on a rejoin alike;
+  every recorded stream writes strings, so this refuses nothing measured. Where
+  a stdout member's absence is admitted (`init.model`, `result.num_turns`, and
+  `result.error`), an explicit `null` reads as absence and yields the same
+  verdict (so on a rejoin, a first `init` line naming the offered conversation
+  with `init.model: null` confirms the conversation and leaves the model pin
+  unconfirmed just as an omitted `model` does, and the live-path rule's "pin not
+  confirmed" case applies); by contrast, an
+  explicit `null` in the place of `step_update.usage` on a rejoin (the turn's
+  sole source of use) or in the place of a defaulted member (`result.response`,
+  `result.usage`, `result.denied_actions`, or a token count in `usage`) leaves
+  the row unreadable and fails the turn. Stated limit (`#1448`): the sealed
+  members of the start input
+  (`serving_inputs`, the sealed reach, and any other member a driver reads
+  through readers every harness shares) are written by the engine in the same
+  binary and read by shared code outside agy's modules; written as a positional
+  array they carry the same values as the object form, so the positional form
+  reaches no launch the object form does not. Holding those shared readers to
+  objects is a change across every harness and is tracked on its own as
+  `#1448`, not made here.
+- **Built, not switched on.** `docs/examples/adapters/agy.json` keeps
+  `resume.stream-work-site.status: "unsupported"` (recording the 1.5.14 and
+  1.5.18 measurements and that the launch awaits a live measurement through
+  the driver), and the engine's offer rules (`keeps_v7_rejoin`) are unchanged,
+  so no agy seat is offered a session by any shipped data.
+- **Not built in this slice.** Flipping `stream-work-site` to `supported` and
+  naming its four evidence references (slice 3, waiting on a live rejoin
+  measured through `brokkr driver agy`), an MCP isolation row for rejoin in
+  `agy.json`, opening engine offers for agy seats, holding shared start-input
+  readers to JSON objects (`#1448`), and the shared reaper of `#1323`.
+- **Not measured.** A rejoin launched through `brokkr driver agy` itself; a
+  turn killed mid-command and its rejoin on 1.5.18 (measured on 1.5.14 only in
+  the seventh measurement); the Claude slugs; and macOS.

@@ -8,8 +8,8 @@
 //!
 //! - One launch is one turn (J3): a second `init`, a second `result`, a
 //!   known row behind the `result`, a known row that does not type, one that
-//!   repeats a key the fold reads, and a line that is not UTF-8 each fail
-//!   the turn. A line that is not JSON, and one whose `event` the fold does
+//!   repeats a key the fold reads or writes an array in the place of an
+//!   object, and a line that is not UTF-8 each fail the turn. A line that is not JSON, and one whose `event` the fold does
 //!   not know, are passed over and change nothing the verdict reads (K6).
 //!   Once a fault is seen, no later row changes the verdict.
 //! - The served model is init's `model`, which repeats the slug as asked; a
@@ -18,33 +18,32 @@
 //!   only sign is the result's `denied_actions`. A denied step's own
 //!   `state` is not reliable (`ERROR` in `denied-command-default`, `DONE`
 //!   in `denied-command-accept-edits`), so it is never read for one.
-//! - The verdict is read in one order ([`AgyFold::verdict`], K2), and every
-//!   failure and refusal that follows a typed result names the first
-//!   result's status before its own words, a fault or none before it (K5,
-//!   L5).
-//! - Every word of agy's the driver's words name is masked whole through
-//!   the seat's bindings first, and only then escaped and bounded (K3).
-//! - The answer is a `SUCCESS` result's non-empty `response`, carried in
-//!   the accepting verdict (J7).
-//! - The result's `usage` is the invocation's own, in tokens with no price
-//!   and no cache-write count: one figure per invocation, from the result.
-//!   A cache read is not part of `input_tokens` (`tools-turn`: the second
-//!   step's 2,289 input beside 6,851 read), so the journal's inclusive
-//!   input adds it back, as the Claude fold does; thinking rides as
-//!   reasoning output.
-//! - A `tool` step is passed over: the checkpoint's tool observation has no
-//!   format for agy's telemetry without a contract change.
+//! - The verdict is read in one order ([`AgyFold::verdict`], K2); failures
+//!   and refusals behind a typed result name its status first (K5, L5).
+//! - Every agy word the driver names is masked whole first, then escaped and
+//!   bounded (K3). The answer is a `SUCCESS` result's non-empty `response` (J7).
+//! - Cold turn: `result.usage` is the invocation's own (tokens, no price or
+//!   cache-write); `step_update.usage` is ignored. Confirmed rejoin: tokens
+//!   come solely from `step_update.usage` (typed under K1) and `num_turns` is
+//!   omitted. Cache read adds back into inclusive input; thinking is reasoning.
 
 use std::fmt;
 
-use serde::de::{IgnoredAny, MapAccess, Visitor};
-use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
 use super::super::refusal::refusal_reason;
-use super::super::{add_usage, secret, Emitted, Step as DriverStep, EFFORT_NOT_REPORTED};
+use super::super::row::Ident;
+use super::super::stream_turn::Line;
+use super::super::{
+    add_usage, secret, Confirmation, Emitted, LaunchHold, Step as DriverStep, EFFORT_NOT_REPORTED,
+};
 use crate::PreSessionRefusal;
+
+mod wire;
+
+pub(super) use wire::{read_conversation_id, Conversation, Event, Object};
+use wire::{Ending, Init, Row, Status, Step, StepState, StepType, Tags, Usage};
 
 /// The words agy writes when it is signed out, in a result's `error` and on
 /// stderr (the record's `signed-out` turn). Only matched, on the text as agy
@@ -53,266 +52,6 @@ pub(super) const SIGNED_OUT: &str = "authentication failed or timed out";
 
 /// The most characters of a word of agy's the driver's words name.
 const NAMED: usize = 40;
-
-/// The rows of a turn: the one list of the events the fold knows.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub(super) enum Event {
-    Init,
-    StepUpdate,
-    Result,
-}
-
-impl Event {
-    /// The row, as the driver's words name it.
-    fn row(self) -> &'static str {
-        match self {
-            Event::Init => "an init row",
-            Event::StepUpdate => "a step_update row",
-            Event::Result => "a result row",
-        }
-    }
-
-    /// The row `text` holds as this event's, typed straight from the text,
-    /// or none where it does not type: a key the fold reads written twice,
-    /// at any depth, is no row (K1).
-    fn typed(self, text: &str) -> Option<Row> {
-        match self {
-            Event::Init => (serde_json::from_str(text).ok()).map(Row::Init),
-            Event::StepUpdate => {
-                (serde_json::from_str(text).ok()).map(|row: StepRow| Row::Step(row.step_update))
-            }
-            Event::Result => {
-                (serde_json::from_str(text).ok()).map(|row: ResultRow| Row::Result(row.result))
-            }
-        }
-    }
-}
-
-/// A line's top-level `event` value: one the fold knows, or any other.
-#[derive(Deserialize)]
-#[serde(untagged)]
-enum Named {
-    Known(Event),
-    Other(IgnoredAny),
-}
-
-/// The `event`s a line's object names at its top level, read from its
-/// text: the first the fold knows, and how many `event` keys it holds.
-struct Tags {
-    known: Option<Event>,
-    named: usize,
-}
-
-impl<'de> Deserialize<'de> for Tags {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Tags, D::Error> {
-        deserializer.deserialize_map(TagsVisitor)
-    }
-}
-
-struct TagsVisitor;
-
-impl<'de> Visitor<'de> for TagsVisitor {
-    type Value = Tags;
-
-    fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("an object naming an event")
-    }
-
-    fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Tags, A::Error> {
-        let mut tags = Tags {
-            known: None,
-            named: 0,
-        };
-        while let Some(key) = map.next_key::<String>()? {
-            if key != "event" {
-                map.next_value::<IgnoredAny>()?;
-                continue;
-            }
-            tags.named += 1;
-            if let Named::Known(event) = map.next_value()? {
-                tags.known.get_or_insert(event);
-            }
-        }
-        Ok(tags)
-    }
-}
-
-/// One known row of agy's stream, as far as the fold reads it.
-enum Row {
-    Init(InitRow),
-    Step(Step),
-    Result(Ending),
-}
-
-/// What the turn's `init` row said of its conversation id (#1227 W5).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Conversation {
-    /// No `init` row arrived in this turn.
-    None,
-    /// An `init` row arrived with a single lowercase-UUID string
-    /// `conversation_id` member.
-    Named(String),
-    /// An `init` row arrived whose `conversation_id` was absent, not a string,
-    /// repeated, or not a lowercase UUID.
-    Invalid,
-}
-
-/// Read `conversation_id` from an `init` line beside the fold (#1227 W5).
-/// Never fails a turn: absent, non-string, repeated, or non-UUID values each
-/// yield [`Conversation::Invalid`], leaving model confirmation and the turn's
-/// verdict identical to main.
-pub(super) fn read_conversation_id(text: &str) -> Conversation {
-    enum IdValue {
-        Text(String),
-        Other,
-    }
-    #[derive(Deserialize)]
-    #[serde(untagged)]
-    enum RawValue {
-        Text(String),
-        Other(IgnoredAny),
-    }
-    struct IdVisitor;
-    impl<'de> Visitor<'de> for IdVisitor {
-        type Value = Conversation;
-
-        fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-            formatter.write_str("an init JSON object")
-        }
-
-        fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Conversation, A::Error> {
-            let mut count = 0usize;
-            let mut first = None;
-            while let Some(key) = map.next_key::<String>()? {
-                if key != "conversation_id" {
-                    map.next_value::<IgnoredAny>()?;
-                    continue;
-                }
-                count += 1;
-                let value = match map.next_value::<RawValue>()? {
-                    RawValue::Text(id) => IdValue::Text(id),
-                    RawValue::Other(_) => IdValue::Other,
-                };
-                if count == 1 {
-                    first = Some(value);
-                }
-            }
-            match (count, first) {
-                (1, Some(IdValue::Text(id))) if brokkr_core::seat::is_agy_uuid(&id) => {
-                    Ok(Conversation::Named(id))
-                }
-                _ => Ok(Conversation::Invalid),
-            }
-        }
-    }
-    struct Wrapper(Conversation);
-    impl<'de> Deserialize<'de> for Wrapper {
-        fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-            deserializer.deserialize_map(IdVisitor).map(Wrapper)
-        }
-    }
-    serde_json::from_str::<Wrapper>(text)
-        .map(|w| w.0)
-        .unwrap_or(Conversation::Invalid)
-}
-
-#[derive(Deserialize)]
-struct InitRow {
-    init: Init,
-}
-
-#[derive(Deserialize)]
-struct StepRow {
-    step_update: Step,
-}
-
-#[derive(Deserialize)]
-struct ResultRow {
-    result: Ending,
-}
-
-#[derive(Deserialize)]
-struct Init {
-    model: Option<String>,
-}
-
-#[derive(Deserialize)]
-struct Step {
-    step_type: StepType,
-    state: StepState,
-}
-
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "snake_case")]
-enum StepType {
-    AgentResponse,
-    #[serde(other)]
-    Other,
-}
-
-#[derive(Deserialize, PartialEq, Eq)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-enum StepState {
-    Done,
-    #[serde(other)]
-    Other,
-}
-
-/// A turn's `result`. Its `status` is named; `denied_actions`, where
-/// present, is a list, and where absent is no denial, as every recorded
-/// success shows.
-#[derive(Deserialize)]
-struct Ending {
-    status: Status,
-    #[serde(default)]
-    response: String,
-    #[serde(default)]
-    usage: Usage,
-    num_turns: Option<u64>,
-    #[serde(default)]
-    denied_actions: Vec<Denied>,
-    error: Option<String>,
-}
-
-impl Ending {
-    fn signed_out(&self) -> bool {
-        (self.error.as_deref()).is_some_and(|error| error.contains(SIGNED_OUT))
-    }
-}
-
-/// A result's status: `SUCCESS`, or any other word, which is named.
-#[derive(Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
-enum Status {
-    Success,
-    #[serde(untagged)]
-    Other(String),
-}
-
-impl Status {
-    /// The status as agy wrote it.
-    fn word(&self) -> &str {
-        match self {
-            Status::Success => "SUCCESS",
-            Status::Other(word) => word,
-        }
-    }
-}
-
-#[derive(Deserialize, Default)]
-#[serde(default)]
-struct Usage {
-    input_tokens: u64,
-    output_tokens: u64,
-    thinking_tokens: u64,
-    cache_read_tokens: u64,
-}
-
-#[derive(Deserialize)]
-struct Denied {
-    action: String,
-}
 
 /// A turn that ended with no answer, in the driver's own words: no byte of
 /// agy's but a word [`named`] built.
@@ -414,12 +153,12 @@ pub(super) struct AgyFold<'a> {
     /// What every word of agy's the driver names is masked through first.
     bindings: &'a [secret::BoundSecret],
     served: Served,
-    /// What the turn's first `init` row named as its conversation id, kept raw
-    /// until `keep` validates it as a lowercase UUID before naming any path
-    /// (#1227 U5).
+    /// Conversation id from the turn's first `init` row (#1227 U5).
     conversation: Conversation,
     /// The model responses folded as turns.
     turns: u64,
+    /// Sum of `usage` members carried by this invocation's `step_update` rows.
+    step_usage: Usage,
     /// Whether any known row arrived.
     rows: bool,
     /// Whether the first typed result's error said agy is signed out.
@@ -438,6 +177,7 @@ impl<'a> AgyFold<'a> {
             served: Served::Awaited,
             conversation: Conversation::None,
             turns: 0,
+            step_usage: Usage::default(),
             rows: false,
             signed_out: false,
             status: None,
@@ -471,47 +211,82 @@ impl<'a> AgyFold<'a> {
         named(text, self.bindings)
     }
 
-    /// One line of agy's stdout, as its bytes. `Err` is the seat's refusal,
-    /// which stops the harness: init named another model than the pin, or a
-    /// step arrived before init named one. A line that is not UTF-8, a
-    /// known row out of its turn's order and one that does not type are the
-    /// turn's fault; once one is seen, the first typed result still gives
-    /// its status and its signed-out words, and nothing else is read.
+    /// One line of agy's stdout, as its bytes. On an unconfirmed rejoin, the
+    /// confirming `init` is the only stdout line read; any other first line
+    /// leaves the launch unsettled (`Line::Unsettled`) and stops agy at once.
+    /// Otherwise, `Line::Stopped` is the seat's refusal, which stops the
+    /// harness: init named another model than the pin, or a step arrived
+    /// before init named one. A line that is not UTF-8, a known row out of
+    /// its turn's order and one that does not type are the turn's fault; once
+    /// one is seen, the first typed result still gives its status and its
+    /// signed-out words, and nothing else is read.
     pub(super) fn read(
         &mut self,
         line: &[u8],
         session_meta: &mut Map<String, Value>,
+        hold: &mut LaunchHold,
         emit: &mut impl FnMut(&Emitted),
-    ) -> Result<(), PreSessionRefusal> {
+    ) -> Line {
+        if hold.unconfirmed_rejoin() {
+            return self.confirm_rejoin(line, session_meta, hold);
+        }
         let Ok(text) = std::str::from_utf8(line) else {
             self.fault.get_or_insert(Fault::Failed(Failure::NotText));
-            return Ok(());
+            return Line::Read;
         };
         let Ok(Tags {
             known: Some(event),
             named,
         }) = serde_json::from_str::<Tags>(text)
         else {
-            return Ok(());
+            return Line::Read;
         };
         self.rows = true;
-        let Some(row) = event.typed(text).filter(|_| named == 1) else {
+        let Some(row) = event
+            .typed(text, hold.rejoining().is_some())
+            .filter(|_| named == 1)
+        else {
             self.fault
                 .get_or_insert(Fault::Failed(Failure::Unread(event)));
-            return Ok(());
+            return Line::Read;
         };
         if let (Row::Result(result), None) = (&row, &self.status) {
             self.signed_out = result.signed_out();
             self.status = Some(self.named(result.status.word()));
         }
         match (&self.fault, &self.ending) {
-            (Some(_), _) => Ok(()),
+            (Some(_), _) => Line::Read,
             (None, Some(_)) => {
                 self.fault = Some(Fault::Failed(Failure::Behind(event)));
-                Ok(())
+                Line::Read
             }
-            (None, None) => self.fold(row, text, session_meta, emit),
+            (None, None) => self.fold(row, text, session_meta, hold, emit),
         }
+    }
+
+    /// First stdout line on a rejoin: only a well-typed `init` naming the
+    /// offered UUID confirms the launch; any other line leaves it unsettled.
+    fn confirm_rejoin(
+        &mut self,
+        line: &[u8],
+        session_meta: &mut Map<String, Value>,
+        hold: &mut LaunchHold,
+    ) -> Line {
+        let Ok(text) = std::str::from_utf8(line) else {
+            return Line::Unsettled;
+        };
+        let Ok(Tags {
+            known: Some(Event::Init),
+            named: 1,
+        }) = serde_json::from_str::<Tags>(text)
+        else {
+            return Line::Unsettled;
+        };
+        let Some(init) = Event::typed_init(text) else {
+            return Line::Unsettled;
+        };
+        self.rows = true;
+        self.initialized(init, text, session_meta, hold)
     }
 
     /// A row in its turn's order.
@@ -520,21 +295,22 @@ impl<'a> AgyFold<'a> {
         row: Row,
         text: &str,
         session_meta: &mut Map<String, Value>,
+        hold: &mut LaunchHold,
         emit: &mut impl FnMut(&Emitted),
-    ) -> Result<(), PreSessionRefusal> {
+    ) -> Line {
         match row {
             Row::Init(_) if self.served != Served::Awaited => {
                 self.fault = Some(Fault::Failed(Failure::Reinitialized))
             }
-            Row::Init(init) => return self.initialized(init, text, session_meta),
+            Row::Init(init) => return self.initialized(init, text, session_meta, hold),
             Row::Step(_) if !self.pinned() => {
                 let refused = unconfirmed(&self.pin, self.bindings, &Seen::default());
-                return Err(self.stopped(refused));
+                return Line::Stopped(self.stopped(refused));
             }
             Row::Step(step) => self.step(&step, emit),
-            Row::Result(result) => self.ended(result, session_meta),
+            Row::Result(result) => self.ended(result, session_meta, hold.rejoining().is_some()),
         }
-        Ok(())
+        Line::Read
     }
 
     /// `refused` as the fault the harness is stopped at.
@@ -543,32 +319,47 @@ impl<'a> AgyFold<'a> {
         refused
     }
 
-    /// The one init: record the conversation id first so even a model-pin
-    /// refusal keeps its transcript (#1227), then confirm or refuse the pin.
+    /// The one init: record the conversation id first, confirm a rejoin against
+    /// `hold` before any model work (stopping a stray conversation at once),
+    /// then confirm or refuse the model pin.
     fn initialized(
         &mut self,
-        row: InitRow,
+        init: Init,
         text: &str,
         session_meta: &mut Map<String, Value>,
-    ) -> Result<(), PreSessionRefusal> {
+        hold: &mut LaunchHold,
+    ) -> Line {
         self.served = Served::Unnamed;
         self.conversation = read_conversation_id(text);
-        match row.init.model {
+        if hold.rejoining().is_some() {
+            let confirmed = match &self.conversation {
+                Conversation::Named(id) => hold.confirm_deferred(&Ident::from_offered(id)),
+                Conversation::Invalid | Conversation::None => return Line::Unsettled,
+            };
+            if confirmed != Confirmation::Resumed {
+                return Line::Unsettled;
+            }
+        } else if let Conversation::Named(id) = &self.conversation {
+            hold.confirm_deferred(&Ident::from_offered(id));
+        }
+        match init.model {
             Some(model) if model == self.pin => {
                 self.served = Served::Pinned;
                 session_meta.insert("model".into(), Value::String(model));
             }
             Some(model) => {
                 let refused = substituted(&self.pin, &self.named(&model), self.bindings);
-                return Err(self.stopped(refused));
+                return Line::Stopped(self.stopped(refused));
             }
             None => {}
         }
-        Ok(())
+        Line::Read
     }
 
-    /// A model response that is done is one turn, journaled on the pin.
+    /// A model response that is done is one turn, journaled on the pin; any
+    /// `usage` carried on a step row accumulates into this invocation's own sum.
     fn step(&mut self, step: &Step, emit: &mut impl FnMut(&Emitted)) {
+        self.step_usage.add(&step.usage.0);
         if (&step.step_type, &step.state) != (&StepType::AgentResponse, &StepState::Done) {
             return;
         }
@@ -580,12 +371,22 @@ impl<'a> AgyFold<'a> {
         emit(&Emitted::new(DriverStep::SeatTurn, Value::Object(row)));
     }
 
-    /// The one result: its usage folded, and a denial the turn's fault.
-    fn ended(&mut self, result: Ending, session_meta: &mut Map<String, Value>) {
-        settled(&result, session_meta);
+    /// The one result: its usage folded on a cold turn (or this invocation's
+    /// step-row sum alone on a confirmed rejoin), and a denial the turn's fault.
+    fn ended(&mut self, result: Ending, session_meta: &mut Map<String, Value>, rejoined: bool) {
+        if rejoined {
+            record_usage(&self.step_usage, session_meta);
+        } else {
+            record_usage(&result.usage.0, session_meta);
+            if let Some(turns) = result.num_turns.filter(|t| *t > 0) {
+                session_meta.insert("num_turns".into(), Value::from(turns));
+            }
+        }
         if !result.denied_actions.is_empty() {
             let actions = result.denied_actions.iter();
-            let named = actions.map(|denied| self.named(&denied.action)).collect();
+            let named = actions
+                .map(|Object(denied)| self.named(&denied.action))
+                .collect();
             self.fault = Some(Fault::Failed(Failure::Denied(named)));
         }
         self.ending = Some(result);
@@ -670,22 +471,20 @@ fn failed(failure: Failure, seen: Seen) -> Verdict {
     Verdict::Failed(Failed { failure, seen })
 }
 
-/// A result's usage and turns folded into the seat's record, each figure
-/// the result reports above zero, the rest not reported.
-fn settled(result: &Ending, session_meta: &mut Map<String, Value>) {
-    let usage = &result.usage;
-    let input = usage.input_tokens.saturating_add(usage.cache_read_tokens);
+/// Usage counters folded into the seat's record (from `result.usage` on a
+/// cold turn, or from this invocation's `step_update.usage` sum on a
+/// confirmed rejoin), each figure reported above zero, the rest not
+/// reported.
+fn record_usage(u: &Usage, session_meta: &mut Map<String, Value>) {
+    let input = u.input_tokens.saturating_add(u.cache_read_tokens);
     let figures = [
         ("input_tokens", input),
-        ("output_tokens", usage.output_tokens),
-        ("reasoning_output_tokens", usage.thinking_tokens),
-        ("cache_read_tokens", usage.cache_read_tokens),
+        ("output_tokens", u.output_tokens),
+        ("reasoning_output_tokens", u.thinking_tokens),
+        ("cache_read_tokens", u.cache_read_tokens),
     ];
-    for (key, value) in figures.into_iter().filter(|(_, value)| *value > 0) {
+    for (key, value) in figures.into_iter().filter(|(_, v)| *v > 0) {
         add_usage(session_meta, key, value);
-    }
-    if let Some(turns) = result.num_turns.filter(|turns| *turns > 0) {
-        session_meta.insert("num_turns".into(), Value::from(turns));
     }
 }
 
