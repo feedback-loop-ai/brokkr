@@ -529,6 +529,10 @@ fn an_overlay_writing_into_run_states_refuses_every_box() {
     for bad in [
         "rw,,lowerdir=/l,upperdir=/tmp/up,workdir=/tmp/work",
         "rw,lowerdir=/l,upperdir=/tmp/up",
+        "rw,lowerdir=l/AB:l/CD,upperdir=diff,workdir=/var/lib/docker/overlay2/x/work",
+        "rw,lowerdir=l/AB:l/CD,upperdir,workdir=/var/lib/docker/overlay2/x/work",
+        "rw,lowerdir=l/AB:l/CD,upperdir=/tmp/up\\9,workdir=/tmp/work",
+        "rw,lowerdir=l/AB:l/CD,upperdir=/tmp/up\\134,workdir=/tmp/work",
     ] {
         assert_eq!(
             check(with_overlay("/elsewhere/ov", bad), bare),
@@ -539,4 +543,12 @@ fn an_overlay_writing_into_run_states_refuses_every_box() {
             "{bad}"
         );
     }
+
+    // #1091 ar21, L1: Docker/containerd compact lowerdirs elsewhere in the table are admitted.
+    let docker =
+        "rw,lowerdir=l/AB:l/CD,upperdir=/var/lib/docker/overlay2/x/diff,workdir=/var/lib/docker/overlay2/x/work";
+    assert_eq!(
+        check(with_overlay("/var/lib/docker/merged", docker), bare),
+        Ok(())
+    );
 }

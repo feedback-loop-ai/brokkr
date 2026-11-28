@@ -88,6 +88,28 @@ pub(in crate::hands) fn written(supers: &[Vec<u8>]) -> Option<Vec<PathBuf>> {
     whole.then_some(upper)
 }
 
+/// Only the `upperdir` and `workdir` of an overlay's super options, strictly:
+/// both or neither, once, each decoded as `seq_show_option` and `ovl_unescape`
+/// read it and a strict [`path`]. Lower and data layers are not parsed here
+/// (#1091 ar21, L1), so containerd and Docker compact lowerdirs
+/// (`lowerdir=l/AB:l/CD`) elsewhere in the mount table are not refused.
+pub(in crate::hands) fn written_layers(supers: &[Vec<u8>]) -> Option<Vec<PathBuf>> {
+    let (mut upper, mut work) = (Vec::new(), Vec::new());
+    for option in supers {
+        let at = option.iter().position(|byte| *byte == b'=');
+        let target = match &option[..at.unwrap_or(option.len())] {
+            b"upperdir" => &mut upper,
+            b"workdir" => &mut work,
+            _ => continue,
+        };
+        let value = shown(&option[at? + 1..])?;
+        target.push(path(&plain(&value)?)?);
+    }
+    let paired = matches!((upper.len(), work.len()), (0, 0) | (1, 1));
+    upper.append(&mut work);
+    paired.then_some(upper)
+}
+
 /// The bytes the kernel's `seq_show_option` escapes in an option value,
 /// each as `\ooo`, and no other.
 const SHOWN: &[u8] = b",= \t\n\\";

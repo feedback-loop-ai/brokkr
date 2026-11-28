@@ -23,7 +23,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::super::evidence::options::{whole, written};
+use super::super::evidence::options::{whole, written_layers};
 use super::super::namespace::mountinfo::{
     is_overlay, mounts_at_or_below, overlapping, records, Contained, Record, MOUNT_RECORDS,
 };
@@ -242,7 +242,7 @@ fn refuse_overlay_layer(records: &[Record], root: &Path) -> Result<(), Bound> {
             cause: Unmapped::Unparsed,
         };
         let layers = whole(&record.supers)
-            .then(|| written(&record.supers))
+            .then(|| written_layers(&record.supers))
             .flatten()
             .ok_or_else(unparsed)?;
         if let Some(layer) = layers.into_iter().find(|layer| overlapping(layer, root)) {
