@@ -16,7 +16,7 @@ use brokkr_core::envelope::EventEnvelope;
 use rusqlite::{params, Connection, OptionalExtension, TransactionBehavior};
 use time::OffsetDateTime;
 
-use super::judged::{judge_lift_constraints, judge_schema};
+use super::judged::{judge_lift_constraints, judge_schema, read_text};
 use super::refusal::{LiftGrantRun, QueueRefusal, StartedProbeKey};
 use super::storage::{cool_downs_writable, queue_stored, Stored};
 use crate::{chain, patiently, CooldownAppend, Store, StoreError};
@@ -25,7 +25,7 @@ mod duplicates;
 pub(super) mod grant;
 mod probe;
 pub(super) use duplicates::refuse_lift_duplicates;
-use grant::{cell, read_unconsumed_lifts, verify_grant_target};
+use grant::{read_unconsumed_lifts, verify_grant_target};
 pub(super) use probe::{apply_cutoffs, decode_probe_cutoffs};
 use probe::{decode_probe_kind, ProbeKind};
 
@@ -388,13 +388,16 @@ pub(super) fn answer_probe_in(
         .query_row(
             "SELECT kind FROM provider_lift_probes WHERE seq = ?1",
             [start.0],
-            |row| Ok(cell(row, 0)),
+            |row| Ok(read_text(row, 0)),
         )
         .optional()?;
     let Some(kind) = kind else {
         return Err(QueueRefusal::ProbeNotAStart { seq: start.0 }.into());
     };
-    if !matches!(decode_probe_kind(kind), ProbeKind::Start) {
+    if !matches!(
+        kind.as_deref().map(decode_probe_kind),
+        Some(ProbeKind::Start)
+    ) {
         return Err(QueueRefusal::ProbeNotAStart { seq: start.0 }.into());
     }
     let seq: i64 = tx

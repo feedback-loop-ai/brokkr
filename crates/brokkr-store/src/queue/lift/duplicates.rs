@@ -4,11 +4,10 @@
 //! writable open by the duplicated key rather than failing on SQLite's own
 //! `CREATE UNIQUE INDEX` constraint text.
 
-use rusqlite::types::Value;
 use rusqlite::{Connection, OptionalExtension};
 
-use super::grant::{any_text, cell, non_empty_text, positive_u64};
 use super::{LIFT_ANSWER_INDEX, LIFT_CONSUMED_INDEX, LIFT_PROBE_TABLE, LIFT_START_INDEX};
+use crate::queue::judged::{read_i64, read_text};
 use crate::queue::refusal::{QueueRefusal, StartedProbeKey};
 use crate::schema::objects;
 use crate::StoreError;
@@ -38,22 +37,31 @@ pub(crate) fn refuse_lift_duplicates(conn: &Connection) -> Result<(), StoreError
 }
 
 fn refuse_start_duplicate(conn: &Connection) -> Result<(), StoreError> {
-    let duplicate: Option<(i64, Value, Value, Value)> = conn
+    let duplicate: Option<(i64, Option<String>, Option<String>, Option<i64>)> = conn
         .query_row(
             "SELECT MIN(seq), probe, site, rounds FROM provider_lift_probes
              WHERE kind = 'start'
              GROUP BY probe, site, rounds HAVING COUNT(*) > 1
              ORDER BY probe, site, rounds LIMIT 1",
             [],
-            |row| Ok((row.get(0)?, cell(row, 1), cell(row, 2), cell(row, 3))),
+            |row| {
+                Ok((
+                    read_i64(row, 0).expect("MIN(seq) is an integer on non-empty group"),
+                    read_text(row, 1),
+                    read_text(row, 2),
+                    read_i64(row, 3),
+                ))
+            },
         )
         .optional()?;
     let Some((seq, probe, site, rounds)) = duplicate else {
         return Ok(());
     };
-    let (Some(probe), Some(site), Some(rounds)) =
-        (non_empty_text(probe), any_text(site), positive_u64(rounds))
-    else {
+    let (Some(probe), Some(site), Some(rounds)) = (
+        probe.filter(|p| !p.is_empty()),
+        site,
+        rounds.filter(|n| *n >= 1).map(|n| n as u64),
+    ) else {
         return Err(QueueRefusal::LiftProbeRow { seq }.into());
     };
     Err(

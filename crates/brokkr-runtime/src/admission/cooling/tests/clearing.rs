@@ -918,3 +918,64 @@ fn malformed_cooldown_candidates_and_schema_drift_refuse_pass_and_claim() {
         });
     }
 }
+
+/// C (UTF-8 MEDIUM): `CAST(X'FF' AS TEXT)` in a start token and in cool-down
+/// site/reason — with CHECKs and foreign keys ON — refuses both the pass and
+/// the claim by name and never panics.
+#[test]
+fn invalid_utf8_start_and_cooldown_refuse_pass_and_claim_without_panicking() {
+    let t = base();
+    let (mut fixture, file, room) = room_before_rows();
+    refuse(
+        &mut fixture.store,
+        "run-b",
+        &[row("beta", "cloud", at(3600), "held")],
+    );
+    stopped_run(&mut fixture.store, "run-a");
+    let conn = rusqlite::Connection::open(fixture.root.join("forge.db")).unwrap();
+    conn.execute(
+        "INSERT INTO provider_lift_probes
+            (kind, probe, run_id, effect_id, site, rounds, provider, route,
+             cleared_through_seq, started_at)
+         VALUES ('start', CAST(X'FF' AS TEXT), 'run-a', 'eff-1', '', 1,
+                 'beta', 'cloud', 1, ?1)",
+        [(t - Duration::seconds(5)).unix_timestamp()],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO provider_lift_probes (kind, start_seq, answered_at) VALUES ('answer', 1, ?1)",
+        [t.unix_timestamp()],
+    )
+    .unwrap();
+    drop(conn);
+    assert_pass_and_claim_refuse(&mut fixture, &file, &room, at(600), "utf8-start", |e| {
+        matches!(
+            e,
+            AdmissionError::Store(StoreError::Queue(QueueRefusal::LiftProbeRow { seq: 1 }))
+        )
+    });
+
+    for (label, site_sql, reason_sql) in [
+        ("utf8-site", "CAST(X'FF' AS TEXT)", "'why'"),
+        ("utf8-reason", "''", "CAST(X'FF' AS TEXT)"),
+    ] {
+        let (mut fixture, file, room) = room_before_rows();
+        let ev = stopped_run(&mut fixture.store, "run-b");
+        let conn = rusqlite::Connection::open(fixture.root.join("forge.db")).unwrap();
+        conn.execute(
+            &format!(
+                "INSERT INTO provider_cooldowns
+                    (run_id, event_seq, site, provider, route, until_at, reason, rounds, recorded_at)
+                 VALUES ('run-b', ?1, {site_sql}, 'beta', 'cloud', ?2, {reason_sql}, 1, ?3)"
+            ),
+            rusqlite::params![ev.seq as i64, at(3600).unix_timestamp(), t.unix_timestamp()],
+        ).unwrap();
+        drop(conn);
+        assert_pass_and_claim_refuse(&mut fixture, &file, &room, at(600), label, |e| {
+            matches!(
+                e,
+                AdmissionError::Store(StoreError::Queue(QueueRefusal::CooldownRow { seq: 1 }))
+            )
+        });
+    }
+}

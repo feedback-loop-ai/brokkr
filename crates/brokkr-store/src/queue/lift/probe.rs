@@ -1,36 +1,30 @@
-//! Typed decoder and Rust-side clearing cut-offs for `provider_lift_probes`
-//! rows (decision 0106 ruling 3, slice 0106c1).
+//! Typed `ValueRef` decoder and Rust-side clearing cut-offs for
+//! `provider_lift_probes` rows (decision 0106 ruling 3, slice 0106c1).
 //!
-//! Every column of every row in `provider_lift_probes` is read as a SQLite
-//! `Value` in `seq` order, checked against its storage class, its DDL `CHECK`
-//! constraints and its kind's NULL shape, and checked for the cross-row facts
-//! the writers guarantee:
-//! - every `'answer'` row's `start_seq` names a `'start'` row with a lower
-//!   `seq`;
-//! - `'start'` rows' `cleared_through_seq` snapshots are whole integers in
-//!   `0..=COALESCE(MAX(provider_cooldowns.seq), 0)` that never decrease in
-//!   `seq` order;
+//! Single-row NOT NULL, CHECK, and foreign key invariants are judged by SQLite
+//! in `queue::judged` before this decoder runs. Every column is read strictly
+//! by storage class through `row.get_ref` / `ValueRef` (never `get_unwrap` or a
+//! typed `get`), refusing invalid UTF-8 as `LiftProbeRow { seq }` and
+//! out-of-range timestamps as `LiftProbeTime { seq }`.
+//!
+//! Rust enforces the cross-row facts and once-guards:
+//! - every `'answer'` row's `start_seq` names a `'start'` row (not another
+//!   `'answer'`);
+//! - `'start'` rows' `cleared_through_seq` never decrease in `seq` order and
+//!   never exceed `COALESCE(MAX(provider_cooldowns.seq), 0)`;
 //! - `(probe, site, rounds)`, consumed `lift`, and answered `start_seq` are
 //!   unique across the table;
-//! - every `'start'` carrying a `lift` names a grant that decodes through
-//!   [`super::grant::read_grant_by_id`] and authorizes every target field of
-//!   that start.
-//!
-//! The per-route clearing cut-offs are computed in Rust from the decoded rows
-//! only, never from a SQL aggregate over raw values.
+//! - every `'start'` carrying a `lift` names a grant that decodes and
+//!   authorizes all seven target fields of that start.
 
 use std::collections::{HashMap, HashSet};
 
-use rusqlite::types::Value;
 use rusqlite::{Connection, Row};
-use time::OffsetDateTime;
 
-use super::grant::{
-    any_text, cell, grant_matches_start, integer_time, positive_i64, positive_u64,
-    read_grant_by_id, StartTarget,
-};
+use super::grant::{grant_matches_start, read_all_grants, StartTarget};
 use super::LiftId;
 use crate::queue::cooldown::Cooldown;
+use crate::queue::judged::{read_i64, read_opt_i64, read_text, read_texts, read_time};
 use crate::queue::refusal::{QueueRefusal, StartedProbeKey};
 use crate::StoreError;
 
@@ -56,58 +50,13 @@ pub(super) enum ProbeKind {
 
 /// Decode `provider_lift_probes.kind` after SQLite's `lift_probe_kind_named`
 /// CHECK verified `typeof(kind) = 'text' AND kind IN ('start', 'answer')`
-/// (bound by `queue::judged::tests::v8_ddl_checks_refuse_each_single_row_violation`).
-pub(super) fn decode_probe_kind(raw: Value) -> ProbeKind {
-    match raw {
-        Value::Text(kind) if kind == "start" => ProbeKind::Start,
-        _ => ProbeKind::Answer,
-    }
-}
-
-fn probe_time(raw: Value, seq: i64) -> Result<OffsetDateTime, StoreError> {
-    integer_time(raw).ok_or_else(|| QueueRefusal::LiftProbeTime { seq }.into())
-}
-
-fn probe_text(raw: Value, seq: i64) -> Result<String, StoreError> {
-    any_text(raw).ok_or_else(|| QueueRefusal::LiftProbeRow { seq }.into())
-}
-
-fn probe_optional_lift(raw: Value) -> Option<LiftId> {
-    match raw {
-        Value::Null => None,
-        other => Some(LiftId(
-            positive_i64(other).expect("SQLite quick_check verified lift is a positive integer"),
-        )),
-    }
-}
-
-fn probe_snapshot(raw: Value, max_cooldown_seq: i64, seq: i64) -> Result<i64, StoreError> {
-    let Value::Integer(n) = raw else {
-        return Err(QueueRefusal::LiftProbeSnapshot { seq }.into());
-    };
-    if n <= max_cooldown_seq {
-        Ok(n)
+/// (bound by `queue::judged::tests::v8_probe_ddl_checks_refuse_each_single_row_violation`).
+pub(super) fn decode_probe_kind(kind: &str) -> ProbeKind {
+    if kind == "start" {
+        ProbeKind::Start
     } else {
-        Err(QueueRefusal::LiftProbeSnapshot { seq }.into())
+        ProbeKind::Answer
     }
-}
-
-struct RawProbe {
-    seq: i64,
-    kind: Value,
-    probe: Value,
-    lift: Value,
-    run_id: Value,
-    effect_id: Value,
-    site: Value,
-    rounds: Value,
-    provider: Value,
-    route: Value,
-    cleared_through_seq: Value,
-    started_at: Value,
-    start_seq: Value,
-    answered_at: Value,
-    max_cooldown_seq: i64,
 }
 
 struct DecodedStart {
@@ -133,60 +82,48 @@ enum DecodedProbe {
     Answer(DecodedAnswer),
 }
 
-impl RawProbe {
-    fn read(row: &Row<'_>) -> rusqlite::Result<RawProbe> {
-        Ok(RawProbe {
-            seq: row.get(0)?,
-            kind: cell(row, 1),
-            probe: cell(row, 2),
-            lift: cell(row, 3),
-            run_id: cell(row, 4),
-            effect_id: cell(row, 5),
-            site: cell(row, 6),
-            rounds: cell(row, 7),
-            provider: cell(row, 8),
-            route: cell(row, 9),
-            cleared_through_seq: cell(row, 10),
-            started_at: cell(row, 11),
-            start_seq: cell(row, 12),
-            answered_at: cell(row, 13),
-            max_cooldown_seq: row.get_unwrap(14),
-        })
-    }
-
-    fn decode(mut self) -> Result<DecodedProbe, StoreError> {
-        let kind = std::mem::replace(&mut self.kind, Value::Null);
-        match decode_probe_kind(kind) {
-            ProbeKind::Start => decode_start(self).map(DecodedProbe::Start),
-            ProbeKind::Answer => decode_answer(self).map(DecodedProbe::Answer),
-        }
+fn decode_probe_row(row: &Row<'_>) -> Result<DecodedProbe, StoreError> {
+    let seq = read_i64(row, 0).expect("provider_lift_probes.seq is INTEGER PRIMARY KEY");
+    let kind_text = read_text(row, 1).expect("SQLite verified kind is UTF-8 'start' or 'answer'");
+    match decode_probe_kind(&kind_text) {
+        ProbeKind::Start => decode_start(row, seq).map(DecodedProbe::Start),
+        ProbeKind::Answer => decode_answer(row, seq).map(DecodedProbe::Answer),
     }
 }
 
-fn decode_start(raw: RawProbe) -> Result<DecodedStart, StoreError> {
-    let seq = raw.seq;
-    probe_time(raw.started_at, seq)?;
-    let cleared_through_seq = probe_snapshot(raw.cleared_through_seq, raw.max_cooldown_seq, seq)?;
+fn decode_start(row: &Row<'_>, seq: i64) -> Result<DecodedStart, StoreError> {
+    read_time(row, 11).ok_or(QueueRefusal::LiftProbeTime { seq })?;
+    let max_cooldown_seq =
+        read_i64(row, 14).expect("COALESCE(MAX(seq), 0) from provider_cooldowns is integer");
+    let cleared_through_seq =
+        read_i64(row, 10).expect("SQLite verified cleared_through_seq is non-negative integer");
+    if cleared_through_seq > max_cooldown_seq {
+        return Err(QueueRefusal::LiftProbeSnapshot { seq }.into());
+    }
+    let row_err = || StoreError::from(QueueRefusal::LiftProbeRow { seq });
+    let [probe, run_id, effect_id, site, provider, route] =
+        read_texts(row, [2, 4, 5, 6, 8, 9], row_err)?;
+    let lift = read_opt_i64(row, 3)
+        .expect("SQLite verified lift is NULL or positive integer")
+        .map(LiftId);
+    let rounds = read_i64(row, 7).expect("SQLite verified rounds is positive integer") as u64;
     Ok(DecodedStart {
         seq,
-        probe: probe_text(raw.probe, seq)?,
-        lift: probe_optional_lift(raw.lift),
-        run_id: probe_text(raw.run_id, seq)?,
-        effect_id: probe_text(raw.effect_id, seq)?,
-        site: probe_text(raw.site, seq)?,
-        rounds: positive_u64(raw.rounds)
-            .expect("SQLite quick_check verified rounds is a positive integer"),
-        provider: probe_text(raw.provider, seq)?,
-        route: probe_text(raw.route, seq)?,
+        probe,
+        lift,
+        run_id,
+        effect_id,
+        site,
+        rounds,
+        provider,
+        route,
         cleared_through_seq,
     })
 }
 
-fn decode_answer(raw: RawProbe) -> Result<DecodedAnswer, StoreError> {
-    let seq = raw.seq;
-    probe_time(raw.answered_at, seq)?;
-    let start_seq = positive_i64(raw.start_seq)
-        .expect("SQLite quick_check verified start_seq is a positive integer");
+fn decode_answer(row: &Row<'_>, seq: i64) -> Result<DecodedAnswer, StoreError> {
+    read_time(row, 13).ok_or(QueueRefusal::LiftProbeTime { seq })?;
+    let start_seq = read_i64(row, 12).expect("SQLite verified start_seq is positive integer");
     Ok(DecodedAnswer { seq, start_seq })
 }
 
@@ -265,7 +202,8 @@ fn verify_consumed_grant(
     start: &DecodedStart,
     lift: LiftId,
 ) -> Result<(), StoreError> {
-    let grant = read_grant_by_id(conn, lift)?;
+    let grants = read_all_grants(conn)?;
+    let grant = grants.iter().find(|grant| grant.id == lift);
     let target = StartTarget {
         run_id: &start.run_id,
         effect_id: &start.effect_id,
@@ -275,10 +213,7 @@ fn verify_consumed_grant(
         provider: &start.provider,
         route: &start.route,
     };
-    if !grant
-        .as_ref()
-        .is_some_and(|grant| grant_matches_start(grant, &target))
-    {
+    if !grant.is_some_and(|grant| grant_matches_start(grant, &target)) {
         return Err(QueueRefusal::LiftProbeGrant {
             seq: start.seq,
             lift: lift.0,
@@ -288,15 +223,15 @@ fn verify_consumed_grant(
     Ok(())
 }
 
-/// Read `provider_lift_probes` once in `seq` order, validate every column and
-/// every cross-row invariant the writers guarantee, and return the per-route
-/// highest answered `cleared_through_seq` cut-offs computed in Rust.
+/// Read `provider_lift_probes` once in `seq` order, validate every cross-row
+/// invariant and once-guard, and return the per-route highest answered
+/// `cleared_through_seq` cut-offs computed in Rust.
 pub(crate) fn decode_probe_cutoffs(conn: &Connection) -> Result<RouteCutoffs, StoreError> {
     let mut statement = conn.prepare(PROBES_SQL)?;
-    let raw = statement.query_map([], RawProbe::read)?;
+    let rows = statement.query_map([], |row| Ok(decode_probe_row(row)))?;
     let mut ledger = ProbeLedger::default();
-    for row in raw {
-        match row?.decode()? {
+    for row in rows {
+        match row?? {
             DecodedProbe::Start(start) => ledger.record_start(conn, start)?,
             DecodedProbe::Answer(answer) => ledger.record_answer(answer)?,
         }

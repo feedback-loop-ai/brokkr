@@ -537,7 +537,10 @@ fn an_unreadable_lift_row_refuses_by_name() {
         StoreError::Queue(QueueRefusal::LiftTime { seq: 1 })
     ));
 
-    store
+    let dir_rec = tempfile::tempdir().unwrap();
+    let store_rec = Store::open(&dir_rec.path().join("forge.db")).unwrap();
+    planted_run(&store_rec, "run-a");
+    store_rec
         .conn
         .execute(
             "INSERT INTO provider_lifts
@@ -548,10 +551,10 @@ fn an_unreadable_lift_row_refuses_by_name() {
             [i64::MAX],
         )
         .unwrap();
-    let bad_rec = store.unconsumed_lifts("run-a", "eff-2").unwrap_err();
+    let bad_rec = store_rec.unconsumed_lifts("run-a", "eff-2").unwrap_err();
     assert!(matches!(
         bad_rec,
-        StoreError::Queue(QueueRefusal::LiftTime { seq: 2 })
+        StoreError::Queue(QueueRefusal::LiftTime { seq: 1 })
     ));
 
     store
@@ -817,14 +820,13 @@ fn a_per_run_lift_requires_a_fence_and_its_own_runs_grants() {
 /// or `recorded_at` refuses by name (`LiftTime`) and records no consumption.
 #[test]
 fn a_probe_start_refuses_an_unreadable_grant_by_name() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
-
-    for (seq, cmd, tok, until_at, recorded_at) in [
-        (1_i64, "c1", "t-bad-until", i64::MAX, 100_i64),
-        (2_i64, "c2", "t-bad-rec", 100_i64, i64::MAX),
+    for (cmd, tok, until_at, recorded_at) in [
+        ("c1", "t-bad-until", i64::MAX, 100_i64),
+        ("c2", "t-bad-rec", 100_i64, i64::MAX),
     ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+        planted_run(&store, "run-a");
         store
             .conn
             .execute(
@@ -838,20 +840,20 @@ fn a_probe_start_refuses_an_unreadable_grant_by_name() {
             .unwrap();
         let err = store
             .start_probe(
-                &probe_start(tok, Some(LiftId(seq)), "run-a", "eff-1", "", 1),
+                &probe_start(tok, Some(LiftId(1)), "run-a", "eff-1", "", 1),
                 at(10),
             )
             .unwrap_err();
         assert_eq!(
             err.to_string(),
-            format!("the journal's provider lift {seq} records a time it cannot read")
+            "the journal's provider lift 1 records a time it cannot read"
         );
         assert!(matches!(
             err,
-            StoreError::Queue(QueueRefusal::LiftTime { seq: got }) if got == seq
+            StoreError::Queue(QueueRefusal::LiftTime { seq: 1 })
         ));
+        assert_eq!(probe_count(&store), 0);
     }
-    assert_eq!(probe_count(&store), 0);
 }
 
 /// Probe start/answer conflicts are typed only when SQLite's extended error

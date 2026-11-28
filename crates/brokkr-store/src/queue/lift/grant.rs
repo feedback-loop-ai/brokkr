@@ -1,85 +1,25 @@
-//! Typed decoder and shared readers for `provider_lifts` rows (decision 0106
-//! ruling 3, slice 0106c1).
+//! Typed `ValueRef` decoder, uniqueness re-check, and shared readers for
+//! `provider_lifts` rows (decision 0106 ruling 3, slice 0106c1).
 //!
-//! Every column is read as a `rusqlite::types::Value` (never through a typed
-//! `get` that could escape as `StoreError::Sqlite`) and checked against its
-//! SQLite storage class and the table's `CHECK` constraints before any caller
-//! lists, consumes, or validates a grant. One decoder serves
-//! `unconsumed_lifts`, `start_probe`'s consumption check, and probe
-//! verification.
+//! Single-row NOT NULL, CHECK, and foreign key invariants are judged by SQLite
+//! in `queue::judged` before any caller decodes grants. Every column is read
+//! strictly by SQLite storage class through `row.get_ref` / `ValueRef` (never
+//! `get_unwrap` or a typed `get`), so invalid UTF-8 refuses as `LiftRow { seq }`
+//! and out-of-range integer timestamps refuse as `LiftTime { seq }` without
+//! panicking. Grant uniqueness (`probe`, and `(command_id, run_id, effect_id,
+//! site, rounds)`) is re-checked in Rust across all decoded grants.
 
-use rusqlite::types::Value;
-use rusqlite::{params, Connection, OptionalExtension, Row};
-use time::OffsetDateTime;
+use std::collections::HashSet;
+
+use rusqlite::{params, Connection, Row};
 
 use super::{LiftGrant, LiftId, ProbeStart};
+use crate::queue::judged::{read_i64, read_texts, read_times};
 use crate::queue::refusal::{LiftGrantTarget, QueueRefusal};
 use crate::StoreError;
 
 pub(super) const GRANT_COLUMNS: &str = "seq, command_id, run_id, effect_id, site, rounds, probe,
     provider, route, until_at, operator, reason, recorded_at";
-
-/// Read column `idx` of a fixed SELECT projection as an owned SQLite `Value`
-/// without introducing an unfailable `?` exit or a typed conversion that could
-/// escape as `StoreError::Sqlite`.
-pub(crate) fn cell(row: &Row<'_>, idx: usize) -> Value {
-    row.get_unwrap(idx)
-}
-
-/// A SQLite TEXT cell that is non-empty (matching `CHECK (length(col) > 0)`
-/// while refusing BLOBs, integers, reals and NULLs).
-pub(crate) fn non_empty_text(raw: Value) -> Option<String> {
-    match raw {
-        Value::Text(text) if !text.is_empty() => Some(text),
-        _ => None,
-    }
-}
-
-/// A SQLite TEXT cell that may be empty (such as `site`, which is `''` for a
-/// single seat), refusing BLOBs, integers, reals and NULLs.
-pub(crate) fn any_text(raw: Value) -> Option<String> {
-    match raw {
-        Value::Text(text) => Some(text),
-        _ => None,
-    }
-}
-
-/// A SQLite INTEGER cell at least `1`.
-pub(super) fn positive_i64(raw: Value) -> Option<i64> {
-    match raw {
-        Value::Integer(n) if n >= 1 => Some(n),
-        _ => None,
-    }
-}
-
-/// A SQLite INTEGER cell at least `1`, decoded as `u64` without casting
-/// negative integers.
-pub(crate) fn positive_u64(raw: Value) -> Option<u64> {
-    positive_i64(raw).map(|n| n as u64)
-}
-
-/// A SQLite INTEGER Unix timestamp (UTC seconds) in `time`'s representable
-/// range.
-pub(crate) fn integer_time(raw: Value) -> Option<OffsetDateTime> {
-    match raw {
-        Value::Integer(seconds) => OffsetDateTime::from_unix_timestamp(seconds).ok(),
-        _ => None,
-    }
-}
-
-fn lift_time(raw: Value, seq: i64) -> Result<OffsetDateTime, StoreError> {
-    integer_time(raw).ok_or_else(|| QueueRefusal::LiftTime { seq }.into())
-}
-
-fn lift_text(raw: Value, seq: i64) -> Result<String, StoreError> {
-    any_text(raw).ok_or_else(|| QueueRefusal::LiftRow { seq }.into())
-}
-
-fn lift_rounds(raw: Value) -> u64 {
-    // SQLite's `lift_rounds_whole` CHECK is judged before decoding; bound by
-    // `queue::judged::tests::v8_ddl_checks_refuse_each_single_row_violation`.
-    positive_u64(raw).expect("SQLite quick_check verified rounds is a positive integer")
-}
 
 /// The seven target fields a lift grant authorizes on a probe start.
 pub(super) struct StartTarget<'a> {
@@ -113,80 +53,84 @@ pub(super) fn grant_matches_start(grant: &LiftGrant, target: &StartTarget<'_>) -
     )
 }
 
-struct RawGrant {
-    seq: i64,
-    command_id: Value,
-    run_id: Value,
-    effect_id: Value,
-    site: Value,
-    rounds: Value,
-    probe: Value,
-    provider: Value,
-    route: Value,
-    until_at: Value,
-    operator: Value,
-    reason: Value,
-    recorded_at: Value,
+/// Decode one `provider_lifts` row strictly by SQLite `ValueRef` storage class
+/// and UTF-8 validity, never panicking on malformed TEXT bytes.
+fn decode_grant_row(row: &Row<'_>) -> Result<LiftGrant, StoreError> {
+    let seq = read_i64(row, 0).expect("provider_lifts.seq is INTEGER PRIMARY KEY");
+    let row_err = || StoreError::from(QueueRefusal::LiftRow { seq });
+    let time_err = || StoreError::from(QueueRefusal::LiftTime { seq });
+    let [command_id, run_id, effect_id, site, probe, provider, route, operator, reason] =
+        read_texts(row, [1, 2, 3, 4, 6, 7, 8, 10, 11], row_err)?;
+    let [until_at, recorded_at] = read_times(row, [9, 12], time_err)?;
+    // SQLite's `lift_rounds_whole` CHECK verified `rounds` is a positive
+    // integer before decoding; bound by
+    // `queue::judged::tests::v8_ddl_checks_refuse_each_single_row_violation`.
+    let rounds = read_i64(row, 5).expect("SQLite verified rounds is a positive integer") as u64;
+    Ok(LiftGrant {
+        id: LiftId(seq),
+        command_id,
+        run_id,
+        effect_id,
+        site,
+        rounds,
+        probe,
+        provider,
+        route,
+        until_at,
+        operator,
+        reason,
+        recorded_at,
+    })
 }
 
-impl RawGrant {
-    fn read(row: &Row<'_>) -> rusqlite::Result<RawGrant> {
-        Ok(RawGrant {
-            seq: row.get(0)?,
-            command_id: cell(row, 1),
-            run_id: cell(row, 2),
-            effect_id: cell(row, 3),
-            site: cell(row, 4),
-            rounds: cell(row, 5),
-            probe: cell(row, 6),
-            provider: cell(row, 7),
-            route: cell(row, 8),
-            until_at: cell(row, 9),
-            operator: cell(row, 10),
-            reason: cell(row, 11),
-            recorded_at: cell(row, 12),
-        })
+/// Cross-row grant uniqueness re-check: every `probe` token and every
+/// `(command_id, run_id, effect_id, site, rounds)` key appears at most once
+/// across `provider_lifts`.
+pub(crate) fn verify_grant_uniqueness(grants: &[LiftGrant]) -> Result<(), StoreError> {
+    let mut seen_tokens: HashSet<&str> = HashSet::with_capacity(grants.len());
+    let mut seen_keys: HashSet<(&str, &str, &str, &str, u64)> =
+        HashSet::with_capacity(grants.len());
+    for grant in grants {
+        if !seen_tokens.insert(grant.probe.as_str()) {
+            return Err(QueueRefusal::LiftTokenDuplicate { seq: grant.id.0 }.into());
+        }
+        let key = (
+            grant.command_id.as_str(),
+            grant.run_id.as_str(),
+            grant.effect_id.as_str(),
+            grant.site.as_str(),
+            grant.rounds,
+        );
+        if !seen_keys.insert(key) {
+            return Err(QueueRefusal::LiftGrantDuplicate { seq: grant.id.0 }.into());
+        }
     }
-
-    fn typed(self) -> Result<LiftGrant, StoreError> {
-        let seq = self.seq;
-        Ok(LiftGrant {
-            id: LiftId(seq),
-            command_id: lift_text(self.command_id, seq)?,
-            run_id: lift_text(self.run_id, seq)?,
-            effect_id: lift_text(self.effect_id, seq)?,
-            site: lift_text(self.site, seq)?,
-            rounds: lift_rounds(self.rounds),
-            probe: lift_text(self.probe, seq)?,
-            provider: lift_text(self.provider, seq)?,
-            route: lift_text(self.route, seq)?,
-            until_at: lift_time(self.until_at, seq)?,
-            operator: lift_text(self.operator, seq)?,
-            reason: lift_text(self.reason, seq)?,
-            recorded_at: lift_time(self.recorded_at, seq)?,
-        })
-    }
+    Ok(())
 }
 
-/// Read and decode one `provider_lifts` row by its `seq`, or `None` if no row
-/// carries that `seq`.
-pub(super) fn read_grant_by_id(
-    conn: &Connection,
-    lift: LiftId,
-) -> Result<Option<LiftGrant>, StoreError> {
-    let sql = format!("SELECT {GRANT_COLUMNS} FROM provider_lifts WHERE seq = ?1");
-    let raw = conn.query_row(&sql, [lift.0], RawGrant::read).optional()?;
-    raw.map(RawGrant::typed).transpose()
+/// Read and decode every `provider_lifts` row in `seq` order and verify grant
+/// uniqueness across the table.
+pub(super) fn read_all_grants(conn: &Connection) -> Result<Vec<LiftGrant>, StoreError> {
+    let sql = format!("SELECT {GRANT_COLUMNS} FROM provider_lifts ORDER BY seq");
+    let mut statement = conn.prepare(&sql)?;
+    let rows = statement.query_map([], |row| Ok(decode_grant_row(row)))?;
+    let mut grants = Vec::new();
+    for row in rows {
+        grants.push(row??);
+    }
+    verify_grant_uniqueness(&grants)?;
+    Ok(grants)
 }
 
 /// Verify that `lift` names a decodable `provider_lifts` row authorizing every
-/// target field of `start`.
+/// target field of `start`, and that `provider_lifts` holds no duplicate keys.
 pub(super) fn verify_grant_target(
     tx: &Connection,
     lift: LiftId,
     start: &ProbeStart<'_>,
 ) -> Result<(), StoreError> {
-    let grant = read_grant_by_id(tx, lift)?;
+    let grants = read_all_grants(tx)?;
+    let grant = grants.iter().find(|grant| grant.id == lift);
     let target = StartTarget {
         run_id: start.run_id,
         effect_id: start.effect_id,
@@ -196,10 +140,7 @@ pub(super) fn verify_grant_target(
         provider: start.provider,
         route: start.route,
     };
-    if !grant
-        .as_ref()
-        .is_some_and(|grant| grant_matches_start(grant, &target))
-    {
+    if !grant.is_some_and(|grant| grant_matches_start(grant, &target)) {
         return Err(QueueRefusal::LiftGrantMismatch(Box::new(LiftGrantTarget {
             lift: lift.0,
             run_id: start.run_id.to_string(),
@@ -213,12 +154,13 @@ pub(super) fn verify_grant_target(
 }
 
 /// Read and decode every unconsumed lift grant for `(run_id, effect_id)` in
-/// `seq` order.
+/// `seq` order, verifying table-wide grant uniqueness first.
 pub(super) fn read_unconsumed_lifts(
     conn: &Connection,
     run_id: &str,
     effect_id: &str,
 ) -> Result<Vec<LiftGrant>, StoreError> {
+    read_all_grants(conn)?;
     let sql = format!(
         "SELECT {GRANT_COLUMNS}
          FROM provider_lifts
@@ -231,7 +173,10 @@ pub(super) fn read_unconsumed_lifts(
          ORDER BY seq"
     );
     let mut statement = conn.prepare(&sql)?;
-    let raw = statement.query_map(params![run_id, effect_id], RawGrant::read)?;
-    let rows = raw.collect::<Result<Vec<_>, _>>()?;
-    rows.into_iter().map(RawGrant::typed).collect()
+    let rows = statement.query_map(params![run_id, effect_id], |row| Ok(decode_grant_row(row)))?;
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row??);
+    }
+    Ok(out)
 }

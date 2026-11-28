@@ -477,6 +477,15 @@ pub enum QueueRefusal {
          unique index is not rebuilt over them"
     )]
     LiftProbeAnswerDuplicate { start_seq: i64 },
+    /// Two `provider_lifts` rows sharing one probe token (decision 0106
+    /// ruling 3, slice 0106c1), named by the later row's `seq`.
+    #[error("the journal's provider lift {seq} duplicates a probe token")]
+    LiftTokenDuplicate { seq: i64 },
+    /// Two `provider_lifts` rows sharing one `(command_id, run_id, effect_id,
+    /// site, rounds)` key (decision 0106 ruling 3, slice 0106c1), named by the
+    /// later row's `seq`.
+    #[error("the journal's provider lift {seq} duplicates a command grant key")]
+    LiftGrantDuplicate { seq: i64 },
     /// A judged queue table's stored `sqlite_schema` is missing a canonical
     /// object, carries altered DDL, or holds an extra object (decision 0106
     /// slice 0106c1, #1035).

@@ -14,13 +14,11 @@ use std::collections::BTreeMap;
 
 use brokkr_core::envelope::{EventEnvelope, EventType};
 use brokkr_core::{provider_waits, Held};
-use rusqlite::types::Value;
 use rusqlite::{params, Connection, OptionalExtension};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-use super::judged;
-use super::lift::grant::{cell, integer_time, non_empty_text};
+use super::judged::{self, read_text, read_time};
 use super::lift::{apply_cutoffs, decode_probe_cutoffs};
 use super::storage::{cool_downs_held, cool_downs_stored, cool_downs_writable, Stored};
 use super::QueueRefusal;
@@ -354,13 +352,13 @@ pub(super) fn in_force(
 struct Raw {
     seq: i64,
     site: String,
-    provider: Value,
-    route: Value,
-    until: Value,
+    provider: Option<String>,
+    route: Option<String>,
+    until: Option<OffsetDateTime>,
     reason: String,
     retry_after: Option<i64>,
     rounds: i64,
-    recorded: Value,
+    recorded: Option<OffsetDateTime>,
 }
 
 impl Raw {
@@ -368,26 +366,33 @@ impl Raw {
         Ok(Raw {
             seq: row.get(0)?,
             site: row.get(1)?,
-            provider: cell(row, 2),
-            route: cell(row, 3),
-            until: cell(row, 4),
+            provider: read_text(row, 2),
+            route: read_text(row, 3),
+            until: read_time(row, 4),
             reason: row.get(5)?,
             retry_after: row.get(6)?,
             rounds: row.get(7)?,
-            recorded: cell(row, 8),
+            recorded: read_time(row, 8),
         })
     }
 
     fn typed(self) -> Result<Cooldown, StoreError> {
+        let seq = self.seq;
         Ok(Cooldown {
             site: self.site,
-            provider: cooldown_named(self.provider, self.seq)?,
-            route: cooldown_named(self.route, self.seq)?,
-            until_at: cooldown_time(self.until, self.seq)?,
+            provider: self
+                .provider
+                .filter(|t| !t.is_empty())
+                .ok_or(QueueRefusal::CooldownRow { seq })?,
+            route: self
+                .route
+                .filter(|t| !t.is_empty())
+                .ok_or(QueueRefusal::CooldownRow { seq })?,
+            until_at: self.until.ok_or(QueueRefusal::CooldownTime { seq })?,
             reason: self.reason,
             retry_after_seconds: self.retry_after.map(|retry| retry as u64),
             rounds: self.rounds as u64,
-            recorded_at: cooldown_time(self.recorded, self.seq)?,
+            recorded_at: self.recorded.ok_or(QueueRefusal::CooldownTime { seq })?,
             probe: false,
         })
     }
@@ -417,18 +422,8 @@ fn aggregate(
 /// A stored instant this reader can name, or the row's refusal: a whole
 /// number of seconds outside `time`'s range is never guessed at.
 fn time_of(seconds: i64, seq: i64) -> Result<OffsetDateTime, StoreError> {
-    cooldown_time(Value::Integer(seconds), seq)
-}
-
-/// A stored instant cell this reader can name, or the row's refusal: a
-/// non-integer cell or a whole number of seconds outside `time`'s range is
-/// never guessed at.
-fn cooldown_time(raw: Value, seq: i64) -> Result<OffsetDateTime, StoreError> {
-    integer_time(raw).ok_or_else(|| QueueRefusal::CooldownTime { seq }.into())
-}
-
-fn cooldown_named(raw: Value, seq: i64) -> Result<String, StoreError> {
-    non_empty_text(raw).ok_or_else(|| QueueRefusal::CooldownRow { seq }.into())
+    OffsetDateTime::from_unix_timestamp(seconds)
+        .map_err(|_| QueueRefusal::CooldownTime { seq }.into())
 }
 
 /// One site's rounds on an event, in round order: the attempt's own row and

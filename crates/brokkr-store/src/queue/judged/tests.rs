@@ -861,3 +861,163 @@ fn v8_probe_ddl_checks_refuse_each_single_row_violation() {
         );
     }
 }
+
+/// C (UTF-8 MEDIUM): `CAST(X'FF' AS TEXT)` in a start token, grant operator,
+/// cool-down site, and cool-down reason — each planted with CHECKs and foreign
+/// keys ON — refuses by typed name with its `seq` and never panics.
+#[test]
+fn invalid_utf8_text_refuses_by_name_without_panicking() {
+    // 1. Start probe token = CAST(X'FF' AS TEXT)
+    let dir1 = tempfile::tempdir().unwrap();
+    let mut store1 = Store::open(&dir1.path().join("forge.db")).unwrap();
+    planted_run(&store1, "run-a");
+    append_cooling(&mut store1, "run-a", "claude", "first", at(3600), "held");
+    let start_seq: i64 = store1
+        .conn
+        .query_row(
+            "INSERT INTO provider_lift_probes
+                (kind, probe, run_id, effect_id, site, rounds, provider, route,
+                 cleared_through_seq, started_at)
+             VALUES ('start', CAST(X'FF' AS TEXT), 'run-a', 'eff', '', 1,
+                     'claude', 'first', 1, ?1)
+             RETURNING seq",
+            [at(5).unix_timestamp()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    store1
+        .conn
+        .execute(
+            "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
+             VALUES ('answer', ?1, ?2)",
+            params![start_seq, at(10).unix_timestamp()],
+        )
+        .unwrap();
+    assert_in_force_readers_refuse(
+        &mut store1,
+        at(60),
+        true,
+        |e| matches!(e, StoreError::Queue(QueueRefusal::LiftProbeRow { seq }) if *seq == start_seq),
+    );
+
+    // 2. Grant operator = CAST(X'FF' AS TEXT)
+    let dir2 = tempfile::tempdir().unwrap();
+    let mut store2 = Store::open(&dir2.path().join("forge.db")).unwrap();
+    planted_run(&store2, "run-a");
+    let grant_seq: i64 = store2
+        .conn
+        .query_row(
+            "INSERT INTO provider_lifts
+                (command_id, run_id, effect_id, site, rounds, probe, provider, route,
+                 until_at, operator, reason, recorded_at)
+             VALUES ('c1', 'run-a', 'eff', '', 1, 'tok-utf8', 'claude', 'first',
+                     ?1, CAST(X'FF' AS TEXT), 'why', ?2)
+             RETURNING seq",
+            params![at(3600).unix_timestamp(), at(0).unix_timestamp()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let is_lift_row = |e: &StoreError| matches!(e, StoreError::Queue(QueueRefusal::LiftRow { seq }) if *seq == grant_seq);
+    assert!(is_lift_row(
+        &store2.unconsumed_lifts("run-a", "eff").unwrap_err()
+    ));
+    assert!(is_lift_row(
+        &store2
+            .start_probe(
+                &ProbeStart {
+                    probe: "tok-utf8",
+                    lift: Some(LiftId(grant_seq)),
+                    run_id: "run-a",
+                    effect_id: "eff",
+                    site: "",
+                    rounds: 1,
+                    provider: "claude",
+                    route: "first",
+                },
+                at(10),
+            )
+            .unwrap_err()
+    ));
+}
+
+/// C (UTF-8 MEDIUM, cool-downs): `CAST(X'FF' AS TEXT)` in cool-down `site`
+/// and `reason` (with CHECKs and FKs ON) refuses `CooldownRow` without panicking.
+#[test]
+fn invalid_utf8_cooldown_site_and_reason_refuse_without_panicking() {
+    // 3 & 4. Cool-down site and cool-down reason = CAST(X'FF' AS TEXT)
+    for (label, site_sql, reason_sql) in [
+        ("site", "CAST(X'FF' AS TEXT)", "'why'"),
+        ("reason", "''", "CAST(X'FF' AS TEXT)"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+        planted_run(&store, "run-a");
+        let ev = store
+            .append_next("run-a", EventType::EffectFailed, json!({}), None, None)
+            .unwrap();
+        store
+            .conn
+            .execute(
+                &format!(
+                    "INSERT INTO provider_cooldowns
+                        (run_id, event_seq, site, provider, route, until_at, reason, rounds, recorded_at)
+                     VALUES ('run-a', ?1, {site_sql}, 'claude', 'first', ?2, {reason_sql}, 1, ?3)"
+                ),
+                params![ev.seq as i64, at(3600).unix_timestamp(), at(0).unix_timestamp()],
+            )
+            .unwrap();
+        assert_in_force_readers_refuse(&mut store, at(60), false, |e| {
+            matches!(e, StoreError::Queue(QueueRefusal::CooldownRow { seq: 1 }))
+        });
+        let _ = label;
+    }
+}
+
+/// C (grant uniqueness re-check): duplicate probe token and duplicate
+/// `(command_id, run_id, effect_id, site, rounds)` key refuse by typed name in
+/// Rust beneath SQLite's unique autoindexes.
+#[test]
+fn grant_uniqueness_recheck_refuses_duplicate_token_and_command_key() {
+    let base_grant = |id: i64, cmd: &str, probe: &str| crate::LiftGrant {
+        id: LiftId(id),
+        command_id: cmd.into(),
+        run_id: "run-a".into(),
+        effect_id: "eff".into(),
+        site: String::new(),
+        rounds: 1,
+        probe: probe.into(),
+        provider: "claude".into(),
+        route: "first".into(),
+        until_at: at(3600),
+        operator: "op".into(),
+        reason: "why".into(),
+        recorded_at: at(0),
+    };
+    let dup_tok = crate::queue::lift::grant::verify_grant_uniqueness(&[
+        base_grant(1, "cmd-1", "tok-dup"),
+        base_grant(2, "cmd-2", "tok-dup"),
+    ])
+    .unwrap_err();
+    assert_eq!(
+        dup_tok.to_string(),
+        "the journal's provider lift 2 duplicates a probe token"
+    );
+    assert!(matches!(
+        dup_tok,
+        StoreError::Queue(QueueRefusal::LiftTokenDuplicate { seq: 2 })
+    ));
+
+    let dup_key = crate::queue::lift::grant::verify_grant_uniqueness(&[
+        base_grant(1, "cmd-1", "tok-1"),
+        base_grant(2, "cmd-1", "tok-2"),
+    ])
+    .unwrap_err();
+    assert_eq!(
+        dup_key.to_string(),
+        "the journal's provider lift 2 duplicates a command grant key"
+    );
+    assert!(matches!(
+        dup_key,
+        StoreError::Queue(QueueRefusal::LiftGrantDuplicate { seq: 2 })
+    ));
+}
