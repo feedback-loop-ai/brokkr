@@ -9,7 +9,7 @@
 //! panicking. Grant uniqueness (`probe`, and `(command_id, run_id, effect_id,
 //! site, rounds)`) is re-checked in Rust across all decoded grants.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, Row};
 
@@ -120,6 +120,18 @@ pub(super) fn read_all_grants(conn: &Connection) -> Result<Vec<LiftGrant>, Store
     }
     verify_grant_uniqueness(&grants)?;
     Ok(grants)
+}
+
+/// Read and decode every `provider_lifts` row once, verify table-wide grant
+/// uniqueness once, and index the decoded grants by [`LiftId`] for O(1) lookup
+/// across lifted probe starts (fix round 0106c1r6, A2).
+pub(super) fn read_grants_by_id(
+    conn: &Connection,
+) -> Result<HashMap<LiftId, LiftGrant>, StoreError> {
+    Ok(read_all_grants(conn)?
+        .into_iter()
+        .map(|grant| (grant.id, grant))
+        .collect())
 }
 
 /// Verify that `lift` names a decodable `provider_lifts` row authorizing every

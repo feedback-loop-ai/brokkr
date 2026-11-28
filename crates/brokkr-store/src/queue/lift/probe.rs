@@ -21,8 +21,8 @@ use std::collections::{HashMap, HashSet};
 
 use rusqlite::{Connection, Row};
 
-use super::grant::{grant_matches_start, read_all_grants, StartTarget};
-use super::LiftId;
+use super::grant::{grant_matches_start, read_grants_by_id, StartTarget};
+use super::{LiftGrant, LiftId};
 use crate::queue::cooldown::Cooldown;
 use crate::queue::judged::{
     decode_bound_seq, probes_sql, read_i64, read_opt_i64, read_text, read_texts, read_time,
@@ -135,6 +135,7 @@ struct ProbeLedger {
     seen_keys: HashSet<(String, String, u64)>,
     seen_lifts: HashSet<LiftId>,
     seen_answers: HashSet<i64>,
+    grants: Option<HashMap<LiftId, LiftGrant>>,
     cutoffs: RouteCutoffs,
 }
 
@@ -159,7 +160,7 @@ impl ProbeLedger {
             if !self.seen_lifts.insert(lift) {
                 return Err(QueueRefusal::LiftProbeConsumedDuplicate { lift: lift.0 }.into());
             }
-            verify_consumed_grant(conn, &start, lift)?;
+            self.verify_consumed_grant(conn, &start, lift)?;
         }
         self.starts.insert(
             start.seq,
@@ -190,32 +191,36 @@ impl ProbeLedger {
             .or_insert(start.cleared_through_seq);
         Ok(())
     }
-}
 
-fn verify_consumed_grant(
-    conn: &Connection,
-    start: &DecodedStart,
-    lift: LiftId,
-) -> Result<(), StoreError> {
-    let grants = read_all_grants(conn)?;
-    let grant = grants.iter().find(|grant| grant.id == lift);
-    let target = StartTarget {
-        run_id: &start.run_id,
-        effect_id: &start.effect_id,
-        site: &start.site,
-        rounds: start.rounds,
-        probe: &start.probe,
-        provider: &start.provider,
-        route: &start.route,
-    };
-    if !grant.is_some_and(|grant| grant_matches_start(grant, &target)) {
-        return Err(QueueRefusal::LiftProbeGrant {
-            seq: start.seq,
-            lift: lift.0,
+    fn verify_consumed_grant(
+        &mut self,
+        conn: &Connection,
+        start: &DecodedStart,
+        lift: LiftId,
+    ) -> Result<(), StoreError> {
+        let grants = match &self.grants {
+            Some(grants) => grants,
+            None => self.grants.insert(read_grants_by_id(conn)?),
+        };
+        let grant = grants.get(&lift);
+        let target = StartTarget {
+            run_id: &start.run_id,
+            effect_id: &start.effect_id,
+            site: &start.site,
+            rounds: start.rounds,
+            probe: &start.probe,
+            provider: &start.provider,
+            route: &start.route,
+        };
+        if !grant.is_some_and(|grant| grant_matches_start(grant, &target)) {
+            return Err(QueueRefusal::LiftProbeGrant {
+                seq: start.seq,
+                lift: lift.0,
+            }
+            .into());
         }
-        .into());
+        Ok(())
     }
-    Ok(())
 }
 
 /// Decoded summary of `provider_lift_probes`: per-route clearing cut-offs,

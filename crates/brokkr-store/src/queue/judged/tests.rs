@@ -1348,3 +1348,91 @@ fn valid_expired_highest_cooldown_still_bounds_and_clears() {
     assert!(store.cooldowns_in_force(at(60)).unwrap().is_empty());
     assert!(store.cooldown("claude", "first", at(60)).unwrap().is_none());
 }
+
+fn two_grants(store: &mut Store, end: OffsetDateTime) -> Vec<LiftId> {
+    let grant = |cmd, tok, provider, route| crate::NewLiftGrant {
+        command_id: cmd,
+        run_id: "run-a",
+        effect_id: "eff",
+        site: "",
+        rounds: 1,
+        probe: tok,
+        provider,
+        route,
+        until_at: end,
+        operator: "op",
+        reason: "lift",
+    };
+    store
+        .grant_lifts(
+            &[
+                grant("cmd-1", "tok-1", "claude", "first"),
+                grant("cmd-2", "tok-2", "codex", "second"),
+            ],
+            at(0),
+        )
+        .unwrap()
+}
+
+/// Fix round 0106c1r6, A2: decoding grants once per read keyed by `LiftId`
+/// clears when two starts consume two valid grants and refuses when a second
+/// lifted start consumes a mismatched grant.
+#[test]
+fn two_lifted_starts_consuming_two_grants_clear_and_refuse_mismatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    planted_run(&store, "run-a");
+    let end = at(3600);
+    append_cooling(&mut store, "run-a", "claude", "first", end, "live-1");
+    append_cooling(&mut store, "run-a", "codex", "second", end, "live-2");
+    let grants = two_grants(&mut store, end);
+    let start = |probe, lift, provider, route| ProbeStart {
+        probe,
+        lift: Some(lift),
+        run_id: "run-a",
+        effect_id: "eff",
+        site: "",
+        rounds: 1,
+        provider,
+        route,
+    };
+    let s1 = store
+        .start_probe(&start("tok-1", grants[0], "claude", "first"), at(5))
+        .unwrap();
+    let s2 = store
+        .start_probe(&start("tok-2", grants[1], "codex", "second"), at(6))
+        .unwrap();
+    store.answer_probe(s1.id, at(10)).unwrap();
+    store.answer_probe(s2.id, at(11)).unwrap();
+    assert!(store.cooldowns_in_force(at(60)).unwrap().is_empty());
+    assert!(store.cooldown("claude", "first", at(60)).unwrap().is_none());
+    assert!(store.cooldown("codex", "second", at(60)).unwrap().is_none());
+
+    let dir2 = tempfile::tempdir().unwrap();
+    let mut store2 = Store::open(&dir2.path().join("forge.db")).unwrap();
+    planted_run(&store2, "run-a");
+    append_cooling(&mut store2, "run-a", "claude", "first", end, "live-1");
+    let grants2 = two_grants(&mut store2, end);
+    store2
+        .start_probe(&start("tok-1", grants2[0], "claude", "first"), at(5))
+        .unwrap();
+    let bad_seq: i64 = store2
+        .conn
+        .query_row(
+            "INSERT INTO provider_lift_probes
+                (kind, probe, lift, run_id, effect_id, site, rounds, provider, route,
+                 cleared_through_seq, started_at)
+             VALUES ('start', 'tok-2', ?1, 'run-a', 'eff', '', 1, 'codex', 'wrong-route', 1, ?2)
+             RETURNING seq",
+            params![grants2[1].0, at(6).unix_timestamp()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_in_force_readers_refuse(&mut store2, at(60), true, |e| {
+        matches!(
+            e,
+            StoreError::Queue(QueueRefusal::LiftProbeGrant { seq, lift })
+                if *seq == bad_seq && *lift == grants2[1].0
+        )
+    });
+}
