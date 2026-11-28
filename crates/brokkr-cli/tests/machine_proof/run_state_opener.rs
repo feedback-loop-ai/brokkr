@@ -191,6 +191,8 @@ const PROTOCOL: &[(&str, &str, &str, &str)] = &[
     ("brokkr-protocol/src/hands/session/walk.rs", "opened", "openat(", HELD),
     ("brokkr-protocol/src/hands/session/walk.rs", "unchanged", "openat(", HELD),
     ("brokkr-protocol/src/hands/evidence.rs", "published", "read_dir(", "the artifact root's `sha256` digests, listed: no hands or scratch"),
+    ("brokkr-protocol/src/hands/evidence/observed.rs", "btrfs_members", "read_dir(", "/sys/fs/btrfs listed to find a mount's btrfs member block devices: no run state's folder"),
+    ("brokkr-protocol/src/hands/evidence/observed.rs", "read_sysfs_links", "read_dir(", "a btrfs filesystem's sysfs `devices/` or a block device's sysfs `slaves/` listed to trace loop backing: no run state's folder"),
     ("brokkr-protocol/src/hands/sealed/masked.rs", "directories", "read_dir(", "a writable view's directories, listed by path to find another run state's seat scratch root (R1's walk), never entered as one: nothing is opened, made or removed below it"),
     ("brokkr-protocol/src/hands/sealed/opened.rs", "below", "openat2(", "Git's config, a pinned folder or the artifact root, beneath a sealed source's handle, no link followed: no seat scratch root"),
     ("brokkr-protocol/src/hands/session.rs", "candidates", "Dir::read_from(", ADMITTED),
