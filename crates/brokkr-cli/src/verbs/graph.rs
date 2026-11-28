@@ -13,6 +13,7 @@
 
 use std::collections::BTreeSet;
 use std::fmt;
+use std::io::IsTerminal;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -29,6 +30,7 @@ use crate::recipes::listed;
 use crate::recipes::personal::ShelfPath;
 use crate::render::table::{table, Column};
 use crate::render::{Safe, Style, Width};
+use crate::tui::{recipe_graph, PIPED_WIDTH};
 use crate::{fleet_of, now_rfc3339, Exit, Invocation};
 
 #[derive(clap::Args)]
@@ -364,7 +366,30 @@ fn graph_with(
         now: &now,
     };
     let view = derive(&hearths, &compiles, &shelf, &asked)?;
-    shown(&view, args.json, |view| paint(view, &style(Width::Stdout)))
+    let style = style(Width::Stdout);
+    let columns = std::io::stdout()
+        .is_terminal()
+        .then(ratatui::crossterm::terminal::size);
+    let width = drawing_width(columns);
+    shown(&view, args.json, |view| drawing_then_tables(view, width, &style))
+}
+
+/// The columns the drawing fits: the terminal's whenever stdout is one
+/// whose size reads as a positive width, however narrow (the operator,
+/// 2026-11-19: "Fit any width"), else [`PIPED_WIDTH`]. A pty with no size
+/// set answers 0 columns, and is drawn as a pipe is.
+fn drawing_width(terminal: Option<std::io::Result<(u16, u16)>>) -> usize {
+    match terminal {
+        Some(Ok((columns, _))) if columns > 0 => usize::from(columns),
+        Some(Ok(_) | Err(_)) | None => PIPED_WIDTH,
+    }
+}
+
+/// What `brokkr stats graph` prints without `--json`: the recipe's
+/// delivery graph drawn in the run rail's grammar at `width` (#1145), then
+/// the tables and lines [`paint`] writes (#1167).
+fn drawing_then_tables(view: &GraphView, width: usize, style: &Style) -> String {
+    recipe_graph(view, width) + &paint(view, style)
 }
 
 /// The states table's columns: the name, then its figures (#1167).
