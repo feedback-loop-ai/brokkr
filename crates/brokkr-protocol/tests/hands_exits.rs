@@ -13,7 +13,21 @@
 #[path = "../../../tests/support/env_guard.rs"]
 mod env_guard;
 
-use brokkr_protocol::hands::{execute_in, git_facts, run_boxed, run_boxed_in, seal, Sealed};
+use brokkr_protocol::hands::{
+    boundary_evidence_required, execute_in, git_facts, run_boxed, run_boxed_in, seal,
+    skip_boundary_proof, Sealed, HANDS_BOX_ENV,
+};
+
+fn skip_if_boxed_without_sysfs() -> bool {
+    if std::env::var_os(HANDS_BOX_ENV).is_some() {
+        skip_boundary_proof(
+            boundary_evidence_required(),
+            "a seat's hands box hides /sys, so H7 refuses a live box build",
+        );
+        return true;
+    }
+    false
+}
 use brokkr_protocol::hands::{GitFacts, HandsSpec, Keyed, Placement};
 
 /// The run state `state` placed for a box over `work`: its root under a
@@ -87,6 +101,9 @@ fn sealed(dir: &Path, home: &Path) -> Sealed {
 /// through the bounded `execute_in` and the pass-through `run_boxed_in`.
 #[test]
 fn a_box_killed_by_a_signal_reports_minus_one() {
+    if skip_if_boxed_without_sysfs() {
+        return;
+    }
     let _env = EnvGuard::lock();
     let (dir, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let bwrap = stand_ins(dir.path(), 1).join("bwrap");
@@ -128,6 +145,9 @@ fn a_box_killed_by_a_signal_reports_minus_one() {
 /// `run_boxed` finds bwrap on PATH and returns the box's own code.
 #[test]
 fn run_boxed_returns_the_exit_code_of_the_box() {
+    if skip_if_boxed_without_sysfs() {
+        return;
+    }
     let mut env = EnvGuard::lock();
     let dir = tempfile::tempdir().unwrap();
     let state = tempfile::tempdir().unwrap();
