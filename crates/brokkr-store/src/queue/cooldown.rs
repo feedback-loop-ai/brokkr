@@ -282,7 +282,8 @@ fn until_second(at: OffsetDateTime) -> i64 {
 /// The columns every cool-down reader selects, in the order [`Raw`] reads
 /// them: one home for the projection, so the in-force read and the
 /// readout's newest read cannot drift apart.
-const ROWS: &str = "seq, site, provider, route, until_at, reason, retry_after_seconds, rounds,
+pub(super) const ROWS: &str =
+    "seq, site, provider, route, until_at, reason, retry_after_seconds, rounds,
                 recorded_at";
 
 /// Every row in force at `now`, in the order it was written, then every
@@ -299,26 +300,6 @@ const ROWS: &str = "seq, site, provider, route, until_at, reason, retry_after_se
 /// refusal that commits its renewed row and ends its hold between them
 /// leaves neither visible, and the route reads open though it was held in
 /// every committed state.
-fn holds_probes(stored: Stored) -> bool {
-    match stored {
-        Stored::V7 | Stored::V8 => true,
-        Stored::V1 | Stored::V2 | Stored::V3 | Stored::V4 | Stored::V5 | Stored::V6 => false,
-    }
-}
-
-fn holds_lifts(stored: Stored) -> bool {
-    match stored {
-        Stored::V8 => true,
-        Stored::V1
-        | Stored::V2
-        | Stored::V3
-        | Stored::V4
-        | Stored::V5
-        | Stored::V6
-        | Stored::V7 => false,
-    }
-}
-
 /// Candidate cool-down query for [`in_force`]: fetches every row whose
 /// `until_at` is not an SQLite integer alongside unexpired integer rows, so a
 /// malformed instant (such as REAL `99.5` at `now = 100`) is decoded and
@@ -330,12 +311,12 @@ pub(super) fn in_force(
 ) -> Result<Vec<Cooldown>, StoreError> {
     judged::judge_schema(conn, stored)?;
     let candidates = judged::read_cooldown_candidates(conn, now, stored)?;
-    let holds = if holds_probes(stored) {
+    let holds = if judged::holds_v7(stored) {
         hold::standing(conn)?
     } else {
         Vec::new()
     };
-    let mut rows = if holds_lifts(stored) {
+    let mut rows = if judged::holds_lifts(stored) {
         judged::judge_lift_constraints(conn)?;
         let cutoffs = decode_probe_cutoffs(conn)?;
         apply_cutoffs(candidates, &cutoffs)
@@ -620,7 +601,7 @@ impl Store {
         site: &str,
     ) -> Result<BTreeMap<u64, Held>, StoreError> {
         patiently("cooldown_held_rounds", self.patience, &self.path, || {
-            if cool_downs_stored(&self.conn)?.is_some_and(holds_probes) {
+            if cool_downs_stored(&self.conn)?.is_some_and(judged::holds_v7) {
                 held_rounds(&self.conn, run_id, event_seq, site)
             } else {
                 Ok(BTreeMap::new())

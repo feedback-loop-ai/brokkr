@@ -1605,3 +1605,37 @@ fn unmapped_quick_check_and_foreign_key_violations_carry_table_and_seq() {
     );
     assert_eq!(super::parse_foreign_key_parent("other_parent"), None);
 }
+
+/// Fix round 0106c1r6 (ruling 2 / ruling 9 removal control): `parse_schema_object_kind`
+/// matches `table`, `index`, and `trigger` exhaustively and rejects unknown or
+/// empty kinds instead of labelling them `Trigger`, while `read_table_objects`'s
+/// `type IN ('table', 'index', 'trigger')` predicate excludes views.
+#[test]
+fn schema_object_kind_parses_exhaustively_and_sql_filter_excludes_views() {
+    assert_eq!(
+        super::parse_schema_object_kind("table"),
+        Some(SchemaObjectKind::Table)
+    );
+    assert_eq!(
+        super::parse_schema_object_kind("index"),
+        Some(SchemaObjectKind::Index)
+    );
+    assert_eq!(
+        super::parse_schema_object_kind("trigger"),
+        Some(SchemaObjectKind::Trigger)
+    );
+    assert_eq!(super::parse_schema_object_kind("view"), None);
+    assert_eq!(super::parse_schema_object_kind(""), None);
+
+    let mem = Connection::open_in_memory().unwrap();
+    mem.execute_batch(
+        "CREATE TABLE sample (seq INTEGER PRIMARY KEY);
+         CREATE VIEW sample_view AS SELECT seq FROM sample;",
+    )
+    .unwrap();
+    let objs = read_table_objects(&mem, "sample_view").unwrap();
+    assert!(
+        objs.is_empty(),
+        "views must be excluded by SQL filter: {objs:?}"
+    );
+}

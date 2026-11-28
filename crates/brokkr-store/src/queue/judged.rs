@@ -35,7 +35,7 @@ use checks::{
     PROBE_CHECKS, PROBE_NOT_NULLS,
 };
 
-use super::cooldown::Cooldown;
+use super::cooldown::{Cooldown, ROWS};
 use super::lift::{LIFT_PROBE_TABLE, LIFT_TABLE, MIGRATION_QUEUE_V8};
 use super::refusal::{
     ForeignKeyParent, NotNullColumn, QueueRefusal, QueueSchemaDrift, SchemaCheck, SchemaDriftKind,
@@ -158,8 +158,7 @@ fn build_cooldown_case(include_v7: bool) -> (String, Vec<TableConstraint>) {
 
 fn build_cooldown_candidates_sql(case_expr: &str) -> String {
     format!(
-        "SELECT seq, site, provider, route, until_at, reason, retry_after_seconds, rounds, \
-         recorded_at, {case_expr} \
+        "SELECT {ROWS}, {case_expr} \
          FROM provider_cooldowns \
          WHERE typeof(until_at) <> 'integer' OR until_at > ?1 \
          ORDER BY seq"
@@ -168,8 +167,7 @@ fn build_cooldown_candidates_sql(case_expr: &str) -> String {
 
 fn build_cooldown_max_seq_sql(case_expr: &str) -> String {
     format!(
-        "SELECT seq, site, provider, route, until_at, reason, retry_after_seconds, rounds, \
-         recorded_at, {case_expr} \
+        "SELECT {ROWS}, {case_expr} \
          FROM provider_cooldowns \
          ORDER BY seq DESC \
          LIMIT 1"
@@ -177,18 +175,21 @@ fn build_cooldown_max_seq_sql(case_expr: &str) -> String {
 }
 
 fn build_probes_sql(case_expr: &str) -> String {
+    let bound_cols = ROWS
+        .split(',')
+        .map(|col| format!("b.{}", col.trim()))
+        .collect::<Vec<_>>()
+        .join(", ");
     format!(
         "WITH bound AS MATERIALIZED (\
-             SELECT seq, site, provider, route, until_at, reason, retry_after_seconds, rounds, \
-                    recorded_at, {case_expr} AS violation \
+             SELECT {ROWS}, {case_expr} AS violation \
              FROM provider_cooldowns \
              ORDER BY seq DESC \
              LIMIT 1\
          ) \
          SELECT p.seq, p.kind, p.probe, p.lift, p.run_id, p.effect_id, p.site, p.rounds, \
                 p.provider, p.route, p.cleared_through_seq, p.started_at, p.start_seq, \
-                p.answered_at, b.seq, b.site, b.provider, b.route, b.until_at, b.reason, \
-                b.retry_after_seconds, b.rounds, b.recorded_at, b.violation \
+                p.answered_at, {bound_cols}, b.violation \
          FROM provider_lift_probes AS p \
          LEFT JOIN bound AS b ON 1 = 1 \
          ORDER BY p.seq"
@@ -223,17 +224,18 @@ fn build_pinpoint_sql(
     (sql, constraints)
 }
 
-/// Whether `stored` declares version 7's `max_seconds` and `held` columns on
-/// `provider_cooldowns`.
-fn has_v7_cooldowns(stored: Stored) -> bool {
+/// Whether `stored` holds version 7's `provider_cooldowns` (`max_seconds`,
+/// `held`) columns and `probe_holds` table.
+pub(super) fn holds_v7(stored: Stored) -> bool {
     match stored {
         Stored::V7 | Stored::V8 => true,
         Stored::V1 | Stored::V2 | Stored::V3 | Stored::V4 | Stored::V5 | Stored::V6 => false,
     }
 }
 
-/// Whether `stored` holds version 8's lift and probe tables.
-fn has_v8_lifts(stored: Stored) -> bool {
+/// Whether `stored` holds version 8's `provider_lifts` and
+/// `provider_lift_probes` tables.
+pub(super) fn holds_lifts(stored: Stored) -> bool {
     match stored {
         Stored::V8 => true,
         Stored::V1
@@ -251,7 +253,7 @@ fn has_v8_lifts(stored: Stored) -> bool {
 /// the same statement and snapshot.
 pub(super) fn cooldown_candidates_sql(stored: Stored) -> &'static str {
     let schemas = canonical();
-    if has_v7_cooldowns(stored) {
+    if holds_v7(stored) {
         &schemas.cooldown_v7_sql
     } else {
         &schemas.cooldown_v4_sql
@@ -303,13 +305,32 @@ pub(crate) fn read_opt_i64(row: &Row<'_>, idx: usize) -> Option<Option<i64>> {
     }
 }
 
-/// Map a `sqlite_schema.type` value already filtered by
-/// `type IN ('table', 'index', 'trigger')` into [`SchemaObjectKind`].
-fn schema_object_kind(kind: &str) -> SchemaObjectKind {
+/// Parse a `sqlite_schema.type` value into [`SchemaObjectKind`], returning
+/// `None` for any unknown or non-TEXT value.
+fn parse_schema_object_kind(kind: &str) -> Option<SchemaObjectKind> {
     match kind {
-        "table" => SchemaObjectKind::Table,
-        "index" => SchemaObjectKind::Index,
-        _ => SchemaObjectKind::Trigger,
+        "table" => Some(SchemaObjectKind::Table),
+        "index" => Some(SchemaObjectKind::Index),
+        "trigger" => Some(SchemaObjectKind::Trigger),
+        _ => None,
+    }
+}
+
+/// Decode one `(type, name, sql)` triple from a `sqlite_schema` row already
+/// filtered by `WHERE type IN ('table', 'index', 'trigger')`.
+///
+/// An error return for an unknown `type` here is unreachable under that SQL
+/// predicate; the invariant is held by
+/// `queue::judged::tests::schema_object_kind_parses_exhaustively_and_sql_filter_excludes_views`.
+fn decode_schema_object(row: &Row<'_>, base: usize) -> SchemaObject {
+    let kind = read_text(row, base)
+        .as_deref()
+        .and_then(parse_schema_object_kind)
+        .expect("SQLite filtered sqlite_schema.type IN ('table', 'index', 'trigger')");
+    SchemaObject {
+        kind,
+        name: read_text(row, base + 1).unwrap_or_default(),
+        sql: read_opt_text(row, base + 2).flatten(),
     }
 }
 
@@ -320,13 +341,7 @@ fn read_table_objects(conn: &Connection, table: &str) -> Result<Vec<SchemaObject
          WHERE type IN ('table', 'index', 'trigger') AND lower(tbl_name) = ?1
          ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name",
     )?;
-    let rows = stmt.query_map([table], |row| {
-        Ok(SchemaObject {
-            kind: schema_object_kind(&read_text(row, 0).unwrap_or_default()),
-            name: read_text(row, 1).unwrap_or_default(),
-            sql: read_opt_text(row, 2).flatten(),
-        })
-    })?;
+    let rows = stmt.query_map([table], |row| Ok(decode_schema_object(row, 0)))?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
@@ -351,11 +366,7 @@ fn read_all_judged_objects(
     let rows = stmt.query_map([], |row| {
         Ok((
             read_text(row, 0).unwrap_or_default(),
-            SchemaObject {
-                kind: schema_object_kind(&read_text(row, 1).unwrap_or_default()),
-                name: read_text(row, 2).unwrap_or_default(),
-                sql: read_opt_text(row, 3).flatten(),
-            },
+            decode_schema_object(row, 1),
         ))
     })?;
     let mut by_table: BTreeMap<String, Vec<SchemaObject>> = BTreeMap::new();
@@ -419,9 +430,9 @@ fn compare_table_schema(
 /// present at `stored`.
 pub(super) fn judge_schema(conn: &Connection, stored: Stored) -> Result<(), StoreError> {
     let schemas = canonical();
-    let include_lifts = has_v8_lifts(stored);
+    let include_lifts = holds_lifts(stored);
     let actual = read_all_judged_objects(conn, include_lifts)?;
-    let expected_cooldowns = if has_v7_cooldowns(stored) {
+    let expected_cooldowns = if holds_v7(stored) {
         &schemas.cooldowns_v7
     } else {
         &schemas.cooldowns_v4
@@ -671,7 +682,7 @@ pub(super) fn read_cooldown_candidates(
     stored: Stored,
 ) -> Result<Vec<(i64, Cooldown)>, StoreError> {
     let schemas = canonical();
-    let constraints = if has_v7_cooldowns(stored) {
+    let constraints = if holds_v7(stored) {
         &schemas.cooldown_v7_constraints
     } else {
         &schemas.cooldown_v4_constraints
