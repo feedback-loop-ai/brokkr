@@ -106,7 +106,23 @@ fn held_from(
         identity: &[],
         bundle_root: None,
     };
+    allow_boxed_without_sysfs();
     workspace.boxed(&one("true"))
+}
+
+/// Inside a seat's hands box (`BROKKR_HANDS_BOX=1`), `/sys` is unmounted, so
+/// unit tests building a box against the live host plant an empty loop list
+/// unless they already planted one. Outside a box (including CI), the real
+/// `/sys/block` is read unchanged (#1091 ar22, H7).
+pub(super) fn allow_boxed_without_sysfs() {
+    #[cfg(target_os = "linux")]
+    if server::boxed() {
+        super::sealed::LOOP_BACKINGS.with_borrow_mut(|slot| {
+            if slot.is_none() {
+                *slot = Some(Ok(Vec::new()));
+            }
+        });
+    }
 }
 
 /// A box's argv, each descriptor it mounts, or reads an overlay's lower
@@ -353,6 +369,7 @@ fn the_namespace_is_built_from_an_empty_root_and_binds_what_the_spec_names() {
             identity,
             bundle_root,
         };
+        allow_boxed_without_sysfs();
         workspace.boxed(&one("true")).map(described)
     };
     let argv = build(&spec, &workdir, &scratch, none, Some(&bundle)).unwrap();
@@ -635,36 +652,54 @@ fn the_workspace_and_exec_argv_keep_their_exact_order_and_identity() {
     );
     // One call of the workspace tool: its session's overlays, no bundle.
     let timeout = Duration::from_secs(30);
+    allow_boxed_without_sysfs();
     let called = execute_in(
         &bwrap, &spec, &work, &artifacts, &reach, &scratch, &session, &git, "true", timeout,
     );
     assert_eq!(called.unwrap().exit_code, 0);
-    let run = "/bin/bash -lc true";
-    let workspace_argv = expected("--unshare-net", "", workspace, "", run);
-    assert_eq!(unnumbered(recorded(&record)), workspace_argv);
+    assert_eq!(
+        unnumbered(recorded(&record)),
+        expected("--unshare-net", "", workspace, "", "/bin/bash -lc true")
+    );
 
-    // The exec box: networked here, its overlays in RAM, the bundle, and
-    // this binary bound read-only after the declared binds by the caller.
+    assert_exec_box_argv(
+        (&bwrap, &record, &work, &home, &artifacts, &session, &bundle),
+        (&spec.binds, &git, &lower, &k),
+        |network, bundled, overlay, exec, run| expected(network, bundled, overlay, exec, run),
+    );
+}
+
+fn assert_exec_box_argv(
+    paths: (&Path, &Path, &Path, &Path, &Path, &Path, &Path),
+    extra: (&[Bind], &[(String, String)], &str, &std::path::Display<'_>),
+    expected: impl Fn(&str, &str, String, &str, &str) -> Vec<String>,
+) {
+    let (bwrap, record, work, home, artifacts, session, bundle) = paths;
+    let (binds, git, lower, k) = extra;
     let mut exec_spec = spec_of(json!({"kind": "workspace", "network": true}));
-    exec_spec.binds = spec.binds.clone();
+    exec_spec.binds = binds.to_vec();
+    let exec_reach = sealed(&exec_spec, work, home);
+    allow_boxed_without_sysfs();
     let boxed = run_boxed_in(
-        &bwrap,
+        bwrap,
         &exec_spec,
-        &work,
-        &artifacts,
-        &sealed(&exec_spec, &work, &home),
-        &session,
-        &git,
-        Some(bundle.as_path()),
+        work,
+        artifacts,
+        &exec_reach,
+        session,
+        git,
+        Some(bundle),
         &one("true"),
     );
     assert_eq!(boxed, Ok(0));
     let ram = format!("{lower} --tmp-overlay {k}");
     let bundled = format!("--ro-bind {} {SANDBOX_BUNDLE}", bundle.display());
     let exe = std::env::current_exe().unwrap();
-    let exec = format!("--ro-bind-fd <fd> {e}", e = exe.display());
-    let exec_argv = expected("", &bundled, ram, &exec, "true");
-    assert_eq!(unnumbered(recorded(&record)), exec_argv);
+    let exec = format!("--ro-bind-fd <fd> {}", exe.display());
+    assert_eq!(
+        unnumbered(recorded(record)),
+        expected("", &bundled, ram, &exec, "true")
+    );
 }
 
 /// The identity the namespace builder generates for every box: the
@@ -1203,6 +1238,7 @@ fn an_exec_box_writes_its_overlays_to_ram() {
         identity: none,
         bundle_root: None,
     };
+    allow_boxed_without_sysfs();
     let boxed = workspace.boxed(&one("true")).unwrap();
     let argv = boxed.argv();
     let at = argv

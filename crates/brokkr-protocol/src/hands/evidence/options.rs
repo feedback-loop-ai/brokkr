@@ -20,7 +20,7 @@ pub(in crate::hands) fn whole(supers: &[Vec<u8>]) -> bool {
 /// or `..` component, and not ending in the kernel's mark of a deleted
 /// entry. Only `/` itself ends in `/`: the kernel writes no `//` and no
 /// trailing `/` for a live path, and marks a deleted root `//deleted`.
-pub(super) fn path(bytes: &[u8]) -> Option<PathBuf> {
+pub(in crate::hands) fn path(bytes: &[u8]) -> Option<PathBuf> {
     let strict = bytes.starts_with(b"/") & !bytes.contains(&0) & !dotted(bytes);
     let mut parts = (bytes.get(1..).unwrap_or_default()).split(|byte| *byte == b'/');
     let whole = (bytes == b"/") | !parts.any(<[u8]>::is_empty);

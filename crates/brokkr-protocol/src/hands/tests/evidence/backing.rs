@@ -2,7 +2,8 @@
 //! walk through sysfs.
 
 use super::*;
-use crate::hands::evidence::{backing_in, BACKING_LIMIT};
+use crate::hands::evidence::{backing_in, loop_backings_in, BACKING_LIMIT};
+use crate::hands::sealed::LoopBacking;
 
 /// #1091 ar21, M3: the loop rule is skipped for exactly the evidence root's
 /// own mount (`root.own`) and the mount holding `run-states` (`run_states.own`),
@@ -522,5 +523,67 @@ fn a_loop_backed_mount_in_the_judged_set_refuses_as_stacked() {
     assert_eq!(
         backing_in(&sys, target((259, 4))),
         Backing::Unobserved(bad_kind)
+    );
+}
+
+/// #1091 ar22, H7: `loop_backings_in` reads every `<sysfs>/block/*/loop/backing_file`
+/// (whatever the block device's name), strips a single trailing newline, skips
+/// non-loop entries or devices whose `loop/backing_file` vanished (`NotFound`),
+/// and refuses an unreadable `<sysfs>/block` or unreadable `backing_file`.
+#[test]
+fn sysfs_loop_backing_scan_reads_bound_loops_and_refuses_unreadable_entries() {
+    let dir = tempfile::tempdir().unwrap();
+    let sysfs = dir.path();
+
+    // Missing `<sysfs>/block` refuses with NotFound.
+    assert_eq!(
+        loop_backings_in(sysfs),
+        Err((sysfs.join("block"), std::io::ErrorKind::NotFound))
+    );
+
+    // Empty `<sysfs>/block` returns no loop devices.
+    let block = sysfs.join("block");
+    std::fs::create_dir_all(&block).unwrap();
+    assert_eq!(loop_backings_in(sysfs), Ok(Vec::new()));
+
+    // Non-loop block device (`nvme0n1`) and unbound loop (`loop9`, no `loop/backing_file`) are skipped.
+    std::fs::create_dir_all(block.join("nvme0n1")).unwrap();
+    std::fs::create_dir_all(block.join("loop9")).unwrap();
+    // Bound loop devices: one with trailing newline, one without, one with custom name.
+    std::fs::create_dir_all(block.join("loop0/loop")).unwrap();
+    std::fs::write(
+        block.join("loop0/loop/backing_file"),
+        b"/var/lib/snapd/snaps/core22_1.snap\n",
+    )
+    .unwrap();
+    std::fs::create_dir_all(block.join("customloop/loop")).unwrap();
+    std::fs::write(
+        block.join("customloop/loop/backing_file"),
+        b"/tmp/no-newline.img",
+    )
+    .unwrap();
+
+    let mut found = loop_backings_in(sysfs).unwrap();
+    found.sort_by(|a, b| a.device.cmp(&b.device));
+    assert_eq!(
+        found,
+        vec![
+            LoopBacking {
+                device: PathBuf::from("customloop"),
+                backing: PathBuf::from("/tmp/no-newline.img"),
+            },
+            LoopBacking {
+                device: PathBuf::from("loop0"),
+                backing: PathBuf::from("/var/lib/snapd/snaps/core22_1.snap"),
+            },
+        ]
+    );
+
+    // Unreadable `backing_file` (directory instead of regular file -> IsADirectory) refuses.
+    let bad_backing = block.join("loop4/loop/backing_file");
+    std::fs::create_dir_all(&bad_backing).unwrap();
+    assert_eq!(
+        loop_backings_in(sysfs),
+        Err((bad_backing, std::io::ErrorKind::IsADirectory))
     );
 }

@@ -48,7 +48,9 @@ pub(super) mod bound;
 #[cfg(target_os = "linux")]
 use bound::confirm as confirm_mounts;
 #[cfg(all(test, target_os = "linux"))]
-pub(in crate::hands) use bound::{Bound, Unmapped, TABLE as MOUNT_TABLE};
+pub(in crate::hands) use bound::{
+    Bound, LoopBacking, Unmapped, LOOPS as LOOP_BACKINGS, TABLE as MOUNT_TABLE,
+};
 /// The secrets store each box hides, observed twice (U8h).
 mod hidden;
 pub(super) use hidden::Hidden;

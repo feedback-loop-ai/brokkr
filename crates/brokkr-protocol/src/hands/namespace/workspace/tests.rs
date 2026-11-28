@@ -119,6 +119,7 @@ fn boxed_in(root: &Path) -> (session::Anchor, std::io::Result<Boxed>) {
         identity: &[],
         bundle_root: None,
     };
+    crate::hands::tests::allow_boxed_without_sysfs();
     let built = workspace.boxed(&["true".to_string()]);
     (held, built)
 }

@@ -965,6 +965,14 @@ fn the_store_is_sealed_absolute_and_normal_its_symlinks_kept() {
 /// box binds it: a bind's `~/` is the host HOME the box is given.
 #[test]
 fn the_sealed_reach_names_each_hands_root_where_the_hands_box_binds_it() {
+    if std::env::var_os(brokkr_protocol::hands::HANDS_BOX_ENV).is_some() {
+        let required = brokkr_protocol::hands::boundary_evidence_required();
+        brokkr_protocol::hands::skip_boundary_proof(
+            required,
+            "a seat's hands box hides /sys, so H7 refuses a live box build",
+        );
+        return;
+    }
     let mut fixture = Fixture::inline();
     let home = fixture.root.join("home");
     let workdir = fixture.root.join("work");

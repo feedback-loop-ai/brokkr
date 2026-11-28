@@ -376,6 +376,7 @@ fn a_kernel_without_close_range_s_close_on_exec_form_fails_the_launch() {
             let long = Duration::from_secs(30);
             let bwrap = Path::new("/bin/true");
             let (spec, work) = (&spec, &work);
+            allow_boxed_without_sysfs();
             execute_in(
                 bwrap,
                 spec,

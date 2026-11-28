@@ -21,9 +21,10 @@
 //! bind mounts, and the host has no bind mount to alias the root, so the
 //! identity exclusion stands alone.
 
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use super::super::evidence::options::{whole, written_layers};
+use super::super::evidence::options::{path as strict_path, whole, written_layers};
 use super::super::namespace::mountinfo::{
     is_overlay, mounts_at_or_below, overlapping, records, Contained, Record, MOUNT_RECORDS,
 };
@@ -35,6 +36,18 @@ pub(in crate::hands) struct Place {
     pub(in crate::hands) dev: (u32, u32),
     pub(in crate::hands) within: PathBuf,
 }
+
+/// A bound loop device observed under `/sys/block/<device>/loop/backing_file`
+/// (#1091 ar22, H7): the block device name and the backing path sysfs reports.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(in crate::hands) struct LoopBacking {
+    pub(in crate::hands) device: PathBuf,
+    pub(in crate::hands) backing: PathBuf,
+}
+
+/// The host's bound loop devices, or the path and error kind that prevented
+/// reading `/sys/block` or a `loop/backing_file` attribute.
+pub(in crate::hands) type LoopBackings = Result<Vec<LoopBacking>, (PathBuf, std::io::ErrorKind)>;
 
 /// Why a box is refused before it spawns: a writable source is a mount of
 /// the protected root's inside or of its chain, or the mount table does not
@@ -72,6 +85,26 @@ pub(crate) enum Bound {
         point: PathBuf,
         layer: PathBuf,
         root: PathBuf,
+    },
+    #[error(
+        "hands box: the loop device '{}' is backed by '{}', inside or holding '{}'; no box is \
+         built while a loop device is backed by a file inside the engine's protected per-user root",
+        device.display(),
+        backing.display(),
+        root.display()
+    )]
+    LoopBacking {
+        device: PathBuf,
+        backing: PathBuf,
+        root: PathBuf,
+    },
+    #[error(
+        "hands box: loop backing at '{}' cannot be read ({cause}); no box is built",
+        at.display()
+    )]
+    LoopUnread {
+        at: PathBuf,
+        cause: std::io::ErrorKind,
     },
     #[error("hands box: the mount table does not place '{}': {cause}; no box is built", at.display())]
     Unmapped { at: PathBuf, cause: Unmapped },
@@ -202,11 +235,12 @@ impl Mounted {
         root: &Path,
         standing: &Path,
         table: std::io::Result<Vec<u8>>,
+        loops: LoopBackings,
         mount_at: impl FnMut(&Path) -> Contained,
     ) -> Result<Mounted, Bound> {
         let records = load_records(root, table)?;
         refuse_interior_mount(&records, root)?;
-        let places = place_and_check_overlays(&records, root, standing, mount_at)?;
+        let places = place_and_check_overlays(&records, root, standing, loops, mount_at)?;
         let root = root.to_path_buf();
         Ok(Mounted {
             records,
@@ -251,6 +285,7 @@ fn place_and_check_overlays(
     records: &[Record],
     root: &Path,
     standing: &Path,
+    loops: LoopBackings,
     mount_at: impl FnMut(&Path) -> Contained,
 ) -> Result<Places, Bound> {
     let places =
@@ -258,8 +293,67 @@ fn place_and_check_overlays(
             at: root.to_path_buf(),
             cause,
         })?;
-    refuse_overlay_layer(records, root, &places)?;
+    check_table_mounts(records, loops, root, &places)?;
     Ok(places)
+}
+
+/// Refuse any overlay in `records` writing into `root` or its chain, and any
+/// bound loop device whose backing file cannot be read, cannot be placed, or
+/// is placed inside or holding `root` or its chain (#1091 ar21 H4, ar22 H7).
+fn check_table_mounts(
+    records: &[Record],
+    loops: LoopBackings,
+    root: &Path,
+    places: &Places,
+) -> Result<(), Bound> {
+    refuse_overlay_layer(records, root, places)?;
+    refuse_loop_backings(records, loops, root, places)
+}
+
+/// Refuse the box when `/sys/block` or any loop `backing_file` cannot be read,
+/// or when any bound loop device's backing file is not absolute, cannot be
+/// placed, or stands at a place showing `root` or its chain (#1091 ar22, H7).
+fn refuse_loop_backings(
+    records: &[Record],
+    loops: LoopBackings,
+    root: &Path,
+    places: &Places,
+) -> Result<(), Bound> {
+    let loops = loops.map_err(|(at, cause)| Bound::LoopUnread { at, cause })?;
+    loops
+        .into_iter()
+        .try_for_each(|entry| judge_loop_backing(records, entry, root, places))
+}
+
+/// Judge one bound loop device's backing path (#1091 ar22, H7): a trailing
+/// ` (deleted)` is admitted (unlinked, reachable by no name); a non-absolute
+/// or unplaceable path refuses as [`Bound::Unmapped`]; otherwise the path is
+/// placed by H6's walk and refused as [`Bound::LoopBacking`] when
+/// [`Places::shows`] holds.
+fn judge_loop_backing(
+    records: &[Record],
+    entry: LoopBacking,
+    root: &Path,
+    places: &Places,
+) -> Result<(), Bound> {
+    let bytes = entry.backing.as_os_str().as_bytes();
+    if bytes.ends_with(b" (deleted)") {
+        return Ok(());
+    }
+    let Some(at) = strict_path(bytes).and_then(|_| place_at(records, &entry.backing)) else {
+        return Err(Bound::Unmapped {
+            at: entry.backing,
+            cause: Unmapped::Unrecorded,
+        });
+    };
+    if places.shows(at.dev, &at.within) {
+        return Err(Bound::LoopBacking {
+            device: entry.device,
+            backing: entry.backing,
+            root: root.to_path_buf(),
+        });
+    }
+    Ok(())
 }
 
 /// Refuse the mount table when any overlay record has an unparseable written
@@ -416,19 +510,20 @@ pub(in crate::hands) fn placed_id(
 mod linux {
     use std::path::Path;
 
-    use super::{Bound, Mounted};
-    use crate::hands::evidence::contained;
+    use super::{Bound, LoopBackings, Mounted};
+    use crate::hands::evidence::{contained, loop_backings};
 
     impl Mounted {
-        /// The mount table as `/proc/self/mountinfo` shows it now, and the
-        /// root and its chain up to `/` placed in it. For each standing
-        /// directory the kernel identifies the deepest visible mount, even
-        /// where another record's mount point is shadowed.
+        /// The mount table as `/proc/self/mountinfo` shows it now, the host's
+        /// bound loop devices under `/sys/block`, and the root and its chain
+        /// up to `/` placed in it. For each standing directory the kernel
+        /// identifies the deepest visible mount, even where another record's
+        /// mount point is shadowed.
         pub(in crate::hands) fn of(home: &Path) -> Result<Mounted, Bound> {
             let root = super::super::kept_root(home);
             let standing = (root.ancestors()).find(|at| at.symlink_metadata().is_ok());
             let standing = standing.unwrap_or(Path::new("/"));
-            Mounted::of_table(&root, standing, table(), contained)
+            Mounted::of_table(&root, standing, table(), loops(), contained)
         }
     }
 
@@ -437,6 +532,11 @@ mod linux {
         /// A test's mount table, read in place of `/proc/self/mountinfo`
         /// once: the seam an unreadable table is planted through.
         pub(in crate::hands) static TABLE: std::cell::RefCell<Option<std::io::Result<Vec<u8>>>> =
+            const { std::cell::RefCell::new(None) };
+        /// A test's bound loop device list, read in place of `/sys/block`
+        /// once: the seam planted loop backings or an unreadable `/sys/block`
+        /// are tested through.
+        pub(in crate::hands) static LOOPS: std::cell::RefCell<Option<LoopBackings>> =
             const { std::cell::RefCell::new(None) };
     }
 
@@ -447,6 +547,15 @@ mod linux {
             return planted;
         }
         std::fs::read("/proc/self/mountinfo")
+    }
+
+    /// Every bound loop device's backing file under `/sys/block`.
+    fn loops() -> LoopBackings {
+        #[cfg(test)]
+        if let Some(planted) = LOOPS.with_borrow_mut(Option::take) {
+            return planted;
+        }
+        loop_backings()
     }
 }
 
@@ -477,7 +586,7 @@ pub(in crate::hands) fn confirm(
 }
 
 #[cfg(all(test, target_os = "linux"))]
-pub(in crate::hands) use linux::TABLE;
+pub(in crate::hands) use linux::{LOOPS, TABLE};
 
 #[cfg(test)]
 mod tests;

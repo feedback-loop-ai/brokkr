@@ -532,6 +532,7 @@ fn every_mount_the_box_makes_is_the_store_s_description_in_order() {
         identity: &[],
         bundle_root: Some(&bundle),
     };
+    allow_boxed_without_sysfs();
     let argv = workspace.boxed(&one("true")).map(described).unwrap();
     let common = main.join(".git");
     let planned = planned(&stored, (&scratch, &session), (&bundle, &common));

@@ -389,6 +389,55 @@ fn sysfs_exists(path: &Path) -> Result<bool, ErrorKind> {
     }
 }
 
+/// Observe every bound loop device's backing file under `/sys/block`
+/// (#1091 ar22, H7).
+pub(in crate::hands) fn loop_backings() -> crate::hands::sealed::bound::LoopBackings {
+    loop_backings_in(Path::new("/sys"))
+}
+
+/// Read every bound loop device's backing file under
+/// `<sysfs>/block/*/loop/backing_file` (#1091 ar22, H7). Entries without
+/// `loop/backing_file` (`NotFound`, including non-loop block devices and loop
+/// devices detached between listing and reading) are skipped; an unreadable
+/// `<sysfs>/block` or any other read failure returns the failing path and its
+/// [`ErrorKind`].
+pub(in crate::hands) fn loop_backings_in(
+    sysfs: &Path,
+) -> crate::hands::sealed::bound::LoopBackings {
+    let block_dir = sysfs.join("block");
+    let entries: Vec<std::fs::DirEntry> = std::fs::read_dir(&block_dir)
+        .and_then(Iterator::collect)
+        .map_err(|err| (block_dir.clone(), kind(err)))?;
+    let mut found = Vec::new();
+    for entry in entries {
+        let backing_path = entry.path().join("loop/backing_file");
+        if let Some(backing) = read_loop_backing(&backing_path)? {
+            found.push(crate::hands::sealed::bound::LoopBacking {
+                device: PathBuf::from(entry.file_name()),
+                backing,
+            });
+        }
+    }
+    Ok(found)
+}
+
+/// Read one sysfs `loop/backing_file`, stripping a single trailing newline.
+/// Returns `Ok(None)` when absent (`NotFound`), `Err` on any other failure.
+fn read_loop_backing(path: &Path) -> Result<Option<PathBuf>, (PathBuf, ErrorKind)> {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    match std::fs::read(path) {
+        Ok(mut bytes) => {
+            if bytes.last() == Some(&b'\n') {
+                bytes.pop();
+            }
+            Ok(Some(PathBuf::from(OsString::from_vec(bytes))))
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        Err(error) => Err((path.to_path_buf(), kind(error))),
+    }
+}
+
 /// Why an observation failed, kept whole.
 fn kind(error: std::io::Error) -> ErrorKind {
     error.kind()

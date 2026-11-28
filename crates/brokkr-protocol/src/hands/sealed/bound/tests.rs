@@ -75,7 +75,7 @@ fn planted() -> Mounted {
 /// and every chain directory on the one mount `mount`: the chain unbroken.
 fn on_home_mount(table: std::io::Result<Vec<u8>>, mount: Contained) -> Result<Mounted, Bound> {
     let home = Path::new(HOME);
-    Mounted::of_table(Path::new(ROOT), home, table, |_| mount)
+    Mounted::of_table(Path::new(ROOT), home, table, Ok(Vec::new()), |_| mount)
 }
 
 /// #1091 ar15, H2: a planted mount table, parsed by the one mountinfo
@@ -181,7 +181,7 @@ fn a_recursive_bind_judges_each_directory_across_a_mount_crossing() {
                 }
             };
             let root = Path::new(ROOT);
-            Mounted::of_table(root, root, Ok(table.into()), mount_at).unwrap()
+            Mounted::of_table(root, root, Ok(table.into()), Ok(Vec::new()), mount_at).unwrap()
         };
         let bare = Contained::Mount(1);
         assert_eq!(mounted(table.clone()).refuse(source, bare), Ok(()));
@@ -238,7 +238,7 @@ fn the_chain_runs_up_to_root_across_mounts_above_home() {
                     bare
                 }
             };
-            Mounted::of_table(root, root, Ok(table.into()), mount_at).unwrap()
+            Mounted::of_table(root, root, Ok(table.into()), Ok(Vec::new()), mount_at).unwrap()
         };
         assert_eq!(load(base.clone()).refuse(source, bare), Ok(()));
         let with_sub = |dev: &str, within: &str| {
@@ -315,7 +315,7 @@ fn a_mount_table_that_does_not_place_a_source_refuses() {
             Contained::Mount(9)
         }
     };
-    let refused = Mounted::of_table(root, root, Ok(PLANTED.into()), mount_at).err();
+    let refused = Mounted::of_table(root, root, Ok(PLANTED.into()), Ok(Vec::new()), mount_at).err();
     assert_eq!(refused, Some(unmapped(ROOT, Unmapped::Unrecorded)));
     let mounted = planted();
     let refused = mounted.refuse(Path::new("/srv/src"), Contained::Mount(9));
@@ -333,6 +333,7 @@ fn a_mount_table_that_does_not_place_a_source_refuses() {
         let (_dir, root, work) = crate::hands::tests::fixture();
         crate::hands::tests::homed(&root);
         let views = [(work.clone(), work.clone())];
+        crate::hands::tests::allow_boxed_without_sysfs();
         let missing = confirm(&root.join("home"), &views, &[]);
         assert_eq!(
             missing,
@@ -366,8 +367,10 @@ fn a_mount_strictly_inside_run_states_refuses_every_box() {
     let root = Path::new(ROOT);
     let bare = Contained::Mount(1);
     let check = |table: String, mount_at: &dyn Fn(&Path) -> Contained| {
-        Mounted::of_table(root, root, Ok(table.into()), |at| mount_at(at))
-            .and_then(|mounted| mounted.refuse(source, bare))
+        Mounted::of_table(root, root, Ok(table.into()), Ok(Vec::new()), |at| {
+            mount_at(at)
+        })
+        .and_then(|mounted| mounted.refuse(source, bare))
     };
 
     let keyed = format!("{ROOT}/k");
@@ -459,7 +462,7 @@ fn an_overlay_writing_into_run_states_refuses_every_box() {
         )
     };
     let check = |table: String, mount: Contained| {
-        Mounted::of_table(root, root, Ok(table.into()), |_| bare)
+        Mounted::of_table(root, root, Ok(table.into()), Ok(Vec::new()), |_| bare)
             .and_then(|mounted| mounted.refuse(source, mount))
     };
 
@@ -569,7 +572,7 @@ fn an_overlay_written_layer_is_judged_by_its_placement_in_the_table() {
     let root = Path::new(ROOT);
     let bare = Contained::Mount(1);
     let check = |table: String| {
-        Mounted::of_table(root, root, Ok(table.into()), |_| bare)
+        Mounted::of_table(root, root, Ok(table.into()), Ok(Vec::new()), |_| bare)
             .and_then(|mounted| mounted.refuse(source, bare))
     };
     // Adversarial probe `adv_probe_overlay_through_alias`: PLANTED binds run-states at `/srv/states`.
@@ -651,7 +654,7 @@ fn path_mount_walk_resolves_through_parent_hierarchy() {
     let root = Path::new(ROOT);
     let bare = Contained::Mount(1);
     let check = |table: String| {
-        Mounted::of_table(root, root, Ok(table.into()), |_| bare)
+        Mounted::of_table(root, root, Ok(table.into()), Ok(Vec::new()), |_| bare)
             .and_then(|mounted| mounted.refuse(source, bare))
     };
 
@@ -702,9 +705,13 @@ fn path_mount_walk_resolves_through_parent_hierarchy() {
         "7 2 0:50 / /x/view/sub rw - overlay overlay ",
         "rw,lowerdir=/l,upperdir=/home/u/.local/state/brokkr/run-states/k/up,workdir=/tmp/work\n",
     );
-    let mounted_top_alias = Mounted::of_table(root, root, Ok(stacked_root_alias.into()), |_| {
-        Contained::Mount(2)
-    });
+    let mounted_top_alias = Mounted::of_table(
+        root,
+        root,
+        Ok(stacked_root_alias.into()),
+        Ok(Vec::new()),
+        |_| Contained::Mount(2),
+    );
     assert_eq!(
         mounted_top_alias.map(|_| ()),
         overlay_write("/x/view/sub", &format!("{ROOT}/k/up"))
@@ -716,9 +723,13 @@ fn path_mount_walk_resolves_through_parent_hierarchy() {
         "7 2 0:50 / /x/view/sub rw - overlay overlay ",
         "rw,lowerdir=/l,upperdir=/srv/up,workdir=/srv/work\n",
     );
-    let mounted_top_other = Mounted::of_table(root, root, Ok(stacked_root_other.into()), |_| {
-        Contained::Mount(2)
-    })
+    let mounted_top_other = Mounted::of_table(
+        root,
+        root,
+        Ok(stacked_root_other.into()),
+        Ok(Vec::new()),
+        |_| Contained::Mount(2),
+    )
     .unwrap();
     assert_eq!(
         mounted_top_other.refuse(source, Contained::Mount(2)),
@@ -740,7 +751,7 @@ fn path_mount_walk_refuses_ambiguous_rootless_looping_and_relative_inputs() {
     let root = Path::new(ROOT);
     let bare = Contained::Mount(1);
     let check = |table: String| {
-        Mounted::of_table(root, root, Ok(table.into()), |_| bare)
+        Mounted::of_table(root, root, Ok(table.into()), Ok(Vec::new()), |_| bare)
             .and_then(|mounted| mounted.refuse(source, bare))
     };
     let parsed_stack = records(PLANTED.as_bytes(), MOUNT_RECORDS).unwrap();
@@ -797,4 +808,125 @@ fn path_mount_walk_refuses_ambiguous_rootless_looping_and_relative_inputs() {
         rec(2, 3, "/srv"),
     ];
     assert_eq!(place_at(&looping, Path::new("/srv/up")), None);
+}
+
+/// #1091 ar22, H7: no box is built while any bound loop device is backed by a
+/// file placed inside `run-states` (whether used as XFS `logdev`/`rtdev`,
+/// under an overlay's upper layer, or spelled through a bind alias). Snap
+/// packages under `/var/lib/snapd/snaps`, unlinked `(deleted)` backings, and
+/// hosts with no loop devices pass. Relative/unplaceable backing paths and
+/// unreadable `/sys/block` listings refuse. Removal control: drop
+/// `refuse_loop_backings` from `check_table_mounts`, and the XFS `logdev`
+/// case is admitted.
+#[test]
+fn bound_loop_devices_backed_inside_run_states_refuse_every_box() {
+    let source = Path::new("/w");
+    let root = Path::new(ROOT);
+    let bare = Contained::Mount(1);
+    let entry = |device: &str, backing: &str| LoopBacking {
+        device: PathBuf::from(device),
+        backing: PathBuf::from(backing),
+    };
+    let check = |table: &str, loops: LoopBackings| {
+        Mounted::of_table(root, root, Ok(table.into()), loops, |_| bare)
+            .and_then(|mounted| mounted.refuse(source, bare))
+    };
+    let loop_refused = |device: &str, backing: &str| {
+        Err(Bound::LoopBacking {
+            device: PathBuf::from(device),
+            backing: PathBuf::from(backing),
+            root: PathBuf::from(ROOT),
+        })
+    };
+
+    // XFS on NVMe with `logdev=/dev/loop4`, loop4 backed by a file inside run-states.
+    let xfs_table = format!(
+        "{PLANTED}32 1 259:5 / /w/img rw,relatime - xfs /dev/nvme0n1p5 \
+         rw,attr2,inode64,logdev=/dev/loop4,noquota\n"
+    );
+    let img = format!("{ROOT}/k/log.img");
+    assert_eq!(
+        check(&xfs_table, Ok(vec![entry("loop4", &img)])),
+        loop_refused("loop4", &img)
+    );
+
+    // Adversarial A2: overlay upper on a loop-mounted filesystem whose image lies inside run-states.
+    let ov_loop_table = format!(
+        "{PLANTED}31 1 7:3 / /mnt/img rw,relatime - ext4 /dev/loop3 rw\n\
+         30 1 0:50 / /w/sub rw - overlay overlay rw,lowerdir=/l,upperdir=/mnt/img/up,workdir=/mnt/img/work\n"
+    );
+    let upper_img = format!("{ROOT}/k/upper.img");
+    assert_eq!(
+        check(&ov_loop_table, Ok(vec![entry("loop3", &upper_img)])),
+        loop_refused("loop3", &upper_img)
+    );
+
+    // Loop backed by a file spelled through a bind alias of run-states (`/srv/states` in PLANTED).
+    assert_eq!(
+        check(PLANTED, Ok(vec![entry("loop5", "/srv/states/k/disk.img")])),
+        loop_refused("loop5", "/srv/states/k/disk.img")
+    );
+
+    // Snap-style loop under `/var/lib/snapd/snaps`, `(deleted)` backing, and no loops: admitted.
+    assert_eq!(
+        check(
+            PLANTED,
+            Ok(vec![entry("loop0", "/var/lib/snapd/snaps/core22_1.snap")])
+        ),
+        Ok(())
+    );
+    let deleted = format!("{ROOT}/k/unlinked.img (deleted)");
+    assert_eq!(check(PLANTED, Ok(vec![entry("loop6", &deleted)])), Ok(()));
+    assert_eq!(check(PLANTED, Ok(Vec::new())), Ok(()));
+
+    // Relative backing path, absolute backing in rootless table, and unreadable listing refuse.
+    assert_eq!(
+        check(PLANTED, Ok(vec![entry("loop7", "relative/img")])),
+        Err(Bound::Unmapped {
+            at: PathBuf::from("relative/img"),
+            cause: Unmapped::Unrecorded,
+        })
+    );
+    let denied = std::io::ErrorKind::PermissionDenied;
+    assert_eq!(
+        check(PLANTED, Err((PathBuf::from("/sys/block"), denied))),
+        Err(Bound::LoopUnread {
+            at: PathBuf::from("/sys/block"),
+            cause: denied,
+        })
+    );
+    let two_roots = "1 0 8:1 / / rw - ext4 /dev/sda1 rw\n2 0 8:2 / / rw - ext4 /dev/sdb1 rw\n";
+    assert_eq!(
+        check(
+            two_roots,
+            Ok(vec![entry("loop8", "/var/lib/snapd/snaps/core22_1.snap")])
+        ),
+        Err(Bound::Unmapped {
+            at: PathBuf::from("/var/lib/snapd/snaps/core22_1.snap"),
+            cause: Unmapped::Unrecorded,
+        })
+    );
+
+    // Operator words pinned once for both new variants.
+    assert_eq!(
+        Bound::LoopBacking {
+            device: PathBuf::from("loop4"),
+            backing: PathBuf::from(&img),
+            root: PathBuf::from(ROOT),
+        }
+        .to_string(),
+        format!(
+            "hands box: the loop device 'loop4' is backed by '{img}', inside or holding '{ROOT}'; \
+             no box is built while a loop device is backed by a file inside the engine's protected \
+             per-user root"
+        )
+    );
+    assert_eq!(
+        Bound::LoopUnread {
+            at: PathBuf::from("/sys/block"),
+            cause: denied,
+        }
+        .to_string(),
+        "hands box: loop backing at '/sys/block' cannot be read (permission denied); no box is built"
+    );
 }

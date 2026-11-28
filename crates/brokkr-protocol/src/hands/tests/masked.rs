@@ -512,6 +512,7 @@ fn placed_built(
         identity: &[],
         bundle_root: None,
     };
+    allow_boxed_without_sysfs();
     workspace.boxed(&one("true")).map(described)
 }
 
@@ -905,4 +906,46 @@ fn recursive_mounts_in_generated_views_and_rw_binds_refuse_before_spawn() {
             }),
         );
     }
+}
+
+/// #1091 ar22, H7: end-to-end pre-spawn refusal through `LOOP_BACKINGS` when
+/// `/sys/block` cannot be read or a bound loop device is backed inside
+/// `run-states`.
+#[cfg(target_os = "linux")]
+#[test]
+fn an_unreadable_or_inside_loop_backing_refuses_every_box_before_spawn() {
+    use crate::hands::sealed::{Bound, LoopBacking, LOOP_BACKINGS};
+
+    let fixture = ProtectedViews::new();
+    let cache = fixture.home.join(".cache");
+    let root = fixture.home.join(".local/state/brokkr/run-states");
+    let denied = std::io::ErrorKind::PermissionDenied;
+    LOOP_BACKINGS.set(Some(Err((PathBuf::from("/sys/block"), denied))));
+    let refused = fixture.build(&cache).expect_err("built");
+    assert_eq!(
+        refused
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<Bound>()),
+        Some(&Bound::LoopUnread {
+            at: PathBuf::from("/sys/block"),
+            cause: denied,
+        })
+    );
+
+    let img = root.join("k/disk.img");
+    LOOP_BACKINGS.set(Some(Ok(vec![LoopBacking {
+        device: PathBuf::from("loop4"),
+        backing: img.clone(),
+    }])));
+    let refused = fixture.build(&cache).expect_err("built");
+    assert_eq!(
+        refused
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<Bound>()),
+        Some(&Bound::LoopBacking {
+            device: PathBuf::from("loop4"),
+            backing: img,
+            root,
+        })
+    );
 }

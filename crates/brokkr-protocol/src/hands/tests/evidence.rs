@@ -605,6 +605,7 @@ fn a_protection_mount_that_cannot_be_made_refuses_the_command() {
         identity: &[],
         bundle_root: None,
     };
+    allow_boxed_without_sysfs();
     let boxed = workspace.boxed(&command).unwrap();
     std::fs::remove_dir_all(&artifacts).unwrap();
     std::fs::write(&artifacts, "").unwrap();
