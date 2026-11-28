@@ -5,6 +5,7 @@
 //! refused with, which that seam never shows.
 
 use super::*;
+use serde_json::json;
 
 /// Every escape TOML defines reads back to its one character, `\u` in
 /// four digits and `\U` in eight, and a tab may also stand raw.
@@ -136,12 +137,59 @@ fn a_fragment_expanded_beside_brokers_carries_the_whole_set() {
 /// words.
 #[test]
 fn a_server_table_that_is_not_one_object_is_refused_in_its_words() {
-    let refusal =
-        |text: &str| (serde_json::from_str::<Document>(text).err()).map(|e| e.to_string());
+    let refusal = |text: &str| read_object::<Document>(text).err().map(|e| e.to_string());
     assert_eq!(
         refusal(r#"{"mcpServers":[]}"#),
         Some("invalid type: sequence, expected an object naming each server once at line 1 column 14".into())
     );
+}
+
+#[test]
+fn a_command_mcp_document_and_its_entries_are_objects() {
+    let broker = SealedBroker {
+        capability: "docs".into(),
+        plan: "/plan".into(),
+        plan_digest: "digest".into(),
+        removals: Vec::new(),
+    };
+    let named = BTreeMap::from([("cap-docs".into(), Owed::Broker(&broker))]);
+    let written = document(std::path::Path::new("/bin/brokkr"), &named);
+    let object = json!({"mcpServers": {"cap-docs": {
+        "command": "/bin/brokkr",
+        "args": ["broker", "serve", "--plan", "/plan", "--plan-digest", "digest"],
+    }}});
+    assert_eq!(written, object);
+
+    let read_document = |text: String| {
+        read(
+            "claude",
+            &[
+                ("--strict-mcp-config", &vec![]),
+                ("--mcp-config", &vec![text]),
+            ],
+        )
+    };
+    let expected = Entry {
+        command: "/bin/brokkr".into(),
+        args: Owed::Broker(&broker).args(),
+    };
+    assert_eq!(
+        read_document(written.to_string()),
+        Some(BTreeMap::from([("cap-docs".into(), expected)]))
+    );
+    assert_eq!(brokered(&written.to_string()), ["mcp__cap-docs"]);
+
+    let server = &written["mcpServers"]["cap-docs"];
+    let mut positional_entry = written.clone();
+    positional_entry["mcpServers"]["cap-docs"] = json!([server["command"], server["args"]]);
+    for (case, malformed) in [
+        ("document", json!([written["mcpServers"]]).to_string()),
+        ("entry", positional_entry.to_string()),
+        ("trailing value", format!("{written} false")),
+    ] {
+        assert_eq!(read_document(malformed.clone()), None, "{case}");
+        assert_eq!(brokered(&malformed), Vec::<String>::new(), "{case}");
+    }
 }
 
 /// U8a: the box's hands server is read field by field, the artifact root
@@ -176,6 +224,20 @@ fn the_hands_entry_is_read_with_its_artifact_root() {
     resealed[7] = serde_json::to_string(&other).unwrap();
     unread[7] = "{".into();
     let reachless = [&args[..6], &args[8..]].concat();
+    let reach = serde_json::to_value(sealed).unwrap();
+    let mut positional = args.clone();
+    positional[7] = json!([
+        reach["home"],
+        reach["worktree"],
+        reach["git"],
+        reach["binds"],
+        reach["store"]
+    ])
+    .to_string();
+    assert!(
+        !owed.is("/bin/brokkr", &entry(positional)),
+        "positional reach"
+    );
     for args in [moved, rootless, resealed, unread, reachless] {
         assert!(!owed.is("/bin/brokkr", &entry(args.clone())), "{args:?}");
     }

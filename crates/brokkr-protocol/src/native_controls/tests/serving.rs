@@ -332,6 +332,65 @@ fn sealed_serving_inputs_refuse_each_tampered_member_with_its_full_cause() {
     );
 }
 
+#[test]
+fn start_isolation_and_its_broker_are_objects() {
+    let mut serving = full_serving();
+    serving.isolation.servers = SealedServers::Brokered(vec![SealedBroker {
+        capability: "library-docs".into(),
+        plan: "/plans/docs.json".into(),
+        plan_digest: "a".repeat(64),
+        removals: vec!["DOCS_TOKEN".into()],
+    }]);
+    let mut object = serving.value();
+    object["isolation"] = json!({
+        "servers": {"brokered": [{
+            "capability": "library-docs",
+            "plan": "/plans/docs.json",
+            "plan_digest": "a".repeat(64),
+            "removals": ["DOCS_TOKEN"],
+        }]},
+        "cold": "measured",
+        "replacement": {"unsupported": "project MCP cannot be excluded"},
+        "resume": {"boxed-workspace": "unmeasured", "work-site": "measured"},
+        "fence": "lifted",
+    });
+    assert_eq!(decode_serving(Some(&object)), Ok(serving.clone()));
+    object["isolation"] = serde_json::to_value(&serving.isolation).unwrap();
+    assert_eq!(decode_serving(Some(&object)), Ok(serving));
+
+    let intent = &object["isolation"];
+    let broker = &intent["servers"]["brokered"][0];
+    for (path, array) in [
+        (
+            "/isolation",
+            json!([
+                intent["servers"],
+                intent["cold"],
+                intent["replacement"],
+                intent["resume"],
+                intent["fence"]
+            ]),
+        ),
+        (
+            "/isolation/servers/brokered/0",
+            json!([
+                broker["capability"],
+                broker["plan"],
+                broker["plan_digest"],
+                broker["removals"]
+            ]),
+        ),
+    ] {
+        let mut input = object.clone();
+        *input.pointer_mut(path).unwrap() = array;
+        assert_eq!(
+            decode_serving(Some(&input)),
+            Err(("serving.isolation".into(), "is not an MCP isolation intent")),
+            "{path}"
+        );
+    }
+}
+
 /// U1g2: the engine's MCP isolation intent is a closed member of the sealed
 /// inputs. An absent one is never served as the default, and one missing a
 /// member, naming an unknown word or carrying an unknown member refuses with

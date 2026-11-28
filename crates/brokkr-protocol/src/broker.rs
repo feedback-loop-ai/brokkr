@@ -15,29 +15,12 @@
 
 use std::path::PathBuf;
 
-use serde::de::{Deserializer, Visitor};
+use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
 
+use crate::object::Object;
+
 pub mod ledger;
-
-/// A record's deserializer that offers its derived visitor a map and
-/// nothing else: serde's derived struct visitor also takes a sequence,
-/// which would read the fields by position.
-struct Object<D>(D);
-
-impl<'de, D: Deserializer<'de>> Deserializer<'de> for Object<D> {
-    type Error = D::Error;
-
-    fn deserialize_any<V: Visitor<'de>>(self, visitor: V) -> Result<V::Value, D::Error> {
-        self.0.deserialize_map(visitor)
-    }
-
-    serde::forward_to_deserialize_any! {
-        bool i8 i16 i32 i64 i128 u8 u16 u32 u64 u128 f32 f64 char str string bytes byte_buf
-        option unit unit_struct newtype_struct seq tuple tuple_struct map struct enum
-        identifier ignored_any
-    }
-}
 
 /// Each record as its public struct with its one `Serialize`, and its one
 /// `Deserialize`: the same fields read by a struct no caller can name,
