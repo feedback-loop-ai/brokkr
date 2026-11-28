@@ -602,7 +602,7 @@ pub(crate) fn doctor(
             db: db.as_deref().map_err(|none| *none),
             library_root: &defaults.agents,
             adapters_root: &defaults.adapters,
-            secrets_store: &defaults.secrets,
+            secrets_store: &defaults.secrets.path,
         },
         tool_version,
         ambient_variable,

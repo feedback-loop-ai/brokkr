@@ -524,7 +524,8 @@ fn class(error: LaunchError) -> Class {
         | LaunchError::DecodeQueued(_)
         | LaunchError::Dispatch(_)
         | LaunchError::SourceRun { .. }
-        | LaunchError::NoFeature { .. }) => Class::Start(error),
+        | LaunchError::NoFeature { .. }
+        | LaunchError::SecretsStoreChanged { .. }) => Class::Start(error),
     }
 }
 

@@ -150,7 +150,12 @@ pub(crate) fn doctor(
     let report = doctor::doctor(
         bundle.as_deref(),
         db.as_deref(),
-        &DoctorDefaults::of(cwd, secrets_file).with_personal(recipes::personal::placed()),
+        &DoctorDefaults::of_in(
+            cwd,
+            secrets_file,
+            brokkr_runtime::places::host_secrets_here().ok(),
+        )
+        .with_personal(recipes::personal::placed()),
         realms.as_deref(),
     );
     println!("{}", report.render());
@@ -317,7 +322,15 @@ pub(crate) fn secrets(workspace: &Path, command: SecretsCmd) -> Result<ExitCode>
     let layout = Layout::discover(workspace)?;
     layout.refuse_old()?;
     let store = |flag: Option<PathBuf>| -> Result<PathBuf> {
-        Ok(flag.map_or_else(|| layout.state_file(false, SECRETS), Ok)?)
+        Ok(match flag {
+            Some(path) => {
+                brokkr_runtime::places::resolve_secrets_store(Some(path), PathBuf::new(), None).path
+            }
+            None => {
+                let workspace = layout.state_file(false, SECRETS)?;
+                brokkr_runtime::places::resolve_secrets_store_here(None, workspace).path
+            }
+        })
     };
     match command {
         SecretsCmd::Set { name, secrets_file } => {

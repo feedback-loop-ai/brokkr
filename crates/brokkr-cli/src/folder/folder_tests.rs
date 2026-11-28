@@ -61,7 +61,7 @@ fn doctor_reads_the_folder_or_else_reports_no_journal() {
         (
             &found.workspace,
             found.journal().ok().as_ref(),
-            &found.secrets
+            &found.secrets.path
         ),
         (
             &root,
@@ -86,7 +86,7 @@ fn doctor_reads_the_folder_or_else_reports_no_journal() {
         matches!(fallen.journal(), Err(FolderError::Places(PlacesError::Nested { path, .. })) if *path == root.join("sub"))
     );
     assert_eq!(
-        (&fallen.workspace, &fallen.secrets),
+        (&fallen.workspace, &fallen.secrets.path),
         (&root.join("sub/deep"), &PathBuf::from("named.env"))
     );
     assert_eq!(

@@ -628,3 +628,86 @@ fn a_git_refusal_names_its_status_with_or_without_stderr() {
         "git check-ignore answered exit status: 128: fatal: not a git repository"
     );
 }
+
+/// #1461 ruling B: one resolver picks one whole store in order:
+/// `--secrets-file`, else workspace store if that file exists, else host store
+/// if that file exists, else today's workspace spelling.
+#[test]
+fn resolve_secrets_store_follows_ruling_b_order() {
+    use super::{resolve_secrets_store, SecretsStore, SecretsStoreSource};
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join(".brokkr/state/secrets.env");
+    let host = dir.path().join("xdg/brokkr/secrets.env");
+    let flag = dir.path().join("explicit.env");
+
+    // Neither store exists -> default workspace spelling.
+    let resolved = resolve_secrets_store(None, workspace.clone(), Some(host.clone()));
+    assert_eq!(
+        resolved,
+        SecretsStore {
+            path: workspace.clone(),
+            source: SecretsStoreSource::Default,
+        }
+    );
+    assert_eq!(resolved.source.word(), "default");
+
+    // Host store exists, workspace does not -> host store.
+    std::fs::create_dir_all(host.parent().unwrap()).unwrap();
+    std::fs::write(&host, "NAME=fake-1461-value\n").unwrap();
+    let resolved = resolve_secrets_store(None, workspace.clone(), Some(host.clone()));
+    assert_eq!(
+        resolved,
+        SecretsStore {
+            path: host.clone(),
+            source: SecretsStoreSource::Host,
+        }
+    );
+    assert_eq!(resolved.source.word(), "host");
+
+    // Workspace store exists too -> workspace wins whole.
+    std::fs::create_dir_all(workspace.parent().unwrap()).unwrap();
+    std::fs::write(&workspace, "OTHER=fake-1461-value\n").unwrap();
+    let resolved = resolve_secrets_store(None, workspace.clone(), Some(host.clone()));
+    assert_eq!(
+        resolved,
+        SecretsStore {
+            path: workspace.clone(),
+            source: SecretsStoreSource::Workspace,
+        }
+    );
+    assert_eq!(resolved.source.word(), "workspace");
+
+    // --secrets-file wins over both.
+    let resolved = resolve_secrets_store(Some(flag.clone()), workspace.clone(), Some(host.clone()));
+    assert_eq!(
+        resolved,
+        SecretsStore {
+            path: flag,
+            source: SecretsStoreSource::Flag,
+        }
+    );
+    assert_eq!(resolved.source.word(), "flag");
+}
+
+/// #1461: `normalized_store_place` agrees before and after a run-local
+/// directory is created, and across a symlinked ancestor.
+#[test]
+fn normalized_store_place_handles_missing_parents_and_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir_all(&real).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    let missing_via_link = link.join(".brokkr/state/secrets.env");
+    let before = super::normalized_store_place(&missing_via_link);
+    std::fs::create_dir_all(real.join(".brokkr/state")).unwrap();
+    let after = super::normalized_store_place(&real.join(".brokkr/state/secrets.env"));
+    assert_eq!(before, after);
+    assert_eq!(
+        before,
+        real.canonicalize()
+            .unwrap()
+            .join(".brokkr/state/secrets.env")
+    );
+}

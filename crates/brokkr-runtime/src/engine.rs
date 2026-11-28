@@ -494,6 +494,7 @@ pub struct Engine {
     /// driver start input — values are resolved by the exec driver at spawn time; no store read
     /// exists anywhere in brokkr-runtime.
     pub secrets_file: Option<PathBuf>,
+    pub(crate) host_secrets: Option<PathBuf>,
     /// The store's place, resolved from its configured spelling once and
     /// kept for the run (U8h, ruling 18): [`Self::kept_store`].
     store_place: std::sync::OnceLock<boxed::KeptStore>,
@@ -612,6 +613,7 @@ fn shell(store: Store, bundle: Bundle, run_id: String, feature: String, repo: Pa
         world: None,
         current_cause: None,
         secrets_file: None,
+        host_secrets: None,
         state: None,
         cooldown: Default::default(),
         spans: Default::default(),
@@ -690,7 +692,7 @@ impl Engine {
         world: Option<crate::realms::World>,
         entry: Option<brokkr_core::entry::RunEntry>,
     ) -> Result<Engine, EngineError> {
-        Engine::start_claimed(store, bundle, feature, repo, (world, entry), None)
+        Engine::start_claimed(store, bundle, feature, repo, (world, entry), (None, None))
     }
 
     /// [`Engine::start_in_world`], a dispatcher's start under the queue
@@ -704,10 +706,13 @@ impl Engine {
             Option<crate::realms::World>,
             Option<brokkr_core::entry::RunEntry>,
         ),
-        claim: Option<(brokkr_store::Claim, brokkr_store::Generation)>,
+        started: (
+            Option<(brokkr_store::Claim, brokkr_store::Generation)>,
+            Option<&Path>,
+        ),
     ) -> Result<Engine, EngineError> {
         let begun = (world.as_ref(), entry.as_ref());
-        let admitted = start::journaled(&mut store, &bundle, feature, repo, begun, claim)?;
+        let admitted = start::journaled(&mut store, &bundle, feature, repo, begun, started)?;
         let start::Admitted {
             run_id,
             operated,
@@ -731,7 +736,7 @@ impl Engine {
         repo: Option<PathBuf>,
         dispatch: DispatchEnvelopeV2,
     ) -> Result<Engine, EngineError> {
-        let (run_id, lock) = start::dispatched(&mut store, &bundle, feature, dispatch)?;
+        let (run_id, lock) = start::dispatched(&mut store, &bundle, feature, dispatch, None)?;
         // A Looper-bound run pins a run-manifest/v2, whose bytes a
         // counterpart system reads; the map's pin belongs to the
         // v1→v5 local lineage. The CLI refuses the combination rather
@@ -3290,6 +3295,8 @@ mod conclude_tests;
 mod contention_tests;
 #[cfg(test)]
 mod gate_head_tests;
+#[cfg(test)]
+mod host_secrets_tests;
 #[cfg(test)]
 mod kinds_tests;
 #[cfg(test)]

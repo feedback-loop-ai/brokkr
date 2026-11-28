@@ -56,7 +56,24 @@ impl super::Engine {
     /// `secrets.env` in the run-local directory, as spelled: the spelling
     /// a reach seals beside the place it leads to (U8h, ruling 17).
     pub(super) fn secrets_store_spelling(&self) -> PathBuf {
-        (self.secrets_file.clone()).unwrap_or_else(|| self.run_local().join(crate::places::SECRETS))
+        crate::places::resolve_secrets_store(
+            self.secrets_file.clone(),
+            self.run_local().join(crate::places::SECRETS),
+            self.host_secrets.clone(),
+        )
+        .path
+    }
+
+    /// The secrets store recorded on this run's `run/started` event, if any
+    /// (decision 0012 addendum, #1461). Runs started before #1461 return
+    /// `None`.
+    pub(crate) fn started_secrets_store(&self) -> Option<&str> {
+        self.replay
+            .events
+            .first()
+            .filter(|event| event.event_type == brokkr_core::EventType::RunStarted)
+            .and_then(|event| event.payload.get("secrets_store"))
+            .and_then(serde_json::Value::as_str)
     }
 
     /// The secrets store as this run keeps it (U8h, ruling 18): its
