@@ -570,7 +570,7 @@ fn a_hold_on_a_queue_this_binary_does_not_write_parks_before_any_probe() {
     let (dir, mut engine, _now, _probe_at, _gates) = probing(Probed::BarrierRefuse);
     rusqlite::Connection::open(engine.store.path())
         .unwrap()
-        .execute("UPDATE meta SET value = '6' WHERE key = 'queue_schema'", [])
+        .execute("UPDATE meta SET value = '7' WHERE key = 'queue_schema'", [])
         .unwrap();
     assert_eq!(
         parked_before_any_probe(dir.path(), &mut engine),

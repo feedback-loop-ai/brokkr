@@ -143,7 +143,8 @@ fn pass_at(store: &Store, file: &Path, now: OffsetDateTime) -> Result<Vec<Judged
 
 /// A probe start carrying a TEXT, REAL, negative, or above-max
 /// `cleared_through_seq` refuses both the pass (`Measure::room`) and the claim
-/// by name (`LiftProbeSnapshot`) and never clears a later cool-down row.
+/// by name (`TableConstraint` for DDL CHECK violations and `LiftProbeSnapshot`
+/// for above-max) and never clears a later cool-down row.
 #[test]
 fn a_start_with_an_unreadable_snapshot_refuses_the_pass_and_the_claim() {
     let t = base();
@@ -181,29 +182,24 @@ fn a_start_with_an_unreadable_snapshot_refuses_the_pass_and_the_claim() {
             .unwrap();
         conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
             .unwrap();
+        // `answer_probe` decodes starts through the shared decoder and refuses
+        // invalid rows, so plant the answer directly to prove the pass and
+        // claim also refuse an answered invalid start.
+        conn.execute(
+            "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
+             VALUES ('answer', ?1, ?2)",
+            rusqlite::params![start_seq, t.unix_timestamp()],
+        )
+        .unwrap();
         drop(conn);
 
-        let check_violated = label == "negative";
-        if check_violated {
-            let conn = rusqlite::Connection::open(fixture.root.join("forge.db")).unwrap();
-            conn.execute(
-                "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
-                 VALUES ('answer', ?1, ?2)",
-                rusqlite::params![start_seq, t.unix_timestamp()],
-            )
-            .unwrap();
-        } else {
-            fixture
-                .store
-                .answer_probe(brokkr_store::ProbeStartId(start_seq), t)
-                .unwrap();
-        }
         refuse(
             &mut fixture.store,
             "run-c",
             &[row("beta", "cloud", end, "after probe")],
         );
 
+        let check_violated = label != "above-max";
         assert_pass_and_claim_refuse(&mut fixture, &file, &room, check, label, |e| {
             if check_violated {
                 matches!(
@@ -451,11 +447,13 @@ fn a_lifted_start_consuming_a_mismatched_grant_refuses_the_pass_and_the_claim() 
             |r| r.get(0),
         )
         .unwrap();
+    conn.execute(
+        "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
+         VALUES ('answer', ?1, ?2)",
+        rusqlite::params![start_seq, t.unix_timestamp()],
+    )
+    .unwrap();
     drop(conn);
-    fixture
-        .store
-        .answer_probe(brokkr_store::ProbeStartId(start_seq), t)
-        .unwrap();
 
     assert_pass_and_claim_refuse(
         &mut fixture,
@@ -520,9 +518,13 @@ fn decreasing_probe_snapshots_refuse_the_pass_and_the_claim() {
         "run-c",
         &[row("beta", "cloud", at(3600), "second")],
     );
-    fixture
-        .store
-        .answer_probe(brokkr_store::ProbeStartId(s1), t)
+    rusqlite::Connection::open(fixture.root.join("forge.db"))
+        .unwrap()
+        .execute(
+            "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
+             VALUES ('answer', ?1, ?2)",
+            rusqlite::params![s1, t.unix_timestamp()],
+        )
         .unwrap();
 
     assert_pass_and_claim_refuse(
