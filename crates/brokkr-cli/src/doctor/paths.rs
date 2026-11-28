@@ -18,7 +18,7 @@ pub(super) struct Paths<'a> {
     pub(super) db: Result<&'a Path, &'a FolderError>,
     pub(super) library_root: &'a Path,
     pub(super) adapters_root: &'a Path,
-    pub(super) secrets_store: &'a Path,
+    pub(super) secrets_store: &'a brokkr_runtime::places::SecretsStore,
 }
 
 /// Deliberately read-write, unlike every reading verb (#375): the probe
