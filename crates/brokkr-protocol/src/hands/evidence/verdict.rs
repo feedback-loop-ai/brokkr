@@ -217,9 +217,9 @@ fn refuse_loop(record: &Record, facts: &Facts) -> Result<(), Unprotected> {
     let stacked = || Err(Unprotected::Stacked(record.point.clone()));
     match record.dev.0 {
         LOOP_MAJOR => stacked(),
-        BLOCK_EXT_MAJOR => match facts.block_exts.get(&record.dev) {
-            Some(BlockExt::Plain) => Ok(()),
-            _ => stacked(),
+        BLOCK_EXT_MAJOR => match facts.block_ext(record.dev) {
+            BlockExt::Plain => Ok(()),
+            BlockExt::Loop | BlockExt::Unobserved(_) => stacked(),
         },
         _ => Ok(()),
     }

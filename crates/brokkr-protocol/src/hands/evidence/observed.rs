@@ -92,6 +92,15 @@ impl Facts {
         let seen = self.layers.get(layer).cloned();
         seen.unwrap_or(Err(ErrorKind::NotFound))
     }
+
+    /// What was observed of major-259 device `dev`: one the edge never
+    /// observed is unobserved.
+    pub(super) fn block_ext(&self, dev: (u32, u32)) -> BlockExt {
+        self.block_exts
+            .get(&dev)
+            .copied()
+            .unwrap_or(BlockExt::Unobserved(ErrorKind::NotFound))
+    }
 }
 
 /// Observe, for the verdict on `records` beside the `root`, the mount each

@@ -72,3 +72,41 @@ fn the_two_own_mounts_are_exempt_from_the_loop_rule() {
         Err(Unprotected::Stacked("/w/img".into()))
     );
 }
+
+/// #1091 ar21, L3: `refuse_loop` names every `BlockExt` variant explicitly
+/// through `Facts::block_ext`, refusing an omitted major-259 observation as
+/// `Unprotected::Stacked`.
+#[test]
+fn an_omitted_block_ext_observation_refuses_fail_closed() {
+    let lines = [line(21, "8:1", "/", "/"), line(30, "259:7", "/", "/w/part")];
+    let records = super::super::namespace::sources::host::records(&table(&lines), 64).unwrap();
+    let canonical = Path::new(ROOT);
+    let holders = canonical.ancestors().map(known).collect();
+    let root = Root {
+        canonical,
+        own: 21,
+        holders: &holders,
+    };
+    let rs = Path::new(RUN_STATES);
+    let rs_holders = rs.ancestors().map(known).collect();
+    let (rs_own, rs_places) =
+        crate::hands::sealed::bound::Places::of_owned(rs, rs, &records, |_| Contained::Mount(21))
+            .unwrap();
+    let run_states = RunStates {
+        canonical: rs,
+        own: rs_own,
+        holders: &rs_holders,
+        places: &rs_places,
+    };
+    let facts = Facts {
+        sources: vec![Source {
+            path: "/w".into(),
+            mount: Contained::Mount(21),
+        }],
+        ..Facts::default()
+    };
+    assert_eq!(
+        reached(&records, &root, &run_states, &facts),
+        Err(Unprotected::Stacked("/w/part".into()))
+    );
+}
