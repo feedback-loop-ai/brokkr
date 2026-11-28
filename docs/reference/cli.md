@@ -78,7 +78,7 @@ The verbs nest under fourteen roots: decision 0113's twelve, decision 0119's `co
 - [`brokkr system`](#brokkr-system): This host and its world: the realms map, the secrets store, a harness probe and the read-only web surface
 - [`brokkr system realms`](#brokkr-system-realms): List the world: each realm with its path, default branch and current HEAD, and the journal the world writes. Read-only, like every other readout
 - [`brokkr system secrets`](#brokkr-system-secrets): Manage the operator-side secrets store: bundles and journals carry NAMES only; values live in this env-format file outside version control. There is no value-printing verb
-- [`brokkr system secrets set`](#brokkr-system-secrets-set): Bind NAME to a value read from STDIN (never argv — the CLI obeys its own injection discipline). Creates the store 0600
+- [`brokkr system secrets set`](#brokkr-system-secrets-set): Bind NAME to a value read from STDIN (never argv — the CLI obeys its own injection discipline). Creates the store 0600 (and with --host, any missing configuration directory 0700)
 - [`brokkr system secrets list`](#brokkr-system-secrets-list): Print bound names, one per line — names, never values
 - [`brokkr system secrets remove`](#brokkr-system-secrets-remove): Remove NAME from the store
 - [`brokkr system host`](#brokkr-system-host): Manage the machine's host configuration
@@ -116,7 +116,7 @@ Usage: brokkr run [OPTIONS] --feature <FEATURE>
 | `--bundle <BUNDLE>` |  |  | The bundle directory to deliver under; without it or `--recipe`, the discovered .brokkr/ folder. `resume` compiles it to the run's pinned manifest and refuses any drift |
 | `--recipe <RECIPE>` |  |  | Named recipe, resolved to &lt;recipes-dir&gt;/&lt;name&gt; |
 | `--recipes-dir <RECIPES_DIR>` |  |  | The recipe library `--recipe` is resolved in (default the found .brokkr/recipes, else recipes) |
-| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for seats with declared bindings (default .brokkr/state/secrets.env, or &lt;workdir&gt;/.forge/secrets.env) |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for seats with declared bindings (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or &lt;workdir&gt;/.forge/secrets.env) |
 | `--feature <FEATURE>` |  |  | The feature the run delivers, as text: recorded when the run starts and handed to its seats |
 | `--realms <REALMS>` |  |  | The world's map: realms and the journal they share. Defaults to .brokkr/realms.json, else ./realms.json; a map named here and missing or malformed is a refusal, never a silent fallback |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
@@ -137,7 +137,7 @@ Usage: brokkr resume [OPTIONS] --run <RUN>
 | `--bundle <BUNDLE>` |  |  | The bundle directory to deliver under; without it or `--recipe`, the discovered .brokkr/ folder. `resume` compiles it to the run's pinned manifest and refuses any drift |
 | `--recipe <RECIPE>` |  |  | Named recipe, resolved to &lt;recipes-dir&gt;/&lt;name&gt; |
 | `--recipes-dir <RECIPES_DIR>` |  |  | The recipe library `--recipe` is resolved in (default the found .brokkr/recipes, else recipes) |
-| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for seats with declared bindings (default .brokkr/state/secrets.env, or &lt;workdir&gt;/.forge/secrets.env) |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for seats with declared bindings (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or &lt;workdir&gt;/.forge/secrets.env) |
 | `--run <RUN>` |  | yes | Full run id, a unique run-id prefix, or `latest` |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
@@ -188,7 +188,7 @@ Usage: brokkr doctor [OPTIONS]
 | `--bundle <BUNDLE>` |  |  | A bundle directory to compile and check as well (default the found .brokkr/ folder, compiled once for the whole report and its folder line) |
 | `--realms <REALMS>` |  |  | The world's map whose realm house declarations doctor checks (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal whose database doctor opens. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
-| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store, so doctor can say which declared credentials a route is taking from the ambient environment instead (default .brokkr/state/secrets.env, else .forge/secrets.env) |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store, so doctor can say which declared credentials a route binds or takes from the ambient environment (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or .forge/secrets.env) |
 
 ## brokkr completions
 
@@ -337,7 +337,7 @@ Usage: brokkr runs rerun [OPTIONS] --run <RUN>
 | `--bundle <BUNDLE>` |  |  | The bundle directory to deliver under; without it or `--recipe`, the discovered .brokkr/ folder. `resume` compiles it to the run's pinned manifest and refuses any drift |
 | `--recipe <RECIPE>` |  |  | Named recipe, resolved to &lt;recipes-dir&gt;/&lt;name&gt; |
 | `--recipes-dir <RECIPES_DIR>` |  |  | The recipe library `--recipe` is resolved in (default the found .brokkr/recipes, else recipes) |
-| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for seats with declared bindings (default .brokkr/state/secrets.env, or &lt;workdir&gt;/.forge/secrets.env) |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for seats with declared bindings (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or &lt;workdir&gt;/.forge/secrets.env) |
 | `--realms <REALMS>` |  |  | The world's map — the journal it names is the one opened (default the found folder's .brokkr/realms.json, or a library's ./realms.json, when present) |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
 | `--repo <REPO>` |  |  | The repository the new run operates on: the bundle is compiled against its realm and the engine works in it. Without it, the workspace (the current directory) is compiled against, and the engine gets no repository override, so it works there too |
@@ -376,7 +376,7 @@ Usage: brokkr runs operator [OPTIONS] --run <RUN> --reason <REASON> <COMMAND>
 | `--bundle <BUNDLE>` |  |  | The bundle directory to deliver under; without it or `--recipe`, the discovered .brokkr/ folder. `resume` compiles it to the run's pinned manifest and refuses any drift |
 | `--recipe <RECIPE>` |  |  | Named recipe, resolved to &lt;recipes-dir&gt;/&lt;name&gt; |
 | `--recipes-dir <RECIPES_DIR>` |  |  | The recipe library `--recipe` is resolved in (default the found .brokkr/recipes, else recipes) |
-| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for seats with declared bindings (default .brokkr/state/secrets.env, or &lt;workdir&gt;/.forge/secrets.env) |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for seats with declared bindings (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or &lt;workdir&gt;/.forge/secrets.env) |
 | `--run <RUN>` |  | yes | Full run id, a unique run-id prefix, or `latest` |
 | `<COMMAND>` |  |  | "retry" re-runs the current phase; "stop" ends the run, naming its cause; "release" attests that every process the run's ended attempts owned has ended, and frees the worktree their writer lease holds; "supersede" records that residual findings on a run that has already finished are closed by another run; "classify" names how a stopped run ended; "repair" names the late tail an event after a run's terminal one left, so the run folds again as it ended, the tail kept and never applied; "settle" records that a quarantined run's writers are proven ended, so its worktree is released; "acknowledge" lists a quarantined run under older until its journal moves |
 | `--reason <REASON>` |  |  | Why the operator issued the command, recorded with it |
@@ -746,7 +746,7 @@ Usage: brokkr queue add [OPTIONS] --feature <FEATURE> --reason <REASON>
 | `--bundle <BUNDLE>` |  |  | The bundle directory to deliver under; without it or `--recipe`, the discovered .brokkr/ folder. `resume` compiles it to the run's pinned manifest and refuses any drift |
 | `--recipe <RECIPE>` |  |  | Named recipe, resolved to &lt;recipes-dir&gt;/&lt;name&gt; |
 | `--recipes-dir <RECIPES_DIR>` |  |  | The recipe library `--recipe` is resolved in (default the found .brokkr/recipes, else recipes) |
-| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for seats with declared bindings (default .brokkr/state/secrets.env, or &lt;workdir&gt;/.forge/secrets.env) |
+| `--secrets-file <SECRETS_FILE>` |  |  | Operator-side secrets store for seats with declared bindings (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or &lt;workdir&gt;/.forge/secrets.env) |
 | `--feature <FEATURE>` |  |  | The feature the run delivers, as text: recorded when the run starts and handed to its seats |
 | `--realms <REALMS>` |  |  | The world's map: realms and the journal they share. Defaults to .brokkr/realms.json, else ./realms.json; a map named here and missing or malformed is a refusal, never a silent fallback |
 | `--db <DB>` |  |  | The workspace journal. Outranks the map's journal; without either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db |
@@ -1126,7 +1126,7 @@ Usage: brokkr system secrets <COMMAND>
 
 ## brokkr system secrets set
 
-Bind NAME to a value read from STDIN (never argv — the CLI obeys its own injection discipline). Creates the store 0600
+Bind NAME to a value read from STDIN (never argv — the CLI obeys its own injection discipline). Creates the store 0600 (and with --host, any missing configuration directory 0700)
 
 ```text
 Usage: brokkr system secrets set [OPTIONS] <NAME>
@@ -1135,7 +1135,8 @@ Usage: brokkr system secrets set [OPTIONS] <NAME>
 | Argument | Default | Selector | Description |
 | --- | --- | --- | --- |
 | `<NAME>` |  |  | The name a seat's declared binding asks for |
-| `--secrets-file <SECRETS_FILE>` |  |  | The store file, created 0600 when absent (default .brokkr/state/secrets.env, or a library's .forge/secrets.env) |
+| `--host` |  |  | Write to the machine-wide host store ($XDG_CONFIG_HOME/brokkr/secrets.env, else $HOME/.config/brokkr/secrets.env). Conflicts with --secrets-file |
+| `--secrets-file <SECRETS_FILE>` |  |  | The store file, created 0600 when absent (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or .forge/secrets.env) |
 
 ## brokkr system secrets list
 
@@ -1147,7 +1148,8 @@ Usage: brokkr system secrets list [OPTIONS]
 
 | Argument | Default | Selector | Description |
 | --- | --- | --- | --- |
-| `--secrets-file <SECRETS_FILE>` |  |  | The store file to read (default .brokkr/state/secrets.env, or a library's .forge/secrets.env) |
+| `--host` |  |  | Read the machine-wide host store ($XDG_CONFIG_HOME/brokkr/secrets.env, else $HOME/.config/brokkr/secrets.env). Conflicts with --secrets-file |
+| `--secrets-file <SECRETS_FILE>` |  |  | The store file to read (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or .forge/secrets.env) |
 
 ## brokkr system secrets remove
 
@@ -1160,7 +1162,8 @@ Usage: brokkr system secrets remove [OPTIONS] <NAME>
 | Argument | Default | Selector | Description |
 | --- | --- | --- | --- |
 | `<NAME>` |  |  | The bound name to remove |
-| `--secrets-file <SECRETS_FILE>` |  |  | The store file to remove it from (default .brokkr/state/secrets.env, or a library's .forge/secrets.env) |
+| `--host` |  |  | Remove from the machine-wide host store ($XDG_CONFIG_HOME/brokkr/secrets.env, else $HOME/.config/brokkr/secrets.env). Conflicts with --secrets-file |
+| `--secrets-file <SECRETS_FILE>` |  |  | The store file to remove it from (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or .forge/secrets.env) |
 
 ## brokkr system host
 
@@ -1205,7 +1208,7 @@ Usage: brokkr system probe harness [OPTIONS] --adapter <ADAPTER>
 | `--out <OUT>` |  |  | Write the report here. A report already here is read first, and every reading that moved since it is reported as drift |
 | `--credential <CREDENTIALS>...` |  |  | A credential every credentialed launch is given, bound by name from the secrets store. Repeatable |
 | `--credential-file <CREDENTIAL_FILES>...` |  |  | A file under HOME the CLI keeps its login in, such as .codex/auth.json, linked at the same place under the scratch HOME for every credentialed launch, so a login the CLI refreshes is written to this file. Its content is never read. Repeatable |
-| `--secrets-file <SECRETS_FILE>` |  |  | The secrets store each `--credential` is read from (default .brokkr/state/secrets.env, or a library's .forge/secrets.env) |
+| `--secrets-file <SECRETS_FILE>` |  |  | The secrets store each `--credential` is read from (default: workspace store if it exists, else host store if it exists, else .brokkr/state/secrets.env or .forge/secrets.env) |
 | `--adapters-dir <ADAPTERS_DIR>` |  |  | The directory holding the adapter files `--adapter` names (default .brokkr/adapters, else adapters) |
 
 ## brokkr system ui
