@@ -218,8 +218,9 @@ fn a_start_with_an_unreadable_snapshot_refuses_the_pass_and_the_claim() {
     }
 }
 
-/// An unreadable cool-down row (`until_at = i64::MAX`) covered by a valid
-/// answered probe still refuses both the pass and the claim by name
+/// An unreadable cool-down row (`until_at = i64::MAX`) refuses `start_probe`
+/// (snapshot-bound judgment) and, even when covered by a valid answered probe
+/// planted on disk, still refuses both the pass and the claim by name
 /// (`CooldownTime`).
 #[test]
 fn an_unreadable_cooldown_row_covered_by_an_answered_probe_refuses_the_pass_and_the_claim() {
@@ -239,7 +240,7 @@ fn an_unreadable_cooldown_row_covered_by_an_answered_probe_refuses_the_pass_and_
     .unwrap();
     drop(conn);
 
-    let start = fixture
+    let start_err = fixture
         .store
         .start_probe(
             &ProbeStart {
@@ -254,35 +255,64 @@ fn an_unreadable_cooldown_row_covered_by_an_answered_probe_refuses_the_pass_and_
             },
             t - Duration::seconds(5),
         )
-        .unwrap();
-    assert_eq!(start.cleared_through_seq, 1);
-    fixture.store.answer_probe(start.id, t).unwrap();
-
-    let pass_err = pass_at(&fixture.store, &file, check).unwrap_err();
-    assert!(
-        matches!(
-            pass_err,
-            AdmissionError::Store(StoreError::Queue(QueueRefusal::CooldownTime { seq: 1 }))
-        ),
-        "pass returned {pass_err:?}"
-    );
-
-    let claim_err = room
-        .claim_at(
-            &mut fixture.store,
-            Generation(1),
-            "admitted",
-            &mut || true,
-            check,
-        )
         .unwrap_err();
     assert!(
         matches!(
-            claim_err,
-            AdmissionError::Store(StoreError::Queue(QueueRefusal::CooldownTime { seq: 1 }))
+            start_err,
+            StoreError::Queue(QueueRefusal::CooldownTime { seq: 1 })
         ),
-        "claim returned {claim_err:?}"
+        "start_probe must refuse an unreadable bound row: {start_err:?}"
     );
+
+    let conn = rusqlite::Connection::open(fixture.root.join("forge.db")).unwrap();
+    plant_answered_probe(
+        &conn,
+        "probe-a",
+        1,
+        (t - Duration::seconds(5)).unix_timestamp(),
+        t.unix_timestamp(),
+    );
+    drop(conn);
+
+    assert_pass_and_claim_refuse(
+        &mut fixture,
+        &file,
+        &room,
+        check,
+        "unreadable-covered",
+        |e| {
+            matches!(
+                e,
+                AdmissionError::Store(StoreError::Queue(QueueRefusal::CooldownTime { seq: 1 }))
+            )
+        },
+    );
+}
+
+fn plant_answered_probe(
+    conn: &rusqlite::Connection,
+    probe: &str,
+    cleared_through_seq: i64,
+    started_at: i64,
+    answered_at: i64,
+) {
+    let start_seq: i64 = conn
+        .query_row(
+            "INSERT INTO provider_lift_probes
+                (kind, probe, run_id, effect_id, site, rounds, provider, route,
+                 cleared_through_seq, started_at)
+             VALUES ('start', ?1, 'run-a', 'eff-1', '', 1, 'beta', 'cloud', ?2, ?3)
+             RETURNING seq",
+            rusqlite::params![probe, cleared_through_seq, started_at],
+            |r| r.get(0),
+        )
+        .unwrap();
+    conn.execute(
+        "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
+         VALUES ('answer', ?1, ?2)",
+        rusqlite::params![start_seq, answered_at],
+    )
+    .unwrap();
 }
 
 fn assert_pass_and_claim_refuse(
@@ -678,23 +708,7 @@ fn real_and_text_cooldown_until_refuse_pass_and_claim_covered_and_uncovered() {
 
         if covered {
             let conn = rusqlite::Connection::open(fixture.root.join("forge.db")).unwrap();
-            let start_seq: i64 = conn
-                .query_row(
-                    "INSERT INTO provider_lift_probes
-                        (kind, probe, run_id, effect_id, site, rounds, provider, route,
-                         cleared_through_seq, started_at)
-                     VALUES ('start', 'probe-a', 'run-a', 'eff-1', '', 1, 'beta', 'cloud', 1, 90)
-                     RETURNING seq",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            conn.execute(
-                "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
-                 VALUES ('answer', ?1, 95)",
-                [start_seq],
-            )
-            .unwrap();
+            plant_answered_probe(&conn, "probe-a", 1, 90, 95);
         }
 
         assert_pass_and_claim_refuse(&mut fixture, &file, &room, check, label, |e| {
@@ -1028,23 +1042,13 @@ fn invalid_expired_max_cooldown_refuses_pass_and_claim() {
          PRAGMA ignore_check_constraints = OFF; PRAGMA foreign_keys = ON;",
     )
     .unwrap();
-    let start_seq: i64 = conn
-        .query_row(
-            "INSERT INTO provider_lift_probes
-                (kind, probe, run_id, effect_id, site, rounds, provider, route,
-                 cleared_through_seq, started_at)
-             VALUES ('start', 'p-a1', 'run-a', 'eff-1', '', 1, 'beta', 'cloud', 999, ?1)
-             RETURNING seq",
-            [(t - Duration::seconds(5)).unix_timestamp()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    conn.execute(
-        "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
-         VALUES ('answer', ?1, ?2)",
-        rusqlite::params![start_seq, t.unix_timestamp()],
-    )
-    .unwrap();
+    plant_answered_probe(
+        &conn,
+        "p-a1",
+        999,
+        (t - Duration::seconds(5)).unix_timestamp(),
+        t.unix_timestamp(),
+    );
     drop(conn);
 
     assert_pass_and_claim_refuse(&mut fixture, &file, &room, at(60), "a1-repro", |e| {
