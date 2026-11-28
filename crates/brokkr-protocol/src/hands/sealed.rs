@@ -33,13 +33,14 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::evidence::Protected;
 use super::namespace::{namespace_path, Mount, Namespace};
 use super::overlay::overlay_argv;
 use super::{expand_home, git_dirs, BindMode, GitFacts, HandsSpec, OverlayWrites};
 use crate::broker::Refusal;
+use crate::object;
 
 /// The secrets store each box hides, observed twice (U8h).
 mod hidden;
@@ -60,35 +61,68 @@ pub(super) use opened::{beneath, Beneath};
 /// box's hands to it as the engine sealed it, never derived.
 pub const SEALED_REACH: &str = "sealed_reach";
 
-/// What one writer's boxes are built from, as it was sealed: the HOME its
-/// binds' `~/` named, the worktree, its two Git directories where it is a
-/// repository, each bind's source in the order the hands declare them, and
-/// the secrets store its boxes hide, by its canonical place and the
-/// absolute path the engine spells it at, or none. The store must be
-/// written, `null` where none is sealed: a reach without it does not read.
-/// The default seals nothing, and no box is built from it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Sealed {
-    home: PathBuf,
-    #[serde(deserialize_with = "crate::object::one")]
-    worktree: Source,
-    #[serde(default, deserialize_with = "crate::object::optional")]
-    git: Option<Git>,
-    #[serde(deserialize_with = "crate::object::list")]
-    binds: Vec<Source>,
-    #[serde(deserialize_with = "crate::object::optional")]
-    store: Option<Store>,
+// Declare the fields once. Direct deserialization keeps the CLI's reach
+// grammar (decision 0127), while the driver reads objects at every depth.
+macro_rules! reach_record {
+    (
+        $(#[$record_attr:meta])*
+        $visibility:vis struct $record:ident, $driver:ident {
+            $(
+                $(#[$direct:meta])*
+                $field:ident: $ty:ty $(=> [$driver_attr:meta])?
+            ),+ $(,)?
+        }
+    ) => {
+        $(#[$record_attr])*
+        #[serde(deny_unknown_fields)]
+        $visibility struct $record {
+            $($(#[$direct])* $field: $ty,)+
+        }
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct $driver {
+            $($(#[$driver_attr])? $field: $ty,)+
+        }
+
+        impl $driver {
+            fn into_record(self) -> $record {
+                $record { $($field: self.$field,)+ }
+            }
+        }
+    };
 }
 
-/// The worktree's Git directory and Git common directory, as sealed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Git {
-    #[serde(deserialize_with = "crate::object::one")]
-    dir: Source,
-    #[serde(deserialize_with = "crate::object::one")]
-    common: Source,
+reach_record! {
+    /// What one writer's boxes are built from, as it was sealed: the HOME its
+    /// binds' `~/` named, the worktree, its two Git directories where it is a
+    /// repository, each bind's source in the order the hands declare them, and
+    /// the secrets store its boxes hide, by its canonical place and the
+    /// absolute path the engine spells it at, or none. The store must be
+    /// written, `null` where none is sealed: a reach without it does not read.
+    /// The default seals nothing, and no box is built from it.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Sealed, DriverReach {
+        home: PathBuf,
+        worktree: Source => [serde(deserialize_with = "object::one")],
+        git: Option<Git> => [serde(default, deserialize_with = "driver_git")],
+        binds: Vec<Source> => [serde(deserialize_with = "object::list")],
+        #[serde(deserialize_with = "Option::deserialize")]
+        store: Option<Store> => [serde(deserialize_with = "object::optional")],
+    }
+}
+
+reach_record! {
+    /// The worktree's Git directory and Git common directory, as sealed.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    struct Git, DriverGit {
+        dir: Source => [serde(deserialize_with = "object::one")],
+        common: Source => [serde(deserialize_with = "object::one")],
+    }
+}
+
+fn driver_git<'de, D: Deserializer<'de>>(reader: D) -> Result<Option<Git>, D::Error> {
+    object::optional::<_, DriverGit>(reader).map(|git| git.map(DriverGit::into_record))
 }
 
 /// One path a box is built from: canonical where it resolves, as spelled
@@ -201,6 +235,11 @@ pub fn sealed_store(sealed: &Sealed) -> Option<&Path> {
 }
 
 impl Sealed {
+    /// Read the start input's reach, including one carried by its MCP command.
+    pub(crate) fn read_driver<'de, D: Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+        object::one(reader).map(DriverReach::into_record)
+    }
+
     /// Refuse a box of `spec` in `workdir` this reach does not seal, or
     /// whose reach no longer resolves as sealed ([`drifted`]).
     pub(super) fn confirm(&self, spec: &HandsSpec, workdir: &Path) -> Result<(), Drifted> {

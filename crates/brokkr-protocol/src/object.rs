@@ -48,3 +48,16 @@ pub(crate) fn optional<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 ) -> Result<Option<T>, D::Error> {
     Option::<Member<T>>::deserialize(deserializer).map(|member| member.map(|Member(value)| value))
 }
+
+/// Read one JSON document with a typed reader and require the end of input.
+pub(crate) fn json<T>(
+    text: &str,
+    read: impl FnOnce(
+        &mut serde_json::Deserializer<serde_json::de::StrRead<'_>>,
+    ) -> serde_json::Result<T>,
+) -> serde_json::Result<T> {
+    let mut reader = serde_json::Deserializer::from_str(text);
+    let record = read(&mut reader)?;
+    reader.end()?;
+    Ok(record)
+}

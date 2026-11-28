@@ -194,10 +194,8 @@ fn start_reach_and_each_nested_record_are_objects() {
         "store": {"place": "/store", "spelling": "/store-link"},
     }});
     let recorded = &input[SEALED_REACH];
-    assert_eq!(
-        serde_json::to_value(sealed_reach(&input)).unwrap(),
-        *recorded
-    );
+    let decoded = sealed_reach(&input);
+    assert_eq!(serde_json::to_value(&decoded).unwrap(), *recorded);
 
     let sealed = reach();
     let written = json!({SEALED_REACH: serde_json::to_value(&sealed).unwrap()});
@@ -223,6 +221,9 @@ fn start_reach_and_each_nested_record_are_objects() {
         let array = Value::Array(keys.iter().map(|key| object[*key].clone()).collect());
         let mut malformed = input.clone();
         *malformed[SEALED_REACH].pointer_mut(path).unwrap() = array;
+        let direct = serde_json::from_str::<Sealed>(&malformed[SEALED_REACH].to_string())
+            .unwrap_or_else(|cause| panic!("direct reach at {path:?}: {cause}"));
+        assert_eq!(direct, decoded, "direct reach at {path:?}");
         assert_eq!(
             sealed_reach(&malformed),
             Sealed::default(),

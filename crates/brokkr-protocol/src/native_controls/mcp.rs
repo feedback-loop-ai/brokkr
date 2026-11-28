@@ -225,8 +225,8 @@ impl Owed<'_> {
             ) => {
                 Some(*workdir) == hands.workdir.to_str()
                     && Some(*artifacts) == hands.artifacts.to_str()
-                    && read_object(reach)
-                        .is_ok_and(|reach: crate::hands::Sealed| reach == *hands.sealed)
+                    && object::json(reach, |reader| crate::hands::Sealed::read_driver(reader))
+                        .is_ok_and(|reach| reach == *hands.sealed)
                     && serde_json::from_str(spec)
                         .is_ok_and(|spec: Value| spec == hands.spec.to_value())
             }
@@ -484,10 +484,7 @@ struct Entry {
 }
 
 fn read_object<T: DeserializeOwned>(text: &str) -> serde_json::Result<T> {
-    let mut reader = serde_json::Deserializer::from_str(text);
-    let record = object::one(&mut reader)?;
-    reader.end()?;
-    Ok(record)
+    object::json(text, |reader| object::one(reader))
 }
 
 /// The servers `controls` carry at `harness`, read independently of the
