@@ -714,3 +714,47 @@ fn artifact_input_case_collisions_refuse_at_artifact_place_and_preserve_other_du
                 && r.detail == "duplicate case-insensitive artifact input `pattern`"
     ));
 }
+
+// Section 7 (refusal rule, #1417): YAML-level constructs the reader does not
+// read fail first with the reader's own parse error wherever they stand,
+// including inside listed constructs (job `if:`, workflow root,
+// `strategy.matrix`, `on:`). The claim of this test is refusal and nothing
+// more: admission must fail with `ClosedWorkflowError::Parse` (never admit
+// and never misreport a closed-form refusal), without pinning what the
+// inner reader error variant is called.
+#[test]
+fn yaml_level_constructs_in_listed_places_fail_with_reader_parse_error() {
+    let base = "on:\n  workflow_dispatch:\njobs:\n  ok:\n    runs-on: ubuntu-24.04\n    strategy:\n      matrix:\n        os: [ubuntu-24.04]\n    steps:\n      - run: echo ok\n";
+    ClosedWorkflow::parse("sample.yml", base)
+        .expect("plain-YAML baseline workflow must be admitted");
+
+    let cases = [
+        (
+            "explicit tag on job if",
+            "on: workflow_dispatch\njobs:\n  ok:\n    runs-on: ubuntu-24.04\n    if: !!int 0x2A\n    steps:\n      - run: echo ok\n",
+        ),
+        (
+            "explicitly tagged root key",
+            "!!str '<<': null\non: workflow_dispatch\njobs:\n  ok:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n",
+        ),
+        (
+            "merge key inside strategy.matrix",
+            "on: workflow_dispatch\njobs:\n  ok:\n    runs-on: ubuntu-24.04\n    strategy:\n      matrix:\n        os: [ubuntu-24.04]\n        <<: { os: [ubuntu-24.04] }\n    steps:\n      - run: echo ok\n",
+        ),
+        (
+            "merge key under on",
+            "on:\n  workflow_dispatch:\n  <<: {}\njobs:\n  ok:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n",
+        ),
+    ];
+
+    for (label, yaml) in cases {
+        match ClosedWorkflow::parse("sample.yml", yaml) {
+            Err(ClosedWorkflowError::Parse { file, .. }) => {
+                assert_eq!(file, "sample.yml", "{label} reported wrong file");
+            }
+            other => {
+                panic!("{label} must fail admission with reader parse error, got {other:?}\n{yaml}")
+            }
+        }
+    }
+}

@@ -653,7 +653,7 @@ fn contributing_records_macos_build_handoff_and_shard_schedule() {
         "`ci.yml`'s `pr-caches` and `release.yml`'s `build`",
         "`.github/workflow-digests.txt`",
         "`bash scripts/refresh-workflow-digests.sh`",
-        "the reader's own error naming the construct",
+        "fails first with the reader's own error wherever it stands",
         "What the guards do not read:",
     ] {
         assert!(
