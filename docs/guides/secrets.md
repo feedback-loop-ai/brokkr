@@ -42,8 +42,9 @@ in strict order (decision 0012's 2026-11-29 addendum):
    or `.forge/secrets.env` in a recipe library;
 3. the machine-wide host store (`host`) if that file exists —
    `$XDG_CONFIG_HOME/brokkr/secrets.env`, else `$HOME/.config/brokkr/secrets.env`
-   (beside `host.json`, created `0600` in any missing configuration
-   directory created `0700`);
+   (beside `$XDG_CONFIG_HOME/brokkr/host.json` or
+   `$HOME/.config/brokkr/host.json`, created `0600` in any missing
+   configuration directory created `0700`);
 4. today's workspace spelling (`default`) when neither store file exists.
 
 There is no per-name fallthrough between stores: a workspace store that
