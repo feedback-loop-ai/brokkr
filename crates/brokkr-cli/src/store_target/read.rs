@@ -634,11 +634,12 @@ fn resolve_for_inspect(backend: &PortBackend, requested_run: &str) -> Result<Lis
         })
         .collect();
     let run_id = selector::resolve(&refs, requested_run)?;
-    // `selector::resolve` only returns an ID present in `ids` (verified by
-    // `store_target::read_tests::fs_read_surfaces_with_index_queue_paging_and_inspect`).
-    Ok(backend
-        .load_exact_run(&run_id)?
-        .expect("resolved run_id exists in event log"))
+    // A listed directory the store refuses to name (`UnsafeRunId`), or one
+    // that vanished since the listing (`RunNotFound`), is refused as that
+    // typed error, never a panic
+    // (`read_tests::inspect_by_prefix_refuses_an_unsafe_listed_run_dir`).
+    Ok(listed_from_log(backend.event_log(), run_id, None)
+        .map_err(|err| backend.wrap_store_err(err))?)
 }
 
 /// Load and fold a single run from an `fs:<dir>` or `postgres://` backend

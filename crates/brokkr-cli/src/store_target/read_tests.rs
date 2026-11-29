@@ -99,7 +99,10 @@ fn fs_read_surfaces_are_strictly_read_only_and_work_with_or_without_index() {
         &mut Vec::new(),
     )
     .unwrap_err();
-    assert!(err.to_string().contains("does not exist"));
+    assert!(matches!(
+        err.downcast_ref::<PortReadError>(),
+        Some(PortReadError::StoreDirMissing(p)) if *p == missing
+    ));
     assert!(!missing.exists());
 
     let file_path = tmp.path().join("plain-file");
@@ -1688,4 +1691,23 @@ fn assert_pg_doctor_coordination_errors(server: &MockPgServer, cfg: &brokkr_stor
     );
     assert!(!cd_err_doc.healthy);
     assert!(cd_err_doc.render().contains("MISSING  coordination queue:"));
+}
+
+/// A run directory the store refuses to name, selected by prefix, is a typed
+/// refusal, never a panic (#1455 final round, `adv-fs-inspect-prefix-panic`).
+#[test]
+fn inspect_by_prefix_refuses_an_unsafe_listed_run_dir() {
+    let tmp = tempdir().unwrap();
+    let root = tmp.path().join("split");
+    let paths = FsStorePaths::of(&root);
+    FsEventLog::open(&paths.runs).unwrap();
+    std::fs::create_dir(paths.runs.join("abc\\def")).unwrap();
+
+    let err = inspect_load(PortTarget::Fs(&root), "abc", "2026-11-28T12:00:00Z")
+        .err()
+        .unwrap();
+    assert!(matches!(
+        err.downcast_ref::<PortReadError>(),
+        Some(PortReadError::Store(StoreError::UnsafeRunId(id))) if id == "abc\\u{005c}def"
+    ));
 }

@@ -2,7 +2,7 @@
 //! / `PGPASSWORD` resolution, `--realms` precedence, and CLI routing across
 //! `sqlite:<path>`, `fs:<dir>`, and `postgres://...`.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::{StoreTarget, StoreTargetError};
 
@@ -60,57 +60,35 @@ fn parse_and_resolve_store_targets_and_redact_credentials() {
     assert!(!bad.to_string().contains("TOPSECRET"));
 
     // Resolution precedence and conflict.
-    let conflict = StoreTarget::resolve_with(
-        Some("fs:/a"),
-        Some(PathBuf::from("/b")),
-        false,
-        None,
-        None,
-        &mut || unreachable!(),
-    )
-    .unwrap_err();
-    assert!(conflict
-        .downcast_ref::<StoreTargetError>()
-        .is_some_and(|e| matches!(e, StoreTargetError::ConflictingFlags)));
+    let conflict =
+        StoreTarget::explicit_with(Some("fs:/a"), Some(Path::new("/b")), false, None, None)
+            .unwrap()
+            .unwrap_err();
+    assert!(matches!(conflict, StoreTargetError::ConflictingFlags));
 
-    let via_env = StoreTarget::resolve_with(
-        None,
-        None,
-        false,
-        Some("fs:/from-env"),
-        None,
-        &mut || unreachable!(),
-    )
-    .unwrap();
-    assert_eq!(via_env, StoreTarget::Fs(PathBuf::from("/from-env")));
-
-    let db_beats_env = StoreTarget::resolve_with(
-        None,
-        Some(PathBuf::from("/cli.db")),
-        false,
-        Some("fs:/from-env"),
-        None,
-        &mut || unreachable!(),
-    )
-    .unwrap();
-    assert_eq!(db_beats_env, StoreTarget::Sqlite(PathBuf::from("/cli.db")));
-
-    // Explicit --realms beats ambient BROKKR_STORE_URL (finding store-realm-precedence).
-    let realms_beats_env =
-        StoreTarget::resolve_with(None, None, true, Some("fs:/from-env"), None, &mut || {
-            Ok(PathBuf::from("/realm.db"))
-        })
-        .unwrap();
+    let via_env = StoreTarget::explicit_with(None, None, false, Some("fs:/from-env"), None);
     assert_eq!(
-        realms_beats_env,
-        StoreTarget::Sqlite(PathBuf::from("/realm.db"))
+        via_env.unwrap().unwrap(),
+        StoreTarget::Fs(PathBuf::from("/from-env"))
     );
 
-    let fallback = StoreTarget::resolve_with(None, None, false, Some("   "), None, &mut || {
-        Ok(PathBuf::from("/default.db"))
-    })
-    .unwrap();
-    assert_eq!(fallback, StoreTarget::Sqlite(PathBuf::from("/default.db")));
+    let db_beats_env = StoreTarget::explicit_with(
+        None,
+        Some(Path::new("/cli.db")),
+        false,
+        Some("fs:/from-env"),
+        None,
+    );
+    assert_eq!(
+        db_beats_env.unwrap().unwrap(),
+        StoreTarget::Sqlite(PathBuf::from("/cli.db"))
+    );
+
+    // Explicit --realms beats ambient BROKKR_STORE_URL (finding store-realm-precedence):
+    // no backend is named, so the world's journal is the read's.
+    assert!(StoreTarget::explicit_with(None, None, true, Some("fs:/from-env"), None).is_none());
+    // A blank URL names nothing either.
+    assert!(StoreTarget::explicit_with(None, None, false, Some("   "), None).is_none());
 }
 
 #[test]
@@ -125,13 +103,7 @@ fn env_helpers_and_empty_pgpassword_fallback() {
     assert!(super::env_non_empty("PATH").is_some());
     assert!(super::env_non_empty("BROKKR_DEFINITELY_UNSET_ENV_VAR_1455").is_none());
 
-    // resolve_from_env default fallback when store, db, and realms are absent.
-    let resolved = StoreTarget::resolve_from_env(None, None, false, &mut || {
-        Ok(PathBuf::from("/fallback/forge.db"))
-    })
-    .unwrap();
-    assert_eq!(
-        resolved,
-        StoreTarget::Sqlite(PathBuf::from("/fallback/forge.db"))
-    );
+    // explicit_from_env names nothing when a realms map is typed, whatever
+    // the ambient environment holds.
+    assert!(StoreTarget::explicit_from_env(None, None, true).is_none());
 }

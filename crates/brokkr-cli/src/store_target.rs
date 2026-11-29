@@ -96,27 +96,10 @@ impl StoreTarget {
         Err(StoreTargetError::UnsupportedScheme)
     }
 
-    /// Resolve a target from explicit CLI flags (`--store`, `--db`,
-    /// `--realms`), ambient `BROKKR_STORE_URL`, or the workspace default
-    /// SQLite path. Explicit CLI flags always supersede `BROKKR_STORE_URL`.
-    pub(crate) fn resolve_with(
-        store: Option<&str>,
-        db: Option<PathBuf>,
-        has_realms: bool,
-        env_url: Option<&str>,
-        pgpassword: Option<&str>,
-        default_sqlite: &mut dyn FnMut() -> Result<PathBuf>,
-    ) -> Result<Self> {
-        if let Some(explicit) =
-            Self::explicit_with(store, db.as_deref(), has_realms, env_url, pgpassword)
-        {
-            return Ok(explicit?);
-        }
-        Ok(Self::Sqlite(default_sqlite()?))
-    }
-
     /// Resolve an explicit target from `--store`, `--db`, or (when no explicit
-    /// `--realms` flag was supplied) `BROKKR_STORE_URL`.
+    /// `--realms` flag was supplied) `BROKKR_STORE_URL`. Explicit CLI flags
+    /// always supersede `BROKKR_STORE_URL`; `None` means no backend is named
+    /// and the journal is the world's (`journal_of`).
     pub(crate) fn explicit_with(
         store: Option<&str>,
         db: Option<&Path>,
@@ -140,26 +123,8 @@ impl StoreTarget {
         Some(Self::parse(raw, pgpassword))
     }
 
-    /// Resolve from process environment (`BROKKR_STORE_URL`, `PGPASSWORD`).
-    pub(crate) fn resolve_from_env(
-        store: Option<&str>,
-        db: Option<PathBuf>,
-        has_realms: bool,
-        default_sqlite: &mut dyn FnMut() -> Result<PathBuf>,
-    ) -> Result<Self> {
-        let env_url = env_non_empty(STORE_URL_ENV);
-        let pgpassword = env_non_empty(PGPASSWORD_ENV);
-        Self::resolve_with(
-            store,
-            db,
-            has_realms,
-            env_url.as_deref(),
-            pgpassword.as_deref(),
-            default_sqlite,
-        )
-    }
-
-    /// Resolve an explicit target from CLI flags or `BROKKR_STORE_URL` alone.
+    /// [`Self::explicit_with`] over the process environment
+    /// (`BROKKR_STORE_URL`, `PGPASSWORD`).
     pub(crate) fn explicit_from_env(
         store: Option<&str>,
         db: Option<&Path>,
