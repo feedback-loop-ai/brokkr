@@ -22,7 +22,8 @@ The run rail in `brokkr tui` already draws phases as nodes, arrows between
 them and return arcs on one reserved row (`tui/layout.rs`, `tui/painter.rs`).
 That geometry had limits: one row of arcs, arcs between states on one rail
 only, and nothing below the row. The drawing extends that shared geometry
-rather than copying it, and the run rail draws as it did. Each figure the
+rather than copying it, and the run rail's snapshots stand byte for byte; the
+shared painter clamps a label by display width alone. Each figure the
 rail still cannot place is listed in the rail's glyphs, never dropped.
 
 ## The operator's rulings
@@ -194,4 +195,5 @@ above. None stays open.
 `brokkr stats graph` without `--json` prints the drawing, then the header,
 notes, aligned states and rules tables, and footer lines main prints (#1167)
 unchanged. Both parts share one width read through `Width::Stdout`. `--json`,
-the view model, `GRAPH_VIEW_VERSION` and the TUI's drawing do not change.
+the view model, `GRAPH_VIEW_VERSION` and the TUI's snapshots do not change;
+the shared painter clamps a run-rail label by display width alone.

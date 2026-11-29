@@ -83,7 +83,8 @@ Changes merged since v0.16.1 that the next release's notes carry.
   That fit is exact for the text `tui/width_tests.rs` binds; text whose width
   depends on its neighbours is accepted debt (decision 0129, #1475).
   `brokkr-view` re-exports `Place`, `State`, `Link` and `RuleKind`; `--json`,
-  `GRAPH_VIEW_VERSION` and the TUI's drawing do not change
+  `GRAPH_VIEW_VERSION` and the TUI's snapshots do not change; the shared
+  painter clamps a run-rail label by display width alone
   ([the read surfaces](../guides/read-surfaces.md#brokkr-stats-graph--one-recipes-delivery-graph)).
 
 ## Changed

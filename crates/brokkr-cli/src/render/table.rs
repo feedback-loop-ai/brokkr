@@ -158,10 +158,10 @@ pub(super) struct Fitted<'a> {
 /// chooses the cut in one walk and [`fitting`] measures what it keeps,
 /// so the cells reported are the kept text and the ellipsis measured
 /// once each, never the walk's sum, the cut never passes `max`, and the
-/// padding matches what is printed (#1167). The TUI's clamp also bounds
-/// `char`s, as its buffer spends a cell on each; a printed row spends
-/// only the cells the terminal draws, so a decomposed accent costs
-/// nothing here. `max` is at least one, a header's width, and
+/// padding matches what is printed (#1167). The TUI's clamp bounds display
+/// width alone, as its painter attaches zero-width clusters to the cell
+/// before; a printed row spends only the cells the terminal draws, so a
+/// decomposed accent costs nothing here. `max` is at least one, a header's width, and
 /// `usize::MAX` measures without a cut.
 pub(super) fn fit_by<'a>(
     text: &'a str,
