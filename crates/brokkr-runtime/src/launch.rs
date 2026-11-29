@@ -20,6 +20,7 @@ use brokkr_store::{Claim, Generation, Store, StoreError};
 use serde_json::Value;
 use thiserror::Error;
 
+use crate::admission::HostError;
 use crate::boundary::{refuse_unboxable, Unboxable};
 use crate::bundle::{CompileError, RealmLaw};
 use crate::capabilities::{CapabilityContext, UNMAPPED};
@@ -345,7 +346,7 @@ pub fn start_with_host(
     request: LaunchRequest,
     run: NewRun,
     notice: &mut dyn FnMut(&str),
-    host_secrets: Result<PathBuf, crate::admission::HostError>,
+    host_secrets: Result<PathBuf, HostError>,
 ) -> Result<Engine, LaunchError> {
     refuse_realms_with_dispatch(&run)?;
     let state = state_of(&request.workspace)?;
@@ -366,7 +367,7 @@ pub fn start_with_host(
         .transpose()?;
     let (feature, repo) = (&run.feature, request.repo);
     let begun = (run.map.into_world(), entry);
-    let mut engine = match envelope {
+    let engine = match envelope {
         Some(envelope) => Engine::start_with_dispatch(
             store,
             bundle,
@@ -384,10 +385,24 @@ pub fn start_with_host(
             (run.claim, Some(resolved.pin.as_str())),
         )?,
     };
+    Ok(finish_launch(engine, state, resolved))
+}
+
+fn open_launch(request: &LaunchRequest) -> Result<(Option<PathBuf>, Store), LaunchError> {
+    let state = state_of(&request.workspace)?;
+    let store = Store::open(&request.journal)?;
+    Ok((state, store))
+}
+
+fn finish_launch(
+    mut engine: Engine,
+    state: Option<PathBuf>,
+    resolved: secrets::ResolvedLaunchStore,
+) -> Engine {
     engine.state = state;
     secrets::attach_kept_store(&mut engine, resolved);
     engine.cooldown.host = crate::engine::cooldown::host_file_here();
-    Ok(engine)
+    engine
 }
 
 /// Continue `run` under its exact pinned bundle, compiled in the world
@@ -399,10 +414,9 @@ pub fn resume(request: LaunchRequest, run: &str) -> Result<Engine, LaunchError> 
 pub(crate) fn resume_with_host(
     request: LaunchRequest,
     run: &str,
-    host_secrets: Result<PathBuf, crate::admission::HostError>,
+    host_secrets: Result<PathBuf, HostError>,
 ) -> Result<Engine, LaunchError> {
-    let state = state_of(&request.workspace)?;
-    let store = Store::open(&request.journal)?;
+    let (state, store) = open_launch(&request)?;
     resumed_with(store, state, request, run, host_secrets, Engine::resume)
 }
 
@@ -415,7 +429,7 @@ fn resumed_with(
     state: Option<PathBuf>,
     request: LaunchRequest,
     run: &str,
-    host_secrets: Result<PathBuf, crate::admission::HostError>,
+    host_secrets: Result<PathBuf, HostError>,
     resume: fn(Store, Bundle, &str, Option<PathBuf>) -> Result<Engine, EngineError>,
 ) -> Result<Engine, LaunchError> {
     let manifest = store.manifest(run)?;
@@ -426,13 +440,10 @@ fn resumed_with(
         .map_err(|error| unreproducible(run, error))?;
     refuse_unboxable(&bundle, &request.host_path)?;
     let resolved = secrets::resolve_kept_launch_store(&request, state.as_deref(), host_secrets)?;
-    let mut engine = resume(store, bundle, run, request.repo)?;
+    let engine = resume(store, bundle, run, request.repo)?;
     fence_crossings(engine.world.as_ref(), &request.workspace)?;
     secrets::check_started_store(&engine, run, &resolved)?;
-    engine.state = state;
-    secrets::attach_kept_store(&mut engine, resolved);
-    engine.cooldown.host = crate::engine::cooldown::host_file_here();
-    Ok(engine)
+    Ok(finish_launch(engine, state, resolved))
 }
 
 /// Retry only the named panel members, admitting under the same pinned bundle as `resume`.
@@ -459,10 +470,9 @@ pub(crate) fn operator_retry_members_with_host(
     names: &[String],
     operator: &str,
     reason: &str,
-    host_secrets: Result<PathBuf, crate::admission::HostError>,
+    host_secrets: Result<PathBuf, HostError>,
 ) -> Result<crate::MemberRetryOutcome, LaunchError> {
-    let state = state_of(&request.workspace)?;
-    let mut store = Store::open(&request.journal)?;
+    let (state, mut store) = open_launch(&request)?;
     let read = match Engine::read_member_retry(&mut store, run)? {
         Ok(read) => read,
         Err(outcome) => return Ok(outcome),
@@ -479,14 +489,13 @@ pub fn rerun(
     request: LaunchRequest,
     run: &str,
     world: Option<World>,
-    host_secrets: Result<PathBuf, crate::admission::HostError>,
+    host_secrets: Result<PathBuf, HostError>,
 ) -> Result<Engine, LaunchError> {
-    let state = state_of(&request.workspace)?;
-    let store = Store::open(&request.journal)?;
+    let (state, store) = open_launch(&request)?;
     let feature = source_feature(&store, run)?;
     let bundle = admit_new(&request, world.as_ref())?;
     let resolved = secrets::resolve_kept_launch_store(&request, state.as_deref(), host_secrets)?;
-    let mut engine = Engine::start_claimed(
+    let engine = Engine::start_claimed(
         store,
         bundle,
         &feature,
@@ -494,10 +503,7 @@ pub fn rerun(
         (world, None),
         (None, Some(resolved.pin.as_str())),
     )?;
-    engine.state = state;
-    secrets::attach_kept_store(&mut engine, resolved);
-    engine.cooldown.host = crate::engine::cooldown::host_file_here();
-    Ok(engine)
+    Ok(finish_launch(engine, state, resolved))
 }
 
 /// A named map, an entry or a queue claim beside a Looper dispatch:
