@@ -278,7 +278,7 @@ impl MigratedSpace {
     }
 }
 
-/// Shared journal fixture with two workspaces A and B under the named HOMEs.
+/// Shared journal fixture with two workspaces A and B under the named homes.
 struct SharedJournal {
     fixture: Fixture,
     home_b: PathBuf,
@@ -410,7 +410,7 @@ fn shared_journal_migration_follows_the_runs_own_workspace() {
     untouched(&old_data, b"x", 0o640);
 }
 
-/// #1091 ar20, M2: A and B with distinct HOMEs sharing one journal get the same
+/// #1091 ar20, M2: A and B with distinct homes sharing one journal get the same
 /// migration verdict from A, from B, and with no caller workspace. B's legacy
 /// row followed by B's keyed row under HOME_B is judged by its facts; another
 /// key under HOME_B, a non-keyed layout, or a switch back each refuse as

@@ -1052,7 +1052,7 @@ fn the_next_launch_reaps_a_home_whose_owner_is_dead_and_leaves_the_rest() {
 
 /// A HOME a dead owner left is still reaped when the temporary root sits
 /// behind a symlinked ancestor (as `/var` -> `/private/var` on macOS or a
-/// symlinked `TMPDIR` on Linux), while live and lockless HOMEs stay (#1200,
+/// symlinked `TMPDIR` on Linux), while live and lockless homes stay (#1200,
 /// #1091).
 #[test]
 fn the_next_launch_reaps_a_dead_home_under_a_symlinked_temp_root() {
