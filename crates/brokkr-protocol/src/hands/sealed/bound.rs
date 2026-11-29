@@ -325,11 +325,11 @@ fn refuse_loop_backings(
         .try_for_each(|entry| judge_loop_backing(records, entry, root, places))
 }
 
-/// Judge one bound loop device's backing path (#1091 ar22, H7): a trailing
-/// ` (deleted)` is admitted (unlinked, reachable by no name); a non-absolute
-/// or unplaceable path refuses as [`Bound::Unmapped`]; otherwise the path is
-/// placed by H6's walk and refused as [`Bound::LoopBacking`] when
-/// [`Places::shows`] holds.
+/// Judge one bound loop device's backing path (#1091 ar22 H7, ar22l F1): a
+/// trailing ` (deleted)` is admitted (unlinked, reachable by no name); a
+/// non-absolute or unplaceable path refuses as [`Bound::Unmapped`]; otherwise
+/// the path refuses as [`Bound::LoopBacking`] when H6's walk or any prefix
+/// record (hidden or not) places it where [`Places::shows`] holds.
 fn judge_loop_backing(
     records: &[Record],
     entry: LoopBacking,
@@ -340,13 +340,15 @@ fn judge_loop_backing(
     if bytes.ends_with(b" (deleted)") {
         return Ok(());
     }
-    let Some(at) = strict_path(bytes).and_then(|_| place_at(records, &entry.backing)) else {
+    let Some(shown) =
+        strict_path(bytes).and_then(|_| shows_by_walk_or_prefix(records, &entry.backing, places))
+    else {
         return Err(Bound::Unmapped {
             at: entry.backing,
             cause: Unmapped::Unrecorded,
         });
     };
-    if places.shows(at.dev, &at.within) {
+    if shown {
         return Err(Bound::LoopBacking {
             device: entry.device,
             backing: entry.backing,
@@ -378,9 +380,10 @@ fn refuse_overlay_layer(records: &[Record], root: &Path, places: &Places) -> Res
 }
 
 /// Refuse one written overlay layer when no mount record in `records` holds
-/// it, when its spelling overlaps `root`, or when its placement shows `root`
-/// or its chain (#1091 ar21, H4a). Where placement decides, the refusal names
-/// the spelled layer as the table shows it.
+/// it, when its spelling overlaps `root`, or when H6's walk or any prefix
+/// record (hidden or not) places it where [`Places::shows`] holds (#1091 ar21
+/// H4a, ar22l F1). Where placement decides, the refusal names the spelled layer
+/// as the table shows it.
 fn judge_overlay_layer(
     records: &[Record],
     point: &Path,
@@ -388,13 +391,13 @@ fn judge_overlay_layer(
     root: &Path,
     places: &Places,
 ) -> Result<(), Bound> {
-    let Some(at) = place_at(records, &layer) else {
+    let Some(shown) = shows_by_walk_or_prefix(records, &layer, places) else {
         return Err(Bound::Unmapped {
             at: layer,
             cause: Unmapped::Unrecorded,
         });
     };
-    if overlapping(&layer, root) || places.shows(at.dev, &at.within) {
+    if overlapping(&layer, root) || shown {
         return Err(Bound::OverlayWrite {
             point: point.to_path_buf(),
             layer,
@@ -468,6 +471,24 @@ pub(in crate::hands) fn resolve_record<'r>(records: &'r [Record], at: &Path) -> 
 /// through [`project`] (#1091 ar21 H4, ar22 H6).
 pub(in crate::hands) fn place_at(records: &[Record], at: &Path) -> Option<Place> {
     resolve_record(records, at).and_then(|record| project(record, at))
+}
+
+/// Whether `at` — an overlay written layer or a loop `backing_file` resolved
+/// when the overlay was mounted or the file opened (#1091 ar22l, F1) — places
+/// inside or on the chain of `places`: either through H6's walk ([`place_at`])
+/// or through any record in `records` whose mount point is a component prefix
+/// of `at` (hidden or not), projected through [`project`]. Returns `None` when
+/// H6's walk cannot place `at`.
+fn shows_by_walk_or_prefix(records: &[Record], at: &Path, places: &Places) -> Option<bool> {
+    let walked = place_at(records, at)?;
+    let shows = |place: Place| places.shows(place.dev, &place.within);
+    Some(
+        shows(walked)
+            || records
+                .iter()
+                .filter_map(|record| project(record, at))
+                .any(shows),
+    )
 }
 
 /// Refuse the mount table when any record's mount point lies strictly inside
@@ -590,3 +611,6 @@ pub(in crate::hands) use linux::{LOOPS, TABLE};
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod covered_tests;

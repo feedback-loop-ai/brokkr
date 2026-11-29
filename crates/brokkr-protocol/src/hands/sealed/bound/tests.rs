@@ -6,10 +6,10 @@ use super::*;
 
 /// The protected root, as a test's HOME names it.
 const HOME: &str = "/home/u";
-const ROOT: &str = "/home/u/.local/state/brokkr/run-states";
+pub(super) const ROOT: &str = "/home/u/.local/state/brokkr/run-states";
 
 /// A place on the device `dev` at `within`.
-fn place(dev: (u32, u32), within: &str) -> Place {
+pub(super) fn place(dev: (u32, u32), within: &str) -> Place {
     Place {
         dev,
         within: PathBuf::from(within),
@@ -433,7 +433,7 @@ fn a_mount_strictly_inside_run_states_refuses_every_box() {
 }
 
 /// Check `table` with `ROOT` on mount 1 and `source` on mount 1, no loops.
-fn check_bare(table: &str, source: &str) -> Result<(), Bound> {
+pub(super) fn check_bare(table: &str, source: &str) -> Result<(), Bound> {
     let root = Path::new(ROOT);
     let bare = Contained::Mount(1);
     Mounted::of_table(
@@ -447,7 +447,7 @@ fn check_bare(table: &str, source: &str) -> Result<(), Bound> {
 }
 
 /// Expected `Bound::OverlayWrite` refusal against `ROOT`.
-fn overlay_write(point: &str, layer: &str) -> Result<(), Bound> {
+pub(super) fn overlay_write(point: &str, layer: &str) -> Result<(), Bound> {
     Err(Bound::OverlayWrite {
         point: PathBuf::from(point),
         layer: PathBuf::from(layer),
@@ -620,11 +620,20 @@ fn an_overlay_written_layer_is_judged_by_its_placement_in_the_table() {
         assert_eq!(check(table), Ok(()), "{supers}");
     }
 
-    // Stacked records at `/srv/stack`: the later mount (44) has the earlier one (43) as parent.
+    // Stacked records at `/srv/stack`: H6's walk resolves through the top mount (44),
+    // while F1 still refuses the overlay because hidden record 43 binds `ROOT` beneath it.
     let top_unrelated = format!(
         "{PLANTED}43 1 8:1 {ROOT} /srv/stack rw,relatime - ext4 /dev/sda1 rw\n44 43 8:1 /home/u/src /srv/stack rw,relatime - ext4 /dev/sda1 rw\n7 1 0:50 / /srv/view/sub rw - overlay overlay rw,lowerdir=/l,upperdir=/srv/stack/k/up,workdir=/tmp/work\n"
     );
-    assert_eq!(check(top_unrelated), Ok(()));
+    let parsed_top = records(top_unrelated.as_bytes(), MOUNT_RECORDS).unwrap();
+    assert_eq!(
+        place_at(&parsed_top, Path::new("/srv/stack/k/up")),
+        Some(place((8, 1), "/home/u/src/k/up"))
+    );
+    assert_eq!(
+        check(top_unrelated),
+        overlay_write("/srv/view/sub", "/srv/stack/k/up")
+    );
 
     let top_alias = format!(
         "{PLANTED}43 1 8:1 /home/u/src /srv/stack rw,relatime - ext4 /dev/sda1 rw\n44 43 8:1 {ROOT} /srv/stack rw,relatime - ext4 /dev/sda1 rw\n7 1 0:50 / /srv/view/sub rw - overlay overlay rw,lowerdir=/l,upperdir=/srv/stack/k/up,workdir=/tmp/work\n"
@@ -678,7 +687,9 @@ fn path_mount_walk_resolves_through_parent_hierarchy() {
         overlay_write("/x/view/sub", "/srv/run-states/k/up")
     );
 
-    // Deeper child mounted on top of 6 (parent 6, not shadowed): resolves to 5 (tmpfs), admitted.
+    // Deeper child mounted on top of 6 (parent 6, not shadowed): H6's walk resolves to 5 (tmpfs),
+    // while F1 refuses the overlay because prefix record 6 projects `/srv/run-states/k/up` into
+    // `run-states` (mountinfo cannot prove 5 predated 7).
     let unshadowed = concat!(
         "1 0 8:1 / / rw,relatime - ext4 /dev/sda1 rw\n",
         "6 1 8:1 /home/u/.local/state/brokkr /srv rw,relatime - ext4 /dev/sda1 rw\n",
@@ -686,7 +697,15 @@ fn path_mount_walk_resolves_through_parent_hierarchy() {
         "7 1 0:50 / /x/view/sub rw - overlay overlay ",
         "rw,lowerdir=/l,upperdir=/srv/run-states/k/up,workdir=/srv/run-states/k/work\n",
     );
-    assert_eq!(check(unshadowed.to_string()), Ok(()));
+    let parsed_unshadowed = records(unshadowed.as_bytes(), MOUNT_RECORDS).unwrap();
+    assert_eq!(
+        place_at(&parsed_unshadowed, Path::new("/srv/run-states/k/up")),
+        Some(place((0, 40), "/k/up"))
+    );
+    assert_eq!(
+        check(unshadowed.to_string()),
+        overlay_write("/x/view/sub", "/srv/run-states/k/up")
+    );
 
     // Correctness's `/mnt/layers` variant: child 3 at `/mnt/layers/k` (parent 2, 8:2)
     // shadowed by 4 stacked over 2 at `/mnt/layers` (parent 2, binding run-states).
