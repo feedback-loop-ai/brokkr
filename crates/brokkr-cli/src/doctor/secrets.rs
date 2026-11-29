@@ -135,35 +135,59 @@ fn report_route(
                 );
             }
         }
-        Seats::NoBundleGiven | Seats::BundleDidNotCompile => {
-            let note = match seats {
-                Seats::NoBundleGiven => "no bundle given to check seat declarations",
-                Seats::BundleDidNotCompile => "bundle did not compile; seat declarations unchecked",
-                Seats::Declared(_) => unreachable!(),
-            };
-            if in_store {
-                report.ok(
-                    &label,
-                    format!(
-                        "'{variable}' is held in store {} ({}) ({note}; decision 0040 ruling 4)",
-                        secrets_store.path.display(),
-                        secrets_store.source
-                    ),
-                );
-            } else if ambient(variable) {
-                warn_ambient(report, route, variable, &secrets_store.path, seats);
-            } else {
-                report.ok(
-                    &label,
-                    format!(
-                        "'{variable}' is unbound (not in store {} ({}) and not set in the \
-                         environment; {note})",
-                        secrets_store.path.display(),
-                        secrets_store.source
-                    ),
-                );
-            }
-        }
+        Seats::NoBundleGiven => report_without_bundle(
+            report,
+            (&label, route, variable),
+            secrets_store,
+            in_store,
+            seats,
+            "no bundle given to check seat declarations",
+            ambient,
+        ),
+        Seats::BundleDidNotCompile => report_without_bundle(
+            report,
+            (&label, route, variable),
+            secrets_store,
+            in_store,
+            seats,
+            "bundle did not compile; seat declarations unchecked",
+            ambient,
+        ),
+    }
+}
+
+/// Report one route when seat declarations are unavailable (either no bundle
+/// was given or the bundle did not compile).
+fn report_without_bundle(
+    report: &mut Report,
+    (label, route, variable): (&str, &str, &str),
+    secrets_store: &SecretsStore,
+    in_store: bool,
+    seats: Seats<'_>,
+    note: &str,
+    ambient: fn(&str) -> bool,
+) {
+    if in_store {
+        report.ok(
+            label,
+            format!(
+                "'{variable}' is held in store {} ({}) ({note}; decision 0040 ruling 4)",
+                secrets_store.path.display(),
+                secrets_store.source
+            ),
+        );
+    } else if ambient(variable) {
+        warn_ambient(report, route, variable, &secrets_store.path, seats);
+    } else {
+        report.ok(
+            label,
+            format!(
+                "'{variable}' is unbound (not in store {} ({}) and not set in the \
+                 environment; {note})",
+                secrets_store.path.display(),
+                secrets_store.source
+            ),
+        );
     }
 }
 
