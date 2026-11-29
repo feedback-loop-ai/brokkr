@@ -123,17 +123,25 @@ fn report_route(
                         secrets_store.source
                     ),
                 );
+            } else {
+                report.ok(
+                    &label,
+                    format!(
+                        "'{variable}' is unbound (not in store {} ({}), not declared by any \
+                         seat, and not set in the environment)",
+                        secrets_store.path.display(),
+                        secrets_store.source
+                    ),
+                );
             }
         }
         Seats::NoBundleGiven | Seats::BundleDidNotCompile => {
+            let note = match seats {
+                Seats::NoBundleGiven => "no bundle given to check seat declarations",
+                Seats::BundleDidNotCompile => "bundle did not compile; seat declarations unchecked",
+                Seats::Declared(_) => unreachable!(),
+            };
             if in_store {
-                let note = match seats {
-                    Seats::NoBundleGiven => "no bundle given to check seat declarations",
-                    Seats::BundleDidNotCompile => {
-                        "bundle did not compile; seat declarations unchecked"
-                    }
-                    Seats::Declared(_) => unreachable!(),
-                };
                 report.ok(
                     &label,
                     format!(
@@ -144,6 +152,16 @@ fn report_route(
                 );
             } else if ambient(variable) {
                 warn_ambient(report, route, variable, &secrets_store.path, seats);
+            } else {
+                report.ok(
+                    &label,
+                    format!(
+                        "'{variable}' is unbound (not in store {} ({}) and not set in the \
+                         environment; {note})",
+                        secrets_store.path.display(),
+                        secrets_store.source
+                    ),
+                );
             }
         }
     }
