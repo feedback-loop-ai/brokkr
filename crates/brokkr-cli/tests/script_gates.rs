@@ -75,8 +75,11 @@ impl Repo {
                 "user.name=scripts",
                 "-c",
                 "user.email=scripts@example.invalid",
+                // Keep the host's signing settings out of fixture commits and tags.
                 "-c",
                 "commit.gpgsign=false",
+                "-c",
+                "tag.gpgsign=false",
             ])
             .args(args)
             .status()
