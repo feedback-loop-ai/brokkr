@@ -447,3 +447,60 @@ fn retargeted_store_symlink_after_launch_does_not_move_seat_input_from_pin() {
         "retargeted symlink must never move the run"
     );
 }
+
+/// #1461 H2: a legacy continuation (a `run/started` with no `secrets_store`
+/// pin) refuses when the resolver now answers `Host` (naming the host store's
+/// place, saying it started before #1461, and giving the remedy), while the
+/// same legacy run continues when a workspace store is present (or default/flag).
+#[test]
+fn legacy_continuation_without_pin_refuses_on_host_and_continues_on_workspace() {
+    use crate::launch::SecretsPinError;
+    let h = Harness::new(&["API_KEY"]);
+    let host = h.host_store();
+    write_store(&host, "API_KEY", FAKE_VALUE);
+
+    // Start via Engine::start directly so run/started carries no secrets_store
+    // pin, matching a run started before #1461.
+    let bundle = Bundle::compile_with(
+        &h.bundle_dir,
+        Path::new("/nonexistent-library"),
+        &h.dir.path().join("adapters"),
+    )
+    .unwrap();
+    let store = Store::open(&h.dir.path().join("launch.db")).unwrap();
+    let engine = Engine::start(store, bundle, "legacy-run", Some(h.work_dir.clone())).unwrap();
+    let run_id = engine.run_id.clone();
+    assert_eq!(engine.started_secrets_store(), None);
+    drop(engine);
+
+    // No workspace store + host store present -> refuses with LegacyRunWouldBindHost.
+    let err = match resume_with_host(h.launch_request(None), &run_id, Some(host.clone())) {
+        Err(err) => err,
+        Ok(_) => panic!("legacy continuation without pin must refuse when resolving to Host"),
+    };
+    let canonical_host = host.canonicalize().unwrap();
+    assert!(
+        matches!(
+            &err,
+            LaunchError::SecretsPin(SecretsPinError::LegacyRunWouldBindHost {
+                run_id: r,
+                host: resolved_host,
+                ..
+            }) if r == &run_id && *resolved_host == canonical_host
+        ),
+        "unexpected error: {err:?}"
+    );
+    let msg = err.to_string();
+    assert!(
+        msg.contains(&canonical_host.display().to_string())
+            && msg.contains("before #1461")
+            && msg.contains("brokkr resume --run"),
+        "{msg}"
+    );
+
+    // With a workspace store present -> continues cleanly using workspace.
+    let ws = h.workspace_store();
+    write_store(&ws, "API_KEY", FAKE_VALUE);
+    let resumed = resume_with_host(h.launch_request(None), &run_id, Some(host)).unwrap();
+    assert_eq!(resumed.secrets_store_path(), ws.canonicalize().unwrap());
+}
