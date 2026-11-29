@@ -42,7 +42,7 @@ The operator settled this decision's asks for #1145:
 - **Narrow terminals** (2026-11-19, "Fit any width"): a known positive
   terminal width is fitted, whatever it is, down to one state per rail, with
   every line under the rails wrapped to it. Nothing is drawn wider than the
-  width it was given. A size of 0 or one that cannot be read draws at the
+  width it was given, within the context-width ruling below. A size of 0 or one that cannot be read draws at the
   piped 100 columns.
 - **Glyphs three columns wide** (2026-11-19, "accept it as debt, file the
   follow-up and land it"): the painter the drawing shares with the TUI pays
@@ -50,7 +50,20 @@ The operator settled this decision's asks for #1145:
   measures at three columns (U+17D8) prints one column more than its cells
   hold, and a full rail that names one runs past the width. That predates
   this decision. It is accepted as debt for #1145's landing and tracked
-  as #1177. One- and two-column glyphs hold every width ruling 6 states.
+  as #1177. One- and two-column glyphs hold every width ruling 6 states,
+  save the text the next ruling leaves to debt.
+- **Text whose width depends on its neighbours** (2026-11-29, "Accept as
+  debt, land it"): for text whose display width depends on the characters
+  around it, the drawing can place a label one or more columns off its plan,
+  write a row past its width, write `…` for a piece that fits, or drop a
+  zero-width character beside a `…`. That is accepted as debt for #1145's
+  landing, as the three-column glyphs were, and is tracked as #1475, which
+  holds the known cases. What this decision still claims for width is what
+  `tui/width_tests.rs` binds: for the classes of text in its one list, on the
+  properties it checks, the cells the painter spends equal `width_of`,
+  `clamp` holds its bound, no wrapped line passes the width, and a name that
+  fits is printed whole. Every width sentence of this decision, and of the
+  guide and release entry that cite it, is read within that.
 - **Acceptance** (2026-11-28, "reopen 1180, I accept the decision"): this
   decision is accepted.
 - **Drawing above the tables** (2026-11-28): without `--json`, `brokkr stats
@@ -150,7 +163,9 @@ The operator settled this decision's asks for #1145:
    `…`, the mark a clamp leaves for what it cut, one to each glyph, so the
    line keeps to its column and says a glyph stood there. Nothing is drawn
    wider than the width, save a glyph three columns wide, which the
-   operator's ruling above leaves to #1177. Enforcement: every drawing test
+   operator's ruling above leaves to #1177, and save text whose width depends
+   on its neighbours, which the ruling of 2026-11-29 leaves to #1475: the
+   width rules here hold for the text `tui/width_tests.rs` binds. Enforcement: every drawing test
    holds every line within its width in display columns, at 100, 80, 39, 30,
    24, 12 and 8 columns (`graph_delivery_24`, `graph_delivery_12`,
    `graph_name_wider_30`, `graph_no_runs_8`) and at every width from 1 to 12

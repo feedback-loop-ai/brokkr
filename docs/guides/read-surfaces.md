@@ -324,7 +324,9 @@ Both parts read the terminal's width once through `Width::Stdout` (a whole,
 nonzero `COLUMNS`, else stdout's own columns when stdout is a terminal): the
 drawing fits any positive narrow width down to one column (capped at 1000,
 else 100 columns when piped or unreadable), while the tables keep their
-20-to-1000 column clamp (else 80). `--json` emits the `GraphView` model
+20-to-1000 column clamp (else 80). That fit is exact for the text
+`tui/width_tests.rs` binds; text whose width depends on its neighbours is
+accepted debt (decision 0129, #1475). `--json` emits the `GraphView` model
 verbatim, and reading writes nothing.
 
 ### `brokkr queue list` — what waits, and why

@@ -80,6 +80,8 @@ Changes merged since v0.16.1 that the next release's notes carry.
   at 1000, else 100 columns when piped or unreadable) while the tables keep
   their 20-column floor (else 80). A recipe that does not compile and that no
   run carries prints its refusal and empty tables with no drawing above them.
+  That fit is exact for the text `tui/width_tests.rs` binds; text whose width
+  depends on its neighbours is accepted debt (decision 0129, #1475).
   `brokkr-view` re-exports `Place`, `State`, `Link` and `RuleKind`; `--json`,
   `GRAPH_VIEW_VERSION` and the TUI's drawing do not change
   ([the read surfaces](../guides/read-surfaces.md#brokkr-stats-graph--one-recipes-delivery-graph)).

@@ -494,4 +494,4 @@ fn paint(view: &GraphView, style: &Style) -> String {
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;
