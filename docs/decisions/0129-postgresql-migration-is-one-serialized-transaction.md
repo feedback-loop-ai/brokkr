@@ -12,7 +12,7 @@ Decision 0128 ruling 5 introduced `brokkr-store-pg` as a PostgreSQL backend
 implementing `EventLog`, `ProjectionStore`, and `CoordinationStore`. When
 migrating an existing monolithic SQLite journal (`forge.db`) or local split
 store (`fs:<dir>`) into an empty PostgreSQL database via
-`brokkr journal migrate --to postgres://...`, two transactional hazards arise
+`brokkr journal migrate --to postgres://<user>@<host>/<db>`, two transactional hazards arise
 if schema setup or isolation level are left implicit:
 
 1. Opening `PgStore::connect` before the migration transaction commits DDL,
@@ -28,7 +28,7 @@ if schema setup or isolation level are left implicit:
 ## Rulings
 
 1. **R1 — Single `READ COMMITTED` transaction with raw connection.**
-   `brokkr journal migrate --to postgres://...` connects via raw
+   `brokkr journal migrate --to postgres://<user>@<host>/<db>` connects via raw
    `PgClient::connect` without committing any upfront DDL and executes the
    entire migration inside one `BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED`
    transaction serialized by the dedicated migration transaction advisory lock
