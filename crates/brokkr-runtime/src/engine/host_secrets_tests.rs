@@ -6,8 +6,9 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use super::broker::admission::Reach;
 use brokkr_core::realms::Boundary;
-use brokkr_protocol::hands::{self, sealed_store, HandsSpec};
+use brokkr_protocol::hands::{sealed_store, HandsSpec};
 use brokkr_protocol::secret;
 
 use super::*;
@@ -223,32 +224,42 @@ fn host_store_wider_than_0600_is_refused_naming_its_path() {
     );
 }
 
-/// U8h rulings 17 and 18: a host store outside workdir and run-local resolves,
-/// is kept once, and a boxed seat's reach seals the host store's canonical
-/// place without creating any workspace store.
+/// U8h rulings 17 and 18 (#1461 M6): drive the production admission writer
+/// (`engine/broker/admission.rs::writers`, called at unit level because this
+/// sandbox cannot nest namespaces) and assert the boxed seat's sealed reach
+/// names the host store's kept canonical place without creating any workspace
+/// store.
 #[test]
 fn boxed_seat_reach_seals_host_store_outside_workdir_and_run_local() {
-    let h = Harness::new(&["API_KEY"]);
+    let h = Harness::new(&[]);
     let host = h.host_store();
     write_store(&host, "API_KEY", FAKE_VALUE);
 
-    let mut engine = h.engine(Some(host.clone()));
+    let mut engine = start_with_host(
+        h.launch_request(None),
+        NewRun {
+            feature: "boxed-host-seal".into(),
+            ..Default::default()
+        },
+        &mut |_| {},
+        Ok(host.clone()),
+    )
+    .unwrap();
     engine.boundary = Boundary::Namespace;
     let spec = HandsSpec::default();
+    super::tests::set_site_hands(&mut engine.bundle, "work", spec.clone());
     let workdir = engine.workdir();
-    let kept = engine.kept_store().clone();
+    let (body, _) = engine.bundle.seats["work"].body.selected(None).unwrap();
     let canonical = host.canonicalize().unwrap();
-    assert_eq!(kept.place, Ok(canonical.clone()));
-    assert_eq!(kept.spelling, host);
 
-    let reach = hands::seal(
-        &spec,
-        h.host_dir.path(),
-        &workdir,
-        &hands::git_facts(&workdir),
-        Some(kept.sealed()),
-    );
-    assert_eq!(sealed_store(&reach), Some(canonical.as_path()));
+    let (writers, boxes) = engine.writers(h.host_dir.path(), &workdir, "work", body);
+    assert_eq!(writers.len(), 1);
+    assert_eq!(boxes.len(), 1);
+    assert_eq!(writers[0].reach, boxes[0].1);
+    let Reach::Boxed { sealed, .. } = &boxes[0].1 else {
+        panic!("expected boxed reach for {spec:?}, got {:?}", boxes[0].1);
+    };
+    assert_eq!(sealed_store(sealed), Some(canonical.as_path()));
     assert!(
         !h.workspace_store().exists(),
         "sealing the host store never creates a workspace store"
