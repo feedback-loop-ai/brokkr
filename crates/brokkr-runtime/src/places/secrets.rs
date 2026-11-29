@@ -265,16 +265,6 @@ fn file_type_label(file_type: std::fs::FileType) -> &'static str {
     }
 }
 
-/// Resolve `store` ONCE to its canonical kept place (#1461 H1; U8h rulings 17
-/// and 18), using the one [`brokkr_protocol::hands::store_place`] walk.
-///
-/// A store that is a symlink whose target leaf does not exist is refused with
-/// [`SecretsStoreError::DanglingLink`], naming the link and its target. For a
-/// [`SecretsStoreSource::Default`] store whose run-local directory has not yet
-/// been created, the missing run-local folder itself is resolved through
-/// `store_place` without creating it so the pin and the kept place agree before
-/// and after the folder is made.
-
 /// Whether `store` belongs to the run's own `run_local` directory, which the
 /// engine creates on demand (#1461 L5): always true for
 /// [`SecretsStoreSource::Default`], and true when `store.path`'s parent equals
@@ -288,6 +278,15 @@ pub(crate) fn store_in_run_local(store: &SecretsStore, run_local: &Path) -> bool
     abs_store.parent() == Some(abs_run_local.as_path())
 }
 
+/// Resolve `store` ONCE to its canonical kept place (#1461 H1; U8h rulings 17
+/// and 18), using the one [`brokkr_protocol::hands::store_place`] walk.
+///
+/// A store that is a symlink whose target leaf does not exist is refused with
+/// [`SecretsStoreError::DanglingLink`], naming the link and its target. For a
+/// [`SecretsStoreSource::Default`] store whose run-local directory has not yet
+/// been created, the missing run-local folder itself is resolved through
+/// `store_place` without creating it so the pin and the kept place agree before
+/// and after the folder is made.
 pub(crate) fn kept_store_place(
     store: &SecretsStore,
     run_local: &Path,
