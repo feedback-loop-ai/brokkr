@@ -169,7 +169,12 @@ pub(crate) fn rerun(workspace: &Path, args: RerunArgs) -> Result<ExitCode> {
         Invocation::resolve(workspace, args.journal.realms, args.journal.db)?.announce();
     let named = (journal, escape);
     let (run, request) = resolved(workspace, &args.run, args.delivery, named, args.repo)?;
-    let mut engine = launch::rerun(request, &run, world)?;
+    let mut engine = launch::rerun(
+        request,
+        &run,
+        world,
+        brokkr_runtime::places::host_secrets_here(),
+    )?;
     let name = &engine.bundle.name;
     eprintln!("rerun of {run} as {} under {name}", engine.run_id);
     drive_to_end(&mut engine, Engine::drive)

@@ -873,3 +873,45 @@ fn secrets_pin_error_display_text_is_whole() {
          found array"
     );
 }
+
+/// #1461 L4: `launch::rerun` takes the host store place as a parameter rather
+/// than reading the process environment, binding the passed host store and
+/// refusing `HostError::Unplaced` when consulted.
+#[test]
+fn rerun_takes_host_store_parameter_without_reading_environment() {
+    use crate::admission::HostError;
+    use crate::launch::rerun;
+    use crate::places::{host_secrets, SecretsStoreError};
+
+    let h = Harness::new(&["API_KEY"]);
+    let host = h.host_store();
+    write_store(&host, "API_KEY", FAKE_VALUE);
+
+    let first = h.engine(None, Ok(host.clone()));
+    let first_id = first.run_id.clone();
+    drop(first);
+
+    let reran = rerun(h.launch_request(None), &first_id, None, Ok(host.clone())).unwrap();
+    let canonical = host.canonicalize().unwrap();
+    assert_eq!(reran.secrets_store_path(), canonical);
+    assert_eq!(work_input(&reran)["secrets_file"], json!(canonical));
+    drop(reran);
+
+    let err = match rerun(
+        h.launch_request(None),
+        &first_id,
+        None,
+        host_secrets(None, None),
+    ) {
+        Err(err) => err,
+        Ok(_) => panic!("rerun with unplaced host and no workspace store must refuse"),
+    };
+    assert!(
+        matches!(
+            err,
+            LaunchError::SecretsStore(SecretsStoreError::HostUnplaced(ref inner))
+                if matches!(**inner, HostError::Unplaced)
+        ),
+        "unexpected error: {err:?}"
+    );
+}
