@@ -14,7 +14,7 @@
 
 use std::path::Path;
 
-use brokkr_runtime::places::SecretsStore;
+use brokkr_runtime::places::{SecretsStore, SecretsStoreError};
 use brokkr_runtime::Adapters;
 
 use super::{Report, Seats};
@@ -23,10 +23,17 @@ use super::{Report, Seats};
 pub(super) fn report(
     report: &mut Report,
     adapters_root: &Path,
-    secrets_store: &SecretsStore,
+    secrets_store: &Result<SecretsStore, SecretsStoreError>,
     seats: Seats<'_>,
     ambient: fn(&str) -> bool,
 ) {
+    let secrets_store = match secrets_store {
+        Ok(store) => store,
+        Err(error) => {
+            report.missing("secrets store", error.to_string());
+            return;
+        }
+    };
     let held = match brokkr_protocol::secret::store_names(&secrets_store.path) {
         Ok(names) => {
             report.ok(

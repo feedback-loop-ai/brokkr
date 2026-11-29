@@ -474,7 +474,8 @@ pub(crate) struct DoctorDefaults {
     pub(crate) found: Result<Found, FolderError>,
     pub(crate) agents: PathBuf,
     pub(crate) adapters: PathBuf,
-    pub(crate) secrets: brokkr_runtime::places::SecretsStore,
+    pub(crate) secrets:
+        Result<brokkr_runtime::places::SecretsStore, brokkr_runtime::places::SecretsStoreError>,
     /// The personal shelf this machine places (#697), whose recipes the
     /// folder line is followed by; none until the verb reads the host's.
     pub(crate) personal: Option<ShelfPath>,

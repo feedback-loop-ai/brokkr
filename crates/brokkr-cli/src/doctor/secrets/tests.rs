@@ -49,7 +49,8 @@ fn render_report(
         healthy: true,
         lines: Vec::new(),
     };
-    report(&mut out, adapters, store, seats, ambient);
+    let ok = Ok(store.clone());
+    report(&mut out, adapters, &ok, seats, ambient);
     out.render()
 }
 
@@ -67,10 +68,16 @@ fn doctor_reports_chosen_secrets_store_for_all_four_sources() {
 
     // 1. Default: neither store exists.
     let defaults = DoctorDefaults::of_in(root.clone(), None, Some(host.clone()));
-    assert_eq!(defaults.secrets.source, SecretsStoreSource::Default);
-    let rendered = render_report(&adapters, &defaults.secrets, Seats::NoBundleGiven, |_| {
-        false
-    });
+    assert_eq!(
+        defaults.secrets.as_ref().unwrap().source,
+        SecretsStoreSource::Default
+    );
+    let rendered = render_report(
+        &adapters,
+        defaults.secrets.as_ref().unwrap(),
+        Seats::NoBundleGiven,
+        |_| false,
+    );
     assert!(
         rendered.contains(&format!(
             "ok       secrets store: {} (default)",
@@ -83,10 +90,16 @@ fn doctor_reports_chosen_secrets_store_for_all_four_sources() {
     std::fs::create_dir_all(host.parent().unwrap()).unwrap();
     brokkr_protocol::secret::store_set(&host, "NEARBY_API_KEY", "fake-1461-value").unwrap();
     let defaults = DoctorDefaults::of_in(root.clone(), None, Some(host.clone()));
-    assert_eq!(defaults.secrets.source, SecretsStoreSource::Host);
-    let rendered = render_report(&adapters, &defaults.secrets, Seats::NoBundleGiven, |_| {
-        false
-    });
+    assert_eq!(
+        defaults.secrets.as_ref().unwrap().source,
+        SecretsStoreSource::Host
+    );
+    let rendered = render_report(
+        &adapters,
+        defaults.secrets.as_ref().unwrap(),
+        Seats::NoBundleGiven,
+        |_| false,
+    );
     assert!(
         rendered.contains(&format!(
             "ok       secrets store: {} (host)",
@@ -98,10 +111,16 @@ fn doctor_reports_chosen_secrets_store_for_all_four_sources() {
     // 3. Workspace: workspace store exists too -> wins whole over host.
     brokkr_protocol::secret::store_set(&workspace, "PARTNER_API_KEY", "fake-1461-value").unwrap();
     let defaults = DoctorDefaults::of_in(root.clone(), None, Some(host.clone()));
-    assert_eq!(defaults.secrets.source, SecretsStoreSource::Workspace);
-    let rendered = render_report(&adapters, &defaults.secrets, Seats::NoBundleGiven, |_| {
-        false
-    });
+    assert_eq!(
+        defaults.secrets.as_ref().unwrap().source,
+        SecretsStoreSource::Workspace
+    );
+    let rendered = render_report(
+        &adapters,
+        defaults.secrets.as_ref().unwrap(),
+        Seats::NoBundleGiven,
+        |_| false,
+    );
     assert!(
         rendered.contains(&format!(
             "ok       secrets store: {} (workspace)",
@@ -113,10 +132,16 @@ fn doctor_reports_chosen_secrets_store_for_all_four_sources() {
     // 4. Flag: --secrets-file wins over both.
     brokkr_protocol::secret::store_set(&flag, "NEARBY_API_KEY", "fake-1461-value").unwrap();
     let defaults = DoctorDefaults::of_in(root.clone(), Some(flag.clone()), Some(host));
-    assert_eq!(defaults.secrets.source, SecretsStoreSource::Flag);
-    let rendered = render_report(&adapters, &defaults.secrets, Seats::NoBundleGiven, |_| {
-        false
-    });
+    assert_eq!(
+        defaults.secrets.as_ref().unwrap().source,
+        SecretsStoreSource::Flag
+    );
+    let rendered = render_report(
+        &adapters,
+        defaults.secrets.as_ref().unwrap(),
+        Seats::NoBundleGiven,
+        |_| false,
+    );
     assert!(
         rendered.contains(&format!(
             "ok       secrets store: {} (flag)",
