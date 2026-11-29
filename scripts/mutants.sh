@@ -63,26 +63,52 @@ scope_args() {
   done
 }
 
-# Hands refuses program trees under private /tmp, so give cargo-mutants
-# an owner-only directory for its copies outside the box's private paths.
-copy_parent() {
-  local requested="${MUTANTS_TMP_PARENT:-/var/tmp}" parent private root
-  parent="$(CDPATH='' cd -P -- "$requested" && pwd -P)" || {
-    printf 'mutants: cannot open MUTANTS_TMP_PARENT %s\n' "$requested" >&2
-    return 1
-  }
-  # /runtime/home is SANDBOX_HOME in brokkr-protocol's hands.rs.
-  for private in /tmp /runtime/home; do
+# The hands box's private directories: /tmp, and SANDBOX_HOME in
+# brokkr-protocol's hands.rs (crates/brokkr-cli/tests/mutants_gate.rs
+# holds this list to that source).
+private_dirs=(/tmp /runtime/home)
+
+# Refuse the path $1 when it lies in a private directory or in where one
+# resolves to; $2 is the parent as given, for the message.
+outside_private() {
+  local private root
+  for private in "${private_dirs[@]}"; do
     root="$(cd -P -- "$private" 2> /dev/null && pwd -P)" || root="$private"
-    case "$parent/" in
+    case "$1/" in
       "$private/"* | "${root%/}/"*)
         printf 'mutants: MUTANTS_TMP_PARENT %s is inside the hands box private directory %s\n' \
-          "$requested" "$private" >&2
+          "$2" "$private" >&2
         return 1
         ;;
     esac
   done
+}
+
+# Hands refuses program trees under private /tmp, so give cargo-mutants
+# an owner-only directory for its copies outside the box's private paths.
+# The parent is refused as given, since a private directory this host
+# lacks cannot be resolved, and again as resolved, for an alias of one.
+copy_parent() {
+  local requested="${MUTANTS_TMP_PARENT:-/var/tmp}" parent
+  outside_private "$requested" "$requested" || return 1
+  parent="$(CDPATH='' cd -P -- "$requested" 2> /dev/null && pwd -P)" || {
+    printf 'mutants: cannot open MUTANTS_TMP_PARENT %s\n' "$requested" >&2
+    return 1
+  }
+  outside_private "$parent" "$requested" || return 1
   printf '%s\n' "$parent"
+}
+
+# Remove the run's directory and exit with the status the script had.
+# A test may leave an unreadable directory there, so restore the owner's rwx first.
+remove_copies() {
+  local status=$?
+  if [ -n "$mutants_tmp" ]; then
+    chmod -R u+rwx -- "$mutants_tmp" 2> /dev/null || :
+    rm -rf -- "$mutants_tmp" 2> /dev/null ||
+      printf 'mutants: could not remove %s; it is left behind\n' "$mutants_tmp" >&2
+  fi
+  exit "$status"
 }
 
 # Run cargo-mutants. Exit 0 (every mutant caught), 2 (misses) and 3
@@ -95,7 +121,7 @@ measure() {
   [ -z "${MUTANTS_JOBS:-}" ] || jobs=(--jobs "$MUTANTS_JOBS")
   parent="$(copy_parent)"
   mutants_tmp=""
-  trap '[ -z "$mutants_tmp" ] || rm -rf -- "$mutants_tmp"' EXIT
+  trap remove_copies EXIT
   trap 'exit 129' HUP
   trap 'exit 130' INT
   trap 'exit 143' TERM
@@ -227,7 +253,6 @@ diff_mutants() {
     --no-renames --src-prefix=a/ --dst-prefix=b/ "$base...HEAD" > "$out/branch.diff"
   scope_args "$@"
   hunks_cover "$base"
-  copy_parent > /dev/null
   cargo mutants --list --in-diff "$out/branch.diff" "${args[@]}" > "$out/listed.txt"
 }
 
