@@ -18,6 +18,21 @@ use crate::launch::{
     LaunchRequest, NewRun,
 };
 
+impl Engine {
+    /// Test-only shorthand for `start_with_dispatch` without a pinned secrets
+    /// store, shared by the engine tests that exercise dispatch without
+    /// secrets (#1461).
+    pub(in crate::engine) fn start_dispatched(
+        store: Store,
+        bundle: Bundle,
+        feature: &str,
+        repo: Option<PathBuf>,
+        dispatch: DispatchEnvelopeV2,
+    ) -> Result<Engine, EngineError> {
+        Engine::start_with_dispatch(store, bundle, feature, repo, dispatch, None)
+    }
+}
+
 const FAKE_VALUE: &str = "fake-1461-value";
 
 fn write_store(path: &Path, name: &str, value: &str) {
