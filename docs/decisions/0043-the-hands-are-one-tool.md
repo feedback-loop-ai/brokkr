@@ -311,8 +311,8 @@ succeeded (#504). The engine's settlement does not change.
 Status: proposed; only the operator accepts this addendum.
 
 This addendum amends ruling 1 for run-state scratch placement and its Linux
-pre-spawn boundary checks, and cross-references decision 0046 ruling 4:
-the defended writers under T1 are other UIDs and boxed seats. An unboxed
+pre-spawn boundary checks. It cites decision 0046 ruling 4: the defended
+writers under T1 are other UIDs and boxed seats. An unboxed
 dispatch or a same-UID process outside a box already holds the engine's own
 authority and stands outside the box boundary (decision 0046 ruling 4).
 T2 (macOS Seatbelt) remains deferred to its own slice; the mount-table and
