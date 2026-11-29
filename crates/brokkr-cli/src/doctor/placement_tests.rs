@@ -92,9 +92,9 @@ fn the_probes_box_masks_its_run_states_seat_scratch_roots_in_both_layouts() {
     }
 }
 
-/// #1091 M2: when `execute` returns an error inside `probe_in_box` (here an
-/// authored bind that covers `/tmp`, refused before spawning bwrap), doctor
-/// wraps it with `unbuilt`.
+/// When `execute` returns an error inside `probe_in_box` (here an authored
+/// bind that covers `/tmp`, refused before spawning bwrap), doctor wraps it
+/// with `unbuilt`.
 #[test]
 fn probe_in_box_wraps_execute_refusal_as_unbuilt() {
     let dir = tempfile::tempdir().unwrap();
@@ -110,9 +110,8 @@ fn probe_in_box_wraps_execute_refusal_as_unbuilt() {
     }))
     .unwrap();
     let err = probe_in_box(&spec, &work, "sh").unwrap_err();
-    assert!(
-        err.starts_with("the box could not be built: "),
-        "expected unbuilt prefix, got: {err}"
+    assert_eq!(
+        err,
+        "the box could not be built: hands namespace: hands.binds entry '/tmp' covers the call's private /tmp"
     );
-    assert!(err.contains("covers the call's private /tmp"), "{err}");
 }

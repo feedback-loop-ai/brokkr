@@ -19,8 +19,12 @@ use crate::hands::sealed::bound::{placed_id, resolve_record, Place};
 
 /// How a judged mount's filesystem is judged.
 enum Kind {
-    /// One host.rs proves local, whose device and inode name one object.
-    Local,
+    /// One host.rs proves local, whose device and inode name one object;
+    /// `block` is true for every member of `mountinfo::LOCAL` except `tmpfs`
+    /// (#1091 ar21 H5).
+    Local {
+        block: bool,
+    },
     Overlay,
     /// A stacking or remote filesystem, whose backing is never proved.
     Stacked,
@@ -51,18 +55,13 @@ fn kind(record: &Record) -> Kind {
     let stacked = STACKED.iter().any(|name| filesystem == *name);
     let fused = filesystem.as_bytes().starts_with(b"fuse.");
     match (record.local, is_overlay(record), stacked | fused) {
-        (true, _, _) => Kind::Local,
+        (true, _, _) => Kind::Local {
+            block: record.filesystem != "tmpfs",
+        },
         (false, true, _) => Kind::Overlay,
         (false, false, true) => Kind::Stacked,
         (false, false, false) => Kind::Unknown,
     }
-}
-
-/// Whether a `Kind::Local` `record` is a block-backed local filesystem (every
-/// member of `mountinfo::LOCAL` except `tmpfs`, #1091 ar21 H5). Callers match
-/// `Kind::Local` first, which already establishes `record.local`.
-fn is_block_local(record: &Record) -> bool {
-    record.filesystem != "tmpfs"
 }
 
 /// Whether `record` is a btrfs mount.
@@ -144,14 +143,14 @@ fn collect_wanted(wanted: &mut Wanted, record: &Record, own: bool) {
         Kind::Overlay => wanted
             .layers
             .extend(written(&record.supers).unwrap_or_default()),
-        Kind::Local => collect_local_backing(wanted, record, own),
+        Kind::Local { block } => collect_local_backing(wanted, record, own, block),
         Kind::Unknown => collect_unknown_backing(wanted, record, own),
         Kind::Stacked => {}
     }
 }
 
-fn collect_local_backing(wanted: &mut Wanted, record: &Record, own: bool) {
-    if own || !is_block_local(record) {
+fn collect_local_backing(wanted: &mut Wanted, record: &Record, own: bool, block: bool) {
+    if own || !block {
         return;
     }
     let btrfs = is_btrfs(record);
@@ -227,7 +226,7 @@ fn one(
         return Err(Unprotected::Nested(at()));
     }
     match (kind(record), record.id == root.own) {
-        (Kind::Local, _) => judge_local(record, root, run_states, facts),
+        (Kind::Local { block }, _) => judge_local(record, block, root, run_states, facts),
         (Kind::Overlay, false) => overlay(records, record, root, run_states, facts),
         (Kind::Overlay, true) | (Kind::Stacked, _) => Err(Unprotected::Stacked(at())),
         (Kind::Unknown, _) => judge_unknown(record, root, run_states, facts),
@@ -239,11 +238,12 @@ fn one(
 /// M3, H5).
 fn judge_local(
     record: &Record,
+    block: bool,
     root: &Root<'_>,
     run_states: &RunStates<'_>,
     facts: &Facts,
 ) -> Result<(), Unprotected> {
-    match is_block_local(record) && !own_mount(record, root, run_states.own) {
+    match block && !own_mount(record, root, run_states.own) {
         true => refuse_loop(record, facts),
         false => Ok(()),
     }

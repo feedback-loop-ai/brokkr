@@ -1,7 +1,7 @@
-//! Exact-coverage unit tests for `hands::session` descriptor error arms
-//! (#1091 M2): candidate disappearance, lock open refusals, dry-run kept
-//! unreadable locks, `SeatScratch` / `admitted` refusal paths, `Anchor`,
-//! `StateKey`, `opener`, `Placement`, and `walk`.
+//! Descriptor admission, opener, placement, and walk edge tests for
+//! `hands::session`: candidate disappearance, lock open refusals, dry-run kept
+//! unreadable locks, `SeatScratch` / `admitted` refusals, `Anchor`, `StateKey`,
+//! `opener`, `Placement`, and `walk`.
 
 use std::ffi::OsString;
 use std::os::unix::fs::PermissionsExt;
@@ -17,6 +17,22 @@ fn unasked(_: &Path, _: &str) -> Result<bool, std::convert::Infallible> {
     Ok(true)
 }
 
+fn assert_unadmitted(
+    err: crate::tree::TreeError,
+    expected_path: &Path,
+    expected_why: &admitted::Unadmitted,
+) {
+    let crate::tree::TreeError::Io { path, cause } = err else {
+        panic!("expected TreeError::Io, got {err:?}");
+    };
+    assert_eq!(path, expected_path);
+    let actual = cause
+        .get_ref()
+        .and_then(|e| e.downcast_ref::<admitted::Unadmitted>())
+        .expect("expected TreeError cause to carry Unadmitted");
+    assert_eq!(actual, expected_why);
+}
+
 #[test]
 fn session_candidate_missing_open_refused_and_listing_unreadable_lock() {
     let dir = tempfile::tempdir().unwrap();
@@ -24,7 +40,7 @@ fn session_candidate_missing_open_refused_and_listing_unreadable_lock() {
     let root_fd = rustix::fs::open(&root_path, DESCEND, Mode::empty()).unwrap();
     let dead = Pid::from_raw(i32::try_from(tests::dead_pid()).unwrap()).unwrap();
 
-    // Candidate removed between readdir and openat -> None (session.rs DA 423).
+    // Candidate removed between readdir and openat returns None.
     assert!(candidate(
         root_fd.as_fd(),
         root_path.join("gone"),
@@ -33,7 +49,7 @@ fn session_candidate_missing_open_refused_and_listing_unreadable_lock() {
     )
     .is_none());
 
-    // open_refused covers all three outcomes (session.rs BRDA 783, DA 784).
+    // open_refused distinguishes owner-unreadable EACCES from other refusals.
     assert_eq!(open_refused(Errno::ACCESS, 0o000), Probe::Unreadable(0o000));
     assert_eq!(
         open_refused(Errno::ACCESS, 0o600),
@@ -44,9 +60,8 @@ fn session_candidate_missing_open_refused_and_listing_unreadable_lock() {
         Probe::Unprobed(Unprobed::Open(Errno::MFILE))
     );
 
-    // Dry-run listing reports an unreadable lock in `kept` and `into_kept`
-    // (M1 reading/list_in + Listing::into_kept), and reap_dead_sessions_under
-    // reaps a dead unlocked tree under a dedicated parent (#1200).
+    // Dry-run listing reports an unreadable lock in `kept` and `into_kept`,
+    // and reap_dead_sessions_under reaps a dead unlocked tree under a dedicated parent (#1200).
     let tmp = root_path.join("tmp");
     std::fs::create_dir(&tmp).unwrap();
     set_mode(&tmp, 0o700);
@@ -60,7 +75,8 @@ fn session_candidate_missing_open_refused_and_listing_unreadable_lock() {
     let kept: Vec<_> = listing.into_kept().collect();
     assert_eq!(kept.len(), 1);
     assert_eq!(kept[0].0, unreadable);
-    assert!(kept[0].1.to_string().contains("mode 000"), "{}", kept[0].1);
+    assert_eq!(kept[0].1.legacy_root(), None);
+    assert_eq!(kept[0].1.to_string(), Kept::Unreadable(0o000).to_string());
 
     let reaped = reap_dead_sessions_under(&tmp);
     let removed: Vec<_> = reaped.removed().map(|(p, _)| p.to_path_buf()).collect();
@@ -74,35 +90,31 @@ fn admitted_seat_scratch_temporary_shared_and_looked_refusals() {
     let root = dir.path().canonicalize().unwrap();
     let keyed = crate::hands::tests::homed(&root);
 
-    // Missing keyed root -> remove_seat_tree returns Ok(None) (admitted DA 76).
+    // Missing keyed root -> remove_seat_tree returns Ok(None).
     let absent_tree = keyed.path().join(SEAT_SCRATCH).join("attempt-1");
     assert_eq!(remove_seat_tree(&absent_tree).unwrap(), None);
 
-    // Non-keyed scratch root -> SeatScratch::open refuses Unlaid (admitted DA 103).
+    // Non-keyed scratch root -> SeatScratch::open refuses Unlaid.
     let unlaid = root.join("not-keyed");
     std::fs::create_dir(&unlaid).unwrap();
     let err = SeatScratch::open(&unlaid).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("is no run state's seat scratch root"),
-        "{err}"
-    );
+    assert_unadmitted(err, &unlaid, &admitted::Unadmitted::Unlaid(unlaid.clone()));
 
-    // Path without parent/file_name -> seat_root refuses Unlaid (admitted DA 160).
+    // Path without parent/file_name -> seat_root refuses Unlaid.
     let err = remove_seat_tree(Path::new("/")).unwrap_err();
-    assert!(
-        err.to_string()
-            .contains("is no run state's seat scratch root"),
-        "{err}"
+    assert_unadmitted(
+        err,
+        Path::new("/"),
+        &admitted::Unadmitted::Unlaid(PathBuf::from("/")),
     );
 
-    // Existing keyed root without scratch dir -> Ok(None) (admitted DA 188).
+    // Existing keyed root without scratch dir -> Ok(None).
     keyed.anchor().unwrap();
     assert!(SeatScratch::open(&keyed.path().join(SEAT_SCRATCH))
         .unwrap()
         .is_none());
 
-    // Relative temporary path -> Unadmitted::Unopened(INVAL) (admitted DA 320).
+    // Relative temporary path -> Unadmitted::Unopened(INVAL).
     let err = admitted::temporary(Path::new("relative/tmp")).unwrap_err();
     assert!(
         matches!(
@@ -112,12 +124,12 @@ fn admitted_seat_scratch_temporary_shared_and_looked_refusals() {
         "{err:?}"
     );
 
-    // Absent parent -> temporary returns Ok(None) (admitted BRDA 322, DA 323).
+    // Absent parent -> temporary returns Ok(None).
     assert!(admitted::temporary(&root.join("no-such-parent/tmp"))
         .unwrap()
         .is_none());
 
-    // Foreign owner on both non-sticky 0700 and sticky 01700 dirs (admitted BRDA 418, DA 419-422).
+    // Foreign owner on both non-sticky 0700 and sticky 01700 dirs is refused.
     let engine = rustix::process::geteuid().as_raw();
     for mode in [0o700, 0o1700] {
         let sub = root.join(format!("foreign-{mode:o}"));
@@ -139,7 +151,7 @@ fn admitted_seat_scratch_temporary_shared_and_looked_refusals() {
     }
 
     // Root-owned sticky directory (like /tmp) is admitted by `shared` even when
-    // engine != 0 (admitted BRDA 418 owner == 0 true).
+    // engine != 0.
     let fd = rustix::fs::open(&root, DESCEND, Mode::empty()).unwrap();
     let mut sticky_root = rustix::fs::fstat(&fd).unwrap();
     sticky_root.st_uid = 0;
@@ -150,7 +162,7 @@ fn admitted_seat_scratch_temporary_shared_and_looked_refusals() {
     assert_eq!(ok, Ok(()));
 
     // looked on a regular file -> openat returns ENOTDIR, linked is false
-    // -> Unadmitted::Unopened(ENOTDIR) (admitted DA 506 / BRDA 529).
+    // -> Unadmitted::Unopened(ENOTDIR).
     let file = root.join("plain-file");
     std::fs::write(&file, b"x").unwrap();
     let root_fd = rustix::fs::open(&root, DESCEND, Mode::empty()).unwrap();
@@ -164,7 +176,7 @@ fn anchor_and_keyed_edge_paths() {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
 
-    // Anchor::open meeting a symlink on an adopter chain -> Misplaced::Linked (anchor DA 65).
+    // Anchor::open meeting a symlink on an adopter chain -> Misplaced::Linked.
     let repo = root.join("repo");
     std::fs::create_dir(&repo).unwrap();
     std::os::unix::fs::symlink(root.join("elsewhere"), repo.join(".brokkr")).unwrap();
@@ -176,16 +188,14 @@ fn anchor_and_keyed_edge_paths() {
         "{err:?}"
     );
 
-    // Anchor::standing on a Reach::Keyed anchor whose keyed dir was removed
-    // -> NOENT via ok_or_else (anchor FN 170).
+    // Anchor::standing on a Reach::Keyed anchor whose keyed dir was removed -> NOENT.
     let keyed = crate::hands::tests::homed(&root);
     let anchor = keyed.anchor().unwrap();
     std::fs::remove_dir(keyed.path()).unwrap();
     let err = anchor.standing().unwrap_err();
     assert_eq!(err.raw_os_error(), Some(Errno::NOENT.raw_os_error()));
 
-    // StateKey::of("") hits std::path::absolute fallback (keyed FN 63) and
-    // missing parent/file_name arm (keyed DA 68); StateKey::of("/") hits DA 68.
+    // StateKey::of handles empty and root paths deterministically.
     let empty_key = StateKey::of(Path::new(""));
     let root_key = StateKey::of(Path::new("/"));
     assert_ne!(empty_key, root_key);
@@ -205,21 +215,19 @@ fn opener_chain_looked_now_unlinked_parted_refused_and_resolved() {
     let state_path = repo.join(".brokkr/state");
     let rs = opener::RunState::of(&state_path).unwrap();
 
-    // Absent `.brokkr`: chain pushes `.brokkr` into rest (opener DA 112-114)
-    // and looked_now returns NOENT (opener FN 137).
+    // Absent `.brokkr`: chain queues `.brokkr` in rest and looked_now returns NOENT.
     let (_, _, rest) = rs.chain().unwrap();
     assert_eq!(rest, [OsString::from(".brokkr")]);
     let err = rs.looked_now().unwrap_err();
     assert_eq!(err.raw_os_error(), Some(Errno::NOENT.raw_os_error()));
 
-    // Present `.brokkr`: chain descends into `.brokkr` (opener DA 111).
+    // Present `.brokkr`: chain descends into `.brokkr`.
     std::fs::create_dir(repo.join(".brokkr")).unwrap();
     let (_, standing, rest) = rs.chain().unwrap();
     assert_eq!(standing, repo.join(".brokkr"));
     assert!(rest.is_empty());
 
-    // Regular file at `.brokkr`: chain hits refused(_, _, ENOTDIR) -> Misplaced::Unresolved
-    // (opener FN 110, DA 322-325) and looked_now maps Misplaced (opener FN 135).
+    // Regular file at `.brokkr`: chain refuses Misplaced::Unresolved and looked_now wraps it.
     std::fs::remove_dir(repo.join(".brokkr")).unwrap();
     std::fs::write(repo.join(".brokkr"), b"file").unwrap();
     let err = rs.chain().unwrap_err();
@@ -232,8 +240,7 @@ fn opener_chain_looked_now_unlinked_parted_refused_and_resolved() {
         "{err:?}"
     );
 
-    // unlinked_from_root: relative path (FN 155, BRDA 156, DA 157), `..` component (DA 166),
-    // absent ancestor (DA 171).
+    // unlinked_from_root refuses relative and `..` paths and returns None for absent ancestors.
     assert_eq!(
         opener::unlinked_from_root(Path::new("relative/x")).unwrap_err(),
         (PathBuf::from("relative/x"), Errno::INVAL)
@@ -246,8 +253,7 @@ fn opener_chain_looked_now_unlinked_parted_refused_and_resolved() {
         .unwrap()
         .is_none());
 
-    // parted: empty path hits std::path::absolute error (opener FN 257);
-    // "/" hits Misplaced::Parent (opener DA 259-263, FN 259).
+    // RunState::of refuses empty and root paths.
     assert!(matches!(
         opener::RunState::of(Path::new("")),
         Err(Misplaced::Unresolved { .. })
@@ -257,7 +263,7 @@ fn opener_chain_looked_now_unlinked_parted_refused_and_resolved() {
         Err(Misplaced::Parent { .. })
     ));
 
-    // resolved: empty path hits std::path::absolute error (opener FN 352).
+    // resolved refuses an empty path.
     assert!(matches!(
         opener::resolved(Path::new(""), Path::new("")),
         Err(Misplaced::Unresolved { .. })
@@ -269,17 +275,16 @@ fn placement_temporary_reap_proves_git_init_and_unproved_workdir() {
     let (_dir, root, work) = crate::hands::tests::fixture();
 
     // Placement::temporary with missing multi-segment suffix `a/b`:
-    // 1) `a` absent -> parent returns Ok(None) -> reap returns default (DA 337, 356-359).
+    // 1) `a` absent -> reap returns default.
     let target = root.join("a/b");
     let placed = Placement::temporary(&target, &work, unasked).unwrap();
     assert_eq!(placed.reap(), Reaped::default());
 
-    // 2) `a` exists, `b` absent -> loop advances through `a` (DA 358), then Ok(None) on `b`.
+    // 2) `a` exists, `b` absent -> reap advances through `a` and returns default.
     std::fs::create_dir(root.join("a")).unwrap();
     assert_eq!(placed.reap(), Reaped::default());
 
-    // 3) `a/b` is a regular file -> descended returns ENOTDIR -> parent returns Err(Unopened)
-    //    -> reap returns kept_whole(Untrusted) (DA 338, 360, FN 352).
+    // 3) `a/b` is a regular file -> reap keeps the root as Untrusted(Unopened(NOTDIR)).
     std::fs::write(&target, b"not a dir").unwrap();
     let reaped = placed.reap();
     assert_eq!(
@@ -290,8 +295,8 @@ fn placement_temporary_reap_proves_git_init_and_unproved_workdir() {
         )]
     );
 
-    // Placement::proves when workdir stays same inode but becomes a git repo:
-    // object == proved.object is true while named == *gitted is false (BRDA 386).
+    // Placement::proves refuses with Rerooted when workdir keeps its inode
+    // but becomes a Git repository.
     let plain_work = root.join("plain-work");
     std::fs::create_dir(&plain_work).unwrap();
     let keyed = crate::hands::tests::homed(&root);
@@ -308,7 +313,7 @@ fn placement_temporary_reap_proves_git_init_and_unproved_workdir() {
         Err(Misplaced::Rerooted { .. })
     ));
 
-    // Nonexistent workdir -> Proved::of hits `unproved` closure (FN 457/458).
+    // Nonexistent workdir is refused as Misplaced::Unresolved.
     let missing = root.join("does-not-exist");
     assert!(matches!(
         Placement::of(&keyed, &missing, unasked),
@@ -325,8 +330,7 @@ fn walk_unchanged_refuses_widened_parent_and_made_fresh_runs_walked_hook() {
     set_mode(&base, 0o700);
     let anchor = Anchor::open(&base).unwrap();
 
-    // Create `sub/leaf`, then widen `sub` to 0777 so `unchanged` fails at
-    // `stood(..., Part::Parent)?` (walk.rs DA 151).
+    // Widening an intermediate parent directory makes `unchanged` refuse Writable.
     let leaf = private_dir(&anchor, Path::new("sub/leaf"), Existing::Narrow).unwrap();
     set_mode(&base.join("sub"), 0o777);
     let err = unchanged(&anchor, Path::new("sub/leaf"), leaf.as_fd()).unwrap_err();
@@ -338,7 +342,7 @@ fn walk_unchanged_refuses_widened_parent_and_made_fresh_runs_walked_hook() {
         "{err:?}"
     );
 
-    // Exercise `WALKED` seam inside `walk::made_fresh` (walk.rs BRDA 360, DA 361).
+    // The WALKED test hook runs inside `walk::made_fresh`.
     let seen = std::rc::Rc::new(std::cell::Cell::new(false));
     let flag = std::rc::Rc::clone(&seen);
     WALKED.set(Some(Box::new(move |_| flag.set(true))));
@@ -362,6 +366,12 @@ fn session_exhaust_role() {
     std::fs::create_dir(&target).unwrap();
     let placed = Placement::temporary(&target, &work, unasked).unwrap();
 
+    // Lower the child's soft RLIMIT_NOFILE so EMFILE is reached quickly even on
+    // hosts with a high default descriptor ceiling.
+    let mut limit = rustix::process::getrlimit(rustix::process::Resource::Nofile);
+    limit.current = Some(limit.current.map_or(64, |cur| cur.min(64)));
+    rustix::process::setrlimit(rustix::process::Resource::Nofile, limit).unwrap();
+
     let mut held = Vec::new();
     loop {
         match rustix::fs::open("/dev/null", OFlags::RDONLY | OFlags::CLOEXEC, Mode::empty()) {
@@ -370,9 +380,8 @@ fn session_exhaust_role() {
             Err(other) => panic!("unexpected errno exhausting fds: {other:?}"),
         }
     }
-    // Placement::reap -> parent() -> self.held.try_clone() fails with EMFILE
-    // (placement.rs FN 353, 354) and unlinked_from_root open("/") fails with EMFILE
-    // (opener.rs FN 161).
+    // Under EMFILE, Placement::reap keeps the root with Unopened(MFILE) and
+    // unlinked_from_root reports ("/", MFILE).
     let reaped = placed.reap();
     let open_root = opener::unlinked_from_root(&target);
     drop(held);
@@ -390,7 +399,7 @@ fn session_exhaust_role() {
 #[test]
 fn session_fd_exhaustion_reaches_try_clone_and_root_open() {
     let exe = std::env::current_exe().unwrap();
-    let role = "hands::session::coverage_tests::session_exhaust_role";
+    let role = "hands::session::descriptor_tests::session_exhaust_role";
     let child = Command::new(exe)
         .args(["--exact", role, "--ignored"])
         .env(SESSION_EXHAUST_ENV, "1")

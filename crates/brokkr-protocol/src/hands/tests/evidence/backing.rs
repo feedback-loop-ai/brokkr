@@ -591,9 +591,8 @@ fn sysfs_loop_backing_scan_reads_bound_loops_and_refuses_unreadable_entries() {
     );
 }
 
-/// #1091 M2: a judged `tmpfs` mount under a writable source has `record.local`
-/// true and `filesystem == "tmpfs"`, so `is_block_local` returns false and no
-/// block backing observation is required.
+/// A judged `tmpfs` mount under a writable source is `Kind::Local { block: false }`,
+/// so no block backing observation is required.
 #[test]
 fn a_local_tmpfs_mount_beneath_a_writable_source_needs_no_block_backing() {
     let own = line(21, "8:1", "/", "/");
@@ -605,4 +604,23 @@ fn a_local_tmpfs_mount_beneath_a_writable_source_needs_no_block_backing() {
         ..Observe::default()
     };
     assert_eq!(judge(&lines, ROOT, &SOURCES, &observe), Ok(()));
+}
+
+/// A non-local filesystem (even when its name is not `tmpfs`) is classified as
+/// `Kind::Unknown`, never `Kind::Local`: an own mount on an unknown filesystem
+/// whose source is not observed as its own block device is refused rather than
+/// exempted by `Kind::Local`.
+#[test]
+fn a_non_local_filesystem_is_never_classified_as_local() {
+    let own = line(21, "8:1", "/", "/").replace(" - ext4 /dev/sda1", " - unknownfs /dev/sda1");
+    let lines = [own];
+    let observe = Observe {
+        mounts: &[("/w", Contained::Mount(21))],
+        blocks: &[("/dev/sda1", Block::Other)],
+        ..Observe::default()
+    };
+    assert_eq!(
+        judge(&lines, ROOT, &SOURCES, &observe),
+        Err(Unprotected::Stacked(PathBuf::from("/")))
+    );
 }

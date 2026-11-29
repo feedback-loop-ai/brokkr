@@ -667,7 +667,7 @@ fn open_refused(errno: Errno, mode: u32) -> Probe {
 }
 
 #[cfg(test)]
-mod coverage_tests;
+mod descriptor_tests;
 #[cfg(test)]
 mod legacy_tests;
 #[cfg(test)]

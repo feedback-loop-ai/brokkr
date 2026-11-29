@@ -139,7 +139,14 @@ fn tick(
         spawn: &mut *stand.spawn,
         claims: || !stopped(),
     };
-    let passed = pass_in(store, dispatcher, host, host_path.clone(), seams, stand.workspace);
+    let passed = pass_in(
+        store,
+        dispatcher,
+        host,
+        host_path.clone(),
+        seams,
+        stand.workspace,
+    );
     let report = match &passed {
         Ok(passed) => passed,
         Err(ended) => &ended.passed,

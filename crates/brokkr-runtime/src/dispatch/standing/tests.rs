@@ -555,7 +555,6 @@ fn a_stop_asked_before_the_first_tick_runs_no_pass() {
     assert_eq!(words(&fixture.store), ["add"]);
 }
 
-
 /// When the standing loop carries the invoking workspace's run state, each
 /// tick hands it to `pass_in` so sweep lists legacy worktree trees and reaps
 /// its keyed root just as `--once` does (#1091).

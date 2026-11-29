@@ -32,11 +32,6 @@ impl Reaped {
             .map(|(tree, bytes)| (tree.as_path(), *bytes))
     }
 
-    /// The trees this reaping kept, each with the reason it was kept.
-    pub fn kept(&self) -> impl Iterator<Item = (&Path, String)> {
-        kept_words(&self.kept)
-    }
-
     /// The reaping said on lines, one per tree, each tree's path through
     /// `safe` before the lines are joined: the one derivation of the
     /// line. `Display` paints it with the identity, and the start's
@@ -104,21 +99,6 @@ impl Listed {
 pub struct Listing {
     pub reapable: Vec<Listed>,
     pub(super) kept: Vec<(PathBuf, Kept)>,
-}
-
-impl Listing {
-    /// The trees the reaping would keep, each with the words its kept line
-    /// gives.
-    pub fn kept(&self) -> impl Iterator<Item = (&Path, String)> {
-        kept_words(&self.kept)
-    }
-}
-
-/// Each kept tree with its reason in the reaper's words: one home for the
-/// reaping's and the listing's kept half.
-fn kept_words(kept: &[(PathBuf, Kept)]) -> impl Iterator<Item = (&Path, String)> {
-    kept.iter()
-        .map(|(tree, why)| (tree.as_path(), why.to_string()))
 }
 
 /// Why a dead owner's tree was kept.

@@ -585,7 +585,6 @@ pub struct brokkr_protocol::hands::Listing
 pub brokkr_protocol::hands::Listing::reapable: alloc::vec::Vec<brokkr_protocol::hands::Listed>
 impl brokkr_protocol::hands::Listing
 pub fn brokkr_protocol::hands::Listing::into_kept(self) -> impl core::iter::traits::iterator::Iterator<Item = (std::path::PathBuf, brokkr_protocol::hands::ReapCause)>
-pub fn brokkr_protocol::hands::Listing::kept(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&std::path::Path, alloc::string::String)>
 pub struct brokkr_protocol::hands::Narrowed
 pub brokkr_protocol::hands::Narrowed::from: u32
 pub brokkr_protocol::hands::Narrowed::path: std::path::PathBuf
@@ -604,7 +603,6 @@ pub struct brokkr_protocol::hands::Reaped
 impl brokkr_protocol::hands::Reaped
 pub fn brokkr_protocol::hands::Reaped::into_kept(self) -> impl core::iter::traits::iterator::Iterator<Item = (std::path::PathBuf, brokkr_protocol::hands::ReapCause)>
 impl brokkr_protocol::hands::Reaped
-pub fn brokkr_protocol::hands::Reaped::kept(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&std::path::Path, alloc::string::String)>
 pub fn brokkr_protocol::hands::Reaped::lines_with(&self, fn(&str) -> alloc::string::String) -> alloc::string::String
 pub fn brokkr_protocol::hands::Reaped::removed(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&std::path::Path, u64)>
 impl core::fmt::Display for brokkr_protocol::hands::Reaped

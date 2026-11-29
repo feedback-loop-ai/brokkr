@@ -460,6 +460,12 @@ pub(crate) fn run(command: HandsCommand) -> anyhow::Result<ExitCode> {
     run_with(command, Session::placed)
 }
 
+/// Ask Git through `places::git_ignored`, extracting its detail string on
+/// failure for `Placement::of`.
+fn git_ignored_detail(dir: &Path, rel: &str) -> Result<bool, String> {
+    brokkr_runtime::places::git_ignored(dir, rel).map_err(|SkipError::Git { detail, .. }| detail)
+}
+
 /// The run state whose root is `keyed` placed for a box over `workdir` by
 /// the one placement check, before any session entry is made (#1091 ar3):
 /// every session tree stands in its session root under the engine's
@@ -475,12 +481,6 @@ pub(crate) fn run(command: HandsCommand) -> anyhow::Result<ExitCode> {
 /// stderr through the safe
 /// renderer, as a run's start says its own (#468): with no session under
 /// `TMPDIR`, the next hands start in the run state is the next start.
-/// Ask Git through `places::git_ignored`, extracting its detail string on
-/// failure for `Placement::of`.
-fn git_ignored_detail(dir: &Path, rel: &str) -> Result<bool, String> {
-    brokkr_runtime::places::git_ignored(dir, rel).map_err(|SkipError::Git { detail, .. }| detail)
-}
-
 pub(crate) fn placement(workdir: &Path, keyed: &Keyed) -> anyhow::Result<Placement> {
     let placement = Placement::of(keyed, workdir, git_ignored_detail)?;
     let reaped = placement.reap();

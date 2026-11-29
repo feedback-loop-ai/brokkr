@@ -604,3 +604,21 @@ fn a_probes_lock_is_released_though_a_forked_child_holds_its_description() {
     assert_eq!((removed, reaped.kept().count()), (vec![tree.as_path()], 0));
     assert!(!tree.exists());
 }
+
+/// Test-only accessors reading kept trees with their formatted reasons.
+impl Reaped {
+    pub(super) fn kept(&self) -> impl Iterator<Item = (&Path, String)> {
+        kept_words(&self.kept)
+    }
+}
+
+impl Listing {
+    pub(super) fn kept(&self) -> impl Iterator<Item = (&Path, String)> {
+        kept_words(&self.kept)
+    }
+}
+
+fn kept_words(kept: &[(PathBuf, Kept)]) -> impl Iterator<Item = (&Path, String)> {
+    kept.iter()
+        .map(|(tree, why)| (tree.as_path(), why.to_string()))
+}
