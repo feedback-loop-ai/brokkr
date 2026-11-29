@@ -533,6 +533,11 @@ fn class(error: LaunchError) -> Class {
         | LaunchError::SourceRun { .. }
         | LaunchError::NoFeature { .. }
         | LaunchError::SecretsStore(_)
+        // `SecretsPin` and `SecretsStoreChanged` are continuation-only
+        // (raised by `resume`, `queue dispatch drive`, and `retry --member`,
+        // like `SourceRun` / `NoFeature` for `rerun`); they remain here so
+        // `class` matches `LaunchError` exhaustively with no wildcard arm
+        // (decision 0071 ruling 2; #1461 I2).
         | LaunchError::SecretsPin(_)
         | LaunchError::SecretsStoreChanged { .. }) => Class::Start(error),
     }
