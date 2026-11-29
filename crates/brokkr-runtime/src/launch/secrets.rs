@@ -93,11 +93,11 @@ pub(super) fn resolve_kept_launch_store(
     })
 }
 
-/// Attach `kept` (resolved once at launch) to `engine` (#1461 H1), never the
-/// original spelling. For a default store, ensures the run-local folder exists
-/// so the kept place is immediately verifiable on disk.
+/// Attach `kept` (resolved once at launch) and the configured spelling to
+/// `engine` (#1461 H1, S1): seats, drivers and boxes bind only `kept`, while
+/// the spelling is retained solely for ruling 17's `led` checks.
 pub(super) fn attach_kept_store(engine: &mut Engine, resolved: ResolvedLaunchStore) {
-    engine.pin_kept_store(resolved.kept, resolved.in_run_local);
+    engine.pin_kept_store(resolved.chosen.path, resolved.kept, resolved.in_run_local);
 }
 
 /// Hold a resumed or continued run to the store it started with (#1461).

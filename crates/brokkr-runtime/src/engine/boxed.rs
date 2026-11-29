@@ -117,15 +117,23 @@ impl super::Engine {
         })
     }
 
-    /// Hand the engine the store's kept canonical place resolved once at launch
-    /// (#1461 H1), never the original spelling: both `secrets_file` and the
-    /// engine's kept store carry that exact canonical value.
-    pub(crate) fn pin_kept_store(&mut self, place: PathBuf, create_run_local: bool) {
+    /// Hand the engine the store's kept canonical `place` resolved once at
+    /// launch (#1461 H1) alongside its absolute configured `spelling` (S1):
+    /// every seat input, driver argument and box reach binds only `place`,
+    /// while `spelling` is kept solely for ruling 17's `led` checks in the
+    /// engine and the box.
+    pub(crate) fn pin_kept_store(
+        &mut self,
+        spelling: PathBuf,
+        place: PathBuf,
+        create_run_local: bool,
+    ) {
         if create_run_local {
             drop(std::fs::create_dir_all(self.run_local()));
         }
-        self.secrets_file = Some(place.clone());
-        self.store_place = std::sync::OnceLock::from(KeptStore::pinned(place));
+        let spelling = std::path::absolute(&spelling).unwrap_or(spelling);
+        self.secrets_file = Some(spelling.clone());
+        self.store_place = std::sync::OnceLock::from(KeptStore::pinned(spelling, place));
     }
 
     /// The operator-side store path threaded to drivers and sealed in a
@@ -145,11 +153,11 @@ impl super::Engine {
         let unresolved =
             |spelling: &Path, kind| Unprepared::Unresolved(spelling.to_path_buf(), kind);
         let place = (kept.place.as_ref()).map_err(|kind| unresolved(&kept.spelling, *kind))?;
-        let spelling = self.secrets_store_spelling();
-        match store_place(&spelling) {
+        let spelling = &kept.spelling;
+        match store_place(spelling) {
             Ok(now) if now == *place => Ok(place),
-            Ok(_) => Err(Unprepared::Strayed(spelling, place.clone())),
-            Err(error) => Err(unresolved(&spelling, error.kind())),
+            Ok(_) => Err(Unprepared::Strayed(spelling.clone(), place.clone())),
+            Err(error) => Err(unresolved(spelling, error.kind())),
         }
     }
 
@@ -183,10 +191,13 @@ impl super::Engine {
             let sealed = self.reach.sealed(spec).and_then(sealed_store);
             let place = sealed.ok_or(Unprepared::Storeless)?;
             make_root(artifacts)?;
-            let store = self.led(self.kept_store())?;
+            let kept = self.kept_store();
+            let store = self.led(kept)?;
             if place != store {
-                let spelling = self.secrets_store_spelling();
-                return Err(Unprepared::Strayed(spelling, place.to_path_buf()));
+                return Err(Unprepared::Strayed(
+                    kept.spelling.clone(),
+                    place.to_path_buf(),
+                ));
             }
             Ok(make_store(store)?)
         };
@@ -226,11 +237,13 @@ impl KeptStore {
         KeptStore { spelling, place }
     }
 
-    /// A store already resolved once at launch to its canonical kept `place`
-    /// (#1461 H1).
-    pub(crate) fn pinned(place: PathBuf) -> KeptStore {
+    /// A store resolved once at launch to its canonical kept `place` (#1461
+    /// H1), keeping the absolute configured `spelling` only for ruling 17's
+    /// engine and box checks (S1).
+    pub(crate) fn pinned(spelling: PathBuf, place: PathBuf) -> KeptStore {
+        let spelling = std::path::absolute(&spelling).unwrap_or(spelling);
         KeptStore {
-            spelling: place.clone(),
+            spelling,
             place: Ok(place),
         }
     }

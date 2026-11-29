@@ -50,23 +50,60 @@ fn exec_seat(script: &str) -> Vec<String> {
     seat
 }
 
-/// An engine over a single exec seat running `true`, boxed under
-/// `namespace`, and that seat's command.
-fn boxed_engine() -> (tempfile::TempDir, Engine, Vec<String>) {
-    let command = exec_seat("true");
-    let (dir, mut engine) = crate::engine::tests::engine(single_body(command.clone()));
+/// Launch an engine over a single exec seat through `launch::start_with_host`
+/// (the production path, never setting `engine.secrets_file` by hand), boxed
+/// under `namespace` with an isolated scratch host store.
+fn try_launch_boxed(
+    base: &Path,
+    command: &[String],
+    secrets_decl: &[&str],
+    store: Option<PathBuf>,
+) -> Result<Engine, crate::launch::LaunchError> {
+    let (work, bundle_dir) = crate::engine::host_secrets_tests::write_launch_fixture(
+        base,
+        "store-tests",
+        secrets_decl,
+        command,
+    );
+    let request = crate::launch::LaunchRequest {
+        workspace: base.to_path_buf(),
+        bundle: crate::launch::BundleSource::Dir(bundle_dir),
+        shelf: None,
+        journal: base.join("launch.db"),
+        repo: Some(work),
+        secrets: store,
+        host_path: std::env::var_os("PATH").unwrap_or_default(),
+    };
+    let mut engine = crate::launch::start_with_host(
+        request,
+        crate::launch::NewRun {
+            feature: "store-tests".into(),
+            ..Default::default()
+        },
+        &mut |_| {},
+        Ok(base.join("host/secrets.env")),
+    )?;
     engine.boundary = Boundary::Namespace;
+    Ok(engine)
+}
+
+/// An engine over a single exec seat running `true`, launched through the
+/// production path and boxed under `namespace`, and that seat's command.
+fn boxed_engine() -> (tempfile::TempDir, Engine, Vec<String>) {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let command = exec_seat("true");
+    let engine = try_launch_boxed(&base, &command, &[], None).unwrap();
     (dir, engine, command)
 }
 
 /// Under `base`, the folders `real` and `moved`, and the link `route` to
-/// `real`, which `engine`'s store is configured through: their paths.
-fn routed(engine: &mut Engine, base: &Path) -> (PathBuf, PathBuf, PathBuf) {
+/// `real`: their paths.
+fn routed_dirs(base: &Path) -> (PathBuf, PathBuf, PathBuf) {
     let (real, moved, route) = (base.join("real"), base.join("moved"), base.join("route"));
     std::fs::create_dir(&real).unwrap();
     std::fs::create_dir(&moved).unwrap();
     std::os::unix::fs::symlink(&real, &route).unwrap();
-    engine.secrets_file = Some(route.join("secrets.env"));
     (real, moved, route)
 }
 
@@ -132,11 +169,14 @@ fn a_boxed_spawn_makes_its_store_before_launch_or_refuses() {
     assert!(!store.exists());
     assert_eq!(refusal(&mut engine, &command, true), None);
     made_empty(&store);
-    let (dir, mut blocked, command) = boxed_engine();
-    let folder = dir.path().canonicalize().unwrap().join("closed");
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let folder = base.join("closed");
     std::fs::create_dir(&folder).unwrap();
     std::fs::set_permissions(&folder, std::fs::Permissions::from_mode(0o500)).unwrap();
-    blocked.secrets_file = Some(folder.join("secrets.env"));
+    let command = exec_seat("true");
+    let mut blocked =
+        try_launch_boxed(&base, &command, &[], Some(folder.join("secrets.env"))).unwrap();
     let place = blocked.secrets_store_path();
     let unstored = Unstored(place.clone(), PermissionDenied);
     assert_eq!(
@@ -159,39 +199,57 @@ fn a_store_whose_folder_cannot_be_resolved_refuses_every_spawn() {
         ("shut", PermissionDenied),
     ];
     for (folder, kind) in cases {
-        let (dir, mut engine, command) = boxed_engine();
+        let dir = tempfile::tempdir().unwrap();
         let base = dir.path().canonicalize().unwrap();
-        let spelling = base.join(folder).join("secrets.env");
+        let command = exec_seat("true");
+        let target_dir = base.join(folder);
+        let direct = target_dir.join("secrets.env");
         if folder == "file" {
-            std::fs::write(base.join(folder), "").unwrap();
+            std::fs::write(&target_dir, "").unwrap();
         } else if folder == "shut" {
-            std::fs::create_dir(base.join(folder)).unwrap();
+            std::fs::create_dir(&target_dir).unwrap();
             let shut = std::fs::Permissions::from_mode(0o000);
-            std::fs::set_permissions(base.join(folder), shut).unwrap();
+            std::fs::set_permissions(&target_dir, shut).unwrap();
+            let check = std::fs::symlink_metadata(&direct);
+            assert!(
+                matches!(&check, Err(err) if err.kind() == PermissionDenied),
+                "planted mode-000 directory {} did not refuse this process ({check:?});                  refusing to pass untested (are tests running as root?)",
+                target_dir.display()
+            );
         }
-        engine.secrets_file = Some(spelling.clone());
-        assert_eq!(engine.kept_store().place, Err(kind));
+        // Production launch refuses an unresolvable folder up front (H1).
+        let launch_err = try_launch_boxed(&base, &command, &[], Some(direct.clone()))
+            .err()
+            .expect("launch must refuse an unresolvable store folder");
+        assert!(
+            matches!(
+                &launch_err,
+                crate::launch::LaunchError::SecretsStore(
+                    crate::places::SecretsStoreError::Unresolvable { path, kind: k, .. }
+                    | crate::places::SecretsStoreError::Probe { path, kind: k, .. }
+                ) if *path == direct && *k == kind
+            ),
+            "unexpected launch refusal for {folder}: {launch_err:?}"
+        );
+
+        // A store launched through a valid route whose target later becomes
+        // unresolvable refuses every spawn, boxed or unboxed, with its cause.
+        let (real, _moved, route) = routed_dirs(&base);
+        let spelling = route.join("secrets.env");
+        let mut engine = try_launch_boxed(&base, &command, &[], Some(spelling.clone())).unwrap();
+        relinked(&route, &target_dir);
         let unresolved = Unprepared::Unresolved(spelling.clone(), kind).to_string();
         assert_eq!(
             refusal(&mut engine, &command, true),
             Some(unresolved.clone())
         );
         assert_eq!(refusal(&mut engine, &command, false), Some(unresolved));
-        let sealed = engine
-            .reach
-            .sealed(&HandsSpec::default())
-            .and_then(sealed_store);
-        assert_eq!(
-            sealed,
-            Some(spelling.as_path()),
-            "sealed as spelled, never built"
-        );
-        assert_eq!(engine.secrets_store_path(), spelling);
+        assert_eq!(engine.secrets_store_path(), real.join("secrets.env"));
         if folder == "shut" {
             let open = std::fs::Permissions::from_mode(0o700);
-            std::fs::set_permissions(base.join(folder), open).unwrap();
+            std::fs::set_permissions(&target_dir, open).unwrap();
         }
-        let held = std::fs::read_dir(base.join(folder)).map(Iterator::count);
+        let held = std::fs::read_dir(&target_dir).map(Iterator::count);
         assert_eq!(
             held.ok(),
             (folder == "shut").then_some(0),
@@ -207,6 +265,35 @@ fn a_store_whose_folder_cannot_be_resolved_refuses_every_spawn() {
     assert_eq!(unresolved.to_string(), text);
 }
 
+/// Engine-level fallback when constructed directly (without launch) over an
+/// unresolvable default `.forge` file covers `KeptStore::resolved` error arms
+/// without setting `engine.secrets_file` by hand.
+#[test]
+fn unlaunched_engine_with_unresolvable_default_store_refuses_spawns() {
+    let command = exec_seat("true");
+    let (dir, mut raw) = crate::engine::tests::engine(single_body(command.clone()));
+    raw.boundary = Boundary::Namespace;
+    let forge = raw.workdir().join(".forge");
+    std::fs::write(&forge, "").unwrap();
+    let spelling = std::path::absolute(forge.join("secrets.env")).unwrap();
+    assert_eq!(raw.kept_store().place, Err(NotADirectory));
+    let spec = HandsSpec::default();
+    raw.sealed_for(&dir.path().join("home"), &spec);
+    let ok_artifacts = dir.path().join("ok-artifacts");
+    let unresolved = Unprepared::Unresolved(spelling.clone(), NotADirectory);
+    assert_eq!(
+        raw.prepared(&ok_artifacts, Some(&spec)),
+        Some(unresolved.clone())
+    );
+    assert_eq!(
+        refusal(&mut raw, &command, false),
+        Some(unresolved.to_string())
+    );
+    let sealed = raw.reach.sealed(&spec).and_then(sealed_store);
+    assert_eq!(sealed, Some(spelling.as_path()));
+    assert_eq!(raw.secrets_store_path(), spelling);
+}
+
 /// Operator ruling 18 of 2026-10-25: the engine resolves the store's place
 /// once for the run, a link on the way resolved, and keeps it. Once the
 /// route moves, the seat's input, the path threaded to drivers and the
@@ -217,10 +304,20 @@ fn a_store_whose_folder_cannot_be_resolved_refuses_every_spawn() {
 /// next box is launched and the store made there.
 #[test]
 fn the_run_keeps_one_store_place_and_refuses_a_spelling_that_left_it() {
-    let (dir, mut engine, command) = boxed_engine();
-    engine.bundle.seats.get_mut("work").unwrap().secrets = vec!["TOKEN".into()];
+    let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
-    let (real, moved, route) = routed(&mut engine, &base);
+    let command = exec_seat("true");
+    let work_cmd: Vec<String> = ["{brokkr}", "driver", "granted", "--", "true"]
+        .map(String::from)
+        .to_vec();
+    let (real, moved, route) = routed_dirs(&base);
+    let mut engine = try_launch_boxed(
+        &base,
+        &work_cmd,
+        &["TOKEN"],
+        Some(route.join("secrets.env")),
+    )
+    .unwrap();
     let relink = |to: &Path| relinked(&route, to);
     let place = real.join("secrets.env");
     let named = |engine: &Engine| seat_input_of(engine, "work")["secrets_file"].clone();
@@ -271,13 +368,18 @@ fn the_run_keeps_one_store_place_and_refuses_a_spelling_that_left_it() {
 /// from that reach refuses before anything is made at either place.
 #[test]
 fn a_reach_sealed_at_another_place_than_the_kept_one_refuses() {
-    let (dir, mut engine, command) = boxed_engine();
+    let dir = tempfile::tempdir().unwrap();
     let base = dir.path().canonicalize().unwrap();
-    let (real, moved, route) = routed(&mut engine, &base);
+    let command = exec_seat("true");
+    let (real, moved, route) = routed_dirs(&base);
     let spec = HandsSpec::default();
-    engine.sealed_for(&base.join("home"), &spec);
+    let mut earlier =
+        try_launch_boxed(&base, &command, &[], Some(route.join("secrets.env"))).unwrap();
+    earlier.sealed_for(&base.join("home"), &spec);
     relinked(&route, &moved);
-    engine.store_place = std::sync::OnceLock::new();
+    let mut engine =
+        try_launch_boxed(&base, &command, &[], Some(route.join("secrets.env"))).unwrap();
+    engine.reach = earlier.reach;
     let (sealed, kept) = (real.join("secrets.env"), moved.join("secrets.env"));
     assert_eq!(engine.secrets_store_path(), kept);
     let spawn = engine.compose_at(
@@ -346,9 +448,10 @@ fn a_boxed_writer_whose_reach_seals_no_store_refuses_before_any_box() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_store_the_engine_made_is_hidden_in_the_box_it_composes() {
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
     let command = exec_seat("exec 2>seen; exec cat .forge/secrets.env");
-    let (dir, mut engine) = crate::engine::tests::engine(single_body(command.clone()));
-    engine.boundary = Boundary::Namespace;
+    let mut engine = try_launch_boxed(&base, &command, &[], None).unwrap();
     let (spec, store) = (HandsSpec::default(), engine.secrets_store_path());
     engine.sealed_for(&dir.path().join("home"), &spec);
     let spawn = engine.compose("attempt", false, command, Some(&spec), None, "r.json");

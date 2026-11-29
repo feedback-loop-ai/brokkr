@@ -27,6 +27,47 @@ fn write_store(path: &Path, name: &str, value: &str) {
     secret::store_set(path, name, value).unwrap();
 }
 
+/// Plant a minimal recipe library + single-seat bundle under `base` for
+/// launch-level tests (shared across `host_secrets_tests` and `store_tests`).
+pub(in crate::engine) fn write_launch_fixture(
+    base: &Path,
+    name: &str,
+    secrets: &[&str],
+    work_command: &[String],
+) -> (PathBuf, PathBuf) {
+    let work_dir = base.join("work");
+    std::fs::create_dir_all(&work_dir).unwrap();
+    crate::places::places_tests::plant_library(base);
+    let bundle_dir = base.join("bundle");
+    std::fs::create_dir_all(bundle_dir.join("roles")).unwrap();
+    std::fs::write(bundle_dir.join("policy.json"), POLICY).unwrap();
+    std::fs::write(bundle_dir.join("roles/role.md"), "# role\n").unwrap();
+    write_adapters(base);
+    let config = json!({
+        "name": name,
+        "policy": "policy.json",
+        "seats": {
+            "work": {
+                "role": "roles/role.md",
+                "results": ["built"],
+                "secrets": secrets,
+                "driver": {"command": work_command},
+            },
+            "review": {
+                "role": "roles/role.md",
+                "results": ["clean"],
+                "driver": {"command": ["true"]},
+            },
+        }
+    });
+    std::fs::write(
+        bundle_dir.join("bundle.json"),
+        serde_json::to_string(&config).unwrap(),
+    )
+    .unwrap();
+    (work_dir, bundle_dir)
+}
+
 struct Harness {
     dir: tempfile::TempDir,
     bundle_dir: PathBuf,
@@ -38,37 +79,11 @@ impl Harness {
     fn new(secrets: &[&str]) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let host_dir = tempfile::tempdir().unwrap();
-        let work_dir = dir.path().join("work");
-        std::fs::create_dir_all(&work_dir).unwrap();
-        // Mark as a recipe library so launch::start admits without .brokkr/.
-        crate::places::places_tests::plant_library(dir.path());
-        let bundle_dir = dir.path().join("bundle");
-        std::fs::create_dir_all(bundle_dir.join("roles")).unwrap();
-        std::fs::write(bundle_dir.join("policy.json"), POLICY).unwrap();
-        std::fs::write(bundle_dir.join("roles/role.md"), "# role\n").unwrap();
-        write_adapters(dir.path());
-        let config = json!({
-            "name": "host-secrets",
-            "policy": "policy.json",
-            "seats": {
-                "work": {
-                    "role": "roles/role.md",
-                    "results": ["built"],
-                    "secrets": secrets,
-                    "driver": {"command": ["{brokkr}", "driver", "granted", "--", "true"]},
-                },
-                "review": {
-                    "role": "roles/role.md",
-                    "results": ["clean"],
-                    "driver": {"command": ["true"]},
-                },
-            }
-        });
-        std::fs::write(
-            bundle_dir.join("bundle.json"),
-            serde_json::to_string(&config).unwrap(),
-        )
-        .unwrap();
+        let cmd: Vec<String> = ["{brokkr}", "driver", "granted", "--", "true"]
+            .map(String::from)
+            .to_vec();
+        let (work_dir, bundle_dir) =
+            write_launch_fixture(dir.path(), "host-secrets", secrets, &cmd);
         Self {
             dir,
             bundle_dir,
@@ -453,6 +468,112 @@ fn retargeted_store_symlink_after_launch_does_not_move_seat_input_from_pin() {
         Path::new(seat_place),
         target_b.canonicalize().unwrap().as_path(),
         "retargeted symlink must never move the run"
+    );
+}
+
+/// #1461 S1 (ruling 17 restored, H1 kept): launching through the production
+/// path with `<workdir>/.forge/secrets.env` linked to `vault/a.env`, then
+/// retargeting that link mid-run to a file in the writable workdir, keeps
+/// seat inputs and sealed reaches bound to `vault/a.env` while refusing the
+/// next boxed spawn with `Unprepared::Strayed` (engine) and `Unhidden::Strayed`
+/// (box `Store::led`). Driven at unit level (`Engine::prepared` +
+/// `hands::run_boxed_in` pre-exec `Store::led`) because this sandbox cannot
+/// nest bwrap namespaces.
+#[test]
+fn launched_retargeted_workspace_store_link_refuses_boxed_spawn_strayed() {
+    let h = Harness::new(&["API_KEY"]);
+    let vault_a = h.dir.path().join("vault/a.env");
+    let leak = h.work_dir.join("leak.env");
+    write_store(&vault_a, "API_KEY", FAKE_VALUE);
+    write_store(&leak, "API_KEY", "fake-1461-leak");
+
+    let ws_link = h.workspace_store();
+    std::fs::create_dir_all(ws_link.parent().unwrap()).unwrap();
+    std::os::unix::fs::symlink(&vault_a, &ws_link).unwrap();
+
+    let mut engine = start_with_host(
+        h.launch_request(None),
+        NewRun {
+            feature: "s1-ruling-17".into(),
+            ..Default::default()
+        },
+        &mut |_| {},
+        Ok(h.host_store()),
+    )
+    .unwrap();
+    engine.boundary = Boundary::Namespace;
+    let spec = HandsSpec::default();
+    super::tests::set_site_hands(&mut engine.bundle, "work", spec.clone());
+
+    let canonical_a = vault_a.canonicalize().unwrap();
+    let abs_link = std::path::absolute(&ws_link).unwrap();
+    let events = engine.store.load(&engine.run_id).unwrap();
+    let pin = events[0].payload["secrets_store"]
+        .as_str()
+        .expect("run/started pin");
+    assert_eq!(pin.as_bytes(), canonical_a.to_str().unwrap().as_bytes());
+
+    let workdir = engine.workdir();
+    let (body, _) = engine.bundle.seats["work"].body.selected(None).unwrap();
+    let (_, boxes) = engine.writers(h.host_dir.path(), &workdir, "work", body);
+    let Reach::Boxed { sealed, .. } = boxes[0].1.clone() else {
+        panic!("expected boxed reach");
+    };
+    assert_eq!(sealed_store(&sealed), Some(canonical_a.as_path()));
+    let sealed_json = serde_json::to_value(&sealed).unwrap();
+    assert_eq!(
+        sealed_json["store"],
+        json!({"place": canonical_a, "spelling": abs_link})
+    );
+    engine.sealed_for(h.host_dir.path(), &spec);
+
+    let artifacts = boxed::artifact_root(&engine.run_local());
+    assert_eq!(engine.prepared(&artifacts, Some(&spec)), None);
+
+    // Mid-run, retarget the workspace store symlink into the writable workdir.
+    std::fs::remove_file(&ws_link).unwrap();
+    std::os::unix::fs::symlink(&leak, &ws_link).unwrap();
+
+    // H1 still holds: seat input and kept path remain byte-equal to the pin.
+    let seat_place = work_input(&engine)["secrets_file"]
+        .as_str()
+        .expect("seat secrets_file")
+        .to_string();
+    assert_eq!(seat_place.as_bytes(), pin.as_bytes());
+    assert_eq!(engine.secrets_store_path(), canonical_a);
+
+    // Ruling 17 engine check refuses with exact spelling and pin.
+    assert_eq!(
+        engine.prepared(&artifacts, Some(&spec)),
+        Some(boxed::Unprepared::Strayed(
+            abs_link.clone(),
+            canonical_a.clone(),
+        ))
+    );
+
+    // Ruling 17 box check (`Store::led` inside `run_boxed_in` before bwrap exec)
+    // refuses with the exact spelling and pin.
+    let session = h.dir.path().join("session");
+    let boxed_err = brokkr_protocol::hands::run_boxed_in(
+        Path::new("/nonexistent-bwrap"),
+        &spec,
+        &workdir,
+        &artifacts,
+        &sealed,
+        &session,
+        &[],
+        None,
+        &["true".to_string()],
+    )
+    .expect_err("box Store::led must refuse a strayed spelling before launching bwrap");
+    let expected_box_msg = format!(
+        "hands namespace: secrets store cannot be hidden from workspace hands: the configured store '{}' no longer leads to its sealed place '{}'",
+        abs_link.display(),
+        canonical_a.display()
+    );
+    assert!(
+        boxed_err.contains(&expected_box_msg),
+        "unexpected box refusal: {boxed_err}"
     );
 }
 
