@@ -635,3 +635,28 @@ fn a_relative_home_refuses_empty_and_absolute_paths() {
     assert_eq!(RelativeHome::new(PathBuf::from("/home/u")), None);
     assert!(RelativeHome::new(PathBuf::from("h")).is_some());
 }
+
+/// #1091 M2: an unobservable run-states root under HOME refuses in `unkept`
+/// as `Unkept::Unobserved`, and an unobservable writable view refuses in
+/// `Kept::refuse` as `Unkept::Unobserved`.
+#[test]
+fn unkept_and_kept_refuse_map_unobserved_exclusion_errors() {
+    use super::super::sealed::{unkept, Unkept};
+
+    let (_dir, root, _work) = fixture();
+    let bad_home = root.join("bad-home");
+    std::fs::create_dir(&bad_home).unwrap();
+    std::os::unix::fs::symlink(bad_home.join("missing"), bad_home.join(".local")).unwrap();
+    let err = unkept(&bad_home)
+        .err()
+        .expect("expected Unkept::Unobserved");
+    assert!(matches!(err, Unkept::Unobserved { .. }), "{err:?}");
+
+    let good_home = root.join("good-home");
+    std::fs::create_dir(&good_home).unwrap();
+    let kept = unkept(&good_home).ok().expect("expected valid Kept");
+    let loop_view = root.join("loop-view");
+    std::os::unix::fs::symlink(&loop_view, &loop_view).unwrap();
+    let err = kept.refuse(&loop_view).unwrap_err();
+    assert!(matches!(err, Unkept::Unobserved { .. }), "{err:?}");
+}

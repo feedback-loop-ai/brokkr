@@ -342,6 +342,9 @@ fn sysfs_backing_walk_traces_btrfs_members_dm_slaves_md_and_partitions() {
     std::os::unix::fs::symlink(&sda1, mixed_devs.join("sda1")).unwrap();
     std::os::unix::fs::symlink(&loop3, mixed_devs.join("loop3")).unwrap();
     assert_eq!(backing_in(&sys, dev_target((8, 1), true)), Backing::Loop);
+    // Querying both fsids once both exist guarantees at least one skips a
+    // non-matching fsid before finding its own, whatever `read_dir` order.
+    assert_eq!(backing_in(&sys, dev_target((259, 3), true)), Backing::Plain);
 }
 
 /// #1091 ar21, H5: unreadable `slaves/`, `partition`, or `fs/btrfs` entries,
@@ -586,4 +589,20 @@ fn sysfs_loop_backing_scan_reads_bound_loops_and_refuses_unreadable_entries() {
         loop_backings_in(sysfs),
         Err((bad_backing, std::io::ErrorKind::IsADirectory))
     );
+}
+
+/// #1091 M2: a judged `tmpfs` mount under a writable source has `record.local`
+/// true and `filesystem == "tmpfs"`, so `is_block_local` returns false and no
+/// block backing observation is required.
+#[test]
+fn a_local_tmpfs_mount_beneath_a_writable_source_needs_no_block_backing() {
+    let own = line(21, "8:1", "/", "/");
+    let scratch = line(22, "0:99", "/", "/w/tmp").replace(" - ext4 /dev/sda1", " - tmpfs tmpfs");
+    let lines = [own, scratch];
+    let observe = Observe {
+        mounts: &[("/w", Contained::Mount(21))],
+        blocks: &[("/dev/sda1", Block::Device((8, 1)))],
+        ..Observe::default()
+    };
+    assert_eq!(judge(&lines, ROOT, &SOURCES, &observe), Ok(()));
 }

@@ -762,3 +762,34 @@ fn a_harness_shells_mktemp_lands_in_a_private_tmp_of_its_own() {
         );
     }
 }
+
+/// #1091 M2: once `private_tmp` arms the destination check, `overlay`, `made`
+/// (`tmpfs`) and `mask` targeting `/tmp` each refuse without emitting argv.
+#[cfg(target_os = "linux")]
+#[test]
+fn overlay_tmpfs_and_mask_covering_private_tmp_are_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let lower = dir.path().join("lower");
+    std::fs::create_dir(&lower).unwrap();
+    let assert_refused = |emit: &dyn Fn(&mut Namespace)| {
+        let mut ns = Namespace::open(Profile::Workspace, false);
+        ns.private_tmp(dir.path());
+        emit(&mut ns);
+        let err = ns.uncovered().unwrap_err();
+        assert_eq!(
+            err.get_ref().and_then(|e| e.downcast_ref::<BindRefused>()),
+            Some(&BindRefused::Emitted(PathBuf::from("/tmp")))
+        );
+    };
+
+    assert_refused(&|ns| {
+        ns.overlay(
+            &lower,
+            "/tmp",
+            vec!["--overlay".to_string(), "/tmp".to_string()],
+            Vec::new(),
+        );
+    });
+    assert_refused(&|ns| ns.tmpfs("/tmp"));
+    assert_refused(&|ns| ns.mask("/tmp"));
+}

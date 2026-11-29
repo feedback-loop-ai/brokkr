@@ -628,7 +628,7 @@ pub(super) fn kept_root(home: &Path) -> PathBuf {
 }
 
 /// The [`Kept`] root under the sealed `home`, observed, or the refusal.
-fn unkept(home: &Path) -> Result<Kept, Unkept> {
+pub(super) fn unkept(home: &Path) -> Result<Kept, Unkept> {
     let root = kept_root(home);
     let unobserved = |cause: super::evidence::Unprotected| Unkept::Unobserved {
         root: root.clone(),
@@ -644,7 +644,7 @@ impl Kept {
     /// inside it ([`Unkept::Held`]). A box's own session binds, which the
     /// engine makes from held descriptors below the root, are no writable
     /// view here.
-    fn refuse(&self, view: &Path) -> Result<(), Unkept> {
+    pub(super) fn refuse(&self, view: &Path) -> Result<(), Unkept> {
         let unobserved = |cause: super::evidence::Unprotected| Unkept::Unobserved {
             root: self.root.clone(),
             cause: cause.to_string(),

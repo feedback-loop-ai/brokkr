@@ -82,7 +82,7 @@ impl Namespace {
     /// The box refused, typed, where a mount after its private `/tmp` met
     /// a destination at `/tmp` or above it: before any handle is held or
     /// bubblewrap given an argument.
-    pub(super) fn uncovered(&self) -> std::io::Result<()> {
+    pub(in crate::hands) fn uncovered(&self) -> std::io::Result<()> {
         match &self.covered.refused {
             Some(refused) => Err(std::io::Error::other(refused.clone())),
             None => Ok(()),

@@ -250,3 +250,136 @@ fn assert_broker_umask(home: &Path) {
         std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     }
 }
+
+/// #1091 M2: relative HOME refuses as `Unprotected::Home`; `step` with
+/// `private = false` walks a shared directory; a mode-000 parent refuses with
+/// `Unprotected::Unopened(EACCES)`; and a non-directory parent descriptor
+/// refuses in `unentered` with `Unprotected::Unopened(ENOTDIR)`.
+#[test]
+fn protected_walk_and_step_refuse_relative_unreadable_and_file_parents() {
+    let sync = |_: &OwnedFd| Ok(());
+    let relative = Below {
+        shared: &STATE,
+        private: &[],
+        made: false,
+    };
+    assert_eq!(
+        walk_with(Path::new("relative/home"), relative, &sync).unwrap_err(),
+        Unprotected::Home(PathBuf::from("relative/home"))
+    );
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let parent = rustix::fs::openat(
+        rustix::fs::CWD,
+        &root,
+        directory(),
+        rustix::fs::Mode::empty(),
+    )
+    .unwrap();
+    let shared_at = root.join("shared");
+    let held = step(
+        &parent,
+        OsStr::new("shared"),
+        &shared_at,
+        (true, false),
+        &sync,
+    )
+    .unwrap();
+    drop(held);
+    assert!(shared_at.is_dir());
+
+    // Mode 000 parent -> openat returns EACCES -> Unprotected::Unopened.
+    let shut = root.join("shut");
+    std::fs::create_dir(&shut).unwrap();
+    let shut_fd = rustix::fs::openat(
+        rustix::fs::CWD,
+        &shut,
+        directory(),
+        rustix::fs::Mode::empty(),
+    )
+    .unwrap();
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let denied = step(
+        &shut_fd,
+        OsStr::new("child"),
+        &shut.join("child"),
+        (false, true),
+        &sync,
+    );
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(
+        denied.unwrap_err(),
+        Unprotected::Unopened(shut.join("child"), rustix::io::Errno::ACCESS)
+    );
+
+    // Regular-file parent descriptor -> openat returns ENOTDIR, and unentered's
+    // statat also returns ENOTDIR -> Unprotected::Unopened(ENOTDIR).
+    let file_path = root.join("not-a-dir");
+    std::fs::write(&file_path, b"x").unwrap();
+    let file_fd: OwnedFd = std::fs::File::open(&file_path).unwrap().into();
+    let err = step(
+        &file_fd,
+        OsStr::new("child"),
+        &file_path.join("child"),
+        (false, true),
+        &sync,
+    )
+    .unwrap_err();
+    assert_eq!(
+        err,
+        Unprotected::Unopened(file_path.join("child"), rustix::io::Errno::NOTDIR)
+    );
+}
+
+const EXHAUST_ROLE_ENV: &str = "BROKKR_PROTECTED_EXHAUST_ROLE";
+
+#[test]
+#[ignore = "played by protected_walk_reports_unopened_root_when_fds_exhausted"]
+fn protected_walk_exhaust_root_role() {
+    let sync = |_: &OwnedFd| Ok(());
+    if std::env::var_os(EXHAUST_ROLE_ENV).is_none() {
+        return;
+    }
+    let mut held = Vec::new();
+    loop {
+        match rustix::fs::open(
+            "/dev/null",
+            rustix::fs::OFlags::RDONLY | rustix::fs::OFlags::CLOEXEC,
+            rustix::fs::Mode::empty(),
+        ) {
+            Ok(fd) => held.push(fd),
+            Err(rustix::io::Errno::MFILE) => break,
+            Err(other) => panic!("unexpected errno while exhausting fds: {other:?}"),
+        }
+    }
+    let below = Below {
+        shared: &[],
+        private: &[],
+        made: false,
+    };
+    let result = walk_with(Path::new("/tmp"), below, &sync);
+    drop(held);
+    assert_eq!(
+        result.unwrap_err(),
+        Unprotected::Unopened(PathBuf::from("/"), rustix::io::Errno::MFILE)
+    );
+}
+
+#[test]
+fn protected_walk_reports_unopened_root_when_fds_exhausted() {
+    let out = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "protected::tests::protected_walk_exhaust_root_role",
+            "--ignored",
+        ])
+        .env(EXHAUST_ROLE_ENV, "1")
+        .stdin(std::process::Stdio::null())
+        .output()
+        .unwrap();
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stdout}{stderr}");
+    assert!(stdout.contains("1 passed"), "{stdout}");
+}

@@ -521,3 +521,36 @@ fn a_removal_never_removes_a_directory_replaced_after_its_look() {
     assert_eq!(replaced.to_string(), format!("/t/c {words}"));
     assert_eq!(replaced.cause(), words);
 }
+
+/// #1091 M2: if the held root directory itself is replaced at its parent name
+/// during `descend`, `remove_held`'s post-descend `holding` check refuses with
+/// `Unheld::Replaced` and leaves the replacement untouched.
+#[test]
+fn remove_held_refuses_when_root_is_replaced_during_descend() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let tree = root.join("session");
+    let child = tree.join("child");
+    std::fs::create_dir_all(&child).unwrap();
+    std::fs::write(child.join("file"), b"old").unwrap();
+
+    let parent = openat(CWD, &root, dir_flags(), Mode::empty()).unwrap();
+    let stat = statat(&parent, "session", AtFlags::SYMLINK_NOFOLLOW).unwrap();
+    let held = identity_of(&stat);
+
+    let swap_tree = tree.clone();
+    let aside = root.join("aside");
+    let marker = tree.join("kept");
+    UNLINKING.set(Some(Box::new(move |_| {
+        if !aside.exists() {
+            std::fs::rename(&swap_tree, &aside).unwrap();
+            std::fs::create_dir(&swap_tree).unwrap();
+            std::fs::write(&marker, b"replacement").unwrap();
+        }
+    })));
+
+    let err = remove_held(&parent, OsStr::new("session"), &tree, held).unwrap_err();
+    UNLINKING.set(None);
+    assert!(matches!(err, Unheld::Replaced { path } if path == tree));
+    assert_eq!(std::fs::read(tree.join("kept")).unwrap(), b"replacement");
+}
