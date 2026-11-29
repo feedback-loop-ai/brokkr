@@ -149,7 +149,19 @@ impl<'a> Script<'a> {
             reap: &mut self.reap,
             report: &mut report,
         };
-        let ended = super::stand(store, dispatcher, &host(file), &OsString::new(), stand);
+        let secrets = crate::places::host_secrets(
+            Some(file.parent().unwrap_or(std::path::Path::new("/")).into()),
+            None,
+        )
+        .unwrap();
+        let ended = super::stand(
+            store,
+            dispatcher,
+            &host(file),
+            &OsString::new(),
+            &secrets,
+            stand,
+        );
         (ended, seen.into_inner())
     }
 }

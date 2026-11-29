@@ -16,6 +16,7 @@
 
 use std::ffi::OsString;
 use std::num::NonZeroU32;
+use std::path::Path;
 
 use brokkr_store::{Attribution, Claim, EntryId, Generation, StartRefusal, Store, StoreError};
 
@@ -257,6 +258,7 @@ pub fn pass<S, P, C>(
     dispatcher: &Dispatcher,
     host: &Host<'_>,
     host_path: OsString,
+    host_secrets: &Path,
     seams: Seams<S, P, C>,
 ) -> Result<Passed, Box<Ended>>
 where
@@ -279,7 +281,20 @@ where
         spawn,
         claims,
     };
-    pass_with(store, dispatcher, host, host_path, seams, watch)
+    let env = PassEnv {
+        host_path,
+        host_secrets,
+    };
+    pass_with(store, dispatcher, host, env, seams, watch)
+}
+
+/// Per-host environment paths threaded into [`pass_with`] and [`run`] as one
+/// parameter object (decision 0071 ruling 10): the boundary tool's `PATH` and
+/// the machine-wide host secrets store derived once by `places::host_secrets`
+/// (#1461 L3).
+struct PassEnv<'a> {
+    host_path: OsString,
+    host_secrets: &'a Path,
 }
 
 /// The private seams a test hands [`pass_with`]: `observe` records each
@@ -297,7 +312,7 @@ fn pass_with<S, P, O>(
     store: &mut Store,
     dispatcher: &Dispatcher,
     host: &Host<'_>,
-    host_path: OsString,
+    env: PassEnv<'_>,
     seams: PassSeams<'_, S, P>,
     mut watch: Watch<O>,
 ) -> Result<Passed, Box<Ended>>
@@ -307,15 +322,7 @@ where
     O: FnMut(Stage),
 {
     let mut passed = Passed::default();
-    match run(
-        store,
-        dispatcher,
-        host,
-        host_path,
-        seams,
-        &mut passed,
-        &mut watch,
-    ) {
+    match run(store, dispatcher, host, env, seams, &mut passed, &mut watch) {
         Ok(()) => Ok(passed),
         Err(ending) => Err(Box::new(Ended { ending, passed })),
     }
@@ -327,7 +334,7 @@ fn run<S, P, O>(
     store: &mut Store,
     dispatcher: &Dispatcher,
     host: &Host<'_>,
-    host_path: OsString,
+    env: PassEnv<'_>,
     mut seams: PassSeams<'_, S, P>,
     passed: &mut Passed,
     watch: &mut Watch<O>,
@@ -360,8 +367,8 @@ where
     record_waits(passed, &mut judged);
     let shared = start::Shared {
         bound,
-        host_path: &host_path,
-        host_secrets: host.file.with_file_name(crate::places::SECRETS),
+        host_path: &env.host_path,
+        host_secrets: env.host_secrets,
         launch: watch.launch,
     };
     for judged in judged {

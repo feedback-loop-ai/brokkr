@@ -301,11 +301,15 @@ fn the_pass_runs_reconcile_sweep_bound_judge_and_start_in_that_order() {
     let steps = Rc::new(RefCell::new(Vec::new()));
     let record = Rc::clone(&steps);
     let seams = quiet();
+    let secrets = crate::places::host_secrets(Some(fixture.root.as_os_str().into()), None).unwrap();
     let passed = pass_with(
         &mut fixture.store,
         &dispatcher,
         &host(&file),
-        OsString::new(),
+        PassEnv {
+            host_path: OsString::new(),
+            host_secrets: &secrets,
+        },
         seams,
         watching(|step| record.borrow_mut().push(step)),
     )
@@ -1267,11 +1271,15 @@ fn a_contended_judge_is_reported_and_claims_nothing() {
     let path = fixture.store.path().to_path_buf();
     let held = Rc::new(RefCell::new(None::<rusqlite::Connection>));
     let lock = Rc::clone(&held);
+    let secrets = crate::places::host_secrets(Some(fixture.root.as_os_str().into()), None).unwrap();
     let passed = pass_with(
         &mut fixture.store,
         &dispatcher,
         &host(&host_file),
-        OsString::new(),
+        PassEnv {
+            host_path: OsString::new(),
+            host_secrets: &secrets,
+        },
         quiet(),
         watching(move |stage| {
             if stage != Stage::Judge {
@@ -1462,11 +1470,15 @@ fn faulted(
         launch,
     };
     let host = host(file);
+    let secrets = crate::places::host_secrets(Some(fixture.root.as_os_str().into()), None).unwrap();
     pass_with(
         &mut fixture.store,
         dispatcher,
         &host,
-        OsString::new(),
+        PassEnv {
+            host_path: OsString::new(),
+            host_secrets: &secrets,
+        },
         quiet(),
         watch,
     )
@@ -1744,4 +1756,58 @@ fn a_merge_record_meets_a_merged_wait_whatever_the_run_ended_and_moves_no_other_
     };
     let held = reasons_of(&fixture, &file, b);
     assert_eq!((started, held), (vec![c], Some(vec![otherwise])));
+}
+
+/// #1461 L3: `dispatch::pass` uses the host secrets store derived by
+/// `places::host_secrets`, never `host.file.with_file_name(SECRETS)`.
+/// Placing `host.file` outside the configuration folder (with a decoy
+/// `secrets.env` beside it) still binds and pins `places::host_secrets`.
+#[test]
+fn pass_uses_host_secrets_from_config_dir_even_when_host_file_lies_elsewhere() {
+    let mut fixture = Fixture::new();
+    let elsewhere = fixture.root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let host_file = elsewhere.join("host.json");
+    std::fs::write(&host_file, ceilings(4, 4, json!({})).to_string()).unwrap();
+    let decoy = elsewhere.join(crate::places::SECRETS);
+    brokkr_protocol::secret::store_set(&decoy, "API_KEY", "fake-decoy").unwrap();
+
+    let xdg = fixture.root.join("xdg");
+    let expected_host_secrets =
+        crate::places::host_secrets(Some(xdg.as_os_str().to_os_string()), None).unwrap();
+    std::fs::create_dir_all(expected_host_secrets.parent().unwrap()).unwrap();
+    brokkr_protocol::secret::store_set(&expected_host_secrets, "API_KEY", "fake-1461-l3").unwrap();
+
+    let realms = json!({
+        "schema": "forge.realms/v7",
+        "journal": "forge.db",
+        "realms": [{"name": "b", "path": ".", "default_branch": "main"}]
+    });
+    let _entry = queue_named(&mut fixture.store, &fixture.root, realms);
+    let dispatcher = take_dispatch(&mut fixture.store).unwrap().unwrap();
+    let passed = pass(
+        &mut fixture.store,
+        &dispatcher,
+        &host(&host_file),
+        OsString::new(),
+        &expected_host_secrets,
+        quiet(),
+    )
+    .unwrap();
+    assert_eq!(passed.started.len(), 1);
+    let run_id = &passed.started[0].run;
+    let events = fixture.store.load(run_id).unwrap();
+    let pinned = events[0].payload["secrets_store"]
+        .as_str()
+        .expect("started run must pin secrets_store");
+    assert_eq!(
+        Path::new(pinned),
+        expected_host_secrets.canonicalize().unwrap().as_path(),
+        "dispatch pass must pin places::host_secrets, not host.file.with_file_name(SECRETS)"
+    );
+    assert_ne!(
+        Path::new(pinned),
+        decoy.canonicalize().unwrap().as_path(),
+        "decoy beside host.file must never be bound"
+    );
 }
