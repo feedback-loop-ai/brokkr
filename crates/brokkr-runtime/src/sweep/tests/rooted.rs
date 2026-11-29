@@ -562,3 +562,59 @@ fn a_trailing_slash_first_post_legacy_row_takes_root_not_canonical() {
             && kept.reason == KeptReason::Shape(ShapeReason::RootNotCanonical)
     }));
 }
+
+/// #1091 M2 & #1142: an unreadable legacy run-state directory is kept as
+/// `LegacyReason::Unread` and rendered with its OS error cause, and a
+/// lockless hands tree in the keyed root is reported in `plan`'s kept list
+/// through `Listing::into_kept` and `keep_hands`.
+#[test]
+fn plan_keeps_unreadable_legacy_root_and_lockless_keyed_hands_tree() {
+    let fixture = Fixture::new();
+    let root = fixture.tmp.canonicalize().unwrap();
+    let work = root.join("work");
+    let dot_brokkr = work.join(".brokkr");
+    let state = dot_brokkr.join("state");
+    std::fs::create_dir_all(&state).unwrap();
+    let keyed = homed(&root);
+    keyed.anchor().unwrap();
+    let sessions = keyed.path().join("hands");
+    let scratch = keyed.path().join("scratch");
+    for dir in [&sessions, &scratch] {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let lockless = hands_tree(&sessions, exited_pid(), "lockless");
+
+    // Mode 000 on `.brokkr` prevents observing `.brokkr/state`, producing
+    // `hands::Legacy::Unread(state, Errno::ACCESS)`.
+    std::fs::set_permissions(&dot_brokkr, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let planned = plan(&fixture.store, Some((&state, &keyed))).unwrap();
+    std::fs::set_permissions(&dot_brokkr, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let unread = planned
+        .kept()
+        .iter()
+        .find(|kept| kept.path == state)
+        .expect("expected unreadable legacy position in kept list");
+    assert_eq!(
+        unread.reason,
+        KeptReason::Legacy(LegacyReason::Unread(rustix::io::Errno::ACCESS))
+    );
+    let expected_cause =
+        std::io::Error::from_raw_os_error(rustix::io::Errno::ACCESS.raw_os_error());
+    assert_eq!(
+        unread.reason.to_string(),
+        format!("an old layout position that could not be observed: {expected_cause}")
+    );
+
+    let kept_hands = planned
+        .kept()
+        .iter()
+        .find(|kept| kept.path == lockless)
+        .expect("expected lockless keyed hands tree in dry-run kept list");
+    assert!(
+        kept_hands.reason.to_string().contains("holds no lock file"),
+        "unexpected kept hands reason: {}",
+        kept_hands.reason
+    );
+}

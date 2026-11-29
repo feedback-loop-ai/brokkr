@@ -210,14 +210,6 @@ impl Made {
 }
 
 impl Engine {
-    /// The run state this run's journal, results, artifacts and store
-    /// stand in, its anchor in the worktree: what a run's start reaps a
-    /// legacy session root of beside the engine's temporary directory
-    /// (#1091 ar11, R3; ar14, L1).
-    pub fn run_state(&self) -> PathBuf {
-        self.run_local()
-    }
-
     /// The root this run state's hands and scratch stand in, under the
     /// engine's protected per-user root (#1091 ar14, W2): its key under
     /// the engine's HOME, when the engine resolves one ([`home`]).

@@ -1964,3 +1964,11 @@ fn off_linux_no_boxed_writer_is_kept_from_a_servers_inputs() {
     let extension = extended(&held.unwrap(), fixed(&bootstrap), unhurried(), &commits);
     assert_eq!(extension, Err(Unknown::Unmounted(bootstrap).into()));
 }
+
+/// #1091 M2: stamping a run-state key onto an unbounded reach leaves it
+/// unbounded (there is no sealed reach to key).
+#[test]
+fn unbounded_reach_for_run_state_stays_unbounded() {
+    let key = brokkr_protocol::hands::StateKey::of(Path::new("/tmp/state"));
+    assert_eq!(Reach::Unbounded.for_run_state(&key), Reach::Unbounded);
+}

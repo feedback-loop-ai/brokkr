@@ -1796,7 +1796,6 @@ pub fn brokkr_runtime::engine::Engine::start_in_world(brokkr_store::Store, brokk
 pub fn brokkr_runtime::engine::Engine::start_with_dispatch(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>, brokkr_core::dispatch::DispatchEnvelopeV2) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::engine::EngineError>
 impl brokkr_runtime::engine::Engine
 pub fn brokkr_runtime::engine::Engine::keyed(&self) -> core::option::Option<brokkr_protocol::hands::session::keyed::Keyed>
-pub fn brokkr_runtime::engine::Engine::run_state(&self) -> std::path::PathBuf
 pub struct brokkr_runtime::engine::FencedCommand<'a>
 pub brokkr_runtime::engine::FencedCommand::command: brokkr_runtime::CommandWord<'a>
 pub brokkr_runtime::engine::FencedCommand::command_id: &'a str
@@ -2564,7 +2563,6 @@ pub fn brokkr_runtime::engine::Engine::start_in_world(brokkr_store::Store, brokk
 pub fn brokkr_runtime::engine::Engine::start_with_dispatch(brokkr_store::Store, brokkr_runtime::bundle::Bundle, &str, core::option::Option<std::path::PathBuf>, brokkr_core::dispatch::DispatchEnvelopeV2) -> core::result::Result<brokkr_runtime::engine::Engine, brokkr_runtime::engine::EngineError>
 impl brokkr_runtime::engine::Engine
 pub fn brokkr_runtime::engine::Engine::keyed(&self) -> core::option::Option<brokkr_protocol::hands::session::keyed::Keyed>
-pub fn brokkr_runtime::engine::Engine::run_state(&self) -> std::path::PathBuf
 pub struct brokkr_runtime::FencedCommand<'a>
 pub brokkr_runtime::FencedCommand::command: brokkr_runtime::CommandWord<'a>
 pub brokkr_runtime::FencedCommand::command_id: &'a str
