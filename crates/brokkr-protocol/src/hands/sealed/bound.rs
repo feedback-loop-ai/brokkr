@@ -475,19 +475,18 @@ pub(in crate::hands) fn place_at(records: &[Record], at: &Path) -> Option<Place>
 
 /// Whether `at` — an overlay written layer or a loop `backing_file` resolved
 /// when the overlay was mounted or the file opened (#1091 ar22l, F1) — places
-/// inside or on the chain of `places`: either through H6's walk ([`place_at`])
-/// or through any record in `records` whose mount point is a component prefix
-/// of `at` (hidden or not), projected through [`project`]. Returns `None` when
-/// H6's walk cannot place `at`.
+/// inside or on the chain of `places`. Calls [`place_at`] first to keep H6's
+/// walk validation and `Unmapped` refusals; because the walked record is itself
+/// a component-prefix record in `records`, projecting every component-prefix
+/// record (hidden or not) through [`project`] checks both the walk and any
+/// hidden prefix mount in one pass.
 fn shows_by_walk_or_prefix(records: &[Record], at: &Path, places: &Places) -> Option<bool> {
-    let walked = place_at(records, at)?;
-    let shows = |place: Place| places.shows(place.dev, &place.within);
+    place_at(records, at)?;
     Some(
-        shows(walked)
-            || records
-                .iter()
-                .filter_map(|record| project(record, at))
-                .any(shows),
+        records
+            .iter()
+            .filter_map(|record| project(record, at))
+            .any(|place| places.shows(place.dev, &place.within)),
     )
 }
 
