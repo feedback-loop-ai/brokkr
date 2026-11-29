@@ -367,7 +367,7 @@ pub fn start_with_host(
     let (feature, repo) = (&run.feature, request.repo);
     let begun = (run.map.into_world(), entry);
     let mut engine = match envelope {
-        Some(envelope) => Engine::start_dispatched_with_store(
+        Some(envelope) => Engine::start_with_dispatch(
             store,
             bundle,
             feature,
