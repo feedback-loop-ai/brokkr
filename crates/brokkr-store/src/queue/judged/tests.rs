@@ -20,8 +20,8 @@ use crate::{LiftId, ProbeStart, ProbeStartId, Store, StoreError};
 
 use support::{
     append_cooling, assert_all_readers_refuse, at_now as at, expected_grant, make_start,
-    open_store, plant_answer, plant_answered_probe, plant_cooldown_raw, plant_grant_raw,
-    plant_start_raw, planted_run, with_pragmas,
+    open_store, plant_answer, plant_answered_probe, plant_cooldown_raw, plant_grant, plant_start,
+    planted_run, with_pragmas, RawGrant,
 };
 
 fn assert_in_force_readers_refuse(
@@ -230,7 +230,15 @@ fn ghost_run_start_and_grant_refuse_every_reader() {
     let (_dir, mut store) = open_held_run_a();
 
     let start_seq = with_pragmas(&store.conn, true, false, |conn| {
-        let seq = plant_start_raw(conn, "'p-ghost'", "'ghost'", "1", at(5));
+        let seq = plant_start(
+            conn,
+            "'p-ghost'",
+            "'ghost'",
+            "eff",
+            1,
+            &1_i64,
+            &at(5).unix_timestamp(),
+        );
         plant_answer(conn, seq, at(10));
         seq
     });
@@ -254,7 +262,18 @@ fn ghost_run_start_and_grant_refuse_every_reader() {
 fn ghost_run_grant_refuses_every_reader() {
     let (_dir2, _p, mut store2) = open_store(&["run-a"]);
     let grant_seq = with_pragmas(&store2.conn, true, false, |conn| {
-        plant_grant_raw(conn, "'ghost'", "'eff'", "'tok-g'", "'op'", at(3600), at(0))
+        plant_grant(
+            conn,
+            &RawGrant {
+                command_id: "c1",
+                run_sql: "'ghost'",
+                effect_sql: "'eff'",
+                probe_sql: "'tok-g'",
+                operator_sql: "'op'",
+                until_at: at(3600).unix_timestamp(),
+                recorded_at: at(0).unix_timestamp(),
+            },
+        )
     });
 
     let is_ghost_grant = |r: &QueueRefusal| {
@@ -285,7 +304,15 @@ fn nul_leading_probe_token_and_grant_operator_refuse_every_reader() {
     let (_dir, mut store) = open_held_run_a();
 
     let start_seq = with_pragmas(&store.conn, false, true, |conn| {
-        let seq = plant_start_raw(conn, "CAST(X'0070' AS TEXT)", "'run-a'", "1", at(5));
+        let seq = plant_start(
+            conn,
+            "CAST(X'0070' AS TEXT)",
+            "'run-a'",
+            "eff",
+            1,
+            &1_i64,
+            &at(5).unix_timestamp(),
+        );
         plant_answer(conn, seq, at(10));
         seq
     });
@@ -298,14 +325,17 @@ fn nul_leading_probe_token_and_grant_operator_refuse_every_reader() {
 
     let (_dir2, _p, mut store2) = open_store(&["run-a"]);
     let grant_seq = with_pragmas(&store2.conn, false, true, |conn| {
-        plant_grant_raw(
+        plant_grant(
             conn,
-            "'run-a'",
-            "'eff'",
-            "'tok-nul'",
-            "CAST(X'006F' AS TEXT)",
-            at(3600),
-            at(0),
+            &RawGrant {
+                command_id: "c1",
+                run_sql: "'run-a'",
+                effect_sql: "'eff'",
+                probe_sql: "'tok-nul'",
+                operator_sql: "CAST(X'006F' AS TEXT)",
+                until_at: at(3600).unix_timestamp(),
+                recorded_at: at(0).unix_timestamp(),
+            },
         )
     });
 
@@ -657,7 +687,15 @@ fn v8_probe_ddl_checks_refuse_each_single_row_violation() {
 fn invalid_utf8_text_refuses_by_name_without_panicking() {
     // 1. Start probe token = CAST(X'FF' AS TEXT)
     let (_dir1, mut store1) = open_held_run_a();
-    let start_seq = plant_start_raw(&store1.conn, "CAST(X'FF' AS TEXT)", "'run-a'", "1", at(5));
+    let start_seq = plant_start(
+        &store1.conn,
+        "CAST(X'FF' AS TEXT)",
+        "'run-a'",
+        "eff",
+        1,
+        &1_i64,
+        &at(5).unix_timestamp(),
+    );
     plant_answer(&store1.conn, start_seq, at(10));
     assert_in_force_readers_refuse(
         &mut store1,
@@ -668,14 +706,17 @@ fn invalid_utf8_text_refuses_by_name_without_panicking() {
 
     // 2. Grant operator = CAST(X'FF' AS TEXT)
     let (_dir2, _p, mut store2) = open_store(&["run-a"]);
-    let grant_seq = plant_grant_raw(
+    let grant_seq = plant_grant(
         &store2.conn,
-        "'run-a'",
-        "'eff'",
-        "'tok-utf8'",
-        "CAST(X'FF' AS TEXT)",
-        at(3600),
-        at(0),
+        &RawGrant {
+            command_id: "c1",
+            run_sql: "'run-a'",
+            effect_sql: "'eff'",
+            probe_sql: "'tok-utf8'",
+            operator_sql: "CAST(X'FF' AS TEXT)",
+            until_at: at(3600).unix_timestamp(),
+            recorded_at: at(0).unix_timestamp(),
+        },
     );
     let is_lift_row =
         |r: &QueueRefusal| matches!(r, QueueRefusal::LiftRow { seq } if *seq == grant_seq);
@@ -759,7 +800,15 @@ fn grant_uniqueness_recheck_refuses_duplicate_token_and_command_key() {
 #[test]
 fn answer_probe_decodes_target_start_through_shared_decoder() {
     let (_dir, _p, mut store) = open_store(&["run-a"]);
-    let start_seq = plant_start_raw(&store.conn, "CAST(X'FF' AS TEXT)", "'run-a'", "0", at(5));
+    let start_seq = plant_start(
+        &store.conn,
+        "CAST(X'FF' AS TEXT)",
+        "'run-a'",
+        "eff",
+        1,
+        &0_i64,
+        &at(5).unix_timestamp(),
+    );
     let err = store
         .answer_probe(ProbeStartId(start_seq), at(10))
         .unwrap_err();
@@ -787,14 +836,17 @@ fn answer_probe_decodes_target_start_through_shared_decoder() {
 fn unconsumed_lifts_decodes_all_grants_before_filtering() {
     // Invalid UTF-8 TEXT passes v8 CHECK clauses and FKs; decoding all grants refuses by name.
     let (_dir, _p, store) = open_store(&["run-a"]);
-    let seq = plant_grant_raw(
+    let seq = plant_grant(
         &store.conn,
-        "'run-a'",
-        "CAST(X'FF' AS TEXT)",
-        "'tok-1'",
-        "'op'",
-        at(3600),
-        at(0),
+        &RawGrant {
+            command_id: "c1",
+            run_sql: "'run-a'",
+            effect_sql: "CAST(X'FF' AS TEXT)",
+            probe_sql: "'tok-1'",
+            operator_sql: "'op'",
+            until_at: at(3600).unix_timestamp(),
+            recorded_at: at(0).unix_timestamp(),
+        },
     );
     let err = store.unconsumed_lifts("run-a", "eff").unwrap_err();
     assert!(
@@ -805,14 +857,17 @@ fn unconsumed_lifts_decodes_all_grants_before_filtering() {
     // BLOB effect_id (checks bypassed) also refuses by name rather than returning empty.
     let (_blob_dir, _p, blob_store) = open_store(&["run-a"]);
     let blob_seq = with_pragmas(&blob_store.conn, false, true, |conn| {
-        plant_grant_raw(
+        plant_grant(
             conn,
-            "'run-a'",
-            "X'656666'",
-            "'tok-1'",
-            "'op'",
-            at(3600),
-            at(0),
+            &RawGrant {
+                command_id: "c1",
+                run_sql: "'run-a'",
+                effect_sql: "X'656666'",
+                probe_sql: "'tok-1'",
+                operator_sql: "'op'",
+                until_at: at(3600).unix_timestamp(),
+                recorded_at: at(0).unix_timestamp(),
+            },
         )
     });
     let err = blob_store.unconsumed_lifts("run-a", "eff").unwrap_err();
@@ -1059,14 +1114,17 @@ fn two_lifted_starts_consuming_two_grants_clear_and_refuse_mismatch() {
 fn typed_schema_kinds_and_mapped_constraints_refuse_by_typed_name() {
     let (_dir, _p, store) = open_store(&["run-a"]);
     with_pragmas(&store.conn, false, true, |conn| {
-        plant_grant_raw(
+        plant_grant(
             conn,
-            "'run-a'",
-            "'eff'",
-            "'tok'",
-            "''",
-            OffsetDateTime::from_unix_timestamp(200).unwrap(),
-            OffsetDateTime::from_unix_timestamp(100).unwrap(),
+            &RawGrant {
+                command_id: "c1",
+                run_sql: "'run-a'",
+                effect_sql: "'eff'",
+                probe_sql: "'tok'",
+                operator_sql: "''",
+                until_at: 200,
+                recorded_at: 100,
+            },
         );
     });
     let err = store.cooldowns_in_force(at(60)).unwrap_err();

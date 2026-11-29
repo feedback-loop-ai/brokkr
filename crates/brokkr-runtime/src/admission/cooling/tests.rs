@@ -87,8 +87,12 @@ fn judged_at(fixture: &Fixture, file: &Path, now: OffsetDateTime) -> Vec<Judged>
     judged_in(&fixture.store, file, now)
 }
 
-/// Every entry the pass over `store` judged at `now`.
-fn judged_in(store: &Store, file: &Path, now: OffsetDateTime) -> Vec<Judged> {
+/// Run the admission pass over `store` at `now` with `file` and `PLENTY` space.
+fn pass_at(
+    store: &Store,
+    file: &Path,
+    now: OffsetDateTime,
+) -> Result<(Vec<Judged>, Vec<Reason>), AdmissionError> {
     let probe = |_: &Path| Ok(PLENTY);
     let host = Host {
         file,
@@ -96,7 +100,12 @@ fn judged_in(store: &Store, file: &Path, now: OffsetDateTime) -> Vec<Judged> {
         free: &probe,
         machine: None,
     };
-    pass_within_at(store, &host, now).unwrap().0
+    pass_within_at(store, &host, now)
+}
+
+/// Every entry the pass over `store` judged at `now`.
+fn judged_in(store: &Store, file: &Path, now: OffsetDateTime) -> Vec<Judged> {
+    pass_at(store, file, now).unwrap().0
 }
 
 /// The capacity reason a lane stands at.
