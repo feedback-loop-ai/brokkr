@@ -42,6 +42,7 @@ pub(crate) mod storage;
 pub use beside::Seen;
 use beside::{beside_once, Beside};
 pub use claim::{claim_stands, Claim, ClaimFacts, Claiming, Disposal, Generation, StartRefusal};
+use cooldown::in_force;
 pub(crate) use cooldown::{
     active_in_force as cooldowns_in_force_conn, insert as insert_cooldowns,
     insert_idempotent as insert_cooldowns_idempotent, time_of as cooldown_time_of,
@@ -55,6 +56,7 @@ pub use cooldown::{
 use entry::UnknownWord;
 use entry::{read_word, Standing};
 pub use entry::{EntryState, Latch, NewEntry, NotAWait, QueueCommand, WaitOn};
+pub(crate) use judged::Backend;
 pub use lift::{
     LiftGrant, LiftId, NewLiftGrant, ProbeAnswerId, ProbeStart, ProbeStartId, StartedProbe,
 };
