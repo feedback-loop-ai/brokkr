@@ -29,6 +29,17 @@ pub(crate) struct Style {
     pub width: usize,
 }
 
+/// The style and raw positive width read from the environment and stdout in
+/// one pass (`brokkr stats graph`, decision 0129): `style.width` carries the
+/// tables' clamped width ([`MIN_WIDTH`]..=[`MAX_WIDTH`], else
+/// [`DEFAULT_WIDTH`]), while `found` carries the positive width read before
+/// the tables' lower clamp (capped at [`MAX_WIDTH`], or `None` when neither
+/// `COLUMNS` nor stdout gave a positive width).
+pub(crate) struct Measured {
+    pub style: Style,
+    pub found: Option<usize>,
+}
+
 impl Style {
     /// The style of a readout sized by [`Width::Columns`].
     pub(crate) fn detect() -> Style {
@@ -38,31 +49,61 @@ impl Style {
     /// The style of a readout sized by `width`, read from this process's
     /// stdout and environment.
     pub(crate) fn detect_for(width: Width) -> Style {
+        Style::measure_for(width).style
+    }
+
+    /// The style and raw positive width of a readout sized by `width`, read
+    /// once from this process's stdout and environment (`brokkr stats graph`,
+    /// decision 0129). The tables take `style.width` (clamped to
+    /// [`MIN_WIDTH`]..=[`MAX_WIDTH`], else [`DEFAULT_WIDTH`]); the drawing
+    /// takes `found` as read (capped at [`MAX_WIDTH`], unclamped below so any
+    /// narrow terminal is fitted) or its own piped width when `found` is
+    /// `None`.
+    pub(crate) fn measure_for(width: Width) -> Measured {
         let tty = std::io::stdout().is_terminal();
-        Style::detect_in(tty, std::env::var_os, width, stdout_columns)
+        Style::measure_in(tty, std::env::var_os, width, stdout_columns)
     }
 
     /// [`Style::detect_for`] over a given terminal, environment `var` and
     /// stdout's `columns`, which only [`Width::Stdout`] asks for, and
     /// only where stdout is a terminal.
+    #[cfg(test)]
     pub(crate) fn detect_in(
         tty: bool,
         var: impl Fn(&'static str) -> Option<OsString>,
         width: Width,
         columns: impl FnOnce() -> Option<u16>,
     ) -> Style {
+        Style::measure_in(tty, var, width, columns).style
+    }
+
+    /// [`Style::measure_for`] over a given terminal, environment `var` and
+    /// stdout's `columns`, which only [`Width::Stdout`] asks for, and
+    /// only where stdout is a terminal.
+    pub(crate) fn measure_in(
+        tty: bool,
+        var: impl Fn(&'static str) -> Option<OsString>,
+        width: Width,
+        columns: impl FnOnce() -> Option<u16>,
+    ) -> Measured {
         let set = var("COLUMNS").and_then(|value| value.into_string().ok());
-        let width = match width {
-            Width::Columns => width_from(set.as_deref()),
-            Width::Stdout => measured(set.as_deref(), || tty.then(columns).flatten()),
+        let (found, width) = match width {
+            Width::Columns => (None, width_from(set.as_deref())),
+            Width::Stdout => {
+                let raw = measured(set.as_deref(), || tty.then(columns).flatten());
+                (raw.map(|columns| columns.min(MAX_WIDTH)), sized(raw))
+            }
         };
-        Style {
-            color: color_enabled(
-                tty,
-                var("NO_COLOR").is_some(),
-                var("TERM") == Some("dumb".into()),
-            ),
-            width,
+        Measured {
+            style: Style {
+                color: color_enabled(
+                    tty,
+                    var("NO_COLOR").is_some(),
+                    var("TERM") == Some("dumb".into()),
+                ),
+                width,
+            },
+            found,
         }
     }
 
@@ -108,12 +149,11 @@ pub(super) fn width_from(value: Option<&str>) -> usize {
     sized(whole(value))
 }
 
-/// [`Width::Stdout`]'s rule: `set` where it is a whole, nonzero number,
-/// else what `measure` reads, nonzero, each clamped, else the default.
-fn measured(set: Option<&str>, measure: impl FnOnce() -> Option<u16>) -> usize {
+/// [`Width::Stdout`]'s raw positive width: `set` where it is a whole,
+/// nonzero number, else what `measure` reads, nonzero, else `None`.
+fn measured(set: Option<&str>, measure: impl FnOnce() -> Option<u16>) -> Option<usize> {
     let nonzero = |width: &usize| *width > 0;
-    let width = whole(set)
+    whole(set)
         .filter(nonzero)
-        .or_else(|| measure().map(usize::from).filter(nonzero));
-    sized(width)
+        .or_else(|| measure().map(usize::from).filter(nonzero))
 }

@@ -304,7 +304,7 @@ pub(super) fn paint(plan: &Plan, tick: usize, animate: bool) -> Vec<Line<'static
 }
 
 /// The plan painted into cells, before they become lines: the run rail's
-/// frame, and the grid `brokkr graph` writes a recipe's counts over
+/// frame, and the grid `brokkr stats graph` writes a recipe's counts over
 /// (#1145), so the one painter draws both.
 pub(super) fn paint_cells(plan: &Plan, tick: usize, animate: bool) -> Cells {
     let blank = Some((" ".to_string(), plain()));

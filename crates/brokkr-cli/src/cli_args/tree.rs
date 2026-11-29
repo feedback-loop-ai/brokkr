@@ -270,7 +270,7 @@ enum StatsCmd {
     /// realm: shipped, start to end, waiting on you, rework, cost and
     /// served models. `--json` emits the view model.
     Analytics(analytics::AnalyticsArgs),
-    /// One recipe's state machine and its traffic over a range. `--json` emits the view model.
+    /// Draw one recipe's delivery graph in the run rail's grammar above its states and rules tables over a range. `--json` emits the view model.
     Graph(graph::GraphArgs),
     /// Per-seat cost and session accounting from journal checkpoints —
     /// the LaneTally join surface (stable seat ids, journal-derived).

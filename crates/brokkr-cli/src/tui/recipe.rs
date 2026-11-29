@@ -1,5 +1,5 @@
-//! A recipe's delivery graph in the run rail's grammar (#1145). `brokkr
-//! graph` lays the recipe's states on the rail [`plan`] lays a run's phases
+//! A recipe's delivery graph in the run rail's grammar (#1145, decision 0129).
+//! `brokkr stats graph` lays the recipe's states on the rail [`plan`] lays a run's phases
 //! on, deals its roads back onto arc rows with the one [`nest`], paints it
 //! with the one painter, and writes the traffic the view counted over
 //! those cells: a recipe and a run read alike, drawn by one renderer
@@ -709,7 +709,7 @@ fn fitted(line: &str, width: usize) -> Vec<String> {
     lines
 }
 
-/// `brokkr graph`'s drawing of `view` at `width` columns: the row's rails,
+/// `brokkr stats graph`'s drawing of `view` at `width` columns: the row's rails,
 /// the terminals beneath it, what they could not draw, the rules that
 /// never fired, and the legend, then a blank line. Nothing at all when the
 /// view has no state to draw: a recipe that does not compile and that no

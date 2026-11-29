@@ -435,7 +435,8 @@ fn a_recipe_that_does_not_compile_is_drawn_with_its_refusal_and_named_among_the_
     assert_eq!((view.runs, view.states.len()), (0, 0));
     // No run carries it, so there is no state to draw: the refusal is
     // printed as it was, with no drawing above it.
-    assert_eq!(shown(&view, PIPED_WIDTH), paint(&view));
+    let plain = Style::plain(80);
+    assert_eq!(readout(&view, PIPED_WIDTH, &plain), paint(&view, &plain));
     assert_eq!(
         paint(&view, &Style::plain(80)),
         format!(
@@ -850,8 +851,8 @@ fn verb_drawn(dir: &Path, no_color: Option<&str>, stdout: u16) -> String {
         "NO_COLOR" => no_color.map(OsString::from),
         _ => None,
     };
-    let style = |width| Style::detect_in(true, env, width, || Some(stdout));
-    graph_with(dir, args, style).unwrap()
+    let measure = |width| Style::measure_in(true, env, width, || Some(stdout));
+    graph_with(dir, args, measure).unwrap()
 }
 
 #[test]
@@ -1005,17 +1006,21 @@ fn a_linear_recipe_is_drawn_on_one_rail_with_each_rules_runs_above_its_arrow() {
         journal.run(run_id, &manifest, &events);
     }
     let view = view_of(dir.path(), &machine, "linear");
-    let drawing = drawn(&view, PIPED_WIDTH);
+    let drawing = rail_drawn(&view, PIPED_WIDTH);
     insta::assert_snapshot!("graph_linear", drawing);
-    // The drawing comes first, and today's lines follow it unchanged.
-    let shown = shown(&view, PIPED_WIDTH);
-    assert_eq!(shown.strip_prefix(&drawing), Some(paint(&view).as_str()));
+    // The drawing comes first, and main's tables and lines follow it unchanged.
+    let plain = Style::plain(80);
+    let full = readout(&view, PIPED_WIDTH, &plain);
+    assert_eq!(
+        full.strip_prefix(&drawing),
+        Some(paint(&view, &plain).as_str())
+    );
 }
 
 /// `view` drawn at `width`, every line of it held within `width`, and
 /// every link the range took either drawn by a rail or listed under it
 /// with its count, never both and never neither: none is lost.
-fn drawn(view: &GraphView, width: usize) -> String {
+fn rail_drawn(view: &GraphView, width: usize) -> String {
     let (drawing, drawn) = drawn_links(view, width);
     held(&drawing, width);
     let read = unbroken(&drawing);
@@ -1081,7 +1086,7 @@ fn arcs_drawn(view: &GraphView, width: usize) {
 fn a_reforge_loop_taken_more_than_once_is_a_return_arc_with_its_count() {
     let dir = tempfile::tempdir().unwrap();
     let view = reforged(dir.path());
-    insta::assert_snapshot!("graph_reforged", drawn(&view, PIPED_WIDTH));
+    insta::assert_snapshot!("graph_reforged", rail_drawn(&view, PIPED_WIDTH));
 }
 
 /// The row `a` to `d` over one run that `c` sends back to `c_back` once
@@ -1120,7 +1125,7 @@ fn a_return_arc_nested_in_another_rides_a_row_of_its_own_with_its_count() {
     let view = sent_back(dir.path(), "b", "a");
     // b ᐸ c rides the arc row, and a ᐸ d, whose span holds it, the row
     // under it, rising past it to its states: both arcs, both counts.
-    let drawing = drawn(&view, PIPED_WIDTH);
+    let drawing = rail_drawn(&view, PIPED_WIDTH);
     insta::assert_snapshot!("graph_nested", drawing);
     arcs_drawn(&view, PIPED_WIDTH);
     assert_eq!(drawing.matches(" ×1 ").count(), 2, "{drawing}");
@@ -1167,7 +1172,7 @@ fn delivered(dir: &Path) -> GraphView {
 fn the_delivery_shape_draws_its_two_reforges_as_nested_return_arcs() {
     let dir = tempfile::tempdir().unwrap();
     let view = delivered(dir.path());
-    let drawing = drawn(&view, PIPED_WIDTH);
+    let drawing = rail_drawn(&view, PIPED_WIDTH);
     insta::assert_snapshot!("graph_delivery", drawing);
     arcs_drawn(&view, PIPED_WIDTH);
     // verify ᐸ implement ×3 rides the arc row, review's ×1 the row under.
@@ -1207,7 +1212,7 @@ fn a_self_loops_count_and_a_forward_links_count_never_share_a_column() {
         }
     };
     leaving(&mut view, 10_000);
-    let drawing = drawn(&view, PIPED_WIDTH);
+    let drawing = rail_drawn(&view, PIPED_WIDTH);
     insta::assert_snapshot!("graph_counts_apart", drawing);
     let words: Vec<&str> = drawing.split_whitespace().collect();
     assert!(
@@ -1217,8 +1222,15 @@ fn a_self_loops_count_and_a_forward_links_count_never_share_a_column() {
     // Where the count is wider than the room before its arrow, the link
     // is listed whole.
     leaving(&mut view, 1_000_000_000_000);
-    let drawing = drawn(&view, 24);
+    let drawing = rail_drawn(&view, 24);
     assert!(drawing.contains("  a ──ᐳ b  1000000000000\n"), "{drawing}");
+    // And where a self-loop's count is wider than the room left on its rail,
+    // it is listed whole under the rails too.
+    let narrow = rail_drawn(&view, 14);
+    assert!(
+        unbroken(&narrow).contains(" a ──ᐳ a 1000000000000 "),
+        "{narrow}"
+    );
 }
 
 #[test]
@@ -1234,13 +1246,42 @@ fn a_parked_run_is_live_on_its_state_and_a_stopped_one_takes_the_road_down_to_st
     stopped.push((EventType::RunStopped, json!({})));
     journal.run("stopped", &manifest, &stopped);
     let view = view_of(dir.path(), &reforging(), "reforge");
-    let drawing = drawn(&view, PIPED_WIDTH);
+    let drawing = rail_drawn(&view, PIPED_WIDTH);
     insta::assert_snapshot!("graph_parked", drawing);
     assert!(drawing.contains("╰─ 1 ─ᐳ ⊗ stop"), "{drawing}");
     // At 12 columns the road has no room for its head and a letter past
     // its state: the rule is listed whole instead (`drawn` checks it).
-    let narrow = drawn(&view, 12);
+    let narrow = rail_drawn(&view, 12);
     assert!(!narrow.contains("╰─ 1 ─ᐳ"), "{narrow}");
+}
+
+#[test]
+fn a_road_down_rides_under_return_arcs_and_disjoint_arcs_share_one_row() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut view = returned(
+        dir.path(),
+        &["a", "b", "c", "d", "e", "f"],
+        &[(2, 0), (4, 3)],
+    );
+    let stop = (view.links.iter_mut())
+        .find(|link| link.from == "f" && link.next == "stop")
+        .expect("f -> stop link");
+    stop.count = 1;
+    let drawing = rail_drawn(&view, PIPED_WIDTH);
+    arcs_drawn(&view, PIPED_WIDTH);
+    let lines: Vec<&str> = drawing.lines().collect();
+    // Narrower `e -> d` is dealt first and wider disjoint `c -> a` sits left
+    // of it on the same arc row; `f -> stop` is disjoint from both yet rides
+    // on the row below them because roads down sit under every return arc.
+    let return_row = lines
+        .iter()
+        .position(|line| line.matches("×1").count() == 2)
+        .expect("both disjoint return arcs share one row");
+    let down_row = lines
+        .iter()
+        .position(|line| line.contains("╰─ 1 ─ᐳ ⊗ stop"))
+        .expect("road down to stop drawn");
+    assert_eq!(down_row, return_row + 1, "{drawing}");
 }
 
 #[test]
@@ -1248,7 +1289,7 @@ fn two_return_arcs_that_cross_ride_two_rows_one_passing_through_the_other() {
     let dir = tempfile::tempdir().unwrap();
     // a ᐸ c and b ᐸ d: each holds one end of the other.
     let view = sent_back(dir.path(), "a", "b");
-    let drawing = drawn(&view, PIPED_WIDTH);
+    let drawing = rail_drawn(&view, PIPED_WIDTH);
     insta::assert_snapshot!("graph_crossed", drawing);
     arcs_drawn(&view, PIPED_WIDTH);
     assert!(drawing.contains('┼'), "{drawing}");
@@ -1260,8 +1301,8 @@ fn arcs_a_fold_cuts_keep_one_row_each_across_it_so_nested_and_crossed_read_apart
     let (nested, crossed) = (dir.path().join("nested"), dir.path().join("crossed"));
     // At 30 columns a and b stand on the first rail, c and d on the next:
     // c ᐸ b and d ᐸ a nest across the fold, a ᐸ c and b ᐸ d cross it.
-    let nested = drawn(&sent_back(&nested, "b", "a"), 30);
-    let crossed = drawn(&sent_back(&crossed, "a", "b"), 30);
+    let nested = rail_drawn(&sent_back(&nested, "b", "a"), 30);
+    let crossed = rail_drawn(&sent_back(&crossed, "a", "b"), 30);
     assert_ne!(nested, crossed);
     // Each link lands on the first rail on the row its departing half
     // rides on the next: the rows under the names pair the states it joins.
@@ -1354,7 +1395,7 @@ fn a_link_passing_under_a_rail_keeps_its_row_where_a_shallower_one_has_ended() {
     let dir = tempfile::tempdir().unwrap();
     let kept = |name: &str, states: &[&str], links: &[(usize, usize)], width| {
         let view = returned(&dir.path().join(name), states, links);
-        let drawing = drawn(&view, width);
+        let drawing = rail_drawn(&view, width);
         (lanes_kept(&drawing), drawing, view)
     };
     let five_lanes = [vec![2, 3], vec![2, 3], vec![3], vec![3], vec![]];
@@ -1388,7 +1429,7 @@ fn a_range_with_no_runs_draws_the_table_with_no_traffic() {
     Journal::at(dir.path());
     let view = view_of(dir.path(), &reforging(), "reforge");
     assert_eq!(view.runs, 0);
-    insta::assert_snapshot!("graph_no_runs", drawn(&view, PIPED_WIDTH));
+    insta::assert_snapshot!("graph_no_runs", rail_drawn(&view, PIPED_WIDTH));
 }
 
 #[test]
@@ -1433,7 +1474,7 @@ fn at_80_columns_a_wide_recipe_folds_whole_states_and_draws_its_arcs_across_the_
         (states[4], "complete", "RELEASE-SHIPPED", Some("done")),
     ];
     let view = one_run(dir.path(), &machine, "wide", &steps);
-    let drawing = drawn(&view, 80);
+    let drawing = rail_drawn(&view, 80);
     insta::assert_snapshot!("graph_wide_80", drawing);
     // No label is cut: every state's whole name is drawn, and nothing is
     // clamped.
@@ -1474,13 +1515,13 @@ fn at_80_columns_a_long_link_across_the_fold_wraps_and_a_long_id_continues() {
     events.push((EventType::RunCompleted, json!({})));
     Journal::at(dir.path()).run("long", &json!({"bundle_name": "long"}), &events);
     let view = view_of(dir.path(), &machine, "long");
-    let drawing = drawn(&view, 80);
+    let drawing = rail_drawn(&view, 80);
     insta::assert_snapshot!("graph_long_80", drawing);
     // The link the fold split runs out to `›` and in from `‹`.
     assert!(drawing.contains("‹──────────────────ᐳ⏺"), "{drawing}");
     // At the narrowest width the id is wider than a line: it is continued,
     // `…` to `…`, and reads whole with its breaks taken out.
-    let narrowest = drawn(&view, 40);
+    let narrowest = rail_drawn(&view, 40);
     assert!(!narrowest.contains(long), "{narrowest}");
     assert!(
         narrowest.replace("…\n   …", "").contains(long),
@@ -1490,15 +1531,93 @@ fn at_80_columns_a_long_link_across_the_fold_wraps_and_a_long_id_continues() {
 
 #[test]
 fn the_terminals_width_is_the_drawings_and_a_pipe_draws_at_the_stated_width() {
-    assert_eq!(drawing_width(Some(Ok((80, 24)))), 80);
-    let unread = Some(Err(std::io::Error::other("no size")));
-    assert_eq!((drawing_width(unread), drawing_width(None)), (100, 100));
-    // A known positive width is fitted, however narrow; a pty with no size
-    // set answers 0 columns, and is drawn as a pipe is.
-    let narrow = [39, 12, 1].map(|columns| drawing_width(Some(Ok((columns, 24)))));
-    assert_eq!(
-        (narrow, drawing_width(Some(Ok((0, 24))))),
-        ([39, 12, 1], 100)
+    let measure = |tty: bool, columns: Option<&str>, stdout: Option<u16>| {
+        let env = |name: &str| match name {
+            "COLUMNS" => columns.map(OsString::from),
+            _ => None,
+        };
+        let measured = Style::measure_in(tty, env, Width::Stdout, || stdout);
+        (measured.found.unwrap_or(PIPED_WIDTH), measured.style.width)
+    };
+    assert_eq!(measure(true, None, Some(80)), (80, 80));
+    // Unreadable size, 0-column pty, or pipe: drawing takes PIPED_WIDTH (100),
+    // tables keep Width::Stdout's default (80).
+    assert_eq!(measure(true, None, None), (PIPED_WIDTH, 80));
+    assert_eq!(measure(true, None, Some(0)), (PIPED_WIDTH, 80));
+    assert_eq!(measure(false, None, Some(80)), (PIPED_WIDTH, 80));
+    // A known positive width is fitted by the drawing however narrow, while
+    // the tables keep their 20-column floor.
+    let narrow = [39, 12, 1].map(|columns| measure(true, None, Some(columns)));
+    assert_eq!(narrow, [(39, 39), (12, 20), (1, 20)]);
+    // COLUMNS wins for both parts (capped at the style ceiling); invalid or
+    // zero COLUMNS falls through to stdout.
+    assert_eq!(measure(false, Some("12"), None), (12, 20));
+    assert_eq!(measure(true, Some("100000"), Some(60)), (1000, 1000));
+    assert_eq!(measure(true, Some("0"), Some(39)), (39, 39));
+    // Width::Columns leaves `found` unset.
+    let cols_only = Style::measure_in(true, |_| None, Width::Columns, || Some(60));
+    assert_eq!((cols_only.found, cols_only.style.width), (None, 80));
+
+    // End-to-end through `graph_with`: a narrow 12-column stdout fits the
+    // drawing to 12 while keeping the tables at their 20-column floor, and a
+    // piped stdout draws at 100 above 80-column tables.
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = json!({"bundle_name": "reforge"});
+    Journal::at(dir.path()).run("live", &manifest, &[entered("implement")]);
+    let args = |recipe: &str| GraphArgs {
+        recipe: Some(recipe.into()),
+        realm: None,
+        range: Range::Week,
+        realms: None,
+        db: Some(dir.path().join("forge.db")),
+        json: false,
+    };
+    let no_color = |name: &str| (name == "NO_COLOR").then(|| OsString::from("1"));
+    let narrow_out = graph_with(dir.path(), args("reforge"), |w| {
+        Style::measure_in(true, no_color, w, || Some(12))
+    })
+    .unwrap();
+    let (drawing_part, tables_part) = narrow_out
+        .split_once("\nworld / reforge")
+        .expect("drawing above header");
+    held(drawing_part, 12);
+    assert!(
+        tables_part.contains("RULE COUNT FROM TO KIND\n"),
+        "{tables_part}"
+    );
+    let piped_out = graph_with(dir.path(), args("reforge"), |w| {
+        Style::measure_in(false, no_color, w, || Some(40))
+    })
+    .unwrap();
+    let (piped_drawing, piped_tables) = piped_out
+        .split_once("\nworld / reforge")
+        .expect("piped drawing above header");
+    // At 100 columns the legend stays unwrapped on one line, unlike at 40.
+    assert!(
+        piped_drawing
+            .contains("nodes: runs entered · median stay · ∙ a live run · · never entered"),
+        "{piped_drawing}"
+    );
+    assert!(
+        piped_tables.contains("implement        1"),
+        "{piped_tables}"
+    );
+    let columns_30 = |name: &str| match name {
+        "NO_COLOR" => Some(OsString::from("1")),
+        "COLUMNS" => Some(OsString::from("30")),
+        _ => None,
+    };
+    let col_out = graph_with(dir.path(), args("reforge"), |w| {
+        Style::measure_in(false, columns_30, w, || None)
+    })
+    .unwrap();
+    let (col_drawing, col_tables) = col_out
+        .split_once("\nworld / reforge")
+        .expect("COLUMNS=30 drawing above header");
+    held(col_drawing, 30);
+    assert!(
+        col_tables.contains("RULE  COUNT  FROM  TO  KIND\n") && col_tables.contains("impleme…"),
+        "{col_tables}"
     );
 }
 
@@ -1509,18 +1628,18 @@ fn a_narrow_terminal_is_fitted_one_state_to_a_rail_with_every_arc_still_drawn() 
     let views = [delivered(&delivery), reforged(&reforge)];
     for width in [39, 24, 12] {
         for view in &views {
-            // `drawn` holds every line, the legend's too, within the width.
-            drawn(view, width);
+            // `rail_drawn` holds every line, the legend's too, within the width.
+            rail_drawn(view, width);
             arcs_drawn(view, width);
         }
     }
-    insta::assert_snapshot!("graph_delivery_24", drawn(&views[0], 24));
-    insta::assert_snapshot!("graph_delivery_12", drawn(&views[0], 12));
+    insta::assert_snapshot!("graph_delivery_24", rail_drawn(&views[0], 24));
+    insta::assert_snapshot!("graph_delivery_12", rail_drawn(&views[0], 12));
     // Under the twelve columns a node and a clamped label need, the states
     // are written as lines, held to the width like the lines under them.
     Journal::at(&dir.path().join("none"));
     let none = view_of(&dir.path().join("none"), &reforging(), "reforge");
-    insta::assert_snapshot!("graph_no_runs_8", drawn(&none, 8));
+    insta::assert_snapshot!("graph_no_runs_8", rail_drawn(&none, 8));
     // Down to one column, the indents yield and no line passes the width;
     // from the three a continued piece needs, every taken link still reads
     // whole.
@@ -1528,11 +1647,11 @@ fn a_narrow_terminal_is_fitted_one_state_to_a_rail_with_every_arc_still_drawn() 
         for view in views.iter().chain([&none]) {
             held(&recipe_graph(view, width), width);
             if width >= 3 {
-                drawn(view, width);
+                rail_drawn(view, width);
             }
         }
     }
-    insta::assert_snapshot!("graph_reforged_3", drawn(&views[1], 3));
+    insta::assert_snapshot!("graph_reforged_3", rail_drawn(&views[1], 3));
 }
 
 #[test]
@@ -1555,7 +1674,7 @@ fn a_state_named_wider_than_the_terminal_is_clamped_on_its_rail() {
         ("ship", "complete", "SHIP-OK", Some("done")),
     ];
     let view = one_run(dir.path(), &machine, "named", &steps);
-    let drawing = drawn(&view, 30);
+    let drawing = rail_drawn(&view, 30);
     insta::assert_snapshot!("graph_name_wider_30", drawing);
     arcs_drawn(&view, 30);
     assert!(drawing.contains("a-state-whose-name-runs…"), "{drawing}");
@@ -1574,7 +1693,7 @@ fn a_state_named_in_double_width_glyphs_is_held_to_the_width_in_display_columns(
     // From the four columns a glyph and both its marks need, every taken
     // link reads whole; at one column a glyph is written as `…`.
     for width in 4..=6 {
-        drawn(&view, width);
+        rail_drawn(&view, width);
     }
     let narrowest = recipe_graph(&view, 1);
     assert!(!narrowest.contains('界'), "{narrowest}");
