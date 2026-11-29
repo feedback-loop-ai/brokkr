@@ -272,7 +272,7 @@ fn continuation_refuses_when_store_order_picks_a_different_place() {
             ..Default::default()
         },
         &mut |_| {},
-        Some(host.clone()),
+        Ok(host.clone()),
     )
     .unwrap();
     let run_id = engine.run_id.clone();
@@ -288,7 +288,7 @@ fn continuation_refuses_when_store_order_picks_a_different_place() {
     let expected_now = host.canonicalize().unwrap();
 
     // Resuming without --secrets-file would now pick the host store -> refuse.
-    let err = match resume_with_host(h.launch_request(None), &run_id, Some(host.clone())) {
+    let err = match resume_with_host(h.launch_request(None), &run_id, Ok(host.clone())) {
         Err(err) => err,
         Ok(_) => panic!("resume must refuse when resolved store changed"),
     };
@@ -311,7 +311,7 @@ fn continuation_refuses_when_store_order_picks_a_different_place() {
     let resumed = resume_with_host(
         h.launch_request(Some(expected_started.clone())),
         &run_id,
-        Some(host.clone()),
+        Ok(host.clone()),
     )
     .unwrap();
     assert_eq!(resumed.secrets_store_path(), expected_started);
@@ -329,7 +329,7 @@ fn continuation_refuses_when_store_order_picks_a_different_place() {
             ..Default::default()
         },
         &mut |_| {},
-        Some(host2.clone()),
+        Ok(host2.clone()),
     )
     .unwrap();
     let run_id2 = e2.run_id.clone();
@@ -337,7 +337,7 @@ fn continuation_refuses_when_store_order_picks_a_different_place() {
 
     let ws2 = h2.workspace_store();
     write_store(&ws2, "API_KEY", FAKE_VALUE);
-    let err2 = match resume_with_host(h2.launch_request(None), &run_id2, Some(host2.clone())) {
+    let err2 = match resume_with_host(h2.launch_request(None), &run_id2, Ok(host2.clone())) {
         Err(err) => err,
         Ok(_) => panic!("resume must refuse when workspace store appeared"),
     };
@@ -371,7 +371,7 @@ fn dangling_store_symlink_refuses_at_launch_naming_link_and_target() {
             ..Default::default()
         },
         &mut |_| {},
-        Some(h.host_store()),
+        Ok(h.host_store()),
     ) {
         Err(err) => err,
         Ok(_) => panic!("launch must refuse a dangling store symlink"),
@@ -416,7 +416,7 @@ fn retargeted_store_symlink_after_launch_does_not_move_seat_input_from_pin() {
             ..Default::default()
         },
         &mut |_| {},
-        Some(h.host_store()),
+        Ok(h.host_store()),
     )
     .unwrap();
 
@@ -477,7 +477,7 @@ fn legacy_continuation_without_pin_refuses_on_host_and_continues_on_workspace() 
     drop(engine);
 
     // No workspace store + host store present -> refuses with LegacyRunWouldBindHost.
-    let err = match resume_with_host(h.launch_request(None), &run_id, Some(host.clone())) {
+    let err = match resume_with_host(h.launch_request(None), &run_id, Ok(host.clone())) {
         Err(err) => err,
         Ok(_) => panic!("legacy continuation without pin must refuse when resolving to Host"),
     };
@@ -504,7 +504,7 @@ fn legacy_continuation_without_pin_refuses_on_host_and_continues_on_workspace() 
     // With a workspace store present -> continues cleanly using workspace.
     let ws = h.workspace_store();
     write_store(&ws, "API_KEY", FAKE_VALUE);
-    let resumed = resume_with_host(h.launch_request(None), &run_id, Some(host)).unwrap();
+    let resumed = resume_with_host(h.launch_request(None), &run_id, Ok(host)).unwrap();
     assert_eq!(resumed.secrets_store_path(), ws.canonicalize().unwrap());
 }
 
@@ -528,7 +528,7 @@ fn unreadable_workspace_parent_refuses_at_launch_and_never_binds_host() {
             ..Default::default()
         },
         &mut |_| {},
-        Some(host),
+        Ok(host),
     );
     std::fs::set_permissions(ws_parent, std::fs::Permissions::from_mode(0o700)).unwrap();
 
@@ -565,7 +565,7 @@ fn non_utf8_store_path_refuses_at_start_before_pinning() {
             ..Default::default()
         },
         &mut |_| {},
-        Some(h.host_store()),
+        Ok(h.host_store()),
     ) {
         Err(err) => err,
         Ok(_) => panic!("non-UTF-8 store path must refuse at start"),
@@ -608,7 +608,7 @@ fn malformed_secrets_store_pin_refuses_with_typed_invalid_record() {
                 ..Default::default()
             },
             &mut |_| {},
-            Some(h.host_store()),
+            Ok(h.host_store()),
         )
         .unwrap();
         let mut started = seeded.store.load(&seeded.run_id).unwrap()[0]
@@ -633,7 +633,7 @@ fn malformed_secrets_store_pin_refuses_with_typed_invalid_record() {
             .unwrap();
         drop(store);
 
-        let err = match resume_with_host(h.launch_request(None), &run_id, Some(h.host_store())) {
+        let err = match resume_with_host(h.launch_request(None), &run_id, Ok(h.host_store())) {
             Err(err) => err,
             Ok(_) => panic!("malformed pin ({expected_kind}) must refuse"),
         };
@@ -654,4 +654,47 @@ fn malformed_secrets_store_pin_refuses_with_typed_invalid_record() {
             "{msg}"
         );
     }
+}
+
+/// #1461 M3: launch refuses `HostError::Unplaced` when neither flag nor
+/// workspace store exists, and succeeds when a workspace store is present.
+#[test]
+fn launch_refuses_unplaced_host_when_consulted_and_uses_workspace_when_present() {
+    use crate::admission::HostError;
+    use crate::places::{host_secrets, SecretsStoreError};
+
+    let h = Harness::new(&["API_KEY"]);
+    let err = match start_with_host(
+        h.launch_request(None),
+        NewRun {
+            feature: "unplaced-host".into(),
+            ..Default::default()
+        },
+        &mut |_| {},
+        host_secrets(None, None),
+    ) {
+        Err(err) => err,
+        Ok(_) => panic!("unplaced host with no flag and no workspace store must refuse"),
+    };
+    assert!(
+        matches!(
+            err,
+            LaunchError::SecretsStore(SecretsStoreError::HostUnplaced(HostError::Unplaced))
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    let ws = h.workspace_store();
+    write_store(&ws, "API_KEY", FAKE_VALUE);
+    let engine = start_with_host(
+        h.launch_request(None),
+        NewRun {
+            feature: "unplaced-host-with-ws".into(),
+            ..Default::default()
+        },
+        &mut |_| {},
+        host_secrets(None, None),
+    )
+    .unwrap();
+    assert_eq!(engine.secrets_store_path(), ws.canonicalize().unwrap());
 }

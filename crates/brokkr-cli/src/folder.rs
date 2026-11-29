@@ -493,7 +493,8 @@ impl DoctorDefaults {
     /// host store consulted (unit tests pass one via [`Self::of_in`]).
     #[cfg(test)]
     pub(crate) fn of(cwd: PathBuf, secrets: Option<PathBuf>) -> DoctorDefaults {
-        Self::of_in(cwd, secrets, None)
+        let absent_host = cwd.join(".brokkr-test-no-host-secrets");
+        Self::of_in(cwd, secrets, Ok(absent_host))
     }
 
     /// The defaults for a doctor run in `cwd`, resolving the secrets store
@@ -501,7 +502,7 @@ impl DoctorDefaults {
     pub(crate) fn of_in(
         cwd: PathBuf,
         secrets: Option<PathBuf>,
-        host: Option<PathBuf>,
+        host: Result<PathBuf, brokkr_runtime::admission::HostError>,
     ) -> DoctorDefaults {
         let found = Layout::discover(&cwd);
         let layout = found.as_ref().ok();

@@ -57,6 +57,10 @@ pub enum SecretsStoreError {
         path.display()
     )]
     NonUtf8 { path: PathBuf },
+    /// Consulting the host store failed because the host configuration
+    /// directory could not be placed (#1461 M3).
+    #[error(transparent)]
+    HostUnplaced(#[from] crate::admission::HostError),
 }
 
 /// Why the secrets store a run or verb uses was chosen (decision 0012
@@ -132,7 +136,7 @@ pub fn host_secrets_here() -> Result<PathBuf, crate::admission::HostError> {
 pub fn resolve_secrets_store(
     flag: Option<PathBuf>,
     workspace: PathBuf,
-    host: Option<PathBuf>,
+    host: Result<PathBuf, crate::admission::HostError>,
 ) -> Result<SecretsStore, SecretsStoreError> {
     if let Some(path) = flag {
         return Ok(SecretsStore {
@@ -146,13 +150,12 @@ pub fn resolve_secrets_store(
             source: SecretsStoreSource::Workspace,
         });
     }
-    if let Some(path) = host {
-        if probe_store_candidate(&path)? {
-            return Ok(SecretsStore {
-                path,
-                source: SecretsStoreSource::Host,
-            });
-        }
+    let host_path = host?;
+    if probe_store_candidate(&host_path)? {
+        return Ok(SecretsStore {
+            path: host_path,
+            source: SecretsStoreSource::Host,
+        });
     }
     Ok(SecretsStore {
         path: workspace,
@@ -161,15 +164,16 @@ pub fn resolve_secrets_store(
 }
 
 /// [`resolve_secrets_store`] using this process's host store placement
-/// ([`host_secrets_here`]).
+/// ([`host_secrets_here`]). When neither `flag` nor `workspace` answers, a
+/// host configuration directory that cannot be placed refuses (#1461 M3).
 pub fn resolve_secrets_store_here(
     flag: Option<PathBuf>,
     workspace: PathBuf,
 ) -> Result<SecretsStore, SecretsStoreError> {
     let host = if flag.is_some() {
-        None
+        Err(crate::admission::HostError::Unplaced)
     } else {
-        host_secrets_here().ok()
+        host_secrets_here()
     };
     resolve_secrets_store(flag, workspace, host)
 }

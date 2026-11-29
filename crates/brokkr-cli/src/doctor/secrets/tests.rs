@@ -67,7 +67,7 @@ fn doctor_reports_chosen_secrets_store_for_all_four_sources() {
     let flag = root.join("explicit.env");
 
     // 1. Default: neither store exists.
-    let defaults = DoctorDefaults::of_in(root.clone(), None, Some(host.clone()));
+    let defaults = DoctorDefaults::of_in(root.clone(), None, Ok(host.clone()));
     assert_eq!(
         defaults.secrets.as_ref().unwrap().source,
         SecretsStoreSource::Default
@@ -89,7 +89,7 @@ fn doctor_reports_chosen_secrets_store_for_all_four_sources() {
     // 2. Host: host store exists, workspace does not.
     std::fs::create_dir_all(host.parent().unwrap()).unwrap();
     brokkr_protocol::secret::store_set(&host, "NEARBY_API_KEY", "fake-1461-value").unwrap();
-    let defaults = DoctorDefaults::of_in(root.clone(), None, Some(host.clone()));
+    let defaults = DoctorDefaults::of_in(root.clone(), None, Ok(host.clone()));
     assert_eq!(
         defaults.secrets.as_ref().unwrap().source,
         SecretsStoreSource::Host
@@ -110,7 +110,7 @@ fn doctor_reports_chosen_secrets_store_for_all_four_sources() {
 
     // 3. Workspace: workspace store exists too -> wins whole over host.
     brokkr_protocol::secret::store_set(&workspace, "PARTNER_API_KEY", "fake-1461-value").unwrap();
-    let defaults = DoctorDefaults::of_in(root.clone(), None, Some(host.clone()));
+    let defaults = DoctorDefaults::of_in(root.clone(), None, Ok(host.clone()));
     assert_eq!(
         defaults.secrets.as_ref().unwrap().source,
         SecretsStoreSource::Workspace
@@ -131,7 +131,7 @@ fn doctor_reports_chosen_secrets_store_for_all_four_sources() {
 
     // 4. Flag: --secrets-file wins over both.
     brokkr_protocol::secret::store_set(&flag, "NEARBY_API_KEY", "fake-1461-value").unwrap();
-    let defaults = DoctorDefaults::of_in(root.clone(), Some(flag.clone()), Some(host));
+    let defaults = DoctorDefaults::of_in(root.clone(), Some(flag.clone()), Ok(host));
     assert_eq!(
         defaults.secrets.as_ref().unwrap().source,
         SecretsStoreSource::Flag
