@@ -321,4 +321,12 @@ fn doctor_reports_unbound_route_state() {
         !no_bundle_render.contains("fake-1461-value"),
         "{no_bundle_render}"
     );
+
+    let broken_bundle_render =
+        render_report(&adapters, &store, Seats::BundleDidNotCompile, |_| false);
+    assert!(
+        broken_bundle_render.contains("ok       credential partner: 'PARTNER_API_KEY' is unbound")
+            && broken_bundle_render.contains("bundle did not compile; seat declarations unchecked"),
+        "{broken_bundle_render}"
+    );
 }
