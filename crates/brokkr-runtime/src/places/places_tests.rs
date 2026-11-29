@@ -922,3 +922,117 @@ fn store_in_run_local_classifies_default_run_local_and_external_stores() {
         rl,
     ));
 }
+
+/// #1461 L6: every arm of the single store-entry classifier
+/// (`classify_store_entry` / `classify_store_entry_with`): absent, regular
+/// file, `symlink_metadata` error, symlink to file, dangling symlink,
+/// `read_link` failure after `symlink_metadata` succeeded (never collapses to
+/// `DanglingLink { target: "" }`), and symlink loop (`metadata` non-NotFound
+/// error).
+#[test]
+fn classify_store_entry_covers_every_arm_including_failed_read_link() {
+    use super::secrets::{classify_store_entry, classify_store_entry_with};
+    use super::SecretsStoreError;
+    use std::io::ErrorKind;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. NotFound -> Ok(None)
+    assert!(classify_store_entry(&dir.path().join("absent.env"))
+        .unwrap()
+        .is_none());
+
+    // 2. Non-symlink regular file -> Ok(Some(meta))
+    let regular = dir.path().join("regular.env");
+    std::fs::write(
+        &regular, "K=v
+",
+    )
+    .unwrap();
+    let meta = classify_store_entry(&regular).unwrap().expect("some meta");
+    assert!(meta.file_type().is_file());
+
+    // 3. symlink_metadata non-NotFound error (mode-000 parent) -> Probe(PermissionDenied)
+    let shut = dir.path().join("shut");
+    std::fs::create_dir(&shut).unwrap();
+    let blocked = shut.join("secrets.env");
+    std::fs::write(
+        &blocked, "K=v
+",
+    )
+    .unwrap();
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let premise = std::fs::symlink_metadata(&blocked);
+    let probe_err = classify_store_entry(&blocked);
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        matches!(&premise, Err(err) if err.kind() == ErrorKind::PermissionDenied),
+        "planted mode-000 directory '{}' did not refuse this process ({premise:?});          refusing to pass untested (are tests running as root?)",
+        shut.display()
+    );
+    assert!(
+        matches!(
+            probe_err,
+            Err(SecretsStoreError::Probe { ref path, kind: ErrorKind::PermissionDenied, .. })
+                if *path == blocked
+        ),
+        "unexpected error for mode-000 parent: {probe_err:?}"
+    );
+
+    // 4. Symlink to existing file -> Ok(Some(target_meta))
+    let good_link = dir.path().join("good-link.env");
+    std::os::unix::fs::symlink(&regular, &good_link).unwrap();
+    let target_meta = classify_store_entry(&good_link)
+        .unwrap()
+        .expect("target meta");
+    assert!(target_meta.file_type().is_file());
+
+    // 5. Dangling symlink with successful read_link -> DanglingLink { link, target }
+    let missing_target = dir.path().join("gone.env");
+    let dangling = dir.path().join("dangling.env");
+    std::os::unix::fs::symlink(&missing_target, &dangling).unwrap();
+    let dangling_err = classify_store_entry(&dangling).unwrap_err();
+    assert!(
+        matches!(
+            dangling_err,
+            SecretsStoreError::DanglingLink { ref link, ref target }
+                if *link == dangling && *target == missing_target
+        ),
+        "unexpected error for dangling link: {dangling_err:?}"
+    );
+
+    // 6. Dangling symlink where read_link fails after symlink_metadata
+    // succeeded -> Probe with read_link's io::ErrorKind, never DanglingLink { target: "" }.
+    let rl_err = classify_store_entry_with(&dangling, |_| {
+        Err(std::io::Error::new(
+            ErrorKind::PermissionDenied,
+            "simulated read_link EACCES",
+        ))
+    })
+    .unwrap_err();
+    assert!(
+        matches!(
+            rl_err,
+            SecretsStoreError::Probe { ref path, kind: ErrorKind::PermissionDenied, .. }
+                if *path == dangling
+        ),
+        "failed read_link must refuse with typed Probe cause, not DanglingLink: {rl_err:?}"
+    );
+
+    // 7. Symlink loop (metadata returns non-NotFound error) -> Probe(FilesystemLoop)
+    let loop_a = dir.path().join("loop-a.env");
+    let loop_b = dir.path().join("loop-b.env");
+    std::os::unix::fs::symlink(&loop_b, &loop_a).unwrap();
+    std::os::unix::fs::symlink(&loop_a, &loop_b).unwrap();
+    let loop_err = classify_store_entry(&loop_a).unwrap_err();
+    let expected_loop = std::io::Error::from(rustix::io::Errno::LOOP).kind();
+    assert!(
+        matches!(
+            loop_err,
+            SecretsStoreError::Probe { ref path, kind, .. }
+                if *path == loop_a && kind == expected_loop
+        ),
+        "unexpected error for symlink loop: {loop_err:?}"
+    );
+}
