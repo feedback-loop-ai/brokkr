@@ -474,6 +474,7 @@ fn a_contended_link_leaves_the_entry_for_reconciliation_and_is_never_reclaimed()
         OsString::new(),
         Seams {
             stands: || Ok(()),
+            claims: || true,
             spawn: move |spawn: &Spawn| {
                 record.borrow_mut().push(spawn.run.clone());
                 Ok(Spawned { pid: 3 })
@@ -573,7 +574,7 @@ fn a_stand_that_ends_before_a_spawn_row_leaves_the_link_alone() {
     assert_eq!(count(&store, "spawn"), 0);
     assert_eq!(
         store.queue_entry(claimed.entry).unwrap().state,
-        brokkr_store::EntryState::Claimed { run }
+        brokkr_store::EntryState::Claimed { run, merged: false }
     );
 }
 

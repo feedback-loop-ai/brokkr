@@ -49,8 +49,15 @@ fn single_step(name: &str, candidates: Vec<Candidate>, results: &[&str]) -> Sequ
     )
 }
 
-/// One panel step of `members`.
+/// One panel step of `members`, each of which may report the step's words.
 fn panel_step(name: &str, members: Vec<PanelMember>, results: &[&str]) -> SequenceStep {
+    let law = crate::bundle::MemberLaw::declaring(results);
+    let members = (members.into_iter())
+        .map(|member| PanelMember {
+            law: law.clone(),
+            ..member
+        })
+        .collect();
     step(
         name,
         StepBody::Invocation(Invocation::Panel {
@@ -135,6 +142,12 @@ fn draft_body(dir: &Path, draft: Vec<String>, results: &[&str]) -> SeatBody {
         ),
         publish_step(dir),
     ])
+}
+
+/// [`draft_body`] over [`draft_driver`], answering `drafted` then
+/// `complete`: the draft that refuses once, then succeeds.
+fn drafted_then_complete(dir: &Path) -> SeatBody {
+    draft_body(dir, draft_driver(dir), &["drafted", "complete"])
 }
 
 /// A terminal event that carries neither a wait nor a refusal record.
@@ -300,9 +313,9 @@ fn shared(dir: &Path) -> Vec<String> {
 /// from step 1.
 #[test]
 fn a_single_steps_rate_limit_records_its_site_and_restarts_at_step_one() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
-    let command = draft_driver(dir.path());
-    let body = draft_body(dir.path(), command, &["drafted", "complete"]);
+    let body = drafted_then_complete(dir.path());
     let engine = driven(dir.path(), body, 2);
     single_step_facts(dir.path(), &engine);
     let waits = one_wait(&engine, dir.path());
@@ -347,9 +360,9 @@ fn dialect_and_secret(engine: &mut Engine) -> String {
 /// the probe asks exactly the input the attempt ran.
 #[test]
 fn a_step_probe_carries_the_seats_dialect_prompt_the_attempt_did() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
-    let command = draft_driver(dir.path());
-    let body = draft_body(dir.path(), command, &["drafted", "complete"]);
+    let body = drafted_then_complete(dir.path());
     let mut engine = sequence_engine(dir.path(), body, 2);
     let store = dialect_and_secret(&mut engine);
     engine.drive().unwrap();
@@ -397,7 +410,18 @@ fn refusing_panel_sequence(dir: &Path) -> SeatBody {
 /// retry-after, past the test host's ten-second maximum, followed by
 /// `publish`: the park rows' shared body.
 fn past_maximum_body(dir: &Path) -> SeatBody {
-    let draft = driver(
+    past_maximum_saying(dir, "")
+}
+
+/// A two-attempt sequence engine over [`past_maximum_body`].
+fn past_maximum_engine(dir: &Path) -> Engine {
+    sequence_engine(dir, past_maximum_body(dir), 2)
+}
+
+/// [`past_maximum_body`], its draft driver printing `said` on its stderr
+/// first.
+fn past_maximum_saying(dir: &Path, said: &str) -> SeatBody {
+    let mut draft = driver(
         dir,
         "draft",
         &["refuse"],
@@ -406,6 +430,7 @@ fn past_maximum_body(dir: &Path) -> SeatBody {
         "claude",
         "first",
     );
+    draft[2] = format!("printf '%s' '{said}' >&2; {}", draft[2]);
     draft_body(dir, draft, &["complete"])
 }
 
@@ -415,6 +440,7 @@ fn past_maximum_body(dir: &Path) -> SeatBody {
 /// re-runs from step 1.
 #[test]
 fn a_step_panels_refused_member_records_its_tag_and_probes_its_own_spawn() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let engine = driven(dir.path(), refusing_panel_sequence(dir.path()), 2);
     let waits = one_wait(&engine, dir.path());
@@ -452,6 +478,7 @@ fn a_step_panels_refused_member_records_its_tag_and_probes_its_own_spawn() {
 /// retry runs `draft` again before `review`.
 #[test]
 fn a_later_steps_refusal_restarts_the_sequence_from_step_one() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let draft = driver(
         dir.path(),
@@ -516,6 +543,7 @@ fn a_later_steps_refusal_restarts_the_sequence_from_step_one() {
 /// wait, the run parks, and there is no probe and no retry.
 #[test]
 fn an_indeterminate_step_carries_the_refused_members_wait_and_probes_nothing() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let m = driver(
         dir.path(),
@@ -549,6 +577,7 @@ fn an_indeterminate_step_carries_the_refused_members_wait_and_probes_nothing() {
 /// and no wait: a spawn failure has no report and so no typed refusal.
 #[test]
 fn a_spawn_failure_writes_its_start_failure_site_and_no_wait() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let body = sequence(vec![
         single_step(
@@ -596,6 +625,7 @@ fn dialect_validate_step() -> SequenceStep {
 /// `start_failures` stays empty.
 #[test]
 fn a_dialect_step_writes_no_wait() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let validate = dialect_validate_step();
     let engine = driven(
@@ -614,6 +644,7 @@ fn a_dialect_step_writes_no_wait() {
 /// model step's attempt and its probe share.
 #[test]
 fn a_dialect_steps_input_carries_no_spec_dialect() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let recorded = dir.path().join("validate.input");
     let fake = dir.path().join("record-exec");
@@ -655,9 +686,13 @@ fn a_dialect_steps_input_carries_no_spec_dialect() {
 /// park adjacent, before the cursor could park through the refused record.
 #[test]
 fn the_failed_steps_park_lands_in_the_attempts_own_turn() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let body = past_maximum_body(dir.path());
     let mut engine = sequence_engine(dir.path(), body, 2);
+    // A host that does not read parks the step at its terminal; the stated
+    // reset past the maximum alone is held (decision 0106 ruling 2).
+    invalid_host(dir.path(), &mut engine);
     request_effect(&mut engine);
     engine.drive_once().unwrap();
     let events = engine.store.load(&engine.run_id).unwrap();
@@ -671,7 +706,40 @@ fn the_failed_steps_park_lands_in_the_attempts_own_turn() {
         "the failed arm did not park in its own turn: {events:?}"
     );
     let reason = park_reason(&engine);
-    assert!(reason.contains("past the declared 10s maximum"), "{reason}");
+    assert!(reason.contains("host configuration"), "{reason}");
+}
+
+/// The failed step's tail is told only once its park is journaled too
+/// (#1199): a stalled stderr cannot hold the run between the two.
+#[test]
+fn the_failed_steps_tail_is_told_after_its_park() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let body = past_maximum_saying(dir.path(), "drafting\n");
+    let mut engine = sequence_engine(dir.path(), body, 2);
+    // A host that does not read parks the step at its terminal; the stated
+    // reset past the maximum alone is held (decision 0106 ruling 2).
+    invalid_host(dir.path(), &mut engine);
+    let watch = crate::engine::tests::driver_stderr::Watch::on(dir.path(), &mut engine);
+    request_effect(&mut engine);
+    engine.drive_once().unwrap();
+    let (told, held) = watch.told_and_held();
+    let attempt = attempt_of(&engine);
+    assert_eq!(told, format!("{attempt}: driver stderr: drafting\n"));
+    assert_eq!(
+        &held[held.len() - 2..],
+        [EventType::EffectFailed, EventType::RunParked]
+    );
+}
+
+/// The attempt id of the run's one failed attempt.
+fn attempt_of(engine: &Engine) -> String {
+    let events = engine.store.load(&engine.run_id).unwrap();
+    let failed = events
+        .iter()
+        .find(|e| e.event_type == EventType::EffectFailed)
+        .unwrap();
+    failed.payload["attempt_id"].as_str().unwrap().to_string()
 }
 
 /// The sequence engine `body` whose first wait slice admits a competing
@@ -707,6 +775,7 @@ fn assert_refused_probe(engine: &Engine, dir: &Path, tag: &str) {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_single_steps_refused_probe_admission_parks_before_it_spawns() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let command = draft_driver(dir.path());
     let body = draft_body(dir.path(), command, &["complete"]);
@@ -719,6 +788,7 @@ fn a_single_steps_refused_probe_admission_parks_before_it_spawns() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_step_members_refused_probe_admission_parks_before_it_spawns() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let body = refusing_panel_sequence(dir.path());
     let engine = refused_probe(dir.path(), body);
@@ -729,6 +799,7 @@ fn a_step_members_refused_probe_admission_parks_before_it_spawns() {
 /// `review:m` wait waits the remainder, probes m, and restarts from step 1.
 #[test]
 fn a_resume_waits_the_recorded_remainder_probes_the_member_and_restarts() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let draft = driver(
         dir.path(),
@@ -833,6 +904,7 @@ fn a_resume_waits_the_recorded_remainder_probes_the_member_and_restarts() {
 /// probe asks that same command, with no selected link to derive.
 #[test]
 fn an_inline_single_steps_probe_uses_its_own_command() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let command = draft_driver(dir.path());
     let body = sequence(vec![
@@ -853,34 +925,28 @@ fn an_inline_single_steps_probe_uses_its_own_command() {
     single_step_facts(dir.path(), &engine);
 }
 
-/// A wait whose retry-after is past the host maximum parks the sequence at
-/// its failing step: the failed event carries the refused record, no probe
-/// runs and no retry follows.
+/// A step's stated reset past the host maximum is held, not parked
+/// (decision 0106 ruling 2): the failed event carries the held wait and no
+/// refused record, no probe runs, no retry follows, and the run stays
+/// running.
 #[test]
-fn a_wait_past_the_maximum_parks_the_sequence_without_a_probe() {
+fn a_steps_stated_reset_past_the_maximum_is_held_without_a_probe() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
-    let body = past_maximum_body(dir.path());
-    let mut engine = sequence_engine(dir.path(), body, 2);
+    let mut engine = past_maximum_engine(dir.path());
     engine.drive().unwrap();
     let failed = failed_here(&engine);
     assert_eq!(failed.len(), 1, "{failed:?}");
-    assert_eq!(failed[0].payload["refused"]["site"], "draft");
-    assert_eq!(failed[0].payload["refused"]["cause"], "past-maximum");
-    // 4c2a's panel writer keeps the computable wait beside the record.
-    assert_eq!(waits(&failed[0])[0]["site"], "draft");
+    assert_eq!(failed[0].payload.get("refused"), None);
+    let wait = &waits(&failed[0])[0];
+    assert_eq!(
+        (&wait["site"], &wait["held"], &wait["max_seconds"]),
+        (&json!("draft"), &json!(true), &json!(10))
+    );
     assert_eq!(logs(dir.path(), "draft"), ["attempt:refuse"]);
-    assert_eq!(starts(&engine).len(), 1, "a parked step retried");
-    let reason = park_reason(&engine);
-    assert!(reason.contains("past the declared 10s maximum"), "{reason}");
-    assert!(reason.contains("rate_limit: slow down"), "{reason}");
-    // The sequence's park states the same typed cause a panel's does.
-    let brokkr_core::ProviderLimitRefusal::PastMaximum {
-        route, max_seconds, ..
-    } = refusal_of(park_cause_of(&engine))
-    else {
-        panic!("a step's wait past the maximum parks as past-maximum");
-    };
-    assert_eq!((route.as_str(), max_seconds), ("first", 10));
+    assert_eq!(starts(&engine).len(), 1, "a held step retried");
+    let events = engine.store.load(&engine.run_id).unwrap();
+    assert_eq!(fold(&events).unwrap().run.status(), Status::Running);
 }
 
 /// A rate-limit refusal whose cool-down is not declared writes no wait and
@@ -888,6 +954,7 @@ fn a_wait_past_the_maximum_parks_the_sequence_without_a_probe() {
 /// the attempt retries without a probe.
 #[test]
 fn a_missing_declaration_writes_no_wait_and_retries() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let draft = draft_driver(dir.path());
     let body = draft_body(dir.path(), draft, &["complete"]);
@@ -913,6 +980,7 @@ fn a_missing_declaration_writes_no_wait_and_retries() {
 /// and no probe: only the rate-limited member's site is cooled down.
 #[test]
 fn another_refusal_beside_a_rate_limit_gets_no_wait_and_no_probe() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let m = refusing_m(dir.path());
     let mut n = driver(
@@ -973,6 +1041,7 @@ fn another_refusal_beside_a_rate_limit_gets_no_wait_and_no_probe() {
 /// not step `a`'s member `b:c`: a step name may contain a colon.
 #[test]
 fn a_member_wait_resolves_the_declared_step_and_member_pair() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let c = succeeding(dir.path(), "c");
     let body = sequence(vec![
@@ -997,6 +1066,7 @@ fn a_member_wait_resolves_the_declared_step_and_member_pair() {
         seconds: 1,
         until: base(),
         rounds: 1,
+        held: None,
     };
     let probe = engine
         .probe_member(&events, &state, "effect", "work", &wait, "a:b:c")
@@ -1008,6 +1078,9 @@ fn a_member_wait_resolves_the_declared_step_and_member_pair() {
         }
         crate::engine::cooldown::probe::Probe::Extended(_) => {
             panic!("a:b:c extended a wait instead of answering")
+        }
+        crate::engine::cooldown::probe::Probe::Held => {
+            panic!("a:b:c was held from its route instead of answering")
         }
     }
     assert_eq!(logs(dir.path(), "c"), ["probe"]);
@@ -1058,6 +1131,7 @@ fn a_refused_site_is_a_wait_even_when_its_cleanup_makes_the_step_indeterminate()
 /// declare parks by name before anything spawns.
 #[test]
 fn a_sequence_wait_at_a_form_it_does_not_name_parks_by_name() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let body = sequence(vec![
         single_step("draft", Vec::new(), &["complete"]),
@@ -1077,6 +1151,7 @@ fn a_sequence_wait_at_a_form_it_does_not_name_parks_by_name() {
         seconds: 1,
         until: base(),
         rounds: 1,
+        held: None,
     };
     for (site, expected) in [
         ("unknown", "declares no step"),
@@ -1097,6 +1172,9 @@ fn a_sequence_wait_at_a_form_it_does_not_name_parks_by_name() {
             }
             crate::engine::cooldown::probe::Probe::Extended(_) => {
                 panic!("{site} extended a wait")
+            }
+            crate::engine::cooldown::probe::Probe::Held => {
+                panic!("{site} was held from its route")
             }
         }
     }

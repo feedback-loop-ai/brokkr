@@ -7,7 +7,7 @@
 use serde_json::{json, Value};
 
 use super::super::discovery::capabilities_contract;
-use super::super::{render_prompt, AdapterKind};
+use super::super::{render_prompt, AdapterKind, Row};
 use super::{codex_notice, contract, input, BOXED, CONTRACT, DISCOVERY};
 
 /// The capability contract for a seat holding `library-docs`'s two tools.
@@ -181,6 +181,33 @@ fn a_carrier_that_is_not_the_engines_supplies_no_guidance() {
     }
 }
 
+#[test]
+fn start_capability_selection_and_its_servers_are_objects() {
+    let carrier = named(json!("tool_search"));
+    let seat = boxed(json!({"capability_servers": carrier}));
+    assert_eq!(
+        capabilities_contract(&seat),
+        format!("{HELD}{SERVED}{LOAD}")
+    );
+
+    let server = &carrier["servers"][0];
+    for (path, array) in [
+        ("", json!([carrier["servers"], carrier["discovery_tool"]])),
+        (
+            "/servers/0",
+            json!([server["server"], server["capability"], server["tools"]]),
+        ),
+    ] {
+        let mut malformed = seat.clone();
+        *malformed["capability_servers"].pointer_mut(path).unwrap() = array;
+        assert_eq!(
+            capabilities_contract(&malformed),
+            HELD,
+            "record at {path:?}"
+        );
+    }
+}
+
 /// The guidance names each tool exactly as a call to it is observed: the
 /// name `capability_calls` shows for a Claude call to that server's tool,
 /// and reads back as that server and tool, so the name's two homes cannot
@@ -208,7 +235,10 @@ fn the_guidance_names_a_tool_as_its_observed_call_shows_it() {
         shown("fetch")
     );
     assert_eq!(capabilities_contract(&seat), format!("{HELD}{guidance}"));
-    let read = Observation::claude(&json!({"id": "toolu_1", "name": shown("lookup")}));
+    let read = Observation::claude(&Row::new(
+        &json!({"id": "toolu_1", "name": shown("lookup")}),
+        &[],
+    ));
     assert_eq!(read.tool, mcp("lookup"));
 }
 

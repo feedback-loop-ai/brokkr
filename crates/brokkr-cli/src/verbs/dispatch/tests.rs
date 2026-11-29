@@ -1,9 +1,9 @@
-//! `brokkr dispatch` (decision 0110 rulings 3, 4 and 6) in the process:
-//! no dispatch without `--once` yet, the bound's command, the holder's
-//! readout that writes nothing, a pass that holds the journal's lock, a
-//! driver's spawn refused by its log, its entry or its directory, and the
-//! session a driver leads. The built binary's passes are `it`'s
-//! `dispatch` tests.
+//! `brokkr queue dispatch` (decision 0110 rulings 3 to 6) in the process: the
+//! standing loop's interval, its sleep and its reaping, the bound's
+//! command, the holder's readout that writes nothing, a pass that holds
+//! the journal's lock, a driver's spawn refused by its log, its entry or
+//! its directory, and the session a driver leads. The built binary's
+//! passes and its standing loop are `it`'s `dispatch` tests.
 
 use std::num::NonZeroU32;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use crate::{Cli, Cmd, GroupedCmd};
 
 /// `brokkr` given `argv`, as its dispatch command.
 fn parsed(argv: &[&str]) -> DispatchArgs {
-    let argv = [&["brokkr", "dispatch"], argv].concat();
+    let argv = [&["brokkr", "queue", "dispatch"], argv].concat();
     let Cmd::Grouped(GroupedCmd::Dispatch(args)) = Cli::try_parse_from(argv).unwrap().command
     else {
         panic!("parsed as a dispatch command")
@@ -26,7 +26,7 @@ fn parsed(argv: &[&str]) -> DispatchArgs {
     args
 }
 
-/// Run `brokkr dispatch` given `argv` in `dir`: its exit and its lines.
+/// Run `brokkr queue dispatch` given `argv` in `dir`: its exit and its lines.
 fn ran(dir: &Path, argv: &[&str]) -> (ExitCode, String) {
     let mut out = Vec::new();
     let exit = dispatch(dir, parsed(argv), &mut out).unwrap();
@@ -102,28 +102,256 @@ pub(super) fn one_claim(payload: &str) -> OneClaim {
     }
 }
 
+/// Ruling 5: `--every` takes 5 to 3600 seconds, 60 by default, and
+/// never beside `--once`.
 #[test]
-fn a_dispatch_without_once_is_refused_until_the_standing_loop_is_built() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("forge.db");
-    let refused = dispatch(
-        dir.path(),
-        parsed(&["--db", db.to_str().unwrap()]),
-        &mut Vec::new(),
-    )
-    .unwrap_err();
-    assert_eq!(
-        refused.to_string(),
-        "dispatch: the standing loop is not built yet (decision 0110 slice 6c); pass --once to \
-         run one pass"
+fn every_is_five_to_3600_seconds_sixty_by_default_and_refused_with_once() {
+    assert_eq!(parsed(&[]).every, 60);
+    assert_eq!((parsed(&["--every", "5"]).every), 5);
+    assert_eq!((parsed(&["--every", "3600"]).every), 3600);
+    for (argv, kind) in [
+        (
+            &["--every", "4"][..],
+            clap::error::ErrorKind::ValueValidation,
+        ),
+        (
+            &["--every", "3601"],
+            clap::error::ErrorKind::ValueValidation,
+        ),
+        (
+            &["--every", "5", "--once"],
+            clap::error::ErrorKind::ArgumentConflict,
+        ),
+    ] {
+        let argv = [&["brokkr", "queue", "dispatch"], argv].concat();
+        let refused = Cli::try_parse_from(&argv).err().expect("refused");
+        assert_eq!(refused.kind(), kind, "{argv:?}");
+    }
+}
+
+/// Ask `stop` as its signal handlers do: the flag, then a byte to `waker`.
+fn ask(stop: &AtomicBool, mut waker: &UnixStream) {
+    stop.store(true, Ordering::SeqCst);
+    waker.write_all(&[0]).unwrap();
+}
+
+/// The standing loop's sleep with no signal: the whole of its rest, and
+/// not less, and none at all once a stop is asked. Removal control: the
+/// nap returning before its first wait fails it.
+#[test]
+fn a_nap_with_no_signal_sleeps_its_whole_rest() {
+    let (stop, _waker) = Stop::unasked().unwrap();
+    let rest = Duration::from_millis(300);
+    let began = Instant::now();
+    nap(&stop, rest);
+    let slept = began.elapsed();
+    assert!(
+        slept >= rest && slept < rest + Duration::from_secs(2),
+        "{slept:?}"
     );
-    assert!(!db.exists(), "nothing was opened");
+
+    let (stop, waker) = Stop::unasked().unwrap();
+    ask(&stop.asked, &waker);
+    let began = Instant::now();
+    nap(&stop, Duration::from_secs(60));
+    assert!(began.elapsed() < Duration::from_millis(500), "woke at once");
+}
+
+/// Decision 0110 ruling 5: a stop asked while the loop sleeps a long rest
+/// wakes it as the signal's byte lands, not at the rest's end or a beat's.
+/// The nap's wait is [`nap`]'s own, which first tells the asker it is
+/// waiting, so the stop is asked once the flag has been read clear and
+/// only the byte can end the wait. The asker and the timer share one
+/// origin, taken before either starts, and the asker says when it asked,
+/// so a busy host cannot order them the wrong way round. Removal control
+/// (ii), the nap pausing its whole rest with the wait ignored, fails it
+/// after the rest's 60 s.
+#[test]
+fn a_stop_asked_mid_nap_wakes_it_promptly() {
+    let (stop, waker) = Stop::unasked().unwrap();
+    let asks = Arc::clone(&stop.asked);
+    let (entered, waiting) = std::sync::mpsc::channel();
+    let began = Instant::now();
+    let asker = std::thread::spawn(move || {
+        waiting.recv_timeout(Duration::from_secs(30)).unwrap();
+        let asking = began.elapsed();
+        ask(&asks, &waker);
+        asking
+    });
+    nap_with(
+        Duration::from_secs(60),
+        &|| stop.asked(),
+        &mut Instant::now,
+        &mut |left| {
+            // Only the first wait has an asker to tell.
+            let _ = entered.send(());
+            ready(&stop.woken, PollFlags::IN, left)
+        },
+        &mut std::thread::sleep,
+    );
+    let slept = began.elapsed();
+    let asking = asker.join().unwrap();
+    assert!(
+        slept >= asking && slept < asking + Duration::from_millis(500),
+        "woke {slept:?} after the origin, the stop asked at {asking:?}"
+    );
+}
+
+/// What one [`nap_with`] asked of its clock-driven seams: the time left
+/// each wait was given, and each pause.
+#[derive(Debug, Default, PartialEq)]
+struct Napped {
+    waits: Vec<Duration>,
+    pauses: Vec<Duration>,
+}
+
+/// [`nap_with`] of `rest` on a clock that only its seams move: each wait
+/// takes its next answer from `answers`, moving the clock by the answer's
+/// time (or the whole time left, for `None`), and each pause moves it by
+/// what it paused. Returns what the nap asked and the clock's travel.
+fn napped(
+    rest: Duration,
+    mut answers: Vec<(Option<Duration>, std::io::Result<bool>)>,
+) -> (Napped, Duration) {
+    let origin = Instant::now();
+    let clock = std::cell::Cell::new(origin);
+    let napped = RefCell::new(Napped::default());
+    answers.reverse();
+    nap_with(
+        rest,
+        &|| false,
+        &mut || clock.get(),
+        &mut |left| {
+            napped.borrow_mut().waits.push(left);
+            let (took, answer) = answers.pop().expect("no more waits than answers");
+            clock.set(clock.get() + took.unwrap_or(left));
+            answer
+        },
+        &mut |pause| {
+            napped.borrow_mut().pauses.push(pause);
+            clock.set(clock.get() + pause);
+        },
+    );
+    (napped.into_inner(), clock.get() - origin)
+}
+
+/// The sleep's retries: a wait that ends early with no byte, as a signal's
+/// EINTR does, waits again for the time left and not the whole rest; a
+/// wait that fails pauses at most [`UNWAITABLE`] of what is left and waits
+/// again; the nap ends when the rest has run out, and not before. A wait
+/// that finds the byte ends it at once. Removal controls: one poll and no
+/// retry, a retry given the whole rest, and a failed wait ending the nap,
+/// each fail it.
+#[test]
+fn a_nap_woken_early_or_refused_waits_again_for_the_time_left() {
+    let s = Duration::from_secs;
+    let unwaitable = std::io::Error::other("poll refused");
+    // `ready` answers a poll a signal interrupted as no byte.
+    let answers = vec![
+        (Some(s(3)), Ok(false)),
+        (Some(s(2)), Err(unwaitable)),
+        (None, Ok(false)),
+    ];
+    let expected = Napped {
+        waits: vec![s(10), s(7), s(4)],
+        pauses: vec![UNWAITABLE],
+    };
+    assert_eq!(napped(s(10), answers), (expected, s(10)));
+
+    let answers = vec![(Some(s(3)), Ok(false)), (Some(s(1)), Ok(true))];
+    let expected = Napped {
+        waits: vec![s(10), s(7)],
+        pauses: vec![],
+    };
+    assert_eq!(napped(s(10), answers), (expected, s(4)));
+}
+
+/// A child that runs `script` in a shell.
+fn child(script: &str) -> Child {
+    Command::new("sh").args(["-c", script]).spawn().unwrap()
+}
+
+/// Ruling 5: reaping takes out each driver that exited, without waiting on
+/// one still running, which stays for the next tick.
+#[test]
+fn reaping_takes_each_exited_driver_and_keeps_one_still_running() {
+    let mut exited = child("exit 3");
+    let pid = exited.id();
+    let running = child("sleep 30");
+    let kept = running.id();
+    exited.wait().unwrap();
+    // A waited child's status is cached on its handle, which `try_wait`
+    // reads back, so the reap does not race the exit.
+    let OneClaim { claim, .. } = one_claim("{}");
+    let mut drivers = Drivers::new();
+    drivers.insert(pid, ("run-done".into(), claim, exited));
+    drivers.insert(kept, ("run-on".into(), claim, running));
+    let reaped = reaped(&mut drivers);
+    let [Exited {
+        run,
+        claim: handed,
+        pid: at,
+        exit: Ok(exit),
+    }] = reaped.as_slice()
+    else {
+        panic!("{reaped:?}");
+    };
+    assert_eq!(
+        (run.as_str(), *handed, *at, exit.code()),
+        ("run-done", claim, pid, Some(3))
+    );
+    assert_eq!(drivers.keys().copied().collect::<Vec<_>>(), [kept]);
+    let (.., mut running) = drivers.remove(&kept).unwrap();
+    running.kill().unwrap();
+    running.wait().unwrap();
+}
+
+/// Ruling 5: a driver whose handle cannot say how it exited, here because
+/// it was waited on behind the handle's back, as the system does when
+/// SIGCHLD is inherited ignored, is reaped with why rather than kept as
+/// running for ever.
+#[test]
+fn a_driver_whose_handle_does_not_read_is_reaped_with_why() {
+    let exited = child("exit 0");
+    let pid = exited.id();
+    let waited = rustix::process::Pid::from_raw(pid as i32);
+    rustix::process::waitpid(waited, rustix::process::WaitOptions::empty()).unwrap();
+    let OneClaim { claim, .. } = one_claim("{}");
+    let mut drivers = Drivers::new();
+    drivers.insert(pid, ("run-gone".into(), claim, exited));
+    let reaped = reaped(&mut drivers);
+    let [Exited {
+        run,
+        pid: at,
+        exit: Err(error),
+        ..
+    }] = reaped.as_slice()
+    else {
+        panic!("{reaped:?}");
+    };
+    assert_eq!(
+        (run.as_str(), *at, error.raw_os_error()),
+        (
+            "run-gone",
+            pid,
+            Some(rustix::io::Errno::CHILD.raw_os_error())
+        )
+    );
+    assert!(drivers.is_empty());
 }
 
 #[test]
 fn set_bound_refuses_zero_and_what_is_not_a_whole_number() {
     for bound in ["0", "x", "1.5", "4294967296"] {
-        let argv = ["brokkr", "dispatch", "set-bound", bound, "--reason", "r"];
+        let argv = [
+            "brokkr",
+            "queue",
+            "dispatch",
+            "set-bound",
+            bound,
+            "--reason",
+            "r",
+        ];
         let refused = Cli::try_parse_from(argv).err().expect("refused");
         assert_eq!(
             refused.kind(),
@@ -156,9 +384,11 @@ fn set_bound_two_governs_the_next_pass() {
         file: &absent,
         temp: dir.path(),
         free: &|_: &Path| Ok(1 << 40),
+        machine: None,
     };
     let seams = Seams {
         stands: || Ok(()),
+        claims: || true,
         spawn: |_: &Spawn| Ok(Spawned { pid: 1 }),
     };
     let passed = dispatch::pass_in(&mut store, &held, &host, OsString::new(), seams, None).unwrap();
@@ -182,7 +412,7 @@ fn digest(db: &Path) -> String {
     brokkr_core::canonical::sha256_bytes(&std::fs::read(db).unwrap())
 }
 
-/// `brokkr dispatch status` of `db`, run in `dir`, which leaves the
+/// `brokkr queue dispatch status` of `db`, run in `dir`, which leaves the
 /// journal's bytes as they were.
 fn status_of(dir: &Path, db: &Path) -> String {
     let before = digest(db);
@@ -310,7 +540,7 @@ fn dispatch_once_reaps_the_invoking_workspaces_keyed_session() {
 }
 
 /// A driver handed `claim`'s run `run-1` under `journal`.
-fn spawn_of(claim: Claim) -> Spawn {
+pub(super) fn spawn_of(claim: Claim) -> Spawn {
     Spawn {
         entry: claim.parts().0,
         claim,
@@ -367,15 +597,15 @@ fn a_drivers_argv_names_the_journal_entry_and_claim() {
     let OneClaim { db, claim, .. } = one_claim("{}");
     let (entry, seq) = claim.parts();
     let argv = drive_args(&db, &spawn_of(claim));
+    let mut journal = OsString::from("--db=");
+    journal.push(&db);
     let expected: Vec<OsString> = [
+        "queue".into(),
         "dispatch".into(),
         "drive".into(),
-        "--db".into(),
-        db.clone().into_os_string(),
-        "--entry".into(),
-        entry.to_string().into(),
-        "--claim".into(),
-        seq.to_string().into(),
+        format!("--entry={entry}").into(),
+        format!("--claim={seq}").into(),
+        journal,
     ]
     .into();
     assert_eq!(argv, expected);

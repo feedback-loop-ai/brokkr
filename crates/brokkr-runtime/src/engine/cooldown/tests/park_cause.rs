@@ -8,6 +8,25 @@ use brokkr_core::{ParkCause, ProviderLimitRefusal};
 use super::park_cause_of as cause_of;
 use super::*;
 
+#[test]
+fn a_round_with_no_end_names_where_its_length_stands_against_the_maximum() {
+    for (seconds, side) in [(2, "within"), (3, "past")] {
+        let error = super::super::CooldownError::RoundNoEnd {
+            provider: "claude".into(),
+            route: "first".into(),
+            seconds,
+            max_seconds: 2,
+        };
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "the cool-down probe for claude/first was refused again with a wait of {seconds}s, \
+                 {side} the declared 2s maximum, whose end the journal cannot spell"
+            )
+        );
+    }
+}
+
 /// A probe that spawned a process and ended with no answer may have run, so
 /// a budget retry as a new effect would evade the original wait and probe:
 /// the cause is `infrastructure`, never retryable (rulings 1 and 4). Before
@@ -15,6 +34,7 @@ use super::*;
 /// to a policy or engine refusal, not to an indeterminate end.
 #[test]
 fn a_cleanly_settled_unanswered_probe_park_is_not_retryable() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let script = "read -r hello\n\
          printf '%s\\n' '{\"proto\":\"forge-driver/v1\",\"msg_id\":\"cap\",\"type\":\"capabilities\",\"driver\":\"test\",\"version\":\"1\",\"supports\":[]}'\n\
@@ -41,6 +61,7 @@ fn a_cleanly_settled_unanswered_probe_park_is_not_retryable() {
 
 #[test]
 fn a_probe_that_hangs_or_errors_is_infrastructure_and_keeps_the_drivers_words_out_of_the_cause() {
+    own_engine!();
     for (probed, words) in [
         (Probed::Hang, None),
         (Probed::Error, Some("probe exploded")),
@@ -96,6 +117,7 @@ fn a_resume_past_the_recorded_maximum_parks_as_a_provider_limit() {
 /// next round, parks the same way: a typed refusal beside the reason.
 #[test]
 fn an_accumulated_episode_past_the_maximum_parks_as_a_provider_limit() {
+    own_engine!();
     let (dir, mut engine, _now) = seated!(&["refuse", "succeed"], Probed::Refuse, None, 3);
     engine.cooldown.host = Some(host(dir.path(), 30, 100));
     engine.drive().unwrap();
@@ -127,6 +149,7 @@ fn an_accumulated_episode_past_the_maximum_parks_as_a_provider_limit() {
 /// the engine's own sentence, built from the typed refusal.
 #[test]
 fn a_provider_limit_cause_never_copies_the_providers_words() {
+    own_engine!();
     const MARKER: &str = "MARKER-the-providers-own-words";
     let dir = tempfile::tempdir().unwrap();
     let mut engine = started(dir.path(), single_body(vec!["unused".into()]), work(2));
@@ -152,9 +175,10 @@ fn a_provider_limit_cause_never_copies_the_providers_words() {
     };
     assert!(!detail.contains(MARKER), "{detail}");
 
-    // The same through a park the run wrote: a wait past the maximum.
-    let (dir, mut engine, _now) = seated!(&["refuse"], Probed::Answer, Some(5), 2);
-    engine.cooldown.host = Some(host(dir.path(), 1, 2));
+    // The same through a park the run wrote: a computed wait past the
+    // maximum (a stated reset past it is held, decision 0106 ruling 2).
+    let (dir, mut engine, _now) = seated!(&["refuse", "refuse"], Probed::Answer, None, 3);
+    engine.cooldown.host = Some(host(dir.path(), 2, 3));
     engine.drive().unwrap();
     assert!(park_reason(&engine).contains("rate_limit: slow down"));
     let ParkCause::ProviderLimit {

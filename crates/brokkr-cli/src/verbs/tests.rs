@@ -1,5 +1,5 @@
 //! #362 found seven verbs that took `--run` literally, and decision
-//! 0015's proposed 2026-09-28 addendum gives every `--run` its selector.
+//! 0015's accepted 2026-09-28 addendum gives every `--run` its selector.
 //! One test per verb pins that each now asks `selector::resolve_run`: a
 //! verb that resolves names the run `latest` stands for, and on a journal
 //! holding no run at all it answers with the resolver's own refusal,
@@ -127,7 +127,7 @@ fn conclude_resolves_latest_to_the_run_it_stops_and_refuses_an_empty_run() {
     assert_eq!(fold(&events()).unwrap().run.status(), Status::Stopped);
 }
 
-/// `brokkr operator <command> --run latest` on `journal`, with no
+/// `brokkr runs operator <command> --run latest` on `journal`, with no
 /// supersede-only argument, and the cause a stop names.
 fn operator(command: &str, journal: JournalArgs) -> OperatorArgs {
     OperatorArgs {

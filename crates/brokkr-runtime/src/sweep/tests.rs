@@ -10,6 +10,7 @@
 #[path = "../../../../tests/support/env_guard.rs"]
 mod env_guard;
 mod gone;
+mod reaped;
 mod rooted;
 
 use std::ffi::OsString;
@@ -31,6 +32,7 @@ use env_guard::EnvGuard;
 use super::*;
 use crate::engine::{Cause, Named};
 use crate::envelope_builder::EnvelopeBuilder;
+use crate::reaped::exited_pid;
 
 const RUN: &str = "run-sweep";
 const RUN2: &str = "run-sweep-two";
@@ -986,6 +988,35 @@ fn the_dispatchers_sweep_keeps_a_tree_in_a_rejected_session_root_as_its_temporar
     assert_eq!(fixture.store.tree_sweeps().unwrap(), vec![]);
 }
 
+/// F3 of #430's 5c2 reviews: a dry run names the lockless hands tree a
+/// pass keeps, with the pass's own words, and neither removes it.
+#[test]
+fn a_dry_run_and_a_pass_name_a_kept_lockless_hands_tree_alike() {
+    let mut fixture = Fixture::new();
+    let tree = hands_tree(&fixture.tmp, exited_pid(), "lockless");
+    let line = format!(
+        "sweep: kept {}: its lock cannot be probed: it holds no lock file; trees from before \
+         #415 are no longer reaped (0.13.0)\n",
+        tree.display()
+    );
+
+    let planned = plan(&fixture.store, None).unwrap();
+
+    assert!(tree.exists());
+    assert_eq!(
+        planned.lines_with(safe, true),
+        format!("{line}sweep: would free 0 bytes\n")
+    );
+    let (swept, _) = pass_one(&mut fixture.store);
+    assert!(tree.exists());
+    assert_eq!(swept.kept(), planned.kept());
+    assert_eq!(
+        swept.lines_with(safe, false),
+        format!("{line}sweep: freed 0 bytes\n")
+    );
+    assert_eq!(fixture.store.tree_sweeps().unwrap(), vec![]);
+}
+
 #[test]
 fn a_dry_run_lists_what_a_pass_would_remove_without_removing_it() {
     let mut fixture = Fixture::new();
@@ -1327,15 +1358,48 @@ fn a_hands_listing_whose_count_refuses_is_reported() {
     );
 }
 
+/// F4 of #430's 5c2 reviews: a walk refusal's line carries
+/// `TreeError::cause`'s own words, the one home brokkr-protocol keeps,
+/// and names no path the refusal carries. The line is compared with
+/// `error.cause()` before the words are pinned, so a restatement in sweep
+/// fails here as soon as the one home's words move.
 #[test]
-fn a_foreign_removal_cause_names_no_path() {
+fn a_walk_refusals_line_is_the_trees_own_cause() {
+    let io = TreeError::Io {
+        path: PathBuf::from("/tree/sealed"),
+        cause: std::io::Error::from_raw_os_error(13),
+    };
     let foreign = TreeError::Foreign {
         path: PathBuf::from("/tree/mounted"),
         device: 2,
         tree: 1,
     };
+    let words = (io.cause(), foreign.cause());
+    let mut swept = Swept::default();
+    let listed = |tree: &str, error| Listed {
+        tree: PathBuf::from(tree),
+        count: Err(error),
+    };
+    plan_hands_with(
+        [
+            listed("/tmp/brokkr-hands-io", io),
+            listed("/tmp/brokkr-hands-foreign", foreign),
+        ]
+        .into_iter(),
+        &mut swept,
+    );
+
     assert_eq!(
-        cause(&foreign),
+        swept.lines_with(safe, true),
+        format!(
+            "sweep: could not remove /tmp/brokkr-hands-io: {}\nsweep: could not remove \
+             /tmp/brokkr-hands-foreign: {}\nsweep: would free 0 bytes\n",
+            words.0, words.1
+        )
+    );
+    assert_eq!(words.0, "Permission denied (os error 13)");
+    assert_eq!(
+        words.1,
         "is on another filesystem (device 2, not 1); a tree is removed on its own filesystem"
     );
 }
@@ -1698,6 +1762,7 @@ fn every_kept_reason_has_words() {
         KeptReason::Shape(ShapeReason::ForeignFilesystem),
         KeptReason::RunCannotBeRead,
         KeptReason::RunDoesNotFold,
+        KeptReason::OperatorPayloadUnread,
         KeptReason::Tmpdir(TmpdirReason::Relative),
         KeptReason::Tmpdir(TmpdirReason::NotUtf8),
         KeptReason::Held(HeldReason::RunNotEnded),
@@ -1788,14 +1853,6 @@ fn hands_tree(tmp: &Path, pid: u32, label: &str) -> PathBuf {
     std::fs::create_dir_all(tree.join("session")).unwrap();
     std::fs::write(tree.join("session").join("data"), b"x").unwrap();
     tree
-}
-
-/// A pid the kernel has reaped: a child that ran to completion.
-fn exited_pid() -> u32 {
-    let mut child = Command::new("true").spawn().unwrap();
-    let pid = child.id();
-    assert!(child.wait().unwrap().success());
-    pid
 }
 
 /// A safe renderer for the lines: the CLI's own strips controls and the

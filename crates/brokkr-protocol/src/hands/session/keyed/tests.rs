@@ -153,7 +153,10 @@ fn a_keyed_reap_walks_to_its_root_and_follows_no_link() {
     homed(&root);
     let keyed = Keyed::of(&root.join("home"), &root.join("state"));
     assert_eq!(reap_keyed(&keyed), super::super::Reaped::default());
-    assert_eq!(list_reapable_keyed(&keyed), []);
+    assert_eq!(
+        list_reapable_keyed(&keyed),
+        super::super::Listing::default()
+    );
     assert!(!root.join("home/.local").exists(), "nothing is made");
     let elsewhere = root.join("elsewhere");
     let key = elsewhere.join(keyed.key().as_str());
@@ -180,7 +183,8 @@ fn a_keyed_reap_walks_to_its_root_and_follows_no_link() {
     let sessions = keyed.path().join("hands");
     assert_eq!((path, kept), (&sessions, &why));
     let listed = list_reapable_keyed(&keyed);
-    let [found] = listed.as_slice() else {
+    assert_eq!(listed.kept().count(), 0);
+    let [found] = listed.reapable.as_slice() else {
         panic!("expected one refused listing: {listed:?}")
     };
     let Err(TreeError::Io { path, cause }) = &found.count else {

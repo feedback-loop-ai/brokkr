@@ -119,8 +119,8 @@ fn toggle_parts(tui: &Tui, third: &str, columns: &[(FleetColumn, u16)]) -> Vec<P
 fn in_place(tui: &Tui, views: &Views) -> Option<&'static str> {
     let row = selected_run(tui, views)?;
     match (row.verdict.standing, opened(tui, row)) {
-        (Standing::Running, true) => Some("← fold"),
-        (Standing::Running, false) => Some("→ expand"),
+        (Standing::Running | Standing::Waiting, true) => Some("← fold"),
+        (Standing::Running | Standing::Waiting, false) => Some("→ expand"),
         (
             Standing::Quarantined
             | Standing::Parked
@@ -253,9 +253,9 @@ pub(super) fn status_line(tui: &Tui) -> String {
 }
 
 pub(super) const HELP: [&str; 15] = [
-    "brokkr tui — a read-only console over the same models as",
-    "brokkr inspect, brokkr watch and brokkr ui. It issues no",
-    "operator commands and writes nothing to the journal.",
+    "brokkr tui — a read-only console, the same models as brokkr",
+    "runs inspect, brokkr watch and brokkr system ui. It issues",
+    "no operator commands and writes nothing to the journal.",
     "",
     "↑ ↓ j k     move          Enter   descend / scope",
     "← →         the graph rail        ↑ ↓ its lanes",

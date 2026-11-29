@@ -1,13 +1,18 @@
 mod attempt_correlation;
+pub(in crate::engine) mod driver_stderr;
 mod early_ending;
 mod entry;
 mod park_cause;
+mod supersede;
 use super::boundary_tests::sealed_tests::{boxed, boxed_a, REACH_ARG};
 use super::conclude_tests::invariant;
 use super::sequence::{dialect_attempt_outcome, expand_dialect_argv, nearest_change, SequenceAt};
+use super::verdict::covered_tests::{
+    enter_review, enter_review_at, review_inputs, reviewing, reviewing_on,
+};
 use super::*;
 use crate::agents::HarnessHands;
-use crate::bundle::{Limits, Seat};
+use crate::bundle::{Limits, MemberLaw, MemberVerdict, PanelJoin, Seat};
 use crate::dispatch_fixture::dispatch_envelope;
 use crate::engine::dispatch::deadline::{AttemptBound, Deadline};
 use crate::envelope_builder::EnvelopeBuilder;
@@ -16,12 +21,35 @@ use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::decision::{Decision, PhaseResult, ReviewedHeads};
 use brokkr_core::{fold::Status, policy::Machine};
 use entry::fixture_seat;
+use panel::Stamped;
+pub(in crate::engine) use supersede::published_args;
 // A test whose sites get real hands plays in an engine of its own (#403),
 // so no other test's orphan reads as a stray of its attempt.
 pub(super) use brokkr_protocol::process::in_its_own_engine;
 use brokkr_protocol::{Body, Message, ResultStatus};
 use brokkr_store::StoreError;
 use std::collections::BTreeMap;
+
+/// Re-execute the test alone before it can launch a driver. The nested
+/// item's type name includes the test function; libtest drops the crate
+/// prefix and ends at the test function itself.
+macro_rules! own_engine {
+    () => {
+        if !$crate::engine::tests::in_its_own_engine($crate::engine::tests::own_engine!(path)) {
+            return;
+        }
+    };
+    (path) => {{
+        fn test_marker() {}
+        std::any::type_name_of_val(&test_marker)
+            .strip_prefix(concat!(env!("CARGO_CRATE_NAME"), "::"))
+            .unwrap()
+            .strip_suffix("::test_marker")
+            .unwrap()
+    }};
+}
+
+pub(super) use own_engine;
 
 fn machine() -> Machine {
     Machine::from_table(&json!({
@@ -169,6 +197,7 @@ pub(super) fn bundle(dir: &Path, body: SeatBody) -> Bundle {
     }
     Bundle {
         dialect_prompts: Default::default(),
+        declared_kinds: Default::default(),
         name: "test".into(),
         description: String::new(),
         cost: String::new(),
@@ -680,46 +709,41 @@ fn a_sequence_fences_a_malformed_change_before_the_dialect_tool_runs() {
             {"role_path":"", "result_path":"validate.json", "allowed_results":["drafted", "fail"]}
         ]
     });
-    let (_kept, mut runtime) = engine(single_body(vec!["driver".into()]));
-    runtime.bundle.seats.get_mut("work").unwrap().inputs = vec!["change".into()];
     let outcome = AttemptOutcome::Succeeded {
         result: json!({"result":"drafted"}),
     };
     let selection = exec_selection("validate", driver_command("effect", "attempt", outcome));
-    let steps = [first, validate];
-    run_sequence(
-        &mut runtime,
-        &SequenceAt::new("effect", "attempt", "work"),
-        &steps,
-        &input,
-        2,
-        &selection,
-    )
-    .unwrap();
-
-    let events = runtime.store.load(&runtime.run_id).unwrap();
-    assert_eq!(
-        events.last().unwrap().event_type,
-        EventType::EffectIndeterminate
-    );
-    assert!(events.last().unwrap().payload["reason"]
-        .as_str()
-        .unwrap()
-        .contains("must match"));
-    assert_eq!(
-        events
-            .iter()
-            .filter(|event| event.payload["checkpoint"]["step"] == "live")
-            .count(),
-        1,
-        "only the author ran; validate never received an argv"
-    );
+    let undeclared_steps = [first, validate];
+    // The seat's `change` declaration is the compiled steps', read the same
+    // under a plain seat and under a select case's site label (#1221 E).
+    let steps = undeclared_steps.clone().map(|step| SequenceStep {
+        declares_change: true,
+        ..step
+    });
+    for seat in ["work", "work:chore"] {
+        let (_kept, mut runtime) = engine(single_body(vec!["driver".into()]));
+        let at = SequenceAt::new("effect", "attempt", seat);
+        run_sequence(&mut runtime, &at, &steps, &input, 2, &selection).unwrap();
+        let events = runtime.store.load(&runtime.run_id).unwrap();
+        let last = events.last().unwrap();
+        assert_eq!(last.event_type, EventType::EffectIndeterminate, "{seat}");
+        let reason = last.payload["reason"].as_str().unwrap();
+        assert!(reason.contains("must match"), "{seat}: {reason}");
+        assert_eq!(
+            events
+                .iter()
+                .filter(|event| event.payload["checkpoint"]["step"] == "live")
+                .count(),
+            1,
+            "{seat}: only the author ran; validate never received an argv"
+        );
+    }
 
     let (_kept, mut undeclared) = engine(single_body(vec!["driver".into()]));
     run_sequence(
         &mut undeclared,
         &SequenceAt::new("effect", "attempt", "work"),
-        &steps,
+        &undeclared_steps,
         &input,
         2,
         &selection,
@@ -737,7 +761,6 @@ fn a_sequence_fences_a_malformed_change_before_the_dialect_tool_runs() {
         .contains("no preceding successful result carries it"));
 
     let (_kept, mut storage_error) = engine_failing("effect/indeterminate");
-    storage_error.bundle.seats.get_mut("work").unwrap().inputs = vec!["change".into()];
     assert!(run_sequence(
         &mut storage_error,
         &SequenceAt::new("effect", "attempt", "work"),
@@ -907,6 +930,7 @@ pub(super) fn report(outcome: AttemptOutcome, stderr: &str) -> AttemptReport {
         stderr: stderr.into(),
         accepted: true,
         deadline_killed: false,
+        usage: None,
     }
 }
 
@@ -932,14 +956,14 @@ pub(super) fn run_sequence(
 }
 
 /// The `work` seat's requested-time input for the `vocabulary-effect` tests.
-fn vocabulary_input(engine: &Engine) -> Value {
+pub(super) fn vocabulary_input(engine: &Engine) -> Value {
     let current = state(Some("work"), Cursor::RequestEffect);
     engine
         .seat_input(&current, "work", "vocabulary-effect")
         .unwrap()
 }
 
-fn run_vocabulary(
+pub(super) fn run_vocabulary(
     engine: &mut Engine,
     steps: &[SequenceStep],
     input: &Value,
@@ -1976,59 +2000,63 @@ fn panel_sequence_and_aggregation_cover_all_terminal_shapes() {
     engine
         .journal_panel_members("effect", "attempt", &outcomes, &[], "step:")
         .unwrap();
-    assert!(matches!(
-        panel_outcome(Aggregate::UnanimousPass, outcomes.clone()),
-        AttemptOutcome::Indeterminate { .. }
-    ));
-    assert!(matches!(
-        panel_outcome(Aggregate::UnanimousPass, outcomes[..2].to_vec()),
-        AttemptOutcome::Failed { .. }
-    ));
-    assert!(matches!(
-        panel_outcome(Aggregate::UnanimousPass, outcomes[..1].to_vec()),
-        AttemptOutcome::Succeeded { .. }
-    ));
-
+    let unanimous = PanelJoin::open(Aggregate::UnanimousPass, &[]);
+    let joined = |n: usize| panel_outcome(&unanimous, outcomes[..n].to_vec(), Stamped::new());
+    assert!(matches!(joined(3), AttemptOutcome::Indeterminate { .. }));
+    assert!(matches!(joined(2), AttemptOutcome::Failed { .. }));
+    assert!(matches!(joined(1), AttemptOutcome::Succeeded { .. }));
+    let all = MemberVerdict::all;
     assert_eq!(
-        Aggregate::UnanimousPass
-            .aggregate_results(&[("bad".into(), json!({"notes":"missing result"}))])["result"],
+        unanimous.aggregate_results(&all(&[("bad", json!({"notes":"missing"}))]))["result"],
         "__member-schema-invalid__"
     );
     assert_eq!(
-        Aggregate::UnanimousPass.aggregate_results(&[("bad".into(), json!({"result":"invented"}))])
-            ["result"],
+        unanimous.aggregate_results(&all(&[("bad", json!({"result":"invented"}))]))["result"],
         "__member-schema-invalid__"
     );
     assert_eq!(
-        Aggregate::UnanimousPass.aggregate_results(&[
-            ("one".into(), json!({"result":"pass"})),
-            ("two".into(), json!({"result":"fail"}))
-        ])["result"],
+        unanimous.aggregate_results(&all(&[
+            ("one", json!({"result":"pass"})),
+            ("two", json!({"result":"fail"}))
+        ]))["result"],
         "fail"
     );
-    let review = Aggregate::ReviewPanel.aggregate_results(&[
+    // A word the member's agent declares beyond the ranked three ranks
+    // worst and is returned verbatim (decision 0109 ruling 11).
+    let invented = MemberLaw::declaring(&["invented"]);
+    let laws = [
+        ("clean", MemberLaw::open()),
+        ("residual", MemberLaw::open()),
+    ];
+    let review = PanelJoin::under(
+        Aggregate::ReviewPanel,
+        laws.into_iter().chain([("unknown", invented)]),
+    );
+    let review = review.aggregate_results(&all(&[
         (
-            "clean".into(),
+            "clean",
             json!({"result":"clean", "inputs":{"spec_defect":true}}),
         ),
         (
-            "residual".into(),
+            "residual",
             json!({"result":"residual", "inputs":{
                 "max_residual_severity":"high", "has_security_residual":true
             }}),
         ),
-        ("unknown".into(), json!({"result":"invented"})),
-    ]);
+        ("unknown", json!({"result":"invented"})),
+    ]));
     assert_eq!(review["result"], "invented");
     assert_eq!(review["inputs"]["max_residual_severity"], "high");
     assert_eq!(review["inputs"]["has_security_residual"], true);
     assert_eq!(review["inputs"]["fixes_applied"], false);
     assert_eq!(review["inputs"]["spec_defect"], true);
-    let unknown_severity = Aggregate::ReviewPanel.aggregate_results(&[(
-        "residual".into(),
+    let open = PanelJoin::open(Aggregate::ReviewPanel, &["residual"]);
+    let unknown_severity = open.aggregate_results(&all(&[(
+        "residual",
         json!({"result":"residual","inputs":{"max_residual_severity":"invented"}}),
-    )]);
-    assert_eq!(unknown_severity["inputs"]["max_residual_severity"], "none");
+    )]));
+    // Decision 0120 ruling 1: a residual's unreadable severity is unknown.
+    assert!(unknown_severity["inputs"]["max_residual_severity"].is_null());
 
     assert_eq!(
         tag_member(json!({"step":"x"}), "member")["member"],
@@ -2041,8 +2069,6 @@ fn panel_sequence_and_aggregation_cover_all_terminal_shapes() {
         &json!({"secrets":["TOKEN"], "secrets_file":"path"}),
     );
     assert_eq!(secret_input["secrets"], json!(["TOKEN"]));
-    let long = format!("start{}", "x".repeat(2200));
-    assert_eq!(stderr_tail(&long).chars().count(), 2000);
 }
 
 #[test]
@@ -2086,6 +2112,7 @@ pub(super) fn member(name: &str, command: Vec<String>) -> PanelMember {
         candidates: Vec::new(),
         written: Vec::new(),
         class: SeatClass::Work,
+        law: MemberLaw::open(),
     }
 }
 
@@ -2239,7 +2266,7 @@ fn sequence_execution_covers_spawn_failure_and_indeterminate_terminal_shapes() {
     assert!(event.payload["reason"]
         .as_str()
         .unwrap()
-        .contains("stderr tail"));
+        .ends_with("; driver stderr: empty"));
 }
 
 /// Give an operated repository the operator's abstract definitions. A
@@ -2262,6 +2289,7 @@ fn carry_definitions(operated: &Path) {
 }
 
 pub(super) fn git_commit(repo: &Path, message: &str) -> String {
+    std::fs::create_dir_all(repo).unwrap();
     if !repo.join(".git").exists() {
         crate::realms::tests::initialised(repo);
     }
@@ -3350,12 +3378,8 @@ fn a_boxed_site_is_told_so_in_its_driver_input_and_an_unboxed_one_is_not() {
     // A panel member is marked by its own label, never by the seat's.
     set_site_hands(&mut engine.bundle, "review:security", HandsSpec::default());
     let member = |name: &str| PanelMember {
-        name: name.into(),
         role_path: PathBuf::from(format!("{name}.md")),
-        command: vec!["driver".into()],
-        candidates: Vec::new(),
-        written: Vec::new(),
-        class: SeatClass::Work,
+        ..member(name, vec!["driver".into()])
     };
     let members = vec![member("security"), member("correctness")];
     let meta = json!({
@@ -4227,16 +4251,11 @@ fn repository_facts_are_recorded_under_the_realm_name() {
     let dir = tempfile::tempdir().unwrap();
     let repo = dir.path().join("repo");
     std::fs::create_dir(&repo).unwrap();
+    let reviewed = git_commit(&repo, "reviewed");
     let world = world_over(dir.path(), &repo, "brokkr");
     let mut engine = engine_in(dir.path(), Some(world), &repo);
-
-    let reviewed = git_commit(&repo, "reviewed");
-    engine
-        .decide(
-            &state(Some("review"), Cursor::RequestEffect),
-            json!({"result":"clean"}),
-        )
-        .unwrap();
+    let (review, raw) = reviewing(&engine, json!({"result":"clean"}));
+    engine.decide(&review, raw).unwrap();
     let events = engine.store.load(&engine.run_id).unwrap();
     assert_eq!(
         events[1].payload["inputs"]["reviewed_heads"],
@@ -4310,12 +4329,8 @@ fn a_repository_the_map_does_not_name_keeps_the_unkeyed_facts() {
     let world = world_over(dir.path(), &mapped, "brokkr");
     let mut engine = engine_in(dir.path(), Some(world), &stranger);
     let reviewed = git_commit(&stranger, "reviewed");
-    engine
-        .decide(
-            &state(Some("review"), Cursor::RequestEffect),
-            json!({"result":"clean"}),
-        )
-        .unwrap();
+    let (review, raw) = reviewing(&engine, json!({"result":"clean"}));
+    engine.decide(&review, raw).unwrap();
     let inputs = engine.store.load(&engine.run_id).unwrap()[1].payload["inputs"].clone();
     assert_eq!(inputs["reviewed_heads"], json!({ "repo": reviewed }));
     assert!(inputs.get("realm_facts").is_none());
@@ -4405,12 +4420,8 @@ fn realm_facts_key_two_repositories_by_their_own_realm_and_never_cross() {
     let moved = git_commit(&alpha, "moved");
     assert_ne!(moved, alpha_head, "alpha moved off its fixture head");
     assert_ne!(moved, beta_head);
-    engine
-        .decide(
-            &state(Some("review"), Cursor::RequestEffect),
-            json!({"result":"clean"}),
-        )
-        .unwrap();
+    let (review, raw) = reviewing(&engine, json!({"result":"clean"}));
+    engine.decide(&review, raw).unwrap();
     assert_eq!(
         engine.store.load(&engine.run_id).unwrap()[1].payload["inputs"]["reviewed_heads"],
         json!({ "alpha": moved }),
@@ -4503,12 +4514,8 @@ fn a_resumed_run_keeps_the_world_its_manifest_pinned() {
     );
 
     let reviewed = git_commit(&repo, "reviewed");
-    resumed
-        .decide(
-            &state(Some("review"), Cursor::RequestEffect),
-            json!({"result": "clean"}),
-        )
-        .unwrap();
+    let (review, raw) = reviewing(&resumed, json!({"result": "clean"}));
+    resumed.decide(&review, raw).unwrap();
     let events = resumed.store.load(&run_id).unwrap();
     assert_eq!(
         events.last().unwrap().payload["inputs"]["reviewed_heads"],
@@ -5025,41 +5032,13 @@ fn commit_file(repo: &Path, path: &str, contents: &str, message: &str) -> String
     git_head(repo).unwrap()
 }
 
-const CLASSES: &str = ".github/delivery-classes.json";
+pub(super) const CLASSES: &str = ".github/delivery-classes.json";
 
-const DOCS_CLASS: &str = r#"{"schema":"forge.delivery-classes/v1","classes":{"docs":{"paths":["(^|/)[^/]+\\.md$","^docs/","^assets/"]}}}"#;
+pub(super) const DOCS_CLASS: &str = r#"{"schema":"forge.delivery-classes/v1","classes":{"docs":{"paths":["(^|/)[^/]+\\.md$","^docs/","^assets/"]}}}"#;
 
 /// A class whose one pattern matches every path — what a phase would
 /// commit if it could choose the class its own fixes are judged by.
 const EVERYTHING_IS_DOCS: &str = r#"{"classes":{"docs":{"paths":[""]}}}"#;
-
-/// Append a `phase/entered` for the protected phase with the given
-/// payload — what the engine writes (0039), or what a journal carries.
-fn enter_review(engine: &mut Engine, payload: Value) {
-    engine
-        .store
-        .append_next(&engine.run_id, EventType::PhaseEntered, payload, None, None)
-        .unwrap();
-}
-
-/// Record that the protected phase was entered at the given head.
-fn enter_review_at(engine: &mut Engine, head: &str) {
-    enter_review(engine, json!({"phase": "review", "head": head}));
-}
-
-fn review_inputs(engine: &mut Engine, claim: Value) -> Map<String, Value> {
-    engine
-        .decide(
-            &state(Some("review"), Cursor::RequestEffect),
-            json!({"result": "clean", "inputs": claim}),
-        )
-        .unwrap();
-    let events = engine.store.load(&engine.run_id).unwrap();
-    events.last().unwrap().payload["inputs"]
-        .as_object()
-        .cloned()
-        .unwrap()
-}
 
 #[test]
 fn a_returning_implement_exposes_its_docs_delta_and_takes_review_directly() {
@@ -5435,10 +5414,15 @@ fn fixes_docs_only_is_absent_when_the_question_has_no_answer() {
     let inputs = review_inputs(&mut engine, json!({}));
     assert!(inputs.get("fixes_docs_only").is_none(), "{inputs:?}");
 
-    // A repository whose head can no longer be read.
+    // A repository that no longer reads after its check accepted a head.
     enter_review_at(&mut engine, &entered);
+    let checked = git_head(&repo).unwrap();
     std::fs::remove_dir_all(repo.join(".git")).unwrap();
-    let inputs = review_inputs(&mut engine, json!({}));
+    let (review, raw) = reviewing_on(&checked, json!({"result": "clean"}));
+    engine.decide(&review, raw).unwrap();
+    let events = engine.store.load(&engine.run_id).unwrap();
+    let inputs = &events.last().unwrap().payload["inputs"];
+    assert_eq!(inputs["reviewed_heads"], json!({ "repo": checked }));
     assert!(inputs.get("fixes_docs_only").is_none(), "{inputs:?}");
 }
 
@@ -5757,6 +5741,7 @@ fn a_refused_checkpoint_becomes_the_attempts_outcome_once_its_driver_ends() {
         seq: 9,
         path: "/".into(),
         contract: "contracts/seat-record.v1.schema.json",
+        settled_member: None,
     };
     assert!(matches!(
         checkpoints::refused_outcome(
@@ -5859,7 +5844,10 @@ fn a_refused_result_ends_a_single_seat_as_a_failed_attempt() {
     let error = failed_error(&driven);
     assert!(refusal_text(&error), "{error}");
     assert!(!error.contains("see the branch"));
-    assert!(error.contains("stderr tail: the driver's last words"));
+    assert!(
+        error.ends_with("; driver stderr: 23 bytes (first byte: letter; sha256: 2c503ed766b4a99a)")
+    );
+    assert!(!error.contains("last words"), "{error}");
 
     // The failed ending itself cannot be written: the storage error
     // propagates, as every other one does.
@@ -5997,6 +5985,45 @@ fn dialect_step(
     }
 }
 
+/// A last step that is a gate journals its result as its step record
+/// first (fix round 0109a1r5, V1), so the fence's refusal of that record
+/// fails the attempt at the step, and no success is written.
+#[test]
+fn a_last_gate_steps_refused_record_fails_the_attempt_at_that_step() {
+    let judge = SequenceStep {
+        class: SeatClass::Gate,
+        ..step(
+            "judge",
+            driver_command(
+                "effect",
+                "attempt",
+                AttemptOutcome::Succeeded {
+                    result: json!({"result":"complete", "model":"a configured guess"}),
+                },
+            ),
+        )
+    };
+    let (_dir, mut driven) = engine(single_body(vec!["driver".into()]));
+    run_sequence(
+        &mut driven,
+        &SequenceAt::new("effect", "attempt", "work"),
+        &[judge],
+        &step_input(),
+        2,
+        &Selection::new(),
+    )
+    .unwrap();
+    let error = failed_error(&driven);
+    assert!(error.starts_with("sequence step 'judge': "), "{error}");
+    assert!(refusal_text(&error), "{error}");
+    let events = driven.store.load(&driven.run_id).unwrap();
+    assert!(
+        !(events.iter()).any(|event| event.event_type == EventType::EffectSucceeded
+            || event.payload["checkpoint"]["step"] == "sequence-step-finished"),
+        "the step record is what the fence refused, and no success follows it"
+    );
+}
+
 #[test]
 fn a_sequence_steps_refused_result_fails_the_attempt_at_that_step() {
     // The last step's result carries a field the contract does not admit.
@@ -6092,329 +6119,3 @@ fn a_sequence_steps_refused_result_fails_the_attempt_at_that_step() {
 }
 
 // ------------------------------------------ decision 0047: supersede
-
-/// A run stopped on a review ruling that carries a security residual —
-/// the shape decision 0047 exists to close. The ruling is seq 6 and the
-/// stop is seq 7.
-fn held_store(path: &Path, run_id: &str) -> Store {
-    let mut store = in_flight_store(path, run_id);
-    for (event_type, payload, attempt_id) in [
-        (
-            EventType::EffectSucceeded,
-            json!({"effect_id":"effect","attempt_id":"attempt",
-                   "result":{"result":"residual"}}),
-            Some("attempt".to_string()),
-        ),
-        (
-            EventType::TransitionDecided,
-            json!({"from":"review","result":"residual","rule_id":"REVIEW-SECURITY-HOLD",
-                   "next":null,"severity":null,
-                   "inputs":{"has_security_residual":true},
-                   "problem":"security residual above the shipping bar"}),
-            None,
-        ),
-        (
-            EventType::RunStopped,
-            json!({"reason":"security residual above the shipping bar"}),
-            None,
-        ),
-    ] {
-        store
-            .append_next(run_id, event_type, payload, None, attempt_id)
-            .unwrap();
-    }
-    store
-}
-
-/// The run an operator cites as having closed someone else's finding:
-/// its review ruled clean, at seq 6.
-fn shipped_store(path: &Path, run_id: &str) -> Store {
-    let mut store = in_flight_store(path, run_id);
-    for (event_type, payload, attempt_id) in [
-        (
-            EventType::EffectSucceeded,
-            json!({"effect_id":"effect","attempt_id":"attempt",
-                   "result":{"result":"clean"}}),
-            Some("attempt".to_string()),
-        ),
-        (
-            EventType::TransitionDecided,
-            json!({"from":"review","result":"clean","rule_id":"REVIEW-OK",
-                   "next":"ship","severity":"normal","inputs":{},"problem":null}),
-            None,
-        ),
-    ] {
-        store
-            .append_next(run_id, event_type, payload, None, attempt_id)
-            .unwrap();
-    }
-    store
-}
-
-/// The ask every test below varies one field of.
-fn ask<'a>(findings: &'a [u64], by_run: &'a str, by_seq: u64) -> Supersede<'a> {
-    Supersede {
-        findings,
-        by_realm: None,
-        by_run,
-        by_seq,
-        reason: "both residuals fixed and shipped",
-        operator: "operator",
-    }
-}
-
-/// Assert `args` is a valid instance of the published payload schema at
-/// `relative`, and that `invalid` is refused: the contract, not a test's
-/// idea of it.
-pub(in crate::engine) fn published_args(relative: &str, args: &Value, invalid: &Value) {
-    let path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../..")
-        .join(relative);
-    let read = std::fs::read(path).expect("the published schema is beside the contracts");
-    let schema: Value = serde_json::from_slice(&read).unwrap();
-    let contract = jsonschema::draft7::new(&schema).unwrap();
-    assert!(contract.is_valid(args), "{args}");
-    assert!(!contract.is_valid(invalid), "{invalid}");
-}
-
-/// Decision 0047 rulings 1, 2 and 6: one annotation, verified before it
-/// is written, changing nothing about the run it annotates. No
-/// `operator/accepted` follows it — there is nothing to execute — and
-/// the finding it closes stays in the journal, marked.
-#[test]
-fn an_operator_supersede_closes_a_finding_by_name_and_changes_nothing_else() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("supersede.db");
-    let mut store = held_store(&db, "held");
-    shipped_store(&db, "later");
-    let before = fold(&store.load("held").unwrap()).unwrap();
-
-    let cited = Store::open_read_only(&db).unwrap();
-    let written = operator_supersede(&mut store, &cited, "held", &ask(&[6], "later", 6)).unwrap();
-    assert_eq!(written.seq, 8);
-    assert_eq!(written.event_type, EventType::OperatorCommanded);
-    assert_eq!(written.payload["command"], "supersede");
-    assert_eq!(written.payload["operator"], "operator");
-    assert_eq!(
-        written.payload["args"],
-        json!({"findings":[6],
-               "by":{"realm":null,"run_id":"later","seq":6},
-               "reason":"both residuals fixed and shipped"}),
-        "the args are exactly ruling 1's shape"
-    );
-    // …and that shape is the published contract, not this test's idea
-    // of it: the schema is read from the file the README's table names.
-    published_args(
-        "contracts/operator-supersede.v1.schema.json",
-        &written.payload["args"],
-        &json!({"findings": [], "by": {}, "reason": ""}),
-    );
-
-    let events = store.load("held").unwrap();
-    assert_eq!(events.len(), 8, "exactly one event was appended");
-    assert!(
-        !events
-            .iter()
-            .any(|event| event.event_type == EventType::OperatorAccepted),
-        "no acceptance follows a supersede",
-    );
-    let after = fold(&events).unwrap();
-    assert_eq!(after.run, Run::Stopped, "a mark is not a conclusion");
-    assert_eq!(after.run, before.run);
-    assert_eq!(after.last_decision, before.last_decision);
-    assert!(after.pending_command.is_none());
-
-    let findings = brokkr_view::residual_findings_at("held", &events, None);
-    let mark = findings[0]
-        .superseded
-        .as_ref()
-        .expect("the view reads what the fold ignored");
-    assert_eq!(mark.seq, 8);
-    assert_eq!(mark.by.run_id, "later");
-    assert_eq!(mark.by.seq, 6);
-    assert_eq!(mark.operator, "operator");
-
-    // Ruling 2's read-time rule: an annotation that verified at write
-    // time is never re-verified. The superseding run is concluded after
-    // the fact, and the annotation still reads exactly as written.
-    let mut later = Store::open(&db).unwrap();
-    conclude_as(&mut later, "later", "operator", "closing it by hand").unwrap();
-    assert_eq!(
-        fold(&later.load("later").unwrap()).unwrap().run,
-        Run::Stopped,
-        "the superseding run has moved on",
-    );
-    let again = brokkr_view::residual_findings_at("held", &store.load("held").unwrap(), None);
-    assert_eq!(
-        again[0].line, findings[0].line,
-        "what was true when it was written stays true when it is read",
-    );
-}
-
-/// Ruling 2: cite or say nothing binds the operator too. Every refusal
-/// path, and the whole point of each — the journal is untouched.
-#[test]
-fn a_supersede_whose_citation_does_not_resolve_writes_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("refused.db");
-    let mut store = held_store(&db, "held");
-    shipped_store(&db, "later");
-    let mut running = in_flight_store(&dir.path().join("running.db"), "going");
-    let cited = Store::open_read_only(&db).unwrap();
-    let elsewhere = Store::open_read_only(&dir.path().join("running.db")).unwrap();
-
-    // A run that is still going: the fold would hold this as a pending
-    // command, and the acceptance disposing of it would be refused as
-    // unknown. The refusal says so.
-    let refusal = operator_supersede(&mut running, &cited, "going", &ask(&[6], "later", 6))
-        .expect_err("a running run takes no supersede");
-    assert!(
-        format!("{refusal}").contains("PENDING command"),
-        "{refusal}"
-    );
-    assert_eq!(running.load("going").unwrap().len(), 4, "nothing written");
-
-    for (what, needle, ask) in [
-        (
-            "a run superseding itself",
-            "its own findings",
-            ask(&[6], "held", 6),
-        ),
-        (
-            "an annotation naming no finding",
-            "closes nothing",
-            ask(&[], "later", 6),
-        ),
-        (
-            "a seq that carries no residual finding",
-            "is not a residual finding",
-            ask(&[7], "later", 6),
-        ),
-        (
-            "a superseding run that is not in the journal",
-            "the workspace journal",
-            ask(&[6], "no-such-run", 6),
-        ),
-        (
-            "a by-seq that is not a ruling",
-            "is not a transition/decided",
-            ask(&[6], "later", 5),
-        ),
-    ] {
-        let refusal = operator_supersede(&mut store, &cited, "held", &ask)
-            .expect_err("a citation that does not resolve is refused");
-        assert!(format!("{refusal}").contains(needle), "{what}: {refusal}");
-        assert_eq!(
-            store.load("held").unwrap().len(),
-            7,
-            "{what} left the journal exactly as it was",
-        );
-    }
-
-    // A realm whose journal this process opened but which holds no such
-    // run refuses in that journal's name, not the workspace's.
-    let refusal = operator_supersede(
-        &mut store,
-        &elsewhere,
-        "held",
-        &Supersede {
-            by_realm: Some("neighbour"),
-            ..ask(&[6], "later", 6)
-        },
-    )
-    .expect_err("the run is not in that hearth");
-    assert!(
-        format!("{refusal}").contains("realm 'neighbour'"),
-        "{refusal}"
-    );
-    assert_eq!(store.load("held").unwrap().len(), 7);
-}
-
-/// Ruling 1's fenced append (decision 0029): a journal that grew while
-/// the citations were being verified takes the head away, nothing is
-/// written, and the operator is sent back to read it again.
-#[test]
-fn a_supersede_racing_a_growing_journal_refuses_rather_than_writing() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("raced-supersede.db");
-    let mut store = held_store(&db, "held");
-    shipped_store(&db, "later");
-    let cited = Store::open_read_only(&db).unwrap();
-    let refusal = operator_supersede_racing(
-        &mut store,
-        &cited,
-        "held",
-        &ask(&[6], "later", 6),
-        |store: &mut Store| {
-            // A peer's annotation is legal on a terminal run and moves
-            // only the head — which is the whole point.
-            store
-                .append_next(
-                    "held",
-                    EventType::OperatorRejected,
-                    json!({"command_id":"peer","operator":"peer","reason":"mine first"}),
-                    None,
-                    None,
-                )
-                .unwrap();
-        },
-    )
-    .expect_err("the head moved under the verification");
-    assert!(
-        format!("{refusal}").contains("head moved: expected seq 7"),
-        "{refusal}"
-    );
-    assert_eq!(
-        store.load("held").unwrap().len(),
-        8,
-        "the peer's event is there and the supersede is not",
-    );
-}
-
-/// L4: the pre-check reads the run's APPLIED events. A finding that stands
-/// only in a repaired late tail — one no readout shows — is not a residual
-/// finding to close, so naming it refuses and writes nothing.
-#[test]
-fn a_supersede_refuses_a_finding_that_stands_only_in_a_repaired_tail() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("tail-finding.db");
-    let store = held_store(&db, "held");
-    shipped_store(&db, "later");
-    let head = store.load("held").unwrap().pop().unwrap();
-    drop(store);
-    let connection = rusqlite::Connection::open(&db).unwrap();
-    brokkr_store::test_support::plant_chained(
-        &connection,
-        "held",
-        &head,
-        &[(
-            EventType::TransitionDecided,
-            json!({"from":"review","result":"residual","rule_id":"REVIEW-SECURITY-HOLD",
-                   "next":null,"severity":null,
-                   "inputs":{"has_security_residual":true},
-                   "problem":"a residual the run never applied"}),
-        )],
-    )
-    .unwrap();
-    drop(connection);
-    let mut store = Store::open(&db).unwrap();
-    let repair = crate::engine::Repair {
-        operator: "repairer",
-        reason: "the tail is evidence",
-    };
-    crate::engine::operator_repair(&mut store, "held", &repair).unwrap();
-    assert_eq!(
-        store.load("held").unwrap().len(),
-        9,
-        "the late ruling and the repair are journaled"
-    );
-
-    let cited = Store::open_read_only(&db).unwrap();
-    let refusal = operator_supersede(&mut store, &cited, "held", &ask(&[8], "later", 6))
-        .expect_err("a finding only the late tail holds is not shown, so it is not closed");
-    let typed = matches!(&refusal, crate::EngineError::SupersedeRefused(detail)
-        if detail.contains("seq 8 is not a residual finding"));
-    assert!(typed, "{refusal}");
-    assert_eq!(store.load("held").unwrap().len(), 9, "no write");
-    brokkr_store::test_support::lags(&mut store, &["held"]);
-}

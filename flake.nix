@@ -15,26 +15,26 @@
 
   outputs = { self, nixpkgs }:
     let
-      version = "0.14.0"; # brokkr-version
+      version = "0.16.1"; # brokkr-version
 
       # One entry per system nix can install: the release matrix's own
       # artifact names, and the digest that belongs to each.
       artifacts = {
         x86_64-linux = {
           file = "brokkr-linux-x86_64.tar.gz";
-          sha256 = "6a8f76db409112b857fb275fe166d25aa6fb4e1a10b680efbe8c0f597e192ab4"; # brokkr-linux-x86_64.tar.gz
+          sha256 = "9c4f6c56cf905742f1ecc3f19f2976e048b35e63e7fa23246b7bf75f7ca43b9b"; # brokkr-linux-x86_64.tar.gz
         };
         aarch64-linux = {
           file = "brokkr-linux-aarch64.tar.gz";
-          sha256 = "c6104010447b621ecf01cf7daf3014b59f0642944cd3bf2a48533fb50f021346"; # brokkr-linux-aarch64.tar.gz
+          sha256 = "143e023b3132eb780f3a17fda8c4d26d8634bb06fb85890928fba7ffa1672ba5"; # brokkr-linux-aarch64.tar.gz
         };
         aarch64-darwin = {
           file = "brokkr-macos-arm64.tar.gz";
-          sha256 = "3e34012a5f9604860c013ae1f9830fd5d32b2af9a92bc6983169988e2c94f713"; # brokkr-macos-arm64.tar.gz
+          sha256 = "c78ec9b70150afec2739e4d84933ba7ff4a02ea53f91fffe59226505729745f6"; # brokkr-macos-arm64.tar.gz
         };
         x86_64-darwin = {
           file = "brokkr-macos-x86_64.tar.gz";
-          sha256 = "26e72f10889f751079e19fd21ab51a973d2315f84b1658881742705010fd226a"; # brokkr-macos-x86_64.tar.gz
+          sha256 = "3ffe99973be5aff989e30a1f8fb60061b3b3425347a946d0cfef21c37ef09d3e"; # brokkr-macos-x86_64.tar.gz
         };
       };
 

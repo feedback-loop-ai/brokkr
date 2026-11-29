@@ -61,7 +61,7 @@ impl Bounded<'_> {
                 .env_clear()
                 .env("PATH", "/usr/bin:/bin");
             let bwrap = bwrap.stdin(Stdio::null()).stdout(Stdio::piped());
-            bwrap.stderr(Stdio::piped()).spawn()
+            crate::process::spawned::spawn(bwrap.stderr(Stdio::piped()))
         });
         let mut child = io_context(spawned, "could not spawn bwrap")?;
         let stdout_pipe = child.stdout.take().expect("piped");
@@ -141,7 +141,7 @@ impl Passed<'_> {
         let boxed = io_context(workspace.boxed(command), "namespace")?;
         let ran = boxed.launch(bwrap, |bwrap| {
             let bwrap = bwrap.current_dir("/").env_clear();
-            bwrap.env("PATH", "/usr/bin:/bin").status()
+            crate::process::spawned::status(bwrap.env("PATH", "/usr/bin:/bin"))
         });
         let status = io_context(ran, "could not spawn bwrap")?;
         Ok(status.code().unwrap_or(-1))

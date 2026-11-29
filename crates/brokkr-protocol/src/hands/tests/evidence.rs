@@ -21,6 +21,8 @@ use super::super::evidence::{
 use super::super::evidence::{Protected, Unprotected};
 #[cfg(target_os = "linux")]
 use super::super::namespace::sources::host::Record;
+#[cfg(target_os = "linux")]
+use super::quoted::shell_quoted;
 use super::*;
 
 /// A digest name the fixtures publish under; any name is a file here.
@@ -448,34 +450,43 @@ fn a_box_cannot_change_the_evidence_it_reads() {
     let owner = Session::placed_under(dir.path(), &work, "test");
     let long = Duration::from_secs(30);
     let reach = sealed(&spec, &work, &root.join("home"));
-    let run = |command: &str| {
-        let ran = execute(&spec, &work, &artifacts, &reach, &owner, command, long);
-        ran.unwrap()
-    };
+    let run = |command: &str| execute(&spec, &work, &artifacts, &reach, &owner, command, long);
     let held = [&artifact, &artifacts, &work.join(".forge")];
     let before: Vec<(u64, u64)> = held.iter().map(|path| identity(path)).collect();
     let a = format!(".forge/artifacts/sha256/{HEX}");
-    for tamper in [
-        format!("echo forged > {a}"),
-        format!(": > {a}"),
-        format!("rm -f {a}"),
-        format!("mv {a} moved"),
-        format!("ln {a} alias"),
-        format!("ln -sf /etc/hosts {a}"),
-        format!("ln -s {a} through && echo forged > through"),
-        format!("chmod 666 {a}"),
-        "touch .forge/artifacts/sha256/planted".to_string(),
-        "mv .forge/artifacts .forge/old".to_string(),
-        "rm -rf .forge/artifacts".to_string(),
-        "mv .forge forge-old".to_string(),
+    let busy = Refusal::one(&[1], &["Device or resource busy"]);
+    let cross = Refusal::one(&[1], &["Invalid cross-device link"]);
+    // A replaced symlink over the artifact, refused in uutils 0.2.2's,
+    // GNU coreutils' and BusyBox's words, each measured on the read-only
+    // bind (#1187).
+    let replaced = Refusal {
+        words: &["Already exists", "Read-only file system", "File exists"],
+        ..READ_ONLY
+    };
+    for (tamper, refusal) in [
+        (format!("echo forged > {a}"), READ_ONLY),
+        (format!(": > {a}"), READ_ONLY),
+        (format!("rm -f {a}"), READ_ONLY),
+        (format!("mv {a} moved"), READ_ONLY),
+        (format!("ln {a} alias"), cross),
+        (format!("ln -sf /etc/hosts {a}"), replaced),
+        (through_a_link(&a), READ_ONLY),
+        (format!("chmod 666 {a}"), READ_ONLY),
+        (
+            "touch .forge/artifacts/sha256/planted".to_string(),
+            READ_ONLY,
+        ),
+        ("mv .forge/artifacts .forge/old".to_string(), busy),
+        ("rm -rf .forge/artifacts".to_string(), READ_ONLY),
+        ("mv .forge forge-old".to_string(), busy),
     ] {
-        let tried = run(&tamper);
-        assert_ne!(tried.exit_code, 0, "{tamper}: {}", tried.render());
+        refused_in_a_stood_box(run, &tamper, refusal);
     }
     let read = run(&format!(
-        "cat {a} && echo made > made && echo r > .forge/result && echo p > {}/p",
-        pad.display()
-    ));
+        "cat {a} && echo made > made && echo r > .forge/result && echo p > {}",
+        shell_quoted(&pad.join("p"))
+    ))
+    .unwrap();
     assert_eq!(
         (read.exit_code, read.stdout.as_str()),
         (0, "evidence\n"),
@@ -537,17 +548,25 @@ fn a_box_cannot_reach_a_root_outside_every_bind() {
     let owner = Session::placed_under(dir.path(), &work, "test");
     let (spec, long) = (HandsSpec::default(), Duration::from_secs(30));
     let reach = sealed(&spec, &work, &root.join("home"));
-    let a = artifact.display();
-    for tamper in [
-        format!("cat {a}"),
-        format!("ls {}", artifacts.display()),
-        format!("echo forged > {a}"),
-        format!("rm {a}"),
-        format!("touch {}/sha256/planted", artifacts.display()),
+    // Each target quoted, so a tamper is refused on the path it names, not
+    // on one a shell made of it (#1187).
+    let (a, listing) = (shell_quoted(&artifact), shell_quoted(&artifacts));
+    let planted = shell_quoted(&artifacts.join("sha256/planted"));
+    let launch = |command: &str| execute(&spec, &work, &artifacts, &reach, &owner, command, long);
+    // A missing directory listed: 2 from uutils and GNU coreutils, 1 from
+    // BusyBox, each measured (#1187).
+    let listed = Refusal {
+        codes: &[2, 1],
+        ..ABSENT
+    };
+    for (tamper, refusal) in [
+        (format!("cat {a}"), ABSENT),
+        (format!("ls {listing}"), listed),
+        (format!("echo forged > {a}"), ABSENT),
+        (format!("rm {a}"), ABSENT),
+        (format!("touch {planted}"), ABSENT),
     ] {
-        let tried = execute(&spec, &work, &artifacts, &reach, &owner, &tamper, long);
-        let tried = tried.unwrap();
-        assert_ne!(tried.exit_code, 0, "{tamper}: {}", tried.render());
+        refused_in_a_stood_box(launch, &tamper, refusal);
     }
     let wrote = execute(
         &spec,
@@ -1920,3 +1939,7 @@ fn a_judged_overlay_whose_observed_layer_reaches_run_states_refuses() {
 mod backing;
 #[cfg(target_os = "linux")]
 mod layers;
+#[cfg(target_os = "linux")]
+mod stood;
+#[cfg(target_os = "linux")]
+use stood::{refused_in_a_stood_box, through_a_link, Refusal, ABSENT, READ_ONLY};

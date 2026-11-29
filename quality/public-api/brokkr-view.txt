@@ -52,6 +52,7 @@ pub brokkr_view::transcript::LegacyProvenance::Claude
 pub brokkr_view::transcript::LegacyProvenance::LaneTally
 pub brokkr_view::transcript::LegacyProvenance::Other
 pub enum brokkr_view::transcript::TranscriptKind
+pub brokkr_view::transcript::TranscriptKind::AgyConversation
 pub brokkr_view::transcript::TranscriptKind::ClaudeSession
 pub brokkr_view::transcript::TranscriptKind::CodexThread
 pub brokkr_view::transcript::TranscriptKind::DshSession
@@ -88,6 +89,7 @@ pub fn brokkr_view::transcript::Block::text(impl core::convert::Into<alloc::stri
 pub fn brokkr_view::transcript::Block::tool(impl core::convert::Into<alloc::string::String>) -> brokkr_view::transcript::Block
 pub fn brokkr_view::transcript::Block::tool_result(impl core::convert::Into<alloc::string::String>) -> brokkr_view::transcript::Block
 pub struct brokkr_view::transcript::Projection
+pub brokkr_view::transcript::Projection::notices: alloc::vec::Vec<alloc::string::String>
 pub brokkr_view::transcript::Projection::skipped_lines: u64
 pub brokkr_view::transcript::Projection::truncated: bool
 pub brokkr_view::transcript::Projection::turns: alloc::vec::Vec<brokkr_view::transcript::Turn>
@@ -242,6 +244,9 @@ pub type brokkr_view::Range::Err = brokkr_view::AnalyticsError
 pub fn brokkr_view::Range::from_str(&str) -> core::result::Result<brokkr_view::Range, brokkr_view::AnalyticsError>
 impl serde_core::ser::Serialize for brokkr_view::Range
 pub fn brokkr_view::Range::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+pub enum brokkr_view::ResultNotes
+pub brokkr_view::ResultNotes::Panel(alloc::vec::Vec<alloc::string::String>)
+pub brokkr_view::ResultNotes::Text(alloc::string::String)
 pub enum brokkr_view::Ruled
 pub brokkr_view::Ruled::Flagged
 pub brokkr_view::Ruled::Open
@@ -287,6 +292,7 @@ pub brokkr_view::Standing::Running
 pub brokkr_view::Standing::Shipped
 pub brokkr_view::Standing::Stopped
 pub brokkr_view::Standing::Stopping
+pub brokkr_view::Standing::Waiting
 impl brokkr_view::Standing
 pub fn brokkr_view::Standing::label(self) -> &'static str
 pub fn brokkr_view::Standing::status_word(self, core::option::Option<&str>, core::option::Option<brokkr_core::ending::Ending>) -> &str
@@ -306,11 +312,21 @@ pub brokkr_view::Unavailable::Hold
 pub brokkr_view::Unavailable::TalkToReviewer
 pub enum brokkr_view::WaitFact
 pub brokkr_view::WaitFact::NoWait
-pub brokkr_view::WaitFact::Unreadable(brokkr_core::payload::provider_wait::ProviderWaitError)
-pub brokkr_view::WaitFact::Waits(alloc::vec::Vec<brokkr_core::payload::provider_wait::ProviderWait>)
+pub brokkr_view::WaitFact::Unreadable(brokkr_view::WaitRefusal)
+pub brokkr_view::WaitFact::Waits
+pub brokkr_view::WaitFact::Waits::event_seq: u64
+pub brokkr_view::WaitFact::Waits::rounds: alloc::collections::btree::map::BTreeMap<core::option::Option<alloc::string::String>, brokkr_view::WaitRound>
+pub brokkr_view::WaitFact::Waits::sites: alloc::vec::Vec<brokkr_core::payload::provider_wait::ProviderWait>
 impl brokkr_view::WaitFact
 pub fn brokkr_view::WaitFact::applied(&[brokkr_core::envelope::EventEnvelope], core::option::Option<&brokkr_core::fold::RunState>) -> brokkr_view::WaitFact
 pub fn brokkr_view::WaitFact::of(core::option::Option<&brokkr_core::envelope::EventEnvelope>) -> brokkr_view::WaitFact
+pub enum brokkr_view::WaitKind
+pub brokkr_view::WaitKind::Held
+pub brokkr_view::WaitKind::Held::max_seconds: u64
+pub brokkr_view::WaitKind::Ordinary
+pub enum brokkr_view::WaitRefusal
+pub brokkr_view::WaitRefusal::Event(brokkr_core::payload::provider_wait::ProviderWaitError)
+pub brokkr_view::WaitRefusal::Store(alloc::string::String)
 pub struct brokkr_view::Acknowledgement
 pub brokkr_view::Acknowledgement::event_hash: alloc::string::String
 pub brokkr_view::Acknowledgement::operator: alloc::string::String
@@ -436,6 +452,25 @@ pub struct brokkr_view::FleetView
 pub brokkr_view::FleetView::count: usize
 pub brokkr_view::FleetView::realms: alloc::vec::Vec<brokkr_view::RealmRuns>
 pub brokkr_view::FleetView::view_version: u32
+pub struct brokkr_view::GateFinding
+pub brokkr_view::GateFinding::file: alloc::string::String
+pub brokkr_view::GateFinding::id: alloc::string::String
+pub brokkr_view::GateFinding::line: core::option::Option<u64>
+pub brokkr_view::GateFinding::participant: alloc::string::String
+pub brokkr_view::GateFinding::producer: alloc::string::String
+pub brokkr_view::GateFinding::security: bool
+pub brokkr_view::GateFinding::severity: &'static str
+pub brokkr_view::GateFinding::site: alloc::string::String
+pub brokkr_view::GateFinding::summary: alloc::string::String
+pub struct brokkr_view::GateRecord
+pub brokkr_view::GateRecord::covered: core::option::Option<alloc::string::String>
+pub brokkr_view::GateRecord::findings: alloc::vec::Vec<brokkr_view::GateFinding>
+pub brokkr_view::GateRecord::key: alloc::string::String
+pub brokkr_view::GateRecord::phase: alloc::string::String
+pub brokkr_view::GateRecord::unread: bool
+pub brokkr_view::GateRecord::unverified: core::option::Option<alloc::string::String>
+impl brokkr_view::GateRecord
+pub fn brokkr_view::GateRecord::kept_by(&self, core::option::Option<&brokkr_view::Lens>) -> core::option::Option<brokkr_view::GateRecord>
 pub struct brokkr_view::GraphQuery<'a>
 pub brokkr_view::GraphQuery::does_not_compile: &'a [alloc::string::String]
 pub brokkr_view::GraphQuery::hearths: &'a [brokkr_view::AnalyticsHearth<'a>]
@@ -567,12 +602,12 @@ impl brokkr_view::Participant
 pub fn brokkr_view::Participant::legacy_provenance(&self) -> brokkr_view::transcript::LegacyProvenance
 pub struct brokkr_view::Parts<'a>
 pub brokkr_view::Parts::causes: &'a alloc::collections::btree::map::BTreeMap<alloc::string::String, u64>
-pub brokkr_view::Parts::cooling: alloc::vec::Vec<brokkr_view::Cooling>
 pub brokkr_view::Parts::head_seq: u64
 pub brokkr_view::Parts::last_at: &'a str
 pub brokkr_view::Parts::page: &'a [brokkr_core::envelope::EventEnvelope]
 pub brokkr_view::Parts::seats: &'a [brokkr_core::seat::row::SeatRow]
 pub brokkr_view::Parts::trail: &'a [brokkr_core::envelope::EventEnvelope]
+pub brokkr_view::Parts::waits: &'a brokkr_view::Waits
 pub struct brokkr_view::Phase
 pub brokkr_view::Phase::columns: alloc::vec::Vec<brokkr_view::Column>
 pub brokkr_view::Phase::current: bool
@@ -581,6 +616,18 @@ pub brokkr_view::Phase::plain: bool
 pub brokkr_view::Phase::returns: alloc::vec::Vec<brokkr_view::Road>
 pub brokkr_view::Phase::strategy: core::option::Option<alloc::string::String>
 pub brokkr_view::Phase::visits: u64
+pub struct brokkr_view::PhaseUsage
+pub brokkr_view::PhaseUsage::attempts: usize
+pub brokkr_view::PhaseUsage::cpu_ms: core::option::Option<brokkr_view::Spread>
+pub brokkr_view::PhaseUsage::mean_load_millicores: core::option::Option<brokkr_view::Spread>
+pub brokkr_view::PhaseUsage::mean_memory_bytes: core::option::Option<brokkr_view::Spread>
+pub brokkr_view::PhaseUsage::measured: usize
+pub brokkr_view::PhaseUsage::peak_load_millicores: core::option::Option<brokkr_view::Spread>
+pub brokkr_view::PhaseUsage::peak_memory_bytes: core::option::Option<brokkr_view::Spread>
+pub brokkr_view::PhaseUsage::phase: alloc::string::String
+pub brokkr_view::PhaseUsage::recipe: alloc::string::String
+pub brokkr_view::PhaseUsage::unmeasured: usize
+pub brokkr_view::PhaseUsage::wall_ms: core::option::Option<brokkr_view::Spread>
 pub struct brokkr_view::Provenance
 pub brokkr_view::Provenance::agent: alloc::string::String
 pub brokkr_view::Provenance::chain_index: u64
@@ -690,6 +737,8 @@ impl brokkr_view::RunRow
 pub fn brokkr_view::RunRow::place(&self) -> brokkr_core::page::Place<'_>
 impl brokkr_view::RunRow
 pub fn brokkr_view::RunRow::status_word(&self) -> &str
+impl brokkr_view::RunRow
+pub fn brokkr_view::RunRow::with_waits(self, brokkr_view::Waits) -> Self
 pub struct brokkr_view::RunView
 pub brokkr_view::RunView::boundary: brokkr_view::RunBoundary
 pub brokkr_view::RunView::clarify: core::option::Option<brokkr_view::Clarify>
@@ -710,6 +759,8 @@ pub brokkr_view::RunView::unavailable: alloc::vec::Vec<brokkr_view::Disabled>
 pub brokkr_view::RunView::view_version: u32
 pub brokkr_view::RunView::waits: brokkr_view::Waits
 pub brokkr_view::RunView::worktree: core::option::Option<alloc::string::String>
+impl brokkr_view::RunView
+pub fn brokkr_view::RunView::from_events(&[brokkr_core::envelope::EventEnvelope], core::option::Option<&brokkr_core::fold::RunState>, brokkr_view::Waits) -> Self
 impl brokkr_view::RunView
 pub fn brokkr_view::RunView::with_scopes(self) -> brokkr_view::RunView
 pub struct brokkr_view::RunsView
@@ -737,6 +788,10 @@ pub struct brokkr_view::SpendFact
 pub brokkr_view::SpendFact::at: i64
 pub brokkr_view::SpendFact::realm: alloc::string::String
 pub brokkr_view::SpendFact::usd: f64
+pub struct brokkr_view::Spread
+pub brokkr_view::Spread::average: u64
+pub brokkr_view::Spread::max: u64
+pub brokkr_view::Spread::min: u64
 pub struct brokkr_view::Subject
 pub brokkr_view::Subject::key: alloc::string::String
 pub brokkr_view::Subject::legacy_id: core::option::Option<alloc::string::String>
@@ -803,11 +858,14 @@ pub brokkr_view::Visit::residual: core::option::Option<brokkr_core::policy::Seve
 pub brokkr_view::Visit::rule: core::option::Option<alloc::string::String>
 pub brokkr_view::Visit::ruled: brokkr_view::Ruled
 pub struct brokkr_view::Wait
+pub brokkr_view::Wait::kind: brokkr_view::WaitKind
 pub brokkr_view::Wait::provider: alloc::string::String
 pub brokkr_view::Wait::route: alloc::string::String
 pub brokkr_view::Wait::site: core::option::Option<alloc::string::String>
 pub brokkr_view::Wait::until: alloc::string::String
 pub brokkr_view::Wait::words: alloc::string::String
+pub struct brokkr_view::WaitRound
+pub brokkr_view::WaitRound::held: core::option::Option<brokkr_core::payload::provider_wait::Held>
 pub struct brokkr_view::Waits
 pub brokkr_view::Waits::refused: core::option::Option<alloc::string::String>
 pub brokkr_view::Waits::waits: alloc::vec::Vec<brokkr_view::Wait>
@@ -878,11 +936,13 @@ pub fn brokkr_view::behind_line(u64) -> core::option::Option<alloc::string::Stri
 pub fn brokkr_view::cited(&brokkr_view::SupersededBy) -> alloc::string::String
 pub fn brokkr_view::clamp(&str, usize) -> alloc::string::String
 pub fn brokkr_view::composed_view(&brokkr_view::Parts<'_>, core::option::Option<&brokkr_core::fold::RunState>) -> core::option::Option<brokkr_view::RunView>
-pub fn brokkr_view::composed_whole(&[brokkr_core::envelope::EventEnvelope], &[brokkr_core::seat::row::SeatRow], &[brokkr_core::envelope::EventEnvelope], &str, core::option::Option<&brokkr_core::fold::RunState>, &[brokkr_view::Cooling]) -> core::option::Option<brokkr_view::RunView>
+pub fn brokkr_view::composed_whole(&[brokkr_core::envelope::EventEnvelope], &[brokkr_core::seat::row::SeatRow], &[brokkr_core::envelope::EventEnvelope], &str, core::option::Option<&brokkr_core::fold::RunState>, &brokkr_view::Waits) -> core::option::Option<brokkr_view::RunView>
 pub fn brokkr_view::entry_sentence(&brokkr_core::entry::RunEntry) -> alloc::string::String
 pub fn brokkr_view::first_divergence(&[alloc::string::String], &[alloc::string::String]) -> core::option::Option<brokkr_view::FirstDivergence>
 pub fn brokkr_view::fleet_rows(&[brokkr_view::HearthEntries<'_>], &[brokkr_view::Cooling]) -> brokkr_view::FleetView
 pub fn brokkr_view::fmt_dur(&str, &str) -> core::option::Option<alloc::string::String>
+pub fn brokkr_view::gate_records(&[brokkr_core::envelope::EventEnvelope], core::option::Option<&brokkr_core::fold::RunState>) -> alloc::vec::Vec<brokkr_view::GateRecord>
+pub fn brokkr_view::gate_records_within(&[brokkr_core::envelope::EventEnvelope], core::option::Option<&brokkr_core::fold::RunState>, u64) -> alloc::vec::Vec<brokkr_view::GateRecord>
 pub fn brokkr_view::graph(&brokkr_view::GraphQuery<'_>) -> core::result::Result<brokkr_view::GraphView, brokkr_view::GraphError>
 pub fn brokkr_view::keeps_participant(core::option::Option<&brokkr_view::Lens>, &brokkr_view::Participant) -> bool
 pub fn brokkr_view::keeps_phase(core::option::Option<&brokkr_view::Lens>, &brokkr_view::Phase) -> bool
@@ -895,17 +955,19 @@ pub fn brokkr_view::operator_commands(&brokkr_core::fold::RunState) -> alloc::ve
 pub fn brokkr_view::operator_refusal(&str, &str, &str) -> alloc::string::String
 pub fn brokkr_view::page<E>(core::option::Option<&brokkr_view::Cursor>, (usize, &str), impl core::ops::function::FnMut(brokkr_view::Section, core::option::Option<brokkr_core::page::Place<'_>>, usize) -> core::result::Result<alloc::vec::Vec<brokkr_view::RunRow>, E>) -> core::result::Result<brokkr_view::Page, E>
 pub fn brokkr_view::page_rows(core::option::Option<&str>, &mut dyn core::iter::traits::iterator::Iterator<Item = brokkr_core::envelope::EventEnvelope>) -> impl core::ops::function::Fn(&brokkr_core::envelope::EventEnvelope) -> core::option::Option<brokkr_view::CheckpointRow>
+pub fn brokkr_view::participant_label(&str, core::option::Option<&str>) -> alloc::string::String
 pub fn brokkr_view::quarantine_finding(&str, u64, &str) -> brokkr_view::ResidualFinding
 pub fn brokkr_view::ranges(brokkr_view::Section, &str) -> alloc::vec::Vec<brokkr_core::page::Range>
 pub fn brokkr_view::realm_in_scope(core::option::Option<&str>, &str) -> bool
+pub fn brokkr_view::recipe_usage(&[alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>], core::option::Option<&str>) -> alloc::vec::Vec<brokkr_view::PhaseUsage>
 pub fn brokkr_view::residual_findings_at(&str, &[brokkr_core::envelope::EventEnvelope], core::option::Option<&brokkr_core::fold::RunState>) -> alloc::vec::Vec<brokkr_view::ResidualFinding>
 pub fn brokkr_view::resolution_divergence<T: core::clone::Clone + core::cmp::PartialEq>(&alloc::collections::btree::map::BTreeMap<alloc::string::String, T>, &alloc::collections::btree::map::BTreeMap<alloc::string::String, T>) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_view::Sides<T>>
 pub fn brokkr_view::resolutions_at(&[brokkr_core::envelope::EventEnvelope], core::option::Option<&brokkr_core::fold::RunState>) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_view::Resolution>
 pub fn brokkr_view::resolved(alloc::vec::Vec<brokkr_view::Participant>) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_view::Resolution>
+pub fn brokkr_view::result_notes(&serde_json::value::Value) -> core::option::Option<brokkr_view::ResultNotes>
 pub fn brokkr_view::run_row(&brokkr_view::RunEntry<'_>, &[brokkr_view::Cooling]) -> brokkr_view::RunRow
 pub fn brokkr_view::run_rows(&[brokkr_view::RunEntry<'_>], &[brokkr_view::Cooling]) -> brokkr_view::RunsView
 pub fn brokkr_view::run_view(&[brokkr_core::envelope::EventEnvelope], core::option::Option<&brokkr_core::fold::RunState>) -> brokkr_view::RunView
-pub fn brokkr_view::run_view_with(&[brokkr_core::envelope::EventEnvelope], core::option::Option<&brokkr_core::fold::RunState>, &[brokkr_view::Cooling]) -> brokkr_view::RunView
 pub fn brokkr_view::seat_keys(&[brokkr_core::seat::row::SeatRow]) -> alloc::vec::Vec<(alloc::string::String, (alloc::string::String, core::option::Option<alloc::string::String>))>
 pub fn brokkr_view::section_of(&brokkr_view::RunRow, &str) -> brokkr_view::Section
 pub fn brokkr_view::section_of_rows(&[brokkr_view::RunRow], brokkr_view::Section, &str, core::option::Option<brokkr_core::page::Place<'_>>, (usize, &dyn core::ops::function::Fn(&brokkr_view::RunRow) -> bool)) -> alloc::vec::Vec<brokkr_view::RunRow>
@@ -916,6 +978,7 @@ pub fn brokkr_view::summary(&brokkr_core::fold::RunState, &[brokkr_core::envelop
 pub fn brokkr_view::summary_row(&brokkr_core::page::Row, core::option::Option<&brokkr_core::page::Whole>, &brokkr_view::WaitFact, &[brokkr_view::Cooling]) -> brokkr_view::RunRow
 pub fn brokkr_view::title(&str) -> alloc::string::String
 pub fn brokkr_view::title_within(&str, usize) -> alloc::string::String
+pub fn brokkr_view::verdict_attempts_within(&[&brokkr_core::envelope::EventEnvelope], u64) -> alloc::vec::Vec<alloc::string::String>
 pub fn brokkr_view::whole_read(&brokkr_view::Query<'_>, brokkr_view::Window) -> brokkr_view::WholeRead
 pub fn brokkr_view::window<E>(core::option::Option<&brokkr_view::Cursor>, (usize, &str), usize, impl core::ops::function::FnMut(brokkr_view::Section, core::option::Option<brokkr_core::page::Place<'_>>, usize) -> core::result::Result<alloc::vec::Vec<brokkr_view::RunRow>, E>) -> core::result::Result<(brokkr_view::Page, core::option::Option<brokkr_view::Cursor>), E>
 pub fn brokkr_view::windows(&brokkr_view::Query<'_>) -> core::result::Result<(brokkr_view::Window, brokkr_view::Window), brokkr_view::AnalyticsError>

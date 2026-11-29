@@ -505,26 +505,24 @@ fn a_bind_whose_destination_covers_the_private_tmp_is_refused_by_type() {
 /// such mask reaches a box.
 #[test]
 fn a_mask_that_names_no_one_file_refuses_at_parse() {
+    let expected = crate::hands::BindRefusal::MaskName {
+        path: "/tmp/x".to_string(),
+    };
     for name in ["..", ".", "a/b", ""] {
         let raw = json!({"kind": "workspace", "binds": [
             {"path": "/tmp/x", "mode": "ro", "mask": [name]}
         ]});
-        let refused = HandsSpec::parse(&raw).unwrap_err();
-        let expected = BindRefused::Mask {
-            bind: "/tmp/x".to_string(),
-            name: format!("\"{name}\""),
-        };
-        assert_eq!(refused, expected.to_string(), "{name}");
+        assert_eq!(
+            HandsSpec::checked(&raw),
+            Err(crate::hands::SpecRefusal::Bind(expected.clone())),
+            "{name}"
+        );
+        assert_eq!(
+            HandsSpec::parse(&raw).unwrap_err(),
+            expected.to_string(),
+            "{name}"
+        );
     }
-    assert_eq!(
-        BindRefused::Mask {
-            bind: "/tmp/x".to_string(),
-            name: "\"..\"".to_string()
-        }
-        .to_string(),
-        "hands.binds entry '/tmp/x' mask \"..\" names no one file: a mask names one file each, \
-         not '.' or '..', and without a slash"
-    );
 }
 
 /// #1091 ar3, G2: a mask's mount passes the one destination check its

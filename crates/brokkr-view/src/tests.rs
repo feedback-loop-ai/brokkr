@@ -1448,7 +1448,7 @@ fn a_matching_terminal_closes_the_live_block() {
 fn phase_names_are_unique_within_a_run_view() {
     // `visits` is a fold keyed by name, so a revisited phase is ONE
     // segment of the rail. Every surface selects a phase BY NAME —
-    // `brokkr inspect --phase`, the console's `selectedPhase`, and now
+    // `brokkr runs inspect --phase`, the console's `selectedPhase`, and now
     // `brokkr tui`'s graph cursor — so two segments sharing a name would
     // scope the wrong one, invisibly. The coupling is named here rather
     // than left silent; it is an invariant of the derivation, and no
@@ -2745,7 +2745,7 @@ fn a_working_seat_carries_its_transcript_from_the_shared_checkpoint() {
 
 /// The two-attempt fixture of #376: attempt one finished at $0.25 and
 /// was retried, and attempt two finished at $0.50. The seat spent both,
-/// and the view says so — the figure `brokkr costs` reports — with the
+/// and the view says so — the figure `brokkr stats costs` reports — with the
 /// last attempt's own cost beside it rather than in its place.
 fn two_attempt_journal() -> Vec<EventEnvelope> {
     let mut events = seat_journal();
@@ -3270,11 +3270,11 @@ fn an_entry_outside_the_vocabulary_is_not_recorded() {
 /// null-bearing cell rather than a skipped key.
 #[test]
 fn the_wire_version_moves() {
-    assert_eq!(VIEW_VERSION, 32); // 32 (0106): a park's typed cause. 31 (0103 4f): waits. 30 (0108): a repair's late tail. 29 (0064): ending, ending_cited, wants. 28 (#909): stopping. 27 (0094): entry. 26 (#787): carried_from. 25 (#753): a page's next. 24 (#568): visit. 23 (#568): analytics recipes. 22 (#568): tokens. 21 (#511): acknowledgement. 20 (#568): recipe. 19 (#568): commands. 18 (#351): scopes. 17: working. 16 (0065): capability call.
+    assert_eq!(VIEW_VERSION, 33); // 33 (0106b2): a waiting standing and each wait's kind. 32 (0106): a park's typed cause. 31 (0103 4f): waits. 30 (0108): a repair's late tail. 29 (0064): ending, ending_cited, wants. 28 (#909): stopping. 27 (0094): entry. 26 (#787): carried_from. 25 (#753): a page's next. 24 (#568): visit. 23 (#568): analytics recipes. 22 (#568): tokens. 21 (#511): acknowledgement. 20 (#568): recipe. 19 (#568): commands. 18 (#351): scopes. 17: working. 16 (0065): capability call.
                                   // 15: quarantine. 14: dashboard. 13: hire. 12: title. 11 (#376): `cost` is every attempt's spend,
                                   // and the last attempt's own figure stands beside it on the wire.
     let retried = serde_json::to_value(run_view(&two_attempt_journal(), None)).unwrap();
-    assert_eq!(retried["view_version"], 32);
+    assert_eq!(retried["view_version"], 33);
     // 22: every participant carries its token cells, each a cell even when absent.
     assert_eq!(
         retried["participants"][0]["tokens"]["cache_hit"]["absent"],
@@ -3284,7 +3284,7 @@ fn the_wire_version_moves() {
     assert_eq!(retried["participants"][0]["last_attempt_cost"], json!(0.5));
     let view = run_view(&boxed_journal(plain_manifest(), Value::Null, None), None);
     let json = serde_json::to_value(&view).unwrap();
-    assert_eq!(json["view_version"], 32);
+    assert_eq!(json["view_version"], 33);
     let seat = &json["participants"][0];
     assert_eq!(seat["model"]["text"], "claude-fable-5-1");
     assert_eq!(seat["boundary"]["absent"], json!(true));

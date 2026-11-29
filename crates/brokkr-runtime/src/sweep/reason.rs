@@ -21,6 +21,9 @@ pub(crate) enum KeptReason {
     NoTerminalEvent,
     RunCannotBeRead,
     RunDoesNotFold,
+    /// An `operator/commanded` annotation after the terminal event, which
+    /// the fold admits unread, whose command id or word does not read.
+    OperatorPayloadUnread,
     Tmpdir(TmpdirReason),
     /// The row's path is not the engine's shape (R5).
     Shape(ShapeReason),
@@ -140,6 +143,7 @@ impl std::fmt::Display for KeptReason {
             KeptReason::NoTerminalEvent => "no terminal event names its attempt",
             KeptReason::RunCannotBeRead => "its run cannot be read",
             KeptReason::RunDoesNotFold => "its run does not fold",
+            KeptReason::OperatorPayloadUnread => "an operator command after its end does not read",
             KeptReason::Tmpdir(reason) => return reason.fmt(f),
             KeptReason::Shape(reason) => return reason.fmt(f),
             KeptReason::Held(reason) => return reason.fmt(f),

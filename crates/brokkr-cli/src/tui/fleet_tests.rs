@@ -362,13 +362,11 @@ fn every_width_from_the_minimum_draws_each_verdict_and_id_whole() {
     }
 }
 
-/// Acceptance 1 against the sanitizer: a family emoji is one 2-column
-/// sequence only while its joiners hold, and the TUI strips joiners, so
-/// thirty of them measure 60 columns in the view and paint 240 here.
-/// The row paints its title clamped as drawn: on a 160-column frame,
-/// whose title column holds 89, 44 emoji and an ellipsis.
+/// A family emoji paints as four two-column emoji and three eight-column
+/// joiner marks. The 89-column title fits two families, part of a third
+/// and an ellipsis.
 #[test]
-fn a_title_is_clamped_as_it_is_painted_once_its_joiners_are_stripped() {
+fn a_title_is_clamped_to_the_width_of_emoji_and_joiner_marks() {
     let family = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}\u{200D}\u{1F466}";
     let feature = family.repeat(30);
     let state = state_of(Status::Running);
@@ -387,13 +385,15 @@ fn a_title_is_clamped_as_it_is_painted_once_its_joiners_are_stripped() {
     let mut views = Views::empty();
     views.now = NOW.to_string();
     views.runs = brokkr_view::run_rows(&[entry], &[]);
-    assert_eq!(views.runs.runs[0].title, feature, "the view measures 60");
+    assert_eq!(views.runs.runs[0].title, feature);
     let frame = frame_of(&Tui::new(None), &views, 160, 48);
     let painted = frame
         .chars()
         .filter(|c| family.contains(*c) && *c != '\u{200D}');
-    assert_eq!(painted.count(), 44, "{frame}");
-    assert!(frame.contains('…'), "{frame}");
+    assert_eq!(painted.count(), 11, "{frame}");
+    assert_eq!(frame.matches("<U+200D>").count(), 8, "{frame}");
+    assert!(!frame.contains('\u{200D}'), "{frame}");
+    assert!(frame.contains('\u{2026}'), "{frame}");
 }
 
 #[test]
@@ -713,7 +713,7 @@ fn a_dead_running_run_needs_you_as_stale_and_never_reads_as_live() {
     let (column, at) = cell_at(&lines, row, "! stale");
     let worn = terminal.backend().buffer()[(column, at)].modifier;
     assert_eq!(worn, Modifier::DIM, "quiet, never the running bold");
-    let prompt = "stale: no event since 116h07m; resume or conclude";
+    let prompt = "stale: no event since 116h07m; resume or runs conclude";
     assert!(lines[row + 1].contains(prompt), "{}", lines[row + 1]);
     assert!(row < row_of(&lines, "│running"), "{}", lines.join("\n"));
     let detail = dashboard_of(&views, &views.runs.runs[0]);
@@ -725,7 +725,7 @@ fn a_dead_running_run_needs_you_as_stale_and_never_reads_as_live() {
         format!("way out   brokkr resume --run {DEAD} --bundle <its-bundle>"),
         "          drives it again under its pinned bundle (or --recipe <name>);".to_string(),
         format!(
-            "          or brokkr conclude --run {DEAD} --cause <cause> --reason <why> closes it"
+            "          or brokkr runs conclude --run {DEAD} --cause <cause> --reason <why> closes it"
         ),
     ];
     assert_eq!(under(&detail, "WAY OUT"), wanted, "{detail:#?}");
@@ -769,10 +769,10 @@ fn a_stopping_run_wears_its_mark_and_its_detail_names_the_way_out() {
     let detail = dashboard_of(&views, &views.runs.runs[0]);
     assert_eq!(detail[2], "stopping · verify · 7m03s");
     let said = "detail    stop accepted at seq 93; no ending written. If no driver is running \
-                it, `brokkr conclude` closes it.";
+                it, `brokkr runs conclude` closes it.";
     assert!(detail.iter().any(|line| line == said), "{detail:#?}");
     let wanted = [format!(
-        "way out   brokkr conclude --run {STOPPING} --cause <cause> --reason <why>"
+        "way out   brokkr runs conclude --run {STOPPING} --cause <cause> --reason <why>"
     )];
     assert_eq!(under(&detail, "WAY OUT"), wanted, "{detail:#?}");
 }
@@ -838,7 +838,7 @@ fn read_as(row: &RunRow) -> Result<Status, Quarantine> {
     match row.verdict.standing {
         Standing::Quarantined => Err(row.quarantine.expect("a quarantined row names it")),
         Standing::Parked => Ok(Status::AwaitingOperator),
-        Standing::Running | Standing::Stopping => Ok(Status::Running),
+        Standing::Running | Standing::Waiting | Standing::Stopping => Ok(Status::Running),
         Standing::Shipped => Ok(Status::Completed),
         Standing::Stopped | Standing::OperatorStopped => Ok(Status::Stopped),
     }
@@ -911,7 +911,7 @@ fn a_quarantined_run_says_export_and_inspect_and_how() {
     let views = fleet_to_act_on();
     let lines = lines_of(drawn(&Tui::new(None), &views, 160, 48).backend().buffer());
     let row = row_of(&lines, "journ…7f8e9d0c");
-    let prompt = "quarantined: export and inspect";
+    let prompt = "quarantined: journal export and runs inspect";
     assert!(lines[row + 1].contains(prompt), "{}", lines[row + 1]);
     let broken = views.runs.runs.iter().find(|row| row.detail.is_some());
     let detail = dashboard_of(&views, broken.unwrap());
@@ -922,9 +922,9 @@ fn a_quarantined_run_says_export_and_inspect_and_how() {
     );
     let run = "journal-that-broke-7f8e9d0c";
     let wanted = [
-        format!("way out   brokkr export --run {run}"),
+        format!("way out   brokkr journal export --run {run}"),
         "          and inspect the journal it writes".to_string(),
-        format!("          then brokkr operator acknowledge --run {run} --reason <why> lists it under older"),
+        format!("          then brokkr runs operator acknowledge --run {run} --reason <why> lists it under older"),
     ];
     assert_eq!(under(&detail, "WAY OUT"), wanted, "{detail:#?}");
 }
@@ -1481,9 +1481,9 @@ fn two_refused_ids_cut_alike_are_selected_and_opened_apart() {
 /// the event's first end (decision 0103 slice 4f).
 #[test]
 fn a_cooling_run_s_row_paints_the_aggregate_s_wait() {
-    use crate::tests::cooling::{assert_painted, cooling_journal};
+    use crate::tests::cooling::{assert_painted, mixed_cooling_journal};
 
-    let (_dir, db) = cooling_journal();
+    let (_dir, db) = mixed_cooling_journal();
     let store = brokkr_store::Store::open_read_only(&db).unwrap();
     let mut kept = crate::tui_read::Kept::default();
     let listed = crate::tui_read::fleet_page(
@@ -1505,7 +1505,13 @@ fn a_cooling_run_s_row_paints_the_aggregate_s_wait() {
         .iter()
         .find(|row| row.run_id == "r1")
         .expect("the cooling run is listed");
-    let tui = Tui::new(None);
+    let mut tui = Tui::new(None);
+    tui.cursor[0] = Some(row.run_id.clone());
+    assert!(frame_of(&tui, &views, 160, 48).contains("◐ waiting"));
+    assert!(footer_for(&tui, &views).contains("→ expand"));
+    apply(&mut tui, &views, Key::Right);
+    assert!(super::movement::opened(&tui, row));
+    assert!(footer_for(&tui, &views).contains("← fold"));
     let lines = panes::title_lines(&tui, &views, row).join("\n");
     assert_painted(&lines);
     // The run's own column paints it too, from the same field.
@@ -1515,4 +1521,34 @@ fn a_cooling_run_s_row_paints_the_aggregate_s_wait() {
         .collect::<Vec<_>>()
         .join("\n");
     assert_painted(&column);
+}
+
+#[test]
+fn a_waiting_run_pulses_on_the_full_and_compressed_rails() {
+    let (_dir, db) = crate::tests::cooling::cooling_journal();
+    let store = brokkr_store::Store::open_read_only(&db).unwrap();
+    let mut view = crate::run_pages::viewed(&store, "r1", crate::run_pages::Shows::Frame, NOW)
+        .unwrap()
+        .view;
+    for phase in &mut view.phases {
+        phase.columns.clear();
+    }
+    let mut tui = Tui::new(Some("r1".to_string()));
+    tui.animate = true;
+    let rail = painter::Rail {
+        phase: None,
+        node: None,
+    };
+    for height in [1, 7] {
+        let glyphs = [0, 2].map(|tick| {
+            tui.ticks = tick;
+            painter::graph_lines(&tui, &view, None, &rail, (80, height))
+                .iter()
+                .flat_map(|line| line.spans.iter())
+                .flat_map(|span| span.content.chars())
+                .filter(|glyph| ['∙', '⏺', '·'].contains(glyph))
+                .collect::<String>()
+        });
+        assert_eq!(glyphs, ["∙", "⏺"], "rail height {height}");
+    }
 }

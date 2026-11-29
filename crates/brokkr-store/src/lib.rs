@@ -58,27 +58,36 @@
 //! processes, each driving its own run, appending into one journal. A
 //! worktree-local `.forge/forge.db` remains entirely legal — it is
 //! emergency isolation now, not the assumed steady state.
-#![forbid(unsafe_code)]
+// The sole `unsafe` in `brokkr-store` is the isolated `#[cfg(unix)]` `openat`
+// FFI wrapper in `ports::fs_log::posix` (anchoring child opens to verified
+// directory descriptors without adding crate dependencies).
 
 use std::path::{Path, PathBuf};
 
 use brokkr_core::canonical::ZERO_HASH;
-use brokkr_core::envelope::{verify_chain, ChainError, EventEnvelope, EventType};
-use brokkr_core::fold::Status;
+#[cfg(test)]
+use brokkr_core::envelope::ChainError;
+use brokkr_core::envelope::{verify_chain, EventEnvelope, EventType};
 use rusqlite::{params, Connection, OptionalExtension};
 use serde_json::Value;
-use thiserror::Error;
 use time::{format_description::well_known::Rfc3339, OffsetDateTime};
 mod acknowledgement;
 pub mod aggregate;
 pub mod backup;
 mod chain;
+mod damage;
+mod demand;
+mod error;
 mod event_index;
 mod import;
+mod literal;
 pub mod metered;
 mod opening;
+mod orders;
 mod origin;
 mod page;
+mod patience;
+pub mod ports;
 mod queue;
 mod read;
 mod redact;
@@ -95,20 +104,28 @@ mod summary;
 mod terminal;
 #[cfg(any(test, feature = "test-support"))]
 pub mod test_support;
+mod untouched;
 pub use acknowledgement::Acknowledgement;
-pub use chain::{Chain, Rows};
+pub use chain::{Chain, Landed, Rows};
+pub use damage::Damage;
+pub use demand::{Unended, UsageEvent, UsageRow};
+pub use error::StoreError;
 pub use event_index::IndexFault;
 pub use import::{verified_events, verify_export, Adoption, Arrival, ImportError, VerifyError};
 pub use opening::Opened;
+pub use orders::OrderRefusal;
 pub use page::{keyed, place_of, Keyed, Paged, RowRefusal, Unread};
+pub use ports::ManifestRefusal;
 pub use queue::{
     claim_stands, Attribution, Claim, ClaimFacts, Claiming, Cooldown, CooldownAggregate,
     CooldownDuplicate, CooldownRound, CooldownRoundMismatch, Cooling, Disposal, EntryId,
-    EntryState, Generation, Latch, NewEntry, NotAWait, QueueCommand, QueueEntry, QueueRefusal,
-    RoundAppend, Seen, StartRefusal, Wait, WaitOn,
+    EntryState, Generation, Latch, NewEntry, NotAWait, ProbeHold, ProbeHoldId, QueueCommand,
+    QueueEntry, QueueRefusal, RoundAppend, RowEnd, Seen, StartRefusal, UnsettledHold,
+    UnwrittenHold, UnwrittenRow, Wait, WaitOn,
 };
 pub use redact::{redact_export, Redactor};
 pub use run_read::RunRead;
+pub use run_select::SeatNames;
 pub use schema::DATABASE_SCHEMA;
 pub use seat_read::SeatRead;
 pub use seat_record::{validate_seat_record, SeatRecordError, SeatRecordVersion};
@@ -118,7 +135,8 @@ pub use summary::Disagreement;
 
 use brokkr_core::summary::Account;
 pub use import::RUN_ID_MAX;
-use schema::{ensure_wal, schema_supported, RECORDED_SCHEMA};
+use patience::patiently;
+use schema::ensure_wal;
 use start::Row;
 
 /// How long any statement waits for a peer's write lock before giving
@@ -157,101 +175,6 @@ const BUSY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 /// 3.54's share within ruling 9's cap on every host, macOS measuring
 /// above Linux (decision 0089 ruling 9, amended 2026-11-10 on #1043).
 const READER_CACHE_KIB: i64 = 64;
-
-#[derive(Debug, Error)]
-pub enum StoreError {
-    #[error("sqlite: {0}")]
-    Sqlite(#[from] rusqlite::Error),
-    #[error("json: {0}")]
-    Json(#[from] serde_json::Error),
-    #[error("run '{0}' not found")]
-    RunNotFound(String),
-    #[error("run '{0}' already exists")]
-    RunExists(String),
-    /// A run id longer than a journal carries (decision 0089 ruling 2).
-    #[error(
-        "a run id is at most {RUN_ID_MAX} bytes; this one is {length}, and nothing was recorded"
-    )]
-    RunIdTooLong { length: usize },
-    /// A run id no surface could name back, escaped (#820).
-    #[error(
-        "a run id is not empty and holds no control character; this one is '{0}', and nothing was recorded"
-    )]
-    RunIdUnnameable(String),
-    #[error("chain: {0}")]
-    Chain(#[from] ChainError),
-    #[error(transparent)]
-    SeatRecord(#[from] SeatRecordError),
-    #[error("database schema {found} unsupported (want {DATABASE_SCHEMA})")]
-    SchemaMismatch { found: u32 },
-    #[error("append conflict: seq {seq} already written by another writer")]
-    AppendConflict { seq: u64 },
-    #[error("head moved: expected seq {expected_seq}, found {found_seq}")]
-    HeadMoved { expected_seq: u64, found_seq: u64 },
-    /// A non-annotation on a run that reached a terminal event (#440): nothing is written.
-    #[error(
-        "run '{run_id}' is already concluded ({}); {} is not an operator \
-         annotation, and nothing was written",
-        status.as_str(),
-        event_type.as_str()
-    )]
-    AfterTerminal {
-        run_id: String,
-        status: Status,
-        event_type: EventType,
-    },
-    /// The seq, column and count of a token count past the index's signed 64-bit range (decision 0089 ruling 7).
-    #[error("checkpoint {0} reports {1} {2} past the index's 64-bit bound; nothing was written")]
-    TokenCountOutOfRange(u64, &'static str, u64),
-    /// [`Store::load_after`] was handed a head the run never had: no
-    /// event at that seq, or one with another hash.
-    #[error("unknown head: the run holds no event {seq} with the hash given")]
-    UnknownHead { seq: u64 },
-    /// [`Store::load_after`] found a row below seq 1, which no suffix read
-    /// selects; [`Store::load`] refuses the same journal whole.
-    #[error("run '{run_id}' holds a row at seq {seq}, before its chain's first event")]
-    RowBeforeChain { run_id: String, seq: i64 },
-    /// The queue refused an operator command or a claim (decision 0068).
-    #[error(transparent)]
-    Queue(#[from] QueueRefusal),
-    /// A seat-tree append or repair refused (decision 0104 ruling 6).
-    #[error(transparent)]
-    SeatTree(#[from] SeatTreeRefusal),
-    /// The head an operator acknowledged a quarantined run at already carries an acknowledgement (#511).
-    #[error("run '{run_id}' is already acknowledged at event {seq}; nothing was recorded")]
-    AlreadyAcknowledged { run_id: String, seq: u64 },
-    #[error("the clock '{now}' is not an RFC 3339 instant; nothing was read at a guessed one")]
-    Clock { now: String },
-    /// A peer still held the journal's write lock when this operation's
-    /// whole patience ran out. **Nothing was written.**
-    ///
-    /// This is a third thing, and the distinction is the point. An
-    /// [`StoreError::AppendConflict`] means a peer took the seq; a
-    /// [`StoreError::HeadMoved`] means a peer moved the head the caller
-    /// decided against — both are *refusals*, verdicts about content,
-    /// and neither may ever be retried into place. Contention is an
-    /// accident of timing on a lock: the same call, made again, is the
-    /// same call. It is typed separately so a caller can end lawfully on
-    /// it instead of dying as if the journal had refused it something.
-    #[error(
-        "contended: a peer still held the journal's write lock after {waited_ms}ms of \
-         {operation}; nothing was written"
-    )]
-    Contended {
-        operation: &'static str,
-        waited_ms: u128,
-    },
-}
-
-impl StoreError {
-    /// Is this the contention accident rather than a refusal or a
-    /// defect? The one predicate callers branch on — no error-text
-    /// matching anywhere, and [`StoreError::HeadMoved`] answers `false`
-    /// here forever.
-    pub fn is_contention(&self) -> bool {
-        matches!(self, StoreError::Contended { .. })
-    }
-}
 
 pub struct Store {
     conn: Connection,
@@ -373,15 +296,31 @@ impl Store {
     ///   already in WAL, and retried when it is; see [`ensure_wal`].
     /// - The schema check is a *read* in the steady state; see
     ///   [`Store::migrate`] for why writing there starved.
+    ///
+    /// A file its bytes say is damaged refuses as [`StoreError::Damaged`]:
+    /// every error leaving the open passes through [`damage::classified`],
+    /// the catch-up's included, whose backfills read outside [`patiently`]
+    /// and end quietly only on a peer's lock. The WAL read is the first
+    /// (bound by
+    /// `damage::tests::a_file_that_is_no_database_is_refused_by_both_opens`),
+    /// the catch-up's the last (bound by
+    /// `damage::tests::a_corrupt_page_the_catch_up_reads_refuses_the_writable_open`).
     pub fn open(path: &Path) -> Result<Store, StoreError> {
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let mut conn = Connection::open(path)?;
+        Store::open_writing(path).map_err(|error| damage::classified(path, error))
+    }
+
+    fn open_writing(path: &Path) -> Result<Store, StoreError> {
+        let bound = literal::journal(path)?;
+        // A bound path has a parent unless it is the root, which exists.
+        let _ = std::fs::create_dir_all(bound.parent().unwrap_or(&bound));
+        let mut conn =
+            Connection::open(&bound).map_err(|error| literal::as_given(error, path, &bound))?;
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        ensure_wal(&conn)?;
+        ensure_wal(&conn, path)?;
         conn.pragma_update(None, "foreign_keys", "ON")?;
-        patiently("migrate", BUSY_TIMEOUT, || Store::migrate(&mut conn))?;
+        patiently("migrate", BUSY_TIMEOUT, path, || {
+            Store::migrate(&mut conn, path)
+        })?;
         let mut store = Store::holding(conn, path);
         store.catch_up()?;
         Ok(store)
@@ -412,17 +351,21 @@ impl Store {
     /// `SQLITE_OPEN_READ_ONLY`, so every write refuses at the database
     /// rather than at a reviewer's memory: a read surface that opens
     /// this way is *unable* to append, which is what decision 0020 asks
-    /// of Muninn. No file is created and no migration runs — a missing
-    /// database is an error, never an empty fleet.
+    /// of Muninn. No database is created and no migration runs — a
+    /// missing database is an error, never an empty fleet. Beside a WAL
+    /// journal SQLite still creates its `-wal` and `-shm`, which this
+    /// connection cannot remove; [`Store::read_untouched`] is the read
+    /// that leaves none. A file its bytes say is damaged, a journal
+    /// recording no schema among them, refuses as [`StoreError::Damaged`].
     pub fn open_read_only(path: &Path) -> Result<Store, StoreError> {
-        let conn = Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        conn.pragma_update(None, "cache_size", -READER_CACHE_KIB)?;
-        let found: String = patiently("open_read_only", BUSY_TIMEOUT, || {
-            Ok(conn.query_row(RECORDED_SCHEMA, [], |row| row.get(0))?)
-        })?;
-        schema_supported(found.parse().unwrap_or(0))?;
-        Ok(Store::holding(conn, path))
+        Store::open_reading(path).map_err(|error| damage::classified(path, error))
+    }
+
+    fn open_reading(path: &Path) -> Result<Store, StoreError> {
+        let bound = literal::journal(path)?;
+        let conn = Connection::open_with_flags(&bound, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|error| literal::as_given(error, path, &bound))?;
+        Store::reading(conn, path, BUSY_TIMEOUT)
     }
 
     /// A store on `conn`, which opened `path`.
@@ -489,7 +432,9 @@ impl Store {
             origin: origin.as_deref(),
         };
         let conn = &mut self.conn;
-        let listed = patiently("create_run", self.patience, || create_run_once(conn, &row))?;
+        let listed = patiently("create_run", self.patience, &self.path, || {
+            create_run_once(conn, &row)
+        })?;
         // Whoever creates a run holds its fold: the run with no event.
         self.carried = Some(summary::Carried {
             account: Account::empty(run_id),
@@ -532,7 +477,7 @@ impl Store {
         let Some(local) = local else {
             return Ok(false);
         };
-        let origin: Option<String> = patiently("started_here", self.patience, || {
+        let origin: Option<String> = patiently("started_here", self.patience, &self.path, || {
             Ok(self
                 .conn
                 .query_row(
@@ -547,7 +492,7 @@ impl Store {
     }
 
     pub fn manifest(&self, run_id: &str) -> Result<Value, StoreError> {
-        let raw: Option<String> = patiently("manifest", self.patience, || {
+        let raw: Option<String> = patiently("manifest", self.patience, &self.path, || {
             Ok(self
                 .conn
                 .query_row(
@@ -562,7 +507,7 @@ impl Store {
     }
 
     pub fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError> {
-        patiently("list_runs", self.patience, || {
+        patiently("list_runs", self.patience, &self.path, || {
             Ok(self
                 .conn
                 .prepare("SELECT run_id, feature, created_at FROM runs ORDER BY created_at")?
@@ -572,7 +517,9 @@ impl Store {
     }
 
     fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
-        patiently("head", self.patience, || head_of(&self.conn, run_id))
+        patiently("head", self.patience, &self.path, || {
+            head_of(&self.conn, run_id)
+        })
     }
 
     /// Build, seal, and durably append the next event in one transaction.
@@ -594,17 +541,14 @@ impl Store {
         causation_id: Option<String>,
         attempt_id: Option<String>,
     ) -> Result<EventEnvelope, StoreError> {
-        self.append(
-            CooldownAppend {
-                run_id,
-                fenced: None,
-                event_type,
-                payload,
-                causation_id,
-                attempt_id,
-            },
-            &[],
-        )
+        self.append(CooldownAppend {
+            run_id,
+            fenced: None,
+            event_type,
+            payload,
+            causation_id,
+            attempt_id,
+        })
     }
 
     /// Append, but only onto the head the caller decided against —
@@ -640,17 +584,14 @@ impl Store {
         causation_id: Option<String>,
         attempt_id: Option<String>,
     ) -> Result<EventEnvelope, StoreError> {
-        self.append(
-            CooldownAppend {
-                run_id,
-                fenced: Some((expected_seq, expected_hash)),
-                event_type,
-                payload,
-                causation_id,
-                attempt_id,
-            },
-            &[],
-        )
+        self.append(CooldownAppend {
+            run_id,
+            fenced: Some((expected_seq, expected_hash)),
+            event_type,
+            payload,
+            causation_id,
+            attempt_id,
+        })
     }
 
     /// Append `event` and `cooldowns` as one: the event and every row of
@@ -659,32 +600,30 @@ impl Store {
     /// each row's `event_seq` with the seq the event takes inside that
     /// transaction, so the caller never guesses it; a row the table refuses
     /// rolls the event back with it, and a fence that moved writes nothing
-    /// at all.
+    /// at all. What landed is the store's own evidence ([`Landed`]).
     pub fn append_with_cooldowns(
         &mut self,
         event: CooldownAppend<'_>,
         cooldowns: &[Cooling],
-    ) -> Result<EventEnvelope, StoreError> {
-        self.append(event, cooldowns)
-    }
-
-    fn append(
-        &mut self,
-        event: CooldownAppend<'_>,
-        cooldowns: &[Cooling],
-    ) -> Result<EventEnvelope, StoreError> {
+    ) -> Result<Landed, StoreError> {
         let (conn, carried) = (&mut self.conn, self.carried.as_ref());
-        let (envelope, settled) = patiently("append", self.patience, || {
-            chain::append_once((conn, carried), &event, cooldowns)
+        let (landed, settled) = patiently("append", self.patience, &self.path, || {
+            chain::append_once((conn, carried), &event, cooldowns, &|_| Ok(()))
         })?;
         self.settle((event.run_id, 1), settled);
-        Ok(envelope)
+        Ok(landed)
+    }
+
+    /// An event alone, with no cool-down rows.
+    fn append(&mut self, event: CooldownAppend<'_>) -> Result<EventEnvelope, StoreError> {
+        self.append_with_cooldowns(event, &[])
+            .map(|landed| landed.envelope)
     }
 
     /// Load and verify the full journal of a run. A journal that fails
     /// chain verification is corrupt and is never partially returned.
     pub fn load(&self, run_id: &str) -> Result<Vec<EventEnvelope>, StoreError> {
-        patiently("load", self.patience, || self.load_once(run_id))
+        patiently("load", self.patience, &self.path, || self.load_once(run_id))
     }
 
     fn load_once(&self, run_id: &str) -> Result<Vec<EventEnvelope>, StoreError> {
@@ -703,88 +642,12 @@ impl Store {
     pub fn export_ndjson(&self, run_id: &str) -> Result<String, StoreError> {
         let events = self.load(run_id)?;
         seat_record::validate_events(&events)?;
-        let mut out = String::new();
-        for event in &events {
-            out.push_str(&serde_json::to_string(&serde_json::to_value(event)?)?);
-            out.push('\n');
-        }
-        Ok(out)
+        ports::format_canonical_ndjson(&events)
     }
 
     /// The journal head hash — cheap identity for fencing and anchors.
     pub fn head_hash(&self, run_id: &str) -> Result<(u64, String), StoreError> {
         self.head(run_id)
-    }
-}
-
-fn is_busy(error: &rusqlite::Error) -> bool {
-    matches!(
-        error.sqlite_error_code(),
-        Some(rusqlite::ErrorCode::DatabaseBusy | rusqlite::ErrorCode::DatabaseLocked)
-    )
-}
-
-/// How long [`patiently`] waits between retries. Short enough that the
-/// case it exists for — a `SQLITE_BUSY` returned in microseconds,
-/// without the busy handler ever being asked — does not turn a
-/// millisecond of contention into a visible stall; long enough that
-/// losing a whole patience to a genuinely held lock costs a bounded
-/// number of wakeups rather than a spin.
-const CONTENTION_PAUSE: std::time::Duration = std::time::Duration::from_millis(5);
-
-/// The ONE place a `SQLITE_BUSY` is handled, and the only one. Every
-/// store operation an engine can reach runs inside it; no call site
-/// anywhere else in the workspace retries anything.
-///
-/// The connection's busy handler is the first line and covers almost
-/// everything, but it is not a promise SQLite always keeps. Its own
-/// documentation says so: *"If SQLite determines that invoking the busy
-/// handler could result in a deadlock, it will go ahead and return
-/// SQLITE_BUSY to the application instead of invoking the busy
-/// handler."* The btree layer's retry loop is guarded by
-/// `pBt->inTransaction==TRANS_NONE`, so a write that follows a read
-/// still open on the same connection is refused the handler outright and
-/// comes back busy in **microseconds** — measured here at 12µs against a
-/// peer's held write lock, versus the 30.03s the same contention costs a
-/// connection the handler does cover. That is the shape a bounded
-/// timeout cannot see: the budget was never spent, so nothing waited,
-/// and the caller met `database is locked` with 29.99 seconds of
-/// patience left in its pocket.
-///
-/// So patience is spent to a DEADLINE rather than counted in attempts:
-/// whichever line of defence does the waiting, the total is one
-/// [`Store::set_patience`] budget and never two. A handler that spends
-/// the whole budget lands on the deadline and reports
-/// [`StoreError::Contended`] at once; a busy the handler declined
-/// returns instantly and this loop spends the rest.
-///
-/// What it retries is exactly one thing: a raw `SQLITE_BUSY` /
-/// `SQLITE_LOCKED`. Every other error — including
-/// [`StoreError::HeadMoved`] and [`StoreError::AppendConflict`], which
-/// are refusals and not accidents — returns on the first attempt,
-/// untouched. `attempt` must therefore write nothing outside its own
-/// transaction, which is what makes re-running it the same call rather
-/// than a second one.
-fn patiently<T>(
-    operation: &'static str,
-    patience: std::time::Duration,
-    mut attempt: impl FnMut() -> Result<T, StoreError>,
-) -> Result<T, StoreError> {
-    let started = std::time::Instant::now();
-    let deadline = started + patience;
-    loop {
-        match attempt() {
-            Err(StoreError::Sqlite(error)) if is_busy(&error) => {
-                if std::time::Instant::now() >= deadline {
-                    return Err(StoreError::Contended {
-                        operation,
-                        waited_ms: started.elapsed().as_millis(),
-                    });
-                }
-                std::thread::sleep(CONTENTION_PAUSE);
-            }
-            settled => return settled,
-        }
     }
 }
 

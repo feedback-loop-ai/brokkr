@@ -21,6 +21,8 @@ use serde_json::{json, Value};
 mod charters;
 #[path = "capability_launch/codex_store.rs"]
 mod codex_store;
+#[path = "capability_launch/dsh_tests.rs"]
+mod dsh_tests;
 use codex_store::{
     codex_served, cold_served, harnessed_rejoin, owned, profile, profiled_cold, profiled_rejoin,
     ASTRA, ISOLATING, STORE,
@@ -177,7 +179,7 @@ impl Operator {
                 "codex",
                 "--",
                 "--model",
-                "gpt-6-astra",
+                "gpt-6.2-astra",
                 "--effort",
                 "high",
             ];
@@ -559,7 +561,7 @@ fn rejoin(bundle: &Bundle, label: &str, shim: &Path) -> Vec<String> {
 /// denies the store, never as `--sandbox` (U9c2).
 fn assert_intact(argv: &[String], label: &str) {
     for expected in [
-        ["--model", "gpt-6-astra"],
+        ["--model", "gpt-6.2-astra"],
         ["-c", "model_reasoning_effort=\"high\""],
     ] {
         assert!(
@@ -756,7 +758,7 @@ fn a_compiled_links_origins_reach_its_sealed_record_and_copied_bytes_stay_author
     assert_eq!(
         record["segments"],
         json!([
-            {"origin": "template", "argv": ["--model", "gpt-6-astra"]},
+            {"origin": "template", "argv": ["--model", "gpt-6.2-astra"]},
             {"origin": "template", "argv": ["--effort", "high"]},
             {"origin": "hands", "argv": ["--sandbox", "workspace-write"]},
         ])
@@ -782,7 +784,7 @@ fn a_compiled_links_origins_reach_its_sealed_record_and_copied_bytes_stay_author
     assert_eq!(
         copied["segments"],
         json!([{"origin": "authored",
-                "argv": ["--model", "gpt-6-astra", "--effort", "high"]},
+                "argv": ["--model", "gpt-6.2-astra", "--effort", "high"]},
                {"origin": "local", "argv": ["--sandbox", "workspace-write"]}])
     );
     assert_eq!(inline.argv[1..], agent.argv[1..]);
@@ -824,7 +826,7 @@ fn a_compiled_links_origins_reach_its_sealed_record_and_copied_bytes_stay_author
     assert_eq!(
         input["launch_record"]["segments"],
         json!([{"origin": "authored",
-                "argv": ["--model", "gpt-6-astra", "--effort", "high"]},
+                "argv": ["--model", "gpt-6.2-astra", "--effort", "high"]},
                {"origin": "hands", "argv": codex_hands()}])
     );
     assert_eq!(
@@ -974,7 +976,7 @@ fn checked_codex(hands: &[String]) -> Vec<String> {
         "-c",
         "model_reasoning_effort=\"high\"",
         "--model",
-        "gpt-6-astra",
+        "gpt-6.2-astra",
     ]);
     assert_eq!(hands[..2], ["--sandbox", "read-only"]);
     let profile = profile("read-only").to_vec();
@@ -1016,7 +1018,7 @@ fn a_compiled_inline_codex_panel_member_with_hands_passes_the_final_check_as_an_
                 "inline": {"role": "roles/role.md",
                     "hands": {"kind": "workspace", "network": false, "binds": []},
                     "driver": {"command": ["{brokkr}", "driver", "codex", "--",
-                                           "--model", "gpt-6-astra", "--effort", "high"]}},
+                                           "--model", "gpt-6.2-astra", "--effort", "high"]}},
                 "agent": {"agent": "searcher"}}},
             "review": {"results": ["clean"], "role": "roles/role.md",
                        "driver": {"command": redrive::exec()}}}}),
@@ -3056,7 +3058,7 @@ fn an_inline_codex_work_seat_and_gate_reach_their_final_commands_with_the_engine
             "door": door,
         })
     };
-    let pins = ["--model", "gpt-6-astra", "--effort", "high"];
+    let pins = ["--model", "gpt-6.2-astra", "--effort", "high"];
     // The class is the profile that leads the command (U9c2), and what
     // remains of the fragment, a gate's capture, follows the pins.
     let expected = |segment: &[&str], class: &str, last: &[&str], door: &str| {
@@ -5406,13 +5408,11 @@ fn a_codex_that_could_not_switch_search_off_is_unseatable_boxed_and_unboxed() {
     }
 }
 
-/// Every shipped bundle, as it compiles in this repository's own realm —
-/// which grants NOTHING. Every executable site of every form has an
-/// outcome; no seat holds anything; every Codex candidate is composed with
-/// the OFF pair and every Claude candidate with both native tools denied;
-/// DSH, LaneTally and exec stay unmeasured and claim no denial; and the
-/// dialect wrapper moved the wrapped verify seat's outcome with the rest of
-/// its facts while the generated validator got an explicit empty one.
+/// Every shipped bundle compiled without a realm grant has a candidate
+/// outcome at each executable site. Codex, Claude and DSH deny their
+/// measured web tools. LaneTally and exec report an unmeasured inventory.
+/// The dialect wrapper preserves the verify outcome and gives its
+/// generated validator an explicit empty outcome.
 #[test]
 fn every_site_of_every_shipped_bundle_holds_nothing_and_has_its_native_powers_denied() {
     let root = workspace();
@@ -5422,7 +5422,7 @@ fn every_site_of_every_shipped_bundle_holds_nothing_and_has_its_native_powers_de
         .filter(|dir| dir.join("bundle.json").is_file())
         .collect();
     dirs.sort();
-    let (mut codex, mut claude, mut unmeasured, mut nested) = (0, 0, 0, 0);
+    let (mut codex, mut claude, mut dsh, mut unmeasured, mut nested) = (0, 0, 0, 0, 0);
     for dir in &dirs {
         let bundle = Bundle::compile_with(dir, &root.join("agents"), &root.join("adapters"))
             .unwrap_or_else(|error| panic!("{} must compile: {error}", dir.display()));
@@ -5456,6 +5456,15 @@ fn every_site_of_every_shipped_bundle_holds_nothing_and_has_its_native_powers_de
                         );
                         assert_eq!(controls["selection"]["include"], json!([]));
                     }
+                    "dsh" => {
+                        dsh += 1;
+                        assert_eq!(
+                            controls["overlay"],
+                            json!([{"dsh-web-fetch": false}, {"dsh-web-search": false}]),
+                            "{}: {label}",
+                            dir.display()
+                        );
+                    }
                     _ => {
                         unmeasured += 1;
                         assert_eq!(controls["inventory"], "unmeasured", "{label}");
@@ -5477,7 +5486,7 @@ fn every_site_of_every_shipped_bundle_holds_nothing_and_has_its_native_powers_de
             assert_eq!(validator.outcomes[0].provider, "exec");
         }
     }
-    assert!(codex > 0 && claude > 0 && unmeasured > 0 && nested > 0);
+    assert!(codex > 0 && claude > 0 && dsh > 0 && unmeasured > 0 && nested > 0);
     // The researcher is the one shipped office that asks, and in this
     // realm it loses both wants, visibly, on every link of its chain.
     let research = Bundle::compile_with(
@@ -5592,7 +5601,7 @@ fn the_shipped_claude_recipes_seat_their_typed_allow_as_the_engines_exact_local_
 /// the resolver composes the template, the pins and the list into the
 /// authored command, in that order: the same flags and limits, and fallbacks.
 fn shipped_claude_record(names: &[&str], list: &str, office: Option<usize>) -> Value {
-    let pins = ["--model", "claude-fable-5-1", "--effort", "high"];
+    let pins = ["--model", "claude-fable-5-2", "--effort", "high"];
     let template = ["--permission-mode", "acceptEdits"];
     let local = ["--allowedTools", list];
     let (model, effort) = pins.split_at(2);
@@ -5745,12 +5754,12 @@ fn the_shipped_verify_and_codex_recipes_seat_their_typed_restrictions_as_the_eng
 
     let list = "Bash(cargo:*),Bash(git:*),Bash(ls:*),Bash(rg:*),Bash(gh pr view:*),\
                 Bash(gh run view:*)";
-    let codex_pins = ["--model", "gpt-6.1-sol", "--effort", "high"];
+    let codex_pins = ["--model", "gpt-6.2-sol", "--effort", "high"];
     let codex = |segment: &[&str], class: &str, door: &str| {
-        let last = profiled_cold("codex", ("gpt-6.1-sol", "high"), class, &segment[2..]);
+        let last = profiled_cold("codex", ("gpt-6.2-sol", "high"), class, &segment[2..]);
         json!({
             "authored command": ["driver", "codex", "--",
-                                 "--model", "gpt-6.1-sol", "--effort", "high"],
+                                 "--model", "gpt-6.2-sol", "--effort", "high"],
             "held": [0],
             "sealed": "Ok(())",
             "segments": [{"origin": "authored", "argv": codex_pins},
@@ -5830,12 +5839,12 @@ fn the_shipped_wager_harness_seats_its_typed_sandbox_narrowed_as_the_engines_own
         "final": launched.map_err(|refusal| format!("refused: {refusal}")),
         "door": door,
     });
-    let pins = ["--model", "gpt-6.1-sol", "--effort", "low"];
+    let pins = ["--model", "gpt-6.2-sol", "--effort", "low"];
     let segment = ["--sandbox", "workspace-write"];
-    let last = profiled_cold("codex", ("gpt-6.1-sol", "low"), "workspace-write", &[]);
+    let last = profiled_cold("codex", ("gpt-6.2-sol", "low"), "workspace-write", &[]);
     let expected = json!({
         "authored command": ["driver", "codex", "--",
-                             "--model", "gpt-6.1-sol", "--effort", "low"],
+                             "--model", "gpt-6.2-sol", "--effort", "low"],
         "held": [0],
         "sealed": "Ok(())",
         "segments": [{"origin": "authored", "argv": pins},
@@ -5947,7 +5956,7 @@ fn a_panel_member_and_a_sequence_step_resolve_under_their_own_labels() {
     let site = |asks: Option<Value>| {
         // No authored `--sandbox` (fixture migration of 2026-09-26).
         let mut site = json!({"role": "roles/role.md", "driver": {"command": [
-            "{brokkr}", "driver", "codex", "--", "--model", "gpt-6-astra", "--effort", "high"]}});
+            "{brokkr}", "driver", "codex", "--", "--model", "gpt-6.2-astra", "--effort", "high"]}});
         if let Some(asks) = asks {
             site["capabilities"] = asks;
         }
@@ -6324,7 +6333,7 @@ const CODEX_SEAT: [&str; 8] = [
     "codex",
     "--",
     "--model",
-    "gpt-6-astra",
+    "gpt-6.2-astra",
     "--effort",
     "high",
 ];
@@ -6509,24 +6518,7 @@ fn a_known_native_power_with_no_valid_denial_refuses_the_seat() {
             "its adapter declares no native capability serving 'web-fetch'"
         )
     );
-    // DSH inherits nobody's floor: its declared uncertainty still seats.
-    one_inline_seat(
-        &operator,
-        &[
-            "{brokkr}",
-            "driver",
-            "dsh",
-            "--",
-            "--model",
-            "deepseek-v4-flash",
-            "--effort",
-            "high",
-        ],
-    );
-    let seated = solo_bundle(&operator, &workspace().join("adapters"), &contexts[1]).unwrap();
-    let outcome = &seated.sites["work"].capabilities.as_ref().unwrap().outcomes[0];
-    assert_eq!(outcome.controls()["inventory"], "unmeasured");
-    assert_eq!(outcome.controls()["harness"], "dsh");
+    dsh_tests::refuses_unmeasured_inventory(&operator, &contexts[1], refusal);
 }
 
 /// Finding H1, agent-backed: the same law where the adapters were opened
@@ -8728,7 +8720,7 @@ fn compile_every_shape_on(
     let root = operator.root();
     let command = |harness: &str| -> Value {
         let model = match harness {
-            "codex" => "gpt-6-astra",
+            "codex" => "gpt-6.2-astra",
             "dsh" => "deepseek-v4-flash",
             _ => "claude-opus-5-5",
         };
@@ -8933,7 +8925,7 @@ fn compile_every_shape_on(
 /// contract and what the seat is told of its hands and capabilities. Only
 /// the fixture's variable values are substituted.
 fn dsh_prompt(charter: &str, phase: &str, workdir: &str) -> String {
-    format!("{charter}\n\n---\n## Task\n\nFeature: serving\nPhase: {phase} (you are this phase's only seat)\nWorking directory: {workdir}\n\nRun context (journal-derived, read-only):\n```json\n{{}}\n```\n\n## Result contract — MANDATORY\n\nWhen your work is finished, write a JSON object to exactly this file:\n\n    {workdir}/result.json\n\nwith the shape:\n\n    {{\"result\": \"<one of: complete>\",\n      \"inputs\": {{ ...optional typed facts for the phase machine... }},\n      \"notes\": \"<short human summary of what you did and why>\"}}\n\nThe file is the ONLY channel the engine reads. Printing the JSON instead of writing the file counts as producing no result. The object carries exactly these top-level keys — result, inputs, notes — and nothing else: a typed fact goes INSIDE inputs, and a record with any other top-level key is refused where it is sealed (decision 0034), which loses the whole attempt. You never decide the next phase — the engine's policy table rules on your typed result.\n")
+    format!("{charter}\n\n---\n## Task\n\nFeature: serving\nPhase: {phase} (you are this phase's only seat)\nWorking directory: {workdir}\n\nRun context (journal-derived, read-only):\n```json\n{{}}\n```\n\n## Result contract — MANDATORY\n\nWhen your work is finished, write a JSON object to exactly this file:\n\n    {workdir}/result.json\n\nwith the shape:\n\n    {{\"result\": \"<one of: complete>\",\n      \"inputs\": {{ ...optional typed facts for the phase machine... }},\n      \"notes\": \"<short human summary of what you did and why>\"}}\n\nThe file is the ONLY channel the engine reads. Printing the JSON instead of writing the file counts as producing no result. The object carries exactly these top-level keys — result, inputs, notes and, from a gate, findings — and nothing else: a typed fact goes INSIDE inputs, and a record with any other top-level key is refused where it is sealed (decision 0034), which loses the whole attempt. A gate lists each finding it reports in findings as {{\"id\": \"<a stable lowercase id matching ^[a-z0-9][a-z0-9._-]*$, at most 64 bytes, the same on every visit>\", \"file\": \"<repository-relative path>\", \"line\": <positive integer>, \"summary\": \"<one line>\", \"severity\": \"<none, info, low, medium, high or critical>\", \"security\": <true or false>}} and writes no site, covered or follow_ups: the engine writes those (decision 0109). You never decide the next phase — the engine's policy table rules on your typed result.\n")
 }
 
 /// Rebuild unit 20 (tasks 20.1 and 21.3): EVERY COMPILED SITE SHAPE OF
@@ -9063,7 +9055,7 @@ fn every_compiled_site_shape_of_every_harness_is_served_its_whole_command_beside
         "-c",
         "model_reasoning_effort=\"high\"",
         "--model",
-        "gpt-6-astra",
+        "gpt-6.2-astra",
     ];
     let capture = ["--output-last-message", "/w/result.json"];
     let (lanetally_bin, dsh_bin) = (root.join("lanetally-harness"), root.join("dsh-harness"));
@@ -9515,7 +9507,7 @@ fn an_authored_capability_option_refuses_every_site_shape_of_every_harness() {
         ),
         (
             "codex",
-            "gpt-6-astra",
+            "gpt-6.2-astra",
             &["-c", "mcp_servers.x.command=\"y\""],
             "--config",
         ),
@@ -10977,7 +10969,7 @@ fn a_restricted_grant_reaches_only_cq1s_outcomes_at_every_compiled_codex_site_sh
         "-c",
         "model_reasoning_effort=\"high\"",
         "--model",
-        "gpt-6-astra",
+        "gpt-6.2-astra",
     ];
     // A class is the profile denying the store (U9c2).
     let capture = ["--output-last-message", "/w/result.json"];
@@ -11139,7 +11131,7 @@ fn a_restricted_grant_reaches_only_cq1s_outcomes_at_every_boxed_codex_site_shape
                 "inline" => {
                     let mut site = json!({"role": "roles/x.md", "hands": hands,
                         "driver": {"command": ["{brokkr}", "driver", "codex", "--", "--model",
-                                               "gpt-6-astra", "--effort", "high"]}});
+                                               "gpt-6.2-astra", "--effort", "high"]}});
                     if let Some(asks) = &asks {
                         site["capabilities"] = asks.clone();
                     }

@@ -16,7 +16,9 @@ use crate::dispatch::{take_dispatch, Dispatcher};
 
 pub(crate) mod support;
 
-use support::{claims, commands, host, quiet, run_pass, runs, spawned_one, stands_ok};
+use support::{
+    always_claims, claims, commands, host, quiet, run_pass, runs, spawned_one, stands_ok,
+};
 
 /// A spawn seam's recording answer.
 fn recording(
@@ -52,6 +54,7 @@ fn one_pass_pid(
 ) -> (Passed, Vec<crate::dispatch::Spawn>) {
     let seen = Rc::new(RefCell::new(Vec::new()));
     let seams = Seams {
+        claims: || true,
         stands: stands_ok,
         spawn: recording(&seen, pid),
     };
@@ -407,7 +410,7 @@ fn two_admitted_entries_under_one_provider_ceiling_start_only_the_first() {
     let hold = brokkr_store::QueueCommand::Hold;
     fixture.store.queue_command(entries[2], hold, by).unwrap();
     let (passed, seen) = one_pass(&mut fixture.store, &dispatcher, &file);
-    assert_eq!((passed.waiting, passed.held_entries), (0, 1));
+    assert_eq!((passed.waiting(), passed.held_entries), (0, 1));
     assert_eq!(passed.started.len(), 1);
     assert_eq!(passed.started[0].entry, first);
     assert_eq!(
@@ -427,7 +430,53 @@ fn two_admitted_entries_under_one_provider_ceiling_start_only_the_first() {
 
     // The next pass judges the second entry waiting on the full ceiling.
     let (again, _) = one_pass(&mut fixture.store, &dispatcher, &file);
-    assert_eq!((again.waiting, again.held_entries), (1, 1));
+    assert_eq!((again.waiting(), again.held_entries), (1, 1));
+}
+
+/// "Queue it before the rest" is a priority (decision 0068 ruling 2,
+/// #1191): A queued at the default priority, then B at 10, with room for
+/// one run. The pass starts B, and A waits on the room B took.
+#[test]
+fn a_higher_priority_queued_later_starts_first_and_the_earlier_waits_on_capacity() {
+    let (mut fixture, file, dispatcher, entries) = setup(1);
+    let a = entries[0];
+    let payload = fixture.launch_in("bundle").encode().unwrap();
+    let b = brokkr_store::NewEntry {
+        payload: &payload,
+        priority: 10,
+        waits: &[],
+    };
+    let b = fixture
+        .store
+        .queue_add(b, crate::admission::capacity::tests::BY);
+    let b = b.unwrap();
+    let full = Reason::Capacity(crate::admission::capacity::Capacity::ProviderFull {
+        provider: "alpha".into(),
+        running: 1,
+        ceiling: 1,
+    });
+
+    let (passed, seen) = one_pass(&mut fixture.store, &dispatcher, &file);
+    let started: Vec<EntryId> = passed.started.iter().map(|s| s.entry).collect();
+    let refused: Vec<(EntryId, &Reason)> = (passed.claims_refused.iter())
+        .map(|refused| (refused.entry, &refused.reason))
+        .collect();
+    assert_eq!(
+        (started, refused, seen.len()),
+        (vec![b], vec![(a, &full)], 1)
+    );
+    assert_eq!(state(&fixture.store, a), EntryState::Queued);
+
+    let judged = admission::pass_within(&fixture.store, &host(&file))
+        .unwrap()
+        .0;
+    let verdicts: Vec<(EntryId, Option<admission::Verdict>)> = (judged.into_iter())
+        .map(|judged| (judged.entry.id, judged.verdict))
+        .collect();
+    let waits = admission::Verdict {
+        reasons: vec![full],
+    };
+    assert_eq!(verdicts, vec![(a, Some(waits)), (b, None)]);
 }
 
 #[test]
@@ -464,6 +513,7 @@ fn a_stand_that_ends_before_a_claim_claims_nothing() {
     let (mut fixture, file, dispatcher, entries) = setup(1);
     let entry = entries[0];
     let seams = Seams {
+        claims: || true,
         stands: || Err(Ending::Stood),
         spawn: spawned_one,
     };
@@ -473,18 +523,45 @@ fn a_stand_that_ends_before_a_claim_claims_nothing() {
     assert_eq!(state(&fixture.store, entry), EntryState::Queued);
 }
 
+/// Decision 0110 ruling 5: the stop is read inside the claim's own
+/// transaction, once it holds the journal's write lock, so a stop asked
+/// while the claim waited on another writer still claims nothing.
+#[test]
+fn a_stop_is_read_with_the_claims_write_lock_held_and_claims_nothing() {
+    let (mut fixture, file, dispatcher, entries) = setup(1);
+    let path = fixture.store.path().to_path_buf();
+    let mut asked = Vec::new();
+    let seams = Seams {
+        claims: || {
+            let other = rusqlite::Connection::open(&path).unwrap();
+            other.busy_timeout(std::time::Duration::ZERO).unwrap();
+            let begun = other.execute_batch("BEGIN IMMEDIATE");
+            asked.push(begun.err().and_then(|error| error.sqlite_error_code()));
+            false
+        },
+        stands: stands_ok,
+        spawn: spawned_one,
+    };
+    let passed = run_pass(&mut fixture.store, &dispatcher, &file, seams).unwrap();
+    assert_eq!(asked, [Some(rusqlite::ErrorCode::DatabaseBusy)]);
+    assert!(passed.started.is_empty());
+    assert_eq!(claims(&fixture.store), vec![]);
+    assert_eq!(state(&fixture.store, entries[0]), EntryState::Queued);
+}
+
 #[test]
 fn a_stand_that_ends_before_a_spawn_row_leaves_the_entry_for_reconciliation() {
     let (mut fixture, file, dispatcher, entries) = setup(1);
     let entry = entries[0];
     let seams = Seams {
+        claims: || true,
         stands: stands_once(),
         spawn: spawned_one,
     };
     let refused = run_pass(&mut fixture.store, &dispatcher, &file, seams).unwrap_err();
     assert!(matches!(refused.ending, Ending::Stood));
     let read = fixture.store.queue_entry(entry).unwrap();
-    let EntryState::Claimed { run } = read.state else {
+    let EntryState::Claimed { run, .. } = read.state else {
         panic!("{:?}", read.state);
     };
     // The ending's report names the run and its claim (6a F2).
@@ -519,6 +596,7 @@ fn a_newer_holder_row_fences_the_pass_out_with_nothing_written_after() {
     let generation = dispatcher.generation;
     let path = fixture.store.path().to_path_buf();
     let seams = Seams {
+        claims: || true,
         stands: fences_on_second(path),
         spawn: spawned_one,
     };
@@ -575,6 +653,7 @@ fn a_bundle_moved_between_the_pass_and_the_start_is_reclaimed_uncounted() {
     let role = fixture.root.join("bundle/roles/seat.md");
     let mut moved = false;
     let seams = Seams {
+        claims: || true,
         stands: move || {
             if !moved {
                 std::fs::write(&role, "# moved\n").unwrap();
@@ -620,6 +699,7 @@ fn a_compile_refusal_under_a_bound_of_one_holds_the_entry_with_its_variant() {
     let bundle = fixture.root.join("bundle/bundle.json");
     let mut broken = false;
     let seams = Seams {
+        claims: || true,
         stands: move || {
             if !broken {
                 std::fs::write(&bundle, "{not json").unwrap();
@@ -831,6 +911,7 @@ fn a_pass_over_queue_storage_this_binary_does_not_write_ends_naming_it() {
 fn a_spawn_failure_is_reported_with_the_run_and_never_retried() {
     let (mut fixture, file, dispatcher, _) = setup(1);
     let seams = Seams {
+        claims: || true,
         stands: || Ok(()),
         spawn: |_: &crate::dispatch::Spawn| {
             Err(crate::dispatch::SpawnFailed::Refused(
@@ -871,6 +952,7 @@ fn an_ending_after_a_spawn_failure_keeps_the_report_of_what_the_pass_did() {
     // The stand ends before the second entry's claim, after the first
     // entry's failed spawn has been reported.
     let seams = Seams {
+        claims: || true,
         stands: move || stands(),
         spawn: |_: &crate::dispatch::Spawn| {
             Err(crate::dispatch::SpawnFailed::Refused(
@@ -891,7 +973,7 @@ fn an_ending_after_a_spawn_failure_keeps_the_report_of_what_the_pass_did() {
 }
 
 #[test]
-fn every_start_outcome_is_reported_and_only_two_stop_the_claims() {
+fn every_start_outcome_is_reported_and_only_three_stop_the_claims() {
     use crate::dispatch::{ClaimRefused, Contended, Held, Reclaimed};
     use crate::launch::tests::claimed::claimed;
 
@@ -962,6 +1044,9 @@ fn every_start_outcome_is_reported_and_only_two_stop_the_claims() {
     );
     assert!(!stop);
     assert!(passed.admission_refused.is_some());
+
+    let stop = record_start(&mut passed, crate::dispatch::start::Outcome::Stopped);
+    assert!(!stop);
 }
 
 #[test]
@@ -978,6 +1063,7 @@ fn reconciliation_spawn_stops_on_a_stand_that_ends_and_on_a_store_refusal() {
         ..Passed::default()
     };
     let mut seams = Seams {
+        claims: always_claims(),
         stands: || Err(Ending::Stood),
         spawn: spawned_one,
     };
@@ -1005,6 +1091,7 @@ fn reconciliation_spawn_stops_on_a_stand_that_ends_and_on_a_store_refusal() {
     )
     .unwrap();
     let mut seams = Seams {
+        claims: always_claims(),
         stands: stands_ok,
         spawn: spawned_one,
     };
@@ -1017,6 +1104,7 @@ fn reconciliation_spawn_stops_on_a_stand_that_ends_and_on_a_store_refusal() {
         ..Passed::default()
     };
     let mut seams = Seams {
+        claims: always_claims(),
         stands: stands_ok,
         spawn: spawned_one,
     };
@@ -1055,7 +1143,8 @@ fn a_store_refusal_at_the_claim_ends_the_pass_and_writes_no_claim() {
 
 /// A stand that takes a write lock on `path` when the pass first calls it,
 /// and the held connection a test releases.
-type LockingSeams = Seams<
+type LockingSeams = PassSeams<
+    'static,
     Box<dyn FnMut() -> Result<(), Ending>>,
     fn(&crate::dispatch::Spawn) -> Result<crate::dispatch::Spawned, crate::dispatch::SpawnFailed>,
 >;
@@ -1076,6 +1165,7 @@ fn lock_seams(
         Seams {
             stands,
             spawn: spawned_one,
+            claims: always_claims(),
         },
     )
 }
@@ -1230,6 +1320,7 @@ fn a_claim_whose_moved_run_does_not_fold_is_reported_and_stops_claims() {
     let entry = entries[0];
     let path = fixture.store.path().to_path_buf();
     let seams = Seams {
+        claims: || true,
         stands: move || {
             let mut side = Store::open(&path).unwrap();
             side.create_run("does-not-fold", "f", "b", &json!({}))
@@ -1276,6 +1367,7 @@ fn a_crossing_that_moves_between_the_pass_and_the_start_counts_a_reclaim() {
     );
     let dispatcher = take_dispatch(&mut fixture.store).unwrap().unwrap();
     let seams = Seams {
+        claims: || true,
         stands: move || {
             std::fs::remove_file(&crossing).unwrap();
             Ok(())
@@ -1297,6 +1389,7 @@ fn a_stand_that_ends_in_the_reconciliation_spawn_keeps_every_settled_item() {
     let dir = tempfile::tempdir().unwrap();
     let (claimed, run, mut store) = linked_claimed(dir.path());
     let seams = Seams {
+        claims: || true,
         stands: || Err(Ending::Stood),
         spawn: spawned_one,
     };
@@ -1322,7 +1415,7 @@ fn a_refused_spawn_row_ends_the_pass_naming_the_run_it_linked() {
     );
     let ended = run_pass(&mut fixture.store, &dispatcher, &file, quiet()).unwrap_err();
     assert!(matches!(ended.ending, Ending::Store(StoreError::Sqlite(_))));
-    let EntryState::Claimed { run } = state(&fixture.store, entries[0]) else {
+    let EntryState::Claimed { run, .. } = state(&fixture.store, entries[0]) else {
         panic!("linked");
     };
     assert_left(&fixture.store, &ended.passed.left, &run);
@@ -1476,4 +1569,219 @@ fn the_dispatchers_sweep_reaps_the_workspaces_keyed_sessions() {
     assert!(!tree.exists());
     let rows = fixture.store.tree_sweeps().unwrap();
     assert_eq!((rows[0].kind, &rows[0].path), (Recorded::Hands, &tree));
+}
+
+/// What admission finds of `entry` now, `None` once it is no longer
+/// judged.
+fn reasons_of(fixture: &Fixture, file: &Path, entry: EntryId) -> Option<Vec<Reason>> {
+    let judged = admission::pass_within(&fixture.store, &host(file))
+        .unwrap()
+        .0;
+    let judged = judged.into_iter().find(|judged| judged.entry.id == entry);
+    judged
+        .and_then(|judged| judged.verdict)
+        .map(|verdict| verdict.reasons)
+}
+
+/// #1192's acceptance, through the pass: B waits on `A:shipped`. It waits
+/// while A's run runs, starts once A ships clean, and is held, saying the
+/// ending A came to, once A ships with its review's residuals flagged.
+#[test]
+fn an_entry_waiting_on_shipped_starts_when_it_ships_and_is_held_when_it_ships_flagged() {
+    use brokkr_core::ending::Ending as Came;
+    for (severity, ships) in [("normal", true), ("flagged", false)] {
+        let (mut fixture, file, dispatcher, entries) = setup(1);
+        let a = entries[0];
+        let run = one_pass(&mut fixture.store, &dispatcher, &file).0.started[0]
+            .run
+            .clone();
+        let wait = brokkr_store::Wait {
+            entry: a,
+            on: brokkr_store::WaitOn::Named(Came::Shipped),
+        };
+        let payload = fixture.launch_in("bundle").encode().unwrap();
+        let b = brokkr_store::NewEntry {
+            payload: &payload,
+            priority: 0,
+            waits: &[wait],
+        };
+        let by = crate::admission::capacity::tests::BY;
+        let b = fixture.store.queue_add(b, by).unwrap();
+        let unended = Reason::Unended {
+            wait,
+            run: run.clone(),
+        };
+        let waiting = one_pass(&mut fixture.store, &dispatcher, &file).0;
+        assert_eq!(waiting.started.len(), 0);
+        assert_eq!(
+            waiting.waits,
+            [Waiting {
+                entry: b,
+                reasons: vec![unended],
+            }]
+        );
+
+        reviewed(&mut fixture.store, &run, severity);
+        let passed = one_pass(&mut fixture.store, &dispatcher, &file).0;
+        let started: Vec<EntryId> = passed.started.iter().map(|s| s.entry).collect();
+        let otherwise = Reason::EndedOtherwise {
+            wait,
+            run,
+            ending: Came::ShippedFlagged,
+        };
+        let expected = match ships {
+            true => (vec![b], None),
+            false => (vec![], Some(vec![otherwise])),
+        };
+        assert_eq!((started, reasons_of(&fixture, &file, b)), expected);
+    }
+}
+
+/// End `run` through one effect of `phase` that came to `result`, the
+/// policy table's ruling `ruled`, then `tail`.
+fn ruled_end(
+    store: &mut Store,
+    run: &str,
+    (phase, result): (&str, &str),
+    ruled: serde_json::Value,
+    tail: &[(brokkr_core::EventType, serde_json::Value)],
+) {
+    use brokkr_core::EventType;
+    let effect = json!({"effect_id": "e", "phase": phase, "seat": phase});
+    let attempt = json!({"effect_id": "e", "attempt_id": "a"});
+    let succeeded = json!({"effect_id": "e", "attempt_id": "a", "result": {"result": result}});
+    let ends = [
+        (EventType::PhaseEntered, json!({ "phase": phase })),
+        (EventType::EffectRequested, effect),
+        (EventType::EffectStarted, attempt),
+        (EventType::EffectSucceeded, succeeded),
+        (EventType::TransitionDecided, ruled),
+    ];
+    for (event, payload) in ends.into_iter().chain(tail.iter().cloned()) {
+        (store.append_next(run, event, payload, None, None)).unwrap();
+    }
+}
+
+/// Complete `run` after review's `residual`, ruled with `severity`: it
+/// ships clean when `normal`, flagged when `flagged`.
+fn reviewed(store: &mut Store, run: &str, severity: &str) {
+    let ruled = json!({"from": "review", "result": "residual", "next": "done",
+                       "rule_id": "R", "severity": severity});
+    let completed = (brokkr_core::EventType::RunCompleted, json!({}));
+    ruled_end(store, run, ("review", "residual"), ruled, &[completed]);
+}
+
+/// Queue an entry of the fixture's bundle that waits on `waits`.
+fn waiting_on(fixture: &mut Fixture, waits: &[brokkr_store::Wait]) -> EntryId {
+    let payload = fixture.launch_in("bundle").encode().unwrap();
+    let new = brokkr_store::NewEntry {
+        payload: &payload,
+        priority: 0,
+        waits,
+    };
+    let by = crate::admission::capacity::tests::BY;
+    fixture.store.queue_add(new, by).unwrap()
+}
+
+/// Record entry `a`'s work merged, as `brokkr queue merged` does.
+fn merged(store: &mut Store, a: EntryId) {
+    let by = crate::admission::capacity::tests::BY;
+    let merged = brokkr_store::QueueCommand::Merged;
+    assert_eq!(store.queue_command(a, merged, by).unwrap(), None);
+}
+
+/// The run the pass starts for the fixture's one entry.
+fn first_run(fixture: &mut Fixture, dispatcher: &Dispatcher, file: &Path) -> String {
+    let passed = one_pass(&mut fixture.store, dispatcher, file).0;
+    passed.started[0].run.clone()
+}
+
+/// The entries a pass starts.
+fn started_by(fixture: &mut Fixture, dispatcher: &Dispatcher, file: &Path) -> Vec<EntryId> {
+    let passed = one_pass(&mut fixture.store, dispatcher, file).0;
+    passed.started.iter().map(|s| s.entry).collect()
+}
+
+/// #1192's merge, through the pass and its claim: B waits on `A:merged`.
+/// It waits while A's run runs, is held once A ships with no merge
+/// recorded, and starts once the operator records A's merge, the claim's
+/// recheck reading that record afresh in its own transaction.
+#[test]
+fn an_entry_waiting_on_merged_is_held_once_its_run_ships_and_starts_once_a_merge_is_recorded() {
+    let (mut fixture, file, dispatcher, entries) = setup(1);
+    let a = entries[0];
+    let run = first_run(&mut fixture, &dispatcher, &file);
+    let wait = brokkr_store::Wait {
+        entry: a,
+        on: brokkr_store::WaitOn::Merged,
+    };
+    let b = waiting_on(&mut fixture, &[wait]);
+    let unended = Reason::Unended {
+        wait,
+        run: run.clone(),
+    };
+    let started = started_by(&mut fixture, &dispatcher, &file);
+    let reasons = reasons_of(&fixture, &file, b);
+    assert_eq!((started, reasons), (vec![], Some(vec![unended])));
+
+    reviewed(&mut fixture.store, &run, "normal");
+    let started = started_by(&mut fixture, &dispatcher, &file);
+    let unmerged = Reason::Unmerged { wait, run };
+    let reasons = reasons_of(&fixture, &file, b);
+    assert_eq!((started, reasons), (vec![], Some(vec![unmerged])));
+
+    merged(&mut fixture.store, a);
+    let started = started_by(&mut fixture, &dispatcher, &file);
+    assert_eq!((started, reasons_of(&fixture, &file, b)), (vec![b], None));
+}
+
+/// The merge record is the fact a `merged` wait reads, and only it reads
+/// it (#1192): a merge recorded on A whose run stopped `failed` starts B,
+/// waiting on `A:merged`; one recorded on A that shipped flagged leaves an
+/// entry waiting on `A:shipped` held as before, and one waiting on
+/// `A:completed` starts as before.
+#[test]
+fn a_merge_record_meets_a_merged_wait_whatever_the_run_ended_and_moves_no_other_wait() {
+    use brokkr_core::ending::Ending as Came;
+    use brokkr_core::EventType;
+    use brokkr_store::WaitOn;
+    let on = |entry, on| brokkr_store::Wait { entry, on };
+    let (mut fixture, file, dispatcher, entries) = setup(1);
+    let a = entries[0];
+    let run = first_run(&mut fixture, &dispatcher, &file);
+    let ruled = json!({"from": "verify", "result": "fail", "next": "stop", "rule_id": "R"});
+    let stopped = [
+        (EventType::PhaseEntered, json!({"phase": "stop"})),
+        (
+            EventType::RunStopped,
+            json!({"reason": "verification failed"}),
+        ),
+    ];
+    ruled_end(
+        &mut fixture.store,
+        &run,
+        ("verify", "fail"),
+        ruled,
+        &stopped,
+    );
+    merged(&mut fixture.store, a);
+    let b = waiting_on(&mut fixture, &[on(a, WaitOn::Merged)]);
+    assert_eq!(started_by(&mut fixture, &dispatcher, &file), vec![b]);
+
+    let (mut fixture, file, dispatcher, entries) = setup(1);
+    let a = entries[0];
+    let run = first_run(&mut fixture, &dispatcher, &file);
+    reviewed(&mut fixture.store, &run, "flagged");
+    merged(&mut fixture.store, a);
+    let shipped = on(a, WaitOn::Named(Came::Shipped));
+    let b = waiting_on(&mut fixture, &[shipped]);
+    let c = waiting_on(&mut fixture, &[on(a, WaitOn::Completed)]);
+    let started = started_by(&mut fixture, &dispatcher, &file);
+    let otherwise = Reason::EndedOtherwise {
+        wait: shipped,
+        run,
+        ending: Came::ShippedFlagged,
+    };
+    let held = reasons_of(&fixture, &file, b);
+    assert_eq!((started, held), (vec![c], Some(vec![otherwise])));
 }

@@ -89,12 +89,7 @@ fn a_governed_dsh_launch_without_its_sealed_record_is_refused_at_the_serving_che
     env.set("DSH_HOME", dir.path());
     env.set("HOME", dir.path());
     let mut input = json!({"workdir": dir.path()});
-    input["native_controls"] = json!({
-        "inventory": "unmeasured",
-        "provider": "dsh",
-        "harness": "dsh",
-        "reason": "dsh declares its native inventory unmeasured",
-    });
+    input["native_controls"] = crate::native_controls::dsh::fixtures::plan(false, false);
     input["launch_arguments"] = json!({"authored": [], "managed": []});
     let refused = match super::tests::invoke_case(
         AdapterKind::Dsh,
@@ -512,4 +507,22 @@ fn masked_refusal_991b_does_not_leak_a_value_rewritten_by_the_first_collapse() {
     for value in ["a b", "c de", "e fg"] {
         assert!(!reread.words().contains(value), "{}", reread.words());
     }
+}
+
+#[test]
+fn bound_refusal_class_comes_from_the_raw_token() {
+    let (refusal, _) = masked_claude_refusal(
+        false,
+        &json!({
+            "type": "result", "is_error": true, "apiErrorStatus": 429,
+            "error": " \t rate_limit ", "result": "usage limit reached",
+        }),
+        &[("K", "type"), ("S", "limit")],
+    );
+    assert_eq!(refusal.class(), RefusalClass::RateLimit);
+    assert_eq!(
+        refusal.words(),
+        "rate_[secret:S] (HTTP 429): usage [secret:S] reached"
+    );
+    assert_eq!(refusal.retry_after_seconds(), None);
 }

@@ -18,8 +18,6 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-      checks: write
-      issues: write
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -56,17 +54,17 @@ jobs:
           BROKKR_REQUIRE_BOUNDARY_EVIDENCE: '1'
       - name: producer and frozen-contract release verification
         run: |
-          cargo run --locked -p brokkr-cli -- compile --bundle recipes/self
-          cargo run --locked -p brokkr-cli -- compile --bundle recipes/verify
+          cargo run --locked -p brokkr-cli -- library compile --bundle recipes/self
+          cargo run --locked -p brokkr-cli -- library compile --bundle recipes/verify
           cargo test --locked -p brokkr-bridge
           cargo test --locked -p brokkr-cli --test driver_conformance
-      # The same digest-pinned cargo-audit CI installs; without it
-      # audit-check builds the latest one from source (issue #340).
+      # The same digest-pinned cargo-audit and the same audit CI runs: its
+      # own exit code is the verdict, with no check run written (#340,
+      # #1113).
       - name: cargo-audit, pinned by digest
         uses: ./.github/actions/setup-cargo-audit
-      - uses: rustsec/audit-check@69366f33c96575abad1ee0dba8212993eecbe998 # v2.0.0
-        with:
-          token: ${{ secrets.GITHUB_TOKEN }}
+      - name: RustSec advisory audit
+        run: cargo audit
 
   coverage:
     name: exact release coverage
@@ -106,9 +104,31 @@ jobs:
         env:
           BROKKR_REQUIRE_BOUNDARY_EVIDENCE: '1'
 
+  # The five macOS test shards and Seatbelt Gate A (#1383, operator ruling
+  # 2026-11-25): called from the one shared definition with no build cache
+  # restored (`use-cache` defaults to false), so the release stays cold-tree.
+  macos-machines:
+    name: test (macos-latest) shards
+    uses: ./.github/workflows/macos-test-shards.yml
+
+  # GitHub Actions prefixes job names inside a reusable workflow with the caller
+  # job's name, so `ci.yml`, `macos-tests.yml` and `release.yml` each keep this
+  # verdict job to preserve the exact `test (macos-latest)` check name.
+  macos-tests:
+    name: test (macos-latest)
+    needs: macos-machines
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - name: every macOS machine passed
+        env:
+          MACHINES: ${{ needs.macos-machines.result }}
+        run: test "$MACHINES" = success
+
   build:
     name: build (${{ matrix.name }})
-    needs: [verify, coverage]
+    needs: [verify, coverage, macos-tests]
     permissions:
       contents: read
       id-token: write
@@ -192,17 +212,34 @@ jobs:
 
   publish:
     name: publish release
-    needs: build
+    needs: [build, macos-tests]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
       id-token: write
       attestations: write
     steps:
+      # Download only the four artifacts the `build` matrix uploads, by exact
+      # name, never "all artifacts of the run": diagnostics uploaded by other
+      # jobs or called workflows (such as `r3-native-diagnostics` from
+      # `macos-test-shards.yml`) cannot reach `dist`, `SHA256SUMS`, the
+      # attestation, or the published release assets.
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
+          name: brokkr-linux-x86_64
           path: dist
-          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: brokkr-linux-aarch64
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: brokkr-macos-arm64
+          path: dist
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: brokkr-macos-x86_64
+          path: dist
       - name: aggregate checksums
         run: |
           cd dist
@@ -257,8 +294,8 @@ jobs:
           # where it stopped instead of failing on the first crate that is
           # already up: a version the index already serves is skipped.
           version="${GITHUB_REF_NAME#v}"
-          for crate in brokkr-core brokkr-store brokkr-protocol brokkr-view \
-                       brokkr-runtime brokkr-bridge brokkr-cli; do
+          for crate in brokkr-core brokkr-store brokkr-store-pg brokkr-protocol \
+                       brokkr-view brokkr-runtime brokkr-bridge brokkr-cli; do
             if curl -fsSL -A "brokkr-release (${GITHUB_REPOSITORY})" \
                  "https://crates.io/api/v1/crates/${crate}/${version}" >/dev/null 2>&1; then
               echo "${crate} ${version} is already on crates.io — skipped"
@@ -286,10 +323,16 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
+      # Download only the Linux `build` artifacts that carry .deb and .rpm
+      # packages, by exact name, never "all artifacts of the run".
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
+          name: brokkr-linux-x86_64
           path: dist
-          merge-multiple: true
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: brokkr-linux-aarch64
+          path: dist
       - name: repository tooling
         run: |
           sudo apt-get update

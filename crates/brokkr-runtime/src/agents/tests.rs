@@ -1320,6 +1320,20 @@ fn an_effort_for_a_candidate_outside_the_chain_is_refused_by_name() {
     assert!(message.contains("opus, sonnet"), "{message}");
 }
 
+fn dsh_adapter_body(models: Value) -> Value {
+    crate::dsh_adapter::with_measured_web(json!({
+        "provider": "dsh",
+        "binary": "dsh",
+        "driver": ["{brokkr}", "driver", "dsh", "--"],
+        "models": models,
+        "model_flag": "--model",
+        "efforts": ["low", "medium", "high"],
+        "effort_flag": "--effort",
+        "tool_permissions": "unsupported",
+        "mcp": "unsupported",
+    }))
+}
+
 /// The operator's own example, run: a tool-restricted agent whose chain
 /// reaches providers that cannot express restrictions does not compile,
 /// and the message tells the reader exactly which link is the problem.
@@ -1335,17 +1349,7 @@ fn the_operators_literal_chain_fails_for_a_tool_restricted_agent() {
     tree.write("adapters/claude.json", &claude);
     tree.write(
         "adapters/dsh.json",
-        &json!({
-            "provider": "dsh",
-            "binary": "dsh",
-            "driver": ["{brokkr}", "driver", "dsh", "--"],
-            "models": {"qwen-max": "qwen-max"},
-            "model_flag": "--model",
-            "efforts": ["low", "medium", "high"],
-            "effort_flag": "--effort",
-            "tool_permissions": "unsupported",
-            "mcp": "unsupported",
-        }),
+        &dsh_adapter_body(json!({"qwen-max": "qwen-max"})),
     );
     let message = refusal(&tree, "chief-architect");
     assert!(message.contains("agent 'chief-architect'"), "{message}");
@@ -1434,7 +1438,7 @@ fn an_unavailable_provider_is_skipped_and_recorded() {
 }
 
 /// The `report` half: an unmapped or blocked entry is reported rather
-/// than thrown, so `brokkr agents show` can print the whole chain.
+/// than thrown, so `brokkr library agents show` can print the whole chain.
 #[test]
 fn report_walks_the_whole_chain_without_refusing() {
     let tree = Tree::new();
@@ -2011,6 +2015,15 @@ fn the_adapter_loader_names_the_file_and_the_key_it_refuses() {
     }
 }
 
+fn write_spark_adapter(tree: &Tree, effortless: bool) {
+    let mut adapter = dsh_adapter_body(json!({"spark-flash": "spark/qwen3.8-flash"}));
+    if effortless {
+        adapter["effortless_routes"] =
+            json!({"spark": "dsh 0.1.5-rc.1 refuses reasoningEffort at every level"});
+    }
+    tree.write("adapters/dsh.json", &adapter);
+}
+
 /// Decision 0035 addendum 2026-09-11: absent is no effortless route,
 /// and only a prefixed lane on a listed route claims the standing — a
 /// bare id keeps the adapter default's, and an unlisted prefix is an
@@ -2018,40 +2031,13 @@ fn the_adapter_loader_names_the_file_and_the_key_it_refuses() {
 #[test]
 fn effortless_routes_default_to_empty_and_match_prefixed_lanes_only() {
     let bare = Tree::new();
-    bare.write(
-        "adapters/dsh.json",
-        &json!({
-            "provider": "dsh",
-            "binary": "dsh",
-            "driver": ["{brokkr}", "driver", "dsh", "--"],
-            "models": {"spark-flash": "spark/qwen3.8-flash"},
-            "model_flag": "--model",
-            "efforts": ["low", "medium", "high", "xhigh"],
-            "effort_flag": "--effort",
-            "tool_permissions": "unsupported",
-            "mcp": "unsupported",
-        }),
-    );
+    write_spark_adapter(&bare, false);
     let adapter = bare.adapters().adapter("dsh").unwrap().clone();
     assert!(adapter.effortless_routes.is_empty());
     assert!(!route_is_effortless(&adapter, "spark/qwen3.8-flash"));
 
     let listed = Tree::new();
-    listed.write(
-        "adapters/dsh.json",
-        &json!({
-            "provider": "dsh",
-            "binary": "dsh",
-            "driver": ["{brokkr}", "driver", "dsh", "--"],
-            "models": {"spark-flash": "spark/qwen3.8-flash"},
-            "model_flag": "--model",
-            "efforts": ["low", "medium", "high", "xhigh"],
-            "effort_flag": "--effort",
-            "effortless_routes": {"spark": "dsh 0.1.5-rc.1 refuses reasoningEffort at every level"},
-            "tool_permissions": "unsupported",
-            "mcp": "unsupported",
-        }),
-    );
+    write_spark_adapter(&listed, true);
     let adapter = listed.adapters().adapter("dsh").unwrap().clone();
     assert_eq!(adapter.effortless_routes.len(), 1);
     assert!(route_is_effortless(&adapter, "spark/qwen3.8-flash"));
@@ -2074,21 +2060,7 @@ fn a_candidate_on_an_effortless_route_needs_no_effort_entry() {
     // effort axis only.
     body.as_object_mut().unwrap().remove("tools");
     tree.write("agents/tester.json", &body);
-    tree.write(
-        "adapters/dsh.json",
-        &json!({
-            "provider": "dsh",
-            "binary": "dsh",
-            "driver": ["{brokkr}", "driver", "dsh", "--"],
-            "models": {"spark-flash": "spark/qwen3.8-flash"},
-            "model_flag": "--model",
-            "efforts": ["low", "medium", "high", "xhigh"],
-            "effort_flag": "--effort",
-            "effortless_routes": {"spark": "dsh 0.1.5-rc.1 refuses reasoningEffort at every level"},
-            "tool_permissions": "unsupported",
-            "mcp": "unsupported",
-        }),
-    );
+    write_spark_adapter(&tree, true);
     let resolution = resolved(&tree, &Availability::unspecified());
     assert_eq!(resolution.candidates.len(), 1);
     let candidate = &resolution.candidates[0];
@@ -2368,7 +2340,7 @@ fn a_provider_may_declare_every_capability_unsupported() {
     assert_eq!(adapters.files().len(), 1);
 }
 
-/// The library exposes what `brokkr agents list` prints, in name order.
+/// The library exposes what `brokkr library agents list` prints, in name order.
 #[test]
 fn the_library_lists_its_agents_in_name_order() {
     let tree = ready();
@@ -4919,7 +4891,7 @@ mod native {
                 (
                     name.clone(),
                     CapabilityGrant {
-                        dialect: dialect.as_str().unwrap().to_string(),
+                        dialect: dialect.as_str().unwrap().into(),
                         tools,
                         offices: None,
                         retention: brokkr_core::realms::GrantRetention::Unreserved,
@@ -4946,7 +4918,6 @@ mod native {
         )
     }
 }
-
 /// NCC "Unit 3 expected state is independent of emission", through the
 /// real Authority producer: the expectation is the literal the typed
 /// inputs imply — a held subset with the empty restriction, the only one
@@ -5000,6 +4971,7 @@ fn unit3_native_expectation_is_sealed_from_typed_inputs_not_from_emission() {
             held: strings(on),
             denied: strings(off),
             argv: strings(argv),
+            overlay: Vec::new(),
             selection,
         };
     type Sealed = (
@@ -5224,7 +5196,6 @@ fn unit3_a_record_from_the_real_producers_round_trips_and_reassembles() {
         Application::Direct(strings(&["Bash(cargo:*)", "Bash(git:*)"]))
     );
 }
-
 /// NCC "Unit 3 expected state is independent of emission", for a pending
 /// selection (review return R1): two Claude-shaped inventories that differ
 /// ONLY in the deny list's flag and separator yield two different typed
@@ -5314,6 +5285,7 @@ fn unit3_a_pending_selection_keeps_its_own_mappings_through_materialization() {
                 denied: strings(off),
             },
             NativeContribution {
+                overlay: Vec::new(),
                 held: strings(on),
                 denied: strings(off),
                 argv: Vec::new(),

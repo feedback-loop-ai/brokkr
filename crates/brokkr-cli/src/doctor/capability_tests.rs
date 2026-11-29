@@ -155,6 +155,24 @@ fn lines(dir: &Path, availability: &Availability) -> (bool, Vec<String>) {
     (report.healthy, report.lines)
 }
 
+fn assert_private_no_grants(
+    dir: &Path,
+    availability: &Availability,
+    plans: impl IntoIterator<Item = String>,
+) {
+    let (healthy, actual) = lines(dir, availability);
+    assert!(healthy);
+    let expected: Vec<_> = [
+        "ok       capabilities private: grants nothing; every native capability is \
+             governed by the no-grant default — switched off, or the seat is refused"
+            .to_string(),
+    ]
+    .into_iter()
+    .chain(plans)
+    .collect();
+    assert_eq!(actual, expected);
+}
+
 const EVIDENCE: &str =
     "evidence: cold exec on 0.154.0 only · still unmeasured: a RESUMED session is unmeasured";
 
@@ -1133,73 +1151,6 @@ fn malformed_definition_and_dialect_json_are_their_own_failing_lines() {
     );
 }
 
-/// The shipped repository, read as doctor reads it: the realm grants
-/// nothing, Codex's search is named with its cold-0.154.0 scope and its
-/// resumed gap, Claude's two tools are named as adapter data, and DSH and
-/// LaneTally stay unmeasured on their own terms.
-#[test]
-fn the_shipped_realm_grants_nothing_and_names_every_native_power_it_denies() {
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let mut availability = Availability::unspecified();
-    // `exec` is installed wherever a POSIX `sh` is, which the provider
-    // probe records like any other binary: it is named on the same terms.
-    for provider in ["claude", "codex", "dsh", "exec", "lanetally"] {
-        availability.record(provider, Presence::Available);
-    }
-    let mut report = Report {
-        healthy: true,
-        lines: Vec::new(),
-    };
-    let (world, adapters) = (
-        brokkr_runtime::realms::World::inspect(&workspace, None),
-        workspace.join("adapters"),
-    );
-    let given = (&availability, &folder::Inspected::Neither);
-    capabilities::report_capabilities(&mut report, &world, &workspace, &adapters, given);
-    assert!(report.healthy);
-    let rendered = report.render();
-    assert!(
-        rendered.starts_with("ok       capabilities brokkr: grants nothing;"),
-        "{rendered}"
-    );
-    // Each installed Claude and Codex seat that holds nothing is one
-    // complete plan, admitted with every known power OFF.
-    for provider in ["claude", "codex"] {
-        let plan = admitted("brokkr", provider);
-        assert!(rendered.contains(&plan), "{plan}\n---\n{rendered}");
-    }
-    for expected in [
-        "warn     capabilities brokkr native codex 'web-search': NOT granted here: the \
-         adapter-level plan above switches it off · evidence: codex-cli 0.154.0, cold `codex \
-         exec` only",
-        "whether the OFF switch holds on a RESUMED codex session is unmeasured",
-        "warn     capabilities brokkr native claude 'web-fetch': NOT granted here",
-        "warn     capabilities brokkr native claude 'web-search': NOT granted here",
-        "no live denial or enablement of WebSearch has been measured",
-        "warn     capabilities brokkr native dsh: native inventory unmeasured: dsh's \
-         tool_permissions and mcp declarations cover command-line narrowing",
-        "warn     capabilities brokkr native lanetally: native inventory unmeasured: the \
-         LaneTally wrapper forwards argv to claude",
-    ] {
-        assert!(rendered.contains(expected), "{expected}\n---\n{rendered}");
-    }
-    // Design D6: generic exec dispatch cannot certify an arbitrary child
-    // program's native inventory, and the readout says so in full.
-    let exec = "warn     capabilities brokkr native exec: native inventory unmeasured: exec runs \
-                whatever command the bundle names; the engine cannot certify what an arbitrary \
-                child program reaches on its own, so its native inventory is unmeasured. Its \
-                hands, boundary and command authority are decisions 0043 and 0046's, unchanged. \
-                Nothing is granted through it and no native denial is claimed";
-    assert_eq!(
-        report
-            .lines
-            .iter()
-            .filter(|line| line.contains(" native exec"))
-            .collect::<Vec<_>>(),
-        [exec]
-    );
-}
-
 /// A workspace whose installed Claude harness, under the claude driver,
 /// switches both powers it is known to carry ON by its own tool lists and
 /// OFF as the test states, with its template's extra arguments `template`.
@@ -1653,20 +1604,16 @@ fn a_plan_whose_final_command_carries_no_off_is_refused_as_launch_refuses_it() {
     let unmeasured = codex(json!({"default": "measured off by default"}));
     let dir = workspace_with(Some(json!([realm("private", None)])));
     write(dir.path(), "adapters/codex.json", &unmeasured);
-    let (healthy, lines) = lines(dir.path(), &installed(&["codex"]));
-    assert!(healthy);
-    assert_eq!(
-        lines,
+    assert_private_no_grants(
+        dir.path(),
+        &installed(&["codex"]),
         [
-            "ok       capabilities private: grants nothing; every native capability is \
-             governed by the no-grant default — switched off, or the seat is refused"
-                .to_string(),
             refused("private", "codex", &final_check),
             format!(
                 "warn     capabilities private native codex 'web-search': NOT granted here: \
                  {NO_OFF} · {EVIDENCE}"
             ),
-        ]
+        ],
     );
     let dir = workspace_with(Some(restricted.clone()));
     write(dir.path(), "adapters/codex.json", &unmeasured);
@@ -1707,9 +1654,8 @@ fn a_plan_whose_final_command_carries_no_off_is_refused_as_launch_refuses_it() {
 /// Review return M1 of run `0065-rebuild-unit-22-see-the-uni-79c858d5`:
 /// each harness is answered as its launch serves it. The same plan — one
 /// power, OFF by the harness default — is admitted under `exec`, which
-/// consumes no native control and checks no final command, and under DSH,
-/// whose launch's final check reads the composition from its staged
-/// overlay; it is refused under LaneTally with its launch's own final-check
+/// consumes no native control and checks no final command. DSH refuses an
+/// inventory missing a known power. LaneTally gives its own final-check
 /// refusal (review return SC22-2), and under a driver name no built-in
 /// driver answers to.
 #[test]
@@ -1738,16 +1684,20 @@ fn each_harness_is_answered_as_its_launch_serves_it() {
              {off} · {EVIDENCE}"
         )
     };
-    let (healthy, lines) = lines(dir.path(), &availability);
-    assert!(healthy);
-    assert_eq!(
-        lines,
+    let missing_fetch = format!(
+        "{}: provider 'dsh' is known to carry native capability 'web-fetch', which this seat \
+         does not hold, and no valid control denies it: its adapter declares no native \
+         capability serving 'web-fetch'. A known native power is launched only with a \
+         delivered denial, never on what absence implies; repair the adapter data \
+         (decision 0066 ruling 1)",
+        hypothetical("private", "adapter-plan")
+    );
+    assert_private_no_grants(
+        dir.path(),
+        &availability,
         [
-            "ok       capabilities private: grants nothing; every native capability is \
-             governed by the no-grant default — switched off, or the seat is refused"
-                .to_string(),
-            admitted("private", "dsh"),
-            search("dsh", OFF),
+            refused("private", "dsh", &missing_fetch),
+            search("dsh", NO_OFF),
             admitted("private", "exec"),
             search("exec", OFF),
             refused(
@@ -1770,7 +1720,7 @@ fn each_harness_is_answered_as_its_launch_serves_it() {
                 &unchecked("nosuch", "no built-in driver of that name is launched"),
             ),
             search("nosuch", NO_OFF),
-        ]
+        ],
     );
 }
 
@@ -1845,30 +1795,41 @@ fn a_final_validation_refusal_is_bounded_as_a_compile_refusal_is() {
 fn dsh_and_lanetally_plans_are_judged_by_their_launches_own_final_validation() {
     let dir = workspace_with(Some(json!([realm("private", None)])));
     let mut availability = installed(&[]);
-    for (provider, harness, declared, template) in [
+    let dsh = crate::dsh_key::adapter_fixture::with_measured_web(adapter("dsh-effort", None));
+    for (provider, harness, mut declared, template) in [
+        ("dsh-effort", "dsh", dsh.clone(), &["--effort", "high"][..]),
         (
-            "dsh-effort",
-            "dsh",
-            json!({"known": {}}),
-            &["--effort", "high"][..],
+            "lanetally",
+            "lanetally",
+            adapter("lanetally", Some(selecting())),
+            &[],
         ),
-        ("lanetally", "lanetally", selecting(), &[]),
     ] {
-        let mut declared = adapter(provider, Some(declared));
         let mut driver = vec!["{brokkr}", "driver", harness, "--"];
         driver.extend(template);
         declared["driver"] = json!(driver);
         write(dir.path(), &format!("adapters/{provider}.json"), &declared);
         availability.record(provider, Presence::Available);
     }
-    let (healthy, lines) = lines(dir.path(), &availability);
-    assert!(healthy);
-    assert_eq!(
-        lines,
+    let no_dsh_off = |capability: &str| {
+        let evidence = &dsh["native_capabilities"]["known"][capability]["evidence"];
+        let scope = evidence["scope"].as_str().unwrap();
+        let limitations: Vec<_> = evidence["limitations"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry.as_str().unwrap())
+            .collect();
+        format!(
+            "warn     capabilities private native dsh-effort '{capability}': NOT granted here: \
+             {NO_OFF} · evidence: {scope} · still unmeasured: {}",
+            limitations.join("; ")
+        )
+    };
+    assert_private_no_grants(
+        dir.path(),
+        &availability,
         [
-            "ok       capabilities private: grants nothing; every native capability is \
-             governed by the no-grant default — switched off, or the seat is refused"
-                .to_string(),
             refused(
                 "private",
                 "dsh-effort",
@@ -1879,12 +1840,14 @@ fn dsh_and_lanetally_plans_are_judged_by_their_launches_own_final_validation() {
                     hypothetical("private", "adapter-plan")
                 ),
             ),
+            no_dsh_off("web-fetch"),
+            no_dsh_off("web-search"),
             admitted("private", "lanetally"),
             format!(
                 "warn     capabilities private native lanetally 'web-fetch': NOT granted here: \
                  {OFF} · {EVIDENCE}"
             ),
-        ]
+        ],
     );
 }
 
@@ -1993,5 +1956,8 @@ fn an_office_or_evidence_with_a_control_character_cannot_split_or_forge_a_line()
 
 mod binding_tests;
 mod mcp_tests;
+mod overlay_tests;
+mod provider_dialects_tests;
+mod shipped_tests;
 #[path = "../../../../tests/support/synthetic_mcp.rs"]
 pub(super) mod synthetic_mcp;

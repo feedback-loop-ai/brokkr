@@ -201,20 +201,27 @@ pub fn reap_dead_sessions() -> super::Reaped {
     reap_dead_sessions_in(&std::env::temp_dir(), super::flock)
 }
 
-/// The trees the reaping would remove under `tmp`, in the directory's order,
-/// admitted as the reaping admits it. Nothing is removed. A tree whose
-/// count failed is listed with the walk's refusal, and one gone before the
-/// count is listed as gone; neither is dropped, and a count that met an
-/// unreadable directory names its lower bound and that directory. A
-/// directory that is not admitted is listed as itself, its count the
-/// refusal.
-pub fn list_reapable_under(tmp: &Path) -> Vec<super::Listed> {
+/// [`reap_dead_sessions`] under `tmp`: the engine's HOME directories of agy
+/// launches, each a session under their own parent, whose dead owners the
+/// next launch reaps (#1200).
+pub(crate) fn reap_dead_sessions_under(tmp: &Path) -> super::Reaped {
+    reap_dead_sessions_in(tmp, super::flock)
+}
+
+/// What the reaping would do under `tmp`, in the directory's order, admitted
+/// as the reaping admits it: the trees it would remove, and the trees it
+/// would keep with its reason. Nothing is removed. A tree whose count failed
+/// is listed with the walk's refusal, and one gone before the count is listed
+/// as gone; neither is dropped, and a count that met an unreadable directory
+/// names its lower bound and that directory. A directory that is not admitted
+/// is listed as itself, its count the refusal.
+pub fn list_reapable_under(tmp: &Path) -> super::Listing {
     list_reapable_in(tmp, super::flock)
 }
 
 /// The listing of the temporary directory `tmp`, once admitted, with the
 /// lock a test fails.
-pub(super) fn list_reapable_in(tmp: &Path, lock: super::Flock) -> Vec<super::Listed> {
+pub(super) fn list_reapable_in(tmp: &Path, lock: super::Flock) -> super::Listing {
     listing(temporary(tmp), tmp, lock)
 }
 
@@ -266,18 +273,21 @@ pub(super) fn listing(
     admitted: Result<Option<OwnedFd>, super::Kept>,
     root: &Path,
     lock: super::Flock,
-) -> Vec<super::Listed> {
+) -> super::Listing {
     match reopened(admitted) {
-        Ok(found) => found.map_or_else(Vec::new, |listed| {
+        Ok(found) => found.map_or_else(super::Listing::default, |listed| {
             super::list_in(listed.as_fd(), root, lock)
         }),
-        Err(why) => vec![super::Listed {
-            count: Err(crate::tree::TreeError::Io {
-                path: root.to_path_buf(),
-                cause: std::io::Error::other(why),
-            }),
-            tree: root.to_path_buf(),
-        }],
+        Err(why) => super::Listing {
+            reapable: vec![super::Listed {
+                count: Err(crate::tree::TreeError::Io {
+                    path: root.to_path_buf(),
+                    cause: std::io::Error::other(why),
+                }),
+                tree: root.to_path_buf(),
+            }],
+            kept: Vec::new(),
+        },
     }
 }
 
@@ -365,12 +375,23 @@ impl std::fmt::Display for ReapCause {
     }
 }
 
+/// Wrap kept causes in [`ReapCause`] without flattening them to strings.
+fn kept_causes(kept: Vec<(PathBuf, super::Kept)>) -> impl Iterator<Item = (PathBuf, ReapCause)> {
+    kept.into_iter()
+        .map(|(path, why)| (path, ReapCause(std::sync::Arc::new(why))))
+}
+
 impl super::Reaped {
     /// Consume this report to keep the causes typed for the caller.
     pub fn into_kept(self) -> impl Iterator<Item = (PathBuf, ReapCause)> {
-        self.kept
-            .into_iter()
-            .map(|(path, why)| (path, ReapCause(std::sync::Arc::new(why))))
+        kept_causes(self.kept)
+    }
+}
+
+impl super::Listing {
+    /// Consume this listing's kept half to keep the causes typed for the caller.
+    pub fn into_kept(self) -> impl Iterator<Item = (PathBuf, ReapCause)> {
+        kept_causes(self.kept)
     }
 }
 
@@ -464,7 +485,7 @@ pub fn reap_keyed(keyed: &super::Keyed) -> super::Reaped {
 /// The trees [`reap_keyed`] would remove, with what each would free;
 /// nothing is removed, and a chain that is not admitted is listed as its
 /// session root, its count the refusal.
-pub fn list_reapable_keyed(keyed: &super::Keyed) -> Vec<super::Listed> {
+pub fn list_reapable_keyed(keyed: &super::Keyed) -> super::Listing {
     let admitted = keyed_roots(keyed).map_err(super::Kept::Unadmitted);
     listing(admitted, &keyed.path().join(SESSIONS), super::flock)
 }

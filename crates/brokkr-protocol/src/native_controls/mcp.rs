@@ -8,11 +8,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
 use super::grammar::{self, Command, Effect, ListKind};
 use super::State;
 use crate::hands::SERVER_NAME;
+use crate::object::{self, Member};
+
+pub(crate) mod agy;
+pub(crate) mod qoder;
 
 /// One value as the body of a TOML basic string (rebuild unit 13-fix-c,
 /// R2): the ONE encoder every value interpolated into a Codex TOML
@@ -138,7 +143,7 @@ pub enum SealedServers {
     #[default]
     Empty,
     Hands,
-    Brokered(Vec<SealedBroker>),
+    Brokered(#[serde(deserialize_with = "crate::object::list")] Vec<SealedBroker>),
     NoModelSurface,
 }
 
@@ -220,8 +225,8 @@ impl Owed<'_> {
             ) => {
                 Some(*workdir) == hands.workdir.to_str()
                     && Some(*artifacts) == hands.artifacts.to_str()
-                    && serde_json::from_str(reach)
-                        .is_ok_and(|reach: crate::hands::Sealed| reach == *hands.sealed)
+                    && object::json(reach, |reader| crate::hands::Sealed::read_driver(reader))
+                        .is_ok_and(|reach| reach == *hands.sealed)
                     && serde_json::from_str(spec)
                         .is_ok_and(|spec: Value| spec == hands.spec.to_value())
             }
@@ -478,6 +483,10 @@ struct Entry {
     args: Vec<String>,
 }
 
+fn read_object<T: DeserializeOwned>(text: &str) -> serde_json::Result<T> {
+    object::json(text, |reader| object::one(reader))
+}
+
 /// The servers `controls` carry at `harness`, read independently of the
 /// builder: for Claude's grammar the one strict flag beside the one
 /// document, a closed object naming each server once; for Codex the three
@@ -497,7 +506,7 @@ fn read(harness: &str, controls: &[(&str, &Vec<String>)]) -> Option<BTreeMap<Str
             let [document] = documents[..] else {
                 return None;
             };
-            let read = serde_json::from_str::<Document>(document).ok();
+            let read = read_object::<Document>(document).ok();
             read.filter(|_| strict == 1).map(|read| read.servers.0)
         }
         "codex" => codex_entries(controls),
@@ -511,7 +520,7 @@ fn read(harness: &str, controls: &[(&str, &Vec<String>)]) -> Option<BTreeMap<Str
 /// server once (U9b1d; ruling R4). Only the hands contribution's own
 /// document is read so, which the final check binds to the sealed set.
 pub(super) fn brokered(document: &str) -> Vec<String> {
-    let servers = serde_json::from_str::<Document>(document).map(|read| read.servers.0);
+    let servers = read_object::<Document>(document).map(|read| read.servers.0);
     (servers.into_iter().flat_map(BTreeMap::into_keys))
         .filter(|name| name.strip_prefix("cap-").is_some_and(bare))
         .map(|name| format!("mcp__{name}"))
@@ -548,7 +557,7 @@ impl<'de, T: serde::Deserialize<'de>> serde::de::Visitor<'de> for Names<T> {
 
     fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Unique<T>, A::Error> {
         let mut read = BTreeMap::new();
-        while let Some((name, value)) = map.next_entry::<String, T>()? {
+        while let Some((name, Member(value))) = map.next_entry::<String, Member<T>>()? {
             if read.insert(name, value).is_some() {
                 return Err(serde::de::Error::custom("a server is named twice"));
             }

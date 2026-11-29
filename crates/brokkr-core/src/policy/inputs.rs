@@ -9,6 +9,11 @@ use super::{DRIFT_PHASES, REALM_FACTS, REVIEWED_HEADS, STRATEGIES};
 /// and the one counter the table's `_gte` conditions name by itself.
 pub const CONSECUTIVE_FAILURES: &str = "consecutive_failures";
 
+/// The seat-declared identifier of the change a sequence carries on
+/// (#1221): the input's one name, which the bundle compiler and decide
+/// read too.
+pub const CHANGE: &str = "change";
+
 /// The journal-computed strategy input shared by policy and the fold.
 pub(crate) const STRATEGY: &str = "strategy";
 
@@ -67,7 +72,7 @@ const fn input(name: &'static str, kind: InputKind, owner: Owner) -> Input {
 /// 0022) closes over each table's own phases, so it is a prefix, not a
 /// row. A projection keeps table order, which the loader's refusals
 /// print.
-pub(crate) const INPUTS: [Input; 16] = [
+pub(crate) const INPUTS: [Input; 17] = [
     input(CONSECUTIVE_FAILURES, InputKind::Counter, Owner::Engine),
     input("skip_verify", InputKind::Flag, Owner::Seat),
     input("fixes_applied", InputKind::Flag, Owner::Seat),
@@ -83,7 +88,7 @@ pub(crate) const INPUTS: [Input; 16] = [
     // tree at the protected phase's ruling.
     input("fixes_docs_only", InputKind::Flag, Owner::Engine),
     input("max_residual_severity", InputKind::Severity, Owner::Seat),
-    input("change", InputKind::Identifier, Owner::Seat),
+    input(CHANGE, InputKind::Identifier, Owner::Seat),
     // The fold remembers the last successful triage result. A seat may
     // neither declare nor overwrite the class that governs its run.
     input(
@@ -114,6 +119,9 @@ pub(crate) const INPUTS: [Input; 16] = [
         Owner::Seat,
     ),
     input(REVIEWED_HEADS, InputKind::Record, Owner::Engine),
+    // Decision 0122: the HEAD and tree a passing verification bound,
+    // which the protected phase and ship are held to.
+    input("verified_candidate", InputKind::Record, Owner::Engine),
     // The same repository facts, keyed by realm (decision 0023).
     input(REALM_FACTS, InputKind::Record, Owner::Engine),
 ];

@@ -28,7 +28,6 @@
 //! it keeps and says too (#620).
 
 use std::ffi::OsStr;
-use std::fmt;
 use std::fs::File;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Path, PathBuf};
@@ -40,7 +39,7 @@ use signal_hook::consts::{SIGHUP, SIGINT, SIGTERM};
 use signal_hook::iterator::Signals;
 use thiserror::Error;
 
-use crate::tree::{self, Counted, TreeError};
+use crate::tree::{self, TreeError};
 
 const PREFIX: &str = "brokkr-hands-";
 /// What a session's tree is named before its lock is held: a prefix the
@@ -90,12 +89,16 @@ fn create_lock(tree: BorrowedFd<'_>) -> std::io::Result<File> {
 }
 
 mod admitted;
+mod report;
 #[cfg(test)]
 use admitted::list_reapable_in;
 use admitted::reap_dead_sessions_in;
+pub(crate) use admitted::reap_dead_sessions_under;
 pub use admitted::{count_seat_tree, remove_seat_tree, ReapCause, SeatScratch};
 pub use admitted::{list_reapable_keyed, list_reapable_under};
 pub use admitted::{reap_dead_sessions, reap_keyed};
+use report::{Kept, Probe, Unprobed, Unremovable};
+pub use report::{Listed, Listing, Reaped};
 mod anchor;
 mod held;
 mod unprivate;
@@ -220,8 +223,9 @@ impl Session {
     }
 
     /// A new session under `tmp`: a test hands in its own directory, so
-    /// the host's temporary directory never holds a test's tree (#620).
-    pub(super) fn create_under(tmp: &Path, label: &str) -> Result<Session, SessionError> {
+    /// the host's temporary directory never holds a test's tree (#620), and
+    /// an agy launch its engine HOME under its own parent (#1200).
+    pub(crate) fn create_under(tmp: &Path, label: &str) -> Result<Session, SessionError> {
         Session::create_in(tmp, label, flock, create_lock)
     }
 
@@ -479,196 +483,45 @@ thread_local! {
         const { std::cell::RefCell::new(None) };
 }
 
-/// Why a reaped tree was removed, as the start prints it.
-const REAPED_BECAUSE: &str = "its owner is dead and holds no lock";
-
-/// What one reaping did: the trees it removed, and the trees it kept for
-/// want of an answer from their locks or because their removal failed.
-/// Displayed one line per tree, for the start to print on stderr; nothing
-/// is journaled.
-#[derive(Debug, Default, PartialEq, Eq)]
-pub struct Reaped {
-    removed: Vec<(PathBuf, u64)>,
-    kept: Vec<(PathBuf, Kept)>,
-}
-
-impl Reaped {
-    /// The trees this reaping removed, each with the bytes it freed.
-    pub fn removed(&self) -> impl Iterator<Item = (&Path, u64)> {
-        self.removed
-            .iter()
-            .map(|(tree, bytes)| (tree.as_path(), *bytes))
-    }
-
-    /// The trees this reaping kept, each with the reason it was kept.
-    pub fn kept(&self) -> impl Iterator<Item = (&Path, String)> {
-        self.kept
-            .iter()
-            .map(|(tree, why)| (tree.as_path(), why.to_string()))
-    }
-
-    /// The reaping said on lines, one per tree, each tree's path through
-    /// `safe` before the lines are joined: the one derivation of the
-    /// line. `Display` paints it with the identity, and the start's
-    /// renderer passes the safe one, so a newline inside a tree's path is
-    /// stripped with its control and directional bytes and only the
-    /// renderer's own separators remain (#468).
-    pub fn lines_with(&self, safe: fn(&str) -> String) -> String {
-        let mut said = String::new();
-        for (tree, _) in &self.removed {
-            let tree = safe(&tree.display().to_string());
-            said.push_str(&format!("hands: reaped {tree}: {REAPED_BECAUSE}\n"));
-        }
-        for (tree, why) in &self.kept {
-            let tree = safe(&tree.display().to_string());
-            said.push_str(&format!("hands: kept {tree}: {why}\n"));
-        }
-        said
-    }
-}
-
-impl fmt::Display for Reaped {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.lines_with(|tree| tree.to_owned()))
-    }
-}
-
-/// One tree a listing read: the tree, and what a removal would free. A
-/// `Some` count whose `unreadable` names a path is a lower bound; `None`
-/// names a tree gone before the count; an `Err` is the walk's refusal.
-/// Nothing is dropped.
-#[derive(Debug, PartialEq, Eq)]
-pub struct Listed {
-    pub tree: PathBuf,
-    pub count: Result<Option<Counted>, TreeError>,
-}
-
-impl Listed {
-    /// The listing's line, every named path through `safe` before it is
-    /// joined: a seat can write a control byte into a directory's name
-    /// inside a dead tree.
-    pub fn line_with(&self, safe: fn(&str) -> String) -> String {
-        let tree = safe(&self.tree.display().to_string());
-        match &self.count {
-            Ok(Some(counted)) => match &counted.unreadable {
-                Some(path) => format!(
-                    "hands: listed {tree}: at least {} bytes; it cannot read {}\n",
-                    counted.bytes,
-                    safe(&path.display().to_string())
-                ),
-                None => format!("hands: listed {tree}: {} bytes\n", counted.bytes),
-            },
-            Ok(None) => format!("hands: listed {tree}: it was gone before the count\n"),
-            Err(error) => format!(
-                "hands: listed {tree}: the count failed: {}\n",
-                error.cause()
-            ),
-        }
-    }
-}
-
-/// Why a dead owner's tree was kept.
-#[derive(Debug, Error, PartialEq, Eq)]
-enum Kept {
-    #[error("its lock cannot be probed: {0}")]
-    Unprobed(Unprobed),
-    /// Its lock is a mode its owner cannot read, as a server before #1091
-    /// ar4 made it under a umask that masked the owner's read: refused in
-    /// its own words, never read as an answer (#1091 ar4).
-    #[error(
-        "its lock {LOCK} is mode {0:03o}, which no reaper can open to probe: a server made it \
-         under a umask that masked its owner's read; remove the tree once its server is gone"
-    )]
-    Unreadable(u32),
-    #[error("it cannot be removed: {0}")]
-    Unremovable(Unremovable),
-    /// What stood at its name by its removal was not the tree its probe
-    /// identified: left as it stands (#1091 ar10, P3).
-    #[error("it was replaced after its probe, and it is left as it stands")]
-    Replaced,
-    /// It could not be opened to be probed, for want of a descriptor or
-    /// anything else but its being gone: kept and said, never dropped
-    /// (#1091 ar11, R3).
-    #[error("it cannot be opened to be probed: {}", said(*.0))]
-    Unopened(Errno),
-    /// The session root's chain is not one the engine would place a
-    /// session below: nothing in it is touched (#1091 ar11, R2).
-    #[error("its run state is not admitted, so nothing in it is reaped: {0}")]
-    Unadmitted(admitted::Unadmitted),
-    /// The engine's temporary directory is not one the reap admits, by the
-    /// descriptors it holds: nothing in it is touched (#1091 ar12, H3).
-    #[error("the temporary directory is not admitted, so nothing in it is reaped: {0}")]
-    Untrusted(admitted::Unadmitted),
-    /// The admitted session root could not be reopened to be listed, or
-    /// listed, or one of its entries read, for want of a descriptor or
-    /// anything else: nothing in it is reaped, and that is said, never
-    /// read as an empty root (#1091 ar12, M2).
-    #[error("it cannot be listed: {}", said(*.0))]
-    Unlisted(Errno),
-}
-
-/// The error a tree's removal met, as the walk names it: the cause alone.
-/// The kept line already names the tree through `safe`, so the reason never
-/// carries a second path, which a seat could have written inside the dead
-/// tree with a control byte in it.
-#[derive(Debug, Error, PartialEq, Eq)]
-#[error("{}", .0.cause())]
-struct Unremovable(TreeError);
-
-/// Why the reaper could not tell whether a tree's lock is held.
-#[derive(Debug, Error, PartialEq, Eq)]
-enum Unprobed {
-    #[error("it holds no lock file; trees from before #415 are no longer reaped (0.13.0)")]
-    NoLock,
-    #[error("{LOCK} is not a regular file")]
-    NotRegular,
-    #[error("reading {LOCK}: {}", said(*.0))]
-    Stat(Errno),
-    #[error("opening {LOCK}: {}", said(*.0))]
-    Open(Errno),
-    #[error("locking {LOCK}: {}", said(*.0))]
-    Lock(Errno),
-}
-
-/// What the tree's lock answered.
-#[derive(Debug, PartialEq, Eq)]
-enum Probe {
-    Free,
-    Held,
-    Unprobed(Unprobed),
-    /// The lock's mode, which its owner cannot read (#1091 ar4).
-    Unreadable(u32),
-}
-
 /// The listing of the held session root `root`, at `tmp`: each tree the
-/// reaping would remove there, with its count, and each it could not open
-/// with that refusal as its count, one tree's descriptor held at a time
-/// (#1091 ar11, R3).
-fn list_in(root: BorrowedFd<'_>, tmp: &Path, lock: Flock) -> Vec<Listed> {
-    let unlisted = |errno: Errno| Listed {
-        tree: tmp.to_path_buf(),
-        count: Err(TreeError::Io {
-            path: tmp.to_path_buf(),
-            cause: std::io::Error::other(Kept::Unlisted(errno)),
-        }),
+/// reaping would remove there, with its count, each it could not open
+/// with that refusal as its count, and each it would keep with its
+/// reason, one tree's descriptor held at a time (#1091 ar11, R3; #1142).
+fn list_in(root: BorrowedFd<'_>, tmp: &Path, lock: Flock) -> Listing {
+    let mut listing = Listing::default();
+    let found = match candidates(root, tmp, held::opened) {
+        Ok(found) => found,
+        Err(errno) => {
+            listing.reapable.push(Listed {
+                tree: tmp.to_path_buf(),
+                count: Err(TreeError::Io {
+                    path: tmp.to_path_buf(),
+                    cause: std::io::Error::other(Kept::Unlisted(errno)),
+                }),
+            });
+            return listing;
+        }
     };
-    let listing = |found: Result<Candidate, (PathBuf, Errno)>| match found {
-        Ok(found) => reapable(&probe(found.held.as_fd(), lock), found.dead).then(|| Listed {
-            count: tree::count_tree_in(root, &found.name, &found.tree),
-            tree: found.tree,
-        }),
-        Err((tree, errno)) => Some(Listed {
-            count: Err(TreeError::Io {
-                path: tree.clone(),
-                cause: said(errno),
+    for found in found {
+        match found {
+            Ok(found) => match reading(found.held.as_fd(), found.dead, lock) {
+                Reading::Kept(why) => listing.kept.push((found.tree, why)),
+                Reading::Reapable => listing.reapable.push(Listed {
+                    count: tree::count_tree_in(root, &found.name, &found.tree),
+                    tree: found.tree,
+                }),
+                Reading::Left => {}
+            },
+            Err((tree, errno)) => listing.reapable.push(Listed {
+                count: Err(TreeError::Io {
+                    path: tree.clone(),
+                    cause: said(errno),
+                }),
+                tree,
             }),
-            tree,
-        }),
-    };
-    match candidates(root, tmp, held::opened) {
-        Ok(found) => found.filter_map(listing).collect(),
-        Err(errno) => vec![unlisted(errno)],
+        }
     }
+    listing
 }
 
 /// The reaping of the held session root `root`, at `tmp`: each tree read
@@ -691,18 +544,34 @@ fn reap_in(root: BorrowedFd<'_>, tmp: &Path, lock: Flock) -> Reaped {
                 continue;
             }
         };
-        match probe(found.held.as_fd(), lock) {
-            Probe::Unprobed(why) => reaped.kept.push((found.tree, Kept::Unprobed(why))),
-            Probe::Unreadable(mode) => reaped.kept.push((found.tree, Kept::Unreadable(mode))),
-            answered if reapable(&answered, found.dead) => match removed(root, &found) {
+        match reading(found.held.as_fd(), found.dead, lock) {
+            Reading::Kept(why) => reaped.kept.push((found.tree, why)),
+            Reading::Reapable => match removed(root, &found) {
                 Ok(Some(bytes)) => reaped.removed.push((found.tree, bytes)),
                 Ok(None) => {}
                 Err(kept) => reaped.kept.push((found.tree, kept)),
             },
-            Probe::Free | Probe::Held => {}
+            Reading::Left => {}
         }
     }
     reaped
+}
+
+/// What the reaping does with one candidate, as its probe answers: the one
+/// reading the reaping and the listing share, so the two cannot disagree.
+enum Reading {
+    Kept(Kept),
+    Reapable,
+    Left,
+}
+
+fn reading(tree: BorrowedFd<'_>, dead: bool, lock: Flock) -> Reading {
+    match probe(tree, lock) {
+        Probe::Unprobed(why) => Reading::Kept(Kept::Unprobed(why)),
+        Probe::Unreadable(mode) => Reading::Kept(Kept::Unreadable(mode)),
+        answered if reapable(&answered, dead) => Reading::Reapable,
+        Probe::Free | Probe::Held => Reading::Left,
+    }
 }
 
 /// Only a dead owner's free tree is removed. A live pid's tree reaches the

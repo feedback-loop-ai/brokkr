@@ -425,6 +425,63 @@ fn the_provider_wait_extension_refuses_by_name() {
     }
 }
 
+/// `provider-wait/v2` (decision 0106 ruling 2): a held entry reads its
+/// maximum, a v1 entry reads as not held, and every held shape no writer
+/// makes refuses by the field's own name, never as an ordinary wait.
+#[test]
+fn a_held_entry_reads_its_maximum_and_every_other_held_shape_refuses_by_name() {
+    let held = |extra: Value| {
+        let mut entry = json!({"provider": "codex", "route": "r", "words": "w",
+            "retry_after_seconds": 9000, "seconds": 9000,
+            "until": "2026-11-01T00:00:00Z", "rounds": 1});
+        for (key, value) in extra.as_object().unwrap() {
+            entry[key] = value.clone();
+        }
+        entry
+    };
+    let read = |payload: Value| provider_waits(&event(Type::EffectFailed, payload));
+    let entry = held(json!({"held": true, "max_seconds": 7200}));
+    let waits = read(json!({"waits": [entry.clone()]})).unwrap().unwrap();
+    assert_eq!(waits[0].held, Some(Held { max_seconds: 7200 }));
+    let ordinary = read(json!({"waits": [held(json!({}))]})).unwrap().unwrap();
+    assert_eq!(ordinary[0].held, None);
+    let mut unstated = entry.clone();
+    unstated
+        .as_object_mut()
+        .unwrap()
+        .remove("retry_after_seconds");
+    for (payload, field) in [
+        (
+            json!({"waits": [held(json!({"held": true}))]}),
+            "max_seconds",
+        ),
+        (
+            json!({"waits": [held(json!({"max_seconds": 7200}))]}),
+            "max_seconds",
+        ),
+        (
+            json!({"waits": [held(json!({"held": false, "max_seconds": 7200}))]}),
+            "held",
+        ),
+        (
+            json!({"waits": [held(json!({"held": 1, "max_seconds": 7200}))]}),
+            "held",
+        ),
+        (
+            json!({"waits": [held(json!({"held": true, "max_seconds": 0}))]}),
+            "max_seconds",
+        ),
+        (
+            json!({"waits": [held(json!({"held": true, "max_seconds": 9000}))]}),
+            "max_seconds",
+        ),
+        (json!({"waits": [unstated]}), "retry_after_seconds"),
+        (json!({"waits": [entry], "refused": {}}), "refused"),
+    ] {
+        refuses_by_name(payload, field);
+    }
+}
+
 /// The reader refuses the two schema `maxLength` bounds the old reader let
 /// through: a wait's words past 300 characters and a site past 200.
 #[test]
@@ -804,4 +861,45 @@ fn every_refusal_cause_reads_as_itself() {
     let endless = json!({"cause": "no-end", "provider": "claude", "route": "first",
         "words": "rate_limit", "seconds": 5, "max_seconds": 2});
     assert_eq!(refused(endless), RefusalCause::NoEnd);
+}
+
+/// The narrow reads a reader beside the fold takes (the sweep, #430): each
+/// gives only the fields it names, from a well-formed payload, and refuses
+/// one that does not read by the field's name, an array included.
+#[test]
+fn the_narrow_reads_give_their_fields_and_refuse_by_name() {
+    let refused = |field: &str| FoldError::BadPayload {
+        seq: 7,
+        field: field.into(),
+    };
+    let succeeded = event(
+        Type::EffectSucceeded,
+        json!({"effect_id": "e", "result": {}}),
+    );
+    assert_eq!(succeeded_effect(&succeeded), Ok("e"));
+    let unnamed = event(Type::EffectSucceeded, json!({"effect_id": 7, "result": {}}));
+    assert_eq!(succeeded_effect(&unnamed), Err(refused("effect_id")));
+
+    let commanded = event(
+        Type::OperatorCommanded,
+        json!({"command_id": "c1", "command": "stop", "operator": "o", "args": {}}),
+    );
+    assert_eq!(operator_command(&commanded), Ok(("c1", "stop")));
+    let numeric = event(
+        Type::OperatorCommanded,
+        json!({"command_id": 7, "command": "stop"}),
+    );
+    assert_eq!(operator_command(&numeric), Err(refused("command_id")));
+    let wordless = event(
+        Type::OperatorCommanded,
+        json!({"command_id": "c1", "command": 7}),
+    );
+    assert_eq!(operator_command(&wordless), Err(refused("command")));
+    let positional = event(Type::OperatorCommanded, json!(["c1", "stop"]));
+    assert_eq!(operator_command(&positional), Err(refused("command_id")));
+
+    let accepted = event(Type::OperatorAccepted, json!({"command_id": "c1"}));
+    assert_eq!(accepted_command(&accepted), Ok("c1"));
+    let numeric = event(Type::OperatorAccepted, json!({"command_id": 7}));
+    assert_eq!(accepted_command(&numeric), Err(refused("command_id")));
 }

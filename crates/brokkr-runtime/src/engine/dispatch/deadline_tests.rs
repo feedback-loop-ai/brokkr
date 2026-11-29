@@ -358,6 +358,7 @@ fn killed(reason: &str) -> AttemptReport {
         stderr: String::new(),
         accepted: true,
         deadline_killed: true,
+        usage: None,
     }
 }
 
@@ -421,6 +422,7 @@ fn an_attempt_the_seat_or_another_end_ended_is_not_renamed() {
     // failure, read exactly as before.
     let mut finished = DriverRun::Ran(AttemptReport {
         deadline_killed: false,
+        usage: None,
         ..killed("driver exited before accepting the attempt")
     });
     raised.name(&mut finished);
@@ -814,7 +816,7 @@ fn wrong_words_name_what_the_driver_did_and_its_deadline() {
     let failed = std::panic::catch_unwind(|| assert_eq!(error, "other words")).unwrap_err();
     let message = failed.downcast_ref::<String>().unwrap();
     for line in [
-        "\n  left: \"driver failed; stderr tail: \"\njournal:",
+        "\n  left: \"driver failed; driver stderr: empty\"\njournal:",
         "\nshims:\n  failed-driver.sh: [\"",
         " start\", \"",
         " accepted\", \"",

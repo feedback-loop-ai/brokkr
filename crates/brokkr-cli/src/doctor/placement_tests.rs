@@ -4,6 +4,8 @@
 //! box is refused, never built, where that run state would put a session
 //! tree in the worktree's change set.
 
+use std::process::Command;
+
 use super::*;
 
 /// The probe over an adopter's Git worktree (decision 0083) whose run

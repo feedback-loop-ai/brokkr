@@ -793,82 +793,6 @@ fn a_native_declaration_states_both_halves_or_says_why_it_cannot() {
 // ------------------------------------------------------------ authority
 
 #[test]
-fn every_grant_is_judged_before_any_seat_and_a_bad_one_is_never_an_optional_drop() {
-    let root = cq1_root();
-    let grant = |extra: Value| {
-        let mut grant = json!({"dialect": "search-native"});
-        grant
-            .as_object_mut()
-            .unwrap()
-            .extend(extra.as_object().unwrap().clone());
-        json!({"web-search": grant})
-    };
-    assert_eq!(
-        refusal(
-            root.path(),
-            json!({"web-fetch": {"dialect": "search-native"}})
-        ),
-        "realm 'private': capability 'web-fetch' has no abstract definition at \
-         'capabilities/web-fetch.json' in the operator configuration; declare its classes \
-         before granting it"
-    );
-    assert_eq!(
-        refusal(root.path(), json!({"web-search": {"dialect": "absent"}})),
-        "realm 'private': capability 'web-search': tool dialect 'absent' is not at \
-         'dialects/tools/absent.json' in the operator configuration"
-    );
-    define(root.path(), "web-fetch", &["reads", "egress"]);
-    assert_eq!(
-        refusal(
-            root.path(),
-            json!({"web-fetch": {"dialect": "search-native"}})
-        ),
-        "realm 'private' grants capability 'web-fetch' through dialect 'search-native', which \
-         serves 'web-search'"
-    );
-    assert_eq!(
-        refusal(root.path(), grant(json!({"tools": ["lookup", "crawl"]}))),
-        "realm 'private' grants capability 'web-search' tool 'crawl', which dialect \
-         'search-native' does not name; its tools are [lookup, search]"
-    );
-    // CQ1: an invalid restriction refuses whatever any seat asks — even
-    // for a grant scoped to no office at all.
-    assert_eq!(
-        refusal(
-            root.path(),
-            grant(json!({"offices": [], "allow": {"hosts": "sourceware.org"}}))
-        ),
-        "realm 'private' grants capability 'web-search' through dialect 'search-native' with \
-         an invalid restriction at '/allow/hosts': it does not satisfy \
-         '/properties/allow/properties/hosts/type'"
-    );
-    assert_eq!(
-        refusal(root.path(), grant(json!({"deny": {"hosts": []}}))),
-        "realm 'private' grants capability 'web-search' through dialect 'search-native' with \
-         an invalid restriction at '': it does not satisfy '/additionalProperties'"
-    );
-    // CQ2: a dialect's class annotation asserts equality and never overrides.
-    let mut reads_only = native_dialect("reads-only", "web-search", &["lookup"]);
-    reads_only["classes"] = json!(["reads"]);
-    dialect(root.path(), &reads_only);
-    assert_eq!(
-        refusal(
-            root.path(),
-            json!({"web-search": {"dialect": "reads-only", "offices": []}})
-        ),
-        "realm 'private': capability 'web-search' in dialect 'reads-only' declares classes \
-         [reads], conflicting with abstract definition 'capabilities/web-search.json' classes \
-         [reads, egress]"
-    );
-    // A valid grant loads, the dialect's annotation compared as a SET.
-    let loaded = authority(
-        root.path(),
-        grant(json!({"allow": {"hosts": ["yaml.org"]}})),
-    );
-    assert_eq!(loaded.dialects["web-search"].name, "search-native");
-}
-
-#[test]
 fn an_mcp_grant_refuses_until_slice_two_even_unused_and_a_hands_grant_is_reserved() {
     let root = cq1_root();
     define(root.path(), "library-docs", &["reads", "egress"]);
@@ -1916,7 +1840,7 @@ fn two_links_sharing_a_provider_and_model_carry_equal_outcomes() {
     );
 }
 
-/// What ships: two abstract definitions, three provider-native dialects
+/// What ships: two abstract definitions, five provider-native dialects
 /// and nothing else — no MCP server, no general tool — each dialect bound
 /// to a native key its adapter really declares, with the same tools.
 #[test]
@@ -1949,7 +1873,9 @@ fn the_shipped_operator_data_is_native_only_and_agrees_with_the_adapters() {
         [
             "claude-native-fetch",
             "claude-native-search",
-            "codex-native-search"
+            "codex-native-search",
+            "dsh-native-fetch",
+            "dsh-native-search",
         ]
     );
     for name in &shipped {
@@ -1995,9 +1921,8 @@ fn the_shipped_operator_data_is_native_only_and_agrees_with_the_adapters() {
         .limitations
         .iter()
         .any(|gap| gap.contains("RESUMED")));
-    // DSH, LaneTally and exec keep their own uncertainty.
+    // LaneTally and exec keep their own uncertainty.
     for (provider, phrase) in [
-        ("dsh", "does not establish that dsh has no native egress"),
         (
             "lanetally",
             "Claude's declarations and evidence are not inherited",
@@ -2042,6 +1967,8 @@ fn the_harness_an_adapter_dispatches_is_the_token_after_the_driver_word() {
 mod attribution;
 pub(crate) mod binding;
 mod dialect_policy;
+mod dsh_overlay;
 mod fence;
 mod gate_class;
-mod manifest;
+pub(crate) mod manifest;
+mod provider_dialects;

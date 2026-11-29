@@ -2,22 +2,15 @@
 //! entry nothing else stops starts only when the machine has room for it,
 //! as its host configuration ([`super::host`]) declares that room.
 //!
-//! What a run seats is read from its manifest, one derivation for both
-//! sides: the entry's, compiled as its start would compile it, and each
-//! running run's, as the journal pinned it. A seat is each candidate the
-//! manifest's capability records name, fallbacks included, since any of
-//! them may be seated: its provider, and the route its compile pinned for
-//! each concrete model id it may be served (`run-manifest/v14`): the one
-//! its driver serves the id on, the id's own prefix before the first `/`
-//! (decision 0036 ruling 2) or the driver's default route, as dsh serves a
-//! bare id on `deepseek-official`. Nothing is resolved again through
-//! anyone's adapters, so a run is counted by what its own compile seated
-//! whichever workspace admits beside it; a manifest that does not pin what
-//! it seats, or pins it unreadably, cannot be measured. A run counts once
-//! against each provider and route it seats; a seat on a `shared-local`
-//! route counts against that route alone, in place of its provider (ruling
-//! 5). A run builds in a box when any of its hands sites stands behind a
-//! boxed boundary.
+//! One manifest reader measures both the entry, compiled as it would be at start, and
+//! each running run, as pinned in the journal. Each candidate, including a fallback, names
+//! its provider and the route pinned for each concrete model id (`run-manifest/v14`).
+//! That route is the id's prefix before the first `/` (decision 0036 ruling 2) or the
+//! driver's default, as dsh serves a bare id on `deepseek-official`. The admitting
+//! workspace uses those pins directly. Missing or unreadable pins refuse measurement.
+//! A run counts once against each provider and route it seats. A `shared-local` seat
+//! counts only against its route (ruling 5). A run builds in a box when any hands site
+//! has a boxed boundary.
 //!
 //! The checks run in a fixed order, and the first unmet one is the reason
 //! recorded: the host configuration is declared and readable; the entry's
@@ -30,7 +23,9 @@
 //! finds the free bytes of the filesystem it names at or above it, each
 //! judged by its own number though another on the same filesystem holds;
 //! and, for an entry that builds in a box, the boxed builds running are
-//! below their ceiling. Nothing latches: each pass measures afresh.
+//! below their ceiling. A measured pass needs no run ceiling and judges the
+//! entry's demand last (decision 0125, [`super::demand`]). Nothing
+//! latches: each pass measures afresh.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -42,11 +37,14 @@ use std::sync::Arc;
 use brokkr_core::envelope::EventEnvelope;
 use brokkr_core::fold::{fold, Status};
 use brokkr_core::realms::Boundary;
-use brokkr_store::{Claim, Claiming, Cooldown, EntryState, Generation, QueueEntry, Store, Wait};
+use brokkr_store::{
+    Claim, Claiming, Cooldown, CooldownAggregate, EntryState, Generation, QueueEntry, Store, Wait,
+};
 use serde::Deserialize;
 use serde_json::Value;
 use thiserror::Error;
 
+use super::demand::{Judge, Machine};
 use super::host::{self, At, HostConfig, Hosting, Place, Provider, Route, RouteClass};
 use super::{awaiting, came_to, AdmissionError, Judged, Reason};
 use crate::capabilities::manifest::ModelPins;
@@ -54,7 +52,9 @@ use crate::launch::{LaunchError, QueuedLaunch};
 use census::{census, Census};
 use journal::Journal;
 
+mod bound;
 mod census;
+use bound::bind;
 mod journal;
 mod runs;
 mod words;
@@ -63,11 +63,13 @@ use super::cooling;
 type Stamp = time::OffsetDateTime;
 /// The machine an admission pass measures, its effects injected: where
 /// its host configuration is, the temp directory a `temp` floor measures,
-/// and how the free bytes under a path are measured.
+/// how the free bytes under a path are measured, and, where the pass sizes
+/// entries by demand (decision 0125), the journals and measures it reads.
 pub struct Host<'a> {
     pub file: &'a Path,
     pub temp: &'a Path,
     pub free: &'a dyn Fn(&Path) -> io::Result<u64>,
+    pub machine: Option<&'a Machine<'a>>,
 }
 
 /// Why the machine has no room for an entry now: the limit, and what was
@@ -130,8 +132,12 @@ pub enum Capacity {
     CoolingDown {
         provider: String,
         route: String,
-        until: Stamp,
-        words: String,
+        /// What the route stands at, each end with the row it came from: a
+        /// probe's hold, which no time ends (the return of fix round
+        /// 0106b1r12), with its own deadline and words, and the latest
+        /// ordinary row with its own (fix round 0106b1r15, L1). Boxed, so
+        /// every other refusal stays small.
+        standing: Box<CooldownAggregate>,
     },
 }
 
@@ -166,6 +172,12 @@ fn on_flags(flags: &[String]) -> String {
 /// not one (decision 0071 ruling 8).
 #[derive(Debug)]
 pub struct Shared<E>(Arc<E>);
+
+impl<E> Shared<E> {
+    pub(crate) fn new(error: E) -> Shared<E> {
+        Shared(Arc::new(error))
+    }
+}
 
 impl<E> Clone for Shared<E> {
     fn clone(&self) -> Shared<E> {
@@ -207,16 +219,22 @@ pub(super) fn sized(
         return Ok((queue, census(store, false)?.unstarted));
     }
     let measure = Measure::take(store, host, now)?;
+    let mut demand = Judge::take(store, host, &measure.hosting)?;
     for judged in queue.iter_mut().filter(unstopped) {
-        match (
-            &mut judged.verdict,
-            measure.room(&judged.entry, &judged.launch),
-        ) {
-            (Some(verdict), Err(unmet)) => verdict.reasons.push(super::Reason::Capacity(unmet)),
+        let room = measure.room(&judged.entry, &judged.launch, demand.measured());
+        let room = room.map_err(Reason::Capacity).and_then(|room| {
+            let (sized, fits) = demand.admit(judged.entry.id, &room.recipe);
+            judged.demand = sized;
+            fits.map(|()| room).map_err(Reason::Demand)
+        });
+        match (&mut judged.verdict, room) {
+            (Some(verdict), Err(unmet)) => verdict.reasons.push(unmet),
             (_, room) => judged.room = room.ok(),
         }
     }
-    Ok((queue, measure.unstarted))
+    let unread = demand.unreadable().into_iter().map(Reason::Demand);
+    let named = measure.unstarted.into_iter().chain(unread);
+    Ok((queue, named.collect()))
 }
 
 /// What one pass measured of the machine.
@@ -253,12 +271,21 @@ impl<'h> Measure<'h> {
     }
 
     /// Each check in its order; the first unmet one, or the room found for
-    /// `read`, as the pass read it.
-    fn room(&self, read: &QueueEntry, launch: &QueuedLaunch) -> Result<Room, Capacity> {
+    /// `read`, as the pass read it. A `measured` pass needs no run ceiling
+    /// declared (decision 0125 ruling 7).
+    fn room(
+        &self,
+        read: &QueueEntry,
+        launch: &QueuedLaunch,
+        measured: bool,
+    ) -> Result<Room, Capacity> {
         let config = self.declared()?;
         let entry = Entry::measure(launch).map_err(Capacity::Unmeasured)?;
         let cooling = cooling::Leg::Held(&self.cooling);
-        let runs = runs::ceiling(config, self.host.file);
+        let runs = match runs::ceiling(config, self.host.file) {
+            Err(Capacity::RunsUndeclared(_)) if measured => Ok(None),
+            ceiling => ceiling.map(Some),
+        };
         let (running, runs) = ceilings(config, self.live.iter(), &entry.lanes, runs, cooling)?;
         floors(config, self.host, entry.scratch.as_deref())?;
         boxed(config, &running, entry.boxed)?;
@@ -272,6 +299,7 @@ impl<'h> Measure<'h> {
             runs,
             config: config.clone(),
             census: Arc::clone(&self.live),
+            recipe: entry.recipe,
         })
     }
 
@@ -295,14 +323,14 @@ fn ceilings<'a>(
     config: &HostConfig,
     live: impl IntoIterator<Item = &'a Live>,
     lanes: &BTreeSet<Lane>,
-    runs: Result<NonZeroU32, Capacity>,
+    runs: Result<Option<NonZeroU32>, Capacity>,
     cooling: cooling::Leg<'_>,
-) -> Result<(Running, NonZeroU32), Capacity> {
+) -> Result<(Running, Option<NonZeroU32>), Capacity> {
     let running = Running::count(live, config)?;
     let bound = bind(config, lanes)?;
     let runs = runs?;
     cooling.room(lanes)?;
-    runs::below(running.runs, runs)?;
+    runs.map_or(Ok(()), |runs| runs::below(running.runs, runs))?;
     bound
         .iter()
         .filter(|bound| bound.class() == RouteClass::Cloud)
@@ -315,10 +343,13 @@ fn ceilings<'a>(
 }
 
 /// For an entry that builds in a box, the boxed builds running below
-/// their ceiling.
+/// their ceiling, where the host file declares one.
 fn boxed(config: &HostConfig, running: &Running, boxed: bool) -> Result<(), Capacity> {
-    match (boxed, config.boxed_builds.ceiling.get()) {
-        (true, ceiling) if running.boxed >= ceiling as usize => Err(Capacity::BoxedFull {
+    match (
+        boxed,
+        config.boxed_builds.map(|ceiling| ceiling.ceiling.get()),
+    ) {
+        (true, Some(ceiling)) if running.boxed >= ceiling as usize => Err(Capacity::BoxedFull {
             running: running.boxed,
             ceiling,
         }),
@@ -332,7 +363,8 @@ fn boxed(config: &HostConfig, running: &Running, boxed: bool) -> Result<(), Capa
 /// latch it was seen under; the events high-water the pass read before
 /// its census, the census, the manifest digest of the bundle it compiled
 /// and what that bundle seats, under the host configuration it read and
-/// the run ceiling that configuration declares.
+/// the run ceiling that configuration declares, none where a measured pass
+/// needs none; and the recipe it sized the entry by (decision 0125).
 #[derive(Debug)]
 pub struct Room {
     journal: Option<Journal>,
@@ -341,17 +373,30 @@ pub struct Room {
     digest: String,
     lanes: BTreeSet<Lane>,
     boxed: bool,
-    runs: NonZeroU32,
+    runs: Option<NonZeroU32>,
     config: HostConfig,
     census: Arc<Vec<Live>>,
+    recipe: String,
 }
 
 /// Why a claim's re-check refused it.
 enum Recheck {
     /// A wait no longer holds, or the entry has no room now.
     Refused(Reason),
+    /// The caller's `claims` answered no inside the transaction.
+    Stopped,
     /// A run read again does not fold.
     Failed(Box<AdmissionError>),
+}
+
+/// Why a claim took nothing, though nothing failed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unclaimed {
+    /// A wait no longer holds, or the entry has no room now.
+    Refused(Reason),
+    /// `claims` answered no once the claim held the journal's write lock:
+    /// a dispatcher's stop (decision 0110 ruling 5).
+    Stopped,
 }
 
 /// An awaited entry, as the claim's transaction reads it.
@@ -368,23 +413,43 @@ impl Room {
     /// entry's lanes and the boxed builds are judged again by their
     /// ceilings. An unmet wait or one
     /// at a ceiling now is the inner refusal, and nothing is claimed.
-    pub fn claim(
+    /// `claims` is asked last inside the transaction, once it holds the
+    /// write lock and the re-check passed, immediately before the claim is
+    /// written, so a stop asked while the claim waited on another writer
+    /// or was re-checked is honoured: a no claims nothing.
+    pub(crate) fn claim(
         &self,
         store: &mut Store,
         generation: Generation,
         reason: &str,
-    ) -> Result<Result<Claim, Reason>, AdmissionError> {
+        claims: &mut dyn FnMut() -> bool,
+    ) -> Result<Result<Claim, Unclaimed>, AdmissionError> {
+        self.claim_at(store, generation, reason, claims, Stamp::now_utc())
+    }
+
+    /// [`Room::claim`] at `now`, as [`super::pass_within_at`] holds the
+    /// pass's: the tests judge a cool-down's end on both gates at one
+    /// instant (fix round 0106b1r5, M1).
+    pub(crate) fn claim_at(
+        &self,
+        store: &mut Store,
+        generation: Generation,
+        reason: &str,
+        claims: &mut dyn FnMut() -> bool,
+        now: Stamp,
+    ) -> Result<Result<Claim, Unclaimed>, AdmissionError> {
         let over = Claiming {
             entry: &self.entry,
             high_water: self.high_water,
             digest: &self.digest,
             generation,
-            now: Stamp::now_utc(),
+            now,
         };
-        let claimed = store.queue_claim_with(&over, reason, self.judge(store.path()));
+        let claimed = store.queue_claim_with(&over, reason, self.judge(store.path(), claims));
         match claimed? {
             Ok(claim) => Ok(Ok(claim)),
-            Err(Recheck::Refused(reason)) => Ok(Err(reason)),
+            Err(Recheck::Refused(reason)) => Ok(Err(Unclaimed::Refused(reason))),
+            Err(Recheck::Stopped) => Ok(Err(Unclaimed::Stopped)),
             Err(Recheck::Failed(error)) => Err(*error),
         }
     }
@@ -599,6 +664,7 @@ struct Entry {
     boxed: bool,
     scratch: Option<PathBuf>,
     digest: String,
+    recipe: String,
 }
 
 impl Entry {
@@ -613,6 +679,7 @@ impl Entry {
             boxed,
             scratch,
             digest,
+            recipe: bundle.name,
         })
     }
 }
@@ -667,78 +734,6 @@ fn class(config: &HostConfig, lane: &Lane) -> RouteClass {
     (lane.route.as_ref())
         .and_then(|route| config.providers.get(&lane.provider)?.routes.get(route))
         .map_or(RouteClass::Cloud, |route| route.class)
-}
-
-/// An entry's lane bound to the ceilings the configuration declares for
-/// it.
-struct Bound<'a> {
-    lane: &'a Lane,
-    provider: &'a Provider,
-    route: Option<(&'a String, &'a Route)>,
-}
-
-/// Each of the entry's lanes bound to its declarations, or the first a
-/// provider or route of which the configuration does not declare.
-fn bind<'a>(config: &'a HostConfig, lanes: &'a BTreeSet<Lane>) -> Result<Vec<Bound<'a>>, Capacity> {
-    lanes
-        .iter()
-        .map(|lane| {
-            let provider = (config.providers.get(&lane.provider))
-                .ok_or_else(|| Capacity::ProviderUndeclared(lane.provider.clone()))?;
-            let route = (lane.route.as_ref())
-                .map(|route| {
-                    let declared = provider.routes.get_key_value(route);
-                    declared.ok_or_else(|| Capacity::RouteUndeclared {
-                        provider: lane.provider.clone(),
-                        route: route.clone(),
-                    })
-                })
-                .transpose()?;
-            Ok(Bound {
-                lane,
-                provider,
-                route,
-            })
-        })
-        .collect()
-}
-
-impl Bound<'_> {
-    fn class(&self) -> RouteClass {
-        self.route
-            .map_or(RouteClass::Cloud, |(_, route)| route.class)
-    }
-
-    /// The lane's provider, where `provider` asks it, and its route, each
-    /// below its ceiling.
-    fn below(&self, running: &Running, provider: bool) -> Result<(), Capacity> {
-        let name = &self.lane.provider;
-        let count = running.providers.get(name).copied().unwrap_or_default();
-        let ceiling = self.provider.ceiling.get();
-        if provider && count >= ceiling as usize {
-            return Err(Capacity::ProviderFull {
-                provider: name.clone(),
-                running: count,
-                ceiling,
-            });
-        }
-        let Some((route, declared)) = self.route else {
-            return Ok(());
-        };
-        let key = (name.clone(), route.clone());
-        let count = running.routes.get(&key).copied().unwrap_or_default();
-        let ceiling = declared.ceiling.get();
-        match count >= ceiling as usize {
-            true => Err(Capacity::RouteFull {
-                provider: name.clone(),
-                route: route.clone(),
-                class: declared.class,
-                running: count,
-                ceiling,
-            }),
-            false => Ok(()),
-        }
-    }
 }
 
 #[cfg(test)]

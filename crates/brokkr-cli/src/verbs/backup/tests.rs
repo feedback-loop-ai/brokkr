@@ -1,4 +1,4 @@
-//! `brokkr backup` and `brokkr restore` through their handlers (decision
+//! `brokkr journal backup` and `brokkr journal restore` through their handlers (decision
 //! 0100, the journal half of #431): a backup written from the journal the
 //! house's rule resolves, an inventory this build reads, a restore that
 //! keeps every run `inspect` reads and starts nothing, and each refusal by
@@ -129,7 +129,7 @@ fn a_backup_and_restore_keep_what_inspect_reads_and_start_nothing() {
         brokkr_store::backup::JOURNAL_BACKUP_FORMAT
     );
     assert_eq!(inventory["schemas"]["database"], 1);
-    assert_eq!(inventory["schemas"]["queue"], 6);
+    assert_eq!(inventory["schemas"]["queue"], 7);
     assert_eq!(
         inventory["schemas"]["projection"],
         brokkr_view::VIEW_VERSION as u64

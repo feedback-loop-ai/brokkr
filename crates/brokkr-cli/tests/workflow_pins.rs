@@ -45,8 +45,8 @@ const NIGHTLY: Step = Step {
 };
 
 /// The step that installs the digest-pinned cargo-audit, with no `if:` or
-/// `continue-on-error:` that could leave `rustsec/audit-check` to build
-/// the latest one from source.
+/// `continue-on-error:` that could leave [`CARGO_AUDIT`] to run whatever
+/// cargo-audit the runner image carries, or none.
 const SETUP_CARGO_AUDIT: Step = Step {
     text: &[
         "- name: cargo-audit, pinned by digest",
@@ -54,6 +54,10 @@ const SETUP_CARGO_AUDIT: Step = Step {
     ],
     keys: 1,
 };
+
+/// The audit both workflows run: the pinned cargo-audit's own exit code is
+/// the verdict, and no action writes a check run of its own (#1113).
+const CARGO_AUDIT: &str = "cargo audit";
 
 /// The one home of the Renovate image, by release and digest: the Renovate
 /// workflow runs it and ci.yml validates the config from it.
@@ -173,8 +177,8 @@ enum Unpinned {
     /// An install-action `tool:` entry that names no exact release, which
     /// installs whatever is newest.
     Tool(String),
-    /// A `rustsec/audit-check` with no [`SETUP_CARGO_AUDIT`] before it in
-    /// its job: the action would build the newest cargo-audit from source.
+    /// A `run:` [`CARGO_AUDIT`] with no [`SETUP_CARGO_AUDIT`] before it in
+    /// its job: it would run an unpinned cargo-audit, or none.
     CargoAuditMissing,
     /// A line the scanner cannot read as a plain `key: value` or a plain
     /// scalar — a quoted, anchored, tagged, merge or complex key, an
@@ -276,13 +280,22 @@ fn judge_uses(root: &Path, value: &str) -> Option<Unpinned> {
     let (action, comment) = value.split_once(" # ").unwrap_or((value, ""));
     let action = unquote(action.trim());
     if let Some(local) = action.strip_prefix("./") {
-        // Only a directory directly under `.github/actions/` is one of the
-        // actions [`local_actions`] lists, and so one this scan reads.
-        let own = local
+        // Only a directory directly under `.github/actions/` or a reusable
+        // workflow directly under `.github/workflows/` is one of the files
+        // [`local_actions`] and [`workflows`] list, and so one this scan reads.
+        let own_action = local
             .strip_prefix(".github/actions/")
-            .is_some_and(|name| !name.is_empty() && !name.contains('/') && !name.starts_with('.'));
-        let present = own && action_file(&root.join(local)).is_some();
-        return (!present).then(|| Unpinned::LocalAction(action.to_string()));
+            .is_some_and(|name| !name.is_empty() && !name.contains('/') && !name.starts_with('.'))
+            && action_file(&root.join(local)).is_some();
+        let own_workflow = local
+            .strip_prefix(".github/workflows/")
+            .is_some_and(|name| {
+                !name.contains('/')
+                    && !name.starts_with('.')
+                    && (name.ends_with(".yml") || name.ends_with(".yaml"))
+            })
+            && root.join(local).is_file();
+        return (!(own_action || own_workflow)).then(|| Unpinned::LocalAction(action.to_string()));
     }
     let reference = action
         .split_once('@')
@@ -576,8 +589,6 @@ impl Scan<'_> {
             action.starts_with("dtolnay/rust-toolchain@") && !self.step_has_input(at, "toolchain");
         let image_missing = action.starts_with("renovatebot/github-action@")
             && !self.step_has_input(at, "renovate-image");
-        let audit_unpinned = action.starts_with("rustsec/audit-check@")
-            && !self.job_has_step(at, &SETUP_CARGO_AUDIT, at);
         let falls_back = action.starts_with("taiki-e/install-action@")
             && self.step_input(at, "fallback") != Some("none");
         // A setup action with no version input installs the runner image's
@@ -596,7 +607,6 @@ impl Scan<'_> {
             .or_else(|| {
                 image_missing.then(|| Unpinned::Image(format!("{action} with no renovate-image")))
             })
-            .or_else(|| audit_unpinned.then_some(Unpinned::CargoAuditMissing))
             .or_else(|| {
                 falls_back.then(|| Unpinned::Fallback(format!("{action} without fallback: none")))
             })
@@ -637,6 +647,11 @@ impl Scan<'_> {
         let reads_the_pins = || self.job_has_step(at, &NIGHTLY, at);
         match key {
             "uses" => self.judge_uses(at, value).into_iter().collect(),
+            "run" => (scalar(value) == CARGO_AUDIT
+                && !self.job_has_step(at, &SETUP_CARGO_AUDIT, at))
+            .then_some(Unpinned::CargoAuditMissing)
+            .into_iter()
+            .collect(),
             "toolchain" => {
                 let toolchain = scalar(value);
                 let pinned = self.toolchains.iter().any(|pin| pin == toolchain)
@@ -941,7 +956,7 @@ fn step_text(step: &Step) -> String {
 }
 
 /// The pin files' outputs and the pinned cargo-audit count only in the
-/// job that carries their step verbatim, and before audit-check runs.
+/// job that carries their step verbatim, and before the audit runs.
 #[test]
 fn a_pin_read_or_an_audit_set_up_counts_only_in_its_own_job() {
     let root = workspace();
@@ -959,7 +974,7 @@ jobs:
         with:
           tool: cargo-llvm-cov@{LLVM_COV_INPUT}
           fallback: none
-{audit}      - uses: rustsec/audit-check@{sha} # v2.0.0
+{audit}      - run: {CARGO_AUDIT}
   extended:
     steps:
 {nightly}          echo \"toolchain=nightly\" >> \"$GITHUB_OUTPUT\"
@@ -969,14 +984,14 @@ jobs:
       - name: cargo-audit, pinned by digest
         if: false
         uses: ./.github/actions/setup-cargo-audit
-      - uses: rustsec/audit-check@{sha} # v2.0.0
+      - run: {CARGO_AUDIT}
   borrows:
     steps:
       - uses: taiki-e/install-action@{sha} # v2.87.20
         with:
           tool: cargo-llvm-cov@{LLVM_COV_INPUT}
           fallback: none
-      - uses: rustsec/audit-check@{sha} # v2.0.0
+      - run: {CARGO_AUDIT}
 {audit}  forward:
     steps:
       - uses: dtolnay/rust-toolchain@{sha} # master
@@ -1082,6 +1097,63 @@ fn a_loose_label_a_floating_runtime_or_a_stray_local_action_is_refused() {
     );
 }
 
+/// A local reusable workflow under `.github/workflows/<name>.yml` is accepted
+/// only when it sits directly in `.github/workflows/`, is not a dotfile, ends
+/// in `.yml` or `.yaml`, and exists on disk.
+#[test]
+fn a_local_reusable_workflow_must_be_a_direct_existing_yaml_file() {
+    let root = std::env::temp_dir().join(format!("workflow-pins-reusable-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(root.join(".github/workflows/nested")).expect("workflows dir");
+    for file in [
+        ".github/workflows/own.yml",
+        ".github/workflows/nested/own.yml",
+        ".github/workflows/.hidden.yml",
+        ".github/workflows/own.txt",
+    ] {
+        std::fs::write(root.join(file), "name: planted\n").expect(file);
+    }
+    for pin in ["rust-toolchain.toml", "Cargo.toml"] {
+        std::fs::copy(workspace().join(pin), root.join(pin)).expect(pin);
+    }
+    let planted = "\
+  a:
+    uses: ./.github/workflows/own.yml
+  b:
+    uses: ./.github/workflows/missing.yml
+  c:
+    uses: ./.github/workflows/nested/own.yml
+  d:
+    uses: ./.github/workflows/.hidden.yml
+  e:
+    uses: ./.github/workflows/own.txt
+";
+    let offenses = offenses_in(&root, planted);
+    std::fs::remove_dir_all(&root).expect("scratch workspace");
+    let at = |line, what| Offense { line, what };
+    assert_eq!(
+        offenses,
+        [
+            at(
+                4,
+                Unpinned::LocalAction("./.github/workflows/missing.yml".into())
+            ),
+            at(
+                6,
+                Unpinned::LocalAction("./.github/workflows/nested/own.yml".into())
+            ),
+            at(
+                8,
+                Unpinned::LocalAction("./.github/workflows/.hidden.yml".into())
+            ),
+            at(
+                10,
+                Unpinned::LocalAction("./.github/workflows/own.txt".into())
+            ),
+        ]
+    );
+}
+
 /// The Renovate image has one home, [`RENOVATE_IMAGE_FILE`], naming an
 /// exact release and its digest. Every workflow reaches it through that
 /// file: the Renovate step through [`RENOVATE_IMAGE`]'s output in its own
@@ -1100,15 +1172,21 @@ fn the_renovate_image_has_one_home_pinned_by_release_and_digest() {
             "{file} names the Renovate image outside {RENOVATE_IMAGE_FILE}"
         );
     }
-    let renovate = read(".github/workflows/renovate.yml");
-    assert!(renovate.contains(&format!("renovate-image: {RENOVATE_IMAGE_INPUT}\n")));
-    let jobs = ci_jobs();
-    let (_, lint) = jobs
+    let renovate = workflow::Workflow::parse(&read(".github/workflows/renovate.yml"))
+        .expect("renovate.yml parses");
+    assert!(renovate
+        .jobs
         .iter()
-        .find(|(id, _)| id == "lint-non-rust")
-        .expect("a lint-non-rust job");
+        .flat_map(|j| &j.steps)
+        .any(|s| s.with_str("renovate-image") == Some(RENOVATE_IMAGE_INPUT)));
+    let ci = ci_workflow();
+    let lint = ci.require_job("ci.yml", "lint-non-rust").unwrap();
     assert!(
-        lint.contains(r#"image="$(tr -d '[:space:]' < .github/renovate-image.txt)""#),
+        lint.steps.iter().any(|s| {
+            s.run.as_deref().is_some_and(|r| {
+                r.contains(r#"image="$(tr -d '[:space:]' < .github/renovate-image.txt)""#)
+            })
+        }),
         "lint-non-rust does not validate from the pinned image"
     );
 
@@ -1319,7 +1397,7 @@ fn bubblewrap_is_built_once_from_a_tarball_verified_by_digest() {
     assert_eq!(
         sites,
         [
-            (".github/workflows/ci.yml".to_string(), 3),
+            (".github/workflows/ci.yml".to_string(), 4),
             (".github/workflows/mutants.yml".to_string(), 2),
             (".github/workflows/release.yml".to_string(), 2),
             (".github/workflows/research-weekly.yml".to_string(), 1),
@@ -1409,14 +1487,18 @@ runs:\n"
 }
 
 /// cargo-audit is installed from one place, from a release verified by
-/// digest; every audit-check follows it in its job, which the pin scan
-/// above holds as [`Unpinned::CargoAuditMissing`].
+/// digest; the one plain audit step in each workflow follows it in its job,
+/// which the pin scan above holds as [`Unpinned::CargoAuditMissing`], and
+/// no workflow runs `rustsec/audit-check` (#1113).
 #[test]
 fn cargo_audit_is_installed_once_from_a_release_verified_by_digest() {
+    let step = format!("      - name: RustSec advisory audit\n        run: {CARGO_AUDIT}\n");
     let sites: Vec<(String, usize)> = workflows()
         .into_iter()
         .map(|file| {
-            let count = read(&file).matches("uses: rustsec/audit-check@").count();
+            let text = read(&file);
+            assert!(!text.contains("uses: rustsec/audit-check@"), "{file}");
+            let count = text.matches(&step).count();
             (file, count)
         })
         .filter(|(_, count)| *count > 0)
@@ -1453,7 +1535,7 @@ fn the_lint_tools_are_installed_from_releases_verified_by_digest() {
             "JSCPD_SHA256",
             "kucherenko/jscpd/releases/download",
             r#"tar xzf "$tarball""#,
-            vec![(".github/workflows/ci.yml", 1)],
+            vec![(".github/workflows/pr-gates.yml", 1)],
         ),
         (
             ".github/actions/setup-lychee/action.yml",
@@ -1487,77 +1569,120 @@ fn the_lint_tools_are_installed_from_releases_verified_by_digest() {
     }
 }
 
-/// The job bodies of ci.yml, keyed by job id, in file order.
-fn ci_jobs() -> Vec<(String, String)> {
-    workflow::jobs(&read(".github/workflows/ci.yml"))
+/// Parsed `ci.yml` workflow.
+fn ci_workflow() -> workflow::Workflow {
+    workflow::Workflow::parse(&read(".github/workflows/ci.yml")).expect("ci.yml parses")
 }
 
-/// The body of the job `wanted` among [`ci_jobs`].
-fn ci_job<'a>(jobs: &'a [(String, String)], wanted: &str) -> &'a str {
-    jobs.iter()
-        .find(|(id, _)| id == wanted)
-        .map(|(_, body)| body.as_str())
-        .unwrap_or_else(|| panic!("no {wanted} job"))
-}
-
-/// The tools a job's install-action `tool:` line names, versions dropped.
-fn installed_tools(job: &str) -> Vec<&str> {
-    job.lines()
-        .find_map(|line| line.trim().strip_prefix("tool: "))
-        .expect("an install-action tool: line")
+/// The tools a job's install-action `tool:` input names, versions dropped.
+fn installed_tools(job: &workflow::Job) -> Vec<String> {
+    job.steps
+        .iter()
+        .find_map(|s| s.with_str("tool"))
+        .expect("an install-action tool input")
         .split(',')
-        .map(|entry| entry.split_once('@').map_or(entry, |(name, _)| name))
+        .map(|entry| {
+            let entry = entry.trim();
+            entry
+                .split_once('@')
+                .map_or(entry, |(name, _)| name)
+                .to_string()
+        })
         .collect()
 }
 
-/// Every command a job's steps `run:`, in order, read in each form a step
-/// writes one (#444): `run: <command>` and `- run: <command>` inline, and
-/// a `|` or `>` block scalar as its lines, their indentation removed. A
-/// `run:` in any other form (empty, quoted, anchored, a flow mapping, an
-/// indentation indicator) panics, so a step this cannot read is refused
-/// rather than passed.
-fn run_steps(job: &str) -> Vec<String> {
-    let mut steps = Vec::new();
-    let mut lines = job.lines().peekable();
-    while let Some(line) = lines.next() {
-        let key = line.trim_start();
-        let key = key.strip_prefix("- ").unwrap_or(key);
-        if key.starts_with('#') || !line.contains("run:") {
-            continue;
-        }
-        let value = key
-            .strip_prefix("run:")
-            .map(str::trim)
-            .filter(|value| !value.is_empty() && !value.starts_with(['"', '\'', '&', '*', '!']))
-            .unwrap_or_else(|| panic!("a run: this guard cannot read: {line:?}"));
-        if !value.starts_with(['|', '>']) {
-            steps.push(value.to_string());
-            continue;
-        }
-        assert!(
-            ["|", "|-", "|+", ">", ">-", ">+"].contains(&value),
-            "a run: this guard cannot read: {line:?}"
+/// Every `run:` script in `job`, in step order, trimmed of trailing newline.
+fn run_steps(job: &workflow::Job) -> Vec<String> {
+    job.steps
+        .iter()
+        .filter_map(|s| s.run.as_deref().map(|r| r.trim_end().to_string()))
+        .collect()
+}
+
+/// Every job in `text` that runs on a runner of its own (not a
+/// reusable-workflow caller) and lacks a positive integer `timeout-minutes:`.
+/// Fails closed if `text` cannot be parsed as a valid workflow.
+fn unbounded_jobs(file: &str, text: &str) -> Vec<String> {
+    let wf = match workflow::Workflow::parse(text) {
+        Ok(wf) => wf,
+        Err(err) => return vec![format!("{file} is unreadable: {err}")],
+    };
+    wf.jobs
+        .iter()
+        .filter(|job| !job.is_reusable_caller() && !job.has_positive_timeout())
+        .map(|job| format!("{file}'s {} is unbounded", job.id))
+        .collect()
+}
+
+/// Removing `timeout-minutes` from a runner job fails even when its steps
+/// carry an indented `uses:` line, when a comment mentions `timeout-minutes:`,
+/// or when the `jobs:` map uses another valid indentation (decision 0071
+/// rulings 5 and 9, #1383, #1396).
+#[test]
+fn timeout_rule_exempts_only_reusable_workflow_callers() {
+    let shards = read(".github/workflows/macos-test-shards.yml");
+    let no_shard_timeout = shards.replacen("    timeout-minutes: 60\n", "", 1);
+    assert_ne!(no_shard_timeout, shards);
+    assert_eq!(
+        unbounded_jobs(".github/workflows/macos-test-shards.yml", &no_shard_timeout),
+        [".github/workflows/macos-test-shards.yml's macos-machines is unbounded"]
+    );
+
+    // Re-indenting `jobs:` to 4 spaces keeps a valid workflow passing and
+    // still catches a missing `timeout-minutes:` (#1396).
+    let (head, jobs_tail) = shards.split_once("jobs:\n").expect("jobs:");
+    let reindented = format!(
+        "{head}jobs:\n{}",
+        jobs_tail
+            .lines()
+            .map(|l| if l.is_empty() {
+                String::new()
+            } else {
+                format!("  {l}")
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+    assert_eq!(
+        unbounded_jobs(".github/workflows/macos-test-shards.yml", &reindented),
+        Vec::<String>::new()
+    );
+    let reindented_unbounded = reindented.replacen("      timeout-minutes: 60\n", "", 1);
+    assert_ne!(reindented_unbounded, reindented);
+    assert_eq!(
+        unbounded_jobs(
+            ".github/workflows/macos-test-shards.yml",
+            &reindented_unbounded
+        ),
+        [".github/workflows/macos-test-shards.yml's macos-machines is unbounded"]
+    );
+
+    let ci = read(".github/workflows/ci.yml");
+    // `seatbelt-lifetime` has a step-level `uses: actions/upload-artifact@...`
+    // and must still fail when its job-level timeout is removed.
+    let no_ci_timeout = ci.replacen(
+        "    runs-on: macos-latest\n    timeout-minutes: 20\n",
+        "    runs-on: macos-latest\n",
+        1,
+    );
+    assert_ne!(no_ci_timeout, ci);
+    assert_eq!(
+        unbounded_jobs(".github/workflows/ci.yml", &no_ci_timeout),
+        [".github/workflows/ci.yml's seatbelt-lifetime is unbounded"]
+    );
+
+    let pr_gates = read(".github/workflows/pr-gates.yml");
+    for fake in [
+        "    #     timeout-minutes: 20\n",
+        "        # echo \"    timeout-minutes: 20\"\n",
+    ] {
+        let mutated = pr_gates.replacen("    timeout-minutes: 20\n", fake, 1);
+        assert_ne!(mutated, pr_gates);
+        assert_eq!(
+            unbounded_jobs(".github/workflows/pr-gates.yml", &mutated),
+            [".github/workflows/pr-gates.yml's delivered-by-brokkr is unbounded"]
         );
-        let column = line.len() - key.len();
-        let mut block: Vec<&str> = Vec::new();
-        while let Some(next) = lines
-            .next_if(|next| next.trim().is_empty() || next.len() - next.trim_start().len() > column)
-        {
-            block.push(next);
-        }
-        let indent = block
-            .iter()
-            .map(|line| line.len() - line.trim_start().len())
-            .filter(|&indent| indent > column)
-            .min()
-            .unwrap_or_else(|| panic!("an empty run: block: {line:?}"));
-        let text: Vec<&str> = block
-            .iter()
-            .map(|line| line.get(indent..).unwrap_or(""))
-            .collect();
-        steps.push(text.join("\n").trim_end().to_string());
     }
-    steps
 }
 
 /// The rest of issue #340's CI shape: superseded pull request runs are
@@ -1566,74 +1691,138 @@ fn run_steps(job: &str) -> Vec<String> {
 /// macOS job's critical path. A merge group's run is grouped by its event
 /// as well as its commit, so it neither cancels nor queues behind a pull
 /// request's run or the push of the commit it lands (#451).
+fn assert_pr_cancellation_concurrency(file: &str) {
+    let wf =
+        workflow::Workflow::parse(&read(file)).unwrap_or_else(|e| panic!("{file} parses: {e}"));
+    let conc = wf
+        .concurrency
+        .as_ref()
+        .unwrap_or_else(|| panic!("{file} has no concurrency block"));
+    assert_eq!(
+        conc.group.as_ref().and_then(|v| v.as_str()),
+        Some("${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}"),
+        "{file} concurrency group"
+    );
+    assert_eq!(
+        conc.cancel_in_progress.as_ref().and_then(|v| v.as_str()),
+        Some("${{ github.event_name == 'pull_request' }}"),
+        "{file} cancel-in-progress"
+    );
+}
+
 #[test]
 fn ci_cancels_superseded_runs_bounds_every_job_and_builds_once() {
-    for file in [".github/workflows/ci.yml", ".github/workflows/mutants.yml"] {
-        assert!(
-            read(file).contains(
-                "concurrency:\n  group: ${{ github.workflow }}-${{ github.event_name }}-${{ github.event_name == 'pull_request' && github.ref || github.sha }}\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n"
-            ),
-            "{file} does not cancel a superseded pull request run, or groups a run with another event's or another commit's"
-        );
+    for file in [
+        ".github/workflows/pr-gates.yml",
+        ".github/workflows/ci.yml",
+        ".github/workflows/mutants.yml",
+    ] {
+        assert_pr_cancellation_concurrency(file);
     }
 
-    let jobs = ci_jobs();
-    let ids: Vec<&str> = jobs.iter().map(|(id, _)| id.as_str()).collect();
+    // The pull request's metadata gates, apart from the suite (#1295).
+    let gates = workflow::Workflow::parse(&read(".github/workflows/pr-gates.yml"))
+        .expect("pr-gates.yml parses");
+    let gate_ids: Vec<&str> = gates.jobs.iter().map(|j| j.id.as_str()).collect();
+    assert_eq!(gate_ids, ["delivered-by-brokkr", "ratchets"]);
+
+    let ci = ci_workflow();
+    let ids: Vec<&str> = ci.jobs.iter().map(|j| j.id.as_str()).collect();
     assert_eq!(
         ids,
         [
-            "delivered-by-brokkr",
             "msrv",
             "quality",
             "plugin-tests",
+            "classify",
+            "docs-lane",
             "engine-machines",
             "engine",
+            "build-macos",
+            "macos-machines",
+            "macos-tests",
             "seatbelt-lifetime",
             "coverage-machines",
             "coverage",
+            "coverage-gate",
             "license-compliance",
             "lint-non-rust",
-            "ratchets",
             "dependency-audit",
             "bootstrap-budgets",
             "bootstrap-budgets-macos",
             "packaging",
             "flake",
             "release-binary",
-            "cpu-budgets",
+            "pr-caches",
         ]
     );
-    for (id, body) in &jobs {
-        assert!(body.contains("    timeout-minutes: "), "{id} is unbounded");
+    for file in [
+        ".github/workflows/pr-gates.yml",
+        ".github/workflows/ci.yml",
+        ".github/workflows/macos-test-shards.yml",
+        ".github/workflows/macos-tests.yml",
+    ] {
+        assert_eq!(unbounded_jobs(file, &read(file)), Vec::<String>::new());
     }
 
-    let job = |wanted: &str| ci_job(&jobs, wanted);
-    let builders: Vec<&str> = jobs
+    assert_release_binary_and_gate_b(&ci);
+}
+
+fn assert_release_binary_and_gate_b(ci: &workflow::Workflow) {
+    let builders: Vec<&str> = ci
+        .jobs
         .iter()
-        .filter(|(_, body)| body.contains("cargo build --release"))
-        .map(|(id, _)| id.as_str())
+        .filter(|job| {
+            job.steps.iter().any(|s| {
+                s.run
+                    .as_deref()
+                    .is_some_and(|r| r.contains("cargo build --release"))
+            })
+        })
+        .map(|job| job.id.as_str())
         .collect();
-    assert_eq!(builders, ["bootstrap-budgets-macos", "release-binary"]);
+    // pr-caches builds on macOS, on the push to main alone, to save the
+    // macOS bootstrap job's cache (#1295); Linux still builds once.
+    assert_eq!(
+        builders,
+        ["bootstrap-budgets-macos", "release-binary", "pr-caches"]
+    );
     for consumer in ["bootstrap-budgets", "packaging"] {
-        let body = job(consumer);
-        assert!(body.contains("    needs: release-binary\n"), "{consumer}");
+        let job = ci.require_job("ci.yml", consumer).unwrap();
+        assert_eq!(job.needs, ["release-binary"], "{consumer}");
         assert!(
-            body.contains("          name: brokkr-linux-x86_64\n"),
-            "{consumer}"
+            job.steps.iter().any(|s| {
+                matches!(
+                    s.action_match("actions/download-artifact"),
+                    Some(workflow::ActionMatch::Exact)
+                ) && s.with_literal("name") == Some("brokkr-linux-x86_64")
+            }),
+            "{consumer} downloads brokkr-linux-x86_64"
         );
         assert!(
-            body.contains("chmod +x target/release/brokkr"),
+            job.steps.iter().any(|s| s
+                .run
+                .as_deref()
+                .is_some_and(|r| r.contains("chmod +x target/release/brokkr"))),
             "{consumer}"
         );
     }
 
     let gate_b = "native_lifetime_feasibility_probe";
     for suite in ["engine-machines", "engine"] {
-        assert!(!job(suite).contains(gate_b), "Gate B is back in {suite}");
-        assert!(!job(suite).contains("continue-on-error"), "{suite}");
+        let job = ci.require_job("ci.yml", suite).unwrap();
+        assert!(
+            !job.all_scalars.iter().any(|sc| sc.contains(gate_b)),
+            "Gate B is back in {suite}"
+        );
+        assert!(!job.has_continue_on_error(), "{suite}");
     }
-    assert!(job("seatbelt-lifetime").contains(gate_b));
-    assert!(job("seatbelt-lifetime").contains("    runs-on: macos-latest\n"));
+    let lifetime = ci.require_job("ci.yml", "seatbelt-lifetime").unwrap();
+    assert!(lifetime.all_scalars.iter().any(|sc| sc.contains(gate_b)));
+    assert_eq!(
+        lifetime.runs_on.as_ref().and_then(workflow::RunsOn::as_str),
+        Some("macos-latest")
+    );
 }
 
 /// The offline lints, as `scripts/lint-non-rust.sh` lists them: the tools
@@ -1662,11 +1851,8 @@ fn offline_lints() -> Vec<(String, String)> {
 /// (#427), which the job runs and runs nothing beside.
 #[test]
 fn the_non_rust_lints_job_runs_every_check() {
-    let jobs = ci_jobs();
-    let (_, job) = jobs
-        .iter()
-        .find(|(id, _)| id == "lint-non-rust")
-        .expect("a lint-non-rust job");
+    let ci = ci_workflow();
+    let job = ci.require_job("ci.yml", "lint-non-rust").unwrap();
     let listed = offline_lints();
     let lints: Vec<(&str, &str)> = listed
         .iter()
@@ -1706,17 +1892,25 @@ validate --no-global .github/renovate.json5
 validate .github/renovate-global.json5",
         ]
     );
-    for step in [
-        "uses: ./.github/actions/setup-actionlint\n",
-        "uses: ./.github/actions/setup-lychee\n",
-        "fallback: none\n",
-    ] {
-        assert!(job.contains(step), "lint-non-rust does not run {step:?}");
-    }
-    assert!(!job.contains("continue-on-error"), "lint-non-rust");
-    // The versions have their homes (the tool: line, the lockfile) and
-    // Renovate moves them there; this holds the shape, so a bump never
-    // reddens it. The pin scan holds each tool: entry to an exact release.
+    assert!(
+        job.steps
+            .iter()
+            .any(|s| s.uses.as_deref() == Some("./.github/actions/setup-actionlint")),
+        "lint-non-rust does not set up actionlint"
+    );
+    assert!(
+        job.steps
+            .iter()
+            .any(|s| s.uses.as_deref() == Some("./.github/actions/setup-lychee")),
+        "lint-non-rust does not set up lychee"
+    );
+    assert!(
+        job.steps
+            .iter()
+            .any(|s| s.with_literal("fallback") == Some("none")),
+        "lint-non-rust does not set fallback: none"
+    );
+    assert!(!job.has_continue_on_error(), "lint-non-rust");
     assert_eq!(installed_tools(job), ["shellcheck", "typos", "zizmor"]);
     let lock = read(".github/lint/package-lock.json");
     let mermaid = lock
@@ -1742,10 +1936,13 @@ validate .github/renovate-global.json5",
 #[test]
 fn the_landing_verify_seat_runs_the_ci_jobs_commands() {
     let seat = read("recipes/brokkr-fast/scripts/verify-seat.sh");
-    let jobs = ci_jobs();
-    let rust: Vec<&str> = ci_job(&jobs, "quality")
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix("run: "))
+    let ci = ci_workflow();
+    let rust: Vec<&str> = ci
+        .require_job("ci.yml", "quality")
+        .unwrap()
+        .steps
+        .iter()
+        .filter_map(|s| s.run.as_deref())
         .filter(|command| command.starts_with("cargo fmt ") || command.starts_with("cargo clippy "))
         .collect();
     assert_eq!(rust.len(), 2, "{rust:?}");
@@ -1762,10 +1959,12 @@ fn the_landing_verify_seat_runs_the_ci_jobs_commands() {
             "the verify seat does not run {command}"
         );
     }
-    let lint_job = ci_job(&jobs, "lint-non-rust");
+    let lint_job = ci.require_job("ci.yml", "lint-non-rust").unwrap();
     assert_eq!(
         lint_job
-            .matches("run: bash scripts/lint-non-rust.sh\n")
+            .steps
+            .iter()
+            .filter(|s| s.run.as_deref() == Some("bash scripts/lint-non-rust.sh"))
             .count(),
         1
     );
@@ -1773,11 +1972,11 @@ fn the_landing_verify_seat_runs_the_ci_jobs_commands() {
     // actionlint and lychee arrive by their setup actions, which the
     // lint-non-rust job is held to above.
     let mut installed = installed_tools(lint_job);
-    installed.extend(["actionlint", "lychee"]);
+    installed.extend(["actionlint".to_string(), "lychee".to_string()]);
     for (tools, command) in offline_lints() {
         for tool in tools.split(' ') {
             assert!(
-                installed.contains(&tool),
+                installed.iter().any(|i| i == tool),
                 "{command} needs {tool}, which CI does not install"
             );
         }

@@ -7,33 +7,42 @@
 //! text, seat labels, result tokens, park reasons, error strings.
 //! Printed straight to a tty, `\x1b]0;…\x07` retitles the operator's
 //! terminal, `\x1b[2J` clears the frame that was supposed to be
-//! evidence, and `\r` plus spaces overwrites the line above — so a
-//! hostile result token can forge a ruling line, continuously under
-//! `watch`. Every journal string reaching stdout goes through [`Safe`],
-//! whose only constructor strips control characters **and** the bidi and
-//! zero-width formatting characters that `char::is_control()` does not
-//! cover — U+202E RIGHT-TO-LEFT OVERRIDE and its neighbours visually
-//! reorder the rest of a rendered line, which forges the same ruling
-//! line by another route. Sanitization happens **before** any width
-//! arithmetic so an escape sequence cannot smuggle invisible width. This
-//! is the terminal twin of the console's fixed class allowlists, and it
-//! serves all three surfaces (decision 0014's TUI included).
+//! evidence, and `\r` plus spaces overwrites the line above. [`Safe`] drops
+//! C0, DEL and C1 controls on terminal surfaces, including the TUI
+//! (decision 0014). Invisible format characters can hide text, reorder
+//! it or break a line. Terminal and browser surfaces show their code
+//! points as ASCII marks such as `<U+202E>`. U+FE00 through U+FE0F pass
+//! through for emoji and glyph presentation. On the terminal, this
+//! happens before width arithmetic, so each mark occupies its ASCII
+//! length. The `--json` view models for `queue` and `orders list` write
+//! journal strings as journaled, JSON-escaped, for scripts.
 //!
-//! **Width.** `COLUMNS` with a sane default, all column arithmetic
-//! saturating, all truncation on `char` boundaries. Without a
-//! Unicode-width dependency — forbidden by the ruling — CJK and emoji
-//! columns will misalign. That is stated, not pretended away.
+//! **Width.** `COLUMNS` with a sane default (`brokkr stats graph` alone also
+//! measures the stdout it writes to), all column arithmetic
+//! saturating, all truncation on `char` boundaries. The readouts that
+//! measure in `char`s ([`Safe::width`], the seats block) take no
+//! Unicode-width dependency of their own, so their CJK and emoji columns
+//! will misalign; that is stated, not pretended away. `brokkr stats graph`'s
+//! tables alone measure the terminal's cells, by the TUI's ratatui
+//! widths (#1167).
 
-use std::io::IsTerminal;
+use std::fmt::Write as _;
 
 use brokkr_view::transcript::TranscriptRead;
 use brokkr_view::{
-    keeps_participant, keeps_phase, keeps_row, JournalRow, Lens, ModelAtBoundary, Participant,
-    Phase, RunRow, RunView, RunsView, ScopeError,
+    keeps_participant, keeps_row, JournalRow, Lens, ModelAtBoundary, Participant, RunRow, RunView,
+    RunsView, ScopeError,
 };
 
 pub(crate) mod ending;
-mod inspect;
+pub(crate) mod graph;
+pub(crate) mod inspect;
+mod style;
+pub(crate) mod table;
+
+#[cfg(test)]
+use style::{color_enabled, width_from, window_columns};
+pub(crate) use style::{Style, Width};
 
 const RESET: &str = "\x1b[0m";
 const DIM: &str = "\x1b[2m";
@@ -41,9 +50,6 @@ const BOLD: &str = "\x1b[1m";
 const RED: &str = "\x1b[31m";
 const GREEN: &str = "\x1b[32m";
 
-const DEFAULT_WIDTH: usize = 80;
-const MIN_WIDTH: usize = 20;
-const MAX_WIDTH: usize = 1000;
 /// Below this many remaining columns the feature is omitted rather than
 /// mangled into two characters and an ellipsis.
 const FEATURE_FLOOR: usize = 8;
@@ -53,30 +59,81 @@ const FEATURE_FLOOR: usize = 8;
 /// construction, not by discipline.
 pub(crate) struct Safe(String);
 
-/// The formatting characters that reorder or hide a line without being
-/// control characters: the Arabic letter mark (U+061C), the zero-width
-/// and bidi marks (U+200B–U+200F), the embedding and override controls
-/// (U+202A–U+202E), the invisible operators (U+2060–U+2064), the
-/// directional isolates (U+2066–U+2069) and the byte-order mark
-/// (U+FEFF). Enumerated explicitly — a Unicode-properties dependency is
-/// not on the table.
-fn reorders(character: char) -> bool {
-    matches!(character,
-        '\u{061C}'
-        | '\u{200B}'..='\u{200F}'
-        | '\u{202A}'..='\u{202E}'
-        | '\u{2060}'..='\u{2064}'
-        | '\u{2066}'..='\u{2069}'
-        | '\u{FEFF}')
+/// Unicode 16's format characters, the whole tag block, invisible fillers
+/// and joiners, line and paragraph separators, and invisible selectors.
+/// Mark these so that reordering, hidden text and breaks are visible.
+/// The terminal drops control characters separately.
+fn invisible_formats() -> &'static [(char, char)] {
+    &[
+        ('\u{00ad}', '\u{00ad}'),
+        ('\u{034f}', '\u{034f}'),
+        ('\u{0600}', '\u{0605}'),
+        ('\u{061c}', '\u{061c}'),
+        ('\u{06dd}', '\u{06dd}'),
+        ('\u{070f}', '\u{070f}'),
+        ('\u{0890}', '\u{0891}'),
+        ('\u{08e2}', '\u{08e2}'),
+        ('\u{115f}', '\u{115f}'),
+        ('\u{1160}', '\u{1160}'),
+        ('\u{180b}', '\u{180d}'),
+        ('\u{180e}', '\u{180e}'),
+        ('\u{180f}', '\u{180f}'),
+        ('\u{200b}', '\u{200f}'),
+        ('\u{2028}', '\u{2028}'),
+        ('\u{2029}', '\u{2029}'),
+        ('\u{202a}', '\u{202e}'),
+        ('\u{2060}', '\u{2064}'),
+        ('\u{2066}', '\u{2069}'),
+        ('\u{206a}', '\u{206f}'),
+        ('\u{3164}', '\u{3164}'),
+        ('\u{feff}', '\u{feff}'),
+        ('\u{ffa0}', '\u{ffa0}'),
+        ('\u{fff9}', '\u{fffb}'),
+        ('\u{110bd}', '\u{110bd}'),
+        ('\u{110cd}', '\u{110cd}'),
+        ('\u{13430}', '\u{1343f}'),
+        ('\u{1bca0}', '\u{1bca3}'),
+        ('\u{1d173}', '\u{1d17a}'),
+        ('\u{e0000}', '\u{e007f}'),
+        ('\u{e0100}', '\u{e01ef}'),
+    ]
+}
+
+/// The browser's character class uses the same ranges as the terminal.
+pub(crate) fn display_format_pattern() -> String {
+    let mut pattern = String::from("[");
+    for &(first, last) in invisible_formats() {
+        write!(pattern, r"\u{{{:X}}}", u32::from(first)).expect("writing to a string");
+        if first != last {
+            write!(pattern, r"-\u{{{:X}}}", u32::from(last)).expect("writing to a string");
+        }
+    }
+    pattern.push(']');
+    pattern
+}
+
+/// A cell's width in `char`s, as the readouts that predate the graph's
+/// tables size and pad it: [`Safe::width`] and the seats block's column
+/// sizing both read it here, so the two cannot disagree (#1167).
+fn scalars(text: &str) -> usize {
+    text.chars().count()
 }
 
 impl Safe {
     pub(crate) fn new(text: &str) -> Safe {
-        Safe(
-            text.chars()
-                .filter(|c| !c.is_control() && !reorders(*c))
-                .collect(),
-        )
+        let mut safe = String::with_capacity(text.len());
+        for character in text.chars().filter(|c| !c.is_control()) {
+            if character >= '\u{ad}'
+                && invisible_formats()
+                    .iter()
+                    .any(|&(first, last)| (first..=last).contains(&character))
+            {
+                write!(safe, "<U+{:04X}>", u32::from(character)).expect("writing to a string");
+            } else {
+                safe.push(character);
+            }
+        }
+        Safe(safe)
     }
 
     pub(crate) fn as_str(&self) -> &str {
@@ -86,7 +143,7 @@ impl Safe {
     /// Display width in `char`s — computed on the sanitized text, so a
     /// stripped escape sequence cannot claim invisible columns.
     pub(crate) fn width(&self) -> usize {
-        self.0.chars().count()
+        scalars(&self.0)
     }
 
     pub(crate) fn padded(&self, width: usize) -> String {
@@ -95,47 +152,6 @@ impl Safe {
             out.push(' ');
         }
         out
-    }
-}
-
-/// How the terminal wants to be written to. Both facts come from the
-/// environment; the rules that read them are pure.
-pub(crate) struct Style {
-    pub color: bool,
-    pub width: usize,
-}
-
-impl Style {
-    pub(crate) fn detect() -> Style {
-        Style {
-            color: color_enabled(
-                std::io::stdout().is_terminal(),
-                std::env::var_os("NO_COLOR").is_some(),
-                std::env::var_os("TERM") == Some(std::ffi::OsString::from("dumb")),
-            ),
-            width: width_from(std::env::var("COLUMNS").ok().as_deref()),
-        }
-    }
-
-    /// The shape every golden runs in: colour is a post-processing wrap,
-    /// so the goldens prove content and exactly one test proves colour.
-    #[cfg(test)]
-    pub(crate) fn plain(width: usize) -> Style {
-        Style {
-            color: false,
-            width,
-        }
-    }
-}
-
-fn color_enabled(is_terminal: bool, no_color: bool, term_is_dumb: bool) -> bool {
-    is_terminal && !no_color && !term_is_dumb
-}
-
-fn width_from(value: Option<&str>) -> usize {
-    match value.and_then(|text| text.parse::<usize>().ok()) {
-        Some(width) => width.clamp(MIN_WIDTH, MAX_WIDTH),
-        None => DEFAULT_WIDTH,
     }
 }
 
@@ -149,11 +165,19 @@ pub(crate) enum Tone {
     Quiet,
 }
 
+/// Waiting uses the running presentation while keeping its own display word.
+pub(crate) fn running_ink(status: &str) -> &str {
+    match status {
+        "waiting" => "running",
+        other => other,
+    }
+}
+
 /// The fixed status table, the same four the console colours. A status
 /// outside the known four falls to the quiet arm; it is never guessed
 /// into one of the four (decision 0001).
 pub(crate) fn tone(status: &str) -> Tone {
-    match status {
+    match running_ink(status) {
         "completed" | "succeeded" | "carried" => Tone::Good,
         "stopped" | "failed" => Tone::Bad,
         "running" | "working" => Tone::Live,
@@ -170,7 +194,7 @@ fn status_code(status: &str) -> &'static str {
     }
 }
 
-fn tint(text: &str, code: &'static str, style: &Style) -> String {
+fn tint(text: &str, code: &str, style: &Style) -> String {
     if style.color {
         format!("{code}{text}{RESET}")
     } else {
@@ -395,7 +419,7 @@ pub(crate) fn realm_head(
     out
 }
 
-// -------------------------------------------------------- brokkr inspect
+// -------------------------------------------------------- brokkr runs inspect
 
 /// A scope that matched nothing, as the operator's tty receives it. The
 /// view names the scope and what the run offers in the journal's own
@@ -408,7 +432,7 @@ pub(crate) fn scope_refusal(error: &ScopeError) -> String {
         .to_string()
 }
 
-/// The seats block alone, as `brokkr seats` prints it (decision 0046
+/// The seats block alone, as `brokkr runs seats` prints it (decision 0046
 /// ruling 3; design DD11): the same block `inspect` renders, from the
 /// same view, unscoped.
 pub(crate) fn seats(view: &RunView, style: &Style) -> String {
@@ -458,15 +482,7 @@ fn seats_block(view: &RunView, lens: Option<&Lens>, style: &Style) -> String {
             Safe::new(&part.activity.text),
         ]);
     }
-    let mut widths = [0usize; 9];
-    for (index, name) in header.iter().enumerate() {
-        widths[index] = name.chars().count();
-    }
-    for row in &rows {
-        for (index, width) in widths.iter_mut().enumerate() {
-            *width = (*width).max(row[index].width());
-        }
-    }
+    let widths = table::widths(&header, &rows);
     let used = widths.iter().sum::<usize>() + widths.len() + 2;
     let remaining = style.width.saturating_sub(used);
     let mut out = String::from("seats\n");
@@ -580,76 +596,6 @@ fn trail_block(view: &RunView, lens: Option<&Lens>, style: &Style) -> String {
     out
 }
 
-/// The phase graph as a terminal tree: `⑂` precedes parallel members and
-/// `→` precedes a sequential step, both nested under their phase. The
-/// markers are content, not colour, and are therefore unconditional —
-/// the models already emit `Σ`, `↓`, `…` and `—` in pre-baked text, so
-/// an ASCII mode would need a second derivation of every one of them.
-/// Nodes read as name and state only: the served model is a seat's
-/// field, printed by the seats table and the seat block, never by the
-/// rail — the graph is the abstraction over order and shape.
-fn graph_block(view: &RunView, lens: Option<&Lens>) -> String {
-    let phases: Vec<&Phase> = view
-        .phases
-        .iter()
-        .filter(|phase| keeps_phase(lens, phase))
-        .collect();
-    if phases.is_empty() {
-        return String::new();
-    }
-    let mut out = String::from("graph\n");
-    for phase in phases {
-        let current = if phase.current { "  ←current" } else { "" };
-        push_line(
-            &mut out,
-            &format!(
-                "  {}{} ×{}{current}",
-                Safe::new(&phase.name).as_str(),
-                phase
-                    .strategy
-                    .as_ref()
-                    .map(|strategy| format!(" · {}", Safe::new(strategy).as_str()))
-                    .unwrap_or_default(),
-                phase.visits
-            ),
-        );
-        for column in &phase.columns {
-            if column.nodes.len() == 1 {
-                let node = &column.nodes[0];
-                let label = match &column.label {
-                    Some(label) => label.as_str(),
-                    None => node.label.as_str(),
-                };
-                push_line(
-                    &mut out,
-                    &format!(
-                        "    → {} · {}",
-                        Safe::new(label).as_str(),
-                        Safe::new(&node.state).as_str()
-                    ),
-                );
-            } else {
-                let label = match &column.label {
-                    Some(label) => format!(" {}", Safe::new(label).as_str()),
-                    None => String::new(),
-                };
-                push_line(&mut out, &format!("    ⑂{label}"));
-                for node in &column.nodes {
-                    push_line(
-                        &mut out,
-                        &format!(
-                            "      {} · {}",
-                            Safe::new(&node.label).as_str(),
-                            Safe::new(&node.state).as_str()
-                        ),
-                    );
-                }
-            }
-        }
-    }
-    out
-}
-
 /// The human readout: header, ruling, park reason, live seat activity,
 /// the seats table, the decision trail, and the phase tree. A `watch`
 /// frame is this without the trail.
@@ -704,7 +650,7 @@ pub(crate) fn inspect(
         } else {
             String::new()
         },
-        graph_block(view, lens),
+        graph::graph_block(view, lens, style),
     ] {
         if !block.is_empty() {
             out.push('\n');

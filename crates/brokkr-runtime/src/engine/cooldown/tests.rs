@@ -9,6 +9,7 @@ use brokkr_core::canonical::sha256_hex;
 use brokkr_core::envelope::EventType;
 use brokkr_core::fold::{fold, Status};
 use brokkr_protocol::hands::HandsSpec;
+use brokkr_store::CooldownAggregate;
 use serde_json::{json, Value};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
@@ -16,22 +17,80 @@ use time::OffsetDateTime;
 use super::Clock;
 use crate::agents::{Candidate, HarnessHands, Lowering};
 use crate::bundle::{Aggregate, Invocation, Limits, PanelMember, SeatBody, SeatClass};
-use crate::engine::tests::{bundle, single_body, templated};
+use crate::engine::tests::{bundle as test_bundle, single_body, templated};
 use crate::engine::Engine;
 use crate::witness::witness;
-use support::{limits_for, work};
+use support::{bundle, limits_for, own_engine, work};
 
 fn base() -> OffsetDateTime {
     OffsetDateTime::parse("2026-11-01T00:00:00Z", &Rfc3339).unwrap()
 }
 
+/// The end of the ordinary rows `aggregate` shows, where a test reads a
+/// route an ordinary row holds.
+fn ordinary_end(aggregate: CooldownAggregate) -> OffsetDateTime {
+    let ordinary = match aggregate {
+        CooldownAggregate::Ordinary(ordinary) => ordinary,
+        CooldownAggregate::Held { ordinary, .. } => {
+            ordinary.expect("an ordinary row holds the route")
+        }
+    };
+    ordinary.until
+}
+
+// A test's clock: one shared instant, advanced by each slice, so a wait is
+// exercised with no real sleep. The stop test builds its own sleep that
+// also journals the operator's command.
+impl Clock {
+    pub(crate) fn advancing(start: OffsetDateTime) -> (Clock, Arc<Mutex<OffsetDateTime>>) {
+        let shared = Arc::new(Mutex::new(start));
+        let (read, write) = (Arc::clone(&shared), Arc::clone(&shared));
+        let clock = Clock {
+            now: Box::new(move || *read.lock().unwrap()),
+            sleep: Box::new(move |slice| {
+                *write.lock().unwrap() += time::Duration::seconds(slice.as_secs() as i64)
+            }),
+        };
+        (clock, shared)
+    }
+}
+
+/// How far past the journal's real recording instant a fixture keeps every
+/// end that must be in force when it is written or read (#857). The store
+/// keeps a row only while its `until` is past the event's `recorded_at`,
+/// and a loaded host's attempts lock can stall a test's append by many
+/// seconds while its clock stands still: an hour outlasts any such stall.
+const LONG_WAIT: time::Duration = time::Duration::seconds(LONG_WAIT_SECONDS as i64);
+
+/// [`LONG_WAIT`] in the whole seconds a host file or a provider answer
+/// spells.
+const LONG_WAIT_SECONDS: u64 = 3_600;
+
+/// Where a fixture's clock starts when the journal's real instant is `real`:
+/// [`LONG_WAIT`] past it, so a short wait the test waits out on its own clock
+/// still ends past the instant the journal records its row (#857).
+fn ahead_of(real: OffsetDateTime) -> OffsetDateTime {
+    real + LONG_WAIT
+}
+
 /// A seat with the limits this test needs.
 fn started(dir: &Path, body: SeatBody, limits: Limits) -> Engine {
-    std::fs::create_dir_all(dir.join("work")).unwrap();
+    started_in(dir, "work", body, limits)
+}
+
+/// A seat with the limits this test needs, whose worktree is `tree` under
+/// `dir`, over `dir`'s one journal: two runs in two worktrees share it.
+fn started_in(dir: &Path, tree: &str, body: SeatBody, limits: Limits) -> Engine {
+    std::fs::create_dir_all(dir.join(tree)).unwrap();
     let store = brokkr_store::Store::open(&dir.join("forge.db")).unwrap();
     let mut compiled = bundle(dir, body);
     compiled.seats.get_mut("work").unwrap().limits = limits;
-    Engine::start(store, compiled, "Feature", Some(dir.join("work"))).unwrap()
+    // A capability record that seats no lane and grants nothing, as a
+    // compile under no realm pins: admission's census measures the run, so
+    // the production pass and claim can judge its journal (fix round
+    // 0106b1r5, M1).
+    compiled.manifest["capabilities"] = json!({"sites": {}});
+    Engine::start(store, compiled, "Feature", Some(dir.join(tree))).unwrap()
 }
 
 /// A single-seat engine over the unused command, with `attempts` allowed:
@@ -139,6 +198,12 @@ enum Probed {
     /// The probe waits for its release marker, then refuses with a rate
     /// limit: a stop can land while it runs (this round's stop case).
     BarrierRefuse,
+    /// The probe answers, marks it, then lingers past its shutdown, so its
+    /// tree is killed only once the grace is spent (fix round 0106b1r10).
+    AnswerThenLinger,
+    /// As `AnswerThenLinger`, having first left a descendant outside its
+    /// group by `setsid`, whose pid it records (fix round 0106b1r10).
+    DescendantThenLinger,
 }
 
 /// A `forge-driver/v1` participant in `sh`: its attempts read a verdict
@@ -239,6 +304,14 @@ read -r bye
         ("@PIDLOG@", pidlog.display().to_string()),
         ("@DONE@", done.display().to_string()),
         ("@PROBECOUNT@", probecount.display().to_string()),
+        (
+            "@ANSWERED@",
+            dir.join(format!("{tag}.answered")).display().to_string(),
+        ),
+        (
+            "@DESCPID@",
+            dir.join(format!("{tag}.descendant")).display().to_string(),
+        ),
         ("@GLOG@", dir.join("all.log").display().to_string()),
         ("@TAG@", tag.to_string()),
     ] {
@@ -350,17 +423,29 @@ fn drove(engine: &mut Engine, dir: &Path, expected: &[&str]) {
     assert_eq!(logs(dir, "work"), expected);
 }
 
+/// Start on a whole-second boundary, `LONG_WAIT` ahead of the wall clock,
+/// so a terminal stamped under load still writes the simulated wait's row.
+fn live_row_clock_start() -> OffsetDateTime {
+    ahead_of(OffsetDateTime::now_utc().replace_nanosecond(0).unwrap())
+}
+
 fn with_clock_at(mut engine: Engine, at: OffsetDateTime) -> (Engine, Arc<Mutex<OffsetDateTime>>) {
     let (clock, now) = Clock::advancing(at);
     engine.cooldown.clock = clock;
     (engine, now)
 }
 
+/// The run's own advancing clock, started [`LONG_WAIT`] past the run's
+/// first recorded instant: the waits these fixtures take stay short and end
+/// on the clock, and their rows are in force however long the host stalls.
 fn with_clock(engine: Engine) -> (Engine, Arc<Mutex<OffsetDateTime>>) {
     let start = engine.store.load(&engine.run_id).unwrap()[0]
         .recorded_at
         .clone();
-    with_clock_at(engine, OffsetDateTime::parse(&start, &Rfc3339).unwrap())
+    with_clock_at(
+        engine,
+        ahead_of(OffsetDateTime::parse(&start, &Rfc3339).unwrap()),
+    )
 }
 
 /// Where a test clock's one action runs: after its first slice, or on its
@@ -495,6 +580,7 @@ fn journaled(dir: &Path, body: SeatBody, waits: Value) -> Engine {
 
 #[test]
 fn a_rate_limit_waits_for_the_probe_then_retries() {
+    own_engine!();
     let (dir, mut engine, now) = seated!(&["refuse", "succeed"], Probed::Answer, None, 2);
     engine.drive().unwrap();
     // The probe ran BETWEEN the refused attempt and the retry: the log's
@@ -514,6 +600,7 @@ fn a_rate_limit_waits_for_the_probe_then_retries() {
 
 #[test]
 fn the_cap_parks_naming_the_cool_down_and_starts_no_third_attempt() {
+    own_engine!();
     let (dir, mut engine, _now) = seated!(&["refuse", "refuse"], Probed::Answer, None, 2);
     drove(
         &mut engine,
@@ -536,6 +623,7 @@ fn parked_probe(probed: Probed) -> (tempfile::TempDir, Engine, Arc<Mutex<OffsetD
 
 #[test]
 fn a_probe_that_starts_then_hangs_parks_without_a_retry() {
+    own_engine!();
     let (_dir, engine, _now) = parked_probe(Probed::Hang);
     let reason = park_reason(&engine);
     assert!(reason.contains("ended without an answer"), "{reason}");
@@ -543,6 +631,7 @@ fn a_probe_that_starts_then_hangs_parks_without_a_retry() {
 
 #[test]
 fn a_probe_that_starts_then_errors_parks_without_a_retry() {
+    own_engine!();
     let (_dir, engine, _now) = parked_probe(Probed::Error);
     let reason = park_reason(&engine);
     assert!(reason.contains("ended without an answer"), "{reason}");
@@ -551,6 +640,7 @@ fn a_probe_that_starts_then_errors_parks_without_a_retry() {
 
 #[test]
 fn the_probe_asks_the_cooled_route_and_the_retry_takes_the_next_link() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let body = two_route_body(dir.path(), &["refuse"], &["succeed"]);
     let (dir, mut engine, _now) = seated!(@in dir, body, work(2));
@@ -565,6 +655,7 @@ fn the_probe_asks_the_cooled_route_and_the_retry_takes_the_next_link() {
 
 #[test]
 fn a_one_candidate_chain_retries_the_cooled_route() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let command = standard_command(dir.path());
     let body = chain(vec![candidate("claude", "claude/first", command)]);
@@ -666,6 +757,7 @@ fn assert_stopped(dir: &Path, engine: &Engine) {
 
 #[test]
 fn an_operator_stop_during_the_wait_is_honoured() {
+    own_engine!();
     let (dir, mut engine, now, db, run_id) = stop_fixture();
     engine.cooldown.clock = clock_acting(&now, Acting::AfterFirstSlice, move || {
         append_stop(&db, &run_id)
@@ -680,6 +772,7 @@ fn an_operator_stop_during_the_wait_is_honoured() {
 /// never attempted.
 #[test]
 fn a_stop_before_the_first_sample_stops_without_a_probe() {
+    own_engine!();
     let (dir, mut engine, now, db, run_id) = stop_fixture();
     engine.cooldown.clock =
         clock_acting(&now, Acting::At(base()), move || append_stop(&db, &run_id));
@@ -710,6 +803,7 @@ fn a_stop_already_journaled_is_seen_before_the_first_slice() {
     {
         super::Waited::Stopped => {}
         super::Waited::Proceed(_) => panic!("a stopped run proceeded to the probe"),
+        super::Waited::Held => panic!("a stopped run held a probe's round"),
         super::Waited::Parked(reason) => panic!("a stopped run parked: {reason}"),
     }
     assert_eq!(
@@ -721,20 +815,8 @@ fn a_stop_already_journaled_is_seen_before_the_first_slice() {
 }
 
 #[test]
-fn a_wait_past_the_maximum_parks_with_the_words_and_the_maximum() {
-    let (dir, mut engine, _now) = seated!(&["refuse"], Probed::Answer, Some(5), 2);
-    engine.cooldown.host = Some(host(dir.path(), 1, 2));
-    engine.drive().unwrap();
-    assert_eq!(logs(dir.path(), "work"), ["attempt:refuse"]);
-    assert_eq!(starts(&engine).len(), 1);
-    let reason = park_reason(&engine);
-    assert!(reason.contains("5s"), "{reason}");
-    assert!(reason.contains("declared 2s maximum"), "{reason}");
-    assert!(reason.contains("rate_limit: slow down"), "{reason}");
-}
-
-#[test]
 fn an_accumulated_episode_past_the_maximum_parks() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let command = driver(
         dir.path(),
@@ -764,6 +846,7 @@ fn an_accumulated_episode_past_the_maximum_parks() {
 /// the maximum.
 #[test]
 fn a_huge_retry_after_parks_without_a_panic_or_a_wait() {
+    own_engine!();
     for retry in [1_000_000_000_000u64, i64::MAX as u64] {
         let (dir, mut engine, _now) = seated!(&["refuse"], Probed::Answer, Some(retry), 2);
         engine.drive().unwrap();
@@ -790,6 +873,7 @@ fn a_huge_retry_after_parks_without_a_panic_or_a_wait() {
 /// beside it; the episode's own park never speaks.
 #[test]
 fn the_cap_reason_speaks_first_and_names_the_passed_maximum() {
+    own_engine!();
     let (dir, mut engine, _now) = seated!(&["refuse", "refuse"], Probed::Answer, None, 2);
     engine.cooldown.host = Some(host(dir.path(), 1, 2));
     drove(
@@ -816,6 +900,7 @@ fn the_cap_reason_speaks_first_and_names_the_passed_maximum() {
 /// event's `refused` record, saying plainly that no `until` exists.
 #[test]
 fn a_no_until_cap_names_the_refusal_facts() {
+    own_engine!();
     let (dir, mut engine, _now) = seated!(&["refuse"], Probed::Answer, Some(1_000_000_000_000), 1);
     drove(&mut engine, dir.path(), &["attempt:refuse"]);
     assert_eq!(starts(&engine).len(), 1);
@@ -881,12 +966,23 @@ fn append_failed_payload(engine: &mut Engine, payload: Value) {
 /// An engine at the start of `effect`, with the answering driver a resume
 /// would invoke and `attempts` allowed.
 fn engine_for(dir: &Path, attempts: u64) -> (Engine, crate::bundle::Bundle) {
+    engine_probing(dir, attempts, Probed::Answer, None)
+}
+
+/// [`engine_for`], its driver's probes doing `probed` with the stated
+/// `retry_after`.
+fn engine_probing(
+    dir: &Path,
+    attempts: u64,
+    probed: Probed,
+    retry_after: Option<u64>,
+) -> (Engine, crate::bundle::Bundle) {
     let command = driver(
         dir,
         "work",
         &["succeed"],
-        Probed::Answer,
-        None,
+        probed,
+        retry_after,
         "claude",
         "first",
     );
@@ -1195,7 +1291,8 @@ fn a_past_maximum_record_with_no_readable_episode_states_the_maximum() {
 }
 
 #[test]
-fn a_resume_waits_the_remainder() {
+fn an_ordinary_wait_resumed_before_its_until_waits_the_remainder_and_probes() {
+    own_engine!();
     let (dir, mut engine, now) = resumed(&["succeed"], base() + time::Duration::seconds(3), 3);
     // No declaration on the resume: the recorded end is the wait's.
     engine.cooldown.host = None;
@@ -1207,7 +1304,7 @@ fn a_resume_waits_the_remainder() {
 }
 
 #[test]
-fn a_resume_parks_when_the_recorded_wait_passes_the_maximum() {
+fn an_ordinary_resume_past_the_engine_computed_maximum_parks() {
     let (dir, mut engine, _now) = resumed(&["succeed"], base() + time::Duration::seconds(5), 5);
     engine.cooldown.host = Some(host(dir.path(), 1, 1));
     engine.drive().unwrap();
@@ -1257,6 +1354,7 @@ fn a_resume_late_keeps_the_recorded_maximum_refusal() {
 /// and passes codex's 5s maximum, so codex is never probed or retried.
 #[test]
 fn an_episode_sums_each_routes_recorded_length() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let body = two_route_body(dir.path(), &["refuse"], &["refuse", "succeed"]);
     let mut engine = started(dir.path(), body, work(3));
@@ -1285,6 +1383,7 @@ fn a_resume_parks_when_the_host_file_is_invalid() {
 
 #[test]
 fn a_run_with_no_cool_down_declared_retries_and_names_the_absence_at_the_cap() {
+    own_engine!();
     let (dir, mut engine, _now) = seated!(&["refuse", "refuse"], Probed::Answer, None, 2);
     let file = v1_host(dir.path());
     engine.cooldown.host = Some(file.clone());
@@ -1306,6 +1405,7 @@ fn a_run_with_no_cool_down_declared_retries_and_names_the_absence_at_the_cap() {
 
 #[test]
 fn a_driver_that_does_not_advertise_the_probe_parks_naming_it() {
+    own_engine!();
     let (dir, mut engine, _now) = seated!(&["refuse", "succeed"], Probed::Unadvertised, None, 2);
     engine.drive().unwrap();
     // The transport refuses the probe before any `start`, so the driver's
@@ -1315,6 +1415,23 @@ fn a_driver_that_does_not_advertise_the_probe_parks_naming_it() {
     assert!(reason.contains("does not advertise the probe"), "{reason}");
 }
 
+// A protected root's lease is Linux only, as `lease.rs` says.
+mod held_budget;
+mod held_charge;
+mod held_contention;
+mod held_deadline;
+#[cfg(target_os = "linux")]
+mod held_instance;
+mod held_launch;
+#[cfg(target_os = "linux")]
+mod held_lease;
+mod held_panel;
+mod held_park;
+mod held_probe;
+mod held_route;
+mod held_settlement;
+pub(super) mod held_start;
+mod held_wait;
 mod lease;
 mod probe_driver;
 mod probe_rounds;
@@ -1340,6 +1457,7 @@ fn panel_body(command: Vec<String>) -> SeatBody {
             candidates: Vec::new(),
             written: Vec::new(),
             class: SeatClass::Work,
+            law: crate::bundle::MemberLaw::open(),
         }],
         aggregate: Aggregate::UnanimousPass,
     })
@@ -1649,6 +1767,7 @@ fn wait() -> super::ProviderWait {
         seconds: 1,
         until: base(),
         rounds: 1,
+        held: None,
     }
 }
 
@@ -1657,6 +1776,7 @@ fn probe_reason(engine: &mut Engine, report: brokkr_protocol::AttemptReport) -> 
         super::Probe::Parked(park) => park.reason().to_string(),
         super::Probe::Answered(_) => panic!("a probe that never answered is not an answer"),
         super::Probe::Extended(_) => panic!("a probe with no rate limit extended the wait"),
+        super::Probe::Held => panic!("a probe that ran was held from its route"),
     }
 }
 
@@ -1677,6 +1797,7 @@ fn report(
         stderr: String::new(),
         accepted: true,
         deadline_killed: false,
+        usage: None,
     }
 }
 
@@ -1729,6 +1850,7 @@ fn a_wait_recorded_at_a_panel_refuses_by_name() {
 
 #[test]
 fn a_probe_that_does_not_spawn_parks() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let engine = journaled(
         dir.path(),
@@ -1817,78 +1939,7 @@ fn one_seat_has_one_wait_and_no_host_spells_its_own_absence() {
     assert_eq!(engine.host_spelling(), file.display().to_string());
 }
 
-/// Each `CooldownError` variant pins its `Display` once: the operator's
-/// text is the variant's, never a string built at the park.
-#[test]
-fn a_cooldown_error_names_an_unreadable_host() {
-    let error = super::CooldownError::HostUnreadable {
-        path: "/tmp/host.json".into(),
-        kind: std::io::ErrorKind::PermissionDenied,
-    };
-    assert_eq!(
-        error.to_string(),
-        "the host configuration at /tmp/host.json cannot be read: permission denied"
-    );
-}
-
-#[test]
-fn a_cooldown_error_names_an_invalid_host() {
-    let source = crate::admission::HostError::Unplaced;
-    let error = super::CooldownError::HostInvalid { source };
-    assert_eq!(
-        error.to_string(),
-        "no host configuration can be found: neither XDG_CONFIG_HOME nor HOME names an absolute \
-         directory"
-    );
-}
-
-#[test]
-fn a_cooldown_error_names_an_unreadable_last_wait() {
-    let error = super::CooldownError::LastWaitUnreadable(brokkr_core::ProviderWaitError::Field {
-        seq: 4,
-        field: "provider".into(),
-    });
-    assert_eq!(
-        error.to_string(),
-        "event 4: the waits entry does not read: provider"
-    );
-}
-
-#[test]
-fn a_cooldown_error_names_too_many_waits() {
-    let error = super::CooldownError::TooManyWaits { seq: 5, count: 2 };
-    assert_eq!(
-        error.to_string(),
-        "event 5: a single seat carries at most one wait, not 2"
-    );
-}
-
-#[test]
-fn a_cooldown_error_names_an_unreadable_earlier_wait() {
-    let error = super::CooldownError::EarlierWaitUnreadable {
-        seq: 3,
-        source: brokkr_core::ProviderWaitError::Field {
-            seq: 3,
-            field: "seconds".into(),
-        },
-    };
-    assert_eq!(
-        error.to_string(),
-        "an earlier wait does not read: event 3: the waits entry does not read: seconds"
-    );
-}
-
-#[test]
-fn a_cooldown_error_names_an_unreadable_refusal() {
-    let error = super::CooldownError::RefusedUnreadable(brokkr_core::ProviderRefusalError::Field {
-        seq: 6,
-        field: "cause".into(),
-    });
-    assert_eq!(
-        error.to_string(),
-        "the failed event's refusal does not read: event 6: the refused record does not read: cause"
-    );
-}
+mod errors;
 
 mod coverage;
 mod coverage_430s4d2d;

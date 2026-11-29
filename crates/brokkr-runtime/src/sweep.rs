@@ -363,7 +363,7 @@ fn remove_present(
         Err(error) => {
             swept.failed.push(Failed {
                 path,
-                cause: FailedCause::Walk(cause(&error)),
+                cause: FailedCause::Walk(error.cause()),
             });
             return;
         }
@@ -478,7 +478,14 @@ fn record_reaped(
             refusal,
         );
     }
-    for (path, reason) in reaped.into_kept() {
+    keep_hands(reaped.into_kept(), swept);
+}
+
+/// Fold the hands trees the reaper kept, or would keep, into the report:
+/// one home for the kept hands line over typed causes, so a pass and a
+/// dry run name a kept hands tree in the same words.
+fn keep_hands(kept: impl Iterator<Item = (PathBuf, hands::ReapCause)>, swept: &mut Swept) {
+    for (path, reason) in kept {
         swept.kept.push(Kept {
             path,
             reason: KeptReason::Hands(reason),
@@ -486,12 +493,11 @@ fn record_reaped(
     }
 }
 
-/// What a pass would remove, with the bytes it would free and every seat
-/// tree it would keep with its reason, writing nothing (R3): no row, no
-/// holder and no migration. The hands half lists only the trees it would
-/// remove; a lockless hands tree it would keep is not on this listing.
-/// The run state `state` is listed as [`pass_in`] reaps it (#1091 ar12,
-/// M1).
+/// What a pass would remove, with the bytes it would free and every tree
+/// it would keep with its reason, writing nothing (R3): no row, no holder
+/// and no migration. The hands half reads the reaper's own listing, so a
+/// hands tree the reaper would keep is named as a pass names it. The run
+/// state `state` is listed as [`pass_in`] reaps it (#1091 ar12, M1).
 pub fn plan(store: &Store, state: Option<Workspace<'_>>) -> Result<Swept, SweepError> {
     plan_with(
         store,
@@ -534,7 +540,7 @@ fn plan_with(
                 Ok(counted) => swept.removed.push(removed(path, counted)),
                 Err(error) => swept.failed.push(Failed {
                     path,
-                    cause: FailedCause::Walk(cause(&error)),
+                    cause: FailedCause::Walk(error.cause()),
                 }),
             },
         }
@@ -547,10 +553,9 @@ fn plan_with(
     // per-user root, as the pass reaps it (#1091 ar11, R3; ar12, M1; ar14,
     // W2), and its old layout positions listed as the pass lists them
     // (#1091 ar15, H1).
-    let listed = state
-        .into_iter()
-        .flat_map(|(_, keyed)| hands::list_reapable_keyed(keyed));
-    plan_hands_with(listed, &mut swept);
+    if let Some((_, keyed)) = state {
+        plan_hands_listing(hands::list_reapable_keyed(keyed), &mut swept);
+    }
     legacy(state, &mut swept);
     Ok(swept)
 }
@@ -572,9 +577,18 @@ fn removed(path: PathBuf, counted: Option<tree::Counted>) -> Removed {
 }
 
 /// The trees the hands reaper would remove under `tmp`, with their sizes,
-/// as the pass reaps it (#1091 ar12, H3).
+/// and the trees it would keep, with its reasons, as the pass reaps it
+/// (#1091 ar12, H3; #1142).
 fn plan_hands(tmp: &Path, swept: &mut Swept) {
-    plan_hands_with(hands::list_reapable_under(tmp).into_iter(), swept);
+    plan_hands_listing(hands::list_reapable_under(tmp), swept);
+}
+
+/// Fold one hands [`hands::Listing`] into `swept`: its kept trees through
+/// [`keep_hands`] and its reapable trees through [`plan_hands_with`].
+fn plan_hands_listing(mut listing: hands::Listing, swept: &mut Swept) {
+    let reapable = std::mem::take(&mut listing.reapable);
+    keep_hands(listing.into_kept(), swept);
+    plan_hands_with(reapable.into_iter(), swept);
 }
 
 /// [`plan_hands`] over one listing, so a count that refuses is provable
@@ -585,7 +599,7 @@ fn plan_hands_with(listed: impl Iterator<Item = hands::Listed>, swept: &mut Swep
             Ok(counted) => swept.removed.push(removed(listed.tree, counted)),
             Err(error) => swept.failed.push(Failed {
                 path: listed.tree,
-                cause: FailedCause::Walk(cause(&error)),
+                cause: FailedCause::Walk(error.cause()),
             }),
         }
     }
@@ -655,14 +669,6 @@ fn record(
 /// against its root's.
 fn same_device(_: &Path, device: u64) -> u64 {
     device
-}
-
-/// The cause a walk refusal gives, without the path its `Display` names:
-/// 5c1's `TreeError::cause`, the walk's one home for those words, which
-/// brokkr-protocol exposes now that the walk refuses a replaced entry too
-/// (#1091 ar10, P3).
-fn cause(error: &TreeError) -> String {
-    error.cause()
 }
 
 #[cfg(test)]

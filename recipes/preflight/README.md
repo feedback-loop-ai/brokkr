@@ -9,8 +9,8 @@ That is a property of the table, not of a sandbox. Both seats run on
 your machine with your credentials, and their charters tell them to
 touch nothing. The review seat is unboxed claude under
 `--permission-mode acceptEdits`, so nothing stops it editing a file. The
-engine checks one thing itself: a gate that moves `HEAD` parks the run
-(`GATE-MOVED-HEAD`), and an edit left uncommitted passes that check. If
+engine parks a gate that moves `HEAD` (`GATE-MOVED-HEAD`) or leaves changes
+to tracked files when HEAD reads at both ends (`GATE-CHANGED-TREE`). If
 you want the assurance rather than the promise, the check is one line:
 `git status --short` and `git log --oneline main..HEAD` should read the
 same after the run as before it.
@@ -65,10 +65,15 @@ library charter may (#360).
 
 ## What a preflight cannot give you
 
-The RustSec advisory audit runs in CI against its own database, and the
-test matrix runs on Linux and macOS, the two hosts decision 0063 keeps. A preflight run has one
-machine and no advisory database of CI's vintage. The verifier script
-names both as unrun rather than imply they passed.
+The RustSec advisory audit runs in CI against its own database, and CI
+tests on Linux and compiles everything on macOS without running tests
+(`build (macos-latest)`, one of the twelve required checks on `main` as
+it stands once #1383 has landed and the operator's controller has added
+`build (macos-latest)`), while macOS tests run nightly, on dispatch and
+at release (decision 0063 keeps both hosts; #1383 splits macOS tests off
+the pull-request path). A preflight run has one machine and no advisory
+database of CI's vintage. The verifier script names both as unrun rather
+than imply they passed.
 
 Of the twelve checks main requires, a preflight runs no part of
 `delivered by brokkr`, `non-Rust lints`, `baseline ratchets` or

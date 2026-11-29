@@ -35,7 +35,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::{claude_restriction_control, last_message_door, placed, ResumeGate, ServingShape};
-use crate::hands::{Sealed, SEALED_REACH};
+use crate::hands::{serve_args_encoded, Sealed, SEALED_REACH};
 use crate::native_controls::{
     SealedAssessment, SealedBoundary, SealedBroker, SealedFence, SealedIsolation, SealedServers,
     SealedServing, Transport, ARTIFACT_ROOT, SERVING_INPUTS,
@@ -44,6 +44,10 @@ use crate::served_home::{dsh_served, DshCause, DshRefusal, DshServed, RouteRefus
 use crate::transcript::{DshHome, DshHomeError};
 
 mod admit;
+mod agy;
+mod qoder;
+pub(super) use agy::{agy_boxing, agy_set};
+pub(super) use qoder::qoder_set;
 
 /// The MCP document of the empty server set, exactly as U0 measured it
 /// (cell C03).
@@ -156,8 +160,15 @@ pub(super) fn unbind(builder: &mut std::process::Command) {
 }
 
 /// The engine's own executable, which a harness spawns as `brokkr hands
-/// serve`: the one place a launch reads it.
-fn engine_executable() -> PathBuf {
+/// serve`, and an agy launch's gate hook as `brokkr driver agy`: the one
+/// place a launch reads it.
+/// The engine's MCP `document` written at `path`, as the qoder launch's
+/// private file and the agy launch's HOME hold it: its one writer (#1200).
+pub(super) fn written(path: &Path, document: &Value) -> std::io::Result<()> {
+    std::fs::write(path, document.to_string())
+}
+
+pub(super) fn engine_executable() -> PathBuf {
     std::env::current_exe().unwrap_or_default()
 }
 
@@ -185,7 +196,7 @@ fn hands_transport<'a>(
 /// its type (U8a2c); one absent or unread seals nothing, which no hands
 /// server the engine composes carries and no box is built from.
 fn sealed_reach(input: &Value) -> Sealed {
-    let carried = input.get(SEALED_REACH).cloned().map(serde_json::from_value);
+    let carried = input.get(SEALED_REACH).map(Sealed::read_driver);
     carried.and_then(Result::ok).unwrap_or_default()
 }
 
@@ -224,7 +235,7 @@ fn dsh_hands_at(
     let hands = hands_transport(sealed, (brokkr, workdir), input, &reach)
         .filter(|hands| hands.expand(&[]).is_some())
         .ok_or(McpRefusal::Unbindable)?;
-    let args = crate::hands::serve_args(hands.workdir, hands.artifacts, hands.sealed, hands.spec);
+    let args = serve_args_encoded(hands.workdir, hands.artifacts, hands.sealed, hands.spec);
     Ok(Some((brokkr.to_string_lossy().into_owned(), args)))
 }
 
@@ -244,9 +255,9 @@ fn dsh_hands_at(
 /// nothing else.
 ///
 /// A launch with no plan, no record and no serving inputs was not sealed: a
-/// driver run by hand, which this check gives no guarantee, is served as
-/// composed, as the inline judgment serves it (rebuild unit 5d-fix-c2). A
-/// plan with neither sealed input refuses (rebuild unit 15-fix-b), and so
+/// driver run by hand is served as composed. For Codex, the inline judgment
+/// reads that final command whole before it reaches this check. A plan with
+/// neither sealed input refuses (rebuild unit 15-fix-b), and so
 /// does one half of the sealed pair without the other, or without its plan.
 ///
 /// Before the check, a sealed launch's MCP options must be exactly those of
@@ -575,7 +586,8 @@ fn declared(sealed: &SealedServing) -> bool {
 /// starts, and so does a set its builder cannot name. A command that
 /// cannot be read whole is the final check's own refusal. Codex builds no
 /// isolated configuration, its hands' bindings being the final check's,
-/// and dsh carries its set in its engine-only home, not its argv.
+/// and dsh carries its set in its engine-only home, not its argv. Qoder's
+/// argv is composed whole by its fragment's one home, which its goldens pin.
 fn final_set(
     provider: &'static str,
     command: &[String],

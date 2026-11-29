@@ -60,11 +60,17 @@ mod contract_lifecycle;
 #[path = "../../../tests/support/dispatch.rs"]
 mod dispatch_fixture;
 #[cfg(test)]
+#[path = "../../../tests/support/dsh_adapter.rs"]
+mod dsh_adapter;
+#[cfg(test)]
 #[path = "../../../tests/support/envelope.rs"]
 mod envelope_builder;
 #[cfg(test)]
 #[path = "../../../tests/support/late.rs"]
 mod late;
+#[cfg(test)]
+#[path = "../../../tests/support/reaped.rs"]
+mod reaped;
 #[cfg(test)]
 #[path = "../../../tests/support/run_state.rs"]
 mod run_state;

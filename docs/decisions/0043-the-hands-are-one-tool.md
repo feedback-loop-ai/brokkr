@@ -457,3 +457,4 @@ visibility on `place_at`).
 
 The commissions and rulings for the `#1091` rounds are recorded in
 `.forge/fires/commissions/1091ar*.md`.
+This unit was merged onto `main` at `f28a19171`.

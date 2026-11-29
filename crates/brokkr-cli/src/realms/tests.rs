@@ -70,6 +70,7 @@ fn a_map_cannot_smuggle_an_escape_sequence_into_the_frame() {
     assert!(!out.contains('\u{1b}'), "{out:?}");
     assert!(!out.contains('\u{202e}'), "{out:?}");
     assert!(out.contains("m[2J.json"), "{out}");
+    assert!(out.contains("a<U+202E>b"), "{out}");
 }
 
 /// The rows come from the map, and the HEAD from the tree the map names.
@@ -395,7 +396,7 @@ fn the_three_pin_states_render_distinctly_under_their_realm() {
     assert!(none["realms"][0].get("consumes").is_none(), "{none}");
 }
 
-/// The exact bytes `brokkr realms --json` prints (#346): a value
+/// The exact bytes `brokkr system realms --json` prints (#346): a value
 /// comparison ignores key order, so the document is pinned as a string.
 /// A realm writes `publishes` and `consumes` only where it has them.
 #[test]
@@ -493,6 +494,8 @@ fn a_crossing_cannot_smuggle_a_control_sequence_into_the_frame() {
     assert!(!out.contains('\u{1b}'), "{out:?}");
     assert!(!out.contains('\r'), "{out:?}");
     assert!(!out.contains('\u{202e}'), "{out:?}");
+    assert!(out.contains("orders<U+202E>.api"), "{out}");
+    assert!(out.contains("r<U+202E>"), "{out}");
 }
 
 /// [`rows`] reads every pin's state off the ONE report `World::load`

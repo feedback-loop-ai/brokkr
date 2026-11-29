@@ -127,7 +127,7 @@ fn a_reap_touches_no_tree_before_its_chain_is_admitted() {
 /// That a reaping and a listing of the root `root` each refused it whole
 /// with `why`: the reap removed nothing and kept the root alone, saying
 /// `why`, and the listing listed the root alone, its count `why`.
-fn kept_whole((reaped, listed): (&Reaped, Vec<Listed>), root: &Path, why: Kept) {
+fn kept_whole((reaped, listed): (&Reaped, Listing), root: &Path, why: Kept) {
     let kept: Vec<_> = (reaped.kept())
         .map(|(at, why)| (at.to_path_buf(), why))
         .collect();
@@ -137,12 +137,13 @@ fn kept_whole((reaped, listed): (&Reaped, Vec<Listed>), root: &Path, why: Kept) 
 }
 
 /// That a listing listed the root `root` alone, its count `why`.
-fn listed_whole(listed: Vec<Listed>, root: &Path, why: Kept) {
+fn listed_whole(listed: Listing, root: &Path, why: Kept) {
+    assert_eq!(listed.kept().count(), 0);
     let refused = TreeError::Io {
         path: root.to_path_buf(),
         cause: std::io::Error::other(why),
     };
-    let listed: Vec<_> = (listed.into_iter())
+    let listed: Vec<_> = (listed.reapable.into_iter())
         .map(|found| (found.tree, found.count))
         .collect();
     assert_eq!(listed, [(root.to_path_buf(), Err(refused))]);
@@ -347,7 +348,7 @@ fn a_link_at_a_parent_component_refuses_the_reap_and_its_dry_run() {
 #[test]
 fn the_default_temporary_directory_is_admitted_below_a_root_owned_parent() {
     let tmp = Path::new("/tmp");
-    let refused: Vec<_> = (list_reapable_under(tmp).into_iter())
+    let refused: Vec<_> = (list_reapable_under(tmp).reapable.into_iter())
         .filter(|listed| listed.tree == tmp)
         .collect();
     assert_eq!(refused, []);
@@ -554,7 +555,7 @@ fn a_tree_the_reap_cannot_open_is_kept_and_said() {
     let why = format!("it cannot be opened to be probed: {}", said(Errno::NOTDIR));
     let reaped = reap_dead_sessions_in(tmp.path(), flock);
     assert_eq!(reaped.kept().collect::<Vec<_>>(), [(entry.as_path(), why)]);
-    let listed = list_reapable_in(tmp.path(), flock);
+    let listed = list_reapable_in(tmp.path(), flock).reapable;
     let refused = TreeError::Io {
         path: entry.clone(),
         cause: said(Errno::NOTDIR),
@@ -595,7 +596,7 @@ fn inherited(fd: BorrowedFd<'_>) -> Result<(), Errno> {
 fn a_probes_lock_is_released_though_a_forked_child_holds_its_description() {
     let tmp = tempfile::tempdir().unwrap();
     let tree = tests::unheld(tmp.path(), "serve", &tests::dead_pid().to_string());
-    let listed = list_reapable_in(tmp.path(), inherited);
+    let listed = list_reapable_in(tmp.path(), inherited).reapable;
     assert_eq!(listed.len(), 1);
     assert_eq!(listed[0].tree, tree);
     let reaped = reap_dead_sessions_in(tmp.path(), inherited);

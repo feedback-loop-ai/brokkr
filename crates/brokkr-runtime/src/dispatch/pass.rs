@@ -29,14 +29,21 @@ use crate::sweep::{self, SweepError, Swept};
 /// The queue admission judged, and the reasons no entry waits on.
 type JudgedQueue = (Vec<Judged>, Vec<Reason>);
 
-/// The two seams a pass is handed in place of a process and a binary check
-/// (decision 0110 ruling 1): `stands` is ruling 4's check, called before
-/// each claim and before each `spawn` row, and `spawn` starts one run once
-/// its `spawn` row has landed.
-pub struct Seams<S, P> {
+/// The three seams a pass is handed in place of a process, a binary check
+/// and a stop (decision 0110 rulings 1 and 5): `stands` is ruling 4's
+/// check, called before each claim and before each `spawn` row; `spawn`
+/// starts one run once its `spawn` row has landed; and `claims`, called
+/// inside each claim's transaction alone, answers false once a stop asks
+/// the pass to claim nothing more, which it then reports as a [`Passed`].
+pub struct Seams<S, P, C> {
     pub stands: S,
     pub spawn: P,
+    pub claims: C,
 }
+
+/// The seams as the pass's own steps take them, `claims` behind a
+/// reference: only the claim reads it.
+pub(crate) type PassSeams<'c, S, P> = Seams<S, P, &'c mut dyn FnMut() -> bool>;
 
 /// A step of the pass, as a test's seam records its order and a report
 /// names where a contention stood.
@@ -88,6 +95,13 @@ pub enum Ending {
     /// Any other store error that is not `Contended`.
     #[error(transparent)]
     Store(StoreError),
+    /// The standing loop's report seam could not write a tick's facts: it
+    /// claimed nothing after, and its drivers run on.
+    #[error(
+        "dispatch: a tick's report could not be written ({0}); the dispatcher claimed nothing \
+         after, and its drivers run on"
+    )]
+    Unreported(std::io::Error),
 }
 
 /// A pass that ended: the typed [`Ending`] and the [`Passed`] report of
@@ -196,6 +210,15 @@ pub struct SweepRefused {
     pub cause: String,
 }
 
+/// An entry admission judged waiting, with that judgment's reasons.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Waiting {
+    /// The entry the pass left waiting.
+    pub entry: EntryId,
+    /// The reasons admission gave for the wait.
+    pub reasons: Vec<Reason>,
+}
+
 /// What one pass did. Nothing here is printed: the verb paints it (slice
 /// 6b), and the next pass judges everything the report names again.
 #[derive(Debug, Default)]
@@ -212,10 +235,17 @@ pub struct Passed {
     pub held: Vec<Held>,
     pub claims_refused: Vec<start::ClaimRefused>,
     pub contended: Vec<Contended>,
-    /// Entries admission still judged waiting, and held, when the pass read
-    /// the queue.
-    pub waiting: usize,
+    /// The entries left waiting and their reasons, in queue order.
+    pub waits: Vec<Waiting>,
+    /// Entries admission judged held when the pass read the queue.
     pub held_entries: usize,
+}
+
+impl Passed {
+    /// The number of entries left waiting, the length of [`Self::waits`].
+    pub fn waiting(&self) -> usize {
+        self.waits.len()
+    }
 }
 
 /// Run one pass under the dispatcher's lock, with the machine `host` names
@@ -224,17 +254,18 @@ pub struct Passed {
 /// it did. A typed [`Ending`] carries the report [`Ended::passed`].
 /// When provided, use the run state of the invoking workspace, wherever
 /// the journal lives.
-pub fn pass_in<S, P>(
+pub fn pass_in<S, P, C>(
     store: &mut Store,
     dispatcher: &Dispatcher,
     host: &Host<'_>,
     host_path: OsString,
-    seams: Seams<S, P>,
+    seams: Seams<S, P, C>,
     workspace: Option<sweep::Workspace<'_>>,
 ) -> Result<Passed, Box<Ended>>
 where
     S: FnMut() -> Result<(), Ending>,
     P: FnMut(&Spawn) -> Result<Spawned, SpawnFailed>,
+    C: FnMut() -> bool,
 {
     let watch = Watch {
         observe: |_| {},
@@ -244,6 +275,17 @@ where
         host,
         host_path,
         workspace,
+    };
+    let Seams {
+        stands,
+        spawn,
+        mut claims,
+    } = seams;
+    let claims: &mut dyn FnMut() -> bool = &mut claims;
+    let seams = Seams {
+        stands,
+        spawn,
+        claims,
     };
     pass_with(store, dispatcher, context, seams, watch)
 }
@@ -270,7 +312,7 @@ fn pass_with<S, P, O>(
     store: &mut Store,
     dispatcher: &Dispatcher,
     context: PassContext<'_>,
-    seams: Seams<S, P>,
+    seams: PassSeams<'_, S, P>,
     mut watch: Watch<O>,
 ) -> Result<Passed, Box<Ended>>
 where
@@ -295,7 +337,7 @@ fn run<S, P, O>(
         host_path,
         workspace,
     }: PassContext<'_>,
-    mut seams: Seams<S, P>,
+    mut seams: PassSeams<'_, S, P>,
     passed: &mut Passed,
     watch: &mut Watch<O>,
 ) -> Result<(), Ending>
@@ -320,18 +362,11 @@ where
         return Ok(());
     };
     observe(Stage::Judge);
-    let Some((judged, unstarted)) = judge_queue(store, dispatcher, host, passed)? else {
+    let Some((mut judged, unstarted)) = judge_queue(store, dispatcher, host, passed)? else {
         return Ok(());
     };
     passed.unstarted = unstarted;
-    passed.waiting = judged
-        .iter()
-        .filter(|judged| standing(judged) == Some(Standing::Waiting))
-        .count();
-    passed.held_entries = judged
-        .iter()
-        .filter(|judged| standing(judged) == Some(Standing::Held))
-        .count();
+    record_waits(passed, &mut judged);
     let shared = start::Shared {
         bound,
         host_path: &host_path,
@@ -362,6 +397,22 @@ where
     Ok(())
 }
 
+/// Keep the queue's waits and held count from the verdicts it already read.
+fn record_waits(passed: &mut Passed, judged: &mut [Judged]) {
+    for judged in judged {
+        if let Some(verdict) = judged.verdict.take() {
+            match verdict.standing() {
+                Standing::Waiting => passed.waits.push(Waiting {
+                    entry: judged.entry.id,
+                    reasons: verdict.reasons,
+                }),
+                Standing::Held => passed.held_entries += 1,
+                Standing::Admissible => {}
+            }
+        }
+    }
+}
+
 /// Reconcile what a dispatcher left mid-start. A contention is reported and
 /// claims nothing more this pass; a dispatcher or store refusal ends it.
 fn reconcile_once(
@@ -382,8 +433,8 @@ fn reconcile_once(
     }
 }
 
-/// Take one entry's start into the report. A contention or a claim that
-/// could not be judged stops the pass's claims; every other outcome lets
+/// Take one entry's start into the report. A contention, a claim that
+/// could not be judged or a stop ends the pass's claims; every other outcome lets
 /// the next entry be judged.
 fn record_start(passed: &mut Passed, outcome: start::Outcome) -> bool {
     match outcome {
@@ -399,6 +450,7 @@ fn record_start(passed: &mut Passed, outcome: start::Outcome) -> bool {
             passed.admission_refused = Some(error);
             return false;
         }
+        start::Outcome::Stopped => return false,
     }
     true
 }
@@ -411,7 +463,7 @@ fn spawned_after_reconcile<S, P>(
     store: &mut Store,
     dispatcher: &Dispatcher,
     passed: &mut Passed,
-    seams: &mut Seams<S, P>,
+    seams: &mut PassSeams<'_, S, P>,
 ) -> Result<bool, Ending>
 where
     S: FnMut() -> Result<(), Ending>,
@@ -584,12 +636,6 @@ fn store_refused(
         start::Refused::QueueStorage(refusal) => Err(Ending::QueueStorage(refusal)),
         start::Refused::Store(error) => Err(Ending::Store(error)),
     }
-}
-
-/// The standing admission found for `judged`, `None` once it is claimed or
-/// started.
-fn standing(judged: &Judged) -> Option<Standing> {
-    judged.verdict.as_ref().map(|verdict| verdict.standing())
 }
 
 #[cfg(test)]

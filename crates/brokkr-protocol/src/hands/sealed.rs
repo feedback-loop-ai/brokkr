@@ -33,7 +33,7 @@
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::evidence::{Exclusion, Protected};
 use super::namespace::{namespace_path, Mount, Namespace};
@@ -41,6 +41,7 @@ use super::overlay::overlay_argv;
 use super::session::{Keyed, StateKey};
 use super::{expand_home, git_dirs, Bind, BindMode, GitFacts, HandsSpec, OverlayWrites};
 use crate::broker::Refusal;
+use crate::object;
 
 /// Linux mount aliases of the protected run-state root (#1091 ar15, H2).
 #[cfg(any(target_os = "linux", test))]
@@ -75,32 +76,8 @@ pub(super) use opened::{beneath, Beneath};
 /// box's hands to it as the engine sealed it, never derived.
 pub const SEALED_REACH: &str = "sealed_reach";
 
-/// What one writer's boxes are built from, as it was sealed: the HOME its
-/// binds' `~/` named, the worktree, its two Git directories where it is a
-/// repository, each bind's source in the order the hands declare them, and
-/// the secrets store its boxes hide, by its canonical place and the
-/// absolute path the engine spells it at, or none. The store must be
-/// written, `null` where none is sealed: a reach without it does not read.
-/// The default seals nothing, and no box is built from it.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub struct Sealed {
-    #[serde(default, deserialize_with = "read_home", serialize_with = "write_home")]
-    home: Option<PathBuf>,
-    worktree: Source,
-    git: Option<Git>,
-    binds: Vec<Source>,
-    #[serde(deserialize_with = "Option::deserialize")]
-    store: Option<Store>,
-    /// The key of the run state whose root under `home` a server's and an
-    /// exec box's session stands in (#1091 ar14, W3), sealed by admission
-    /// beside the HOME; never read from the artifact root.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    run_state: Option<StateKey>,
-}
-
 /// Decode an empty HOME in an older reach as absence.
-fn read_home<'de, D: serde::Deserializer<'de>>(read: D) -> Result<Option<PathBuf>, D::Error> {
+fn read_home<'de, D: Deserializer<'de>>(read: D) -> Result<Option<PathBuf>, D::Error> {
     PathBuf::deserialize(read).map(present_home)
 }
 
@@ -152,12 +129,74 @@ pub enum Rootless {
     Relative(RelativeHome),
 }
 
-/// The worktree's Git directory and Git common directory, as sealed.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Git {
-    dir: Source,
-    common: Source,
+// Declare the fields once. Direct deserialization keeps the CLI's reach
+// grammar (decision 0127), while the driver reads objects at every depth.
+macro_rules! reach_record {
+    (
+        $(#[$record_attr:meta])*
+        $visibility:vis struct $record:ident, $driver:ident {
+            $(
+                $(#[$direct:meta])*
+                $field:ident: $ty:ty $(=> [$driver_attr:meta])?
+            ),+ $(,)?
+        }
+    ) => {
+        $(#[$record_attr])*
+        #[serde(deny_unknown_fields)]
+        $visibility struct $record {
+            $($(#[$direct])* $field: $ty,)+
+        }
+
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct $driver {
+            $($(#[$driver_attr])? $field: $ty,)+
+        }
+
+        impl $driver {
+            fn into_record(self) -> $record {
+                $record { $($field: self.$field,)+ }
+            }
+        }
+    };
+}
+
+reach_record! {
+    /// What one writer's boxes are built from, as it was sealed: the HOME its
+    /// binds' `~/` named, the worktree, its two Git directories where it is a
+    /// repository, each bind's source in the order the hands declare them, and
+    /// the secrets store its boxes hide, by its canonical place and the
+    /// absolute path the engine spells it at, or none. The store must be
+    /// written, `null` where none is sealed: a reach without it does not read.
+    /// The default seals nothing, and no box is built from it.
+    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+    pub struct Sealed, DriverReach {
+        #[serde(default, deserialize_with = "read_home", serialize_with = "write_home")]
+        home: Option<PathBuf> => [serde(default, deserialize_with = "read_home")],
+        worktree: Source => [serde(deserialize_with = "object::one")],
+        git: Option<Git> => [serde(default, deserialize_with = "driver_git")],
+        binds: Vec<Source> => [serde(deserialize_with = "object::list")],
+        #[serde(deserialize_with = "Option::deserialize")]
+        store: Option<Store> => [serde(deserialize_with = "object::optional")],
+        /// The key of the run state whose root under `home` a server's and an
+        /// exec box's session stands in (#1091 ar14, W3), sealed by admission
+        /// beside the HOME; never read from the artifact root.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        run_state: Option<StateKey> => [serde(default)],
+    }
+}
+
+reach_record! {
+    /// The worktree's Git directory and Git common directory, as sealed.
+    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+    struct Git, DriverGit {
+        dir: Source => [serde(deserialize_with = "object::one")],
+        common: Source => [serde(deserialize_with = "object::one")],
+    }
+}
+
+fn driver_git<'de, D: Deserializer<'de>>(reader: D) -> Result<Option<Git>, D::Error> {
+    object::optional::<_, DriverGit>(reader).map(|git| git.map(DriverGit::into_record))
 }
 
 /// One path a box is built from: canonical where it resolves, as spelled
@@ -290,6 +329,11 @@ pub fn sealed_store(sealed: &Sealed) -> Option<&Path> {
 }
 
 impl Sealed {
+    /// Read the start input's reach, including one carried by its MCP command.
+    pub(crate) fn read_driver<'de, D: Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+        object::one(reader).map(DriverReach::into_record)
+    }
+
     /// Refuse a box of `spec` in `workdir` this reach does not seal, or
     /// whose reach no longer resolves as sealed ([`drifted`]), or that
     /// seals no absolute HOME ([`Drifted::Rootless`]); the HOME it is
@@ -658,13 +702,6 @@ pub(crate) enum BindRefused {
     /// inside the box.
     #[error("hands.binds entry '{bind}' expands to '{}', which is not an absolute path", .at.display())]
     Relative { bind: String, at: PathBuf },
-    /// A mask names one file of its bind, never `.`, `..` or a path:
-    /// refused where the spec is parsed (#1091 ar3).
-    #[error(
-        "hands.binds entry '{bind}' mask {name} names no one file: a mask names one file each, \
-         not '.' or '..', and without a slash"
-    )]
-    Mask { bind: String, name: String },
     /// The worktree is mounted after the call's private `/tmp`, so a
     /// workdir at `/tmp` or above it, or one reaching it through `..`,
     /// would cover it (#1091 ar3).

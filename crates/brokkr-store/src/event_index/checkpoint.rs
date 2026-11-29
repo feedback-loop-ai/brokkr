@@ -567,6 +567,24 @@ pub(crate) fn write_sealed(
     refold_sealed(tx, run_id, sealed)
 }
 
+/// Write the facts of only the stale checkpoint rows of `account`'s run
+/// (unwritten facts, turn, repeat, or off-seq `facts_seq`), sought through
+/// `event_index_checkpoint_stale`: a live append updates only the newly
+/// appended checkpoint(s) and any prior `session = 1` row at the same site,
+/// never unrelated streams or earlier non-session rows.
+pub(crate) fn write_behind(tx: &Connection, account: &Account) -> Result<(), StoreError> {
+    let seqs: Vec<u64> = {
+        let mut statement = tx.prepare_cached(&BEHIND)?;
+        let rows = statement.query_map([account.run_id()], |row| row.get::<_, u64>(0))?;
+        rows.collect::<Result<_, _>>()?
+    };
+    for seq in seqs {
+        let facts = facts(account.checkpoint(seq))?;
+        write(tx, account.run_id(), seq, &facts)?;
+    }
+    Ok(())
+}
+
 /// Write the facts of every checkpoint of `account`'s run, at the head the
 /// account covers: the backfill's walk and an adoption's whole write.
 pub(crate) fn write_all(tx: &Connection, account: &Account) -> Result<(), StoreError> {
@@ -673,7 +691,9 @@ impl Store {
         while let Some(run_id) = walk.next(&self.conn)? {
             if !cleared {
                 let conn = &self.conn;
-                patiently("checkpoints", self.patience, || clear_backfilled(conn))?;
+                patiently("checkpoints", self.patience, &self.path, || {
+                    clear_backfilled(conn)
+                })?;
                 cleared = true;
             }
             if !self.checkpoint_run(&run_id, &mut between)? {
@@ -683,7 +703,7 @@ impl Store {
         let done = !unfinished && (cleared || !finished(&self.conn, BACKFILLED)?);
         if done {
             let conn = &self.conn;
-            patiently("checkpoints", self.patience, || {
+            patiently("checkpoints", self.patience, &self.path, || {
                 mark_finished(conn, BACKFILLED)
             })?;
         }
@@ -710,7 +730,9 @@ impl Store {
         if !unwritten(&self.conn, run_id)? {
             between(&self.conn);
             let conn = &mut self.conn;
-            return patiently("checkpoints", self.patience, || refold_once(conn, run_id));
+            return patiently("checkpoints", self.patience, &self.path, || {
+                refold_once(conn, run_id)
+            });
         }
         let Ok(events) = self.load(run_id) else {
             return Ok(false);
@@ -718,7 +740,9 @@ impl Store {
         let account = Account::whole(run_id, &events);
         between(&self.conn);
         let conn = &mut self.conn;
-        match patiently("checkpoints", self.patience, || once(conn, &account)) {
+        match patiently("checkpoints", self.patience, &self.path, || {
+            once(conn, &account)
+        }) {
             Err(StoreError::TokenCountOutOfRange(..)) => Ok(false),
             written => written,
         }

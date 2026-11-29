@@ -1,4 +1,5 @@
 use super::*;
+use std::collections::BTreeMap;
 
 fn moved(start: Option<&str>, end: Option<&str>) -> MovedHead {
     MovedHead {
@@ -23,6 +24,19 @@ fn encode_keeps_the_bytes_the_journal_already_carries() {
 }
 
 #[test]
+fn encode_tree_frames_its_evidence_as_decode_tree_reads_it() {
+    let evidence = BTreeMap::from([("omitted", 0)]);
+    let packed = encode_tree(&evidence);
+    assert_eq!(packed, r#"GATE-CHANGED-TREE {"omitted":0}"#);
+    assert_eq!(
+        decode_tree::<BTreeMap<String, u64>>(&packed)
+            .unwrap()
+            .unwrap(),
+        BTreeMap::from([("omitted".to_owned(), 0)])
+    );
+}
+
+#[test]
 fn decode_reads_back_what_encode_wrote() {
     for value in [moved(Some("aaa"), Some("bbb")), moved(None, Some("bbb"))] {
         assert_eq!(
@@ -30,6 +44,26 @@ fn decode_reads_back_what_encode_wrote() {
             value
         );
     }
+}
+
+#[test]
+fn decode_accepts_the_stderr_suffix_and_refuses_other_trailing_text() {
+    let value = moved(Some("aaa"), Some("bbb"));
+    let packed = encode(&value);
+    let suffix = "; driver stderr: empty";
+    assert_eq!(
+        decode::<MovedHead>(&format!("{packed}{suffix}")).and_then(Result::ok),
+        Some(value)
+    );
+    assert_eq!(
+        decode::<u64>(&format!("{PREFIX} 42{suffix}")).and_then(Result::ok),
+        Some(42)
+    );
+    let error = decode::<MovedHead>(&format!("{packed} trailing"))
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.classify(), serde_json::error::Category::Syntax);
+    assert_eq!(error.to_string(), "trailing characters at line 1 column 45");
 }
 
 /// An unmarked reason is `None`; the bare marker and a marker glued to

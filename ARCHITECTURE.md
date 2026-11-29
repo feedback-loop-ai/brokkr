@@ -38,7 +38,9 @@ flowchart TB
     store --> core
     protocol --> core
   end
-  protocol -- "NDJSON" --> harness([Claude Code · Codex · dsh · LaneTally · exec<br/>capability, as leaf effects])
+  protocol -- "NDJSON" --> harness([Claude Code · Codex · dsh · LaneTally · Qoder CLI · Antigravity CLI · exec<br/>capability, as leaf effects])
+  store-pg[("brokkr-store-pg<br/>PostgreSQL storage backend")]
+  store-pg --> core & store
   seatbelt-probe["brokkr-seatbelt-probe<br/>test-support"]
 ```
 
@@ -122,7 +124,7 @@ never retries, because a retry could duplicate or re-pay for finished
 work. Exhaustion, schema violations, unmatched results and unknown
 anything park the run with the raw evidence attached — never repaired,
 coerced, or handed to a model to fix (decision 0001). Operator commands
-are journal events, not prose. `operator supersede` records the named
+are journal events, not prose. `runs operator supersede` records the named
 residual findings an operator closes, with the actor and optional closing-run
 citation (decision 0047); it does not rewrite a past verdict or resume a
 completed run.
@@ -132,7 +134,7 @@ completed run.
 ```mermaid
 flowchart LR
   result["typed result<br/>from the seat"] --> inputs
-  engine["engine-owned inputs<br/>consecutive_failures · drift_detected · dirty_worktrees · reviewed_heads<br/>strategy · fixes_docs_only · realm_facts · visits_‹phase›"] --> inputs
+  engine["engine-owned inputs<br/>consecutive_failures · drift_detected · dirty_worktrees · reviewed_heads<br/>strategy · fixes_docs_only · verified_candidate · realm_facts · visits_‹phase›"] --> inputs
   declared["inputs the seat declared"] --> inputs
   other["anything else"] -- "dropped before the table or the record" --> bin["nothing"]
   inputs["evaluation inputs"] --> table{{"policy.json<br/>first match wins · closed vocabulary"}}
@@ -179,7 +181,7 @@ stateDiagram-v2
   stop --> [*]
 ```
 
-`brokkr compile` rejects any table where the protected review phase can
+`brokkr library compile` rejects any table where the protected review phase can
 be skipped on a path to a non-stop terminal. The way back is bounded in
 the machine's own vocabulary (decision 0022): a rule may read
 `visits_<phase>_gte`, the same count the graph renders as `×N`, and a
@@ -211,7 +213,7 @@ A bundle is reviewable text: policy, one seat per phase, pinned by
 content digest. A seat is a single session or a **panel**: members fan
 out inside one effect, join as a barrier in declared order, and a
 closed-vocabulary aggregate produces the one typed result the machine
-sees. On a parked panel, `operator retry --member <tag>` re-runs the named
+sees. On a parked panel, `runs operator retry --member <tag>` re-runs the named
 members and carries settled verdicts from their original attempts only when
 the reviewed head, clean tree, pinned bundle and inputs still match, at both
 command and execution time (decision 0093). A sequence member uses
@@ -295,10 +297,13 @@ sequenceDiagram
 
 Drivers speak `forge-driver/v1`
 ([contracts/driver-protocol.v1.schema.json](contracts/driver-protocol.v1.schema.json)):
-NDJSON over stdio, stdout protocol-only, stderr captured as an artifact.
-The adapters for Claude Code, Codex, dsh, LaneTally's Claude Code wrapper
-and any prompt-in/result-file-out harness (`exec`) are built in as
-`{brokkr} driver <kind>` (decision 0009), while the protocol stays
+NDJSON over stdio, stdout protocol-only, stderr captured and never
+journaled: the journal names it by content-free evidence alone.
+The adapters for Claude Code, Codex, dsh, LaneTally's Claude Code wrapper,
+Qoder CLI, Antigravity CLI (`agy`) and any prompt-in/result-file-out
+harness (`exec`) are built in as `{brokkr} driver <kind>` (decision 0009);
+Qoder's and agy's adapter declarations ship as examples under
+`docs/examples/adapters/`, not in `adapters/`, while the protocol stays
 language-neutral for third-party drivers. What stands around a seat's
 hands is the realm's **boundary** (decision 0046): `namespace`,
 `seatbelt`, `container`, `harness` or `open`, pinned per site, rendered
@@ -325,9 +330,9 @@ CLI, TUI and web readouts retain that fact.
 Every verb, flag and [exit code](docs/reference/cli.md#exit-codes) is
 in the [CLI reference](docs/reference/cli.md), rendered from the
 binary's own definitions.
-`brokkr ui`, `brokkr tui` and `brokkr inspect` are three renderers over
+`brokkr system ui`, `brokkr tui` and `brokkr runs inspect` are three renderers over
 the same `brokkr-view` models (decision 0014): read-only, no operator
-command, nothing written to the journal. `brokkr costs` reports per-seat
+command, nothing written to the journal. `brokkr stats costs` reports per-seat
 attempts, turns and USD from journal checkpoints, keyed by the stable
 seat ids a cost ledger can join on.
 
@@ -347,7 +352,7 @@ verified separately from local run completion.
 
 ### Run-level gate entry
 
-Proposed decision 0094 keeps entry out of the bundle manifest. One typed
+Decision 0094 keeps entry out of the bundle manifest. One typed
 admission module checks the compiled table and whole-gate assessments;
 the engine reads the journaled entry at its start cursor and rechecks it
 on resume. Core owns the direction predicate, reachability walk and entry

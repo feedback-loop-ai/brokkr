@@ -762,9 +762,32 @@ fn a_file_replaced_before_it_opens_is_never_opened_to_be_read() {
         ..host(strangers(), &mountinfo)
     };
     use rustix::fs::inotify;
+    use rustix::io::Errno;
     let flags = inotify::CreateFlags::NONBLOCK | inotify::CreateFlags::CLOEXEC;
-    let watch = inotify::init(flags).unwrap();
-    inotify::add_watch(&watch, &tree, inotify::WatchFlags::OPEN).unwrap();
+    let watch = inotify::init(flags).unwrap_or_else(|error| match error {
+        Errno::MFILE => panic!(
+            "inotify_init failed with EMFILE. The host's fs.inotify.max_user_instances limit, \
+             shared by every process of the user, may have been reached. \
+             The test did not reach the code under test."
+        ),
+        _ => panic!(
+            "inotify_init failed (errno {}: {error}). The test did not reach the code under test.",
+            error.raw_os_error()
+        ),
+    });
+    inotify::add_watch(&watch, &tree, inotify::WatchFlags::OPEN).unwrap_or_else(|error| {
+        if error == Errno::NOSPC {
+            panic!(
+                "inotify_add_watch failed with ENOSPC. The host's fs.inotify.max_user_watches limit, \
+                 shared by every process of the user, may have been reached. \
+                 The test did not reach the code under test."
+            );
+        }
+        panic!(
+            "inotify_add_watch failed (errno {}: {error}). The test did not reach the code under test.",
+            error.raw_os_error()
+        );
+    });
     let answered = answer(&[source(&tree, Role::Program)], &reach(&[], &[]), &opening);
     assert_eq!((answered, swapped.get()), (Err(Refusal::Identity), true));
     let mut buffer = [std::mem::MaybeUninit::uninit(); 4096];

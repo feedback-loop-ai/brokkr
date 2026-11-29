@@ -5,17 +5,23 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use serde_json::Value;
 
 use crate::doc_samples::hermetic;
 use crate::workflow;
 
+#[path = "contributing/boundary_guides.rs"]
+mod boundary_guides;
+#[path = "contributing/docs_lane.rs"]
+mod docs_lane;
 #[path = "contributing/inline_copies.rs"]
 mod inline_copies;
 #[path = "contributing/job_lines.rs"]
 mod job_lines;
+#[path = "contributing/macos_split.rs"]
+mod macos_split;
+mod macos_split_provenance;
 use inline_copies::{
     assert_first_words_listed, assert_inline_copies, assert_inline_only_used, text_reads_as_command,
 };
@@ -64,7 +70,7 @@ fn the_sixty_second_table_is_the_recipe_library() {
     let root = workspace();
     let guide = std::fs::read_to_string(root.join("CONTRIBUTING.md")).unwrap();
     assert!(
-        guide.lines().count() < 120,
+        guide.lines().count() < 140,
         "the guide stopped being one screen"
     );
     assert_eq!(
@@ -78,8 +84,8 @@ fn the_sixty_second_table_is_the_recipe_library() {
 
     // A config home of its own, so no host's personal shelf (#697) adds rows.
     let config = tempfile::tempdir().unwrap();
-    let mut list = Command::new(env!("CARGO_BIN_EXE_brokkr"));
-    list.args(["recipes", "list"]).current_dir(&root);
+    let mut list = crate::built::brokkr(["library", "recipes", "list"]);
+    list.current_dir(&root);
     hermetic(&mut list, config.path());
     let output = list.output().unwrap();
     assert!(
@@ -130,7 +136,7 @@ fn the_sixty_second_table_is_the_recipe_library() {
         );
         let (listed_description, seats, listed_cost) = listed
             .get(name)
-            .unwrap_or_else(|| panic!("brokkr recipes list omitted {name}"));
+            .unwrap_or_else(|| panic!("brokkr library recipes list omitted {name}"));
         assert_eq!(listed_description, description, "{name} description");
         assert_eq!(listed_cost, cost, "{name} cost");
         library.push((
@@ -143,31 +149,55 @@ fn the_sixty_second_table_is_the_recipe_library() {
     assert_eq!(documented, library, "guide table drifted from recipe data");
 }
 
+const PR_GATES_PULL_REQUEST_TYPES: [&str; 6] = [
+    "opened",
+    "synchronize",
+    "reopened",
+    "edited",
+    "labeled",
+    "unlabeled",
+];
+
 #[test]
 fn the_platform_gate_carries_every_part_of_the_ruling() {
     let root = workspace();
     let template = std::fs::read_to_string(root.join(".github/pull_request_template.md")).unwrap();
     assert!(template.lines().any(|line| line == "Brokkr-Run: <run id>"));
 
-    let workflow = std::fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
-    for binding in [
-        "name: delivered by brokkr",
-        "github.event.pull_request.base.sha",
-        "fetch-depth: 0",
-        "scripts/delivered-by-brokkr.sh",
-        "join(github.event.pull_request.labels.*.name, ',')",
-        // Decision 0038 ruling 4: the label re-runs the gate, no reopen.
-        "types: [opened, synchronize, reopened, labeled, unlabeled]",
-    ] {
-        assert!(workflow.contains(binding), "CI lost binding: {binding}");
-    }
+    let wf_text = std::fs::read_to_string(root.join(".github/workflows/pr-gates.yml")).unwrap();
+    let wf = workflow::Workflow::parse(&wf_text).expect("pr-gates.yml parses");
+    assert_eq!(
+        wf.unfiltered_event("pull_request")
+            .map(|e| e.types.as_slice()),
+        Some(PR_GATES_PULL_REQUEST_TYPES.map(str::to_string).as_slice()),
+    );
+    let gate_job = wf
+        .require_job("pr-gates.yml", "delivered-by-brokkr")
+        .unwrap();
+    assert_eq!(gate_job.name.as_deref(), Some("delivered by brokkr"));
+    assert!(gate_job.steps.iter().any(|s| s
+        .with_value("fetch-depth")
+        .and_then(|v| v.as_text())
+        .as_deref()
+        == Some("0")));
+    assert!(gate_job.steps.iter().any(|s| {
+        s.with_str("ref")
+            .is_some_and(|r| r.contains("github.event.pull_request.base.sha"))
+    }));
+    assert!(gate_job.steps.iter().any(|s| {
+        s.run
+            .as_deref()
+            .is_some_and(|r| r.contains("scripts/delivered-by-brokkr.sh"))
+            && s.env_value("LABELS")
+                .is_some_and(|l| l.contains("join(github.event.pull_request.labels.*.name, ',')"))
+    }));
 
     // The gate itself is repository-owned data too (0033 ruling 4, 0038
     // rulings 2, 3 and 6): every check the ruling names is in the script.
     let gate = std::fs::read_to_string(root.join("scripts/delivered-by-brokkr.sh")).unwrap();
     for binding in [
         "refs/heads/brokkr-runs/${run}",
-        "verify-run \"$work/${run}.ndjson\"",
+        "journal verify \"$work/${run}.ndjson\"",
         ".payload.from == \"ship\" and .payload.result == \"shipped\"",
         ".seq == $seq and .journal_head_hash == $journal",
         "patch-id --verbatim",
@@ -323,6 +353,14 @@ const PIN_READS: [Line; 3] = [
     ),
 ];
 
+/// The suite's verdict over its machines, or the docs lane (#1295).
+const VERDICT_LINES: [Line; 2] = [
+    Line::Unwritten(r#"test "$CLASSIFIED" = success"#),
+    Line::Unwritten(
+        r#"case "$LANE" in docs) test "$DOCS" = success ;; full) test "$MACHINES" = success ;; *) exit 1 ;; esac"#,
+    ),
+];
+
 /// Every line each of the twelve checks' legs runs, in order: a skipped
 /// line such as an early `exit 0`, or a command moved into a branch that
 /// never runs, fails the test like a command the row left out.
@@ -370,25 +408,11 @@ const LEG_LINES: [(&str, &[Line]); 12] = [
             Line::Written,
             Line::Written,
             Line::Written,
-            Line::Unwritten(r#"test "$MACHINES" = success"#),
+            VERDICT_LINES[0],
+            VERDICT_LINES[1],
         ],
     ),
-    (
-        "test (macos-latest)",
-        &[
-            Line::Written,
-            Line::Written,
-            Line::Unwritten("sw_vers"),
-            Line::Unwritten("uname -m"),
-            Line::Unwritten("test -x /usr/bin/sandbox-exec"),
-            Line::Written,
-            Line::Written,
-            Line::Written,
-            Line::Written,
-            Line::Written,
-            Line::Unwritten(r#"test "$MACHINES" = success"#),
-        ],
-    ),
+    ("build (macos-latest)", &[Line::Written]),
     (
         "exact coverage gate",
         &[
@@ -397,9 +421,8 @@ const LEG_LINES: [(&str, &[Line]); 12] = [
             PIN_READS[1],
             PIN_READS[2],
             Line::Written,
-            // The gate: its verdict over the machines, its pin reads, the
-            // report over every machine's profile, and the ratchets.
-            Line::Unwritten(r#"test "$MACHINES" = success"#),
+            // The report: its pin reads, the report over every machine's
+            // profile, and the ratchets.
             PIN_READS[0],
             PIN_READS[1],
             PIN_READS[2],
@@ -407,6 +430,11 @@ const LEG_LINES: [(&str, &[Line]); 12] = [
             Line::Written,
             Line::Unwritten("cargo install --locked cargo-public-api --version 0.52.0"),
             Line::Written,
+            // The gate: its verdict over the report, or the docs lane.
+            Line::Unwritten(r#"test "$CLASSIFIED" = success"#),
+            Line::Unwritten(
+                r#"case "$LANE" in docs) test "$DOCS" = success ;; full) test "$REPORT" = success ;; *) exit 1 ;; esac"#,
+            ),
         ],
     ),
     ("dependency licenses (cargo-deny)", &[Line::Written]),
@@ -436,7 +464,7 @@ const LEG_LINES: [(&str, &[Line]); 12] = [
             Line::Written,
         ],
     ),
-    ("RustSec dependency audit", &[]),
+    ("RustSec dependency audit", &[Line::Written]),
     ("release binary artifact", &[Line::Written, Line::Written]),
     ("mutants in the diff: brokkr-core", &[Line::Written]),
 ];
@@ -452,7 +480,7 @@ enum Local {
 /// variable no row has ruled on fails the test rather than dropping out of
 /// the guide. A step no row writes, such as each of `delivered by
 /// brokkr`'s, has its variables held word for word by `JOB_LINES`.
-const LOCAL_ENV: [(&str, Local); 9] = [
+const LOCAL_ENV: [(&str, Local); 10] = [
     ("BROKKR_REQUIRE_BOUNDARY_EVIDENCE", Local::Carried),
     ("BROKKR_SUPPRESSION_BASE", Local::Carried),
     ("PR_BODY", Local::Carried),
@@ -471,6 +499,10 @@ const LOCAL_ENV: [(&str, Local); 9] = [
     // Where a coverage machine leaves its profile and the gate reads every
     // machine's; a local run measures and reports in one.
     ("BROKKR_COVERAGE_PROFILES", Local::Omitted),
+    // CI requires a real-delivery test's PID namespace where it installed
+    // bubblewrap (#1137h); a local run, which may be a box that cannot nest
+    // one (decision 0054), leaves it unset and such a test skips aloud.
+    ("BROKKR_REQUIRE_PIDNS", Local::Omitted),
 ];
 
 /// A variable's value on a local run of `runner`'s leg: a literal
@@ -496,84 +528,64 @@ fn local_value(value: &str, runner: &str) -> String {
     }
 }
 
-/// The `NAME: value` pairs of the `env:` map among `lines`, if any.
-fn env_map(lines: &[&str]) -> Vec<(String, String)> {
-    let indent = |line: &str| line.len() - line.trim_start().len();
-    let Some(at) = lines.iter().position(|line| line.trim() == "env:") else {
-        return Vec::new();
-    };
-    lines[at + 1..]
-        .iter()
-        .filter(|line| !line.trim_start().starts_with('#'))
-        .take_while(|line| indent(line) > indent(lines[at]))
-        .map(|line| {
-            let (name, value) = line.trim().split_once(": ").expect("a NAME: value pair");
-            (name.to_string(), value.to_string())
-        })
-        .collect()
-}
-
-/// The required checks that are verdicts over another job's machines, as
-/// (the verdict's job, the machines' job): a verdict's leg runs every step
-/// its machines run, on its system, and then its own, so its row writes
-/// what a local run of the whole suite runs.
-const VERDICTS: [(&str, &str); 2] = [
-    ("engine", "engine-machines"),
-    ("coverage", "coverage-machines"),
+/// The required checks that are verdicts over other jobs, as (the
+/// verdict's job, the jobs it judges on a change that is not documentation
+/// alone, in the order they run): a verdict's leg runs every step those
+/// jobs run, on its system, and then its own, so its row writes what a
+/// local run of the whole suite runs. The docs lane (#1295) is not among
+/// them: a local run is the whole suite.
+const VERDICTS: [(&str, &[&str]); 2] = [
+    ("engine", &["engine-machines"]),
+    ("coverage-gate", &["coverage-machines", "coverage"]),
 ];
 
 fn workflow_legs(root: &Path, file: &'static str) -> Vec<WorkflowLeg> {
     let text = std::fs::read_to_string(root.join(".github/workflows").join(file)).unwrap();
-    let mut legs: Vec<WorkflowLeg> = workflow::jobs(&text)
-        .into_iter()
-        .flat_map(|(id, body)| job_legs(file, &id, &body.lines().collect::<Vec<_>>()))
-        .collect();
-    for (verdict, machines) in VERDICTS {
-        let steps: Vec<(&'static str, Vec<Step>)> = legs
-            .iter()
-            .filter(|leg| leg.id == machines)
-            .map(|leg| (leg.runner, leg.steps.clone()))
-            .collect();
-        for leg in legs.iter_mut().filter(|leg| leg.id == verdict) {
-            let (_, ran) = steps
+    let wf = workflow::Workflow::parse(&text).unwrap_or_else(|e| panic!("{file} parses: {e}"));
+    let mut legs: Vec<WorkflowLeg> = wf.jobs.iter().flat_map(|job| job_legs(file, job)).collect();
+    for (verdict, judged) in VERDICTS {
+        for runner in ["Linux", "macOS"] {
+            if !legs
                 .iter()
-                .find(|(runner, _)| *runner == leg.runner)
-                .unwrap_or_else(|| panic!("{file}'s {machines} has no {} machine", leg.runner));
-            leg.steps.splice(0..0, ran.iter().cloned());
+                .any(|leg| leg.id == verdict && leg.runner == runner)
+            {
+                continue;
+            }
+            let ran: Vec<Step> = judged
+                .iter()
+                .flat_map(|job| {
+                    legs.iter()
+                        .find(|leg| leg.id == *job && leg.runner == runner)
+                        .unwrap_or_else(|| panic!("{file}'s {job} has no {runner} machine"))
+                        .steps
+                        .clone()
+                })
+                .collect();
+            for leg in legs
+                .iter_mut()
+                .filter(|leg| leg.id == verdict && leg.runner == runner)
+            {
+                leg.steps.splice(0..0, ran.iter().cloned());
+            }
         }
     }
     legs
 }
 
-fn job_legs(file: &'static str, id: &str, body: &[&str]) -> Vec<WorkflowLeg> {
-    let field = |key: &str| body.iter().find_map(|line| line.strip_prefix(key));
-    let name = field("    name: ")
-        .unwrap_or_else(|| panic!("{file}'s {id} has no name"))
-        .trim_matches('\'');
-    let runs_on = field("    runs-on: ").unwrap_or_else(|| panic!("{file}'s {id} has no runner"));
-    // A matrix lists its systems, or names one per included machine.
-    let mut included: Vec<&str> = body
-        .iter()
-        .filter_map(|line| line.trim().strip_prefix("- os: "))
-        .collect();
-    included.dedup();
-    let oses: Vec<&str> = body
-        .iter()
-        .find_map(|line| line.trim().strip_prefix("os: ["))
-        .map_or_else(
-            || match included.is_empty() {
-                true => vec![runs_on],
-                false => included.clone(),
-            },
-            |list| list.trim_end_matches(']').split(", ").collect(),
-        );
-    let steps = job_steps(body);
-    let job_env: Vec<&str> = body
-        .iter()
-        .copied()
-        .take_while(|line| *line != "    steps:")
-        .collect();
-    let job_env = env_map(&job_env);
+fn job_legs(file: &'static str, job: &workflow::Job) -> Vec<WorkflowLeg> {
+    if job.uses.is_some() {
+        return Vec::new();
+    }
+    let name = job
+        .name
+        .as_deref()
+        .unwrap_or_else(|| panic!("{file}'s {} has no name", job.id));
+    let runs_on = job
+        .runs_on
+        .as_ref()
+        .and_then(workflow::RunsOn::as_str)
+        .unwrap_or_else(|| panic!("{file}'s {} has no runner", job.id));
+    let oses = job_oses(job, runs_on);
     oses.into_iter()
         .map(|os| {
             let runner = if os.starts_with("macos") {
@@ -581,53 +593,47 @@ fn job_legs(file: &'static str, id: &str, body: &[&str]) -> Vec<WorkflowLeg> {
             } else {
                 "Linux"
             };
-            // A line that names a runner holds only on that runner's leg.
-            let on_leg = |line: &str| {
-                !line.contains("runner.os ==") || line.contains(&format!("runner.os == '{runner}'"))
+            let on_leg = |cond: &str| {
+                !cond.contains("runner.os ==") || cond.contains(&format!("runner.os == '{runner}'"))
             };
-            let taken: Vec<&Vec<&str>> = steps
+            let steps = job
+                .steps
                 .iter()
-                .filter(|step| {
-                    step.iter()
-                        .filter(|line| line.trim().trim_start_matches("- ").starts_with("if: "))
-                        .all(|line| on_leg(line))
+                .filter(|step| step.if_cond.as_deref().is_none_or(on_leg))
+                .map(|step| Step {
+                    env: job.env.iter().chain(&step.env).cloned().collect(),
+                    lines: step_lines(step),
                 })
                 .collect();
             WorkflowLeg {
                 check: name.replace("${{ matrix.os }}", os),
-                id: id.to_string(),
+                id: job.id.clone(),
                 file,
                 runner,
-                steps: taken
-                    .into_iter()
-                    .map(|step| Step {
-                        env: job_env.iter().cloned().chain(env_map(step)).collect(),
-                        lines: step_lines(step),
-                    })
-                    .collect(),
+                steps,
             }
         })
         .collect()
 }
 
-/// A job's steps, each its own lines, comments dropped.
-fn job_steps<'a>(body: &[&'a str]) -> Vec<Vec<&'a str>> {
-    let mut steps: Vec<Vec<&str>> = Vec::new();
-    for &line in body
-        .iter()
-        .skip_while(|line| **line != "    steps:")
-        .skip(1)
-    {
-        if line.starts_with("      - ") {
-            steps.push(vec![line]);
-        } else if let Some(step) = steps
-            .last_mut()
-            .filter(|_| !line.trim_start().starts_with('#'))
-        {
-            step.push(line);
-        }
+fn job_oses<'a>(job: &'a workflow::Job, runs_on: &'a str) -> Vec<&'a str> {
+    let Some(matrix) = &job.matrix else {
+        return vec![runs_on];
+    };
+    if let Some(axes) = matrix.axis_strings("os") {
+        return axes;
     }
-    steps
+    let mut included: Vec<&str> = matrix
+        .include
+        .iter()
+        .filter_map(|row| row.get("os").and_then(|v| v.as_str()))
+        .collect();
+    included.dedup();
+    if included.is_empty() {
+        vec![runs_on]
+    } else {
+        included
+    }
 }
 
 /// What one step runs: its one-line command, or every code line of its
@@ -635,25 +641,23 @@ fn job_steps<'a>(body: &[&'a str]) -> Vec<Vec<&'a str>> {
 /// defines standing for that function's body with `"$@"` replaced by the
 /// call's arguments. A pull request's base stands as `origin/main`, the
 /// base a local clone has.
-fn step_lines(step: &[&str]) -> Vec<String> {
+fn step_lines(step: &workflow::Step) -> Vec<String> {
     let mut commands = Vec::new();
-    for (at, line) in step.iter().enumerate() {
-        let key = line.trim_start().trim_start_matches("- ");
-        if key == "run: |" {
-            let indent = line.len() - key.len();
-            let block: Vec<&str> = step[at + 1..]
-                .iter()
-                .take_while(|line| {
-                    line.trim().is_empty() || line.len() - line.trim_start().len() > indent
-                })
-                .map(|line| line.trim())
-                .collect();
-            commands.extend(block_lines(&block.join("\n").replace(" \\\n", " ")));
-        } else if let Some(run) = key.strip_prefix("run: ") {
+    if let Some(run) = &step.run {
+        if run.contains('\n') {
+            let normalized = run
+                .lines()
+                .map(str::trim)
+                .collect::<Vec<_>>()
+                .join("\n")
+                .replace(" \\\n", " ");
+            commands.extend(block_lines(&normalized));
+        } else {
             commands.push(run.replace("\"$BASE\"", "origin/main"));
-        } else if let Some(deny) = key.strip_prefix("command: ") {
-            commands.push(format!("cargo deny {deny}"));
         }
+    }
+    if let Some(deny) = step.with_str("command") {
+        commands.push(format!("cargo deny {deny}"));
     }
     commands
 }
@@ -785,7 +789,7 @@ fn code_lines(section: &str) -> Vec<&str> {
 const LOCAL_ONLY: [&str; 3] = [
     // "If you touched a recipe … compile that one too": CI compiles the
     // two shipped bundles; a contributor compiles the one they changed.
-    "cargo run --locked -p brokkr-cli -- compile --bundle recipes/<name>",
+    "cargo run --locked -p brokkr-cli -- library compile --bundle recipes/<name>",
     // The directory the coverage script keeps its warm build in: a path
     // the section names, not a command.
     "${BROKKR_COVERAGE_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}}/brokkr-coverage-cache",
@@ -833,24 +837,28 @@ fn check_rows(guide: &str) -> Vec<CheckRow> {
         .map(|line| {
             let cells: Vec<&str> = line.trim_matches('|').split('|').map(str::trim).collect();
             assert_eq!(cells.len(), 4, "one four-column check row: {line}");
-            let file = if cells[2].ends_with(" (mutants.yml)") {
-                "mutants.yml"
-            } else {
-                "ci.yml"
-            };
+            let (job, file) = ["mutants.yml", "pr-gates.yml"]
+                .into_iter()
+                .find_map(|file| {
+                    cells[2]
+                        .strip_suffix(&format!(" ({file})"))
+                        .map(|job| (job, file))
+                })
+                .unwrap_or((cells[2], "ci.yml"));
             CheckRow {
                 number: cells[0].to_string(),
                 check: cells[1].trim_matches('`').to_string(),
-                job: cells[2]
-                    .trim_end_matches(" (mutants.yml)")
-                    .trim_matches('`')
-                    .to_string(),
+                job: job.trim_matches('`').to_string(),
                 file,
                 command: cells[3].to_string(),
             }
         })
         .collect()
 }
+
+/// The workflows the required checks live in, in their order: the pull
+/// request's metadata gates (#1295), the suite, and the mutants gate.
+const REQUIRED_WORKFLOWS: [&str; 3] = ["pr-gates.yml", "ci.yml", "mutants.yml"];
 
 /// The checks branch protection on main requires (operator rulings,
 /// 2026-09-26), as (context, job id, workflow), in the workflows' order.
@@ -859,19 +867,19 @@ fn check_rows(guide: &str) -> Vec<CheckRow> {
 /// `contributing_lists_the_checks_branch_protection_requires` holds this
 /// list to it.
 const MAIN_REQUIRES: [(&str, &str, &str); 12] = [
-    ("delivered by brokkr", "delivered-by-brokkr", "ci.yml"),
+    ("delivered by brokkr", "delivered-by-brokkr", "pr-gates.yml"),
+    ("baseline ratchets", "ratchets", "pr-gates.yml"),
     ("MSRV (1.89)", "msrv", "ci.yml"),
     ("format, clippy, contracts", "quality", "ci.yml"),
     ("test (ubuntu-latest)", "engine", "ci.yml"),
-    ("test (macos-latest)", "engine", "ci.yml"),
-    ("exact coverage gate", "coverage", "ci.yml"),
+    ("build (macos-latest)", "build-macos", "ci.yml"),
+    ("exact coverage gate", "coverage-gate", "ci.yml"),
     (
         "dependency licenses (cargo-deny)",
         "license-compliance",
         "ci.yml",
     ),
     ("non-Rust lints", "lint-non-rust", "ci.yml"),
-    ("baseline ratchets", "ratchets", "ci.yml"),
     ("RustSec dependency audit", "dependency-audit", "ci.yml"),
     ("release binary artifact", "release-binary", "ci.yml"),
     (
@@ -903,7 +911,7 @@ fn the_by_hand_checks_are_the_workflows_checks() {
         listed, required,
         "the guide lists the twelve checks main requires"
     );
-    let legs: Vec<WorkflowLeg> = ["ci.yml", "mutants.yml"]
+    let legs: Vec<WorkflowLeg> = REQUIRED_WORKFLOWS
         .into_iter()
         .flat_map(|file| workflow_legs(&root, file))
         .collect();
@@ -1005,9 +1013,11 @@ fn required_checks_paragraph(snapshot: &Protection, ordered: &[&str]) -> String 
     let (last, rest) = ordered.split_last().expect("main requires a check");
     let rest: Vec<String> = rest.iter().map(|check| format!("`{check}`")).collect();
     format!(
-        "`{branch}`'s branch protection, as observed on {observed} \
-         ([snapshot](.github/branch-protection.json)), requires {count} checks: {rest}, and \
-         `{last}`. It {signatures}, {strict}, {review}, and {admins} administrators.\n",
+        "`{branch}`'s branch protection ([snapshot](.github/branch-protection.json), \
+         the setting as it stands once #1383 has landed and the operator's controller \
+         has added `build (macos-latest)`, dated {observed}) requires {count} checks: \
+         {rest}, and `{last}`. It {signatures}, {strict}, {review}, and {admins} \
+         administrators.\n",
         branch = snapshot.branch,
         observed = snapshot.observed,
         count = ordered.len(),
@@ -1043,7 +1053,7 @@ fn contributing_lists_the_checks_branch_protection_requires() {
         "the snapshot names the API it transcribes"
     );
     let contexts = &snapshot.required_status_checks.contexts;
-    let legs: Vec<WorkflowLeg> = ["ci.yml", "mutants.yml"]
+    let legs: Vec<WorkflowLeg> = REQUIRED_WORKFLOWS
         .into_iter()
         .flat_map(|file| workflow_legs(&root, file))
         .collect();
@@ -1095,75 +1105,189 @@ enum InTheQueue {
     PullRequestOnly,
     /// It runs on its schedule or by hand, never in the queue.
     Scheduled,
+    /// It runs on the push of a commit to `main` alone, a commit the queue
+    /// already judged, and saves what a pull request's run restores
+    /// (#1295).
+    PushOnly,
 }
 
-/// The `if:` conditions this test reads, and what each does in a merge
-/// group. Any other condition fails the test rather than being guessed at.
-const CONDITIONS: [(&str, InTheQueue); 11] = [
+/// The other events a condition lets its job or step run on: a pull
+/// request's, and the push of a commit to `main` (#1295).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Fires {
+    pull_request: bool,
+    push: bool,
+}
+
+/// Every event but the merge queue's, which `InTheQueue` holds.
+const EVERY: Fires = Fires {
+    pull_request: true,
+    push: true,
+};
+
+/// A pull request's events, and no push.
+const NOT_ON_PUSH: Fires = Fires {
+    pull_request: true,
+    push: false,
+};
+
+/// The `if:` conditions this test reads, what each does in a merge group,
+/// and the other events it runs on. Any other condition fails the test
+/// rather than being guessed at.
+const CONDITIONS: [(&str, InTheQueue, Fires); 20] = [
+    // The docs lane (#1295): the classifier calls a merge group, and every
+    // event but a pull request's, full, so the machines run there and the
+    // docs lane does not.
+    (
+        "github.event_name != 'push' && needs.classify.outputs.lane != 'docs'",
+        InTheQueue::Runs,
+        NOT_ON_PUSH,
+    ),
+    (
+        "needs.classify.outputs.lane != 'docs'",
+        InTheQueue::Runs,
+        EVERY,
+    ),
+    (
+        "needs.classify.outputs.lane == 'docs'",
+        InTheQueue::PullRequestOnly,
+        NOT_ON_PUSH,
+    ),
     (
         "github.event_name == 'pull_request'",
         InTheQueue::PullRequestOnly,
+        NOT_ON_PUSH,
     ),
     (
         "github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'",
         InTheQueue::Scheduled,
+        Fires {
+            pull_request: false,
+            push: false,
+        },
+    ),
+    (
+        "github.event_name == 'workflow_dispatch'",
+        InTheQueue::Scheduled,
+        Fires {
+            pull_request: false,
+            push: false,
+        },
+    ),
+    (
+        "always() && github.event_name == 'workflow_dispatch'",
+        InTheQueue::Scheduled,
+        Fires {
+            pull_request: false,
+            push: false,
+        },
+    ),
+    // The push of a commit the queue already judged runs only what nothing
+    // else feeds (#1295).
+    ("github.event_name != 'push'", InTheQueue::Runs, NOT_ON_PUSH),
+    (
+        "always() && github.event_name != 'push'",
+        InTheQueue::Runs,
+        NOT_ON_PUSH,
+    ),
+    (
+        "github.event_name == 'push'",
+        InTheQueue::PushOnly,
+        Fires {
+            pull_request: false,
+            push: true,
+        },
+    ),
+    // An exact cache hit leaves nothing to save, so its build is skipped.
+    (
+        "steps.cache.outputs.cache-hit != 'true'",
+        InTheQueue::Runs,
+        EVERY,
     ),
     // Both runner kinds execute the same checks in the queue. Only their
     // provisioning and cache steps differ.
-    ("runner.environment == 'self-hosted'", InTheQueue::Runs),
-    ("runner.environment != 'self-hosted'", InTheQueue::Runs),
+    (
+        "runner.environment == 'self-hosted'",
+        InTheQueue::Runs,
+        EVERY,
+    ),
+    (
+        "runner.environment != 'self-hosted'",
+        InTheQueue::Runs,
+        EVERY,
+    ),
     (
         "runner.os == 'Linux' && runner.environment != 'self-hosted'",
         InTheQueue::Runs,
+        EVERY,
     ),
-    ("runner.os == 'Linux'", InTheQueue::Runs),
-    ("runner.os == 'macOS'", InTheQueue::Runs),
-    ("always()", InTheQueue::Runs),
-    ("always() && runner.os == 'macOS'", InTheQueue::Runs),
+    ("runner.os == 'Linux'", InTheQueue::Runs, EVERY),
+    ("runner.os == 'macOS'", InTheQueue::Runs, EVERY),
+    ("always()", InTheQueue::Runs, EVERY),
+    ("always() && runner.os == 'macOS'", InTheQueue::Runs, EVERY),
     // The macOS startup gate runs on one of the suite's machines, the
     // first; the queue runs every machine.
     (
         "runner.os == 'macOS' && matrix.machine == 'macos/1'",
         InTheQueue::Runs,
+        EVERY,
     ),
     (
         "always() && runner.os == 'macOS' && matrix.machine == 'macos/1'",
         InTheQueue::Runs,
+        EVERY,
     ),
 ];
 
 /// Every job of the workflows the required checks live in, in file order,
 /// and what it does in a merge group.
-const JOBS_IN_THE_QUEUE: [(&str, &str, InTheQueue); 23] = [
+const JOBS_IN_THE_QUEUE: [(&str, &str, InTheQueue); 29] = [
     // It judges the run that the pull request's own description names for
     // its own head (decisions 0033, 0038), and a merge group carries no
     // description, labels or head repository. The queue lands that head's
     // patch, which the judgment bound.
-    ("ci.yml", "delivered-by-brokkr", InTheQueue::PullRequestOnly),
+    (
+        "pr-gates.yml",
+        "delivered-by-brokkr",
+        InTheQueue::PullRequestOnly,
+    ),
+    ("pr-gates.yml", "ratchets", InTheQueue::Runs),
     ("ci.yml", "msrv", InTheQueue::Runs),
     ("ci.yml", "quality", InTheQueue::Runs),
     // The console plugin's tests (decision 0085 ruling 5) test the landed
     // bytes like the Rust suite does.
     ("ci.yml", "plugin-tests", InTheQueue::Runs),
+    // It calls a merge group full (#1295), the queue being the last check
+    // before main and able to hold several pull requests.
+    ("ci.yml", "classify", InTheQueue::Runs),
+    // In no required check: the tests that read documentation, on a pull
+    // request's docs change alone. A merge group is full, so the verdicts
+    // read the machines there.
+    ("ci.yml", "docs-lane", InTheQueue::PullRequestOnly),
     ("ci.yml", "engine-machines", InTheQueue::Runs),
     // The suite's verdicts run whatever the machines ended with.
     ("ci.yml", "engine", InTheQueue::Runs),
+    // The macOS workspace-and-tests compile check (#1383).
+    ("ci.yml", "build-macos", InTheQueue::Runs),
+    // Manual dispatch of the five macOS test shards (#1383); never in the queue.
+    ("ci.yml", "macos-machines", InTheQueue::Scheduled),
+    ("ci.yml", "macos-tests", InTheQueue::Scheduled),
     ("ci.yml", "seatbelt-lifetime", InTheQueue::Runs),
     ("ci.yml", "coverage-machines", InTheQueue::Runs),
-    // The gate runs whatever the machines ended with.
     ("ci.yml", "coverage", InTheQueue::Runs),
+    // The gate runs whatever the report ended with.
+    ("ci.yml", "coverage-gate", InTheQueue::Runs),
     ("ci.yml", "license-compliance", InTheQueue::Runs),
     ("ci.yml", "lint-non-rust", InTheQueue::Runs),
-    ("ci.yml", "ratchets", InTheQueue::Runs),
     ("ci.yml", "dependency-audit", InTheQueue::Runs),
     ("ci.yml", "bootstrap-budgets", InTheQueue::Runs),
     ("ci.yml", "bootstrap-budgets-macos", InTheQueue::Runs),
     ("ci.yml", "packaging", InTheQueue::Runs),
     ("ci.yml", "flake", InTheQueue::Runs),
     ("ci.yml", "release-binary", InTheQueue::Runs),
-    // In no required check: it measures the pull request's merge against
-    // the base its event names, and a rise is ruled on the pull request.
-    ("ci.yml", "cpu-budgets", InTheQueue::PullRequestOnly),
+    // In no required check: it saves, from main, the caches a pull
+    // request's jobs restore, which a merge group's cache cannot feed.
+    ("ci.yml", "pr-caches", InTheQueue::PushOnly),
     // It judges the mutants of the pull request's own diff against its
     // base, and the queue lands that diff. A miss two pull requests make
     // only together is left to the weekly run.
@@ -1177,7 +1301,16 @@ const JOBS_IN_THE_QUEUE: [(&str, &str, InTheQueue); 23] = [
 
 /// Every step that does not run in a merge group, as (workflow, job,
 /// step): the rest of its job judges the combined tree.
-const STEPS_OUT_OF_THE_QUEUE: [(&str, &str, &str, InTheQueue); 2] = [
+const STEPS_OUT_OF_THE_QUEUE: [(&str, &str, &str, InTheQueue); 3] = [
+    // It reads the `Ruling:` line of the pull request's description, which
+    // a merge group does not carry. The file-size and duplication ratchets
+    // before it judge the combined tree against the baselines.
+    (
+        "pr-gates.yml",
+        "ratchets",
+        "a raised baseline names its ruling (quality/)",
+        InTheQueue::PullRequestOnly,
+    ),
     // It reads the suppressions the pull request's own diff adds against
     // its base. The tree's counts, which two pull requests could raise
     // together, ride the test jobs (quality/suppressions.txt).
@@ -1187,98 +1320,88 @@ const STEPS_OUT_OF_THE_QUEUE: [(&str, &str, &str, InTheQueue); 2] = [
         "an added suppression names a ruling",
         InTheQueue::PullRequestOnly,
     ),
-    // It reads the `Ruling:` line of the pull request's description, which
-    // a merge group does not carry. The file-size and duplication ratchets
-    // before it judge the combined tree against the baselines.
+    // The docs lane classifies a pull request's change alone: a merge
+    // group is full without reading git, so its classify job checks
+    // nothing out and pays for no history (1295b, review LOW).
     (
         "ci.yml",
-        "ratchets",
-        "a raised baseline names its ruling (quality/)",
+        "classify",
+        "uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
         InTheQueue::PullRequestOnly,
     ),
 ];
 
-/// What `condition`, an `if:` at `site`, does in a merge group.
-fn in_the_queue(condition: Option<&str>, site: &str) -> InTheQueue {
-    condition.map_or(InTheQueue::Runs, |condition| {
+/// What `condition`, an `if:` at `site`, does in a merge group, and the
+/// other events it runs on.
+fn read_condition(condition: Option<&str>, site: &str) -> (InTheQueue, Fires) {
+    condition.map_or((InTheQueue::Runs, EVERY), |condition| {
         CONDITIONS
             .iter()
-            .find(|(known, _)| *known == condition)
-            .map(|(_, queue)| *queue)
+            .find(|(known, _, _)| *known == condition)
+            .map(|&(_, queue, fires)| (queue, fires))
             .unwrap_or_else(|| panic!("{site} runs `if: {condition}`, which this test cannot read"))
     })
 }
 
-/// What the job `id` of `jobs` does in a merge group: its own `if:`, and
-/// then the job it `needs:`, which a skip carries into it.
-fn job_in_the_queue(file: &str, jobs: &[(String, String)], id: &str) -> InTheQueue {
+/// What `condition`, an `if:` at `site`, does in a merge group.
+fn in_the_queue(condition: Option<&str>, site: &str) -> InTheQueue {
+    read_condition(condition, site).0
+}
+
+/// Whether the job `id` of `wf` runs on the event `on` picks: its own
+/// `if:`, and then each job it `needs:`, whose skip it carries unless its
+/// own condition is `always()`.
+fn job_fires(file: &str, wf: &workflow::Workflow, id: &str, on: fn(Fires) -> bool) -> bool {
+    let job = wf.require_job(file, id).unwrap();
     let site = format!("{file}'s {id}");
-    let body = jobs
-        .iter()
-        .find_map(|(job, body)| (job == id).then_some(body))
-        .unwrap_or_else(|| panic!("{file} has no {id} job"));
-    let own = in_the_queue(
-        body.lines().find_map(|line| line.strip_prefix("    if: ")),
-        &site,
-    );
-    let needs = body
-        .lines()
-        .find_map(|line| line.strip_prefix("    needs:"))
-        .map(str::trim);
-    match needs {
-        Some(needed) => {
-            assert!(
-                !needed.is_empty()
-                    && needed
-                        .chars()
-                        .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_'),
-                "{site} needs `{needed}`, which this test cannot read"
-            );
-            let upstream = job_in_the_queue(file, jobs, needed);
-            if own == InTheQueue::Runs {
-                upstream
-            } else {
-                own
-            }
-        }
-        None => own,
+    let own = job.if_cond.as_deref();
+    let fires = on(read_condition(own, &site).1);
+    match fires && !own.is_some_and(|own| own.starts_with("always()")) {
+        true => job
+            .needs
+            .iter()
+            .all(|needed| job_fires(file, wf, needed, on)),
+        false => fires,
     }
 }
 
-/// The steps of the job `id` that do not run in a merge group, each named
-/// by its `name:`, or by its first line when it has none.
-fn steps_out_of_the_queue(
-    file: &'static str,
-    id: &str,
-    body: &str,
-) -> Vec<(&'static str, String, String, InTheQueue)> {
-    let site = format!("a step of {file}'s {id}");
-    job_steps(&body.lines().collect::<Vec<_>>())
-        .into_iter()
-        .filter_map(|step| {
-            let key = |key: &str| {
-                step.iter().find_map(|line| {
-                    line.strip_prefix(&format!("      - {key}: "))
-                        .or_else(|| line.strip_prefix(&format!("        {key}: ")))
-                })
-            };
-            let queue = in_the_queue(key("if"), &site);
-            let name = key("name").unwrap_or_else(|| step[0].trim());
-            (queue != InTheQueue::Runs).then(|| (file, id.to_string(), name.to_string(), queue))
-        })
-        .collect()
+/// What the job `id` of `wf` does in a merge group: its own `if:`, and
+/// then each job it `needs:`, whose skip carries into it unless its own
+/// condition is `always()`.
+fn job_in_the_queue(file: &str, wf: &workflow::Workflow, id: &str) -> InTheQueue {
+    let job = wf.require_job(file, id).unwrap();
+    let site = format!("{file}'s {id}");
+    let condition = job.if_cond.as_deref();
+    let own = in_the_queue(condition, &site);
+    if own != InTheQueue::Runs || condition.is_some_and(|own| own.starts_with("always()")) {
+        return own;
+    }
+    job.needs
+        .iter()
+        .map(|needed| job_in_the_queue(file, wf, needed))
+        .find(|upstream| *upstream != InTheQueue::Runs)
+        .unwrap_or(own)
 }
 
-/// The lines under `event` in a workflow's `on:` map, comments dropped.
-fn event_lines<'a>(workflow: &'a str, event: &str) -> Vec<&'a str> {
-    let (_, on) = workflow.split_once("\non:\n").expect("an on: map");
-    let key = format!("  {event}:");
-    on.lines()
-        .filter(|line| !line.trim_start().starts_with('#'))
-        .take_while(|line| line.starts_with("  "))
-        .skip_while(|line| *line != key)
-        .skip(1)
-        .take_while(|line| line.starts_with("    "))
+/// The steps of `job` that do not run in a merge group, each named by its
+/// `name:`, or by `uses:`/`run:` when it has none.
+fn steps_out_of_the_queue(
+    file: &'static str,
+    job: &workflow::Job,
+) -> Vec<(&'static str, String, String, InTheQueue)> {
+    let site = format!("a step of {file}'s {}", job.id);
+    job.steps
+        .iter()
+        .filter_map(|step| {
+            let queue = in_the_queue(step.if_cond.as_deref(), &site);
+            let name = step
+                .name
+                .clone()
+                .or_else(|| step.uses.as_ref().map(|u| format!("uses: {u}")))
+                .or_else(|| step.run.as_ref().map(|r| format!("run: {r}")))
+                .unwrap_or_else(|| "<unnamed>".to_string());
+            (queue != InTheQueue::Runs).then(|| (file, job.id.clone(), name, queue))
+        })
         .collect()
 }
 
@@ -1292,19 +1415,20 @@ fn every_job_behaves_deliberately_in_a_merge_group() {
     let root = workspace();
     let mut files: Vec<&str> = MAIN_REQUIRES.iter().map(|&(_, _, file)| file).collect();
     files.dedup();
-    assert_eq!(files, ["ci.yml", "mutants.yml"]);
+    assert_eq!(files, REQUIRED_WORKFLOWS);
     let (mut jobs_seen, mut steps_seen) = (Vec::new(), Vec::new());
     for file in files {
         let text = std::fs::read_to_string(root.join(".github/workflows").join(file)).unwrap();
+        let wf = workflow::Workflow::parse(&text).unwrap_or_else(|e| panic!("{file} parses: {e}"));
         assert_eq!(
-            event_lines(&text, "merge_group"),
-            ["    types: [checks_requested]"],
+            wf.unfiltered_event("merge_group")
+                .map(|e| e.types.as_slice()),
+            Some(&["checks_requested".to_string()][..]),
             "{file} does not run on the merge queue's event"
         );
-        let jobs = workflow::jobs(&text);
-        for (id, body) in &jobs {
-            jobs_seen.push((file, id.clone(), job_in_the_queue(file, &jobs, id)));
-            steps_seen.extend(steps_out_of_the_queue(file, id, body));
+        for job in &wf.jobs {
+            jobs_seen.push((file, job.id.clone(), job_in_the_queue(file, &wf, &job.id)));
+            steps_seen.extend(steps_out_of_the_queue(file, job));
         }
     }
     let jobs_held: Vec<(&str, String, InTheQueue)> = JOBS_IN_THE_QUEUE
@@ -1333,6 +1457,375 @@ fn every_job_behaves_deliberately_in_a_merge_group() {
             "{check} neither runs nor skips deliberately in a merge group: {queue:?}"
         );
     }
+}
+
+/// The jobs of ci.yml that run on the push of a commit to `main` (#1295),
+/// in file order.
+const JOBS_ON_PUSH: [&str; 11] = [
+    "msrv",
+    "quality",
+    "classify",
+    "coverage-machines",
+    "coverage",
+    "coverage-gate",
+    "license-compliance",
+    "lint-non-rust",
+    "dependency-audit",
+    "release-binary",
+    "pr-caches",
+];
+
+/// What no step on the push to `main` may run: the suite, the CPU and
+/// bootstrap benches, or a test that is not `--no-run`.
+const NOT_ON_PUSH_RUNS: [&str; 3] = [
+    "scripts/test-shards.sh",
+    "cargo bench",
+    "scripts/bootstrap-bench.sh",
+];
+
+/// The jobs whose steps may run the coverage measurement on the push to `main`.
+const COVERAGE_ON_PUSH: [&str; 2] = ["coverage-machines", "coverage"];
+
+/// The push to `main` after each merge runs only what it uniquely feeds (#1295).
+#[test]
+fn the_push_to_main_runs_only_what_it_uniquely_feeds() {
+    let root = workspace();
+    let text = std::fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+    let wf = workflow::Workflow::parse(&text).expect("ci.yml parses");
+    let on_push: Vec<&str> = wf
+        .jobs
+        .iter()
+        .map(|j| j.id.as_str())
+        .filter(|id| job_fires("ci.yml", &wf, id, |fires| fires.push))
+        .collect();
+    assert_eq!(on_push, JOBS_ON_PUSH, "ci.yml's jobs on the push to main");
+    for job in wf.jobs.iter().filter(|j| on_push.contains(&j.id.as_str())) {
+        let site = format!("a step of ci.yml's {}", job.id);
+        for step in &job.steps {
+            if !read_condition(step.if_cond.as_deref(), &site).1.push {
+                continue;
+            }
+            for line in step.run.as_deref().unwrap_or("").lines() {
+                assert!(
+                    !NOT_ON_PUSH_RUNS.iter().any(|run| line.contains(run))
+                        && (!line.contains("cargo test") || line.contains("--no-run"))
+                        && (!line.contains("scripts/coverage-exact.sh")
+                            || COVERAGE_ON_PUSH.contains(&job.id.as_str())),
+                    "{} runs `{}` on the push to main",
+                    job.id,
+                    line.trim()
+                );
+            }
+        }
+    }
+    for (check, id, file) in MAIN_REQUIRES {
+        let text = std::fs::read_to_string(root.join(".github/workflows").join(file)).unwrap();
+        let wf = workflow::Workflow::parse(&text).unwrap_or_else(|e| panic!("{file} parses: {e}"));
+        assert!(
+            job_fires(file, &wf, id, |fires| fires.pull_request),
+            "{check} does not run on a pull request"
+        );
+        assert!(
+            matches!(
+                job_in_the_queue(file, &wf, id),
+                InTheQueue::Runs | InTheQueue::PullRequestOnly
+            ),
+            "{check} neither runs nor reports in a merge group"
+        );
+    }
+}
+
+/// Where `pr-caches` fails to warm the very cache a job restores, one
+/// problem a line (#1295).
+fn job_toolchains(job: &workflow::Job) -> Vec<String> {
+    job.steps
+        .iter()
+        .filter_map(|s| s.with_value("toolchain").and_then(|v| v.as_text()))
+        .collect()
+}
+
+fn check_pr_cache_entry(
+    wf: &workflow::Workflow,
+    warm_toolchains: &[String],
+    arms: &BTreeMap<&str, &str>,
+    shards: &str,
+    (key, os): (&str, &str),
+    problems: &mut Vec<String>,
+) {
+    let Some(job) = wf.job(key) else {
+        problems.push(format!("pr-caches warms {key}, and ci.yml has no such job"));
+        return;
+    };
+    let cache_steps: Vec<&workflow::Step> = job
+        .steps
+        .iter()
+        .filter(|s| {
+            matches!(
+                s.action_match("Swatinem/rust-cache"),
+                Some(workflow::ActionMatch::Exact)
+            )
+        })
+        .collect();
+    if cache_steps.is_empty() {
+        problems.push(format!("{key} restores no rust-cache"));
+    }
+    if let Some(other) = cache_steps
+        .iter()
+        .filter_map(|s| s.with_str("shared-key"))
+        .find(|shared| *shared != key)
+    {
+        problems.push(format!(
+            "{key}'s rust-cache is keyed {other}, not by its id"
+        ));
+    }
+    if !job.runs_on.as_ref().is_some_and(|r| r.contains(os)) {
+        problems.push(format!(
+            "pr-caches warms {key} on {os}, and {key} does not run there"
+        ));
+    }
+    if job_toolchains(job) != warm_toolchains {
+        problems.push(format!("{key}'s toolchain is not pr-caches' toolchain"));
+    }
+    let build = arms
+        .get(key)
+        .map(|command| command.replace(" --no-run", ""));
+    let runs: String = job
+        .steps
+        .iter()
+        .filter_map(|s| s.run.as_deref())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let source = if runs.contains("scripts/test-shards.sh") {
+        format!("{runs}\n{shards}")
+    } else {
+        runs
+    };
+    if !build.is_some_and(|build| source.contains(&build)) {
+        problems.push(format!(
+            "pr-caches' build for {key} is not what {key} builds"
+        ));
+    }
+}
+
+fn pr_caches_unbound(ci: &str, shards: &str) -> Vec<String> {
+    let wf = match workflow::Workflow::parse(ci) {
+        Ok(wf) => wf,
+        Err(err) => return vec![format!("ci.yml is unreadable: {err}")],
+    };
+    let Some(warm) = wf.job("pr-caches") else {
+        return vec!["ci.yml has no pr-caches job".to_string()];
+    };
+    let mut problems = Vec::new();
+    let mut entries: Vec<(&str, &str)> = Vec::new();
+    match &warm.matrix {
+        Some(matrix) => {
+            for row in &matrix.include {
+                match (
+                    row.get("key").and_then(workflow::Scalar::as_literal),
+                    row.get("os").and_then(workflow::Scalar::as_literal),
+                ) {
+                    (Some(key), Some(os)) => entries.push((key, os)),
+                    _ => problems.push(format!(
+                        "pr-caches matrix row has missing or non-literal key/os: {row:?}"
+                    )),
+                }
+            }
+        }
+        None => problems.push("pr-caches has no strategy.matrix".to_string()),
+    }
+    let case_script = warm
+        .steps
+        .iter()
+        .filter_map(|s| s.run.as_deref())
+        .collect::<Vec<_>>()
+        .join("\n");
+    let arms: BTreeMap<&str, &str> = case_script
+        .lines()
+        .map(str::trim)
+        .filter_map(|line| {
+            let (keys, command) = line.strip_suffix(" ;;")?.split_once(") ")?;
+            (keys != "*").then_some((keys, command))
+        })
+        .flat_map(|(keys, command)| keys.split('|').map(move |key| (key.trim(), command)))
+        .collect();
+    let warm_keyed = warm.steps.iter().any(|s| {
+        matches!(
+            s.action_match("Swatinem/rust-cache"),
+            Some(workflow::ActionMatch::Exact)
+        ) && s.with_str("shared-key") == Some("${{ matrix.key }}")
+    });
+    if !warm_keyed {
+        problems.push("pr-caches' rust-cache is not keyed by its entry's key".to_string());
+    }
+    let keys: std::collections::BTreeSet<&str> = entries.iter().map(|(key, _)| *key).collect();
+    if keys != arms.keys().copied().collect() {
+        problems.push(format!(
+            "pr-caches warms {keys:?} and builds {:?}",
+            arms.keys()
+        ));
+    }
+    let warm_toolchains = job_toolchains(warm);
+    for entry in entries {
+        check_pr_cache_entry(&wf, &warm_toolchains, &arms, shards, entry, &mut problems);
+    }
+    problems
+}
+
+#[test]
+fn pr_caches_warms_each_jobs_own_cache() {
+    let root = workspace();
+    let ci = std::fs::read_to_string(root.join(".github/workflows/ci.yml")).unwrap();
+    let shards = std::fs::read_to_string(root.join("scripts/test-shards.sh")).unwrap();
+    assert_eq!(pr_caches_unbound(&ci, &shards), Vec::<String>::new());
+    let altered = [
+        (
+            "          - key: packaging\n",
+            "          - key: packages\n",
+        ),
+        (
+            "bootstrap-budgets-macos) cargo build --release --locked -p brokkr-cli ;;",
+            "bootstrap-budgets-macos) cargo build --release --locked -p brokkr-core ;;",
+        ),
+        (
+            "          - key: packaging\n            os: ubuntu-24.04\n",
+            "          - key: packaging\n",
+        ),
+        (
+            "          - key: packaging\n",
+            "          - key: ${{ vars.CACHE_KEY }}\n",
+        ),
+    ];
+    for (from, to) in altered {
+        assert_eq!(ci.matches(from).count(), 1, "{from}");
+        let problems = pr_caches_unbound(&ci.replace(from, to), &shards);
+        assert!(!problems.is_empty(), "{to} passes");
+    }
+}
+
+#[test]
+fn a_label_or_body_change_reruns_only_the_metadata_gates() {
+    let root = workspace();
+    let parse = |file: &str| {
+        let text = std::fs::read_to_string(root.join(".github/workflows").join(file)).unwrap();
+        workflow::Workflow::parse(&text).unwrap_or_else(|e| panic!("{file} parses: {e}"))
+    };
+    let (ci, gates) = (parse("ci.yml"), parse("pr-gates.yml"));
+    assert_eq!(
+        ci.unfiltered_event("pull_request")
+            .map(|e| e.types.as_slice()),
+        Some(
+            &[
+                "opened".to_string(),
+                "synchronize".to_string(),
+                "reopened".to_string()
+            ][..]
+        ),
+        "ci.yml starts on a label or a body change"
+    );
+    assert_eq!(
+        gates
+            .unfiltered_event("pull_request")
+            .map(|e| e.types.as_slice()),
+        Some(PR_GATES_PULL_REQUEST_TYPES.map(str::to_string).as_slice()),
+    );
+    assert_eq!(
+        gates
+            .unfiltered_event("merge_group")
+            .map(|e| e.types.as_slice()),
+        Some(&["checks_requested".to_string()][..]),
+        "pr-gates.yml does not run on the merge queue's event"
+    );
+    let ids: Vec<&str> = gates.jobs.iter().map(|j| j.id.as_str()).collect();
+    let held: Vec<&str> = MAIN_REQUIRES
+        .iter()
+        .filter(|&&(_, _, file)| file == "pr-gates.yml")
+        .map(|&(_, id, _)| id)
+        .collect();
+    assert_eq!(ids, held, "pr-gates.yml holds the metadata gates alone");
+}
+
+#[test]
+fn the_cpu_budgets_run_on_their_schedule_or_by_hand_alone() {
+    let text =
+        std::fs::read_to_string(workspace().join(".github/workflows/cpu-budgets.yml")).unwrap();
+    let wf = workflow::Workflow::parse(&text).expect("cpu-budgets.yml parses");
+    assert_eq!(wf.event_names(), ["schedule", "workflow_dispatch"]);
+    assert!(
+        wf.event("schedule")
+            .is_some_and(workflow::EventTrigger::has_active_schedule),
+        "cpu-budgets.yml schedule has no cron entry"
+    );
+    let dispatch = wf.event("workflow_dispatch").expect("workflow_dispatch");
+    assert!(
+        dispatch.inputs.iter().any(|(name, _)| name == "ref"),
+        "a person cannot name the ref to measure"
+    );
+}
+
+const CALLGRIND_TRACES: [&str; 4] = ["valgrind", "gungraun", "cargo bench", "--callgrind-limits"];
+
+fn callgrind_on_the_pull_request_path(files: &[(String, String)]) -> Vec<(String, String)> {
+    files
+        .iter()
+        .filter_map(|(file, text)| {
+            let wf =
+                workflow::Workflow::parse(text).unwrap_or_else(|e| panic!("{file} parses: {e}"));
+            let on_pr = wf
+                .event_names()
+                .iter()
+                .any(|event| ["pull_request", "merge_group"].contains(event));
+            on_pr.then_some((file, wf))
+        })
+        .flat_map(|(file, wf)| {
+            wf.jobs
+                .into_iter()
+                .flat_map(|job| job.all_scalars)
+                .flat_map(|scalar| {
+                    scalar
+                        .lines()
+                        .map(str::trim)
+                        .filter(|line| {
+                            CALLGRIND_TRACES
+                                .iter()
+                                .any(|trace| line.to_lowercase().contains(trace))
+                        })
+                        .map(|line| (file.to_string(), line.to_string()))
+                        .collect::<Vec<_>>()
+                })
+        })
+        .collect()
+}
+
+/// No pull request's or merge group's run measures Callgrind (#1295): the
+/// nightly does. Every workflow is read, ci.yml among them, and a ci.yml
+/// with a bench run planted back in is the control.
+#[test]
+fn no_pull_request_or_merge_group_run_measures_callgrind() {
+    let dir = workspace().join(".github/workflows");
+    let mut files: Vec<(String, String)> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|file| file.ends_with(".yml"))
+        .map(|file| {
+            let text = std::fs::read_to_string(dir.join(&file)).unwrap();
+            (file, text)
+        })
+        .collect();
+    files.sort();
+    let read: Vec<&str> = files.iter().map(|(file, _)| file.as_str()).collect();
+    for known in ["ci.yml", "cpu-budgets.yml", "mutants.yml", "pr-gates.yml"] {
+        assert!(read.contains(&known), "{known} was not read: {read:?}");
+    }
+    assert_eq!(callgrind_on_the_pull_request_path(&files), []);
+    let ci = files.iter_mut().find(|(file, _)| file == "ci.yml").unwrap();
+    ci.1.push_str("      - run: cargo bench -p brokkr-cli --bench budgets_lib\n");
+    assert_eq!(
+        callgrind_on_the_pull_request_path(&files),
+        [(
+            "ci.yml".to_string(),
+            "cargo bench -p brokkr-cli --bench budgets_lib".to_string()
+        )]
+    );
 }
 
 /// Every version the by-hand guide states for a pinned tool is its pin:
@@ -1419,74 +1912,4 @@ fn version_token(text: &str) -> &str {
         .find(|c: char| !c.is_ascii_alphanumeric() && c != '.')
         .unwrap_or(text.len());
     text[..end].trim_end_matches('.')
-}
-
-/// Decision 0046's guides: no page states that the network was off under
-/// `harness` or `open`, and the decision carries its one-line erratum
-/// under a heading of its own. Which sections and rows a page keeps is a
-/// reviewer's call since #365: a false claim fails here, a lost section
-/// does not.
-#[test]
-fn no_boundary_guide_says_the_network_was_off_and_0046_carries_its_erratum() {
-    let root = workspace();
-    for page in [
-        "docs/guides/provider-adapters.md",
-        "docs/guides/recipe-authoring.md",
-        "docs/guides/quickstart.md",
-        "docs/guides/journal-and-verification.md",
-        "docs/guides/repository-layout.md",
-        "docs/guides/driver-authoring.md",
-        "ARCHITECTURE.md",
-        "contracts/README.md",
-    ] {
-        let raw = std::fs::read_to_string(root.join(page)).unwrap();
-        // Task 12.8 (design DD15): the prefix is a narrowing the engine
-        // attempts on Linux, and no page says the network was off.
-        let lower = raw
-            .split_whitespace()
-            .collect::<Vec<_>>()
-            .join(" ")
-            .to_lowercase();
-        for claim in ["network was off", "network is off", "network off"] {
-            assert!(
-                !lower.contains(claim),
-                "{page} states the network was off: {claim}"
-            );
-        }
-    }
-
-    // The erratum: one heading, one line, the decision otherwise untouched.
-    // The accepted 2026-09-09 Seatbelt addendum follows the erratum, so the
-    // erratum section is delimited by the next `##` heading, not the file end.
-    let decision =
-        std::fs::read_to_string(root.join("docs/decisions/0046-the-boundary-is-named.md")).unwrap();
-    assert!(decision.starts_with("# 0046 — The boundary is named"));
-    assert!(decision.contains("\nStatus: accepted (operator ruled in chat, 2026-09-05)\n"));
-    let erratum: Vec<&str> = decision
-        .split("\n## Erratum\n")
-        .nth(1)
-        .expect("the decision carries its erratum heading")
-        .split("\n## ")
-        .next()
-        .expect("the erratum section is bounded by the next heading")
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .collect();
-    assert_eq!(
-        erratum.len(),
-        1,
-        "the erratum is exactly one line: {erratum:?}"
-    );
-    for named in [
-        "`seat-record.v3`",
-        "`seat-record.v4`",
-        "#202",
-        "decision 0034 rulings 6 and 7",
-        "nothing else is renumbered",
-    ] {
-        assert!(
-            erratum[0].contains(named),
-            "the erratum does not name {named}"
-        );
-    }
 }

@@ -23,9 +23,9 @@ use brokkr_store::{
     Claim, Disposal, EntryId, Generation, QueueEntry, QueueRefusal, StartRefusal, Store, StoreError,
 };
 
-use super::pass::{Contended, Ending, Held, Left, Reclaimed, Seams, Stage, Started, Subject};
+use super::pass::{Contended, Ending, Held, Left, PassSeams, Reclaimed, Stage, Started, Subject};
 use super::Dispatcher;
-use crate::admission::{AdmissionError, Reason, Room};
+use crate::admission::{AdmissionError, Reason, Room, Unclaimed};
 use crate::launch::{LaunchError, LaunchRequest, NewRun, QueuedLaunch};
 use crate::realms::WorldError;
 use crate::{Engine, EngineError};
@@ -90,6 +90,9 @@ pub(crate) enum Outcome {
     /// A claim could not be judged: reported, and no further entry is
     /// claimed this pass.
     Admission(AdmissionError),
+    /// A stop was asked before the claim wrote (decision 0110 ruling 5): nothing
+    /// was written, and no further entry is claimed this pass.
+    Stopped,
 }
 
 /// A claim a re-check refused: the entry and the reason, with nothing
@@ -118,7 +121,7 @@ pub(crate) fn start<S, P>(
     dispatcher: &Dispatcher,
     admitted: Admitted,
     shared: &Shared<'_>,
-    seams: &mut Seams<S, P>,
+    seams: &mut PassSeams<'_, S, P>,
     left: &mut Vec<Left>,
 ) -> Result<Outcome, Ending>
 where
@@ -133,9 +136,17 @@ where
     let id = entry.id;
     let generation = dispatcher.generation;
     (seams.stands)()?;
-    let claim = match room.claim(store, generation, &claim_reason(id, generation)) {
+    // A stop claims nothing more (decision 0110 ruling 5). It is read after
+    // the binary check, inside the claim's transaction once it holds the
+    // write lock, so a stop asked during the check or while the claim
+    // waited on another writer is honoured.
+    let reason = claim_reason(id, generation);
+    let claim = match room.claim(store, generation, &reason, &mut *seams.claims) {
         Ok(Ok(claim)) => claim,
-        Ok(Err(reason)) => return Ok(Outcome::ClaimRefused(ClaimRefused { entry: id, reason })),
+        Ok(Err(Unclaimed::Stopped)) => return Ok(Outcome::Stopped),
+        Ok(Err(Unclaimed::Refused(reason))) => {
+            return Ok(Outcome::ClaimRefused(ClaimRefused { entry: id, reason }))
+        }
         Err(error) => match admission_refused(error) {
             AdmissionRefused::Store(error) => {
                 return contend(error, Subject::Entry(id), Stage::Claim)
@@ -389,13 +400,24 @@ pub(crate) fn refused(error: StoreError) -> Refused {
             Queue::Storage(refusal) => Refused::QueueStorage(refusal),
             Queue::Other(refusal) => Refused::Store(StoreError::Queue(refusal)),
         },
-        other @ (StoreError::AppendConflict { .. }
-        | StoreError::AfterTerminal { .. }
+        other @ (StoreError::AfterTerminal { .. }
         | StoreError::AlreadyAcknowledged { .. }
+        | StoreError::AppendConflict { .. }
         | StoreError::Chain(_)
         | StoreError::Clock { .. }
+        | StoreError::CooldownFieldOutOfRange { .. }
+        | StoreError::Damaged { .. }
+        | StoreError::DivergentEventLog { .. }
+        | StoreError::ForeignDatabase { .. }
         | StoreError::HeadMoved { .. }
+        | StoreError::Import(_)
+        | StoreError::InvalidManifest { .. }
+        | StoreError::InvalidPath(_)
+        | StoreError::Io(_)
         | StoreError::Json(_)
+        | StoreError::Orders(_)
+        | StoreError::ProjectionLag { .. }
+        | StoreError::ProviderWait(_)
         | StoreError::RowBeforeChain { .. }
         | StoreError::RunExists(_)
         | StoreError::RunIdTooLong { .. }
@@ -405,8 +427,11 @@ pub(crate) fn refused(error: StoreError) -> Refused {
         | StoreError::SeatRecord(_)
         | StoreError::SeatTree(_)
         | StoreError::Sqlite(_)
+        | StoreError::SymlinkRefused(_)
         | StoreError::TokenCountOutOfRange(..)
-        | StoreError::UnknownHead { .. }) => Refused::Store(other),
+        | StoreError::UnknownHead { .. }
+        | StoreError::Unparsed { .. }
+        | StoreError::UnsafeRunId(_)) => Refused::Store(other),
     }
 }
 
@@ -426,12 +451,14 @@ fn queue_refusal(refusal: QueueRefusal) -> Queue {
         other @ (QueueRefusal::UnknownEntry(_)
         | QueueRefusal::UnknownWait(_)
         | QueueRefusal::DuplicateWait(_)
+        | QueueRefusal::NotACondition(_)
         | QueueRefusal::PastTheEnds { .. }
         | QueueRefusal::AlreadyHeld(_)
         | QueueRefusal::NotHeld(_)
         | QueueRefusal::Held(_)
         | QueueRefusal::Claimed { .. }
         | QueueRefusal::Dropped(_)
+        | QueueRefusal::Unstarted(_)
         | QueueRefusal::RunTaken { .. }
         | QueueRefusal::LatchMoved { .. }
         | QueueRefusal::PinMoved { .. }
@@ -442,6 +469,15 @@ fn queue_refusal(refusal: QueueRefusal) -> Queue {
         | QueueRefusal::CooldownRoundEvent { .. }
         | QueueRefusal::CooldownRoundWait { .. }
         | QueueRefusal::CooldownRoundNotNext(_)
+        | QueueRefusal::CooldownRoundUnwritten(_)
+        | QueueRefusal::CooldownRowUnwritten(_)
+        | QueueRefusal::ProbeHoldUnwritten(_)
+        | QueueRefusal::ProbeHoldUnending(_)
+        | QueueRefusal::ProbeHoldUnstorable(_)
+        | QueueRefusal::ProbeHoldContended(_)
+        | QueueRefusal::StartHeld(_)
+        | QueueRefusal::ProbeHoldUnsettled(_)
+        | QueueRefusal::ProbeHoldUnended(_)
         | QueueRefusal::Launching(_)
         | QueueRefusal::InFlight(_)
         | QueueRefusal::Unseen(_)
@@ -562,6 +598,7 @@ fn engine_class(error: EngineError) -> Class {
         | EngineError::CauseRefused(_)
         | EngineError::JournalMoved { .. }
         | EngineError::Invariant(..)
+        | EngineError::HeldWait(_)
         | EngineError::Dispatch(_)
         | EngineError::Unreleased(_)
         | EngineError::Unspelled(_)) => Class::Start(LaunchError::Engine(error)),

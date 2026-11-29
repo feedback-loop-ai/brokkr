@@ -12,10 +12,6 @@ use serde_json::Value;
 
 use crate::engine::{brokkr_in, dead_pid, home_in};
 
-fn brokkr_bin() -> &'static str {
-    env!("CARGO_BIN_EXE_brokkr")
-}
-
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
 }
@@ -97,22 +93,23 @@ fn hands_serve_lists_one_tool_and_runs_it_in_the_box() {
     let artifacts = artifact_root(&work.join(".forge"));
     std::fs::write(work.join("hello.txt"), "from the worktree\n").unwrap();
     let (work_arg, root_arg) = (work.to_str().unwrap(), artifacts.to_str().unwrap());
-    let mut child = Command::new(brokkr_bin())
-        .args([
-            "hands",
-            "serve",
-            "--workdir",
-            work_arg,
-            "--artifacts",
-            root_arg,
-            "--reach",
-            &reach(&work),
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
+    let mut child = crate::built::brokkr([
+        "hands",
+        "serve",
+        "--workdir",
+        work_arg,
+        "--artifacts",
+        root_arg,
+        "--reach",
+        &reach(&work),
+        "--spec",
+        "\"workspace\"",
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped())
+    .spawn()
+    .unwrap();
     {
         let stdin = child.stdin.as_mut().unwrap();
         writeln!(stdin, r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{"protocolVersion":"2025-06-18"}}}}"#).unwrap();
@@ -180,18 +177,22 @@ fn serving_under(tmp: &Path, umask: &str) -> (std::process::Child, PathBuf) {
     std::fs::create_dir_all(&work).unwrap();
     let (work_arg, root_arg) = (work.to_str().unwrap(), artifacts.to_str().unwrap());
     let set = "umask \"$1\"; shift; exec \"$@\"";
+    let argv = crate::built_argv!([
+        "hands",
+        "serve",
+        "--workdir",
+        work_arg,
+        "--artifacts",
+        root_arg,
+        "--reach",
+        &reach(&work),
+        "--spec",
+        "\"workspace\"",
+    ]);
     let mut server = Command::new("/bin/sh")
-        .args(["-c", set, "sh", umask, brokkr_bin()])
-        .args([
-            "hands",
-            "serve",
-            "--workdir",
-            work_arg,
-            "--artifacts",
-            root_arg,
-            "--reach",
-            &reach(&work),
-        ])
+        .args(["-c", set, "sh", umask])
+        .args(&argv)
+        .env_remove("XDG_CONFIG_HOME")
         .env("TMPDIR", tmp)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -244,14 +245,9 @@ pub(crate) fn reap_bundle(tmp: &Path) -> PathBuf {
 /// A start whose temporary directory is `tmp`, so it reaps and holds
 /// `tmp`'s trees; its stderr names the run and says the reaping.
 fn start_run(tmp: &Path, bundle: &Path) -> std::process::Output {
-    brokkr_in(tmp)
-        .args([
-            "run",
-            "--bundle",
-            bundle.to_str().unwrap(),
-            "--feature",
-            "reap",
-        ])
+    let run = ["run", "--bundle", bundle.to_str().unwrap()];
+    brokkr_in(tmp, &run)
+        .args(["--feature", "reap"])
         .args(["--db", tmp.join("j.db").to_str().unwrap()])
         .args(["--repo", tmp.to_str().unwrap()])
         .output()
@@ -272,13 +268,19 @@ fn next_start(tmp: &Path) -> String {
 /// closed so it ends once its session stands, or once it is refused.
 fn started_in(tmp: &Path) -> std::process::Output {
     let (work, artifacts) = (tmp.join("work"), tmp.join("state/artifacts"));
-    Command::new(brokkr_bin())
-        .args(["hands", "serve", "--workdir", work.to_str().unwrap()])
-        .args(["--artifacts", artifacts.to_str().unwrap()])
-        .args(["--reach", &reach(&work)])
-        .stdin(Stdio::null())
-        .output()
-        .unwrap()
+    crate::built::brokkr([
+        "hands",
+        "serve",
+        "--workdir",
+        work.to_str().unwrap(),
+        "--artifacts",
+        artifacts.to_str().unwrap(),
+        "--reach",
+        &reach(&work),
+    ])
+    .stdin(Stdio::null())
+    .output()
+    .unwrap()
 }
 
 /// The launch's overlay version probe runs after layout discovery. At
@@ -338,19 +340,18 @@ fn the_boxed_dispatch_places_its_session_after_the_adopter_folder_moves() {
     std::fs::write(config, authored.to_string()).unwrap();
 
     let db = root.join("run.db");
-    let mut command = Command::new(brokkr_bin());
+    let mut command = crate::built::brokkr([
+        "run",
+        "--no-view",
+        "--feature",
+        "redirected adopter",
+        "--bundle",
+    ]);
     command
         .current_dir(&nested)
         .env("HOME", &home)
         .env("TMPDIR", &root)
         .env("PATH", redirect_on_overlay_probe(&root))
-        .args([
-            "run",
-            "--no-view",
-            "--feature",
-            "redirected adopter",
-            "--bundle",
-        ])
         .arg(&bundle)
         .arg("--db")
         .arg(&db);
@@ -391,9 +392,11 @@ fn serve_and_exec_each_place_a_session_at_their_sealed_key() {
         let reach = reach_of(&Default::default(), &home, &work, &state);
         let sessions = keyed(tmp.path(), &state).path().join("hands");
         assert!(!sessions.exists());
-        let mut command = Command::new(brokkr_bin());
-        command.args(["hands", verb, "--workdir", work.to_str().unwrap()]);
-        command.args([
+        let mut command = crate::built::brokkr([
+            "hands",
+            verb,
+            "--workdir",
+            work.to_str().unwrap(),
             "--artifacts",
             artifacts.to_str().unwrap(),
             "--reach",
@@ -437,15 +440,23 @@ fn sweep_and_doctor_list_a_linked_adopter_folder_without_reading_through_it() {
     drop(brokkr_store::Store::open(&db).unwrap());
     let reason = "a link on the chain of an old layout position, so nothing through it is read";
 
-    for args in [&["sweep"][..], &["sweep", "--dry-run"], &["doctor"]] {
-        let mut command = Command::new(brokkr_bin());
+    let run = |command: &mut Command| {
         command
             .current_dir(&repo)
             .env("HOME", &home)
-            .args(args)
             .arg("--db")
             .arg(&db);
-        let result = own_git_rules(&mut command, &root).output().unwrap();
+        own_git_rules(command, &root).output().unwrap()
+    };
+    for args in [&["sweep"][..], &["sweep", "--dry-run"], &["doctor"]] {
+        let result = if args[0] == "doctor" {
+            let Some(alone) = crate::isolated::alone() else {
+                continue;
+            };
+            run(&mut alone.brokkr(args))
+        } else {
+            run(&mut crate::built::brokkr(args))
+        };
         let said = String::from_utf8(result.stdout).unwrap();
         let expected = match args[0] {
             "doctor" => format!("warn     tree: {}: kept: {reason}", link.display()),
@@ -679,7 +690,7 @@ fn never_reaped(tmp: &Path, sessions: &Path, aliases: &[&Path]) -> Vec<String> {
     // The journal the dry run opens, made by a pass whose `TMPDIR` is
     // the test's own, once the run state's chain is one it refuses.
     mode(sessions, 0o755);
-    let made = brokkr_in(tmp).args(pass).output().unwrap();
+    let made = brokkr_in(tmp, &pass).output().unwrap();
     assert!(made.status.success(), "{made:?}");
     let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
     let mut saids = Vec::new();
@@ -687,8 +698,10 @@ fn never_reaped(tmp: &Path, sessions: &Path, aliases: &[&Path]) -> Vec<String> {
         for args in [&dry[..], &pass, &run] {
             mode(sessions, 0o755);
             mode(&tree, 0o500);
-            let mut command = brokkr_in(tmp);
-            let ran = command.env("TMPDIR", aliased).args(args).output().unwrap();
+            let ran = brokkr_in(tmp, args)
+                .env("TMPDIR", aliased)
+                .output()
+                .unwrap();
             let (out, err) = (ran.stdout, ran.stderr);
             let said = String::from_utf8_lossy(&[out, err].concat()).into_owned();
             assert!(ran.status.success() || args[0] == "run", "{args:?}: {said}");
@@ -757,10 +770,10 @@ fn a_killed_calls_mktemp_file_is_reaped_with_its_servers_tree() {
 }
 
 /// #468: a hostile tree name reaches the terminal through the same safe
-/// renderer as every other operator-facing line. A directory planted
-/// under a shared `TMPDIR` whose name carries ESC, bidi, CR or LF bytes
-/// is said with those stripped, never as written — and a newline inside
-/// the name cannot pose as one of the renderer's own separators.
+/// renderer as every other operator-facing line. For a directory planted
+/// under a shared `TMPDIR`, the renderer marks bidi characters and drops
+/// ESC, CR and LF. A newline inside the name cannot pose as one of the
+/// renderer's own separators.
 #[test]
 fn a_hostile_tree_name_is_said_sanitized() {
     let tmp = tempfile::tempdir().unwrap();
@@ -793,7 +806,7 @@ fn a_hostile_tree_name_is_said_sanitized() {
         .map(str::to_owned)
         .collect::<Vec<_>>();
     let mut expected = vec![
-        golden(format!("brokkr-hands-escbidi-{dead}-{uuid}")),
+        golden(format!("brokkr-hands-esc<U+202E>bidi-{dead}-{uuid}")),
         golden(format!("brokkr-hands-xhands: reaped FORGED-{dead}-{uuid}")),
     ];
     said.sort_unstable();
@@ -840,16 +853,10 @@ fn an_unremovable_dead_tree_is_said_at_the_start() {
     mode(&sealed, 0o500);
 
     let bundle = reap_bundle(tmp.path());
-    let mut command = brokkr_in(tmp.path());
+    let mut command = brokkr_in(tmp.path(), &["run", "--bundle", bundle.to_str().unwrap()]);
     command
         .env("TMPDIR", &reap)
-        .args([
-            "run",
-            "--bundle",
-            bundle.to_str().unwrap(),
-            "--feature",
-            "reap",
-        ])
+        .args(["--feature", "reap"])
         .args(["--db", tmp.path().join("j.db").to_str().unwrap()])
         .args(["--repo", tmp.path().to_str().unwrap()]);
     mode(&reap, 0o500);
@@ -890,8 +897,8 @@ fn hands_exec_runs_the_command_whole_and_returns_its_code() {
     let sealed = reach(&work);
     let exec = |rest: &[&str]| {
         let (work, artifacts) = (work.to_str().unwrap(), artifacts.to_str().unwrap());
-        let mut command = Command::new(brokkr_bin());
-        command.args(["hands", "exec", "--workdir", work, "--artifacts", artifacts]);
+        let mut command =
+            crate::built::brokkr(["hands", "exec", "--workdir", work, "--artifacts", artifacts]);
         command.args(["--reach", &sealed]).args(rest);
         command
     };
@@ -917,7 +924,11 @@ fn hands_exec_runs_the_command_whole_and_returns_its_code() {
     assert!(!bad.status.success());
     assert!(String::from_utf8_lossy(&bad.stderr).contains("--spec"));
     // And the boxed binary can call itself: the exec driver dispatch shape.
-    let selfcall = exec(&["--", brokkr_bin(), "--version"]).output().unwrap();
+    let version = crate::built_argv!(["--version"]);
+    let child: Vec<_> = std::iter::once("--")
+        .chain(version.iter().map(String::as_str))
+        .collect();
+    let selfcall = exec(&child).output().unwrap();
     assert!(
         selfcall.status.success(),
         "{}",
@@ -971,9 +982,12 @@ fn the_box_private_tmp_and_home_are_owner_only_under_umask_002() {
     let seen = Command::new("sh")
         .args([
             "-c",
-            "umask 002; exec \"$0\" hands exec --workdir \"$1\" --artifacts \"$2\" \
-             --reach \"$3\" -- stat -c '%a %n' /tmp /runtime/home",
-            brokkr_bin(),
+            &format!(
+                "umask 002; exec {} --workdir \"$1\" --artifacts \"$2\" \
+                 --reach \"$3\" -- stat -c '%a %n' /tmp /runtime/home",
+                crate::built_shell_line!(["hands", "exec"])
+            ),
+            "sh",
             work.to_str().unwrap(),
             artifact_root(dir.path()).to_str().unwrap(),
             &reach(&work),
@@ -1021,9 +1035,13 @@ fn verifier_workspace() -> tempfile::TempDir {
         "[package]\nname='brokkr-cli'\nversion='0.0.0'\nedition='2021'\n",
     )
     .unwrap();
+    // Byte for byte what cargo writes, header included: a lockfile cargo
+    // rewrites would dirty the tree the verify seat is verifying.
     std::fs::write(
         dir.path().join("Cargo.lock"),
-        "version = 4\n\n[[package]]\nname = \"brokkr-cli\"\nversion = \"0.0.0\"\n",
+        "# This file is automatically @generated by Cargo.\n\
+         # It is not intended for manual editing.\n\
+         version = 4\n\n[[package]]\nname = \"brokkr-cli\"\nversion = \"0.0.0\"\n",
     )
     .unwrap();
     std::fs::write(
@@ -1082,25 +1100,24 @@ fn boxed_verify_seat_reports_pass_and_quotes_a_real_failure() {
         if failing {
             std::fs::write(work.path().join("FAIL"), "fail this named test\n").unwrap();
         }
-        let output = Command::new(brokkr_bin())
-            .args([
-                "hands",
-                "exec",
-                "--workdir",
-                work.path().to_str().unwrap(),
-                "--artifacts",
-                artifacts.to_str().unwrap(),
-                "--reach",
-                &sealed,
-                "--spec",
-                &spec,
-                "--",
-                "bash",
-                "scripts/verify-seat.sh",
-                "prompt.md",
-            ])
-            .output()
-            .unwrap();
+        let output = crate::built::brokkr([
+            "hands",
+            "exec",
+            "--workdir",
+            work.path().to_str().unwrap(),
+            "--artifacts",
+            artifacts.to_str().unwrap(),
+            "--reach",
+            &sealed,
+            "--spec",
+            &spec,
+            "--",
+            "bash",
+            "scripts/verify-seat.sh",
+            "prompt.md",
+        ])
+        .output()
+        .unwrap();
         assert!(
             output.status.success(),
             "{}",
@@ -1150,23 +1167,22 @@ fn shipped_exec_site(tmp: &Path) -> std::process::Output {
     std::fs::write(work.path().join("FAIL"), "select the named failing test\n").unwrap();
     let journal = tempfile::tempdir().unwrap();
     let root = workspace().canonicalize().unwrap();
-    Command::new(brokkr_bin())
-        .args([
-            "run",
-            "--bundle",
-            root.join("recipes/verify").to_str().unwrap(),
-            "--feature",
-            "prove the shipped bundle script mount",
-            "--db",
-            journal.path().join("canonical.db").to_str().unwrap(),
-            "--repo",
-            work.path().to_str().unwrap(),
-        ])
-        .current_dir(&root)
-        .env("TMPDIR", tmp)
-        .env("HOME", crate::engine::toolchain_home_in(journal.path()))
-        .output()
-        .unwrap()
+    crate::built::brokkr([
+        "run",
+        "--bundle",
+        root.join("recipes/verify").to_str().unwrap(),
+        "--feature",
+        "prove the shipped bundle script mount",
+        "--db",
+        journal.path().join("canonical.db").to_str().unwrap(),
+        "--repo",
+        work.path().to_str().unwrap(),
+    ])
+    .current_dir(&root)
+    .env("TMPDIR", tmp)
+    .env("HOME", crate::engine::toolchain_home_in(journal.path()))
+    .output()
+    .unwrap()
 }
 
 /// A scratch repository holding the shipped shipper, `fast`'s, which
@@ -1313,7 +1329,7 @@ fn ship_first_entry_records_a_dirty_tree_after_writing_the_ledger() {
     let fake = work.path().join("ledger-command");
     std::fs::write(
         &fake,
-        "#!/bin/sh\nmkdir -p .forge/ledger\nprintf 'Repository head: `none`\\n' > .forge/ledger/known-run.md\n",
+        "#!/bin/sh\n[ \"$1 $2\" = 'stats ledger' ] || exit 9\nmkdir -p .forge/ledger\nprintf 'Repository head: `none`\\n' > .forge/ledger/known-run.md\n",
     )
     .unwrap();
     let mut permissions = std::fs::metadata(&fake).unwrap().permissions();
@@ -1422,8 +1438,15 @@ fn machine_proof(tmp: &Path) -> (tempfile::TempDir, std::process::Output) {
         serde_json::to_vec_pretty(&config).unwrap(),
     )
     .unwrap();
-    std::fs::write(work.path().join(".gitignore"), ".forge/\ntarget/\n").unwrap();
-    // Committed with the rest, so the ship gate meets a clean tree.
+    // The run's own state, which the engine writes under the folder's
+    // `state/` as `init` ignores it (decision 0083), the journal and the
+    // build are ignored; committed with the rest, so the verified
+    // candidate (decision 0122) and the ship gate meet a clean tree.
+    std::fs::write(
+        work.path().join(".gitignore"),
+        ".brokkr/state/\n.forge/\ntarget/\n",
+    )
+    .unwrap();
     crate::engine::library(work.path());
     for args in [
         vec!["init", "-q"],
@@ -1440,23 +1463,26 @@ fn machine_proof(tmp: &Path) -> (tempfile::TempDir, std::process::Output) {
             .unwrap()
             .success());
     }
-    let output = Command::new(brokkr_bin())
-        .args([
-            "run",
-            "--bundle",
-            bundle.to_str().unwrap(),
-            "--feature",
-            "script proof",
-            "--db",
-            journal_db.to_str().unwrap(),
-            "--repo",
-            work.path().to_str().unwrap(),
-        ])
-        .current_dir(work.path())
-        .env("TMPDIR", tmp)
-        .env("HOME", home.to_string())
-        .output()
-        .unwrap();
+    // Instrumented seats whose fixed environment clears LLVM_PROFILE_FILE
+    // leave their default profile in the tree, and a verified candidate
+    // counts every untracked file (decision 0122).
+    std::fs::write(work.path().join(".git/info/exclude"), "*.profraw\n").unwrap();
+    let output = crate::built::brokkr([
+        "run",
+        "--bundle",
+        bundle.to_str().unwrap(),
+        "--feature",
+        "script proof",
+        "--db",
+        journal_db.to_str().unwrap(),
+        "--repo",
+        work.path().to_str().unwrap(),
+    ])
+    .current_dir(work.path())
+    .env("TMPDIR", tmp)
+    .env("HOME", home.to_string())
+    .output()
+    .unwrap();
     (work, output)
 }
 
@@ -1590,16 +1616,13 @@ fn verb_in_state(verb: &str, work: &Path, state: &Path, dir: &Path) -> std::proc
     let tmp = dir.join("engine-tmp");
     std::fs::create_dir_all(&tmp).unwrap();
     let (work_arg, root_arg) = (work.to_str().unwrap(), artifacts.to_str().unwrap());
-    let mut command = Command::new(brokkr_bin());
-    command.args([
+    let mut command = crate::built::brokkr([
         "hands",
         verb,
         "--workdir",
         work_arg,
         "--artifacts",
         root_arg,
-    ]);
-    command.args([
         "--reach",
         &reach_of(&Default::default(), &home_in(dir), work, state),
     ]);
@@ -1706,9 +1729,11 @@ fn serves_clean(work: &Path, state: &Path, tmp: &Path, dir: &Path) {
     let artifacts = artifact_root(state);
     std::fs::create_dir_all(tmp).unwrap();
     let before = std::fs::read_dir(tmp).unwrap().count();
-    let mut server = Command::new(brokkr_bin());
-    server.args(["hands", "serve", "--workdir", work.to_str().unwrap()]);
-    server.args([
+    let mut server = crate::built::brokkr([
+        "hands",
+        "serve",
+        "--workdir",
+        work.to_str().unwrap(),
         "--artifacts",
         artifacts.to_str().unwrap(),
         "--reach",
@@ -1803,3 +1828,5 @@ fn a_missing_session_root_at_an_ignored_directory_is_admitted() {
     assert!(!state.join("hands").exists());
     serves_clean(&work, &state, &dir.join("t"), &dir);
 }
+
+mod encoded;

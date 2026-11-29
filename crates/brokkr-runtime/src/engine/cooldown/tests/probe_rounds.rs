@@ -13,6 +13,7 @@ use serde_json::json;
 use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 
+use super::panel::{retried_two_route_panel, route_host};
 use super::*;
 use crate::engine::Engine;
 
@@ -86,8 +87,23 @@ fn only_the_own_row_and_the_maximum(engine: &Engine, expected: &str) {
     assert!(reason.contains("declared 100s maximum"), "{reason}");
 }
 
+/// The maximum judged over a wait to `end` with nothing waited before it,
+/// at the engine's own instant.
+fn judged(
+    engine: &Engine,
+    events: &[brokkr_core::EventEnvelope],
+    waits: &[brokkr_core::ProviderWait],
+    end: OffsetDateTime,
+    counted: OffsetDateTime,
+) -> Result<super::super::wait::WaitBudget, super::super::CooldownError> {
+    let now = engine.now();
+    let span = super::super::wait::Span { end, counted, now };
+    let charge = super::super::wait::Charge::default();
+    engine.extension_park_reason(events, "effect", waits, span, charge)
+}
+
 /// A second run in the same journal, ready for its own refusal row.
-fn second_run(dir: &Path) -> String {
+pub(super) fn second_run(dir: &Path) -> String {
     let store = brokkr_store::Store::open(&dir.join("forge.db")).unwrap();
     let engine = Engine::start(
         store,
@@ -101,7 +117,7 @@ fn second_run(dir: &Path) -> String {
 
 /// Append a second run's own terminal refusal for `provider`/`route`,
 /// ending at `until`: another run's aggregate row on the route run-A cools.
-fn append_second_row_on(
+pub(super) fn append_second_row_on(
     db: &Path,
     run_id: &str,
     provider: &str,
@@ -134,6 +150,7 @@ fn append_second_row_on(
                 reason: "run-b refused".into(),
                 retry_after_seconds: None,
                 rounds: 1,
+                held: None,
             }],
         )
         .unwrap();
@@ -211,7 +228,7 @@ fn engine_with_wait(
 
 /// Append one probe row at the single seat's terminal: the tests that plant
 /// a written round share one row shape.
-fn append_round(
+pub(super) fn append_round(
     engine: &mut Engine,
     event_seq: u64,
     until_at: OffsetDateTime,
@@ -232,6 +249,7 @@ fn append_round(
             retry_after_seconds: None,
             rounds,
             seconds,
+            ends: None,
         })
         .unwrap();
 }
@@ -296,10 +314,11 @@ pub(super) fn clock_on_marker(
 /// probe answers, and the retry runs with `failed_attempts` unchanged.
 #[test]
 fn a_probe_refusal_extends_the_wait_without_an_attempt() {
+    own_engine!();
     let (dir, mut engine, now) = seated!(&["refuse", "succeed"], Probed::RefuseThenAnswer, None, 2);
     let start = start_of(&now);
-    // A length no loaded host's event-recording delay outlasts, so the
-    // terminal's own row lands before it records (as 4d1's fixtures do).
+    // A wait the clock takes in slices; the clock's `LONG_WAIT` lead keeps
+    // the terminal's own row in force when it records (#857).
     engine.cooldown.host = Some(host(dir.path(), 30, 1000));
     engine.drive().unwrap();
     assert_eq!(
@@ -344,6 +363,7 @@ fn a_probe_refusal_extends_the_wait_without_an_attempt() {
 /// run-A waits until run-B's ends, not its own.
 #[test]
 fn two_overlapping_refusals_from_two_runs_hold_until_the_longer_ends() {
+    own_engine!();
     let (dir, mut engine, now) = seated_for_two_runs();
     let start = start_of(&now);
     let (b, db) = second_run_route(dir.path());
@@ -364,6 +384,7 @@ fn two_overlapping_refusals_from_two_runs_hold_until_the_longer_ends() {
 /// after the probes waits it out and probes again before the retry.
 #[test]
 fn a_row_recorded_while_the_probe_ran_holds_the_route_again() {
+    own_engine!();
     let (dir, mut engine, now, start, b, db) = two_run_fixture();
     engine.cooldown.clock = clock_on_probe(&now, dir.path(), true, move || {
         append_second_row(&db, &b, start + Duration::seconds(120));
@@ -395,6 +416,7 @@ fn a_row_recorded_while_the_probe_ran_holds_the_route_again() {
 /// it, names the maximum, and writes no row for that round.
 #[test]
 fn the_episode_maximum_parks_the_probe_loop_and_writes_no_row_for_the_round() {
+    own_engine!();
     let (dir, mut engine, _now) = seated!(&["refuse", "succeed"], Probed::Refuse, None, 3);
     engine.cooldown.host = Some(host(dir.path(), 30, 100));
     let (reason, _) = drove_one(
@@ -420,6 +442,7 @@ fn the_episode_maximum_parks_the_probe_loop_and_writes_no_row_for_the_round() {
 /// no retry follows it.
 #[test]
 fn a_stop_during_the_extended_wait_ends_the_run_without_a_probe_or_retry() {
+    own_engine!();
     let (dir, mut engine, now) = seated!(&["refuse", "succeed"], Probed::RefuseThenAnswer, None, 2);
     let start = start_of(&now);
     engine.cooldown.host = Some(host(dir.path(), 30, 1000));
@@ -440,22 +463,23 @@ fn a_stop_during_the_extended_wait_ends_the_run_without_a_probe_or_retry() {
     assert_eq!(rounds(&engine, event.seq, ""), [1, 2]);
 }
 
-/// A version 1, 2 or 3 journal has no table for a probe's next round: the
-/// refusal parks as 4c does and writes no row.
+/// A version 1, 2 or 3 journal has no table for a probe's hold or its next
+/// round: the probe is refused before dispatch, unheld, and parks naming
+/// the store's words (fix round 0106b1r9, E3), and no row is written.
 #[test]
-fn a_version_three_journal_parks_a_probe_refusal_as_4c_and_writes_no_row() {
+fn a_version_three_journal_parks_its_probe_unheld_and_writes_no_row() {
+    own_engine!();
     let (dir, mut engine, _now) = seated!(&["refuse", "succeed"], Probed::Refuse, None, 2);
     let db = dir.path().join("forge.db");
     rusqlite::Connection::open(&db)
         .unwrap()
         .execute("UPDATE meta SET value = '3' WHERE key = 'queue_schema'", [])
         .unwrap();
-    let (reason, _) = drove_one(dir.path(), &mut engine, &["attempt:refuse", "probe"]);
+    let (reason, _) = drove_one(dir.path(), &mut engine, &["attempt:refuse"]);
     assert!(
-        reason.contains("was refused again by the provider"),
+        reason.contains("the journal's queue storage is not one this binary writes"),
         "{reason}"
     );
-    assert!(reason.contains("rate_limit: slow down"), "{reason}");
     let count: i64 = rusqlite::Connection::open(&db)
         .unwrap()
         .query_row("SELECT COUNT(*) FROM provider_cooldowns", [], |row| {
@@ -469,6 +493,7 @@ fn a_version_three_journal_parks_a_probe_refusal_as_4c_and_writes_no_row() {
 /// never as an absent aggregate, and retries nothing.
 #[test]
 fn a_store_refusal_while_reading_the_aggregate_parks_by_name() {
+    own_engine!();
     let (dir, mut engine, now) = seated!(&["refuse", "succeed"], Probed::Answer, None, 2);
     let db = dir.path().join("forge.db");
     after_first_slice(&mut engine, &now, move || {
@@ -491,6 +516,7 @@ fn a_store_refusal_while_reading_the_aggregate_parks_by_name() {
 /// malformed present refusal — each park and write no probe row.
 #[test]
 fn the_unchanged_probe_ends_write_no_row() {
+    own_engine!();
     for (probed, expected) in [
         (Probed::Hang, "ended without an answer"),
         (Probed::Error, "probe exploded"),
@@ -498,8 +524,8 @@ fn the_unchanged_probe_ends_write_no_row() {
         (Probed::MalformedRefusal, "driver refusal is unreadable"),
     ] {
         let (dir, mut engine, _now) = seated!(&["refuse", "succeed"], probed, None, 2);
-        // Long enough that the terminal's own row lands however delayed the
-        // host's recording is; only a probe row would be new.
+        // The clock's `LONG_WAIT` lead lands the terminal's own row however
+        // delayed the host's recording is (#857); only a probe row is new.
         engine.cooldown.host = Some(host(dir.path(), 30, 1000));
         let (reason, seen) = drove_one(dir.path(), &mut engine, &["attempt:refuse", "probe"]);
         assert!(reason.contains(expected), "{expected}: {reason}{seen}");
@@ -525,7 +551,7 @@ fn a_probes_cleanup_refusal_parks_first_and_writes_no_row() {
     // count below can fail (finding F6).
     append_waited(
         &mut engine,
-        wait_value(OffsetDateTime::now_utc() + Duration::hours(1), 60),
+        wait_value(OffsetDateTime::now_utc() + LONG_WAIT, 60),
     );
     let refusal: PreSessionRefusal = serde_json::from_value(json!({
         "class": "rate_limit", "provider": "claude", "route": "first",
@@ -549,11 +575,16 @@ fn a_probes_cleanup_refusal_parks_first_and_writes_no_row() {
         }
         super::super::Probe::Extended(round) => Some(round),
         super::super::Probe::Answered(_) => panic!("a cleanup refusal answered"),
+        super::super::Probe::Held => panic!("a probe that ran was held from its route"),
     };
     // Only the broken cleanup-first check reaches here; the write is the
     // row-writing path the row assertion is the removal control for.
     if let Some(round) = extended {
-        let _ = engine.record_extension(&[wait()], &[Some(1000)], &round, 0);
+        let site = super::super::held::SiteMax {
+            max: 1000,
+            ordinary: true,
+        };
+        let _ = engine.record_extension(&[wait()], &[Some(site)], &round, 0);
     }
     let event = failed(&engine).remove(0);
     assert_eq!(
@@ -621,7 +652,7 @@ fn a_probe_refusal_parks_when_its_declaration_journal_or_episode_cannot_read() {
     parked(&mut engine, "no terminal event to extend");
 
     // A version this binary does not know: the rounds cannot be read.
-    let (dir, mut engine) = engine_with_wait(2, OffsetDateTime::now_utc() + Duration::hours(1), 60);
+    let (dir, mut engine) = engine_with_wait(2, OffsetDateTime::now_utc() + LONG_WAIT, 60);
     rusqlite::Connection::open(dir.path().join("forge.db"))
         .unwrap()
         .execute("UPDATE meta SET value = '9' WHERE key = 'queue_schema'", [])
@@ -637,7 +668,7 @@ fn a_probe_refusal_parks_when_its_declaration_journal_or_episode_cannot_read() {
         .append(
             EventType::EffectFailed,
             json!({"effect_id": "effect", "attempt_id": "a2",
-                   "waits": wait_value(OffsetDateTime::now_utc() + Duration::hours(1), 60)}),
+                   "waits": wait_value(OffsetDateTime::now_utc() + LONG_WAIT, 60)}),
             Some("a2".to_string()),
         )
         .unwrap();
@@ -660,6 +691,7 @@ fn engine_losing_the_table_on_probe(probed: Probed) -> (tempfile::TempDir, Engin
 /// lost once the probe ran — parks naming the store's words, never silently.
 #[test]
 fn a_lost_table_at_the_probe_append_parks_naming_the_store() {
+    own_engine!();
     let (dir, mut engine) = engine_losing_the_table_on_probe(Probed::RefuseThenAnswer);
     let (reason, _) = drove_one(dir.path(), &mut engine, &["attempt:refuse", "probe"]);
     assert!(
@@ -678,12 +710,15 @@ fn a_lost_table_at_the_probe_append_parks_naming_the_store() {
 /// round the table refuses.
 #[test]
 fn a_probe_refusal_fills_a_terminal_whose_own_row_is_absent() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let mut engine = wide_seat(dir.path(), &["succeed"], Probed::RefuseThenAnswer);
     let (clock, now) = Clock::advancing(base());
     engine.cooldown.clock = clock;
     // The terminal records a wait whose end has already passed, so `insert`
-    // writes no row for it and the site stands at round zero.
+    // writes no row for it and the site stands at round zero. A deliberate
+    // exception to `LONG_WAIT` (#857): `base()` lies weeks before any real
+    // `recorded_at`, so no stall can bring the end back into force.
     append_waited(&mut engine, wait_value(base() - Duration::seconds(1), 30));
     engine.drive().unwrap();
     assert_eq!(
@@ -718,10 +753,16 @@ pub(super) fn wide_seat(dir: &Path, verdicts: &[&str], probed: Probed) -> Engine
 /// declared maximum together, and no probe runs.
 #[test]
 fn a_remainder_already_in_force_counts_toward_the_maximum_before_the_first_probe() {
+    own_engine!();
     let (dir, mut engine, now) = seated!(&["refuse", "succeed"], Probed::Answer, None, 2);
     engine.cooldown.host = Some(host(dir.path(), 30, 100));
     let start = start_of(&now);
     let b = second_run(dir.path());
+    // b's end is measured on the clock, which starts `LONG_WAIT` ahead of the
+    // journal (`with_clock`), so the row is in force however long the host
+    // stalls (#857). Its 90s remainder past the run's own 30s end is under
+    // the 100s maximum; only the episode's 30s and the remainder together
+    // (120s) pass it.
     append_second_row(
         &dir.path().join("forge.db"),
         &b,
@@ -743,6 +784,7 @@ fn a_remainder_already_in_force_counts_toward_the_maximum_before_the_first_probe
 /// that would pass the maximum rather than waiting rows forever.
 #[test]
 fn a_repeated_remainder_on_another_runs_row_cannot_outlast_the_maximum() {
+    own_engine!();
     let (dir, mut engine, now) = seated!(&["refuse", "succeed"], Probed::Answer, None, 2);
     engine.cooldown.host = Some(host(dir.path(), 30, 150));
     let start = start_of(&now);
@@ -795,19 +837,17 @@ fn a_round_within_the_maximum_has_a_representable_end() {
 /// retry: the answered member's first answer is replaced, not duplicated.
 #[test]
 fn a_non_empty_sites_refusal_extends_and_reprobes_the_answered_member() {
-    use super::panel::{retried_two_route_panel, route_host};
-
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let body = retried_two_route_panel(dir.path(), Probed::Answer, Probed::RefuseThenAnswer);
     let mut engine = started(dir.path(), body, work(2));
-    // Each first wait ends far past any load (#1110): the test's clock
-    // stands at the run's start while the attempt runs, and the store
-    // writes no row whose end the terminal's wall-clock stamp has passed.
-    // b's 90s ends after a's 60s, and its doubled second round ends at
-    // 90 + 180 = 270s, inside the 600s maximum.
+    // Each first wait ends far past any load (#1110): the store writes no
+    // row whose end the terminal's wall-clock stamp has passed. b's 90s
+    // ends after a's 60s, and its doubled second round ends at 90 + 180 =
+    // 270s, inside the 600s maximum.
     engine.cooldown.host = Some(route_host(dir.path(), (60, 600), (90, 600)));
-    let (mut engine, now) = with_clock(engine);
-    let start = *now.lock().unwrap();
+    let start = live_row_clock_start();
+    let (mut engine, _) = with_clock_at(engine, start);
     engine.drive().unwrap();
     let seen = witness(&engine, dir.path());
     let event = failed(&engine).remove(0);
@@ -842,11 +882,122 @@ fn a_non_empty_sites_refusal_extends_and_reprobes_the_answered_member() {
 }
 
 /// The single-seat round fixture the unreadable-input cases share: a
-/// journal with one future wait, a wide host, and its events.
+/// journal with one future wait whose row is in force (#857), a wide host,
+/// and its events.
 fn waited_round_fixture() -> (tempfile::TempDir, Engine, Vec<brokkr_core::EventEnvelope>) {
-    let (dir, engine) = engine_with_wait(2, OffsetDateTime::now_utc() + Duration::seconds(60), 60);
+    let (dir, engine) = engine_with_wait(2, OffsetDateTime::now_utc() + LONG_WAIT, 60);
     let events = engine.store.load(&engine.run_id).unwrap();
     (dir, engine, events)
+}
+
+/// Plan the next round from a probe's provider-stated reset.
+fn stated_probe_round(
+    engine: &mut Engine,
+    wait: &brokkr_core::ProviderWait,
+    seconds: u64,
+) -> super::super::probe::NextRound {
+    let refusal = serde_json::from_value(json!({
+        "class": "rate_limit",
+        "provider": wait.provider,
+        "route": wait.route,
+        "words": wait.words,
+        "retry_after_seconds": seconds,
+    }))
+    .unwrap();
+    let report = report(Some(Box::new(refusal)), Cleanup::Settled, Vec::new());
+    let super::super::Probe::Extended(round) = engine.probe_end("effect", wait, report) else {
+        panic!("the probe's refusal must plan a round");
+    };
+    round
+}
+
+#[test]
+fn an_earlier_held_round_keeps_the_later_held_end() {
+    let (_dir, mut engine, events) = waited_round_fixture();
+    engine.cooldown.clock = Clock::advancing(base()).0;
+    let wait = wait();
+    let maxima = [Some(super::super::held::SiteMax {
+        max: 2,
+        ordinary: true,
+    })];
+    for seconds in [5, 3] {
+        let round = stated_probe_round(&mut engine, &wait, seconds);
+        engine
+            .record_extension(std::slice::from_ref(&wait), &maxima, &round, 0)
+            .unwrap();
+    }
+    let episode =
+        super::super::episode_by_site(&engine.store, &engine.run_id, &events, "effect").unwrap();
+    assert_eq!(
+        episode.held,
+        Some(super::super::HeldEnd {
+            until: base() + Duration::seconds(5),
+            provider: wait.provider,
+            route: wait.route,
+            held: brokkr_core::Held { max_seconds: 2 },
+        })
+    );
+}
+
+#[test]
+fn a_round_without_its_own_wait_is_refused() {
+    let (_dir, mut engine, _) = waited_round_fixture();
+    let wait = wait();
+    let round = stated_probe_round(&mut engine, &wait, 5);
+    let other_wait = brokkr_core::ProviderWait {
+        site: Some("other".into()),
+        ..wait
+    };
+    let maxima = [Some(super::super::held::SiteMax {
+        max: 2,
+        ordinary: true,
+    })];
+    let result = engine.judge_round(&[other_wait], &maxima, &round, 0);
+    let Err(super::super::CooldownError::RoundUnbounded {
+        provider,
+        route,
+        words,
+    }) = result
+    else {
+        panic!("a round without its own wait must be unbounded: {result:?}");
+    };
+    assert_eq!(
+        (provider, route, words),
+        (round.provider, round.route, round.words)
+    );
+}
+
+#[test]
+fn a_held_round_on_a_version_three_journal_refuses_by_name() {
+    let (dir, mut engine, _) = waited_round_fixture();
+    let wait = wait();
+    let round = stated_probe_round(&mut engine, &wait, 5);
+    alter_journal(
+        &dir.path().join("forge.db"),
+        "DROP TABLE provider_cooldowns;
+         DROP TABLE probe_holds;
+         UPDATE meta SET value = '3' WHERE key = 'queue_schema';",
+    );
+    let maxima = [Some(super::super::held::SiteMax {
+        max: 2,
+        ordinary: true,
+    })];
+    let error = engine
+        .record_extension(&[wait], &maxima, &round, 0)
+        .err()
+        .expect("a version 3 queue cannot write a held round");
+    let super::super::CooldownError::RoundNoTable {
+        provider,
+        route,
+        words,
+    } = error
+    else {
+        panic!("an unwritten held round must name the absent table: {error:?}");
+    };
+    assert_eq!(
+        (provider, route, words),
+        (round.provider, round.route, round.words)
+    );
 }
 
 /// The later rounds' two unreadable inputs park by name: a store that loses
@@ -862,17 +1013,10 @@ fn the_wait_rounds_park_by_name_when_the_store_bounds_or_rounds_cannot_read() {
         "DROP TABLE provider_cooldowns",
     );
     let waits = [wait()];
-    let mut unrecorded = 0;
+    let mut charge = super::super::wait::Charge::default();
     let mut maxima = Vec::new();
     match engine
-        .wait_round(
-            &events,
-            "effect",
-            &waits,
-            &mut unrecorded,
-            base(),
-            &mut maxima,
-        )
+        .wait_round(&events, "effect", &waits, &mut charge, base(), &mut maxima)
         .unwrap()
     {
         super::super::wait::WaitRound::Parked(park) => {
@@ -889,8 +1033,7 @@ fn the_wait_rounds_park_by_name_when_the_store_bounds_or_rounds_cannot_read() {
     // Bounds that stop reading between rounds.
     let (dir, mut engine, events) = waited_round_fixture();
     invalid_host(dir.path(), &mut engine);
-    let error = engine
-        .extension_park_reason(&events, "effect", &waits, waits[0].until, base(), 0)
+    let error = judged(&engine, &events, &waits, waits[0].until, base())
         .expect_err("unreadable bounds park");
     assert!(
         matches!(
@@ -910,8 +1053,7 @@ fn the_wait_rounds_park_by_name_when_the_store_bounds_or_rounds_cannot_read() {
         "DROP TRIGGER provider_cooldowns_append_only_update;
          UPDATE provider_cooldowns SET recorded_at = -9223372036854775808;",
     );
-    let error = engine
-        .extension_park_reason(&events, "effect", &waits, waits[0].until, base(), 0)
+    let error = judged(&engine, &events, &waits, waits[0].until, base())
         .expect_err("an unreadable round parks");
     assert!(
         matches!(
@@ -928,6 +1070,7 @@ fn the_wait_rounds_park_by_name_when_the_store_bounds_or_rounds_cannot_read() {
 /// the wait sleeps: the resume's own guard, exercised through the round.
 #[test]
 fn a_stop_journaled_before_the_first_slice_is_honoured() {
+    own_engine!();
     let (dir, mut engine, now) = seated!(&["refuse", "succeed"], Probed::Answer, None, 2);
     engine.cooldown.host = Some(host(dir.path(), 30, 1000));
     let db = dir.path().join("forge.db");
@@ -957,12 +1100,29 @@ fn a_stop_journaled_before_the_first_slice_is_honoured() {
     );
 }
 
+#[test]
+fn a_run_that_left_the_effect_sleeps_no_slice() {
+    let (dir, mut engine, _) = waited_round_fixture();
+    let now = Arc::new(Mutex::new(base()));
+    let (clock, slept) = super::held_charge::sleeping(&now, Duration::seconds(1), |_, _| {});
+    engine.cooldown.clock = clock;
+    append_stop(&dir.path().join("forge.db"), &engine.run_id);
+
+    let stopped = engine
+        .wait_in_slices(base() + Duration::seconds(2))
+        .unwrap();
+    let slices = *slept.lock().unwrap();
+    drive_to_stop(&mut engine);
+    assert_eq!((stopped, slices), (true, 0));
+}
+
 /// A resume over a round already written counts that round's remainder
 /// once: the episode through it is within the maximum, the engine waits the
 /// written end, the probe answers and the retry runs, spending no attempt.
 #[test]
 fn a_resume_over_a_written_round_counts_it_once() {
-    let start = OffsetDateTime::now_utc();
+    own_engine!();
+    let start = ahead_of(OffsetDateTime::now_utc());
     let (dir, mut engine, now) = resumed_at(
         &["succeed"],
         start + Duration::seconds(30),
@@ -1000,6 +1160,7 @@ fn a_resume_over_a_written_round_counts_it_once() {
 /// maximum and is neither written nor waited.
 #[test]
 fn a_filled_round_is_counted_so_the_next_round_parks_at_the_maximum() {
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let command = driver(
         dir.path(),
@@ -1014,6 +1175,9 @@ fn a_filled_round_is_counted_so_the_next_round_parks_at_the_maximum() {
     engine.cooldown.host = Some(host(dir.path(), 30, 100));
     let (clock, _now) = Clock::advancing(base());
     engine.cooldown.clock = clock;
+    // An end already past, so no own row lands: a deliberate exception to
+    // `LONG_WAIT` (#857), since `base()` lies weeks before any real
+    // `recorded_at`.
     append_waited(&mut engine, wait_value(base() - Duration::seconds(1), 30));
     engine.drive().unwrap();
     assert_eq!(logs(dir.path(), "work"), ["probe", "probe"]);
@@ -1026,6 +1190,7 @@ fn a_filled_round_is_counted_so_the_next_round_parks_at_the_maximum() {
 /// row and parks naming the maximum.
 #[test]
 fn a_remainder_waited_on_another_run_counts_before_the_extension_writes() {
+    own_engine!();
     let (dir, mut engine, now) = seated!(&["refuse"], Probed::Refuse, None, 3);
     engine.cooldown.host = Some(host(dir.path(), 30, 100));
     let start = start_of(&now);
@@ -1063,6 +1228,7 @@ fn a_fill_after_the_own_rows_second_is_counted_as_a_round() {
 /// the later row's end stands.
 #[test]
 fn a_row_recorded_during_the_wait_holds_the_probe() {
+    own_engine!();
     let (dir, mut engine, now, start, b, db) = two_run_fixture();
     after_first_slice(&mut engine, &now, move || {
         append_second_row(&db, &b, start + Duration::seconds(120));
@@ -1086,7 +1252,8 @@ fn a_row_recorded_during_the_wait_holds_the_probe() {
 /// names `a`'s own round and length and `b`'s maximum as `b`'s (finding 5).
 #[test]
 fn a_round_that_passes_any_cooled_sites_maximum_writes_no_row() {
-    use super::panel::{panel_engine, retried_two_route_panel, route_host};
+    own_engine!();
+    use super::panel::panel_engine;
 
     let dir = tempfile::tempdir().unwrap();
     let body = retried_two_route_panel(dir.path(), Probed::RefuseThenAnswer, Probed::Answer);
@@ -1125,11 +1292,15 @@ fn a_round_that_passes_any_cooled_sites_maximum_writes_no_row() {
 /// round 2 at 60s, where the terminal recorded round 1 at 30s.
 #[test]
 fn a_resume_after_a_written_round_parks_with_the_episodes_round_and_length() {
+    // Nothing waits these ends out (the resume parks first), so each lies
+    // `LONG_WAIT` past a clock at real time, with no lead: the rows are in
+    // force however long the host stalls (#857). The park reads the
+    // rounds' own seconds, not their ends.
     let start = OffsetDateTime::now_utc();
-    let until = start + Duration::seconds(30);
+    let until = start + LONG_WAIT;
     let (dir, mut engine, _now) = resumed_at(&["succeed"], until, 30, start, false);
     let event = failed(&engine).remove(0);
-    append_round(&mut engine, event.seq, start + Duration::seconds(90), 2, 60);
+    append_round(&mut engine, event.seq, until + Duration::seconds(60), 2, 60);
     engine.cooldown.host = Some(host(dir.path(), 30, 50));
     engine.drive().unwrap();
     assert!(
@@ -1147,7 +1318,7 @@ fn a_resume_after_a_written_round_parks_with_the_episodes_round_and_length() {
 /// generic "an earlier wait does not read" alone (finding 2).
 #[test]
 fn every_episode_store_refusal_parks_naming_the_store() {
-    let (dir, mut engine) = engine_with_wait(3, OffsetDateTime::now_utc() + Duration::hours(1), 60);
+    let (dir, mut engine) = engine_with_wait(3, OffsetDateTime::now_utc() + LONG_WAIT, 60);
     let events = engine.store.load(&engine.run_id).unwrap();
     alter_journal(
         &dir.path().join("forge.db"),
@@ -1210,6 +1381,7 @@ fn every_episode_store_refusal_parks_naming_the_store() {
 /// the probe's rate-limit refusal writes no row.
 #[test]
 fn a_stop_that_lands_during_the_probe_writes_no_probe_row() {
+    own_engine!();
     let (dir, mut engine, _now) = seated!(&["refuse", "succeed"], Probed::BarrierRefuse, None, 2);
     engine.cooldown.host = Some(host(dir.path(), 30, 1000));
     let engine = super::support::stopped_at_barrier(engine, dir.path(), "work");
@@ -1229,6 +1401,7 @@ fn a_stop_that_lands_during_the_probe_writes_no_probe_row() {
 /// before its slices; the clock writes the declaration after the first.
 #[test]
 fn a_round_whose_wait_found_no_declaration_is_not_written() {
+    own_engine!();
     for retry in [i64::MAX as u64, 5_000] {
         let dir = tempfile::tempdir().unwrap();
         let command = driver(
@@ -1241,7 +1414,7 @@ fn a_round_whose_wait_found_no_declaration_is_not_written() {
             "first",
         );
         let mut engine = started(dir.path(), single_body(command), work(2));
-        let (clock, now) = Clock::advancing(OffsetDateTime::now_utc());
+        let (clock, now) = Clock::advancing(ahead_of(OffsetDateTime::now_utc()));
         engine.cooldown.clock = clock;
         let start = start_of(&now);
         // The declaration is absent at the wait and written after its first
@@ -1289,6 +1462,7 @@ fn a_round_whose_wait_found_no_declaration_is_not_written() {
 /// (finding 2).
 #[test]
 fn a_store_refusal_at_the_post_probe_re_read_parks_by_name() {
+    own_engine!();
     let (dir, mut engine) = engine_losing_the_table_on_probe(Probed::Answer);
     let (reason, _) = drove_one(dir.path(), &mut engine, &["attempt:refuse", "probe"]);
     assert!(
@@ -1306,8 +1480,7 @@ fn a_store_refusal_at_the_post_probe_re_read_parks_by_name() {
 /// so the later member is not probed inside the hold (finding 3).
 #[test]
 fn a_row_recorded_during_a_panels_probe_holds_the_next_member() {
-    use super::panel::{retried_two_route_panel, route_host};
-
+    own_engine!();
     let dir = tempfile::tempdir().unwrap();
     let body = retried_two_route_panel(dir.path(), Probed::Answer, Probed::Answer);
     let mut engine = started(dir.path(), body, work(2));
@@ -1315,6 +1488,9 @@ fn a_row_recorded_during_a_panels_probe_holds_the_next_member() {
     let (mut engine, now) = with_clock(engine);
     let start = *now.lock().unwrap();
     let (b, db) = second_run_route(dir.path());
+    // A deliberately short 120s hold (#857, R4): both members wait it out on
+    // the clock, and the clock's `LONG_WAIT` lead keeps the row in force
+    // however long the host stalls its append.
     engine.cooldown.clock = clock_on_marker(&now, &dir.path().join("a.done"), true, move || {
         append_second_row_on(&db, &b, "codex", "second", start + Duration::seconds(120));
     });
@@ -1365,16 +1541,14 @@ fn a_maximum_park_carries_the_rounds_typed_facts() {
         .pop()
         .expect("the terminal's own row")
         .until_at;
-    let error = engine
-        .extension_park_reason(
-            &events,
-            "effect",
-            &waits,
-            row_until + Duration::seconds(60),
-            until,
-            0,
-        )
-        .expect_err("a round past the maximum parks");
+    let error = judged(
+        &engine,
+        &events,
+        &waits,
+        row_until + Duration::seconds(60),
+        until,
+    )
+    .expect_err("a round past the maximum parks");
     match error {
         super::super::CooldownError::Maximum(facts) => {
             let super::super::MaximumFacts {

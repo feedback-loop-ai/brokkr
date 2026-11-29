@@ -3,21 +3,59 @@
 //! the policy table's ruling journaled as the one transition (#288).
 //!
 //! [`Engine::decide`] parks a result that fails [`schema_problem`], and
-//! otherwise journals [`Engine::ruling`] over [`Engine::decision_inputs`].
+//! otherwise journals [`Engine::ruling`] over [`Engine::decision_inputs`],
+//! held to the [`VerifiedCandidate`] a passing verification bound.
 
 use std::path::Path;
 
 use brokkr_core::envelope::EventType;
+use brokkr_core::findings::{bind_journaled, CheckedHead, ResidualPair};
 use brokkr_core::fold::{computed_inputs, RunState};
-use brokkr_core::policy::{Outcome, CONSECUTIVE_FAILURES, VISIT_PREFIX};
+use brokkr_core::policy::{Outcome, CHANGE, CONSECUTIVE_FAILURES, VISIT_PREFIX};
 use brokkr_core::realms::LEGACY_REALM_KEY;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
-use super::{
-    artifact_failures, artifact_problem, git_dirty, git_head, phase_of, Engine, EngineError,
-};
-use crate::bundle::{Seat, REALM_FACTS};
+use super::worktree::{git_candidate, read_tree_counting, TreeReading, Untracked};
+use super::{artifact_failures, artifact_problem, git_dirty, phase_of, Engine, EngineError};
+use crate::bundle::{ExecutableBody, Invocation, Seat, SeatClass, REALM_FACTS};
 use crate::phase_name;
+
+/// The engine-owned record a passing verification writes into its
+/// decision's inputs, which the protected phase and ship are held to
+/// (decision 0122 ruling 1): the name core's input table owns.
+const VERIFIED_CANDIDATE: &str = "verified_candidate";
+
+/// The immutable Git candidate a verification passed: HEAD and the tree
+/// it identifies, read from a worktree with nothing uncommitted.
+#[derive(Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct VerifiedCandidate {
+    head: String,
+    tree: String,
+}
+
+/// What a ruling owes the verified candidate: a passing verification
+/// binds it, the protected phase and ship are held to it, and any other
+/// ruling owes nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CandidateDuty {
+    Bind,
+    Hold,
+    None,
+}
+
+/// What the worktree answers for a candidate: one a verification can
+/// bind, a tree with something uncommitted, or no commit to name at all
+/// (no repository, an empty one, or no git), which binds nothing and is
+/// held to nothing, as `reviewed_heads` is recorded only where a
+/// repository answers.
+#[derive(Debug)]
+enum CandidateReading {
+    Verified(VerifiedCandidate),
+    Unclean,
+    NoCommit,
+}
 
 impl Engine {
     pub(super) fn decide(
@@ -29,9 +67,23 @@ impl Engine {
         let seat = &self.bundle.seats[&phase];
 
         // Result schema (decision 0001): an object with a declared result
-        // string. Violations park with the raw evidence attached — never
-        // repaired, coerced, or handed to a model to fix.
-        if let Some(problem) = schema_problem(seat, &raw_result) {
+        // string, and in the protected phase a durable checked head of
+        // its own effect, which any covered record projects (decision
+        // 0109 ruling 7, fix round 0109a1r3). Violations park with the raw
+        // evidence attached — never repaired, coerced, or handed to a
+        // model to fix.
+        let protected = phase == self.bundle.protected_phase;
+        let word = raw_result.get("result").and_then(Value::as_str);
+        let checked = protected.then(|| {
+            super::verdict::Producer::of(seat, state, word).and_then(|producer| {
+                super::verdict::decided_head(&raw_result, &state.step_records, &producer)
+            })
+        });
+        let observation = checked.as_ref().and_then(|checked| checked.as_ref().err());
+        let problem = schema_problem(seat, &raw_result)
+            .or_else(|| observation.map(ToString::to_string))
+            .or_else(|| word_problem(seat, state, &raw_result));
+        if let Some(problem) = problem {
             self.append(
                 EventType::TransitionDecided,
                 json!({
@@ -53,10 +105,90 @@ impl Engine {
             .as_str()
             .expect("checked above")
             .to_string();
-        let inputs = self.decision_inputs(state, &phase, seat, object, &result);
-        let payload = self.ruling(&phase, &result, &inputs, object);
+        // A protected stop decides on no head (#1221, #1212).
+        let checked = checked.and_then(Result::ok).flatten();
+        let inputs = self.decision_inputs(state, (&phase, checked), seat, object, &result);
+        let mut payload = self.ruling(&phase, &result, &inputs, object);
+        self.bind_verified_candidate(state, &phase, &mut payload);
         self.append(EventType::TransitionDecided, payload, None)?;
         Ok(())
+    }
+
+    /// A passing verification binds the immutable Git candidate in the
+    /// journal, never a seat-writable sidecar, and the protected phase and
+    /// ship are held to it (decision 0122 ruling 1). The table determines
+    /// what passes: no verifier result word is assumed.
+    fn bind_verified_candidate(&self, state: &RunState, phase: &str, payload: &mut Value) {
+        match self.candidate_duty(phase, payload) {
+            CandidateDuty::Bind => match candidate_reading(&self.repo) {
+                CandidateReading::Verified(candidate) => {
+                    payload["inputs"][VERIFIED_CANDIDATE] = json!(candidate);
+                }
+                CandidateReading::Unclean => park(payload, "verification candidate is dirty"),
+                CandidateReading::NoCommit => {}
+            },
+            CandidateDuty::Hold => self.hold_to_verified_candidate(state, payload),
+            CandidateDuty::None => {}
+        }
+    }
+
+    /// A ruling that takes no transition, or a hard one, admits nothing,
+    /// so it binds and is held to nothing. Verify binds when it hands the
+    /// candidate to the protected phase, or, where it is itself the
+    /// protected phase, to any phase that does not end the run: a ruling
+    /// that ends it leaves no judge or ship to hold. A bundle with no
+    /// verify seat has no verification to bind.
+    fn candidate_duty(&self, phase: &str, payload: &Value) -> CandidateDuty {
+        if !self.bundle.seats.contains_key(phase_name::VERIFY)
+            || payload["next"].is_null()
+            || payload["severity"] == "hard"
+        {
+            return CandidateDuty::None;
+        }
+        let protected = self.bundle.protected_phase.as_str();
+        let next = payload["next"].as_str();
+        let ends =
+            (self.bundle.machine.terminal.iter()).any(|terminal| Some(terminal.as_str()) == next);
+        match phase {
+            phase_name::VERIFY if next == Some(protected) => CandidateDuty::Bind,
+            phase_name::VERIFY if phase == protected && !ends => CandidateDuty::Bind,
+            phase_name::VERIFY => CandidateDuty::None,
+            phase_name::SHIP => CandidateDuty::Hold,
+            _ if phase == protected => CandidateDuty::Hold,
+            _ => CandidateDuty::None,
+        }
+    }
+
+    /// What is judged or shipped is what verification passed, byte for
+    /// byte, or that candidate under a delta the engine itself classifies
+    /// as the repository's docs class at the verified head: the smith's
+    /// docs return re-enters the protected phase without verify (decision
+    /// 0041 ruling 5e) on the same classification. A run the table routed
+    /// past verify is the table's to route, and so is one whose worktree
+    /// names no commit; one verify ruled on in a repository carries a
+    /// readable witness, or it parks.
+    fn hold_to_verified_candidate(&self, state: &RunState, payload: &mut Value) {
+        let Some(verified) = state.phase_results.get(phase_name::VERIFY) else {
+            return;
+        };
+        let expected = (verified.inputs.as_ref())
+            .and_then(|inputs| inputs.get(VERIFIED_CANDIDATE))
+            .and_then(|witness| serde_json::from_value::<VerifiedCandidate>(witness.clone()).ok());
+        match (expected, candidate_reading(&self.repo)) {
+            (None, CandidateReading::NoCommit) => {}
+            (None, _) => park(
+                payload,
+                "verified candidate witness is missing or unreadable",
+            ),
+            (Some(expected), CandidateReading::Verified(found))
+                if found == expected
+                    || docs_only_between(&self.repo, &expected.head, &found.head) == Some(true) => {
+            }
+            (Some(_), _) => park(
+                payload,
+                "candidate differs from the journaled verified HEAD/tree or is dirty",
+            ),
+        }
     }
 
     /// The inputs the table rules on: the seat's declared inputs, and
@@ -65,7 +197,7 @@ impl Engine {
     fn decision_inputs(
         &self,
         state: &RunState,
-        phase: &str,
+        (phase, checked): (&str, Option<CheckedHead>),
         seat: &Seat,
         object: &Map<String, Value>,
         result: &str,
@@ -95,14 +227,20 @@ impl Engine {
             let count = state.visits.get(&visited).copied().unwrap_or(0);
             inputs.insert(format!("{VISIT_PREFIX}{visited}"), Value::from(count));
         }
-        self.repository_inputs(state, phase, &mut inputs);
+        self.repository_inputs(state, (phase, checked), &mut inputs);
         inputs
     }
 
     /// The facts the repository answers at decide time: the reviewed
     /// heads and the docs-only shortcut where a phase asks for them, and
-    /// a ship's worktree and drift facts.
-    fn repository_inputs(&self, state: &RunState, phase: &str, inputs: &mut Map<String, Value>) {
+    /// a ship's worktree and drift facts. `checked` is the protected
+    /// result's journaled checked head.
+    fn repository_inputs(
+        &self,
+        state: &RunState,
+        (phase, checked): (&str, Option<CheckedHead>),
+        inputs: &mut Map<String, Value>,
+    ) {
         let repo = self.repo.as_path();
         // The realm this repository IS, when a map named it
         // (decision 0023): repository facts are recorded under the
@@ -117,12 +255,16 @@ impl Engine {
         let key = realm
             .clone()
             .unwrap_or_else(|| LEGACY_REALM_KEY.to_string());
-        if phase == self.bundle.protected_phase {
-            if let Some(head) = git_head(repo) {
-                inputs.insert("reviewed_heads".into(), json!({ key: &head }));
-                if let Some(docs_only) = self.fixes_docs_only(repo, phase, &head) {
-                    inputs.insert("fixes_docs_only".into(), Value::Bool(docs_only));
-                }
+        // The protected phase's reviewed head is the head its effect's
+        // check accepted, as its result journaled it, never a fresh read
+        // nor process memory (decision 0109 ruling 7): a protected result
+        // without one is refused before here, so each protected decision
+        // records its own head and no earlier review's stands in for it.
+        if let Some(head) = checked {
+            let head = head.as_str();
+            inputs.insert("reviewed_heads".into(), json!({ key: head }));
+            if let Some(docs_only) = self.fixes_docs_only(repo, phase, head) {
+                inputs.insert("fixes_docs_only".into(), Value::Bool(docs_only));
             }
         }
         // Decision 0041 ruling 5: the smith owns review findings. Expose
@@ -136,14 +278,15 @@ impl Engine {
                 .map(|decision| decision.from.as_str())
                 == Some(self.bundle.protected_phase.as_str());
         if returned_from_review {
-            if let Some(head) = git_head(repo) {
+            if let Some(head) = self.heads.read(repo) {
                 if let Some(docs_only) = self.fixes_docs_only(repo, phase, &head) {
                     inputs.insert("fixes_docs_only".into(), Value::Bool(docs_only));
                 }
             }
         }
         if phase == phase_name::SHIP {
-            ship_inputs(state, repo, realm.as_deref(), inputs);
+            let head = self.heads.read(repo);
+            ship_inputs(state, (repo, head), realm.as_deref(), inputs);
         }
     }
 
@@ -248,29 +391,60 @@ fn schema_problem(seat: &Seat, raw_result: &Value) -> Option<String> {
             Some(_) => object
                 .get("inputs")
                 .and_then(Value::as_object)
-                .and_then(|inputs| inputs.get("change"))
-                .filter(|_| seat.inputs.iter().any(|input| input == "change"))
+                .and_then(|inputs| inputs.get(CHANGE))
+                .filter(|_| seat.inputs.iter().any(|input| input == CHANGE))
                 .and_then(|value| match value.as_str() {
                     Some(change) if brokkr_core::policy::is_identifier(change) => None,
                     _ => Some(format!(
-                        "declared input 'change' must match ^[a-z0-9][a-z0-9._-]*$, got {value}"
+                        "declared input '{CHANGE}' must match ^[a-z0-9][a-z0-9._-]*$, got {value}"
                     )),
                 }),
         },
     }
 }
 
+/// Why a schema-valid `raw_result`'s word is refused (decision 0109
+/// ruling 2): a gate's word, or the aggregate a panel's engine wrote,
+/// bound to its stamped findings and to the residual pair `seat`
+/// compiles. The word is never rewritten; a refusal parks as a malformed
+/// result. A work seat's word outside a panel is not a verdict.
+fn word_problem(seat: &Seat, state: &RunState, raw_result: &Value) -> Option<String> {
+    let object = raw_result.as_object().expect("checked above");
+    let word = object["result"].as_str().expect("checked above");
+    let pair = ResidualPair::declared_in(&seat.inputs);
+    (binds_its_word(seat, state))
+        .then(|| bind_journaled(object, word, pair).err())
+        .flatten()
+        .map(|refusal| format!("the seat's word was refused: {refusal}"))
+}
+
+/// Whether the word `seat` ended `state`'s effect with is one ruling 2
+/// binds: a gate's, or a panel's engine-written aggregate, read from the
+/// compiled body the effect selected and the step its success named. A
+/// body the journal cannot place is bound, never exempted.
+fn binds_its_word(seat: &Seat, state: &RunState) -> bool {
+    match seat.body.selected(state.strategy.as_deref()) {
+        Some((ExecutableBody::Invocation(Invocation::Single { class, .. }), _)) => {
+            *class == SeatClass::Gate
+        }
+        Some((ExecutableBody::Sequence { steps }, _)) => (steps.iter())
+            .find(|step| Some(step.name.as_str()) == state.ending_step.as_deref())
+            .or(steps.last())
+            .is_none_or(super::sequence::binds_its_word),
+        Some((ExecutableBody::Invocation(Invocation::Panel { .. }), _)) | None => true,
+    }
+}
+
 /// A ship's facts: whether its worktrees are dirty, and whether the head
 /// drifted from the one the protected phase recorded, keyed by realm in
-/// a mapped world.
+/// a mapped world. `head` is the ship's own read of `repo`'s HEAD.
 fn ship_inputs(
     state: &RunState,
-    repo: &Path,
+    (repo, head): (&Path, Option<String>),
     realm: Option<&str>,
     inputs: &mut Map<String, Value>,
 ) {
     let dirty = git_dirty(repo);
-    let head = git_head(repo);
     inputs.insert("dirty_worktrees".into(), Value::Bool(dirty));
     // Fail-closed: when the protected phase RECORDED heads,
     // ship always answers the drift question. A repo that
@@ -304,3 +478,51 @@ fn ship_inputs(
         inputs.insert(REALM_FACTS.into(), json!({ realm: Value::Object(facts) }));
     }
 }
+
+/// Whether every path the tree at `to` differs from the tree at `from` in
+/// lies in the docs class the repository declared at `from` (decision 0039
+/// ruling 3): the one classification the smith's docs return and the
+/// verified candidate's hold (decision 0122 ruling 1) both read. `None`
+/// when the question has no honest answer: no class at `from`, a diff git
+/// cannot take, or an empty one.
+pub(super) fn docs_only_between(repo: &Path, from: &str, to: &str) -> Option<bool> {
+    let class = super::docs_class(repo, from)?;
+    let paths = crate::anchor::changed_paths(repo, from, to)?;
+    if paths.is_empty() {
+        return None;
+    }
+    Some(
+        paths
+            .iter()
+            .all(|path| class.iter().any(|pattern| pattern.is_match(path))),
+    )
+}
+
+/// The candidate the worktree holds: HEAD and its tree where a commit
+/// answers, verified only if git reads the tree clean counting every
+/// untracked file, whatever the repository's own status setting hides. A
+/// status git refuses or cannot run is unclean. The two reads are one
+/// pass; a writer racing them produces a pair no later clean pass
+/// reproduces, which parks, never admits.
+fn candidate_reading(repo: &Path) -> CandidateReading {
+    let Some((head, tree)) = git_candidate(repo) else {
+        return CandidateReading::NoCommit;
+    };
+    if read_tree_counting(repo, Untracked::All) == TreeReading::Clean {
+        CandidateReading::Verified(VerifiedCandidate { head, tree })
+    } else {
+        CandidateReading::Unclean
+    }
+}
+
+/// The candidate's refusal: the ruling keeps its rule, takes no
+/// transition, and says why, the shape a blocked artifact gate writes.
+fn park(payload: &mut Value, problem: &str) {
+    payload["next"] = Value::Null;
+    payload["severity"] = Value::Null;
+    payload["problem"] = Value::String(problem.into());
+}
+
+#[cfg(test)]
+#[path = "candidate_binding_tests.rs"]
+mod candidate_binding_tests;

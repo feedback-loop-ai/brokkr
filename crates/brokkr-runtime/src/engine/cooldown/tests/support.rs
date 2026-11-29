@@ -1,8 +1,55 @@
 //! The cool-down tests' support for #1110, apart from `tests.rs` so that
 //! file stays within ruling 4's 2,000-line test ceiling: the seat limits a
-//! fixture gives, and the test of the witness a failed assertion prints.
+//! fixture gives, the test of the witness a failed assertion prints, and
+//! access to the shared test-process guard.
 
 use super::*;
+pub(super) use crate::engine::tests::own_engine;
+
+#[test]
+fn the_own_engine_guard_derives_its_libtest_path() {
+    own_engine!();
+    assert_eq!(
+        own_engine!(path),
+        "engine::cooldown::tests::support::the_own_engine_guard_derives_its_libtest_path"
+    );
+}
+
+/// Give the test bundle the work sites its compile would seal. Fixture
+/// candidates use either `provider/route` aliases or concrete model ids.
+pub(super) fn bundle(dir: &Path, body: SeatBody) -> crate::bundle::Bundle {
+    use crate::capabilities::manifest::{ModelPins, Served};
+    use crate::engine::{dispatch::site_name, invocation_sites, site_label};
+
+    let mut bundle = test_bundle(dir, body);
+    let work = &bundle.seats["work"].body;
+    let mut strategies = vec![None];
+    if let SeatBody::Select { cases, .. } = work {
+        strategies.extend(cases.keys().map(|case| Some(case.as_str())));
+    }
+    for (body, case) in strategies
+        .into_iter()
+        .filter_map(|strategy| work.selected(strategy))
+    {
+        let work = site_name("work", case);
+        for (site, chain) in invocation_sites(body) {
+            let facts = bundle.sites.entry(site_label(&work, &site)).or_default();
+            facts.chain = chain.to_vec();
+            facts.pins = chain
+                .iter()
+                .map(|link| {
+                    let alias = format!("{}/", link.provider);
+                    let id = link
+                        .model
+                        .strip_prefix(&alias)
+                        .map_or_else(|| link.model.clone(), |route| format!("{route}/model"));
+                    ModelPins::Read(vec![Served::on(&link.provider, id)])
+                })
+                .collect();
+        }
+    }
+    bundle
+}
 
 /// The seat's limits where its deadline is not what the test proves: far
 /// past any load, so only the clock the test drives decides the rounds
@@ -40,7 +87,9 @@ pub(super) fn limits_for(probed: Probed, attempts: u64) -> Limits {
         | Probed::RefuseThenAnswer
         | Probed::OtherRefusal
         | Probed::MalformedRefusal
-        | Probed::BarrierRefuse => work(attempts),
+        | Probed::BarrierRefuse
+        | Probed::AnswerThenLinger
+        | Probed::DescendantThenLinger => work(attempts),
     }
 }
 
@@ -95,18 +144,31 @@ pub(super) fn stopped_at_barrier(mut engine: Engine, dir: &Path, tag: &str) -> E
 /// answers, so it never writes the marker) fails the wait at once with
 /// what it journaled and what its shims did, not at the wait's end.
 #[test]
-#[should_panic(expected = "the engine ended before the probe started:\njournal:")]
 fn a_barrier_wait_whose_engine_ends_first_says_what_it_did() {
+    own_engine!();
     let (dir, mut engine, _now) = seated!(&["refuse", "succeed"], Probed::Answer, None, 2);
     let driver = std::thread::spawn(move || {
         engine.drive().unwrap();
         engine
     });
-    barrier_awaited(
-        &dir.path().join("work.started"),
-        driver,
-        dir.path(),
-        "the probe",
+    let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        barrier_awaited(
+            &dir.path().join("work.started"),
+            driver,
+            dir.path(),
+            "the probe",
+        )
+    }))
+    .expect_err("the barrier wait must panic");
+    let message = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied());
+    assert!(
+        message.is_some_and(
+            |text| text.contains("the engine ended before the probe started:\njournal:")
+        ),
+        "unexpected barrier panic: {message:?}"
     );
 }
 
@@ -115,11 +177,12 @@ fn a_barrier_wait_whose_engine_ends_first_says_what_it_did() {
 /// the deadline the seat's attempt and probe were given.
 #[test]
 fn the_witness_names_the_journal_the_shims_and_the_deadlines() {
+    own_engine!();
     let (dir, mut engine, _now) = seated!(&["refuse", "succeed"], Probed::Answer, None, 2);
     engine.drive().unwrap();
     let seen = witness(&engine, dir.path());
     for line in [
-        "\n  5 effect/failed\n    error: \"provider refused; stderr tail: \"\n    waits: [{",
+        "\n  5 effect/failed\n    error: \"provider refused; driver stderr: empty\"\n    waits: [{",
         "\n  6 effect/started\n  7 effect/succeeded\n",
         "\nshims:\n  all: [\"work:attempt:refuse\", \"work:probe\", \"work:attempt:succeed\"]\n  \
          work: [\"attempt:refuse\", \"probe\", \"attempt:succeed\"]\n",

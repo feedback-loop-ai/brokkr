@@ -3,11 +3,14 @@
 //! connection shares. Opening reads it; only a journal missing something
 //! takes the write lock.
 
+use std::path::Path;
+
 use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::acknowledgement::{acknowledgements_intact, migrate_acknowledgements};
 use crate::aggregate;
 use crate::event_index::{index_intact, migrate_index};
+use crate::orders::{migrate_orders, orders_intact};
 use crate::queue::{migrate_queue, queue_intact};
 use crate::run_select;
 use crate::seat_summary::{
@@ -193,68 +196,78 @@ impl Store {
     /// recorded version and no triggers unguarded forever. So the guards
     /// are counted — a read, on the steady path, like the schema — and
     /// only a journal actually missing one takes the write lock.
-    pub(crate) fn migrate(conn: &mut Connection) -> Result<(), StoreError> {
+    pub(crate) fn migrate(conn: &mut Connection, path: &std::path::Path) -> Result<(), StoreError> {
         match schema_version(conn)? {
-            Some(found) => repair(conn, found),
+            Some(found) => repair(conn, found, path),
             None => initialize(conn),
         }
     }
 }
 
 /// A journal that records a schema: supported, and whole.
-fn repair(conn: &mut Connection, found: u32) -> Result<(), StoreError> {
+fn repair(conn: &mut Connection, found: u32, path: &std::path::Path) -> Result<(), StoreError> {
     schema_supported(found)?;
-    // Eleven additive repairs, each a READ in the steady state — the
+    // Thirteen additive repairs, each a READ in the steady state — the
     // starvation measurement holds — and each taking the immediate
     // transaction only when something is actually missing, so racing
     // openers serialise on the lock instead of colliding on the DDL.
-    // First: a journal that predates the sidecar columns (arrival,
-    // decision 0027; origin, decision 0030) grows them, presence
-    // re-asked inside the transaction. Second: a journal whose append
-    // guards predate compare-and-append re-runs the idempotent migration
-    // batch that carries them.
-    repair_tables(conn)?;
+    repair_tables(conn, path)?;
     repair_projections(conn)?;
     // Ninth: a journal from before it named itself (decision 0095, #430)
     // gets its id, once; a peer that named it first keeps its own.
     let missing = journal_named(conn)?.is_none();
     repair_if(conn, missing, name_journal)?;
+    // Tenth: restore missing append guards with their idempotent batch.
     let missing = !guards_intact(conn)?;
     repair_if(conn, missing, |conn| Ok(conn.execute_batch(MIGRATION_V1)?))?;
-    // Tenth: the run selector's `runs (created_at)` index (decision 0089
+    // Eleventh: the run selector's `runs (created_at)` index (decision 0089
     // slice 4). A journal read-only without it still resolves — SQLite
     // scans — and the next writable open adds it.
     let missing = !run_select::intact(conn)?;
     repair_if(conn, missing, run_select::migrate)?;
-    // Eleventh: the partial index the aggregates' readiness probe reads
+    // Twelfth: the partial index the aggregates' readiness probe reads
     // over the `runs` rows the listing cannot read (decision 0089 slice 4,
     // U5a). A journal read-only without it still answers — SQLite scans —
     // and the next writable open adds it.
     let missing = !aggregate::unreadable_intact(conn)?;
     repair_if(conn, missing, aggregate::migrate_unreadable)?;
-    // Twelfth: the terminal index the append's gate reads after a summary
+    // Thirteenth: the terminal index the append's gate reads after a summary
     // absent or behind (#440). Additive and definition-checked, so a
     // journal a writable open finds without it gets it.
     let missing = !crate::terminal::intact(conn)?;
     repair_if(conn, missing, crate::terminal::migrate)
 }
 
-/// The first, third and fourth of [`repair`]'s additive repairs, in its
-/// order: the sidecar columns, the queue, the acknowledgements.
-fn repair_tables(conn: &mut Connection) -> Result<(), StoreError> {
+/// The first four of [`repair`]'s additive repairs, in its
+/// order: the sidecar columns, the queue, the acknowledgements and work orders.
+fn repair_tables(conn: &mut Connection, path: &std::path::Path) -> Result<(), StoreError> {
+    // First: grow the sidecar columns (decisions 0027 and 0030).
     let missing = sidecar_columns_missing(conn)?;
     repair_if(conn, missing, migrate_sidecar_columns)?;
-    // Third: a journal from before the queue (decision 0068), or one that
+    // Second: a journal from before the queue (decision 0068), or one that
     // lost a queue guard, gets the queue's tables and guards, on the same
-    // terms; one that lost a queue table is refused. `DATABASE_SCHEMA`
-    // does not move for it, for the reason it did not move for the
-    // sidecar columns.
+    // terms; one that lost a queue table is refused. A recognized trigger
+    // whose SQL body was tampered cannot be overwritten by `CREATE TRIGGER
+    // IF NOT EXISTS`, so re-checking `queue_intact` inside the transaction
+    // refuses it as damaged without committing partial migration state.
     let missing = !queue_intact(conn)?;
-    repair_if(conn, missing, migrate_queue)?;
-    // Fourth: a journal from before quarantine acknowledgements (#511),
+    repair_if(conn, missing, |conn| {
+        migrate_queue(conn)?;
+        if !queue_intact(conn)? {
+            return Err(StoreError::Damaged {
+                journal: path.to_path_buf(),
+                damage: crate::Damage::Malformed,
+            });
+        }
+        Ok(())
+    })?;
+    // Third: a journal from before quarantine acknowledgements (#511),
     // or one that lost the table or a guard on it, gets them.
     let missing = !acknowledgements_intact(conn)?;
-    repair_if(conn, missing, migrate_acknowledgements)
+    repair_if(conn, missing, migrate_acknowledgements)?;
+    // Fourth: the additive work-order journal (decision 0116).
+    let missing = !orders_intact(conn)?;
+    repair_if(conn, missing, migrate_orders)
 }
 
 /// The fifth to eighth of [`repair`]'s additive repairs, in its order:
@@ -328,14 +341,15 @@ fn initialize(conn: &mut Connection) -> Result<(), StoreError> {
     schema_supported(found)
 }
 
-/// [`initialize`]'s additive pieces, in [`repair`]'s order: the sidecar
-/// columns, the queue, the acknowledgements, the run summary, the event
-/// index and the seat summary with the stale-seat set beside it, with the
-/// summary and seat marks a fresh journal seeds.
+/// [`initialize`]'s additive tables: the sidecar
+/// columns, the queue, the acknowledgements, work orders, the run summary,
+/// the event index and the seat summary with the stale-seat set beside it.
+/// A fresh journal also seeds its summary and seat marks.
 fn initialize_additions(conn: &Connection) -> Result<(), StoreError> {
     migrate_sidecar_columns(conn)?;
     migrate_queue(conn)?;
     migrate_acknowledgements(conn)?;
+    migrate_orders(conn)?;
     migrate_summary(conn)?;
     mark_backfilled(conn)?;
     // The selector's index is additive like the ones above, so a fresh
@@ -378,8 +392,8 @@ fn initialize_additions(conn: &Connection) -> Result<(), StoreError> {
 /// retries it until [`BUSY_TIMEOUT`] elapses — the race is
 /// self-resolving, because a peer that beats us to it leaves the file in
 /// exactly the mode we wanted, which the next read observes.
-pub(crate) fn ensure_wal(conn: &Connection) -> Result<(), StoreError> {
-    ensure_wal_by(conn, BUSY_TIMEOUT)
+pub(crate) fn ensure_wal(conn: &Connection, journal: &Path) -> Result<(), StoreError> {
+    ensure_wal_by(conn, BUSY_TIMEOUT, journal)
 }
 
 /// [`ensure_wal`] with the patience in hand: an argument so the test
@@ -388,8 +402,9 @@ pub(crate) fn ensure_wal(conn: &Connection) -> Result<(), StoreError> {
 pub(crate) fn ensure_wal_by(
     conn: &Connection,
     patience: std::time::Duration,
+    journal: &Path,
 ) -> Result<(), StoreError> {
-    patiently("ensure_wal", patience, || {
+    patiently("ensure_wal", patience, journal, || {
         let mode: String = conn.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
         if !mode.eq_ignore_ascii_case("wal") {
             conn.pragma_update(None, "journal_mode", "WAL")?;

@@ -14,6 +14,7 @@ use pin_walk_tests::typed_seats;
 use serde_json::json;
 
 mod dsh_hands_tests;
+mod dsh_model_tests;
 mod pin_walk_tests;
 mod site_form_tests;
 
@@ -282,7 +283,7 @@ fn seat(provider: &str, class: Option<&str>, secrets: Option<Value>) -> Value {
             provider,
             "--",
             "--model",
-            "claude-fable-5-1",
+            "claude-fable-5-2",
             "--effort",
             "high"
         ]),
@@ -292,7 +293,7 @@ fn seat(provider: &str, class: Option<&str>, secrets: Option<Value>) -> Value {
             provider,
             "--",
             "--model",
-            "gpt-6.1-sol",
+            "gpt-6.2-sol",
             "--effort",
             "medium"
         ]),
@@ -568,11 +569,8 @@ fn a_longer_flag_of_the_same_family_leaves_both_pins_stated() {
 #[test]
 fn a_dsh_seat_is_refused_at_compile_for_the_model_words_its_driver_refuses_at_spawn() {
     let fixture = Fixture::new();
-    let mut dsh = adapter("dsh", Some("untrusted"), Some(false));
+    let mut dsh = dsh_model_tests::adapter("untrusted", false);
     dsh["models"] = json!({"flash": "deepseek-v4-flash"});
-    dsh["model_flag"] = json!("--model");
-    dsh["efforts"] = json!(["low", "medium", "high", "xhigh"]);
-    dsh["effort_flag"] = json!("--effort");
     fixture.write_adapter(dsh);
     // No trailing positional word: decision 0065's dsh command grammar
     // places none, and would refuse the seat for that word before the
@@ -2216,7 +2214,9 @@ fn the_shipped_codex_adapter_maps_the_models_its_own_cli_names() {
     // with a `codex exec` turn; the `gpt-6.0-*` spellings are refused for
     // a ChatGPT-account codex. On 2026-09-30 (codex-cli 0.159.0) `sol`
     // moved to `gpt-6.1-sol`, probed the same way; `gpt-6-1-sol` is
-    // refused. `terra` has no 6 release and stays. The
+    // refused. On 2026-11-19 the operator moved `sol`, `astra` and
+    // `terra` to `gpt-6.2-sol`, `gpt-6.2-astra` and `gpt-6.1-terra`, the
+    // latest in codex-cli 0.170.0's catalog; `luna` stays. The
     // pairs live once, in `adapters/codex.json` (#358); what holds here
     // is what each must satisfy: the id is a `gpt-` slug from codex's
     // own catalog, and the abstract names are codex's own family words —
@@ -2790,23 +2790,27 @@ fn pinned_script_components_reject_ambiguity_and_directories() {
         .into_iter()
         .map(str::to_string)
         .collect::<Vec<_>>();
-    assert!(pinned_script(&fixture.bundle_dir(), &no_separator)
-        .unwrap_err()
-        .contains("no `--` after `exec`"));
-    for script in [
-        "./scripts/./check.sh",
-        "./scripts/../check.sh",
-        "./scripts//check.sh",
-        "./scripts",
+    let dir = fixture.bundle_dir();
+    let refused = pinned_script(&dir, &no_separator);
+    assert_eq!(refused, Err(PinnedScriptRefusal::NoSeparator));
+    let not_plain = |token| PinnedScriptRefusal::NotPlain { token };
+    for (script, expected) in [
+        ("./scripts/./check.sh", not_plain("./scripts/./check.sh")),
+        ("./scripts/../check.sh", not_plain("./scripts/../check.sh")),
+        ("./scripts//check.sh", not_plain("./scripts//check.sh")),
+        (
+            "./scripts",
+            PinnedScriptRefusal::NotAFile {
+                token: "./scripts",
+                dir: &dir,
+            },
+        ),
     ] {
         let command: Vec<String> = ["engine", "driver", "exec", "--", "sh", script]
             .into_iter()
             .map(str::to_string)
             .collect();
-        assert!(
-            pinned_script(&fixture.bundle_dir(), &command).is_err(),
-            "{script}"
-        );
+        assert_eq!(pinned_script(&dir, &command), Err(expected), "{script}");
     }
 }
 
@@ -4083,7 +4087,7 @@ fn effortless_routes_excuse_only_their_own_lanes() {
     std::fs::create_dir_all(dir.path().join("adapters")).unwrap();
     std::fs::write(
         dir.path().join("adapters/dsh.json"),
-        serde_json::to_string_pretty(&json!({
+        serde_json::to_string_pretty(&crate::dsh_adapter::with_measured_web(json!({
             "provider": "dsh",
             "binary": "dsh",
             "driver": ["{brokkr}", "driver", "dsh", "--"],
@@ -4100,7 +4104,7 @@ fn effortless_routes_excuse_only_their_own_lanes() {
             },
             "tool_permissions": "unsupported",
             "mcp": "unsupported",
-        }))
+        })))
         .unwrap(),
     )
     .unwrap();
@@ -4206,12 +4210,9 @@ fn an_exempted_inline_gate_merges_its_authorisation_with_its_exemption() {
     // digest witnessed beside the exemption), so the manifest merges the
     // two records instead of inserting.
     let fixture = Fixture::new();
-    let mut dsh = adapter("dsh", Some("trusted"), Some(true));
+    let mut dsh = dsh_model_tests::adapter("trusted", true);
     dsh["models"] = json!({"spark": "spark/qwen3.8-flash"});
     dsh["judges"] = json!(["spark"]);
-    dsh["model_flag"] = json!("--model");
-    dsh["efforts"] = json!(["low", "medium", "high", "xhigh"]);
-    dsh["effort_flag"] = json!("--effort");
     dsh["effortless_routes"] = json!({"spark": "test route refuses every level"});
     fixture.write_adapter(dsh);
     let bundle = fixture

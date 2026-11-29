@@ -614,7 +614,7 @@ fn the_bindings_are_looked_up_after_readiness_sent_once_and_their_pipe_closed() 
     // sent or bound; a bootstrap gone before the frame, the handoff's, its
     // bindings given to the binder first (operator ruling 2026-10-13).
     let missing = Refusal::Name(
-        "secret 'DOCS_TOKEN' is not in the store at /store (brokkr secrets set DOCS_TOKEN)"
+        "secret 'DOCS_TOKEN' is not in the store at /store (brokkr system secrets set DOCS_TOKEN)"
             .to_string(),
     );
     let answer = delivering(&["DOCS_TOKEN"], "", (true, b""), Ok(()));
@@ -722,41 +722,57 @@ fn a_store_its_peer_holds_answers_at_once_with_its_read_cause() {
     assert!(taken < Duration::from_secs(2), "{taken:?}");
 }
 
-/// What [`delivered`] answers within `startup` for a plan declaring
-/// `DOCS_TOKEN` from a store that holds it, on a control pipe that is full
-/// and that no one reads, and when its box was ended.
-fn untaken_delivery(startup: Startup<'_>) -> (Result<(), Refusal>, Option<Instant>) {
+/// What [`delivered`] answers for a plan declaring `DOCS_TOKEN` from a
+/// store that holds it, on a control pipe that is full and that no one
+/// reads, within `within` of its start, cancelled as `cancelled` says, and
+/// how long after that start its box was ended. The start is read once the
+/// store, the pipe and the plan are made, so a bound on the box's end
+/// measures the supervisor and not the fixture's own writes (#1124).
+fn untaken_delivery(
+    within: Duration,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> (Result<(), Refusal>, Option<Duration>) {
     let dir = tempfile::tempdir().unwrap();
     let admitted = admitted_store(dir.path(), "DOCS_TOKEN=value\n");
     let (_reader, writer) = full();
     let ended = std::cell::Cell::new(None);
     let pipes = (&mut Some(writer), &mut written(b""));
     let plan = plan_sealed(&["DOCS_TOKEN"]);
-    let end = || ended.set(Some(Instant::now()));
+    let begun = Instant::now();
+    let end = || ended.set(Some(begun.elapsed()));
+    let startup = (begun + within, cancelled);
     let answer = delivered(pipes, (&admitted, &plan), startup, (end, unbound));
     (answer, ended.get())
 }
+
+/// How soon after it is due the box must be ended. The supervisor polls
+/// every [`SLICE`] at most, but in the whole brokkr-cli lib suite on a
+/// loaded 8-thread host (load about 10) it ended the box 3.18 s after its
+/// deadline, past the 2 s this was (#1124). Ten seconds holds that stall
+/// three times over and stays a third of the 30 s deadline a supervisor
+/// that missed the cancellation would wait out, so that supervisor still
+/// fails. A box ended before it is due, later than this, or never, still
+/// fails.
+const ENDED_WITHIN: Duration = Duration::from_secs(10);
 
 #[test]
 fn a_frame_not_taken_by_the_deadline_ends_the_box_at_the_deadline() {
     // The sender's frame is not taken: at the absolute deadline, and no
     // more than a slice after, the box is ended and the handoff refused.
-    let deadline = Instant::now() + Duration::from_millis(300);
-    let (answer, ended) = untaken_delivery((deadline, &live));
+    let deadline = Duration::from_millis(300);
+    let (answer, ended) = untaken_delivery(deadline, &live);
     assert_eq!(answer, Err(Refusal::Handoff));
-    let after = ended.and_then(|at| at.checked_duration_since(deadline));
-    let bounded = after.is_some_and(|after| after < Duration::from_secs(2));
+    let after = ended.and_then(|at| at.checked_sub(deadline));
+    let bounded = after.is_some_and(|after| after < ENDED_WITHIN);
     assert!(bounded, "{after:?}");
 }
 
 #[test]
 fn a_frame_not_taken_when_the_attempt_is_cancelled_ends_the_box_at_once() {
-    let begun = Instant::now();
-    let (answer, ended) = untaken_delivery((begun + Duration::from_secs(30), &gone));
+    let (answer, ended) = untaken_delivery(Duration::from_secs(30), &gone);
     assert_eq!(answer, Err(Refusal::Handoff));
-    let taken = ended.map(|at| at - begun);
-    let bounded = taken.is_some_and(|taken| taken < Duration::from_secs(2));
-    assert!(bounded, "{taken:?}");
+    let bounded = ended.is_some_and(|taken| taken < ENDED_WITHIN);
+    assert!(bounded, "{ended:?}");
 }
 
 /// What the supervisor answers within `startup` for a sender held, as a
@@ -855,9 +871,15 @@ type Proved = (
 
 /// A bound plan's lifetime whose session delivers `DOCS_TOKEN`, stored as
 /// `value`, on the control pipe `writer`, which is full and which no one
-/// reads ([`probed`]), within `startup`, its bindings given to the
-/// lifetime's binder: how the lifetime ended, and what its ledger proves.
-fn given_up(value: &str, writer: PipeWriter, startup: Startup<'_>) -> (Result<(), Ended>, Proved) {
+/// reads ([`probed`]). The startup budget `within` begins once the ledger
+/// is open, and `cancelled` tells the session when to give up. Its bindings
+/// go to the binder. Returns the session's ending and what its ledger proves.
+fn given_up(
+    value: &str,
+    writer: PipeWriter,
+    within: Duration,
+    cancelled: &(dyn Fn() -> bool + Sync),
+) -> (Result<(), Ended>, Proved) {
     let dir = tempfile::tempdir().unwrap();
     let admitted = admitted_store(dir.path(), &format!("DOCS_TOKEN={value}\n"));
     let attempt: OwnedFd = std::fs::File::open(dir.path()).unwrap().into();
@@ -865,6 +887,7 @@ fn given_up(value: &str, writer: PipeWriter, startup: Startup<'_>) -> (Result<()
     let ended = plan_lived(&attempt, &plan, |binder| {
         let pipes = (&mut Some(writer), &mut written(b""));
         let bind = |found| binder.bind(found);
+        let startup = (Instant::now() + within, cancelled);
         delivered(pipes, (&admitted, &plan), startup, (|| (), bind)).map(drop)
     });
     (ended, proved(dir.path(), &plan))
@@ -911,17 +934,19 @@ fn seen(probe: &PipeWriter) -> bool {
     flags.contains(rustix::fs::OFlags::NONBLOCK)
 }
 
-/// Never cancelled, but answering only once the lookup on `probe`'s pipe
-/// is [`seen`], or 30 s on, so no deadline is read as passed before it,
-/// however late a loaded host runs the sender.
-fn after_lookup(probe: &PipeWriter) -> impl Fn() -> bool + Sync + '_ {
+/// Let the deadline end the wait once the lookup on `probe`'s pipe is
+/// [`seen`]. Bound this wait from the supervisor's first poll, after the
+/// fixture's writes and the sender's launch.
+fn after_lookup(probe: &PipeWriter) -> bool {
     let bound = Instant::now() + Duration::from_secs(30);
-    move || {
-        while !seen(probe) & (Instant::now() < bound) {
-            std::thread::sleep(Duration::from_millis(1));
-        }
-        false
+    while !seen(probe) {
+        assert!(
+            Instant::now() < bound,
+            "the sender did not publish its lookup"
+        );
+        std::thread::sleep(Duration::from_millis(1));
     }
+    false
 }
 
 #[test]
@@ -934,17 +959,17 @@ fn bindings_looked_up_before_a_stalled_write_still_guard_the_closure_given_up_on
     // `closed` its record's name, so the Closed the handoff cause would
     // close with is refused and never appended, and the lifetime ends with
     // the masking cause.
-    let soon = || Instant::now() + Duration::from_millis(500);
+    let soon = Duration::from_millis(500);
     let unclosed = || (vec![], None, Some(Invalid::Lifecycle));
     let masking = || Err(Ended::Failed(Fatal::Failed(Failure::Masking)));
     for value in ["0002", "closed"] {
         let (_reader, writer, probe) = probed();
-        let ran = given_up(value, writer, (soon(), &after_lookup(&probe)));
+        let ran = given_up(value, writer, soon, &|| after_lookup(&probe));
         let deadline = (value, "deadline", ran);
         assert_eq!(deadline, (value, "deadline", (masking(), unclosed())));
         let (_reader, writer, probe) = probed();
-        let far = Instant::now() + Duration::from_secs(30);
-        let ran = given_up(value, writer, (far, &|| seen(&probe)));
+        let far = Duration::from_secs(30);
+        let ran = given_up(value, writer, far, &|| seen(&probe));
         let cancelled = (value, "cancelled", ran);
         assert_eq!(cancelled, (value, "cancelled", (masking(), unclosed())));
     }
@@ -953,8 +978,8 @@ fn bindings_looked_up_before_a_stalled_write_still_guard_the_closure_given_up_on
     let handoff = Failure::Refused(Refusal::Handoff);
     let closed = (vec![], Some(Disposition::Failed(handoff)), None);
     let (_reader, writer, probe) = probed();
-    let deadline = Instant::now() + Duration::from_millis(300);
-    let ran = given_up("unrelated", writer, (deadline, &after_lookup(&probe)));
+    let deadline = Duration::from_millis(300);
+    let ran = given_up("unrelated", writer, deadline, &|| after_lookup(&probe));
     assert_eq!(ran, (Err(Ended::Refused(Refusal::Handoff)), closed));
 }
 

@@ -1,6 +1,5 @@
-//! A dsh seat's hands rows (#896): the measured set exactly, the bounded
-//! reader's one shape for them, the version they bind to, the hands access
-//! their sandbox mode follows, and a seat with no hands served as before.
+//! The DSH hands rows (#896), their reader, release and sandbox mode.
+//! Unboxed seats stage native web controls with their own patch.
 
 use std::path::Path;
 
@@ -18,6 +17,7 @@ mod composed;
 mod composed_carriers;
 mod composed_controls;
 mod composed_rows;
+mod encoded_row;
 mod launch_order;
 mod releases;
 
@@ -98,7 +98,7 @@ fn sealed(stands: SealedBoundary, access: Option<&str>) -> Value {
 /// in `workdir`, for the inputs [`sealed`] writes.
 fn bound(workdir: &str) -> Vec<String> {
     let spec = HandsSpec::default();
-    crate::hands::serve_args(Path::new(workdir), Path::new("/a"), &reach(), &spec)
+    crate::hands::serve_args_encoded(Path::new(workdir), Path::new("/a"), &reach(), &spec)
 }
 
 fn refused(rows: &str) -> String {
@@ -300,7 +300,7 @@ fn only_a_measured_release_is_served_the_hands_rows() {
         assert!(Release::named(version).is_some(), "{version}");
     }
     let tail = " is not a dsh release its hands rows were measured on (0.2.1-rc.2, \
-         0.2.1-rc.3, 0.2.2-rc.1), and a tool row nobody measured could stay enabled beside the \
+         0.2.1-rc.3, 0.2.2-rc.1, 0.2.2-rc.5), and a tool row nobody measured could stay enabled beside the \
          box, so the seat is not served its native tools (#896)";
     let other = measured(Some("0.2.1-rc.4".into())).unwrap_err();
     assert_eq!(
@@ -497,6 +497,7 @@ fn a_dsh_launch_carries_the_hands_rows_only_where_its_office_declares_them() {
     assert_eq!(
         std::fs::read_to_string(plain.overlay.path()).unwrap(),
         super::super::dsh_transcript_row(&plain.root).unwrap()
+            + crate::native_controls::dsh::fixtures::OFF_ROW
     );
     let unmeasured = dsh_version_shim(dir.path(), "old", "0.1.5-rc.1");
     let refused = super::super::dsh_launch_with(
@@ -1422,11 +1423,19 @@ fn review_a_dsh_probe_answer_must_not_erase_its_startup_refusal() {
 /// shipped and the stream-json launch (#896 round 4). Hands stay selected
 /// only by [`Selection::Hands`], so neither the composition probe nor the
 /// startup gate runs for it. A stand-in bwrap whose one probe succeeds
-/// keeps the test off this box's unusable bubblewrap branch.
+/// keeps the test off this box's unusable bubblewrap branch. It runs in
+/// its own engine: the stand-in leads its `PATH`, which every box test
+/// beside it finds bubblewrap on, and a `/bin/true` there stands no box
+/// at all (#1187).
 #[cfg(target_os = "linux")]
 #[test]
 fn a_linked_worktree_runner_is_not_a_hands_launch() {
     use super::super::tests::{dsh_enabled_input, real_linked_worktree, synthetic_dsh_composite};
+    if !crate::process::in_its_own_engine(
+        "adapters::dsh_hands::tests::a_linked_worktree_runner_is_not_a_hands_launch",
+    ) {
+        return;
+    }
     let mut env = EnvGuard::lock();
     let (dir, worktree, _facts) = real_linked_worktree();
     std::os::unix::fs::symlink("/bin/true", dir.path().join("bwrap")).unwrap();
@@ -1456,10 +1465,11 @@ fn a_linked_worktree_runner_is_not_a_hands_launch() {
         assert_eq!(launch.stream_json, stream);
         let mut expected = super::super::dsh_transcript_row(&launch.root).unwrap();
         expected.push_str(row);
+        expected.push_str(crate::native_controls::dsh::fixtures::OFF_ROW);
         let overlay = std::fs::read_to_string(launch.overlay.path()).unwrap();
         assert_eq!(
             overlay, expected,
-            "the runner overlay is main's: the transcript row then the scoped-runner row"
+            "the runner overlay carries the transcript, scoped runner and web OFF"
         );
         assert!(
             row.contains("runnerCommand:"),
@@ -1661,10 +1671,16 @@ const SPARK_GLM_ROUTE: &str = "\
 #[cfg(unix)]
 fn measured_dump() -> String {
     use super::composition::MEASURED_COMPOSITION;
-    MEASURED_COMPOSITION
-        .iter()
+    dump_of(Release::V0_2_1, &MEASURED_COMPOSITION)
+}
+
+/// `rows` as `--dump-config` writes them, with every row `release`'s
+/// overlay pins marked disabled.
+#[cfg(unix)]
+fn dump_of(release: Release, rows: &[(&str, &str)]) -> String {
+    rows.iter()
         .map(|(id, name)| {
-            let disabled = super::disabled(Release::V0_2_1, id);
+            let disabled = super::disabled(release, id);
             format!(
                 "- id: {id}\n  name: '{name}'\n{}",
                 if disabled { "  disabled: true\n" } else { "" }
@@ -1684,15 +1700,7 @@ fn measured_dump_0_2_2() -> String {
         .filter(|row| !REMOVED_0_2_2.contains(row))
         .collect();
     rows.extend(ADDED_0_2_2);
-    rows.iter()
-        .map(|(id, name)| {
-            let disabled = super::disabled(Release::V0_2_2, id);
-            format!(
-                "- id: {id}\n  name: '{name}'\n{}",
-                if disabled { "  disabled: true\n" } else { "" }
-            )
-        })
-        .collect()
+    dump_of(Release::V0_2_2, &rows)
 }
 
 /// A provider shim that records the engine-only home, the working
@@ -1892,7 +1900,7 @@ fn a_boxed_dsh_hands_launch_is_served_from_the_engine_only_home() {
     );
     let mut command = launch.command.clone();
     command.push("the task".to_string());
-    let mut emit = |_: &Value| {};
+    let mut emit = |_: &crate::adapters::Emitted| {};
     let mut observer = |_: &crate::adapters::DshObservation| {};
     invoke_dsh_launch_observed(
         launch,
