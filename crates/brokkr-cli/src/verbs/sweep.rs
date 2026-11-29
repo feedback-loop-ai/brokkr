@@ -33,27 +33,37 @@ pub(crate) fn sweep(
             let store = open_journal(&db, Access::Read)?;
             sweep_run::plan(&store, state)?
         }
-        false => {
-            let mut store = open_journal(&db, Access::Append)?;
-            let held = match brokkr_runtime::dispatch::take_dispatch(&mut store)? {
-                Ok(held) => held,
-                Err(refused) => return Err(anyhow!(refused)),
-            };
-            match sweep_run::pass_in(&mut store, &held, state) {
-                // The removal completed but its sweep row did not: paint
-                // the report of every removal made beside the refusal, and
-                // exit non-zero rather than claiming the pass recorded it.
-                Err(SweepError::Record { report, .. }) => {
-                    out.write_all(report.lines_with(safe, dry).as_bytes())?;
-                    return Ok(Exit::Failed.into());
-                }
-                // A report, or any other refusal, which is the caller's.
-                passed => passed?,
-            }
-        }
+        false => match pass(&db, state, out)? {
+            Some(report) => report,
+            None => return Ok(Exit::Failed.into()),
+        },
     };
     out.write_all(report.lines_with(safe, dry).as_bytes())?;
     Ok(Exit::Completed.into())
+}
+
+/// One pass under the journal's dispatch lock. `None` is a removal that
+/// completed while its sweep row did not: the report of every removal made
+/// beside the refusal is painted here, and the caller exits non-zero rather
+/// than claiming the pass recorded it.
+fn pass(
+    db: &Path,
+    state: Option<sweep_run::Workspace<'_>>,
+    out: &mut impl Write,
+) -> Result<Option<sweep_run::Swept>> {
+    let mut store = open_journal(db, Access::Append)?;
+    let held = match brokkr_runtime::dispatch::take_dispatch(&mut store)? {
+        Ok(held) => held,
+        Err(refused) => return Err(anyhow!(refused)),
+    };
+    match sweep_run::pass_in(&mut store, &held, state) {
+        Err(SweepError::Record { report, .. }) => {
+            out.write_all(report.lines_with(safe, false).as_bytes())?;
+            Ok(None)
+        }
+        // A report, or any other refusal, which is the caller's.
+        passed => passed.map(Some).map_err(Into::into),
+    }
 }
 
 /// Report a legacy link even when that link invalidates layout discovery
