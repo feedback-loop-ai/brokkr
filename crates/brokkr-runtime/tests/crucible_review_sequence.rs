@@ -14,9 +14,9 @@
 //!   goes straight to the rule table (`a_panel_security_hold_ends_the_sequence_before_the_chief_rules`,
 //!   `the_engine_binds_every_review_panel_members_word_to_its_findings`).
 //! - **Compiled non-hard ending:** a compiled `positions` step also ends
-//!   the sequence before the chief runs (`why: "ends-on"`) on a declared
-//!   word that is not a hard word when no reachable later step can emit
-//!   that word
+//!   the sequence before the chief runs (`why: "ends-on"`) if the enclosing
+//!   seat lists the non-hard word in its `results` and none of the remaining
+//!   reachable steps can report it
 //!   (`a_positions_panel_ends_on_a_non_hard_word_no_later_step_can_emit`; a
 //!   later emitter behind a hard-stop-only step is unreachable, pinned by
 //!   `an_unreachable_later_step_does_not_hide_an_earlier_ending` in
@@ -196,19 +196,11 @@ fn the_chief_charter_states_the_floor_it_may_not_rule_below() {
     }
 }
 
-/// The floor's fourth branch, which is the one the sequence shape makes
-/// necessary. `aggregate_results` fails closed on a member that returned
-/// no usable result by emitting `__member-schema-invalid__` and letting
-/// the seat's declared-results check reject it — but here `positions` is
-/// a NON-FINAL step, so its result is only stored into `prior_results`
-/// and never checked against a vocabulary. Under `recipes/panel-review`
-/// that same malformed member parks the run; in the selected sequence it arrives
-/// at the chief as an ordinary string. The chief is therefore the only
-/// remaining floor, and the charter has to say so.
-///
-/// The sentinel is asserted as a literal on both sides on purpose: if
-/// `engine.rs` ever renames it, this test fails and points at the
-/// charter that still names the old spelling.
+/// The compiled `positions` step rejects the aggregate's unreadable-member
+/// sentinel at its vocabulary check. The rejection fails the attempt before
+/// checkpointing, with retries bounded by the seat's limits. The charter
+/// names the sentinel literally and tells the chief how to rule if it sees
+/// an unexpected panel result anyway.
 #[test]
 fn the_chief_charter_covers_a_panel_result_outside_the_vocabulary() {
     let charter = std::fs::read_to_string(workspace().join("agents/charters/review-chief.md"))
@@ -218,15 +210,18 @@ fn the_chief_charter_covers_a_panel_result_outside_the_vocabulary() {
     assert!(
         prose.contains("__member-schema-invalid__"),
         "the chief charter must name the sentinel `aggregate_results` \
-         emits for an unreadable member, or the chief has no instruction \
-         for the one panel outcome nothing downstream will catch"
+         emits for an unreadable member"
     );
     for required in [
         "is **anything else**",
         "**the panel did not report.**",
-        "Treat it as a defect, not as a verdict",
+        "outside the `positions` step's declared words",
+        "fails the attempt at that step before it can be checkpointed",
+        "retries the attempt within the seat's limits",
+        "such a result should never reach you",
+        "If one reaches you anyway, treat it as a defect",
+        "Say in `notes` that the panel failed and which position produced the unreadable result",
         "rule on your own read of the diff alone",
-        "a silent panel is a missing reviewer, never a clean one",
     ] {
         assert!(
             prose.contains(required),
