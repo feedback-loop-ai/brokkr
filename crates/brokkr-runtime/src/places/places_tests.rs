@@ -706,13 +706,13 @@ fn kept_store_place_resolves_once_and_refuses_dangling_link() {
         path: link.join(".brokkr/state/secrets.env"),
         source: SecretsStoreSource::Default,
     };
-    let before = kept_store_place(&default_before).unwrap();
+    let before = kept_store_place(&default_before, &link.join(".brokkr/state")).unwrap();
     std::fs::create_dir_all(real.join(".brokkr/state")).unwrap();
     let default_after = SecretsStore {
         path: real.join(".brokkr/state/secrets.env"),
         source: SecretsStoreSource::Default,
     };
-    let after = kept_store_place(&default_after).unwrap();
+    let after = kept_store_place(&default_after, &real.join(".brokkr/state")).unwrap();
     assert_eq!(before, after);
     assert_eq!(
         before,
@@ -724,10 +724,13 @@ fn kept_store_place_resolves_once_and_refuses_dangling_link() {
     let target = real.join("missing.env");
     let dangling = real.join("dangling.env");
     std::os::unix::fs::symlink(&target, &dangling).unwrap();
-    let err = kept_store_place(&SecretsStore {
-        path: dangling.clone(),
-        source: SecretsStoreSource::Flag,
-    })
+    let err = kept_store_place(
+        &SecretsStore {
+            path: dangling.clone(),
+            source: SecretsStoreSource::Flag,
+        },
+        &real.join(".brokkr/state"),
+    )
     .unwrap_err();
     assert!(
         matches!(
@@ -826,7 +829,7 @@ fn resolve_secrets_store_refuses_probe_errors_dangling_links_and_non_regular_fil
     let chosen = resolve_secrets_store(None, ws_link.clone(), Ok(host)).unwrap();
     assert_eq!(chosen.source, SecretsStoreSource::Workspace);
     assert_eq!(
-        kept_store_place(&chosen).unwrap(),
+        kept_store_place(&chosen, dir.path()).unwrap(),
         real_ws.canonicalize().unwrap()
     );
 }
