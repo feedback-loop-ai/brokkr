@@ -7,12 +7,11 @@
 
 use std::path::Path;
 
-use brokkr_protocol::process::Unsettled;
-use brokkr_protocol::Cleanup;
 use time::Duration;
 
 use super::held_charge::hold_route;
 use super::held_deadline::{pausing_at, SAMPLE};
+use super::held_park::park_unsettled_answered_probe;
 use super::held_route::{acting_on_read, holds_written, legs, probing, unended_holds};
 use super::held_settlement::{alive, pid_in, written};
 use super::held_wait::{effect_of, standing};
@@ -345,87 +344,82 @@ fn a_probe_kept_from_its_route_writes_neither() {
     assert_eq!(answer_starts(&journal), Vec::<i64>::new());
 }
 
-/// An answered probe whose process tree is not proven ended writes no `'answer'`
-/// row: while a driver lingers past its answer no answer exists yet, and when
-/// cleanup is unresolved the hold stands until settlement reaps it, and reaping
-/// writes no answer.
+/// A probe that emitted an answer checkpoint whose process tree is left
+/// `Cleanup::Unresolved` parks in `probe_end` before any `Probe::Answered` can
+/// arise (`Probe::Answered` implies `Cleanup::Settled`): its hold stands, no
+/// `'answer'` row is written, and settling its hold via `settle_probe_holds`
+/// ends the hold without writing an answer.
 #[test]
-fn an_answered_probe_whose_tree_lingers_writes_no_answer() {
+fn a_probe_parked_with_an_unsettled_tree_writes_no_answer_even_when_reaped() {
     own_engine!();
+    let (_dir, mut engine, probe_at, _gates, ended) = park_unsettled_answered_probe("lingering");
+    let journal = engine.store.path().to_path_buf();
+    let run = engine.run_id.clone();
 
-    // 1. Unproven tree past `probe_ended`: hold stands, no answer, and reaping
-    //    writes no answer.
-    {
-        let (_dir, mut engine, _now, probe_at, _gates) = probing(Probed::Answer);
-        let journal = engine.store.path().to_path_buf();
-        let run = engine.run_id.clone();
-        let hold = brokkr_store::ProbeHold {
-            run_id: &run,
-            effect_id: "effect",
-            attempt_id: "lingering",
-            site: "",
-            rounds: 1,
-            provider: "claude",
-            route: "first",
-            deadline: probe_at,
-        };
-        engine.cooldown.hold = Some(engine.store.hold_probe(&hold, probe_at).unwrap());
-        let unresolved = Cleanup::Unresolved {
-            reason: Unsettled::Descendants { pids: vec![4242] },
-        };
-        let ended = engine.probe_ended(
-            ("effect", "work"),
-            &wait(),
-            report(None, unresolved, vec![json!({"step": "answer"})]),
-        );
-        assert!(matches!(ended, super::super::Probe::Parked(_)));
-        assert_eq!(unended_holds(&journal), 1);
-        assert_eq!(start_rows(&journal).len(), 1);
-        assert_eq!(answer_starts(&journal), Vec::<i64>::new());
+    assert!(matches!(ended, super::super::Probe::Parked(_)));
+    assert_eq!(unended_holds(&journal), 1);
+    assert_eq!(start_rows(&journal).len(), 1);
+    assert_eq!(answer_starts(&journal), Vec::<i64>::new());
 
-        engine
-            .store
-            .settle_probe_holds(&run, &["lingering".into()], probe_at)
-            .unwrap();
-        assert_eq!(unended_holds(&journal), 0);
-        assert_eq!(answer_starts(&journal), Vec::<i64>::new());
-    }
+    engine
+        .store
+        .settle_probe_holds(&run, &["lingering".into()], probe_at)
+        .unwrap();
+    assert_eq!(unended_holds(&journal), 0);
+    assert_eq!(answer_starts(&journal), Vec::<i64>::new());
+}
 
-    // 2. Driver answers and lingers through grace (`held_settlement.rs:160`
-    //    shape): while the driver process is still alive after answering, no
-    //    answer row exists yet.
-    {
-        let (dir, mut engine, _now, _probe_at, _gates) = probing(Probed::AnswerThenLinger);
-        let journal = engine.store.path().to_path_buf();
-        let answered = dir.path().join("work.answered");
-        let pid_file = dir.path().join("work.pid");
-        let watch = std::thread::spawn(move || {
-            written(&answered);
-            let pid = pid_in(&pid_file);
-            let mut observed = Vec::new();
-            while alive(pid) {
-                let state = (unended_holds(&journal), answer_starts(&journal).len());
-                if alive(pid) {
-                    observed.push(state);
-                }
-                std::thread::sleep(std::time::Duration::from_millis(20));
+/// A probe that answers and lingers through grace (`held_settlement.rs:160`
+/// shape) holds its route with no `'answer'` row while its driver process still
+/// lives; once the watchdog kills and reaps the tree (`Cleanup::Settled`),
+/// `probe_ended` sees `Settled` + `Probe::Answered`, ends the hold with one
+/// `'answer'` row referencing its `'start'`, and retries the effect.
+#[test]
+fn a_lingering_answered_probe_writes_its_answer_only_after_it_is_reaped() {
+    own_engine!();
+    let (dir, mut engine, _now, _probe_at, _gates) = probing(Probed::AnswerThenLinger);
+    let journal = engine.store.path().to_path_buf();
+    let watch_journal = journal.clone();
+    let answered = dir.path().join("work.answered");
+    let pid_file = dir.path().join("work.pid");
+    let watch = std::thread::spawn(move || {
+        written(&answered);
+        let pid = pid_in(&pid_file);
+        let mut observed = Vec::new();
+        while alive(pid) {
+            let state = (
+                unended_holds(&watch_journal),
+                answer_starts(&watch_journal).len(),
+            );
+            if alive(pid) {
+                observed.push(state);
             }
-            observed
-        });
-        engine.drive().unwrap();
-        let seen = watch.join().unwrap();
-        assert!(!seen.is_empty(), "never observed lingering answered probe");
-        assert!(
-            seen.iter()
-                .all(|&(holds, answers)| holds == 1 && answers == 0),
-            "answer row appeared while tree still lingered: {seen:?}"
-        );
-    }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        observed
+    });
+    engine.drive().unwrap();
+    let seen = watch.join().unwrap();
+    assert!(!seen.is_empty(), "never observed lingering answered probe");
+    assert!(
+        seen.iter()
+            .all(|&(holds, answers)| holds == 1 && answers == 0),
+        "answer row appeared while tree still lingered: {seen:?}"
+    );
+
+    let starts = start_rows(&journal);
+    assert_eq!(unended_holds(&journal), 0);
+    assert_eq!(starts.len(), 1);
+    assert_eq!(answer_starts(&journal), [starts[0].seq]);
+    assert_eq!(
+        logs(dir.path(), "work"),
+        ["attempt:refuse", "probe", "attempt:succeed"]
+    );
 }
 
 /// A crash between a probe's hold+start and its answer leaves an unanswered
 /// start row that clears nothing for either `Store::cooldowns_in_force` (the
-/// pass) or the claim.
+/// pass) or the claim: both return the exact pre-crash readings.
 #[test]
 fn a_crash_between_the_start_and_the_answer_clears_nothing() {
     own_engine!();
@@ -434,6 +428,15 @@ fn a_crash_between_the_start_and_the_answer_clears_nothing() {
     let peer = foldable_peer(dir.path());
     append_peer_cooldown(&journal, &peer, probe_at);
     let early = probe_at - Duration::seconds(1);
+
+    let before_in_force = engine.store.cooldowns_in_force(early).unwrap();
+    assert_eq!(
+        before_in_force.len(),
+        2,
+        "expected both the run's own row and the peer's row before the crash"
+    );
+    let before_legs = legs(&gates, early);
+    assert_both_cooling(&before_legs, "before crash");
 
     let done = dir.path().join("work.done");
     engine.cooldown.clock = acting_on_read(&now, move |_| {
@@ -455,12 +458,16 @@ fn a_crash_between_the_start_and_the_answer_clears_nothing() {
     assert_eq!(start_rows(&journal).len(), 1);
     assert_eq!(answer_starts(&journal), Vec::<i64>::new());
 
-    let in_force = engine.store.cooldowns_in_force(early).unwrap();
-    assert!(
-        !in_force.is_empty(),
-        "unanswered start cleared cool-down rows"
+    assert_eq!(
+        engine.store.cooldowns_in_force(early).unwrap(),
+        before_in_force,
+        "unanswered start changed the cool-down rows read at {early}"
     );
-    assert_both_cooling(&legs(&gates, early), "unanswered start");
+    assert_eq!(
+        legs(&gates, early),
+        before_legs,
+        "unanswered start changed the admission gates' reading at {early}"
+    );
 }
 
 /// An answered probe clears another run's cool-down row recorded before the
@@ -478,7 +485,7 @@ fn an_answered_probe_clears_the_rows_before_its_start_for_every_reader() {
     let early = probe_at - Duration::seconds(1);
 
     // Before the probe answers, both the pass and the claim hold the route at `early`.
-    assert!(!engine.store.cooldowns_in_force(early).unwrap().is_empty());
+    assert_eq!(engine.store.cooldowns_in_force(early).unwrap().len(), 2);
     assert_both_cooling(&legs(&gates, early), "before probe answered");
 
     engine.drive().unwrap();

@@ -687,8 +687,8 @@ fn a_probe_refusal_parks_when_its_declaration_journal_or_episode_cannot_read() {
     parked(&mut engine, "episode cannot be read");
 }
 
-/// An engine whose cool-down table is dropped while its probe runs: the
-/// probe end's own append and the post-probe re-read share this fixture.
+/// An engine whose cool-down table is dropped while its probe runs, used by
+/// the probe end's own append-refusal test.
 fn engine_losing_the_table_on_probe(probed: Probed) -> (tempfile::TempDir, Engine) {
     let (dir, mut engine, now) = seated!(&["refuse", "succeed"], probed, None, 2);
     engine.cooldown.host = Some(host(dir.path(), 30, 1000));
@@ -1465,11 +1465,8 @@ fn a_round_whose_wait_found_no_declaration_is_not_written() {
     }
 }
 
-/// The re-read after the probes and before the retry refuses by the store's
-/// words when the table is lost while the probe runs: no retry follows
-/// (finding 2).
 /// Drop `provider_cooldowns` once `marker` exists and the answered probe's
-/// hold+answer transaction has ended its hold, so the failure lands on the
+/// hold+answer transaction has ended its hold, so the table loss lands on the
 /// post-probe aggregate re-read rather than `answer_probe_hold`.
 pub(super) fn clock_dropping_table_after_answer(
     now: &Arc<Mutex<OffsetDateTime>>,
@@ -1487,6 +1484,9 @@ pub(super) fn clock_dropping_table_after_answer(
     })
 }
 
+/// The re-read after the probes and before the retry refuses by the store's
+/// words when the table is lost after the answered probe ends its hold: no
+/// retry follows (finding 2).
 #[test]
 fn a_store_refusal_at_the_post_probe_re_read_parks_by_name() {
     own_engine!();
