@@ -97,7 +97,7 @@ pub(super) fn journaled(
     feature: &str,
     repo: Option<PathBuf>,
     (world, entry): (Option<&World>, Option<&RunEntry>),
-    (claim, secrets_store): (Option<(Claim, Generation)>, Option<&Path>),
+    (claim, secrets_store): (Option<(Claim, Generation)>, Option<&str>),
 ) -> Result<Admitted, EngineError> {
     let mut admitted = door(bundle, feature, repo, world, entry)?;
     // The lock comes before the run's first append, so no second driver can
@@ -125,7 +125,7 @@ pub(super) fn dispatched(
     bundle: &Bundle,
     feature: &str,
     dispatch: DispatchEnvelopeV2,
-    secrets_store: Option<&Path>,
+    secrets_store: Option<&str>,
 ) -> Result<(String, RunLock), EngineError> {
     let run_id = dispatch.forge_run_id.clone();
     refuse_unbuilt(bundle)?;
@@ -235,7 +235,7 @@ impl super::Engine {
         feature: &str,
         repo: Option<PathBuf>,
         dispatch: DispatchEnvelopeV2,
-        secrets_store: Option<&Path>,
+        secrets_store: Option<&str>,
     ) -> Result<super::Engine, EngineError> {
         let (run_id, lock) = dispatched(&mut store, &bundle, feature, dispatch, secrets_store)?;
         let mut engine = super::shell(

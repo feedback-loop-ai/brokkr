@@ -34,6 +34,7 @@ pub enum SecretsPinError {
 pub(super) struct ResolvedLaunchStore {
     pub(super) chosen: SecretsStore,
     pub(super) kept: PathBuf,
+    pub(super) pin: String,
     pub(super) workspace: PathBuf,
 }
 
@@ -63,9 +64,14 @@ pub(super) fn resolve_kept_launch_store(
 ) -> Result<ResolvedLaunchStore, LaunchError> {
     let (chosen, workspace) = resolve_launch_store(request, state, host)?;
     let kept = kept_store_place(&chosen)?;
+    let pin = kept
+        .to_str()
+        .ok_or_else(|| crate::places::SecretsStoreError::NonUtf8 { path: kept.clone() })?
+        .to_string();
     Ok(ResolvedLaunchStore {
         chosen,
         kept,
+        pin,
         workspace,
     })
 }
@@ -99,11 +105,10 @@ pub(super) fn check_started_store(
         }
         return Ok(());
     };
-    let started = PathBuf::from(started);
-    if resolved.kept != started {
+    if resolved.pin != started {
         return Err(LaunchError::SecretsStoreChanged {
             run_id: run_id.to_string(),
-            started,
+            started: PathBuf::from(started),
             now: resolved.kept.clone(),
         });
     }

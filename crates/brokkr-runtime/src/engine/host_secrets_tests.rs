@@ -542,3 +542,43 @@ fn unreadable_workspace_parent_refuses_at_launch_and_never_binds_host() {
         "unexpected error: {err:?}"
     );
 }
+
+/// #1461 M1: a non-UTF-8 store path refuses at start with
+/// `SecretsStoreError::NonUtf8` before anything is pinned in the journal.
+#[test]
+fn non_utf8_store_path_refuses_at_start_before_pinning() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let h = Harness::new(&["API_KEY"]);
+    let bad_name = OsString::from_vec(b"store-\xff.env".to_vec());
+    let non_utf8 = h.dir.path().join(&bad_name);
+    let journal = h.dir.path().join("launch.db");
+
+    let err = match start_with_host(
+        h.launch_request(Some(non_utf8.clone())),
+        NewRun {
+            feature: "non-utf8-store".into(),
+            ..Default::default()
+        },
+        &mut |_| {},
+        Some(h.host_store()),
+    ) {
+        Err(err) => err,
+        Ok(_) => panic!("non-UTF-8 store path must refuse at start"),
+    };
+    let expected = h.dir.path().canonicalize().unwrap().join(&bad_name);
+    assert!(
+        matches!(
+            &err,
+            LaunchError::SecretsStore(crate::places::SecretsStoreError::NonUtf8 { path })
+                if *path == expected
+        ),
+        "unexpected error: {err:?}"
+    );
+    assert!(err.to_string().contains("not valid UTF-8"), "{err}");
+    assert!(
+        !journal.exists(),
+        "journal must not be opened or pinned when start refuses a non-UTF-8 store path"
+    );
+}

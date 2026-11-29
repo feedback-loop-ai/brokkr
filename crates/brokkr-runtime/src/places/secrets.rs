@@ -50,6 +50,13 @@ pub enum SecretsStoreError {
         path: PathBuf,
         file_type: &'static str,
     },
+    /// The resolved store path is not valid UTF-8 and cannot be pinned
+    /// losslessly in the JSON journal (#1461 M1).
+    #[error(
+        "secrets store '{}' is not valid UTF-8 and cannot be pinned losslessly in the journal",
+        path.display()
+    )]
+    NonUtf8 { path: PathBuf },
 }
 
 /// Why the secrets store a run or verb uses was chosen (decision 0012
