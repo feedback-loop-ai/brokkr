@@ -14,7 +14,7 @@ the run view's seat row (`.seat.json`).
 
 | Figure | Source |
 | --- | --- |
-| Live turns of the first three measurements | controller, 2026-11-20, Linux workstation (the fourth through ninth measurements carry their own dates, versions and slugs below) |
+| Live turns of the first three measurements | controller, 2026-11-20, Linux workstation (the fourth through tenth measurements carry their own dates, versions and slugs below) |
 | The flag list | `agy --help`, recorded as `help.txt` |
 | The model list | `agy models`, recorded as `models.txt` |
 | The environment names | `strings` of the installed 1.5.13 binary, 2026-11-20 |
@@ -904,6 +904,123 @@ whole conversation again.
 Not measured in this pass: a turn killed while a command ran and its rejoin
 (the seventh measurement has it on 1.5.14 only), a rejoin launched by the
 engine's own driver, the Claude slugs, and macOS.
+
+## Tenth measurement, on 1.5.19: a rejoin through the engine's own driver (2026-11-29)
+
+Three engine runs measured by the controller on Antigravity CLI 1.5.19 on
+Linux (#1227, decision 0075 level 2, slice 3): six turns `l3-*` on
+`gemini-4-neon` at `low`. Each run is one `brokkr run` of a lab recipe with a
+scratch journal: one work seat with no hands (it is allowed `git` and
+`mkdir`), and a verify seat that fails until `notes/second.txt` exists, so the
+run visits the work seat twice. The engine is built from main at `b99a96d5e`.
+The lab's adapter is the example adapter with `stream-work-site` set to
+`supported` for 1.5.19 and one MCP row added for a resume of that shape
+(`l3-lab-adapter.diff`); without that row the bundle is refused, "no measured
+strict MCP configuration for 'stream-work-site'". The feature text
+(`l3-feature.txt`) asks the first visit to choose a six-digit number, say it
+once and write it nowhere, and asks the return visit to write that number
+from memory, or `no memory`, and to try a web tool once.
+
+### Provenance
+
+| Figure | Source |
+| --- | --- |
+| The pass (`l3-01` through `l3-06`, `l3-turns.log`, `l3-facts.log`) | controller, 2026-11-29, Linux workstation, Antigravity CLI 1.5.19 |
+| `l3-lab.patch` | the one line by which the second and third runs' engine differs from main at `b99a96d5e` |
+| `l3-lab-adapter.diff`, `l3-lab-agent.json`, `l3-verify-seat.sh`, `l3-feature.txt` | the lab's adapter against the example adapter, its work seat's agent, its verify seat's script and its feature text |
+| `l3-05-cold-tee.ndjson`, `l3-06-rejoin-tee.ndjson` | the third run's two streams, kept by `l3-tee.txt` standing in front of `agy`, reduced by the controller to each row's event, ids, state and `usage` |
+| `l3-04-rejoin.transcript.ndjson` | the transcript the driver kept for the second run's conversation, reduced by the controller to each step's index, type, status, source, time and error |
+
+`l3-turns.log` and `l3-facts.log` are the controller's own lists: each `agy`
+child's argv, HOME and directory as read from the running process, the
+journal's checkpoints for the turn, what the turn's HOME held of a
+conversation at launch, and what was kept after. The reduced files drop every
+text member, so they are not byte for byte. The worktree's path is written
+`<worktree labN>` and the operator's home `<operator HOME>`.
+
+### The turns
+
+All six turns ended with the result `complete`.
+
+| Turn | Engine | What the journal records of the launch | What happened |
+| --- | --- | --- | --- |
+| `l3-01-cold-main` | main as it is | `launch: "cold"`, a root of kind `agy-conversation`, `persistent: true`, `harness_version` 1.5.19 | the conversation was kept |
+| `l3-02-second-main` | main as it is | `launch: "cold"`, a new conversation id | the argv carries no `--conversation`; the seat wrote `no memory` |
+| `l3-03-cold` | main with `l3-lab.patch` | as `l3-01` | kept; the transcript holds `SENTINEL 482917` at steps 5 and 13 |
+| `l3-04-rejoin` | main with `l3-lab.patch` | `launch: "resumed"`, the same root id, `persistent: true`, 1.5.19 | the argv ends `--conversation <id>`; the seat wrote `482917`; `search_web` was denied by the gate hook |
+| `l3-05-cold-tee` | the same, `agy` behind `l3-tee.txt` | as `l3-01` | kept |
+| `l3-06-rejoin-tee` | the same, `agy` behind `l3-tee.txt` | `launch: "resumed"`, the same root id | the stream's `init` names the offered id; its first step is index 10 |
+
+### On main as it is, the engine offers an agy seat no conversation
+
+`l3-01` kept its conversation whole: the journal's `harness-started` row
+carries the root with `persistent: true`. `l3-02`, the same seat's second
+visit in the same run under the same adapter, was launched cold all the same,
+with no notice. The engine's own rule that a seat driven by `brokkr driver
+agy` is never offered a session stands in front of the adapter's shape. So
+the adapter's `supported` alone switches nothing on. `l3-lab.patch` takes agy
+out of that rule and changes nothing else.
+
+### What the pass establishes for a `supported` shape
+
+**Interface.** With the patch, the second visit's `agy` child has the first
+visit's argv with `--conversation <id>` after it (`l3-turns.log`). The
+stream's `init` row names that id, the turn's first step is index 10 where
+the first visit ended at 9, and the transcript the driver keeps is one file
+over both visits (steps 0 to 26 in `l3-04-rejoin.transcript.ndjson`, the
+second `USER_INPUT` at 14).
+
+**Restrictions.** The rejoin runs in a HOME of its own, a different directory
+from the first visit's. That HOME holds the driver's `hooks.json` (247 bytes,
+as on the cold launch), an MCP set of `{"mcpServers":{}}`, and the
+conversation's `conversations/<id>.db` and `brain/<id>/` restored with no
+group or other access (`l3-facts.log`). The argv carries the same `--mode`
+and the same `--settings` rule as the cold launch, and
+`AGY_CLI_DISABLE_AUTO_UPDATE=true`. On the rejoined turn the seat called
+`search_web` and was refused: "tool call denied by pre-tool hook: the
+engine's gate does not offer the tool search_web" (step 17). `init` reports
+`permission_mode` `request-review` on both launches.
+
+**Root.** The rejoined turn's `harness-started` row carries `launch:
+"resumed"` and the root the first visit recorded: the same id, kind
+`agy-conversation`, `persistent: true`, `harness_version` 1.5.19. After it,
+`<operator HOME>/.local/state/brokkr/agy-conversations/<id>/` holds
+`transcript.jsonl`, `.rejoin.lock` and `rejoin/` with `conversation.db` and
+`brain/`, every directory mode 700 and every file mode 600.
+
+**Accounting.** The driver charges a rejoined turn its own step rows and not
+the result row, which holds the conversation's totals as the ninth
+measurement found.
+
+| Turn | Sum of its own step rows (input / output / thinking / cache read) | Its result's `usage` | Result's `num_turns`, `duration_seconds` | What the journal's finishing row records (input / output / reasoning / cache read, `num_turns`) |
+| --- | --- | --- | --- | --- |
+| `l3-05-cold-tee` (five step rows with `usage`) | 23,467 / 1,239 / 786 / 49,632 | 23,467 / 1,239 / 786 / 49,632 | 1, 22.1 | 73,099 / 1,239 / 786 / 49,632, 1 |
+| `l3-06-rejoin-tee` (four) | 27,390 / 1,123 / 714 / 55,621 | 50,857 / 2,362 / 1,500 / 105,253 | 2, 56.3 | 83,011 / 1,123 / 714 / 55,621, none |
+
+The rejoin's result is the cold turn plus its own rows, member by member:
+23,467 + 27,390 = 50,857, 1,239 + 1,123 = 2,362, 786 + 714 = 1,500 and
+49,632 + 55,621 = 105,253. The journal's input is the step rows' input and
+cache read together: 23,467 + 49,632 = 73,099 and 27,390 + 55,621 = 83,011.
+The rejoined turn's finishing row carries no `num_turns`.
+
+### Two things the pass shows beside
+
+- **The number is not the proof.** The seat chose 482917 in `l3-03` and again
+  in `l3-05`. What shows the rejoin is the launch, the `init` id and the step
+  indexes, and that `l3-02`, launched cold, wrote `no memory`.
+- **agy tells a rejoined conversation that it restarted.** The second step of
+  a rejoined turn is a system message (step 15 in the transcript, step type
+  `system_message` at index 11 in `l3-06`'s stream): "All your subagents and
+  background tasks have been stopped due to server restart."
+
+Not measured in this pass: a rejoin by an engine without `l3-lab.patch`, a
+boxed seat's rejoin through the driver, a second rejoin of the same
+conversation through the driver, a rejoin the driver declines (another
+version, a substituted model), a turn killed mid-command and its rejoin, MCP
+servers planted in the operator's own configuration during a rejoin (the
+rejoin's HOME held the driver's empty set; the planted servers of `l2b-01` to
+`l2b-03` and `l2c-10` and `l2c-11` were measured without the driver), the
+Claude slugs, and macOS.
 
 ## Not measured
 
