@@ -254,7 +254,10 @@ fn stopped_runs(dir: &Path, runs: &[&str]) -> (PathBuf, PathBuf) {
 fn resumed(dir: &Path, run: &str, no_view: bool, viewer: &Viewer) -> ExitCode {
     let (staged, db) = (dir.join("viewed-hands-free"), dir.join("forge.db"));
     let args = ResumeArgs {
-        delivery: bundled(staged),
+        delivery: crate::DeliveryArgs {
+            secrets_file: Some(dir.join("secrets.env")),
+            ..bundled(staged)
+        },
         run: run.into(),
         journal: at(&db),
         repo: Some(dir.to_path_buf()),

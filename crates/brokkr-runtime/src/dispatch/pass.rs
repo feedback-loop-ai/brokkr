@@ -266,7 +266,7 @@ where
 {
     let watch = Watch {
         observe: |_| {},
-        launch: crate::launch::start,
+        launch: crate::launch::start_with_host,
     };
     let Seams {
         stands,
@@ -361,6 +361,7 @@ where
     let shared = start::Shared {
         bound,
         host_path: &host_path,
+        host_secrets: host.file.with_file_name(crate::places::SECRETS),
         launch: watch.launch,
     };
     for judged in judged {

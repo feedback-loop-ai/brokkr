@@ -67,7 +67,7 @@ fn one_pass_pid(
 fn watching<O: FnMut(Stage)>(observe: O) -> Watch<O> {
     Watch {
         observe,
-        launch: crate::launch::start,
+        launch: crate::launch::start_with_host,
     }
 }
 
@@ -1422,6 +1422,7 @@ fn contended_start(
     _: crate::launch::LaunchRequest,
     _: crate::launch::NewRun,
     _: &mut dyn FnMut(&str),
+    _: Result<std::path::PathBuf, crate::admission::HostError>,
 ) -> Result<crate::Engine, LaunchError> {
     Err(LaunchError::Store(StoreError::Contended {
         operation: "start_run",
@@ -1436,6 +1437,7 @@ fn refused_under_a_held_lock(
     request: crate::launch::LaunchRequest,
     _: crate::launch::NewRun,
     _: &mut dyn FnMut(&str),
+    _: Result<std::path::PathBuf, crate::admission::HostError>,
 ) -> Result<crate::Engine, LaunchError> {
     let holder = lock_journal(&request.journal);
     std::thread::spawn(move || {

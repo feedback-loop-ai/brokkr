@@ -18,6 +18,7 @@
 
 use std::ffi::OsString;
 use std::num::NonZeroU32;
+use std::path::PathBuf;
 
 use brokkr_store::{
     Claim, Disposal, EntryId, Generation, QueueEntry, QueueRefusal, StartRefusal, Store, StoreError,
@@ -32,15 +33,21 @@ use crate::{Engine, EngineError};
 
 /// What starts a run from its rebuilt request: [`crate::launch::start`],
 /// or a test's fault in its place (a closure seam, decision 0071 ruling 2).
-pub(crate) type Launch =
-    fn(LaunchRequest, NewRun, &mut dyn FnMut(&str)) -> Result<Engine, LaunchError>;
+pub(crate) type Launch = fn(
+    LaunchRequest,
+    NewRun,
+    &mut dyn FnMut(&str),
+    Result<PathBuf, crate::admission::HostError>,
+) -> Result<Engine, LaunchError>;
 
 /// What every start of one pass shares: the journal's bound as the pass
-/// read it, the boundary tool's search path and the launch. A parameter
-/// object, as decision 0071 ruling 10 asks.
+/// read it, the boundary tool's search path, the host secrets store beside
+/// `host.json`, and the launch. A parameter object, as decision 0071 ruling
+/// 10 asks.
 pub(crate) struct Shared<'a> {
     pub(crate) bound: NonZeroU32,
     pub(crate) host_path: &'a OsString,
+    pub(crate) host_secrets: PathBuf,
     pub(crate) launch: Launch,
 }
 
@@ -161,7 +168,7 @@ where
         Err(error) => return dispose(store, claim, generation, bound, class(error)),
     };
     run.claim = Some((claim, generation));
-    let engine = match (shared.launch)(request, run, &mut silent) {
+    let engine = match (shared.launch)(request, run, &mut silent, Ok(shared.host_secrets.clone())) {
         Ok(engine) => engine,
         Err(error) => return dispose(store, claim, generation, bound, class(error)),
     };

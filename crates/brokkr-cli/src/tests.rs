@@ -1030,7 +1030,10 @@ fn run_dispatch_refuses_io_and_json_then_accepts_a_verified_envelope() {
         Cmd::Run(RunArgs {
             entry: Default::default(),
             launch: LaunchArgs {
-                delivery: bundled(bundle.to_path_buf()),
+                delivery: DeliveryArgs {
+                    secrets_file: Some(dir.path().join("secrets.env")),
+                    ..bundled(bundle.to_path_buf())
+                },
                 feature: "feature".into(),
                 realms: None,
                 db: Some(dir.path().join("dispatch.db")),
@@ -3001,7 +3004,10 @@ fn resume_concludes_an_accepted_but_unconcluded_operator_stop_and_exits_three() 
         run_in(
             &workspace(),
             cli(Cmd::Resume(ResumeArgs {
-                delivery: bundled(bundle_path.clone()),
+                delivery: DeliveryArgs {
+                    secrets_file: Some(dir.path().join("secrets.env")),
+                    ..bundled(bundle_path.clone())
+                },
                 run: run.into(),
                 journal: at(&db),
                 repo: Some(dir.path().to_path_buf()),
