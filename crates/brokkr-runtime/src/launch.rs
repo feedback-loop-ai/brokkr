@@ -479,12 +479,12 @@ pub fn rerun(
     request: LaunchRequest,
     run: &str,
     world: Option<World>,
+    host_secrets: Result<PathBuf, crate::admission::HostError>,
 ) -> Result<Engine, LaunchError> {
     let state = state_of(&request.workspace)?;
     let store = Store::open(&request.journal)?;
     let feature = source_feature(&store, run)?;
     let bundle = admit_new(&request, world.as_ref())?;
-    let host_secrets = crate::places::host_secrets_here();
     let resolved = secrets::resolve_kept_launch_store(&request, state.as_deref(), host_secrets)?;
     let mut engine = Engine::start_claimed(
         store,

@@ -163,11 +163,22 @@ fn a_recipe_that_is_not_installed_is_refused_at_every_entry_point_before_a_row_i
 
     let refusal = resume(uninstalled.clone(), &run).err().expect("refused");
     assert_eq!(refusal.to_string(), missing);
-    let refusal = rerun(uninstalled.clone(), &run, None)
-        .err()
-        .expect("refused");
+    let refusal = rerun(
+        uninstalled.clone(),
+        &run,
+        None,
+        Ok(dir.path().join("host/secrets.env")),
+    )
+    .err()
+    .expect("refused");
     assert_eq!(refusal.to_string(), missing);
-    let refusal = rerun(uninstalled.clone(), "gone", None).err();
+    let refusal = rerun(
+        uninstalled.clone(),
+        "gone",
+        None,
+        Ok(dir.path().join("host/secrets.env")),
+    )
+    .err();
     assert!(matches!(refusal, Some(LaunchError::SourceRun { ref run, .. }) if run == "gone"));
     let refusal = resume(uninstalled.clone(), "gone").err();
     assert!(
@@ -216,7 +227,14 @@ fn an_unboxable_bundle_is_refused_at_every_entry_point_before_a_row_is_written()
 
     let refusal = resume(unboxable.clone(), &run).err().expect("refused");
     assert_eq!(refusal.to_string(), missing);
-    let refusal = rerun(unboxable.clone(), &run, None).err().expect("refused");
+    let refusal = rerun(
+        unboxable.clone(),
+        &run,
+        None,
+        Ok(dir.path().join("host/secrets.env")),
+    )
+    .err()
+    .expect("refused");
     assert_eq!(refusal.to_string(), missing);
     assert_eq!(rows(&unboxable.journal), before);
 }
@@ -268,7 +286,14 @@ fn a_moved_crossing_is_refused_at_every_entry_point_before_a_row_is_written() {
     assert!(!elsewhere.journal.exists());
 
     let reloaded = World::inspect(dir.path(), None).unwrap();
-    let refusal = rerun(asked.clone(), &run, reloaded).err().expect("refused");
+    let refusal = rerun(
+        asked.clone(),
+        &run,
+        reloaded,
+        Ok(dir.path().join("host/secrets.env")),
+    )
+    .err()
+    .expect("refused");
     assert_eq!(refusal.to_string(), moved);
     let refusal = resume(asked.clone(), &run).err().expect("refused");
     assert_eq!(refusal.to_string(), moved);
@@ -432,7 +457,14 @@ fn a_rerun_of_a_run_the_journal_does_not_hold_names_it() {
     let dir = tempfile::tempdir().unwrap();
     let bundle = bundle_at(dir.path(), false);
     let asked = request(dir.path(), &bundle, dir.path(), dir.path());
-    let refusal = rerun(asked, "absent", None).err().expect("refused");
+    let refusal = rerun(
+        asked,
+        "absent",
+        None,
+        Ok(dir.path().join("host/secrets.env")),
+    )
+    .err()
+    .expect("refused");
     assert!(matches!(refusal, LaunchError::SourceRun { ref run, .. } if run == "absent"));
     assert!(refusal
         .to_string()
