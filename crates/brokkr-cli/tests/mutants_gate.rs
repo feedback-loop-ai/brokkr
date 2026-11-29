@@ -78,6 +78,17 @@ count="$(PATH="$STUB_PATH" wc "$@")" || exit
 printf '%8s\n' "$count"
 "#;
 
+/// Stands in for `rm`, failing when it is handed a run's directory, a
+/// `brokkr-mutants-` entry of `STUB_KEEP`, and passing every other call to
+/// the host's `rm`.
+const KEEPING_RM: &str = r#"#!/usr/bin/env bash
+for arg in "$@"; do
+  name="${arg##*/}"
+  [ -z "${STUB_KEEP:-}" ] || [ "${arg%/*}" != "$STUB_KEEP" ] || [ "${name#brokkr-mutants-}" = "$name" ] || exit 1
+done
+PATH="$STUB_PATH" exec rm "$@"
+"#;
+
 struct Gate {
     dir: tempfile::TempDir,
 }
@@ -87,7 +98,12 @@ impl Gate {
         let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         std::fs::create_dir_all(dir.path().join("bin")).unwrap();
         std::fs::create_dir_all(dir.path().join("allow")).unwrap();
-        for (name, body) in [("cargo", STUB), ("wc", PADDING_WC), ("git", RENDER_GIT)] {
+        for (name, body) in [
+            ("cargo", STUB),
+            ("wc", PADDING_WC),
+            ("git", RENDER_GIT),
+            ("rm", KEEPING_RM),
+        ] {
             let stub = dir.path().join("bin").join(name);
             std::fs::write(&stub, body).unwrap();
             let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
@@ -560,8 +576,9 @@ fn refused_inside(gate: &Gate, args: &[&str], parent: &Path, private: &str) {
     );
 }
 
+/// A leading `//` is refused like `/`.
 #[test]
-fn a_copy_parent_under_tmp_is_refused_before_calling_cargo() {
+fn a_copy_parent_under_tmp_is_refused_before_a_run_starts_though_a_listing_may() {
     let gate = Gate::new();
     let private = tempfile::tempdir_in("/tmp").unwrap();
     let alias = gate.path("copy-parent");
@@ -569,6 +586,7 @@ fn a_copy_parent_under_tmp_is_refused_before_calling_cargo() {
     for (parent, args) in [
         (private.path(), &["gate", "HEAD", "brokkr-core"][..]),
         (alias.as_path(), &["shard", "1"][..]),
+        (Path::new("//tmp"), &["shard", "1"][..]),
     ] {
         refused_inside(&gate, args, parent, "/tmp");
     }
@@ -605,13 +623,15 @@ fn the_private_list_names_the_hands_box_home() {
 
 /// This host has no box home, so the parent is refused as given, before it
 /// is resolved: resolving it would fail as a parent that cannot be opened.
+/// Written with a leading `//`, it is refused the same way.
 #[test]
 fn a_copy_parent_under_the_hands_box_home_is_refused_before_calling_cargo() {
-    let gate = Gate::new();
     let home = sandbox_home();
-    let parent = Path::new(&home).join("x");
-    refused_inside(&gate, &["shard", "1"], &parent, &home);
-    assert!(!gate.path("argv").exists(), "cargo was called");
+    for parent in [format!("{home}/x"), format!("/{home}/x")] {
+        let gate = Gate::new();
+        refused_inside(&gate, &["shard", "1"], Path::new(&parent), &home);
+        assert!(!gate.path("argv").exists(), "cargo was called for {parent}");
+    }
 }
 
 /// A diff with no mutant never needs the copy parent; a run does, and a
@@ -627,7 +647,10 @@ fn a_missing_copy_parent_fails_only_a_run() {
     );
     let stderr = text(&listed_none.stderr);
     assert_eq!(listed_none.status.code(), Some(0), "{stderr}");
-    assert!(text(&listed_none.stdout).contains("brokkr-core mutants in this diff: 0"));
+    assert_eq!(
+        text(&listed_none.stdout),
+        "### brokkr-core mutants in this diff: 0\n"
+    );
     let run = gate.run(&["shard", "1"], &[absent_parent]);
     assert_eq!(run.status.code(), Some(1));
     assert_eq!(
@@ -656,19 +679,51 @@ fn a_residue_a_test_leaves_unreadable_is_removed_and_keeps_the_status() {
         (&[("STUB_STATUS", "4")][..], 4),
     ] {
         let gate = Gate::new();
-        let mut env = env.to_vec();
-        env.push(("STUB_RESIDUE", "1"));
-        let output = gate.run(&["shard", "1"], &env);
-        let logged = std::fs::read_to_string(gate.path("tmpdirs")).unwrap();
-        let copy = PathBuf::from(logged.trim_end().split_once('\t').unwrap().1);
-        let left = copy.symlink_metadata().is_ok();
-        if left {
-            let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
-            std::fs::set_permissions(copy.join("residue"), mode).unwrap();
-        }
+        let (output, copy, left) = with_residue(&gate, env);
         let stderr = text(&output.stderr);
         assert_eq!(output.status.code(), Some(expected), "{env:?}: {stderr}");
         assert!(!left, "{env:?}: {copy:?} was left behind: {stderr}");
+    }
+}
+
+/// A shard run under `env` whose test leaves the residue: its output, the
+/// run's directory, and whether that was left behind. A left directory's
+/// residue is made removable, so the test's own tempdir drops.
+fn with_residue(gate: &Gate, env: &[(&str, &str)]) -> (Output, PathBuf, bool) {
+    let mut env = env.to_vec();
+    env.push(("STUB_RESIDUE", "1"));
+    let output = gate.run(&["shard", "1"], &env);
+    let logged = std::fs::read_to_string(gate.path("tmpdirs")).unwrap();
+    let copy = PathBuf::from(logged.trim_end().split_once('\t').unwrap().1);
+    let left = copy.symlink_metadata().is_ok();
+    if left {
+        let mode = std::os::unix::fs::PermissionsExt::from_mode(0o700);
+        std::fs::set_permissions(copy.join("residue"), mode).unwrap();
+    }
+    (output, copy, left)
+}
+
+/// When the run's directory cannot be removed, the script names it in one
+/// line and still exits with the status the run had: a measured 0 and a
+/// failure to measure.
+#[test]
+fn a_copy_that_cannot_be_removed_is_named_and_keeps_the_status() {
+    for (status, expected, before) in [("0", 0, ""), ("4", 4, "mutants: cargo mutants exited 4\n")]
+    {
+        let gate = Gate::new();
+        let parent = gate.dir.path().canonicalize().unwrap();
+        let keep = ("STUB_KEEP", parent.to_str().unwrap());
+        let (output, copy, left) = with_residue(&gate, &[("STUB_STATUS", status), keep]);
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(expected), "{status}: {stderr}");
+        assert_eq!(
+            stderr,
+            format!(
+                "{before}mutants: could not remove {}; it is left behind\n",
+                copy.display()
+            )
+        );
+        assert!(left, "{status}: {copy:?} was removed");
     }
 }
 

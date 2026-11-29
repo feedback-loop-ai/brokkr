@@ -71,10 +71,12 @@ private_dirs=(/tmp /runtime/home)
 # Refuse the path $1 when it lies in a private directory or in where one
 # resolves to; $2 is the parent as given, for the message.
 outside_private() {
-  local private root
+  local private root path="$1"
+  # bash keeps exactly two leading slashes, which POSIX leaves to the implementation.
+  while [ "${path#//}" != "$path" ]; do path="${path#/}"; done
   for private in "${private_dirs[@]}"; do
     root="$(cd -P -- "$private" 2> /dev/null && pwd -P)" || root="$private"
-    case "$1/" in
+    case "$path/" in
       "$private/"* | "${root%/}/"*)
         printf 'mutants: MUTANTS_TMP_PARENT %s is inside the hands box private directory %s\n' \
           "$2" "$private" >&2
