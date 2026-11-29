@@ -472,6 +472,7 @@ fn a_contended_link_leaves_the_entry_for_reconciliation_and_is_never_reclaimed()
         &claimed._dispatcher,
         &host(&dir.path().join("absent-host.json")),
         OsString::new(),
+        &crate::places::host_secrets(Some(dir.path().as_os_str().into()), None).unwrap(),
         Seams {
             stands: || Ok(()),
             claims: || true,
@@ -531,6 +532,7 @@ fn a_contended_spawn_row_is_left_for_reconciliation_and_never_reclaimed() {
         &claimed._dispatcher,
         &host(&dir.path().join("absent-host.json")),
         OsString::new(),
+        &crate::places::host_secrets(Some(dir.path().as_os_str().into()), None).unwrap(),
         crate::dispatch::pass::tests::support::quiet(),
     )
     .unwrap();

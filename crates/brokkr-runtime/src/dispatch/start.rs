@@ -18,7 +18,7 @@
 
 use std::ffi::OsString;
 use std::num::NonZeroU32;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use brokkr_store::{
     Claim, Disposal, EntryId, Generation, QueueEntry, QueueRefusal, StartRefusal, Store, StoreError,
@@ -47,7 +47,7 @@ pub(crate) type Launch = fn(
 pub(crate) struct Shared<'a> {
     pub(crate) bound: NonZeroU32,
     pub(crate) host_path: &'a OsString,
-    pub(crate) host_secrets: PathBuf,
+    pub(crate) host_secrets: &'a Path,
     pub(crate) launch: Launch,
 }
 
@@ -168,7 +168,12 @@ where
         Err(error) => return dispose(store, claim, generation, bound, class(error)),
     };
     run.claim = Some((claim, generation));
-    let engine = match (shared.launch)(request, run, &mut silent, Ok(shared.host_secrets.clone())) {
+    let engine = match (shared.launch)(
+        request,
+        run,
+        &mut silent,
+        Ok(shared.host_secrets.to_path_buf()),
+    ) {
         Ok(engine) => engine,
         Err(error) => return dispose(store, claim, generation, bound, class(error)),
     };
