@@ -270,6 +270,15 @@ impl Store {
     /// route another standing hold or an unexpired cool-down holds at `now`,
     /// as [`Store::cooldown`] reads it, refuses in the same transaction
     /// ([`QueueRefusal::ProbeHoldContended`]; fix round 0106b1r13, H2).
+    ///
+    /// After the contention check and the `probe_holds` insert, the same
+    /// transaction writes the probe's `provider_lift_probes` `'start'` row
+    /// (`probe = hold.attempt_id`, `lift = None`, `cleared_through_seq` from
+    /// the judged highest `provider_cooldowns.seq`) and returns both ids in
+    /// [`HeldProbe`] (decision 0106 ruling 3, slice 0106c2). Any start
+    /// refusal ([`QueueRefusal::ProbeAlreadyStarted`],
+    /// [`QueueRefusal::LiftUnstorable`], or a judged-schema refusal) rolls
+    /// the hold back so neither row commits.
     pub fn hold_probe(
         &mut self,
         hold: &ProbeHold<'_>,

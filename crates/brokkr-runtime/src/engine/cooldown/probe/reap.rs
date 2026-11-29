@@ -61,10 +61,13 @@ impl Engine {
     }
 
     /// End the answered probe's hold and write its `'answer'` row in one
-    /// `Immediate` transaction (decision 0106 ruling 3, slice 0106c2). Every
-    /// spawned probe took a hold in [`Engine::admit_probe`] before it ran
-    /// (bound by `an_answered_probe_writes_one_start_and_one_answer` and
-    /// `a_probe_kept_from_its_route_writes_neither`).
+    /// `Immediate` transaction (decision 0106 ruling 3, slice 0106c2). The
+    /// `None` guard is omitted because [`Engine::admit_probe`] returns before
+    /// spawning whenever `hold_the_route` fails (bound by
+    /// `a_hold_the_store_refuses_parks_before_any_probe` and
+    /// `a_probe_kept_from_its_route_writes_neither`), so no probe reaches
+    /// `answer_own_hold` without `cooldown.hold` set (bound by
+    /// `an_answered_probe_writes_one_start_and_one_answer`).
     fn answer_own_hold(&mut self, provider: &str, route: &str) -> Option<Park> {
         let held = self
             .cooldown
