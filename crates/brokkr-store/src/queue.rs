@@ -34,6 +34,7 @@ mod driven;
 mod entry;
 mod holder;
 mod judged;
+use judged::Backend;
 mod lift;
 mod refusal;
 mod schema_refusal;
@@ -44,7 +45,7 @@ use beside::{beside_once, Beside};
 pub use claim::{claim_stands, Claim, ClaimFacts, Claiming, Disposal, Generation, StartRefusal};
 use cooldown::in_force;
 pub(crate) use cooldown::{
-    active_in_force as cooldowns_in_force_conn, insert as insert_cooldowns,
+    active_in_force as cooldowns_in_force_coordination, insert as insert_cooldowns,
     insert_idempotent as insert_cooldowns_idempotent, time_of as cooldown_time_of,
     until_second as cooldown_until_second,
 };
@@ -56,7 +57,6 @@ pub use cooldown::{
 use entry::UnknownWord;
 use entry::{read_word, Standing};
 pub use entry::{EntryState, Latch, NewEntry, NotAWait, QueueCommand, WaitOn};
-pub(crate) use judged::Backend;
 pub use lift::{
     LiftGrant, LiftId, NewLiftGrant, ProbeAnswerId, ProbeStart, ProbeStartId, StartedProbe,
 };

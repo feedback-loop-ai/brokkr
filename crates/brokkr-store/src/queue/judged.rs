@@ -31,8 +31,8 @@ use time::OffsetDateTime;
 
 mod backend;
 mod checks;
-pub(crate) use backend::Backend;
 use backend::BackendKind;
+pub(in crate::queue) use backend::{Backend, BoundBackend};
 use checks::{
     COOLDOWN_CHECKS_V4, COOLDOWN_CHECKS_V7, COOLDOWN_NOT_NULLS, LIFT_CHECKS, LIFT_NOT_NULLS,
     PROBE_CHECKS, PROBE_NOT_NULLS,
@@ -276,10 +276,10 @@ pub(super) fn holds_lifts(stored: Stored) -> bool {
 /// same statement and snapshot.
 fn cooldown_candidates_plan(
     stored: Stored,
-    backend: Backend,
+    kind: BackendKind,
 ) -> (&'static str, &'static [TableConstraint]) {
     let schemas = canonical();
-    match (backend.kind(), holds_v7(stored)) {
+    match (kind, holds_v7(stored)) {
         (BackendKind::Journal, true) => {
             (&schemas.cooldown_v7_sql, &schemas.cooldown_v7_constraints)
         }
@@ -299,7 +299,7 @@ fn cooldown_candidates_plan(
 
 #[cfg(test)]
 pub(super) fn cooldown_candidates_sql(stored: Stored) -> &'static str {
-    cooldown_candidates_plan(stored, Backend::JOURNAL).0
+    cooldown_candidates_plan(stored, BackendKind::Journal).0
 }
 
 /// The single `SELECT` that reads `provider_lift_probes` in `seq` order along
@@ -388,11 +388,10 @@ fn read_table_objects(conn: &Connection, table: &str) -> Result<Vec<SchemaObject
 }
 
 fn read_all_judged_objects(
-    conn: &Connection,
+    target: BoundBackend<'_>,
     stored: Stored,
-    backend: Backend,
 ) -> Result<BTreeMap<String, Vec<SchemaObject>>, StoreError> {
-    let sql = match (backend.kind(), holds_lifts(stored)) {
+    let sql = match (target.kind(), holds_lifts(stored)) {
         (BackendKind::Journal, true) => {
             "SELECT lower(tbl_name), type, name, sql
              FROM sqlite_schema
@@ -408,7 +407,7 @@ fn read_all_judged_objects(
              ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name"
         }
     };
-    let mut stmt = conn.prepare(sql)?;
+    let mut stmt = target.conn().prepare(sql)?;
     let rows = stmt.query_map([], |row| {
         Ok((
             read_text(row, 0).unwrap_or_default(),
@@ -479,8 +478,15 @@ pub(super) fn judge_schema(
     stored: Stored,
     backend: Backend,
 ) -> Result<(), StoreError> {
+    judge_schema_bound(BoundBackend::journal(conn, backend), stored)
+}
+
+pub(super) fn judge_schema_bound(
+    target: BoundBackend<'_>,
+    stored: Stored,
+) -> Result<(), StoreError> {
     let schemas = canonical();
-    let actual = read_all_judged_objects(conn, stored, backend)?;
+    let actual = read_all_judged_objects(target, stored)?;
     let expected_cooldowns = if holds_v7(stored) {
         &schemas.cooldowns_v7
     } else {
@@ -492,7 +498,7 @@ pub(super) fn judge_schema(
         actual.get(COOLDOWN_TABLE).map_or(empty, Vec::as_slice),
         expected_cooldowns,
     )?;
-    match (backend.kind(), holds_lifts(stored)) {
+    match (target.kind(), holds_lifts(stored)) {
         (BackendKind::Journal, true) => {
             compare_table_schema(
                 LIFT_TABLE,
@@ -729,13 +735,12 @@ pub(crate) fn judged_max_cooldown_seq(conn: &Connection) -> Result<i64, StoreErr
 /// NOT NULL, DDL CHECK and (on the journal backend) foreign key constraints in
 /// the same statement and decoding each row with its `seq`.
 pub(super) fn read_cooldown_candidates(
-    conn: &Connection,
+    target: BoundBackend<'_>,
     now: i64,
     stored: Stored,
-    backend: Backend,
 ) -> Result<Vec<(i64, Cooldown)>, StoreError> {
-    let (sql, constraints) = cooldown_candidates_plan(stored, backend);
-    let mut statement = conn.prepare(sql)?;
+    let (sql, constraints) = cooldown_candidates_plan(stored, target.kind());
+    let mut statement = target.conn().prepare(sql)?;
     let rows = statement.query_map([now], |row| Ok(decode_cooldown_at(row, 0, constraints)))?;
     let mut out = Vec::new();
     for row in rows {
@@ -751,15 +756,14 @@ pub(super) fn read_cooldown_candidates(
 /// coordination store (`queue.db`) never reads the lift tables so nothing
 /// clears a cool-down in split mode (decision 0106 addendum, 2026-11-29).
 pub(super) fn clear_candidates(
-    conn: &Connection,
+    target: BoundBackend<'_>,
     candidates: Vec<(i64, Cooldown)>,
     stored: Stored,
-    backend: Backend,
 ) -> Result<Vec<Cooldown>, StoreError> {
-    match (backend.kind(), holds_lifts(stored)) {
+    match (target.kind(), holds_lifts(stored)) {
         (BackendKind::Journal, true) => {
-            judge_lift_constraints(conn)?;
-            let cutoffs = decode_probe_cutoffs(conn)?;
+            judge_lift_constraints(target.conn())?;
+            let cutoffs = decode_probe_cutoffs(target.conn())?;
             Ok(apply_cutoffs(candidates, &cutoffs))
         }
         (BackendKind::Journal, false) | (BackendKind::Coordination, _) => {

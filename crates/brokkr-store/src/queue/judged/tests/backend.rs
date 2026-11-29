@@ -16,11 +16,11 @@ use time::OffsetDateTime;
 use super::support::{queue_refusal, with_pragmas};
 use super::{append_cooling, at, planted_run};
 use crate::ports::{CoordinationStore, SqliteCoordinationStore};
-use crate::queue::judged::{canonical, read_table_objects, Backend};
+use crate::queue::judged::{canonical, read_table_objects};
 use crate::queue::lift::{LIFT_PROBE_TABLE, LIFT_TABLE};
 use crate::queue::storage::{COOLDOWN_TABLE, MIGRATION_QUEUE_V4};
 use crate::queue::{
-    cooldowns_in_force_conn, ForeignKeyParent, QueueRefusal, SchemaCheck, SchemaDriftKind,
+    cooldowns_in_force_coordination, ForeignKeyParent, QueueRefusal, SchemaCheck, SchemaDriftKind,
     SchemaObjectKind, TableConstraint, TableConstraintViolation,
 };
 use crate::{NewLiftGrant, ProbeStart, Store, StoreError};
@@ -426,42 +426,38 @@ fn monolith_with_dropped_runs_table_refuses_and_never_degrades_to_coordination()
 #[test]
 fn coordination_backend_judges_v4_cooldowns_without_journal_fks() {
     let dir = tempfile::tempdir().unwrap();
-    let witness = SqliteCoordinationStore::open(dir.path().join("witness.db")).unwrap();
-    let conn = Connection::open_in_memory().unwrap();
-    conn.pragma_update(None, "foreign_keys", "OFF").unwrap();
-    conn.execute_batch(
-        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
-         INSERT INTO meta (key, value) VALUES ('queue_schema', '4');",
+    let (coord, raw) = open_coord(&dir, "v4-queue.db");
+    raw.execute_batch(
+        "DROP TABLE provider_cooldowns;
+         UPDATE meta SET value = '4' WHERE key = 'queue_schema';",
     )
     .unwrap();
-    conn.execute_batch(MIGRATION_QUEUE_V4).unwrap();
+    raw.execute_batch(MIGRATION_QUEUE_V4).unwrap();
 
     let now_s = at(0).unix_timestamp();
     let read_at = OffsetDateTime::from_unix_timestamp(now_s + 60).unwrap();
-    insert_valid_cooldown(&conn, 1, "orphan-v4", 1, now_s);
+    insert_valid_cooldown(&raw, 1, "orphan-v4", 1, now_s);
 
-    let rows =
-        cooldowns_in_force_conn(&conn, read_at, Backend::for_coordination(&witness)).unwrap();
+    let rows = cooldowns_in_force_coordination(&coord, read_at).unwrap();
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].provider, "claude");
 
-    conn.pragma_update(None, "ignore_check_constraints", "ON")
+    with_pragmas(&raw, false, true, |c| {
+        c.execute(
+            "INSERT INTO provider_cooldowns
+                (seq, run_id, event_seq, site, provider, route, until_at, reason,
+                 retry_after_seconds, rounds, recorded_at)
+             VALUES (2, 'orphan-v4', 2, '', 'claude', 'second', ?1, '', NULL, 1, ?2)",
+            params![now_s + 3600, now_s],
+        )
         .unwrap();
-    conn.execute(
-        "INSERT INTO provider_cooldowns
-            (seq, run_id, event_seq, site, provider, route, until_at, reason,
-             retry_after_seconds, rounds, recorded_at)
-         VALUES (2, 'orphan-v4', 2, '', 'claude', 'second', ?1, '', NULL, 1, ?2)",
-        params![now_s + 3600, now_s],
-    )
-    .unwrap();
-    assert!(matches!(
-        cooldowns_in_force_conn(&conn, read_at, Backend::for_coordination(&witness)),
-        Err(StoreError::Queue(QueueRefusal::TableConstraint(ref v)))
-            if **v == TableConstraintViolation {
-                table: COOLDOWN_TABLE,
-                constraint: TableConstraint::Check(SchemaCheck::ReasonNamed),
-                seq: Some(2),
-            }
-    ));
+    });
+    assert_eq!(
+        queue_refusal(cooldowns_in_force_coordination(&coord, read_at)),
+        QueueRefusal::TableConstraint(Box::new(TableConstraintViolation {
+            table: COOLDOWN_TABLE,
+            constraint: TableConstraint::Check(SchemaCheck::ReasonNamed),
+            seq: Some(2),
+        }))
+    );
 }

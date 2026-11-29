@@ -20,7 +20,7 @@ use time::OffsetDateTime;
 
 mod write;
 
-use super::judged::{self, read_text, read_time, Backend};
+use super::judged::{self, read_text, read_time, Backend, BoundBackend};
 use super::storage::{cool_downs_held, cool_downs_stored, cool_downs_writable, Stored};
 use super::QueueRefusal;
 use crate::{patiently, Store, StoreError};
@@ -274,16 +274,17 @@ fn insert_row(
     Ok(())
 }
 
-/// Every cool-down row in force at `now` on `conn` for `backend`, checking the
-/// queue version in one read snapshot.
+/// Every cool-down row in force at `now` on `store`, checking the queue version
+/// in one read snapshot under coordination duties. Taking `store` directly
+/// binds the read to `store`'s own connection.
 pub(crate) fn active_in_force(
-    conn: &Connection,
+    store: &crate::ports::SqliteCoordinationStore,
     now: OffsetDateTime,
-    backend: Backend,
 ) -> Result<Vec<Cooldown>, StoreError> {
-    crate::snapshot::read_snapshot_on(conn, || {
-        if let Some(stored) = cool_downs_stored(conn)? {
-            in_force(conn, now.unix_timestamp(), stored, backend)
+    let target = BoundBackend::coordination(store);
+    crate::snapshot::read_snapshot_on(target.conn(), || {
+        if let Some(stored) = cool_downs_stored(target.conn())? {
+            in_force_bound(target, now.unix_timestamp(), stored)
         } else {
             Ok(Vec::new())
         }
@@ -343,14 +344,22 @@ pub(super) fn in_force(
     stored: Stored,
     backend: Backend,
 ) -> Result<Vec<Cooldown>, StoreError> {
-    judged::judge_schema(conn, stored, backend)?;
-    let candidates = judged::read_cooldown_candidates(conn, now, stored, backend)?;
+    in_force_bound(BoundBackend::journal(conn, backend), now, stored)
+}
+
+fn in_force_bound(
+    target: BoundBackend<'_>,
+    now: i64,
+    stored: Stored,
+) -> Result<Vec<Cooldown>, StoreError> {
+    judged::judge_schema_bound(target, stored)?;
+    let candidates = judged::read_cooldown_candidates(target, now, stored)?;
     let holds = if judged::holds_v7(stored) {
-        hold::standing(conn)?
+        hold::standing(target.conn())?
     } else {
         Vec::new()
     };
-    let mut rows = judged::clear_candidates(conn, candidates, stored, backend)?;
+    let mut rows = judged::clear_candidates(target, candidates, stored)?;
     rows.extend(holds);
     Ok(rows)
 }
