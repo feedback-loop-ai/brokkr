@@ -42,6 +42,49 @@ impl HostSecretsFixture {
         self.repo.join(".brokkr/state/secrets.env")
     }
 
+    fn git_workspace(&self) -> (PathBuf, PathBuf) {
+        let lib = self.dir.path().join("lib");
+        let workdir = self.dir.path().join("work");
+        std::fs::create_dir_all(&lib).unwrap();
+        std::fs::create_dir_all(&workdir).unwrap();
+        init_git_repo(&workdir);
+        (lib, workdir)
+    }
+
+    fn run_feature(
+        &self,
+        lib: &Path,
+        bundle: &Path,
+        db: &Path,
+        workdir: &Path,
+        feature: &str,
+    ) -> Output {
+        self.run_in(
+            lib,
+            &[
+                "run",
+                "--bundle",
+                bundle.to_str().unwrap(),
+                "--feature",
+                feature,
+                "--db",
+                db.to_str().unwrap(),
+                "--repo",
+                workdir.to_str().unwrap(),
+                "--no-view",
+            ],
+        )
+    }
+
+    fn parse_run_started(stderr: &str) -> String {
+        stderr
+            .lines()
+            .find_map(|l| l.strip_prefix("run started: "))
+            .expect("run started line")
+            .trim()
+            .to_string()
+    }
+
     fn run_in(&self, cwd: &Path, args: &[&str]) -> Output {
         crate::built::brokkr(args)
             .current_dir(cwd)
@@ -151,6 +194,27 @@ fn init_git_repo(dir: &Path) {
     git(&["commit", "-q", "-m", "init"]);
 }
 
+fn write_two_phase_policy(bundle: &Path) {
+    let rule = |id, from, result, next, reason| json!({"id": id, "from": from, "result": result, "next": next, "reason": reason});
+    let rules = [
+        rule("W-OK", "work", "complete", "review", "built"),
+        rule("R-OK", "review", "clean", "done", "clean"),
+    ];
+    let policy = json!({
+        "schema": "forge.phase-machine/v1",
+        "initial": "work",
+        "terminal": ["done"],
+        "shippable_from": ["review"],
+        "phases": ["work", "review", "done"],
+        "rules": rules,
+    });
+    std::fs::write(
+        bundle.join("policy.json"),
+        serde_json::to_vec(&policy).unwrap(),
+    )
+    .unwrap();
+}
+
 fn write_exec_bundle(dir: &Path, script_body: &str, secrets: &[&str]) -> (PathBuf, PathBuf) {
     let bundle = dir.join("bundle");
     let adapters = dir.join("adapters");
@@ -158,23 +222,8 @@ fn write_exec_bundle(dir: &Path, script_body: &str, secrets: &[&str]) -> (PathBu
     std::fs::create_dir_all(&adapters).unwrap();
     let exec_adapter = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/exec.json");
     std::fs::copy(exec_adapter, adapters.join("exec.json")).unwrap();
+    write_two_phase_policy(&bundle);
     std::fs::write(bundle.join("roles/role.md"), "# role\n").unwrap();
-    let policy = json!({
-        "schema": "forge.phase-machine/v1",
-        "phases": ["work", "review", "done"],
-        "initial": "work",
-        "terminal": ["done"],
-        "shippable_from": ["review"],
-        "rules": [
-            {"id": "W-OK", "from": "work", "result": "complete", "next": "review", "reason": "built"},
-            {"id": "R-OK", "from": "review", "result": "clean", "next": "done", "reason": "clean"}
-        ]
-    });
-    std::fs::write(
-        bundle.join("policy.json"),
-        serde_json::to_vec(&policy).unwrap(),
-    )
-    .unwrap();
     let script = dir.join("seat.sh");
     std::fs::write(&script, script_body).unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -413,11 +462,7 @@ fn host_store_wider_than_0600_is_refused_naming_its_path() {
 #[test]
 fn host_store_journal_invariant_masks_all_listed_encodings() {
     let fx = HostSecretsFixture::new();
-    let lib = fx.dir.path().join("lib");
-    let workdir = fx.dir.path().join("work");
-    std::fs::create_dir_all(&lib).unwrap();
-    std::fs::create_dir_all(&workdir).unwrap();
-    init_git_repo(&workdir);
+    let (lib, workdir) = fx.git_workspace();
 
     fx.run_ok(
         &["system", "secrets", "set", "API_TOKEN", "--host"],
@@ -441,21 +486,7 @@ mkdir -p "$(dirname "$result_path")"
 printf '{"result":"complete","notes":"argv=%s env=%s leaks=%s"}\n' "$1" "$API_TOKEN" "$(tr '\n' ' ' < needles.txt)" > "$result_path"
 "#;
     let (bundle, db) = write_exec_bundle(&lib, script, &["API_TOKEN"]);
-    let out = fx.run_in(
-        &lib,
-        &[
-            "run",
-            "--bundle",
-            bundle.to_str().unwrap(),
-            "--feature",
-            "host-store-0012-proof",
-            "--db",
-            db.to_str().unwrap(),
-            "--repo",
-            workdir.to_str().unwrap(),
-            "--no-view",
-        ],
-    );
+    let out = fx.run_feature(&lib, &bundle, &db, &workdir, "host-store-0012-proof");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
         out.status.success(),
@@ -463,12 +494,7 @@ printf '{"result":"complete","notes":"argv=%s env=%s leaks=%s"}\n' "$1" "$API_TO
         out.status.code(),
         String::from_utf8_lossy(&out.stdout)
     );
-    let run_id = stderr
-        .lines()
-        .find_map(|l| l.strip_prefix("run started: "))
-        .expect("run started line")
-        .trim()
-        .to_string();
+    let run_id = HostSecretsFixture::parse_run_started(&stderr);
 
     let journal = fx.export_journal(&lib, &db, &run_id);
     for (label, encode) in brokkr_protocol::secret::NEEDLE_ENCODINGS {
@@ -502,11 +528,7 @@ printf '{"result":"complete","notes":"argv=%s env=%s leaks=%s"}\n' "$1" "$API_TO
 #[test]
 fn cli_resume_refuses_when_host_store_is_created_between_start_and_resume() {
     let fx = HostSecretsFixture::new();
-    let lib = fx.dir.path().join("lib");
-    let workdir = fx.dir.path().join("work");
-    std::fs::create_dir_all(&lib).unwrap();
-    std::fs::create_dir_all(&workdir).unwrap();
-    init_git_repo(&workdir);
+    let (lib, workdir) = fx.git_workspace();
 
     let script = "#!/bin/sh\nexit 1\n";
     let (bundle, db) = write_exec_bundle(&lib, script, &[]);
@@ -521,29 +543,10 @@ fn cli_resume_refuses_when_host_store_is_created_between_start_and_resume() {
     ]));
     std::fs::write(&bundle_json, serde_json::to_vec(&cfg).unwrap()).unwrap();
 
-    let out = fx.run_in(
-        &lib,
-        &[
-            "run",
-            "--bundle",
-            bundle.to_str().unwrap(),
-            "--feature",
-            "resume-refusal-proof",
-            "--db",
-            db.to_str().unwrap(),
-            "--repo",
-            workdir.to_str().unwrap(),
-            "--no-view",
-        ],
-    );
+    let out = fx.run_feature(&lib, &bundle, &db, &workdir, "resume-refusal-proof");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "expected park (2): {stderr}");
-    let run_id = stderr
-        .lines()
-        .find_map(|l| l.strip_prefix("run started: "))
-        .expect("run started line")
-        .trim()
-        .to_string();
+    let run_id = HostSecretsFixture::parse_run_started(&stderr);
 
     fx.run_ok(
         &["system", "secrets", "set", "API_TOKEN", "--host"],

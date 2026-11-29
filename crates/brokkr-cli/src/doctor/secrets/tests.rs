@@ -5,37 +5,13 @@ use std::collections::BTreeSet;
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use brokkr_runtime::places::{SecretsStore, SecretsStoreSource};
-use serde_json::json;
-
 use super::*;
 use crate::folder::DoctorDefaults;
+use brokkr_runtime::places::{SecretsStore, SecretsStoreSource};
 
 fn write_adapters(dir: &Path) -> std::path::PathBuf {
     let adapters = dir.join("adapters");
-    std::fs::create_dir_all(&adapters).unwrap();
-    let provider = json!({
-        "provider": "many",
-        "efforts": [],
-        "effort_flag": "unsupported",
-        "binary": "many-cli",
-        "driver": ["many-cli"],
-        "egress": "uncontracted",
-        "routes": {"nearby": "local", "partner": "local"},
-        "credentials": {
-            "nearby": "NEARBY_API_KEY",
-            "partner": "PARTNER_API_KEY",
-        },
-        "models": {"near": "nearby/small-1"},
-        "model_flag": "-m",
-        "tool_permissions": "unsupported",
-        "mcp": "unsupported",
-    });
-    std::fs::write(
-        adapters.join("many.json"),
-        serde_json::to_vec_pretty(&provider).unwrap(),
-    )
-    .unwrap();
+    crate::doctor::tests::two_credentialled_routes(&adapters);
     adapters
 }
 
@@ -66,89 +42,38 @@ fn doctor_reports_chosen_secrets_store_for_all_four_sources() {
     let workspace = root.join(".brokkr/state/secrets.env");
     let flag = root.join("explicit.env");
 
+    let assert_source = |flag_arg: Option<std::path::PathBuf>,
+                         expected_source: SecretsStoreSource,
+                         expected_path: &Path,
+                         label: &str| {
+        let defaults = DoctorDefaults::of_in(root.clone(), flag_arg, Ok(host.clone()));
+        let store = defaults.secrets.as_ref().unwrap();
+        assert_eq!(store.source, expected_source);
+        let rendered = render_report(&adapters, store, Seats::NoBundleGiven, |_| false);
+        assert!(
+            rendered.contains(&format!(
+                "ok       secrets store: {} ({label})",
+                expected_path.display()
+            )),
+            "{rendered}"
+        );
+    };
+
     // 1. Default: neither store exists.
-    let defaults = DoctorDefaults::of_in(root.clone(), None, Ok(host.clone()));
-    assert_eq!(
-        defaults.secrets.as_ref().unwrap().source,
-        SecretsStoreSource::Default
-    );
-    let rendered = render_report(
-        &adapters,
-        defaults.secrets.as_ref().unwrap(),
-        Seats::NoBundleGiven,
-        |_| false,
-    );
-    assert!(
-        rendered.contains(&format!(
-            "ok       secrets store: {} (default)",
-            workspace.display()
-        )),
-        "{rendered}"
-    );
+    assert_source(None, SecretsStoreSource::Default, &workspace, "default");
 
     // 2. Host: host store exists, workspace does not.
     std::fs::create_dir_all(host.parent().unwrap()).unwrap();
     brokkr_protocol::secret::store_set(&host, "NEARBY_API_KEY", "fake-1461-value").unwrap();
-    let defaults = DoctorDefaults::of_in(root.clone(), None, Ok(host.clone()));
-    assert_eq!(
-        defaults.secrets.as_ref().unwrap().source,
-        SecretsStoreSource::Host
-    );
-    let rendered = render_report(
-        &adapters,
-        defaults.secrets.as_ref().unwrap(),
-        Seats::NoBundleGiven,
-        |_| false,
-    );
-    assert!(
-        rendered.contains(&format!(
-            "ok       secrets store: {} (host)",
-            host.display()
-        )),
-        "{rendered}"
-    );
+    assert_source(None, SecretsStoreSource::Host, &host, "host");
 
     // 3. Workspace: workspace store exists too -> wins whole over host.
     brokkr_protocol::secret::store_set(&workspace, "PARTNER_API_KEY", "fake-1461-value").unwrap();
-    let defaults = DoctorDefaults::of_in(root.clone(), None, Ok(host.clone()));
-    assert_eq!(
-        defaults.secrets.as_ref().unwrap().source,
-        SecretsStoreSource::Workspace
-    );
-    let rendered = render_report(
-        &adapters,
-        defaults.secrets.as_ref().unwrap(),
-        Seats::NoBundleGiven,
-        |_| false,
-    );
-    assert!(
-        rendered.contains(&format!(
-            "ok       secrets store: {} (workspace)",
-            workspace.display()
-        )),
-        "{rendered}"
-    );
+    assert_source(None, SecretsStoreSource::Workspace, &workspace, "workspace");
 
     // 4. Flag: --secrets-file wins over both.
     brokkr_protocol::secret::store_set(&flag, "NEARBY_API_KEY", "fake-1461-value").unwrap();
-    let defaults = DoctorDefaults::of_in(root.clone(), Some(flag.clone()), Ok(host));
-    assert_eq!(
-        defaults.secrets.as_ref().unwrap().source,
-        SecretsStoreSource::Flag
-    );
-    let rendered = render_report(
-        &adapters,
-        defaults.secrets.as_ref().unwrap(),
-        Seats::NoBundleGiven,
-        |_| false,
-    );
-    assert!(
-        rendered.contains(&format!(
-            "ok       secrets store: {} (flag)",
-            flag.display()
-        )),
-        "{rendered}"
-    );
+    assert_source(Some(flag.clone()), SecretsStoreSource::Flag, &flag, "flag");
 }
 
 /// Per route, doctor says whether the store and a declaring seat bind the
@@ -156,15 +81,8 @@ fn doctor_reports_chosen_secrets_store_for_all_four_sources() {
 /// environment supplies it, keeping the ambient warning intact.
 #[test]
 fn doctor_reports_per_route_binding_and_ambient_status() {
-    let dir = tempfile::tempdir().unwrap();
-    let adapters = write_adapters(dir.path());
-    let host = dir.path().join("brokkr/secrets.env");
-    std::fs::create_dir_all(host.parent().unwrap()).unwrap();
-    brokkr_protocol::secret::store_set(&host, "NEARBY_API_KEY", "fake-1461-value").unwrap();
-    let store = SecretsStore {
-        path: host.clone(),
-        source: SecretsStoreSource::Host,
-    };
+    let (_dir, adapters, store) = host_store_fixture(true);
+    let host = &store.path;
 
     // Both halves present for `nearby`, neither for `partner` (which is ambient).
     let declared = BTreeSet::from(["NEARBY_API_KEY".to_string()]);
@@ -215,16 +133,9 @@ fn doctor_reports_per_route_binding_and_ambient_status() {
 /// the `secrets store` line naming its path (doctor reports and never refuses).
 #[test]
 fn doctor_warns_when_host_store_mode_is_wider_than_0600() {
-    let dir = tempfile::tempdir().unwrap();
-    let adapters = write_adapters(dir.path());
-    let host = dir.path().join("brokkr/secrets.env");
-    std::fs::create_dir_all(host.parent().unwrap()).unwrap();
-    brokkr_protocol::secret::store_set(&host, "NEARBY_API_KEY", "fake-1461-value").unwrap();
-    std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let store = SecretsStore {
-        path: host.clone(),
-        source: SecretsStoreSource::Host,
-    };
+    let (_dir, adapters, store) = host_store_fixture(true);
+    let host = &store.path;
+    std::fs::set_permissions(host, std::fs::Permissions::from_mode(0o644)).unwrap();
     let rendered = render_report(&adapters, &store, Seats::NoBundleGiven, |_| false);
     assert!(
         rendered.contains(&format!(

@@ -1405,7 +1405,7 @@ fn doctor_names_every_route_taking_its_credential_from_the_ambient_environment()
 
 /// An adapters tree with one provider fronting two routes, each with a
 /// credential of its own: the shape decision 0040 ruling 4 is about.
-fn two_credentialled_routes(adapters: &Path) {
+pub(super) fn two_credentialled_routes(adapters: &Path) {
     std::fs::create_dir_all(adapters).unwrap();
     let many = json!({
         "provider": "many",
