@@ -4,22 +4,64 @@
 
 use brokkr_core::envelope::EventType;
 use serde_json::json;
-use time::format_description::well_known::Rfc3339;
-use time::{Duration, OffsetDateTime};
 
-use super::planted_run;
+use crate::queue::judged::tests::support::{
+    at_2099 as at, expected_grant, open_store, plant_grant_times, plant_start_ts, planted_run,
+    with_pragmas,
+};
 use crate::queue::refusal::{LiftGrantRun, LiftGrantTarget, QueueRefusal, StartedProbeKey};
 use crate::{
     CooldownAppend, Cooling, LiftGrant, LiftId, NewLiftGrant, ProbeStart, ProbeStartId, Store,
     StoreError,
 };
 
-fn base() -> OffsetDateTime {
-    OffsetDateTime::parse("2099-01-01T00:00:00Z", &Rfc3339).expect("fixed instant parses")
+fn lift_command_append<'a>(
+    run_id: &'a str,
+    fenced: Option<(u64, &'a str)>,
+    command_id: &str,
+) -> CooldownAppend<'a> {
+    CooldownAppend {
+        run_id,
+        fenced,
+        event_type: EventType::OperatorCommanded,
+        payload: json!({"command_id": command_id, "command": "stop", "operator": "op", "reason": "recover"}),
+        causation_id: None,
+        attempt_id: None,
+    }
 }
 
-fn at(seconds: i64) -> OffsetDateTime {
-    base() + Duration::seconds(seconds)
+fn assert_run_counts(store: &Store, events: usize, lifts: i64) {
+    assert_eq!(store.load("run-a").unwrap().len(), events);
+    assert_eq!(lift_count(store), lifts);
+}
+
+fn open_started_runs() -> (
+    tempfile::TempDir,
+    Store,
+    brokkr_core::envelope::EventEnvelope,
+) {
+    let (dir, _path, mut store) = open_store(&["run-a", "run-b"]);
+    let first = store
+        .append_next("run-a", EventType::RunStarted, json!({}), None, None)
+        .unwrap();
+    (dir, store, first)
+}
+
+fn assert_unconsumed_and_in_force_refuse(
+    store: &Store,
+    effect: &str,
+    label: &str,
+    pred: impl Fn(&QueueRefusal) -> bool,
+) {
+    for err in [
+        store.unconsumed_lifts("run-a", effect).unwrap_err(),
+        store.cooldowns_in_force(at(10)).unwrap_err(),
+    ] {
+        assert!(
+            matches!(&err, StoreError::Queue(r) if pred(r)),
+            "{label}: {err:?}"
+        );
+    }
 }
 
 fn grant<'a>(
@@ -86,26 +128,13 @@ fn probe_count(store: &Store) -> i64 {
 /// Grant-only writes (`grant_lifts`) land in one transaction too.
 #[test]
 fn a_grant_lands_with_its_event_or_not_at_all() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
-    planted_run(&store, "run-b");
-    let first = store
-        .append_next("run-a", EventType::RunStarted, json!({}), None, None)
-        .unwrap();
+    let (_dir, mut store, first) = open_started_runs();
 
     // Happy path: fenced event + grant land together.
     let g1 = grant("cmd-1", "run-a", "eff-1", "", 1, "tok-1");
     let (env, ids) = store
         .append_with_lifts(
-            CooldownAppend {
-                run_id: "run-a",
-                fenced: Some((first.seq, &first.event_hash)),
-                event_type: EventType::OperatorCommanded,
-                payload: json!({"command_id": "cmd-1", "command": "stop", "operator": "op", "reason": "recover"}),
-                causation_id: None,
-                attempt_id: None,
-            },
+            lift_command_append("run-a", Some((first.seq, &first.event_hash)), "cmd-1"),
             &[g1],
             at(10),
         )
@@ -118,14 +147,7 @@ fn a_grant_lands_with_its_event_or_not_at_all() {
     let g2 = grant("cmd-2", "run-a", "eff-1", "", 2, "tok-2");
     let moved = store
         .append_with_lifts(
-            CooldownAppend {
-                run_id: "run-a",
-                fenced: Some((first.seq, &first.event_hash)),
-                event_type: EventType::OperatorCommanded,
-                payload: json!({"command_id": "cmd-1", "command": "stop", "operator": "op", "reason": "recover"}),
-                causation_id: None,
-                attempt_id: None,
-            },
+            lift_command_append("run-a", Some((first.seq, &first.event_hash)), "cmd-1"),
             &[g2],
             at(11),
         )
@@ -137,22 +159,14 @@ fn a_grant_lands_with_its_event_or_not_at_all() {
             found_seq: 2
         }
     ));
-    assert_eq!(store.load("run-a").unwrap().len(), 2);
-    assert_eq!(lift_count(&store), 1);
+    assert_run_counts(&store, 2, 1);
 
     // Refused grant (duplicate probe token) rolls the event and earlier grant back.
     let g_ok = grant("cmd-3", "run-a", "eff-1", "a", 1, "tok-3");
     let g_dup = grant("cmd-3", "run-a", "eff-1", "b", 1, "tok-1");
     let refused = store
         .append_with_lifts(
-            CooldownAppend {
-                run_id: "run-a",
-                fenced: Some((env.seq, &env.event_hash)),
-                event_type: EventType::OperatorCommanded,
-                payload: json!({"command_id": "cmd-1", "command": "stop", "operator": "op", "reason": "recover"}),
-                causation_id: None,
-                attempt_id: None,
-            },
+            lift_command_append("run-a", Some((env.seq, &env.event_hash)), "cmd-1"),
             &[g_ok, g_dup],
             at(12),
         )
@@ -193,9 +207,7 @@ fn a_grant_lands_with_its_event_or_not_at_all() {
 /// distinct site or round starts beside it.
 #[test]
 fn a_probe_starts_once_per_probe_site_and_round() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
+    let (_dir, _path, mut store) = open_store(&["run-a"]);
 
     let s1 = probe_start("attempt-1", None, "run-a", "eff-1", "site-a", 1);
     let started = store.start_probe(&s1, at(10)).unwrap();
@@ -246,10 +258,7 @@ fn a_probe_starts_once_per_probe_site_and_round() {
 /// (or a nonexistent grant) refuses by name (`LiftGrantMismatch`).
 #[test]
 fn a_grant_is_consumed_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
-    planted_run(&store, "run-b");
+    let (_dir, _path, mut store) = open_store(&["run-a", "run-b"]);
 
     let lift = store
         .grant_lifts(&[grant("cmd-1", "run-a", "eff-1", "a", 1, "tok-1")], at(10))
@@ -319,9 +328,7 @@ fn a_grant_is_consumed_once() {
 /// (0 when `provider_cooldowns` is empty) as `cleared_through_seq`.
 #[test]
 fn a_start_takes_the_latest_cooldown_seq_as_its_snapshot() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
+    let (_dir, _path, mut store) = open_store(&["run-a"]);
     store
         .append_next("run-a", EventType::RunStarted, json!({}), None, None)
         .unwrap();
@@ -375,9 +382,7 @@ fn a_start_takes_the_latest_cooldown_seq_as_its_snapshot() {
 /// `ProbeAlreadyAnswered`; other SQLite errors surface as `StoreError::Sqlite`.
 #[test]
 fn a_probe_is_answered_once() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
+    let (_dir, _path, mut store) = open_store(&["run-a"]);
 
     let missing = store.answer_probe(ProbeStartId(99), at(10)).unwrap_err();
     assert_eq!(
@@ -446,10 +451,7 @@ fn a_probe_is_answered_once() {
 /// order, excluding any grant whose probe start has been recorded.
 #[test]
 fn an_unconsumed_grant_reads_until_its_start() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
-    planted_run(&store, "run-b");
+    let (_dir, _path, mut store) = open_store(&["run-a", "run-b"]);
 
     let ids = store
         .grant_lifts(
@@ -464,19 +466,9 @@ fn an_unconsumed_grant_reads_until_its_start() {
         .unwrap();
 
     let expected_a = LiftGrant {
-        id: ids[0],
-        command_id: "cmd-1".into(),
-        run_id: "run-a".into(),
-        effect_id: "eff-1".into(),
         site: "a".into(),
-        rounds: 1,
-        probe: "tok-a".into(),
-        provider: "claude".into(),
-        route: "first".into(),
-        until_at: at(3600),
-        operator: "op".into(),
         reason: "provider recovered".into(),
-        recorded_at: at(10),
+        ..expected_grant(ids[0], "cmd-1", "eff-1", "tok-a", at(3600), at(10))
     };
     let expected_b = LiftGrant {
         id: ids[1],
@@ -512,21 +504,9 @@ fn an_unconsumed_grant_reads_until_its_start() {
 /// refuses by name with its `seq`.
 #[test]
 fn an_unreadable_lift_row_refuses_by_name() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
+    let (_dir, _path, store) = open_store(&["run-a"]);
 
-    store
-        .conn
-        .execute(
-            "INSERT INTO provider_lifts
-                (command_id, run_id, effect_id, site, rounds, probe, provider, route,
-                 until_at, operator, reason, recorded_at)
-             VALUES ('c1', 'run-a', 'eff-1', '', 1, 't1', 'claude', 'first',
-                     ?1, 'op', 'why', 100)",
-            [i64::MAX],
-        )
-        .unwrap();
+    plant_grant_times(&store.conn, "c1", "eff-1", "t1", i64::MAX, 100);
     let bad_until = store.unconsumed_lifts("run-a", "eff-1").unwrap_err();
     assert_eq!(
         bad_until.to_string(),
@@ -537,36 +517,15 @@ fn an_unreadable_lift_row_refuses_by_name() {
         StoreError::Queue(QueueRefusal::LiftTime { seq: 1 })
     ));
 
-    let dir_rec = tempfile::tempdir().unwrap();
-    let store_rec = Store::open(&dir_rec.path().join("forge.db")).unwrap();
-    planted_run(&store_rec, "run-a");
-    store_rec
-        .conn
-        .execute(
-            "INSERT INTO provider_lifts
-                (command_id, run_id, effect_id, site, rounds, probe, provider, route,
-                 until_at, operator, reason, recorded_at)
-             VALUES ('c2', 'run-a', 'eff-2', '', 1, 't2', 'claude', 'first',
-                     100, 'op', 'why', ?1)",
-            [i64::MAX],
-        )
-        .unwrap();
+    let (_dir_rec, _path_rec, store_rec) = open_store(&["run-a"]);
+    plant_grant_times(&store_rec.conn, "c2", "eff-2", "t2", 100, i64::MAX);
     let bad_rec = store_rec.unconsumed_lifts("run-a", "eff-2").unwrap_err();
     assert!(matches!(
         bad_rec,
         StoreError::Queue(QueueRefusal::LiftTime { seq: 1 })
     ));
 
-    store
-        .conn
-        .execute(
-            "INSERT INTO provider_lift_probes
-                (kind, probe, run_id, effect_id, site, rounds, provider, route,
-                 cleared_through_seq, started_at)
-             VALUES ('start', 'p-bad', 'run-a', 'eff-3', '', 1, 'claude', 'first', 0, ?1)",
-            [i64::MAX],
-        )
-        .unwrap();
+    plant_start_ts(&store.conn, "p-bad", "eff-3", 1, &0_i64, &i64::MAX);
     let bad_start = store.unconsumed_lifts("run-a", "eff-3").unwrap_err();
     assert_eq!(
         bad_start.to_string(),
@@ -688,14 +647,7 @@ fn an_older_queue_holds_no_lift_and_its_writers_refuse() {
         let g = grant("cmd-1", "run-a", "eff-1", "", 1, "tok-1");
         let e1 = store
             .append_with_lifts(
-                CooldownAppend {
-                    run_id: "run-a",
-                    fenced: Some((head.seq, &head.event_hash)),
-                    event_type: EventType::OperatorCommanded,
-                    payload: json!({"command_id": "cmd-1", "command": "stop", "operator": "op", "reason": "recover"}),
-                    causation_id: None,
-                    attempt_id: None,
-                },
+                lift_command_append("run-a", Some((head.seq, &head.event_hash)), "cmd-1"),
                 std::slice::from_ref(&g),
                 at(10),
             )
@@ -722,13 +674,7 @@ fn an_older_queue_holds_no_lift_and_its_writers_refuse() {
 /// different run than the event, writing neither the event nor any grant.
 #[test]
 fn a_per_run_lift_requires_a_fence_and_its_own_runs_grants() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
-    planted_run(&store, "run-b");
-    let first = store
-        .append_next("run-a", EventType::RunStarted, json!({}), None, None)
-        .unwrap();
+    let (_dir, mut store, first) = open_started_runs();
     let second = store
         .append_next("run-a", EventType::RunStopped, json!({}), None, None)
         .unwrap();
@@ -736,14 +682,7 @@ fn a_per_run_lift_requires_a_fence_and_its_own_runs_grants() {
     // Unfenced call refuses by name and writes nothing.
     let unfenced = store
         .append_with_lifts(
-            CooldownAppend {
-                run_id: "run-a",
-                fenced: None,
-                event_type: EventType::OperatorCommanded,
-                payload: json!({"command_id": "cmd-u", "command": "stop", "operator": "op", "reason": "recover"}),
-                causation_id: None,
-                attempt_id: None,
-            },
+            lift_command_append("run-a", None, "cmd-u"),
             &[grant("cmd-u", "run-a", "eff-1", "", 1, "tok-u")],
             at(10),
         )
@@ -764,14 +703,7 @@ fn a_per_run_lift_requires_a_fence_and_its_own_runs_grants() {
     // earlier own-run grant lands.
     let cross_run = store
         .append_with_lifts(
-            CooldownAppend {
-                run_id: "run-a",
-                fenced: Some((second.seq, &second.event_hash)),
-                event_type: EventType::OperatorCommanded,
-                payload: json!({"command_id": "cmd-x", "command": "stop", "operator": "op", "reason": "recover"}),
-                causation_id: None,
-                attempt_id: None,
-            },
+            lift_command_append("run-a", Some((second.seq, &second.event_hash)), "cmd-x"),
             &[
                 grant("cmd-x", "run-a", "eff-1", "a", 1, "tok-xa"),
                 grant("cmd-x", "run-b", "eff-1", "b", 1, "tok-xb"),
@@ -795,14 +727,7 @@ fn a_per_run_lift_requires_a_fence_and_its_own_runs_grants() {
     // A moved fence refuses with HeadMoved and writes nothing.
     let moved = store
         .append_with_lifts(
-            CooldownAppend {
-                run_id: "run-a",
-                fenced: Some((first.seq, &first.event_hash)),
-                event_type: EventType::OperatorCommanded,
-                payload: json!({"command_id": "cmd-m", "command": "stop", "operator": "op", "reason": "recover"}),
-                causation_id: None,
-                attempt_id: None,
-            },
+            lift_command_append("run-a", Some((first.seq, &first.event_hash)), "cmd-m"),
             &[grant("cmd-m", "run-a", "eff-1", "", 1, "tok-m")],
             at(12),
         )
@@ -814,8 +739,7 @@ fn a_per_run_lift_requires_a_fence_and_its_own_runs_grants() {
             found_seq: 2
         }
     ));
-    assert_eq!(store.load("run-a").unwrap().len(), 2);
-    assert_eq!(lift_count(&store), 0);
+    assert_run_counts(&store, 2, 0);
 }
 
 /// Consuming a lift grant in `start_probe` decodes the grant through the same
@@ -827,20 +751,8 @@ fn a_probe_start_refuses_an_unreadable_grant_by_name() {
         ("c1", "t-bad-until", i64::MAX, 100_i64),
         ("c2", "t-bad-rec", 100_i64, i64::MAX),
     ] {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-        planted_run(&store, "run-a");
-        store
-            .conn
-            .execute(
-                "INSERT INTO provider_lifts
-                    (command_id, run_id, effect_id, site, rounds, probe, provider, route,
-                     until_at, operator, reason, recorded_at)
-                 VALUES (?1, 'run-a', 'eff-1', '', 1, ?2, 'claude', 'first',
-                         ?3, 'op', 'why', ?4)",
-                rusqlite::params![cmd, tok, until_at, recorded_at],
-            )
-            .unwrap();
+        let (_dir, _path, mut store) = open_store(&["run-a"]);
+        plant_grant_times(&store.conn, cmd, "eff-1", tok, until_at, recorded_at);
         let err = store
             .start_probe(
                 &probe_start(tok, Some(LiftId(1)), "run-a", "eff-1", "", 1),
@@ -865,9 +777,7 @@ fn a_probe_start_refuses_an_unreadable_grant_by_name() {
 /// index, stays `StoreError::Sqlite`.
 #[test]
 fn trigger_refusals_and_other_unique_indexes_stay_sqlite_errors() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
+    let (_dir, _path, mut store) = open_store(&["run-a"]);
 
     // A trigger raising the lift uniqueness text on an unlifted start stays
     // StoreError::Sqlite instead of becoming LiftAlreadyConsumed { lift: 0 }.
@@ -945,9 +855,7 @@ fn trigger_refusals_and_other_unique_indexes_stay_sqlite_errors() {
 /// indexes stay `StoreError::Sqlite` for both starts and answers.
 #[test]
 fn other_unique_indexes_stay_sqlite_errors() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
+    let (_dir, _path, mut store) = open_store(&["run-a"]);
 
     let real_start = store
         .start_probe(
@@ -1052,9 +960,7 @@ fn non_integer_lift_and_probe_instants_refuse_by_name() {
         ),
     ];
     for (label, effect, tok, values_sql) in cases {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-        planted_run(&store, "run-a");
+        let (_dir, _path, mut store) = open_store(&["run-a"]);
         store
             .conn
             .execute_batch(&format!(
@@ -1097,82 +1003,45 @@ fn non_integer_lift_and_probe_instants_refuse_by_name() {
 /// escaping as `StoreError::Sqlite(InvalidColumnType)`.
 #[test]
 fn non_integer_probe_instants_refuse_by_name() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
+    let (_dir, _path, store) = open_store(&["run-a"]);
 
     // TEXT started_at refuses LiftProbeTime.
-    store
-        .conn
-        .execute_batch("PRAGMA ignore_check_constraints = ON;")
-        .unwrap();
-    let bad_start: i64 = store
-        .conn
-        .query_row(
-            "INSERT INTO provider_lift_probes
-                (kind, probe, run_id, effect_id, site, rounds, provider, route,
-                 cleared_through_seq, started_at)
-             VALUES ('start', 'p-text-start', 'run-a', 'eff-3', '', 1, 'claude', 'first',
-                     0, '2099-01-01T00:00:00Z')
-             RETURNING seq",
-            [],
-            |row| row.get(0),
+    let bad_start = with_pragmas(&store.conn, false, true, |conn| {
+        plant_start_ts(
+            conn,
+            "p-text-start",
+            "eff-3",
+            1,
+            &0_i64,
+            &"2099-01-01T00:00:00Z",
         )
-        .unwrap();
-    store
-        .conn
-        .execute_batch("PRAGMA ignore_check_constraints = OFF;")
-        .unwrap();
-    for err in [
-        store.unconsumed_lifts("run-a", "eff-3").unwrap_err(),
-        store.cooldowns_in_force(at(10)).unwrap_err(),
-    ] {
-        assert!(
-            matches!(
-                &err,
-                StoreError::Queue(QueueRefusal::TableConstraint(v))
-                    if v.table == "provider_lift_probes" && v.seq == Some(bad_start)
-            ),
-            "bad start: {err:?}"
-        );
-    }
+    });
+    assert_unconsumed_and_in_force_refuse(
+        &store,
+        "eff-3",
+        "bad start",
+        |r| matches!(r, QueueRefusal::TableConstraint(v) if v.table == "provider_lift_probes" && v.seq == Some(bad_start)),
+    );
 
     // TEXT answered_at refuses LiftProbeTime.
-    let dir2 = tempfile::tempdir().unwrap();
-    let mut store2 = Store::open(&dir2.path().join("forge.db")).unwrap();
-    planted_run(&store2, "run-a");
+    let (_dir2, _path2, mut store2) = open_store(&["run-a"]);
     let valid_start = store2
         .start_probe(&probe_start("p-ok", None, "run-a", "eff-1", "", 1), at(10))
         .unwrap();
-    store2
-        .conn
-        .execute_batch("PRAGMA ignore_check_constraints = ON;")
-        .unwrap();
-    let bad_answer: i64 = store2
-        .conn
-        .query_row(
+    let bad_answer: i64 = with_pragmas(&store2.conn, false, true, |conn| {
+        conn.query_row(
             "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
              VALUES ('answer', ?1, '2099-01-01T00:00:00Z')
              RETURNING seq",
             [valid_start.id.0],
             |row| row.get(0),
         )
-        .unwrap();
-    store2
-        .conn
-        .execute_batch("PRAGMA ignore_check_constraints = OFF;")
-        .unwrap();
-    for err in [
-        store2.unconsumed_lifts("run-a", "eff-1").unwrap_err(),
-        store2.cooldowns_in_force(at(10)).unwrap_err(),
-    ] {
-        assert!(
-            matches!(
-                &err,
-                StoreError::Queue(QueueRefusal::TableConstraint(v))
-                    if v.table == "provider_lift_probes" && v.seq == Some(bad_answer)
-            ),
-            "bad answer: {err:?}"
-        );
-    }
+        .unwrap()
+    });
+    assert_unconsumed_and_in_force_refuse(
+        &store2,
+        "eff-1",
+        "bad answer",
+        |r| matches!(r, QueueRefusal::TableConstraint(v) if v.table == "provider_lift_probes" && v.seq == Some(bad_answer)),
+    );
 }

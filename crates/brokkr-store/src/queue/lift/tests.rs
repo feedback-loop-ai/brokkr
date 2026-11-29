@@ -7,6 +7,7 @@ use rusqlite::Connection;
 use super::{
     LIFT_ANSWER_INDEX, LIFT_CONSUMED_INDEX, LIFT_PROBE_TABLE, LIFT_START_INDEX, LIFT_TABLE,
 };
+use crate::queue::judged::tests::support::{open_store, plant_grant_times, queue_refusal};
 use crate::queue::storage::{
     queue_intact, queue_schema, QUEUE_SCHEMA, QUEUE_SCHEMA_V1, QUEUE_SCHEMA_V2, QUEUE_SCHEMA_V3,
     QUEUE_SCHEMA_V4, QUEUE_SCHEMA_V5, QUEUE_SCHEMA_V6, QUEUE_SCHEMA_V7,
@@ -28,13 +29,14 @@ const LIFT_OBJECTS: [&str; 9] = [
 ];
 
 fn lift_objects(conn: &Connection) -> Vec<String> {
-    let mut stmt = conn
-        .prepare("SELECT name FROM sqlite_master WHERE name LIKE 'provider_lift%' ORDER BY name")
-        .unwrap();
-    stmt.query_map([], |row| row.get(0))
-        .unwrap()
-        .collect::<Result<_, _>>()
-        .unwrap()
+    let sql = "SELECT name FROM sqlite_master WHERE name LIKE 'provider_lift%' ORDER BY name";
+    let mut stmt = conn.prepare(sql).expect("prepare lift objects");
+    let mut rows = stmt.query([]).expect("query lift objects");
+    let mut names = Vec::new();
+    while let Some(row) = rows.next().expect("next lift object") {
+        names.push(row.get(0).expect("object name"));
+    }
+    names
 }
 
 fn planted_run(store: &Store, run_id: &str) {
@@ -126,9 +128,7 @@ fn the_queue_migrates_to_version_8_with_the_lift_tables() {
     ];
 
     for (version, downgrade) in cases {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("forge.db");
-        let store = Store::open(&path).unwrap();
+        let (_dir, path, store) = open_store(&[]);
         store.conn.execute_batch(downgrade).unwrap();
         assert_eq!(queue_schema(&store.conn).unwrap(), Some(version));
         assert!(!queue_intact(&store.conn).unwrap(), "v{version}");
@@ -188,11 +188,10 @@ fn a_lost_lift_guard_is_repaired_and_a_lost_lift_table_refused() {
         store.conn.execute_batch(lose).unwrap();
         drop(store);
 
-        let refused = match Store::open(&path).err().expect("refused") {
-            StoreError::Queue(refused) => refused,
-            other => panic!("not a queue refusal: {other}"),
-        };
-        assert_eq!(refused, QueueRefusal::TableLost { table });
+        assert_eq!(
+            queue_refusal(Store::open(&path)),
+            QueueRefusal::TableLost { table }
+        );
     }
 }
 
@@ -201,25 +200,9 @@ fn a_lost_lift_guard_is_repaired_and_a_lost_lift_table_refused() {
 /// start/answer columns.
 #[test]
 fn the_lift_tables_are_append_only() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
+    let (_dir, _path, store) = open_store(&["run-a"]);
 
-    store
-        .conn
-        .execute(
-            "INSERT INTO provider_lifts
-                (command_id, run_id, effect_id, site, rounds, probe, provider, route,
-                 until_at, operator, reason, recorded_at)
-             VALUES ('cmd-1', 'run-a', 'eff-1', '', 1, 'tok-1', 'claude', 'first',
-                     1000, 'op', 'recover', 900)",
-            [],
-        )
-        .unwrap();
-    let lift_seq: i64 = store
-        .conn
-        .query_row("SELECT seq FROM provider_lifts", [], |row| row.get(0))
-        .unwrap();
+    let lift_seq = plant_grant_times(&store.conn, "cmd-1", "eff-1", "tok-1", 1000, 900);
 
     store
         .conn

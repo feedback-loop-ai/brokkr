@@ -154,11 +154,7 @@ fn in_flight(
     let (started, release) = (dir.join("work.started"), dir.join("work.release"));
     let gates = Arc::clone(gates);
     std::thread::spawn(move || {
-        let begun = std::time::Instant::now();
-        while !started.exists() {
-            assert!(begun.elapsed().as_secs() < 30, "the probe never started");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_for_probe_start(&started);
         let seen = legs(&gates, at);
         let store = brokkr_store::Store::open(&journal).unwrap();
         let rows = store.cooldowns_in_force(at).unwrap();
@@ -264,6 +260,14 @@ fn driven_failing(engine: &mut Engine, table: &str) {
     driven_raising(engine, table, &format!("ABORT, 'forced {table} failure'"));
 }
 
+fn wait_for_probe_start(started: &Path) {
+    let begun = std::time::Instant::now();
+    while !started.exists() {
+        assert!(begun.elapsed().as_secs() < 30, "the probe never started");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
 /// Force every insert into `table` to `RAISE(raise)`, drive `engine`, drop the
 /// injected trigger, and see it park once.
 pub(super) fn driven_raising(engine: &mut Engine, table: &str, raise: &str) {
@@ -289,11 +293,7 @@ fn driven_raising_on_probe(dir: &Path, engine: &mut Engine, table: &str, raise: 
          BEGIN SELECT RAISE({raise}); END;"
     );
     let arm = std::thread::spawn(move || {
-        let begun = std::time::Instant::now();
-        while !started.exists() {
-            assert!(begun.elapsed().as_secs() < 30, "the probe never started");
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
+        wait_for_probe_start(&started);
         rusqlite::Connection::open(&journal)
             .unwrap()
             .execute_batch(&ddl)

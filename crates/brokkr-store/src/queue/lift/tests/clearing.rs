@@ -3,20 +3,15 @@
 
 use brokkr_core::envelope::EventType;
 use serde_json::json;
-use time::format_description::well_known::Rfc3339;
-use time::{Duration, OffsetDateTime};
+use time::OffsetDateTime;
 
-use super::planted_run;
+use crate::queue::judged::tests::support::{
+    append_cooling_with_retry, assert_all_readers_refuse, at_2099 as at, default_probe_hold,
+    default_retry_append, open_store, plant_answer, plant_answered_probe, plant_cooldown_raw,
+    plant_start_ts, with_pragmas,
+};
 use crate::queue::refusal::QueueRefusal;
-use crate::{CooldownAggregate, CooldownAppend, Cooling, ProbeHold, ProbeStart, Store, StoreError};
-
-fn base() -> OffsetDateTime {
-    OffsetDateTime::parse("2099-01-01T00:00:00Z", &Rfc3339).expect("fixed instant parses")
-}
-
-fn at(seconds: i64) -> OffsetDateTime {
-    base() + Duration::seconds(seconds)
-}
+use crate::{CooldownAggregate, ProbeHold, ProbeStart, Store, StoreError};
 
 fn append_cooling(
     store: &mut Store,
@@ -26,48 +21,28 @@ fn append_cooling(
     until: OffsetDateTime,
     reason: &str,
 ) {
-    let cooling = Cooling {
-        site: String::new(),
-        provider: provider.into(),
-        route: route.into(),
-        until_at: until,
-        reason: reason.into(),
-        retry_after_seconds: Some(60),
-        rounds: 1,
-        held: None,
-    };
-    store
-        .append_with_cooldowns(
-            CooldownAppend {
-                run_id: run,
-                fenced: None,
-                event_type: EventType::EffectFailed,
-                payload: json!({"effect_id": "eff", "error": reason}),
-                causation_id: None,
-                attempt_id: None,
-            },
-            &[cooling],
-        )
-        .unwrap();
+    append_cooling_with_retry(store, run, provider, route, until, reason, Some(60));
 }
 
-fn probe<'a>(
-    probe: &'a str,
-    run: &'a str,
-    provider: &'a str,
-    route: &'a str,
+fn start_claude_probe(
+    store: &mut Store,
+    probe: &str,
     rounds: u64,
-) -> ProbeStart<'a> {
-    ProbeStart {
-        probe,
-        lift: None,
-        run_id: run,
-        effect_id: "eff",
-        site: "",
-        rounds,
-        provider,
-        route,
-    }
+    at_secs: i64,
+) -> Result<crate::StartedProbe, StoreError> {
+    store.start_probe(
+        &ProbeStart {
+            probe,
+            lift: None,
+            run_id: "run-a",
+            effect_id: "eff",
+            site: "",
+            rounds,
+            provider: "claude",
+            route: "first",
+        },
+        at(at_secs),
+    )
 }
 
 /// An answered probe clears every cool-down row at or below its start's
@@ -76,75 +51,30 @@ fn probe<'a>(
 /// probe row and v7 read-only preservation.
 #[test]
 fn a_probe_answer_clears_only_rows_recorded_before_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
-    planted_run(&store, "run-b");
+    let (_dir, _path, mut store) = open_store(&["run-a", "run-b"]);
 
-    // Row 1 recorded before the probe starts.
     append_cooling(&mut store, "run-b", "claude", "first", at(3600), "before");
     assert_eq!(store.cooldowns_in_force(at(600)).unwrap().len(), 1);
 
-    let start = store
-        .start_probe(
-            &ProbeStart {
-                probe: "p-1",
-                lift: None,
-                run_id: "run-a",
-                effect_id: "eff",
-                site: "",
-                rounds: 1,
-                provider: "claude",
-                route: "first",
-            },
-            at(0),
-        )
-        .unwrap();
+    let start = start_claude_probe(&mut store, "p-1", 1, 0).unwrap();
     assert_eq!(start.cleared_through_seq, 1);
 
-    // Row 2 recorded during the probe (higher seq than the snapshot).
     append_cooling(&mut store, "run-b", "claude", "first", at(3600), "during");
     store.answer_probe(start.id, at(10)).unwrap();
 
-    // Row 1 is cleared; row 2 survives in both cooldowns_in_force and cooldown.
     let in_force = store.cooldowns_in_force(at(600)).unwrap();
     assert_eq!(in_force.len(), 1);
     assert_eq!(in_force[0].reason, "during");
     let agg = store.cooldown("claude", "first", at(600)).unwrap().unwrap();
     assert!(matches!(agg, CooldownAggregate::Ordinary(end) if end.reason == "during"));
 
-    // A second answered probe with snapshot 2 clears row 2 as well.
-    let start2 = store
-        .start_probe(
-            &ProbeStart {
-                probe: "p-2",
-                lift: None,
-                run_id: "run-a",
-                effect_id: "eff",
-                site: "",
-                rounds: 2,
-                provider: "claude",
-                route: "first",
-            },
-            at(20),
-        )
-        .unwrap();
+    let start2 = start_claude_probe(&mut store, "p-2", 2, 20).unwrap();
     assert_eq!(start2.cleared_through_seq, 2);
     store.answer_probe(start2.id, at(30)).unwrap();
     assert_eq!(store.cooldowns_in_force(at(600)).unwrap(), vec![]);
     assert_eq!(store.cooldown("claude", "first", at(600)).unwrap(), None);
 
-    // Fail closed: an unreadable probe row refuses cooldowns_in_force and cooldown.
-    store
-        .conn
-        .execute(
-            "INSERT INTO provider_lift_probes
-                (kind, probe, run_id, effect_id, site, rounds, provider, route,
-                 cleared_through_seq, started_at)
-             VALUES ('start', 'p-bad', 'run-a', 'eff', '', 3, 'claude', 'first', 99, ?1)",
-            [i64::MAX],
-        )
-        .unwrap();
+    plant_start_ts(&store.conn, "p-bad", "eff", 3, &99_i64, &i64::MAX);
     let err1 = store.cooldowns_in_force(at(600)).unwrap_err();
     let err2 = store.cooldown("claude", "first", at(600)).unwrap_err();
     assert!(matches!(
@@ -160,15 +90,10 @@ fn a_probe_answer_clears_only_rows_recorded_before_it() {
 /// An unanswered probe start clears nothing.
 #[test]
 fn an_unanswered_start_clears_nothing() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
-    planted_run(&store, "run-b");
+    let (_dir, _path, mut store) = open_store(&["run-a", "run-b"]);
 
     append_cooling(&mut store, "run-b", "claude", "first", at(3600), "held");
-    let start = store
-        .start_probe(&probe("p-1", "run-a", "claude", "first", 1), at(0))
-        .unwrap();
+    let start = start_claude_probe(&mut store, "p-1", 1, 0).unwrap();
     assert_eq!(start.cleared_through_seq, 1);
 
     let in_force = store.cooldowns_in_force(at(600)).unwrap();
@@ -184,10 +109,7 @@ fn an_unanswered_start_clears_nothing() {
 /// routes on the same provider and the same route on another provider intact.
 #[test]
 fn a_clearing_is_per_provider_and_route() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
-    planted_run(&store, "run-b");
+    let (_dir, _path, mut store) = open_store(&["run-a", "run-b"]);
 
     append_cooling(&mut store, "run-b", "claude", "first", at(3600), "target");
     append_cooling(
@@ -207,9 +129,7 @@ fn a_clearing_is_per_provider_and_route() {
         "other-provider",
     );
 
-    let start = store
-        .start_probe(&probe("p-1", "run-a", "claude", "first", 1), at(0))
-        .unwrap();
+    let start = start_claude_probe(&mut store, "p-1", 1, 0).unwrap();
     assert_eq!(start.cleared_through_seq, 3);
     store.answer_probe(start.id, at(10)).unwrap();
 
@@ -232,32 +152,22 @@ fn a_clearing_is_per_provider_and_route() {
 /// cleared by an answered probe in `provider_lift_probes`.
 #[test]
 fn a_standing_probe_hold_is_never_cleared() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
-    planted_run(&store, "run-b");
+    let (_dir, _path, mut store) = open_store(&["run-a", "run-b"]);
 
     store
         .hold_probe(
             &ProbeHold {
                 run_id: "run-b",
-                attempt_id: "att-1",
-                site: "",
-                provider: "claude",
-                route: "first",
-                deadline: at(120),
+                ..default_probe_hold(at(120))
             },
             at(0),
         )
         .unwrap();
     append_cooling(&mut store, "run-b", "claude", "first", at(3600), "row");
 
-    let start = store
-        .start_probe(&probe("p-1", "run-a", "claude", "first", 1), at(1))
-        .unwrap();
+    let start = start_claude_probe(&mut store, "p-1", 1, 1).unwrap();
     store.answer_probe(start.id, at(2)).unwrap();
 
-    // The cool-down row is cleared, but the standing probe hold remains.
     let in_force = store.cooldowns_in_force(at(600)).unwrap();
     assert_eq!(in_force.len(), 1);
     assert!(in_force[0].probe);
@@ -267,20 +177,12 @@ fn a_standing_probe_hold_is_never_cleared() {
         CooldownAggregate::Held { ordinary: None, .. }
     ));
 
-    // Also verify a v7 read-only journal without lift tables still reads its
-    // cool-down row and standing probe hold cleanly.
-    let sub = tempfile::tempdir().unwrap();
-    let sub_path = sub.path().join("forge.db");
-    let mut s7 = Store::open(&sub_path).unwrap();
-    planted_run(&s7, "run-v7");
+    let (_sub, sub_path, mut s7) = open_store(&["run-v7"]);
     s7.hold_probe(
         &ProbeHold {
             run_id: "run-v7",
             attempt_id: "att-v7",
-            site: "",
-            provider: "claude",
-            route: "first",
-            deadline: at(120),
+            ..default_probe_hold(at(120))
         },
         at(0),
     )
@@ -306,124 +208,51 @@ fn a_standing_probe_hold_is_never_cleared() {
 /// `hold_probe` and `append_clear` see the route open and succeed.
 #[test]
 fn a_cleared_row_no_longer_holds_a_probe_hold_or_a_retry_start() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
-    planted_run(&store, "run-b");
-
+    let (_dir, _path, mut store) = open_store(&["run-a", "run-b"]);
     append_cooling(&mut store, "run-b", "claude", "first", at(3600), "cooling");
 
-    let hold = ProbeHold {
-        run_id: "run-a",
-        attempt_id: "att-1",
-        site: "",
-        provider: "claude",
-        route: "first",
-        deadline: at(120),
-    };
-    let retry_event = || CooldownAppend {
-        run_id: "run-a",
-        fenced: None,
-        event_type: EventType::EffectStarted,
-        payload: json!({"effect_id": "eff", "attempt_id": "att-2"}),
-        causation_id: None,
-        attempt_id: None,
-    };
-
-    // Before the probe answers, both hold_probe and append_clear refuse.
+    let hold = default_probe_hold(at(120));
     let contended = store.hold_probe(&hold, at(10)).unwrap_err();
     assert!(matches!(
         contended,
         StoreError::Queue(QueueRefusal::ProbeHoldContended(_))
     ));
     let held = store
-        .append_clear(retry_event(), &[("claude", "first")], at(10))
+        .append_clear(default_retry_append(), &[("claude", "first")], at(10))
         .unwrap_err();
     assert!(matches!(
         held,
         StoreError::Queue(QueueRefusal::StartHeld(_))
     ));
 
-    // After a probe starts and answers, the cleared row holds neither.
-    let start = store
-        .start_probe(&probe("p-1", "run-a", "claude", "first", 1), at(11))
-        .unwrap();
+    let start = start_claude_probe(&mut store, "p-1", 1, 11).unwrap();
     store.answer_probe(start.id, at(12)).unwrap();
 
     store
-        .append_clear(retry_event(), &[("claude", "first")], at(15))
+        .append_clear(default_retry_append(), &[("claude", "first")], at(15))
         .unwrap();
     store.hold_probe(&hold, at(16)).unwrap();
 }
 
 fn plant_corrupt_start(store: &Store, probe_name: &str, snapshot: &dyn rusqlite::ToSql) -> i64 {
-    store
-        .conn
-        .execute_batch("PRAGMA ignore_check_constraints = ON;")
-        .unwrap();
-    let seq: i64 = store
-        .conn
-        .query_row(
-            "INSERT INTO provider_lift_probes
-                (kind, probe, run_id, effect_id, site, rounds, provider, route,
-                 cleared_through_seq, started_at)
-             VALUES ('start', ?1, 'run-a', 'eff', '', 1, 'claude', 'first', ?2, ?3)
-             RETURNING seq",
-            rusqlite::params![probe_name, snapshot, at(0).unix_timestamp()],
-            |row| row.get(0),
+    with_pragmas(&store.conn, false, true, |conn| {
+        plant_start_ts(
+            conn,
+            probe_name,
+            "eff",
+            1,
+            snapshot,
+            &at(0).unix_timestamp(),
         )
-        .unwrap();
-    store
-        .conn
-        .execute_batch("PRAGMA ignore_check_constraints = OFF;")
-        .unwrap();
-    seq
+    })
 }
 
 /// Every start row's `cleared_through_seq` must be an integer between `0` and
 /// the highest `provider_cooldowns.seq` the queue has issued. A TEXT, REAL,
 /// negative, or above-max snapshot refuses every reader by name with the
 /// start's `seq` (`LiftProbeSnapshot`).
-fn assert_snapshot_refusal(err: &StoreError, start_seq: i64, check_violated: bool, label: &str) {
-    if check_violated {
-        assert!(
-            matches!(
-                err,
-                StoreError::Queue(QueueRefusal::TableConstraint(v))
-                    if v.table == "provider_lift_probes" && v.seq == Some(start_seq)
-            ),
-            "{label}: {err:?}"
-        );
-    } else {
-        assert!(
-            matches!(
-                err,
-                StoreError::Queue(QueueRefusal::LiftProbeSnapshot { seq }) if *seq == start_seq
-            ),
-            "{label}: {err:?}"
-        );
-    }
-}
-
 #[test]
 fn a_start_with_an_unreadable_snapshot_refuses_every_reader() {
-    let hold = ProbeHold {
-        run_id: "run-a",
-        attempt_id: "att-1",
-        site: "",
-        provider: "claude",
-        route: "first",
-        deadline: at(120),
-    };
-    let retry_event = || CooldownAppend {
-        run_id: "run-a",
-        fenced: None,
-        event_type: EventType::EffectStarted,
-        payload: json!({"effect_id": "eff", "attempt_id": "att-2"}),
-        causation_id: None,
-        attempt_id: None,
-    };
-
     let cases: [(&str, rusqlite::types::Value, &str); 5] = [
         ("text", rusqlite::types::Value::Text("x".into()), "text"),
         ("real", rusqlite::types::Value::Real(1.5), "real"),
@@ -437,12 +266,7 @@ fn a_start_with_an_unreadable_snapshot_refuses_every_reader() {
     ];
 
     for (label, bad_snapshot, expected_type) in cases {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-        planted_run(&store, "run-a");
-        planted_run(&store, "run-b");
-
-        // seq 1 before probe, then corrupt start + answer, then seq 2 after probe.
+        let (_dir, _path, mut store) = open_store(&["run-a", "run-b"]);
         append_cooling(&mut store, "run-b", "claude", "first", at(3600), "before");
         let start_seq = plant_corrupt_start(&store, "p-corrupt", &bad_snapshot);
         let stored_type: String = store
@@ -455,18 +279,21 @@ fn a_start_with_an_unreadable_snapshot_refuses_every_reader() {
             .unwrap();
         assert_eq!(stored_type, expected_type, "{label}");
         let check_violated = matches!(label, "text" | "real" | "negative");
+        let is_expected = |r: &QueueRefusal| {
+            if check_violated {
+                matches!(r, QueueRefusal::TableConstraint(v) if v.table == "provider_lift_probes" && v.seq == Some(start_seq))
+            } else {
+                matches!(r, QueueRefusal::LiftProbeSnapshot { seq } if *seq == start_seq)
+            }
+        };
         let ans_err = store
             .answer_probe(crate::ProbeStartId(start_seq), at(5))
             .unwrap_err();
-        assert_snapshot_refusal(&ans_err, start_seq, check_violated, label);
-        store
-            .conn
-            .execute(
-                "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
-                 VALUES ('answer', ?1, ?2)",
-                rusqlite::params![start_seq, at(5).unix_timestamp()],
-            )
-            .unwrap();
+        assert!(
+            matches!(&ans_err, StoreError::Queue(r) if is_expected(r)),
+            "{label}: {ans_err:?}"
+        );
+        plant_answer(&store.conn, start_seq, at(5));
         append_cooling(&mut store, "run-b", "claude", "first", at(3600), "after");
 
         let expected_text = if check_violated {
@@ -478,27 +305,11 @@ fn a_start_with_an_unreadable_snapshot_refuses_every_reader() {
                 "the journal's provider lift probe {start_seq} records a snapshot it cannot read"
             )
         };
-        for err in [
-            store.cooldowns_in_force(at(600)).unwrap_err(),
-            store.cooldown("claude", "first", at(600)).unwrap_err(),
-            store.hold_probe(&hold, at(600)).unwrap_err(),
-            store
-                .append_clear(retry_event(), &[("claude", "first")], at(600))
-                .unwrap_err(),
-            store.unconsumed_lifts("run-a", "eff").unwrap_err(),
-        ] {
-            assert_eq!(err.to_string(), expected_text, "{label}");
-            assert_snapshot_refusal(&err, start_seq, check_violated, label);
-        }
+        assert_all_readers_refuse(&mut store, at(600), true, Some(&expected_text), is_expected);
     }
 
-    // On an empty provider_cooldowns table, snapshot 0 is valid and snapshot 1 refuses.
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
-    let valid = store
-        .start_probe(&probe("p-zero", "run-a", "claude", "first", 1), at(0))
-        .unwrap();
+    let (_dir, _path, mut store) = open_store(&["run-a"]);
+    let valid = start_claude_probe(&mut store, "p-zero", 1, 0).unwrap();
     assert_eq!(valid.cleared_through_seq, 0);
     assert_eq!(store.cooldowns_in_force(at(10)).unwrap(), vec![]);
 
@@ -517,10 +328,7 @@ fn a_start_with_an_unreadable_snapshot_refuses_every_reader() {
 /// refuses by name (`CooldownTime { seq: 1 }`) across every reader.
 #[test]
 fn an_unreadable_cooldown_row_refuses_even_when_an_answered_probe_covers_it() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
-    planted_run(&store, "run-b");
+    let (_dir, _path, mut store) = open_store(&["run-a", "run-b"]);
     let ev_b = store
         .append_next("run-b", EventType::EffectFailed, json!({}), None, None)
         .unwrap();
@@ -528,19 +336,17 @@ fn an_unreadable_cooldown_row_refuses_even_when_an_answered_probe_covers_it() {
         .append_next("run-a", EventType::EffectFailed, json!({}), None, None)
         .unwrap();
 
-    store
-        .conn
-        .execute(
-            "INSERT INTO provider_cooldowns
-                (run_id, event_seq, site, provider, route, until_at, reason, rounds, recorded_at)
-             VALUES ('run-b', ?1, '', 'claude', 'first', ?2, 'bad', 1, ?3)",
-            rusqlite::params![ev_b.seq as i64, i64::MAX, at(0).unix_timestamp()],
-        )
-        .unwrap();
+    plant_cooldown_raw(
+        &store.conn,
+        "run-b",
+        ev_b.seq as i64,
+        "''",
+        i64::MAX,
+        "'bad'",
+        at(0).unix_timestamp(),
+    );
 
-    let start_err = store
-        .start_probe(&probe("p-1", "run-a", "claude", "first", 1), at(5))
-        .unwrap_err();
+    let start_err = start_claude_probe(&mut store, "p-1", 1, 5).unwrap_err();
     assert!(
         matches!(
             start_err,
@@ -549,56 +355,20 @@ fn an_unreadable_cooldown_row_refuses_even_when_an_answered_probe_covers_it() {
         "start_probe must refuse an unreadable bound row: {start_err:?}"
     );
 
-    // Plant a valid expired cool-down at seq 2 above unreadable seq 1 so
-    // decode_bound_seq succeeds and only candidate decoding can refuse seq 1.
-    store
-        .conn
-        .execute(
-            "INSERT INTO provider_cooldowns
-                (run_id, event_seq, site, provider, route, until_at, reason, rounds, recorded_at)
-             VALUES ('run-a', ?1, '', 'claude', 'first', ?2, 'valid-expired', 1, ?3)",
-            rusqlite::params![
-                ev_a.seq as i64,
-                at(100).unix_timestamp(),
-                at(0).unix_timestamp()
-            ],
-        )
-        .unwrap();
-    crate::queue::judged::tests::plant_answered_probe(&store, "p-1", 1, at(5), at(10));
+    plant_cooldown_raw(
+        &store.conn,
+        "run-a",
+        ev_a.seq as i64,
+        "''",
+        at(100).unix_timestamp(),
+        "'valid-expired'",
+        at(0).unix_timestamp(),
+    );
+    plant_answered_probe(&store, "p-1", 1, at(5), at(10));
 
-    let hold = ProbeHold {
-        run_id: "run-a",
-        attempt_id: "att-1",
-        site: "",
-        provider: "claude",
-        route: "first",
-        deadline: at(120),
-    };
-    let retry_event = || CooldownAppend {
-        run_id: "run-a",
-        fenced: None,
-        event_type: EventType::EffectStarted,
-        payload: json!({"effect_id": "eff", "attempt_id": "att-2"}),
-        causation_id: None,
-        attempt_id: None,
-    };
-
-    for err in [
-        store.cooldowns_in_force(at(600)).unwrap_err(),
-        store.cooldown("claude", "first", at(600)).unwrap_err(),
-        store.hold_probe(&hold, at(600)).unwrap_err(),
-        store
-            .append_clear(retry_event(), &[("claude", "first")], at(600))
-            .unwrap_err(),
-    ] {
-        assert!(
-            matches!(
-                err,
-                StoreError::Queue(QueueRefusal::CooldownTime { seq: 1 })
-            ),
-            "{err:?}"
-        );
-    }
+    assert_all_readers_refuse(&mut store, at(600), false, None, |r| {
+        matches!(r, QueueRefusal::CooldownTime { seq: 1 })
+    });
 }
 
 /// The in-force read scans candidate cool-downs once and `provider_lift_probes`
@@ -606,8 +376,7 @@ fn an_unreadable_cooldown_row_refuses_even_when_an_answered_probe_covers_it() {
 /// per-route cut-offs are computed in Rust from decoded rows.
 #[test]
 fn the_in_force_clearing_computes_cutoffs_once_per_route() {
-    let dir = tempfile::tempdir().unwrap();
-    let store = Store::open(&dir.path().join("forge.db")).unwrap();
+    let (_dir, _path, store) = open_store(&[]);
 
     let candidates_sql =
         crate::queue::judged::cooldown_candidates_sql(crate::queue::storage::Stored::V8);
