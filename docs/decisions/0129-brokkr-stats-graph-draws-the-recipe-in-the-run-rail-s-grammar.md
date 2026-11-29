@@ -107,7 +107,8 @@ The operator settled this decision's asks for #1145:
    holds nothing keeps its row. A reader follows a link from a rail's `›` to
    the `‹` on the same row of the next, so two links one fold cut, nested or
    crossed, are never read as each other. `plan` lays only whole arcs on the
-   first row, so the run rail draws as before. Only a count that no stretch
+   first row, so the run rail lays its arcs as before; its snapshots stand,
+   and the shared painter clamps a label by display width alone. Only a count that no stretch
    of its arc has room for leaves its link listed as `next ᐸ── from  ×n`,
    under the never-drop guard. Enforcement: the `graph_nested`,
    `graph_delivery`, `graph_wide_80`, `graph_nested_30` and

@@ -235,10 +235,12 @@ pub(super) fn pack_units(units: &[Unit], at: usize, room: usize) -> (usize, usiz
 /// gives way when a segment is tight; the rail, the arrows, the fork
 /// corners and the rejoin never are.
 ///
-/// A display-width bound alone is structural: the painter spends
-/// `width_of` cells per text (attaching zero-width and joining graphemes
-/// to their neighbour's cell), so a scalar-count bound is unnecessary and
-/// would cut combining sequences that fit.
+/// A display-width bound alone is structural: for the classes of text
+/// `tui/width_tests.rs` binds, the painter spends `width_of` cells per text
+/// (attaching zero-width and joining graphemes to their neighbour's cell),
+/// so a scalar-count bound is unnecessary and would cut combining
+/// sequences that fit. Text whose width depends on more than the grapheme
+/// before it is the debt decision 0129 records (#1475).
 pub(super) fn clamp(text: &str, max: usize) -> String {
     let text = safe(text);
     if width_of(&text) <= max {

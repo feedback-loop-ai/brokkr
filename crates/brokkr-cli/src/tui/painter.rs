@@ -64,8 +64,10 @@ fn put_zero_width(line: &mut [Option<(String, Style)>], x: usize, shown: &str) {
 /// Write sanitized text at a cell position. Bounded by the grid itself:
 /// each unit spends the display columns [`cells_of`] measures, zero-width
 /// writes attach without corrupting spacers or style, and widths over one
-/// are followed by `None` spacers for the remaining columns, so a painted
-/// row's first `i` cells measure `i` columns wherever a glyph ends there.
+/// are followed by `None` spacers for the remaining columns, so for the
+/// text `tui/width_tests.rs` binds, a painted row's first `i` cells measure
+/// `i` columns wherever a glyph ends there. The rest is the debt decision
+/// 0129 records (#1475).
 pub(super) fn put(cells: &mut Cells, x: usize, row: usize, text: &str, style: Style) {
     let (shown, units) = cells_of(text, &mut width_of);
     for line in cells.iter_mut().skip(row).take(1) {
