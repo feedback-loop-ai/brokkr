@@ -1407,3 +1407,78 @@ This decision is accepted: the operator ruled "accept 0106 as recommended" on 20
 so each ruling stands as recommended, and its slices build in the order [The slices](#the-slices)
 gives them, 0106a first. The header pointers and the back-pointers in 0068 and 0103 were added at
 acceptance, and each contract version is minted by the slice that builds it.
+
+## Addendum (2026-11-29, #1035): the lift tables' closed list, and the split backend
+
+Two operator rulings during slice 0106c1's delivery and restack amend this decision for the
+judged readers of `provider_cooldowns`, `provider_lifts`, and `provider_lift_probes`.
+
+### The lift tables' closed list (2026-11-28, #1035 c-7236590553)
+
+The operator ruled `"go with recommended"` on 2026-11-28: SQLite judges its own schema, Rust
+keeps only the facts SQLite cannot state, and the reader's duty for `provider_lift_probes`,
+`provider_lifts`, and `provider_cooldowns` (as slice 0106c1's readers use them) is a closed
+list of four duties:
+
+1. **Canonical schema.** Before relying on any row, the read confirms that `sqlite_schema`
+   holds the exact canonical objects (table, indexes including SQLite autoindexes, and triggers,
+   with exact SQL text) for each judged table present at the queue's stored version.
+2. **Schema constraints.** Every constraint that schema states — `NOT NULL`, `CHECK`, `UNIQUE`,
+   and `FOREIGN KEY` — holds for every row the read relies on, including the highest-`seq`
+   `provider_cooldowns` row that sets the snapshot bound.
+3. **Storage class and UTF-8.** Every value a reader decodes is read strictly by its SQLite
+   storage class, and every `TEXT` value as valid UTF-8, or the read refuses by name without
+   panicking.
+4. **Cross-row facts.** Rust enforces the facts SQLite cannot state in single-row constraints:
+   an answer's `start_seq` names a `'start'` row (not an `'answer'`); starts'
+   `cleared_through_seq` never decreases in `seq` order; the highest snapshot is no higher than
+   the highest cool-down `seq` issued; a start's `lift` (when present) names a grant that
+   decodes and matches the start's run, effect, site, round, token, provider, and route; grant
+   uniqueness on the probe token and on `(command_id, run_id, effect_id, site, rounds)`; and
+   `seq >= 1` on `provider_cooldowns`.
+
+A row that passes all four duties but was still forged — such as the `max+k` residue (a
+well-formed planted start with snapshot `max+k` that refuses until `k` further cool-downs are
+recorded, or a closed-list-valid expired cool-down planted above a live row) — is an `INFO`, on
+the same footing #1091's T1 gives a journal writer outside the box. This ruling narrows decision
+0071 ruling 3 and the 2026-11-26 amendment of decision 0103 for these three tables.
+
+### Per-backend duties for the split backend (2026-11-29, #1035 c-7248146382)
+
+Decision 0128 (#1456) introduced the isolated split coordination database
+(`SqliteCoordinationStore`, `queue.db`), which initializes the queue tables through
+`queue::migrate_queue` (v1–v8, including `provider_cooldowns`, `provider_lifts`, and
+`provider_lift_probes`) with `foreign_keys = OFF`, holds no `runs` or `events` tables, and
+derives cool-downs only by idempotent catch-up from the verified event log (0128 R3).
+
+The operator ruled `"1035 1"` on 2026-11-29 (option 1 of three):
+
+- **Monolith journal (`Store`):** keeps all four closed-list duties unchanged, including both
+  journal foreign keys (`runs` and `events`) and answered-probe clearing.
+- **Split coordination store (`SqliteCoordinationStore`, `queue.db`):** keeps every closed-list
+  duty on `provider_cooldowns` except the two journal parents (`runs` and `events`), which
+  `queue.db` never holds: its canonical schema, every `CHECK` and `NOT NULL`, storage class and
+  UTF-8, and the cross-row fact (`seq >= 1`).
+- **No clearing on the split backend:** `provider_lifts` and `provider_lift_probes` are not
+  read on `queue.db` at all, so nothing clears a cool-down in split mode. Every judged
+  cool-down in force stays in force (fail-closed) until a later 0106 slice gives the split
+  backend its own probes.
+- **Backend from the caller's type:** which backend's duties apply comes solely from the
+  caller's type (a crate-private backend witness with no public constructor, constructed only
+  by the monolith queue paths and `SqliteCoordinationStore`), never from a `bool` and never by
+  probing `sqlite_schema`, a pragma, or a missing table. A monolith journal whose `runs` table
+  is absent refuses and never degrades to coordination duties.
+- **Accepted residual:** a cool-down row planted straight into `queue.db` naming a run or event
+  that does not exist is judged on everything except its journal parents. Planting it requires
+  write access to `queue.db`, which a same-user actor already holds (T1).
+
+### Open follow-up: whole-database trigger set (I1)
+
+Checking that `sqlite_schema` holds no trigger on any table outside the store's 60 static
+production triggers (for example, an `AFTER INSERT ON events` trigger that inserts an answer
+for every unanswered start) was deferred under fix round 0106c1r6's escape clause because test
+fixtures across `brokkr-store` and `brokkr-runtime` create fault-injection triggers at run time
+under dynamic names and SQL text outside 0106c1's scope. Rows written by such a trigger on
+Brokkr's connection satisfy every `CHECK` and `FOREIGN KEY` (the forged-but-passing class), so
+I1 remains an `INFO` open follow-up to be re-scoped separately with those test fixtures
+admitted.
