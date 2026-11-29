@@ -781,8 +781,10 @@ The boxed seat stands as the unboxed one does since decision 0021's
 trusted, the four Gemini 4 aliases it named (`agy-neon`, `agy-carbon`,
 `agy-hydrogen` and `agy-argon`) promoted (while `agy-claude-opus` and
 `agy-claude-sonnet` are work models whose promotion needs its own ruling
-after an eval, #1382), a gate open to Neon and Carbon alone, and never
-resumed.
+after an eval, #1382), and a gate open to Neon and Carbon alone. Unlike
+the unboxed work seat, which rejoins on 1.5.19 as the paragraph on kept
+transcripts and rejoin state says, the boxed seat is never resumed: the
+engine offers it no conversation, whatever its adapter declares.
 Store reads are measured boxed, on 1.5.14, the version of every boxed
 axis, as two facts kept apart. The box's reach: with the store sealed at
 its production path, the hands tool was denied it (`box-store-drive`),
