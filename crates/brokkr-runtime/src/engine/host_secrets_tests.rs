@@ -29,12 +29,7 @@ fn write_store(path: &Path, name: &str, value: &str) {
 
 /// Plant a minimal recipe library + single-seat bundle under `base` for
 /// launch-level tests (shared across `host_secrets_tests` and `store_tests`).
-pub(in crate::engine) fn write_launch_fixture(
-    base: &Path,
-    name: &str,
-    secrets: &[&str],
-    work_command: &[String],
-) -> (PathBuf, PathBuf) {
+fn write_launch_bundle(base: &Path, name: &str, work_seat: Value) -> (PathBuf, PathBuf) {
     let work_dir = base.join("work");
     std::fs::create_dir_all(&work_dir).unwrap();
     crate::places::places_tests::plant_library(base);
@@ -47,12 +42,7 @@ pub(in crate::engine) fn write_launch_fixture(
         "name": name,
         "policy": "policy.json",
         "seats": {
-            "work": {
-                "role": "roles/role.md",
-                "results": ["built"],
-                "secrets": secrets,
-                "driver": {"command": work_command},
-            },
+            "work": work_seat,
             "review": {
                 "role": "roles/role.md",
                 "results": ["clean"],
@@ -66,6 +56,24 @@ pub(in crate::engine) fn write_launch_fixture(
     )
     .unwrap();
     (work_dir, bundle_dir)
+}
+
+pub(in crate::engine) fn write_launch_fixture(
+    base: &Path,
+    name: &str,
+    secrets: &[&str],
+    work_command: &[String],
+) -> (PathBuf, PathBuf) {
+    write_launch_bundle(
+        base,
+        name,
+        json!({
+            "role": "roles/role.md",
+            "results": ["built"],
+            "secrets": secrets,
+            "driver": {"command": work_command},
+        }),
+    )
 }
 
 struct Harness {
@@ -373,9 +381,6 @@ fn continuation_refuses_when_store_order_picks_a_different_place() {
         ),
         "unexpected error: {err2:?}"
     );
-
-    // Ensure operator_retry_members_with_host compiles and exercises the same seam.
-    let _ = operator_retry_members_with_host;
 }
 
 /// #1461 H1: a store that is a symlink whose target leaf is missing refuses at
@@ -917,5 +922,177 @@ fn rerun_takes_host_store_parameter_without_reading_environment() {
                 if matches!(**inner, HostError::Unplaced)
         ),
         "unexpected error: {err:?}"
+    );
+}
+
+/// #1461 I1: following H2's `LegacyRunWouldBindHost` remedy verbatim resumes
+/// the legacy run with the exact `--secrets-file` the remedy names, even when
+/// no workspace store file exists on disk yet.
+#[test]
+fn legacy_continuation_remedy_resumes_run_with_named_store() {
+    use crate::launch::SecretsPinError;
+
+    let h = Harness::new(&["API_KEY"]);
+    let host = h.host_store();
+    write_store(&host, "API_KEY", FAKE_VALUE);
+
+    // Start via Engine::start directly so run/started carries no pin (pre-#1461).
+    let bundle = Bundle::compile_with(
+        &h.bundle_dir,
+        Path::new("/nonexistent-library"),
+        &h.dir.path().join("adapters"),
+    )
+    .unwrap();
+    let store = Store::open(&h.dir.path().join("launch.db")).unwrap();
+    let engine = Engine::start(store, bundle, "legacy-remedy", Some(h.work_dir.clone())).unwrap();
+    let run_id = engine.run_id.clone();
+    drop(engine);
+
+    let err = match resume_with_host(h.launch_request(None), &run_id, Ok(host.clone())) {
+        Err(err) => err,
+        Ok(_) => panic!("legacy continuation without pin must refuse on Host"),
+    };
+    let expected_workspace = h.workspace_store();
+    assert!(
+        matches!(
+            &err,
+            LaunchError::SecretsPin(SecretsPinError::LegacyRunWouldBindHost {
+                run_id: r,
+                workspace,
+                ..
+            }) if r == &run_id && *workspace == expected_workspace
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    // Extract the exact `--secrets-file` argument from the backticked remedy.
+    let msg = err.to_string();
+    let (_, rest) = msg.split_once('`').expect("remedy opening backtick");
+    let (cmd, _) = rest.split_once('`').expect("remedy closing backtick");
+    let (_, quoted) = cmd
+        .split_once("--secrets-file ")
+        .expect("remedy --secrets-file flag");
+    let remedy_path = PathBuf::from(
+        quoted
+            .strip_prefix('\'')
+            .and_then(|s| s.strip_suffix('\''))
+            .expect("remedy path must be single-quoted"),
+    );
+    assert_eq!(remedy_path, expected_workspace);
+    assert!(
+        !remedy_path.exists(),
+        "workspace store does not exist on disk yet"
+    );
+
+    // Follow the remedy verbatim and confirm the legacy run resumes on that store.
+    let resumed = resume_with_host(
+        h.launch_request(Some(remedy_path)),
+        &run_id,
+        Ok(host.clone()),
+    )
+    .unwrap();
+    let canonical_ws = h
+        .work_dir
+        .canonicalize()
+        .unwrap()
+        .join(".forge/secrets.env");
+    assert_eq!(resumed.secrets_store_path(), canonical_ws);
+    assert_eq!(work_input(&resumed)["secrets_file"], json!(canonical_ws));
+    assert_ne!(
+        resumed.secrets_store_path(),
+        host.canonicalize().unwrap(),
+        "remedy must bind the workspace store, never the host store"
+    );
+}
+
+/// #1461 I1: `operator_retry_members_with_host` holds a parked panel run to the
+/// store it started with — refusing `SecretsStoreChanged` if a host store
+/// appears in between, and accepting the retry when resumed with the started
+/// store.
+#[test]
+fn member_retry_refuses_when_store_moves_and_keeps_started_store() {
+    let dir = tempfile::tempdir().unwrap();
+    let host_dir = tempfile::tempdir().unwrap();
+    let (work_dir, bundle_dir) = write_launch_bundle(
+        dir.path(),
+        "member-retry-store",
+        json!({
+            "results": ["pass", "fail"],
+            "aggregate": "unanimous-pass",
+            "panel": {
+                "a": {"role": "roles/role.md", "driver": {"command": ["true"]}},
+                "b": {"role": "roles/role.md", "driver": {"command": ["true"]}},
+            }
+        }),
+    );
+    let panel_policy = POLICY.replace(
+        r#"{"id": "W-OK", "from": "work", "result": "built", "next": "review","#,
+        r#"{"id": "W-FAIL", "from": "work", "result": "fail", "next": "work", "reason": "retry"},
+        {"id": "W-OK", "from": "work", "result": "pass", "next": "review","#,
+    );
+    std::fs::write(bundle_dir.join("policy.json"), panel_policy).unwrap();
+    let host = host_dir.path().join("brokkr/secrets.env");
+    let make_req = |flag: Option<PathBuf>| LaunchRequest {
+        workspace: dir.path().to_path_buf(),
+        bundle: BundleSource::Dir(bundle_dir.clone()),
+        shelf: None,
+        journal: dir.path().join("launch.db"),
+        repo: Some(work_dir.clone()),
+        secrets: flag,
+        host_path: std::env::var_os("PATH").unwrap_or_default(),
+    };
+
+    let mut engine = start_with_host(
+        make_req(None),
+        NewRun {
+            feature: "member-retry-secrets".into(),
+            ..Default::default()
+        },
+        &mut |_| {},
+        Ok(host.clone()),
+    )
+    .unwrap();
+    crate::engine::carry::fixture_tests::parked_at_source(&mut engine, |_| {});
+    let run_id = engine.run_id.clone();
+    let expected_started = engine.secrets_store_path();
+    drop(engine);
+
+    // Install a host store while the panel is parked.
+    write_store(&host, "API_KEY", FAKE_VALUE);
+    let canonical_host = host.canonicalize().unwrap();
+
+    let err = operator_retry_members_with_host(
+        make_req(None),
+        &run_id,
+        &["b".into()],
+        "op",
+        "retry-moved",
+        Ok(host.clone()),
+    )
+    .expect_err("member retry must refuse when resolved store moved to host");
+    assert!(
+        matches!(
+            &err,
+            LaunchError::SecretsStoreChanged { run_id: r, started, now }
+                if r == &run_id && *started == expected_started && *now == canonical_host
+        ),
+        "unexpected error: {err:?}"
+    );
+
+    let outcome = operator_retry_members_with_host(
+        make_req(Some(expected_started)),
+        &run_id,
+        &["b".into()],
+        "op",
+        "retry-kept",
+        Ok(host),
+    )
+    .unwrap();
+    assert!(
+        matches!(
+            outcome,
+            crate::MemberRetryOutcome::Disposed(crate::FencedCommandOutcome::Accepted { .. })
+        ),
+        "member retry with started store must be accepted, got {outcome:?}"
     );
 }
