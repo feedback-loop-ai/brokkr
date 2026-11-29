@@ -26,13 +26,16 @@ b/crates/brokkr-core/src/planted.rs\nnew file mode 100644\n--- /dev/null\n\
 +++ b/crates/brokkr-core/src/planted.rs\n@@ -0,0 +1 @@\n+pub fn planted() {}\n";
 
 /// Stands in for `cargo mutants`. Each call appends its arguments as one
-/// line to `STUB_ARGV`. `--list` prints `STUB_LISTED` (only if the
-/// `--in-diff` file names `STUB_LIST_NAMING`, when that is set) and exits
+/// line to `STUB_ARGV` and logs the `TMPDIR` mode and path. `--list`
+/// prints `STUB_LISTED` (only if the `--in-diff` file names
+/// `STUB_LIST_NAMING`, when that is set) and exits
 /// `STUB_LIST_STATUS`; a run writes `STUB_MISSED` as its missed.txt and
 /// `STUB_JSON` (when set; one mutant when not) as its mutants.json,
 /// leaving out the file `STUB_OMIT` names, and exits `STUB_STATUS`.
 const STUB: &str = r#"#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_ARGV"
+mode="$(ls -ld -- "${TMPDIR:-/tmp}" 2> /dev/null)"
+printf '%s\t%s\n' "${mode:0:10}" "${TMPDIR:-}" >> "$STUB_TMPDIR"
 out=""; list=""; diff=""
 while [ $# -gt 0 ]; do
   case "$1" in --output) out="$2"; shift ;; --in-diff) diff="$2"; shift ;; --list) list=1 ;; esac
@@ -76,7 +79,7 @@ struct Gate {
 
 impl Gate {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
         std::fs::create_dir_all(dir.path().join("bin")).unwrap();
         std::fs::create_dir_all(dir.path().join("allow")).unwrap();
         for (name, body) in [("cargo", STUB), ("wc", PADDING_WC), ("git", RENDER_GIT)] {
@@ -118,7 +121,9 @@ impl Gate {
             .env("STUB_PATH", host)
             .env("MUTANTS_OUT", self.path("out"))
             .env("MUTANTS_ALLOW", self.path("allow"))
+            .env("MUTANTS_TMP_PARENT", self.dir.path())
             .env("STUB_ARGV", self.path("argv"))
+            .env("STUB_TMPDIR", self.path("tmpdirs"))
             .env_remove("MUTANTS_JOBS")
             .env_remove("GITHUB_STEP_SUMMARY");
         for (key, value) in env {
@@ -496,6 +501,56 @@ fn a_diff_with_no_brokkr_core_mutant_passes_without_a_run() {
     let output = Gate::new().run(&["gate", "HEAD", "brokkr-core"], &[("STUB_STATUS", "99")]);
     assert_eq!(output.status.code(), Some(0), "{}", text(&output.stderr));
     assert!(text(&output.stdout).contains("brokkr-core mutants in this diff: 0"));
+}
+
+#[test]
+fn each_mutation_run_gets_a_fresh_private_directory_and_removes_it() {
+    let gate = Gate::new();
+    let parent = gate.dir.path().canonicalize().unwrap();
+    for (status, expected) in [("0", 0), ("4", 4)] {
+        let output = gate.run(&["shard", "1"], &[("STUB_STATUS", status)]);
+        let stderr = text(&output.stderr);
+        assert_eq!(output.status.code(), Some(expected), "{stderr}");
+    }
+    let logged = std::fs::read_to_string(gate.path("tmpdirs")).unwrap();
+    let mut directories = Vec::new();
+    for entry in logged.lines() {
+        let (mode, path) = entry.split_once('\t').unwrap();
+        let directory = Path::new(path);
+        assert_eq!(directory.parent(), Some(parent.as_path()), "{directory:?}");
+        assert_eq!(mode, "drwx------", "{directory:?}");
+        let absent = directory.symlink_metadata().err().map(|error| error.kind());
+        assert_eq!(absent, Some(std::io::ErrorKind::NotFound), "{directory:?}");
+        directories.push(directory);
+    }
+    assert_eq!(directories.len(), 2, "{logged}");
+    assert_ne!(directories[0], directories[1]);
+}
+
+#[test]
+fn a_copy_parent_under_tmp_is_refused_before_calling_cargo() {
+    let gate = Gate::new();
+    let private = tempfile::tempdir_in("/tmp").unwrap();
+    let alias = gate.path("copy-parent");
+    std::os::unix::fs::symlink(private.path(), &alias).unwrap();
+    for (parent, args) in [
+        (private.path(), &["gate", "HEAD", "brokkr-core"][..]),
+        (alias.as_path(), &["shard", "1"][..]),
+    ] {
+        let output = gate.run(args, &[("MUTANTS_TMP_PARENT", parent.to_str().unwrap())]);
+        assert_eq!(output.status.code(), Some(1), "{}", text(&output.stderr));
+        assert_eq!(
+            text(&output.stderr),
+            format!(
+                "mutants: MUTANTS_TMP_PARENT {} is inside the hands box private directory /tmp\n",
+                parent.display()
+            )
+        );
+        assert!(
+            !gate.path("argv").exists(),
+            "cargo was called for {parent:?}"
+        );
+    }
 }
 
 /// One failure to measure: the stub's environment, the gate's exit code,

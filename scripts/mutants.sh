@@ -14,6 +14,8 @@
 # MUTANTS_JOBS the parallel jobs (cargo-mutants' own default of one), and
 # MUTANTS_ALLOW the directory of committed misses (quality/mutants by
 # default; crates/brokkr-cli/tests/mutants_gate.rs plants its own).
+# MUTANTS_TMP_PARENT names the parent for mutation copies (/var/tmp by
+# default).
 #
 # The operator ruled on #289 (2026-09-26): brokkr-core's diff is gated, and
 # a pull request that adds a miss there fails. Every other mode reports a
@@ -61,16 +63,46 @@ scope_args() {
   done
 }
 
+# Hands refuses program trees under private /tmp, so give cargo-mutants
+# an owner-only directory for its copies outside the box's private paths.
+copy_parent() {
+  local requested="${MUTANTS_TMP_PARENT:-/var/tmp}" parent private root
+  parent="$(CDPATH='' cd -P -- "$requested" && pwd -P)" || {
+    printf 'mutants: cannot open MUTANTS_TMP_PARENT %s\n' "$requested" >&2
+    return 1
+  }
+  # /runtime/home is SANDBOX_HOME in brokkr-protocol's hands.rs.
+  for private in /tmp /runtime/home; do
+    root="$(cd -P -- "$private" 2> /dev/null && pwd -P)" || root="$private"
+    case "$parent/" in
+      "$private/"* | "${root%/}/"*)
+        printf 'mutants: MUTANTS_TMP_PARENT %s is inside the hands box private directory %s\n' \
+          "$requested" "$private" >&2
+        return 1
+        ;;
+    esac
+  done
+  printf '%s\n' "$parent"
+}
+
 # Run cargo-mutants. Exit 0 (every mutant caught), 2 (misses) and 3
 # (timeouts) are measurements; every other status is a failure to measure.
 # cargo-mutants also exits 0 when it finds nothing to mutate and writes
 # nothing, so the output must be this run's and must hold a mutant.
 measure() {
-  local status=0
+  local status=0 parent
   local jobs=()
   [ -z "${MUTANTS_JOBS:-}" ] || jobs=(--jobs "$MUTANTS_JOBS")
+  parent="$(copy_parent)"
+  mutants_tmp=""
+  trap '[ -z "$mutants_tmp" ] || rm -rf -- "$mutants_tmp"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  mutants_tmp="$(umask 077; mktemp -d "${parent%/}/brokkr-mutants-XXXXXXXX")"
+  chmod u=rwx,go=,a-s "$mutants_tmp"
   rm -rf "$out/mutants.out"
-  cargo mutants --no-shuffle --output "$out" ${jobs[@]+"${jobs[@]}"} "$@" || status=$?
+  TMPDIR="$mutants_tmp" cargo mutants --no-shuffle --output "$out" ${jobs[@]+"${jobs[@]}"} "$@" || status=$?
   case "$status" in
     0 | 2 | 3) ;;
     *) printf 'mutants: cargo mutants exited %s\n' "$status" >&2 && return "$status" ;;
@@ -195,6 +227,7 @@ diff_mutants() {
     --no-renames --src-prefix=a/ --dst-prefix=b/ "$base...HEAD" > "$out/branch.diff"
   scope_args "$@"
   hunks_cover "$base"
+  copy_parent > /dev/null
   cargo mutants --list --in-diff "$out/branch.diff" "${args[@]}" > "$out/listed.txt"
 }
 
