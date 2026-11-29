@@ -152,18 +152,22 @@ impl AdapterKind {
     /// resumed; that question is the adapter's measured assessment, per
     /// named execution shape, and it is asked per invocation.
     ///
-    /// All four model adapters declare receipt so that a claude or dsh
-    /// retry can be told about its own session and answer honestly,
-    /// which is issue #226's complaint. Exec declares none: it has no
-    /// model turn and no provider to hold a session. Qoder declares none
-    /// either: its seat runs `--no-session-persistence`, so there is no
-    /// session to be told about (#1178). Agy declares none: its HOME is the
-    /// engine's for one turn, so no conversation outlives it (#1200). A
-    /// driver that does not declare receipt is never handed a handle.
+    /// All five resuming model adapters declare receipt so that a retry
+    /// can be told about its own session and answer honestly, which is
+    /// issue #226's complaint; Agy declares receipt once its rejoin launch
+    /// is built (#1227), while its shipped adapter keeps `stream-work-site`
+    /// unsupported until a live rejoin through the driver is measured.
+    /// Exec declares none: it has no model turn and no provider to hold a
+    /// session. Qoder declares none either: its seat runs
+    /// `--no-session-persistence`, so there is no session to be told about
+    /// (#1178). A driver that does not declare receipt is never handed a
+    /// handle.
     fn supports(&self) -> Vec<String> {
         match self {
-            Self::Exec | Self::Qoder | Self::Agy => Vec::new(),
-            Self::Claude | Self::Lanetally | Self::Codex | Self::Dsh => vec!["resume".into()],
+            Self::Exec | Self::Qoder => Vec::new(),
+            Self::Claude | Self::Lanetally | Self::Codex | Self::Dsh | Self::Agy => {
+                vec!["resume".into()]
+            }
         }
     }
 
@@ -1075,14 +1079,11 @@ impl LaunchHold {
         self.address = Some(transcript);
     }
 
-    /// The harness named its session. This is the ONLY door through
-    /// which a launch fact is published.
-    fn confirm(
-        &mut self,
-        id: &Ident,
-        display: &str,
-        emit: &mut impl FnMut(&Emitted),
-    ) -> Confirmation {
+    /// Latch the session identity confirmation once without publishing yet.
+    /// Shared by [`Self::confirm`] and drivers whose `persistent` flag and
+    /// transcript address are only settled after the turn finishes keeping
+    /// its files (`agy`, #1227).
+    fn confirm_deferred(&mut self, id: &Ident) -> Confirmation {
         if let Some(outcome) = self.outcome {
             // The root is latched: a later, different root is a
             // delegated child or a second session, never a correction of
@@ -1096,9 +1097,47 @@ impl LaunchHold {
             None => Confirmation::Fresh,
         };
         self.outcome = Some(outcome);
-        if outcome == Confirmation::Mismatch {
-            // Nothing is published: we do not know which session this
-            // invocation is in, and a guess is what ruling 7 forbids.
+        outcome
+    }
+
+    fn rejoining(&self) -> Option<&str> {
+        self.plan.rejoining.as_deref()
+    }
+
+    fn harness_version(&self) -> Option<&str> {
+        self.plan.harness_version.as_deref()
+    }
+
+    fn has_refusal(&self) -> bool {
+        self.plan.refusal.is_some()
+    }
+
+    /// Publish a launch whose `root_session` and `transcript` address were
+    /// settled after the turn finished keeping its state (`agy`, #1227).
+    fn publish_settled(
+        &mut self,
+        root: Option<RootSession>,
+        address: Option<Value>,
+        emit: &mut impl FnMut(&Emitted),
+    ) {
+        self.confirmed = root;
+        self.address = address;
+        self.publish(self.outcome == Some(Confirmation::Resumed), emit);
+    }
+
+    /// The harness named its session. This is the ONLY door through
+    /// which a launch fact is published.
+    fn confirm(
+        &mut self,
+        id: &Ident,
+        display: &str,
+        emit: &mut impl FnMut(&Emitted),
+    ) -> Confirmation {
+        let outcome = self.confirm_deferred(id);
+        if self.published || outcome == Confirmation::Mismatch {
+            // Nothing is published: either already latched and published, or
+            // we do not know which session this invocation is in, and a guess
+            // is what ruling 7 forbids.
             return outcome;
         }
         // A root is recorded only when every field v5 requires is a fact
@@ -1139,11 +1178,15 @@ impl LaunchHold {
         self.publish(false, emit);
     }
 
-    fn publish(&mut self, resumed: bool, emit: &mut impl FnMut(&Emitted)) {
-        if self.published {
-            return;
-        }
-        self.published = true;
+    /// Build the exact `harness-started` row [`Self::publish`] emits, shared
+    /// with preflight masking checks so the check judges the same row that is
+    /// published (decision 0071 ruling 5).
+    fn build_launch_row(
+        &self,
+        resumed: bool,
+        root: Option<&RootSession>,
+        address: Option<&Value>,
+    ) -> Emitted {
         let mut row = Map::new();
         row.insert("harness".into(), Value::String(self.harness.to_string()));
         row.insert(
@@ -1159,14 +1202,14 @@ impl LaunchHold {
         if let Some(effort) = &self.plan.effort {
             row.insert("effort".into(), Value::String(effort.clone()));
         }
-        if let Some(root) = &self.confirmed {
+        if let Some(root) = root {
             row.insert("root_session".into(), root.value());
             // The address travels with the root it addresses, on this
             // row, or not at all: a confirmed launch whose locator and
             // home sit on a neighbouring row offers a planner that needs
             // all three coordinates nothing it may use, and the next
             // attempt declines an offer this one earned (design D6).
-            if let Some(address) = &self.address {
+            if let Some(address) = address {
                 row.insert("transcript".into(), address.clone());
             }
         }
@@ -1178,7 +1221,17 @@ impl LaunchHold {
                 row.insert("resume_refusal".into(), Value::String(refusal.into()));
             }
         }
-        emit(&Emitted::new(Step::HarnessStarted, Value::Object(row)));
+        Emitted::new(Step::HarnessStarted, Value::Object(row))
+    }
+
+    fn publish(&mut self, resumed: bool, emit: &mut impl FnMut(&Emitted)) {
+        if self.published {
+            return;
+        }
+        self.published = true;
+        let emitted =
+            self.build_launch_row(resumed, self.confirmed.as_ref(), self.address.as_ref());
+        emit(&emitted);
     }
 
     /// Whether this launch tried to rejoin and never got its
@@ -1366,6 +1419,13 @@ struct Qualification {
 /// resume; so does a version different from the one the ORIGINATING root
 /// was opened under, because a session opened by another CLI is not a
 /// session this one measured (proposed decision 0056 ruling 5).
+/// Whether an observed harness version matches both the assessment's
+/// `applies_to` version and any originating root's recorded version
+/// (proposed decision 0056 ruling 5).
+fn version_qualifies(observed: &str, applies_to: &str, originating: Option<&str>) -> bool {
+    observed == applies_to && originating.is_none_or(|opened_under| opened_under == observed)
+}
+
 fn qualify(gate: &ResumeGate, probe: &[String], originating: Option<&str>) -> Qualification {
     let applies_to = match gate {
         ResumeGate::Disabled(reason) => {
@@ -1382,8 +1442,7 @@ fn qualify(gate: &ResumeGate, probe: &[String], originating: Option<&str>) -> Qu
             refusal: Some("unverified-harness"),
         };
     };
-    let drifted =
-        &observed != applies_to || originating.is_some_and(|opened_under| opened_under != observed);
+    let drifted = !version_qualifies(&observed, applies_to, originating);
     Qualification {
         observed: Some(observed),
         refusal: drifted.then_some("unverified-harness"),
@@ -2275,6 +2334,7 @@ const CODEX_SHAPE: &str = "work-site";
 const CLAUDE_SHAPE: &str = "boxed-workspace";
 const LANETALLY_SHAPE: &str = "wrapper-work-site";
 const DSH_SHAPE: &str = "headless-work";
+const AGY_SHAPE: &str = "stream-work-site";
 
 /// The shape a claude stream-json seat runs: the wrapper's own when it is
 /// LaneTally's, otherwise claude's.
@@ -5237,7 +5297,7 @@ fn invoke_with_stager(
         AdapterKind::Agy => agy::drive(
             pinned,
             agy::StartMode {
-                offered: session.is_some(),
+                session,
                 probe: probe.requested(),
             },
             prompt,
