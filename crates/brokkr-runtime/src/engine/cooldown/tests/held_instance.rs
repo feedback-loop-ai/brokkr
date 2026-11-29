@@ -94,8 +94,10 @@ fn the_restarted_engines_reaper_ends_the_hold_of_a_crashed_probe_its_records_pro
     let mut store = brokkr_store::Store::open(&journal).unwrap();
     let unproven = brokkr_store::ProbeHold {
         run_id: &crashed.run,
+        effect_id: "eff-1",
         attempt_id: "unproven",
         site: "",
+        rounds: 1,
         provider: "codex",
         route: "second",
         deadline: base(),

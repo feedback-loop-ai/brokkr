@@ -495,7 +495,7 @@ impl Engine {
             seconds: round.seconds,
             // The probe's hold ends in the round's own transaction, so the
             // route is never open between them (fix round 0106b1r4, F1).
-            ends: self.cooldown.hold.take(),
+            ends: self.cooldown.hold.take().map(|held| held.hold),
         };
         let appended = match held {
             Some(kind) => self.store.append_held_round(row, kind),

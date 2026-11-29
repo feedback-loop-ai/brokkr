@@ -25,13 +25,15 @@ pub(super) fn held_forever() -> (tempfile::TempDir, Engine, OffsetDateTime, Prob
     let run = engine.run_id.clone();
     let hold = ProbeHold {
         run_id: &run,
+        effect_id: "eff-1",
         attempt_id: "never-settled",
         site: "",
+        rounds: 1,
         provider: "claude",
         route: "first",
         deadline: at + TimeDuration::minutes(1),
     };
-    let id = engine.store.hold_probe(&hold, at).unwrap();
+    let id = engine.store.hold_probe(&hold, at).unwrap().hold;
     (dir, engine, at, id)
 }
 

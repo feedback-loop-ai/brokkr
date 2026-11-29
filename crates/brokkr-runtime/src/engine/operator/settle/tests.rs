@@ -132,8 +132,10 @@ fn settle_ends_the_probe_holds_of_the_attempts_it_proves_and_no_other() {
     for (attempt, provider) in [("a1", "claude"), ("a9", "codex")] {
         let hold = brokkr_store::ProbeHold {
             run_id: "run-a",
+            effect_id: "eff-1",
             attempt_id: attempt,
             site: "",
+            rounds: 1,
             provider,
             route: "first",
             deadline: at,
@@ -160,8 +162,10 @@ fn settle_replays_its_record_after(interrupt: &str) -> brokkr_store::StoreError 
     let at = time::OffsetDateTime::now_utc();
     let hold = brokkr_store::ProbeHold {
         run_id: "run-a",
+        effect_id: "eff-1",
         attempt_id: "a1",
         site: "",
+        rounds: 1,
         provider: "claude",
         route: "first",
         deadline: at,

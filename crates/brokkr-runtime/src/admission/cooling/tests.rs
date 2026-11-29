@@ -237,8 +237,10 @@ fn probe_held(deadline: OffsetDateTime) -> (Fixture, PathBuf) {
     stopped_run(&mut fixture.store, "run-probe");
     let hold = brokkr_store::ProbeHold {
         run_id: "run-probe",
+        effect_id: "eff-1",
         attempt_id: "a-1",
         site: "",
+        rounds: 1,
         provider: "beta",
         route: "cloud",
         deadline,

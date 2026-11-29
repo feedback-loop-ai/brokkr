@@ -32,14 +32,16 @@ impl Engine {
     /// run ends or adopts it as its own (fix round 0106b1r12, S3).
     pub(super) fn hold_the_route(
         &mut self,
-        (wait, attempt): (&ProviderWait, &str),
+        (effect_id, wait, attempt): (&str, &ProviderWait, &str),
         now: OffsetDateTime,
         deadline: OffsetDateTime,
     ) -> Result<(), StoreError> {
         let hold = ProbeHold {
             run_id: &self.run_id,
+            effect_id,
             attempt_id: attempt,
             site: wait.site.as_deref().unwrap_or(""),
+            rounds: wait.rounds,
             provider: &wait.provider,
             route: &wait.route,
             deadline,
