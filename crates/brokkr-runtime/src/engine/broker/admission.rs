@@ -259,9 +259,9 @@ pub(super) enum Protects {
 /// One site's writer, by its label, and what it can write.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub(super) struct Writer {
+pub(in crate::engine) struct Writer {
     pub(super) site: String,
-    pub(super) reach: Reach,
+    pub(in crate::engine) reach: Reach,
 }
 
 /// What a writer can write, and the sources its box binds: a workspace
@@ -280,7 +280,7 @@ pub(super) struct Writer {
 /// every box (U8a2c).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case", deny_unknown_fields)]
-pub(super) enum Reach {
+pub(in crate::engine) enum Reach {
     Boxed {
         writable: Vec<PathBuf>,
         readable: Vec<PathBuf>,
@@ -480,7 +480,7 @@ impl Engine {
     /// a step is composed from its site's own hands, which the ship phase's
     /// journal bind widens here, so those are sealed beside them too: every
     /// box the attempt composes is built from a reach sealed here (U8a2c).
-    fn writers(
+    pub(in crate::engine) fn writers(
         &self,
         home: &Path,
         workdir: &Path,
