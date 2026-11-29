@@ -844,9 +844,22 @@ fn secrets_pin_error_display_text_is_whole() {
         legacy.to_string(),
         "run 'run-42' started before #1461 with no secrets_store pin on run/started and would \
          now resolve to the host store '/cfg/brokkr/secrets.env'; continue it with `brokkr resume \
-         --run run-42 --secrets-file /repo/.brokkr/state/secrets.env` to keep the workspace store \
-         it started with (or pass --secrets-file /cfg/brokkr/secrets.env to bind the host store \
+         --run run-42 --secrets-file '/repo/.brokkr/state/secrets.env'` to keep the workspace store \
+         it started with (or pass --secrets-file '/cfg/brokkr/secrets.env' to bind the host store \
          explicitly)"
+    );
+
+    let changed = LaunchError::SecretsStoreChanged {
+        run_id: "run-42".into(),
+        started: PathBuf::from("/tmp/bob's repo/secrets.env"),
+        now: PathBuf::from("/cfg/brokkr/secrets.env"),
+    };
+    assert_eq!(
+        changed.to_string(),
+        "run 'run-42' started with secrets store '/tmp/bob's repo/secrets.env', which differs from \
+         the store '/cfg/brokkr/secrets.env' resolved now (decision 0012); continue it with `brokkr \
+         resume --run run-42 --secrets-file '/tmp/bob'\\''s repo/secrets.env'` to keep the store the \
+         run started with"
     );
 
     let invalid = SecretsPinError::InvalidRecord {

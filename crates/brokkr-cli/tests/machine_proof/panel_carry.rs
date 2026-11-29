@@ -384,7 +384,7 @@ fn the_member_verb_forwards_the_same_secret_store_that_resume_uses() {
         let expected = format!(
             "error: run '{run}' started with secrets store '{}', which differs from the store '{}' \
              resolved now (decision 0012); continue it with `brokkr resume --run {run} \
-             --secrets-file {}` to keep the store the run started with",
+             --secrets-file '{}'` to keep the store the run started with",
             started.display(),
             resolved.display(),
             started.display()
