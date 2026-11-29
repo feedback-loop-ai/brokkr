@@ -264,13 +264,20 @@ fn an_episode_unreadable_at_the_waits_end_parks_by_name() {
     let now = Arc::new(Mutex::new(base()));
     let journal = engine.store.path().to_path_buf();
     engine.cooldown.clock = clock_acting(&now, Acting::AfterFirstSlice, move || {
-        rusqlite::Connection::open(&journal)
-            .unwrap()
-            .execute_batch(
-                "DROP TRIGGER provider_cooldowns_append_only_update;
-                 UPDATE provider_cooldowns SET recorded_at = -9223372036854775808;",
+        let conn = rusqlite::Connection::open(&journal).unwrap();
+        let trigger_sql: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = 'provider_cooldowns_append_only_update'",
+                [],
+                |r| r.get(0),
             )
             .unwrap();
+        conn.execute_batch(
+            "DROP TRIGGER provider_cooldowns_append_only_update;
+             UPDATE provider_cooldowns SET recorded_at = -9223372036854775808;",
+        )
+        .unwrap();
+        conn.execute(&trigger_sql, []).unwrap();
     });
     engine.drive().unwrap();
     let reason = park_reason(&engine);

@@ -19,7 +19,13 @@ fn oracle(conn: &Connection, now: i64) -> Vec<Cooldown> {
                        OR (later.until_at = held.until_at AND later.seq > held.seq)))
          ORDER BY held.seq"
     );
-    read_rows(conn, &sql, now).unwrap()
+    let mut statement = conn.prepare(&sql).unwrap();
+    let raw = statement.query_map([now], super::super::Raw::read).unwrap();
+    let rows = raw.collect::<Result<Vec<_>, _>>().unwrap();
+    rows.into_iter()
+        .map(super::super::Raw::typed)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap()
 }
 
 /// A journal holding run-a's event 1, which every planted row hangs from.

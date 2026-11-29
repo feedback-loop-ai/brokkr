@@ -261,7 +261,7 @@ fn a_held_wait_on_a_queue_this_binary_does_not_write_is_not_journaled_and_parks(
         .execute_batch(
             "CREATE TRIGGER newer AFTER INSERT ON events
              WHEN json_extract(NEW.envelope, '$.type') = 'effect/started'
-             BEGIN UPDATE meta SET value = '8' WHERE key = 'queue_schema'; END;",
+             BEGIN UPDATE meta SET value = '9' WHERE key = 'queue_schema'; END;",
         )
         .unwrap();
     engine.drive().unwrap();
