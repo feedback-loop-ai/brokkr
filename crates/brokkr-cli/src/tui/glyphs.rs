@@ -106,20 +106,23 @@ pub(crate) fn width_of(text: &str) -> usize {
     span(text, plain()).width()
 }
 
-/// Walk sanitized `text` by grapheme cluster, reporting each cluster and the
+/// Walk sanitized `text` by grapheme cluster, reporting each cluster, the
 /// signed display-column delta `measure(previous + cluster) - measure(previous)`
-/// it adds to what came before, until `visit` returns `false` or `text` ends.
+/// it adds to what came before, and its standalone width `measure(cluster)`,
+/// until `visit` returns `false` or `text` ends.
 ///
 /// A width can hang on its own sequence (`♥` then U+FE0F draws two cells), on
 /// the grapheme before it (a Lisu tone letter after another draws none, an
-/// Arabic Lam-Alef pair draws one), or fall where a joiner joins a pair
-/// (Tifinagh `ⵏ⵿` draws two cells, `ⵏ⵿ⴾ` one). The walk sums to `width_of(text)`
-/// wherever a width hangs on no more than the grapheme before; where joins
-/// overlap across more than two graphemes, the walk is off by that much.
-pub(crate) fn walk_by(
+/// Arabic Lam-Alef pair draws one, a Khmer consonant after coeng costs one
+/// column less), or fall where a joiner joins a pair (Tifinagh `ⵏ⵿` draws
+/// two cells, `ⵏ⵿ⴾ` one). The walk sums to `width_of(text)` wherever a width
+/// hangs on no more than the grapheme before; where joins overlap across more
+/// than two graphemes, the walk is off by that much.
+fn walk_each(
     text: &str,
     measure: &mut impl FnMut(&str) -> usize,
-    mut visit: impl FnMut(&str, isize) -> bool,
+    mut before: impl FnMut(&str, isize) -> bool,
+    mut after: impl FnMut(&str, isize, usize),
 ) {
     let sanitized = span(text, plain());
     let (mut previous, mut alone, mut pair) = ("", 0isize, String::new());
@@ -128,37 +131,104 @@ pub(crate) fn walk_by(
         pair.push_str(previous);
         pair.push_str(grapheme.symbol);
         let delta = measure(&pair) as isize - alone;
-        if !visit(grapheme.symbol, delta) {
+        if !before(grapheme.symbol, delta) {
             break;
         }
-        (previous, alone) = (grapheme.symbol, measure(grapheme.symbol) as isize);
+        let own = measure(grapheme.symbol);
+        after(grapheme.symbol, delta, own);
+        (previous, alone) = (grapheme.symbol, own as isize);
     }
 }
 
-/// Sanitized `text` grouped into `(start, end, columns)` cell units by
-/// [`walk_by`]: each zero- or negative-delta cluster joins the unit before it,
-/// and any leading zero-width clusters join the first positive unit (or stay
-/// empty when the whole text has width zero).
-pub(super) fn cells_of(
+pub(crate) fn walk_by(
     text: &str,
     measure: &mut impl FnMut(&str) -> usize,
-) -> (String, Vec<(usize, usize, usize)>) {
+    visit: impl FnMut(&str, isize) -> bool,
+) {
+    walk_each(text, measure, visit, |_, _, _| {});
+}
+
+/// One cell unit of sanitized text from [`walk_by`]: byte range `start..end`,
+/// display columns `cols` following its predecessor, and standalone display
+/// columns `solo` when starting a fresh line.
+#[derive(Clone, Copy)]
+pub(super) struct Unit {
+    pub(super) start: usize,
+    pub(super) end: usize,
+    pub(super) cols: usize,
+    pub(super) solo: usize,
+}
+
+fn units_of(
+    text: &str,
+    merge_discounted: bool,
+    measure: &mut impl FnMut(&str) -> usize,
+) -> (String, Vec<Unit>) {
     let text = safe(text);
-    let mut units: Vec<(usize, usize, usize)> = Vec::new();
+    let mut units: Vec<Unit> = Vec::new();
     let mut pos = 0usize;
-    walk_by(&text, measure, |cluster, delta| {
-        let next = pos + cluster.len();
-        if delta > 0 {
-            let start = if units.is_empty() { 0 } else { pos };
-            units.push((start, next, delta as usize));
-        } else if let Some(last) = units.last_mut() {
-            last.1 = next;
-            last.2 = last.2.saturating_sub((-delta) as usize);
-        }
-        pos = next;
-        true
-    });
+    walk_each(
+        &text,
+        measure,
+        |_, _| true,
+        |cluster, delta, own| {
+            let next = pos + cluster.len();
+            let starts_new = delta > 0 && (!merge_discounted || delta as usize >= own);
+            if starts_new {
+                let start = if units.is_empty() { 0 } else { pos };
+                units.push(Unit {
+                    start,
+                    end: next,
+                    cols: delta as usize,
+                    solo: own,
+                });
+            } else if let Some(last) = units.last_mut() {
+                last.end = next;
+                last.cols = (last.cols as isize + delta).max(0) as usize;
+                last.solo = (last.solo as isize + delta).max(0) as usize;
+            }
+            pos = next;
+        },
+    );
     (text, units)
+}
+
+/// Sanitized `text` grouped into self-contained paint [`Unit`]s by [`walk_by`]:
+/// zero-, negative- and discounted-delta clusters join the unit before them so
+/// each cell's standalone width matches `cols`.
+pub(super) fn cells_of(text: &str, measure: &mut impl FnMut(&str) -> usize) -> (String, Vec<Unit>) {
+    units_of(text, true, measure)
+}
+
+/// Sanitized `text` grouped into wrappable [`Unit`]s by [`walk_by`]: positive
+/// discounted clusters stay splittable across line breaks and carry their
+/// standalone `solo` width for the start of a new line.
+pub(super) fn wrap_units(
+    text: &str,
+    measure: &mut impl FnMut(&str) -> usize,
+) -> (String, Vec<Unit>) {
+    units_of(text, false, measure)
+}
+
+/// Pack as many units from `units[at..]` as fit in `room` columns starting at
+/// a line break (`units[at]` pays `solo`; following units pay `cols`).
+pub(super) fn pack_units(units: &[Unit], at: usize, room: usize) -> (usize, usize, usize) {
+    let (mut end, mut used, mut spent_cols) = (at, 0usize, 0usize);
+    // Remaining width exceeds `room`, so the loop stops before `units.len()`
+    // (omission held by `property_3_wrapper_holds_width_minimal_ellipsis_and_roundtrip`).
+    loop {
+        let step = if end == at {
+            units[end].solo
+        } else {
+            units[end].cols
+        };
+        if used + step > room {
+            return (end, used, spent_cols);
+        }
+        used += step;
+        spent_cols += units[end].cols;
+        end += 1;
+    }
 }
 
 /// Clamp to a display width, marking the cut with `…`. Text is what

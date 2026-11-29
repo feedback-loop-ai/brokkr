@@ -490,7 +490,7 @@ impl Drawing<'_> {
                 let text: String = (row.iter().flatten())
                     .map(|(glyph, _)| glyph.as_str())
                     .collect();
-                (at, text.trim_end().to_string())
+                (at, text.trim_end_matches(' ').to_string())
             })
             .filter(|(at, text)| !text.is_empty() || kept(at))
             .map(|(_, text)| text)
@@ -624,9 +624,9 @@ struct Wrap {
     lines: Vec<String>,
 }
 
-/// `word` appended to `wrap`, broken at cell-unit boundaries in one linear
-/// walk through [`cells_of`]: blanks and marks yield to wide units, and only
-/// a unit wider than `carry.width` becomes `…`.
+/// `word` appended to `wrap`, broken at unit boundaries in one linear walk
+/// through [`wrap_units`]: blanks and marks yield to wide units, line starts
+/// pay standalone `solo` width, and only a unit wider than `carry.width` becomes `…`.
 fn broken_by(
     wrap: &mut Wrap,
     word: &str,
@@ -639,46 +639,45 @@ fn broken_by(
         wrap.line_w += word_w;
         return;
     }
-    let (word, units) = cells_of(word, measure);
-    let mut rem_w: usize = units.iter().map(|u| u.2).sum();
+    let (word, units) = wrap_units(word, measure);
+    let mut rem_cols: usize = units.iter().map(|u| u.cols).sum();
     let mut at = 0usize;
-    while wrap.line_w + rem_w > carry.width {
-        let first_w = units[at].2;
-        let trailing_w = if at + 1 < units.len() {
-            carry.mark_width
-        } else {
-            0
-        };
-        let needed = first_w + trailing_w;
-        while !wrap.line.is_empty() && wrap.line_w + needed > carry.width {
-            wrap.line.remove(0);
-            wrap.line_w -= 1;
+    loop {
+        let rem_w = rem_cols - units[at].cols + units[at].solo;
+        let first_w = units[at].solo;
+        if wrap.line_w + rem_w > carry.width {
+            let trailing_w = if at + 1 < units.len() {
+                carry.mark_width
+            } else {
+                0
+            };
+            while !wrap.line.is_empty() && wrap.line_w + first_w + trailing_w > carry.width {
+                wrap.line.remove(0);
+                wrap.line_w -= 1;
+            }
         }
         if wrap.line_w + rem_w <= carry.width {
-            break;
+            wrap.line.push_str(&word[units[at].start..]);
+            wrap.line_w += rem_w;
+            return;
         }
         let room = carry.width.saturating_sub(wrap.line_w + carry.mark_width);
-        let (mut end, mut used) = (at, 0usize);
-        // `rem_w` equals `units[at..]`'s sum and exceeds `room`, so the loop
-        // stops before `units.len()` (omission held by `property_3_wrapper_holds_width_minimal_ellipsis_and_roundtrip`).
-        while used + units[end].2 <= room {
-            used += units[end].2;
-            end += 1;
-        }
+        let (end, used, spent_cols) = pack_units(&units, at, room);
         if end > at {
-            wrap.line.push_str(&word[units[at].0..units[end - 1].1]);
+            wrap.line
+                .push_str(&word[units[at].start..units[end - 1].end]);
             wrap.line_w += used;
-            rem_w -= used;
+            rem_cols -= spent_cols;
             at = end;
         } else {
             let (piece, piece_w) = if first_w <= carry.width {
-                (&word[units[at].0..units[at].1], first_w)
+                (&word[units[at].start..units[at].end], first_w)
             } else {
                 ("…", 1)
             };
             wrap.line.push_str(piece);
             wrap.line_w += piece_w;
-            rem_w -= first_w;
+            rem_cols -= units[at].cols;
             at += 1;
         }
         if at == units.len() {
@@ -692,8 +691,6 @@ fn broken_by(
         wrap.line_w = carry.carried.len() + carry.mark_width;
         wrap.lines.push(std::mem::replace(&mut wrap.line, next));
     }
-    wrap.line.push_str(&word[units[at].0..]);
-    wrap.line_w += rem_w;
 }
 
 /// The rule every line outside the painter's cells is held to: sanitized

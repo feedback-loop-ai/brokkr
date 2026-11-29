@@ -1,38 +1,112 @@
 //! The graph's painter: it walks a [`Plan`] and writes cells through the
 //! one sanitized constructor, and computes no geometry of its own.
 
+use ratatui::buffer::Buffer;
+
 use super::*;
 
-/// One frame's cells. A cell holding `None` is the second column of a
-/// double-width glyph, already paid for by its neighbour — which is why
+/// One frame's cells. A cell holding `None` is a trailing column of a
+/// multi-width glyph, already paid for by its neighbour — which is why
 /// every width here is ratatui's own measurement rather than a count.
 pub(super) type Cells = Vec<Vec<Option<(String, Style)>>>;
 
-/// Write sanitized text at a cell position. Bounded by the grid itself
-/// rather than by a branch: the plan fits, and the zip is what makes
-/// that structural instead of asserted. Each grapheme spends the display
-/// columns [`walk_by`] measures beside its predecessor: zero or negative
-/// deltas join the cell before them, and widths over one are followed by
-/// `None` spacers for the remaining columns, so a painted row's first `i`
-/// cells measure `i` columns wherever a glyph ends there.
+/// Turn orphaned `None` spacer slots starting at `at` back into blank cells.
+fn clear_orphan_spacers(line: &mut [Option<(String, Style)>], at: usize) {
+    for slot in line.iter_mut().skip(at) {
+        if slot.is_some() {
+            break;
+        }
+        *slot = Some((" ".to_string(), plain()));
+    }
+}
+
+/// Attach zero-width sanitized text `shown` at column `x`, preserving the
+/// hosting cell's style and updating its trailing `None` spacers whenever
+/// appending a selector narrows or widens the cell. At column `0`, parks
+/// `shown` ahead of a blank cell so the next write at `0` keeps it.
+fn put_zero_width(line: &mut [Option<(String, Style)>], x: usize, shown: &str) {
+    if x == 0 {
+        for (cell, _) in line.iter_mut().take(1).flatten() {
+            if let Some(prefix) = cell.strip_suffix(' ') {
+                *cell = format!("{prefix}{shown} ");
+            } else {
+                cell.insert_str(0, shown);
+            }
+        }
+        return;
+    }
+    let end = x.min(line.len());
+    let Some(idx) = line[..end].iter().rposition(Option::is_some) else {
+        return;
+    };
+    let (before, after) = line.split_at_mut(idx + 1);
+    let old_w = 1 + after.iter().take_while(|c| c.is_none()).count();
+    for (cell, _) in before[idx].iter_mut() {
+        let candidate = format!("{cell}{shown}");
+        let new_w = width_of(&candidate).max(1);
+        if new_w - 1 > after.len() {
+            return;
+        }
+        *cell = candidate;
+        if new_w < old_w {
+            for slot in &mut after[new_w - 1..old_w - 1] {
+                *slot = Some((" ".to_string(), plain()));
+            }
+        } else if new_w > old_w {
+            for slot in &mut after[old_w - 1..new_w - 1] {
+                *slot = None;
+            }
+            clear_orphan_spacers(after, new_w - 1);
+        }
+    }
+}
+
+/// Write sanitized text at a cell position. Bounded by the grid itself:
+/// each unit spends the display columns [`cells_of`] measures, zero-width
+/// writes attach without corrupting spacers or style, and widths over one
+/// are followed by `None` spacers for the remaining columns, so a painted
+/// row's first `i` cells measure `i` columns wherever a glyph ends there.
 pub(super) fn put(cells: &mut Cells, x: usize, row: usize, text: &str, style: Style) {
     let (shown, units) = cells_of(text, &mut width_of);
-    let mut glyphs: Vec<Option<(String, Style)>> = Vec::new();
-    for &(start, end, cols) in &units {
-        glyphs.push(Some((shown[start..end].to_string(), style)));
-        glyphs.resize(glyphs.len() + cols.saturating_sub(1), None);
-    }
     for line in cells.iter_mut().skip(row).take(1) {
+        if units.is_empty() {
+            if !shown.is_empty() {
+                put_zero_width(line, x, &shown);
+            }
+            return;
+        }
+        let mut glyphs: Vec<Option<(String, Style)>> = Vec::new();
+        let mut col = x;
+        for unit in &units {
+            if col + unit.cols > line.len() {
+                break;
+            }
+            glyphs.push(Some((shown[unit.start..unit.end].to_string(), style)));
+            glyphs.resize(glyphs.len() + unit.cols.saturating_sub(1), None);
+            col += unit.cols;
+        }
+        if !glyphs.is_empty() && line.get(x).is_some_and(Option::is_none) {
+            let head = line[..x].iter().rposition(Option::is_some).unwrap_or(0);
+            for slot in &mut line[head..x] {
+                *slot = Some((" ".to_string(), plain()));
+            }
+        }
+        if x == 0 {
+            for ((cell, _), (first, _)) in line
+                .iter()
+                .take(1)
+                .flatten()
+                .zip(glyphs.iter_mut().take(1).flatten())
+            {
+                if let Some(prefix) = cell.strip_suffix(' ') {
+                    first.insert_str(0, prefix);
+                }
+            }
+        }
         for (cell, glyph) in line.iter_mut().skip(x).zip(glyphs.iter()) {
             cell.clone_from(glyph);
         }
-        if units.is_empty() && !shown.is_empty() {
-            let end = x.max(1).min(line.len());
-            for (cell, cell_style) in line[..end].iter_mut().rev().flatten().take(1) {
-                cell.push_str(&shown);
-                *cell_style = style;
-            }
-        }
+        clear_orphan_spacers(line, col);
     }
 }
 
@@ -422,6 +496,33 @@ pub(super) fn graph_lines(
     lines
 }
 
+/// Write sanitized lines into `buf` inside `area` using [`cells_of`], so each
+/// cell unit keeps its measured column width instead of letting `Paragraph`
+/// re-segment multi-grapheme clusters (such as Lam-Alef) and clip the row.
+pub(super) fn render_lines(lines: &[Line<'_>], area: Rect, buf: &mut Buffer) {
+    let right = usize::from(area.right());
+    for (dy, line) in lines.iter().take(usize::from(area.height)).enumerate() {
+        let y = area.y + dy as u16;
+        let mut x = usize::from(area.x);
+        'spans: for span in &line.spans {
+            let style = line.style.patch(span.style);
+            let (shown, units) = cells_of(&span.content, &mut width_of);
+            for unit in units {
+                if x + unit.cols > right {
+                    break 'spans;
+                }
+                buf[(x as u16, y)]
+                    .set_symbol(&shown[unit.start..unit.end])
+                    .set_style(style);
+                for offset in 1..unit.cols {
+                    buf[((x + offset) as u16, y)].reset();
+                }
+                x += unit.cols;
+            }
+        }
+    }
+}
+
 pub(super) fn draw_graph(
     frame: &mut Frame,
     area: Rect,
@@ -434,16 +535,16 @@ pub(super) fn draw_graph(
         phase: tui.cursor[0].as_deref(),
         node: tui.node.as_deref(),
     };
-    let cells = (
-        usize::from(area.width.saturating_sub(2)),
-        usize::from(area.height.saturating_sub(2)),
+    let block = pane("graph", tui.pane == 0)
+        .title_top(brand(fleet_live(views), tui.ticks, tui.animate).right_aligned());
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let lines = graph_lines(
+        tui,
+        view,
+        lens,
+        &rail,
+        (usize::from(inner.width), usize::from(inner.height)),
     );
-    let lines = graph_lines(tui, view, lens, &rail, cells);
-    frame.render_widget(
-        Paragraph::new(lines).block(
-            pane("graph", tui.pane == 0)
-                .title_top(brand(fleet_live(views), tui.ticks, tui.animate).right_aligned()),
-        ),
-        area,
-    );
+    render_lines(&lines, inner, frame.buffer_mut());
 }
