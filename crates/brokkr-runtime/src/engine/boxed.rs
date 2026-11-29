@@ -66,16 +66,45 @@ impl super::Engine {
         .unwrap_or(workspace)
     }
 
-    /// The secrets store recorded on this run's `run/started` event, if any
-    /// (decision 0012 addendum, #1461). Runs started before #1461 return
-    /// `None`.
-    pub(crate) fn started_secrets_store(&self) -> Option<&str> {
-        self.replay
+    /// The secrets store recorded on this run's `run/started` event
+    /// (decision 0012 addendum, #1461 M2): absent for legacy runs, pinned when
+    /// a string, or malformed when present with a non-string JSON type.
+    pub(crate) fn started_secrets_store(&self) -> StartedSecretsStore<'_> {
+        const FIELD: &str = "secrets_store";
+        let Some(event) = self
+            .replay
             .events
             .first()
             .filter(|event| event.event_type == brokkr_core::EventType::RunStarted)
-            .and_then(|event| event.payload.get("secrets_store"))
-            .and_then(serde_json::Value::as_str)
+        else {
+            return StartedSecretsStore::Absent;
+        };
+        let Some(value) = event.payload.get(FIELD) else {
+            return StartedSecretsStore::Absent;
+        };
+        match value {
+            serde_json::Value::String(store) => StartedSecretsStore::Pinned(store.as_str()),
+            serde_json::Value::Null => StartedSecretsStore::Malformed {
+                field: FIELD,
+                found: "null",
+            },
+            serde_json::Value::Bool(_) => StartedSecretsStore::Malformed {
+                field: FIELD,
+                found: "boolean",
+            },
+            serde_json::Value::Number(_) => StartedSecretsStore::Malformed {
+                field: FIELD,
+                found: "number",
+            },
+            serde_json::Value::Array(_) => StartedSecretsStore::Malformed {
+                field: FIELD,
+                found: "array",
+            },
+            serde_json::Value::Object(_) => StartedSecretsStore::Malformed {
+                field: FIELD,
+                found: "object",
+            },
+        }
     }
 
     /// The secrets store as this run keeps it (U8h, ruling 18): its
@@ -168,6 +197,20 @@ impl super::Engine {
         };
         made().err()
     }
+}
+
+/// The `secrets_store` pin decoded from a run's `run/started` event (#1461 M2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartedSecretsStore<'a> {
+    /// No `secrets_store` field was written (run started before #1461).
+    Absent,
+    /// Valid string pin.
+    Pinned(&'a str),
+    /// Field is present but its JSON value is not a string.
+    Malformed {
+        field: &'static str,
+        found: &'static str,
+    },
 }
 
 /// The secrets store one run keeps (U8h, ruling 18): the spelling it was

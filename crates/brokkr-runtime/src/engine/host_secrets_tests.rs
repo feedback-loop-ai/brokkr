@@ -470,7 +470,10 @@ fn legacy_continuation_without_pin_refuses_on_host_and_continues_on_workspace() 
     let store = Store::open(&h.dir.path().join("launch.db")).unwrap();
     let engine = Engine::start(store, bundle, "legacy-run", Some(h.work_dir.clone())).unwrap();
     let run_id = engine.run_id.clone();
-    assert_eq!(engine.started_secrets_store(), None);
+    assert_eq!(
+        engine.started_secrets_store(),
+        boxed::StartedSecretsStore::Absent
+    );
     drop(engine);
 
     // No workspace store + host store present -> refuses with LegacyRunWouldBindHost.
@@ -581,4 +584,74 @@ fn non_utf8_store_path_refuses_at_start_before_pinning() {
         !journal.exists(),
         "journal must not be opened or pinned when start refuses a non-UTF-8 store path"
     );
+}
+
+/// #1461 M2: a `run/started` `secrets_store` pin that is present but not a
+/// JSON string (number, array, object) refuses with a typed invalid-record
+/// error naming the run and the field, rather than being treated as legacy.
+#[test]
+fn malformed_secrets_store_pin_refuses_with_typed_invalid_record() {
+    use crate::launch::SecretsPinError;
+
+    for (bad_value, expected_kind) in [
+        (json!(42), "number"),
+        (json!(["/a"]), "array"),
+        (json!({"path": "/a"}), "object"),
+    ] {
+        let h = Harness::new(&["API_KEY"]);
+        let ws = h.workspace_store();
+        write_store(&ws, "API_KEY", FAKE_VALUE);
+        let seeded = start_with_host(
+            h.launch_request(None),
+            NewRun {
+                feature: "seed".into(),
+                ..Default::default()
+            },
+            &mut |_| {},
+            Some(h.host_store()),
+        )
+        .unwrap();
+        let mut started = seeded.store.load(&seeded.run_id).unwrap()[0]
+            .payload
+            .clone();
+        let manifest = seeded.bundle.manifest.clone();
+        let bundle_name = seeded.bundle.name.clone();
+        drop(seeded);
+
+        let mut store = Store::open(&h.dir.path().join("launch.db")).unwrap();
+        let run_id = format!("malformed-{expected_kind}");
+        started["secrets_store"] = bad_value;
+        store
+            .start_run(
+                &run_id,
+                "malformed-pin",
+                &bundle_name,
+                &manifest,
+                started,
+                None,
+            )
+            .unwrap();
+        drop(store);
+
+        let err = match resume_with_host(h.launch_request(None), &run_id, Some(h.host_store())) {
+            Err(err) => err,
+            Ok(_) => panic!("malformed pin ({expected_kind}) must refuse"),
+        };
+        assert!(
+            matches!(
+                &err,
+                LaunchError::SecretsPin(SecretsPinError::InvalidRecord {
+                    run_id: r,
+                    field: "secrets_store",
+                    found,
+                }) if r == &run_id && *found == expected_kind
+            ),
+            "unexpected error for {expected_kind}: {err:?}"
+        );
+        let msg = err.to_string();
+        assert!(
+            msg.contains(&run_id) && msg.contains("secrets_store") && msg.contains(expected_kind),
+            "{msg}"
+        );
+    }
 }

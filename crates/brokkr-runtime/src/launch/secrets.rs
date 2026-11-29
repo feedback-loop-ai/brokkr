@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use super::{LaunchError, LaunchRequest};
+use crate::engine::boxed::StartedSecretsStore;
 use crate::places::{
     kept_store_place, resolve_secrets_store, run_local, SecretsStore, SecretsStoreSource, SECRETS,
 };
@@ -26,6 +27,16 @@ pub enum SecretsPinError {
         run_id: String,
         host: PathBuf,
         workspace: PathBuf,
+    },
+    /// `run/started` carries a `secrets_store` field whose JSON value is not a
+    /// string (#1461 M2).
+    #[error(
+        "run '{run_id}' has malformed run/started record: field '{field}' must be a string,          found {found}"
+    )]
+    InvalidRecord {
+        run_id: String,
+        field: &'static str,
+        found: &'static str,
     },
 }
 
@@ -94,16 +105,27 @@ pub(super) fn check_started_store(
     run_id: &str,
     resolved: &ResolvedLaunchStore,
 ) -> Result<(), LaunchError> {
-    let Some(started) = engine.started_secrets_store() else {
-        if resolved.chosen.source == SecretsStoreSource::Host {
-            return Err(SecretsPinError::LegacyRunWouldBindHost {
+    let started = match engine.started_secrets_store() {
+        StartedSecretsStore::Pinned(pin) => pin,
+        StartedSecretsStore::Absent => {
+            if resolved.chosen.source == SecretsStoreSource::Host {
+                return Err(SecretsPinError::LegacyRunWouldBindHost {
+                    run_id: run_id.to_string(),
+                    host: resolved.kept.clone(),
+                    workspace: resolved.workspace.clone(),
+                }
+                .into());
+            }
+            return Ok(());
+        }
+        StartedSecretsStore::Malformed { field, found } => {
+            return Err(SecretsPinError::InvalidRecord {
                 run_id: run_id.to_string(),
-                host: resolved.kept.clone(),
-                workspace: resolved.workspace.clone(),
+                field,
+                found,
             }
             .into());
         }
-        return Ok(());
     };
     if resolved.pin != started {
         return Err(LaunchError::SecretsStoreChanged {
