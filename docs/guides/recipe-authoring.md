@@ -383,14 +383,13 @@ attempt.
 **Sequence** — named steps run one after another inside one effect.
 Later steps see earlier steps' result objects as context. The `results` array
 on every non-final step is that step's own prompt vocabulary; the final step
-receives the enclosing seat's vocabulary because its result is what the phase
-machine consumes; declaring `results` on the final step is refused rather than
-silently ignored. The engine refuses an intermediate result outside that
-declared vocabulary before it can become later context. A panel may omit the
-array only because its named aggregate supplies a fixed vocabulary; when the
-array is present, the compiler checks that it covers every aggregate result
-instead of ignoring it. This distinction is pinned by the v8 run-manifest shape;
-the **final** step's result is the effect's single typed result:
+inherits the enclosing seat's vocabulary. The compiler refuses a `results`
+declaration on the final step. The engine refuses an intermediate result
+outside its declared vocabulary before it can become later context. A panel
+may omit the array only because its named aggregate supplies a fixed
+vocabulary. When the array is present, the compiler checks that it covers
+every aggregate result. The v8 run-manifest shape pins this distinction.
+The step that ends the sequence supplies the effect's single typed result.
 
 ```json
 "design": {
@@ -411,10 +410,17 @@ the **final** step's result is the effect's single typed result:
 
 Step order is load-bearing, which is why `sequence` is an array and not
 an object — a JSON object would sort its keys and the digest would not
-rebuild identically. A step's body is either single or panel. A
-non-final step's aggregate output never reaches the rule table, so only
-the final step's vocabulary is checked against the seat's declared
-`results`.
+rebuild identically. A step's body is either single or panel. A non-final
+step's word can reach the rule table only by ending the sequence on a
+compiled hard word or an ordinary ending. If an admitted word leaves the
+sequence running, the engine saves the result as a checkpoint. The final
+step's result is checked against the seat's declared `results`.
+
+In this example, `pass` checkpoints to the chief because the seat omits it
+from its `results`. Under the `recipes/triage` design policy, `fail` also
+checkpoints. Its retry arm keeps it from being a hard word, and the chief
+emits only `drafted`, so the sequence can still reach `validate`, which can
+emit `fail`.
 
 Each SDD artifact sequence (`specify`, `design`, and `tasks`) ends in a
 `validate` gate resolved from the realm's dialect at compile time. It is boxed
@@ -490,15 +496,13 @@ table. Any other verdict — `clean` or `residual` — is *not* the seat's
 result: it is a checkpoint, handed to the chief as
 `context.prior_results.positions`, so a `residual` from the panel
 reaches the rule table only if the chief carries it forward. The engine
-will accept a chief that rules lower than a non-hard panel verdict; in
-a recipe whose policy does not compile a panel's hold word as a hard
-stop (every arm `severity: "hard"` to terminal `stop`), that hold
-checkpoints to the chief only when a reachable later step can emit it (a
-later emitter behind a hard-stop-only step is unreachable), and reaches
-the rule table only if the chief carries it forward. A compiled
-`positions` step also ends the sequence before the chief runs (with
-`why: "ends-on"`) on a declared word that is not a hard word when no
-reachable later step can emit that word
+will accept a chief that rules lower than a checkpointed panel verdict.
+If any policy arm for another recipe's hold word lacks a hard stop
+(`severity: "hard"` to terminal `stop`), that word follows the ordinary
+ending rule. An ordinary ending at `positions` ends the sequence before
+the chief runs (with `why: "ends-on"`) when the enclosing seat's `results`
+declare the reported word and no reachable later step can emit it. A
+later emitter behind a step that always ends the sequence is unreachable
 (`a_positions_panel_ends_on_a_non_hard_word_no_later_step_can_emit` in
 `crates/brokkr-runtime/tests/crucible_review_sequence.rs`, and
 `an_unreachable_later_step_does_not_hide_an_earlier_ending` in
