@@ -335,10 +335,12 @@ fn keeps_v7_rejoin(driver: Option<AdapterKind>) -> bool {
 
 /// The one site standing measured for an `agy` rejoin through the driver:
 /// a work seat with no hands and no box (#1227 slice 3, decision 0075
-/// addendum of 2026-11-29, rule R5).
+/// addendum of 2026-11-29, rule R5). Its one home is
+/// `brokkr_protocol::adapters::AGY_REJOIN_STANDING`, which the driver reads
+/// at the launch (rule R6).
 const AGY_REJOIN_STANDING: Standing = Standing {
-    boundary: brokkr_core::realms::NOT_APPLICABLE,
-    hands: "none",
+    boundary: brokkr_protocol::adapters::AGY_REJOIN_STANDING.0,
+    hands: brokkr_protocol::adapters::AGY_REJOIN_STANDING.1,
 };
 
 /// Whether a seat whose own command runs `driver` at `standing` may be offered

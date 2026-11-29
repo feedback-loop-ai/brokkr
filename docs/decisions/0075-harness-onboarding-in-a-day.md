@@ -878,7 +878,8 @@ the seventh (`1.5.14`) and ninth (`1.5.18`) measurements.
     at that unboxed standing, its kind matches `record_kinds.root_session` on
     the seat's own adapter, and the shape named in `record_kinds.resume_shape`
     has status `supported` and covers the site's class (`work`), boundary, and
-    hands. The unboxed standing limit is the engine's for the `agy` driver: an
+    hands. The unboxed standing limit is held by the engine at the offer (and
+    by the `agy` driver at the launch, rule R6): an
     adapter's declaration can narrow what an agy seat is offered and does not
     lift it.
   - An agy adapter with no `record_kinds`, an inline adapterless agy seat, a
@@ -894,8 +895,8 @@ the seventh (`1.5.14`) and ninth (`1.5.18`) measurements.
   `limitations`, and adds the Linux MCP isolation row for
   `{"resume": "stream-work-site"}` with `hands: "none"` (recording `l3-04`'s
   empty MCP set in the driver's fresh HOME and noting that planted user servers
-  were measured only on rejoins without the driver in `l2b-01`..`l2b-03` on
-  1.5.14 and `l2c-10`..`l2c-11` on 1.5.18; `native_write`, `store_read`, and
+  were measured only on rejoins without the driver in `l2b-02` and `l2b-03` on
+  1.5.14 and `l2c-11` on 1.5.18; `native_write`, `store_read`, and
   `process_read` remain `unmeasured` for the same reasons as the cold rows).
 - **Controller's rules for the operator.**
   - **R1.** The tenth measurement was taken on `main` at `b99a96d5e` with
@@ -920,10 +921,25 @@ the seventh (`1.5.14`) and ninth (`1.5.18`) measurements.
     narrow what an agy seat is offered and does not lift or widen it. Opening a
     boxed agy rejoin takes a measurement through the driver and a change of the
     engine's rule, in a slice of its own.
+  - **R6.** The same standing is held by the `agy` driver at the launch:
+    offered a conversation, it rejoins only if the input's own `boundary` is
+    `not applicable` and its `hands` is `none`; at any other standing, or with
+    either marker absent, it declines cold with `resume_refusal:
+    "restrictions-unavailable"`, by whatever command and under whatever adapter
+    text it was reached, whatever assessment the input declares. The engine
+    holds the standing at the offer (R5) and the driver at the launch, so a
+    command the engine does not read as the `agy` driver (a wrapper script, or
+    the spelling `driver -- agy`, which the CLI also accepts) can be offered a
+    session and the driver still declines it. What R6 forbids is a launch of
+    the `agy` driver that rejoins outside the measured standing. Its limit: the
+    driver believes the `boundary` and `hands` the engine wrote into its input;
+    a program that stands between the engine and the driver and rewrites that
+    input is a custom harness that owns its own contract, and is outside R6.
 - **Standing limits and out of scope.** The same-user limit of the 2026-11-26
   and 2026-11-27 addenda stands. Boxed agy rejoin through the driver (recorded
   without the driver on `1.5.18` in `l2c-12` and `l2c-13`, not measured through
-  the driver and not switched on; the unboxed standing limit is the engine's
-  for the `agy` driver and an adapter's declaration does not lift it),
+  the driver and not switched on; the unboxed standing limit is held by the
+  engine at the offer and by the `agy` driver at the launch, and an adapter's
+  declaration does not lift it),
   version-matching policy beyond exact match or a pinned `agy` binary, `#1323`,
   `#1324`, `#1245`, the Claude slugs, and macOS are not part of this slice.

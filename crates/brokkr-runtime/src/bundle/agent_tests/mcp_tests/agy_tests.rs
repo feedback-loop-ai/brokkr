@@ -157,13 +157,12 @@ const AGY_CITATIONS: [(&str, &[Row]); 13] = [
 
 /// Prior-version non-driver rejoin citations named in `resume none ambient`.
 const RESUME_PRIOR_CITATIONS: &[Row] = &[
-    ("l2b-01", "l2b-01-iso-cold.ndjson", "1.5.14"),
+    ("l2b-02", "l2b-02-iso-rejoin-fresh-home.ndjson", "1.5.14"),
     (
         "l2b-03",
         "l2b-03-iso-rejoin-same-home-empty-set.ndjson",
         "1.5.14",
     ),
-    ("l2c-10", "l2c-10-iso-cold.ndjson", "1.5.18"),
     ("l2c-11", "l2c-11-iso-rejoin.ndjson", "1.5.18"),
 ];
 

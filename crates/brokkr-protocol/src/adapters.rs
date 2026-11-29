@@ -108,6 +108,13 @@ pub const MODEL_NOT_APPLICABLE: &str = "not applicable";
 pub const EFFORT_NOT_REPORTED: &str = MODEL_NOT_REPORTED;
 pub const EFFORT_NOT_APPLICABLE: &str = MODEL_NOT_APPLICABLE;
 
+/// The one site standing measured for an `agy` rejoin through the driver,
+/// as `(boundary, hands)`: a work seat with no hands and no box (#1227
+/// slice 3, decision 0075 addendum of 2026-11-29, rules R2, R5 and R6). It
+/// has one home: the engine offers an agy seat its declared root only at
+/// this standing, and the agy driver rejoins only an input that states it.
+pub const AGY_REJOIN_STANDING: (&str, &str) = (brokkr_core::realms::NOT_APPLICABLE, "none");
+
 const USAGE_FIELDS: [&str; 5] = [
     "input_tokens",
     "output_tokens",
@@ -136,8 +143,10 @@ probe::adapter_kinds! {
     /// Qoder CLI, a provisional harness at level 1 (#1178; decision 0075):
     /// unboxed, never a gate, and never resumed.
     Qoder => "qoder",
-    /// Antigravity CLI, a provisional harness at level 1 (#1200; decision
-    /// 0075): unboxed, never a gate, rejoined only when offered, under the engine's HOME.
+    /// Antigravity CLI, a trusted harness (#1200; decision 0075): unboxed,
+    /// except where its site boxes its hands (level 3, #1224). An unboxed work
+    /// seat rejoins the conversation it kept when the engine offers it
+    /// (#1227 slice 3, rules R5 and R6) and a boxed seat never does.
     Agy => "agy",
     Exec => "exec",
 }

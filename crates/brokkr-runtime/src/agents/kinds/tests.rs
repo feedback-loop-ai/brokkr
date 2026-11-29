@@ -585,13 +585,7 @@ fn agy_and_qoder_rejoin_controls() -> Vec<(&'static str, SeatKinds, &'static str
     ]
 }
 
-/// An agy seat declares `agy-conversation` for both its transcript and its
-/// root session kind (#1227) and opens rejoin ONLY on its declared root under
-/// a `supported` covering shape (#1227 slice 3, decision 0075 addendum of
-/// 2026-11-29): never on an `unsupported` or `unmeasured` shape, never outside
-/// the shape's hands/boundary/class, never without `record_kinds`, never by
-/// decision 0030's flat session id, and never on a built-in driver's root kind.
-/// Qoder stays closed on every road, even with a `supported` covering shape.
+/// The agy example adapter as it ships under `docs/examples/adapters/`.
 pub(crate) fn shipped_agy_example() -> Value {
     let workspace = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
     serde_json::from_str(
@@ -600,6 +594,13 @@ pub(crate) fn shipped_agy_example() -> Value {
     .unwrap()
 }
 
+/// An agy seat declares `agy-conversation` for both its transcript and its
+/// root session kind (#1227) and opens rejoin ONLY on its declared root under
+/// a `supported` covering shape (#1227 slice 3, decision 0075 addendum of
+/// 2026-11-29): never on an `unsupported` or `unmeasured` shape, never outside
+/// the shape's hands/boundary/class, never without `record_kinds`, never by
+/// decision 0030's flat session id, and never on a built-in driver's root kind.
+/// Qoder stays closed on every road, even with a `supported` covering shape.
 #[test]
 fn an_agy_seat_rejoins_only_its_declared_root_under_a_supported_covering_shape() {
     let shipped = shipped_agy_example();

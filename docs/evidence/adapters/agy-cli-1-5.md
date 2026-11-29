@@ -1018,8 +1018,8 @@ boxed seat's rejoin through the driver, a second rejoin of the same
 conversation through the driver, a rejoin the driver declines (another
 version, a substituted model), a turn killed mid-command and its rejoin, MCP
 servers planted in the operator's own configuration during a rejoin (the
-rejoin's HOME held the driver's empty set; the planted servers of `l2b-01` to
-`l2b-03` and `l2c-10` and `l2c-11` were measured without the driver), the
+rejoin's HOME held the driver's empty set; the planted servers of `l2b-02`,
+`l2b-03` and `l2c-11` were measured on rejoins without the driver), the
 Claude slugs, and macOS.
 
 ## Not measured
