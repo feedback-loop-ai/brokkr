@@ -1824,6 +1824,116 @@ fn a_state_named_in_double_width_glyphs_is_held_to_the_width_in_display_columns(
     assert!(narrowest.starts_with("…\n…\n…\n"), "{narrowest}");
 }
 
+#[test]
+fn a_state_name_with_combining_marks_that_fits_its_rail_is_painted_whole() {
+    let dir = tempfile::tempdir().unwrap();
+    // Four `界` each followed by U+0301, then `xy`: ten display columns and
+    // ten scalars, fitting width 16's ten-column rail budget without clamping.
+    let marked = "界\u{0301}界\u{0301}界\u{0301}界\u{0301}xy";
+    assert_eq!(width_of(marked), 10);
+    assert_eq!(marked.chars().count(), 10);
+    let view = returned(&dir.path().join("marked"), &[marked, "ship"], &[(1, 0)]);
+    let drawing = rail_drawn(&view, 16);
+    assert!(
+        drawing.contains(marked),
+        "fitting combining-mark name must not be clipped:\n{drawing}"
+    );
+    // Cover narrow-base combining, leading combining, standalone combining,
+    // and variation-selector widening (`❤\u{fe0f}`: 1 -> 2 columns).
+    assert_eq!(width_of("\u{2764}"), 1);
+    assert_eq!(width_of("\u{2764}\u{fe0f}"), 2);
+    for (tag, name) in [
+        ("narrow", "a\u{0301}b"),
+        ("leading", "\u{0301}a"),
+        ("alone", "\u{0301}"),
+    ] {
+        let view = returned(&dir.path().join(tag), &[name, "ship"], &[(1, 0)]);
+        let drawing = rail_drawn(&view, 16);
+        assert!(
+            drawing.contains(name),
+            "{tag}: name {name:?} missing in:\n{drawing}"
+        );
+    }
+    let widened = "\u{2764}\u{fe0f}x";
+    let machine = table(
+        &["build"],
+        &[
+            ("BUILD-OK", "build", "complete", Some("done")),
+            ("BUILD-STOP", "build", "blocked", Some("stop")),
+        ],
+    );
+    let mut view = one_run(
+        &dir.path().join("widened"),
+        &machine,
+        "widened",
+        &[("build", "blocked", "BUILD-STOP", Some("stop"))],
+    );
+    for state in &mut view.states {
+        if state.name == "stop" {
+            state.name = widened.into();
+        }
+    }
+    for link in &mut view.links {
+        if link.next == "stop" {
+            link.next = widened.into();
+        }
+    }
+    let drawing = rail_drawn(&view, PIPED_WIDTH);
+    assert!(
+        drawing.contains(&format!("╰─ 1 ─ᐳ ⊗ {widened}\n")),
+        "widened cluster must consume two cells and leave no trailing dash:\n{drawing}"
+    );
+}
+
+#[test]
+fn a_beneath_terminal_self_loop_is_drawn_once_as_a_self_loop_not_also_a_road_down() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = json!({"bundle_name": "gone"});
+    let mut journal = Journal::at(dir.path());
+    let mut halted = walked(&[("build", "fail", "BUILD-HALT", Some("halt"))]);
+    halted.push((EventType::RunCompleted, json!({})));
+    journal.run("halted", &manifest, &halted);
+    let mut looped = walked(&[
+        ("build", "fail", "BUILD-HALT", Some("halt")),
+        ("halt", "retry", "HALT-AGAIN", Some("halt")),
+        ("halt", "done", "HALT-DONE", Some("done")),
+    ]);
+    looped.push((EventType::RunCompleted, json!({})));
+    journal.run("looped", &manifest, &looped);
+    let now = now_rfc3339();
+    let view = read_hearths(&hearth(dir.path()), |grouped| {
+        brokkr_view::graph(&GraphQuery {
+            hearths: grouped,
+            recipe: "gone",
+            realm: UNMAPPED,
+            table: GraphResolution::NotFound,
+            shelved: &[],
+            does_not_compile: &[],
+            range: Range::Day,
+            now: &now,
+        })
+    })
+    .unwrap();
+    let halt = (view.states.iter())
+        .find(|state| state.name == "halt")
+        .expect("halt state");
+    assert_eq!(halt.place, brokkr_view::Place::Beneath);
+    let self_link = (view.links.iter())
+        .find(|link| link.from == "halt" && link.next == "halt")
+        .expect("halt self-loop link");
+    assert_eq!((self_link.kind, self_link.count), (RuleKind::Terminal, 1));
+    let drawing = rail_drawn(&view, PIPED_WIDTH);
+    assert!(drawing.contains("↻1"), "expected self-loop:\n{drawing}");
+    assert!(
+        drawing.contains("╰─ 2 ─ᐳ ⊗ halt"),
+        "expected road down from build:\n{drawing}"
+    );
+    assert!(
+        !drawing.contains("╰─ 1 ─ᐳ ⊗ halt"),
+        "beneath-row self-loop must not also draw a road down:\n{drawing}"
+    );
+}
+
 /// `json` with the stamps of this run's clock, and the stays it measured
 /// to the millisecond, put in words: the rest is the wire's own bytes.
 fn steadied(view: &GraphView, json: &str) -> String {

@@ -10,18 +10,37 @@ pub(super) type Cells = Vec<Vec<Option<(String, Style)>>>;
 
 /// Write sanitized text at a cell position. Bounded by the grid itself
 /// rather than by a branch: the plan fits, and the zip is what makes
-/// that structural instead of asserted.
+/// that structural instead of asserted. Zero-width scalars attach to
+/// their cell instead of spending one of their own, so cell accounting
+/// matches [`width_of`] when combining marks meet double-width glyphs.
 pub(super) fn put(cells: &mut Cells, x: usize, row: usize, text: &str, style: Style) {
-    let glyphs: Vec<Option<(String, Style)>> = safe(text)
-        .chars()
-        .flat_map(|character| {
-            let glyph = character.to_string();
-            let wide = width_of(&glyph) > 1;
-            let mut pair = vec![Some((glyph, style))];
-            pair.resize(1 + usize::from(wide), None);
-            pair
-        })
-        .collect();
+    let mut glyphs: Vec<Option<(String, Style)>> = Vec::new();
+    let mut lead = String::new();
+    for character in safe(text).chars() {
+        let mut buf = [0; 4];
+        if width_of(character.encode_utf8(&mut buf)) == 0 {
+            if let Some((prev, _)) = glyphs.iter_mut().rev().find_map(Option::as_mut) {
+                let was_wide = width_of(prev) > 1;
+                prev.push(character);
+                if !was_wide && width_of(prev) > 1 {
+                    glyphs.push(None);
+                }
+            } else {
+                lead.push(character);
+            }
+            continue;
+        }
+        lead.push(character);
+        let glyph = std::mem::take(&mut lead);
+        let wide = width_of(&glyph) > 1;
+        glyphs.push(Some((glyph, style)));
+        if wide {
+            glyphs.push(None);
+        }
+    }
+    if !lead.is_empty() {
+        glyphs.push(Some((lead, style)));
+    }
     for line in cells.iter_mut().skip(row).take(1) {
         for (cell, glyph) in line.iter_mut().skip(x).zip(glyphs.iter()) {
             cell.clone_from(glyph);

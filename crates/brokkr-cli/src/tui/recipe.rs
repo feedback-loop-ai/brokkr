@@ -306,7 +306,7 @@ impl Drawing<'_> {
         // `╰─ n ─`, then the head.
         let head = to + 5 + width_of(&road.count.to_string());
         let room = self.width.saturating_sub(head + 4);
-        if !beneath || room == 0 {
+        if !beneath || row.spot(self.view, &road.next).is_some() || room == 0 {
             return None;
         }
         let tag = format!("ᐳ ⊗ {}", clamp(&road.next, room));
