@@ -17,6 +17,8 @@
 
 use rusqlite::Connection;
 
+use crate::queue::storage::Stored;
+
 /// Monolith journal backend witness passed by `crate::queue` readers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(in crate::queue) struct Backend(BackendKind);
@@ -69,5 +71,48 @@ impl<'a> BoundBackend<'a> {
 
     pub(super) const fn kind(self) -> BackendKind {
         self.kind
+    }
+}
+
+/// Whether a judged read inspects and clears `provider_lifts` and
+/// `provider_lift_probes` (decision 0071 ruling 5; decision 0106 addendum,
+/// 2026-11-29).
+///
+/// Decided once by [`lift_duty`] and consulted by schema discovery, schema
+/// judgement, and candidate clearing so they can never disagree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LiftDuty {
+    JudgeAndClear,
+    Skip,
+}
+
+/// The single decision for whether `(kind, stored)` judges and clears the lift
+/// tables: only the monolith journal at v8 does today; older journals hold no
+/// lift tables and the split coordination store (`queue.db`) clears nothing
+/// until a later 0106 slice gives it its own probes.
+pub(super) const fn lift_duty(kind: BackendKind, stored: Stored) -> LiftDuty {
+    match (kind, stored) {
+        (BackendKind::Journal, Stored::V8) => LiftDuty::JudgeAndClear,
+        (
+            BackendKind::Journal,
+            Stored::V1
+            | Stored::V2
+            | Stored::V3
+            | Stored::V4
+            | Stored::V5
+            | Stored::V6
+            | Stored::V7,
+        )
+        | (
+            BackendKind::Coordination,
+            Stored::V1
+            | Stored::V2
+            | Stored::V3
+            | Stored::V4
+            | Stored::V5
+            | Stored::V6
+            | Stored::V7
+            | Stored::V8,
+        ) => LiftDuty::Skip,
     }
 }

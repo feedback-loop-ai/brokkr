@@ -16,9 +16,9 @@ use time::OffsetDateTime;
 use super::support::{queue_refusal, with_pragmas};
 use super::{append_cooling, at, planted_run};
 use crate::ports::{CoordinationStore, SqliteCoordinationStore};
-use crate::queue::judged::{canonical, read_table_objects};
+use crate::queue::judged::{canonical, lift_duty, read_table_objects, BackendKind, LiftDuty};
 use crate::queue::lift::{LIFT_PROBE_TABLE, LIFT_TABLE};
-use crate::queue::storage::{COOLDOWN_TABLE, MIGRATION_QUEUE_V4};
+use crate::queue::storage::{Stored, COOLDOWN_TABLE, MIGRATION_QUEUE_V4};
 use crate::queue::{
     cooldowns_in_force_coordination, ForeignKeyParent, QueueRefusal, SchemaCheck, SchemaDriftKind,
     SchemaObjectKind, TableConstraint, TableConstraintViolation,
@@ -460,4 +460,37 @@ fn coordination_backend_judges_v4_cooldowns_without_journal_fks() {
             seq: Some(2),
         }))
     );
+}
+
+/// Pins the one lift-duty decision (`lift_duty`) for every pair of
+/// `BackendKind` and `Stored` version (decision 0071 ruling 5; L2).
+#[test]
+fn lift_duty_pins_every_backend_kind_and_stored_version() {
+    let versions = [
+        Stored::V1,
+        Stored::V2,
+        Stored::V3,
+        Stored::V4,
+        Stored::V5,
+        Stored::V6,
+        Stored::V7,
+        Stored::V8,
+    ];
+    for stored in versions {
+        let want_journal = if stored == Stored::V8 {
+            LiftDuty::JudgeAndClear
+        } else {
+            LiftDuty::Skip
+        };
+        assert_eq!(
+            lift_duty(BackendKind::Journal, stored),
+            want_journal,
+            "Journal at {stored:?}"
+        );
+        assert_eq!(
+            lift_duty(BackendKind::Coordination, stored),
+            LiftDuty::Skip,
+            "Coordination at {stored:?}"
+        );
+    }
 }
