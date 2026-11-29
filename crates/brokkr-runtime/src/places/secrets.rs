@@ -254,6 +254,20 @@ fn file_type_label(file_type: std::fs::FileType) -> &'static str {
 /// been created, the missing run-local folder itself is resolved through
 /// `store_place` without creating it so the pin and the kept place agree before
 /// and after the folder is made.
+
+/// Whether `store` belongs to the run's own `run_local` directory, which the
+/// engine creates on demand (#1461 L5): always true for
+/// [`SecretsStoreSource::Default`], and true when `store.path`'s parent equals
+/// `run_local` (comparing both made absolute).
+pub(crate) fn store_in_run_local(store: &SecretsStore, run_local: &Path) -> bool {
+    if store.source == SecretsStoreSource::Default {
+        return true;
+    }
+    let abs_store = std::path::absolute(&store.path).unwrap_or_else(|_| store.path.clone());
+    let abs_run_local = std::path::absolute(run_local).unwrap_or_else(|_| run_local.to_path_buf());
+    abs_store.parent() == Some(abs_run_local.as_path())
+}
+
 pub(crate) fn kept_store_place(
     store: &SecretsStore,
     run_local: &Path,
@@ -265,10 +279,8 @@ pub(crate) fn kept_store_place(
             source,
         })?;
     check_leaf_symlink(&abs)?;
-    let abs_run_local = std::path::absolute(run_local).unwrap_or_else(|_| run_local.to_path_buf());
     if let (Some(parent), Some(name)) = (abs.parent(), abs.file_name()) {
-        let in_run_local = store.source == SecretsStoreSource::Default || parent == abs_run_local;
-        if in_run_local
+        if store_in_run_local(store, run_local)
             && matches!(
                 std::fs::symlink_metadata(parent),
                 Err(ref err) if err.kind() == std::io::ErrorKind::NotFound
