@@ -1827,57 +1827,51 @@ fn a_state_named_in_double_width_glyphs_is_held_to_the_width_in_display_columns(
 #[test]
 fn a_state_name_with_combining_marks_that_fits_its_rail_is_painted_whole() {
     let dir = tempfile::tempdir().unwrap();
-    // Four `界` each followed by U+0301, then `xy`: ten display columns and
-    // ten scalars, fitting width 16's ten-column rail budget without clamping.
-    let marked = "界\u{0301}界\u{0301}界\u{0301}界\u{0301}xy";
-    assert_eq!(width_of(marked), 10);
-    assert_eq!(marked.chars().count(), 10);
-    let view = returned(&dir.path().join("marked"), &[marked, "ship"], &[(1, 0)]);
-    let drawing = rail_drawn(&view, 16);
-    assert!(
-        drawing.contains(marked),
-        "fitting combining-mark name must not be clipped:\n{drawing}"
-    );
-    // Cover narrow-base combining, leading combining, standalone combining,
-    // and variation-selector widening (`❤\u{fe0f}`: 1 -> 2 columns).
-    assert_eq!(width_of("\u{2764}"), 1);
-    assert_eq!(width_of("\u{2764}\u{fe0f}"), 2);
+    // Multi-scalar names that measure ten display columns and ten scalars fit
+    // width 16's ten-column rail budget unclamped and must not be clipped.
+    let ship_col = |drawing: &str| {
+        let row = drawing.lines().find(|l| l.contains("ship")).expect("ship");
+        width_of(row.split("ship").next().unwrap())
+    };
+    let baseline = ship_col(&rail_drawn(
+        &returned(&dir.path().join("base"), &["a", "ship"], &[(1, 0)]),
+        PIPED_WIDTH,
+    ));
+    for (tag, name) in [
+        ("marked", "界\u{0301}界\u{0301}界\u{0301}界\u{0301}xy"),
+        ("emoji", "👍🏽👍🏽👍🏽👍🏽xy"),
+    ] {
+        assert_eq!((width_of(name), name.chars().count()), (10, 10), "{tag}");
+        let drawing = rail_drawn(
+            &returned(&dir.path().join(tag), &[name, "ship"], &[(1, 0)]),
+            16,
+        );
+        assert!(drawing.contains(name), "{tag} clipped:\n{drawing}");
+    }
+    // Combining marks, narrowing text selectors and skin-tone clusters must
+    // neither vanish nor shift a neighbouring label on the rail.
+    assert_eq!((width_of("\u{2764}"), width_of("\u{2764}\u{fe0f}")), (1, 2));
+    assert_eq!((width_of("\u{231a}"), width_of("\u{231a}\u{fe0e}")), (2, 1));
     for (tag, name) in [
         ("narrow", "a\u{0301}b"),
         ("leading", "\u{0301}a"),
         ("alone", "\u{0301}"),
+        ("watch", "\u{231a}\u{fe0e}"),
+        ("thumb", "👍🏽"),
     ] {
         let view = returned(&dir.path().join(tag), &[name, "ship"], &[(1, 0)]);
-        let drawing = rail_drawn(&view, 16);
-        assert!(
-            drawing.contains(name),
-            "{tag}: name {name:?} missing in:\n{drawing}"
-        );
+        let wide = rail_drawn(&view, PIPED_WIDTH);
+        assert!(wide.contains(name), "{tag} missing in:\n{wide}");
+        assert_eq!(ship_col(&wide), baseline, "{tag} shifted ship:\n{wide}");
     }
     let widened = "\u{2764}\u{fe0f}x";
-    let machine = table(
-        &["build"],
-        &[
-            ("BUILD-OK", "build", "complete", Some("done")),
-            ("BUILD-STOP", "build", "blocked", Some("stop")),
-        ],
-    );
-    let mut view = one_run(
-        &dir.path().join("widened"),
-        &machine,
-        "widened",
-        &[("build", "blocked", "BUILD-STOP", Some("stop"))],
-    );
-    for state in &mut view.states {
-        if state.name == "stop" {
-            state.name = widened.into();
-        }
-    }
-    for link in &mut view.links {
-        if link.next == "stop" {
-            link.next = widened.into();
-        }
-    }
+    let mut view = returned(&dir.path().join("widened"), &["build"], &[]);
+    (view.states.iter_mut())
+        .filter(|s| s.name == "stop")
+        .for_each(|s| s.name = widened.into());
+    (view.links.iter_mut())
+        .filter(|l| l.next == "stop")
+        .for_each(|l| (l.next, l.count) = (widened.into(), 1));
     let drawing = rail_drawn(&view, PIPED_WIDTH);
     assert!(
         drawing.contains(&format!("╰─ 1 ─ᐳ ⊗ {widened}\n")),
@@ -1914,23 +1908,68 @@ fn a_beneath_terminal_self_loop_is_drawn_once_as_a_self_loop_not_also_a_road_dow
         })
     })
     .unwrap();
-    let halt = (view.states.iter())
-        .find(|state| state.name == "halt")
-        .expect("halt state");
+    let halt = view.states.iter().find(|s| s.name == "halt").unwrap();
     assert_eq!(halt.place, brokkr_view::Place::Beneath);
     let self_link = (view.links.iter())
-        .find(|link| link.from == "halt" && link.next == "halt")
-        .expect("halt self-loop link");
+        .find(|l| l.from == "halt" && l.next == "halt")
+        .unwrap();
     assert_eq!((self_link.kind, self_link.count), (RuleKind::Terminal, 1));
     let drawing = rail_drawn(&view, PIPED_WIDTH);
-    assert!(drawing.contains("↻1"), "expected self-loop:\n{drawing}");
-    assert!(
-        drawing.contains("╰─ 2 ─ᐳ ⊗ halt"),
-        "expected road down from build:\n{drawing}"
+    assert!(drawing.contains("↻1"), "{drawing}");
+    assert!(drawing.contains("╰─ 2 ─ᐳ ⊗ halt"), "{drawing}");
+    assert!(!drawing.contains("╰─ 1 ─ᐳ ⊗ halt"), "{drawing}");
+}
+
+#[test]
+fn a_road_down_never_reuses_a_row_across_a_deeper_roads_stem() {
+    let dir = tempfile::tempdir().unwrap();
+    let stop_from = |sub: &str, states: &[&str], stops: &[&str]| {
+        let mut view = returned(&dir.path().join(sub), states, &[]);
+        view.links.retain(|l| l.next != "stop");
+        for &from in stops {
+            view.links.push(brokkr_view::Link {
+                from: from.into(),
+                next: "stop".into(),
+                kind: RuleKind::Terminal,
+                count: 1,
+                rules: 1,
+                outcomes: Vec::new(),
+                text: String::new(),
+            });
+        }
+        rail_drawn(&view, PIPED_WIDTH)
+    };
+    let tight = stop_from(
+        "tight",
+        &["intake", "implement", "verify"],
+        &["intake", "implement", "verify"],
     );
-    assert!(
-        !drawing.contains("╰─ 1 ─ᐳ ⊗ halt"),
-        "beneath-row self-loop must not also draw a road down:\n{drawing}"
+    let rows: Vec<&str> = tight
+        .lines()
+        .filter(|l| l.contains("╰─ 1 ─ᐳ ⊗ stop"))
+        .collect();
+    assert_eq!(rows.len(), 3, "{tight}");
+    let mid = width_of(rows[1].split('╰').next().unwrap());
+    let left = width_of(rows[2].split('╰').next().unwrap());
+    assert_eq!(rows[0].chars().nth(mid), Some('│'), "{tight}");
+    assert_eq!(
+        (rows[0].chars().nth(left), rows[1].chars().nth(left)),
+        (Some('│'), Some('│')),
+        "{tight}"
+    );
+    let spaced = stop_from(
+        "spaced",
+        &["a", "middle-phase", "implement", "verify"],
+        &["a", "implement", "verify"],
+    );
+    let rows: Vec<&str> = spaced
+        .lines()
+        .filter(|l| l.contains("╰─ 1 ─ᐳ ⊗ stop"))
+        .collect();
+    assert_eq!(
+        (rows.len(), rows[0].matches("╰─ 1 ─ᐳ ⊗ stop").count()),
+        (2, 2),
+        "{spaced}"
     );
 }
 

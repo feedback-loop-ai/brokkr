@@ -10,27 +10,21 @@ pub(super) type Cells = Vec<Vec<Option<(String, Style)>>>;
 
 /// Write sanitized text at a cell position. Bounded by the grid itself
 /// rather than by a branch: the plan fits, and the zip is what makes
-/// that structural instead of asserted. Zero-width scalars attach to
-/// their cell instead of spending one of their own, so cell accounting
-/// matches [`width_of`] when combining marks meet double-width glyphs.
+/// that structural instead of asserted. Grapheme clusters are the unit
+/// ratatui measures, so multi-scalar glyphs spend their display width
+/// rather than their scalar count, and a zero-width cluster attaches to
+/// its cell instead of replacing a blank with zero display columns.
 pub(super) fn put(cells: &mut Cells, x: usize, row: usize, text: &str, style: Style) {
+    let sanitized = span(text, plain());
     let mut glyphs: Vec<Option<(String, Style)>> = Vec::new();
     let mut lead = String::new();
-    for character in safe(text).chars() {
-        let mut buf = [0; 4];
-        if width_of(character.encode_utf8(&mut buf)) == 0 {
-            if let Some((prev, _)) = glyphs.iter_mut().rev().find_map(Option::as_mut) {
-                let was_wide = width_of(prev) > 1;
-                prev.push(character);
-                if !was_wide && width_of(prev) > 1 {
-                    glyphs.push(None);
-                }
-            } else {
-                lead.push(character);
-            }
+    for grapheme in sanitized.styled_graphemes(plain()) {
+        let cluster = grapheme.symbol;
+        if width_of(cluster) == 0 {
+            lead.push_str(cluster);
             continue;
         }
-        lead.push(character);
+        lead.push_str(cluster);
         let glyph = std::mem::take(&mut lead);
         let wide = width_of(&glyph) > 1;
         glyphs.push(Some((glyph, style)));
@@ -38,12 +32,16 @@ pub(super) fn put(cells: &mut Cells, x: usize, row: usize, text: &str, style: St
             glyphs.push(None);
         }
     }
-    if !lead.is_empty() {
-        glyphs.push(Some((lead, style)));
-    }
     for line in cells.iter_mut().skip(row).take(1) {
         for (cell, glyph) in line.iter_mut().skip(x).zip(glyphs.iter()) {
             cell.clone_from(glyph);
+        }
+        if !lead.is_empty() {
+            let end = (x + glyphs.len().max(1)).min(line.len());
+            for (cell, cell_style) in line[x.min(end)..end].iter_mut().rev().flatten().take(1) {
+                cell.push_str(&lead);
+                *cell_style = style;
+            }
         }
     }
 }

@@ -110,8 +110,10 @@ pub(super) enum Reach {
 /// column from every arc already there, so a nested or crossing arc
 /// never merges into another. A deeper arc's ends rise through the rows
 /// above it to the arc row ([`Arc::stems`]). The roads down
-/// ([`Reach::Down`]) ride under every road back, the rightmost first, so
-/// no end rising from a deeper row passes through a road down's text.
+/// ([`Reach::Down`]) ride under every road back, the rightmost first,
+/// and never on a row shallower than a deeper road down whose stem
+/// passes through or against their span, so no end rising from a deeper
+/// row passes through a road down's text.
 /// The pieces of an arc a fold cut keep the level their caller gave them
 /// ([`Arc::cut`]), and are dealt before the rest. The rows are added
 /// under the plan's; a plan with arcs and no arc row (one whose own
@@ -136,20 +138,25 @@ pub(super) fn nest(plan: &mut Plan) {
     for at in order {
         let arcs = &plan.arcs;
         let arc = &arcs[at];
-        let least = match down(arc) {
-            Some(_) => *floor.get_or_insert_with(|| {
+        let is_down = down(arc).is_some();
+        let least = match is_down {
+            true => *floor.get_or_insert_with(|| {
                 (dealt.iter())
                     .map(|other| arcs[*other].level + 1)
                     .max()
                     .unwrap_or(0)
             }),
-            None => 0,
+            false => 0,
         };
         let apart = |other: &Arc| arc.from + 1 < other.to || other.from + 1 < arc.to;
-        let free = |level: &usize| {
-            (dealt.iter()).all(|other| arcs[*other].level != *level || apart(&arcs[*other]))
+        let clear = |level: usize, other: &Arc| {
+            let same = other.level == level && !apart(other);
+            let stem = is_down && other.level > level && other.to <= arc.from + 1;
+            !same && !stem
         };
-        let level = (least..).find(free).unwrap_or(least);
+        let level = (least..)
+            .find(|level| dealt.iter().all(|other| clear(*level, &arcs[*other])))
+            .unwrap_or(least);
         plan.arcs[at].level = level;
         dealt.push(at);
     }

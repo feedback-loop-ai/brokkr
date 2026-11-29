@@ -616,19 +616,21 @@ struct Carry {
     mark: &'static str,
 }
 
-/// `word` appended to `line`, broken where it passes the width: the piece
-/// that fits ends with the mark, and the rest carries on a new line from
-/// it, so a word is never cut, only continued. Each piece is held to its
-/// room in display columns: where a character is too wide for the room
-/// the line's blanks leave it, the blanks yield first and then the mark
-/// it carries on from, and one that fits the width only without the mark
-/// it carries on with stands alone. A character wider than the whole width (a
-/// two-column glyph at one column) is written as `…`, the mark [`clamp`]
-/// leaves for what it cut, so no line passes the width (review 2's C2).
+/// `word` appended to `line`, broken at grapheme boundaries where it passes
+/// the width: each piece is held to its display columns, blanks and marks
+/// yielding to wide graphemes, and only a grapheme wider than the whole
+/// width becomes `…` so no line passes the width (review 2's C2).
 fn broken(line: &mut String, lines: &mut Vec<String>, word: &str, carry: &Carry) {
     let mut rest = word;
     while width_of(line) + width_of(rest) > carry.width {
-        let first = rest.chars().next().map_or(0, char::len_utf8);
+        let ends: Vec<usize> = span(rest, plain())
+            .styled_graphemes(plain())
+            .scan(0, |end, grapheme| {
+                *end += grapheme.symbol.len();
+                Some(*end)
+            })
+            .collect();
+        let first = ends.first().copied().unwrap_or(0);
         let glyph = &rest[..first];
         // The loop runs only on a fresh line, whose blanks and mark are
         // all it holds: `fitted` starts a word on one when it would not
@@ -642,11 +644,10 @@ fn broken(line: &mut String, lines: &mut Vec<String>, word: &str, carry: &Carry)
             break;
         }
         let room = (carry.width).saturating_sub(width_of(line) + width_of(carry.mark));
-        let fits = (rest
-            .char_indices()
-            .map(|(at, character)| at + character.len_utf8()))
-        .take_while(|end| width_of(&rest[..*end]) <= room)
-        .last();
+        let fits = ends
+            .into_iter()
+            .take_while(|end| width_of(&rest[..*end]) <= room)
+            .last();
         let cut = fits.unwrap_or(first);
         // A glyph that fits the width but not beside the mark stands alone
         // on its line, the mark yielding; only one wider than the width is
@@ -784,11 +785,13 @@ mod tests {
         // mark it would carry on with yielding; a column more, it returns.
         assert_eq!(fitted("  ៘៘៘", 3), ["៘", "៘", "៘"]);
         assert_eq!(fitted("  ៘៘៘", 4), ["៘…", "៘…", "…៘"]);
-        // An invisible format character is rewritten before measuring and
-        // breaking, so U+202E wraps as `<U+202E>` rather than raw or `…`.
+        // Format chars rewrite first; grapheme clusters stay whole at width 1.
         assert_eq!(
             fitted("  \u{202e}", 5),
             ["  <U…", "  …+…", "  …2…", "  …0…", "  …2…", "  …E>"]
         );
+        assert_eq!(fitted("  \u{231a}\u{fe0e}a", 1), ["\u{231a}\u{fe0e}", "a"]);
+        assert_eq!(fitted("  \u{2764}\u{fe0f}a", 1), ["…", "a"]);
+        assert_eq!(fitted("  👍🏽a", 1), ["…", "a"]);
     }
 }
