@@ -426,7 +426,7 @@ fn monolith_with_dropped_runs_table_refuses_and_never_degrades_to_coordination()
 }
 
 /// Coordination backend also evaluates the canonical v4 cool-down schema and
-/// CHECKs without journal foreign keys when reading a v4-versioned queue.
+/// CHECK clauses without journal foreign keys when reading a v4-versioned queue.
 #[test]
 fn coordination_backend_judges_v4_cooldowns_without_journal_fks() {
     let dir = tempfile::tempdir().unwrap();
