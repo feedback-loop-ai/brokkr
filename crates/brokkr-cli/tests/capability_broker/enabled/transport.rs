@@ -69,7 +69,7 @@ fn restarted_after(world: &World, closed: &Value) {
         Some(closed),
         "{ledger:?}"
     );
-    let resumed = world.brokkr(&["resume", "--run", &run]).output().unwrap();
+    let resumed = world.resume_output(&run);
     let ended = super::ended(resumed);
     let restarted =
         "engine restarted while the attempt was in flight; completion cannot be established";
@@ -86,7 +86,7 @@ fn restarted_after(world: &World, closed: &Value) {
         reserved(&reservations),
         "unsettled, so kept past the restart"
     );
-    let again = world.brokkr(&["resume", "--run", &run]).output().unwrap();
+    let again = world.resume_output(&run);
     let again = super::ended(again);
     assert_eq!(
         (again.status, again.cause, world.starts()),

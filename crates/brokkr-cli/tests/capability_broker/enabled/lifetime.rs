@@ -219,7 +219,7 @@ fn a_killed_engines_reservation_refuses_a_later_writer_through_an_uncertain_sett
     assert!(!second.live.exists());
     std::fs::remove_file(world.bin("hold")).unwrap();
     awaited("the harness to end", || world.broker_code().is_some());
-    let resumed = world.brokkr(&["resume", "--run", &run]).output().unwrap();
+    let resumed = world.resume_output(&run);
     let parked = ended(resumed);
     assert_eq!(parked.status, "awaiting_operator", "{parked:?}");
     let refused = second.run();
@@ -239,7 +239,7 @@ fn a_killed_engines_run_released_by_the_operator_lets_a_fresh_run_be_served() {
     let run = super::killed(world.held_serving());
     std::fs::remove_file(world.bin("hold")).unwrap();
     awaited("the harness to end", || world.broker_code().is_some());
-    let resumed = world.brokkr(&["resume", "--run", &run]).output().unwrap();
+    let resumed = world.resume_output(&run);
     assert_eq!(ended(resumed).status, "awaiting_operator");
     let held = world.run();
     let cause = held.cause.clone().unwrap_or_default();

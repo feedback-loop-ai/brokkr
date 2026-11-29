@@ -477,6 +477,15 @@ impl World {
         self.brokkr(&args).output().unwrap()
     }
 
+    /// Resume `run` with the same `--secrets-file` [`Self::run_args`] starts
+    /// it with (#1461).
+    fn resume_output(&self, run: &str) -> std::process::Output {
+        let store = self.secrets().to_str().unwrap().to_string();
+        self.brokkr(&["resume", "--run", run, "--secrets-file", &store])
+            .output()
+            .unwrap()
+    }
+
     /// The run of this world, driven to its end or its park.
     fn run(&self) -> Ended {
         ended(self.run_output())
