@@ -689,25 +689,57 @@ fn resolve_secrets_store_follows_ruling_b_order() {
     assert_eq!(resolved.source.word(), "flag");
 }
 
-/// #1461: `normalized_store_place` agrees before and after a run-local
-/// directory is created, and across a symlinked ancestor.
+/// #1461 H1: `kept_store_place` resolves via the one `store_place` walk,
+/// agrees before and after a default run-local folder is created, and refuses
+/// a dangling store symlink naming both the link and its target.
 #[test]
-fn normalized_store_place_handles_missing_parents_and_symlinks() {
+fn kept_store_place_resolves_once_and_refuses_dangling_link() {
+    use super::{kept_store_place, SecretsStore, SecretsStoreError, SecretsStoreSource};
     let dir = tempfile::tempdir().unwrap();
     let real = dir.path().join("real");
-    std::fs::create_dir_all(&real).unwrap();
+    std::fs::create_dir_all(real.join(".brokkr")).unwrap();
     let link = dir.path().join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
 
-    let missing_via_link = link.join(".brokkr/state/secrets.env");
-    let before = super::normalized_store_place(&missing_via_link);
+    let default_before = SecretsStore {
+        path: link.join(".brokkr/state/secrets.env"),
+        source: SecretsStoreSource::Default,
+    };
+    let before = kept_store_place(&default_before).unwrap();
     std::fs::create_dir_all(real.join(".brokkr/state")).unwrap();
-    let after = super::normalized_store_place(&real.join(".brokkr/state/secrets.env"));
+    let default_after = SecretsStore {
+        path: real.join(".brokkr/state/secrets.env"),
+        source: SecretsStoreSource::Default,
+    };
+    let after = kept_store_place(&default_after).unwrap();
     assert_eq!(before, after);
     assert_eq!(
         before,
         real.canonicalize()
             .unwrap()
             .join(".brokkr/state/secrets.env")
+    );
+
+    let target = real.join("missing.env");
+    let dangling = real.join("dangling.env");
+    std::os::unix::fs::symlink(&target, &dangling).unwrap();
+    let err = kept_store_place(&SecretsStore {
+        path: dangling.clone(),
+        source: SecretsStoreSource::Flag,
+    })
+    .unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            SecretsStoreError::DanglingLink { link: l, target: t }
+                if *l == std::path::absolute(&dangling).unwrap() && *t == target
+        ),
+        "unexpected error: {err:?}"
+    );
+    let msg = err.to_string();
+    assert!(
+        msg.contains(&dangling.display().to_string())
+            && msg.contains(&target.display().to_string()),
+        "{msg}"
     );
 }

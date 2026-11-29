@@ -91,6 +91,17 @@ impl super::Engine {
         })
     }
 
+    /// Hand the engine the store's kept canonical place resolved once at launch
+    /// (#1461 H1), never the original spelling: both `secrets_file` and the
+    /// engine's kept store carry that exact canonical value.
+    pub(crate) fn pin_kept_store(&mut self, place: PathBuf, create_run_local: bool) {
+        if create_run_local {
+            drop(std::fs::create_dir_all(self.run_local()));
+        }
+        self.secrets_file = Some(place.clone());
+        self.store_place = std::sync::OnceLock::from(KeptStore::pinned(place));
+    }
+
     /// The operator-side store path threaded to drivers and sealed in a
     /// box's reach: the place this run keeps ([`Self::kept_store`]). Where
     /// the spelling could not be resolved, the spelling stands in a seat's
@@ -173,6 +184,15 @@ impl KeptStore {
         let spelling = std::path::absolute(&spelling).unwrap_or(spelling);
         let place = store_place(&spelling).map_err(|error| error.kind());
         KeptStore { spelling, place }
+    }
+
+    /// A store already resolved once at launch to its canonical kept `place`
+    /// (#1461 H1).
+    pub(crate) fn pinned(place: PathBuf) -> KeptStore {
+        KeptStore {
+            spelling: place.clone(),
+            place: Ok(place),
+        }
     }
 
     /// The store as a box's reach seals it, `(place, spelling)`. Unresolved,

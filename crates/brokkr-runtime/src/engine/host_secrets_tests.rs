@@ -354,3 +354,96 @@ fn continuation_refuses_when_store_order_picks_a_different_place() {
     // Ensure operator_retry_members_with_host compiles and exercises the same seam.
     let _ = operator_retry_members_with_host;
 }
+
+/// #1461 H1: a store that is a symlink whose target leaf is missing refuses at
+/// launch with a typed error naming both the link and its target.
+#[test]
+fn dangling_store_symlink_refuses_at_launch_naming_link_and_target() {
+    let h = Harness::new(&["API_KEY"]);
+    let missing_target = h.dir.path().join("missing-leaf.env");
+    let link = h.dir.path().join("store-link.env");
+    std::os::unix::fs::symlink(&missing_target, &link).unwrap();
+
+    let err = match start_with_host(
+        h.launch_request(Some(link.clone())),
+        NewRun {
+            feature: "dangling-link".into(),
+            ..Default::default()
+        },
+        &mut |_| {},
+        Some(h.host_store()),
+    ) {
+        Err(err) => err,
+        Ok(_) => panic!("launch must refuse a dangling store symlink"),
+    };
+    let expected_link = std::path::absolute(&link).unwrap();
+    assert!(
+        matches!(
+            &err,
+            LaunchError::SecretsStore(crate::places::SecretsStoreError::DanglingLink {
+                link: l,
+                target: t,
+            }) if *l == expected_link && *t == missing_target
+        ),
+        "unexpected error: {err:?}"
+    );
+    let msg = err.to_string();
+    assert!(
+        msg.contains(&expected_link.display().to_string())
+            && msg.contains(&missing_target.display().to_string()),
+        "{msg}"
+    );
+}
+
+/// #1461 H1: launch resolves the store ONCE, pins that canonical place on
+/// `run/started`, and hands the engine that place rather than the spelling.
+/// Retargeting the symlink between launch and the first seat input never moves
+/// the run to the new target, and the pin and seat input place are byte-equal.
+#[test]
+fn retargeted_store_symlink_after_launch_does_not_move_seat_input_from_pin() {
+    let h = Harness::new(&["API_KEY"]);
+    let target_a = h.dir.path().join("a.env");
+    let target_b = h.dir.path().join("b.env");
+    write_store(&target_a, "API_KEY", FAKE_VALUE);
+    write_store(&target_b, "API_KEY", "fake-1461-other");
+    let link = h.dir.path().join("store-link.env");
+    std::os::unix::fs::symlink(&target_a, &link).unwrap();
+
+    let engine = start_with_host(
+        h.launch_request(Some(link.clone())),
+        NewRun {
+            feature: "retarget-proof".into(),
+            ..Default::default()
+        },
+        &mut |_| {},
+        Some(h.host_store()),
+    )
+    .unwrap();
+
+    let events = engine.store.load(&engine.run_id).unwrap();
+    let pin = events[0].payload["secrets_store"]
+        .as_str()
+        .expect("run/started must pin secrets_store")
+        .to_string();
+    let canonical_a = target_a.canonicalize().unwrap();
+    assert_eq!(pin, canonical_a.to_str().unwrap());
+
+    // Retarget the store symlink before the first seat input is built.
+    std::fs::remove_file(&link).unwrap();
+    std::os::unix::fs::symlink(&target_b, &link).unwrap();
+
+    let input = work_input(&engine);
+    let seat_place = input["secrets_file"]
+        .as_str()
+        .expect("seat input must name secrets_file");
+    assert_eq!(
+        seat_place.as_bytes(),
+        pin.as_bytes(),
+        "seat input place must be byte-equal to the run/started pin"
+    );
+    assert_ne!(
+        Path::new(seat_place),
+        target_b.canonicalize().unwrap().as_path(),
+        "retargeted symlink must never move the run"
+    );
+}

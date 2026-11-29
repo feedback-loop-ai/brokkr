@@ -160,10 +160,10 @@ pub const LIBRARY_STATE: &str = ".forge";
 pub const SECRETS: &str = "secrets.env";
 
 mod secrets;
-pub(crate) use secrets::normalized_store_place;
+pub(crate) use secrets::kept_store_place;
 pub use secrets::{
     host_secrets, host_secrets_here, resolve_secrets_store, resolve_secrets_store_here,
-    SecretsStore, SecretsStoreSource,
+    SecretsStore, SecretsStoreError, SecretsStoreSource,
 };
 
 /// The journal's name in the run-local directory, which a command opens

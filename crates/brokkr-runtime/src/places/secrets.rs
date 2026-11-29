@@ -5,7 +5,32 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use thiserror::Error;
+
 use super::SECRETS;
+
+/// Why resolving a secrets store or its canonical kept place refused (#1461).
+#[derive(Debug, Error)]
+pub enum SecretsStoreError {
+    /// A store symlink whose target leaf does not exist (#1461 H1).
+    #[error(
+        "secrets store '{}' is a dangling symlink pointing to '{}' (target does not exist)",
+        link.display(),
+        target.display()
+    )]
+    DanglingLink { link: PathBuf, target: PathBuf },
+    /// Walking the store to its canonical kept place failed (#1461 H1).
+    #[error(
+        "secrets store '{}' cannot be resolved to its canonical place: {source}",
+        path.display()
+    )]
+    Unresolvable {
+        path: PathBuf,
+        kind: std::io::ErrorKind,
+        #[source]
+        source: std::io::Error,
+    },
+}
 
 /// Why the secrets store a run or verb uses was chosen (decision 0012
 /// addendum, #1461 ruling B).
@@ -112,28 +137,75 @@ pub fn resolve_secrets_store_here(flag: Option<PathBuf>, workspace: PathBuf) -> 
     resolve_secrets_store(flag, workspace, host)
 }
 
-/// Normalize `path` to a stable canonical place for comparing a run's started
-/// store against a continuation's resolved store (#1461): make it absolute,
-/// canonicalize its longest existing ancestor so symlinks agree even when the
-/// leaf directory (such as `.brokkr/state` or `.forge`) did not exist yet at
-/// start, and re-attach any missing tail.
-pub(crate) fn normalized_store_place(path: &Path) -> PathBuf {
-    let absolute = std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf());
-    let mut existing = absolute.as_path();
-    let mut tail = Vec::new();
-    while !existing.exists() {
-        let Some(name) = existing.file_name() else {
-            return absolute;
-        };
-        tail.push(name.to_os_string());
-        let Some(parent) = existing.parent() else {
-            return absolute;
-        };
-        existing = parent;
+/// Resolve `store` ONCE to its canonical kept place (#1461 H1; U8h rulings 17
+/// and 18), using the one [`brokkr_protocol::hands::store_place`] walk.
+///
+/// A store that is a symlink whose target leaf does not exist is refused with
+/// [`SecretsStoreError::DanglingLink`], naming the link and its target. For a
+/// [`SecretsStoreSource::Default`] store whose run-local directory has not yet
+/// been created, the missing run-local folder itself is resolved through
+/// `store_place` without creating it so the pin and the kept place agree before
+/// and after the folder is made.
+pub(crate) fn kept_store_place(store: &SecretsStore) -> Result<PathBuf, SecretsStoreError> {
+    let abs =
+        std::path::absolute(&store.path).map_err(|source| SecretsStoreError::Unresolvable {
+            path: store.path.clone(),
+            kind: source.kind(),
+            source,
+        })?;
+    check_leaf_symlink(&abs)?;
+    if store.source == SecretsStoreSource::Default {
+        if let (Some(parent), Some(name)) = (abs.parent(), abs.file_name()) {
+            if matches!(
+                std::fs::symlink_metadata(parent),
+                Err(ref err) if err.kind() == std::io::ErrorKind::NotFound
+            ) {
+                let resolved_parent =
+                    brokkr_protocol::hands::store_place(parent).map_err(|source| {
+                        SecretsStoreError::Unresolvable {
+                            path: abs.clone(),
+                            kind: source.kind(),
+                            source,
+                        }
+                    })?;
+                return Ok(resolved_parent.join(name));
+            }
+        }
     }
-    let mut resolved = std::fs::canonicalize(existing).unwrap_or_else(|_| existing.to_path_buf());
-    for part in tail.into_iter().rev() {
-        resolved.push(part);
+    brokkr_protocol::hands::store_place(&abs).map_err(|source| SecretsStoreError::Unresolvable {
+        path: abs,
+        kind: source.kind(),
+        source,
+    })
+}
+
+/// Refuse a symlink at `path` whose target does not exist (#1461 H1), naming
+/// both the link and its target.
+fn check_leaf_symlink(path: &Path) -> Result<(), SecretsStoreError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(meta) if meta.file_type().is_symlink() => {
+            let target = std::fs::read_link(path).unwrap_or_default();
+            match std::fs::metadata(path) {
+                Ok(_) => Ok(()),
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                    Err(SecretsStoreError::DanglingLink {
+                        link: path.to_path_buf(),
+                        target,
+                    })
+                }
+                Err(source) => Err(SecretsStoreError::Unresolvable {
+                    path: path.to_path_buf(),
+                    kind: source.kind(),
+                    source,
+                }),
+            }
+        }
+        Ok(_) => Ok(()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(SecretsStoreError::Unresolvable {
+            path: path.to_path_buf(),
+            kind: source.kind(),
+            source,
+        }),
     }
-    resolved
 }
