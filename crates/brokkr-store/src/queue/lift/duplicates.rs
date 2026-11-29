@@ -28,10 +28,24 @@ pub(crate) fn refuse_lift_duplicates(conn: &Connection) -> Result<(), StoreError
         refuse_start_duplicate(conn)?;
     }
     if !indexes.iter().any(|name| name == LIFT_CONSUMED_INDEX) {
-        refuse_consumed_duplicate(conn)?;
+        refuse_keyed_duplicate(
+            conn,
+            "SELECT MIN(seq), lift FROM provider_lift_probes
+             WHERE lift IS NOT NULL
+             GROUP BY lift HAVING COUNT(*) > 1
+             ORDER BY lift LIMIT 1",
+            |lift| QueueRefusal::LiftProbeConsumedDuplicate { lift },
+        )?;
     }
     if !indexes.iter().any(|name| name == LIFT_ANSWER_INDEX) {
-        refuse_answer_duplicate(conn)?;
+        refuse_keyed_duplicate(
+            conn,
+            "SELECT MIN(seq), start_seq FROM provider_lift_probes
+             WHERE kind = 'answer'
+             GROUP BY start_seq HAVING COUNT(*) > 1
+             ORDER BY start_seq LIMIT 1",
+            |start_seq| QueueRefusal::LiftProbeAnswerDuplicate { start_seq },
+        )?;
     }
     Ok(())
 }
@@ -87,49 +101,21 @@ fn refuse_start_duplicate(conn: &Connection) -> Result<(), StoreError> {
     )
 }
 
-fn refuse_consumed_duplicate(conn: &Connection) -> Result<(), StoreError> {
+fn refuse_keyed_duplicate(
+    conn: &Connection,
+    sql: &str,
+    refusal: fn(i64) -> QueueRefusal,
+) -> Result<(), StoreError> {
     let duplicate: Option<(i64, Option<i64>)> = conn
-        .query_row(
-            "SELECT MIN(seq), lift FROM provider_lift_probes
-             WHERE lift IS NOT NULL
-             GROUP BY lift HAVING COUNT(*) > 1
-             ORDER BY lift LIMIT 1",
-            [],
-            |row| {
-                Ok((
-                    read_i64(row, 0).expect("MIN(seq) is an integer on non-empty group"),
-                    read_i64(row, 1),
-                ))
-            },
-        )
+        .query_row(sql, [], |row| {
+            Ok((
+                read_i64(row, 0).expect("MIN(seq) is an integer on non-empty group"),
+                read_i64(row, 1),
+            ))
+        })
         .optional()?;
     match duplicate {
-        Some((_, Some(lift))) => Err(QueueRefusal::LiftProbeConsumedDuplicate { lift }.into()),
-        Some((seq, None)) => Err(QueueRefusal::LiftProbeRow { seq }.into()),
-        None => Ok(()),
-    }
-}
-
-fn refuse_answer_duplicate(conn: &Connection) -> Result<(), StoreError> {
-    let duplicate: Option<(i64, Option<i64>)> = conn
-        .query_row(
-            "SELECT MIN(seq), start_seq FROM provider_lift_probes
-             WHERE kind = 'answer'
-             GROUP BY start_seq HAVING COUNT(*) > 1
-             ORDER BY start_seq LIMIT 1",
-            [],
-            |row| {
-                Ok((
-                    read_i64(row, 0).expect("MIN(seq) is an integer on non-empty group"),
-                    read_i64(row, 1),
-                ))
-            },
-        )
-        .optional()?;
-    match duplicate {
-        Some((_, Some(start_seq))) => {
-            Err(QueueRefusal::LiftProbeAnswerDuplicate { start_seq }.into())
-        }
+        Some((_, Some(key))) => Err(refusal(key).into()),
         Some((seq, None)) => Err(QueueRefusal::LiftProbeRow { seq }.into()),
         None => Ok(()),
     }
