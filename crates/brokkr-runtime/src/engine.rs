@@ -733,8 +733,10 @@ impl Engine {
         feature: &str,
         repo: Option<PathBuf>,
         dispatch: DispatchEnvelopeV2,
+        secrets_store: Option<&str>,
     ) -> Result<Engine, EngineError> {
-        let (run_id, lock) = start::dispatched(&mut store, &bundle, feature, dispatch, None)?;
+        let (run_id, lock) =
+            start::dispatched(&mut store, &bundle, feature, dispatch, secrets_store)?;
         // A Looper-bound run pins a run-manifest/v2, whose bytes a
         // counterpart system reads; the map's pin belongs to the
         // v1→v5 local lineage. The CLI refuses the combination rather

@@ -1638,6 +1638,7 @@ fn bound_start_resume_and_manifest_differences_are_explicit() {
         "bound",
         Some(dir.path().into()),
         dispatch,
+        None,
     )
     .unwrap();
     assert_eq!(engine.run_id, "bound-run");
@@ -1753,6 +1754,7 @@ fn a_composed_run_resumes_and_refuses_when_its_base_moved() {
         "composed",
         Some(dir.path().into()),
         envelope,
+        None,
     ) {
         Err(EngineError::Dispatch(
             brokkr_core::dispatch::DispatchError::ManifestKeyUnsupportedByDispatchLineage(key),
@@ -3136,7 +3138,9 @@ fn start_append_and_running_cursor_storage_failures_propagate() {
     fail_event(&bound_db, "run/started");
     let bound_bundle = bundle(dir.path(), single_body(vec!["driver".into()]));
     let envelope = dispatch(&bound_bundle);
-    assert!(Engine::start_with_dispatch(store, bound_bundle, "feature", None, envelope).is_err());
+    assert!(
+        Engine::start_with_dispatch(store, bound_bundle, "feature", None, envelope, None).is_err()
+    );
 
     let (_kept, mut direct) = engine_failing("phase/entered");
     assert!(direct

@@ -225,27 +225,3 @@ fn capability_fence(
     }
     Ok(())
 }
-
-impl super::Engine {
-    /// [`super::Engine::start_with_dispatch`], recording the resolved secrets
-    /// store in `run/started` so continuations hold the run to it (#1461).
-    pub(crate) fn start_dispatched_with_store(
-        mut store: Store,
-        bundle: Bundle,
-        feature: &str,
-        repo: Option<PathBuf>,
-        dispatch: DispatchEnvelopeV2,
-        secrets_store: Option<&str>,
-    ) -> Result<super::Engine, EngineError> {
-        let (run_id, lock) = dispatched(&mut store, &bundle, feature, dispatch, secrets_store)?;
-        let mut engine = super::shell(
-            store,
-            bundle,
-            run_id,
-            feature.to_string(),
-            operated_repo(repo),
-        );
-        engine.run_lock = Some(lock);
-        Ok(engine)
-    }
-}

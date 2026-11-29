@@ -322,6 +322,7 @@ fn a_boundary_this_engine_does_not_build_refuses_at_every_entry_before_any_row()
         "f",
         Some(work.clone()),
         envelope,
+        None,
     );
     assert!(matches!(
         refused.err(),
@@ -2543,7 +2544,7 @@ fn doors(root: &Path, bundle: &Bundle, run: &str, work: Option<&Path>) -> [Door;
     let dispatch = super::tests::dispatch(bundle);
     [
         Engine::start(store(), bundle.clone(), "f", work()),
-        Engine::start_with_dispatch(store(), bundle.clone(), "f", work(), dispatch),
+        Engine::start_with_dispatch(store(), bundle.clone(), "f", work(), dispatch, None),
         Engine::resume(store(), bundle.clone(), run, work()),
     ]
 }
