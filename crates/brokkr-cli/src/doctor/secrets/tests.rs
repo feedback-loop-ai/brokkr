@@ -234,3 +234,91 @@ fn doctor_warns_when_host_store_mode_is_wider_than_0600() {
         "{rendered}"
     );
 }
+
+fn host_store_fixture(with_nearby: bool) -> (tempfile::TempDir, std::path::PathBuf, SecretsStore) {
+    let dir = tempfile::tempdir().unwrap();
+    let adapters = write_adapters(dir.path());
+    let host = dir.path().join("brokkr/secrets.env");
+    if with_nearby {
+        std::fs::create_dir_all(host.parent().unwrap()).unwrap();
+        brokkr_protocol::secret::store_set(&host, "NEARBY_API_KEY", "fake-1461-value").unwrap();
+    }
+    let store = SecretsStore {
+        path: host,
+        source: SecretsStoreSource::Host,
+    };
+    (dir, adapters, store)
+}
+
+/// #1461 M5: bound state — store entry and declaring seat both present; never
+/// prints the secret value.
+#[test]
+fn doctor_reports_bound_route_state() {
+    let (_dir, adapters, store) = host_store_fixture(true);
+    let declared = BTreeSet::from(["NEARBY_API_KEY".to_string()]);
+    let rendered = render_report(&adapters, &store, Seats::Declared(&declared), |_| false);
+    assert!(
+        rendered.contains(&format!(
+            "ok       credential nearby: 'NEARBY_API_KEY' is bound by store {} (host) and a \
+             declaring seat",
+            store.path.display()
+        )),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("fake-1461-value"), "{rendered}");
+}
+
+/// #1461 M5: ambient state — no binding, ambient environment supplies the
+/// variable; warns without printing a value.
+#[test]
+fn doctor_reports_ambient_route_state() {
+    let (_dir, adapters, store) = host_store_fixture(false);
+    let empty = BTreeSet::new();
+    let rendered = render_report(&adapters, &store, Seats::Declared(&empty), |name| {
+        name == "PARTNER_API_KEY"
+    });
+    assert!(
+        rendered.contains(
+            "warn     route partner: credential 'PARTNER_API_KEY' is satisfied from the process \
+             environment"
+        ),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("fake-1461-value"), "{rendered}");
+}
+
+/// #1461 M5: unbound state — no store entry, no declaring seat, and no ambient
+/// value prints an explicit unbound line naming the route and credential name,
+/// and never prints a value.
+#[test]
+fn doctor_reports_unbound_route_state() {
+    let (_dir, adapters, store) = host_store_fixture(true);
+    let empty = BTreeSet::new();
+    let declared_render = render_report(&adapters, &store, Seats::Declared(&empty), |_| false);
+    assert!(
+        declared_render.contains(&format!(
+            "ok       credential partner: 'PARTNER_API_KEY' is unbound (not in store {} (host), \
+             not declared by any seat, and not set in the environment)",
+            store.path.display()
+        )),
+        "{declared_render}"
+    );
+    assert!(
+        !declared_render.contains("fake-1461-value"),
+        "{declared_render}"
+    );
+
+    let no_bundle_render = render_report(&adapters, &store, Seats::NoBundleGiven, |_| false);
+    assert!(
+        no_bundle_render.contains(&format!(
+            "ok       credential partner: 'PARTNER_API_KEY' is unbound (not in store {} (host) \
+             and not set in the environment; no bundle given to check seat declarations)",
+            store.path.display()
+        )),
+        "{no_bundle_render}"
+    );
+    assert!(
+        !no_bundle_render.contains("fake-1461-value"),
+        "{no_bundle_render}"
+    );
+}
