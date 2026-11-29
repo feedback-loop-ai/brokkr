@@ -50,8 +50,8 @@ pub(crate) use cooldown::{
     until_second as cooldown_until_second,
 };
 pub use cooldown::{
-    Cooldown, CooldownAggregate, CooldownRound, Cooling, ProbeHold, ProbeHoldId, RoundAppend,
-    RowEnd,
+    Cooldown, CooldownAggregate, CooldownRound, Cooling, HeldProbe, ProbeHold, ProbeHoldId,
+    RoundAppend, RowEnd,
 };
 #[cfg(test)]
 use entry::UnknownWord;
