@@ -22,6 +22,18 @@ fn start_of(now: &Arc<Mutex<OffsetDateTime>>) -> OffsetDateTime {
     *now.lock().unwrap()
 }
 
+pub(super) fn corrupt_cooldown_recorded_at(journal: &Path) {
+    let conn = rusqlite::Connection::open(journal).unwrap();
+    let sql = "SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = 'provider_cooldowns_append_only_update'";
+    let trigger_sql: String = conn.query_row(sql, [], |r| r.get(0)).unwrap();
+    conn.execute_batch(
+        "DROP TRIGGER provider_cooldowns_append_only_update;
+         UPDATE provider_cooldowns SET recorded_at = -9223372036854775808;",
+    )
+    .unwrap();
+    conn.execute(&trigger_sql, []).unwrap();
+}
+
 /// Run `sql` against a journal from a second connection.
 fn alter_journal(db: &Path, sql: &'static str) {
     rusqlite::Connection::open(db)
@@ -1048,22 +1060,7 @@ fn the_wait_rounds_park_by_name_when_the_store_bounds_or_rounds_cannot_read() {
     // A probe row whose own recorded instant does not read: the episode, not
     // the aggregate, is what refuses.
     let (dir, engine, events) = waited_round_fixture();
-    {
-        let conn = rusqlite::Connection::open(dir.path().join("forge.db")).unwrap();
-        let trigger_sql: String = conn
-            .query_row(
-                "SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = 'provider_cooldowns_append_only_update'",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        conn.execute_batch(
-            "DROP TRIGGER provider_cooldowns_append_only_update;
-             UPDATE provider_cooldowns SET recorded_at = -9223372036854775808;",
-        )
-        .unwrap();
-        conn.execute(&trigger_sql, []).unwrap();
-    }
+    corrupt_cooldown_recorded_at(&dir.path().join("forge.db"));
     let error = judged(&engine, &events, &waits, waits[0].until, base())
         .expect_err("an unreadable round parks");
     assert!(

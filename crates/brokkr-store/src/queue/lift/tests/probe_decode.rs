@@ -7,54 +7,52 @@ use rusqlite::types::Value;
 use serde_json::json;
 use time::OffsetDateTime;
 
-use crate::queue::QueueRefusal;
-use crate::{
-    CooldownAppend, Cooling, NewLiftGrant, ProbeHold, ProbeStart, ProbeStartId, Store, StoreError,
+use crate::queue::judged::tests::support::{
+    append_cooling, assert_all_readers_refuse as refuse_all, at_now as at, make_grant, make_start,
+    open_store, plant_answer, plant_answered_probe, plant_cooldown_raw, plant_grant_raw,
+    plant_start_raw, planted_run, with_pragmas,
 };
+use crate::queue::QueueRefusal;
+use crate::{NewLiftGrant, ProbeStart, ProbeStartId, Store, StoreError};
 
-fn at(seconds: i64) -> OffsetDateTime {
-    let base = OffsetDateTime::now_utc().unix_timestamp();
-    OffsetDateTime::from_unix_timestamp(base + seconds).unwrap()
+fn open_held_store() -> (tempfile::TempDir, Store) {
+    let (dir, _path, mut store) = open_store(&["run-a", "run-b"]);
+    append_cooling(&mut store, "run-b", "claude", "first", at(3600), "held");
+    (dir, store)
 }
 
-fn planted_run(store: &Store, run_id: &str) {
-    store
-        .conn
-        .execute(
-            "INSERT INTO runs (run_id, feature, bundle_name, manifest, created_at)
-             VALUES (?1, 'f', 'b', '{}', '2026-01-01T00:00:00Z')",
-            [run_id],
-        )
+fn open_failed_run_b() -> (tempfile::TempDir, Store, i64) {
+    let (dir, _path, mut store) = open_store(&["run-a", "run-b"]);
+    let ev = store
+        .append_next("run-b", EventType::EffectFailed, json!({}), None, None)
         .unwrap();
+    (dir, store, ev.seq as i64)
 }
 
-fn append_cooling(
-    store: &mut Store,
-    run_id: &str,
-    provider: &str,
-    route: &str,
-    until_at: OffsetDateTime,
-    reason: &str,
-) {
-    let event = CooldownAppend {
-        run_id,
-        fenced: None,
-        event_type: EventType::EffectFailed,
-        payload: json!({"effect_id": "eff", "error": reason}),
-        causation_id: None,
-        attempt_id: None,
-    };
-    let row = Cooling {
-        site: String::new(),
-        provider: provider.into(),
-        route: route.into(),
-        until_at,
-        reason: reason.into(),
-        retry_after_seconds: None,
-        rounds: 1,
-        held: None,
-    };
-    store.append_with_cooldowns(event, &[row]).unwrap();
+fn grant_default(store: &mut Store) -> crate::LiftId {
+    store
+        .grant_lifts(
+            &[NewLiftGrant {
+                reason: "why",
+                ..make_grant("cmd-1", "run-a", "eff", "tok-1", "first", at(3600))
+            }],
+            at(0),
+        )
+        .unwrap()[0]
+}
+
+fn probe_check_expectation(
+    seq: i64,
+    check: crate::SchemaCheck,
+) -> (String, crate::TableConstraintViolation) {
+    (
+        format!("the journal's provider_lift_probes row {seq} violates {check}"),
+        crate::TableConstraintViolation {
+            table: "provider_lift_probes",
+            constraint: crate::TableConstraint::Check(check),
+            seq: Some(seq),
+        },
+    )
 }
 
 fn assert_all_readers_refuse(
@@ -62,39 +60,9 @@ fn assert_all_readers_refuse(
     now: OffsetDateTime,
     check_unconsumed: bool,
     expected_text: &str,
-    pred: impl Fn(&StoreError) -> bool,
+    pred: impl Fn(&QueueRefusal) -> bool,
 ) {
-    let hold = ProbeHold {
-        run_id: "run-a",
-        attempt_id: "att-1",
-        site: "",
-        provider: "claude",
-        route: "first",
-        deadline: at(3600),
-    };
-    let retry_event = || CooldownAppend {
-        run_id: "run-a",
-        fenced: None,
-        event_type: EventType::EffectStarted,
-        payload: json!({"effect_id": "eff", "attempt_id": "att-2"}),
-        causation_id: None,
-        attempt_id: None,
-    };
-    let mut errors = vec![
-        store.cooldowns_in_force(now).unwrap_err(),
-        store.cooldown("claude", "first", now).unwrap_err(),
-        store.hold_probe(&hold, now).unwrap_err(),
-        store
-            .append_clear(retry_event(), &[("claude", "first")], now)
-            .unwrap_err(),
-    ];
-    if check_unconsumed {
-        errors.push(store.unconsumed_lifts("run-a", "eff").unwrap_err());
-    }
-    for err in errors {
-        assert_eq!(err.to_string(), expected_text, "{err:?}");
-        assert!(pred(&err), "{err:?}");
-    }
+    refuse_all(store, now, check_unconsumed, Some(expected_text), pred);
 }
 
 fn plant_probe_override(
@@ -107,13 +75,8 @@ fn plant_probe_override(
         .into_iter()
         .map(|(n, d)| if n == col { val.clone() } else { d })
         .collect();
-    store
-        .conn
-        .execute_batch("PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;")
-        .unwrap();
-    let seq: i64 = store
-        .conn
-        .query_row(
+    with_pragmas(&store.conn, true, true, |conn| {
+        conn.query_row(
             "INSERT INTO provider_lift_probes
                 (kind, probe, lift, run_id, effect_id, site, rounds, provider, route,
                  cleared_through_seq, started_at, start_seq, answered_at)
@@ -122,12 +85,8 @@ fn plant_probe_override(
             rusqlite::params_from_iter(vals),
             |r| r.get(0),
         )
-        .unwrap();
-    store
-        .conn
-        .execute_batch("PRAGMA ignore_check_constraints = OFF; PRAGMA foreign_keys = ON;")
-        .unwrap();
-    seq
+        .unwrap()
+    })
 }
 
 fn start_defaults() -> [(&'static str, Value); 13] {
@@ -170,107 +129,61 @@ fn answer_defaults(start_seq: i64) -> [(&'static str, Value); 13] {
 /// DDL) refuses every reader by name (`LiftProbeRow { seq }`).
 #[test]
 fn a_start_with_a_blob_probe_token_refuses_every_reader() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
-    planted_run(&store, "run-b");
-    append_cooling(&mut store, "run-b", "claude", "first", at(3600), "held");
-
-    store
-        .conn
-        .execute_batch("PRAGMA ignore_check_constraints = ON;")
-        .unwrap();
-    let start_seq: i64 = store
-        .conn
-        .query_row(
-            "INSERT INTO provider_lift_probes
-                (kind, probe, run_id, effect_id, site, rounds, provider, route,
-                 cleared_through_seq, started_at)
-             VALUES ('start', X'70726f6265', 'run-a', 'eff', '', 1, 'claude', 'first', 1, ?1)
-             RETURNING seq",
-            [at(5).unix_timestamp()],
-            |r| r.get(0),
-        )
-        .unwrap();
-    store.conn.execute(
-        "INSERT INTO provider_lift_probes (kind, start_seq, answered_at) VALUES ('answer', ?1, ?2)",
-        rusqlite::params![start_seq, at(10).unix_timestamp()],
-    ).unwrap();
-    store
-        .conn
-        .execute_batch("PRAGMA ignore_check_constraints = OFF;")
-        .unwrap();
-
-    let text = format!(
-        "the journal's provider_lift_probes row {start_seq} violates lift_probe_token_named"
-    );
-    assert_all_readers_refuse(&mut store, at(60), true, &text, |e| {
-        matches!(
-            e,
-            StoreError::Queue(QueueRefusal::TableConstraint(v))
-                if v.table == "provider_lift_probes" && v.seq == Some(start_seq)
-        )
+    let (_dir, mut store) = open_held_store();
+    let start_seq = with_pragmas(&store.conn, false, true, |conn| {
+        let seq = plant_start_raw(conn, "X'70726f6265'", "'run-a'", "1", at(5));
+        plant_answer(conn, seq, at(10));
+        seq
     });
+
+    let (text, want) = probe_check_expectation(start_seq, crate::SchemaCheck::LiftProbeTokenNamed);
+    assert_all_readers_refuse(
+        &mut store,
+        at(60),
+        true,
+        &text,
+        |r| matches!(r, QueueRefusal::TableConstraint(v) if **v == want),
+    );
 }
 
 /// HIGH 2: an `'answer'` row whose `seq` precedes its start's (admitted by
 /// canonical DDL) refuses every reader by name (`LiftProbeAnswerOrder { seq }`).
 #[test]
 fn an_answer_preceding_its_start_refuses_every_reader() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
-    planted_run(&store, "run-b");
-    append_cooling(&mut store, "run-b", "claude", "first", at(3600), "held");
+    let (_dir, mut store) = open_held_store();
 
-    store
-        .conn
-        .execute_batch(&format!(
-            "PRAGMA ignore_check_constraints = ON;
-             PRAGMA defer_foreign_keys = ON;
-             BEGIN;
-             INSERT INTO provider_lift_probes (seq, kind, start_seq, answered_at)
-             VALUES (1, 'answer', 2, {});
-             INSERT INTO provider_lift_probes
-                (seq, kind, probe, run_id, effect_id, site, rounds, provider, route,
-                 cleared_through_seq, started_at)
-             VALUES (2, 'start', 'p-late', 'run-a', 'eff', '', 1, 'claude', 'first', 1, {});
-             COMMIT;
-             PRAGMA ignore_check_constraints = OFF;",
-            at(10).unix_timestamp(),
-            at(5).unix_timestamp(),
-        ))
+    with_pragmas(&store.conn, false, true, |conn| {
+        conn.pragma_update(None, "defer_foreign_keys", "ON")
+            .unwrap();
+        let tx = conn.unchecked_transaction().unwrap();
+        tx.execute(
+            "INSERT INTO provider_lift_probes (seq, kind, start_seq, answered_at) VALUES (?1, 'answer', ?2, ?3)",
+            rusqlite::params![1_i64, 2_i64, at(10).unix_timestamp()],
+        )
         .unwrap();
+        let mut row = start_defaults().map(|(_, v)| v).to_vec();
+        row[1] = Value::Text("p-late".into());
+        row.insert(0, Value::Integer(2));
+        tx.execute(
+            "INSERT INTO provider_lift_probes VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+            rusqlite::params_from_iter(row),
+        )
+        .unwrap();
+        tx.commit().unwrap();
+    });
     let check_text =
         "the journal's provider_lift_probes row 1 violates lift_probe_answer_after_start";
-    assert_all_readers_refuse(&mut store, at(60), true, check_text, |e| {
-        matches!(
-            e,
-            StoreError::Queue(QueueRefusal::TableConstraint(v))
+    assert_all_readers_refuse(&mut store, at(60), true, check_text, |r| {
+        matches!(r,
+            QueueRefusal::TableConstraint(v)
                 if v.table == "provider_lift_probes" && v.seq == Some(1)
         )
     });
 
     // An answer with start_seq < seq naming another answer refuses LiftProbeAnswerOrder.
-    let dir2 = tempfile::tempdir().unwrap();
-    let mut store2 = Store::open(&dir2.path().join("forge.db")).unwrap();
-    planted_run(&store2, "run-a");
-    planted_run(&store2, "run-b");
-    append_cooling(&mut store2, "run-b", "claude", "first", at(3600), "held");
+    let (_dir2, mut store2) = open_held_store();
     let s1 = store2
-        .start_probe(
-            &ProbeStart {
-                probe: "p-1",
-                lift: None,
-                run_id: "run-a",
-                effect_id: "eff",
-                site: "",
-                rounds: 1,
-                provider: "claude",
-                route: "first",
-            },
-            at(5),
-        )
+        .start_probe(&make_start("p-1", None, "run-a", "eff"), at(5))
         .unwrap();
     let a1 = store2.answer_probe(s1.id, at(10)).unwrap();
     let bad_ans: i64 = store2
@@ -290,7 +203,7 @@ fn an_answer_preceding_its_start_refuses_every_reader() {
         at(60),
         true,
         &order_text,
-        |e| matches!(e, StoreError::Queue(QueueRefusal::LiftProbeAnswerOrder { seq }) if *seq == bad_ans),
+        |r| matches!(r, QueueRefusal::LiftProbeAnswerOrder { seq } if *seq == bad_ans),
     );
 }
 
@@ -298,10 +211,7 @@ fn an_answer_preceding_its_start_refuses_every_reader() {
 /// order refuses every reader by name (`LiftProbeSnapshot { seq }`).
 #[test]
 fn decreasing_snapshots_across_starts_refuse_every_reader() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
-    planted_run(&store, "run-b");
+    let (_dir, _path, mut store) = open_store(&["run-a", "run-b"]);
     append_cooling(&mut store, "run-b", "claude", "first", at(3600), "first");
 
     let s1 = plant_probe_override(
@@ -347,7 +257,7 @@ fn decreasing_snapshots_across_starts_refuse_every_reader() {
         at(60),
         true,
         &text,
-        |e| matches!(e, StoreError::Queue(QueueRefusal::LiftProbeSnapshot { seq }) if *seq == bad),
+        |r| matches!(r, QueueRefusal::LiftProbeSnapshot { seq } if *seq == bad),
     );
 }
 
@@ -368,30 +278,8 @@ fn a_lifted_start_with_a_mismatched_grant_refuses_every_reader() {
         ("route", "run-a", "eff", "", 1, "tok-1", "claude", "second"),
     ];
     for (_label, run_id, eff, site, rounds, tok, prov, route) in mismatches {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-        planted_run(&store, "run-a");
-        planted_run(&store, "run-b");
-        append_cooling(&mut store, "run-b", "claude", "first", at(3600), "held");
-        let lift = store
-            .grant_lifts(
-                &[NewLiftGrant {
-                    command_id: "cmd-1",
-                    run_id: "run-a",
-                    effect_id: "eff",
-                    site: "",
-                    rounds: 1,
-                    probe: "tok-1",
-                    provider: "claude",
-                    route: "first",
-                    until_at: at(3600),
-                    operator: "op",
-                    reason: "why",
-                }],
-                at(0),
-            )
-            .unwrap()[0]
-            .0;
+        let (_dir, mut store) = open_held_store();
+        let lift = grant_default(&mut store).0;
         let start_seq: i64 = store
             .conn
             .query_row(
@@ -422,23 +310,15 @@ fn a_lifted_start_with_a_mismatched_grant_refuses_every_reader() {
             StoreError::Queue(QueueRefusal::LiftProbeGrant { seq, lift: got })
                 if seq == start_seq && got == lift
         ));
-        store
-            .conn
-            .execute(
-                "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
-                 VALUES ('answer', ?1, ?2)",
-                rusqlite::params![start_seq, at(10).unix_timestamp()],
-            )
-            .unwrap();
+        plant_answer(&store.conn, start_seq, at(10));
 
         let text = format!(
             "the journal's provider lift probe {start_seq} consumes lift grant {lift} which does \
              not authorize it"
         );
-        assert_all_readers_refuse(&mut store, at(60), true, &text, |e| {
-            matches!(
-                e,
-                StoreError::Queue(QueueRefusal::LiftProbeGrant { seq, lift: got })
+        assert_all_readers_refuse(&mut store, at(60), true, &text, |r| {
+            matches!(r,
+                QueueRefusal::LiftProbeGrant { seq, lift: got }
                     if *seq == start_seq && *got == lift
             )
         });
@@ -453,9 +333,7 @@ fn non_text_probe_kind_refuses_readers_and_answer_probe_by_name() {
         ("integer", Value::Integer(7)),
         ("blob", Value::Blob(b"start".to_vec())),
     ] {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-        planted_run(&store, "run-a");
+        let (_dir, _path, mut store) = open_store(&["run-a"]);
         store
             .conn
             .execute_batch(
@@ -481,10 +359,9 @@ fn non_text_probe_kind_refuses_readers_and_answer_probe_by_name() {
 
         let text =
             "the journal's provider_lift_probes schema has changed table 'provider_lift_probes'";
-        assert_all_readers_refuse(&mut store, at(60), true, text, |e| {
-            matches!(
-                e,
-                StoreError::Queue(QueueRefusal::TableSchema(drift))
+        assert_all_readers_refuse(&mut store, at(60), true, text, |r| {
+            matches!(r,
+                QueueRefusal::TableSchema(drift)
                     if drift.table == "provider_lift_probes"
                         && drift.kind == crate::SchemaObjectKind::Table
                         && drift.drift == crate::SchemaDriftKind::Changed
@@ -503,37 +380,21 @@ fn non_text_probe_kind_refuses_readers_and_answer_probe_by_name() {
 /// malformed `start_seq`, refuses every reader by name (`LiftProbeRow { seq }`).
 #[test]
 fn an_answer_carrying_lift_or_any_start_column_refuses_every_reader() {
-    let bad_cols: [(&str, Value); 11] = [
-        ("lift", Value::Integer(1)),
-        ("probe", Value::Text("p-x".into())),
-        ("run_id", Value::Text("run-a".into())),
-        ("effect_id", Value::Text("eff".into())),
-        ("site", Value::Text(String::new())),
-        ("rounds", Value::Integer(1)),
-        ("provider", Value::Text("claude".into())),
-        ("route", Value::Text("first".into())),
-        ("cleared_through_seq", Value::Integer(0)),
-        ("started_at", Value::Integer(at(5).unix_timestamp())),
-        ("start_seq", Value::Integer(0)),
-    ];
+    let mut bad_cols: Vec<(&str, Value)> = start_defaults()
+        .into_iter()
+        .filter(|(c, _)| !matches!(*c, "kind" | "lift" | "start_seq" | "answered_at"))
+        .map(|(c, v)| match c {
+            "probe" => (c, Value::Text("p-x".into())),
+            "cleared_through_seq" => (c, Value::Integer(0)),
+            _ => (c, v),
+        })
+        .collect();
+    bad_cols.push(("lift", Value::Integer(1)));
+    bad_cols.push(("start_seq", Value::Integer(0)));
     for (col, bad) in bad_cols {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-        planted_run(&store, "run-a");
+        let (_dir, _path, mut store) = open_store(&["run-a"]);
         let start = store
-            .start_probe(
-                &ProbeStart {
-                    probe: "p-ok",
-                    lift: None,
-                    run_id: "run-a",
-                    effect_id: "eff",
-                    site: "",
-                    rounds: 1,
-                    provider: "claude",
-                    route: "first",
-                },
-                at(5),
-            )
+            .start_probe(&make_start("p-ok", None, "run-a", "eff"), at(5))
             .unwrap();
         let seq = plant_probe_override(&store, answer_defaults(start.id.0), col, bad);
         let check = if col == "start_seq" {
@@ -541,15 +402,9 @@ fn an_answer_carrying_lift_or_any_start_column_refuses_every_reader() {
         } else {
             crate::SchemaCheck::LiftProbeColumnsMatchKind
         };
-        let text = format!("the journal's provider_lift_probes row {seq} violates {check}");
-        assert_all_readers_refuse(&mut store, at(60), true, &text, |e| {
-            matches!(
-                e,
-                StoreError::Queue(QueueRefusal::TableConstraint(v))
-                    if v.table == "provider_lift_probes"
-                        && v.constraint == crate::TableConstraint::Check(check)
-                        && v.seq == Some(seq)
-            )
+        let (text, want) = probe_check_expectation(seq, check);
+        assert_all_readers_refuse(&mut store, at(60), true, &text, |r| {
+            *r == QueueRefusal::TableConstraint(Box::new(want.clone()))
         });
     }
 }
@@ -611,22 +466,16 @@ fn a_start_with_malformed_columns_or_answer_fields_refuses_every_reader() {
         ),
     ];
     for (col, bad, check) in bad_cols {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-        planted_run(&store, "run-a");
-        planted_run(&store, "run-b");
-        append_cooling(&mut store, "run-b", "claude", "first", at(3600), "held");
+        let (_dir, mut store) = open_held_store();
         let seq = plant_probe_override(&store, start_defaults(), col, bad);
-        let text = format!("the journal's provider_lift_probes row {seq} violates {check}");
-        assert_all_readers_refuse(&mut store, at(60), true, &text, |e| {
-            matches!(
-                e,
-                StoreError::Queue(QueueRefusal::TableConstraint(v))
-                    if v.table == "provider_lift_probes"
-                        && v.constraint == crate::TableConstraint::Check(check)
-                        && v.seq == Some(seq)
-            )
-        });
+        let (text, want) = probe_check_expectation(seq, check);
+        refuse_all(
+            &mut store,
+            at(60),
+            true,
+            Some(&text),
+            |r| matches!(r, QueueRefusal::TableConstraint(v) if **v == want),
+        );
     }
 }
 
@@ -635,56 +484,31 @@ fn a_start_with_malformed_columns_or_answer_fields_refuses_every_reader() {
 #[test]
 fn probe_table_duplicates_refuse_readers_and_malformed_duplicate_refuses_open() {
     for case in ["start", "lift", "answer"] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("forge.db");
-        let mut store = Store::open(&path).unwrap();
-        planted_run(&store, "run-a");
-        let grant_id = store
-            .grant_lifts(
-                &[NewLiftGrant {
-                    command_id: "cmd-1",
-                    run_id: "run-a",
-                    effect_id: "eff",
-                    site: "",
-                    rounds: 1,
-                    probe: "tok-1",
-                    provider: "claude",
-                    route: "first",
-                    until_at: at(3600),
-                    operator: "op",
-                    reason: "why",
-                }],
-                at(0),
-            )
-            .unwrap()[0];
+        let (_dir, path, mut store) = open_store(&["run-a"]);
+        let grant_id = grant_default(&mut store);
+        let cols = "(kind, probe, lift, run_id, effect_id, site, rounds, provider, route, cleared_through_seq, started_at)";
         let sql = match case {
-            "start" => {
+            "start" => format!(
                 "DROP INDEX provider_lift_probes_start_once;
-                 INSERT INTO provider_lift_probes
-                    (kind, probe, run_id, effect_id, site, rounds, provider, route,
-                     cleared_through_seq, started_at)
-                 VALUES ('start', 'p-d', 'run-a', 'eff', '', 1, 'claude', 'first', 0, 100),
-                        ('start', 'p-d', 'run-a', 'eff', '', 1, 'claude', 'first', 0, 101);"
-            }
-            "lift" => {
+                 INSERT INTO provider_lift_probes {cols}
+                 VALUES ('start', 'p-d', NULL, 'run-a', 'eff', '', 1, 'claude', 'first', 0, 100),
+                        ('start', 'p-d', NULL, 'run-a', 'eff', '', 1, 'claude', 'first', 0, 101);"
+            ),
+            "lift" => format!(
                 "DROP INDEX provider_lift_probes_lift_once;
-                 INSERT INTO provider_lift_probes
-                    (kind, probe, lift, run_id, effect_id, site, rounds, provider, route,
-                     cleared_through_seq, started_at)
+                 INSERT INTO provider_lift_probes {cols}
                  VALUES ('start', 'tok-1', 1, 'run-a', 'eff', '', 1, 'claude', 'first', 0, 100),
                         ('start', 'tok-1', 1, 'run-a', 'eff', 's2', 1, 'claude', 'first', 0, 101);"
-            }
-            _ => {
-                "INSERT INTO provider_lift_probes
-                    (kind, probe, run_id, effect_id, site, rounds, provider, route,
-                     cleared_through_seq, started_at)
-                 VALUES ('start', 'p-1', 'run-a', 'eff', '', 1, 'claude', 'first', 0, 100);
+            ),
+            _ => format!(
+                "INSERT INTO provider_lift_probes {cols}
+                 VALUES ('start', 'p-1', NULL, 'run-a', 'eff', '', 1, 'claude', 'first', 0, 100);
                  DROP INDEX provider_lift_probes_answer_once;
                  INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
                  VALUES ('answer', 1, 105), ('answer', 1, 106);"
-            }
+            ),
         };
-        store.conn.execute_batch(sql).unwrap();
+        store.conn.execute_batch(&sql).unwrap();
         drop(store);
         let ro = Store::open_read_only(&path).unwrap();
         let expected_index = match case {
@@ -758,43 +582,14 @@ fn malformed_cooldown_candidates_refuse_every_reader_covered_or_uncovered() {
     ];
     let now = OffsetDateTime::from_unix_timestamp(100).unwrap();
     for (_label, bad_until, covered) in time_cases {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-        planted_run(&store, "run-a");
-        planted_run(&store, "run-b");
-        let ev = store
-            .append_next("run-b", EventType::EffectFailed, json!({}), None, None)
-            .unwrap();
-        store
-            .conn
-            .execute_batch("PRAGMA ignore_check_constraints = ON;")
-            .unwrap();
-        store
-            .conn
-            .execute(
-                "INSERT INTO provider_cooldowns
-                    (run_id, event_seq, site, provider, route, until_at, reason, rounds, recorded_at)
-                 VALUES ('run-b', ?1, '', 'claude', 'first', ?2, 'bad', 1, 50)",
-                rusqlite::params![ev.seq as i64, bad_until],
-            )
-            .unwrap();
-        store
-            .conn
-            .execute_batch("PRAGMA ignore_check_constraints = OFF;")
-            .unwrap();
+        let (_dir, mut store, ev_seq) = open_failed_run_b();
+        with_pragmas(&store.conn, false, true, |conn| {
+            plant_cooldown_raw(conn, "run-b", ev_seq, "''", bad_until, "'bad'", 50);
+        });
         if covered {
             let start_err = store
                 .start_probe(
-                    &ProbeStart {
-                        probe: "p-1",
-                        lift: None,
-                        run_id: "run-a",
-                        effect_id: "eff",
-                        site: "",
-                        rounds: 1,
-                        provider: "claude",
-                        route: "first",
-                    },
+                    &make_start("p-1", None, "run-a", "eff"),
                     OffsetDateTime::from_unix_timestamp(90).unwrap(),
                 )
                 .unwrap_err();
@@ -808,32 +603,18 @@ fn malformed_cooldown_candidates_refuse_every_reader_covered_or_uncovered() {
                 ),
                 "{start_err:?}"
             );
-            let start_seq: i64 = store
-                .conn
-                .query_row(
-                    "INSERT INTO provider_lift_probes
-                        (kind, probe, run_id, effect_id, site, rounds, provider, route,
-                         cleared_through_seq, started_at)
-                     VALUES ('start', 'p-1', 'run-a', 'eff', '', 1, 'claude', 'first', 1, 90)
-                     RETURNING seq",
-                    [],
-                    |r| r.get(0),
-                )
-                .unwrap();
-            store
-                .conn
-                .execute(
-                    "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
-                     VALUES ('answer', ?1, 95)",
-                    [start_seq],
-                )
-                .unwrap();
+            plant_answered_probe(
+                &store,
+                "p-1",
+                1,
+                OffsetDateTime::from_unix_timestamp(90).unwrap(),
+                OffsetDateTime::from_unix_timestamp(95).unwrap(),
+            );
         }
         let text = "the journal's provider_cooldowns row 1 violates until_is_seconds";
-        assert_all_readers_refuse(&mut store, now, false, text, |e| {
-            matches!(
-                e,
-                StoreError::Queue(QueueRefusal::TableConstraint(v))
+        assert_all_readers_refuse(&mut store, now, false, text, |r| {
+            matches!(r,
+                QueueRefusal::TableConstraint(v)
                     if v.table == "provider_cooldowns"
                         && v.constraint == crate::TableConstraint::Check(crate::SchemaCheck::UntilIsSeconds)
                         && v.seq == Some(1)
@@ -852,13 +633,7 @@ fn malformed_cooldown_provider_or_route_refuses_every_reader() {
         ("route", Value::Blob(b"first".to_vec())),
         ("route", Value::Text(String::new())),
     ] {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-        planted_run(&store, "run-a");
-        planted_run(&store, "run-b");
-        let ev = store
-            .append_next("run-b", EventType::EffectFailed, json!({}), None, None)
-            .unwrap();
+        let (_dir, mut store, ev_seq) = open_failed_run_b();
         let prov = if col == "provider" {
             bad.clone()
         } else {
@@ -879,7 +654,7 @@ fn malformed_cooldown_provider_or_route_refuses_every_reader() {
                 "INSERT INTO provider_cooldowns
                     (run_id, event_seq, site, provider, route, until_at, reason, rounds, recorded_at)
                  VALUES ('run-b', ?1, '', ?2, ?3, ?4, 'bad', 1, 50)",
-                rusqlite::params![ev.seq as i64, prov, route, at(3600).unix_timestamp()],
+                rusqlite::params![ev_seq, prov, route, at(3600).unix_timestamp()],
             )
             .unwrap();
         store
@@ -895,10 +670,9 @@ fn malformed_cooldown_provider_or_route_refuses_every_reader() {
                 crate::SchemaCheck::RouteNamed
             };
             let text = format!("the journal's provider_cooldowns row 1 violates {check}");
-            assert_all_readers_refuse(&mut store, at(60), false, &text, |e| {
-                matches!(
-                    e,
-                    StoreError::Queue(QueueRefusal::TableConstraint(v))
+            assert_all_readers_refuse(&mut store, at(60), false, &text, |r| {
+                matches!(r,
+                    QueueRefusal::TableConstraint(v)
                         if v.table == "provider_cooldowns"
                             && v.constraint == crate::TableConstraint::Check(check)
                             && v.seq == Some(1)
@@ -906,8 +680,8 @@ fn malformed_cooldown_provider_or_route_refuses_every_reader() {
             });
         } else {
             let text = "the journal's provider cool-down 1 records a field it cannot read";
-            assert_all_readers_refuse(&mut store, at(60), false, text, |e| {
-                matches!(e, StoreError::Queue(QueueRefusal::CooldownRow { seq: 1 }))
+            assert_all_readers_refuse(&mut store, at(60), false, text, |r| {
+                matches!(r, QueueRefusal::CooldownRow { seq: 1 })
             });
         }
     }
@@ -917,26 +691,11 @@ fn malformed_cooldown_provider_or_route_refuses_every_reader() {
 /// two routes still clears each route to its highest answered snapshot.
 #[test]
 fn a_valid_multi_route_probe_history_clears_each_route_to_its_highest_answer() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
-    planted_run(&store, "run-b");
+    let (_dir, _path, mut store) = open_store(&["run-a", "run-b"]);
 
     append_cooling(&mut store, "run-b", "claude", "first", at(3600), "f-1");
     let s1 = store
-        .start_probe(
-            &ProbeStart {
-                probe: "p-f1",
-                lift: None,
-                run_id: "run-a",
-                effect_id: "eff",
-                site: "",
-                rounds: 1,
-                provider: "claude",
-                route: "first",
-            },
-            at(1),
-        )
+        .start_probe(&make_start("p-f1", None, "run-a", "eff"), at(1))
         .unwrap();
     append_cooling(&mut store, "run-b", "claude", "second", at(3600), "s-2");
     append_cooling(&mut store, "run-b", "claude", "first", at(3600), "f-3");
@@ -1015,11 +774,7 @@ fn a_valid_multi_route_probe_history_clears_each_route_to_its_highest_answer() {
 #[test]
 fn a_lifted_start_with_missing_or_malformed_grant_refuses_every_reader() {
     // Missing grant (FK bypassed).
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
-    planted_run(&store, "run-b");
-    append_cooling(&mut store, "run-b", "claude", "first", at(3600), "held");
+    let (_dir, mut store) = open_held_store();
     let seq = plant_probe_override(&store, start_defaults(), "lift", Value::Integer(99));
     let text = format!(
         "the journal's provider_lift_probes row {seq} violates foreign key to provider_lifts"
@@ -1031,14 +786,10 @@ fn a_lifted_start_with_missing_or_malformed_grant_refuses_every_reader() {
             .to_string(),
         text
     );
-    store.conn.execute(
-        "INSERT INTO provider_lift_probes (kind, start_seq, answered_at) VALUES ('answer', ?1, ?2)",
-        rusqlite::params![seq, at(10).unix_timestamp()],
-    ).unwrap();
-    assert_all_readers_refuse(&mut store, at(60), true, &text, |e| {
-        matches!(
-            e,
-            StoreError::Queue(QueueRefusal::TableConstraint(v))
+    plant_answer(&store.conn, seq, at(10));
+    assert_all_readers_refuse(&mut store, at(60), true, &text, |r| {
+        matches!(r,
+            QueueRefusal::TableConstraint(v)
                 if v.table == "provider_lift_probes"
                     && v.constraint == crate::TableConstraint::ForeignKey(crate::ForeignKeyParent::ProviderLifts)
                     && v.seq == Some(seq)
@@ -1046,29 +797,10 @@ fn a_lifted_start_with_missing_or_malformed_grant_refuses_every_reader() {
     });
 
     // Malformed grant (empty operator) referenced by an otherwise valid start.
-    let dir2 = tempfile::tempdir().unwrap();
-    let mut store2 = Store::open(&dir2.path().join("forge.db")).unwrap();
-    planted_run(&store2, "run-a");
-    planted_run(&store2, "run-b");
-    append_cooling(&mut store2, "run-b", "claude", "first", at(3600), "held");
-    store2
-        .conn
-        .execute_batch("PRAGMA ignore_check_constraints = ON;")
-        .unwrap();
-    store2
-        .conn
-        .execute(
-            "INSERT INTO provider_lifts
-                (command_id, run_id, effect_id, site, rounds, probe, provider, route,
-                 until_at, operator, reason, recorded_at)
-             VALUES ('c1', 'run-a', 'eff', '', 1, 'p-1', 'claude', 'first', ?1, '', 'why', ?2)",
-            rusqlite::params![at(3600).unix_timestamp(), at(0).unix_timestamp()],
-        )
-        .unwrap();
-    store2
-        .conn
-        .execute_batch("PRAGMA ignore_check_constraints = OFF;")
-        .unwrap();
+    let (_dir2, mut store2) = open_held_store();
+    with_pragmas(&store2.conn, false, true, |conn| {
+        plant_grant_raw(conn, "'run-a'", "'eff'", "'p-1'", "''", at(3600), at(0));
+    });
     let seq2 = plant_probe_override(&store2, start_defaults(), "lift", Value::Integer(1));
     let text2 = "the journal's provider_lifts row 1 violates lift_operator_named";
     assert_eq!(
@@ -1078,14 +810,10 @@ fn a_lifted_start_with_missing_or_malformed_grant_refuses_every_reader() {
             .to_string(),
         text2
     );
-    store2.conn.execute(
-        "INSERT INTO provider_lift_probes (kind, start_seq, answered_at) VALUES ('answer', ?1, ?2)",
-        rusqlite::params![seq2, at(10).unix_timestamp()],
-    ).unwrap();
-    assert_all_readers_refuse(&mut store2, at(60), true, text2, |e| {
-        matches!(
-            e,
-            StoreError::Queue(QueueRefusal::TableConstraint(v))
+    plant_answer(&store2.conn, seq2, at(10));
+    assert_all_readers_refuse(&mut store2, at(60), true, text2, |r| {
+        matches!(r,
+            QueueRefusal::TableConstraint(v)
                 if v.table == "provider_lifts" && v.seq == Some(1)
         )
     });

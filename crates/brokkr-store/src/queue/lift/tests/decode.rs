@@ -2,36 +2,41 @@
 //! cool-down candidates (D-C) (decision 0106 ruling 3, slice 0106c1).
 
 use rusqlite::types::Value;
-use time::OffsetDateTime;
 
+use crate::queue::judged::tests::support::{at_epoch as at, make_start, open_store, with_pragmas};
 use crate::queue::QueueRefusal;
 use crate::{LiftId, ProbeStart, Store, StoreError};
 
-fn at(seconds: i64) -> OffsetDateTime {
-    OffsetDateTime::from_unix_timestamp(1_700_000_000 + seconds).unwrap()
-}
-
-fn planted_run(store: &Store, run_id: &str) {
-    store
-        .conn
-        .execute(
-            "INSERT INTO runs (run_id, feature, bundle_name, manifest, created_at)
-             VALUES (?1, 'f', 'b', '{}', '2026-01-01T00:00:00Z')",
-            [run_id],
-        )
-        .unwrap();
-}
-
 fn start_for(lift: i64) -> ProbeStart<'static> {
-    ProbeStart {
-        probe: "tok-1",
-        lift: Some(LiftId(lift)),
-        run_id: "run-a",
-        effect_id: "eff-1",
-        site: "",
-        rounds: 1,
-        provider: "claude",
-        route: "first",
+    make_start("tok-1", Some(LiftId(lift)), "run-a", "eff-1")
+}
+
+fn assert_grant_readers_refuse(
+    store: &mut Store,
+    seq: i64,
+    check_list: bool,
+    expected_text: Option<&str>,
+    label: &str,
+    pred: impl Fn(&QueueRefusal) -> bool,
+) {
+    let mut errors = vec![(
+        "start_probe",
+        store.start_probe(&start_for(seq), at(10)).unwrap_err(),
+    )];
+    if check_list {
+        errors.push((
+            "unconsumed_lifts",
+            store.unconsumed_lifts("run-a", "eff-1").unwrap_err(),
+        ));
+    }
+    for (ctx, err) in errors {
+        if let Some(want) = expected_text {
+            assert_eq!(err.to_string(), want, "{label} {ctx}: {err:?}");
+        }
+        assert!(
+            matches!(&err, StoreError::Queue(r) if pred(r)),
+            "{label} {ctx}: {err:?}"
+        );
     }
 }
 
@@ -60,13 +65,8 @@ fn plant_grant_override(store: &Store, column: &str, value: Value) -> i64 {
             }
         })
         .collect();
-    store
-        .conn
-        .execute_batch("PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;")
-        .unwrap();
-    let seq: i64 = store
-        .conn
-        .query_row(
+    with_pragmas(&store.conn, true, true, |conn| {
+        conn.query_row(
             "INSERT INTO provider_lifts
                 (command_id, run_id, effect_id, site, rounds, probe, provider, route,
                  until_at, operator, reason, recorded_at)
@@ -75,40 +75,27 @@ fn plant_grant_override(store: &Store, column: &str, value: Value) -> i64 {
             rusqlite::params_from_iter(values),
             |row| row.get(0),
         )
-        .unwrap();
-    store
-        .conn
-        .execute_batch("PRAGMA ignore_check_constraints = OFF; PRAGMA foreign_keys = ON;")
-        .unwrap();
-    seq
+        .unwrap()
+    })
 }
 
 /// HIGH 6: a grant with an empty `operator` refuses by name (`LiftRow`) through
 /// both `unconsumed_lifts` and `start_probe`, and records no consumption.
 #[test]
 fn a_grant_with_an_empty_operator_refuses_listing_and_consumption() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-    planted_run(&store, "run-a");
+    let (_dir, _path, mut store) = open_store(&["run-a"]);
 
     let seq = plant_grant_override(&store, "operator", Value::Text(String::new()));
     let expected = format!("the journal's provider_lifts row {seq} violates lift_operator_named");
 
-    let list_err = store.unconsumed_lifts("run-a", "eff-1").unwrap_err();
-    assert_eq!(list_err.to_string(), expected);
-    assert!(matches!(
-        &list_err,
-        StoreError::Queue(QueueRefusal::TableConstraint(v))
-            if v.table == "provider_lifts" && v.seq == Some(seq)
-    ));
-
-    let consume_err = store.start_probe(&start_for(seq), at(10)).unwrap_err();
-    assert_eq!(consume_err.to_string(), expected);
-    assert!(matches!(
-        &consume_err,
-        StoreError::Queue(QueueRefusal::TableConstraint(v))
-            if v.table == "provider_lifts" && v.seq == Some(seq)
-    ));
+    assert_grant_readers_refuse(
+        &mut store,
+        seq,
+        true,
+        Some(&expected),
+        "empty-operator",
+        |r| matches!(r, QueueRefusal::TableConstraint(v) if v.table == "provider_lifts" && v.seq == Some(seq)),
+    );
 
     let probe_count: i64 = store
         .conn
@@ -131,24 +118,17 @@ fn grant_rounds_below_one_or_non_integer_refuse_by_name() {
         ("real", Value::Real(1.5)),
     ];
     for (label, bad_rounds) in cases {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-        planted_run(&store, "run-a");
+        let (_dir, _path, mut store) = open_store(&["run-a"]);
 
         let seq = plant_grant_override(&store, "rounds", bad_rounds);
-        for err in [
-            store.unconsumed_lifts("run-a", "eff-1").unwrap_err(),
-            store.start_probe(&start_for(seq), at(10)).unwrap_err(),
-        ] {
-            assert!(
-                matches!(
-                    &err,
-                    StoreError::Queue(QueueRefusal::TableConstraint(v))
-                        if v.table == "provider_lifts" && v.seq == Some(seq)
-                ),
-                "{label}: {err:?}"
-            );
-        }
+        assert_grant_readers_refuse(
+            &mut store,
+            seq,
+            true,
+            None,
+            label,
+            |r| matches!(r, QueueRefusal::TableConstraint(v) if v.table == "provider_lifts" && v.seq == Some(seq)),
+        );
     }
 }
 
@@ -159,7 +139,7 @@ fn grant_rounds_below_one_or_non_integer_refuse_by_name() {
 /// escape as `StoreError::Sqlite`.
 #[test]
 fn every_grant_column_refuses_wrong_storage_class_or_check_by_name() {
-    let row_cases: [(&str, &str, Value, bool); 12] = [
+    let row_cases: [(&str, &str, Value, bool); 14] = [
         (
             "command_empty",
             "command_id",
@@ -202,52 +182,20 @@ fn every_grant_column_refuses_wrong_storage_class_or_check_by_name() {
             true,
         ),
         ("reason_empty", "reason", Value::Text(String::new()), true),
+        ("until_real", "until_at", Value::Real(99.5), true),
+        ("recorded_real", "recorded_at", Value::Real(99.5), true),
     ];
 
     for (label, col, bad, reachable_by_list) in row_cases {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-        planted_run(&store, "run-a");
+        let (_dir, _path, mut store) = open_store(&["run-a"]);
         let seq = plant_grant_override(&store, col, bad);
-
-        let check = |err: &StoreError, ctx: &str| {
-            assert!(
-                matches!(
-                    err,
-                    StoreError::Queue(QueueRefusal::TableConstraint(v))
-                        if v.table == "provider_lifts" && v.seq == Some(seq)
-                ),
-                "{label} {ctx}: {err:?}"
-            );
-        };
-        let err = store.start_probe(&start_for(seq), at(10)).unwrap_err();
-        check(&err, "start_probe");
-        if reachable_by_list {
-            let list_err = store.unconsumed_lifts("run-a", "eff-1").unwrap_err();
-            check(&list_err, "unconsumed_lifts");
-        }
-    }
-
-    for (label, col, bad) in [
-        ("until_real", "until_at", Value::Real(99.5)),
-        ("recorded_real", "recorded_at", Value::Real(99.5)),
-    ] {
-        let dir = tempfile::tempdir().unwrap();
-        let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
-        planted_run(&store, "run-a");
-        let seq = plant_grant_override(&store, col, bad);
-        for err in [
-            store.unconsumed_lifts("run-a", "eff-1").unwrap_err(),
-            store.start_probe(&start_for(seq), at(10)).unwrap_err(),
-        ] {
-            assert!(
-                matches!(
-                    &err,
-                    StoreError::Queue(QueueRefusal::TableConstraint(v))
-                        if v.table == "provider_lifts" && v.seq == Some(seq)
-                ),
-                "{label}: {err:?}"
-            );
-        }
+        assert_grant_readers_refuse(
+            &mut store,
+            seq,
+            reachable_by_list,
+            None,
+            label,
+            |r| matches!(r, QueueRefusal::TableConstraint(v) if v.table == "provider_lifts" && v.seq == Some(seq)),
+        );
     }
 }
