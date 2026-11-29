@@ -145,8 +145,9 @@ The operator settled this decision's asks for #1145:
    does not fit folds whole states onto the next rail, marked `›` and `‹`,
    down to one state per rail. A name wider than its rail is clamped with
    `…`, as the run rail clamps it, and so is a node's label where the width
-   leaves it no room. The tables and lines that follow the drawing carry
-   both whole. Under 12 columns (`RAIL_LEAST`), where a node's name would
+   leaves it no room. The tables that follow the drawing are printed as
+   #1167 prints them: a text column that does not fit is clamped with `…`,
+   and every number stays whole. Under 12 columns (`RAIL_LEAST`), where a node's name would
    clamp to nothing, a rail's states are written as lines instead. Every
    line under the rails, the legend included, breaks before a word that
    would pass the width, with each further line indented three columns. A
