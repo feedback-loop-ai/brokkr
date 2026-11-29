@@ -361,13 +361,15 @@ fn decode_schema_object(row: &Row<'_>, base: usize) -> SchemaObject {
     }
 }
 
-fn read_table_objects(conn: &Connection, table: &str) -> Result<Vec<SchemaObject>, StoreError> {
-    let mut stmt = conn.prepare(
-        "SELECT type, name, sql
+/// One table's own objects in `sqlite_schema`: the table, then its indexes,
+/// then its triggers, each by name. Views never match.
+const TABLE_OBJECTS: &str = "SELECT type, name, sql
          FROM sqlite_schema
          WHERE type IN ('table', 'index', 'trigger') AND lower(tbl_name) = ?1
-         ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name",
-    )?;
+         ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name";
+
+fn read_table_objects(conn: &Connection, table: &str) -> Result<Vec<SchemaObject>, StoreError> {
+    let mut stmt = conn.prepare(TABLE_OBJECTS)?;
     let rows = stmt.query_map([table], |row| Ok(decode_schema_object(row, 0)))?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }

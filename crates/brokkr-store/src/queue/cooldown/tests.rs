@@ -911,6 +911,18 @@ fn a_time_the_reader_cannot_spell_is_refused_by_name() {
     ));
 }
 
+/// The judged clearing decodes its own instants, so `time_of`'s refusal is
+/// proved here, where the hold readers and `ports::cooldown_time_of` meet
+/// it: a second past `time`'s range refuses with the row's own sequence.
+#[test]
+fn an_instant_past_times_range_refuses_with_its_rows_sequence() {
+    assert!(matches!(
+        time_of(i64::MAX, 7),
+        Err(StoreError::Queue(QueueRefusal::CooldownTime { seq: 7 }))
+    ));
+    assert_eq!(time_of(0, 7).unwrap(), OffsetDateTime::UNIX_EPOCH);
+}
+
 /// Both readers judge the queue's version before they read the table: a
 /// version this binary does not know refuses, even with v4's table and a
 /// row still there.
