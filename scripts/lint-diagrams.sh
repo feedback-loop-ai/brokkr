@@ -31,9 +31,27 @@ done < <(git grep -l -z -E -e "$fence" -- '*.md')
 
 out="$(mktemp -d "${TMPDIR:-/tmp}/brokkr-diagrams.XXXXXX")"
 trap 'rm -rf "$out"' EXIT
+err="$out/mmdc.stderr"
+# Renders one file, showing mmdc's stderr whatever it returns.
+render() {
+  local status=0
+  "$mmdc" -q -p .github/lint/puppeteer.json -i "$1" -o "$2" 2> "$err" || status=$?
+  cat "$err" >&2
+  return "$status"
+}
+launch_timeout='Timed out after [0-9]+ ms while waiting for the WS endpoint URL to appear in stdout'
 for file in "${files[@]}"; do
   flat="${file//\//_}"
-  "$mmdc" -q -p .github/lint/puppeteer.json -i "$file" -o "$out/$flat"
+  status=0
+  render "$file" "$out/$flat" || status=$?
+  # A launch timeout is the runner's: the browser never started, so no
+  # diagram was read. Retry that alone, once, so the cost stays bounded.
+  if [ "$status" -ne 0 ] && grep -q -E "$launch_timeout" "$err"; then
+    printf 'lint-diagrams: %s: the browser did not start in time; retrying the launch once\n' "$file" >&2
+    status=0
+    render "$file" "$out/$flat" || status=$?
+  fi
+  [ "$status" -eq 0 ] || exit "$status"
   found="$(grep -c -E "$fence" "$file")"
   rendered="$(find "$out" -maxdepth 1 -name "${flat%.md}-*.svg" | wc -l | tr -d ' ')"
   [ "$rendered" -eq "$found" ] || {
