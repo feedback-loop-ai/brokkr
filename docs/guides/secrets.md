@@ -11,7 +11,7 @@ store 0600:
 
 ```
 $ brokkr system secrets set GITHUB_TOKEN
-set GITHUB_TOKEN in /home/you/my-app/.brokkr/state/secrets.env
+set GITHUB_TOKEN in /home/you/my-app/.brokkr/state/secrets.env (default)
 ```
 
 `system secrets list` prints the bound names, one per line: there is no
@@ -27,7 +27,7 @@ removed it from:
 
 ```
 $ brokkr system secrets remove GITHUB_TOKEN
-removed GITHUB_TOKEN from /home/you/my-app/.brokkr/state/secrets.env
+removed GITHUB_TOKEN from /home/you/my-app/.brokkr/state/secrets.env (workspace)
 ```
 
 The store defaults to `.brokkr/state/secrets.env` in the repository's
