@@ -18,6 +18,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{Hands, LaunchError};
 use crate::adapters::AdapterKind;
+use crate::object::Member;
 
 /// The driver's own word that turns it into the gate: `brokkr driver agy --
 /// --gate <name>...`, each name a tool the gate leaves to agy's permission
@@ -70,7 +71,7 @@ pub(in crate::adapters) fn gate_listed(kind: AdapterKind, extra: &[String]) -> O
 /// never read for a name.
 #[derive(Deserialize)]
 struct HookCall {
-    #[serde(rename = "toolCall")]
+    #[serde(rename = "toolCall", deserialize_with = "crate::object::one")]
     tool_call: ToolCall,
 }
 
@@ -92,9 +93,9 @@ const UNREAD: &str = "the engine's gate could not read the tool call, so it is d
 
 /// The decision on the call `input` holds for a gate handed `listed`.
 fn decided(listed: &[String], input: impl Read) -> Decision {
-    match serde_json::from_reader::<_, HookCall>(input) {
-        Ok(call) if listed.contains(&call.tool_call.name) => Decision::DenyUnlessPriorGrant,
-        Ok(call) => Decision::Deny {
+    match serde_json::from_reader::<_, Member<HookCall>>(input) {
+        Ok(Member(call)) if listed.contains(&call.tool_call.name) => Decision::DenyUnlessPriorGrant,
+        Ok(Member(call)) => Decision::Deny {
             reason: format!(
                 "the engine's gate does not offer the tool {}",
                 call.tool_call.name
