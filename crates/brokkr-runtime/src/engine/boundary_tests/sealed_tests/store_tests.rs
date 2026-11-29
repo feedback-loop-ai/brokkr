@@ -210,12 +210,7 @@ fn a_store_whose_folder_cannot_be_resolved_refuses_every_spawn() {
             std::fs::create_dir(&target_dir).unwrap();
             let shut = std::fs::Permissions::from_mode(0o000);
             std::fs::set_permissions(&target_dir, shut).unwrap();
-            let check = std::fs::symlink_metadata(&direct);
-            assert!(
-                matches!(&check, Err(err) if err.kind() == PermissionDenied),
-                "planted mode-000 directory {} did not refuse this process ({check:?});                  refusing to pass untested (are tests running as root?)",
-                target_dir.display()
-            );
+            crate::places::places_tests::assert_mode_000_refuses_process(&target_dir, &direct);
         }
         // Production launch refuses an unresolvable folder up front (H1).
         let launch_err = try_launch_boxed(&base, &command, &[], Some(direct.clone()))
