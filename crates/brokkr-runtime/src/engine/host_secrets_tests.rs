@@ -828,3 +828,35 @@ fn launch_refuses_unplaced_host_when_consulted_and_uses_workspace_when_present()
     .unwrap();
     assert_eq!(engine.secrets_store_path(), ws.canonicalize().unwrap());
 }
+
+/// #1461 L1: each `SecretsPinError` variant renders whole, unbroken operator
+/// text without stray runs of spaces.
+#[test]
+fn secrets_pin_error_display_text_is_whole() {
+    use crate::launch::SecretsPinError;
+
+    let legacy = SecretsPinError::LegacyRunWouldBindHost {
+        run_id: "run-42".into(),
+        host: PathBuf::from("/cfg/brokkr/secrets.env"),
+        workspace: PathBuf::from("/repo/.brokkr/state/secrets.env"),
+    };
+    assert_eq!(
+        legacy.to_string(),
+        "run 'run-42' started before #1461 with no secrets_store pin on run/started and would \
+         now resolve to the host store '/cfg/brokkr/secrets.env'; continue it with `brokkr resume \
+         --run run-42 --secrets-file /repo/.brokkr/state/secrets.env` to keep the workspace store \
+         it started with (or pass --secrets-file /cfg/brokkr/secrets.env to bind the host store \
+         explicitly)"
+    );
+
+    let invalid = SecretsPinError::InvalidRecord {
+        run_id: "run-42".into(),
+        field: "secrets_store",
+        found: "array",
+    };
+    assert_eq!(
+        invalid.to_string(),
+        "run 'run-42' has malformed run/started record: field 'secrets_store' must be a string, \
+         found array"
+    );
+}
