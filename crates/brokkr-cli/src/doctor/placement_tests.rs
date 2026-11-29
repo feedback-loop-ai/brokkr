@@ -91,3 +91,28 @@ fn the_probes_box_masks_its_run_states_seat_scratch_roots_in_both_layouts() {
         assert_eq!(seen, Ok(Some("0".to_string())), "{layout}");
     }
 }
+
+/// #1091 M2: when `execute` returns an error inside `probe_in_box` (here an
+/// authored bind that covers `/tmp`, refused before spawning bwrap), doctor
+/// wraps it with `unbuilt`.
+#[test]
+fn probe_in_box_wraps_execute_refusal_as_unbuilt() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let work = root.join("work");
+    let home = root.join("home");
+    std::fs::create_dir_all(work.join(".brokkr")).unwrap();
+    std::fs::create_dir(&home).unwrap();
+    crate::hands::HOME.set(home);
+    let spec = HandsSpec::parse(&serde_json::json!({
+        "kind": "workspace",
+        "binds": [{"path": "/tmp", "mode": "ro"}]
+    }))
+    .unwrap();
+    let err = probe_in_box(&spec, &work, "sh").unwrap_err();
+    assert!(
+        err.starts_with("the box could not be built: "),
+        "expected unbuilt prefix, got: {err}"
+    );
+    assert!(err.contains("covers the call's private /tmp"), "{err}");
+}

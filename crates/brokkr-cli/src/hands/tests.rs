@@ -1819,3 +1819,52 @@ fn encoded_serve_keeps_help_non_utf8_and_hyphen_h_values_working() {
         }
     ));
 }
+
+/// #1091 M2: `placement` passes its `git_ignored` callback to `Placement::of`
+/// when the keyed root stands inside the Git worktree, handling both an
+/// ignored root (`Ok`) and a Git refusal (`SkipError::Git` mapped to its
+/// detail).
+#[test]
+fn placement_inside_worktree_asks_git_ignored_and_surfaces_git_error() {
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().canonicalize().unwrap().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let status = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let home = repo.join("home");
+    std::fs::create_dir(&home).unwrap();
+    let state = dir.path().canonicalize().unwrap().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let keyed = Keyed::of(&home, &state);
+
+    // Unignored by Git: placement refuses through `git_ignored_detail`.
+    let refused = placement(&repo, &keyed).unwrap_err();
+    assert!(
+        refused.to_string().contains("beneath no path Git ignores"),
+        "expected unignored refusal, got: {refused}"
+    );
+
+    // Ignored by Git: placement succeeds through `git_ignored_detail`.
+    std::fs::write(
+        repo.join(".gitignore"),
+        "/home/
+",
+    )
+    .unwrap();
+    let placed = placement(&repo, &keyed).unwrap();
+    assert!(placed.proves(&repo).is_ok());
+
+    // A broken `.git` pointer fails `git_ignored_detail` with Git's detail string.
+    let broken = dir.path().join("broken-repo");
+    std::fs::create_dir(&broken).unwrap();
+    std::fs::write(broken.join(".git"), "gitdir: /nonexistent-gitdir\n").unwrap();
+    let detail = git_ignored_detail(&broken, "x").unwrap_err();
+    assert!(!detail.is_empty(), "expected non-empty git failure detail");
+}

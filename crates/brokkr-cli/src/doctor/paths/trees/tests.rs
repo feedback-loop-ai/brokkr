@@ -604,3 +604,18 @@ fn doctor_reports_the_legacy_row_without_keeping_eligible_keyed_scratch() {
     );
     assert!(current.join(attempt).is_dir());
 }
+
+/// #1091 M2: `list` returns silently when a canonical existing directory is
+/// not an admitted keyed seat scratch root (`SeatScratch::open` refuses).
+#[test]
+fn list_ignores_canonical_root_outside_keyed_seat_scratch() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = dir.path().canonicalize().unwrap().join("plain-scratch");
+    std::fs::create_dir(&plain).unwrap();
+    std::fs::create_dir(plain.join("entry")).unwrap();
+    let mut report = empty_report();
+
+    list(&mut report, &plain, &Named::default());
+
+    assert!(report.lines.is_empty(), "{:?}", report.lines);
+}

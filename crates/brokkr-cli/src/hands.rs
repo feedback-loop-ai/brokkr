@@ -475,12 +475,14 @@ pub(crate) fn run(command: HandsCommand) -> anyhow::Result<ExitCode> {
 /// stderr through the safe
 /// renderer, as a run's start says its own (#468): with no session under
 /// `TMPDIR`, the next hands start in the run state is the next start.
+/// Ask Git through `places::git_ignored`, extracting its detail string on
+/// failure for `Placement::of`.
+fn git_ignored_detail(dir: &Path, rel: &str) -> Result<bool, String> {
+    brokkr_runtime::places::git_ignored(dir, rel).map_err(|SkipError::Git { detail, .. }| detail)
+}
+
 pub(crate) fn placement(workdir: &Path, keyed: &Keyed) -> anyhow::Result<Placement> {
-    let ignored = |dir: &Path, rel: &str| {
-        brokkr_runtime::places::git_ignored(dir, rel)
-            .map_err(|SkipError::Git { detail, .. }| detail)
-    };
-    let placement = Placement::of(keyed, workdir, ignored)?;
+    let placement = Placement::of(keyed, workdir, git_ignored_detail)?;
     let reaped = placement.reap();
     eprint!(
         "{}",
