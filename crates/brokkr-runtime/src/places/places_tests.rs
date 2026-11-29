@@ -877,3 +877,48 @@ fn unplaced_host_refuses_when_consulted_and_skips_for_workspace_or_flag() {
     assert_eq!(chosen.source, SecretsStoreSource::Workspace);
     assert_eq!(chosen.path, workspace);
 }
+
+/// #1461 L5: `store_in_run_local` is the one rule shared by `kept_store_place`
+/// and launch pinning: true for `Default` and for any store whose parent equals
+/// `run_local`, false for external flags and host stores.
+#[test]
+fn store_in_run_local_classifies_default_run_local_and_external_stores() {
+    use super::{store_in_run_local, SecretsStore, SecretsStoreSource};
+
+    let rl = Path::new("/tmp/repo/.brokkr/state");
+    assert!(store_in_run_local(
+        &SecretsStore {
+            path: PathBuf::from("/tmp/other/secrets.env"),
+            source: SecretsStoreSource::Default,
+        },
+        rl,
+    ));
+    assert!(store_in_run_local(
+        &SecretsStore {
+            path: rl.join("secrets.env"),
+            source: SecretsStoreSource::Flag,
+        },
+        rl,
+    ));
+    assert!(store_in_run_local(
+        &SecretsStore {
+            path: rl.join("secrets.env"),
+            source: SecretsStoreSource::Workspace,
+        },
+        rl,
+    ));
+    assert!(!store_in_run_local(
+        &SecretsStore {
+            path: PathBuf::from("/tmp/xdg/brokkr/secrets.env"),
+            source: SecretsStoreSource::Host,
+        },
+        rl,
+    ));
+    assert!(!store_in_run_local(
+        &SecretsStore {
+            path: PathBuf::from("/tmp/elsewhere/secrets.env"),
+            source: SecretsStoreSource::Flag,
+        },
+        rl,
+    ));
+}

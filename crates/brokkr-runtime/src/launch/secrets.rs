@@ -8,7 +8,8 @@ use thiserror::Error;
 use super::{LaunchError, LaunchRequest};
 use crate::engine::boxed::StartedSecretsStore;
 use crate::places::{
-    kept_store_place, resolve_secrets_store, run_local, SecretsStore, SecretsStoreSource, SECRETS,
+    kept_store_place, resolve_secrets_store, run_local, store_in_run_local, SecretsStore,
+    SecretsStoreSource, SECRETS,
 };
 use crate::Engine;
 
@@ -81,9 +82,7 @@ pub(super) fn resolve_kept_launch_store(
     let (chosen, workspace) = resolve_launch_store(request, state, host)?;
     let run_local_dir = workspace.parent().unwrap_or(Path::new(""));
     let kept = kept_store_place(&chosen, run_local_dir)?;
-    let abs_chosen = std::path::absolute(&chosen.path).unwrap_or_else(|_| chosen.path.clone());
-    let in_run_local =
-        chosen.source == SecretsStoreSource::Default || abs_chosen.parent() == Some(run_local_dir);
+    let in_run_local = store_in_run_local(&chosen, run_local_dir);
     let pin = kept
         .to_str()
         .ok_or_else(|| crate::places::SecretsStoreError::NonUtf8 { path: kept.clone() })?
