@@ -79,6 +79,12 @@ pub struct StoredProjectionEvent {
     pub payload: String,
 }
 
+/// Single-transaction read-only snapshot of projected run headers and events.
+pub type ProjectionSnapshot = (
+    Vec<(String, StoredProjectionRun)>,
+    Vec<StoredProjectionEvent>,
+);
+
 /// Summary of read-only projection parity against a verified [`super::EventLog`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProjectionParity {
@@ -162,15 +168,27 @@ fn classify_run_parity(
     if proj.head_hash != exp_prefix_hash {
         return RunParity::Divergent;
     }
-    if proj.head_seq > 0 {
-        let (prefix_feature, prefix_created_at) =
-            resolve_projection_listing(prefix, Some(&run.manifest), None, run.metadata.as_ref());
-        if (proj.feature.as_str(), proj.created_at.as_str()) != (prefix_feature, prefix_created_at)
-        {
-            return RunParity::Divergent;
-        }
+    if !prefix_listing_matches(run, prefix, proj) {
+        return RunParity::Divergent;
     }
     RunParity::Lagging
+}
+
+fn prefix_listing_matches(
+    run: &VerifiedRun,
+    prefix: &[EventEnvelope],
+    proj: &StoredProjectionRun,
+) -> bool {
+    let actual = (proj.feature.as_str(), proj.created_at.as_str());
+    if !prefix.is_empty() {
+        let expected =
+            resolve_projection_listing(prefix, Some(&run.manifest), None, run.metadata.as_ref());
+        return actual == expected;
+    }
+    let from_manifest = resolve_projection_listing(&[], Some(&run.manifest), None, None);
+    let from_metadata =
+        resolve_projection_listing(&[], Some(&run.manifest), None, run.metadata.as_ref());
+    actual == from_manifest || actual == from_metadata
 }
 
 /// Evaluate read-only projection parity against a verified [`super::EventLog`],
@@ -182,7 +200,10 @@ pub fn evaluate_projection_parity(
     verified: &[VerifiedRun],
     headers: &[(String, StoredProjectionRun)],
     events: &[StoredProjectionEvent],
-) -> ProjectionParity {
+) -> Result<ProjectionParity, StoreError> {
+    for run in verified {
+        verify_chain_checked(&run.run_id, (0, ZERO_HASH), &run.events)?;
+    }
     let proj_by_id: BTreeMap<&str, &StoredProjectionRun> =
         headers.iter().map(|(id, hdr)| (id.as_str(), hdr)).collect();
     let mut events_by_run: BTreeMap<&str, Vec<&StoredProjectionEvent>> = BTreeMap::new();
@@ -220,13 +241,13 @@ pub fn evaluate_projection_parity(
             },
         }
     }
-    ProjectionParity {
+    Ok(ProjectionParity {
         projected_runs: headers.len(),
         orphan_runs: orphan_ids.len(),
         unindexed_runs,
         lagging_runs,
         divergent_runs,
-    }
+    })
 }
 
 pub fn sort_verified_runs(runs: &mut [VerifiedRun]) {

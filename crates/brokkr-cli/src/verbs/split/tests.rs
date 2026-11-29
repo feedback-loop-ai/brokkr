@@ -1106,3 +1106,31 @@ fn journal_cli_parse_empty_dir_migrate_and_sidecar_removal_edges() {
         Err(SplitError::SidecarRemovalFailed { .. })
     ));
 }
+
+#[test]
+fn reindex_with_runs_and_index_still_validates_explicit_realms() {
+    let dir = tempdir().unwrap();
+    let runs_dir = dir.path().join("runs");
+    fs::create_dir(&runs_dir).unwrap();
+    let index_path = dir.path().join("index.db");
+    let missing_realms = dir.path().join("no-such-realms.json");
+
+    let err = reindex(
+        dir.path(),
+        ReindexArgs {
+            runs: Some(runs_dir),
+            index: Some(index_path.clone()),
+            store: None,
+            journal: JournalArgs {
+                realms: Some(missing_realms),
+                db: None,
+            },
+        },
+    )
+    .expect_err("explicit missing --realms must be refused even when --runs and --index are set");
+    assert!(
+        err.to_string().contains("no-such-realms.json"),
+        "expected missing realms error, got: {err}"
+    );
+    assert!(!index_path.exists());
+}

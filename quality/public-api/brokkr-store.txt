@@ -229,11 +229,11 @@ pub fn brokkr_store::ports::SqlitePorts<'_>::list_runs(&self) -> core::result::R
 pub fn brokkr_store::ports::SqlitePorts<'_>::rebuild_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::StoreError>
 pub struct brokkr_store::ports::SqliteProjectionStore
 impl brokkr_store::ports::SqliteProjectionStore
-pub fn brokkr_store::ports::SqliteProjectionStore::inspect_projection_parity_read_only(impl core::convert::AsRef<std::path::Path>, &[brokkr_store::ports::VerifiedRun]) -> core::result::Result<brokkr_store::ports::projection_ops::ProjectionParity, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteProjectionStore::inspect_read_only(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteProjectionStore::list_run_headers_read_only(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, brokkr_store::ports::projection_ops::StoredProjectionRun)>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteProjectionStore::open(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<Self, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteProjectionStore::path(&self) -> &std::path::Path
+pub fn brokkr_store::ports::SqliteProjectionStore::read_projection_snapshot_read_only(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<brokkr_store::ports::projection_ops::ProjectionSnapshot, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteProjectionStore::resolve_listing<'a>(&'a [brokkr_core::envelope::EventEnvelope], core::option::Option<&'a serde_json::value::Value>, core::option::Option<&'a brokkr_store::ports::RunMetadata>) -> (&'a str, &'a str)
 impl brokkr_store::ports::ProjectionStore for brokkr_store::ports::SqliteProjectionStore
 pub fn brokkr_store::ports::SqliteProjectionStore::apply_envelopes(&self, &str, core::option::Option<&serde_json::value::Value>, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<(), brokkr_store::StoreError>

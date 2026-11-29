@@ -177,19 +177,7 @@ impl PgClient {
         self.in_transaction_with_begin("BEGIN", f, map_pg)
     }
 
-    pub(crate) fn in_read_committed_transaction<T, E>(
-        &mut self,
-        f: impl FnOnce(&mut Self) -> Result<T, E>,
-        map_pg: impl Fn(PgError) -> E,
-    ) -> Result<T, E> {
-        self.in_transaction_with_begin(
-            "BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED",
-            f,
-            map_pg,
-        )
-    }
-
-    fn in_transaction_with_begin<T, E>(
+    pub(crate) fn in_transaction_with_begin<T, E>(
         &mut self,
         begin_sql: &str,
         f: impl FnOnce(&mut Self) -> Result<T, E>,

@@ -3,6 +3,7 @@
 //! When `BROKKR_TEST_PG_URL` is unset, every test returns cleanly so offline
 //! `cargo test --workspace` runs without an external PostgreSQL daemon.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 
@@ -30,28 +31,14 @@ fn live_config() -> Option<PgConfig> {
     Some(cfg)
 }
 
-fn reset_tables(cfg: &PgConfig) {
-    let mut client = PgClient::connect(cfg).expect("connect to live postgres");
-    for stmt in [
-        "DROP TABLE IF EXISTS brokkr_queue_waits",
-        "DROP TABLE IF EXISTS brokkr_queue_entries",
-        "DROP TABLE IF EXISTS brokkr_provider_cooldowns",
-        "DROP TABLE IF EXISTS brokkr_projected_events",
-        "DROP TABLE IF EXISTS brokkr_projected_runs",
-        "DROP TABLE IF EXISTS brokkr_events",
-        "DROP TABLE IF EXISTS brokkr_runs",
-        "DROP TABLE IF EXISTS brokkr_pg_schema_meta",
-    ] {
-        client.query(stmt, &[]).expect("drop test table");
-    }
-}
+static LIVE_SCHEMA_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[test]
 fn live_pg_journal_round_trip_concurrency_rebuild_and_skip_locked() {
-    let Some(cfg) = live_config() else {
+    let Some(base_cfg) = live_config() else {
         return;
     };
-    reset_tables(&cfg);
+    let (_guard, cfg) = OwnedSchemaGuard::create(&base_cfg, "rt");
 
     let event_log = PgEventLog::connect(&cfg).expect("init event log");
     let projections = PgProjectionStore::connect(&cfg).expect("init projections");
@@ -81,7 +68,7 @@ fn live_pg_journal_round_trip_concurrency_rebuild_and_skip_locked() {
 
     // 3. Rebuild projections, verify JSONB columns, cooldown catch-up, and export/import round-trip.
     verify_live_rebuild_and_cooldowns(&cfg, &journal);
-    verify_live_export_import_canonical(&cfg, &journal, &manifest);
+    verify_live_export_import_canonical(&base_cfg, &journal, &manifest);
     verify_live_skip_locked_and_unified(&cfg, journal.coordination());
 }
 
@@ -189,7 +176,7 @@ fn verify_live_rebuild_and_cooldowns(
 }
 
 fn verify_live_export_import_canonical(
-    cfg: &PgConfig,
+    base_cfg: &PgConfig,
     journal: &Journal<PgEventLog, PgProjectionStore, PgCoordinationStore>,
     manifest: &Value,
 ) {
@@ -200,8 +187,8 @@ fn verify_live_export_import_canonical(
     assert!(ndjson.contains("\\u0000"));
     let expected = journal.load_verified("pg-live-run-1").expect("load");
 
-    reset_tables(cfg);
-    let store = PgStore::connect(cfg).expect("reconnect unified store");
+    let (_import_guard, import_cfg) = OwnedSchemaGuard::create(base_cfg, "imp");
+    let store = PgStore::connect(&import_cfg).expect("reconnect unified store");
     let imported_journal = Journal::new(&store, &store, &store);
     let count = imported_journal
         .import_ndjson("pg-live-run-1", manifest, &ndjson)
@@ -392,7 +379,11 @@ impl OwnedSchemaGuard {
             .duration_since(std::time::UNIX_EPOCH)
             .expect("clock after unix epoch")
             .as_nanos();
-        let schema = format!("brokkr_live_{:x}_{nanos:x}_{tag}", std::process::id());
+        let seq = LIVE_SCHEMA_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let schema = format!(
+            "brokkr_live_{:x}_{seq:x}_{nanos:x}_{tag}",
+            std::process::id()
+        );
         let mut client = PgClient::connect(base_cfg).expect("connect to create owned schema");
         client
             .query(&format!("CREATE SCHEMA {schema}"), &[])

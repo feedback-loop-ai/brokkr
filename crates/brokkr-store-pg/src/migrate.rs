@@ -3,7 +3,7 @@
 
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventEnvelope;
-use brokkr_store::ports::{RunMetadata, VerifiedRun};
+use brokkr_store::ports::RunMetadata;
 use brokkr_store::StoreError;
 use serde_json::Value;
 
@@ -100,7 +100,8 @@ fn run_migration_tx(
     runs: &[PgMigrationRun<'_>],
     verify: &mut dyn FnMut(&mut PgMigrationView<'_>) -> bool,
 ) -> Result<bool, StoreError> {
-    match client.in_read_committed_transaction(
+    match client.in_transaction_with_begin(
+        "BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED",
         |tx| {
             if !prepare_and_import_tx(tx, runs).map_err(TxAbort::Store)? {
                 return Err(TxAbort::NotEmpty);
@@ -108,6 +109,10 @@ fn run_migration_tx(
             let mut view = PgMigrationView { tx };
             if !verify(&mut view) {
                 return Err(TxAbort::VerifyFailed);
+            }
+            if !runs.is_empty() {
+                event_log::sync_list_order_sequence(tx, runs.len() as i64)
+                    .map_err(TxAbort::Store)?;
             }
             Ok(())
         },
@@ -133,7 +138,7 @@ fn prepare_and_import_tx(
         return Ok(false);
     }
     import_local_runs_tx(tx, runs)?;
-    let mut verified = read_verified_log_tx(tx)?;
+    let mut verified = event_log::read_verified_log_tx(tx)?;
     let _ = projection::rebuild_from_verified_tx(tx, &mut verified)?;
     let _ = coordination::sync_verified_cooldowns_tx(tx, &verified)?;
     Ok(true)
@@ -150,29 +155,19 @@ fn target_is_empty(tx: &mut PgClient) -> Result<bool, StoreError> {
 }
 
 fn import_local_runs_tx(tx: &mut PgClient, runs: &[PgMigrationRun<'_>]) -> Result<(), StoreError> {
-    for run in runs {
+    for (idx, run) in runs.iter().enumerate() {
         let manifest: Value = serde_json::from_str(run.manifest_json)?;
-        event_log::create_run_with_metadata(tx, run.run_id, &manifest, run.metadata)?;
+        let list_order = (idx + 1) as i64;
+        event_log::create_run_with_metadata_order(
+            tx,
+            run.run_id,
+            &manifest,
+            run.metadata,
+            list_order,
+        )?;
         if !run.events.is_empty() {
             event_log::append_envelopes_tx(tx, run.run_id, (0, ZERO_HASH), run.events)?;
         }
     }
     Ok(())
-}
-
-fn read_verified_log_tx(tx: &mut PgClient) -> Result<Vec<VerifiedRun>, StoreError> {
-    let run_ids = event_log::list_run_ids(tx)?;
-    let mut verified = Vec::with_capacity(run_ids.len());
-    for run_id in run_ids {
-        let manifest = event_log::manifest(tx, &run_id)?;
-        let metadata = event_log::run_metadata(tx, &run_id)?;
-        let events = event_log::read_stream_tx(tx, &run_id, 1)?;
-        verified.push(VerifiedRun {
-            run_id,
-            manifest,
-            metadata,
-            events,
-        });
-    }
-    Ok(verified)
 }

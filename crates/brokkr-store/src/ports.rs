@@ -54,7 +54,8 @@ pub use journal::{Journal, NewEvent};
 pub use projection_ops::{
     evaluate_projection_parity, missing_manifest_feature, rebuild_run_header,
     reconcile_projection_batch, sort_verified_runs, validate_projection_apply, ProjectionBatchOps,
-    ProjectionParity, ProjectionPlan, StoredProjectionEvent, StoredProjectionRun,
+    ProjectionParity, ProjectionPlan, ProjectionSnapshot, StoredProjectionEvent,
+    StoredProjectionRun,
 };
 pub use sqlite::SqlitePorts;
 pub use sqlite_coordination::SqliteCoordinationStore;

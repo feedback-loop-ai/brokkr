@@ -254,13 +254,19 @@ fn verify_live_reindex_reads_and_fs_migrate(
             "expected shell-quoted password-free reindex hint {expected_hint:?}, got:
 {lag_doc_out}"
         );
-        assert!(
-            !lag_doc_out.contains(&format!(
-                "--store {}",
-                shell_word_expected(&scoped_cfg.redacted_url())
-            )),
-            "doctor hint leaked redacted credentials:
+        if scoped_cfg.password.is_some() {
+            assert!(
+                !lag_doc_out.contains(&format!(
+                    "--store {}",
+                    shell_word_expected(&scoped_cfg.redacted_url())
+                )),
+                "doctor hint leaked redacted credentials:
 {lag_doc_out}"
+            );
+        }
+        assert!(
+            !expected_hint.contains("***"),
+            "password-free doctor hint must not contain redacted credentials: {expected_hint}"
         );
         if let Some(pw) = scoped_cfg.password.as_deref() {
             assert!(!lag_doc_out.contains(pw), "doctor output leaked PGPASSWORD");

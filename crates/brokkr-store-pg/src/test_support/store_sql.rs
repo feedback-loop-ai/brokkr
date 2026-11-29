@@ -1,24 +1,15 @@
 use super::{pi64, pstr, CooldownDbRow, MockDb, SqlRes};
 
 pub(super) fn exec_event_log(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
+    if norm
+        == "SELECT setval(pg_get_serial_sequence('brokkr_runs', 'list_order'), $1::bigint, true)"
+    {
+        let next = pi64(params, 0);
+        db.run_next_order = next;
+        return Ok((vec![vec![Some(next.to_string())]], "SELECT 1".into()));
+    }
     if norm.starts_with("INSERT INTO brokkr_runs") {
-        let run_id = pstr(params, 0).to_string();
-        if db.runs.contains_key(&run_id) {
-            return Err(("23505".into(), "duplicate run_id".into()));
-        }
-        db.run_next_order += 1;
-        let order = db.run_next_order;
-        db.run_orders.insert(run_id.clone(), order);
-        db.runs_jsonb.insert(run_id.clone(), params[1].clone());
-        db.runs.insert(
-            run_id,
-            (
-                pstr(params, 2).into(),
-                pstr(params, 3).into(),
-                pstr(params, 4).into(),
-            ),
-        );
-        return Ok((vec![], "INSERT 0 1".into()));
+        return exec_insert_run(db, params);
     }
     if norm == "SELECT feature, created_at, list_order FROM brokkr_runs WHERE run_id = $1" {
         let run_id = pstr(params, 0);
@@ -232,16 +223,17 @@ fn exec_proj_writes(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> S
             .collect();
         return Ok((rows, "SELECT".into()));
     }
-    if norm == "SELECT run_id, feature, created_at, head_seq, head_hash FROM brokkr_projected_runs"
+    if norm == "SELECT run_id, feature, bundle_name, created_at, head_seq, head_hash FROM brokkr_projected_runs"
     {
         let rows = db
             .proj_runs
             .iter()
             .rev()
-            .map(|(id, (f, _, c, seq, h))| {
+            .map(|(id, (f, b, c, seq, h))| {
                 vec![
                     Some(id.clone()),
                     Some(f.clone()),
+                    Some(b.clone()),
                     Some(c.clone()),
                     Some(seq.to_string()),
                     Some(h.clone()),
@@ -466,4 +458,28 @@ fn exec_cooldowns(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> Sql
         return Ok((rows, "SELECT".into()));
     }
     Err(("42601".into(), format!("unhandled mock sql: {norm}")))
+}
+
+fn exec_insert_run(db: &mut MockDb, params: &[Option<String>]) -> SqlRes {
+    let run_id = pstr(params, 0).to_string();
+    if db.runs.contains_key(&run_id) {
+        return Err(("23505".into(), "duplicate run_id".into()));
+    }
+    let order = if params.len() >= 6 {
+        pi64(params, 5)
+    } else {
+        db.run_next_order += 1;
+        db.run_next_order
+    };
+    db.run_orders.insert(run_id.clone(), order);
+    db.runs_jsonb.insert(run_id.clone(), params[1].clone());
+    db.runs.insert(
+        run_id,
+        (
+            pstr(params, 2).into(),
+            pstr(params, 3).into(),
+            pstr(params, 4).into(),
+        ),
+    );
+    Ok((vec![], "INSERT 0 1".into()))
 }

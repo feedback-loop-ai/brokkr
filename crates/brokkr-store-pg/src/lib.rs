@@ -38,6 +38,8 @@ mod wire_codec;
 #[cfg(test)]
 mod coord_tests;
 #[cfg(test)]
+mod doctor_tests;
+#[cfg(test)]
 mod ports_tests;
 #[doc(hidden)]
 #[cfg(any(test, feature = "test-support"))]
@@ -305,13 +307,48 @@ impl PgStore {
         projection::list_run_headers(&mut lock_client(&self.projections))
     }
 
-    /// Verify full read-only projection parity (both `brokkr_projected_runs`
-    /// headers and `brokkr_projected_events` rows) against `verified`.
-    pub fn inspect_projection_parity(
+    /// Read the authoritative event log and full projection parity inside a
+    /// single `REPEATABLE READ READ ONLY` snapshot transaction so concurrent
+    /// writers cannot expose mixed generations between event log, projected
+    /// run headers, and projected events.
+    ///
+    /// Returns `Err(log_err)` if reading or verifying the event log fails.
+    /// Otherwise returns `(verified_runs, projection_parity_result)` so callers
+    /// can report verified log health and probe coordination even when
+    /// projection decoding fails.
+    pub fn inspect_doctor_snapshot(
         &self,
-        verified: &[VerifiedRun],
-    ) -> Result<ProjectionParity, StoreError> {
-        projection::inspect_projection_parity(&mut lock_client(&self.projections), verified)
+    ) -> Result<(Vec<VerifiedRun>, Result<ProjectionParity, StoreError>), StoreError> {
+        enum SnapshotAbort {
+            ProjectionFailed,
+            Store(StoreError),
+        }
+
+        let mut client = lock_client(&self.event_log);
+        let mut verified_out = None;
+        let mut proj_err_out = None;
+        match client.in_transaction_with_begin(
+            "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY",
+            |tx| {
+                let verified = event_log::read_verified_log_tx(tx).map_err(SnapshotAbort::Store)?;
+                match projection::inspect_projection_parity_tx(tx, &verified) {
+                    Ok(parity) => Ok((verified, parity)),
+                    Err(err) => {
+                        verified_out = Some(verified);
+                        proj_err_out = Some(err);
+                        Err(SnapshotAbort::ProjectionFailed)
+                    }
+                }
+            },
+            |pg| SnapshotAbort::Store(pg.into_store_error()),
+        ) {
+            Ok((verified, parity)) => Ok((verified, Ok(parity))),
+            Err(SnapshotAbort::ProjectionFailed) => Ok((
+                verified_out.expect("verified set before ProjectionFailed"),
+                Err(proj_err_out.expect("proj_err set before ProjectionFailed")),
+            )),
+            Err(SnapshotAbort::Store(err)) => Err(err),
+        }
     }
 
     /// Atomically migrate `runs` into an empty PostgreSQL database over a raw

@@ -1267,12 +1267,17 @@ fn config_redaction_with_password_and_store_read_only_and_metadata() {
     };
     {
         let mut raw = crate::PgClient::connect(&server.config()).unwrap();
-        crate::event_log::create_run_with_metadata(&mut raw, "pg-unstarted", &manifest, &meta)
-            .unwrap();
-        assert!(matches!(
-            crate::event_log::create_run_with_metadata(&mut raw, "pg-unstarted", &manifest, &meta),
-            Err(StoreError::RunExists(_))
-        ));
+        let create = |c: &mut crate::PgClient, ord| {
+            crate::event_log::create_run_with_metadata_order(
+                c,
+                "pg-unstarted",
+                &manifest,
+                &meta,
+                ord,
+            )
+        };
+        create(&mut raw, 1).unwrap();
+        assert!(matches!(create(&mut raw, 2), Err(StoreError::RunExists(_))));
     }
     assert_eq!(writer.rebuild_from(&writer).unwrap(), 0);
     drop(writer);
@@ -1864,19 +1869,20 @@ fn decode_count_validates_cardinality_and_non_negative_range_and_pg_parity_check
         .unwrap();
     store.rebuild_from(&store).unwrap();
 
-    let verified = brokkr_store::ports::read_verified_log(&store).unwrap();
-    let synced = store.inspect_projection_parity(&verified).unwrap();
+    let (verified, synced_res) = store.inspect_doctor_snapshot().unwrap();
+    let synced = synced_res.unwrap();
+    assert_eq!(verified.len(), 1);
     assert_eq!(synced.projected_runs, 1);
     assert_eq!(synced.divergent_runs, 0);
 
-    // Delete projected event row -> inspect_projection_parity detects divergence.
+    // Delete projected event row -> inspect_doctor_snapshot detects divergence.
     srv.db
         .lock()
         .unwrap()
         .proj_events
         .remove(&("pg-par-1".into(), 2));
-    let div = store.inspect_projection_parity(&verified).unwrap();
-    assert_eq!(div.divergent_runs, 1);
+    let (_, div_res) = store.inspect_doctor_snapshot().unwrap();
+    assert_eq!(div_res.unwrap().divergent_runs, 1);
 }
 
 #[test]

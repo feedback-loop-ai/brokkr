@@ -66,6 +66,7 @@ pub type CooldownDbRow = (
     i64,
 );
 pub type EventDbRow = (String, String, String, String, String);
+pub type QueryHook = Arc<dyn Fn(&mut MockDb) + Send + Sync>;
 pub type ProjEventRow = (
     String,
     String,
@@ -129,6 +130,7 @@ pub struct MockDb {
     pub committed_base: Option<Box<MockDb>>,
     pub created_tables: BTreeSet<String>,
     pub startup_options: Vec<String>,
+    pub on_query: Option<(String, QueryHook)>,
 }
 
 #[derive(Default)]
@@ -408,8 +410,10 @@ fn rollback_mock_tx(db: &mut MockDb, tx: &mut ConnTx) {
     tx.rr_snapshot = None;
     if let Some(snap) = tx.rollback_base.take() {
         let queries = std::mem::take(&mut db.queries);
+        let run_next_order = db.run_next_order;
         *db = snap;
         db.queries = queries;
+        db.run_next_order = run_next_order;
     }
     db.force_empty_returning = false;
     db.force_zero_cooldown_insert = false;
@@ -438,9 +442,13 @@ fn exec_sql(
     if let Some(err) = db.force_next_error.take() {
         return Err(err);
     }
-    if norm == "BEGIN" || norm == "BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED" {
+    if norm == "BEGIN"
+        || norm == "BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED"
+        || norm == "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+    {
         tx.active = true;
-        tx.repeatable_read = norm == "BEGIN" && db.default_repeatable_read;
+        tx.repeatable_read = norm == "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+            || (norm == "BEGIN" && db.default_repeatable_read);
         tx.rr_snapshot = None;
         tx.rollback_base = None;
         return Ok((vec![], "BEGIN".into()));
@@ -481,33 +489,28 @@ fn exec_sql(
     if tx.active && !is_read_only && tx.rollback_base.is_none() {
         let mut snap = db.clone();
         snap.committed_base = None;
+        snap.on_query = None;
         tx.rollback_base = Some(snap.clone());
         db.committed_base = Some(Box::new(snap));
     }
-    if norm.starts_with("CREATE INDEX") {
-        let missing_priority = norm.contains("brokkr_queue_entries")
-            && db
-                .omit_columns
-                .contains(&("brokkr_queue_entries".into(), "priority".into()));
-        if missing_priority {
-            return Err(("42703".into(), "column \"priority\" does not exist".into()));
+    if let Some(res) = exec_ddl_or_lock(&mut db, &norm) {
+        return res;
+    }
+    if tx.active && tx.repeatable_read && tx.rr_snapshot.is_none() {
+        let mut committed = db
+            .committed_base
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| db.clone());
+        committed.on_query = None;
+        tx.rr_snapshot = Some(committed);
+    }
+    if let Some((trigger, hook)) = db.on_query.take() {
+        if norm == trigger {
+            hook(&mut db);
+        } else {
+            db.on_query = Some((trigger, hook));
         }
-        return Ok((vec![], "CREATE INDEX".into()));
-    }
-    if norm.starts_with("DROP INDEX") {
-        drop_mock_index(&mut db, &norm);
-        return Ok((vec![], "DROP INDEX".into()));
-    }
-    if let Some(rest) = norm.strip_prefix("CREATE TABLE IF NOT EXISTS ") {
-        let table_name = rest
-            .split_whitespace()
-            .next()
-            .expect("CREATE TABLE names a table");
-        db.created_tables.insert(table_name.to_string());
-        return Ok((vec![], "CREATE TABLE".into()));
-    }
-    if norm.starts_with("LOCK TABLE ") {
-        return Ok((vec![], "LOCK TABLE".into()));
     }
     let read_view: &mut MockDb = if is_read_only {
         tx.rr_snapshot.as_mut().unwrap_or(&mut db)
@@ -540,4 +543,36 @@ fn exec_emptiness_probe(db: &MockDb, norm: &str) -> Option<SqlRes> {
         vec![]
     };
     Some(Ok((rows, "SELECT".into())))
+}
+
+fn exec_ddl_or_lock(db: &mut MockDb, norm: &str) -> Option<SqlRes> {
+    if norm.starts_with("CREATE INDEX") {
+        let missing_priority = norm.contains("brokkr_queue_entries")
+            && db
+                .omit_columns
+                .contains(&("brokkr_queue_entries".into(), "priority".into()));
+        if missing_priority {
+            return Some(Err((
+                "42703".into(),
+                "column \"priority\" does not exist".into(),
+            )));
+        }
+        return Some(Ok((vec![], "CREATE INDEX".into())));
+    }
+    if norm.starts_with("DROP INDEX") {
+        drop_mock_index(db, norm);
+        return Some(Ok((vec![], "DROP INDEX".into())));
+    }
+    if let Some(rest) = norm.strip_prefix("CREATE TABLE IF NOT EXISTS ") {
+        let table_name = rest
+            .split_whitespace()
+            .next()
+            .expect("CREATE TABLE names a table");
+        db.created_tables.insert(table_name.to_string());
+        return Some(Ok((vec![], "CREATE TABLE".into())));
+    }
+    if norm.starts_with("LOCK TABLE ") {
+        return Some(Ok((vec![], "LOCK TABLE".into())));
+    }
+    None
 }

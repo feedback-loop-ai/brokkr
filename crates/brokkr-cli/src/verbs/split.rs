@@ -445,7 +445,10 @@ fn resolve_split_paths(
     journal: JournalArgs,
 ) -> Result<(PathBuf, PathBuf)> {
     match (runs, index) {
-        (Some(runs), Some(index)) => Ok((runs, index)),
+        (Some(runs), Some(index)) => {
+            crate::validate_realms(workspace, journal.realms.as_deref())?;
+            Ok((runs, index))
+        }
         (runs, index) => {
             let db = journal_of(workspace, journal.realms, journal.db)?;
             let state_dir = db.parent().unwrap_or(workspace);

@@ -46,6 +46,8 @@ pub fn brokkr_store_pg::PgConfig::redacted_url(&self) -> alloc::string::String
 pub fn brokkr_store_pg::PgConfig::with_connect_timeout(self, core::time::Duration) -> Self
 pub fn brokkr_store_pg::PgConfig::with_io_timeout(self, core::time::Duration) -> Self
 pub fn brokkr_store_pg::PgConfig::with_password(self, core::option::Option<alloc::string::String>) -> core::result::Result<Self, brokkr_store_pg::PgError>
+impl core::fmt::Debug for brokkr_store_pg::PgConfig
+pub fn brokkr_store_pg::PgConfig::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct brokkr_store_pg::PgCoordinationStore
 impl brokkr_store_pg::PgCoordinationStore
 pub fn brokkr_store_pg::PgCoordinationStore::apply_cooldowns(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<u64, brokkr_store::error::StoreError>
@@ -101,7 +103,7 @@ pub fn brokkr_store_pg::PgStore::sync_cooldowns_from(&self, &dyn brokkr_store::p
 impl brokkr_store_pg::PgStore
 pub fn brokkr_store_pg::PgStore::connect(&brokkr_store_pg::PgConfig) -> core::result::Result<Self, brokkr_store_pg::PgError>
 pub fn brokkr_store_pg::PgStore::connect_read_only(&brokkr_store_pg::PgConfig) -> core::result::Result<Self, brokkr_store_pg::PgError>
-pub fn brokkr_store_pg::PgStore::inspect_projection_parity(&self, &[brokkr_store::ports::VerifiedRun]) -> core::result::Result<brokkr_store::ports::projection_ops::ProjectionParity, brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgStore::inspect_doctor_snapshot(&self) -> core::result::Result<(alloc::vec::Vec<brokkr_store::ports::VerifiedRun>, core::result::Result<brokkr_store::ports::projection_ops::ProjectionParity, brokkr_store::error::StoreError>), brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::migrate_empty_database<E>(&mut brokkr_store_pg::PgClient, &[brokkr_store_pg::PgMigrationRun<'_>], impl core::ops::function::FnOnce(&mut brokkr_store_pg::PgMigrationView<'_>) -> core::result::Result<(), E>) -> core::result::Result<core::result::Result<bool, E>, brokkr_store::error::StoreError>
 impl brokkr_store::ports::CoordinationStore for brokkr_store_pg::PgStore
 pub fn brokkr_store_pg::PgStore::active_cooldowns(&self, &str) -> core::result::Result<alloc::vec::Vec<brokkr_store::queue::cooldown::Cooldown>, brokkr_store::error::StoreError>

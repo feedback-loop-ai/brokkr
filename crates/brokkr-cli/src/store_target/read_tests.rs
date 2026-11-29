@@ -1349,7 +1349,20 @@ fn fs_reconcile_preserves_list_order_and_split_index_order_on_tied_timestamps() 
         "2026-11-28T12:00:00Z",
     )
     .unwrap();
-    assert_eq!(latest_live, "run-a");
+    {
+        let idx = SqliteProjectionStore::open(&live_paths.index).unwrap();
+        idx.rebuild_from(&live_log).unwrap();
+    }
+    let (_, latest_live_after, _, _) = inspect_load(
+        PortTarget::Fs(&split_live),
+        "latest",
+        "2026-11-28T12:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(
+        (latest_live.as_str(), latest_live_after.as_str()),
+        ("run-z", "run-z")
+    );
 }
 
 #[test]

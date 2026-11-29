@@ -22,12 +22,12 @@ use crate::{damage, patiently, StoreError, BUSY_TIMEOUT};
 use super::sqlite_schema::{read_user_version, ExpectedSchema, SchemaMatch};
 
 use super::{
-    checked_seq, divergent, evaluate_projection_parity, missing_manifest_feature,
-    normalize_storage_path, open_standalone_store, projection_ops::resolve_projection_listing,
-    read_verified_log, rebuild_run_header, reconcile_projection_batch, reject_non_regular_file,
-    reject_symlink, sort_verified_runs, sqlite_sidecar_path, validate_projection_apply, EventLog,
-    ProjectionBatchOps, ProjectionParity, ProjectionPlan, ProjectionStore, RunMetadata,
-    StoredProjectionEvent, StoredProjectionRun, VerifiedRun,
+    checked_seq, divergent, missing_manifest_feature, normalize_storage_path,
+    open_standalone_store, projection_ops::resolve_projection_listing, read_verified_log,
+    rebuild_run_header, reconcile_projection_batch, reject_non_regular_file, reject_symlink,
+    sort_verified_runs, sqlite_sidecar_path, validate_projection_apply, EventLog,
+    ProjectionBatchOps, ProjectionPlan, ProjectionSnapshot, ProjectionStore, RunMetadata,
+    StoredProjectionEvent, StoredProjectionRun,
 };
 
 const PROJECTION_SCHEMA_VERSION_V1: &str = "1";
@@ -204,18 +204,17 @@ impl SqliteProjectionStore {
         .map_err(|err| damage::classified(&normalized, err))
     }
 
-    /// Verify full read-only projection parity (both `projected_runs` headers
-    /// and `projected_events` rows) against `verified` in one read transaction.
-    pub fn inspect_projection_parity_read_only(
+    /// Read a single-transaction read-only snapshot of both `projected_runs`
+    /// headers and `projected_events` rows for parity verification.
+    pub fn read_projection_snapshot_read_only(
         path: impl AsRef<Path>,
-        verified: &[VerifiedRun],
-    ) -> Result<ProjectionParity, StoreError> {
+    ) -> Result<ProjectionSnapshot, StoreError> {
         let normalized = normalize_storage_path(path.as_ref())?;
-        read_only_projection(&normalized, "projection_parity", |tx, state| {
+        read_only_projection(&normalized, "projection_snapshot", |tx, state| {
             require_readable_projection_schema(&normalized, state)?;
             let headers = query_projected_headers(tx)?;
             let events = query_all_projected_events(tx)?;
-            Ok(evaluate_projection_parity(verified, &headers, &events))
+            Ok((headers, events))
         })
         .map_err(|err| damage::classified(&normalized, err))
     }

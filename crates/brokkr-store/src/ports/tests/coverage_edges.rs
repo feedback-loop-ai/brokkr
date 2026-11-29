@@ -573,7 +573,7 @@ fn evaluate_projection_parity_distinguishes_lag_from_divergence() {
     let both = [ev1.clone(), ev2.clone()];
 
     assert_eq!(
-        evaluate_projection_parity(one, &[("r1".into(), full.clone())], &both),
+        evaluate_projection_parity(one, &[("r1".into(), full.clone())], &both).unwrap(),
         ProjectionParity {
             projected_runs: 1,
             orphan_runs: 0,
@@ -595,7 +595,9 @@ fn evaluate_projection_parity_distinguishes_lag_from_divergence() {
         (ahead, both.to_vec()),
     ] {
         assert_eq!(
-            evaluate_projection_parity(one, &[("r1".into(), hdr)], &evs).divergent_runs,
+            evaluate_projection_parity(one, &[("r1".into(), hdr)], &evs)
+                .unwrap()
+                .divergent_runs,
             1
         );
     }
@@ -612,6 +614,7 @@ fn evaluate_projection_parity_distinguishes_lag_from_divergence() {
             &[("r1".into(), lag.clone())],
             std::slice::from_ref(&ev1)
         )
+        .unwrap()
         .lagging_runs,
         1
     );
@@ -622,26 +625,22 @@ fn evaluate_projection_parity_distinguishes_lag_from_divergence() {
     for hdr in [bad_hash, bad_feat] {
         assert_eq!(
             evaluate_projection_parity(one, &[("r1".into(), hdr)], std::slice::from_ref(&ev1))
+                .unwrap()
                 .divergent_runs,
             1
         );
     }
 
-    let pre_lag = StoredProjectionRun {
-        feature: "f".into(),
-        created_at: "2026-11-28T09:00:00Z".into(),
-        head_seq: 0,
-        head_hash: ZERO_HASH.into(),
-    };
     assert_eq!(
-        evaluate_projection_parity(one, &[("r1".into(), pre_lag)], &[]).lagging_runs,
+        evaluate_projection_parity(one, &[], &[])
+            .unwrap()
+            .unindexed_runs,
         1
     );
-    assert_eq!(evaluate_projection_parity(one, &[], &[]).unindexed_runs, 1);
 
     let mut orphan_ev = ev1.clone();
     orphan_ev.run_id = "ghost-run".into();
-    let p_unidx = evaluate_projection_parity(one, &[], &[ev1, orphan_ev]);
+    let p_unidx = evaluate_projection_parity(one, &[], &[ev1, orphan_ev]).unwrap();
     assert_eq!(
         (
             p_unidx.orphan_runs,
@@ -667,7 +666,7 @@ fn sqlite_read_only_parity_and_coordination_inspect_refuse_corrupt_and_empty_dbs
     let empty_idx = tmp.path().join("empty_idx.db");
     drop(rusqlite::Connection::open(&empty_idx).unwrap());
     assert!(matches!(
-        SqliteProjectionStore::inspect_projection_parity_read_only(&empty_idx, &[]),
+        SqliteProjectionStore::read_projection_snapshot_read_only(&empty_idx),
         Err(StoreError::Damaged {
             damage: Damage::NoSchema,
             ..
@@ -680,7 +679,7 @@ fn sqlite_read_only_parity_and_coordination_inspect_refuse_corrupt_and_empty_dbs
         crate::ports::sqlite_projection::seed_legacy_v1_schema(&conn, 1);
     }
     assert!(matches!(
-        SqliteProjectionStore::inspect_projection_parity_read_only(&legacy_idx, &[]),
+        SqliteProjectionStore::read_projection_snapshot_read_only(&legacy_idx),
         Err(StoreError::ForeignDatabase { .. })
     ));
 
@@ -701,8 +700,8 @@ fn sqlite_read_only_parity_and_coordination_inspect_refuse_corrupt_and_empty_dbs
     let idx = SqliteProjectionStore::open(&idx_path).unwrap();
     idx.rebuild_from(&log).unwrap();
     let verified = crate::ports::read_verified_log(&log).unwrap();
-    let synced =
-        SqliteProjectionStore::inspect_projection_parity_read_only(&idx_path, &verified).unwrap();
+    let (hdrs, evs) = SqliteProjectionStore::read_projection_snapshot_read_only(&idx_path).unwrap();
+    let synced = crate::ports::evaluate_projection_parity(&verified, &hdrs, &evs).unwrap();
     assert_eq!(synced.projected_runs, 1);
     assert_eq!(synced.divergent_runs, 0);
 
@@ -711,8 +710,8 @@ fn sqlite_read_only_parity_and_coordination_inspect_refuse_corrupt_and_empty_dbs
         .unwrap()
         .execute("DELETE FROM projected_events WHERE run_id = 'r-parity'", [])
         .unwrap();
-    let div =
-        SqliteProjectionStore::inspect_projection_parity_read_only(&idx_path, &verified).unwrap();
+    let (hdrs, evs) = SqliteProjectionStore::read_projection_snapshot_read_only(&idx_path).unwrap();
+    let div = crate::ports::evaluate_projection_parity(&verified, &hdrs, &evs).unwrap();
     assert_eq!(div.divergent_runs, 1);
 
     // Coordination inspect: empty DB refused, valid DB counts queued + active cooldowns at `now`,
@@ -754,4 +753,59 @@ fn sqlite_read_only_parity_and_coordination_inspect_refuse_corrupt_and_empty_dbs
             rusqlite::Error::FromSqlConversionFailure(_, _, _)
         ))
     ));
+}
+
+#[test]
+fn evaluate_projection_parity_rejects_unverified_sequence_bounds() {
+    use crate::ports::{evaluate_projection_parity, StoredProjectionRun};
+    use crate::StoreError;
+    use brokkr_core::envelope::ChainError;
+
+    let mut run = make_parity_test_run("r-oob", Some(0), true);
+    run.events.truncate(1);
+    run.events[0].seq = 5;
+    let hdr = StoredProjectionRun {
+        feature: "f".into(),
+        created_at: "2026-11-28T10:00:00Z".into(),
+        head_seq: 3,
+        head_hash: run.events[0].event_hash.clone(),
+    };
+    let err = evaluate_projection_parity(std::slice::from_ref(&run), &[("r-oob".into(), hdr)], &[])
+        .expect_err("caller-constructed out-of-bounds seq must return typed error, not panic");
+    assert!(matches!(
+        err,
+        StoreError::Chain(ChainError::SeqGap {
+            seq: 5,
+            expected: 1
+        })
+    ));
+}
+
+#[test]
+fn evaluate_projection_parity_checks_zero_head_listing_fields() {
+    use crate::ports::{evaluate_projection_parity, StoredProjectionRun};
+    use brokkr_core::canonical::ZERO_HASH;
+
+    let run = make_parity_test_run("r1", Some(0), true);
+    let one = std::slice::from_ref(&run);
+    for (valid_f, valid_ts) in [("f", ""), ("f", "2026-11-28T10:00:00Z")] {
+        let hdr = StoredProjectionRun {
+            feature: valid_f.into(),
+            created_at: valid_ts.into(),
+            head_seq: 0,
+            head_hash: ZERO_HASH.into(),
+        };
+        let p = evaluate_projection_parity(one, &[("r1".into(), hdr)], &[]).unwrap();
+        assert_eq!((p.lagging_runs, p.divergent_runs), (1, 0));
+    }
+    for (bad_f, bad_ts) in [("corrupted", ""), ("f", "2026-11-28T09:00:00Z")] {
+        let hdr = StoredProjectionRun {
+            feature: bad_f.into(),
+            created_at: bad_ts.into(),
+            head_seq: 0,
+            head_hash: ZERO_HASH.into(),
+        };
+        let p = evaluate_projection_parity(one, &[("r1".into(), hdr)], &[]).unwrap();
+        assert_eq!((p.lagging_runs, p.divergent_runs), (0, 1));
+    }
 }

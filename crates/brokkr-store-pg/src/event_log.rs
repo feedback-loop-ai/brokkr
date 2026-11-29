@@ -4,7 +4,7 @@ use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::{ChainError, EventEnvelope};
 use brokkr_store::ports::{
     checked_seq, manifest_meta, started_feature_of, validate_append_batch, validate_import_stream,
-    validate_manifest, validate_run_id, verify_chain_checked, RunMetadata,
+    validate_manifest, validate_run_id, verify_chain_checked, RunMetadata, VerifiedRun,
 };
 use brokkr_store::StoreError;
 use serde_json::Value;
@@ -16,6 +16,11 @@ use crate::wire::{PgClient, PgRow};
 const INSERT_RUN_SQL: &str =
     "INSERT INTO brokkr_runs (run_id, manifest, manifest_json, feature, created_at)
      VALUES ($1, $2::jsonb, $3, $4, $5)";
+const INSERT_RUN_WITH_ORDER_SQL: &str =
+    "INSERT INTO brokkr_runs (run_id, manifest, manifest_json, feature, created_at, list_order)
+     VALUES ($1, $2::jsonb, $3, $4, $5, $6::bigint)";
+const SET_RUN_LIST_ORDER_SEQ_SQL: &str =
+    "SELECT setval(pg_get_serial_sequence('brokkr_runs', 'list_order'), $1::bigint, true)";
 const LOCK_RUN_MANIFEST_SQL: &str =
     "SELECT manifest_json FROM brokkr_runs WHERE run_id = $1 FOR UPDATE";
 const SELECT_RUN_MANIFEST_SQL: &str = "SELECT manifest_json FROM brokkr_runs WHERE run_id = $1";
@@ -45,14 +50,15 @@ pub(crate) fn create_run(
         .get("created_at")
         .and_then(Value::as_str)
         .unwrap_or("");
-    insert_run_row(client, run_id, manifest, feature, created_at)
+    insert_run_row(client, run_id, manifest, feature, created_at, None)
 }
 
-pub(crate) fn create_run_with_metadata(
+pub(crate) fn create_run_with_metadata_order(
     client: &mut PgClient,
     run_id: &str,
     manifest: &Value,
     metadata: &RunMetadata,
+    list_order: i64,
 ) -> Result<(), StoreError> {
     validate_run_id(run_id)?;
     validate_manifest(run_id, manifest)?;
@@ -62,7 +68,35 @@ pub(crate) fn create_run_with_metadata(
         manifest,
         &metadata.feature,
         &metadata.created_at,
+        Some(list_order),
     )
+}
+
+pub(crate) fn sync_list_order_sequence(
+    tx: &mut PgClient,
+    max_order: i64,
+) -> Result<(), StoreError> {
+    let val = max_order.to_string();
+    tx.query(SET_RUN_LIST_ORDER_SEQ_SQL, &[Some(val.as_str())])
+        .map_err(PgError::into_store_error)?;
+    Ok(())
+}
+
+pub(crate) fn read_verified_log_tx(tx: &mut PgClient) -> Result<Vec<VerifiedRun>, StoreError> {
+    let run_ids = list_run_ids(tx)?;
+    let mut verified = Vec::with_capacity(run_ids.len());
+    for run_id in run_ids {
+        let manifest = manifest(tx, &run_id)?;
+        let metadata = run_metadata(tx, &run_id)?;
+        let events = read_stream_tx(tx, &run_id, 1)?;
+        verified.push(VerifiedRun {
+            run_id,
+            manifest,
+            metadata,
+            events,
+        });
+    }
+    Ok(verified)
 }
 
 pub(crate) fn append_envelopes(
@@ -115,7 +149,7 @@ pub(crate) fn import_run_stream(
     let created_at = envelopes[0].recorded_at.as_str();
     client.in_transaction(
         |tx| {
-            insert_run_row(tx, run_id, manifest, feature, created_at)?;
+            insert_run_row(tx, run_id, manifest, feature, created_at, None)?;
             insert_events(tx, run_id, envelopes)
         },
         PgError::into_store_error,
@@ -219,13 +253,14 @@ fn insert_run_row(
     manifest: &Value,
     feature: &str,
     created_at: &str,
+    list_order: Option<i64>,
 ) -> Result<(), StoreError> {
     let manifest_json = serde_json::to_string(manifest)?;
     let manifest_jsonb = jsonb_param(manifest, &manifest_json);
     let feature_enc = encode_pg_text(feature);
     let created_enc = encode_pg_text(created_at);
-    client
-        .query(
+    match list_order {
+        None => client.query(
             INSERT_RUN_SQL,
             &[
                 Some(run_id),
@@ -234,8 +269,23 @@ fn insert_run_row(
                 Some(feature_enc.as_ref()),
                 Some(created_enc.as_ref()),
             ],
-        )
-        .map_err(|err| map_unique_run_error(run_id, err))?;
+        ),
+        Some(order) => {
+            let order_str = order.to_string();
+            client.query(
+                INSERT_RUN_WITH_ORDER_SQL,
+                &[
+                    Some(run_id),
+                    manifest_jsonb,
+                    Some(manifest_json.as_str()),
+                    Some(feature_enc.as_ref()),
+                    Some(created_enc.as_ref()),
+                    Some(order_str.as_str()),
+                ],
+            )
+        }
+    }
+    .map_err(|err| map_unique_run_error(run_id, err))?;
     Ok(())
 }
 
