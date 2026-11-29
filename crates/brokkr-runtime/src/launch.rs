@@ -33,6 +33,7 @@ mod secrets;
 
 pub(crate) use queued::HeldAndNow;
 pub use queued::{Encoding, HeldWorld, MapSource, QueuedLaunch};
+pub use secrets::SecretsPinError;
 
 /// What every launch is asked with.
 #[derive(Debug, Clone)]
@@ -275,6 +276,8 @@ pub enum LaunchError {
     Store(#[from] StoreError),
     #[error(transparent)]
     SecretsStore(#[from] crate::places::SecretsStoreError),
+    #[error(transparent)]
+    SecretsPin(#[from] SecretsPinError),
     /// A continued or resumed run would now resolve a different secrets store
     /// than the one it started with (decision 0012 addendum, #1461).
     #[error(
@@ -357,8 +360,7 @@ pub(crate) fn start_with_host(
         Some(path) => Some(read_dispatch(path, run.map.world(), &bundle, notice)?),
         None => None,
     };
-    let (chosen, kept) =
-        secrets::resolve_kept_launch_store(&request, state.as_deref(), host_secrets)?;
+    let resolved = secrets::resolve_kept_launch_store(&request, state.as_deref(), host_secrets)?;
     let store = Store::open(&request.journal)?;
     let entry = run
         .entry
@@ -374,7 +376,7 @@ pub(crate) fn start_with_host(
             feature,
             repo,
             envelope,
-            Some(&kept),
+            Some(&resolved.kept),
         )?,
         None => Engine::start_claimed(
             store,
@@ -382,11 +384,11 @@ pub(crate) fn start_with_host(
             feature,
             repo,
             begun,
-            (run.claim, Some(kept.as_path())),
+            (run.claim, Some(resolved.kept.as_path())),
         )?,
     };
     engine.state = state;
-    secrets::attach_kept_store(&mut engine, chosen.source, kept);
+    secrets::attach_kept_store(&mut engine, resolved.chosen.source, resolved.kept);
     engine.cooldown.host = crate::engine::cooldown::host_file_here();
     Ok(engine)
 }
@@ -426,13 +428,12 @@ fn resumed_with(
     let bundle = compile_from_manifest(&request.workspace, leaf, &manifest, repo)
         .map_err(|error| unreproducible(run, error))?;
     refuse_unboxable(&bundle, &request.host_path)?;
-    let (chosen, kept) =
-        secrets::resolve_kept_launch_store(&request, state.as_deref(), host_secrets)?;
+    let resolved = secrets::resolve_kept_launch_store(&request, state.as_deref(), host_secrets)?;
     let mut engine = resume(store, bundle, run, request.repo)?;
     fence_crossings(engine.world.as_ref(), &request.workspace)?;
-    secrets::check_started_store(&engine, run, &kept)?;
+    secrets::check_started_store(&engine, run, &resolved)?;
     engine.state = state;
-    secrets::attach_kept_store(&mut engine, chosen.source, kept);
+    secrets::attach_kept_store(&mut engine, resolved.chosen.source, resolved.kept);
     engine.cooldown.host = crate::engine::cooldown::host_file_here();
     Ok(engine)
 }
@@ -487,18 +488,17 @@ pub fn rerun(
     let feature = source_feature(&store, run)?;
     let bundle = admit_new(&request, world.as_ref())?;
     let host_secrets = crate::places::host_secrets_here().ok();
-    let (chosen, kept) =
-        secrets::resolve_kept_launch_store(&request, state.as_deref(), host_secrets)?;
+    let resolved = secrets::resolve_kept_launch_store(&request, state.as_deref(), host_secrets)?;
     let mut engine = Engine::start_claimed(
         store,
         bundle,
         &feature,
         request.repo,
         (world, None),
-        (None, Some(kept.as_path())),
+        (None, Some(resolved.kept.as_path())),
     )?;
     engine.state = state;
-    secrets::attach_kept_store(&mut engine, chosen.source, kept);
+    secrets::attach_kept_store(&mut engine, resolved.chosen.source, resolved.kept);
     engine.cooldown.host = crate::engine::cooldown::host_file_here();
     Ok(engine)
 }

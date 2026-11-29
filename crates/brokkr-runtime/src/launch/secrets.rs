@@ -3,11 +3,39 @@
 
 use std::path::{Path, PathBuf};
 
+use thiserror::Error;
+
 use super::{LaunchError, LaunchRequest};
 use crate::places::{
     kept_store_place, resolve_secrets_store, run_local, SecretsStore, SecretsStoreSource, SECRETS,
 };
 use crate::Engine;
+
+/// Why a continued or resumed run's secrets-store pin refused (#1461).
+#[derive(Debug, Error)]
+pub enum SecretsPinError {
+    /// A run started before #1461 (no `secrets_store` pin on `run/started`)
+    /// would now resolve to the host store (#1461 H2).
+    #[error(
+        "run '{run_id}' started before #1461 with no secrets_store pin on run/started and would          now resolve to the host store '{}'; continue it with `brokkr resume --run {run_id}          --secrets-file {}` to keep the workspace store it started with (or pass --secrets-file          {} to bind the host store explicitly)",
+        host.display(),
+        workspace.display(),
+        host.display()
+    )]
+    LegacyRunWouldBindHost {
+        run_id: String,
+        host: PathBuf,
+        workspace: PathBuf,
+    },
+}
+
+/// The launch store resolved once to its canonical kept place, alongside the
+/// workspace store path for diagnostics.
+pub(super) struct ResolvedLaunchStore {
+    pub(super) chosen: SecretsStore,
+    pub(super) kept: PathBuf,
+    pub(super) workspace: PathBuf,
+}
 
 /// Resolve the one secrets store `request` uses under `state` and `host`:
 /// `--secrets-file`, else the workspace store if that file exists, else the
@@ -16,14 +44,15 @@ pub(super) fn resolve_launch_store(
     request: &LaunchRequest,
     state: Option<&Path>,
     host: Option<PathBuf>,
-) -> SecretsStore {
+) -> (SecretsStore, PathBuf) {
     let operated = request
         .repo
         .clone()
         .unwrap_or_else(|| std::env::current_dir().expect("cwd"));
     let workdir = std::path::absolute(&operated).unwrap_or(operated);
     let workspace = run_local(state, &workdir).join(SECRETS);
-    resolve_secrets_store(request.secrets.clone(), workspace, host)
+    let chosen = resolve_secrets_store(request.secrets.clone(), workspace.clone(), host);
+    (chosen, workspace)
 }
 
 /// Resolve the launch store ONCE to its canonical kept place (#1461 H1).
@@ -31,10 +60,14 @@ pub(super) fn resolve_kept_launch_store(
     request: &LaunchRequest,
     state: Option<&Path>,
     host: Option<PathBuf>,
-) -> Result<(SecretsStore, PathBuf), LaunchError> {
-    let chosen = resolve_launch_store(request, state, host);
+) -> Result<ResolvedLaunchStore, LaunchError> {
+    let (chosen, workspace) = resolve_launch_store(request, state, host);
     let kept = kept_store_place(&chosen)?;
-    Ok((chosen, kept))
+    Ok(ResolvedLaunchStore {
+        chosen,
+        kept,
+        workspace,
+    })
 }
 
 /// Attach `kept` (resolved once at launch) to `engine` (#1461 H1), never the
@@ -45,23 +78,33 @@ pub(super) fn attach_kept_store(engine: &mut Engine, source: SecretsStoreSource,
 }
 
 /// Hold a resumed or continued run to the store it started with (#1461).
-/// Runs started before #1461 record no `secrets_store` on `run/started` and
-/// pass through; runs that recorded one refuse if the resolver would now pick
-/// a different place, naming both places.
+///
+/// Runs started before #1461 record no `secrets_store` on `run/started`: they
+/// refuse fail-closed when the resolver now answers `Host` (#1461 H2), and
+/// continue unchanged when it answers `Flag`, `Workspace` or `Default`. Runs
+/// that recorded a pin refuse if the resolver would now pick a different place.
 pub(super) fn check_started_store(
     engine: &Engine,
     run_id: &str,
-    now: &Path,
+    resolved: &ResolvedLaunchStore,
 ) -> Result<(), LaunchError> {
     let Some(started) = engine.started_secrets_store() else {
+        if resolved.chosen.source == SecretsStoreSource::Host {
+            return Err(SecretsPinError::LegacyRunWouldBindHost {
+                run_id: run_id.to_string(),
+                host: resolved.kept.clone(),
+                workspace: resolved.workspace.clone(),
+            }
+            .into());
+        }
         return Ok(());
     };
     let started = PathBuf::from(started);
-    if now != started {
+    if resolved.kept != started {
         return Err(LaunchError::SecretsStoreChanged {
             run_id: run_id.to_string(),
             started,
-            now: now.to_path_buf(),
+            now: resolved.kept.clone(),
         });
     }
     Ok(())
