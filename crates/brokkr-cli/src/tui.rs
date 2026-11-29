@@ -174,9 +174,9 @@ mod terminal;
 
 use self::columns::*;
 use self::footer::*;
-/// The cell width `brokkr stats graph`'s tables measure with (#1167).
-pub(crate) use self::glyphs::width_of;
 use self::glyphs::*;
+/// The cell width `brokkr stats graph`'s tables measure with (#1167).
+pub(crate) use self::glyphs::{walk_by, width_of};
 use self::keys::*;
 use self::layout::*;
 use self::movement::*;
@@ -344,6 +344,9 @@ mod source_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod width_tests;
 
 /// The lock every test that touches the process-global panic hook takes,
 /// the completer's among them.

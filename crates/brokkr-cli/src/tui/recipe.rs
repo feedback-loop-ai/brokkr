@@ -34,7 +34,7 @@ pub(crate) const PIPED_WIDTH: usize = 100;
 /// and `…` (see [`Drawing::phase_of`]). One state to a rail fits from
 /// here by construction; narrower, a state's node and name would clamp to
 /// nothing, so its states are written as lines.
-const RAIL_LEAST: usize = 2 * (1 + BOX_PAD) + 2 + 4;
+pub(super) const RAIL_LEAST: usize = 2 * (1 + BOX_PAD) + 2 + 4;
 
 /// The rows one rail is planned in: two for the counts over the rail, the
 /// rail, the names, and the selection box's row the plan reserves (no
@@ -614,71 +614,101 @@ struct Carry {
     width: usize,
     carried: String,
     mark: &'static str,
+    mark_width: usize,
 }
 
-/// `word` appended to `line`, broken at grapheme boundaries where it passes
-/// the width: each piece is held to its display columns, blanks and marks
-/// yielding to wide graphemes, and only a grapheme wider than the whole
-/// width becomes `…` so no line passes the width (review 2's C2).
-fn broken(line: &mut String, lines: &mut Vec<String>, word: &str, carry: &Carry) {
-    let mut rest = word;
-    while width_of(line) + width_of(rest) > carry.width {
-        let ends: Vec<usize> = span(rest, plain())
-            .styled_graphemes(plain())
-            .scan(0, |end, grapheme| {
-                *end += grapheme.symbol.len();
-                Some(*end)
-            })
-            .collect();
-        let first = ends.first().copied().unwrap_or(0);
-        let glyph = &rest[..first];
-        // The loop runs only on a fresh line, whose blanks and mark are
-        // all it holds: `fitted` starts a word on one when it would not
-        // fit after the words before it. A last glyph carries no mark on.
-        let trailing = if rest.len() > first { carry.mark } else { "" };
-        let needed = width_of(glyph) + width_of(trailing);
-        while !line.is_empty() && width_of(line) + needed > carry.width {
-            line.remove(0);
+/// The line being built, its display width, and the lines already closed.
+struct Wrap {
+    line: String,
+    line_w: usize,
+    lines: Vec<String>,
+}
+
+/// `word` appended to `wrap`, broken at cell-unit boundaries in one linear
+/// walk through [`cells_of`]: blanks and marks yield to wide units, and only
+/// a unit wider than `carry.width` becomes `…`.
+fn broken_by(
+    wrap: &mut Wrap,
+    word: &str,
+    word_w: usize,
+    carry: &Carry,
+    measure: &mut impl FnMut(&str) -> usize,
+) {
+    if wrap.line_w + word_w <= carry.width {
+        wrap.line.push_str(word);
+        wrap.line_w += word_w;
+        return;
+    }
+    let (word, units) = cells_of(word, measure);
+    let mut rem_w: usize = units.iter().map(|u| u.2).sum();
+    let mut at = 0usize;
+    while wrap.line_w + rem_w > carry.width {
+        let first_w = units[at].2;
+        let trailing_w = if at + 1 < units.len() {
+            carry.mark_width
+        } else {
+            0
+        };
+        let needed = first_w + trailing_w;
+        while !wrap.line.is_empty() && wrap.line_w + needed > carry.width {
+            wrap.line.remove(0);
+            wrap.line_w -= 1;
         }
-        if width_of(line) + width_of(rest) <= carry.width {
+        if wrap.line_w + rem_w <= carry.width {
             break;
         }
-        let room = (carry.width).saturating_sub(width_of(line) + width_of(carry.mark));
-        let fits = ends
-            .into_iter()
-            .take_while(|end| width_of(&rest[..*end]) <= room)
-            .last();
-        let cut = fits.unwrap_or(first);
-        // A glyph that fits the width but not beside the mark stands alone
-        // on its line, the mark yielding; only one wider than the width is
-        // `…` (review 3's F1).
-        let lone = if width_of(glyph) <= carry.width {
-            glyph
+        let room = carry.width.saturating_sub(wrap.line_w + carry.mark_width);
+        let (mut end, mut used) = (at, 0usize);
+        // `rem_w` equals `units[at..]`'s sum and exceeds `room`, so the loop
+        // stops before `units.len()` (omission held by `property_3_wrapper_holds_width_minimal_ellipsis_and_roundtrip`).
+        while used + units[end].2 <= room {
+            used += units[end].2;
+            end += 1;
+        }
+        if end > at {
+            wrap.line.push_str(&word[units[at].0..units[end - 1].1]);
+            wrap.line_w += used;
+            rem_w -= used;
+            at = end;
         } else {
-            "…"
-        };
-        line.push_str(fits.map_or(lone, |cut| &rest[..cut]));
-        rest = &rest[cut..];
-        if rest.is_empty() {
+            let (piece, piece_w) = if first_w <= carry.width {
+                (&word[units[at].0..units[at].1], first_w)
+            } else {
+                ("…", 1)
+            };
+            wrap.line.push_str(piece);
+            wrap.line_w += piece_w;
+            rem_w -= first_w;
+            at += 1;
+        }
+        if at == units.len() {
             return;
         }
-        if width_of(line) + width_of(carry.mark) <= carry.width {
-            line.push_str(carry.mark);
+        if wrap.line_w + carry.mark_width <= carry.width {
+            wrap.line.push_str(carry.mark);
+            wrap.line_w += carry.mark_width;
         }
         let next = format!("{}{}", carry.carried, carry.mark);
-        lines.push(std::mem::replace(line, next));
+        wrap.line_w = carry.carried.len() + carry.mark_width;
+        wrap.lines.push(std::mem::replace(&mut wrap.line, next));
     }
-    line.push_str(rest);
+    wrap.line.push_str(&word[units[at].0..]);
+    wrap.line_w += rem_w;
 }
 
-/// The rule every line outside the painter's cells is held to: `line`
-/// sanitized through [`safe`] so measured text is emitted text, broken
-/// before a word that would pass `width`, each further line indented three
-/// columns past the first, and a word wider than a line continued with
-/// `…` (see [`broken`]). The indents yield to the width, so a piece of a
-/// word always has its [`PIECE_LEAST`] columns, and a line never passes
-/// `width` however narrow it is.
-fn fitted(line: &str, width: usize) -> Vec<String> {
+/// The rule every line outside the painter's cells is held to: sanitized
+/// through [`safe`], broken before a word that would pass `width`, and wide
+/// words continued with `…` in linear work (see [`broken_by`]).
+pub(super) fn fitted(line: &str, width: usize) -> Vec<String> {
+    fitted_by(line, width, &mut width_of)
+}
+
+/// [`fitted`] with `measure` for [`width_of`], so a test can count width calls.
+pub(super) fn fitted_by(
+    line: &str,
+    width: usize,
+    measure: &mut impl FnMut(&str) -> usize,
+) -> Vec<String> {
     let line = safe(line);
     let body = line.trim_start_matches(' ');
     let indented = line.len() - body.len();
@@ -693,23 +723,31 @@ fn fitted(line: &str, width: usize) -> Vec<String> {
         width,
         carried: " ".repeat((indented + 3).min(room)),
         mark,
+        mark_width: usize::from(!mark.is_empty()),
     };
-    let mut lines = Vec::new();
-    let mut current = indent;
+    let mut wrap = Wrap {
+        line_w: indent.len(),
+        line: indent,
+        lines: Vec::new(),
+    };
     let mut fresh = true;
     for (gap, word) in spaced(body) {
-        if !fresh && width_of(&current) + width_of(gap) + width_of(word) > width {
-            lines.push(std::mem::replace(&mut current, carry.carried.clone()));
+        let word_w = measure(word);
+        if !fresh && wrap.line_w + gap.len() + word_w > width {
+            wrap.lines
+                .push(std::mem::replace(&mut wrap.line, carry.carried.clone()));
+            wrap.line_w = carry.carried.len();
             fresh = true;
         }
         if !fresh {
-            current.push_str(gap);
+            wrap.line.push_str(gap);
+            wrap.line_w += gap.len();
         }
-        broken(&mut current, &mut lines, word, &carry);
+        broken_by(&mut wrap, word, word_w, &carry, measure);
         fresh = false;
     }
-    lines.push(current);
-    lines
+    wrap.lines.push(wrap.line);
+    wrap.lines
 }
 
 /// `brokkr stats graph`'s drawing of `view` at `width` columns: the row's rails,
@@ -746,52 +784,4 @@ pub(crate) fn drawn_links(view: &GraphView, width: usize) -> (String, Drawn) {
         .collect::<String>()
         + "\n";
     (text, drawn)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_line_breaks_before_a_word_and_a_word_wider_than_a_line_continues() {
-        assert_eq!(
-            fitted("  alpha beta  gamma", 12),
-            ["  alpha beta", "     gamma"]
-        );
-        assert_eq!(
-            fitted("  abcdefghijklmnop", 10),
-            ["  abcdefg…", "     …hij…", "     …klm…", "     …nop"]
-        );
-        assert_eq!(fitted("", 10), [""]);
-        // The indents yield to the width: a piece keeps its three columns,
-        // and under three a word goes on unmarked.
-        assert_eq!(fitted("  abcd ef", 4), [" ab…", " …cd", " ef"]);
-        assert_eq!(fitted("  abcd", 3), ["ab…", "…cd"]);
-        assert_eq!(fitted("  ab c", 1), ["a", "b", "c"]);
-        // A double-width glyph is held to its room: the blanks yield, then
-        // the mark it carries on from, and at one column it is `…`.
-        let wide = [
-            vec!["…", "…", "…"],
-            vec!["界", "界", "界"],
-            vec!["界…", "界…", "…界"],
-            vec![" 界…", "…界…", " …界"],
-            vec!["  界…", " …界…", "  …界"],
-            vec!["  界…", "  …界…", "   …界"],
-        ];
-        for (width, lines) in (1..).zip(wide) {
-            assert_eq!(fitted("  界界界", width), lines, "{width}");
-        }
-        // A three-column glyph as wide as the line stands alone on it, the
-        // mark it would carry on with yielding; a column more, it returns.
-        assert_eq!(fitted("  ៘៘៘", 3), ["៘", "៘", "៘"]);
-        assert_eq!(fitted("  ៘៘៘", 4), ["៘…", "៘…", "…៘"]);
-        // Format chars rewrite first; grapheme clusters stay whole at width 1.
-        assert_eq!(
-            fitted("  \u{202e}", 5),
-            ["  <U…", "  …+…", "  …2…", "  …0…", "  …2…", "  …E>"]
-        );
-        assert_eq!(fitted("  \u{231a}\u{fe0e}a", 1), ["\u{231a}\u{fe0e}", "a"]);
-        assert_eq!(fitted("  \u{2764}\u{fe0f}a", 1), ["…", "a"]);
-        assert_eq!(fitted("  👍🏽a", 1), ["…", "a"]);
-    }
 }

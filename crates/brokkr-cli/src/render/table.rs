@@ -7,11 +7,8 @@
 use std::borrow::Cow;
 use std::cmp::Reverse;
 
-use ratatui::style::Style as Plain;
-use ratatui::text::Span;
-
 use super::{push_line, scalars, tint, Safe, Style, BOLD};
-use crate::tui::width_of;
+use crate::tui::{walk_by, width_of};
 
 /// How a column's cells sit in it: text to the left, numbers to the right.
 #[derive(Clone, Copy)]
@@ -223,19 +220,14 @@ fn fitting<'a>(
 fn kept_by(text: &str, budget: usize, measure: &mut impl FnMut(&str) -> usize) -> Vec<usize> {
     let budget = budget as isize;
     let (mut spent, mut ends) = (0, vec![0]);
-    let (mut previous, mut alone, mut pair) = ("", 0, String::new());
-    let span = Span::raw(text);
-    for grapheme in span.styled_graphemes(Plain::new()) {
-        pair.clear();
-        pair.push_str(previous);
-        pair.push_str(grapheme.symbol);
-        spent += measure(&pair) as isize - alone;
+    walk_by(text, measure, |grapheme, delta| {
+        spent += delta;
         if spent > budget {
-            break;
+            return false;
         }
-        ends.push(ends[ends.len() - 1] + grapheme.symbol.len());
-        (previous, alone) = (grapheme.symbol, measure(grapheme.symbol) as isize);
-    }
+        ends.push(ends[ends.len() - 1] + grapheme.len());
+        true
+    });
     ends
 }
 

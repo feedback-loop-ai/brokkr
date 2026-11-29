@@ -382,7 +382,7 @@ fn graph_with(
 /// (decision 0129), then the tables and lines [`paint`] writes at
 /// `style.width` (#1167). A recipe with no state to draw prints `paint`
 /// alone.
-fn readout(view: &GraphView, drawing_width: usize, style: &Style) -> String {
+pub(crate) fn readout(view: &GraphView, drawing_width: usize, style: &Style) -> String {
     recipe_graph(view, drawing_width) + &paint(view, style)
 }
 
@@ -494,4 +494,4 @@ fn paint(view: &GraphView, style: &Style) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

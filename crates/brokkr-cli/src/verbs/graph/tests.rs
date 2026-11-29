@@ -1148,7 +1148,7 @@ fn held(drawing: &str, width: usize) {
 
 /// `drawing`'s lines read as one: a word continued `…` to `…` joined, and
 /// every run of blanks one blank.
-fn unbroken(drawing: &str) -> String {
+pub(crate) fn unbroken(drawing: &str) -> String {
     let mut read = String::new();
     for line in drawing.lines() {
         let line = line.trim_start();

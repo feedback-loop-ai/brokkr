@@ -10,36 +10,26 @@ pub(super) type Cells = Vec<Vec<Option<(String, Style)>>>;
 
 /// Write sanitized text at a cell position. Bounded by the grid itself
 /// rather than by a branch: the plan fits, and the zip is what makes
-/// that structural instead of asserted. Grapheme clusters are the unit
-/// ratatui measures, so multi-scalar glyphs spend their display width
-/// rather than their scalar count, and a zero-width cluster attaches to
-/// its cell instead of replacing a blank with zero display columns.
+/// that structural instead of asserted. Each grapheme spends the display
+/// columns [`walk_by`] measures beside its predecessor: zero or negative
+/// deltas join the cell before them, and widths over one are followed by
+/// `None` spacers for the remaining columns, so a painted row's first `i`
+/// cells measure `i` columns wherever a glyph ends there.
 pub(super) fn put(cells: &mut Cells, x: usize, row: usize, text: &str, style: Style) {
-    let sanitized = span(text, plain());
+    let (shown, units) = cells_of(text, &mut width_of);
     let mut glyphs: Vec<Option<(String, Style)>> = Vec::new();
-    let mut lead = String::new();
-    for grapheme in sanitized.styled_graphemes(plain()) {
-        let cluster = grapheme.symbol;
-        if width_of(cluster) == 0 {
-            lead.push_str(cluster);
-            continue;
-        }
-        lead.push_str(cluster);
-        let glyph = std::mem::take(&mut lead);
-        let wide = width_of(&glyph) > 1;
-        glyphs.push(Some((glyph, style)));
-        if wide {
-            glyphs.push(None);
-        }
+    for &(start, end, cols) in &units {
+        glyphs.push(Some((shown[start..end].to_string(), style)));
+        glyphs.resize(glyphs.len() + cols.saturating_sub(1), None);
     }
     for line in cells.iter_mut().skip(row).take(1) {
         for (cell, glyph) in line.iter_mut().skip(x).zip(glyphs.iter()) {
             cell.clone_from(glyph);
         }
-        if !lead.is_empty() {
-            let end = (x + glyphs.len().max(1)).min(line.len());
-            for (cell, cell_style) in line[x.min(end)..end].iter_mut().rev().flatten().take(1) {
-                cell.push_str(&lead);
+        if units.is_empty() && !shown.is_empty() {
+            let end = x.max(1).min(line.len());
+            for (cell, cell_style) in line[..end].iter_mut().rev().flatten().take(1) {
+                cell.push_str(&shown);
                 *cell_style = style;
             }
         }

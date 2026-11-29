@@ -106,36 +106,88 @@ pub(crate) fn width_of(text: &str) -> usize {
     span(text, plain()).width()
 }
 
+/// Walk sanitized `text` by grapheme cluster, reporting each cluster and the
+/// signed display-column delta `measure(previous + cluster) - measure(previous)`
+/// it adds to what came before, until `visit` returns `false` or `text` ends.
+///
+/// A width can hang on its own sequence (`♥` then U+FE0F draws two cells), on
+/// the grapheme before it (a Lisu tone letter after another draws none, an
+/// Arabic Lam-Alef pair draws one), or fall where a joiner joins a pair
+/// (Tifinagh `ⵏ⵿` draws two cells, `ⵏ⵿ⴾ` one). The walk sums to `width_of(text)`
+/// wherever a width hangs on no more than the grapheme before; where joins
+/// overlap across more than two graphemes, the walk is off by that much.
+pub(crate) fn walk_by(
+    text: &str,
+    measure: &mut impl FnMut(&str) -> usize,
+    mut visit: impl FnMut(&str, isize) -> bool,
+) {
+    let sanitized = span(text, plain());
+    let (mut previous, mut alone, mut pair) = ("", 0isize, String::new());
+    for grapheme in sanitized.styled_graphemes(plain()) {
+        pair.clear();
+        pair.push_str(previous);
+        pair.push_str(grapheme.symbol);
+        let delta = measure(&pair) as isize - alone;
+        if !visit(grapheme.symbol, delta) {
+            break;
+        }
+        (previous, alone) = (grapheme.symbol, measure(grapheme.symbol) as isize);
+    }
+}
+
+/// Sanitized `text` grouped into `(start, end, columns)` cell units by
+/// [`walk_by`]: each zero- or negative-delta cluster joins the unit before it,
+/// and any leading zero-width clusters join the first positive unit (or stay
+/// empty when the whole text has width zero).
+pub(super) fn cells_of(
+    text: &str,
+    measure: &mut impl FnMut(&str) -> usize,
+) -> (String, Vec<(usize, usize, usize)>) {
+    let text = safe(text);
+    let mut units: Vec<(usize, usize, usize)> = Vec::new();
+    let mut pos = 0usize;
+    walk_by(&text, measure, |cluster, delta| {
+        let next = pos + cluster.len();
+        if delta > 0 {
+            let start = if units.is_empty() { 0 } else { pos };
+            units.push((start, next, delta as usize));
+        } else if let Some(last) = units.last_mut() {
+            last.1 = next;
+            last.2 = last.2.saturating_sub((-delta) as usize);
+        }
+        pos = next;
+        true
+    });
+    (text, units)
+}
+
 /// Clamp to a display width, marking the cut with `…`. Text is what
 /// gives way when a segment is tight; the rail, the arrows, the fork
 /// corners and the rejoin never are.
+///
+/// A display-width bound alone is structural: the painter spends
+/// `width_of` cells per text (attaching zero-width and joining graphemes
+/// to their neighbour's cell), so a scalar-count bound is unnecessary and
+/// would cut combining sequences that fit.
 pub(super) fn clamp(text: &str, max: usize) -> String {
     let text = safe(text);
-    // TWO bounds, deliberately. Display width is what the layout plans
-    // in, but the buffer consumes a cell per `char`, and a zero-width
-    // char (a combining mark, a variation selector) costs 0 columns and
-    // 1 cell. Bounding on width alone let a label of N such marks plan
-    // one column and overwrite N — erasing the rail, the arrows and a
-    // neighbour's state glyph. Bounding on the char count too is
-    // structural: it holds for every zero-width class, present and
-    // future, where enumerating them would not.
-    if width_of(&text) <= max && text.chars().count() <= max {
+    if width_of(&text) <= max {
         return text;
     }
     if max == 0 {
         return String::new();
     }
-    let mut out = String::new();
-    for character in text.chars() {
-        let mut wider = out.clone();
-        wider.push(character);
-        if width_of(&wider) + 1 > max || wider.chars().count() + 1 > max {
-            break;
+    let budget = (max - 1) as isize;
+    let (mut spent, mut end) = (0isize, 0usize);
+    walk_by(&text, &mut width_of, |grapheme, delta| {
+        spent += delta;
+        if spent > budget {
+            return false;
         }
-        out = wider;
-    }
-    out.push('…');
-    out
+        end += grapheme.len();
+        true
+    });
+    format!("{}…", &text[..end])
 }
 
 /// `×N` only when the phase was revisited — the console's rule, not
