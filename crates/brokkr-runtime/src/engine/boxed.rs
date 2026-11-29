@@ -81,23 +81,23 @@ impl super::Engine {
             serde_json::Value::String(store) => StartedSecretsStore::Pinned(store.as_str()),
             serde_json::Value::Null => StartedSecretsStore::Malformed {
                 field: FIELD,
-                found: "null",
+                found: JsonKind::Null,
             },
             serde_json::Value::Bool(_) => StartedSecretsStore::Malformed {
                 field: FIELD,
-                found: "boolean",
+                found: JsonKind::Bool,
             },
             serde_json::Value::Number(_) => StartedSecretsStore::Malformed {
                 field: FIELD,
-                found: "number",
+                found: JsonKind::Number,
             },
             serde_json::Value::Array(_) => StartedSecretsStore::Malformed {
                 field: FIELD,
-                found: "array",
+                found: JsonKind::Array,
             },
             serde_json::Value::Object(_) => StartedSecretsStore::Malformed {
                 field: FIELD,
-                found: "object",
+                found: JsonKind::Object,
             },
         }
     }
@@ -205,6 +205,29 @@ impl super::Engine {
     }
 }
 
+/// Closed set of non-string JSON value kinds found in a malformed
+/// `secrets_store` pin (#1461 M2, L7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsonKind {
+    Null,
+    Bool,
+    Number,
+    Array,
+    Object,
+}
+
+impl std::fmt::Display for JsonKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Null => "null",
+            Self::Bool => "boolean",
+            Self::Number => "number",
+            Self::Array => "array",
+            Self::Object => "object",
+        })
+    }
+}
+
 /// The `secrets_store` pin decoded from a run's `run/started` event (#1461 M2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum StartedSecretsStore<'a> {
@@ -215,7 +238,7 @@ pub(crate) enum StartedSecretsStore<'a> {
     /// Field is present but its JSON value is not a string.
     Malformed {
         field: &'static str,
-        found: &'static str,
+        found: JsonKind,
     },
 }
 

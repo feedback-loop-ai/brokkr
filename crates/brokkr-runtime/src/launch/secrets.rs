@@ -6,6 +6,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use super::{LaunchError, LaunchRequest};
+pub use crate::engine::boxed::JsonKind;
 use crate::engine::boxed::StartedSecretsStore;
 use crate::places::{
     kept_store_place, resolve_secrets_store, run_local, store_in_run_local, SecretsStore,
@@ -41,7 +42,7 @@ pub enum SecretsPinError {
     InvalidRecord {
         run_id: String,
         field: &'static str,
-        found: &'static str,
+        found: JsonKind,
     },
 }
 
