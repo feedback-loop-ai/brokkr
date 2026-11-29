@@ -30,14 +30,7 @@ pub(in crate::queue) fn at_epoch(seconds: i64) -> OffsetDateTime {
 }
 
 pub(in crate::queue) fn planted_run(store: &Store, run_id: &str) {
-    store
-        .conn
-        .execute(
-            "INSERT INTO runs (run_id, feature, bundle_name, manifest, created_at)
-             VALUES (?1, 'f', 'b', '{}', '2026-01-01T00:00:00Z')",
-            [run_id],
-        )
-        .unwrap();
+    crate::test_support::plant_run(&store.conn, run_id, "{}").unwrap();
 }
 
 pub(in crate::queue) fn open_store(runs: &[&str]) -> (tempfile::TempDir, PathBuf, Store) {
@@ -183,34 +176,31 @@ pub(in crate::queue) fn plant_answer(
     start_seq: i64,
     answered_at: OffsetDateTime,
 ) {
-    conn.execute(
-        "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
-         VALUES ('answer', ?1, ?2)",
-        params![start_seq, answered_at.unix_timestamp()],
-    )
-    .unwrap();
+    crate::test_support::plant_raw_answer(conn, start_seq, answered_at.unix_timestamp());
 }
 
-pub(in crate::queue) fn plant_start_raw(
+pub(in crate::queue) fn plant_start(
     conn: &Connection,
     probe_sql: &str,
     run_sql: &str,
-    cleared_through_sql: &str,
-    started_at: OffsetDateTime,
+    effect_id: &str,
+    rounds: i64,
+    cleared_through: &dyn rusqlite::ToSql,
+    started_at: &dyn rusqlite::ToSql,
 ) -> i64 {
-    conn.query_row(
-        &format!(
-            "INSERT INTO provider_lift_probes
-                (kind, probe, run_id, effect_id, site, rounds, provider, route,
-                 cleared_through_seq, started_at)
-             VALUES ('start', {probe_sql}, {run_sql}, 'eff', '', 1, 'claude', 'first',
-                     {cleared_through_sql}, ?1)
-             RETURNING seq"
-        ),
-        [started_at.unix_timestamp()],
-        |r| r.get(0),
+    crate::test_support::plant_raw_start(
+        conn,
+        &crate::test_support::RawStart {
+            probe_sql,
+            run_sql,
+            effect_id,
+            rounds,
+            provider: "claude",
+            route: "first",
+            cleared_through,
+            started_at,
+        },
     )
-    .unwrap()
 }
 
 pub(in crate::queue) fn plant_answered_probe(
@@ -220,36 +210,40 @@ pub(in crate::queue) fn plant_answered_probe(
     started_at: OffsetDateTime,
     answered_at: OffsetDateTime,
 ) -> i64 {
-    let start_seq = plant_start_raw(
+    let start_seq = plant_start(
         &store.conn,
         &format!("'{probe}'"),
         "'run-a'",
-        &cleared_through_seq.to_string(),
-        started_at,
+        "eff",
+        1,
+        &cleared_through_seq,
+        &started_at.unix_timestamp(),
     );
     plant_answer(&store.conn, start_seq, answered_at);
     start_seq
 }
 
-pub(in crate::queue) fn plant_grant_raw(
-    conn: &Connection,
-    run_sql: &str,
-    effect_sql: &str,
-    probe_sql: &str,
-    operator_sql: &str,
-    until_at: OffsetDateTime,
-    recorded_at: OffsetDateTime,
-) -> i64 {
+pub(in crate::queue) struct RawGrant<'a> {
+    pub(in crate::queue) command_id: &'a str,
+    pub(in crate::queue) run_sql: &'a str,
+    pub(in crate::queue) effect_sql: &'a str,
+    pub(in crate::queue) probe_sql: &'a str,
+    pub(in crate::queue) operator_sql: &'a str,
+    pub(in crate::queue) until_at: i64,
+    pub(in crate::queue) recorded_at: i64,
+}
+
+pub(in crate::queue) fn plant_grant(conn: &Connection, grant: &RawGrant<'_>) -> i64 {
     conn.query_row(
         &format!(
             "INSERT INTO provider_lifts
                 (command_id, run_id, effect_id, site, rounds, probe, provider, route,
                  until_at, operator, reason, recorded_at)
-             VALUES ('c1', {run_sql}, {effect_sql}, '', 1, {probe_sql}, 'claude', 'first',
-                     ?1, {operator_sql}, 'why', ?2)
-             RETURNING seq"
+             VALUES (?1, {}, {}, '', 1, {}, 'claude', 'first', ?2, {}, 'why', ?3)
+             RETURNING seq",
+            grant.run_sql, grant.effect_sql, grant.probe_sql, grant.operator_sql,
         ),
-        params![until_at.unix_timestamp(), recorded_at.unix_timestamp()],
+        params![grant.command_id, grant.until_at, grant.recorded_at],
         |r| r.get(0),
     )
     .unwrap()
@@ -264,15 +258,19 @@ pub(in crate::queue) fn plant_cooldown_raw(
     reason_sql: &str,
     recorded_at: i64,
 ) {
-    conn.execute(
-        &format!(
-            "INSERT INTO provider_cooldowns
-                (run_id, event_seq, site, provider, route, until_at, reason, rounds, recorded_at)
-             VALUES (?1, ?2, {site_sql}, 'claude', 'first', ?3, {reason_sql}, 1, ?4)"
-        ),
-        params![run_id, event_seq, until, recorded_at],
-    )
-    .unwrap();
+    crate::test_support::plant_raw_cooldown(
+        conn,
+        &crate::test_support::RawCooldown {
+            run_id,
+            event_seq,
+            site_sql,
+            provider: "claude",
+            route: "first",
+            until: &until,
+            reason_sql,
+            recorded_at,
+        },
+    );
 }
 
 pub(in crate::queue) fn queue_refusal<T>(res: Result<T, StoreError>) -> QueueRefusal {
@@ -310,46 +308,6 @@ pub(in crate::queue) fn assert_all_readers_refuse(
             "{err:?} ({err})"
         );
     }
-}
-
-pub(in crate::queue) fn plant_grant_times(
-    conn: &Connection,
-    cmd: &str,
-    effect_id: &str,
-    probe: &str,
-    until_at: i64,
-    recorded_at: i64,
-) -> i64 {
-    conn.query_row(
-        "INSERT INTO provider_lifts
-            (command_id, run_id, effect_id, site, rounds, probe, provider, route,
-             until_at, operator, reason, recorded_at)
-         VALUES (?1, 'run-a', ?2, '', 1, ?3, 'claude', 'first', ?4, 'op', 'why', ?5)
-         RETURNING seq",
-        params![cmd, effect_id, probe, until_at, recorded_at],
-        |r| r.get(0),
-    )
-    .unwrap()
-}
-
-pub(in crate::queue) fn plant_start_ts(
-    conn: &Connection,
-    probe: &str,
-    effect_id: &str,
-    rounds: i64,
-    cleared_through: &dyn rusqlite::ToSql,
-    started_at: &dyn rusqlite::ToSql,
-) -> i64 {
-    conn.query_row(
-        "INSERT INTO provider_lift_probes
-            (kind, probe, run_id, effect_id, site, rounds, provider, route,
-             cleared_through_seq, started_at)
-         VALUES ('start', ?1, 'run-a', ?2, '', ?3, 'claude', 'first', ?4, ?5)
-         RETURNING seq",
-        params![probe, effect_id, rounds, cleared_through, started_at],
-        |r| r.get(0),
-    )
-    .unwrap()
 }
 
 pub(in crate::queue) fn expected_grant(

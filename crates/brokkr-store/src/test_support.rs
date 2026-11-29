@@ -27,11 +27,13 @@ use crate::{Disagreement, IndexFault, Store};
 
 pub mod damaged;
 mod generated;
+mod lift;
 mod older;
 #[cfg(feature = "test-support")]
 mod statement;
 
 pub use generated::{fleet, generate, Generated, Standing, Width};
+pub use lift::{plant_raw_answer, plant_raw_cooldown, plant_raw_start, RawCooldown, RawStart};
 pub use older::{unindex, unmigrate, unname, unseat};
 #[cfg(feature = "test-support")]
 pub use statement::before_statement;
