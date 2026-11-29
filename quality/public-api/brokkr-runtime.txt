@@ -1429,6 +1429,7 @@ pub brokkr_runtime::dispatch::Stand::sleep: &'a mut dyn core::ops::function::FnM
 pub brokkr_runtime::dispatch::Stand::spawn: &'a mut dyn core::ops::function::FnMut(&brokkr_runtime::dispatch::Spawn) -> core::result::Result<brokkr_runtime::dispatch::Spawned, brokkr_runtime::dispatch::SpawnFailed>
 pub brokkr_runtime::dispatch::Stand::stands: &'a mut dyn core::ops::function::FnMut() -> core::result::Result<(), brokkr_runtime::dispatch::Ending>
 pub brokkr_runtime::dispatch::Stand::stopped: &'a dyn core::ops::function::Fn() -> bool
+pub brokkr_runtime::dispatch::Stand::workspace: core::option::Option<brokkr_runtime::sweep::Workspace<'a>>
 pub struct brokkr_runtime::dispatch::Started
 pub brokkr_runtime::dispatch::Started::claim: brokkr_store::queue::claim::Claim
 pub brokkr_runtime::dispatch::Started::entry: brokkr_store::queue::EntryId
