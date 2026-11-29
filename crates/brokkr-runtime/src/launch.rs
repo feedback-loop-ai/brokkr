@@ -282,8 +282,8 @@ pub enum LaunchError {
     /// than the one it started with (decision 0012 addendum, #1461).
     #[error(
         "run '{run_id}' started with secrets store '{}', which differs from the store '{}' \
-         resolved now (decision 0012); pass --secrets-file '{}' to keep the store the run \
-         started with",
+         resolved now (decision 0012); continue it with `brokkr resume --run {run_id} \
+         --secrets-file {}` to keep the store the run started with",
         .started.display(),
         .now.display(),
         .started.display()

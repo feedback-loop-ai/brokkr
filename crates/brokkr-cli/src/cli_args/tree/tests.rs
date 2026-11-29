@@ -142,3 +142,50 @@ fn an_update_from_matches_reads_the_tree_again() {
     cli.update_from_arg_matches(&matches).unwrap();
     assert!(matches!(cli.command, Cmd::Realms(args) if args.json));
 }
+
+/// #1461 M4: the remedy printed by `SecretsStoreChanged` (and H2's
+/// `LegacyRunWouldBindHost`) names a real CLI verb (`brokkr resume`) with
+/// `--run` and `--secrets-file`, proved by parsing the extracted command line
+/// with the real clap parser.
+#[test]
+fn secrets_store_changed_remedy_parses_to_resume_with_secrets_file() {
+    use brokkr_runtime::launch::{LaunchError, SecretsPinError};
+    use std::path::PathBuf;
+
+    let run_id = "run-1461-m4";
+    let started = PathBuf::from("/tmp/ws/.brokkr/state/secrets.env");
+    let now = PathBuf::from("/tmp/xdg/brokkr/secrets.env");
+
+    for msg in [
+        LaunchError::SecretsStoreChanged {
+            run_id: run_id.into(),
+            started: started.clone(),
+            now: now.clone(),
+        }
+        .to_string(),
+        LaunchError::SecretsPin(SecretsPinError::LegacyRunWouldBindHost {
+            run_id: run_id.into(),
+            host: now.clone(),
+            workspace: started.clone(),
+        })
+        .to_string(),
+    ] {
+        let (_, rest) = msg
+            .split_once('`')
+            .expect("remedy must contain backticked command");
+        let (cmd_line, _) = rest
+            .split_once('`')
+            .expect("remedy must close backticked command");
+        let argv: Vec<&str> = cmd_line.split_whitespace().collect();
+        let parsed = Cli::try_parse_from(&argv)
+            .unwrap_or_else(|err| panic!("remedy `{cmd_line}` must parse in clap: {err}"));
+        assert!(
+            matches!(
+                parsed.command,
+                Cmd::Resume(ref args)
+                    if args.run == run_id && args.delivery.secrets_file.as_ref() == Some(&started)
+            ),
+            "remedy `{cmd_line}` parsed to unexpected command"
+        );
+    }
+}
