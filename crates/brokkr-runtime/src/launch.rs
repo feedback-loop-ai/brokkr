@@ -385,7 +385,7 @@ pub fn start_with_host(
         )?,
     };
     engine.state = state;
-    secrets::attach_kept_store(&mut engine, resolved.chosen.source, resolved.kept);
+    secrets::attach_kept_store(&mut engine, resolved);
     engine.cooldown.host = crate::engine::cooldown::host_file_here();
     Ok(engine)
 }
@@ -430,7 +430,7 @@ fn resumed_with(
     fence_crossings(engine.world.as_ref(), &request.workspace)?;
     secrets::check_started_store(&engine, run, &resolved)?;
     engine.state = state;
-    secrets::attach_kept_store(&mut engine, resolved.chosen.source, resolved.kept);
+    secrets::attach_kept_store(&mut engine, resolved);
     engine.cooldown.host = crate::engine::cooldown::host_file_here();
     Ok(engine)
 }
@@ -495,7 +495,7 @@ pub fn rerun(
         (None, Some(resolved.pin.as_str())),
     )?;
     engine.state = state;
-    secrets::attach_kept_store(&mut engine, resolved.chosen.source, resolved.kept);
+    secrets::attach_kept_store(&mut engine, resolved);
     engine.cooldown.host = crate::engine::cooldown::host_file_here();
     Ok(engine)
 }

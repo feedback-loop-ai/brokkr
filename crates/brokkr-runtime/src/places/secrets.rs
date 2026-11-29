@@ -254,7 +254,10 @@ fn file_type_label(file_type: std::fs::FileType) -> &'static str {
 /// been created, the missing run-local folder itself is resolved through
 /// `store_place` without creating it so the pin and the kept place agree before
 /// and after the folder is made.
-pub(crate) fn kept_store_place(store: &SecretsStore) -> Result<PathBuf, SecretsStoreError> {
+pub(crate) fn kept_store_place(
+    store: &SecretsStore,
+    run_local: &Path,
+) -> Result<PathBuf, SecretsStoreError> {
     let abs =
         std::path::absolute(&store.path).map_err(|source| SecretsStoreError::Unresolvable {
             path: store.path.clone(),
@@ -262,22 +265,24 @@ pub(crate) fn kept_store_place(store: &SecretsStore) -> Result<PathBuf, SecretsS
             source,
         })?;
     check_leaf_symlink(&abs)?;
-    if store.source == SecretsStoreSource::Default {
-        if let (Some(parent), Some(name)) = (abs.parent(), abs.file_name()) {
-            if matches!(
+    let abs_run_local = std::path::absolute(run_local).unwrap_or_else(|_| run_local.to_path_buf());
+    if let (Some(parent), Some(name)) = (abs.parent(), abs.file_name()) {
+        let in_run_local = store.source == SecretsStoreSource::Default || parent == abs_run_local;
+        if in_run_local
+            && matches!(
                 std::fs::symlink_metadata(parent),
                 Err(ref err) if err.kind() == std::io::ErrorKind::NotFound
-            ) {
-                let resolved_parent =
-                    brokkr_protocol::hands::store_place(parent).map_err(|source| {
-                        SecretsStoreError::Unresolvable {
-                            path: abs.clone(),
-                            kind: source.kind(),
-                            source,
-                        }
-                    })?;
-                return Ok(resolved_parent.join(name));
-            }
+            )
+        {
+            let resolved_parent =
+                brokkr_protocol::hands::store_place(parent).map_err(|source| {
+                    SecretsStoreError::Unresolvable {
+                        path: abs.clone(),
+                        kind: source.kind(),
+                        source,
+                    }
+                })?;
+            return Ok(resolved_parent.join(name));
         }
     }
     brokkr_protocol::hands::store_place(&abs).map_err(|source| SecretsStoreError::Unresolvable {

@@ -47,6 +47,7 @@ pub(super) struct ResolvedLaunchStore {
     pub(super) kept: PathBuf,
     pub(super) pin: String,
     pub(super) workspace: PathBuf,
+    pub(super) in_run_local: bool,
 }
 
 /// Resolve the one secrets store `request` uses under `state` and `host`:
@@ -74,7 +75,11 @@ pub(super) fn resolve_kept_launch_store(
     host: Result<PathBuf, crate::admission::HostError>,
 ) -> Result<ResolvedLaunchStore, LaunchError> {
     let (chosen, workspace) = resolve_launch_store(request, state, host)?;
-    let kept = kept_store_place(&chosen)?;
+    let run_local_dir = workspace.parent().unwrap_or(Path::new(""));
+    let kept = kept_store_place(&chosen, run_local_dir)?;
+    let abs_chosen = std::path::absolute(&chosen.path).unwrap_or_else(|_| chosen.path.clone());
+    let in_run_local =
+        chosen.source == SecretsStoreSource::Default || abs_chosen.parent() == Some(run_local_dir);
     let pin = kept
         .to_str()
         .ok_or_else(|| crate::places::SecretsStoreError::NonUtf8 { path: kept.clone() })?
@@ -84,14 +89,15 @@ pub(super) fn resolve_kept_launch_store(
         kept,
         pin,
         workspace,
+        in_run_local,
     })
 }
 
 /// Attach `kept` (resolved once at launch) to `engine` (#1461 H1), never the
 /// original spelling. For a default store, ensures the run-local folder exists
 /// so the kept place is immediately verifiable on disk.
-pub(super) fn attach_kept_store(engine: &mut Engine, source: SecretsStoreSource, kept: PathBuf) {
-    engine.pin_kept_store(kept, source == SecretsStoreSource::Default);
+pub(super) fn attach_kept_store(engine: &mut Engine, resolved: ResolvedLaunchStore) {
+    engine.pin_kept_store(resolved.kept, resolved.in_run_local);
 }
 
 /// Hold a resumed or continued run to the store it started with (#1461).
