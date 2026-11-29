@@ -336,19 +336,14 @@ pub fn start(
     run: NewRun,
     notice: &mut dyn FnMut(&str),
 ) -> Result<Engine, LaunchError> {
-    start_with_host(
-        request,
-        run,
-        notice,
-        crate::places::host_secrets_here().ok(),
-    )
+    start_with_host(request, run, notice, crate::places::host_secrets_here())
 }
 
 pub(crate) fn start_with_host(
     request: LaunchRequest,
     run: NewRun,
     notice: &mut dyn FnMut(&str),
-    host_secrets: Option<PathBuf>,
+    host_secrets: Result<PathBuf, crate::admission::HostError>,
 ) -> Result<Engine, LaunchError> {
     refuse_realms_with_dispatch(&run)?;
     let state = state_of(&request.workspace)?;
@@ -396,13 +391,13 @@ pub(crate) fn start_with_host(
 /// Continue `run` under its exact pinned bundle, compiled in the world
 /// and realm its own manifest pinned.
 pub fn resume(request: LaunchRequest, run: &str) -> Result<Engine, LaunchError> {
-    resume_with_host(request, run, crate::places::host_secrets_here().ok())
+    resume_with_host(request, run, crate::places::host_secrets_here())
 }
 
 pub(crate) fn resume_with_host(
     request: LaunchRequest,
     run: &str,
-    host_secrets: Option<PathBuf>,
+    host_secrets: Result<PathBuf, crate::admission::HostError>,
 ) -> Result<Engine, LaunchError> {
     let state = state_of(&request.workspace)?;
     let store = Store::open(&request.journal)?;
@@ -418,7 +413,7 @@ fn resumed_with(
     state: Option<PathBuf>,
     request: LaunchRequest,
     run: &str,
-    host_secrets: Option<PathBuf>,
+    host_secrets: Result<PathBuf, crate::admission::HostError>,
     resume: fn(Store, Bundle, &str, Option<PathBuf>) -> Result<Engine, EngineError>,
 ) -> Result<Engine, LaunchError> {
     let manifest = store.manifest(run)?;
@@ -452,7 +447,7 @@ pub fn operator_retry_members(
         names,
         operator,
         reason,
-        crate::places::host_secrets_here().ok(),
+        crate::places::host_secrets_here(),
     )
 }
 
@@ -462,7 +457,7 @@ pub(crate) fn operator_retry_members_with_host(
     names: &[String],
     operator: &str,
     reason: &str,
-    host_secrets: Option<PathBuf>,
+    host_secrets: Result<PathBuf, crate::admission::HostError>,
 ) -> Result<crate::MemberRetryOutcome, LaunchError> {
     let state = state_of(&request.workspace)?;
     let mut store = Store::open(&request.journal)?;
@@ -487,7 +482,7 @@ pub fn rerun(
     let store = Store::open(&request.journal)?;
     let feature = source_feature(&store, run)?;
     let bundle = admit_new(&request, world.as_ref())?;
-    let host_secrets = crate::places::host_secrets_here().ok();
+    let host_secrets = crate::places::host_secrets_here();
     let resolved = secrets::resolve_kept_launch_store(&request, state.as_deref(), host_secrets)?;
     let mut engine = Engine::start_claimed(
         store,

@@ -55,7 +55,7 @@ pub(super) struct ResolvedLaunchStore {
 pub(super) fn resolve_launch_store(
     request: &LaunchRequest,
     state: Option<&Path>,
-    host: Option<PathBuf>,
+    host: Result<PathBuf, crate::admission::HostError>,
 ) -> Result<(SecretsStore, PathBuf), LaunchError> {
     let operated = request
         .repo
@@ -71,7 +71,7 @@ pub(super) fn resolve_launch_store(
 pub(super) fn resolve_kept_launch_store(
     request: &LaunchRequest,
     state: Option<&Path>,
-    host: Option<PathBuf>,
+    host: Result<PathBuf, crate::admission::HostError>,
 ) -> Result<ResolvedLaunchStore, LaunchError> {
     let (chosen, workspace) = resolve_launch_store(request, state, host)?;
     let kept = kept_store_place(&chosen)?;

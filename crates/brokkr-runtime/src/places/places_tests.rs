@@ -641,7 +641,7 @@ fn resolve_secrets_store_follows_ruling_b_order() {
     let flag = dir.path().join("explicit.env");
 
     // Neither store exists -> default workspace spelling.
-    let resolved = resolve_secrets_store(None, workspace.clone(), Some(host.clone())).unwrap();
+    let resolved = resolve_secrets_store(None, workspace.clone(), Ok(host.clone())).unwrap();
     assert_eq!(
         resolved,
         SecretsStore {
@@ -654,7 +654,7 @@ fn resolve_secrets_store_follows_ruling_b_order() {
     // Host store exists, workspace does not -> host store.
     std::fs::create_dir_all(host.parent().unwrap()).unwrap();
     std::fs::write(&host, "NAME=fake-1461-value\n").unwrap();
-    let resolved = resolve_secrets_store(None, workspace.clone(), Some(host.clone())).unwrap();
+    let resolved = resolve_secrets_store(None, workspace.clone(), Ok(host.clone())).unwrap();
     assert_eq!(
         resolved,
         SecretsStore {
@@ -667,7 +667,7 @@ fn resolve_secrets_store_follows_ruling_b_order() {
     // Workspace store exists too -> workspace wins whole.
     std::fs::create_dir_all(workspace.parent().unwrap()).unwrap();
     std::fs::write(&workspace, "OTHER=fake-1461-value\n").unwrap();
-    let resolved = resolve_secrets_store(None, workspace.clone(), Some(host.clone())).unwrap();
+    let resolved = resolve_secrets_store(None, workspace.clone(), Ok(host.clone())).unwrap();
     assert_eq!(
         resolved,
         SecretsStore {
@@ -679,7 +679,7 @@ fn resolve_secrets_store_follows_ruling_b_order() {
 
     // --secrets-file wins over both.
     let resolved =
-        resolve_secrets_store(Some(flag.clone()), workspace.clone(), Some(host.clone())).unwrap();
+        resolve_secrets_store(Some(flag.clone()), workspace.clone(), Ok(host.clone())).unwrap();
     assert_eq!(
         resolved,
         SecretsStore {
@@ -767,7 +767,7 @@ fn resolve_secrets_store_refuses_probe_errors_dangling_links_and_non_regular_fil
     let ws_shut = shut_dir.join("secrets.env");
     std::fs::write(&ws_shut, "KEY=ws\n").unwrap();
     std::fs::set_permissions(&shut_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let eacces = resolve_secrets_store(None, ws_shut.clone(), Some(host.clone()));
+    let eacces = resolve_secrets_store(None, ws_shut.clone(), Ok(host.clone()));
     std::fs::set_permissions(&shut_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     let eacces_err = eacces.unwrap_err();
     assert!(
@@ -790,7 +790,7 @@ fn resolve_secrets_store_refuses_probe_errors_dangling_links_and_non_regular_fil
     let ws_dangling = dir.path().join("dangling.env");
     std::os::unix::fs::symlink(&missing_target, &ws_dangling).unwrap();
     let dangling_err =
-        resolve_secrets_store(None, ws_dangling.clone(), Some(host.clone())).unwrap_err();
+        resolve_secrets_store(None, ws_dangling.clone(), Ok(host.clone())).unwrap_err();
     assert!(
         matches!(
             &dangling_err,
@@ -803,7 +803,7 @@ fn resolve_secrets_store_refuses_probe_errors_dangling_links_and_non_regular_fil
     // 3. Directory at workspace store path refuses as NotRegularFile.
     let ws_dir = dir.path().join("dir-store.env");
     std::fs::create_dir_all(&ws_dir).unwrap();
-    let dir_err = resolve_secrets_store(None, ws_dir.clone(), Some(host.clone())).unwrap_err();
+    let dir_err = resolve_secrets_store(None, ws_dir.clone(), Ok(host.clone())).unwrap_err();
     assert!(
         matches!(
             &dir_err,
@@ -823,10 +823,54 @@ fn resolve_secrets_store_refuses_probe_errors_dangling_links_and_non_regular_fil
     std::fs::write(&real_ws, "KEY=ws\n").unwrap();
     let ws_link = dir.path().join("ws-link.env");
     std::os::unix::fs::symlink(&real_ws, &ws_link).unwrap();
-    let chosen = resolve_secrets_store(None, ws_link.clone(), Some(host)).unwrap();
+    let chosen = resolve_secrets_store(None, ws_link.clone(), Ok(host)).unwrap();
     assert_eq!(chosen.source, SecretsStoreSource::Workspace);
     assert_eq!(
         kept_store_place(&chosen).unwrap(),
         real_ws.canonicalize().unwrap()
     );
+}
+
+/// #1461 M3: when neither `XDG_CONFIG_HOME` nor `HOME` is absolute (so
+/// `host_secrets` returns `HostError::Unplaced`), resolving with no flag and no
+/// workspace store refuses with `SecretsStoreError::HostUnplaced`, while a
+/// workspace store or flag succeeds without consulting the host.
+#[test]
+fn unplaced_host_refuses_when_consulted_and_skips_for_workspace_or_flag() {
+    use super::{host_secrets, resolve_secrets_store, SecretsStoreError, SecretsStoreSource};
+    use crate::admission::HostError;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join(".brokkr/state/secrets.env");
+    let flag = dir.path().join("explicit.env");
+
+    // Neither XDG_CONFIG_HOME nor HOME absolute, no flag, no workspace -> refuse.
+    for (xdg, home) in [
+        (None, None),
+        (Some("relative/xdg".into()), Some("relative/home".into())),
+    ] {
+        let err =
+            resolve_secrets_store(None, workspace.clone(), host_secrets(xdg, home)).unwrap_err();
+        assert!(
+            matches!(err, SecretsStoreError::HostUnplaced(HostError::Unplaced)),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    // With --secrets-file flag -> host is never consulted -> succeeds.
+    let chosen = resolve_secrets_store(
+        Some(flag.clone()),
+        workspace.clone(),
+        host_secrets(None, None),
+    )
+    .unwrap();
+    assert_eq!(chosen.source, SecretsStoreSource::Flag);
+    assert_eq!(chosen.path, flag);
+
+    // With a workspace store present -> host is never consulted -> resolves to workspace.
+    std::fs::create_dir_all(workspace.parent().unwrap()).unwrap();
+    std::fs::write(&workspace, "KEY=ws\n").unwrap();
+    let chosen = resolve_secrets_store(None, workspace.clone(), host_secrets(None, None)).unwrap();
+    assert_eq!(chosen.source, SecretsStoreSource::Workspace);
+    assert_eq!(chosen.path, workspace);
 }

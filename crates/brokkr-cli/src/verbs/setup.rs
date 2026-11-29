@@ -153,7 +153,7 @@ pub(crate) fn doctor(
         &DoctorDefaults::of_in(
             cwd,
             secrets_file,
-            brokkr_runtime::places::host_secrets_here().ok(),
+            brokkr_runtime::places::host_secrets_here(),
         )
         .with_personal(recipes::personal::placed()),
         realms.as_deref(),
@@ -334,7 +334,11 @@ fn resolve_secrets_target(
         });
     }
     Ok(match flag {
-        Some(path) => resolve_secrets_store(Some(path), PathBuf::new(), None)?,
+        Some(path) => resolve_secrets_store(
+            Some(path),
+            PathBuf::new(),
+            Err(brokkr_runtime::admission::HostError::Unplaced),
+        )?,
         None => resolve_secrets_store_here(None, layout.state_file(false, SECRETS)?)?,
     })
 }

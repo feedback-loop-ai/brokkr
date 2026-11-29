@@ -60,7 +60,9 @@ impl super::Engine {
         crate::places::resolve_secrets_store(
             self.secrets_file.clone(),
             workspace.clone(),
-            self.host_secrets.clone(),
+            self.host_secrets
+                .clone()
+                .ok_or(crate::admission::HostError::Unplaced),
         )
         .map(|store| store.path)
         .unwrap_or(workspace)
