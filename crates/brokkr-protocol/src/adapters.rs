@@ -137,7 +137,7 @@ probe::adapter_kinds! {
     /// unboxed, never a gate, and never resumed.
     Qoder => "qoder",
     /// Antigravity CLI, a provisional harness at level 1 (#1200; decision
-    /// 0075): unboxed, never a gate, never resumed, under the engine's HOME.
+    /// 0075): unboxed, never a gate, rejoined only when offered, under the engine's HOME.
     Agy => "agy",
     Exec => "exec",
 }

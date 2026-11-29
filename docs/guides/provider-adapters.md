@@ -559,9 +559,10 @@ onboarded under decision
 controller's ruling of 2026-11-20. Level 1 is an adapter and a driver,
 `brokkr driver agy`, and nothing else. The seat is unboxed, except where
 its site boxes its hands: there it is boxed at level 3 (#1224), as
-[below](#a-boxed-agy-seat). It is never resumed yet, because the HOME it runs
-under is the engine's for one turn (only its transcript file is kept
-past the turn for the run view, #1227). Its trust tier is `trusted`; on
+[below](#a-boxed-agy-seat). At level 1 it was never resumed, because the HOME
+it runs under is the engine's for one turn; the paragraph on kept transcripts
+and rejoin state, further down, states when it now rejoins the conversation it
+kept (#1227). Its trust tier is `trusted`; on
 2026-11-22 the operator ruled `agy` trusted, promoted the four Gemini 4
 aliases it named (`agy-neon`, `agy-carbon`, `agy-hydrogen` and
 `agy-argon`), and named `agy-neon` and `agy-carbon` its judges, recorded
