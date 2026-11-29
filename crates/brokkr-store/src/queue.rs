@@ -504,6 +504,13 @@ pub(crate) fn list_once(
     between: &mut dyn FnMut(),
 ) -> Result<Vec<QueueEntry>, StoreError> {
     let _snapshot = conn.unchecked_transaction()?;
+    list_in_tx(conn, between)
+}
+
+pub(crate) fn list_in_tx(
+    conn: &Connection,
+    between: &mut dyn FnMut(),
+) -> Result<Vec<QueueEntry>, StoreError> {
     match queue_stored(conn)? {
         Some(stored) => entries(
             conn,

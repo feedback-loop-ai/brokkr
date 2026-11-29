@@ -15,9 +15,11 @@
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use brokkr_core::envelope::EventEnvelope;
+#[cfg(test)]
+use brokkr_store::ports::StoredProjectionRun;
 use brokkr_store::ports::{
-    read_verified_log, CoordinationStore, EventLog, ProjectionStore, RunMetadata,
-    StoredProjectionRun,
+    read_verified_log, CoordinationStore, EventLog, ProjectionParity, ProjectionStore, RunMetadata,
+    VerifiedRun,
 };
 use brokkr_store::{Cooldown, EntryId, NewEntry, QueueEntry, StoreError};
 use serde_json::Value;
@@ -296,10 +298,20 @@ impl PgStore {
         })
     }
 
-    /// List persisted projected run headers (`feature`, `created_at`,
-    /// `head_seq`, `head_hash`) in deterministic `(created_at, run_id)` order.
-    pub fn list_projected_headers(&self) -> Result<Vec<(String, StoredProjectionRun)>, StoreError> {
+    #[cfg(test)]
+    pub(crate) fn list_projected_headers(
+        &self,
+    ) -> Result<Vec<(String, StoredProjectionRun)>, StoreError> {
         projection::list_run_headers(&mut lock_client(&self.projections))
+    }
+
+    /// Verify full read-only projection parity (both `brokkr_projected_runs`
+    /// headers and `brokkr_projected_events` rows) against `verified`.
+    pub fn inspect_projection_parity(
+        &self,
+        verified: &[VerifiedRun],
+    ) -> Result<ProjectionParity, StoreError> {
+        projection::inspect_projection_parity(&mut lock_client(&self.projections), verified)
     }
 
     /// Atomically migrate `runs` into an empty PostgreSQL database over a raw

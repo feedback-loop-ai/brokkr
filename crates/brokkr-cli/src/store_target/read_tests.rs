@@ -38,7 +38,7 @@ fn assert_no_mutating_pg_queries(queries: &[String]) {
     }
 }
 
-fn started_and_completed_events_at(
+pub(super) fn started_and_completed_events_at(
     run_id: &str,
     feature: &str,
     start_ts: &str,
@@ -590,7 +590,7 @@ fn postgres_doctor_detects_corrupt_chain_manifest_and_equal_length_mismatched_id
     assert!(!doc_mismatch.healthy);
     assert!(doc_mismatch
         .render()
-        .contains("projection mismatch (1 orphan, 1 unindexed"));
+        .contains("projection divergence (1 orphan, 1 divergent, 0 unindexed, 0 lagging"));
     assert!(doc_mismatch
         .render()
         .contains(&format!("--store {}", cfg.hint_url())));
@@ -721,7 +721,14 @@ fn cli_runs_inspect_and_doctor_route_via_store_flag_and_validate_realms() {
         &mut Vec::new(),
     )
     .unwrap_err();
-    assert!(err_db_realms.to_string().contains("no-such-realms.json"));
+    assert!(
+        matches!(
+            err_db_realms.downcast_ref::<brokkr_runtime::WorldError>(),
+            Some(brokkr_runtime::WorldError::Missing(path)) if std::path::Path::new(path) == bad_realms
+        ),
+        "expected WorldError::Missing for {}, got: {err_db_realms:?}",
+        bad_realms.display()
+    );
 
     let err_runs_bad_store = crate::verbs::readouts::runs(
         tmp.path(),
@@ -787,7 +794,14 @@ fn assert_cli_inspect_fs_pg_and_invalid_store(
         &mut Vec::new(),
     )
     .unwrap_err();
-    assert!(err_fs_realms.to_string().contains("no-such-realms.json"));
+    assert!(
+        matches!(
+            err_fs_realms.downcast_ref::<brokkr_runtime::WorldError>(),
+            Some(brokkr_runtime::WorldError::Missing(path)) if std::path::Path::new(path) == bad_realms
+        ),
+        "expected WorldError::Missing for {}, got: {err_fs_realms:?}",
+        bad_realms.display()
+    );
 
     let server = MockPgServer::start();
     {
@@ -879,20 +893,54 @@ fn port_read_quarantines_corrupt_runs_manifest_and_meta_and_checks_fs_doctor_str
         .iter()
         .map(|row| (row["run_id"].as_str().unwrap(), row))
         .collect();
-    let manifest_err = log.manifest("run-bad-manifest").unwrap_err();
-    let meta_err = log.run_metadata("run-bad-meta").unwrap_err();
-    let load_err = log.read_stream("run-bad-load", 1).unwrap_err();
-    let fold_err =
-        brokkr_core::fold::fold(&log.read_stream("run-bad-fold", 1).unwrap()).unwrap_err();
+    assert_corrupt_quarantine_details(&split, &paths, &by_id);
+    assert_fs_doctor_strict_index_and_queue_checks(tmp.path(), &split, &paths, &evs);
+}
+
+fn assert_corrupt_quarantine_details(
+    split: &std::path::Path,
+    paths: &FsStorePaths,
+    by_id: &std::collections::BTreeMap<&str, &serde_json::Value>,
+) {
+    let expected_damaged = |path: &std::path::Path, reason: &str| {
+        format!(
+            "the journal '{}' is damaged ({reason}); nothing was read from it; restore it from a backup with `brokkr journal restore` and see the guide's \"A damaged journal\" (#1000)",
+            path.display().to_string().escape_debug()
+        )
+    };
+    let bad_events_path = paths.runs.join("run-bad-load/events.ndjson");
+    let bad_manifest_path = paths.runs.join("run-bad-manifest/manifest.json");
+    let bad_meta_path = paths.runs.join("run-bad-meta/run_meta.json");
     for (id, expected_quarantine, expected_detail) in [
-        ("run-bad-fold", "does_not_fold", fold_err.to_string()),
-        ("run-bad-load", "does_not_load", load_err.to_string()),
+        (
+            "run-bad-fold",
+            "does_not_fold",
+            "event 1: first event must be run/started".to_string(),
+        ),
+        (
+            "run-bad-load",
+            "does_not_load",
+            expected_damaged(
+                &bad_events_path,
+                "run 'run-bad-load' holds an envelope at seq 1 that is not JSON",
+            ),
+        ),
         (
             "run-bad-manifest",
             "does_not_load",
-            manifest_err.to_string(),
+            expected_damaged(
+                &bad_manifest_path,
+                "malformed JSON: expected ident at line 1 column 2",
+            ),
         ),
-        ("run-bad-meta", "does_not_load", meta_err.to_string()),
+        (
+            "run-bad-meta",
+            "does_not_load",
+            expected_damaged(
+                &bad_meta_path,
+                "malformed JSON: key must be a string at line 1 column 2",
+            ),
+        ),
     ] {
         let row = by_id[id];
         assert_eq!(row["quarantine"], expected_quarantine, "row: {row}");
@@ -910,7 +958,7 @@ fn port_read_quarantines_corrupt_runs_manifest_and_meta_and_checks_fs_doctor_str
         ("run-bad-meta", "run-bad-meta/run_meta.json"),
     ] {
         let bad_path = paths.runs.join(file_rel);
-        let err = inspect_load(PortTarget::Fs(&split), run_id, "2026-11-28T12:00:00Z")
+        let err = inspect_load(PortTarget::Fs(split), run_id, "2026-11-28T12:00:00Z")
             .err()
             .unwrap();
         assert!(matches!(
@@ -921,8 +969,6 @@ fn port_read_quarantines_corrupt_runs_manifest_and_meta_and_checks_fs_doctor_str
             })) if journal == &bad_path
         ));
     }
-
-    assert_fs_doctor_strict_index_and_queue_checks(tmp.path(), &split, &paths, &evs);
 }
 
 fn assert_fs_doctor_strict_index_and_queue_checks(
@@ -1109,6 +1155,7 @@ fn assert_doctor_pg_errors_and_sqlite_read_only_probe(
         &ro,
         "postgres://u:***@h:5432/db",
         "postgres://u@h:5432/db",
+        "2026-11-28T12:00:00Z",
     );
     assert!(!r1.healthy);
     assert!(r1.render().contains("MISSING  database:"));
@@ -1129,11 +1176,17 @@ fn assert_doctor_pg_errors_and_sqlite_read_only_probe(
         &ro,
         "postgres://u:***@h:5432/db",
         "postgres://u@h:5432/db",
+        "2026-11-28T12:00:00Z",
     );
     assert!(!r2.healthy);
     assert!(r2.render().contains("MISSING  summary:"));
-    let pg_runs_err = runs(
-        PortTarget::Postgres(&server.config()),
+    // Corrupt projection row must NOT block verified PG event-log listing; an
+    // authoritative event-log error after connect fails `runs` with credentials redacted.
+    let pg_ro = PgStore::connect_read_only(&server.config()).unwrap();
+    server.db.lock().unwrap().force_next_error = Some(("57P01".into(), "admin shutdown".into()));
+    let pg_runs_err = super::read::runs_on_pg(
+        pg_ro,
+        &server.config(),
         ask("2026-11-28T12:00:00Z"),
         &Style::plain(120),
         &mut Vec::new(),
@@ -1340,11 +1393,10 @@ fn fs_missing_manifest_quarantines_bad_run_without_blocking_healthy_fleet_or_ins
         .collect();
     assert!(by_id["run-healthy"]["quarantine"].is_null());
     assert_eq!(by_id["run-no-manifest"]["quarantine"], "does_not_load");
-    let expected_detail = StoreError::Damaged {
-        journal: missing_manifest.clone(),
-        damage: brokkr_store::Damage::MissingManifest,
-    }
-    .to_string();
+    let expected_detail = format!(
+        "the journal '{}' is damaged (run directory is missing a regular manifest.json); nothing was read from it; restore it from a backup with `brokkr journal restore` and see the guide's \"A damaged journal\" (#1000)",
+        missing_manifest.display().to_string().escape_debug()
+    );
     assert_eq!(
         by_id["run-no-manifest"]["detail"].as_str(),
         Some(expected_detail.as_str())
@@ -1439,7 +1491,7 @@ fn reconcile_rejects_stale_projected_headers_and_corrupt_manifest_even_when_inde
     assert!(fs_doc.healthy);
     assert!(fs_doc
         .render()
-        .contains("projection out of date (1 stale, 0 unindexed"));
+        .contains("projection out of date (1 lagging, 0 unindexed"));
 
     std::fs::write(paths.runs.join("run-new/run_meta.json"), b"{bad-meta").unwrap();
     let mut bad_out = Vec::new();
@@ -1549,20 +1601,21 @@ fn doctor_detects_stale_pg_headers_exercises_pg_coordination_and_typed_port_erro
         .render()
         .contains("opens (postgres, 0 queued, 0 active cooldowns)"));
 
-    server
-        .db
-        .lock()
-        .unwrap()
-        .proj_runs
-        .get_mut("pg-hdr-1")
-        .unwrap()
-        .3 = 1;
+    // Genuine recoverable lag: projected at seq 1 with seq 1's hash and only seq 1 in proj_events.
+    {
+        let mut db = server.db.lock().unwrap();
+        let seq1_hash = db.events.get(&("pg-hdr-1".into(), 1)).unwrap().1.clone();
+        let hdr = db.proj_runs.get_mut("pg-hdr-1").unwrap();
+        hdr.3 = 1;
+        hdr.4 = seq1_hash;
+        db.proj_events.remove(&("pg-hdr-1".into(), 2));
+    }
     let mut stale_doc = Report::empty();
     report_doctor(&mut stale_doc, PortTarget::Postgres(&cfg));
     assert!(stale_doc.healthy);
     assert!(stale_doc
         .render()
-        .contains("projection out of date (1 stale, 0 unindexed"));
+        .contains("projection out of date (1 lagging, 0 unindexed"));
 
     {
         let writer = PgStore::connect(&cfg).unwrap();
@@ -1586,7 +1639,13 @@ fn assert_pg_doctor_coordination_errors(server: &MockPgServer, cfg: &brokkr_stor
         ),
     );
     let mut q_err_doc = Report::empty();
-    report_pg_doctor_on(&mut q_err_doc, &ro, &cfg.redacted_url(), &cfg.hint_url());
+    report_pg_doctor_on(
+        &mut q_err_doc,
+        &ro,
+        &cfg.redacted_url(),
+        &cfg.hint_url(),
+        "2026-11-28T12:00:00Z",
+    );
     assert!(!q_err_doc.healthy);
     assert!(q_err_doc.render().contains("MISSING  coordination queue:"));
     server.db.lock().unwrap().queue_entries.clear();
@@ -1607,7 +1666,13 @@ fn assert_pg_doctor_coordination_errors(server: &MockPgServer, cfg: &brokkr_stor
         ),
     );
     let mut cd_err_doc = Report::empty();
-    report_pg_doctor_on(&mut cd_err_doc, &ro, &cfg.redacted_url(), &cfg.hint_url());
+    report_pg_doctor_on(
+        &mut cd_err_doc,
+        &ro,
+        &cfg.redacted_url(),
+        &cfg.hint_url(),
+        "2026-11-28T12:00:00Z",
+    );
     assert!(!cd_err_doc.healthy);
     assert!(cd_err_doc.render().contains("MISSING  coordination queue:"));
 }

@@ -6,11 +6,14 @@
 use std::sync::{Arc, Barrier};
 use std::thread;
 
+use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventType;
-use brokkr_store::ports::{CoordinationStore, EventLog, Journal, NewEvent, ProjectionStore};
+use brokkr_store::ports::{
+    CoordinationStore, EventLog, Journal, NewEvent, ProjectionStore, RunMetadata,
+};
 use brokkr_store::{EntryState, NewEntry, StoreError};
 use brokkr_store_pg::{
-    PgClient, PgConfig, PgCoordinationStore, PgEventLog, PgProjectionStore, PgStore,
+    PgClient, PgConfig, PgCoordinationStore, PgEventLog, PgMigrationRun, PgProjectionStore, PgStore,
 };
 use serde_json::{json, Value};
 
@@ -19,7 +22,12 @@ fn live_config() -> Option<PgConfig> {
     if url.trim().is_empty() {
         return None;
     }
-    Some(PgConfig::parse(&url).expect("valid BROKKR_TEST_PG_URL"))
+    let mut cfg = PgConfig::parse(&url).expect("valid BROKKR_TEST_PG_URL");
+    if cfg.password.is_none() {
+        let env_pw = std::env::var("PGPASSWORD").ok().filter(|v| !v.is_empty());
+        cfg = cfg.with_password(env_pw).expect("valid PGPASSWORD");
+    }
+    Some(cfg)
 }
 
 fn reset_tables(cfg: &PgConfig) {
@@ -371,4 +379,180 @@ fn append_live_effect_lifecycle(
     assert_eq!(failed.seq, 5);
 
     failed
+}
+
+struct OwnedSchemaGuard {
+    base_cfg: PgConfig,
+    schema: String,
+}
+
+impl OwnedSchemaGuard {
+    fn create(base_cfg: &PgConfig, tag: &str) -> (Self, PgConfig) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after unix epoch")
+            .as_nanos();
+        let schema = format!("brokkr_live_{:x}_{nanos:x}_{tag}", std::process::id());
+        let mut client = PgClient::connect(base_cfg).expect("connect to create owned schema");
+        client
+            .query(&format!("CREATE SCHEMA {schema}"), &[])
+            .expect("create owned schema");
+        let hint = base_cfg.hint_url();
+        let sep = if hint.contains('?') { '&' } else { '?' };
+        let scoped = PgConfig::parse(&format!("{hint}{sep}search_path={schema}"))
+            .expect("valid schema-scoped url")
+            .with_password(base_cfg.password.clone())
+            .expect("preserve password");
+        (
+            Self {
+                base_cfg: base_cfg.clone(),
+                schema,
+            },
+            scoped,
+        )
+    }
+}
+
+impl Drop for OwnedSchemaGuard {
+    fn drop(&mut self) {
+        let _ = std::panic::catch_unwind(|| {
+            let mut client = PgClient::connect(&self.base_cfg).expect("connect for schema drop");
+            client
+                .query(
+                    &format!("DROP SCHEMA IF EXISTS {} CASCADE", self.schema),
+                    &[],
+                )
+                .expect("drop owned schema");
+        });
+    }
+}
+
+fn wait_for_pg_advisory_waiter(observer: &mut PgClient, waiter_pid: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let res = observer
+            .query(
+                "SELECT COUNT(*) FROM pg_locks WHERE pid = $1::int AND locktype = 'advisory' AND granted = false",
+                &[Some(waiter_pid)],
+            )
+            .expect("query pg_locks");
+        if res.rows[0].get_i64(0).expect("count") > 0 {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for PostgreSQL session {waiter_pid} to block on advisory lock"
+        );
+        thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn build_live_migration_fixture(
+    run_id: &str,
+    feature: &str,
+    ts: &str,
+) -> (String, RunMetadata, brokkr_core::EventEnvelope) {
+    let manifest = json!({ "engine": "0.16.1", "feature": feature, "bundle_name": "fast" });
+    let manifest_json = serde_json::to_string(&manifest).unwrap();
+    let event = NewEvent {
+        event_type: EventType::RunStarted,
+        payload: json!({ "feature": feature, "manifest": manifest }),
+        causation_id: None,
+        attempt_id: None,
+        ts,
+    }
+    .seal(run_id, 1, format!("ev-{run_id}-1"), ZERO_HASH);
+    let metadata = RunMetadata {
+        feature: feature.into(),
+        created_at: ts.into(),
+        list_order: Some(0),
+    };
+    (manifest_json, metadata, event)
+}
+
+fn configure_bounded_live_session(client: &mut PgClient, repeatable_read: bool) {
+    if repeatable_read {
+        client
+            .query(
+                "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+                &[],
+            )
+            .expect("set repeatable read session default");
+    }
+    client
+        .query("SET lock_timeout = '10s'", &[])
+        .expect("set lock_timeout");
+    client
+        .query("SET statement_timeout = '10s'", &[])
+        .expect("set statement_timeout");
+}
+
+#[test]
+fn live_pg_concurrent_migrations_refuse_second_disjoint_import_under_repeatable_read_default() {
+    let Some(base_cfg) = live_config() else {
+        return;
+    };
+    let (_guard, scoped_cfg) = OwnedSchemaGuard::create(&base_cfg, "mig_rr");
+
+    let mut client1 = PgClient::connect(&scoped_cfg).expect("connect session 1");
+    configure_bounded_live_session(&mut client1, false);
+
+    let mut client2 = PgClient::connect(&scoped_cfg).expect("connect session 2");
+    configure_bounded_live_session(&mut client2, true);
+    let pid2 = client2
+        .query("SELECT pg_backend_pid()::text", &[])
+        .expect("read session 2 backend pid")
+        .rows[0]
+        .get_str(0)
+        .expect("pid text")
+        .to_string();
+
+    let mut observer = PgClient::connect(&scoped_cfg).expect("connect pg_locks observer");
+    let (tx_start, rx_start) = std::sync::mpsc::channel::<()>();
+
+    let second = thread::spawn(move || {
+        rx_start.recv().expect("start signal");
+        let (m2_json, meta2, e2) =
+            build_live_migration_fixture("conc-live-2", "second", "2026-11-28T10:01:00Z");
+        let run2 = PgMigrationRun {
+            run_id: "conc-live-2",
+            manifest_json: &m2_json,
+            metadata: &meta2,
+            events: std::slice::from_ref(&e2),
+        };
+        PgStore::migrate_empty_database(&mut client2, std::slice::from_ref(&run2), |_| {
+            Ok::<(), ()>(())
+        })
+        .expect("session 2 migrate call")
+        .expect("session 2 verify")
+    });
+
+    let (m1_json, meta1, e1) =
+        build_live_migration_fixture("conc-live-1", "first", "2026-11-28T10:00:00Z");
+    let run1 = PgMigrationRun {
+        run_id: "conc-live-1",
+        manifest_json: &m1_json,
+        metadata: &meta1,
+        events: std::slice::from_ref(&e1),
+    };
+    let first_admitted =
+        PgStore::migrate_empty_database(&mut client1, std::slice::from_ref(&run1), |_| {
+            tx_start.send(()).expect("signal session 2");
+            wait_for_pg_advisory_waiter(&mut observer, &pid2);
+            Ok::<(), ()>(())
+        })
+        .expect("session 1 migrate call")
+        .expect("session 1 verify");
+    assert!(first_admitted);
+
+    let second_admitted = second.join().expect("join session 2");
+    assert!(
+        !second_admitted,
+        "second concurrent migration under REPEATABLE READ session default must see first commit and refuse"
+    );
+    let ro = PgStore::connect_read_only(&scoped_cfg).expect("connect read only");
+    assert_eq!(
+        ro.list_run_ids().expect("list run ids"),
+        vec!["conc-live-1"]
+    );
 }

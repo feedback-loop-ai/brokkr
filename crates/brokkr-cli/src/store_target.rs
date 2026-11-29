@@ -13,8 +13,11 @@ use anyhow::Result;
 use brokkr_store_pg::{PgConfig, PgError};
 use thiserror::Error;
 
+mod doctor;
 pub(crate) mod read;
 
+#[cfg(test)]
+mod read_parity_tests;
 #[cfg(test)]
 mod read_tests;
 #[cfg(test)]

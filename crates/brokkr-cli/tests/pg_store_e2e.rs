@@ -137,9 +137,7 @@ fn live_postgres_migrate_reindex_runs_inspect_and_doctor() {
     let Some(base_cfg) = live_pg_config() else {
         panic!("set BROKKR_TEST_PG_URL to run this ignored live PostgreSQL test");
     };
-    let Some(alone) = crate::isolated::alone() else {
-        return;
-    };
+    let alone = crate::isolated::alone();
     let (_guard, scoped_cfg) = ScratchSchemaGuard::create(&base_cfg, "main");
     // Strip embedded password from URL and rely on the CLI's PGPASSWORD fallback.
     let pg_hint_url = scoped_cfg.hint_url();
@@ -204,8 +202,17 @@ fn live_postgres_migrate_reindex_runs_inspect_and_doctor() {
     );
 }
 
+fn shell_word_expected(text: &str) -> String {
+    let plain = |c: char| c.is_ascii_alphanumeric() || "._-/+=:,@%".contains(c);
+    if !text.is_empty() && text.chars().all(plain) {
+        text.to_string()
+    } else {
+        format!("'{}'", text.replace('\'', r"'\''"))
+    }
+}
+
 fn verify_live_reindex_reads_and_fs_migrate(
-    alone: Alone,
+    alone: Option<Alone>,
     dir: &std::path::Path,
     base_cfg: &PgConfig,
     scoped_cfg: &PgConfig,
@@ -213,7 +220,7 @@ fn verify_live_reindex_reads_and_fs_migrate(
     pg_hint_url: &str,
 ) {
     // 3. Clear projections inside the dedicated schema, verify isolated doctor reports lag
-    //    with a password-free hint, then reindex.
+    //    with a shell-quoted password-free hint (when PID isolation is available), then reindex.
     {
         let mut client = PgClient::connect(scoped_cfg).unwrap();
         client
@@ -223,29 +230,42 @@ fn verify_live_reindex_reads_and_fs_migrate(
             .query("DELETE FROM brokkr_projected_runs", &[])
             .unwrap();
     }
-    let (lag_doc_out, lag_doc_err, lag_doc_code) =
-        run_brokkr_doctor_pg(alone, dir, scoped_cfg, pg_hint_url);
-    assert_eq!(
-        lag_doc_code,
-        Some(0),
-        "doctor lag check failed:
+    if let Some(alone) = alone {
+        let (lag_doc_out, lag_doc_err, lag_doc_code) =
+            run_brokkr_doctor_pg(alone, dir, scoped_cfg, pg_hint_url);
+        assert_eq!(
+            lag_doc_code,
+            Some(0),
+            "doctor lag check failed:
 {lag_doc_out}
 {lag_doc_err}"
-    );
-    assert!(
-        lag_doc_out.contains("0 projected runs vs 1 event-log runs"),
-        "expected projection lag warning, got:
+        );
+        assert!(
+            lag_doc_out.contains("0 projected runs vs 1 event-log runs"),
+            "expected projection lag warning, got:
 {lag_doc_out}"
-    );
-    assert!(
-        lag_doc_out.contains(&format!("brokkr journal reindex --store {pg_hint_url}")),
-        "expected password-free reindex hint, got:
+        );
+        let expected_hint = format!(
+            "brokkr journal reindex --store {}",
+            shell_word_expected(pg_hint_url)
+        );
+        assert!(
+            lag_doc_out.contains(&expected_hint),
+            "expected shell-quoted password-free reindex hint {expected_hint:?}, got:
 {lag_doc_out}"
-    );
-    assert!(
-        !lag_doc_out.contains(":***@")
-            || !lag_doc_out.contains(&format!("--store {}", scoped_cfg.redacted_url()))
-    );
+        );
+        assert!(
+            !lag_doc_out.contains(&format!(
+                "--store {}",
+                shell_word_expected(&scoped_cfg.redacted_url())
+            )),
+            "doctor hint leaked redacted credentials:
+{lag_doc_out}"
+        );
+        if let Some(pw) = scoped_cfg.password.as_deref() {
+            assert!(!lag_doc_out.contains(pw), "doctor output leaked PGPASSWORD");
+        }
+    }
 
     let (stdout, stderr, code) = run_brokkr_pg(
         dir,
@@ -267,37 +287,41 @@ fn verify_live_reindex_reads_and_fs_migrate(
 }
 
 fn verify_live_read_surfaces_and_fs_migrate(
-    alone: Alone,
+    alone: Option<Alone>,
     dir: &std::path::Path,
     base_cfg: &PgConfig,
     scoped_cfg: &PgConfig,
     db_str: &str,
     pg_hint_url: &str,
 ) {
-    // 4. Read surfaces: isolated doctor (healthy + coordination check), runs, inspect.
-    let (doc_out, doc_err, doc_code) = run_brokkr_doctor_pg(alone, dir, scoped_cfg, pg_hint_url);
-    assert_eq!(
-        doc_code,
-        Some(0),
-        "doctor pg failed:
+    // 4. Read surfaces: isolated doctor (healthy + coordination check when PID isolation
+    //    is available), runs, inspect.
+    if let Some(alone) = alone {
+        let (doc_out, doc_err, doc_code) =
+            run_brokkr_doctor_pg(alone, dir, scoped_cfg, pg_hint_url);
+        assert_eq!(
+            doc_code,
+            Some(0),
+            "doctor pg failed:
 {doc_out}
 {doc_err}"
-    );
-    assert!(
-        doc_out.contains("opens (postgres, 1 runs, 2 events)"),
-        "expected verified postgres doctor line, got:
+        );
+        assert!(
+            doc_out.contains("opens (postgres, 1 runs, 2 events)"),
+            "expected verified postgres doctor line, got:
 {doc_out}"
-    );
-    assert!(
-        doc_out.contains("opens (postgres, 0 queued, 0 active cooldowns)"),
-        "expected verified postgres coordination doctor line, got:
+        );
+        assert!(
+            doc_out.contains("opens (postgres, 0 queued, 0 active cooldowns)"),
+            "expected verified postgres coordination doctor line, got:
 {doc_out}"
-    );
-    assert!(
-        !doc_out.contains("projected runs vs"),
-        "unexpected lag warning after reindex:
+        );
+        assert!(
+            !doc_out.contains("projected runs vs"),
+            "unexpected lag warning after reindex:
 {doc_out}"
-    );
+        );
+    }
 
     let (runs_out, runs_err, code) =
         run_brokkr_pg(dir, scoped_cfg, &["runs", "--store", pg_hint_url, "--json"]);

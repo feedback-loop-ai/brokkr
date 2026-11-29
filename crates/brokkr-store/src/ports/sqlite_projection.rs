@@ -22,11 +22,12 @@ use crate::{damage, patiently, StoreError, BUSY_TIMEOUT};
 use super::sqlite_schema::{read_user_version, ExpectedSchema, SchemaMatch};
 
 use super::{
-    checked_seq, divergent, missing_manifest_feature, normalize_storage_path,
-    open_standalone_store, projection_ops::resolve_projection_listing, read_verified_log,
-    rebuild_run_header, reconcile_projection_batch, reject_non_regular_file, reject_symlink,
-    sort_verified_runs, sqlite_sidecar_path, validate_projection_apply, EventLog,
-    ProjectionBatchOps, ProjectionPlan, ProjectionStore, RunMetadata, StoredProjectionRun,
+    checked_seq, divergent, evaluate_projection_parity, missing_manifest_feature,
+    normalize_storage_path, open_standalone_store, projection_ops::resolve_projection_listing,
+    read_verified_log, rebuild_run_header, reconcile_projection_batch, reject_non_regular_file,
+    reject_symlink, sort_verified_runs, sqlite_sidecar_path, validate_projection_apply, EventLog,
+    ProjectionBatchOps, ProjectionParity, ProjectionPlan, ProjectionStore, RunMetadata,
+    StoredProjectionEvent, StoredProjectionRun, VerifiedRun,
 };
 
 const PROJECTION_SCHEMA_VERSION_V1: &str = "1";
@@ -127,6 +128,10 @@ const LIST_PROJECTED_RUNS_SQL: &str =
     "SELECT run_id, feature, created_at FROM projected_runs ORDER BY created_at, rowid";
 const LIST_PROJECTED_HEADERS_SQL: &str =
     "SELECT run_id, feature, created_at, head_seq, head_hash FROM projected_runs ORDER BY created_at, rowid";
+const LIST_ALL_PROJECTED_EVENTS_SQL: &str =
+    "SELECT run_id, seq, event_id, event_type, attempt_id, member, event_hash, recorded_at, payload
+     FROM projected_events
+     ORDER BY run_id, seq";
 const SELECT_PREFIX_ROWS_SQL: &str =
     "SELECT seq, event_id, event_type, attempt_id, member, event_hash, recorded_at, payload
      FROM projected_events
@@ -192,20 +197,26 @@ impl SqliteProjectionStore {
         path: impl AsRef<Path>,
     ) -> Result<Vec<(String, StoredProjectionRun)>, StoreError> {
         let normalized = normalize_storage_path(path.as_ref())?;
-        read_only_projection(
-            &normalized,
-            "projection_list_headers",
-            |tx, state| match state {
-                ProjectionSchemaState::Ready | ProjectionSchemaState::UpgradeMeta => {
-                    query_projected_headers(tx)
-                }
-                ProjectionSchemaState::Fresh => Err(StoreError::Damaged {
-                    journal: normalized.clone(),
-                    damage: crate::Damage::NoSchema,
-                }),
-                ProjectionSchemaState::UpgradeLegacyV1 => Err(foreign_projection_db(&normalized)),
-            },
-        )
+        read_only_projection(&normalized, "projection_list_headers", |tx, state| {
+            require_readable_projection_schema(&normalized, state)?;
+            query_projected_headers(tx)
+        })
+        .map_err(|err| damage::classified(&normalized, err))
+    }
+
+    /// Verify full read-only projection parity (both `projected_runs` headers
+    /// and `projected_events` rows) against `verified` in one read transaction.
+    pub fn inspect_projection_parity_read_only(
+        path: impl AsRef<Path>,
+        verified: &[VerifiedRun],
+    ) -> Result<ProjectionParity, StoreError> {
+        let normalized = normalize_storage_path(path.as_ref())?;
+        read_only_projection(&normalized, "projection_parity", |tx, state| {
+            require_readable_projection_schema(&normalized, state)?;
+            let headers = query_projected_headers(tx)?;
+            let events = query_all_projected_events(tx)?;
+            Ok(evaluate_projection_parity(verified, &headers, &events))
+        })
         .map_err(|err| damage::classified(&normalized, err))
     }
 
@@ -293,6 +304,38 @@ fn query_projected_headers(
         ));
     }
     Ok(out)
+}
+
+fn require_readable_projection_schema(
+    normalized: &Path,
+    state: ProjectionSchemaState,
+) -> Result<(), StoreError> {
+    match state {
+        ProjectionSchemaState::Ready | ProjectionSchemaState::UpgradeMeta => Ok(()),
+        ProjectionSchemaState::Fresh => Err(StoreError::Damaged {
+            journal: normalized.to_path_buf(),
+            damage: crate::Damage::NoSchema,
+        }),
+        ProjectionSchemaState::UpgradeLegacyV1 => Err(foreign_projection_db(normalized)),
+    }
+}
+
+fn query_all_projected_events(conn: &Connection) -> Result<Vec<StoredProjectionEvent>, StoreError> {
+    let mut stmt = conn.prepare(LIST_ALL_PROJECTED_EVENTS_SQL)?;
+    let rows = stmt.query_map([], |row| {
+        Ok(StoredProjectionEvent {
+            run_id: row.get(0)?,
+            seq: row.get(1)?,
+            event_id: row.get(2)?,
+            event_type: row.get(3)?,
+            attempt_id: row.get(4)?,
+            member: row.get(5)?,
+            event_hash: row.get(6)?,
+            recorded_at: row.get(7)?,
+            payload: row.get(8)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 fn foreign_projection_db(path: &Path) -> StoreError {

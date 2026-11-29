@@ -1814,3 +1814,105 @@ fn mock_pg_server_wait_claims_and_eof_close() {
         sock.read_exact(&mut buf).unwrap();
     }
 }
+
+#[test]
+fn decode_count_validates_cardinality_and_non_negative_range_and_pg_parity_checks_events() {
+    use crate::projection::decode_count;
+    use crate::wire::PgRow;
+    use crate::{PgError, PgStore};
+
+    let row = |val: Option<&str>| PgRow {
+        columns: vec![val.map(str::to_string)],
+    };
+    assert!(matches!(
+        decode_count(&[]),
+        Err(PgError::Protocol(ref msg)) if msg == "expected exactly 1 count row, got 0"
+    ));
+    assert!(matches!(
+        decode_count(&[row(Some("1")), row(Some("2"))]),
+        Err(PgError::Protocol(ref msg)) if msg == "expected exactly 1 count row, got 2"
+    ));
+    assert!(matches!(
+        decode_count(&[row(Some("-1"))]),
+        Err(PgError::Protocol(ref msg)) if msg == "expected non-negative count, got -1"
+    ));
+    assert_eq!(decode_count(&[row(Some("0"))]).unwrap(), 0);
+    assert_eq!(decode_count(&[row(Some("7"))]).unwrap(), 7);
+
+    let srv = MockPgServer::start();
+    let store = PgStore::connect(&srv.config()).unwrap();
+    let m = sample_manifest("pg-par");
+    let e1 = sealed_env(
+        "pg-par-1",
+        1,
+        ZERO_HASH,
+        EventType::RunStarted,
+        json!({ "feature": "pg-par", "manifest": m }),
+        "2026-11-28T10:00:00Z",
+    );
+    let e2 = NewEvent {
+        event_type: EventType::EffectStarted,
+        payload: json!({ "effect_id": "eff-1", "attempt_id": "att-1", "member": "m1" }),
+        causation_id: Some(&e1.event_id),
+        attempt_id: Some("att-1"),
+        ts: "2026-11-28T10:01:00Z",
+    }
+    .seal("pg-par-1", 2, "ev-pg-par-2".into(), &e1.event_hash);
+    store.create_run("pg-par-1", &m).unwrap();
+    store
+        .append_envelopes("pg-par-1", (0, ZERO_HASH), &[e1, e2])
+        .unwrap();
+    store.rebuild_from(&store).unwrap();
+
+    let verified = brokkr_store::ports::read_verified_log(&store).unwrap();
+    let synced = store.inspect_projection_parity(&verified).unwrap();
+    assert_eq!(synced.projected_runs, 1);
+    assert_eq!(synced.divergent_runs, 0);
+
+    // Delete projected event row -> inspect_projection_parity detects divergence.
+    srv.db
+        .lock()
+        .unwrap()
+        .proj_events
+        .remove(&("pg-par-1".into(), 2));
+    let div = store.inspect_projection_parity(&verified).unwrap();
+    assert_eq!(div.divergent_runs, 1);
+}
+
+#[test]
+fn mock_pg_server_bounded_wait_repeatable_read_committed_snapshot_and_disconnect_rollback() {
+    use crate::PgClient;
+
+    let srv = MockPgServer::start();
+    srv.db.lock().unwrap().default_repeatable_read = true;
+    assert!(!srv.wait_for_advisory_waiter_within(42, std::time::Duration::from_millis(1)));
+
+    // Conn 1 inserts uncommitted data, Conn 2 under plain BEGIN snapshots ONLY committed state (empty),
+    // and dropping Conn 1 mid-tx rolls back cleanly.
+    let mut c1 = PgClient::connect(&srv.config()).unwrap();
+    c1.query("BEGIN", &[]).unwrap();
+    c1.query("SELECT pg_advisory_xact_lock($1::bigint)", &[Some("99")])
+        .unwrap();
+    c1.query("CREATE TABLE IF NOT EXISTS brokkr_runs (run_id TEXT)", &[])
+        .unwrap();
+    assert!(!srv.db.lock().unwrap().created_tables.is_empty());
+
+    let mut c2 = PgClient::connect(&srv.config()).unwrap();
+    c2.query("BEGIN", &[]).unwrap();
+    c2.query("SELECT pg_advisory_xact_lock($1::bigint)", &[Some("100")])
+        .unwrap();
+    c2.query("SELECT pg_advisory_xact_lock($1::bigint)", &[Some("101")])
+        .unwrap();
+    let empty_check = c2.query("SELECT 1 FROM brokkr_runs LIMIT 1", &[]).unwrap();
+    assert!(empty_check.rows.is_empty());
+    c2.query("ROLLBACK", &[]).unwrap();
+
+    // Drop c1 without COMMIT/ROLLBACK -> server rolls back uncommitted DDL and releases locks.
+    drop(c1);
+    let mut c3 = PgClient::connect(&srv.config()).unwrap();
+    c3.query("BEGIN", &[]).unwrap();
+    c3.query("SELECT pg_advisory_xact_lock($1::bigint)", &[Some("99")])
+        .unwrap();
+    c3.query("ROLLBACK", &[]).unwrap();
+    assert!(srv.db.lock().unwrap().created_tables.is_empty());
+}

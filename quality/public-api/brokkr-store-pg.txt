@@ -101,7 +101,7 @@ pub fn brokkr_store_pg::PgStore::sync_cooldowns_from(&self, &dyn brokkr_store::p
 impl brokkr_store_pg::PgStore
 pub fn brokkr_store_pg::PgStore::connect(&brokkr_store_pg::PgConfig) -> core::result::Result<Self, brokkr_store_pg::PgError>
 pub fn brokkr_store_pg::PgStore::connect_read_only(&brokkr_store_pg::PgConfig) -> core::result::Result<Self, brokkr_store_pg::PgError>
-pub fn brokkr_store_pg::PgStore::list_projected_headers(&self) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, brokkr_store::ports::projection_ops::StoredProjectionRun)>, brokkr_store::error::StoreError>
+pub fn brokkr_store_pg::PgStore::inspect_projection_parity(&self, &[brokkr_store::ports::VerifiedRun]) -> core::result::Result<brokkr_store::ports::projection_ops::ProjectionParity, brokkr_store::error::StoreError>
 pub fn brokkr_store_pg::PgStore::migrate_empty_database<E>(&mut brokkr_store_pg::PgClient, &[brokkr_store_pg::PgMigrationRun<'_>], impl core::ops::function::FnOnce(&mut brokkr_store_pg::PgMigrationView<'_>) -> core::result::Result<(), E>) -> core::result::Result<core::result::Result<bool, E>, brokkr_store::error::StoreError>
 impl brokkr_store::ports::CoordinationStore for brokkr_store_pg::PgStore
 pub fn brokkr_store_pg::PgStore::active_cooldowns(&self, &str) -> core::result::Result<alloc::vec::Vec<brokkr_store::queue::cooldown::Cooldown>, brokkr_store::error::StoreError>

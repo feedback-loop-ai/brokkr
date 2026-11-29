@@ -145,6 +145,26 @@ fn exec_proj(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
             .unwrap_or_default();
         return Ok((rows, "SELECT".into()));
     }
+    if norm == "SELECT run_id, seq, event_id, event_type, attempt_id, member, event_hash, recorded_at, payload_json FROM brokkr_projected_events ORDER BY run_id, seq" {
+        let rows = db
+            .proj_events
+            .iter()
+            .map(|((r, s), row)| {
+                vec![
+                    Some(r.clone()),
+                    Some(s.to_string()),
+                    Some(row.0.clone()),
+                    Some(row.1.clone()),
+                    row.2.clone(),
+                    row.3.clone(),
+                    Some(row.4.clone()),
+                    Some(row.5.clone()),
+                    Some(row.6.clone()),
+                ]
+            })
+            .collect();
+        return Ok((rows, "SELECT".into()));
+    }
     if norm.starts_with(
         "SELECT seq, event_id, event_type, attempt_id, member, event_hash, recorded_at, payload_json FROM brokkr_projected_events",
     ) {

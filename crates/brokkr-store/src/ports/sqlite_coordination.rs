@@ -85,12 +85,27 @@ impl SqliteCoordinationStore {
     ) -> Result<Vec<Cooldown>, StoreError> {
         let parsed = parse_clock(now)?;
         let normalized = normalize_storage_path(path.as_ref())?;
-        read_only_coordination(&normalized, "cooldowns_in_force", |tx, state| match state {
-            CoordinationSchemaState::Ready => queue::cooldowns_in_force_conn(tx, parsed),
-            CoordinationSchemaState::Fresh => Err(StoreError::Damaged {
-                journal: normalized.clone(),
-                damage: Damage::NoSchema,
-            }),
+        read_only_coordination(&normalized, "cooldowns_in_force", |tx, state| {
+            require_ready_coordination_schema(&normalized, state)?;
+            queue::cooldowns_in_force_conn(tx, parsed)
+        })
+        .map_err(|err| damage::classified(&normalized, err))
+    }
+
+    /// Inspect an existing SQLite coordination database strictly untouched in
+    /// read-only mode, decoding both queue entries and active cooldowns at `now`
+    /// and returning `(queued_count, active_cooldown_count)`.
+    pub fn inspect_coordination_read_only(
+        path: impl AsRef<Path>,
+        now: &str,
+    ) -> Result<(usize, usize), StoreError> {
+        let parsed = parse_clock(now)?;
+        let normalized = normalize_storage_path(path.as_ref())?;
+        read_only_coordination(&normalized, "coordination_inspect", |tx, state| {
+            require_ready_coordination_schema(&normalized, state)?;
+            let queued = queue::list_in_tx(tx, &mut || {})?;
+            let cooldowns = queue::cooldowns_in_force_conn(tx, parsed)?;
+            Ok((queued.len(), cooldowns.len()))
         })
         .map_err(|err| damage::classified(&normalized, err))
     }
@@ -172,6 +187,19 @@ pub(super) fn read_only_coordination<T>(
             Ok(out)
         })
     })
+}
+
+fn require_ready_coordination_schema(
+    normalized: &Path,
+    state: CoordinationSchemaState,
+) -> Result<(), StoreError> {
+    match state {
+        CoordinationSchemaState::Ready => Ok(()),
+        CoordinationSchemaState::Fresh => Err(StoreError::Damaged {
+            journal: normalized.to_path_buf(),
+            damage: Damage::NoSchema,
+        }),
+    }
 }
 
 fn foreign_coordination_db(path: &Path) -> StoreError {

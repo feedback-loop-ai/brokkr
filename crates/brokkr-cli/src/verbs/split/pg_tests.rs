@@ -318,16 +318,13 @@ fn cli_migrate_and_reindex_dispatch_for_pg_fs_sqlite_and_db_flag() {
             index: None,
             store: Some(format!("fs:{}", split_dir.display())),
             journal: JournalArgs {
-                realms: Some(bad_realms),
+                realms: Some(bad_realms.clone()),
                 db: None,
             },
         },
     )
     .unwrap_err();
-    assert!(
-        err.to_string().contains("missing-realms.json"),
-        "expected realms validation error, got: {err}"
-    );
+    assert_missing_realms_error(&err, &bad_realms);
 
     // reindex with explicit --db (no --runs/--index/--store) falls through to local sqlite state dir.
     let db_in_split = split_dir.join("forge.db");
@@ -696,15 +693,23 @@ fn migrate_with_explicit_from_validates_supplied_realms_map() {
             from: Some(format!("fs:{}", split_dir.display())),
             to: pg.url(),
             journal: JournalArgs {
-                realms: Some(bad_realms),
+                realms: Some(bad_realms.clone()),
                 db: None,
             },
         },
     )
     .unwrap_err();
-    assert!(
-        err.to_string().contains("realms.json") || err.to_string().contains("missing-realms.json"),
-        "expected realms validation refusal, got: {err}"
-    );
+    assert_missing_realms_error(&err, &bad_realms);
     assert!(pg.db.lock().unwrap().created_tables.is_empty());
+}
+
+fn assert_missing_realms_error(err: &anyhow::Error, expected: &std::path::Path) {
+    assert!(
+        matches!(
+            err.downcast_ref::<brokkr_runtime::WorldError>(),
+            Some(brokkr_runtime::WorldError::Missing(path)) if std::path::Path::new(path) == expected
+        ),
+        "expected WorldError::Missing for {}, got: {err:?}",
+        expected.display()
+    );
 }

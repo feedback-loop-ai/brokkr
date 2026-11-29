@@ -126,6 +126,7 @@ pub struct MockDb {
     pub force_empty_returning: bool,
     pub force_zero_cooldown_insert: bool,
     pub default_repeatable_read: bool,
+    pub committed_base: Option<Box<MockDb>>,
     pub created_tables: BTreeSet<String>,
     pub startup_options: Vec<String>,
 }
@@ -176,11 +177,19 @@ impl MockPgServer {
     }
 
     pub fn wait_for_advisory_waiter(&self, key: i64) {
+        assert!(
+            self.wait_for_advisory_waiter_within(key, MOCK_LOCK_TIMEOUT),
+            "timed out waiting for mock advisory lock waiter"
+        );
+    }
+
+    pub fn wait_for_advisory_waiter_within(&self, key: i64, limit: std::time::Duration) -> bool {
         let (lock, cvar) = &*self.locks;
-        let mut table = lock.lock().unwrap();
-        while table.waiters.get(&key).copied().unwrap_or(0) == 0 {
-            table = cvar.wait(table).unwrap();
-        }
+        let table = lock.lock().unwrap();
+        wait_lock_table_until(cvar, table, limit, &mut |t| {
+            t.waiters.get(&key).copied().unwrap_or(0) > 0
+        })
+        .1
     }
 
     pub fn url(&self) -> String {
@@ -243,22 +252,41 @@ fn parse_startup_options(body: &[u8]) -> Option<String> {
     None
 }
 
+const MOCK_LOCK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+fn wait_lock_table_until<'a>(
+    cvar: &Condvar,
+    mut table: std::sync::MutexGuard<'a, LockTable>,
+    limit: std::time::Duration,
+    ready: &mut dyn FnMut(&LockTable) -> bool,
+) -> (std::sync::MutexGuard<'a, LockTable>, bool) {
+    let deadline = std::time::Instant::now() + limit;
+    while !ready(&table) {
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let (guard, res) = cvar.wait_timeout(table, remaining).unwrap();
+        table = guard;
+        if res.timed_out() {
+            let ok = ready(&table);
+            return (table, ok);
+        }
+    }
+    (table, true)
+}
+
 fn acquire_advisory_lock(locks: &(Mutex<LockTable>, Condvar), conn_id: u64, key: i64) {
     let (lock, cvar) = locks;
     let mut table = lock.lock().unwrap();
-    let mut waited = false;
-    while matches!(table.held.get(&key), Some(&(owner, _)) if owner != conn_id) {
-        if !waited {
-            *table.waiters.entry(key).or_insert(0) += 1;
-            waited = true;
-            cvar.notify_all();
-        }
-        table = cvar.wait(table).unwrap();
-    }
-    if waited {
-        if let Some(count) = table.waiters.get_mut(&key) {
-            *count -= 1;
-        }
+    let is_held_by_other =
+        |t: &LockTable| matches!(t.held.get(&key), Some(&(o, _)) if o != conn_id);
+    if is_held_by_other(&table) {
+        *table.waiters.entry(key).or_insert(0) += 1;
+        cvar.notify_all();
+        let (guard, acquired) = wait_lock_table_until(cvar, table, MOCK_LOCK_TIMEOUT, &mut |t| {
+            !is_held_by_other(t)
+        });
+        table = guard;
+        *table.waiters.get_mut(&key).expect("waiter registered") -= 1;
+        assert!(acquired, "timed out waiting for mock advisory lock");
     }
     table
         .held
@@ -284,9 +312,10 @@ fn serve_conn(
     if let Some(opt) = parse_startup_options(&startup_body) {
         let mut locked = db.lock().unwrap();
         locked.startup_options.push(opt.clone());
-        if let Some(schema) = opt.strip_prefix("-c search_path=") {
-            locked.search_path = MockSearchPath::Schemas(vec![schema.to_string()]);
-        }
+        let schema = opt
+            .strip_prefix("-c search_path=")
+            .expect("mock startup options carry search_path");
+        locked.search_path = MockSearchPath::Schemas(vec![schema.to_string()]);
     }
     send_frame(&mut stream, b'R', &0i32.to_be_bytes());
     send_frame(&mut stream, b'Z', b"I");
@@ -335,12 +364,9 @@ fn serve_conn(
         }
     }
     if tx.active {
-        if let Some(snap) = tx.rollback_base.take() {
-            let mut locked = db.lock().unwrap();
-            let queries = std::mem::take(&mut locked.queries);
-            *locked = snap;
-            locked.queries = queries;
-        }
+        let mut locked = db.lock().unwrap();
+        rollback_mock_tx(&mut locked, &mut tx);
+        drop(locked);
         release_conn_locks(&locks, conn_id);
     }
 }
@@ -376,6 +402,21 @@ pub(super) fn pi64(params: &[Option<String>], idx: usize) -> i64 {
     pstr(params, idx).parse().unwrap()
 }
 
+fn rollback_mock_tx(db: &mut MockDb, tx: &mut ConnTx) {
+    assert!(tx.active, "mock rollback outside transaction");
+    tx.active = false;
+    tx.rr_snapshot = None;
+    if let Some(snap) = tx.rollback_base.take() {
+        let queries = std::mem::take(&mut db.queries);
+        *db = snap;
+        db.queries = queries;
+    }
+    db.force_empty_returning = false;
+    db.force_zero_cooldown_insert = false;
+    db.force_next_error = None;
+    db.force_insert_event_error = None;
+}
+
 fn exec_sql(
     db_arc: &Arc<Mutex<MockDb>>,
     locks: &(Mutex<LockTable>, Condvar),
@@ -389,18 +430,7 @@ fn exec_sql(
     db.queries.push(norm.clone());
 
     if norm == "ROLLBACK" {
-        assert!(tx.active, "mock rollback outside transaction");
-        tx.active = false;
-        tx.rr_snapshot = None;
-        if let Some(snap) = tx.rollback_base.take() {
-            let queries = std::mem::take(&mut db.queries);
-            *db = snap;
-            db.queries = queries;
-        }
-        db.force_empty_returning = false;
-        db.force_zero_cooldown_insert = false;
-        db.force_next_error = None;
-        db.force_insert_event_error = None;
+        rollback_mock_tx(&mut db, tx);
         drop(db);
         release_conn_locks(locks, conn_id);
         return Ok((vec![], "ROLLBACK".into()));
@@ -419,6 +449,7 @@ fn exec_sql(
         tx.active = false;
         tx.rr_snapshot = None;
         tx.rollback_base = None;
+        db.committed_base = None;
         drop(db);
         release_conn_locks(locks, conn_id);
         return Ok((vec![], "COMMIT".into()));
@@ -433,8 +464,13 @@ fn exec_sql(
         ));
     }
     if norm == "SELECT pg_advisory_xact_lock($1::bigint)" {
-        if tx.active && tx.repeatable_read && tx.rr_snapshot.is_none() {
-            tx.rr_snapshot = Some(db.clone());
+        if tx.repeatable_read && tx.rr_snapshot.is_none() {
+            let committed = db
+                .committed_base
+                .as_deref()
+                .cloned()
+                .unwrap_or_else(|| db.clone());
+            tx.rr_snapshot = Some(committed);
         }
         let key = pi64(params, 0);
         drop(db);
@@ -443,7 +479,10 @@ fn exec_sql(
     }
     let is_read_only = norm.starts_with("SELECT ") && !norm.contains("FOR UPDATE");
     if tx.active && !is_read_only && tx.rollback_base.is_none() {
-        tx.rollback_base = Some(db.clone());
+        let mut snap = db.clone();
+        snap.committed_base = None;
+        tx.rollback_base = Some(snap.clone());
+        db.committed_base = Some(Box::new(snap));
     }
     if norm.starts_with("CREATE INDEX") {
         let missing_priority = norm.contains("brokkr_queue_entries")
@@ -459,13 +498,12 @@ fn exec_sql(
         drop_mock_index(&mut db, &norm);
         return Ok((vec![], "DROP INDEX".into()));
     }
-    if norm.starts_with("CREATE TABLE") {
-        if let Some(table_name) = norm
-            .strip_prefix("CREATE TABLE IF NOT EXISTS ")
-            .and_then(|rest| rest.split_whitespace().next())
-        {
-            db.created_tables.insert(table_name.to_string());
-        }
+    if let Some(rest) = norm.strip_prefix("CREATE TABLE IF NOT EXISTS ") {
+        let table_name = rest
+            .split_whitespace()
+            .next()
+            .expect("CREATE TABLE names a table");
+        db.created_tables.insert(table_name.to_string());
         return Ok((vec![], "CREATE TABLE".into()));
     }
     if norm.starts_with("LOCK TABLE ") {

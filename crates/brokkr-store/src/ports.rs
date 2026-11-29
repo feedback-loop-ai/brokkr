@@ -52,8 +52,9 @@ pub use fs_log::FsEventLog;
 pub use journal::{Journal, NewEvent};
 #[doc(hidden)]
 pub use projection_ops::{
-    missing_manifest_feature, rebuild_run_header, reconcile_projection_batch, sort_verified_runs,
-    validate_projection_apply, ProjectionBatchOps, ProjectionPlan, StoredProjectionRun,
+    evaluate_projection_parity, missing_manifest_feature, rebuild_run_header,
+    reconcile_projection_batch, sort_verified_runs, validate_projection_apply, ProjectionBatchOps,
+    ProjectionParity, ProjectionPlan, StoredProjectionEvent, StoredProjectionRun,
 };
 pub use sqlite::SqlitePorts;
 pub use sqlite_coordination::SqliteCoordinationStore;
