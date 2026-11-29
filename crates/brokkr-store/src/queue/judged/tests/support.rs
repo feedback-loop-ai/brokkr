@@ -92,8 +92,10 @@ pub(in crate::queue) fn append_cooling_with_retry(
 pub(in crate::queue) fn default_probe_hold(deadline: OffsetDateTime) -> ProbeHold<'static> {
     ProbeHold {
         run_id: "run-a",
+        effect_id: "eff",
         attempt_id: "att-1",
         site: "",
+        rounds: 1,
         provider: "claude",
         route: "first",
         deadline,

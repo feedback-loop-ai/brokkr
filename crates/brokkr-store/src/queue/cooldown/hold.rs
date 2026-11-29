@@ -16,22 +16,32 @@ use time::OffsetDateTime;
 
 use super::{aggregate, time_of, Cooldown, LAST_SECOND};
 use crate::queue::judged::Backend;
+use crate::queue::lift::{answer_probe_in, start_probe_in};
 use crate::queue::storage::{cool_downs_stored, cool_downs_writable, Stored};
 use crate::queue::{QueueRefusal, UnsettledHold, UnwrittenHold};
-use crate::{chain, patiently, CooldownAppend, Landed, Store, StoreError};
+use crate::{
+    chain, patiently, CooldownAppend, Landed, ProbeAnswerId, ProbeStart, ProbeStartId, Store,
+    StoreError,
+};
 
-/// The hold one probe takes on its route before it is dispatched: the run
-/// and site it probes for, the probe's own attempt, the provider and route
-/// it asks, and the deadline its own spawn runs under.
+/// The hold one probe takes on its route before it is dispatched: the run,
+/// waiting effect, site and round it probes for, the probe's own attempt,
+/// the provider and route it asks, and the deadline its own spawn runs under.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeHold<'a> {
     pub run_id: &'a str,
+    /// The waiting effect this probe asks for (decision 0106 ruling 3,
+    /// slice 0106c2), recorded on its `provider_lift_probes` `'start'` row.
+    pub effect_id: &'a str,
     /// The probe's own attempt: the driver instance that holds the route,
     /// so a later drive of the same run never ends or adopts an earlier
     /// instance's hold (fix round 0106b1r12, S3).
     pub attempt_id: &'a str,
     /// The invocation-site tag, `''` for an inline seat.
     pub site: &'a str,
+    /// The wait's round (`ProviderWait::rounds`), recorded on the probe's
+    /// `'start'` row (decision 0106 ruling 3, slice 0106c2).
+    pub rounds: u64,
     pub provider: &'a str,
     pub route: &'a str,
     /// The probe's deadline, which the hold's row shows as its end, kept
@@ -40,10 +50,20 @@ pub struct ProbeHold<'a> {
     pub deadline: OffsetDateTime,
 }
 
-/// A written hold, by its row: what the probe's answer, or its renewed
-/// round, ends.
+/// A written hold, by its row: what a renewed round or an unanswered end
+/// closes.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProbeHoldId(i64);
+
+/// A written probe hold and its `provider_lift_probes` `'start'` row,
+/// committed in one `Immediate` transaction (decision 0106 ruling 3,
+/// slice 0106c2). An answered probe ends both together through
+/// [`Store::answer_probe_hold`]; every other end passes only `hold`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HeldProbe {
+    pub hold: ProbeHoldId,
+    pub start: ProbeStartId,
+}
 
 /// The first whole second strictly after `deadline`, never before it (fix
 /// round 0106b1r6, D1). `None` where that second is past [`LAST_SECOND`]:
@@ -184,6 +204,57 @@ fn unsettled(conn: &Connection, run_id: &str, attempts: &[String]) -> Result<(),
     Ok(())
 }
 
+/// Write `hold`'s `probe_holds` row and its `provider_lift_probes` `'start'`
+/// row inside `hold_probe`'s `Immediate` transaction (decision 0106 ruling 3,
+/// slice 0106c2): both commit together, or a refusal rolls the hold back.
+fn insert_hold_and_start(
+    tx: &Connection,
+    hold: &ProbeHold<'_>,
+    now: OffsetDateTime,
+    ends: i64,
+    unwritten: &impl Fn() -> UnwrittenHold,
+) -> Result<HeldProbe, StoreError> {
+    // The hold's id is the row this INSERT returns, never the
+    // connection's last rowid, which an ignored insert leaves at an
+    // earlier row's (fix round 0106b1r6, D2).
+    let written = tx
+        .query_row(
+            "INSERT INTO probe_holds
+                (run_id, attempt_id, site, provider, route, recorded_at, deadline_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             RETURNING seq",
+            params![
+                hold.run_id,
+                hold.attempt_id,
+                hold.site,
+                hold.provider,
+                hold.route,
+                now.unix_timestamp(),
+                ends,
+            ],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(seq) = written else {
+        return Err(QueueRefusal::ProbeHoldUnwritten(Box::new(unwritten())).into());
+    };
+    let start = ProbeStart {
+        probe: hold.attempt_id,
+        lift: None,
+        run_id: hold.run_id,
+        effect_id: hold.effect_id,
+        site: hold.site,
+        rounds: hold.rounds,
+        provider: hold.provider,
+        route: hold.route,
+    };
+    let started = start_probe_in(tx, &start, now)?;
+    Ok(HeldProbe {
+        hold: ProbeHoldId(seq),
+        start: started.id,
+    })
+}
+
 impl Store {
     /// Write `hold` at `now`, before its probe is reserved, in its own
     /// `Immediate` transaction: the id is the evidence of the write, and
@@ -203,7 +274,7 @@ impl Store {
         &mut self,
         hold: &ProbeHold<'_>,
         now: OffsetDateTime,
-    ) -> Result<ProbeHoldId, StoreError> {
+    ) -> Result<HeldProbe, StoreError> {
         let unwritten = || UnwrittenHold {
             run_id: hold.run_id.to_string(),
             provider: hold.provider.to_string(),
@@ -236,32 +307,9 @@ impl Store {
             {
                 return Err(QueueRefusal::ProbeHoldContended(Box::new(unwritten())).into());
             }
-            // The hold's id is the row this INSERT returns, never the
-            // connection's last rowid, which an ignored insert leaves at an
-            // earlier row's (fix round 0106b1r6, D2).
-            let written = tx
-                .query_row(
-                    "INSERT INTO probe_holds
-                        (run_id, attempt_id, site, provider, route, recorded_at, deadline_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-                     RETURNING seq",
-                    params![
-                        hold.run_id,
-                        hold.attempt_id,
-                        hold.site,
-                        hold.provider,
-                        hold.route,
-                        now.unix_timestamp(),
-                        ends,
-                    ],
-                    |row| row.get(0),
-                )
-                .optional()?;
-            let Some(seq) = written else {
-                return Err(QueueRefusal::ProbeHoldUnwritten(Box::new(unwritten())).into());
-            };
+            let held = insert_hold_and_start(&tx, hold, now, ends, &unwritten)?;
             tx.commit()?;
-            Ok(ProbeHoldId(seq))
+            Ok(held)
         })
     }
 
@@ -344,12 +392,34 @@ impl Store {
         })
     }
 
-    /// End the hold `id` at `now`: the probe answered, so its route opens
-    /// at once. Only the hold the probe wrote is touched, and `None`, a
-    /// probe on a queue that took no hold, touches none. The end and its
-    /// check are one `Immediate` transaction: a hold the update left
-    /// standing refuses ([`QueueRefusal::ProbeHoldUnended`]) and stands
-    /// (fix round 0106b1r13, M2).
+    /// End `held`'s probe hold and record its `'answer'` row at `now` in one
+    /// `Immediate` transaction (decision 0106 ruling 3, slice 0106c2): both
+    /// commit together or neither does. A refused answer leaves the hold
+    /// standing, and a hold the table left standing refuses
+    /// ([`QueueRefusal::ProbeHoldUnended`]) and rolls the answer back with it.
+    pub fn answer_probe_hold(
+        &mut self,
+        held: HeldProbe,
+        now: OffsetDateTime,
+    ) -> Result<ProbeAnswerId, StoreError> {
+        patiently("answer_probe_hold", self.patience, &self.path, || {
+            let tx = self
+                .conn
+                .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
+            let answer = answer_probe_in(&tx, held.start, now)?;
+            ended(&tx, Some(held.hold), now.unix_timestamp())?;
+            tx.commit()?;
+            Ok(answer)
+        })
+    }
+
+    /// End the hold `id` at `now` without writing an answer: used for every
+    /// unanswered probe end whose process tree is settled. Only the hold the
+    /// probe wrote is touched, and `None`, a probe on a queue that took no
+    /// hold, touches none. The end and its check are one `Immediate`
+    /// transaction: a hold the update left standing refuses
+    /// ([`QueueRefusal::ProbeHoldUnended`]) and stands (fix round
+    /// 0106b1r13, M2).
     pub fn end_probe_hold(
         &mut self,
         id: Option<ProbeHoldId>,
