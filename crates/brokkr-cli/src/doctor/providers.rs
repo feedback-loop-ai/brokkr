@@ -5,7 +5,7 @@
 use brokkr_runtime::agents::Adapter;
 use brokkr_runtime::{Availability, Presence};
 
-use super::{CompositeProbe, Observed, Report};
+use super::{safe, CompositeProbe, Observed, Report};
 use crate::render::Safe;
 
 /// Probe one provider and report its line: its version where the probe
@@ -18,11 +18,7 @@ pub(super) fn probe_provider(
     probe: fn(&str) -> Option<String>,
     composite: CompositeProbe,
 ) {
-    let models: Vec<&str> = adapter.models.keys().map(String::as_str).collect();
-    let serves = match models.is_empty() {
-        true => "serves no abstract model yet".to_string(),
-        false => format!("serves {}", models.join(", ")),
-    };
+    let serves = serves(adapter);
     // DSH resolves its own executable through the adapter seam, so
     // its version and its composite describe one installation; every
     // other provider keeps the declared name and the bare probe.
@@ -68,6 +64,45 @@ pub(super) fn probe_provider(
         None => {
             availability.record(&adapter.provider, Presence::Unavailable);
             report_not_found(report, adapter, observed, &serves);
+        }
+    }
+}
+
+/// What a provider serves: each alias with the model id it resolves to
+/// (#1204). The id is adapter-file text bound for a terminal, so it goes
+/// through `Safe` as the binary name does; parentheses, because the agent
+/// line's " → " already means its fallback chain.
+fn serves(adapter: &Adapter) -> String {
+    let models: Vec<String> = adapter
+        .models
+        .iter()
+        .map(|(alias, id)| format!("{alias} ({})", safe(id)))
+        .collect();
+    match models.is_empty() {
+        true => "serves no abstract model yet".to_string(),
+        false => format!("serves {}", models.join(", ")),
+    }
+}
+
+/// One `info` line per alias the adapter maps to a different id than
+/// this release's `init` writes for it (#1204): pinning an older model
+/// can be deliberate, so it is information, and doctor never edits the
+/// file (decision 0012). A provider `init` does not scaffold, or an alias
+/// its scaffold does not define, has nothing to compare with.
+pub(super) fn report_scaffold_drift(report: &mut Report, adapter: &Adapter) {
+    let Some(scaffold) = crate::init::scaffold_models(&adapter.provider) else {
+        return;
+    };
+    for (alias, id) in &adapter.models {
+        if let Some(written) = scaffold.get(alias).filter(|written| *written != id) {
+            report.info(
+                &adapter.provider,
+                format!(
+                    "{alias} maps to {}; this release's init writes {}",
+                    safe(id),
+                    safe(written)
+                ),
+            );
         }
     }
 }
