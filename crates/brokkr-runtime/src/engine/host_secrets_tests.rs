@@ -687,7 +687,8 @@ fn launch_refuses_unplaced_host_when_consulted_and_uses_workspace_when_present()
     assert!(
         matches!(
             err,
-            LaunchError::SecretsStore(SecretsStoreError::HostUnplaced(HostError::Unplaced))
+            LaunchError::SecretsStore(SecretsStoreError::HostUnplaced(ref inner))
+                if matches!(**inner, HostError::Unplaced)
         ),
         "unexpected error: {err:?}"
     );

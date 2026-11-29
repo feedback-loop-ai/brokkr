@@ -60,7 +60,13 @@ pub enum SecretsStoreError {
     /// Consulting the host store failed because the host configuration
     /// directory could not be placed (#1461 M3).
     #[error(transparent)]
-    HostUnplaced(#[from] crate::admission::HostError),
+    HostUnplaced(Box<crate::admission::HostError>),
+}
+
+impl From<crate::admission::HostError> for SecretsStoreError {
+    fn from(error: crate::admission::HostError) -> Self {
+        Self::HostUnplaced(Box::new(error))
+    }
 }
 
 /// Why the secrets store a run or verb uses was chosen (decision 0012
