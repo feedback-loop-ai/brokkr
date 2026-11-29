@@ -980,7 +980,7 @@ fn malformed_cooldown_candidates_and_schema_drift_refuse_pass_and_claim() {
 }
 
 /// C (UTF-8 MEDIUM): `CAST(X'FF' AS TEXT)` in a start token and in cool-down
-/// site/reason — with CHECKs and foreign keys ON — refuses both the pass and
+/// site/reason — with CHECK clauses and foreign keys ON — refuses both the pass and
 /// the claim by name and never panics.
 #[test]
 fn invalid_utf8_start_and_cooldown_refuse_pass_and_claim_without_panicking() {

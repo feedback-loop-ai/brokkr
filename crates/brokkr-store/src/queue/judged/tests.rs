@@ -942,7 +942,7 @@ fn v8_probe_ddl_checks_refuse_each_single_row_violation() {
 }
 
 /// C (UTF-8 MEDIUM): `CAST(X'FF' AS TEXT)` in a start token, grant operator,
-/// cool-down site, and cool-down reason — each planted with CHECKs and foreign
+/// cool-down site, and cool-down reason — each planted with CHECK clauses and foreign
 /// keys ON — refuses by typed name with its `seq` and never panics.
 #[test]
 fn invalid_utf8_text_refuses_by_name_without_panicking() {
@@ -1020,7 +1020,7 @@ fn invalid_utf8_text_refuses_by_name_without_panicking() {
 }
 
 /// C (UTF-8 MEDIUM, cool-downs): `CAST(X'FF' AS TEXT)` in cool-down `site`
-/// and `reason` (with CHECKs and FKs ON) refuses `CooldownRow` without panicking.
+/// and `reason` (with CHECK clauses and FKs ON) refuses `CooldownRow` without panicking.
 #[test]
 fn invalid_utf8_cooldown_site_and_reason_refuse_without_panicking() {
     // 3 & 4. Cool-down site and cool-down reason = CAST(X'FF' AS TEXT)
@@ -1146,7 +1146,7 @@ fn answer_probe_decodes_target_start_through_shared_decoder() {
 /// so invalid-UTF8 or BLOB `effect_id` rows refuse by name instead of returning empty.
 #[test]
 fn unconsumed_lifts_decodes_all_grants_before_filtering() {
-    // Invalid UTF-8 TEXT passes v8 CHECKs and FKs; decoding all grants refuses by name.
+    // Invalid UTF-8 TEXT passes v8 CHECK clauses and FKs; decoding all grants refuses by name.
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(&dir.path().join("utf8.db")).unwrap();
     planted_run(&store, "run-a");
