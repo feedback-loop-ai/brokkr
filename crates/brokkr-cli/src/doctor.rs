@@ -43,6 +43,10 @@ impl Report {
     fn warn(&mut self, what: &str, detail: String) {
         self.lines.push(format!("warn     {what}: {detail}"));
     }
+    /// Information only: it leaves `healthy` as it is (#1204).
+    fn info(&mut self, what: &str, detail: String) {
+        self.lines.push(format!("info     {what}: {detail}"));
+    }
     fn missing(&mut self, what: &str, detail: String) {
         self.healthy = false;
         self.lines.push(format!("MISSING  {what}: {detail}"));
@@ -405,6 +409,7 @@ fn probe_providers(
     };
     for adapter in adapters.providers() {
         providers::probe_provider(report, &mut availability, adapter, probe, composite);
+        providers::report_scaffold_drift(report, adapter);
     }
     availability
 }
@@ -544,15 +549,26 @@ fn report_agents(
     };
     for agent in library.agents() {
         match resolve_agent(&library, &adapters, availability, &agent.name) {
-            Ok(resolution) => report.ok(
-                &format!("agent {}", agent.name),
-                format!(
-                    "would run {} via {} here (chain {})",
-                    resolution.candidates[0].model,
-                    resolution.candidates[0].provider,
-                    agent.models.join(" → ")
-                ),
-            ),
+            Ok(resolution) => {
+                let chosen = &resolution.candidates[0];
+                // The id is the chosen provider's adapter-file text (#1204).
+                // Resolution picks a provider only where its adapter maps
+                // the model (`Adapters::serving`), so the lookup holds.
+                let id = adapters
+                    .adapter(&chosen.provider)
+                    .and_then(|adapter| adapter.models.get(&chosen.model))
+                    .map(|id| safe(id))
+                    .expect("resolution chose an adapter that maps the model");
+                report.ok(
+                    &format!("agent {}", agent.name),
+                    format!(
+                        "would run {} ({id}) via {} here (chain {})",
+                        chosen.model,
+                        chosen.provider,
+                        agent.models.join(" → ")
+                    ),
+                );
+            }
             Err(error) => report.warn(&format!("agent {}", agent.name), error.to_string()),
         }
     }
@@ -1031,5 +1047,7 @@ fn doctor_observed(
 mod capability_tests;
 #[cfg(test)]
 mod hermetic_tests;
+#[cfg(test)]
+mod model_id_tests;
 #[cfg(test)]
 mod tests;

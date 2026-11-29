@@ -463,7 +463,9 @@ fn discovery_finds_the_folder_from_a_subdirectory() {
             state.join("forge.db").display()
         ),
         // The folder's own office, hired from its agents (U9b1).
-        "ok       agent folder-office: would run folder-office via folder-fake here".to_string(),
+        "ok       agent folder-office: would run folder-office (folder-fake/folder-office) via \
+         folder-fake here"
+            .to_string(),
         "credential 'SPARK_API_KEY' is satisfied from the process environment — an ambient \
          value is journaled nowhere and moves no digest (decision 0036 ruling 5); no seat of \
          the inspected bundle binds it"

@@ -1169,7 +1169,10 @@ fn doctor_reports_providers_and_models_read_from_the_adapter_files() {
     assert!(rendered.contains("BROKKR_LANETALLY_BIN"), "{rendered}");
     // The declared models are read from the file, not from a list here.
     assert!(
-        rendered.contains("serves fable, haiku, opus, sonnet"),
+        rendered.contains(
+            "serves fable (claude-fable-5-2), haiku (claude-haiku-4-5-20251001), \
+             opus (claude-opus-5-5), sonnet (claude-sonnet-5-5)"
+        ),
         "{rendered}"
     );
     assert!(
@@ -1204,7 +1207,9 @@ fn doctor_says_which_model_each_agent_would_run_here() {
     let dir = tempfile::tempdir().unwrap();
     let rendered = shipped(dir.path(), always_present).render();
     assert!(
-        rendered.contains("ok       agent chief-architect: would run fable via claude here"),
+        rendered.contains(
+            "ok       agent chief-architect: would run fable (claude-fable-5-2) via claude here"
+        ),
         "{rendered}"
     );
     assert!(rendered.contains("chain fable → opus"), "{rendered}");
