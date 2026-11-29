@@ -654,6 +654,7 @@ fn unreadable_workspace_parent_refuses_at_launch_and_never_binds_host() {
     write_store(&ws, "API_KEY", FAKE_VALUE);
     let ws_parent = ws.parent().unwrap();
     std::fs::set_permissions(ws_parent, std::fs::Permissions::from_mode(0o000)).unwrap();
+    crate::places::places_tests::assert_mode_000_refuses_process(ws_parent, &ws);
 
     let result = start_with_host(
         h.launch_request(None),

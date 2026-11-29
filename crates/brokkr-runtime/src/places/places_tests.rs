@@ -770,6 +770,7 @@ fn resolve_secrets_store_refuses_probe_errors_dangling_links_and_non_regular_fil
     let ws_shut = shut_dir.join("secrets.env");
     std::fs::write(&ws_shut, "KEY=ws\n").unwrap();
     std::fs::set_permissions(&shut_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert_mode_000_refuses_process(&shut_dir, &ws_shut);
     let eacces = resolve_secrets_store(None, ws_shut.clone(), Ok(host.clone()));
     std::fs::set_permissions(&shut_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     let eacces_err = eacces.unwrap_err();
@@ -945,11 +946,7 @@ fn classify_store_entry_covers_every_arm_including_failed_read_link() {
 
     // 2. Non-symlink regular file -> Ok(Some(meta))
     let regular = dir.path().join("regular.env");
-    std::fs::write(
-        &regular, "K=v
-",
-    )
-    .unwrap();
+    std::fs::write(&regular, "K=v\n").unwrap();
     let meta = classify_store_entry(&regular).unwrap().expect("some meta");
     assert!(meta.file_type().is_file());
 
@@ -957,20 +954,11 @@ fn classify_store_entry_covers_every_arm_including_failed_read_link() {
     let shut = dir.path().join("shut");
     std::fs::create_dir(&shut).unwrap();
     let blocked = shut.join("secrets.env");
-    std::fs::write(
-        &blocked, "K=v
-",
-    )
-    .unwrap();
+    std::fs::write(&blocked, "K=v\n").unwrap();
     std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let premise = std::fs::symlink_metadata(&blocked);
+    assert_mode_000_refuses_process(&shut, &blocked);
     let probe_err = classify_store_entry(&blocked);
     std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(
-        matches!(&premise, Err(err) if err.kind() == ErrorKind::PermissionDenied),
-        "planted mode-000 directory '{}' did not refuse this process ({premise:?});          refusing to pass untested (are tests running as root?)",
-        shut.display()
-    );
     assert!(
         matches!(
             probe_err,
@@ -1035,4 +1023,34 @@ fn classify_store_entry_covers_every_arm_including_failed_read_link() {
         ),
         "unexpected error for symlink loop: {loop_err:?}"
     );
+}
+
+/// Assert that a planted mode-000 directory `dir` actually refuses traversal to
+/// `child` in this process (#1461 I2). Restores `0o700` before panicking if the
+/// premise does not hold (for example, when tests run as root with
+/// `CAP_DAC_OVERRIDE`) so the suite fails loudly rather than passing untested.
+pub(crate) fn assert_mode_000_refuses_process(dir: &Path, child: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let check = std::fs::symlink_metadata(child);
+    if !matches!(&check, Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied) {
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        panic!(
+            "planted mode-000 directory '{}' did not refuse this process when probing '{}' \
+             ({check:?}); refusing to pass untested (tests may be running as root)",
+            dir.display(),
+            child.display()
+        );
+    }
+}
+
+/// #1461 I2: `assert_mode_000_refuses_process` panics loudly naming root when
+/// the directory does not refuse traversal.
+#[test]
+#[should_panic(expected = "running as root")]
+fn mode_000_premise_check_panics_loudly_when_directory_is_readable() {
+    let dir = tempfile::tempdir().unwrap();
+    let child = dir.path().join("secrets.env");
+    std::fs::write(&child, "K=v\n").unwrap();
+    assert_mode_000_refuses_process(dir.path(), &child);
 }
