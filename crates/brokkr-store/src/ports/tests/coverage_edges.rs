@@ -217,15 +217,18 @@ fn coverage_edges_coordination_and_cooldowns() {
              INSERT INTO meta (key, value) VALUES ('queue_schema', '1');",
         )
         .unwrap();
-    let coord_witness = SqliteCoordinationStore::open(dir.path().join("coord-witness.db")).unwrap();
+    let coord_v1_path = dir.path().join("coord-v1.db");
+    let coord_v1 = SqliteCoordinationStore::open(&coord_v1_path).unwrap();
+    Connection::open(&coord_v1_path)
+        .unwrap()
+        .execute("UPDATE meta SET value = '1' WHERE key = 'queue_schema'", [])
+        .unwrap();
     let now = time::OffsetDateTime::now_utc();
-    assert!(crate::queue::cooldowns_in_force_conn(
-        &v1_conn,
-        now,
-        crate::queue::Backend::for_coordination(&coord_witness),
-    )
-    .unwrap()
-    .is_empty());
+    assert!(
+        crate::queue::cooldowns_in_force_coordination(&coord_v1, now)
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(
         crate::queue::insert_cooldowns_idempotent(&v1_conn, "r1", 1, "2026-11-26T00:00:00Z", &[])
             .unwrap(),
