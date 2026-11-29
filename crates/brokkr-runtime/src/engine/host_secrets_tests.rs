@@ -720,12 +720,14 @@ fn non_utf8_store_path_refuses_at_start_before_pinning() {
 /// error naming the run and the field, rather than being treated as legacy.
 #[test]
 fn malformed_secrets_store_pin_refuses_with_typed_invalid_record() {
-    use crate::launch::SecretsPinError;
+    use crate::launch::{JsonKind, SecretsPinError};
 
     for (bad_value, expected_kind) in [
-        (json!(42), "number"),
-        (json!(["/a"]), "array"),
-        (json!({"path": "/a"}), "object"),
+        (json!(null), JsonKind::Null),
+        (json!(true), JsonKind::Bool),
+        (json!(42), JsonKind::Number),
+        (json!(["/a"]), JsonKind::Array),
+        (json!({"path": "/a"}), JsonKind::Object),
     ] {
         let h = Harness::new(&["API_KEY"]);
         let ws = h.workspace_store();
@@ -779,7 +781,9 @@ fn malformed_secrets_store_pin_refuses_with_typed_invalid_record() {
         );
         let msg = err.to_string();
         assert!(
-            msg.contains(&run_id) && msg.contains("secrets_store") && msg.contains(expected_kind),
+            msg.contains(&run_id)
+                && msg.contains("secrets_store")
+                && msg.contains(&expected_kind.to_string()),
             "{msg}"
         );
     }
@@ -865,7 +869,7 @@ fn secrets_pin_error_display_text_is_whole() {
     let invalid = SecretsPinError::InvalidRecord {
         run_id: "run-42".into(),
         field: "secrets_store",
-        found: "array",
+        found: crate::launch::JsonKind::Array,
     };
     assert_eq!(
         invalid.to_string(),
