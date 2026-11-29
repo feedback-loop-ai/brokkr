@@ -193,12 +193,17 @@ fn a_boxed_spawn_makes_its_store_before_launch_or_refuses() {
 /// never built and nothing is made.
 #[test]
 fn a_store_whose_folder_cannot_be_resolved_refuses_every_spawn() {
+    #[derive(Clone, Copy)]
+    enum ExpectedRefusal {
+        Unresolvable,
+        Probe,
+    }
     let cases = [
-        ("missing", NotFound),
-        ("file", NotADirectory),
-        ("shut", PermissionDenied),
+        ("missing", NotFound, ExpectedRefusal::Unresolvable),
+        ("file", NotADirectory, ExpectedRefusal::Probe),
+        ("shut", PermissionDenied, ExpectedRefusal::Probe),
     ];
-    for (folder, kind) in cases {
+    for (folder, kind, expected) in cases {
         let dir = tempfile::tempdir().unwrap();
         let base = dir.path().canonicalize().unwrap();
         let command = exec_seat("true");
@@ -216,16 +221,29 @@ fn a_store_whose_folder_cannot_be_resolved_refuses_every_spawn() {
         let launch_err = try_launch_boxed(&base, &command, &[], Some(direct.clone()))
             .err()
             .expect("launch must refuse an unresolvable store folder");
-        assert!(
-            matches!(
-                &launch_err,
+        match (expected, &launch_err) {
+            (
+                ExpectedRefusal::Unresolvable,
                 crate::launch::LaunchError::SecretsStore(
-                    crate::places::SecretsStoreError::Unresolvable { path, kind: k, .. }
-                    | crate::places::SecretsStoreError::Probe { path, kind: k, .. }
-                ) if *path == direct && *k == kind
-            ),
-            "unexpected launch refusal for {folder}: {launch_err:?}"
-        );
+                    crate::places::SecretsStoreError::Unresolvable { path, kind: k, .. },
+                ),
+            )
+            | (
+                ExpectedRefusal::Probe,
+                crate::launch::LaunchError::SecretsStore(crate::places::SecretsStoreError::Probe {
+                    path,
+                    kind: k,
+                    ..
+                }),
+            ) => {
+                assert_eq!(
+                    *path, direct,
+                    "unexpected path for {folder}: {launch_err:?}"
+                );
+                assert_eq!(*k, kind, "unexpected kind for {folder}: {launch_err:?}");
+            }
+            _ => panic!("unexpected launch refusal for {folder}: {launch_err:?}"),
+        }
 
         // A store launched through a valid route whose target later becomes
         // unresolvable refuses every spawn, boxed or unboxed, with its cause.
