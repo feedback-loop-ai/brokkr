@@ -852,7 +852,7 @@ fn unplaced_host_refuses_when_consulted_and_skips_for_workspace_or_flag() {
         let err =
             resolve_secrets_store(None, workspace.clone(), host_secrets(xdg, home)).unwrap_err();
         assert!(
-            matches!(err, SecretsStoreError::HostUnplaced(HostError::Unplaced)),
+            matches!(&err, SecretsStoreError::HostUnplaced(inner) if matches!(**inner, HostError::Unplaced)),
             "unexpected error: {err:?}"
         );
     }
