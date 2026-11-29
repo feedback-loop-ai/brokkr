@@ -1080,17 +1080,16 @@ fn fs_event_log_contended_writers_barrier_head_moved_stress() {
     assert_eq!(index.rebuild_from(log.as_ref()).unwrap(), shared_len as u64);
 }
 
+// Linux only because APFS refuses such a name before anything under test runs.
+#[cfg(target_os = "linux")]
 #[test]
-fn fs_event_log_cleanup_on_populate_error_and_fs_edge_cases() {
+fn fs_event_log_list_run_ids_refuses_non_utf8_directory_name() {
     use std::ffi::OsStr;
     use std::os::unix::ffi::OsStrExt;
 
     let dir = tempdir().unwrap();
-    let root = dir.path().join("runs");
-    let log = FsEventLog::open(&root).unwrap();
-
-    // Non-UTF-8 directory name inside root fails closed in list_run_ids with NonUtf8RunDir.
-    let bad_utf8 = root.join(OsStr::from_bytes(b"bad\xffutf8"));
+    let log = FsEventLog::open(dir.path()).unwrap();
+    let bad_utf8 = log.root().join(OsStr::from_bytes(b"bad\xffutf8"));
     fs::create_dir(&bad_utf8).unwrap();
     assert!(matches!(
         log.list_run_ids(),
@@ -1098,6 +1097,13 @@ fn fs_event_log_cleanup_on_populate_error_and_fs_edge_cases() {
             if journal == &bad_utf8
     ));
     fs::remove_dir(&bad_utf8).unwrap();
+}
+
+#[test]
+fn fs_event_log_cleanup_on_populate_error_and_fs_edge_cases() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("runs");
+    fs::create_dir(&root).unwrap();
 
     // Atomic cleanup: if populate fails after create_dir, staging dir is removed cleanly.
     let err = crate::ports::fs_log::create_run_dir_atomic_with(
