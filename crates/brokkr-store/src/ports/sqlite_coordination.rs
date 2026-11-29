@@ -194,7 +194,11 @@ impl CoordinationStore for SqliteCoordinationStore {
     fn active_cooldowns(&self, now: &str) -> Result<Vec<Cooldown>, StoreError> {
         let parsed = parse_clock(now)?;
         patiently("cooldowns_in_force", self.patience, &self.path, || {
-            queue::cooldowns_in_force_conn(&self.conn, parsed)
+            queue::cooldowns_in_force_conn(
+                &self.conn,
+                parsed,
+                queue::Backend::for_coordination(self),
+            )
         })
     }
 }

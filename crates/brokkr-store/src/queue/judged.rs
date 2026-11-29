@@ -29,14 +29,19 @@ use rusqlite::types::ValueRef;
 use rusqlite::{Connection, OptionalExtension, Row};
 use time::OffsetDateTime;
 
+mod backend;
 mod checks;
+pub(crate) use backend::Backend;
+use backend::BackendKind;
 use checks::{
     COOLDOWN_CHECKS_V4, COOLDOWN_CHECKS_V7, COOLDOWN_NOT_NULLS, LIFT_CHECKS, LIFT_NOT_NULLS,
     PROBE_CHECKS, PROBE_NOT_NULLS,
 };
 
 use super::cooldown::{Cooldown, ROWS};
-use super::lift::{LIFT_PROBE_TABLE, LIFT_TABLE, MIGRATION_QUEUE_V8};
+use super::lift::{
+    apply_cutoffs, decode_probe_cutoffs, LIFT_PROBE_TABLE, LIFT_TABLE, MIGRATION_QUEUE_V8,
+};
 use super::refusal::{
     ForeignKeyParent, NotNullColumn, QueueRefusal, QueueSchemaDrift, SchemaCheck, SchemaDriftKind,
     SchemaObjectKind, TableConstraint, TableConstraintViolation,
@@ -62,6 +67,10 @@ struct CanonicalSchemas {
     cooldown_v4_constraints: Vec<TableConstraint>,
     cooldown_v7_sql: String,
     cooldown_v7_constraints: Vec<TableConstraint>,
+    cooldown_coord_v4_sql: String,
+    cooldown_coord_v4_constraints: Vec<TableConstraint>,
+    cooldown_coord_v7_sql: String,
+    cooldown_coord_v7_constraints: Vec<TableConstraint>,
     cooldown_max_seq_v7_sql: String,
     probes_v8_sql: String,
     pinpoint_lifts_sql: String,
@@ -93,8 +102,12 @@ fn build_canonical() -> CanonicalSchemas {
         read_table_objects(&conn, LIFT_TABLE).expect("canonical v8 lift schema reads from memory");
     let probes_v8 = read_table_objects(&conn, LIFT_PROBE_TABLE)
         .expect("canonical v8 probe schema reads from memory");
-    let (v4_case, cooldown_v4_constraints) = build_cooldown_case(false);
-    let (v7_case, cooldown_v7_constraints) = build_cooldown_case(true);
+    let (v4_case, cooldown_v4_constraints) = build_cooldown_case(Stored::V4, BackendKind::Journal);
+    let (v7_case, cooldown_v7_constraints) = build_cooldown_case(Stored::V7, BackendKind::Journal);
+    let (coord_v4_case, cooldown_coord_v4_constraints) =
+        build_cooldown_case(Stored::V4, BackendKind::Coordination);
+    let (coord_v7_case, cooldown_coord_v7_constraints) =
+        build_cooldown_case(Stored::V7, BackendKind::Coordination);
     let (pinpoint_lifts_sql, lifts_constraints) =
         build_pinpoint_sql(LIFT_TABLE, LIFT_NOT_NULLS, LIFT_CHECKS);
     let (pinpoint_probes_sql, probes_constraints) =
@@ -108,6 +121,10 @@ fn build_canonical() -> CanonicalSchemas {
         cooldown_v4_constraints,
         cooldown_v7_sql: build_cooldown_candidates_sql(&v7_case),
         cooldown_v7_constraints,
+        cooldown_coord_v4_sql: build_cooldown_candidates_sql(&coord_v4_case),
+        cooldown_coord_v4_constraints,
+        cooldown_coord_v7_sql: build_cooldown_candidates_sql(&coord_v7_case),
+        cooldown_coord_v7_constraints,
         cooldown_max_seq_v7_sql: build_cooldown_max_seq_sql(&v7_case),
         probes_v8_sql: build_probes_sql(&v7_case),
         pinpoint_lifts_sql,
@@ -117,7 +134,7 @@ fn build_canonical() -> CanonicalSchemas {
     }
 }
 
-fn build_cooldown_case(include_v7: bool) -> (String, Vec<TableConstraint>) {
+fn build_cooldown_case(stored: Stored, kind: BackendKind) -> (String, Vec<TableConstraint>) {
     let mut clauses = Vec::new();
     let mut constraints = Vec::new();
     for &col in COOLDOWN_NOT_NULLS {
@@ -130,26 +147,31 @@ fn build_cooldown_case(include_v7: bool) -> (String, Vec<TableConstraint>) {
         constraints.push(TableConstraint::Check(check));
         clauses.push(format!("WHEN NOT ({expr}) THEN {idx}"));
     }
-    if include_v7 {
+    if holds_v7(stored) {
         for &(check, expr) in COOLDOWN_CHECKS_V7 {
             let idx = constraints.len();
             constraints.push(TableConstraint::Check(check));
             clauses.push(format!("WHEN NOT ({expr}) THEN {idx}"));
         }
     }
-    let runs_idx = constraints.len();
-    constraints.push(TableConstraint::ForeignKey(ForeignKeyParent::Runs));
-    clauses.push(format!(
-        "WHEN NOT EXISTS (SELECT 1 FROM runs AS _r WHERE _r.run_id = provider_cooldowns.run_id) \
-         THEN {runs_idx}"
-    ));
-    let events_idx = constraints.len();
-    constraints.push(TableConstraint::ForeignKey(ForeignKeyParent::Events));
-    clauses.push(format!(
-        "WHEN NOT EXISTS (SELECT 1 FROM events AS _e \
-         WHERE _e.run_id = provider_cooldowns.run_id AND _e.seq = provider_cooldowns.event_seq) \
-         THEN {events_idx}"
-    ));
+    match kind {
+        BackendKind::Journal => {
+            let runs_idx = constraints.len();
+            constraints.push(TableConstraint::ForeignKey(ForeignKeyParent::Runs));
+            clauses.push(format!(
+                "WHEN NOT EXISTS (SELECT 1 FROM runs AS _r WHERE _r.run_id = provider_cooldowns.run_id) \
+                 THEN {runs_idx}"
+            ));
+            let events_idx = constraints.len();
+            constraints.push(TableConstraint::ForeignKey(ForeignKeyParent::Events));
+            clauses.push(format!(
+                "WHEN NOT EXISTS (SELECT 1 FROM events AS _e \
+                 WHERE _e.run_id = provider_cooldowns.run_id AND _e.seq = provider_cooldowns.event_seq) \
+                 THEN {events_idx}"
+            ));
+        }
+        BackendKind::Coordination => {}
+    }
     (
         format!("CASE {} ELSE NULL END", clauses.join(" ")),
         constraints,
@@ -248,16 +270,36 @@ pub(super) fn holds_lifts(stored: Stored) -> bool {
     }
 }
 
-/// The candidate cool-down `SELECT` for `stored`, evaluating `provider_cooldowns`'s
-/// NOT NULL, DDL CHECK, and foreign key constraints on every returned row in
-/// the same statement and snapshot.
-pub(super) fn cooldown_candidates_sql(stored: Stored) -> &'static str {
+/// The candidate cool-down `SELECT` and constraint table for `(stored, backend)`,
+/// evaluating `provider_cooldowns`'s NOT NULL, DDL CHECK, and — on the monolith
+/// journal backend only — foreign key constraints on every returned row in the
+/// same statement and snapshot.
+fn cooldown_candidates_plan(
+    stored: Stored,
+    backend: Backend,
+) -> (&'static str, &'static [TableConstraint]) {
     let schemas = canonical();
-    if holds_v7(stored) {
-        &schemas.cooldown_v7_sql
-    } else {
-        &schemas.cooldown_v4_sql
+    match (backend.kind(), holds_v7(stored)) {
+        (BackendKind::Journal, true) => {
+            (&schemas.cooldown_v7_sql, &schemas.cooldown_v7_constraints)
+        }
+        (BackendKind::Journal, false) => {
+            (&schemas.cooldown_v4_sql, &schemas.cooldown_v4_constraints)
+        }
+        (BackendKind::Coordination, true) => (
+            &schemas.cooldown_coord_v7_sql,
+            &schemas.cooldown_coord_v7_constraints,
+        ),
+        (BackendKind::Coordination, false) => (
+            &schemas.cooldown_coord_v4_sql,
+            &schemas.cooldown_coord_v4_constraints,
+        ),
     }
+}
+
+#[cfg(test)]
+pub(super) fn cooldown_candidates_sql(stored: Stored) -> &'static str {
+    cooldown_candidates_plan(stored, Backend::JOURNAL).0
 }
 
 /// The single `SELECT` that reads `provider_lift_probes` in `seq` order along
@@ -347,20 +389,24 @@ fn read_table_objects(conn: &Connection, table: &str) -> Result<Vec<SchemaObject
 
 fn read_all_judged_objects(
     conn: &Connection,
-    include_lifts: bool,
+    stored: Stored,
+    backend: Backend,
 ) -> Result<BTreeMap<String, Vec<SchemaObject>>, StoreError> {
-    let sql = if include_lifts {
-        "SELECT lower(tbl_name), type, name, sql
-         FROM sqlite_schema
-         WHERE type IN ('table', 'index', 'trigger')
-           AND lower(tbl_name) IN ('provider_cooldowns', 'provider_lifts', 'provider_lift_probes')
-         ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name"
-    } else {
-        "SELECT lower(tbl_name), type, name, sql
-         FROM sqlite_schema
-         WHERE type IN ('table', 'index', 'trigger')
-           AND lower(tbl_name) = 'provider_cooldowns'
-         ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name"
+    let sql = match (backend.kind(), holds_lifts(stored)) {
+        (BackendKind::Journal, true) => {
+            "SELECT lower(tbl_name), type, name, sql
+             FROM sqlite_schema
+             WHERE type IN ('table', 'index', 'trigger')
+               AND lower(tbl_name) IN ('provider_cooldowns', 'provider_lifts', 'provider_lift_probes')
+             ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name"
+        }
+        (BackendKind::Journal, false) | (BackendKind::Coordination, _) => {
+            "SELECT lower(tbl_name), type, name, sql
+             FROM sqlite_schema
+             WHERE type IN ('table', 'index', 'trigger')
+               AND lower(tbl_name) = 'provider_cooldowns'
+             ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name"
+        }
     };
     let mut stmt = conn.prepare(sql)?;
     let rows = stmt.query_map([], |row| {
@@ -427,11 +473,14 @@ fn compare_table_schema(
 
 /// Confirm that `sqlite_schema` holds the exact canonical objects (table,
 /// indexes, and triggers, with canonical SQL text) for every judged table
-/// present at `stored`.
-pub(super) fn judge_schema(conn: &Connection, stored: Stored) -> Result<(), StoreError> {
+/// owned by `(stored, backend)`.
+pub(super) fn judge_schema(
+    conn: &Connection,
+    stored: Stored,
+    backend: Backend,
+) -> Result<(), StoreError> {
     let schemas = canonical();
-    let include_lifts = holds_lifts(stored);
-    let actual = read_all_judged_objects(conn, include_lifts)?;
+    let actual = read_all_judged_objects(conn, stored, backend)?;
     let expected_cooldowns = if holds_v7(stored) {
         &schemas.cooldowns_v7
     } else {
@@ -443,17 +492,20 @@ pub(super) fn judge_schema(conn: &Connection, stored: Stored) -> Result<(), Stor
         actual.get(COOLDOWN_TABLE).map_or(empty, Vec::as_slice),
         expected_cooldowns,
     )?;
-    if include_lifts {
-        compare_table_schema(
-            LIFT_TABLE,
-            actual.get(LIFT_TABLE).map_or(empty, Vec::as_slice),
-            &schemas.lifts_v8,
-        )?;
-        compare_table_schema(
-            LIFT_PROBE_TABLE,
-            actual.get(LIFT_PROBE_TABLE).map_or(empty, Vec::as_slice),
-            &schemas.probes_v8,
-        )?;
+    match (backend.kind(), holds_lifts(stored)) {
+        (BackendKind::Journal, true) => {
+            compare_table_schema(
+                LIFT_TABLE,
+                actual.get(LIFT_TABLE).map_or(empty, Vec::as_slice),
+                &schemas.lifts_v8,
+            )?;
+            compare_table_schema(
+                LIFT_PROBE_TABLE,
+                actual.get(LIFT_PROBE_TABLE).map_or(empty, Vec::as_slice),
+                &schemas.probes_v8,
+            )?;
+        }
+        (BackendKind::Journal, false) | (BackendKind::Coordination, _) => {}
     }
     Ok(())
 }
@@ -674,26 +726,46 @@ pub(crate) fn judged_max_cooldown_seq(conn: &Connection) -> Result<i64, StoreErr
 }
 
 /// Read every candidate cool-down row at `now`, judging `provider_cooldowns`'s
-/// NOT NULL, DDL CHECK and foreign key constraints in the same statement and
-/// decoding each row with its `seq`.
+/// NOT NULL, DDL CHECK and (on the journal backend) foreign key constraints in
+/// the same statement and decoding each row with its `seq`.
 pub(super) fn read_cooldown_candidates(
     conn: &Connection,
     now: i64,
     stored: Stored,
+    backend: Backend,
 ) -> Result<Vec<(i64, Cooldown)>, StoreError> {
-    let schemas = canonical();
-    let constraints = if holds_v7(stored) {
-        &schemas.cooldown_v7_constraints
-    } else {
-        &schemas.cooldown_v4_constraints
-    };
-    let mut statement = conn.prepare(cooldown_candidates_sql(stored))?;
+    let (sql, constraints) = cooldown_candidates_plan(stored, backend);
+    let mut statement = conn.prepare(sql)?;
     let rows = statement.query_map([now], |row| Ok(decode_cooldown_at(row, 0, constraints)))?;
     let mut out = Vec::new();
     for row in rows {
         out.push(row??);
     }
     Ok(out)
+}
+
+/// Apply answered-probe clearing to `candidates` for `(stored, backend)`.
+///
+/// Only the monolith journal at v8 reads `provider_lifts` and
+/// `provider_lift_probes`; an older journal holds no lift tables, and the split
+/// coordination store (`queue.db`) never reads the lift tables so nothing
+/// clears a cool-down in split mode (decision 0106 addendum, 2026-11-29).
+pub(super) fn clear_candidates(
+    conn: &Connection,
+    candidates: Vec<(i64, Cooldown)>,
+    stored: Stored,
+    backend: Backend,
+) -> Result<Vec<Cooldown>, StoreError> {
+    match (backend.kind(), holds_lifts(stored)) {
+        (BackendKind::Journal, true) => {
+            judge_lift_constraints(conn)?;
+            let cutoffs = decode_probe_cutoffs(conn)?;
+            Ok(apply_cutoffs(candidates, &cutoffs))
+        }
+        (BackendKind::Journal, false) | (BackendKind::Coordination, _) => {
+            Ok(candidates.into_iter().map(|(_, row)| row).collect())
+        }
+    }
 }
 
 #[cfg(test)]

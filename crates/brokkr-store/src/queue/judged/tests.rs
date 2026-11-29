@@ -1725,3 +1725,5 @@ fn ddl_not_null_columns_and_foreign_key_parents_are_pinned_to_the_migrations() {
         .collect()
     );
 }
+
+mod backend;

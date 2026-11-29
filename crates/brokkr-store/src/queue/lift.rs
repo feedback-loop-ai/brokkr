@@ -16,7 +16,7 @@ use brokkr_core::envelope::EventEnvelope;
 use rusqlite::{params, Connection, TransactionBehavior};
 use time::OffsetDateTime;
 
-use super::judged::{judge_lift_constraints, judge_schema, judged_max_cooldown_seq};
+use super::judged::{judge_lift_constraints, judge_schema, judged_max_cooldown_seq, Backend};
 use super::refusal::{LiftGrantRun, QueueRefusal, StartedProbeKey};
 use super::storage::{cool_downs_writable, queue_stored, Stored};
 use crate::{chain, patiently, CooldownAppend, Store, StoreError};
@@ -334,7 +334,7 @@ pub(super) fn start_probe_in(
     if !cool_downs_writable(tx)? {
         return Err(QueueRefusal::LiftUnstorable.into());
     }
-    judge_schema(tx, Stored::V8)?;
+    judge_schema(tx, Stored::V8, Backend::JOURNAL)?;
     judge_lift_constraints(tx)?;
     if let Some(lift) = start.lift {
         verify_grant_target(tx, lift, start)?;
@@ -379,7 +379,7 @@ pub(super) fn answer_probe_in(
     if !cool_downs_writable(tx)? {
         return Err(QueueRefusal::LiftUnstorable.into());
     }
-    judge_schema(tx, Stored::V8)?;
+    judge_schema(tx, Stored::V8, Backend::JOURNAL)?;
     judge_lift_constraints(tx)?;
     let probes = decode_probes(tx)?;
     if !probes.starts.contains(&start.0) {
@@ -496,7 +496,7 @@ impl Store {
         patiently("unconsumed_lifts", self.patience, &self.path, || {
             self.read_snapshot(|| match queue_stored(&self.conn)? {
                 Some(Stored::V8) => {
-                    judge_schema(&self.conn, Stored::V8)?;
+                    judge_schema(&self.conn, Stored::V8, Backend::JOURNAL)?;
                     judge_lift_constraints(&self.conn)?;
                     let probes = decode_probes(&self.conn)?;
                     read_unconsumed_lifts(

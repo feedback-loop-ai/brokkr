@@ -20,8 +20,7 @@ use time::OffsetDateTime;
 
 mod write;
 
-use super::judged::{self, read_text, read_time};
-use super::lift::{apply_cutoffs, decode_probe_cutoffs};
+use super::judged::{self, read_text, read_time, Backend};
 use super::storage::{cool_downs_held, cool_downs_stored, cool_downs_writable, Stored};
 use super::QueueRefusal;
 use crate::{patiently, Store, StoreError};
@@ -275,16 +274,20 @@ fn insert_row(
     Ok(())
 }
 
-/// Every cool-down row in force at `now` on `conn`, checking the queue version.
+/// Every cool-down row in force at `now` on `conn` for `backend`, checking the
+/// queue version in one read snapshot.
 pub(crate) fn active_in_force(
     conn: &Connection,
     now: OffsetDateTime,
+    backend: Backend,
 ) -> Result<Vec<Cooldown>, StoreError> {
-    if let Some(stored) = cool_downs_stored(conn)? {
-        in_force(conn, now.unix_timestamp(), stored)
-    } else {
-        Ok(Vec::new())
-    }
+    crate::snapshot::read_snapshot_on(conn, || {
+        if let Some(stored) = cool_downs_stored(conn)? {
+            in_force(conn, now.unix_timestamp(), stored, backend)
+        } else {
+            Ok(Vec::new())
+        }
+    })
 }
 
 /// The last whole second an RFC 3339 instant can name:
@@ -338,21 +341,16 @@ pub(super) fn in_force(
     conn: &Connection,
     now: i64,
     stored: Stored,
+    backend: Backend,
 ) -> Result<Vec<Cooldown>, StoreError> {
-    judged::judge_schema(conn, stored)?;
-    let candidates = judged::read_cooldown_candidates(conn, now, stored)?;
+    judged::judge_schema(conn, stored, backend)?;
+    let candidates = judged::read_cooldown_candidates(conn, now, stored, backend)?;
     let holds = if judged::holds_v7(stored) {
         hold::standing(conn)?
     } else {
         Vec::new()
     };
-    let mut rows = if judged::holds_lifts(stored) {
-        judged::judge_lift_constraints(conn)?;
-        let cutoffs = decode_probe_cutoffs(conn)?;
-        apply_cutoffs(candidates, &cutoffs)
-    } else {
-        candidates.into_iter().map(|(_, row)| row).collect()
-    };
+    let mut rows = judged::clear_candidates(conn, candidates, stored, backend)?;
     rows.extend(holds);
     Ok(rows)
 }
@@ -422,8 +420,9 @@ fn aggregate(
     route: &str,
     now: i64,
     stored: Stored,
+    backend: Backend,
 ) -> Result<Option<CooldownAggregate>, StoreError> {
-    let held = in_force(conn, now, stored)?
+    let held = in_force(conn, now, stored, backend)?
         .iter()
         .filter(|row| row.provider == provider && row.route == route)
         .fold(None, |held, row| Some(CooldownAggregate::joined(held, row)));
@@ -528,7 +527,14 @@ impl Store {
         patiently("cooldown", self.patience, &self.path, || {
             self.read_snapshot(|| {
                 if let Some(stored) = cool_downs_stored(&self.conn)? {
-                    aggregate(&self.conn, provider, route, now.unix_timestamp(), stored)
+                    aggregate(
+                        &self.conn,
+                        provider,
+                        route,
+                        now.unix_timestamp(),
+                        stored,
+                        Backend::JOURNAL,
+                    )
                 } else {
                     Ok(None)
                 }
@@ -545,7 +551,7 @@ impl Store {
         patiently("cooldowns_in_force", self.patience, &self.path, || {
             self.read_snapshot(|| {
                 if let Some(stored) = cool_downs_stored(&self.conn)? {
-                    in_force(&self.conn, now.unix_timestamp(), stored)
+                    in_force(&self.conn, now.unix_timestamp(), stored, Backend::JOURNAL)
                 } else {
                     Ok(Vec::new())
                 }
