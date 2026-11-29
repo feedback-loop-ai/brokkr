@@ -552,10 +552,13 @@ fn report_agents(
             Ok(resolution) => {
                 let chosen = &resolution.candidates[0];
                 // The id is the chosen provider's adapter-file text (#1204).
+                // Resolution picks a provider only where its adapter maps
+                // the model (`Adapters::serving`), so the lookup holds.
                 let id = adapters
                     .adapter(&chosen.provider)
                     .and_then(|adapter| adapter.models.get(&chosen.model))
-                    .map_or(String::new(), |id| safe(id));
+                    .map(|id| safe(id))
+                    .expect("resolution chose an adapter that maps the model");
                 report.ok(
                     &format!("agent {}", agent.name),
                     format!(

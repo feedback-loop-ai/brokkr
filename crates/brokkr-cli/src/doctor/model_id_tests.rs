@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::doctor_with_probe;
+use super::{doctor_with_probe, Report};
 use crate::init::{init, Cli};
 
 fn present(_: &str) -> Option<String> {
@@ -19,6 +19,10 @@ fn no_ambient(_: &str) -> bool {
 /// id)` written into that provider's adapter: the folder an older `init`
 /// left, or an operator's edit. Returns doctor's report on it.
 fn doctor_on(root: &Path, ids: &[(&str, &str, &str)]) -> String {
+    report_on(root, ids).render()
+}
+
+fn report_on(root: &Path, ids: &[(&str, &str, &str)]) -> Report {
     let folder = |cli: Cli, name: &str| -> PathBuf {
         let [bins, repo] = [format!("{name}-bin"), name.to_string()].map(|at| root.join(at));
         std::fs::create_dir_all(&bins).unwrap();
@@ -41,9 +45,14 @@ fn doctor_on(root: &Path, ids: &[(&str, &str, &str)]) -> String {
     let agents = starter.join("agents");
     let secrets = root.join("secrets.env");
     doctor_with_probe(
-        None, root, &agents, &adapters, &secrets, present, no_ambient,
+        None,
+        &root.join("journal.db"),
+        &agents,
+        &adapters,
+        &secrets,
+        present,
+        no_ambient,
     )
-    .render()
 }
 
 fn info_lines(rendered: &str) -> Vec<&str> {
@@ -95,6 +104,22 @@ fn a_folder_carrying_older_ids_names_each_and_says_which_differ() {
     assert!(
         rendered.contains("would run fable (claude-fable-5-1) via claude here (chain fable → "),
         "{rendered}"
+    );
+}
+
+/// An info line is information only: a folder whose ids drifted is as
+/// healthy as a fresh one.
+#[test]
+fn an_info_line_leaves_the_folder_healthy() {
+    let [drifted, fresh] = [(); 2].map(|()| tempfile::tempdir().unwrap());
+    let drifted = report_on(drifted.path(), &[("claude", "fable", "claude-fable-5-1")]);
+    assert_eq!(info_lines(&drifted.render()).len(), 1);
+    let fresh = report_on(fresh.path(), &[]);
+    assert_eq!(
+        (drifted.healthy, fresh.healthy),
+        (true, true),
+        "{}",
+        fresh.render()
     );
 }
 
