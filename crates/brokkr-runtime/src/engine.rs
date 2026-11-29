@@ -44,7 +44,7 @@ use brokkr_protocol::{AttemptReport, CleanupEvidence};
 use serde::Serialize;
 
 pub mod artifacts;
-mod boxed;
+pub(crate) mod boxed;
 mod broker;
 use boxed::{artifact_root, boxed_spawn};
 pub use broker::evidence;
