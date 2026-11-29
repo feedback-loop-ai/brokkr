@@ -924,9 +924,12 @@ the seventh (`1.5.14`) and ninth (`1.5.18`) measurements.
   - **R6.** The same standing is held by the `agy` driver at the launch:
     offered a conversation, it rejoins only if the input's own `boundary` is
     `not applicable` and its `hands` is `none`; at any other standing, or with
-    either marker absent, it declines cold with `resume_refusal:
-    "restrictions-unavailable"`, by whatever command and under whatever adapter
-    text it was reached, whatever assessment the input declares. The engine
+    either marker absent, it declines cold, by whatever command and under
+    whatever adapter text it was reached, whatever assessment the input
+    declares. Where the assessment itself would have enabled the rejoin, the
+    refusal is `resume_refusal: "restrictions-unavailable"`; an assessment that
+    does not enable it is refused first by the shared gate with that gate's own
+    token (`unsupported-resume` or `unverified-harness`). The engine
     holds the standing at the offer (R5) and the driver at the launch, so a
     command the engine does not read as the `agy` driver (a wrapper script, or
     the spelling `driver -- agy`, which the CLI also accepts) can be offered a

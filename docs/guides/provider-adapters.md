@@ -922,9 +922,11 @@ for an unboxed agy work seat (`class: "work"`, `boundary: "not applicable"`,
 declared root at that unboxed standing — the unboxed standing limit is held
 by the engine at the offer and by the `agy` driver at the launch (rule R6: the
 driver rejoins only an input whose own `boundary` is `not applicable` and whose
-`hands` is `none`, and declines any other standing, or an absent marker, cold
-with `resume_refusal: "restrictions-unavailable"`, by whatever command and
-under whatever adapter text it was reached), so an adapter's declaration can
+`hands` is `none`, and declines any other standing, or an absent marker, cold,
+by whatever command and under whatever adapter text it was reached, with
+`resume_refusal: "restrictions-unavailable"` where the assessment itself would
+have enabled the rejoin and with the shared gate's own token where it would
+not), so an adapter's declaration can
 narrow it and does not lift it — and never decision 0030's flat session id or a
 built-in driver's root kind. A boxed agy rejoin was recorded without the driver on
 `1.5.18` (`l2c-12`, `l2c-13`), while a boxed rejoin through the driver is not

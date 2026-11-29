@@ -14,9 +14,10 @@ Changes merged since v0.16.1 that the next release's notes carry.
   closed to agy (and keeping Qoder closed on every road). The unboxed standing
   limit is held by the engine at the offer and by the `agy` driver at the
   launch (rule R6: offered a conversation at any other standing, or with
-  either marker absent, the driver declines cold with
-  `resume_refusal: "restrictions-unavailable"`, by whatever command and under
-  whatever adapter text it was reached): an adapter's declaration can narrow it
+  either marker absent, the driver declines cold, by whatever command and under
+  whatever adapter text it was reached, with `resume_refusal:
+  "restrictions-unavailable"` where the assessment itself would have enabled
+  the rejoin and with the shared gate's own token where it would not): an adapter's declaration can narrow it
   and does not lift it. `docs/examples/adapters/agy.json`
   now sets `resume.stream-work-site` to `"supported"` for Antigravity CLI
   `1.5.19` (`work`, `not applicable`, `none`, Linux), records all four evidence

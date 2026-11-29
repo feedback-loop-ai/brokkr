@@ -1,8 +1,8 @@
-//! `brokkr driver agy`: Antigravity CLI as a provisional harness at level 1
+//! `brokkr driver agy`: Antigravity CLI as a trusted harness at level 1
 //! (#1200; decision 0075) and, where its site boxes its hands, at level 3
 //! (#1224). The seat was never resumed at level 1; it rejoins its kept
-//! conversation where the engine offers one (#1227). Every model it serves
-//! is provisional, it runs under a HOME the engine owns, and it never reads
+//! conversation where the engine offers one (#1227). It runs under a HOME
+//! the engine owns, and it never reads
 //! a turn agy stopped at a denial, or a model it did not pin, as an answer.
 //! The facts come from the controller's hand measurement of Antigravity CLI
 //! 1.5.13 (`docs/evidence/adapters/agy-cli-1-5.md`).
