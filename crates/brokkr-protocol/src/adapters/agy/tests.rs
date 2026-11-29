@@ -1016,31 +1016,50 @@ fn dead_pid() -> u32 {
     child.id()
 }
 
-/// A HOME a dead owner left is reaped by the next launch; one a live owner
-/// holds, and one that cannot be judged, are left alone (J5).
-#[test]
-fn the_next_launch_reaps_a_home_whose_owner_is_dead_and_leaves_the_rest() {
-    let (_root, operator, temp) = home_root();
+/// Plant a live, dead-locked and dead-lockless HOME under `temp`, make one
+/// more HOME, and verify only the dead locked one is reaped without following
+/// its symlink into `operator` (J5).
+fn assert_reaps_dead_home(operator: &Path, temp: &Path) {
     let homes = Homes {
-        temp: &temp,
-        operator: Some(&operator),
+        temp,
+        operator: Some(operator),
     };
     let set = empty_set();
     let live = home::made(homes, written(&set)).unwrap();
-    let parent = home::parent(&temp);
+    let parent = home::parent(temp);
     let named = |pid: u32| parent.join(format!("brokkr-hands-agy-{pid}-{}", uuid::Uuid::new_v4()));
     let (dead, unjudged) = (named(dead_pid()), named(dead_pid()));
     for tree in [&dead, &unjudged] {
         std::fs::create_dir_all(tree.join(".gemini/config")).unwrap();
     }
     std::fs::write(dead.join(".owner.lock"), "").unwrap();
-    std::os::unix::fs::symlink(&operator, dead.join(".cargo")).unwrap();
+    std::os::unix::fs::symlink(operator, dead.join(".cargo")).unwrap();
     let next = home::made(homes, written(&set)).unwrap();
     assert!(!dead.exists());
     assert!(operator.join(".cargo/bin").is_dir());
     for left in [Path::new(live.path()), &unjudged, Path::new(next.path())] {
         assert!(left.is_dir(), "{left:?}");
     }
+}
+
+/// A HOME a dead owner left is reaped by the next launch; one a live owner
+/// holds, and one that cannot be judged, are left alone (J5).
+#[test]
+fn the_next_launch_reaps_a_home_whose_owner_is_dead_and_leaves_the_rest() {
+    let (_root, operator, temp) = home_root();
+    assert_reaps_dead_home(&operator, &temp);
+}
+
+/// A HOME a dead owner left is still reaped when the temporary root sits
+/// behind a symlinked ancestor (as `/var` -> `/private/var` on macOS or a
+/// symlinked `TMPDIR` on Linux), while live and lockless HOMEs stay (#1200,
+/// #1091).
+#[test]
+fn the_next_launch_reaps_a_dead_home_under_a_symlinked_temp_root() {
+    let (root, operator, real_temp) = home_root();
+    let linked_temp = root.path().join("linked-temp");
+    std::os::unix::fs::symlink(&real_temp, &linked_temp).unwrap();
+    assert_reaps_dead_home(&operator, &linked_temp);
 }
 
 /// `dir/sub`, made: each layout's working directory.
