@@ -375,8 +375,11 @@ following checks and refuses fail-closed when `/proc/self/mountinfo` or
    (`judge_overlay_layer` and `judge_loop_backing`), a box is refused when
    H6's walk OR any record whose mount point is a component prefix of the
    path (hidden or not), projected through the one `project` helper,
-   places the path where `Places::shows` holds. H6's walk serves every
-   other caller unchanged.
+   places the path where `Places::shows` holds. For these two inputs only,
+   this fail-closed rule replaces ar22's `top_unrelated` (stacked unrelated
+   cover) and `unshadowed` (deeper unrelated child beneath a `run-states`
+   prefix) layer verdicts with refusal, while H6's walk serves every other
+   caller unchanged.
 7. **H7, the host-wide loop scan.** Before spawning, the engine reads
    `/sys/block/*/loop/backing_file` on Linux behind the edge seam. An
    unreadable `/sys/block` listing or unreadable `backing_file` (other
@@ -415,6 +418,17 @@ here:
   renders a path relative to the detached mount root (for example
   `/k/log.img`), which places on the namespace root. *Precondition:* root
   binds, sets up the loop, and lazily unmounts the bind.
+- **An overlay whose resolving bind was moved (`mount --move`) or plainly
+  unmounted after the overlay mounted.** Linux overlayfs takes a private
+  clone of the upper mount (`clone_private_mount`) and drops its path
+  reference to the bind, so the bind can be moved or plainly unmounted
+  while the overlay stays live. Its record then leaves mountinfo or moves
+  to an unrelated mount point, leaving the stale `upperdir`/`workdir`
+  string indistinguishable from an honest overlay whose upper lives on
+  the root filesystem. *Precondition:* root binds `run-states`, mounts
+  the overlay through that bind, and then moves or unmounts the bind
+  (and, for a box-reached overlay, creates the stale directory path on
+  the underlying filesystem).
 - **Pre-spawn snapshot and overlay-rename input (R, ruled before ar22).** A
   mount changed or an overlay layer renamed after pre-spawn validation is
   outside the pre-spawn snapshot. *Precondition:* root (for mount changes)
