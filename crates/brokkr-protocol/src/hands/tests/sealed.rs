@@ -654,7 +654,7 @@ fn unkept_and_kept_refuse_map_unobserved_exclusion_errors() {
 
     let good_home = root.join("good-home");
     std::fs::create_dir(&good_home).unwrap();
-    let kept = unkept(&good_home).ok().expect("expected valid Kept");
+    let kept = unkept(&good_home).expect("expected valid Kept");
     let loop_view = root.join("loop-view");
     std::os::unix::fs::symlink(&loop_view, &loop_view).unwrap();
     let err = kept.refuse(&loop_view).unwrap_err();
