@@ -11,6 +11,7 @@ use brokkr_core::realms::Boundary;
 use brokkr_protocol::hands::{sealed_store, HandsSpec};
 use brokkr_protocol::secret;
 
+use super::secret_threading_tests::{work_input, write_two_seat_bundle};
 use super::*;
 use crate::bundle::secret_binding_tests::{write_adapters, POLICY};
 use crate::launch::{
@@ -48,28 +49,8 @@ fn write_launch_bundle(base: &Path, name: &str, work_seat: Value) -> (PathBuf, P
     let work_dir = base.join("work");
     std::fs::create_dir_all(&work_dir).unwrap();
     crate::places::places_tests::plant_library(base);
-    let bundle_dir = base.join("bundle");
-    std::fs::create_dir_all(bundle_dir.join("roles")).unwrap();
-    std::fs::write(bundle_dir.join("policy.json"), POLICY).unwrap();
-    std::fs::write(bundle_dir.join("roles/role.md"), "# role\n").unwrap();
     write_adapters(base);
-    let config = json!({
-        "name": name,
-        "policy": "policy.json",
-        "seats": {
-            "work": work_seat,
-            "review": {
-                "role": "roles/role.md",
-                "results": ["clean"],
-                "driver": {"command": ["true"]},
-            },
-        }
-    });
-    std::fs::write(
-        bundle_dir.join("bundle.json"),
-        serde_json::to_string(&config).unwrap(),
-    )
-    .unwrap();
+    let bundle_dir = write_two_seat_bundle(base, name, work_seat);
     (work_dir, bundle_dir)
 }
 
@@ -123,21 +104,53 @@ impl Harness {
         self.work_dir.join(".forge/secrets.env")
     }
 
+    fn try_start(
+        &self,
+        flag: Option<PathBuf>,
+        feature: &str,
+        host: Result<PathBuf, crate::admission::HostError>,
+    ) -> Result<Engine, LaunchError> {
+        start_launch(self.launch_request(flag), feature, host)
+    }
+
+    fn start_err(
+        &self,
+        flag: Option<PathBuf>,
+        feature: &str,
+        host: Result<PathBuf, crate::admission::HostError>,
+        msg: &str,
+    ) -> LaunchError {
+        match self.try_start(flag, feature, host) {
+            Err(err) => err,
+            Ok(_) => panic!("{msg}"),
+        }
+    }
+
     fn engine(
         &self,
         flag: Option<PathBuf>,
         host: Result<PathBuf, crate::admission::HostError>,
     ) -> Engine {
-        start_with_host(
-            self.launch_request(flag),
-            NewRun {
-                feature: "host-secrets proof".into(),
-                ..Default::default()
-            },
-            &mut |_| {},
-            host,
+        self.try_start(flag, "host-secrets proof", host).unwrap()
+    }
+
+    fn boxed_engine(&self, feature: &str, host: PathBuf) -> (Engine, HandsSpec) {
+        let mut engine = self.try_start(None, feature, Ok(host)).unwrap();
+        engine.boundary = Boundary::Namespace;
+        let spec = HandsSpec::default();
+        super::tests::set_site_hands(&mut engine.bundle, "work", spec.clone());
+        (engine, spec)
+    }
+
+    fn start_legacy_run(&self, feature: &str) -> Engine {
+        let bundle = Bundle::compile_with(
+            &self.bundle_dir,
+            Path::new("/nonexistent-library"),
+            &self.dir.path().join("adapters"),
         )
-        .unwrap()
+        .unwrap();
+        let store = Store::open(&self.dir.path().join("launch.db")).unwrap();
+        Engine::start(store, bundle, feature, Some(self.work_dir.clone())).unwrap()
     }
 
     fn launch_request(&self, flag: Option<PathBuf>) -> LaunchRequest {
@@ -153,9 +166,20 @@ impl Harness {
     }
 }
 
-fn work_input(engine: &Engine) -> Value {
-    let state = fold(&engine.store.load(&engine.run_id).unwrap()).unwrap();
-    engine.seat_input(&state, "work", "fx").unwrap()
+fn start_launch(
+    request: LaunchRequest,
+    feature: &str,
+    host: Result<PathBuf, crate::admission::HostError>,
+) -> Result<Engine, LaunchError> {
+    start_with_host(
+        request,
+        NewRun {
+            feature: feature.into(),
+            ..Default::default()
+        },
+        &mut |_| {},
+        host,
+    )
 }
 
 /// No workspace store, and a host store holding NAME: a seat declaring NAME is
@@ -270,19 +294,7 @@ fn boxed_seat_reach_seals_host_store_outside_workdir_and_run_local() {
     let host = h.host_store();
     write_store(&host, "API_KEY", FAKE_VALUE);
 
-    let mut engine = start_with_host(
-        h.launch_request(None),
-        NewRun {
-            feature: "boxed-host-seal".into(),
-            ..Default::default()
-        },
-        &mut |_| {},
-        Ok(host.clone()),
-    )
-    .unwrap();
-    engine.boundary = Boundary::Namespace;
-    let spec = HandsSpec::default();
-    super::tests::set_site_hands(&mut engine.bundle, "work", spec.clone());
+    let (engine, spec) = h.boxed_engine("boxed-host-seal", host.clone());
     let workdir = engine.workdir();
     let (body, _) = engine.bundle.seats["work"].body.selected(None).unwrap();
     let canonical = host.canonicalize().unwrap();
@@ -311,16 +323,7 @@ fn continuation_refuses_when_store_order_picks_a_different_place() {
     let host = h.host_store();
 
     // Start run before the host store exists: starts with workspace default.
-    let engine = start_with_host(
-        h.launch_request(None),
-        NewRun {
-            feature: "keep-store".into(),
-            ..Default::default()
-        },
-        &mut |_| {},
-        Ok(host.clone()),
-    )
-    .unwrap();
+    let engine = h.try_start(None, "keep-store", Ok(host.clone())).unwrap();
     let run_id = engine.run_id.clone();
     let expected_started = h
         .work_dir
@@ -368,16 +371,9 @@ fn continuation_refuses_when_store_order_picks_a_different_place() {
     let h2 = Harness::new(&["API_KEY"]);
     let host2 = h2.host_store();
     write_store(&host2, "API_KEY", FAKE_VALUE);
-    let e2 = start_with_host(
-        h2.launch_request(None),
-        NewRun {
-            feature: "host-then-ws".into(),
-            ..Default::default()
-        },
-        &mut |_| {},
-        Ok(host2.clone()),
-    )
-    .unwrap();
+    let e2 = h2
+        .try_start(None, "host-then-ws", Ok(host2.clone()))
+        .unwrap();
     let run_id2 = e2.run_id.clone();
     drop(e2);
 
@@ -407,18 +403,12 @@ fn dangling_store_symlink_refuses_at_launch_naming_link_and_target() {
     let link = h.dir.path().join("store-link.env");
     std::os::unix::fs::symlink(&missing_target, &link).unwrap();
 
-    let err = match start_with_host(
-        h.launch_request(Some(link.clone())),
-        NewRun {
-            feature: "dangling-link".into(),
-            ..Default::default()
-        },
-        &mut |_| {},
+    let err = h.start_err(
+        Some(link.clone()),
+        "dangling-link",
         Ok(h.host_store()),
-    ) {
-        Err(err) => err,
-        Ok(_) => panic!("launch must refuse a dangling store symlink"),
-    };
+        "launch must refuse a dangling store symlink",
+    );
     let expected_link = std::path::absolute(&link).unwrap();
     assert!(
         matches!(
@@ -452,16 +442,9 @@ fn retargeted_store_symlink_after_launch_does_not_move_seat_input_from_pin() {
     let link = h.dir.path().join("store-link.env");
     std::os::unix::fs::symlink(&target_a, &link).unwrap();
 
-    let engine = start_with_host(
-        h.launch_request(Some(link.clone())),
-        NewRun {
-            feature: "retarget-proof".into(),
-            ..Default::default()
-        },
-        &mut |_| {},
-        Ok(h.host_store()),
-    )
-    .unwrap();
+    let engine = h
+        .try_start(Some(link.clone()), "retarget-proof", Ok(h.host_store()))
+        .unwrap();
 
     let events = engine.store.load(&engine.run_id).unwrap();
     let pin = events[0].payload["secrets_store"]
@@ -511,19 +494,7 @@ fn launched_retargeted_workspace_store_link_refuses_boxed_spawn_strayed() {
     std::fs::create_dir_all(ws_link.parent().unwrap()).unwrap();
     std::os::unix::fs::symlink(&vault_a, &ws_link).unwrap();
 
-    let mut engine = start_with_host(
-        h.launch_request(None),
-        NewRun {
-            feature: "s1-ruling-17".into(),
-            ..Default::default()
-        },
-        &mut |_| {},
-        Ok(h.host_store()),
-    )
-    .unwrap();
-    engine.boundary = Boundary::Namespace;
-    let spec = HandsSpec::default();
-    super::tests::set_site_hands(&mut engine.bundle, "work", spec.clone());
+    let (mut engine, spec) = h.boxed_engine("s1-ruling-17", h.host_store());
 
     let canonical_a = vault_a.canonicalize().unwrap();
     let abs_link = std::path::absolute(&ws_link).unwrap();
@@ -610,14 +581,7 @@ fn legacy_continuation_without_pin_refuses_on_host_and_continues_on_workspace() 
 
     // Start via Engine::start directly so run/started carries no secrets_store
     // pin, matching a run started before #1461.
-    let bundle = Bundle::compile_with(
-        &h.bundle_dir,
-        Path::new("/nonexistent-library"),
-        &h.dir.path().join("adapters"),
-    )
-    .unwrap();
-    let store = Store::open(&h.dir.path().join("launch.db")).unwrap();
-    let engine = Engine::start(store, bundle, "legacy-run", Some(h.work_dir.clone())).unwrap();
+    let engine = h.start_legacy_run("legacy-run");
     let run_id = engine.run_id.clone();
     assert_eq!(
         engine.started_secrets_store(),
@@ -671,15 +635,7 @@ fn unreadable_workspace_parent_refuses_at_launch_and_never_binds_host() {
     std::fs::set_permissions(ws_parent, std::fs::Permissions::from_mode(0o000)).unwrap();
     crate::places::places_tests::assert_mode_000_refuses_process(ws_parent, &ws);
 
-    let result = start_with_host(
-        h.launch_request(None),
-        NewRun {
-            feature: "eacces-ws".into(),
-            ..Default::default()
-        },
-        &mut |_| {},
-        Ok(host),
-    );
+    let result = h.try_start(None, "eacces-ws", Ok(host));
     std::fs::set_permissions(ws_parent, std::fs::Permissions::from_mode(0o700)).unwrap();
 
     let err = match result {
@@ -708,18 +664,12 @@ fn non_utf8_store_path_refuses_at_start_before_pinning() {
     let non_utf8 = h.dir.path().join(&bad_name);
     let journal = h.dir.path().join("launch.db");
 
-    let err = match start_with_host(
-        h.launch_request(Some(non_utf8.clone())),
-        NewRun {
-            feature: "non-utf8-store".into(),
-            ..Default::default()
-        },
-        &mut |_| {},
+    let err = h.start_err(
+        Some(non_utf8.clone()),
+        "non-utf8-store",
         Ok(h.host_store()),
-    ) {
-        Err(err) => err,
-        Ok(_) => panic!("non-UTF-8 store path must refuse at start"),
-    };
+        "non-UTF-8 store path must refuse at start",
+    );
     let expected = h.dir.path().canonicalize().unwrap().join(&bad_name);
     assert!(
         matches!(
@@ -753,16 +703,7 @@ fn malformed_secrets_store_pin_refuses_with_typed_invalid_record() {
         let h = Harness::new(&["API_KEY"]);
         let ws = h.workspace_store();
         write_store(&ws, "API_KEY", FAKE_VALUE);
-        let seeded = start_with_host(
-            h.launch_request(None),
-            NewRun {
-                feature: "seed".into(),
-                ..Default::default()
-            },
-            &mut |_| {},
-            Ok(h.host_store()),
-        )
-        .unwrap();
+        let seeded = h.try_start(None, "seed", Ok(h.host_store())).unwrap();
         let mut started = seeded.store.load(&seeded.run_id).unwrap()[0]
             .payload
             .clone();
@@ -818,18 +759,12 @@ fn launch_refuses_unplaced_host_when_consulted_and_uses_workspace_when_present()
     use crate::places::{host_secrets, SecretsStoreError};
 
     let h = Harness::new(&["API_KEY"]);
-    let err = match start_with_host(
-        h.launch_request(None),
-        NewRun {
-            feature: "unplaced-host".into(),
-            ..Default::default()
-        },
-        &mut |_| {},
+    let err = h.start_err(
+        None,
+        "unplaced-host",
         host_secrets(None, None),
-    ) {
-        Err(err) => err,
-        Ok(_) => panic!("unplaced host with no flag and no workspace store must refuse"),
-    };
+        "unplaced host with no flag and no workspace store must refuse",
+    );
     assert!(
         matches!(
             err,
@@ -841,16 +776,9 @@ fn launch_refuses_unplaced_host_when_consulted_and_uses_workspace_when_present()
 
     let ws = h.workspace_store();
     write_store(&ws, "API_KEY", FAKE_VALUE);
-    let engine = start_with_host(
-        h.launch_request(None),
-        NewRun {
-            feature: "unplaced-host-with-ws".into(),
-            ..Default::default()
-        },
-        &mut |_| {},
-        host_secrets(None, None),
-    )
-    .unwrap();
+    let engine = h
+        .try_start(None, "unplaced-host-with-ws", host_secrets(None, None))
+        .unwrap();
     assert_eq!(engine.secrets_store_path(), ws.canonicalize().unwrap());
 }
 
@@ -953,14 +881,7 @@ fn legacy_continuation_remedy_resumes_run_with_named_store() {
     write_store(&host, "API_KEY", FAKE_VALUE);
 
     // Start via Engine::start directly so run/started carries no pin (pre-#1461).
-    let bundle = Bundle::compile_with(
-        &h.bundle_dir,
-        Path::new("/nonexistent-library"),
-        &h.dir.path().join("adapters"),
-    )
-    .unwrap();
-    let store = Store::open(&h.dir.path().join("launch.db")).unwrap();
-    let engine = Engine::start(store, bundle, "legacy-remedy", Some(h.work_dir.clone())).unwrap();
+    let engine = h.start_legacy_run("legacy-remedy");
     let run_id = engine.run_id.clone();
     drop(engine);
 
@@ -1058,16 +979,8 @@ fn member_retry_refuses_when_store_moves_and_keeps_started_store() {
         host_path: std::env::var_os("PATH").unwrap_or_default(),
     };
 
-    let mut engine = start_with_host(
-        make_req(None),
-        NewRun {
-            feature: "member-retry-secrets".into(),
-            ..Default::default()
-        },
-        &mut |_| {},
-        Ok(host.clone()),
-    )
-    .unwrap();
+    let mut engine =
+        start_launch(make_req(None), "member-retry-secrets", Ok(host.clone())).unwrap();
     crate::engine::carry::fixture_tests::parked_at_source(&mut engine, |_| {});
     let run_id = engine.run_id.clone();
     let expected_started = engine.secrets_store_path();

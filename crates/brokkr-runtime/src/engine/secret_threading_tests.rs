@@ -4,23 +4,19 @@ use super::*;
 // under a name no vendor answers to (decision 0021 ruling 4).
 use crate::bundle::secret_binding_tests::{write_adapters, POLICY};
 
-/// An engine over a compiled two-seat bundle; `work` optionally
-/// declares secret bindings.
-fn engine_with(dir: &std::path::Path, secrets: Option<Vec<&str>>) -> Engine {
+/// Write a two-seat `work`/`review` bundle under `dir/bundle` (shared with
+/// `host_secrets_tests`).
+pub(super) fn write_two_seat_bundle(
+    dir: &std::path::Path,
+    name: &str,
+    work: Value,
+) -> std::path::PathBuf {
     let bundle_dir = dir.join("bundle");
     std::fs::create_dir_all(bundle_dir.join("roles")).unwrap();
     std::fs::write(bundle_dir.join("policy.json"), POLICY).unwrap();
     std::fs::write(bundle_dir.join("roles/role.md"), "# role\n").unwrap();
-    let mut work = json!({
-        "role": "roles/role.md",
-        "results": ["built"],
-        "driver": {"command": ["{brokkr}", "driver", "granted", "--", "true"]},
-    });
-    if let Some(secrets) = secrets {
-        work["secrets"] = json!(secrets);
-    }
     let config = json!({
-        "name": "threading",
+        "name": name,
         "policy": "policy.json",
         "seats": {
             "work": work,
@@ -36,6 +32,21 @@ fn engine_with(dir: &std::path::Path, secrets: Option<Vec<&str>>) -> Engine {
         serde_json::to_string(&config).unwrap(),
     )
     .unwrap();
+    bundle_dir
+}
+
+/// An engine over a compiled two-seat bundle; `work` optionally
+/// declares secret bindings.
+fn engine_with(dir: &std::path::Path, secrets: Option<Vec<&str>>) -> Engine {
+    let mut work = json!({
+        "role": "roles/role.md",
+        "results": ["built"],
+        "driver": {"command": ["{brokkr}", "driver", "granted", "--", "true"]},
+    });
+    if let Some(secrets) = secrets {
+        work["secrets"] = json!(secrets);
+    }
+    let bundle_dir = write_two_seat_bundle(dir, "threading", work);
     let bundle = Bundle::compile_with(
         &bundle_dir,
         std::path::Path::new("/nonexistent-library"),
@@ -46,7 +57,7 @@ fn engine_with(dir: &std::path::Path, secrets: Option<Vec<&str>>) -> Engine {
     Engine::start(store, bundle, "threading proof", Some(dir.join("work"))).unwrap()
 }
 
-fn work_input(engine: &Engine) -> Value {
+pub(super) fn work_input(engine: &Engine) -> Value {
     let state = fold(&engine.store.load(&engine.run_id).unwrap()).unwrap();
     engine.seat_input(&state, "work", "fx").unwrap()
 }
