@@ -915,10 +915,16 @@ for an unboxed agy work seat (`class: "work"`, `boundary: "not applicable"`,
 `hands: "none"`) on Antigravity CLI `1.5.19` when the seat's adapter declares
 `record_kinds.root_session` and a `supported` covering `resume_shape` (decision
 0075 addendum of 2026-11-29, proposed): the engine offers an agy seat only that
-declared root and never decision 0030's flat session id or a built-in driver's
-root kind. When rejoin does not apply — a boxed agy seat, an inline adapterless
-seat, or an older library whose adapter has no `record_kinds` or a shape that is
-not `supported` — the seat is offered nothing and launches cold with no notice.
+declared root at that unboxed standing — the unboxed standing limit is the
+engine's for the `agy` driver, so an adapter's declaration can narrow it and
+does not lift it — and never decision 0030's flat session id or a built-in
+driver's root kind. A boxed agy rejoin was recorded without the driver on
+`1.5.18` (`l2c-12`, `l2c-13`), while a boxed rejoin through the driver is not
+measured and is not switched on. When rejoin does not apply — a boxed agy seat
+(whatever its adapter declares), a site standing outside `boundary: "not
+applicable"` and `hands: "none"`, an inline adapterless seat, or an older
+library whose adapter has no `record_kinds` or a shape that is not
+`supported` — the seat is offered nothing and launches cold with no notice.
 When another `agy` version is installed (including after a self-update), the
 engine offers the kept conversation and the driver's gate declines it cold with
 `resume_refusal: "unverified-harness"` until that version is measured and the
@@ -1068,13 +1074,17 @@ absent member is not counted. Nothing reaps
 `~/.local/state/brokkr/dsh-homes/`; a shared reaper is tracked as #1323
 (decision 0075 addendum of 2026-11-24, proposed).
 
-**Out of scope for level 2 (follow-ups).** Boxed agy rejoin (not measured; no
-harness has a supported boxed rejoin today), version-matching policy beyond
-exact match or a pinned `agy` binary (operator's decision), reporting applied
-effort from a transcript row's `model` slug (#1324), a shared reaper for kept
-transcripts, rejoin state, and dsh homes (#1323), and an unboxed seat's command
-that outlives a hard kill (`l2-14-kill-group`, #1245's family) (decision 0075
-addenda of 2026-11-24, 2026-11-26, 2026-11-27, and 2026-11-29, proposed).
+**Out of scope for level 2 (follow-ups).** Boxed agy rejoin (a boxed rejoin was
+recorded without the driver on 1.5.18 in `l2c-12` and `l2c-13`; a boxed rejoin
+through the driver is not measured and is not switched on — the unboxed
+standing limit is the engine's for the `agy` driver and an adapter's
+declaration does not lift it, and no harness has a supported boxed rejoin
+today), version-matching policy beyond exact match or a pinned `agy` binary
+(operator's decision), reporting applied effort from a transcript row's `model`
+slug (#1324), a shared reaper for kept transcripts, rejoin state, and dsh homes
+(#1323), and an unboxed seat's command that outlives a hard kill
+(`l2-14-kill-group`, #1245's family) (decision 0075 addenda of 2026-11-24,
+2026-11-26, 2026-11-27, and 2026-11-29, proposed).
 
 **MCP isolation.** Agy's cold and replacement shapes, without hands on
 1.5.13 and boxed on 1.5.14, and its `stream-work-site` resume shape without
@@ -1695,7 +1705,7 @@ accounting check still binding.
 | `dsh` | `headless-work` | `unmeasured` | Main does not perform this rejoin. The exact route is selected: official core **0.1.5-rc.1** (`@deepseek-ai/dsh@0.1.5-rc.1` at `183f08e9c6dde7e36cd2318eaee70b0da08fb35e`, or the release answer N1 resolves in its place) with the repository-owned six-file adaptation of `dsh-plugin-cli-session` **0.2.0** at `0f487e74c81ed102c6899440d9f5d65e8e9eabda` under `extensions/dsh/plugin-cli-session/`, composed only in worktree- or task-owned storage through DSH's documented extension and `agents.resume` APIs. An isolated live cold+warm qualification (2026-09-12, `.forge/tasks/dsh-pair-qualification-015rc1.json`) emitted successful result envelopes, continued one root, recalled the nonce and reported per-message usage with the global pin unchanged and the installed bytes matching the provenance block. The route still stays disabled because consumer-side exact-root and independent-root confirmation, current headless model/effort and restriction precedence, a multi-message/retry current-sequence accounting boundary, and the declared composite digest are unmeasured, and the Rust route is unimplemented. The documented `--session <id>` extension interface is distinct from the installed **0.1.2-rc.1** one-shot runner, whose fresh-root result remains bounded history for that entry only. The operator's 2026-09-10 ruling reversed the earlier **0.1.0-rc.6** pin and superseded `.forge/tasks/dsh-pair-qualification-010rc6.json`; both are dated history, never the selected route, and the removal of `agent.session.events` was a measured pair incompatibility fixed by the one-expression adaptation, never a global DSH or extension limitation. The separate hands/tools plugin deferral is unrelated. |
 | `lanetally` | `wrapper-work-site` | `unmeasured` | Main does not perform this rejoin. Identity explicitly **unknown**: a wrapper is qualified on its own wrapper, never on what it wraps. Claude's captured interface says nothing about what this wrapper forwards, and support by analogy is what the field refuses. |
 | `qoder` (example) | `print-work-site` | `unsupported` | The seat runs `--no-session-persistence`, which keeps no session on disk in print mode, so there is nothing to rejoin. The driver declares no `resume` receipt and is never offered a handle. |
-| `agy` (example) | `stream-work-site` | `supported` | Measured for unboxed work seats (`class: "work"`, `boundary: "not applicable"`, `hands: "none"`) on Antigravity CLI **1.5.19** on Linux (tenth measurement `l3-01` through `l3-06`, with seventh and ninth measurements): `brokkr driver agy` keeps `conversations/<id>.db` and `brain/<id>/` operator-only past removal of the engine's HOME and rejoins with `--conversation <id>` under fresh HOME/hook/MCP/`--settings` restrictions, same `agy-conversation` root confirmation, and per-step accounting. The engine offers an agy seat only its declared root under a `supported` covering shape (never decision 0030's flat session id or a built-in driver's root kind). A boxed agy seat or an older library launches cold with no notice; another `agy` version (including after a self-update) is declined cold by the driver's gate with `unverified-harness` until the new version is measured and the shape updated. |
+| `agy` (example) | `stream-work-site` | `supported` | Measured for unboxed work seats (`class: "work"`, `boundary: "not applicable"`, `hands: "none"`) on Antigravity CLI **1.5.19** on Linux (tenth measurement `l3-01` through `l3-06`, with seventh and ninth measurements): `brokkr driver agy` keeps `conversations/<id>.db` and `brain/<id>/` operator-only past removal of the engine's HOME and rejoins with `--conversation <id>` under fresh HOME/hook/MCP/`--settings` restrictions, same `agy-conversation` root confirmation, and per-step accounting. The engine offers an agy seat only its declared root at that unboxed standing under a `supported` covering shape (never decision 0030's flat session id or a built-in driver's root kind); the unboxed standing limit is the engine's for the `agy` driver and an adapter's declaration does not lift it. A boxed agy rejoin was recorded without the driver on 1.5.18 (`l2c-12`, `l2c-13`), while a boxed rejoin through the driver is not measured and is not switched on, so a boxed agy seat (whatever its adapter declares) or an older library is offered nothing and launches cold with no notice; another `agy` version (including after a self-update) is declined cold by the driver's gate with `unverified-harness` until the new version is measured and the shape updated. |
 
 So today the three unmeasured shapes spawn cold **and say so**, with the
 reason in the record, while Codex's harness work seat rejoins main's

@@ -258,7 +258,7 @@
       },
       "limitations": [
         "version is matched exactly to Antigravity CLI 1.5.19; when agy updates itself the driver's gate declines the rejoin with unverified-harness until the new version is measured and the shape updated",
-        "covers only the unboxed work seat (boundary not applicable, hands none) on Linux; boxed agy seats are not covered and launch cold with no notice, and macOS is not measured",
+        "covers only the unboxed work seat (boundary not applicable, hands none) on Linux; a boxed rejoin was recorded without the driver on 1.5.18 (l2c-12, l2c-13), while a boxed rejoin through the driver is not measured and is not switched on — the limit is the engine's and an adapter's declaration does not lift it, so boxed seats launch cold with no notice; macOS is not measured",
         "live driver turns in the tenth measurement ran on main with l3-lab.patch (not this engine's production offer rule); a second rejoin of the same conversation through the driver, a driver-declined rejoin (other version or substituted model), and a turn killed mid-command and its rejoin were not measured in that pass",
         "MCP servers planted in the operator's configuration during a driver rejoin were not measured (the rejoin's HOME held the driver's empty set; planted servers in l2b-01..03 and l2c-10..11 ran without the driver), and the Claude slugs are not measured for rejoin"
       ]

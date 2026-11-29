@@ -871,14 +871,21 @@ the seventh (`1.5.14`) and ninth (`1.5.18`) measurements.
     offered a root of a kind a built-in driver writes (`claude-session`,
     `codex-thread`, `dsh-session`), even if an adapter were to name one in
     `record_kinds`.
-  - `rejoins_declared_root` is `true` for `agy` (and stays `false` for `qoder`,
-    which stays closed on every road). An agy work seat is offered a root only
-    when its kind matches `record_kinds.root_session` on the seat's own adapter
-    and the shape named in `record_kinds.resume_shape` has status `supported`
-    and covers the site's class (`work`), boundary, and hands.
+  - `rejoins_declared_root` holds the measured unboxed standing (`boundary:
+    "not applicable"`, `hands: "none"`) for `agy` (stays `false` for `qoder`,
+    which stays closed on every road, and keeps main's behaviour for every
+    other driver). An agy work seat is offered a root only when the site stands
+    at that unboxed standing, its kind matches `record_kinds.root_session` on
+    the seat's own adapter, and the shape named in `record_kinds.resume_shape`
+    has status `supported` and covers the site's class (`work`), boundary, and
+    hands. The unboxed standing limit is the engine's for the `agy` driver: an
+    adapter's declaration can narrow what an agy seat is offered and does not
+    lift it.
   - An agy adapter with no `record_kinds`, an inline adapterless agy seat, a
-    shape that is not `supported`, or a boxed agy seat is offered nothing and
-    launches cold with no notice.
+    shape that is not `supported`, or a boxed agy seat (or any agy site
+    standing outside `boundary: "not applicable"` and `hands: "none"`,
+    whatever its adapter declares) loads and compiles as it would, is offered
+    nothing, and launches cold with no notice.
 - **Example adapter.** `docs/examples/adapters/agy.json` sets
   `resume.stream-work-site.status` to `supported` with identity
   `{"version": "1.5.19", "applies_to": "1.5.19"}` for `classes: ["work"]`,
@@ -898,14 +905,25 @@ the seventh (`1.5.14`) and ninth (`1.5.18`) measurements.
     adapter and no lab patch before opening a pull request, and does not open
     one if it fails.
   - **R2.** `supported` covers the unboxed work seat (`boundary: "not
-    applicable"`, `hands: "none"`) on Linux alone. A boxed agy seat does not
-    rejoin; no harness has a supported boxed rejoin today.
+    applicable"`, `hands: "none"`) on Linux alone. A boxed agy rejoin was
+    recorded without the driver on `1.5.18` (`l2c-12`, `l2c-13`), while a boxed
+    rejoin through the driver is not measured and is not switched on; a boxed
+    agy seat does not rejoin (and no harness has a supported boxed rejoin
+    today).
   - **R3.** The version is matched exactly to `1.5.19`. When `agy` updates
     itself, the driver's gate declines rejoin cold with `unverified-harness`
     until the new version is measured and the shape is updated.
   - **R4.** An agy seat's only road to an offer is its declared root under a
     `supported` covering shape.
+  - **R5.** The standing in R2 (`boundary: "not applicable"`, `hands: "none"`)
+    is held by the engine for the `agy` driver. An adapter's declaration can
+    narrow what an agy seat is offered and does not lift or widen it. Opening a
+    boxed agy rejoin takes a measurement through the driver and a change of the
+    engine's rule, in a slice of its own.
 - **Standing limits and out of scope.** The same-user limit of the 2026-11-26
-  and 2026-11-27 addenda stands. Boxed agy rejoin, version-matching policy
-  beyond exact match or a pinned `agy` binary, `#1323`, `#1324`, `#1245`, the
-  Claude slugs, and macOS are not part of this slice.
+  and 2026-11-27 addenda stands. Boxed agy rejoin through the driver (recorded
+  without the driver on `1.5.18` in `l2c-12` and `l2c-13`, not measured through
+  the driver and not switched on; the unboxed standing limit is the engine's
+  for the `agy` driver and an adapter's declaration does not lift it),
+  version-matching policy beyond exact match or a pinned `agy` binary, `#1323`,
+  `#1324`, `#1245`, the Claude slugs, and macOS are not part of this slice.

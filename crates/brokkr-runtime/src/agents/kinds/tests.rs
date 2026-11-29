@@ -478,13 +478,13 @@ fn shaped_seat(provider: &str, driver: &[&str], root: &str, shape: Value) -> Sea
     loaded_from(&[adapter]).seat(Some(provider), &argv(driver))
 }
 
-fn supported_work_shape(classes: &[&str]) -> Value {
+fn supported_shape(classes: &[&str], boundaries: &[&str], hands: &str) -> Value {
     json!({
         "status": "supported",
         "identity": { "version": "1.5.19", "applies_to": "1.5.19" },
         "classes": classes,
-        "boundaries": ["not applicable"],
-        "hands": "none",
+        "boundaries": boundaries,
+        "hands": hands,
         "evidence": {
             "interface": "l3-04",
             "restrictions": "l3-04",
@@ -492,6 +492,10 @@ fn supported_work_shape(classes: &[&str]) -> Value {
             "accounting": "l3-06",
         },
     })
+}
+
+fn supported_work_shape(classes: &[&str]) -> Value {
+    supported_shape(classes, &["not applicable"], "none")
 }
 
 fn assert_agy_shipped_admits(agy: &SeatKinds) {
@@ -655,6 +659,80 @@ fn an_agy_seat_rejoins_only_its_declared_root_under_a_supported_covering_shape()
             assert!(!seat.rejoins(builtin, unboxed), "{label}: never {builtin}");
         }
     }
+}
+
+/// #1227 slice 3, rule R5: the engine holds the measured unboxed standing
+/// (`boundary: "not applicable"`, `hands: "none"`) for the `agy` driver
+/// regardless of what an adapter's `supported` shape declares. A widened agy
+/// adapter loads cleanly and cannot open boxed hands or any other boundary,
+/// while the shipped unboxed standing stays open and non-agy drivers keep
+/// main's behaviour for a declared root covering a boxed standing.
+#[test]
+fn agy_standing_ceiling_cannot_be_widened_by_adapter_declaration() {
+    let agy = ["{brokkr}", "driver", "agy", "--"];
+    let qoder = ["{brokkr}", "driver", "qoder", "--"];
+    let codex = ["{brokkr}", "driver", "codex", "--"];
+    let raw = ["sh", "-c", "true"];
+    let stand = |boundary, hands| Some(Standing { boundary, hands });
+
+    let boxed_ns = supported_shape(&["work"], &["namespace"], "boxed");
+    let boxed_na = supported_shape(&["work"], &["not applicable"], "boxed");
+    let other_bounds = supported_shape(&["work"], &["namespace", "harness", "open"], "none");
+    let mixed_bounds = supported_shape(&["work"], &["not applicable", "namespace"], "none");
+
+    let agy_boxed_ns = shaped_seat("agy", &agy, "agy-conversation", boxed_ns.clone());
+    let agy_boxed_na = shaped_seat("agy", &agy, "agy-conversation", boxed_na);
+    let agy_other_bounds = shaped_seat("agy", &agy, "agy-conversation", other_bounds);
+    let agy_mixed = shaped_seat("agy", &agy, "agy-conversation", mixed_bounds);
+    let agy_shipped = loaded_from(&[shipped_agy_example()]).seat(Some("agy"), &argv(&agy));
+
+    let blocked = [
+        (
+            "agy widened boxed namespace",
+            &agy_boxed_ns,
+            stand("namespace", "boxed"),
+        ),
+        (
+            "agy widened boxed not-applicable",
+            &agy_boxed_na,
+            stand("not applicable", "boxed"),
+        ),
+        (
+            "agy widened namespace no hands",
+            &agy_other_bounds,
+            stand("namespace", "none"),
+        ),
+        (
+            "agy widened harness no hands",
+            &agy_other_bounds,
+            stand("harness", "none"),
+        ),
+        (
+            "agy widened open no hands",
+            &agy_other_bounds,
+            stand("open", "none"),
+        ),
+        (
+            "agy mixed widened namespace",
+            &agy_mixed,
+            stand("namespace", "none"),
+        ),
+    ];
+    for (label, seat, standing) in blocked {
+        assert!(!seat.rejoins("agy-conversation", standing), "{label}");
+    }
+    assert!(agy_shipped.rejoins("agy-conversation", stand("not applicable", "none")));
+    assert!(agy_mixed.rejoins("agy-conversation", stand("not applicable", "none")));
+
+    // Non-agy drivers keep main's behaviour: a declared root under a `supported`
+    // shape covering a boxed standing is offered, while Qoder stays closed.
+    let trellis_boxed = shaped_seat("trellis", &raw, "trellis-thread", boxed_ns.clone());
+    let codex_boxed = shaped_seat("codex", &codex, "codex-custom", boxed_ns.clone());
+    let qoder_boxed = shaped_seat("qoder", &qoder, "qoder-session", boxed_ns);
+    let ns_boxed = stand("namespace", "boxed");
+    assert!(trellis_boxed.rejoins("trellis-thread", ns_boxed));
+    assert!(codex_boxed.rejoins("codex-custom", ns_boxed));
+    assert!(!qoder_boxed.rejoins("qoder-session", ns_boxed));
 }
 
 /// #1227 U2(a) & U2(c): `agy-conversation` is admitted ONLY where the seat's

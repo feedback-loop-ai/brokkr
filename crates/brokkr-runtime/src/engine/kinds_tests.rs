@@ -1810,6 +1810,31 @@ fn a_new_root_kind_is_offered_only_by_the_shape_its_root_session_kind_names() {
     }
 }
 
+fn load_agy_seat(adapter: &Value) -> crate::agents::kinds::SeatKinds {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("agy.json"), adapter.to_string()).unwrap();
+    let agy_driver: Vec<String> = ["{brokkr}", "driver", "agy", "--"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    DeclaredKinds::of(Some(&Adapters::load(dir.path()).unwrap())).seat(Some("agy"), &agy_driver)
+}
+
+fn agy_work_site(
+    kinds: crate::agents::kinds::SeatKinds,
+    standing: Option<Standing>,
+) -> SiteContext {
+    SiteContext::new("a".repeat(64), "b".repeat(64), SeatClass::Work).of_harness(kinds, standing)
+}
+
+fn agy_first_visit_row(uuid: &str, home: &str) -> Value {
+    json!({
+        "step": "s", "model": "gemini-4-neon",
+        "root_session": {"kind": "agy-conversation", "id": uuid, "harness_version": "1.5.19", "persistent": true},
+        "transcript": {"kind": "agy-conversation", "locator": uuid, "home": home},
+    })
+}
+
 /// #1227 slice 3: two visits of one agy work site using the shipped example
 /// adapter — the unboxed second visit is offered the first visit's
 /// `agy-conversation` root and transcript address, while controls (a boxed
@@ -1818,15 +1843,6 @@ fn a_new_root_kind_is_offered_only_by_the_shape_its_root_session_kind_names() {
 #[test]
 fn agy_work_site_second_visit_is_offered_its_kept_root_and_controls_are_not() {
     let shipped = crate::agents::kinds::tests::shipped_agy_example();
-    let load_agy = |adapter: Value| {
-        let dir = tempfile::tempdir().unwrap();
-        std::fs::write(dir.path().join("agy.json"), adapter.to_string()).unwrap();
-        let agy_driver: Vec<String> = ["{brokkr}", "driver", "agy", "--"]
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        DeclaredKinds::of(Some(&Adapters::load(dir.path()).unwrap())).seat(Some("agy"), &agy_driver)
-    };
     let unboxed = Some(Standing {
         boundary: "not applicable",
         hands: "none",
@@ -1835,26 +1851,18 @@ fn agy_work_site_second_visit_is_offered_its_kept_root_and_controls_are_not() {
         boundary: "not applicable",
         hands: "boxed",
     });
-    let site = |kinds: crate::agents::kinds::SeatKinds, standing: Option<Standing>| {
-        SiteContext::new("a".repeat(64), "b".repeat(64), SeatClass::Work)
-            .of_harness(kinds, standing)
-    };
-    let agy_kinds = load_agy(shipped.clone());
-    let unboxed_site = site(agy_kinds.clone(), unboxed);
-    let boxed_site = site(agy_kinds, boxed);
+    let agy_kinds = load_agy_seat(&shipped);
+    let unboxed_site = agy_work_site(agy_kinds.clone(), unboxed);
+    let boxed_site = agy_work_site(agy_kinds, boxed);
 
     let mut unsupported = shipped.clone();
     unsupported["resume"]["stream-work-site"]["status"] = json!("unsupported");
     unsupported["resume"]["stream-work-site"]["reason"] = json!("inline unsupported control");
-    let unsupported_site = site(load_agy(unsupported), unboxed);
+    let unsupported_site = agy_work_site(load_agy_seat(&unsupported), unboxed);
 
     let uuid = "ed1b5fb6-2b56-4c0c-afb1-2056bb534763";
     let home = "/h/.local/state/brokkr/agy-conversations";
-    let first_visit = json!({
-        "step": "s", "model": "gemini-4-neon",
-        "root_session": {"kind": "agy-conversation", "id": uuid, "harness_version": "1.5.19", "persistent": true},
-        "transcript": {"kind": "agy-conversation", "locator": uuid, "home": home},
-    });
+    let first_visit = agy_first_visit_row(uuid, home);
     let mut journal = Journal::new();
     journal
         .attempt("visit-1")
@@ -1880,11 +1888,42 @@ fn agy_work_site_second_visit_is_offered_its_kept_root_and_controls_are_not() {
 
     let mut no_kinds = shipped;
     no_kinds.as_object_mut().unwrap().remove("record_kinds");
-    let agy_no_kinds = site(load_agy(no_kinds), unboxed);
+    let agy_no_kinds = agy_work_site(load_agy_seat(&no_kinds), unboxed);
     let legacy_row = json!({"step": "codex-session-started", "session_id": "flat-1"});
     let legacy_events = vec![(
         EventType::EffectCheckpointed,
         json!({"effect_id": "fx", "checkpoint": legacy_row}),
     )];
     assert_eq!(target_over(&agy_no_kinds, legacy_events, true), None);
+}
+
+/// #1227 slice 3, rule R5: two visits of one boxed agy work site under an
+/// adapter whose `supported` shape widens `boundaries` and `hands` to cover
+/// boxed hands — the adapter loads, visit 1 keeps its `agy-conversation` root,
+/// and visit 2 is offered nothing through `eligible_offer`.
+#[test]
+fn widened_agy_adapter_offers_nothing_to_a_boxed_work_site() {
+    let mut widened = crate::agents::kinds::tests::shipped_agy_example();
+    widened["resume"]["stream-work-site"]["boundaries"] = json!(["namespace"]);
+    widened["resume"]["stream-work-site"]["hands"] = json!("boxed");
+    for row in widened["mcp"]["shapes"].as_array_mut().unwrap() {
+        if row["invocation"].get("resume").and_then(Value::as_str) == Some("stream-work-site") {
+            row["hands"] = json!("boxed");
+        }
+    }
+    let boxed_site = agy_work_site(
+        load_agy_seat(&widened),
+        Some(Standing {
+            boundary: "namespace",
+            hands: "boxed",
+        }),
+    );
+
+    let uuid = "ed1b5fb6-2b56-4c0c-afb1-2056bb534763";
+    let home = "/h/.local/state/brokkr/agy-conversations";
+    let mut journal = Journal::new();
+    journal
+        .attempt("visit-1")
+        .wrote(&boxed_site, agy_first_visit_row(uuid, home), None);
+    assert_eq!(journal.offer(&boxed_site, false), None);
 }
