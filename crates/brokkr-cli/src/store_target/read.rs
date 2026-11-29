@@ -1,5 +1,5 @@
 //! Strict read-only read-surface adapter (`runs`, `inspect`, `doctor`) for
-//! decoupled storage port backends (`fs:<dir>` and `postgres://...`).
+//! decoupled storage port backends (`fs:<dir>` and `postgres://`).
 //!
 //! Every operation here is strictly read-only: no files, directories,
 //! `-wal`/`-shm` sidecars, or PostgreSQL DDL/write statements are ever issued.
@@ -47,7 +47,7 @@ pub(crate) struct PortRunsAsk<'a> {
 }
 
 /// Dispatch `brokkr runs` onto a non-SQLite [`StoreTarget`] when `--store` or
-/// `BROKKR_STORE_URL` selects `fs:<dir>` or `postgres://...`; returns
+/// `BROKKR_STORE_URL` selects `fs:<dir>` or `postgres://`; returns
 /// `Ok(None)` with the resolved optional SQLite `--db` path otherwise.
 pub(crate) fn maybe_runs_port(
     store: Option<&str>,
@@ -247,7 +247,7 @@ fn build_run_row(
     brokkr_view::run_row(&entry, cooling)
 }
 
-/// `brokkr runs` over an `fs:<dir>` or `postgres://...` backend.
+/// `brokkr runs` over an `fs:<dir>` or `postgres://` backend.
 pub(crate) fn runs(
     target: PortTarget<'_>,
     ask: PortRunsAsk<'_>,
@@ -345,7 +345,7 @@ fn page_rows(
     page
 }
 
-/// Load and fold a single run from an `fs:<dir>` or `postgres://...` backend
+/// Load and fold a single run from an `fs:<dir>` or `postgres://` backend
 /// for `brokkr runs inspect`.
 pub(crate) fn inspect_load(
     target: PortTarget<'_>,
@@ -367,7 +367,7 @@ pub(crate) fn inspect_load(
     Ok((view, run_id, state, events))
 }
 
-/// Report strictly read-only health for `fs:<dir>` or `postgres://...` in
+/// Report strictly read-only health for `fs:<dir>` or `postgres://` in
 /// `brokkr doctor`. Never creates files or mutates schema.
 pub(crate) fn report_doctor(report: &mut Report, target: PortTarget<'_>) {
     match target {

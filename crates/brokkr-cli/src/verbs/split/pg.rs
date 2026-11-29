@@ -32,7 +32,7 @@ pub(super) enum MigrateDest {
     Postgres(PgConfig),
 }
 
-/// JSON report emitted by `brokkr journal migrate --to postgres://...`.
+/// JSON report emitted by `brokkr journal migrate --to postgres://<user>@<host>/<db>`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(super) struct PgMigrateReport {
     pub(super) from: String,
@@ -41,7 +41,7 @@ pub(super) struct PgMigrateReport {
     pub(super) events: u64,
 }
 
-/// JSON report emitted by `brokkr journal reindex --store postgres://...`.
+/// JSON report emitted by `brokkr journal reindex --store postgres://<user>@<host>/<db>`.
 #[derive(Debug, PartialEq, Eq, Serialize)]
 pub(super) struct PgReindexReport {
     pub(super) store: String,
@@ -87,7 +87,7 @@ pub(super) fn parse_migrate_dest(
     }
     if raw.starts_with("sqlite:") {
         return Err(SplitError::UnsupportedMigration(
-            "migrating into sqlite: is not supported; pass a directory, fs:<dir>, or postgres://...",
+            "migrating into sqlite: is not supported; pass a directory, fs:<dir>, or postgres://",
         ));
     }
     Ok(MigrateDest::Fs(PathBuf::from(raw)))

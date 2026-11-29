@@ -160,7 +160,7 @@ pub(super) struct DoctorArgs {
     /// either, the found folder's .brokkr/state/forge.db, or a library's .forge/forge.db.
     #[arg(long)]
     pub(super) db: Option<PathBuf>,
-    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://...`). Falls back to
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to
     /// `BROKKR_STORE_URL` when neither `--store` nor `--db` is given.
     #[arg(long, value_name = "TARGET", conflicts_with = "db")]
     pub(super) store: Option<String>,
@@ -405,7 +405,7 @@ pub(super) struct InspectArgs {
     /// .brokkr/state/forge.db, or a library's .forge/forge.db.
     #[arg(long)]
     pub(super) db: Option<PathBuf>,
-    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://...`). Falls back to
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to
     /// `BROKKR_STORE_URL` when neither `--store` nor `--db` is given.
     #[arg(long, value_name = "TARGET", conflicts_with = "db")]
     pub(super) store: Option<String>,
@@ -595,7 +595,7 @@ pub(super) struct RunsArgs {
     /// .brokkr/state/forge.db, or a library's .forge/forge.db.
     #[arg(long)]
     pub(super) db: Option<PathBuf>,
-    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://...`). Falls back to
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to
     /// `BROKKR_STORE_URL` when neither `--store` nor `--db` is given.
     #[arg(long, value_name = "TARGET", conflicts_with = "db")]
     pub(super) store: Option<String>,

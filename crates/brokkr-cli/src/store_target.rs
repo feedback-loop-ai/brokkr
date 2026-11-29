@@ -1,5 +1,5 @@
 //! Typed storage backend target selection (`sqlite:<path>`, `fs:<dir>`, and
-//! `postgres://...` / `postgresql://...`), `BROKKR_STORE_URL` / `PGPASSWORD`
+//! `postgres://` / `postgresql://`), `BROKKR_STORE_URL` / `PGPASSWORD`
 //! resolution, and credential redaction (decision 0128, #1455 Slice 1).
 
 use std::path::{Path, PathBuf};
@@ -30,7 +30,7 @@ pub(crate) enum StoreTargetError {
     #[error("store target '{0}' requires a non-empty path")]
     EmptyPath(&'static str),
     #[error(
-        "unsupported store target scheme; expected sqlite:<path>, fs:<dir>, postgres://..., or postgresql://..."
+        "unsupported store target scheme; expected sqlite:<path>, fs:<dir>, postgres://, or postgresql://"
     )]
     UnsupportedScheme,
     #[error("{0}")]

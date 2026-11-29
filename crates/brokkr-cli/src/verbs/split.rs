@@ -107,7 +107,7 @@ pub(crate) enum SplitError {
     },
     #[error("{0}")]
     StoreTarget(#[from] StoreTargetError),
-    #[error("journal reindex requires a split fs:<dir> or postgres://... target, not sqlite:")]
+    #[error("journal reindex requires a split fs:<dir> or postgres:// target, not sqlite:")]
     UnsupportedReindexTarget,
     #[error("{0}")]
     UnsupportedMigration(&'static str),
@@ -119,7 +119,7 @@ pub(crate) enum SplitError {
 
 /// `brokkr journal reindex`: rebuild read-model projections from the event log
 /// (`index.db` from a filesystem `runs` directory, or PostgreSQL projections
-/// via `--store postgres://...`).
+/// via `--store postgres://<user>@<host>/<db>`).
 #[derive(clap::Args)]
 #[group(skip)]
 pub(crate) struct ReindexArgs {
@@ -131,7 +131,7 @@ pub(crate) struct ReindexArgs {
     /// `index.db` beside the workspace journal).
     #[arg(long)]
     pub(crate) index: Option<PathBuf>,
-    /// Storage backend target (`fs:<dir>` or `postgres://...`). Falls back to
+    /// Storage backend target (`fs:<dir>` or `postgres://<user>@<host>/<db>`). Falls back to
     /// `BROKKR_STORE_URL` when `--store`, `--db`, `--runs`, and `--index` are
     /// omitted.
     #[arg(long, value_name = "TARGET", conflicts_with_all = ["db", "runs", "index"])]
@@ -142,7 +142,7 @@ pub(crate) struct ReindexArgs {
 
 /// `brokkr journal migrate`: migrate all runs from monolithic SQLite
 /// (`forge.db`) or local split `fs:<dir>` into a split layout (`<to>/runs` +
-/// `<to>/index.db`) or a PostgreSQL database (`postgres://...`), verifying
+/// `<to>/index.db`) or a PostgreSQL database (`postgres://<user>@<host>/<db>`), verifying
 /// canonical NDJSON and projection parity without modifying the source.
 #[derive(clap::Args)]
 #[group(skip)]
@@ -152,7 +152,7 @@ pub(crate) struct MigrateArgs {
     #[arg(long, value_name = "SOURCE", conflicts_with = "db")]
     pub(crate) from: Option<String>,
     /// Destination directory / `fs:<dir>` (must be absent or empty) or target
-    /// PostgreSQL URL (`postgres://...`, must be empty).
+    /// PostgreSQL URL (`postgres://<user>@<host>/<db>`, must be empty).
     #[arg(long)]
     pub(crate) to: String,
     #[command(flatten)]
@@ -351,7 +351,7 @@ pub(crate) fn migrate(
         pg::MigrateDest::Fs(dest_dir) => {
             let pg::MigrateSource::Sqlite(from_db) = source else {
                 return Err(SplitError::UnsupportedMigration(
-                    "migrating from fs:<dir> requires a postgres://... destination",
+                    "migrating from fs:<dir> requires a postgres:// destination",
                 )
                 .into());
             };

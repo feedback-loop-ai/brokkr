@@ -203,7 +203,7 @@ enum JournalCmd {
     /// filesystem `runs` directory, or PostgreSQL projections via `--store`).
     Reindex(split::ReindexArgs),
     /// Migrate all runs from monolithic SQLite (`forge.db`) or local split
-    /// `fs:<dir>` into a split layout or PostgreSQL (`postgres://...`),
+    /// `fs:<dir>` into a split layout or PostgreSQL (`postgres://<user>@<host>/<db>`),
     /// verifying canonical NDJSON and projection parity without modifying the
     /// source.
     Migrate(split::MigrateArgs),

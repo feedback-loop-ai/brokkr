@@ -74,7 +74,7 @@ pub(super) struct Paths<'a> {
 }
 
 /// Dispatch doctor's store health check across SQLite, `fs:<dir>`, and
-/// `postgres://...` targets without creating files or mutating schema on
+/// `postgres://` targets without creating files or mutating schema on
 /// non-SQLite backends.
 pub(super) fn report_store(report: &mut Report, store: StoreProbe<'_>) {
     match store {
