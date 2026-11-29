@@ -223,7 +223,12 @@ impl Fleet {
         let (request, run) = QueuedLaunch::decode(payload)
             .unwrap()
             .rebuild(self.journal(), path)?;
-        launch::start(request, run, &mut |_| {})
+        launch::start_with_host(
+            request,
+            run,
+            &mut |_| {},
+            Ok(self.root.join("no-host/secrets.env")),
+        )
     }
 
     fn runs(&self) -> Vec<String> {

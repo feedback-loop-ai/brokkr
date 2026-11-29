@@ -339,7 +339,9 @@ pub fn start(
     start_with_host(request, run, notice, crate::places::host_secrets_here())
 }
 
-pub(crate) fn start_with_host(
+/// [`start`], with the host secrets store place passed explicitly instead of
+/// reading `XDG_CONFIG_HOME` / `HOME` from the process environment (#1461 M7).
+pub fn start_with_host(
     request: LaunchRequest,
     run: NewRun,
     notice: &mut dyn FnMut(&str),
