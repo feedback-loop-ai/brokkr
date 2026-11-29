@@ -184,40 +184,60 @@ pub fn resolve_secrets_store_here(
     resolve_secrets_store(flag, workspace, host)
 }
 
+/// Classify candidate store `path` fail-closed (#1461 H3, L6):
+/// - `Ok(None)` when `path` does not exist (`NotFound`);
+/// - `Ok(Some(meta))` when `path` exists (following a symlink to its target);
+/// - `Err(SecretsStoreError::DanglingLink { link, target })` when `path` is a
+///   symlink whose target does not exist;
+/// - `Err(SecretsStoreError::Probe { path, kind, source })` on any other I/O
+///   error, including a `read_link` failure after `symlink_metadata` succeeded.
+pub(super) fn classify_store_entry(
+    path: &Path,
+) -> Result<Option<std::fs::Metadata>, SecretsStoreError> {
+    classify_store_entry_with(path, |link| std::fs::read_link(link))
+}
+
+/// [`classify_store_entry`], with the `read_link` effect injected (closure
+/// seam, decision 0071 ruling 2) so a failed `read_link` after
+/// `symlink_metadata` succeeded is proved deterministically.
+pub(super) fn classify_store_entry_with<F>(
+    path: &Path,
+    read_link: F,
+) -> Result<Option<std::fs::Metadata>, SecretsStoreError>
+where
+    F: FnOnce(&Path) -> std::io::Result<PathBuf>,
+{
+    let probe_err = |source: std::io::Error| SecretsStoreError::Probe {
+        path: path.to_path_buf(),
+        kind: source.kind(),
+        source,
+    };
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(source) => return Err(probe_err(source)),
+    };
+    if !meta.file_type().is_symlink() {
+        return Ok(Some(meta));
+    }
+    match std::fs::metadata(path) {
+        Ok(target_meta) => Ok(Some(target_meta)),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            let target = read_link(path).map_err(probe_err)?;
+            Err(SecretsStoreError::DanglingLink {
+                link: path.to_path_buf(),
+                target,
+            })
+        }
+        Err(source) => Err(probe_err(source)),
+    }
+}
+
 /// Decide fail-closed whether candidate store `path` exists as a regular file
 /// (following symlinks to a regular file) (#1461 H3).
 fn probe_store_candidate(path: &Path) -> Result<bool, SecretsStoreError> {
-    let meta = match std::fs::symlink_metadata(path) {
-        Ok(meta) => meta,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        Err(source) => {
-            return Err(SecretsStoreError::Probe {
-                path: path.to_path_buf(),
-                kind: source.kind(),
-                source,
-            });
-        }
-    };
-    let effective = if meta.file_type().is_symlink() {
-        let target = std::fs::read_link(path).unwrap_or_default();
-        match std::fs::metadata(path) {
-            Ok(target_meta) => target_meta,
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                return Err(SecretsStoreError::DanglingLink {
-                    link: path.to_path_buf(),
-                    target,
-                });
-            }
-            Err(source) => {
-                return Err(SecretsStoreError::Probe {
-                    path: path.to_path_buf(),
-                    kind: source.kind(),
-                    source,
-                });
-            }
-        }
-    } else {
-        meta
+    let Some(effective) = classify_store_entry(path)? else {
+        return Ok(false);
     };
     if !effective.file_type().is_file() {
         return Err(SecretsStoreError::NotRegularFile {
@@ -278,7 +298,9 @@ pub(crate) fn kept_store_place(
             kind: source.kind(),
             source,
         })?;
-    check_leaf_symlink(&abs)?;
+    if store.source == SecretsStoreSource::Flag {
+        classify_store_entry(&abs)?;
+    }
     if let (Some(parent), Some(name)) = (abs.parent(), abs.file_name()) {
         if store_in_run_local(store, run_local)
             && matches!(
@@ -302,35 +324,4 @@ pub(crate) fn kept_store_place(
         kind: source.kind(),
         source,
     })
-}
-
-/// Refuse a symlink at `path` whose target does not exist (#1461 H1), naming
-/// both the link and its target.
-fn check_leaf_symlink(path: &Path) -> Result<(), SecretsStoreError> {
-    match std::fs::symlink_metadata(path) {
-        Ok(meta) if meta.file_type().is_symlink() => {
-            let target = std::fs::read_link(path).unwrap_or_default();
-            match std::fs::metadata(path) {
-                Ok(_) => Ok(()),
-                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
-                    Err(SecretsStoreError::DanglingLink {
-                        link: path.to_path_buf(),
-                        target,
-                    })
-                }
-                Err(source) => Err(SecretsStoreError::Unresolvable {
-                    path: path.to_path_buf(),
-                    kind: source.kind(),
-                    source,
-                }),
-            }
-        }
-        Ok(_) => Ok(()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(source) => Err(SecretsStoreError::Unresolvable {
-            path: path.to_path_buf(),
-            kind: source.kind(),
-            source,
-        }),
-    }
 }
