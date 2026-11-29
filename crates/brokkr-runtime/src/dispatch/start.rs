@@ -525,6 +525,7 @@ fn class(error: LaunchError) -> Class {
         | LaunchError::Dispatch(_)
         | LaunchError::SourceRun { .. }
         | LaunchError::NoFeature { .. }
+        | LaunchError::SecretsStore(_)
         | LaunchError::SecretsStoreChanged { .. }) => Class::Start(error),
     }
 }
