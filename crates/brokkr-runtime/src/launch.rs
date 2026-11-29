@@ -376,7 +376,7 @@ pub(crate) fn start_with_host(
             feature,
             repo,
             envelope,
-            Some(&resolved.kept),
+            Some(resolved.pin.as_str()),
         )?,
         None => Engine::start_claimed(
             store,
@@ -384,7 +384,7 @@ pub(crate) fn start_with_host(
             feature,
             repo,
             begun,
-            (run.claim, Some(resolved.kept.as_path())),
+            (run.claim, Some(resolved.pin.as_str())),
         )?,
     };
     engine.state = state;
@@ -495,7 +495,7 @@ pub fn rerun(
         &feature,
         request.repo,
         (world, None),
-        (None, Some(resolved.kept.as_path())),
+        (None, Some(resolved.pin.as_str())),
     )?;
     engine.state = state;
     secrets::attach_kept_store(&mut engine, resolved.chosen.source, resolved.kept);

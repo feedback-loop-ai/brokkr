@@ -708,7 +708,7 @@ impl Engine {
         ),
         started: (
             Option<(brokkr_store::Claim, brokkr_store::Generation)>,
-            Option<&Path>,
+            Option<&str>,
         ),
     ) -> Result<Engine, EngineError> {
         let begun = (world.as_ref(), entry.as_ref());
