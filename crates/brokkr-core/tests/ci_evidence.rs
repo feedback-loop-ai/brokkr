@@ -1,5 +1,5 @@
 //! Decision 0117's slice 0117a: GitHub's evidence, before any contract.
-//! The payloads under `src/ci/evidence/` were captured by hand from this
+//! The payloads under `tests/fixtures/ci/` were captured by hand from this
 //! repository's own CI, with GET calls only and outside any run, and
 //! redacted (see the directory's README.md). No later slice regenerates
 //! them, so each file is pinned here by its SHA-256, and the directory
@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use sha2::{Digest, Sha256};
 
-/// Every evidence file, by its path under `src/ci/evidence/`, and its digest.
+/// Every evidence file, by its path under `tests/fixtures/ci/`, and its digest.
 const PINS: &[(&str, &str)] = &[
     (
         "cancelled-twin/check-runs.all.page1.json",
@@ -910,7 +910,7 @@ fn walk(root: &Path, dir: &Path, found: &mut BTreeMap<String, PathBuf>) {
     reason = "the test reads the committed evidence files"
 )]
 fn the_ci_evidence_files_are_pinned_by_digest() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/ci/evidence");
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/ci");
     let mut found = BTreeMap::new();
     walk(&root, &root, &mut found);
     found.remove("README.md");

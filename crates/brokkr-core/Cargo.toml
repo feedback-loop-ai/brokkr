@@ -8,6 +8,8 @@ license.workspace = true
 repository.workspace = true
 # The integration tests are declared below (#423).
 autotests = false
+# 0117a's captured forge payloads (#1359): test data, never shipped.
+exclude = ["tests/fixtures/**"]
 
 [lints]
 workspace = true
