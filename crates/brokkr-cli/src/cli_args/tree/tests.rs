@@ -143,49 +143,103 @@ fn an_update_from_matches_reads_the_tree_again() {
     assert!(matches!(cli.command, Cmd::Realms(args) if args.json));
 }
 
-/// #1461 M4: the remedy printed by `SecretsStoreChanged` (and H2's
-/// `LegacyRunWouldBindHost`) names a real CLI verb (`brokkr resume`) with
-/// `--run` and `--secrets-file`, proved by parsing the extracted command line
-/// with the real clap parser.
+/// Split a POSIX shell command line into words, handling whitespace, single
+/// quotes `'...'`, and unquoted backslash escapes `\<ch>` (such as `\'` inside
+/// POSIX `'\''` quoting) without external dependencies (#1461 L2).
+fn split_posix_shell_words(input: &str) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut current = String::new();
+    let mut in_word = false;
+    let mut in_single = false;
+    let mut chars = input.chars();
+    while let Some(ch) = chars.next() {
+        if in_single {
+            if ch == '\'' {
+                in_single = false;
+            } else {
+                current.push(ch);
+            }
+            continue;
+        }
+        match ch {
+            '\'' => {
+                in_single = true;
+                in_word = true;
+            }
+            '\\' => {
+                let escaped = chars.next().expect("dangling backslash in shell command");
+                current.push(escaped);
+                in_word = true;
+            }
+            c if c.is_ascii_whitespace() => {
+                if in_word {
+                    words.push(std::mem::take(&mut current));
+                    in_word = false;
+                }
+            }
+            c => {
+                current.push(c);
+                in_word = true;
+            }
+        }
+    }
+    assert!(!in_single, "unterminated single quote in `{input}`");
+    if in_word {
+        words.push(current);
+    }
+    words
+}
+
+/// #1461 M4 & L2: the remedy printed by `SecretsStoreChanged` (and H2's
+/// `LegacyRunWouldBindHost`) quotes paths as one POSIX shell word per argument
+/// (including spaces and embedded single quotes) and parses with the real clap
+/// parser to `brokkr resume --run <id> --secrets-file <exact path>`.
 #[test]
 fn secrets_store_changed_remedy_parses_to_resume_with_secrets_file() {
     use brokkr_runtime::launch::{LaunchError, SecretsPinError};
     use std::path::PathBuf;
 
     let run_id = "run-1461-m4";
-    let started = PathBuf::from("/tmp/ws/.brokkr/state/secrets.env");
     let now = PathBuf::from("/tmp/xdg/brokkr/secrets.env");
 
-    for msg in [
-        LaunchError::SecretsStoreChanged {
-            run_id: run_id.into(),
-            started: started.clone(),
-            now: now.clone(),
-        }
-        .to_string(),
-        LaunchError::SecretsPin(SecretsPinError::LegacyRunWouldBindHost {
-            run_id: run_id.into(),
-            host: now.clone(),
-            workspace: started.clone(),
-        })
-        .to_string(),
+    for started in [
+        PathBuf::from("/tmp/ws/.brokkr/state/secrets.env"),
+        PathBuf::from("/tmp/my space dir/.brokkr/state/secrets.env"),
+        PathBuf::from("/tmp/bob's space dir/.brokkr/state/secrets.env"),
     ] {
-        let (_, rest) = msg
-            .split_once('`')
-            .expect("remedy must contain backticked command");
-        let (cmd_line, _) = rest
-            .split_once('`')
-            .expect("remedy must close backticked command");
-        let argv: Vec<&str> = cmd_line.split_whitespace().collect();
-        let parsed = Cli::try_parse_from(&argv)
-            .unwrap_or_else(|err| panic!("remedy `{cmd_line}` must parse in clap: {err}"));
-        assert!(
-            matches!(
-                parsed.command,
-                Cmd::Resume(ref args)
-                    if args.run == run_id && args.delivery.secrets_file.as_ref() == Some(&started)
-            ),
-            "remedy `{cmd_line}` parsed to unexpected command"
-        );
+        for msg in [
+            LaunchError::SecretsStoreChanged {
+                run_id: run_id.into(),
+                started: started.clone(),
+                now: now.clone(),
+            }
+            .to_string(),
+            LaunchError::SecretsPin(SecretsPinError::LegacyRunWouldBindHost {
+                run_id: run_id.into(),
+                host: now.clone(),
+                workspace: started.clone(),
+            })
+            .to_string(),
+        ] {
+            let (_, rest) = msg
+                .split_once('`')
+                .expect("remedy must contain backticked command");
+            let (cmd_line, _) = rest
+                .split_once('`')
+                .expect("remedy must close backticked command");
+            let argv = split_posix_shell_words(cmd_line);
+            let parsed = Cli::try_parse_from(&argv)
+                .unwrap_or_else(|err| panic!("remedy `{cmd_line}` must parse in clap: {err}"));
+            assert!(
+                matches!(
+                    parsed.command,
+                    Cmd::Resume(ref args)
+                        if args.run == run_id
+                            && args.delivery.secrets_file.as_ref() == Some(&started)
+                ),
+                "remedy `{cmd_line}` parsed to unexpected command for {}",
+                started.display()
+            );
+        }
     }
 }

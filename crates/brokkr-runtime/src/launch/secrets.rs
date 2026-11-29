@@ -23,8 +23,8 @@ pub enum SecretsPinError {
          --secrets-file {}` to keep the workspace store it started with (or pass --secrets-file \
          {} to bind the host store explicitly)",
         host.display(),
-        workspace.display(),
-        host.display()
+        shell_quote(workspace),
+        shell_quote(host)
     )]
     LegacyRunWouldBindHost {
         run_id: String,
@@ -145,4 +145,11 @@ pub(super) fn check_started_store(
         });
     }
     Ok(())
+}
+
+/// Quote `path` as one POSIX shell word using single quotes, with any embedded
+/// single quote written as `'\''` (#1461 L2).
+pub(super) fn shell_quote(path: &Path) -> String {
+    let text = path.display().to_string();
+    format!("'{}'", text.replace('\'', "'\\''"))
 }

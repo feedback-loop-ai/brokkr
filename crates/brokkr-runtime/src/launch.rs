@@ -286,7 +286,7 @@ pub enum LaunchError {
          --secrets-file {}` to keep the store the run started with",
         .started.display(),
         .now.display(),
-        .started.display()
+        secrets::shell_quote(.started)
     )]
     SecretsStoreChanged {
         run_id: String,
