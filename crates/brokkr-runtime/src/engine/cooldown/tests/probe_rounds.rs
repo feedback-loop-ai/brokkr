@@ -1048,11 +1048,22 @@ fn the_wait_rounds_park_by_name_when_the_store_bounds_or_rounds_cannot_read() {
     // A probe row whose own recorded instant does not read: the episode, not
     // the aggregate, is what refuses.
     let (dir, engine, events) = waited_round_fixture();
-    alter_journal(
-        &dir.path().join("forge.db"),
-        "DROP TRIGGER provider_cooldowns_append_only_update;
-         UPDATE provider_cooldowns SET recorded_at = -9223372036854775808;",
-    );
+    {
+        let conn = rusqlite::Connection::open(dir.path().join("forge.db")).unwrap();
+        let trigger_sql: String = conn
+            .query_row(
+                "SELECT sql FROM sqlite_schema WHERE type = 'trigger' AND name = 'provider_cooldowns_append_only_update'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        conn.execute_batch(
+            "DROP TRIGGER provider_cooldowns_append_only_update;
+             UPDATE provider_cooldowns SET recorded_at = -9223372036854775808;",
+        )
+        .unwrap();
+        conn.execute(&trigger_sql, []).unwrap();
+    }
     let error = judged(&engine, &events, &waits, waits[0].until, base())
         .expect_err("an unreadable round parks");
     assert!(

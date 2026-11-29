@@ -559,3 +559,5 @@ fn the_claim_refuses_a_row_recorded_after_the_pass_read() {
 }
 
 mod snapshot;
+
+mod clearing;

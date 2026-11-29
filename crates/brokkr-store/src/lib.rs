@@ -119,8 +119,11 @@ pub use ports::ManifestRefusal;
 pub use queue::{
     claim_stands, Attribution, Claim, ClaimFacts, Claiming, Cooldown, CooldownAggregate,
     CooldownDuplicate, CooldownRound, CooldownRoundMismatch, Cooling, Disposal, EntryId,
-    EntryState, Generation, Latch, NewEntry, NotAWait, ProbeHold, ProbeHoldId, QueueCommand,
-    QueueEntry, QueueRefusal, RoundAppend, RowEnd, Seen, StartRefusal, UnsettledHold,
+    EntryState, ForeignKeyParent, Generation, Latch, LiftGrant, LiftGrantRun, LiftGrantTarget,
+    LiftId, NewEntry, NewLiftGrant, NotAWait, NotNullColumn, ProbeAnswerId, ProbeHold, ProbeHoldId,
+    ProbeStart, ProbeStartId, QueueCommand, QueueEntry, QueueRefusal, QueueSchemaDrift,
+    RoundAppend, RowEnd, SchemaCheck, SchemaDriftKind, SchemaObjectKind, Seen, StartRefusal,
+    StartedProbe, StartedProbeKey, TableConstraint, TableConstraintViolation, UnsettledHold,
     UnwrittenHold, UnwrittenRow, Wait, WaitOn,
 };
 pub use redact::{redact_export, Redactor};

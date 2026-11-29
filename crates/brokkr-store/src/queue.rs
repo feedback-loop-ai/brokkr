@@ -33,7 +33,10 @@ mod cooldown;
 mod driven;
 mod entry;
 mod holder;
+mod judged;
+mod lift;
 mod refusal;
+mod schema_refusal;
 pub(crate) mod storage;
 
 pub use beside::Seen;
@@ -52,8 +55,13 @@ pub use cooldown::{
 use entry::UnknownWord;
 use entry::{read_word, Standing};
 pub use entry::{EntryState, Latch, NewEntry, NotAWait, QueueCommand, WaitOn};
+pub use lift::{
+    LiftGrant, LiftId, NewLiftGrant, ProbeAnswerId, ProbeStart, ProbeStartId, StartedProbe,
+};
 pub use refusal::{
-    CooldownDuplicate, CooldownRoundMismatch, QueueRefusal, UnsettledHold, UnwrittenHold,
+    CooldownDuplicate, CooldownRoundMismatch, ForeignKeyParent, LiftGrantRun, LiftGrantTarget,
+    NotNullColumn, QueueRefusal, QueueSchemaDrift, SchemaCheck, SchemaDriftKind, SchemaObjectKind,
+    StartedProbeKey, TableConstraint, TableConstraintViolation, UnsettledHold, UnwrittenHold,
     UnwrittenRow,
 };
 pub(crate) use storage::{
@@ -458,9 +466,13 @@ fn entries(
     between: &mut dyn FnMut(),
 ) -> Result<Vec<QueueEntry>, StoreError> {
     let (payload, pin, latched) = match stored {
-        Stored::V2 | Stored::V3 | Stored::V4 | Stored::V5 | Stored::V6 | Stored::V7 => {
-            (PINNED_PAYLOAD, PINNED_SEQ, true)
-        }
+        Stored::V2
+        | Stored::V3
+        | Stored::V4
+        | Stored::V5
+        | Stored::V6
+        | Stored::V7
+        | Stored::V8 => (PINNED_PAYLOAD, PINNED_SEQ, true),
         Stored::V1 => ("payload", "NULL", false),
     };
     let mut entries = conn.prepare(&format!(
