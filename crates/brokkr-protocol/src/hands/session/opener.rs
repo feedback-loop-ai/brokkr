@@ -156,9 +156,6 @@ pub(super) fn unlinked_from_root(
     let (Some(up), Some(name), true) = (path.parent(), path.file_name(), path.is_absolute()) else {
         return Err(invalid());
     };
-    fn at_err(at: &Path) -> impl FnOnce(Errno) -> (PathBuf, Errno) + '_ {
-        move |errno| (at.to_path_buf(), errno)
-    }
     let mut at = PathBuf::from("/");
     let mut held = rustix::fs::open("/", DESCEND, Mode::empty()).map_err(at_err(&at))?;
     for component in up.components() {
@@ -174,6 +171,11 @@ pub(super) fn unlinked_from_root(
         }
     }
     Ok(Some((held, name.to_os_string())))
+}
+
+/// Build the `(PathBuf, Errno)` error mapper shared by `unlinked_from_root`.
+fn at_err(at: &Path) -> impl FnOnce(Errno) -> (PathBuf, Errno) + '_ {
+    move |errno| (at.to_path_buf(), errno)
 }
 
 /// What stands at one of a run state's old layout positions in its
