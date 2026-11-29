@@ -494,7 +494,6 @@ pub struct Engine {
     /// driver start input — values are resolved by the exec driver at spawn time; no store read
     /// exists anywhere in brokkr-runtime.
     pub secrets_file: Option<PathBuf>,
-    pub(crate) host_secrets: Option<PathBuf>,
     /// The store's place, resolved from its configured spelling once and
     /// kept for the run (U8h, ruling 18): [`Self::kept_store`].
     store_place: std::sync::OnceLock<boxed::KeptStore>,
@@ -613,7 +612,6 @@ fn shell(store: Store, bundle: Bundle, run_id: String, feature: String, repo: Pa
         world: None,
         current_cause: None,
         secrets_file: None,
-        host_secrets: None,
         state: None,
         cooldown: Default::default(),
         spans: Default::default(),

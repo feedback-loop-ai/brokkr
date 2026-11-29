@@ -85,23 +85,21 @@ impl Harness {
         self.work_dir.join(".forge/secrets.env")
     }
 
-    fn engine(&self, host: Option<PathBuf>) -> Engine {
-        let bundle = Bundle::compile_with(
-            &self.bundle_dir,
-            Path::new("/nonexistent-library"),
-            &self.dir.path().join("adapters"),
+    fn engine(
+        &self,
+        flag: Option<PathBuf>,
+        host: Result<PathBuf, crate::admission::HostError>,
+    ) -> Engine {
+        start_with_host(
+            self.launch_request(flag),
+            NewRun {
+                feature: "host-secrets proof".into(),
+                ..Default::default()
+            },
+            &mut |_| {},
+            host,
         )
-        .unwrap();
-        let store = Store::open(&self.dir.path().join("forge.db")).unwrap();
-        let mut engine = Engine::start(
-            store,
-            bundle,
-            "host-secrets proof",
-            Some(self.work_dir.clone()),
-        )
-        .unwrap();
-        engine.host_secrets = host;
-        engine
+        .unwrap()
     }
 
     fn launch_request(&self, flag: Option<PathBuf>) -> LaunchRequest {
@@ -135,7 +133,7 @@ fn host_store_binds_declared_name_and_names_canonical_place() {
     std::os::unix::fs::symlink(host.parent().unwrap(), &link_dir).unwrap();
     let linked_host = link_dir.join("secrets.env");
 
-    let engine = h.engine(Some(linked_host));
+    let engine = h.engine(None, Ok(linked_host));
     let input = work_input(&engine);
     let canonical = host.canonicalize().unwrap();
     assert_eq!(input["secrets"], json!(["API_KEY"]));
@@ -156,7 +154,7 @@ fn workspace_store_wins_whole_over_host_store() {
     write_store(&host, "HOST_ONLY", FAKE_VALUE);
     write_store(&workspace, "WORKSPACE_KEY", FAKE_VALUE);
 
-    let engine = h.engine(Some(host));
+    let engine = h.engine(None, Ok(host));
     let input = work_input(&engine);
     let canonical_ws = workspace.canonicalize().unwrap();
     assert_eq!(input["secrets_file"], json!(canonical_ws));
@@ -180,8 +178,7 @@ fn secrets_file_flag_wins_over_workspace_and_host_stores() {
     write_store(&workspace, "API_KEY", FAKE_VALUE);
     write_store(&explicit, "API_KEY", FAKE_VALUE);
 
-    let mut engine = h.engine(Some(host));
-    engine.secrets_file = Some(explicit.clone());
+    let engine = h.engine(Some(explicit.clone()), Ok(host));
     let input = work_input(&engine);
     assert_eq!(
         input["secrets_file"],
@@ -194,7 +191,7 @@ fn secrets_file_flag_wins_over_workspace_and_host_stores() {
 #[test]
 fn neither_store_exists_keeps_todays_workspace_spelling() {
     let h = Harness::new(&["API_KEY"]);
-    let engine = h.engine(Some(h.host_store()));
+    let engine = h.engine(None, Ok(h.host_store()));
     let input = work_input(&engine);
     let expected = h
         .work_dir
@@ -212,7 +209,7 @@ fn host_store_wider_than_0600_is_refused_naming_its_path() {
     write_store(&host, "API_KEY", FAKE_VALUE);
     std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o644)).unwrap();
 
-    let engine = h.engine(Some(host.clone()));
+    let engine = h.engine(None, Ok(host.clone()));
     let chosen = PathBuf::from(work_input(&engine)["secrets_file"].as_str().unwrap());
     let canonical = host.canonicalize().unwrap();
     assert_eq!(chosen, canonical);

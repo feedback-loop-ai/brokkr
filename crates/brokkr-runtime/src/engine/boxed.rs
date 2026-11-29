@@ -56,16 +56,9 @@ impl super::Engine {
     /// `secrets.env` in the run-local directory, as spelled: the spelling
     /// a reach seals beside the place it leads to (U8h, ruling 17).
     pub(super) fn secrets_store_spelling(&self) -> PathBuf {
-        let workspace = self.run_local().join(crate::places::SECRETS);
-        crate::places::resolve_secrets_store(
-            self.secrets_file.clone(),
-            workspace.clone(),
-            self.host_secrets
-                .clone()
-                .ok_or(crate::admission::HostError::Unplaced),
-        )
-        .map(|store| store.path)
-        .unwrap_or(workspace)
+        self.secrets_file
+            .clone()
+            .unwrap_or_else(|| self.run_local().join(crate::places::SECRETS))
     }
 
     /// The secrets store recorded on this run's `run/started` event
