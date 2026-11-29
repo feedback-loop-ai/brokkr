@@ -2,6 +2,14 @@
 //! against a scratch repository with stubs first on `PATH`, so what each one
 //! refuses is bound by a test:
 //!
+//! - `refresh-workflow-digests.sh` (#1417): rewrites or checks
+//!   `.github/workflow-digests.txt` over `.github/actions/`,
+//!   `.github/workflows/`, `.github/renovate.json5`, and
+//!   `.github/renovate-global.json5`, agrees with `workflow_digests::check_workflow_digests`
+//!   including nested action directories, refuses invalid path names, symlinks,
+//!   and non-regular digest targets (including FIFOs without blocking), writes
+//!   atomically via a same-directory temp file, supports `shasum -a 256`
+//!   fallback without host hashers, and fails closed when neither hasher exists;
 //! - `refresh-pin-checksums.sh`, Renovate's post-upgrade task: a digest
 //!   moves only with its own version, an unchanged version whose release no
 //!   longer matches is refused, and nothing is written unless every release
@@ -94,19 +102,29 @@ impl Repo {
         self.run_on(&path, script, args, env)
     }
 
-    /// Links each of the [`SYSTEM_TOOLS`] from the host `PATH` into
-    /// `sys-bin/`.
-    fn link_system_tools(&self) {
+    /// Links each named tool from the host `PATH` into `sys-bin/`, skipping
+    /// any tool already linked there.
+    fn link_host_tools(&self, tools: &[&str]) {
         let system = self.path().join("sys-bin");
         std::fs::create_dir_all(&system).expect("sys-bin");
         let host = std::env::var_os("PATH").expect("PATH");
-        for tool in SYSTEM_TOOLS {
+        for tool in tools {
+            let target = system.join(tool);
+            if target.symlink_metadata().is_ok() {
+                continue;
+            }
             let found = std::env::split_paths(&host)
                 .map(|directory| directory.join(tool))
                 .find(|candidate| candidate.is_file())
                 .unwrap_or_else(|| panic!("{tool} is not on the host PATH"));
-            std::os::unix::fs::symlink(found, system.join(tool)).expect(tool);
+            std::os::unix::fs::symlink(found, target).expect(tool);
         }
+    }
+
+    /// Links each of the [`SYSTEM_TOOLS`] from the host `PATH` into
+    /// `sys-bin/`.
+    fn link_system_tools(&self) {
+        self.link_host_tools(&SYSTEM_TOOLS);
     }
 
     /// The workspace's `script` run here with only `stub-bin/` and
@@ -1088,4 +1106,530 @@ fn the_classifier_step_is_full_off_a_pull_request_and_runs_the_bases_copy() {
         step(&repo, "pull_request"),
         (true, "lane=docs\n".to_string())
     );
+}
+
+const DIGEST_SCRIPT_TOOLS: [&str; 7] = ["cat", "chmod", "cmp", "find", "mktemp", "mv", "od"];
+
+/// Link extra POSIX tools needed by `refresh-workflow-digests.sh` into
+/// `sys-bin/` without exposing host `sha256sum` or `shasum`.
+fn link_digest_script_tools(repo: &Repo) {
+    repo.link_system_tools();
+    repo.link_host_tools(&DIGEST_SCRIPT_TOOLS);
+}
+
+/// Build a stub `shasum` or `sha256sum` script backed solely by Rust `sha2`
+/// digests so the hermetic hasher test needs neither tool on the host.
+fn stub_hasher_from_sha2(is_shasum: bool, entries: &[(&str, &str)]) -> String {
+    let mut script = String::from("#!/usr/bin/env bash\n");
+    if is_shasum {
+        script.push_str(
+            "[ \"$1\" = -a ] && [ \"$2\" = 256 ] && [ \"$3\" = -- ] && [ \"$#\" -eq 4 ] || exit 99\n",
+        );
+        script.push_str("file=\"$4\"\n");
+    } else {
+        script.push_str("[ \"$1\" = -- ] && [ \"$#\" -eq 2 ] || exit 99\n");
+        script.push_str("file=\"$2\"\n");
+    }
+    script.push_str("case \"$file\" in\n");
+    for (rel, body) in entries {
+        let digest = sha256_hex(body);
+        script.push_str(&format!(
+            "  '{rel}') printf '%s  %s\\n' '{digest}' \"$file\" ;;\n"
+        ));
+    }
+    script.push_str("  *) exit 98 ;;\nesac\n");
+    script
+}
+
+const SAMPLE_RENOVATE_GLOBAL: &str = "{ allowedCommands: [] }\n";
+const SAMPLE_RENOVATE: &str = "{}\n";
+
+fn plant_renovate_configs(repo: &Repo) {
+    repo.put(".github/renovate-global.json5", SAMPLE_RENOVATE_GLOBAL);
+    repo.put(".github/renovate.json5", SAMPLE_RENOVATE);
+}
+
+/// Run a workspace script hermetically (`stub-bin:sys-bin`) under a wall-clock
+/// deadline so a blocked FIFO fails fast instead of hanging the suite.
+fn run_script_hermetic_with_timeout(
+    repo: &Repo,
+    script: &str,
+    args: &[&str],
+    limit: std::time::Duration,
+) -> Output {
+    let path = format!(
+        "{}:{}",
+        repo.path().join("stub-bin").display(),
+        repo.path().join("sys-bin").display()
+    );
+    let mut child = Command::new("bash")
+        .arg(workspace().join(script))
+        .args(args)
+        .current_dir(repo.path())
+        .env("PATH", path)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+        .expect("spawn bash");
+    let deadline = std::time::Instant::now() + limit;
+    loop {
+        if child.try_wait().expect("try_wait").is_some() {
+            return child.wait_with_output().expect("wait_with_output");
+        }
+        if std::time::Instant::now() >= deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            panic!("{script} {args:?} blocked past {limit:?}");
+        }
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
+fn assert_digest_check_fails_with(repo: &Repo, expected: &str, absent: &str) {
+    let out = repo.run_hermetic("scripts/refresh-workflow-digests.sh", &["--check"], &[]);
+    assert!(!out.status.success());
+    let err = stderr(&out);
+    assert!(err.contains(expected), "{err}");
+    assert!(!err.contains(absent), "{err}");
+}
+
+fn assert_digest_refresh_succeeds(repo: &Repo) {
+    let out = repo.run_hermetic("scripts/refresh-workflow-digests.sh", &[], &[]);
+    assert!(out.status.success(), "{}", stderr(&out));
+    assert_eq!(
+        crate::workflow_digests::check_workflow_digests(repo.path()),
+        Vec::new()
+    );
+}
+
+#[test]
+fn refresh_workflow_digests_agrees_with_guard_handles_check_symlinks_and_hashers() {
+    let repo = Repo::new();
+    link_digest_script_tools(&repo);
+    let wf = "name: ci\non: push\njobs:\n  ok:\n    runs-on: ubuntu-24.04\n    steps:\n      - uses: ./.github/actions/outer/inner\n";
+    let action =
+        "name: inner\nruns:\n  using: composite\n  steps:\n    - run: echo hi\n      shell: bash\n";
+    let helper = "echo helper\n";
+    repo.put(".github/workflows/ci.yml", wf);
+    repo.put(".github/actions/outer/inner/action.yml", action);
+    repo.put(".github/actions/outer/helper.sh", helper);
+    plant_renovate_configs(&repo);
+
+    // Fails closed when neither sha256sum nor shasum is on PATH.
+    let neither = repo.run_hermetic("scripts/refresh-workflow-digests.sh", &["--check"], &[]);
+    assert!(!neither.status.success());
+    assert!(
+        stderr(&neither).contains("neither sha256sum nor shasum"),
+        "{}",
+        stderr(&neither)
+    );
+
+    // Every subsequent run uses only the test's own PATH (stub hasher + linked POSIX tools).
+    let initial_entries = [
+        (".github/actions/outer/helper.sh", helper),
+        (".github/actions/outer/inner/action.yml", action),
+        (".github/renovate-global.json5", SAMPLE_RENOVATE_GLOBAL),
+        (".github/renovate.json5", SAMPLE_RENOVATE),
+        (".github/workflows/ci.yml", wf),
+    ];
+    repo.executable(
+        "stub-bin/sha256sum",
+        &stub_hasher_from_sha2(false, &initial_entries),
+    );
+
+    // --check before digest file exists fails with its missing-file sentence and writes nothing.
+    assert_digest_check_fails_with(
+        &repo,
+        ".github/workflow-digests.txt is missing; run bash scripts/refresh-workflow-digests.sh",
+        "is out of date",
+    );
+    assert!(!repo
+        .path()
+        .join(crate::workflow_digests::DIGEST_FILE)
+        .exists());
+
+    // Refresh writes the digest file and the Rust guard passes on the nested tree.
+    assert_digest_refresh_succeeds(&repo);
+    let recorded = repo.read(crate::workflow_digests::DIGEST_FILE);
+    let expected = format!(
+        "{}  .github/actions/outer/helper.sh\n{}  .github/actions/outer/inner/action.yml\n{}  .github/renovate-global.json5\n{}  .github/renovate.json5\n{}  .github/workflows/ci.yml\n",
+        sha256_hex(helper),
+        sha256_hex(action),
+        sha256_hex(SAMPLE_RENOVATE_GLOBAL),
+        sha256_hex(SAMPLE_RENOVATE),
+        sha256_hex(wf),
+    );
+    assert_eq!(recorded, expected);
+
+    // --check succeeds when up to date, and rewriting unchanged tree changes nothing.
+    let check_ok = repo.run_hermetic("scripts/refresh-workflow-digests.sh", &["--check"], &[]);
+    assert!(check_ok.status.success(), "{}", stderr(&check_ok));
+    let rewrite = repo.run_hermetic("scripts/refresh-workflow-digests.sh", &[], &[]);
+    assert!(rewrite.status.success(), "{}", stderr(&rewrite));
+    assert_eq!(repo.read(crate::workflow_digests::DIGEST_FILE), expected);
+
+    // After a workflow edit, --check exits non-zero and writes nothing.
+    let edited = format!("{wf}# changed\n");
+    let edited_entries = [
+        (".github/actions/outer/helper.sh", helper),
+        (".github/actions/outer/inner/action.yml", action),
+        (".github/renovate-global.json5", SAMPLE_RENOVATE_GLOBAL),
+        (".github/renovate.json5", SAMPLE_RENOVATE),
+        (".github/workflows/ci.yml", edited.as_str()),
+    ];
+    repo.put(".github/workflows/ci.yml", &edited);
+    repo.executable(
+        "stub-bin/sha256sum",
+        &stub_hasher_from_sha2(false, &edited_entries),
+    );
+    assert_digest_check_fails_with(
+        &repo,
+        ".github/workflow-digests.txt is out of date; run bash scripts/refresh-workflow-digests.sh",
+        "is missing",
+    );
+    assert_eq!(repo.read(crate::workflow_digests::DIGEST_FILE), expected);
+
+    // Refresh updates it and guard passes again.
+    assert_digest_refresh_succeeds(&repo);
+
+    // Succeeds with a `shasum -a 256` fallback when `sha256sum` is absent.
+    std::fs::remove_file(repo.path().join("stub-bin/sha256sum")).expect("rm sha256sum stub");
+    repo.executable(
+        "stub-bin/shasum",
+        &stub_hasher_from_sha2(true, &edited_entries),
+    );
+    let shasum_ok = repo.run_hermetic("scripts/refresh-workflow-digests.sh", &["--check"], &[]);
+    assert!(shasum_ok.status.success(), "{}", stderr(&shasum_ok));
+    std::fs::remove_file(repo.path().join(crate::workflow_digests::DIGEST_FILE)).expect("rm");
+    assert_digest_refresh_succeeds(&repo);
+}
+
+#[test]
+fn refresh_workflow_digests_fails_closed_on_cmp_error_without_replacing_target() {
+    let repo = Repo::new();
+    link_digest_script_tools(&repo);
+    std::fs::create_dir_all(repo.path().join(".github/actions")).expect("actions dir");
+    std::fs::create_dir_all(repo.path().join(".github/workflows")).expect("workflows dir");
+    plant_renovate_configs(&repo);
+    let entries = [
+        (".github/renovate-global.json5", SAMPLE_RENOVATE_GLOBAL),
+        (".github/renovate.json5", SAMPLE_RENOVATE),
+    ];
+    repo.executable(
+        "stub-bin/sha256sum",
+        &stub_hasher_from_sha2(false, &entries),
+    );
+
+    // Empty walked directories still produce a valid two-line Renovate digest file.
+    assert_digest_refresh_succeeds(&repo);
+
+    // A `cmp` error (exit 2) must neither claim staleness in `--check` nor
+    // replace an existing digest file in refresh mode.
+    let sentinel = "sentinel-untouched\n";
+    repo.put(crate::workflow_digests::DIGEST_FILE, sentinel);
+    repo.executable("stub-bin/cmp", "#!/usr/bin/env bash\nexit 2\n");
+    for args in [&["--check"][..], &[][..]] {
+        let out = repo.run_hermetic("scripts/refresh-workflow-digests.sh", args, &[]);
+        assert_eq!(out.status.code(), Some(1), "args={args:?}");
+        let err = stderr(&out);
+        assert!(
+            err.contains("failed to compare .github/workflow-digests.txt (cmp exited 2)"),
+            "args={args:?}: {err}"
+        );
+        assert!(!err.contains("is out of date"), "args={args:?}: {err}");
+        assert!(!err.contains("is missing"), "args={args:?}: {err}");
+        assert_eq!(repo.read(crate::workflow_digests::DIGEST_FILE), sentinel);
+    }
+}
+
+#[test]
+fn refresh_workflow_digests_refuses_symlinks_and_missing_renovate_files() {
+    let repo = Repo::new();
+    link_digest_script_tools(&repo);
+    repo.put(".github/workflows/ci.yml", "name: ci\n");
+    std::fs::create_dir_all(repo.path().join(".github/actions")).expect("actions dir");
+    plant_renovate_configs(&repo);
+    repo.executable("stub-bin/sha256sum", "#!/usr/bin/env bash\nexit 99\n");
+
+    repo.put("outside.yml", "name: x\n");
+    std::os::unix::fs::symlink(
+        repo.path().join("outside.yml"),
+        repo.path().join(".github/actions/link.yml"),
+    )
+    .expect("symlink");
+    let sym = repo.run_hermetic("scripts/refresh-workflow-digests.sh", &[], &[]);
+    assert!(!sym.status.success());
+    assert!(
+        stderr(&sym).contains("refusing non-regular entry"),
+        "{}",
+        stderr(&sym)
+    );
+    std::fs::remove_file(repo.path().join(".github/actions/link.yml")).expect("rm symlink");
+
+    std::fs::remove_file(repo.path().join(".github/renovate.json5")).expect("rm renovate");
+    let missing = repo.run_hermetic("scripts/refresh-workflow-digests.sh", &[], &[]);
+    assert!(!missing.status.success());
+    assert!(
+        stderr(&missing).contains("missing pinned file: .github/renovate.json5"),
+        "{}",
+        stderr(&missing)
+    );
+
+    std::os::unix::fs::symlink(
+        repo.path().join("outside.yml"),
+        repo.path().join(".github/renovate.json5"),
+    )
+    .expect("symlink renovate");
+    let sym_ren = repo.run_hermetic("scripts/refresh-workflow-digests.sh", &[], &[]);
+    assert!(!sym_ren.status.success());
+    assert!(
+        stderr(&sym_ren).contains("refusing symbolic link: .github/renovate.json5"),
+        "{}",
+        stderr(&sym_ren)
+    );
+
+    // Overflowing the OS pipe buffer with many symlinks must still report the
+    // named non-regular-entry refusal (no SIGPIPE / exit 141 under pipefail).
+    std::fs::remove_file(repo.path().join(".github/renovate.json5")).expect("rm symlink renovate");
+    plant_renovate_configs(&repo);
+    let outside = repo.path().join("outside.yml");
+    let wf_dir = repo.path().join(".github/workflows");
+    for i in 0..4096 {
+        std::os::unix::fs::symlink(&outside, wf_dir.join(format!("s{i:04}.yml")))
+            .expect("plant symlink");
+    }
+    let many_sym = repo.run_hermetic("scripts/refresh-workflow-digests.sh", &["--check"], &[]);
+    assert_eq!(
+        many_sym.status.code(),
+        Some(1),
+        "expected exit 1, got {:?}; stderr={}",
+        many_sym.status,
+        stderr(&many_sym)
+    );
+    assert!(
+        stderr(&many_sym).contains("refusing non-regular entry: .github/workflows/s0000.yml"),
+        "{}",
+        stderr(&many_sym)
+    );
+}
+
+#[test]
+fn refresh_workflow_digests_refuses_invalid_path_names_and_writes_nothing() {
+    let wf = "name: ci\non: push\njobs:\n  ok:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n";
+    let new_repo = || {
+        let repo = Repo::new();
+        link_digest_script_tools(&repo);
+        repo.put(".github/workflows/ci.yml", wf);
+        std::fs::create_dir_all(repo.path().join(".github/actions")).expect("actions dir");
+        plant_renovate_configs(&repo);
+        repo.executable("stub-bin/sha256sum", "#!/usr/bin/env bash\nexit 99\n");
+        repo
+    };
+    let assert_refused = |repo: &Repo, expected_escaped: &[&str], sentinel: Option<&str>| {
+        for args in [&[][..], &["--check"][..]] {
+            let out = repo.run_hermetic("scripts/refresh-workflow-digests.sh", args, &[]);
+            assert!(
+                !out.status.success(),
+                "args={args:?} must fail; stderr={}",
+                stderr(&out)
+            );
+            let err = stderr(&out);
+            for needle in expected_escaped {
+                assert!(
+                    err.contains(&format!("refusing invalid path name: {needle}")),
+                    "args={args:?} missing escaped name `{needle}` in stderr: {err}"
+                );
+            }
+            let target = repo.path().join(crate::workflow_digests::DIGEST_FILE);
+            match sentinel {
+                Some(prev) => assert_eq!(repo.read(crate::workflow_digests::DIGEST_FILE), prev),
+                None => assert!(!target.exists(), "must not create digest file on refusal"),
+            }
+        }
+    };
+
+    let space_repo = new_repo();
+    space_repo.put(".github/actions/bad name.yml", "name: bad\n");
+    assert_refused(&space_repo, &[r".github/actions/bad\x20name.yml"], None);
+
+    let non_ascii_repo = new_repo();
+    non_ascii_repo.put(".github/actions/ok/action.yml", "name: ok\n");
+    non_ascii_repo.put(".github/workflows/caf\u{00e9}.yml", wf);
+    assert_refused(
+        &non_ascii_repo,
+        &[r".github/workflows/caf\xc3\xa9.yml"],
+        None,
+    );
+
+    // 48 identical bytes plus one invalid byte: `od -v` must preserve every byte.
+    let repeat_repo = new_repo();
+    let repeated_prefix = "a".repeat(48);
+    repeat_repo.put(
+        &format!(".github/actions/{repeated_prefix} "),
+        "name: repeat\n",
+    );
+    let expected_repeated = format!(r".github/actions/{repeated_prefix}\x20");
+    assert_refused(&repeat_repo, &[&expected_repeated], None);
+
+    // Non-UTF-8 filenames (skip only on host FS EILSEQ, e.g. macOS APFS).
+    let raw_repo = new_repo();
+    if crate::workflow_digests::plant_raw_name_file(
+        &raw_repo.path().join(".github/actions"),
+        b"bad-\xff.txt",
+        "raw\n",
+    ) {
+        assert_refused(&raw_repo, &[r".github/actions/bad-\xff.txt"], None);
+    }
+
+    let twin_repo = new_repo();
+    twin_repo.put(".github/actions/helper-\u{FFFD}.txt", "twin\n");
+    let sentinel = "sentinel-unchanged\n";
+    twin_repo.put(crate::workflow_digests::DIGEST_FILE, sentinel);
+    if crate::workflow_digests::plant_raw_name_file(
+        &twin_repo.path().join(".github/actions"),
+        b"helper-\xff.txt",
+        "sibling\n",
+    ) {
+        assert_refused(
+            &twin_repo,
+            &[
+                r".github/actions/helper-\xef\xbf\xbd.txt",
+                r".github/actions/helper-\xff.txt",
+            ],
+            Some(sentinel),
+        );
+    }
+}
+
+#[test]
+fn refresh_workflow_digests_refuses_fifo_target_under_timeout_and_writes_atomically() {
+    use std::io::Read as _;
+    use std::os::unix::fs::{FileTypeExt, MetadataExt};
+
+    let repo = Repo::new();
+    link_digest_script_tools(&repo);
+    let wf = "name: ci\non: push\njobs:\n  ok:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n";
+    repo.put(".github/workflows/ci.yml", wf);
+    std::fs::create_dir_all(repo.path().join(".github/actions")).expect("actions dir");
+    plant_renovate_configs(&repo);
+    let initial_entries = [
+        (".github/renovate-global.json5", SAMPLE_RENOVATE_GLOBAL),
+        (".github/renovate.json5", SAMPLE_RENOVATE),
+        (".github/workflows/ci.yml", wf),
+    ];
+    repo.executable(
+        "stub-bin/sha256sum",
+        &stub_hasher_from_sha2(false, &initial_entries),
+    );
+
+    let target = repo.path().join(crate::workflow_digests::DIGEST_FILE);
+    assert!(
+        Command::new("mkfifo")
+            .arg(&target)
+            .status()
+            .is_ok_and(|s| s.success()),
+        "mkfifo {}",
+        target.display()
+    );
+
+    let limit = std::time::Duration::from_secs(5);
+    for args in [&[][..], &["--check"][..]] {
+        let out = run_script_hermetic_with_timeout(
+            &repo,
+            "scripts/refresh-workflow-digests.sh",
+            args,
+            limit,
+        );
+        assert!(
+            !out.status.success(),
+            "FIFO target must be refused for args={args:?}"
+        );
+        assert!(
+            stderr(&out).contains("refusing non-regular target: .github/workflow-digests.txt"),
+            "args={args:?}: {}",
+            stderr(&out)
+        );
+        assert!(
+            std::fs::symlink_metadata(&target)
+                .expect("fifo metadata")
+                .file_type()
+                .is_fifo(),
+            "FIFO target must remain untouched"
+        );
+    }
+
+    std::fs::remove_file(&target).expect("rm fifo");
+    let written = repo.run_hermetic("scripts/refresh-workflow-digests.sh", &[], &[]);
+    assert!(written.status.success(), "{}", stderr(&written));
+    let stray: Vec<_> = std::fs::read_dir(repo.path().join(".github"))
+        .expect("read .github")
+        .map(|e| e.expect("entry").file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("workflow-digests.txt."))
+        .collect();
+    assert_eq!(stray, Vec::<String>::new());
+
+    // Unchanged tree rewrites nothing (preserves inode).
+    let before_ino = std::fs::metadata(&target).expect("meta before").ino();
+    let noop = repo.run_hermetic("scripts/refresh-workflow-digests.sh", &[], &[]);
+    assert!(noop.status.success(), "{}", stderr(&noop));
+    assert_eq!(
+        before_ino,
+        std::fs::metadata(&target).expect("meta after").ino()
+    );
+
+    // Changed content atomically renames a new inode; open fd still reads old content whole.
+    let old_content = repo.read(crate::workflow_digests::DIGEST_FILE);
+    let mut old_fd = std::fs::File::open(&target).expect("open old digest file");
+    let edited_wf = format!("{wf}# updated\n");
+    repo.put(".github/workflows/ci.yml", &edited_wf);
+    let updated_entries = [
+        (".github/renovate-global.json5", SAMPLE_RENOVATE_GLOBAL),
+        (".github/renovate.json5", SAMPLE_RENOVATE),
+        (".github/workflows/ci.yml", edited_wf.as_str()),
+    ];
+    repo.executable(
+        "stub-bin/sha256sum",
+        &stub_hasher_from_sha2(false, &updated_entries),
+    );
+    let updated = repo.run_hermetic("scripts/refresh-workflow-digests.sh", &[], &[]);
+    assert!(updated.status.success(), "{}", stderr(&updated));
+    assert_ne!(
+        before_ino,
+        std::fs::metadata(&target).expect("meta updated").ino()
+    );
+    let mut from_old_fd = String::new();
+    old_fd
+        .read_to_string(&mut from_old_fd)
+        .expect("read old fd");
+    assert_eq!(from_old_fd, old_content);
+    assert_ne!(repo.read(crate::workflow_digests::DIGEST_FILE), old_content);
+    assert_eq!(
+        crate::workflow_digests::check_workflow_digests(repo.path()),
+        Vec::new()
+    );
+}
+
+#[test]
+fn docs_lane_keeps_workflow_action_and_digest_changes_on_the_full_lane() {
+    for (path, body) in [
+        (".github/workflows/ci.yml", "name: ci\n"),
+        (".github/actions/local/action.yml", "name: local\n"),
+        (".github/renovate.json5", "{}\n"),
+        (".github/renovate-global.json5", "{}\n"),
+        (
+            ".github/workflow-digests.txt",
+            "00  .github/workflows/ci.yml\n",
+        ),
+    ] {
+        let repo = lane_tree();
+        change(&repo, &[(path, Some(body))]);
+        assert_eq!(
+            lane_of(&repo, "base", "HEAD"),
+            (
+                "full\n".to_string(),
+                format!("docs lane: full: {path} is not a .md file\n")
+            ),
+            "{path} must take the full lane so workflow_digests runs"
+        );
+    }
 }

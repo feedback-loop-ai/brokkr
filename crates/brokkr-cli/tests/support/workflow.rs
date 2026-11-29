@@ -1,12 +1,37 @@
-//! Structural YAML 1.2 reader for GitHub Actions workflow files (#1396).
+//! Structural YAML 1.2 reader and closed-form admission for GitHub Actions
+//! workflow files (#1396, #1417, operator ruling 2026-11-27).
 //!
 //! `tests/it.rs` declares this once so every guard test asking a workflow a
 //! structural question reads one typed document parsed by `yaml-rust2` rather
 //! than scanning lines or indentation (decision 0071 rulings 3 and 5).
+//!
+//! Covered workflow guards (`ci.yml`, `macos-test-shards.yml`,
+//! `macos-tests.yml`, `release.yml`) do not emulate GitHub Actions. They admit
+//! each covered file once into a typed `ClosedWorkflow` under the closed form
+//! documented in `CONTRIBUTING.md` ("Workflow closed form"):
+//! - Total admission: every top-level key, trigger, matrix, condition, and
+//!   artifact name/pattern in the file is checked statically up front.
+//! - Final refusals: admission and evaluation refusals are carried in opaque
+//!   types (`ClosedWorkflowError`, `Verdict`) to keep refusal propagation
+//!   explicit on evaluation paths.
 
 use std::collections::BTreeMap;
 
 use yaml_rust2::{Yaml, YamlLoader};
+
+#[path = "workflow/closed_form.rs"]
+mod closed_form;
+#[path = "workflow/condition.rs"]
+mod condition;
+
+pub(crate) use closed_form::{
+    is_plain_artifact_literal, ArtifactName, ArtifactPattern, ClosedJob, ClosedStep,
+    ClosedWorkflow, EventExpectation,
+};
+pub(crate) use condition::{
+    ClosedCondition, ClosedFormRefusal, ClosedWorkflowError, CondVal, ConditionContext,
+    RefusalKind, Verdict,
+};
 
 /// Error parsing or structurally validating a workflow document (decision 0071 ruling 8).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -33,21 +58,7 @@ pub(crate) enum WorkflowError {
     MissingJob { file: String, id: String },
 }
 
-/// Error evaluating a GitHub Actions `if:` condition.
-///
-/// The evaluator fails closed on syntax errors, unsupported constructs, and
-/// unbound context references rather than guessing.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum ConditionError {
-    #[error("condition `{expr}` is invalid: {reason}")]
-    Syntax { expr: String, reason: &'static str },
-    #[error("condition `{expr}` uses unsupported construct `{token}`")]
-    Unsupported { expr: String, token: String },
-    #[error("condition `{expr}` references unbound value `{name}`")]
-    Unbound { expr: String, name: String },
-}
-
-/// Typed YAML scalar that keeps booleans, integers and strings distinct.
+/// Typed YAML scalar that keeps booleans, integers, strings, null, and complex values distinct.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Scalar {
     String(String),
@@ -58,7 +69,7 @@ pub(crate) enum Scalar {
     Complex,
 }
 
-fn continue_on_error_allows_failure(val: Option<&Scalar>) -> bool {
+pub(crate) fn continue_on_error_allows_failure(val: Option<&Scalar>) -> bool {
     !matches!(val, None | Some(Scalar::Bool(false)))
 }
 
@@ -109,16 +120,24 @@ impl Scalar {
             Self::Null | Self::Complex => None,
         }
     }
+
+    pub(crate) fn kind_label(&self) -> &'static str {
+        match self {
+            Self::String(_) => "string",
+            Self::Bool(_) => "boolean",
+            Self::Int(_) => "integer",
+            Self::Real(_) => "number",
+            Self::Null => "null",
+            Self::Complex => "non-scalar YAML sequence or mapping",
+        }
+    }
 }
 
 /// Action or reusable-workflow `with:` inputs with ASCII case-insensitive keys.
-///
-/// GitHub Actions treats action and workflow input names case-insensitively, so
-/// every lookup goes through this type and duplicate keys differing only in
-/// case fail closed at parse time.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Inputs {
     entries: BTreeMap<String, Scalar>,
+    duplicate_keys: Vec<String>,
 }
 
 impl Inputs {
@@ -128,6 +147,19 @@ impl Inputs {
 
     pub(crate) fn keys(&self) -> impl Iterator<Item = &str> {
         self.entries.keys().map(String::as_str)
+    }
+
+    pub(crate) fn values(&self) -> impl Iterator<Item = &Scalar> {
+        self.entries.values()
+    }
+
+    pub(super) fn has_duplicate(&self, key: &str) -> bool {
+        let lower = key.to_ascii_lowercase();
+        self.duplicate_keys.iter().any(|k| k == &lower)
+    }
+
+    pub(super) fn first_duplicate(&self) -> Option<&str> {
+        self.duplicate_keys.first().map(String::as_str)
     }
 }
 
@@ -179,32 +211,101 @@ impl Permissions {
 pub(crate) struct Concurrency {
     pub(crate) group: Option<Scalar>,
     pub(crate) cancel_in_progress: Option<Scalar>,
+    pub(crate) extra_keys: Vec<String>,
+}
+
+/// The one home for the closed-form `workflow_call` input type vocabulary
+/// (decision 0071 rulings 2, 3 and 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum WorkflowInputType {
+    Boolean,
+    String,
+    Choice,
+}
+
+impl WorkflowInputType {
+    fn parse_str(s: &str) -> Option<Self> {
+        match s {
+            "boolean" => Some(Self::Boolean),
+            "string" => Some(Self::String),
+            "choice" => Some(Self::Choice),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Boolean => "boolean",
+            Self::String => "string",
+            Self::Choice => "choice",
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct WorkflowInput {
-    pub(crate) input_type: Option<Scalar>,
+    pub(crate) input_type: Option<WorkflowInputType>,
     pub(crate) default: Option<Scalar>,
+    pub(crate) has_options_key: bool,
+    pub(crate) extra_keys: Vec<String>,
+}
+
+/// The one home for the closed-form trigger filter vocabulary (decision 0071 ruling 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TriggerFilterKey {
+    Branches,
+    Tags,
+    Types,
+}
+
+impl TriggerFilterKey {
+    pub(super) const ALL: [Self; 3] = [Self::Branches, Self::Tags, Self::Types];
+
+    pub(super) fn parse(key: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.as_str() == key)
+    }
+
+    pub(super) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Branches => "branches",
+            Self::Tags => "tags",
+            Self::Types => "types",
+        }
+    }
+}
+
+/// Out-of-form trigger shape recorded during non-strict parsing so closed-form
+/// admission reports a typed refusal naming the exact place under `on:`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TriggerShapeIssue {
+    pub(crate) place: String,
+    pub(crate) detail: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct EventTrigger {
     pub(crate) name: String,
+    pub(crate) has_types_key: bool,
+    pub(crate) has_inputs_key: bool,
+    pub(crate) shape_issues: Vec<TriggerShapeIssue>,
     pub(crate) types: Vec<String>,
     pub(crate) filters: BTreeMap<String, Vec<String>>,
     pub(crate) crons: Vec<String>,
     pub(crate) inputs: Vec<(String, WorkflowInput)>,
+    pub(crate) extra_keys: Vec<String>,
 }
 
 impl EventTrigger {
-    /// True when the event carries no path, branch, tag, or workflow filter.
+    /// True when the event carries no path, branch, tag, workflow, or unknown filter.
     pub(crate) fn is_unfiltered(&self) -> bool {
-        self.filters.is_empty()
+        self.filters.is_empty() && self.extra_keys.is_empty()
     }
 
-    /// True when this is a `schedule` trigger with at least one 5-field cron entry.
+    /// True when this is a `schedule` trigger with at least one 5-field cron
+    /// entry and no unsupported sibling keys.
     pub(crate) fn has_active_schedule(&self) -> bool {
         self.name == "schedule"
+            && self.extra_keys.is_empty()
             && !self.crons.is_empty()
             && self
                 .crons
@@ -235,11 +336,23 @@ impl RunsOn {
     }
 }
 
+/// Presence and row-parse state for `strategy.matrix.include` or `exclude`.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum MatrixClauseState {
+    #[default]
+    Absent,
+    Rows,
+    PresentUnread,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Matrix {
     pub(crate) axes: BTreeMap<String, Vec<Scalar>>,
     pub(crate) include: Vec<BTreeMap<String, Scalar>>,
     pub(crate) exclude: Vec<BTreeMap<String, Scalar>>,
+    pub(crate) include_clause: MatrixClauseState,
+    pub(crate) exclude_clause: MatrixClauseState,
+    pub(crate) shape_issues: Vec<String>,
 }
 
 impl Matrix {
@@ -250,8 +363,10 @@ impl Matrix {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Step {
+    pub(crate) id: Option<String>,
     pub(crate) name: Option<String>,
     pub(crate) if_cond: Option<String>,
+    pub(crate) if_raw: Option<Scalar>,
     pub(crate) uses: Option<String>,
     pub(crate) run: Option<String>,
     pub(crate) with: Option<Inputs>,
@@ -281,15 +396,6 @@ impl Step {
     pub(crate) fn action_match(&self, expected_repo: &str) -> Option<ActionMatch> {
         action_repo_match(self.uses.as_deref()?, expected_repo)
     }
-
-    pub(crate) fn runs_under(&self, ctx: &ConditionContext) -> Result<bool, ConditionError> {
-        evaluate_condition(self.if_cond.as_deref(), ctx)
-    }
-
-    /// True if this step's `continue-on-error` is anything other than literal `false`.
-    pub(crate) fn allows_failure(&self) -> bool {
-        continue_on_error_allows_failure(self.continue_on_error.as_ref())
-    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -298,7 +404,9 @@ pub(crate) struct Job {
     pub(crate) keys: Vec<String>,
     pub(crate) name: Option<String>,
     pub(crate) if_cond: Option<String>,
+    pub(crate) if_raw: Option<Scalar>,
     pub(crate) needs: Vec<String>,
+    pub(crate) outputs: Vec<String>,
     pub(crate) runs_on: Option<RunsOn>,
     pub(crate) timeout_minutes: Option<Scalar>,
     pub(crate) uses: Option<String>,
@@ -330,43 +438,17 @@ impl Job {
             .collect()
     }
 
-    pub(crate) fn with_value(&self, key: &str) -> Option<&Scalar> {
-        self.with.as_ref()?.get(key)
-    }
-
     pub(crate) fn has_continue_on_error(&self) -> bool {
         self.continue_on_error.is_some() || self.steps.iter().any(|s| s.continue_on_error.is_some())
-    }
-
-    /// True if this job's `continue-on-error` is anything other than literal `false`.
-    pub(crate) fn allows_failure(&self) -> bool {
-        continue_on_error_allows_failure(self.continue_on_error.as_ref())
-    }
-
-    pub(crate) fn runs_under(&self, ctx: &ConditionContext) -> Result<bool, ConditionError> {
-        evaluate_condition(self.if_cond.as_deref(), ctx)
-    }
-
-    /// True only when both the job (under `job_ctx`) and `step` (under `step_ctx`)
-    /// evaluate to `true` and neither allows failure via `continue-on-error`.
-    pub(crate) fn step_enforces(
-        &self,
-        step: &Step,
-        job_ctx: &ConditionContext,
-        step_ctx: &ConditionContext,
-    ) -> Result<bool, ConditionError> {
-        if self.allows_failure() || step.allows_failure() {
-            return Ok(false);
-        }
-        Ok(self.runs_under(job_ctx)? && step.runs_under(step_ctx)?)
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Workflow {
     pub(crate) top_level_keys: Vec<String>,
+    pub(super) top_level_shape_issues: Vec<String>,
     pub(crate) events: Vec<EventTrigger>,
-    pub(crate) env: Vec<(String, String)>,
+    pub(crate) event_shape_issues: Vec<TriggerShapeIssue>,
     pub(crate) permissions: Option<Permissions>,
     pub(crate) concurrency: Option<Concurrency>,
     pub(crate) jobs: Vec<Job>,
@@ -376,34 +458,7 @@ impl Workflow {
     /// Parse a workflow YAML document, failing closed on syntax errors,
     /// duplicate keys, merge keys (`<<`), unresolved aliases, or bad shapes.
     pub(crate) fn parse(text: &str) -> Result<Self, WorkflowError> {
-        let docs =
-            YamlLoader::load_from_str(text).map_err(|e| WorkflowError::Parse(e.to_string()))?;
-        if docs.len() != 1 {
-            return Err(WorkflowError::DocumentCount(docs.len()));
-        }
-        reject_unsafe_yaml(&docs[0])?;
-        let root = expect_map(&docs[0], "workflow root")?;
-        Ok(Self {
-            top_level_keys: root.iter().map(|(k, _)| (*k).to_string()).collect(),
-            events: map_get(&root, "on")
-                .map(parse_events)
-                .transpose()?
-                .unwrap_or_default(),
-            env: map_get(&root, "env")
-                .map(parse_env)
-                .transpose()?
-                .unwrap_or_default(),
-            permissions: map_get(&root, "permissions")
-                .map(parse_permissions)
-                .transpose()?,
-            concurrency: map_get(&root, "concurrency")
-                .map(parse_concurrency)
-                .transpose()?,
-            jobs: map_get(&root, "jobs")
-                .map(parse_jobs)
-                .transpose()?
-                .unwrap_or_default(),
-        })
+        parse_workflow_raw(text, true)
     }
 
     pub(crate) fn event_names(&self) -> Vec<&str> {
@@ -416,13 +471,6 @@ impl Workflow {
 
     pub(crate) fn unfiltered_event(&self, name: &str) -> Option<&EventTrigger> {
         self.event(name).filter(|e| e.is_unfiltered())
-    }
-
-    pub(crate) fn workflow_call_input(&self, name: &str) -> Option<&WorkflowInput> {
-        self.event("workflow_call")?
-            .inputs
-            .iter()
-            .find_map(|(k, v)| k.eq_ignore_ascii_case(name).then_some(v))
     }
 
     pub(crate) fn job(&self, id: &str) -> Option<&Job> {
@@ -446,6 +494,60 @@ impl Workflow {
                     .is_some_and(|p| p.grants(scope, level))
             })
     }
+}
+
+pub(super) fn parse_workflow_raw(text: &str, strict: bool) -> Result<Workflow, WorkflowError> {
+    let docs = YamlLoader::load_from_str(text).map_err(|e| WorkflowError::Parse(e.to_string()))?;
+    if docs.len() != 1 {
+        return Err(WorkflowError::DocumentCount(docs.len()));
+    }
+    reject_unsafe_yaml(&docs[0])?;
+    let (root, top_level_shape_issues) = parse_root_map(&docs[0], strict)?;
+    let (events, event_shape_issues) = match map_get(&root, "on") {
+        Some(n) => parse_events(n, strict)?,
+        None => (Vec::new(), Vec::new()),
+    };
+    Ok(Workflow {
+        top_level_keys: root.iter().map(|(k, _)| (*k).to_string()).collect(),
+        top_level_shape_issues,
+        events,
+        event_shape_issues,
+        permissions: map_get(&root, "permissions")
+            .map(parse_permissions)
+            .transpose()?,
+        concurrency: map_get(&root, "concurrency")
+            .map(parse_concurrency)
+            .transpose()?,
+        jobs: map_get(&root, "jobs")
+            .map(|n| parse_jobs(n, strict))
+            .transpose()?
+            .unwrap_or_default(),
+    })
+}
+
+fn parse_root_map<'a>(
+    node: &'a Yaml,
+    strict: bool,
+) -> Result<(Entries<'a>, Vec<String>), WorkflowError> {
+    let Yaml::Hash(map) = node else {
+        return Err(WorkflowError::NotAMapping("workflow root"));
+    };
+    let mut entries = Vec::with_capacity(map.len());
+    let mut shape_issues = Vec::new();
+    for (raw_k, v) in map {
+        let Some(k) = raw_k.as_str() else {
+            if strict {
+                return Err(WorkflowError::NonStringKey("workflow root"));
+            }
+            shape_issues.push(format!(
+                "{} top-level key",
+                Scalar::from_yaml(raw_k).kind_label()
+            ));
+            continue;
+        };
+        entries.push((k, v));
+    }
+    Ok((entries, shape_issues))
 }
 
 type Entries<'a> = Vec<(&'a str, &'a Yaml)>;
@@ -494,18 +596,20 @@ fn opt_str(
         .transpose()
 }
 
-fn opt_text(
+fn parse_if_field(
     entries: &[(&str, &Yaml)],
-    key: &str,
     ctx: &'static str,
-) -> Result<Option<String>, WorkflowError> {
-    map_get(entries, key)
-        .map(|v| {
-            Scalar::from_yaml(v)
-                .as_text()
-                .ok_or(WorkflowError::NotAString(ctx))
-        })
-        .transpose()
+    strict_if: bool,
+) -> Result<(Option<String>, Option<Scalar>), WorkflowError> {
+    let Some(node) = map_get(entries, "if") else {
+        return Ok((None, None));
+    };
+    let raw = Scalar::from_yaml(node);
+    let text = raw.as_text();
+    if strict_if && text.is_none() {
+        return Err(WorkflowError::NotAString(ctx));
+    }
+    Ok((text, Some(raw)))
 }
 
 fn expect_scalar_map(
@@ -548,115 +652,523 @@ fn parse_concurrency(node: &Yaml) -> Result<Concurrency, WorkflowError> {
         return Ok(Concurrency {
             group: Some(Scalar::from_yaml(node)),
             cancel_in_progress: None,
+            extra_keys: Vec::new(),
         });
     }
     let e = expect_map(node, "concurrency")?;
+    let extra_keys = e
+        .iter()
+        .filter(|&&(k, _)| !matches!(k, "group" | "cancel-in-progress"))
+        .map(|&(k, _)| k.to_string())
+        .collect();
     Ok(Concurrency {
         group: map_get(&e, "group").map(Scalar::from_yaml),
         cancel_in_progress: map_get(&e, "cancel-in-progress").map(Scalar::from_yaml),
+        extra_keys,
     })
 }
 
-fn parse_inputs(node: &Yaml, ctx: &'static str) -> Result<Inputs, WorkflowError> {
+fn parse_inputs(node: &Yaml, ctx: &'static str, strict: bool) -> Result<Inputs, WorkflowError> {
     let mut entries = BTreeMap::new();
+    let mut duplicate_keys = Vec::new();
     for (k, v) in expect_map(node, ctx)? {
         let lower = k.to_ascii_lowercase();
         if entries
             .insert(lower.clone(), Scalar::from_yaml(v))
             .is_some()
         {
-            return Err(WorkflowError::DuplicateInput { ctx, key: lower });
+            if strict {
+                return Err(WorkflowError::DuplicateInput { ctx, key: lower });
+            }
+            if !duplicate_keys.contains(&lower) {
+                duplicate_keys.push(lower);
+            }
         }
     }
-    Ok(Inputs { entries })
+    Ok(Inputs {
+        entries,
+        duplicate_keys,
+    })
 }
 
 fn empty_trigger(name: String) -> EventTrigger {
     EventTrigger {
         name,
+        has_types_key: false,
+        has_inputs_key: false,
+        shape_issues: Vec::new(),
         types: Vec::new(),
         filters: BTreeMap::new(),
         crons: Vec::new(),
         inputs: Vec::new(),
+        extra_keys: Vec::new(),
     }
 }
 
-fn parse_events(node: &Yaml) -> Result<Vec<EventTrigger>, WorkflowError> {
+fn shape_issue(place: impl Into<String>, detail: impl Into<String>) -> TriggerShapeIssue {
+    TriggerShapeIssue {
+        place: place.into(),
+        detail: detail.into(),
+    }
+}
+
+fn parse_events(
+    node: &Yaml,
+    strict: bool,
+) -> Result<(Vec<EventTrigger>, Vec<TriggerShapeIssue>), WorkflowError> {
     match node {
-        Yaml::String(name) => Ok(vec![empty_trigger(name.clone())]),
-        Yaml::Array(items) => items
-            .iter()
-            .map(|i| Ok(empty_trigger(expect_string(i, "on event")?)))
-            .collect(),
-        Yaml::Hash(_) => expect_map(node, "on")?
-            .into_iter()
-            .map(|(n, c)| parse_event_trigger(n, c))
-            .collect(),
-        _ => Err(WorkflowError::NotAMapping("on")),
+        Yaml::String(name) => Ok((vec![empty_trigger(name.clone())], Vec::new())),
+        Yaml::Array(items) => parse_event_list(items, strict),
+        Yaml::Hash(map) => parse_event_map(map, strict),
+        _ if strict => Err(WorkflowError::NotAMapping("on")),
+        _ => Ok((
+            Vec::new(),
+            vec![shape_issue(
+                "on",
+                format!("{} `on` trigger", Scalar::from_yaml(node).kind_label()),
+            )],
+        )),
     }
 }
 
-fn parse_schedule_crons(config: &Yaml) -> Result<Vec<String>, WorkflowError> {
+fn parse_event_list(
+    items: &[Yaml],
+    strict: bool,
+) -> Result<(Vec<EventTrigger>, Vec<TriggerShapeIssue>), WorkflowError> {
+    let mut triggers = Vec::with_capacity(items.len());
+    let mut issues = Vec::new();
+    for (idx, item) in items.iter().enumerate() {
+        if let Some(name) = item.as_str() {
+            triggers.push(empty_trigger(name.to_string()));
+        } else if strict {
+            return Err(WorkflowError::NotAString("on event"));
+        } else {
+            issues.push(shape_issue(
+                format!("on[{idx}]"),
+                format!(
+                    "{} event entry in `on` list",
+                    Scalar::from_yaml(item).kind_label()
+                ),
+            ));
+        }
+    }
+    Ok((triggers, issues))
+}
+
+fn parse_event_map(
+    map: &yaml_rust2::yaml::Hash,
+    strict: bool,
+) -> Result<(Vec<EventTrigger>, Vec<TriggerShapeIssue>), WorkflowError> {
+    let mut triggers = Vec::with_capacity(map.len());
+    let mut issues = Vec::new();
+    for (k, v) in map {
+        let Some(name) = k.as_str() else {
+            if strict {
+                return Err(WorkflowError::NonStringKey("on"));
+            }
+            issues.push(shape_issue("on", "non-string event key under `on`"));
+            continue;
+        };
+        triggers.push(parse_event_trigger(name, v, strict)?);
+    }
+    Ok((triggers, issues))
+}
+
+fn parse_schedule_entry(
+    idx: usize,
+    item: &Yaml,
+    strict: bool,
+    trigger: &mut EventTrigger,
+) -> Result<(), WorkflowError> {
+    let place = format!("on.schedule[{idx}]");
+    let Yaml::Hash(map) = item else {
+        if strict {
+            return Err(WorkflowError::NotAMapping("on.schedule entry"));
+        }
+        trigger.shape_issues.push(shape_issue(
+            place,
+            format!("{} `schedule` entry", Scalar::from_yaml(item).kind_label()),
+        ));
+        return Ok(());
+    };
+    let mut cron_val: Option<&Yaml> = None;
+    let mut row_extra = false;
+    for (k, v) in map {
+        let Some(key) = k.as_str() else {
+            if strict {
+                return Err(WorkflowError::NonStringKey("on.schedule entry"));
+            }
+            trigger
+                .shape_issues
+                .push(shape_issue(&place, "non-string key in `schedule` entry"));
+            continue;
+        };
+        if key == "cron" {
+            cron_val = Some(v);
+        } else {
+            row_extra = true;
+            trigger.extra_keys.push(key.to_string());
+        }
+    }
+    match cron_val {
+        Some(Yaml::String(s)) => trigger.crons.push(s.clone()),
+        Some(_) if strict => return Err(WorkflowError::NotAString("on.schedule.cron")),
+        Some(other) => trigger.shape_issues.push(shape_issue(
+            place,
+            format!(
+                "{} `cron` value in `schedule` entry",
+                Scalar::from_yaml(other).kind_label()
+            ),
+        )),
+        None if !row_extra => {
+            if strict {
+                return Err(WorkflowError::NotAString("on.schedule.cron"));
+            }
+            trigger
+                .shape_issues
+                .push(shape_issue(place, "empty `schedule` entry missing `cron`"));
+        }
+        None => {}
+    }
+    Ok(())
+}
+
+fn parse_schedule_entries(
+    config: &Yaml,
+    strict: bool,
+    trigger: &mut EventTrigger,
+) -> Result<(), WorkflowError> {
     if matches!(config, Yaml::Null) {
-        return Ok(Vec::new());
+        if !strict {
+            trigger
+                .shape_issues
+                .push(shape_issue("on.schedule", "null `schedule` trigger"));
+        }
+        return Ok(());
     }
     let Yaml::Array(items) = config else {
-        return Err(WorkflowError::NotASequence("on.schedule"));
+        if strict {
+            return Err(WorkflowError::NotASequence("on.schedule"));
+        }
+        trigger
+            .shape_issues
+            .push(shape_issue("on.schedule", "non-list `schedule` trigger"));
+        return Ok(());
     };
-    items
-        .iter()
-        .map(|item| {
-            let e = expect_map(item, "on.schedule entry")?;
-            let cron = map_get(&e, "cron").ok_or(WorkflowError::NotAString("on.schedule.cron"))?;
-            expect_string(cron, "on.schedule.cron")
-        })
-        .collect()
+    for (idx, item) in items.iter().enumerate() {
+        parse_schedule_entry(idx, item, strict, trigger)?;
+    }
+    Ok(())
 }
 
-fn parse_workflow_inputs(node: &Yaml) -> Result<Vec<(String, WorkflowInput)>, WorkflowError> {
+fn parse_workflow_input_def(
+    event_name: &str,
+    input_name: &str,
+    def: &Yaml,
+    strict: bool,
+    issues: &mut Vec<TriggerShapeIssue>,
+) -> Result<Option<WorkflowInput>, WorkflowError> {
+    let place = format!("on.{event_name}.inputs.{input_name}");
+    let Yaml::Hash(map) = def else {
+        if strict {
+            return Err(WorkflowError::NotAMapping("workflow input"));
+        }
+        issues.push(shape_issue(
+            place,
+            format!(
+                "{} input definition for `inputs.{input_name}`",
+                Scalar::from_yaml(def).kind_label()
+            ),
+        ));
+        return Ok(None);
+    };
+    let mut entries = Vec::with_capacity(map.len());
+    for (ik, iv) in map {
+        let Some(key) = ik.as_str() else {
+            if strict {
+                return Err(WorkflowError::NonStringKey("workflow input"));
+            }
+            issues.push(shape_issue(
+                &place,
+                format!("non-string key in input definition `inputs.{input_name}`"),
+            ));
+            return Ok(None);
+        };
+        entries.push((key, iv));
+    }
+    let extra_keys = entries
+        .iter()
+        .filter(|&&(ik, _)| {
+            !matches!(
+                ik,
+                "description" | "type" | "required" | "default" | "options"
+            )
+        })
+        .map(|&(ik, _)| ik.to_string())
+        .collect();
+    let input_type = parse_workflow_input_type(
+        &place,
+        input_name,
+        map_get(&entries, "type"),
+        strict,
+        issues,
+    );
+    if !strict {
+        record_workflow_input_shape_issues(&place, input_name, &entries, issues);
+    }
+    Ok(Some(WorkflowInput {
+        input_type,
+        default: map_get(&entries, "default").map(Scalar::from_yaml),
+        has_options_key: map_get(&entries, "options").is_some(),
+        extra_keys,
+    }))
+}
+
+fn parse_workflow_input_type(
+    place: &str,
+    input_name: &str,
+    raw: Option<&Yaml>,
+    strict: bool,
+    issues: &mut Vec<TriggerShapeIssue>,
+) -> Option<WorkflowInputType> {
+    let node = raw?;
+    match node {
+        Yaml::String(s) => match WorkflowInputType::parse_str(s) {
+            Some(ty) => Some(ty),
+            None => {
+                if !strict {
+                    issues.push(shape_issue(
+                        place,
+                        format!("unsupported `type: {s}` on `inputs.{input_name}`"),
+                    ));
+                }
+                None
+            }
+        },
+        other => {
+            if !strict {
+                issues.push(shape_issue(
+                    place,
+                    format!(
+                        "{} `type` on `inputs.{input_name}`",
+                        Scalar::from_yaml(other).kind_label()
+                    ),
+                ));
+            }
+            None
+        }
+    }
+}
+
+fn record_workflow_input_shape_issues(
+    place: &str,
+    input_name: &str,
+    entries: &Entries<'_>,
+    issues: &mut Vec<TriggerShapeIssue>,
+) {
+    if let Some(desc) = map_get(entries, "description") {
+        if !matches!(desc, Yaml::String(_)) {
+            issues.push(shape_issue(
+                place,
+                format!(
+                    "{} `description` on `inputs.{input_name}`",
+                    Scalar::from_yaml(desc).kind_label()
+                ),
+            ));
+        }
+    }
+    if let Some(req) = map_get(entries, "required") {
+        if !matches!(req, Yaml::Boolean(_)) {
+            issues.push(shape_issue(
+                place,
+                format!(
+                    "{} `required` on `inputs.{input_name}`",
+                    Scalar::from_yaml(req).kind_label()
+                ),
+            ));
+        }
+    }
+    if let Some(opts) = map_get(entries, "options") {
+        let valid = matches!(
+            opts,
+            Yaml::Array(items)
+                if !items.is_empty()
+                    && items.iter().all(|i| matches!(i, Yaml::String(s) if !s.is_empty()))
+        );
+        if !valid {
+            issues.push(shape_issue(
+                place,
+                format!("invalid `options` on `inputs.{input_name}`"),
+            ));
+        }
+    }
+}
+
+fn parse_workflow_inputs(
+    event_name: &str,
+    node: &Yaml,
+    strict: bool,
+    issues: &mut Vec<TriggerShapeIssue>,
+) -> Result<Vec<(String, WorkflowInput)>, WorkflowError> {
+    let place = format!("on.{event_name}.inputs");
+    let Yaml::Hash(map) = node else {
+        if strict {
+            return Err(WorkflowError::NotAMapping("on.<event>.inputs"));
+        }
+        issues.push(shape_issue(
+            place,
+            format!(
+                "{} `inputs` value on `{event_name}`",
+                Scalar::from_yaml(node).kind_label()
+            ),
+        ));
+        return Ok(Vec::new());
+    };
     let mut inputs = Vec::new();
     let mut seen = BTreeMap::new();
-    for (k, def) in expect_map(node, "on.<event>.inputs")? {
-        let lower = k.to_ascii_lowercase();
+    for (k, def) in map {
+        let Some(name) = k.as_str() else {
+            if strict {
+                return Err(WorkflowError::NonStringKey("on.<event>.inputs"));
+            }
+            issues.push(shape_issue(
+                &place,
+                format!("non-string key in `inputs` on `{event_name}`"),
+            ));
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
         if seen.insert(lower.clone(), ()).is_some() {
-            return Err(WorkflowError::DuplicateInput {
-                ctx: "on.<event>.inputs",
-                key: lower,
-            });
+            if strict {
+                return Err(WorkflowError::DuplicateInput {
+                    ctx: "on.<event>.inputs",
+                    key: lower,
+                });
+            }
+            issues.push(shape_issue(
+                &place,
+                format!("duplicate input `{lower}` on `{event_name}`"),
+            ));
+            continue;
         }
-        let d = expect_map(def, "workflow input")?;
-        inputs.push((
-            k.to_string(),
-            WorkflowInput {
-                input_type: map_get(&d, "type").map(Scalar::from_yaml),
-                default: map_get(&d, "default").map(Scalar::from_yaml),
-            },
-        ));
+        if let Some(parsed) = parse_workflow_input_def(event_name, name, def, strict, issues)? {
+            inputs.push((name.to_string(), parsed));
+        }
     }
     Ok(inputs)
 }
 
-fn parse_event_trigger(name: &str, config: &Yaml) -> Result<EventTrigger, WorkflowError> {
+fn parse_trigger_filter_values(
+    event_name: &str,
+    key: &str,
+    node: &Yaml,
+    strict: bool,
+    ctx: &'static str,
+    issues: &mut Vec<TriggerShapeIssue>,
+) -> Result<Vec<String>, WorkflowError> {
+    if strict {
+        return parse_string_or_list(node, ctx);
+    }
+    let place = format!("on.{event_name}.{key}");
+    match node {
+        Yaml::Array(items) => {
+            let mut out = Vec::with_capacity(items.len());
+            for item in items {
+                if let Some(s) = item.as_str() {
+                    out.push(s.to_string());
+                } else {
+                    issues.push(shape_issue(
+                        &place,
+                        format!(
+                            "{} item in `{key}` filter on `{event_name}`",
+                            Scalar::from_yaml(item).kind_label()
+                        ),
+                    ));
+                }
+            }
+            Ok(out)
+        }
+        _ => {
+            issues.push(shape_issue(
+                place,
+                format!(
+                    "{} `{key}` filter value on `{event_name}`",
+                    Scalar::from_yaml(node).kind_label()
+                ),
+            ));
+            Ok(Vec::new())
+        }
+    }
+}
+
+fn parse_event_trigger(
+    name: &str,
+    config: &Yaml,
+    strict: bool,
+) -> Result<EventTrigger, WorkflowError> {
     let mut trigger = empty_trigger(name.to_string());
     if name == "schedule" {
-        trigger.crons = parse_schedule_crons(config)?;
+        parse_schedule_entries(config, strict, &mut trigger)?;
         return Ok(trigger);
     }
     if matches!(config, Yaml::Null) {
         return Ok(trigger);
     }
-    for (k, v) in expect_map(config, "on.<event>")? {
-        match k {
-            "types" => trigger.types = parse_string_or_list(v, "on.<event>.types")?,
-            "inputs" => trigger.inputs = parse_workflow_inputs(v)?,
-            "secrets" | "outputs" if name == "workflow_call" => {
-                let _ = expect_map(v, "on.workflow_call")?;
+    let Yaml::Hash(map) = config else {
+        if strict {
+            return Err(WorkflowError::NotAMapping("on.<event>"));
+        }
+        trigger.shape_issues.push(shape_issue(
+            format!("on.{name}"),
+            format!(
+                "{} configuration on `{name}`",
+                Scalar::from_yaml(config).kind_label()
+            ),
+        ));
+        return Ok(trigger);
+    };
+    for (raw_k, v) in map {
+        let Some(k) = raw_k.as_str() else {
+            if strict {
+                return Err(WorkflowError::NonStringKey("on.<event>"));
             }
-            _ => {
-                trigger
-                    .filters
-                    .insert(k.to_string(), parse_string_or_list(v, "on.<event> filter")?);
+            trigger.shape_issues.push(shape_issue(
+                format!("on.{name}"),
+                format!("non-string key on `{name}`"),
+            ));
+            continue;
+        };
+        if k == "inputs" {
+            trigger.has_inputs_key = true;
+            if strict || name == "workflow_call" {
+                trigger.inputs = parse_workflow_inputs(name, v, strict, &mut trigger.shape_issues)?;
             }
+            continue;
+        }
+        match TriggerFilterKey::parse(k) {
+            Some(TriggerFilterKey::Types) => {
+                trigger.has_types_key = true;
+                trigger.types = parse_trigger_filter_values(
+                    name,
+                    k,
+                    v,
+                    strict,
+                    "on.<event>.types",
+                    &mut trigger.shape_issues,
+                )?;
+            }
+            Some(TriggerFilterKey::Branches | TriggerFilterKey::Tags) => {
+                let vals = parse_trigger_filter_values(
+                    name,
+                    k,
+                    v,
+                    strict,
+                    "on.<event> filter",
+                    &mut trigger.shape_issues,
+                )?;
+                trigger.filters.insert(k.to_string(), vals);
+            }
+            None => trigger.extra_keys.push(k.to_string()),
         }
     }
     Ok(trigger)
@@ -694,40 +1206,98 @@ fn parse_matrix_rows(
     rows.iter().map(|r| expect_scalar_map(r, row)).collect()
 }
 
-fn parse_matrix(node: &Yaml) -> Result<Matrix, WorkflowError> {
+fn parse_matrix_clause(
+    node: &Yaml,
+    strict: bool,
+    seq: &'static str,
+    row: &'static str,
+) -> Result<(MatrixClauseState, Vec<BTreeMap<String, Scalar>>), WorkflowError> {
+    match parse_matrix_rows(node, seq, row) {
+        Ok(rows) => Ok((MatrixClauseState::Rows, rows)),
+        Err(err) if strict => Err(err),
+        Err(_) => Ok((MatrixClauseState::PresentUnread, Vec::new())),
+    }
+}
+
+fn parse_matrix(node: &Yaml, strict: bool) -> Result<Matrix, WorkflowError> {
+    let Yaml::Hash(map) = node else {
+        if strict {
+            return Err(WorkflowError::NotAMapping("strategy.matrix"));
+        }
+        return Ok(Matrix {
+            shape_issues: vec![format!(
+                "{} `strategy.matrix`",
+                Scalar::from_yaml(node).kind_label()
+            )],
+            ..Matrix::default()
+        });
+    };
     let mut matrix = Matrix::default();
-    for (k, v) in expect_map(node, "strategy.matrix")? {
+    for (raw_k, v) in map {
+        let Some(k) = raw_k.as_str() else {
+            if strict {
+                return Err(WorkflowError::NonStringKey("strategy.matrix"));
+            }
+            matrix.shape_issues.push(format!(
+                "{} key in `strategy.matrix`",
+                Scalar::from_yaml(raw_k).kind_label()
+            ));
+            continue;
+        };
         match k {
             "include" => {
-                matrix.include =
-                    parse_matrix_rows(v, "strategy.matrix.include", "strategy.matrix.include row")?
+                let (state, rows) = parse_matrix_clause(
+                    v,
+                    strict,
+                    "strategy.matrix.include",
+                    "strategy.matrix.include row",
+                )?;
+                matrix.include_clause = state;
+                matrix.include = rows;
             }
             "exclude" => {
-                matrix.exclude =
-                    parse_matrix_rows(v, "strategy.matrix.exclude", "strategy.matrix.exclude row")?
+                let (state, rows) = parse_matrix_clause(
+                    v,
+                    strict,
+                    "strategy.matrix.exclude",
+                    "strategy.matrix.exclude row",
+                )?;
+                matrix.exclude_clause = state;
+                matrix.exclude = rows;
             }
-            _ => {
-                let Yaml::Array(items) = v else {
+            _ => match v {
+                Yaml::Array(items) => {
+                    matrix
+                        .axes
+                        .insert(k.to_string(), items.iter().map(Scalar::from_yaml).collect());
+                }
+                _ if strict => {
                     return Err(WorkflowError::NotASequence("strategy.matrix axis"));
-                };
-                matrix
-                    .axes
-                    .insert(k.to_string(), items.iter().map(Scalar::from_yaml).collect());
-            }
+                }
+                other => {
+                    matrix.shape_issues.push(format!(
+                        "{} value for matrix axis `{k}`",
+                        Scalar::from_yaml(other).kind_label()
+                    ));
+                }
+            },
         }
     }
     Ok(matrix)
 }
 
-fn parse_step(node: &Yaml) -> Result<Step, WorkflowError> {
+fn parse_step(node: &Yaml, strict_if: bool) -> Result<Step, WorkflowError> {
     let e = expect_map(node, "step")?;
+    let (if_cond, if_raw) = parse_if_field(&e, "step.if", strict_if)?;
     Ok(Step {
+        id: opt_str(&e, "id", "step.id")?,
         name: opt_str(&e, "name", "step.name")?,
-        if_cond: opt_text(&e, "if", "step.if")?,
+        if_cond,
+        if_raw,
         uses: opt_str(&e, "uses", "step.uses")?,
         run: opt_str(&e, "run", "step.run")?,
         with: map_get(&e, "with")
-            .map(|v| parse_inputs(v, "step.with"))
+            .map(|v| parse_inputs(v, "step.with", strict_if))
             .transpose()?,
         env: map_get(&e, "env")
             .map(parse_env)
@@ -737,42 +1307,58 @@ fn parse_step(node: &Yaml) -> Result<Step, WorkflowError> {
     })
 }
 
-fn parse_jobs(node: &Yaml) -> Result<Vec<Job>, WorkflowError> {
+fn parse_jobs(node: &Yaml, strict_if: bool) -> Result<Vec<Job>, WorkflowError> {
     expect_map(node, "jobs")?
         .into_iter()
-        .map(|(id, n)| parse_job(id, n))
+        .map(|(id, n)| parse_job(id, n, strict_if))
         .collect()
 }
 
-fn parse_job(id: &str, node: &Yaml) -> Result<Job, WorkflowError> {
+fn parse_job_outputs(node: &Yaml) -> Result<Vec<String>, WorkflowError> {
+    Ok(expect_map(node, "job.outputs")?
+        .into_iter()
+        .map(|(k, _)| k.to_string())
+        .collect())
+}
+
+fn parse_job(id: &str, node: &Yaml, strict_if: bool) -> Result<Job, WorkflowError> {
     let e = expect_map(node, "job")?;
     let matrix = match map_get(&e, "strategy") {
         Some(s) => map_get(&expect_map(s, "job.strategy")?, "matrix")
-            .map(parse_matrix)
+            .map(|m| parse_matrix(m, strict_if))
             .transpose()?,
         None => None,
     };
     let steps = match map_get(&e, "steps") {
-        Some(Yaml::Array(items)) => items.iter().map(parse_step).collect::<Result<_, _>>()?,
+        Some(Yaml::Array(items)) => items
+            .iter()
+            .map(|s| parse_step(s, strict_if))
+            .collect::<Result<_, _>>()?,
         Some(_) => return Err(WorkflowError::NotASequence("steps")),
         None => Vec::new(),
     };
+    let (if_cond, if_raw) = parse_if_field(&e, "job.if", strict_if)?;
     let mut all_scalars = vec![id.to_string()];
     collect_scalars(node, &mut all_scalars);
     Ok(Job {
         id: id.to_string(),
         keys: e.iter().map(|(k, _)| (*k).to_string()).collect(),
         name: opt_str(&e, "name", "job.name")?,
-        if_cond: opt_text(&e, "if", "job.if")?,
+        if_cond,
+        if_raw,
         needs: map_get(&e, "needs")
             .map(|v| parse_string_or_list(v, "job.needs"))
+            .transpose()?
+            .unwrap_or_default(),
+        outputs: map_get(&e, "outputs")
+            .map(parse_job_outputs)
             .transpose()?
             .unwrap_or_default(),
         runs_on: map_get(&e, "runs-on").map(parse_runs_on).transpose()?,
         timeout_minutes: map_get(&e, "timeout-minutes").map(Scalar::from_yaml),
         uses: opt_str(&e, "uses", "job.uses")?,
         with: map_get(&e, "with")
-            .map(|v| parse_inputs(v, "job.with"))
+            .map(|v| parse_inputs(v, "job.with", true))
             .transpose()?,
         env: map_get(&e, "env")
             .map(parse_env)
@@ -797,409 +1383,5 @@ fn collect_scalars(node: &Yaml, out: &mut Vec<String>) {
             collect_scalars(v, out);
         }),
         _ => {}
-    }
-}
-
-/// Value bound in a `ConditionContext` for evaluating GitHub Actions `if:` expressions.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum CondVal {
-    Bool(bool),
-    Str(String),
-}
-
-impl CondVal {
-    fn is_truthy(&self) -> bool {
-        match self {
-            Self::Bool(b) => *b,
-            Self::Str(s) => !s.is_empty(),
-        }
-    }
-}
-
-/// Bindings available while evaluating a GitHub Actions `if:` expression.
-#[derive(Debug, Clone)]
-pub(crate) struct ConditionContext {
-    prior_succeeded: bool,
-    event_name: Option<String>,
-    matrix: BTreeMap<String, CondVal>,
-    inputs: BTreeMap<String, CondVal>,
-    needs_results: BTreeMap<String, String>,
-}
-
-impl ConditionContext {
-    pub(crate) fn default_ok() -> Self {
-        Self {
-            prior_succeeded: true,
-            event_name: None,
-            matrix: BTreeMap::new(),
-            inputs: BTreeMap::new(),
-            needs_results: BTreeMap::new(),
-        }
-    }
-
-    pub(crate) fn with_prior_succeeded(mut self, succeeded: bool) -> Self {
-        self.prior_succeeded = succeeded;
-        self
-    }
-
-    pub(crate) fn with_event(mut self, event: &str) -> Self {
-        self.event_name = Some(event.to_string());
-        self
-    }
-
-    pub(crate) fn with_matrix(mut self, key: &str, value: CondVal) -> Self {
-        self.matrix.insert(key.to_string(), value);
-        self
-    }
-
-    pub(crate) fn with_input(mut self, key: &str, value: CondVal) -> Self {
-        self.inputs.insert(key.to_ascii_lowercase(), value);
-        self
-    }
-
-    pub(crate) fn with_needs_result(mut self, job: &str, result: &str) -> Self {
-        self.needs_results
-            .insert(job.to_string(), result.to_string());
-        self
-    }
-}
-
-/// Evaluate a GitHub Actions `if:` expression under `ctx`.
-///
-/// Supported grammar (everything else fails closed with `Err(ConditionError)`):
-/// - Omitted condition (`None`): implicit `success()` (`ctx.prior_succeeded`).
-/// - Optional outer `${{ ... }}` wrapper (no nested or multiple wrappers).
-/// - Boolean operators `||`, `&&`, unary `!`, equality `==` / `!=` (same-type;
-///   ASCII case-insensitive for strings), and parentheses `(...)`.
-/// - Literals: `true`, `false`, single-quoted strings `'...'` (with `''` escape).
-/// - Status functions: `always()`, `success()`, `failure()`, `cancelled()`.
-/// - Context references: `github.event_name`, `matrix.<key>`, `inputs.<key>`
-///   (case-insensitive), and `needs.<job>.result`.
-///
-/// Both operands of `&&` and `||` are evaluated so unsupported or unbound
-/// expressions cannot hide behind a constant operand.
-pub(crate) fn evaluate_condition(
-    if_cond: Option<&str>,
-    ctx: &ConditionContext,
-) -> Result<bool, ConditionError> {
-    let Some(raw) = if_cond else {
-        return Ok(ctx.prior_succeeded);
-    };
-    let expr = unwrap_condition(raw)?;
-    let tokens = tokenize_cond(expr, raw)?;
-    let mut parser = CondParser {
-        raw,
-        tokens: &tokens,
-        pos: 0,
-        ctx,
-    };
-    let val = parser.parse_or()?;
-    if parser.pos < parser.tokens.len() {
-        return Err(ConditionError::Syntax {
-            expr: raw.to_string(),
-            reason: "unexpected trailing tokens",
-        });
-    }
-    Ok(val.is_truthy())
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum CondTok {
-    Or,
-    And,
-    Eq,
-    Ne,
-    Bang,
-    LParen,
-    RParen,
-    Str(String),
-    Ident(String),
-}
-
-fn unwrap_condition(raw: &str) -> Result<&str, ConditionError> {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return Err(ConditionError::Syntax {
-            expr: raw.to_string(),
-            reason: "empty condition",
-        });
-    }
-    if let Some(rest) = trimmed.strip_prefix("${{") {
-        let Some(inner) = rest.strip_suffix("}}") else {
-            return Err(ConditionError::Syntax {
-                expr: raw.to_string(),
-                reason: "unclosed `${{` wrapper",
-            });
-        };
-        if inner.contains("${{") || inner.contains("}}") || inner.trim().is_empty() {
-            return Err(ConditionError::Syntax {
-                expr: raw.to_string(),
-                reason: "invalid `${{ ... }}` wrapper",
-            });
-        }
-        return Ok(inner.trim());
-    }
-    if trimmed.contains("${{") || trimmed.contains("}}") {
-        return Err(ConditionError::Syntax {
-            expr: raw.to_string(),
-            reason: "unexpected `${{` or `}}` delimiter",
-        });
-    }
-    Ok(trimmed)
-}
-
-fn lex_quoted_string(bytes: &[u8], i: &mut usize, raw: &str) -> Result<String, ConditionError> {
-    *i += 1;
-    let mut out = String::new();
-    while *i < bytes.len() {
-        if bytes[*i] == b'\'' {
-            if *i + 1 < bytes.len() && bytes[*i + 1] == b'\'' {
-                out.push('\'');
-                *i += 2;
-                continue;
-            }
-            *i += 1;
-            return Ok(out);
-        }
-        let ch = std::str::from_utf8(&bytes[*i..])
-            .ok()
-            .and_then(|s| s.chars().next())
-            .ok_or_else(|| ConditionError::Syntax {
-                expr: raw.to_string(),
-                reason: "invalid utf-8",
-            })?;
-        out.push(ch);
-        *i += ch.len_utf8();
-    }
-    Err(ConditionError::Syntax {
-        expr: raw.to_string(),
-        reason: "unclosed string literal",
-    })
-}
-
-fn tokenize_cond(src: &str, raw: &str) -> Result<Vec<CondTok>, ConditionError> {
-    let bytes = src.as_bytes();
-    let mut tokens = Vec::new();
-    let mut i = 0;
-    while i < bytes.len() {
-        match bytes[i] {
-            b' ' | b'\t' | b'\n' | b'\r' => i += 1,
-            b'(' => {
-                tokens.push(CondTok::LParen);
-                i += 1;
-            }
-            b')' => {
-                tokens.push(CondTok::RParen);
-                i += 1;
-            }
-            b'\'' => tokens.push(CondTok::Str(lex_quoted_string(bytes, &mut i, raw)?)),
-            b'!' if bytes.get(i + 1) == Some(&b'=') => {
-                tokens.push(CondTok::Ne);
-                i += 2;
-            }
-            b'!' => {
-                tokens.push(CondTok::Bang);
-                i += 1;
-            }
-            b'=' if bytes.get(i + 1) == Some(&b'=') => {
-                tokens.push(CondTok::Eq);
-                i += 2;
-            }
-            b'&' if bytes.get(i + 1) == Some(&b'&') => {
-                tokens.push(CondTok::And);
-                i += 2;
-            }
-            b'|' if bytes.get(i + 1) == Some(&b'|') => {
-                tokens.push(CondTok::Or);
-                i += 2;
-            }
-            b if b.is_ascii_alphabetic() || b == b'_' => {
-                let start = i;
-                while i < bytes.len()
-                    && (bytes[i].is_ascii_alphanumeric() || matches!(bytes[i], b'_' | b'-' | b'.'))
-                {
-                    i += 1;
-                }
-                tokens.push(CondTok::Ident(src[start..i].to_string()));
-            }
-            _ => {
-                return Err(ConditionError::Unsupported {
-                    expr: raw.to_string(),
-                    token: src[i..].chars().next().unwrap_or('?').to_string(),
-                });
-            }
-        }
-    }
-    Ok(tokens)
-}
-
-struct CondParser<'a> {
-    raw: &'a str,
-    tokens: &'a [CondTok],
-    pos: usize,
-    ctx: &'a ConditionContext,
-}
-
-impl<'a> CondParser<'a> {
-    fn peek(&self) -> Option<&'a CondTok> {
-        self.tokens.get(self.pos)
-    }
-
-    fn parse_or(&mut self) -> Result<CondVal, ConditionError> {
-        let mut lhs = self.parse_and()?;
-        while self.peek() == Some(&CondTok::Or) {
-            self.pos += 1;
-            let rhs = self.parse_and()?;
-            lhs = CondVal::Bool(lhs.is_truthy() || rhs.is_truthy());
-        }
-        Ok(lhs)
-    }
-
-    fn parse_and(&mut self) -> Result<CondVal, ConditionError> {
-        let mut lhs = self.parse_eq()?;
-        while self.peek() == Some(&CondTok::And) {
-            self.pos += 1;
-            let rhs = self.parse_eq()?;
-            lhs = CondVal::Bool(lhs.is_truthy() && rhs.is_truthy());
-        }
-        Ok(lhs)
-    }
-
-    fn parse_eq(&mut self) -> Result<CondVal, ConditionError> {
-        let mut lhs = self.parse_unary()?;
-        while let Some(op @ (CondTok::Eq | CondTok::Ne)) = self.peek() {
-            let negate = matches!(op, CondTok::Ne);
-            self.pos += 1;
-            let rhs = self.parse_unary()?;
-            let eq = match (&lhs, &rhs) {
-                (CondVal::Bool(a), CondVal::Bool(b)) => a == b,
-                (CondVal::Str(a), CondVal::Str(b)) => a.eq_ignore_ascii_case(b),
-                _ => {
-                    return Err(ConditionError::Unsupported {
-                        expr: self.raw.to_string(),
-                        token: "mixed-type equality".to_string(),
-                    });
-                }
-            };
-            lhs = CondVal::Bool(if negate { !eq } else { eq });
-        }
-        Ok(lhs)
-    }
-
-    fn parse_unary(&mut self) -> Result<CondVal, ConditionError> {
-        if self.peek() == Some(&CondTok::Bang) {
-            self.pos += 1;
-            return Ok(CondVal::Bool(!self.parse_unary()?.is_truthy()));
-        }
-        self.parse_primary()
-    }
-
-    fn parse_primary(&mut self) -> Result<CondVal, ConditionError> {
-        match self.peek() {
-            Some(CondTok::LParen) => {
-                self.pos += 1;
-                let val = self.parse_or()?;
-                if self.peek() != Some(&CondTok::RParen) {
-                    return Err(ConditionError::Syntax {
-                        expr: self.raw.to_string(),
-                        reason: "expected `)`",
-                    });
-                }
-                self.pos += 1;
-                Ok(val)
-            }
-            Some(CondTok::Str(s)) => {
-                self.pos += 1;
-                Ok(CondVal::Str(s.clone()))
-            }
-            Some(CondTok::Ident(name)) => {
-                self.pos += 1;
-                if self.peek() == Some(&CondTok::LParen) {
-                    self.eval_call(name)
-                } else {
-                    self.resolve_ident(name)
-                }
-            }
-            _ => Err(ConditionError::Syntax {
-                expr: self.raw.to_string(),
-                reason: "expected expression",
-            }),
-        }
-    }
-
-    fn eval_call(&mut self, name: &str) -> Result<CondVal, ConditionError> {
-        self.pos += 1;
-        if self.peek() != Some(&CondTok::RParen) {
-            return Err(ConditionError::Unsupported {
-                expr: self.raw.to_string(),
-                token: format!("{name}(...)"),
-            });
-        }
-        self.pos += 1;
-        match name.to_ascii_lowercase().as_str() {
-            "always" => Ok(CondVal::Bool(true)),
-            "success" => Ok(CondVal::Bool(self.ctx.prior_succeeded)),
-            "failure" => Ok(CondVal::Bool(!self.ctx.prior_succeeded)),
-            "cancelled" => Ok(CondVal::Bool(false)),
-            _ => Err(ConditionError::Unsupported {
-                expr: self.raw.to_string(),
-                token: format!("{name}()"),
-            }),
-        }
-    }
-
-    fn resolve_ident(&self, name: &str) -> Result<CondVal, ConditionError> {
-        if name.eq_ignore_ascii_case("true") {
-            return Ok(CondVal::Bool(true));
-        }
-        if name.eq_ignore_ascii_case("false") {
-            return Ok(CondVal::Bool(false));
-        }
-        let unbound = || ConditionError::Unbound {
-            expr: self.raw.to_string(),
-            name: name.to_string(),
-        };
-        if name == "github.event_name" {
-            return self
-                .ctx
-                .event_name
-                .clone()
-                .map(CondVal::Str)
-                .ok_or_else(unbound);
-        }
-        if let Some(key) = name
-            .strip_prefix("matrix.")
-            .filter(|k| !k.is_empty() && !k.contains('.'))
-        {
-            return self.ctx.matrix.get(key).cloned().ok_or_else(unbound);
-        }
-        if let Some(key) = name
-            .strip_prefix("inputs.")
-            .filter(|k| !k.is_empty() && !k.contains('.'))
-        {
-            return self
-                .ctx
-                .inputs
-                .get(&key.to_ascii_lowercase())
-                .cloned()
-                .ok_or_else(unbound);
-        }
-        if let Some(job) = name
-            .strip_prefix("needs.")
-            .and_then(|r| r.strip_suffix(".result"))
-            .filter(|j| !j.is_empty() && !j.contains('.'))
-        {
-            return self
-                .ctx
-                .needs_results
-                .get(job)
-                .cloned()
-                .map(CondVal::Str)
-                .ok_or_else(unbound);
-        }
-        Err(ConditionError::Unsupported {
-            expr: self.raw.to_string(),
-            token: name.to_string(),
-        })
     }
 }

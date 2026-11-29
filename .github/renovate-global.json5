@@ -6,10 +6,19 @@
   platform: 'github',
   onboarding: false,
   requireConfig: 'required',
-  // Renovate cannot compute a release tarball's digest. After it bumps a
-  // tool pinned by version and digest, this one script re-downloads the
-  // release and rewrites the digest, and fails closed.
-  allowedCommands: ['^bash scripts/refresh-pin-checksums\\.sh$'],
+  // Names listed in `configFileNames` are checked before Renovate's built-in
+  // list, and the first file found is the one used; listing the pinned file
+  // ensures Renovate reads `.github/renovate.json5` whenever it exists, and
+  // the digest guard refuses a tree where it does not.
+  configFileNames: ['.github/renovate.json5'],
+  // Renovate cannot compute release tarball or workflow file digests.
+  // `refresh-pin-checksums.sh` re-downloads a bumped tool release and rewrites
+  // its sha256; `refresh-workflow-digests.sh` refreshes `.github/workflow-digests.txt`
+  // after any workflow or local action edit. Both fail closed.
+  allowedCommands: [
+    '^bash scripts/refresh-pin-checksums\\.sh$',
+    '^bash scripts/refresh-workflow-digests\\.sh$',
+  ],
   // Lock files are regenerated with the tools they need (cargo, npm).
   binarySource: 'install',
 }
