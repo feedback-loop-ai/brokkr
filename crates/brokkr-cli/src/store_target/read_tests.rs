@@ -2,17 +2,20 @@
 //! over `sqlite:<path>`, `fs:<dir>`, and `postgres://...` (`MockPgServer`).
 
 use brokkr_core::canonical::ZERO_HASH;
+use brokkr_core::ending::Ending;
 use brokkr_core::envelope::EventType;
 use brokkr_store::ports::{
-    EventLog, FsEventLog, NewEvent, ProjectionStore, SqliteCoordinationStore, SqliteProjectionStore,
+    EventLog, FsEventLog, NewEvent, ProjectionStore, RunMetadata, SqliteCoordinationStore,
+    SqliteProjectionStore,
 };
-use brokkr_store::Store;
-use brokkr_store_pg::mock_pg_tests::{sample_manifest, sealed_env, MockPgServer};
+use brokkr_store::{Store, StoreError};
+use brokkr_store_pg::test_support::{sample_manifest, sealed_env, MockPgServer};
 use brokkr_store_pg::PgStore;
 use serde_json::json;
 use tempfile::tempdir;
 
 use super::read::{inspect_load, report_doctor, runs, PortRunsAsk, PortTarget};
+use super::StoreTargetError;
 use crate::doctor::Report;
 use crate::fleet::Filter;
 use crate::render::Style;
@@ -33,7 +36,12 @@ fn assert_no_mutating_pg_queries(queries: &[String]) {
     }
 }
 
-fn started_and_completed_events(run_id: &str, feature: &str) -> Vec<brokkr_core::EventEnvelope> {
+fn started_and_completed_events_at(
+    run_id: &str,
+    feature: &str,
+    start_ts: &str,
+    end_ts: &str,
+) -> Vec<brokkr_core::EventEnvelope> {
     let manifest = sample_manifest(feature);
     let e1 = sealed_env(
         run_id,
@@ -47,7 +55,7 @@ fn started_and_completed_events(run_id: &str, feature: &str) -> Vec<brokkr_core:
             "initial_phase": "implement",
             "manifest": manifest
         }),
-        "2026-11-28T10:00:00Z",
+        start_ts,
     );
     let e2 = sealed_env(
         run_id,
@@ -55,9 +63,18 @@ fn started_and_completed_events(run_id: &str, feature: &str) -> Vec<brokkr_core:
         &e1.event_hash,
         EventType::RunCompleted,
         json!({ "final_phase": "done" }),
-        "2026-11-28T10:05:00Z",
+        end_ts,
     );
     vec![e1, e2]
+}
+
+fn started_and_completed_events(run_id: &str, feature: &str) -> Vec<brokkr_core::EventEnvelope> {
+    started_and_completed_events_at(
+        run_id,
+        feature,
+        "2026-11-28T10:00:00Z",
+        "2026-11-28T10:05:00Z",
+    )
 }
 
 #[test]
@@ -88,16 +105,27 @@ fn fs_read_surfaces_are_strictly_read_only_and_work_with_or_without_index() {
     let mut report = Report::empty();
     report_doctor(&mut report, PortTarget::Fs(&file_path));
     assert!(!report.healthy);
+    assert!(report.render().contains("store path is not a directory"));
 
     let split_root = tmp.path().join("split");
     let paths = FsStorePaths::of(&split_root);
     let log = FsEventLog::open(&paths.runs).unwrap();
     let manifest1 = sample_manifest("feat-alpha");
-    let evs1 = started_and_completed_events("run-alpha-1", "feat-alpha");
+    let evs1 = started_and_completed_events_at(
+        "run-alpha-1",
+        "feat-alpha",
+        "2026-11-28T10:00:00Z",
+        "2026-11-28T10:05:00Z",
+    );
     log.import_run_stream("run-alpha-1", &manifest1, &evs1)
         .unwrap();
     let manifest2 = sample_manifest("feat-beta");
-    let evs2 = started_and_completed_events("run-beta-2", "feat-beta");
+    let evs2 = started_and_completed_events_at(
+        "run-beta-2",
+        "feat-beta",
+        "2026-11-28T10:10:00Z",
+        "2026-11-28T10:15:00Z",
+    );
     log.import_run_stream("run-beta-2", &manifest2, &evs2)
         .unwrap();
 
@@ -107,7 +135,7 @@ fn fs_read_surfaces_are_strictly_read_only_and_work_with_or_without_index() {
     assert!(doc.healthy);
     assert!(doc
         .render()
-        .contains("absent (run 'brokkr journal reindex' to build)"));
+        .contains("absent (run 'brokkr journal reindex --store "));
     assert!(!paths.index.exists());
     assert!(!paths.queue.exists());
 
@@ -130,20 +158,28 @@ fn fs_read_surfaces_are_strictly_read_only_and_work_with_or_without_index() {
     let parsed: serde_json::Value = serde_json::from_slice(&json_out).unwrap();
     assert_eq!(parsed["count"], 2);
     assert!(!paths.index.exists());
-
-    assert!(!paths.index.exists());
 }
 
 #[test]
-fn fs_read_surfaces_with_index_queue_paging_and_inspect() {
+fn fs_read_surfaces_with_index_queue_paging_filters_and_unindexed_membership() {
     let tmp = tempdir().unwrap();
     let split_root = tmp.path().join("split");
     let paths = FsStorePaths::of(&split_root);
     let log = FsEventLog::open(&paths.runs).unwrap();
-    let evs1 = started_and_completed_events("run-alpha-1", "feat-alpha");
+    let evs1 = started_and_completed_events_at(
+        "run-alpha-1",
+        "feat-alpha",
+        "2026-11-28T10:00:00Z",
+        "2026-11-28T10:05:00Z",
+    );
     log.import_run_stream("run-alpha-1", &sample_manifest("feat-alpha"), &evs1)
         .unwrap();
-    let evs2 = started_and_completed_events("run-beta-2", "feat-beta");
+    let evs2 = started_and_completed_events_at(
+        "run-beta-2",
+        "feat-beta",
+        "2026-11-28T10:10:00Z",
+        "2026-11-28T10:15:00Z",
+    );
     log.import_run_stream("run-beta-2", &sample_manifest("feat-beta"), &evs2)
         .unwrap();
     {
@@ -181,6 +217,7 @@ fn fs_read_surfaces_with_index_queue_paging_and_inspect() {
         let _ = std::fs::remove_file(split_root.join(sidecar));
     }
 
+    // Paged continuation hint preserves --ending / --needs-operator / --hide-settled flags.
     let mut text_out = Vec::new();
     runs(
         PortTarget::Fs(&split_root),
@@ -189,56 +226,65 @@ fn fs_read_surfaces_with_index_queue_paging_and_inspect() {
             limit: Some(1),
             after: None,
             run: None,
-            filter: Filter::default(),
+            filter: Filter {
+                ending: Some(Ending::Shipped),
+                needs_operator: false,
+                hide_settled: false,
+            },
             now: "2026-11-28T12:00:00Z",
         },
         &Style::plain(120),
         &mut text_out,
     )
     .unwrap();
-    assert!(String::from_utf8(text_out)
-        .unwrap()
-        .contains("next page  brokkr runs --store "));
+    let text_str = String::from_utf8(text_out).unwrap();
+    assert!(text_str.contains("next page  brokkr runs --store "));
+    assert!(text_str.contains("--ending shipped"));
 
-    let mut page_json = Vec::new();
+    assert_fs_json_paging(&split_root);
+
+    assert_fs_single_inspect_and_doctor(&split_root);
+    assert_fs_unindexed_run_membership_and_lag(&split_root, &log);
+}
+
+fn assert_fs_unindexed_run_membership_and_lag(split_root: &std::path::Path, log: &FsEventLog) {
+    // Newly committed run NOT yet in index.db is still visible to runs, --run, inspect, and latest!
+    let evs3 = started_and_completed_events_at(
+        "run-gamma-3",
+        "feat-gamma",
+        "2026-11-28T10:30:00Z",
+        "2026-11-28T10:35:00Z",
+    );
+    log.import_run_stream("run-gamma-3", &sample_manifest("feat-gamma"), &evs3)
+        .unwrap();
+    let mut all_out = Vec::new();
     runs(
-        PortTarget::Fs(&split_root),
+        PortTarget::Fs(split_root),
         PortRunsAsk {
             json: true,
-            limit: Some(1),
+            limit: None,
             after: None,
             run: None,
             filter: Filter::default(),
             now: "2026-11-28T12:00:00Z",
         },
         &Style::plain(120),
-        &mut page_json,
+        &mut all_out,
     )
     .unwrap();
-    let pval: serde_json::Value = serde_json::from_slice(&page_json).unwrap();
-    assert_eq!(pval["count"], 1);
-    let next_cursor: brokkr_view::Cursor = pval["next"].as_str().unwrap().parse().unwrap();
+    let all_val: serde_json::Value = serde_json::from_slice(&all_out).unwrap();
+    assert_eq!(all_val["count"], 3);
+    let (_, latest_id, _, _) =
+        inspect_load(PortTarget::Fs(split_root), "latest", "2026-11-28T12:00:00Z").unwrap();
+    assert_eq!(latest_id, "run-gamma-3");
 
-    let mut page2_json = Vec::new();
-    runs(
-        PortTarget::Fs(&split_root),
-        PortRunsAsk {
-            json: true,
-            limit: None,
-            after: Some(&next_cursor),
-            run: None,
-            filter: Filter::default(),
-            now: "2026-11-28T12:00:00Z",
-        },
-        &Style::plain(120),
-        &mut page2_json,
-    )
-    .unwrap();
-    let p2val: serde_json::Value = serde_json::from_slice(&page2_json).unwrap();
-    assert_eq!(p2val["count"], 1);
-    assert!(p2val["next"].is_null());
-
-    assert_fs_single_inspect_and_doctor(&split_root);
+    // FS doctor warns on lagging index.db (2 projected vs 3 verified runs).
+    let mut lag_doc = Report::empty();
+    report_doctor(&mut lag_doc, PortTarget::Fs(split_root));
+    assert!(lag_doc.healthy);
+    assert!(lag_doc
+        .render()
+        .contains("2 projected runs vs 3 event-log runs"));
 }
 
 fn assert_fs_single_inspect_and_doctor(split_root: &std::path::Path) {
@@ -260,7 +306,8 @@ fn assert_fs_single_inspect_and_doctor(split_root: &std::path::Path) {
     assert!(String::from_utf8(single_out)
         .unwrap()
         .contains("run-alpha-1"));
-    assert!(runs(
+
+    let missing_err = runs(
         PortTarget::Fs(split_root),
         PortRunsAsk {
             json: true,
@@ -273,7 +320,11 @@ fn assert_fs_single_inspect_and_doctor(split_root: &std::path::Path) {
         &Style::plain(120),
         &mut Vec::new(),
     )
-    .is_err());
+    .unwrap_err();
+    assert!(matches!(
+        missing_err.downcast_ref::<StoreError>(),
+        Some(StoreError::RunNotFound(id)) if id == "no-such-run"
+    ));
 
     let (view, resolved_id, state, events) = inspect_load(
         PortTarget::Fs(split_root),
@@ -286,15 +337,19 @@ fn assert_fs_single_inspect_and_doctor(split_root: &std::path::Path) {
     assert_eq!(state.seq, 2);
     assert_eq!(view.dashboard.run_id.as_deref(), Some("run-alpha-1"));
 
+    // Distinct timestamps let us assert the EXACT latest run ID!
     let (_, latest_id, _, _) =
         inspect_load(PortTarget::Fs(split_root), "latest", "2026-11-28T12:00:00Z").unwrap();
-    assert!(latest_id == "run-alpha-1" || latest_id == "run-beta-2");
+    assert_eq!(latest_id, "run-beta-2");
 
     let mut doc2 = Report::empty();
     report_doctor(&mut doc2, PortTarget::Fs(split_root));
     assert!(doc2.healthy);
-    assert!(doc2.render().contains("projection index"));
-    assert!(doc2.render().contains("coordination queue"));
+    assert!(
+        doc2.render().contains("projection index:")
+            && doc2.render().contains("read-only verified, 2 runs")
+    );
+    assert!(doc2.render().contains("coordination queue:"));
 
     for sidecar in [
         "index.db-wal",
@@ -307,7 +362,58 @@ fn assert_fs_single_inspect_and_doctor(split_root: &std::path::Path) {
 }
 
 #[test]
-fn postgres_read_surfaces_are_strictly_read_only_and_redact_password() {
+fn unpaged_port_runs_uses_view_section_order_needs_operator_before_newer_completed() {
+    let tmp = tempdir().unwrap();
+    let split = tmp.path().join("split");
+    let log = FsEventLog::open(split.join("runs")).unwrap();
+
+    // Older quarantined (needs-operator) run at 09:00Z.
+    let m_old = sample_manifest("needs-op-feat");
+    let bad_ev = sealed_env(
+        "run-needs-op",
+        1,
+        ZERO_HASH,
+        EventType::RunCompleted,
+        json!({ "final_phase": "done" }),
+        "2026-11-28T09:00:00Z",
+    );
+    log.create_run("run-needs-op", &m_old).unwrap();
+    log.append_envelopes("run-needs-op", (0, ZERO_HASH), &[bad_ev])
+        .unwrap();
+
+    // Newer completed run at 11:00Z.
+    let evs_new = started_and_completed_events_at(
+        "run-newer-done",
+        "done-feat",
+        "2026-11-28T11:00:00Z",
+        "2026-11-28T11:05:00Z",
+    );
+    log.import_run_stream("run-newer-done", &sample_manifest("done-feat"), &evs_new)
+        .unwrap();
+
+    let mut out = Vec::new();
+    runs(
+        PortTarget::Fs(&split),
+        PortRunsAsk {
+            json: true,
+            limit: None,
+            after: None,
+            run: None,
+            filter: Filter::default(),
+            now: "2026-11-28T12:00:00Z",
+        },
+        &Style::plain(120),
+        &mut out,
+    )
+    .unwrap();
+    let val: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(val["count"], 2);
+    assert_eq!(val["runs"][0]["run_id"], "run-needs-op");
+    assert_eq!(val["runs"][1]["run_id"], "run-newer-done");
+}
+
+#[test]
+fn postgres_read_surfaces_are_strictly_read_only_reconcile_membership_and_strip_hint_passwords() {
     let server = MockPgServer::start();
     let cfg = server.config();
 
@@ -337,19 +443,86 @@ fn postgres_read_surfaces_are_strictly_read_only_and_redact_password() {
 
     {
         let writer = PgStore::connect(&cfg).unwrap();
-        let manifest = sample_manifest("pg-read-feat");
-        let evs = started_and_completed_events("pg-run-1", "pg-read-feat");
+        let evs1 = started_and_completed_events_at(
+            "pg-run-1",
+            "pg-read-feat",
+            "2026-11-28T10:00:00Z",
+            "2026-11-28T10:05:00Z",
+        );
         writer
-            .import_run_stream("pg-run-1", &manifest, &evs)
+            .import_run_stream("pg-run-1", &sample_manifest("pg-read-feat"), &evs1)
+            .unwrap();
+        let evs2 = started_and_completed_events_at(
+            "pg-run-2",
+            "pg-read-feat-2",
+            "2026-11-28T10:10:00Z",
+            "2026-11-28T10:15:00Z",
+        );
+        writer
+            .import_run_stream("pg-run-2", &sample_manifest("pg-read-feat-2"), &evs2)
             .unwrap();
         writer.rebuild_from(&writer).unwrap();
     }
 
     server.db.lock().unwrap().queries.clear();
 
-    let mut json_out = Vec::new();
+    // Paged text hint omits :***@ password so PGPASSWORD works, and keeps filter flags.
+    let mut paged_text = Vec::new();
     runs(
         PortTarget::Postgres(&cfg),
+        PortRunsAsk {
+            json: false,
+            limit: Some(1),
+            after: None,
+            run: None,
+            filter: Filter {
+                ending: Some(Ending::Shipped),
+                needs_operator: false,
+                hide_settled: false,
+            },
+            now: "2026-11-28T12:00:00Z",
+        },
+        &Style::plain(120),
+        &mut paged_text,
+    )
+    .unwrap();
+    let paged_str = String::from_utf8(paged_text).unwrap();
+    assert!(paged_str.contains(&format!(
+        "next page  brokkr runs --store {} --limit 1 --after ",
+        cfg.hint_url()
+    )));
+    assert!(paged_str.contains("--ending shipped"));
+    assert!(!paged_str.contains(&format!("--store {}", cfg.redacted_url())));
+    assert!(!paged_str.contains(":pw@"));
+
+    assert_pg_unindexed_membership_and_doctor(&server, &cfg);
+}
+
+fn assert_pg_unindexed_membership_and_doctor(
+    server: &MockPgServer,
+    cfg: &brokkr_store_pg::PgConfig,
+) {
+    // Unindexed/unstarted run committed after rebuild is still found by runs and inspect!
+    {
+        let writer = PgStore::connect(cfg).unwrap();
+        let meta = RunMetadata {
+            feature: "pg-unindexed".into(),
+            created_at: "2026-11-28T11:00:00Z".into(),
+            list_order: Some(3),
+        };
+        writer
+            .create_run_with_metadata(
+                "pg-run-3-unindexed",
+                &sample_manifest("pg-unindexed"),
+                &meta,
+            )
+            .unwrap();
+    }
+    server.db.lock().unwrap().queries.clear();
+
+    let mut json_out = Vec::new();
+    runs(
+        PortTarget::Postgres(cfg),
         PortRunsAsk {
             json: true,
             limit: None,
@@ -363,61 +536,100 @@ fn postgres_read_surfaces_are_strictly_read_only_and_redact_password() {
     )
     .unwrap();
     let val: serde_json::Value = serde_json::from_slice(&json_out).unwrap();
-    assert_eq!(val["count"], 1);
-    assert_eq!(val["runs"][0]["run_id"], "pg-run-1");
+    assert_eq!(val["count"], 3);
 
-    let mut text_out = Vec::new();
-    runs(
-        PortTarget::Postgres(&cfg),
-        PortRunsAsk {
-            json: false,
-            limit: None,
-            after: None,
-            run: None,
-            filter: Filter::default(),
-            now: "2026-11-28T12:00:00Z",
-        },
-        &Style::plain(120),
-        &mut text_out,
+    let (view, resolved, state, events) = inspect_load(
+        PortTarget::Postgres(cfg),
+        "pg-run-1",
+        "2026-11-28T12:00:00Z",
     )
     .unwrap();
-    let text = String::from_utf8(text_out).unwrap();
-    assert!(text.contains("pg-run-1"));
-    assert!(text.contains("postgres://brokkr:***@127.0.0.1:"));
-    assert!(!text.contains(":pw@"));
-
-    let (view, resolved, state, events) =
-        inspect_load(PortTarget::Postgres(&cfg), "pg-run", "2026-11-28T12:00:00Z").unwrap();
     assert_eq!(resolved, "pg-run-1");
     assert_eq!(events.len(), 2);
     assert_eq!(state.seq, 2);
     assert_eq!(view.dashboard.run_id.as_deref(), Some("pg-run-1"));
 
     let mut doc = Report::empty();
-    report_doctor(&mut doc, PortTarget::Postgres(&cfg));
+    report_doctor(&mut doc, PortTarget::Postgres(cfg));
     assert!(doc.healthy);
-    assert!(doc.render().contains("opens (postgres, 1 runs)"));
-    assert!(!doc.render().contains(":pw@"));
+    let doc_str = doc.render();
+    assert!(doc_str.contains("opens (postgres, 3 runs, 4 events)"));
+    assert!(doc_str.contains("2 projected runs vs 3 event-log runs"));
+    assert!(doc_str.contains(&format!(
+        "brokkr journal reindex --store {}",
+        cfg.hint_url()
+    )));
+    assert!(!doc_str.contains(&format!("--store {}", cfg.redacted_url())));
+    assert!(!doc_str.contains(":pw@"));
     assert_no_mutating_pg_queries(&server.db.lock().unwrap().queries);
 }
 
 #[test]
-fn postgres_read_clock_error_and_projection_lag_are_read_only_and_redacted() {
+fn postgres_doctor_detects_corrupt_chain_manifest_and_equal_length_mismatched_ids() {
     let server = MockPgServer::start();
     let cfg = server.config();
     {
         let writer = PgStore::connect(&cfg).unwrap();
-        let manifest = sample_manifest("pg-read-feat");
         let evs = started_and_completed_events("pg-run-1", "pg-read-feat");
         writer
-            .import_run_stream("pg-run-1", &manifest, &evs)
+            .import_run_stream("pg-run-1", &sample_manifest("pg-read-feat"), &evs)
             .unwrap();
         writer.rebuild_from(&writer).unwrap();
     }
-    server.db.lock().unwrap().queries.clear();
 
+    // 1. Equal-length mismatched IDs (log has pg-run-1, proj has orphan-run-9) -> unhealthy!
+    {
+        let mut db = server.db.lock().unwrap();
+        db.proj_runs.clear();
+        db.proj_runs.insert(
+            "orphan-run-9".into(),
+            (
+                "orphan".into(),
+                "fast".into(),
+                "2026-11-28T10:00:00Z".into(),
+                0,
+                ZERO_HASH.into(),
+            ),
+        );
+    }
+    let mut doc_mismatch = Report::empty();
+    report_doctor(&mut doc_mismatch, PortTarget::Postgres(&cfg));
+    assert!(!doc_mismatch.healthy);
+    assert!(doc_mismatch
+        .render()
+        .contains("projection mismatch (1 orphan, 1 unindexed"));
+    assert!(doc_mismatch
+        .render()
+        .contains(&format!("--store {}", cfg.hint_url())));
+
+    // 2. Broken hash chain in brokkr_events -> unhealthy database error!
+    {
+        let writer = PgStore::connect(&cfg).unwrap();
+        writer.rebuild_from(&writer).unwrap();
+    }
+    server
+        .db
+        .lock()
+        .unwrap()
+        .events
+        .get_mut(&("pg-run-1".into(), 1))
+        .unwrap()
+        .1 = "tampered-hash".into();
+    let mut doc_chain = Report::empty();
+    report_doctor(&mut doc_chain, PortTarget::Postgres(&cfg));
+    assert!(!doc_chain.healthy);
+    assert!(doc_chain.render().contains("MISSING  database:"));
+
+    // 3. Invalid clock error on Postgres reads is redacted and read-only.
+    let server2 = MockPgServer::start();
+    let cfg2 = server2.config();
+    {
+        let writer = PgStore::connect(&cfg2).unwrap();
+        writer.rebuild_from(&writer).unwrap();
+    }
+    server2.db.lock().unwrap().queries.clear();
     let clk_err = runs(
-        PortTarget::Postgres(&cfg),
+        PortTarget::Postgres(&cfg2),
         PortRunsAsk {
             json: true,
             limit: None,
@@ -430,31 +642,23 @@ fn postgres_read_clock_error_and_projection_lag_are_read_only_and_redacted() {
         &mut Vec::new(),
     )
     .unwrap_err();
+    assert!(clk_err.to_string().contains("not-rfc3339"));
     assert!(!clk_err.to_string().contains(":pw@"));
-    assert_no_mutating_pg_queries(&server.db.lock().unwrap().queries);
-
-    {
-        let writer = PgStore::connect(&cfg).unwrap();
-        writer
-            .create_run("pg-run-lag", &sample_manifest("lag-feat"))
-            .unwrap();
-    }
-    server.db.lock().unwrap().queries.clear();
-    let mut doc_lag = Report::empty();
-    report_doctor(&mut doc_lag, PortTarget::Postgres(&cfg));
-    assert!(doc_lag.healthy);
-    assert!(doc_lag
-        .render()
-        .contains("1 projected runs vs 2 event-log runs"));
-    assert_no_mutating_pg_queries(&server.db.lock().unwrap().queries);
+    assert_no_mutating_pg_queries(&server2.db.lock().unwrap().queries);
 }
 
-fn store_inspect_args(run: &str, store: String, json: bool) -> crate::cli_args::InspectArgs {
+fn store_inspect_args(
+    run: &str,
+    store: Option<String>,
+    db: Option<std::path::PathBuf>,
+    realms: Option<std::path::PathBuf>,
+    json: bool,
+) -> crate::cli_args::InspectArgs {
     crate::cli_args::InspectArgs {
         run: run.into(),
-        realms: None,
-        db: None,
-        store: Some(store),
+        realms,
+        db,
+        store,
         json,
         phase: None,
         seat: None,
@@ -464,7 +668,7 @@ fn store_inspect_args(run: &str, store: String, json: bool) -> crate::cli_args::
 }
 
 #[test]
-fn cli_runs_inspect_and_doctor_route_via_store_flag() {
+fn cli_runs_inspect_and_doctor_route_via_store_flag_and_validate_realms() {
     let tmp = tempdir().unwrap();
     let db_path = tmp.path().join("forge.db");
     let mut store = Store::open(&db_path).unwrap();
@@ -496,7 +700,13 @@ fn cli_runs_inspect_and_doctor_route_via_store_flag() {
     let mut inspect_out = Vec::new();
     let code = crate::verbs::readouts::inspect(
         tmp.path(),
-        store_inspect_args("cli-run-1", format!("sqlite:{}", db_path.display()), true),
+        store_inspect_args(
+            "cli-run-1",
+            Some(format!("sqlite:{}", db_path.display())),
+            None,
+            None,
+            true,
+        ),
         &mut inspect_out,
     )
     .unwrap();
@@ -504,13 +714,65 @@ fn cli_runs_inspect_and_doctor_route_via_store_flag() {
     let val: serde_json::Value = serde_json::from_slice(&inspect_out).unwrap();
     assert_eq!(val["dashboard"]["run_id"], "cli-run-1");
 
-    let split_dir = tmp.path().join("split");
+    // Explicit --db + invalid --realms must validate --realms instead of dropping it!
+    let bad_realms = tmp.path().join("no-such-realms.json");
+    let err_db_realms = crate::verbs::readouts::inspect(
+        tmp.path(),
+        store_inspect_args(
+            "cli-run-1",
+            None,
+            Some(db_path.clone()),
+            Some(bad_realms.clone()),
+            true,
+        ),
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert!(err_db_realms.to_string().contains("no-such-realms.json"));
+
+    let err_runs_bad_store = crate::verbs::readouts::runs(
+        tmp.path(),
+        crate::cli_args::RunsArgs {
+            realms: None,
+            db: None,
+            store: Some("mysql://bad".into()),
+            json: true,
+            limit: None,
+            after: None,
+            run: None,
+            ending: None,
+            needs_operator: false,
+            hide_settled: false,
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(
+        err_runs_bad_store.downcast_ref::<crate::store_target::StoreTargetError>(),
+        Some(crate::store_target::StoreTargetError::UnsupportedScheme)
+    ));
+
+    assert_cli_inspect_fs_pg_and_invalid_store(tmp.path(), &bad_realms, &manifest, &evs);
+}
+
+fn assert_cli_inspect_fs_pg_and_invalid_store(
+    root: &std::path::Path,
+    bad_realms: &std::path::Path,
+    manifest: &serde_json::Value,
+    evs: &[brokkr_core::EventEnvelope],
+) {
+    let split_dir = root.join("split");
     let log = FsEventLog::open(split_dir.join("runs")).unwrap();
-    log.import_run_stream("cli-run-1", &manifest, &evs).unwrap();
+    log.import_run_stream("cli-run-1", manifest, evs).unwrap();
     let mut fs_inspect_text = Vec::new();
     let code = crate::verbs::readouts::inspect(
-        tmp.path(),
-        store_inspect_args("cli-run-1", format!("fs:{}", split_dir.display()), false),
+        root,
+        store_inspect_args(
+            "cli-run-1",
+            Some(format!("fs:{}", split_dir.display())),
+            None,
+            None,
+            false,
+        ),
         &mut fs_inspect_text,
     )
     .unwrap();
@@ -519,16 +781,31 @@ fn cli_runs_inspect_and_doctor_route_via_store_flag() {
         .unwrap()
         .contains("cli-run-1"));
 
+    // Explicit --store fs:<dir> + invalid --realms must validate --realms too!
+    let err_fs_realms = crate::verbs::readouts::inspect(
+        root,
+        store_inspect_args(
+            "cli-run-1",
+            Some(format!("fs:{}", split_dir.display())),
+            None,
+            Some(bad_realms.to_path_buf()),
+            true,
+        ),
+        &mut Vec::new(),
+    )
+    .unwrap_err();
+    assert!(err_fs_realms.to_string().contains("no-such-realms.json"));
+
     let server = MockPgServer::start();
     {
         let pg = PgStore::connect(&server.config()).unwrap();
-        pg.import_run_stream("cli-run-1", &manifest, &evs).unwrap();
+        pg.import_run_stream("cli-run-1", manifest, evs).unwrap();
         pg.rebuild_from(&pg).unwrap();
     }
     let mut pg_inspect_json = Vec::new();
     let code = crate::verbs::readouts::inspect(
-        tmp.path(),
-        store_inspect_args("cli-run-1", server.url(), true),
+        root,
+        store_inspect_args("cli-run-1", Some(server.url()), None, None, true),
         &mut pg_inspect_json,
     )
     .unwrap();
@@ -536,20 +813,21 @@ fn cli_runs_inspect_and_doctor_route_via_store_flag() {
     let pg_val: serde_json::Value = serde_json::from_slice(&pg_inspect_json).unwrap();
     assert_eq!(pg_val["dashboard"]["run_id"], "cli-run-1");
 
-    let defaults = crate::folder::DoctorDefaults::of(tmp.path().to_path_buf(), None);
+    let defaults = crate::folder::DoctorDefaults::of(root.to_path_buf(), None);
     let rep = crate::doctor::doctor(None, (None, Some("mysql://u:SECRET@h/db")), &defaults, None);
     assert!(!rep.healthy);
+    assert!(rep.render().contains("unsupported store target scheme"));
     assert!(!rep.render().contains("SECRET"));
 }
 
 #[test]
-fn port_read_quarantines_corrupt_runs_and_covers_doctor_and_maybe_runs_edges() {
+fn port_read_quarantines_corrupt_runs_manifest_and_meta_and_checks_fs_doctor_strictly() {
     let tmp = tempdir().unwrap();
     let split = tmp.path().join("split");
     let paths = FsStorePaths::of(&split);
     let log = FsEventLog::open(&paths.runs).unwrap();
 
-    // 1. Run that loads but fails fold (RunCompleted without RunStarted) -> DoesNotFold quarantine.
+    // 1. Run that loads but fails fold -> DoesNotFold quarantine.
     let m1 = sample_manifest("bad-fold");
     let bad_fold_ev = sealed_env(
         "run-bad-fold",
@@ -563,11 +841,27 @@ fn port_read_quarantines_corrupt_runs_and_covers_doctor_and_maybe_runs_edges() {
     log.append_envelopes("run-bad-fold", (0, ZERO_HASH), &[bad_fold_ev])
         .unwrap();
 
-    // 2. Run whose events.ndjson is tampered after write -> DoesNotLoad quarantine + doctor missing.
-    let m2 = sample_manifest("bad-load");
+    // 2. Run whose events.ndjson is tampered -> DoesNotLoad quarantine.
     let evs = started_and_completed_events("run-bad-load", "bad-load");
-    log.import_run_stream("run-bad-load", &m2, &evs).unwrap();
+    log.import_run_stream("run-bad-load", &sample_manifest("bad-load"), &evs)
+        .unwrap();
     std::fs::write(paths.runs.join("run-bad-load/events.ndjson"), b"not-json\n").unwrap();
+
+    // 3. Run whose manifest.json is corrupt (with no index.db) -> DoesNotLoad quarantine, never dropped!
+    let evs3 = started_and_completed_events("run-bad-manifest", "bad-manifest");
+    log.import_run_stream("run-bad-manifest", &sample_manifest("bad-manifest"), &evs3)
+        .unwrap();
+    std::fs::write(
+        paths.runs.join("run-bad-manifest/manifest.json"),
+        b"not-json",
+    )
+    .unwrap();
+
+    // 4. Run whose run_meta.json is corrupt (with no index.db) -> DoesNotLoad quarantine, never dropped!
+    let evs4 = started_and_completed_events("run-bad-meta", "bad-meta");
+    log.import_run_stream("run-bad-meta", &sample_manifest("bad-meta"), &evs4)
+        .unwrap();
+    std::fs::write(paths.runs.join("run-bad-meta/run_meta.json"), b"{bad-json").unwrap();
 
     let mut q_out = Vec::new();
     runs(
@@ -585,12 +879,60 @@ fn port_read_quarantines_corrupt_runs_and_covers_doctor_and_maybe_runs_edges() {
     )
     .unwrap();
     let q_val: serde_json::Value = serde_json::from_slice(&q_out).unwrap();
-    assert_eq!(q_val["count"], 2);
+    assert_eq!(q_val["count"], 4);
+    let by_id: std::collections::BTreeMap<&str, &serde_json::Value> = q_val["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["run_id"].as_str().unwrap(), row))
+        .collect();
+    for (id, expected_quarantine) in [
+        ("run-bad-fold", "does_not_fold"),
+        ("run-bad-load", "does_not_load"),
+        ("run-bad-manifest", "does_not_load"),
+        ("run-bad-meta", "does_not_load"),
+    ] {
+        let row = by_id[id];
+        assert_eq!(row["quarantine"], expected_quarantine, "row: {row}");
+        assert_eq!(row["verdict"]["standing"], "quarantined", "row: {row}");
+        assert_eq!(row["status_known"], false, "row: {row}");
+        assert!(
+            row["detail"].as_str().is_some_and(|d| !d.is_empty()),
+            "missing refusal detail: {row}"
+        );
+    }
 
+    // inspect_load must refuse corrupt manifest and corrupt metadata loudly!
+    let err_m = inspect_load(
+        PortTarget::Fs(&split),
+        "run-bad-manifest",
+        "2026-11-28T12:00:00Z",
+    )
+    .err()
+    .unwrap();
+    assert!(err_m.downcast_ref::<StoreError>().is_some());
+    let err_meta = inspect_load(
+        PortTarget::Fs(&split),
+        "run-bad-meta",
+        "2026-11-28T12:00:00Z",
+    )
+    .err()
+    .unwrap();
+    assert!(err_meta.downcast_ref::<StoreError>().is_some());
+
+    assert_fs_doctor_strict_index_and_queue_checks(tmp.path(), &split, &paths, &evs);
+}
+
+fn assert_fs_doctor_strict_index_and_queue_checks(
+    tmp_root: &std::path::Path,
+    split: &std::path::Path,
+    paths: &FsStorePaths,
+    evs: &[brokkr_core::EventEnvelope],
+) {
     // Paged text mode where next is None (limit >= count).
     let mut no_next_out = Vec::new();
     runs(
-        PortTarget::Fs(&split),
+        PortTarget::Fs(split),
         PortRunsAsk {
             json: false,
             limit: Some(10),
@@ -607,23 +949,74 @@ fn port_read_quarantines_corrupt_runs_and_covers_doctor_and_maybe_runs_edges() {
         .unwrap()
         .contains("next page"));
 
-    // Doctor on tampered fs log + corrupt index.db + symlink queue.db.
+    // FS doctor refuses empty (no-schema) index.db and empty queue.db strictly like read verbs!
+    drop(rusqlite::Connection::open(&paths.index).unwrap());
+    drop(rusqlite::Connection::open(&paths.queue).unwrap());
+    let mut empty_side_doc = Report::empty();
+    report_doctor(&mut empty_side_doc, PortTarget::Fs(split));
+    assert!(!empty_side_doc.healthy);
+    assert!(empty_side_doc
+        .render()
+        .contains("MISSING  projection index:"));
+    assert!(empty_side_doc
+        .render()
+        .contains("MISSING  coordination queue:"));
+
+    // Valid index.db alongside a tampered FsEventLog + indexed run failing load_stream:
+    let _ = std::fs::remove_file(&paths.index);
+    let _ = std::fs::remove_file(&paths.queue);
+    {
+        let idx = SqliteProjectionStore::open(&paths.index).unwrap();
+        idx.apply_envelopes("run-bad-load", Some(&sample_manifest("bad-load")), evs)
+            .unwrap();
+    }
+    let mut indexed_bad_out = Vec::new();
+    runs(
+        PortTarget::Fs(split),
+        PortRunsAsk {
+            json: true,
+            limit: None,
+            after: None,
+            run: Some("run-bad-load"),
+            filter: Filter::default(),
+            now: "2026-11-28T12:00:00Z",
+        },
+        &Style::plain(120),
+        &mut indexed_bad_out,
+    )
+    .unwrap();
+    let idx_bad_val: serde_json::Value = serde_json::from_slice(&indexed_bad_out).unwrap();
+    assert_eq!(idx_bad_val["runs"][0]["quarantine"], "does_not_load");
+    let mut valid_idx_tampered_log_doc = Report::empty();
+    report_doctor(&mut valid_idx_tampered_log_doc, PortTarget::Fs(split));
+    assert!(!valid_idx_tampered_log_doc.healthy);
+    assert!(valid_idx_tampered_log_doc
+        .render()
+        .contains("ok       projection index:"));
+
+    // FS doctor refuses corrupt index.db, symlink index.db, and symlink queue.db.
     std::fs::write(&paths.index, b"corrupt-sqlite").unwrap();
-    std::os::unix::fs::symlink(tmp.path().join("elsewhere"), &paths.queue).unwrap();
+    let _ = std::fs::remove_file(&paths.queue);
+    std::os::unix::fs::symlink(tmp_root.join("elsewhere"), &paths.queue).unwrap();
     let mut fs_err_doc = Report::empty();
-    report_doctor(&mut fs_err_doc, PortTarget::Fs(&split));
+    report_doctor(&mut fs_err_doc, PortTarget::Fs(split));
     assert!(!fs_err_doc.healthy);
-    assert!(fs_err_doc.render().contains("projection index"));
-    assert!(fs_err_doc.render().contains("coordination queue"));
+    assert!(fs_err_doc.render().contains("MISSING  projection index:"));
+    assert!(fs_err_doc.render().contains("MISSING  coordination queue:"));
+
+    let _ = std::fs::remove_file(&paths.index);
+    std::os::unix::fs::symlink(tmp_root.join("elsewhere-idx"), &paths.index).unwrap();
+    let mut sym_idx_doc = Report::empty();
+    report_doctor(&mut sym_idx_doc, PortTarget::Fs(split));
+    assert!(!sym_idx_doc.healthy);
+    assert!(sym_idx_doc.render().contains("MISSING  projection index:"));
 }
 
 #[test]
-fn maybe_runs_port_and_doctor_store_dispatch_edges() {
+fn maybe_runs_port_and_doctor_store_dispatch_edges_and_sqlite_read_only_probe() {
     let tmp = tempdir().unwrap();
     let split = tmp.path().join("split");
-    let log = FsEventLog::open(split.join("runs")).unwrap();
-    let _ = log;
-    // maybe_runs_port across Sqlite, Fs, Postgres, Err, None.
+    let _log = FsEventLog::open(split.join("runs")).unwrap();
     let ask = |now: &'static str| PortRunsAsk {
         json: true,
         limit: None,
@@ -632,51 +1025,93 @@ fn maybe_runs_port_and_doctor_store_dispatch_edges() {
         filter: Filter::default(),
         now,
     };
-    let db_p = tmp.path().join("x.db");
+    let missing_db = tmp.path().join("missing-readonly.db");
     assert!(matches!(
-        super::read::maybe_runs_port(Some(&format!("sqlite:{}", db_p.display())), None, ask("2026-11-28T12:00:00Z")).unwrap(),
-        Err(Some(ref p)) if p == &db_p
+        super::read::maybe_runs_port(
+            (tmp.path(), None),
+            (Some(&format!("sqlite:{}", missing_db.display())), None),
+            ask("2026-11-28T12:00:00Z"),
+        )
+        .unwrap(),
+        Err(Some(ref p)) if p == &missing_db
     ));
     assert!(matches!(
-        super::read::maybe_runs_port(None, None, ask("2026-11-28T12:00:00Z")).unwrap(),
+        super::read::maybe_runs_port(
+            (tmp.path(), None),
+            (None, None),
+            ask("2026-11-28T12:00:00Z")
+        )
+        .unwrap(),
         Err(None)
     ));
-    assert!(
-        super::read::maybe_runs_port(Some("bad://x"), None, ask("2026-11-28T12:00:00Z")).is_err()
-    );
-    assert!(super::read::maybe_runs_port(
-        Some(&format!("fs:{}", split.display())),
-        None,
-        ask("2026-11-28T12:00:00Z")
+    let bad_err = super::read::maybe_runs_port(
+        (tmp.path(), None),
+        (Some("bad://x"), None),
+        ask("2026-11-28T12:00:00Z"),
     )
-    .unwrap()
-    .is_ok());
+    .unwrap_err();
+    assert!(matches!(
+        bad_err.downcast_ref::<StoreTargetError>(),
+        Some(StoreTargetError::UnsupportedScheme)
+    ));
+    assert_eq!(
+        super::read::maybe_runs_port(
+            (tmp.path(), None),
+            (Some(&format!("fs:{}", split.display())), None),
+            ask("2026-11-28T12:00:00Z"),
+        )
+        .unwrap()
+        .unwrap(),
+        crate::Exit::Completed.into()
+    );
 
     let server = MockPgServer::start();
     {
         let pg = PgStore::connect(&server.config()).unwrap();
         pg.rebuild_from(&pg).unwrap();
     }
-    assert!(
-        super::read::maybe_runs_port(Some(&server.url()), None, ask("2026-11-28T12:00:00Z"))
-            .unwrap()
-            .is_ok()
+    assert_eq!(
+        super::read::maybe_runs_port(
+            (tmp.path(), None),
+            (Some(&server.url()), None),
+            ask("2026-11-28T12:00:00Z"),
+        )
+        .unwrap()
+        .unwrap(),
+        crate::Exit::Completed.into()
     );
 
-    // report_pg_doctor_on error paths (list_run_ids failure and list_runs failure).
+    assert_doctor_pg_errors_and_sqlite_read_only_probe(tmp.path(), &split, &missing_db, &server);
+}
+
+fn assert_doctor_pg_errors_and_sqlite_read_only_probe(
+    tmp_root: &std::path::Path,
+    split: &std::path::Path,
+    missing_db: &std::path::Path,
+    server: &MockPgServer,
+) {
+    let ask = |now: &'static str| PortRunsAsk {
+        json: true,
+        limit: None,
+        after: None,
+        run: None,
+        filter: Filter::default(),
+        now,
+    };
+    // report_pg_doctor_on error paths (read_verified_log failure and list_runs failure).
     let ro = PgStore::connect_read_only(&server.config()).unwrap();
     server.db.lock().unwrap().force_next_error = Some(("57P01".into(), "admin shutdown".into()));
     let mut r1 = Report::empty();
-    super::read::report_pg_doctor_on(&mut r1, &ro, "postgres://u@h:5432/db");
+    super::read::report_pg_doctor_on(
+        &mut r1,
+        &ro,
+        "postgres://u:***@h:5432/db",
+        "postgres://u@h:5432/db",
+    );
     assert!(!r1.healthy);
+    assert!(r1.render().contains("MISSING  database:"));
 
-    // Trigger error on second query (list_runs) by calling list_run_ids first or injecting after.
     let mut r2 = Report::empty();
-    let _ = ro.list_run_ids().unwrap();
-    server.db.lock().unwrap().force_next_error = Some(("57P01".into(), "proj error".into()));
-    // Note: report_pg_doctor_on calls list_run_ids then list_runs; to hit list_runs error
-    // specifically, corrupt brokkr_projected_runs text decoding via invalid escape in MockDb!
-    server.db.lock().unwrap().force_next_error = None;
     server.db.lock().unwrap().proj_runs.insert(
         "bad-esc".into(),
         (
@@ -687,32 +1122,115 @@ fn maybe_runs_port_and_doctor_store_dispatch_edges() {
             ZERO_HASH.into(),
         ),
     );
-    super::read::report_pg_doctor_on(&mut r2, &ro, "postgres://u@h:5432/db");
+    super::read::report_pg_doctor_on(
+        &mut r2,
+        &ro,
+        "postgres://u:***@h:5432/db",
+        "postgres://u@h:5432/db",
+    );
     assert!(!r2.healthy);
-    assert!(r2.render().contains("summary"));
-    // Also exercise PortBackend::list_runs error mapping via runs() on the corrupted proj row.
-    assert!(runs(
+    assert!(r2.render().contains("MISSING  summary:"));
+    let pg_runs_err = runs(
         PortTarget::Postgres(&server.config()),
         ask("2026-11-28T12:00:00Z"),
         &Style::plain(120),
         &mut Vec::new(),
     )
-    .is_err());
+    .unwrap_err();
+    assert!(pg_runs_err.to_string().contains("postgres://brokkr:***@"));
+    assert!(!pg_runs_err.to_string().contains(":pw@"));
 
-    // doctor::doctor through sqlite, fs, postgres targets (covers doctor/paths.rs 100%).
-    let defaults = crate::folder::DoctorDefaults::of(tmp.path().to_path_buf(), None);
-    let _ = crate::doctor::doctor(
+    // doctor --store sqlite:<missing> is strictly read-only: reports MISSING and NEVER creates the file!
+    let defaults = crate::folder::DoctorDefaults::of(tmp_root.to_path_buf(), None);
+    let rep_missing_sqlite = crate::doctor::doctor(
         None,
-        (None, Some(&format!("sqlite:{}", db_p.display()))),
+        (None, Some(&format!("sqlite:{}", missing_db.display()))),
         &defaults,
         None,
     );
-    let _ = crate::doctor::doctor(
+    assert!(!rep_missing_sqlite.healthy);
+    assert!(rep_missing_sqlite.render().contains("MISSING  database:"));
+    assert!(
+        !missing_db.exists(),
+        "doctor --store sqlite:<missing> must never create a missing file"
+    );
+
+    // doctor --store sqlite:<existing> opens read-only and leaves no WAL/SHM sidecars!
+    let existing_db = tmp_root.join("existing.db");
+    drop(Store::open(&existing_db).unwrap());
+    let _ = std::fs::remove_file(tmp_root.join("existing.db-wal"));
+    let _ = std::fs::remove_file(tmp_root.join("existing.db-shm"));
+    let rep_existing_sqlite = crate::doctor::doctor(
+        None,
+        (None, Some(&format!("sqlite:{}", existing_db.display()))),
+        &defaults,
+        None,
+    );
+    assert!(rep_existing_sqlite
+        .render()
+        .contains("opens (read-only verified)"));
+
+    let rep_fs = crate::doctor::doctor(
         None,
         (None, Some(&format!("fs:{}", split.display()))),
         &defaults,
         None,
     );
-    let _ = crate::doctor::doctor(None, (None, Some(&server.url())), &defaults, None);
-    let _ = crate::doctor::doctor(None, (None, None), &defaults, None);
+    assert!(rep_fs
+        .render()
+        .contains("opens (split event log, 0 runs, 0 events)"));
+
+    server.db.lock().unwrap().proj_runs.clear();
+    let rep_pg = crate::doctor::doctor(None, (None, Some(&server.url())), &defaults, None);
+    assert!(rep_pg
+        .render()
+        .contains("opens (postgres, 0 runs, 0 events)"));
+
+    let rep_db_flag = crate::doctor::doctor(None, (Some(&existing_db), None), &defaults, None);
+    assert!(rep_db_flag
+        .render()
+        .contains("opens (WAL, append-only triggers)"));
+
+    let rep_default = crate::doctor::doctor(None, (None, None), &defaults, None);
+    assert!(rep_default.render().contains("database:"));
+}
+
+fn assert_fs_json_paging(split_root: &std::path::Path) {
+    let mut page_json = Vec::new();
+    runs(
+        PortTarget::Fs(split_root),
+        PortRunsAsk {
+            json: true,
+            limit: Some(1),
+            after: None,
+            run: None,
+            filter: Filter::default(),
+            now: "2026-11-28T12:00:00Z",
+        },
+        &Style::plain(120),
+        &mut page_json,
+    )
+    .unwrap();
+    let pval: serde_json::Value = serde_json::from_slice(&page_json).unwrap();
+    assert_eq!(pval["count"], 1);
+    let next_cursor: brokkr_view::Cursor = pval["next"].as_str().unwrap().parse().unwrap();
+
+    let mut page2_json = Vec::new();
+    runs(
+        PortTarget::Fs(split_root),
+        PortRunsAsk {
+            json: true,
+            limit: None,
+            after: Some(&next_cursor),
+            run: None,
+            filter: Filter::default(),
+            now: "2026-11-28T12:00:00Z",
+        },
+        &Style::plain(120),
+        &mut page2_json,
+    )
+    .unwrap();
+    let p2val: serde_json::Value = serde_json::from_slice(&page2_json).unwrap();
+    assert_eq!(p2val["count"], 1);
+    assert!(p2val["next"].is_null());
 }

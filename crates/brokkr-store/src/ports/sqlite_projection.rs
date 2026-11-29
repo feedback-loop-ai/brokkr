@@ -138,7 +138,7 @@ const SELECT_EVENT_HASH_AT_SQL: &str =
     "SELECT event_hash FROM projected_events WHERE run_id = ?1 AND seq = ?2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProjectionSchemaState {
+pub(super) enum ProjectionSchemaState {
     Fresh,
     UpgradeMeta,
     UpgradeLegacyV1,
@@ -236,21 +236,20 @@ struct ProjectedEventRow {
     payload: String,
 }
 
-fn read_only_projection<T>(
+pub(super) fn read_only_projection<T>(
     normalized: &Path,
     op: &'static str,
-    f: impl FnOnce(&Transaction<'_>, ProjectionSchemaState) -> Result<T, StoreError>,
+    mut f: impl FnMut(&Transaction<'_>, ProjectionSchemaState) -> Result<T, StoreError>,
 ) -> Result<T, StoreError> {
     let _ = reject_non_regular_file(normalized)?;
     let _ = reject_symlink(&sqlite_sidecar_path(normalized, "-wal"))?;
     let _ = reject_symlink(&sqlite_sidecar_path(normalized, "-shm"))?;
     crate::untouched::read_connection_untouched(normalized, |conn| {
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        let mut f = Some(f);
         patiently(op, BUSY_TIMEOUT, normalized, || {
             let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Deferred)?;
             let state = inspect_projection_schema(&tx, normalized)?;
-            let out = f.take().expect("projection read closure")(&tx, state)?;
+            let out = f(&tx, state)?;
             tx.commit()?;
             Ok(out)
         })

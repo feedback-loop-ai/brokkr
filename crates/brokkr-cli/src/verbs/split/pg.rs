@@ -9,16 +9,13 @@ use brokkr_store::ports::{
     ProjectionStore, RunMetadata, SqlitePorts, SqliteProjectionStore,
 };
 use brokkr_store::Store;
-use brokkr_store_pg::{PgConfig, PgStore};
+use brokkr_store_pg::{PgConfig, PgMigrationRun, PgMigrationView, PgStore};
 use serde::Serialize;
-use serde_json::Value;
 
 use super::{verify_listing_parity, verify_projection_counts, ParityKind, SplitError};
 use crate::store_target::{
-    env_non_empty, parse_pg_with_password, FsStorePaths, StoreTarget, StoreTargetError,
-    PGPASSWORD_ENV,
+    env_non_empty, FsStorePaths, StoreTarget, StoreTargetError, PGPASSWORD_ENV,
 };
-use crate::{open_journal, Access};
 
 /// Typed source for `brokkr journal migrate`.
 pub(super) enum MigrateSource {
@@ -51,7 +48,7 @@ pub(super) struct PgReindexReport {
 
 pub(super) struct SourceRun {
     pub(super) run_id: String,
-    pub(super) manifest: Value,
+    pub(super) manifest_json: String,
     pub(super) metadata: RunMetadata,
     pub(super) events: Vec<EventEnvelope>,
     pub(super) ndjson: String,
@@ -69,28 +66,23 @@ pub(super) fn parse_migrate_source(raw: &str) -> Result<MigrateSource, SplitErro
     }
 }
 
-/// Parse `--to <DEST>` into a typed [`MigrateDest`], resolving `PGPASSWORD`
-/// when a PostgreSQL URL omits an embedded password.
+/// Parse `--to <DEST>` into a typed [`MigrateDest`], reusing [`StoreTarget`]
+/// scheme parsing and refusing unrecognized URL schemes (`*://`).
 pub(super) fn parse_migrate_dest(
     raw: &str,
     pgpassword: Option<&str>,
 ) -> Result<MigrateDest, SplitError> {
-    if raw.starts_with("postgres://") || raw.starts_with("postgresql://") {
-        let cfg = parse_pg_with_password(raw, pgpassword).map_err(StoreTargetError::from)?;
-        return Ok(MigrateDest::Postgres(cfg));
-    }
-    if let Some(dir) = raw.strip_prefix("fs:") {
-        if dir.is_empty() {
-            return Err(StoreTargetError::EmptyPath("fs:").into());
-        }
-        return Ok(MigrateDest::Fs(PathBuf::from(dir)));
-    }
-    if raw.starts_with("sqlite:") {
-        return Err(SplitError::UnsupportedMigration(
+    match StoreTarget::parse(raw, pgpassword) {
+        Ok(StoreTarget::Postgres(cfg)) => Ok(MigrateDest::Postgres(cfg)),
+        Ok(StoreTarget::Fs(dir)) => Ok(MigrateDest::Fs(dir)),
+        Ok(StoreTarget::Sqlite(_)) => Err(SplitError::UnsupportedMigration(
             "migrating into sqlite: is not supported; pass a directory, fs:<dir>, or postgres://",
-        ));
+        )),
+        Err(StoreTargetError::UnsupportedScheme) if !raw.contains("://") => {
+            Ok(MigrateDest::Fs(PathBuf::from(raw)))
+        }
+        Err(err) => Err(err.into()),
     }
-    Ok(MigrateDest::Fs(PathBuf::from(raw)))
 }
 
 /// Resolve `--to` using the process `PGPASSWORD` environment variable.
@@ -100,21 +92,31 @@ pub(super) fn parse_migrate_dest_env(raw: &str) -> Result<MigrateDest, SplitErro
 }
 
 /// Migrate all runs from monolithic SQLite or local split `fs:<dir>` into an
-/// empty target PostgreSQL database with full manifest, stream, canonical
-/// NDJSON, count, and listing parity verification.
+/// empty target PostgreSQL database inside a single atomic transaction with
+/// full manifest, stream, canonical NDJSON, persisted projected event count,
+/// and listing parity verification.
 pub(super) fn migrate_to_postgres(
     source: &MigrateSource,
     cfg: &PgConfig,
 ) -> Result<PgMigrateReport, SplitError> {
     let (from_label, runs) = collect_source_runs(source)?;
     let (pg, redacted) = connect_pg(cfg)?;
-    if !pg.list_run_ids()?.is_empty() || !pg.list_runs()?.is_empty() {
+    let total_events: u64 = runs.iter().map(|r| r.events.len() as u64).sum();
+    let migration_runs: Vec<PgMigrationRun<'_>> = runs
+        .iter()
+        .map(|run| PgMigrationRun {
+            run_id: &run.run_id,
+            manifest_json: &run.manifest_json,
+            metadata: &run.metadata,
+            events: &run.events,
+        })
+        .collect();
+    let migrated = pg.migrate_empty_database(&migration_runs, |view| {
+        verify_pg_parity_tx(view, &runs, total_events)
+    })??;
+    if !migrated {
         return Err(SplitError::PgTargetNotEmpty(redacted));
     }
-    let total_events = import_source_runs(&pg, &runs)?;
-    let indexed_events = pg.rebuild_from(&pg)?;
-    let _ = pg.sync_cooldowns_from(&pg)?;
-    verify_pg_parity(&pg, &runs, total_events, indexed_events)?;
     Ok(PgMigrateReport {
         from: from_label,
         to: redacted,
@@ -126,8 +128,10 @@ pub(super) fn migrate_to_postgres(
 fn collect_source_runs(source: &MigrateSource) -> Result<(String, Vec<SourceRun>), SplitError> {
     match source {
         MigrateSource::Sqlite(path) => {
-            let store = open_journal(path, Access::Read)
-                .map_err(|err| SplitError::SourceOpen(err.to_string()))?;
+            let store = Store::open_read_only(path).map_err(|source| SplitError::SourceOpen {
+                path: path.clone(),
+                source,
+            })?;
             Ok((path.display().to_string(), collect_sqlite_runs(&store)?))
         }
         MigrateSource::Fs(dir) => {
@@ -135,19 +139,6 @@ fn collect_source_runs(source: &MigrateSource) -> Result<(String, Vec<SourceRun>
             Ok((format!("fs:{}", normalized.display()), collected))
         }
     }
-}
-
-fn import_source_runs(pg: &PgStore, runs: &[SourceRun]) -> Result<u64, SplitError> {
-    let mut total_events = 0u64;
-    for run in runs {
-        if run.events.is_empty() {
-            pg.create_run_with_metadata(&run.run_id, &run.manifest, &run.metadata)?;
-        } else {
-            pg.import_run_stream(&run.run_id, &run.manifest, &run.events)?;
-        }
-        total_events += run.events.len() as u64;
-    }
-    Ok(total_events)
 }
 
 fn connect_pg(cfg: &PgConfig) -> Result<(PgStore, String), SplitError> {
@@ -178,6 +169,7 @@ fn collect_sqlite_runs(store: &Store) -> Result<Vec<SourceRun>, SplitError> {
         let mut out = Vec::with_capacity(listed.len());
         for (order, (run_id, feature, created_at)) in listed.into_iter().enumerate() {
             let manifest = ports.manifest(&run_id)?;
+            let manifest_json = serde_json::to_string(&manifest)?;
             let metadata = RunMetadata {
                 feature,
                 created_at,
@@ -194,7 +186,7 @@ fn collect_sqlite_runs(store: &Store) -> Result<Vec<SourceRun>, SplitError> {
             );
             out.push(SourceRun {
                 run_id,
-                manifest,
+                manifest_json,
                 metadata,
                 events,
                 ndjson,
@@ -218,6 +210,7 @@ fn collect_fs_runs(dir: &Path) -> Result<(PathBuf, Vec<SourceRun>), SplitError> 
     let mut out = Vec::new();
     for (order, run_id) in log.list_run_ids()?.into_iter().enumerate() {
         let manifest = log.manifest(&run_id)?;
+        let manifest_json = serde_json::to_string(&manifest)?;
         let stored_meta = log.run_metadata(&run_id)?;
         let events = log.read_stream(&run_id, 1)?;
         let ndjson = export_canonical_ndjson(&events)?;
@@ -237,7 +230,7 @@ fn collect_fs_runs(dir: &Path) -> Result<(PathBuf, Vec<SourceRun>), SplitError> 
         let expected_listing = (run_id.clone(), exp_feature, exp_created);
         out.push(SourceRun {
             run_id,
-            manifest,
+            manifest_json,
             metadata,
             events,
             ndjson,
@@ -247,19 +240,19 @@ fn collect_fs_runs(dir: &Path) -> Result<(PathBuf, Vec<SourceRun>), SplitError> 
     Ok((root, out))
 }
 
-pub(super) fn verify_pg_parity(
-    pg: &PgStore,
+pub(super) fn verify_pg_parity_tx(
+    view: &mut PgMigrationView<'_>,
     runs: &[SourceRun],
     total_events: u64,
-    indexed_events: u64,
 ) -> Result<(), SplitError> {
     for run in runs {
-        verify_single_pg_run(pg, run)?;
+        verify_single_pg_run(view, run)?;
     }
     let mut expected_list: Vec<(String, String, String)> =
         runs.iter().map(|r| r.expected_listing.clone()).collect();
     expected_list.sort_by(|a, b| a.2.cmp(&b.2).then_with(|| a.0.cmp(&b.0)));
-    let indexed_list = pg.list_runs()?;
+    let indexed_list = view.projected_runs()?;
+    let indexed_events = view.projected_event_count()?;
     verify_projection_counts((
         expected_list.len(),
         total_events,
@@ -269,15 +262,15 @@ pub(super) fn verify_pg_parity(
     verify_listing_parity(&expected_list, &indexed_list)
 }
 
-fn verify_single_pg_run(pg: &PgStore, run: &SourceRun) -> Result<(), SplitError> {
-    let pg_manifest = pg.manifest(&run.run_id)?;
-    if serde_json::to_vec(&pg_manifest)? != serde_json::to_vec(&run.manifest)? {
+fn verify_single_pg_run(view: &mut PgMigrationView<'_>, run: &SourceRun) -> Result<(), SplitError> {
+    let pg_manifest = view.manifest_json(&run.run_id)?;
+    if pg_manifest != run.manifest_json {
         return Err(SplitError::ParityMismatch {
             kind: ParityKind::Manifest,
             run_id: run.run_id.clone(),
         });
     }
-    let pg_events = pg.read_stream(&run.run_id, 1)?;
+    let pg_events = view.read_stream(&run.run_id, 1)?;
     if serde_json::to_vec(&pg_events)? != serde_json::to_vec(&run.events)? {
         return Err(SplitError::ParityMismatch {
             kind: ParityKind::EventStream,

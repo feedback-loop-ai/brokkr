@@ -17,7 +17,7 @@ use crate::scram::{
 };
 use crate::wire::{checked_wire_len, connect_first_reachable, push_cstr, PgClient};
 
-use crate::wire_frame_tests::{
+use crate::test_support::wire_frame::{
     data_row_payload, error_payload, read_client_frame, read_startup, row_description_payload,
     send_frame,
 };

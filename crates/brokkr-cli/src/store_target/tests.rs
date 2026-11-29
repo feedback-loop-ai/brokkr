@@ -1,6 +1,6 @@
 //! Unit tests for `StoreTarget` parsing, credential hygiene, `BROKKR_STORE_URL`
-//! / `PGPASSWORD` resolution, and CLI routing across `sqlite:<path>`, `fs:<dir>`,
-//! and `postgres://...`.
+//! / `PGPASSWORD` resolution, `--realms` precedence, and CLI routing across
+//! `sqlite:<path>`, `fs:<dir>`, and `postgres://...`.
 
 use std::path::PathBuf;
 
@@ -41,7 +41,9 @@ fn parse_and_resolve_store_targets_and_redact_credentials() {
     };
     assert_eq!(cfg.password.as_deref(), Some("inline_secret"));
     assert_eq!(cfg.redacted_url(), "postgres://u:***@host:5433/brokkr");
+    assert_eq!(cfg.hint_url(), "postgres://u@host:5433/brokkr");
     assert!(!cfg.redacted_url().contains("inline_secret"));
+    assert!(!cfg.hint_url().contains("inline_secret"));
 
     let pg_env = StoreTarget::parse("postgresql://u@host/brokkr", Some("from_env")).unwrap();
     let StoreTarget::Postgres(cfg_env) = &pg_env else {
@@ -49,6 +51,7 @@ fn parse_and_resolve_store_targets_and_redact_credentials() {
     };
     assert_eq!(cfg_env.password.as_deref(), Some("from_env"));
     assert_eq!(cfg_env.redacted_url(), "postgres://u:***@host:5432/brokkr");
+    assert_eq!(cfg_env.hint_url(), "postgres://u@host:5432/brokkr");
     assert!(!cfg_env.redacted_url().contains("from_env"));
 
     // Invalid postgres URL error never leaks secret.
@@ -60,6 +63,7 @@ fn parse_and_resolve_store_targets_and_redact_credentials() {
     let conflict = StoreTarget::resolve_with(
         Some("fs:/a"),
         Some(PathBuf::from("/b")),
+        false,
         None,
         None,
         &mut || unreachable!(),
@@ -72,6 +76,7 @@ fn parse_and_resolve_store_targets_and_redact_credentials() {
     let via_env = StoreTarget::resolve_with(
         None,
         None,
+        false,
         Some("fs:/from-env"),
         None,
         &mut || unreachable!(),
@@ -82,6 +87,7 @@ fn parse_and_resolve_store_targets_and_redact_credentials() {
     let db_beats_env = StoreTarget::resolve_with(
         None,
         Some(PathBuf::from("/cli.db")),
+        false,
         Some("fs:/from-env"),
         None,
         &mut || unreachable!(),
@@ -89,7 +95,18 @@ fn parse_and_resolve_store_targets_and_redact_credentials() {
     .unwrap();
     assert_eq!(db_beats_env, StoreTarget::Sqlite(PathBuf::from("/cli.db")));
 
-    let fallback = StoreTarget::resolve_with(None, None, Some("   "), None, &mut || {
+    // Explicit --realms beats ambient BROKKR_STORE_URL (finding store-realm-precedence).
+    let realms_beats_env =
+        StoreTarget::resolve_with(None, None, true, Some("fs:/from-env"), None, &mut || {
+            Ok(PathBuf::from("/realm.db"))
+        })
+        .unwrap();
+    assert_eq!(
+        realms_beats_env,
+        StoreTarget::Sqlite(PathBuf::from("/realm.db"))
+    );
+
+    let fallback = StoreTarget::resolve_with(None, None, false, Some("   "), None, &mut || {
         Ok(PathBuf::from("/default.db"))
     })
     .unwrap();
@@ -108,10 +125,11 @@ fn env_helpers_and_empty_pgpassword_fallback() {
     assert!(super::env_non_empty("PATH").is_some());
     assert!(super::env_non_empty("BROKKR_DEFINITELY_UNSET_ENV_VAR_1455").is_none());
 
-    // resolve_from_env default fallback when store and db are None (and BROKKR_STORE_URL unset).
-    let resolved =
-        StoreTarget::resolve_from_env(None, None, &mut || Ok(PathBuf::from("/fallback/forge.db")))
-            .unwrap();
+    // resolve_from_env default fallback when store, db, and realms are absent.
+    let resolved = StoreTarget::resolve_from_env(None, None, false, &mut || {
+        Ok(PathBuf::from("/fallback/forge.db"))
+    })
+    .unwrap();
     assert_eq!(
         resolved,
         StoreTarget::Sqlite(PathBuf::from("/fallback/forge.db"))

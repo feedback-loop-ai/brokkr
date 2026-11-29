@@ -46,6 +46,10 @@ flowchart TB
 
 Every edge is a declared dependency, every `[dependencies]` entry between
 workspace crates is an edge, and every crate is drawn (decision 0037).
+`brokkr-cli` acts as the composition root owning `StoreTarget` backend selection
+and the concrete `brokkr-store-pg` dependency, keeping `brokkr-runtime`
+backend-agnostic against `brokkr_store::ports` traits (decision 0128; Slice 2
+wires `Engine`, `launch`, and `dispatch` generically against those ports).
 
 `brokkr-core` performs no I/O, clock reads, randomness or process execution,
 so state and ruling replay exactly; effects sit above, journaled.

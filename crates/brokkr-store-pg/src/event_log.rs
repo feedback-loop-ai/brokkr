@@ -72,28 +72,35 @@ pub(crate) fn append_envelopes(
     envelopes: &[EventEnvelope],
 ) -> Result<(), StoreError> {
     client.in_transaction(
-        |tx| {
-            let manifest = read_manifest_query(tx, LOCK_RUN_MANIFEST_SQL, run_id)?;
-            let existing = load_verified_events(tx, run_id)?;
-            validate_append_batch(run_id, &manifest, &existing, expected_head, envelopes)?;
-            insert_events(tx, run_id, envelopes)?;
-            if envelopes.first().is_some_and(|e| e.seq == 1) {
-                let feature = encode_pg_text(started_feature_of(envelopes).unwrap_or(""));
-                let created_at = encode_pg_text(&envelopes[0].recorded_at);
-                tx.query(
-                    UPDATE_STARTED_META_SQL,
-                    &[
-                        Some(run_id),
-                        Some(created_at.as_ref()),
-                        Some(feature.as_ref()),
-                    ],
-                )
-                .map_err(PgError::into_store_error)?;
-            }
-            Ok(())
-        },
+        |tx| append_envelopes_tx(tx, run_id, expected_head, envelopes),
         PgError::into_store_error,
     )
+}
+
+pub(crate) fn append_envelopes_tx(
+    tx: &mut PgClient,
+    run_id: &str,
+    expected_head: (u64, &str),
+    envelopes: &[EventEnvelope],
+) -> Result<(), StoreError> {
+    let manifest = read_manifest_query(tx, LOCK_RUN_MANIFEST_SQL, run_id)?;
+    let existing = load_verified_events(tx, run_id)?;
+    validate_append_batch(run_id, &manifest, &existing, expected_head, envelopes)?;
+    insert_events(tx, run_id, envelopes)?;
+    if envelopes.first().is_some_and(|e| e.seq == 1) {
+        let feature = encode_pg_text(started_feature_of(envelopes).unwrap_or(""));
+        let created_at = encode_pg_text(&envelopes[0].recorded_at);
+        tx.query(
+            UPDATE_STARTED_META_SQL,
+            &[
+                Some(run_id),
+                Some(created_at.as_ref()),
+                Some(feature.as_ref()),
+            ],
+        )
+        .map_err(PgError::into_store_error)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn import_run_stream(
@@ -134,16 +141,22 @@ pub(crate) fn read_stream(
     from_seq: u64,
 ) -> Result<Vec<EventEnvelope>, StoreError> {
     client.in_transaction(
-        |tx| {
-            ensure_run_exists(tx, run_id)?;
-            let events = load_verified_events(tx, run_id)?;
-            Ok(events
-                .into_iter()
-                .filter(|event| event.seq >= from_seq)
-                .collect())
-        },
+        |tx| read_stream_tx(tx, run_id, from_seq),
         PgError::into_store_error,
     )
+}
+
+pub(crate) fn read_stream_tx(
+    tx: &mut PgClient,
+    run_id: &str,
+    from_seq: u64,
+) -> Result<Vec<EventEnvelope>, StoreError> {
+    ensure_run_exists(tx, run_id)?;
+    let events = load_verified_events(tx, run_id)?;
+    Ok(events
+        .into_iter()
+        .filter(|event| event.seq >= from_seq)
+        .collect())
 }
 
 pub(crate) fn manifest(client: &mut PgClient, run_id: &str) -> Result<Value, StoreError> {

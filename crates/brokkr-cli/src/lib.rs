@@ -1208,6 +1208,20 @@ fn journal_of(
         .journal)
 }
 
+/// Validate an explicitly supplied `--realms` map even when `--store` selects
+/// a non-SQLite backend (decision 0046, #1455).
+pub(crate) fn validate_realms(
+    workspace: &std::path::Path,
+    realms: Option<&std::path::Path>,
+) -> Result<()> {
+    if let Some(path) = realms {
+        let layout = folder::Layout::discover(workspace)?;
+        let typed = layout.typed(path.to_path_buf());
+        let _ = World::discover(&layout.workspace(), Some(&typed))?;
+    }
+    Ok(())
+}
+
 impl JournalArgs {
     /// The journal a verb that takes the map ONLY for its journal opens
     /// (#374) — resolved on [`Invocation`]'s three rules, so `resume`,

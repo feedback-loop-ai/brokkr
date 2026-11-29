@@ -40,7 +40,7 @@ static EXPECTED_COORDINATION_SCHEMA: LazyLock<ExpectedSchema> = LazyLock::new(||
 });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CoordinationSchemaState {
+pub(super) enum CoordinationSchemaState {
     Fresh,
     Ready,
 }
@@ -163,21 +163,20 @@ fn apply_derived(
     Ok(inserted)
 }
 
-fn read_only_coordination<T>(
+pub(super) fn read_only_coordination<T>(
     normalized: &Path,
     op: &'static str,
-    f: impl FnOnce(&Transaction<'_>, CoordinationSchemaState) -> Result<T, StoreError>,
+    mut f: impl FnMut(&Transaction<'_>, CoordinationSchemaState) -> Result<T, StoreError>,
 ) -> Result<T, StoreError> {
     let _ = reject_non_regular_file(normalized)?;
     let _ = reject_symlink(&sqlite_sidecar_path(normalized, "-wal"))?;
     let _ = reject_symlink(&sqlite_sidecar_path(normalized, "-shm"))?;
     crate::untouched::read_connection_untouched(normalized, |conn| {
         conn.busy_timeout(BUSY_TIMEOUT)?;
-        let mut f = Some(f);
         patiently(op, BUSY_TIMEOUT, normalized, || {
             let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Deferred)?;
             let state = inspect_coordination_schema(&tx, normalized)?;
-            let out = f.take().expect("coordination read closure")(&tx, state)?;
+            let out = f(&tx, state)?;
             tx.commit()?;
             Ok(out)
         })

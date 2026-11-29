@@ -8,7 +8,7 @@ use brokkr_core::event_index::Indexed;
 use brokkr_store::ports::{
     checked_seq, manifest_meta, missing_manifest_feature, read_verified_log, rebuild_run_header,
     reconcile_projection_batch, sort_verified_runs, validate_projection_apply, EventLog,
-    ProjectionBatchOps, ProjectionPlan, StoredProjectionRun,
+    ProjectionBatchOps, ProjectionPlan, StoredProjectionRun, VerifiedRun,
 };
 use brokkr_store::StoreError;
 use serde_json::Value;
@@ -50,6 +50,7 @@ const LOCK_PROJECTION_TABLES_SQL: &str =
     "LOCK TABLE brokkr_projected_runs, brokkr_projected_events IN EXCLUSIVE MODE";
 const DELETE_PROJECTED_EVENTS_SQL: &str = "DELETE FROM brokkr_projected_events";
 const DELETE_PROJECTED_RUNS_SQL: &str = "DELETE FROM brokkr_projected_runs";
+const COUNT_ALL_PROJECTED_EVENTS_SQL: &str = "SELECT COUNT(*) FROM brokkr_projected_events";
 
 struct StoredRun {
     head: StoredProjectionRun,
@@ -118,30 +119,47 @@ pub(crate) fn rebuild_from(client: &mut PgClient, log: &dyn EventLog) -> Result<
             tx.query(LOCK_PROJECTION_TABLES_SQL, &[])
                 .map_err(PgError::into_store_error)?;
             let mut verified = read_verified_log(log)?;
-            sort_verified_runs(&mut verified);
-            tx.query(DELETE_PROJECTED_EVENTS_SQL, &[])
-                .map_err(PgError::into_store_error)?;
-            tx.query(DELETE_PROJECTED_RUNS_SQL, &[])
-                .map_err(PgError::into_store_error)?;
-            let mut total = 0u64;
-            for run in &verified {
-                let (feature, created_at, head_seq, head_hash) = rebuild_run_header(run);
-                let (_, bundle_name) = manifest_meta(&run.manifest);
-                let meta = ProjectedRunMeta {
-                    feature,
-                    bundle_name,
-                    created_at,
-                    head_seq,
-                    head_hash,
-                };
-                upsert_projected_run(tx, &run.run_id, &meta)?;
-                insert_projected_events(tx, &run.run_id, &run.events)?;
-                total += run.events.len() as u64;
-            }
-            Ok(total)
+            rebuild_from_verified_tx(tx, &mut verified)
         },
         PgError::into_store_error,
     )
+}
+
+pub(crate) fn rebuild_from_verified_tx(
+    tx: &mut PgClient,
+    verified: &mut [VerifiedRun],
+) -> Result<u64, StoreError> {
+    sort_verified_runs(verified);
+    tx.query(DELETE_PROJECTED_EVENTS_SQL, &[])
+        .map_err(PgError::into_store_error)?;
+    tx.query(DELETE_PROJECTED_RUNS_SQL, &[])
+        .map_err(PgError::into_store_error)?;
+    let mut total = 0u64;
+    for run in verified.iter() {
+        let (feature, created_at, head_seq, head_hash) = rebuild_run_header(run);
+        let (_, bundle_name) = manifest_meta(&run.manifest);
+        let meta = ProjectedRunMeta {
+            feature,
+            bundle_name,
+            created_at,
+            head_seq,
+            head_hash,
+        };
+        upsert_projected_run(tx, &run.run_id, &meta)?;
+        insert_projected_events(tx, &run.run_id, &run.events)?;
+        total += run.events.len() as u64;
+    }
+    Ok(total)
+}
+
+pub(crate) fn count_projected_events(client: &mut PgClient) -> Result<u64, StoreError> {
+    let res = client
+        .query(COUNT_ALL_PROJECTED_EVENTS_SQL, &[])
+        .map_err(PgError::into_store_error)?;
+    // SQL `SELECT COUNT(*)` always returns one non-negative integer row;
+    // verified by `ports_tests`.
+    let count = res.rows[0].get_i64(0).map_err(PgError::into_store_error)?;
+    Ok(count as u64)
 }
 
 fn projection_run_lock_key(run_id: &str) -> i64 {

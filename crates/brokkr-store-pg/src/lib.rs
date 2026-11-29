@@ -25,6 +25,7 @@ mod config;
 mod coordination;
 mod error;
 mod event_log;
+mod migrate;
 mod projection;
 mod schema;
 mod scram;
@@ -32,19 +33,18 @@ mod wire;
 
 #[cfg(test)]
 mod coord_tests;
-#[doc(hidden)]
-#[cfg(any(test, feature = "test-support"))]
-pub mod mock_pg_tests;
 #[cfg(test)]
 mod ports_tests;
+#[doc(hidden)]
 #[cfg(any(test, feature = "test-support"))]
-mod wire_frame_tests;
+pub mod test_support;
 #[cfg(test)]
 mod wire_tests;
 
 pub use config::{PgConfig, DEFAULT_CONNECT_TIMEOUT, DEFAULT_IO_TIMEOUT, DEFAULT_PORT};
 pub use coordination::ClaimedEntry;
 pub use error::PgError;
+pub use migrate::{PgMigrationRun, PgMigrationView};
 pub use wire::{PgClient, PgRow, QueryResult};
 
 fn lock_client(mutex: &Mutex<PgClient>) -> MutexGuard<'_, PgClient> {
@@ -308,6 +308,19 @@ impl PgStore {
             manifest,
             metadata,
         )
+    }
+
+    /// Atomically migrate `runs` into an empty PostgreSQL database inside a
+    /// single transaction serialized by an exclusive advisory lock and table
+    /// locks: refuses any non-empty event-log, projection, or coordination
+    /// table, imports local runs, rebuilds projections, syncs cooldowns, and
+    /// runs `verify` before committing.
+    pub fn migrate_empty_database<E>(
+        &self,
+        runs: &[PgMigrationRun<'_>],
+        verify: impl FnOnce(&mut PgMigrationView<'_>) -> Result<(), E>,
+    ) -> Result<Result<bool, E>, StoreError> {
+        migrate::migrate_empty_database(&mut lock_client(&self.event_log), runs, verify)
     }
 }
 

@@ -153,36 +153,30 @@ enum LoadedInspect {
     Port(Vec<brokkr_core::EventEnvelope>),
 }
 
-type LoadedView = (
+fn load_inspect(
+    workspace: &Path,
+    realms: Option<PathBuf>,
+    target: &StoreTarget,
+    (run, shows, now): (&str, Shows, &str),
+    read: Reads<'_>,
+) -> Result<(
     brokkr_view::RunView,
     String,
     brokkr_core::RunState,
     LoadedInspect,
-);
-
-fn load_inspect_target(
-    workspace: &Path,
-    target: &StoreTarget,
-    run: &str,
-    shows: Shows,
-    now: &str,
-    read: Reads<'_>,
-) -> Result<LoadedView> {
-    match target {
+)> {
+    let port = match target {
         StoreTarget::Sqlite(db) => {
             let (v, s, r, st, rows) =
-                run_view_of(workspace, None, Some(db.clone()), run, shows, now, read)?;
-            Ok((v, r, st, LoadedInspect::Sqlite(Box::new((s, rows)))))
+                run_view_of(workspace, realms, Some(db.clone()), run, shows, now, read)?;
+            return Ok((v, r, st, LoadedInspect::Sqlite(Box::new((s, rows)))));
         }
-        StoreTarget::Fs(d) => {
-            let (v, r, st, evs) = port_read::inspect_load(PortTarget::Fs(d), run, now)?;
-            Ok((v, r, st, LoadedInspect::Port(evs)))
-        }
-        StoreTarget::Postgres(c) => {
-            let (v, r, st, evs) = port_read::inspect_load(PortTarget::Postgres(c), run, now)?;
-            Ok((v, r, st, LoadedInspect::Port(evs)))
-        }
-    }
+        StoreTarget::Fs(d) => PortTarget::Fs(d),
+        StoreTarget::Postgres(c) => PortTarget::Postgres(c),
+    };
+    crate::validate_realms(workspace, realms.as_deref())?;
+    let (v, r, st, evs) = port_read::inspect_load(port, run, now)?;
+    Ok((v, r, st, LoadedInspect::Port(evs)))
 }
 
 /// [`inspect`], its run read by `read`.
@@ -204,11 +198,17 @@ fn inspect_with(
 ) -> Result<ExitCode> {
     let whole = json || capability_call.is_some();
     let now = crate::now_rfc3339();
-    let target = StoreTarget::resolve_from_env(store.as_deref(), db, &mut || {
-        journal_of(workspace, realms.clone(), None)
-    })?;
-    let (view, run, state, loaded) =
-        load_inspect_target(workspace, &target, &run, Shows::of(whole), &now, read)?;
+    let target =
+        StoreTarget::resolve_from_env(store.as_deref(), db, realms.is_some(), &mut || {
+            journal_of(workspace, realms.clone(), None)
+        })?;
+    let (view, run, state, loaded) = load_inspect(
+        workspace,
+        realms,
+        &target,
+        (&run, Shows::of(whole), &now),
+        read,
+    )?;
     if let Some(call_id) = capability_call {
         let repo = repo.as_deref().unwrap_or(workspace);
         return print_call(repo, &view, &call_id, json, out);
@@ -627,7 +627,11 @@ pub(crate) fn runs(workspace: &Path, args: RunsArgs) -> Result<ExitCode> {
         filter,
         now: &now,
     };
-    let db = match port_read::maybe_runs_port(store.as_deref(), db, ask)? {
+    let db = match port_read::maybe_runs_port(
+        (workspace, realms.as_deref()),
+        (store.as_deref(), db),
+        ask,
+    )? {
         Ok(code) => return Ok(code),
         Err(db) => db,
     };

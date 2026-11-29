@@ -11,7 +11,7 @@ use brokkr_store::ports::{
 use brokkr_store::StoreError;
 use serde_json::{json, Value};
 
-use crate::mock_pg_tests::{sample_manifest, sealed_env, MockPgServer, MockSearchPath};
+use crate::test_support::{sample_manifest, sealed_env, MockPgServer, MockSearchPath};
 use crate::{PgCoordinationStore, PgError, PgEventLog, PgProjectionStore, PgStore};
 
 #[test]
@@ -1316,4 +1316,243 @@ fn config_redaction_with_password_and_store_read_only_and_metadata() {
         .insert(("brokkr_pg_schema_meta".into(), "version".into()));
     let err = PgStore::connect_read_only(&server.config()).err().unwrap();
     assert!(matches!(err, PgError::IncompatibleSchema(_)));
+}
+
+#[test]
+fn config_hint_url_and_atomic_migration() {
+    use crate::{PgConfig, PgMigrationRun, PgStore};
+
+    let with_pw = PgConfig::parse("postgres://alice:secret@db.internal:5433/brokkr").unwrap();
+    assert_eq!(
+        with_pw.hint_url(),
+        "postgres://alice@db.internal:5433/brokkr"
+    );
+    let ipv6 = PgConfig::parse("postgres://alice:secret@[::1]:5432/brokkr").unwrap();
+    assert_eq!(ipv6.hint_url(), "postgres://alice@[::1]:5432/brokkr");
+
+    let srv = MockPgServer::start();
+    let store = PgStore::connect(&srv.config()).unwrap();
+    let m = sample_manifest("mig-pg");
+    let m_json = serde_json::to_string(&m).unwrap();
+    let e1 = sealed_env(
+        "m-run-1",
+        1,
+        ZERO_HASH,
+        EventType::RunStarted,
+        json!({ "feature": "mig-pg", "manifest": m }),
+        "2026-11-28T10:00:00Z",
+    );
+    let meta = RunMetadata {
+        feature: "mig-pg".into(),
+        created_at: "2026-11-28T10:00:00Z".into(),
+        list_order: Some(0),
+    };
+    let run = PgMigrationRun {
+        run_id: "m-run-1",
+        manifest_json: &m_json,
+        metadata: &meta,
+        events: std::slice::from_ref(&e1),
+    };
+
+    // PgError on BEGIN maps cleanly via pg_abort to Err(StoreError).
+    srv.db.lock().unwrap().force_next_error = Some(("57P01".into(), "shutting down".into()));
+    let err = store
+        .migrate_empty_database(std::slice::from_ref(&run), |_| Ok::<(), ()>(()))
+        .unwrap_err();
+    assert!(matches!(err, StoreError::Io(_)));
+
+    // Non-empty brokkr_events / brokkr_projected_events / brokkr_queue_waits refused atomically.
+    srv.db.lock().unwrap().events.insert(
+        ("orphan".into(), 1),
+        ("t".into(), "h".into(), "p".into(), "ts".into(), "{}".into()),
+    );
+    assert!(!store
+        .migrate_empty_database(std::slice::from_ref(&run), |_| Ok::<(), ()>(()))
+        .unwrap()
+        .unwrap());
+    srv.db.lock().unwrap().events.clear();
+
+    srv.db.lock().unwrap().proj_events.insert(
+        ("orphan".into(), 1),
+        (
+            "e".into(),
+            "t".into(),
+            None,
+            None,
+            "h".into(),
+            "ts".into(),
+            "{}".into(),
+        ),
+    );
+    assert!(!store
+        .migrate_empty_database(std::slice::from_ref(&run), |_| Ok::<(), ()>(()))
+        .unwrap()
+        .unwrap());
+    srv.db.lock().unwrap().proj_events.clear();
+
+    srv.db
+        .lock()
+        .unwrap()
+        .queue_waits
+        .insert((1, 1), "cond".into());
+    assert!(!store
+        .migrate_empty_database(std::slice::from_ref(&run), |_| Ok::<(), ()>(()))
+        .unwrap()
+        .unwrap());
+    srv.db.lock().unwrap().queue_waits.clear();
+
+    assert!(store
+        .migrate_empty_database(std::slice::from_ref(&run), |view| {
+            assert_eq!(view.manifest_json("m-run-1").unwrap(), m_json);
+            assert_eq!(view.read_stream("m-run-1", 1).unwrap().len(), 1);
+            assert_eq!(view.projected_runs().unwrap().len(), 1);
+            assert_eq!(view.projected_event_count().unwrap(), 1);
+            Ok::<(), ()>(())
+        })
+        .unwrap()
+        .unwrap());
+}
+
+#[test]
+fn mock_pg_server_edge_paths() {
+    use crate::{PgClient, PgError, PgStore};
+
+    let srv = MockPgServer::start();
+    let store = PgStore::connect(&srv.config()).unwrap();
+    let m1 = sample_manifest("edge-1");
+    let e1 = sealed_env(
+        "m-run-1",
+        1,
+        ZERO_HASH,
+        EventType::RunStarted,
+        json!({ "feature": "edge-1", "manifest": m1 }),
+        "2026-11-28T10:00:00Z",
+    );
+    store
+        .import_run_stream("m-run-1", &m1, std::slice::from_ref(&e1))
+        .unwrap();
+    store.rebuild_from(&store).unwrap();
+
+    let mut raw = PgClient::connect(&srv.config()).unwrap();
+    assert_eq!(
+        raw.query("SELECT $1", &[Some("a\0b")])
+            .unwrap_err()
+            .sqlstate(),
+        Some("22P05")
+    );
+    let dup_ev = raw
+        .query(
+            "INSERT INTO brokkr_events (run_id, seq, event_type, event_hash, prev_hash, recorded_at, envelope, envelope_json) VALUES ($1,$2,$3,$4,$5,$6,$7,$8)",
+            &[
+                Some("m-run-1"),
+                Some("1"),
+                Some("t"),
+                Some("h"),
+                Some("p"),
+                Some("ts"),
+                Some("{}"),
+                Some("{}"),
+            ],
+        )
+        .unwrap_err();
+    assert_eq!(dup_ev.sqlstate(), Some("23505"));
+
+    srv.db
+        .lock()
+        .unwrap()
+        .omit_columns
+        .insert(("brokkr_queue_entries".into(), "priority".into()));
+    let ci_err = raw
+        .query(
+            "CREATE INDEX IF NOT EXISTS idx_q ON brokkr_queue_entries (priority)",
+            &[],
+        )
+        .unwrap_err();
+    assert_eq!(ci_err.sqlstate(), Some("42703"));
+    srv.db
+        .lock()
+        .unwrap()
+        .omit_columns
+        .remove(&("brokkr_queue_entries".into(), "priority".into()));
+
+    let unk_err = raw.query("SELECT 1", &[]).unwrap_err();
+    assert!(matches!(unk_err, PgError::Server { ref sqlstate, .. } if sqlstate == "42601"));
+}
+
+#[test]
+fn mock_pg_server_wait_claims_and_eof_close() {
+    use crate::PgStore;
+
+    let srv = MockPgServer::start();
+    let store = PgStore::connect(&srv.config()).unwrap();
+    let m1 = sample_manifest("edge-1");
+    let e1 = sealed_env(
+        "m-run-1",
+        1,
+        ZERO_HASH,
+        EventType::RunStarted,
+        json!({ "feature": "edge-1", "manifest": m1 }),
+        "2026-11-28T10:00:00Z",
+    );
+    store
+        .import_run_stream("m-run-1", &m1, std::slice::from_ref(&e1))
+        .unwrap();
+    store.rebuild_from(&store).unwrap();
+
+    let m2 = sample_manifest("second-proj");
+    let e2 = sealed_env(
+        "m-run-2",
+        1,
+        ZERO_HASH,
+        EventType::RunStarted,
+        json!({ "feature": "second-proj", "manifest": m2 }),
+        "2026-11-28T10:01:00Z",
+    );
+    store
+        .apply_envelopes("m-run-2", Some(&m2), std::slice::from_ref(&e2))
+        .unwrap();
+    store
+        .apply_envelopes("m-run-2", Some(&m2), std::slice::from_ref(&e2))
+        .unwrap();
+
+    let wait_parent = store
+        .enqueue(
+            &brokkr_store::NewEntry {
+                payload: r#"{"k":"p"}"#,
+                priority: 1,
+                waits: &[],
+            },
+            "2026-11-28T10:00:00Z",
+        )
+        .unwrap();
+    let _ = store
+        .claim_next_entry("w-parent", "2026-11-28T10:00:01Z")
+        .unwrap();
+    let waits = [brokkr_store::Wait {
+        entry: wait_parent,
+        on: brokkr_store::WaitOn::Completed,
+    }];
+    let _child = store
+        .enqueue(
+            &brokkr_store::NewEntry {
+                payload: r#"{"k":"c"}"#,
+                priority: 1,
+                waits: &waits,
+            },
+            "2026-11-28T10:00:02Z",
+        )
+        .unwrap();
+    let claimed = store
+        .claim_next_entry("w-child", "2026-11-28T10:00:03Z")
+        .unwrap()
+        .unwrap();
+    assert_eq!(claimed.waits.len(), 1);
+
+    {
+        use std::io::{Read, Write};
+        let mut sock = std::net::TcpStream::connect(("127.0.0.1", srv.port)).unwrap();
+        sock.write_all(&[0, 0, 0, 8, 0, 3, 0, 0]).unwrap();
+        let mut buf = [0u8; 15];
+        sock.read_exact(&mut buf).unwrap();
+    }
 }

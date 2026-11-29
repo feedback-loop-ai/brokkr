@@ -111,8 +111,12 @@ pub(crate) enum SplitError {
     UnsupportedReindexTarget,
     #[error("{0}")]
     UnsupportedMigration(&'static str),
-    #[error("{0}")]
-    SourceOpen(String),
+    #[error("source journal '{}': {source}", path.display())]
+    SourceOpen {
+        path: PathBuf,
+        #[source]
+        source: StoreError,
+    },
     #[error("{0}")]
     Json(#[from] serde_json::Error),
 }
@@ -243,10 +247,13 @@ pub(crate) fn reindex(
         .into_iter()
         .any(Option::is_some);
     let explicit = (!has_local_flag)
-        .then(|| StoreTarget::explicit_from_env(store.as_deref(), None))
+        .then(|| StoreTarget::explicit_from_env(store.as_deref(), None, journal.realms.is_some()))
         .flatten();
     match explicit {
-        Some(target) => reindex_explicit(target?),
+        Some(target) => {
+            crate::validate_realms(workspace, journal.realms.as_deref())?;
+            reindex_explicit(target?)
+        }
         None => reindex_local(workspace, runs, index, journal),
     }
 }

@@ -1,6 +1,11 @@
 //! Typed storage backend target selection (`sqlite:<path>`, `fs:<dir>`, and
 //! `postgres://` / `postgresql://`), `BROKKR_STORE_URL` / `PGPASSWORD`
 //! resolution, and credential redaction (decision 0128, #1455 Slice 1).
+//!
+//! `brokkr-cli` is the composition root owning [`StoreTarget`] and the concrete
+//! `brokkr-store-pg` dependency so `brokkr-runtime` stays backend-agnostic
+//! against `brokkr_store::ports` traits (Slice 2 wires `Engine`, `launch`, and
+//! `dispatch` generically against those ports).
 
 use std::path::{Path, PathBuf};
 
@@ -88,26 +93,31 @@ impl StoreTarget {
         Err(StoreTargetError::UnsupportedScheme)
     }
 
-    /// Resolve a target from explicit CLI flags, environment fallback, or the
-    /// workspace default SQLite path.
+    /// Resolve a target from explicit CLI flags (`--store`, `--db`,
+    /// `--realms`), ambient `BROKKR_STORE_URL`, or the workspace default
+    /// SQLite path. Explicit CLI flags always supersede `BROKKR_STORE_URL`.
     pub(crate) fn resolve_with(
         store: Option<&str>,
         db: Option<PathBuf>,
+        has_realms: bool,
         env_url: Option<&str>,
         pgpassword: Option<&str>,
         default_sqlite: &mut dyn FnMut() -> Result<PathBuf>,
     ) -> Result<Self> {
-        if let Some(explicit) = Self::explicit_with(store, db.as_deref(), env_url, pgpassword) {
+        if let Some(explicit) =
+            Self::explicit_with(store, db.as_deref(), has_realms, env_url, pgpassword)
+        {
             return Ok(explicit?);
         }
         Ok(Self::Sqlite(default_sqlite()?))
     }
 
-    /// Resolve an explicit target from `--store`, `--db`, or `BROKKR_STORE_URL`
-    /// without invoking default workspace/realm discovery.
+    /// Resolve an explicit target from `--store`, `--db`, or (when no explicit
+    /// `--realms` flag was supplied) `BROKKR_STORE_URL`.
     pub(crate) fn explicit_with(
         store: Option<&str>,
         db: Option<&Path>,
+        has_realms: bool,
         env_url: Option<&str>,
         pgpassword: Option<&str>,
     ) -> Option<Result<Self, StoreTargetError>> {
@@ -120,6 +130,9 @@ impl StoreTarget {
         if let Some(db_path) = db {
             return Some(Ok(Self::Sqlite(db_path.to_path_buf())));
         }
+        if has_realms {
+            return None;
+        }
         let raw = env_url.filter(|s| !s.trim().is_empty())?;
         Some(Self::parse(raw, pgpassword))
     }
@@ -128,6 +141,7 @@ impl StoreTarget {
     pub(crate) fn resolve_from_env(
         store: Option<&str>,
         db: Option<PathBuf>,
+        has_realms: bool,
         default_sqlite: &mut dyn FnMut() -> Result<PathBuf>,
     ) -> Result<Self> {
         let env_url = env_non_empty(STORE_URL_ENV);
@@ -135,6 +149,7 @@ impl StoreTarget {
         Self::resolve_with(
             store,
             db,
+            has_realms,
             env_url.as_deref(),
             pgpassword.as_deref(),
             default_sqlite,
@@ -145,10 +160,17 @@ impl StoreTarget {
     pub(crate) fn explicit_from_env(
         store: Option<&str>,
         db: Option<&Path>,
+        has_realms: bool,
     ) -> Option<Result<Self, StoreTargetError>> {
         let env_url = env_non_empty(STORE_URL_ENV);
         let pgpassword = env_non_empty(PGPASSWORD_ENV);
-        Self::explicit_with(store, db, env_url.as_deref(), pgpassword.as_deref())
+        Self::explicit_with(
+            store,
+            db,
+            has_realms,
+            env_url.as_deref(),
+            pgpassword.as_deref(),
+        )
     }
 }
 

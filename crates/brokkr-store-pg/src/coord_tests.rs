@@ -8,7 +8,7 @@ use brokkr_store::ports::{CoordinationStore, EventLog};
 use brokkr_store::{EntryId, EntryState, NewEntry, QueueRefusal, StoreError, Wait, WaitOn};
 use serde_json::json;
 
-use crate::mock_pg_tests::{sample_manifest as manifest, sealed_env as env, MockPgServer};
+use crate::test_support::{sample_manifest as manifest, sealed_env as env, MockPgServer};
 use crate::{PgCoordinationStore, PgError, PgEventLog, PgStore};
 
 fn connect_coord_pair() -> (MockPgServer, PgCoordinationStore, PgStore) {

@@ -253,16 +253,21 @@ pub(crate) fn sync_verified_cooldowns(
     verified: &[VerifiedRun],
 ) -> Result<u64, StoreError> {
     client.in_transaction(
-        |tx| {
-            let mut inserted = 0u64;
-            for run in verified {
-                let derived = extract_cooldowns(&run.events)?;
-                inserted += apply_derived(tx, &run.run_id, &derived)?;
-            }
-            Ok(inserted)
-        },
+        |tx| sync_verified_cooldowns_tx(tx, verified),
         PgError::into_store_error,
     )
+}
+
+pub(crate) fn sync_verified_cooldowns_tx(
+    tx: &mut PgClient,
+    verified: &[VerifiedRun],
+) -> Result<u64, StoreError> {
+    let mut inserted = 0u64;
+    for run in verified {
+        let derived = extract_cooldowns(&run.events)?;
+        inserted += apply_derived(tx, &run.run_id, &derived)?;
+    }
+    Ok(inserted)
 }
 
 fn apply_derived(

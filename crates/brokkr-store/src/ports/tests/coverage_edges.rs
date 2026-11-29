@@ -372,6 +372,15 @@ fn read_only_coordination_store_leaves_no_sidecars() {
         SqliteCoordinationStore::active_cooldowns_read_only(&fresh_q, "not-a-timestamp"),
         Err(StoreError::Clock { .. })
     ));
+    let corrupt_q = tmp.path().join("corrupt-queue.db");
+    std::fs::write(&corrupt_q, b"not a sqlite file").unwrap();
+    assert!(matches!(
+        SqliteCoordinationStore::inspect_read_only(&corrupt_q),
+        Err(StoreError::Damaged {
+            damage: Damage::NotADatabase,
+            ..
+        })
+    ));
 
     let q_path = tmp.path().join("queue.db");
     {
@@ -409,4 +418,50 @@ fn read_only_coordination_store_leaves_no_sidecars() {
     assert_eq!(active[0].provider, "anthropic");
     assert!(!tmp.path().join("queue.db-wal").exists());
     assert!(!tmp.path().join("queue.db-shm").exists());
+}
+
+#[test]
+fn read_only_projection_and_coordination_retry_on_busy_without_panicking() {
+    use crate::ports::sqlite_coordination::read_only_coordination;
+    use crate::ports::sqlite_projection::read_only_projection;
+    use crate::ports::{SqliteCoordinationStore, SqliteProjectionStore};
+    use crate::StoreError;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let idx_path = tmp.path().join("index.db");
+    drop(SqliteProjectionStore::open(&idx_path).unwrap());
+    let q_path = tmp.path().join("queue.db");
+    drop(SqliteCoordinationStore::open(&q_path).unwrap());
+
+    let mut proj_attempts = 0u32;
+    let proj_res = read_only_projection(&idx_path, "busy_retry_proj", |_, _| {
+        proj_attempts += 1;
+        if proj_attempts == 1 {
+            Err(StoreError::Sqlite(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                Some("simulated busy".into()),
+            )))
+        } else {
+            Ok("projection-ok")
+        }
+    })
+    .unwrap();
+    assert_eq!(proj_res, "projection-ok");
+    assert_eq!(proj_attempts, 2);
+
+    let mut coord_attempts = 0u32;
+    let coord_res = read_only_coordination(&q_path, "busy_retry_coord", |_, _| {
+        coord_attempts += 1;
+        if coord_attempts == 1 {
+            Err(StoreError::Sqlite(rusqlite::Error::SqliteFailure(
+                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+                Some("simulated busy".into()),
+            )))
+        } else {
+            Ok("coordination-ok")
+        }
+    })
+    .unwrap();
+    assert_eq!(coord_res, "coordination-ok");
+    assert_eq!(coord_attempts, 2);
 }

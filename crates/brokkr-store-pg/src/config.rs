@@ -106,18 +106,38 @@ impl PgConfig {
         Ok(self)
     }
 
+    fn formatted_host(&self) -> String {
+        if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        }
+    }
+
     /// Format this target for operator diagnostics with any password redacted.
     pub fn redacted_url(&self) -> String {
         let auth = match &self.password {
             Some(_) => format!("{}:***", self.user),
             None => self.user.clone(),
         };
-        let host = if self.host.contains(':') {
-            format!("[{}]", self.host)
-        } else {
-            self.host.clone()
-        };
-        format!("postgres://{auth}@{host}:{}/{}", self.port, self.database)
+        format!(
+            "postgres://{auth}@{}:{}/{}",
+            self.formatted_host(),
+            self.port,
+            self.database
+        )
+    }
+
+    /// Format this target for copy-pasteable operator command hints, omitting
+    /// any password component so `PGPASSWORD` takes effect when the hint runs.
+    pub fn hint_url(&self) -> String {
+        format!(
+            "postgres://{}@{}:{}/{}",
+            self.user,
+            self.formatted_host(),
+            self.port,
+            self.database
+        )
     }
 
     pub(crate) fn host_port(&self) -> (&str, u16) {

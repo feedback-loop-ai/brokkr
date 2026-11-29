@@ -1,0 +1,140 @@
+use super::{pi64, pstr, MockDb, SqlRes};
+
+fn mock_table_spec(table: &str) -> Option<&'static crate::schema::TableSpec> {
+    if table == crate::schema::SCHEMA_META_TABLE.name {
+        return Some(&crate::schema::SCHEMA_META_TABLE);
+    }
+    crate::schema::SchemaKind::ALL
+        .into_iter()
+        .flat_map(|kind| kind.tables().iter())
+        .find(|spec| spec.name == table)
+}
+
+fn mock_pg_check_def(expr: &str) -> String {
+    if let Some((lhs, rhs)) = expr.split_once(" OR ") {
+        format!("CHECK ((({lhs}) OR ({rhs})))")
+    } else {
+        format!("CHECK (({expr}))")
+    }
+}
+
+fn parse_quoted_pg_ident(raw: &str) -> (String, &str) {
+    let mut rest = raw
+        .trim_start()
+        .strip_prefix('"')
+        .expect("quoted pg identifier");
+    let mut out = String::new();
+    loop {
+        let pos = rest.find('"').expect("closing quote in pg identifier");
+        out.push_str(&rest[..pos]);
+        rest = &rest[pos + 1..];
+        if let Some(after) = rest.strip_prefix('"') {
+            out.push('"');
+            rest = after;
+        } else {
+            return (out, rest);
+        }
+    }
+}
+
+pub(super) fn drop_mock_index(db: &mut MockDb, norm: &str) {
+    let target = norm
+        .strip_prefix("DROP INDEX IF EXISTS ")
+        .expect("DROP INDEX IF EXISTS prefix")
+        .trim_end_matches(';')
+        .trim();
+    let (schema, rest) = parse_quoted_pg_ident(target);
+    let after_dot = rest.trim_start().strip_prefix('.').expect("schema.index");
+    let (index, _) = parse_quoted_pg_ident(after_dot);
+    db.indexes.remove(&(schema, index));
+}
+
+pub(super) fn exec_schema(
+    db: &mut MockDb,
+    norm: &str,
+    params: &[Option<String>],
+) -> Option<SqlRes> {
+    if norm == "SELECT current_schema()" {
+        return Some(Ok((
+            vec![vec![db.search_path.current_schema()]],
+            "SELECT 1".into(),
+        )));
+    }
+    if norm.starts_with("SELECT 1 FROM pg_index ix") {
+        let (schema, table, index) = (pstr(params, 0), pstr(params, 1), pstr(params, 2));
+        let found = db
+            .indexes
+            .get(&(schema.to_string(), index.to_string()))
+            .is_some_and(|t| t == table);
+        let rows = if found {
+            vec![vec![Some("1".into())]]
+        } else {
+            vec![]
+        };
+        return Some(Ok((rows, "SELECT 1".into())));
+    }
+    if norm
+        .starts_with("SELECT column_name, data_type, is_nullable FROM information_schema.columns")
+    {
+        let table = pstr(params, 0);
+        let cols = mock_table_spec(table).map_or(&[][..], |spec| spec.columns);
+        let rows = cols
+            .iter()
+            .filter(|c| {
+                !db.omit_columns
+                    .contains(&(table.to_string(), c.name.to_string()))
+            })
+            .map(|c| {
+                let (ty, null_word) = db
+                    .override_column_meta
+                    .get(&(table.to_string(), c.name.to_string()))
+                    .map_or_else(
+                        || {
+                            (
+                                c.col_type.information_schema_type().to_string(),
+                                c.is_nullable_word().to_string(),
+                            )
+                        },
+                        |(t, n)| (t.clone(), n.clone()),
+                    );
+                vec![Some(c.name.to_string()), Some(ty), Some(null_word)]
+            })
+            .collect();
+        return Some(Ok((rows, "SELECT".into())));
+    }
+    if norm.starts_with("SELECT c.conname, pg_get_constraintdef(c.oid) FROM pg_constraint") {
+        let table = pstr(params, 0);
+        let checks = mock_table_spec(table).map_or(&[][..], |spec| spec.checks);
+        let rows = checks
+            .iter()
+            .filter(|c| {
+                !db.omit_checks
+                    .contains(&(table.to_string(), c.name.to_string()))
+            })
+            .map(|c| {
+                let def = db
+                    .override_check_defs
+                    .get(&(table.to_string(), c.name.to_string()))
+                    .cloned()
+                    .unwrap_or_else(|| mock_pg_check_def(c.expr));
+                vec![Some(c.name.to_string()), Some(def)]
+            })
+            .collect();
+        return Some(Ok((rows, "SELECT".into())));
+    }
+    if norm.starts_with("INSERT INTO brokkr_pg_schema_meta") {
+        db.schema_meta
+            .entry(pstr(params, 0).into())
+            .or_insert_with(|| pi64(params, 1));
+        return Some(Ok((vec![], "INSERT 0 1".into())));
+    }
+    if norm == "SELECT version FROM brokkr_pg_schema_meta WHERE component = $1" {
+        let rows = db
+            .schema_meta
+            .get(pstr(params, 0))
+            .map(|v| vec![vec![Some(v.to_string())]])
+            .unwrap_or_default();
+        return Some(Ok((rows, "SELECT".into())));
+    }
+    None
+}

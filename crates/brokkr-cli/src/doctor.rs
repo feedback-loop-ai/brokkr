@@ -592,7 +592,7 @@ pub(crate) fn doctor(
         Ok(Some(world)) => world.boundary_for(&workspace),
         _ => Boundary::Namespace,
     };
-    let resolved = paths::resolve_store(db, store, &world, defaults);
+    let resolved = paths::resolve_store(db, store, realms.is_some(), &world, defaults);
     let mapped = world.as_ref().ok().and_then(Option::as_ref);
     let inspected = folder::bundle(bundle, defaults, realms, &world);
     let (mut report, availability) = doctor_observed(
