@@ -1809,3 +1809,82 @@ fn a_new_root_kind_is_offered_only_by_the_shape_its_root_session_kind_names() {
         );
     }
 }
+
+/// #1227 slice 3: two visits of one agy work site using the shipped example
+/// adapter — the unboxed second visit is offered the first visit's
+/// `agy-conversation` root and transcript address, while controls (a boxed
+/// standing, an unsupported shape, a built-in kind's root, and decision 0030's
+/// legacy flat session id) are offered nothing.
+#[test]
+fn agy_work_site_second_visit_is_offered_its_kept_root_and_controls_are_not() {
+    let shipped = crate::agents::kinds::tests::shipped_agy_example();
+    let load_agy = |adapter: Value| {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("agy.json"), adapter.to_string()).unwrap();
+        let agy_driver: Vec<String> = ["{brokkr}", "driver", "agy", "--"]
+            .into_iter()
+            .map(str::to_string)
+            .collect();
+        DeclaredKinds::of(Some(&Adapters::load(dir.path()).unwrap())).seat(Some("agy"), &agy_driver)
+    };
+    let unboxed = Some(Standing {
+        boundary: "not applicable",
+        hands: "none",
+    });
+    let boxed = Some(Standing {
+        boundary: "not applicable",
+        hands: "boxed",
+    });
+    let site = |kinds: crate::agents::kinds::SeatKinds, standing: Option<Standing>| {
+        SiteContext::new("a".repeat(64), "b".repeat(64), SeatClass::Work)
+            .of_harness(kinds, standing)
+    };
+    let agy_kinds = load_agy(shipped.clone());
+    let unboxed_site = site(agy_kinds.clone(), unboxed);
+    let boxed_site = site(agy_kinds, boxed);
+
+    let mut unsupported = shipped.clone();
+    unsupported["resume"]["stream-work-site"]["status"] = json!("unsupported");
+    unsupported["resume"]["stream-work-site"]["reason"] = json!("inline unsupported control");
+    let unsupported_site = site(load_agy(unsupported), unboxed);
+
+    let uuid = "ed1b5fb6-2b56-4c0c-afb1-2056bb534763";
+    let home = "/h/.local/state/brokkr/agy-conversations";
+    let first_visit = json!({
+        "step": "s", "model": "gemini-4-neon",
+        "root_session": {"kind": "agy-conversation", "id": uuid, "harness_version": "1.5.19", "persistent": true},
+        "transcript": {"kind": "agy-conversation", "locator": uuid, "home": home},
+    });
+    let mut journal = Journal::new();
+    journal
+        .attempt("visit-1")
+        .wrote(&unboxed_site, first_visit, None);
+
+    assert_eq!(
+        journal.offer(&unboxed_site, false),
+        Some(resume::ResumeTarget {
+            provider_id: uuid.into(),
+            persistence_locator: Some(uuid.into()),
+            persistence_home: Some(home.into()),
+            root_kind: Some("agy-conversation".into()),
+        })
+    );
+    assert_eq!(journal.offer(&boxed_site, false), None);
+    assert_eq!(journal.offer(&unsupported_site, false), None);
+
+    let mut builtin_journal = Journal::new();
+    builtin_journal
+        .attempt("visit-1")
+        .appended(&unboxed_site, root_row("codex-thread", "thread-1"));
+    assert_eq!(builtin_journal.offer(&unboxed_site, false), None);
+
+    let mut no_kinds = shipped;
+    no_kinds.as_object_mut().unwrap().remove("record_kinds");
+    let agy_no_kinds = site(load_agy(no_kinds), unboxed);
+    let legacy_row = json!({"step": "codex-session-started", "session_id": "flat-1"});
+    let legacy_events = vec![(
+        EventType::EffectCheckpointed,
+        json!({"effect_id": "fx", "checkpoint": legacy_row}),
+    )];
+    assert_eq!(target_over(&agy_no_kinds, legacy_events, true), None);
+}

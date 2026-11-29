@@ -468,19 +468,7 @@ fn assert_declined(
 
 #[test]
 fn l2_gate_isolation_id_target_and_version_declines_run_cold() {
-    let shipped: Value = serde_json::from_str(
-        &std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples/adapters/agy.json"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let base = || {
-        let world = World::new();
-        let conv = seed_kept(world.operator_home(), UUID_A, b"db", &[("note.txt", b"b")]);
-        let input = rejoin_input(&world, "1.5.18", "not applicable", "none");
-        (world, conv, input)
-    };
+    let base = || seeded_rejoin_world(b"db", b"b");
     let decline = |mut w: World, conv: PathBuf, inp: Value, offered, ver, refusal| {
         assert_declined(&mut w, &inp, offered, ver, refusal, None);
         assert!(!conv.join(LOCK_FILE).exists());
@@ -492,7 +480,7 @@ fn l2_gate_isolation_id_target_and_version_declines_run_cold() {
     };
 
     let (w, conv, mut inp) = base();
-    inp["resume_context"]["assessment"] = shipped["resume"].clone();
+    inp["resume_context"]["assessment"][AGY_SHAPE]["status"] = json!("unsupported");
     decline(w, conv, inp, UUID_A, ("1.5.18", 0), "unsupported-resume");
 
     let (w, conv, mut inp) = base();
@@ -889,9 +877,7 @@ fn l2_restore_notice_display_owned_parent_and_replace_remove_edge_cases() {
 #[test]
 fn f1_owned_target_coordinates_fail_closed_and_persistent_requires_address() {
     let base = || {
-        let world = World::new();
-        let conv = seed_kept(world.operator_home(), UUID_A, b"db", &[("note.txt", b"b")]);
-        let input = rejoin_input(&world, "1.5.18", "not applicable", "none");
+        let (world, conv, input) = seeded_rejoin_world(b"db", b"b");
         let home = world
             .operator_home()
             .join(".local/state/brokkr/agy-conversations");

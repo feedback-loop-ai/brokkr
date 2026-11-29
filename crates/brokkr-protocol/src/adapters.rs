@@ -154,9 +154,9 @@ impl AdapterKind {
     ///
     /// All five resuming model adapters declare receipt so that a retry
     /// can be told about its own session and answer honestly, which is
-    /// issue #226's complaint; Agy declares receipt once its rejoin launch
-    /// is built (#1227), while its shipped adapter keeps `stream-work-site`
-    /// unsupported until a live rejoin through the driver is measured.
+    /// issue #226's complaint; Agy declares receipt for its `--conversation`
+    /// rejoin launch (#1227), and its example adapter marks `stream-work-site`
+    /// `supported` for unboxed work seats on Antigravity CLI 1.5.19.
     /// Exec declares none: it has no model turn and no provider to hold a
     /// session. Qoder declares none either: its seat runs
     /// `--no-session-persistence`, so there is no session to be told about

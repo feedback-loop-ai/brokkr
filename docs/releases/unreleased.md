@@ -4,6 +4,25 @@ Changes merged since v0.16.1 that the next release's notes carry.
 
 ## Added
 
+- **Antigravity CLI unboxed work-seat rejoin switched on for 1.5.19** (#1227,
+  decision 0075 addendum of 2026-11-29, proposed). The engine now offers an
+  Antigravity CLI work seat its own kept `agy-conversation` root when the
+  seat's adapter declares `record_kinds.root_session` and a `supported`
+  `resume_shape` covering the site's class, boundary, and hands, while keeping
+  decision 0030's flat session id and built-in driver root kinds closed to agy
+  (and keeping Qoder closed on every road). `docs/examples/adapters/agy.json`
+  now sets `resume.stream-work-site` to `"supported"` for Antigravity CLI
+  `1.5.19` (`work`, `not applicable`, `none`, Linux), records all four evidence
+  axes from the tenth measurement (`l3-01` through `l3-06`, with the seventh
+  and ninth measurements) plus its `limitations`, and adds the strict MCP
+  isolation row for `{"resume": "stream-work-site"}` without hands so bundles
+  seating an unboxed or boxed agy work seat compile. Boxed agy seats, inline
+  adapterless seats, and older libraries without `record_kinds` or a
+  `supported` shape are offered nothing and launch cold with no notice; another
+  installed `agy` version (including after a self-update) is declined cold by
+  the driver's gate with `unverified-harness` until the new version is measured
+  ([provider adapters](../guides/provider-adapters.md#antigravity-cli-a-trusted-harness)).
+
 - **Antigravity CLI `--conversation` rejoin launch built (not switched on)**
   (#1227, decision 0075 addendum of 2026-11-27, proposed). `brokkr driver agy`
   now declares `resume` offer receipt and rejoins a kept conversation through

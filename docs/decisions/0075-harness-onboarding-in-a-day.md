@@ -851,3 +851,61 @@ and the seventh measurement on 1.5.14 (`l2-*`, `l2b-*`).
 - **Not measured.** A rejoin launched through `brokkr driver agy` itself; a
   turn killed mid-command and its rejoin on 1.5.18 (measured on 1.5.14 only in
   the seventh measurement); the Claude slugs; and macOS.
+
+## Addendum — 2026-11-29, Antigravity CLI level 2 rejoin switched on (slice 3)
+
+Addendum status: proposed
+
+Enabling Antigravity CLI work-seat rejoin completes the level 2 slice series
+(`#1227`, decision 0075 level 2, slice 3 of 3), building on the 2026-11-26
+kept-state addendum and the 2026-11-27 rejoin-launch addendum. The enabling
+evidence is the tenth measurement on Antigravity CLI 1.5.19 on Linux
+(`docs/evidence/adapters/agy-cli-1-5.md`, `l3-01` through `l3-06`), alongside
+the seventh (`1.5.14`) and ninth (`1.5.18`) measurements.
+
+- **Engine offer rule: declared root under a `supported` covering shape only.**
+  `SeatKinds` separates the two rejoin questions rather than reopening
+  `keeps_v7_rejoin` for `agy`:
+  - `keeps_v7_rejoin` stays `false` for `agy` and `qoder`. An agy seat is never
+    offered decision 0030's flat session id (`rejoins_by_legacy`) and never
+    offered a root of a kind a built-in driver writes (`claude-session`,
+    `codex-thread`, `dsh-session`), even if an adapter were to name one in
+    `record_kinds`.
+  - `rejoins_declared_root` is `true` for `agy` (and stays `false` for `qoder`,
+    which stays closed on every road). An agy work seat is offered a root only
+    when its kind matches `record_kinds.root_session` on the seat's own adapter
+    and the shape named in `record_kinds.resume_shape` has status `supported`
+    and covers the site's class (`work`), boundary, and hands.
+  - An agy adapter with no `record_kinds`, an inline adapterless agy seat, a
+    shape that is not `supported`, or a boxed agy seat is offered nothing and
+    launches cold with no notice.
+- **Example adapter.** `docs/examples/adapters/agy.json` sets
+  `resume.stream-work-site.status` to `supported` with identity
+  `{"version": "1.5.19", "applies_to": "1.5.19"}` for `classes: ["work"]`,
+  `boundaries: ["not applicable"]`, `hands: "none"`, names all four evidence
+  references (`interface`, `restrictions`, `root`, `accounting`) and its
+  `limitations`, and adds the Linux MCP isolation row for
+  `{"resume": "stream-work-site"}` with `hands: "none"` (recording `l3-04`'s
+  empty MCP set in the driver's fresh HOME and noting that planted user servers
+  were measured only on rejoins without the driver in `l2b-01`..`l2b-03` on
+  1.5.14 and `l2c-10`..`l2c-11` on 1.5.18; `native_write`, `store_read`, and
+  `process_read` remain `unmeasured` for the same reasons as the cold rows).
+- **Controller's rules for the operator.**
+  - **R1.** The tenth measurement was taken on `main` at `b99a96d5e` with
+    `l3-lab.patch`, because no engine without a change offers an agy seat a
+    session. It stands as the measurement for `supported`; the controller
+    repeats the live measurement on the judged head with the shipped example
+    adapter and no lab patch before opening a pull request, and does not open
+    one if it fails.
+  - **R2.** `supported` covers the unboxed work seat (`boundary: "not
+    applicable"`, `hands: "none"`) on Linux alone. A boxed agy seat does not
+    rejoin; no harness has a supported boxed rejoin today.
+  - **R3.** The version is matched exactly to `1.5.19`. When `agy` updates
+    itself, the driver's gate declines rejoin cold with `unverified-harness`
+    until the new version is measured and the shape is updated.
+  - **R4.** An agy seat's only road to an offer is its declared root under a
+    `supported` covering shape.
+- **Standing limits and out of scope.** The same-user limit of the 2026-11-26
+  and 2026-11-27 addenda stands. Boxed agy rejoin, version-matching policy
+  beyond exact match or a pinned `agy` binary, `#1323`, `#1324`, `#1245`, the
+  Claude slugs, and macOS are not part of this slice.
