@@ -735,8 +735,12 @@ fn no_color_paints_no_escape_byte_and_colour_bolds_only_the_header_rows() {
     view.live[0].label = "Draw\x1b[2J".into();
     view.live[0].state = Some("review\x1b[2J".into());
     view.drift_text = Some("drifted\x1b[2J".into());
-    let plain = paint(&view, &Style::plain(80));
+    let plain = readout(&view, PIPED_WIDTH, &Style::plain(80));
     assert!(!plain.contains('\x1b'), "{plain:?}");
+    assert!(
+        plain.contains("\n  review ⊙ park  1 · PARK[2J\n"),
+        "{plain:?}"
+    );
     assert!(
         plain.contains("\nPARK[2J      1  review  park    self\n"),
         "{plain:?}"
@@ -745,8 +749,9 @@ fn no_color_paints_no_escape_byte_and_colour_bolds_only_the_header_rows() {
         plain.ends_with("\ndrift  drifted[2J\nends   0 done · 0 stop by a rule · 0 stopped by you · 2 open\nledger 0 of 0 shipped (—) · 0 excluded · 0 unclassified\nlive   Draw[2J · review[2J\n"),
         "{plain:?}"
     );
-    let coloured = paint(
+    let coloured = readout(
         &view,
+        PIPED_WIDTH,
         &Style {
             color: true,
             width: 80,
@@ -763,6 +768,98 @@ fn no_color_paints_no_escape_byte_and_colour_bolds_only_the_header_rows() {
             "\x1b[1mRULE     COUNT  FROM    TO      KIND\x1b[0m",
         ]
     );
+}
+
+#[test]
+fn readout_sanitizes_control_and_format_characters_across_drawing_sites() {
+    #[derive(Clone, Copy)]
+    enum Site {
+        ParkId,
+        DormantId,
+        ListedEndpoint,
+        NarrowState,
+    }
+
+    let dir = tempfile::tempdir().unwrap();
+    let machine = table(
+        &["work", "mid", "review"],
+        &[
+            ("WORK-JUMP", "work", "complete", Some("review")),
+            ("WORK-MID", "work", "blocked", Some("mid")),
+            ("MID-OK", "mid", "complete", Some("review")),
+            ("REVIEW-PARK", "review", "blocked", None),
+            ("REVIEW-DONE", "review", "complete", Some("done")),
+            ("REVIEW-STOP", "review", "broken", Some("stop")),
+        ],
+    );
+    let steps = [
+        ("work", "complete", "WORK-JUMP", Some("review")),
+        ("review", "blocked", "REVIEW-PARK", None),
+    ];
+    let payloads = [
+        ("esc", "hit\x1b[2Jend", "hit[2Jend"),
+        ("newline", "hit\nend", "hitend"),
+        ("tab", "hit\tend", "hitend"),
+        ("bidi", "hit\u{202e}end", "hit<U+202E>end"),
+    ];
+    let sites = [
+        (Site::ParkId, "park", 80),
+        (Site::DormantId, "dormant", 80),
+        (Site::ListedEndpoint, "listed", 80),
+        (Site::NarrowState, "narrow", 5),
+    ];
+
+    for (site, site_name, drawing_width) in sites {
+        for (kind, hostile, expected) in payloads {
+            let sub = dir.path().join(format!("{site_name}-{kind}"));
+            let mut view = one_run(&sub, &machine, "safe", &steps);
+            let fragment = match site {
+                Site::ParkId => {
+                    view.rules[3].id = hostile.into();
+                    format!("review ⊙ park 1 · {expected} ")
+                }
+                Site::DormantId => {
+                    view.rules[1].id = hostile.into();
+                    format!("never fired 4 of 6 {expected} ")
+                }
+                Site::ListedEndpoint => {
+                    let from = format!("f{hostile}");
+                    let next = format!("n{hostile}");
+                    view.states[0].name = from.clone();
+                    view.states[2].name = next.clone();
+                    view.links[0].from = from.clone();
+                    view.links[0].next = next.clone();
+                    view.rules[0].from = from;
+                    view.rules[0].next = Some(next);
+                    format!("f{expected} ──ᐳ n{expected} 1 ")
+                }
+                Site::NarrowState => {
+                    view.states[0].name = hostile.into();
+                    view.links[0].from = hostile.into();
+                    view.rules[0].from = hostile.into();
+                    format!("{expected} 1 · 0m ")
+                }
+            };
+            let out = readout(&view, drawing_width, &Style::plain(80));
+            let split = out.find("\nworld / ").expect("drawing above header");
+            let (drawing, tables) = (&out[..split], &out[split + 1..]);
+            assert!(!out.contains('\x1b'), "{site_name}/{kind}: {out:?}");
+            assert!(!out.contains('\u{202e}'), "{site_name}/{kind}: {out:?}");
+            for line in out.lines() {
+                assert!(
+                    !line.chars().any(char::is_control),
+                    "{site_name}/{kind} raw control in {line:?}"
+                );
+            }
+            held(drawing, drawing_width);
+            held(tables, 80);
+            let read = unbroken(drawing);
+            assert!(
+                read.contains(&fragment),
+                "{site_name}/{kind} missing {fragment:?} in {read:?}"
+            );
+        }
+    }
 }
 
 #[test]
@@ -1529,6 +1626,27 @@ fn at_80_columns_a_long_link_across_the_fold_wraps_and_a_long_id_continues() {
     );
 }
 
+/// A journal holding a one-state recipe (`reforge`) and a seven-state recipe
+/// (`wide`) whose single rail is 82 columns wide — fitting 100 columns on one
+/// rail and folding onto two at 80.
+fn width_fixture(dir: &Path) {
+    let mut journal = Journal::at(dir);
+    journal.run(
+        "live",
+        &json!({"bundle_name": "reforge"}),
+        &[entered("implement")],
+    );
+    let wide = walked(&[
+        ("intake", "resolved", "STEP-1", Some("triage")),
+        ("triage", "resolved", "STEP-2", Some("design")),
+        ("design", "resolved", "STEP-3", Some("implement")),
+        ("implement", "resolved", "STEP-4", Some("review")),
+        ("review", "resolved", "STEP-5", Some("verify")),
+        ("verify", "resolved", "STEP-6", Some("ship")),
+    ]);
+    journal.run("wide-run", &json!({"bundle_name": "wide"}), &wide);
+}
+
 #[test]
 fn the_terminals_width_is_the_drawings_and_a_pipe_draws_at_the_stated_width() {
     let measure = |tty: bool, columns: Option<&str>, stdout: Option<u16>| {
@@ -1562,8 +1680,7 @@ fn the_terminals_width_is_the_drawings_and_a_pipe_draws_at_the_stated_width() {
     // drawing to 12 while keeping the tables at their 20-column floor, and a
     // piped stdout draws at 100 above 80-column tables.
     let dir = tempfile::tempdir().unwrap();
-    let manifest = json!({"bundle_name": "reforge"});
-    Journal::at(dir.path()).run("live", &manifest, &[entered("implement")]);
+    width_fixture(dir.path());
     let args = |recipe: &str| GraphArgs {
         recipe: Some(recipe.into()),
         realm: None,
@@ -1585,18 +1702,25 @@ fn the_terminals_width_is_the_drawings_and_a_pipe_draws_at_the_stated_width() {
         tables_part.contains("RULE COUNT FROM TO KIND\n"),
         "{tables_part}"
     );
-    let piped_out = graph_with(dir.path(), args("reforge"), |w| {
+    let piped_out = graph_with(dir.path(), args("wide"), |w| {
         Style::measure_in(false, no_color, w, || Some(40))
     })
     .unwrap();
     let (piped_drawing, piped_tables) = piped_out
-        .split_once("\nworld / reforge")
+        .split_once("\nworld / wide")
         .expect("piped drawing above header");
-    // At 100 columns the legend stays unwrapped on one line, unlike at 40.
-    assert!(
-        piped_drawing
-            .contains("nodes: runs entered · median stay · ∙ a live run · · never entered"),
-        "{piped_drawing}"
+    // Seven states fit on one rail at 100 columns (widest line 82 cols),
+    // whereas an 80-column fallback would fold them onto two rails with `›`/`‹`.
+    assert_eq!(
+        piped_drawing,
+        "             1           1           1           1           1           1\n\
+         \x20  ⏺ 1 · 0m───ᐳ⏺ 1 · 0m───ᐳ⏺ 1 · 0m───ᐳ⏺ 1 · 0m───ᐳ⏺ 1 · 0m───ᐳ⏺ 1 · 0m───ᐳ∙ 1 · —\n\
+         \x20  intake      triage      design     implement    review      verify       ship\n\
+         never fired 0 of 6\n\
+         nodes: runs entered · median stay · ∙ a live run · · never entered\n\
+         arrows: runs moved · ↻ to itself · ×n back · none where no run moved\n\
+         ⊗ a terminal · ╰─ n ─ᐳ ⊗ the road down to one beneath the row\n\
+         › ‹ a rail the next continues, with its arrows and arcs\n"
     );
     assert!(
         piped_tables.contains("implement        1"),

@@ -670,13 +670,15 @@ fn broken(line: &mut String, lines: &mut Vec<String>, word: &str, carry: &Carry)
     line.push_str(rest);
 }
 
-/// The rule every line under the rails is held to: `line` broken before
-/// a word that would pass `width`, each further line indented three
+/// The rule every line outside the painter's cells is held to: `line`
+/// sanitized through [`safe`] so measured text is emitted text, broken
+/// before a word that would pass `width`, each further line indented three
 /// columns past the first, and a word wider than a line continued with
 /// `…` (see [`broken`]). The indents yield to the width, so a piece of a
 /// word always has its [`PIECE_LEAST`] columns, and a line never passes
 /// `width` however narrow it is.
 fn fitted(line: &str, width: usize) -> Vec<String> {
+    let line = safe(line);
     let body = line.trim_start_matches(' ');
     let indented = line.len() - body.len();
     let (least, mark) = if width < PIECE_LEAST {
@@ -782,5 +784,11 @@ mod tests {
         // mark it would carry on with yielding; a column more, it returns.
         assert_eq!(fitted("  ៘៘៘", 3), ["៘", "៘", "៘"]);
         assert_eq!(fitted("  ៘៘៘", 4), ["៘…", "៘…", "…៘"]);
+        // An invisible format character is rewritten before measuring and
+        // breaking, so U+202E wraps as `<U+202E>` rather than raw or `…`.
+        assert_eq!(
+            fitted("  \u{202e}", 5),
+            ["  <U…", "  …+…", "  …2…", "  …0…", "  …2…", "  …E>"]
+        );
     }
 }

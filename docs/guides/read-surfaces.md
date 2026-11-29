@@ -314,8 +314,8 @@ range, else the first known by name) and `--realm` (decision 0129, #1145,
   taken back rules (nested onto further rows and split across `›` and `‹`
   where a wide recipe folds), roads down `╰─ n ─ᐳ ⊗` to terminals beneath
   the row, parks and never-fired rules, and a legend. A recipe that does not
-  compile and that no run carries omits the drawing and prints its refusal
-  alone.
+  compile and that no run carries omits the drawing and prints its refusal,
+  both tables' headers empty, and the footer lines.
 - **The aligned states and rules tables**, followed by any retired rules,
   drift count, run endings, ledger summary and live runs, unchanged from
   #1167.
