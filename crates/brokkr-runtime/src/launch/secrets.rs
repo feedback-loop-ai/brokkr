@@ -18,7 +18,10 @@ pub enum SecretsPinError {
     /// A run started before #1461 (no `secrets_store` pin on `run/started`)
     /// would now resolve to the host store (#1461 H2).
     #[error(
-        "run '{run_id}' started before #1461 with no secrets_store pin on run/started and would          now resolve to the host store '{}'; continue it with `brokkr resume --run {run_id}          --secrets-file {}` to keep the workspace store it started with (or pass --secrets-file          {} to bind the host store explicitly)",
+        "run '{run_id}' started before #1461 with no secrets_store pin on run/started and would \
+         now resolve to the host store '{}'; continue it with `brokkr resume --run {run_id} \
+         --secrets-file {}` to keep the workspace store it started with (or pass --secrets-file \
+         {} to bind the host store explicitly)",
         host.display(),
         workspace.display(),
         host.display()
@@ -31,7 +34,8 @@ pub enum SecretsPinError {
     /// `run/started` carries a `secrets_store` field whose JSON value is not a
     /// string (#1461 M2).
     #[error(
-        "run '{run_id}' has malformed run/started record: field '{field}' must be a string,          found {found}"
+        "run '{run_id}' has malformed run/started record: field '{field}' must be a string, \
+         found {found}"
     )]
     InvalidRecord {
         run_id: String,
