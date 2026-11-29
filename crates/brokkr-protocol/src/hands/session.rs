@@ -649,8 +649,7 @@ fn probe_at(tree: BorrowedFd<'_>, at: &Path, lock: Flock) -> Probe {
     };
     let flags = OFlags::RDONLY | OFlags::NONBLOCK | OFlags::NOFOLLOW | OFlags::CLOEXEC;
     match rustix::fs::openat(tree, at, flags, Mode::empty()) {
-        Err(Errno::ACCESS) if mode & 0o400 == 0 => Probe::Unreadable(mode),
-        Err(errno) => Probe::Unprobed(Unprobed::Open(errno)),
+        Err(errno) => open_refused(errno, mode),
         Ok(fd) => match lock_is_free(fd.as_fd(), lock) {
             Ok(()) => Probe::Free,
             Err(Errno::WOULDBLOCK) => Probe::Held,
@@ -659,6 +658,16 @@ fn probe_at(tree: BorrowedFd<'_>, at: &Path, lock: Flock) -> Probe {
     }
 }
 
+/// Classify an `openat` refusal on the lock file using its observed mode.
+fn open_refused(errno: Errno, mode: u32) -> Probe {
+    match (errno, mode & 0o400 == 0) {
+        (Errno::ACCESS, true) => Probe::Unreadable(mode),
+        _ => Probe::Unprobed(Unprobed::Open(errno)),
+    }
+}
+
+#[cfg(test)]
+mod coverage_tests;
 #[cfg(test)]
 mod legacy_tests;
 #[cfg(test)]

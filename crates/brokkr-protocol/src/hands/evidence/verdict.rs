@@ -58,10 +58,11 @@ fn kind(record: &Record) -> Kind {
     }
 }
 
-/// Whether `record` is a block-backed local filesystem (every member of
-/// `mountinfo::LOCAL` except `tmpfs`, #1091 ar21 H5).
+/// Whether a `Kind::Local` `record` is a block-backed local filesystem (every
+/// member of `mountinfo::LOCAL` except `tmpfs`, #1091 ar21 H5). Callers match
+/// `Kind::Local` first, which already establishes `record.local`.
 fn is_block_local(record: &Record) -> bool {
-    record.local && record.filesystem != "tmpfs"
+    record.filesystem != "tmpfs"
 }
 
 /// Whether `record` is a btrfs mount.

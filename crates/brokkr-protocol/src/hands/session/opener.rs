@@ -156,9 +156,11 @@ pub(super) fn unlinked_from_root(
     let (Some(up), Some(name), true) = (path.parent(), path.file_name(), path.is_absolute()) else {
         return Err(invalid());
     };
+    fn at_err(at: &Path) -> impl FnOnce(Errno) -> (PathBuf, Errno) + '_ {
+        move |errno| (at.to_path_buf(), errno)
+    }
     let mut at = PathBuf::from("/");
-    let mut held =
-        rustix::fs::open("/", DESCEND, Mode::empty()).map_err(|errno| (at.clone(), errno))?;
+    let mut held = rustix::fs::open("/", DESCEND, Mode::empty()).map_err(at_err(&at))?;
     for component in up.components() {
         let part = match component {
             Component::RootDir => continue,
@@ -166,7 +168,7 @@ pub(super) fn unlinked_from_root(
             _ => return Err(invalid()),
         };
         at.push(part);
-        match descended(held.as_fd(), part).map_err(|errno| (at.clone(), errno))? {
+        match descended(held.as_fd(), part).map_err(at_err(&at))? {
             Some(below) => held = below,
             None => return Ok(None),
         }

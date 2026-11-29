@@ -454,8 +454,9 @@ fn beneath_ignored<E: Display>(
 impl Proved {
     /// `workdir` as it resolves, with its device and inode.
     fn of(workdir: &Path) -> Result<Proved, Misplaced> {
-        let path = std::fs::canonicalize(workdir).map_err(|cause| unresolved(workdir, cause))?;
-        let object = identity(&path).map_err(|cause| unresolved(workdir, cause))?;
+        let unproved = |cause| unresolved(workdir, cause);
+        let path = std::fs::canonicalize(workdir).map_err(unproved)?;
+        let object = identity(&path).map_err(unproved)?;
         Ok(Proved { path, object })
     }
 

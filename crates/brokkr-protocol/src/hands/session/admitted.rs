@@ -337,8 +337,7 @@ fn reached(tmp: &Path) -> Result<Option<Reached>, Unadmitted> {
         found => found?,
     };
     let up = tmp.parent().unwrap_or(tmp);
-    let up_stat =
-        rustix::fs::fstat(&parent).map_err(|errno| Unadmitted::Unopened(up.into(), errno))?;
+    let up_stat = rustix::fs::fstat(&parent).map_err(unopened(up))?;
     Ok(Some((held, stat, up_stat)))
 }
 
@@ -431,7 +430,7 @@ fn shared_above(stat: &Stat, at: &Path) -> Result<(), Unadmitted> {
 /// other uid, can replace a tree between its probe and its removal (#1091
 /// ar8, T1). A run state's own roots, which must be exactly 0700, are
 /// judged by that run state's admission instead ([`temporary`]).
-fn shared(stat: &rustix::fs::Stat, at: &Path) -> Result<(), Unadmitted> {
+pub(super) fn shared(stat: &rustix::fs::Stat, at: &Path) -> Result<(), Unadmitted> {
     let (owner, engine, path) = (stat.st_uid, engine_uid(), at.to_path_buf());
     let mode = mode(stat);
     let sticky = mode & 0o1000 != 0;
@@ -508,27 +507,32 @@ pub(super) fn held_roots(
     held: BorrowedFd<'_>,
     state: &Path,
 ) -> Result<Option<OwnedFd>, Unadmitted> {
-    let unopened = |errno| Unadmitted::Unopened(state.to_path_buf(), errno);
-    let stat = rustix::fs::fstat(held).map_err(unopened)?;
+    let stat = rustix::fs::fstat(held).map_err(unopened(state))?;
     stood_as(&stat, state, Part::Parent).map_err(Unadmitted::Refused)?;
     roots(held, state)
 }
 
 /// `name` in `held`, at `at`, opened as a directory without following a
 /// link, and observed through that descriptor.
-fn looked(
+pub(super) fn looked(
     held: BorrowedFd<'_>,
     name: &OsStr,
     at: std::path::PathBuf,
 ) -> Result<(OwnedFd, rustix::fs::Stat), Unadmitted> {
     let flags = DESCEND | OFlags::NOFOLLOW;
-    let opened = rustix::fs::openat(held, name, flags, Mode::empty());
-    let looked = opened.and_then(|fd| Ok((rustix::fs::fstat(&fd)?, fd)));
-    match looked {
-        Ok((stat, fd)) => Ok((fd, stat)),
-        Err(Errno::LOOP | Errno::NOTDIR) if linked(held, name) => Err(linked_at(at)),
-        Err(errno) => Err(Unadmitted::Unopened(at, errno)),
-    }
+    let fd = match rustix::fs::openat(held, name, flags, Mode::empty()) {
+        Ok(fd) => fd,
+        Err(Errno::LOOP | Errno::NOTDIR) if linked(held, name) => return Err(linked_at(at)),
+        Err(errno) => return Err(unopened(&at)(errno)),
+    };
+    let stat = rustix::fs::fstat(&fd).map_err(unopened(&at))?;
+    Ok((fd, stat))
+}
+
+/// Build the `Unadmitted::Unopened` mapper shared by `reached`, `held_roots`,
+/// and `looked` (decision 0071 ruling 5).
+fn unopened(at: &Path) -> impl FnOnce(Errno) -> Unadmitted + '_ {
+    move |errno| Unadmitted::Unopened(at.to_path_buf(), errno)
 }
 
 /// Whether `name` in `held` is a link, observed without following it.
