@@ -31,7 +31,7 @@ use time::OffsetDateTime;
 
 mod backend;
 mod checks;
-use backend::BackendKind;
+use backend::{lift_duty, BackendKind, LiftDuty};
 pub(in crate::queue) use backend::{Backend, BoundBackend};
 use checks::{
     COOLDOWN_CHECKS_V4, COOLDOWN_CHECKS_V7, COOLDOWN_NOT_NULLS, LIFT_CHECKS, LIFT_NOT_NULLS,
@@ -255,21 +255,6 @@ pub(super) fn holds_v7(stored: Stored) -> bool {
     }
 }
 
-/// Whether `stored` holds version 8's `provider_lifts` and
-/// `provider_lift_probes` tables.
-pub(super) fn holds_lifts(stored: Stored) -> bool {
-    match stored {
-        Stored::V8 => true,
-        Stored::V1
-        | Stored::V2
-        | Stored::V3
-        | Stored::V4
-        | Stored::V5
-        | Stored::V6
-        | Stored::V7 => false,
-    }
-}
-
 /// The candidate cool-down `SELECT` and constraint table for `(stored, backend)`,
 /// evaluating `provider_cooldowns`'s NOT NULL, DDL CHECK, and — on the monolith
 /// journal backend only — foreign key constraints on every returned row in the
@@ -391,15 +376,15 @@ fn read_all_judged_objects(
     target: BoundBackend<'_>,
     stored: Stored,
 ) -> Result<BTreeMap<String, Vec<SchemaObject>>, StoreError> {
-    let sql = match (target.kind(), holds_lifts(stored)) {
-        (BackendKind::Journal, true) => {
+    let sql = match lift_duty(target.kind(), stored) {
+        LiftDuty::JudgeAndClear => {
             "SELECT lower(tbl_name), type, name, sql
              FROM sqlite_schema
              WHERE type IN ('table', 'index', 'trigger')
                AND lower(tbl_name) IN ('provider_cooldowns', 'provider_lifts', 'provider_lift_probes')
              ORDER BY CASE type WHEN 'table' THEN 0 WHEN 'index' THEN 1 ELSE 2 END, name"
         }
-        (BackendKind::Journal, false) | (BackendKind::Coordination, _) => {
+        LiftDuty::Skip => {
             "SELECT lower(tbl_name), type, name, sql
              FROM sqlite_schema
              WHERE type IN ('table', 'index', 'trigger')
@@ -498,8 +483,8 @@ pub(super) fn judge_schema_bound(
         actual.get(COOLDOWN_TABLE).map_or(empty, Vec::as_slice),
         expected_cooldowns,
     )?;
-    match (target.kind(), holds_lifts(stored)) {
-        (BackendKind::Journal, true) => {
+    match lift_duty(target.kind(), stored) {
+        LiftDuty::JudgeAndClear => {
             compare_table_schema(
                 LIFT_TABLE,
                 actual.get(LIFT_TABLE).map_or(empty, Vec::as_slice),
@@ -511,7 +496,7 @@ pub(super) fn judge_schema_bound(
                 &schemas.probes_v8,
             )?;
         }
-        (BackendKind::Journal, false) | (BackendKind::Coordination, _) => {}
+        LiftDuty::Skip => {}
     }
     Ok(())
 }
@@ -760,15 +745,13 @@ pub(super) fn clear_candidates(
     candidates: Vec<(i64, Cooldown)>,
     stored: Stored,
 ) -> Result<Vec<Cooldown>, StoreError> {
-    match (target.kind(), holds_lifts(stored)) {
-        (BackendKind::Journal, true) => {
+    match lift_duty(target.kind(), stored) {
+        LiftDuty::JudgeAndClear => {
             judge_lift_constraints(target.conn())?;
             let cutoffs = decode_probe_cutoffs(target.conn())?;
             Ok(apply_cutoffs(candidates, &cutoffs))
         }
-        (BackendKind::Journal, false) | (BackendKind::Coordination, _) => {
-            Ok(candidates.into_iter().map(|(_, row)| row).collect())
-        }
+        LiftDuty::Skip => Ok(candidates.into_iter().map(|(_, row)| row).collect()),
     }
 }
 
