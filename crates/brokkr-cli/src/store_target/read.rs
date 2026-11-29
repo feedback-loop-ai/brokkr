@@ -4,26 +4,27 @@
 //! Every operation here is strictly read-only: no files, directories,
 //! `-wal`/`-shm` sidecars, or PostgreSQL DDL/write statements are ever issued.
 
-use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use anyhow::{bail, Result};
+use anyhow::Result;
 use brokkr_core::ending::closing;
 use brokkr_core::fold::{fold, RunState};
 use brokkr_core::EventEnvelope;
 use brokkr_store::ports::{
-    normalize_storage_path, read_verified_log, reject_symlink_path, CoordinationStore, EventLog,
-    FsEventLog, ProjectionStore, SqliteCoordinationStore, SqliteProjectionStore, VerifiedRun,
+    normalize_storage_path, read_verified_log, rebuild_run_header, reject_symlink_path,
+    CoordinationStore, EventLog, FsEventLog, SqliteCoordinationStore, SqliteProjectionStore,
+    StoredProjectionRun, VerifiedRun,
 };
 use brokkr_store::StoreError;
-use brokkr_store_pg::{PgConfig, PgStore};
+use brokkr_store_pg::{PgConfig, PgError, PgStore};
 use brokkr_view::{
     Cooling, Cursor, Paged, Quarantine, Refusal, RunEntry, RunRow, RunView, RunsView, WaitFact,
     Waits,
 };
+use thiserror::Error;
 
 use crate::doctor::Report;
 use crate::exit::Exit;
@@ -92,11 +93,44 @@ pub(crate) fn maybe_runs_port(
     }
 }
 
+/// Typed refusal returned by read-only port backend adapters (`fs:<dir>` and
+/// `postgres://`), preserving underlying [`PgError`] and [`StoreError`] sources
+/// (decision 0071 ruling 8).
+#[derive(Debug, Error)]
+pub(crate) enum PortReadError {
+    #[error("store directory does not exist: {}; a read never creates one", .0.display())]
+    StoreDirMissing(PathBuf),
+    #[error("store path is not a directory: {}", .0.display())]
+    StorePathNotDirectory(PathBuf),
+    #[error("{target}: {source}")]
+    PostgresConnect {
+        target: String,
+        #[source]
+        source: PgError,
+    },
+    #[error("{target}: {source}")]
+    PostgresStore {
+        target: String,
+        #[source]
+        source: StoreError,
+    },
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+#[derive(Clone, Copy)]
+enum OrderPolicy {
+    PreserveSplitOrder,
+    RunIdTieBreak,
+}
+
 struct ListedPortRun {
     run_id: String,
     feature: String,
     created_at: String,
-    events: Option<Vec<EventEnvelope>>,
+    list_order: Option<u64>,
+    projected_pos: Option<usize>,
+    events: Vec<EventEnvelope>,
     load_error: Option<StoreError>,
 }
 
@@ -106,34 +140,35 @@ struct FsReadBackend {
 }
 
 impl FsReadBackend {
-    fn open_read_only(dir: &Path) -> Result<Self> {
+    fn open_read_only(dir: &Path) -> Result<Self, PortReadError> {
         let root = normalize_storage_path(dir)?;
         let Some(meta) = reject_symlink_path(&root)? else {
-            bail!(
-                "store directory does not exist: {}; a read never creates one",
-                root.display()
-            );
+            return Err(PortReadError::StoreDirMissing(root));
         };
-        anyhow::ensure!(
-            meta.is_dir(),
-            "store path is not a directory: {}",
-            root.display()
-        );
+        if !meta.is_dir() {
+            return Err(PortReadError::StorePathNotDirectory(root));
+        }
         let paths = FsStorePaths::of(&root);
         let log = FsEventLog::open_read_only(&paths.runs)?;
         Ok(Self { paths, log })
     }
 
-    fn list_runs(&self) -> Result<Vec<ListedPortRun>> {
+    fn list_runs(&self) -> Result<Vec<ListedPortRun>, PortReadError> {
         let projected = if reject_symlink_path(&self.paths.index)?.is_some() {
-            SqliteProjectionStore::list_runs_read_only(&self.paths.index)?
+            SqliteProjectionStore::list_run_headers_read_only(&self.paths.index)?
         } else {
             Vec::new()
         };
-        reconcile_runs(&self.log, projected).map_err(Into::into)
+        let run_ids = self.log.list_run_dirs()?;
+        Ok(reconcile_runs(
+            &self.log,
+            run_ids,
+            projected,
+            OrderPolicy::PreserveSplitOrder,
+        ))
     }
 
-    fn cooling(&self, now: &str) -> Result<Vec<Cooling>> {
+    fn cooling(&self, now: &str) -> Result<Vec<Cooling>, PortReadError> {
         if reject_symlink_path(&self.paths.queue)?.is_none() {
             return Ok(Vec::new());
         }
@@ -152,14 +187,18 @@ enum PortBackend {
 }
 
 impl PortBackend {
-    fn open_read_only(target: PortTarget<'_>) -> Result<Self> {
+    fn open_read_only(target: PortTarget<'_>) -> Result<Self, PortReadError> {
         match target {
             PortTarget::Fs(dir) => Ok(Self::Fs(FsReadBackend::open_read_only(dir)?)),
             PortTarget::Postgres(cfg) => {
                 let label = cfg.redacted_url();
                 let hint_target = cfg.hint_url();
-                let store = PgStore::connect_read_only(cfg)
-                    .map_err(|err| anyhow::anyhow!("{label}: {err}"))?;
+                let store = PgStore::connect_read_only(cfg).map_err(|source| {
+                    PortReadError::PostgresConnect {
+                        target: label.clone(),
+                        source,
+                    }
+                })?;
                 Ok(Self::Postgres {
                     store,
                     label,
@@ -183,119 +222,131 @@ impl PortBackend {
         }
     }
 
-    fn list_runs(&self) -> Result<Vec<ListedPortRun>> {
+    fn wrap_store_err(&self, source: StoreError) -> PortReadError {
+        match self {
+            Self::Fs(_) => PortReadError::Store(source),
+            Self::Postgres { label, .. } => PortReadError::PostgresStore {
+                target: label.clone(),
+                source,
+            },
+        }
+    }
+
+    fn list_runs(&self) -> Result<Vec<ListedPortRun>, PortReadError> {
         match self {
             Self::Fs(fs) => fs.list_runs(),
-            Self::Postgres { store, label, .. } => {
-                pg_list_runs(store).map_err(|err| pg_store_err(label, err))
+            Self::Postgres { store, .. } => {
+                pg_list_runs(store).map_err(|err| self.wrap_store_err(err))
             }
         }
     }
 
-    fn load_stream(&self, run_id: &str) -> Result<Vec<EventEnvelope>, StoreError> {
-        match self {
-            Self::Fs(fs) => fs.log.read_stream(run_id, 1),
-            Self::Postgres { store, .. } => store.read_stream(run_id, 1),
-        }
-    }
-
-    fn cooling(&self, now: &str) -> Result<Vec<Cooling>> {
+    fn cooling(&self, now: &str) -> Result<Vec<Cooling>, PortReadError> {
         match self {
             Self::Fs(fs) => fs.cooling(now),
-            Self::Postgres { store, label, .. } => store
+            Self::Postgres { store, .. } => store
                 .active_cooldowns(now)
                 .map(cooling_rows)
-                .map_err(|err| pg_store_err(label, err)),
+                .map_err(|err| self.wrap_store_err(err)),
         }
     }
 }
 
 fn pg_list_runs(store: &PgStore) -> Result<Vec<ListedPortRun>, StoreError> {
-    let projected = store.list_runs()?;
-    reconcile_runs(store, projected)
+    let projected = store.list_projected_headers()?;
+    let run_ids = store.list_run_ids()?;
+    Ok(reconcile_runs(
+        store,
+        run_ids,
+        projected,
+        OrderPolicy::RunIdTieBreak,
+    ))
 }
 
-fn pg_store_err(label: &str, err: StoreError) -> anyhow::Error {
-    anyhow::anyhow!("{label}: {err}")
-}
-
-/// Reconcile authoritative [`EventLog::list_run_ids`] membership with optional
-/// projected headers so unstarted or newly committed runs absent from the
-/// projection index are never hidden, and manifest/metadata/stream load errors
-/// are preserved rather than silently dropped.
+/// Reconcile authoritative event-log runs against optional projection ordering,
+/// always validating manifests, metadata, and streams against [`EventLog`] so
+/// stale projected headers or corrupt files are never silently trusted, while
+/// preserving split SQLite / `metadata.list_order` tie-break order on `fs:<dir>`
+/// (decision 0128 R4) and deterministic `run_id` tie-break on `postgres://` (R5).
 fn reconcile_runs(
     log: &dyn EventLog,
-    projected: Vec<(String, String, String)>,
-) -> Result<Vec<ListedPortRun>, StoreError> {
-    let mut indexed: BTreeMap<String, (String, String)> = projected
+    run_ids: Vec<String>,
+    projected: Vec<(String, StoredProjectionRun)>,
+    order_policy: OrderPolicy,
+) -> Vec<ListedPortRun> {
+    let projected_pos: BTreeMap<String, usize> = projected
         .into_iter()
-        .map(|(id, feature, created_at)| (id, (feature, created_at)))
+        .enumerate()
+        .map(|(pos, (id, _))| (id, pos))
         .collect();
-    let mut rows = Vec::new();
-    for run_id in log.list_run_ids()? {
-        if let Some((feature, created_at)) = indexed.remove(&run_id) {
-            rows.push(ListedPortRun {
-                run_id,
-                feature,
-                created_at,
-                events: None,
-                load_error: None,
-            });
-        } else {
-            rows.push(listed_from_log(log, run_id));
-        }
-    }
-    rows.sort_by(|a, b| {
-        a.created_at
+    let mut rows: Vec<ListedPortRun> = run_ids
+        .into_iter()
+        .map(|run_id| {
+            let pos = projected_pos.get(&run_id).copied();
+            listed_from_log(log, run_id, pos)
+        })
+        .collect();
+    rows.sort_by(|a, b| match order_policy {
+        OrderPolicy::PreserveSplitOrder => a
+            .created_at
             .cmp(&b.created_at)
-            .then_with(|| a.run_id.cmp(&b.run_id))
+            .then_with(|| {
+                a.projected_pos
+                    .unwrap_or(usize::MAX)
+                    .cmp(&b.projected_pos.unwrap_or(usize::MAX))
+            })
+            .then_with(|| a.list_order.cmp(&b.list_order))
+            .then_with(|| a.run_id.cmp(&b.run_id)),
+        OrderPolicy::RunIdTieBreak => a
+            .created_at
+            .cmp(&b.created_at)
+            .then_with(|| a.run_id.cmp(&b.run_id)),
     });
-    Ok(rows)
+    rows
 }
 
-fn listed_from_log(log: &dyn EventLog, run_id: String) -> ListedPortRun {
+fn listed_from_log(
+    log: &dyn EventLog,
+    run_id: String,
+    projected_pos: Option<usize>,
+) -> ListedPortRun {
     let manifest = log.manifest(&run_id);
     let meta = log.run_metadata(&run_id);
     let events = log.read_stream(&run_id, 1);
+    let meta_ref = meta.as_ref().ok().and_then(Option::as_ref);
+    let list_order = meta_ref.and_then(|m| m.list_order);
     let (feature, created_at) = SqliteProjectionStore::resolve_listing(
         events.as_deref().unwrap_or(&[]),
         manifest.as_ref().ok(),
-        meta.as_ref().ok().and_then(Option::as_ref),
+        meta_ref,
     );
     let feature = feature.to_string();
     let created_at = created_at.to_string();
     let (events, load_error) = match (manifest, meta, events) {
-        (Ok(_), Ok(_), Ok(evs)) => (Some(evs), None),
-        (Err(err), _, _) | (_, Err(err), _) | (_, _, Err(err)) => (None, Some(err)),
+        (Ok(_), Ok(_), Ok(evs)) => (evs, None),
+        (Err(err), _, _) | (_, Err(err), _) | (_, _, Err(err)) => (Vec::new(), Some(err)),
     };
     ListedPortRun {
         run_id,
         feature,
         created_at,
+        list_order,
+        projected_pos,
         events,
         load_error,
     }
 }
 
-fn load_listed_events<'a>(
-    backend: &PortBackend,
-    listed: &'a ListedPortRun,
-) -> Result<Cow<'a, [EventEnvelope]>, String> {
+fn load_listed_events(listed: &ListedPortRun) -> Result<&[EventEnvelope], &StoreError> {
     if let Some(err) = &listed.load_error {
-        return Err(err.to_string());
+        return Err(err);
     }
-    match &listed.events {
-        Some(events) => Ok(Cow::Borrowed(events.as_slice())),
-        None => backend
-            .load_stream(&listed.run_id)
-            .map(Cow::Owned)
-            .map_err(|err| err.to_string()),
-    }
+    Ok(listed.events.as_slice())
 }
 
-fn build_run_row(backend: &PortBackend, listed: &ListedPortRun, cooling: &[Cooling]) -> RunRow {
-    let (events, state, detail) = match load_listed_events(backend, listed) {
-        Ok(events) => match fold(&events) {
+fn build_run_row(listed: &ListedPortRun, cooling: &[Cooling]) -> RunRow {
+    let (events, state, detail) = match load_listed_events(listed) {
+        Ok(events) => match fold(events) {
             Ok(state) => (events, Some(state), None),
             Err(err) => (
                 events,
@@ -304,15 +355,15 @@ fn build_run_row(backend: &PortBackend, listed: &ListedPortRun, cooling: &[Cooli
             ),
         },
         Err(err) => (
-            Cow::Borrowed(&[][..]),
+            &[][..],
             None,
-            Some((Quarantine::DoesNotLoad, err)),
+            Some((Quarantine::DoesNotLoad, err.to_string())),
         ),
     };
-    let residuals = brokkr_view::residual_findings_at(&listed.run_id, &events, state.as_ref());
-    let ended = state.as_ref().and_then(|s| closing(&events, s));
-    let waits = WaitFact::applied(&events, state.as_ref());
-    let park_cause = brokkr_core::CauseRead::latest(&events).map(Box::new);
+    let residuals = brokkr_view::residual_findings_at(&listed.run_id, events, state.as_ref());
+    let ended = state.as_ref().and_then(|s| closing(events, s));
+    let waits = WaitFact::applied(events, state.as_ref());
+    let park_cause = brokkr_core::CauseRead::latest(events).map(Box::new);
     let refusal = detail.as_ref().map(|(kind, text)| Refusal {
         acknowledgement: None,
         ..kind.in_words(text)
@@ -348,14 +399,14 @@ pub(crate) fn runs(
         let found = listed
             .iter()
             .find(|item| item.run_id == run_id)
-            .ok_or_else(|| StoreError::RunNotFound(run_id.to_string()))?;
-        let view = RunsView::of(vec![build_run_row(&backend, found, &cooling)]);
+            .ok_or_else(|| backend.wrap_store_err(StoreError::RunNotFound(run_id.to_string())))?;
+        let view = RunsView::of(vec![build_run_row(found, &cooling)]);
         write_runs_view(&view, ask.json, (&label, ask.now), style, out)?;
         return Ok(Exit::Completed.into());
     }
     let mut all_rows: Vec<RunRow> = listed
         .iter()
-        .map(|row| build_run_row(&backend, row, &cooling))
+        .map(|row| build_run_row(row, &cooling))
         .filter(|row| ask.filter.keeps(row))
         .collect();
     all_rows.sort_by(|a, b| b.place().cmp(&a.place()));
@@ -457,12 +508,9 @@ pub(crate) fn inspect_load(
         .find(|item| item.run_id == run_id)
         .expect("resolved run_id exists in listed runs");
     if let Some(err) = matched.load_error {
-        return Err(err.into());
+        return Err(backend.wrap_store_err(err).into());
     }
-    let events = match matched.events {
-        Some(events) => events,
-        None => backend.load_stream(&run_id)?,
-    };
+    let events = matched.events;
     let state = fold(&events)?;
     let cooling = backend.cooling(now)?;
     let waits = Waits::of(&WaitFact::applied(&events, Some(&state)), &cooling);
@@ -525,24 +573,24 @@ fn report_fs_index_doctor(
                 render::shell_word(fs_hint)
             ),
         ),
-        Ok(Some(_)) => match SqliteProjectionStore::list_runs_read_only(index_path) {
-            Ok(proj_runs) => {
+        Ok(Some(_)) => match SqliteProjectionStore::list_run_headers_read_only(index_path) {
+            Ok(proj_headers) => {
                 report.ok(
                     "projection index",
                     format!(
                         "{} opens (read-only verified, {} runs)",
                         index_path.display(),
-                        proj_runs.len()
+                        proj_headers.len()
                     ),
                 );
                 if let Some(verified) = verified {
-                    report_projection_membership(
+                    report_projection_parity(
                         report,
                         "projection index",
                         &index_path.display().to_string(),
                         fs_hint,
                         verified,
-                        &proj_runs,
+                        &proj_headers,
                     );
                 }
             }
@@ -609,8 +657,8 @@ pub(super) fn report_pg_doctor_on(
             return;
         }
     };
-    let proj_runs = match store.list_runs() {
-        Ok(runs) => runs,
+    let proj_headers = match store.list_projected_headers() {
+        Ok(headers) => headers,
         Err(err) => {
             report.missing("summary", format!("{label}: {err}"));
             return;
@@ -625,27 +673,85 @@ pub(super) fn report_pg_doctor_on(
             events
         ),
     );
-    report_projection_membership(report, "summary", label, hint_target, &verified, &proj_runs);
+    report_projection_parity(
+        report,
+        "summary",
+        label,
+        hint_target,
+        &verified,
+        &proj_headers,
+    );
+    report_pg_coordination_doctor(report, store, label);
 }
 
-fn report_projection_membership(
+fn report_pg_coordination_doctor(report: &mut Report, store: &PgStore, label: &str) {
+    let queued = match store.list_queue() {
+        Ok(entries) => entries.len(),
+        Err(err) => {
+            report.missing("coordination queue", format!("{label}: {err}"));
+            return;
+        }
+    };
+    match store.active_cooldowns(DOCTOR_PROBE_CLOCK) {
+        Ok(cooldowns) => report.ok(
+            "coordination queue",
+            format!(
+                "{label} opens (postgres, {queued} queued, {} active cooldowns)",
+                cooldowns.len()
+            ),
+        ),
+        Err(err) => report.missing("coordination queue", format!("{label}: {err}")),
+    }
+}
+
+fn header_matches(run: &VerifiedRun, proj: &StoredProjectionRun) -> bool {
+    (
+        proj.feature.as_str(),
+        proj.created_at.as_str(),
+        proj.head_seq,
+        proj.head_hash.as_str(),
+    ) == rebuild_run_header(run)
+}
+
+fn report_projection_parity(
     report: &mut Report,
     section: &str,
     label: &str,
     hint_target: &str,
     verified: &[VerifiedRun],
-    proj_runs: &[(String, String, String)],
+    proj_headers: &[(String, StoredProjectionRun)],
 ) {
+    let proj_by_id: BTreeMap<&str, &StoredProjectionRun> = proj_headers
+        .iter()
+        .map(|(id, hdr)| (id.as_str(), hdr))
+        .collect();
     let log_ids: BTreeSet<&str> = verified.iter().map(|r| r.run_id.as_str()).collect();
-    let proj_ids: BTreeSet<&str> = proj_runs.iter().map(|(id, _, _)| id.as_str()).collect();
-    let orphan_count = proj_ids.difference(&log_ids).count();
-    let missing_count = log_ids.difference(&proj_ids).count();
+    let orphan_count = proj_by_id
+        .keys()
+        .filter(|id| !log_ids.contains(**id))
+        .count();
+    let mut missing_count = 0usize;
+    let mut stale_count = 0usize;
+    for run in verified {
+        match proj_by_id.get(run.run_id.as_str()) {
+            None => missing_count += 1,
+            Some(proj) if !header_matches(run, proj) => stale_count += 1,
+            Some(_) => {}
+        }
+    }
     let hint_word = render::shell_word(hint_target);
     if orphan_count > 0 {
         report.missing(
             section,
             format!(
-                "{label}: projection mismatch ({orphan_count} orphan, {missing_count} unindexed; run 'brokkr journal reindex --store {hint_word}')"
+                "{label}: projection mismatch ({orphan_count} orphan, {missing_count} unindexed, {stale_count} stale; run 'brokkr journal reindex --store {hint_word}')"
+            ),
+        );
+    } else if stale_count > 0 {
+        report.warn(
+            section,
+            format!(
+                "{label}: projection out of date ({stale_count} stale, {missing_count} unindexed; run 'brokkr journal reindex --store {hint_word}')"
             ),
         );
     } else if missing_count > 0 {
@@ -653,7 +759,7 @@ fn report_projection_membership(
             section,
             format!(
                 "{label}: {} projected runs vs {} event-log runs (run 'brokkr journal reindex --store {hint_word}')",
-                proj_runs.len(),
+                proj_headers.len(),
                 verified.len()
             ),
         );

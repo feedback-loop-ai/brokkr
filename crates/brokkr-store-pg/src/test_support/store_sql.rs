@@ -212,6 +212,24 @@ fn exec_proj_writes(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> S
             .collect();
         return Ok((rows, "SELECT".into()));
     }
+    if norm == "SELECT run_id, feature, created_at, head_seq, head_hash FROM brokkr_projected_runs"
+    {
+        let rows = db
+            .proj_runs
+            .iter()
+            .rev()
+            .map(|(id, (f, _, c, seq, h))| {
+                vec![
+                    Some(id.clone()),
+                    Some(f.clone()),
+                    Some(c.clone()),
+                    Some(seq.to_string()),
+                    Some(h.clone()),
+                ]
+            })
+            .collect();
+        return Ok((rows, "SELECT".into()));
+    }
     if norm == "DELETE FROM brokkr_projected_events" {
         db.proj_events.clear();
         return Ok((vec![], "DELETE 0".into()));

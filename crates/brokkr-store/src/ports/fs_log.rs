@@ -106,6 +106,39 @@ impl FsEventLog {
         Ok(Self { root, root_dir })
     }
 
+    /// Enumerate candidate run directory names under this log root without
+    /// opening individual manifests (refusing symlinks, non-UTF-8 directory
+    /// names, and post-open root swaps). Callers that quarantine broken runs
+    /// individually load each run's manifest, metadata, and stream afterward.
+    pub fn list_run_dirs(&self) -> Result<Vec<String>, StoreError> {
+        self.verify_root()?;
+        let mut ids = Vec::new();
+        for entry in fs::read_dir(&self.root)? {
+            let entry = entry?;
+            let path = entry.path();
+            let ft = entry.file_type()?;
+            if ft.is_symlink() {
+                return Err(StoreError::SymlinkRefused(path));
+            }
+            if !ft.is_dir() {
+                continue;
+            }
+            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
+                return Err(StoreError::Damaged {
+                    journal: path,
+                    damage: Damage::NonUtf8RunDir,
+                });
+            };
+            if name.starts_with(STAGING_PREFIX) {
+                continue;
+            }
+            ids.push(name);
+        }
+        self.verify_root()?;
+        ids.sort();
+        Ok(ids)
+    }
+
     /// Return the normalized root directory holding per-run subdirectories.
     pub fn root(&self) -> &Path {
         &self.root
@@ -747,37 +780,17 @@ impl EventLog for FsEventLog {
     }
 
     fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
-        self.verify_root()?;
-        let mut ids = Vec::new();
-        for entry in fs::read_dir(&self.root)? {
-            let entry = entry?;
-            let path = entry.path();
-            let ft = entry.file_type()?;
-            if ft.is_symlink() {
-                return Err(StoreError::SymlinkRefused(path));
-            }
-            if !ft.is_dir() {
-                continue;
-            }
-            let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
-                return Err(StoreError::Damaged {
-                    journal: path,
-                    damage: Damage::NonUtf8RunDir,
-                });
-            };
-            if name.starts_with(STAGING_PREFIX) {
-                continue;
-            }
+        let ids = self.list_run_dirs()?;
+        for name in &ids {
+            let path = self.root.join(name);
             let run_dir_fd =
-                posix::open_at(&self.root_dir, &name, posix::O_RDONLY | posix::O_DIRECTORY)
+                posix::open_at(&self.root_dir, name, posix::O_RDONLY | posix::O_DIRECTORY)
                     .map_err(|err| posix::map_err(err, &path))?;
             let _ = open_manifest_at(&run_dir_fd, &path)?;
             reject_symlink_child(&run_dir_fd, &path, EVENTS_FILE)?;
             reject_symlink_child(&run_dir_fd, &path, RUN_META_FILE)?;
-            ids.push(name);
         }
         self.verify_root()?;
-        ids.sort();
         Ok(ids)
     }
 }

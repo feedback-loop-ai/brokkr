@@ -2,8 +2,8 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::net::{TcpListener, TcpStream};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 use brokkr_core::envelope::{EventEnvelope, EventType};
@@ -125,11 +125,29 @@ pub struct MockDb {
     pub force_insert_event_error: Option<(String, String)>,
     pub force_empty_returning: bool,
     pub force_zero_cooldown_insert: bool,
+    pub default_repeatable_read: bool,
+    pub created_tables: BTreeSet<String>,
+    pub startup_options: Vec<String>,
+}
+
+#[derive(Default)]
+struct LockTable {
+    held: BTreeMap<i64, (u64, usize)>,
+    waiters: BTreeMap<i64, usize>,
+}
+
+#[derive(Default)]
+struct ConnTx {
+    active: bool,
+    repeatable_read: bool,
+    rr_snapshot: Option<MockDb>,
+    rollback_base: Option<MockDb>,
 }
 
 pub struct MockPgServer {
     pub port: u16,
     pub db: Arc<Mutex<MockDb>>,
+    locks: Arc<(Mutex<LockTable>, Condvar)>,
     stop: Arc<AtomicBool>,
     handle: Option<thread::JoinHandle<()>>,
 }
@@ -140,31 +158,28 @@ impl MockPgServer {
         listener.set_nonblocking(true).expect("nonblocking");
         let port = listener.local_addr().unwrap().port();
         let db = Arc::new(Mutex::new(MockDb::default()));
+        let locks = Arc::new((Mutex::new(LockTable::default()), Condvar::new()));
+        let next_conn_id = Arc::new(AtomicU64::new(1));
         let stop = Arc::new(AtomicBool::new(false));
         let db_bg = Arc::clone(&db);
+        let locks_bg = Arc::clone(&locks);
         let stop_bg = Arc::clone(&stop);
-        let handle = thread::spawn(move || {
-            let mut conns = Vec::new();
-            while !stop_bg.load(Ordering::Relaxed) {
-                match listener.accept() {
-                    Ok((stream, _)) => {
-                        stream.set_nonblocking(false).expect("blocking conn");
-                        stream.set_nodelay(true).expect("nodelay");
-                        let db_c = Arc::clone(&db_bg);
-                        conns.push(thread::spawn(move || serve_conn(stream, db_c)));
-                    }
-                    Err(_) => thread::sleep(std::time::Duration::from_millis(2)),
-                }
-            }
-            for c in conns {
-                let _ = c.join();
-            }
-        });
+        let handle =
+            thread::spawn(move || accept_loop(listener, db_bg, locks_bg, next_conn_id, stop_bg));
         Self {
             port,
             db,
+            locks,
             stop,
             handle: Some(handle),
+        }
+    }
+
+    pub fn wait_for_advisory_waiter(&self, key: i64) {
+        let (lock, cvar) = &*self.locks;
+        let mut table = lock.lock().unwrap();
+        while table.waiters.get(&key).copied().unwrap_or(0) == 0 {
+            table = cvar.wait(table).unwrap();
         }
     }
 
@@ -185,14 +200,100 @@ impl Drop for MockPgServer {
     }
 }
 
-fn serve_conn(mut stream: TcpStream, db: Arc<Mutex<MockDb>>) {
-    let _ = read_startup(&mut stream);
+fn accept_loop(
+    listener: TcpListener,
+    db: Arc<Mutex<MockDb>>,
+    locks: Arc<(Mutex<LockTable>, Condvar)>,
+    next_conn_id: Arc<AtomicU64>,
+    stop: Arc<AtomicBool>,
+) {
+    let mut conns = Vec::new();
+    while !stop.load(Ordering::Relaxed) {
+        let Ok((stream, _)) = listener.accept() else {
+            thread::sleep(std::time::Duration::from_millis(2));
+            continue;
+        };
+        stream.set_nonblocking(false).expect("blocking conn");
+        stream.set_nodelay(true).expect("nodelay");
+        let db_c = Arc::clone(&db);
+        let locks_c = Arc::clone(&locks);
+        let conn_id = next_conn_id.fetch_add(1, Ordering::Relaxed);
+        conns.push(thread::spawn(move || {
+            serve_conn(stream, db_c, locks_c, conn_id)
+        }));
+    }
+    for c in conns {
+        let _ = c.join();
+    }
+}
+
+fn parse_startup_options(body: &[u8]) -> Option<String> {
+    let mut rest = body.get(4..)?;
+    while !rest.is_empty() && rest[0] != 0 {
+        let key_end = rest.iter().position(|&b| b == 0)?;
+        let key = std::str::from_utf8(&rest[..key_end]).ok()?;
+        rest = &rest[key_end + 1..];
+        let val_end = rest.iter().position(|&b| b == 0)?;
+        let val = std::str::from_utf8(&rest[..val_end]).ok()?;
+        rest = &rest[val_end + 1..];
+        if key == "options" {
+            return Some(val.to_string());
+        }
+    }
+    None
+}
+
+fn acquire_advisory_lock(locks: &(Mutex<LockTable>, Condvar), conn_id: u64, key: i64) {
+    let (lock, cvar) = locks;
+    let mut table = lock.lock().unwrap();
+    let mut waited = false;
+    while matches!(table.held.get(&key), Some(&(owner, _)) if owner != conn_id) {
+        if !waited {
+            *table.waiters.entry(key).or_insert(0) += 1;
+            waited = true;
+            cvar.notify_all();
+        }
+        table = cvar.wait(table).unwrap();
+    }
+    if waited {
+        if let Some(count) = table.waiters.get_mut(&key) {
+            *count -= 1;
+        }
+    }
+    table
+        .held
+        .entry(key)
+        .and_modify(|(_, count)| *count += 1)
+        .or_insert((conn_id, 1));
+}
+
+fn release_conn_locks(locks: &(Mutex<LockTable>, Condvar), conn_id: u64) {
+    let (lock, cvar) = locks;
+    let mut table = lock.lock().unwrap();
+    table.held.retain(|_, (owner, _)| *owner != conn_id);
+    cvar.notify_all();
+}
+
+fn serve_conn(
+    mut stream: TcpStream,
+    db: Arc<Mutex<MockDb>>,
+    locks: Arc<(Mutex<LockTable>, Condvar)>,
+    conn_id: u64,
+) {
+    let startup_body = read_startup(&mut stream);
+    if let Some(opt) = parse_startup_options(&startup_body) {
+        let mut locked = db.lock().unwrap();
+        locked.startup_options.push(opt.clone());
+        if let Some(schema) = opt.strip_prefix("-c search_path=") {
+            locked.search_path = MockSearchPath::Schemas(vec![schema.to_string()]);
+        }
+    }
     send_frame(&mut stream, b'R', &0i32.to_be_bytes());
     send_frame(&mut stream, b'Z', b"I");
 
     let mut pending_sql = String::new();
     let mut pending_params: Vec<Option<String>> = Vec::new();
-    let mut tx_snapshot: Option<MockDb> = None;
+    let mut tx = ConnTx::default();
 
     while let Some((tag, body)) = read_client_frame(&mut stream) {
         match tag {
@@ -204,7 +305,7 @@ fn serve_conn(mut stream: TcpStream, db: Arc<Mutex<MockDb>>) {
             }
             b'B' => pending_params = decode_bind_params(&body),
             b'S' => {
-                let res = exec_sql(&db, &mut tx_snapshot, &pending_sql, &pending_params);
+                let res = exec_sql(&db, &locks, conn_id, &mut tx, &pending_sql, &pending_params);
                 send_frame(&mut stream, b'1', b"");
                 send_frame(&mut stream, b'2', b"");
                 match res {
@@ -222,24 +323,25 @@ fn serve_conn(mut stream: TcpStream, db: Arc<Mutex<MockDb>>) {
                         let mut ctag = cmd.into_bytes();
                         ctag.push(0);
                         send_frame(&mut stream, b'C', &ctag);
-                        send_frame(
-                            &mut stream,
-                            b'Z',
-                            if tx_snapshot.is_some() { b"T" } else { b"I" },
-                        );
+                        send_frame(&mut stream, b'Z', if tx.active { b"T" } else { b"I" });
                     }
                     Err((code, msg)) => {
                         send_frame(&mut stream, b'E', &error_payload(&code, &msg, None));
-                        send_frame(
-                            &mut stream,
-                            b'Z',
-                            if tx_snapshot.is_some() { b"E" } else { b"I" },
-                        );
+                        send_frame(&mut stream, b'Z', if tx.active { b"E" } else { b"I" });
                     }
                 }
             }
             _ => {}
         }
+    }
+    if tx.active {
+        if let Some(snap) = tx.rollback_base.take() {
+            let mut locked = db.lock().unwrap();
+            let queries = std::mem::take(&mut locked.queries);
+            *locked = snap;
+            locked.queries = queries;
+        }
+        release_conn_locks(&locks, conn_id);
     }
 }
 
@@ -276,7 +378,9 @@ pub(super) fn pi64(params: &[Option<String>], idx: usize) -> i64 {
 
 fn exec_sql(
     db_arc: &Arc<Mutex<MockDb>>,
-    tx_snapshot: &mut Option<MockDb>,
+    locks: &(Mutex<LockTable>, Condvar),
+    conn_id: u64,
+    tx: &mut ConnTx,
     sql: &str,
     params: &[Option<String>],
 ) -> SqlRes {
@@ -285,27 +389,38 @@ fn exec_sql(
     db.queries.push(norm.clone());
 
     if norm == "ROLLBACK" {
-        let snap = tx_snapshot
-            .take()
-            .expect("mock rollback outside transaction");
-        let queries = std::mem::take(&mut db.queries);
-        *db = snap;
-        db.queries = queries;
+        assert!(tx.active, "mock rollback outside transaction");
+        tx.active = false;
+        tx.rr_snapshot = None;
+        if let Some(snap) = tx.rollback_base.take() {
+            let queries = std::mem::take(&mut db.queries);
+            *db = snap;
+            db.queries = queries;
+        }
         db.force_empty_returning = false;
         db.force_zero_cooldown_insert = false;
         db.force_next_error = None;
         db.force_insert_event_error = None;
+        drop(db);
+        release_conn_locks(locks, conn_id);
         return Ok((vec![], "ROLLBACK".into()));
     }
     if let Some(err) = db.force_next_error.take() {
         return Err(err);
     }
-    if norm == "BEGIN" {
-        *tx_snapshot = Some(db.clone());
+    if norm == "BEGIN" || norm == "BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED" {
+        tx.active = true;
+        tx.repeatable_read = norm == "BEGIN" && db.default_repeatable_read;
+        tx.rr_snapshot = None;
+        tx.rollback_base = None;
         return Ok((vec![], "BEGIN".into()));
     }
     if norm == "COMMIT" {
-        *tx_snapshot = None;
+        tx.active = false;
+        tx.rr_snapshot = None;
+        tx.rollback_base = None;
+        drop(db);
+        release_conn_locks(locks, conn_id);
         return Ok((vec![], "COMMIT".into()));
     }
     if params
@@ -318,7 +433,17 @@ fn exec_sql(
         ));
     }
     if norm == "SELECT pg_advisory_xact_lock($1::bigint)" {
+        if tx.active && tx.repeatable_read && tx.rr_snapshot.is_none() {
+            tx.rr_snapshot = Some(db.clone());
+        }
+        let key = pi64(params, 0);
+        drop(db);
+        acquire_advisory_lock(locks, conn_id, key);
         return Ok((vec![vec![Some(String::new())]], "SELECT 1".into()));
+    }
+    let is_read_only = norm.starts_with("SELECT ") && !norm.contains("FOR UPDATE");
+    if tx.active && !is_read_only && tx.rollback_base.is_none() {
+        tx.rollback_base = Some(db.clone());
     }
     if norm.starts_with("CREATE INDEX") {
         let missing_priority = norm.contains("brokkr_queue_entries")
@@ -335,18 +460,29 @@ fn exec_sql(
         return Ok((vec![], "DROP INDEX".into()));
     }
     if norm.starts_with("CREATE TABLE") {
+        if let Some(table_name) = norm
+            .strip_prefix("CREATE TABLE IF NOT EXISTS ")
+            .and_then(|rest| rest.split_whitespace().next())
+        {
+            db.created_tables.insert(table_name.to_string());
+        }
         return Ok((vec![], "CREATE TABLE".into()));
     }
     if norm.starts_with("LOCK TABLE ") {
         return Ok((vec![], "LOCK TABLE".into()));
     }
-    if let Some(res) = exec_emptiness_probe(&db, &norm) {
+    let read_view: &mut MockDb = if is_read_only {
+        tx.rr_snapshot.as_mut().unwrap_or(&mut db)
+    } else {
+        &mut db
+    };
+    if let Some(res) = exec_emptiness_probe(read_view, &norm) {
         return res;
     }
-    if let Some(res) = exec_schema(&mut db, &norm, params) {
+    if let Some(res) = exec_schema(read_view, &norm, params) {
         return res;
     }
-    exec_event_log(&mut db, &norm, params)
+    exec_event_log(read_view, &norm, params)
 }
 
 fn exec_emptiness_probe(db: &MockDb, norm: &str) -> Option<SqlRes> {

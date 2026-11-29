@@ -161,7 +161,7 @@ pub(super) struct DoctorArgs {
     #[arg(long)]
     pub(super) db: Option<PathBuf>,
     /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to
-    /// `BROKKR_STORE_URL` when neither `--store` nor `--db` is given.
+    /// `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted.
     #[arg(long, value_name = "TARGET", conflicts_with = "db")]
     pub(super) store: Option<String>,
     /// Operator-side secrets store, so doctor can say which declared
@@ -406,7 +406,7 @@ pub(super) struct InspectArgs {
     #[arg(long)]
     pub(super) db: Option<PathBuf>,
     /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to
-    /// `BROKKR_STORE_URL` when neither `--store` nor `--db` is given.
+    /// `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted.
     #[arg(long, value_name = "TARGET", conflicts_with = "db")]
     pub(super) store: Option<String>,
     /// Emit the view model verbatim — this is what scripts read.
@@ -596,7 +596,7 @@ pub(super) struct RunsArgs {
     #[arg(long)]
     pub(super) db: Option<PathBuf>,
     /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to
-    /// `BROKKR_STORE_URL` when neither `--store` nor `--db` is given.
+    /// `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted.
     #[arg(long, value_name = "TARGET", conflicts_with = "db")]
     pub(super) store: Option<String>,
     /// Emit the view model verbatim — this is what scripts read.

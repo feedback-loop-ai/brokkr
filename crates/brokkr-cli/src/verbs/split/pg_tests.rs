@@ -9,7 +9,7 @@ use brokkr_store::ports::{
 };
 use brokkr_store::{Store, StoreError};
 use brokkr_store_pg::test_support::{sample_manifest, sealed_env, MockPgServer};
-use brokkr_store_pg::{PgMigrationRun, PgStore};
+use brokkr_store_pg::{PgClient, PgMigrationRun, PgStore};
 use serde_json::json;
 use tempfile::tempdir;
 
@@ -457,6 +457,13 @@ fn pg_connect_error_redacts_password() {
     assert!(
         matches!(err, SplitError::Postgres { ref target, .. } if !target.contains("TOPSECRET"))
     );
+    let tmp = tempfile::tempdir().unwrap();
+    let db = tmp.path().join("empty.db");
+    drop(Store::open(&db).unwrap());
+    let mig_err = migrate_to_postgres(&MigrateSource::Sqlite(db), &bad_cfg).unwrap_err();
+    assert!(
+        matches!(mig_err, SplitError::Postgres { ref target, .. } if !target.contains("TOPSECRET"))
+    );
 }
 
 #[test]
@@ -496,65 +503,39 @@ fn pg_parity_mismatch_rolls_back_and_verifies_persisted_projected_events() {
     };
 
     // Each parity mismatch (Manifest, EventStream, CanonicalNdjson, persisted projected event count)
-    // must fail AND roll back the migration transaction leaving zero persisted rows!
+    // must fail AND roll back the migration transaction leaving zero tables, zero schema_meta, and zero rows!
     let server = MockPgServer::start();
-    let pg = PgStore::connect(&server.config()).unwrap();
+    let mut client = PgClient::connect(&server.config()).unwrap();
 
     let mut bad_manifest = base_run();
     bad_manifest.manifest_json = serde_json::to_string(&sample_manifest("other-feat")).unwrap();
-    let err = pg
-        .migrate_empty_database(std::slice::from_ref(&mig_run), |view| {
-            verify_pg_parity_tx(view, &[bad_manifest], 1)
-        })
-        .unwrap()
-        .unwrap_err();
-    assert!(matches!(
-        err,
-        SplitError::ParityMismatch {
-            kind: ParityKind::Manifest,
-            ..
-        }
-    ));
-    assert!(server.db.lock().unwrap().runs.is_empty());
-
     let mut bad_events = base_run();
     bad_events.events = Vec::new();
-    let err = pg
-        .migrate_empty_database(std::slice::from_ref(&mig_run), |view| {
-            verify_pg_parity_tx(view, &[bad_events], 0)
-        })
-        .unwrap()
-        .unwrap_err();
-    assert!(matches!(
-        err,
-        SplitError::ParityMismatch {
-            kind: ParityKind::EventStream,
-            ..
-        }
-    ));
-    assert!(server.db.lock().unwrap().runs.is_empty());
-
     let mut bad_ndjson = base_run();
     bad_ndjson.ndjson = "tampered\n".into();
-    let err = pg
-        .migrate_empty_database(std::slice::from_ref(&mig_run), |view| {
-            verify_pg_parity_tx(view, &[bad_ndjson], 1)
-        })
-        .unwrap()
-        .unwrap_err();
-    assert!(matches!(
-        err,
-        SplitError::ParityMismatch {
-            kind: ParityKind::CanonicalNdjson,
-            ..
-        }
-    ));
-    assert!(server.db.lock().unwrap().runs.is_empty());
+    for (bad, expected_events, expected_kind) in [
+        (bad_manifest, 1, ParityKind::Manifest),
+        (bad_events, 0, ParityKind::EventStream),
+        (bad_ndjson, 1, ParityKind::CanonicalNdjson),
+    ] {
+        let err =
+            PgStore::migrate_empty_database(&mut client, std::slice::from_ref(&mig_run), |view| {
+                verify_pg_parity_tx(view, &[bad], expected_events)
+            })
+            .unwrap()
+            .unwrap_err();
+        assert!(matches!(
+            err,
+            SplitError::ParityMismatch { kind, .. } if kind == expected_kind
+        ));
+        let db = server.db.lock().unwrap();
+        assert!(db.runs.is_empty() && db.created_tables.is_empty() && db.schema_meta.is_empty());
+    }
 
     // Persisted projected event count mismatch (querying brokkr_projected_events directly)
     // fails with ProjectionMismatch and rolls back cleanly!
-    let err = pg
-        .migrate_empty_database(std::slice::from_ref(&mig_run), |view| {
+    let err =
+        PgStore::migrate_empty_database(&mut client, std::slice::from_ref(&mig_run), |view| {
             server.db.lock().unwrap().proj_events.clear();
             verify_pg_parity_tx(view, &[base_run()], 1)
         })
@@ -569,8 +550,9 @@ fn pg_parity_mismatch_rolls_back_and_verifies_persisted_projected_events() {
         }
     ));
     assert!(server.db.lock().unwrap().runs.is_empty());
+    assert!(server.db.lock().unwrap().created_tables.is_empty());
 
-    assert_pg_migration_timestamp_tie_break(&pg, mig_run, base_run());
+    assert_pg_migration_timestamp_tie_break(&server, &mut client, mig_run, base_run());
 }
 
 fn assert_refuses_non_empty_coordination_and_projection_pg(db_path: &std::path::Path) {
@@ -648,7 +630,8 @@ fn assert_refuses_non_empty_coordination_and_projection_pg(db_path: &std::path::
 }
 
 fn assert_pg_migration_timestamp_tie_break(
-    pg: &PgStore,
+    server: &MockPgServer,
+    client: &mut PgClient,
     mig_run: PgMigrationRun<'_>,
     base: SourceRun,
 ) {
@@ -689,11 +672,39 @@ fn assert_pg_migration_timestamp_tie_break(
             events: std::slice::from_ref(&e2),
         },
     ];
-    assert!(pg
-        .migrate_empty_database(&mig_runs, |view| {
-            verify_pg_parity_tx(view, &[base, run2], 2)
-        })
-        .unwrap()
-        .unwrap());
+    assert!(PgStore::migrate_empty_database(client, &mig_runs, |view| {
+        verify_pg_parity_tx(view, &[base, run2], 2)
+    })
+    .unwrap()
+    .unwrap());
+    let pg = PgStore::connect_read_only(&server.config()).unwrap();
     assert_eq!(pg.list_runs().unwrap().len(), 2);
+}
+
+#[test]
+fn migrate_with_explicit_from_validates_supplied_realms_map() {
+    let tmp = tempfile::tempdir().unwrap();
+    let split_dir = tmp.path().join("split");
+    let paths = crate::store_target::FsStorePaths::of(&split_dir);
+    let _log = FsEventLog::open(&paths.runs).unwrap();
+    let bad_realms = tmp.path().join("missing-realms.json");
+    let pg = MockPgServer::start();
+
+    let err = migrate(
+        tmp.path(),
+        MigrateArgs {
+            from: Some(format!("fs:{}", split_dir.display())),
+            to: pg.url(),
+            journal: JournalArgs {
+                realms: Some(bad_realms),
+                db: None,
+            },
+        },
+    )
+    .unwrap_err();
+    assert!(
+        err.to_string().contains("realms.json") || err.to_string().contains("missing-realms.json"),
+        "expected realms validation refusal, got: {err}"
+    );
+    assert!(pg.db.lock().unwrap().created_tables.is_empty());
 }

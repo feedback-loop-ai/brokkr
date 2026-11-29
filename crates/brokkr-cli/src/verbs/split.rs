@@ -136,8 +136,8 @@ pub(crate) struct ReindexArgs {
     #[arg(long)]
     pub(crate) index: Option<PathBuf>,
     /// Storage backend target (`fs:<dir>` or `postgres://<user>@<host>/<db>`). Falls back to
-    /// `BROKKR_STORE_URL` when `--store`, `--db`, `--runs`, and `--index` are
-    /// omitted.
+    /// `BROKKR_STORE_URL` when `--store`, `--db`, `--realms`, `--runs`, and
+    /// `--index` are all omitted.
     #[arg(long, value_name = "TARGET", conflicts_with_all = ["db", "runs", "index"])]
     pub(crate) store: Option<String>,
     #[command(flatten)]
@@ -342,7 +342,10 @@ pub(crate) fn migrate(
     MigrateArgs { from, to, journal }: MigrateArgs,
 ) -> Result<ExitCode> {
     let source = match from {
-        Some(raw) => pg::parse_migrate_source(&raw)?,
+        Some(raw) => {
+            crate::validate_realms(workspace, journal.realms.as_deref())?;
+            pg::parse_migrate_source(&raw)?
+        }
         None => pg::MigrateSource::Sqlite(journal_of(workspace, journal.realms, journal.db)?),
     };
     match pg::parse_migrate_dest_env(&to)? {

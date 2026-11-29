@@ -23,6 +23,7 @@ pub struct PgConfig {
     pub database: String,
     pub connect_timeout: Duration,
     pub io_timeout: Duration,
+    search_path: Option<String>,
 }
 
 impl fmt::Debug for PgConfig {
@@ -35,6 +36,7 @@ impl fmt::Debug for PgConfig {
             .field("database", &self.database)
             .field("connect_timeout", &self.connect_timeout)
             .field("io_timeout", &self.io_timeout)
+            .field("search_path", &self.search_path)
             .finish()
     }
 }
@@ -69,7 +71,7 @@ impl PgConfig {
             .ok_or(PgError::InvalidUrl("missing user@host authority"))?;
         let (user, password) = parse_userinfo(userinfo)?;
         let (host, port) = parse_host_port(hostport)?;
-        let (connect_timeout, io_timeout) = parse_query_timeouts(query)?;
+        let (connect_timeout, io_timeout, search_path) = parse_query_options(query)?;
         Ok(Self {
             host,
             port,
@@ -78,6 +80,7 @@ impl PgConfig {
             database,
             connect_timeout,
             io_timeout,
+            search_path,
         })
     }
 
@@ -110,38 +113,67 @@ impl PgConfig {
         if self.host.contains(':') {
             format!("[{}]", self.host)
         } else {
-            self.host.clone()
+            percent_encode_component(&self.host)
         }
     }
 
     /// Format this target for operator diagnostics with any password redacted.
     pub fn redacted_url(&self) -> String {
+        let encoded_user = percent_encode_component(&self.user);
         let auth = match &self.password {
-            Some(_) => format!("{}:***", self.user),
-            None => self.user.clone(),
+            Some(_) => format!("{encoded_user}:***"),
+            None => encoded_user,
         };
-        format!(
+        let mut out = format!(
             "postgres://{auth}@{}:{}/{}",
             self.formatted_host(),
             self.port,
-            self.database
-        )
+            percent_encode_component(&self.database),
+        );
+        if let Some(schema) = &self.search_path {
+            use std::fmt::Write;
+            let _ = write!(out, "?search_path={schema}");
+        }
+        out
     }
 
     /// Format this target for copy-pasteable operator command hints, omitting
-    /// any password component so `PGPASSWORD` takes effect when the hint runs.
+    /// any password component so `PGPASSWORD` takes effect when the hint runs,
+    /// percent-encoding URL components, and preserving connection options.
     pub fn hint_url(&self) -> String {
-        format!(
+        use std::fmt::Write;
+        let mut out = format!(
             "postgres://{}@{}:{}/{}",
-            self.user,
+            percent_encode_component(&self.user),
             self.formatted_host(),
             self.port,
-            self.database
-        )
+            percent_encode_component(&self.database),
+        );
+        let mut sep = '?';
+        if self.connect_timeout != DEFAULT_CONNECT_TIMEOUT {
+            let _ = write!(
+                out,
+                "{sep}connect_timeout={}",
+                self.connect_timeout.as_secs().max(1)
+            );
+            sep = '&';
+        }
+        if self.io_timeout != DEFAULT_IO_TIMEOUT {
+            let _ = write!(out, "{sep}io_timeout={}", self.io_timeout.as_secs().max(1));
+            sep = '&';
+        }
+        if let Some(schema) = &self.search_path {
+            let _ = write!(out, "{sep}search_path={schema}");
+        }
+        out
     }
 
     pub(crate) fn host_port(&self) -> (&str, u16) {
         (&self.host, self.port)
+    }
+
+    pub(crate) fn search_path(&self) -> Option<&str> {
+        self.search_path.as_deref()
     }
 }
 
@@ -212,29 +244,66 @@ fn parse_port(raw: &str) -> Result<u16, PgError> {
     Ok(port)
 }
 
-fn parse_query_timeouts(query: Option<&str>) -> Result<(Duration, Duration), PgError> {
+fn parse_query_options(
+    query: Option<&str>,
+) -> Result<(Duration, Duration, Option<String>), PgError> {
     let mut connect = DEFAULT_CONNECT_TIMEOUT;
     let mut io = DEFAULT_IO_TIMEOUT;
+    let mut search_path = None;
     let Some(q) = query.filter(|s| !s.is_empty()) else {
-        return Ok((connect, io));
+        return Ok((connect, io, search_path));
     };
     for pair in q.split('&') {
         let (key, val) = pair
             .split_once('=')
             .ok_or(PgError::InvalidUrl("malformed query parameter"))?;
-        let secs: u64 = val
-            .parse()
-            .map_err(|_| PgError::InvalidUrl("timeout parameter must be seconds"))?;
-        if secs == 0 {
-            return Err(PgError::InvalidUrl("timeout must be positive"));
-        }
         match key {
-            "connect_timeout" => connect = Duration::from_secs(secs),
-            "io_timeout" => io = Duration::from_secs(secs),
+            "connect_timeout" => connect = parse_timeout_secs(val)?,
+            "io_timeout" => io = parse_timeout_secs(val)?,
+            "search_path" => search_path = Some(validate_search_path(val)?),
             _ => return Err(PgError::InvalidUrl("unsupported query parameter")),
         }
     }
-    Ok((connect, io))
+    Ok((connect, io, search_path))
+}
+
+fn parse_timeout_secs(val: &str) -> Result<Duration, PgError> {
+    let secs: u64 = val
+        .parse()
+        .map_err(|_| PgError::InvalidUrl("timeout parameter must be seconds"))?;
+    if secs == 0 {
+        return Err(PgError::InvalidUrl("timeout must be positive"));
+    }
+    Ok(Duration::from_secs(secs))
+}
+
+fn validate_search_path(val: &str) -> Result<String, PgError> {
+    let bytes = val.as_bytes();
+    let valid_start = bytes
+        .first()
+        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_');
+    let valid_rest = bytes
+        .iter()
+        .all(|b| b.is_ascii_alphanumeric() || *b == b'_');
+    if !valid_start || !valid_rest || bytes.len() > 63 {
+        return Err(PgError::InvalidUrl(
+            "search_path must be a simple PostgreSQL schema identifier",
+        ));
+    }
+    Ok(val.to_string())
+}
+
+fn percent_encode_component(raw: &str) -> String {
+    use std::fmt::Write;
+    let mut out = String::with_capacity(raw.len());
+    for &b in raw.as_bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(b as char);
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
 }
 
 fn decode_cstr_component(raw: &str) -> Result<String, PgError> {

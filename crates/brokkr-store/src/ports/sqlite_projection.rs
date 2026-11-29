@@ -125,6 +125,8 @@ const UPSERT_META_SQL: &str =
     "INSERT OR REPLACE INTO projection_meta (key, value) VALUES ('projection_schema', ?1)";
 const LIST_PROJECTED_RUNS_SQL: &str =
     "SELECT run_id, feature, created_at FROM projected_runs ORDER BY created_at, rowid";
+const LIST_PROJECTED_HEADERS_SQL: &str =
+    "SELECT run_id, feature, created_at, head_seq, head_hash FROM projected_runs ORDER BY created_at, rowid";
 const SELECT_PREFIX_ROWS_SQL: &str =
     "SELECT seq, event_id, event_type, attempt_id, member, event_hash, recorded_at, payload
      FROM projected_events
@@ -182,19 +184,20 @@ impl SqliteProjectionStore {
             .map_err(|err| damage::classified(&normalized, err))
     }
 
-    /// List projected runs from an existing SQLite projection database
-    /// strictly untouched in read-only mode (creating no file, `-wal`, or
-    /// `-shm`, and performing no schema mutation).
-    pub fn list_runs_read_only(
+    /// List projected run headers (`feature`, `created_at`, `head_seq`,
+    /// `head_hash`) in split SQLite listing order (`created_at, rowid`) from an
+    /// existing SQLite projection database strictly untouched in read-only mode
+    /// (creating no file, `-wal`, or `-shm`, and performing no schema mutation).
+    pub fn list_run_headers_read_only(
         path: impl AsRef<Path>,
-    ) -> Result<Vec<(String, String, String)>, StoreError> {
+    ) -> Result<Vec<(String, StoredProjectionRun)>, StoreError> {
         let normalized = normalize_storage_path(path.as_ref())?;
         read_only_projection(
             &normalized,
-            "projection_list_runs",
+            "projection_list_headers",
             |tx, state| match state {
                 ProjectionSchemaState::Ready | ProjectionSchemaState::UpgradeMeta => {
-                    query_projected_runs(tx)
+                    query_projected_headers(tx)
                 }
                 ProjectionSchemaState::Fresh => Err(StoreError::Damaged {
                     journal: normalized.clone(),
@@ -260,6 +263,36 @@ fn query_projected_runs(conn: &Connection) -> Result<Vec<(String, String, String
     let mut stmt = conn.prepare(LIST_PROJECTED_RUNS_SQL)?;
     let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+fn query_projected_headers(
+    conn: &Connection,
+) -> Result<Vec<(String, StoredProjectionRun)>, StoreError> {
+    let mut stmt = conn.prepare(LIST_PROJECTED_HEADERS_SQL)?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, String>(4)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (run_id, feature, created_at, raw_seq, head_hash) = row?;
+        let head_seq = u64::try_from(raw_seq).map_err(|_| divergent(&run_id))?;
+        out.push((
+            run_id,
+            StoredProjectionRun {
+                feature,
+                created_at,
+                head_seq,
+                head_hash,
+            },
+        ));
+    }
+    Ok(out)
 }
 
 fn foreign_projection_db(path: &Path) -> StoreError {

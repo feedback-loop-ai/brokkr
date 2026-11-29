@@ -1265,13 +1265,15 @@ fn config_redaction_with_password_and_store_read_only_and_metadata() {
         created_at: "2026-11-28T00:00:00Z".into(),
         list_order: Some(1),
     };
-    writer
-        .create_run_with_metadata("pg-unstarted", &manifest, &meta)
-        .unwrap();
-    assert!(matches!(
-        writer.create_run_with_metadata("pg-unstarted", &manifest, &meta),
-        Err(StoreError::RunExists(_))
-    ));
+    {
+        let mut raw = crate::PgClient::connect(&server.config()).unwrap();
+        crate::event_log::create_run_with_metadata(&mut raw, "pg-unstarted", &manifest, &meta)
+            .unwrap();
+        assert!(matches!(
+            crate::event_log::create_run_with_metadata(&mut raw, "pg-unstarted", &manifest, &meta),
+            Err(StoreError::RunExists(_))
+        ));
+    }
     assert_eq!(writer.rebuild_from(&writer).unwrap(), 0);
     drop(writer);
 
@@ -1320,7 +1322,8 @@ fn config_redaction_with_password_and_store_read_only_and_metadata() {
 
 #[test]
 fn config_hint_url_and_atomic_migration() {
-    use crate::{PgConfig, PgMigrationRun, PgStore};
+    use crate::{PgClient, PgConfig, PgError};
+    use std::time::Duration;
 
     let with_pw = PgConfig::parse("postgres://alice:secret@db.internal:5433/brokkr").unwrap();
     assert_eq!(
@@ -1330,8 +1333,85 @@ fn config_hint_url_and_atomic_migration() {
     let ipv6 = PgConfig::parse("postgres://alice:secret@[::1]:5432/brokkr").unwrap();
     assert_eq!(ipv6.hint_url(), "postgres://alice@[::1]:5432/brokkr");
 
+    // Encoded colon in username + special host/db + timeout & search_path options round-trip cleanly.
+    let encoded = PgConfig::parse(
+        "postgres://role%3Aname:secret@db%20host:5433/my%2Fdb?connect_timeout=5&io_timeout=15&search_path=brokkr_e2e_1",
+    )
+    .unwrap();
+    assert_eq!(
+        encoded.hint_url(),
+        "postgres://role%3Aname@db%20host:5433/my%2Fdb?connect_timeout=5&io_timeout=15&search_path=brokkr_e2e_1"
+    );
+    assert_eq!(
+        encoded.redacted_url(),
+        "postgres://role%3Aname:***@db%20host:5433/my%2Fdb?search_path=brokkr_e2e_1"
+    );
+    let reparsed = PgConfig::parse(&encoded.hint_url()).unwrap();
+    assert_eq!(reparsed.user, "role:name");
+    assert_eq!(reparsed.password, None);
+    assert_eq!(reparsed.host, "db host");
+    assert_eq!(reparsed.port, 5433);
+    assert_eq!(reparsed.database, "my/db");
+    assert_eq!(reparsed.connect_timeout, Duration::from_secs(5));
+    assert_eq!(reparsed.io_timeout, Duration::from_secs(15));
+    assert_eq!(reparsed.search_path(), Some("brokkr_e2e_1"));
+
+    // Single-option hints preserve separator '?' properly.
+    let only_io = PgConfig::parse("postgres://alice@host/db?io_timeout=12").unwrap();
+    assert_eq!(
+        only_io.hint_url(),
+        "postgres://alice@host:5432/db?io_timeout=12"
+    );
+    let only_sp = PgConfig::parse("postgres://alice@host/db?search_path=s1").unwrap();
+    assert_eq!(
+        only_sp.hint_url(),
+        "postgres://alice@host:5432/db?search_path=s1"
+    );
+    assert!(matches!(
+        PgConfig::parse("postgres://alice@host/db?search_path=1bad"),
+        Err(PgError::InvalidUrl(_))
+    ));
+    assert!(matches!(
+        PgConfig::parse("postgres://alice@host/db?search_path=a,b"),
+        Err(PgError::InvalidUrl(_))
+    ));
+    assert!(matches!(
+        PgConfig::parse(&format!(
+            "postgres://alice@host/db?search_path={}",
+            "a".repeat(64)
+        )),
+        Err(PgError::InvalidUrl(_))
+    ));
+
     let srv = MockPgServer::start();
-    let store = PgStore::connect(&srv.config()).unwrap();
+    // Startup propagates search_path via PostgreSQL options parameter.
+    let scoped_cfg = PgConfig::parse(&format!(
+        "postgres://brokkr:pw@127.0.0.1:{}/brokkr?search_path=s_live",
+        srv.port
+    ))
+    .unwrap();
+    let mut scoped_client = PgClient::connect(&scoped_cfg).unwrap();
+    let cur = scoped_client.query("SELECT current_schema()", &[]).unwrap();
+    assert_eq!(cur.rows[0].get_str(0).unwrap(), "s_live");
+    assert!(srv
+        .db
+        .lock()
+        .unwrap()
+        .startup_options
+        .contains(&"-c search_path=s_live".to_string()));
+    drop(scoped_client);
+}
+
+#[test]
+fn atomic_migration_rolls_back_ddl_legacy_indexes_and_reads_headers() {
+    use crate::{PgClient, PgMigrationRun, PgStore};
+
+    let srv = MockPgServer::start();
+    // Raw PgClient connects with ZERO upfront DDL.
+    let mut client = PgClient::connect(&srv.config()).unwrap();
+    assert!(srv.db.lock().unwrap().created_tables.is_empty());
+    assert!(srv.db.lock().unwrap().schema_meta.is_empty());
+
     let m = sample_manifest("mig-pg");
     let m_json = serde_json::to_string(&m).unwrap();
     let e1 = sealed_env(
@@ -1356,22 +1436,65 @@ fn config_hint_url_and_atomic_migration() {
 
     // PgError on BEGIN maps cleanly via pg_abort to Err(StoreError).
     srv.db.lock().unwrap().force_next_error = Some(("57P01".into(), "shutting down".into()));
-    let err = store
-        .migrate_empty_database(std::slice::from_ref(&run), |_| Ok::<(), ()>(()))
-        .unwrap_err();
+    let err = PgStore::migrate_empty_database(&mut client, std::slice::from_ref(&run), |_| {
+        Ok::<(), ()>(())
+    })
+    .unwrap_err();
     assert!(matches!(err, StoreError::Io(_)));
 
-    // Non-empty brokkr_events / brokkr_projected_events / brokkr_queue_waits refused atomically.
-    srv.db.lock().unwrap().events.insert(
-        ("orphan".into(), 1),
-        ("t".into(), "h".into(), "p".into(), "ts".into(), "{}".into()),
-    );
-    assert!(!store
-        .migrate_empty_database(std::slice::from_ref(&run), |_| Ok::<(), ()>(()))
-        .unwrap()
-        .unwrap());
-    srv.db.lock().unwrap().events.clear();
+    // Verify failure rolls back ALL schema DDL and schema_meta cleanly!
+    let verify_err =
+        PgStore::migrate_empty_database(&mut client, std::slice::from_ref(&run), |_| {
+            Err::<(), &str>("parity-abort")
+        })
+        .unwrap();
+    assert_eq!(verify_err, Err("parity-abort"));
+    assert!(srv.db.lock().unwrap().created_tables.is_empty());
+    assert!(srv.db.lock().unwrap().schema_meta.is_empty());
+    assert!(srv.db.lock().unwrap().runs.is_empty());
 
+    // Non-empty DB with a legacy index is refused AND rolls back legacy-index drop + DDL!
+    {
+        let mut db = srv.db.lock().unwrap();
+        db.events.insert(
+            ("orphan".into(), 1),
+            ("t".into(), "h".into(), "p".into(), "ts".into(), "{}".into()),
+        );
+        db.indexes.insert(
+            ("public".into(), "brokkr_projected_runs_created_idx".into()),
+            "brokkr_projected_runs".into(),
+        );
+    }
+    assert!(
+        !PgStore::migrate_empty_database(&mut client, std::slice::from_ref(&run), |_| {
+            Ok::<(), ()>(())
+        })
+        .unwrap()
+        .unwrap()
+    );
+    assert!(srv.db.lock().unwrap().created_tables.is_empty());
+    assert!(srv.db.lock().unwrap().schema_meta.is_empty());
+    assert!(srv
+        .db
+        .lock()
+        .unwrap()
+        .indexes
+        .contains_key(&("public".into(), "brokkr_projected_runs_created_idx".into())));
+    srv.db.lock().unwrap().events.clear();
+    srv.db.lock().unwrap().indexes.clear();
+
+    assert_atomic_migration_remaining_probes_and_headers(&srv, &mut client, &run, &m_json, &e1);
+}
+
+fn assert_atomic_migration_remaining_probes_and_headers(
+    srv: &MockPgServer,
+    client: &mut crate::PgClient,
+    run: &crate::PgMigrationRun<'_>,
+    m_json: &str,
+    e1: &brokkr_core::envelope::EventEnvelope,
+) {
+    use crate::PgStore;
+    // Non-empty brokkr_projected_events / brokkr_queue_waits refused atomically.
     srv.db.lock().unwrap().proj_events.insert(
         ("orphan".into(), 1),
         (
@@ -1384,10 +1507,13 @@ fn config_hint_url_and_atomic_migration() {
             "{}".into(),
         ),
     );
-    assert!(!store
-        .migrate_empty_database(std::slice::from_ref(&run), |_| Ok::<(), ()>(()))
+    assert!(
+        !PgStore::migrate_empty_database(client, std::slice::from_ref(run), |_| {
+            Ok::<(), ()>(())
+        })
         .unwrap()
-        .unwrap());
+        .unwrap()
+    );
     srv.db.lock().unwrap().proj_events.clear();
 
     srv.db
@@ -1395,22 +1521,154 @@ fn config_hint_url_and_atomic_migration() {
         .unwrap()
         .queue_waits
         .insert((1, 1), "cond".into());
-    assert!(!store
-        .migrate_empty_database(std::slice::from_ref(&run), |_| Ok::<(), ()>(()))
-        .unwrap()
-        .unwrap());
-    srv.db.lock().unwrap().queue_waits.clear();
-
-    assert!(store
-        .migrate_empty_database(std::slice::from_ref(&run), |view| {
-            assert_eq!(view.manifest_json("m-run-1").unwrap(), m_json);
-            assert_eq!(view.read_stream("m-run-1", 1).unwrap().len(), 1);
-            assert_eq!(view.projected_runs().unwrap().len(), 1);
-            assert_eq!(view.projected_event_count().unwrap(), 1);
+    assert!(
+        !PgStore::migrate_empty_database(client, std::slice::from_ref(run), |_| {
             Ok::<(), ()>(())
         })
         .unwrap()
-        .unwrap());
+        .unwrap()
+    );
+    srv.db.lock().unwrap().queue_waits.clear();
+
+    // Clean empty-DB migration commits DDL + started & unstarted runs (with equal created_at) atomically.
+    let unstarted_meta = RunMetadata {
+        feature: "mig-pg-0".into(),
+        created_at: "2026-11-28T10:00:00Z".into(),
+        list_order: Some(1),
+    };
+    let unstarted = crate::PgMigrationRun {
+        run_id: "m-run-0",
+        manifest_json: m_json,
+        metadata: &unstarted_meta,
+        events: &[],
+    };
+    let batch = [
+        crate::PgMigrationRun {
+            run_id: run.run_id,
+            manifest_json: run.manifest_json,
+            metadata: run.metadata,
+            events: run.events,
+        },
+        unstarted,
+    ];
+    assert!(PgStore::migrate_empty_database(client, &batch, |view| {
+        assert_eq!(view.manifest_json("m-run-1").unwrap(), m_json);
+        assert_eq!(view.read_stream("m-run-1", 1).unwrap().len(), 1);
+        assert_eq!(view.projected_runs().unwrap().len(), 2);
+        assert_eq!(view.projected_event_count().unwrap(), 1);
+        Ok::<(), ()>(())
+    })
+    .unwrap()
+    .unwrap());
+
+    // list_projected_headers returns exact headers in (created_at, run_id) order + refuses negative head_seq.
+    let store = PgStore::connect_read_only(&srv.config()).unwrap();
+    let headers = store.list_projected_headers().unwrap();
+    assert_eq!(headers.len(), 2);
+    assert_eq!(headers[0].0, "m-run-0");
+    assert_eq!(headers[0].1.head_seq, 0);
+    assert_eq!(headers[1].0, "m-run-1");
+    assert_eq!(headers[1].1.feature, "mig-pg");
+    assert_eq!(headers[1].1.created_at, "2026-11-28T10:00:00Z");
+    assert_eq!(headers[1].1.head_seq, 1);
+    assert_eq!(headers[1].1.head_hash, e1.event_hash);
+
+    srv.db
+        .lock()
+        .unwrap()
+        .proj_runs
+        .get_mut("m-run-1")
+        .unwrap()
+        .3 = -1;
+    assert!(matches!(
+        store.list_projected_headers(),
+        Err(StoreError::DivergentEventLog { ref run_id }) if run_id == "m-run-1"
+    ));
+}
+
+#[test]
+fn concurrent_migrations_refuse_second_disjoint_import_under_repeatable_read_default() {
+    use crate::{PgClient, PgMigrationRun, PgStore};
+    use std::sync::mpsc;
+
+    let srv = MockPgServer::start();
+    srv.db.lock().unwrap().default_repeatable_read = true;
+    let cfg = srv.config();
+
+    let m1 = sample_manifest("first");
+    let m1_json = serde_json::to_string(&m1).unwrap();
+    let e1 = sealed_env(
+        "conc-run-1",
+        1,
+        ZERO_HASH,
+        EventType::RunStarted,
+        json!({ "feature": "first", "manifest": m1 }),
+        "2026-11-28T10:00:00Z",
+    );
+    let meta1 = RunMetadata {
+        feature: "first".into(),
+        created_at: "2026-11-28T10:00:00Z".into(),
+        list_order: Some(0),
+    };
+    let run1 = PgMigrationRun {
+        run_id: "conc-run-1",
+        manifest_json: &m1_json,
+        metadata: &meta1,
+        events: std::slice::from_ref(&e1),
+    };
+
+    let (tx_start, rx_start) = mpsc::channel::<()>();
+    let cfg2 = cfg.clone();
+    let second = std::thread::spawn(move || {
+        rx_start.recv().unwrap();
+        let m2 = sample_manifest("second");
+        let m2_json = serde_json::to_string(&m2).unwrap();
+        let e2 = sealed_env(
+            "conc-run-2",
+            1,
+            ZERO_HASH,
+            EventType::RunStarted,
+            json!({ "feature": "second", "manifest": m2 }),
+            "2026-11-28T10:01:00Z",
+        );
+        let meta2 = RunMetadata {
+            feature: "second".into(),
+            created_at: "2026-11-28T10:01:00Z".into(),
+            list_order: Some(0),
+        };
+        let run2 = PgMigrationRun {
+            run_id: "conc-run-2",
+            manifest_json: &m2_json,
+            metadata: &meta2,
+            events: std::slice::from_ref(&e2),
+        };
+        let mut client2 = PgClient::connect(&cfg2).unwrap();
+        PgStore::migrate_empty_database(&mut client2, std::slice::from_ref(&run2), |_| {
+            Ok::<(), ()>(())
+        })
+        .unwrap()
+        .unwrap()
+    });
+
+    let mut client1 = PgClient::connect(&cfg).unwrap();
+    let first_admitted =
+        PgStore::migrate_empty_database(&mut client1, std::slice::from_ref(&run1), |_| {
+            // Conn 1 holds MIGRATE_LOCK_KEY and has not yet committed; launch Conn 2
+            // and wait until it is blocked on the advisory lock before Conn 1 commits.
+            tx_start.send(()).unwrap();
+            srv.wait_for_advisory_waiter(0x6272_6f6b_6d69_6772);
+            Ok::<(), ()>(())
+        })
+        .unwrap()
+        .unwrap();
+    assert!(first_admitted);
+    let second_admitted = second.join().unwrap();
+    assert!(
+        !second_admitted,
+        "second concurrent migration must see first commit under READ COMMITTED and refuse"
+    );
+    let ro = PgStore::connect_read_only(&cfg).unwrap();
+    assert_eq!(ro.list_run_ids().unwrap(), vec!["conc-run-1"]);
 }
 
 #[test]

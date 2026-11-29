@@ -17,6 +17,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use brokkr_core::envelope::EventEnvelope;
 use brokkr_store::ports::{
     read_verified_log, CoordinationStore, EventLog, ProjectionStore, RunMetadata,
+    StoredProjectionRun,
 };
 use brokkr_store::{Cooldown, EntryId, NewEntry, QueueEntry, StoreError};
 use serde_json::Value;
@@ -30,6 +31,7 @@ mod projection;
 mod schema;
 mod scram;
 mod wire;
+mod wire_codec;
 
 #[cfg(test)]
 mod coord_tests;
@@ -294,33 +296,25 @@ impl PgStore {
         })
     }
 
-    /// Persist a new run with its immutable `manifest` verbatim plus explicit
-    /// listing `metadata` (used when migrating unstarted runs).
-    pub fn create_run_with_metadata(
-        &self,
-        run_id: &str,
-        manifest: &Value,
-        metadata: &RunMetadata,
-    ) -> Result<(), StoreError> {
-        event_log::create_run_with_metadata(
-            &mut lock_client(&self.event_log),
-            run_id,
-            manifest,
-            metadata,
-        )
+    /// List persisted projected run headers (`feature`, `created_at`,
+    /// `head_seq`, `head_hash`) in deterministic `(created_at, run_id)` order.
+    pub fn list_projected_headers(&self) -> Result<Vec<(String, StoredProjectionRun)>, StoreError> {
+        projection::list_run_headers(&mut lock_client(&self.projections))
     }
 
-    /// Atomically migrate `runs` into an empty PostgreSQL database inside a
-    /// single transaction serialized by an exclusive advisory lock and table
-    /// locks: refuses any non-empty event-log, projection, or coordination
-    /// table, imports local runs, rebuilds projections, syncs cooldowns, and
-    /// runs `verify` before committing.
+    /// Atomically migrate `runs` into an empty PostgreSQL database over a raw
+    /// `client` inside a single `READ COMMITTED` transaction serialized by an
+    /// exclusive advisory lock and table locks (decision 0129): initializes
+    /// schemas in-transaction, refuses any non-empty event-log, projection, or
+    /// coordination table, imports local runs, rebuilds projections, syncs
+    /// cooldowns, and runs `verify` before committing, rolling back all DDL and
+    /// data on any refusal or failure.
     pub fn migrate_empty_database<E>(
-        &self,
+        client: &mut PgClient,
         runs: &[PgMigrationRun<'_>],
         verify: impl FnOnce(&mut PgMigrationView<'_>) -> Result<(), E>,
     ) -> Result<Result<bool, E>, StoreError> {
-        migrate::migrate_empty_database(&mut lock_client(&self.event_log), runs, verify)
+        migrate::migrate_empty_database(client, runs, verify)
     }
 }
 

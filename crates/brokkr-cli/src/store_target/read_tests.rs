@@ -14,7 +14,9 @@ use brokkr_store_pg::PgStore;
 use serde_json::json;
 use tempfile::tempdir;
 
-use super::read::{inspect_load, report_doctor, runs, PortRunsAsk, PortTarget};
+use super::read::{
+    inspect_load, report_doctor, report_pg_doctor_on, runs, PortReadError, PortRunsAsk, PortTarget,
+};
 use super::StoreTargetError;
 use crate::doctor::Report;
 use crate::fleet::Filter;
@@ -322,8 +324,8 @@ fn assert_fs_single_inspect_and_doctor(split_root: &std::path::Path) {
     )
     .unwrap_err();
     assert!(matches!(
-        missing_err.downcast_ref::<StoreError>(),
-        Some(StoreError::RunNotFound(id)) if id == "no-such-run"
+        missing_err.downcast_ref::<PortReadError>(),
+        Some(PortReadError::Store(StoreError::RunNotFound(id))) if id == "no-such-run"
     ));
 
     let (view, resolved_id, state, events) = inspect_load(
@@ -505,17 +507,8 @@ fn assert_pg_unindexed_membership_and_doctor(
     // Unindexed/unstarted run committed after rebuild is still found by runs and inspect!
     {
         let writer = PgStore::connect(cfg).unwrap();
-        let meta = RunMetadata {
-            feature: "pg-unindexed".into(),
-            created_at: "2026-11-28T11:00:00Z".into(),
-            list_order: Some(3),
-        };
         writer
-            .create_run_with_metadata(
-                "pg-run-3-unindexed",
-                &sample_manifest("pg-unindexed"),
-                &meta,
-            )
+            .create_run("pg-run-3-unindexed", &sample_manifest("pg-unindexed"))
             .unwrap();
     }
     server.db.lock().unwrap().queries.clear();
@@ -886,39 +879,48 @@ fn port_read_quarantines_corrupt_runs_manifest_and_meta_and_checks_fs_doctor_str
         .iter()
         .map(|row| (row["run_id"].as_str().unwrap(), row))
         .collect();
-    for (id, expected_quarantine) in [
-        ("run-bad-fold", "does_not_fold"),
-        ("run-bad-load", "does_not_load"),
-        ("run-bad-manifest", "does_not_load"),
-        ("run-bad-meta", "does_not_load"),
+    let manifest_err = log.manifest("run-bad-manifest").unwrap_err();
+    let meta_err = log.run_metadata("run-bad-meta").unwrap_err();
+    let load_err = log.read_stream("run-bad-load", 1).unwrap_err();
+    let fold_err =
+        brokkr_core::fold::fold(&log.read_stream("run-bad-fold", 1).unwrap()).unwrap_err();
+    for (id, expected_quarantine, expected_detail) in [
+        ("run-bad-fold", "does_not_fold", fold_err.to_string()),
+        ("run-bad-load", "does_not_load", load_err.to_string()),
+        (
+            "run-bad-manifest",
+            "does_not_load",
+            manifest_err.to_string(),
+        ),
+        ("run-bad-meta", "does_not_load", meta_err.to_string()),
     ] {
         let row = by_id[id];
         assert_eq!(row["quarantine"], expected_quarantine, "row: {row}");
         assert_eq!(row["verdict"]["standing"], "quarantined", "row: {row}");
         assert_eq!(row["status_known"], false, "row: {row}");
-        assert!(
-            row["detail"].as_str().is_some_and(|d| !d.is_empty()),
-            "missing refusal detail: {row}"
+        assert_eq!(
+            row["detail"].as_str(),
+            Some(expected_detail.as_str()),
+            "exact refusal detail mismatch for {id}: {row}"
         );
     }
 
-    // inspect_load must refuse corrupt manifest and corrupt metadata loudly!
-    let err_m = inspect_load(
-        PortTarget::Fs(&split),
-        "run-bad-manifest",
-        "2026-11-28T12:00:00Z",
-    )
-    .err()
-    .unwrap();
-    assert!(err_m.downcast_ref::<StoreError>().is_some());
-    let err_meta = inspect_load(
-        PortTarget::Fs(&split),
-        "run-bad-meta",
-        "2026-11-28T12:00:00Z",
-    )
-    .err()
-    .unwrap();
-    assert!(err_meta.downcast_ref::<StoreError>().is_some());
+    for (run_id, file_rel) in [
+        ("run-bad-manifest", "run-bad-manifest/manifest.json"),
+        ("run-bad-meta", "run-bad-meta/run_meta.json"),
+    ] {
+        let bad_path = paths.runs.join(file_rel);
+        let err = inspect_load(PortTarget::Fs(&split), run_id, "2026-11-28T12:00:00Z")
+            .err()
+            .unwrap();
+        assert!(matches!(
+            err.downcast_ref::<PortReadError>(),
+            Some(PortReadError::Store(StoreError::Damaged {
+                journal,
+                damage: brokkr_store::Damage::MalformedJson { .. },
+            })) if journal == &bad_path
+        ));
+    }
 
     assert_fs_doctor_strict_index_and_queue_checks(tmp.path(), &split, &paths, &evs);
 }
@@ -1233,4 +1235,379 @@ fn assert_fs_json_paging(split_root: &std::path::Path) {
     let p2val: serde_json::Value = serde_json::from_slice(&page2_json).unwrap();
     assert_eq!(p2val["count"], 1);
     assert!(p2val["next"].is_null());
+}
+
+#[test]
+fn fs_reconcile_preserves_list_order_and_split_index_order_on_tied_timestamps() {
+    let tmp = tempfile::tempdir().unwrap();
+    let split = tmp.path().join("split");
+    let paths = FsStorePaths::of(&split);
+    let log = FsEventLog::open(&paths.runs).unwrap();
+    let ts = "2026-11-28T10:00:00Z";
+
+    let m_z = sample_manifest("feat-z");
+    let m_a = sample_manifest("feat-a");
+    let meta_z = RunMetadata {
+        feature: "feat-z".into(),
+        created_at: ts.into(),
+        list_order: Some(0),
+    };
+    let meta_a = RunMetadata {
+        feature: "feat-a".into(),
+        created_at: ts.into(),
+        list_order: Some(1),
+    };
+    log.create_run_with_metadata("run-z", &m_z, &meta_z)
+        .unwrap();
+    log.create_run_with_metadata("run-a", &m_a, &meta_a)
+        .unwrap();
+    let ev_z = started_and_completed_events_at("run-z", "feat-z", ts, ts);
+    let ev_a = started_and_completed_events_at("run-a", "feat-a", ts, ts);
+    log.append_envelopes("run-z", (0, ZERO_HASH), &ev_z)
+        .unwrap();
+    log.append_envelopes("run-a", (0, ZERO_HASH), &ev_a)
+        .unwrap();
+
+    let (_, latest_no_idx, _, _) =
+        inspect_load(PortTarget::Fs(&split), "latest", "2026-11-28T12:00:00Z").unwrap();
+    assert_eq!(latest_no_idx, "run-a");
+
+    {
+        let idx = SqliteProjectionStore::open(&paths.index).unwrap();
+        idx.rebuild_from(&log).unwrap();
+    }
+    let (_, latest_with_idx, _, _) =
+        inspect_load(PortTarget::Fs(&split), "latest", "2026-11-28T12:00:00Z").unwrap();
+    assert_eq!(latest_with_idx, "run-a");
+
+    let split_live = tmp.path().join("split-live");
+    let live_paths = FsStorePaths::of(&split_live);
+    let live_log = FsEventLog::open(&live_paths.runs).unwrap();
+    live_log.import_run_stream("run-z", &m_z, &ev_z).unwrap();
+    live_log.import_run_stream("run-a", &m_a, &ev_a).unwrap();
+    {
+        let idx = SqliteProjectionStore::open(&live_paths.index).unwrap();
+        idx.apply_envelopes("run-z", Some(&m_z), &ev_z).unwrap();
+        idx.apply_envelopes("run-a", Some(&m_a), &ev_a).unwrap();
+    }
+    let (_, latest_live, _, _) = inspect_load(
+        PortTarget::Fs(&split_live),
+        "latest",
+        "2026-11-28T12:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(latest_live, "run-a");
+}
+
+#[test]
+fn fs_missing_manifest_quarantines_bad_run_without_blocking_healthy_fleet_or_inspect() {
+    let tmp = tempfile::tempdir().unwrap();
+    let split = tmp.path().join("split");
+    let paths = FsStorePaths::of(&split);
+    let log = FsEventLog::open(&paths.runs).unwrap();
+
+    let ev_ok = started_and_completed_events("run-healthy", "healthy-feat");
+    log.import_run_stream("run-healthy", &sample_manifest("healthy-feat"), &ev_ok)
+        .unwrap();
+    let ev_bad = started_and_completed_events("run-no-manifest", "broken-feat");
+    log.import_run_stream("run-no-manifest", &sample_manifest("broken-feat"), &ev_bad)
+        .unwrap();
+    let missing_manifest = paths.runs.join("run-no-manifest/manifest.json");
+    std::fs::remove_file(&missing_manifest).unwrap();
+
+    let mut out = Vec::new();
+    runs(
+        PortTarget::Fs(&split),
+        PortRunsAsk {
+            json: true,
+            limit: None,
+            after: None,
+            run: None,
+            filter: Filter::default(),
+            now: "2026-11-28T12:00:00Z",
+        },
+        &Style::plain(120),
+        &mut out,
+    )
+    .unwrap();
+    let val: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(val["count"], 2);
+    let by_id: std::collections::BTreeMap<&str, &serde_json::Value> = val["runs"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (row["run_id"].as_str().unwrap(), row))
+        .collect();
+    assert!(by_id["run-healthy"]["quarantine"].is_null());
+    assert_eq!(by_id["run-no-manifest"]["quarantine"], "does_not_load");
+    let expected_detail = StoreError::Damaged {
+        journal: missing_manifest.clone(),
+        damage: brokkr_store::Damage::MissingManifest,
+    }
+    .to_string();
+    assert_eq!(
+        by_id["run-no-manifest"]["detail"].as_str(),
+        Some(expected_detail.as_str())
+    );
+
+    let (_, resolved, state, _) = inspect_load(
+        PortTarget::Fs(&split),
+        "run-healthy",
+        "2026-11-28T12:00:00Z",
+    )
+    .unwrap();
+    assert_eq!(resolved, "run-healthy");
+    assert_eq!(state.seq, 2);
+
+    let err = inspect_load(
+        PortTarget::Fs(&split),
+        "run-no-manifest",
+        "2026-11-28T12:00:00Z",
+    )
+    .err()
+    .unwrap();
+    assert!(matches!(
+        err.downcast_ref::<PortReadError>(),
+        Some(PortReadError::Store(StoreError::Damaged {
+            journal,
+            damage: brokkr_store::Damage::MissingManifest,
+        })) if journal == &missing_manifest
+    ));
+}
+
+#[test]
+fn reconcile_rejects_stale_projected_headers_and_corrupt_manifest_even_when_indexed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let split = tmp.path().join("split");
+    let paths = FsStorePaths::of(&split);
+    let log = FsEventLog::open(&paths.runs).unwrap();
+
+    let ev_old = started_and_completed_events_at(
+        "run-old",
+        "old-feat",
+        "2026-11-28T09:00:00Z",
+        "2026-11-28T09:05:00Z",
+    );
+    log.import_run_stream("run-old", &sample_manifest("old-feat"), &ev_old)
+        .unwrap();
+    let m_new = sample_manifest("stale-feat");
+    let meta_new = RunMetadata {
+        feature: "stale-feat".into(),
+        created_at: "2026-11-28T08:00:00Z".into(),
+        list_order: Some(0),
+    };
+    log.create_run_with_metadata("run-new", &m_new, &meta_new)
+        .unwrap();
+    {
+        let idx = SqliteProjectionStore::open(&paths.index).unwrap();
+        idx.rebuild_from(&log).unwrap();
+    }
+
+    let ev_new = started_and_completed_events_at(
+        "run-new",
+        "fresh-feat",
+        "2026-11-28T11:00:00Z",
+        "2026-11-28T11:05:00Z",
+    );
+    log.append_envelopes("run-new", (0, ZERO_HASH), &ev_new)
+        .unwrap();
+
+    let (_, latest, _, _) =
+        inspect_load(PortTarget::Fs(&split), "latest", "2026-11-28T12:00:00Z").unwrap();
+    assert_eq!(latest, "run-new");
+
+    let mut out = Vec::new();
+    runs(
+        PortTarget::Fs(&split),
+        PortRunsAsk {
+            json: true,
+            limit: None,
+            after: None,
+            run: Some("run-new"),
+            filter: Filter::default(),
+            now: "2026-11-28T12:00:00Z",
+        },
+        &Style::plain(120),
+        &mut out,
+    )
+    .unwrap();
+    let val: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(val["runs"][0]["feature"], "fresh-feat");
+
+    let mut fs_doc = Report::empty();
+    report_doctor(&mut fs_doc, PortTarget::Fs(&split));
+    assert!(fs_doc.healthy);
+    assert!(fs_doc
+        .render()
+        .contains("projection out of date (1 stale, 0 unindexed"));
+
+    std::fs::write(paths.runs.join("run-new/run_meta.json"), b"{bad-meta").unwrap();
+    let mut bad_out = Vec::new();
+    runs(
+        PortTarget::Fs(&split),
+        PortRunsAsk {
+            json: true,
+            limit: None,
+            after: None,
+            run: Some("run-new"),
+            filter: Filter::default(),
+            now: "2026-11-28T12:00:00Z",
+        },
+        &Style::plain(120),
+        &mut bad_out,
+    )
+    .unwrap();
+    let bad_val: serde_json::Value = serde_json::from_slice(&bad_out).unwrap();
+    assert_eq!(bad_val["runs"][0]["quarantine"], "does_not_load");
+    let err = inspect_load(PortTarget::Fs(&split), "run-new", "2026-11-28T12:00:00Z")
+        .err()
+        .unwrap();
+    assert!(matches!(
+        err.downcast_ref::<PortReadError>(),
+        Some(PortReadError::Store(StoreError::Damaged {
+            damage: brokkr_store::Damage::MalformedJson { .. },
+            ..
+        }))
+    ));
+}
+
+#[test]
+fn doctor_detects_stale_pg_headers_exercises_pg_coordination_and_typed_port_errors() {
+    use brokkr_store_pg::PgError;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let missing_dir = tmp.path().join("no-such-dir");
+    let err_missing = inspect_load(
+        PortTarget::Fs(&missing_dir),
+        "latest",
+        "2026-11-28T12:00:00Z",
+    )
+    .err()
+    .unwrap();
+    assert!(matches!(
+        err_missing.downcast_ref::<PortReadError>(),
+        Some(PortReadError::StoreDirMissing(_))
+    ));
+    let regular_file = tmp.path().join("not-a-dir");
+    std::fs::write(&regular_file, b"x").unwrap();
+    let err_not_dir = inspect_load(
+        PortTarget::Fs(&regular_file),
+        "latest",
+        "2026-11-28T12:00:00Z",
+    )
+    .err()
+    .unwrap();
+    assert!(matches!(
+        err_not_dir.downcast_ref::<PortReadError>(),
+        Some(PortReadError::StorePathNotDirectory(_))
+    ));
+
+    let server = MockPgServer::start();
+    let cfg = server.config();
+    let err_conn = inspect_load(PortTarget::Postgres(&cfg), "latest", "2026-11-28T12:00:00Z")
+        .err()
+        .unwrap();
+    assert!(matches!(
+        err_conn.downcast_ref::<PortReadError>(),
+        Some(PortReadError::PostgresConnect {
+            source: PgError::IncompatibleSchema(_),
+            ..
+        })
+    ));
+
+    {
+        let writer = PgStore::connect(&cfg).unwrap();
+        let ts = "2026-11-28T10:00:00Z";
+        let evs1 = started_and_completed_events_at("pg-hdr-1", "pg-hdr-feat", ts, ts);
+        let evs2 = started_and_completed_events_at("pg-hdr-2", "pg-hdr-feat", ts, ts);
+        writer
+            .import_run_stream("pg-hdr-1", &sample_manifest("pg-hdr-feat"), &evs1)
+            .unwrap();
+        writer
+            .import_run_stream("pg-hdr-2", &sample_manifest("pg-hdr-feat"), &evs2)
+            .unwrap();
+        writer.rebuild_from(&writer).unwrap();
+    }
+    // Equal-timestamp PG runs tie-break deterministically by run_id (Decision 0128 R5).
+    let (_, pg_latest, _, _) =
+        inspect_load(PortTarget::Postgres(&cfg), "latest", "2026-11-28T12:00:00Z").unwrap();
+    assert_eq!(pg_latest, "pg-hdr-2");
+    let err_clock = inspect_load(PortTarget::Postgres(&cfg), "pg-hdr-1", "not-a-clock")
+        .err()
+        .unwrap();
+    assert!(matches!(
+        err_clock.downcast_ref::<PortReadError>(),
+        Some(PortReadError::PostgresStore {
+            source: StoreError::Clock { .. },
+            ..
+        })
+    ));
+    let mut healthy_doc = Report::empty();
+    report_doctor(&mut healthy_doc, PortTarget::Postgres(&cfg));
+    assert!(healthy_doc.healthy);
+    assert!(healthy_doc
+        .render()
+        .contains("opens (postgres, 0 queued, 0 active cooldowns)"));
+
+    server
+        .db
+        .lock()
+        .unwrap()
+        .proj_runs
+        .get_mut("pg-hdr-1")
+        .unwrap()
+        .3 = 1;
+    let mut stale_doc = Report::empty();
+    report_doctor(&mut stale_doc, PortTarget::Postgres(&cfg));
+    assert!(stale_doc.healthy);
+    assert!(stale_doc
+        .render()
+        .contains("projection out of date (1 stale, 0 unindexed"));
+
+    {
+        let writer = PgStore::connect(&cfg).unwrap();
+        writer.rebuild_from(&writer).unwrap();
+    }
+    assert_pg_doctor_coordination_errors(&server, &cfg);
+}
+
+fn assert_pg_doctor_coordination_errors(server: &MockPgServer, cfg: &brokkr_store_pg::PgConfig) {
+    let ro = PgStore::connect_read_only(cfg).unwrap();
+    server.db.lock().unwrap().queue_entries.insert(
+        1,
+        (
+            "{}".into(),
+            0,
+            "bogus-status".into(),
+            None,
+            None,
+            None,
+            "2026-11-28T00:00:00Z".into(),
+        ),
+    );
+    let mut q_err_doc = Report::empty();
+    report_pg_doctor_on(&mut q_err_doc, &ro, &cfg.redacted_url(), &cfg.hint_url());
+    assert!(!q_err_doc.healthy);
+    assert!(q_err_doc.render().contains("MISSING  coordination queue:"));
+    server.db.lock().unwrap().queue_entries.clear();
+
+    server.db.lock().unwrap().cooldowns.insert(
+        1,
+        (
+            "pg-hdr-1".into(),
+            1,
+            "site".into(),
+            "prov".into(),
+            "route".into(),
+            i64::MAX,
+            "rate limited".into(),
+            None,
+            1,
+            0,
+        ),
+    );
+    let mut cd_err_doc = Report::empty();
+    report_pg_doctor_on(&mut cd_err_doc, &ro, &cfg.redacted_url(), &cfg.hint_url());
+    assert!(!cd_err_doc.healthy);
+    assert!(cd_err_doc.render().contains("MISSING  coordination queue:"));
 }

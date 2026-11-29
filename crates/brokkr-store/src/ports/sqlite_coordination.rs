@@ -77,15 +77,6 @@ impl SqliteCoordinationStore {
         })
     }
 
-    /// Inspect an existing SQLite coordination database strictly untouched in
-    /// read-only mode (creating no file, `-wal`, or `-shm`, and performing no
-    /// schema mutation).
-    pub fn inspect_read_only(path: impl AsRef<Path>) -> Result<(), StoreError> {
-        let normalized = normalize_storage_path(path.as_ref())?;
-        read_only_coordination(&normalized, "coordination_inspect", |_, _| Ok(()))
-            .map_err(|err| damage::classified(&normalized, err))
-    }
-
     /// Read active provider cooldowns from an existing SQLite coordination
     /// database strictly untouched in read-only mode.
     pub fn active_cooldowns_read_only(

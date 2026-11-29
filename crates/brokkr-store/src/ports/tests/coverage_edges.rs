@@ -312,7 +312,7 @@ fn read_only_fs_log_and_projection_store_and_export_ndjson() {
     let fresh_idx = tmp.path().join("fresh-index.db");
     drop(rusqlite::Connection::open(&fresh_idx).unwrap());
     assert!(matches!(
-        SqliteProjectionStore::list_runs_read_only(&fresh_idx),
+        SqliteProjectionStore::list_run_headers_read_only(&fresh_idx),
         Err(StoreError::Damaged {
             damage: Damage::NoSchema,
             ..
@@ -325,7 +325,7 @@ fn read_only_fs_log_and_projection_store_and_export_ndjson() {
         crate::ports::sqlite_projection::seed_legacy_v1_schema(&conn, 1);
     }
     assert!(matches!(
-        SqliteProjectionStore::list_runs_read_only(&legacy_idx),
+        SqliteProjectionStore::list_run_headers_read_only(&legacy_idx),
         Err(StoreError::ForeignDatabase { .. })
     ));
 
@@ -336,17 +336,29 @@ fn read_only_fs_log_and_projection_store_and_export_ndjson() {
     }
     let _ = std::fs::remove_file(tmp.path().join("index.db-wal"));
     let _ = std::fs::remove_file(tmp.path().join("index.db-shm"));
-    let listed = SqliteProjectionStore::list_runs_read_only(&idx_path).unwrap();
-    assert_eq!(
-        listed,
-        vec![(
-            "ro-run-1".into(),
-            "ro-feat".into(),
-            "2026-11-28T00:00:00Z".into()
-        )]
-    );
+    let listed = SqliteProjectionStore::list_run_headers_read_only(&idx_path).unwrap();
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].0, "ro-run-1");
+    assert_eq!(listed[0].1.feature, "ro-feat");
+    assert_eq!(listed[0].1.created_at, "2026-11-28T00:00:00Z");
+    assert_eq!(listed[0].1.head_seq, 1);
+    assert!(!listed[0].1.head_hash.is_empty());
     assert!(!tmp.path().join("index.db-wal").exists());
     assert!(!tmp.path().join("index.db-shm").exists());
+
+    // Negative head_seq in projected_runs fails closed with DivergentEventLog.
+    {
+        let conn = rusqlite::Connection::open(&idx_path).unwrap();
+        conn.execute(
+            "UPDATE projected_runs SET head_seq = -1 WHERE run_id = 'ro-run-1'",
+            [],
+        )
+        .unwrap();
+    }
+    assert!(matches!(
+        SqliteProjectionStore::list_run_headers_read_only(&idx_path),
+        Err(StoreError::DivergentEventLog { ref run_id }) if run_id == "ro-run-1"
+    ));
 }
 
 #[test]
@@ -360,7 +372,6 @@ fn read_only_coordination_store_leaves_no_sidecars() {
     let tmp = tempfile::tempdir().unwrap();
     let fresh_q = tmp.path().join("fresh-queue.db");
     drop(rusqlite::Connection::open(&fresh_q).unwrap());
-    SqliteCoordinationStore::inspect_read_only(&fresh_q).unwrap();
     assert!(matches!(
         SqliteCoordinationStore::active_cooldowns_read_only(&fresh_q, "2026-11-28T00:00:00Z"),
         Err(StoreError::Damaged {
@@ -375,7 +386,7 @@ fn read_only_coordination_store_leaves_no_sidecars() {
     let corrupt_q = tmp.path().join("corrupt-queue.db");
     std::fs::write(&corrupt_q, b"not a sqlite file").unwrap();
     assert!(matches!(
-        SqliteCoordinationStore::inspect_read_only(&corrupt_q),
+        SqliteCoordinationStore::active_cooldowns_read_only(&corrupt_q, "2026-11-28T00:00:00Z"),
         Err(StoreError::Damaged {
             damage: Damage::NotADatabase,
             ..
@@ -410,7 +421,6 @@ fn read_only_coordination_store_leaves_no_sidecars() {
     }
     let _ = std::fs::remove_file(tmp.path().join("queue.db-wal"));
     let _ = std::fs::remove_file(tmp.path().join("queue.db-shm"));
-    SqliteCoordinationStore::inspect_read_only(&q_path).unwrap();
     let active =
         SqliteCoordinationStore::active_cooldowns_read_only(&q_path, "2026-11-28T00:10:00Z")
             .unwrap();

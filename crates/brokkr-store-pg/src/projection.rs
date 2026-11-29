@@ -46,6 +46,8 @@ const UPSERT_PROJECTED_RUN_SQL: &str =
          head_hash = EXCLUDED.head_hash";
 const LIST_PROJECTED_RUNS_SQL: &str =
     "SELECT run_id, feature, created_at FROM brokkr_projected_runs";
+const LIST_PROJECTED_HEADERS_SQL: &str =
+    "SELECT run_id, feature, created_at, head_seq, head_hash FROM brokkr_projected_runs";
 const LOCK_PROJECTION_TABLES_SQL: &str =
     "LOCK TABLE brokkr_projected_runs, brokkr_projected_events IN EXCLUSIVE MODE";
 const DELETE_PROJECTED_EVENTS_SQL: &str = "DELETE FROM brokkr_projected_events";
@@ -111,6 +113,48 @@ pub(crate) fn list_runs(
         .into_iter()
         .map(|(created_at, run_id, feature)| (run_id, feature, created_at))
         .collect())
+}
+
+/// List projected run headers (`feature`, `created_at`, `head_seq`,
+/// `head_hash`) in deterministic `(created_at, run_id)` UTF-8 byte order.
+pub(crate) fn list_run_headers(
+    client: &mut PgClient,
+) -> Result<Vec<(String, StoredProjectionRun)>, StoreError> {
+    let res = client
+        .query(LIST_PROJECTED_HEADERS_SQL, &[])
+        .map_err(PgError::into_store_error)?;
+    let mut rows = Vec::with_capacity(res.rows.len());
+    for row in &res.rows {
+        let run_id = row
+            .get_str(0)
+            .map_err(PgError::into_store_error)?
+            .to_string();
+        let feature = decode_pg_text(row.get_str(1).map_err(PgError::into_store_error)?)
+            .map_err(PgError::into_store_error)?;
+        let created_at = decode_pg_text(row.get_str(2).map_err(PgError::into_store_error)?)
+            .map_err(PgError::into_store_error)?;
+        let raw_seq = row.get_i64(3).map_err(PgError::into_store_error)?;
+        let head_seq = u64::try_from(raw_seq).map_err(|_| divergent(&run_id))?;
+        let head_hash = row
+            .get_str(4)
+            .map_err(PgError::into_store_error)?
+            .to_string();
+        rows.push((
+            run_id,
+            StoredProjectionRun {
+                feature,
+                created_at,
+                head_seq,
+                head_hash,
+            },
+        ));
+    }
+    rows.sort_by(|a, b| {
+        a.1.created_at
+            .cmp(&b.1.created_at)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    Ok(rows)
 }
 
 pub(crate) fn rebuild_from(client: &mut PgClient, log: &dyn EventLog) -> Result<u64, StoreError> {

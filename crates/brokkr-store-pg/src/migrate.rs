@@ -1,5 +1,5 @@
 //! Single-transaction PostgreSQL migration into an empty database
-//! (decision 0128 ruling 5, #1455).
+//! (decision 0129 amending decision 0128 ruling 5, #1455).
 
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventEnvelope;
@@ -9,7 +9,7 @@ use serde_json::Value;
 
 use crate::error::PgError;
 use crate::wire::PgClient;
-use crate::{coordination, event_log, projection};
+use crate::{coordination, event_log, projection, schema};
 
 /// Fixed 64-bit PostgreSQL transaction advisory lock key (`"brokmigr"`)
 /// serializing concurrent empty-database migrations.
@@ -86,26 +86,35 @@ pub(crate) fn migrate_empty_database<E>(
     runs: &[PgMigrationRun<'_>],
     verify: impl FnOnce(&mut PgMigrationView<'_>) -> Result<(), E>,
 ) -> Result<Result<bool, E>, StoreError> {
+    let mut verify = Some(verify);
     let mut verify_err = None;
-    match client.in_transaction(
+    let outcome = run_migration_tx(client, runs, &mut |view| {
+        verify_err = verify.take().expect("migration verify runs at most once")(view).err();
+        verify_err.is_none()
+    })?;
+    Ok(verify_err.map_or(Ok(outcome), Err))
+}
+
+fn run_migration_tx(
+    client: &mut PgClient,
+    runs: &[PgMigrationRun<'_>],
+    verify: &mut dyn FnMut(&mut PgMigrationView<'_>) -> bool,
+) -> Result<bool, StoreError> {
+    match client.in_read_committed_transaction(
         |tx| {
             if !prepare_and_import_tx(tx, runs).map_err(TxAbort::Store)? {
                 return Err(TxAbort::NotEmpty);
             }
             let mut view = PgMigrationView { tx };
-            if let Err(err) = verify(&mut view) {
-                verify_err = Some(err);
+            if !verify(&mut view) {
                 return Err(TxAbort::VerifyFailed);
             }
             Ok(())
         },
         pg_abort,
     ) {
-        Ok(()) => Ok(Ok(true)),
-        Err(TxAbort::NotEmpty) => Ok(Ok(false)),
-        Err(TxAbort::VerifyFailed) => Ok(Err(
-            verify_err.expect("VerifyFailed always records verify_err")
-        )),
+        Ok(()) => Ok(true),
+        Err(TxAbort::NotEmpty | TxAbort::VerifyFailed) => Ok(false),
         Err(TxAbort::Store(err)) => Err(err),
     }
 }
@@ -117,6 +126,7 @@ fn prepare_and_import_tx(
     let lock_key = MIGRATE_LOCK_KEY.to_string();
     tx.query(ACQUIRE_MIGRATE_LOCK_SQL, &[Some(&lock_key)])
         .map_err(PgError::into_store_error)?;
+    schema::init_all_schemas_tx(tx).map_err(PgError::into_store_error)?;
     tx.query(LOCK_ALL_TABLES_SQL, &[])
         .map_err(PgError::into_store_error)?;
     if !target_is_empty(tx)? {

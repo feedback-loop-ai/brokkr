@@ -156,6 +156,7 @@ pub brokkr_store::ports::ManifestRefusal::NotAnObject
 pub struct brokkr_store::ports::FsEventLog
 impl brokkr_store::ports::FsEventLog
 pub fn brokkr_store::ports::FsEventLog::create_run_with_metadata(&self, &str, &serde_json::value::Value, &brokkr_store::ports::RunMetadata) -> core::result::Result<(), brokkr_store::StoreError>
+pub fn brokkr_store::ports::FsEventLog::list_run_dirs(&self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::open(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<Self, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::open_read_only(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<Self, brokkr_store::StoreError>
 pub fn brokkr_store::ports::FsEventLog::root(&self) -> &std::path::Path
@@ -198,7 +199,6 @@ pub struct brokkr_store::ports::SqliteCoordinationStore
 impl brokkr_store::ports::SqliteCoordinationStore
 pub fn brokkr_store::ports::SqliteCoordinationStore::active_cooldowns_read_only(impl core::convert::AsRef<std::path::Path>, &str) -> core::result::Result<alloc::vec::Vec<brokkr_store::Cooldown>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::apply_cooldowns(&self, &str, &[brokkr_core::envelope::EventEnvelope]) -> core::result::Result<u64, brokkr_store::StoreError>
-pub fn brokkr_store::ports::SqliteCoordinationStore::inspect_read_only(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::open(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<Self, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteCoordinationStore::path(&self) -> &std::path::Path
 pub fn brokkr_store::ports::SqliteCoordinationStore::sync_cooldowns_from(&self, &dyn brokkr_store::ports::EventLog) -> core::result::Result<u64, brokkr_store::StoreError>
@@ -229,7 +229,7 @@ pub fn brokkr_store::ports::SqlitePorts<'_>::rebuild_from(&self, &dyn brokkr_sto
 pub struct brokkr_store::ports::SqliteProjectionStore
 impl brokkr_store::ports::SqliteProjectionStore
 pub fn brokkr_store::ports::SqliteProjectionStore::inspect_read_only(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<(), brokkr_store::StoreError>
-pub fn brokkr_store::ports::SqliteProjectionStore::list_runs_read_only(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, alloc::string::String, alloc::string::String)>, brokkr_store::StoreError>
+pub fn brokkr_store::ports::SqliteProjectionStore::list_run_headers_read_only(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, brokkr_store::ports::projection_ops::StoredProjectionRun)>, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteProjectionStore::open(impl core::convert::AsRef<std::path::Path>) -> core::result::Result<Self, brokkr_store::StoreError>
 pub fn brokkr_store::ports::SqliteProjectionStore::path(&self) -> &std::path::Path
 pub fn brokkr_store::ports::SqliteProjectionStore::resolve_listing<'a>(&'a [brokkr_core::envelope::EventEnvelope], core::option::Option<&'a serde_json::value::Value>, core::option::Option<&'a brokkr_store::ports::RunMetadata>) -> (&'a str, &'a str)

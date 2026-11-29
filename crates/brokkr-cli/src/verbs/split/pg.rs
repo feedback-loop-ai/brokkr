@@ -1,5 +1,5 @@
-//! PostgreSQL `journal migrate` and `journal reindex` handlers (decision 0128
-//! ruling 5, #1455 Slice 1).
+//! PostgreSQL `journal migrate` and `journal reindex` handlers (decision 0129
+//! amending decision 0128 ruling 5, #1455 Slice 1).
 
 use std::path::{Path, PathBuf};
 
@@ -9,7 +9,7 @@ use brokkr_store::ports::{
     ProjectionStore, RunMetadata, SqlitePorts, SqliteProjectionStore,
 };
 use brokkr_store::Store;
-use brokkr_store_pg::{PgConfig, PgMigrationRun, PgMigrationView, PgStore};
+use brokkr_store_pg::{PgClient, PgConfig, PgMigrationRun, PgMigrationView, PgStore};
 use serde::Serialize;
 
 use super::{verify_listing_parity, verify_projection_counts, ParityKind, SplitError};
@@ -92,15 +92,21 @@ pub(super) fn parse_migrate_dest_env(raw: &str) -> Result<MigrateDest, SplitErro
 }
 
 /// Migrate all runs from monolithic SQLite or local split `fs:<dir>` into an
-/// empty target PostgreSQL database inside a single atomic transaction with
-/// full manifest, stream, canonical NDJSON, persisted projected event count,
-/// and listing parity verification.
+/// empty target PostgreSQL database inside a single `READ COMMITTED` atomic
+/// transaction (decision 0129): connects via raw `PgClient::connect` with no
+/// upfront schema DDL, initializes schemas and verifies emptiness + full
+/// manifest, stream, canonical NDJSON, persisted projected event count, and
+/// listing parity before committing.
 pub(super) fn migrate_to_postgres(
     source: &MigrateSource,
     cfg: &PgConfig,
 ) -> Result<PgMigrateReport, SplitError> {
     let (from_label, runs) = collect_source_runs(source)?;
-    let (pg, redacted) = connect_pg(cfg)?;
+    let redacted = cfg.redacted_url();
+    let mut client = PgClient::connect(cfg).map_err(|source| SplitError::Postgres {
+        target: redacted.clone(),
+        source,
+    })?;
     let total_events: u64 = runs.iter().map(|r| r.events.len() as u64).sum();
     let migration_runs: Vec<PgMigrationRun<'_>> = runs
         .iter()
@@ -111,7 +117,7 @@ pub(super) fn migrate_to_postgres(
             events: &run.events,
         })
         .collect();
-    let migrated = pg.migrate_empty_database(&migration_runs, |view| {
+    let migrated = PgStore::migrate_empty_database(&mut client, &migration_runs, |view| {
         verify_pg_parity_tx(view, &runs, total_events)
     })??;
     if !migrated {

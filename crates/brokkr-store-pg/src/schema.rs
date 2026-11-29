@@ -163,7 +163,6 @@ pub(crate) enum SchemaKind {
 }
 
 impl SchemaKind {
-    #[cfg(any(test, feature = "test-support"))]
     pub(crate) const ALL: [Self; 3] = [Self::EventLog, Self::Projection, Self::Coordination];
 
     fn component(self) -> &'static str {
@@ -355,29 +354,35 @@ const COORDINATION_TABLES: &[TableSpec] = &[
 ];
 
 pub(crate) fn init_schema(client: &mut PgClient, kind: SchemaKind) -> Result<(), PgError> {
-    client.in_transaction(
-        |tx| {
-            let lock_key = SCHEMA_INIT_LOCK_KEY.to_string();
-            tx.query(ACQUIRE_SCHEMA_LOCK_SQL, &[Some(lock_key.as_str())])?;
-            tx.query(&SCHEMA_META_TABLE.create_table_sql(), &[])?;
-            let tables = kind.tables();
-            for table in tables {
-                tx.query(&table.create_table_sql(), &[])?;
-            }
-            for table in tables {
-                verify_table_columns(tx, table)?;
-                verify_table_checks(tx, table)?;
-            }
-            for table in tables {
-                for index_sql in table.indexes {
-                    tx.query(index_sql, &[])?;
-                }
-            }
-            drop_legacy_indexes(tx, kind.legacy_indexes())?;
-            verify_schema_version(tx, kind.component())
-        },
-        |err| err,
-    )
+    client.in_transaction(|tx| init_schema_tx(tx, kind), |err| err)
+}
+
+pub(crate) fn init_all_schemas_tx(tx: &mut PgClient) -> Result<(), PgError> {
+    for kind in SchemaKind::ALL {
+        init_schema_tx(tx, kind)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn init_schema_tx(tx: &mut PgClient, kind: SchemaKind) -> Result<(), PgError> {
+    let lock_key = SCHEMA_INIT_LOCK_KEY.to_string();
+    tx.query(ACQUIRE_SCHEMA_LOCK_SQL, &[Some(lock_key.as_str())])?;
+    tx.query(&SCHEMA_META_TABLE.create_table_sql(), &[])?;
+    let tables = kind.tables();
+    for table in tables {
+        tx.query(&table.create_table_sql(), &[])?;
+    }
+    for table in tables {
+        verify_table_columns(tx, table)?;
+        verify_table_checks(tx, table)?;
+    }
+    for table in tables {
+        for index_sql in table.indexes {
+            tx.query(index_sql, &[])?;
+        }
+    }
+    drop_legacy_indexes(tx, kind.legacy_indexes())?;
+    verify_schema_version(tx, kind.component())
 }
 
 /// Verify that `kind`'s PostgreSQL tables, constraints, and schema version
