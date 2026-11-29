@@ -1468,10 +1468,35 @@ fn a_round_whose_wait_found_no_declaration_is_not_written() {
 /// The re-read after the probes and before the retry refuses by the store's
 /// words when the table is lost while the probe runs: no retry follows
 /// (finding 2).
+/// Drop `provider_cooldowns` once `marker` exists and the answered probe's
+/// hold+answer transaction has ended its hold, so the failure lands on the
+/// post-probe aggregate re-read rather than `answer_probe_hold`.
+pub(super) fn clock_dropping_table_after_answer(
+    now: &Arc<Mutex<OffsetDateTime>>,
+    marker: &Path,
+    db: PathBuf,
+) -> Clock {
+    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    clock_on_marker(now, marker, false, move || {
+        if !dropped.load(std::sync::atomic::Ordering::SeqCst)
+            && super::held_route::unended_holds(&db) == 0
+        {
+            dropped.store(true, std::sync::atomic::Ordering::SeqCst);
+            alter_journal(&db, "DROP TABLE provider_cooldowns");
+        }
+    })
+}
+
 #[test]
 fn a_store_refusal_at_the_post_probe_re_read_parks_by_name() {
     own_engine!();
-    let (dir, mut engine) = engine_losing_the_table_on_probe(Probed::Answer);
+    let (dir, mut engine, now) = seated!(&["refuse", "succeed"], Probed::Answer, None, 2);
+    engine.cooldown.host = Some(host(dir.path(), 30, 1000));
+    engine.cooldown.clock = clock_dropping_table_after_answer(
+        &now,
+        &dir.path().join("work.done"),
+        dir.path().join("forge.db"),
+    );
     let (reason, _) = drove_one(dir.path(), &mut engine, &["attempt:refuse", "probe"]);
     assert!(
         reason.contains("the cool-down aggregate for claude/first cannot be read"),

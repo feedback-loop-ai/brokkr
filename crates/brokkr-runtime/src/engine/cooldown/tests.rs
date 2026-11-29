@@ -1435,6 +1435,7 @@ mod held_wait;
 mod lease;
 mod probe_driver;
 mod probe_rounds;
+mod probe_rows;
 mod sequence;
 mod support;
 

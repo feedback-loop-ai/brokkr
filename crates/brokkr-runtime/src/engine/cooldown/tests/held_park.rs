@@ -20,8 +20,10 @@ fn a_probe_parked_with_its_tree_unsettled_keeps_its_hold_until_settlement() {
     let run = engine.run_id.clone();
     let hold = brokkr_store::ProbeHold {
         run_id: &run,
+        effect_id: "effect",
         attempt_id: "parked",
         site: "",
+        rounds: 1,
         provider: "claude",
         route: "first",
         deadline: probe_at,

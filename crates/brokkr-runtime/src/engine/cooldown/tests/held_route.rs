@@ -486,6 +486,15 @@ fn an_answers_hold_end_the_table_does_not_write_parks_and_the_hold_stands() {
         ) && reason.contains("standing through its end"),
         "{reason}"
     );
+    let answers: i64 = rusqlite::Connection::open(engine.store.path())
+        .unwrap()
+        .query_row(
+            "SELECT COUNT(*) FROM provider_lift_probes WHERE kind = 'answer'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(answers, 0, "an unended hold rolled back its answer row");
     held_until_settled(&engine, &gates, probe_at);
 }
 
@@ -525,8 +534,10 @@ fn a_hold_the_table_does_not_write_parks_before_any_probe_and_ends_no_other() {
     let run_id = engine.run_id.clone();
     let other = brokkr_store::ProbeHold {
         run_id: &run_id,
+        effect_id: "eff-1",
         attempt_id: "other",
         site: "",
+        rounds: 1,
         provider: "codex",
         route: "second",
         deadline: probe_at + time::Duration::hours(1),

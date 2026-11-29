@@ -101,14 +101,11 @@ fn a_panels_second_member_parks_when_its_probe_read_loses_the_aggregate() {
         2,
     );
     let (mut engine, now) = with_clock(plain);
-    let db = dir.path().join("forge.db");
-    engine.cooldown.clock =
-        super::probe_rounds::clock_on_marker(&now, &dir.path().join("a.done"), true, move || {
-            rusqlite::Connection::open(&db)
-                .unwrap()
-                .execute_batch("DROP TABLE provider_cooldowns")
-                .unwrap();
-        });
+    engine.cooldown.clock = super::probe_rounds::clock_dropping_table_after_answer(
+        &now,
+        &dir.path().join("a.done"),
+        dir.path().join("forge.db"),
+    );
     engine.drive().unwrap();
     let logged = std::fs::read_to_string(dir.path().join("all.log")).unwrap_or_default();
     assert!(
