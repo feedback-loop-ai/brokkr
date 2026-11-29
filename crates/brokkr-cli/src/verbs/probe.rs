@@ -120,10 +120,10 @@ fn read_places(
     let layout = crate::folder::Layout::discover(workspace)?;
     layout.refuse_old()?;
     let secrets_file = match secrets_file {
-        Some(file) => places::resolve_secrets_store(Some(file), PathBuf::new(), None).path,
+        Some(file) => places::resolve_secrets_store(Some(file), PathBuf::new(), None)?.path,
         None => {
             let workspace = layout.state_file(false, places::SECRETS)?;
-            places::resolve_secrets_store_here(None, workspace).path
+            places::resolve_secrets_store_here(None, workspace)?.path
         }
     };
     Ok((layout.adapters(adapters_dir), secrets_file))

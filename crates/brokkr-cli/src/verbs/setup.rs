@@ -334,8 +334,8 @@ fn resolve_secrets_target(
         });
     }
     Ok(match flag {
-        Some(path) => resolve_secrets_store(Some(path), PathBuf::new(), None),
-        None => resolve_secrets_store_here(None, layout.state_file(false, SECRETS)?),
+        Some(path) => resolve_secrets_store(Some(path), PathBuf::new(), None)?,
+        None => resolve_secrets_store_here(None, layout.state_file(false, SECRETS)?)?,
     })
 }
 

@@ -504,3 +504,41 @@ fn legacy_continuation_without_pin_refuses_on_host_and_continues_on_workspace() 
     let resumed = resume_with_host(h.launch_request(None), &run_id, Some(host)).unwrap();
     assert_eq!(resumed.secrets_store_path(), ws.canonicalize().unwrap());
 }
+
+/// #1461 H3: a workspace store under a mode-000 parent refuses at launch with
+/// `SecretsStoreError::Probe` (`PermissionDenied`) and never binds the host
+/// store.
+#[test]
+fn unreadable_workspace_parent_refuses_at_launch_and_never_binds_host() {
+    let h = Harness::new(&["API_KEY"]);
+    let host = h.host_store();
+    write_store(&host, "API_KEY", FAKE_VALUE);
+    let ws = h.workspace_store();
+    write_store(&ws, "API_KEY", FAKE_VALUE);
+    let ws_parent = ws.parent().unwrap();
+    std::fs::set_permissions(ws_parent, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let result = start_with_host(
+        h.launch_request(None),
+        NewRun {
+            feature: "eacces-ws".into(),
+            ..Default::default()
+        },
+        &mut |_| {},
+        Some(host),
+    );
+    std::fs::set_permissions(ws_parent, std::fs::Permissions::from_mode(0o700)).unwrap();
+
+    let err = match result {
+        Err(err) => err,
+        Ok(_) => panic!("mode-000 workspace store parent must refuse rather than bind host"),
+    };
+    assert!(
+        matches!(
+            &err,
+            LaunchError::SecretsStore(crate::places::SecretsStoreError::Probe { path, kind, .. })
+                if *path == ws && *kind == std::io::ErrorKind::PermissionDenied
+        ),
+        "unexpected error: {err:?}"
+    );
+}

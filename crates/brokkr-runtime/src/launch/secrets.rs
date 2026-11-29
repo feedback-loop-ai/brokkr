@@ -44,15 +44,15 @@ pub(super) fn resolve_launch_store(
     request: &LaunchRequest,
     state: Option<&Path>,
     host: Option<PathBuf>,
-) -> (SecretsStore, PathBuf) {
+) -> Result<(SecretsStore, PathBuf), LaunchError> {
     let operated = request
         .repo
         .clone()
         .unwrap_or_else(|| std::env::current_dir().expect("cwd"));
     let workdir = std::path::absolute(&operated).unwrap_or(operated);
     let workspace = run_local(state, &workdir).join(SECRETS);
-    let chosen = resolve_secrets_store(request.secrets.clone(), workspace.clone(), host);
-    (chosen, workspace)
+    let chosen = resolve_secrets_store(request.secrets.clone(), workspace.clone(), host)?;
+    Ok((chosen, workspace))
 }
 
 /// Resolve the launch store ONCE to its canonical kept place (#1461 H1).
@@ -61,7 +61,7 @@ pub(super) fn resolve_kept_launch_store(
     state: Option<&Path>,
     host: Option<PathBuf>,
 ) -> Result<ResolvedLaunchStore, LaunchError> {
-    let (chosen, workspace) = resolve_launch_store(request, state, host);
+    let (chosen, workspace) = resolve_launch_store(request, state, host)?;
     let kept = kept_store_place(&chosen)?;
     Ok(ResolvedLaunchStore {
         chosen,

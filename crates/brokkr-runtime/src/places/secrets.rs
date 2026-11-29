@@ -30,6 +30,26 @@ pub enum SecretsStoreError {
         #[source]
         source: std::io::Error,
     },
+    /// Probing whether a candidate secrets store exists failed (#1461 H3).
+    #[error(
+        "secrets store '{}' cannot be inspected: {source}",
+        path.display()
+    )]
+    Probe {
+        path: PathBuf,
+        kind: std::io::ErrorKind,
+        #[source]
+        source: std::io::Error,
+    },
+    /// A candidate secrets store path exists but is not a regular file (#1461 H3).
+    #[error(
+        "secrets store '{}' is a {file_type}, not a regular file",
+        path.display()
+    )]
+    NotRegularFile {
+        path: PathBuf,
+        file_type: &'static str,
+    },
 }
 
 /// Why the secrets store a run or verb uses was chosen (decision 0012
@@ -97,44 +117,115 @@ pub fn host_secrets_here() -> Result<PathBuf, crate::admission::HostError> {
 /// `--secrets-file`, else `workspace` if that file exists, else `host` if that
 /// file exists, else `workspace` as today's default spelling. There is no
 /// per-name fallthrough between stores.
+///
+/// Existence is decided fail-closed (#1461 H3): `NotFound` means absent; any
+/// other probe error (such as `EACCES` or `ELOOP`), a dangling symlink, or a
+/// non-regular entry (such as a directory or FIFO) refuses rather than falling
+/// through to another store.
 pub fn resolve_secrets_store(
     flag: Option<PathBuf>,
     workspace: PathBuf,
     host: Option<PathBuf>,
-) -> SecretsStore {
+) -> Result<SecretsStore, SecretsStoreError> {
     if let Some(path) = flag {
-        return SecretsStore {
+        return Ok(SecretsStore {
             path,
             source: SecretsStoreSource::Flag,
-        };
+        });
     }
-    if workspace.is_file() {
-        return SecretsStore {
+    if probe_store_candidate(&workspace)? {
+        return Ok(SecretsStore {
             path: workspace,
             source: SecretsStoreSource::Workspace,
-        };
+        });
     }
-    if let Some(path) = host.filter(|candidate| candidate.is_file()) {
-        return SecretsStore {
-            path,
-            source: SecretsStoreSource::Host,
-        };
+    if let Some(path) = host {
+        if probe_store_candidate(&path)? {
+            return Ok(SecretsStore {
+                path,
+                source: SecretsStoreSource::Host,
+            });
+        }
     }
-    SecretsStore {
+    Ok(SecretsStore {
         path: workspace,
         source: SecretsStoreSource::Default,
-    }
+    })
 }
 
 /// [`resolve_secrets_store`] using this process's host store placement
 /// ([`host_secrets_here`]).
-pub fn resolve_secrets_store_here(flag: Option<PathBuf>, workspace: PathBuf) -> SecretsStore {
+pub fn resolve_secrets_store_here(
+    flag: Option<PathBuf>,
+    workspace: PathBuf,
+) -> Result<SecretsStore, SecretsStoreError> {
     let host = if flag.is_some() {
         None
     } else {
         host_secrets_here().ok()
     };
     resolve_secrets_store(flag, workspace, host)
+}
+
+/// Decide fail-closed whether candidate store `path` exists as a regular file
+/// (following symlinks to a regular file) (#1461 H3).
+fn probe_store_candidate(path: &Path) -> Result<bool, SecretsStoreError> {
+    let meta = match std::fs::symlink_metadata(path) {
+        Ok(meta) => meta,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(source) => {
+            return Err(SecretsStoreError::Probe {
+                path: path.to_path_buf(),
+                kind: source.kind(),
+                source,
+            });
+        }
+    };
+    let effective = if meta.file_type().is_symlink() {
+        let target = std::fs::read_link(path).unwrap_or_default();
+        match std::fs::metadata(path) {
+            Ok(target_meta) => target_meta,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                return Err(SecretsStoreError::DanglingLink {
+                    link: path.to_path_buf(),
+                    target,
+                });
+            }
+            Err(source) => {
+                return Err(SecretsStoreError::Probe {
+                    path: path.to_path_buf(),
+                    kind: source.kind(),
+                    source,
+                });
+            }
+        }
+    } else {
+        meta
+    };
+    if !effective.file_type().is_file() {
+        return Err(SecretsStoreError::NotRegularFile {
+            path: path.to_path_buf(),
+            file_type: file_type_label(effective.file_type()),
+        });
+    }
+    Ok(true)
+}
+
+fn file_type_label(file_type: std::fs::FileType) -> &'static str {
+    use std::os::unix::fs::FileTypeExt;
+    if file_type.is_dir() {
+        "directory"
+    } else if file_type.is_fifo() {
+        "FIFO"
+    } else if file_type.is_socket() {
+        "socket"
+    } else if file_type.is_char_device() {
+        "character device"
+    } else if file_type.is_block_device() {
+        "block device"
+    } else {
+        "non-regular file"
+    }
 }
 
 /// Resolve `store` ONCE to its canonical kept place (#1461 H1; U8h rulings 17

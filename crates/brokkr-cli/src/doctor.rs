@@ -797,10 +797,10 @@ fn doctor_in(
         });
         folder::Inspected::Given(dir.to_path_buf(), compiled)
     });
-    let secrets_store = brokkr_runtime::places::SecretsStore {
+    let secrets_store = Ok(brokkr_runtime::places::SecretsStore {
         path: secrets_store.to_path_buf(),
         source: brokkr_runtime::places::SecretsStoreSource::Flag,
-    };
+    });
     doctor_observed(
         &inspected,
         Paths {
