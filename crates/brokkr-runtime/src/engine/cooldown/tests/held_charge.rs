@@ -264,13 +264,7 @@ fn an_episode_unreadable_at_the_waits_end_parks_by_name() {
     let now = Arc::new(Mutex::new(base()));
     let journal = engine.store.path().to_path_buf();
     engine.cooldown.clock = clock_acting(&now, Acting::AfterFirstSlice, move || {
-        rusqlite::Connection::open(&journal)
-            .unwrap()
-            .execute_batch(
-                "DROP TRIGGER provider_cooldowns_append_only_update;
-                 UPDATE provider_cooldowns SET recorded_at = -9223372036854775808;",
-            )
-            .unwrap();
+        super::probe_rounds::corrupt_cooldown_recorded_at(&journal);
     });
     engine.drive().unwrap();
     let reason = park_reason(&engine);

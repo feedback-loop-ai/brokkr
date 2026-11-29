@@ -15,7 +15,8 @@ use rusqlite::{params, Connection, OptionalExtension};
 use time::OffsetDateTime;
 
 use super::{aggregate, time_of, Cooldown, LAST_SECOND};
-use crate::queue::storage::{cool_downs_held, cool_downs_writable};
+use crate::queue::judged::Backend;
+use crate::queue::storage::{cool_downs_stored, cool_downs_writable, Stored};
 use crate::queue::{QueueRefusal, UnsettledHold, UnwrittenHold};
 use crate::{chain, patiently, CooldownAppend, Landed, Store, StoreError};
 
@@ -115,9 +116,6 @@ pub(super) const STANDING: &str = concat!(
 /// [`standing_hold`] selects, whatever the time, and no other. A queue that
 /// holds no version 7 table holds no hold.
 pub(super) fn standing(conn: &Connection) -> Result<Vec<Cooldown>, StoreError> {
-    if !cool_downs_writable(conn)? {
-        return Ok(Vec::new());
-    }
     let mut statement = conn.prepare(STANDING)?;
     let raw = statement.query_map([], |row| {
         Ok(HoldRow {
@@ -226,7 +224,16 @@ impl Store {
             // it, so no second hold is written, and no reader can admit
             // between the read and the insert (fix round 0106b1r13, H2).
             let at = now.unix_timestamp();
-            if aggregate(&tx, hold.provider, hold.route, at)?.is_some() {
+            if aggregate(
+                &tx,
+                hold.provider,
+                hold.route,
+                at,
+                Stored::V8,
+                Backend::JOURNAL,
+            )?
+            .is_some()
+            {
                 return Err(QueueRefusal::ProbeHoldContended(Box::new(unwritten())).into());
             }
             // The hold's id is the row this INSERT returns, never the
@@ -276,11 +283,11 @@ impl Store {
     ) -> Result<Landed, StoreError> {
         let at = now.unix_timestamp();
         let clear = |tx: &Connection| {
-            if !cool_downs_held(tx)? {
+            let Some(stored) = cool_downs_stored(tx)? else {
                 return Ok(());
-            }
+            };
             for (provider, route) in routes {
-                if aggregate(tx, provider, route, at)?.is_some() {
+                if aggregate(tx, provider, route, at, stored, Backend::JOURNAL)?.is_some() {
                     let held = UnwrittenHold {
                         run_id: event.run_id.to_string(),
                         provider: provider.to_string(),

@@ -465,6 +465,7 @@ fn queue_refusal(refusal: QueueRefusal) -> Queue {
         | QueueRefusal::Unmeasured { .. }
         | QueueRefusal::TableLost { .. }
         | QueueRefusal::CooldownTime { .. }
+        | QueueRefusal::CooldownRow { .. }
         | QueueRefusal::CooldownDuplicate(_)
         | QueueRefusal::CooldownRoundEvent { .. }
         | QueueRefusal::CooldownRoundWait { .. }
@@ -478,6 +479,28 @@ fn queue_refusal(refusal: QueueRefusal) -> Queue {
         | QueueRefusal::StartHeld(_)
         | QueueRefusal::ProbeHoldUnsettled(_)
         | QueueRefusal::ProbeHoldUnended(_)
+        | QueueRefusal::LiftUnstorable
+        | QueueRefusal::ProbeAlreadyStarted(_)
+        | QueueRefusal::LiftAlreadyConsumed { .. }
+        | QueueRefusal::LiftGrantMismatch(_)
+        | QueueRefusal::ProbeNotAStart { .. }
+        | QueueRefusal::ProbeAlreadyAnswered { .. }
+        | QueueRefusal::LiftTime { .. }
+        | QueueRefusal::LiftRow { .. }
+        | QueueRefusal::LiftProbeTime { .. }
+        | QueueRefusal::LiftProbeSnapshot { .. }
+        | QueueRefusal::LiftProbeRow { .. }
+        | QueueRefusal::LiftProbeAnswerOrder { .. }
+        | QueueRefusal::LiftProbeGrant { .. }
+        | QueueRefusal::LiftAppendUnfenced { .. }
+        | QueueRefusal::LiftGrantRunMismatch(_)
+        | QueueRefusal::LiftProbeStartDuplicate(_)
+        | QueueRefusal::LiftProbeConsumedDuplicate { .. }
+        | QueueRefusal::LiftProbeAnswerDuplicate { .. }
+        | QueueRefusal::LiftTokenDuplicate { .. }
+        | QueueRefusal::LiftGrantDuplicate { .. }
+        | QueueRefusal::TableSchema(_)
+        | QueueRefusal::TableConstraint(_)
         | QueueRefusal::Launching(_)
         | QueueRefusal::InFlight(_)
         | QueueRefusal::Unseen(_)

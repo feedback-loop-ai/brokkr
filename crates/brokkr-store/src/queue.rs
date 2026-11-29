@@ -33,14 +33,19 @@ mod cooldown;
 mod driven;
 mod entry;
 mod holder;
+mod judged;
+use judged::Backend;
+mod lift;
 mod refusal;
+mod schema_refusal;
 pub(crate) mod storage;
 
 pub use beside::Seen;
 use beside::{beside_once, Beside};
 pub use claim::{claim_stands, Claim, ClaimFacts, Claiming, Disposal, Generation, StartRefusal};
+use cooldown::in_force;
 pub(crate) use cooldown::{
-    active_in_force as cooldowns_in_force_conn, insert as insert_cooldowns,
+    active_in_force as cooldowns_in_force_coordination, insert as insert_cooldowns,
     insert_idempotent as insert_cooldowns_idempotent, time_of as cooldown_time_of,
     until_second as cooldown_until_second,
 };
@@ -52,8 +57,13 @@ pub use cooldown::{
 use entry::UnknownWord;
 use entry::{read_word, Standing};
 pub use entry::{EntryState, Latch, NewEntry, NotAWait, QueueCommand, WaitOn};
+pub use lift::{
+    LiftGrant, LiftId, NewLiftGrant, ProbeAnswerId, ProbeStart, ProbeStartId, StartedProbe,
+};
 pub use refusal::{
-    CooldownDuplicate, CooldownRoundMismatch, QueueRefusal, UnsettledHold, UnwrittenHold,
+    CooldownDuplicate, CooldownRoundMismatch, ForeignKeyParent, LiftGrantRun, LiftGrantTarget,
+    NotNullColumn, QueueRefusal, QueueSchemaDrift, SchemaCheck, SchemaDriftKind, SchemaObjectKind,
+    StartedProbeKey, TableConstraint, TableConstraintViolation, UnsettledHold, UnwrittenHold,
     UnwrittenRow,
 };
 pub(crate) use storage::{
@@ -458,9 +468,13 @@ fn entries(
     between: &mut dyn FnMut(),
 ) -> Result<Vec<QueueEntry>, StoreError> {
     let (payload, pin, latched) = match stored {
-        Stored::V2 | Stored::V3 | Stored::V4 | Stored::V5 | Stored::V6 | Stored::V7 => {
-            (PINNED_PAYLOAD, PINNED_SEQ, true)
-        }
+        Stored::V2
+        | Stored::V3
+        | Stored::V4
+        | Stored::V5
+        | Stored::V6
+        | Stored::V7
+        | Stored::V8 => (PINNED_PAYLOAD, PINNED_SEQ, true),
         Stored::V1 => ("payload", "NULL", false),
     };
     let mut entries = conn.prepare(&format!(

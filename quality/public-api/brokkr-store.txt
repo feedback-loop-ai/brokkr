@@ -362,6 +362,13 @@ pub brokkr_store::EntryState::Queued
 impl brokkr_store::EntryState
 pub fn brokkr_store::EntryState::run(&self) -> core::option::Option<&str>
 pub fn brokkr_store::EntryState::word(&self) -> &'static str
+pub enum brokkr_store::ForeignKeyParent
+pub brokkr_store::ForeignKeyParent::Events
+pub brokkr_store::ForeignKeyParent::ProviderLiftProbes
+pub brokkr_store::ForeignKeyParent::ProviderLifts
+pub brokkr_store::ForeignKeyParent::Runs
+impl core::fmt::Display for brokkr_store::ForeignKeyParent
+pub fn brokkr_store::ForeignKeyParent::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub enum brokkr_store::ImportError
 pub brokkr_store::ImportError::Collision(alloc::string::String)
 pub brokkr_store::ImportError::Redacted(alloc::string::String)
@@ -379,6 +386,23 @@ pub brokkr_store::ManifestRefusal::BundleNameNotString
 pub brokkr_store::ManifestRefusal::EngineNotString
 pub brokkr_store::ManifestRefusal::FeatureNotString
 pub brokkr_store::ManifestRefusal::NotAnObject
+pub enum brokkr_store::NotNullColumn
+pub brokkr_store::NotNullColumn::CommandId
+pub brokkr_store::NotNullColumn::EffectId
+pub brokkr_store::NotNullColumn::EventSeq
+pub brokkr_store::NotNullColumn::Kind
+pub brokkr_store::NotNullColumn::Operator
+pub brokkr_store::NotNullColumn::Probe
+pub brokkr_store::NotNullColumn::Provider
+pub brokkr_store::NotNullColumn::Reason
+pub brokkr_store::NotNullColumn::RecordedAt
+pub brokkr_store::NotNullColumn::Rounds
+pub brokkr_store::NotNullColumn::Route
+pub brokkr_store::NotNullColumn::RunId
+pub brokkr_store::NotNullColumn::Site
+pub brokkr_store::NotNullColumn::UntilAt
+impl core::fmt::Display for brokkr_store::NotNullColumn
+pub fn brokkr_store::NotNullColumn::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub enum brokkr_store::OrderRefusal
 pub brokkr_store::OrderRefusal::AlreadyRuled(brokkr_core::work_order::WorkOrderId)
 pub brokkr_store::OrderRefusal::Exists(brokkr_core::work_order::WorkOrderId)
@@ -412,6 +436,8 @@ pub brokkr_store::QueueRefusal::CooldownRoundWait
 pub brokkr_store::QueueRefusal::CooldownRoundWait::event_seq: u64
 pub brokkr_store::QueueRefusal::CooldownRoundWait::run_id: alloc::string::String
 pub brokkr_store::QueueRefusal::CooldownRoundWait::site: alloc::string::String
+pub brokkr_store::QueueRefusal::CooldownRow
+pub brokkr_store::QueueRefusal::CooldownRow::seq: i64
 pub brokkr_store::QueueRefusal::CooldownRowUnwritten(alloc::boxed::Box<brokkr_store::UnwrittenRow>)
 pub brokkr_store::QueueRefusal::CooldownTime
 pub brokkr_store::QueueRefusal::CooldownTime::seq: i64
@@ -423,6 +449,37 @@ pub brokkr_store::QueueRefusal::LatchMoved
 pub brokkr_store::QueueRefusal::LatchMoved::entry: brokkr_store::EntryId
 pub brokkr_store::QueueRefusal::LatchMoved::standing: core::option::Option<brokkr_store::Latch>
 pub brokkr_store::QueueRefusal::Launching(brokkr_store::EntryId)
+pub brokkr_store::QueueRefusal::LiftAlreadyConsumed
+pub brokkr_store::QueueRefusal::LiftAlreadyConsumed::lift: i64
+pub brokkr_store::QueueRefusal::LiftAppendUnfenced
+pub brokkr_store::QueueRefusal::LiftAppendUnfenced::run_id: alloc::string::String
+pub brokkr_store::QueueRefusal::LiftGrantDuplicate
+pub brokkr_store::QueueRefusal::LiftGrantDuplicate::seq: i64
+pub brokkr_store::QueueRefusal::LiftGrantMismatch(alloc::boxed::Box<brokkr_store::LiftGrantTarget>)
+pub brokkr_store::QueueRefusal::LiftGrantRunMismatch(alloc::boxed::Box<brokkr_store::LiftGrantRun>)
+pub brokkr_store::QueueRefusal::LiftProbeAnswerDuplicate
+pub brokkr_store::QueueRefusal::LiftProbeAnswerDuplicate::start_seq: i64
+pub brokkr_store::QueueRefusal::LiftProbeAnswerOrder
+pub brokkr_store::QueueRefusal::LiftProbeAnswerOrder::seq: i64
+pub brokkr_store::QueueRefusal::LiftProbeConsumedDuplicate
+pub brokkr_store::QueueRefusal::LiftProbeConsumedDuplicate::lift: i64
+pub brokkr_store::QueueRefusal::LiftProbeGrant
+pub brokkr_store::QueueRefusal::LiftProbeGrant::lift: i64
+pub brokkr_store::QueueRefusal::LiftProbeGrant::seq: i64
+pub brokkr_store::QueueRefusal::LiftProbeRow
+pub brokkr_store::QueueRefusal::LiftProbeRow::seq: i64
+pub brokkr_store::QueueRefusal::LiftProbeSnapshot
+pub brokkr_store::QueueRefusal::LiftProbeSnapshot::seq: i64
+pub brokkr_store::QueueRefusal::LiftProbeStartDuplicate(alloc::boxed::Box<brokkr_store::StartedProbeKey>)
+pub brokkr_store::QueueRefusal::LiftProbeTime
+pub brokkr_store::QueueRefusal::LiftProbeTime::seq: i64
+pub brokkr_store::QueueRefusal::LiftRow
+pub brokkr_store::QueueRefusal::LiftRow::seq: i64
+pub brokkr_store::QueueRefusal::LiftTime
+pub brokkr_store::QueueRefusal::LiftTime::seq: i64
+pub brokkr_store::QueueRefusal::LiftTokenDuplicate
+pub brokkr_store::QueueRefusal::LiftTokenDuplicate::seq: i64
+pub brokkr_store::QueueRefusal::LiftUnstorable
 pub brokkr_store::QueueRefusal::NotACondition(brokkr_store::Wait)
 pub brokkr_store::QueueRefusal::NotHeld(brokkr_store::EntryId)
 pub brokkr_store::QueueRefusal::OtherGeneration(brokkr_store::Claim, brokkr_store::Generation)
@@ -432,12 +489,17 @@ pub brokkr_store::QueueRefusal::PastTheEnds::last: u32
 pub brokkr_store::QueueRefusal::PastTheEnds::to: u32
 pub brokkr_store::QueueRefusal::PinMoved
 pub brokkr_store::QueueRefusal::PinMoved::entry: brokkr_store::EntryId
+pub brokkr_store::QueueRefusal::ProbeAlreadyAnswered
+pub brokkr_store::QueueRefusal::ProbeAlreadyAnswered::start_seq: i64
+pub brokkr_store::QueueRefusal::ProbeAlreadyStarted(alloc::boxed::Box<brokkr_store::StartedProbeKey>)
 pub brokkr_store::QueueRefusal::ProbeHoldContended(alloc::boxed::Box<brokkr_store::UnwrittenHold>)
 pub brokkr_store::QueueRefusal::ProbeHoldUnended(alloc::boxed::Box<brokkr_store::UnsettledHold>)
 pub brokkr_store::QueueRefusal::ProbeHoldUnending(alloc::boxed::Box<brokkr_store::UnwrittenHold>)
 pub brokkr_store::QueueRefusal::ProbeHoldUnsettled(alloc::boxed::Box<brokkr_store::UnsettledHold>)
 pub brokkr_store::QueueRefusal::ProbeHoldUnstorable(alloc::boxed::Box<brokkr_store::UnwrittenHold>)
 pub brokkr_store::QueueRefusal::ProbeHoldUnwritten(alloc::boxed::Box<brokkr_store::UnwrittenHold>)
+pub brokkr_store::QueueRefusal::ProbeNotAStart
+pub brokkr_store::QueueRefusal::ProbeNotAStart::seq: i64
 pub brokkr_store::QueueRefusal::RunTaken
 pub brokkr_store::QueueRefusal::RunTaken::entry: brokkr_store::EntryId
 pub brokkr_store::QueueRefusal::RunTaken::run: alloc::string::String
@@ -446,8 +508,10 @@ pub brokkr_store::QueueRefusal::SchemaMismatch::found: u32
 pub brokkr_store::QueueRefusal::Stale(brokkr_store::Claim)
 pub brokkr_store::QueueRefusal::StartHeld(alloc::boxed::Box<brokkr_store::UnwrittenHold>)
 pub brokkr_store::QueueRefusal::Superseded(brokkr_store::Generation)
+pub brokkr_store::QueueRefusal::TableConstraint(alloc::boxed::Box<brokkr_store::TableConstraintViolation>)
 pub brokkr_store::QueueRefusal::TableLost
 pub brokkr_store::QueueRefusal::TableLost::table: &'static str
+pub brokkr_store::QueueRefusal::TableSchema(alloc::boxed::Box<brokkr_store::QueueSchemaDrift>)
 pub brokkr_store::QueueRefusal::UnknownEntry(brokkr_store::EntryId)
 pub brokkr_store::QueueRefusal::UnknownWait(brokkr_store::EntryId)
 pub brokkr_store::QueueRefusal::Unmeasured
@@ -476,6 +540,58 @@ pub brokkr_store::RunRead::Current::seats: alloc::vec::Vec<brokkr_core::seat::ro
 pub brokkr_store::RunRead::Current::state: core::option::Option<alloc::boxed::Box<brokkr_core::fold::RunState>>
 pub brokkr_store::RunRead::Current::trail: alloc::vec::Vec<brokkr_core::envelope::EventEnvelope>
 pub brokkr_store::RunRead::Kept
+#[repr(u8)] pub enum brokkr_store::SchemaCheck
+pub brokkr_store::SchemaCheck::HeldNamesItsMaximum
+pub brokkr_store::SchemaCheck::LiftCommandNamed
+pub brokkr_store::SchemaCheck::LiftEffectNamed
+pub brokkr_store::SchemaCheck::LiftOperatorNamed
+pub brokkr_store::SchemaCheck::LiftProbeAnswerAfterStart
+pub brokkr_store::SchemaCheck::LiftProbeAnsweredIsSeconds
+pub brokkr_store::SchemaCheck::LiftProbeClearedWhole
+pub brokkr_store::SchemaCheck::LiftProbeColumnsMatchKind
+pub brokkr_store::SchemaCheck::LiftProbeEffectNamed
+pub brokkr_store::SchemaCheck::LiftProbeKindNamed
+pub brokkr_store::SchemaCheck::LiftProbeLiftWhole
+pub brokkr_store::SchemaCheck::LiftProbeNamed
+pub brokkr_store::SchemaCheck::LiftProbeProviderNamed
+pub brokkr_store::SchemaCheck::LiftProbeRoundsWhole
+pub brokkr_store::SchemaCheck::LiftProbeRouteNamed
+pub brokkr_store::SchemaCheck::LiftProbeRunNamed
+pub brokkr_store::SchemaCheck::LiftProbeSeqPositive
+pub brokkr_store::SchemaCheck::LiftProbeSiteIsText
+pub brokkr_store::SchemaCheck::LiftProbeStartSeqWhole
+pub brokkr_store::SchemaCheck::LiftProbeStartedIsSeconds
+pub brokkr_store::SchemaCheck::LiftProbeTokenNamed
+pub brokkr_store::SchemaCheck::LiftProviderNamed
+pub brokkr_store::SchemaCheck::LiftReasonNamed
+pub brokkr_store::SchemaCheck::LiftRecordedIsSeconds
+pub brokkr_store::SchemaCheck::LiftRoundsWhole
+pub brokkr_store::SchemaCheck::LiftRouteNamed
+pub brokkr_store::SchemaCheck::LiftRunNamed
+pub brokkr_store::SchemaCheck::LiftSeqPositive
+pub brokkr_store::SchemaCheck::LiftSiteIsText
+pub brokkr_store::SchemaCheck::LiftUntilIsSeconds
+pub brokkr_store::SchemaCheck::MaxPositive
+pub brokkr_store::SchemaCheck::ProviderNamed
+pub brokkr_store::SchemaCheck::ReasonNamed
+pub brokkr_store::SchemaCheck::RecordedIsSeconds
+pub brokkr_store::SchemaCheck::RetryAfterPositive
+pub brokkr_store::SchemaCheck::RoundsWhole
+pub brokkr_store::SchemaCheck::RouteNamed
+pub brokkr_store::SchemaCheck::UntilAfterRecord
+pub brokkr_store::SchemaCheck::UntilIsSeconds
+impl core::fmt::Display for brokkr_store::SchemaCheck
+pub fn brokkr_store::SchemaCheck::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub enum brokkr_store::SchemaDriftKind
+pub brokkr_store::SchemaDriftKind::Changed
+pub brokkr_store::SchemaDriftKind::Extra
+pub brokkr_store::SchemaDriftKind::Missing
+pub enum brokkr_store::SchemaObjectKind
+pub brokkr_store::SchemaObjectKind::Index
+pub brokkr_store::SchemaObjectKind::Table
+pub brokkr_store::SchemaObjectKind::Trigger
+impl core::fmt::Display for brokkr_store::SchemaObjectKind
+pub fn brokkr_store::SchemaObjectKind::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub enum brokkr_store::SeatRead<T>
 pub brokkr_store::SeatRead::Current(alloc::vec::Vec<T>, core::option::Option<u64>)
 pub brokkr_store::SeatRead::Kept
@@ -589,6 +705,16 @@ pub fn brokkr_store::StoreError::is_contention(&self) -> bool
 pub enum brokkr_store::Swept
 pub brokkr_store::Swept::Hands
 pub brokkr_store::Swept::Scratch(i64)
+pub enum brokkr_store::TableConstraint
+pub brokkr_store::TableConstraint::Check(brokkr_store::SchemaCheck)
+pub brokkr_store::TableConstraint::ForeignKey(brokkr_store::ForeignKeyParent)
+pub brokkr_store::TableConstraint::NotNull(brokkr_store::NotNullColumn)
+pub brokkr_store::TableConstraint::Unmapped
+pub brokkr_store::TableConstraint::Unmapped::detail: alloc::string::String
+pub brokkr_store::TableConstraint::Unmapped::seq: core::option::Option<i64>
+pub brokkr_store::TableConstraint::Unmapped::table: &'static str
+impl core::fmt::Display for brokkr_store::TableConstraint
+pub fn brokkr_store::TableConstraint::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub enum brokkr_store::TreeSweepRecord
 pub brokkr_store::TreeSweepRecord::Unrecorded
 pub brokkr_store::TreeSweepRecord::Written
@@ -708,14 +834,51 @@ pub brokkr_store::Landed::envelope: brokkr_core::envelope::EventEnvelope
 pub brokkr_store::Landed::held_rows: usize
 pub struct brokkr_store::Latch
 pub brokkr_store::Latch::finding: alloc::string::String
+pub struct brokkr_store::LiftGrant
+pub brokkr_store::LiftGrant::command_id: alloc::string::String
+pub brokkr_store::LiftGrant::effect_id: alloc::string::String
+pub brokkr_store::LiftGrant::id: brokkr_store::LiftId
+pub brokkr_store::LiftGrant::operator: alloc::string::String
+pub brokkr_store::LiftGrant::probe: alloc::string::String
+pub brokkr_store::LiftGrant::provider: alloc::string::String
+pub brokkr_store::LiftGrant::reason: alloc::string::String
+pub brokkr_store::LiftGrant::recorded_at: time::offset_date_time::OffsetDateTime
+pub brokkr_store::LiftGrant::rounds: u64
+pub brokkr_store::LiftGrant::route: alloc::string::String
+pub brokkr_store::LiftGrant::run_id: alloc::string::String
+pub brokkr_store::LiftGrant::site: alloc::string::String
+pub brokkr_store::LiftGrant::until_at: time::offset_date_time::OffsetDateTime
+pub struct brokkr_store::LiftGrantRun
+pub brokkr_store::LiftGrantRun::event_run: alloc::string::String
+pub brokkr_store::LiftGrantRun::grant_run: alloc::string::String
+pub struct brokkr_store::LiftGrantTarget
+pub brokkr_store::LiftGrantTarget::effect_id: alloc::string::String
+pub brokkr_store::LiftGrantTarget::lift: i64
+pub brokkr_store::LiftGrantTarget::rounds: u64
+pub brokkr_store::LiftGrantTarget::run_id: alloc::string::String
+pub brokkr_store::LiftGrantTarget::site: alloc::string::String
+pub struct brokkr_store::LiftId(pub i64)
 pub struct brokkr_store::NewEntry<'a>
 pub brokkr_store::NewEntry::payload: &'a str
 pub brokkr_store::NewEntry::priority: i64
 pub brokkr_store::NewEntry::waits: &'a [brokkr_store::Wait]
+pub struct brokkr_store::NewLiftGrant<'a>
+pub brokkr_store::NewLiftGrant::command_id: &'a str
+pub brokkr_store::NewLiftGrant::effect_id: &'a str
+pub brokkr_store::NewLiftGrant::operator: &'a str
+pub brokkr_store::NewLiftGrant::probe: &'a str
+pub brokkr_store::NewLiftGrant::provider: &'a str
+pub brokkr_store::NewLiftGrant::reason: &'a str
+pub brokkr_store::NewLiftGrant::rounds: u64
+pub brokkr_store::NewLiftGrant::route: &'a str
+pub brokkr_store::NewLiftGrant::run_id: &'a str
+pub brokkr_store::NewLiftGrant::site: &'a str
+pub brokkr_store::NewLiftGrant::until_at: time::offset_date_time::OffsetDateTime
 pub struct brokkr_store::NotAWait(pub alloc::string::String)
 pub struct brokkr_store::Opened
 pub brokkr_store::Opened::hash: alloc::string::String
 pub brokkr_store::Opened::seq: u64
+pub struct brokkr_store::ProbeAnswerId(pub i64)
 pub struct brokkr_store::ProbeHold<'a>
 pub brokkr_store::ProbeHold::attempt_id: &'a str
 pub brokkr_store::ProbeHold::deadline: time::offset_date_time::OffsetDateTime
@@ -724,6 +887,16 @@ pub brokkr_store::ProbeHold::route: &'a str
 pub brokkr_store::ProbeHold::run_id: &'a str
 pub brokkr_store::ProbeHold::site: &'a str
 pub struct brokkr_store::ProbeHoldId(_)
+pub struct brokkr_store::ProbeStart<'a>
+pub brokkr_store::ProbeStart::effect_id: &'a str
+pub brokkr_store::ProbeStart::lift: core::option::Option<brokkr_store::LiftId>
+pub brokkr_store::ProbeStart::probe: &'a str
+pub brokkr_store::ProbeStart::provider: &'a str
+pub brokkr_store::ProbeStart::rounds: u64
+pub brokkr_store::ProbeStart::route: &'a str
+pub brokkr_store::ProbeStart::run_id: &'a str
+pub brokkr_store::ProbeStart::site: &'a str
+pub struct brokkr_store::ProbeStartId(pub i64)
 pub struct brokkr_store::QueueEntry
 pub brokkr_store::QueueEntry::added_at: alloc::string::String
 pub brokkr_store::QueueEntry::id: brokkr_store::EntryId
@@ -736,6 +909,13 @@ pub brokkr_store::QueueEntry::waits: alloc::vec::Vec<brokkr_store::Wait>
 impl brokkr_store::QueueEntry
 pub fn brokkr_store::QueueEntry::new(brokkr_store::EntryId, core::option::Option<u32>, brokkr_store::EntryState, i64, alloc::vec::Vec<brokkr_store::Wait>, alloc::string::String, alloc::string::String) -> Self
 pub fn brokkr_store::QueueEntry::seen(&self) -> brokkr_store::Seen
+pub struct brokkr_store::QueueSchemaDrift
+pub brokkr_store::QueueSchemaDrift::drift: brokkr_store::SchemaDriftKind
+pub brokkr_store::QueueSchemaDrift::kind: brokkr_store::SchemaObjectKind
+pub brokkr_store::QueueSchemaDrift::object: alloc::string::String
+pub brokkr_store::QueueSchemaDrift::table: &'static str
+impl core::fmt::Display for brokkr_store::QueueSchemaDrift
+pub fn brokkr_store::QueueSchemaDrift::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct brokkr_store::Redactor
 impl brokkr_store::Redactor
 pub fn brokkr_store::Redactor::document(&mut self, &serde_json::value::Value) -> serde_json::value::Value
@@ -764,6 +944,13 @@ pub brokkr_store::SeatTree::root: std::path::PathBuf
 pub brokkr_store::SeatTree::run_id: alloc::string::String
 pub brokkr_store::SeatTree::seq: i64
 pub struct brokkr_store::Seen
+pub struct brokkr_store::StartedProbe
+pub brokkr_store::StartedProbe::cleared_through_seq: i64
+pub brokkr_store::StartedProbe::id: brokkr_store::ProbeStartId
+pub struct brokkr_store::StartedProbeKey
+pub brokkr_store::StartedProbeKey::probe: alloc::string::String
+pub brokkr_store::StartedProbeKey::rounds: u64
+pub brokkr_store::StartedProbeKey::site: alloc::string::String
 pub struct brokkr_store::Store
 impl brokkr_store::Store
 pub fn brokkr_store::Store::acknowledge_quarantine(&mut self, &str, (u64, &str), brokkr_store::Attribution<'_>) -> core::result::Result<brokkr_store::Acknowledgement, brokkr_store::StoreError>
@@ -778,6 +965,12 @@ pub fn brokkr_store::Store::refused_counts(&self, core::option::Option<&str>, im
 pub fn brokkr_store::Store::runs_readable(&self) -> core::result::Result<bool, brokkr_store::StoreError>
 pub fn brokkr_store::Store::window_parks(&self, i64, i64, i64, core::option::Option<&str>, impl core::ops::function::FnMut(&brokkr_store::aggregate::WindowPark<'_>)) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::Store::window_runs(&self, i64, i64, brokkr_store::aggregate::RunOrder, core::option::Option<&str>, impl core::ops::function::FnMut(&brokkr_store::aggregate::WindowRun<'_>)) -> core::result::Result<(), brokkr_store::StoreError>
+impl brokkr_store::Store
+pub fn brokkr_store::Store::answer_probe(&mut self, brokkr_store::ProbeStartId, time::offset_date_time::OffsetDateTime) -> core::result::Result<brokkr_store::ProbeAnswerId, brokkr_store::StoreError>
+pub fn brokkr_store::Store::append_with_lifts(&mut self, brokkr_store::CooldownAppend<'_>, &[brokkr_store::NewLiftGrant<'_>], time::offset_date_time::OffsetDateTime) -> core::result::Result<(brokkr_core::envelope::EventEnvelope, alloc::vec::Vec<brokkr_store::LiftId>), brokkr_store::StoreError>
+pub fn brokkr_store::Store::grant_lifts(&mut self, &[brokkr_store::NewLiftGrant<'_>], time::offset_date_time::OffsetDateTime) -> core::result::Result<alloc::vec::Vec<brokkr_store::LiftId>, brokkr_store::StoreError>
+pub fn brokkr_store::Store::start_probe(&mut self, &brokkr_store::ProbeStart<'_>, time::offset_date_time::OffsetDateTime) -> core::result::Result<brokkr_store::StartedProbe, brokkr_store::StoreError>
+pub fn brokkr_store::Store::unconsumed_lifts(&self, &str, &str) -> core::result::Result<alloc::vec::Vec<brokkr_store::LiftGrant>, brokkr_store::StoreError>
 impl brokkr_store::Store
 pub fn brokkr_store::Store::append_chain<T>(&mut self, &str, brokkr_core::envelope::EventType, brokkr_store::Rows<'_, T>, core::option::Option<alloc::string::String>, core::option::Option<alloc::string::String>) -> core::result::Result<brokkr_store::Chain, brokkr_store::StoreError>
 pub fn brokkr_store::Store::append_chain_without_waiting<T>(&mut self, &str, brokkr_core::envelope::EventType, brokkr_store::Rows<'_, T>, core::option::Option<alloc::string::String>, core::option::Option<alloc::string::String>) -> core::result::Result<brokkr_store::Chain, brokkr_store::StoreError>
@@ -908,6 +1101,12 @@ impl brokkr_store::Store
 pub fn brokkr_store::Store::window_fallbacks(&self, i64, i64, core::option::Option<&str>, impl core::ops::function::FnMut(&brokkr_store::metered::WindowFallback<'_>)) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::Store::window_sites(&self, i64, i64, core::option::Option<&str>, brokkr_store::metered::SiteOrder, impl core::ops::function::FnMut(&brokkr_store::metered::WindowSite<'_>)) -> core::result::Result<(), brokkr_store::StoreError>
 pub fn brokkr_store::Store::window_spends(&self, i64, i64, core::option::Option<&str>, impl core::ops::function::FnMut(&brokkr_store::metered::WindowSpend<'_>)) -> core::result::Result<(), brokkr_store::StoreError>
+pub struct brokkr_store::TableConstraintViolation
+pub brokkr_store::TableConstraintViolation::constraint: brokkr_store::TableConstraint
+pub brokkr_store::TableConstraintViolation::seq: core::option::Option<i64>
+pub brokkr_store::TableConstraintViolation::table: &'static str
+impl core::fmt::Display for brokkr_store::TableConstraintViolation
+pub fn brokkr_store::TableConstraintViolation::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct brokkr_store::TreeSweep
 pub brokkr_store::TreeSweep::bytes: core::option::Option<i64>
 pub brokkr_store::TreeSweep::generation: i64
