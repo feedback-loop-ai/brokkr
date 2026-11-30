@@ -23,10 +23,11 @@ pub const DATABASE_SCHEMA: u32 = 1;
 
 /// The `meta` key a journal records [`DATABASE_SCHEMA`] under: one home
 /// for the spelling, read by a backup's missing-schema refusal and by the
-/// insert that records it. [`RECORDED_SCHEMA`] carries the same key in its
-/// statement, where it is the statement's own text; the two are held
-/// together by
-/// `backup::tests::the_recorded_schema_statement_reads_the_one_key_home`.
+/// insert that records it. [`RECORDED_SCHEMA`] names no key in its text:
+/// [`recorded_schema`] binds this one as `?1`, as the coordination
+/// journal's monolith check does, and
+/// `schema::tests::the_recorded_schema_statement_reads_the_one_key_home`
+/// holds the statement, bound with the key, to the row the key names.
 pub(crate) const DATABASE_SCHEMA_KEY: &str = "database_schema";
 
 /// The `meta` key a backup names when a journal records no schema version
@@ -54,10 +55,20 @@ impl std::fmt::Display for SchemaKey {
     }
 }
 
-/// The schema a journal records. One statement for both readers of it:
-/// [`schema_version`] on a file that may be virgin, and
-/// [`Store::open_read_only`] on one that must not be.
-pub(crate) const RECORDED_SCHEMA: &str = "SELECT value FROM meta WHERE key = 'database_schema'";
+/// The schema a journal records, read by [`recorded_schema`] with
+/// [`DATABASE_SCHEMA_KEY`] bound as `?1`.
+const RECORDED_SCHEMA: &str = "SELECT value FROM meta WHERE key = ?1";
+
+/// The schema `conn`'s journal records, as stored, or `None` where it
+/// records none. One reading for both readers of it: [`schema_version`] on
+/// a file that may be virgin, and [`Store::open_read_only`] on one that
+/// must not be.
+pub(crate) fn recorded_schema(conn: &Connection) -> rusqlite::Result<Option<String>> {
+    conn.query_row(RECORDED_SCHEMA, params![DATABASE_SCHEMA_KEY], |row| {
+        row.get(0)
+    })
+    .optional()
+}
 
 pub(crate) const MIGRATION_V1: &str = r#"
 CREATE TABLE IF NOT EXISTS meta (
@@ -544,9 +555,7 @@ pub(crate) fn schema_version(conn: &Connection) -> Result<Option<u32>, StoreErro
     if !has_meta {
         return Ok(None);
     }
-    let recorded: Option<String> = conn
-        .query_row(RECORDED_SCHEMA, [], |row| row.get(0))
-        .optional()?;
+    let recorded = recorded_schema(conn)?;
     Ok(recorded.map(|value| value.parse().unwrap_or(0)))
 }
 
@@ -580,3 +589,6 @@ pub(crate) fn schema_supported(found: u32) -> Result<(), StoreError> {
     }
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;
