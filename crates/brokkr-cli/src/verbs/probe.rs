@@ -22,7 +22,7 @@ use brokkr_runtime::capabilities::{
 use brokkr_runtime::places;
 
 use crate::cli_args::{ProbeCmd, ProbeHarnessArgs};
-use crate::now_rfc3339;
+use crate::{cold_command, now_rfc3339};
 
 /// How long one launch may run. A turn that asks for one word ends well
 /// inside it; a CLI waiting on a prompt nobody answers is killed at it.
@@ -78,8 +78,12 @@ fn native(adapter: &Adapter) -> Native {
             },
         })
         .collect();
-    let assessed =
-        Authority::nothing(UNMAPPED, Path::new("")).assess(adapter, ADAPTER_SEAT, Requests::new());
+    let assessed = Authority::nothing(UNMAPPED, Path::new("")).assess(
+        adapter,
+        ADAPTER_SEAT,
+        Requests::new(),
+        cold_command::check,
+    );
     let off = match assessed.as_ref().map(|outcome| (outcome, &outcome.native)) {
         // The launch's own lowering refuses a plan its harness cannot
         // consume, and the probe reports that as the OFF control it is not.

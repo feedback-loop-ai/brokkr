@@ -8,7 +8,8 @@ use std::path::Path;
 use serde_json::{json, Map, Value};
 
 use super::*;
-use crate::adapters::AdapterKind;
+use crate::adapters::refusal::{advertises_probe, provider_name};
+use crate::adapters::{driver_name, supports, AdapterKind};
 use crate::{PreSessionRefusal, RefusalClass};
 use fold::Failure;
 
@@ -788,10 +789,10 @@ fn the_prompt_is_one_user_line_whatever_it_holds() {
 fn an_agy_driver_declares_resume_and_no_probe() {
     let kind = AdapterKind::parse("agy").unwrap();
     assert_eq!(kind, AdapterKind::Agy);
-    assert_eq!(kind.supports(), vec!["resume".to_string()]);
-    assert!(!kind.advertises_probe());
+    assert_eq!(supports(kind), vec!["resume".to_string()]);
+    assert!(!advertises_probe(kind));
     assert_eq!(
-        (kind.driver_name().as_str(), kind.provider_name()),
+        (driver_name(kind).as_str(), provider_name(kind)),
         ("agy-cli", "agy")
     );
     assert_eq!(kind.served_route("gemini-4-neon"), None);

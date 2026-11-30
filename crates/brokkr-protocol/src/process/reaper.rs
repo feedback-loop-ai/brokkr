@@ -264,4 +264,4 @@ impl Handled {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

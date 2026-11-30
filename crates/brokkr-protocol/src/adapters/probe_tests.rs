@@ -4,6 +4,7 @@
 //! model-output event, and dsh still classifies nothing.
 
 use super::claude_fold::Source::Claude;
+use super::refusal::provider_name;
 use super::tests::{executable, fold_codex_into};
 use super::*;
 use crate::env_guard::EnvGuard;
@@ -1004,7 +1005,7 @@ fn a_refusal_with_no_token_keeps_a_default_and_each_adapter_names_itself() {
         (AdapterKind::Dsh, "dsh"),
         (AdapterKind::Exec, "exec"),
     ] {
-        assert_eq!(kind.provider_name(), provider, "{kind:?}");
+        assert_eq!(provider_name(kind), provider, "{kind:?}");
     }
 }
 

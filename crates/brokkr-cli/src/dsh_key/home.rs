@@ -14,8 +14,8 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
+use brokkr_protocol::adapters::{dsh_served, holds_dotenv, DshServed};
 use brokkr_protocol::native_controls::SealedIsolation;
-use brokkr_protocol::{dsh_served, holds_dotenv, DshServed};
 use brokkr_runtime::agents::Adapter;
 use brokkr_runtime::bundle::Bundle;
 use brokkr_runtime::engine::sealed_isolation;

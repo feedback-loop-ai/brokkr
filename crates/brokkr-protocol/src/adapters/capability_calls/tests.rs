@@ -4,7 +4,9 @@ use serde_json::{json, Map, Value};
 use super::super::claude_fold::{fold_stream_event, Source::Claude};
 use super::super::tests::fold_codex_into;
 use super::super::{dsh_effort, fold_dsh_event, seat_row, AdapterKind, CodexThreadEcho, Row};
-use super::{Format, Observation, Tool, OBSERVATION_KEY};
+use super::{
+    onto_codex_row, read_claude, read_codex, read_dsh, Format, Observation, Tool, OBSERVATION_KEY,
+};
 use crate::secret::{self, BoundSecret};
 use crate::transcript::{Kind as TranscriptKind, Transcript};
 
@@ -49,7 +51,7 @@ fn codex_item(item: Value) -> Value {
 }
 
 fn codex_observation(item: Value) -> Observation {
-    Observation::codex(&Row::new(&codex_item(item), &[]))
+    read_codex(&Row::new(&codex_item(item), &[]))
 }
 
 #[test]
@@ -62,7 +64,7 @@ fn codex_classifies_raw_mcp_and_masks_each_quoted_field() {
         "id": "tool_1", "type": "mcp_tool_call", "server": "toolbox", "tool": "read_tool"
     }));
     let row = Row::new(&event, &bindings);
-    let call = Observation::codex(&row);
+    let call = read_codex(&row);
     assert_eq!(
         call,
         seen(
@@ -72,7 +74,7 @@ fn codex_classifies_raw_mcp_and_masks_each_quoted_field() {
         )
     );
     assert_eq!(
-        call.onto_codex(&row, json!({}))["tool"],
+        onto_codex_row(call, &row, json!({}))["tool"],
         "mcp_[secret:S]_call"
     );
 }
@@ -86,11 +88,11 @@ fn each_format_reads_the_measured_call_identity_whole() {
     let long = format!("mcp__engine__{LONG_TOOL}");
     let cases = [
         (
-            Observation::claude(&Row::new(&claude_block("toolu_01", "WebSearch"), &[])),
+            read_claude(&Row::new(&claude_block("toolu_01", "WebSearch"), &[])),
             seen(Format::Claude, Some("toolu_01"), named("WebSearch")),
         ),
         (
-            Observation::claude(&Row::new(
+            read_claude(&Row::new(
                 &claude_block("toolu_02", "mcp__plugin_docs_srv__lookup"),
                 &[],
             )),
@@ -101,11 +103,11 @@ fn each_format_reads_the_measured_call_identity_whole() {
             ),
         ),
         (
-            Observation::claude(&Row::new(&claude_block("toolu_03", &long), &[])),
+            read_claude(&Row::new(&claude_block("toolu_03", &long), &[])),
             seen(Format::Claude, Some("toolu_03"), mcp("engine", LONG_TOOL)),
         ),
         (
-            Observation::claude(&Row::new(&claude_block("toolu_04", "mcp__engine"), &[])),
+            read_claude(&Row::new(&claude_block("toolu_04", "mcp__engine"), &[])),
             seen(
                 Format::Claude,
                 Some("toolu_04"),
@@ -113,7 +115,7 @@ fn each_format_reads_the_measured_call_identity_whole() {
             ),
         ),
         (
-            Observation::claude(&Row::new(&json!({"type": "tool_use", "name": 7}), &[])),
+            read_claude(&Row::new(&json!({"type": "tool_use", "name": 7}), &[])),
             seen(Format::Claude, None, Tool::Missing),
         ),
         (
@@ -145,11 +147,11 @@ fn each_format_reads_the_measured_call_identity_whole() {
             seen(Format::Codex, None, Tool::Missing),
         ),
         (
-            Observation::dsh(&Row::new(&dsh_call("call_1", "bash"), &[])),
+            read_dsh(&Row::new(&dsh_call("call_1", "bash"), &[])),
             seen(Format::Dsh, Some("call_1"), named("bash")),
         ),
         (
-            Observation::dsh(&Row::new(
+            read_dsh(&Row::new(
                 &dsh_call("call_2", "mcp__engine__u0_engine_probe"),
                 &[],
             )),
@@ -160,11 +162,11 @@ fn each_format_reads_the_measured_call_identity_whole() {
             ),
         ),
         (
-            Observation::dsh(&Row::new(&dsh_call("call_3", "mcp____probe"), &[])),
+            read_dsh(&Row::new(&dsh_call("call_3", "mcp____probe"), &[])),
             seen(Format::Dsh, Some("call_3"), unidentified("mcp____probe")),
         ),
         (
-            Observation::dsh(&Row::new(&dsh_call("call_4", "mcp__server__"), &[])),
+            read_dsh(&Row::new(&dsh_call("call_4", "mcp__server__"), &[])),
             seen(Format::Dsh, Some("call_4"), unidentified("mcp__server__")),
         ),
     ];
@@ -180,7 +182,7 @@ fn each_format_reads_the_measured_call_identity_whole() {
 fn each_reading_has_one_encoding_and_decodes_back() {
     let cases = [
         (
-            Observation::claude(&Row::new(&claude_block("toolu_01", "WebSearch"), &[])),
+            read_claude(&Row::new(&claude_block("toolu_01", "WebSearch"), &[])),
             json!({"format": "claude", "call": "toolu_01",
                    "tool": {"kind": "named", "name": "WebSearch"}}),
         ),
@@ -191,7 +193,7 @@ fn each_reading_has_one_encoding_and_decodes_back() {
                    "tool": {"kind": "mcp", "server": "engine", "tool": "probe"}}),
         ),
         (
-            Observation::dsh(&Row::new(&dsh_call("call_3", "mcp____probe"), &[])),
+            read_dsh(&Row::new(&dsh_call("call_3", "mcp____probe"), &[])),
             json!({"format": "dsh", "call": "call_3",
                    "tool": {"kind": "mcp_unidentified", "reported": "mcp____probe"}}),
         ),

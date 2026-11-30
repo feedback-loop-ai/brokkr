@@ -43,6 +43,7 @@ use super::mcp::{self, McpRefusal};
 use super::route_overlay::{self, Refused};
 use super::stderr::{CapturedStderr, StderrEnd};
 use super::{dsh_sandbox_row_for, observed_version};
+use crate::adapter_data::ACCESS;
 use crate::dsh_sandbox::{self, GitScope, SeatGitStore};
 use crate::hands::{GitFacts, SERVER_NAME};
 use crate::native_controls::Access;
@@ -52,12 +53,6 @@ mod report;
 
 pub(crate) use composition::Composition;
 pub(crate) use report::{Enforcement, ReportRefusal};
-
-/// The driver-input key the engine marks a boxed site's hands access under,
-/// `read-only` or `writes`, beside its `hands` marker: a spawn-time fact of
-/// the site, written by the engine alone from the office's declaration
-/// (#896 round 2).
-pub const ACCESS: &str = "seat_access";
 
 /// The exact version strings the measured release families cover, each in
 /// one home: [`MEASURED_VERSIONS`], [`Release::versions`] and

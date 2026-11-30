@@ -14,6 +14,7 @@ mod boundary;
 mod broker;
 mod budget_frame;
 mod cli_args;
+mod cold_command;
 mod compare;
 mod completion;
 mod doctor;

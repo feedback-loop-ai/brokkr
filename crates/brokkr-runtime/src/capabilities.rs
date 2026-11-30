@@ -34,6 +34,7 @@ use std::path::{Path, PathBuf};
 
 use brokkr_core::canonical::{parse_strict, sha256_bytes, to_bytes};
 use brokkr_core::realms::{is_name, CapabilityGrant};
+use brokkr_protocol::adapters::AdapterKind;
 use brokkr_protocol::native_controls::{self as launch, Identity, NativeExpectation, Segment};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -1385,9 +1386,10 @@ impl Authority {
     /// power ON or OFF together, the realm's grants and restrictions, and
     /// the admission by the composer the launch's final check recomposes
     /// with. An admitted plan is then served as launch serves it
-    /// ([`final_validation`]), so a complete command that fails the final
-    /// check refuses here with launch's own cause. What it returns is that
-    /// admission or that refusal, never an answer for one capability alone.
+    /// ([`final_validation`]), its cold command read by `cold_command`, so a
+    /// complete command that fails the final check refuses here with
+    /// launch's own cause. What it returns is that admission or that
+    /// refusal, never an answer for one capability alone.
     ///
     /// A refusal leaves through the protocol's one refusal sink
     /// ([`launch::bounded_line`]), as a compile's and a launch's do: one
@@ -1398,36 +1400,25 @@ impl Authority {
         adapter: &crate::agents::Adapter,
         office: &str,
         asks: Requests,
-    ) -> Result<Outcome, String> {
-        self.assessed(adapter, office, asks)
-            .map_err(|cause| launch::bounded_line(&cause))
-    }
-
-    /// [`Authority::assess`] before its refusal is bounded.
-    fn assessed(
-        &self,
-        adapter: &crate::agents::Adapter,
-        office: &str,
-        asks: Requests,
+        cold_command: impl FnOnce(AdapterKind, &[String], &str, &Value) -> Result<(), String>,
     ) -> Result<Outcome, String> {
         let site = binding::hypothesis(office, asks);
-        let outcome = self.resolve(
-            &site,
-            &Serving {
-                provider: &adapter.provider,
-                harness: harness_of(&adapter.driver),
-                model: None,
-                native: Some((&adapter.native, &adapter.digest)),
-                unloaded: None,
-                authored: &adapter.driver,
-                fragment: &[],
-                provenance: &launch::Provenance::default(),
-                written: &[],
-                auth: &adapter.harness_auth,
-            },
-        )?;
-        final_validation(adapter, &outcome)
-            .map_err(|cause| format!("{}: {cause}", self.who(&site)))?;
+        let bounded = |cause: String| launch::bounded_line(&cause);
+        let serving = Serving {
+            provider: &adapter.provider,
+            harness: harness_of(&adapter.driver),
+            model: None,
+            native: Some((&adapter.native, &adapter.digest)),
+            unloaded: None,
+            authored: &adapter.driver,
+            fragment: &[],
+            provenance: &launch::Provenance::default(),
+            written: &[],
+            auth: &adapter.harness_auth,
+        };
+        let outcome = self.resolve(&site, &serving).map_err(bounded)?;
+        final_validation(adapter, &outcome, cold_command)
+            .map_err(|cause| bounded(format!("{}: {cause}", self.who(&site))))?;
         Ok(outcome)
     }
 
@@ -1816,59 +1807,59 @@ fn admit(serving: &Serving<'_>, plan: &NativePlan) -> Result<(), launch::Failure
 /// has none of its own, and nothing is spawned in it.
 const ADAPTER_WORKDIR: &str = "/";
 
-/// The overlay and prompt an adapter-level DSH command names: every DSH
-/// command carries both, and the final check reads each only as the
-/// argument it is, so neither is staged or written.
-const ADAPTER_OVERLAY: &str = "/adapter-plan/overlay.json";
-const ADAPTER_PROMPT: &str = "adapter-plan";
-
 /// Design D8 and review return SC1 of rebuild unit 22: the complete cold
 /// command an admitted adapter-level plan ([`Authority::assess`]) serves,
-/// handed to the built-in driver's own launch exactly as the engine hands a
-/// sealed launch over — the plan, a launch record sealed from its typed
-/// facts (the adapter's template and nothing authored, no local
-/// declaration, no hands) and empty serving inputs (no pins, no dialect
-/// fragment) — so the driver composes, builds and checks it with
-/// [`launch::check_final`], and its refusal is launch's own. The record
-/// and the launch arguments are the engine's own: a spawn of the adapter's
-/// template, sealed and projected by [`SiteSpawn::seal`] and
-/// [`SiteSpawn::launch_arguments`] (review return L1), so the template
-/// agreement and the local sandbox check a dispatch makes are made here.
-/// Nothing is spawned: a cold launch offers no session, so no version is
-/// probed.
+/// handed to `cold_command` exactly as the engine hands a sealed launch over
+/// — the plan, a launch record sealed from its typed facts (the adapter's
+/// template and nothing authored, no local declaration, no hands) and empty
+/// serving inputs (no pins, no dialect fragment) — with the driver's kind,
+/// arguments and workdir, so the built-in driver's own launch composes,
+/// builds and checks it, and its refusal is launch's own. The engine's crate
+/// runs no driver (decision 0129 ruling 8): the caller supplies that
+/// reading, and there is no default. The record and the launch arguments are
+/// the engine's own: a spawn of the adapter's template, sealed and projected
+/// by [`SiteSpawn::seal`] and [`SiteSpawn::launch_arguments`] (review return
+/// L1), so the template agreement and the local sandbox check a dispatch
+/// makes are made here. Nothing is spawned.
 ///
 /// Each harness is answered as its launch serves it (review return M1). A
 /// driver the engine does not dispatch is opaque, and `exec` consumes no
 /// native control and checks no final command: the composition
 /// [`Authority::resolve`] admitted is all their launch judges, and the plan
-/// rides as data. DSH and LaneTally commands are judged by the readings
-/// their launches' own final validation exports (operator ruling of
-/// 2026-09-30, unit 22-fix-b): a DSH command names an overlay and a prompt
-/// it never stages. A driver name no built-in driver answers to, which
-/// launch refuses before anything is composed, is refused here too.
+/// rides as data. A Qoder, Agy or unknown driver's cold command is checked
+/// by none, so its plan is refused here.
 ///
 /// [`SiteSpawn::seal`]: crate::engine::SiteSpawn::seal
 /// [`SiteSpawn::launch_arguments`]: crate::engine::SiteSpawn::launch_arguments
-fn final_validation(adapter: &crate::agents::Adapter, outcome: &Outcome) -> Result<(), String> {
-    use brokkr_protocol::adapters::{
-        claude_command, codex_command, dsh_cold_command, lanetally_command,
-    };
+fn final_validation(
+    adapter: &crate::agents::Adapter,
+    outcome: &Outcome,
+    cold_command: impl FnOnce(AdapterKind, &[String], &str, &Value) -> Result<(), String>,
+) -> Result<(), String> {
     use launch::{
         AllowIntent, Application, Expected, HandsIntent, LocalExpectation, Origin, SandboxIntent,
         SealedServing, SERVING_INPUTS,
     };
     let harness = harness_of(&adapter.driver);
-    match harness {
-        OPAQUE_HARNESS | "exec" => return Ok(()),
-        "codex" | "claude" | "dsh" | "lanetally" => {}
-        _ => {
+    if harness == OPAQUE_HARNESS {
+        return Ok(());
+    }
+    let kind = match AdapterKind::parse(harness) {
+        Some(AdapterKind::Exec) => return Ok(()),
+        Some(
+            kind @ (AdapterKind::Claude
+            | AdapterKind::Lanetally
+            | AdapterKind::Codex
+            | AdapterKind::Dsh),
+        ) => kind,
+        Some(AdapterKind::Qoder | AdapterKind::Agy) | None => {
             return Err(format!(
                 "no adapter-level cold command of harness '{harness}' is checked here, because \
                  no built-in driver of that name is launched, so its plan is not reported as \
                  admitted (design D8)"
             ))
         }
-    }
+    };
     let segments = vec![Segment::new(Origin::Template, &adapter.driver)];
     let mut spawn = crate::engine::SiteSpawn {
         argv: adapter.driver.clone(),
@@ -1901,20 +1892,7 @@ fn final_validation(adapter: &crate::agents::Adapter, outcome: &Outcome) -> Resu
         SERVING_INPUTS: SealedServing::default().value(),
         "launch_arguments": spawn.launch_arguments(),
     });
-    match harness {
-        "codex" => codex_command(harness, &extras, ADAPTER_WORKDIR, None, &input),
-        "dsh" => dsh_cold_command(
-            harness,
-            &extras,
-            ADAPTER_WORKDIR,
-            ADAPTER_OVERLAY,
-            ADAPTER_PROMPT,
-            &input,
-        ),
-        "lanetally" => lanetally_command(harness, &extras, None, &input),
-        _ => claude_command(harness, &extras, None, &input),
-    }
-    .map(drop)
+    cold_command(kind, &extras, ADAPTER_WORKDIR, &input)
 }
 
 #[cfg(test)]

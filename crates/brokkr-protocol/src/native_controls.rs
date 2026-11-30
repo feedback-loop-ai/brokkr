@@ -23,6 +23,7 @@
 //!   authority for it — a refusal, never a default-ON launch;
 //! - the key is an object: the plan.
 
+use crate::adapter_data::ServingShape;
 use crate::bounded::shortened;
 pub use crate::bounded::{bounded_line, LINE};
 use serde_json::Value;
@@ -34,7 +35,7 @@ pub use dsh::Overlay;
 pub mod grammar;
 mod listed;
 pub(crate) mod mcp;
-mod read;
+pub(crate) mod read;
 
 use grammar::{Command, Effect, ListKind};
 mod floor;
@@ -806,7 +807,7 @@ pub enum SandboxIntent {
 }
 
 impl SandboxIntent {
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             SandboxIntent::Unspecified => "unspecified",
             SandboxIntent::ReadOnly => "read-only",
@@ -1237,7 +1238,7 @@ fn decode_record(record: Option<&Value>) -> Result<LaunchRecord, Fault> {
 /// launch record and written with it (rebuild unit 14a2).
 pub const SERVING_INPUTS: &str = "serving_inputs";
 
-/// The typed inputs [`check_final`] rebuilds one serving command from
+/// The typed inputs the final check rebuilds one serving command from
 /// beside its sealed record (rebuild unit 14a2): the adapter's declared
 /// dialect, its model and effort pins apart from its template, and the
 /// typed hands the box's transport is bound to. The engine seals them from
@@ -1613,7 +1614,7 @@ impl State {
 }
 
 /// What the engine chose for one serving command beside its plan, from
-/// which [`check_final`] rebuilds the complete command (rebuild unit
+/// which the final check rebuilds the complete command (rebuild unit
 /// 13-fix-c, R4): the executable it spawns and the site's workdir; the
 /// parts no capability rule composes — the recipe's own words at an inline
 /// site, which lead, and the adapter's model and effort emissions, which
@@ -1665,28 +1666,6 @@ pub struct Dialect<'a> {
     pub stands: Option<SealedBoundary>,
 }
 
-/// A command whose capability state [`check_final`] proved equal to its
-/// sealed plan's (rebuild unit 13; design D6). Its argv can be read or
-/// taken whole and nothing else, so no argument is appended, removed or
-/// edited between the check and the spawn that consumes it; an argv taken
-/// out and changed is another command, which needs a check of its own.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Checked {
-    argv: Vec<String>,
-}
-
-impl Checked {
-    /// The checked command, its program first.
-    pub fn argv(&self) -> &[String] {
-        &self.argv
-    }
-
-    /// The checked command, for the spawn that consumes it.
-    pub fn into_argv(self) -> Vec<String> {
-        self.argv
-    }
-}
-
 /// The three sandbox classes a command can name, by their words.
 const CLASSES: [SandboxIntent; 3] = [
     SandboxIntent::ReadOnly,
@@ -1721,13 +1700,16 @@ fn unchecked<'a>(harness: &'a str, problem: Vec<Piece<'a>>) -> Refusal {
     refused(Why::Final, pieces)
 }
 
-/// The ONE pure check of a complete serving command before its spawn
-/// (rebuild units 13, 13-fix and 13-fix-b; operator ruling 2 of 2026-09-23;
-/// design D6). The checker keeps no rulebook of its own: it RECOMPOSES the
-/// command from the sealed typed inputs through the same
-/// [`compose_for_provider`] the launch uses, and compares the two exactly.
-/// A success is the private [`Checked`] value the spawn consumes; every
-/// departure refuses with a bounded cause that echoes no value.
+/// The judgment of the ONE pure check of a complete serving command before
+/// its spawn (rebuild units 13, 13-fix and 13-fix-b; operator ruling 2 of
+/// 2026-09-23; design D6), which the drivers' `check_final` runs and alone
+/// turns into the proof a spawn consumes (decision 0129 ruling 8). The
+/// judgment keeps no rulebook of its own: it RECOMPOSES the command from the
+/// sealed typed inputs through the same [`compose_for_provider`] the launch
+/// uses, and compares the command with the one `rebuild` makes of that
+/// composition exactly. `rebuild` is the driver's own serving builder, which
+/// lives above this module, so the caller passes it; it has no default.
+/// Every departure refuses with a bounded cause that echoes no value.
 ///
 /// 1. The plan, the expected state and the launch name one harness and
 ///    provider, and the whole `command` — its program first, after every
@@ -1755,28 +1737,28 @@ fn unchecked<'a>(harness: &'a str, problem: Vec<Piece<'a>>) -> Refusal {
 ///    held or hands tool any denial would remove, typed hands without
 ///    their whole transport, a limit that excludes a holding — is the
 ///    check's refusal, unchanged.
-/// 4. The complete serving command is rebuilt from that composition by the
-///    driver's own builder ([`crate::adapters::serving_command`]): the
-///    executable, the lead and its workdir, the Codex effort and rejoin
-///    transformations, the session and the prompt as data. `command` must
-///    equal it token for token (rebuild unit 13-fix-c, R4). Nothing is
-///    dropped as inert before the comparison, so `--tools=` for
+/// 4. The complete serving command is rebuilt from that composition by
+///    `rebuild`: the executable, the lead and its workdir, the Codex effort
+///    and rejoin transformations, the session and the prompt as data.
+///    `command` must equal it token for token (rebuild unit 13-fix-c, R4).
+///    Nothing is dropped as inert before the comparison, so `--tools=` for
 ///    `--tools ""` departs as surely as a lost denial.
 ///
 /// A harness with no modelled grammar has no final command this can read,
 /// and an opaque driver acquires no guarantee from it.
-pub fn check_final(
+pub(crate) fn judge_final_with(
     harness: &str,
-    command: Vec<String>,
+    command: &[String],
     controls: &Controls,
     expected: &Expected,
     dialect: Dialect<'_>,
     serving: Serving<'_>,
-) -> Result<Checked, Refusal> {
+    rebuild: impl FnOnce(ServingShape, &Composed) -> Result<Vec<String>, &'static str>,
+) -> Result<(), Refusal> {
     let refuse = |problem: Vec<Piece<'_>>| unchecked(harness, problem);
     // A modelled harness has both its grammar and the shape its driver
     // serves; one without either is read by neither (unit 26c).
-    let shape = crate::adapters::ServingShape::of(harness);
+    let shape = ServingShape::of(harness);
     let (Some(table), Some(shape)) = (grammar::grammar(harness), shape) else {
         return Err(refuse(vec![Piece::Words(
             "has no modelled grammar, so no capability state can be read from it",
@@ -1830,16 +1812,15 @@ pub fn check_final(
     // The server set it carries is read on its own (U7a; MB1, SI2).
     serving.sealed_set(harness, dialect.stands, &state)?;
     carried(harness, &composition, &state)?;
-    let rebuilt =
-        crate::adapters::serving_command(shape, &serving, &composed).map_err(|cause| {
-            refuse(vec![
-                Piece::Words(
-                    "rebuilds no serving command from its sealed inputs and the engine's serving \
+    let rebuilt = rebuild(shape, &composed).map_err(|cause| {
+        refuse(vec![
+            Piece::Words(
+                "rebuilds no serving command from its sealed inputs and the engine's serving \
                  choices: ",
-                ),
-                Piece::Words(cause),
-            ])
-        })?;
+            ),
+            Piece::Words(cause),
+        ])
+    })?;
     let arguments = command.len().max(rebuilt.len());
     if let Some(at) = (0..arguments).find(|&at| command.get(at) != rebuilt.get(at)) {
         return Err(refuse(vec![
@@ -1851,7 +1832,7 @@ pub fn check_final(
             ),
         ]));
     }
-    Ok(Checked { argv: command })
+    Ok(())
 }
 
 /// Where one sealed contribution stands, in the words a refusal names it
@@ -1954,7 +1935,7 @@ fn captured(
     }
 }
 
-/// Step 2 of [`check_final`]: the engine's two argv parts, rebuilt from the
+/// Step 2 of [`judge_final_with`]: the engine's two argv parts, rebuilt from the
 /// sealed typed inputs and the adapter's dialect alone, once the inputs are
 /// proved to be the plan's (rebuild unit 13-fix-b). Neither command and no
 /// recorded argv is read.
@@ -3356,7 +3337,7 @@ enum Why {
     Outside,
     Excluded,
     Clause,
-    /// [`check_final`]: a final command departs from its sealed plan.
+    /// [`judge_final_with`]: a final command departs from its sealed plan.
     Final,
 }
 
@@ -3929,4 +3910,4 @@ pub fn capabilities_paragraph(input: &Value) -> String {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

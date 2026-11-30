@@ -33,10 +33,13 @@ mod dsh_overlay;
 mod dsh_stderr;
 pub(crate) mod escapes;
 mod exec;
+mod final_check;
 mod lost;
 mod mcp;
 mod probe;
 mod qoder;
+#[cfg(test)]
+mod reaper_tests;
 mod refusal;
 #[cfg(test)]
 mod round430_tests;
@@ -46,8 +49,6 @@ use dsh_overlay::{
     dsh_seat_overlay_in, dsh_seat_overlay_with, dsh_staging_calls, reset_dsh_staging_calls,
 };
 mod row;
-mod served_route;
-mod serving_shape;
 mod spawn;
 mod start;
 mod stderr;
@@ -63,11 +64,18 @@ pub use composite::{
     dsh_composite, dsh_composite_prepared, CompositeError, DshComposite, DshInvocation, DshNode,
     DshPrepared, DshSeams, DshSelection, DshUnprepared, DshUnselected,
 };
-pub use dsh_hands::ACCESS;
-pub use mcp::{harness_auth, HarnessAuthError, StrictCause};
-pub(crate) use served_route::route_form;
-pub use served_route::split_route;
-pub(crate) use serving_shape::ServingShape;
+pub use final_check::{check_final, Checked};
+
+// The pure data the lower layers and the engine read lives below the
+// drivers (decision 0129 ruling 8); its public names stay here.
+use crate::adapter_data::{dsh_route, tool_identifier, ServingShape, CLAUDE_SELECTORS_BARE};
+pub use crate::adapter_data::{
+    harness_auth, split_route, AdapterKind, HandsNotice, HarnessAuthError, StrictCause, ACCESS,
+    TOOL_IDENTIFIER_LIMIT,
+};
+// The served-home decision's public names, which doctor reads beside the
+// driver that serves them.
+pub use crate::served_home::{dsh_served, holds_dotenv, DshRefusal, DshServed};
 
 use crate::dsh_sandbox;
 use crate::hands::GitFacts;
@@ -76,7 +84,7 @@ use crate::overrides::{Override, OverrideError};
 use crate::secret;
 use crate::transcript::{dsh_transcript_root_under, Kind as TranscriptKind, Locator, Transcript};
 use crate::{Body, Message, PreSessionRefusal, Probe, ResultStatus};
-use capability_calls::Observation;
+use capability_calls::{onto_row, read_dsh, shown_tool};
 use claude_fold::{fold_stream_event, ClaudeFold};
 use codex_fold::fold_codex_row;
 use dsh_stderr::redact_dsh_reasoning;
@@ -128,160 +136,59 @@ const RESULT_RECORD_FIELDS: [&str; 9] = [
     "transcript",
 ];
 
-probe::adapter_kinds! {
-    Claude => "claude",
-    Lanetally => "lanetally",
-    Codex => "codex",
-    Dsh => "dsh",
-    /// Qoder CLI, a provisional harness at level 1 (#1178; decision 0075):
-    /// unboxed, never a gate, and never resumed.
-    Qoder => "qoder",
-    /// Antigravity CLI, a provisional harness at level 1 (#1200; decision
-    /// 0075): unboxed, never a gate, never resumed, under the engine's HOME.
-    Agy => "agy",
-    Exec => "exec",
-}
-
-impl AdapterKind {
-    /// What this adapter honours of the protocol's OPTIONAL vocabulary.
-    ///
-    /// `resume` is **offer receipt** and nothing more (proposed decision
-    /// 0056 ruling 4): it says this adapter knows what a handle is, will
-    /// correlate it and will decide it — including deciding to decline
-    /// it and say why. It is NOT a claim that any offered session can be
-    /// resumed; that question is the adapter's measured assessment, per
-    /// named execution shape, and it is asked per invocation.
-    ///
-    /// All five resuming model adapters declare receipt so that a retry
-    /// can be told about its own session and answer honestly, which is
-    /// issue #226's complaint; Agy declares receipt once its rejoin launch
-    /// is built (#1227), while its shipped adapter keeps `stream-work-site`
-    /// unsupported until a live rejoin through the driver is measured.
-    /// Exec declares none: it has no model turn and no provider to hold a
-    /// session. Qoder declares none either: its seat runs
-    /// `--no-session-persistence`, so there is no session to be told about
-    /// (#1178). A driver that does not declare receipt is never handed a
-    /// handle.
-    fn supports(&self) -> Vec<String> {
-        match self {
-            Self::Exec | Self::Qoder => Vec::new(),
-            Self::Claude | Self::Lanetally | Self::Codex | Self::Dsh | Self::Agy => {
-                vec!["resume".into()]
-            }
+/// What an adapter of `kind` honours of the protocol's OPTIONAL vocabulary.
+///
+/// `resume` is **offer receipt** and nothing more (proposed decision
+/// 0056 ruling 4): it says this adapter knows what a handle is, will
+/// correlate it and will decide it — including deciding to decline
+/// it and say why. It is NOT a claim that any offered session can be
+/// resumed; that question is the adapter's measured assessment, per
+/// named execution shape, and it is asked per invocation.
+///
+/// All five resuming model adapters declare receipt so that a retry
+/// can be told about its own session and answer honestly, which is
+/// issue #226's complaint; Agy declares receipt once its rejoin launch
+/// is built (#1227), while its shipped adapter keeps `stream-work-site`
+/// unsupported until a live rejoin through the driver is measured.
+/// Exec declares none: it has no model turn and no provider to hold a
+/// session. Qoder declares none either: its seat runs
+/// `--no-session-persistence`, so there is no session to be told about
+/// (#1178). A driver that does not declare receipt is never handed a
+/// handle.
+fn supports(kind: AdapterKind) -> Vec<String> {
+    match kind {
+        AdapterKind::Exec | AdapterKind::Qoder => Vec::new(),
+        AdapterKind::Claude
+        | AdapterKind::Lanetally
+        | AdapterKind::Codex
+        | AdapterKind::Dsh
+        | AdapterKind::Agy => {
+            vec!["resume".into()]
         }
     }
+}
 
-    fn driver_name(&self) -> String {
-        match self {
-            AdapterKind::Claude => "claude-code".to_string(),
-            // The Claude Code harness through LaneTally's session-capture
-            // wrapper; the ledger discriminator is the checkpoint's
-            // `capture` field, never this (forgeable) step-name stem.
-            AdapterKind::Lanetally => "claude-lanetally".to_string(),
-            AdapterKind::Codex => "codex".to_string(),
-            AdapterKind::Dsh => "deepseek-harness".to_string(),
-            AdapterKind::Qoder => "qoder-cli".to_string(),
-            AdapterKind::Agy => "agy-cli".to_string(),
-            // A name the reader refuses labels the driver `exec`, and
-            // `run_seat` refuses every start on it by that name.
-            AdapterKind::Exec => crate::overrides::read(Override::ExecName)
-                .unwrap_or_else(|_| Override::ExecName.fallback().to_string()),
-        }
+fn driver_name(kind: AdapterKind) -> String {
+    match kind {
+        AdapterKind::Claude => "claude-code".to_string(),
+        // The Claude Code harness through LaneTally's session-capture
+        // wrapper; the ledger discriminator is the checkpoint's
+        // `capture` field, never this (forgeable) step-name stem.
+        AdapterKind::Lanetally => "claude-lanetally".to_string(),
+        AdapterKind::Codex => "codex".to_string(),
+        AdapterKind::Dsh => "deepseek-harness".to_string(),
+        AdapterKind::Qoder => "qoder-cli".to_string(),
+        AdapterKind::Agy => "agy-cli".to_string(),
+        // A name the reader refuses labels the driver `exec`, and
+        // `run_seat` refuses every start on it by that name.
+        AdapterKind::Exec => crate::overrides::read(Override::ExecName)
+            .unwrap_or_else(|_| Override::ExecName.fallback().to_string()),
     }
 }
 
 /// The workspace tool the generic boxed paragraph names when no provider
 /// declaration applies — the tool `brokkr hands serve` has always served.
 pub const DEFAULT_WORKSPACE_TOOL: &str = "mcp__brokkr__workspace";
-
-/// The longest tool identifier a hands notice may carry, in ASCII bytes.
-pub const TOOL_IDENTIFIER_LIMIT: usize = 128;
-
-/// A provider's hands-discovery declaration (decision 0069): the
-/// two tool identifiers a boxed seat needs when its harness may defer MCP
-/// tools behind a search tool — the workspace tool, and the tool that
-/// loads it. Exactly two names and nothing else: no prose, no template,
-/// no switch, so no other adapter value can reach a prompt through it.
-/// The adapter owns the names, the engine decides which seat hears them,
-/// and [`render_prompt`] owns the words around them.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HandsNotice {
-    workspace_tool: String,
-    discovery_tool: String,
-}
-
-impl HandsNotice {
-    /// The only two members, in the order a refusal names them.
-    pub const MEMBERS: [&'static str; 2] = ["workspace_tool", "discovery_tool"];
-
-    /// Read a declaration, refusing every other shape with the rule it
-    /// broke. The caller supplies the provider and field context.
-    pub fn parse(value: &Value) -> Result<HandsNotice, String> {
-        let Some(object) = value.as_object() else {
-            return Err(
-                "must be an object with exactly 'workspace_tool' and 'discovery_tool'".into(),
-            );
-        };
-        if let Some(key) = object
-            .keys()
-            .find(|key| !HandsNotice::MEMBERS.contains(&key.as_str()))
-        {
-            return Err(format!(
-                "has unknown member '{key}'; only 'workspace_tool' and 'discovery_tool' are allowed"
-            ));
-        }
-        let member = |name: &str| -> Result<String, String> {
-            match object.get(name) {
-                None => Err(format!("is missing '{name}'")),
-                Some(Value::String(text)) => {
-                    tool_identifier(text).map_err(|rule| format!("'{name}' {rule}"))?;
-                    Ok(text.clone())
-                }
-                Some(_) => Err(format!("'{name}' must be a string")),
-            }
-        };
-        Ok(HandsNotice {
-            workspace_tool: member("workspace_tool")?,
-            discovery_tool: member("discovery_tool")?,
-        })
-    }
-
-    pub fn workspace_tool(&self) -> &str {
-        &self.workspace_tool
-    }
-
-    pub fn discovery_tool(&self) -> &str {
-        &self.discovery_tool
-    }
-
-    /// The private carrier the engine writes into a driver's input.
-    pub fn to_value(&self) -> Value {
-        json!({
-            "workspace_tool": self.workspace_tool,
-            "discovery_tool": self.discovery_tool,
-        })
-    }
-}
-
-/// A tool identifier: 1 to [`TOOL_IDENTIFIER_LIMIT`] ASCII bytes matching
-/// `^[A-Za-z_][A-Za-z0-9_]*$`. A byte check, not a pattern engine.
-fn tool_identifier(text: &str) -> Result<(), String> {
-    if text.is_empty() || text.len() > TOOL_IDENTIFIER_LIMIT {
-        return Err(format!(
-            "must be 1 to {TOOL_IDENTIFIER_LIMIT} ASCII bytes; it is {} bytes",
-            text.len()
-        ));
-    }
-    let bytes = text.as_bytes();
-    let head = bytes[0].is_ascii_alphabetic() || bytes[0] == b'_';
-    let tail = bytes[1..]
-        .iter()
-        .all(|byte| byte.is_ascii_alphanumeric() || *byte == b'_');
-    if !(head && tail) {
-        return Err("must match ^[A-Za-z_][A-Za-z0-9_]*$".into());
-    }
-    Ok(())
-}
 
 /// The engine-supplied notice for this invocation, when the input carries
 /// a valid one. Read only inside the boxed arm of [`hands_paragraph`], so
@@ -1909,20 +1816,23 @@ fn fold_dsh_event(
             emit(&Emitted::new(Step::SeatTurn, Value::Object(checkpoint)));
         }
         Some(DshEvent::Tool) => {
-            let observation = Observation::dsh(event);
-            if observation.shown_tool().is_none() || *turns == 0 {
+            let observation = read_dsh(event);
+            if shown_tool(&observation).is_none() || *turns == 0 {
                 return;
             }
             let model = session_meta
                 .get("model")
                 .and_then(Value::as_str)
                 .unwrap_or(MODEL_NOT_REPORTED);
-            let row = observation.onto(json!({
-                "turn": *turns,
-                "harness":"deepseek",
-                "model": model,
-                "effort": effort.shown(session_meta),
-            }));
+            let row = onto_row(
+                observation,
+                json!({
+                    "turn": *turns,
+                    "harness":"deepseek",
+                    "model": model,
+                    "effort": effort.shown(session_meta),
+                }),
+            );
             emit(&Emitted::new(Step::SeatTurn, row));
         }
     }
@@ -2971,8 +2881,6 @@ fn codex_rejoin(
 /// managed part behind its extras as [`check_final`] reads it: the claude
 /// composition leaves that part empty, and one that did not would depart
 /// from the command the driver spawned.
-///
-/// [`check_final`]: crate::native_controls::check_final
 pub(crate) fn serving_command(
     shape: ServingShape,
     serving: &crate::native_controls::Serving<'_>,
@@ -3071,8 +2979,8 @@ pub fn lanetally_command(
 }
 
 /// Every claude flag that selects, copies or relocates a conversation.
-/// The first list takes a value, the second stands alone; both are read
-/// from the installed CLI's own help (2.1.266).
+/// This list takes a value, [`CLAUDE_SELECTORS_BARE`] stands alone; both
+/// are read from the installed CLI's own help (2.1.266).
 ///
 /// This is a list of what may NOT appear rather than an allow-list,
 /// because unlike `codex exec resume` — which takes a strict subset and
@@ -3085,16 +2993,6 @@ pub fn lanetally_command(
 /// (rebuild unit 13, review F4).
 const CLAUDE_SELECTORS_WITH_VALUE: [&str; 5] =
     ["-r", "--resume", "--session-id", "--from-pr", "--teleport"];
-pub(crate) const CLAUDE_SELECTORS_BARE: [&str; 8] = [
-    "-c",
-    "--continue",
-    "--fork-session",
-    "--bg",
-    "--background",
-    "--cloud",
-    "-w",
-    "--worktree",
-];
 
 /// The NAME of the first part of the seat's argv that selects a
 /// conversation, if there is one. The name alone: a joined spelling's
@@ -3580,7 +3478,7 @@ fn invoke_dsh(
         .unwrap_or("")
         .to_string();
     let launch = dsh_launch(pinned.binary, pinned.extra, &workdir, session, input)?;
-    let command = dsh_served(
+    let command = dsh_launch_command(
         pinned.binary,
         &launch,
         pinned.extra,
@@ -4048,7 +3946,8 @@ struct DshLaunch {
     /// invocation that serves it need not restate it.
     workdir: String,
     /// Held for the child's lifetime; dropping it removes the staged file.
-    /// Its path is the overlay the final check serves (`dsh_served`).
+    /// Its path is the overlay the final check serves
+    /// (`dsh_launch_command`).
     overlay: DshSeatOverlay,
     /// True when the seat pinned no `--effort`, so the absence is the
     /// standing and every row reads `not applicable` (decision 0035
@@ -4457,7 +4356,7 @@ fn owned_dsh_root(
 /// The command one DSH launch spawns: its command, then the prompt as data,
 /// and only what the final check returns, cold or with the session it
 /// rejoins (rebuild units 14 and 15).
-fn dsh_served(
+fn dsh_launch_command(
     bin: &str,
     launch: &DshLaunch,
     handed: &[String],
@@ -4517,7 +4416,7 @@ impl DshServing<'_> {
 /// ([`dsh_argv`]), then the one serving command [`dsh_command`] builds,
 /// unqualified and rejoining nothing, ended by `prompt` and handed to the
 /// same final check a DSH launch serves its command through
-/// ([`dsh_served`]). The overlay is named, never staged: the check reads it
+/// ([`dsh_launch_command`]). The overlay is named, never staged: the check reads it
 /// only as the argument it is. No route is claimed, no version probed and
 /// nothing spawned, so its admission or refusal is the final validation's
 /// alone.
@@ -4543,7 +4442,7 @@ pub fn dsh_cold_command(
 /// stream-json arm is reachable from a test without a real composite
 /// install and its node probe. Production never reaches it: its launches
 /// come through `dsh_launch`, which still performs every qualification
-/// check, and are served through [`dsh_served`].
+/// check, and are served through [`dsh_launch_command`].
 ///
 /// The one question the OS answers — "is the child still running?" — is
 /// injectable too, the way `stage_prompt_with` and
@@ -5204,7 +5103,7 @@ fn invoke_with_stager(
         .unwrap_or("")
         .to_string();
     let mut probe = ProbeAnswer::new(probe);
-    let model_pin = pinned_model(extra, kind.model_flag());
+    let model_pin = pinned_model(extra, probe::model_flag(kind));
     let invocation = match kind {
         // Same harness, same stream: LaneTally's wrapper is
         // argv-compatible with claude (including stream-json), so the
@@ -5320,7 +5219,7 @@ fn invoke_with_stager(
     if let Some(refusal) = invocation.refusal.take() {
         invocation.refusal = Some(
             refusal
-                .attributed(kind.provider_name(), route)
+                .attributed(refusal::provider_name(kind), route)
                 .map_err(|error| error.to_string())?,
         );
     }
@@ -5353,7 +5252,7 @@ fn parse_dsh_model(pinned: &str) -> Result<DshModel<'_>, String> {
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':'))
     };
-    let (provider, model) = (served_route::dsh_route(pinned), split_route(pinned).1);
+    let (provider, model) = (dsh_route(pinned), split_route(pinned).1);
     if !plain(provider) || !model.split('/').all(plain) {
         return Err(
             "dsh driver: the pinned model is not `<id>` or `<provider>/<id>` of plain \
@@ -6313,7 +6212,7 @@ fn run_seat_with(
     let mut checkpoint = Map::new();
     checkpoint.insert(
         "step".into(),
-        Value::String(format!("{}-session-finished", kind.driver_name())),
+        Value::String(format!("{}-session-finished", driver_name(kind))),
     );
     checkpoint.insert("exit_code".into(), Value::from(exit_code));
     let result_record = session_meta.clone();
@@ -6504,12 +6403,12 @@ fn serve_with(
             Some("hello") => {
                 negotiated = true;
                 send(Body::Capabilities {
-                    driver: kind.driver_name(),
+                    driver: driver_name(kind),
                     version: ADAPTER_VERSION.to_string(),
-                    supports: kind.supports(),
+                    supports: supports(kind),
                     // Decision 0103 ruling 4(a): an optional field on the
                     // capabilities message, never a `supports` entry.
-                    probe: kind.advertises_probe().then_some(Probe),
+                    probe: refusal::advertises_probe(kind).then_some(Probe),
                 })
             }
             Some("resume") => {

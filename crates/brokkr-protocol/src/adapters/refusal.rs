@@ -505,35 +505,32 @@ pub(super) fn dsh_refusal(event: &Row<'_>) -> Option<PreSessionRefusal> {
     ))
 }
 
-impl AdapterKind {
-    /// The provider name the adapter's declaration uses, which is the one
-    /// a typed refusal carries (decision 0103 ruling 1(a)). It is filled
-    /// from the adapter, never read off a harness's prose.
-    pub(crate) fn provider_name(self) -> &'static str {
-        match self {
-            AdapterKind::Claude => "claude",
-            AdapterKind::Lanetally => "lanetally",
-            AdapterKind::Codex => "codex",
-            AdapterKind::Dsh => "dsh",
-            AdapterKind::Qoder => "qoder",
-            AdapterKind::Agy => "agy",
-            AdapterKind::Exec => "exec",
-        }
+/// The provider name the declaration of an adapter of `kind` uses, which is
+/// the one a typed refusal carries (decision 0103 ruling 1(a)). It is filled
+/// from the adapter, never read off a harness's prose.
+pub(super) fn provider_name(kind: AdapterKind) -> &'static str {
+    match kind {
+        AdapterKind::Claude => "claude",
+        AdapterKind::Lanetally => "lanetally",
+        AdapterKind::Codex => "codex",
+        AdapterKind::Dsh => "dsh",
+        AdapterKind::Qoder => "qoder",
+        AdapterKind::Agy => "agy",
+        AdapterKind::Exec => "exec",
     }
+}
 
-    /// Whether this adapter advertises the one-turn probe (decision 0103
-    /// ruling 4(a)). It is the `capabilities.probe` field, never a
-    /// `supports` entry: the frozen v1 schema closes that list to
-    /// `resume`, `checkpoint` and `cancel`. Exec has no model turn, so it
-    /// advertises nothing; Qoder's and Agy's probes are outside level 1
-    /// (#1178, #1200).
-    pub(super) fn advertises_probe(self) -> bool {
-        match self {
-            AdapterKind::Claude
-            | AdapterKind::Lanetally
-            | AdapterKind::Codex
-            | AdapterKind::Dsh => true,
-            AdapterKind::Qoder | AdapterKind::Agy | AdapterKind::Exec => false,
+/// Whether an adapter of `kind` advertises the one-turn probe (decision 0103
+/// ruling 4(a)). It is the `capabilities.probe` field, never a
+/// `supports` entry: the frozen v1 schema closes that list to
+/// `resume`, `checkpoint` and `cancel`. Exec has no model turn, so it
+/// advertises nothing; Qoder's and Agy's probes are outside level 1
+/// (#1178, #1200).
+pub(super) fn advertises_probe(kind: AdapterKind) -> bool {
+    match kind {
+        AdapterKind::Claude | AdapterKind::Lanetally | AdapterKind::Codex | AdapterKind::Dsh => {
+            true
         }
+        AdapterKind::Qoder | AdapterKind::Agy | AdapterKind::Exec => false,
     }
 }

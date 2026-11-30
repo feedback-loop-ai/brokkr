@@ -149,44 +149,17 @@ pub(super) fn pinned_model<'a>(extra: &'a [String], model_flag: Option<&str>) ->
     None
 }
 
-impl super::AdapterKind {
-    /// The short alias for `--model` in the kind's native command grammar.
-    pub(super) fn model_flag(self) -> Option<&'static str> {
-        // Qoder reads its declared short flag at its own launch (#1178).
-        // The shared reader has no grammar for Qoder (#1256, item 6).
-        grammar::grammar(self.command_name())?
-            .options
-            .iter()
-            .filter(|spec| spec.canonical == "--model")
-            .flat_map(|spec| spec.aliases.iter().copied())
-            .next()
-    }
+/// The short alias for `--model` in `kind`'s native command grammar.
+pub(super) fn model_flag(kind: AdapterKind) -> Option<&'static str> {
+    // Qoder reads its declared short flag at its own launch (#1178).
+    // The shared reader has no grammar for Qoder (#1256, item 6).
+    grammar::grammar(kind.command_name())?
+        .options
+        .iter()
+        .filter(|spec| spec.canonical == "--model")
+        .flat_map(|spec| spec.aliases.iter().copied())
+        .next()
 }
-
-/// Define the kinds, their wire names, and the test inventory together.
-macro_rules! adapter_kinds {
-    ($($(#[$meta:meta])* $kind:ident => $name:literal),+ $(,)?) => {
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub enum AdapterKind { $($(#[$meta])* $kind),+ }
-
-        impl AdapterKind {
-            pub fn parse(name: &str) -> Option<AdapterKind> {
-                match name {
-                    $($name => Some(Self::$kind),)+
-                    _ => None,
-                }
-            }
-
-            #[cfg(test)]
-            const ALL: &[Self] = &[$(Self::$kind),+];
-
-            fn command_name(self) -> &'static str {
-                match self { $(Self::$kind => $name),+ }
-            }
-        }
-    };
-}
-pub(super) use adapter_kinds;
 
 /// Report a probe's one answer, or its typed refusal, or say it has
 /// neither. The answer is the checkpoint the model-output event emitted;

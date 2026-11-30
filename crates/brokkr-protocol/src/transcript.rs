@@ -1,11 +1,12 @@
 //! The transcript law shared by every built-in driver (decision 0032).
 //!
-//! A harness-specific arm supplies only its locator. This module owns the
-//! closed kind vocabulary, harness-home resolution, the 80-character
-//! locator clamp, the `session_meta.transcript` shape, and the checkpoint
-//! row that puts that shape in the journal. It never reads transcript
-//! content and never removes a transcript or its directory; an engine-only
-//! dsh home is removed only when no transcript row can have named it.
+//! A harness-specific arm supplies only its locator. This module owns
+//! harness-home resolution, the 80-character locator clamp, the
+//! `session_meta.transcript` shape, and the checkpoint row that puts that
+//! shape in the journal, over the closed kind vocabulary the adapter data
+//! names. It never reads transcript content and never removes a transcript
+//! or its directory; an engine-only dsh home is removed only when no
+//! transcript row can have named it.
 
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
@@ -14,52 +15,10 @@ use serde_json::{json, Map, Value};
 
 use crate::adapters::{CapturedId, Emitted};
 
+pub(crate) use crate::adapter_data::transcript_kind::Kind;
+
 /// The existing checkpoint target bound also governs a transcript locator.
 const LOCATOR_LIMIT: usize = 80;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
-    ClaudeSession,
-    CodexThread,
-    DshSession,
-    AgyConversation,
-    None,
-}
-
-impl Kind {
-    pub(crate) const fn label(self) -> &'static str {
-        match self {
-            Kind::ClaudeSession => "claude-session",
-            Kind::CodexThread => "codex-thread",
-            Kind::DshSession => "dsh-session",
-            Kind::AgyConversation => brokkr_core::seat::AGY_TRANSCRIPT_KIND,
-            Kind::None => "none",
-        }
-    }
-}
-
-/// The kinds the built-in drivers declare by writing them (decision 0075
-/// ruling 2): each harness's transcript kind, which is also the kind of
-/// the root session its driver confirms. `none` needs no declaration.
-pub fn driver_kinds() -> [&'static str; 3] {
-    [Kind::ClaudeSession, Kind::CodexThread, Kind::DshSession].map(Kind::label)
-}
-
-/// The one kind `driver` writes, as its transcript's and its confirmed
-/// root session's (decision 0075 ruling 2): LaneTally wraps claude, so it
-/// writes claude's, and `exec`, `qoder` and `agy` write none by driver alone:
-/// Qoder's level 1 runs `--no-session-persistence`, and `agy-conversation` is
-/// admitted only where the seat's loaded adapter declares it in `record_kinds`
-/// (#1227 U2).
-pub fn driver_kind(driver: crate::adapters::AdapterKind) -> Option<&'static str> {
-    use crate::adapters::AdapterKind;
-    match driver {
-        AdapterKind::Claude | AdapterKind::Lanetally => Some(Kind::ClaudeSession.label()),
-        AdapterKind::Codex => Some(Kind::CodexThread.label()),
-        AdapterKind::Dsh => Some(Kind::DshSession.label()),
-        AdapterKind::Exec | AdapterKind::Qoder | AdapterKind::Agy => None,
-    }
-}
 
 /// One invocation's transcript identity. The locator may arrive after the
 /// harness starts, so the value is mutable while the home and kind are not.
@@ -370,7 +329,7 @@ impl DshHome {
 
     fn stage_under(user: Option<PathBuf>, workdir: &str) -> Result<DshHome, DshHomeError> {
         // An empty workdir is the child's `.`, which a relative `.env` names.
-        if crate::holds_dotenv(Path::new(workdir)) {
+        if crate::served_home::holds_dotenv(Path::new(workdir)) {
             return Err(DshHomeError::WorkdirCredentials);
         }
         let base = user.ok_or(DshHomeError::Homeless)?;

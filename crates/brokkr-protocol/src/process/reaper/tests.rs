@@ -1,7 +1,9 @@
 //! The driver's reaper (#1133). The sweep's decision is held to planted
 //! rows; the reaper itself is held to a real driver: this test binary,
 //! rerun filtered to the calling test, made a subreaper as the engine's
-//! `detach` makes one, serving the exec driver over its stdio.
+//! `detach` makes one, serving a driver over its stdio. The process layer
+//! names no driver (decision 0129 ruling 8), so the cases that serve one
+//! are called with it, from the drivers' own suite.
 
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::process::{CommandExt, ExitStatusExt};
@@ -12,14 +14,17 @@ use std::time::{Duration, Instant};
 use serde_json::json;
 
 use super::*;
-use crate::adapters::AdapterKind;
 use crate::{Body, Message, ResultStatus};
 
 /// How long any wait here may take before the test fails.
 const PATIENCE: Duration = Duration::from_secs(30);
 
-/// Set in a rerun: the exec driver's command template, as JSON.
+/// Set in a rerun: the driver's command template, as JSON.
 const DRIVING: &str = "BROKKR_TEST_REAPER_DRIVER";
+
+/// Serve one built-in driver over this process's stdio on the command
+/// template it is handed.
+type Serve = fn(Vec<String>);
 
 fn identity(pid: i32) -> Identity {
     Identity {
@@ -384,22 +389,21 @@ fn a_probe_whose_output_outlives_it_keeps_its_status() {
     assert!(handled().held.is_empty(), "{:?}", handled().held);
 }
 
-/// The exec driver this binary serves when it is rerun with [`DRIVING`]
-/// set, and nothing otherwise.
-fn served() -> bool {
+/// The driver this binary serves through `serve` when it is rerun with
+/// [`DRIVING`] set, and nothing otherwise.
+fn served(serve: Serve) -> bool {
     let Some(extra) = std::env::var_os(DRIVING) else {
         return false;
     };
-    let extra: Vec<String> = serde_json::from_str(extra.to_str().unwrap()).unwrap();
-    crate::adapters::serve(AdapterKind::Exec, extra, || Ok(())).unwrap();
+    serve(serde_json::from_str(extra.to_str().unwrap()).unwrap());
     true
 }
 
 /// Whether `test` runs its body elsewhere: as the driver of a rerun, or
 /// in an engine of its own, where no other test's engine reads its
 /// driver, which leads a session of its own, as a stray to end.
-fn elsewhere(test: &str) -> bool {
-    served() || !crate::process::in_its_own_engine(test)
+fn elsewhere(test: &str, serve: Serve) -> bool {
+    served(serve) || !crate::process::in_its_own_engine(test)
 }
 
 /// A driver: this binary rerun as `test`, a subreaper leading a session
@@ -540,15 +544,15 @@ fn orphaning(orphans: &str) -> String {
     )
 }
 
-/// While the harness runs, every orphan the driver adopted from its tree
-/// is reaped; the harness's own exit is reported as before. Each orphan
-/// writes its pid to `orphans`, and its subshell has exited before the
-/// harness writes its own: all `count` are the driver's by then. Each is
-/// first seen among the driver's children, running or a zombie, so no
-/// orphan the driver never adopted passes for one it reaped; `adopted`
+/// While the harness runs, every orphan the driver `serve` serves adopted
+/// from its tree is reaped; the harness's own exit is reported as before.
+/// Each orphan writes its pid to `orphans`, and its subshell has exited
+/// before the harness writes its own: all `count` are the driver's by then.
+/// Each is first seen among the driver's children, running or a zombie, so
+/// no orphan the driver never adopted passes for one it reaped; `adopted`
 /// appears once it is.
-fn adopted_orphans_are_reaped(test: &str, orphans: &str, count: usize) {
-    if elsewhere(test) {
+pub(crate) fn adopted_orphans_are_reaped(test: &str, serve: Serve, orphans: &str, count: usize) {
+    if elsewhere(test, serve) {
         return;
     }
     let mut driver = Driver::new(test, &orphaning(orphans));
@@ -583,43 +587,18 @@ fn adopted_orphans_are_reaped(test: &str, orphans: &str, count: usize) {
     driver.finish();
 }
 
-/// The orphan runs until it is seen adopted, for [`PATIENCE`] at most, so
-/// no stall of the test's reads lets the reaper clear it first.
-#[test]
-fn a_driver_reaps_the_orphan_its_harness_leaves_while_the_harness_runs() {
-    adopted_orphans_are_reaped(
-        "process::reaper::tests::a_driver_reaps_the_orphan_its_harness_leaves_while_the_harness_runs",
-        "(i=0; while [ ! -e adopted ] && [ $i -lt 600 ]; do sleep 0.05; i=$((i+1)); done \
-         </dev/null >/dev/null 2>&1 & echo $! >> orphans)",
-        1,
-    );
-}
-
-/// Each orphan sleeps 15 s, well past the 200 forks on a loaded host, so
-/// all are seen adopted.
-#[test]
-fn a_driver_reaps_every_one_of_many_adopted_orphans() {
-    adopted_orphans_are_reaped(
-        "process::reaper::tests::a_driver_reaps_every_one_of_many_adopted_orphans",
-        "i=0; while [ $i -lt 200 ]; do \
-         (sleep 15 </dev/null >/dev/null 2>&1 & echo $! >> orphans); i=$((i+1)); done",
-        200,
-    );
-}
-
-/// A harness that exits at once is reaped by its own handle, never by the
-/// reaper: each start reports its exit, with no `ECHILD`. The first two
-/// leave an orphan holding the harness's stdio for 2.5 s, so the driver
-/// reaps the harness only that late, and its zombie stands across sweeps.
-#[test]
-fn a_harness_that_exits_at_once_is_left_to_its_handle() {
-    const TEST: &str = "process::reaper::tests::a_harness_that_exits_at_once_is_left_to_its_handle";
-    if elsewhere(TEST) {
+/// A harness that exits at once under the driver `serve` serves is reaped
+/// by its own handle, never by the reaper: each start reports its exit,
+/// with no `ECHILD`. The first two leave an orphan holding the harness's
+/// stdio for 2.5 s, so the driver reaps the harness only that late, and its
+/// zombie stands across sweeps.
+pub(crate) fn a_harness_that_exits_at_once_keeps_its_handle(test: &str, serve: Serve) {
+    if elsewhere(test, serve) {
         return;
     }
     let script = "n=$(cat runs 2>/dev/null || echo 0); echo $((n+1)) > runs; \
         if [ $n -lt 2 ]; then (sleep 2.5 &); fi; exit 3";
-    let mut driver = Driver::new(TEST, script);
+    let mut driver = Driver::new(test, script);
     let exited = (ResultStatus::Failed, Some("agent CLI exited 3".to_string()));
     for _ in 0..20 {
         driver.start();

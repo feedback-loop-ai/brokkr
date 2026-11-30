@@ -1,8 +1,8 @@
-use super::{grammar, AdapterKind};
+use super::{grammar, model_flag, AdapterKind};
 
 #[test]
 fn every_adapter_reads_its_short_model_flag_from_its_grammar() {
-    assert_eq!(AdapterKind::Codex.model_flag(), Some("-m"));
+    assert_eq!(model_flag(AdapterKind::Codex), Some("-m"));
     for &kind in AdapterKind::ALL {
         let wire_name = kind.command_name();
         let alias = grammar::grammar(wire_name)
@@ -13,7 +13,7 @@ fn every_adapter_reads_its_short_model_flag_from_its_grammar() {
                     .find(|spec| spec.canonical == "--model")
             })
             .and_then(|spec| spec.aliases.first().copied());
-        assert_eq!(kind.model_flag(), alias, "{wire_name}");
+        assert_eq!(model_flag(kind), alias, "{wire_name}");
     }
 }
 

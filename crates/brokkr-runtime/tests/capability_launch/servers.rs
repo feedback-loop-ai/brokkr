@@ -101,8 +101,9 @@ pub(super) fn checked_against(
     candidate: usize,
     carried: &brokkr_protocol::native_controls::SealedServing,
 ) -> Result<Vec<String>, String> {
+    use brokkr_protocol::adapters::{check_final, Checked};
     use brokkr_protocol::native_controls::{
-        check_final, managed, Checked, Dialect, LaunchRecord, Origin, Serving, Transport,
+        managed, Dialect, LaunchRecord, Origin, Serving, Transport,
     };
     let facts = &bundle.sites[label];
     let (spawn, _) = sealed(bundle, label, candidate);

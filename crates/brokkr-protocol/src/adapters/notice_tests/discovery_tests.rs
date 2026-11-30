@@ -214,7 +214,7 @@ fn start_capability_selection_and_its_servers_are_objects() {
 /// drift apart (L1).
 #[test]
 fn the_guidance_names_a_tool_as_its_observed_call_shows_it() {
-    use super::super::capability_calls::{Format, Observation, Tool};
+    use super::super::capability_calls::{read_claude, shown_tool, Format, Observation, Tool};
     let mcp = |tool: &str| Tool::Mcp {
         server: "cap-library-docs".into(),
         tool: tool.into(),
@@ -225,7 +225,7 @@ fn the_guidance_names_a_tool_as_its_observed_call_shows_it() {
             call: None,
             tool: mcp(tool),
         };
-        observed.shown_tool().unwrap()
+        shown_tool(&observed).unwrap()
     };
     let seat = boxed(json!({"capability_servers": named(Value::Null)}));
     let guidance = format!(
@@ -235,7 +235,7 @@ fn the_guidance_names_a_tool_as_its_observed_call_shows_it() {
         shown("fetch")
     );
     assert_eq!(capabilities_contract(&seat), format!("{HELD}{guidance}"));
-    let read = Observation::claude(&Row::new(
+    let read = read_claude(&Row::new(
         &json!({"id": "toolu_1", "name": shown("lookup")}),
         &[],
     ));

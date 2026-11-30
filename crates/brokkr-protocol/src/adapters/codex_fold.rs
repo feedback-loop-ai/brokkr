@@ -2,11 +2,12 @@
 
 use serde_json::{json, Map, Value};
 
+use super::capability_calls::{onto_codex_row, read_codex};
 use super::refusal::codex_refusal;
 use super::row::FoldInput;
 use super::{
     add_usage, fold_result_meta, model_in_json, CapturedId, CodexThreadEcho, Emitted, Locator,
-    Observation, PreSessionRefusal, Row, Step, Transcript, EFFORT_NOT_REPORTED, MODEL_NOT_REPORTED,
+    PreSessionRefusal, Row, Step, Transcript, EFFORT_NOT_REPORTED, MODEL_NOT_REPORTED,
 };
 
 #[derive(Clone, Copy)]
@@ -79,7 +80,7 @@ fn fold_codex_event(
         }
         Some(Event::Item(step)) => {
             let checkpoint = json!({"turn": *turn, "harness":"codex"});
-            let checkpoint = Observation::codex(row).onto_codex(row, checkpoint);
+            let checkpoint = onto_codex_row(read_codex(row), row, checkpoint);
             emit(&Emitted::new(step, checkpoint));
         }
         Some(Event::Complete) => {

@@ -278,7 +278,7 @@ impl Claude {
             panic!("the seat is brokered");
         };
         let dialect = &sealed.dialect;
-        let checked = controls::check_final(
+        let checked = brokkr_protocol::adapters::check_final(
             "claude",
             command,
             &managed,
@@ -308,7 +308,7 @@ impl Claude {
             },
         );
         checked
-            .map(controls::Checked::into_argv)
+            .map(brokkr_protocol::adapters::Checked::into_argv)
             .map_err(|refusal| refusal.cause)
     }
 

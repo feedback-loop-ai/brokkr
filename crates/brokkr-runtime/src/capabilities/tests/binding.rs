@@ -566,6 +566,91 @@ fn each_shipped_adapter_collides_with_its_own_authentication_names_alone() {
     assert_eq!(observed, expected);
 }
 
+/// What one assessment hands its cold-command reading, as the test records
+/// it.
+type Read = (AdapterKind, Vec<String>, String, Value);
+
+/// Decision 0129 ruling 8: an admitted adapter-level plan's cold command is
+/// read by the caller's reading alone, with the driver's kind, arguments and
+/// workdir and the sealed input the engine hands a launch, and its refusal
+/// is the assessment's, named by the seat. A plan served by `exec` or by a
+/// custom command reads none, and one no built-in driver's reading answers
+/// for is refused before any is asked for.
+#[test]
+fn the_cold_command_is_read_by_the_caller_and_its_refusal_is_the_assessments() {
+    let shipped = shipped();
+    let authority = Authority::nothing(UNMAPPED, Path::new(""));
+    let assessed = |adapter: &crate::agents::Adapter, answer: Result<(), String>| {
+        let mut read: Vec<Read> = Vec::new();
+        let outcome = authority.assess(
+            adapter,
+            ADAPTER_SEAT,
+            Requests::new(),
+            |kind, extras, workdir, input| {
+                read.push((kind, extras.to_vec(), workdir.to_string(), input.clone()));
+                answer
+            },
+        );
+        (outcome.map(|outcome| outcome.harness), read)
+    };
+    let who = "seat 'adapter-plan' (office 'adapter-plan') in realm '<unmapped>'";
+    for (provider, kind) in [
+        ("claude", AdapterKind::Claude),
+        ("codex", AdapterKind::Codex),
+    ] {
+        let adapter = shipped.adapter(provider).unwrap();
+        let (admitted, read) = assessed(adapter, Ok(()));
+        assert_eq!(admitted, Ok(provider.to_string()));
+        let (refused, _) = assessed(adapter, Err("the reading refuses".into()));
+        assert_eq!(refused, Err(format!("{who}: the reading refuses")));
+        let [(read_kind, extras, workdir, input)] = &read[..] else {
+            panic!("one reading: {read:?}");
+        };
+        assert_eq!((*read_kind, workdir.as_str()), (kind, "/"), "{provider}");
+        assert_eq!(extras, launch::harness_arguments(&adapter.driver));
+        assert_eq!(
+            [
+                &input["workdir"],
+                &input["seat"],
+                &input["native_controls"]["harness"],
+                &input[launch::SERVING_INPUTS],
+            ],
+            [
+                &json!("/"),
+                &json!(ADAPTER_SEAT),
+                &json!(provider),
+                &launch::SealedServing::default().value(),
+            ],
+            "{provider}"
+        );
+        launch::LaunchRecord::decode(Some(&input["launch_record"])).unwrap();
+    }
+    let claude = shipped.adapter("claude").unwrap();
+    let mut custom = claude.clone();
+    custom.driver = vec!["a-custom-driver".into()];
+    let exec = shipped.adapter("exec").unwrap();
+    for (adapter, harness) in [(exec, "exec"), (&custom, OPAQUE_HARNESS)] {
+        let (admitted, read) = assessed(adapter, Err("never asked".into()));
+        assert_eq!((admitted, read), (Ok(harness.to_string()), Vec::new()));
+    }
+    let mut unknown = claude.clone();
+    unknown.driver = ["{brokkr}", "driver", "nosuch", "--"]
+        .map(str::to_string)
+        .to_vec();
+    let (refused, read) = assessed(&unknown, Ok(()));
+    assert_eq!(
+        (refused, read),
+        (
+            Err(format!(
+                "{who}: no adapter-level cold command of harness 'nosuch' is checked here, \
+                 because no built-in driver of that name is launched, so its plan is not \
+                 reported as admitted (design D8)"
+            )),
+            Vec::new()
+        )
+    );
+}
+
 /// The serving adapter's names reach the check through the adapter-level
 /// assessment `brokkr doctor` submits too: the shipped dsh adapter's route
 /// key, bound by the dialect, refuses its plan with MB4's cause, and a key
@@ -580,7 +665,9 @@ fn an_adapter_assessment_judges_the_collision_by_that_adapters_names() {
     let assessed = |secret| {
         let authority = binding_secrets(root.path(), &[secret]);
         authority
-            .assess(dsh, "researcher", requests.clone())
+            .assess(dsh, "researcher", requests.clone(), |_, _, _, _| {
+                panic!("a refused plan reads no cold command")
+            })
             .unwrap_err()
     };
     let refused = |cause: &str| {

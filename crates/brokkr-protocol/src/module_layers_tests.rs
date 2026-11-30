@@ -1,17 +1,23 @@
-//! Decision 0129 ruling 7: the modules that become `brokkr-hands` import
-//! nothing of the modules that become `brokkr-drivers`, so the crate
-//! split of slices two and three has no cycle to cut. `hands` once reached
-//! up into `native_controls` (for the MCP document builder) and `secret`
-//! into `adapters` (for the escape stripper and the refusal-line sink); both
-//! primitives now live below, and this test holds the edge shut.
+//! Decision 0129 ruling 7: no module that stays in `brokkr-protocol` or
+//! becomes `brokkr-hands` imports a module that becomes `brokkr-drivers`,
+//! so the crate split of slices two and three has no cycle to cut. `hands`
+//! once reached up for the MCP document builder and `secret` for the escape
+//! stripper and the refusal-line sink; the crate root once reached up for
+//! the route form and the served-home names, the process layer's reaper
+//! suite for the exec driver, and `native_controls` for the final check's
+//! serving builder and the adapter data (ruling 8). Each primitive now
+//! lives below its readers, and this test holds the edges shut. It holds
+//! one more: the hands do not read `native_controls`, which stays in
+//! `brokkr-protocol` and reads them.
 //!
-//! The scan is closed: a lower module is every `.rs` file under its path,
-//! tests included, and an upward use is either a `use` statement whose
-//! tree names an upper module as the first segment of any path it spells
-//! (`use crate::adapters::x`, `use crate::native_controls as nc`,
-//! `use crate::{adapters}`, `use crate::{secret, fake::run}`), or a path
-//! naming an upper module on a line that is not a comment
-//! (`crate::adapters::x()`).
+//! The scan is closed: every top-level module is listed in exactly one of
+//! the three sets, the crate root is `lib.rs` alone, every other module is
+//! every `.rs` file under its path, tests included, and a use is either a
+//! `use` statement whose tree names a module as the first segment of any
+//! path it spells (`use crate::adapters::x`, `use crate::oneshot as o`,
+//! `use crate::{adapters}`, `use crate::{secret, fake::run}`,
+//! `pub use served_home::x`), or a path naming one on a line that is not a
+//! comment (`crate::adapters::x()`).
 //!
 //! One edge is allowed, by name: the deprecated `hands::mcp_config`
 //! forward, until the release that removes it ([`ALLOWED_EDGE`]).
@@ -19,33 +25,71 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// The modules that become `brokkr-hands`, by their path under `src/`.
-const LOWER: [&str; 7] = [
-    "hands", "secret", "broker", "tree", "base64", "object", "bounded",
+/// The modules that stay in `brokkr-protocol`, by their path under `src/`:
+/// the crate root, the wire and the transport, the capability grammar and
+/// the pure data it and the engine read.
+const PROTOCOL: [&str; 8] = [
+    "lib",
+    "wire",
+    "process",
+    "native_controls",
+    "adapter_data",
+    "declared_transcript",
+    "bounded",
+    "zstd",
 ];
 
+/// The modules that become `brokkr-hands`.
+const HANDS: [&str; 6] = ["hands", "secret", "broker", "tree", "base64", "object"];
+
 /// The modules that become `brokkr-drivers`.
-const UPPER: [&str; 6] = [
+const DRIVERS: [&str; 8] = [
     "adapters",
-    "native_controls",
     "dsh_sandbox",
     "transcript",
     "fake",
     "oneshot",
+    "probe",
+    "overrides",
+    "served_home",
 ];
 
-/// The one upward edge allowed: the deprecated forward of `hands::mcp_config`
-/// to the builder that moved above it, in this file and on this line alone,
-/// removed with release 0.17.0, before the hands are a crate of their own.
+/// The protocol module no hands module reads, nor the refusal-line sink
+/// below it: the capability grammar reads them both.
+const GRAMMAR: &str = "native_controls";
+
+/// The modules the scan finds a use of.
+const NAMED: [&str; 9] = [
+    "adapters",
+    "dsh_sandbox",
+    "transcript",
+    "fake",
+    "oneshot",
+    "probe",
+    "overrides",
+    "served_home",
+    GRAMMAR,
+];
+
+/// The one use of [`GRAMMAR`] a hands module is allowed: the deprecated
+/// forward of `hands::mcp_config` to the builder that moved into it, in this
+/// file and on this line alone, removed with release 0.17.0.
 const ALLOWED_EDGE: (&str, &str, &str) = (
     "hands/deprecated.rs",
-    "native_controls",
+    GRAMMAR,
     "crate::native_controls::mcp_config(brokkr, workdir, artifacts, sealed, spec)",
 );
 
-/// The upper module `name` is, where it is one.
-fn upper(name: &str) -> Option<&'static str> {
-    UPPER.into_iter().find(|module| *module == name)
+/// The named module `name` is, where it is one.
+fn named(name: &str) -> Option<&'static str> {
+    NAMED.into_iter().find(|module| *module == name)
+}
+
+/// Whether the module `reader` may not use the named module `read`: no
+/// module below the drivers reads a driver, and neither the hands nor the
+/// refusal-line sink reads the grammar that reads them.
+fn refused(reader: &str, read: &str) -> bool {
+    DRIVERS.contains(&read) || (read == GRAMMAR && (HANDS.contains(&reader) || reader == "bounded"))
 }
 
 /// The first named segment of every path a `use` tree spells, after its
@@ -233,10 +277,10 @@ fn copy_until(
     i
 }
 
-/// Every upper module `text` names on a non-comment line, as `(line
+/// Every [`NAMED`] module `text` names on a non-comment line, as `(line
 /// number, module)`: a `use` statement by its first line, every other line
 /// by the path it spells.
-fn upward_uses(text: &str) -> Vec<(usize, &'static str)> {
+fn named_uses(text: &str) -> Vec<(usize, &'static str)> {
     let text = strip_comments(text);
     let mut found = BTreeSet::new();
     let mut statement: Option<(usize, String)> = None;
@@ -246,7 +290,7 @@ fn upward_uses(text: &str) -> Vec<(usize, &'static str)> {
                 statement = Some((index + 1, body.to_string()));
             } else {
                 found.extend(
-                    UPPER
+                    NAMED
                         .into_iter()
                         .filter(|m| names_path(line, m))
                         .map(|m| (index + 1, m)),
@@ -263,7 +307,7 @@ fn upward_uses(text: &str) -> Vec<(usize, &'static str)> {
             found.extend(
                 heads
                     .iter()
-                    .filter_map(|head| upper(head))
+                    .filter_map(|head| named(head))
                     .map(|m| (first, m)),
             );
         }
@@ -294,8 +338,7 @@ fn sources(src: &Path, module: &str) -> Vec<PathBuf> {
     files
 }
 
-/// Whether the upward use at `line` of `text` in `file` is the one edge
-/// allowed.
+/// Whether the use at `line` of `text` in `file` is the one edge allowed.
 fn allowed(file: &Path, text: &str, line: usize, module: &str) -> bool {
     let (path, allowed, spelled) = ALLOWED_EDGE;
     let spelled_here = text.lines().nth(line - 1).map(str::trim);
@@ -303,30 +346,73 @@ fn allowed(file: &Path, text: &str, line: usize, module: &str) -> bool {
 }
 
 #[test]
-fn the_hands_side_modules_import_nothing_of_the_driver_side() {
+fn no_module_below_the_drivers_imports_a_driver_nor_the_hands_the_grammar() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut read = 0;
-    let mut upward = Vec::new();
+    let mut refusals = Vec::new();
     let mut edge = 0;
-    for module in LOWER {
+    for module in PROTOCOL.into_iter().chain(HANDS) {
         for file in sources(&src, module) {
             read += 1;
             let text = std::fs::read_to_string(&file).unwrap();
-            for (line, upper) in upward_uses(&text) {
-                if allowed(&file, &text, line, upper) {
+            for (line, used) in named_uses(&text) {
+                if !refused(module, used) {
+                    continue;
+                }
+                if allowed(&file, &text, line, used) {
                     edge += 1;
                 } else {
-                    upward.push(format!("{}:{line} names `{upper}`", file.display()));
+                    refusals.push(format!("{}:{line} names `{used}`", file.display()));
                 }
             }
         }
     }
     // A scan that read next to nothing proves nothing: `hands` and
-    // `secret` alone are dozens of files.
+    // `process` alone are dozens of files.
     assert!(read > 50, "the scan read only {read} files");
-    assert_eq!(upward, Vec::<String>::new());
+    assert_eq!(refusals, Vec::<String>::new());
     // The allowed edge is held, not forgotten: it is there until removed.
     assert_eq!(edge, 1, "the allowed edge is spelled once, where it is");
+}
+
+/// No module escapes the scan by being listed nowhere, and none is a driver
+/// and below the drivers at once.
+#[test]
+fn every_top_level_module_is_listed_in_exactly_one_set() {
+    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let written: BTreeSet<String> = std::fs::read_dir(&src)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
+        .map(|path| path.file_stem().unwrap().to_string_lossy().into_owned())
+        .collect();
+    let listed: Vec<&str> = PROTOCOL
+        .into_iter()
+        .chain(HANDS)
+        .chain(DRIVERS)
+        .chain(["module_layers_tests"])
+        .collect();
+    let once: BTreeSet<String> = listed.iter().map(|module| module.to_string()).collect();
+    assert_eq!(listed.len(), once.len(), "a module is listed twice");
+    assert_eq!(written, once);
+}
+
+/// The rule itself: a driver is read from no module below it, and the
+/// grammar from no hands module and not the refusal-line sink.
+#[test]
+fn a_driver_is_refused_below_and_the_grammar_to_the_hands_alone() {
+    for reader in PROTOCOL.into_iter().chain(HANDS) {
+        for driver in DRIVERS {
+            assert!(refused(reader, driver), "{reader} reads {driver}");
+        }
+        let hands_side = HANDS.contains(&reader) || reader == "bounded";
+        assert_eq!(refused(reader, GRAMMAR), hands_side, "{reader}");
+    }
+    // The nine names the scan finds are the drivers and the grammar.
+    assert_eq!(
+        NAMED,
+        std::array::from_fn(|at| *DRIVERS.get(at).unwrap_or(&GRAMMAR))
+    );
 }
 
 #[test]
@@ -338,7 +424,7 @@ fn a_path_segment_is_found_and_a_comment_or_a_longer_name_is_not() {
                 use super::super::fake::run;\n\
                 let ok = crate::bounded::bounded_line;\n";
     assert_eq!(
-        upward_uses(text),
+        named_uses(text),
         [(1, "adapters"), (3, "native_controls"), (5, "fake")]
     );
 }
@@ -360,9 +446,11 @@ fn aliased_grouped_and_wrapped_imports_of_an_upper_module_are_found() {
                 use std::fake as not_a_module;\n\
                 use crate::bounded::{self as b, fake_line};\n\
                 #[cfg(test)]\n\
-                use crate::{tree::Tree, adapters::escapes::{a, b}};\n";
+                use crate::{tree::Tree, adapters::escapes::{a, b}};\n\
+                pub use served_home::{dsh_served, holds_dotenv};\n\
+                use crate::{probe::Plan, overrides::read};\n";
     let modules = |line: usize| -> Vec<&str> {
-        let found = upward_uses(text);
+        let found = named_uses(text);
         found
             .iter()
             .filter(|(at, _)| *at == line)
@@ -380,6 +468,8 @@ fn aliased_grouped_and_wrapped_imports_of_an_upper_module_are_found() {
         assert_eq!(modules(line), Vec::<&str>::new(), "line {line}");
     }
     assert_eq!(modules(16), ["adapters"]);
+    assert_eq!(modules(17), ["served_home"]);
+    assert_eq!(modules(18), ["overrides", "probe"]);
 }
 
 #[test]
@@ -400,7 +490,7 @@ fn a_comment_inside_a_grouped_use_is_no_path_word_and_hides_no_path() {
                 let c = ['/', '\\'', '\"', '\\n']; crate::transcript::run();\n\
                 let l: &'static str = \"\"; crate::native_controls::run();\n";
     assert_eq!(
-        upward_uses(text),
+        named_uses(text),
         [
             (1, "adapters"),
             (3, "fake"),
@@ -445,12 +535,12 @@ fn comments_are_taken_out_and_strings_and_lines_are_kept() {
 #[test]
 fn a_backslash_ending_a_raw_string_of_any_prefix_hides_no_path() {
     let written = r#"let a = br"\"; let b = "x // "; crate::adapters::x();"#;
-    assert_eq!(upward_uses(written), [(1, "adapters")]);
+    assert_eq!(named_uses(written), [(1, "adapters")]);
     for prefix in ["r", "br", "cr"] {
         for hashes in ["", "#", "##"] {
             let raw = format!("{prefix}{hashes}\"\\\"{hashes}");
             let text = format!("let a = {raw}; let b = \"x // \"; crate::adapters::x();");
-            assert_eq!(upward_uses(&text), [(1, "adapters")], "{text}");
+            assert_eq!(named_uses(&text), [(1, "adapters")], "{text}");
         }
     }
 }

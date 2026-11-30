@@ -391,7 +391,7 @@ pub brokkr_runtime::agents::Adapter::efforts: alloc::vec::Vec<alloc::string::Str
 pub brokkr_runtime::agents::Adapter::egress: brokkr_runtime::agents::EgressClass
 pub brokkr_runtime::agents::Adapter::hands: core::option::Option<alloc::vec::Vec<alloc::string::String>>
 pub brokkr_runtime::agents::Adapter::hands_gap: core::option::Option<alloc::string::String>
-pub brokkr_runtime::agents::Adapter::hands_notice: core::option::Option<brokkr_protocol::adapters::HandsNotice>
+pub brokkr_runtime::agents::Adapter::hands_notice: core::option::Option<brokkr_protocol::adapter_data::notice::HandsNotice>
 pub brokkr_runtime::agents::Adapter::harness: brokkr_runtime::agents::HarnessHands
 pub brokkr_runtime::agents::Adapter::harness_auth: alloc::vec::Vec<alloc::string::String>
 pub brokkr_runtime::agents::Adapter::hint: core::option::Option<alloc::string::String>
@@ -451,7 +451,7 @@ pub brokkr_runtime::agents::Candidate::agent: alloc::string::String
 pub brokkr_runtime::agents::Candidate::argv: alloc::vec::Vec<alloc::string::String>
 pub brokkr_runtime::agents::Candidate::effort: core::option::Option<alloc::string::String>
 pub brokkr_runtime::agents::Candidate::hands_fragment: alloc::vec::Vec<alloc::string::String>
-pub brokkr_runtime::agents::Candidate::hands_notice: core::option::Option<brokkr_protocol::adapters::HandsNotice>
+pub brokkr_runtime::agents::Candidate::hands_notice: core::option::Option<brokkr_protocol::adapter_data::notice::HandsNotice>
 pub brokkr_runtime::agents::Candidate::harness: brokkr_runtime::agents::HarnessHands
 pub brokkr_runtime::agents::Candidate::lowering: brokkr_runtime::agents::Lowering
 pub brokkr_runtime::agents::Candidate::model: alloc::string::String
@@ -918,7 +918,7 @@ pub brokkr_runtime::bundle::SiteFacts::driver: core::option::Option<brokkr_runti
 pub brokkr_runtime::bundle::SiteFacts::hands: brokkr_runtime::bundle::HandsState
 pub brokkr_runtime::bundle::SiteFacts::inline_dialect: core::option::Option<brokkr_runtime::agents::DeclaredDialect>
 pub brokkr_runtime::bundle::SiteFacts::inline_hands: core::option::Option<brokkr_protocol::native_controls::Segment>
-pub brokkr_runtime::bundle::SiteFacts::inline_hands_notice: core::option::Option<brokkr_protocol::adapters::HandsNotice>
+pub brokkr_runtime::bundle::SiteFacts::inline_hands_notice: core::option::Option<brokkr_protocol::adapter_data::notice::HandsNotice>
 pub brokkr_runtime::bundle::SiteFacts::inline_local: core::option::Option<brokkr_runtime::agents::LocalLowering>
 pub brokkr_runtime::bundle::SiteFacts::inline_resume: core::option::Option<serde_json::value::Value>
 pub brokkr_runtime::bundle::SiteFacts::inline_sandbox: core::option::Option<brokkr_runtime::bundle::InlineSandbox>
@@ -934,7 +934,7 @@ pub brokkr_runtime::bundle::Survey::failed: core::option::Option<brokkr_runtime:
 pub brokkr_runtime::bundle::Survey::minimum: brokkr_runtime::agents::EgressClass
 pub brokkr_runtime::bundle::Survey::refused: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_runtime::bundle::CompileError>
 pub brokkr_runtime::bundle::Survey::sites: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_runtime::capabilities::SiteCapabilities>
-pub brokkr_runtime::bundle::Survey::strict: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::vec::Vec<core::option::Option<brokkr_protocol::adapters::mcp::StrictCause>>>
+pub brokkr_runtime::bundle::Survey::strict: alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::vec::Vec<core::option::Option<brokkr_protocol::adapter_data::mcp::StrictCause>>>
 pub struct brokkr_runtime::bundle::WorkSite
 pub brokkr_runtime::bundle::WorkSite::compiled: bool
 pub brokkr_runtime::bundle::WorkSite::path: alloc::vec::Vec<alloc::string::String>
@@ -1038,7 +1038,7 @@ pub brokkr_runtime::capabilities::Authority::context: brokkr_runtime::capabiliti
 pub brokkr_runtime::capabilities::Authority::definitions: brokkr_runtime::capabilities::Definitions
 pub brokkr_runtime::capabilities::Authority::dialects: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_runtime::capabilities::ToolDialect>
 impl brokkr_runtime::capabilities::Authority
-pub fn brokkr_runtime::capabilities::Authority::assess(&self, &brokkr_runtime::agents::Adapter, &str, brokkr_runtime::capabilities::Requests) -> core::result::Result<brokkr_runtime::capabilities::Outcome, alloc::string::String>
+pub fn brokkr_runtime::capabilities::Authority::assess(&self, &brokkr_runtime::agents::Adapter, &str, brokkr_runtime::capabilities::Requests, impl core::ops::function::FnOnce(brokkr_protocol::adapter_data::kind::AdapterKind, &[alloc::string::String], &str, &serde_json::value::Value) -> core::result::Result<(), alloc::string::String>) -> core::result::Result<brokkr_runtime::capabilities::Outcome, alloc::string::String>
 pub fn brokkr_runtime::capabilities::Authority::nothing(&str, &std::path::Path) -> brokkr_runtime::capabilities::Authority
 pub fn brokkr_runtime::capabilities::Authority::resolve(&self, &brokkr_runtime::capabilities::SiteAsks, &brokkr_runtime::capabilities::Serving<'_>) -> core::result::Result<brokkr_runtime::capabilities::Outcome, alloc::string::String>
 impl brokkr_runtime::capabilities::Authority
@@ -2515,7 +2515,7 @@ pub brokkr_runtime::Candidate::agent: alloc::string::String
 pub brokkr_runtime::Candidate::argv: alloc::vec::Vec<alloc::string::String>
 pub brokkr_runtime::Candidate::effort: core::option::Option<alloc::string::String>
 pub brokkr_runtime::Candidate::hands_fragment: alloc::vec::Vec<alloc::string::String>
-pub brokkr_runtime::Candidate::hands_notice: core::option::Option<brokkr_protocol::adapters::HandsNotice>
+pub brokkr_runtime::Candidate::hands_notice: core::option::Option<brokkr_protocol::adapter_data::notice::HandsNotice>
 pub brokkr_runtime::Candidate::harness: brokkr_runtime::agents::HarnessHands
 pub brokkr_runtime::Candidate::lowering: brokkr_runtime::agents::Lowering
 pub brokkr_runtime::Candidate::model: alloc::string::String

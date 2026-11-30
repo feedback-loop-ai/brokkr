@@ -10,7 +10,7 @@
 
 use std::path::Path;
 
-use crate::adapters::StrictCause;
+use crate::adapter_data::StrictCause;
 use crate::native_controls::{SealedFence, SealedIsolation};
 
 /// How a qualified dsh route reached its engine-only home when U0 or U0c

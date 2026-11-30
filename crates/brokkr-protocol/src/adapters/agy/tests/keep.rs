@@ -10,7 +10,7 @@ use super::super::keep::ParentError as Pe;
 use super::super::keep::{keep, keep_with_cap, owned_parent_with, ConvGuard, KeepNotice};
 use super::judged::{bound, driven_with};
 use super::*;
-use crate::transcript::driver_kind;
+use crate::driver_kind;
 use brokkr_core::seat::is_agy_uuid;
 
 pub(super) const UUID: &str = "32786eb8-d649-4c35-9110-c8c87a1cdb7d";

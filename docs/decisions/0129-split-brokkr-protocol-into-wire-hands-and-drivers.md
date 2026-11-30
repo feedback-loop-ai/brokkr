@@ -3,7 +3,7 @@
 Status: proposed
 Date: 2026-11-30
 
-Built: partial (#348) — slice one is built by #348a2: the typed wire halves, the shared bubblewrap builder and the cut module edges; slices two and three, the `brokkr-drivers` and `brokkr-hands` crates, are not
+Built: partial (#348) — slice one (#348a2) and slice 2A are built: the typed wire halves, the shared bubblewrap builder, the cut module cycles and, under ruling 8, every import of a driver module from the modules below it; slice 2B, the `brokkr-drivers` crate, and slice three, the `brokkr-hands` crate, are not
 
 ## Context
 
@@ -34,6 +34,15 @@ wire types, the hands read `process`, and the two module cycles above sit
 inside the very set to be moved. The extraction therefore has an order,
 and its first step is not a crate.
 
+A second sizing check (`348b1`), made before the drivers' crate was cut,
+found that the first drawing of it could not be built. The engine's
+production code reads `native_controls` throughout, some 7,950 lines of it,
+so a `brokkr-runtime` that holds no driver crate cannot have
+`native_controls` in one. `native_controls::check_final` called the
+drivers' serving builder, `Authority::assess` called the drivers' cold
+command builders, and the engine read pure adapter data that was written
+inside the driver modules. Ruling 8 answers each.
+
 The wire itself was one enum, `Body`, of ten message types in both
 directions. The engine's process layer sent from it and read into it, so
 the type said nothing about which direction a message belonged to, and the
@@ -48,15 +57,23 @@ order is the boundary" as a comment.
 ## Rulings
 
 1. **Three crates, by what each is.** `brokkr-protocol` keeps the wire
-   (`forge-driver/v1`, its typed messages and refusals) and the transport
-   (`process`, the attempt, the deadline and the settlement proof).
-   `brokkr-hands` holds the sandbox: `hands`, `secret`, `broker`, `tree`,
-   `base64` and `object`. `brokkr-drivers` holds `adapters`,
-   `native_controls`, `dsh_sandbox`, `transcript`, `fake` and `oneshot`.
+   (`forge-driver/v1`, its typed messages and refusals), the transport
+   (`process`, the attempt, the deadline and the settlement proof), and the
+   capability grammar and the pure adapter data the engine reads (ruling 8).
+   `brokkr-hands` holds the sandbox. `brokkr-drivers` holds the code that
+   serves a harness. Every module of the crate belongs to one of the three:
+
+   | Crate | Modules |
+   |---|---|
+   | `brokkr-protocol` | the crate root (`lib`), `wire`, `process`, `native_controls`, `adapter_data`, `declared_transcript`, `bounded`, `zstd` |
+   | `brokkr-hands` (slice three) | `hands`, `secret`, `broker`, `tree`, `base64`, `object` |
+   | `brokkr-drivers` (slice 2B) | `adapters`, `dsh_sandbox`, `transcript`, `fake`, `oneshot`, `probe`, `overrides`, `served_home` |
+
    The dependency order is one way: `brokkr-drivers` reads
    `brokkr-hands` and `brokkr-protocol`; `brokkr-hands` reads
    `brokkr-protocol`; `brokkr-protocol` reads neither. No crate of the
-   three imports one above it.
+   three imports one above it. The last clause does not yet hold between
+   `brokkr-protocol` and the hands' modules (ruling 7, slice three).
 
 2. **The wire is two typed directions.** `EngineMessage` (`hello`,
    `start`, `resume`, `cancel`, `shutdown`) is what the engine writes to a
@@ -124,23 +141,87 @@ order is the boundary" as a comment.
      (`mcp_config`) into `native_controls` beside the builder it calls.
      After it, no file under `hands`, `secret`, `broker`, `tree`, `base64`
      or `object` names `adapters`, `native_controls`, `dsh_sandbox`,
-     `transcript`, `fake` or `oneshot`.
-   - *Slice two* extracts `brokkr-drivers`, with `brokkr-hands` still
-     inside `brokkr-protocol`.
-   - *Slice three* extracts `brokkr-hands`, which then has nothing above it
-     to import.
+     `transcript`, `fake` or `oneshot`, but for the one deprecated forward
+     the consequences name.
+   - *Slice 2A* amends this decision by ruling 8 and creates no crate. It
+     cuts every import of a driver module from the modules below it: the
+     crate root's route form and served-home names, the process layer's
+     reaper suite's exec driver (those cases are now the drivers' own,
+     calling the suite), `native_controls`' final check and bare selector
+     list, and the engine's production calls into the drivers' launches. The
+     final check's suite moves to the drivers with it.
+   - *Slice 2B* creates `brokkr-drivers` and moves its row of ruling 1's
+     table there, with `brokkr-hands` still inside `brokkr-protocol`. An
+     import is not the only thing a crate boundary refuses, and slice 2A
+     leaves these for it: the `pub(crate)` items of `brokkr-protocol` the
+     drivers read are made public with their consumer; the inherent methods
+     the drivers still declare on protocol types (`SealedBoundary::boxes`,
+     `SealedFence::refuses`, `SealedIsolation::admits` and `admit`) move to
+     the type's crate or become the drivers' functions; the drivers' tests
+     get the fixtures they read from the `cfg(test)` modules
+     `native_controls::tests` and `process::reaper::tests`; the pure data's
+     public names get a path in `brokkr-protocol`; and ruling 8's
+     dependency gate and layering test are added.
+   - *Slice three* extracts `brokkr-hands`. It is not ready to be cut:
+     `native_controls` reads `hands` and `object`, and `adapter_data` reads
+     `secret`, while the hands read `process` and `bounded`, so the two
+     crates would depend on each other. Ruling 8 put the readers in
+     `brokkr-protocol`; which side of each edge moves is a ruling this
+     decision does not yet have, and slice three waits for it.
 
    No slice creates a crate before the modules it will hold import nothing
    of the modules above them.
 
+8. **The operator's ruling A on #348, for slices 2A and 2B.**
+   - `native_controls` stays in `brokkr-protocol`, because the engine's
+     production code reads it.
+   - The final check moves up to the drivers: `adapters::check_final` and
+     its proof, `adapters::Checked`. The engine's production code does not
+     call it. Its judgment stays in `native_controls`, which takes the
+     drivers' serving builder as a required closure, compares the command
+     with what it rebuilds, and returns no proof; only
+     `adapters::check_final` makes a `Checked`.
+   - What the lower layers and the engine read of the drivers moves down as
+     pure data: `CLAUDE_SELECTORS_BARE`, `AdapterKind`, `StrictCause`,
+     `HandsNotice`, `ACCESS`, `split_route` and the route form,
+     `harness_auth`, the `capability_calls` types, the serving shapes,
+     `driver_kind` and `driver_kinds` (in `adapter_data`) and
+     `DeclaredTranscriptKind` (in `declared_transcript`). `adapters` and
+     the crate root re-export every public name, so their public paths do
+     not move.
+   - `brokkr-runtime`'s `Authority::assess` takes the cold-command check as
+     a required closure, which `brokkr-cli` supplies from doctor's
+     capability lines and the harness probe. It has no default, and the
+     engine's production code calls none of `claude_command`,
+     `codex_command`, `dsh_cold_command` or `lanetally_command`.
+   - In slice 2B `brokkr-runtime` may keep a `[dev-dependencies]` edge to
+     `brokkr-drivers`, held as a development-only edge (`DEV_ONLY`) by the
+     layering test. The production gate is
+     `cargo tree -p brokkr-runtime -e normal`: no driver execution code is
+     in the engine's normal dependency tree.
+   - `probe`, `overrides` and `served_home` are drivers' modules, named in
+     ruling 1's table.
+
 ## Enforcement
 
-- Ruling 1's direction and slice one's cut edges: the unit test
-  `module_layers_tests` in `brokkr-protocol` reads every source file of the
-  hands-side modules (`bounded` among them) and refuses a path or a `use`
-  tree, aliased or grouped, naming a driver-side module. Once
-  the crates exist, the layering test in `crates/brokkr-cli/tests/layering`
-  holds the crate graph; that is slice two's and three's to add.
+- Ruling 1's table and direction, and the edges slices one and 2A cut: the
+  unit test `module_layers_tests` in `brokkr-protocol` holds every top-level
+  module to exactly one row, reads every source file of the modules that
+  stay and of the hands', tests included, and refuses a path or a `use`
+  tree, aliased or grouped, naming a driver module; it refuses the hands and
+  `bounded` a `native_controls` path too. Once the crates exist, the layering
+  test in `crates/brokkr-cli/tests/layering` holds the crate graph; that is
+  slice 2B's and three's to add.
+- Ruling 8: `quality/public-api` pins the public names. The required closure
+  is the signature of `Authority::assess`, and the runtime's
+  `capabilities::tests::binding` holds that it is asked with the driver's
+  kind, arguments, workdir and sealed input, that its refusal is the
+  assessment's, and that it is not asked for `exec`, a custom command or a
+  driver nobody launches. `brokkr-cli`'s `cold_command::tests` refuses each
+  kind the CLI's reading has no launch for, and doctor's capability lines
+  hold the other four end to end. The dependency gate is slice 2B's: until
+  the crate exists, the engine's normal tree still holds the drivers inside
+  `brokkr-protocol`.
 - Ruling 2 and 3: `wire::tests` pins each message's bytes to its `Body`
   twin, holds the ten type names equal to the frozen contract's `oneOf`,
   and `process::tests::direction` refuses each engine message on a driver's
@@ -166,17 +247,24 @@ order is the boundary" as a comment.
 - The public API gains `hands::MountOrder` and a `RunnerRefusal::Mounts`
   variant. `EngineMessage` and `DriverMessage` stay crate-private in slice
   one, as nothing outside `brokkr-protocol` reads them (decision 0071
-  ruling 6); slice two exposes them when `brokkr-drivers` consumes them.
+  ruling 6); slice 2B exposes them when `brokkr-drivers` consumes them.
+- Slice 2A moves public paths without a forward, since a forward from below
+  would be the edge it cuts: `native_controls::check_final` and
+  `native_controls::Checked` are `adapters::check_final` and
+  `adapters::Checked`, and the crate root's `dsh_served`, `holds_dotenv`,
+  `DshServed` and `DshRefusal` are `adapters`'. A release that carries the
+  move names it. `Authority::assess` takes one argument more.
 - `hands::mcp_config` is `native_controls::mcp_config`: it was a hands
   function only because the hands once held the MCP builder. The old name
   stays, `#[deprecated(since = "0.16.2")]`, a function that forwards to the
   new one, so a crates.io consumer is not broken outright; release 0.17.0
-  removes it. It is the one edge from the hands side up to the driver side,
-  named in `module_layers_tests` by its file and its line, and it must go
-  before slice three makes the hands a crate of their own, where the edge
-  would be a cycle.
+  removes it. Since ruling 8 the module it forwards to stays in
+  `brokkr-protocol`; it is the one edge from the hands into
+  `native_controls`, which reads the hands in turn, named in
+  `module_layers_tests` by its file and its line, and it must go before
+  slice three makes the hands a crate of their own.
 - `Bwrap`, `Mount` and the parameter object stay crate-private in slice
-  one. Slice two promotes what `brokkr-drivers` reads, with a consumer.
+  one. Slice 2B promotes what `brokkr-drivers` reads, with a consumer.
 - The exact-coverage gate's denominator moves with the code: the moved
   modules keep their tests, and every new function is tested where it is
   written.

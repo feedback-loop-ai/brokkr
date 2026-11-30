@@ -2,7 +2,7 @@ use serde_json::json;
 
 use super::*;
 use crate::adapters::{
-    dsh_launch_with, dsh_served,
+    dsh_launch_command, dsh_launch_with,
     tests::{engine_input, sealed_pair, Seal},
 };
 use crate::env_guard::EnvGuard;
@@ -40,7 +40,7 @@ fn the_staged_dsh_web_row_answers_for_both_tools() {
             panic!("a cold launch with resume disabled never probes the composite")
         })
         .unwrap();
-        let command = dsh_served(bin, &launch, &[], "prompt", workdir, &input).unwrap();
+        let command = dsh_launch_command(bin, &launch, &[], "prompt", workdir, &input).unwrap();
         let expected_patch = dsh_transcript_row(&launch.root).unwrap() + expected;
         assert_eq!(
             std::fs::read_to_string(&command[4]).unwrap(),

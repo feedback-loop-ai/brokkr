@@ -19,6 +19,7 @@ use brokkr_runtime::{Adapters, Availability, Presence};
 
 use super::folder::Inspected;
 use super::{safe, Report};
+use crate::cold_command;
 use crate::render::Safe;
 use mcp::{report_mcp, report_seats, Minimum};
 
@@ -356,7 +357,7 @@ fn report_realm(
         root: root.to_path_buf(),
     });
     let plan = |adapter: &Adapter, office: &str, asks: Requests| match &whole {
-        Ok(authority) => authority.assess(adapter, office, asks),
+        Ok(authority) => authority.assess(adapter, office, asks, cold_command::check),
         Err(problem) => Err(bounded_line(problem)),
     };
     // Each grant is judged ALONE, by the compiler's own validation: one

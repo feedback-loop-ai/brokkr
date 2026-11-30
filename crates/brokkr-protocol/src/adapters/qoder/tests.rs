@@ -6,7 +6,8 @@ use serde_json::{json, Map, Value};
 
 use super::*;
 use crate::adapters::escapes::without_ansi;
-use crate::adapters::AdapterKind;
+use crate::adapters::refusal::{advertises_probe, provider_name};
+use crate::adapters::{driver_name, supports, AdapterKind};
 use crate::RefusalClass;
 
 #[cfg(unix)]
@@ -1008,10 +1009,10 @@ fn a_fallback_line_with_no_init_is_a_refusal_to_start_or_no_result() {
 fn a_qoder_driver_declares_no_resume_and_no_probe() {
     let kind = AdapterKind::parse("qoder").unwrap();
     assert_eq!(kind, AdapterKind::Qoder);
-    assert_eq!(kind.supports(), Vec::<String>::new());
-    assert!(!kind.advertises_probe());
-    assert_eq!(kind.driver_name(), "qoder-cli");
-    assert_eq!(kind.provider_name(), "qoder");
+    assert_eq!(supports(kind), Vec::<String>::new());
+    assert!(!advertises_probe(kind));
+    assert_eq!(driver_name(kind), "qoder-cli");
+    assert_eq!(provider_name(kind), "qoder");
     assert_eq!(kind.served_route("Fast"), None);
     assert!(!super::super::probe::is_answer(
         kind,

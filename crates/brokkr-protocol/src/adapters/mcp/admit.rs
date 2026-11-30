@@ -18,7 +18,7 @@ impl SealedIsolation {
     /// beside that home is refused, because none is measured with it. The
     /// one admission a launch's isolated configuration is built under
     /// ([`super::isolated`]) and a dsh launch's home is decided by
-    /// ([`crate::dsh_served`], #717).
+    /// ([`crate::served_home::dsh_served`], #717).
     pub(crate) fn admits(&self, provider: &'static str, offered: bool) -> Result<(), StrictCause> {
         let invocation = match offered {
             true => Invocation::Replacement,
@@ -46,7 +46,8 @@ impl SealedIsolation {
     /// Qoder's three-flag fragment (#1178), or Agy's engine HOME beside a
     /// workspace that carries none of Agy's configuration (#1200).
     /// A measured claim for a harness with none is missing evidence, never a
-    /// fallback. dsh's route is judged separately ([`crate::dsh_served`]),
+    /// fallback. dsh's route is judged separately
+    /// ([`crate::served_home::dsh_served`]),
     /// once its model pin is read.
     pub(super) fn admit(
         &self,

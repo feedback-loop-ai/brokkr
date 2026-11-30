@@ -275,11 +275,11 @@ fn adapter_vocabulary_prompt_and_fold_edges_are_closed() {
     assert_eq!(AdapterKind::parse("dsh"), Some(AdapterKind::Dsh));
     assert_eq!(AdapterKind::parse("exec"), Some(AdapterKind::Exec));
     assert_eq!(AdapterKind::parse("invented"), None);
-    assert_eq!(AdapterKind::Claude.driver_name(), "claude-code");
-    assert_eq!(AdapterKind::Lanetally.driver_name(), "claude-lanetally");
-    assert_eq!(AdapterKind::Codex.driver_name(), "codex");
-    assert_eq!(AdapterKind::Dsh.driver_name(), "deepseek-harness");
-    assert_eq!(AdapterKind::Exec.driver_name(), "exec");
+    assert_eq!(driver_name(AdapterKind::Claude), "claude-code");
+    assert_eq!(driver_name(AdapterKind::Lanetally), "claude-lanetally");
+    assert_eq!(driver_name(AdapterKind::Codex), "codex");
+    assert_eq!(driver_name(AdapterKind::Dsh), "deepseek-harness");
+    assert_eq!(driver_name(AdapterKind::Exec), "exec");
 
     let dir = tempfile::tempdir().unwrap();
     let role = dir.path().join("role.md");
@@ -508,7 +508,7 @@ fn served_model_evidence_is_strict_and_dsh_reads_nested_usage_chunks() {
     assert_eq!(model_in_header(invalid, Some("not valid")), None);
     let short = |extra: &[&str]| {
         let extra: Vec<String> = extra.iter().map(|part| part.to_string()).collect();
-        pinned_model(&extra, AdapterKind::Codex.model_flag()).map(str::to_string)
+        pinned_model(&extra, probe::model_flag(AdapterKind::Codex)).map(str::to_string)
     };
     assert_eq!(short(&["exec", "-m", "gpt-x"]).as_deref(), Some("gpt-x"));
     assert_eq!(short(&["exec", "-m=gpt-x"]).as_deref(), Some("gpt-x"));
@@ -571,9 +571,9 @@ fn cli_and_stderr_helpers_cover_empty_stdin_and_unicode_boundaries() {
     // Exec's driver name is its override's, and one the reader refuses
     // labels it `exec`: `run_seat` refuses every start on it by name.
     env.set("BROKKR_EXEC_NAME", "named");
-    assert_eq!(AdapterKind::Exec.driver_name(), "named");
+    assert_eq!(driver_name(AdapterKind::Exec), "named");
     env.set("BROKKR_EXEC_NAME", std::ffi::OsStr::from_bytes(b"\xff"));
-    assert_eq!(AdapterKind::Exec.driver_name(), "exec");
+    assert_eq!(driver_name(AdapterKind::Exec), "exec");
     env.remove("BROKKR_EXEC_NAME");
     assert_eq!(io_context::<()>(Ok(()), "ok"), Ok(()));
     assert!(
@@ -3475,9 +3475,9 @@ fn the_resume_message_hands_one_session_to_the_next_seat_and_no_other() {
         AdapterKind::Codex,
         AdapterKind::Dsh,
     ] {
-        assert_eq!(kind.supports(), vec!["resume".to_string()], "{kind:?}");
+        assert_eq!(supports(kind), vec!["resume".to_string()], "{kind:?}");
     }
-    assert_eq!(AdapterKind::Exec.supports(), Vec::<String>::new());
+    assert_eq!(supports(AdapterKind::Exec), Vec::<String>::new());
 
     let launches: Vec<&Value> = messages
         .iter()
@@ -17427,14 +17427,14 @@ fn a_sealed_dsh_cold_command_is_spawned_only_as_its_final_check_returns_it() {
     let settled = launch_for_dsh_final_check(workdir, input);
     let cold = words(&[bin, "--profile", "headless", "--patch", &overlay(&settled)]);
     assert_eq!(
-        dsh_served(bin, &settled, &[], prompt, workdir, input),
+        dsh_launch_command(bin, &settled, &[], prompt, workdir, input),
         Ok([cold.clone(), words(&[prompt])].concat())
     );
     let mut streamed = launch_for_dsh_final_check(workdir, input);
     streamed.stream_json = true;
     streamed.command = dsh_command(bin, &overlay(&streamed), true, None);
     assert_eq!(
-        dsh_served(bin, &streamed, &[], prompt, workdir, input),
+        dsh_launch_command(bin, &streamed, &[], prompt, workdir, input),
         Ok(words(&[
             bin,
             "--profile",
@@ -17453,7 +17453,7 @@ fn a_sealed_dsh_cold_command_is_spawned_only_as_its_final_check_returns_it() {
     let mut elsewhere = launch_for_dsh_final_check(workdir, input);
     elsewhere.command = cold.clone();
     assert_eq!(
-        dsh_served(bin, &elsewhere, &[], prompt, workdir, input),
+        dsh_launch_command(bin, &elsewhere, &[], prompt, workdir, input),
         refused(
             "departs at argument 4 from the complete command its sealed inputs and the \
              engine's serving choices rebuild: missing, extra, reordered and respelled \
@@ -17468,7 +17468,7 @@ fn a_sealed_dsh_cold_command_is_spawned_only_as_its_final_check_returns_it() {
         &format!("--patch={}", overlay(&joined)),
     ]);
     assert_eq!(
-        dsh_served(bin, &joined, &[], prompt, workdir, input),
+        dsh_launch_command(bin, &joined, &[], prompt, workdir, input),
         refused(
             "cannot be read whole (argument 3, a positional argument, whose text is not echoed: \
              it stands where the '--profile headless --patch' lead a dsh serving command opens \
@@ -17478,7 +17478,7 @@ fn a_sealed_dsh_cold_command_is_spawned_only_as_its_final_check_returns_it() {
     let mut doubled = launch_for_dsh_final_check(workdir, input);
     doubled.command = [doubled.command.clone(), words(&["--profile", "headless"])].concat();
     assert_eq!(
-        dsh_served(bin, &doubled, &[], prompt, workdir, input),
+        dsh_launch_command(bin, &doubled, &[], prompt, workdir, input),
         refused(
             "cannot be read whole (argument 5, a positional argument, whose text is not echoed: \
              it stands after the overlay, where only the seat's prompt as the last argument, or \
@@ -17495,7 +17495,7 @@ fn a_sealed_dsh_cold_command_is_spawned_only_as_its_final_check_returns_it() {
         .unwrap()
         .remove(crate::native_controls::SERVING_INPUTS);
     assert_eq!(
-        dsh_served(bin, &settled, &[], prompt, workdir, &unpaired),
+        dsh_launch_command(bin, &settled, &[], prompt, workdir, &unpaired),
         Err(
             "refusing to invoke the agent CLI: the input carries a sealed launch record or \
              sealed serving inputs without the capability plan and the record they are sealed \
@@ -17506,7 +17506,7 @@ fn a_sealed_dsh_cold_command_is_spawned_only_as_its_final_check_returns_it() {
     );
     unpaired.as_object_mut().unwrap().remove("launch_record");
     assert_eq!(
-        dsh_served(bin, &settled, &[], prompt, workdir, &unpaired),
+        dsh_launch_command(bin, &settled, &[], prompt, workdir, &unpaired),
         Err(UNSEALED_REFUSAL.to_string())
     );
 }
@@ -17535,7 +17535,7 @@ fn the_dsh_reading_doctor_calls_is_the_launch_own_judgment() {
         });
         let (launched, overlay) = match staged {
             Ok(launch) => (
-                dsh_served(bin, &launch, extra, prompt, workdir, input),
+                dsh_launch_command(bin, &launch, extra, prompt, workdir, input),
                 launch.overlay.path().to_str().unwrap().to_string(),
             ),
             Err(refusal) => (Err(refusal), "/unstaged".to_string()),
@@ -17883,7 +17883,7 @@ fn a_sealed_dsh_rejoin_is_spawned_only_as_its_final_check_returns_it() {
 
     let (rejoin, overlay) = launch(Some(session), Some(session));
     assert_eq!(
-        dsh_served(bin, &rejoin, &[], prompt, workdir, input),
+        dsh_launch_command(bin, &rejoin, &[], prompt, workdir, input),
         Ok([
             bin,
             "--profile",
@@ -17901,12 +17901,12 @@ fn a_sealed_dsh_rejoin_is_spawned_only_as_its_final_check_returns_it() {
     );
     let (opened, _) = launch(Some(session), None);
     assert_eq!(
-        dsh_served(bin, &opened, &[], prompt, workdir, input),
+        dsh_launch_command(bin, &opened, &[], prompt, workdir, input),
         departs(7)
     );
     let (named, _) = launch(None, Some(session));
     assert_eq!(
-        dsh_served(bin, &named, &[], prompt, workdir, input),
+        dsh_launch_command(bin, &named, &[], prompt, workdir, input),
         departs(7)
     );
 }

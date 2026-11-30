@@ -10,8 +10,9 @@
 
 use super::raw_fold_tests::claude_refusal;
 use super::refusal::{
-    claude_refusal_at, codex_thread_refusal, codex_thread_refusal_since, epoch_now,
-    find_codex_thread, local_time, parse_nanos, thread_header, LocalTime, Now,
+    advertises_probe, claude_refusal_at, codex_thread_refusal, codex_thread_refusal_since,
+    epoch_now, find_codex_thread, local_time, parse_nanos, provider_name, thread_header, LocalTime,
+    Now,
 };
 use super::tests::{executable, Case};
 use super::*;
@@ -760,8 +761,8 @@ fn adapter_kind_names_its_provider_and_probe_capability() {
         (AdapterKind::Dsh, "dsh", true),
         (AdapterKind::Exec, "exec", false),
     ] {
-        assert_eq!(kind.provider_name(), name);
-        assert_eq!(kind.advertises_probe(), probe);
+        assert_eq!(provider_name(kind), name);
+        assert_eq!(advertises_probe(kind), probe);
     }
 }
 

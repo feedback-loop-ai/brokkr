@@ -3,7 +3,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::transcript::Kind;
+use crate::adapter_data::transcript_kind::Kind;
 
 /// The JSON key inside `resume_context` where [`DeclaredTranscriptKind`] is
 /// written by the engine (`brokkr-runtime`) and read by the driver

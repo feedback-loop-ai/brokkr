@@ -30,7 +30,7 @@ pub use config::mcp_config;
 /// `\uXXXX`, and every other scalar value stands as itself, so what a TOML
 /// reader decodes is `value` exactly: a literal `/` stays those six
 /// characters and never decodes as a slash.
-pub(super) fn toml_basic(value: &str) -> String {
+pub(crate) fn toml_basic(value: &str) -> String {
     let mut body = String::with_capacity(value.len());
     for c in value.chars() {
         match c {
@@ -688,7 +688,7 @@ fn toml_strings(text: &str) -> Option<Vec<String>> {
 /// sandbox class and the server's three bindings for Codex, the class
 /// carried by `--sandbox` or by the engine's permission profile bound to
 /// `bound` (U9c1; operator ruling 4 of 2026-10-23).
-pub(super) fn untransported(
+pub(crate) fn untransported(
     provider: &str,
     hands: &Command,
     bound: grammar::Bound<'_>,

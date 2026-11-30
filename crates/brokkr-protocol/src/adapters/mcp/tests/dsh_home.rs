@@ -527,7 +527,7 @@ fn missing_evidence_and_a_worktree_credential_file_refuse_before_staging() {
 #[test]
 fn a_dsh_hands_set_is_the_only_non_empty_set_admitted() {
     use crate::native_controls::{SealedAssessment, SealedBroker, SealedServers};
-    use crate::{dsh_served, DshServed};
+    use crate::served_home::{dsh_served, DshServed};
     let measured = || SealedIsolation {
         cold: SealedAssessment::Measured,
         replacement: SealedAssessment::Measured,
@@ -668,7 +668,7 @@ fn served_home_intents(base: &Value) -> Vec<(String, Value)> {
 /// The public served-home decision is the one a launch is served by (#717;
 /// decision 0071 ruling 5): for each measured route with and without an
 /// overlay, an unmeasured route and a seat that pins none, cold and offered
-/// a rejoin, under each of [`served_home_intents`], [`crate::dsh_served`]
+/// a rejoin, under each of [`served_home_intents`], [`crate::served_home::dsh_served`]
 /// answers what the launch's argv is judged to, its refusal in the driver's
 /// words. A shape the driver's admission does not admit, unsupported or
 /// unmeasured, is served from the operator's home while the fence stands,
@@ -676,7 +676,7 @@ fn served_home_intents(base: &Value) -> Vec<(String, Value)> {
 #[test]
 fn the_public_served_home_decision_is_the_one_a_launch_is_served_by() {
     use crate::adapters::AdapterKind;
-    use crate::{dsh_served, DshServed};
+    use crate::served_home::{dsh_served, DshServed};
     let pins = ROUTES.map(|(_, pinned, _)| Some(pinned));
     let (mut answers, mut unequal) = (Vec::new(), std::collections::BTreeSet::new());
     for (name, input) in served_home_intents(&json!({"workdir": "/w"})) {

@@ -35,6 +35,7 @@ use std::path::{Path, PathBuf};
 use serde_json::Value;
 
 use super::{claude_restriction_control, last_message_door, placed, ResumeGate, ServingShape};
+use crate::adapter_data::StrictCause;
 use crate::hands::{serve_args_encoded, Sealed, SEALED_REACH};
 use crate::native_controls::{
     SealedAssessment, SealedBoundary, SealedBroker, SealedFence, SealedIsolation, SealedServers,
@@ -267,8 +268,8 @@ fn dsh_hands_at(
 /// handed the sealed brokers beside the box's hands and the names the spawn
 /// removes, the attempt's own ([`Removing::attempt`]; U7d).
 ///
-/// [`check_final`]: crate::native_controls::check_final
-/// [`Checked::into_argv`]: crate::native_controls::Checked::into_argv
+/// [`check_final`]: super::check_final
+/// [`Checked::into_argv`]: super::Checked::into_argv
 pub(super) fn served(
     harness: &'static str,
     command: Vec<String>,
@@ -276,7 +277,7 @@ pub(super) fn served(
     edge: &Edge<'_>,
     chosen: crate::native_controls::Serving<'_>,
 ) -> Result<Vec<String>, String> {
-    use crate::native_controls::{check_final, managed, reassemble, Dialect, LaunchRecord, Origin};
+    use crate::native_controls::{managed, reassemble, Dialect, LaunchRecord, Origin};
     let input = edge.input;
     let (record, sealed) = match (input.get("launch_record"), edge.sealed()) {
         (None, None) if input.get("native_controls").is_none() => return Ok(command),
@@ -309,7 +310,7 @@ pub(super) fn served(
     final_set(harness, &command, built, server.as_ref(), brokers)
         .map_err(|refusal| refusal.at_launch())?;
     let dialect = &sealed.dialect;
-    check_final(
+    super::check_final(
         harness,
         command,
         &controls,
@@ -333,7 +334,7 @@ pub(super) fn served(
             ..chosen
         },
     )
-    .map(crate::native_controls::Checked::into_argv)
+    .map(super::Checked::into_argv)
     .map_err(|refusal| refusal.at_launch(input))
 }
 
@@ -344,18 +345,6 @@ enum Invocation<'a> {
     Cold,
     Replacement,
     Resume(&'a str),
-}
-
-/// Why a site's provider cannot be served strict MCP isolation for one
-/// invocation shape: SI2's two exact site causes, which the compile pass
-/// and the serving edge state alike. `reason` is the bounded measured
-/// reason of validated adapter evidence.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum StrictCause {
-    #[error("provider '{provider}' cannot exclude ambient MCP configuration ({reason})")]
-    Unsupported { provider: String, reason: String },
-    #[error("provider '{provider}' has no measured strict MCP configuration for '{shape}'")]
-    Unmeasured { provider: String, shape: String },
 }
 
 /// Why no isolated configuration is served (requirement SI2). Each renders
@@ -744,56 +733,6 @@ pub(super) fn isolated(
         isolation: Some(isolation.clone()),
         offered,
     })
-}
-
-/// An adapter's `harness_auth` as written: the environment variable names
-/// its harness reads to authenticate, beside the measurement that found
-/// them, and nothing else (MB4).
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct DeclaredAuth {
-    names: Vec<String>,
-    measured: String,
-}
-
-/// Why an adapter's `harness_auth` declaration is refused.
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub enum HarnessAuthError {
-    /// Not an object of exactly `names` and a non-empty `measured`.
-    #[error("must be an object of exactly 'names' and a non-empty 'measured' ({0})")]
-    Shape(String),
-    /// A name outside decision 0012's grammar.
-    #[error("names '{0}', which does not match [A-Z][A-Z0-9_]*")]
-    Name(String),
-    #[error("names '{0}' twice")]
-    Repeated(String),
-}
-
-/// The names an adapter's `harness_auth` declaration measured (MB4), read
-/// once: each holds decision 0012's name grammar and none is written twice.
-/// The measurement is evidence the adapter digest pins; nothing reads it.
-pub fn harness_auth(value: &Value) -> Result<Vec<String>, HarnessAuthError> {
-    // serde reads an array into a struct by position; only an object is a
-    // declaration.
-    if !value.is_object() {
-        return Err(HarnessAuthError::Shape("it is not an object".into()));
-    }
-    let declared = <DeclaredAuth as serde::Deserialize>::deserialize(value)
-        .map_err(|error| HarnessAuthError::Shape(error.to_string()))?;
-    if declared.measured.is_empty() {
-        return Err(HarnessAuthError::Shape("'measured' is empty".into()));
-    }
-    let mut names: Vec<String> = Vec::with_capacity(declared.names.len());
-    for name in declared.names {
-        if !crate::secret::valid_name(&name) {
-            return Err(HarnessAuthError::Name(name));
-        }
-        if names.contains(&name) {
-            return Err(HarnessAuthError::Repeated(name));
-        }
-        names.push(name);
-    }
-    Ok(names)
 }
 
 #[cfg(test)]

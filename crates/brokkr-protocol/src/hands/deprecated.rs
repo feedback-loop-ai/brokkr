@@ -4,11 +4,11 @@
 //!
 //! The hands once held the MCP document builder, so `hands::mcp_config`
 //! was a hands function; it is `native_controls::mcp_config` now, and this
-//! forwards to it. The forward is the one edge from the hands side up to
-//! the driver side, and the only one: `module_layers_tests` allows it by
-//! this file alone, holding the file to the one function. Release 0.17.0
-//! removes the function and this file with it, before the hands become a
-//! crate of their own and the edge would be a cycle.
+//! forwards to it. The forward is the one edge from the hands side into
+//! `native_controls`, which reads the hands in turn: `module_layers_tests`
+//! allows it by this file alone, holding the file to the one function.
+//! Release 0.17.0 removes the function and this file with it, before the
+//! hands become a crate of their own and the edge would be a cycle.
 
 use std::path::Path;
 

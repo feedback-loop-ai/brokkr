@@ -43,6 +43,9 @@ pub brokkr_protocol::adapters::CompositeError::PnpmLock(alloc::string::String)
 pub brokkr_protocol::adapters::CompositeError::Value
 pub brokkr_protocol::adapters::CompositeError::Value::component: &'static str
 pub brokkr_protocol::adapters::CompositeError::Value::reason: &'static str
+pub enum brokkr_protocol::adapters::DshServed
+pub brokkr_protocol::adapters::DshServed::Engine
+pub brokkr_protocol::adapters::DshServed::Operator
 pub enum brokkr_protocol::adapters::DshUnprepared
 pub brokkr_protocol::adapters::DshUnprepared::Refused
 pub brokkr_protocol::adapters::DshUnprepared::Refused::cause: brokkr_protocol::adapters::CompositeError
@@ -68,6 +71,10 @@ pub brokkr_protocol::adapters::StrictCause::Unmeasured::shape: alloc::string::St
 pub brokkr_protocol::adapters::StrictCause::Unsupported
 pub brokkr_protocol::adapters::StrictCause::Unsupported::provider: alloc::string::String
 pub brokkr_protocol::adapters::StrictCause::Unsupported::reason: alloc::string::String
+pub struct brokkr_protocol::adapters::Checked
+impl brokkr_protocol::adapters::Checked
+pub fn brokkr_protocol::adapters::Checked::argv(&self) -> &[alloc::string::String]
+pub fn brokkr_protocol::adapters::Checked::into_argv(self) -> alloc::vec::Vec<alloc::string::String>
 pub struct brokkr_protocol::adapters::DshComposite
 impl brokkr_protocol::adapters::DshComposite
 pub fn brokkr_protocol::adapters::DshComposite::canonical(&self) -> &str
@@ -86,6 +93,7 @@ impl brokkr_protocol::adapters::DshPrepared
 pub fn brokkr_protocol::adapters::DshPrepared::admit(brokkr_protocol::adapters::DshInvocation, brokkr_protocol::adapters::DshSeams) -> core::result::Result<brokkr_protocol::adapters::DshPrepared, brokkr_protocol::adapters::DshUnprepared>
 pub fn brokkr_protocol::adapters::DshPrepared::invocation(&self) -> &brokkr_protocol::adapters::DshInvocation
 pub fn brokkr_protocol::adapters::DshPrepared::seams(&self) -> &brokkr_protocol::adapters::DshSeams
+pub struct brokkr_protocol::adapters::DshRefusal(_)
 pub struct brokkr_protocol::adapters::DshSeams
 pub brokkr_protocol::adapters::DshSeams::executable: alloc::string::String
 pub brokkr_protocol::adapters::DshSeams::head: alloc::vec::Vec<u8>
@@ -114,12 +122,15 @@ pub const brokkr_protocol::adapters::EFFORT_NOT_REPORTED: &str
 pub const brokkr_protocol::adapters::MODEL_NOT_APPLICABLE: &str
 pub const brokkr_protocol::adapters::MODEL_NOT_REPORTED: &str
 pub const brokkr_protocol::adapters::TOOL_IDENTIFIER_LIMIT: usize
+pub fn brokkr_protocol::adapters::check_final(&str, alloc::vec::Vec<alloc::string::String>, &brokkr_protocol::native_controls::Controls, &brokkr_protocol::native_controls::Expected, brokkr_protocol::native_controls::Dialect<'_>, brokkr_protocol::native_controls::Serving<'_>) -> core::result::Result<brokkr_protocol::adapters::Checked, brokkr_protocol::native_controls::Refusal>
 pub fn brokkr_protocol::adapters::claude_command(&str, &[alloc::string::String], core::option::Option<&str>, &serde_json::value::Value) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, alloc::string::String>
 pub fn brokkr_protocol::adapters::codex_command(&str, &[alloc::string::String], &str, core::option::Option<&str>, &serde_json::value::Value) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, alloc::string::String>
 pub fn brokkr_protocol::adapters::dsh_cold_command(&str, &[alloc::string::String], &str, &str, &str, &serde_json::value::Value) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, alloc::string::String>
 pub fn brokkr_protocol::adapters::dsh_composite(&brokkr_protocol::adapters::DshSeams) -> core::result::Result<brokkr_protocol::adapters::DshComposite, brokkr_protocol::adapters::CompositeError>
 pub fn brokkr_protocol::adapters::dsh_composite_prepared(&brokkr_protocol::adapters::DshPrepared) -> core::result::Result<brokkr_protocol::adapters::DshComposite, brokkr_protocol::adapters::CompositeError>
+pub fn brokkr_protocol::adapters::dsh_served(core::option::Option<&brokkr_protocol::native_controls::SealedIsolation>, bool, core::option::Option<&str>, bool) -> core::result::Result<brokkr_protocol::adapters::DshServed, brokkr_protocol::adapters::DshRefusal>
 pub fn brokkr_protocol::adapters::harness_auth(&serde_json::value::Value) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_protocol::adapters::HarnessAuthError>
+pub fn brokkr_protocol::adapters::holds_dotenv(&std::path::Path) -> bool
 pub fn brokkr_protocol::adapters::lanetally_command(&str, &[alloc::string::String], core::option::Option<&str>, &serde_json::value::Value) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, alloc::string::String>
 pub fn brokkr_protocol::adapters::render_prompt(&serde_json::value::Value, brokkr_protocol::adapters::AdapterKind) -> core::result::Result<alloc::string::String, brokkr_protocol::adapters::StartRefusal>
 pub fn brokkr_protocol::adapters::resume_enabled(&serde_json::value::Value, &str) -> bool
@@ -836,10 +847,6 @@ pub brokkr_protocol::native_controls::TemplateExpectation::None
 pub enum brokkr_protocol::native_controls::Typed
 pub brokkr_protocol::native_controls::Typed::Hands
 pub brokkr_protocol::native_controls::Typed::Local
-pub struct brokkr_protocol::native_controls::Checked
-impl brokkr_protocol::native_controls::Checked
-pub fn brokkr_protocol::native_controls::Checked::argv(&self) -> &[alloc::string::String]
-pub fn brokkr_protocol::native_controls::Checked::into_argv(self) -> alloc::vec::Vec<alloc::string::String>
 pub struct brokkr_protocol::native_controls::Composed
 pub brokkr_protocol::native_controls::Composed::extra: alloc::vec::Vec<alloc::string::String>
 pub brokkr_protocol::native_controls::Composed::managed: alloc::vec::Vec<alloc::string::String>
@@ -1006,7 +1013,6 @@ pub fn brokkr_protocol::native_controls::authored_refusal(&str, &[alloc::string:
 pub fn brokkr_protocol::native_controls::authored_server_conflict(&brokkr_protocol::native_controls::grammar::Command) -> core::option::Option<alloc::string::String>
 pub fn brokkr_protocol::native_controls::bounded_line(&str) -> alloc::string::String
 pub fn brokkr_protocol::native_controls::capabilities_paragraph(&serde_json::value::Value) -> alloc::string::String
-pub fn brokkr_protocol::native_controls::check_final(&str, alloc::vec::Vec<alloc::string::String>, &brokkr_protocol::native_controls::Controls, &brokkr_protocol::native_controls::Expected, brokkr_protocol::native_controls::Dialect<'_>, brokkr_protocol::native_controls::Serving<'_>) -> core::result::Result<brokkr_protocol::native_controls::Checked, brokkr_protocol::native_controls::Refusal>
 pub fn brokkr_protocol::native_controls::compose_for_provider(&str, &[alloc::string::String], &[alloc::string::String], &brokkr_protocol::native_controls::Controls) -> core::result::Result<brokkr_protocol::native_controls::Composed, brokkr_protocol::native_controls::Refusal>
 pub fn brokkr_protocol::native_controls::compose_or_exclude(&str, &[alloc::string::String], &[alloc::string::String], &brokkr_protocol::native_controls::Controls) -> core::result::Result<brokkr_protocol::native_controls::Composed, brokkr_protocol::native_controls::Failure>
 pub fn brokkr_protocol::native_controls::conflict_refusal(&serde_json::value::Value, &(alloc::string::String, alloc::string::String)) -> alloc::string::String
@@ -1303,9 +1309,6 @@ pub fn brokkr_protocol::DeclaredTranscriptKind::parse(&str) -> core::result::Res
 pub fn brokkr_protocol::DeclaredTranscriptKind::read_from(&serde_json::value::Value) -> core::result::Result<core::option::Option<Self>, brokkr_protocol::InvalidDeclaredTranscriptKind>
 pub fn brokkr_protocol::DeclaredTranscriptKind::write_into(&self, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>)
 pub fn brokkr_protocol::DeclaredTranscriptKind::write_root_session_into(&self, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>)
-pub enum brokkr_protocol::DshServed
-pub brokkr_protocol::DshServed::Engine
-pub brokkr_protocol::DshServed::Operator
 pub enum brokkr_protocol::RefusalClass
 pub brokkr_protocol::RefusalClass::Other
 pub brokkr_protocol::RefusalClass::RateLimit
@@ -1334,7 +1337,6 @@ pub brokkr_protocol::AttemptUsage::peak_load_millicores: u64
 pub brokkr_protocol::AttemptUsage::peak_memory_bytes: u64
 pub brokkr_protocol::AttemptUsage::wall_ms: u64
 pub struct brokkr_protocol::CleanupEvidence
-pub struct brokkr_protocol::DshRefusal(_)
 pub struct brokkr_protocol::InvalidDeclaredTranscriptKind
 pub struct brokkr_protocol::Message
 pub brokkr_protocol::Message::body: brokkr_protocol::Body
@@ -1363,5 +1365,3 @@ pub const brokkr_protocol::DRIVER_REFUSAL_SCHEMA: &str
 pub const brokkr_protocol::PROTO: &str
 pub fn brokkr_protocol::driver_kind(brokkr_protocol::adapters::AdapterKind) -> core::option::Option<&'static str>
 pub fn brokkr_protocol::driver_kinds() -> [&'static str; 3]
-pub fn brokkr_protocol::dsh_served(core::option::Option<&brokkr_protocol::native_controls::SealedIsolation>, bool, core::option::Option<&str>, bool) -> core::result::Result<brokkr_protocol::DshServed, brokkr_protocol::DshRefusal>
-pub fn brokkr_protocol::holds_dotenv(&std::path::Path) -> bool

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 
-use super::capability_calls::Observation;
+use super::capability_calls::{onto_row, read_claude};
 use super::row::{CapturedId, FoldInput, Ident, Row};
 use super::step::{Emitted, Step};
 use super::{
@@ -274,7 +274,7 @@ fn emit_turn(event: &Row<'_>, mut base: Map<String, Value>, emit: &mut impl FnMu
         }
         emit(&Emitted::new(
             Step::SeatTurn,
-            Observation::claude(&block).onto(Value::Object(checkpoint)),
+            onto_row(read_claude(&block), Value::Object(checkpoint)),
         ));
         if !emitted {
             for key in USAGE_FIELDS {

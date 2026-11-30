@@ -6,6 +6,7 @@
 //! that goes away after `accepted` without a `result` leaves the attempt
 //! indeterminate — never converted to success, never silently retried.
 
+mod adapter_data;
 pub mod adapters;
 pub(crate) mod base64;
 mod bounded;
@@ -27,14 +28,13 @@ pub mod tree;
 mod wire;
 pub mod zstd;
 
+pub use adapter_data::{driver_kind, driver_kinds};
 pub use declared_transcript::{DeclaredTranscriptKind, InvalidDeclaredTranscriptKind};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-pub use served_home::{dsh_served, holds_dotenv, DshRefusal, DshServed};
-pub use transcript::{driver_kind, driver_kinds};
 pub use wire::Body;
-// Nothing outside this crate reads the two typed halves in slice one
-// (decision 0071 ruling 6); slice two exposes them to `brokkr-drivers`.
+// Nothing outside this crate reads the two typed halves yet (decision 0071
+// ruling 6); slice 2B exposes them to `brokkr-drivers`.
 pub(crate) use wire::{DriverMessage, EngineMessage};
 
 pub const PROTO: &str = "forge-driver/v1";
@@ -136,7 +136,7 @@ impl PreSessionRefusal {
     /// Fill the provider and route from the adapter and launch facts the
     /// driver already resolved. `route` is a typed absence where the
     /// driver serves the model on none. A route outside the one form
-    /// [`route_form`](crate::adapters::route_form) reads is refused here,
+    /// [`route_form`](adapter_data::route_form) reads is refused here,
     /// before emission and by name: the producer never rewrites a route's
     /// identity, and never emits a refusal its own reader would reject
     /// (decision 0103 ruling 1(a); decision 0071 ruling 3).
@@ -145,7 +145,7 @@ impl PreSessionRefusal {
         provider: &str,
         route: Option<&str>,
     ) -> Result<PreSessionRefusal, RefusalError> {
-        if route.is_some_and(|route| !crate::adapters::route_form(route)) {
+        if route.is_some_and(|route| !adapter_data::route_form(route)) {
             return Err(RefusalError::RouteForm);
         }
         self.provider = provider.to_string();
@@ -241,7 +241,7 @@ fn refusal_route(object: &RefusalObject) -> Result<Option<String>, RefusalError>
     match object.get("route") {
         None => Err(RefusalError::Route),
         Some(serde_json::Value::Null) => Ok(None),
-        Some(serde_json::Value::String(route)) if crate::adapters::route_form(route) => {
+        Some(serde_json::Value::String(route)) if adapter_data::route_form(route) => {
             Ok(Some(route.clone()))
         }
         Some(_) => Err(RefusalError::RouteForm),
@@ -290,7 +290,7 @@ fn refusal_retry_after_seconds(object: &RefusalObject) -> Result<Option<u64>, Re
 
 /// A provider identifier: 1–80 ASCII characters, alphanumeric first, then
 /// alphanumerics, underscores, hyphens and dots. The route's wider form is
-/// [`route_form`](crate::adapters::route_form)'s one home. The error never
+/// [`route_form`](adapter_data::route_form)'s one home. The error never
 /// echoes the value, so this is a shape test only.
 fn provider_identifier(value: &str) -> bool {
     let mut characters = value.chars();

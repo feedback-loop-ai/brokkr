@@ -3,8 +3,8 @@
 //! when the box's hands gained the artifact root the engine carries
 //! (decision 0065 slice two, U8a).
 
-use super::super::mcp::toml_basic;
 use super::*;
+use crate::native_controls::mcp::toml_basic;
 
 /// A TOML basic string's body decoded as TOML v1.0.0 reads it, written from
 /// the specification's escape table and not from the encoder under test:
