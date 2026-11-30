@@ -24,6 +24,41 @@ fn empty_read() -> TranscriptRead {
     )
 }
 
+fn mask_dirs() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf, PathBuf) {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let journal = root.join("state/forge.db");
+    let beside = root.join("state/secrets.env");
+    let host = root.join("xdg/brokkr/secrets.env");
+    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
+    std::fs::create_dir_all(host.parent().unwrap()).unwrap();
+    (dir, root, journal, beside, host)
+}
+
+fn open_and_start(runs: &[(&str, serde_json::Value)]) -> (tempfile::TempDir, PathBuf, Store) {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("forge.db");
+    let mut store = Store::open(&db).unwrap();
+    for (run_id, payload) in runs {
+        store.create_run(run_id, "b", "d", &json!({})).unwrap();
+        store
+            .append_next(run_id, EventType::RunStarted, payload.clone(), None, None)
+            .unwrap();
+    }
+    (dir, db, store)
+}
+
+fn assert_one_notice_contains(read: &TranscriptRead, needles: &[&str]) {
+    assert_eq!(read.notices.len(), 1, "{:?}", read.notices);
+    for needle in needles {
+        assert!(
+            read.notices[0].contains(needle),
+            "missing {needle:?} in {:?}",
+            read.notices
+        );
+    }
+}
+
 fn sample_read(text: &str) -> TranscriptRead {
     let mut read = empty_read();
     read.turns.push(Turn {
@@ -39,13 +74,7 @@ fn sample_read(text: &str) -> TranscriptRead {
 
 #[test]
 fn pinned_host_store_masks_values_held_there_and_names_each_store() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let journal = root.join("state/forge.db");
-    let beside = root.join("state/secrets.env");
-    let host = root.join("xdg/brokkr/secrets.env");
-    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
-    std::fs::create_dir_all(host.parent().unwrap()).unwrap();
+    let (_dir, _root, journal, beside, host) = mask_dirs();
 
     let host_val = "fake-host-only-secret-1461b";
     let local_val = "fake-journal-beside-secret-1461b";
@@ -61,13 +90,7 @@ fn pinned_host_store_masks_values_held_there_and_names_each_store() {
         read.turns[0].blocks[0].text,
         "leaked [secret:DASHSCOPE_API_KEY]"
     );
-    assert_eq!(read.notices.len(), 1);
-    assert!(
-        read.notices[0].contains(&host.display().to_string())
-            && read.notices[0].contains("DASHSCOPE_API_KEY"),
-        "{:?}",
-        read.notices
-    );
+    assert_one_notice_contains(&read, &[&host.display().to_string(), "DASHSCOPE_API_KEY"]);
 
     // 2. Values in BOTH host store AND store beside journal -> superset masked, notice names EACH
     store_set(&beside, "GH_TOKEN", local_val).unwrap();
@@ -80,14 +103,14 @@ fn pinned_host_store_masks_values_held_there_and_names_each_store() {
         read.turns[0].blocks[0].text,
         "host=[secret:DASHSCOPE_API_KEY] local=[secret:GH_TOKEN]"
     );
-    assert_eq!(read.notices.len(), 1);
-    assert!(
-        read.notices[0].contains(&host.display().to_string())
-            && read.notices[0].contains(&beside.display().to_string())
-            && read.notices[0].contains("DASHSCOPE_API_KEY")
-            && read.notices[0].contains("GH_TOKEN"),
-        "{:?}",
-        read.notices
+    assert_one_notice_contains(
+        &read,
+        &[
+            &host.display().to_string(),
+            &beside.display().to_string(),
+            "DASHSCOPE_API_KEY",
+            "GH_TOKEN",
+        ],
     );
 
     // 3. Pinned to the same store as beside the journal -> store named once
@@ -109,13 +132,7 @@ fn pinned_host_store_masks_values_held_there_and_names_each_store() {
 
 #[test]
 fn unpinned_run_keeps_todays_behaviour_and_pinned_errors_and_empty_stores_report_cleanly() {
-    let dir = tempfile::tempdir().unwrap();
-    let root = dir.path().canonicalize().unwrap();
-    let journal = root.join("state/forge.db");
-    let beside = root.join("state/secrets.env");
-    let host = root.join("xdg/brokkr/secrets.env");
-    std::fs::create_dir_all(journal.parent().unwrap()).unwrap();
-    std::fs::create_dir_all(host.parent().unwrap()).unwrap();
+    let (_dir, root, journal, beside, host) = mask_dirs();
 
     let local_val = "fake-unpinned-local-1461b";
     store_set(&beside, "GH_TOKEN", local_val).unwrap();
@@ -134,12 +151,12 @@ fn unpinned_run_keeps_todays_behaviour_and_pinned_errors_and_empty_stores_report
     let missing_journal = root.join("empty/forge.db");
     let missing_beside = root.join("empty/secrets.env");
     let read = mask_run_secrets(sample_read("plain"), Ok(Some(&host)), &missing_journal);
-    assert_eq!(read.notices.len(), 1);
-    assert!(
-        read.notices[0].contains(&host.display().to_string())
-            && read.notices[0].contains(&missing_beside.display().to_string()),
-        "{:?}",
-        read.notices
+    assert_one_notice_contains(
+        &read,
+        &[
+            &host.display().to_string(),
+            &missing_beside.display().to_string(),
+        ],
     );
 
     // Broad-mode host store beside readable journal store -> journal store still masks + error notice
@@ -192,38 +209,17 @@ fn unpinned_run_keeps_todays_behaviour_and_pinned_errors_and_empty_stores_report
 
 #[test]
 fn pinned_store_reads_run_started_secrets_store_from_journal() {
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("forge.db");
-    let mut store = Store::open(&db).unwrap();
-    store
-        .create_run("pinned-run", "b", "d", &json!({}))
-        .unwrap();
-    store
-        .append_next(
+    let (_dir, _db, store) = open_and_start(&[
+        (
             "pinned-run",
-            EventType::RunStarted,
             json!({"feature": "f", "secrets_store": "/opt/host/secrets.env"}),
-            None,
-            None,
-        )
-        .unwrap();
+        ),
+        ("legacy-run", json!({"feature": "f"})),
+    ]);
     assert_eq!(
         pinned_store(&store, "pinned-run"),
         Ok(Some(PathBuf::from("/opt/host/secrets.env")))
     );
-
-    store
-        .create_run("legacy-run", "b", "d", &json!({}))
-        .unwrap();
-    store
-        .append_next(
-            "legacy-run",
-            EventType::RunStarted,
-            json!({"feature": "f"}),
-            None,
-            None,
-        )
-        .unwrap();
     assert_eq!(pinned_store(&store, "legacy-run"), Ok(None));
 }
 
@@ -235,22 +231,13 @@ fn pinned_store_reads_run_started_secrets_store_from_journal() {
 fn malformed_pin_and_unloadable_run_refuse_transcript_with_nothing_shown() {
     use brokkr_runtime::launch::JsonKind;
 
-    let dir = tempfile::tempdir().unwrap();
-    let db = dir.path().join("forge.db");
-    let mut store = Store::open(&db).unwrap();
+    let (_dir, db, store) = open_and_start(&[
+        ("bad-pin", json!({"feature": "f", "secrets_store": 7})),
+        ("empty-pin", json!({"feature": "f", "secrets_store": ""})),
+    ]);
     let secret = "fake-l1-must-never-appear-unmasked";
 
     // 1. Malformed non-string pin (`secrets_store: 7`).
-    store.create_run("bad-pin", "b", "d", &json!({})).unwrap();
-    store
-        .append_next(
-            "bad-pin",
-            EventType::RunStarted,
-            json!({"feature": "f", "secrets_store": 7}),
-            None,
-            None,
-        )
-        .unwrap();
     let err = pinned_store(&store, "bad-pin").unwrap_err();
     assert_eq!(
         err,
@@ -271,16 +258,6 @@ fn malformed_pin_and_unloadable_run_refuse_transcript_with_nothing_shown() {
     assert!(!why.contains(secret), "{why}");
 
     // 2. Empty-string pin (`secrets_store: ""`).
-    store.create_run("empty-pin", "b", "d", &json!({})).unwrap();
-    store
-        .append_next(
-            "empty-pin",
-            EventType::RunStarted,
-            json!({"feature": "f", "secrets_store": ""}),
-            None,
-            None,
-        )
-        .unwrap();
     let empty_err = pinned_store(&store, "empty-pin").unwrap_err();
     assert_eq!(
         empty_err,

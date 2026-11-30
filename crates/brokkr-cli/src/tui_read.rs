@@ -93,20 +93,19 @@ fn pinned_for(
 fn resolve_subject(
     subject: &tui::Subject,
     force: bool,
-    kept: &mut Kept,
-    seen: &mut Option<SourceStamp>,
-    stores: (&Store, &std::path::Path),
+    (kept, seen): (&mut Kept, &mut Option<SourceStamp>),
+    (store, journal): (&Store, &Path),
     projects_home: Option<&str>,
 ) -> (Option<TranscriptRead>, bool) {
     let identity_changed = seen
         .as_ref()
         .is_none_or(|stamp| !stamp.same_subject(subject));
     let fresh = if force || subject.working || identity_changed {
-        let pinned = pinned_for(kept, stores.0, &subject.run, force);
+        let pinned = pinned_for(kept, store, &subject.run, force);
         Some(local_transcript::mask_run_secrets(
             local_transcript::read_local(subject, projects_home),
             pinned.as_ref().map(Option::as_deref),
-            stores.1,
+            journal,
         ))
     } else {
         None
@@ -127,16 +126,15 @@ fn resolve_subject(
 
 fn resolve_transcript(
     ask: &tui::Ask,
-    kept: &mut Kept,
-    seen: &mut Option<SourceStamp>,
-    stores: (&Store, &std::path::Path),
+    state: (&mut Kept, &mut Option<SourceStamp>),
+    stores: (&Store, &Path),
     projects_home: Option<&str>,
 ) -> (Option<TranscriptRead>, bool) {
     let Some(subject) = ask.subject.as_ref() else {
-        *seen = None;
+        *state.1 = None;
         return (None, false);
     };
-    resolve_subject(subject, ask.force, kept, seen, stores, projects_home)
+    resolve_subject(subject, ask.force, state, stores, projects_home)
 }
 
 /// Rebuild the selected subject from the freshly folded run, so authority
@@ -260,7 +258,7 @@ fn read_views(
     kept.invalidate_pin(replaced);
     let home = crate::local_projects_home();
     let (transcript, transcript_changed) =
-        resolve_transcript(&ask, kept, seen, (&store, db), home.as_deref());
+        resolve_transcript(&ask, (kept, seen), (&store, db), home.as_deref());
     let moved = current != kept.head || replaced;
     if !refresh_needed(&ask, kept, moved, transcript_changed) {
         // Nothing has moved: the console keeps the frame it has, and
@@ -591,8 +589,7 @@ fn reconciled(
             resolve_subject(
                 &fresh,
                 true,
-                kept,
-                seen,
+                (kept, seen),
                 (against.store, against.journal),
                 against.home,
             )

@@ -30,6 +30,25 @@ fn render_report(
     out.render()
 }
 
+fn render_declared(
+    adapters: &Path,
+    store: &SecretsStore,
+    declared: &[&str],
+    routes: &[RouteCredentialSite],
+    ambient: fn(&str) -> bool,
+) -> String {
+    let declared: BTreeSet<String> = declared.iter().map(|s| (*s).to_string()).collect();
+    render_report(
+        adapters,
+        store,
+        Seats::Declared(BundleCredentials {
+            declared: &declared,
+            routes,
+        }),
+        ambient,
+    )
+}
+
 /// Doctor reports the chosen secrets store and why for each of the four
 /// answers: `default`, `host`, `workspace`, and `flag`.
 #[test]
@@ -85,16 +104,9 @@ fn doctor_reports_per_route_binding_and_ambient_status() {
     let host = &store.path;
 
     // Both halves present for `nearby`, neither for `partner` (which is ambient).
-    let declared = BTreeSet::from(["NEARBY_API_KEY".to_string()]);
-    let rendered = render_report(
-        &adapters,
-        &store,
-        Seats::Declared(BundleCredentials {
-            declared: &declared,
-            routes: &[],
-        }),
-        |name| name == "PARTNER_API_KEY",
-    );
+    let rendered = render_declared(&adapters, &store, &["NEARBY_API_KEY"], &[], |name| {
+        name == "PARTNER_API_KEY"
+    });
     assert!(
         rendered.contains(&format!(
             "ok       credential nearby: 'NEARBY_API_KEY' is bound by store {} (host) and a \
@@ -112,16 +124,7 @@ fn doctor_reports_per_route_binding_and_ambient_status() {
     );
 
     // Held in store, NOT declared by any seat, NOT ambient -> notes missing seat half.
-    let empty = BTreeSet::new();
-    let rendered = render_report(
-        &adapters,
-        &store,
-        Seats::Declared(BundleCredentials {
-            declared: &empty,
-            routes: &[],
-        }),
-        |_| false,
-    );
+    let rendered = render_declared(&adapters, &store, &[], &[], |_| false);
     assert!(
         rendered.contains("ok       credential nearby: 'NEARBY_API_KEY' is held in store")
             && rendered.contains("no seat of the inspected bundle declares it"),
@@ -129,16 +132,7 @@ fn doctor_reports_per_route_binding_and_ambient_status() {
     );
 
     // Declared by seat, NOT held in store, NOT ambient -> warns missing store half.
-    let declared_missing = BTreeSet::from(["PARTNER_API_KEY".to_string()]);
-    let rendered = render_report(
-        &adapters,
-        &store,
-        Seats::Declared(BundleCredentials {
-            declared: &declared_missing,
-            routes: &[],
-        }),
-        |_| false,
-    );
+    let rendered = render_declared(&adapters, &store, &["PARTNER_API_KEY"], &[], |_| false);
     assert!(
         rendered.contains("warn     credential partner: 'PARTNER_API_KEY' is declared by a seat")
             && rendered.contains("does not hold it"),
@@ -183,16 +177,7 @@ fn host_store_fixture(with_nearby: bool) -> (tempfile::TempDir, std::path::PathB
 #[test]
 fn doctor_reports_bound_route_state() {
     let (_dir, adapters, store) = host_store_fixture(true);
-    let declared = BTreeSet::from(["NEARBY_API_KEY".to_string()]);
-    let rendered = render_report(
-        &adapters,
-        &store,
-        Seats::Declared(BundleCredentials {
-            declared: &declared,
-            routes: &[],
-        }),
-        |_| false,
-    );
+    let rendered = render_declared(&adapters, &store, &["NEARBY_API_KEY"], &[], |_| false);
     assert!(
         rendered.contains(&format!(
             "ok       credential nearby: 'NEARBY_API_KEY' is bound by store {} (host) and a \
@@ -209,16 +194,9 @@ fn doctor_reports_bound_route_state() {
 #[test]
 fn doctor_reports_ambient_route_state() {
     let (_dir, adapters, store) = host_store_fixture(false);
-    let empty = BTreeSet::new();
-    let rendered = render_report(
-        &adapters,
-        &store,
-        Seats::Declared(BundleCredentials {
-            declared: &empty,
-            routes: &[],
-        }),
-        |name| name == "PARTNER_API_KEY",
-    );
+    let rendered = render_declared(&adapters, &store, &[], &[], |name| {
+        name == "PARTNER_API_KEY"
+    });
     assert!(
         rendered.contains(
             "warn     route partner: credential 'PARTNER_API_KEY' is satisfied from the process \
@@ -235,16 +213,7 @@ fn doctor_reports_ambient_route_state() {
 #[test]
 fn doctor_reports_unbound_route_state() {
     let (_dir, adapters, store) = host_store_fixture(true);
-    let empty = BTreeSet::new();
-    let declared_render = render_report(
-        &adapters,
-        &store,
-        Seats::Declared(BundleCredentials {
-            declared: &empty,
-            routes: &[],
-        }),
-        |_| false,
-    );
+    let declared_render = render_declared(&adapters, &store, &[], &[], |_| false);
     assert!(
         declared_render.contains(&format!(
             "ok       credential partner: 'PARTNER_API_KEY' is unbound (not in store {} (host), \
@@ -328,6 +297,25 @@ fn doctor_reports_missing_when_secrets_store_cannot_be_resolved() {
     assert_missing(&broken.secrets);
 }
 
+fn dsh_host_store_fixture(
+    fake_val: &str,
+) -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    SecretsStore,
+) {
+    let (dir, root, adapters) = dsh_adapter_fixture();
+    let host = root.join("xdg/brokkr/secrets.env");
+    std::fs::create_dir_all(host.parent().unwrap()).unwrap();
+    brokkr_protocol::secret::store_set(&host, "DASHSCOPE_API_KEY", fake_val).unwrap();
+    let store = SecretsStore {
+        path: host,
+        source: SecretsStoreSource::Host,
+    };
+    (dir, root, adapters, store)
+}
+
 fn dsh_adapter_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
@@ -351,16 +339,9 @@ fn dsh_adapter_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::P
 /// missing from the store with the variable in the environment reports ambient.
 #[test]
 fn doctor_reports_dsh_hands_delivered_and_ambient_when_missing() {
-    let (_dir, root, adapters) = dsh_adapter_fixture();
     let fake_val = "fake-doctor-secret-value-1461b-never-print";
-    let host = root.join("xdg/brokkr/secrets.env");
-    std::fs::create_dir_all(host.parent().unwrap()).unwrap();
-    brokkr_protocol::secret::store_set(&host, "DASHSCOPE_API_KEY", fake_val).unwrap();
-    let store = SecretsStore {
-        path: host.clone(),
-        source: SecretsStoreSource::Host,
-    };
-    let empty = BTreeSet::new();
+    let (_dir, root, adapters, store) = dsh_host_store_fixture(fake_val);
+    let host = &store.path;
     let hands_site = RouteCredentialSite {
         site: "implement".into(),
         candidate: Some("coder (qwen4-max)".into()),
@@ -369,13 +350,11 @@ fn doctor_reports_dsh_hands_delivered_and_ambient_when_missing() {
         delivery: RouteCredentialDelivery::Delivered,
     };
 
-    let rendered = render_report(
+    let rendered = render_declared(
         &adapters,
         &store,
-        Seats::Declared(BundleCredentials {
-            declared: &empty,
-            routes: std::slice::from_ref(&hands_site),
-        }),
+        &[],
+        std::slice::from_ref(&hands_site),
         |name| name == "DASHSCOPE_API_KEY",
     );
     assert!(
@@ -396,13 +375,11 @@ fn doctor_reports_dsh_hands_delivered_and_ambient_when_missing() {
         path: root.join("empty-store.env"),
         source: SecretsStoreSource::Host,
     };
-    let ambient_rendered = render_report(
+    let ambient_rendered = render_declared(
         &adapters,
         &empty_store,
-        Seats::Declared(BundleCredentials {
-            declared: &empty,
-            routes: std::slice::from_ref(&hands_site),
-        }),
+        &[],
+        std::slice::from_ref(&hands_site),
         |name| name == "DASHSCOPE_API_KEY",
     );
     assert!(
@@ -420,13 +397,11 @@ fn doctor_reports_dsh_hands_delivered_and_ambient_when_missing() {
         "{ambient_rendered}"
     );
 
-    let missing_rendered = render_report(
+    let missing_rendered = render_declared(
         &adapters,
         &empty_store,
-        Seats::Declared(BundleCredentials {
-            declared: &empty,
-            routes: std::slice::from_ref(&hands_site),
-        }),
+        &[],
+        std::slice::from_ref(&hands_site),
         |_| false,
     );
     assert!(
@@ -442,16 +417,8 @@ fn doctor_reports_dsh_hands_delivered_and_ambient_when_missing() {
 /// undelivered naming why, and doctor never prints secret values.
 #[test]
 fn doctor_reports_undelivered_dsh_candidates_and_never_prints_values() {
-    let (_dir, root, adapters) = dsh_adapter_fixture();
     let fake_val = "fake-doctor-undelivered-val-1461b";
-    let host = root.join("xdg/brokkr/secrets.env");
-    std::fs::create_dir_all(host.parent().unwrap()).unwrap();
-    brokkr_protocol::secret::store_set(&host, "DASHSCOPE_API_KEY", fake_val).unwrap();
-    let store = SecretsStore {
-        path: host,
-        source: SecretsStoreSource::Host,
-    };
-    let empty = BTreeSet::new();
+    let (_dir, _root, adapters, store) = dsh_host_store_fixture(fake_val);
     let no_hands_sites = vec![
         RouteCredentialSite {
             site: "review".into(),
@@ -482,15 +449,7 @@ fn doctor_reports_undelivered_dsh_candidates_and_never_prints_values() {
             delivery: RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::NoHands),
         },
     ];
-    let rendered = render_report(
-        &adapters,
-        &store,
-        Seats::Declared(BundleCredentials {
-            declared: &empty,
-            routes: &no_hands_sites,
-        }),
-        |_| false,
-    );
+    let rendered = render_declared(&adapters, &store, &[], &no_hands_sites, |_| false);
     assert!(
         rendered.contains(
             "warn     route dashscope undelivered: 'DASHSCOPE_API_KEY' is undelivered for \
@@ -637,20 +596,13 @@ fn doctor_matches_driver_delivery_across_boundaries_no_hands_and_unproven() {
     )
     .unwrap();
     let unproven_sites = compiled.route_credential_sites(None);
-    let empty = BTreeSet::new();
     let store = SecretsStore {
         path: store_path,
         source: SecretsStoreSource::Host,
     };
-    let unproven = render_report(
-        &adapters,
-        &store,
-        Seats::Declared(BundleCredentials {
-            declared: &empty,
-            routes: &unproven_sites,
-        }),
-        |name| name == "DASHSCOPE_API_KEY",
-    );
+    let unproven = render_declared(&adapters, &store, &[], &unproven_sites, |name| {
+        name == "DASHSCOPE_API_KEY"
+    });
     assert!(!unproven.contains("is delivered from store"), "{unproven}");
     assert!(
         unproven.contains("warn     route dashscope:")

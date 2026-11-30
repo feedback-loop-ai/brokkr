@@ -81,23 +81,14 @@ fn stamp_route_credential_is_per_candidate_clears_stale_and_refuses_non_utf8_sto
     use std::os::unix::ffi::OsStrExt;
     use std::path::Path;
 
-    use crate::agents::{route_credential::RouteCredential, Candidate, HarnessHands, Lowering};
+    use crate::agents::{route_credential::RouteCredential, Candidate};
     use crate::engine::marks::{stamp_route_credential, ROUTE_CREDENTIAL};
     use crate::engine::SiteSpawn;
 
-    let make_candidate = |cred: Option<RouteCredential>| Candidate {
-        agent: "worker".into(),
-        model: "qwen".into(),
-        effort: None,
-        provider: "dsh".into(),
-        argv: vec!["dsh".into()],
-        hands_fragment: Vec::new(),
-        harness: HarnessHands::default(),
-        resume: Default::default(),
-        hands_notice: None,
-        route_overlay: None,
-        route_credential: cred,
-        lowering: Lowering::Unavailable,
+    let make_candidate = |cred: Option<RouteCredential>| {
+        let mut c = Candidate::test_stub("worker", "dsh", "qwen", None, vec!["dsh".into()]);
+        c.route_credential = cred;
+        c
     };
 
     let dash = make_candidate(Some(RouteCredential {
