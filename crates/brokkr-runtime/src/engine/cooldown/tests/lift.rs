@@ -199,6 +199,19 @@ impl HeldLift {
             self.t0 + Duration::seconds(horizon_secs),
         )))
     }
+
+    fn events_and_waits(
+        &self,
+    ) -> (
+        Vec<brokkr_core::EventEnvelope>,
+        Vec<brokkr_core::ProviderWait>,
+    ) {
+        let events = self.engine.store.load(&self.run_id).unwrap();
+        let waits = brokkr_core::provider_waits(&failed(&self.engine)[0])
+            .unwrap()
+            .unwrap();
+        (events, waits)
+    }
 }
 
 /// Resume `run_id` under `compiled` with `host(dir, 1, max_s)` and a clock set
@@ -1176,10 +1189,7 @@ fn a_failing_lift_watermark_forces_the_judged_read() {
     let known = super::super::lift::ActiveLifts::empty();
     let run_slice = |prepare: &dyn Fn(&HeldLift) -> super::super::lift::LiftWater| {
         let mut fx = HeldLift::new(Probed::Answer, 60, false);
-        let events = fx.engine.store.load(&fx.run_id).unwrap();
-        let waits = brokkr_core::provider_waits(&failed(&fx.engine)[0])
-            .unwrap()
-            .unwrap();
+        let (events, waits) = fx.events_and_waits();
         let expected_water = prepare(&fx);
         let (clock, slept) = super::held_charge::sleeping(&fx.now, Duration::seconds(1), |_, _| {});
         fx.engine.cooldown.clock = clock;
@@ -1446,10 +1456,7 @@ fn a_lifted_probe_gate_holds_while_a_fenced_route_is_cooled() {
         .cooldown
         .fenced
         .push(("codex".into(), "second".into()));
-    let events = fx.engine.store.load(&fx.run_id).unwrap();
-    let waits = brokkr_core::provider_waits(&failed(&fx.engine)[0])
-        .unwrap()
-        .unwrap();
+    let (events, waits) = fx.events_and_waits();
     assert!(matches!(
         fx.engine
             .probe_gate(&events, &fx.effect_id, &waits, &[], &waits[0]),
