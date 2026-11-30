@@ -121,10 +121,10 @@ pub use queue::{
     CooldownDuplicate, CooldownRound, CooldownRoundMismatch, Cooling, Disposal, EntryId,
     EntryState, ForeignKeyParent, Generation, HeldProbe, Latch, LiftGrant, LiftGrantRun,
     LiftGrantTarget, LiftId, NewEntry, NewLiftGrant, NotAWait, NotNullColumn, ProbeAnswerId,
-    ProbeHold, ProbeHoldId, ProbeStart, ProbeStartId, QueueCommand, QueueEntry, QueueRefusal,
-    QueueSchemaDrift, RoundAppend, RowEnd, SchemaCheck, SchemaDriftKind, SchemaObjectKind, Seen,
-    StartRefusal, StartedProbe, StartedProbeKey, TableConstraint, TableConstraintViolation,
-    UnsettledHold, UnwrittenHold, UnwrittenRow, Wait, WaitOn,
+    ProbeHold, ProbeHoldId, ProbePairMismatch, ProbeStart, ProbeStartId, QueueCommand, QueueEntry,
+    QueueRefusal, QueueSchemaDrift, RoundAppend, RowEnd, SchemaCheck, SchemaDriftKind,
+    SchemaObjectKind, Seen, StartRefusal, StartedProbe, StartedProbeKey, TableConstraint,
+    TableConstraintViolation, UnsettledHold, UnwrittenHold, UnwrittenRow, Wait, WaitOn,
 };
 pub use redact::{redact_export, Redactor};
 pub use run_read::RunRead;

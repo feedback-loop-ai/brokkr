@@ -18,7 +18,7 @@ use super::{aggregate, time_of, Cooldown, LAST_SECOND};
 use crate::queue::judged::Backend;
 use crate::queue::lift::{answer_probe_in, start_probe_in};
 use crate::queue::storage::{cool_downs_stored, cool_downs_writable, Stored};
-use crate::queue::{QueueRefusal, UnsettledHold, UnwrittenHold};
+use crate::queue::{ProbePairMismatch, QueueRefusal, UnsettledHold, UnwrittenHold};
 use crate::{
     chain, patiently, CooldownAppend, Landed, ProbeAnswerId, ProbeStart, ProbeStartId, Store,
     StoreError,
@@ -55,6 +55,17 @@ pub struct ProbeHold<'a> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProbeHoldId(i64);
 
+#[cfg(test)]
+impl ProbeHoldId {
+    pub(crate) fn raw(self) -> i64 {
+        self.0
+    }
+
+    pub(crate) fn for_test(seq: i64) -> Self {
+        Self(seq)
+    }
+}
+
 /// A written probe hold and its `provider_lift_probes` `'start'` row,
 /// committed in one `Immediate` transaction (decision 0106 ruling 3,
 /// slice 0106c2). Only [`Store::hold_probe`] constructs one. An answered probe
@@ -77,6 +88,12 @@ impl HeldProbe {
     #[cfg(test)]
     pub(crate) fn start(&self) -> ProbeStartId {
         self.start
+    }
+
+    /// Build an arbitrary `(hold, start)` pair for store-internal pairing tests.
+    #[cfg(test)]
+    pub(crate) fn for_test(hold: ProbeHoldId, start: ProbeStartId) -> Self {
+        Self { hold, start }
     }
 }
 
@@ -270,6 +287,115 @@ fn insert_hold_and_start(
     })
 }
 
+/// The probe-identity columns of a `probe_holds` row checked before answering.
+struct HoldPair {
+    run_id: String,
+    attempt_id: String,
+    site: String,
+    provider: String,
+    route: String,
+}
+
+/// The probe-identity columns of a `provider_lift_probes` `'start'` row checked
+/// before answering.
+struct StartPair {
+    probe: String,
+    lift: Option<i64>,
+    run_id: String,
+    site: String,
+    provider: String,
+    route: String,
+}
+
+fn read_hold_pair(tx: &Connection, hold: ProbeHoldId) -> Result<Option<HoldPair>, StoreError> {
+    Ok(tx
+        .query_row(
+            "SELECT run_id, attempt_id, site, provider, route FROM probe_holds WHERE seq = ?1",
+            [hold.0],
+            |row| {
+                Ok(HoldPair {
+                    run_id: row.get(0)?,
+                    attempt_id: row.get(1)?,
+                    site: row.get(2)?,
+                    provider: row.get(3)?,
+                    route: row.get(4)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+fn read_start_pair(tx: &Connection, start: ProbeStartId) -> Result<Option<StartPair>, StoreError> {
+    Ok(tx
+        .query_row(
+            "SELECT probe, lift, run_id, site, provider, route
+             FROM provider_lift_probes WHERE seq = ?1 AND kind = 'start'",
+            [start.0],
+            |row| {
+                Ok(StartPair {
+                    probe: row.get(0)?,
+                    lift: row.get(1)?,
+                    run_id: row.get(2)?,
+                    site: row.get(3)?,
+                    provider: row.get(4)?,
+                    route: row.get(5)?,
+                })
+            },
+        )
+        .optional()?)
+}
+
+fn first_pair_mismatch(hold: &HoldPair, start: &StartPair) -> Option<ProbePairMismatch> {
+    // Every start 0106c2 writes is unlifted (`lift IS NULL`, `probe = attempt_id`,
+    // see `insert_hold_and_start`). 0106c3 extends this check for lifted probes,
+    // whose `probe` is the consumed lift grant's token rather than `attempt_id`.
+    [
+        (hold.run_id != start.run_id, ProbePairMismatch::RunId),
+        (hold.site != start.site, ProbePairMismatch::Site),
+        (hold.provider != start.provider, ProbePairMismatch::Provider),
+        (hold.route != start.route, ProbePairMismatch::Route),
+        (start.lift.is_some(), ProbePairMismatch::Lift),
+        (hold.attempt_id != start.probe, ProbePairMismatch::Attempt),
+    ]
+    .into_iter()
+    .find_map(|(differs, mismatch)| differs.then_some(mismatch))
+}
+
+fn unpaired(held: HeldProbe, mismatch: ProbePairMismatch) -> StoreError {
+    QueueRefusal::ProbeStartUnpaired {
+        hold_seq: held.hold.0,
+        start_seq: held.start.0,
+        mismatch,
+    }
+    .into()
+}
+
+/// Check inside `answer_probe_hold`'s `Immediate` transaction, before any
+/// write, that `held.hold` and `held.start` belong to the same probe.
+fn verify_probe_pair(tx: &Connection, held: HeldProbe) -> Result<(), StoreError> {
+    let hold =
+        read_hold_pair(tx, held.hold)?.ok_or_else(|| unpaired(held, ProbePairMismatch::Hold))?;
+    let start =
+        read_start_pair(tx, held.start)?.ok_or_else(|| unpaired(held, ProbePairMismatch::Start))?;
+    if let Some(mismatch) = first_pair_mismatch(&hold, &start) {
+        return Err(unpaired(held, mismatch));
+    }
+    Ok(())
+}
+
+/// Verify `held`'s pairing, record its `'answer'` row, and end its hold inside
+/// `answer_probe_hold`'s `Immediate` transaction.
+fn answer_held_in(
+    tx: &Connection,
+    held: HeldProbe,
+    now: OffsetDateTime,
+) -> Result<ProbeAnswerId, StoreError> {
+    verify_probe_pair(tx, held)?;
+    let answer = answer_probe_in(tx, held.start, now)?;
+    ended(tx, Some(held.hold), now.unix_timestamp())?;
+    Ok(answer)
+}
+
 impl Store {
     /// Write `hold` at `now`, before its probe is reserved, in its own
     /// `Immediate` transaction: the id is the evidence of the write, and
@@ -418,9 +544,13 @@ impl Store {
 
     /// End `held`'s probe hold and record its `'answer'` row at `now` in one
     /// `Immediate` transaction (decision 0106 ruling 3, slice 0106c2): both
-    /// commit together or neither does. A refused answer leaves the hold
-    /// standing, and a hold the table left standing refuses
-    /// ([`QueueRefusal::ProbeHoldUnended`]) and rolls the answer back with it.
+    /// commit together or neither does. Before any write, the transaction
+    /// checks that `held`'s hold row and `'start'` row belong to the same
+    /// probe, refusing an unpaired pair with
+    /// [`QueueRefusal::ProbeStartUnpaired`] (fix round 0106c2r1, S2). A
+    /// refused answer leaves the hold standing, and a hold the table left
+    /// standing refuses ([`QueueRefusal::ProbeHoldUnended`]) and rolls the
+    /// answer back with it.
     pub fn answer_probe_hold(
         &mut self,
         held: HeldProbe,
@@ -430,8 +560,7 @@ impl Store {
             let tx = self
                 .conn
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
-            let answer = answer_probe_in(&tx, held.start, now)?;
-            ended(&tx, Some(held.hold), now.unix_timestamp())?;
+            let answer = answer_held_in(&tx, held, now)?;
             tx.commit()?;
             Ok(answer)
         })

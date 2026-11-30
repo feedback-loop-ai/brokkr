@@ -62,9 +62,9 @@ pub use lift::{
 };
 pub use refusal::{
     CooldownDuplicate, CooldownRoundMismatch, ForeignKeyParent, LiftGrantRun, LiftGrantTarget,
-    NotNullColumn, QueueRefusal, QueueSchemaDrift, SchemaCheck, SchemaDriftKind, SchemaObjectKind,
-    StartedProbeKey, TableConstraint, TableConstraintViolation, UnsettledHold, UnwrittenHold,
-    UnwrittenRow,
+    NotNullColumn, ProbePairMismatch, QueueRefusal, QueueSchemaDrift, SchemaCheck, SchemaDriftKind,
+    SchemaObjectKind, StartedProbeKey, TableConstraint, TableConstraintViolation, UnsettledHold,
+    UnwrittenHold, UnwrittenRow,
 };
 pub(crate) use storage::{
     has_foreign_queue_triggers, migrate_queue, queue_intact, queue_schema, QUEUE_SCHEMA,

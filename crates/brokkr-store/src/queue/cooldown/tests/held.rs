@@ -1169,3 +1169,248 @@ fn an_answer_the_store_refuses_leaves_the_hold_standing() {
     assert_eq!(unended_holds(&store.conn), ["run-a"]);
     assert_eq!(store.cooldowns_in_force(at(20)).unwrap().len(), 1);
 }
+
+/// Open a fresh journal and hold `run-a` on `claude/first` at `at(0)` through `at(30)`.
+fn held_run_a() -> (tempfile::TempDir, Store, crate::HeldProbe) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = journal(dir.path());
+    let held = store
+        .hold_probe(&probe_hold("run-a", at(30)), at(0))
+        .unwrap();
+    (dir, store, held)
+}
+
+/// Count `'answer'` rows currently in `provider_lift_probes`.
+fn answer_count(conn: &Connection) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM provider_lift_probes WHERE kind = 'answer'",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+/// Assert `store.answer_probe_hold(pair, now)` refuses with `ProbeStartUnpaired`
+/// naming `pair`'s seqs and `mismatch`, and pin its Display wording.
+fn assert_unpaired(
+    store: &mut Store,
+    pair: crate::HeldProbe,
+    now: OffsetDateTime,
+    mismatch: crate::ProbePairMismatch,
+) {
+    let refused = store.answer_probe_hold(pair, now).unwrap_err();
+    let expected = QueueRefusal::ProbeStartUnpaired {
+        hold_seq: pair.hold().raw(),
+        start_seq: pair.start().0,
+        mismatch,
+    };
+    let StoreError::Queue(actual) = &refused else {
+        panic!("expected {expected:?}, got {refused:?}");
+    };
+    assert_eq!(actual, &expected);
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "the journal's probe hold {} and probe start {} do not pair to one probe ({mismatch}); no answer was written and the hold stands",
+            pair.hold().raw(),
+            pair.start().0,
+        )
+    );
+}
+
+/// Decision 0106 ruling 3 (slice 0106c2, fix round 0106c2r1 S2): answering a
+/// hold of `run-a` on `claude/first` paired with a start of `run-b` on
+/// `codex/second` refuses with `ProbeStartUnpaired`, leaves both holds
+/// standing, writes no answer, and clears no `provider_cooldowns` row.
+/// Removal control: deleting `verify_probe_pair` makes this test fail.
+#[test]
+fn an_unpaired_hold_and_start_from_different_probes_refuses_and_clears_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = journal(dir.path());
+    planted(&store, "run-b");
+    request(&mut store, "run-b");
+    append(&mut store, "run-b", &[row("", "codex", "second", at(0))]).unwrap();
+
+    let held_a = store
+        .hold_probe(&probe_hold("run-a", at(30)), at(0))
+        .unwrap();
+    let hold_b = crate::ProbeHold {
+        provider: "codex",
+        route: "second",
+        attempt_id: "b-1",
+        ..probe_hold("run-b", at(30))
+    };
+    let held_b = store.hold_probe(&hold_b, at(0)).unwrap();
+
+    let swapped = crate::HeldProbe::for_test(held_a.hold(), held_b.start());
+    assert_unpaired(&mut store, swapped, at(10), crate::ProbePairMismatch::RunId);
+    assert_eq!(unended_holds(&store.conn), ["run-a", "run-b"]);
+    assert_eq!(answer_count(&store.conn), 0);
+    let in_force = store.cooldowns_in_force(at(-1)).unwrap();
+    assert!(
+        in_force
+            .iter()
+            .any(|row| !row.probe && row.provider == "codex" && row.route == "second"),
+        "codex/second cool-down row must remain uncleared, got {in_force:?}"
+    );
+}
+
+/// Decision 0106 ruling 3 (slice 0106c2, fix round 0106c2r1 S2): a hold and
+/// start matching on run, site, provider and route but differing only in
+/// attempt refuse with `ProbeStartUnpaired(Attempt)` and leave the hold
+/// standing with no answer written. Removal control: deleting
+/// `verify_probe_pair` makes this test fail.
+#[test]
+fn a_pair_differing_only_in_attempt_refuses_by_name() {
+    let (_dir, mut store, first) = held_run_a();
+    store.end_probe_hold(Some(first.hold()), at(10)).unwrap();
+
+    let second_hold = crate::ProbeHold {
+        attempt_id: "a-2",
+        ..probe_hold("run-a", at(60))
+    };
+    let second = store.hold_probe(&second_hold, at(20)).unwrap();
+
+    let pair = crate::HeldProbe::for_test(second.hold(), first.start());
+    assert_unpaired(&mut store, pair, at(30), crate::ProbePairMismatch::Attempt);
+    assert_eq!(unended_holds(&store.conn), ["run-a"]);
+    assert_eq!(answer_count(&store.conn), 0);
+}
+
+/// Decision 0106 ruling 3 (slice 0106c2, fix round 0106c2r1 S2): a start with
+/// no hold row, a hold with no start row, or a hold paired with an `'answer'`
+/// row refuses with `ProbeStartUnpaired` and writes nothing.
+#[test]
+fn a_missing_hold_missing_start_or_wrong_kind_refuses_by_name() {
+    let (_dir, mut store, first) = held_run_a();
+
+    assert_unpaired(
+        &mut store,
+        crate::HeldProbe::for_test(crate::ProbeHoldId::for_test(999), first.start()),
+        at(5),
+        crate::ProbePairMismatch::Hold,
+    );
+    assert_unpaired(
+        &mut store,
+        crate::HeldProbe::for_test(first.hold(), crate::ProbeStartId(999)),
+        at(5),
+        crate::ProbePairMismatch::Start,
+    );
+    let answer_id = store.answer_probe_hold(first, at(10)).unwrap();
+
+    let second_hold = crate::ProbeHold {
+        attempt_id: "a-2",
+        ..probe_hold("run-a", at(60))
+    };
+    let second = store.hold_probe(&second_hold, at(20)).unwrap();
+    assert_unpaired(
+        &mut store,
+        crate::HeldProbe::for_test(second.hold(), crate::ProbeStartId(answer_id.0)),
+        at(25),
+        crate::ProbePairMismatch::Start,
+    );
+    assert_eq!(unended_holds(&store.conn), ["run-a"]);
+    assert_eq!(answer_count(&store.conn), 1);
+}
+
+/// Decision 0106 ruling 3 (slice 0106c2, fix round 0106c2r1 S2): differing
+/// `site`, `provider`, `route`, or a lifted start row each refuse with
+/// `ProbeStartUnpaired` naming the first differing field and leave the hold
+/// standing.
+#[test]
+fn every_remaining_probe_pair_field_mismatch_refuses_by_name() {
+    let (_dir, mut store, base) = held_run_a();
+    let other_provider = store
+        .hold_probe(
+            &crate::ProbeHold {
+                provider: "codex",
+                attempt_id: "a-prov",
+                ..probe_hold("run-a", at(30))
+            },
+            at(0),
+        )
+        .unwrap();
+    let other_route = store
+        .hold_probe(
+            &crate::ProbeHold {
+                route: "second",
+                attempt_id: "a-route",
+                ..probe_hold("run-a", at(30))
+            },
+            at(0),
+        )
+        .unwrap();
+    assert_unpaired(
+        &mut store,
+        crate::HeldProbe::for_test(base.hold(), other_provider.start()),
+        at(5),
+        crate::ProbePairMismatch::Provider,
+    );
+    assert_unpaired(
+        &mut store,
+        crate::HeldProbe::for_test(base.hold(), other_route.start()),
+        at(5),
+        crate::ProbePairMismatch::Route,
+    );
+
+    // Lifted start on the same run, site, provider and route refuses on Lift.
+    let grants = store
+        .grant_lifts(
+            &[crate::NewLiftGrant {
+                command_id: "cmd-1",
+                run_id: "run-a",
+                effect_id: "effect",
+                site: "",
+                rounds: 1,
+                probe: "lift-token",
+                provider: "claude",
+                route: "first",
+                until_at: at(60),
+                operator: "op",
+                reason: "probe",
+            }],
+            at(1),
+        )
+        .unwrap();
+    let lifted = store
+        .start_probe(
+            &crate::ProbeStart {
+                probe: "lift-token",
+                lift: Some(grants[0]),
+                run_id: "run-a",
+                effect_id: "effect",
+                site: "",
+                rounds: 1,
+                provider: "claude",
+                route: "first",
+            },
+            at(2),
+        )
+        .unwrap();
+    assert_unpaired(
+        &mut store,
+        crate::HeldProbe::for_test(base.hold(), lifted.id),
+        at(5),
+        crate::ProbePairMismatch::Lift,
+    );
+
+    // Same run, provider and route with a different site refuses on Site.
+    store.end_probe_hold(Some(base.hold()), at(10)).unwrap();
+    let other_site = store
+        .hold_probe(
+            &crate::ProbeHold {
+                site: "member-a",
+                attempt_id: "a-site",
+                ..probe_hold("run-a", at(60))
+            },
+            at(20),
+        )
+        .unwrap();
+    assert_unpaired(
+        &mut store,
+        crate::HeldProbe::for_test(other_site.hold(), base.start()),
+        at(25),
+        crate::ProbePairMismatch::Site,
+    );
+    assert_eq!(answer_count(&store.conn), 0);
+}
