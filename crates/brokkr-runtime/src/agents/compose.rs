@@ -284,6 +284,7 @@ pub(super) fn entry_for(
             hands_fragment: Vec::new(),
             harness: HarnessHands::default(),
             route_overlay: None,
+            route_credential: None,
             gap: None,
             notices: Vec::new(),
             lowering: Lowering::Unavailable,
@@ -291,6 +292,7 @@ pub(super) fn entry_for(
     };
     let presence = availability.presence(&adapter.provider);
     let route_overlay = adapters.route_overlay(&adapter.provider, concrete);
+    let route_credential = super::route_credential::for_adapter(adapter, concrete);
     // The flat fields are projections of the composition, never a second
     // derivation beside it; a refused entry keeps only its typed intent.
     let (argv, effort, hands_fragment, gap, lowering) = match compose(
@@ -326,6 +328,7 @@ pub(super) fn entry_for(
         hands_fragment,
         harness: adapter.harness.clone(),
         route_overlay: route_overlay.cloned(),
+        route_credential,
         gap,
         // Filled by the compiler, which knows the realm: a capability the
         // office wants and the realm does not grant (decision 0065).

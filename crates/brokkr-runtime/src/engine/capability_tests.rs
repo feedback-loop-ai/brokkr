@@ -63,6 +63,7 @@ pub(super) fn link(provider: &str, model: &str) -> Candidate {
         lowering: Lowering::Unavailable,
         hands_notice: None,
         route_overlay: None,
+        route_credential: None,
     }
 }
 

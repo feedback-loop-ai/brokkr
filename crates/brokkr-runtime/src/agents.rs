@@ -53,6 +53,7 @@ pub(crate) mod kinds;
 mod load;
 mod mcp;
 mod route;
+pub(crate) mod route_credential;
 pub use brokkr_protocol::adapters::HandsNotice;
 pub use kinds::{DeclaredKinds, RecordKinds, RootShapeUnmet};
 pub use load::{resolve_route, valid_name, Adapters, Library, LibraryError, NAME_GRAMMAR};
@@ -60,6 +61,7 @@ pub(crate) use mcp::Uncarried;
 pub use mcp::{McpAxis, McpError, McpHands, McpHost, McpInvocation, McpIsolation, McpMeasurement};
 pub use mcp::{McpRefusal, McpShape, McpSupport, McpUnmeasured};
 pub(crate) use route::{is_patch_pair, DeclaredRouteOverlay};
+pub(crate) use route_credential::RouteCredential;
 
 /// What this machine knows about a provider. Absent entries are
 /// `Unknown`, which is the only arm compile ever sees.
@@ -789,6 +791,9 @@ pub struct Candidate {
     /// context is built where no adapter is held. `None` for a route that
     /// declares none, and for every inline site.
     pub(crate) route_overlay: Option<DeclaredRouteOverlay>,
+    /// The route credential variable declared by the adapter's `credentials`
+    /// map for this candidate's served route (R1, R2; names only).
+    pub(crate) route_credential: Option<RouteCredential>,
     /// The entry's composition before flattening (design D5.7): who
     /// supplied each token of `argv`, and the local and hands halves of the
     /// expected state, carried from the resolver to dispatch. `argv` is its
@@ -920,6 +925,8 @@ pub struct ChainEntry {
     /// The route overlay the entry's adapter route declares, `None` where
     /// it declares none or no adapter maps the model.
     pub(crate) route_overlay: Option<DeclaredRouteOverlay>,
+    /// The route credential declared for this entry's served route (R1, R2).
+    pub(crate) route_credential: Option<RouteCredential>,
     pub gap: Option<ResolveError>,
     pub notices: Vec<Notice>,
     /// The composition before flattening (design D5.7), of which `argv`,
@@ -1459,6 +1466,7 @@ pub(crate) fn resolve_report(
                 // The route overlay the entry's own adapter route
                 // declares, carried beside the composition it produced.
                 route_overlay: entry.route_overlay.clone(),
+                route_credential: entry.route_credential.clone(),
                 // Every entry here composed: a gap or an unmapped model was
                 // refused above.
                 lowering: entry.lowering.clone(),

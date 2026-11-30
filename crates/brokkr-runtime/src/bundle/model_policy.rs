@@ -306,7 +306,7 @@ pub(super) fn effort_exempt(
 /// under its label, by an exhaustive match over the typed forms: a form
 /// this walk is not taught does not compile, so none is skipped silently.
 /// An agent reference writes none; the resolver pins its chain.
-fn written_sites<'a>(what: &str, body: &'a SeatBody) -> Vec<(String, &'a [String])> {
+pub(super) fn written_sites<'a>(what: &str, body: &'a SeatBody) -> Vec<(String, &'a [String])> {
     match body {
         SeatBody::Invocation(invocation) => invocation.written_sites(what),
         SeatBody::Sequence { steps } => steps
