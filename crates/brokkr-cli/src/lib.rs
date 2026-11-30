@@ -960,10 +960,9 @@ fn transcript_command(
     // reader; the hearth index keeps it the console's shape.
     let subject = brokkr_view::Subject::of(hearth, None, run.clone(), participant);
     let read = local_transcript::read_local(&subject, local_projects_home().as_deref());
-    let read = local_transcript::mask_secrets(
-        read,
-        &local_transcript::store_beside(&hearths[hearth].journal),
-    );
+    let pinned = local_transcript::pinned_store(&store, &run);
+    let read =
+        local_transcript::mask_run_secrets(read, pinned.as_deref(), &hearths[hearth].journal);
     let read = select_transcript_turn(read, turn);
     if json {
         println!(

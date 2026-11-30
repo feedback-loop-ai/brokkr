@@ -13,6 +13,8 @@ use brokkr_view::transcript::{Snapshot, TranscriptRead, Unavailable};
 use brokkr_view::Subject;
 
 mod discover;
+mod mask;
+pub(crate) use mask::{mask_run_secrets, pinned_store};
 mod safe_fs;
 
 use discover::acquisition_is_current;
