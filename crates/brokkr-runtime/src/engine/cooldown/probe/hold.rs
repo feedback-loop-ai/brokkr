@@ -15,31 +15,36 @@ use crate::engine::Engine;
 
 impl Engine {
     /// Hold the probe's route once it is reserved and before it is
-    /// dispatched: one hold row, written at `now`, carrying the provider,
-    /// the route and the probe's `deadline`, a readout the store keeps to
-    /// the first whole second strictly after it (fix round 0106b1r6, D1).
-    /// Every reader, the pass, the claim and an admitted run's wait, retry
-    /// and probe, reads it as cooling down until its answer or its renewed
-    /// round commits, or its probe's process tree is settled; no clock or
-    /// lock state ends it (fix rounds 0106b1r12, S1, and 0106b1r13, H1).
-    /// The store writes none where another hold or a cool-down already holds
-    /// the route, read in the write's own transaction (H2), nor one the
+    /// dispatched: one hold row and the probe's version 8
+    /// `provider_lift_probes` `'start'` row, written together in the hold's
+    /// own transaction at `now` (decision 0106 ruling 3, slice 0106c2),
+    /// carrying the provider, the route and the probe's `deadline`, a readout
+    /// the store keeps to the first whole second strictly after it (fix round
+    /// 0106b1r6, D1). Every reader, the pass, the claim and an admitted run's
+    /// wait, retry and probe, reads it as cooling down until its answer or
+    /// its renewed round commits, or its probe's process tree is settled; no
+    /// clock or lock state ends it (fix rounds 0106b1r12, S1, and 0106b1r13,
+    /// H1). The store writes none where another hold or a cool-down already
+    /// holds the route, read in the write's own transaction (H2), nor one the
     /// table did not write, one whose readout cannot be stored after its
-    /// deadline, or one on a queue this binary does not write, older than
-    /// version 7 or a newer binary's (fix round 0106b1r9, E3). An engine's
-    /// own open moves a version 4 to 6 queue to version 7 before any probe.
-    /// The hold names `attempt`, the probe's own, so no later drive of the
-    /// run ends or adopts it as its own (fix round 0106b1r12, S3).
+    /// deadline, or one on a queue this binary does not write — older than
+    /// version 8 or a newer binary's (`cool_downs_writable`; fix round
+    /// 0106b1r9, E3). An engine's own open moves a version 1 to 7 queue to
+    /// version 8 before any probe. The hold names `attempt`, the probe's own,
+    /// so no later drive of the run ends or adopts it as its own (fix round
+    /// 0106b1r12, S3).
     pub(super) fn hold_the_route(
         &mut self,
-        (wait, attempt): (&ProviderWait, &str),
+        (effect_id, wait, attempt): (&str, &ProviderWait, &str),
         now: OffsetDateTime,
         deadline: OffsetDateTime,
     ) -> Result<(), StoreError> {
         let hold = ProbeHold {
             run_id: &self.run_id,
+            effect_id,
             attempt_id: attempt,
             site: wait.site.as_deref().unwrap_or(""),
+            rounds: wait.rounds,
             provider: &wait.provider,
             route: &wait.route,
             deadline,

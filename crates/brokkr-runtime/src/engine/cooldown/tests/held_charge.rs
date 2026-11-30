@@ -86,13 +86,19 @@ pub(super) fn hold_route(
 ) -> ProbeHoldId {
     let hold = ProbeHold {
         run_id: run,
+        effect_id: "eff-1",
         attempt_id: attempt,
         site: "",
+        rounds: 1,
         provider,
         route,
         deadline: at + TimeDuration::minutes(1),
     };
-    Store::open(journal).unwrap().hold_probe(&hold, at).unwrap()
+    Store::open(journal)
+        .unwrap()
+        .hold_probe(&hold, at)
+        .unwrap()
+        .hold()
 }
 
 /// End `hold` once four slices are slept, on a connection of its own.

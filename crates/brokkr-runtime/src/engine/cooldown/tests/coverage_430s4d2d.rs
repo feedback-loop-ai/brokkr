@@ -84,10 +84,11 @@ fn a_fold_failure_in_the_wait_round_propagates_through_the_step() {
     std::mem::forget(engine);
 }
 
-/// A panel's first member probes and answers, then the cool-down table is
-/// lost; the next read of the panel's aggregate refuses by the store's
-/// words, so nothing probes or retries after it. This is `probe_each`'s
-/// aggregate-read failure arm, reached through the panel's own round.
+/// A panel's first member probes and answers (ending its hold with its
+/// answer), then the cool-down table is lost; the next read of the panel's
+/// aggregate refuses by the store's words, so nothing probes or retries after
+/// it. This is `probe_each`'s aggregate-read failure arm, reached through the
+/// panel's own round.
 #[test]
 fn a_panels_second_member_parks_when_its_probe_read_loses_the_aggregate() {
     own_engine!();
@@ -101,14 +102,11 @@ fn a_panels_second_member_parks_when_its_probe_read_loses_the_aggregate() {
         2,
     );
     let (mut engine, now) = with_clock(plain);
-    let db = dir.path().join("forge.db");
-    engine.cooldown.clock =
-        super::probe_rounds::clock_on_marker(&now, &dir.path().join("a.done"), true, move || {
-            rusqlite::Connection::open(&db)
-                .unwrap()
-                .execute_batch("DROP TABLE provider_cooldowns")
-                .unwrap();
-        });
+    engine.cooldown.clock = super::probe_rounds::clock_dropping_table_after_answer(
+        &now,
+        &dir.path().join("a.done"),
+        dir.path().join("forge.db"),
+    );
     engine.drive().unwrap();
     let logged = std::fs::read_to_string(dir.path().join("all.log")).unwrap_or_default();
     assert!(

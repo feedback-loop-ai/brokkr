@@ -17,7 +17,8 @@ use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 
 use crate::admission::capacity::tests::{
-    ceilings, claimed, refused_rows as refuse, route, started_run, verdicts, Fixture, PLENTY, TEMP,
+    ceilings, claimed, refused_rows as refuse, route, started_run, verdicts, with_plenty_host,
+    Fixture, PLENTY, TEMP,
 };
 use crate::admission::capacity::{Capacity, Room};
 use crate::admission::{pass_within_at, AdmissionError, Host, Judged, Reason, Standing};
@@ -87,16 +88,18 @@ fn judged_at(fixture: &Fixture, file: &Path, now: OffsetDateTime) -> Vec<Judged>
     judged_in(&fixture.store, file, now)
 }
 
+/// Run the admission pass over `store` at `now` with `file` and `PLENTY` space.
+fn pass_at(
+    store: &Store,
+    file: &Path,
+    now: OffsetDateTime,
+) -> Result<(Vec<Judged>, Vec<Reason>), AdmissionError> {
+    with_plenty_host(file, |host| pass_within_at(store, host, now))
+}
+
 /// Every entry the pass over `store` judged at `now`.
 fn judged_in(store: &Store, file: &Path, now: OffsetDateTime) -> Vec<Judged> {
-    let probe = |_: &Path| Ok(PLENTY);
-    let host = Host {
-        file,
-        temp: TEMP.as_ref(),
-        free: &probe,
-        machine: None,
-    };
-    pass_within_at(store, &host, now).unwrap().0
+    pass_at(store, file, now).unwrap().0
 }
 
 /// The capacity reason a lane stands at.
@@ -237,8 +240,10 @@ fn probe_held(deadline: OffsetDateTime) -> (Fixture, PathBuf) {
     stopped_run(&mut fixture.store, "run-probe");
     let hold = brokkr_store::ProbeHold {
         run_id: "run-probe",
+        effect_id: "eff-1",
         attempt_id: "a-1",
         site: "",
+        rounds: 1,
         provider: "beta",
         route: "cloud",
         deadline,

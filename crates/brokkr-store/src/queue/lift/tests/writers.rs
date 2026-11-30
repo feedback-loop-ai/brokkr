@@ -6,8 +6,8 @@ use brokkr_core::envelope::EventType;
 use serde_json::json;
 
 use crate::queue::judged::tests::support::{
-    at_2099 as at, expected_grant, open_store, plant_grant_times, plant_start_ts, planted_run,
-    with_pragmas,
+    at_2099 as at, expected_grant, open_store, plant_grant, plant_start, planted_run, with_pragmas,
+    RawGrant,
 };
 use crate::queue::refusal::{LiftGrantRun, LiftGrantTarget, QueueRefusal, StartedProbeKey};
 use crate::{
@@ -506,7 +506,18 @@ fn an_unconsumed_grant_reads_until_its_start() {
 fn an_unreadable_lift_row_refuses_by_name() {
     let (_dir, _path, store) = open_store(&["run-a"]);
 
-    plant_grant_times(&store.conn, "c1", "eff-1", "t1", i64::MAX, 100);
+    plant_grant(
+        &store.conn,
+        &RawGrant {
+            command_id: "c1",
+            run_sql: "'run-a'",
+            effect_sql: "'eff-1'",
+            probe_sql: "'t1'",
+            operator_sql: "'op'",
+            until_at: i64::MAX,
+            recorded_at: 100,
+        },
+    );
     let bad_until = store.unconsumed_lifts("run-a", "eff-1").unwrap_err();
     assert_eq!(
         bad_until.to_string(),
@@ -518,14 +529,33 @@ fn an_unreadable_lift_row_refuses_by_name() {
     ));
 
     let (_dir_rec, _path_rec, store_rec) = open_store(&["run-a"]);
-    plant_grant_times(&store_rec.conn, "c2", "eff-2", "t2", 100, i64::MAX);
+    plant_grant(
+        &store_rec.conn,
+        &RawGrant {
+            command_id: "c2",
+            run_sql: "'run-a'",
+            effect_sql: "'eff-2'",
+            probe_sql: "'t2'",
+            operator_sql: "'op'",
+            until_at: 100,
+            recorded_at: i64::MAX,
+        },
+    );
     let bad_rec = store_rec.unconsumed_lifts("run-a", "eff-2").unwrap_err();
     assert!(matches!(
         bad_rec,
         StoreError::Queue(QueueRefusal::LiftTime { seq: 1 })
     ));
 
-    plant_start_ts(&store.conn, "p-bad", "eff-3", 1, &0_i64, &i64::MAX);
+    plant_start(
+        &store.conn,
+        "'p-bad'",
+        "'run-a'",
+        "eff-3",
+        1,
+        &0_i64,
+        &i64::MAX,
+    );
     let bad_start = store.unconsumed_lifts("run-a", "eff-3").unwrap_err();
     assert_eq!(
         bad_start.to_string(),
@@ -752,7 +782,18 @@ fn a_probe_start_refuses_an_unreadable_grant_by_name() {
         ("c2", "t-bad-rec", 100_i64, i64::MAX),
     ] {
         let (_dir, _path, mut store) = open_store(&["run-a"]);
-        plant_grant_times(&store.conn, cmd, "eff-1", tok, until_at, recorded_at);
+        plant_grant(
+            &store.conn,
+            &RawGrant {
+                command_id: cmd,
+                run_sql: "'run-a'",
+                effect_sql: "'eff-1'",
+                probe_sql: &format!("'{tok}'"),
+                operator_sql: "'op'",
+                until_at,
+                recorded_at,
+            },
+        );
         let err = store
             .start_probe(
                 &probe_start(tok, Some(LiftId(1)), "run-a", "eff-1", "", 1),
@@ -1007,9 +1048,10 @@ fn non_integer_probe_instants_refuse_by_name() {
 
     // TEXT started_at refuses LiftProbeTime.
     let bad_start = with_pragmas(&store.conn, false, true, |conn| {
-        plant_start_ts(
+        plant_start(
             conn,
-            "p-text-start",
+            "'p-text-start'",
+            "'run-a'",
             "eff-3",
             1,
             &0_i64,

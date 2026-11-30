@@ -114,17 +114,106 @@ fn judged(
     engine.extension_park_reason(events, "effect", waits, span, charge)
 }
 
-/// A second run in the same journal, ready for its own refusal row.
-pub(super) fn second_run(dir: &Path) -> String {
+/// A second run in the same journal, ready for its own refusal row. When
+/// `attempt_id` is `Some`, requests `effect` and appends its started attempt
+/// so the peer folds cleanly through `Gates`.
+pub(super) fn second_run_with_attempt(dir: &Path, attempt_id: Option<&str>) -> String {
     let store = brokkr_store::Store::open(&dir.join("forge.db")).unwrap();
-    let engine = Engine::start(
+    let mut engine = Engine::start(
         store,
         crate::engine::tests::bundle(dir, single_body(vec!["other".into()])),
         "Another feature",
         None,
     )
     .unwrap();
+    if let Some(attempt) = attempt_id {
+        request_effect(&mut engine);
+        engine
+            .append(
+                EventType::EffectStarted,
+                json!({"effect_id": "effect", "attempt_id": attempt, "driver": "d"}),
+                Some(attempt.into()),
+            )
+            .unwrap();
+    }
     engine.run_id
+}
+
+/// A second run in the same journal, ready for its own refusal row.
+pub(super) fn second_run(dir: &Path) -> String {
+    second_run_with_attempt(dir, None)
+}
+
+/// Extra fields a second run's terminal refusal row may carry beyond its route
+/// and end: effect, optional started attempt, words, and whether to stop the
+/// peer so `Gates` counts zero extra running runs.
+#[derive(Clone, Copy)]
+pub(super) struct PeerRefusal<'a> {
+    pub(super) effect_id: &'a str,
+    pub(super) attempt_id: Option<&'a str>,
+    pub(super) words: &'a str,
+    pub(super) stop: bool,
+}
+
+/// Append a second run's terminal refusal for `provider`/`route`, ending at
+/// `until`, carrying `peer`'s attempt, words and optional `RunStopped`.
+pub(super) fn append_second_row_with(
+    db: &Path,
+    run_id: &str,
+    (provider, route): (&str, &str),
+    until: OffsetDateTime,
+    peer: PeerRefusal<'_>,
+) {
+    let mut payload = json!({
+        "effect_id": peer.effect_id,
+        "waits": [{
+            "provider": provider, "route": route,
+            "words": peer.words, "seconds": 5,
+            "until": until.format(&Rfc3339).unwrap(), "rounds": 1
+        }]
+    });
+    if let Some(attempt) = peer.attempt_id {
+        payload["attempt_id"] = json!(attempt);
+        payload["error"] = json!(peer.words);
+    }
+    let mut store = brokkr_store::Store::open(db).unwrap();
+    store
+        .append_with_cooldowns(
+            brokkr_store::CooldownAppend {
+                run_id,
+                fenced: None,
+                event_type: EventType::EffectFailed,
+                payload,
+                causation_id: None,
+                attempt_id: peer.attempt_id.map(str::to_string),
+            },
+            &[brokkr_store::Cooling {
+                site: String::new(),
+                provider: provider.into(),
+                route: route.into(),
+                until_at: until,
+                reason: peer.words.into(),
+                retry_after_seconds: None,
+                rounds: 1,
+                held: None,
+            }],
+        )
+        .unwrap();
+    if peer.stop {
+        store
+            .append_with_cooldowns(
+                brokkr_store::CooldownAppend {
+                    run_id,
+                    fenced: None,
+                    event_type: EventType::RunStopped,
+                    payload: json!({"reason": "done"}),
+                    causation_id: None,
+                    attempt_id: None,
+                },
+                &[],
+            )
+            .unwrap();
+    }
 }
 
 /// Append a second run's own terminal refusal for `provider`/`route`,
@@ -136,36 +225,18 @@ pub(super) fn append_second_row_on(
     route: &str,
     until: OffsetDateTime,
 ) {
-    let mut store = brokkr_store::Store::open(db).unwrap();
-    store
-        .append_with_cooldowns(
-            brokkr_store::CooldownAppend {
-                run_id,
-                fenced: None,
-                event_type: EventType::EffectFailed,
-                payload: json!({
-                    "effect_id": "b-effect",
-                    "waits": [{
-                        "provider": provider, "route": route,
-                        "words": "run-b refused", "seconds": 5,
-                        "until": until.format(&Rfc3339).unwrap(), "rounds": 1
-                    }]
-                }),
-                causation_id: None,
-                attempt_id: None,
-            },
-            &[brokkr_store::Cooling {
-                site: String::new(),
-                provider: provider.into(),
-                route: route.into(),
-                until_at: until,
-                reason: "run-b refused".into(),
-                retry_after_seconds: None,
-                rounds: 1,
-                held: None,
-            }],
-        )
-        .unwrap();
+    append_second_row_with(
+        db,
+        run_id,
+        (provider, route),
+        until,
+        PeerRefusal {
+            effect_id: "b-effect",
+            attempt_id: None,
+            words: "run-b refused",
+            stop: false,
+        },
+    );
 }
 
 /// Append a second run's refusal on claude/first, ending at `until`.
@@ -687,8 +758,8 @@ fn a_probe_refusal_parks_when_its_declaration_journal_or_episode_cannot_read() {
     parked(&mut engine, "episode cannot be read");
 }
 
-/// An engine whose cool-down table is dropped while its probe runs: the
-/// probe end's own append and the post-probe re-read share this fixture.
+/// An engine whose cool-down table is dropped while its probe runs, used by
+/// the probe end's own append-refusal test.
 fn engine_losing_the_table_on_probe(probed: Probed) -> (tempfile::TempDir, Engine) {
     let (dir, mut engine, now) = seated!(&["refuse", "succeed"], probed, None, 2);
     engine.cooldown.host = Some(host(dir.path(), 30, 1000));
@@ -1465,13 +1536,38 @@ fn a_round_whose_wait_found_no_declaration_is_not_written() {
     }
 }
 
+/// Drop `provider_cooldowns` once `marker` exists and the answered probe's
+/// hold+answer transaction has ended its hold, so the table loss lands on the
+/// post-probe aggregate re-read rather than `answer_probe_hold`.
+pub(super) fn clock_dropping_table_after_answer(
+    now: &Arc<Mutex<OffsetDateTime>>,
+    marker: &Path,
+    db: PathBuf,
+) -> Clock {
+    let dropped = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    clock_on_marker(now, marker, false, move || {
+        if !dropped.load(std::sync::atomic::Ordering::SeqCst)
+            && super::held_route::unended_holds(&db) == 0
+        {
+            dropped.store(true, std::sync::atomic::Ordering::SeqCst);
+            alter_journal(&db, "DROP TABLE provider_cooldowns");
+        }
+    })
+}
+
 /// The re-read after the probes and before the retry refuses by the store's
-/// words when the table is lost while the probe runs: no retry follows
-/// (finding 2).
+/// words when the table is lost after the answered probe ends its hold: no
+/// retry follows (finding 2).
 #[test]
 fn a_store_refusal_at_the_post_probe_re_read_parks_by_name() {
     own_engine!();
-    let (dir, mut engine) = engine_losing_the_table_on_probe(Probed::Answer);
+    let (dir, mut engine, now) = seated!(&["refuse", "succeed"], Probed::Answer, None, 2);
+    engine.cooldown.host = Some(host(dir.path(), 30, 1000));
+    engine.cooldown.clock = clock_dropping_table_after_answer(
+        &now,
+        &dir.path().join("work.done"),
+        dir.path().join("forge.db"),
+    );
     let (reason, _) = drove_one(dir.path(), &mut engine, &["attempt:refuse", "probe"]);
     assert!(
         reason.contains("the cool-down aggregate for claude/first cannot be read"),

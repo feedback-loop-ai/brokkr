@@ -10,18 +10,29 @@
 use brokkr_protocol::process::Unsettled;
 use brokkr_protocol::Cleanup;
 
-use super::held_route::{held_to, legs, probing, unended_holds};
+use super::held_route::{held_to, legs, probing, unended_holds, Shared};
 use super::*;
 
-#[test]
-fn a_probe_parked_with_its_tree_unsettled_keeps_its_hold_until_settlement() {
-    own_engine!();
-    let (_dir, mut engine, _now, probe_at, gates) = probing(Probed::Answer);
+/// Drive a probe that emitted an answer checkpoint but left `Cleanup::Unresolved`
+/// through `probe_ended` on a held route, returning the engine, its hold's
+/// `probe_at` instant, the admission gates, and the resulting `Probe`.
+pub(super) fn park_unsettled_answered_probe(
+    attempt_id: &str,
+) -> (
+    tempfile::TempDir,
+    Engine,
+    OffsetDateTime,
+    Shared,
+    super::super::Probe,
+) {
+    let (dir, mut engine, _now, probe_at, gates) = probing(Probed::Answer);
     let run = engine.run_id.clone();
     let hold = brokkr_store::ProbeHold {
         run_id: &run,
-        attempt_id: "parked",
+        effect_id: "effect",
+        attempt_id,
         site: "",
+        rounds: 1,
         provider: "claude",
         route: "first",
         deadline: probe_at,
@@ -36,6 +47,14 @@ fn a_probe_parked_with_its_tree_unsettled_keeps_its_hold_until_settlement() {
         &wait(),
         report(None, unresolved, answered),
     );
+    (dir, engine, probe_at, gates, ended)
+}
+
+#[test]
+fn a_probe_parked_with_its_tree_unsettled_keeps_its_hold_until_settlement() {
+    own_engine!();
+    let (_dir, mut engine, probe_at, gates, ended) = park_unsettled_answered_probe("parked");
+    let run = engine.run_id.clone();
     let super::super::Probe::Parked(park) = ended else {
         panic!("a probe whose tree may still run did not park");
     };

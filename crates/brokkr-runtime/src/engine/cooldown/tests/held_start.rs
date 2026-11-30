@@ -55,13 +55,15 @@ impl Peer {
         // binds every reader but the attempt that holds it.
         let hold = ProbeHold {
             run_id: &self.run,
+            effect_id: "eff-1",
             attempt_id: route,
             site: "",
+            rounds: 1,
             provider,
             route,
             deadline: now + time::Duration::minutes(1),
         };
-        self.store.hold_probe(&hold, now).unwrap()
+        self.store.hold_probe(&hold, now).unwrap().hold()
     }
 
     /// How many of the panel run's own probe holds have ended.

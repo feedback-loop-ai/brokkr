@@ -93,8 +93,10 @@ fn a_version_6_queue_migrates_to_version_7_and_keeps_its_cool_downs_ordinary() {
 fn probe_hold(run: &str, deadline: OffsetDateTime) -> crate::ProbeHold<'_> {
     crate::ProbeHold {
         run_id: run,
+        effect_id: "effect",
         attempt_id: "a-1",
         site: "",
+        rounds: 1,
         provider: "claude",
         route: "first",
         deadline,
@@ -110,11 +112,7 @@ fn probe_hold(run: &str, deadline: OffsetDateTime) -> crate::ProbeHold<'_> {
 /// once, and a version 6 queue takes none.
 #[test]
 fn a_probe_hold_is_in_force_until_it_ends_whatever_the_time() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = journal(dir.path());
-    let first = store
-        .hold_probe(&probe_hold("run-a", at(30)), at(0))
-        .unwrap();
+    let (_dir, mut store, first) = held_run_a();
     let read = store.cooldowns_in_force(at(10)).unwrap();
     assert_eq!(
         read,
@@ -156,13 +154,13 @@ fn a_probe_hold_is_in_force_until_it_ends_whatever_the_time() {
     // A second hold, on another route, for no hold is written beside a
     // standing one (fix round 0106b1r13, H2).
     let mut other = probe_hold("run-a", at(60));
-    other.route = "second";
+    (other.attempt_id, other.route) = ("a-2", "second");
     let second = store.hold_probe(&other, at(0)).unwrap();
-    store.end_probe_hold(Some(second), at(5)).unwrap();
-    store.end_probe_hold(Some(second), at(6)).unwrap();
+    store.end_probe_hold(Some(second.hold()), at(5)).unwrap();
+    store.end_probe_hold(Some(second.hold()), at(6)).unwrap();
     store.end_probe_hold(None, at(6)).unwrap();
     assert_eq!(store.cooldowns_in_force(at(10)).unwrap(), read);
-    store.end_probe_hold(Some(first), at(7)).unwrap();
+    store.end_probe_hold(Some(first.hold()), at(7)).unwrap();
     assert_eq!(store.cooldowns_in_force(at(10)).unwrap(), []);
     let ended: Vec<i64> = store
         .conn
@@ -174,9 +172,9 @@ fn a_probe_hold_is_in_force_until_it_ends_whatever_the_time() {
         .unwrap();
     assert_eq!(ended, [at(7).unix_timestamp(), at(5).unix_timestamp()]);
     // A hold left standing is joined by no older queue's in-force read.
-    store
-        .hold_probe(&probe_hold("run-a", at(60)), at(0))
-        .unwrap();
+    let mut third = probe_hold("run-a", at(60));
+    third.attempt_id = "a-3";
+    store.hold_probe(&third, at(0)).unwrap();
     assert_eq!(store.cooldowns_in_force(at(10)).unwrap().len(), 1);
     store
         .conn
@@ -232,7 +230,7 @@ fn the_aggregate_joins_a_row_and_a_standing_hold_as_the_gates_do() {
         };
         assert_eq!(held(now), Some(hold_only), "at {now}");
     }
-    store.end_probe_hold(Some(hold), at(61)).unwrap();
+    store.end_probe_hold(Some(hold.hold()), at(61)).unwrap();
     assert_eq!(store.cooldown("claude", "first", at(61)).unwrap(), None);
     let alone = store.cooldown("claude", "first", at(10)).unwrap();
     assert_eq!(alone, Some(CooldownAggregate::Ordinary(ordinary)));
@@ -312,17 +310,17 @@ fn no_second_hold_is_written_while_a_hold_or_a_row_holds_the_route() {
     }
     assert_eq!(unended_holds(&store.conn), ["run-a"]);
     let mut beside = probe_hold("run-b", at(30));
-    beside.route = "second";
+    (beside.attempt_id, beside.route) = ("b-1", "second");
     store.hold_probe(&beside, at(10)).unwrap();
-    store.end_probe_hold(Some(first), at(11)).unwrap();
-    store
-        .hold_probe(&probe_hold("run-b", at(30)), at(12))
-        .unwrap();
+    store.end_probe_hold(Some(first.hold()), at(11)).unwrap();
+    let mut next = probe_hold("run-b", at(30));
+    next.attempt_id = "b-2";
+    store.hold_probe(&next, at(12)).unwrap();
     assert_eq!(unended_holds(&store.conn), ["run-b", "run-b"]);
     // A row in force holds the route as a hold does, until it expires.
     append(&mut store, "run-a", &[row("a", "codex", "first", at(60))]).unwrap();
     let mut cooled = probe_hold("run-a", at(90));
-    cooled.provider = "codex";
+    (cooled.attempt_id, cooled.provider) = ("a-3", "codex");
     let refused = store.hold_probe(&cooled, at(59)).unwrap_err();
     assert!(
         matches!(
@@ -399,7 +397,7 @@ fn a_start_over_a_held_route_refuses_by_name_and_writes_nothing() {
          retry does not start, its run waits on the route again, and nothing was written"
     );
     assert_eq!(store.load("run-a").unwrap().len(), before);
-    store.end_probe_hold(Some(hold), at(11)).unwrap();
+    store.end_probe_hold(Some(hold.hold()), at(11)).unwrap();
     let landed = store.append_clear(retry_start(), &routes, at(12)).unwrap();
     assert_eq!(landed.envelope.event_type, EventType::EffectStarted);
     assert_eq!(store.load("run-a").unwrap().len(), before + 1);
@@ -428,14 +426,16 @@ fn an_end_the_table_does_not_write_refuses_and_the_hold_stands() {
     let ended = store
         .hold_probe(&probe_hold("run-a", at(30)), at(0))
         .unwrap();
-    store.end_probe_hold(Some(ended), at(1)).unwrap();
+    store.end_probe_hold(Some(ended.hold()), at(1)).unwrap();
     let mut other = probe_hold("run-a", at(30));
     other.attempt_id = "a-2";
     let standing = store.hold_probe(&other, at(2)).unwrap();
     ends_ignored(&store);
-    store.end_probe_hold(Some(ended), at(3)).unwrap();
+    store.end_probe_hold(Some(ended.hold()), at(3)).unwrap();
     store.end_probe_hold(None, at(3)).unwrap();
-    let refused = store.end_probe_hold(Some(standing), at(3)).unwrap_err();
+    let refused = store
+        .end_probe_hold(Some(standing.hold()), at(3))
+        .unwrap_err();
     let StoreError::Queue(QueueRefusal::ProbeHoldUnended(unended)) = &refused else {
         panic!("an unended hold was not refused by name: {refused:?}");
     };
@@ -464,7 +464,7 @@ fn a_round_whose_hold_end_is_not_written_refuses_whole() {
     let hold = (store.hold_probe(&probe_hold("run-a", at(90)), at(60))).unwrap();
     ends_ignored(&store);
     let mut round = next_round("run-a", event.seq, "a", at(120), 2);
-    round.ends = Some(hold);
+    round.ends = Some(hold.hold());
     let refused = store.append_cooldown_round(round).unwrap_err();
     assert!(
         matches!(
@@ -494,13 +494,13 @@ fn a_settlement_ends_the_holds_of_the_attempts_it_proves_and_no_other() {
     planted(&store, "run-b");
     // Each on its own route, for no hold is written beside a standing one.
     let holds = [
-        ("run-a", "a-1", "first"),
-        ("run-a", "a-2", "second"),
-        ("run-b", "a-1", "third"),
+        ("run-a", "a-1", "first", 1),
+        ("run-a", "a-2", "second", 1),
+        ("run-b", "a-1", "third", 2),
     ];
-    for (run, attempt, route) in holds {
+    for (run, attempt, route, rounds) in holds {
         let mut hold = probe_hold(run, at(30));
-        (hold.attempt_id, hold.route) = (attempt, route);
+        (hold.attempt_id, hold.route, hold.rounds) = (attempt, route, rounds);
         store.hold_probe(&hold, at(0)).unwrap();
     }
     store
@@ -802,7 +802,7 @@ fn a_round_the_table_does_not_write_refuses_and_leaves_its_hold_standing() {
         )
         .unwrap();
     let mut round = next_round("run-a", event.seq, "a", at(120), 2);
-    round.ends = Some(hold);
+    round.ends = Some(hold.hold());
     let refused = store.append_cooldown_round(round).unwrap_err();
     let StoreError::Queue(QueueRefusal::CooldownRoundUnwritten(unwritten)) = &refused else {
         panic!("an unwritten round was not refused by name: {refused:?}");
@@ -940,4 +940,461 @@ fn the_in_force_read_selects_only_the_standing_holds_through_their_index() {
         .collect::<Result<_, _>>()
         .unwrap();
     assert_eq!(plan, ["SCAN probe_holds USING INDEX probe_holds_standing"]);
+}
+
+/// Decision 0106 ruling 3 (slice 0106c2): holding a probe writes its
+/// `probe_holds` row and its `provider_lift_probes` `'start'` row in one
+/// `Immediate` transaction, with `lift` NULL, `probe` set to the probe's
+/// attempt id, and `cleared_through_seq` equal to the highest cool-down `seq`
+/// standing in the journal at the hold.
+#[test]
+fn a_held_probe_writes_its_start_in_the_holds_transaction() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = journal(dir.path());
+    planted(&store, "run-b");
+    append(
+        &mut store,
+        "run-a",
+        &[
+            row("a", "claude", "first", at(30)),
+            row("b", "codex", "second", at(40)),
+        ],
+    )
+    .unwrap();
+    let max_seq: i64 = store
+        .conn
+        .query_row("SELECT MAX(seq) FROM provider_cooldowns", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(max_seq, 2);
+
+    let hold = crate::ProbeHold {
+        run_id: "run-b",
+        effect_id: "eff-7",
+        attempt_id: "probe-42",
+        site: "member-a",
+        rounds: 3,
+        provider: "claude",
+        route: "first",
+        deadline: at(90),
+    };
+    let held = store.hold_probe(&hold, at(60)).unwrap();
+
+    let hold_count: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM probe_holds", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(hold_count, 1);
+    #[derive(Debug, PartialEq, Eq)]
+    struct StartRow {
+        seq: i64,
+        kind: String,
+        probe: String,
+        lift: Option<i64>,
+        run_id: String,
+        effect_id: String,
+        site: String,
+        rounds: i64,
+        provider: String,
+        route: String,
+        cleared_through_seq: i64,
+        started_at: i64,
+    }
+    let start_row = store
+        .conn
+        .query_row(
+            "SELECT seq, kind, probe, lift, run_id, effect_id, site, rounds, provider, route,
+                    cleared_through_seq, started_at
+             FROM provider_lift_probes",
+            [],
+            |r| {
+                Ok(StartRow {
+                    seq: r.get(0)?,
+                    kind: r.get(1)?,
+                    probe: r.get(2)?,
+                    lift: r.get(3)?,
+                    run_id: r.get(4)?,
+                    effect_id: r.get(5)?,
+                    site: r.get(6)?,
+                    rounds: r.get(7)?,
+                    provider: r.get(8)?,
+                    route: r.get(9)?,
+                    cleared_through_seq: r.get(10)?,
+                    started_at: r.get(11)?,
+                })
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        start_row,
+        StartRow {
+            seq: held.start().0,
+            kind: "start".into(),
+            probe: "probe-42".into(),
+            lift: None,
+            run_id: "run-b".into(),
+            effect_id: "eff-7".into(),
+            site: "member-a".into(),
+            rounds: 3,
+            provider: "claude".into(),
+            route: "first".into(),
+            cleared_through_seq: max_seq,
+            started_at: at(60).unix_timestamp(),
+        }
+    );
+}
+
+/// Decision 0106 ruling 3 (slice 0106c2): a probe start the store refuses
+/// (same attempt, site and round held a second time after the first hold
+/// ended) refuses with `ProbeAlreadyStarted` and rolls the hold back so no
+/// second `probe_holds` row is written. Removal control: commit the hold
+/// before `start_probe_in`, and a second hold row stands.
+#[test]
+fn a_start_the_store_refuses_writes_no_hold() {
+    let (_dir, mut store, first) = held_run_a();
+    store.end_probe_hold(Some(first.hold()), at(10)).unwrap();
+
+    let refused = store
+        .hold_probe(&probe_hold("run-a", at(60)), at(20))
+        .unwrap_err();
+    let StoreError::Queue(QueueRefusal::ProbeAlreadyStarted(key)) = &refused else {
+        panic!("expected ProbeAlreadyStarted, got {refused:?}");
+    };
+    assert_eq!(
+        **key,
+        crate::StartedProbeKey {
+            probe: "a-1".into(),
+            site: String::new(),
+            rounds: 1,
+        }
+    );
+    let hold_count: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM probe_holds", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(hold_count, 1);
+    assert_eq!(unended_holds(&store.conn), Vec::<String>::new());
+}
+
+/// Decision 0106 ruling 3 (slice 0106c2): `Store::answer_probe_hold` writes
+/// the probe's `'answer'` row and ends its hold in one `Immediate`
+/// transaction; if the hold's end is ignored by the table, the transaction
+/// refuses with `ProbeHoldUnended` and rolls the `'answer'` row back too.
+#[test]
+fn an_answered_hold_ends_with_its_answer_in_one_transaction() {
+    let (_dir, mut store, held) = held_run_a();
+    let answer_id = store.answer_probe_hold(held, at(20)).unwrap();
+
+    assert_eq!(store.cooldowns_in_force(at(20)).unwrap(), []);
+    let ended_at: Option<i64> = store
+        .conn
+        .query_row("SELECT ended_at FROM probe_holds WHERE seq = 1", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    assert_eq!(ended_at, Some(at(20).unix_timestamp()));
+    let answer_row: (i64, i64, i64) = store
+        .conn
+        .query_row(
+            "SELECT seq, start_seq, answered_at FROM provider_lift_probes WHERE kind = 'answer'",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        answer_row,
+        (answer_id.0, held.start().0, at(20).unix_timestamp())
+    );
+
+    // An end the table ignores rolls the answer back with it.
+    let mut second_hold = probe_hold("run-a", at(60));
+    second_hold.attempt_id = "a-2";
+    let second = store.hold_probe(&second_hold, at(25)).unwrap();
+    ends_ignored(&store);
+    let refused = store.answer_probe_hold(second, at(30)).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            StoreError::Queue(QueueRefusal::ProbeHoldUnended(_))
+        ),
+        "expected ProbeHoldUnended, got {refused:?}"
+    );
+    let answers_for_second: i64 = store
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM provider_lift_probes WHERE kind = 'answer' AND start_seq = ?1",
+            [second.start().0],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(answers_for_second, 0);
+    assert_eq!(unended_holds(&store.conn), ["run-a"]);
+}
+
+/// Decision 0106 ruling 3 (slice 0106c2): an answer the store refuses
+/// (already answered through `Store::answer_probe`) refuses with
+/// `ProbeAlreadyAnswered` and leaves the probe's hold standing. Removal
+/// control: end the hold in its own transaction before the answer, and the
+/// hold no longer stands.
+#[test]
+fn an_answer_the_store_refuses_leaves_the_hold_standing() {
+    let (_dir, mut store, held) = held_run_a();
+    store.answer_probe(held.start(), at(10)).unwrap();
+
+    let refused = store.answer_probe_hold(held, at(20)).unwrap_err();
+    assert!(
+        matches!(
+            refused,
+            StoreError::Queue(QueueRefusal::ProbeAlreadyAnswered { start_seq })
+                if start_seq == held.start().0
+        ),
+        "expected ProbeAlreadyAnswered for start {}, got {refused:?}",
+        held.start().0
+    );
+    assert_eq!(unended_holds(&store.conn), ["run-a"]);
+    assert_eq!(store.cooldowns_in_force(at(20)).unwrap().len(), 1);
+}
+
+/// Open a fresh journal and hold `run-a` on `claude/first` at `at(0)` through `at(30)`.
+fn held_run_a() -> (tempfile::TempDir, Store, crate::HeldProbe) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = journal(dir.path());
+    let held = store
+        .hold_probe(&probe_hold("run-a", at(30)), at(0))
+        .unwrap();
+    (dir, store, held)
+}
+
+/// Hold `run-a` again at `at(20)` through `at(60)` under a second attempt,
+/// `a-2`: the same run, site, provider and route as [`held_run_a`]'s hold.
+fn hold_run_a_again(store: &mut Store) -> crate::HeldProbe {
+    let second_hold = crate::ProbeHold {
+        attempt_id: "a-2",
+        ..probe_hold("run-a", at(60))
+    };
+    store.hold_probe(&second_hold, at(20)).unwrap()
+}
+
+/// Count `'answer'` rows currently in `provider_lift_probes`.
+fn answer_count(conn: &Connection) -> i64 {
+    conn.query_row(
+        "SELECT COUNT(*) FROM provider_lift_probes WHERE kind = 'answer'",
+        [],
+        |r| r.get(0),
+    )
+    .unwrap()
+}
+
+/// Assert `store.answer_probe_hold(pair, now)` refuses with `ProbeStartUnpaired`
+/// naming `pair`'s seqs and `mismatch`, and pin its Display wording.
+fn assert_unpaired(
+    store: &mut Store,
+    pair: crate::HeldProbe,
+    now: OffsetDateTime,
+    mismatch: crate::ProbePairMismatch,
+) {
+    let refused = store.answer_probe_hold(pair, now).unwrap_err();
+    let expected = QueueRefusal::ProbeStartUnpaired {
+        hold_seq: pair.hold().raw(),
+        start_seq: pair.start().0,
+        mismatch,
+    };
+    let StoreError::Queue(actual) = &refused else {
+        panic!("expected {expected:?}, got {refused:?}");
+    };
+    assert_eq!(actual, &expected);
+    assert_eq!(
+        refused.to_string(),
+        format!(
+            "the journal's probe hold {} and probe start {} do not pair to one probe ({mismatch}); no answer was written and the hold stands",
+            pair.hold().raw(),
+            pair.start().0,
+        )
+    );
+}
+
+/// Decision 0106 ruling 3 (slice 0106c2, fix round 0106c2r1 S2): answering a
+/// hold of `run-a` on `claude/first` paired with a start of `run-b` on
+/// `codex/second` refuses with `ProbeStartUnpaired`, leaves both holds
+/// standing, writes no answer, and clears no `provider_cooldowns` row.
+/// Removal control: deleting `verify_probe_pair` makes this test fail.
+#[test]
+fn an_unpaired_hold_and_start_from_different_probes_refuses_and_clears_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = journal(dir.path());
+    planted(&store, "run-b");
+    request(&mut store, "run-b");
+    append(&mut store, "run-b", &[row("", "codex", "second", at(0))]).unwrap();
+
+    let held_a = store
+        .hold_probe(&probe_hold("run-a", at(30)), at(0))
+        .unwrap();
+    let hold_b = crate::ProbeHold {
+        provider: "codex",
+        route: "second",
+        attempt_id: "b-1",
+        ..probe_hold("run-b", at(30))
+    };
+    let held_b = store.hold_probe(&hold_b, at(0)).unwrap();
+
+    let swapped = crate::HeldProbe::for_test(held_a.hold(), held_b.start());
+    assert_unpaired(&mut store, swapped, at(10), crate::ProbePairMismatch::RunId);
+    assert_eq!(unended_holds(&store.conn), ["run-a", "run-b"]);
+    assert_eq!(answer_count(&store.conn), 0);
+    let in_force = store.cooldowns_in_force(at(-1)).unwrap();
+    assert!(
+        in_force
+            .iter()
+            .any(|row| !row.probe && row.provider == "codex" && row.route == "second"),
+        "codex/second cool-down row must remain uncleared, got {in_force:?}"
+    );
+}
+
+/// Decision 0106 ruling 3 (slice 0106c2, fix round 0106c2r1 S2): a hold and
+/// start matching on run, site, provider and route but differing only in
+/// attempt refuse with `ProbeStartUnpaired(Attempt)` and leave the hold
+/// standing with no answer written. Removal control: deleting
+/// `verify_probe_pair` makes this test fail.
+#[test]
+fn a_pair_differing_only_in_attempt_refuses_by_name() {
+    let (_dir, mut store, first) = held_run_a();
+    store.end_probe_hold(Some(first.hold()), at(10)).unwrap();
+    let second = hold_run_a_again(&mut store);
+
+    let pair = crate::HeldProbe::for_test(second.hold(), first.start());
+    assert_unpaired(&mut store, pair, at(30), crate::ProbePairMismatch::Attempt);
+    assert_eq!(unended_holds(&store.conn), ["run-a"]);
+    assert_eq!(answer_count(&store.conn), 0);
+}
+
+/// Decision 0106 ruling 3 (slice 0106c2, fix round 0106c2r1 S2): a start with
+/// no hold row, a hold with no start row, or a hold paired with an `'answer'`
+/// row refuses with `ProbeStartUnpaired` and writes nothing.
+#[test]
+fn a_missing_hold_missing_start_or_wrong_kind_refuses_by_name() {
+    let (_dir, mut store, first) = held_run_a();
+
+    assert_unpaired(
+        &mut store,
+        crate::HeldProbe::for_test(crate::ProbeHoldId::for_test(999), first.start()),
+        at(5),
+        crate::ProbePairMismatch::Hold,
+    );
+    assert_unpaired(
+        &mut store,
+        crate::HeldProbe::for_test(first.hold(), crate::ProbeStartId(999)),
+        at(5),
+        crate::ProbePairMismatch::Start,
+    );
+    let answer_id = store.answer_probe_hold(first, at(10)).unwrap();
+    let second = hold_run_a_again(&mut store);
+    assert_unpaired(
+        &mut store,
+        crate::HeldProbe::for_test(second.hold(), crate::ProbeStartId(answer_id.0)),
+        at(25),
+        crate::ProbePairMismatch::Start,
+    );
+    assert_eq!(unended_holds(&store.conn), ["run-a"]);
+    assert_eq!(answer_count(&store.conn), 1);
+}
+
+/// Decision 0106 ruling 3 (slice 0106c2, fix round 0106c2r1 S2): differing
+/// `site`, `provider`, `route`, or a lifted start row each refuse with
+/// `ProbeStartUnpaired` naming the first differing field and leave the hold
+/// standing.
+#[test]
+fn every_remaining_probe_pair_field_mismatch_refuses_by_name() {
+    let (_dir, mut store, base) = held_run_a();
+    let other_provider = store
+        .hold_probe(
+            &crate::ProbeHold {
+                provider: "codex",
+                attempt_id: "a-prov",
+                ..probe_hold("run-a", at(30))
+            },
+            at(0),
+        )
+        .unwrap();
+    let other_route = store
+        .hold_probe(
+            &crate::ProbeHold {
+                route: "second",
+                attempt_id: "a-route",
+                ..probe_hold("run-a", at(30))
+            },
+            at(0),
+        )
+        .unwrap();
+    assert_unpaired(
+        &mut store,
+        crate::HeldProbe::for_test(base.hold(), other_provider.start()),
+        at(5),
+        crate::ProbePairMismatch::Provider,
+    );
+    assert_unpaired(
+        &mut store,
+        crate::HeldProbe::for_test(base.hold(), other_route.start()),
+        at(5),
+        crate::ProbePairMismatch::Route,
+    );
+
+    // Lifted start on the same run, site, provider and route refuses on Lift.
+    let grants = store
+        .grant_lifts(
+            &[crate::NewLiftGrant {
+                command_id: "cmd-1",
+                run_id: "run-a",
+                effect_id: "effect",
+                site: "",
+                rounds: 1,
+                probe: "lift-token",
+                provider: "claude",
+                route: "first",
+                until_at: at(60),
+                operator: "op",
+                reason: "probe",
+            }],
+            at(1),
+        )
+        .unwrap();
+    let lifted = store
+        .start_probe(
+            &crate::ProbeStart {
+                probe: "lift-token",
+                lift: Some(grants[0]),
+                run_id: "run-a",
+                effect_id: "effect",
+                site: "",
+                rounds: 1,
+                provider: "claude",
+                route: "first",
+            },
+            at(2),
+        )
+        .unwrap();
+    assert_unpaired(
+        &mut store,
+        crate::HeldProbe::for_test(base.hold(), lifted.id),
+        at(5),
+        crate::ProbePairMismatch::Lift,
+    );
+
+    // Same run, provider and route with a different site refuses on Site.
+    store.end_probe_hold(Some(base.hold()), at(10)).unwrap();
+    let other_site = store
+        .hold_probe(
+            &crate::ProbeHold {
+                site: "member-a",
+                attempt_id: "a-site",
+                ..probe_hold("run-a", at(60))
+            },
+            at(20),
+        )
+        .unwrap();
+    assert_unpaired(
+        &mut store,
+        crate::HeldProbe::for_test(other_site.hold(), base.start()),
+        at(25),
+        crate::ProbePairMismatch::Site,
+    );
+    assert_eq!(answer_count(&store.conn), 0);
 }

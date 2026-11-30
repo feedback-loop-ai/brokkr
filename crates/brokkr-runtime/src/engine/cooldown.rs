@@ -72,7 +72,7 @@ pub(crate) struct Seam {
     /// Where this drive stands on a held wait (decision 0106 ruling 2).
     pub(crate) held: HeldDrive,
     /// The hold the probe in flight took on its route (fix round 0106b1r4).
-    pub(crate) hold: Option<brokkr_store::ProbeHoldId>,
+    pub(crate) hold: Option<brokkr_store::HeldProbe>,
     /// Whether the first turn's reaper ran (the return of fix round 0106b1r12).
     pub(crate) reaped: bool,
     /// What the last wait charged, carried to the next turn's wait on the

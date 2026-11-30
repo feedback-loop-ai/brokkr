@@ -27,13 +27,13 @@ use super::*;
 
 /// Whether process `pid` is still unreaped on this host: a zombie is, for
 /// its group and its pid are still its own.
-fn alive(pid: i32) -> bool {
+pub(super) fn alive(pid: i32) -> bool {
     rustix::process::Pid::from_raw(pid)
         .is_some_and(|pid| rustix::process::test_kill_process(pid).is_ok())
 }
 
 /// Wait for `path` to exist.
-fn written(path: &Path) {
+pub(super) fn written(path: &Path) {
     let begun = Instant::now();
     while !path.exists() {
         assert!(
@@ -105,7 +105,7 @@ fn read_while_alive(
 }
 
 /// The pid the driver wrote at `path`, once it has written it whole.
-fn pid_in(path: &Path) -> i32 {
+pub(super) fn pid_in(path: &Path) -> i32 {
     let begun = Instant::now();
     loop {
         let read = std::fs::read_to_string(path).unwrap_or_default();

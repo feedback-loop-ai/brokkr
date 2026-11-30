@@ -7,7 +7,9 @@ use rusqlite::Connection;
 use super::{
     LIFT_ANSWER_INDEX, LIFT_CONSUMED_INDEX, LIFT_PROBE_TABLE, LIFT_START_INDEX, LIFT_TABLE,
 };
-use crate::queue::judged::tests::support::{open_store, plant_grant_times, queue_refusal};
+use crate::queue::judged::tests::support::{
+    open_store, plant_grant, planted_run, queue_refusal, RawGrant,
+};
 use crate::queue::storage::{
     queue_intact, queue_schema, QUEUE_SCHEMA, QUEUE_SCHEMA_V1, QUEUE_SCHEMA_V2, QUEUE_SCHEMA_V3,
     QUEUE_SCHEMA_V4, QUEUE_SCHEMA_V5, QUEUE_SCHEMA_V6, QUEUE_SCHEMA_V7,
@@ -37,10 +39,6 @@ fn lift_objects(conn: &Connection) -> Vec<String> {
         names.push(row.get(0).expect("object name"));
     }
     names
-}
-
-fn planted_run(store: &Store, run_id: &str) {
-    crate::test_support::plant_run(&store.conn, run_id, "{}").unwrap();
 }
 
 /// Every older queue version (1 through 7) migrates to version 8 on its next
@@ -202,7 +200,18 @@ fn a_lost_lift_guard_is_repaired_and_a_lost_lift_table_refused() {
 fn the_lift_tables_are_append_only() {
     let (_dir, _path, store) = open_store(&["run-a"]);
 
-    let lift_seq = plant_grant_times(&store.conn, "cmd-1", "eff-1", "tok-1", 1000, 900);
+    let lift_seq = plant_grant(
+        &store.conn,
+        &RawGrant {
+            command_id: "cmd-1",
+            run_sql: "'run-a'",
+            effect_sql: "'eff-1'",
+            probe_sql: "'tok-1'",
+            operator_sql: "'op'",
+            until_at: 1000,
+            recorded_at: 900,
+        },
+    );
 
     store
         .conn

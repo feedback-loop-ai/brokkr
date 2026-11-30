@@ -29,7 +29,7 @@ pub(crate) use write::insert_idempotent;
 mod hold;
 mod joined;
 mod readout;
-pub use hold::{ProbeHold, ProbeHoldId};
+pub use hold::{HeldProbe, ProbeHold, ProbeHoldId};
 pub use joined::{CooldownAggregate, RowEnd};
 
 /// One cool-down a terminal event records, as its writer derives it. The

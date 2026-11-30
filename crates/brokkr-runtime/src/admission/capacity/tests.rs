@@ -331,8 +331,8 @@ pub(crate) fn passed(store: &Store, file: &Path) -> Result<Vec<Judged>, Admissio
     passed_naming(store, file).map(|(judged, _)| judged)
 }
 
-/// [`passed`], with the unstarted runs the pass names beside the queue.
-fn passed_naming(store: &Store, file: &Path) -> Result<(Vec<Judged>, Vec<Reason>), AdmissionError> {
+/// Run `act` against a plenty-free [`Host`] reading `file`.
+pub(crate) fn with_plenty_host<T>(file: &Path, act: impl FnOnce(&Host<'_>) -> T) -> T {
     let probe = |_: &Path| Ok(PLENTY);
     let host = Host {
         file,
@@ -340,7 +340,12 @@ fn passed_naming(store: &Store, file: &Path) -> Result<(Vec<Judged>, Vec<Reason>
         free: &probe,
         machine: None,
     };
-    pass_within(store, &host)
+    act(&host)
+}
+
+/// [`passed`], with the unstarted runs the pass names beside the queue.
+fn passed_naming(store: &Store, file: &Path) -> Result<(Vec<Judged>, Vec<Reason>), AdmissionError> {
+    with_plenty_host(file, |host| pass_within(store, host))
 }
 
 pub(crate) fn verdicts(judged: Vec<Judged>) -> Vec<Vec<Reason>> {
