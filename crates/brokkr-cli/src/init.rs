@@ -1392,6 +1392,8 @@ pub(crate) struct Scaffold {
 /// `$HOME`, with the variables naming volta's, bun's and pnpm's homes,
 /// read here, for where a node-family runner is installed. `named` is the
 /// agent CLI `--cli` names, which the seats follow in place of PATH's.
+/// The crate's own tests scaffold through it; the verb names a list.
+#[cfg(test)]
 pub(crate) fn init(
     root: &Path,
     path: &std::ffi::OsStr,
@@ -1399,16 +1401,31 @@ pub(crate) fn init(
     home: &Path,
     named: Option<Cli>,
 ) -> Result<Scaffold> {
+    init_for(root, path, os, home, named.as_slice())
+}
+
+/// `init` for every agent CLI `--cli` names (#1203): the seats follow
+/// the first, each after it no seat is hired from gets its adapter file
+/// and a note, and a CLI named twice is refused before anything is written.
+pub(crate) fn init_for(
+    root: &Path,
+    path: &std::ffi::OsStr,
+    os: &str,
+    home: &Path,
+    named: &[Cli],
+) -> Result<Scaffold> {
+    choice::once(named)?;
     let folder = root.join(FOLDER);
     let detection = detect(root);
-    let mut host = host(path, os, named);
+    let mut host = host(path, os, named.first().copied());
     let detected = detection.stack.as_ref();
     let grants = grants(detected);
     let homes = node::Homes::named(home, os, |name| std::env::var_os(name));
     let reach = detected.and_then(|stack| node::reach(&runner_tools(stack), path, &homes));
     host.notes
         .extend(reach.as_ref().and_then(node::Reach::refusal));
-    // One declaration per agent CLI a seat is hired from, then exec's.
+    // One declaration per agent CLI a seat is hired from, then each further
+    // one `--cli` names, then exec's.
     let mut hired: Vec<Cli> = Vec::new();
     for spec in SEATS {
         let (cli, _) = spec.hire(host.cli);
@@ -1416,6 +1433,9 @@ pub(crate) fn init(
             hired.push(cli);
         }
     }
+    let (further, said): (Vec<Cli>, Vec<String>) =
+        choice::further(path, named, &hired).into_iter().unzip();
+    host.notes.extend(said);
     let (adapters_dir, library) = (
         Path::new(DEFAULT_ADAPTERS_DIR),
         Path::new(DEFAULT_AGENTS_DIR),
@@ -1440,7 +1460,7 @@ pub(crate) fn init(
         ("scripts/ship-seat.sh".into(), SHIP_SCRIPT.to_string()),
         (adapters_dir.join("exec.json"), adapters::EXEC.to_string()),
     ];
-    files.extend(hired.iter().map(|&cli| {
+    files.extend(hired.iter().chain(&further).map(|&cli| {
         let declared = adapters::declaration(cli, &grants);
         (
             adapters_dir.join(format!("{}.json", cli.binary())),
