@@ -111,7 +111,7 @@ pub const ROUTE_CREDENTIAL: &str = "route_credential";
 
 /// Why a malformed `route_credential` input failed closed.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-enum RouteCredentialRefusal {
+pub(super) enum RouteCredentialRefusal {
     #[error(
         "malformed seat input: '{ROUTE_CREDENTIAL}' must be a string naming one secret variable"
     )]
@@ -127,6 +127,17 @@ enum RouteCredentialRefusal {
     MissingStore,
 }
 
+/// Why resolving an attempt's secret bindings failed closed (decision 0071
+/// ruling 8): either malformed `route_credential` input or a secrets-store
+/// refusal, converted to operator words only at the driver edge.
+#[derive(Debug, Error)]
+pub(super) enum AttemptBindingRefusal {
+    #[error(transparent)]
+    RouteCredential(#[from] RouteCredentialRefusal),
+    #[error(transparent)]
+    Store(#[from] secret::StoreError),
+}
+
 /// Resolve this attempt's secret bindings: first the seat's own declared
 /// `secrets` (refusing on any missing name, as before), then — ONLY for a dsh
 /// hands launch (R4) — the candidate's `route_credential` from `secrets_file`
@@ -135,9 +146,9 @@ enum RouteCredentialRefusal {
 pub(super) fn resolve_attempt_bindings(
     kind: AdapterKind,
     input: &Value,
-) -> Result<Vec<BoundSecret>, String> {
+) -> Result<Vec<BoundSecret>, AttemptBindingRefusal> {
     let mut bindings = resolve_seat_secrets(input)?;
-    let Some(name) = parse_route_credential(input).map_err(|error| error.to_string())? else {
+    let Some(name) = parse_route_credential(input)? else {
         return Ok(bindings);
     };
     if launch_delivery(kind, input) != RouteCredentialDelivery::Delivered {
@@ -150,7 +161,7 @@ pub(super) fn resolve_attempt_bindings(
         .get("secrets_file")
         .and_then(Value::as_str)
         .filter(|path| !path.is_empty())
-        .ok_or_else(|| RouteCredentialRefusal::MissingStore.to_string())?;
+        .ok_or(RouteCredentialRefusal::MissingStore)?;
     if let Some(bound) = secret::resolve_optional_binding(Path::new(store), name)? {
         bindings.push(bound);
     }
@@ -159,7 +170,7 @@ pub(super) fn resolve_attempt_bindings(
 
 /// Resolve the seat's own `secrets` array from `secrets_file` (unchanged
 /// decision 0012 behaviour: missing value or unreadable store refuses).
-fn resolve_seat_secrets(input: &Value) -> Result<Vec<BoundSecret>, String> {
+fn resolve_seat_secrets(input: &Value) -> Result<Vec<BoundSecret>, secret::StoreError> {
     let declared: Vec<String> = input
         .get("secrets")
         .and_then(Value::as_array)
@@ -178,7 +189,7 @@ fn resolve_seat_secrets(input: &Value) -> Result<Vec<BoundSecret>, String> {
         .get("secrets_file")
         .and_then(Value::as_str)
         .unwrap_or("");
-    secret::resolve_bindings(Path::new(store), &declared)
+    secret::resolve_bindings_typed(Path::new(store), &declared)
 }
 
 /// Decode and validate the optional `route_credential` input key; fails closed

@@ -15,7 +15,7 @@ use super::{valid_name, wipe, BoundSecret, Secret};
 
 /// Why the store yielded no binding.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum StoreError {
+pub(crate) enum StoreError {
     #[error("cannot read secrets store {}: {source}", .path.display())]
     Io {
         path: PathBuf,

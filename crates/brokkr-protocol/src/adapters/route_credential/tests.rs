@@ -566,38 +566,54 @@ fn route_credential_edge_cases_deduplicate_ignore_non_dsh_and_fail_closed() {
 
     let mut bad_type = dsh_hands_input(&work, &result_path, &store, None);
     bad_type[ROUTE_CREDENTIAL] = json!(123);
-    assert!(resolve_attempt_bindings(AdapterKind::Dsh, &bad_type)
-        .unwrap_err()
-        .contains("must be a string"));
+    let err = resolve_attempt_bindings(AdapterKind::Dsh, &bad_type).unwrap_err();
+    assert!(matches!(
+        err,
+        AttemptBindingRefusal::RouteCredential(RouteCredentialRefusal::NotString)
+    ));
+    assert_eq!(
+        err.to_string(),
+        RouteCredentialRefusal::NotString.to_string()
+    );
 
     let bad_name = dsh_hands_input(&work, &result_path, &store, Some("bad-name"));
-    assert!(resolve_attempt_bindings(AdapterKind::Dsh, &bad_name)
-        .unwrap_err()
-        .contains("not a valid secret name"));
+    let err = resolve_attempt_bindings(AdapterKind::Dsh, &bad_name).unwrap_err();
+    assert!(matches!(
+        err,
+        AttemptBindingRefusal::RouteCredential(RouteCredentialRefusal::InvalidName)
+    ));
+    assert_eq!(
+        err.to_string(),
+        RouteCredentialRefusal::InvalidName.to_string()
+    );
 
     let mut no_store = dsh_hands_input(&work, &result_path, &store, Some("DASHSCOPE_API_KEY"));
     no_store.as_object_mut().unwrap().remove("secrets_file");
-    assert!(resolve_attempt_bindings(AdapterKind::Dsh, &no_store)
-        .unwrap_err()
-        .contains("secrets_file"));
+    let err = resolve_attempt_bindings(AdapterKind::Dsh, &no_store).unwrap_err();
+    assert!(matches!(
+        err,
+        AttemptBindingRefusal::RouteCredential(RouteCredentialRefusal::MissingStore)
+    ));
+    assert_eq!(
+        err.to_string(),
+        RouteCredentialRefusal::MissingStore.to_string()
+    );
 
     let dangling = root.join("dangling.env");
     std::os::unix::fs::symlink(root.join("nonexistent-target.env"), &dangling).unwrap();
-    assert!(
-        crate::secret::resolve_optional_binding(&dangling, "DASHSCOPE_API_KEY")
-            .unwrap_err()
-            .contains("cannot read secrets store")
-    );
+    let err = crate::secret::resolve_optional_binding(&dangling, "DASHSCOPE_API_KEY").unwrap_err();
+    assert!(matches!(err, crate::secret::StoreError::Io { ref path, .. } if path == &dangling));
 
     let locked_dir = root.join("locked");
     std::fs::create_dir_all(&locked_dir).unwrap();
     std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let res = crate::secret::resolve_optional_binding(
-        &locked_dir.join("secrets.env"),
-        "DASHSCOPE_API_KEY",
-    );
+    let locked_path = locked_dir.join("secrets.env");
+    let res = crate::secret::resolve_optional_binding(&locked_path, "DASHSCOPE_API_KEY");
     std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
-    assert!(res.unwrap_err().contains("cannot read secrets store"));
+    assert!(matches!(
+        res.unwrap_err(),
+        crate::secret::StoreError::Io { ref path, .. } if path == &locked_path
+    ));
 }
 
 #[cfg(target_os = "linux")]

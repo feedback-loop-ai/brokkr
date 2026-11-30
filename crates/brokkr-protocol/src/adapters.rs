@@ -6106,7 +6106,7 @@ fn run_seat_with(
             // `accepted` exactly as it always was, so the fail-to-start
             // boundary moves for a provider refusal and for nothing else. The
             // driver has not spawned, so no turn can have begun.
-            probe::determinate_failure(send, &effect_id, &attempt_id, error);
+            probe::determinate_failure(send, &effect_id, &attempt_id, error.to_string());
             return;
         }
     };
