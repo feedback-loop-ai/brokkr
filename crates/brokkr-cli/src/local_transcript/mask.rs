@@ -41,7 +41,7 @@ pub(crate) fn pinned_store_from_events(
 ) -> Result<Option<PathBuf>, PinnedStoreError> {
     match started_secrets_store(events) {
         StartedSecretsStore::Absent => Ok(None),
-        StartedSecretsStore::Pinned(path) if path.is_empty() => Err(PinnedStoreError::Empty {
+        StartedSecretsStore::Pinned("") => Err(PinnedStoreError::Empty {
             run_id: run_id.to_string(),
         }),
         StartedSecretsStore::Pinned(path) => Ok(Some(PathBuf::from(path))),

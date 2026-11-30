@@ -464,9 +464,17 @@ fn doctor_reports_undelivered_dsh_candidates_and_never_prints_values() {
 /// no-hands site, and an unproven seal (`None`), doctor reports delivered and
 /// drops the ambient warning ONLY where the driver delivers (`namespace` with
 /// hands), and warns ambient + undelivered naming the boundary everywhere else.
-#[test]
-fn doctor_matches_driver_delivery_across_boundaries_no_hands_and_unproven() {
-    use brokkr_core::realms::Boundary;
+struct S1Fixture {
+    _dir: tempfile::TempDir,
+    adapters: std::path::PathBuf,
+    agents: std::path::PathBuf,
+    hands_bundle: std::path::PathBuf,
+    plain_bundle: std::path::PathBuf,
+    store_path: std::path::PathBuf,
+    db: std::path::PathBuf,
+}
+
+fn s1_boundary_fixture() -> S1Fixture {
     use serde_json::{json, Value};
 
     let (_dir, root, adapters) = dsh_adapter_fixture();
@@ -474,8 +482,6 @@ fn doctor_matches_driver_delivery_across_boundaries_no_hands_and_unproven() {
     let mut dsh: Value =
         serde_json::from_str(&std::fs::read_to_string(&dsh_path).unwrap()).unwrap();
     dsh["hands"]["harness"] = json!({"work": []});
-    // Add a measured `"hands": "harness"` shape for both hosts so the bundle
-    // compiles under `Boundary::Harness` on Linux and macOS CI alike.
     if let Some(shapes) = dsh["mcp"]["shapes"].as_array_mut() {
         let mut extras = Vec::new();
         for host in ["linux", "macos"] {
@@ -517,22 +523,33 @@ fn doctor_matches_driver_delivery_across_boundaries_no_hands_and_unproven() {
         std::fs::write(dir.join("bundle.json"), bundle.to_string()).unwrap();
         dir
     };
-    let hands_bundle_dir = write_bundle("hands-bundle", "dash-hands");
-    let plain_bundle_dir = write_bundle("plain-bundle", "dash-plain");
-
     let store_path = root.join("host/secrets.env");
     std::fs::create_dir_all(store_path.parent().unwrap()).unwrap();
     brokkr_protocol::secret::store_set(&store_path, "DASHSCOPE_API_KEY", "fake-s1-cli-val")
         .unwrap();
-    let db = root.join("journal.db");
+    S1Fixture {
+        _dir,
+        adapters,
+        agents,
+        hands_bundle: write_bundle("hands-bundle", "dash-hands"),
+        plain_bundle: write_bundle("plain-bundle", "dash-plain"),
+        store_path,
+        db: root.join("journal.db"),
+    }
+}
 
+#[test]
+fn doctor_matches_driver_delivery_across_boundaries_no_hands_and_unproven() {
+    use brokkr_core::realms::Boundary;
+
+    let fx = s1_boundary_fixture();
     let run_doctor = |bundle_dir: &Path, boundary: Boundary| {
         crate::doctor::doctor_in(
             Some(bundle_dir),
-            &db,
-            &agents,
-            &adapters,
-            &store_path,
+            &fx.db,
+            &fx.agents,
+            &fx.adapters,
+            &fx.store_path,
             |_| Some("1.0".into()),
             |name| name == "DASHSCOPE_API_KEY",
             boundary,
@@ -542,7 +559,7 @@ fn doctor_matches_driver_delivery_across_boundaries_no_hands_and_unproven() {
         .render()
     };
 
-    let ns = run_doctor(&hands_bundle_dir, Boundary::Namespace);
+    let ns = run_doctor(&fx.hands_bundle, Boundary::Namespace);
     assert!(
         ns.contains("ok       credential dashscope: 'DASHSCOPE_API_KEY' is delivered from store"),
         "{ns}"
@@ -554,7 +571,7 @@ fn doctor_matches_driver_delivery_across_boundaries_no_hands_and_unproven() {
     );
 
     for (boundary, word) in [(Boundary::Harness, "harness"), (Boundary::Open, "open")] {
-        let out = run_doctor(&hands_bundle_dir, boundary);
+        let out = run_doctor(&fx.hands_bundle, boundary);
         assert!(!out.contains("is delivered from store"), "{word}: {out}");
         assert!(
             out.contains("warn     route dashscope:")
@@ -572,7 +589,7 @@ fn doctor_matches_driver_delivery_across_boundaries_no_hands_and_unproven() {
         );
     }
 
-    let plain = run_doctor(&plain_bundle_dir, Boundary::Namespace);
+    let plain = run_doctor(&fx.plain_bundle, Boundary::Namespace);
     assert!(!plain.contains("is delivered from store"), "{plain}");
     assert!(
         plain.contains("warn     route dashscope:")
@@ -589,18 +606,18 @@ fn doctor_matches_driver_delivery_across_boundaries_no_hands_and_unproven() {
     );
 
     let compiled = brokkr_runtime::Bundle::compile_under(
-        &hands_bundle_dir,
-        &agents,
-        &adapters,
+        &fx.hands_bundle,
+        &fx.agents,
+        &fx.adapters,
         Boundary::Namespace,
     )
     .unwrap();
     let unproven_sites = compiled.route_credential_sites(None);
     let store = SecretsStore {
-        path: store_path,
+        path: fx.store_path,
         source: SecretsStoreSource::Host,
     };
-    let unproven = render_declared(&adapters, &store, &[], &unproven_sites, |name| {
+    let unproven = render_declared(&fx.adapters, &store, &[], &unproven_sites, |name| {
         name == "DASHSCOPE_API_KEY"
     });
     assert!(!unproven.contains("is delivered from store"), "{unproven}");

@@ -137,11 +137,18 @@ fn unpinned_run_keeps_todays_behaviour_and_pinned_errors_and_empty_stores_report
     let local_val = "fake-unpinned-local-1461b";
     store_set(&beside, "GH_TOKEN", local_val).unwrap();
 
-    // Unpinned run matches mask_secrets verbatim
+    // Unpinned run matches mask_secrets verbatim (populated, empty turns, absent store, broad mode)
     let unpinned = mask_run_secrets(sample_read(&format!("val={local_val}")), Ok(None), &journal);
     let direct =
         crate::local_transcript::mask_secrets(sample_read(&format!("val={local_val}")), &beside);
     assert_eq!(unpinned, direct);
+    assert!(crate::local_transcript::mask_secrets(empty_read(), &beside)
+        .notices
+        .is_empty());
+    assert_one_notice_contains(
+        &crate::local_transcript::mask_secrets(sample_read("plain"), &root.join("none.env")),
+        &["no values found"],
+    );
 
     // Empty turns returns unchanged
     let empty_read = mask_run_secrets(empty_read(), Ok(Some(&host)), &journal);
@@ -180,9 +187,13 @@ fn unpinned_run_keeps_todays_behaviour_and_pinned_errors_and_empty_stores_report
         read.notices
     );
 
-    // Single broad-mode pinned store (same as beside) -> only error notice, no empty-stores notice
+    // Single broad-mode store (pinned and unpinned) -> only error notice, no empty-stores notice
     std::fs::set_permissions(&beside, std::fs::Permissions::from_mode(0o644)).unwrap();
     let err_only = mask_run_secrets(sample_read("plain"), Ok(Some(&beside)), &journal);
+    assert_one_notice_contains(
+        &crate::local_transcript::mask_secrets(sample_read("plain"), &beside),
+        &["broader than 0600"],
+    );
     assert_eq!(err_only.notices.len(), 1, "{:?}", err_only.notices);
     assert!(
         err_only.notices[0].contains("broader than 0600"),
