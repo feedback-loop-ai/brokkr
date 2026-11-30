@@ -4,12 +4,21 @@
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::ending::Ending;
 use brokkr_core::envelope::{EventEnvelope, EventType};
-use brokkr_store::ports::{CoordinationStore, EventLog};
+use brokkr_store::ports::{ClaimOutcome, Claimed, CoordinationStore, EventLog};
 use brokkr_store::{EntryId, EntryState, NewEntry, QueueRefusal, StoreError, Wait, WaitOn};
 use serde_json::json;
 
-use crate::test_support::{sample_manifest as manifest, sealed_env as env, MockPgServer};
-use crate::{PgCoordinationStore, PgError, PgEventLog, PgStore};
+use crate::test_support::{
+    claim_admitting, sample_manifest as manifest, sealed_env as env, MockPgServer,
+};
+use crate::{PgCoordinationStore, PgEventLog, PgStore};
+
+fn claimed(outcome: Result<ClaimOutcome, StoreError>) -> Claimed {
+    match outcome.unwrap() {
+        ClaimOutcome::Claimed(claimed) => claimed,
+        other => panic!("expected a claim, got {other:?}"),
+    }
+}
 
 fn connect_coord_pair() -> (MockPgServer, PgCoordinationStore, PgStore) {
     let srv = MockPgServer::start();
@@ -170,18 +179,12 @@ fn verify_queue_order_and_skip_locked(
     assert_eq!(listed[3].state, EntryState::Launching);
 
     srv.db.lock().unwrap().locked_queue_ids.insert(id2.0);
-    let c1 = coord
-        .claim_next_entry("worker-a", "2026-11-27T12:01:00Z")
-        .unwrap()
-        .expect("claimed id1");
+    let c1 = claimed(claim_admitting(coord, "worker-a", "2026-11-27T12:01:00Z"));
     assert_eq!(c1.id, id1);
-    assert_eq!(c1.worker_id, "worker-a");
+    assert_eq!(c1.worker, "worker-a");
     srv.db.lock().unwrap().locked_queue_ids.remove(&id2.0);
 
-    let c2 = unified
-        .claim_next_entry("worker-b", "2026-11-27T12:01:01Z")
-        .unwrap()
-        .expect("claimed id2");
+    let c2 = claimed(claim_admitting(unified, "worker-b", "2026-11-27T12:01:01Z"));
     assert_eq!(c2.id, id2);
     assert_eq!(
         c2.waits,
@@ -190,10 +193,10 @@ fn verify_queue_order_and_skip_locked(
             on: WaitOn::Completed
         }]
     );
-    assert!(coord
-        .claim_next_entry("worker-c", "2026-11-27T12:01:02Z")
-        .unwrap()
-        .is_none());
+    assert_eq!(
+        claim_admitting(coord, "worker-c", "2026-11-27T12:01:02Z").unwrap(),
+        ClaimOutcome::Empty
+    );
 
     assert!(srv
         .db
@@ -212,19 +215,10 @@ fn verify_claimed_listing_and_bad_words(
     id1: EntryId,
     id2: EntryId,
 ) {
-    // Reject empty/blank worker_id with typed PgError::EmptyWorkerId.
+    // Reject empty/blank worker_id with the typed queue refusal.
     for blank in ["", "   "] {
-        let err = coord
-            .claim_next_entry(blank, "2026-11-27T12:01:05Z")
-            .unwrap_err();
-        let StoreError::Io(io_err) = err else {
-            panic!("expected StoreError::Io, got {err:?}");
-        };
-        assert_eq!(io_err.kind(), std::io::ErrorKind::InvalidInput);
-        assert!(matches!(
-            io_err.get_ref().and_then(|e| e.downcast_ref::<PgError>()),
-            Some(PgError::EmptyWorkerId)
-        ));
+        let err = claim_admitting(coord, blank, "2026-11-27T12:01:05Z").unwrap_err();
+        assert!(matches!(err, StoreError::Queue(QueueRefusal::BlankWorker)));
     }
 
     // Worker reservation without a started run_id MUST NOT report EntryState::Claimed { run: worker_id }.
@@ -541,21 +535,18 @@ fn coordination_queue_roundtrips_nul_bearing_payload_and_worker_id() {
     assert_eq!(listed[0].id, entry_id);
     assert_eq!(listed[0].payload, raw_payload);
 
-    let claimed = coord
-        .claim_next_entry(raw_worker, "2026-11-27T12:00:05Z")
-        .expect("claim NUL entry")
-        .expect("entry claimed");
-    assert_eq!(claimed.id, entry_id);
-    assert_eq!(claimed.payload, raw_payload);
-    assert_eq!(claimed.worker_id, raw_worker);
+    let took = claimed(claim_admitting(&coord, raw_worker, "2026-11-27T12:00:05Z"));
+    assert_eq!(took.id, entry_id);
+    assert_eq!(took.payload, raw_payload);
+    assert_eq!(took.worker, raw_worker);
 
     let db = srv.db.lock().unwrap();
     let stored = &db.queue_entries[&entry_id.0];
     assert!(!stored.0.as_bytes().contains(&0));
-    let stored_worker = stored.3.as_deref().expect("claimed_by stored");
-    assert!(!stored_worker.as_bytes().contains(&0));
+    let stored_lease = stored.3.as_deref().expect("claimed_by stored");
+    assert!(!stored_lease.as_bytes().contains(&0));
     assert_eq!(
-        crate::schema::decode_pg_text(stored_worker).unwrap(),
-        raw_worker
+        crate::schema::decode_pg_text(stored_lease).unwrap(),
+        format!("1:{raw_worker}")
     );
 }

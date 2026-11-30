@@ -22,7 +22,8 @@ use super::sqlite_schema::{read_user_version, ExpectedSchema, SchemaMatch};
 use super::{
     extract_cooldowns, normalize_storage_path, open_standalone_store, parse_clock,
     read_verified_log, reject_non_regular_file, reject_symlink, sqlite_sidecar_path,
-    validate_cooldown_envelopes, CooldownBatch, CoordinationStore, EventLog,
+    validate_cooldown_envelopes, ClaimOutcome, ClaimRequest, CooldownBatch, CoordinationStore,
+    EventLog, Judge,
 };
 
 const META_DDL: &str = "CREATE TABLE IF NOT EXISTS meta (
@@ -88,6 +89,17 @@ impl SqliteCoordinationStore {
         read_only_coordination(&normalized, "cooldowns_in_force", |tx, state| {
             require_ready_coordination_schema(&normalized, state)?;
             queue::cooldowns_in_force_conn(tx, parsed)
+        })
+        .map_err(|err| damage::classified(&normalized, err))
+    }
+
+    /// Read the queue in dispatch order from an existing SQLite coordination
+    /// database strictly untouched in read-only mode.
+    pub fn list_queue_read_only(path: impl AsRef<Path>) -> Result<Vec<QueueEntry>, StoreError> {
+        let normalized = normalize_storage_path(path.as_ref())?;
+        read_only_coordination(&normalized, "queue_list", |tx, state| {
+            require_ready_coordination_schema(&normalized, state)?;
+            queue::list_in_tx(tx, &mut || {})
         })
         .map_err(|err| damage::classified(&normalized, err))
     }
@@ -262,6 +274,16 @@ impl CoordinationStore for SqliteCoordinationStore {
         let parsed = parse_clock(now)?;
         patiently("cooldowns_in_force", self.patience, &self.path, || {
             queue::cooldowns_in_force_conn(&self.conn, parsed)
+        })
+    }
+
+    fn claim_next(
+        &self,
+        ask: &ClaimRequest<'_>,
+        judge: Judge<'_>,
+    ) -> Result<ClaimOutcome, StoreError> {
+        patiently("queue_claim", self.patience, &self.path, || {
+            queue::claim_next_at(&self.conn, ask, &mut *judge)
         })
     }
 }

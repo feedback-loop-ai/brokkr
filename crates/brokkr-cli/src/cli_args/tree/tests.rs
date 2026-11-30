@@ -48,7 +48,7 @@ fn the_help_lists_fourteen_roots_and_each_family_its_verbs() {
     assert_eq!(family("library"), "recipes agents compile");
     assert_eq!(
         family("queue"),
-        "add list judge move hold release repin drop merged dispatch sweep"
+        "add list cooldowns judge move hold release repin drop merged dispatch sweep"
     );
     assert_eq!(family("orders"), "list show add edit rule");
     assert_eq!(family("stats"), "analytics graph costs ledger");

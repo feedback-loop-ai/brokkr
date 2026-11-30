@@ -431,6 +431,39 @@ fn read_only_coordination_store_leaves_no_sidecars() {
 }
 
 #[test]
+fn read_only_queue_listing_reads_in_dispatch_order_and_refuses_a_schemaless_file() {
+    use crate::ports::{CoordinationStore, SqliteCoordinationStore};
+    use crate::{Damage, NewEntry, StoreError};
+
+    let tmp = tempfile::tempdir().unwrap();
+    let fresh = tmp.path().join("fresh-queue.db");
+    drop(rusqlite::Connection::open(&fresh).unwrap());
+    assert!(matches!(
+        SqliteCoordinationStore::list_queue_read_only(&fresh),
+        Err(StoreError::Damaged {
+            damage: Damage::NoSchema,
+            ..
+        })
+    ));
+
+    let path = tmp.path().join("queue.db");
+    let (low, high) = {
+        let coord = SqliteCoordinationStore::open(&path).unwrap();
+        let add = |priority| NewEntry {
+            payload: "launch",
+            priority,
+            waits: &[],
+        };
+        let low = coord.enqueue(&add(0), "2026-11-28T00:00:00Z").unwrap();
+        let high = coord.enqueue(&add(9), "2026-11-28T00:00:01Z").unwrap();
+        (low, high)
+    };
+    let listed = SqliteCoordinationStore::list_queue_read_only(&path).unwrap();
+    let ids: Vec<_> = listed.iter().map(|entry| entry.id).collect();
+    assert_eq!(ids, [high, low]);
+}
+
+#[test]
 fn read_only_projection_and_coordination_retry_on_busy_without_panicking() {
     use crate::ports::sqlite_coordination::read_only_coordination;
     use crate::ports::sqlite_projection::read_only_projection;

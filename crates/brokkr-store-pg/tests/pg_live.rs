@@ -10,9 +10,10 @@ use std::thread;
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventType;
 use brokkr_store::ports::{
-    CoordinationStore, EventLog, Journal, NewEvent, ProjectionStore, RunMetadata,
+    ClaimCandidate, ClaimOutcome, ClaimRequest, CoordinationStore, EventLog, Journal, Judgement,
+    NewEvent, ProjectionStore, RunMetadata,
 };
-use brokkr_store::{EntryState, NewEntry, StoreError};
+use brokkr_store::{EntryId, EntryState, Generation, NewEntry, StoreError};
 use brokkr_store_pg::{
     PgClient, PgConfig, PgCoordinationStore, PgEventLog, PgMigrationRun, PgProjectionStore, PgStore,
 };
@@ -32,6 +33,152 @@ fn live_config() -> Option<PgConfig> {
 }
 
 static LIVE_SCHEMA_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// A claim as `worker` holding lease `generation`, the judge admitting
+/// whatever it is offered: a test of locking, not of admission.
+fn claim_admitting(
+    store: &dyn CoordinationStore,
+    worker: &str,
+    generation: i64,
+    now: &str,
+) -> ClaimOutcome {
+    let ask = ClaimRequest {
+        worker,
+        generation: Generation(generation),
+        now,
+    };
+    let mut admit = |_: &ClaimCandidate<'_>| Judgement::Admit;
+    store.claim_next(&ask, &mut admit).expect("live claim")
+}
+
+const MULTI_WORKERS: usize = 4;
+const MULTI_ROUNDS: i64 = 3;
+
+/// Several workers, each on its own connection, enqueue and claim against
+/// one shared database (decision 0130 ruling 4). `SKIP LOCKED` hands each
+/// racing worker a different row without waiting on another's lock, and no
+/// run is exported or imported to make that so.
+#[test]
+#[ignore = "needs a live PostgreSQL named by BROKKR_TEST_PG_URL"]
+fn live_pg_workers_enqueue_and_claim_disjoint_entries_in_one_database() {
+    let Some(base_cfg) = live_config() else {
+        return;
+    };
+    let (_guard, cfg) = OwnedSchemaGuard::create(&base_cfg, "mw");
+    let entries = enqueue_concurrently(&cfg);
+    assert_eq!(entries.len(), MULTI_WORKERS * MULTI_ROUNDS as usize);
+
+    let store = PgStore::connect(&cfg).expect("connect observer");
+    let mut defer = |_: &ClaimCandidate<'_>| Judgement::Defer;
+    let ask = ClaimRequest {
+        worker: "observer",
+        generation: Generation(1),
+        now: "2026-11-30T09:59:00Z",
+    };
+    let outcome = store.claim_next(&ask, &mut defer).expect("deferring claim");
+    assert_eq!(outcome, ClaimOutcome::Deferred { judged: 12 });
+    assert!(store
+        .list_queue()
+        .expect("list pending")
+        .iter()
+        .all(|entry| entry.state == EntryState::Queued));
+
+    let claims = claim_in_rounds(&cfg);
+    let mut claimed: Vec<EntryId> = claims.iter().map(|(.., id)| *id).collect();
+    claimed.sort();
+    claimed.dedup();
+    assert_eq!(claimed, entries, "every entry claimed once, none twice");
+    assert_eq!(
+        claim_admitting(&store, "observer", 1, "2026-11-30T10:09:00Z"),
+        ClaimOutcome::Empty
+    );
+    assert!(store
+        .list_queue()
+        .expect("list launched")
+        .iter()
+        .all(|entry| entry.state == EntryState::Launching));
+    assert_eq!(
+        store.list_run_ids().expect("no run moved"),
+        Vec::<String>::new()
+    );
+    verify_leases(&cfg, &claims);
+}
+
+/// Each worker enqueues its share at once, through its own connection.
+fn enqueue_concurrently(cfg: &PgConfig) -> Vec<EntryId> {
+    let barrier = Arc::new(Barrier::new(MULTI_WORKERS));
+    let handles: Vec<_> = (0..MULTI_WORKERS)
+        .map(|worker| {
+            let (cfg, barrier) = (cfg.clone(), Arc::clone(&barrier));
+            thread::spawn(move || {
+                let store = PgStore::connect(&cfg).expect("connect enqueuer");
+                barrier.wait();
+                (0..MULTI_ROUNDS)
+                    .map(|n| {
+                        let payload = format!(r#"{{"worker":{worker},"n":{n}}}"#);
+                        let entry = NewEntry {
+                            payload: &payload,
+                            priority: 0,
+                            waits: &[],
+                        };
+                        store
+                            .enqueue(&entry, "2026-11-30T10:00:00Z")
+                            .expect("enqueue")
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    let mut ids: Vec<EntryId> = handles
+        .into_iter()
+        .flat_map(|handle| handle.join().expect("enqueuer finished"))
+        .collect();
+    ids.sort();
+    ids
+}
+
+/// Every round, all workers race one claim at once under that round's lease
+/// generation; each must win exactly one entry without waiting on a lock.
+fn claim_in_rounds(cfg: &PgConfig) -> Vec<(usize, i64, EntryId)> {
+    let barrier = Arc::new(Barrier::new(MULTI_WORKERS));
+    let handles: Vec<_> = (0..MULTI_WORKERS)
+        .map(|worker| {
+            let (cfg, barrier) = (cfg.clone(), Arc::clone(&barrier));
+            thread::spawn(move || {
+                let store = PgStore::connect(&cfg).expect("connect claimant");
+                let name = format!("worker-{worker}");
+                (1..=MULTI_ROUNDS)
+                    .map(|round| {
+                        barrier.wait();
+                        match claim_admitting(&store, &name, round, "2026-11-30T10:05:00Z") {
+                            ClaimOutcome::Claimed(took) => (worker, round, took.id),
+                            other => panic!("{name} round {round} claimed nothing: {other:?}"),
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    handles
+        .into_iter()
+        .flat_map(|handle| handle.join().expect("claimant finished"))
+        .collect()
+}
+
+/// Each launching row records the lease its claim was taken under.
+fn verify_leases(cfg: &PgConfig, claims: &[(usize, i64, EntryId)]) {
+    let mut client = PgClient::connect(cfg).expect("connect lease reader");
+    let rows = client
+        .query("SELECT id, claimed_by FROM brokkr_queue_entries", &[])
+        .expect("read leases");
+    assert_eq!(rows.rows.len(), claims.len());
+    for row in &rows.rows {
+        let id = EntryId(row.get_i64(0).expect("entry id"));
+        let lease = row.get_str(1).expect("claimed_by");
+        let (worker, round, _) = claims.iter().find(|(.., won)| *won == id).expect("a claim");
+        assert_eq!(lease, format!("{round}:worker-{worker}"));
+    }
+}
 
 #[test]
 fn live_pg_journal_round_trip_concurrency_rebuild_and_skip_locked() {
@@ -240,12 +387,12 @@ fn verify_live_skip_locked_and_unified(cfg: &PgConfig, _coord: &PgCoordinationSt
     assert_eq!(locked.rows[0].get_i64(0).unwrap(), e1.0);
 
     let worker2 = PgCoordinationStore::connect(cfg).expect("worker 2");
-    let claimed_by_w2 = worker2
-        .claim_next_entry("worker-2", "2026-11-27T12:06:00Z")
-        .expect("worker 2 skip locked claim")
-        .expect("worker 2 got e2");
+    let claimed_by_w2 = claim_admitting(&worker2, "worker-2", 1, "2026-11-27T12:06:00Z");
+    let ClaimOutcome::Claimed(claimed_by_w2) = claimed_by_w2 else {
+        panic!("worker 2 skips the locked row and claims e2, got {claimed_by_w2:?}");
+    };
     assert_eq!(claimed_by_w2.id, e2);
-    assert_eq!(claimed_by_w2.worker_id, "worker-2");
+    assert_eq!(claimed_by_w2.worker, "worker-2");
 
     let listed = worker2.list_queue().expect("list queue");
     assert!(listed
@@ -255,15 +402,15 @@ fn verify_live_skip_locked_and_unified(cfg: &PgConfig, _coord: &PgCoordinationSt
     locker.query("ROLLBACK", &[]).expect("release lock on e1");
 
     let unified = PgStore::connect(cfg).expect("connect unified PgStore");
-    let claimed_by_w1 = unified
-        .claim_next_entry("worker-1", "2026-11-27T12:06:05Z")
-        .expect("worker 1 claim")
-        .expect("worker 1 got e1");
+    let claimed_by_w1 = claim_admitting(&unified, "worker-1", 1, "2026-11-27T12:06:05Z");
+    let ClaimOutcome::Claimed(claimed_by_w1) = claimed_by_w1 else {
+        panic!("worker 1 claims e1 once its lock is released, got {claimed_by_w1:?}");
+    };
     assert_eq!(claimed_by_w1.id, e1);
-    assert!(unified
-        .claim_next_entry("worker-3", "2026-11-27T12:06:10Z")
-        .expect("empty claim")
-        .is_none());
+    assert_eq!(
+        claim_admitting(&unified, "worker-3", 1, "2026-11-27T12:06:10Z"),
+        ClaimOutcome::Empty
+    );
 
     assert_eq!(
         unified.list_run_ids().expect("list ids"),

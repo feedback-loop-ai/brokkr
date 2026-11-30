@@ -140,16 +140,23 @@ pub(super) struct FsReadBackend {
     pub(super) log: FsEventLog,
 }
 
+/// The paths of the existing `fs:<dir>` store at `dir`, refusing a missing
+/// directory, a file, or a symlink: a verb that reaches the store never
+/// creates its directory.
+pub(crate) fn existing_fs_store(dir: &Path) -> Result<FsStorePaths, PortReadError> {
+    let root = normalize_storage_path(dir)?;
+    let Some(meta) = reject_symlink_path(&root)? else {
+        return Err(PortReadError::StoreDirMissing(root));
+    };
+    if !meta.is_dir() {
+        return Err(PortReadError::StorePathNotDirectory(root));
+    }
+    Ok(FsStorePaths::of(&root))
+}
+
 impl FsReadBackend {
     pub(super) fn open_read_only(dir: &Path) -> Result<Self, PortReadError> {
-        let root = normalize_storage_path(dir)?;
-        let Some(meta) = reject_symlink_path(&root)? else {
-            return Err(PortReadError::StoreDirMissing(root));
-        };
-        if !meta.is_dir() {
-            return Err(PortReadError::StorePathNotDirectory(root));
-        }
-        let paths = FsStorePaths::of(&root);
+        let paths = existing_fs_store(dir)?;
         let log = FsEventLog::open_read_only(&paths.runs)?;
         Ok(Self { paths, log })
     }

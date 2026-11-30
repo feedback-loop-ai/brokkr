@@ -263,6 +263,9 @@ pub enum QueueRefusal {
          returned or held"
     )]
     InFlight(EntryId),
+    /// A port claim whose worker names nobody (decision 0130 ruling 2).
+    #[error("a queue claim needs a worker name; none was given")]
+    BlankWorker,
     /// A claim of an entry re-pinned or latched since the pass that
     /// admitted it read it (decision 0095 ruling 7).
     #[error(

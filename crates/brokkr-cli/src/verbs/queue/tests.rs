@@ -17,7 +17,7 @@ use crate::{failure_line, report, Cli, Cmd};
 /// test's whole body, with `XDG_CONFIG_HOME` at a directory the test owns
 /// and that holds no host configuration, so the verb reads neither the
 /// ambient `HOME` nor a value another test is writing.
-fn own_host() -> (EnvGuard, tempfile::TempDir) {
+pub(super) fn own_host() -> (EnvGuard, tempfile::TempDir) {
     let mut env = EnvGuard::lock();
     let config = tempfile::tempdir().unwrap();
     env.set("XDG_CONFIG_HOME", config.path());
@@ -35,7 +35,7 @@ fn completed() -> ExitCode {
 
 /// A temporary workspace a run's state has a place in, a recipe library
 /// keeping its `.forge/` layout (decision 0083), and its journal.
-fn library(dir: &tempfile::TempDir) -> (&Path, std::path::PathBuf) {
+pub(super) fn library(dir: &tempfile::TempDir) -> (&Path, std::path::PathBuf) {
     crate::folder::folder_tests::plant_library(dir.path());
     (dir.path(), dir.path().join("forge.db"))
 }

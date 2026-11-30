@@ -33,6 +33,7 @@ mod cooldown;
 mod driven;
 mod entry;
 mod holder;
+mod port_claim;
 mod refusal;
 pub(crate) mod storage;
 
@@ -52,6 +53,7 @@ pub use cooldown::{
 use entry::UnknownWord;
 use entry::{read_word, Standing};
 pub use entry::{EntryState, Latch, NewEntry, NotAWait, QueueCommand, WaitOn};
+pub(crate) use port_claim::claim_next_at;
 pub use refusal::{
     CooldownDuplicate, CooldownRoundMismatch, QueueRefusal, UnsettledHold, UnwrittenHold,
     UnwrittenRow,
@@ -193,6 +195,16 @@ fn standing(tx: &Transaction<'_>, entry: EntryId) -> Result<EntryState, StoreErr
         .optional()?;
     let (standing, run, merged) = row.ok_or(QueueRefusal::UnknownEntry(entry))?;
     Ok(EntryState::of(standing, run, merged))
+}
+
+/// The first entry standing launching with no run linked, if any: the one
+/// start a journal's claim leaves in flight (decision 0095 ruling 7).
+fn launching_unlinked(tx: &Transaction<'_>) -> Result<Option<EntryId>, StoreError> {
+    let sql = "SELECT entry_id FROM queue_entries WHERE state = ?1 AND run_id IS NULL
+         ORDER BY entry_id LIMIT 1";
+    let word = Standing::Launching.word();
+    let found = tx.query_row(sql, [word], |row| row.get(0)).optional()?;
+    Ok(found.map(EntryId))
 }
 
 /// Does the table hold a row with this key?

@@ -18,7 +18,10 @@ pub(crate) use orders::{
 };
 mod queue;
 pub(crate) use member_retry::MemberRetryArgs;
-pub(crate) use queue::{QueueAddArgs, QueueCmd, QueueEntryArgs, QueueJudgeArgs, QueueListArgs};
+pub(crate) use queue::{
+    QueueAddArgs, QueueCmd, QueueCooldownsArgs, QueueEntryArgs, QueueJudgeArgs, QueueListArgs,
+    QueueShowArgs,
+};
 mod moved;
 #[cfg(test)]
 pub(crate) use moved::old_spellings;

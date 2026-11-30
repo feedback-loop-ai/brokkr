@@ -32,7 +32,7 @@ use crate::{
 use super::{
     checked_seq, divergent, manifest_meta, parse_clock, read_verified_log, started_feature,
     started_feature_of, validate_append_batch, validate_import_stream, validate_manifest,
-    CoordinationStore, EventLog, ProjectionStore, VerifiedRun,
+    ClaimOutcome, ClaimRequest, CoordinationStore, EventLog, Judge, ProjectionStore, VerifiedRun,
 };
 
 /// Thin co-located adapter exposing a SQLite [`Store`] through the
@@ -526,5 +526,15 @@ impl CoordinationStore for SqlitePorts<'_> {
     fn active_cooldowns(&self, now: &str) -> Result<Vec<Cooldown>, StoreError> {
         let parsed = parse_clock(now)?;
         self.0.cooldowns_in_force(parsed)
+    }
+
+    fn claim_next(
+        &self,
+        ask: &ClaimRequest<'_>,
+        judge: Judge<'_>,
+    ) -> Result<ClaimOutcome, StoreError> {
+        patiently("queue_claim", self.0.patience, &self.0.path, || {
+            queue::claim_next_at(&self.0.conn, ask, &mut *judge)
+        })
     }
 }

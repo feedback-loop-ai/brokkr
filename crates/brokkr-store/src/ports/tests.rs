@@ -15,11 +15,14 @@ use tempfile::tempdir;
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-use crate::ports::{CoordinationStore, EventLog, Journal, NewEvent, ProjectionStore, SqlitePorts};
+use crate::ports::{
+    screen, validate_claim_request, Awaited, ClaimOutcome, ClaimRequest, CoordinationStore,
+    EventLog, Journal, Judge, NewEvent, Pending, ProjectionStore, SqlitePorts,
+};
 use crate::test_support::every_run_reads_as_its_fold;
 use crate::{
     Cooldown, CooldownAppend, Cooling, EntryId, EntryState, ImportError, NewEntry, QueueEntry,
-    Store, StoreError, VerifyError, RUN_ID_MAX,
+    Store, StoreError, VerifyError, Wait, RUN_ID_MAX,
 };
 
 // ---------------------------------------------------------------------------
@@ -253,6 +256,18 @@ impl MemCoordinationStore {
     fn add_cooldown(&self, cooldown: Cooldown) {
         self.cooldowns.borrow_mut().push(cooldown);
     }
+
+    fn awaiting(&self, waits: &[Wait]) -> Vec<Awaited> {
+        let entries = self.entries.borrow();
+        let state_of = |id: EntryId| entries.iter().find(|entry| entry.id == id);
+        waits
+            .iter()
+            .map(|&wait| Awaited {
+                wait,
+                state: state_of(wait.entry).map_or(EntryState::Dropped, |e| e.state.clone()),
+            })
+            .collect()
+    }
 }
 
 impl CoordinationStore for MemCoordinationStore {
@@ -298,6 +313,36 @@ impl CoordinationStore for MemCoordinationStore {
             .filter(|cooldown| cooldown.until_at > instant)
             .cloned()
             .collect())
+    }
+
+    fn claim_next(
+        &self,
+        ask: &ClaimRequest<'_>,
+        judge: Judge<'_>,
+    ) -> Result<ClaimOutcome, StoreError> {
+        let at = validate_claim_request(ask)?;
+        let cooling = self.active_cooldowns(ask.now)?;
+        let queued: Vec<Pending> = self
+            .entries
+            .borrow()
+            .iter()
+            .filter(|entry| entry.state == EntryState::Queued)
+            .map(|entry| Pending {
+                id: entry.id,
+                priority: entry.priority,
+                payload: entry.payload.clone(),
+                added_at: entry.added_at.clone(),
+                waits: self.awaiting(&entry.waits),
+            })
+            .collect();
+        assert!(cooling.iter().all(|cooldown| cooldown.until_at > at));
+        let mut feed = queued.into_iter();
+        screen(|_| Ok(feed.next()), &cooling, judge)?.into_outcome(|pending| {
+            let mut entries = self.entries.borrow_mut();
+            let held = entries.iter_mut().find(|entry| entry.id == pending.id);
+            held.expect("a claimed entry is queued").state = EntryState::Launching;
+            Ok(pending.claimed(ask))
+        })
     }
 }
 
@@ -1289,6 +1334,7 @@ fn assert_invalid_standalone_path(bad: &std::path::Path) {
     ));
 }
 
+mod claim_next;
 mod coverage_edges;
 mod invariants;
 mod split;

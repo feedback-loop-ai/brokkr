@@ -682,7 +682,7 @@ fn wire_refuses_nul_cstrs_length_overflow_and_bad_row_descriptions() {
         Err(PgError::Protocol(_))
     ));
     assert_eq!(checked_wire_len(10, 4).unwrap(), 14);
-    assert_eq!(PgError::EmptyWorkerId.sqlstate(), None);
+    assert_eq!(PgError::ConnectionClosed.sqlstate(), None);
 
     // Malformed RowDescription / DataRow mismatch cases.
     let mut bad_fmt = row_description_payload(1);
@@ -887,8 +887,8 @@ fn wire_transaction_tracks_tx_status_begin_self_rollback_and_unwind_poison() {
     ] {
         let (mut c_rbb, h_rb_bad) = spawn_tx_single_reply(true, tag, status);
         assert!(matches!(
-            c_rbb.in_transaction(|_| Err::<(), PgError>(PgError::EmptyWorkerId), |e| e),
-            Err(PgError::EmptyWorkerId)
+            c_rbb.in_transaction(|_| Err::<(), PgError>(PgError::InvalidUrl("test")), |e| e),
+            Err(PgError::InvalidUrl("test"))
         ));
         assert!(matches!(
             c_rbb.query("SELECT 1", &[]),
@@ -1034,7 +1034,7 @@ fn wire_transaction_compromise_overrides_callback_error_while_preserving_ordinar
         .in_transaction(
             |tx| {
                 tx.query("SELECT 1", &[])?;
-                Err::<(), PgError>(PgError::EmptyWorkerId)
+                Err::<(), PgError>(PgError::InvalidUrl("test"))
             },
             |e| e,
         )
@@ -1358,7 +1358,7 @@ fn wire_tx_rejects_active_status_after_error_and_preserves_compromise_on_close()
             |tx| {
                 tx.query("COMMIT", &[])?;
                 assert!(matches!(tx.query("SELECT 1", &[]), Err(PgError::Io(_))));
-                Err::<(), PgError>(PgError::EmptyWorkerId)
+                Err::<(), PgError>(PgError::InvalidUrl("test"))
             },
             |e| e,
         )

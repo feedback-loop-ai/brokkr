@@ -7,7 +7,10 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 
 use brokkr_core::envelope::{EventEnvelope, EventType};
-use brokkr_store::ports::NewEvent;
+use brokkr_store::ports::{
+    ClaimCandidate, ClaimOutcome, ClaimRequest, CoordinationStore, Judgement, NewEvent,
+};
+use brokkr_store::{Generation, StoreError};
 use serde_json::{json, Value};
 
 pub(crate) mod schema_sql;
@@ -42,6 +45,22 @@ pub fn sealed_env(
         ts,
     }
     .seal(run_id, seq, format!("ev-{run_id}-{seq}"), prev)
+}
+
+/// Claim the first pending entry as `worker` under lease generation 1,
+/// the judge admitting whatever it is offered: the claim of a test that
+/// is not about admission.
+pub fn claim_admitting(
+    store: &dyn CoordinationStore,
+    worker: &str,
+    now: &str,
+) -> Result<ClaimOutcome, StoreError> {
+    let ask = ClaimRequest {
+        worker,
+        generation: Generation(1),
+        now,
+    };
+    store.claim_next(&ask, &mut |_: &ClaimCandidate<'_>| Judgement::Admit)
 }
 
 pub type QueueRow = (

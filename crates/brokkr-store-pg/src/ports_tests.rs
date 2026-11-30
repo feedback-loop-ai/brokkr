@@ -6,12 +6,14 @@
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::{ChainError, EventEnvelope, EventType};
 use brokkr_store::ports::{
-    CoordinationStore, EventLog, Journal, NewEvent, ProjectionStore, RunMetadata,
+    ClaimOutcome, CoordinationStore, EventLog, Journal, NewEvent, ProjectionStore, RunMetadata,
 };
 use brokkr_store::StoreError;
 use serde_json::{json, Value};
 
-use crate::test_support::{sample_manifest, sealed_env, MockPgServer, MockSearchPath};
+use crate::test_support::{
+    claim_admitting, sample_manifest, sealed_env, MockPgServer, MockSearchPath,
+};
 use crate::{PgCoordinationStore, PgError, PgEventLog, PgProjectionStore, PgStore};
 
 #[test]
@@ -1788,9 +1790,8 @@ fn mock_pg_server_wait_claims_and_eof_close() {
             "2026-11-28T10:00:00Z",
         )
         .unwrap();
-    let _ = store
-        .claim_next_entry("w-parent", "2026-11-28T10:00:01Z")
-        .unwrap();
+    let parent = claim_admitting(&store, "w-parent", "2026-11-28T10:00:01Z").unwrap();
+    assert!(matches!(parent, ClaimOutcome::Claimed(ref c) if c.id == wait_parent));
     let waits = [brokkr_store::Wait {
         entry: wait_parent,
         on: brokkr_store::WaitOn::Completed,
@@ -1805,10 +1806,11 @@ fn mock_pg_server_wait_claims_and_eof_close() {
             "2026-11-28T10:00:02Z",
         )
         .unwrap();
-    let claimed = store
-        .claim_next_entry("w-child", "2026-11-28T10:00:03Z")
-        .unwrap()
-        .unwrap();
+    let ClaimOutcome::Claimed(claimed) =
+        claim_admitting(&store, "w-child", "2026-11-28T10:00:03Z").unwrap()
+    else {
+        panic!("the child is pending and the judge admits it");
+    };
     assert_eq!(claimed.waits.len(), 1);
 
     {

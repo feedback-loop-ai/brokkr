@@ -18,12 +18,13 @@ use brokkr_core::envelope::EventEnvelope;
 #[cfg(test)]
 use brokkr_store::ports::StoredProjectionRun;
 use brokkr_store::ports::{
-    read_verified_log, CoordinationStore, EventLog, ProjectionParity, ProjectionStore, RunMetadata,
-    VerifiedRun,
+    read_verified_log, ClaimOutcome, ClaimRequest, CoordinationStore, EventLog, Judge,
+    ProjectionParity, ProjectionStore, RunMetadata, VerifiedRun,
 };
 use brokkr_store::{Cooldown, EntryId, NewEntry, QueueEntry, StoreError};
 use serde_json::Value;
 
+mod claim;
 mod config;
 mod coordination;
 mod error;
@@ -35,6 +36,8 @@ mod scram;
 mod wire;
 mod wire_codec;
 
+#[cfg(test)]
+mod claim_tests;
 #[cfg(test)]
 mod coord_tests;
 #[cfg(test)]
@@ -48,7 +51,6 @@ pub mod test_support;
 mod wire_tests;
 
 pub use config::{PgConfig, DEFAULT_CONNECT_TIMEOUT, DEFAULT_IO_TIMEOUT, DEFAULT_PORT};
-pub use coordination::ClaimedEntry;
 pub use error::PgError;
 pub use migrate::{PgMigrationRun, PgMigrationView};
 pub use wire::{PgClient, PgRow, QueryResult};
@@ -172,16 +174,6 @@ macro_rules! impl_pg_projection_store {
 macro_rules! impl_pg_coordination_inherent {
     ($ty:ty, $field:ident) => {
         impl $ty {
-            /// Atomically claim the next pending queue entry in dispatch order using
-            /// `SELECT ... FOR UPDATE SKIP LOCKED LIMIT 1`.
-            pub fn claim_next_entry(
-                &self,
-                worker_id: &str,
-                now: &str,
-            ) -> Result<Option<ClaimedEntry>, StoreError> {
-                coordination::claim_next_entry(&mut lock_client(&self.$field), worker_id, now)
-            }
-
             /// Derive and idempotently persist provider cooldowns from committed
             /// `envelopes` belonging to `run_id`, returning newly inserted row count.
             pub fn apply_cooldowns(
@@ -215,6 +207,14 @@ macro_rules! impl_pg_coordination_store {
 
             fn active_cooldowns(&self, now: &str) -> Result<Vec<Cooldown>, StoreError> {
                 coordination::active_cooldowns(&mut lock_client(&self.$field), now)
+            }
+
+            fn claim_next(
+                &self,
+                ask: &ClaimRequest<'_>,
+                judge: Judge<'_>,
+            ) -> Result<ClaimOutcome, StoreError> {
+                claim::claim_next(&mut lock_client(&self.$field), ask, judge)
             }
         }
     };

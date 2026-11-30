@@ -33,17 +33,6 @@ const LIST_QUEUE_SQL: &str = "SELECT id, status, priority, payload, added_at, ru
               priority DESC, id ASC";
 const LIST_ALL_WAITS_SQL: &str =
     "SELECT entry_id, awaits, condition FROM brokkr_queue_waits ORDER BY entry_id ASC, awaits ASC";
-const LIST_ENTRY_WAITS_SQL: &str =
-    "SELECT awaits, condition FROM brokkr_queue_waits WHERE entry_id = $1::bigint ORDER BY awaits ASC";
-const CLAIM_NEXT_SQL: &str = "SELECT id, payload, priority, added_at
-     FROM brokkr_queue_entries
-     WHERE status = 'pending'
-     ORDER BY priority DESC, id ASC
-     FOR UPDATE SKIP LOCKED
-     LIMIT 1";
-const MARK_CLAIMED_SQL: &str = "UPDATE brokkr_queue_entries
-     SET status = 'launching', claimed_by = $2, claimed_at = $3
-     WHERE id = $1::bigint";
 const SELECT_ACTIVE_COOLDOWNS_SQL: &str =
     "SELECT seq, site, provider, route, until_at, reason, retry_after_seconds, rounds, recorded_at
      FROM brokkr_provider_cooldowns
@@ -58,18 +47,6 @@ const SELECT_COOLDOWN_CONFLICT_SQL: &str =
     "SELECT provider, route, until_at, reason, retry_after_seconds, recorded_at
      FROM brokkr_provider_cooldowns
      WHERE run_id = $1 AND event_seq = $2::bigint AND site = $3 AND rounds = $4::bigint";
-
-/// A queue entry atomically claimed by a worker via `FOR UPDATE SKIP LOCKED`.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ClaimedEntry {
-    pub id: EntryId,
-    pub payload: String,
-    pub priority: i64,
-    pub worker_id: String,
-    pub claimed_at: String,
-    pub added_at: String,
-    pub waits: Vec<Wait>,
-}
 
 struct CooldownRow<'a> {
     run_id: &'a str,
@@ -161,69 +138,17 @@ pub(crate) fn list_queue(client: &mut PgClient) -> Result<Vec<QueueEntry>, Store
     )
 }
 
-pub(crate) fn claim_next_entry(
-    client: &mut PgClient,
-    worker_id: &str,
-    now: &str,
-) -> Result<Option<ClaimedEntry>, StoreError> {
-    if worker_id.trim().is_empty() {
-        return Err(PgError::EmptyWorkerId.into_store_error());
-    }
-    let _ = parse_clock(now)?;
-    client.in_transaction(
-        |tx| {
-            let res = tx
-                .query(CLAIM_NEXT_SQL, &[])
-                .map_err(PgError::into_store_error)?;
-            let Some(row) = res.rows.first() else {
-                return Ok(None);
-            };
-            let id = row.get_i64(0).map_err(PgError::into_store_error)?;
-            let payload = decode_pg_text(row.get_str(1).map_err(PgError::into_store_error)?)
-                .map_err(PgError::into_store_error)?;
-            let priority = row.get_i64(2).map_err(PgError::into_store_error)?;
-            let added_at = row
-                .get_str(3)
-                .map_err(PgError::into_store_error)?
-                .to_string();
-            let id_str = id.to_string();
-            let encoded_worker = encode_pg_text(worker_id);
-            tx.query(
-                MARK_CLAIMED_SQL,
-                &[Some(&id_str), Some(encoded_worker.as_ref()), Some(now)],
-            )
-            .map_err(PgError::into_store_error)?;
-            let waits_res = tx
-                .query(LIST_ENTRY_WAITS_SQL, &[Some(&id_str)])
-                .map_err(PgError::into_store_error)?;
-            let mut waits = Vec::with_capacity(waits_res.rows.len());
-            for wrow in &waits_res.rows {
-                let awaits = EntryId(wrow.get_i64(0).map_err(PgError::into_store_error)?);
-                let cond = parse_wait_on(wrow.get_str(1).map_err(PgError::into_store_error)?)?;
-                waits.push(Wait {
-                    entry: awaits,
-                    on: cond,
-                });
-            }
-            Ok(Some(ClaimedEntry {
-                id: EntryId(id),
-                payload,
-                priority,
-                worker_id: worker_id.to_string(),
-                claimed_at: now.to_string(),
-                added_at,
-                waits,
-            }))
-        },
-        PgError::into_store_error,
-    )
-}
-
 pub(crate) fn active_cooldowns(
     client: &mut PgClient,
     now: &str,
 ) -> Result<Vec<Cooldown>, StoreError> {
-    let parsed = parse_clock(now)?.unix_timestamp().to_string();
+    cooldowns_at(client, parse_clock(now)?.unix_timestamp())
+}
+
+/// The provider cool-downs still in force at Unix second `at`, read on
+/// `client` — inside its transaction when it has one.
+pub(crate) fn cooldowns_at(client: &mut PgClient, at: i64) -> Result<Vec<Cooldown>, StoreError> {
+    let parsed = at.to_string();
     let res = client
         .query(SELECT_ACTIVE_COOLDOWNS_SQL, &[Some(&parsed)])
         .map_err(PgError::into_store_error)?;
@@ -426,7 +351,7 @@ fn validate_wait_list(waits: &[Wait]) -> Result<(), StoreError> {
     Ok(())
 }
 
-fn parse_wait_on(word: &str) -> Result<WaitOn, StoreError> {
+pub(crate) fn parse_wait_on(word: &str) -> Result<WaitOn, StoreError> {
     WaitOn::ALL
         .into_iter()
         .find(|known| known.word() == word)
@@ -492,7 +417,7 @@ fn decode_cooldown_row(row: &PgRow) -> Result<Cooldown, StoreError> {
     })
 }
 
-fn decode_entry_state(
+pub(crate) fn decode_entry_state(
     status: &str,
     run_id: Option<&str>,
     pos: &mut u32,
@@ -506,6 +431,7 @@ fn decode_entry_state(
             *pos += 1;
             Ok((EntryState::Held, Some(*pos)))
         }
+        "dropped" => Ok((EntryState::Dropped, None)),
         "launching" => {
             *pos += 1;
             Ok((EntryState::Launching, Some(*pos)))

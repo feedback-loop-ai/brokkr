@@ -38,6 +38,8 @@ use crate::{
     ImportError, NewEntry, QueueEntry, SeatRecordVersion, StoreError, VerifyError, BUSY_TIMEOUT,
 };
 
+mod by_ref;
+mod claim_next;
 mod fs_log;
 #[cfg(unix)]
 mod fs_openat;
@@ -48,6 +50,10 @@ mod sqlite_coordination;
 mod sqlite_projection;
 mod sqlite_schema;
 
+pub use claim_next::{
+    screen, validate_claim_request, After, Awaited, ClaimCandidate, ClaimOutcome, ClaimRequest,
+    Claimed, Judge, Judgement, Pending, Screened,
+};
 pub use fs_log::FsEventLog;
 pub use journal::{Journal, NewEvent};
 #[doc(hidden)]
@@ -694,83 +700,26 @@ pub trait CoordinationStore {
     /// Return all provider cooldowns still in force at the RFC 3339 instant
     /// `now`.
     fn active_cooldowns(&self, now: &str) -> Result<Vec<Cooldown>, StoreError>;
-}
 
-impl<T: EventLog + ?Sized> EventLog for &T {
-    fn create_run(&self, run_id: &str, manifest: &Value) -> Result<(), StoreError> {
-        (**self).create_run(run_id, manifest)
-    }
-
-    fn append_envelopes(
+    /// Claim the first pending entry, in dispatch order, that `judge`
+    /// admits, inside one transaction (decision 0130 rulings 1 and 2).
+    ///
+    /// Each pending entry is offered to `judge` with the facts read in
+    /// that transaction, and only an admitted entry is claimed: it stands
+    /// `launching` under `ask.worker` and `ask.generation`. A blank worker
+    /// is refused with [`crate::QueueRefusal::BlankWorker`] and a malformed
+    /// instant with [`StoreError::Clock`], both before any write. A
+    /// SQLite journal also refuses a claim whose generation is not its
+    /// latest holder ([`crate::QueueRefusal::Superseded`]) and, while one
+    /// entry stands launching, any other claim
+    /// ([`crate::QueueRefusal::InFlight`]). A PostgreSQL store lets many
+    /// workers claim at once and refuses only a second claim by the same
+    /// lease, skipping rows another worker's claim has locked.
+    fn claim_next(
         &self,
-        run_id: &str,
-        expected_head: (u64, &str),
-        envelopes: &[EventEnvelope],
-    ) -> Result<(), StoreError> {
-        (**self).append_envelopes(run_id, expected_head, envelopes)
-    }
-
-    fn import_run_stream(
-        &self,
-        run_id: &str,
-        manifest: &Value,
-        envelopes: &[EventEnvelope],
-    ) -> Result<(), StoreError> {
-        (**self).import_run_stream(run_id, manifest, envelopes)
-    }
-
-    fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
-        (**self).head(run_id)
-    }
-
-    fn read_stream(&self, run_id: &str, from_seq: u64) -> Result<Vec<EventEnvelope>, StoreError> {
-        (**self).read_stream(run_id, from_seq)
-    }
-
-    fn manifest(&self, run_id: &str) -> Result<Value, StoreError> {
-        (**self).manifest(run_id)
-    }
-
-    fn run_metadata(&self, run_id: &str) -> Result<Option<RunMetadata>, StoreError> {
-        (**self).run_metadata(run_id)
-    }
-
-    fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
-        (**self).list_run_ids()
-    }
-}
-
-impl<T: ProjectionStore + ?Sized> ProjectionStore for &T {
-    fn apply_envelopes(
-        &self,
-        run_id: &str,
-        manifest: Option<&Value>,
-        envelopes: &[EventEnvelope],
-    ) -> Result<(), StoreError> {
-        (**self).apply_envelopes(run_id, manifest, envelopes)
-    }
-
-    fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError> {
-        (**self).list_runs()
-    }
-
-    fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
-        (**self).rebuild_from(log)
-    }
-}
-
-impl<T: CoordinationStore + ?Sized> CoordinationStore for &T {
-    fn enqueue(&self, entry: &NewEntry<'_>, now: &str) -> Result<EntryId, StoreError> {
-        (**self).enqueue(entry, now)
-    }
-
-    fn list_queue(&self) -> Result<Vec<QueueEntry>, StoreError> {
-        (**self).list_queue()
-    }
-
-    fn active_cooldowns(&self, now: &str) -> Result<Vec<Cooldown>, StoreError> {
-        (**self).active_cooldowns(now)
-    }
+        ask: &ClaimRequest<'_>,
+        judge: Judge<'_>,
+    ) -> Result<ClaimOutcome, StoreError>;
 }
 
 #[cfg(test)]

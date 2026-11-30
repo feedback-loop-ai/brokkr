@@ -10,13 +10,17 @@ pub(crate) enum QueueCmd {
     /// entries of its priority. Nothing starts: the entry waits for the
     /// dispatcher.
     #[command(group(clap::ArgGroup::new("delivery").args(["bundle", "recipe"])))]
-    Add(QueueAddArgs),
+    Add(Box<QueueAddArgs>),
     /// The queue in order (priority, higher first, then place): each
     /// waiting entry's place, state, priority,
     /// waits, launch and admission (admissible, or why it waits or is
     /// held), then the entries that started a run, with it. `--json`
     /// emits the view model for scripts.
-    List(QueueListArgs),
+    List(QueueShowArgs),
+    /// The provider cool-downs in force now: each provider and route that
+    /// admission holds back, until when, and why. `--json` emits them for
+    /// scripts.
+    Cooldowns(QueueCooldownsArgs),
     /// Judge the queue as `list` shows it, and first latch on each waiting
     /// entry the realm drift found: from then on it is held until the
     /// operator re-pins, re-queues or drops it, whatever the map comes to.
@@ -70,6 +74,42 @@ pub(crate) struct QueueAddArgs {
     /// Why, journaled with the command.
     #[arg(long)]
     pub(crate) reason: String,
+    #[command(flatten)]
+    pub(crate) backend: QueueStoreArg,
+}
+
+/// The storage backend a queue verb that reads or writes the port reaches
+/// (decision 0130 ruling 4).
+#[derive(clap::Args)]
+#[group(skip)]
+pub(crate) struct QueueStoreArg {
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to
+    /// `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted.
+    #[arg(long, value_name = "TARGET", conflicts_with = "db")]
+    pub(crate) store: Option<String>,
+}
+
+/// `queue list` over the journal or a storage backend.
+#[derive(clap::Args)]
+#[group(skip)]
+pub(crate) struct QueueShowArgs {
+    #[command(flatten)]
+    pub(crate) list: QueueListArgs,
+    #[command(flatten)]
+    pub(crate) backend: QueueStoreArg,
+}
+
+/// `queue cooldowns` over the journal or a storage backend.
+#[derive(clap::Args)]
+#[group(skip)]
+pub(crate) struct QueueCooldownsArgs {
+    #[command(flatten)]
+    pub(crate) journal: JournalArgs,
+    #[command(flatten)]
+    pub(crate) backend: QueueStoreArg,
+    /// Emit the cool-downs verbatim — this is what scripts read.
+    #[arg(long)]
+    pub(crate) json: bool,
 }
 
 #[derive(clap::Args)]

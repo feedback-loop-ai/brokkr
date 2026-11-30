@@ -334,21 +334,43 @@ fn exec_coord_claims(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> 
             .collect();
         return Ok((rows, "SELECT".into()));
     }
-    if norm.starts_with("SELECT awaits, condition FROM brokkr_queue_waits") {
+    if norm.starts_with("SELECT w.awaits, w.condition, e.status, e.run_id") {
         let target = pi64(params, 0);
         let rows = db
             .queue_waits
             .iter()
             .filter(|((e, _), _)| *e == target)
-            .map(|((_, a), c)| vec![Some(a.to_string()), Some(c.clone())])
+            .map(|((_, a), c)| {
+                let awaited = &db.queue_entries[a];
+                vec![
+                    Some(a.to_string()),
+                    Some(c.clone()),
+                    Some(awaited.2.clone()),
+                    awaited.5.clone(),
+                ]
+            })
             .collect();
         return Ok((rows, "SELECT".into()));
     }
+    if norm.starts_with("SELECT id FROM brokkr_queue_entries WHERE status = 'launching'") {
+        let lease = pstr(params, 0);
+        let rows = db
+            .queue_entries
+            .iter()
+            .find(|(_, e)| e.2 == "launching" && e.5.is_none() && e.3.as_deref() == Some(lease))
+            .map(|(&id, _)| vec![vec![Some(id.to_string())]])
+            .unwrap_or_default();
+        return Ok((rows, "SELECT".into()));
+    }
     if norm.contains("FOR UPDATE SKIP LOCKED") {
+        let after = params[0]
+            .as_ref()
+            .map(|_| (pi64(params, 0), pi64(params, 1)));
         let rows = db
             .queue_entries
             .iter()
             .filter(|(id, e)| e.2 == "pending" && !db.locked_queue_ids.contains(id))
+            .filter(|(&id, e)| after.is_none_or(|(p, i)| e.1 < p || (e.1 == p && id > i)))
             .min_by_key(|(&id, e)| (std::cmp::Reverse(e.1), id))
             .map(|(&id, e)| (std::cmp::Reverse(e.1), id, e.clone()))
             .map(|(_, id, e)| {
