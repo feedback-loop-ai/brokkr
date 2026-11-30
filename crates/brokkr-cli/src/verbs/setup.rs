@@ -333,7 +333,7 @@ pub(super) fn resolve_secrets_target(
         });
     }
     // `resolve_secrets_store` returns `Ok(Flag)` unconditionally when `flag` is
-    // `Some` (proved by `resolve_secrets_store_here_with_flag_returns_flag_without_consulting_host`);
+    // `Some` (proved by `resolve_secrets_store_here_with_flag_returns_flag_for_file_dir_and_dangling_link`);
     // one call avoids an unreachable `?` on a `Some`-only arm while leaving
     // `layout.state_file` untouched when `--secrets-file` is passed.
     let workspace = match flag {
