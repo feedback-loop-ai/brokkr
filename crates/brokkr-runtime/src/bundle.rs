@@ -492,11 +492,12 @@ pub struct SiteFacts {
     /// of the site's command at dispatch, and the box expands its tokens.
     /// `None` at a site whose dialect carries no hands fragment.
     pub inline_hands: Option<Segment>,
-    /// Discovery notice for an INLINE built-in model driver (decision 0069);
-    /// agent sites carry theirs on each `Candidate`, witnessed via `pin_drivers`.
+    /// Inline built-in model driver notice (decision 0069), read only when no candidate serves the
+    /// site; agent sites carry theirs on each `Candidate`, witnessed through `pin_drivers`.
     pub inline_hands_notice: Option<HandsNotice>,
-    /// Decision 0065 slice two, U1f (SI2, MB1): MCP server set for an INLINE
-    /// site; agent candidates carry theirs in their own composition.
+    /// Decision 0065 slice two, U1f (SI2, MB1): inline site MCP server set from hands & driver
+    /// (dialect steps record `NoModelSurface`; `None` at agent, panel, sequence, select, or
+    /// unsupported sites; agent candidates carry theirs in their own composition).
     pub(crate) inline_mcp: Option<McpIntent>,
     /// Adapter-declared route credential for an INLINE site (R1, R2; names only).
     pub(crate) inline_route_credential: Option<crate::agents::RouteCredential>,
