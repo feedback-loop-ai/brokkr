@@ -59,6 +59,25 @@ fn jobs_of(steps: &[(String, String, workflow::Step)]) -> Vec<(&str, &str)> {
         .collect()
 }
 
+/// What the parsed job `id` of `file` carries that could skip its steps,
+/// let them fail, or hold them behind another job.
+fn job_holds(file: &str, id: &str) -> Vec<String> {
+    let parsed = workflow::Workflow::parse(&read(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+    let job = parsed.jobs.into_iter().find(|j| j.id == id);
+    let job = job.unwrap_or_else(|| panic!("{file} has no job {id}"));
+    let cond = job.if_raw.map(|_| job.if_cond.unwrap_or_default());
+    let needs = Some(job.needs).filter(|needs| !needs.is_empty());
+    [
+        cond.map(|cond| format!("skips its audit by if: {cond}")),
+        job.continue_on_error
+            .map(|_| "lets its audit fail".to_string()),
+        needs.map(|needs| format!("waits on {needs:?} before its audit")),
+    ]
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
 /// Bubblewrap decides every boxed verdict, so it is built from one place,
 /// and only from a tarball whose digest matched before it was unpacked.
 /// The parsed workflows' setup steps are counted, and none is skipped.
@@ -168,7 +187,8 @@ runs:\n"
 /// digest; the one plain audit step in each workflow follows it in its job,
 /// which the pin scan holds as [`super::Unpinned::CargoAuditMissing`], and
 /// no workflow runs `rustsec/audit-check` (#1113). The parsed audit steps
-/// are counted, and none may be skipped or let fail.
+/// are counted, and none may be skipped or let fail; nor may its job be
+/// skipped, let fail, or wait on another job.
 #[test]
 fn cargo_audit_is_installed_once_from_a_release_verified_by_digest() {
     let audit = |s: &workflow::Step| {
@@ -181,6 +201,8 @@ fn cargo_audit_is_installed_once_from_a_release_verified_by_digest() {
             step.continue_on_error, None,
             "{file}'s {job} lets its audit fail"
         );
+        let holds = job_holds(file, job);
+        assert!(holds.is_empty(), "{file}'s {job} {}", holds.join(", "));
     }
     let check = |s: &workflow::Step| {
         let uses = s.uses.as_deref().unwrap_or_default().to_ascii_lowercase();
