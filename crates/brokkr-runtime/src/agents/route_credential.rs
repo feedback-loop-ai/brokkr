@@ -29,3 +29,31 @@ pub(crate) fn for_adapter(adapter: &Adapter, concrete_model: &str) -> Option<Rou
         kind: AdapterKind::parse(harness),
     })
 }
+
+#[cfg(test)]
+impl super::Candidate {
+    /// Minimal `Candidate` stub for unit tests (shared so test modules do not
+    /// duplicate the full struct literal).
+    pub(crate) fn test_stub(
+        agent: &str,
+        provider: &str,
+        model: &str,
+        effort: Option<&str>,
+        argv: Vec<String>,
+    ) -> Self {
+        Self {
+            agent: agent.into(),
+            model: model.into(),
+            effort: effort.map(str::to_string),
+            provider: provider.into(),
+            argv,
+            hands_fragment: Vec::new(),
+            harness: super::HarnessHands::default(),
+            resume: Default::default(),
+            lowering: super::Lowering::Unavailable,
+            hands_notice: None,
+            route_overlay: None,
+            route_credential: None,
+        }
+    }
+}

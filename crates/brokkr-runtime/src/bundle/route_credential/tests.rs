@@ -118,20 +118,14 @@ fn default_credentials() -> Value {
 fn write_bundle(dir: &Path, work: Value) -> PathBuf {
     let bundle = dir.join("bundle");
     std::fs::create_dir_all(bundle.join("roles")).unwrap();
-    let policy = r#"{
-      "schema": "forge.phase-machine/v1",
-      "phases": ["work", "review", "done"],
-      "initial": "work",
-      "terminal": ["done"],
-      "shippable_from": ["review"],
-      "rules": [
-        {"id": "W-OK", "from": "work", "result": "built", "next": "review", "reason": "built"},
-        {"id": "W-PASS", "from": "work", "result": "pass", "next": "review", "reason": "pass"},
-        {"id": "W-FAIL", "from": "work", "result": "fail", "next": "work", "reason": "fail"},
-        {"id": "R-OK", "from": "review", "result": "clean", "next": "done", "reason": "clean"}
-      ]
-    }"#;
-    std::fs::write(bundle.join("policy.json"), policy).unwrap();
+    let mut policy: Value =
+        serde_json::from_str(crate::bundle::secret_binding_tests::POLICY).unwrap();
+    let rules = policy["rules"].as_array_mut().unwrap();
+    rules.push(json!({"id": "W-PASS", "from": "work", "result": "pass", "next": "review", "reason": "pass"}));
+    rules.push(
+        json!({"id": "W-FAIL", "from": "work", "result": "fail", "next": "work", "reason": "fail"}),
+    );
+    std::fs::write(bundle.join("policy.json"), policy.to_string()).unwrap();
     std::fs::write(bundle.join("roles/role.md"), "# role\n").unwrap();
     let config = json!({
         "name": "route-cred-proof",
@@ -157,6 +151,19 @@ fn compile(dir: &Path, work: Value, credentials: Value) -> Result<Bundle, Compil
     let (agents, adapters) = write_library(dir, credentials);
     let bundle = write_bundle(dir, work);
     Bundle::compile_with(&bundle, &agents, &adapters)
+}
+
+fn compile_default(work: Value) -> Result<Bundle, CompileError> {
+    let dir = tempfile::tempdir().unwrap();
+    compile(dir.path(), work, default_credentials())
+}
+
+fn inline_dsh_work(model: &str) -> Value {
+    json!({
+        "role": "roles/role.md",
+        "results": ["built"],
+        "driver": {"command": ["{brokkr}", "driver", "dsh", "--", "--model", model, "--effort", "high"]}
+    })
 }
 
 fn work_candidates(bundle: &Bundle) -> &[crate::agents::Candidate] {
@@ -211,25 +218,15 @@ fn dsh_prefixed_bare_unlisted_and_non_dsh_candidates_record_declared_credentials
     .unwrap();
     assert_eq!(work_candidates(&bundle)[0].route_credential, None);
 
-    // 4. Route with no credentials row -> None
-    let dir = tempfile::tempdir().unwrap();
-    let bundle = compile(
-        dir.path(),
-        json!({"agent": "unlisted-worker", "results": ["built"]}),
-        default_credentials(),
-    )
-    .unwrap();
-    assert_eq!(work_candidates(&bundle)[0].route_credential, None);
-
-    // 5. Non-dsh candidate -> None
-    let dir = tempfile::tempdir().unwrap();
-    let bundle = compile(
-        dir.path(),
-        json!({"agent": "claude-worker", "results": ["built"]}),
-        default_credentials(),
-    )
-    .unwrap();
-    assert_eq!(work_candidates(&bundle)[0].route_credential, None);
+    // 4. Route with no credentials row -> None; 5. Non-dsh candidate -> None
+    for agent in ["unlisted-worker", "claude-worker"] {
+        let bundle = compile_default(json!({"agent": agent, "results": ["built"]})).unwrap();
+        assert_eq!(
+            work_candidates(&bundle)[0].route_credential,
+            None,
+            "{agent}"
+        );
+    }
 }
 
 #[test]
@@ -294,13 +291,7 @@ fn fallback_chain_and_panel_record_each_candidates_own_route_credential() {
 
 #[test]
 fn hands_and_uncontracted_route_credentials_compile_while_seat_secrets_still_refuse() {
-    let dir = tempfile::tempdir().unwrap();
-    let bundle = compile(
-        dir.path(),
-        json!({"agent": "dash-hands", "results": ["built"]}),
-        default_credentials(),
-    )
-    .unwrap();
+    let bundle = compile_default(json!({"agent": "dash-hands", "results": ["built"]})).unwrap();
     assert!(bundle.seats["work"].secrets.is_empty());
     assert_eq!(
         work_candidates(&bundle)[0]
@@ -310,11 +301,8 @@ fn hands_and_uncontracted_route_credentials_compile_while_seat_secrets_still_ref
         Some("DASHSCOPE_API_KEY")
     );
 
-    let dir = tempfile::tempdir().unwrap();
-    let err = compile(
-        dir.path(),
+    let err = compile_default(
         json!({"agent": "spark-hands", "results": ["built"], "secrets": ["SPARK_API_KEY"]}),
-        default_credentials(),
     )
     .unwrap_err();
     assert!(
@@ -322,11 +310,8 @@ fn hands_and_uncontracted_route_credentials_compile_while_seat_secrets_still_ref
         "expected 0043 refusal, got: {err}"
     );
 
-    let dir = tempfile::tempdir().unwrap();
-    let err = compile(
-        dir.path(),
+    let err = compile_default(
         json!({"agent": "dash-worker", "results": ["built"], "secrets": ["DASHSCOPE_API_KEY"]}),
-        default_credentials(),
     )
     .unwrap_err();
     assert!(
@@ -337,17 +322,7 @@ fn hands_and_uncontracted_route_credentials_compile_while_seat_secrets_still_ref
 
 #[test]
 fn inline_dsh_site_records_route_credential_on_site_facts_and_handles_absent_cases() {
-    let dir = tempfile::tempdir().unwrap();
-    let bundle = compile(
-        dir.path(),
-        json!({
-            "role": "roles/role.md",
-            "results": ["built"],
-            "driver": {"command": ["{brokkr}", "driver", "dsh", "--", "--model", "dashscope/qwen4-max", "--effort", "high"]}
-        }),
-        default_credentials(),
-    )
-    .unwrap();
+    let bundle = compile_default(inline_dsh_work("dashscope/qwen4-max")).unwrap();
     let inline = bundle.sites["work"]
         .inline_route_credential
         .as_ref()
@@ -362,11 +337,7 @@ fn inline_dsh_site_records_route_credential_on_site_facts_and_handles_absent_cas
     let dir = tempfile::tempdir().unwrap();
     let bundle = compile(
         dir.path(),
-        json!({
-            "role": "roles/role.md",
-            "results": ["built"],
-            "driver": {"command": ["{brokkr}", "driver", "dsh", "--", "--model", "unlisted/m", "--effort", "high"]}
-        }),
+        inline_dsh_work("unlisted/m"),
         default_credentials(),
     )
     .unwrap();
@@ -410,21 +381,9 @@ fn inline_dsh_site_records_route_credential_on_site_facts_and_handles_absent_cas
 #[test]
 fn bundle_route_credential_sites_reports_agent_hands_non_hands_and_inline_sites() {
     // Hands agent site
-    let dir = tempfile::tempdir().unwrap();
-    let bundle = compile(
-        dir.path(),
-        json!({"agent": "dash-hands", "results": ["built"]}),
-        default_credentials(),
-    )
-    .unwrap();
+    let bundle = compile_default(json!({"agent": "dash-hands", "results": ["built"]})).unwrap();
     // Fallback chain mixing Some and None candidates exercises both arms
-    let fb_dir = tempfile::tempdir().unwrap();
-    let fb = compile(
-        fb_dir.path(),
-        json!({"agent": "fallback-worker", "results": ["built"]}),
-        default_credentials(),
-    )
-    .unwrap();
+    let fb = compile_default(json!({"agent": "fallback-worker", "results": ["built"]})).unwrap();
     assert_eq!(
         fb.route_credential_sites(Some(Boundary::Namespace)).len(),
         2
@@ -442,17 +401,7 @@ fn bundle_route_credential_sites_reports_agent_hands_non_hands_and_inline_sites(
     );
 
     // Inline site without hands
-    let dir = tempfile::tempdir().unwrap();
-    let bundle = compile(
-        dir.path(),
-        json!({
-            "role": "roles/role.md",
-            "results": ["built"],
-            "driver": {"command": ["{brokkr}", "driver", "dsh", "--", "--model", "dashscope/qwen4-max", "--effort", "high"]}
-        }),
-        default_credentials(),
-    )
-    .unwrap();
+    let bundle = compile_default(inline_dsh_work("dashscope/qwen4-max")).unwrap();
     assert_eq!(
         bundle.route_credential_sites(Some(Boundary::Namespace)),
         vec![RouteCredentialSite {
@@ -472,12 +421,8 @@ fn bundle_route_credential_sites_follows_boundary_and_unproven_seal() {
     use brokkr_protocol::adapters::NotDeliveredReason;
 
     let dir = tempfile::tempdir().unwrap();
-    let hands_bundle = compile(
-        dir.path(),
-        json!({"agent": "dash-hands", "results": ["built"]}),
-        default_credentials(),
-    )
-    .unwrap();
+    let hands_bundle =
+        compile_default(json!({"agent": "dash-hands", "results": ["built"]})).unwrap();
     let check =
         |boundary: Option<Boundary>| hands_bundle.route_credential_sites(boundary)[0].delivery;
     assert_eq!(

@@ -18,20 +18,13 @@ fn event(event_type: EventType, payload: Value) -> EventEnvelope {
 }
 
 pub(super) fn candidate(agent: &str, model: &str) -> Candidate {
-    templated(Candidate {
-        agent: agent.into(),
-        model: model.into(),
-        effort: Some("high".into()),
-        provider: "provider".into(),
-        argv: vec!["driver".into(), "--model".into(), model.into()],
-        hands_fragment: Vec::new(),
-        harness: HarnessHands::default(),
-        resume: Default::default(),
-        lowering: Lowering::Unavailable,
-        hands_notice: None,
-        route_overlay: None,
-        route_credential: None,
-    })
+    templated(Candidate::test_stub(
+        agent,
+        "provider",
+        model,
+        Some("high"),
+        vec!["driver".into(), "--model".into(), model.into()],
+    ))
 }
 
 /// A `driver` single on `role.md` hiring `worker` on opus, its class

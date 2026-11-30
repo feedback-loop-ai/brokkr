@@ -1707,20 +1707,22 @@ fn measured_dump_0_2_2() -> String {
 /// directory and (for the session) the one `--patch` overlay, and prints
 /// `dump` for the composition probe.
 #[cfg(target_os = "linux")]
+/// Build a fake `dsh` executable under `root` sharing the `--version` and
+/// `--dump-config` detection preamble, followed by `body`.
+pub(in crate::adapters) fn dsh_shim_with(root: &std::path::Path, body: &str) -> std::path::PathBuf {
+    let script = format!(
+        "#!/bin/sh\ncase \"$1\" in\n  --version|-V|-v) printf '0.2.1-rc.2\\n'; exit 0 ;;\nesac\n\
+         probe=0\nfor a in \"$@\"; do\n  [ \"$a\" = --dump-config ] && probe=1\ndone\n{body}"
+    );
+    super::super::tests::executable(root, "dsh", &script)
+}
+
 fn probe_shim(
     root: &std::path::Path,
     dump: &std::path::Path,
     observe: &std::path::Path,
 ) -> std::path::PathBuf {
-    let script = r#"#!/bin/sh
-case "$1" in
-  --version|-V|-v) printf '0.2.1-rc.2\n'; exit 0 ;;
-esac
-probe=0
-for a in "$@"; do
-  [ "$a" = --dump-config ] && probe=1
-done
-{
+    let body = r#"{
   printf 'home=%s\n' "${DSH_HOME-<unset>}"
   printf 'cwd=%s\n' "$(pwd)"
   if [ "$probe" = 0 ]; then
@@ -1737,7 +1739,7 @@ exit 0
 "#
     .replace("DUMP", dump.to_str().unwrap())
     .replace("OBSERVE", observe.to_str().unwrap());
-    super::super::tests::executable(root, "dsh", &script)
+    dsh_shim_with(root, &body)
 }
 
 /// The sealed inputs for the boxed hands office, with `servers` as the
