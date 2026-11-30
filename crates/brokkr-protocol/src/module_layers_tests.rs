@@ -132,16 +132,116 @@ fn names_path(line: &str, module: &str) -> bool {
     })
 }
 
+/// Whether `c` can be part of an identifier.
+fn ident(c: char) -> bool {
+    c.is_alphanumeric() || c == '_'
+}
+
+/// `text` with every comment taken out and the strings and characters kept
+/// as they are: a `// ...` runs to the end of its line, a `/* ... */` may
+/// span lines and nest, and the newlines inside one stay, so a line keeps its
+/// number. A comment in a `use` statement is no path word, and a `;` or a
+/// module name in one ends or names nothing.
+fn strip_comments(text: &str) -> String {
+    let chars: Vec<char> = text.chars().collect();
+    let mut out = String::new();
+    let mut at = 0;
+    while at < chars.len() {
+        at = match (chars[at], chars.get(at + 1)) {
+            ('/', Some('/')) => chars[at..]
+                .iter()
+                .position(|c| *c == '\n')
+                .map_or(chars.len(), |end| at + end),
+            ('/', Some('*')) => block_comment(&chars, at, &mut out),
+            ('"', _) => copy_until(&chars, (at, 1), (&['"'], true), &mut out),
+            ('r', _) if raw_close(&chars, at).is_some() => {
+                let close = raw_close(&chars, at).unwrap_or_default();
+                copy_until(&chars, (at, close.len() + 1), (&close, false), &mut out)
+            }
+            ('\'', Some('\\')) => copy_until(&chars, (at, 3), (&['\''], false), &mut out),
+            ('\'', _) if chars.get(at + 2) == Some(&'\'') => {
+                out.extend(&chars[at..at + 3]);
+                at + 3
+            }
+            (c, _) => {
+                out.push(c);
+                at + 1
+            }
+        };
+    }
+    out
+}
+
+/// The text that closes a raw string opening at `at` (`r#"` closes with
+/// `"#`), or none where `at` does not open one.
+fn raw_close(chars: &[char], at: usize) -> Option<Vec<char>> {
+    if at > 0 && ident(chars[at - 1]) {
+        return None;
+    }
+    let hashes = chars[at + 1..].iter().take_while(|c| **c == '#').count();
+    (chars.get(at + 1 + hashes) == Some(&'"'))
+        .then(|| std::iter::once('"').chain(vec!['#'; hashes]).collect())
+}
+
+/// A block comment from `at`, closed with its own `*/` however many it
+/// nests; its newlines are kept and the rest is one space. Returns the
+/// index after it.
+fn block_comment(chars: &[char], at: usize, out: &mut String) -> usize {
+    let (mut depth, mut i) = (0, at);
+    while i < chars.len() {
+        match (chars[i], chars.get(i + 1)) {
+            ('/', Some('*')) => (depth, i) = (depth + 1, i + 2),
+            ('*', Some('/')) => {
+                depth -= 1;
+                i += 2;
+                if depth == 0 {
+                    break;
+                }
+            }
+            (c, _) => {
+                if c == '\n' {
+                    out.push(c);
+                }
+                i += 1;
+            }
+        }
+    }
+    out.push(' ');
+    i
+}
+
+/// Copy a literal that opens at `open.0` with `open.1` characters, up to and
+/// past the first `end.0`, taking the character after a `\` with it where
+/// `end.1`; returns the index after it.
+fn copy_until(
+    chars: &[char],
+    open: (usize, usize),
+    end: (&[char], bool),
+    out: &mut String,
+) -> usize {
+    let (close, escapes) = end;
+    let mut i = (open.0 + open.1).min(chars.len());
+    out.extend(&chars[open.0..i]);
+    while i < chars.len() {
+        if chars[i..].starts_with(close) {
+            out.extend(close);
+            return i + close.len();
+        }
+        let width = if escapes && chars[i] == '\\' { 2 } else { 1 };
+        out.extend(&chars[i..(i + width).min(chars.len())]);
+        i += width;
+    }
+    i
+}
+
 /// Every upper module `text` names on a non-comment line, as `(line
 /// number, module)`: a `use` statement by its first line, every other line
 /// by the path it spells.
 fn upward_uses(text: &str) -> Vec<(usize, &'static str)> {
+    let text = strip_comments(text);
     let mut found = BTreeSet::new();
     let mut statement: Option<(usize, String)> = None;
     for (index, line) in text.lines().enumerate() {
-        if line.trim_start().starts_with("//") {
-            continue;
-        }
         if statement.is_none() {
             if let Some(body) = use_body(line) {
                 statement = Some((index + 1, body.to_string()));
@@ -281,6 +381,62 @@ fn aliased_grouped_and_wrapped_imports_of_an_upper_module_are_found() {
         assert_eq!(modules(line), Vec::<&str>::new(), "line {line}");
     }
     assert_eq!(modules(16), ["adapters"]);
+}
+
+#[test]
+fn a_comment_inside_a_grouped_use_is_no_path_word_and_hides_no_path() {
+    let text = "use crate::{secret, // trailing; adapters is here\n\
+                    adapters as a};\n\
+                use crate::{secret, /* inline */ fake::run};\n\
+                use crate::{\n\
+                    secret, /* block\n\
+                    over /* nested */ lines; */ oneshot,\n\
+                };\n\
+                use crate::{secret, // adapters::x;\n\
+                    tree};\n\
+                /* crate::transcript::x */ let n = 1;\n\
+                let s = \"// not a comment\"; crate::dsh_sandbox::run();\n\
+                let q = \"\\\" // still a string\"; crate::fake::run();\n\
+                let r = r#\"a \"/*\" b\"#; crate::oneshot::run();\n\
+                let c = ['/', '\\'', '\"', '\\n']; crate::transcript::run();\n\
+                let l: &'static str = \"\"; crate::native_controls::run();\n";
+    assert_eq!(
+        upward_uses(text),
+        [
+            (1, "adapters"),
+            (3, "fake"),
+            (4, "oneshot"),
+            (11, "dsh_sandbox"),
+            (12, "fake"),
+            (13, "oneshot"),
+            (14, "transcript"),
+            (15, "native_controls"),
+        ]
+    );
+}
+
+#[test]
+fn comments_are_taken_out_and_strings_and_lines_are_kept() {
+    assert_eq!(strip_comments("a // b\nc"), "a \nc");
+    assert_eq!(strip_comments("a /* b\n c */ d"), "a \n  d");
+    assert_eq!(strip_comments("/* a /* b */ c */x"), " x");
+    assert_eq!(strip_comments("/* open"), " ");
+    assert_eq!(strip_comments("\"a // b\" // c"), "\"a // b\" ");
+    assert_eq!(
+        strip_comments("\"a \\\" /* b\" /* c */"),
+        "\"a \\\" /* b\"  "
+    );
+    assert_eq!(
+        strip_comments("r##\"a \"# /* b\"## /* c */"),
+        "r##\"a \"# /* b\"##  "
+    );
+    assert_eq!(strip_comments("br\"a\" // b"), "br\"a\" ");
+    assert_eq!(strip_comments("'/' /* c */ '\\'' x"), "'/'   '\\'' x");
+    assert_eq!(strip_comments("'a // b"), "'a ");
+    assert_eq!(strip_comments("\"open // b"), "\"open // b");
+    assert_eq!(strip_comments("r\"open // b"), "r\"open // b");
+    assert_eq!(strip_comments("'\\"), "'\\");
+    assert_eq!(strip_comments("var \"x\""), "var \"x\"");
 }
 
 #[test]

@@ -11,8 +11,16 @@
 //! Such a mount would put back what the mask hid, so the masks follow the
 //! binds they sit under, and an argv that breaks the rule is refused, never
 //! built.
+//!
+//! The rule reads targets as the words spell them, and a `..` cannot be
+//! read that way: bubblewrap resolves it in the box, through whatever
+//! symlinks lie on the way, so `/data/x/..` may be `/data` or somewhere
+//! else. A mount whose target has a `..` segment is therefore refused,
+//! wherever it stands and whether or not a mask is placed, rather than
+//! guessed at; a `.` segment and a doubled or trailing `/` change no path
+//! and are read through.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 
 use thiserror::Error;
 
@@ -55,17 +63,29 @@ impl Mount {
     }
 }
 
-/// A mask that a later mount would put back: the path the mask hides and
-/// the later mount's, which is that path or a directory above it.
+/// A mount list the ordering rule refuses, by what breaks it.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
-#[error(
-    "the mount at {shadowing} comes after the mask at {masked} and covers it, which would put \
-     back what the mask hides; a mask follows the binds it sits under"
-)]
-pub struct MountOrder {
-    masked: String,
-    shadowing: String,
+enum Refusal {
+    /// A mask that a later mount would put back: the path the mask hides
+    /// and the later mount's, which is that path or a directory above it.
+    #[error(
+        "the mount at {shadowing} comes after the mask at {masked} and covers it, which would \
+         put back what the mask hides; a mask follows the binds it sits under"
+    )]
+    Shadowed { masked: String, shadowing: String },
+    /// A mount whose target has a `..` segment, which the rule cannot place.
+    #[error(
+        "the mount at {0} spells a `..` segment, which the box resolves through its own \
+         symlinks, so the mounts it covers cannot be told; a mount target is spelled without it"
+    )]
+    ParentDir(String),
 }
+
+/// A mount list the builder refuses: a mask that a later mount would put
+/// back, or a mount target the rule cannot place.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error(transparent)]
+pub struct MountOrder(Refusal);
 
 /// One mount the builder placed, by its target and whether it hides what
 /// lies beneath it.
@@ -197,20 +217,30 @@ impl Bwrap {
         });
     }
 
-    /// The argv, once no mask is shadowed by a mount after it.
+    /// The argv, once no mount target spells a `..` and no mask is shadowed
+    /// by a mount after it.
     pub(crate) fn finish(self) -> Result<Vec<String>, MountOrder> {
         let held: Vec<&Placed> = self.placed.iter().filter(|mount| !mount.dropped).collect();
+        if let Some(mount) = held.iter().find(|mount| spells_parent(&mount.target)) {
+            let target = mount.target.to_string_lossy().into_owned();
+            return Err(MountOrder(Refusal::ParentDir(target)));
+        }
         let shadowed = held.iter().enumerate().find_map(|(at, mask)| {
             let shadowing = held[at + 1..]
                 .iter()
                 .find(|mount| mask.masks && mask.target.starts_with(&mount.target))?;
-            Some(MountOrder {
+            Some(MountOrder(Refusal::Shadowed {
                 masked: mask.target.to_string_lossy().into_owned(),
                 shadowing: shadowing.target.to_string_lossy().into_owned(),
-            })
+            }))
         });
         shadowed.map_or(Ok(self.argv), Err)
     }
+}
+
+/// Whether `target` has a `..` segment.
+fn spells_parent(target: &Path) -> bool {
+    target.components().any(|part| part == Component::ParentDir)
 }
 
 #[cfg(test)]

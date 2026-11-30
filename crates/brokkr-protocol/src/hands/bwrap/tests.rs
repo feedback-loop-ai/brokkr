@@ -106,10 +106,10 @@ fn a_mount_that_would_put_a_mask_back_is_refused_by_both_paths() {
             let refused = bwrap.finish().unwrap_err();
             assert_eq!(
                 refused,
-                MountOrder {
+                MountOrder(Refusal::Shadowed {
                     masked: "/git/config".into(),
                     shadowing: target.into(),
-                }
+                })
             );
         }
     }
@@ -161,10 +161,10 @@ fn a_null_mask_writes_the_words_of_a_read_only_bind_and_is_a_mask() {
     bwrap.bind_in_place(Mount::Bind, Path::new("/work"));
     assert_eq!(
         bwrap.finish().unwrap_err(),
-        MountOrder {
+        MountOrder(Refusal::Shadowed {
             masked: "/work/.env".into(),
             shadowing: "/work".into(),
-        }
+        })
     );
     // The same words as a plain bind are no mask: a bind over it is layering.
     plain.bind_in_place(Mount::Bind, Path::new("/work"));
@@ -179,10 +179,10 @@ fn an_overlay_is_a_mount_a_mask_must_not_sit_under() {
     shadowed.overlaid(Path::new("/work"), overlay.clone());
     assert_eq!(
         shadowed.finish().unwrap_err(),
-        MountOrder {
+        MountOrder(Refusal::Shadowed {
             masked: "/work/.env".into(),
             shadowing: "/work".into(),
-        }
+        })
     );
     let mut ordered = Bwrap::default();
     ordered.overlaid(Path::new("/work"), overlay.clone());
@@ -211,9 +211,87 @@ fn a_mount_a_rewrite_dropped_shadows_nothing() {
     left.replace(kept, &[]);
     assert_eq!(
         left.finish().unwrap_err(),
-        MountOrder {
+        MountOrder(Refusal::Shadowed {
             masked: "/data/app/.env".into(),
             shadowing: "/data".into(),
+        })
+    );
+}
+
+fn parent_dir(target: &str) -> MountOrder {
+    MountOrder(Refusal::ParentDir(target.into()))
+}
+
+/// `/data/x/..` is `/data` to a reader of the words and may be anywhere to
+/// the box, so a bind spelled so after a mask at `/data/app/.env` is
+/// refused, not taken for a mount beside it.
+#[test]
+fn a_bind_spelled_with_a_parent_segment_is_refused_after_a_mask() {
+    for mount in Mount::ALL {
+        let mut bwrap = Bwrap::default();
+        bwrap.null_mask(Path::new("/data/app/.env"));
+        bwrap.bind_in_place(mount, Path::new("/data/x/.."));
+        assert_eq!(bwrap.finish().unwrap_err(), parent_dir("/data/x/.."));
+    }
+}
+
+/// A `..` is refused in every kind of target, wherever it stands and with
+/// no mask placed at all.
+#[test]
+fn a_parent_segment_is_refused_in_every_kind_of_mount_target() {
+    type Place = fn(&mut Bwrap, &Path);
+    let kinds: [(&str, Place); 4] = [
+        ("overlay", |bwrap, target| {
+            bwrap.overlaid(target, words(&["--tmp-overlay", "/a/.."]));
+        }),
+        ("tmpfs", |bwrap, target| bwrap.tmpfs(target)),
+        ("mask", |bwrap, target| bwrap.null_mask(target)),
+        ("bind", |bwrap, target| {
+            bwrap.bind(Mount::Bind, Path::new("/host"), target);
+        }),
+    ];
+    for (kind, place) in kinds {
+        for target in ["/a/..", "/a/../b", "../a", "/a/b/../.."] {
+            let mut bwrap = Bwrap::default();
+            place(&mut bwrap, Path::new(target));
+            assert_eq!(bwrap.finish().unwrap_err(), parent_dir(target), "{kind}");
         }
+    }
+}
+
+/// A `..` is checked on the mounts the argv still holds, and a name that
+/// only contains dots is no parent segment; a `.` segment and a doubled
+/// or trailing `/` are the same path and are still read as one.
+#[test]
+fn only_a_parent_segment_is_refused_and_a_dropped_one_is_not() {
+    let mut named = Bwrap::default();
+    named.bind_in_place(Mount::Bind, Path::new("/a/..b"));
+    named.bind_in_place(Mount::Bind, Path::new("/a/b.."));
+    named.bind_in_place(Mount::Bind, Path::new("/a/./c//"));
+    assert_eq!(named.finish().unwrap().len(), 9);
+
+    let mut dropped = Bwrap::default();
+    dropped.bind_in_place(Mount::Bind, Path::new("/a/.."));
+    dropped.replace(Vec::new(), &[0]);
+    assert_eq!(dropped.finish().unwrap(), Vec::<String>::new());
+
+    let mut spelled = Bwrap::default();
+    spelled.null_mask(Path::new("/data/app/.env"));
+    spelled.bind_in_place(Mount::Bind, Path::new("/data/./"));
+    assert_eq!(
+        spelled.finish().unwrap_err(),
+        MountOrder(Refusal::Shadowed {
+            masked: "/data/app/.env".into(),
+            shadowing: "/data/./".into(),
+        })
+    );
+}
+
+#[test]
+fn the_parent_refusal_names_the_target_in_its_own_words() {
+    assert_eq!(
+        parent_dir("/data/x/..").to_string(),
+        "the mount at /data/x/.. spells a `..` segment, which the box resolves through its own \
+         symlinks, so the mounts it covers cannot be told; a mount target is spelled without it"
     );
 }
