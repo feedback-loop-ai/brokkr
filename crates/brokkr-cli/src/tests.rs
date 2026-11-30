@@ -2513,7 +2513,7 @@ fn the_tui_refresh_is_head_gated_on_seq_and_hash_and_keeps_an_unfoldable_run() {
             subject: Some(tui::Subject {
                 tab: 0,
                 realm: None,
-                run: "r1".to_string(),
+                run: "good".to_string(),
                 key: "seat".to_string(),
                 reference: Some(brokkr_view::Transcript {
                     kind: "claude-session".to_string(),
