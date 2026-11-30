@@ -3,7 +3,7 @@
 //! out whole. Compiled only with the `test-support` feature, which the
 //! drivers' development edge alone turns on, so no shipped build has it.
 
-use crate::native_controls::grammar::{self, Bound, Command, Power, Spec, Unisolated};
+use crate::native_controls::grammar::{self, Bound, Command, Unisolated};
 use crate::native_controls::{mcp, read, SandboxIntent, State};
 
 /// A command's capability state as the final check reads it, or the fixed
@@ -21,11 +21,6 @@ pub fn profile(command: &Command, bound: Bound<'_>) -> Result<Option<SandboxInte
 /// The part of a Codex box's transport `hands` do not carry.
 pub fn untransported(provider: &str, hands: &Command, bound: Bound<'_>) -> Option<&'static str> {
     mcp::untransported(provider, hands, bound)
-}
-
-/// The grammar's feature-toggle shorthand.
-pub fn feature(canonical: &'static str, power: Power) -> Spec {
-    grammar::feature(canonical, power)
 }
 
 /// `value` as the body of a TOML basic string.

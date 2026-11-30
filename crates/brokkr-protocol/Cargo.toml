@@ -1,6 +1,6 @@
 [package]
 name = "brokkr-protocol"
-description = "forge-driver/v1: NDJSON stdio driver protocol, subprocess transport, fake driver."
+description = "forge-driver/v1: the NDJSON stdio driver protocol, its subprocess transport, the capability grammar and the workspace hands."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true

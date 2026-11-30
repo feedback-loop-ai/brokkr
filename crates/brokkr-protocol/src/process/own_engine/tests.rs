@@ -153,14 +153,6 @@ mod path_writes;
 /// `brokkr-drivers`' `path_writes_tests`.
 #[test]
 fn every_lib_test_that_writes_path_runs_in_an_engine_of_its_own() {
-    let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let walked = path_writes::walk(&src);
-    assert!(
-        walked
-            .read
-            .iter()
-            .any(|file| file == "process/own_engine.rs"),
-        "process/own_engine.rs unread"
-    );
-    assert_eq!(walked.writes, Vec::<(String, bool)>::new());
+    let writes = path_writes::walk(env!("CARGO_MANIFEST_DIR"), "process/own_engine.rs");
+    assert_eq!(writes, Vec::<(String, bool)>::new());
 }

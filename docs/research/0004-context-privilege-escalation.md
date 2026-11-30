@@ -72,8 +72,8 @@ Ruled on 2026-11-25 (#1350).
 - **Row 2** now reads `alternative`, not `not-planned`. Finding: After
   "on adapter changes" add "(a defence drawn from the paper's analysis
   method)". Citation: decision 0075 and `brokkr system probe harness`
-  (`crates/brokkr-protocol/src/probe.rs`,
-  `crates/brokkr-protocol/src/probe/judge.rs`): the probe plants a
+  (`crates/brokkr-drivers/src/probe.rs`,
+  `crates/brokkr-drivers/src/probe/judge.rs`): the probe plants a
   user-scope MCP server in a scratch HOME, refuses a harness not shown
   to keep it out, and reports drift on a re-run; one source only, no
   interception of the model request, no role or scope assertion (ruled:
@@ -86,11 +86,11 @@ Ruled on 2026-11-25 (#1350).
   (`crates/brokkr-protocol/src/hands/namespace/workspace.rs`, recorded
   as known". (ruled: "0002, 0003, 0004 - approved")
 - **Row 6** now reads `alternative`, not `not-planned`. Citation:
-  `crates/brokkr-protocol/src/adapters/codex.rs` (`HostConfig`): a Codex
+  `crates/brokkr-drivers/src/adapters/codex.rs` (`HostConfig`): a Codex
   seat is refused on a host holding codex's system or managed
   configuration (`/etc/codex/config.toml`,
   `/etc/codex/managed_config.toml`), which codex loads whatever options
-  it is passed; `crates/brokkr-protocol/src/adapters/agy/home.rs`
+  it is passed; `crates/brokkr-drivers/src/adapters/agy/home.rs`
   (`WORKSPACE_CONFIGURATION`): an agy seat is refused when its working
   directory or any directory above it holds
   `<dir>/.agents/mcp_config.json`, `<dir>/.agents/plugins` or

@@ -5,18 +5,14 @@
 
 use std::{fs, path::Path};
 
-/// What a walk of one `src` read: every Rust file, and every PATH write as
-/// `<file>:<line>` beside whether it runs in an engine of its own. Both are
-/// sorted, with paths relative to the walked root.
-pub(crate) struct Walk {
-    pub(crate) read: Vec<String>,
-    pub(crate) writes: Vec<(String, bool)>,
-}
-
-/// Walk every `.rs` file under `root`.
-pub(crate) fn walk(root: &Path) -> Walk {
-    let mut directories = vec![root.to_path_buf()];
-    let (mut read, mut writes) = (Vec::new(), Vec::new());
+/// Walk every `.rs` file under the `src` of the crate at `manifest_dir`,
+/// reading `sentinel` among them, and return every PATH write as
+/// `<file>:<line>`, relative to `src`, beside whether it runs in an engine
+/// of its own, sorted.
+pub(crate) fn walk(manifest_dir: &str, sentinel: &str) -> Vec<(String, bool)> {
+    let root = Path::new(manifest_dir).join("src");
+    let mut directories = vec![root.clone()];
+    let (mut read, mut writes) = (false, Vec::new());
     while let Some(dir) = directories.pop() {
         for entry in fs::read_dir(&dir).unwrap_or_else(|error| panic!("{}: {error}", dir.display()))
         {
@@ -27,19 +23,19 @@ pub(crate) fn walk(root: &Path) -> Walk {
             } else if path.extension().is_some_and(|extension| extension == "rs") {
                 let source = fs::read_to_string(&path)
                     .unwrap_or_else(|error| panic!("{}: {error}", path.display()));
-                let relative = path.strip_prefix(root).unwrap().display().to_string();
+                let relative = path.strip_prefix(&root).unwrap();
+                read |= relative == Path::new(sentinel);
                 writes.extend(
-                    path_writes(&source)
-                        .into_iter()
-                        .map(|(line, isolated)| (format!("{relative}:{line}"), isolated)),
+                    path_writes(&source).into_iter().map(|(line, isolated)| {
+                        (format!("{}:{line}", relative.display()), isolated)
+                    }),
                 );
-                read.push(relative);
             }
         }
     }
-    read.sort_unstable();
+    assert!(read, "{sentinel} unread");
     writes.sort_unstable();
-    Walk { read, writes }
+    writes
 }
 
 /// Find guard calls with PATH on the same line or the next non-blank line,
