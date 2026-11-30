@@ -318,14 +318,13 @@ fn record_of(layout: &Layout, escape: bool, flag: Option<PathBuf>) -> Result<Pat
 /// Resolve the secrets store for `brokkr system secrets`: `--host`, else
 /// `--secrets-file`, else the one resolver over the workspace and host stores
 /// (decision 0012 addendum, #1461 rulings A and B).
-fn resolve_secrets_target(
+pub(super) fn resolve_secrets_target(
     layout: &Layout,
     host: bool,
     flag: Option<PathBuf>,
 ) -> Result<brokkr_runtime::places::SecretsStore> {
     use brokkr_runtime::places::{
-        host_secrets_here, resolve_secrets_store, resolve_secrets_store_here, SecretsStore,
-        SecretsStoreSource,
+        host_secrets_here, resolve_secrets_store_here, SecretsStore, SecretsStoreSource,
     };
     if host {
         return Ok(SecretsStore {
@@ -333,14 +332,15 @@ fn resolve_secrets_target(
             source: SecretsStoreSource::Host,
         });
     }
-    Ok(match flag {
-        Some(path) => resolve_secrets_store(
-            Some(path),
-            PathBuf::new(),
-            Err(brokkr_runtime::admission::HostError::Unplaced),
-        )?,
-        None => resolve_secrets_store_here(None, layout.state_file(false, SECRETS)?)?,
-    })
+    // `resolve_secrets_store` returns `Ok(Flag)` unconditionally when `flag` is
+    // `Some` (proved by `resolve_secrets_store_here_with_flag_returns_flag_without_consulting_host`);
+    // one call avoids an unreachable `?` on a `Some`-only arm while leaving
+    // `layout.state_file` untouched when `--secrets-file` is passed.
+    let workspace = match flag {
+        Some(_) => PathBuf::new(),
+        None => layout.state_file(false, SECRETS)?,
+    };
+    Ok(resolve_secrets_store_here(flag, workspace)?)
 }
 
 /// Create any missing directories leading to the host secrets store with mode

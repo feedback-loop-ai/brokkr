@@ -241,3 +241,65 @@ fn doctor_reports_unbound_route_state() {
         "{broken_bundle_render}"
     );
 }
+
+/// #1461r4 C3: when the secrets store cannot be resolved (for example, host
+/// configuration unplaced or a dangling workspace store symlink), doctor
+/// reports `MISSING` on `secrets store`, marks the report unhealthy, and stops
+/// before reporting any route line.
+#[test]
+fn doctor_reports_missing_when_secrets_store_cannot_be_resolved() {
+    use brokkr_runtime::admission::HostError;
+    use brokkr_runtime::places::SecretsStoreError;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    std::fs::create_dir_all(root.join(".brokkr/state")).unwrap();
+    let adapters = write_adapters(&root);
+
+    // 1. Host unplaced, no workspace store.
+    let unplaced = DoctorDefaults::of_in(root.clone(), None, Err(HostError::Unplaced));
+    let unplaced_err = unplaced.secrets.as_ref().unwrap_err();
+    assert!(matches!(unplaced_err, SecretsStoreError::HostUnplaced(_)));
+    let mut out = Report {
+        healthy: true,
+        lines: Vec::new(),
+    };
+    report(
+        &mut out,
+        &adapters,
+        &unplaced.secrets,
+        Seats::NoBundleGiven,
+        |_| false,
+    );
+    assert!(
+        !out.healthy,
+        "unresolvable secrets store must mark doctor unhealthy"
+    );
+    assert_eq!(
+        out.render(),
+        format!("MISSING  secrets store: {unplaced_err}")
+    );
+
+    // 2. Dangling workspace store symlink.
+    let dangling = root.join(".brokkr/state/secrets.env");
+    std::os::unix::fs::symlink(root.join("gone.env"), &dangling).unwrap();
+    let broken = DoctorDefaults::of_in(root.clone(), None, Ok(root.join("xdg/brokkr/secrets.env")));
+    let broken_err = broken.secrets.as_ref().unwrap_err();
+    assert!(matches!(broken_err, SecretsStoreError::DanglingLink { .. }));
+    let mut out = Report {
+        healthy: true,
+        lines: Vec::new(),
+    };
+    report(
+        &mut out,
+        &adapters,
+        &broken.secrets,
+        Seats::NoBundleGiven,
+        |_| false,
+    );
+    assert!(!out.healthy);
+    assert_eq!(
+        out.render(),
+        format!("MISSING  secrets store: {broken_err}")
+    );
+}
