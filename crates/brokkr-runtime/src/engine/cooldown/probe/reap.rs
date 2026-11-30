@@ -42,47 +42,33 @@ pub(in crate::engine) struct Unreaped {
 
 impl Engine {
     /// End the probe's own hold once its tree is proven ended, and go on
-    /// with what the probe left. An answered probe writes its `'answer'` row
-    /// and ends its hold in one transaction (decision 0106 ruling 3, slice
-    /// 0106c2); every other end closes the hold without an answer. A hold the
-    /// store cannot end parks the probe by the store's words: its route stays
-    /// held until a settlement ends it.
+    /// with what the probe left. An answered probe that holds a [`brokkr_store::HeldProbe`]
+    /// writes its `'answer'` row and ends its hold in one transaction
+    /// (decision 0106 ruling 3, slice 0106c2); every other case, including an
+    /// answered probe with no hold, closes whatever hold stands (or none)
+    /// through [`brokkr_store::Store::end_probe_hold`] and writes no answer (fix round
+    /// 0106c2r1, I1). A hold the store cannot end parks the probe by the
+    /// store's words: its route stays held until a settlement ends it.
     pub(in crate::engine::cooldown) fn end_the_hold(
         &mut self,
         wait: &ProviderWait,
         probe: Probe,
     ) -> Probe {
-        let unended = if matches!(probe, Probe::Answered(_)) {
-            self.answer_own_hold(&wait.provider, &wait.route)
-        } else {
-            self.end_own_hold(&wait.provider, &wait.route)
+        let ended = match (self.cooldown.hold.take(), &probe) {
+            (Some(held), Probe::Answered(_)) => {
+                self.store.answer_probe_hold(held, self.now()).map(|_| ())
+            }
+            (held, _) => self
+                .store
+                .end_probe_hold(held.map(|h| h.hold()), self.now()),
         };
-        unended.map_or(probe, Probe::Parked)
-    }
-
-    /// End the answered probe's hold and write its `'answer'` row in one
-    /// `Immediate` transaction (decision 0106 ruling 3, slice 0106c2). The
-    /// `None` guard is omitted because [`Engine::admit_probe`] returns before
-    /// spawning whenever `hold_the_route` fails (bound by
-    /// `a_hold_the_store_refuses_parks_before_any_probe` and
-    /// `a_probe_kept_from_its_route_writes_neither`), so no probe reaches
-    /// `answer_own_hold` without `cooldown.hold` set (bound by
-    /// `an_answered_probe_writes_one_start_and_one_answer`).
-    fn answer_own_hold(&mut self, provider: &str, route: &str) -> Option<Park> {
-        let held = self
-            .cooldown
-            .hold
-            .take()
-            .expect("an answered probe took its route's hold before it ran");
-        let ended = self.store.answer_probe_hold(held, self.now()).map(|_| ());
-        park_unended(provider, route, ended)
+        park_unended(&wait.provider, &wait.route, ended).map_or(probe, Probe::Parked)
     }
 
     /// End the probe's own hold without writing an answer, if it still holds
-    /// one, on `provider` and `route`: the one end both a probe's settled
-    /// unanswered end and a renewal its wait parks before take (fix round
-    /// 0106b1r12, S5). `Some` is the park a hold the store cannot end gives,
-    /// its route held until a settlement ends it.
+    /// one, on `provider` and `route`: used by a renewal its wait parks before
+    /// take (fix round 0106b1r12, S5). `Some` is the park a hold the store
+    /// cannot end gives, its route held until a settlement ends it.
     pub(in crate::engine::cooldown) fn end_own_hold(
         &mut self,
         provider: &str,
