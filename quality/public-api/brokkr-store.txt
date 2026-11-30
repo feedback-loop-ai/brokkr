@@ -412,6 +412,17 @@ pub brokkr_store::OrderRefusal::SchemaMismatch(u32)
 pub brokkr_store::OrderRefusal::StaleDigest(brokkr_core::work_order::WorkOrderId)
 pub brokkr_store::OrderRefusal::Unknown(brokkr_core::work_order::WorkOrderId)
 pub brokkr_store::OrderRefusal::Unreadable(brokkr_core::work_order::WorkOrderId, brokkr_core::work_order::WorkOrderError)
+pub enum brokkr_store::ProbePairMismatch
+pub brokkr_store::ProbePairMismatch::Attempt
+pub brokkr_store::ProbePairMismatch::Hold
+pub brokkr_store::ProbePairMismatch::Lift
+pub brokkr_store::ProbePairMismatch::Provider
+pub brokkr_store::ProbePairMismatch::Route
+pub brokkr_store::ProbePairMismatch::RunId
+pub brokkr_store::ProbePairMismatch::Site
+pub brokkr_store::ProbePairMismatch::Start
+impl core::fmt::Display for brokkr_store::ProbePairMismatch
+pub fn brokkr_store::ProbePairMismatch::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub enum brokkr_store::QueueCommand
 pub brokkr_store::QueueCommand::Drop
 pub brokkr_store::QueueCommand::Hold
@@ -500,6 +511,10 @@ pub brokkr_store::QueueRefusal::ProbeHoldUnstorable(alloc::boxed::Box<brokkr_sto
 pub brokkr_store::QueueRefusal::ProbeHoldUnwritten(alloc::boxed::Box<brokkr_store::UnwrittenHold>)
 pub brokkr_store::QueueRefusal::ProbeNotAStart
 pub brokkr_store::QueueRefusal::ProbeNotAStart::seq: i64
+pub brokkr_store::QueueRefusal::ProbeStartUnpaired
+pub brokkr_store::QueueRefusal::ProbeStartUnpaired::hold_seq: i64
+pub brokkr_store::QueueRefusal::ProbeStartUnpaired::mismatch: brokkr_store::ProbePairMismatch
+pub brokkr_store::QueueRefusal::ProbeStartUnpaired::start_seq: i64
 pub brokkr_store::QueueRefusal::RunTaken
 pub brokkr_store::QueueRefusal::RunTaken::entry: brokkr_store::EntryId
 pub brokkr_store::QueueRefusal::RunTaken::run: alloc::string::String
@@ -829,6 +844,9 @@ impl core::str::traits::FromStr for brokkr_store::EntryId
 pub type brokkr_store::EntryId::Err = core::num::error::ParseIntError
 pub fn brokkr_store::EntryId::from_str(&str) -> core::result::Result<Self, Self::Err>
 pub struct brokkr_store::Generation(pub i64)
+pub struct brokkr_store::HeldProbe
+impl brokkr_store::HeldProbe
+pub fn brokkr_store::HeldProbe::hold(&self) -> brokkr_store::ProbeHoldId
 pub struct brokkr_store::Landed
 pub brokkr_store::Landed::envelope: brokkr_core::envelope::EventEnvelope
 pub brokkr_store::Landed::held_rows: usize
@@ -882,7 +900,9 @@ pub struct brokkr_store::ProbeAnswerId(pub i64)
 pub struct brokkr_store::ProbeHold<'a>
 pub brokkr_store::ProbeHold::attempt_id: &'a str
 pub brokkr_store::ProbeHold::deadline: time::offset_date_time::OffsetDateTime
+pub brokkr_store::ProbeHold::effect_id: &'a str
 pub brokkr_store::ProbeHold::provider: &'a str
+pub brokkr_store::ProbeHold::rounds: u64
 pub brokkr_store::ProbeHold::route: &'a str
 pub brokkr_store::ProbeHold::run_id: &'a str
 pub brokkr_store::ProbeHold::site: &'a str
@@ -972,13 +992,14 @@ pub fn brokkr_store::Store::grant_lifts(&mut self, &[brokkr_store::NewLiftGrant<
 pub fn brokkr_store::Store::start_probe(&mut self, &brokkr_store::ProbeStart<'_>, time::offset_date_time::OffsetDateTime) -> core::result::Result<brokkr_store::StartedProbe, brokkr_store::StoreError>
 pub fn brokkr_store::Store::unconsumed_lifts(&self, &str, &str) -> core::result::Result<alloc::vec::Vec<brokkr_store::LiftGrant>, brokkr_store::StoreError>
 impl brokkr_store::Store
-pub fn brokkr_store::Store::append_chain<T>(&mut self, &str, brokkr_core::envelope::EventType, brokkr_store::Rows<'_, T>, core::option::Option<alloc::string::String>, core::option::Option<alloc::string::String>) -> core::result::Result<brokkr_store::Chain, brokkr_store::StoreError>
-pub fn brokkr_store::Store::append_chain_without_waiting<T>(&mut self, &str, brokkr_core::envelope::EventType, brokkr_store::Rows<'_, T>, core::option::Option<alloc::string::String>, core::option::Option<alloc::string::String>) -> core::result::Result<brokkr_store::Chain, brokkr_store::StoreError>
-impl brokkr_store::Store
+pub fn brokkr_store::Store::answer_probe_hold(&mut self, brokkr_store::HeldProbe, time::offset_date_time::OffsetDateTime) -> core::result::Result<brokkr_store::ProbeAnswerId, brokkr_store::StoreError>
 pub fn brokkr_store::Store::append_clear(&mut self, brokkr_store::CooldownAppend<'_>, &[(&str, &str)], time::offset_date_time::OffsetDateTime) -> core::result::Result<brokkr_store::Landed, brokkr_store::StoreError>
 pub fn brokkr_store::Store::end_probe_hold(&mut self, core::option::Option<brokkr_store::ProbeHoldId>, time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::StoreError>
-pub fn brokkr_store::Store::hold_probe(&mut self, &brokkr_store::ProbeHold<'_>, time::offset_date_time::OffsetDateTime) -> core::result::Result<brokkr_store::ProbeHoldId, brokkr_store::StoreError>
+pub fn brokkr_store::Store::hold_probe(&mut self, &brokkr_store::ProbeHold<'_>, time::offset_date_time::OffsetDateTime) -> core::result::Result<brokkr_store::HeldProbe, brokkr_store::StoreError>
 pub fn brokkr_store::Store::settle_probe_holds(&mut self, &str, &[alloc::string::String], time::offset_date_time::OffsetDateTime) -> core::result::Result<(), brokkr_store::StoreError>
+impl brokkr_store::Store
+pub fn brokkr_store::Store::append_chain<T>(&mut self, &str, brokkr_core::envelope::EventType, brokkr_store::Rows<'_, T>, core::option::Option<alloc::string::String>, core::option::Option<alloc::string::String>) -> core::result::Result<brokkr_store::Chain, brokkr_store::StoreError>
+pub fn brokkr_store::Store::append_chain_without_waiting<T>(&mut self, &str, brokkr_core::envelope::EventType, brokkr_store::Rows<'_, T>, core::option::Option<alloc::string::String>, core::option::Option<alloc::string::String>) -> core::result::Result<brokkr_store::Chain, brokkr_store::StoreError>
 impl brokkr_store::Store
 pub fn brokkr_store::Store::append_cooldown_round(&mut self, brokkr_store::CooldownRound<'_>) -> core::result::Result<brokkr_store::RoundAppend, brokkr_store::StoreError>
 pub fn brokkr_store::Store::append_held_round(&mut self, brokkr_store::CooldownRound<'_>, brokkr_core::payload::provider_wait::Held) -> core::result::Result<brokkr_store::RoundAppend, brokkr_store::StoreError>
