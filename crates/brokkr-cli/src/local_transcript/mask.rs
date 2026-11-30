@@ -118,23 +118,20 @@ pub(crate) fn mask_run_secrets(
     }
     read.notices.extend(gathered.errors);
     if !gathered.empty_stores.is_empty() {
-        read.notices.push(format!(
-            "secrets not masked: no values found in {}; a value bound from another store, or \
-             removed since the run, is shown as written",
-            join_paths(&gathered.empty_stores)
-        ));
+        read.notices
+            .push(no_values_notice(&join_paths(&gathered.empty_stores)));
     }
     read
 }
 
-struct Gathered {
-    bindings: Vec<BoundSecret>,
-    masked_stores: Vec<PathBuf>,
-    empty_stores: Vec<PathBuf>,
-    errors: Vec<String>,
+pub(super) struct Gathered {
+    pub(super) bindings: Vec<BoundSecret>,
+    pub(super) masked_stores: Vec<PathBuf>,
+    pub(super) empty_stores: Vec<PathBuf>,
+    pub(super) errors: Vec<String>,
 }
 
-fn gather_bindings(stores: &[PathBuf]) -> Gathered {
+pub(super) fn gather_bindings(stores: &[PathBuf]) -> Gathered {
     let mut out = Gathered {
         bindings: Vec::new(),
         masked_stores: Vec::new(),
@@ -154,7 +151,14 @@ fn gather_bindings(stores: &[PathBuf]) -> Gathered {
     out
 }
 
-fn apply_mask(read: &mut TranscriptRead, bindings: &[BoundSecret]) {
+pub(super) fn no_values_notice(stores: &str) -> String {
+    format!(
+        "secrets not masked: no values found in {stores}; a value bound from another store, or \
+         removed since the run, is shown as written"
+    )
+}
+
+pub(super) fn apply_mask(read: &mut TranscriptRead, bindings: &[BoundSecret]) {
     for turn in &mut read.turns {
         turn.ts = secret::mask_projected(&turn.ts, bindings);
         for block in &mut turn.blocks {
@@ -163,7 +167,7 @@ fn apply_mask(read: &mut TranscriptRead, bindings: &[BoundSecret]) {
     }
 }
 
-fn unique_names(bindings: &[BoundSecret]) -> Vec<&str> {
+pub(super) fn unique_names(bindings: &[BoundSecret]) -> Vec<&str> {
     let mut names = Vec::new();
     for binding in bindings {
         let name = binding.name();
@@ -174,7 +178,7 @@ fn unique_names(bindings: &[BoundSecret]) -> Vec<&str> {
     names
 }
 
-fn join_paths(paths: &[PathBuf]) -> String {
+pub(super) fn join_paths(paths: &[PathBuf]) -> String {
     paths
         .iter()
         .map(|path| path.display().to_string())
