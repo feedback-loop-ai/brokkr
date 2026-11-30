@@ -467,6 +467,22 @@ fn doctor_reports_undelivered_dsh_candidates_and_never_prints_values() {
             dsh: true,
             has_hands: false,
         },
+        RouteCredentialSite {
+            site: "non-dsh".into(),
+            candidate: None,
+            route: "dashscope".into(),
+            variable: "DASHSCOPE_API_KEY".into(),
+            dsh: false,
+            has_hands: false,
+        },
+        RouteCredentialSite {
+            site: "other-var".into(),
+            candidate: None,
+            route: "dashscope".into(),
+            variable: "OTHER_KEY".into(),
+            dsh: true,
+            has_hands: false,
+        },
     ];
     let rendered = render_report(
         &adapters,

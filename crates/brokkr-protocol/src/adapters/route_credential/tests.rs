@@ -184,6 +184,11 @@ fn dsh_hands_probe_and_harness_receive_route_credential_in_env_and_never_in_argv
         "--patch".into(),
         "route.yml".into(),
     ];
+    let no_cred = dsh_hands_input(&work, &result_path, &store, None);
+    assert!(resolve_attempt_bindings(AdapterKind::Dsh, &no_cred)
+        .unwrap()
+        .is_empty());
+
     let input = dsh_hands_input(&work, &result_path, &store, Some("DASHSCOPE_API_KEY"));
 
     let sent = run_dsh_attempt(&shim, &extra, input);
