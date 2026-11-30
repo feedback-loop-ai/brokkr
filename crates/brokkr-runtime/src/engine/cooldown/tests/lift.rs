@@ -1425,3 +1425,34 @@ fn a_grant_for_another_route_or_provider_authorizes_nothing_and_does_not_park() 
         2
     );
 }
+
+/// Fail-closed coverage: even with an active lift grant for its cooled site,
+/// `probe_gate` returns `ProbeGate::Held` while an additional fenced route
+/// holds an unexpired cool-down row.
+#[test]
+fn a_lifted_probe_gate_holds_while_a_fenced_route_is_cooled() {
+    own_engine!();
+    let mut fx = HeldLift::new(Probed::Answer, 60, false);
+    fx.grant(1, "tok-fenced");
+    let peer = second_run_with_attempt(fx.dir.path(), Some("peer-fenced"));
+    append_second_row_with(
+        &fx.journal,
+        &peer,
+        ("codex", "second"),
+        fx.t0 + Duration::seconds(120),
+        FOLDABLE_PEER,
+    );
+    fx.engine
+        .cooldown
+        .fenced
+        .push(("codex".into(), "second".into()));
+    let events = fx.engine.store.load(&fx.run_id).unwrap();
+    let waits = brokkr_core::provider_waits(&failed(&fx.engine)[0])
+        .unwrap()
+        .unwrap();
+    assert!(matches!(
+        fx.engine
+            .probe_gate(&events, &fx.effect_id, &waits, &[], &waits[0]),
+        super::super::lift::ProbeGate::Held
+    ));
+}
