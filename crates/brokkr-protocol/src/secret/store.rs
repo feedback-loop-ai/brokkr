@@ -182,3 +182,12 @@ pub(super) fn bind_names(
     }
     Ok(bindings)
 }
+
+/// Look up one optional binding `name` in `entries`, returning `None` when
+/// absent (decision 0012 proposed 2026-11-30 addendum, #1461 item 5, R5).
+pub(super) fn bind_optional(entries: Vec<(String, Secret)>, name: &str) -> Option<BoundSecret> {
+    entries
+        .into_iter()
+        .find(|(entry, _)| entry == name)
+        .map(|(name, secret)| BoundSecret { name, secret })
+}

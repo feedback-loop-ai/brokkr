@@ -1940,3 +1940,40 @@ fn box_argv_makes_the_private_dirs_owner_only_under_umask_002() {
         String::from_utf8_lossy(&seen.stderr)
     );
 }
+
+/// Decision 0012 proposed 2026-11-30 addendum (#1461 item 5, R4): a route
+/// credential held in the parent (`brokkr hands serve`) environment never
+/// enters a command the model runs inside the namespace box (`--clearenv`).
+#[cfg(target_os = "linux")]
+#[test]
+fn boxed_command_does_not_see_route_credential_from_parent_environment() {
+    if !can_create_namespace() {
+        skip_boundary_proof(
+            boundary_evidence_required(),
+            "this environment cannot create a bubblewrap namespace",
+        );
+        return;
+    }
+    let mut env = crate::env_guard::EnvGuard::lock();
+    let fake_val = "fake-boxed-route-cred-1461b";
+    env.set("DASHSCOPE_API_KEY", fake_val);
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().join("work");
+    std::fs::create_dir_all(&workdir).unwrap();
+    let spec = HandsSpec::default();
+    let owner = Session::create_under(dir.path(), "route-cred").unwrap();
+    let reach = sealed(&spec, &workdir, &dir.path().join("home"));
+    let ran = execute(
+        &spec,
+        &workdir,
+        &artifact_root(dir.path()),
+        &reach,
+        owner.path(),
+        "env",
+        Duration::from_secs(30),
+    )
+    .unwrap();
+    assert_eq!(ran.exit_code, 0, "{}", ran.render());
+    assert!(!ran.stdout.contains("DASHSCOPE_API_KEY"), "{}", ran.stdout);
+    assert!(!ran.stdout.contains(fake_val), "{}", ran.stdout);
+}
