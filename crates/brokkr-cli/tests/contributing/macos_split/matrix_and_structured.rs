@@ -787,6 +787,18 @@ fn concurrency_number_key_fails_with_reader_error_and_quoted_key_with_place_refu
     );
 }
 
+// Section 7 (refusal rule, #1458): the reader refuses a key's kind only in a
+// mapping it reads, so a plain number key in a mapping it never parses, such
+// as the top-level `name` or `concurrency.group`, is admitted for the pin.
+#[test]
+fn number_key_in_a_mapping_the_reader_never_parses_is_admitted() {
+    for head in ["name: {3: ci}\n", "concurrency:\n  group: {3: x}\n"] {
+        let yaml = format!("on: workflow_dispatch\n{head}jobs:\n  ok:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n");
+        let parsed = ClosedWorkflow::parse("sample.yml", &yaml);
+        assert!(parsed.is_ok(), "{head} must be admitted, got {parsed:?}");
+    }
+}
+
 // Section 7 (conditions and comparisons, #1458): a matrix axis value with a
 // line break is not the one-line literal a step condition reads.
 #[test]
