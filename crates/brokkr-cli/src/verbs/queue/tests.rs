@@ -583,7 +583,7 @@ fn each_refusal_leaves_with_its_own_words() {
 #[test]
 fn a_host_configuration_no_directory_places_refuses_the_pass() {
     let home = Some("relative/home".into());
-    let error = on_the_host_at(None, home, Path::new("/t"), None, |_| Ok(())).unwrap_err();
+    let error = on_the_host_at(None, home, Path::new("/t"), None, |_, _| Ok(())).unwrap_err();
     assert_eq!(
         error.to_string(),
         "no host configuration can be found: neither XDG_CONFIG_HOME nor HOME names an absolute \
@@ -684,4 +684,41 @@ fn the_listing_carries_what_an_entry_was_sized_by() {
                             "admitted": 0}})
     );
     assert_eq!(listed[1].get("demand"), None);
+}
+
+/// #1461 I1: `on_the_host_at` hands `act` the host secrets store derived by
+/// `places::host_secrets(xdg, home)` from the exact same `xdg`/`home` that
+/// place `host.file`.
+#[test]
+fn on_the_host_at_derives_host_secrets_from_same_xdg_and_home() {
+    let dir = tempfile::tempdir().unwrap();
+    let xdg = dir.path().join("xdg");
+    let home = dir.path().join("home");
+    let temp = dir.path().join("tmp");
+
+    let xdg_os = Some(xdg.as_os_str().to_os_string());
+    let home_os = Some(home.as_os_str().to_os_string());
+    let expected_file = admission::host_file(xdg_os.clone(), home_os.clone()).unwrap();
+    let expected_secrets =
+        brokkr_runtime::places::host_secrets(xdg_os.clone(), home_os.clone()).unwrap();
+
+    let (seen_file, seen_secrets) =
+        on_the_host_at(xdg_os, home_os.clone(), &temp, None, |host, secrets| {
+            Ok((host.file.to_path_buf(), secrets.to_path_buf()))
+        })
+        .unwrap();
+    assert_eq!(seen_file, expected_file);
+    assert_eq!(seen_secrets, expected_secrets);
+    assert_ne!(
+        seen_secrets,
+        brokkr_runtime::places::host_secrets(None, home_os.clone()).unwrap(),
+        "test must distinguish XDG_CONFIG_HOME from HOME fallback"
+    );
+
+    let fallback_expected = brokkr_runtime::places::host_secrets(None, home_os.clone()).unwrap();
+    let fallback_seen = on_the_host_at(None, home_os, &temp, None, |_, secrets| {
+        Ok(secrets.to_path_buf())
+    })
+    .unwrap();
+    assert_eq!(fallback_seen, fallback_expected);
 }

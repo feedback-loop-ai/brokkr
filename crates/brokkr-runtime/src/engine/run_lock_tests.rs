@@ -129,6 +129,7 @@ fn a_dispatched_start_refuses_a_run_lock_it_cannot_take() {
             "blocked dispatch",
             Some(dir.path().into()),
             envelope,
+            None,
         ),
         "a dispatched start without a lock must refuse",
     );

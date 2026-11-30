@@ -208,6 +208,16 @@ pub(super) fn on_this_host<T>(
     journals: &[PathBuf],
     act: impl FnOnce(&Host<'_>) -> Result<T>,
 ) -> Result<T> {
+    on_this_host_with_secrets(journals, |host, _| act(host))
+}
+
+/// [`on_this_host`], also supplying the host secrets store derived once by
+/// [`brokkr_runtime::places::host_secrets`] from the same configuration
+/// directories (#1461 L3).
+pub(super) fn on_this_host_with_secrets<T>(
+    journals: &[PathBuf],
+    act: impl FnOnce(&Host<'_>, &Path) -> Result<T>,
+) -> Result<T> {
     let machine = Machine::here(journals);
     on_the_host_at(
         std::env::var_os("XDG_CONFIG_HOME"),
@@ -218,7 +228,7 @@ pub(super) fn on_this_host<T>(
     )
 }
 
-/// [`on_this_host`], with the two directories that place the host
+/// [`on_this_host_with_secrets`], with the two directories that place the host
 /// configuration, its temp directory and the machine it sizes entries on
 /// given rather than read from the environment.
 fn on_the_host_at<T>(
@@ -226,15 +236,19 @@ fn on_the_host_at<T>(
     home: Option<OsString>,
     temp: &Path,
     machine: Option<&Machine<'_>>,
-    act: impl FnOnce(&Host<'_>) -> Result<T>,
+    act: impl FnOnce(&Host<'_>, &Path) -> Result<T>,
 ) -> Result<T> {
-    let file = admission::host_file(xdg, home)?;
-    act(&Host {
-        file: &file,
-        temp,
-        free: &admission::free_bytes,
-        machine,
-    })
+    let file = admission::host_file(xdg.clone(), home.clone())?;
+    let secrets = brokkr_runtime::places::host_secrets(xdg, home)?;
+    act(
+        &Host {
+            file: &file,
+            temp,
+            free: &admission::free_bytes,
+            machine,
+        },
+        &secrets,
+    )
 }
 
 /// Print the judged queue, as a table or as `--json`, once each unstarted

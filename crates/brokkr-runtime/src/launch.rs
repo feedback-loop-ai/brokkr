@@ -14,24 +14,27 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use brokkr_core::dispatch::{DispatchEnvelopeV2, DispatchError};
+use brokkr_core::dispatch::DispatchError;
 use brokkr_core::realms::{Boundary, Realm};
 use brokkr_store::{Claim, Generation, Store, StoreError};
 use serde_json::Value;
 use thiserror::Error;
 
+use crate::admission::HostError;
 use crate::boundary::{refuse_unboxable, Unboxable};
 use crate::bundle::{CompileError, RealmLaw};
 use crate::capabilities::{CapabilityContext, UNMAPPED};
-use crate::engine::verify_dispatch_bundle_bounds;
 use crate::places::{state_of, Layout, Places, PlacesError, Shelves};
 use crate::realms::{World, WorldError};
 use crate::{Bundle, Engine, EngineError};
 
+mod admit;
 mod queued;
+mod secrets;
 
 pub(crate) use queued::HeldAndNow;
 pub use queued::{Encoding, HeldWorld, MapSource, QueuedLaunch};
+pub use secrets::{JsonKind, SecretsPinError};
 
 /// What every launch is asked with.
 #[derive(Debug, Clone)]
@@ -273,6 +276,25 @@ pub enum LaunchError {
     #[error(transparent)]
     Store(#[from] StoreError),
     #[error(transparent)]
+    SecretsStore(#[from] crate::places::SecretsStoreError),
+    #[error(transparent)]
+    SecretsPin(#[from] SecretsPinError),
+    /// A continued or resumed run would now resolve a different secrets store
+    /// than the one it started with (decision 0012 addendum, #1461).
+    #[error(
+        "run '{run_id}' started with secrets store '{}', which differs from the store '{}' \
+         resolved now (decision 0012); continue it with `brokkr resume --run {run_id} \
+         --secrets-file {}` to keep the store the run started with",
+        .started.display(),
+        .now.display(),
+        secrets::shell_quote(.started)
+    )]
+    SecretsStoreChanged {
+        run_id: String,
+        started: PathBuf,
+        now: PathBuf,
+    },
+    #[error(transparent)]
     Engine(#[from] EngineError),
 }
 
@@ -315,19 +337,22 @@ pub fn start(
     run: NewRun,
     notice: &mut dyn FnMut(&str),
 ) -> Result<Engine, LaunchError> {
-    // Refused in the same breath as a missing or malformed map, before a
-    // recipe is resolved, a bundle compiled, an envelope read or a
-    // journal created.
+    start_with_host(request, run, notice, crate::places::host_secrets_here())
+}
+
+/// [`start`], with the host secrets store place passed explicitly instead of
+/// reading `XDG_CONFIG_HOME` / `HOME` from the process environment (#1461 M7).
+pub fn start_with_host(
+    request: LaunchRequest,
+    run: NewRun,
+    notice: &mut dyn FnMut(&str),
+    host_secrets: Result<PathBuf, HostError>,
+) -> Result<Engine, LaunchError> {
     refuse_realms_with_dispatch(&run)?;
     let state = state_of(&request.workspace)?;
     let bundle = admit_new(&request, run.map.world())?;
-    if let Some(entry) = &run.entry {
-        entry.admit(&bundle)?;
-    }
-    let envelope = match &run.dispatch {
-        Some(path) => Some(read_dispatch(path, run.map.world(), &bundle, notice)?),
-        None => None,
-    };
+    let envelope = admit::admit_entry_and_dispatch(&run, &bundle, notice)?;
+    let resolved = secrets::resolve_kept_launch_store(&request, state.as_deref(), host_secrets)?;
     let store = Store::open(&request.journal)?;
     let entry = run
         .entry
@@ -336,34 +361,60 @@ pub fn start(
         .transpose()?;
     let (feature, repo) = (&run.feature, request.repo);
     let begun = (run.map.into_world(), entry);
-    let mut engine = match envelope {
-        Some(envelope) => Engine::start_with_dispatch(store, bundle, feature, repo, envelope)?,
-        None => Engine::start_claimed(store, bundle, feature, repo, begun, run.claim)?,
+    let engine = match envelope {
+        Some(envelope) => Engine::start_with_dispatch(
+            store,
+            bundle,
+            feature,
+            repo,
+            envelope,
+            Some(resolved.pin.as_str()),
+        )?,
+        None => Engine::start_claimed(
+            store,
+            bundle,
+            feature,
+            repo,
+            begun,
+            (run.claim, Some(resolved.pin.as_str())),
+        )?,
     };
-    engine.secrets_file = request.secrets;
+    Ok(finish_launch(engine, state, resolved))
+}
+
+fn open_launch(request: &LaunchRequest) -> Result<(Option<PathBuf>, Store), LaunchError> {
+    let state = state_of(&request.workspace)?;
+    let store = Store::open(&request.journal)?;
+    Ok((state, store))
+}
+
+fn finish_launch(
+    mut engine: Engine,
+    state: Option<PathBuf>,
+    resolved: secrets::ResolvedLaunchStore,
+) -> Engine {
     engine.state = state;
+    secrets::attach_kept_store(&mut engine, resolved);
     engine.cooldown.host = crate::engine::cooldown::host_file_here();
-    Ok(engine)
+    engine
 }
 
 /// Continue `run` under its exact pinned bundle, compiled in the world
 /// and realm its own manifest pinned.
 pub fn resume(request: LaunchRequest, run: &str) -> Result<Engine, LaunchError> {
-    let state = state_of(&request.workspace)?;
-    let store = Store::open(&request.journal)?;
-    resume_with(store, state, request, run)
+    resume_with_host(request, run, crate::places::host_secrets_here())
 }
 
-fn resume_with(
-    store: Store,
-    state: Option<PathBuf>,
+pub(crate) fn resume_with_host(
     request: LaunchRequest,
     run: &str,
+    host_secrets: Result<PathBuf, HostError>,
 ) -> Result<Engine, LaunchError> {
-    resumed_with(store, state, request, run, Engine::resume)
+    let (state, store) = open_launch(&request)?;
+    resumed_with(store, state, request, run, host_secrets, Engine::resume)
 }
 
-/// [`resume_with`], with the constructor that decides whether this entry
+/// [`resume_with_host`], with the constructor that decides whether this entry
 /// drives: `retry --member` reads and commands a run a live driver may
 /// hold and drives nothing, so it resumes without the run lock (decision
 /// 0108 ruling 2).
@@ -372,6 +423,7 @@ fn resumed_with(
     state: Option<PathBuf>,
     request: LaunchRequest,
     run: &str,
+    host_secrets: Result<PathBuf, HostError>,
     resume: fn(Store, Bundle, &str, Option<PathBuf>) -> Result<Engine, EngineError>,
 ) -> Result<Engine, LaunchError> {
     let manifest = store.manifest(run)?;
@@ -381,19 +433,11 @@ fn resumed_with(
     let bundle = compile_from_manifest(&request.workspace, leaf, &manifest, repo)
         .map_err(|error| unreproducible(run, error))?;
     refuse_unboxable(&bundle, &request.host_path)?;
-    let mut engine = resume(store, bundle, run, request.repo)?;
-    // Decision 0057, on decision 0046's Addendum's terms: a resumed run
-    // is fenced where a new one is, before `drive()` and so before any
-    // seat spawns. The world it holds comes from its own manifest and has
-    // met no disk (`World::from_manifest` resolves no crossing,
-    // deliberately), so without this a run would carry on over bytes its
-    // journal never saw. A Looper-bound run carries no world at all and
-    // has nothing to fence.
+    let resolved = secrets::resolve_kept_launch_store(&request, state.as_deref(), host_secrets)?;
+    let engine = resume(store, bundle, run, request.repo)?;
     fence_crossings(engine.world.as_ref(), &request.workspace)?;
-    engine.secrets_file = request.secrets;
-    engine.state = state;
-    engine.cooldown.host = crate::engine::cooldown::host_file_here();
-    Ok(engine)
+    secrets::check_started_store(&engine, run, &resolved)?;
+    Ok(finish_launch(engine, state, resolved))
 }
 
 /// Retry only the named panel members, admitting under the same pinned bundle as `resume`.
@@ -404,13 +448,30 @@ pub fn operator_retry_members(
     operator: &str,
     reason: &str,
 ) -> Result<crate::MemberRetryOutcome, LaunchError> {
-    let state = state_of(&request.workspace)?;
-    let mut store = Store::open(&request.journal)?;
+    operator_retry_members_with_host(
+        request,
+        run,
+        names,
+        operator,
+        reason,
+        crate::places::host_secrets_here(),
+    )
+}
+
+pub(crate) fn operator_retry_members_with_host(
+    request: LaunchRequest,
+    run: &str,
+    names: &[String],
+    operator: &str,
+    reason: &str,
+    host_secrets: Result<PathBuf, HostError>,
+) -> Result<crate::MemberRetryOutcome, LaunchError> {
+    let (state, mut store) = open_launch(&request)?;
     let read = match Engine::read_member_retry(&mut store, run)? {
         Ok(read) => read,
         Err(outcome) => return Ok(outcome),
     };
-    let mut engine = resumed_with(store, state, request, run, Engine::resumed)?;
+    let mut engine = resumed_with(store, state, request, run, host_secrets, Engine::resumed)?;
     Ok(engine.retry_members(read, names, operator, reason)?)
 }
 
@@ -422,16 +483,21 @@ pub fn rerun(
     request: LaunchRequest,
     run: &str,
     world: Option<World>,
+    host_secrets: Result<PathBuf, HostError>,
 ) -> Result<Engine, LaunchError> {
-    let state = state_of(&request.workspace)?;
-    let store = Store::open(&request.journal)?;
+    let (state, store) = open_launch(&request)?;
     let feature = source_feature(&store, run)?;
     let bundle = admit_new(&request, world.as_ref())?;
-    let mut engine = Engine::start_in_world(store, bundle, &feature, request.repo, world, None)?;
-    engine.secrets_file = request.secrets;
-    engine.state = state;
-    engine.cooldown.host = crate::engine::cooldown::host_file_here();
-    Ok(engine)
+    let resolved = secrets::resolve_kept_launch_store(&request, state.as_deref(), host_secrets)?;
+    let engine = Engine::start_claimed(
+        store,
+        bundle,
+        &feature,
+        request.repo,
+        (world, None),
+        (None, Some(resolved.pin.as_str())),
+    )?;
+    Ok(finish_launch(engine, state, resolved))
 }
 
 /// A named map, an entry or a queue claim beside a Looper dispatch:
@@ -525,40 +591,6 @@ fn source_feature(store: &Store, run: &str) -> Result<String, LaunchError> {
         .ok_or_else(|| LaunchError::NoFeature {
             run: run.to_string(),
         })
-}
-
-/// A Looper-bound run's envelope, read, parsed, verified against the
-/// compiled bundle and held to bound every seat it can run, all before a
-/// journal is opened. So an envelope that cannot stand is refused ahead
-/// of a peer's lock on the journal, which is never waited on for it.
-/// The bounds refusal is the engine's error, as it always read; the
-/// engine keeps both checks as its own constructor's guard.
-fn read_dispatch(
-    path: &Path,
-    world: Option<&World>,
-    bundle: &Bundle,
-    notice: &mut dyn FnMut(&str),
-) -> Result<DispatchEnvelopeV2, LaunchError> {
-    // A map merely lying in the workspace still names the journal this
-    // world's fleet writes, so the run goes there — but it is not
-    // pinned, and a dropped pin is said out loud rather than left to be
-    // discovered in the manifest.
-    if let Some(world) = world {
-        notice(&format!(
-            "note: {} is not pinned into this run: --dispatch writes a \
-             run-manifest/v2, which carries no world",
-            world.source.display()
-        ));
-    }
-    let raw = std::fs::read_to_string(path).map_err(|source| LaunchError::ReadDispatch {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let envelope: DispatchEnvelopeV2 =
-        serde_json::from_str(&raw).map_err(LaunchError::ParseDispatch)?;
-    envelope.verify(time::OffsetDateTime::now_utc(), &bundle.manifest_digest())?;
-    verify_dispatch_bundle_bounds(&envelope, bundle).map_err(EngineError::from)?;
-    Ok(envelope)
 }
 
 /// The one compile a run, `library compile` and `library recipes show` stand on: the

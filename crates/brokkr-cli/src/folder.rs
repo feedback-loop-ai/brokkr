@@ -474,7 +474,8 @@ pub(crate) struct DoctorDefaults {
     pub(crate) found: Result<Found, FolderError>,
     pub(crate) agents: PathBuf,
     pub(crate) adapters: PathBuf,
-    pub(crate) secrets: PathBuf,
+    pub(crate) secrets:
+        Result<brokkr_runtime::places::SecretsStore, brokkr_runtime::places::SecretsStoreError>,
     /// The personal shelf this machine places (#697), whose recipes the
     /// folder line is followed by; none until the verb reads the host's.
     pub(crate) personal: Option<ShelfPath>,
@@ -488,13 +489,27 @@ pub(crate) struct Found {
 }
 
 impl DoctorDefaults {
-    /// The defaults for a doctor run in `cwd`, `secrets` its flag.
+    /// The defaults for a doctor run in `cwd`, `secrets` its flag, with no
+    /// host store consulted (unit tests pass one via [`Self::of_in`]).
+    #[cfg(test)]
     pub(crate) fn of(cwd: PathBuf, secrets: Option<PathBuf>) -> DoctorDefaults {
+        let absent_host = cwd.join(".brokkr-test-no-host-secrets");
+        Self::of_in(cwd, secrets, Ok(absent_host))
+    }
+
+    /// The defaults for a doctor run in `cwd`, resolving the secrets store
+    /// through the one resolver with `host` (#1461 ruling B).
+    pub(crate) fn of_in(
+        cwd: PathBuf,
+        secrets: Option<PathBuf>,
+        host: Result<PathBuf, brokkr_runtime::admission::HostError>,
+    ) -> DoctorDefaults {
         let found = Layout::discover(&cwd);
         let layout = found.as_ref().ok();
         let state = layout.and_then(|layout| layout.state(false).ok().flatten());
+        let workspace_store = in_state(state, SECRETS);
         DoctorDefaults {
-            secrets: secrets.unwrap_or_else(|| in_state(state, SECRETS)),
+            secrets: brokkr_runtime::places::resolve_secrets_store(secrets, workspace_store, host),
             agents: layout.map_or_else(
                 || brokkr_runtime::bundle::DEFAULT_AGENTS_DIR.into(),
                 |layout| layout.agents(None),

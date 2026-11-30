@@ -67,7 +67,7 @@ fn one_pass_pid(
 fn watching<O: FnMut(Stage)>(observe: O) -> Watch<O> {
     Watch {
         observe,
-        launch: crate::launch::start,
+        launch: crate::launch::start_with_host,
     }
 }
 
@@ -295,18 +295,42 @@ fn one_pass_starts_one_admitted_entry_and_a_second_starts_nothing() {
     assert_eq!(runs(&fixture.store).len(), 1);
 }
 
+fn run_pass_with<S, P, O>(
+    fixture: &mut Fixture,
+    dispatcher: &Dispatcher,
+    file: &Path,
+    seams: PassSeams<'_, S, P>,
+    watch: Watch<O>,
+) -> Result<Passed, Box<Ended>>
+where
+    S: FnMut() -> Result<(), Ending>,
+    P: FnMut(&Spawn) -> Result<Spawned, SpawnFailed>,
+    O: FnMut(Stage),
+{
+    let secrets = crate::places::host_secrets(Some(fixture.root.as_os_str().into()), None).unwrap();
+    pass_with(
+        &mut fixture.store,
+        dispatcher,
+        &host(file),
+        PassEnv {
+            host_path: OsString::new(),
+            host_secrets: &secrets,
+        },
+        seams,
+        watch,
+    )
+}
+
 #[test]
 fn the_pass_runs_reconcile_sweep_bound_judge_and_start_in_that_order() {
     let (mut fixture, file, dispatcher, _) = setup(1);
     let steps = Rc::new(RefCell::new(Vec::new()));
     let record = Rc::clone(&steps);
-    let seams = quiet();
-    let passed = pass_with(
-        &mut fixture.store,
+    let passed = run_pass_with(
+        &mut fixture,
         &dispatcher,
-        &host(&file),
-        OsString::new(),
-        seams,
+        &file,
+        quiet(),
         watching(|step| record.borrow_mut().push(step)),
     )
     .unwrap();
@@ -1267,11 +1291,10 @@ fn a_contended_judge_is_reported_and_claims_nothing() {
     let path = fixture.store.path().to_path_buf();
     let held = Rc::new(RefCell::new(None::<rusqlite::Connection>));
     let lock = Rc::clone(&held);
-    let passed = pass_with(
-        &mut fixture.store,
+    let passed = run_pass_with(
+        &mut fixture,
         &dispatcher,
-        &host(&host_file),
-        OsString::new(),
+        &host_file,
         quiet(),
         watching(move |stage| {
             if stage != Stage::Judge {
@@ -1416,59 +1439,47 @@ fn a_refused_spawn_row_ends_the_pass_naming_the_run_it_linked() {
     assert!(ended.passed.started.is_empty());
 }
 
-/// A launch whose start is `Contended`, writing no run: the pass-level
-/// fault a `Contended` start is stood by.
-fn contended_start(
-    _: crate::launch::LaunchRequest,
-    _: crate::launch::NewRun,
-    _: &mut dyn FnMut(&str),
-) -> Result<crate::Engine, LaunchError> {
-    Err(LaunchError::Store(StoreError::Contended {
-        operation: "start_run",
-        waited_ms: 1,
-    }))
+/// The pass-level launch fault a test injects into [`faulted`].
+enum StartFault {
+    /// A launch whose start is `Contended`, writing no run.
+    Contended,
+    /// A launch refused as a compile that first takes the journal's write lock
+    /// and lets it go 150ms later, so the disposal after it is `Contended`
+    /// until it lands.
+    RefusedUnderHeldLock,
 }
 
-/// A launch refused as a compile that first takes the journal's write lock
-/// and lets it go 150ms later, so the disposal after it is `Contended`
-/// until it lands.
-fn refused_under_a_held_lock(
-    request: crate::launch::LaunchRequest,
-    _: crate::launch::NewRun,
-    _: &mut dyn FnMut(&str),
-) -> Result<crate::Engine, LaunchError> {
-    let holder = lock_journal(&request.journal);
-    std::thread::spawn(move || {
-        std::thread::sleep(std::time::Duration::from_millis(150));
-        holder.execute_batch("ROLLBACK").unwrap();
-    });
-    Err(LaunchError::RecipeNotFound {
-        name: "recipe".into(),
-        recipes_dir: "recipes".into(),
-    })
-}
-
-/// One pass over `fixture`'s journal whose every start is `launch`.
+/// One pass over `fixture`'s journal whose every start injects `fault`.
 fn faulted(
     fixture: &mut Fixture,
     dispatcher: &Dispatcher,
     file: &Path,
-    launch: crate::dispatch::start::Launch,
+    fault: StartFault,
 ) -> Passed {
+    let launch: crate::dispatch::start::Launch = match fault {
+        StartFault::Contended => |_, _, _, _| {
+            Err(LaunchError::Store(StoreError::Contended {
+                operation: "start_run",
+                waited_ms: 1,
+            }))
+        },
+        StartFault::RefusedUnderHeldLock => |request, _, _, _| {
+            let holder = lock_journal(&request.journal);
+            std::thread::spawn(move || {
+                std::thread::sleep(std::time::Duration::from_millis(150));
+                holder.execute_batch("ROLLBACK").unwrap();
+            });
+            Err(LaunchError::RecipeNotFound {
+                name: "recipe".into(),
+                recipes_dir: "recipes".into(),
+            })
+        },
+    };
     let watch = Watch {
         observe: |_| {},
         launch,
     };
-    let host = host(file);
-    pass_with(
-        &mut fixture.store,
-        dispatcher,
-        &host,
-        OsString::new(),
-        quiet(),
-        watch,
-    )
-    .unwrap()
+    run_pass_with(fixture, dispatcher, file, quiet(), watch).unwrap()
 }
 
 /// Decision 0110 ruling 2, through the pass: a `Contended` start returns
@@ -1476,7 +1487,7 @@ fn faulted(
 #[test]
 fn a_contended_start_is_reclaimed_uncounted() {
     let (mut fixture, file, dispatcher, entries) = setup(1);
-    let passed = faulted(&mut fixture, &dispatcher, &file, contended_start);
+    let passed = faulted(&mut fixture, &dispatcher, &file, StartFault::Contended);
     assert_eq!(passed.reclaimed.len(), 1, "{passed:?}");
     let reclaimed = &passed.reclaimed[0];
     assert_eq!((reclaimed.refused, reclaimed.count), (None, 0));
@@ -1504,7 +1515,12 @@ fn a_contended_disposal_is_retried_until_it_lands_with_no_other_claim() {
     };
     let one = std::num::NonZeroU32::MIN;
     fixture.store.set_dispatch_bound(one, by).unwrap();
-    let passed = faulted(&mut fixture, &dispatcher, &file, refused_under_a_held_lock);
+    let passed = faulted(
+        &mut fixture,
+        &dispatcher,
+        &file,
+        StartFault::RefusedUnderHeldLock,
+    );
     assert_eq!(passed.held.len(), 2, "{passed:?}");
     assert!(passed.contended.is_empty(), "{:?}", passed.contended);
     let conn = rusqlite::Connection::open(fixture.store.path()).unwrap();
@@ -1742,4 +1758,58 @@ fn a_merge_record_meets_a_merged_wait_whatever_the_run_ended_and_moves_no_other_
     };
     let held = reasons_of(&fixture, &file, b);
     assert_eq!((started, held), (vec![c], Some(vec![otherwise])));
+}
+
+/// #1461 L3: `dispatch::pass` uses the host secrets store derived by
+/// `places::host_secrets`, never `host.file.with_file_name(SECRETS)`.
+/// Placing `host.file` outside the configuration folder (with a decoy
+/// `secrets.env` beside it) still binds and pins `places::host_secrets`.
+#[test]
+fn pass_uses_host_secrets_from_config_dir_even_when_host_file_lies_elsewhere() {
+    let mut fixture = Fixture::new();
+    let elsewhere = fixture.root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let host_file = elsewhere.join("host.json");
+    std::fs::write(&host_file, ceilings(4, 4, json!({})).to_string()).unwrap();
+    let decoy = elsewhere.join(crate::places::SECRETS);
+    brokkr_protocol::secret::store_set(&decoy, "API_KEY", "fake-decoy").unwrap();
+
+    let xdg = fixture.root.join("xdg");
+    let expected_host_secrets =
+        crate::places::host_secrets(Some(xdg.as_os_str().to_os_string()), None).unwrap();
+    std::fs::create_dir_all(expected_host_secrets.parent().unwrap()).unwrap();
+    brokkr_protocol::secret::store_set(&expected_host_secrets, "API_KEY", "fake-1461-l3").unwrap();
+
+    let realms = json!({
+        "schema": "forge.realms/v7",
+        "journal": "forge.db",
+        "realms": [{"name": "b", "path": ".", "default_branch": "main"}]
+    });
+    let _entry = queue_named(&mut fixture.store, &fixture.root, realms);
+    let dispatcher = take_dispatch(&mut fixture.store).unwrap().unwrap();
+    let passed = pass(
+        &mut fixture.store,
+        &dispatcher,
+        &host(&host_file),
+        OsString::new(),
+        &expected_host_secrets,
+        quiet(),
+    )
+    .unwrap();
+    assert_eq!(passed.started.len(), 1);
+    let run_id = &passed.started[0].run;
+    let events = fixture.store.load(run_id).unwrap();
+    let pinned = events[0].payload["secrets_store"]
+        .as_str()
+        .expect("started run must pin secrets_store");
+    assert_eq!(
+        Path::new(pinned),
+        expected_host_secrets.canonicalize().unwrap().as_path(),
+        "dispatch pass must pin places::host_secrets, not host.file.with_file_name(SECRETS)"
+    );
+    assert_ne!(
+        Path::new(pinned),
+        decoy.canonicalize().unwrap().as_path(),
+        "decoy beside host.file must never be bound"
+    );
 }

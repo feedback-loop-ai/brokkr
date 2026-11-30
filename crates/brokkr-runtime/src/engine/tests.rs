@@ -1632,7 +1632,7 @@ fn bound_start_resume_and_manifest_differences_are_explicit() {
     let bundle = bundle(dir.path(), single_body(vec!["driver".into()]));
     let store = Store::open(&dir.path().join("bound.db")).unwrap();
     let dispatch = dispatch(&bundle);
-    let engine = Engine::start_with_dispatch(
+    let engine = Engine::start_dispatched(
         store,
         bundle.clone(),
         "bound",
@@ -1747,7 +1747,7 @@ fn a_composed_run_resumes_and_refuses_when_its_base_moved() {
     // that lineage gains a version that can carry `capabilities`.
     let store = Store::open(&dir.path().join("composed.db")).unwrap();
     let envelope = dispatch(&composed);
-    match Engine::start_with_dispatch(
+    match Engine::start_dispatched(
         store,
         composed.clone(),
         "composed",
@@ -3065,7 +3065,7 @@ fn start_append_and_running_cursor_storage_failures_propagate() {
     fail_event(&bound_db, "run/started");
     let bound_bundle = bundle(dir.path(), single_body(vec!["driver".into()]));
     let envelope = dispatch(&bound_bundle);
-    assert!(Engine::start_with_dispatch(store, bound_bundle, "feature", None, envelope).is_err());
+    assert!(Engine::start_dispatched(store, bound_bundle, "feature", None, envelope).is_err());
 
     let (_kept, mut direct) = engine_failing("phase/entered");
     assert!(direct

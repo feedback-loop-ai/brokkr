@@ -72,6 +72,7 @@ mod folder_seats;
 mod gate_readouts;
 mod hands;
 mod harness_probe;
+mod host_secrets;
 mod hosts;
 mod house_prose;
 mod init_cli;

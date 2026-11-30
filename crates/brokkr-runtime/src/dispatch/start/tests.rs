@@ -5,7 +5,6 @@
 //! `Contended` disposal retried until it lands.
 
 use std::cell::RefCell;
-use std::ffi::OsString;
 use std::num::NonZeroU32;
 use std::path::Path;
 use std::rc::Rc;
@@ -20,7 +19,7 @@ use crate::dispatch::{Passed, Seams, Stage};
 use crate::launch::tests::claimed::claimed;
 
 use crate::dispatch::pass::tests::support::{
-    commands, count, holding, host, refusals, spawned_one, stands_ok,
+    commands, count, holding, refusals, spawned_one, stands_ok,
 };
 
 /// A claim and its generation, for a disposal that needs no start.
@@ -467,11 +466,10 @@ fn a_contended_link_leaves_the_entry_for_reconciliation_and_is_never_reclaimed()
     );
     let seen = Rc::new(RefCell::new(Vec::new()));
     let record = Rc::clone(&seen);
-    let passed: Passed = crate::dispatch::pass(
+    let passed: Passed = crate::dispatch::pass::tests::support::run_pass(
         &mut store,
         &claimed._dispatcher,
-        &host(&dir.path().join("absent-host.json")),
-        OsString::new(),
+        &dir.path().join("absent-host.json"),
         Seams {
             stands: || Ok(()),
             claims: || true,
@@ -526,11 +524,10 @@ fn a_contended_spawn_row_is_left_for_reconciliation_and_never_reclaimed() {
 
     // The next pass's reconciliation spawns the run, once, and reclaims
     // nothing.
-    let passed = crate::dispatch::pass(
+    let passed = crate::dispatch::pass::tests::support::run_pass(
         &mut store,
         &claimed._dispatcher,
-        &host(&dir.path().join("absent-host.json")),
-        OsString::new(),
+        &dir.path().join("absent-host.json"),
         crate::dispatch::pass::tests::support::quiet(),
     )
     .unwrap();

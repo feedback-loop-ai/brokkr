@@ -35,7 +35,17 @@ where
     P: FnMut(&Spawn) -> Result<Spawned, SpawnFailed>,
     C: FnMut() -> bool,
 {
-    pass(store, dispatcher, &host(file), OsString::new(), seams)
+    let secrets =
+        crate::places::host_secrets(Some(file.parent().unwrap_or(Path::new("/")).into()), None)
+            .unwrap();
+    pass(
+        store,
+        dispatcher,
+        &host(file),
+        OsString::new(),
+        &secrets,
+        seams,
+    )
 }
 
 /// A stand that always stands.

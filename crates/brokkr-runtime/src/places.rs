@@ -159,6 +159,13 @@ pub const LIBRARY_STATE: &str = ".forge";
 /// threads it and where the CLI's secrets verbs default (decision 0012).
 pub const SECRETS: &str = "secrets.env";
 
+mod secrets;
+pub use secrets::{
+    host_secrets, host_secrets_here, resolve_secrets_store, resolve_secrets_store_here,
+    SecretsStore, SecretsStoreError, SecretsStoreSource,
+};
+pub(crate) use secrets::{kept_store_place, store_in_run_local};
+
 /// The journal's name in the run-local directory, which a command opens
 /// when neither a map nor `--db` names one (ruling 2).
 ///
