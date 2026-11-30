@@ -146,10 +146,15 @@ fn stamp_route_credential_is_per_candidate_clears_stale_and_refuses_non_utf8_sto
     let mut bad_input = json!({"phase": "work"});
     stamp_route_credential(None, Some(&dash), bad, &mut bad_spawn, &mut bad_input);
     assert!(bad_input.get(ROUTE_CREDENTIAL).is_none());
-    let refusal = bad_spawn.refusal.expect("non-UTF-8 store refuses");
-    assert!(
-        refusal.contains("secrets store's path") && refusal.contains("not valid UTF-8"),
-        "{refusal}"
+    assert_eq!(
+        bad_spawn.refusal,
+        Some(
+            crate::engine::input::Unspelled {
+                which: crate::engine::input::RunPath::Store,
+                path: bad.to_path_buf(),
+            }
+            .to_string()
+        )
     );
 }
 

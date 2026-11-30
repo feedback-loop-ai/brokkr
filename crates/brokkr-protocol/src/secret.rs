@@ -423,13 +423,18 @@ pub fn store_remove(path: &Path, name: &str) -> Result<bool, String> {
 /// unreadable store) refuses the attempt determinately — naming the
 /// secret and the store path, never the contents, never an empty-string
 /// injection that turns into a downstream 401.
-pub fn resolve_bindings(path: &Path, names: &[String]) -> Result<Vec<BoundSecret>, String> {
+pub(crate) fn resolve_bindings_typed(
+    path: &Path,
+    names: &[String],
+) -> Result<Vec<BoundSecret>, StoreError> {
     if names.is_empty() {
         return Ok(Vec::new());
     }
-    open_store(path)
-        .and_then(|entries| store::bind_names(entries, names, path))
-        .map_err(|error| error.to_string())
+    open_store(path).and_then(|entries| store::bind_names(entries, names, path))
+}
+
+pub fn resolve_bindings(path: &Path, names: &[String]) -> Result<Vec<BoundSecret>, String> {
+    resolve_bindings_typed(path, names).map_err(|error| error.to_string())
 }
 
 /// Resolve one optional route credential from `path` (decision 0012 proposed
@@ -439,15 +444,13 @@ pub fn resolve_bindings(path: &Path, names: &[String]) -> Result<Vec<BoundSecret
 pub(crate) fn resolve_optional_binding(
     path: &Path,
     name: &str,
-) -> Result<Option<BoundSecret>, String> {
+) -> Result<Option<BoundSecret>, StoreError> {
     if let Err(err) = std::fs::symlink_metadata(path) {
         if err.kind() == std::io::ErrorKind::NotFound {
             return Ok(None);
         }
     }
-    open_store(path)
-        .map(|entries| store::bind_optional(entries, name))
-        .map_err(|error| error.to_string())
+    open_store(path).map(|entries| store::bind_optional(entries, name))
 }
 
 // ---------------------------------------------------------------------
@@ -777,6 +780,7 @@ pub(crate) mod handoff;
 mod mask;
 mod refusal;
 mod store;
+pub(crate) use store::StoreError;
 
 use mask::mask_needles;
 pub(crate) use mask::{mask_intersects, mask_split, MaskedSplit, SecretMatcher};
