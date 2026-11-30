@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use super::port::{journal_only, Coordination, JournalOnly};
 use super::tests::{library, map_of, own_host};
 use super::*;
+use crate::fleet::page::tests::Refusing;
 use crate::store_target::read::PortReadError;
 use crate::store_target::StoreTargetError;
 use crate::tests::env_guard::EnvGuard;
@@ -249,6 +250,20 @@ fn an_fs_store_queues_lists_and_reads_through_the_coordination_port() {
             ),
         ])
     );
+}
+
+#[test]
+fn a_listing_whose_notice_cannot_be_written_fails_and_prints_no_queue() {
+    let host = Host::new();
+    let (ws, (_, target)) = (host.ws(), host.fs());
+    let QueueCmd::List(args) = parsed(&["list", "--store", &target]) else {
+        unreachable!("parsed as list")
+    };
+    let mut out = Vec::new();
+    let err = list(ws, args, &mut out, &mut Refusing::default()).unwrap_err();
+    let refused = err.downcast_ref::<std::io::Error>().expect("the writer's");
+    assert_eq!(refused.kind(), std::io::ErrorKind::BrokenPipe);
+    assert_eq!(out, b"");
 }
 
 #[test]
@@ -684,11 +699,19 @@ fn a_target_that_is_missing_conflicting_or_unknown_is_refused_by_name() {
     let host = Host::new();
     let ws = host.ws();
     let missing = format!("fs:{}", ws.join("missing").display());
-    let err = route(ws, None, Some(&missing), None).err().unwrap();
-    assert!(matches!(
-        err.downcast_ref::<PortReadError>(),
-        Some(PortReadError::StoreDirMissing(_))
-    ));
+    // Each verb that takes `--store` answers with the same refusal.
+    let add = ["add", "--bundle", "b", "--feature", "f", "--reason", "r"];
+    for words in [&add[..], &["list"], &["cooldowns"]] {
+        let words = [words, &["--store", &missing]].concat();
+        let err = queue_of(ws, &words).unwrap_err();
+        assert!(
+            matches!(
+                err.downcast_ref::<PortReadError>(),
+                Some(PortReadError::StoreDirMissing(_))
+            ),
+            "{words:?}"
+        );
+    }
 
     let err = route(ws, None, Some("sqlite:a.db"), Some(PathBuf::from("b.db")))
         .err()

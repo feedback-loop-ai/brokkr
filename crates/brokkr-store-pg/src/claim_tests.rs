@@ -160,6 +160,25 @@ fn concurrent_workers_claim_disjoint_entries_and_one_lease_starts_one_entry() {
 }
 
 #[test]
+fn a_launching_entry_linked_to_its_run_holds_its_lease_no_longer() {
+    let (srv, store) = store();
+    let first = put(&store, 0, &[]);
+    let second = put(&store, 0, &[]);
+    claim_admitting(&store, "worker-a", NOW).unwrap();
+    srv.db
+        .lock()
+        .unwrap()
+        .queue_entries
+        .get_mut(&first.0)
+        .unwrap()
+        .5 = Some("run-1".into());
+    let ClaimOutcome::Claimed(next) = claim_admitting(&store, "worker-a", NOW).unwrap() else {
+        panic!("a linked entry is no start in flight");
+    };
+    assert_eq!(next.id, second);
+}
+
+#[test]
 fn the_judge_reads_awaited_states_and_cool_downs_in_the_claims_transaction() {
     let (srv, store) = store();
     let parent = put(&store, 1, &[]);

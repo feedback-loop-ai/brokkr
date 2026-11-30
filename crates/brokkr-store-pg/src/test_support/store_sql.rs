@@ -352,7 +352,9 @@ fn exec_coord_claims(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> 
             .collect();
         return Ok((rows, "SELECT".into()));
     }
-    if norm.starts_with("SELECT id FROM brokkr_queue_entries WHERE status = 'launching'") {
+    // Answered, as the claim walk below is, only for SQL that states the
+    // predicate applied here.
+    if norm.contains("status = 'launching' AND run_id IS NULL AND claimed_by = $1") {
         let lease = pstr(params, 0);
         let rows = db
             .queue_entries
