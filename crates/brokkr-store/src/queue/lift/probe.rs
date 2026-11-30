@@ -124,6 +124,7 @@ fn decode_answer(row: &Row<'_>, seq: i64) -> Result<DecodedAnswer, StoreError> {
 }
 
 struct StartSnapshot {
+    lift: Option<LiftId>,
     provider: String,
     route: String,
     cleared_through_seq: i64,
@@ -136,6 +137,7 @@ struct ProbeLedger {
     seen_keys: HashSet<(String, String, u64)>,
     seen_lifts: HashSet<LiftId>,
     seen_answers: HashSet<i64>,
+    answered_lifts: HashSet<LiftId>,
     grants: Option<BTreeMap<LiftId, LiftGrant>>,
     cutoffs: RouteCutoffs,
 }
@@ -166,6 +168,7 @@ impl ProbeLedger {
         self.starts.insert(
             start.seq,
             StartSnapshot {
+                lift: start.lift,
                 provider: start.provider,
                 route: start.route,
                 cleared_through_seq: start.cleared_through_seq,
@@ -183,6 +186,9 @@ impl ProbeLedger {
                 start_seq: answer.start_seq,
             }
             .into());
+        }
+        if let Some(lift) = start.lift {
+            self.answered_lifts.insert(lift);
         }
         self.cutoffs
             .entry(start.provider.clone())
@@ -230,6 +236,7 @@ pub(super) struct ProbeSummary {
     pub(super) cutoffs: RouteCutoffs,
     pub(super) starts: HashSet<i64>,
     pub(super) consumed_lifts: HashSet<LiftId>,
+    pub(super) answered_lifts: HashSet<LiftId>,
     pub(super) grants: Option<BTreeMap<LiftId, LiftGrant>>,
 }
 
@@ -254,6 +261,7 @@ pub(super) fn decode_probes(conn: &Connection) -> Result<ProbeSummary, StoreErro
         cutoffs: ledger.cutoffs,
         starts: ledger.starts.into_keys().collect(),
         consumed_lifts: ledger.seen_lifts,
+        answered_lifts: ledger.answered_lifts,
         grants: ledger.grants,
     })
 }

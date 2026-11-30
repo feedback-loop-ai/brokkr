@@ -12,6 +12,8 @@
 //! `answered_at`. Both tables' instants are Unix seconds (UTC), never text,
 //! for the reason version 4's are.
 
+use std::collections::{BTreeMap, HashSet};
+
 use brokkr_core::envelope::EventEnvelope;
 use rusqlite::{params, Connection, TransactionBehavior};
 use time::OffsetDateTime;
@@ -216,6 +218,14 @@ pub struct LiftGrant {
     pub operator: String,
     pub reason: String,
     pub recorded_at: OffsetDateTime,
+}
+
+/// Unconsumed and answered lift grants for one `(run_id, effect_id)`, read in
+/// one snapshot (decision 0106 ruling 3, slice 0106c3a).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct EffectLifts {
+    pub unconsumed: Vec<LiftGrant>,
+    pub answered: Vec<LiftGrant>,
 }
 
 /// One probe's start to write into `provider_lift_probes`.
@@ -493,19 +503,38 @@ impl Store {
         run_id: &str,
         effect_id: &str,
     ) -> Result<Vec<LiftGrant>, StoreError> {
-        patiently("unconsumed_lifts", self.patience, &self.path, || {
+        Ok(self.effect_lifts(run_id, effect_id)?.unconsumed)
+    }
+
+    /// The unconsumed and answered lift grants for `(run_id, effect_id)` in
+    /// `seq` order, read from one snapshot (decision 0106 ruling 3, slice
+    /// 0106c3a). Shares [`Store::unconsumed_lifts`]'s queue version and schema
+    /// judgment so callers see one consistent view of which grants remain open
+    /// and which lifted probes already answered.
+    pub fn effect_lifts(&self, run_id: &str, effect_id: &str) -> Result<EffectLifts, StoreError> {
+        patiently("effect_lifts", self.patience, &self.path, || {
             self.read_snapshot(|| match queue_stored(&self.conn)? {
                 Some(Stored::V8) => {
                     judge_schema(&self.conn, Stored::V8, Backend::JOURNAL)?;
                     judge_lift_constraints(&self.conn)?;
                     let probes = decode_probes(&self.conn)?;
-                    read_unconsumed_lifts(
+                    let answered = answered_grants(
+                        probes.grants.as_ref(),
+                        &probes.answered_lifts,
+                        run_id,
+                        effect_id,
+                    );
+                    let unconsumed = read_unconsumed_lifts(
                         &self.conn,
                         run_id,
                         effect_id,
                         &probes.consumed_lifts,
                         probes.grants,
-                    )
+                    )?;
+                    Ok(EffectLifts {
+                        unconsumed,
+                        answered,
+                    })
                 }
                 Some(
                     Stored::V1
@@ -516,7 +545,7 @@ impl Store {
                     | Stored::V6
                     | Stored::V7,
                 )
-                | None => Ok(Vec::new()),
+                | None => Ok(EffectLifts::default()),
             })
         })
     }
@@ -550,6 +579,24 @@ impl Store {
             },
         )
     }
+}
+
+fn answered_grants(
+    grants: Option<&BTreeMap<LiftId, LiftGrant>>,
+    answered: &HashSet<LiftId>,
+    run_id: &str,
+    effect_id: &str,
+) -> Vec<LiftGrant> {
+    let Some(grants) = grants else {
+        return Vec::new();
+    };
+    grants
+        .values()
+        .filter(|grant| {
+            answered.contains(&grant.id) && grant.run_id == run_id && grant.effect_id == effect_id
+        })
+        .cloned()
+        .collect()
 }
 
 #[cfg(test)]
