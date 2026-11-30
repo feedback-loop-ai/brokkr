@@ -308,7 +308,7 @@ succeeded (#504). The engine's settlement does not change.
 
 ## Addendum — 2026-11-28, ruled on #1091: seat scratch under the protected per-user run-states root
 
-Status: proposed; only the operator accepts this addendum.
+Status: accepted — operator ruled in chat 2026-11-30, "1477 - accepted" (https://github.com/feedback-loop-ai/brokkr/pull/1477)
 
 This addendum amends ruling 1 for run-state scratch placement and its Linux
 pre-spawn boundary checks. It cites decision 0046 ruling 4: the defended
