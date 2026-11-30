@@ -53,7 +53,8 @@ pub(super) fn invoke_dsh_launch_observed(
     observer: &mut impl FnMut(&DshObservation),
 ) -> Result<Invocation, String> {
     let workdir = launch.workdir.clone();
-    refused_before_spawn(&launch, &workdir, bindings).map_err(|refusal| refusal.to_string())?;
+    refused_before_spawn(&launch, &workdir, bindings)
+        .map_err(|refusal| secret::mask_text(refusal.to_string().as_bytes(), bindings))?;
     let transcript = Transcript::dsh(&launch.home);
     let staged = launch.staged.take();
     let mut session_meta = Map::new();
