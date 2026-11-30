@@ -296,7 +296,8 @@ fn the_release_workflow_puts_the_packages_through_the_attested_pipeline() {
 /// both workflows and the script read it, and none may say a bare
 /// `nightly` again. The measuring tool rides beside it: cargo-llvm-cov's
 /// default ignore regex decides which files are test harness, so its
-/// version is a second file both workflows read (issue #340).
+/// version is a second file both workflows read (issue #340). Each
+/// workflow's steps and their inputs are read from its parsed document.
 #[test]
 fn the_coverage_toolchain_is_pinned_in_ci_release_and_the_script() {
     let pin = read("rust-nightly-version.txt");
@@ -314,27 +315,20 @@ fn the_coverage_toolchain_is_pinned_in_ci_release_and_the_script() {
     }
 
     for path in [".github/workflows/ci.yml", ".github/workflows/release.yml"] {
-        let workflow = read(path);
-        assert!(
-            !workflow.contains("rust-toolchain@nightly"),
-            "{path} installs an unpinned nightly"
-        );
-        assert!(
-            workflow.contains(r#"echo "toolchain=$(tr -d '[:space:]' < rust-nightly-version.txt)" >> "$GITHUB_OUTPUT""#),
-            "{path} does not read the coverage pin"
-        );
-        assert!(
-            workflow.contains("toolchain: ${{ steps.nightly.outputs.toolchain }}"),
-            "{path} does not install the toolchain it read"
-        );
-        assert!(
-            workflow.contains(r#"echo "cargo_llvm_cov=$(tr -d '[:space:]' < cargo-llvm-cov-version.txt)" >> "$GITHUB_OUTPUT""#),
-            "{path} does not read the measuring tool's pin"
-        );
-        assert!(
-            workflow.contains("tool: cargo-llvm-cov@${{ steps.nightly.outputs.cargo_llvm_cov }}"),
-            "{path} does not install the measuring tool it read"
-        );
+        let parsed = crate::workflow::Workflow::parse(&read(path)).expect("the workflow parses");
+        let nightly = parsed.jobs.iter().flat_map(|job| &job.steps).any(|step| {
+            let uses = step
+                .uses
+                .as_deref()
+                .unwrap_or_default()
+                .to_ascii_lowercase();
+            uses.starts_with("dtolnay/rust-toolchain@nightly")
+        });
+        assert!(!nightly, "{path} installs an unpinned nightly");
+        let reached = parsed.jobs.iter().map(coverage_pin_holds).max();
+        if let Some(hold) = COVERAGE_PIN_HOLDS.get(reached.unwrap_or(0)) {
+            panic!("{path} {hold}");
+        }
     }
 
     // The measuring tool's pin is an exact release: workflow_pins.rs judges
@@ -351,6 +345,43 @@ fn the_coverage_toolchain_is_pinned_in_ci_release_and_the_script() {
         ),
         "coverage-exact.sh does not read the coverage pin"
     );
+}
+
+/// What a coverage job must do with the two pins, in step order: the
+/// first of these a workflow's furthest job misses is its failure.
+const COVERAGE_PIN_HOLDS: [&str; 4] = [
+    "does not read the coverage pin",
+    "does not read the measuring tool's pin",
+    "does not install the toolchain it read",
+    "does not install the measuring tool it read",
+];
+
+/// How many of [`COVERAGE_PIN_HOLDS`] `job` keeps, in order: its `nightly`
+/// step's script echoes both pins as lines, then a later rust-toolchain
+/// step and a later install-action step take their parsed inputs from it.
+fn coverage_pin_holds(job: &crate::workflow::Job) -> usize {
+    let mut steps = job.steps.iter();
+    let Some(pins) = steps.find(|s| s.id.as_deref() == Some("nightly")) else {
+        return 0;
+    };
+    let script = pins.run.as_deref().unwrap_or_default();
+    let echoes = [
+        r#"echo "toolchain=$(tr -d '[:space:]' < rust-nightly-version.txt)" >> "$GITHUB_OUTPUT""#,
+        r#"echo "cargo_llvm_cov=$(tr -d '[:space:]' < cargo-llvm-cov-version.txt)" >> "$GITHUB_OUTPUT""#,
+    ];
+    if let Some(missing) = echoes.iter().position(|e| !script.lines().any(|l| l == *e)) {
+        return missing;
+    }
+    let installs = |s: &crate::workflow::Step, repo: &str, input: &str, value: &str| {
+        s.action_match(repo) == Some(crate::workflow::ActionMatch::Exact)
+            && s.with_str(input) == Some(value)
+    };
+    let toolchain = "${{ steps.nightly.outputs.toolchain }}";
+    if !steps.any(|s| installs(s, "dtolnay/rust-toolchain", "toolchain", toolchain)) {
+        return 2;
+    }
+    let tool = "cargo-llvm-cov@${{ steps.nightly.outputs.cargo_llvm_cov }}";
+    usize::from(steps.any(|s| installs(s, "taiki-e/install-action", "tool", tool))) + 3
 }
 
 #[test]
