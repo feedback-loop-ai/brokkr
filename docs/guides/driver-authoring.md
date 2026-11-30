@@ -209,9 +209,10 @@ What a driver has to do to participate:
   an ordinary driver defect.
 - **Advertising `resume` is receipt, not capability.** It says you know
   what a handle is, will correlate it, and will decide it — including
-  deciding to decline it and say why. All four built-in model adapters
-  advertise it; only the ones whose shape has been measured actually
-  rejoin anything.
+  deciding to decline it and say why. Five built-in adapters advertise
+  it — Claude, Lanetally, Codex, Dsh and Agy — and only the ones whose
+  shape has been measured actually rejoin anything. Exec and Qoder
+  declare no `resume`, so an offer to either is refused before any start.
 - **Rejoin that session itself.** What you resume is your provider's own
   session, by the id you captured — never a fork, a copy, or a new
   session seeded with the old transcript. A session belongs to the
