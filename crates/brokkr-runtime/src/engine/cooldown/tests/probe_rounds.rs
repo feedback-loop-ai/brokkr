@@ -114,17 +114,106 @@ fn judged(
     engine.extension_park_reason(events, "effect", waits, span, charge)
 }
 
-/// A second run in the same journal, ready for its own refusal row.
-pub(super) fn second_run(dir: &Path) -> String {
+/// A second run in the same journal, ready for its own refusal row. When
+/// `attempt_id` is `Some`, requests `effect` and appends its started attempt
+/// so the peer folds cleanly through `Gates`.
+pub(super) fn second_run_with_attempt(dir: &Path, attempt_id: Option<&str>) -> String {
     let store = brokkr_store::Store::open(&dir.join("forge.db")).unwrap();
-    let engine = Engine::start(
+    let mut engine = Engine::start(
         store,
         crate::engine::tests::bundle(dir, single_body(vec!["other".into()])),
         "Another feature",
         None,
     )
     .unwrap();
+    if let Some(attempt) = attempt_id {
+        request_effect(&mut engine);
+        engine
+            .append(
+                EventType::EffectStarted,
+                json!({"effect_id": "effect", "attempt_id": attempt, "driver": "d"}),
+                Some(attempt.into()),
+            )
+            .unwrap();
+    }
     engine.run_id
+}
+
+/// A second run in the same journal, ready for its own refusal row.
+pub(super) fn second_run(dir: &Path) -> String {
+    second_run_with_attempt(dir, None)
+}
+
+/// Extra fields a second run's terminal refusal row may carry beyond its route
+/// and end: effect, optional started attempt, words, and whether to stop the
+/// peer so `Gates` counts zero extra running runs.
+#[derive(Clone, Copy)]
+pub(super) struct PeerRefusal<'a> {
+    pub(super) effect_id: &'a str,
+    pub(super) attempt_id: Option<&'a str>,
+    pub(super) words: &'a str,
+    pub(super) stop: bool,
+}
+
+/// Append a second run's terminal refusal for `provider`/`route`, ending at
+/// `until`, carrying `peer`'s attempt, words and optional `RunStopped`.
+pub(super) fn append_second_row_with(
+    db: &Path,
+    run_id: &str,
+    (provider, route): (&str, &str),
+    until: OffsetDateTime,
+    peer: PeerRefusal<'_>,
+) {
+    let mut payload = json!({
+        "effect_id": peer.effect_id,
+        "waits": [{
+            "provider": provider, "route": route,
+            "words": peer.words, "seconds": 5,
+            "until": until.format(&Rfc3339).unwrap(), "rounds": 1
+        }]
+    });
+    if let Some(attempt) = peer.attempt_id {
+        payload["attempt_id"] = json!(attempt);
+        payload["error"] = json!(peer.words);
+    }
+    let mut store = brokkr_store::Store::open(db).unwrap();
+    store
+        .append_with_cooldowns(
+            brokkr_store::CooldownAppend {
+                run_id,
+                fenced: None,
+                event_type: EventType::EffectFailed,
+                payload,
+                causation_id: None,
+                attempt_id: peer.attempt_id.map(str::to_string),
+            },
+            &[brokkr_store::Cooling {
+                site: String::new(),
+                provider: provider.into(),
+                route: route.into(),
+                until_at: until,
+                reason: peer.words.into(),
+                retry_after_seconds: None,
+                rounds: 1,
+                held: None,
+            }],
+        )
+        .unwrap();
+    if peer.stop {
+        store
+            .append_with_cooldowns(
+                brokkr_store::CooldownAppend {
+                    run_id,
+                    fenced: None,
+                    event_type: EventType::RunStopped,
+                    payload: json!({"reason": "done"}),
+                    causation_id: None,
+                    attempt_id: None,
+                },
+                &[],
+            )
+            .unwrap();
+    }
 }
 
 /// Append a second run's own terminal refusal for `provider`/`route`,
@@ -136,36 +225,18 @@ pub(super) fn append_second_row_on(
     route: &str,
     until: OffsetDateTime,
 ) {
-    let mut store = brokkr_store::Store::open(db).unwrap();
-    store
-        .append_with_cooldowns(
-            brokkr_store::CooldownAppend {
-                run_id,
-                fenced: None,
-                event_type: EventType::EffectFailed,
-                payload: json!({
-                    "effect_id": "b-effect",
-                    "waits": [{
-                        "provider": provider, "route": route,
-                        "words": "run-b refused", "seconds": 5,
-                        "until": until.format(&Rfc3339).unwrap(), "rounds": 1
-                    }]
-                }),
-                causation_id: None,
-                attempt_id: None,
-            },
-            &[brokkr_store::Cooling {
-                site: String::new(),
-                provider: provider.into(),
-                route: route.into(),
-                until_at: until,
-                reason: "run-b refused".into(),
-                retry_after_seconds: None,
-                rounds: 1,
-                held: None,
-            }],
-        )
-        .unwrap();
+    append_second_row_with(
+        db,
+        run_id,
+        (provider, route),
+        until,
+        PeerRefusal {
+            effect_id: "b-effect",
+            attempt_id: None,
+            words: "run-b refused",
+            stop: false,
+        },
+    );
 }
 
 /// Append a second run's refusal on claude/first, ending at `until`.

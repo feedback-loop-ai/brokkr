@@ -16,7 +16,9 @@ use super::held_route::{acting_on_read, holds_written, legs, probing, unended_ho
 use super::held_settlement::{alive, pid_in, written};
 use super::held_wait::{effect_of, standing};
 use super::panel::two_route_engine;
-use super::probe_rounds::second_run;
+use super::probe_rounds::{
+    append_second_row_with, second_run, second_run_with_attempt, PeerRefusal,
+};
 use super::*;
 use crate::admission::Capacity;
 
@@ -102,77 +104,14 @@ fn max_cooldown_seq(journal: &Path) -> i64 {
         .unwrap()
 }
 
-/// Create a foldable peer run in `dir/forge.db` at `Cursor::ExecuteEffect`
-/// with one started attempt, ready for a terminal refusal row that does not
-/// disturb `Gates`'s fold or concurrency budget.
-fn foldable_peer(dir: &Path) -> String {
-    let store = brokkr_store::Store::open(&dir.join("forge.db")).unwrap();
-    let mut peer = Engine::start(
-        store,
-        crate::engine::tests::bundle(dir, single_body(vec!["other".into()])),
-        "Another feature",
-        None,
-    )
-    .unwrap();
-    request_effect(&mut peer);
-    peer.append(
-        EventType::EffectStarted,
-        json!({"effect_id": "effect", "attempt_id": "peer-a1", "driver": "d"}),
-        Some("peer-a1".into()),
-    )
-    .unwrap();
-    peer.run_id
-}
-
-/// Append a foldable cool-down refusal row for `peer` on `claude/first` ending
-/// at `until`, then stop `peer` so `Gates` counts zero extra running runs.
-fn append_peer_cooldown(journal: &Path, peer: &str, until: OffsetDateTime) {
-    let mut store = brokkr_store::Store::open(journal).unwrap();
-    store
-        .append_with_cooldowns(
-            brokkr_store::CooldownAppend {
-                run_id: peer,
-                fenced: None,
-                event_type: EventType::EffectFailed,
-                payload: json!({
-                    "effect_id": "effect",
-                    "attempt_id": "peer-a1",
-                    "error": "peer refused",
-                    "waits": [{
-                        "provider": "claude", "route": "first",
-                        "words": "peer refused", "seconds": 5,
-                        "until": until.format(&Rfc3339).unwrap(), "rounds": 1
-                    }]
-                }),
-                causation_id: None,
-                attempt_id: Some("peer-a1".into()),
-            },
-            &[brokkr_store::Cooling {
-                site: String::new(),
-                provider: "claude".into(),
-                route: "first".into(),
-                until_at: until,
-                reason: "peer refused".into(),
-                retry_after_seconds: None,
-                rounds: 1,
-                held: None,
-            }],
-        )
-        .unwrap();
-    store
-        .append_with_cooldowns(
-            brokkr_store::CooldownAppend {
-                run_id: peer,
-                fenced: None,
-                event_type: EventType::RunStopped,
-                payload: json!({"reason": "done"}),
-                causation_id: None,
-                attempt_id: None,
-            },
-            &[],
-        )
-        .unwrap();
-}
+/// Peer refusal parameters shared by the clearing tests: one started attempt
+/// on `effect`, stopped afterwards so `Gates` counts zero extra running runs.
+const FOLDABLE_PEER: PeerRefusal<'static> = PeerRefusal {
+    effect_id: "effect",
+    attempt_id: Some("peer-a1"),
+    words: "peer refused",
+    stop: true,
+};
 
 /// Assert that both the pass and the claim refuse `claude/first` as cooling down.
 fn assert_both_cooling(legs: &super::held_route::Legs, label: &str) {
@@ -425,8 +364,14 @@ fn a_crash_between_the_start_and_the_answer_clears_nothing() {
     own_engine!();
     let (dir, mut engine, now, probe_at, gates) = probing(Probed::Answer);
     let journal = engine.store.path().to_path_buf();
-    let peer = foldable_peer(dir.path());
-    append_peer_cooldown(&journal, &peer, probe_at);
+    let peer = second_run_with_attempt(dir.path(), Some("peer-a1"));
+    append_second_row_with(
+        &journal,
+        &peer,
+        ("claude", "first"),
+        probe_at,
+        FOLDABLE_PEER,
+    );
     let early = probe_at - Duration::seconds(1);
 
     let before_in_force = engine.store.cooldowns_in_force(early).unwrap();
@@ -480,8 +425,14 @@ fn an_answered_probe_clears_the_rows_before_its_start_for_every_reader() {
     own_engine!();
     let (dir, mut engine, _now, probe_at, gates) = probing(Probed::Answer);
     let journal = engine.store.path().to_path_buf();
-    let peer = foldable_peer(dir.path());
-    append_peer_cooldown(&journal, &peer, probe_at);
+    let peer = second_run_with_attempt(dir.path(), Some("peer-a1"));
+    append_second_row_with(
+        &journal,
+        &peer,
+        ("claude", "first"),
+        probe_at,
+        FOLDABLE_PEER,
+    );
     let early = probe_at - Duration::seconds(1);
 
     // Before the probe answers, both the pass and the claim hold the route at `early`.
@@ -508,14 +459,20 @@ fn a_row_recorded_during_the_probe_still_holds_the_route() {
     own_engine!();
     let (dir, mut engine, _now, probe_at, gates) = probing(Probed::Barrier);
     let journal = engine.store.path().to_path_buf();
-    let peer = foldable_peer(dir.path());
+    let peer = second_run_with_attempt(dir.path(), Some("peer-a1"));
     let started = dir.path().join("work.started");
     let release = dir.path().join("work.release");
     let during_end = probe_at + Duration::seconds(60);
     let during_journal = journal.clone();
     let appender = std::thread::spawn(move || {
         written(&started);
-        append_peer_cooldown(&during_journal, &peer, during_end);
+        append_second_row_with(
+            &during_journal,
+            &peer,
+            ("claude", "first"),
+            during_end,
+            FOLDABLE_PEER,
+        );
         std::fs::write(release, "").unwrap();
     });
 
