@@ -152,3 +152,4 @@ Changes merged since v0.16.1 that the next release's notes carry.
   `--cli claude,codex,dsh` hires the seats from the first, writes each
   other one's adapter file as `init --cli <that one>` writes it, and
   refuses a CLI named twice; a single `--cli` writes what it did.
+- **`journal backup`'s refusal of an inventory past the bound no longer reads as if the file were already at the destination** (#945).

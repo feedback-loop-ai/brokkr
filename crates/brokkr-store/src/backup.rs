@@ -133,8 +133,13 @@ pub enum BackupError {
          must be one"
     )]
     InventoryNotRegular(PathBuf),
+    /// An inventory past the bound. A restore raises it for the file it
+    /// read, and `path` names that file; a backup raises it before it
+    /// publishes anything, and `path` names the file it would have
+    /// written, with nothing written there.
     #[error(
-        "the backup's {INVENTORY_FILE} at '{path}' is larger than this build's {bound}-byte bound"
+        "the backup's {INVENTORY_FILE} for '{path}' comes to more than this build's \
+         {bound}-byte bound"
     )]
     InventoryTooLarge { path: PathBuf, bound: u64 },
     #[error("the backup's {INVENTORY_FILE} is not one this build reads: {source}")]

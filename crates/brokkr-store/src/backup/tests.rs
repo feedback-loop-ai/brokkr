@@ -1292,8 +1292,8 @@ fn inventory_refusals() -> Vec<(BackupError, String)> {
                 bound: INVENTORY_MAX_BYTES,
             },
             format!(
-                "the backup's inventory.json at '/a/backup/inventory.json' is larger than this \
-                 build's {}-byte bound",
+                "the backup's inventory.json for '/a/backup/inventory.json' comes to more than \
+                 this build's {}-byte bound",
                 INVENTORY_MAX_BYTES
             ),
         ),
