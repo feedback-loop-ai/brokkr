@@ -33,7 +33,7 @@ pub(super) fn held_forever() -> (tempfile::TempDir, Engine, OffsetDateTime, Prob
         route: "first",
         deadline: at + TimeDuration::minutes(1),
     };
-    let id = engine.store.hold_probe(&hold, at).unwrap().hold;
+    let id = engine.store.hold_probe(&hold, at).unwrap().hold();
     (dir, engine, at, id)
 }
 

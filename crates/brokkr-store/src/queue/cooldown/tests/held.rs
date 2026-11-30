@@ -160,11 +160,11 @@ fn a_probe_hold_is_in_force_until_it_ends_whatever_the_time() {
     let mut other = probe_hold("run-a", at(60));
     (other.attempt_id, other.route) = ("a-2", "second");
     let second = store.hold_probe(&other, at(0)).unwrap();
-    store.end_probe_hold(Some(second.hold), at(5)).unwrap();
-    store.end_probe_hold(Some(second.hold), at(6)).unwrap();
+    store.end_probe_hold(Some(second.hold()), at(5)).unwrap();
+    store.end_probe_hold(Some(second.hold()), at(6)).unwrap();
     store.end_probe_hold(None, at(6)).unwrap();
     assert_eq!(store.cooldowns_in_force(at(10)).unwrap(), read);
-    store.end_probe_hold(Some(first.hold), at(7)).unwrap();
+    store.end_probe_hold(Some(first.hold()), at(7)).unwrap();
     assert_eq!(store.cooldowns_in_force(at(10)).unwrap(), []);
     let ended: Vec<i64> = store
         .conn
@@ -234,7 +234,7 @@ fn the_aggregate_joins_a_row_and_a_standing_hold_as_the_gates_do() {
         };
         assert_eq!(held(now), Some(hold_only), "at {now}");
     }
-    store.end_probe_hold(Some(hold.hold), at(61)).unwrap();
+    store.end_probe_hold(Some(hold.hold()), at(61)).unwrap();
     assert_eq!(store.cooldown("claude", "first", at(61)).unwrap(), None);
     let alone = store.cooldown("claude", "first", at(10)).unwrap();
     assert_eq!(alone, Some(CooldownAggregate::Ordinary(ordinary)));
@@ -316,7 +316,7 @@ fn no_second_hold_is_written_while_a_hold_or_a_row_holds_the_route() {
     let mut beside = probe_hold("run-b", at(30));
     (beside.attempt_id, beside.route) = ("b-1", "second");
     store.hold_probe(&beside, at(10)).unwrap();
-    store.end_probe_hold(Some(first.hold), at(11)).unwrap();
+    store.end_probe_hold(Some(first.hold()), at(11)).unwrap();
     let mut next = probe_hold("run-b", at(30));
     next.attempt_id = "b-2";
     store.hold_probe(&next, at(12)).unwrap();
@@ -401,7 +401,7 @@ fn a_start_over_a_held_route_refuses_by_name_and_writes_nothing() {
          retry does not start, its run waits on the route again, and nothing was written"
     );
     assert_eq!(store.load("run-a").unwrap().len(), before);
-    store.end_probe_hold(Some(hold.hold), at(11)).unwrap();
+    store.end_probe_hold(Some(hold.hold()), at(11)).unwrap();
     let landed = store.append_clear(retry_start(), &routes, at(12)).unwrap();
     assert_eq!(landed.envelope.event_type, EventType::EffectStarted);
     assert_eq!(store.load("run-a").unwrap().len(), before + 1);
@@ -430,15 +430,15 @@ fn an_end_the_table_does_not_write_refuses_and_the_hold_stands() {
     let ended = store
         .hold_probe(&probe_hold("run-a", at(30)), at(0))
         .unwrap();
-    store.end_probe_hold(Some(ended.hold), at(1)).unwrap();
+    store.end_probe_hold(Some(ended.hold()), at(1)).unwrap();
     let mut other = probe_hold("run-a", at(30));
     other.attempt_id = "a-2";
     let standing = store.hold_probe(&other, at(2)).unwrap();
     ends_ignored(&store);
-    store.end_probe_hold(Some(ended.hold), at(3)).unwrap();
+    store.end_probe_hold(Some(ended.hold()), at(3)).unwrap();
     store.end_probe_hold(None, at(3)).unwrap();
     let refused = store
-        .end_probe_hold(Some(standing.hold), at(3))
+        .end_probe_hold(Some(standing.hold()), at(3))
         .unwrap_err();
     let StoreError::Queue(QueueRefusal::ProbeHoldUnended(unended)) = &refused else {
         panic!("an unended hold was not refused by name: {refused:?}");
@@ -468,7 +468,7 @@ fn a_round_whose_hold_end_is_not_written_refuses_whole() {
     let hold = (store.hold_probe(&probe_hold("run-a", at(90)), at(60))).unwrap();
     ends_ignored(&store);
     let mut round = next_round("run-a", event.seq, "a", at(120), 2);
-    round.ends = Some(hold.hold);
+    round.ends = Some(hold.hold());
     let refused = store.append_cooldown_round(round).unwrap_err();
     assert!(
         matches!(
@@ -806,7 +806,7 @@ fn a_round_the_table_does_not_write_refuses_and_leaves_its_hold_standing() {
         )
         .unwrap();
     let mut round = next_round("run-a", event.seq, "a", at(120), 2);
-    round.ends = Some(hold.hold);
+    round.ends = Some(hold.hold());
     let refused = store.append_cooldown_round(round).unwrap_err();
     let StoreError::Queue(QueueRefusal::CooldownRoundUnwritten(unwritten)) = &refused else {
         panic!("an unwritten round was not refused by name: {refused:?}");
@@ -1031,7 +1031,7 @@ fn a_held_probe_writes_its_start_in_the_holds_transaction() {
     assert_eq!(
         start_row,
         StartRow {
-            seq: held.start.0,
+            seq: held.start().0,
             kind: "start".into(),
             probe: "probe-42".into(),
             lift: None,
@@ -1059,7 +1059,7 @@ fn a_start_the_store_refuses_writes_no_hold() {
     let first = store
         .hold_probe(&probe_hold("run-a", at(30)), at(0))
         .unwrap();
-    store.end_probe_hold(Some(first.hold), at(10)).unwrap();
+    store.end_probe_hold(Some(first.hold()), at(10)).unwrap();
 
     let refused = store
         .hold_probe(&probe_hold("run-a", at(60)), at(20))
@@ -1114,7 +1114,7 @@ fn an_answered_hold_ends_with_its_answer_in_one_transaction() {
         .unwrap();
     assert_eq!(
         answer_row,
-        (answer_id.0, held.start.0, at(20).unix_timestamp())
+        (answer_id.0, held.start().0, at(20).unix_timestamp())
     );
 
     // An end the table ignores rolls the answer back with it.
@@ -1134,7 +1134,7 @@ fn an_answered_hold_ends_with_its_answer_in_one_transaction() {
         .conn
         .query_row(
             "SELECT COUNT(*) FROM provider_lift_probes WHERE kind = 'answer' AND start_seq = ?1",
-            [second.start.0],
+            [second.start().0],
             |r| r.get(0),
         )
         .unwrap();
@@ -1154,17 +1154,17 @@ fn an_answer_the_store_refuses_leaves_the_hold_standing() {
     let held = store
         .hold_probe(&probe_hold("run-a", at(30)), at(0))
         .unwrap();
-    store.answer_probe(held.start, at(10)).unwrap();
+    store.answer_probe(held.start(), at(10)).unwrap();
 
     let refused = store.answer_probe_hold(held, at(20)).unwrap_err();
     assert!(
         matches!(
             refused,
             StoreError::Queue(QueueRefusal::ProbeAlreadyAnswered { start_seq })
-                if start_seq == held.start.0
+                if start_seq == held.start().0
         ),
         "expected ProbeAlreadyAnswered for start {}, got {refused:?}",
-        held.start.0
+        held.start().0
     );
     assert_eq!(unended_holds(&store.conn), ["run-a"]);
     assert_eq!(store.cooldowns_in_force(at(20)).unwrap().len(), 1);

@@ -63,7 +63,7 @@ impl Peer {
             route,
             deadline: now + time::Duration::minutes(1),
         };
-        self.store.hold_probe(&hold, now).unwrap().hold
+        self.store.hold_probe(&hold, now).unwrap().hold()
     }
 
     /// How many of the panel run's own probe holds have ended.

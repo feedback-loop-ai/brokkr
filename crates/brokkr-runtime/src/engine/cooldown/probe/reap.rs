@@ -88,7 +88,7 @@ impl Engine {
         provider: &str,
         route: &str,
     ) -> Option<Park> {
-        let hold = self.cooldown.hold.take().map(|held| held.hold);
+        let hold = self.cooldown.hold.take().map(|held| held.hold());
         let ended = self.store.end_probe_hold(hold, self.now());
         park_unended(provider, route, ended)
     }

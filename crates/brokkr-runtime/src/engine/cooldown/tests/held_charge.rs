@@ -98,7 +98,7 @@ pub(super) fn hold_route(
         .unwrap()
         .hold_probe(&hold, at)
         .unwrap()
-        .hold
+        .hold()
 }
 
 /// End `hold` once four slices are slept, on a connection of its own.

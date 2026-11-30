@@ -57,12 +57,27 @@ pub struct ProbeHoldId(i64);
 
 /// A written probe hold and its `provider_lift_probes` `'start'` row,
 /// committed in one `Immediate` transaction (decision 0106 ruling 3,
-/// slice 0106c2). An answered probe ends both together through
-/// [`Store::answer_probe_hold`]; every other end passes only `hold`.
+/// slice 0106c2). Only [`Store::hold_probe`] constructs one. An answered probe
+/// ends both together through [`Store::answer_probe_hold`]; every other end
+/// passes only [`Self::hold`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct HeldProbe {
-    pub hold: ProbeHoldId,
-    pub start: ProbeStartId,
+    hold: ProbeHoldId,
+    start: ProbeStartId,
+}
+
+impl HeldProbe {
+    /// The written hold's row id, passed to a renewed round or an unanswered
+    /// hold end.
+    pub fn hold(&self) -> ProbeHoldId {
+        self.hold
+    }
+
+    /// The written `'start'` row's id, read by store-internal tests.
+    #[cfg(test)]
+    pub(crate) fn start(&self) -> ProbeStartId {
+        self.start
+    }
 }
 
 /// The first whole second strictly after `deadline`, never before it (fix
