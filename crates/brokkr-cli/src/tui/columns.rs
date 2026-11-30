@@ -569,7 +569,7 @@ pub(super) fn draw_dashboard(
     let inner = block.inner(area);
     frame.render_widget(block, area);
     let lines = dashboard_lines(tui, views, row, usize::from(inner.width));
-    frame.render_widget(Paragraph::new(scrolled(lines, tui.offset)), inner);
+    render_lines(&scrolled(lines, tui.offset), inner, frame.buffer_mut());
 }
 
 /// The live or findings column, scrolled to `tui.live_offset`.

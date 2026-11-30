@@ -7,11 +7,8 @@
 use std::borrow::Cow;
 use std::cmp::Reverse;
 
-use ratatui::style::Style as Plain;
-use ratatui::text::Span;
-
 use super::{push_line, scalars, tint, Safe, Style, BOLD};
-use crate::tui::width_of;
+use crate::tui::{walk_by, width_of};
 
 /// How a column's cells sit in it: text to the left, numbers to the right.
 #[derive(Clone, Copy)]
@@ -161,10 +158,10 @@ pub(super) struct Fitted<'a> {
 /// chooses the cut in one walk and [`fitting`] measures what it keeps,
 /// so the cells reported are the kept text and the ellipsis measured
 /// once each, never the walk's sum, the cut never passes `max`, and the
-/// padding matches what is printed (#1167). The TUI's clamp also bounds
-/// `char`s, as its buffer spends a cell on each; a printed row spends
-/// only the cells the terminal draws, so a decomposed accent costs
-/// nothing here. `max` is at least one, a header's width, and
+/// padding matches what is printed (#1167). The TUI's clamp bounds display
+/// width alone, as its painter attaches zero-width clusters to the cell
+/// before; a printed row spends only the cells the terminal draws, so a
+/// decomposed accent costs nothing here. `max` is at least one, a header's width, and
 /// `usize::MAX` measures without a cut.
 pub(super) fn fit_by<'a>(
     text: &'a str,
@@ -223,19 +220,14 @@ fn fitting<'a>(
 fn kept_by(text: &str, budget: usize, measure: &mut impl FnMut(&str) -> usize) -> Vec<usize> {
     let budget = budget as isize;
     let (mut spent, mut ends) = (0, vec![0]);
-    let (mut previous, mut alone, mut pair) = ("", 0, String::new());
-    let span = Span::raw(text);
-    for grapheme in span.styled_graphemes(Plain::new()) {
-        pair.clear();
-        pair.push_str(previous);
-        pair.push_str(grapheme.symbol);
-        spent += measure(&pair) as isize - alone;
+    walk_by(text, measure, |grapheme, delta| {
+        spent += delta;
         if spent > budget {
-            break;
+            return false;
         }
-        ends.push(ends[ends.len() - 1] + grapheme.symbol.len());
-        (previous, alone) = (grapheme.symbol, measure(grapheme.symbol) as isize);
-    }
+        ends.push(ends[ends.len() - 1] + grapheme.len());
+        true
+    });
     ends
 }
 

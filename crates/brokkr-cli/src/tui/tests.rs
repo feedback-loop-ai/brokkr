@@ -3466,24 +3466,21 @@ fn a_pre_0032_journal_keeps_the_provider_guard_on_the_legacy_reference() {
 
 #[test]
 fn zero_width_characters_cannot_overwrite_the_rail() {
-    // The panel's residual: combining marks and variation selectors are
-    // neither control characters nor bidi marks, so they survive Safe;
-    // unicode-width reports 0 for them while the buffer still spends a
-    // cell each. A label of N such marks planned one column and
-    // overwrote N — erasing the rail, the arrows and a neighbour's
-    // state glyph. clamp now bounds on BOTH display width and char
-    // count, which holds for every zero-width class rather than an
-    // enumerated few.
+    // Combining marks and variation selectors survive Safe with width 0;
+    // the painter attaches zero-width clusters to their neighbour instead of
+    // spending cells, so clamp keeps fitting text whole and zero-width labels
+    // never overwrite the rail, arrows or a neighbour's glyph.
     let marks = "\u{0301}".repeat(40);
-    let clamped = clamp(&marks, 8);
-    assert!(
-        clamped.chars().count() <= 8,
-        "a zero-width label must never spend more cells than its column: {} chars",
-        clamped.chars().count()
-    );
+    assert_eq!(clamp(&marks, 8), marks);
     let selectors = "\u{FE0F}".repeat(40);
-    assert!(clamp(&selectors, 6).chars().count() <= 6);
-    // Ordinary text is untouched by the second bound.
+    assert_eq!(clamp(&selectors, 6), selectors);
+    for text in [&marks, &selectors] {
+        let mut cells: Cells = vec![vec![Some((" ".to_string(), plain())); 16]; 1];
+        put(&mut cells, 4, 0, text, plain());
+        put(&mut cells, 4, 0, "──ᐳ", plain());
+        assert_eq!(under(&cells, 4, 0), "─");
+        assert_eq!(under(&cells, 6, 0), "ᐳ");
+    }
     assert_eq!(clamp("intake", 10), "intake");
     assert_eq!(clamp("", 4), "");
 }
@@ -4501,10 +4498,7 @@ fn a_recorded_reforging_draws_one_return_arc_under_the_names() {
     let review = centre_of(segment(&plan, "review"));
     assert_eq!(
         plan.arcs,
-        vec![Arc {
-            to: implement,
-            from: review,
-        }],
+        vec![Arc::whole(implement, review)],
         "one road, landing where the ruling sent the run"
     );
 
@@ -4668,8 +4662,9 @@ fn the_return_arc_names_only_the_solid_vocabulary() {
         .collect();
     assert!(!drawn.is_empty(), "the painter names glyphs");
     for glyph in &drawn {
+        // `‹ ›` are the fold's own elision marks, where a recipe's arc is cut (#1145).
         assert!(
-            "─│╭╮╰╯┼ᐸ".contains(*glyph),
+            "─│╭╮╰╯┼ᐸ‹›".contains(*glyph),
             "the arc drew {glyph}, outside the solid vocabulary"
         );
     }
