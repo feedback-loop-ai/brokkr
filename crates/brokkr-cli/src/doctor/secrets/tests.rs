@@ -413,7 +413,10 @@ fn doctor_reports_dsh_hands_delivered_and_ambient_when_missing() {
         "{ambient_rendered}"
     );
     assert!(
-        ambient_rendered.contains(&empty_store.path.display().to_string()),
+        ambient_rendered
+            .contains("route 'dashscope' wants 'DASHSCOPE_API_KEY' for dsh hands delivery")
+            && ambient_rendered.contains(&empty_store.path.display().to_string())
+            && !ambient_rendered.contains("the seat declaring it"),
         "{ambient_rendered}"
     );
 
@@ -594,7 +597,15 @@ fn doctor_matches_driver_delivery_across_boundaries_no_hands_and_unproven() {
     for (boundary, word) in [(Boundary::Harness, "harness"), (Boundary::Open, "open")] {
         let out = run_doctor(&hands_bundle_dir, boundary);
         assert!(!out.contains("is delivered from store"), "{word}: {out}");
-        assert!(out.contains("warn     route dashscope:"), "{word}: {out}");
+        assert!(
+            out.contains("warn     route dashscope:")
+                && out.contains(&format!(
+                    "route 'dashscope' declares 'DASHSCOPE_API_KEY', but it is not delivered \
+                     because boundary '{word}' builds no Brokkr box"
+                ))
+                && !out.contains("the seat declaring it"),
+            "{word}: {out}"
+        );
         assert!(
             out.contains("warn     route dashscope undelivered:")
                 && out.contains(&format!("boundary '{word}' builds no Brokkr box")),
@@ -604,7 +615,14 @@ fn doctor_matches_driver_delivery_across_boundaries_no_hands_and_unproven() {
 
     let plain = run_doctor(&plain_bundle_dir, Boundary::Namespace);
     assert!(!plain.contains("is delivered from store"), "{plain}");
-    assert!(plain.contains("warn     route dashscope:"), "{plain}");
+    assert!(
+        plain.contains("warn     route dashscope:")
+            && plain.contains(
+                "route 'dashscope' declares 'DASHSCOPE_API_KEY', but it is not delivered \
+                 because dsh's own tools are live"
+            ),
+        "{plain}"
+    );
     assert!(
         plain.contains("warn     route dashscope undelivered:")
             && plain.contains("dsh's own tools are live"),
@@ -634,7 +652,14 @@ fn doctor_matches_driver_delivery_across_boundaries_no_hands_and_unproven() {
         |name| name == "DASHSCOPE_API_KEY",
     );
     assert!(!unproven.contains("is delivered from store"), "{unproven}");
-    assert!(unproven.contains("warn     route dashscope:"), "{unproven}");
+    assert!(
+        unproven.contains("warn     route dashscope:")
+            && unproven.contains(
+                "route 'dashscope' declares 'DASHSCOPE_API_KEY', but it is not delivered \
+                 because this host cannot prove the launch carries Brokkr's sealed boxed hands"
+            ),
+        "{unproven}"
+    );
     assert!(
         unproven.contains("declared, not proven delivered"),
         "{unproven}"

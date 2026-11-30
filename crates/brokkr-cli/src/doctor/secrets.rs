@@ -169,19 +169,56 @@ fn warn_undelivered(
     }
     for (reason, sites) in grouped {
         let sites = sites.join(", ");
+        let why = reason_phrase(reason);
         let detail = match reason {
             NotDeliveredReason::NoHands => format!(
- "'{variable}' is undelivered for {sites} because dsh's own tools are live (only dsh hands seats receive route credentials from the store)"
+                "'{variable}' is undelivered for {sites} because {why} (only dsh hands seats \
+                 receive route credentials from the store)"
             ),
-            NotDeliveredReason::UnboxedBoundary(boundary) => format!(
- "'{variable}' is undelivered for {sites} because boundary '{}' builds no Brokkr box (only dsh launches with sealed boxed hands receive route credentials from the store)",
-                boundary.word()
+            NotDeliveredReason::UnboxedBoundary(_) => format!(
+                "'{variable}' is undelivered for {sites} because {why} (only dsh launches with \
+                 sealed boxed hands receive route credentials from the store)"
             ),
-            NotDeliveredReason::UnsealedLaunch => format!(
- "'{variable}' is declared, not proven delivered for {sites} because this host cannot prove the launch carries Brokkr's sealed boxed hands"
-            ),
+            NotDeliveredReason::UnsealedLaunch => {
+                format!("'{variable}' is declared, not proven delivered for {sites} because {why}")
+            }
         };
         report.warn(&format!("route {route} undelivered"), detail);
+    }
+}
+
+/// Shared human phrase for each [`NotDeliveredReason`] (decision 0071 ruling 5).
+fn reason_phrase(reason: NotDeliveredReason) -> String {
+    match reason {
+        NotDeliveredReason::NoHands => "dsh's own tools are live".to_string(),
+        NotDeliveredReason::UnboxedBoundary(boundary) => {
+            format!("boundary '{}' builds no Brokkr box", boundary.word())
+        }
+        NotDeliveredReason::UnsealedLaunch => {
+            "this host cannot prove the launch carries Brokkr's sealed boxed hands".to_string()
+        }
+    }
+}
+
+/// Why a route's ambient credential is not delivered to any dsh candidate on
+/// that route (for `warn_ambient`'s wording).
+#[derive(Clone, Copy)]
+enum RouteAmbient {
+    None,
+    MissingFromStore,
+    NotDelivered(NotDeliveredReason),
+}
+
+fn route_ambient_kind(
+    has_delivered: bool,
+    undelivered: &[(String, NotDeliveredReason)],
+) -> RouteAmbient {
+    if has_delivered {
+        RouteAmbient::MissingFromStore
+    } else if let Some((_, reason)) = undelivered.first() {
+        RouteAmbient::NotDelivered(*reason)
+    } else {
+        RouteAmbient::None
     }
 }
 
@@ -224,7 +261,7 @@ fn report_with_bundle(
             variable,
             &secrets_store.path,
             Seats::Declared(bundle),
-            !delivered.is_empty(),
+            route_ambient_kind(!delivered.is_empty(), &undelivered),
         );
     } else if !delivered.is_empty() {
         report.warn(
@@ -284,7 +321,14 @@ fn report_without_bundle(
             ),
         );
     } else if ambient(variable) {
-        warn_ambient(report, route, variable, &secrets_store.path, seats, false);
+        warn_ambient(
+            report,
+            route,
+            variable,
+            &secrets_store.path,
+            seats,
+            RouteAmbient::None,
+        );
     } else {
         report.ok(
             label,
@@ -306,19 +350,34 @@ fn warn_ambient(
     variable: &str,
     secrets_store: &Path,
     seats: Seats<'_>,
-    has_dsh_hands: bool,
+    route_ambient: RouteAmbient,
 ) {
-    let checked = match seats {
-        Seats::Declared(bundle) if bundle.declared.contains(variable) || has_dsh_hands => format!(
-            "the seat declaring it can be handed nothing the bindings \
-             store at {} does not hold (decision 0040 ruling 4 — store \
-             membership is necessary for a binding)",
-            secrets_store.display()
+    let checked = ambient_checked(route, variable, secrets_store, seats, route_ambient);
+    report.warn(
+        &format!("route {route}"),
+        format!(
+            "credential '{variable}' is satisfied from the process \
+             environment — an ambient value is journaled nowhere and \
+             moves no digest (decision 0036 ruling 5); {checked}"
         ),
-        Seats::Declared(_) => "no seat of the inspected bundle binds it (decision \
-                               0040 ruling 4 — a name in the store that no seat \
-                               declares is bound to nothing)"
-            .to_string(),
+    );
+}
+
+fn ambient_checked(
+    route: &str,
+    variable: &str,
+    secrets_store: &Path,
+    seats: Seats<'_>,
+    route_ambient: RouteAmbient,
+) -> String {
+    match seats {
+        Seats::Declared(bundle) => declared_ambient_note(
+            route,
+            variable,
+            secrets_store,
+            bundle.declared.contains(variable),
+            route_ambient,
+        ),
         Seats::NoBundleGiven => format!(
             "no bundle was given to inspect, so this checked membership \
              of the bindings store at {} and not whether any seat binds \
@@ -331,15 +390,40 @@ fn warn_ambient(
              {} and not whether any seat binds it (decision 0040 ruling 4)",
             secrets_store.display()
         ),
-    };
-    report.warn(
-        &format!("route {route}"),
-        format!(
-            "credential '{variable}' is satisfied from the process \
-             environment — an ambient value is journaled nowhere and \
-             moves no digest (decision 0036 ruling 5); {checked}"
+    }
+}
+
+fn declared_ambient_note(
+    route: &str,
+    variable: &str,
+    secrets_store: &Path,
+    seat_declared: bool,
+    route_ambient: RouteAmbient,
+) -> String {
+    if seat_declared {
+        return format!(
+            "the seat declaring it can be handed nothing the bindings \
+             store at {} does not hold (decision 0040 ruling 4 — store \
+             membership is necessary for a binding)",
+            secrets_store.display()
+        );
+    }
+    match route_ambient {
+        RouteAmbient::MissingFromStore => format!(
+            "route '{route}' wants '{variable}' for dsh hands delivery, but the bindings \
+             store at {} does not hold it (decision 0040 ruling 4)",
+            secrets_store.display()
         ),
-    );
+        RouteAmbient::NotDelivered(reason) => format!(
+            "route '{route}' declares '{variable}', but it is not delivered because {} \
+             (decision 0040 ruling 4)",
+            reason_phrase(reason)
+        ),
+        RouteAmbient::None => "no seat of the inspected bundle binds it (decision \
+                               0040 ruling 4 — a name in the store that no seat \
+                               declares is bound to nothing)"
+            .to_string(),
+    }
 }
 
 #[cfg(test)]
