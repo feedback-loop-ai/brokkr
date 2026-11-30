@@ -422,10 +422,16 @@ fn probe_providers(
 /// ruling 4: doctor says what it checked, so it must not tell an
 /// operator holding a broken bundle that they passed none.
 #[derive(Clone, Copy)]
+struct BundleCredentials<'a> {
+    declared: &'a BTreeSet<String>,
+    routes: &'a [brokkr_runtime::bundle::RouteCredentialSite],
+}
+
+#[derive(Clone, Copy)]
 enum Seats<'a> {
-    /// Every name declared in some seat's `secrets`, through the
-    /// composed bundle.
-    Declared(&'a BTreeSet<String>),
+    /// Every name declared in some seat's `secrets`, plus every compiled site
+    /// candidate carrying an adapter-declared route credential (R7).
+    Declared(BundleCredentials<'a>),
     NoBundleGiven,
     BundleDidNotCompile,
 }
@@ -927,7 +933,15 @@ fn doctor_observed(
             .flat_map(|seat| seat.secrets.iter().cloned())
             .collect()
     });
-    let seats = bundle.seats(declared.as_ref());
+    let route_sites = bundle
+        .compiled()
+        .map(brokkr_runtime::Bundle::route_credential_sites)
+        .unwrap_or_default();
+    let creds = declared.as_ref().map(|declared| BundleCredentials {
+        declared,
+        routes: &route_sites,
+    });
+    let seats = bundle.seats(creds);
     secrets::report(&mut report, adapters_root, secrets_store, seats, ambient);
     paths::report_database(&mut report, db);
 

@@ -7,7 +7,8 @@ use std::collections::BTreeMap;
 use crate::agents::{route_credential, Adapters};
 
 use super::{
-    built_in_model_driver, inline_route_pin, model_policy, site_facts, ModelPin, Seat, SiteFacts,
+    built_in_model_driver, inline_route_pin, model_policy, site_facts, Bundle, HandsState,
+    ModelPin, Seat, SiteFacts,
 };
 
 /// Record the adapter-declared route credential on `SiteFacts` for every
@@ -43,6 +44,54 @@ fn inline_credential(
         return None;
     };
     route_credential::for_adapter(adapter, &model)
+}
+
+/// One site candidate's route-credential posture in a compiled bundle, for
+/// `brokkr doctor` (decision 0040 ruling 4 proposed 2026-11-30 addendum,
+/// #1461 item 5, R7). Names only — never a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RouteCredentialSite {
+    pub site: String,
+    pub candidate: Option<String>,
+    pub route: String,
+    pub variable: String,
+    pub dsh: bool,
+    pub has_hands: bool,
+}
+
+impl Bundle {
+    /// Every compiled site candidate carrying an adapter-declared route
+    /// credential, in deterministic site and candidate order, for `brokkr
+    /// doctor` (decision 0040 ruling 4 proposed addendum, #1461 item 5, R7).
+    pub fn route_credential_sites(&self) -> Vec<RouteCredentialSite> {
+        let mut out = Vec::new();
+        for (site, facts) in &self.sites {
+            let has_hands = matches!(facts.hands, HandsState::Hands(_));
+            for candidate in &facts.chain {
+                if let Some(cred) = &candidate.route_credential {
+                    out.push(RouteCredentialSite {
+                        site: site.clone(),
+                        candidate: Some(format!("{} ({})", candidate.agent, candidate.model)),
+                        route: cred.route.clone(),
+                        variable: cred.variable.clone(),
+                        dsh: cred.dsh,
+                        has_hands,
+                    });
+                }
+            }
+            if let Some(cred) = &facts.inline_route_credential {
+                out.push(RouteCredentialSite {
+                    site: site.clone(),
+                    candidate: None,
+                    route: cred.route.clone(),
+                    variable: cred.variable.clone(),
+                    dsh: cred.dsh,
+                    has_hands,
+                });
+            }
+        }
+        out
+    }
 }
 
 #[cfg(test)]
