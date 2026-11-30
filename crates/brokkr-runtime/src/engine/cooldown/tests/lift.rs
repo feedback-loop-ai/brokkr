@@ -81,6 +81,37 @@ fn held_waiting_run(
     (engine, now, compiled)
 }
 
+/// Acquire a standing lifted hold for `peer_run` on `claude/first` at `t0`.
+fn plant_peer_lifted_hold(
+    journal: &Path,
+    peer_run: &str,
+    t0: OffsetDateTime,
+    until: OffsetDateTime,
+) -> brokkr_store::HeldProbe {
+    plant_grant(journal, peer_run, "peer-eff", 1, "peer-hold-1", until);
+    let mut store = Store::open(journal).unwrap();
+    let peer_grant = store
+        .unconsumed_lifts(peer_run, "peer-eff")
+        .unwrap()
+        .remove(0);
+    store
+        .hold_lifted_probe(
+            &brokkr_store::ProbeHold {
+                run_id: peer_run,
+                effect_id: "peer-eff",
+                attempt_id: &peer_grant.probe,
+                site: "",
+                rounds: 1,
+                provider: "claude",
+                route: "first",
+                deadline: t0 + Duration::seconds(30),
+            },
+            &peer_grant,
+            t0,
+        )
+        .unwrap()
+}
+
 /// Assert that both the pass and the claim admit `claude/first`.
 fn assert_both_admit(legs: &super::held_route::Legs, label: &str) {
     for leg in legs {
@@ -261,28 +292,7 @@ fn a_lifted_probe_waits_while_another_runs_hold_stands() {
         let call = seen_calls.fetch_add(1, Ordering::SeqCst);
         assert!(call < 10, "lifted wait spun against a standing probe hold");
         if call == 0 {
-            plant_grant(&peer_db, &peer_run, "peer-eff", 1, "peer-hold-1", until);
-            let mut store = Store::open(&peer_db).unwrap();
-            let peer_grant = store
-                .unconsumed_lifts(&peer_run, "peer-eff")
-                .unwrap()
-                .remove(0);
-            let held = store
-                .hold_lifted_probe(
-                    &brokkr_store::ProbeHold {
-                        run_id: &peer_run,
-                        effect_id: "peer-eff",
-                        attempt_id: &peer_grant.probe,
-                        site: "",
-                        rounds: 1,
-                        provider: "claude",
-                        route: "first",
-                        deadline: t0 + Duration::seconds(30),
-                    },
-                    &peer_grant,
-                    t0,
-                )
-                .unwrap();
+            let held = plant_peer_lifted_hold(&peer_db, &peer_run, t0, until);
             *peer_slot.lock().unwrap() = Some(held.hold());
         }
     })));
@@ -815,8 +825,13 @@ fn a_lift_reaches_exactly_one_driver() {
     assert_eq!(starts.len(), 1);
     assert_eq!(starts[0].probe, "tok-one-driver");
 
-    // Second line: store refuses a second lifted hold with LiftAlreadyConsumed,
-    // and an engine hitting LiftAlreadyConsumed waits again rather than probing.
+    assert_consumed_grant_sends_racer_back_to_wait();
+}
+
+/// Second line of `a_lift_reaches_exactly_one_driver`: a second lifted hold of
+/// the same grant refuses `LiftAlreadyConsumed` at the store, and an engine
+/// hitting `LiftAlreadyConsumed` waits again rather than probing twice.
+fn assert_consumed_grant_sends_racer_back_to_wait() {
     let dir2 = tempfile::tempdir().unwrap();
     let (mut engine2, now2, _compiled2) =
         held_waiting_run(dir2.path(), &["refuse", "succeed"], Probed::Answer, 5, 2);
@@ -829,9 +844,7 @@ fn a_lift_reaches_exactly_one_driver() {
 
     let stolen = Arc::new(AtomicUsize::new(0));
     let stolen_flag = Arc::clone(&stolen);
-    let steal_db = journal2.clone();
-    let steal_run = run2.clone();
-    let steal_eff = eff2.clone();
+    let (steal_db, steal_run, steal_eff) = (journal2.clone(), run2.clone(), eff2.clone());
     super::super::probe::before_hold_here(Some(Box::new(move || {
         if stolen_flag.fetch_add(1, Ordering::SeqCst) == 0 {
             let mut store = Store::open(&steal_db).unwrap();
