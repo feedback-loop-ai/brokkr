@@ -293,6 +293,12 @@ const RUNTIME: &[(&str, &str, &str, &str)] = &[
         "the secrets store file: not a folder",
     ),
     (
+        "brokkr-runtime/src/engine/boxed.rs",
+        "pin_kept_store",
+        "create_dir_all(",
+        ANCHOR,
+    ),
+    (
         "brokkr-runtime/src/engine/broker.rs",
         "sealed",
         "openat(",
