@@ -6,10 +6,13 @@
 //! the console reads a realm's known recipes before any has run. Every
 //! recipe on the shelf is compiled: one that does not compile against this
 //! Brokkr is drawn with the compiler's refusal and named among those that
-//! do not, so a library written for an older Brokkr still lists them. The
-//! figures are derived once, in [`brokkr_view::graph`]; this verb finds the
-//! table and the hearths, hands them over with the clock, and prints what
-//! comes back. It writes nothing (decision 0014).
+//! do not, so a library written for an older Brokkr still lists them.
+//! Without `--json`, it draws the recipe's delivery graph in the run rail's
+//! grammar above the aligned states and rules tables (decision 0129, #1145,
+//! #1167); `--json` emits the view model verbatim. The figures are derived
+//! once, in [`brokkr_view::graph`]; this verb finds the table and the
+//! hearths, hands them over with the clock, and prints what comes back. It
+//! writes nothing (decision 0014).
 
 use std::collections::BTreeSet;
 use std::fmt;
@@ -28,7 +31,8 @@ use crate::folder::Layout;
 use crate::recipes::listed;
 use crate::recipes::personal::ShelfPath;
 use crate::render::table::{table, Column};
-use crate::render::{Safe, Style, Width};
+use crate::render::{Measured, Safe, Style, Width};
+use crate::tui::{recipe_graph, PIPED_WIDTH};
 use crate::{fleet_of, now_rfc3339, Exit, Invocation};
 
 #[derive(clap::Args)]
@@ -336,17 +340,19 @@ fn chosen(
 /// `brokkr stats graph`: the recipe's graph for the range ending now, in the
 /// style the terminal asks for.
 pub(crate) fn graph(workspace: &Path, args: GraphArgs) -> Result<ExitCode> {
-    print!("{}", graph_with(workspace, args, Style::detect_for)?);
+    print!("{}", graph_with(workspace, args, Style::measure_for)?);
     Ok(Exit::Completed.into())
 }
 
-/// The text `brokkr stats graph` prints, painted in the style `style` reads
-/// for [`Width::Stdout`] (#1167): the one seam its colour and width come
-/// through, and the one readout sized by the stdout it writes to.
+/// The text `brokkr stats graph` prints, sized once through [`Width::Stdout`]
+/// (#1167, decision 0129): the drawing takes the positive width found as read
+/// (unclamped below so any narrow terminal is fitted, capped at the style
+/// ceiling, else [`PIPED_WIDTH`]), and the tables take `style.width` (clamped
+/// to their own floor and ceiling, else the default).
 fn graph_with(
     workspace: &Path,
     args: GraphArgs,
-    style: impl FnOnce(Width) -> Style,
+    measure: impl FnOnce(Width) -> Measured,
 ) -> Result<String> {
     let (world, hearths) = fleet_of(workspace, args.realms, args.db, Invocation::resolve)?;
     let (realm, folder) = place(world.as_ref(), args.realm.as_deref(), workspace)?;
@@ -364,7 +370,20 @@ fn graph_with(
         now: &now,
     };
     let view = derive(&hearths, &compiles, &shelf, &asked)?;
-    shown(&view, args.json, |view| paint(view, &style(Width::Stdout)))
+    let measured = measure(Width::Stdout);
+    let width = measured.found.unwrap_or(PIPED_WIDTH);
+    shown(&view, args.json, |view| {
+        readout(view, width, &measured.style)
+    })
+}
+
+/// The plain readout `brokkr stats graph` prints without `--json`: the
+/// recipe's delivery graph drawn in the run rail's grammar at `drawing_width`
+/// (decision 0129), then the tables and lines [`paint`] writes at
+/// `style.width` (#1167). A recipe with no state to draw prints `paint`
+/// alone.
+pub(crate) fn readout(view: &GraphView, drawing_width: usize, style: &Style) -> String {
+    recipe_graph(view, drawing_width) + &paint(view, style)
 }
 
 /// The states table's columns: the name, then its figures (#1167).

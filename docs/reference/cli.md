@@ -74,7 +74,7 @@ The verbs nest under fourteen roots: decision 0113's twelve, decision 0119's `co
 - [`brokkr orders rule`](#brokkr-orders-rule): Rule the text identified by the digest from show, after every ask is closed
 - [`brokkr stats`](#brokkr-stats): What the runs did, read across them: analytics, a recipe's graph, a run's costs and its delivery ledger
 - [`brokkr stats analytics`](#brokkr-stats-analytics): What the runs did across every hearth, for a range and an optional realm: shipped, start to end, waiting on you, rework, cost and served models. `--json` emits the view model
-- [`brokkr stats graph`](#brokkr-stats-graph): One recipe's state machine and its traffic over a range. `--json` emits the view model
+- [`brokkr stats graph`](#brokkr-stats-graph): Draw one recipe's delivery graph in the run rail's grammar above its states and rules tables over a range. `--json` emits the view model
 - [`brokkr stats costs`](#brokkr-stats-costs): Per-seat cost and session accounting from journal checkpoints — the LaneTally join surface (stable seat ids, journal-derived)
 - [`brokkr stats ledger`](#brokkr-stats-ledger): Render the shipper's delivery ledger from journal and repository evidence
 - [`brokkr system`](#brokkr-system): This host and its world: the realms map, the secrets store, a harness probe and the read-only web surface
@@ -1081,7 +1081,7 @@ Usage: brokkr stats analytics [OPTIONS]
 
 ## brokkr stats graph
 
-One recipe's state machine and its traffic over a range. `--json` emits the view model
+Draw one recipe's delivery graph in the run rail's grammar above its states and rules tables over a range. `--json` emits the view model
 
 ```text
 Usage: brokkr stats graph [OPTIONS]

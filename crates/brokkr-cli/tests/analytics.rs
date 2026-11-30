@@ -442,11 +442,22 @@ fn graph_prints_its_view_as_json_or_as_tables_the_terminals_columns_fit() {
         .replace("<ruled>", &ruled_at)
         .replace("<stay>", &stay.to_string());
     assert_eq!(unclocked, expected);
-    // Without it, tables the terminal's 60 columns fit: one-space gaps and
-    // the state's name clamped, every number whole, no escape byte.
+    // Without it, the delivery graph fitted to 60 columns above the aligned
+    // tables the terminal's 60 columns fit: one-space gaps and the state's
+    // name clamped, every number whole, no escape byte (decision 0129, #1167).
     let painted = graph(&[]);
     assert!(!painted.contains('\x1b'), "{painted:?}");
-    let tables: Vec<&str> = painted.lines().skip(2).take(6).collect();
+    let (drawing, below) = painted
+        .split_once("\n\nalpha / gone ")
+        .expect("drawing followed by a blank line and the header");
+    assert!(
+        drawing.contains("nodes: runs entered"),
+        "drawing carries its legend above the tables:\n{drawing}"
+    );
+    for line in drawing.lines() {
+        assert!(line.chars().count() <= 60, "60: {line}\n{drawing}");
+    }
+    let tables: Vec<&str> = below.lines().skip(2).take(6).collect();
     assert_eq!(
         tables,
         [

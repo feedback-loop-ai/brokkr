@@ -68,6 +68,25 @@ Changes merged since v0.16.1 that the next release's notes carry.
   refused before launch because `--conversation` rejoin is not built yet
   ([provider adapters](../guides/provider-adapters.md#antigravity-cli-a-trusted-harness)).
 
+- **`brokkr stats graph` draws the recipe's delivery graph above the aligned
+  tables** (#1145, decision 0129, accepted 2026-11-28). Without `--json`,
+  `brokkr stats graph` now prints the recipe's delivery graph in the run
+  rail's grammar first — using the TUI's shared painter, with arrows for
+  taken links, return arcs for taken back rules (nested and split across
+  folds), roads down to terminals beneath the row, never-fired rules and a
+  legend — followed by main's aligned states and rules tables and footer
+  lines (#1167) unchanged. Both parts read width once through
+  `Width::Stdout`: any positive narrow width is fitted by the drawing (capped
+  at 1000, else 100 columns when piped or unreadable) while the tables keep
+  their 20-column floor (else 80). A recipe that does not compile and that no
+  run carries prints its refusal and empty tables with no drawing above them.
+  That fit is exact for the text `tui/width_tests.rs` binds; text whose width
+  depends on its neighbours is accepted debt (decision 0129, #1475).
+  `brokkr-view` re-exports `Place`, `State`, `Link` and `RuleKind`; `--json`,
+  `GRAPH_VIEW_VERSION` and the TUI's snapshots do not change; the shared
+  painter clamps a run-rail label by display width alone
+  ([the read surfaces](../guides/read-surfaces.md#brokkr-stats-graph--one-recipes-delivery-graph)).
+
 ## Changed
 
 - **Workflow, local action, and Renovate configuration files are pinned by SHA-256 digest** (#1417,

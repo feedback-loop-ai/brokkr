@@ -42,7 +42,7 @@ pub(crate) mod table;
 
 #[cfg(test)]
 use style::{color_enabled, width_from, window_columns};
-pub(crate) use style::{Style, Width};
+pub(crate) use style::{Measured, Style, Width};
 
 const RESET: &str = "\x1b[0m";
 const DIM: &str = "\x1b[2m";

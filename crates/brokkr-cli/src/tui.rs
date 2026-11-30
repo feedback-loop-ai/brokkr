@@ -165,6 +165,7 @@ mod painter;
 mod panes;
 mod participant;
 mod reader;
+mod recipe;
 mod seats;
 mod settle;
 mod state;
@@ -173,9 +174,9 @@ mod terminal;
 
 use self::columns::*;
 use self::footer::*;
-/// The cell width `brokkr stats graph`'s tables measure with (#1167).
-pub(crate) use self::glyphs::width_of;
 use self::glyphs::*;
+/// The cell width `brokkr stats graph`'s tables measure with (#1167).
+pub(crate) use self::glyphs::{walk_by, width_of};
 use self::keys::*;
 use self::layout::*;
 use self::movement::*;
@@ -204,6 +205,9 @@ pub(crate) use self::movement::{asked_window, keeps};
 pub(crate) use self::panes::draw;
 pub use self::participant::transcript_surfaces_for_test;
 pub(crate) use self::reader::behind;
+#[cfg(test)]
+pub(crate) use self::recipe::drawn_links;
+pub(crate) use self::recipe::{recipe_graph, PIPED_WIDTH};
 #[cfg(test)]
 pub(crate) use self::settle::{hold, settle_end, settle_when};
 #[cfg(test)]
@@ -340,6 +344,9 @@ mod source_tests;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod width_tests;
 
 /// The lock every test that touches the process-global panic hook takes,
 /// the completer's among them.
