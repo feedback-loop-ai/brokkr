@@ -402,8 +402,9 @@ impl Store {
     /// every other end refuses by name, so the engine parks rather than
     /// probing an unheld route. A queue older than version 8 or a newer
     /// binary's (`cool_downs_writable`) refuses
-    /// ([`QueueRefusal::ProbeHoldUnstorable`]; fix round 0106b1r9, E3). An insert the table took without writing its row, as
-    /// a trigger that ignores it leaves it, refuses
+    /// ([`QueueRefusal::ProbeHoldUnstorable`]; fix round 0106b1r9, E3). An
+    /// insert the table took without writing its row, as a trigger that
+    /// ignores it leaves it, refuses
     /// ([`QueueRefusal::ProbeHoldUnwritten`]), so no probe runs on a hold
     /// believed written (fix round 0106b1r6, D2). A hold whose end cannot
     /// be stored strictly after its deadline refuses before any write

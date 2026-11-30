@@ -29,7 +29,7 @@ impl Engine {
     /// table did not write, one whose readout cannot be stored after its
     /// deadline, or one on a queue this binary does not write — older than
     /// version 8 or a newer binary's (`cool_downs_writable`; fix round
-    /// 0106b1r9, E3). An engine's own open moves a version 4 to 7 queue to
+    /// 0106b1r9, E3). An engine's own open moves a version 1 to 7 queue to
     /// version 8 before any probe. The hold names `attempt`, the probe's own,
     /// so no later drive of the run ends or adopts it as its own (fix round
     /// 0106b1r12, S3).
