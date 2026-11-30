@@ -15,10 +15,10 @@ use std::process::ExitCode;
 use anyhow::{Context, Result};
 use brokkr_runtime::admission::{self, Host, Judged, Machine, Reason, Sized, Verdict};
 use brokkr_runtime::launch::{BundleSource, QueuedLaunch};
-use brokkr_store::{Attribution, NewEntry, QueueCommand, Wait};
+use brokkr_store::{Attribution, EntryState, NewEntry, QueueCommand, Wait};
 use serde::Serialize;
 
-use self::port::{route, Route};
+use self::port::{journal_only, route, Route};
 use super::delivery::{new_run, operator_name};
 use crate::cli_args::{
     JournalArgs, LaunchArgs, QueueAddArgs, QueueCmd, QueueEntryArgs, QueueJudgeArgs, QueueListArgs,
@@ -32,13 +32,12 @@ mod port;
 
 /// Run one queue command.
 pub(crate) fn queue(workspace: &Path, command: QueueCmd) -> Result<ExitCode> {
+    let out = &mut std::io::stdout();
     match command {
         QueueCmd::Add(args) => add(workspace, *args),
-        QueueCmd::List(args) => list(workspace, args, &mut std::io::stderr()),
-        QueueCmd::Cooldowns(args) => {
-            cooldowns::cooldowns(workspace, args, &mut std::io::stdout().lock())
-        }
-        QueueCmd::Judge(args) => judge(workspace, args, &mut std::io::stderr()),
+        QueueCmd::List(args) => list(workspace, args, out, &mut std::io::stderr()),
+        QueueCmd::Cooldowns(args) => cooldowns::cooldowns(workspace, args, out),
+        QueueCmd::Judge(args) => judge(workspace, args, out, &mut std::io::stderr()),
         QueueCmd::Move(args) => {
             let command = QueueCommand::Move { to: args.to };
             change(workspace, args.entry, command, &mut std::io::stderr())
@@ -134,7 +133,8 @@ fn change(
     command: QueueCommand,
     stderr: &mut impl Write,
 ) -> Result<ExitCode> {
-    let mut store = open_journal(&journal.journal(workspace)?, Access::Append)?;
+    let journal = journal_only(journal)?.journal(workspace)?;
+    let mut store = open_journal(&journal, Access::Append)?;
     let place = attributed(&reason, |by| store.queue_command(entry, command, by))?;
     let said = match command {
         // Priority orders first, so the place held can be other than the
@@ -170,7 +170,8 @@ fn repin(
     }: QueueEntryArgs,
     stderr: &mut impl Write,
 ) -> Result<ExitCode> {
-    let mut store = open_journal(&journal.journal(workspace)?, Access::Append)?;
+    let journal = journal_only(journal)?.journal(workspace)?;
+    let mut store = open_journal(&journal, Access::Append)?;
     let accepted = attributed(&reason, |by| {
         admission::release(&mut store, entry, by).map_err(anyhow::Error::from)
     })?;
@@ -186,6 +187,7 @@ fn repin(
 fn list(
     workspace: &Path,
     QueueShowArgs { list, backend }: QueueShowArgs,
+    out: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<ExitCode> {
     let QueueListArgs { journal, json } = list;
@@ -198,7 +200,7 @@ fn list(
     let coordination = match named {
         Route::Journal(db) => {
             let journal = JournalArgs { db, ..journal };
-            return list_journal(workspace, QueueListArgs { journal, json }, stderr);
+            return list_journal(workspace, QueueListArgs { journal, json }, out, stderr);
         }
         Route::Port(coordination) => coordination,
     };
@@ -209,10 +211,12 @@ fn list(
         .collect::<Result<Vec<_>>>()?;
     writeln!(
         stderr,
-        "{}: admission is not judged over this backend; the queue is shown as stored",
+        "{}: admission is not judged over this backend; the queue is shown as stored, and \
+         `move`, `hold`, `drop` and the other commands that change an entry act on the SQLite \
+         journal only",
         coordination.label()
     )?;
-    show(&entries, &[], json, stderr)
+    show(&entries, &[], json, out, stderr)
 }
 
 /// A queue entry of a storage backend as the listing carries it: its
@@ -237,13 +241,14 @@ fn unjudged(entry: brokkr_store::QueueEntry) -> Result<Judged> {
 fn list_journal(
     workspace: &Path,
     QueueListArgs { journal, json }: QueueListArgs,
+    out: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<ExitCode> {
     let (journal, journals) = admission_target(workspace, journal)?;
     let store = open_journal(&journal, Access::Read)?;
     let (entries, unstarted) =
         on_this_host(&journals, |host| Ok(admission::pass_within(&store, host)?))?;
-    show(&entries, &unstarted, json, stderr)
+    show(&entries, &unstarted, json, out, stderr)
 }
 
 /// `brokkr queue judge`: admission's writing pass ([`admission::judge`]),
@@ -255,16 +260,17 @@ fn judge(
         reason,
         list: QueueListArgs { journal, json },
     }: QueueJudgeArgs,
+    out: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<ExitCode> {
-    let (journal, journals) = admission_target(workspace, journal)?;
+    let (journal, journals) = admission_target(workspace, journal_only(journal)?)?;
     let mut store = open_journal(&journal, Access::Append)?;
     let (entries, unstarted) = on_this_host(&journals, |host| {
         attributed(&reason, |by| {
             admission::judge_within(&mut store, host, by).map_err(anyhow::Error::from)
         })
     })?;
-    show(&entries, &unstarted, json, stderr)
+    show(&entries, &unstarted, json, out, stderr)
 }
 
 /// Resolve the queue's journal and the journals it must size entries
@@ -320,20 +326,32 @@ fn on_the_host_at<T>(
     })
 }
 
-/// Print the judged queue, as a table or as `--json`, once each unstarted
-/// run the pass named beside it is named on `stderr`: the seam a test
-/// reads to pin what the binary prints there.
+/// Write the queue to `out`, as a table or as `--json`, once each
+/// unstarted run the pass named beside it is named on `stderr`: the seam a
+/// test reads to pin what the binary prints.
 fn show(
     entries: &[Judged],
     unstarted: &[Reason],
     json: bool,
+    out: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<ExitCode> {
     write!(stderr, "{}", named(unstarted))?;
     let rows = rows(entries);
+    paint(out, json, &rows, || table(&rows))
+}
+
+/// Write a queue readout to `out`: `rows` as `--json` emits them, or the
+/// table an operator reads.
+fn paint(
+    out: &mut impl Write,
+    json: bool,
+    rows: &impl Serialize,
+    table: impl FnOnce() -> String,
+) -> Result<ExitCode> {
     match json {
-        true => println!("{}", serde_json::to_string_pretty(&rows)?),
-        false => print!("{}", table(&rows)),
+        true => writeln!(out, "{}", serde_json::to_string_pretty(rows)?)?,
+        false => write!(out, "{}", table())?,
     }
     Ok(Exit::Completed.into())
 }
@@ -354,7 +372,8 @@ struct Row<'a> {
     added_at: &'a str,
     /// The launch as it is encoded.
     launch: &'a QueuedLaunch,
-    /// Admission's word while the entry waits; `None` once it started.
+    /// Admission's word while the entry waits, `unjudged` where nothing
+    /// judged it; `None` once the dispatcher has it or it left the queue.
     admission: Option<AdmissionRow>,
     /// What a measured pass sized it by (decision 0125 ruling 8): its
     /// demand, what is available and what is reserved; absent where the
@@ -378,6 +397,22 @@ struct ReasonRow {
 }
 
 impl AdmissionRow {
+    /// The cell of an entry in `state`: its `verdict`, or, since a pass
+    /// over the journal judges every entry that waits, `unjudged` for one
+    /// that waits with none.
+    fn of_entry(state: &EntryState, verdict: Option<&Verdict>) -> Option<AdmissionRow> {
+        match (verdict, state) {
+            (Some(verdict), _) => Some(AdmissionRow::of(verdict)),
+            (None, EntryState::Queued | EntryState::Held) => Some(AdmissionRow {
+                standing: "unjudged",
+                reasons: Vec::new(),
+            }),
+            (None, EntryState::Launching | EntryState::Claimed { .. } | EntryState::Dropped) => {
+                None
+            }
+        }
+    }
+
     fn of(verdict: &Verdict) -> AdmissionRow {
         AdmissionRow {
             standing: verdict.standing().word(),
@@ -453,7 +488,7 @@ fn rows(entries: &[Judged]) -> Vec<Row<'_>> {
                 waits: &entry.waits,
                 added_at: &entry.added_at,
                 launch,
-                admission: verdict.as_ref().map(AdmissionRow::of),
+                admission: AdmissionRow::of_entry(&entry.state, verdict.as_ref()),
                 demand: demand.as_ref(),
             },
         )

@@ -104,38 +104,52 @@ fn live_pg_workers_enqueue_and_claim_disjoint_entries_in_one_database() {
     verify_leases(&cfg, &claims);
 }
 
+/// Run `work` for every worker at once, each on a connection of its own,
+/// and gather what they return. `work` waits on the barrier it is handed
+/// before each step the workers race.
+fn on_every_worker<T: Send>(
+    cfg: &PgConfig,
+    work: impl Fn(usize, &PgStore, &Barrier) -> Vec<T> + Sync,
+) -> Vec<T> {
+    let barrier = Barrier::new(MULTI_WORKERS);
+    thread::scope(|scope| {
+        let handles: Vec<_> = (0..MULTI_WORKERS)
+            .map(|worker| {
+                let (barrier, work) = (&barrier, &work);
+                scope.spawn(move || {
+                    let store = PgStore::connect(cfg).expect("connect worker");
+                    work(worker, &store, barrier)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().expect("worker finished"))
+            .collect()
+    })
+}
+
 /// Each worker enqueues its share at once, through its own connection.
 fn enqueue_concurrently(cfg: &PgConfig) -> Vec<EntryId> {
-    let barrier = Arc::new(Barrier::new(MULTI_WORKERS));
-    let handles: Vec<_> = (0..MULTI_WORKERS)
-        .map(|worker| {
-            let (cfg, barrier) = (cfg.clone(), Arc::clone(&barrier));
-            thread::spawn(move || {
-                let store = PgStore::connect(&cfg).expect("connect enqueuer");
-                barrier.wait();
-                (0..MULTI_ROUNDS)
-                    .map(|n| {
-                        let payload = format!(r#"{{"worker":{worker},"n":{n}}}"#);
-                        let entry = NewEntry {
-                            payload: &payload,
-                            // Two priorities, so a deferring walk crosses from
-                            // the higher to the lower by the keyset's
-                            // `priority <` branch as well as its `id >`.
-                            priority: n % 2,
-                            waits: &[],
-                        };
-                        store
-                            .enqueue(&entry, "2026-11-30T10:00:00Z")
-                            .expect("enqueue")
-                    })
-                    .collect::<Vec<_>>()
+    let mut ids = on_every_worker(cfg, |worker, store, barrier| {
+        barrier.wait();
+        (0..MULTI_ROUNDS)
+            .map(|n| {
+                let payload = format!(r#"{{"worker":{worker},"n":{n}}}"#);
+                let entry = NewEntry {
+                    payload: &payload,
+                    // Two priorities, so a deferring walk crosses from the
+                    // higher to the lower by the keyset's `priority <` branch
+                    // as well as its `id >`.
+                    priority: n % 2,
+                    waits: &[],
+                };
+                store
+                    .enqueue(&entry, "2026-11-30T10:00:00Z")
+                    .expect("enqueue")
             })
-        })
-        .collect();
-    let mut ids: Vec<EntryId> = handles
-        .into_iter()
-        .flat_map(|handle| handle.join().expect("enqueuer finished"))
-        .collect();
+            .collect()
+    });
     ids.sort();
     ids
 }
@@ -143,29 +157,18 @@ fn enqueue_concurrently(cfg: &PgConfig) -> Vec<EntryId> {
 /// Every round, all workers race one claim at once under that round's lease
 /// generation; each must win exactly one entry without waiting on a lock.
 fn claim_in_rounds(cfg: &PgConfig) -> Vec<(usize, i64, EntryId)> {
-    let barrier = Arc::new(Barrier::new(MULTI_WORKERS));
-    let handles: Vec<_> = (0..MULTI_WORKERS)
-        .map(|worker| {
-            let (cfg, barrier) = (cfg.clone(), Arc::clone(&barrier));
-            thread::spawn(move || {
-                let store = PgStore::connect(&cfg).expect("connect claimant");
-                let name = format!("worker-{worker}");
-                (1..=MULTI_ROUNDS)
-                    .map(|round| {
-                        barrier.wait();
-                        match claim_admitting(&store, &name, round, "2026-11-30T10:05:00Z") {
-                            ClaimOutcome::Claimed(took) => (worker, round, took.id),
-                            other => panic!("{name} round {round} claimed nothing: {other:?}"),
-                        }
-                    })
-                    .collect::<Vec<_>>()
+    on_every_worker(cfg, |worker, store, barrier| {
+        let name = format!("worker-{worker}");
+        (1..=MULTI_ROUNDS)
+            .map(|round| {
+                barrier.wait();
+                match claim_admitting(store, &name, round, "2026-11-30T10:05:00Z") {
+                    ClaimOutcome::Claimed(took) => (worker, round, took.id),
+                    other => panic!("{name} round {round} claimed nothing: {other:?}"),
+                }
             })
-        })
-        .collect();
-    handles
-        .into_iter()
-        .flat_map(|handle| handle.join().expect("claimant finished"))
-        .collect()
+            .collect()
+    })
 }
 
 /// Each launching row records the lease its claim was taken under.

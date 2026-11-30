@@ -10,8 +10,13 @@
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use brokkr_store_pg::{PgConfig, PgError};
+use brokkr_store::ports::reject_symlink_path;
+use brokkr_store::StoreError;
+use brokkr_store_pg::{PgConfig, PgError, PgStore};
 use thiserror::Error;
+
+use self::read::PortReadError;
+use crate::render::Safe;
 
 mod doctor;
 pub(crate) mod read;
@@ -63,6 +68,49 @@ impl FsStorePaths {
             queue: root.join("queue.db"),
         }
     }
+
+    /// The target as the operator types it, `fs:<dir>`.
+    pub(crate) fn target(&self) -> String {
+        format!("fs:{}", self.root.display())
+    }
+
+    /// [`Self::target`] as it is printed, safe for a terminal.
+    pub(crate) fn label(&self) -> String {
+        printable(&self.target())
+    }
+
+    /// Read rows from the store's `queue.db` without writing: a store with
+    /// no queue yet holds none, and a symlinked one is refused.
+    pub(crate) fn read_queue<'a, T>(
+        &'a self,
+        read: impl FnOnce(&'a Path) -> Result<Vec<T>, StoreError>,
+    ) -> Result<Vec<T>, StoreError> {
+        match reject_symlink_path(&self.queue)? {
+            None => Ok(Vec::new()),
+            Some(_) => read(&self.queue),
+        }
+    }
+}
+
+/// A PostgreSQL target as it is printed: its password redacted, and safe
+/// for a terminal since the operator typed it.
+pub(crate) fn pg_label(cfg: &PgConfig) -> String {
+    printable(&cfg.redacted_url())
+}
+
+fn printable(target: &str) -> String {
+    Safe::new(target).as_str().to_string()
+}
+
+/// `connect` to `cfg`, naming it by its [`pg_label`] in a refusal.
+pub(crate) fn connect_pg(
+    cfg: &PgConfig,
+    connect: fn(&PgConfig) -> Result<PgStore, PgError>,
+) -> Result<PgStore, PortReadError> {
+    connect(cfg).map_err(|source| PortReadError::PostgresConnect {
+        target: pg_label(cfg),
+        source,
+    })
 }
 
 /// Unified storage backend target parsed from `--store` or `BROKKR_STORE_URL`.

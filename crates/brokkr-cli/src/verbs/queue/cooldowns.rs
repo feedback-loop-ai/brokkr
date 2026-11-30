@@ -14,10 +14,10 @@ use serde::Serialize;
 use time::OffsetDateTime;
 
 use super::port::{route, Route};
-use super::{admission_target, aligned};
+use super::{admission_target, aligned, paint};
 use crate::cli_args::{JournalArgs, QueueCooldownsArgs};
 use crate::render::Safe;
-use crate::{open_journal, Access, Exit};
+use crate::{open_journal, Access};
 
 /// Run `brokkr queue cooldowns`, writing the readout to `out`.
 pub(super) fn cooldowns(
@@ -44,11 +44,7 @@ pub(super) fn cooldowns(
         .iter()
         .map(CooldownRow::of)
         .collect::<Result<Vec<_>>>()?;
-    match json {
-        true => writeln!(out, "{}", serde_json::to_string_pretty(&rows)?)?,
-        false => write!(out, "{}", table(&rows))?,
-    }
-    Ok(Exit::Completed.into())
+    paint(out, json, &rows, || table(&rows))
 }
 
 /// The cool-downs in force at `now` in the SQLite journal `args` resolve.

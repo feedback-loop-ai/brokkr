@@ -29,7 +29,7 @@ use crate::exit::Exit;
 use crate::fleet::{cooling_rows, Filter, PAGE_ROWS};
 use crate::render::{self, Style};
 use crate::selector::{self, RunRef};
-use crate::store_target::FsStorePaths;
+use crate::store_target::{connect_pg, pg_label, FsStorePaths};
 
 /// Non-SQLite backend target routed through decoupled storage ports.
 pub(crate) enum PortTarget<'a> {
@@ -87,7 +87,7 @@ pub(crate) fn maybe_runs_port(
     }
 }
 
-/// Typed refusal returned by read-only port backend adapters (`fs:<dir>` and
+/// Typed refusal returned by the port backend adapters (`fs:<dir>` and
 /// `postgres://`), preserving underlying [`PgError`] and [`StoreError`] sources
 /// (decision 0071 ruling 8).
 #[derive(Debug, Error)]
@@ -96,6 +96,11 @@ pub(crate) enum PortReadError {
     StoreDirMissing(PathBuf),
     #[error("store path is not a directory: {}", .0.display())]
     StorePathNotDirectory(PathBuf),
+    #[error(
+        "{0} is no fs: store: it holds neither runs/ nor queue.db and is not empty, so no queue \
+         is started in it"
+    )]
+    NotAnFsStore(String),
     #[error("{target}: {source}")]
     PostgresConnect {
         target: String,
@@ -182,10 +187,9 @@ impl FsReadBackend {
     }
 
     fn cooling(&self, now: &str) -> Result<Vec<Cooling>, PortReadError> {
-        if reject_symlink_path(&self.paths.queue)?.is_none() {
-            return Ok(Vec::new());
-        }
-        let rows = SqliteCoordinationStore::active_cooldowns_read_only(&self.paths.queue, now)?;
+        let rows = self
+            .paths
+            .read_queue(|queue| SqliteCoordinationStore::active_cooldowns_read_only(queue, now))?;
         Ok(cooling_rows(rows))
     }
 }
@@ -203,34 +207,24 @@ impl PortBackend {
     fn open_read_only(target: PortTarget<'_>) -> Result<Self, PortReadError> {
         match target {
             PortTarget::Fs(dir) => Ok(Self::Fs(FsReadBackend::open_read_only(dir)?)),
-            PortTarget::Postgres(cfg) => {
-                let label = cfg.redacted_url();
-                let hint_target = cfg.hint_url();
-                let store = PgStore::connect_read_only(cfg).map_err(|source| {
-                    PortReadError::PostgresConnect {
-                        target: label.clone(),
-                        source,
-                    }
-                })?;
-                Ok(Self::Postgres {
-                    store,
-                    label,
-                    hint_target,
-                })
-            }
+            PortTarget::Postgres(cfg) => Ok(Self::Postgres {
+                store: connect_pg(cfg, PgStore::connect_read_only)?,
+                label: pg_label(cfg),
+                hint_target: cfg.hint_url(),
+            }),
         }
     }
 
     fn label(&self) -> String {
         match self {
-            Self::Fs(fs) => format!("fs:{}", fs.paths.root.display()),
+            Self::Fs(fs) => fs.paths.label(),
             Self::Postgres { label, .. } => label.clone(),
         }
     }
 
     fn hint_target(&self) -> String {
         match self {
-            Self::Fs(fs) => format!("fs:{}", fs.paths.root.display()),
+            Self::Fs(fs) => fs.paths.target(),
             Self::Postgres { hint_target, .. } => hint_target.clone(),
         }
     }
@@ -486,7 +480,7 @@ pub(super) fn runs_on_pg(
 ) -> Result<ExitCode> {
     let backend = PortBackend::Postgres {
         store,
-        label: cfg.redacted_url(),
+        label: pg_label(cfg),
         hint_target: cfg.hint_url(),
     };
     runs_on(&backend, ask, style, out)

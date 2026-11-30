@@ -139,6 +139,27 @@ fn sqlite_claim_row(path: &std::path::Path) -> (String, i64, String) {
     .unwrap()
 }
 
+/// The claim row a port claim by `worker-a` under `generation` writes.
+fn assert_port_claim_row(path: &std::path::Path, generation: Generation) {
+    let (operator, recorded, digest) = sqlite_claim_row(path);
+    assert_eq!(
+        (operator.as_str(), recorded, digest.as_str()),
+        ("worker-a", generation.0, "port-claim")
+    );
+}
+
+/// An isolated `queue.db` in a directory of its own, and its path.
+fn split_queue() -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    SqliteCoordinationStore,
+) {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("queue.db");
+    let coord = SqliteCoordinationStore::open(&path).unwrap();
+    (dir, path, coord)
+}
+
 fn hold_split_queue(path: &std::path::Path) -> Generation {
     let conn = Connection::open(path).unwrap();
     conn.execute(
@@ -180,11 +201,7 @@ fn co_located_sqlite_answers_the_judged_claim() {
     let mut store = Store::open(&path).unwrap();
     let generation = store.dispatch_hold(7).unwrap();
     refuses_a_second_claim_in_flight(&SqlitePorts::new(&store), generation);
-    let (operator, recorded, digest) = sqlite_claim_row(&path);
-    assert_eq!(
-        (operator.as_str(), recorded, digest.as_str()),
-        ("worker-a", generation.0, "port-claim")
-    );
+    assert_port_claim_row(&path, generation);
 }
 
 #[test]
@@ -197,31 +214,21 @@ fn co_located_sqlite_refuses_before_writing() {
 
 #[test]
 fn split_sqlite_answers_the_judged_claim() {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("queue.db");
-    let coord = SqliteCoordinationStore::open(&path).unwrap();
+    let (_dir, path, coord) = split_queue();
     let generation = hold_split_queue(&path);
     refuses_a_second_claim_in_flight(&coord, generation);
-    let (operator, recorded, digest) = sqlite_claim_row(&path);
-    assert_eq!(
-        (operator.as_str(), recorded, digest.as_str()),
-        ("worker-a", generation.0, "port-claim")
-    );
+    assert_port_claim_row(&path, generation);
 }
 
 #[test]
 fn split_sqlite_refuses_before_writing() {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("queue.db");
-    let coord = SqliteCoordinationStore::open(&path).unwrap();
+    let (_dir, path, coord) = split_queue();
     refuses_before_writing(&coord, hold_split_queue(&path));
 }
 
 #[test]
 fn sqlite_fences_a_claim_by_the_journals_latest_holder() {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("queue.db");
-    let coord = SqliteCoordinationStore::open(&path).unwrap();
+    let (_dir, path, coord) = split_queue();
     let mut admit_all = |_: &ClaimCandidate<'_>| Judgement::Admit;
     let unheld = Generation(1);
     let err = coord
@@ -303,9 +310,7 @@ fn sqlite_never_offers_a_held_or_latched_entry() {
 
 #[test]
 fn sqlite_offers_the_cool_downs_in_force_to_the_judge() {
-    let dir = tempdir().unwrap();
-    let path = dir.path().join("queue.db");
-    let coord = SqliteCoordinationStore::open(&path).unwrap();
+    let (_dir, path, coord) = split_queue();
     let generation = hold_split_queue(&path);
     let failed = sealed_event(
         "cool-1",

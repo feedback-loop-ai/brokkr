@@ -12,6 +12,7 @@ use brokkr_store::StoreError;
 use brokkr_store_pg::{PgConfig, PgStore};
 
 use super::read::{FsReadBackend, PortTarget};
+use super::{connect_pg, pg_label};
 use crate::doctor::Report;
 use crate::render;
 
@@ -37,7 +38,7 @@ fn report_fs_doctor(report: &mut Report, dir: &Path, now: &str) {
             return;
         }
     };
-    let fs_label = format!("fs:{}", fs.paths.root.display());
+    let fs_label = fs.paths.label();
     let index_path = &fs.paths.index;
     report_fs_log_and_index_with(
         report,
@@ -182,16 +183,14 @@ fn report_fs_queue_doctor(report: &mut Report, queue_path: &Path, now: &str) {
 }
 
 fn report_pg_doctor(report: &mut Report, cfg: &PgConfig, now: &str) {
-    let label = cfg.redacted_url();
-    let hint_target = cfg.hint_url();
-    let store = match PgStore::connect_read_only(cfg) {
+    let store = match connect_pg(cfg, PgStore::connect_read_only) {
         Ok(store) => store,
         Err(err) => {
-            report.missing("database", format!("{label}: {err}"));
+            report.missing("database", err.to_string());
             return;
         }
     };
-    report_pg_doctor_on(report, &store, &label, &hint_target, now);
+    report_pg_doctor_on(report, &store, &pg_label(cfg), &cfg.hint_url(), now);
 }
 
 pub(super) fn report_pg_doctor_on(

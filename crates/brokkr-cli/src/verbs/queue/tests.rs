@@ -60,8 +60,8 @@ fn queue_in(workspace: &Path, db: &Path, words: &[&str]) -> Result<ExitCode> {
 fn stderr_of(workspace: &Path, db: &Path, words: &[&str]) -> String {
     let mut stderr = Vec::new();
     let exit = match parsed(db, words) {
-        QueueCmd::List(args) => list(workspace, args, &mut stderr),
-        QueueCmd::Judge(args) => judge(workspace, args, &mut stderr),
+        QueueCmd::List(args) => list(workspace, args, &mut std::io::sink(), &mut stderr),
+        QueueCmd::Judge(args) => judge(workspace, args, &mut std::io::sink(), &mut stderr),
         QueueCmd::Repin(args) => repin(workspace, args, &mut stderr),
         QueueCmd::Move(args) => {
             let command = QueueCommand::Move { to: args.to };
@@ -86,7 +86,7 @@ fn failed(line: &str) -> (String, ExitCode) {
 }
 
 /// Write `workspace`'s realms map: one realm, `here`, at `boundary`.
-fn map_of(workspace: &Path, boundary: &str) {
+pub(super) fn map_of(workspace: &Path, boundary: &str) {
     let map = json!({"schema": "forge.realms/v4", "journal": "forge.db",
         "realms": [{"name": "here", "path": ".", "default_branch": "main",
                     "boundary": boundary}]});

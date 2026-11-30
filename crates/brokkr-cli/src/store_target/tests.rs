@@ -107,3 +107,12 @@ fn env_helpers_and_empty_pgpassword_fallback() {
     // the ambient environment holds.
     assert!(StoreTarget::explicit_from_env(None, None, true).is_none());
 }
+
+/// An `fs:` store's label is safe for a terminal; the target a hint quotes
+/// keeps the operator's bytes.
+#[test]
+fn an_fs_store_is_labelled_safely_and_targeted_verbatim() {
+    let paths = super::FsStorePaths::of(Path::new("/stores/a\u{1b}[2J"));
+    assert_eq!(paths.label(), "fs:/stores/a[2J");
+    assert_eq!(paths.target(), "fs:/stores/a\u{1b}[2J");
+}

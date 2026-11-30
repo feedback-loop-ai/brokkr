@@ -35,7 +35,7 @@ export const isHearthLabel = (value) => typeof value === 'string' && namesOfHear
 const STANDINGS = ['quarantined', 'parked', 'running', 'stopping', 'shipped', 'stopped', 'operator_stopped']
 const COMMANDS = ['retry', 'stop', 'resume', 'conclude']
 const ACTIONS = ['dismiss_finding', 'talk_to_reviewer', 'hold', 'answer_here']
-const ADMISSIONS = ['admissible', 'waiting', 'held']
+const ADMISSIONS = ['admissible', 'waiting', 'held', 'unjudged']
 const RANGES = ['24h', '7d', '30d']
 const COSTS = ['reported', 'not_reported']
 const PLACES = ['row', 'end', 'beneath']

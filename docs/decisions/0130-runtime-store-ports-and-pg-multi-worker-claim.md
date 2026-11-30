@@ -117,14 +117,21 @@ on each backend, and which operations belong to Slice 2A and which to 2B.
    `--store` takes `sqlite:<path>`, `fs:<dir>` or `postgres://<user>@<host>/<db>`,
    and without `--store`, `--db` and `--realms`, `BROKKR_STORE_URL` names
    one, resolved by the same `StoreTarget` that `brokkr runs` resolves with
-   (decision 0129's Slice 1). `sqlite:<path>` and no target keep the SQLite
-   journal's own path unchanged. `fs:<dir>` reaches `<dir>/queue.db` through
+   (decision 0129's Slice 1). A realms map names journals and no store
+   target, and `BROKKR_STORE_URL` is the one environment variable that names
+   one. `sqlite:<path>` and no target keep the SQLite journal's own path
+   unchanged. `fs:<dir>` reaches `<dir>/queue.db` through
    `SqliteCoordinationStore`, and `postgres://` reaches `PgStore`, both
    through `CoordinationStore`; a directory that does not exist is refused,
-   never created. `list` and `cooldowns` open nothing for writing. Three
-   facts of the backend path are said aloud and not hidden: `list` shows the
-   queue as the backend stores it and says on stderr that admission is not
-   judged there, since the verdicts read the SQLite journal until Slice 2B;
+   never created, and `add` starts a queue only in a directory that holds an
+   event log (`runs/`) or already a queue, or that is empty, so a mistyped
+   directory is not made a store. `list` and `cooldowns` open nothing for
+   writing. Three facts of the backend path are said aloud and not hidden:
+   `list` shows the queue as the backend stores it and says on stderr that
+   admission is not judged there, since the verdicts read the SQLite journal
+   until Slice 2B, and that no command changes those entries; each entry that
+   waits there carries the admission standing `unjudged` with no reasons, so
+   a null `admission` still means the entry no longer waits;
    `add` journals no operator reason there, because the port's `enqueue`
    carries no attribution, and says so, and says too that no dispatcher
    reads that queue yet, since `queue dispatch` and `judge` read the SQLite
@@ -134,9 +141,15 @@ on each backend, and which operations belong to Slice 2A and which to 2B.
    A password in a target is never echoed: every refusal names the target by
    its redacted URL. The other queue commands (`judge`, `move`, `hold`,
    `release`, `repin`, `drop`, `merged`, `dispatch`, `sweep`) take no
-   target and stay on the SQLite journal until Slice 2B. `brokkr-cli` stays
-   the one composition root that names `brokkr-store-pg`; `brokkr-runtime`
-   and `brokkr-core` do not.
+   `--store` and stay on the SQLite journal until Slice 2B. Of those, the
+   seven that change or judge an entry (`judge`, `move`, `hold`, `release`,
+   `repin`, `drop`, `merged`) resolve `BROKKR_STORE_URL` as `list` does when
+   neither `--db` nor `--realms` is given: `sqlite:<path>` names the journal
+   they act on, and an `fs:` or `postgres://` target is refused, naming it,
+   so an id a listing printed is never changed in another store. `dispatch`
+   and `sweep` take no entry id from the operator and do not read the
+   variable. `brokkr-cli` stays the one composition root that names
+   `brokkr-store-pg`; `brokkr-runtime` and `brokkr-core` do not.
 
 6. **R6 — The port set grows in two slices.**
 
@@ -198,8 +211,9 @@ server (the same, keyset paging, a row another worker holds skipped, per-lease
 in-flight, disjoint claims by distinct workers, awaited states and cool-downs
 read in the transaction, blank worker and bad instant refused before any
 statement); and `brokkr queue add`, `list` and `cooldowns` over `fs:<dir>`,
-`sqlite:<path>` and the mock PostgreSQL, including that no refusal echoes a
-password. One `#[ignore]` live test, gated on `BROKKR_TEST_PG_URL`, runs in a
+`sqlite:<path>` and the mock PostgreSQL, including the listing's stdout, the
+refusal of a backend by each command that changes an entry, and that no
+refusal echoes a password. One `#[ignore]` live test, gated on `BROKKR_TEST_PG_URL`, runs in a
 schema of its own: several workers on their own connections enqueue and claim
 against one shared database and claim disjoint entries, with no run exported
 or imported.
