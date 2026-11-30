@@ -882,11 +882,14 @@ the seventh (`1.5.14`) and ninth (`1.5.18`) measurements.
     by the `agy` driver at the launch, rule R6): an
     adapter's declaration can narrow what an agy seat is offered and does not
     lift it.
-  - An agy adapter with no `record_kinds`, an inline adapterless agy seat, a
-    shape that is not `supported`, or a boxed agy seat (or any agy site
-    standing outside `boundary: "not applicable"` and `hands: "none"`,
-    whatever its adapter declares) loads and compiles as it would, is offered
-    nothing, and launches cold with no notice.
+  - An agy adapter with no `record_kinds`, an inline adapterless agy seat, or a
+    shape that is not `supported` loads and compiles as it would, is offered
+    nothing, and launches cold with no notice. So is a boxed agy seat (or any
+    agy site standing outside `boundary: "not applicable"` and `hands:
+    "none"`, whatever its adapter declares) whose command the engine reads as
+    the `agy` driver; one reached by another command can be offered a session,
+    which the driver declines cold with `resume_refusal:
+    "restrictions-unavailable"` (rule R6).
 - **Example adapter.** `docs/examples/adapters/agy.json` sets
   `resume.stream-work-site.status` to `supported` with identity
   `{"version": "1.5.19", "applies_to": "1.5.19"}` for `classes: ["work"]`,
@@ -929,7 +932,7 @@ the seventh (`1.5.14`) and ninth (`1.5.18`) measurements.
     declares. Where the assessment itself would have enabled the rejoin, the
     refusal is `resume_refusal: "restrictions-unavailable"`; an assessment that
     does not enable it is refused first by the shared gate with that gate's own
-    token (`unsupported-resume` or `unverified-harness`). The engine
+    token. The engine
     holds the standing at the offer (R5) and the driver at the launch, so a
     command the engine does not read as the `agy` driver (a wrapper script, or
     the spelling `driver -- agy`, which the CLI also accepts) can be offered a

@@ -785,7 +785,10 @@ trusted, the four Gemini 4 aliases it named (`agy-neon`, `agy-carbon`,
 after an eval, #1382), and a gate open to Neon and Carbon alone. Unlike
 the unboxed work seat, which rejoins on 1.5.19 as the paragraph on kept
 transcripts and rejoin state says, the boxed seat is never resumed: the
-engine offers it no conversation, whatever its adapter declares.
+engine offers it no conversation, whatever its adapter declares, where it reads
+the seat's command as the `agy` driver; a seat reached by another command can
+be offered one, which the driver declines cold with `resume_refusal:
+"restrictions-unavailable"` (rule R6).
 Store reads are measured boxed, on 1.5.14, the version of every boxed
 axis, as two facts kept apart. The box's reach: with the store sealed at
 its production path, the hands tool was denied it (`box-store-drive`),
@@ -930,11 +933,14 @@ not), so an adapter's declaration can
 narrow it and does not lift it — and never decision 0030's flat session id or a
 built-in driver's root kind. A boxed agy rejoin was recorded without the driver on
 `1.5.18` (`l2c-12`, `l2c-13`), while a boxed rejoin through the driver is not
-measured and is not switched on. When rejoin does not apply — a boxed agy seat
-(whatever its adapter declares), a site standing outside `boundary: "not
-applicable"` and `hands: "none"`, an inline adapterless seat, or an older
-library whose adapter has no `record_kinds` or a shape that is not
-`supported` — the seat is offered nothing and launches cold with no notice.
+measured and is not switched on. When rejoin does not apply — an inline
+adapterless seat, or an older library whose adapter has no `record_kinds` or a
+shape that is not `supported` — the seat is offered nothing and launches cold
+with no notice. So is a boxed agy seat (whatever its adapter declares), or any
+agy site standing outside `boundary: "not applicable"` and `hands: "none"`,
+whose command the engine reads as the `agy` driver; one reached by another
+command can be offered a session, which the driver declines cold with
+`resume_refusal: "restrictions-unavailable"` (rule R6).
 When another `agy` version is installed (including after a self-update), the
 engine offers the kept conversation and the driver's gate declines it cold with
 `resume_refusal: "unverified-harness"` until that version is measured and the
@@ -1717,7 +1723,7 @@ accounting check still binding.
 | `dsh` | `headless-work` | `unmeasured` | Main does not perform this rejoin. The exact route is selected: official core **0.1.5-rc.1** (`@deepseek-ai/dsh@0.1.5-rc.1` at `183f08e9c6dde7e36cd2318eaee70b0da08fb35e`, or the release answer N1 resolves in its place) with the repository-owned six-file adaptation of `dsh-plugin-cli-session` **0.2.0** at `0f487e74c81ed102c6899440d9f5d65e8e9eabda` under `extensions/dsh/plugin-cli-session/`, composed only in worktree- or task-owned storage through DSH's documented extension and `agents.resume` APIs. An isolated live cold+warm qualification (2026-09-12, `.forge/tasks/dsh-pair-qualification-015rc1.json`) emitted successful result envelopes, continued one root, recalled the nonce and reported per-message usage with the global pin unchanged and the installed bytes matching the provenance block. The route still stays disabled because consumer-side exact-root and independent-root confirmation, current headless model/effort and restriction precedence, a multi-message/retry current-sequence accounting boundary, and the declared composite digest are unmeasured, and the Rust route is unimplemented. The documented `--session <id>` extension interface is distinct from the installed **0.1.2-rc.1** one-shot runner, whose fresh-root result remains bounded history for that entry only. The operator's 2026-09-10 ruling reversed the earlier **0.1.0-rc.6** pin and superseded `.forge/tasks/dsh-pair-qualification-010rc6.json`; both are dated history, never the selected route, and the removal of `agent.session.events` was a measured pair incompatibility fixed by the one-expression adaptation, never a global DSH or extension limitation. The separate hands/tools plugin deferral is unrelated. |
 | `lanetally` | `wrapper-work-site` | `unmeasured` | Main does not perform this rejoin. Identity explicitly **unknown**: a wrapper is qualified on its own wrapper, never on what it wraps. Claude's captured interface says nothing about what this wrapper forwards, and support by analogy is what the field refuses. |
 | `qoder` (example) | `print-work-site` | `unsupported` | The seat runs `--no-session-persistence`, which keeps no session on disk in print mode, so there is nothing to rejoin. The driver declares no `resume` receipt and is never offered a handle. |
-| `agy` (example) | `stream-work-site` | `supported` | Measured for unboxed work seats (`class: "work"`, `boundary: "not applicable"`, `hands: "none"`) on Antigravity CLI **1.5.19** on Linux (tenth measurement `l3-01` through `l3-06`, with seventh and ninth measurements): `brokkr driver agy` keeps `conversations/<id>.db` and `brain/<id>/` operator-only past removal of the engine's HOME and rejoins with `--conversation <id>` under fresh HOME/hook/MCP/`--settings` restrictions, same `agy-conversation` root confirmation, and per-step accounting. The engine offers an agy seat only its declared root at that unboxed standing under a `supported` covering shape (never decision 0030's flat session id or a built-in driver's root kind); the unboxed standing limit is held by the engine at the offer and by the `agy` driver at the launch, and an adapter's declaration does not lift it. A boxed agy rejoin was recorded without the driver on 1.5.18 (`l2c-12`, `l2c-13`), while a boxed rejoin through the driver is not measured and is not switched on, so a boxed agy seat (whatever its adapter declares) or an older library is offered nothing and launches cold with no notice; another `agy` version (including after a self-update) is declined cold by the driver's gate with `unverified-harness` until the new version is measured and the shape updated. |
+| `agy` (example) | `stream-work-site` | `supported` | Measured for unboxed work seats (`class: "work"`, `boundary: "not applicable"`, `hands: "none"`) on Antigravity CLI **1.5.19** on Linux (tenth measurement `l3-01` through `l3-06`, with seventh and ninth measurements): `brokkr driver agy` keeps `conversations/<id>.db` and `brain/<id>/` operator-only past removal of the engine's HOME and rejoins with `--conversation <id>` under fresh HOME/hook/MCP/`--settings` restrictions, same `agy-conversation` root confirmation, and per-step accounting. The engine offers an agy seat only its declared root at that unboxed standing under a `supported` covering shape (never decision 0030's flat session id or a built-in driver's root kind); the unboxed standing limit is held by the engine at the offer and by the `agy` driver at the launch, and an adapter's declaration does not lift it. A boxed agy rejoin was recorded without the driver on 1.5.18 (`l2c-12`, `l2c-13`), while a boxed rejoin through the driver is not measured and is not switched on, so an older library is offered nothing and launches cold with no notice, and so is a boxed agy seat (whatever its adapter declares) whose command the engine reads as the `agy` driver; one reached by another command can be offered a session, which the driver declines cold with `resume_refusal: "restrictions-unavailable"` (rule R6); another `agy` version (including after a self-update) is declined cold by the driver's gate with `unverified-harness` until the new version is measured and the shape updated. |
 
 So today the three unmeasured shapes spawn cold **and say so**, with the
 reason in the record, while Codex's harness work seat rejoins main's

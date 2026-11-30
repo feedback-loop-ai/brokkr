@@ -27,10 +27,13 @@ Changes merged since v0.16.1 that the next release's notes carry.
   seating an unboxed agy work seat compile (a boxed agy seat compiled without
   it). A boxed agy rejoin was
   recorded without the driver on `1.5.18` (`l2c-12`, `l2c-13`), while a boxed
-  rejoin through the driver is not measured and is not switched on; boxed agy
-  seats (whatever their adapter declares), inline adapterless seats, and older
-  libraries without `record_kinds` or a `supported` shape are offered nothing
-  and launch cold with no notice; another installed `agy` version (including
+  rejoin through the driver is not measured and is not switched on; inline
+  adapterless seats and older libraries without `record_kinds` or a `supported`
+  shape are offered nothing and launch cold with no notice, and so are boxed
+  agy seats (whatever their adapter declares) whose command the engine reads
+  as the `agy` driver, while a boxed agy seat reached by another command can
+  be offered a session, which the driver declines cold with `resume_refusal:
+  "restrictions-unavailable"` (rule R6); another installed `agy` version (including
   after a self-update) is declined cold by the driver's gate with
   `unverified-harness` until the new version is measured
   ([provider adapters](../guides/provider-adapters.md#antigravity-cli-a-trusted-harness)).
@@ -40,7 +43,9 @@ Changes merged since v0.16.1 that the next release's notes carry.
   (#1227, decision 0075 addendum of 2026-11-27, proposed). `brokkr driver agy`
   now declares `resume` offer receipt and rejoins a kept conversation through
   the shared resume machinery (`resume_gate`, `version_qualifies`,
-  `LaunchPlan`, `LaunchHold`, `Confirmation`, and `LaunchTerminal`) when an
+  `LaunchPlan`, `LaunchHold`, `Confirmation`, and `LaunchTerminal`) when,
+  since slice 3 (above), the standing is boundary `not applicable` and hands
+  `none` (rule R6; a covered standing other than that is declined cold) and an
   enabling assessment covers the site's boundary, hands, MCP isolation, every
   required `owned_target` coordinate (strictly `provider_id`,
   `persistence_locator`, and `persistence_home`), a present non-empty
@@ -101,7 +106,7 @@ Changes merged since v0.16.1 that the next release's notes carry.
   `init` did not confirm the pinned model, turns without a UUID, and undeclared
   seats are unchanged. At slice 1 every offered session was still refused
   before launch because `--conversation` rejoin was not built yet; slice 2,
-  above, built it and slice 3 switched it on
+  above, built it and slice 3 switched it on at the unboxed standing
   ([provider adapters](../guides/provider-adapters.md#antigravity-cli-a-trusted-harness)).
 
 ## Changed

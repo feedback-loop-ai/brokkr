@@ -232,9 +232,12 @@ fn l1_l7_boxed_offer_declines_cold_at_the_widened_standing_and_carries_no_mode()
 /// Rule R6 (decision 0075 addendum of 2026-11-29): the driver rejoins only
 /// at the input's own standing `not applicable` and `none`, whatever the
 /// assessment in the input declares; every other standing, and an absent
-/// marker, declines cold. Under an assessment that enables the rejoin the
-/// refusal is `restrictions-unavailable`; an assessment that does not is
-/// refused first by the shared gate with its own token.
+/// marker, declines cold. Two rows are the driver's own check: "hands none at
+/// namespace" and "boxed at not applicable" each carry an assessment that
+/// enables the rejoin at exactly that standing, so only the driver's check
+/// declines them, with `restrictions-unavailable`. The two absent-marker rows
+/// are declined by the shared gate before the driver's check is reached, and
+/// stay as true behaviour, not as a proof of that check.
 #[test]
 fn r6_driver_declines_every_standing_but_the_measured_one_whatever_the_assessment() {
     for (label, boundary, hands) in [
