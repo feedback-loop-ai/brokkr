@@ -1,23 +1,21 @@
 //! Doctor's secrets-store and per-route credential reporting (decisions 0012,
-//! 0036 ruling 5, 0040 ruling 4, and #1461 rulings A–C).
+//! 0036 ruling 5, 0040 ruling 4 and its proposed 2026-11-30 addendum, and
+//! #1461 rulings A–C and R7).
 //!
 //! Doctor first names the one secrets store a run here would use and why
 //! (`flag`, `workspace`, `host`, or `default`). Then, for each route declared
-//! in the adapters tree, it reports whether that store and a declaring seat
-//! bind the route's credential (both halves, per decision 0040 ruling 4) or
-//! whether the ambient process environment supplies it (keeping the existing
-//! ambient warning unchanged).
-//!
-//! Names only, on every side: `store_names` never reads a value, a seat's
-//! `secrets` is a list of names, and the ambient probe answers only whether a
-//! variable is set.
+//! in the adapters tree, it reports whether the credential is delivered from
+//! the store to a dsh hands candidate, bound by a declaring seat, or ambient,
+//! and names any dsh candidate left undelivered because dsh's own tools are
+//! live. Names only, never a value.
 
 use std::path::Path;
 
+use brokkr_runtime::bundle::RouteCredentialSite;
 use brokkr_runtime::places::{SecretsStore, SecretsStoreError};
 use brokkr_runtime::Adapters;
 
-use super::{Report, Seats};
+use super::{BundleCredentials, Report, Seats};
 
 /// Report the resolved secrets store and every route's credential status.
 pub(super) fn report(
@@ -65,8 +63,7 @@ pub(super) fn report(
         for (route, variable) in &adapter.credentials {
             report_route(
                 report,
-                route,
-                variable,
+                (route, variable),
                 secrets_store,
                 &held,
                 seats,
@@ -80,8 +77,7 @@ pub(super) fn report(
 /// `ambient`.
 fn report_route(
     report: &mut Report,
-    route: &str,
-    variable: &str,
+    (route, variable): (&str, &str),
     secrets_store: &SecretsStore,
     held: &[String],
     seats: Seats<'_>,
@@ -90,50 +86,15 @@ fn report_route(
     let in_store = held.iter().any(|name| name == variable);
     let label = format!("credential {route}");
     match seats {
-        Seats::Declared(declared) => {
-            let is_declared = declared.contains(variable);
-            if is_declared && in_store {
-                report.ok(
-                    &label,
-                    format!(
-                        "'{variable}' is bound by store {} ({}) and a declaring seat",
-                        secrets_store.path.display(),
-                        secrets_store.source
-                    ),
-                );
-            } else if ambient(variable) {
-                warn_ambient(report, route, variable, &secrets_store.path, seats);
-            } else if is_declared {
-                report.warn(
-                    &label,
-                    format!(
-                        "'{variable}' is declared by a seat, but the store at {} ({}) does not \
-                         hold it (decision 0040 ruling 4)",
-                        secrets_store.path.display(),
-                        secrets_store.source
-                    ),
-                );
-            } else if in_store {
-                report.ok(
-                    &label,
-                    format!(
-                        "'{variable}' is held in store {} ({}), but no seat of the inspected \
-                         bundle declares it (decision 0040 ruling 4)",
-                        secrets_store.path.display(),
-                        secrets_store.source
-                    ),
-                );
-            } else {
-                report.ok(
-                    &label,
-                    format!(
-                        "'{variable}' is unbound (not in store {} ({}), not declared by any \
-                         seat, and not set in the environment)",
-                        secrets_store.path.display(),
-                        secrets_store.source
-                    ),
-                );
-            }
+        Seats::Declared(bundle) => {
+            report_with_bundle(
+                report,
+                (&label, route, variable),
+                secrets_store,
+                in_store,
+                bundle,
+                ambient,
+            );
         }
         Seats::NoBundleGiven => report_without_bundle(
             report,
@@ -153,6 +114,122 @@ fn report_route(
             "bundle did not compile; seat declarations unchecked",
             ambient,
         ),
+    }
+}
+
+/// Format a site candidate for doctor output (names only).
+fn format_site(site: &RouteCredentialSite) -> String {
+    match &site.candidate {
+        Some(candidate) => format!("{} ({candidate})", site.site),
+        None => site.site.clone(),
+    }
+}
+
+/// Partition dsh site candidates for `(route, variable)` into delivered (with
+/// Brokkr hands) and undelivered (without hands — dsh's own tools live).
+fn partition_dsh_sites(
+    routes: &[RouteCredentialSite],
+    route: &str,
+    variable: &str,
+) -> (Vec<String>, Vec<String>) {
+    let mut delivered = Vec::new();
+    let mut undelivered = Vec::new();
+    for site in routes {
+        if site.dsh && site.route == route && site.variable == variable {
+            if site.has_hands {
+                delivered.push(format_site(site));
+            } else {
+                undelivered.push(format_site(site));
+            }
+        }
+    }
+    (delivered, undelivered)
+}
+
+/// Report one route against a compiled bundle (R7): delivered to dsh hands
+/// candidate(s), bound by a declaring seat, ambient, missing from store, or
+/// unbound, plus any dsh candidate left undelivered because dsh's own tools
+/// are live.
+fn report_with_bundle(
+    report: &mut Report,
+    (label, route, variable): (&str, &str, &str),
+    secrets_store: &SecretsStore,
+    in_store: bool,
+    bundle: BundleCredentials<'_>,
+    ambient: fn(&str) -> bool,
+) {
+    let (delivered, undelivered) = partition_dsh_sites(bundle.routes, route, variable);
+    let is_declared = bundle.declared.contains(variable);
+    let store_desc = format!(
+        "{} ({})",
+        secrets_store.path.display(),
+        secrets_store.source
+    );
+    if !delivered.is_empty() && in_store {
+        report.ok(
+            label,
+            format!(
+                "'{variable}' is delivered from store {store_desc} to dsh hands candidate(s) {}",
+                delivered.join(", ")
+            ),
+        );
+    } else if is_declared && in_store {
+        report.ok(
+            label,
+            format!("'{variable}' is bound by store {store_desc} and a declaring seat"),
+        );
+    } else if ambient(variable) {
+        warn_ambient(
+            report,
+            route,
+            variable,
+            &secrets_store.path,
+            Seats::Declared(bundle),
+            !delivered.is_empty(),
+        );
+    } else if !delivered.is_empty() {
+        report.warn(
+            label,
+            format!(
+                "'{variable}' is needed by dsh hands candidate(s) {}, but the store at \
+                 {store_desc} does not hold it (decision 0040 ruling 4)",
+                delivered.join(", ")
+            ),
+        );
+    } else if is_declared {
+        report.warn(
+            label,
+            format!(
+                "'{variable}' is declared by a seat, but the store at {store_desc} does not \
+                 hold it (decision 0040 ruling 4)"
+            ),
+        );
+    } else if in_store {
+        report.ok(
+            label,
+            format!(
+                "'{variable}' is held in store {store_desc}, but no seat of the inspected \
+                 bundle declares it (decision 0040 ruling 4)"
+            ),
+        );
+    } else {
+        report.ok(
+            label,
+            format!(
+                "'{variable}' is unbound (not in store {store_desc}, not declared by any \
+                 seat, and not set in the environment)"
+            ),
+        );
+    }
+    if !undelivered.is_empty() {
+        report.warn(
+            &format!("route {route} undelivered"),
+            format!(
+                "'{variable}' is undelivered for {} because dsh's own tools are live \
+                 (only dsh hands seats receive route credentials from the store)",
+                undelivered.join(", ")
+            ),
+        );
     }
 }
 
@@ -177,7 +254,7 @@ fn report_without_bundle(
             ),
         );
     } else if ambient(variable) {
-        warn_ambient(report, route, variable, &secrets_store.path, seats);
+        warn_ambient(report, route, variable, &secrets_store.path, seats, false);
     } else {
         report.ok(
             label,
@@ -192,16 +269,17 @@ fn report_without_bundle(
 }
 
 /// Decision 0036 ruling 5 / decision 0040 ruling 4: the ambient credential
-/// warning, kept verbatim.
+/// warning.
 fn warn_ambient(
     report: &mut Report,
     route: &str,
     variable: &str,
     secrets_store: &Path,
     seats: Seats<'_>,
+    has_dsh_hands: bool,
 ) {
     let checked = match seats {
-        Seats::Declared(declared) if declared.contains(variable) => format!(
+        Seats::Declared(bundle) if bundle.declared.contains(variable) || has_dsh_hands => format!(
             "the seat declaring it can be handed nothing the bindings \
              store at {} does not hold (decision 0040 ruling 4 — store \
              membership is necessary for a binding)",

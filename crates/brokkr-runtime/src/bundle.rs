@@ -56,6 +56,7 @@ use pinned_refusal::PinnedScriptRefusal;
 mod pins;
 mod reference;
 mod route_credential;
+pub use route_credential::RouteCredentialSite;
 mod route_policy;
 mod sandbox;
 pub(crate) mod sequence;

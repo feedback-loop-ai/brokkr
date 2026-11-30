@@ -403,3 +403,50 @@ fn inline_dsh_site_records_route_credential_on_site_facts_and_handles_absent_cas
         None
     );
 }
+
+#[test]
+fn bundle_route_credential_sites_reports_agent_hands_non_hands_and_inline_sites() {
+    // Hands agent site
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = compile(
+        dir.path(),
+        json!({"agent": "dash-hands", "results": ["built"]}),
+        default_credentials(),
+    )
+    .unwrap();
+    assert_eq!(
+        bundle.route_credential_sites(),
+        vec![RouteCredentialSite {
+            site: "work".into(),
+            candidate: Some("dash-hands (qwen4-max)".into()),
+            route: "dashscope".into(),
+            variable: "DASHSCOPE_API_KEY".into(),
+            dsh: true,
+            has_hands: true,
+        }]
+    );
+
+    // Inline site without hands
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = compile(
+        dir.path(),
+        json!({
+            "role": "roles/role.md",
+            "results": ["built"],
+            "driver": {"command": ["{brokkr}", "driver", "dsh", "--", "--model", "dashscope/qwen4-max", "--effort", "high"]}
+        }),
+        default_credentials(),
+    )
+    .unwrap();
+    assert_eq!(
+        bundle.route_credential_sites(),
+        vec![RouteCredentialSite {
+            site: "work".into(),
+            candidate: None,
+            route: "dashscope".into(),
+            variable: "DASHSCOPE_API_KEY".into(),
+            dsh: true,
+            has_hands: false,
+        }]
+    );
+}
