@@ -483,21 +483,8 @@ fn a_row_recorded_during_the_probe_still_holds_the_route() {
     let (dir, mut engine, _now, probe_at, gates) = probing(Probed::Barrier);
     let journal = engine.store.path().to_path_buf();
     let peer = second_run_with_attempt(dir.path(), Some("peer-a1"));
-    let started = dir.path().join("work.started");
-    let release = dir.path().join("work.release");
     let during_end = probe_at + Duration::seconds(60);
-    let during_journal = journal.clone();
-    let appender = std::thread::spawn(move || {
-        written(&started);
-        append_second_row_with(
-            &during_journal,
-            &peer,
-            ("claude", "first"),
-            during_end,
-            FOLDABLE_PEER,
-        );
-        std::fs::write(release, "").unwrap();
-    });
+    let appender = spawn_during_probe_row(dir.path(), journal.clone(), peer, during_end);
 
     engine.drive().unwrap();
     appender.join().unwrap();
@@ -561,4 +548,22 @@ fn each_panel_members_probe_writes_its_own_start_and_answer() {
         ]
     );
     assert_eq!(answers, [starts[0].seq, starts[1].seq]);
+}
+
+/// Spawn a background thread that waits for `work.started`, appends a peer
+/// cool-down row on `claude/first` ending at `until`, and releases the barrier
+/// probe via `work.release`.
+pub(super) fn spawn_during_probe_row(
+    dir: &Path,
+    journal: std::path::PathBuf,
+    peer: String,
+    until: OffsetDateTime,
+) -> std::thread::JoinHandle<()> {
+    let started = dir.join("work.started");
+    let release = dir.join("work.release");
+    std::thread::spawn(move || {
+        written(&started);
+        append_second_row_with(&journal, &peer, ("claude", "first"), until, FOLDABLE_PEER);
+        std::fs::write(release, "").unwrap();
+    })
 }

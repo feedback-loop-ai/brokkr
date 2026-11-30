@@ -9,18 +9,19 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use brokkr_store::{CooldownAggregate, ProbeHold, QueueRefusal, Store, StoreError};
+use brokkr_store::{CooldownAggregate, QueueRefusal, Store, StoreError};
 use time::{Duration, OffsetDateTime};
 
 use super::super::crash::{
     left_probe, own_engine as rooted_engine, reservation_after, spawn_live, wait_for_probe,
 };
 use super::super::held_instance::{stop_run, unended_attempts};
-use super::super::held_route::slicing;
 use super::super::held_wait::{effect_of, held_until, standing};
 use super::super::probe_rounds::second_run;
 use super::super::*;
-use super::{plant_grant, plant_peer_lifted_hold};
+use super::{
+    claude_first_hold, clock_on_slice, end_saved_hold, plant_grant, plant_peer_lifted_hold,
+};
 use crate::engine::broker::admission::tests::{acknowledge, reservation_path, Coordinated};
 use crate::engine::{operator_settle, EngineError, Settle, SettleRefusal};
 
@@ -75,22 +76,11 @@ fn rejoin_engine_child(dir: &Path, run_id: &str) -> ! {
         }
     })));
 
-    let release_slot = Arc::clone(&peer_hold);
-    let release_db = journal.clone();
-    let read_now = Arc::clone(&now);
-    let mut advance = slicing(&now);
-    engine.cooldown.clock = Clock {
-        now: Box::new(move || *read_now.lock().unwrap()),
-        sleep: Box::new(move |slice| {
-            advance(slice);
-            if let Some(id) = release_slot.lock().unwrap().take() {
-                Store::open(&release_db)
-                    .unwrap()
-                    .end_probe_hold(Some(id), t0 + Duration::seconds(1))
-                    .unwrap();
-            }
-        }),
-    };
+    let (release_slot, release_db) = (Arc::clone(&peer_hold), journal.clone());
+    engine.cooldown.clock = clock_on_slice(&now, true, move |_| {
+        end_saved_hold(&release_slot, &release_db, t0 + Duration::seconds(1));
+    })
+    .0;
 
     engine.drive().unwrap();
     panic!("the engine child was not killed while its lifted probe lived");
@@ -105,16 +95,7 @@ fn assert_route_held_for_peer(journal: &Path, peer_run: &str, at: OffsetDateTime
         matches!(agg, Some(CooldownAggregate::Held { .. })),
         "expected standing probe hold on claude/first, got {agg:?}"
     );
-    let peer_hold = ProbeHold {
-        run_id: peer_run,
-        effect_id: "peer-check",
-        attempt_id: "peer-probe-1",
-        site: "",
-        rounds: 1,
-        provider: "claude",
-        route: "first",
-        deadline: at + Duration::seconds(30),
-    };
+    let peer_hold = claude_first_hold(peer_run, "peer-check", "peer-probe-1", at);
     let err = store.hold_probe(&peer_hold, at).unwrap_err();
     assert!(
         matches!(err, StoreError::Queue(QueueRefusal::ProbeHoldContended(_))),
