@@ -37,16 +37,15 @@
 //! intent the seat's launch carries, the one dispatch seals beside it
 //! (`brokkr_runtime::engine::sealed_isolation`), and then brokkr-protocol's
 //! own served-home decision (`brokkr_protocol::adapters::dsh_served`),
-//! which the launch is served by, through the admission the driver applies. A seat
-//! served from the operator's own dsh home, the one `DshSeams::resolve`
-//! resolves, is asked of every source above. One served from an
-//! engine-only home (decision 0065 slice two) reads a key from the
+//! which the launch is served by, through the admission the driver
+//! applies. A seat served from the operator's own dsh home, the one
+//! `DshSeams::resolve` resolves, is asked of every source above. One served
+//! from an engine-only home (decision 0065 slice two) reads a key from the
 //! launching environment alone, so a key only the operator's home gives
 //! is no key there, and a `<repo>/.env` refuses its launch
 //! (brokkr-protocol's `WorkdirCredentials`, looked up by
-//! `brokkr_protocol::adapters::holds_dotenv`). A seat the decision refuses is
-//! named
-//! with its refusal.
+//! `brokkr_protocol::adapters::holds_dotenv`). A seat the decision refuses
+//! is named with its refusal.
 //!
 //! Where the folder did not compile, no seat is modelled: every route the
 //! adapter pins carries [`Line::Served`], which says what that route's
