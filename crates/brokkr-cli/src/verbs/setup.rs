@@ -315,7 +315,8 @@ fn record_of(layout: &Layout, escape: bool, flag: Option<PathBuf>) -> Result<Pat
     Ok(flag.map_or_else(place, Ok)?)
 }
 
-/// Resolve the secrets store for `brokkr system secrets`: `--host`, else
+/// Resolve the secrets store for `brokkr system secrets` and
+/// `brokkr system probe harness` (`probe::read_places`): `--host`, else
 /// `--secrets-file`, else the one resolver over the workspace and host stores
 /// (decision 0012 addendum, #1461 rulings A and B).
 pub(super) fn resolve_secrets_target(
