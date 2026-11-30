@@ -28,17 +28,19 @@ flowchart TB
     runtime["brokkr-runtime<br/>engine loop · bundles · recovery · the boundary"]
     core["brokkr-core — PURE<br/>envelope · hashing · fold · policy"]
     store[("brokkr-store<br/>SQLite journal, hash-chained")]
-    protocol["brokkr-protocol<br/>forge-driver/v1 over stdio"]
+    protocol["brokkr-protocol<br/>forge-driver/v1 over stdio · the hands"]
+    drivers["brokkr-drivers<br/>the built-in harness drivers"]
     view["brokkr-view — PURE<br/>one display derivation"]
     bridge["brokkr-bridge<br/>Looper dispatch over verified journals"]
-    cli --> runtime & view & bridge & core & store & protocol
+    cli --> runtime & view & bridge & core & store & protocol & drivers
     runtime --> core & store & protocol
     view --> core
     bridge --> core & store & runtime
     store --> core
     protocol --> core
+    drivers --> core & protocol
   end
-  protocol -- "NDJSON" --> harness([Claude Code · Codex · dsh · LaneTally · Qoder CLI · Antigravity CLI · exec<br/>capability, as leaf effects])
+  drivers -- "NDJSON" --> harness([Claude Code · Codex · dsh · LaneTally · Qoder CLI · Antigravity CLI · exec<br/>capability, as leaf effects])
   store-pg[("brokkr-store-pg<br/>PostgreSQL storage backend")]
   store-pg --> core & store
   seatbelt-probe["brokkr-seatbelt-probe<br/>test-support"]

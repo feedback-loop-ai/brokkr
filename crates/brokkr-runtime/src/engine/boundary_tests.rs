@@ -1505,9 +1505,9 @@ fn a_charter_replaced_during_or_after_the_dispatch_read_never_reaches_the_seat()
             input[brokkr_protocol::native_controls::ROLE_TEXT],
             "# work as written\n"
         );
-        let prompt = brokkr_protocol::adapters::render_prompt(
+        let prompt = brokkr_drivers::adapters::render_prompt(
             &input,
-            brokkr_protocol::adapters::AdapterKind::Dsh,
+            brokkr_drivers::adapters::AdapterKind::Dsh,
         )
         .unwrap();
         assert!(
@@ -4169,9 +4169,9 @@ fn the_shipped_verify_input_and_prompt_name_no_workspace_tool_under_any_built_bo
                 json!("none")
             }
         );
-        let prompt = brokkr_protocol::adapters::render_prompt(
+        let prompt = brokkr_drivers::adapters::render_prompt(
             &input,
-            brokkr_protocol::adapters::AdapterKind::Exec,
+            brokkr_drivers::adapters::AdapterKind::Exec,
         )
         .unwrap();
         assert!(!prompt.contains("mcp__brokkr__workspace"));

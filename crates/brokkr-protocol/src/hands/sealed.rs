@@ -236,7 +236,7 @@ pub fn sealed_store(sealed: &Sealed) -> Option<&Path> {
 
 impl Sealed {
     /// Read the start input's reach, including one carried by its MCP command.
-    pub(crate) fn read_driver<'de, D: Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
+    pub fn read_driver<'de, D: Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
         object::one(reader).map(DriverReach::into_record)
     }
 

@@ -54,6 +54,7 @@ brokkr-core = { workspace = true }
 brokkr-bridge = { workspace = true }
 brokkr-store = { workspace = true }
 brokkr-protocol = { workspace = true }
+brokkr-drivers = { workspace = true }
 brokkr-runtime = { workspace = true }
 brokkr-view = { workspace = true }
 serde_json = { workspace = true }

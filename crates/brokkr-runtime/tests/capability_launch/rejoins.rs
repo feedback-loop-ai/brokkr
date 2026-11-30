@@ -43,7 +43,7 @@ pub(super) fn claude_rejoined_at(
         "evidence": {"interface": "i", "restrictions": "r", "root": "o", "accounting": "a"},
         "limitations": [], "reason": null}}});
     measured_rejoin(&mut input);
-    brokkr_protocol::adapters::claude_command(bin.to_str().unwrap(), &extra, Some(session), &input)
+    brokkr_drivers::adapters::claude_command(bin.to_str().unwrap(), &extra, Some(session), &input)
 }
 
 /// `input`'s sealed intent with the `boxed-workspace` rejoin measured, the

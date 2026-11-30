@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 use brokkr_core::{fold::OperatorCommand::Retry, realms::Boundary};
-use brokkr_protocol::adapters::capability_calls::{Observation, OBSERVATION_KEY};
+use brokkr_protocol::adapter_data::{Observation, OBSERVATION_KEY};
 use brokkr_runtime::agents::{Adapters, Availability, Library};
 use brokkr_runtime::engine::{compose_site, BuiltBoundary};
 use brokkr_runtime::Invocation::{Panel, Single};

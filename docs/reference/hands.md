@@ -72,8 +72,8 @@ Usage: brokkr hands serve [OPTIONS] --workdir <WORKDIR> --artifacts <ARTIFACTS>
   or `Debug`. When one document is given in an encoded spelling and the other
   in the plain spelling, a refusal about the plain document still prints its
   plain diagnostic (and never shows the encoded document's value).
-- **Harness carriage.** Only the `dsh` overlay (`crates/brokkr-protocol/src/adapters/dsh_hands.rs`
-  and `crates/brokkr-protocol/src/adapters/mcp.rs`) emits `--reach-base64url`
+- **Harness carriage.** Only the `dsh` overlay (`crates/brokkr-drivers/src/adapters/dsh_hands.rs`
+  and `crates/brokkr-drivers/src/adapters/mcp.rs`) emits `--reach-base64url`
   and `--spec-base64url`, leaving `--workdir` and `--artifacts` plain. Harnesses
   that carry MCP configuration in JSON (`claude`, `codex`, `agy`, `qoder`) emit
   plain `--reach` and `--spec`.

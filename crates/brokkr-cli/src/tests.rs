@@ -1351,7 +1351,7 @@ fn bridge_command_covers_credentials_one_shot_and_bounded_follow() {
 /// keep the head normalisation their own suites measure.
 #[test]
 fn the_driver_payload_keeps_every_argument_the_dsh_command_line_carried() {
-    use brokkr_protocol::adapters::AdapterKind;
+    use brokkr_drivers::adapters::AdapterKind;
     use clap::Parser;
     let payload = |line: &[&str]| -> Vec<String> {
         match Cli::try_parse_from(line)

@@ -9,7 +9,7 @@
 //! - The store is opened READ-ONLY, so this path cannot append an event
 //!   to any run's journal even by defect. The engine stays the single
 //!   writer of run journals (ruling 3).
-//! - The seat runs through `brokkr_protocol::oneshot`, which owns its own
+//! - The seat runs through `brokkr_drivers::oneshot`, which owns its own
 //!   scratch directory and knows nothing about the journal. No
 //!   repository tree is named in its input, so none can be reached by
 //!   name (ruling 1).
@@ -37,7 +37,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result};
 use brokkr_core::ending::Ending;
-use brokkr_protocol::oneshot::{self, OneShot};
+use brokkr_drivers::oneshot::{self, OneShot};
 use brokkr_runtime::realms::{Hearth, World};
 use brokkr_runtime::{argv::Executable, bundle::expand_command};
 use brokkr_runtime::{Adapters, Availability, Library};

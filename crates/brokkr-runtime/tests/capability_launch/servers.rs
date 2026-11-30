@@ -101,7 +101,7 @@ pub(super) fn checked_against(
     candidate: usize,
     carried: &brokkr_protocol::native_controls::SealedServing,
 ) -> Result<Vec<String>, String> {
-    use brokkr_protocol::adapters::{check_final, Checked};
+    use brokkr_drivers::adapters::{check_final, Checked};
     use brokkr_protocol::native_controls::{
         managed, Dialect, LaunchRecord, Origin, Serving, Transport,
     };

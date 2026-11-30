@@ -12,7 +12,7 @@ const BEL: u8 = b'\x07';
 type Bytes<'a> = std::iter::Peekable<std::iter::Copied<std::slice::Iter<'a, u8>>>;
 
 /// The plain projection used by the driver's unmasked checks.
-pub(crate) fn without_ansi(text: &str) -> String {
+pub fn without_ansi(text: &str) -> String {
     let mut kept = String::with_capacity(text.len());
     strip(text.as_bytes(), |range| kept.push_str(&text[range]));
     kept

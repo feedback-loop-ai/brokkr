@@ -6,7 +6,7 @@
 //! authority any compile accepts.
 
 use brokkr_core::realms::{Boundary, CapabilityGrant};
-use brokkr_protocol::adapters::StrictCause;
+use brokkr_protocol::adapter_data::StrictCause;
 use brokkr_protocol::native_controls::bounded_line;
 use brokkr_runtime::agents::EgressClass;
 use brokkr_runtime::bundle::{CompileError, Survey};

@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 
-use brokkr_protocol::adapters::AdapterKind;
+use brokkr_protocol::adapter_data::AdapterKind;
 use brokkr_protocol::{driver_kind, driver_kinds, AttemptOutcome, AttemptReport};
 use serde::de::IgnoredAny;
 use serde::Deserialize;

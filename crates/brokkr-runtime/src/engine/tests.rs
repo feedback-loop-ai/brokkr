@@ -4569,9 +4569,9 @@ fn a_sequence_fake_driver_sees_step_results_then_the_seat_results() {
     let render = |input: &Value| {
         let mut input = input.clone();
         input["role_path"] = json!("/dev/null");
-        brokkr_protocol::adapters::render_prompt(
+        brokkr_drivers::adapters::render_prompt(
             &input,
-            brokkr_protocol::adapters::AdapterKind::Claude,
+            brokkr_drivers::adapters::AdapterKind::Claude,
         )
         .unwrap()
     };

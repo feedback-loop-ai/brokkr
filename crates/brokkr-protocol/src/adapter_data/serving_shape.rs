@@ -8,7 +8,7 @@
 /// ([`crate::native_controls::grammar::grammar`] models no grammar of
 /// theirs).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ServingShape {
+pub enum ServingShape {
     Claude,
     Codex,
     Dsh,
@@ -17,7 +17,7 @@ pub(crate) enum ServingShape {
 }
 
 impl ServingShape {
-    pub(crate) fn of(harness: &str) -> Option<ServingShape> {
+    pub fn of(harness: &str) -> Option<ServingShape> {
         match harness {
             "claude" | "lanetally" => Some(ServingShape::Claude),
             "codex" => Some(ServingShape::Codex),

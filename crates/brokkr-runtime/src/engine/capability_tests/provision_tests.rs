@@ -1028,10 +1028,10 @@ fn a_site_without_a_brokered_holding_provisions_nothing_and_the_requested_digest
 }
 
 /// The measured discovery declaration a Codex link carries.
-fn discovering() -> brokkr_protocol::adapters::HandsNotice {
+fn discovering() -> brokkr_protocol::adapter_data::HandsNotice {
     let declared =
         json!({"workspace_tool": "mcp__brokkr__workspace", "discovery_tool": "tool_search"});
-    brokkr_protocol::adapters::HandsNotice::parse(&declared).unwrap()
+    brokkr_protocol::adapter_data::HandsNotice::parse(&declared).unwrap()
 }
 
 /// What the selected servers carrier names for the fixture's

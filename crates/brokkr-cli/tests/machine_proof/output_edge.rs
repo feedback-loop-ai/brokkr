@@ -74,16 +74,20 @@ fn the_output_edge_masks_with_the_shared_masker_and_serializes_once() {
     assert_eq!(broker_calls("Guard::new("), guards.concat());
     let ledger = PathBuf::from("brokkr-protocol/src/broker/ledger.rs");
     let guard = PathBuf::from("brokkr-protocol/src/secret/guard.rs");
-    let protocol = |needle: &str| {
+    // The protocol and the drivers that serve it.
+    let served = |needle: &str| {
         let mut calls = production_calls(needle);
-        calls.retain(|(file, _)| file.starts_with("brokkr-protocol/src") & !tests(file));
+        calls.retain(|(file, _)| {
+            let below = ["brokkr-protocol/src", "brokkr-drivers/src"];
+            below.iter().any(|root| file.starts_with(root)) & !tests(file)
+        });
         calls.sort();
         calls
     };
     let ledgers = [at(&ledger, "bind"), at(&ledger, "open_with")];
-    assert_eq!(protocol("Guard::new("), ledgers.concat());
-    let adapters = PathBuf::from("brokkr-protocol/src/adapters.rs");
-    let probe = PathBuf::from("brokkr-protocol/src/adapters/probe.rs");
+    assert_eq!(served("Guard::new("), ledgers.concat());
+    let adapters = PathBuf::from("brokkr-drivers/src/adapters.rs");
+    let probe = PathBuf::from("brokkr-drivers/src/adapters/probe.rs");
     let mut json_masks = [
         at(&ledger, "masked"),
         at(&probe, "seat_row"),
@@ -92,8 +96,8 @@ fn the_output_edge_masks_with_the_shared_masker_and_serializes_once() {
     ]
     .concat();
     json_masks.sort();
-    assert_eq!(protocol("secret::mask_json("), json_masks);
-    assert_eq!(protocol(".valued("), at(&guard, "passes<B>"));
+    assert_eq!(served("secret::mask_json("), json_masks);
+    assert_eq!(served(".valued("), at(&guard, "passes<B>"));
 }
 
 #[test]

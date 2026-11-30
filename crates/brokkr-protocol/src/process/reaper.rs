@@ -136,8 +136,8 @@ fn waited(pidfd: BorrowedFd<'_>) -> rustix::io::Result<()> {
 }
 
 /// Start the reaper, once per process however often a driver serves
-/// (`adapters::serve`).
-pub(crate) fn start() {
+/// (`brokkr_drivers::adapters::serve`).
+pub fn start() {
     handled().start(|run| {
         std::thread::Builder::new()
             .name("reaper".to_string())
@@ -264,4 +264,4 @@ impl Handled {
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

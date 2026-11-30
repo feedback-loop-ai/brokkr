@@ -596,8 +596,8 @@ fn agy_driver_child() {
     let Ok(model) = std::env::var(SERVE_AGY_KINDS) else {
         return;
     };
-    let served = brokkr_protocol::adapters::serve(
-        brokkr_protocol::adapters::AdapterKind::Agy,
+    let served = brokkr_drivers::adapters::serve(
+        brokkr_drivers::adapters::AdapterKind::Agy,
         vec!["--model".into(), model],
         || Ok(()),
     );

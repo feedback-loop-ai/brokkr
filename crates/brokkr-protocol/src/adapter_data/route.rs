@@ -34,7 +34,7 @@ pub(crate) fn route_form(route: &str) -> bool {
 }
 
 /// The route dsh serves `model_id` on: its own, else [`DSH_PROVIDER`].
-pub(crate) fn dsh_route(model_id: &str) -> &str {
+pub fn dsh_route(model_id: &str) -> &str {
     split_route(model_id).0.unwrap_or(DSH_PROVIDER)
 }
 

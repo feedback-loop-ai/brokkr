@@ -46,10 +46,10 @@ pub use deprecated::mcp_config;
 pub use spec_refusal::SpecRefusal;
 
 mod bind_refusal;
-pub(crate) mod bwrap;
+pub mod bwrap;
 mod call_refusal;
 mod deprecated;
-pub(crate) mod environment;
+pub mod environment;
 mod evidence;
 mod git;
 mod namespace;
@@ -75,13 +75,13 @@ use namespace::{
 pub use overlay::{overlay_supported_with, OverlayWrites};
 use request::BoxRequest;
 pub use sealed::{drifted, seal, sealed_store, store_place, Sealed, SEALED_REACH, UNHIDDEN_STORE};
-pub(crate) use serve_args::serve_args_encoded;
 pub use serve_args::{
-    serve_args, REACH_BASE64URL_OPTION, REACH_OPTION, SPEC_BASE64URL_OPTION, SPEC_OPTION,
+    serve_args, serve_args_encoded, REACH_BASE64URL_OPTION, REACH_OPTION, SPEC_BASE64URL_OPTION,
+    SPEC_OPTION,
 };
-pub(crate) use session::reap_dead_sessions_under;
 pub use session::{
-    list_reapable_under, reap_dead_sessions, Listed, Listing, Reaped, Session, SessionError,
+    list_reapable_under, reap_dead_sessions, reap_dead_sessions_under, Listed, Listing, Reaped,
+    Session, SessionError,
 };
 
 /// The boxed tool Brokkr serves. Claude Code names it `mcp__brokkr__workspace`.

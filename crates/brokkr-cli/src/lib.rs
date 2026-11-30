@@ -612,9 +612,9 @@ fn driver_extra_args(args: Vec<String>) -> Vec<String> {
 /// an overlay and allocated a retained root. An adapter can only refuse
 /// what it receives. The other four keep their shipped behaviour, measured
 /// by their own tests, rather than moving under a dsh repair.
-fn driver_payload(kind: brokkr_protocol::adapters::AdapterKind, args: Vec<String>) -> Vec<String> {
+fn driver_payload(kind: brokkr_drivers::adapters::AdapterKind, args: Vec<String>) -> Vec<String> {
     match kind {
-        brokkr_protocol::adapters::AdapterKind::Dsh => args,
+        brokkr_drivers::adapters::AdapterKind::Dsh => args,
         _ => driver_extra_args(args),
     }
 }
@@ -730,7 +730,7 @@ fn dsh_sandbox_runner_args() -> Option<Vec<String>> {
     let mut argv = std::env::args();
     let _program = argv.next();
     argv.next()
-        .filter(|verb| verb == brokkr_protocol::dsh_sandbox::RUNNER_VERB)
+        .filter(|verb| verb == brokkr_drivers::dsh_sandbox::RUNNER_VERB)
         .map(|_| argv.collect())
 }
 
@@ -739,8 +739,8 @@ fn dsh_sandbox_runner_args() -> Option<Vec<String>> {
 /// replaced and the seat sees one process. Every refusal prints the
 /// prefix dsh classifies as a runner failure, never a denied command.
 fn dsh_sandbox_runner(args: Vec<String>) -> ExitCode {
-    let signature = brokkr_protocol::dsh_sandbox::RUNNER_FAILURE_SIGNATURE;
-    match brokkr_protocol::dsh_sandbox::runner_argv(&args) {
+    let signature = brokkr_drivers::dsh_sandbox::RUNNER_FAILURE_SIGNATURE;
+    match brokkr_drivers::dsh_sandbox::runner_argv(&args) {
         Ok(argv) => exec_bwrap(&argv, signature),
         Err(problem) => {
             eprintln!("{signature}{problem}");

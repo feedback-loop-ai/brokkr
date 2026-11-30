@@ -36,8 +36,8 @@ fn serve_codex_when_spawned() {
     }
     let extra = std::env::var(format!("{SERVE_CODEX}_EXTRA")).unwrap_or_default();
     let extra = extra.split_whitespace().map(str::to_string).collect();
-    let kind = brokkr_protocol::adapters::AdapterKind::Codex;
-    let served = brokkr_protocol::adapters::serve(kind, extra, || Ok(()));
+    let kind = brokkr_drivers::adapters::AdapterKind::Codex;
+    let served = brokkr_drivers::adapters::serve(kind, extra, || Ok(()));
     std::process::exit(if served.is_ok() { 0 } else { 70 });
 }
 

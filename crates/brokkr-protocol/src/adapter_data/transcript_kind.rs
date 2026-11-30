@@ -4,7 +4,7 @@
 use super::AdapterKind;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
+pub enum Kind {
     ClaudeSession,
     CodexThread,
     DshSession,
@@ -13,7 +13,7 @@ pub(crate) enum Kind {
 }
 
 impl Kind {
-    pub(crate) const fn label(self) -> &'static str {
+    pub const fn label(self) -> &'static str {
         match self {
             Kind::ClaudeSession => "claude-session",
             Kind::CodexThread => "codex-thread",

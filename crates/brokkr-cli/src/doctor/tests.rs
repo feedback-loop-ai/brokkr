@@ -1,5 +1,5 @@
 use super::*;
-use brokkr_protocol::adapters::{dsh_composite, CompositeError};
+use brokkr_drivers::adapters::{dsh_composite, CompositeError};
 use serde_json::json;
 use std::path::PathBuf;
 use std::process::Command;

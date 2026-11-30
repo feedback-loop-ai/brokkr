@@ -1,9 +1,10 @@
 use super::*;
 use serde_json::{json, Value};
 
-pub(crate) fn argv(parts: &[&str]) -> Vec<String> {
-    parts.iter().map(|part| part.to_string()).collect()
-}
+// The fixtures shared with the drivers' final-check suite.
+#[path = "../../../../tests/support/native_fixtures.rs"]
+mod fixtures;
+use fixtures::*;
 
 fn codex_guard() -> Guard {
     Guard {
@@ -26,18 +27,6 @@ fn claude_guard() -> Guard {
         tools: argv(&["WebFetch"]),
         ..Guard::default()
     }
-}
-
-pub(crate) fn claude_flags() -> Option<[ListFlag; 3]> {
-    let flag = |flag: &str| ListFlag {
-        flag: flag.into(),
-        separator: ",".into(),
-    };
-    Some([
-        flag("--tools"),
-        flag("--allowedTools"),
-        flag("--disallowedTools"),
-    ])
 }
 
 #[test]
@@ -527,24 +516,6 @@ fn claude_controls(selection: Selection, managed: &[&str]) -> Controls {
     }
 }
 
-/// What each held capability admits, as the engine seals it from the
-/// holding's own adapter entry.
-pub(crate) fn admits(held: &[(&str, &[&str])]) -> std::collections::BTreeMap<String, Vec<String>> {
-    held.iter()
-        .map(|(capability, tools)| (capability.to_string(), argv(tools)))
-        .collect()
-}
-
-/// What a plan types (rebuild unit 12-fix-c): how many leading arguments of
-/// the fragment are the box's hands, and the local permissions lowered
-/// from the site's typed allow.
-pub(crate) fn typed(hands: usize, local: &[&str]) -> Provenance {
-    Provenance {
-        hands,
-        local: argv(local),
-    }
-}
-
 /// The composed seat argv, through the one production composer.
 fn composed(authored: &[&str], fragment: &[&str], controls: &Controls) -> Vec<String> {
     compose_for_provider("claude", &argv(authored), &argv(fragment), controls)
@@ -862,17 +833,6 @@ fn every_reason_the_outcome_carries_is_rendered_whole() {
 
 // ------------------------------------------- decision 0066: composition
 
-/// A ready plan for `provider`: every known power answered for.
-pub(crate) fn ready(provider: &str, held: &[&str], denied: &[&str]) -> Controls {
-    Controls {
-        provider: provider.into(),
-        harness: provider.into(),
-        held: argv(held),
-        denied: argv(denied),
-        ..Controls::default()
-    }
-}
-
 fn server_refusal(provider: &str, written: &str) -> Refusal {
     Refusal {
         authored: true,
@@ -884,22 +844,6 @@ fn server_refusal(provider: &str, written: &str) -> Refusal {
         ),
     }
 }
-
-/// Operator ruling 1 of 2026-09-23 at compilation: the cause of a refused
-/// authored option, `what` it is, at its 1-based harness position.
-pub(crate) fn authored_refused(harness: &str, option: &str, at: usize, what: &str) -> Refusal {
-    Refusal {
-        authored: true,
-        cause: format!(
-            "carry '{option}' (argument {at}), {what} of harness '{harness}'. A recipe authors no \
-             capability-bearing option, whatever its value, polarity or grant: tools come from \
-             typed declarations and the realm's grant, composed by the engine alone (operator \
-             ruling 1 of 2026-09-23)"
-        ),
-    }
-}
-
-pub(crate) const BEARS: &str = "a capability-bearing option";
 
 /// Finding H2: a recipe's AUTHORED driver arguments configure no capability
 /// server and admit no server's tool — under `grants: {}`, with a sound
@@ -1372,17 +1316,6 @@ fn an_authored_capability_option_is_refused_by_origin_whatever_its_value_or_form
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-pub(crate) fn unready_refusal(provider: &str, capability: &str, problem: &str) -> Refusal {
-    Refusal {
-        authored: false,
-        cause: format!(
-            "provider '{provider}' is known to carry native capability '{capability}', and the \
-             capability plan {problem}; a known native power is launched only with a delivered \
-             control for it, never on what absence implies (decision 0066 ruling 1)"
-        ),
-    }
-}
-
 /// Finding H1 at the last boundary: a provider KNOWN to carry a native
 /// power is composed only under a plan that answers for it. An unmeasured
 /// inventory — what absent, legacy or emptied adapter data used to become —
@@ -1476,17 +1409,6 @@ fn a_known_native_power_is_composed_only_under_a_plan_that_answers_for_it() {
         refusal.at_compile(&PLAIN_SITE),
         format!("seat 'work' (office 'o') in realm 'r': {}", refusal.cause)
     );
-}
-
-pub(crate) fn form_refusal(provider: &str, form: &str) -> Refusal {
-    Refusal {
-        authored: false,
-        cause: format!(
-            "the capability plan carries {form} for provider '{provider}', which its launch does \
-             not consume; a control that cannot reach the final command is refused rather than \
-             recorded and dropped (decision 0066 ruling 3)"
-        ),
-    }
 }
 
 /// Finding H3: every representation a plan carries reaches the composed
@@ -1816,29 +1738,6 @@ fn limit_refusal(limit: &str, conflict: &str) -> Refusal {
         ),
     }
 }
-
-/// The refusal of a carried allowance that no holding admits and no typed
-/// contribution of the site made, in the list `owner` carries (rebuild
-/// unit 12-fix-c).
-pub(crate) fn carried_refusal(provider: &str, owner: &str, tool: &str) -> Refusal {
-    carried_named(provider, owner, &format!("tool '{tool}'"))
-}
-
-/// [`carried_refusal`], naming the allowance as `named` does: its tool, or
-/// the fixed label of a name that is not plain ([`UNPLAIN_TOOL`]).
-pub(crate) fn carried_named(provider: &str, owner: &str, named: &str) -> Refusal {
-    Refusal {
-        authored: false,
-        cause: format!(
-            "{owner} '--allowedTools' allow list names {named} for provider '{provider}', which \
-             no realm holding admits, the site's typed hands do not carry and its typed \
-             'tools.allow' did not lower; an allowance is admitted by the typed contribution \
-             that made it, never by its spelling or by the list it stands in (design D6)"
-        ),
-    }
-}
-
-pub(crate) const UNPLAIN_TOOL: &str = "a tool whose name is not plain";
 
 /// Rebuild unit 12, second review F1 (design D6; NCT "Admission and
 /// restriction cannot erase each other"; task 12.2): an explicit include
@@ -3043,13 +2942,6 @@ fn an_authored_refusal_stays_bounded_wherever_the_option_stands() {
     assert!(scalars + 17 <= 512, "{scalars}: {rendered}");
 }
 
-/// A plain site, which a compiled refusal names whole.
-pub(crate) const PLAIN_SITE: Site<'static> = Site {
-    seat: "work",
-    office: "o",
-    realm: "r",
-};
-
 /// Rebuild unit 12-fix-f, the council's C-E1 (design D6): a compiled
 /// refusal's site is typed, and each of its seat, office and realm is an
 /// identity — quoted whole where it is a plain label of at most 64 bytes,
@@ -3100,16 +2992,6 @@ fn a_compiled_site_names_each_label_as_a_bounded_identity() {
         "seat '…' (29 bytes, not echoed in full) (office 'o') in realm 'r': its arguments \
          carry '--x'"
     );
-}
-
-/// A refusal as compilation renders it after its site: the portion design
-/// D6 bounds.
-pub(crate) fn unsited(refusal: &Refusal) -> String {
-    refusal
-        .at_compile(&PLAIN_SITE)
-        .strip_prefix(&PLAIN_SITE.to_string())
-        .expect("a plain site is named whole")
-        .to_string()
 }
 
 /// A Claude expected state holding `capability` under a restriction, which
@@ -3181,9 +3063,6 @@ fn constructor(why: Why) -> usize {
 }
 
 const CONSTRUCTORS: usize = 15;
-
-/// A private path, as the reviews planted it.
-pub(crate) const PRIVATE: &str = "/private/REVIEW_SENTINEL";
 
 /// One complete refusal line, as it leaves the engine, holds design D6:
 /// at most 512 scalar values, one line, and no private path.
@@ -4855,17 +4734,6 @@ fn only_a_model_or_effort_pin_free_of_permission_controls_is_a_pin() {
 
 // ------------------ decision 0065 slice one, unit 10: a bounded grammar
 
-/// The complete refusal `parse_origin` renders for an authored argv the
-/// grammar cannot place, with the bounded label that names the token.
-pub(crate) fn unplaced(harness: &str, at: usize, label: &str, cause: &str) -> String {
-    format!(
-        "do not parse: the '{harness}' command grammar cannot place argument {at} ({label}): it \
-         {cause}. A harness brokkr launches is parsed against a model of its options, and a \
-         token that grammar cannot place is refused rather than passed through, because a \
-         control nobody can read is a control nobody can rule on (decision 0066 ruling 6)"
-    )
-}
-
 /// A payload never reaches a grammar diagnostic (unit 10; design D6). The
 /// token is named by a bounded label: a modelled option by its canonical
 /// name whichever alias or joined spelling carried it, a plain unmodelled
@@ -5308,21 +5176,6 @@ fn one_node(harness: &str, written: &[String]) -> (&'static str, Effect, Vec<Str
         node.values.clone(),
         node.bears_capability().expect("a bounded node"),
     )
-}
-
-/// The exact rendered problem one argv refuses with.
-pub(crate) fn problem_of(harness: &str, written: &[String]) -> String {
-    grammar::parse(harness, written)
-        .expect("a modelled harness")
-        .expect_err("the argv does not parse")
-        .to_string()
-}
-
-pub(crate) fn grammar_problem(harness: &str, at: usize, label: &str, cause: &str) -> String {
-    unplaced(harness, at, label, cause)
-        .strip_prefix("do not parse: ")
-        .expect("the authored prefix")
-        .to_string()
 }
 
 /// Every spelling of every catalogue option (the realm delta's table) is
@@ -6170,3 +6023,5 @@ mod serving;
 /// The MCP configuration the box's transport writes, under its present name
 /// and its deprecated one.
 mod transport;
+
+mod reader;

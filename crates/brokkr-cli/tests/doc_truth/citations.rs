@@ -336,7 +336,7 @@ fn every_decision_called_proposed_is_proposed() {
     for known in [
         "README.md",
         "adapters/codex.json",
-        "crates/brokkr-protocol/src/adapters.rs",
+        "crates/brokkr-drivers/src/adapters.rs",
         "scripts/coverage-exact.sh",
     ] {
         assert!(

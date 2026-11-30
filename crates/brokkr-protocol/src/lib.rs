@@ -6,36 +6,29 @@
 //! that goes away after `accepted` without a `result` leaves the attempt
 //! indeterminate — never converted to success, never silently retried.
 
-mod adapter_data;
-pub mod adapters;
+pub mod adapter_data;
 pub(crate) mod base64;
 mod bounded;
 pub mod broker;
 mod declared_transcript;
-pub mod dsh_sandbox;
-pub mod fake;
 pub mod hands;
 pub mod native_controls;
-mod object;
-pub mod oneshot;
-pub mod overrides;
-pub mod probe;
+pub mod object;
 pub mod process;
 pub mod secret;
-mod served_home;
-mod transcript;
+#[cfg(feature = "test-support")]
+pub mod test_support;
 pub mod tree;
 mod wire;
 pub mod zstd;
 
 pub use adapter_data::{driver_kind, driver_kinds};
-pub use declared_transcript::{DeclaredTranscriptKind, InvalidDeclaredTranscriptKind};
+pub use declared_transcript::{
+    DeclaredTranscriptKind, InvalidDeclaredRootSessionKind, InvalidDeclaredTranscriptKind,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-pub use wire::Body;
-// Nothing outside this crate reads the two typed halves yet (decision 0071
-// ruling 6); slice 2B exposes them to `brokkr-drivers`.
-pub(crate) use wire::{DriverMessage, EngineMessage};
+pub use wire::{Body, DriverMessage, EngineMessage};
 
 pub const PROTO: &str = "forge-driver/v1";
 
@@ -84,14 +77,14 @@ pub struct PreSessionRefusal {
 /// The most `words` may carry: the refusal token's 80, a status and the
 /// excerpt's 160, with room for their punctuation. A greater bound from a
 /// driver is refused at the edge rather than journaled.
-const REFUSAL_WORDS_LIMIT: usize = 300;
+pub const REFUSAL_WORDS_LIMIT: usize = 300;
 
 /// Why a present `refusal` object could not be read (decision 0103 ruling
 /// 1(a)). Each variant names the field, never the driver's content: the
 /// text becomes a journal reason, and a secret a driver sent by accident
 /// must not be copied there (decision 0012).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum RefusalError {
+pub enum RefusalError {
     #[error("driver refusal is not an object")]
     Object,
     #[error("driver refusal `class` is neither `rate_limit` nor `other`")]
@@ -117,7 +110,7 @@ impl PreSessionRefusal {
     /// `route` are left unresolved here; the invocation that resolved the
     /// launch facts attributes it with [`PreSessionRefusal::attributed`],
     /// so no classifier invents either from prose.
-    pub(crate) fn from_parts(
+    pub fn from_parts(
         class: RefusalClass,
         words: String,
         status: Option<i64>,
@@ -140,7 +133,7 @@ impl PreSessionRefusal {
     /// before emission and by name: the producer never rewrites a route's
     /// identity, and never emits a refusal its own reader would reject
     /// (decision 0103 ruling 1(a); decision 0071 ruling 3).
-    pub(crate) fn attributed(
+    pub fn attributed(
         mut self,
         provider: &str,
         route: Option<&str>,
@@ -157,8 +150,15 @@ impl PreSessionRefusal {
     /// one choke point the refusal text has always passed through
     /// (decision 0012), applied to the field that carries the harness's
     /// bytes.
-    pub(crate) fn with_words(mut self, words: String) -> PreSessionRefusal {
+    pub fn with_words(mut self, words: String) -> PreSessionRefusal {
         self.words = words;
+        self
+    }
+
+    /// Replace the wait, where a later fact the classifier read takes
+    /// precedence over the one the refusal was built with.
+    pub fn with_retry_after_seconds(mut self, seconds: Option<u64>) -> PreSessionRefusal {
+        self.retry_after_seconds = seconds;
         self
     }
 
@@ -167,7 +167,7 @@ impl PreSessionRefusal {
     /// 1(a)); an unresolved route is the explicit `null`, not a missing
     /// key. Each field has its own reader, so the closed shape stays under
     /// the house complexity ceiling (decision 0071 ruling 4).
-    pub(crate) fn read(value: &serde_json::Value) -> Result<PreSessionRefusal, RefusalError> {
+    pub fn read(value: &serde_json::Value) -> Result<PreSessionRefusal, RefusalError> {
         let object = value.as_object().ok_or(RefusalError::Object)?;
         for key in object.keys() {
             if !matches!(

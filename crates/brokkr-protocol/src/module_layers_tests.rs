@@ -1,17 +1,18 @@
 //! Decision 0129 ruling 7: no module that stays in `brokkr-protocol` or
-//! becomes `brokkr-hands` imports a module that becomes `brokkr-drivers`,
-//! so the crate split of slices two and three has no cycle to cut. `hands`
-//! once reached up for the MCP document builder and `secret` for the escape
-//! stripper and the refusal-line sink; the crate root once reached up for
-//! the route form and the served-home names, the process layer's reaper
-//! suite for the exec driver, and `native_controls` for the final check's
-//! serving builder and the adapter data (ruling 8). Each primitive now
-//! lives below its readers, and this test holds the edges shut. It holds
-//! one more: the hands do not read `native_controls`, which stays in
+//! becomes `brokkr-hands` imports a driver. `hands` once reached up for the
+//! MCP document builder and `secret` for the escape stripper and the
+//! refusal-line sink; the crate root once reached up for the route form and
+//! the served-home names, the process layer's reaper suite for the exec
+//! driver, and `native_controls` for the final check's serving builder and
+//! the adapter data (ruling 8). Each primitive now lives below its readers,
+//! and the drivers are a crate of their own, `brokkr-drivers`, which the
+//! crate graph holds (`brokkr-cli`'s layering test). This test keeps a
+//! driver module from coming back here, and holds the edge the crate graph
+//! cannot yet: the hands do not read `native_controls`, which stays in
 //! `brokkr-protocol` and reads them.
 //!
 //! The scan is closed: every top-level module is listed in exactly one of
-//! the three sets, the crate root is `lib.rs` alone, every other module is
+//! the two sets, the crate root is `lib.rs` alone, every other module is
 //! every `.rs` file under its path, tests included, and a use is either a
 //! `use` statement whose tree names a module as the first segment of any
 //! path it spells (`use crate::adapters::x`, `use crate::oneshot as o`,
@@ -27,8 +28,9 @@ use std::path::{Path, PathBuf};
 
 /// The modules that stay in `brokkr-protocol`, by their path under `src/`:
 /// the crate root, the wire and the transport, the capability grammar and
-/// the pure data it and the engine read.
-const PROTOCOL: [&str; 8] = [
+/// the pure data it and the engine read, and what the drivers' suites read
+/// of them under the `test-support` feature.
+const PROTOCOL: [&str; 9] = [
     "lib",
     "wire",
     "process",
@@ -37,12 +39,13 @@ const PROTOCOL: [&str; 8] = [
     "declared_transcript",
     "bounded",
     "zstd",
+    "test_support",
 ];
 
 /// The modules that become `brokkr-hands`.
 const HANDS: [&str; 6] = ["hands", "secret", "broker", "tree", "base64", "object"];
 
-/// The modules that become `brokkr-drivers`.
+/// The modules `brokkr-drivers` holds, none of which comes back here.
 const DRIVERS: [&str; 8] = [
     "adapters",
     "dsh_sandbox",
@@ -375,8 +378,8 @@ fn no_module_below_the_drivers_imports_a_driver_nor_the_hands_the_grammar() {
     assert_eq!(edge, 1, "the allowed edge is spelled once, where it is");
 }
 
-/// No module escapes the scan by being listed nowhere, and none is a driver
-/// and below the drivers at once.
+/// No module escapes the scan by being listed nowhere, and no driver module
+/// is written here: each is `brokkr-drivers`'.
 #[test]
 fn every_top_level_module_is_listed_in_exactly_one_set() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
@@ -389,11 +392,11 @@ fn every_top_level_module_is_listed_in_exactly_one_set() {
     let listed: Vec<&str> = PROTOCOL
         .into_iter()
         .chain(HANDS)
-        .chain(DRIVERS)
         .chain(["module_layers_tests"])
         .collect();
     let once: BTreeSet<String> = listed.iter().map(|module| module.to_string()).collect();
     assert_eq!(listed.len(), once.len(), "a module is listed twice");
+    // No driver is in either set, so one written back here fails this.
     assert_eq!(written, once);
 }
 

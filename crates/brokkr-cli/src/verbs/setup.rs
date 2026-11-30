@@ -356,13 +356,13 @@ pub(crate) fn secrets(workspace: &Path, command: SecretsCmd) -> Result<ExitCode>
 
 /// `brokkr driver`: serve a built-in forge-driver/v1 adapter.
 pub(crate) fn driver(DriverArgs { kind, args }: DriverArgs) -> Result<ExitCode> {
-    let kind = brokkr_protocol::adapters::AdapterKind::parse(&kind).ok_or_else(|| {
+    let kind = brokkr_drivers::adapters::AdapterKind::parse(&kind).ok_or_else(|| {
         anyhow::anyhow!(
             "unknown driver '{kind}'; known: claude, lanetally, codex, dsh, qoder, agy, exec"
         )
     })?;
     let extra = driver_payload(kind, args);
-    brokkr_protocol::adapters::serve(kind, extra, confine)?;
+    brokkr_drivers::adapters::serve(kind, extra, confine)?;
     Ok(Exit::Completed.into())
 }
 
@@ -392,7 +392,7 @@ pub(crate) fn fake_driver(
         effort,
     }: FakeDriverArgs,
 ) -> Result<ExitCode> {
-    brokkr_protocol::fake::run_fake_driver(&script, &state, model.as_deref(), effort.as_deref())?;
+    brokkr_drivers::fake::run_fake_driver(&script, &state, model.as_deref(), effort.as_deref())?;
     Ok(Exit::Completed.into())
 }
 

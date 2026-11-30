@@ -12,6 +12,11 @@ autotests = false
 [lints]
 workspace = true
 
+[features]
+# What the drivers' suites read of this crate's internals (decision 0129
+# slice 2B). A development edge alone turns it on; no shipped build does.
+test-support = []
+
 # Each integration test file here needs a process of its own, so this crate
 # has no one-binary root (#423); brokkr-cli's `test_targets` refuses a file
 # under tests/ that is not declared below.

@@ -15,7 +15,7 @@ use crate::agents::Adapters;
 use crate::bundle::{SiteFacts, StepBody};
 use crate::dialect::Dialect;
 use crate::realms::World;
-use brokkr_protocol::adapters::{render_prompt, AdapterKind, HandsNotice};
+use brokkr_drivers::adapters::{render_prompt, AdapterKind, HandsNotice};
 
 /// Decision 0043's boxed paragraph.
 const BOXED: &str = "\n\nYour hands are boxed: write the worktree, and this result file, through \

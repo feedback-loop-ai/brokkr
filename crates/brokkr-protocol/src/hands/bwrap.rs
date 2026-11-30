@@ -29,7 +29,7 @@ use thiserror::Error;
 /// How a host path is mounted into the box. The `-try` forms skip an
 /// absent source rather than fail; the others refuse to build without it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Mount {
+pub enum Mount {
     Bind,
     BindTry,
     RoBind,
@@ -41,7 +41,7 @@ impl Mount {
     const ALL: [Mount; 4] = [Mount::Bind, Mount::BindTry, Mount::RoBind, Mount::RoBindTry];
 
     /// The bubblewrap option that mounts this kind.
-    pub(crate) const fn flag(self) -> &'static str {
+    pub const fn flag(self) -> &'static str {
         match self {
             Mount::Bind => "--bind",
             Mount::BindTry => "--bind-try",
@@ -52,12 +52,12 @@ impl Mount {
 
     /// The kind an option spells, or none where it is not one of these:
     /// [`Mount::flag`] read back, so the two cannot disagree.
-    pub(crate) fn from_flag(flag: &str) -> Option<Mount> {
+    pub fn from_flag(flag: &str) -> Option<Mount> {
         Mount::ALL.into_iter().find(|mount| mount.flag() == flag)
     }
 
     /// Whether the box may write the host source through this kind.
-    pub(crate) const fn writable(self) -> bool {
+    pub const fn writable(self) -> bool {
         match self {
             Mount::Bind | Mount::BindTry => true,
             Mount::RoBind | Mount::RoBindTry => false,
@@ -113,7 +113,7 @@ struct Placed {
 /// they were written; each mount, and each made target, is recorded beside
 /// them for the rule [`Bwrap::finish`] holds.
 #[derive(Debug, Default)]
-pub(crate) struct Bwrap {
+pub struct Bwrap {
     argv: Vec<String>,
     placed: Vec<Placed>,
     made: Vec<PathBuf>,
@@ -175,7 +175,7 @@ impl Bwrap {
     }
 
     /// Mount `path` at its own path in the box.
-    pub(crate) fn bind_in_place(&mut self, mount: Mount, path: &Path) {
+    pub fn bind_in_place(&mut self, mount: Mount, path: &Path) {
         self.bind(mount, path, path);
     }
 
@@ -192,7 +192,7 @@ impl Bwrap {
     /// the configuration files` — which would break every git command in the
     /// seat, in exactly the repositories (`extensions.worktreeConfig`) the
     /// mask exists for. Measured on Linux 6.17 with bubblewrap 0.11.
-    pub(crate) fn mask(&mut self, source: &Path, target: &Path) {
+    pub fn mask(&mut self, source: &Path, target: &Path) {
         self.place(target, true);
         self.flags([
             Mount::RoBind.flag().to_string(),
@@ -217,7 +217,7 @@ impl Bwrap {
     }
 
     /// An empty tmpfs over `target`, hiding what lies beneath it.
-    pub(crate) fn tmpfs(&mut self, target: &Path) {
+    pub fn tmpfs(&mut self, target: &Path) {
         self.place(target, true);
         self.flags(["--tmpfs".to_string(), target.to_string_lossy().into_owned()]);
     }
@@ -233,7 +233,7 @@ impl Bwrap {
     /// The argv, once every target, of a mount it holds or made in the box,
     /// is absolute and free of `..`, and no mask is shadowed by a mount
     /// after it.
-    pub(crate) fn finish(self) -> Result<Vec<String>, MountOrder> {
+    pub fn finish(self) -> Result<Vec<String>, MountOrder> {
         let held: Vec<&Placed> = self.placed.iter().filter(|mount| !mount.dropped).collect();
         let mut targets = held.iter().map(|mount| &mount.target).chain(&self.made);
         if let Some(refusal) = targets.find_map(|target| unplaceable(target)) {

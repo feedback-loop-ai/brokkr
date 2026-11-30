@@ -80,7 +80,7 @@ impl HandsNotice {
 
 /// A tool identifier: 1 to [`TOOL_IDENTIFIER_LIMIT`] ASCII bytes matching
 /// `^[A-Za-z_][A-Za-z0-9_]*$`. A byte check, not a pattern engine.
-pub(crate) fn tool_identifier(text: &str) -> Result<(), String> {
+pub fn tool_identifier(text: &str) -> Result<(), String> {
     if text.is_empty() || text.len() > TOOL_IDENTIFIER_LIMIT {
         return Err(format!(
             "must be 1 to {TOOL_IDENTIFIER_LIMIT} ASCII bytes; it is {} bytes",

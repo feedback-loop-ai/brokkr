@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use super::{expand_home, namespace_join, namespace_path, HandsSpec, SANDBOX_HOME};
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;
 
 /// Every seat's git environment, the one home the workspace box, the
 /// unboxed dispatch and the dsh harness read (#1109): `commit.gpgsign`
@@ -22,7 +22,7 @@ pub(crate) mod tests;
 /// every command over the dangling count; this name matches no such
 /// pattern, so the setting reaches the seat's shell whole under any
 /// harness, not only the one whose own explicit layer could carry it.
-pub(crate) fn seat_git_environment() -> (&'static str, &'static str) {
+pub fn seat_git_environment() -> (&'static str, &'static str) {
     ("GIT_CONFIG_PARAMETERS", "'commit.gpgsign'='false'")
 }
 
@@ -36,7 +36,7 @@ pub(crate) fn seat_git_environment() -> (&'static str, &'static str) {
 /// workspace box and the unboxed dispatch clear their environment and
 /// inherit none. `GIT_CONFIG_PARAMETERS` still carries the seat's
 /// setting ([`seat_git_environment`]).
-pub(crate) fn inherited_git_group_closed() -> (&'static str, &'static str) {
+pub fn inherited_git_group_closed() -> (&'static str, &'static str) {
     ("GIT_CONFIG_COUNT", "0")
 }
 
@@ -60,7 +60,7 @@ pub(crate) fn inherited_git_group_closed() -> (&'static str, &'static str) {
 /// average over 130,000. No locator is synthesized that no shim on `path`
 /// would read, as the toolchain homes are set only where a bind declares
 /// them.
-pub(crate) fn volta_home(
+pub fn volta_home(
     named: Option<&OsStr>,
     path: Option<&OsStr>,
     home: &Path,

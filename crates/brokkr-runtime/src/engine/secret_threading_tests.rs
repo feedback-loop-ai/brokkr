@@ -197,7 +197,7 @@ fn a_codex_seat_binding_nothing_is_handed_the_store_its_profile_denies() {
     let input = work_input(&engine);
     let store = engine.secrets_store_path().to_string_lossy().into_owned();
     let class = ["--sandbox".to_string(), "workspace-write".to_string()];
-    let launched = brokkr_protocol::adapters::codex_command("codex", &class, "/w", None, &input);
+    let launched = brokkr_drivers::adapters::codex_command("codex", &class, "/w", None, &input);
     let profile = format!(
         r#"permissions.brokkr={{filesystem={{":root"="read","/w"="write","{store}"="deny"}}}}"#
     );

@@ -15,7 +15,7 @@ impl BoundSecret {
     /// Stripping rejoins a value split by an escape (U3). Translate the
     /// raw runs before writing any marker, so an escape can
     /// consume a match's prefix and the rest still belongs to the union.
-    pub(crate) fn mask_ansi_evidence(raw: &[u8], bindings: &[Self]) -> String {
+    pub fn mask_ansi_evidence(raw: &[u8], bindings: &[Self]) -> String {
         let raw_needles = needles(bindings, &NEEDLE_ENCODINGS);
         let (stripped, origins) = without_ansi_with_offsets(raw);
         let mut encodings = NEEDLE_ENCODINGS.to_vec();
@@ -129,7 +129,7 @@ fn write_runs<'a>(
 }
 
 /// Whether a run in the shared union mask touches a span of the raw text.
-pub(crate) fn mask_intersects(text: &str, bindings: &[BoundSecret], span: Range<usize>) -> bool {
+pub fn mask_intersects(text: &str, bindings: &[BoundSecret], span: Range<usize>) -> bool {
     let mut intersects = false;
     write_mask(text.as_bytes(), bindings, &NEEDLE_ENCODINGS, |run, _| {
         intersects |= run.start < span.end && span.start < run.end;
@@ -137,14 +137,14 @@ pub(crate) fn mask_intersects(text: &str, bindings: &[BoundSecret], span: Range<
     intersects
 }
 
-pub(crate) enum MaskedSplit {
+pub enum MaskedSplit {
     Parts { left: String, right: String },
     Whole(String),
 }
 
 /// Mask the whole string and map the original separator into that output.
 /// A run touching the bytes of either delimiter makes the cut unusable.
-pub(crate) fn mask_split(
+pub fn mask_split(
     text: &str,
     bindings: &[BoundSecret],
     prefix_end: usize,
@@ -173,7 +173,7 @@ pub(crate) fn mask_split(
 /// Holds one KMP automaton per encoded needle (all [`NEEDLE_ENCODINGS`] plus
 /// JSON-string escaping, matching [`super::mask_projected`]) so a bound value
 /// split across two read buffers still matches without buffering whole files.
-pub(crate) struct SecretMatcher {
+pub struct SecretMatcher {
     needles: Vec<NeedleState>,
     matched: bool,
 }
@@ -185,7 +185,8 @@ struct NeedleState {
 }
 
 impl SecretMatcher {
-    pub(crate) fn new(bindings: &[BoundSecret]) -> Self {
+    /// A matcher over `bindings`' encoded needles.
+    pub fn new(bindings: &[BoundSecret]) -> Self {
         if bindings.is_empty() {
             return Self {
                 needles: Vec::new(),
@@ -215,7 +216,8 @@ impl SecretMatcher {
         }
     }
 
-    pub(crate) fn reset(&mut self) {
+    /// Forget what was fed, before the next file.
+    pub fn reset(&mut self) {
         self.matched = false;
         for state in &mut self.needles {
             state.matched = 0;
@@ -225,7 +227,7 @@ impl SecretMatcher {
     /// Feed the next chunk of bytes from the current file. Returns `true` as
     /// soon as any bound needle matches across the bytes fed since [`Self::reset`],
     /// and continues returning `true` on later feeds until [`Self::reset`].
-    pub(crate) fn feed(&mut self, bytes: &[u8]) -> bool {
+    pub fn feed(&mut self, bytes: &[u8]) -> bool {
         if self.matched {
             return true;
         }

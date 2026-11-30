@@ -82,7 +82,7 @@ pub fn serve_args(
 /// (#1277): the exact JSON bytes of `sealed` and `spec` encoded as unpadded
 /// base64url under `--reach-base64url` and `--spec-base64url`. `--workdir`
 /// and `--artifacts` stay plain paths (B7).
-pub(crate) fn serve_args_encoded(
+pub fn serve_args_encoded(
     workdir: &Path,
     artifacts: &Path,
     sealed: &Sealed,

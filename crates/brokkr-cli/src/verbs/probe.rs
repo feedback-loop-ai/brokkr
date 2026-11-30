@@ -1,6 +1,6 @@
 //! `brokkr system probe harness`: measure one agent CLI and write the facts its
 //! adapter must declare (decision 0075 ruling 3, #484). The
-//! measuring is `brokkr_protocol::probe`'s; this handler resolves the
+//! measuring is `brokkr_drivers::probe`'s; this handler resolves the
 //! adapter and the credentials, and writes the report.
 
 use std::path::{Path, PathBuf};
@@ -8,12 +8,12 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
-use brokkr_protocol::adapters::AdapterKind;
-use brokkr_protocol::native_controls::harness_arguments;
-use brokkr_protocol::probe::{
+use brokkr_drivers::adapters::AdapterKind;
+use brokkr_drivers::probe::{
     self, CredentialFile, Declared, DeclaredOff, Native, NativePower, OffControl, ProbeInput,
     Report,
 };
+use brokkr_protocol::native_controls::harness_arguments;
 use brokkr_protocol::secret;
 use brokkr_runtime::agents::{Adapter, Adapters, ResumeIdentity};
 use brokkr_runtime::capabilities::{

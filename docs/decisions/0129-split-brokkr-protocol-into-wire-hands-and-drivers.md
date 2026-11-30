@@ -3,7 +3,7 @@
 Status: proposed
 Date: 2026-11-30
 
-Built: partial (#348) — slice one (#348a2) and slice 2A are built: the typed wire halves, the shared bubblewrap builder, the cut module cycles and, under ruling 8, every import of a driver module from the modules below it; slice 2B, the `brokkr-drivers` crate, and slice three, the `brokkr-hands` crate, are not
+Built: partial (#348) — slice one (#348a2), slice 2A and slice 2B are built: the typed wire halves, the shared bubblewrap builder, the cut module cycles, under ruling 8 every import of a driver module from the modules below it, and the `brokkr-drivers` crate; slice three, the `brokkr-hands` crate, is not
 
 ## Context
 
@@ -205,23 +205,30 @@ order is the boundary" as a comment.
 ## Enforcement
 
 - Ruling 1's table and direction, and the edges slices one and 2A cut: the
-  unit test `module_layers_tests` in `brokkr-protocol` holds every top-level
-  module to exactly one row, reads every source file of the modules that
-  stay and of the hands', tests included, and refuses a path or a `use`
-  tree, aliased or grouped, naming a driver module; it refuses the hands and
-  `bounded` a `native_controls` path too. Once the crates exist, the layering
-  test in `crates/brokkr-cli/tests/layering` holds the crate graph; that is
-  slice 2B's and three's to add.
+  crate graph holds the drivers' edge since slice 2B. `deny.toml` lets only
+  `brokkr-runtime` and `brokkr-cli` depend on `brokkr-drivers`, and
+  `brokkr-drivers` on `brokkr-protocol` and `brokkr-core` alone among the
+  workspace's crates, and the layering test in
+  `crates/brokkr-cli/tests/layering` holds every edge `cargo metadata`
+  reports to that table. The unit test `module_layers_tests` in
+  `brokkr-protocol` holds every top-level module left there to exactly one of
+  its two rows, so no driver module is written back, and reads every source
+  file of the modules that stay and of the hands', tests included, refusing
+  the hands and `bounded` a `native_controls` path. The crate graph of the
+  hands is slice three's to add.
 - Ruling 8: `quality/public-api` pins the public names. The required closure
   is the signature of `Authority::assess`, and the runtime's
-  `capabilities::tests::binding` holds that it is asked with the driver's
-  kind, arguments, workdir and sealed input, that its refusal is the
+  `capabilities::tests::binding` holds that it is asked with the kind's
+  reading, arguments, workdir and sealed input, that its refusal is the
   assessment's, and that it is not asked for `exec`, a custom command or a
-  driver nobody launches. `brokkr-cli`'s `cold_command::tests` refuses each
-  kind the CLI's reading has no launch for, and doctor's capability lines
-  hold the other four end to end. The dependency gate is slice 2B's: until
-  the crate exists, the engine's normal tree still holds the drivers inside
-  `brokkr-protocol`.
+  driver nobody launches. The kinds with a reading are one list,
+  `adapter_data::ColdCommand`, which its unit test holds to every
+  `AdapterKind`: the engine asks for those alone, `brokkr-cli`'s
+  `cold_command::check` matches it exhaustively, and doctor's capability
+  lines hold the four end to end. The dependency gate is the layering test's
+  `DEV_ONLY` row for `brokkr-runtime` on `brokkr-drivers`, which refuses a
+  normal or build edge, so the engine's normal dependency tree
+  (`cargo tree -p brokkr-runtime -e normal`) holds no driver crate.
 - Ruling 2 and 3: `wire::tests` pins each message's bytes to its `Body`
   twin, holds the ten type names equal to the frozen contract's `oneOf`,
   and `process::tests::direction` refuses each engine message on a driver's
@@ -268,3 +275,22 @@ order is the boundary" as a comment.
 - The exact-coverage gate's denominator moves with the code: the moved
   modules keep their tests, and every new function is tested where it is
   written.
+- Slice 2B moves the drivers' public paths without a forward, since a forward
+  from `brokkr-protocol` would be a cycle: `brokkr_protocol::adapters`,
+  `dsh_sandbox`, `fake`, `oneshot`, `probe` and `overrides` are
+  `brokkr_drivers`'. The pure data's names have their path in
+  `brokkr_protocol::adapter_data`, which the engine reads and `adapters`
+  re-exports, and `brokkr_protocol` makes public what the drivers read of
+  it: `EngineMessage` and `DriverMessage` (the fake driver writes the
+  driver's half), `object`, the process layer's spawn door, launched box,
+  reaper start and stderr evidence, the bubblewrap builder, and the grammar,
+  secret and hands helpers the launches use. `SealedBoundary::boxes` moves
+  to its type; `SealedIsolation::admits` and `admit` and
+  `SealedFence::refuses` become the drivers' functions.
+  `Authority::assess`'s closure takes a `ColdCommand`, not an `AdapterKind`.
+  A release that carries the move names it, and publishes `brokkr-drivers`
+  after `brokkr-protocol`.
+- The drivers' suites read `brokkr-protocol`'s internals through its
+  `test-support` feature (`test_support`), turned on by the drivers'
+  development edge alone, and the fixtures both crates' suites share live
+  once under `tests/support/`.

@@ -16,9 +16,9 @@ use super::State;
 use crate::hands::SERVER_NAME;
 use crate::object::{self, Member};
 
-pub(crate) mod agy;
+pub mod agy;
 mod config;
-pub(crate) mod qoder;
+pub mod qoder;
 
 pub use config::mcp_config;
 
@@ -105,7 +105,7 @@ impl Transport<'_> {
     /// box's hands and, beside them, `brokers` (U7d; MB1), as the set's one
     /// builder writes it; `None` where the set cannot be served as sealed
     /// ([`Servers::named`]).
-    pub(crate) fn beside(&self, brokers: &[SealedBroker]) -> Option<Value> {
+    pub fn beside(&self, brokers: &[SealedBroker]) -> Option<Value> {
         let servers = Servers {
             hands: Some(*self),
             brokers,
@@ -117,7 +117,7 @@ impl Transport<'_> {
 impl SealedServers {
     /// The brokers this set seals beside the box's hands, none outside
     /// [`SealedServers::Brokered`].
-    pub(crate) fn brokers(&self) -> &[SealedBroker] {
+    pub fn brokers(&self) -> &[SealedBroker] {
         match self {
             SealedServers::Brokered(brokers) => brokers,
             SealedServers::Empty | SealedServers::Hands | SealedServers::NoModelSurface => &[],
@@ -128,7 +128,7 @@ impl SealedServers {
     /// from every broker it spawns (U7d; MB4): each broker's sealed
     /// removals, each name once, sorted, which is the list the final check
     /// ([`Servers::served`]) is handed as what the spawn removed.
-    pub(crate) fn removals(&self) -> Vec<String> {
+    pub fn removals(&self) -> Vec<String> {
         let names: BTreeSet<&String> = (self.brokers().iter())
             .flat_map(|broker| &broker.removals)
             .collect();
@@ -168,7 +168,7 @@ impl SealedBroker {
     /// The one name a holding's broker is served as, `cap-<capability>`,
     /// `None` where `capability` is not one bare name: the set's builder
     /// and the guidance that names it to a seat (U7d; MB1) read it here.
-    pub(crate) fn server(capability: &str) -> Option<String> {
+    pub fn server(capability: &str) -> Option<String> {
         bare(capability).then(|| format!("cap-{capability}"))
     }
 
@@ -178,7 +178,7 @@ impl SealedBroker {
     /// gate on which of them run (MB3). The set's builder writes them
     /// ([`Servers::expand`]) and the final check binds a launch's allow
     /// list to them. `None` where a capability is not one bare name.
-    pub(crate) fn allowance(brokers: &[SealedBroker]) -> Option<Vec<String>> {
+    pub fn allowance(brokers: &[SealedBroker]) -> Option<Vec<String>> {
         (brokers.iter())
             .map(|broker| Some(format!("mcp__{}", Self::server(&broker.capability)?)))
             .collect()

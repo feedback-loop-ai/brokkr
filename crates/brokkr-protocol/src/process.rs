@@ -45,9 +45,9 @@ mod outcome;
 mod own_engine;
 mod queue;
 #[cfg(target_os = "linux")]
-pub(crate) mod reaper;
+pub mod reaper;
 mod refusal;
-pub(crate) mod spawned;
+pub mod spawned;
 mod table;
 mod tree;
 pub mod usage;
@@ -55,11 +55,12 @@ pub mod usage;
 use attempts::{Attempt, Unspawned};
 pub use deadline::By;
 use deadline::{Arm, Deadline};
-pub use evidence::DriverStderr;
-pub(crate) use evidence::Evidence;
-pub(crate) use launched::Launched;
+pub use evidence::{DriverStderr, Evidence};
+pub use launched::Launched;
 use limits::{Exceeded, Frame, Limits, Retained, STDOUT_LINES};
 use outcome::{out_of_turn, reached, refuse_foreign, unread, write_message};
+#[cfg(all(target_os = "linux", feature = "test-support"))]
+pub(crate) use {attempts::detach, table::child_states};
 // A test seam, hidden from documentation and outside the supported
 // surface: the probe's tests and the runtime engine's play a test whose
 // launches must see no other test's orphan through this one helper.

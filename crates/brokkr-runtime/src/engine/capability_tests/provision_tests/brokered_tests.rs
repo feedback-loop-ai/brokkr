@@ -243,7 +243,7 @@ impl Claude {
         input["native_controls"] = outcome.controls();
         input.as_object_mut().unwrap().remove("role_path");
         let extra = &argv[argv.iter().position(|part| part == "--").unwrap() + 1..];
-        brokkr_protocol::adapters::claude_command(bin, extra, session, &input)
+        brokkr_drivers::adapters::claude_command(bin, extra, session, &input)
     }
 
     /// `command`, the Claude command the driver served for the sealed
@@ -278,7 +278,7 @@ impl Claude {
             panic!("the seat is brokered");
         };
         let dialect = &sealed.dialect;
-        let checked = brokkr_protocol::adapters::check_final(
+        let checked = brokkr_drivers::adapters::check_final(
             "claude",
             command,
             &managed,
@@ -308,7 +308,7 @@ impl Claude {
             },
         );
         checked
-            .map(brokkr_protocol::adapters::Checked::into_argv)
+            .map(brokkr_drivers::adapters::Checked::into_argv)
             .map_err(|refusal| refusal.cause)
     }
 

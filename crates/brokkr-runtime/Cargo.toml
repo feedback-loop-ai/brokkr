@@ -62,6 +62,10 @@ time = { workspace = true }
 
 [dev-dependencies]
 brokkr-store = { workspace = true, features = ["test-support"] }
+# The engine runs no driver's code (decision 0129 ruling 8): its tests read
+# the drivers' launches and serve them, so this edge is development-only,
+# held as `DEV_ONLY` by brokkr-cli's layering test.
+brokkr-drivers = { workspace = true }
 # The engine admits nothing by a display-crate function (decision 0071
 # ruling 7; #351): its tests read the view to prove what a surface shows.
 brokkr-view = { workspace = true }

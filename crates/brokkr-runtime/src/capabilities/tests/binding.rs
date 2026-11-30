@@ -568,7 +568,7 @@ fn each_shipped_adapter_collides_with_its_own_authentication_names_alone() {
 
 /// What one assessment hands its cold-command reading, as the test records
 /// it.
-type Read = (AdapterKind, Vec<String>, String, Value);
+type Read = (ColdCommand, Vec<String>, String, Value);
 
 /// Decision 0129 ruling 8: an admitted adapter-level plan's cold command is
 /// read by the caller's reading alone, with the driver's kind, arguments and
@@ -595,8 +595,8 @@ fn the_cold_command_is_read_by_the_caller_and_its_refusal_is_the_assessments() {
     };
     let who = "seat 'adapter-plan' (office 'adapter-plan') in realm '<unmapped>'";
     for (provider, kind) in [
-        ("claude", AdapterKind::Claude),
-        ("codex", AdapterKind::Codex),
+        ("claude", ColdCommand::Claude),
+        ("codex", ColdCommand::Codex),
     ] {
         let adapter = shipped.adapter(provider).unwrap();
         let (admitted, read) = assessed(adapter, Ok(()));

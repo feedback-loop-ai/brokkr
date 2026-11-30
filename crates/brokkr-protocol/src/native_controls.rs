@@ -29,12 +29,13 @@ pub use crate::bounded::{bounded_line, LINE};
 use serde_json::Value;
 use std::collections::BTreeMap;
 mod access;
-pub(crate) mod dsh;
+mod boundary;
+pub mod dsh;
 pub use access::Access;
 pub use dsh::Overlay;
 pub mod grammar;
 mod listed;
-pub(crate) mod mcp;
+pub mod mcp;
 pub(crate) mod read;
 
 use grammar::{Command, Effect, ListKind};
@@ -1327,31 +1328,6 @@ pub enum SealedBoundary {
     Open,
 }
 
-impl SealedBoundary {
-    /// The five, in the order decision 0046 ruling 1 lists them.
-    const ALL: [SealedBoundary; 5] = {
-        use SealedBoundary::*;
-        [Namespace, Seatbelt, Container, Harness, Open]
-    };
-
-    /// The boundary `word` names, `None` for any other word.
-    pub fn named(word: &str) -> Option<SealedBoundary> {
-        Self::ALL
-            .into_iter()
-            .find(|boundary| boundary.word() == word)
-    }
-
-    pub(crate) fn word(self) -> &'static str {
-        match self {
-            SealedBoundary::Namespace => "namespace",
-            SealedBoundary::Seatbelt => "seatbelt",
-            SealedBoundary::Container => "container",
-            SealedBoundary::Harness => "harness",
-            SealedBoundary::Open => "open",
-        }
-    }
-}
-
 impl SealedServing {
     /// The inputs as closed JSON: every member present, every optional a
     /// `kind`-tagged object, so a reader refuses absence instead of
@@ -1746,7 +1722,7 @@ fn unchecked<'a>(harness: &'a str, problem: Vec<Piece<'a>>) -> Refusal {
 ///
 /// A harness with no modelled grammar has no final command this can read,
 /// and an opaque driver acquires no guarantee from it.
-pub(crate) fn judge_final_with(
+pub fn judge_final_with(
     harness: &str,
     command: &[String],
     controls: &Controls,
@@ -3565,7 +3541,9 @@ pub fn compose_for_provider(
     compose_launch(provider, authored, fragment, controls).map(|(argv, _)| argv)
 }
 
-pub(crate) fn compose_launch(
+/// [`compose_for_provider`], and the DSH web state beside it where the
+/// provider's plan carries one: what a driver composes its launch from.
+pub fn compose_launch(
     provider: &str,
     authored: &[String],
     fragment: &[String],
@@ -3910,4 +3888,4 @@ pub fn capabilities_paragraph(input: &Value) -> String {
 }
 
 #[cfg(test)]
-pub(crate) mod tests;
+mod tests;

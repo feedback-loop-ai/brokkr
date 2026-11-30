@@ -108,7 +108,7 @@ impl BoundSecret {
 /// A binding the spawn injector cannot hand a child. The text names the
 /// binding, never its value.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum BindError {
+pub enum BindError {
     #[error("secret '{0}' is not valid UTF-8")]
     NotUtf8(String),
 }
@@ -121,7 +121,7 @@ pub(crate) enum BindError {
 /// expose_for_spawn, CI-grep pinned. A declared name overrides any
 /// pre-existing env entry: the declaration is in the reviewed charter, so
 /// a collision is visible at review time.
-pub(crate) fn bind_environment(
+pub fn bind_environment(
     command: &mut std::process::Command,
     bindings: &[BoundSecret],
 ) -> Result<(), BindError> {
@@ -751,10 +751,11 @@ pub fn mask_text(bytes: &[u8], bindings: &[BoundSecret]) -> String {
     String::from_utf8_lossy(&mask_bytes(bytes, bindings)).into_owned()
 }
 
+pub use ansi::without_ansi;
 pub use guard::{json_numbers, Guard};
 pub use handoff::{exec_confined, send_environment};
 
-pub(crate) mod ansi;
+mod ansi;
 mod guard;
 pub(crate) mod handoff;
 mod mask;
@@ -762,7 +763,7 @@ mod refusal;
 mod store;
 
 use mask::mask_needles;
-pub(crate) use mask::{mask_intersects, mask_split, MaskedSplit, SecretMatcher};
+pub use mask::{mask_intersects, mask_split, MaskedSplit, SecretMatcher};
 use refusal::{NameRefusal, ReferenceRefusal, ValueRefusal};
 
 #[cfg(test)]

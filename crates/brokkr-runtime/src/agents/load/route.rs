@@ -29,10 +29,10 @@ const OVERLAY_DRIVER: &str = "dsh";
 
 /// The driver reader's bound, mirrored here so the loader refuses an
 /// over-bound file before any run reaches the driver's own check. The
-/// authoritative constant is `brokkr_protocol::adapters::route_overlay`'s
-/// `MAX_BYTES`, which is private to the protocol crate; #1037 holds
-/// `adapters.rs`, so this loader states the same number rather than
-/// widening that crate from here.
+/// authoritative constant is `brokkr_drivers`' `adapters::route_overlay`'s
+/// `MAX_BYTES`, which is private to the drivers' crate, one the engine does
+/// not link (decision 0129 ruling 8); this loader states the same number
+/// rather than widening that crate from here.
 const MAX_BYTES: u64 = 64 * 1024;
 
 /// The keys of an object route entry: the class every route has, and the

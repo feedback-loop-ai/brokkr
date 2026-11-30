@@ -1,7 +1,7 @@
 //! The hands-access mark a boxed site carries (#896 round 2).
 
 use brokkr_core::realms::{Boundary, BOUNDARIES};
-use brokkr_protocol::adapters::ACCESS;
+use brokkr_protocol::adapter_data::ACCESS;
 use brokkr_protocol::hands::HandsSpec;
 use brokkr_protocol::native_controls::Access;
 use serde_json::{json, Value};

@@ -3,7 +3,7 @@
 //! credential scrub dsh 0.2.1's subprocess layer applies to every child,
 //! still read `commit.gpgsign=false`, and git runs in them unaided. The
 //! dsh harness's own child is driven through the same shell body in
-//! `adapters::tests::seat_git`.
+//! `brokkr-drivers`' `adapters::tests::seat_git`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -14,42 +14,10 @@ use serde_json::json;
 use super::super::{git_identity, server_environment, unboxed_environment, HandsSpec};
 use super::{box_environment, seat_git_environment, volta_home};
 
-/// The words dsh 0.2.1's `SENSITIVE_ENV_PATTERN`
-/// (`/KEY|PASSWORD|SECRET|TOKEN/i`, `@deepseek-ai/dsh-subprocess`) drops
-/// an inherited name for.
-const SCRUBBED: [&str; 4] = ["KEY", "PASSWORD", "SECRET", "TOKEN"];
-
-/// Whether a credential scrub of that pattern drops `name`.
-pub(crate) fn scrubbed(name: &str) -> bool {
-    let name = name.to_ascii_uppercase();
-    SCRUBBED.iter().any(|word| name.contains(word))
-}
-
-/// A seat's shell: drop every name the scrub matches, as dsh drops it
-/// from each child, then ask git for the signing setting and the status.
-pub(crate) const SCRUB_THEN_GIT: &str = "\
-for name in $(env | sed -n 's/^\\([A-Za-z_][A-Za-z0-9_]*\\)=.*/\\1/p' \
-| grep -iE 'KEY|PASSWORD|SECRET|TOKEN'); do unset \"$name\"; done
-git config --get commit.gpgsign 2>&1; echo \"get=$?\"
-git status --porcelain 2>&1; echo \"status=$?\"
-";
-
-/// What [`SCRUB_THEN_GIT`] prints in an empty repository whose
-/// environment carries the seat's git setting whole.
-pub(crate) const READS_UNSIGNED: &str = "false\nget=0\nstatus=0\n";
-
-/// An empty repository under `dir`, made with no setting of the host's.
-pub(crate) fn repository(dir: &Path) -> PathBuf {
-    let repo = dir.join("repo");
-    std::fs::create_dir_all(&repo).unwrap();
-    let out = Command::new("git")
-        .args(["init", "-q", "-b", "main"])
-        .current_dir(&repo)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "{out:?}");
-    repo
-}
+// The scrubbed seat shell, shared with the drivers' suite.
+#[path = "../../../../../tests/support/seat_git_shell.rs"]
+mod shell;
+use shell::{repository, scrubbed, READS_UNSIGNED, SCRUB_THEN_GIT};
 
 /// [`SCRUB_THEN_GIT`]'s output in `repo` under exactly `table`.
 fn shell_under(repo: &Path, table: &BTreeMap<String, String>) -> String {

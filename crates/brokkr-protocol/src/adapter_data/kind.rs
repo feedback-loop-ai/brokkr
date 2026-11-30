@@ -14,10 +14,12 @@ macro_rules! adapter_kinds {
                 }
             }
 
-            #[cfg(test)]
-            pub(crate) const ALL: &[Self] = &[$(Self::$kind),+];
+            /// Every kind, for the suites that walk them.
+            #[cfg(any(test, feature = "test-support"))]
+            pub const ALL: &[Self] = &[$(Self::$kind),+];
 
-            pub(crate) fn command_name(self) -> &'static str {
+            /// The word `brokkr driver <word>` names this kind by.
+            pub fn command_name(self) -> &'static str {
                 match self { $(Self::$kind => $name),+ }
             }
         }

@@ -1708,7 +1708,7 @@ const OLD_SOURCES: [&str; 19] = [
     "/// The scaffold follows the shipped roster: work and review are model\n\
      /// offices, while verify and ship are deterministic boxed exec scripts.",
     "//! Verify and ship are boxed scripts and carry no model grants.",
-    // crates/brokkr-protocol/src/adapters.rs
+    // crates/brokkr-drivers/src/adapters.rs
     "/// - `boundary: harness` — the harness's own sandbox stands, no\n\
      ///   workspace tool is served, and the result reaches the engine through\n\
      ///   the door the input names: the one file the sandbox lets the seat\n\
@@ -1735,7 +1735,7 @@ const OLD_LITERALS: [&str; 6] = [
     r#""seat '{what}' declares hands and secret bindings {secrets:?}; the box \
                      clears the environment, so a boxed seat cannot receive a binding \
                      (decision 0043)""#,
-    // crates/brokkr-protocol/src/adapters.rs, the boxed and harness notices
+    // crates/brokkr-drivers/src/adapters.rs, the boxed and harness notices
     r#""\n\nYour hands are boxed: the worktree, and this result file, are \
          reachable ONLY through the `{workspace}` tool. Your \
          harness's own shell runs outside the box and cannot write here""#,

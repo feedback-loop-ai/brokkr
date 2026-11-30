@@ -6,7 +6,7 @@
 //! ruling 5).
 
 use brokkr_core::realms::Boundary;
-use brokkr_protocol::adapters::{HandsNotice, ACCESS};
+use brokkr_protocol::adapter_data::{HandsNotice, ACCESS};
 use brokkr_protocol::native_controls::Access;
 use serde_json::{json, Value};
 

@@ -1318,7 +1318,7 @@ fn the_muninn_path_names_no_journal_writer_no_engine_and_no_secret_resolver() {
     let sources = [
         crates_dir.join("brokkr-cli/src/muninn.rs"),
         crates_dir.join("brokkr-cli/src/muninn/record.rs"),
-        crates_dir.join("brokkr-protocol/src/oneshot.rs"),
+        crates_dir.join("brokkr-drivers/src/oneshot.rs"),
     ];
     let forbidden = [
         "append_next(",

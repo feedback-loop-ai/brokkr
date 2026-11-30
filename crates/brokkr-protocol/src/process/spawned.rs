@@ -9,9 +9,9 @@ use std::ops::{Deref, DerefMut};
 use std::process::{Child, Command, ExitStatus, Output, Stdio};
 
 /// A child spawned through the door: its handle, and on Linux the claim
-/// that releases the reaper's hold on it when the handle goes. Public, and
-/// its waits, only as a launched box's launcher (`hands::Launched`), whose
-/// holder in another crate waits through them.
+/// that releases the reaper's hold on it when the handle goes. It is a
+/// launched box's launcher (`hands::Launched`) and every child a driver
+/// spawns, whose holders in other crates wait through it.
 #[derive(Debug)]
 pub struct Spawned {
     child: Child,
@@ -35,7 +35,7 @@ impl DerefMut for Spawned {
 
 impl Spawned {
     /// [`Child::wait_with_output`], the hold released once it returns.
-    pub(crate) fn wait_with_output(self) -> Result<Output> {
+    pub fn wait_with_output(self) -> Result<Output> {
         self.child.wait_with_output()
     }
 
@@ -62,7 +62,7 @@ impl Spawned {
 }
 
 /// Spawn `command`, held by the driver's reaper where one runs.
-pub(crate) fn spawn(command: &mut Command) -> Result<Spawned> {
+pub fn spawn(command: &mut Command) -> Result<Spawned> {
     #[cfg(target_os = "linux")]
     let (child, _release) = super::reaper::spawn(command)?;
     #[cfg(not(target_os = "linux"))]
@@ -77,7 +77,7 @@ pub(crate) fn spawn(command: &mut Command) -> Result<Spawned> {
 /// [`Command::output`] through [`spawn`]: the standard input closed, and
 /// the two outputs captured. It sets all three streams, so a command that
 /// sets its own runs [`spawn`] and waits for itself.
-pub(crate) fn output(command: &mut Command) -> Result<Output> {
+pub fn output(command: &mut Command) -> Result<Output> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -92,7 +92,7 @@ pub(crate) fn status(command: &mut Command) -> Result<ExitStatus> {
 
 /// Whether `command` runs to a success with all three streams closed:
 /// the probes that ask only whether a tool works here.
-pub(crate) fn succeeds(command: &mut Command) -> bool {
+pub fn succeeds(command: &mut Command) -> bool {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::null())

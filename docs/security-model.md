@@ -672,7 +672,7 @@ provisioning hashes the whole running binary.
   Linux the engine now holds that for the launches it seals, where the
   seat's shape is measured: a Claude or LaneTally seat without hands is
   given `--strict-mcp-config` and an empty `--mcp-config`
-  (`with_empty_set`, `crates/brokkr-protocol/src/adapters/mcp.rs`), a
+  (`with_empty_set`, `crates/brokkr-drivers/src/adapters/mcp.rs`), a
   boxed one its fragment's,
   and a Codex seat `--ignore-user-config --disable apps --disable
   plugins` (U9c2). What U0 and U0b measured those against is in

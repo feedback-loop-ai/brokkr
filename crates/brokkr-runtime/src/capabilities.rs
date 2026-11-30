@@ -34,7 +34,7 @@ use std::path::{Path, PathBuf};
 
 use brokkr_core::canonical::{parse_strict, sha256_bytes, to_bytes};
 use brokkr_core::realms::{is_name, CapabilityGrant};
-use brokkr_protocol::adapters::AdapterKind;
+use brokkr_protocol::adapter_data::{AdapterKind, ColdCommand};
 use brokkr_protocol::native_controls::{self as launch, Identity, NativeExpectation, Segment};
 use serde::Deserialize;
 use serde_json::{json, Map, Value};
@@ -1400,7 +1400,7 @@ impl Authority {
         adapter: &crate::agents::Adapter,
         office: &str,
         asks: Requests,
-        cold_command: impl FnOnce(AdapterKind, &[String], &str, &Value) -> Result<(), String>,
+        cold_command: impl FnOnce(ColdCommand, &[String], &str, &Value) -> Result<(), String>,
     ) -> Result<Outcome, String> {
         let site = binding::hypothesis(office, asks);
         let bounded = |cause: String| launch::bounded_line(&cause);
@@ -1834,7 +1834,7 @@ const ADAPTER_WORKDIR: &str = "/";
 fn final_validation(
     adapter: &crate::agents::Adapter,
     outcome: &Outcome,
-    cold_command: impl FnOnce(AdapterKind, &[String], &str, &Value) -> Result<(), String>,
+    cold_command: impl FnOnce(ColdCommand, &[String], &str, &Value) -> Result<(), String>,
 ) -> Result<(), String> {
     use launch::{
         AllowIntent, Application, Expected, HandsIntent, LocalExpectation, Origin, SandboxIntent,
@@ -1846,19 +1846,13 @@ fn final_validation(
     }
     let kind = match AdapterKind::parse(harness) {
         Some(AdapterKind::Exec) => return Ok(()),
-        Some(
-            kind @ (AdapterKind::Claude
-            | AdapterKind::Lanetally
-            | AdapterKind::Codex
-            | AdapterKind::Dsh),
-        ) => kind,
-        Some(AdapterKind::Qoder | AdapterKind::Agy) | None => {
-            return Err(format!(
+        parsed => parsed.and_then(ColdCommand::of).ok_or_else(|| {
+            format!(
                 "no adapter-level cold command of harness '{harness}' is checked here, because \
                  no built-in driver of that name is launched, so its plan is not reported as \
                  admitted (design D8)"
-            ))
-        }
+            )
+        })?,
     };
     let segments = vec![Segment::new(Origin::Template, &adapter.driver)];
     let mut spawn = crate::engine::SiteSpawn {

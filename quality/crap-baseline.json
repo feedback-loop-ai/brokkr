@@ -4787,7 +4787,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "AdapterKind::driver_name",
       "line": 115,
       "cyclomatic": 6.0,
@@ -4795,7 +4795,7 @@
       "crap": 6.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "AdapterKind::parse",
       "line": 83,
       "cyclomatic": 7.0,
@@ -4803,7 +4803,7 @@
       "crap": 7.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "AdapterKind::supports",
       "line": 108,
       "cyclomatic": 3.0,
@@ -4811,7 +4811,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "CodexThreadEcho::echo",
       "line": 1739,
       "cyclomatic": 7.0,
@@ -4819,7 +4819,7 @@
       "crap": 7.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "CodexThreadEcho::locate",
       "line": 1698,
       "cyclomatic": 2.0,
@@ -4827,7 +4827,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "CodexThreadEcho::resolve",
       "line": 1717,
       "cyclomatic": 2.0,
@@ -4835,7 +4835,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "DshLaunch::plan",
       "line": 4378,
       "cyclomatic": 2.0,
@@ -4843,7 +4843,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "DshRootWatch::confirming",
       "line": 5365,
       "cyclomatic": 1.0,
@@ -4851,7 +4851,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "DshRootWatch::disposition",
       "line": 5389,
       "cyclomatic": 6.0,
@@ -4859,7 +4859,7 @@
       "crap": 6.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "DshRootWatch::may_fold",
       "line": 5375,
       "cyclomatic": 2.0,
@@ -4867,7 +4867,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "DshRootWatch::named",
       "line": 5421,
       "cyclomatic": 3.0,
@@ -4875,7 +4875,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "DshRootWatch::new",
       "line": 5330,
       "cyclomatic": 3.0,
@@ -4883,7 +4883,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "DshRootWatch::record_locator",
       "line": 5405,
       "cyclomatic": 1.0,
@@ -4891,7 +4891,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "DshRootWatch::refuse",
       "line": 5384,
       "cyclomatic": 1.0,
@@ -4899,7 +4899,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "DshRootWatch::settle",
       "line": 5465,
       "cyclomatic": 7.0,
@@ -4907,7 +4907,7 @@
       "crap": 7.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "DshRootWatch::unread",
       "line": 5451,
       "cyclomatic": 5.0,
@@ -4915,7 +4915,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "DshSeatOverlay::path",
       "line": 6195,
       "cyclomatic": 1.0,
@@ -4923,7 +4923,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "DshServing::served",
       "line": 4814,
       "cyclomatic": 1.0,
@@ -4931,7 +4931,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "HandsNotice::discovery_tool",
       "line": 192,
       "cyclomatic": 1.0,
@@ -4939,7 +4939,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "HandsNotice::parse",
       "line": 158,
       "cyclomatic": 4.0,
@@ -4947,7 +4947,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "HandsNotice::to_value",
       "line": 197,
       "cyclomatic": 1.0,
@@ -4955,7 +4955,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "HandsNotice::workspace_tool",
       "line": 188,
       "cyclomatic": 1.0,
@@ -4963,7 +4963,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "LaunchHold::address",
       "line": 968,
       "cyclomatic": 1.0,
@@ -4971,7 +4971,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "LaunchHold::confirm",
       "line": 1002,
       "cyclomatic": 8.0,
@@ -4979,7 +4979,7 @@
       "crap": 8.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "LaunchHold::finish",
       "line": 1045,
       "cyclomatic": 2.0,
@@ -4987,7 +4987,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "LaunchHold::new",
       "line": 944,
       "cyclomatic": 1.0,
@@ -4995,7 +4995,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "LaunchHold::observe",
       "line": 982,
       "cyclomatic": 6.0,
@@ -5003,7 +5003,7 @@
       "crap": 6.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "LaunchHold::publish",
       "line": 1059,
       "cyclomatic": 9.0,
@@ -5011,7 +5011,7 @@
       "crap": 9.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "LaunchHold::terminal",
       "line": 1113,
       "cyclomatic": 5.0,
@@ -5019,7 +5019,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "LaunchHold::unconfirmed_rejoin",
       "line": 1106,
       "cyclomatic": 2.0,
@@ -5027,7 +5027,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "LaunchPlan::cold",
       "line": 855,
       "cyclomatic": 1.0,
@@ -5035,7 +5035,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "LaunchTerminal::is_unsettled",
       "line": 913,
       "cyclomatic": 1.0,
@@ -5043,7 +5043,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "RootSession::value",
       "line": 776,
       "cyclomatic": 2.0,
@@ -5051,7 +5051,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "ServingShape::of",
       "line": 3385,
       "cyclomatic": 5.0,
@@ -5059,7 +5059,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "add_usage",
       "line": 1976,
       "cyclomatic": 1.0,
@@ -5067,7 +5067,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "applicable_notice",
       "line": 229,
       "cyclomatic": 1.0,
@@ -5075,7 +5075,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "applied_harness_effort",
       "line": 2030,
       "cyclomatic": 4.0,
@@ -5083,7 +5083,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "attached",
       "line": 2593,
       "cyclomatic": 2.0,
@@ -5091,7 +5091,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "begins_work",
       "line": 6557,
       "cyclomatic": 1.0,
@@ -5099,7 +5099,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "bind_environment",
       "line": 695,
       "cyclomatic": 4.0,
@@ -5107,7 +5107,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "bounded_wire_line",
       "line": 1351,
       "cyclomatic": 1.0,
@@ -5115,7 +5115,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "claude_cold",
       "line": 3607,
       "cyclomatic": 1.0,
@@ -5123,7 +5123,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "claude_command",
       "line": 3412,
       "cyclomatic": 1.0,
@@ -5131,7 +5131,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "claude_launch",
       "line": 3669,
       "cyclomatic": 13.0,
@@ -5139,7 +5139,7 @@
       "crap": 13.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "claude_refusal",
       "line": 1419,
       "cyclomatic": 7.0,
@@ -5147,7 +5147,7 @@
       "crap": 7.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "claude_restriction_conflict",
       "line": 3549,
       "cyclomatic": 14.0,
@@ -5155,7 +5155,7 @@
       "crap": 14.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "claude_restriction_control",
       "line": 3515,
       "cyclomatic": 10.0,
@@ -5163,7 +5163,7 @@
       "crap": 10.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "claude_selector_conflict",
       "line": 3476,
       "cyclomatic": 2.0,
@@ -5171,7 +5171,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "claude_serving",
       "line": 3622,
       "cyclomatic": 2.0,
@@ -5179,7 +5179,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "claude_shape",
       "line": 2533,
       "cyclomatic": 2.0,
@@ -5187,7 +5187,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "claude_usage",
       "line": 642,
       "cyclomatic": 4.0,
@@ -5195,7 +5195,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "codex_cold",
       "line": 2659,
       "cyclomatic": 2.0,
@@ -5203,7 +5203,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "codex_command",
       "line": 3401,
       "cyclomatic": 1.0,
@@ -5211,7 +5211,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "codex_effort_config",
       "line": 2549,
       "cyclomatic": 1.0,
@@ -5219,7 +5219,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "codex_launch",
       "line": 2870,
       "cyclomatic": 1.0,
@@ -5227,7 +5227,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "codex_launch_and_cold",
       "line": 2923,
       "cyclomatic": 7.0,
@@ -5235,7 +5235,7 @@
       "crap": 7.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "codex_plan",
       "line": 3081,
       "cyclomatic": 6.0,
@@ -5243,7 +5243,7 @@
       "crap": 6.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "codex_refusal",
       "line": 1474,
       "cyclomatic": 4.0,
@@ -5251,7 +5251,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "codex_rejoin",
       "line": 3148,
       "cyclomatic": 4.0,
@@ -5259,7 +5259,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "codex_resume_blocker",
       "line": 2774,
       "cyclomatic": 8.0,
@@ -5267,7 +5267,7 @@
       "crap": 8.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "codex_selector_conflict",
       "line": 2829,
       "cyclomatic": 2.0,
@@ -5275,7 +5275,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "composed_launch",
       "line": 2890,
       "cyclomatic": 6.0,
@@ -5283,7 +5283,7 @@
       "crap": 6.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "delivered_result",
       "line": 1306,
       "cyclomatic": 1.0,
@@ -5291,7 +5291,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "discovery_paragraph",
       "line": 238,
       "cyclomatic": 1.0,
@@ -5299,7 +5299,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "drain_dsh_transcript",
       "line": 2340,
       "cyclomatic": 3.0,
@@ -5307,7 +5307,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "drain_stderr",
       "line": 710,
       "cyclomatic": 1.0,
@@ -5315,7 +5315,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_argv",
       "line": 4460,
       "cyclomatic": 10.0,
@@ -5323,7 +5323,7 @@
       "crap": 10.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_bwrap",
       "line": 6293,
       "cyclomatic": 1.0,
@@ -5331,7 +5331,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_bwrap",
       "line": 6298,
       "cyclomatic": 1.0,
@@ -5339,7 +5339,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_bwrap_on",
       "line": 6280,
       "cyclomatic": 3.0,
@@ -5347,7 +5347,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_census_within",
       "line": 5587,
       "cyclomatic": 1.0,
@@ -5355,7 +5355,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_cold_command",
       "line": 4847,
       "cyclomatic": 2.0,
@@ -5363,7 +5363,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_command",
       "line": 4687,
       "cyclomatic": 4.0,
@@ -5371,7 +5371,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_control_conflict",
       "line": 3966,
       "cyclomatic": 8.0,
@@ -5379,7 +5379,7 @@
       "crap": 8.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_depth_zero_sessions",
       "line": 4184,
       "cyclomatic": 1.0,
@@ -5387,7 +5387,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_depth_zero_sessions_reading",
       "line": 4114,
       "cyclomatic": 22.0,
@@ -5395,7 +5395,7 @@
       "crap": 22.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_echoed_effort",
       "line": 2040,
       "cyclomatic": 1.0,
@@ -5403,7 +5403,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_effort_settings_in",
       "line": 6460,
       "cyclomatic": 4.0,
@@ -5411,7 +5411,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_failure_before_promotion",
       "line": 5642,
       "cyclomatic": 3.0,
@@ -5419,7 +5419,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_git_runner_scope",
       "line": 6212,
       "cyclomatic": 5.0,
@@ -5427,7 +5427,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_input_boundaries",
       "line": 5960,
       "cyclomatic": 7.0,
@@ -5435,7 +5435,7 @@
       "crap": 7.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_launch",
       "line": 4418,
       "cyclomatic": 1.0,
@@ -5443,7 +5443,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_launch_resolving",
       "line": 4433,
       "cyclomatic": 1.0,
@@ -5451,7 +5451,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_launch_with",
       "line": 4528,
       "cyclomatic": 29.0,
@@ -5459,7 +5459,7 @@
       "crap": 29.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_model_overlay_in",
       "line": 6063,
       "cyclomatic": 4.0,
@@ -5467,7 +5467,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_model_row",
       "line": 6078,
       "cyclomatic": 2.0,
@@ -5475,7 +5475,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_only_header",
       "line": 5571,
       "cyclomatic": 3.0,
@@ -5483,7 +5483,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_placed",
       "line": 6033,
       "cyclomatic": 2.0,
@@ -5491,7 +5491,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_read_offered_store",
       "line": 5537,
       "cyclomatic": 6.0,
@@ -5499,7 +5499,7 @@
       "crap": 6.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_runner_program",
       "line": 6329,
       "cyclomatic": 2.0,
@@ -5507,7 +5507,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_runner_program_from",
       "line": 6313,
       "cyclomatic": 4.0,
@@ -5515,7 +5515,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_sandbox_row_for",
       "line": 6250,
       "cyclomatic": 6.0,
@@ -5523,7 +5523,7 @@
       "crap": 6.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_seat_overlay_in",
       "line": 6387,
       "cyclomatic": 15.0,
@@ -5531,7 +5531,7 @@
       "crap": 15.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_seat_overlay_with",
       "line": 6339,
       "cyclomatic": 1.0,
@@ -5539,7 +5539,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_served",
       "line": 4783,
       "cyclomatic": 1.0,
@@ -5547,7 +5547,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_session_file",
       "line": 4056,
       "cyclomatic": 1.0,
@@ -5555,7 +5555,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_session_file_reading",
       "line": 4082,
       "cyclomatic": 5.0,
@@ -5563,7 +5563,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_session_file_with",
       "line": 4071,
       "cyclomatic": 1.0,
@@ -5571,7 +5571,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_session_last_seq",
       "line": 4203,
       "cyclomatic": 1.0,
@@ -5579,7 +5579,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_session_last_seq_with",
       "line": 4209,
       "cyclomatic": 12.0,
@@ -5587,7 +5587,7 @@
       "crap": 12.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_settings_row",
       "line": 6495,
       "cyclomatic": 3.0,
@@ -5595,7 +5595,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_staging_calls",
       "line": 6366,
       "cyclomatic": 1.0,
@@ -5603,7 +5603,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_storage_context",
       "line": 6107,
       "cyclomatic": 1.0,
@@ -5611,7 +5611,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_stored_session",
       "line": 4005,
       "cyclomatic": 1.0,
@@ -5619,7 +5619,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_stored_session_with",
       "line": 4011,
       "cyclomatic": 9.0,
@@ -5627,7 +5627,7 @@
       "crap": 9.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_transcript_root_in",
       "line": 6121,
       "cyclomatic": 1.0,
@@ -5635,7 +5635,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "dsh_transcript_row",
       "line": 6143,
       "cyclomatic": 3.0,
@@ -5643,7 +5643,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "effort_in_json",
       "line": 568,
       "cyclomatic": 1.0,
@@ -5651,7 +5651,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "effort_in_thread",
       "line": 611,
       "cyclomatic": 1.0,
@@ -5659,7 +5659,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "effort_split",
       "line": 2601,
       "cyclomatic": 1.0,
@@ -5667,7 +5667,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "effort_split_as",
       "line": 2608,
       "cyclomatic": 10.0,
@@ -5675,7 +5675,7 @@
       "crap": 10.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "effort_token",
       "line": 538,
       "cyclomatic": 5.0,
@@ -5683,7 +5683,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "find_codex_thread",
       "line": 1805,
       "cyclomatic": 6.0,
@@ -5691,7 +5691,7 @@
       "crap": 6.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "find_dsh_transcript",
       "line": 2266,
       "cyclomatic": 6.0,
@@ -5699,7 +5699,7 @@
       "crap": 6.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "finish_dsh",
       "line": 5602,
       "cyclomatic": 1.0,
@@ -5707,7 +5707,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "fold_codex_event",
       "line": 1840,
       "cyclomatic": 19.0,
@@ -5715,7 +5715,7 @@
       "crap": 19.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "fold_dsh_event",
       "line": 2091,
       "cyclomatic": 14.0,
@@ -5723,7 +5723,7 @@
       "crap": 14.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "fold_dsh_stream_event",
       "line": 5167,
       "cyclomatic": 3.0,
@@ -5731,7 +5731,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "fold_stream_event",
       "line": 1507,
       "cyclomatic": 24.0,
@@ -5739,7 +5739,7 @@
       "crap": 24.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "hands_paragraph",
       "line": 265,
       "cyclomatic": 6.0,
@@ -5747,7 +5747,7 @@
       "crap": 6.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "inline_codex_final",
       "line": 3003,
       "cyclomatic": 10.0,
@@ -5755,7 +5755,7 @@
       "crap": 10.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "invoke_codex",
       "line": 3788,
       "cyclomatic": 13.0,
@@ -5763,7 +5763,7 @@
       "crap": 13.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "invoke_dsh",
       "line": 3906,
       "cyclomatic": 3.0,
@@ -5771,7 +5771,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "invoke_dsh_launch",
       "line": 4878,
       "cyclomatic": 1.0,
@@ -5779,7 +5779,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "invoke_dsh_launch_observed",
       "line": 4896,
       "cyclomatic": 12.0,
@@ -5787,7 +5787,7 @@
       "crap": 12.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "invoke_dsh_shipped",
       "line": 5033,
       "cyclomatic": 3.0,
@@ -5795,7 +5795,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "invoke_dsh_stream_json",
       "line": 5070,
       "cyclomatic": 9.0,
@@ -5803,7 +5803,7 @@
       "crap": 9.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "invoke_stream_json",
       "line": 2440,
       "cyclomatic": 8.0,
@@ -5811,7 +5811,7 @@
       "crap": 8.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "invoke_with_stager",
       "line": 5686,
       "cyclomatic": 21.0,
@@ -5819,7 +5819,7 @@
       "crap": 21.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "io_context",
       "line": 665,
       "cyclomatic": 3.0,
@@ -5827,7 +5827,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "lanetally_command",
       "line": 3424,
       "cyclomatic": 1.0,
@@ -5835,7 +5835,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "last_message_door",
       "line": 303,
       "cyclomatic": 1.0,
@@ -5843,7 +5843,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "masked_text",
       "line": 720,
       "cyclomatic": 1.0,
@@ -5851,7 +5851,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "model_in_header",
       "line": 624,
       "cyclomatic": 1.0,
@@ -5859,7 +5859,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "model_in_json",
       "line": 512,
       "cyclomatic": 1.0,
@@ -5867,7 +5867,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "model_in_thread",
       "line": 604,
       "cyclomatic": 1.0,
@@ -5875,7 +5875,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "model_token",
       "line": 496,
       "cyclomatic": 4.0,
@@ -5883,7 +5883,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "names_codex_thread",
       "line": 1794,
       "cyclomatic": 1.0,
@@ -5891,7 +5891,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "names_the_seats_own_session",
       "line": 2291,
       "cyclomatic": 3.0,
@@ -5899,7 +5899,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "names_thread_settings",
       "line": 600,
       "cyclomatic": 2.0,
@@ -5907,7 +5907,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "observed_version",
       "line": 1221,
       "cyclomatic": 5.0,
@@ -5915,7 +5915,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "originating_harness_version",
       "line": 1317,
       "cyclomatic": 1.0,
@@ -5923,7 +5923,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "originating_wrapper_digest",
       "line": 1326,
       "cyclomatic": 1.0,
@@ -5931,7 +5931,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "owned_dsh_root",
       "line": 4732,
       "cyclomatic": 12.0,
@@ -5939,7 +5939,7 @@
       "crap": 12.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "parse_dsh_model",
       "line": 5870,
       "cyclomatic": 5.0,
@@ -5947,7 +5947,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "picked",
       "line": 2649,
       "cyclomatic": 1.0,
@@ -5955,7 +5955,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "placed",
       "line": 2585,
       "cyclomatic": 1.0,
@@ -5963,7 +5963,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "plain_claude_session",
       "line": 3636,
       "cyclomatic": 4.0,
@@ -5971,7 +5971,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "plain_dsh_session_id",
       "line": 3985,
       "cyclomatic": 1.0,
@@ -5979,7 +5979,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "plain_thread_id",
       "line": 2844,
       "cyclomatic": 4.0,
@@ -5987,7 +5987,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "planned_dsh_locator",
       "line": 4282,
       "cyclomatic": 4.0,
@@ -5995,7 +5995,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "poll_until_exit",
       "line": 2386,
       "cyclomatic": 4.0,
@@ -6003,7 +6003,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "positive_cost",
       "line": 635,
       "cyclomatic": 1.0,
@@ -6011,7 +6011,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "positive_count",
       "line": 631,
       "cyclomatic": 1.0,
@@ -6019,7 +6019,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "qualify",
       "line": 1274,
       "cyclomatic": 4.0,
@@ -6027,7 +6027,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "read_charter",
       "line": 330,
       "cyclomatic": 4.0,
@@ -6035,7 +6035,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "read_session_dir",
       "line": 4065,
       "cyclomatic": 2.0,
@@ -6043,7 +6043,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "recordable_digest",
       "line": 1336,
       "cyclomatic": 2.0,
@@ -6051,7 +6051,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "recordable_session_id",
       "line": 798,
       "cyclomatic": 3.0,
@@ -6059,7 +6059,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "recordable_version",
       "line": 809,
       "cyclomatic": 3.0,
@@ -6067,7 +6067,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "redact_dsh_reasoning",
       "line": 5662,
       "cyclomatic": 6.0,
@@ -6075,7 +6075,7 @@
       "crap": 6.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "refusal_reason",
       "line": 1381,
       "cyclomatic": 5.0,
@@ -6083,7 +6083,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "render_prompt",
       "line": 352,
       "cyclomatic": 10.0,
@@ -6091,7 +6091,7 @@
       "crap": 10.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "reset_dsh_staging_calls",
       "line": 6371,
       "cyclomatic": 1.0,
@@ -6099,7 +6099,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "resolve_dsh_root",
       "line": 4292,
       "cyclomatic": 12.0,
@@ -6107,7 +6107,7 @@
       "crap": 12.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "resolve_exec_part",
       "line": 6524,
       "cyclomatic": 2.0,
@@ -6115,7 +6115,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "resume_gate",
       "line": 1147,
       "cyclomatic": 7.0,
@@ -6123,7 +6123,7 @@
       "crap": 7.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "run_cli",
       "line": 724,
       "cyclomatic": 7.0,
@@ -6131,7 +6131,7 @@
       "crap": 7.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "run_seat",
       "line": 6590,
       "cyclomatic": 1.0,
@@ -6139,7 +6139,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "run_seat_with",
       "line": 6629,
       "cyclomatic": 36.0,
@@ -6147,7 +6147,7 @@
       "crap": 36.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "sandbox_split",
       "line": 2693,
       "cyclomatic": 8.0,
@@ -6155,7 +6155,7 @@
       "crap": 8.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "serve",
       "line": 7260,
       "cyclomatic": 1.0,
@@ -6163,7 +6163,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "serve_io",
       "line": 7145,
       "cyclomatic": 26.0,
@@ -6171,7 +6171,7 @@
       "crap": 26.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "served",
       "line": 3246,
       "cyclomatic": 9.0,
@@ -6179,7 +6179,7 @@
       "crap": 9.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "serving_command",
       "line": 3327,
       "cyclomatic": 11.0,
@@ -6187,7 +6187,7 @@
       "crap": 11.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "spawn_dsh",
       "line": 4996,
       "cyclomatic": 5.0,
@@ -6195,7 +6195,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "split_codex_sandbox",
       "line": 2683,
       "cyclomatic": 1.0,
@@ -6203,7 +6203,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "split_dsh_model",
       "line": 5903,
       "cyclomatic": 9.0,
@@ -6211,7 +6211,7 @@
       "crap": 9.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "split_dsh_patch",
       "line": 5988,
       "cyclomatic": 9.0,
@@ -6219,7 +6219,7 @@
       "crap": 9.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "split_effort",
       "line": 2565,
       "cyclomatic": 1.0,
@@ -6227,7 +6227,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "split_effort_as",
       "line": 2570,
       "cyclomatic": 1.0,
@@ -6235,7 +6235,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "stage_prompt",
       "line": 2417,
       "cyclomatic": 1.0,
@@ -6243,7 +6243,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "stage_prompt_with",
       "line": 2400,
       "cyclomatic": 3.0,
@@ -6251,7 +6251,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "stderr_tail_start",
       "line": 6542,
       "cyclomatic": 2.0,
@@ -6259,7 +6259,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "tool_identifier",
       "line": 207,
       "cyclomatic": 6.0,
@@ -6267,7 +6267,7 @@
       "crap": 6.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "transcript_locator",
       "line": 6569,
       "cyclomatic": 4.0,
@@ -6275,7 +6275,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters.rs",
+      "file": "./crates/brokkr-drivers/src/adapters.rs",
       "function": "write_prompt",
       "line": 680,
       "cyclomatic": 1.0,
@@ -6283,7 +6283,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "Admitted::read",
       "line": 1795,
       "cyclomatic": 3.0,
@@ -6291,7 +6291,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "Block::members",
       "line": 1045,
       "cyclomatic": 3.0,
@@ -6299,7 +6299,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "DshComposite::canonical",
       "line": 2102,
       "cyclomatic": 1.0,
@@ -6307,7 +6307,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "DshComposite::plugin",
       "line": 2108,
       "cyclomatic": 1.0,
@@ -6315,7 +6315,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "DshComposite::synthetic",
       "line": 2118,
       "cyclomatic": 1.0,
@@ -6323,7 +6323,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "DshInvocation::command",
       "line": 2277,
       "cyclomatic": 1.0,
@@ -6331,7 +6331,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "DshInvocation::of",
       "line": 2267,
       "cyclomatic": 1.0,
@@ -6339,7 +6339,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "DshPrepared::admit",
       "line": 1836,
       "cyclomatic": 4.0,
@@ -6347,7 +6347,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "DshPrepared::invocation",
       "line": 1856,
       "cyclomatic": 1.0,
@@ -6355,7 +6355,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "DshPrepared::seams",
       "line": 1860,
       "cyclomatic": 1.0,
@@ -6363,7 +6363,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "DshSeams::admitted",
       "line": 1993,
       "cyclomatic": 3.0,
@@ -6371,7 +6371,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "DshSeams::located",
       "line": 1962,
       "cyclomatic": 3.0,
@@ -6379,7 +6379,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "DshSeams::located_from",
       "line": 2010,
       "cyclomatic": 3.0,
@@ -6387,7 +6387,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "DshSeams::resolve",
       "line": 1910,
       "cyclomatic": 1.0,
@@ -6395,7 +6395,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "DshSeams::resolve_declared",
       "line": 1917,
       "cyclomatic": 1.0,
@@ -6403,7 +6403,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "DshSeams::resolve_with",
       "line": 2047,
       "cyclomatic": 2.0,
@@ -6411,7 +6411,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "DshSeams::resolved",
       "line": 1931,
       "cyclomatic": 3.0,
@@ -6419,7 +6419,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "DshSeams::selected",
       "line": 1956,
       "cyclomatic": 1.0,
@@ -6427,7 +6427,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "DshSeams::selected_from",
       "line": 1980,
       "cyclomatic": 1.0,
@@ -6435,7 +6435,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "DshUnprepared::cause",
       "line": 1882,
       "cyclomatic": 2.0,
@@ -6443,7 +6443,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "IgnoredBody::admit",
       "line": 1103,
       "cyclomatic": 9.0,
@@ -6451,7 +6451,7 @@
       "crap": 9.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "IgnoredBody::new",
       "line": 1095,
       "cyclomatic": 1.0,
@@ -6459,7 +6459,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "Scalar::text",
       "line": 595,
       "cyclomatic": 2.0,
@@ -6467,7 +6467,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "Search::capture",
       "line": 3012,
       "cyclomatic": 4.0,
@@ -6475,7 +6475,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "Search::find",
       "line": 3056,
       "cyclomatic": 8.0,
@@ -6483,7 +6483,7 @@
       "crap": 8.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "Search::for_env",
       "line": 3032,
       "cyclomatic": 1.0,
@@ -6491,7 +6491,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "Search::refuse_working_directory",
       "line": 3165,
       "cyclomatic": 2.0,
@@ -6499,7 +6499,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "admit_program_name",
       "line": 2428,
       "cyclomatic": 4.0,
@@ -6507,7 +6507,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "apple_walk",
       "line": 2675,
       "cyclomatic": 10.0,
@@ -6515,7 +6515,7 @@
       "crap": 10.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "canonical_composite",
       "line": 1685,
       "cyclomatic": 4.0,
@@ -6523,7 +6523,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "canonicalize",
       "line": 2148,
       "cyclomatic": 1.0,
@@ -6531,7 +6531,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "classify_in",
       "line": 3336,
       "cyclomatic": 13.0,
@@ -6539,7 +6539,7 @@
       "crap": 13.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "component_digest",
       "line": 263,
       "cyclomatic": 2.0,
@@ -6547,7 +6547,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "default_search_of",
       "line": 3239,
       "cyclomatic": 6.0,
@@ -6555,7 +6555,7 @@
       "crap": 6.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "default_search_path",
       "line": 3265,
       "cyclomatic": 1.0,
@@ -6563,7 +6563,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "default_search_path_for",
       "line": 3276,
       "cyclomatic": 4.0,
@@ -6571,7 +6571,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "default_search_path_from",
       "line": 3309,
       "cyclomatic": 4.0,
@@ -6579,7 +6579,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "dsh_composite",
       "line": 4620,
       "cyclomatic": 1.0,
@@ -6587,7 +6587,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "dsh_composite_admitted",
       "line": 4505,
       "cyclomatic": 16.0,
@@ -6595,7 +6595,7 @@
       "crap": 16.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "dsh_composite_observing",
       "line": 4646,
       "cyclomatic": 2.0,
@@ -6603,7 +6603,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "dsh_composite_prepared",
       "line": 4628,
       "cyclomatic": 1.0,
@@ -6611,7 +6611,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "dsh_composite_reading",
       "line": 4489,
       "cyclomatic": 2.0,
@@ -6619,7 +6619,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "dsh_composite_resolving",
       "line": 4636,
       "cyclomatic": 2.0,
@@ -6627,7 +6627,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "dsh_composite_with",
       "line": 4465,
       "cyclomatic": 1.0,
@@ -6635,7 +6635,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "effective_exec_access",
       "line": 2208,
       "cyclomatic": 1.0,
@@ -6643,7 +6643,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "env_dispatch",
       "line": 3826,
       "cyclomatic": 5.0,
@@ -6651,7 +6651,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "env_program",
       "line": 3737,
       "cyclomatic": 14.0,
@@ -6659,7 +6659,7 @@
       "crap": 14.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "errno_of",
       "line": 2834,
       "cyclomatic": 1.0,
@@ -6667,7 +6667,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "first_line",
       "line": 2182,
       "cyclomatic": 1.0,
@@ -6675,7 +6675,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "flow_scalar",
       "line": 730,
       "cyclomatic": 5.0,
@@ -6683,7 +6683,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "glibc_walk",
       "line": 2530,
       "cyclomatic": 10.0,
@@ -6691,7 +6691,7 @@
       "crap": 10.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "global_folders",
       "line": 4283,
       "cyclomatic": 1.0,
@@ -6699,7 +6699,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "global_folders_in",
       "line": 4293,
       "cyclomatic": 4.0,
@@ -6707,7 +6707,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "home_patch",
       "line": 4447,
       "cyclomatic": 4.0,
@@ -6715,7 +6715,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "implicit_key_lookahead",
       "line": 948,
       "cyclomatic": 3.0,
@@ -6723,7 +6723,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "is_env",
       "line": 3599,
       "cyclomatic": 7.0,
@@ -6731,7 +6731,7 @@
       "crap": 7.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "is_explicit_path",
       "line": 2936,
       "cyclomatic": 1.0,
@@ -6739,7 +6739,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "loading_obstruction",
       "line": 3448,
       "cyclomatic": 16.0,
@@ -6747,7 +6747,7 @@
       "crap": 16.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "looks_numeric",
       "line": 658,
       "cyclomatic": 13.0,
@@ -6755,7 +6755,7 @@
       "crap": 13.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "lookup_failure",
       "line": 2858,
       "cyclomatic": 8.0,
@@ -6763,7 +6763,7 @@
       "crap": 8.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "lookup_in",
       "line": 3982,
       "cyclomatic": 5.0,
@@ -6771,7 +6771,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "mapping_key",
       "line": 756,
       "cyclomatic": 3.0,
@@ -6779,7 +6779,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "musl_walk",
       "line": 2606,
       "cyclomatic": 9.0,
@@ -6787,7 +6787,7 @@
       "crap": 9.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "native_obstruction",
       "line": 3862,
       "cyclomatic": 11.0,
@@ -6795,7 +6795,7 @@
       "crap": 11.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "node_modules_paths",
       "line": 4255,
       "cyclomatic": 3.0,
@@ -6803,7 +6803,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "node_prefix",
       "line": 4271,
       "cyclomatic": 3.0,
@@ -6811,7 +6811,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "npm_dependencies",
       "line": 352,
       "cyclomatic": 12.0,
@@ -6819,7 +6819,7 @@
       "crap": 12.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "npm_name",
       "line": 292,
       "cyclomatic": 15.0,
@@ -6827,7 +6827,7 @@
       "crap": 15.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "open_head",
       "line": 3547,
       "cyclomatic": 3.0,
@@ -6835,7 +6835,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "patch_digest",
       "line": 4433,
       "cyclomatic": 2.0,
@@ -6843,7 +6843,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "plain_flow_punctuation",
       "line": 710,
       "cyclomatic": 2.0,
@@ -6851,7 +6851,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "plain_opens_a_mapping",
       "line": 703,
       "cyclomatic": 2.0,
@@ -6859,7 +6859,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "plugin_file_digests",
       "line": 160,
       "cyclomatic": 4.0,
@@ -6867,7 +6867,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "pnpm_blank",
       "line": 418,
       "cyclomatic": 1.0,
@@ -6875,7 +6875,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "pnpm_dependencies",
       "line": 1346,
       "cyclomatic": 64.0,
@@ -6883,7 +6883,7 @@
       "crap": 64.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "pnpm_flow_map",
       "line": 1230,
       "cyclomatic": 12.0,
@@ -6891,7 +6891,7 @@
       "crap": 12.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "pnpm_ignored",
       "line": 779,
       "cyclomatic": 29.0,
@@ -6899,7 +6899,7 @@
       "crap": 29.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "pnpm_ignored_line",
       "line": 984,
       "cyclomatic": 13.0,
@@ -6907,7 +6907,7 @@
       "crap": 13.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "pnpm_indent",
       "line": 411,
       "cyclomatic": 1.0,
@@ -6915,7 +6915,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "pnpm_package",
       "line": 1300,
       "cyclomatic": 10.0,
@@ -6923,7 +6923,7 @@
       "crap": 10.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "pnpm_scalar",
       "line": 617,
       "cyclomatic": 11.0,
@@ -6931,7 +6931,7 @@
       "crap": 11.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "pnpm_separated",
       "line": 441,
       "cyclomatic": 4.0,
@@ -6939,7 +6939,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "read_dir_entries",
       "line": 143,
       "cyclomatic": 2.0,
@@ -6947,7 +6947,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "read_json",
       "line": 2143,
       "cyclomatic": 2.0,
@@ -6955,7 +6955,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "read_pnpm",
       "line": 469,
       "cyclomatic": 2.0,
@@ -6963,7 +6963,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "read_pnpm_from",
       "line": 485,
       "cyclomatic": 3.0,
@@ -6971,7 +6971,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "read_profile",
       "line": 4215,
       "cyclomatic": 11.0,
@@ -6979,7 +6979,7 @@
       "crap": 11.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "refuse_unspellable",
       "line": 2944,
       "cyclomatic": 3.0,
@@ -6987,7 +6987,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "required_string",
       "line": 2153,
       "cyclomatic": 1.0,
@@ -6995,7 +6995,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "resolve_bundle",
       "line": 4321,
       "cyclomatic": 9.0,
@@ -7003,7 +7003,7 @@
       "crap": 9.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "resolve_core",
       "line": 4066,
       "cyclomatic": 1.0,
@@ -7011,7 +7011,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "resolve_core_reading",
       "line": 4077,
       "cyclomatic": 25.0,
@@ -7019,7 +7019,7 @@
       "crap": 25.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "resolve_executable",
       "line": 3926,
       "cyclomatic": 1.0,
@@ -7027,7 +7027,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "resolve_executable_in",
       "line": 3971,
       "cyclomatic": 1.0,
@@ -7035,7 +7035,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "same_bytes",
       "line": 3639,
       "cyclomatic": 5.0,
@@ -7043,7 +7043,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "scalar",
       "line": 130,
       "cyclomatic": 3.0,
@@ -7051,7 +7051,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "scalar_reason",
       "line": 116,
       "cyclomatic": 4.0,
@@ -7059,7 +7059,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "scoped_at",
       "line": 458,
       "cyclomatic": 1.0,
@@ -7067,7 +7067,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "select",
       "line": 3917,
       "cyclomatic": 1.0,
@@ -7075,7 +7075,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "select_as",
       "line": 3957,
       "cyclomatic": 3.0,
@@ -7083,7 +7083,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "select_in",
       "line": 3949,
       "cyclomatic": 1.0,
@@ -7091,7 +7091,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "selected_executable",
       "line": 4016,
       "cyclomatic": 5.0,
@@ -7099,7 +7099,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "sha256_hex",
       "line": 103,
       "cyclomatic": 1.0,
@@ -7107,7 +7107,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "sha256_text",
       "line": 107,
       "cyclomatic": 1.0,
@@ -7115,7 +7115,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "spawn_node_runtime",
       "line": 4389,
       "cyclomatic": 4.0,
@@ -7123,7 +7123,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "spawn_node_runtime_at",
       "line": 4407,
       "cyclomatic": 5.0,
@@ -7131,7 +7131,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "split_flow_entry",
       "line": 913,
       "cyclomatic": 9.0,
@@ -7139,7 +7139,7 @@
       "crap": 9.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "split_flow_fields",
       "line": 1206,
       "cyclomatic": 8.0,
@@ -7147,7 +7147,7 @@
       "crap": 8.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "split_mapping_key",
       "line": 1182,
       "cyclomatic": 6.0,
@@ -7155,7 +7155,7 @@
       "crap": 6.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "step",
       "line": 2757,
       "cyclomatic": 14.0,
@@ -7163,7 +7163,7 @@
       "crap": 14.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "stop_cause",
       "line": 2916,
       "cyclomatic": 3.0,
@@ -7171,7 +7171,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "typed_plain_scalar",
       "line": 646,
       "cyclomatic": 4.0,
@@ -7179,7 +7179,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "valid_component",
       "line": 274,
       "cyclomatic": 8.0,
@@ -7187,7 +7187,7 @@
       "crap": 8.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "walk",
       "line": 179,
       "cyclomatic": 18.0,
@@ -7195,7 +7195,7 @@
       "crap": 18.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "walk_search",
       "line": 2723,
       "cyclomatic": 5.0,
@@ -7203,7 +7203,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite.rs",
       "function": "yaml_printable",
       "line": 401,
       "cyclomatic": 1.0,
@@ -7211,7 +7211,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite/image.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite/image.rs",
       "function": "Bytes::u16_le",
       "line": 124,
       "cyclomatic": 2.0,
@@ -7219,7 +7219,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite/image.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite/image.rs",
       "function": "Bytes::u32_be",
       "line": 142,
       "cyclomatic": 2.0,
@@ -7227,7 +7227,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite/image.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite/image.rs",
       "function": "Bytes::u32_le",
       "line": 130,
       "cyclomatic": 2.0,
@@ -7235,7 +7235,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite/image.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite/image.rs",
       "function": "Bytes::u64_le",
       "line": 136,
       "cyclomatic": 2.0,
@@ -7243,7 +7243,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite/image.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite/image.rs",
       "function": "Kind::fmt",
       "line": 32,
       "cyclomatic": 3.0,
@@ -7251,7 +7251,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite/image.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite/image.rs",
       "function": "Native::is_loader_for",
       "line": 56,
       "cyclomatic": 2.0,
@@ -7259,7 +7259,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite/image.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite/image.rs",
       "function": "elf",
       "line": 198,
       "cyclomatic": 31.0,
@@ -7267,7 +7267,7 @@
       "crap": 31.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite/image.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite/image.rs",
       "function": "inspect",
       "line": 175,
       "cyclomatic": 9.0,
@@ -7275,7 +7275,7 @@
       "crap": 9.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite/image.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite/image.rs",
       "function": "macho_fat",
       "line": 337,
       "cyclomatic": 11.0,
@@ -7283,7 +7283,7 @@
       "crap": 11.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite/image.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite/image.rs",
       "function": "macho_thin",
       "line": 383,
       "cyclomatic": 19.0,
@@ -7291,7 +7291,7 @@
       "crap": 19.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite/image.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite/image.rs",
       "function": "read_range",
       "line": 152,
       "cyclomatic": 3.0,
@@ -7299,7 +7299,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/composite/image.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/composite/image.rs",
       "function": "tests_cputype",
       "line": 471,
       "cyclomatic": 1.0,
@@ -7307,7 +7307,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "check_key",
       "line": 435,
       "cyclomatic": 4.0,
@@ -7315,7 +7315,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "check_scalar",
       "line": 453,
       "cyclomatic": 5.0,
@@ -7323,7 +7323,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "claim",
       "line": 59,
       "cyclomatic": 1.0,
@@ -7331,7 +7331,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "claim_with",
       "line": 82,
       "cyclomatic": 20.0,
@@ -7339,7 +7339,7 @@
       "crap": 20.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "count",
       "line": 537,
       "cyclomatic": 1.0,
@@ -7347,7 +7347,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "endpoint",
       "line": 558,
       "cyclomatic": 15.0,
@@ -7355,7 +7355,7 @@
       "crap": 15.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "environment_name",
       "line": 543,
       "cyclomatic": 4.0,
@@ -7363,7 +7363,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "expect_only",
       "line": 526,
       "cyclomatic": 3.0,
@@ -7371,7 +7371,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "field",
       "line": 484,
       "cyclomatic": 2.0,
@@ -7379,7 +7379,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "host_label",
       "line": 592,
       "cyclomatic": 4.0,
@@ -7387,7 +7387,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "is_item",
       "line": 431,
       "cyclomatic": 2.0,
@@ -7395,7 +7395,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "lex",
       "line": 274,
       "cyclomatic": 13.0,
@@ -7403,7 +7403,7 @@
       "crap": 13.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "mapping",
       "line": 477,
       "cyclomatic": 3.0,
@@ -7411,7 +7411,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "optional_mapping",
       "line": 514,
       "cyclomatic": 4.0,
@@ -7419,7 +7419,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "optional_scalar",
       "line": 502,
       "cyclomatic": 4.0,
@@ -7427,7 +7427,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "parse",
       "line": 325,
       "cyclomatic": 3.0,
@@ -7435,7 +7435,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "parse_block",
       "line": 336,
       "cyclomatic": 4.0,
@@ -7443,7 +7443,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "parse_mapping",
       "line": 347,
       "cyclomatic": 6.0,
@@ -7451,7 +7451,7 @@
       "crap": 6.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "parse_member",
       "line": 387,
       "cyclomatic": 1.0,
@@ -7459,7 +7459,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "parse_member_text",
       "line": 396,
       "cyclomatic": 10.0,
@@ -7467,7 +7467,7 @@
       "crap": 10.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "parse_sequence",
       "line": 360,
       "cyclomatic": 11.0,
@@ -7475,7 +7475,7 @@
       "crap": 11.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "read_route_file",
       "line": 72,
       "cyclomatic": 1.0,
@@ -7483,7 +7483,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "refusal",
       "line": 172,
       "cyclomatic": 1.0,
@@ -7491,7 +7491,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "scalar_field",
       "line": 495,
       "cyclomatic": 4.0,
@@ -7499,7 +7499,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "segment_char",
       "line": 602,
       "cyclomatic": 2.0,
@@ -7507,7 +7507,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/route_overlay.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/route_overlay.rs",
       "function": "validate",
       "line": 200,
       "cyclomatic": 39.0,
@@ -7515,7 +7515,7 @@
       "crap": 39.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/adapters/start.rs",
+      "file": "./crates/brokkr-drivers/src/adapters/start.rs",
       "function": "start_prompt",
       "line": 12,
       "cyclomatic": 4.0,
@@ -7523,7 +7523,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "Promotion::summary",
       "line": 1020,
       "cyclomatic": 1.0,
@@ -7531,7 +7531,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "RunnerPaths::alternates",
       "line": 180,
       "cyclomatic": 1.0,
@@ -7539,7 +7539,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "RunnerPaths::commondir",
       "line": 176,
       "cyclomatic": 1.0,
@@ -7547,7 +7547,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "RunnerPaths::mask",
       "line": 172,
       "cyclomatic": 1.0,
@@ -7555,7 +7555,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "SeatGitStore::baseline",
       "line": 792,
       "cyclomatic": 1.0,
@@ -7563,7 +7563,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "SeatGitStore::kept",
       "line": 800,
       "cyclomatic": 1.0,
@@ -7571,7 +7571,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "SeatGitStore::reclaim",
       "line": 837,
       "cyclomatic": 12.0,
@@ -7579,7 +7579,7 @@
       "crap": 12.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "SeatGitStore::reference",
       "line": 787,
       "cyclomatic": 1.0,
@@ -7587,7 +7587,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "SeatGitStore::store_path",
       "line": 775,
       "cyclomatic": 1.0,
@@ -7595,7 +7595,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "SeatGitStore::trusted_path",
       "line": 781,
       "cyclomatic": 1.0,
@@ -7603,7 +7603,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "alternates_line",
       "line": 922,
       "cyclomatic": 1.0,
@@ -7611,7 +7611,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "bare_repository",
       "line": 1196,
       "cyclomatic": 1.0,
@@ -7619,7 +7619,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "bind",
       "line": 721,
       "cyclomatic": 1.0,
@@ -7627,7 +7627,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "bwrap_usable",
       "line": 1463,
       "cyclomatic": 1.0,
@@ -7635,7 +7635,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "checked_out_branch",
       "line": 1127,
       "cyclomatic": 2.0,
@@ -7643,7 +7643,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "copy_tree",
       "line": 1240,
       "cyclomatic": 8.0,
@@ -7651,7 +7651,7 @@
       "crap": 8.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "git",
       "line": 1453,
       "cyclomatic": 3.0,
@@ -7659,7 +7659,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "head_branch",
       "line": 1156,
       "cyclomatic": 3.0,
@@ -7667,7 +7667,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "keep_store",
       "line": 964,
       "cyclomatic": 3.0,
@@ -7675,7 +7675,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "oid_or_absent",
       "line": 1032,
       "cyclomatic": 1.0,
@@ -7683,7 +7683,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "other_checkout_on",
       "line": 1174,
       "cyclomatic": 5.0,
@@ -7691,7 +7691,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "over",
       "line": 738,
       "cyclomatic": 1.0,
@@ -7699,7 +7699,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "parse_scope",
       "line": 191,
       "cyclomatic": 19.0,
@@ -7707,7 +7707,7 @@
       "crap": 19.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "profile_flag",
       "line": 294,
       "cyclomatic": 7.0,
@@ -7715,7 +7715,7 @@
       "crap": 7.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "promote",
       "line": 1298,
       "cyclomatic": 9.0,
@@ -7723,7 +7723,7 @@
       "crap": 9.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "promote_seat_commits",
       "line": 1278,
       "cyclomatic": 1.0,
@@ -7731,7 +7731,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "promote_seat_commits_with",
       "line": 1287,
       "cyclomatic": 3.0,
@@ -7739,7 +7739,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "promotion_ref",
       "line": 929,
       "cyclomatic": 1.0,
@@ -7747,7 +7747,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "recorded_worktree",
       "line": 549,
       "cyclomatic": 4.0,
@@ -7755,7 +7755,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "ref_value",
       "line": 1414,
       "cyclomatic": 2.0,
@@ -7763,7 +7763,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "remove",
       "line": 874,
       "cyclomatic": 4.0,
@@ -7771,7 +7771,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "reproducible_ref_backend",
       "line": 1091,
       "cyclomatic": 4.0,
@@ -7779,7 +7779,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "require_usable_bwrap",
       "line": 1474,
       "cyclomatic": 2.0,
@@ -7787,7 +7787,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "resolve",
       "line": 400,
       "cyclomatic": 1.0,
@@ -7795,7 +7795,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "restore_access",
       "line": 897,
       "cyclomatic": 3.0,
@@ -7803,7 +7803,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "run_git",
       "line": 1438,
       "cyclomatic": 2.0,
@@ -7811,7 +7811,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "runner_argv",
       "line": 141,
       "cyclomatic": 10.0,
@@ -7819,7 +7819,7 @@
       "crap": 10.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "same_path",
       "line": 392,
       "cyclomatic": 1.0,
@@ -7827,7 +7827,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "sandbox_row",
       "line": 1492,
       "cyclomatic": 2.0,
@@ -7835,7 +7835,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "scope_refusal",
       "line": 455,
       "cyclomatic": 8.0,
@@ -7843,7 +7843,7 @@
       "crap": 8.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "scoped_git_binds",
       "line": 636,
       "cyclomatic": 4.0,
@@ -7851,7 +7851,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "split_profile",
       "line": 255,
       "cyclomatic": 2.0,
@@ -7859,7 +7859,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "stage_files",
       "line": 1220,
       "cyclomatic": 10.0,
@@ -7867,7 +7867,7 @@
       "crap": 10.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "stage_seat_store",
       "line": 1038,
       "cyclomatic": 1.0,
@@ -7875,7 +7875,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "stage_seat_store_with",
       "line": 1047,
       "cyclomatic": 7.0,
@@ -7883,7 +7883,7 @@
       "crap": 7.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "staged_file_refusal",
       "line": 604,
       "cyclomatic": 8.0,
@@ -7891,7 +7891,7 @@
       "crap": 8.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "staging_failed",
       "line": 1116,
       "cyclomatic": 1.0,
@@ -7899,7 +7899,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "tmpfs",
       "line": 746,
       "cyclomatic": 1.0,
@@ -7907,7 +7907,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "trusted_refusal",
       "line": 573,
       "cyclomatic": 2.0,
@@ -7915,7 +7915,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "within",
       "line": 405,
       "cyclomatic": 1.0,
@@ -7923,7 +7923,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "workspace_writable",
       "line": 384,
       "cyclomatic": 1.0,
@@ -7931,7 +7931,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "writable_binds",
       "line": 352,
       "cyclomatic": 4.0,
@@ -7939,7 +7939,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/dsh_sandbox.rs",
+      "file": "./crates/brokkr-drivers/src/dsh_sandbox.rs",
       "function": "yaml_scalar",
       "line": 1533,
       "cyclomatic": 3.0,
@@ -7947,7 +7947,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/fake.rs",
+      "file": "./crates/brokkr-drivers/src/fake.rs",
       "function": "attempt_file_name",
       "line": 33,
       "cyclomatic": 2.0,
@@ -7955,7 +7955,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/fake.rs",
+      "file": "./crates/brokkr-drivers/src/fake.rs",
       "function": "run_fake_driver",
       "line": 52,
       "cyclomatic": 4.0,
@@ -7963,12 +7963,220 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/fake.rs",
+      "file": "./crates/brokkr-drivers/src/fake.rs",
       "function": "run_fake_session",
       "line": 73,
       "cyclomatic": 30.0,
       "coverage": 100.0,
       "crap": 30.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/oneshot.rs",
+      "function": "run_once",
+      "line": 63,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/oneshot.rs",
+      "function": "run_once_in",
+      "line": 80,
+      "cyclomatic": 8.0,
+      "coverage": 100.0,
+      "crap": 8.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/oneshot.rs",
+      "function": "tail",
+      "line": 52,
+      "cyclomatic": 2.0,
+      "coverage": 100.0,
+      "crap": 2.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/overrides.rs",
+      "function": "Override::fallback",
+      "line": 73,
+      "cyclomatic": 8.0,
+      "coverage": 100.0,
+      "crap": 8.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/overrides.rs",
+      "function": "Override::name",
+      "line": 58,
+      "cyclomatic": 8.0,
+      "coverage": 100.0,
+      "crap": 8.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/overrides.rs",
+      "function": "Override::of_driver",
+      "line": 103,
+      "cyclomatic": 6.0,
+      "coverage": 100.0,
+      "crap": 6.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/overrides.rs",
+      "function": "Override::retired",
+      "line": 87,
+      "cyclomatic": 3.0,
+      "coverage": 100.0,
+      "crap": 3.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/overrides.rs",
+      "function": "read",
+      "line": 119,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/overrides.rs",
+      "function": "read_set",
+      "line": 125,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/overrides.rs",
+      "function": "read_set_with",
+      "line": 139,
+      "cyclomatic": 4.0,
+      "coverage": 100.0,
+      "crap": 4.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/overrides.rs",
+      "function": "read_with",
+      "line": 130,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/transcript.rs",
+      "function": "Kind::label",
+      "line": 26,
+      "cyclomatic": 5.0,
+      "coverage": 100.0,
+      "crap": 5.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/transcript.rs",
+      "function": "Transcript::at",
+      "line": 104,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/transcript.rs",
+      "function": "Transcript::finish",
+      "line": 80,
+      "cyclomatic": 2.0,
+      "coverage": 100.0,
+      "crap": 2.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/transcript.rs",
+      "function": "Transcript::home",
+      "line": 61,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/transcript.rs",
+      "function": "Transcript::locator_under_home",
+      "line": 93,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/transcript.rs",
+      "function": "Transcript::publish",
+      "line": 124,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/transcript.rs",
+      "function": "Transcript::record",
+      "line": 67,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/transcript.rs",
+      "function": "Transcript::resolve",
+      "line": 47,
+      "cyclomatic": 5.0,
+      "coverage": 100.0,
+      "crap": 5.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/transcript.rs",
+      "function": "Transcript::value",
+      "line": 113,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/transcript.rs",
+      "function": "claude_home_from",
+      "line": 147,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/transcript.rs",
+      "function": "codex_home_from",
+      "line": 151,
+      "cyclomatic": 3.0,
+      "coverage": 100.0,
+      "crap": 3.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/transcript.rs",
+      "function": "dsh_home",
+      "line": 160,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/transcript.rs",
+      "function": "dsh_home_from",
+      "line": 165,
+      "cyclomatic": 3.0,
+      "coverage": 100.0,
+      "crap": 3.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/transcript.rs",
+      "function": "dsh_transcript_root_under",
+      "line": 174,
+      "cyclomatic": 4.0,
+      "coverage": 100.0,
+      "crap": 4.0
+    },
+    {
+      "file": "./crates/brokkr-drivers/src/transcript.rs",
+      "function": "resolved",
+      "line": 137,
+      "cyclomatic": 3.0,
+      "coverage": 100.0,
+      "crap": 3.0
     },
     {
       "file": "./crates/brokkr-protocol/src/hands.rs",
@@ -8577,22 +8785,6 @@
       "cyclomatic": 5.0,
       "coverage": 100.0,
       "crap": 5.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/native_controls.rs",
-      "function": "SealedBoundary::named",
-      "line": 1329,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/native_controls.rs",
-      "function": "SealedBoundary::word",
-      "line": 1336,
-      "cyclomatic": 6.0,
-      "coverage": 100.0,
-      "crap": 6.0
     },
     {
       "file": "./crates/brokkr-protocol/src/native_controls.rs",
@@ -9275,6 +9467,22 @@
       "crap": 4.0
     },
     {
+      "file": "./crates/brokkr-protocol/src/native_controls/boundary.rs",
+      "function": "SealedBoundary::named",
+      "line": 1329,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-protocol/src/native_controls/boundary.rs",
+      "function": "SealedBoundary::word",
+      "line": 1336,
+      "cyclomatic": 6.0,
+      "coverage": 100.0,
+      "crap": 6.0
+    },
+    {
       "file": "./crates/brokkr-protocol/src/native_controls/grammar.rs",
       "function": "BoundedCause::fmt",
       "line": 1271,
@@ -9614,94 +9822,6 @@
       "file": "./crates/brokkr-protocol/src/native_controls/grammar.rs",
       "function": "unquoted",
       "line": 1144,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/oneshot.rs",
-      "function": "run_once",
-      "line": 63,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/oneshot.rs",
-      "function": "run_once_in",
-      "line": 80,
-      "cyclomatic": 8.0,
-      "coverage": 100.0,
-      "crap": 8.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/oneshot.rs",
-      "function": "tail",
-      "line": 52,
-      "cyclomatic": 2.0,
-      "coverage": 100.0,
-      "crap": 2.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/overrides.rs",
-      "function": "Override::fallback",
-      "line": 73,
-      "cyclomatic": 8.0,
-      "coverage": 100.0,
-      "crap": 8.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/overrides.rs",
-      "function": "Override::name",
-      "line": 58,
-      "cyclomatic": 8.0,
-      "coverage": 100.0,
-      "crap": 8.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/overrides.rs",
-      "function": "Override::of_driver",
-      "line": 103,
-      "cyclomatic": 6.0,
-      "coverage": 100.0,
-      "crap": 6.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/overrides.rs",
-      "function": "Override::retired",
-      "line": 87,
-      "cyclomatic": 3.0,
-      "coverage": 100.0,
-      "crap": 3.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/overrides.rs",
-      "function": "read",
-      "line": 119,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/overrides.rs",
-      "function": "read_set",
-      "line": 125,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/overrides.rs",
-      "function": "read_set_with",
-      "line": 139,
-      "cyclomatic": 4.0,
-      "coverage": 100.0,
-      "crap": 4.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/overrides.rs",
-      "function": "read_with",
-      "line": 130,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
@@ -10681,126 +10801,6 @@
       "cyclomatic": 7.0,
       "coverage": 100.0,
       "crap": 7.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/transcript.rs",
-      "function": "Kind::label",
-      "line": 26,
-      "cyclomatic": 5.0,
-      "coverage": 100.0,
-      "crap": 5.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/transcript.rs",
-      "function": "Transcript::at",
-      "line": 104,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/transcript.rs",
-      "function": "Transcript::finish",
-      "line": 80,
-      "cyclomatic": 2.0,
-      "coverage": 100.0,
-      "crap": 2.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/transcript.rs",
-      "function": "Transcript::home",
-      "line": 61,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/transcript.rs",
-      "function": "Transcript::locator_under_home",
-      "line": 93,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/transcript.rs",
-      "function": "Transcript::publish",
-      "line": 124,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/transcript.rs",
-      "function": "Transcript::record",
-      "line": 67,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/transcript.rs",
-      "function": "Transcript::resolve",
-      "line": 47,
-      "cyclomatic": 5.0,
-      "coverage": 100.0,
-      "crap": 5.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/transcript.rs",
-      "function": "Transcript::value",
-      "line": 113,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/transcript.rs",
-      "function": "claude_home_from",
-      "line": 147,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/transcript.rs",
-      "function": "codex_home_from",
-      "line": 151,
-      "cyclomatic": 3.0,
-      "coverage": 100.0,
-      "crap": 3.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/transcript.rs",
-      "function": "dsh_home",
-      "line": 160,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/transcript.rs",
-      "function": "dsh_home_from",
-      "line": 165,
-      "cyclomatic": 3.0,
-      "coverage": 100.0,
-      "crap": 3.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/transcript.rs",
-      "function": "dsh_transcript_root_under",
-      "line": 174,
-      "cyclomatic": 4.0,
-      "coverage": 100.0,
-      "crap": 4.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/transcript.rs",
-      "function": "resolved",
-      "line": 137,
-      "cyclomatic": 3.0,
-      "coverage": 100.0,
-      "crap": 3.0
     },
     {
       "file": "./crates/brokkr-runtime/src/agents.rs",

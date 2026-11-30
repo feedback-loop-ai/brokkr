@@ -1,5 +1,5 @@
 //! The served-home model (#717, the dsh key check's ruled follow-up): each
-//! dsh seat of a folder's compile is served from the home brokkr-protocol's
+//! dsh seat of a folder's compile is served from the home brokkr-drivers'
 //! own decision rules for it ([`dsh_served`]), by the isolation intent its
 //! launch carries, the one dispatch seals beside it ([`sealed_isolation`]),
 //! read through the admission the driver applies to its cold launch and to
@@ -14,7 +14,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
-use brokkr_protocol::adapters::{dsh_served, holds_dotenv, DshServed};
+use brokkr_drivers::adapters::{dsh_served, holds_dotenv, DshServed};
 use brokkr_protocol::native_controls::SealedIsolation;
 use brokkr_runtime::agents::Adapter;
 use brokkr_runtime::bundle::Bundle;
