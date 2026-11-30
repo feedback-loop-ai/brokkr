@@ -139,8 +139,8 @@ acceptance.
    necessary for a binding but is not one. Without a bundle to inspect,
    doctor reports store membership and says that is what it checked.
 
-   **Enforcement binding:** `report_ambient_credentials` in
-   `crates/brokkr-cli/src/doctor.rs` takes the inspected bundle's
+   **Enforcement binding:** `report` / `report_route` in
+   `crates/brokkr-cli/src/doctor/secrets.rs` takes the inspected bundle's
    declared secret names; tests cover held-and-declared (silent),
    held-and-undeclared with the variable exported (warn), and the
    no-bundle wording.
@@ -177,3 +177,27 @@ What this does not rule: whether a provider's CLI accepts `--model` at
 all. That is the provider's grammar, and a pin the provider ignores is
 still a pin the operator wrote — the material goes where the argv says,
 and the compiler's job is to read what is written.
+
+## Addendum (2026-11-30, #1461 item 5): route credentials delivered under 0012 are not ambient
+
+Status: proposed; only the operator accepts this addendum.
+
+This addendum amends ruling 4 of this decision. It pairs with the
+proposed 2026-11-30 addendum to decision 0012 (operator ruling `#1461`,
+"1461 - 1", option 1 of c-7272836384):
+
+- **Delivered is not ambient.** A route's credential counts as delivered,
+  not ambient, when the inspected bundle runs a dsh hands candidate on
+  that route and the resolved secrets store holds the variable. Ambient
+  means a variable present in the process environment that no seat of the
+  inspected bundle declares in `secrets` and no route-credential delivery
+  covers.
+- **Per-route doctor reporting.** `brokkr doctor` reports per route
+  whether the credential is delivered from the resolved store (naming the
+  store and why it was chosen), bound by a declaring seat, or ambient. It
+  also names each dsh candidate left undelivered because dsh's own tools
+  are live (no Brokkr hands). Doctor prints store paths and variable
+  names only, never a value.
+- **Enforcement binding.** `report` and `report_route` in
+  `crates/brokkr-cli/src/doctor/secrets.rs` (replacing the retired
+  `report_ambient_credentials` in `crates/brokkr-cli/src/doctor.rs`).

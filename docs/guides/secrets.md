@@ -111,11 +111,11 @@ value rotated or removed since the run is no longer there and is shown
 as written, which the notice says. A store that cannot be read masks
 nothing, and the notice says why. A store that is absent or holds no
 values masks nothing either, and the notice says so and names the path
-it looked at. The surfaces look only beside the journal, so a run whose
-store lives elsewhere — `--secrets-file`, or a `--db` or `--repo` that
-puts the journal in a different directory from the default store — is
-masked only against whatever the store beside
-its journal holds.
+it looked at. When a run pinned its kept store in `run/started` (`secrets_store`), the
+surfaces mask against that pinned store and also against the store beside
+the journal whenever the two differ — a superset of needles — and the
+notice names each store masked against. Older runs with no pin mask
+against the store beside the journal alone.
 
 ## The store and the box
 
@@ -177,3 +177,39 @@ model](../security-model.md#mcp-capabilities-through-the-broker) says
 which harnesses can hold a keyed MCP grant today (Claude, on a work
 seat with boxed hands, since U1d7, #958; a Claude seat without hands is
 refused at compile).
+
+## Route credentials
+
+Provider keys declared in an adapter's `credentials` map (such as
+`adapters/dsh.json`) can be delivered straight from the run's kept store
+without declaring `secrets` on each seat (decision 0012's proposed
+2026-11-30 addendum, #1461 item 5):
+
+- **Where they come from.** Each candidate's served route is matched
+  against its adapter's `credentials` map (for example, `dashscope` →
+  `DASHSCOPE_API_KEY`, or a bare dsh model id on `deepseek-official` →
+  `DEEPSEEK_API_KEY`). The value is read from the run's kept store at
+  spawn time and passed in the harness process's environment alone —
+  never on argv and never to another route's harness — and masked on
+  every layer-5 surface.
+- **Which seats receive them.** Only dsh seats running with Brokkr's
+  boxed hands (decision 0098), where dsh's native effectful tool rows are
+  disabled and every command the model runs executes inside the
+  environment-cleared namespace box via `brokkr hands serve`. A dsh seat
+  without hands (dsh's own tools live) is not delivered a route
+  credential and keeps its existing behaviour; the variable sits in the
+  dsh process and its `brokkr hands serve` MCP child, never in any
+  command the model runs. An absent store or missing variable is not a
+  refusal (the seat falls back to ambient behaviour), while an
+  unreadable, over-wide (`> 0600`), or malformed store refuses by name.
+- **What `brokkr doctor` shows.** Per route, `brokkr doctor` reports
+  whether the credential is delivered from the resolved store (naming the
+  store and why it was chosen), bound by a declaring seat, or ambient,
+  and names any dsh candidate left undelivered because dsh's own tools
+  are live — names only, never a value.
+- **How to bind one.** Store the provider key in the machine-wide host
+  store (or a workspace store) from STDIN:
+
+  ```
+  $ brokkr system secrets set --host DASHSCOPE_API_KEY
+  ```
