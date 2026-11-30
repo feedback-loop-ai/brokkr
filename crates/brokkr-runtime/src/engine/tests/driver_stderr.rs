@@ -7,7 +7,10 @@
 
 use std::sync::{Arc, Mutex};
 
+use brokkr_protocol::process::DriverStderr;
+
 use super::*;
+use crate::engine::attempt_stderr::AttemptStderr;
 use crate::engine::sequence::SequenceAt;
 
 /// What the fake harness prints that the seat binds nowhere, so no driver
@@ -297,6 +300,85 @@ fn a_spawn_failure_names_no_stderr() {
         watch.told_after(EventType::EffectFailed),
         (String::new(), false)
     );
+}
+
+/// A stderr held active for a settlement, as a drive holds [`SAID`].
+fn active() -> AttemptStderr {
+    let mut stderr = AttemptStderr::default();
+    stderr.active = Some(SAID.into());
+    stderr
+}
+
+/// What `stderr` makes of an `event` payload: the answer, and the payload
+/// after it.
+fn named(
+    stderr: &AttemptStderr,
+    event: EventType,
+    mut payload: Value,
+) -> (Result<(), EngineError>, Value) {
+    let answer = stderr.name(event, &mut payload);
+    (answer, payload)
+}
+
+/// A terminal payload whose reason is not text is the engine's invariant
+/// refusal (#1248), its payload left as it was.
+#[test]
+fn a_reason_that_is_not_text_is_refused_and_left_as_it_was() {
+    for (event, payload, field) in [
+        (
+            EventType::EffectFailed,
+            json!({"effect_id": "effect", "error": 7}),
+            "error",
+        ),
+        (
+            EventType::EffectIndeterminate,
+            json!({"effect_id": "effect"}),
+            "reason",
+        ),
+    ] {
+        let (answer, after) = named(&active(), event, payload.clone());
+        assert_eq!(
+            invariant(answer),
+            (
+                "terminal reason is text",
+                format!(
+                    "an {} payload holds no `{field}` text to name its driver stderr in",
+                    event.as_str()
+                )
+            )
+        );
+        assert_eq!(after, payload);
+    }
+}
+
+#[test]
+fn a_text_reason_is_named_by_its_stderr() {
+    let payload = json!({"effect_id": "effect", "error": "boom"});
+    let (answer, after) = named(&active(), EventType::EffectFailed, payload.clone());
+    answer.unwrap();
+    let mut expected = payload;
+    expected["error"] = json!(DriverStderr::of(SAID).named("boom"));
+    assert_eq!(after, expected);
+}
+
+#[test]
+fn with_no_active_stderr_a_malformed_reason_is_left_as_it_was() {
+    let payload = json!({"effect_id": "effect", "error": 7});
+    let stderr = AttemptStderr::default();
+    let (answer, after) = named(&stderr, EventType::EffectFailed, payload.clone());
+    answer.unwrap();
+    assert_eq!(after, payload);
+}
+
+#[test]
+fn append_refuses_a_reason_that_is_not_text_and_journals_nothing() {
+    let (_dir, mut driven) = engine(single_body(failing()));
+    driven.stderr.active = Some(SAID.into());
+    let held = driven.store.load(&driven.run_id).unwrap().len();
+    let payload = json!({"effect_id": "effect", "attempt_id": "attempt", "error": 7});
+    let refused = driven.append(EventType::EffectFailed, payload, Some("attempt".into()));
+    assert_eq!(invariant(refused).0, "terminal reason is text");
+    assert_eq!(driven.store.load(&driven.run_id).unwrap().len(), held);
 }
 
 /// Set only on a wrapper's own command line: the validator argv the
