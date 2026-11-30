@@ -163,6 +163,17 @@ fn unpinned_run_keeps_todays_behaviour_and_pinned_errors_and_empty_stores_report
         read.notices
     );
 
+    // Single broad-mode pinned store (same as beside) -> only error notice, no empty-stores notice
+    std::fs::set_permissions(&beside, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let err_only = mask_run_secrets(sample_read("plain"), Some(&beside), &journal);
+    assert_eq!(err_only.notices.len(), 1, "{:?}", err_only.notices);
+    assert!(
+        err_only.notices[0].contains("broader than 0600"),
+        "{:?}",
+        err_only.notices
+    );
+    std::fs::set_permissions(&beside, std::fs::Permissions::from_mode(0o600)).unwrap();
+
     // Duplicate variable name across both stores appears once in the notice
     std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o600)).unwrap();
     store_set(&host, "GH_TOKEN", "fake-host-gh-token-1461b").unwrap();

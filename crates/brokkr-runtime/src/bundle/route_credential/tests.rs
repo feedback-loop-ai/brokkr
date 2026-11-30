@@ -414,6 +414,16 @@ fn bundle_route_credential_sites_reports_agent_hands_non_hands_and_inline_sites(
         default_credentials(),
     )
     .unwrap();
+    // Fallback chain mixing Some and None candidates exercises both arms
+    let fb_dir = tempfile::tempdir().unwrap();
+    let fb = compile(
+        fb_dir.path(),
+        json!({"agent": "fallback-worker", "results": ["built"]}),
+        default_credentials(),
+    )
+    .unwrap();
+    assert_eq!(fb.route_credential_sites().len(), 2);
+
     assert_eq!(
         bundle.route_credential_sites(),
         vec![RouteCredentialSite {
