@@ -1056,10 +1056,10 @@ fn mode_000_premise_check_panics_loudly_when_directory_is_readable() {
 }
 
 /// #1461r4 C1: `resolve_secrets_store_here` with an explicit `--secrets-file`
-/// flag skips host placement and returns `Flag` unconditionally (even when the
-/// named path is a directory or dangling link, which callers validate later).
+/// flag returns the flag's path with `SecretsStoreSource::Flag` for an
+/// explicit file, a directory and a dangling link (callers validate later).
 #[test]
-fn resolve_secrets_store_here_with_flag_returns_flag_without_consulting_host() {
+fn resolve_secrets_store_here_with_flag_returns_flag_for_file_dir_and_dangling_link() {
     use super::{resolve_secrets_store_here, SecretsStore, SecretsStoreSource};
 
     let dir = tempfile::tempdir().unwrap();
