@@ -1054,3 +1054,191 @@ fn mode_000_premise_check_panics_loudly_when_directory_is_readable() {
     std::fs::write(&child, "K=v\n").unwrap();
     assert_mode_000_refuses_process(dir.path(), &child);
 }
+
+/// #1461r4 C1: `resolve_secrets_store_here` with an explicit `--secrets-file`
+/// flag skips host placement and returns `Flag` unconditionally (even when the
+/// named path is a directory or dangling link, which callers validate later).
+#[test]
+fn resolve_secrets_store_here_with_flag_returns_flag_without_consulting_host() {
+    use super::{resolve_secrets_store_here, SecretsStore, SecretsStoreSource};
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join(".brokkr/state/secrets.env");
+    let explicit = dir.path().join("explicit.env");
+    let as_dir = dir.path().join("flag-dir");
+    std::fs::create_dir(&as_dir).unwrap();
+    let dangling = dir.path().join("flag-dangling.env");
+    std::os::unix::fs::symlink(dir.path().join("absent.env"), &dangling).unwrap();
+
+    for candidate in [explicit, as_dir, dangling] {
+        let resolved = resolve_secrets_store_here(Some(candidate.clone()), workspace.clone())
+            .expect("explicit flag must always resolve to Flag");
+        assert_eq!(
+            resolved,
+            SecretsStore {
+                path: candidate,
+                source: SecretsStoreSource::Flag,
+            }
+        );
+    }
+}
+
+/// #1461r4 C1: non-regular workspace candidates (FIFO, Unix socket, character
+/// device) each refuse with `NotRegularFile` naming their kind and path, and
+/// `file_type_label` falls back to `"non-regular file"` for uncategorised kinds.
+#[test]
+fn resolve_secrets_store_refuses_fifo_socket_and_char_device_by_kind() {
+    use super::{resolve_secrets_store, SecretsStoreError};
+    use std::os::unix::net::UnixListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let host = dir.path().join("xdg/brokkr/secrets.env");
+    let assert_kind = |candidate: PathBuf, expected: &str| {
+        let err = resolve_secrets_store(None, candidate.clone(), Ok(host.clone())).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                SecretsStoreError::NotRegularFile { path, file_type }
+                    if *path == candidate && *file_type == expected
+            ),
+            "expected NotRegularFile({expected}) for {}: {err:?}",
+            candidate.display()
+        );
+        let msg = err.to_string();
+        assert!(
+            msg.contains(expected) && msg.contains(&candidate.display().to_string()),
+            "{msg}"
+        );
+    };
+
+    let fifo = dir.path().join("store.fifo");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.unwrap().success(), "mkfifo {}", fifo.display());
+    assert_kind(fifo, "FIFO");
+
+    let sock = dir.path().join("s.sock");
+    let _listener = UnixListener::bind(&sock).expect("bind unix socket");
+    assert_kind(sock, "socket");
+
+    assert_kind(PathBuf::from("/dev/null"), "character device");
+
+    let link = dir.path().join("link.env");
+    std::os::unix::fs::symlink(dir.path().join("target.env"), &link).unwrap();
+    let link_type = std::fs::symlink_metadata(&link).unwrap().file_type();
+    assert_eq!(
+        super::secrets::file_type_label(link_type),
+        "non-regular file"
+    );
+}
+
+/// #1461r4 C1: `store_in_run_local` falls back cleanly when either `store.path`
+/// or `run_local` is empty (the one input `std::path::absolute` refuses).
+#[test]
+fn store_in_run_local_handles_empty_paths_as_false() {
+    use super::{store_in_run_local, SecretsStore, SecretsStoreSource};
+
+    let rl = Path::new("/tmp/repo/.brokkr/state");
+    assert!(!store_in_run_local(
+        &SecretsStore {
+            path: PathBuf::new(),
+            source: SecretsStoreSource::Flag,
+        },
+        rl,
+    ));
+    assert!(!store_in_run_local(
+        &SecretsStore {
+            path: rl.join("secrets.env"),
+            source: SecretsStoreSource::Flag,
+        },
+        Path::new(""),
+    ));
+}
+
+/// #1461r4 C1: `kept_store_place` covers empty path (`absolute` refusal),
+/// parentless root `"/"` fallthrough, non-`NotFound` error on the run-local
+/// parent probe (`EACCES`), and `store_place(parent)` refusal when the
+/// run-local grandparent is absent.
+#[test]
+fn kept_store_place_handles_empty_root_eacces_and_missing_grandparent() {
+    use super::{kept_store_place, SecretsStore, SecretsStoreError, SecretsStoreSource};
+    use std::io::ErrorKind;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let rl = dir.path().join(".brokkr/state");
+
+    // 1. Empty store path -> absolute() refuses with InvalidInput.
+    let empty_err = kept_store_place(
+        &SecretsStore {
+            path: PathBuf::new(),
+            source: SecretsStoreSource::Flag,
+        },
+        &rl,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            &empty_err,
+            SecretsStoreError::Unresolvable { path, kind: ErrorKind::InvalidInput, .. }
+                if path.as_os_str().is_empty()
+        ),
+        "unexpected error for empty path: {empty_err:?}"
+    );
+
+    // 2. Root "/" has neither parent nor file_name -> falls through to store_place("/").
+    let root = kept_store_place(
+        &SecretsStore {
+            path: PathBuf::from("/"),
+            source: SecretsStoreSource::Default,
+        },
+        &rl,
+    )
+    .unwrap();
+    assert_eq!(root, PathBuf::from("/"));
+
+    // 3. Run-local parent under a mode-000 directory -> symlink_metadata(parent)
+    // returns PermissionDenied (!= NotFound), falling through to store_place(&abs).
+    let shut = dir.path().join("shut");
+    let shut_state = shut.join("state");
+    std::fs::create_dir_all(&shut_state).unwrap();
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert_mode_000_refuses_process(&shut, &shut_state);
+    let shut_store = shut_state.join("secrets.env");
+    let eacces_res = kept_store_place(
+        &SecretsStore {
+            path: shut_store.clone(),
+            source: SecretsStoreSource::Default,
+        },
+        &shut_state,
+    );
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let eacces_err = eacces_res.unwrap_err();
+    assert!(
+        matches!(
+            &eacces_err,
+            SecretsStoreError::Unresolvable { path, kind: ErrorKind::PermissionDenied, .. }
+                if *path == shut_store
+        ),
+        "unexpected error for mode-000 run-local parent: {eacces_err:?}"
+    );
+
+    // 4. Run-local parent missing AND its grandparent missing -> store_place(parent) refuses.
+    let missing_parent = dir.path().join("no-such-grandparent/state");
+    let missing_store = missing_parent.join("secrets.env");
+    let missing_err = kept_store_place(
+        &SecretsStore {
+            path: missing_store.clone(),
+            source: SecretsStoreSource::Default,
+        },
+        &missing_parent,
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            &missing_err,
+            SecretsStoreError::Unresolvable { path, kind: ErrorKind::NotFound, .. }
+                if *path == missing_store
+        ),
+        "unexpected error for missing grandparent: {missing_err:?}"
+    );
+}
