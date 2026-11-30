@@ -103,12 +103,12 @@ fn stamp_route_credential_is_per_candidate_clears_stale_and_refuses_non_utf8_sto
     let dash = make_candidate(Some(RouteCredential {
         route: "dashscope".into(),
         variable: "DASHSCOPE_API_KEY".into(),
-        dsh: true,
+        kind: Some(brokkr_protocol::adapters::AdapterKind::Dsh),
     }));
     let deep = make_candidate(Some(RouteCredential {
         route: "deepseek-official".into(),
         variable: "DEEPSEEK_API_KEY".into(),
-        dsh: true,
+        kind: Some(brokkr_protocol::adapters::AdapterKind::Dsh),
     }));
     let plain = make_candidate(None);
 
@@ -133,7 +133,7 @@ fn stamp_route_credential_is_per_candidate_clears_stale_and_refuses_non_utf8_sto
         inline_route_credential: Some(RouteCredential {
             route: "spark".into(),
             variable: "SPARK_API_KEY".into(),
-            dsh: true,
+            kind: Some(brokkr_protocol::adapters::AdapterKind::Dsh),
         }),
         ..Default::default()
     };

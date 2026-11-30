@@ -184,7 +184,7 @@ fn dsh_prefixed_bare_unlisted_and_non_dsh_candidates_record_declared_credentials
         .unwrap();
     assert_eq!(cred.route, "dashscope");
     assert_eq!(cred.variable, "DASHSCOPE_API_KEY");
-    assert!(cred.dsh);
+    assert_eq!(cred.kind, Some(brokkr_protocol::adapters::AdapterKind::Dsh));
 
     // 2. Bare dsh id (deepseek-v4-pro) -> deepseek-official row's name when present
     let dir = tempfile::tempdir().unwrap();
@@ -354,7 +354,10 @@ fn inline_dsh_site_records_route_credential_on_site_facts_and_handles_absent_cas
         .expect("inline dsh site");
     assert_eq!(inline.route, "dashscope");
     assert_eq!(inline.variable, "DASHSCOPE_API_KEY");
-    assert!(inline.dsh);
+    assert_eq!(
+        inline.kind,
+        Some(brokkr_protocol::adapters::AdapterKind::Dsh)
+    );
 
     let dir = tempfile::tempdir().unwrap();
     let bundle = compile(

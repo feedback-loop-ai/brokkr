@@ -5,9 +5,7 @@
 use std::collections::BTreeMap;
 
 use brokkr_core::realms::Boundary;
-use brokkr_protocol::adapters::{
-    route_credential_delivery, AdapterKind, LaunchHands, RouteCredentialDelivery,
-};
+use brokkr_protocol::adapters::{route_credential_delivery, LaunchHands, RouteCredentialDelivery};
 use brokkr_protocol::native_controls::SealedBoundary;
 
 use crate::agents::{route_credential, Adapters};
@@ -103,24 +101,22 @@ impl Bundle {
             let hands = site_launch_hands(matches!(facts.hands, HandsState::Hands(_)), boundary);
             for candidate in &facts.chain {
                 if let Some(cred) = &candidate.route_credential {
-                    let kind = cred.dsh.then_some(AdapterKind::Dsh);
                     out.push(RouteCredentialSite {
                         site: site.clone(),
                         candidate: Some(format!("{} ({})", candidate.agent, candidate.model)),
                         route: cred.route.clone(),
                         variable: cred.variable.clone(),
-                        delivery: route_credential_delivery(kind, hands),
+                        delivery: route_credential_delivery(cred.kind, hands),
                     });
                 }
             }
             if let Some(cred) = &facts.inline_route_credential {
-                let kind = cred.dsh.then_some(AdapterKind::Dsh);
                 out.push(RouteCredentialSite {
                     site: site.clone(),
                     candidate: None,
                     route: cred.route.clone(),
                     variable: cred.variable.clone(),
-                    delivery: route_credential_delivery(kind, hands),
+                    delivery: route_credential_delivery(cred.kind, hands),
                 });
             }
         }
