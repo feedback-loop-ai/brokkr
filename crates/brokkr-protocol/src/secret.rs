@@ -432,6 +432,24 @@ pub fn resolve_bindings(path: &Path, names: &[String]) -> Result<Vec<BoundSecret
         .map_err(|error| error.to_string())
 }
 
+/// Resolve one optional route credential from `path` (decision 0012 proposed
+/// 2026-11-30 addendum, #1461 item 5, R5). Absent file or absent variable
+/// yields `Ok(None)`; broad mode (`> 0600`), unreadable file, dangling
+/// symlink, or malformed entry fails closed naming the store.
+pub(crate) fn resolve_optional_binding(
+    path: &Path,
+    name: &str,
+) -> Result<Option<BoundSecret>, String> {
+    if let Err(err) = std::fs::symlink_metadata(path) {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            return Ok(None);
+        }
+    }
+    open_store(path)
+        .map(|entries| store::bind_optional(entries, name))
+        .map_err(|error| error.to_string())
+}
+
 // ---------------------------------------------------------------------
 // Known-plaintext masking: exact matching against every bound value and
 // its listed encodings — no entropy or blocklist guessing.

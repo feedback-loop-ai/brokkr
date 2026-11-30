@@ -13,7 +13,7 @@ use crate::env_guard::EnvGuard;
 use crate::hands::{HandsSpec, SEALED_REACH};
 use crate::native_controls::{SealedBoundary, SealedDialect, ARTIFACT_ROOT, SERVING_INPUTS};
 
-mod composed;
+pub(in crate::adapters) mod composed;
 mod composed_carriers;
 mod composed_controls;
 mod composed_rows;
@@ -80,7 +80,7 @@ fn s(parts: &[&str]) -> Vec<String> {
 
 /// A driver input as dispatch seals it for an office whose hands stand
 /// under `stands`, the hands access marked `access` where one is.
-fn sealed(stands: SealedBoundary, access: Option<&str>) -> Value {
+pub(in crate::adapters) fn sealed(stands: SealedBoundary, access: Option<&str>) -> Value {
     let dialect = SealedDialect {
         stands: Some(stands),
         ..Default::default()
@@ -1669,7 +1669,7 @@ const SPARK_GLM_ROUTE: &str = "\
 /// effectful rows disabled, so the composed-tree gate reads the measured
 /// composition.
 #[cfg(unix)]
-fn measured_dump() -> String {
+pub(in crate::adapters) fn measured_dump() -> String {
     use super::composition::MEASURED_COMPOSITION;
     dump_of(Release::V0_2_1, &MEASURED_COMPOSITION)
 }
