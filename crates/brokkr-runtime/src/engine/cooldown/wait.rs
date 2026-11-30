@@ -11,7 +11,7 @@ use brokkr_store::{CooldownRound, RoundAppend};
 use time::{Duration as TimeDuration, OffsetDateTime};
 
 use super::held::{bound, judged_episode, Bound, SiteMax};
-use super::lift::{ProbeGate, SliceWatch};
+use super::lift::{LiftWater, ProbeGate, SliceWatch};
 use super::probe::{NextRound, Probe};
 use super::{
     episode_by_site, maximum_reason, park_of, sites, CooldownError, Engine, EngineError, HeldDrive,
@@ -648,8 +648,8 @@ impl Engine {
         seen: &mut i64,
     ) -> Result<Option<Slept>, EngineError> {
         let high = self.store.high_water()?;
-        let lifts = self.store.lift_high_water().ok();
-        if high == *seen && lifts == watch.seen_lifts {
+        let lifts = LiftWater::sample(&self.store);
+        if high == *seen && lifts.unchanged(watch.seen_lifts) {
             return Ok(None);
         }
         *seen = high;

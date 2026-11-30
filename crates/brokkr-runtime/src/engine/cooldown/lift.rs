@@ -59,6 +59,29 @@ impl ActiveLifts {
     }
 }
 
+/// Sampled watermark of `provider_lifts` across wait slices (fix round
+/// 0106c3ar1, L1): `Known(seq)` when the unjudged sample succeeded, or
+/// `Unknown` when it failed so every slice forces the judged read rather than
+/// treating two failures as unchanged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum LiftWater {
+    Known(i64),
+    Unknown,
+}
+
+impl LiftWater {
+    pub(super) fn sample(store: &Store) -> Self {
+        match store.lift_high_water() {
+            Ok(seq) => Self::Known(seq),
+            Err(_) => Self::Unknown,
+        }
+    }
+
+    pub(super) fn unchanged(self, previous: Self) -> bool {
+        matches!((self, previous), (Self::Known(now), Self::Known(prev)) if now == prev)
+    }
+}
+
 /// The state [`Engine::wait_in_slices`] carries across slices to wake on a new
 /// lift grant for this effect without re-running the judged reader on every
 /// unchanged slice.
@@ -67,7 +90,7 @@ pub(super) struct SliceWatch<'a> {
     pub(super) effect_id: &'a str,
     pub(super) waits: &'a [ProviderWait],
     pub(super) known: &'a ActiveLifts,
-    pub(super) seen_lifts: Option<i64>,
+    pub(super) seen_lifts: LiftWater,
 }
 
 /// What one probe's pre-dispatch gate found: clear to probe (with any active
@@ -82,7 +105,7 @@ pub(super) enum ProbeGate {
 /// The wait-round snapshot read together at one clock instant.
 pub(super) struct WaitSnapshot {
     pub(super) now: OffsetDateTime,
-    pub(super) seen_lifts: Option<i64>,
+    pub(super) seen_lifts: LiftWater,
     pub(super) lifted: ActiveLifts,
     pub(super) ends: WaitEnds,
 }
@@ -205,7 +228,7 @@ impl Engine {
     ) -> Result<WaitSnapshot, Box<Park>> {
         let now = self.now();
         let aggregates = self.cool_down_aggregates(waits, now).map_err(box_park)?;
-        let seen_lifts = self.store.lift_high_water().ok();
+        let seen_lifts = LiftWater::sample(&self.store);
         let lifted = self.active_lifts(events, effect_id, waits)?;
         let ends =
             Self::wait_ends_from(waits, now, aggregates, &lifted, answered).map_err(box_park)?;

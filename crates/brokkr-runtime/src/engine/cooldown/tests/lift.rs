@@ -1342,3 +1342,79 @@ fn an_unreadable_lift_row_parks_ordinary_and_held_waits_by_name() {
             if park.reason().contains("an earlier wait does not read")
     ));
 }
+
+/// Fix round 0106c3ar1, L1: a failing `lift_high_water` read never counts as
+/// unchanged against an earlier failure; it forces the judged grant read on
+/// the next slice (which parks by name when `provider_lifts` is unreadable, or
+/// sees a planted grant when the read recovers).
+#[test]
+fn a_failing_lift_watermark_forces_the_judged_read() {
+    own_engine!();
+    let known = super::super::lift::ActiveLifts::empty();
+    let run_slice = |prepare: &dyn Fn(
+        &Engine,
+        &Path,
+        &str,
+        OffsetDateTime,
+    ) -> super::super::lift::LiftWater| {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut engine, now, _compiled) =
+            held_waiting_run(dir.path(), &["refuse", "succeed"], Probed::Answer, 60, 2);
+        let journal = engine.store.path().to_path_buf();
+        let effect_id = effect_of(&engine);
+        let until = held_until(&engine);
+        let events = engine.store.load(&engine.run_id).unwrap();
+        let waits = brokkr_core::provider_waits(&failed(&engine)[0])
+            .unwrap()
+            .unwrap();
+        let expected_water = prepare(&engine, &journal, &effect_id, until);
+        let (clock, slept) = super::held_charge::sleeping(&now, Duration::seconds(1), |_, _| {});
+        engine.cooldown.clock = clock;
+        let mut watch = super::super::lift::SliceWatch {
+            events: &events,
+            effect_id: &effect_id,
+            waits: &waits,
+            known: &known,
+            seen_lifts: super::super::lift::LiftWater::Unknown,
+        };
+        let woke = engine.wait_in_slices(&mut watch, until).unwrap();
+        assert_eq!(woke, super::super::wait::Slept::Lifted);
+        assert_eq!(
+            *slept.lock().unwrap(),
+            1,
+            "must force judged read on slice 1"
+        );
+        assert_eq!(watch.seen_lifts, expected_water);
+        (dir, engine, events, effect_id, waits)
+    };
+
+    // 1. Persistent watermark failure (Unknown vs Unknown): dropping
+    //    `provider_lifts` forces the judged read on slice 1, `active_lifts`
+    //    parks by name (`LiftsUnreadable`), and driving parks naming the missing table.
+    let (_d1, mut eng1, ev1, eff1, waits1) = run_slice(&|_, journal, _, _| {
+        rusqlite::Connection::open(journal)
+            .unwrap()
+            .execute_batch("DROP TABLE provider_lifts;")
+            .unwrap();
+        super::super::lift::LiftWater::Unknown
+    });
+    let park = eng1.active_lifts(&ev1, &eff1, &waits1).unwrap_err();
+    assert!(
+        park.reason().contains("the cool-down lifts for run"),
+        "{park}"
+    );
+    eng1.drive().unwrap();
+    assert_eq!(standing(&eng1), (Status::AwaitingOperator, 1));
+    assert!(
+        park_reason(&eng1).contains("provider_lifts"),
+        "{}",
+        park_reason(&eng1)
+    );
+
+    // 2. Prior failed watermark (Unknown) followed by a planted grant: the
+    //    next slice reads the grant and updates the watermark to Known.
+    let _ = run_slice(&|engine, journal, effect_id, until| {
+        let id = plant_grant(journal, &engine.run_id, effect_id, 1, "tok-wm", until);
+        super::super::lift::LiftWater::Known(id.0)
+    });
+}
