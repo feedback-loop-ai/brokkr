@@ -80,7 +80,7 @@ use worktree::git_dirty;
 pub use worktree::git_head;
 mod replay;
 mod route_overlay;
-mod seat_tree;
+pub(crate) mod seat_tree;
 pub(crate) mod sequence;
 pub(in crate::engine) use seat_tree::AttemptIds;
 mod start;
@@ -3203,8 +3203,8 @@ fn is_commit_id(candidate: &str) -> bool {
 /// ruling 3) — the same file the contribution gate reads.
 const DELIVERY_CLASSES: &str = ".github/delivery-classes.json";
 
-/// Where, in the run-local directory, each attempt's seat scratch tree is
-/// made: what admission's scratch floor measures by default (#430).
+/// The seat scratch root's name in a run state's protected root (#1091 ar14),
+/// and in the run-local directory, where admission's floor measures (#430).
 pub(crate) const SEAT_SCRATCH: &str = "scratch";
 
 /// Where, in the run-local directory, each seat's result file is written.

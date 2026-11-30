@@ -23,7 +23,7 @@ pub enum BindRefusal {
     /// The entry's `mask` is not an array.
     #[error("hands.binds entry '{path}' mask must be an array")]
     MaskNotArray { path: String },
-    /// A mask name is not a string, is empty, or holds a slash.
+    /// A mask name is not a string, is empty, is `.` or `..`, or holds a slash.
     #[error(
         "hands.binds entry '{path}' mask names one file each, \
          without a slash"

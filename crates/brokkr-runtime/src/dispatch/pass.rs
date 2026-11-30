@@ -253,13 +253,16 @@ impl Passed {
 /// and the boundary tool search path `host_path`: reconcile, sweep, read
 /// the bound, judge the queue and start each admitted entry, reporting what
 /// it did. A typed [`Ending`] carries the report [`Ended::passed`].
-pub fn pass<S, P, C>(
+/// When provided, use the run state of the invoking workspace, wherever
+/// the journal lives.
+pub fn pass_in<S, P, C>(
     store: &mut Store,
     dispatcher: &Dispatcher,
     host: &Host<'_>,
     host_path: OsString,
     host_secrets: &Path,
     seams: Seams<S, P, C>,
+    workspace: Option<sweep::Workspace<'_>>,
 ) -> Result<Passed, Box<Ended>>
 where
     S: FnMut() -> Result<(), Ending>,
@@ -269,6 +272,12 @@ where
     let watch = Watch {
         observe: |_| {},
         launch: crate::launch::start_with_host,
+    };
+    let context = PassContext {
+        host,
+        host_path,
+        host_secrets,
+        workspace,
     };
     let Seams {
         stands,
@@ -281,20 +290,19 @@ where
         spawn,
         claims,
     };
-    let env = PassEnv {
-        host_path,
-        host_secrets,
-    };
-    pass_with(store, dispatcher, host, env, seams, watch)
+    pass_with(store, dispatcher, context, seams, watch)
 }
 
-/// Per-host environment paths threaded into [`pass_with`] and [`run`] as one
-/// parameter object (decision 0071 ruling 10): the boundary tool's `PATH` and
-/// the machine-wide host secrets store derived once by `places::host_secrets`
-/// (#1461 L3).
-struct PassEnv<'a> {
+/// Host observations, per-host environment paths and workspace identity for
+/// this pass, threaded into [`pass_with`] and [`run`] as one parameter object
+/// (decision 0071 ruling 10): the boundary tool's `PATH`, the machine-wide
+/// host secrets store derived once by `places::host_secrets` (#1461 L3), and
+/// the invoking workspace's run state.
+struct PassContext<'a> {
+    host: &'a Host<'a>,
     host_path: OsString,
     host_secrets: &'a Path,
+    workspace: Option<sweep::Workspace<'a>>,
 }
 
 /// The private seams a test hands [`pass_with`]: `observe` records each
@@ -305,14 +313,13 @@ struct Watch<O> {
     launch: start::Launch,
 }
 
-/// [`pass`], with the private seams of [`Watch`]: the tests that bind
+/// [`pass_in`], with the private seams of [`Watch`]: the tests that bind
 /// ruling 1's fixed order and ruling 2's disposals, private so no
 /// production consumer carries an observer or a fault.
 fn pass_with<S, P, O>(
     store: &mut Store,
     dispatcher: &Dispatcher,
-    host: &Host<'_>,
-    env: PassEnv<'_>,
+    context: PassContext<'_>,
     seams: PassSeams<'_, S, P>,
     mut watch: Watch<O>,
 ) -> Result<Passed, Box<Ended>>
@@ -322,7 +329,7 @@ where
     O: FnMut(Stage),
 {
     let mut passed = Passed::default();
-    match run(store, dispatcher, host, env, seams, &mut passed, &mut watch) {
+    match run(store, dispatcher, context, seams, &mut passed, &mut watch) {
         Ok(()) => Ok(passed),
         Err(ending) => Err(Box::new(Ended { ending, passed })),
     }
@@ -333,8 +340,12 @@ where
 fn run<S, P, O>(
     store: &mut Store,
     dispatcher: &Dispatcher,
-    host: &Host<'_>,
-    env: PassEnv<'_>,
+    PassContext {
+        host,
+        host_path,
+        host_secrets,
+        workspace,
+    }: PassContext<'_>,
     mut seams: PassSeams<'_, S, P>,
     passed: &mut Passed,
     watch: &mut Watch<O>,
@@ -354,7 +365,7 @@ where
     }
     // 0106d spends an entry's retry budget here.
     observe(Stage::Sweep);
-    sweep_once(store, dispatcher, passed)?;
+    sweep_once(store, dispatcher, passed, workspace)?;
     observe(Stage::Bound);
     let Some(bound) = read_bound(store, passed)? else {
         return Ok(());
@@ -367,8 +378,8 @@ where
     record_waits(passed, &mut judged);
     let shared = start::Shared {
         bound,
-        host_path: &env.host_path,
-        host_secrets: env.host_secrets,
+        host_path: &host_path,
+        host_secrets,
         launch: watch.launch,
     };
     for judged in judged {
@@ -520,8 +531,9 @@ fn sweep_once(
     store: &mut Store,
     dispatcher: &Dispatcher,
     passed: &mut Passed,
+    workspace: Option<sweep::Workspace<'_>>,
 ) -> Result<(), Ending> {
-    record_sweep(passed, sweep::pass(store, dispatcher))
+    record_sweep(passed, sweep::pass_in(store, dispatcher, workspace))
 }
 
 /// Keep a sweep's report or its record refusal, and split a store refusal:

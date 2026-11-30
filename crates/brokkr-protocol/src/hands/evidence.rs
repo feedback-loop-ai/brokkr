@@ -77,6 +77,20 @@ pub(super) enum Unprotected {
     #[error("{CAUSE}: the overlay at '{}' writes into the artifact root, inside it or into a directory holding it", .0.display())]
     Overlaid(PathBuf),
     #[cfg(target_os = "linux")]
+    #[error(
+        "{CAUSE}: the overlay at '{}' writes layer '{}', inside or holding \
+             '{}'; no box is built \
+         while an overlay it reaches writes inside the engine's protected per-user root",
+        point.display(),
+        layer.display(),
+        root.display()
+    )]
+    OverlaidRunStates {
+        point: PathBuf,
+        layer: PathBuf,
+        root: PathBuf,
+    },
+    #[cfg(target_os = "linux")]
     #[error("{CAUSE}: the overlay at '{}' names the layer '{}', which cannot be observed: {}", .0.display(), .1.display(), .2)]
     Unfollowed(PathBuf, PathBuf, std::io::ErrorKind),
     #[cfg(target_os = "linux")]
@@ -110,8 +124,7 @@ type Identity = (u64, u64);
 pub(super) struct Protected {
     root: PathBuf,
     chain: Option<Vec<PathBuf>>,
-    identity: Identity,
-    holders: BTreeSet<Identity>,
+    exclusion: Exclusion,
     fixed: Vec<Fixed>,
     excluded: Vec<(PathBuf, Option<Identity>)>,
     #[cfg(target_os = "linux")]
@@ -138,16 +151,22 @@ use super::namespace::sources::host::Record;
 #[cfg(target_os = "linux")]
 mod observed;
 /// The strict reading of a judged mount's options, layers and paths.
-#[cfg(target_os = "linux")]
-mod options;
+#[cfg(any(target_os = "linux", test))]
+pub(super) mod options;
 /// The verdict on every mount the box reaches or the root stands on.
 #[cfg(target_os = "linux")]
 mod verdict;
 
 #[cfg(all(test, target_os = "linux"))]
-pub(super) use observed::{named, numbered, observed};
+pub(super) use observed::{
+    backing_in, backing_targets, loop_backings_in, named, numbered, observed, BACKING_LIMIT,
+};
+#[cfg(target_os = "linux")]
+pub(super) use observed::{contained, contained_in, loop_backings};
 #[cfg(all(test, target_os = "linux"))]
-pub(super) use observed::{Block, Contained, Facts, Root, Seen, Source};
+pub(super) use observed::{
+    Backing, BackingTarget, Block, Contained, Facts, ObservedLayer, Root, RunStates, Seen, Source,
+};
 #[cfg(all(test, target_os = "linux"))]
 pub(super) use verdict::{reached, wanted};
 
@@ -176,10 +195,7 @@ impl Protected {
         let own = directory(root)?;
         published(&root.join(DIGESTS))?;
         let canonical = std::fs::canonicalize(root).map_err(unobserved(root))?;
-        let holders = (canonical.ancestors())
-            .map(|holder| std::fs::metadata(holder).map(|found| identity(&found)))
-            .collect::<std::io::Result<_>>()
-            .map_err(unobserved(&canonical))?;
+        let holders = holders_of(&canonical)?;
         // macOS has no bubblewrap box and no mount table this reads
         // (decision 0063): the pathname and identity checks stand there
         // alone, as before.
@@ -188,8 +204,14 @@ impl Protected {
         let mut protected = Protected {
             root: root.to_path_buf(),
             chain: None,
-            identity: own,
-            holders,
+            exclusion: Exclusion {
+                #[cfg(target_os = "linux")]
+                canonical: canonical.clone(),
+                #[cfg(target_os = "linux")]
+                standing: canonical,
+                identity: Some(own),
+                holders,
+            },
             fixed: Vec::new(),
             excluded: Vec::new(),
             #[cfg(target_os = "linux")]
@@ -224,22 +246,15 @@ impl Protected {
     /// that is no longer the one observed, or a source absent then that
     /// resolves now, refuses (L1). bubblewrap resolves each pathname once
     /// more when it mounts it, a window this narrows and cannot close.
-    pub(super) fn confirm(&self) -> Result<(), Unprotected> {
+    pub(super) fn confirm(&self, home: &Path) -> Result<(), Unprotected> {
         #[cfg(test)]
         if let Some(step) = CONFIRMING.with_borrow_mut(Option::take) {
             step();
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = home;
         #[cfg(target_os = "linux")]
-        {
-            let records = &self.mounts.records;
-            let root = observed::Root {
-                canonical: &self.mounts.canonical,
-                own: self.mounts.own,
-                holders: &self.holders,
-            };
-            let facts = observed::observed(records, &root, &self.mounts.sources);
-            verdict::reached(records, &root, &facts)?;
-        }
+        self.confirm_mounts(home)?;
         let fixed = (self.fixed.iter()).find(|(path, was)| {
             let found = std::fs::symlink_metadata(path).ok();
             found.map(|found| identity(&found)) != Some(*was)
@@ -255,6 +270,45 @@ impl Protected {
             moved.map(|(host, _)| host)
         });
         changed.map_or(Ok(()), |path| Err(Unprotected::Changed(path.clone())))
+    }
+
+    /// Judge every mount in the box's reach against the artifact root and the
+    /// engine's protected per-user root under `home` (#1091 ar20 H2b, ar21 H4b).
+    #[cfg(target_os = "linux")]
+    fn confirm_mounts(&self, home: &Path) -> Result<(), Unprotected> {
+        self.confirm_mounts_with(home, observed::contained)
+    }
+
+    /// [`Self::confirm_mounts`] with `mount_at` naming the mount of each
+    /// standing directory on `run-states`'s chain (#1091 ar21, H4b).
+    #[cfg(target_os = "linux")]
+    pub(super) fn confirm_mounts_with(
+        &self,
+        home: &Path,
+        mount_at: impl FnMut(&Path) -> observed::Contained,
+    ) -> Result<(), Unprotected> {
+        let records = &self.mounts.records;
+        let root = observed::Root {
+            canonical: &self.mounts.canonical,
+            own: self.mounts.own,
+            holders: &self.exclusion.holders,
+        };
+        let kept = Exclusion::of(&super::sealed::kept_root(home))?;
+        let (own, places) = super::sealed::bound::Places::of_owned(
+            &kept.canonical,
+            &kept.standing,
+            records,
+            mount_at,
+        )
+        .map_err(|_| Unprotected::Unmapped(kept.canonical.clone()))?;
+        let run_states = observed::RunStates {
+            canonical: &kept.canonical,
+            own,
+            holders: &kept.holders,
+            places: &places,
+        };
+        let facts = observed::observed(records, &root, run_states.own, &self.mounts.sources);
+        verdict::reached(records, &root, &run_states, &facts)
     }
 
     /// Each directory between the worktree and a root it holds, which the
@@ -278,7 +332,7 @@ impl Protected {
     pub(super) fn exclude(&mut self, host: &Path) -> Result<(), Unprotected> {
         let found = resolved(host)?;
         if let Some((canonical, found)) = &found {
-            if self.holders.contains(found) || self.inside(canonical)? {
+            if self.exclusion.excludes(canonical, found)? {
                 return Err(Unprotected::Alias(host.to_path_buf()));
             }
             #[cfg(target_os = "linux")]
@@ -292,19 +346,103 @@ impl Protected {
     /// Whether the canonical directory `at` is the root or holds it.
     fn holds(&self, at: &Path) -> Result<bool, Unprotected> {
         let found = std::fs::metadata(at).map_err(unobserved(at))?;
-        Ok(self.holders.contains(&identity(&found)))
+        Ok(self.exclusion.holders.contains(&identity(&found)))
     }
 
     /// Whether the canonical path `at` is the root or lies inside it.
     fn inside(&self, at: &Path) -> Result<bool, Unprotected> {
+        self.exclusion.inside(at)
+    }
+}
+
+/// What a writable or overlay mount may neither be, hold nor lie inside,
+/// judged by device and inode on canonical paths, so a link or a second
+/// mount naming the same directory is the same directory: the root's
+/// identity where it stands, and the identity of every directory holding it
+/// on its canonical path, its own included. The evidence root's
+/// ([`Protected::exclude`]), and the engine's protected per-user root's,
+/// which no box's writable view may hold (#1091 ar14, W4: sealed.rs's
+/// `unkept`).
+#[derive(Debug)]
+pub(super) struct Exclusion {
+    #[cfg(target_os = "linux")]
+    canonical: PathBuf,
+    #[cfg(target_os = "linux")]
+    standing: PathBuf,
+    identity: Option<Identity>,
+    holders: BTreeSet<Identity>,
+}
+
+impl Exclusion {
+    /// The exclusion of `root`, which need not stand yet: its canonical path
+    /// (joining the unstanding tail onto its longest standing ancestor's
+    /// canonical path), the identities of its longest standing ancestor and
+    /// every directory holding that, and `root`'s own where it stands. Nothing
+    /// lies inside a root that does not stand.
+    pub(super) fn of(root: &Path) -> Result<Exclusion, Unprotected> {
+        let standing = (root.ancestors()).find(|at| at.symlink_metadata().is_ok());
+        let standing = standing.unwrap_or(Path::new("/"));
+        let base = std::fs::canonicalize(standing).map_err(unobserved(standing))?;
+        #[cfg(target_os = "linux")]
+        let canonical = base.join(
+            root.strip_prefix(standing)
+                .expect("standing is an ancestor of root"),
+        );
+        let identity = match standing == root {
+            true => Some(identity(
+                &std::fs::metadata(&base).map_err(unobserved(root))?,
+            )),
+            false => None,
+        };
+        let holders = holders_of(&base)?;
+        Ok(Exclusion {
+            #[cfg(target_os = "linux")]
+            canonical,
+            #[cfg(target_os = "linux")]
+            standing: base,
+            identity,
+            holders,
+        })
+    }
+
+    /// Whether the directory `found`, at the canonical path `canonical`, is
+    /// the root or one of its holders, or lies inside the root.
+    fn excludes(&self, canonical: &Path, found: &Identity) -> Result<bool, Unprotected> {
+        Ok(self.holders.contains(found) || self.inside(canonical)?)
+    }
+
+    /// Whether `host`, as it resolves, is the root or one of its holders, or
+    /// lies inside the root: what a writable view must not be. An absent
+    /// `host` mounts nothing.
+    pub(super) fn holds_or_lies_in(&self, host: &Path) -> Result<bool, Unprotected> {
+        match resolved(host)? {
+            Some((canonical, found)) => self.excludes(&canonical, &found),
+            None => Ok(false),
+        }
+    }
+
+    /// Whether the canonical path `at` is the root or lies inside it.
+    fn inside(&self, at: &Path) -> Result<bool, Unprotected> {
+        let Some(own) = self.identity else {
+            return Ok(false);
+        };
         for holder in at.ancestors() {
             let found = std::fs::metadata(holder).map_err(unobserved(holder))?;
-            if identity(&found) == self.identity {
+            if identity(&found) == own {
                 return Ok(true);
             }
         }
         Ok(false)
     }
+}
+
+/// The identity of every directory on the canonical path `canonical`, its
+/// own included.
+fn holders_of(canonical: &Path) -> Result<BTreeSet<Identity>, Unprotected> {
+    (canonical.ancestors())
+        .map(|holder| std::fs::metadata(holder).map(|found| identity(&found)))
+        .collect::<std::io::Result<_>>()
+        .map_err(unobserved(canonical))
 }
 
 /// Each directory from `workdir`'s child down to the parent of `root`,
@@ -435,6 +573,7 @@ pub(super) fn shown_elsewhere(
     mount: u64,
     canonical: &Path,
 ) -> Result<Vec<Record>, Unprotected> {
+    use super::namespace::mountinfo::mounts_at_or_below;
     use super::namespace::sources::{host::aliases, host::records, LIMITS};
     let unmapped = Unprotected::Unmapped(canonical.to_path_buf());
     let Ok(records) = records(table, LIMITS.mounts) else {
@@ -445,8 +584,7 @@ pub(super) fn shown_elsewhere(
     let Some((own, rest)) = held else {
         return Err(unmapped);
     };
-    let nested = (records.iter()).filter(|record| record.id != own.id);
-    let nested = nested.filter(|record| record.point.starts_with(canonical));
+    let nested = mounts_at_or_below(&records, canonical).filter(|record| record.id != own.id);
     let parts = std::iter::once((own, own.root.join(rest)))
         .chain(nested.map(|record| (record, record.root.clone())));
     for (record, part) in parts {

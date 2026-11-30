@@ -1,0 +1,94 @@
+//! #1091 ar18, L5: `toplevel` returns a typed `ToplevelError` distinguishing
+//! Git invocation failure from a non-zero exit status, keeping the operator's
+//! refusal words.
+
+use std::io::ErrorKind;
+use std::os::unix::process::ExitStatusExt;
+use std::process::{ExitStatus, Output};
+
+use super::*;
+
+fn output(code: i32, stdout: &[u8], stderr: &[u8]) -> Output {
+    Output {
+        status: ExitStatus::from_raw(code << 8),
+        stdout: stdout.to_vec(),
+        stderr: stderr.to_vec(),
+    }
+}
+
+/// #1091 ar18, L5: in a checkout, `toplevel_with` reports `Invoke` when Git
+/// cannot be run and `Answered` with status and trimmed stderr when Git exits
+/// non-zero; outside a checkout both return `Ok(None)`; inside `.git`
+/// (`--is-inside-work-tree` prints `false`) it returns `Ok(None)`; a working
+/// checkout returns `Ok(Some(root))`. Both error variants' words are pinned
+/// once. Removal control: mapping invocation failure to `Ok(None)` fails the
+/// `Invoke` assertion.
+#[test]
+fn toplevel_reports_typed_invoke_and_exit_errors() {
+    let dir = tempfile::tempdir().unwrap();
+    let outside = dir.path().join("outside");
+    let checkout = dir.path().join("checkout");
+    std::fs::create_dir(&outside).unwrap();
+    std::fs::create_dir(&checkout).unwrap();
+    std::fs::write(checkout.join(".git"), "corrupt\n").unwrap();
+
+    // Outside a checkout, both non-zero exit and invoke error yield Ok(None).
+    assert_eq!(
+        toplevel_with(&outside, |_| Ok(output(128, b"", b"not a repo\n"))),
+        Ok(None)
+    );
+    assert_eq!(
+        toplevel_with(&outside, |_| Err(std::io::Error::from(ErrorKind::NotFound))),
+        Ok(None)
+    );
+
+    // Inside Git metadata (`--is-inside-work-tree` answers `false`).
+    assert_eq!(
+        toplevel_with(&checkout, |q| {
+            assert_eq!(q, "--is-inside-work-tree");
+            Ok(output(0, b"false\n", b""))
+        }),
+        Ok(None)
+    );
+
+    // Normal worktree answer.
+    let expected = checkout.clone();
+    assert_eq!(
+        toplevel_with(&checkout, |q| match q {
+            "--is-inside-work-tree" => Ok(output(0, b"true\n", b"")),
+            _ => Ok(output(
+                0,
+                format!("{}\n", expected.display()).as_bytes(),
+                b""
+            )),
+        }),
+        Ok(Some(expected))
+    );
+
+    // In a checkout, a non-zero exit status returns `ToplevelError::Answered`.
+    let status = ExitStatus::from_raw(128 << 8);
+    let answered = toplevel_with(&checkout, |_| {
+        Ok(output(128, b"", b"  fatal: invalid gitfile  \n"))
+    });
+    assert_eq!(
+        answered,
+        Err(ToplevelError::Answered {
+            status,
+            stderr: "fatal: invalid gitfile".to_string(),
+        })
+    );
+    assert_eq!(
+        answered.unwrap_err().to_string(),
+        format!("git rev-parse answered {status}: fatal: invalid gitfile")
+    );
+
+    // In a checkout, an invocation failure returns `ToplevelError::Invoke`.
+    let invoke = toplevel_with(&checkout, |_| {
+        Err(std::io::Error::from(ErrorKind::NotFound))
+    });
+    assert_eq!(invoke, Err(ToplevelError::Invoke(ErrorKind::NotFound)));
+    assert_eq!(
+        invoke.unwrap_err().to_string(),
+        "git rev-parse could not be run: entity not found"
+    );
+}

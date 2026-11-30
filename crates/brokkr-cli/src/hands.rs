@@ -4,14 +4,15 @@
 //! (decision 0065 slice two, U8a2c).
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use brokkr_protocol::broker::Refusal;
 use brokkr_protocol::hands::{
-    self, Base64UrlError, BindRefusal, HandsSpec, Sealed, Session, SessionError, SpecRefusal,
-    REACH_BASE64URL_OPTION, REACH_OPTION, SPEC_BASE64URL_OPTION, SPEC_OPTION,
+    self, Base64UrlError, BindRefusal, HandsSpec, Keyed, Placement, Sealed, Session, SessionError,
+    SpecRefusal, REACH_BASE64URL_OPTION, REACH_OPTION, SPEC_BASE64URL_OPTION, SPEC_OPTION,
 };
+use brokkr_runtime::places::SkipError;
 use clap::builder::ArgPredicate;
 use clap::Subcommand;
 
@@ -456,7 +457,108 @@ fn reformat_missing_serve_reach(
 }
 
 pub(crate) fn run(command: HandsCommand) -> anyhow::Result<ExitCode> {
-    run_with(command, Session::create)
+    run_with(command, Session::placed)
+}
+
+/// Ask Git through `places::git_ignored`, extracting its detail string on
+/// failure for `Placement::of`.
+fn git_ignored_detail(dir: &Path, rel: &str) -> Result<bool, String> {
+    brokkr_runtime::places::git_ignored(dir, rel).map_err(|SkipError::Git { detail, .. }| detail)
+}
+
+/// The run state whose root is `keyed` placed for a box over `workdir` by
+/// the one placement check, before any session entry is made (#1091 ar3):
+/// every session tree stands in its session root under the engine's
+/// protected per-user root, never in the worktree and never under the
+/// engine's `TMPDIR` (#1091 ar14, W2); the proof is against the Git worktree that
+/// contains the workdir, as Git itself names it from the workdir, never a
+/// caller's walk (#1091 ar7, B2), and Git is asked through places.rs's
+/// asker, in its own words where it cannot answer. Serve, exec and
+/// doctor's probe each place their session here. Then the dead owners'
+/// trees in that root are reaped, only once the run state's chain is
+/// admitted by the descriptors the placement holds (#1091 ar11, R2), so a
+/// chain the session made next refuses is never cleaned, and said on
+/// stderr through the safe
+/// renderer, as a run's start says its own (#468): with no session under
+/// `TMPDIR`, the next hands start in the run state is the next start.
+pub(crate) fn placement(workdir: &Path, keyed: &Keyed) -> anyhow::Result<Placement> {
+    let placement = Placement::of(keyed, workdir, git_ignored_detail)?;
+    let reaped = placement.reap();
+    eprint!(
+        "{}",
+        reaped.lines_with(|tree| crate::render::Safe::new(tree).as_str().to_owned())
+    );
+    Ok(placement)
+}
+
+/// A run's start reaping the trees of hands sessions whose owners died,
+/// each said on stderr through the safe renderer (#468): in the engine's
+/// temporary directory, admitted by its descriptors (#1091 ar12, H3), and
+/// in the session root of the run state's root `keyed` under the engine's
+/// protected per-user root, where every box's session stands now (#1091
+/// ar14, W2), so a run, resume or rerun collects a killed server's tree
+/// with no hands start between. A tree at an old layout position in the
+/// worktree is never reaped (#1091 ar15, H1): `brokkr sweep` and doctor
+/// list it for the operator.
+pub(crate) fn reap_at_start(keyed: Option<&Keyed>) {
+    let reaped = [
+        Some(hands::reap_dead_sessions()),
+        keyed.map(hands::reap_keyed),
+    ];
+    for reaped in reaped.into_iter().flatten() {
+        let safe = |tree: &str| crate::render::Safe::new(tree).as_str().to_owned();
+        eprint!("{}", reaped.lines_with(safe));
+    }
+}
+
+/// The run state's root a box of the reach `sealed` places its session in:
+/// the key admission sealed beside the engine's HOME, never the artifact
+/// root's parent (#1091 ar14, W3); a reach with no key or no HOME refuses,
+/// typed ([`hands::Rootless`]).
+fn anchored(workdir: &Path, sealed: &Sealed) -> anyhow::Result<Placement> {
+    placement(workdir, &sealed.keyed()?)
+}
+
+/// A session `label` placed for a box over `workdir` in the root under
+/// `home`, the person's own, of the run state a launch from it writes
+/// ([`placement`]; brokkr-runtime's `places`), or why none is: doctor's
+/// dialect probe takes its session here (#1091 ar4, ar8; ar14, W2). With
+/// it comes that run state's artifact root, made if absent, the one its
+/// box is handed, as exec's and serve's are the engine's (#1091 ar10, M1).
+pub(crate) fn placed(
+    label: &str,
+    workdir: &Path,
+    home: &Path,
+) -> anyhow::Result<(Session, PathBuf)> {
+    let state = brokkr_runtime::places::run_state(workdir)?;
+    let keyed = Keyed::of(home, &state);
+    let session = Session::placed(label, &placement(workdir, &keyed)?)?;
+    let artifacts = std::path::absolute(state.join("artifacts"))?;
+    std::fs::create_dir_all(&artifacts)?;
+    Ok((session, artifacts))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The HOME a unit test hands the CLI's own verbs: the seam that keeps
+    /// every test's run-state root under a HOME of its own.
+    pub(crate) static HOME: std::cell::RefCell<PathBuf> = std::cell::RefCell::default();
+}
+
+/// The HOME the CLI's own verbs (doctor's probe, `brokkr sweep`) take the
+/// run state's root under (#1091 ar14, W2): they run as the person, whose
+/// HOME is the engine's, read as the broker reads it
+/// ([`hands::engine_home`]); as named where it does not resolve, which the
+/// protected walk refuses. A unit test has its own ([`HOME`]), empty
+/// unless it sets one, so no test reaches the real HOME.
+pub(crate) fn home() -> PathBuf {
+    #[cfg(test)]
+    return HOME.with_borrow(Clone::clone);
+    #[cfg(not(test))]
+    {
+        let environment = std::env::vars().collect();
+        hands::engine_home(&environment).unwrap_or_default()
+    }
 }
 
 /// Parse a sealed reach JSON document directly into [`Sealed`] with no
@@ -575,7 +677,7 @@ fn resolve_serve_documents(
 /// fails to pin what a refused session prints.
 fn run_with(
     command: HandsCommand,
-    session: impl FnOnce(&str) -> Result<Session, SessionError>,
+    session: impl FnOnce(&str, &Placement) -> Result<Session, SessionError>,
 ) -> anyhow::Result<ExitCode> {
     match command {
         HandsCommand::Serve {
@@ -595,18 +697,21 @@ fn run_with(
                     .map_err(anyhow::Error::msg)?;
             // The session outlives every call: overlay upper layers live
             // here until the harness closes the server's stdin, or a
-            // termination signal ends the server (#415).
-            let session = session("serve")?;
+            // termination signal ends the server (#415). Its place is
+            // proved first, so a refused one leaves nothing (#1091 ar3).
+            let session = session("serve", &anchored(&workdir, &sealed)?)?;
             session.remove_on_termination(Exit::of_signal)?;
             let stdin = std::io::stdin();
             let (input, output) = (stdin.lock(), std::io::stdout());
-            let path = session.path();
+            let path = session.path().to_path_buf();
             let (work, root) = (&workdir, &artifacts);
-            // Every call's box is built from the one reach it was served.
-            let run: &hands::Executor = &move |spec, work, root, at, command, timeout| {
-                hands::execute(spec, work, root, &sealed, at, command, timeout)
+            // Every call's box is built from the one reach it was served, in
+            // the one session placed for its workdir, which it holds until
+            // the server ends (#1091 ar4).
+            let run: &hands::Executor = &move |spec, work, root, _, command, timeout| {
+                hands::execute(spec, work, root, &sealed, &session, command, timeout)
             };
-            hands::serve(input, output, work, root, path, &spec, run)?;
+            hands::serve(input, output, work, root, &path, &spec, run)?;
             Ok(Exit::Completed.into())
         }
         HandsCommand::Exec {
@@ -627,8 +732,17 @@ fn run_with(
                 Some("--") => command[1..].to_vec(),
                 _ => command,
             };
+            let placed = anchored(&workdir, &sealed)?;
             let bundle_root = bundle_root.as_deref();
-            let ran = hands::run_boxed(&spec, &workdir, &artifacts, &sealed, bundle_root, &command);
+            let ran = hands::run_boxed(
+                &spec,
+                &workdir,
+                &placed,
+                &artifacts,
+                &sealed,
+                bundle_root,
+                &command,
+            );
             let code = ran.map_err(anyhow::Error::msg)?;
             Ok(Exit::of_box(code).into())
         }
@@ -636,4 +750,4 @@ fn run_with(
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

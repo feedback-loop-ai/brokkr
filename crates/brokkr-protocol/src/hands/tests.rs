@@ -2,6 +2,7 @@ use super::*;
 use std::io::Cursor;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
+use std::process::Stdio;
 
 #[cfg(target_os = "linux")]
 mod checked;
@@ -12,6 +13,8 @@ mod held;
 #[cfg(target_os = "linux")]
 mod launcher;
 #[cfg(target_os = "linux")]
+mod masked;
+#[cfg(target_os = "linux")]
 mod provision;
 mod quoted;
 mod sealed;
@@ -20,6 +23,8 @@ mod server;
 mod sources;
 #[cfg(target_os = "linux")]
 mod store;
+mod tmpdir;
+mod umask;
 
 fn spec_of(raw: Value) -> HandsSpec {
     HandsSpec::parse(&raw).unwrap()
@@ -44,13 +49,27 @@ fn sealed(spec: &HandsSpec, work: &Path, home: &Path) -> Sealed {
     seal(spec, home, work, &git_facts(work), None)
 }
 
-/// A canonical temporary root holding an existing worktree, `work`.
-fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
+/// A canonical temporary root holding an existing worktree, `work`. The
+/// session's placement tests share it.
+pub(in crate::hands) fn fixture() -> (tempfile::TempDir, PathBuf, PathBuf) {
     let dir = tempfile::tempdir().unwrap();
     let root = dir.path().canonicalize().unwrap();
     let work = root.join("work");
     std::fs::create_dir(&work).unwrap();
     (dir, root, work)
+}
+
+/// The root of the run state `tmp` names under a HOME of the test's own,
+/// `tmp/home`, made (#1091 ar14, W2): no test's run-state root stands
+/// under the real HOME.
+pub(in crate::hands) fn homed(tmp: &Path) -> super::Keyed {
+    use std::os::unix::fs::PermissionsExt;
+    let home = tmp.join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    for made in [tmp, &home] {
+        std::fs::set_permissions(made, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    super::Keyed::of(&home, tmp)
 }
 
 /// The argv of a workspace box of `spec` over `work`, handed `artifacts`
@@ -76,10 +95,11 @@ fn held_from(
 ) -> std::io::Result<Boxed> {
     // Bound first: Rust 1.88, the MSRV, does not extend a temporary's life
     // into a struct literal.
-    let session = dir.join("session");
+    let session = Anchor::open(&dir.join("session"))?;
     let writes = OverlayWrites::Session(&session);
-    let scratch = dir.join("scratch");
+    let scratch = Anchor::open(dir)?.below(Path::new("scratch"))?;
     let workspace = Workspace {
+        masks: super::sealed::Masks::Named,
         spec,
         workdir: work,
         artifacts,
@@ -89,7 +109,23 @@ fn held_from(
         identity: &[],
         bundle_root: None,
     };
+    allow_boxed_without_sysfs();
     workspace.boxed(&one("true"))
+}
+
+/// Inside a seat's hands box (`BROKKR_HANDS_BOX=1`), `/sys` is unmounted, so
+/// unit tests building a box against the live host plant an empty loop list
+/// unless they already planted one. Outside a box (including CI), the real
+/// `/sys/block` is read unchanged (#1091 ar22, H7).
+pub(super) fn allow_boxed_without_sysfs() {
+    #[cfg(target_os = "linux")]
+    if server::boxed() {
+        super::sealed::LOOP_BACKINGS.with_borrow_mut(|slot| {
+            if slot.is_none() {
+                *slot = Some(Ok(Vec::new()));
+            }
+        });
+    }
 }
 
 /// A box's argv, each descriptor it mounts, or reads an overlay's lower
@@ -123,7 +159,7 @@ fn workspace_argv(spec: &HandsSpec, work: &Path, dir: &Path) -> std::io::Result<
 }
 
 /// `git` run with `args` in `repo`, which must succeed.
-fn git(repo: &Path, args: &[&str]) {
+pub(in crate::hands) fn git(repo: &Path, args: &[&str]) {
     let ran = Command::new("git").args(args).current_dir(repo).output();
     let ran = ran.unwrap();
     assert!(
@@ -348,10 +384,16 @@ fn the_namespace_is_built_from_an_empty_root_and_binds_what_the_spec_names() {
     let none: &[(String, String)] = &[];
     // A box beside the engine's artifact root, its overlays in the session,
     // built from the reach sealed for it in its workdir as it stands.
+    // Its scratch is made below the scratch's parent, held as the walk's
+    // anchor, as a session's is (#1091 ar7).
     let build = |spec, workdir: &Path, scratch: &Path, identity, bundle_root: Option<&Path>| {
-        let (writes, artifacts) = (OverlayWrites::Session(&session), &artifacts);
+        let at = &Anchor::open(scratch.parent().unwrap())?;
+        let scratch = &at.below(Path::new(scratch.file_name().unwrap()))?;
+        let held = Anchor::open(&session)?;
+        let (writes, artifacts) = (OverlayWrites::Session(&held), &artifacts);
         let sealed = &sealed(spec, workdir, &home);
         let workspace = Workspace {
+            masks: super::sealed::Masks::Named,
             spec,
             workdir,
             artifacts,
@@ -361,6 +403,7 @@ fn the_namespace_is_built_from_an_empty_root_and_binds_what_the_spec_names() {
             identity,
             bundle_root,
         };
+        allow_boxed_without_sysfs();
         workspace.boxed(&one("true")).map(described)
     };
     let argv = build(&spec, &workdir, &scratch, none, Some(&bundle)).unwrap();
@@ -452,45 +495,64 @@ fn the_namespace_is_built_from_an_empty_root_and_binds_what_the_spec_names() {
     let argv = build(&open, &workdir, &scratch, none, None).unwrap();
     assert!(!argv.iter().any(|part| part == "--unshare-net"));
 
-    // A relative workdir is bound and entered at its absolute path — a
-    // relative destination would land the worktree over the box's root
-    // and shadow /runtime before the bundle mounts there — and the empty
-    // path, which has no absolute form, is an error rather than a box
-    // rooted nowhere.
-    let relative = build(&open, Path::new("."), &scratch, none, None).unwrap();
-    let here = std::path::absolute(".").unwrap();
-    let here = namespace_path(&here);
-    let relative_text = relative.join(" ");
-    assert!(
-        relative_text.contains(&format!("--bind-fd {here} {here}")),
-        "{relative_text}"
-    );
-    assert!(relative_text.contains(&format!("--chdir {here} --")));
-    assert!(!relative.iter().any(|part| part == "."));
-    assert!(build(&open, Path::new(""), &scratch, none, None).is_err());
+    assert_relative_workdir(|workdir| build(&open, workdir, &scratch, none, None));
 
     // A scratch that cannot be created is an error, never a half box;
     // and so is an overlay layer that cannot be made.
     let blocked = dir.path().join("file");
     std::fs::write(&blocked, "").unwrap();
-    assert!(build(&open, &workdir, &blocked.join("etc"), none, None).is_err());
+    assert!(build(&open, &workdir, &blocked, none, None).is_err());
     let overlay_only =
         spec_of(json!({"kind": "workspace", "binds": [{"path": "/opt/x", "mode": "overlay"}]}));
-    let (reach, session) = (
-        sealed(&overlay_only, &workdir, &home),
-        blocked.join("session"),
+    let reach = sealed(&overlay_only, &workdir, &home);
+    let layered = dir.path().join("layered");
+    let (held, at) = (
+        Anchor::open(&layered).unwrap(),
+        Anchor::open(dir.path()).unwrap(),
     );
+    std::fs::write(layered.join("overlay"), "").unwrap();
+    let scratch = at.below(Path::new("scratch")).unwrap();
     let workspace = Workspace {
+        masks: super::sealed::Masks::Named,
         spec: &overlay_only,
         workdir: &workdir,
         artifacts: &artifacts,
         sealed: &reach,
         scratch: &scratch,
-        writes: OverlayWrites::Session(&session),
+        writes: OverlayWrites::Session(&held),
         identity: none,
         bundle_root: None,
     };
     assert!(workspace.boxed(&one("true")).is_err());
+}
+
+/// A relative workdir is bound and entered at its absolute path — a
+/// relative destination would land the worktree over the box's root
+/// and shadow /runtime before the bundle mounts there — and the empty
+/// path, which has no absolute form, is an error rather than a box
+/// rooted nowhere. Inside a seat's hands box, `.` is a bind-mounted
+/// host block filesystem while `/dev` hides block devices and `/sys` is
+/// unmounted, so H5 rightly refuses it (#1091 ar21, H5).
+#[cfg(unix)]
+fn assert_relative_workdir(build: impl Fn(&Path) -> std::io::Result<Vec<String>>) {
+    if server::boxed() {
+        skip_boundary_proof(
+            boundary_evidence_required(),
+            "a seat's hands box hides /dev block devices and /sys, so H5 refuses a bind-mounted host workdir",
+        );
+    } else {
+        let relative = build(Path::new(".")).unwrap();
+        let here = std::path::absolute(".").unwrap();
+        let here = namespace_path(&here);
+        let relative_text = relative.join(" ");
+        assert!(
+            relative_text.contains(&format!("--bind-fd {here} {here}")),
+            "{relative_text}"
+        );
+        assert!(relative_text.contains(&format!("--chdir {here} --")));
+        assert!(!relative.iter().any(|part| part == "."));
+    }
+    assert!(build(Path::new("")).is_err());
 }
 
 /// A stand-in `bwrap` in `dir` that records the argv its caller hands it,
@@ -571,47 +633,49 @@ fn the_workspace_and_exec_argv_keep_their_exact_order_and_identity() {
     ]}));
     let reach = sealed(&spec, &work, &home);
     let (bwrap, record) = recording_bwrap(&root);
-    let expected =
-        |scratch: &Path, net: &str, bundle: &str, overlay: String, exec: &str, run: &str| {
-            let mut argv: Vec<String> = format!(
-                "bwrap --die-with-parent --new-session --unshare-user --disable-userns \
+    let expected = |net: &str, bundle: &str, overlay: String, exec: &str, run: &str| {
+        let mut argv: Vec<String> = format!(
+            "bwrap --die-with-parent --new-session --unshare-user --disable-userns \
              --assert-userns-disabled --unshare-pid --unshare-ipc --unshare-uts \
              --unshare-cgroup-try --cap-drop ALL {net} --clearenv \
              --setenv {HANDS_BOX_ENV} 1 --proc /proc --dev /dev --dir /runtime --dir /etc \
              --dir /home --dir /root --dir /run --dir /usr"
-            )
-            .split_whitespace()
-            .map(String::from)
-            .collect();
-            for host in HOST_TOOLCHAIN_BINDS {
-                argv.extend(["--ro-bind-try", host, host].map(String::from));
-            }
-            let (s, w, c) = (scratch.display(), work.display(), common.display());
-            let (k, h) = (cargo.display(), home.display());
-            argv.extend(
-                format!(
-                    "--ro-bind {s}/etc/passwd /etc/passwd --ro-bind {s}/etc/group /etc/group \
-                 --ro-bind {s}/etc/hosts /etc/hosts \
-                 --ro-bind {s}/etc/nsswitch.conf /etc/nsswitch.conf \
-                 --bind {s}/home {SANDBOX_HOME} --bind {s}/tmp /tmp --bind-fd <fd> {w} \
+        )
+        .split_whitespace()
+        .map(String::from)
+        .collect();
+        for host in HOST_TOOLCHAIN_BINDS {
+            argv.extend(["--ro-bind-try", host, host].map(String::from));
+        }
+        let (w, c) = (work.display(), common.display());
+        let (k, h) = (cargo.display(), home.display());
+        // The identity is mounted from the handles it was written
+        // through, in the call's held scratch (#1091 ar7).
+        argv.extend(
+            format!(
+                "--ro-bind-fd <fd> /etc/passwd --ro-bind-fd <fd> /etc/group \
+                 --ro-bind-fd <fd> /etc/hosts \
+                 --ro-bind-fd <fd> /etc/nsswitch.conf \
+                 --bind-fd <fd> {SANDBOX_HOME} --bind-fd <fd> /tmp --bind-fd <fd> {w} \
                  {bundle} --bind-fd <fd> {c} --tmpfs {c}/hooks \
                  --ro-bind-fd <fd> {c}/config --bind-fd <fd> {w}/.forge {overlay} \
                  --ro-bind /dev/null {k}/credentials.toml --ro-bind-fd <fd> {h}/tools \
                  --bind-fd <fd> {h}/pad {exec} \
                  --ro-bind-fd <fd> {w}/.forge/artifacts --setenv HOME {SANDBOX_HOME} \
                  --setenv USER runner --setenv LOGNAME runner --setenv TMPDIR /tmp \
+                 --setenv TMP /tmp --setenv TEMP /tmp \
                  --setenv PATH /runtime:{k}/bin:/usr/local/bin:/usr/bin:/bin \
                  --setenv LANG C.UTF-8 --setenv LC_ALL C.UTF-8 --setenv CI true \
                  --setenv DISABLE_AUTOUPDATER 1 --setenv DISABLE_TELEMETRY 1 \
                  --setenv GIT_CONFIG_PARAMETERS 'commit.gpgsign'='false' \
                  --setenv CARGO_HOME {k} \
                  --setenv GIT_AUTHOR_NAME Seat --chdir {w} -- {run}"
-                )
-                .split_whitespace()
-                .map(String::from),
-            );
-            argv
-        };
+            )
+            .split_whitespace()
+            .map(String::from),
+        );
+        argv
+    };
     let k = cargo.display();
     let layer = session.join("overlay/0");
     let lower = format!("--ro-bind-fd <fd> {k} --overlay-src /proc/self/fd/<fd>");
@@ -622,36 +686,54 @@ fn the_workspace_and_exec_argv_keep_their_exact_order_and_identity() {
     );
     // One call of the workspace tool: its session's overlays, no bundle.
     let timeout = Duration::from_secs(30);
+    allow_boxed_without_sysfs();
     let called = execute_in(
         &bwrap, &spec, &work, &artifacts, &reach, &scratch, &session, &git, "true", timeout,
     );
     assert_eq!(called.unwrap().exit_code, 0);
-    let run = "/bin/bash -lc true";
-    let workspace_argv = expected(&scratch, "--unshare-net", "", workspace, "", run);
-    assert_eq!(unnumbered(recorded(&record)), workspace_argv);
+    assert_eq!(
+        unnumbered(recorded(&record)),
+        expected("--unshare-net", "", workspace, "", "/bin/bash -lc true")
+    );
 
-    // The exec box: networked here, its overlays in RAM, the bundle, and
-    // this binary bound read-only after the declared binds by the caller.
+    assert_exec_box_argv(
+        (&bwrap, &record, &work, &home, &artifacts, &session, &bundle),
+        (&spec.binds, &git, &lower, &k),
+        |network, bundled, overlay, exec, run| expected(network, bundled, overlay, exec, run),
+    );
+}
+
+fn assert_exec_box_argv(
+    paths: (&Path, &Path, &Path, &Path, &Path, &Path, &Path),
+    extra: (&[Bind], &[(String, String)], &str, &std::path::Display<'_>),
+    expected: impl Fn(&str, &str, String, &str, &str) -> Vec<String>,
+) {
+    let (bwrap, record, work, home, artifacts, session, bundle) = paths;
+    let (binds, git, lower, k) = extra;
     let mut exec_spec = spec_of(json!({"kind": "workspace", "network": true}));
-    exec_spec.binds = spec.binds.clone();
+    exec_spec.binds = binds.to_vec();
+    let exec_reach = sealed(&exec_spec, work, home);
+    allow_boxed_without_sysfs();
     let boxed = run_boxed_in(
-        &bwrap,
+        bwrap,
         &exec_spec,
-        &work,
-        &artifacts,
-        &sealed(&exec_spec, &work, &home),
-        &session,
-        &git,
-        Some(bundle.as_path()),
+        work,
+        artifacts,
+        &exec_reach,
+        session,
+        git,
+        Some(bundle),
         &one("true"),
     );
     assert_eq!(boxed, Ok(0));
     let ram = format!("{lower} --tmp-overlay {k}");
     let bundled = format!("--ro-bind {} {SANDBOX_BUNDLE}", bundle.display());
     let exe = std::env::current_exe().unwrap();
-    let exec = format!("--ro-bind-fd <fd> {e}", e = exe.display());
-    let exec_argv = expected(&session.join("call"), "", &bundled, ram, &exec, "true");
-    assert_eq!(unnumbered(recorded(&record)), exec_argv);
+    let exec = format!("--ro-bind-fd <fd> {}", exe.display());
+    assert_eq!(
+        unnumbered(recorded(record)),
+        expected("", &bundled, ram, &exec, "true")
+    );
 }
 
 /// The identity the namespace builder generates for every box: the
@@ -660,9 +742,10 @@ fn the_workspace_and_exec_argv_keep_their_exact_order_and_identity() {
 #[test]
 fn the_generated_identity_is_the_engines_own_and_resolves_from_files() {
     let dir = tempfile::tempdir().unwrap();
-    let etc_dir = dir.path().canonicalize().unwrap().join("etc");
+    let held = Anchor::open(&dir.path().canonicalize().unwrap()).unwrap();
+    let etc_dir = held.path().join("etc");
     let mut namespace = Namespace::open(Profile::Workspace, false);
-    namespace.identity(&etc_dir).unwrap();
+    namespace.identity(&held, Path::new("etc")).unwrap();
     let (uid, gid) = ids();
     let etc = |name: &str| std::fs::read_to_string(etc_dir.join(name)).unwrap();
     assert_eq!(
@@ -786,8 +869,11 @@ fn the_rendering_labels_every_section_and_output_is_bounded_while_draining() {
 #[test]
 fn a_toolchain_variable_is_set_by_its_own_bind_only() {
     let dir = tempfile::tempdir().unwrap();
+    // A worktree beside the HOME, never holding it (#1091 ar14, W4).
+    let work = dir.path().join("work");
+    std::fs::create_dir(&work).unwrap();
     let toolchain = |raw: Value| -> Vec<String> {
-        let argv = workspace_argv(&spec_of(raw), dir.path(), dir.path()).unwrap();
+        let argv = workspace_argv(&spec_of(raw), &work, dir.path()).unwrap();
         argv.windows(2)
             .filter(|pair| pair[0] == "--setenv")
             .map(|pair| pair[1].clone())
@@ -1056,15 +1142,12 @@ fn the_box_hides_the_host_and_holds_the_worktree() {
     let host_secret = dir.path().join("host-secret");
     std::fs::write(&host_secret, "never\n").unwrap();
     let spec = HandsSpec::default();
-    let owner = Session::create_under(dir.path(), "test").unwrap();
+    let owner = Session::placed_under(dir.path(), &workdir, "test");
     let (long, artifacts) = (Duration::from_secs(30), artifact_root(dir.path()));
     // The workspace tool over the worktree and session, beside the
     // engine's artifact root, built from the reach sealed for it.
     let run = |spec: &HandsSpec, command: &str, timeout| {
-        let (reach, at) = (
-            sealed(spec, &workdir, &dir.path().join("home")),
-            owner.path(),
-        );
+        let (reach, at) = (sealed(spec, &workdir, &dir.path().join("home")), &owner);
         execute(spec, &workdir, &artifacts, &reach, at, command, timeout).unwrap()
     };
 
@@ -1154,7 +1237,8 @@ fn the_box_hides_the_host_and_holds_the_worktree() {
         Duration::from_secs(1),
     )
     .unwrap_err();
-    assert!(blocked.contains("namespace"), "{blocked}");
+    // Its parent, a file, is no anchor to make it in (#1091 ar7).
+    assert_eq!(blocked, "hands scratch: Not a directory (os error 20)");
 }
 
 /// #504: a single-shot exec box's overlay writes to a tmpfs inside the
@@ -1172,18 +1256,23 @@ fn an_exec_box_writes_its_overlays_to_ram() {
     let path = tool.to_string_lossy().into_owned();
     let spec = spec_of(json!({"kind": "workspace", "binds": [{"path": path, "mode": "overlay"}]}));
     let (home, none) = (dir.path().join("home"), &[]);
-    let (scratch, artifacts) = (dir.path().join("scratch"), artifact_root(dir.path()));
-    let reach = sealed(&spec, &workdir, &home);
+    let (at, artifacts) = (Anchor::open(dir.path()).unwrap(), artifact_root(dir.path()));
+    let (reach, scratch) = (
+        sealed(&spec, &workdir, &home),
+        at.below(Path::new("scratch")),
+    );
     let workspace = Workspace {
+        masks: super::sealed::Masks::Named,
         spec: &spec,
         workdir: &workdir,
         artifacts: &artifacts,
         sealed: &reach,
-        scratch: &scratch,
+        scratch: &scratch.unwrap(),
         writes: OverlayWrites::Ram,
         identity: none,
         bundle_root: None,
     };
+    allow_boxed_without_sysfs();
     let boxed = workspace.boxed(&one("true")).unwrap();
     let argv = boxed.argv();
     let at = argv
@@ -1310,15 +1399,10 @@ fn git_works_in_the_box_and_cannot_plant_a_hook() {
     assert_eq!(git_facts(dir.path()).common_dir, None);
 
     let spec = HandsSpec::default();
-    let owner = Session::create_under(dir.path(), "git").unwrap();
-    let session = owner.path().to_path_buf();
+    let owner = Session::placed_under(dir.path(), &worktree, "git");
     let (long, artifacts) = (Duration::from_secs(30), artifact_root(dir.path()));
     let reach = sealed(&spec, &worktree, dir.path());
-    let run = |command: &str| {
-        execute(
-            &spec, &worktree, &artifacts, &reach, &session, command, long,
-        )
-    };
+    let run = |command: &str| execute(&spec, &worktree, &artifacts, &reach, &owner, command, long);
     let status = run("git status --porcelain && echo ok").unwrap();
     assert_eq!(status.exit_code, 0, "{}", status.render());
     let committed = run(
@@ -1390,7 +1474,7 @@ fn a_plain_repositorys_seat_commits_in_the_box() {
         git(&work, &["config", key, value]);
     }
     let spec = HandsSpec::default();
-    let owner = Session::create_under(&root, "plain").unwrap();
+    let owner = Session::placed_under(&root, &work, "plain");
     let (artifacts, reach) = (
         artifact_root(&root),
         sealed(&spec, &work, &root.join("home")),
@@ -1398,16 +1482,7 @@ fn a_plain_repositorys_seat_commits_in_the_box() {
     let command = "echo b > b.txt && git add b.txt && git commit -q -m boxed \
                    && git log -1 --format='%s %an %G?' && ls .git/hooks | wc -l";
     let long = Duration::from_secs(30);
-    let ran = execute(
-        &spec,
-        &work,
-        &artifacts,
-        &reach,
-        owner.path(),
-        command,
-        long,
-    )
-    .unwrap();
+    let ran = execute(&spec, &work, &artifacts, &reach, &owner, command, long).unwrap();
     assert_eq!(
         (ran.exit_code, ran.stdout.as_str()),
         (0, "boxed Host Operator N\n0\n"),
@@ -1564,7 +1639,9 @@ fn the_unboxed_environment_hands_nothing_of_the_engines_over() {
         &private_tmp,
     );
     assert_eq!(table["HOME"], private_home.display().to_string());
-    assert_eq!(table["TMPDIR"], private_tmp.display().to_string());
+    for name in ["TMPDIR", "TMP", "TEMP"] {
+        assert_eq!(table[name], private_tmp.display().to_string(), "{name}");
+    }
     assert_eq!(table["PATH"], "/usr/local/bin:/usr/bin:/bin");
     assert_eq!(table["USER"], "carol");
     assert_eq!(table["LOGNAME"], "carol");
@@ -1773,6 +1850,8 @@ fn the_unboxed_environment_has_exact_keys_on_both_platforms() {
     let mut expected: BTreeSet<&str> = [
         "HOME",
         "TMPDIR",
+        "TMP",
+        "TEMP",
         "PATH",
         "USER",
         "LOGNAME",
@@ -1802,6 +1881,10 @@ fn the_unboxed_environment_has_exact_keys_on_both_platforms() {
         ("NPM_CONFIG_CACHE", ".npm"),
     ] {
         assert_eq!(table[key], home.join(dir).display().to_string(), "{key}");
+    }
+    // `TMP` and `TEMP` are set to the private tmp, never inherited (#1091).
+    for key in ["TMP", "TEMP"] {
+        assert_eq!(table[key], private_tmp.display().to_string(), "{key}");
     }
 
     // Names are matched exactly: another spelling of an allowed name is
@@ -1840,6 +1923,8 @@ fn the_unboxed_environment_has_exact_keys_on_both_platforms() {
     let expected: BTreeSet<&str> = [
         "HOME",
         "TMPDIR",
+        "TMP",
+        "TEMP",
         "LANG",
         "LC_ALL",
         "CI",
@@ -1851,92 +1936,5 @@ fn the_unboxed_environment_has_exact_keys_on_both_platforms() {
     assert_eq!(
         minimal.keys().map(String::as_str).collect::<BTreeSet<_>>(),
         expected
-    );
-}
-
-/// The part marker of the umask control: its presence plays the part,
-/// its value names the file the private dirs' modes are written to
-/// (#570).
-const UMASK_RECORD: &str = "BROKKR_HANDS_TEST_UMASK_RECORD";
-
-/// The part this test binary plays when the umask control re-executes it
-/// (#570): it drives `workspace_argv` over a scratch tree under whatever
-/// umask the exec'ing shell set and writes the two private dirs' modes
-/// down. Run on its own, it plays none.
-#[test]
-#[ignore = "played only when a test re-executes this binary"]
-fn umask_role() {
-    let Some(record) = std::env::var_os(UMASK_RECORD) else {
-        return;
-    };
-    let dir = tempfile::tempdir().unwrap();
-    let workdir = dir.path().join("work");
-    std::fs::create_dir(&workdir).unwrap();
-    workspace_argv(&HandsSpec::default(), &workdir, dir.path()).unwrap();
-    std::fs::write(record, private_modes(dir.path())).unwrap();
-}
-
-/// The modes of the private home and tmp `workspace_argv` made under
-/// `dir`, in octal, as one line (#570).
-fn private_modes(dir: &Path) -> String {
-    let mode = |name: &str| {
-        std::fs::metadata(dir.join("scratch").join(name))
-            .unwrap()
-            .permissions()
-            .mode()
-            & 0o7777
-    };
-    format!("{:o} {:o}\n", mode("home"), mode("tmp"))
-}
-
-/// #570: a private home and tmp that already exist at a group-writable
-/// mode are narrowed to owner-only, not kept: mkdir(2)'s mode reaches
-/// only a directory it makes. The 775 is set outright, so no umask is
-/// needed to plant it.
-#[test]
-fn box_argv_narrows_private_dirs_that_already_exist() {
-    let dir = tempfile::tempdir().unwrap();
-    let workdir = dir.path().join("work");
-    std::fs::create_dir(&workdir).unwrap();
-    for name in ["home", "tmp"] {
-        let path = dir.path().join("scratch").join(name);
-        std::fs::create_dir_all(&path).unwrap();
-        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o775)).unwrap();
-    }
-    workspace_argv(&HandsSpec::default(), &workdir, dir.path()).unwrap();
-    assert_eq!(private_modes(dir.path()), "700 700\n");
-}
-
-/// #570, the removal control that needs no namespace: it is the box's
-/// argv builder, not the running box, that makes the private home and tmp
-/// owner-only, so the pin holds on every host. The caller's umask is 002
-/// only in the child shell that execs this binary — never in this test
-/// process, where it would race every parallel test — and the modes come
-/// back as exact bytes: 700 under the fix, 775 if `create_dir_all` ever
-/// returns.
-#[test]
-fn box_argv_makes_the_private_dirs_owner_only_under_umask_002() {
-    let dir = tempfile::tempdir().unwrap();
-    let record = dir.path().join("record");
-    let seen = Command::new("sh")
-        .args([
-            "-c",
-            "umask 002; exec \"$0\" --exact hands::tests::umask_role --ignored",
-            std::env::current_exe().unwrap().to_str().unwrap(),
-        ])
-        .env(UMASK_RECORD, &record)
-        .output()
-        .unwrap();
-    assert!(
-        seen.status.success(),
-        "{}",
-        String::from_utf8_lossy(&seen.stderr)
-    );
-    assert_eq!(
-        std::fs::read_to_string(&record).unwrap(),
-        "700 700\n",
-        "the private home and tmp are owner-only whatever the caller's \
-         umask; the child said: {}",
-        String::from_utf8_lossy(&seen.stderr)
     );
 }

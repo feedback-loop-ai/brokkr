@@ -10,6 +10,7 @@ use brokkr_core::envelope::EventType;
 use brokkr_store::Store;
 use serde_json::json;
 
+use super::super::tests::laid;
 use super::*;
 use crate::render::Safe;
 
@@ -85,7 +86,7 @@ fn a_tree_no_row_names_is_listed_with_its_size_and_never_removed() {
     let dir = tempdir();
     let mut store = journal(dir.path());
     succeeded(&mut store, "11111111-1111-4111-8111-111111111111");
-    let root = dir.path().join("scratch");
+    let root = laid(dir.path());
     let named = root.join("11111111-1111-4111-8111-111111111111");
     let orphan = root.join("orphan\x1b[2J");
     std::fs::create_dir_all(&named).unwrap();
@@ -139,7 +140,9 @@ fn a_journal_with_no_seat_rows_adds_no_line_and_a_gone_root_is_reported() {
     let dir = tempdir();
     let mut store = journal(dir.path());
     succeeded(&mut store, "11111111-1111-4111-8111-111111111111");
-    let root = dir.path().join("missing").join("scratch");
+    let missing = dir.path().join("missing");
+    let keyed = brokkr_protocol::hands::Keyed::of(&missing.join("home"), &missing.join(".forge"));
+    let root = keyed.path().join("scratch");
     store
         .record_seat_tree(RUN, "effect", "11111111-1111-4111-8111-111111111111", &root)
         .unwrap();
@@ -158,9 +161,9 @@ fn a_count_that_finds_the_tree_gone_or_refuses_is_a_warning() {
     let dir = tempdir();
     let _store = journal(dir.path());
     let mut report = empty_report();
-    let gone = dir.path().join("gone");
+    let gone = laid(dir.path()).join("gone");
     line(&mut report, &gone);
-    let file = dir.path().join("file");
+    let file = laid(dir.path()).join("file");
     std::fs::write(&file, b"x").unwrap();
     line(&mut report, &file);
     assert!(report.healthy);
@@ -186,9 +189,9 @@ fn a_count_that_finds_the_tree_gone_or_refuses_is_a_warning() {
 fn a_kept_count_that_finds_the_tree_gone_or_refuses_still_names_its_reason() {
     let dir = tempdir();
     let mut report = empty_report();
-    let gone = dir.path().join("gone");
+    let gone = laid(dir.path()).join("gone");
     kept_line(&mut report, &gone, "its attempt ended failed");
-    let file = dir.path().join("file");
+    let file = laid(dir.path()).join("file");
     std::fs::write(&file, b"x").unwrap();
     kept_line(&mut report, &file, "its attempt ended failed");
     assert!(report.healthy);
@@ -215,7 +218,7 @@ fn a_kept_count_that_finds_the_tree_gone_or_refuses_still_names_its_reason() {
 #[test]
 fn a_hostile_kept_name_and_reason_are_stripped_from_the_line() {
     let dir = tempdir();
-    let tree = dir.path().join("kept\x1b[2Jname");
+    let tree = laid(dir.path()).join("kept\x1b[2Jname");
     std::fs::create_dir_all(&tree).unwrap();
     let reason = "its attempt ended \x1b[2Jfailed";
     let mut report = empty_report();
@@ -239,7 +242,7 @@ fn a_hostile_kept_name_and_reason_are_stripped_from_the_line() {
 /// A tree with one sealed directory, and the count that reads only its
 /// lower bound. The caller restores the directory's mode.
 fn sealed_tree(dir: &Path) -> (PathBuf, brokkr_protocol::tree::Counted) {
-    let tree = dir.join("tree");
+    let tree = laid(dir).join("tree");
     let sealed = tree.join("sealed");
     std::fs::create_dir_all(&sealed).unwrap();
     std::fs::write(sealed.join("data"), b"x").unwrap();
@@ -332,11 +335,11 @@ fn a_root_that_is_not_its_own_canonical_path_is_named() {
     let dir = tempdir();
     let mut store = journal(dir.path());
     let real = dir.path().join("real");
-    let root = real.join("scratch");
+    let root = laid(&real);
     std::fs::create_dir_all(root.join("orphan")).unwrap();
     let link = dir.path().join("link");
     std::os::unix::fs::symlink(&real, &link).unwrap();
-    let named_root = link.join("scratch");
+    let named_root = link.join(root.strip_prefix(&real).unwrap());
     store
         .record_seat_tree(
             RUN,
@@ -357,12 +360,16 @@ fn a_root_that_is_not_its_own_canonical_path_is_named() {
                 "warn     tree: {}: not its own canonical path, so the sweep keeps its trees",
                 named_root.display()
             ),
+            // The count walks from `/` and refuses the link (#1091 ar14).
             format!(
-                "warn     tree: {}: gone before the count, kept: its root is not its own \
+                "warn     tree: {}: the count failed: removing {}: protected root: '{}' is a \
+                 link, and no link is followed on the way, kept: its root is not its own \
                  canonical path",
                 named_root
                     .join("11111111-1111-4111-8111-111111111111")
-                    .display()
+                    .display(),
+                named_root.display(),
+                link.display()
             ),
         ]
     );
@@ -371,22 +378,75 @@ fn a_root_that_is_not_its_own_canonical_path_is_named() {
 #[test]
 fn an_entry_that_vanishes_before_its_stat_adds_no_line() {
     let dir = tempdir();
-    let root = dir.path().join("scratch");
+    let root = laid(dir.path());
     std::fs::create_dir_all(root.join("orphan")).unwrap();
     let mut report = empty_report();
 
-    list_with(&mut report, &root, &Named::default(), |_| {
-        Err(std::io::Error::from(std::io::ErrorKind::NotFound))
-    });
+    let held = SeatScratch::open(&root).unwrap().unwrap();
+    list_held_with(
+        &mut report,
+        &root,
+        &Named::default(),
+        &held,
+        |held, name| {
+            std::fs::remove_dir(root.join(name)).unwrap();
+            held.is_directory(name)
+        },
+    );
 
     assert!(report.healthy);
     assert!(report.lines.is_empty());
 }
 
 #[test]
+fn a_swapped_root_is_listed_and_counted_from_its_admitted_descriptor() {
+    let dir = tempdir();
+    let root = laid(dir.path());
+    let moved = root.with_extension("moved");
+    let original = root.join("original");
+    let replacement = root.join("replacement");
+    std::fs::create_dir(&original).unwrap();
+    std::fs::write(original.join("kept"), b"original data").unwrap();
+    let bytes = count_seat_tree(&original).unwrap().unwrap().bytes;
+    let mut report = empty_report();
+
+    list_with(&mut report, &root, &Named::default(), || {
+        std::fs::rename(&root, &moved).unwrap();
+        std::fs::create_dir_all(&replacement).unwrap();
+        std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o700)).unwrap();
+        std::fs::write(replacement.join("kept"), b"replacement data").unwrap();
+    });
+
+    assert_line(
+        &report,
+        format!(
+            "warn     tree: {}: {bytes} bytes, named by no seat tree",
+            original.display()
+        ),
+    );
+    assert_eq!(
+        std::fs::read(moved.join("original/kept")).unwrap(),
+        b"original data"
+    );
+    assert_eq!(
+        std::fs::read(replacement.join("kept")).unwrap(),
+        b"replacement data"
+    );
+
+    let held = SeatScratch::open(&root).unwrap().unwrap();
+    let parent = OsStr::new("..");
+    assert!(!held.is_directory(parent));
+    let refused = held.count(parent).unwrap_err();
+    assert!(
+        matches!(refused, TreeError::Io { path, cause } if path == root.join(parent)
+        && cause.raw_os_error() == Some(rustix::io::Errno::INVAL.raw_os_error()))
+    );
+}
+
+#[test]
 fn an_unreadable_root_adds_no_line_and_is_left_alone() {
     let dir = tempdir();
-    let root = dir.path().join("scratch");
+    let root = laid(dir.path());
     let orphan = root.join("orphan");
     std::fs::create_dir_all(&orphan).unwrap();
     std::fs::set_permissions(&root, std::fs::Permissions::from_mode(0o300)).unwrap();
@@ -407,8 +467,7 @@ fn an_unreadable_root_adds_no_line_and_is_left_alone() {
 fn a_tree_recreated_at_a_closed_rows_path_is_named_with_its_size() {
     let dir = tempdir();
     let mut store = journal(dir.path());
-    let root = dir.path().join("scratch");
-    std::fs::create_dir_all(&root).unwrap();
+    let root = laid(dir.path());
     let attempt = "11111111-1111-4111-8111-111111111111";
     let tree = root.join(attempt);
     store
@@ -451,4 +510,112 @@ fn a_seat_trees_read_that_refuses_is_a_warning() {
         one_warning_after(&store, "DROP TABLE seat_trees"),
         "warn     tree: not read: sqlite: no such table: seat_trees"
     );
+}
+
+/// #1091 ar15, H1: doctor never counts or reads a tree at an old layout
+/// position, and lists each for the operator. A row at `ws/.forge/scratch`
+/// is said as a legacy row with no count, the root holding it is never
+/// listed (an unrecorded `orphan` there adds no line), and the workspace's
+/// `hands` and `scratch` are listed as standing; with `.forge` a link, the
+/// row is said as before and `.forge` is listed as linked. Nothing moves.
+/// Removal control: list a legacy root again (the `legacy_seat_root`
+/// filter out of `report`), and the orphan is read and named.
+#[test]
+fn a_legacy_tree_is_listed_and_never_counted_or_read() {
+    let attempt = "11111111-1111-4111-8111-111111111111";
+    for linked in [false, true] {
+        let dir = tempdir();
+        let mut store = journal(dir.path());
+        succeeded(&mut store, attempt);
+        let state = dir.path().join("ws/.forge");
+        let (sessions, root) = (state.join("hands"), state.join("scratch"));
+        for made in [&sessions, &root.join(attempt), &root.join("orphan")] {
+            std::fs::create_dir_all(made).unwrap();
+        }
+        store
+            .record_seat_tree(RUN, "effect", attempt, &root)
+            .unwrap();
+        if linked {
+            std::fs::rename(&state, dir.path().join("real")).unwrap();
+            std::os::unix::fs::symlink(dir.path().join("real"), &state).unwrap();
+        }
+        let mut report = empty_report();
+        self::report(&mut report, &store);
+        report_legacy(&mut report, &state);
+        let at = |path: &Path, reason: &str| {
+            format!("warn     tree: {}: kept: {reason}", path.display())
+        };
+        let standing = "a tree at an old layout position in the worktree, which the engine \
+                        never counts or removes: remove it by hand";
+        let row = at(
+            &root.join(attempt),
+            "its root is at an old layout position in the worktree, which the engine never \
+             counts or removes: remove it by hand",
+        );
+        let trees = match linked {
+            true => vec![at(
+                &state,
+                "a link on the chain of an old layout position, so nothing through it is read",
+            )],
+            false => vec![at(&sessions, standing), at(&root, standing)],
+        };
+        assert!(report.healthy);
+        assert_eq!(report.lines, [vec![row], trees].concat(), "linked {linked}");
+        assert!(
+            root.join("orphan").is_dir(),
+            "linked {linked}: nothing moves"
+        );
+    }
+}
+
+#[test]
+fn doctor_reports_the_legacy_row_without_keeping_eligible_keyed_scratch() {
+    use brokkr_protocol::hands::Keyed;
+
+    let dir = tempdir();
+    let mut store = journal(dir.path());
+    let workspace = dir.path().join("workspace");
+    let state = workspace.join(".brokkr/state");
+    let legacy = state.join("scratch");
+    std::fs::create_dir_all(&legacy).unwrap();
+    let home = dir.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    let keyed = Keyed::of(&home, &state);
+    let current = keyed.path().join("scratch");
+    keyed.anchor().unwrap();
+    let old_attempt = "11111111-1111-4111-8111-111111111111";
+    let attempt = "22222222-2222-4222-8222-222222222222";
+    succeeded(&mut store, attempt);
+    store
+        .record_seat_tree(RUN, "effect", old_attempt, &legacy)
+        .unwrap();
+    store
+        .record_seat_tree(RUN, "effect", attempt, &current)
+        .unwrap();
+    std::fs::create_dir_all(current.join(attempt)).unwrap();
+    std::fs::set_permissions(&current, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let mut report = empty_report();
+
+    self::report(&mut report, &store);
+
+    assert_line(
+        &report,
+        format!("warn     tree: {}: kept: its root is at an old layout position in the worktree, which the engine never counts or removes: remove it by hand", legacy.join(old_attempt).display()),
+    );
+    assert!(current.join(attempt).is_dir());
+}
+
+/// #1091 M2: `list` returns silently when a canonical existing directory is
+/// not an admitted keyed seat scratch root (`SeatScratch::open` refuses).
+#[test]
+fn list_ignores_canonical_root_outside_keyed_seat_scratch() {
+    let dir = tempfile::tempdir().unwrap();
+    let plain = dir.path().canonicalize().unwrap().join("plain-scratch");
+    std::fs::create_dir(&plain).unwrap();
+    std::fs::create_dir(plain.join("entry")).unwrap();
+    let mut report = empty_report();
+
+    list(&mut report, &plain, &Named::default());
+
+    assert!(report.lines.is_empty(), "{:?}", report.lines);
 }

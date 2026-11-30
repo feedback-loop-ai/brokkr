@@ -473,13 +473,14 @@ A seat on `spark-glm` is judged by that route's ceiling in place of
 `dsh`'s, because the hardware, not the account, is the limit; a `cloud`
 route counts against its own ceiling and its provider's. Every floor must
 hold, in the order written, and the first that does not is the reason:
-`seat-scratch` is measured on the filesystem that holds the entry's own
-seat scratch, `.brokkr/state/scratch` in the repository it operates, or
-a library's `.forge/scratch` (or would
-hold it, before the first attempt makes it); `temp` on the host's temp
-directory, where boxed seats' private `/tmp` and `HOME` are made; and a
-floor may name an absolute `path` in place of a `place`. Here the temp
-directory is a separate, RAM-backed tmpfs, so both floors matter.
+`seat-scratch` measures the filesystem holding the run's keyed root,
+`~/.local/state/brokkr/run-states/<key>/` under the engine's HOME. If the
+root is absent, the probe measures its deepest existing ancestor. This
+filesystem backs unboxed seat scratch and the private HOME and `/tmp`
+mounted into boxed seats. The `temp` floor measures the host's temporary
+directory. A floor can also name an absolute `path`. When the host's
+temporary directory is a separate RAM-backed tmpfs, the two places
+measure different filesystems.
 
 ### `brokkr orders` — work orders and their citations
 

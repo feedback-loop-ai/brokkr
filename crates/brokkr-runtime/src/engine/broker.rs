@@ -58,7 +58,8 @@ use brokkr_protocol::broker::{
 };
 use brokkr_protocol::hands::{self, BindMode, GitFacts, HandsSpec};
 use brokkr_protocol::native_controls::SealedBroker;
-use rustix::fs::{fsync, mkdirat, openat, Mode, OFlags, Stat, CWD};
+use brokkr_protocol::protected;
+use rustix::fs::{fsync, mkdirat, openat, Mode, OFlags};
 use rustix::io::Errno;
 use rustix::process::{kill_process_group, Pid, Signal};
 use serde::Serialize;
@@ -94,7 +95,12 @@ const SHARE_FLOOR: u64 = 8 << 20;
 
 /// The protected root's components below the host HOME (D6), which the
 /// broker binds a plan's locator against.
-const PROTECTED_ROOT: [&str; 4] = [".local", "state", "brokkr", "capabilities"];
+const PROTECTED_ROOT: [&str; 4] = [
+    protected::STATE[0],
+    protected::STATE[1],
+    protected::STATE[2],
+    "capabilities",
+];
 
 /// The attempt's sealed inventory, beside its plans.
 pub(super) const INVENTORY: &str = "inventory.json";
@@ -666,10 +672,11 @@ fn answered(bytes: &[u8]) -> Result<Provisioned, Unprovisioned> {
     }
 }
 
-/// A directory's open flags: never through a symlink.
-pub(super) fn directory() -> OFlags {
-    OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC
-}
+/// A directory's open flags, never through a symlink, and the protected
+/// walk's judgement of a directory: moved to brokkr-protocol's
+/// `protected`, the one home the broker and a run state's hands call
+/// (#1091 ar14, W1).
+pub(super) use brokkr_protocol::protected::{directory, owned, Synced};
 
 /// The run's directory below the protected root, reached from `/` one
 /// component at a time without following a symlink, and made owner-only
@@ -686,38 +693,26 @@ fn protected(home: &Path, below: &[&str]) -> Result<OwnedFd, Unprovisioned> {
     protected_with(home, below, &|parent| fsync(parent))
 }
 
-/// How a directory that gained a name is made durable: `fsync`, or a
-/// test's witness.
-type Synced<'s> = &'s dyn Fn(&OwnedFd) -> rustix::io::Result<()>;
-
-/// [`protected`], each directory that gained a name handed to `synced`.
+/// [`protected`], each directory that gained a name handed to `synced`:
+/// brokkr-protocol's protected walk (#1091 ar14, W1), HOME's components
+/// standing, `.local/state/brokkr` made where absent, and `capabilities`
+/// and the names `below` it private. Its every refusal is the broker's
+/// one cause, as before the move.
 fn protected_with(
     home: &Path,
     below: &[&str],
     synced: Synced<'_>,
 ) -> Result<OwnedFd, Unprovisioned> {
-    let home: Vec<&std::ffi::OsStr> = home.iter().skip(1).collect();
-    let made = home.len();
-    let private = made + PROTECTED_ROOT.len() - 1;
-    let names =
-        (home.into_iter()).chain(PROTECTED_ROOT.iter().chain(below).map(std::ffi::OsStr::new));
-    let mut held = openat(CWD, "/", directory(), Mode::empty()).or(Err(Unprovisioned::Root))?;
-    for (index, name) in names.enumerate() {
-        held = root::step(&held, name, (index >= made, index >= private), synced)?;
-    }
-    Ok(held)
-}
-
-/// Whether a directory `stat` describes protects what lies below it: this
-/// user's alone where `private` (`lock_file::alone`), otherwise this
-/// user's or root's and writable by no one else, unless root-owned and sticky.
-pub(super) fn owned(stat: &Stat, user: u32, private: bool) -> bool {
-    let mode = stat.st_mode;
-    let mine = stat.st_uid == user;
-    let shut = mode & 0o022 == 0;
-    let sticky = (stat.st_uid == 0) & (mode & 0o1000 != 0);
-    let shared = (mine | (stat.st_uid == 0)) & (shut | sticky);
-    (private & crate::lock_file::alone(stat, user)) | (!private & shared)
+    let [.., capabilities] = PROTECTED_ROOT;
+    let private: Vec<&str> = std::iter::once(capabilities)
+        .chain(below.iter().copied())
+        .collect();
+    let below = protected::Below {
+        shared: &protected::STATE,
+        private: &private,
+        made: true,
+    };
+    protected::walk_with(home, below, synced).or(Err(Unprovisioned::Root))
 }
 
 /// The attempt's directory `control`, made exclusively in the run's

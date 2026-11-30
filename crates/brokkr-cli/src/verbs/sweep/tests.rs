@@ -26,7 +26,7 @@ const ATTEMPT: &str = "11111111-1111-4111-8111-111111111111";
 /// nothing of the host's. The directory is kept, not deleted: another
 /// test's `tempfile::tempdir()` can stand inside it while the guard holds
 /// `TMPDIR`, and deleting it would take that test's journal with it.
-fn own_host() -> (EnvGuard, PathBuf) {
+pub(in crate::verbs) fn own_host() -> (EnvGuard, PathBuf) {
     let mut env = EnvGuard::lock();
     let places = tempfile::Builder::new()
         .prefix("brokkr-sweep-")
@@ -91,9 +91,13 @@ fn succeeded_run(store: &mut Store) {
     );
 }
 
-fn scratch(root: &Path) -> PathBuf {
-    std::fs::create_dir_all(root).unwrap();
-    root.to_path_buf()
+/// The seat scratch root of the run state `dir/.forge` under the test's
+/// own HOME `dir/home`, made by the protected walk at 0700, as the engine
+/// records one (#1091 ar14, W2): the only root a pass removes from (#1091
+/// ar15, H1).
+fn scratch(dir: &Path) -> PathBuf {
+    crate::hands::HOME.set(dir.join("home"));
+    crate::hands::tests::keyed_scratch(dir)
 }
 
 fn plant(root: &Path) -> PathBuf {
@@ -142,7 +146,8 @@ fn count(db: &Path, sql: &str) -> i64 {
 fn ready(name: &str) -> (EnvGuard, PathBuf, PathBuf, Store, PathBuf, u64) {
     let (env, places) = own_host();
     let database = db(&places);
-    let root = scratch(&places.join(name).join("scratch"));
+    // A root under the protected per-user root, as the engine records one.
+    let root = scratch(&places.join(name));
     let mut store = Store::open(&database).unwrap();
     succeeded_run(&mut store);
     seat(&mut store, &root);
@@ -226,6 +231,80 @@ fn a_pass_removes_records_and_prints_its_lines() {
     assert_eq!(rows[0].path, tree);
     assert_eq!(rows[0].bytes, Some(freed as i64));
     assert_eq!(rows[0].generation, 1);
+}
+
+/// A run state at `state`, its chain the engine's at 0700, holding a dead
+/// owner's free session tree in its session root: the tree.
+fn dead_session(state: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    for root in [state, &state.join("hands"), &state.join("scratch")] {
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let mut exited = std::process::Command::new("true").spawn().unwrap();
+    exited.wait().unwrap();
+    let uuid = "123e4567-e89b-12d3-a456-426614174000";
+    let name = format!("brokkr-hands-serve-{}-{uuid}", exited.id());
+    let tree = state.join("hands").join(name);
+    std::fs::create_dir(&tree).unwrap();
+    std::fs::write(tree.join(".owner.lock"), "").unwrap();
+    tree
+}
+
+/// Plant a dead session below the invoking workspace's keyed root.
+pub(in crate::verbs) fn keyed_dead_session(workspace: &Path) -> PathBuf {
+    std::fs::create_dir_all(workspace.join(".forge")).unwrap();
+    let scratch = scratch(workspace);
+    dead_session(scratch.parent().unwrap())
+}
+
+/// #1091 ar12, M1: the sweep and its dry run reap the workspace's own run
+/// state, wherever its journal lives. A library workspace whose journal is
+/// kept elsewhere, by `--db`, has its root under the protected per-user
+/// root listed by the dry run and swept by the pass; its `.forge/hands`, an
+/// old layout position, is listed as kept by both and stands (#1091 ar15,
+/// H1); an admitted `hands` beside that journal, which is no run state of
+/// the workspace's, is never listed or touched. Removal control: take the
+/// journal's parent for the run state again, and the dry run lists the
+/// tree beside the journal, not the workspace's.
+#[test]
+fn the_sweep_reaps_the_workspaces_run_state_wherever_its_journal_lives() {
+    let (_env, places) = own_host();
+    let (workspace, journal) = (places.join("workspace"), places.join("journal"));
+    let state = workspace.join(".forge");
+    let (ours, legacy, beside) = (
+        keyed_dead_session(&workspace),
+        dead_session(&state),
+        dead_session(&journal),
+    );
+    let database = db(&journal);
+    drop(Store::open(&database).unwrap());
+    let kept = format!(
+        "sweep: kept {}: a tree at an old layout position in the worktree, which the engine \
+         never counts or removes: remove it by hand",
+        state.join("hands").display()
+    );
+    let freed = brokkr_protocol::tree::count_tree(&ours)
+        .unwrap()
+        .unwrap()
+        .bytes;
+    let said = dry_run(&workspace, &database);
+    let first = format!("sweep: would remove {}: {freed} bytes", ours.display());
+    assert_eq!(said.lines().next(), Some(first.as_str()), "{said}");
+    assert!(said.lines().any(|line| line == kept), "{said}");
+    assert!(!said.contains(&beside.display().to_string()), "{said}");
+    assert!(ours.exists(), "a dry run removes nothing");
+    let mut out = Vec::new();
+    let exit = sweep(&workspace, parsed(&database, false), &mut out).unwrap();
+    assert_eq!(exit, completed());
+    let said = String::from_utf8(out).unwrap();
+    assert!(!ours.exists(), "the workspace's tree is swept: {said}");
+    assert!(said.lines().any(|line| line == kept), "{said}");
+    assert!(legacy.exists(), "the legacy tree stands: {said}");
+    assert!(
+        beside.exists(),
+        "the tree beside the journal stands: {said}"
+    );
 }
 
 #[test]

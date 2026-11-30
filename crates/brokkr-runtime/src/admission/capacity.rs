@@ -52,7 +52,9 @@ use crate::launch::{LaunchError, QueuedLaunch};
 use census::{census, Census};
 use journal::Journal;
 
+mod bound;
 mod census;
+use bound::bind;
 mod journal;
 mod runs;
 mod words;
@@ -285,7 +287,7 @@ impl<'h> Measure<'h> {
             ceiling => ceiling.map(Some),
         };
         let (running, runs) = ceilings(config, self.live.iter(), &entry.lanes, runs, cooling)?;
-        floors(config, self.host, entry.scratch)?;
+        floors(config, self.host, entry.scratch.as_deref())?;
         boxed(config, &running, entry.boxed)?;
         Ok(Room {
             journal: self.journal,
@@ -492,32 +494,37 @@ impl Room {
     }
 }
 
-/// Where a free-space floor was measured: the place the host
-/// configuration names, at the path it resolved to, or the path it names.
+/// Where to measure a free-space floor: a named place with its resolved
+/// filesystem path when available, or an explicit path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Measured {
-    Place { place: Place, path: PathBuf },
+    Place { place: Place, path: Option<PathBuf> },
     Path(PathBuf),
 }
 
 impl Measured {
     /// Where `at` is measured for an entry whose seat scratch is
     /// `scratch`, on a host whose temp directory is `temp`.
-    fn of(at: &At, scratch: &Path, temp: &Path) -> Measured {
-        let place = |place: Place, path: &Path| Measured::Place {
+    fn of(at: &At, scratch: Option<&Path>, temp: &Path) -> Measured {
+        let place = |place: Place, path: Option<&Path>| Measured::Place {
             place,
-            path: path.to_path_buf(),
+            path: path.map(Path::to_path_buf),
         };
         match at {
             At::Place(Place::SeatScratch) => place(Place::SeatScratch, scratch),
-            At::Place(Place::Temp) => place(Place::Temp, temp),
+            At::Place(Place::Temp) => place(Place::Temp, Some(temp)),
             At::Path(path) => Measured::Path(path.0.clone()),
         }
     }
 
-    fn path(&self) -> &Path {
+    /// Probe only places that resolved to a path.
+    fn free(&self, probe: &dyn Fn(&Path) -> io::Result<u64>) -> io::Result<u64> {
         match self {
-            Measured::Place { path, .. } | Measured::Path(path) => path,
+            Measured::Place { path: None, .. } => Err(io::Error::from(ErrorKind::NotFound)),
+            Measured::Place {
+                path: Some(path), ..
+            }
+            | Measured::Path(path) => probe(path),
         }
     }
 }
@@ -525,22 +532,29 @@ impl Measured {
 impl fmt::Display for Measured {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Measured::Place { place, path } => {
-                write!(f, "the {place} filesystem at {}", path.display())
-            }
+            Measured::Place { place, path } => measured_place(f, *place, path.as_deref()),
             Measured::Path(path) => write!(f, "the filesystem at {}", path.display()),
         }
+    }
+}
+
+/// The filesystem of a named place. Seat scratch cannot resolve to a
+/// filesystem if the engine has no HOME.
+fn measured_place(f: &mut fmt::Formatter<'_>, place: Place, path: Option<&Path>) -> fmt::Result {
+    match path {
+        Some(path) => write!(f, "the {place} filesystem at {}", path.display()),
+        None => write!(f, "the {place} filesystem without an engine HOME"),
     }
 }
 
 /// Each free-space floor, in the file's order, held: the free bytes on
 /// the filesystem it names at or above it. Every floor is measured and
 /// judged by its own number, whichever other floor shares its filesystem.
-fn floors(config: &HostConfig, host: &Host<'_>, scratch: PathBuf) -> Result<(), Capacity> {
+fn floors(config: &HostConfig, host: &Host<'_>, scratch: Option<&Path>) -> Result<(), Capacity> {
     config.floors.0.iter().try_for_each(|declared| {
-        let at = Measured::of(&declared.at, &scratch, host.temp);
+        let at = Measured::of(&declared.at, scratch, host.temp);
         let floor = declared.floor_bytes.get();
-        match (host.free)(at.path()) {
+        match at.free(host.free) {
             Err(error) => Err(Capacity::FloorUnmeasured {
                 at,
                 kind: error.kind(),
@@ -648,7 +662,7 @@ struct Live {
 struct Entry {
     lanes: BTreeSet<Lane>,
     boxed: bool,
-    scratch: PathBuf,
+    scratch: Option<PathBuf>,
     digest: String,
     recipe: String,
 }
@@ -720,78 +734,6 @@ fn class(config: &HostConfig, lane: &Lane) -> RouteClass {
     (lane.route.as_ref())
         .and_then(|route| config.providers.get(&lane.provider)?.routes.get(route))
         .map_or(RouteClass::Cloud, |route| route.class)
-}
-
-/// An entry's lane bound to the ceilings the configuration declares for
-/// it.
-struct Bound<'a> {
-    lane: &'a Lane,
-    provider: &'a Provider,
-    route: Option<(&'a String, &'a Route)>,
-}
-
-/// Each of the entry's lanes bound to its declarations, or the first a
-/// provider or route of which the configuration does not declare.
-fn bind<'a>(config: &'a HostConfig, lanes: &'a BTreeSet<Lane>) -> Result<Vec<Bound<'a>>, Capacity> {
-    lanes
-        .iter()
-        .map(|lane| {
-            let provider = (config.providers.get(&lane.provider))
-                .ok_or_else(|| Capacity::ProviderUndeclared(lane.provider.clone()))?;
-            let route = (lane.route.as_ref())
-                .map(|route| {
-                    let declared = provider.routes.get_key_value(route);
-                    declared.ok_or_else(|| Capacity::RouteUndeclared {
-                        provider: lane.provider.clone(),
-                        route: route.clone(),
-                    })
-                })
-                .transpose()?;
-            Ok(Bound {
-                lane,
-                provider,
-                route,
-            })
-        })
-        .collect()
-}
-
-impl Bound<'_> {
-    fn class(&self) -> RouteClass {
-        self.route
-            .map_or(RouteClass::Cloud, |(_, route)| route.class)
-    }
-
-    /// The lane's provider, where `provider` asks it, and its route, each
-    /// below its ceiling.
-    fn below(&self, running: &Running, provider: bool) -> Result<(), Capacity> {
-        let name = &self.lane.provider;
-        let count = running.providers.get(name).copied().unwrap_or_default();
-        let ceiling = self.provider.ceiling.get();
-        if provider && count >= ceiling as usize {
-            return Err(Capacity::ProviderFull {
-                provider: name.clone(),
-                running: count,
-                ceiling,
-            });
-        }
-        let Some((route, declared)) = self.route else {
-            return Ok(());
-        };
-        let key = (name.clone(), route.clone());
-        let count = running.routes.get(&key).copied().unwrap_or_default();
-        let ceiling = declared.ceiling.get();
-        match count >= ceiling as usize {
-            true => Err(Capacity::RouteFull {
-                provider: name.clone(),
-                route: route.clone(),
-                class: declared.class,
-                running: count,
-                ceiling,
-            }),
-            false => Ok(()),
-        }
-    }
 }
 
 #[cfg(test)]

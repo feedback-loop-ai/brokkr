@@ -12,7 +12,7 @@ use brokkr_protocol::adapters::{
     dsh_composite_prepared, DshComposite, DshInvocation, DshPrepared, DshSeams, DshSelection,
     DshUnprepared, DshUnselected,
 };
-use brokkr_protocol::hands::{execute, git_facts, io_context, seal, HandsSpec, Session};
+use brokkr_protocol::hands::{execute, git_facts, seal, HandsSpec};
 use brokkr_runtime::agents::{Adapter, ResumeIdentity, ResumeStatus};
 #[cfg(test)]
 use brokkr_runtime::Presence;
@@ -105,17 +105,14 @@ fn probe_in_box(spec: &HandsSpec, workdir: &Path, program: &str) -> Result<Optio
     } else {
         format!("{} --version", shell_quote(program))
     };
-    let session = Session::create("doctor")
-        .map_err(String::from)
-        .map_err(unbuilt)?;
-    // The probe's own empty artifact root, outside the box's every mount
-    // (U8a): doctor publishes nothing and reads no run's evidence.
-    let artifacts = session.path().join("artifacts");
-    io_context(std::fs::create_dir(&artifacts), "artifacts").map_err(unbuilt)?;
-    // Doctor admits nothing, so it seals its own reach as it starts (U8a2c).
-    let home = std::path::PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
+    // Placed and handed its artifact root as exec and serve are (#1091 ar10,
+    // M1), its reach sealed as it starts (U8a2c), under the person's HOME,
+    // which its run state's root stands under (#1091 ar14, W2).
+    let home = crate::hands::home();
+    let placed = crate::hands::placed("doctor", workdir, &home);
+    let (session, artifacts) = placed.map_err(|e| unbuilt(e.to_string()))?;
     let reach = seal(spec, &home, workdir, &git_facts(workdir), None);
-    let (root, at) = (&artifacts, session.path());
+    let (root, at) = (&artifacts, &session);
     match execute(spec, workdir, root, &reach, at, &command, PROBE_TIMEOUT) {
         Ok(executed) => box_answer(&executed),
         Err(error) => Err(unbuilt(error)),
@@ -506,9 +503,6 @@ pub(crate) fn doctor(
         Ok(Some(world)) => world.boundary_for(&workspace),
         _ => Boundary::Namespace,
     };
-    // The database line checks the journal every other verb opens (#374):
-    // `--db`, else the one the map names, else the default. A map that
-    // will not load is its own line below, and names no journal here.
     let db = db
         .map(|db| Ok(db.to_path_buf()))
         .unwrap_or_else(|| match &world {
@@ -958,5 +952,7 @@ mod capability_tests;
 mod hermetic_tests;
 #[cfg(test)]
 mod model_id_tests;
+#[cfg(test)]
+mod placement_tests;
 #[cfg(test)]
 mod tests;

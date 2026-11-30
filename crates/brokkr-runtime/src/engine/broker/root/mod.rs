@@ -13,8 +13,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
+use brokkr_protocol::protected as walk;
 use rustix::fs::{
-    flock, fstat, fsync, mkdirat, openat, renameat_with, FileType, FlockOperation, Mode, OFlags,
+    flock, fstat, fsync, openat, renameat_with, FileType, FlockOperation, Mode, OFlags,
     RenameFlags, Stat, CWD,
 };
 use rustix::io::Errno;
@@ -375,7 +376,7 @@ fn step_existing(
     at: &Path,
     private: bool,
 ) -> Result<OwnedFd, Existing> {
-    plain(name)
+    walk::plain(name)
         .then_some(())
         .ok_or_else(|| Existing::NotPlain(at.to_path_buf()))?;
     let held = match openat(parent, name, directory(), Mode::empty()) {
@@ -406,32 +407,16 @@ fn step_existing(
         .ok_or_else(|| Existing::NotAlone(at.to_path_buf()))
 }
 
-/// Whether `name` is one plain name: one component that names neither its
-/// parent nor the current directory, so entering it walks out of no judged
-/// directory and past no name the walk did not judge.
-fn plain(name: &OsStr) -> bool {
-    Path::new(name).file_name() == Some(name)
-}
-
-/// The directory `name` in `parent`: one plain name, made owner-only where
-/// `make` and missing, `parent` then handed to `synced`, entered without
-/// following a link, and protecting what lies below it by [`owned`]'s rule,
-/// this user's alone where `private`. A directory that stands already is
-/// judged as it stands.
+/// The directory `name` in `parent`: the protected walk's one step,
+/// brokkr-protocol's `protected::step` (#1091 ar14, W1), its every refusal
+/// the broker's one cause.
 pub(super) fn step(
     parent: &OwnedFd,
     name: &OsStr,
     (make, private): (bool, bool),
     synced: Synced<'_>,
 ) -> Result<OwnedFd, Unprovisioned> {
-    plain(name).then_some(()).ok_or(Unprovisioned::Root)?;
-    if make && mkdirat(parent, name, Mode::RWXU).is_ok() {
-        synced(parent).or(Err(Unprovisioned::Root))?;
-    }
-    let held = openat(parent, name, directory(), Mode::empty()).or(Err(Unprovisioned::Root))?;
-    let stat = fstat(&held).or(Err(Unprovisioned::Root))?;
-    let guarded = owned(&stat, user(), private);
-    guarded.then_some(held).ok_or(Unprovisioned::Root)
+    walk::step(parent, name, Path::new(name), (make, private), synced).or(Err(Unprovisioned::Root))
 }
 
 /// The admission lock in the protected `root`, made where it is missing,

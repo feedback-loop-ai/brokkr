@@ -69,6 +69,9 @@ impl Namespace {
         &mut self,
         sources: Vec<(PathBuf, Option<OwnedFd>)>,
     ) -> std::io::Result<Vec<(PathBuf, OwnedFd)>> {
+        // A mount after the private `/tmp` refused by the one destination
+        // check refuses the box before any handle is held (#1091 ar4).
+        self.uncovered()?;
         let placed = |host: &Path| match sources.iter().find(|(source, _)| source == host) {
             Some((_, Some(fd))) => Placed::Held(fd),
             Some((_, None)) => Placed::Dropped,

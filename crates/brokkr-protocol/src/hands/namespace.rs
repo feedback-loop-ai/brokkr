@@ -13,13 +13,19 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+use super::overlay::Layers;
 use super::SERVER_RESOLVER as RESOLV_CONF; // the name `sources` reads it by
 use super::{ids, Session, HANDS_BOX_ENV, HOST_TOOLCHAIN_BINDS, SANDBOX_HOME};
 use crate::broker::{Network, Reach, Refusal, Sources, Tree};
 
+mod covered;
 pub(super) mod entry;
 mod held;
+mod identity;
+use identity::{generate, identity};
 mod isolation;
+#[cfg(any(target_os = "linux", test))]
+pub(super) mod mountinfo;
 mod provision;
 #[cfg(target_os = "linux")]
 pub(super) mod sources;
@@ -101,13 +107,17 @@ pub(super) enum Resolver {
 /// so what a profile checks is exactly what it mounts, and every path the
 /// box sets up, mounted or made, so nothing later lands over one. Each
 /// mount's place in the argv and its kind are kept too, so a box can mount
-/// its sources from their checked handles instead.
+/// its sources from their checked handles instead. After a workspace box's
+/// private `/tmp`, every mount passes the one destination check (`covered`).
 #[derive(Debug)]
 pub(super) struct Namespace {
     argv: Vec<String>,
     paths: Vec<PathBuf>,
     targets: Vec<PathBuf>,
     binds: Vec<Bind>,
+    covered: covered::Covered,
+    /// A session's overlay layers, which bubblewrap takes by name.
+    layers: Layers,
 }
 
 /// One host source: where its flag lies in the argv, the source, where the
@@ -157,6 +167,8 @@ impl Namespace {
             paths: Vec::new(),
             targets: Vec::new(),
             binds: Vec::new(),
+            covered: covered::Covered::default(),
+            layers: Layers::new(),
         };
         namespace.made("--proc", "/proc");
         namespace.made("--dev", "/dev");
@@ -173,11 +185,17 @@ impl Namespace {
     /// `etc` and bound read-only over the box's `/etc`: `localhost`
     /// resolves inside a no-network namespace without exposing the host's
     /// resolver or its network namespace, and nothing of the host's own
-    /// identity files is copied in.
-    pub(super) fn identity(&mut self, etc: &Path) -> std::io::Result<()> {
-        generate(etc, Resolver::Files)?;
-        self.generated_in(etc, Resolver::Files);
-        Ok(())
+    /// identity files is copied in. They are generated `below` the held
+    /// `anchor`, and returned by their handles for the box to mount them
+    /// from (#1091 ar7).
+    pub(super) fn identity(
+        &mut self,
+        anchor: &super::session::Anchor,
+        below: &Path,
+    ) -> std::io::Result<Vec<(PathBuf, OwnedFd)>> {
+        let (etc, files) = generate(anchor, below, Resolver::Files)?;
+        self.generated_in(&etc, Resolver::Files);
+        Ok(files)
     }
 
     /// Bind the generated identity files in `etc` at their places.
@@ -210,14 +228,11 @@ impl Namespace {
         }
     }
 
-    /// `flag` making `target` inside the box: a skeleton or a tmpfs.
-    fn made(&mut self, flag: &str, target: &str) {
-        self.targets.push(PathBuf::from(target));
-        self.argv.extend([flag, target].map(String::from));
-    }
-
     /// Mount `host` at `target` inside the box.
     pub(super) fn mount(&mut self, mount: Mount, host: &Path, target: &str) {
+        if !self.admits(target) {
+            return;
+        }
         self.paths
             .extend([host.to_path_buf(), PathBuf::from(target)]);
         self.targets.push(PathBuf::from(target));
@@ -239,11 +254,6 @@ impl Namespace {
         self.mount(mount, host, &namespace_path(host));
     }
 
-    /// An empty tmpfs over `target`, hiding what lies beneath it.
-    pub(super) fn tmpfs(&mut self, target: &str) {
-        self.made("--tmpfs", target);
-    }
-
     /// A private directory: an empty tmpfs only its owner may enter,
     /// whatever umask the launcher runs under (#570).
     fn private(&mut self, target: &str) {
@@ -253,8 +263,19 @@ impl Namespace {
 
     /// An overlay mount at `target` over the host source `lower`, as
     /// `overlay_argv` serialized it for its writes, the source recorded as
-    /// its lower layer (U8k).
-    pub(super) fn overlay(&mut self, lower: &Path, target: &str, argv: Vec<String>) {
+    /// its lower layer (U8k), and the layers it writes kept for the box's
+    /// last look (#1091 ar7).
+    pub(super) fn overlay(
+        &mut self,
+        lower: &Path,
+        target: &str,
+        argv: Vec<String>,
+        layers: Layers,
+    ) {
+        if !self.admits(target) {
+            return;
+        }
+        self.layers.extend(layers);
         self.binds.push(Bind {
             at: self.argv.len(),
             host: lower.to_path_buf(),
@@ -337,15 +358,6 @@ fn generated(resolver: Resolver) -> [(&'static str, String); 4] {
 /// Where the generated identity file `name` lies inside the box.
 fn identity_target(name: &str) -> String {
     format!("/etc/{name}")
-}
-
-/// Write the generated identity into `etc`.
-fn generate(etc: &Path, resolver: Resolver) -> std::io::Result<()> {
-    std::fs::create_dir_all(etc)?;
-    for (name, text) in generated(resolver) {
-        std::fs::write(etc.join(name), text)?;
-    }
-    Ok(())
 }
 
 /// MB3's shared system bin directories: an executable directly in one is
@@ -616,7 +628,7 @@ impl ServerBox {
         #[cfg(target_os = "linux")]
         return ServerBox::prepare_with(program, profile, &sources::Host::live());
         #[cfg(not(target_os = "linux"))]
-        ServerBox::prepared(program, profile, |_, _| Err(Refusal::Unavailable))
+        ServerBox::prepared(program, profile, |_, _| Err(Refusal::Unavailable), None)
     }
 
     /// [`ServerBox::prepare`] with `host` standing for this host's facts,
@@ -626,6 +638,18 @@ impl ServerBox {
         program: &ServerProgram,
         profile: &ServerProfile<'_>,
         host: &sources::Host<'_>,
+    ) -> Result<ServerBox, Refusal> {
+        ServerBox::observed_with(program, profile, host, None)
+    }
+
+    /// [`ServerBox::prepare_with`], its identity tree placed where `asker`
+    /// is Git's ([`ServerBox::prepare_placed`], #1091 ar7).
+    #[cfg(target_os = "linux")]
+    fn observed_with(
+        program: &ServerProgram,
+        profile: &ServerProfile<'_>,
+        host: &sources::Host<'_>,
+        asker: identity::Asker<'_>,
     ) -> Result<ServerBox, Refusal> {
         let launcher = std::cell::Cell::new(None);
         let observe = |namespace: &Namespace, made: Option<&Path>| {
@@ -638,7 +662,7 @@ impl ServerBox {
             });
             Ok((observed?, launcher.take()))
         };
-        ServerBox::prepared(program, profile, observe)
+        ServerBox::prepared(program, profile, observe, asker)
     }
 
     /// The box, `observe` reading the namespace and the directory its
@@ -648,6 +672,7 @@ impl ServerBox {
         program: &ServerProgram,
         profile: &ServerProfile<'_>,
         observe: impl FnOnce(&Namespace, Option<&Path>) -> Result<Launchable, Refusal>,
+        asker: identity::Asker<'_>,
     ) -> Result<ServerBox, Refusal> {
         let (network, resolver) = match profile.network {
             Network::Isolated => (false, Resolver::Files),
@@ -657,13 +682,13 @@ impl ServerBox {
         namespace.program_with(&program.tree, &program.executable, on_host)?;
         namespace.mount_in_place(Mount::RoBind, profile.bootstrap);
         namespace.resolving(resolver);
-        // The identity's places are checked now; its sources lie in a
-        // tree `Session::create` makes under `temporary` once reach clears.
+        // The identity's places are checked now; its sources lie in a tree
+        // made under `temporary`, placed, once reach clears (#1091 ar7).
         let places = generated(resolver).map(|(name, _)| PathBuf::from(identity_target(name)));
         let planned = [&namespace.paths[..], &places[..]].concat();
         let temporary = std::env::temp_dir();
         clear(program, &planned, &temporary, profile.reach)?;
-        let identity = identity(profile.bootstrap, resolver);
+        let identity = identity(profile, resolver, asker);
         let made = identity.as_ref().ok().map(|(_, etc)| etc.clone());
         if let Some(etc) = &made {
             namespace.generated_in(etc, resolver);
@@ -732,20 +757,6 @@ impl ServerBox {
             Err(Refusal::Unavailable)
         }
     }
-}
-
-/// The private session tree a server box's identity is generated in, and
-/// its `/etc`; identity unprotected where the bootstrap lies in a private
-/// directory, which must start empty (MB4), and the box not established
-/// where no scratch can hold the identity.
-fn identity(bootstrap: &Path, resolver: Resolver) -> Result<(Session, PathBuf), Refusal> {
-    (!in_private(bootstrap))
-        .then_some(())
-        .ok_or(Refusal::Identity)?;
-    let scratch = Session::create("server").or(Err(Refusal::Establishment))?;
-    let etc = scratch.path().join("etc");
-    generate(&etc, resolver).or(Err(Refusal::Establishment))?;
-    Ok((scratch, etc))
 }
 
 /// The seat's reach against the box (MB3), each path compared as spelled

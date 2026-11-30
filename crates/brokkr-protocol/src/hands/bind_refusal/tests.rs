@@ -39,7 +39,13 @@ fn each_bind_check_refuses_in_its_own_variant() {
         &entry(json!({"mask": "token"})),
         BindRefusal::MaskNotArray { path: path.clone() },
     );
-    for name in [json!(""), json!("conf/token"), json!(4)] {
+    for name in [
+        json!(""),
+        json!("."),
+        json!(".."),
+        json!("conf/token"),
+        json!(4),
+    ] {
         refused(
             &entry(json!({"mask": ["ok", name]})),
             BindRefusal::MaskName { path: path.clone() },
