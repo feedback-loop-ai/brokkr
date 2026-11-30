@@ -79,7 +79,7 @@ pub(crate) struct QueueAddArgs {
 }
 
 /// The storage backend a queue verb that reads or writes the port reaches
-/// (decision 0130 ruling 4).
+/// (decision 0130 ruling 5).
 #[derive(clap::Args)]
 #[group(skip)]
 pub(crate) struct QueueStoreArg {

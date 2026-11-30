@@ -1,5 +1,5 @@
-//! The judged multi-worker claim over PostgreSQL (decision 0130 rulings 2
-//! and 3): `SELECT ... FOR UPDATE SKIP LOCKED` hands each concurrent worker
+//! The judged multi-worker claim over PostgreSQL (decision 0130 ruling
+//! 4): `SELECT ... FOR UPDATE SKIP LOCKED` hands each concurrent worker
 //! a different pending entry, and no entry is claimed that the caller's
 //! judge did not admit.
 //!

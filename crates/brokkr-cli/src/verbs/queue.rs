@@ -99,7 +99,8 @@ fn add(
         Some(coordination) => {
             let id = coordination.enqueue(&entry, &crate::now_rfc3339())?;
             eprintln!(
-                "{}: --reason is not journaled; only a SQLite journal records it",
+                "{}: --reason is not journaled, and no dispatcher reads this queue yet: `queue \
+                 dispatch` and `queue judge` read the SQLite journal only (decision 0130 ruling 5)",
                 coordination.label()
             );
             id

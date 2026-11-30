@@ -7,8 +7,11 @@
 //! entry launching at a time, the cool-down rows read inside it, and the
 //! caller's judge offered each queued entry no latch holds. The claim
 //! journals a `claim` command by the worker and writes the `queue_claims`
-//! row [`PORT_DIGEST`] marks, so a dispatcher that finds the entry can only
-//! settle it, never start it as admitted.
+//! row [`PORT_DIGEST`] marks. No dispatcher holds that claim's token, so a
+//! dispatcher never starts the entry: until it settles, a claim of any
+//! entry is refused as in flight, and the next dispatcher's reconciliation
+//! (decision 0095 ruling 3) finds it launching with no run and returns it to
+//! its place by an uncounted `reclaim`.
 
 use rusqlite::{params, Connection, Transaction, TransactionBehavior};
 
@@ -23,9 +26,10 @@ use crate::ports::{
 };
 use crate::StoreError;
 
-/// The digest a port claim records: no manifest digest reads as it, so a
-/// start of the entry under [`crate::claim_stands`] refuses it as a moved
-/// bundle and reclaims it.
+/// The digest a port claim records: no manifest digest reads as it, so
+/// were the entry ever started under [`crate::claim_stands`] it would be
+/// refused as a moved bundle, never admitted by a pass that did not admit
+/// it.
 const PORT_DIGEST: &str = "port-claim";
 
 /// Claim the first queued entry `judge` admits, as `ask` says.

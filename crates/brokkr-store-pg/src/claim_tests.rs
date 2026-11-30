@@ -1,5 +1,5 @@
-//! Offline tests for the judged multi-worker claim (decision 0130 rulings
-//! 2 and 3): admission verdicts, deferral, an empty queue, contention
+//! Offline tests for the judged multi-worker claim (decision 0130 ruling
+//! 4): admission verdicts, deferral, an empty queue, contention
 //! between workers, keyset paging past deferred rows, lease fencing and the
 //! facts the judge reads inside the claim's transaction.
 

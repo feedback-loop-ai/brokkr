@@ -362,7 +362,13 @@ fn exec_coord_claims(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> 
             .unwrap_or_default();
         return Ok((rows, "SELECT".into()));
     }
-    if norm.contains("FOR UPDATE SKIP LOCKED") {
+    // The mock applies the keyset and the order below from the params, so it
+    // answers only SQL that states the very predicate and order it applies
+    // (decision 0071 ruling 9): a changed comparison falls to the
+    // unhandled-SQL refusal, never silently served.
+    let claim_walk = "priority < $1::bigint OR (priority = $1::bigint AND id > $2::bigint)) \
+                      ORDER BY priority DESC, id ASC FOR UPDATE SKIP LOCKED";
+    if norm.contains(claim_walk) {
         let after = params[0]
             .as_ref()
             .map(|_| (pi64(params, 0), pi64(params, 1)));

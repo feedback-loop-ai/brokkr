@@ -40,8 +40,12 @@ on each backend, and which operations belong to Slice 2A and which to 2B.
    ruling 2's sense, handed in by the caller and never defaulted. The
    judge reads, for each candidate offered, its id, priority, payload, the
    state of each entry it awaits, and every provider cool-down in force at
-   `ask.now`, all read inside the claim's transaction. It answers `Admit` or
-   `Defer`. The store never admits by itself: an entry the judge was not
+   `ask.now`, all read inside the claim's transaction. It is offered no
+   census: the SQLite dispatcher's claim also reads, in its transaction, the
+   runs moved past the journal's high-water mark, the journal's id and the
+   entries launching and claimed, and none of those is on the port in 2A
+   (ruling 7). It answers `Admit` or `Defer`. The store never admits by
+   itself: an entry the judge was not
    offered is not claimed, and an entry it deferred is left as it was. The
    outcome is typed: `Empty` (no pending entry was offered), `Deferred` (so
    many were offered and each was deferred), or `Claimed` (the entry now
@@ -57,10 +61,11 @@ on each backend, and which operations belong to Slice 2A and which to 2B.
    `brokkr-runtime`, which does not gain a dependency on `brokkr-store-pg`:
    it supplies the judge, and a backend supplies facts. A refusal the SQLite
    claim makes on its own stays a refusal on every backend that can state it:
-   an entry the operator holds is not `pending` and is never offered; a
-   blank worker is refused; a claim by a generation that is not the holder
-   is refused. A refusal a backend cannot yet state is named, not dropped, in
-   ruling 7. The unjudged `PgStore::claim_next_entry`, its `ClaimedEntry`
+   an entry the operator holds is not `pending` and is never offered, and a
+   blank worker is refused, on both; a claim by a generation that is not the
+   journal's latest holder is refused on SQLite alone, since PostgreSQL has
+   no holder row. A refusal a backend cannot yet state is named, not
+   dropped, in ruling 7. The unjudged `PgStore::claim_next_entry`, its `ClaimedEntry`
    result and `PgError::EmptyWorkerId` are removed in the same change, since
    a public method that claims without a judge is the failure R1 closes, and
    `brokkr-store-pg` is unreleased.
@@ -73,11 +78,15 @@ on each backend, and which operations belong to Slice 2A and which to 2B.
    launching with no run linked (ruling 7), and that offers the judge only
    entries that are queued and carry no latch. It journals a `claim` command
    by the worker and writes the `queue_claims` row with the request's
-   generation and the digest `port-claim`. No manifest digest reads as
-   `port-claim`, so a dispatcher that finds the entry and starts it under
-   `claim_stands` refuses it as a moved bundle and reclaims it: an entry the
-   port claimed is never started as admitted by a pass that did not admit
-   it. The cool-down rows are read inside the transaction.
+   generation and the digest `port-claim`. No dispatcher holds the token of
+   that claim, so none starts the entry: until it is settled, a
+   dispatcher's own claim is refused with `QueueRefusal::InFlight`, and the
+   next dispatcher's reconciliation (decision 0095 ruling 3) finds it
+   launching with no run and returns it to its place by an uncounted
+   `reclaim`. No manifest digest reads as `port-claim`, so were the entry
+   ever started under `claim_stands` it would be refused as a moved bundle.
+   An entry the port claimed is never started as admitted by a pass that did
+   not admit it. The cool-down rows are read inside the transaction.
 
 4. **R4 — On PostgreSQL the claim is leased per worker and skips locked rows.**
    The claim opens one transaction and reads the cool-downs in force at
@@ -92,11 +101,14 @@ on each backend, and which operations belong to Slice 2A and which to 2B.
    entry is updated to `launching` with `claimed_by` and `claimed_at`. The
    lease is `<generation>:<worker>`, written once in `claimed_by`, escaped as
    every PostgreSQL text is. There is no journal-wide holder to fence
-   against, so the fence is the lease: a claim is refused with
+   against, so the fence is the exact lease: a claim is refused with
    `QueueRefusal::InFlight` while an entry stands `launching`, with no run,
-   under the same lease, which keeps decision 0095 ruling 7's one start at a
-   time per dispatcher; distinct leases claim at once. A successor worker
-   takes a higher generation; a lease belongs to one connection.
+   under the same lease text, which keeps decision 0095 ruling 7's one start
+   at a time per lease; distinct leases, a new generation or another worker,
+   claim at once. The generation is recorded in the lease and never
+   compared: a successor that takes a higher generation does not wait for,
+   and does not reclaim, a predecessor's `launching` row, which is Slice
+   2B's (ruling 6). A lease belongs to one connection.
    `brokkr_queue_waits` is read joined to the awaited entry's status and run,
    so the judge sees an awaited entry as queued, held, launching, claimed
    with its run, or dropped. The schema is unchanged and its version stays 3.
@@ -114,7 +126,10 @@ on each backend, and which operations belong to Slice 2A and which to 2B.
    queue as the backend stores it and says on stderr that admission is not
    judged there, since the verdicts read the SQLite journal until Slice 2B;
    `add` journals no operator reason there, because the port's `enqueue`
-   carries no attribution, and says so; and `cooldowns` is the one new verb:
+   carries no attribution, and says so, and says too that no dispatcher
+   reads that queue yet, since `queue dispatch` and `judge` read the SQLite
+   journal only (an entry queued by `BROKKR_STORE_URL` alone is stranded
+   until 2B, and the operator is told); and `cooldowns` is the one new verb:
    it lists each provider cool-down in force, from the journal or the port.
    A password in a target is never echoed: every refusal names the target by
    its redacted URL. The other queue commands (`judge`, `move`, `hold`,
@@ -128,7 +143,7 @@ on each backend, and which operations belong to Slice 2A and which to 2B.
    | Slice | Operations that reach a port | Why here |
    | --- | --- | --- |
    | 2A (this decision) | `CoordinationStore::claim_next`; the queue's enqueue, listing and active cool-downs, now read by `brokkr queue`; `SqliteCoordinationStore::list_queue_read_only` | The claim and the queue's read and write surface are self-contained: one transaction, no run |
-   | 2B | `EventLog::append_next_if_head` (the engine's sealed append under an expected head); the run lock; the seat trees; `Engine`, `launch` and `resume` generic over the ports; the queue's `link`, `spawn`, `reclaim`, `hold`, `release`, `move`, `drop`, `merged`, `repin` and `latch`; admission and `dispatch` over ports; an attribution on `enqueue` | These share the event log's head fence and a run's lifetime; moving them together keeps one fence per run, and the PostgreSQL queue gains the columns and tables they need under schema version 4 |
+   | 2B | `EventLog::append_next_if_head` (the engine's sealed append under an expected head); the run lock; the seat trees; `Engine`, `launch` and `resume` generic over the ports; the queue's `link`, `spawn`, `reclaim`, `hold`, `release`, `move`, `drop`, `merged`, `repin` and `latch`; admission and `dispatch` over ports, with the claim's census on the candidate and a PostgreSQL serialisation point (ruling 7); an attribution on `enqueue` | These share the event log's head fence and a run's lifetime; moving them together keeps one fence per run, and the PostgreSQL queue gains the columns and tables they need under schema version 4 |
 
    Slice 2B owns the PostgreSQL columns for the claim's generation and
    digest and the link, spawn and reclaim steps that a port claim's lease
@@ -143,7 +158,35 @@ on each backend, and which operations belong to Slice 2A and which to 2B.
    served by PostgreSQL until 2B, and the CLI's `list` says so. A claim's
    locks on a deferred row are held only until the claim commits. A lease is
    one connection's: two connections that share one lease can each pass the
-   per-lease check; the worker is the dispatcher.
+   per-lease check; the worker is the dispatcher. Four further facts of the
+   port claim are said aloud:
+
+   - **Capacity and demand.** `SKIP LOCKED` keeps two workers off one entry;
+     it does not serialise two workers over a count. The candidate carries
+     waits and cool-downs, which are facts about the entry and the provider,
+     and no census of what is launching or claimed. Two PostgreSQL claims
+     that each read none launching can each admit an entry over a ceiling of
+     one, and on SQLite a run that moves between a judge's census and the
+     claim is not seen. A judge that enforces a ceiling, a demand or a moved
+     bundle therefore cannot be served over the port in 2A. Slice 2B adds
+     the census to the candidate, read in the claim's transaction, and a
+     serialisation point for PostgreSQL (a realm-wide transaction lock taken
+     before the census is read), before any caller supplies such a judge.
+     `CoordinationStore::claim_next` has no production caller in 2A, so no
+     admission a dispatcher makes today is weakened by it.
+   - **Generation on PostgreSQL.** The generation is recorded, not fenced
+     (ruling 4): the one-start-at-a-time check matches the exact lease, and
+     there is no `Superseded` refusal, no reclaim and no successor rule
+     until 2B's compare-and-set (ruling 6).
+   - **An ambiguous commit.** Should the connection fail at `COMMIT`, after
+     the claim's `UPDATE` was sent, the caller is told of an error while the
+     row may stand `launching` under the lease, which then refuses a later
+     claim under it as in flight until 2B reclaims it.
+   - **No re-offer guard.** The walk relies on a backend's read advancing
+     past the entry it was last given (the PostgreSQL keyset, the SQLite
+     list's order); a backend that re-offers an entry would loop inside its
+     open transaction. Both backends advance by construction, and the mock
+     refuses SQL whose keyset or order was changed.
 
 ## Tests
 

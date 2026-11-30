@@ -1,5 +1,5 @@
 //! `brokkr queue` over a decoupled storage backend (decision 0130 ruling
-//! 4): `--store fs:<dir>` and `--store postgres://…` (or `BROKKR_STORE_URL`)
+//! 5): `--store fs:<dir>` and `--store postgres://…` (or `BROKKR_STORE_URL`)
 //! route `add`, `list` and `cooldowns` through [`CoordinationStore`], while
 //! `sqlite:<path>` and no target at all keep the SQLite journal's own path.
 //! `brokkr-cli` is the one crate that names `brokkr-store-pg`.

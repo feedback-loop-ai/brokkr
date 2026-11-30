@@ -118,7 +118,10 @@ fn enqueue_concurrently(cfg: &PgConfig) -> Vec<EntryId> {
                         let payload = format!(r#"{{"worker":{worker},"n":{n}}}"#);
                         let entry = NewEntry {
                             payload: &payload,
-                            priority: 0,
+                            // Two priorities, so a deferring walk crosses from
+                            // the higher to the lower by the keyset's
+                            // `priority <` branch as well as its `id >`.
+                            priority: n % 2,
                             waits: &[],
                         };
                         store

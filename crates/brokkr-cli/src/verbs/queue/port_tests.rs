@@ -1,5 +1,5 @@
 //! `brokkr queue add`, `list` and `cooldowns` over a decoupled storage
-//! backend (decision 0130 ruling 4): `fs:<dir>` and `postgres://…`
+//! backend (decision 0130 ruling 5): `fs:<dir>` and `postgres://…`
 //! (`MockPgServer`) route through [`CoordinationStore`], `sqlite:<path>`
 //! and no target keep the journal, and no refusal echoes a password.
 
