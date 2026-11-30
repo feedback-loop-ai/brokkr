@@ -996,7 +996,7 @@ impl Engine {
             }
         }
         let mut payload = self.stamp_covered(event_type, payload);
-        self.stderr.name(event_type, &mut payload);
+        self.stderr.name(event_type, &mut payload)?;
         self.append_settled(event_type, payload, attempt_id)
     }
 

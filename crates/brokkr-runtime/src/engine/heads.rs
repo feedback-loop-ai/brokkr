@@ -255,7 +255,7 @@ impl Engine {
             "reason": reason,
         });
         self.stderr
-            .name(EventType::EffectIndeterminate, &mut payload);
+            .name(EventType::EffectIndeterminate, &mut payload)?;
         self.append_raw(EventType::EffectIndeterminate, payload, attempt_id)
             .map(Some)
     }
