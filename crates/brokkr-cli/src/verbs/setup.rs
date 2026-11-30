@@ -106,7 +106,7 @@ fn scaffold_with_host(
     home: &OsStr,
     cli: &[init::Cli],
 ) -> Result<init::Scaffold> {
-    let mut scaffold = init::init_for(root, path, os, Path::new(home), cli)?;
+    let mut scaffold = init::init(root, path, os, Path::new(home), cli.iter().copied())?;
     let host_file = brokkr_runtime::admission::host_file(
         std::env::var_os("XDG_CONFIG_HOME"),
         Some(home.to_owned()),

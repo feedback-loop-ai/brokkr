@@ -9,13 +9,12 @@
 //! else. Without `--cli` nothing changes, which every other `init` test
 //! holds.
 
-use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::Value;
 use tempfile::TempDir;
 
-use crate::brokkr_folder::bins_holding;
+use crate::brokkr_folder::{bins_holding, files_under};
 use crate::init_stacks::{brokkr_with, doctored, repository_of, TOOL_HOMES};
 
 /// `brokkr init . <extra>` in `repo` under `PATH` = `bins` alone, with
@@ -36,32 +35,59 @@ fn init_under(repo: &Path, bins: &Path, home: &Path, extra: &[&str]) -> (Option<
 /// the agent CLIs `present` on PATH: the repository, the directory beside
 /// it that holds PATH and HOME, `init`'s exit code and its stderr.
 fn scaffolded(present: &[&str], named: &str) -> (TempDir, TempDir, Option<i32>, String) {
-    let repo = crate::brokkr_folder::repository();
+    scaffolded_in(crate::brokkr_folder::repository(), present, named)
+}
+
+/// `scaffolded`, in the repository `repo`.
+fn scaffolded_in(
+    repo: TempDir,
+    present: &[&str],
+    named: &str,
+) -> (TempDir, TempDir, Option<i32>, String) {
     let aside = tempfile::tempdir().unwrap();
     let bins = bins_holding(aside.path(), present);
     let (code, stderr) = init_under(repo.path(), &bins, aside.path(), &["--cli", named]);
     (repo, aside, code, stderr)
 }
 
-/// Every file a scaffold wrote under `.brokkr/`, by its path there, with
-/// its text: each is UTF-8, so equal text is equal bytes, and a difference
-/// reads as text when an assertion fails.
-fn written(repo: &Path) -> BTreeMap<PathBuf, String> {
-    let folder = repo.join(".brokkr");
-    let mut files = BTreeMap::new();
-    let mut pending = vec![folder.clone()];
-    while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(dir).unwrap() {
-            let path = entry.unwrap().path();
-            if path.is_dir() {
-                pending.push(path);
-            } else {
-                let text = std::fs::read_to_string(&path).unwrap();
-                files.insert(path.strip_prefix(&folder).unwrap().to_path_buf(), text);
-            }
-        }
-    }
-    files
+/// The scaffold `more` wrote beside the one `less` wrote, each read
+/// whole under `.brokkr/`: every file but `adapter`, which only `more`
+/// holds, and `agents/README.md` is the same, byte for byte. Returns
+/// `more`'s `adapter` and the two READMEs.
+fn beside(more: &Path, less: &Path, adapter: &str) -> (Vec<u8>, String, String) {
+    let (mut more, mut less) = (
+        files_under(&more.join(".brokkr")),
+        files_under(&less.join(".brokkr")),
+    );
+    let adapter = more.remove(Path::new(adapter)).unwrap();
+    let readme = Path::new("agents/README.md");
+    let text = |bytes: Option<Vec<u8>>| String::from_utf8(bytes.unwrap()).unwrap();
+    let (more_readme, less_readme) = (text(more.remove(readme)), text(less.remove(readme)));
+    assert_eq!(more, less);
+    (adapter, more_readme, less_readme)
+}
+
+/// How the README `more` differs from `less`, by paragraph: those only
+/// `more` holds but its note, the note itself, which `init` printed once
+/// to `stderr`, and those only `less` holds. Every other paragraph stands
+/// in both, in the same order.
+fn apart<'a>(more: &'a str, less: &'a str, stderr: &str) -> (Vec<&'a str>, &'a str, Vec<&'a str>) {
+    let (more, less): (Vec<&str>, Vec<&str>) =
+        (more.split("\n\n").collect(), less.split("\n\n").collect());
+    let split = |one: &[&'a str], other: &[&'a str]| -> (Vec<&'a str>, Vec<&'a str>) {
+        one.iter().partition(|paragraph| other.contains(paragraph))
+    };
+    let ((kept, added), (stood, dropped)) = (split(&more, &less), split(&less, &more));
+    assert_eq!(kept, stood);
+    let printed = |paragraph: &&str| stderr.lines().filter(|line| line == paragraph).count();
+    let (notes, added): (Vec<&str>, Vec<&str>) = added
+        .into_iter()
+        .partition(|paragraph| printed(paragraph) > 0);
+    let [note] = notes[..] else {
+        panic!("{notes:?}: {stderr}")
+    };
+    assert_eq!(printed(&note), 1, "{stderr}");
+    (added, note, dropped)
 }
 
 /// The adapters a scaffold wrote, by file name, sorted.
@@ -226,25 +252,58 @@ fn a_further_cli_adds_its_adapter_and_one_note_and_nothing_else() {
     assert_eq!(code, Some(0));
     let (codex, _codex_aside, code, _) = scaffolded(&present, "codex");
     assert_eq!(code, Some(0));
-    let (mut both, mut claude) = (written(both.path()), written(claude.path()));
-    let adapter = Path::new("adapters/codex.json");
-    assert_eq!(both.remove(adapter), written(codex.path()).remove(adapter));
-    let readme = Path::new("agents/README.md");
-    let (more, less) = (both.remove(readme).unwrap(), claude.remove(readme).unwrap());
-    assert_eq!(both, claude);
-    // The README's paragraphs: the first that differs is the inserted note.
-    let (more, less): (Vec<&str>, Vec<&str>) =
-        (more.split("\n\n").collect(), less.split("\n\n").collect());
-    let differs = more.iter().zip(&less).position(|(a, b)| a != b);
-    let at = differs.unwrap_or(less.len());
-    let note = more[at];
-    assert_eq!([&more[..at], &more[at + 1..]].concat(), less);
+    let adapter = "adapters/codex.json";
+    let (declared, more, less) = beside(both.path(), claude.path(), adapter);
+    let codex = files_under(&codex.path().join(".brokkr"));
+    assert_eq!(Some(&declared), codex.get(Path::new(adapter)));
+    // The README's paragraphs: the inserted note is all that differs.
+    let (added, note, dropped) = apart(&more, &less, &stderr);
+    assert_eq!((added, dropped), (vec![], vec![]));
     assert!(note.contains("`codex`"), "{note}");
-    assert_eq!(
-        stderr.lines().filter(|line| *line == note).count(),
-        1,
-        "{stderr}"
+}
+
+/// `--cli codex,claude` on a cargo repository writes `--cli codex`'s
+/// scaffold byte for byte, plus `--cli claude`'s own `claude.json` with
+/// its tool map, and a README true of it: it differs from `--cli codex`'s
+/// in the adapter list, the tool grants and the one note.
+#[test]
+fn a_further_claude_is_named_by_the_readme_beside_its_tool_map() {
+    let present = ["claude", "codex"];
+    let named = |cli| scaffolded_in(repository_of("rust"), &present, cli);
+    let (both, _both_aside, code, stderr) = named("codex,claude");
+    assert_eq!(code, Some(0), "{stderr}");
+    let (codex, _codex_aside, code, _) = named("codex");
+    assert_eq!(code, Some(0));
+    let (claude, _claude_aside, code, _) = named("claude");
+    assert_eq!(code, Some(0));
+    let adapter = "adapters/claude.json";
+    let (declared, more, less) = beside(both.path(), codex.path(), adapter);
+    let claude = files_under(&claude.path().join(".brokkr"));
+    assert_eq!(Some(&declared), claude.get(Path::new(adapter)));
+    let declared: Value = serde_json::from_slice(&declared).unwrap();
+    assert!(
+        declared["tool_permissions"]["names"].is_object(),
+        "{declared}"
     );
+    let (added, note, dropped) = apart(&more, &less, &stderr);
+    assert!(note.contains("`claude`"), "{note}");
+    let ([list, grants], [was_list, was_grants]) = (&added[..], &dropped[..]) else {
+        panic!("{added:#?}\n{dropped:#?}")
+    };
+    let (codex, both) = (
+        "`adapters/codex.json` and",
+        "`adapters/codex.json`, `adapters/claude.json` and",
+    );
+    assert_eq!(*list, was_list.replace(codex, both));
+    assert!(
+        was_grants.ends_with("no adapter carries a tool map to edit."),
+        "{was_grants}"
+    );
+    let unread = "None. No seat is hired from claude, so no agent under `agents/`\n\
+                  declares a `tools` list. `adapters/claude.json`, written because\n\
+                  `--cli` named it, carries the tool map a seat hired from claude\n\
+                  would read.";
+    assert_eq!(*grants, unread);
 }
 
 /// A further CLI a seat is already hired from changes nothing:
@@ -256,7 +315,8 @@ fn a_further_cli_already_hired_from_writes_nothing_more() {
     assert_eq!(code, Some(0), "{stderr}");
     let (dsh, _dsh_aside, code, stderr) = scaffolded(&present, "dsh");
     assert_eq!(code, Some(0), "{stderr}");
-    assert_eq!(written(both.path()), written(dsh.path()));
+    let folder = |repo: &Path| files_under(&repo.join(".brokkr"));
+    assert_eq!(folder(both.path()), folder(dsh.path()));
 }
 
 /// A further CLI PATH lacks is written for all the same, and its note

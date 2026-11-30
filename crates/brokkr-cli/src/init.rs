@@ -651,12 +651,18 @@ fn allowance<'a>(spec: &AgentSpec, provider: Cli, grants: &'a Grants) -> Option<
 /// map holds the base set and NO runner, in those words, so the base
 /// cannot be mistaken for a considered grant. It is never written to the
 /// target's own README.md.
-/// `hired` is the agent CLIs the seats are hired from: the adapters named
-/// here are the ones written, and only a claude adapter carries a tool map.
-fn stack_readme(detected: Option<&Detected>, hired: &[Cli], claims: Claims) -> String {
-    let header = stack_header(detected, hired, claims);
-    if !hired.contains(&Cli::Claude) {
-        return format!("{header}{NO_TOOL_MAP}");
+/// `written` is the agent CLIs given an adapter, those the seats are
+/// hired from first, its first the scaffold's own: the adapters named here
+/// are those, and only a claude adapter carries a tool map.
+fn stack_readme(detected: Option<&Detected>, written: &[Cli], claims: Claims) -> String {
+    let header = stack_header(detected, written, claims);
+    let first = written.first().copied();
+    if !first.is_some_and(|cli| hired(cli).contains(&Cli::Claude)) {
+        let grants = match written.contains(&Cli::Claude) {
+            true => FURTHER_TOOL_MAP,
+            false => NO_TOOL_MAP,
+        };
+        return format!("{header}{grants}");
     }
     let (granted, closing) = match detected {
         Some(_) => (
@@ -715,13 +721,34 @@ const NO_TOOL_MAP: &str = "## Tool grants\n\n\
      cannot express a tool name, so no agent under `agents/` declares a\n\
      `tools` list and no adapter carries a tool map to edit.\n";
 
+/// What it says where no seat is hired from claude but `--cli` named it
+/// after the first: the adapter it wrote carries the map, unread.
+const FURTHER_TOOL_MAP: &str = "## Tool grants\n\n\
+     None. No seat is hired from claude, so no agent under `agents/`\n\
+     declares a `tools` list. `adapters/claude.json`, written because\n\
+     `--cli` named it, carries the tool map a seat hired from claude\n\
+     would read.\n";
+
+/// The agent CLIs a scaffold for `cli` hires its seats from, each once, in
+/// seat order: `cli` first, because the first seat is hired from it.
+fn hired(cli: Cli) -> Vec<Cli> {
+    let mut hired: Vec<Cli> = Vec::new();
+    for spec in SEATS {
+        let (provider, _) = spec.hire(cli);
+        if !hired.contains(&provider) {
+            hired.push(provider);
+        }
+    }
+    hired
+}
+
 /// The part of the scaffold's README that does not depend on the tool
 /// map: which stack was read, and — for a recognized one — the files
-/// written, naming the adapters `hired` actually produced.
-fn stack_header(detected: Option<&Detected>, hired: &[Cli], claims: Claims) -> String {
+/// written, naming every adapter `written` holds.
+fn stack_header(detected: Option<&Detected>, written: &[Cli], claims: Claims) -> String {
     match detected {
         Some(detected) => {
-            let adapters = hired
+            let adapters = written
                 .iter()
                 .map(|cli| format!("`adapters/{}.json`", cli.binary()))
                 .collect::<Vec<_>>()
@@ -771,11 +798,11 @@ fn readme(
     detected: Option<&Detected>,
     dialect: &DialectDetection,
     host: &Host,
-    hired: &[Cli],
+    written: &[Cli],
 ) -> String {
     format!(
         "{}\n## Agent CLI and boundary\n\n{}\n\n{AMBIENT_MCP}\n\n## Specification dialect\n\n{}\n",
-        stack_readme(detected, hired, host.claims()),
+        stack_readme(detected, written, host.claims()),
         host.notes.join("\n\n"),
         dialect.note()
     )
@@ -1390,31 +1417,20 @@ pub(crate) struct Scaffold {
 /// and `os` are the machine's search path and operating system, read for
 /// the agent CLI and the boundary; `path`, `os` and `home`, the operator's
 /// `$HOME`, with the variables naming volta's, bun's and pnpm's homes,
-/// read here, for where a node-family runner is installed. `named` is the
-/// agent CLI `--cli` names, which the seats follow in place of PATH's.
-/// The crate's own tests scaffold through it; the verb names a list.
-#[cfg(test)]
+/// read here, for where a node-family runner is installed. `named` is
+/// every agent CLI `--cli` names (#1203), none or one in the crate's own
+/// tests: the seats follow the first in place of PATH's, each after it no
+/// seat is hired from gets its adapter file and a note, and a CLI named
+/// twice is refused before anything is written.
 pub(crate) fn init(
     root: &Path,
     path: &std::ffi::OsStr,
     os: &str,
     home: &Path,
-    named: Option<Cli>,
+    named: impl IntoIterator<Item = Cli>,
 ) -> Result<Scaffold> {
-    init_for(root, path, os, home, named.as_slice())
-}
-
-/// `init` for every agent CLI `--cli` names (#1203): the seats follow
-/// the first, each after it no seat is hired from gets its adapter file
-/// and a note, and a CLI named twice is refused before anything is written.
-pub(crate) fn init_for(
-    root: &Path,
-    path: &std::ffi::OsStr,
-    os: &str,
-    home: &Path,
-    named: &[Cli],
-) -> Result<Scaffold> {
-    choice::once(named)?;
+    let named: Vec<Cli> = named.into_iter().collect();
+    choice::once(&named)?;
     let folder = root.join(FOLDER);
     let detection = detect(root);
     let mut host = host(path, os, named.first().copied());
@@ -1426,16 +1442,11 @@ pub(crate) fn init_for(
         .extend(reach.as_ref().and_then(node::Reach::refusal));
     // One declaration per agent CLI a seat is hired from, then each further
     // one `--cli` names, then exec's.
-    let mut hired: Vec<Cli> = Vec::new();
-    for spec in SEATS {
-        let (cli, _) = spec.hire(host.cli);
-        if !hired.contains(&cli) {
-            hired.push(cli);
-        }
-    }
+    let hired = hired(host.cli);
     let (further, said): (Vec<Cli>, Vec<String>) =
-        choice::further(path, named, &hired).into_iter().unzip();
+        choice::further(path, &named, &hired).into_iter().unzip();
     host.notes.extend(said);
+    let written: Vec<Cli> = hired.iter().chain(&further).copied().collect();
     let (adapters_dir, library) = (
         Path::new(DEFAULT_ADAPTERS_DIR),
         Path::new(DEFAULT_AGENTS_DIR),
@@ -1451,7 +1462,7 @@ pub(crate) fn init_for(
         ),
         (
             library.join("README.md"),
-            readme(detected, &detection.dialect, &host, &hired),
+            readme(detected, &detection.dialect, &host, &written),
         ),
         (
             "scripts/verify-seat.sh".into(),
@@ -1460,7 +1471,7 @@ pub(crate) fn init_for(
         ("scripts/ship-seat.sh".into(), SHIP_SCRIPT.to_string()),
         (adapters_dir.join("exec.json"), adapters::EXEC.to_string()),
     ];
-    files.extend(hired.iter().chain(&further).map(|&cli| {
+    files.extend(written.iter().map(|&cli| {
         let declared = adapters::declaration(cli, &grants);
         (
             adapters_dir.join(format!("{}.json", cli.binary())),

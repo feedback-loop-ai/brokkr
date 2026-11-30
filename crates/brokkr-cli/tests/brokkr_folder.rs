@@ -240,26 +240,31 @@ impl Repo {
 
     /// Every file under the root but `.git`, with its bytes.
     pub(crate) fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
-        let mut files = BTreeMap::new();
-        let mut pending = vec![self.root.clone()];
-        while let Some(dir) = pending.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
-                let path = entry.path();
-                let kind = entry.file_type().unwrap();
-                if path.ends_with(".git") {
-                    continue;
-                }
-                match kind.is_dir() {
-                    true => pending.push(path),
-                    false => {
-                        let bytes = std::fs::read(&path).unwrap_or_default();
-                        files.insert(path.strip_prefix(&self.root).unwrap().into(), bytes);
-                    }
+        files_under(&self.root)
+    }
+}
+
+/// Every file under `root` but `.git`, by its path there, with its bytes.
+pub(crate) fn files_under(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = BTreeMap::new();
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
+            let path = entry.path();
+            let kind = entry.file_type().unwrap();
+            if path.ends_with(".git") {
+                continue;
+            }
+            match kind.is_dir() {
+                true => pending.push(path),
+                false => {
+                    let bytes = std::fs::read(&path).unwrap_or_default();
+                    files.insert(path.strip_prefix(root).unwrap().into(), bytes);
                 }
             }
         }
-        files
     }
+    files
 }
 
 pub(crate) fn completes() -> Value {
