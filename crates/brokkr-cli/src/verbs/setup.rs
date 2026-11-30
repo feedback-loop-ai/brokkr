@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use brokkr_core::policy::audit::SWEEP_BUDGET;
 use brokkr_runtime::bundle::is_engine_owned;
 use brokkr_runtime::launch::{self, BundleSource};
-use brokkr_runtime::places::{FOLDER, SECRETS};
+use brokkr_runtime::places::{SecretsStore, FOLDER, SECRETS};
 use brokkr_runtime::realms::World;
 
 use crate::cli_args::{CompileArgs, DoctorArgs, DriverArgs, FakeDriverArgs, InitArgs};
@@ -322,9 +322,9 @@ pub(super) fn resolve_secrets_target(
     layout: &Layout,
     host: bool,
     flag: Option<PathBuf>,
-) -> Result<brokkr_runtime::places::SecretsStore> {
+) -> Result<SecretsStore> {
     use brokkr_runtime::places::{
-        host_secrets_here, resolve_secrets_store_here, SecretsStore, SecretsStoreSource,
+        host_secrets_here, resolve_secrets_store_here, SecretsStoreSource,
     };
     if host {
         return Ok(SecretsStore {
@@ -360,63 +360,71 @@ pub(super) fn ensure_host_dir(store: &Path) -> std::io::Result<()> {
 /// `brokkr system secrets`: set, list or remove a name in the secrets store
 /// (decision 0012 addendum, #1461).
 pub(crate) fn secrets(workspace: &Path, command: SecretsCmd) -> Result<ExitCode> {
-    use brokkr_protocol::secret;
     let layout = Layout::discover(workspace)?;
     layout.refuse_old()?;
-    match command {
+    let (host, secrets_file) = match &command {
         SecretsCmd::Set {
-            name,
-            host,
-            secrets_file,
-        } => {
-            let store = resolve_secrets_target(&layout, host, secrets_file)?;
-            let value = std::io::read_to_string(std::io::stdin())
-                .context("reading the secret value from stdin")?;
-            // stdin values arrive newline-terminated; the value
-            // itself must be single-line (validated in the store).
-            let value = value.strip_suffix('\n').unwrap_or(&value);
-            let value = value.strip_suffix('\r').unwrap_or(value);
-            if host {
-                ensure_host_dir(&store.path).with_context(|| {
-                    format!(
-                        "creating host secrets directory for {}",
-                        store.path.display()
-                    )
-                })?;
-            }
-            let warning =
-                secret::store_set(&store.path, &name, value).map_err(|e| anyhow::anyhow!(e))?;
-            if let Some(warning) = warning {
-                eprintln!("{warning}");
-            }
-            eprintln!("set {name} in {} ({})", store.path.display(), store.source);
+            host, secrets_file, ..
         }
-        SecretsCmd::List { host, secrets_file } => {
-            let store = resolve_secrets_target(&layout, host, secrets_file)?;
-            for name in secret::store_names(&store.path).map_err(anyhow::Error::msg)? {
-                println!("{name}");
-            }
-        }
-        SecretsCmd::Remove {
-            name,
-            host,
-            secrets_file,
-        } => {
-            let store = resolve_secrets_target(&layout, host, secrets_file)?;
-            let removed = secret::store_remove(&store.path, &name).map_err(anyhow::Error::msg)?;
-            anyhow::ensure!(
-                removed,
-                "no secret named '{name}' in {}",
-                store.path.display()
-            );
-            eprintln!(
-                "removed {name} from {} ({})",
-                store.path.display(),
-                store.source
-            );
-        }
-    }
+        | SecretsCmd::List { host, secrets_file }
+        | SecretsCmd::Remove {
+            host, secrets_file, ..
+        } => (*host, secrets_file.clone()),
+    };
+    let store = resolve_secrets_target(&layout, host, secrets_file)?;
+    match command {
+        SecretsCmd::Set { name, .. } => secrets_set(&store, &name, host),
+        SecretsCmd::List { .. } => secrets_list(&store),
+        SecretsCmd::Remove { name, .. } => secrets_remove(&store, &name),
+    }?;
     Ok(Exit::Completed.into())
+}
+
+fn secrets_set(store: &SecretsStore, name: &str, host: bool) -> Result<()> {
+    let value =
+        std::io::read_to_string(std::io::stdin()).context("reading the secret value from stdin")?;
+    // stdin values arrive newline-terminated; the value
+    // itself must be single-line (validated in the store).
+    let value = value.strip_suffix('\n').unwrap_or(&value);
+    let value = value.strip_suffix('\r').unwrap_or(value);
+    if host {
+        ensure_host_dir(&store.path).with_context(|| {
+            format!(
+                "creating host secrets directory for {}",
+                store.path.display()
+            )
+        })?;
+    }
+    let warning = brokkr_protocol::secret::store_set(&store.path, name, value)
+        .map_err(|e| anyhow::anyhow!(e))?;
+    if let Some(warning) = warning {
+        eprintln!("{warning}");
+    }
+    eprintln!("set {name} in {} ({})", store.path.display(), store.source);
+    Ok(())
+}
+
+fn secrets_list(store: &SecretsStore) -> Result<()> {
+    for name in brokkr_protocol::secret::store_names(&store.path).map_err(anyhow::Error::msg)? {
+        println!("{name}");
+    }
+    Ok(())
+}
+
+fn secrets_remove(store: &SecretsStore, name: &str) -> Result<()> {
+    let removed =
+        brokkr_protocol::secret::store_remove(&store.path, name).map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(
+        removed,
+        "no secret named '{name}' in {}",
+        store.path.display()
+    );
+    eprintln!(
+        "removed {name} from {} ({})",
+        store.path.display(),
+        store.source
+    );
+    Ok(())
 }
 
 /// `brokkr driver`: serve a built-in forge-driver/v1 adapter.
