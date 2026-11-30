@@ -400,3 +400,61 @@ fn a_journal_whose_runs_cannot_be_listed_refuses_the_frame_in_the_stores_words()
     .expect("a fleet the store cannot list is refused");
     assert_eq!(refused.to_string(), UNLISTED);
 }
+
+/// INFO `tui-pinned-store-reload`: `Kept` caches the opened run's
+/// `secrets_store` pin across frames and invalidates on run switch, `force`, or
+/// journal replacement.
+#[test]
+fn tui_caches_pinned_store_per_opened_run_until_switch_force_or_replacement() {
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("forge.db");
+    let mut store = Store::open(&db).unwrap();
+    for (run, pin) in [
+        ("run-a", "/opt/host-a/secrets.env"),
+        ("run-b", "/opt/host-b/secrets.env"),
+    ] {
+        store
+            .create_run(run, "b", "d", &serde_json::json!({}))
+            .unwrap();
+        store
+            .append_next(
+                run,
+                brokkr_core::EventType::RunStarted,
+                serde_json::json!({"feature": "f", "secrets_store": pin}),
+                None,
+                None,
+            )
+            .unwrap();
+    }
+    let mut kept = Kept::default();
+    assert_eq!(
+        pinned_for(&mut kept, &store, "run-a", false),
+        Ok(Some(std::path::PathBuf::from("/opt/host-a/secrets.env")))
+    );
+    // Replace cached value with a sentinel to prove a subsequent non-forced
+    // frame for the same run reuses the cache without calling `store.load`.
+    kept.pinned = Some((
+        "run-a".into(),
+        Ok(Some(std::path::PathBuf::from("/cached-sentinel"))),
+    ));
+    assert_eq!(
+        pinned_for(&mut kept, &store, "run-a", false),
+        Ok(Some(std::path::PathBuf::from("/cached-sentinel")))
+    );
+    // Switching to another run reloads for the new run.
+    assert_eq!(
+        pinned_for(&mut kept, &store, "run-b", false),
+        Ok(Some(std::path::PathBuf::from("/opt/host-b/secrets.env")))
+    );
+    // Explicit force reloads from the store.
+    kept.pinned = Some(("run-b".into(), Ok(None)));
+    assert_eq!(
+        pinned_for(&mut kept, &store, "run-b", true),
+        Ok(Some(std::path::PathBuf::from("/opt/host-b/secrets.env")))
+    );
+    // Journal replacement clears the cached pin.
+    kept.invalidate_pin(false);
+    assert!(kept.pinned.is_some());
+    kept.invalidate_pin(true);
+    assert!(kept.pinned.is_none());
+}

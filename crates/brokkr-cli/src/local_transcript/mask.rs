@@ -6,32 +6,93 @@
 
 use std::path::{Path, PathBuf};
 
-use brokkr_core::envelope::EventType;
+use brokkr_core::EventEnvelope;
 use brokkr_protocol::secret::{self, BoundSecret};
+use brokkr_runtime::launch::{started_secrets_store, JsonKind, StartedSecretsStore};
 use brokkr_store::Store;
-use brokkr_view::transcript::TranscriptRead;
+use brokkr_view::transcript::{TranscriptRead, Unavailable};
+use thiserror::Error;
 
-/// Read the run's pinned kept store path from its `run/started` event
-/// (`secrets_store`), or `None` for a run with no pin (R8).
-pub(crate) fn pinned_store(store: &Store, run_id: &str) -> Option<PathBuf> {
-    let events = store.load(run_id).ok()?;
-    events
-        .iter()
-        .find(|event| event.event_type == EventType::RunStarted)
-        .and_then(|event| event.payload.get("secrets_store"))
-        .and_then(serde_json::Value::as_str)
-        .filter(|path| !path.is_empty())
-        .map(PathBuf::from)
+/// Why a run's pinned `secrets_store` could not be read from `run/started`
+/// (decision 0012 proposed addendum, #1461 L1).
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub(crate) enum PinnedStoreError {
+    #[error("run '{run_id}' could not be loaded to read its secrets_store pin: {error}")]
+    Load { run_id: String, error: String },
+    #[error(
+        "run '{run_id}' has malformed run/started record: field '{field}' must be a string, found {found}"
+    )]
+    Malformed {
+        run_id: String,
+        field: &'static str,
+        found: JsonKind,
+    },
+    #[error(
+        "run '{run_id}' has malformed run/started record: field 'secrets_store' must not be empty"
+    )]
+    Empty { run_id: String },
+}
+
+/// Decode the run's pinned kept store from loaded `events` through the runtime's
+/// typed [`started_secrets_store`] reader; a malformed or empty pin fails closed.
+pub(crate) fn pinned_store_from_events(
+    run_id: &str,
+    events: &[EventEnvelope],
+) -> Result<Option<PathBuf>, PinnedStoreError> {
+    match started_secrets_store(events) {
+        StartedSecretsStore::Absent => Ok(None),
+        StartedSecretsStore::Pinned(path) if path.is_empty() => Err(PinnedStoreError::Empty {
+            run_id: run_id.to_string(),
+        }),
+        StartedSecretsStore::Pinned(path) => Ok(Some(PathBuf::from(path))),
+        StartedSecretsStore::Malformed { field, found } => Err(PinnedStoreError::Malformed {
+            run_id: run_id.to_string(),
+            field,
+            found,
+        }),
+    }
+}
+
+/// Read the run's pinned kept store path from its `run/started` event through
+/// the typed reader, or `Ok(None)` for a run with no pin (R8). An unloadable
+/// run or malformed pin fails closed and is never collapsed into "no pin".
+pub(crate) fn pinned_store(
+    store: &Store,
+    run_id: &str,
+) -> Result<Option<PathBuf>, PinnedStoreError> {
+    let events = store.load(run_id).map_err(|error| PinnedStoreError::Load {
+        run_id: run_id.to_string(),
+        error: error.to_string(),
+    })?;
+    pinned_store_from_events(run_id, &events)
 }
 
 /// Mask a transcript read against the run's pinned kept store plus the store
 /// beside `journal` whenever the two differ (R8). A run with no pin keeps
 /// [`super::mask_secrets`]'s behaviour against `store_beside(journal)` alone.
+/// A pin read error refuses the transcript read with nothing shown, using the
+/// existing [`TranscriptRead::refused`] (`Unavailable::Unreadable`) shape.
 pub(crate) fn mask_run_secrets(
     mut read: TranscriptRead,
-    pinned: Option<&Path>,
+    pinned: Result<Option<&Path>, &PinnedStoreError>,
     journal: &Path,
 ) -> TranscriptRead {
+    let pinned = match pinned {
+        Ok(pinned) => pinned,
+        Err(error) => {
+            return TranscriptRead::refused(
+                read.reference,
+                read.legacy,
+                Unavailable::Unreadable,
+                error.to_string(),
+                read.path,
+                false,
+                0,
+                0,
+                read.full_session,
+            );
+        }
+    };
     let beside = super::store_beside(journal);
     let Some(pinned) = pinned else {
         return super::mask_secrets(read, &beside);
