@@ -90,9 +90,11 @@ static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
 
 /// A peak is the measuring thread's alone: `peak_of` measures the read and
 /// no other thread's allocations, so libtest's own warning, allocated on
-/// its thread at the 60-second mark (622 B on hosted CI, #965), cannot move
-/// it. Another thread's 64 KiB is held through the window and moves it by
-/// nothing; an allocator that counted every thread would show all of it.
+/// its thread at the 60-second mark, cannot move it. #965 names that
+/// warning as the mechanism for one hosted CI run's 622 B, though that
+/// delta was not reproduced. Another thread's 64 KiB is held through the
+/// window and moves it by nothing; an allocator that counted every thread
+/// would show all of it.
 /// The threads hand off through an atomic stage, never a `Barrier`: on
 /// macOS std's `Mutex` boxes its pthread mutex on first use, so a barrier
 /// first waited on inside the window is the measuring thread's own 64 B.

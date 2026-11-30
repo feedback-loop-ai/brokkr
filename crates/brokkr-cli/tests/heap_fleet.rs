@@ -79,8 +79,7 @@ const DRAWS: usize = 8;
 const SOLVER_SPREAD: u64 = 16 * 1024;
 
 /// Held by each test for its whole run: dhat allows one profiler per
-/// process, and counts every thread's allocations, so no two measure at
-/// once.
+/// process, so no two measure at once.
 static ONE_AT_A_TIME: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// The console's list over `db` scrolled `pages` pages down a frame at a
