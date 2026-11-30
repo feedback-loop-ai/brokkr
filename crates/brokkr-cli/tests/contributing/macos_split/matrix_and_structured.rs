@@ -382,7 +382,7 @@ fn matrix_position_by_yaml_kind_table_admits_or_refuses_without_parse_error() {
                 &yaml,
                 RefusalKind::ConditionBarePath,
                 "job pr-caches step 1 if",
-                "bare matrix axis `matrix.os` does not name a non-empty string row with all other rows non-empty strings or omitted",
+                "bare matrix axis `matrix.os` does not name a row of one-line non-empty string with no ${{ and all other rows such strings or omitted",
                 &format!("bare matrix.os with IncludeRowValue {kind:?}"),
             );
         }
@@ -756,5 +756,64 @@ fn yaml_level_constructs_in_listed_places_fail_with_reader_parse_error() {
                 panic!("{label} must fail admission with reader parse error, got {other:?}\n{yaml}")
             }
         }
+    }
+}
+
+fn concurrency_key_yaml(key: &str) -> String {
+    format!(
+        "on: workflow_dispatch\nconcurrency:\n  group: ci\n  cancel-in-progress: true\n  {key}: ignored\njobs:\n  ok:\n    runs-on: ubuntu-24.04\n    steps:\n      - run: echo ok\n"
+    )
+}
+
+// Section 7 (refusal rule, #1458): a plain-YAML non-string key in the
+// top-level `concurrency` mapping fails first with the reader's own error,
+// while the same key quoted reaches the place-specific refusal.
+#[test]
+fn concurrency_number_key_fails_with_reader_error_and_quoted_key_with_place_refusal() {
+    assert_eq!(
+        ClosedWorkflow::parse("sample.yml", &concurrency_key_yaml("3")),
+        Err(ClosedWorkflowError::Parse {
+            file: "sample.yml".to_string(),
+            err: WorkflowError::NonStringKey("concurrency"),
+        })
+    );
+    assert_refusal(
+        "sample.yml",
+        &concurrency_key_yaml("\"3\""),
+        RefusalKind::TopLevelKey,
+        "concurrency",
+        "concurrency key `3`",
+        "quoted concurrency key",
+    );
+}
+
+// Section 7 (conditions and comparisons, #1458): a matrix axis value with a
+// line break is not the one-line literal a step condition reads.
+#[test]
+fn matrix_axis_value_with_a_line_break_is_refused_bare_and_compared() {
+    let cases = [
+        (
+            "matrix.machine",
+            RefusalKind::ConditionBarePath,
+            "bare matrix axis `matrix.machine` does not name a row of one-line non-empty string with no ${{ and all other rows such strings or omitted",
+        ),
+        (
+            "matrix.machine == 'first'",
+            RefusalKind::ConditionTypeMismatch,
+            "comparison on `matrix.machine` which is not a one-line non-empty string with no ${{ in every row",
+        ),
+    ];
+    for (condition, kind, detail) in cases {
+        let yaml = format!(
+            "on: workflow_dispatch\njobs:\n  sample:\n    runs-on: ubuntu-24.04\n    strategy:\n      matrix:\n        machine: [\"first\\nsecond\"]\n    steps:\n      - if: {condition}\n        run: echo ok\n"
+        );
+        assert_refusal(
+            "sample.yml",
+            &yaml,
+            kind,
+            "job sample step 1 if",
+            detail,
+            &format!("step if `{condition}`"),
+        );
     }
 }

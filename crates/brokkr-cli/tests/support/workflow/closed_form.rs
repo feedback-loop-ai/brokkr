@@ -807,7 +807,7 @@ fn validate_bare_path(
                 place,
                 RefusalKind::ConditionBarePath,
                 format!(
-                    "bare matrix axis `matrix.{axis}` does not name a non-empty string row with all other rows non-empty strings or omitted"
+                    "bare matrix axis `matrix.{axis}` does not name a row of one-line non-empty string with no ${{{{ and all other rows such strings or omitted"
                 ),
                 ALLOWED_BARE_PATHS,
             ))
@@ -846,7 +846,7 @@ fn validate_matrix_comparison(
         file,
         place,
         RefusalKind::ConditionTypeMismatch,
-        format!("comparison on `matrix.{axis}` which is not a non-empty string in every row"),
+        format!("comparison on `matrix.{axis}` which is not a one-line non-empty string with no ${{{{ in every row"),
         ALLOWED_COMPARISONS,
     ))
 }
