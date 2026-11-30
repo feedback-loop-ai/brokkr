@@ -14,7 +14,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use brokkr_core::dispatch::{DispatchEnvelopeV2, DispatchError};
+use brokkr_core::dispatch::DispatchError;
 use brokkr_core::realms::{Boundary, Realm};
 use brokkr_store::{Claim, Generation, Store, StoreError};
 use serde_json::Value;
@@ -24,11 +24,11 @@ use crate::admission::HostError;
 use crate::boundary::{refuse_unboxable, Unboxable};
 use crate::bundle::{CompileError, RealmLaw};
 use crate::capabilities::{CapabilityContext, UNMAPPED};
-use crate::engine::verify_dispatch_bundle_bounds;
 use crate::places::{state_of, Layout, Places, PlacesError, Shelves};
 use crate::realms::{World, WorldError};
 use crate::{Bundle, Engine, EngineError};
 
+mod admit;
 mod queued;
 mod secrets;
 
@@ -351,13 +351,7 @@ pub fn start_with_host(
     refuse_realms_with_dispatch(&run)?;
     let state = state_of(&request.workspace)?;
     let bundle = admit_new(&request, run.map.world())?;
-    if let Some(entry) = &run.entry {
-        entry.admit(&bundle)?;
-    }
-    let envelope = match &run.dispatch {
-        Some(path) => Some(read_dispatch(path, run.map.world(), &bundle, notice)?),
-        None => None,
-    };
+    let envelope = admit::admit_entry_and_dispatch(&run, &bundle, notice)?;
     let resolved = secrets::resolve_kept_launch_store(&request, state.as_deref(), host_secrets)?;
     let store = Store::open(&request.journal)?;
     let entry = run
@@ -597,40 +591,6 @@ fn source_feature(store: &Store, run: &str) -> Result<String, LaunchError> {
         .ok_or_else(|| LaunchError::NoFeature {
             run: run.to_string(),
         })
-}
-
-/// A Looper-bound run's envelope, read, parsed, verified against the
-/// compiled bundle and held to bound every seat it can run, all before a
-/// journal is opened. So an envelope that cannot stand is refused ahead
-/// of a peer's lock on the journal, which is never waited on for it.
-/// The bounds refusal is the engine's error, as it always read; the
-/// engine keeps both checks as its own constructor's guard.
-fn read_dispatch(
-    path: &Path,
-    world: Option<&World>,
-    bundle: &Bundle,
-    notice: &mut dyn FnMut(&str),
-) -> Result<DispatchEnvelopeV2, LaunchError> {
-    // A map merely lying in the workspace still names the journal this
-    // world's fleet writes, so the run goes there — but it is not
-    // pinned, and a dropped pin is said out loud rather than left to be
-    // discovered in the manifest.
-    if let Some(world) = world {
-        notice(&format!(
-            "note: {} is not pinned into this run: --dispatch writes a \
-             run-manifest/v2, which carries no world",
-            world.source.display()
-        ));
-    }
-    let raw = std::fs::read_to_string(path).map_err(|source| LaunchError::ReadDispatch {
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let envelope: DispatchEnvelopeV2 =
-        serde_json::from_str(&raw).map_err(LaunchError::ParseDispatch)?;
-    envelope.verify(time::OffsetDateTime::now_utc(), &bundle.manifest_digest())?;
-    verify_dispatch_bundle_bounds(&envelope, bundle).map_err(EngineError::from)?;
-    Ok(envelope)
 }
 
 /// The one compile a run, `library compile` and `library recipes show` stand on: the
