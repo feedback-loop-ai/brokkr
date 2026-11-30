@@ -202,11 +202,16 @@ without declaring `secrets` on each seat (decision 0012's proposed
   command the model runs. An absent store or missing variable is not a
   refusal (the seat falls back to ambient behaviour), while an
   unreadable, over-wide (`> 0600`), or malformed store refuses by name.
-- **What `brokkr doctor` shows.** Per route, `brokkr doctor` reports
-  whether the credential is delivered from the resolved store (naming the
-  store and why it was chosen), bound by a declaring seat, or ambient,
-  and names any dsh candidate left undelivered because dsh's own tools
-  are live — names only, never a value.
+- **What `brokkr doctor` shows.** Per route, `brokkr doctor` evaluates the
+  same sealed-boxed-hands delivery rule the driver uses at spawn (against
+  the site's hands state and the boundary resolved for this host) and
+  reports whether the credential is delivered from the resolved store
+  (naming the store and why it was chosen), bound by a declaring seat, or
+  ambient. It names any dsh candidate left undelivered and why — dsh's own
+  tools are live, the realm's boundary (`harness` or `open`) builds no
+  Brokkr box, or the launch cannot be proven sealed — and keeps the
+  ambient warning whenever delivery is not proven. Names only, never a
+  value.
 - **How to bind one.** Store the provider key in the machine-wide host
   store (or a workspace store) from STDIN:
 

@@ -366,8 +366,7 @@ fn doctor_reports_dsh_hands_delivered_and_ambient_when_missing() {
         candidate: Some("coder (qwen4-max)".into()),
         route: "dashscope".into(),
         variable: "DASHSCOPE_API_KEY".into(),
-        dsh: true,
-        has_hands: true,
+        delivery: RouteCredentialDelivery::Delivered,
     };
 
     let rendered = render_report(
@@ -456,32 +455,28 @@ fn doctor_reports_undelivered_dsh_candidates_and_never_prints_values() {
             candidate: Some("reviewer (qwen4-max)".into()),
             route: "dashscope".into(),
             variable: "DASHSCOPE_API_KEY".into(),
-            dsh: true,
-            has_hands: false,
+            delivery: RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::NoHands),
         },
         RouteCredentialSite {
             site: "inline-step".into(),
             candidate: None,
             route: "dashscope".into(),
             variable: "DASHSCOPE_API_KEY".into(),
-            dsh: true,
-            has_hands: false,
+            delivery: RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::NoHands),
         },
         RouteCredentialSite {
             site: "non-dsh".into(),
             candidate: None,
             route: "dashscope".into(),
             variable: "DASHSCOPE_API_KEY".into(),
-            dsh: false,
-            has_hands: false,
+            delivery: RouteCredentialDelivery::NotDsh,
         },
         RouteCredentialSite {
             site: "other-var".into(),
             candidate: None,
             route: "dashscope".into(),
             variable: "OTHER_KEY".into(),
-            dsh: true,
-            has_hands: false,
+            delivery: RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::NoHands),
         },
     ];
     let rendered = render_report(
@@ -501,4 +496,147 @@ fn doctor_reports_undelivered_dsh_candidates_and_never_prints_values() {
         "{rendered}"
     );
     assert!(!rendered.contains(fake_val), "{rendered}");
+}
+
+/// S1: across every built boundary (`namespace`, `harness`, `open`), a
+/// no-hands site, and an unproven seal (`None`), doctor reports delivered and
+/// drops the ambient warning ONLY where the driver delivers (`namespace` with
+/// hands), and warns ambient + undelivered naming the boundary everywhere else.
+#[test]
+fn doctor_matches_driver_delivery_across_boundaries_no_hands_and_unproven() {
+    use brokkr_core::realms::Boundary;
+    use serde_json::{json, Value};
+
+    let (_dir, root, adapters) = dsh_adapter_fixture();
+    let dsh_path = adapters.join("dsh.json");
+    let mut dsh: Value =
+        serde_json::from_str(&std::fs::read_to_string(&dsh_path).unwrap()).unwrap();
+    dsh["hands"]["harness"] = json!({"work": []});
+    // Add a measured `"hands": "harness"` shape for both hosts so the bundle
+    // compiles under `Boundary::Harness` on Linux and macOS CI alike.
+    if let Some(shapes) = dsh["mcp"]["shapes"].as_array_mut() {
+        let mut extras = Vec::new();
+        for host in ["linux", "macos"] {
+            for inv in ["cold", "replacement"] {
+                let mut shape = shapes[2].clone();
+                shape["invocation"] = json!(inv);
+                shape["hands"] = json!("harness");
+                shape["measured_on"]["host"] = json!(host);
+                extras.push(shape);
+            }
+        }
+        shapes.extend(extras);
+    }
+    std::fs::write(&dsh_path, serde_json::to_string_pretty(&dsh).unwrap()).unwrap();
+
+    let agents = root.join("agents");
+    std::fs::create_dir_all(agents.join("roles")).unwrap();
+    std::fs::write(agents.join("roles/worker.md"), "# worker\n").unwrap();
+    for (name, hands) in [("dash-hands", true), ("dash-plain", false)] {
+        let mut def = json!({
+            "description": name,
+            "charter": "roles/worker.md",
+            "models": ["qwen4-max"],
+            "efforts": {"qwen4-max": "high"},
+        });
+        if hands {
+            def["hands"] = json!({"kind": "workspace"});
+        }
+        std::fs::write(agents.join(format!("{name}.json")), def.to_string()).unwrap();
+    }
+
+    let write_bundle = |sub: &str, agent: &str| {
+        let dir = root.join(sub);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("role.md"), "# review\n").unwrap();
+        let policy = json!({"schema": "forge.phase-machine/v1", "phases": ["work", "review", "done"], "initial": "work", "terminal": ["done"], "shippable_from": ["review"], "rules": [{"id": "W1", "from": "work", "result": "done", "next": "review", "reason": "done"}, {"id": "R1", "from": "review", "result": "clean", "next": "done", "reason": "clean"}]});
+        std::fs::write(dir.join("policy.json"), policy.to_string()).unwrap();
+        let bundle = json!({"name": sub, "policy": "policy.json", "seats": {"work": {"agent": agent, "class": "work", "results": ["done"]}, "review": {"role": "role.md", "results": ["clean"], "driver": {"command": ["{brokkr}", "driver", "exec", "--", "true"]}}}});
+        std::fs::write(dir.join("bundle.json"), bundle.to_string()).unwrap();
+        dir
+    };
+    let hands_bundle_dir = write_bundle("hands-bundle", "dash-hands");
+    let plain_bundle_dir = write_bundle("plain-bundle", "dash-plain");
+
+    let store_path = root.join("host/secrets.env");
+    std::fs::create_dir_all(store_path.parent().unwrap()).unwrap();
+    brokkr_protocol::secret::store_set(&store_path, "DASHSCOPE_API_KEY", "fake-s1-cli-val")
+        .unwrap();
+    let db = root.join("journal.db");
+
+    let run_doctor = |bundle_dir: &Path, boundary: Boundary| {
+        crate::doctor::doctor_in(
+            Some(bundle_dir),
+            &db,
+            &agents,
+            &adapters,
+            &store_path,
+            |_| Some("1.0".into()),
+            |name| name == "DASHSCOPE_API_KEY",
+            boundary,
+            None,
+            crate::doctor::no_composite,
+        )
+        .render()
+    };
+
+    let ns = run_doctor(&hands_bundle_dir, Boundary::Namespace);
+    assert!(
+        ns.contains("ok       credential dashscope: 'DASHSCOPE_API_KEY' is delivered from store"),
+        "{ns}"
+    );
+    assert!(!ns.contains("warn     route dashscope:"), "{ns}");
+    assert!(
+        !ns.contains("warn     route dashscope undelivered:"),
+        "{ns}"
+    );
+
+    for (boundary, word) in [(Boundary::Harness, "harness"), (Boundary::Open, "open")] {
+        let out = run_doctor(&hands_bundle_dir, boundary);
+        assert!(!out.contains("is delivered from store"), "{word}: {out}");
+        assert!(out.contains("warn     route dashscope:"), "{word}: {out}");
+        assert!(
+            out.contains("warn     route dashscope undelivered:")
+                && out.contains(&format!("boundary '{word}' builds no Brokkr box")),
+            "{word}: {out}"
+        );
+    }
+
+    let plain = run_doctor(&plain_bundle_dir, Boundary::Namespace);
+    assert!(!plain.contains("is delivered from store"), "{plain}");
+    assert!(plain.contains("warn     route dashscope:"), "{plain}");
+    assert!(
+        plain.contains("warn     route dashscope undelivered:")
+            && plain.contains("dsh's own tools are live"),
+        "{plain}"
+    );
+
+    let compiled = brokkr_runtime::Bundle::compile_under(
+        &hands_bundle_dir,
+        &agents,
+        &adapters,
+        Boundary::Namespace,
+    )
+    .unwrap();
+    let unproven_sites = compiled.route_credential_sites(None);
+    let empty = BTreeSet::new();
+    let store = SecretsStore {
+        path: store_path,
+        source: SecretsStoreSource::Host,
+    };
+    let unproven = render_report(
+        &adapters,
+        &store,
+        Seats::Declared(BundleCredentials {
+            declared: &empty,
+            routes: &unproven_sites,
+        }),
+        |name| name == "DASHSCOPE_API_KEY",
+    );
+    assert!(!unproven.contains("is delivered from store"), "{unproven}");
+    assert!(unproven.contains("warn     route dashscope:"), "{unproven}");
+    assert!(
+        unproven.contains("declared, not proven delivered"),
+        "{unproven}"
+    );
 }

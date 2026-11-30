@@ -12,7 +12,98 @@ use serde_json::Value;
 use thiserror::Error;
 
 use super::{mcp, AdapterKind};
+use crate::native_controls::SealedBoundary;
 use crate::secret::{self, BoundSecret};
+
+/// What is known about whether a launch carries Brokkr's engine-sealed hands
+/// and under which boundary.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LaunchHands {
+    /// Engine-sealed hands state and the boundary the site stands under.
+    Sealed {
+        has_hands: bool,
+        boundary: Option<SealedBoundary>,
+    },
+    /// Not proven engine-sealed (for example, a hand-invoked driver without
+    /// sealed inputs, unreadable sealed inputs, or a host boundary that cannot
+    /// be proven ahead of time).
+    Unsealed,
+}
+
+/// Why a `dsh` candidate's launch does not receive its adapter-declared route
+/// credential.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotDeliveredReason {
+    /// The site has no Brokkr hands (dsh's own tools are live).
+    NoHands,
+    /// The site declares hands, but its boundary builds no Brokkr box
+    /// (`harness` or `open`), so the engine seals no boxed hands into the
+    /// launch.
+    UnboxedBoundary(SealedBoundary),
+    /// The launch is not proven to carry engine-sealed boxed hands (for
+    /// example, unsealed driver inputs or a boundary not built or proven on
+    /// this host).
+    UnsealedLaunch,
+}
+
+/// Whether a candidate's launch receives its adapter-declared route credential
+/// from the run's kept store (decision 0012 proposed 2026-11-30 addendum,
+/// decision 0040 ruling 4 proposed addendum, #1461 item 5).
+///
+/// Decided by one shared rule ([`route_credential_delivery`]), called by both
+/// the driver at spawn and `brokkr doctor` from the compiled bundle and
+/// resolved boundary (decision 0071 ruling 7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RouteCredentialDelivery {
+    /// A `dsh` launch carrying Brokkr's sealed boxed hands: the driver
+    /// resolves and injects the credential into the harness environment.
+    Delivered,
+    /// The candidate's harness is not `dsh` (only `dsh` hands launches
+    /// participate in route-credential delivery).
+    NotDsh,
+    /// The adapter declares a credential for this `dsh` route, but this launch
+    /// will not receive it (or delivery is not proven).
+    DeclaredNotDelivered(NotDeliveredReason),
+}
+
+/// The one rule deciding whether a launch receives its adapter-declared route
+/// credential: `Delivered` if and only if `kind == Some(AdapterKind::Dsh)` and
+/// `hands` carries Brokkr's sealed hands under a boundary that boxes
+/// (`SealedBoundary::boxes`).
+///
+/// Called by both the driver at spawn (reading `mcp::Edge::sealed`) and
+/// `brokkr doctor` (reading the site's compiled hands state and the boundary
+/// resolved for this host).
+pub fn route_credential_delivery(
+    kind: Option<AdapterKind>,
+    hands: LaunchHands,
+) -> RouteCredentialDelivery {
+    if kind != Some(AdapterKind::Dsh) {
+        return RouteCredentialDelivery::NotDsh;
+    }
+    match hands {
+        LaunchHands::Unsealed => {
+            RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::UnsealedLaunch)
+        }
+        LaunchHands::Sealed {
+            has_hands: false, ..
+        } => RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::NoHands),
+        LaunchHands::Sealed {
+            has_hands: true,
+            boundary: None,
+        } => RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::UnsealedLaunch),
+        LaunchHands::Sealed {
+            has_hands: true,
+            boundary: Some(boundary),
+        } if !boundary.boxes() => RouteCredentialDelivery::DeclaredNotDelivered(
+            NotDeliveredReason::UnboxedBoundary(boundary),
+        ),
+        LaunchHands::Sealed {
+            has_hands: true,
+            boundary: Some(_),
+        } => RouteCredentialDelivery::Delivered,
+    }
+}
 
 /// The driver-input key carrying a candidate's adapter-declared route
 /// credential variable name (R2).
@@ -49,7 +140,7 @@ pub(super) fn resolve_attempt_bindings(
     let Some(name) = parse_route_credential(input).map_err(|error| error.to_string())? else {
         return Ok(bindings);
     };
-    if kind != AdapterKind::Dsh || !is_dsh_hands_launch(input) {
+    if launch_delivery(kind, input) != RouteCredentialDelivery::Delivered {
         return Ok(bindings);
     }
     if bindings.iter().any(|bound| bound.name() == name) {
@@ -103,12 +194,20 @@ fn parse_route_credential(input: &Value) -> Result<Option<&str>, RouteCredential
     Ok(Some(name))
 }
 
-/// R4: whether this dsh input carries Brokkr's sealed boxed hands (decision
-/// 0098), decided through the single `mcp::dsh_hands` seam that
-/// `dsh_hands::sandbox` uses (decision 0071 ruling 5).
-fn is_dsh_hands_launch(input: &Value) -> bool {
-    let workdir = input.get("workdir").and_then(Value::as_str).unwrap_or("");
-    matches!(mcp::dsh_hands(input, workdir), Ok(Some(_)))
+/// R4: the launch's route-credential delivery decision from the driver input,
+/// reading the same sealed serving edge (`mcp::Edge::sealed`) that
+/// `mcp::dsh_hands` reads and delegating to [`route_credential_delivery`]
+/// (decision 0071 rulings 5 and 7).
+fn launch_delivery(kind: AdapterKind, input: &Value) -> RouteCredentialDelivery {
+    let edge = mcp::Edge::new(input);
+    let hands = match edge.sealed() {
+        Some(Ok(sealed)) => LaunchHands::Sealed {
+            has_hands: sealed.spec.is_some(),
+            boundary: sealed.dialect.stands,
+        },
+        Some(Err(_)) | None => LaunchHands::Unsealed,
+    };
+    route_credential_delivery(Some(kind), hands)
 }
 
 #[cfg(test)]

@@ -66,6 +66,9 @@ pub use composite::{
 };
 pub use dsh_hands::ACCESS;
 pub use mcp::{harness_auth, HarnessAuthError, StrictCause};
+pub use route_credential::{
+    route_credential_delivery, LaunchHands, NotDeliveredReason, RouteCredentialDelivery,
+};
 pub(crate) use served_route::route_form;
 pub use served_route::split_route;
 pub(crate) use serving_shape::ServingShape;
