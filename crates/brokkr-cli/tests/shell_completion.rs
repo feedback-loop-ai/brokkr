@@ -4,13 +4,14 @@
 //! stderr whatever fails, and offers no hidden verb and no 0.16 alias.
 //! Every journal is a scratch one; no journal of this checkout is opened.
 
-use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
 
 use brokkr_store::{Attribution, NewEntry, QueueCommand, Store};
+
+use crate::brokkr_folder::entries_under;
 
 /// A real exported run, with its manifest beside it, as `import` requires.
 const RUN: &str = "tui-graph-the-selection-box-gets-80f98deb";
@@ -109,27 +110,6 @@ fn folder() -> tempfile::TempDir {
     ];
     journal(&dir.path().join(".brokkr/state/forge.db"), &runs);
     dir
-}
-
-/// Every file and directory under `root`, with each file's bytes.
-fn tree(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
-    let mut found = BTreeMap::new();
-    let mut pending = vec![root.to_path_buf()];
-    while let Some(dir) = pending.pop() {
-        for entry in std::fs::read_dir(&dir).unwrap().flatten() {
-            let path = entry.path();
-            match path.is_dir() {
-                true => {
-                    pending.push(path.clone());
-                    found.insert(path, None);
-                }
-                false => {
-                    found.insert(path.clone(), Some(std::fs::read(&path).unwrap()));
-                }
-            }
-        }
-    }
-    found
 }
 
 #[test]
@@ -589,7 +569,7 @@ fn a_completion_leaves_every_file_as_it_found_it() {
     std::fs::create_dir_all(dir.path().join(".brokkr/recipes/alpha")).unwrap();
     let other = dir.path().join("other.db");
     journal(&other, &[("other-run", "2026-01-01T00:00:00Z")]);
-    let before = tree(dir.path());
+    let before = entries_under(dir.path());
     assert!(before.keys().all(|path| !text(path).ends_with("-wal")));
     let other = text(&other);
     let lines: [&[&str]; 7] = [
@@ -615,7 +595,7 @@ fn a_completion_leaves_every_file_as_it_found_it() {
         let answer = request(dir.path(), line);
         assert_eq!(String::from_utf8_lossy(&answer.stderr), "", "{line:?}");
     }
-    assert_eq!(tree(dir.path()), before);
+    assert_eq!(entries_under(dir.path()), before);
 }
 
 /// `COMPLETE` set to `0` asks for nothing, and the command runs as it

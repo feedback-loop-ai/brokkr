@@ -101,7 +101,7 @@ Usage: brokkr init [OPTIONS] <DIR>
 | Argument | Default | Selector | Description |
 | --- | --- | --- | --- |
 | `<DIR>` |  |  | The repository root whose .brokkr/ folder is written; a folder that already holds more than moved state is refused, never overwritten |
-| `--cli <CLI>` |  |  | The agent CLI the seats are hired from (default: the first of claude, codex and dsh on PATH); scaffolded for even where PATH lacks it |
+| `--cli <CLI>...` |  |  | The agent CLIs scaffolded for, comma-separated and each named once: the first is the one the seats are hired from (default: the first of claude, codex and dsh on PATH), each after it gets its adapter file, and each is scaffolded for even where PATH lacks it |
 
 ## brokkr run
 

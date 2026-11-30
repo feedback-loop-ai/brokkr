@@ -148,3 +148,7 @@ Changes merged since v0.16.1 that the next release's notes carry.
   Provider and agent lines print each alias with its id, and an `info`
   line names an adapter id that differs from the one this release's
   `init` writes; doctor still never edits the adapter file.
+- **`brokkr init --cli` names several agent CLIs** (#1203).
+  `--cli claude,codex,dsh` hires the seats from the first, writes each
+  other one's adapter file as `init --cli <that one>` writes it, and
+  refuses a CLI named twice; a single `--cli` writes what it did.

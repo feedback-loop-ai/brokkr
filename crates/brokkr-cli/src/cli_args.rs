@@ -52,10 +52,12 @@ pub(super) struct InitArgs {
     /// The repository root whose .brokkr/ folder is written; a folder that
     /// already holds more than moved state is refused, never overwritten.
     pub(super) dir: PathBuf,
-    /// The agent CLI the seats are hired from (default: the first of
-    /// claude, codex and dsh on PATH); scaffolded for even where PATH lacks it.
-    #[arg(long, value_enum)]
-    pub(super) cli: Option<crate::init::Cli>,
+    /// The agent CLIs scaffolded for, comma-separated and each named once:
+    /// the first is the one the seats are hired from (default: the first of
+    /// claude, codex and dsh on PATH), each after it gets its adapter file,
+    /// and each is scaffolded for even where PATH lacks it.
+    #[arg(long, value_enum, value_delimiter = ',')]
+    pub(super) cli: Vec<crate::init::Cli>,
 }
 
 #[derive(clap::Args)]
