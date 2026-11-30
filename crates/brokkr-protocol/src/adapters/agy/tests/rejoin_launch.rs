@@ -193,8 +193,7 @@ fn l1_l4_l5_l7_unboxed_rejoin_chains_locks_replaces_and_composes_fresh() {
 }
 
 #[test]
-fn l1_l7_boxed_rejoin_restores_confirms_and_carries_no_mode() {
-    let l2c_02 = recorded_box("l2c-02-rejoin-kept.ndjson");
+fn l1_l7_boxed_offer_declines_cold_at_the_widened_standing_and_carries_no_mode() {
     let mut world = World::new();
     let conv = seed_kept(
         world.operator_home(),
@@ -202,46 +201,85 @@ fn l1_l7_boxed_rejoin_restores_confirms_and_carries_no_mode() {
         b"boxed-db-1",
         &[("note.txt", b"boxed-brain-1")],
     );
+    // The reviewer's widened adapter: an assessment that declares exactly
+    // boundary `namespace` and hands `boxed` `supported`, with the boxed
+    // resume row measured. Only the driver's own standing check declines it.
     let input = boxed_rejoin_input(&world, "1.5.18", true);
-    let spec = FakeAgySpec::turn(
+    assert_declined(
+        &mut world,
+        &input,
         UUID_A,
-        &l2c_02,
-        Some("boxed-db-2"),
-        ("note.txt", "boxed-brain-2"),
+        ("1.5.18", 0),
+        "restrictions-unavailable",
+        None,
     );
-    let (inv, emitted) = drive_offer(&mut world, &spec, &input, Some(UUID_A), &[]);
-    assert_eq!(inv.launch, LaunchTerminal::Resumed);
-    assert!(world.homes_gone());
     let argv = read_argv(&world.seat());
     assert!(
         !argv.iter().any(|a| a == "--mode"),
         "boxed carries no --mode"
     );
-    assert_eq!(&argv[argv.len() - 2..], ["--conversation", UUID_A]);
-    assert_eq!(
-        std::fs::read_to_string(world.seat().join("restored.db")).unwrap(),
-        "boxed-db-1"
-    );
-    assert_eq!(
-        std::fs::read_to_string(world.seat().join("restored.note")).unwrap(),
-        "boxed-brain-1"
-    );
-    let started = started_row(&emitted).expect("boxed harness-started");
-    assert_eq!(started["launch"], "resumed");
-    assert_eq!(started["root_session"]["persistent"], json!(true));
     assert_kept_state(
         &conv.join(REJOIN_DIR),
         &[
-            (REJOIN_DB_FILE, b"boxed-db-2"),
-            ("brain/note.txt", b"boxed-brain-2"),
-            (
-                "brain/.system_generated/logs/transcript.jsonl",
-                b"{\"turn\":2}\n",
-            ),
+            (REJOIN_DB_FILE, b"boxed-db-1"),
+            ("brain/note.txt", b"boxed-brain-1"),
         ],
-        "boxed turn 2 kept state",
+        "boxed kept state is untouched",
     );
-    assert_lock_free(&conv);
+    assert!(!conv.join(LOCK_FILE).exists());
+}
+
+/// Rule R6 (decision 0075 addendum of 2026-11-29): the driver rejoins only
+/// at the input's own standing `not applicable` and `none`, whatever the
+/// assessment in the input declares; every other standing, and an absent
+/// marker, declines cold. Two rows are the driver's own check: "hands none at
+/// namespace" and "boxed at not applicable" each carry an assessment that
+/// enables the rejoin at exactly that standing, so only the driver's check
+/// declines them, with `restrictions-unavailable`. The two absent-marker rows
+/// are declined by the shared gate before the driver's check is reached, and
+/// stay as true behaviour, not as a proof of that check.
+#[test]
+fn r6_driver_declines_every_standing_but_the_measured_one_whatever_the_assessment() {
+    for (label, boundary, hands) in [
+        ("hands none at namespace", Some("namespace"), Some("none")),
+        (
+            "boxed at not applicable",
+            Some("not applicable"),
+            Some("boxed"),
+        ),
+        ("absent boundary", None, Some("none")),
+        ("absent hands", Some("not applicable"), None),
+    ] {
+        let (mut world, conv, _) = seeded_rejoin_world(b"db", b"b");
+        let mut input = rejoin_input(
+            &world,
+            "1.5.18",
+            boundary.unwrap_or("not applicable"),
+            hands.unwrap_or("none"),
+        );
+        for (key, word) in [("boundary", boundary), ("hands", hands)] {
+            match word {
+                Some(word) => input[key] = json!(word),
+                None => {
+                    input.as_object_mut().unwrap().remove(key);
+                }
+            }
+        }
+        assert_declined(
+            &mut world,
+            &input,
+            UUID_A,
+            ("1.5.18", 0),
+            "restrictions-unavailable",
+            None,
+        );
+        assert!(!conv.join(LOCK_FILE).exists(), "{label}");
+        assert_kept_state(
+            &conv.join(REJOIN_DIR),
+            &[(REJOIN_DB_FILE, b"db"), ("brain/note.txt", b"b")],
+            label,
+        );
+    }
 }
 
 #[test]
@@ -468,19 +506,7 @@ fn assert_declined(
 
 #[test]
 fn l2_gate_isolation_id_target_and_version_declines_run_cold() {
-    let shipped: Value = serde_json::from_str(
-        &std::fs::read_to_string(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/examples/adapters/agy.json"),
-        )
-        .unwrap(),
-    )
-    .unwrap();
-    let base = || {
-        let world = World::new();
-        let conv = seed_kept(world.operator_home(), UUID_A, b"db", &[("note.txt", b"b")]);
-        let input = rejoin_input(&world, "1.5.18", "not applicable", "none");
-        (world, conv, input)
-    };
+    let base = || seeded_rejoin_world(b"db", b"b");
     let decline = |mut w: World, conv: PathBuf, inp: Value, offered, ver, refusal| {
         assert_declined(&mut w, &inp, offered, ver, refusal, None);
         assert!(!conv.join(LOCK_FILE).exists());
@@ -492,7 +518,7 @@ fn l2_gate_isolation_id_target_and_version_declines_run_cold() {
     };
 
     let (w, conv, mut inp) = base();
-    inp["resume_context"]["assessment"] = shipped["resume"].clone();
+    inp["resume_context"]["assessment"][AGY_SHAPE]["status"] = json!("unsupported");
     decline(w, conv, inp, UUID_A, ("1.5.18", 0), "unsupported-resume");
 
     let (w, conv, mut inp) = base();
@@ -889,9 +915,7 @@ fn l2_restore_notice_display_owned_parent_and_replace_remove_edge_cases() {
 #[test]
 fn f1_owned_target_coordinates_fail_closed_and_persistent_requires_address() {
     let base = || {
-        let world = World::new();
-        let conv = seed_kept(world.operator_home(), UUID_A, b"db", &[("note.txt", b"b")]);
-        let input = rejoin_input(&world, "1.5.18", "not applicable", "none");
+        let (world, conv, input) = seeded_rejoin_world(b"db", b"b");
         let home = world
             .operator_home()
             .join(".local/state/brokkr/agy-conversations");
