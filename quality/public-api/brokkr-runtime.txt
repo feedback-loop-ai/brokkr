@@ -1038,7 +1038,7 @@ pub brokkr_runtime::capabilities::Authority::context: brokkr_runtime::capabiliti
 pub brokkr_runtime::capabilities::Authority::definitions: brokkr_runtime::capabilities::Definitions
 pub brokkr_runtime::capabilities::Authority::dialects: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_runtime::capabilities::ToolDialect>
 impl brokkr_runtime::capabilities::Authority
-pub fn brokkr_runtime::capabilities::Authority::assess(&self, &brokkr_runtime::agents::Adapter, &str, brokkr_runtime::capabilities::Requests, impl core::ops::function::FnOnce(brokkr_protocol::adapter_data::kind::AdapterKind, &[alloc::string::String], &str, &serde_json::value::Value) -> core::result::Result<(), alloc::string::String>) -> core::result::Result<brokkr_runtime::capabilities::Outcome, alloc::string::String>
+pub fn brokkr_runtime::capabilities::Authority::assess(&self, &brokkr_runtime::agents::Adapter, &str, brokkr_runtime::capabilities::Requests, impl core::ops::function::FnOnce(brokkr_protocol::adapter_data::cold_command::ColdCommand, &[alloc::string::String], &str, &serde_json::value::Value) -> core::result::Result<(), alloc::string::String>) -> core::result::Result<brokkr_runtime::capabilities::Outcome, alloc::string::String>
 pub fn brokkr_runtime::capabilities::Authority::nothing(&str, &std::path::Path) -> brokkr_runtime::capabilities::Authority
 pub fn brokkr_runtime::capabilities::Authority::resolve(&self, &brokkr_runtime::capabilities::SiteAsks, &brokkr_runtime::capabilities::Serving<'_>) -> core::result::Result<brokkr_runtime::capabilities::Outcome, alloc::string::String>
 impl brokkr_runtime::capabilities::Authority

@@ -1,141 +1,87 @@
 # produced by quality/measure.sh with cargo-public-api 0.52.0 on nightly-2026-09-05, -sss
 pub mod brokkr_protocol
-pub mod brokkr_protocol::adapters
-pub mod brokkr_protocol::adapters::capability_calls
-pub enum brokkr_protocol::adapters::capability_calls::Format
-pub brokkr_protocol::adapters::capability_calls::Format::Claude
-pub brokkr_protocol::adapters::capability_calls::Format::Codex
-pub brokkr_protocol::adapters::capability_calls::Format::Dsh
-pub enum brokkr_protocol::adapters::capability_calls::Tool
-pub brokkr_protocol::adapters::capability_calls::Tool::Mcp
-pub brokkr_protocol::adapters::capability_calls::Tool::Mcp::server: alloc::string::String
-pub brokkr_protocol::adapters::capability_calls::Tool::Mcp::tool: alloc::string::String
-pub brokkr_protocol::adapters::capability_calls::Tool::McpUnidentified
-pub brokkr_protocol::adapters::capability_calls::Tool::McpUnidentified::reported: alloc::string::String
-pub brokkr_protocol::adapters::capability_calls::Tool::Missing
-pub brokkr_protocol::adapters::capability_calls::Tool::Named
-pub brokkr_protocol::adapters::capability_calls::Tool::Named::name: alloc::string::String
-pub struct brokkr_protocol::adapters::capability_calls::Observation
-pub brokkr_protocol::adapters::capability_calls::Observation::call: core::option::Option<alloc::string::String>
-pub brokkr_protocol::adapters::capability_calls::Observation::format: brokkr_protocol::adapters::capability_calls::Format
-pub brokkr_protocol::adapters::capability_calls::Observation::tool: brokkr_protocol::adapters::capability_calls::Tool
-pub const brokkr_protocol::adapters::capability_calls::OBSERVATION_KEY: &str
-pub enum brokkr_protocol::adapters::AdapterKind
-pub brokkr_protocol::adapters::AdapterKind::Agy
-pub brokkr_protocol::adapters::AdapterKind::Claude
-pub brokkr_protocol::adapters::AdapterKind::Codex
-pub brokkr_protocol::adapters::AdapterKind::Dsh
-pub brokkr_protocol::adapters::AdapterKind::Exec
-pub brokkr_protocol::adapters::AdapterKind::Lanetally
-pub brokkr_protocol::adapters::AdapterKind::Qoder
-impl brokkr_protocol::adapters::AdapterKind
-pub fn brokkr_protocol::adapters::AdapterKind::parse(&str) -> core::option::Option<brokkr_protocol::adapters::AdapterKind>
-impl brokkr_protocol::adapters::AdapterKind
-pub fn brokkr_protocol::adapters::AdapterKind::served_route(self, &str) -> core::option::Option<&str>
-pub enum brokkr_protocol::adapters::CompositeError
-pub brokkr_protocol::adapters::CompositeError::Component(&'static str, alloc::string::String)
-pub brokkr_protocol::adapters::CompositeError::Config(alloc::string::String)
-pub brokkr_protocol::adapters::CompositeError::NpmKey(alloc::string::String)
-pub brokkr_protocol::adapters::CompositeError::NpmLock(alloc::string::String)
-pub brokkr_protocol::adapters::CompositeError::Override(brokkr_protocol::overrides::OverrideError)
-pub brokkr_protocol::adapters::CompositeError::Patch(&'static str, alloc::string::String)
-pub brokkr_protocol::adapters::CompositeError::PnpmLock(alloc::string::String)
-pub brokkr_protocol::adapters::CompositeError::Value
-pub brokkr_protocol::adapters::CompositeError::Value::component: &'static str
-pub brokkr_protocol::adapters::CompositeError::Value::reason: &'static str
-pub enum brokkr_protocol::adapters::DshServed
-pub brokkr_protocol::adapters::DshServed::Engine
-pub brokkr_protocol::adapters::DshServed::Operator
-pub enum brokkr_protocol::adapters::DshUnprepared
-pub brokkr_protocol::adapters::DshUnprepared::Refused
-pub brokkr_protocol::adapters::DshUnprepared::Refused::cause: brokkr_protocol::adapters::CompositeError
-pub brokkr_protocol::adapters::DshUnprepared::Unlocated
-pub brokkr_protocol::adapters::DshUnprepared::Unlocated::cause: brokkr_protocol::adapters::CompositeError
-pub brokkr_protocol::adapters::DshUnprepared::Unlocated::invocation: brokkr_protocol::adapters::DshInvocation
-impl brokkr_protocol::adapters::DshUnprepared
-pub fn brokkr_protocol::adapters::DshUnprepared::cause(&self) -> &brokkr_protocol::adapters::CompositeError
-pub enum brokkr_protocol::adapters::HarnessAuthError
-pub brokkr_protocol::adapters::HarnessAuthError::Name(alloc::string::String)
-pub brokkr_protocol::adapters::HarnessAuthError::Repeated(alloc::string::String)
-pub brokkr_protocol::adapters::HarnessAuthError::Shape(alloc::string::String)
-pub enum brokkr_protocol::adapters::StartRefusal
-pub brokkr_protocol::adapters::StartRefusal::MissingCorrelation(&'static str)
-pub brokkr_protocol::adapters::StartRefusal::Override(brokkr_protocol::overrides::OverrideError)
-pub brokkr_protocol::adapters::StartRefusal::UnreadableCharter
-pub brokkr_protocol::adapters::StartRefusal::UnreadableCharter::error: alloc::string::String
-pub brokkr_protocol::adapters::StartRefusal::UnreadableCharter::path: alloc::string::String
-pub enum brokkr_protocol::adapters::StrictCause
-pub brokkr_protocol::adapters::StrictCause::Unmeasured
-pub brokkr_protocol::adapters::StrictCause::Unmeasured::provider: alloc::string::String
-pub brokkr_protocol::adapters::StrictCause::Unmeasured::shape: alloc::string::String
-pub brokkr_protocol::adapters::StrictCause::Unsupported
-pub brokkr_protocol::adapters::StrictCause::Unsupported::provider: alloc::string::String
-pub brokkr_protocol::adapters::StrictCause::Unsupported::reason: alloc::string::String
-pub struct brokkr_protocol::adapters::Checked
-impl brokkr_protocol::adapters::Checked
-pub fn brokkr_protocol::adapters::Checked::argv(&self) -> &[alloc::string::String]
-pub fn brokkr_protocol::adapters::Checked::into_argv(self) -> alloc::vec::Vec<alloc::string::String>
-pub struct brokkr_protocol::adapters::DshComposite
-impl brokkr_protocol::adapters::DshComposite
-pub fn brokkr_protocol::adapters::DshComposite::canonical(&self) -> &str
-pub fn brokkr_protocol::adapters::DshComposite::plugin(&self) -> &str
-pub struct brokkr_protocol::adapters::DshInvocation
-pub brokkr_protocol::adapters::DshInvocation::argv0: std::ffi::os_str::OsString
-pub brokkr_protocol::adapters::DshInvocation::program: std::path::PathBuf
-impl brokkr_protocol::adapters::DshInvocation
-pub fn brokkr_protocol::adapters::DshInvocation::command(&self) -> std::process::Command
-pub fn brokkr_protocol::adapters::DshInvocation::of(impl core::convert::Into<std::path::PathBuf>) -> brokkr_protocol::adapters::DshInvocation
-pub struct brokkr_protocol::adapters::DshNode
-pub brokkr_protocol::adapters::DshNode::invocation: brokkr_protocol::adapters::DshInvocation
-pub brokkr_protocol::adapters::DshNode::path: std::path::PathBuf
-pub struct brokkr_protocol::adapters::DshPrepared
-impl brokkr_protocol::adapters::DshPrepared
-pub fn brokkr_protocol::adapters::DshPrepared::admit(brokkr_protocol::adapters::DshInvocation, brokkr_protocol::adapters::DshSeams) -> core::result::Result<brokkr_protocol::adapters::DshPrepared, brokkr_protocol::adapters::DshUnprepared>
-pub fn brokkr_protocol::adapters::DshPrepared::invocation(&self) -> &brokkr_protocol::adapters::DshInvocation
-pub fn brokkr_protocol::adapters::DshPrepared::seams(&self) -> &brokkr_protocol::adapters::DshSeams
-pub struct brokkr_protocol::adapters::DshRefusal(_)
-pub struct brokkr_protocol::adapters::DshSeams
-pub brokkr_protocol::adapters::DshSeams::executable: alloc::string::String
-pub brokkr_protocol::adapters::DshSeams::head: alloc::vec::Vec<u8>
-pub brokkr_protocol::adapters::DshSeams::home: std::path::PathBuf
-pub brokkr_protocol::adapters::DshSeams::node: core::option::Option<brokkr_protocol::adapters::DshNode>
-impl brokkr_protocol::adapters::DshSeams
-pub fn brokkr_protocol::adapters::DshSeams::resolve() -> core::result::Result<brokkr_protocol::adapters::DshSeams, brokkr_protocol::adapters::CompositeError>
-pub fn brokkr_protocol::adapters::DshSeams::selected() -> core::result::Result<brokkr_protocol::adapters::DshSelection, brokkr_protocol::adapters::DshUnselected>
-pub struct brokkr_protocol::adapters::DshSelection
-pub brokkr_protocol::adapters::DshSelection::admission: core::result::Result<brokkr_protocol::adapters::DshPrepared, brokkr_protocol::adapters::DshUnprepared>
-pub brokkr_protocol::adapters::DshSelection::executable: alloc::string::String
-pub struct brokkr_protocol::adapters::DshUnselected
-pub brokkr_protocol::adapters::DshUnselected::cause: brokkr_protocol::adapters::CompositeError
-pub brokkr_protocol::adapters::DshUnselected::declared: alloc::string::String
-pub struct brokkr_protocol::adapters::HandsNotice
-impl brokkr_protocol::adapters::HandsNotice
-pub const brokkr_protocol::adapters::HandsNotice::MEMBERS: [&'static str; 2]
-pub fn brokkr_protocol::adapters::HandsNotice::discovery_tool(&self) -> &str
-pub fn brokkr_protocol::adapters::HandsNotice::parse(&serde_json::value::Value) -> core::result::Result<brokkr_protocol::adapters::HandsNotice, alloc::string::String>
-pub fn brokkr_protocol::adapters::HandsNotice::to_value(&self) -> serde_json::value::Value
-pub fn brokkr_protocol::adapters::HandsNotice::workspace_tool(&self) -> &str
-pub const brokkr_protocol::adapters::ACCESS: &str
-pub const brokkr_protocol::adapters::DEFAULT_WORKSPACE_TOOL: &str
-pub const brokkr_protocol::adapters::EFFORT_NOT_APPLICABLE: &str
-pub const brokkr_protocol::adapters::EFFORT_NOT_REPORTED: &str
-pub const brokkr_protocol::adapters::MODEL_NOT_APPLICABLE: &str
-pub const brokkr_protocol::adapters::MODEL_NOT_REPORTED: &str
-pub const brokkr_protocol::adapters::TOOL_IDENTIFIER_LIMIT: usize
-pub fn brokkr_protocol::adapters::check_final(&str, alloc::vec::Vec<alloc::string::String>, &brokkr_protocol::native_controls::Controls, &brokkr_protocol::native_controls::Expected, brokkr_protocol::native_controls::Dialect<'_>, brokkr_protocol::native_controls::Serving<'_>) -> core::result::Result<brokkr_protocol::adapters::Checked, brokkr_protocol::native_controls::Refusal>
-pub fn brokkr_protocol::adapters::claude_command(&str, &[alloc::string::String], core::option::Option<&str>, &serde_json::value::Value) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, alloc::string::String>
-pub fn brokkr_protocol::adapters::codex_command(&str, &[alloc::string::String], &str, core::option::Option<&str>, &serde_json::value::Value) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, alloc::string::String>
-pub fn brokkr_protocol::adapters::dsh_cold_command(&str, &[alloc::string::String], &str, &str, &str, &serde_json::value::Value) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, alloc::string::String>
-pub fn brokkr_protocol::adapters::dsh_composite(&brokkr_protocol::adapters::DshSeams) -> core::result::Result<brokkr_protocol::adapters::DshComposite, brokkr_protocol::adapters::CompositeError>
-pub fn brokkr_protocol::adapters::dsh_composite_prepared(&brokkr_protocol::adapters::DshPrepared) -> core::result::Result<brokkr_protocol::adapters::DshComposite, brokkr_protocol::adapters::CompositeError>
-pub fn brokkr_protocol::adapters::dsh_served(core::option::Option<&brokkr_protocol::native_controls::SealedIsolation>, bool, core::option::Option<&str>, bool) -> core::result::Result<brokkr_protocol::adapters::DshServed, brokkr_protocol::adapters::DshRefusal>
-pub fn brokkr_protocol::adapters::harness_auth(&serde_json::value::Value) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_protocol::adapters::HarnessAuthError>
-pub fn brokkr_protocol::adapters::holds_dotenv(&std::path::Path) -> bool
-pub fn brokkr_protocol::adapters::lanetally_command(&str, &[alloc::string::String], core::option::Option<&str>, &serde_json::value::Value) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, alloc::string::String>
-pub fn brokkr_protocol::adapters::render_prompt(&serde_json::value::Value, brokkr_protocol::adapters::AdapterKind) -> core::result::Result<alloc::string::String, brokkr_protocol::adapters::StartRefusal>
-pub fn brokkr_protocol::adapters::resume_enabled(&serde_json::value::Value, &str) -> bool
-pub fn brokkr_protocol::adapters::serve(brokkr_protocol::adapters::AdapterKind, alloc::vec::Vec<alloc::string::String>, fn() -> core::io::error::Result<()>) -> core::io::error::Result<()>
-pub fn brokkr_protocol::adapters::split_route(&str) -> (core::option::Option<&str>, &str)
+pub mod brokkr_protocol::adapter_data
+pub enum brokkr_protocol::adapter_data::AdapterKind
+pub brokkr_protocol::adapter_data::AdapterKind::Agy
+pub brokkr_protocol::adapter_data::AdapterKind::Claude
+pub brokkr_protocol::adapter_data::AdapterKind::Codex
+pub brokkr_protocol::adapter_data::AdapterKind::Dsh
+pub brokkr_protocol::adapter_data::AdapterKind::Exec
+pub brokkr_protocol::adapter_data::AdapterKind::Lanetally
+pub brokkr_protocol::adapter_data::AdapterKind::Qoder
+impl brokkr_protocol::adapter_data::AdapterKind
+pub fn brokkr_protocol::adapter_data::AdapterKind::command_name(self) -> &'static str
+pub fn brokkr_protocol::adapter_data::AdapterKind::parse(&str) -> core::option::Option<brokkr_protocol::adapter_data::AdapterKind>
+impl brokkr_protocol::adapter_data::AdapterKind
+pub fn brokkr_protocol::adapter_data::AdapterKind::served_route(self, &str) -> core::option::Option<&str>
+pub enum brokkr_protocol::adapter_data::ColdCommand
+pub brokkr_protocol::adapter_data::ColdCommand::Claude
+pub brokkr_protocol::adapter_data::ColdCommand::Codex
+pub brokkr_protocol::adapter_data::ColdCommand::Dsh
+pub brokkr_protocol::adapter_data::ColdCommand::Lanetally
+impl brokkr_protocol::adapter_data::ColdCommand
+pub fn brokkr_protocol::adapter_data::ColdCommand::of(brokkr_protocol::adapter_data::AdapterKind) -> core::option::Option<brokkr_protocol::adapter_data::ColdCommand>
+pub enum brokkr_protocol::adapter_data::Format
+pub brokkr_protocol::adapter_data::Format::Claude
+pub brokkr_protocol::adapter_data::Format::Codex
+pub brokkr_protocol::adapter_data::Format::Dsh
+pub enum brokkr_protocol::adapter_data::HarnessAuthError
+pub brokkr_protocol::adapter_data::HarnessAuthError::Name(alloc::string::String)
+pub brokkr_protocol::adapter_data::HarnessAuthError::Repeated(alloc::string::String)
+pub brokkr_protocol::adapter_data::HarnessAuthError::Shape(alloc::string::String)
+pub enum brokkr_protocol::adapter_data::ServingShape
+pub brokkr_protocol::adapter_data::ServingShape::Agy
+pub brokkr_protocol::adapter_data::ServingShape::Claude
+pub brokkr_protocol::adapter_data::ServingShape::Codex
+pub brokkr_protocol::adapter_data::ServingShape::Dsh
+pub brokkr_protocol::adapter_data::ServingShape::Qoder
+impl brokkr_protocol::adapter_data::ServingShape
+pub fn brokkr_protocol::adapter_data::ServingShape::of(&str) -> core::option::Option<brokkr_protocol::adapter_data::ServingShape>
+pub enum brokkr_protocol::adapter_data::StrictCause
+pub brokkr_protocol::adapter_data::StrictCause::Unmeasured
+pub brokkr_protocol::adapter_data::StrictCause::Unmeasured::provider: alloc::string::String
+pub brokkr_protocol::adapter_data::StrictCause::Unmeasured::shape: alloc::string::String
+pub brokkr_protocol::adapter_data::StrictCause::Unsupported
+pub brokkr_protocol::adapter_data::StrictCause::Unsupported::provider: alloc::string::String
+pub brokkr_protocol::adapter_data::StrictCause::Unsupported::reason: alloc::string::String
+pub enum brokkr_protocol::adapter_data::Tool
+pub brokkr_protocol::adapter_data::Tool::Mcp
+pub brokkr_protocol::adapter_data::Tool::Mcp::server: alloc::string::String
+pub brokkr_protocol::adapter_data::Tool::Mcp::tool: alloc::string::String
+pub brokkr_protocol::adapter_data::Tool::McpUnidentified
+pub brokkr_protocol::adapter_data::Tool::McpUnidentified::reported: alloc::string::String
+pub brokkr_protocol::adapter_data::Tool::Missing
+pub brokkr_protocol::adapter_data::Tool::Named
+pub brokkr_protocol::adapter_data::Tool::Named::name: alloc::string::String
+pub enum brokkr_protocol::adapter_data::TranscriptKind
+pub brokkr_protocol::adapter_data::TranscriptKind::AgyConversation
+pub brokkr_protocol::adapter_data::TranscriptKind::ClaudeSession
+pub brokkr_protocol::adapter_data::TranscriptKind::CodexThread
+pub brokkr_protocol::adapter_data::TranscriptKind::DshSession
+pub brokkr_protocol::adapter_data::TranscriptKind::None
+impl brokkr_protocol::adapter_data::TranscriptKind
+pub const fn brokkr_protocol::adapter_data::TranscriptKind::label(self) -> &'static str
+pub struct brokkr_protocol::adapter_data::HandsNotice
+impl brokkr_protocol::adapter_data::HandsNotice
+pub const brokkr_protocol::adapter_data::HandsNotice::MEMBERS: [&'static str; 2]
+pub fn brokkr_protocol::adapter_data::HandsNotice::discovery_tool(&self) -> &str
+pub fn brokkr_protocol::adapter_data::HandsNotice::parse(&serde_json::value::Value) -> core::result::Result<brokkr_protocol::adapter_data::HandsNotice, alloc::string::String>
+pub fn brokkr_protocol::adapter_data::HandsNotice::to_value(&self) -> serde_json::value::Value
+pub fn brokkr_protocol::adapter_data::HandsNotice::workspace_tool(&self) -> &str
+pub struct brokkr_protocol::adapter_data::Observation
+pub brokkr_protocol::adapter_data::Observation::call: core::option::Option<alloc::string::String>
+pub brokkr_protocol::adapter_data::Observation::format: brokkr_protocol::adapter_data::Format
+pub brokkr_protocol::adapter_data::Observation::tool: brokkr_protocol::adapter_data::Tool
+pub const brokkr_protocol::adapter_data::ACCESS: &str
+pub const brokkr_protocol::adapter_data::CLAUDE_SELECTORS_BARE: [&str; 8]
+pub const brokkr_protocol::adapter_data::OBSERVATION_KEY: &str
+pub const brokkr_protocol::adapter_data::TOOL_IDENTIFIER_LIMIT: usize
+pub fn brokkr_protocol::adapter_data::driver_kind(brokkr_protocol::adapter_data::AdapterKind) -> core::option::Option<&'static str>
+pub fn brokkr_protocol::adapter_data::driver_kinds() -> [&'static str; 3]
+pub fn brokkr_protocol::adapter_data::dsh_route(&str) -> &str
+pub fn brokkr_protocol::adapter_data::harness_auth(&serde_json::value::Value) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_protocol::adapter_data::HarnessAuthError>
+pub fn brokkr_protocol::adapter_data::split_route(&str) -> (core::option::Option<&str>, &str)
+pub fn brokkr_protocol::adapter_data::tool_identifier(&str) -> core::result::Result<(), alloc::string::String>
 pub mod brokkr_protocol::broker
 pub mod brokkr_protocol::broker::ledger
 pub enum brokkr_protocol::broker::ledger::Denial
@@ -338,134 +284,28 @@ pub brokkr_protocol::broker::Writers::privilege: brokkr_protocol::broker::Privil
 pub brokkr_protocol::broker::Writers::uids: alloc::vec::Vec<u32>
 impl<'de> serde_core::de::Deserialize<'de> for brokkr_protocol::broker::Writers
 pub fn brokkr_protocol::broker::Writers::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
-pub mod brokkr_protocol::dsh_sandbox
-pub enum brokkr_protocol::dsh_sandbox::KeptStore<P>
-pub brokkr_protocol::dsh_sandbox::KeptStore::Reclaimed
-pub brokkr_protocol::dsh_sandbox::KeptStore::Reclaimed::path: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::KeptStore::Reclaimed::problem: P
-pub brokkr_protocol::dsh_sandbox::KeptStore::Reclaimed::reference: alloc::string::String
-pub brokkr_protocol::dsh_sandbox::KeptStore::Unreclaimed
-pub brokkr_protocol::dsh_sandbox::KeptStore::Unreclaimed::alternates: alloc::string::String
-pub brokkr_protocol::dsh_sandbox::KeptStore::Unreclaimed::cause: alloc::string::String
-pub brokkr_protocol::dsh_sandbox::KeptStore::Unreclaimed::path: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::KeptStore::Unreclaimed::problem: P
-pub brokkr_protocol::dsh_sandbox::KeptStore::Unreclaimed::reference: alloc::string::String
-impl core::convert::From<alloc::boxed::Box<brokkr_protocol::dsh_sandbox::KeptStore<brokkr_protocol::dsh_sandbox::StoreError>>> for alloc::string::String
-pub fn alloc::string::String::from(alloc::boxed::Box<brokkr_protocol::dsh_sandbox::KeptStore<brokkr_protocol::dsh_sandbox::StoreError>>) -> Self
-pub enum brokkr_protocol::dsh_sandbox::RowRefusal
-pub brokkr_protocol::dsh_sandbox::RowRefusal::Multiline(alloc::string::String)
-pub brokkr_protocol::dsh_sandbox::RowRefusal::Unusable(std::path::PathBuf)
-impl core::convert::From<brokkr_protocol::dsh_sandbox::RowRefusal> for alloc::string::String
-pub fn alloc::string::String::from(brokkr_protocol::dsh_sandbox::RowRefusal) -> Self
-pub enum brokkr_protocol::dsh_sandbox::RunnerFlag
-pub brokkr_protocol::dsh_sandbox::RunnerFlag::Bwrap
-pub brokkr_protocol::dsh_sandbox::RunnerFlag::CommonDir
-pub brokkr_protocol::dsh_sandbox::RunnerFlag::GitDir
-pub brokkr_protocol::dsh_sandbox::RunnerFlag::Store
-pub brokkr_protocol::dsh_sandbox::RunnerFlag::Trusted
-pub brokkr_protocol::dsh_sandbox::RunnerFlag::Workspace
-impl core::fmt::Display for brokkr_protocol::dsh_sandbox::RunnerFlag
-pub fn brokkr_protocol::dsh_sandbox::RunnerFlag::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub enum brokkr_protocol::dsh_sandbox::RunnerRefusal
-pub brokkr_protocol::dsh_sandbox::RunnerRefusal::GivenTwice(brokkr_protocol::dsh_sandbox::RunnerFlag)
-pub brokkr_protocol::dsh_sandbox::RunnerRefusal::Mounts(brokkr_protocol::hands::MountOrder)
-pub brokkr_protocol::dsh_sandbox::RunnerRefusal::NeedsPath(brokkr_protocol::dsh_sandbox::RunnerFlag)
-pub brokkr_protocol::dsh_sandbox::RunnerRefusal::NoSeparator
-pub brokkr_protocol::dsh_sandbox::RunnerRefusal::NotAbsolute
-pub brokkr_protocol::dsh_sandbox::RunnerRefusal::NotAbsolute::flag: brokkr_protocol::dsh_sandbox::RunnerFlag
-pub brokkr_protocol::dsh_sandbox::RunnerRefusal::NotAbsolute::path: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::RunnerRefusal::NotRootedReadOnly
-pub brokkr_protocol::dsh_sandbox::RunnerRefusal::Required(brokkr_protocol::dsh_sandbox::RunnerFlag)
-pub brokkr_protocol::dsh_sandbox::RunnerRefusal::Scope(brokkr_protocol::dsh_sandbox::ScopeRefusal)
-pub brokkr_protocol::dsh_sandbox::RunnerRefusal::Staged(brokkr_protocol::dsh_sandbox::StagedRefusal)
-pub brokkr_protocol::dsh_sandbox::RunnerRefusal::Truncated(alloc::string::String)
-pub brokkr_protocol::dsh_sandbox::RunnerRefusal::UnreadOption(alloc::string::String)
-pub enum brokkr_protocol::dsh_sandbox::ScopeRefusal
-pub brokkr_protocol::dsh_sandbox::ScopeRefusal::NoBackPointer
-pub brokkr_protocol::dsh_sandbox::ScopeRefusal::NoBackPointer::git_dir: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::ScopeRefusal::NoBackPointer::workspace: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::ScopeRefusal::NotAdministrative
-pub brokkr_protocol::dsh_sandbox::ScopeRefusal::NotAdministrative::administrative: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::ScopeRefusal::NotAdministrative::git_dir: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::ScopeRefusal::OtherWorktree
-pub brokkr_protocol::dsh_sandbox::ScopeRefusal::OtherWorktree::git_dir: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::ScopeRefusal::OtherWorktree::recorded: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::ScopeRefusal::OtherWorktree::workspace: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::ScopeRefusal::SharedGitDir
-pub brokkr_protocol::dsh_sandbox::ScopeRefusal::SharedGitDir::git_dir: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::ScopeRefusal::Subdirectory
-pub brokkr_protocol::dsh_sandbox::ScopeRefusal::Subdirectory::root: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::ScopeRefusal::Subdirectory::workspace: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::ScopeRefusal::SymlinkedGit
-pub brokkr_protocol::dsh_sandbox::ScopeRefusal::SymlinkedGit::workspace_git: std::path::PathBuf
-pub enum brokkr_protocol::dsh_sandbox::StagedRefusal
-pub brokkr_protocol::dsh_sandbox::StagedRefusal::Empty
-pub brokkr_protocol::dsh_sandbox::StagedRefusal::Empty::path: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::StagedRefusal::NotAFile
-pub brokkr_protocol::dsh_sandbox::StagedRefusal::NotAFile::path: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::StagedRefusal::NotEmpty
-pub brokkr_protocol::dsh_sandbox::StagedRefusal::NotEmpty::bytes: u64
-pub brokkr_protocol::dsh_sandbox::StagedRefusal::NotEmpty::path: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::StagedRefusal::Unreadable
-pub brokkr_protocol::dsh_sandbox::StagedRefusal::Unreadable::cause: alloc::string::String
-pub brokkr_protocol::dsh_sandbox::StagedRefusal::Unreadable::path: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::StagedRefusal::Writable
-pub brokkr_protocol::dsh_sandbox::StagedRefusal::Writable::root: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::StagedRefusal::Writable::trusted: std::path::PathBuf
-pub enum brokkr_protocol::dsh_sandbox::StoreError
-pub brokkr_protocol::dsh_sandbox::StoreError::BranchTaken
-pub brokkr_protocol::dsh_sandbox::StoreError::BranchTaken::other: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::StoreError::BranchTaken::reference: alloc::string::String
-pub brokkr_protocol::dsh_sandbox::StoreError::BranchTaken::workspace: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::StoreError::CouldNotRun
-pub brokkr_protocol::dsh_sandbox::StoreError::CouldNotRun::args: alloc::vec::Vec<alloc::string::String>
-pub brokkr_protocol::dsh_sandbox::StoreError::CouldNotRun::cause: alloc::string::String
-pub brokkr_protocol::dsh_sandbox::StoreError::CouldNotRun::program: alloc::string::String
-pub brokkr_protocol::dsh_sandbox::StoreError::GitFailed
-pub brokkr_protocol::dsh_sandbox::StoreError::GitFailed::args: alloc::vec::Vec<alloc::string::String>
-pub brokkr_protocol::dsh_sandbox::StoreError::GitFailed::stderr: alloc::string::String
-pub brokkr_protocol::dsh_sandbox::StoreError::Moved
-pub brokkr_protocol::dsh_sandbox::StoreError::Moved::baseline: core::option::Option<alloc::string::String>
-pub brokkr_protocol::dsh_sandbox::StoreError::Moved::now: core::option::Option<alloc::string::String>
-pub brokkr_protocol::dsh_sandbox::StoreError::Moved::reference: alloc::string::String
-pub brokkr_protocol::dsh_sandbox::StoreError::NoBranch
-pub brokkr_protocol::dsh_sandbox::StoreError::NoBranch::workspace: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::StoreError::Reclaim(alloc::string::String)
-pub brokkr_protocol::dsh_sandbox::StoreError::RefBackend
-pub brokkr_protocol::dsh_sandbox::StoreError::RefBackend::backend: alloc::string::String
-pub brokkr_protocol::dsh_sandbox::StoreError::RefBackend::common_dir: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::StoreError::Staging(alloc::string::String)
-impl core::convert::From<brokkr_protocol::dsh_sandbox::StoreError> for alloc::string::String
-pub fn alloc::string::String::from(brokkr_protocol::dsh_sandbox::StoreError) -> Self
-pub struct brokkr_protocol::dsh_sandbox::GitScope
-pub brokkr_protocol::dsh_sandbox::GitScope::common_dir: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::GitScope::git_dir: std::path::PathBuf
-pub brokkr_protocol::dsh_sandbox::GitScope::workspace: std::path::PathBuf
-pub struct brokkr_protocol::dsh_sandbox::Promotion
-pub brokkr_protocol::dsh_sandbox::Promotion::from: core::option::Option<alloc::string::String>
-pub brokkr_protocol::dsh_sandbox::Promotion::reference: alloc::string::String
-pub brokkr_protocol::dsh_sandbox::Promotion::to: alloc::string::String
-impl brokkr_protocol::dsh_sandbox::Promotion
-pub fn brokkr_protocol::dsh_sandbox::Promotion::summary(&self) -> alloc::string::String
-pub struct brokkr_protocol::dsh_sandbox::SeatGitStore
-impl brokkr_protocol::dsh_sandbox::SeatGitStore
-pub fn brokkr_protocol::dsh_sandbox::SeatGitStore::baseline(&self) -> core::option::Option<&str>
-pub fn brokkr_protocol::dsh_sandbox::SeatGitStore::reference(&self) -> &str
-pub fn brokkr_protocol::dsh_sandbox::SeatGitStore::store_path(&self) -> &std::path::Path
-pub fn brokkr_protocol::dsh_sandbox::SeatGitStore::trusted_path(&self) -> &std::path::Path
-pub const brokkr_protocol::dsh_sandbox::RUNNER_FAILURE_SIGNATURE: &str
-pub const brokkr_protocol::dsh_sandbox::RUNNER_VERB: &str
-pub fn brokkr_protocol::dsh_sandbox::bwrap_usable(&std::path::Path) -> bool
-pub fn brokkr_protocol::dsh_sandbox::keep_store<P: core::fmt::Display>(brokkr_protocol::dsh_sandbox::SeatGitStore, P) -> brokkr_protocol::dsh_sandbox::KeptStore<P>
-pub fn brokkr_protocol::dsh_sandbox::promote_seat_commits(brokkr_protocol::dsh_sandbox::SeatGitStore, &brokkr_protocol::dsh_sandbox::GitScope) -> core::result::Result<core::option::Option<brokkr_protocol::dsh_sandbox::Promotion>, alloc::boxed::Box<brokkr_protocol::dsh_sandbox::KeptStore<brokkr_protocol::dsh_sandbox::StoreError>>>
-pub fn brokkr_protocol::dsh_sandbox::require_usable_bwrap(&std::path::Path) -> core::result::Result<(), brokkr_protocol::dsh_sandbox::RowRefusal>
-pub fn brokkr_protocol::dsh_sandbox::runner_argv(&[alloc::string::String]) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_protocol::dsh_sandbox::RunnerRefusal>
-pub fn brokkr_protocol::dsh_sandbox::sandbox_row(&str, &std::path::Path, &brokkr_protocol::dsh_sandbox::SeatGitStore, &brokkr_protocol::dsh_sandbox::GitScope) -> core::result::Result<alloc::string::String, brokkr_protocol::dsh_sandbox::RowRefusal>
-pub fn brokkr_protocol::dsh_sandbox::scope_refusal(&brokkr_protocol::dsh_sandbox::GitScope) -> core::option::Option<brokkr_protocol::dsh_sandbox::ScopeRefusal>
-pub fn brokkr_protocol::dsh_sandbox::stage_seat_store(&brokkr_protocol::dsh_sandbox::GitScope) -> core::result::Result<brokkr_protocol::dsh_sandbox::SeatGitStore, brokkr_protocol::dsh_sandbox::StoreError>
-pub mod brokkr_protocol::fake
-pub fn brokkr_protocol::fake::run_fake_driver(&std::path::Path, &std::path::Path, core::option::Option<&str>, core::option::Option<&str>) -> core::io::error::Result<()>
 pub mod brokkr_protocol::hands
+pub mod brokkr_protocol::hands::bwrap
+pub enum brokkr_protocol::hands::bwrap::Mount
+pub brokkr_protocol::hands::bwrap::Mount::Bind
+pub brokkr_protocol::hands::bwrap::Mount::BindTry
+pub brokkr_protocol::hands::bwrap::Mount::RoBind
+pub brokkr_protocol::hands::bwrap::Mount::RoBindTry
+impl brokkr_protocol::hands::bwrap::Mount
+pub const fn brokkr_protocol::hands::bwrap::Mount::flag(self) -> &'static str
+pub fn brokkr_protocol::hands::bwrap::Mount::from_flag(&str) -> core::option::Option<brokkr_protocol::hands::bwrap::Mount>
+pub const fn brokkr_protocol::hands::bwrap::Mount::writable(self) -> bool
+pub struct brokkr_protocol::hands::bwrap::Bwrap
+impl brokkr_protocol::hands::bwrap::Bwrap
+pub fn brokkr_protocol::hands::bwrap::Bwrap::bind_in_place(&mut self, brokkr_protocol::hands::bwrap::Mount, &std::path::Path)
+pub fn brokkr_protocol::hands::bwrap::Bwrap::finish(self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_protocol::hands::bwrap::MountOrder>
+pub fn brokkr_protocol::hands::bwrap::Bwrap::mask(&mut self, &std::path::Path, &std::path::Path)
+pub fn brokkr_protocol::hands::bwrap::Bwrap::tmpfs(&mut self, &std::path::Path)
+pub struct brokkr_protocol::hands::bwrap::MountOrder
+pub mod brokkr_protocol::hands::environment
+pub fn brokkr_protocol::hands::environment::inherited_git_group_closed() -> (&'static str, &'static str)
+pub fn brokkr_protocol::hands::environment::seat_git_environment() -> (&'static str, &'static str)
+pub fn brokkr_protocol::hands::environment::volta_home(core::option::Option<&std::ffi::os_str::OsStr>, core::option::Option<&std::ffi::os_str::OsStr>, &std::path::Path) -> core::option::Option<(&'static str, std::path::PathBuf)>
 pub enum brokkr_protocol::hands::Base64UrlError
 pub brokkr_protocol::hands::Base64UrlError::InvalidAlphabet
 pub brokkr_protocol::hands::Base64UrlError::InvalidLength
@@ -550,6 +390,8 @@ pub fn brokkr_protocol::hands::Reaped::removed(&self) -> impl core::iter::traits
 impl core::fmt::Display for brokkr_protocol::hands::Reaped
 pub fn brokkr_protocol::hands::Reaped::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct brokkr_protocol::hands::Sealed
+impl brokkr_protocol::hands::Sealed
+pub fn brokkr_protocol::hands::Sealed::read_driver<'de, D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
 pub struct brokkr_protocol::hands::ServerBox
 impl brokkr_protocol::hands::ServerBox
 pub fn brokkr_protocol::hands::ServerBox::entry(&mut self, u32) -> core::result::Result<brokkr_protocol::hands::ServerEntry, brokkr_protocol::broker::Refusal>
@@ -580,6 +422,7 @@ pub fn brokkr_protocol::hands::ServerProgram::tree(&self) -> &brokkr_protocol::b
 pub struct brokkr_protocol::hands::Session
 impl brokkr_protocol::hands::Session
 pub fn brokkr_protocol::hands::Session::create(&str) -> core::result::Result<brokkr_protocol::hands::Session, brokkr_protocol::hands::SessionError>
+pub fn brokkr_protocol::hands::Session::create_under(&std::path::Path, &str) -> core::result::Result<brokkr_protocol::hands::Session, brokkr_protocol::hands::SessionError>
 pub fn brokkr_protocol::hands::Session::path(&self) -> &std::path::Path
 pub fn brokkr_protocol::hands::Session::remove_on_termination(&self, fn(i32) -> i32) -> core::result::Result<(), brokkr_protocol::hands::SessionError>
 impl core::ops::drop::Drop for brokkr_protocol::hands::Session
@@ -622,6 +465,7 @@ pub fn brokkr_protocol::hands::overlay_supported_with(&brokkr_protocol::hands::H
 pub fn brokkr_protocol::hands::parse_version(&str) -> core::option::Option<(u32, u32, u32)>
 pub fn brokkr_protocol::hands::probe_network_prefix(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, u32, u32) -> bool
 pub fn brokkr_protocol::hands::reap_dead_sessions() -> brokkr_protocol::hands::Reaped
+pub fn brokkr_protocol::hands::reap_dead_sessions_under(&std::path::Path) -> brokkr_protocol::hands::Reaped
 pub fn brokkr_protocol::hands::require_bwrap() -> core::result::Result<std::path::PathBuf, alloc::string::String>
 pub fn brokkr_protocol::hands::require_bwrap_for(&brokkr_protocol::hands::HandsSpec) -> core::result::Result<std::path::PathBuf, alloc::string::String>
 pub fn brokkr_protocol::hands::run_boxed(&brokkr_protocol::hands::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, core::option::Option<&std::path::Path>, &[alloc::string::String]) -> core::result::Result<i32, alloc::string::String>
@@ -630,6 +474,7 @@ pub fn brokkr_protocol::hands::seal(&brokkr_protocol::hands::HandsSpec, &std::pa
 pub fn brokkr_protocol::hands::sealed_store(&brokkr_protocol::hands::Sealed) -> core::option::Option<&std::path::Path>
 pub fn brokkr_protocol::hands::serve<R: alloc::io::buf_read::BufRead, W: core::io::write::Write>(R, W, &std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::HandsSpec, &brokkr_protocol::hands::Executor) -> core::io::error::Result<()>
 pub fn brokkr_protocol::hands::serve_args(&std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, &brokkr_protocol::hands::HandsSpec) -> alloc::vec::Vec<alloc::string::String>
+pub fn brokkr_protocol::hands::serve_args_encoded(&std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, &brokkr_protocol::hands::HandsSpec) -> alloc::vec::Vec<alloc::string::String>
 pub fn brokkr_protocol::hands::server_environment() -> impl core::iter::traits::iterator::Iterator<Item = &'static str>
 pub fn brokkr_protocol::hands::skip_boundary_proof(bool, &str)
 pub fn brokkr_protocol::hands::store_place(&std::path::Path) -> core::io::error::Result<std::path::PathBuf>
@@ -637,6 +482,19 @@ pub fn brokkr_protocol::hands::tool_definition() -> serde_json::value::Value
 pub fn brokkr_protocol::hands::unboxed_environment(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, &std::path::Path, &brokkr_protocol::hands::HandsSpec, &[(alloc::string::String, alloc::string::String)], &std::path::Path, &std::path::Path) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub type brokkr_protocol::hands::Executor = dyn core::ops::function::Fn(&brokkr_protocol::hands::HandsSpec, &std::path::Path, &std::path::Path, &std::path::Path, &str, core::time::Duration) -> core::result::Result<brokkr_protocol::hands::Executed, alloc::string::String>
 pub mod brokkr_protocol::native_controls
+pub mod brokkr_protocol::native_controls::dsh
+pub enum brokkr_protocol::native_controls::dsh::Overlay
+pub brokkr_protocol::native_controls::dsh::Overlay::DshWebFetch(bool)
+pub brokkr_protocol::native_controls::dsh::Overlay::DshWebSearch(bool)
+impl brokkr_protocol::native_controls::dsh::Overlay
+pub fn brokkr_protocol::native_controls::dsh::Overlay::capability(self) -> &'static str
+pub fn brokkr_protocol::native_controls::dsh::Overlay::enabled(self) -> bool
+impl core::fmt::Display for brokkr_protocol::native_controls::dsh::Overlay
+pub fn brokkr_protocol::native_controls::dsh::Overlay::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct brokkr_protocol::native_controls::dsh::Web
+impl brokkr_protocol::native_controls::dsh::Web
+pub fn brokkr_protocol::native_controls::dsh::Web::any_enabled(self) -> bool
+pub fn brokkr_protocol::native_controls::dsh::Web::row(self) -> alloc::string::String
 pub mod brokkr_protocol::native_controls::grammar
 pub enum brokkr_protocol::native_controls::grammar::Arity
 pub brokkr_protocol::native_controls::grammar::Arity::Bare
@@ -655,6 +513,10 @@ pub enum brokkr_protocol::native_controls::grammar::ListKind
 pub brokkr_protocol::native_controls::grammar::ListKind::Allow
 pub brokkr_protocol::native_controls::grammar::ListKind::Deny
 pub brokkr_protocol::native_controls::grammar::ListKind::Include
+pub enum brokkr_protocol::native_controls::grammar::Pins<'a>
+pub brokkr_protocol::native_controls::grammar::Pins::Folders(alloc::vec::Vec<&'a str>)
+pub brokkr_protocol::native_controls::grammar::Pins::Unneeded
+pub brokkr_protocol::native_controls::grammar::Pins::Unplaceable
 pub enum brokkr_protocol::native_controls::grammar::Power
 pub brokkr_protocol::native_controls::grammar::Power::Filesystem
 pub brokkr_protocol::native_controls::grammar::Power::Mcp
@@ -664,6 +526,22 @@ pub brokkr_protocol::native_controls::grammar::Power::Web
 pub enum brokkr_protocol::native_controls::grammar::Setting
 pub brokkr_protocol::native_controls::grammar::Setting::Capability(&'static str)
 pub brokkr_protocol::native_controls::grammar::Setting::Inert(&'static str)
+pub enum brokkr_protocol::native_controls::grammar::Unisolated
+pub brokkr_protocol::native_controls::grammar::Unisolated::Access(usize)
+pub brokkr_protocol::native_controls::grammar::Unisolated::Beside(usize)
+pub brokkr_protocol::native_controls::grammar::Unisolated::Classless(usize)
+pub brokkr_protocol::native_controls::grammar::Unisolated::Disabled(usize)
+pub brokkr_protocol::native_controls::grammar::Unisolated::Dotted(usize)
+pub brokkr_protocol::native_controls::grammar::Unisolated::Enabled(usize)
+pub brokkr_protocol::native_controls::grammar::Unisolated::Selector(usize)
+pub brokkr_protocol::native_controls::grammar::Unisolated::Twice(usize)
+pub brokkr_protocol::native_controls::grammar::Unisolated::Undenied(usize)
+pub brokkr_protocol::native_controls::grammar::Unisolated::Unhanded(usize)
+pub brokkr_protocol::native_controls::grammar::Unisolated::Unpinned(usize)
+pub brokkr_protocol::native_controls::grammar::Unisolated::Unprofiled(usize)
+pub brokkr_protocol::native_controls::grammar::Unisolated::Unrooted(usize)
+pub brokkr_protocol::native_controls::grammar::Unisolated::Unselected(usize)
+pub brokkr_protocol::native_controls::grammar::Unisolated::Unstored(usize)
 pub struct brokkr_protocol::native_controls::grammar::Admitted
 pub brokkr_protocol::native_controls::grammar::Admitted::denies: core::option::Option<&'static str>
 pub brokkr_protocol::native_controls::grammar::Admitted::key: &'static str
@@ -724,10 +602,13 @@ pub const brokkr_protocol::native_controls::grammar::LAUNCH_SETTINGS: [brokkr_pr
 pub const brokkr_protocol::native_controls::grammar::POSITIONAL_LABEL: &str
 pub const brokkr_protocol::native_controls::grammar::TABLES: [&brokkr_protocol::native_controls::grammar::Grammar; 4]
 pub const brokkr_protocol::native_controls::grammar::UNMODELLED_LABEL: &str
+pub fn brokkr_protocol::native_controls::grammar::carried(&str) -> bool
 pub fn brokkr_protocol::native_controls::grammar::config_key(&str) -> alloc::string::String
 pub fn brokkr_protocol::native_controls::grammar::config_under(&str, &str) -> bool
 pub fn brokkr_protocol::native_controls::grammar::grammar(&str) -> core::option::Option<&'static brokkr_protocol::native_controls::grammar::Grammar>
 pub fn brokkr_protocol::native_controls::grammar::inline_codex_denials(&[alloc::string::String]) -> alloc::vec::Vec<&'static str>
+pub fn brokkr_protocol::native_controls::grammar::isolation(&brokkr_protocol::native_controls::grammar::Node) -> core::option::Option<core::result::Result<brokkr_protocol::native_controls::Isolation, brokkr_protocol::native_controls::grammar::Unisolated>>
+pub fn brokkr_protocol::native_controls::grammar::isolation_options() -> alloc::vec::Vec<alloc::string::String>
 pub fn brokkr_protocol::native_controls::grammar::judge_inline_codex_command(brokkr_protocol::native_controls::SandboxIntent, &[alloc::string::String], &[brokkr_protocol::native_controls::Segment], core::option::Option<&str>, &str, core::option::Option<&str>) -> core::result::Result<(), brokkr_protocol::native_controls::grammar::BoundedCause>
 pub fn brokkr_protocol::native_controls::grammar::judge_inline_codex_launch(brokkr_protocol::native_controls::SandboxIntent, &[brokkr_protocol::native_controls::Segment], core::option::Option<&str>, core::option::Option<brokkr_protocol::native_controls::grammar::Bound<'_>>) -> core::result::Result<(), brokkr_protocol::native_controls::grammar::BoundedCause>
 pub fn brokkr_protocol::native_controls::grammar::launch_setting(&str) -> core::result::Result<&'static str, alloc::string::String>
@@ -737,10 +618,53 @@ pub fn brokkr_protocol::native_controls::grammar::managed_separator(&str) -> cor
 pub fn brokkr_protocol::native_controls::grammar::node_patterns(&brokkr_protocol::native_controls::grammar::Node) -> alloc::vec::Vec<&str>
 pub fn brokkr_protocol::native_controls::grammar::parse(&str, &[alloc::string::String]) -> core::option::Option<core::result::Result<brokkr_protocol::native_controls::grammar::Command, brokkr_protocol::native_controls::grammar::Problem>>
 pub fn brokkr_protocol::native_controls::grammar::parse_final(&str, &[alloc::string::String]) -> core::option::Option<core::result::Result<brokkr_protocol::native_controls::grammar::Final, brokkr_protocol::native_controls::grammar::Problem>>
+pub fn brokkr_protocol::native_controls::grammar::pinned<'a>(&str, brokkr_protocol::native_controls::grammar::Bound<'a>) -> brokkr_protocol::native_controls::grammar::Pins<'a>
 pub fn brokkr_protocol::native_controls::grammar::rejoin_class(brokkr_protocol::native_controls::SandboxIntent) -> alloc::string::String
+pub fn brokkr_protocol::native_controls::grammar::rendered(&str, brokkr_protocol::native_controls::grammar::Bound<'_>) -> core::option::Option<alloc::vec::Vec<alloc::string::String>>
 pub fn brokkr_protocol::native_controls::grammar::setting(&str) -> core::result::Result<brokkr_protocol::native_controls::grammar::Setting, &'static str>
 pub fn brokkr_protocol::native_controls::grammar::tool_name(&str) -> &str
 pub fn brokkr_protocol::native_controls::grammar::tool_patterns(&str) -> alloc::vec::Vec<&str>
+pub mod brokkr_protocol::native_controls::mcp
+pub mod brokkr_protocol::native_controls::mcp::agy
+pub struct brokkr_protocol::native_controls::mcp::agy::Served
+pub brokkr_protocol::native_controls::mcp::agy::Served::document: serde_json::value::Value
+pub brokkr_protocol::native_controls::mcp::agy::Served::rules: alloc::vec::Vec<alloc::string::String>
+pub fn brokkr_protocol::native_controls::mcp::agy::served(core::option::Option<brokkr_protocol::native_controls::mcp::Transport<'_>>) -> core::option::Option<brokkr_protocol::native_controls::mcp::agy::Served>
+pub mod brokkr_protocol::native_controls::mcp::qoder
+pub struct brokkr_protocol::native_controls::mcp::qoder::Served
+pub brokkr_protocol::native_controls::mcp::qoder::Served::document: serde_json::value::Value
+pub brokkr_protocol::native_controls::mcp::qoder::Served::grants: alloc::vec::Vec<alloc::string::String>
+pub fn brokkr_protocol::native_controls::mcp::qoder::isolation(&str) -> [alloc::string::String; 5]
+pub fn brokkr_protocol::native_controls::mcp::qoder::served(core::option::Option<brokkr_protocol::native_controls::mcp::Transport<'_>>) -> core::option::Option<brokkr_protocol::native_controls::mcp::qoder::Served>
+pub enum brokkr_protocol::native_controls::mcp::SealedServers
+pub brokkr_protocol::native_controls::mcp::SealedServers::Brokered(alloc::vec::Vec<brokkr_protocol::native_controls::mcp::SealedBroker>)
+pub brokkr_protocol::native_controls::mcp::SealedServers::Empty
+pub brokkr_protocol::native_controls::mcp::SealedServers::Hands
+pub brokkr_protocol::native_controls::mcp::SealedServers::NoModelSurface
+impl brokkr_protocol::native_controls::mcp::SealedServers
+pub fn brokkr_protocol::native_controls::mcp::SealedServers::brokers(&self) -> &[brokkr_protocol::native_controls::mcp::SealedBroker]
+pub fn brokkr_protocol::native_controls::mcp::SealedServers::removals(&self) -> alloc::vec::Vec<alloc::string::String>
+pub struct brokkr_protocol::native_controls::mcp::SealedBroker
+pub brokkr_protocol::native_controls::mcp::SealedBroker::capability: alloc::string::String
+pub brokkr_protocol::native_controls::mcp::SealedBroker::plan: alloc::string::String
+pub brokkr_protocol::native_controls::mcp::SealedBroker::plan_digest: alloc::string::String
+pub brokkr_protocol::native_controls::mcp::SealedBroker::removals: alloc::vec::Vec<alloc::string::String>
+impl brokkr_protocol::native_controls::mcp::SealedBroker
+pub fn brokkr_protocol::native_controls::mcp::SealedBroker::allowance(&[brokkr_protocol::native_controls::mcp::SealedBroker]) -> core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub fn brokkr_protocol::native_controls::mcp::SealedBroker::server(&str) -> core::option::Option<alloc::string::String>
+pub struct brokkr_protocol::native_controls::mcp::Transport<'a>
+pub brokkr_protocol::native_controls::mcp::Transport::artifacts: &'a std::path::Path
+pub brokkr_protocol::native_controls::mcp::Transport::brokkr: &'a std::path::Path
+pub brokkr_protocol::native_controls::mcp::Transport::sealed: &'a brokkr_protocol::hands::Sealed
+pub brokkr_protocol::native_controls::mcp::Transport::spec: &'a brokkr_protocol::hands::HandsSpec
+pub brokkr_protocol::native_controls::mcp::Transport::workdir: &'a std::path::Path
+impl brokkr_protocol::native_controls::mcp::Transport<'_>
+pub fn brokkr_protocol::native_controls::mcp::Transport<'_>::beside(&self, &[brokkr_protocol::native_controls::mcp::SealedBroker]) -> core::option::Option<serde_json::value::Value>
+pub fn brokkr_protocol::native_controls::mcp::Transport<'_>::expand(&self, &[alloc::string::String]) -> core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub fn brokkr_protocol::native_controls::mcp::Transport<'_>::expand_beside(&self, &[alloc::string::String], &[brokkr_protocol::native_controls::mcp::SealedBroker]) -> core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub const brokkr_protocol::native_controls::mcp::ARTIFACT_ROOT: &str
+pub fn brokkr_protocol::native_controls::mcp::authored_server_conflict(&brokkr_protocol::native_controls::grammar::Command) -> core::option::Option<alloc::string::String>
+pub fn brokkr_protocol::native_controls::mcp::mcp_config(&std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, &brokkr_protocol::hands::HandsSpec) -> serde_json::value::Value
 pub enum brokkr_protocol::native_controls::Access
 pub brokkr_protocol::native_controls::Access::ReadOnly
 pub brokkr_protocol::native_controls::Access::Writes
@@ -809,11 +733,11 @@ pub fn brokkr_protocol::native_controls::Origin::word(self) -> &'static str
 pub enum brokkr_protocol::native_controls::Overlay
 pub brokkr_protocol::native_controls::Overlay::DshWebFetch(bool)
 pub brokkr_protocol::native_controls::Overlay::DshWebSearch(bool)
-impl brokkr_protocol::native_controls::Overlay
-pub fn brokkr_protocol::native_controls::Overlay::capability(self) -> &'static str
-pub fn brokkr_protocol::native_controls::Overlay::enabled(self) -> bool
-impl core::fmt::Display for brokkr_protocol::native_controls::Overlay
-pub fn brokkr_protocol::native_controls::Overlay::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl brokkr_protocol::native_controls::dsh::Overlay
+pub fn brokkr_protocol::native_controls::dsh::Overlay::capability(self) -> &'static str
+pub fn brokkr_protocol::native_controls::dsh::Overlay::enabled(self) -> bool
+impl core::fmt::Display for brokkr_protocol::native_controls::dsh::Overlay
+pub fn brokkr_protocol::native_controls::dsh::Overlay::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub enum brokkr_protocol::native_controls::SandboxIntent
 pub brokkr_protocol::native_controls::SandboxIntent::DangerFullAccess
 pub brokkr_protocol::native_controls::SandboxIntent::ReadOnly
@@ -831,16 +755,19 @@ pub brokkr_protocol::native_controls::SealedBoundary::Open
 pub brokkr_protocol::native_controls::SealedBoundary::Seatbelt
 impl brokkr_protocol::native_controls::SealedBoundary
 pub fn brokkr_protocol::native_controls::SealedBoundary::boxes(self) -> bool
-impl brokkr_protocol::native_controls::SealedBoundary
 pub fn brokkr_protocol::native_controls::SealedBoundary::named(&str) -> core::option::Option<brokkr_protocol::native_controls::SealedBoundary>
+pub fn brokkr_protocol::native_controls::SealedBoundary::word(self) -> &'static str
 pub enum brokkr_protocol::native_controls::SealedFence
 pub brokkr_protocol::native_controls::SealedFence::Lifted
 pub brokkr_protocol::native_controls::SealedFence::Standing
 pub enum brokkr_protocol::native_controls::SealedServers
-pub brokkr_protocol::native_controls::SealedServers::Brokered(alloc::vec::Vec<brokkr_protocol::native_controls::SealedBroker>)
+pub brokkr_protocol::native_controls::SealedServers::Brokered(alloc::vec::Vec<brokkr_protocol::native_controls::mcp::SealedBroker>)
 pub brokkr_protocol::native_controls::SealedServers::Empty
 pub brokkr_protocol::native_controls::SealedServers::Hands
 pub brokkr_protocol::native_controls::SealedServers::NoModelSurface
+impl brokkr_protocol::native_controls::mcp::SealedServers
+pub fn brokkr_protocol::native_controls::mcp::SealedServers::brokers(&self) -> &[brokkr_protocol::native_controls::mcp::SealedBroker]
+pub fn brokkr_protocol::native_controls::mcp::SealedServers::removals(&self) -> alloc::vec::Vec<alloc::string::String>
 pub enum brokkr_protocol::native_controls::TemplateExpectation
 pub brokkr_protocol::native_controls::TemplateExpectation::Declared(alloc::vec::Vec<alloc::string::String>)
 pub brokkr_protocol::native_controls::TemplateExpectation::None
@@ -858,7 +785,7 @@ pub brokkr_protocol::native_controls::Controls::guards: alloc::vec::Vec<brokkr_p
 pub brokkr_protocol::native_controls::Controls::harness: alloc::string::String
 pub brokkr_protocol::native_controls::Controls::held: alloc::vec::Vec<alloc::string::String>
 pub brokkr_protocol::native_controls::Controls::inventory: brokkr_protocol::native_controls::Inventory
-pub brokkr_protocol::native_controls::Controls::overlay: alloc::vec::Vec<brokkr_protocol::native_controls::Overlay>
+pub brokkr_protocol::native_controls::Controls::overlay: alloc::vec::Vec<brokkr_protocol::native_controls::dsh::Overlay>
 pub brokkr_protocol::native_controls::Controls::provenance: brokkr_protocol::native_controls::Provenance
 pub brokkr_protocol::native_controls::Controls::provider: alloc::string::String
 pub brokkr_protocol::native_controls::Controls::selection: brokkr_protocol::native_controls::Selection
@@ -931,6 +858,9 @@ pub brokkr_protocol::native_controls::SealedBroker::capability: alloc::string::S
 pub brokkr_protocol::native_controls::SealedBroker::plan: alloc::string::String
 pub brokkr_protocol::native_controls::SealedBroker::plan_digest: alloc::string::String
 pub brokkr_protocol::native_controls::SealedBroker::removals: alloc::vec::Vec<alloc::string::String>
+impl brokkr_protocol::native_controls::mcp::SealedBroker
+pub fn brokkr_protocol::native_controls::mcp::SealedBroker::allowance(&[brokkr_protocol::native_controls::mcp::SealedBroker]) -> core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub fn brokkr_protocol::native_controls::mcp::SealedBroker::server(&str) -> core::option::Option<alloc::string::String>
 pub struct brokkr_protocol::native_controls::SealedDialect
 pub brokkr_protocol::native_controls::SealedDialect::boundary: alloc::vec::Vec<alloc::string::String>
 pub brokkr_protocol::native_controls::SealedDialect::hands: alloc::vec::Vec<alloc::string::String>
@@ -942,7 +872,7 @@ pub brokkr_protocol::native_controls::SealedIsolation::cold: brokkr_protocol::na
 pub brokkr_protocol::native_controls::SealedIsolation::fence: brokkr_protocol::native_controls::SealedFence
 pub brokkr_protocol::native_controls::SealedIsolation::replacement: brokkr_protocol::native_controls::SealedAssessment
 pub brokkr_protocol::native_controls::SealedIsolation::resume: alloc::collections::btree::map::BTreeMap<alloc::string::String, brokkr_protocol::native_controls::SealedAssessment>
-pub brokkr_protocol::native_controls::SealedIsolation::servers: brokkr_protocol::native_controls::SealedServers
+pub brokkr_protocol::native_controls::SealedIsolation::servers: brokkr_protocol::native_controls::mcp::SealedServers
 pub struct brokkr_protocol::native_controls::SealedServing
 pub brokkr_protocol::native_controls::SealedServing::dialect: brokkr_protocol::native_controls::SealedDialect
 pub brokkr_protocol::native_controls::SealedServing::isolation: brokkr_protocol::native_controls::SealedIsolation
@@ -963,8 +893,8 @@ pub brokkr_protocol::native_controls::Selection::flags: core::option::Option<[br
 pub brokkr_protocol::native_controls::Selection::include: alloc::vec::Vec<alloc::string::String>
 pub struct brokkr_protocol::native_controls::Serving<'a>
 pub brokkr_protocol::native_controls::Serving::authored: &'a [alloc::string::String]
-pub brokkr_protocol::native_controls::Serving::brokers: &'a [brokkr_protocol::native_controls::SealedBroker]
-pub brokkr_protocol::native_controls::Serving::hands: core::option::Option<brokkr_protocol::native_controls::Transport<'a>>
+pub brokkr_protocol::native_controls::Serving::brokers: &'a [brokkr_protocol::native_controls::mcp::SealedBroker]
+pub brokkr_protocol::native_controls::Serving::hands: core::option::Option<brokkr_protocol::native_controls::mcp::Transport<'a>>
 pub brokkr_protocol::native_controls::Serving::mcp: &'a [alloc::string::String]
 pub brokkr_protocol::native_controls::Serving::output: core::option::Option<&'a str>
 pub brokkr_protocol::native_controls::Serving::overlay: core::option::Option<&'a str>
@@ -1001,9 +931,10 @@ pub brokkr_protocol::native_controls::Transport::brokkr: &'a std::path::Path
 pub brokkr_protocol::native_controls::Transport::sealed: &'a brokkr_protocol::hands::Sealed
 pub brokkr_protocol::native_controls::Transport::spec: &'a brokkr_protocol::hands::HandsSpec
 pub brokkr_protocol::native_controls::Transport::workdir: &'a std::path::Path
-impl brokkr_protocol::native_controls::Transport<'_>
-pub fn brokkr_protocol::native_controls::Transport<'_>::expand(&self, &[alloc::string::String]) -> core::option::Option<alloc::vec::Vec<alloc::string::String>>
-pub fn brokkr_protocol::native_controls::Transport<'_>::expand_beside(&self, &[alloc::string::String], &[brokkr_protocol::native_controls::SealedBroker]) -> core::option::Option<alloc::vec::Vec<alloc::string::String>>
+impl brokkr_protocol::native_controls::mcp::Transport<'_>
+pub fn brokkr_protocol::native_controls::mcp::Transport<'_>::beside(&self, &[brokkr_protocol::native_controls::mcp::SealedBroker]) -> core::option::Option<serde_json::value::Value>
+pub fn brokkr_protocol::native_controls::mcp::Transport<'_>::expand(&self, &[alloc::string::String]) -> core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub fn brokkr_protocol::native_controls::mcp::Transport<'_>::expand_beside(&self, &[alloc::string::String], &[brokkr_protocol::native_controls::mcp::SealedBroker]) -> core::option::Option<alloc::vec::Vec<alloc::string::String>>
 pub const brokkr_protocol::native_controls::ARTIFACT_ROOT: &str
 pub const brokkr_protocol::native_controls::LINE: usize
 pub const brokkr_protocol::native_controls::ROLE_TEXT: &str
@@ -1014,12 +945,14 @@ pub fn brokkr_protocol::native_controls::authored_server_conflict(&brokkr_protoc
 pub fn brokkr_protocol::native_controls::bounded_line(&str) -> alloc::string::String
 pub fn brokkr_protocol::native_controls::capabilities_paragraph(&serde_json::value::Value) -> alloc::string::String
 pub fn brokkr_protocol::native_controls::compose_for_provider(&str, &[alloc::string::String], &[alloc::string::String], &brokkr_protocol::native_controls::Controls) -> core::result::Result<brokkr_protocol::native_controls::Composed, brokkr_protocol::native_controls::Refusal>
+pub fn brokkr_protocol::native_controls::compose_launch(&str, &[alloc::string::String], &[alloc::string::String], &brokkr_protocol::native_controls::Controls) -> core::result::Result<(brokkr_protocol::native_controls::Composed, core::option::Option<brokkr_protocol::native_controls::dsh::Web>), brokkr_protocol::native_controls::Refusal>
 pub fn brokkr_protocol::native_controls::compose_or_exclude(&str, &[alloc::string::String], &[alloc::string::String], &brokkr_protocol::native_controls::Controls) -> core::result::Result<brokkr_protocol::native_controls::Composed, brokkr_protocol::native_controls::Failure>
 pub fn brokkr_protocol::native_controls::conflict_refusal(&serde_json::value::Value, &(alloc::string::String, alloc::string::String)) -> alloc::string::String
 pub fn brokkr_protocol::native_controls::declared_values(&str, &brokkr_protocol::native_controls::grammar::Node) -> core::result::Result<(), alloc::string::String>
 pub fn brokkr_protocol::native_controls::final_tools(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::vec::Vec<alloc::string::String>>, brokkr_protocol::native_controls::Sources<'_>, &[brokkr_protocol::native_controls::Limit], bool) -> core::result::Result<brokkr_protocol::native_controls::Toolset, brokkr_protocol::native_controls::Conflict>
 pub fn brokkr_protocol::native_controls::flatten(&[brokkr_protocol::native_controls::Segment]) -> alloc::vec::Vec<alloc::string::String>
 pub fn brokkr_protocol::native_controls::harness_arguments(&[alloc::string::String]) -> &[alloc::string::String]
+pub fn brokkr_protocol::native_controls::judge_final_with(&str, &[alloc::string::String], &brokkr_protocol::native_controls::Controls, &brokkr_protocol::native_controls::Expected, brokkr_protocol::native_controls::Dialect<'_>, brokkr_protocol::native_controls::Serving<'_>, impl core::ops::function::FnOnce(brokkr_protocol::adapter_data::ServingShape, &brokkr_protocol::native_controls::Composed) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, &'static str>) -> core::result::Result<(), brokkr_protocol::native_controls::Refusal>
 pub fn brokkr_protocol::native_controls::known_powers(&str) -> &'static [&'static str]
 pub fn brokkr_protocol::native_controls::launch_arguments(&serde_json::value::Value, &[alloc::string::String]) -> core::result::Result<(alloc::vec::Vec<alloc::string::String>, alloc::vec::Vec<alloc::string::String>), alloc::string::String>
 pub fn brokkr_protocol::native_controls::managed(&serde_json::value::Value) -> core::result::Result<core::option::Option<brokkr_protocol::native_controls::Controls>, alloc::string::String>
@@ -1031,90 +964,30 @@ pub fn brokkr_protocol::native_controls::permission_control(&str) -> core::optio
 pub fn brokkr_protocol::native_controls::pin_fault(&[alloc::string::String], &[alloc::string::String]) -> core::option::Option<&'static str>
 pub fn brokkr_protocol::native_controls::reassemble(&[brokkr_protocol::native_controls::Segment], &[alloc::string::String]) -> core::result::Result<(), alloc::string::String>
 pub fn brokkr_protocol::native_controls::verified_role(&serde_json::value::Value) -> core::result::Result<(), alloc::string::String>
-pub mod brokkr_protocol::oneshot
-pub enum brokkr_protocol::oneshot::OneShot
-pub brokkr_protocol::oneshot::OneShot::Produced
-pub brokkr_protocol::oneshot::OneShot::Produced::checkpoints: alloc::vec::Vec<serde_json::value::Value>
-pub brokkr_protocol::oneshot::OneShot::Produced::result: serde_json::value::Value
-pub brokkr_protocol::oneshot::OneShot::Refused
-pub brokkr_protocol::oneshot::OneShot::Refused::reason: alloc::string::String
-pub fn brokkr_protocol::oneshot::run_once(&[alloc::string::String], &str, core::time::Duration, impl core::ops::function::FnOnce(&std::path::Path) -> serde_json::value::Value) -> brokkr_protocol::oneshot::OneShot
-pub mod brokkr_protocol::overrides
-pub enum brokkr_protocol::overrides::Override
-pub brokkr_protocol::overrides::Override::AgyBin
-pub brokkr_protocol::overrides::Override::BrowserBin
-pub brokkr_protocol::overrides::Override::ClaudeBin
-pub brokkr_protocol::overrides::Override::CodexBin
-pub brokkr_protocol::overrides::Override::DshBin
-pub brokkr_protocol::overrides::Override::DshRunner
-pub brokkr_protocol::overrides::Override::ExecName
-pub brokkr_protocol::overrides::Override::LanetallyBin
-pub brokkr_protocol::overrides::Override::QoderBin
-pub enum brokkr_protocol::overrides::OverrideError
-pub brokkr_protocol::overrides::OverrideError::NotUnicode
-pub brokkr_protocol::overrides::OverrideError::NotUnicode::variable: &'static str
-pub brokkr_protocol::overrides::OverrideError::Retired
-pub brokkr_protocol::overrides::OverrideError::Retired::current: &'static str
-pub brokkr_protocol::overrides::OverrideError::Retired::retired: alloc::string::String
-pub fn brokkr_protocol::overrides::read(brokkr_protocol::overrides::Override) -> core::result::Result<alloc::string::String, brokkr_protocol::overrides::OverrideError>
-pub mod brokkr_protocol::probe
-pub enum brokkr_protocol::probe::DeclaredOff
-pub brokkr_protocol::probe::DeclaredOff::Switched
-pub brokkr_protocol::probe::DeclaredOff::Unmeasured
-pub brokkr_protocol::probe::DeclaredOff::Unsupported
-pub enum brokkr_protocol::probe::Native
-pub brokkr_protocol::probe::Native::Known
-pub brokkr_protocol::probe::Native::Known::off: brokkr_protocol::probe::OffControl
-pub brokkr_protocol::probe::Native::Known::powers: alloc::vec::Vec<brokkr_protocol::probe::NativePower>
-pub brokkr_protocol::probe::Native::Unmeasured(alloc::string::String)
-pub enum brokkr_protocol::probe::OffControl
-pub brokkr_protocol::probe::OffControl::Argv(alloc::vec::Vec<alloc::string::String>)
-pub brokkr_protocol::probe::OffControl::Refused(alloc::string::String)
-pub enum brokkr_protocol::probe::ProbeError
-pub brokkr_protocol::probe::ProbeError::Credential(alloc::string::String)
-pub brokkr_protocol::probe::ProbeError::Io
-pub brokkr_protocol::probe::ProbeError::Io::source: core::io::error::Error
-pub brokkr_protocol::probe::ProbeError::Io::what: alloc::string::String
-pub brokkr_protocol::probe::ProbeError::NotAHarness
-pub brokkr_protocol::probe::ProbeError::NotAHarness::adapter: alloc::string::String
-pub brokkr_protocol::probe::ProbeError::Report
-pub brokkr_protocol::probe::ProbeError::Report::problem: alloc::string::String
-pub brokkr_protocol::probe::ProbeError::Unended(brokkr_protocol::process::Unsettled)
-pub struct brokkr_protocol::probe::CredentialFile
-impl brokkr_protocol::probe::CredentialFile
-pub fn brokkr_protocol::probe::CredentialFile::bind(&std::path::Path, &str) -> core::result::Result<brokkr_protocol::probe::CredentialFile, brokkr_protocol::probe::ProbeError>
-pub fn brokkr_protocol::probe::CredentialFile::name(&self) -> alloc::string::String
-pub struct brokkr_protocol::probe::Declared
-pub brokkr_protocol::probe::Declared::adapter: alloc::string::String
-pub brokkr_protocol::probe::Declared::effort_flag: core::option::Option<alloc::string::String>
-pub brokkr_protocol::probe::Declared::efforts: alloc::vec::Vec<alloc::string::String>
-pub brokkr_protocol::probe::Declared::hands: core::option::Option<alloc::vec::Vec<alloc::string::String>>
-pub brokkr_protocol::probe::Declared::hands_gap: core::option::Option<alloc::string::String>
-pub brokkr_protocol::probe::Declared::model_flag: core::option::Option<alloc::string::String>
-pub brokkr_protocol::probe::Declared::native: brokkr_protocol::probe::Native
-pub brokkr_protocol::probe::Declared::passthrough: alloc::vec::Vec<alloc::string::String>
-pub brokkr_protocol::probe::Declared::resume_versions: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
-pub struct brokkr_protocol::probe::NativePower
-pub brokkr_protocol::probe::NativePower::capability: alloc::string::String
-pub brokkr_protocol::probe::NativePower::key: alloc::string::String
-pub brokkr_protocol::probe::NativePower::off: brokkr_protocol::probe::DeclaredOff
-pub brokkr_protocol::probe::NativePower::tools: alloc::vec::Vec<alloc::string::String>
-pub struct brokkr_protocol::probe::ProbeInput<'a>
-pub brokkr_protocol::probe::ProbeInput::bindings: &'a [brokkr_protocol::secret::BoundSecret]
-pub brokkr_protocol::probe::ProbeInput::brokkr: &'a std::path::Path
-pub brokkr_protocol::probe::ProbeInput::cli: &'a str
-pub brokkr_protocol::probe::ProbeInput::credential_files: &'a [brokkr_protocol::probe::CredentialFile]
-pub brokkr_protocol::probe::ProbeInput::date: &'a str
-pub brokkr_protocol::probe::ProbeInput::deadline: core::time::Duration
-pub brokkr_protocol::probe::ProbeInput::declared: &'a brokkr_protocol::probe::Declared
-pub brokkr_protocol::probe::ProbeInput::kind: brokkr_protocol::adapters::AdapterKind
-pub struct brokkr_protocol::probe::Report
-impl brokkr_protocol::probe::Report
-pub fn brokkr_protocol::probe::Report::drift_lines(&self) -> alloc::vec::Vec<alloc::string::String>
-pub fn brokkr_protocol::probe::Report::parse(&str) -> core::result::Result<brokkr_protocol::probe::Report, brokkr_protocol::probe::ProbeError>
-pub fn brokkr_protocol::probe::Report::with_drift_from(self, &brokkr_protocol::probe::Report) -> brokkr_protocol::probe::Report
-pub fn brokkr_protocol::probe::run(&brokkr_protocol::probe::ProbeInput<'_>) -> core::result::Result<brokkr_protocol::probe::Report, brokkr_protocol::probe::ProbeError>
+pub mod brokkr_protocol::object
+pub struct brokkr_protocol::object::Member<T>(pub T)
+impl<'de, T: serde_core::de::Deserialize<'de>> serde_core::de::Deserialize<'de> for brokkr_protocol::object::Member<T>
+pub fn brokkr_protocol::object::Member<T>::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub fn brokkr_protocol::object::json<T>(&str, impl core::ops::function::FnOnce(&mut serde_json::de::Deserializer<serde_json::read::StrRead<'_>>) -> serde_json::error::Result<T>) -> serde_json::error::Result<T>
+pub fn brokkr_protocol::object::list<'de, D: serde_core::de::Deserializer<'de>, T: serde_core::de::Deserialize<'de>>(D) -> core::result::Result<alloc::vec::Vec<T>, <D as serde_core::de::Deserializer>::Error>
+pub fn brokkr_protocol::object::one<'de, D: serde_core::de::Deserializer<'de>, T: serde_core::de::Deserialize<'de>>(D) -> core::result::Result<T, <D as serde_core::de::Deserializer>::Error>
 pub mod brokkr_protocol::process
+pub mod brokkr_protocol::process::reaper
+pub fn brokkr_protocol::process::reaper::start()
+pub mod brokkr_protocol::process::spawned
+pub struct brokkr_protocol::process::spawned::Spawned
+impl brokkr_protocol::process::spawned::Spawned
+pub fn brokkr_protocol::process::spawned::Spawned::try_wait(&mut self) -> core::io::error::Result<core::option::Option<std::process::ExitStatus>>
+pub fn brokkr_protocol::process::spawned::Spawned::wait(&mut self) -> core::io::error::Result<std::process::ExitStatus>
+pub fn brokkr_protocol::process::spawned::Spawned::wait_with_output(self) -> core::io::error::Result<std::process::Output>
+impl core::ops::deref::Deref for brokkr_protocol::process::spawned::Spawned
+pub type brokkr_protocol::process::spawned::Spawned::Target = std::process::Child
+pub fn brokkr_protocol::process::spawned::Spawned::deref(&self) -> &std::process::Child
+impl core::ops::deref::DerefMut for brokkr_protocol::process::spawned::Spawned
+pub fn brokkr_protocol::process::spawned::Spawned::deref_mut(&mut self) -> &mut std::process::Child
+pub fn brokkr_protocol::process::spawned::output(&mut std::process::Command) -> core::io::error::Result<std::process::Output>
+pub fn brokkr_protocol::process::spawned::spawn(&mut std::process::Command) -> core::io::error::Result<brokkr_protocol::process::spawned::Spawned>
+pub fn brokkr_protocol::process::spawned::succeeds(&mut std::process::Command) -> bool
 pub mod brokkr_protocol::process::usage
 pub enum brokkr_protocol::process::usage::MemoryPressure
 pub brokkr_protocol::process::usage::MemoryPressure::Critical
@@ -1181,8 +1054,28 @@ pub fn brokkr_protocol::process::DriverStderr<'s>::of(&'s str) -> Self
 pub fn brokkr_protocol::process::DriverStderr<'s>::tell(&self, &str, &mut impl core::io::write::Write)
 impl core::fmt::Display for brokkr_protocol::process::DriverStderr<'_>
 pub fn brokkr_protocol::process::DriverStderr<'_>::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct brokkr_protocol::process::Evidence
+impl brokkr_protocol::process::Evidence
+pub fn brokkr_protocol::process::Evidence::of(&[u8]) -> Self
+impl core::fmt::Display for brokkr_protocol::process::Evidence
+pub fn brokkr_protocol::process::Evidence::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct brokkr_protocol::process::Launched
+pub brokkr_protocol::process::Launched::child: std::process::Child
+impl brokkr_protocol::process::Launched
+pub fn brokkr_protocol::process::Launched::end(self) -> core::result::Result<core::option::Option<i32>, brokkr_protocol::process::Unsettled>
+pub fn brokkr_protocol::process::Launched::exited(&self) -> bool
+pub fn brokkr_protocol::process::Launched::spawn(&mut std::process::Command) -> core::io::error::Result<Self>
 pub mod brokkr_protocol::secret
+pub enum brokkr_protocol::secret::BindError
+pub brokkr_protocol::secret::BindError::NotUtf8(alloc::string::String)
+pub enum brokkr_protocol::secret::MaskedSplit
+pub brokkr_protocol::secret::MaskedSplit::Parts
+pub brokkr_protocol::secret::MaskedSplit::Parts::left: alloc::string::String
+pub brokkr_protocol::secret::MaskedSplit::Parts::right: alloc::string::String
+pub brokkr_protocol::secret::MaskedSplit::Whole(alloc::string::String)
 pub struct brokkr_protocol::secret::BoundSecret
+impl brokkr_protocol::secret::BoundSecret
+pub fn brokkr_protocol::secret::BoundSecret::mask_ansi_evidence(&[u8], &[Self]) -> alloc::string::String
 impl brokkr_protocol::secret::BoundSecret
 pub fn brokkr_protocol::secret::BoundSecret::name(&self) -> &str
 pub fn brokkr_protocol::secret::BoundSecret::secret(&self) -> &brokkr_protocol::secret::Secret
@@ -1202,17 +1095,25 @@ impl core::fmt::Debug for brokkr_protocol::secret::Secret
 pub fn brokkr_protocol::secret::Secret::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::ops::drop::Drop for brokkr_protocol::secret::Secret
 pub fn brokkr_protocol::secret::Secret::drop(&mut self)
+pub struct brokkr_protocol::secret::SecretMatcher
+impl brokkr_protocol::secret::SecretMatcher
+pub fn brokkr_protocol::secret::SecretMatcher::feed(&mut self, &[u8]) -> bool
+pub fn brokkr_protocol::secret::SecretMatcher::new(&[brokkr_protocol::secret::BoundSecret]) -> Self
+pub fn brokkr_protocol::secret::SecretMatcher::reset(&mut self)
 pub const brokkr_protocol::secret::DENYLIST: [&str; 4]
 pub const brokkr_protocol::secret::DENYLIST_PREFIXES: [&str; 1]
 pub const brokkr_protocol::secret::MIN_VALUE_BYTES: usize
 pub const brokkr_protocol::secret::NEEDLE_ENCODINGS: [(&str, brokkr_protocol::secret::Encoder); 9]
 pub const brokkr_protocol::secret::SHORT_VALUE_WARN_BYTES: usize
+pub fn brokkr_protocol::secret::bind_environment(&mut std::process::Command, &[brokkr_protocol::secret::BoundSecret]) -> core::result::Result<(), brokkr_protocol::secret::BindError>
 pub fn brokkr_protocol::secret::denylisted(&str) -> bool
 pub fn brokkr_protocol::secret::exec_confined(impl alloc::io::read::Read, &[alloc::string::String], alloc::vec::Vec<(std::ffi::os_str::OsString, std::ffi::os_str::OsString)>, (&std::path::Path, &[alloc::string::String]), impl core::ops::function::FnOnce() -> bool) -> brokkr_protocol::broker::Refusal
 pub fn brokkr_protocol::secret::json_numbers(&[u8]) -> alloc::vec::Vec<&[u8]>
 pub fn brokkr_protocol::secret::mask_bytes(&[u8], &[brokkr_protocol::secret::BoundSecret]) -> alloc::vec::Vec<u8>
+pub fn brokkr_protocol::secret::mask_intersects(&str, &[brokkr_protocol::secret::BoundSecret], core::ops::range::Range<usize>) -> bool
 pub fn brokkr_protocol::secret::mask_json(&mut serde_json::value::Value, &[brokkr_protocol::secret::BoundSecret])
 pub fn brokkr_protocol::secret::mask_projected(&str, &[brokkr_protocol::secret::BoundSecret]) -> alloc::string::String
+pub fn brokkr_protocol::secret::mask_split(&str, &[brokkr_protocol::secret::BoundSecret], usize, core::ops::range::Range<usize>) -> brokkr_protocol::secret::MaskedSplit
 pub fn brokkr_protocol::secret::mask_text(&[u8], &[brokkr_protocol::secret::BoundSecret]) -> alloc::string::String
 pub fn brokkr_protocol::secret::resolve_bindings(&std::path::Path, &[alloc::string::String]) -> core::result::Result<alloc::vec::Vec<brokkr_protocol::secret::BoundSecret>, alloc::string::String>
 pub fn brokkr_protocol::secret::scan_secret_refs(&str) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, alloc::string::String>
@@ -1223,6 +1124,7 @@ pub fn brokkr_protocol::secret::store_set(&std::path::Path, &str, &str) -> core:
 pub fn brokkr_protocol::secret::valid_name(&str) -> bool
 pub fn brokkr_protocol::secret::validate_name(&str) -> core::result::Result<(), alloc::string::String>
 pub fn brokkr_protocol::secret::validate_value(&str) -> core::result::Result<core::option::Option<alloc::string::String>, alloc::string::String>
+pub fn brokkr_protocol::secret::without_ansi(&str) -> alloc::string::String
 pub type brokkr_protocol::secret::Encoder = fn(&[u8]) -> alloc::vec::Vec<u8>
 pub mod brokkr_protocol::tree
 pub enum brokkr_protocol::tree::TreeError
@@ -1297,6 +1199,13 @@ pub brokkr_protocol::Body::Start::effect_id: alloc::string::String
 pub brokkr_protocol::Body::Start::input: serde_json::value::Value
 pub brokkr_protocol::Body::Start::probe: core::option::Option<brokkr_protocol::Probe>
 pub brokkr_protocol::Body::Start::seat: alloc::string::String
+impl core::convert::From<brokkr_protocol::DriverMessage> for brokkr_protocol::Body
+pub fn brokkr_protocol::Body::from(brokkr_protocol::DriverMessage) -> brokkr_protocol::Body
+impl core::convert::From<brokkr_protocol::EngineMessage> for brokkr_protocol::Body
+pub fn brokkr_protocol::Body::from(brokkr_protocol::EngineMessage) -> brokkr_protocol::Body
+impl core::convert::TryFrom<brokkr_protocol::Body> for brokkr_protocol::DriverMessage
+pub type brokkr_protocol::DriverMessage::Error = brokkr_protocol::Body
+pub fn brokkr_protocol::DriverMessage::try_from(brokkr_protocol::Body) -> core::result::Result<brokkr_protocol::DriverMessage, brokkr_protocol::Body>
 pub enum brokkr_protocol::Cleanup
 pub brokkr_protocol::Cleanup::Settled
 pub brokkr_protocol::Cleanup::Unresolved
@@ -1305,13 +1214,71 @@ pub enum brokkr_protocol::DeclaredTranscriptKind
 pub brokkr_protocol::DeclaredTranscriptKind::AgyConversation
 pub brokkr_protocol::DeclaredTranscriptKind::Other(alloc::string::String)
 impl brokkr_protocol::DeclaredTranscriptKind
+pub fn brokkr_protocol::DeclaredTranscriptKind::is_agy_conversation(&self) -> bool
 pub fn brokkr_protocol::DeclaredTranscriptKind::parse(&str) -> core::result::Result<Self, brokkr_protocol::InvalidDeclaredTranscriptKind>
 pub fn brokkr_protocol::DeclaredTranscriptKind::read_from(&serde_json::value::Value) -> core::result::Result<core::option::Option<Self>, brokkr_protocol::InvalidDeclaredTranscriptKind>
+pub fn brokkr_protocol::DeclaredTranscriptKind::read_root_session_from(&serde_json::value::Value) -> core::result::Result<core::option::Option<Self>, brokkr_protocol::InvalidDeclaredRootSessionKind>
 pub fn brokkr_protocol::DeclaredTranscriptKind::write_into(&self, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>)
 pub fn brokkr_protocol::DeclaredTranscriptKind::write_root_session_into(&self, &mut serde_json::map::Map<alloc::string::String, serde_json::value::Value>)
+pub enum brokkr_protocol::DriverMessage
+pub brokkr_protocol::DriverMessage::Accepted
+pub brokkr_protocol::DriverMessage::Accepted::attempt_id: alloc::string::String
+pub brokkr_protocol::DriverMessage::Accepted::effect_id: alloc::string::String
+pub brokkr_protocol::DriverMessage::Accepted::session_ref: core::option::Option<alloc::string::String>
+pub brokkr_protocol::DriverMessage::Cancelled
+pub brokkr_protocol::DriverMessage::Cancelled::effect_id: alloc::string::String
+pub brokkr_protocol::DriverMessage::Capabilities
+pub brokkr_protocol::DriverMessage::Capabilities::driver: alloc::string::String
+pub brokkr_protocol::DriverMessage::Capabilities::probe: core::option::Option<brokkr_protocol::Probe>
+pub brokkr_protocol::DriverMessage::Capabilities::supports: alloc::vec::Vec<alloc::string::String>
+pub brokkr_protocol::DriverMessage::Capabilities::version: alloc::string::String
+pub brokkr_protocol::DriverMessage::Checkpoint
+pub brokkr_protocol::DriverMessage::Checkpoint::attempt_id: alloc::string::String
+pub brokkr_protocol::DriverMessage::Checkpoint::data: serde_json::value::Value
+pub brokkr_protocol::DriverMessage::Checkpoint::effect_id: alloc::string::String
+pub brokkr_protocol::DriverMessage::Result
+pub brokkr_protocol::DriverMessage::Result::attempt_id: alloc::string::String
+pub brokkr_protocol::DriverMessage::Result::effect_id: alloc::string::String
+pub brokkr_protocol::DriverMessage::Result::error: core::option::Option<alloc::string::String>
+pub brokkr_protocol::DriverMessage::Result::refusal: core::option::Option<brokkr_protocol::PreSessionRefusal>
+pub brokkr_protocol::DriverMessage::Result::result: core::option::Option<serde_json::value::Value>
+pub brokkr_protocol::DriverMessage::Result::status: brokkr_protocol::ResultStatus
+impl core::convert::From<brokkr_protocol::DriverMessage> for brokkr_protocol::Body
+pub fn brokkr_protocol::Body::from(brokkr_protocol::DriverMessage) -> brokkr_protocol::Body
+impl core::convert::TryFrom<brokkr_protocol::Body> for brokkr_protocol::DriverMessage
+pub type brokkr_protocol::DriverMessage::Error = brokkr_protocol::Body
+pub fn brokkr_protocol::DriverMessage::try_from(brokkr_protocol::Body) -> core::result::Result<brokkr_protocol::DriverMessage, brokkr_protocol::Body>
+pub enum brokkr_protocol::EngineMessage
+pub brokkr_protocol::EngineMessage::Cancel
+pub brokkr_protocol::EngineMessage::Cancel::effect_id: alloc::string::String
+pub brokkr_protocol::EngineMessage::Hello
+pub brokkr_protocol::EngineMessage::Hello::engine_version: alloc::string::String
+pub brokkr_protocol::EngineMessage::Resume
+pub brokkr_protocol::EngineMessage::Resume::attempt_id: alloc::string::String
+pub brokkr_protocol::EngineMessage::Resume::effect_id: alloc::string::String
+pub brokkr_protocol::EngineMessage::Resume::session_ref: alloc::string::String
+pub brokkr_protocol::EngineMessage::Shutdown
+pub brokkr_protocol::EngineMessage::Start
+pub brokkr_protocol::EngineMessage::Start::attempt_id: alloc::string::String
+pub brokkr_protocol::EngineMessage::Start::effect_id: alloc::string::String
+pub brokkr_protocol::EngineMessage::Start::input: serde_json::value::Value
+pub brokkr_protocol::EngineMessage::Start::probe: core::option::Option<brokkr_protocol::Probe>
+pub brokkr_protocol::EngineMessage::Start::seat: alloc::string::String
+impl core::convert::From<brokkr_protocol::EngineMessage> for brokkr_protocol::Body
+pub fn brokkr_protocol::Body::from(brokkr_protocol::EngineMessage) -> brokkr_protocol::Body
 pub enum brokkr_protocol::RefusalClass
 pub brokkr_protocol::RefusalClass::Other
 pub brokkr_protocol::RefusalClass::RateLimit
+pub enum brokkr_protocol::RefusalError
+pub brokkr_protocol::RefusalError::Class
+pub brokkr_protocol::RefusalError::Object
+pub brokkr_protocol::RefusalError::Provider
+pub brokkr_protocol::RefusalError::RetryAfter
+pub brokkr_protocol::RefusalError::Route
+pub brokkr_protocol::RefusalError::RouteForm
+pub brokkr_protocol::RefusalError::Status
+pub brokkr_protocol::RefusalError::Unknown(&'static str)
+pub brokkr_protocol::RefusalError::Words
 pub enum brokkr_protocol::ResultStatus
 pub brokkr_protocol::ResultStatus::Failed
 pub brokkr_protocol::ResultStatus::Succeeded
@@ -1337,6 +1304,7 @@ pub brokkr_protocol::AttemptUsage::peak_load_millicores: u64
 pub brokkr_protocol::AttemptUsage::peak_memory_bytes: u64
 pub brokkr_protocol::AttemptUsage::wall_ms: u64
 pub struct brokkr_protocol::CleanupEvidence
+pub struct brokkr_protocol::InvalidDeclaredRootSessionKind
 pub struct brokkr_protocol::InvalidDeclaredTranscriptKind
 pub struct brokkr_protocol::Message
 pub brokkr_protocol::Message::body: brokkr_protocol::Body
@@ -1346,11 +1314,16 @@ impl brokkr_protocol::Message
 pub fn brokkr_protocol::Message::new(brokkr_protocol::Body) -> brokkr_protocol::Message
 pub struct brokkr_protocol::PreSessionRefusal
 impl brokkr_protocol::PreSessionRefusal
+pub fn brokkr_protocol::PreSessionRefusal::attributed(self, &str, core::option::Option<&str>) -> core::result::Result<brokkr_protocol::PreSessionRefusal, brokkr_protocol::RefusalError>
 pub fn brokkr_protocol::PreSessionRefusal::class(&self) -> brokkr_protocol::RefusalClass
+pub fn brokkr_protocol::PreSessionRefusal::from_parts(brokkr_protocol::RefusalClass, alloc::string::String, core::option::Option<i64>, core::option::Option<u64>) -> brokkr_protocol::PreSessionRefusal
 pub fn brokkr_protocol::PreSessionRefusal::provider(&self) -> &str
+pub fn brokkr_protocol::PreSessionRefusal::read(&serde_json::value::Value) -> core::result::Result<brokkr_protocol::PreSessionRefusal, brokkr_protocol::RefusalError>
 pub fn brokkr_protocol::PreSessionRefusal::retry_after_seconds(&self) -> core::option::Option<u64>
 pub fn brokkr_protocol::PreSessionRefusal::route(&self) -> core::option::Option<&str>
 pub fn brokkr_protocol::PreSessionRefusal::status(&self) -> core::option::Option<i64>
+pub fn brokkr_protocol::PreSessionRefusal::with_retry_after_seconds(self, core::option::Option<u64>) -> brokkr_protocol::PreSessionRefusal
+pub fn brokkr_protocol::PreSessionRefusal::with_words(self, alloc::string::String) -> brokkr_protocol::PreSessionRefusal
 pub fn brokkr_protocol::PreSessionRefusal::words(&self) -> &str
 impl core::fmt::Display for brokkr_protocol::PreSessionRefusal
 pub fn brokkr_protocol::PreSessionRefusal::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
@@ -1363,5 +1336,6 @@ impl<'de> serde_core::de::Deserialize<'de> for brokkr_protocol::Probe
 pub fn brokkr_protocol::Probe::deserialize<D>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error> where D: serde_core::de::Deserializer<'de>
 pub const brokkr_protocol::DRIVER_REFUSAL_SCHEMA: &str
 pub const brokkr_protocol::PROTO: &str
-pub fn brokkr_protocol::driver_kind(brokkr_protocol::adapters::AdapterKind) -> core::option::Option<&'static str>
+pub const brokkr_protocol::REFUSAL_WORDS_LIMIT: usize
+pub fn brokkr_protocol::driver_kind(brokkr_protocol::adapter_data::AdapterKind) -> core::option::Option<&'static str>
 pub fn brokkr_protocol::driver_kinds() -> [&'static str; 3]

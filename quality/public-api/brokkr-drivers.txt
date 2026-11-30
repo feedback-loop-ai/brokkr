@@ -1,0 +1,308 @@
+# produced by quality/measure.sh with cargo-public-api 0.52.0 on nightly-2026-09-05, -sss
+pub mod brokkr_drivers
+pub mod brokkr_drivers::adapters
+pub use brokkr_drivers::adapters::ACCESS
+pub use brokkr_drivers::adapters::AdapterKind
+pub use brokkr_drivers::adapters::HandsNotice
+pub use brokkr_drivers::adapters::HarnessAuthError
+pub use brokkr_drivers::adapters::StrictCause
+pub use brokkr_drivers::adapters::TOOL_IDENTIFIER_LIMIT
+pub use brokkr_drivers::adapters::harness_auth
+pub use brokkr_drivers::adapters::split_route
+pub mod brokkr_drivers::adapters::capability_calls
+pub use brokkr_drivers::adapters::capability_calls::Format
+pub use brokkr_drivers::adapters::capability_calls::OBSERVATION_KEY
+pub use brokkr_drivers::adapters::capability_calls::Observation
+pub use brokkr_drivers::adapters::capability_calls::Tool
+pub enum brokkr_drivers::adapters::CompositeError
+pub brokkr_drivers::adapters::CompositeError::Component(&'static str, alloc::string::String)
+pub brokkr_drivers::adapters::CompositeError::Config(alloc::string::String)
+pub brokkr_drivers::adapters::CompositeError::NpmKey(alloc::string::String)
+pub brokkr_drivers::adapters::CompositeError::NpmLock(alloc::string::String)
+pub brokkr_drivers::adapters::CompositeError::Override(brokkr_drivers::overrides::OverrideError)
+pub brokkr_drivers::adapters::CompositeError::Patch(&'static str, alloc::string::String)
+pub brokkr_drivers::adapters::CompositeError::PnpmLock(alloc::string::String)
+pub brokkr_drivers::adapters::CompositeError::Value
+pub brokkr_drivers::adapters::CompositeError::Value::component: &'static str
+pub brokkr_drivers::adapters::CompositeError::Value::reason: &'static str
+pub enum brokkr_drivers::adapters::DshServed
+pub brokkr_drivers::adapters::DshServed::Engine
+pub brokkr_drivers::adapters::DshServed::Operator
+pub enum brokkr_drivers::adapters::DshUnprepared
+pub brokkr_drivers::adapters::DshUnprepared::Refused
+pub brokkr_drivers::adapters::DshUnprepared::Refused::cause: brokkr_drivers::adapters::CompositeError
+pub brokkr_drivers::adapters::DshUnprepared::Unlocated
+pub brokkr_drivers::adapters::DshUnprepared::Unlocated::cause: brokkr_drivers::adapters::CompositeError
+pub brokkr_drivers::adapters::DshUnprepared::Unlocated::invocation: brokkr_drivers::adapters::DshInvocation
+impl brokkr_drivers::adapters::DshUnprepared
+pub fn brokkr_drivers::adapters::DshUnprepared::cause(&self) -> &brokkr_drivers::adapters::CompositeError
+pub enum brokkr_drivers::adapters::StartRefusal
+pub brokkr_drivers::adapters::StartRefusal::MissingCorrelation(&'static str)
+pub brokkr_drivers::adapters::StartRefusal::Override(brokkr_drivers::overrides::OverrideError)
+pub brokkr_drivers::adapters::StartRefusal::UnreadableCharter
+pub brokkr_drivers::adapters::StartRefusal::UnreadableCharter::error: alloc::string::String
+pub brokkr_drivers::adapters::StartRefusal::UnreadableCharter::path: alloc::string::String
+pub struct brokkr_drivers::adapters::Checked
+impl brokkr_drivers::adapters::Checked
+pub fn brokkr_drivers::adapters::Checked::argv(&self) -> &[alloc::string::String]
+pub fn brokkr_drivers::adapters::Checked::into_argv(self) -> alloc::vec::Vec<alloc::string::String>
+pub struct brokkr_drivers::adapters::DshComposite
+impl brokkr_drivers::adapters::DshComposite
+pub fn brokkr_drivers::adapters::DshComposite::canonical(&self) -> &str
+pub fn brokkr_drivers::adapters::DshComposite::plugin(&self) -> &str
+pub struct brokkr_drivers::adapters::DshInvocation
+pub brokkr_drivers::adapters::DshInvocation::argv0: std::ffi::os_str::OsString
+pub brokkr_drivers::adapters::DshInvocation::program: std::path::PathBuf
+impl brokkr_drivers::adapters::DshInvocation
+pub fn brokkr_drivers::adapters::DshInvocation::command(&self) -> std::process::Command
+pub fn brokkr_drivers::adapters::DshInvocation::of(impl core::convert::Into<std::path::PathBuf>) -> brokkr_drivers::adapters::DshInvocation
+pub struct brokkr_drivers::adapters::DshNode
+pub brokkr_drivers::adapters::DshNode::invocation: brokkr_drivers::adapters::DshInvocation
+pub brokkr_drivers::adapters::DshNode::path: std::path::PathBuf
+pub struct brokkr_drivers::adapters::DshPrepared
+impl brokkr_drivers::adapters::DshPrepared
+pub fn brokkr_drivers::adapters::DshPrepared::admit(brokkr_drivers::adapters::DshInvocation, brokkr_drivers::adapters::DshSeams) -> core::result::Result<brokkr_drivers::adapters::DshPrepared, brokkr_drivers::adapters::DshUnprepared>
+pub fn brokkr_drivers::adapters::DshPrepared::invocation(&self) -> &brokkr_drivers::adapters::DshInvocation
+pub fn brokkr_drivers::adapters::DshPrepared::seams(&self) -> &brokkr_drivers::adapters::DshSeams
+pub struct brokkr_drivers::adapters::DshRefusal(_)
+pub struct brokkr_drivers::adapters::DshSeams
+pub brokkr_drivers::adapters::DshSeams::executable: alloc::string::String
+pub brokkr_drivers::adapters::DshSeams::head: alloc::vec::Vec<u8>
+pub brokkr_drivers::adapters::DshSeams::home: std::path::PathBuf
+pub brokkr_drivers::adapters::DshSeams::node: core::option::Option<brokkr_drivers::adapters::DshNode>
+impl brokkr_drivers::adapters::DshSeams
+pub fn brokkr_drivers::adapters::DshSeams::resolve() -> core::result::Result<brokkr_drivers::adapters::DshSeams, brokkr_drivers::adapters::CompositeError>
+pub fn brokkr_drivers::adapters::DshSeams::selected() -> core::result::Result<brokkr_drivers::adapters::DshSelection, brokkr_drivers::adapters::DshUnselected>
+pub struct brokkr_drivers::adapters::DshSelection
+pub brokkr_drivers::adapters::DshSelection::admission: core::result::Result<brokkr_drivers::adapters::DshPrepared, brokkr_drivers::adapters::DshUnprepared>
+pub brokkr_drivers::adapters::DshSelection::executable: alloc::string::String
+pub struct brokkr_drivers::adapters::DshUnselected
+pub brokkr_drivers::adapters::DshUnselected::cause: brokkr_drivers::adapters::CompositeError
+pub brokkr_drivers::adapters::DshUnselected::declared: alloc::string::String
+pub const brokkr_drivers::adapters::DEFAULT_WORKSPACE_TOOL: &str
+pub const brokkr_drivers::adapters::EFFORT_NOT_APPLICABLE: &str
+pub const brokkr_drivers::adapters::EFFORT_NOT_REPORTED: &str
+pub const brokkr_drivers::adapters::MODEL_NOT_APPLICABLE: &str
+pub const brokkr_drivers::adapters::MODEL_NOT_REPORTED: &str
+pub fn brokkr_drivers::adapters::check_final(&str, alloc::vec::Vec<alloc::string::String>, &brokkr_protocol::native_controls::Controls, &brokkr_protocol::native_controls::Expected, brokkr_protocol::native_controls::Dialect<'_>, brokkr_protocol::native_controls::Serving<'_>) -> core::result::Result<brokkr_drivers::adapters::Checked, brokkr_protocol::native_controls::Refusal>
+pub fn brokkr_drivers::adapters::claude_command(&str, &[alloc::string::String], core::option::Option<&str>, &serde_json::value::Value) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, alloc::string::String>
+pub fn brokkr_drivers::adapters::codex_command(&str, &[alloc::string::String], &str, core::option::Option<&str>, &serde_json::value::Value) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, alloc::string::String>
+pub fn brokkr_drivers::adapters::dsh_cold_command(&str, &[alloc::string::String], &str, &str, &str, &serde_json::value::Value) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, alloc::string::String>
+pub fn brokkr_drivers::adapters::dsh_composite(&brokkr_drivers::adapters::DshSeams) -> core::result::Result<brokkr_drivers::adapters::DshComposite, brokkr_drivers::adapters::CompositeError>
+pub fn brokkr_drivers::adapters::dsh_composite_prepared(&brokkr_drivers::adapters::DshPrepared) -> core::result::Result<brokkr_drivers::adapters::DshComposite, brokkr_drivers::adapters::CompositeError>
+pub fn brokkr_drivers::adapters::dsh_served(core::option::Option<&brokkr_protocol::native_controls::SealedIsolation>, bool, core::option::Option<&str>, bool) -> core::result::Result<brokkr_drivers::adapters::DshServed, brokkr_drivers::adapters::DshRefusal>
+pub fn brokkr_drivers::adapters::holds_dotenv(&std::path::Path) -> bool
+pub fn brokkr_drivers::adapters::lanetally_command(&str, &[alloc::string::String], core::option::Option<&str>, &serde_json::value::Value) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, alloc::string::String>
+pub fn brokkr_drivers::adapters::render_prompt(&serde_json::value::Value, brokkr_protocol::adapter_data::kind::AdapterKind) -> core::result::Result<alloc::string::String, brokkr_drivers::adapters::StartRefusal>
+pub fn brokkr_drivers::adapters::resume_enabled(&serde_json::value::Value, &str) -> bool
+pub fn brokkr_drivers::adapters::serve(brokkr_protocol::adapter_data::kind::AdapterKind, alloc::vec::Vec<alloc::string::String>, fn() -> core::io::error::Result<()>) -> core::io::error::Result<()>
+pub mod brokkr_drivers::dsh_sandbox
+pub enum brokkr_drivers::dsh_sandbox::KeptStore<P>
+pub brokkr_drivers::dsh_sandbox::KeptStore::Reclaimed
+pub brokkr_drivers::dsh_sandbox::KeptStore::Reclaimed::path: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::KeptStore::Reclaimed::problem: P
+pub brokkr_drivers::dsh_sandbox::KeptStore::Reclaimed::reference: alloc::string::String
+pub brokkr_drivers::dsh_sandbox::KeptStore::Unreclaimed
+pub brokkr_drivers::dsh_sandbox::KeptStore::Unreclaimed::alternates: alloc::string::String
+pub brokkr_drivers::dsh_sandbox::KeptStore::Unreclaimed::cause: alloc::string::String
+pub brokkr_drivers::dsh_sandbox::KeptStore::Unreclaimed::path: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::KeptStore::Unreclaimed::problem: P
+pub brokkr_drivers::dsh_sandbox::KeptStore::Unreclaimed::reference: alloc::string::String
+impl core::convert::From<alloc::boxed::Box<brokkr_drivers::dsh_sandbox::KeptStore<brokkr_drivers::dsh_sandbox::StoreError>>> for alloc::string::String
+pub fn alloc::string::String::from(alloc::boxed::Box<brokkr_drivers::dsh_sandbox::KeptStore<brokkr_drivers::dsh_sandbox::StoreError>>) -> Self
+pub enum brokkr_drivers::dsh_sandbox::RowRefusal
+pub brokkr_drivers::dsh_sandbox::RowRefusal::Multiline(alloc::string::String)
+pub brokkr_drivers::dsh_sandbox::RowRefusal::Unusable(std::path::PathBuf)
+impl core::convert::From<brokkr_drivers::dsh_sandbox::RowRefusal> for alloc::string::String
+pub fn alloc::string::String::from(brokkr_drivers::dsh_sandbox::RowRefusal) -> Self
+pub enum brokkr_drivers::dsh_sandbox::RunnerFlag
+pub brokkr_drivers::dsh_sandbox::RunnerFlag::Bwrap
+pub brokkr_drivers::dsh_sandbox::RunnerFlag::CommonDir
+pub brokkr_drivers::dsh_sandbox::RunnerFlag::GitDir
+pub brokkr_drivers::dsh_sandbox::RunnerFlag::Store
+pub brokkr_drivers::dsh_sandbox::RunnerFlag::Trusted
+pub brokkr_drivers::dsh_sandbox::RunnerFlag::Workspace
+impl core::fmt::Display for brokkr_drivers::dsh_sandbox::RunnerFlag
+pub fn brokkr_drivers::dsh_sandbox::RunnerFlag::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub enum brokkr_drivers::dsh_sandbox::RunnerRefusal
+pub brokkr_drivers::dsh_sandbox::RunnerRefusal::GivenTwice(brokkr_drivers::dsh_sandbox::RunnerFlag)
+pub brokkr_drivers::dsh_sandbox::RunnerRefusal::Mounts(brokkr_protocol::hands::bwrap::MountOrder)
+pub brokkr_drivers::dsh_sandbox::RunnerRefusal::NeedsPath(brokkr_drivers::dsh_sandbox::RunnerFlag)
+pub brokkr_drivers::dsh_sandbox::RunnerRefusal::NoSeparator
+pub brokkr_drivers::dsh_sandbox::RunnerRefusal::NotAbsolute
+pub brokkr_drivers::dsh_sandbox::RunnerRefusal::NotAbsolute::flag: brokkr_drivers::dsh_sandbox::RunnerFlag
+pub brokkr_drivers::dsh_sandbox::RunnerRefusal::NotAbsolute::path: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::RunnerRefusal::NotRootedReadOnly
+pub brokkr_drivers::dsh_sandbox::RunnerRefusal::Required(brokkr_drivers::dsh_sandbox::RunnerFlag)
+pub brokkr_drivers::dsh_sandbox::RunnerRefusal::Scope(brokkr_drivers::dsh_sandbox::ScopeRefusal)
+pub brokkr_drivers::dsh_sandbox::RunnerRefusal::Staged(brokkr_drivers::dsh_sandbox::StagedRefusal)
+pub brokkr_drivers::dsh_sandbox::RunnerRefusal::Truncated(alloc::string::String)
+pub brokkr_drivers::dsh_sandbox::RunnerRefusal::UnreadOption(alloc::string::String)
+pub enum brokkr_drivers::dsh_sandbox::ScopeRefusal
+pub brokkr_drivers::dsh_sandbox::ScopeRefusal::NoBackPointer
+pub brokkr_drivers::dsh_sandbox::ScopeRefusal::NoBackPointer::git_dir: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::ScopeRefusal::NoBackPointer::workspace: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::ScopeRefusal::NotAdministrative
+pub brokkr_drivers::dsh_sandbox::ScopeRefusal::NotAdministrative::administrative: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::ScopeRefusal::NotAdministrative::git_dir: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::ScopeRefusal::OtherWorktree
+pub brokkr_drivers::dsh_sandbox::ScopeRefusal::OtherWorktree::git_dir: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::ScopeRefusal::OtherWorktree::recorded: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::ScopeRefusal::OtherWorktree::workspace: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::ScopeRefusal::SharedGitDir
+pub brokkr_drivers::dsh_sandbox::ScopeRefusal::SharedGitDir::git_dir: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::ScopeRefusal::Subdirectory
+pub brokkr_drivers::dsh_sandbox::ScopeRefusal::Subdirectory::root: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::ScopeRefusal::Subdirectory::workspace: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::ScopeRefusal::SymlinkedGit
+pub brokkr_drivers::dsh_sandbox::ScopeRefusal::SymlinkedGit::workspace_git: std::path::PathBuf
+pub enum brokkr_drivers::dsh_sandbox::StagedRefusal
+pub brokkr_drivers::dsh_sandbox::StagedRefusal::Empty
+pub brokkr_drivers::dsh_sandbox::StagedRefusal::Empty::path: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::StagedRefusal::NotAFile
+pub brokkr_drivers::dsh_sandbox::StagedRefusal::NotAFile::path: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::StagedRefusal::NotEmpty
+pub brokkr_drivers::dsh_sandbox::StagedRefusal::NotEmpty::bytes: u64
+pub brokkr_drivers::dsh_sandbox::StagedRefusal::NotEmpty::path: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::StagedRefusal::Unreadable
+pub brokkr_drivers::dsh_sandbox::StagedRefusal::Unreadable::cause: alloc::string::String
+pub brokkr_drivers::dsh_sandbox::StagedRefusal::Unreadable::path: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::StagedRefusal::Writable
+pub brokkr_drivers::dsh_sandbox::StagedRefusal::Writable::root: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::StagedRefusal::Writable::trusted: std::path::PathBuf
+pub enum brokkr_drivers::dsh_sandbox::StoreError
+pub brokkr_drivers::dsh_sandbox::StoreError::BranchTaken
+pub brokkr_drivers::dsh_sandbox::StoreError::BranchTaken::other: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::StoreError::BranchTaken::reference: alloc::string::String
+pub brokkr_drivers::dsh_sandbox::StoreError::BranchTaken::workspace: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::StoreError::CouldNotRun
+pub brokkr_drivers::dsh_sandbox::StoreError::CouldNotRun::args: alloc::vec::Vec<alloc::string::String>
+pub brokkr_drivers::dsh_sandbox::StoreError::CouldNotRun::cause: alloc::string::String
+pub brokkr_drivers::dsh_sandbox::StoreError::CouldNotRun::program: alloc::string::String
+pub brokkr_drivers::dsh_sandbox::StoreError::GitFailed
+pub brokkr_drivers::dsh_sandbox::StoreError::GitFailed::args: alloc::vec::Vec<alloc::string::String>
+pub brokkr_drivers::dsh_sandbox::StoreError::GitFailed::stderr: alloc::string::String
+pub brokkr_drivers::dsh_sandbox::StoreError::Moved
+pub brokkr_drivers::dsh_sandbox::StoreError::Moved::baseline: core::option::Option<alloc::string::String>
+pub brokkr_drivers::dsh_sandbox::StoreError::Moved::now: core::option::Option<alloc::string::String>
+pub brokkr_drivers::dsh_sandbox::StoreError::Moved::reference: alloc::string::String
+pub brokkr_drivers::dsh_sandbox::StoreError::NoBranch
+pub brokkr_drivers::dsh_sandbox::StoreError::NoBranch::workspace: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::StoreError::Reclaim(alloc::string::String)
+pub brokkr_drivers::dsh_sandbox::StoreError::RefBackend
+pub brokkr_drivers::dsh_sandbox::StoreError::RefBackend::backend: alloc::string::String
+pub brokkr_drivers::dsh_sandbox::StoreError::RefBackend::common_dir: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::StoreError::Staging(alloc::string::String)
+impl core::convert::From<brokkr_drivers::dsh_sandbox::StoreError> for alloc::string::String
+pub fn alloc::string::String::from(brokkr_drivers::dsh_sandbox::StoreError) -> Self
+pub struct brokkr_drivers::dsh_sandbox::GitScope
+pub brokkr_drivers::dsh_sandbox::GitScope::common_dir: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::GitScope::git_dir: std::path::PathBuf
+pub brokkr_drivers::dsh_sandbox::GitScope::workspace: std::path::PathBuf
+pub struct brokkr_drivers::dsh_sandbox::Promotion
+pub brokkr_drivers::dsh_sandbox::Promotion::from: core::option::Option<alloc::string::String>
+pub brokkr_drivers::dsh_sandbox::Promotion::reference: alloc::string::String
+pub brokkr_drivers::dsh_sandbox::Promotion::to: alloc::string::String
+impl brokkr_drivers::dsh_sandbox::Promotion
+pub fn brokkr_drivers::dsh_sandbox::Promotion::summary(&self) -> alloc::string::String
+pub struct brokkr_drivers::dsh_sandbox::SeatGitStore
+impl brokkr_drivers::dsh_sandbox::SeatGitStore
+pub fn brokkr_drivers::dsh_sandbox::SeatGitStore::baseline(&self) -> core::option::Option<&str>
+pub fn brokkr_drivers::dsh_sandbox::SeatGitStore::reference(&self) -> &str
+pub fn brokkr_drivers::dsh_sandbox::SeatGitStore::store_path(&self) -> &std::path::Path
+pub fn brokkr_drivers::dsh_sandbox::SeatGitStore::trusted_path(&self) -> &std::path::Path
+pub const brokkr_drivers::dsh_sandbox::RUNNER_FAILURE_SIGNATURE: &str
+pub const brokkr_drivers::dsh_sandbox::RUNNER_VERB: &str
+pub fn brokkr_drivers::dsh_sandbox::bwrap_usable(&std::path::Path) -> bool
+pub fn brokkr_drivers::dsh_sandbox::keep_store<P: core::fmt::Display>(brokkr_drivers::dsh_sandbox::SeatGitStore, P) -> brokkr_drivers::dsh_sandbox::KeptStore<P>
+pub fn brokkr_drivers::dsh_sandbox::promote_seat_commits(brokkr_drivers::dsh_sandbox::SeatGitStore, &brokkr_drivers::dsh_sandbox::GitScope) -> core::result::Result<core::option::Option<brokkr_drivers::dsh_sandbox::Promotion>, alloc::boxed::Box<brokkr_drivers::dsh_sandbox::KeptStore<brokkr_drivers::dsh_sandbox::StoreError>>>
+pub fn brokkr_drivers::dsh_sandbox::require_usable_bwrap(&std::path::Path) -> core::result::Result<(), brokkr_drivers::dsh_sandbox::RowRefusal>
+pub fn brokkr_drivers::dsh_sandbox::runner_argv(&[alloc::string::String]) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_drivers::dsh_sandbox::RunnerRefusal>
+pub fn brokkr_drivers::dsh_sandbox::sandbox_row(&str, &std::path::Path, &brokkr_drivers::dsh_sandbox::SeatGitStore, &brokkr_drivers::dsh_sandbox::GitScope) -> core::result::Result<alloc::string::String, brokkr_drivers::dsh_sandbox::RowRefusal>
+pub fn brokkr_drivers::dsh_sandbox::scope_refusal(&brokkr_drivers::dsh_sandbox::GitScope) -> core::option::Option<brokkr_drivers::dsh_sandbox::ScopeRefusal>
+pub fn brokkr_drivers::dsh_sandbox::stage_seat_store(&brokkr_drivers::dsh_sandbox::GitScope) -> core::result::Result<brokkr_drivers::dsh_sandbox::SeatGitStore, brokkr_drivers::dsh_sandbox::StoreError>
+pub mod brokkr_drivers::fake
+pub fn brokkr_drivers::fake::run_fake_driver(&std::path::Path, &std::path::Path, core::option::Option<&str>, core::option::Option<&str>) -> core::io::error::Result<()>
+pub mod brokkr_drivers::oneshot
+pub enum brokkr_drivers::oneshot::OneShot
+pub brokkr_drivers::oneshot::OneShot::Produced
+pub brokkr_drivers::oneshot::OneShot::Produced::checkpoints: alloc::vec::Vec<serde_json::value::Value>
+pub brokkr_drivers::oneshot::OneShot::Produced::result: serde_json::value::Value
+pub brokkr_drivers::oneshot::OneShot::Refused
+pub brokkr_drivers::oneshot::OneShot::Refused::reason: alloc::string::String
+pub fn brokkr_drivers::oneshot::run_once(&[alloc::string::String], &str, core::time::Duration, impl core::ops::function::FnOnce(&std::path::Path) -> serde_json::value::Value) -> brokkr_drivers::oneshot::OneShot
+pub mod brokkr_drivers::overrides
+pub enum brokkr_drivers::overrides::Override
+pub brokkr_drivers::overrides::Override::AgyBin
+pub brokkr_drivers::overrides::Override::BrowserBin
+pub brokkr_drivers::overrides::Override::ClaudeBin
+pub brokkr_drivers::overrides::Override::CodexBin
+pub brokkr_drivers::overrides::Override::DshBin
+pub brokkr_drivers::overrides::Override::DshRunner
+pub brokkr_drivers::overrides::Override::ExecName
+pub brokkr_drivers::overrides::Override::LanetallyBin
+pub brokkr_drivers::overrides::Override::QoderBin
+pub enum brokkr_drivers::overrides::OverrideError
+pub brokkr_drivers::overrides::OverrideError::NotUnicode
+pub brokkr_drivers::overrides::OverrideError::NotUnicode::variable: &'static str
+pub brokkr_drivers::overrides::OverrideError::Retired
+pub brokkr_drivers::overrides::OverrideError::Retired::current: &'static str
+pub brokkr_drivers::overrides::OverrideError::Retired::retired: alloc::string::String
+pub fn brokkr_drivers::overrides::read(brokkr_drivers::overrides::Override) -> core::result::Result<alloc::string::String, brokkr_drivers::overrides::OverrideError>
+pub mod brokkr_drivers::probe
+pub enum brokkr_drivers::probe::DeclaredOff
+pub brokkr_drivers::probe::DeclaredOff::Switched
+pub brokkr_drivers::probe::DeclaredOff::Unmeasured
+pub brokkr_drivers::probe::DeclaredOff::Unsupported
+pub enum brokkr_drivers::probe::Native
+pub brokkr_drivers::probe::Native::Known
+pub brokkr_drivers::probe::Native::Known::off: brokkr_drivers::probe::OffControl
+pub brokkr_drivers::probe::Native::Known::powers: alloc::vec::Vec<brokkr_drivers::probe::NativePower>
+pub brokkr_drivers::probe::Native::Unmeasured(alloc::string::String)
+pub enum brokkr_drivers::probe::OffControl
+pub brokkr_drivers::probe::OffControl::Argv(alloc::vec::Vec<alloc::string::String>)
+pub brokkr_drivers::probe::OffControl::Refused(alloc::string::String)
+pub enum brokkr_drivers::probe::ProbeError
+pub brokkr_drivers::probe::ProbeError::Credential(alloc::string::String)
+pub brokkr_drivers::probe::ProbeError::Io
+pub brokkr_drivers::probe::ProbeError::Io::source: core::io::error::Error
+pub brokkr_drivers::probe::ProbeError::Io::what: alloc::string::String
+pub brokkr_drivers::probe::ProbeError::NotAHarness
+pub brokkr_drivers::probe::ProbeError::NotAHarness::adapter: alloc::string::String
+pub brokkr_drivers::probe::ProbeError::Report
+pub brokkr_drivers::probe::ProbeError::Report::problem: alloc::string::String
+pub brokkr_drivers::probe::ProbeError::Unended(brokkr_protocol::process::tree::Unsettled)
+pub struct brokkr_drivers::probe::CredentialFile
+impl brokkr_drivers::probe::CredentialFile
+pub fn brokkr_drivers::probe::CredentialFile::bind(&std::path::Path, &str) -> core::result::Result<brokkr_drivers::probe::CredentialFile, brokkr_drivers::probe::ProbeError>
+pub fn brokkr_drivers::probe::CredentialFile::name(&self) -> alloc::string::String
+pub struct brokkr_drivers::probe::Declared
+pub brokkr_drivers::probe::Declared::adapter: alloc::string::String
+pub brokkr_drivers::probe::Declared::effort_flag: core::option::Option<alloc::string::String>
+pub brokkr_drivers::probe::Declared::efforts: alloc::vec::Vec<alloc::string::String>
+pub brokkr_drivers::probe::Declared::hands: core::option::Option<alloc::vec::Vec<alloc::string::String>>
+pub brokkr_drivers::probe::Declared::hands_gap: core::option::Option<alloc::string::String>
+pub brokkr_drivers::probe::Declared::model_flag: core::option::Option<alloc::string::String>
+pub brokkr_drivers::probe::Declared::native: brokkr_drivers::probe::Native
+pub brokkr_drivers::probe::Declared::passthrough: alloc::vec::Vec<alloc::string::String>
+pub brokkr_drivers::probe::Declared::resume_versions: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+pub struct brokkr_drivers::probe::NativePower
+pub brokkr_drivers::probe::NativePower::capability: alloc::string::String
+pub brokkr_drivers::probe::NativePower::key: alloc::string::String
+pub brokkr_drivers::probe::NativePower::off: brokkr_drivers::probe::DeclaredOff
+pub brokkr_drivers::probe::NativePower::tools: alloc::vec::Vec<alloc::string::String>
+pub struct brokkr_drivers::probe::ProbeInput<'a>
+pub brokkr_drivers::probe::ProbeInput::bindings: &'a [brokkr_protocol::secret::BoundSecret]
+pub brokkr_drivers::probe::ProbeInput::brokkr: &'a std::path::Path
+pub brokkr_drivers::probe::ProbeInput::cli: &'a str
+pub brokkr_drivers::probe::ProbeInput::credential_files: &'a [brokkr_drivers::probe::CredentialFile]
+pub brokkr_drivers::probe::ProbeInput::date: &'a str
+pub brokkr_drivers::probe::ProbeInput::deadline: core::time::Duration
+pub brokkr_drivers::probe::ProbeInput::declared: &'a brokkr_drivers::probe::Declared
+pub brokkr_drivers::probe::ProbeInput::kind: brokkr_protocol::adapter_data::kind::AdapterKind
+pub struct brokkr_drivers::probe::Report
+impl brokkr_drivers::probe::Report
+pub fn brokkr_drivers::probe::Report::drift_lines(&self) -> alloc::vec::Vec<alloc::string::String>
+pub fn brokkr_drivers::probe::Report::parse(&str) -> core::result::Result<brokkr_drivers::probe::Report, brokkr_drivers::probe::ProbeError>
+pub fn brokkr_drivers::probe::Report::with_drift_from(self, &brokkr_drivers::probe::Report) -> brokkr_drivers::probe::Report
+pub fn brokkr_drivers::probe::run(&brokkr_drivers::probe::ProbeInput<'_>) -> core::result::Result<brokkr_drivers::probe::Report, brokkr_drivers::probe::ProbeError>
