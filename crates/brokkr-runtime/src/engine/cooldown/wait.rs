@@ -169,7 +169,7 @@ impl Engine {
         match self.probe_each(events, state, effect_id, seat, waits)? {
             ProbeRound::Stopped => Ok(ProbedRound::Stopped),
             ProbeRound::Parked(reason) => Ok(ProbedRound::Parked(reason)),
-            ProbeRound::Held => Ok(ProbedRound::Again),
+            ProbeRound::Held(still_held) => Ok(held_probe_outcome(still_held)),
             ProbeRound::Extended(extension) => {
                 // The probe ran after the wait's last sample and before the
                 // new row began. Charge that gap before moving the counted end.
@@ -284,7 +284,8 @@ impl Engine {
                 known: &snap.lifted,
                 seen_lifts: snap.seen_lifts,
             };
-            if self.wait_in_slices(&mut watch, end)? == Slept::Stopped {
+            let wake = snap.ends.wake_at(end, snap.now);
+            if self.wait_in_slices(&mut watch, wake)? == Slept::Stopped {
                 return Ok(WaitRound::Stopped);
             }
             // Re-read the aggregate and active grants after sleeping: a new
@@ -295,7 +296,7 @@ impl Engine {
                 Ok(snap) => snap,
                 Err(park) => return Ok(WaitRound::Parked(*park)),
             };
-            if snap.ends.clear_at(snap.now) {
+            if snap.ends.any_ready_at(snap.now) {
                 break;
             }
         }
@@ -351,34 +352,45 @@ impl Engine {
         waits: &[ProviderWait],
     ) -> Result<ProbeRound, EngineError> {
         let mut answers = Vec::new();
+        let mut pending = false;
         for wait in waits {
             if self.moved_from_the_effect()? {
                 return Ok(ProbeRound::Stopped);
             }
-            let lifted = match self.probe_gate(events, effect_id, waits, &answers) {
-                ProbeGate::Clear(lifted) => lifted,
-                ProbeGate::Held => return Ok(ProbeRound::Held),
-                ProbeGate::Parked(park) => return Ok(ProbeRound::Parked(park)),
-            };
-            let grant = lifted.for_wait(wait);
-            // An answer or a park settles the probe's lease here; a renewed
-            // refusal keeps it standing until its round is committed
-            // ([`Engine::hold_extension`], fix round 0106b1r3). The probe's
-            // own hold on its route has already ended where its tree was
-            // proven ended with no refusal, an answer's included, and stands
-            // otherwise (fix round 0106b1r10, H1).
-            match self.probe_wait(events, state, effect_id, seat, wait, grant)? {
-                Probe::Answered(answer) => answers.push(self.settle_probe(answer)?),
-                Probe::Extended(round) => return Ok(ProbeRound::Extended(round)),
-                Probe::Parked(reason) => return Ok(ProbeRound::Parked(self.settle_probe(reason)?)),
-                // Another hold or a cool-down took the route between this
-                // read and the probe's own hold: no probe ran, its unused
-                // lease is settled, and the round waits again (fix round
-                // 0106b1r13, H2).
-                Probe::Held => return self.settle_probe(ProbeRound::Held),
+            match self.probe_one_site(events, state, (effect_id, seat, wait), (waits, &answers))? {
+                SiteProbe::Answered(answer) => answers.push(answer),
+                SiteProbe::Deferred => pending = true,
+                SiteProbe::Done(outcome) => return Ok(outcome),
             }
         }
+        if pending {
+            let still_held = self.has_remaining_held(events, effect_id, waits);
+            return Ok(ProbeRound::Held(still_held));
+        }
         Ok(ProbeRound::Answered(answers))
+    }
+
+    fn probe_one_site(
+        &mut self,
+        events: &[EventEnvelope],
+        state: &RunState,
+        (effect_id, seat, wait): (&str, &str, &ProviderWait),
+        (waits, answers): (&[ProviderWait], &[ProbeAnswer]),
+    ) -> Result<SiteProbe, EngineError> {
+        let lifted = match self.probe_gate(events, effect_id, waits, answers, wait) {
+            ProbeGate::Clear(lifted) => lifted,
+            ProbeGate::Held => return Ok(SiteProbe::Deferred),
+            ProbeGate::Parked(park) => return Ok(SiteProbe::Done(ProbeRound::Parked(park))),
+        };
+        let grant = lifted.for_wait(wait);
+        match self.probe_wait(events, state, effect_id, seat, wait, grant)? {
+            Probe::Answered(answer) => Ok(SiteProbe::Answered(self.settle_probe(answer)?)),
+            Probe::Extended(round) => Ok(SiteProbe::Done(ProbeRound::Extended(round))),
+            Probe::Parked(reason) => Ok(SiteProbe::Done(ProbeRound::Parked(
+                self.settle_probe(reason)?,
+            ))),
+            Probe::Held => Ok(SiteProbe::Done(self.settle_probe(ProbeRound::Held(false))?)),
+        }
     }
 
     /// The maximum judged over the episode through `end`, the seconds waited
@@ -745,9 +757,9 @@ enum ProbeRound {
     Answered(Vec<ProbeAnswer>),
     /// A rate-limited refusal's next round, before its row is written.
     Extended(NextRound),
-    /// The aggregate still stands on a cooled site: the round waits again
-    /// before any probe (finding 3).
-    Held,
+    /// At least one site still waits (`false` waits again; `true` ends the
+    /// drive quietly on an unlifted held site after a partial lift probed).
+    Held(bool),
     Stopped,
     Parked(Park),
 }
@@ -768,5 +780,19 @@ fn record_answer(answers: &mut Vec<ProbeAnswer>, answer: ProbeAnswer) {
     match answers.iter_mut().find(|seen| seen.site == answer.site) {
         Some(slot) => *slot = answer,
         None => answers.push(answer),
+    }
+}
+
+enum SiteProbe {
+    Answered(ProbeAnswer),
+    Deferred,
+    Done(ProbeRound),
+}
+
+fn held_probe_outcome(still_held: bool) -> ProbedRound {
+    if still_held {
+        ProbedRound::HeldRound
+    } else {
+        ProbedRound::Again
     }
 }

@@ -1,7 +1,7 @@
 //! Additional routes discovered by the retry fence have their own wait
 //! bounds. They contribute no rows or probes to the effect's episode.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use brokkr_core::park::{Park, ParkCause, ProviderLimitRefusal};
 use brokkr_core::{ProbeAnswer, ProviderWait};
@@ -19,11 +19,62 @@ type Route<'a> = (&'a str, &'a str);
 pub(in crate::engine::cooldown) struct WaitEnds {
     pub(super) recorded: OffsetDateTime,
     fenced: Vec<((String, String), RouteEnd)>,
+    lifted_ready: BTreeSet<Option<String>>,
+    lifted_held: bool,
 }
 
 impl WaitEnds {
-    pub(in crate::engine::cooldown) fn clear_at(&self, now: OffsetDateTime) -> bool {
-        self.recorded <= now && self.fenced.is_empty()
+    /// Whether `site` is clear to probe at `now`: fenced routes are empty, and
+    /// either the full wait passed or `site` itself has an active lift with no
+    /// standing probe hold on its route (fix round 0106c3ar1, L2).
+    pub(in crate::engine::cooldown) fn site_clear_at(
+        &self,
+        site: &Option<String>,
+        now: OffsetDateTime,
+    ) -> bool {
+        self.fenced.is_empty() && (self.recorded <= now || self.lifted_ready.contains(site))
+    }
+
+    /// Whether the wait loop can stop sleeping and probe at least one site at
+    /// `now`: either every site passed or at least one lifted site is ready.
+    pub(in crate::engine::cooldown) fn any_ready_at(&self, now: OffsetDateTime) -> bool {
+        self.fenced.is_empty() && (self.recorded <= now || !self.lifted_ready.is_empty())
+    }
+
+    /// The target instant to sleep to: `now` if a site is already ready to
+    /// probe, at most one slice if a lifted site is waiting on a standing
+    /// probe hold, or `end` otherwise.
+    pub(in crate::engine::cooldown) fn wake_at(
+        &self,
+        end: OffsetDateTime,
+        now: OffsetDateTime,
+    ) -> OffsetDateTime {
+        if self.any_ready_at(now) {
+            return now;
+        }
+        if self.lifted_held {
+            return end.min(now.saturating_add(slice()));
+        }
+        end
+    }
+
+    fn mark_lifted(
+        &mut self,
+        waits: &[ProviderWait],
+        lifted: &ActiveLifts,
+        answered: &[ProbeAnswer],
+        held_routes: &BTreeSet<Route<'_>>,
+    ) {
+        for wait in waits {
+            if answered.iter().any(|ans| ans.site == wait.site) || !lifted.contains(wait) {
+                continue;
+            }
+            if held_routes.contains(&(wait.provider.as_str(), wait.route.as_str())) {
+                self.lifted_held = true;
+            } else {
+                self.lifted_ready.insert(wait.site.clone());
+            }
+        }
     }
 }
 
@@ -137,11 +188,17 @@ impl Engine {
         let mut ends = WaitEnds {
             recorded,
             fenced: Vec::new(),
+            lifted_ready: BTreeSet::new(),
+            lifted_held: false,
         };
+        let mut held_routes = BTreeSet::new();
         for (key @ (provider, route), aggregate) in aggregates {
+            if matches!(aggregate, CooldownAggregate::Held { .. }) {
+                held_routes.insert(key);
+            }
             let mut matching = waits
                 .iter()
-                .filter(|wait| wait.provider == provider && wait.route == route)
+                .filter(|wait| (wait.provider.as_str(), wait.route.as_str()) == key)
                 .peekable();
             if matching.peek().is_some() {
                 let route_lifted = matching.all(|wait| lifted.contains(wait));
@@ -154,6 +211,7 @@ impl Engine {
                     .push(((provider.to_string(), route.to_string()), end));
             }
         }
+        ends.mark_lifted(waits, lifted, answered, &held_routes);
         Ok(ends)
     }
 

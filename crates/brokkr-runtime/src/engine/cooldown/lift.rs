@@ -55,7 +55,7 @@ impl ActiveLifts {
     pub(super) fn covers_route(&self, provider: &str, route: &str) -> bool {
         self.by_site
             .values()
-            .any(|grant| grant.provider == provider && grant.route == route)
+            .any(|grant| (grant.provider.as_str(), grant.route.as_str()) == (provider, route))
     }
 }
 
@@ -191,21 +191,39 @@ impl Engine {
         }
     }
 
-    /// Whether a held wait whose latest held end is `end` should proceed into
-    /// the wait loop rather than refusing `HeldWait`: true when an unconsumed
-    /// grant names that held route's current round, or when the lift read
-    /// refuses so the wait loop parks by name instead of masking the refusal.
+    /// Whether a held wait with active `held_ends` should proceed into the
+    /// wait loop rather than refusing `HeldWait`: true when an unconsumed
+    /// grant names any held site's current round on its route (fix round
+    /// 0106c3ar1, L2), or when the lift read refuses so the wait loop parks by
+    /// name instead of masking the refusal.
     pub(super) fn held_wait_lifted(
         &self,
         events: &[EventEnvelope],
         effect_id: &str,
         waits: &[ProviderWait],
-        end: &HeldEnd,
+        held_ends: &[HeldEnd],
     ) -> bool {
         match self.active_lifts(events, effect_id, waits) {
-            Ok(lifted) => lifted.covers_route(&end.provider, &end.route),
+            Ok(lifted) => held_ends
+                .iter()
+                .any(|end| lifted.covers_route(&end.provider, &end.route)),
             Err(_) => true,
         }
+    }
+
+    /// Whether an unlifted held site still stands after a partial lift probed
+    /// its own site: true when at least one active held end remains past `now`,
+    /// so the drive ends quietly instead of sleeping an unlifted held wait
+    /// in-process.
+    pub(super) fn has_remaining_held(
+        &self,
+        events: &[EventEnvelope],
+        effect_id: &str,
+        waits: &[ProviderWait],
+    ) -> bool {
+        !self
+            .active_held_ends(events, effect_id, waits, self.now())
+            .is_empty()
     }
 
     /// Read the current time, lift watermark, active grants and wait ends for
@@ -240,18 +258,22 @@ impl Engine {
         })
     }
 
-    /// Pre-probe gate: read active lifts and check whether every cooled and
-    /// fenced route is clear to probe now (skipping lifted sites' own `until`
-    /// and ordinary rows, and already-answered sites' own `until`).
+    /// Pre-probe gate for `wait`: read active lifts and check whether `wait`
+    /// is clear to probe now (a lifted site skips its own `until` and ordinary
+    /// rows on its route while still waiting on a standing probe hold or a
+    /// fenced route; an unlifted site keeps its own `until`).
     pub(super) fn probe_gate(
         &self,
         events: &[EventEnvelope],
         effect_id: &str,
         waits: &[ProviderWait],
         answered: &[ProbeAnswer],
+        wait: &ProviderWait,
     ) -> ProbeGate {
         match self.wait_snapshot_for(events, effect_id, waits, answered) {
-            Ok(snap) if snap.ends.clear_at(snap.now) => ProbeGate::Clear(snap.lifted),
+            Ok(snap) if snap.ends.site_clear_at(&wait.site, snap.now) => {
+                ProbeGate::Clear(snap.lifted)
+            }
             Ok(_) => ProbeGate::Held,
             Err(park) => ProbeGate::Parked(*park),
         }

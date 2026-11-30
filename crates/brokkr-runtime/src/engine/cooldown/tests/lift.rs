@@ -50,13 +50,11 @@ fn maybe_rooted(dir: &Path, rooted: bool) -> Option<(PathBuf, Coordinated)> {
 
 /// Plant one lift grant for `(run_id, effect_id, "", rounds)` on
 /// `claude/first` and return its [`LiftId`].
-fn plant_grant(
+fn plant_grant_for(
     journal: &Path,
-    run_id: &str,
-    effect_id: &str,
-    rounds: u64,
-    token: &str,
-    until_at: OffsetDateTime,
+    (run_id, effect_id, site): (&str, &str, &str),
+    (provider, route): (&str, &str),
+    (rounds, token, until_at): (u64, &str, OffsetDateTime),
 ) -> LiftId {
     let mut store = Store::open(journal).unwrap();
     let cmd = format!("cmd-{token}");
@@ -66,11 +64,11 @@ fn plant_grant(
                 command_id: &cmd,
                 run_id,
                 effect_id,
-                site: "",
+                site,
                 rounds,
                 probe: token,
-                provider: "claude",
-                route: "first",
+                provider,
+                route,
                 until_at,
                 operator: "operator",
                 reason: "lift early",
@@ -79,6 +77,22 @@ fn plant_grant(
         )
         .unwrap();
     ids[0]
+}
+
+fn plant_grant(
+    journal: &Path,
+    run_id: &str,
+    effect_id: &str,
+    rounds: u64,
+    token: &str,
+    until_at: OffsetDateTime,
+) -> LiftId {
+    plant_grant_for(
+        journal,
+        (run_id, effect_id, ""),
+        ("claude", "first"),
+        (rounds, token, until_at),
+    )
 }
 
 /// Start a held-wait run on `claude/first` whose first drive ends `Running` at
@@ -1337,7 +1351,7 @@ fn an_unreadable_lift_row_parks_ordinary_and_held_waits_by_name() {
         held: None,
     };
     assert!(matches!(
-        eng3.probe_gate(&[bad_ev], &eff3, &[wait3], &[]),
+        eng3.probe_gate(&[bad_ev], &eff3, std::slice::from_ref(&wait3), &[], &wait3),
         super::super::lift::ProbeGate::Parked(park)
             if park.reason().contains("an earlier wait does not read")
     ));
@@ -1417,4 +1431,185 @@ fn a_failing_lift_watermark_forces_the_judged_read() {
         let id = plant_grant(journal, &engine.run_id, effect_id, 1, "tok-wm", until);
         super::super::lift::LiftWater::Known(id.0)
     });
+}
+
+/// Two-route panel helper (`a` on `claude/first`, `b` on `codex/second`) for
+/// partial-lift tests.
+fn two_site_lift_engine(
+    dir: &Path,
+    (a_wait, b_wait): (u64, u64),
+    (a_max, b_max): (u64, u64),
+) -> (Engine, Arc<Mutex<OffsetDateTime>>, crate::bundle::Bundle) {
+    let verdicts = ["refuse", "succeed"];
+    let a = driver(
+        dir,
+        "a",
+        &verdicts,
+        Probed::Answer,
+        Some(a_wait),
+        "claude",
+        "first",
+    );
+    let b = driver(
+        dir,
+        "b",
+        &verdicts,
+        Probed::Answer,
+        Some(b_wait),
+        "codex",
+        "second",
+    );
+    let host_file = super::panel::route_host(dir, (1, a_max), (1, b_max));
+    let engine =
+        super::panel::panel_engine(dir, super::panel::two_candidate_panel(a, b), 2, host_file);
+    let compiled = engine.bundle.clone();
+    let (engine, now) = with_clock(engine);
+    (engine, now, compiled)
+}
+
+/// Fix round 0106c3ar1, L2: in a two-site wait, a grant for one site probes
+/// that site on the next slice while the unlifted sibling waits for its own
+/// `until`.
+#[test]
+fn a_partial_lift_on_a_two_site_wait_probes_only_the_lifted_site_early() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, now, _compiled) = two_site_lift_engine(dir.path(), (60, 60), (200, 200));
+    let journal = engine.store.path().to_path_buf();
+    let run_id = engine.run_id.clone();
+
+    let grant_id: Arc<Mutex<Option<LiftId>>> = Arc::new(Mutex::new(None));
+    let slices = Arc::new(AtomicUsize::new(0));
+    let (g_slot, slices_seen, read_now, check_dir) = (
+        Arc::clone(&grant_id),
+        Arc::clone(&slices),
+        Arc::clone(&now),
+        dir.path().to_path_buf(),
+    );
+    let mut advance = slicing(&now);
+    let db = journal.clone();
+    engine.cooldown.clock = Clock {
+        now: Box::new(move || *read_now.lock().unwrap()),
+        sleep: Box::new(move |slice| {
+            advance(slice);
+            let n = slices_seen.fetch_add(1, Ordering::SeqCst) + 1;
+            if n == 1 {
+                let events = Store::open(&db).unwrap().load(&run_id).unwrap();
+                let ev = events
+                    .iter()
+                    .find(|e| e.event_type == EventType::EffectFailed)
+                    .unwrap();
+                let eff = ev.payload["effect_id"].as_str().unwrap();
+                let until = OffsetDateTime::parse(
+                    ev.payload["waits"][0]["until"].as_str().unwrap(),
+                    &Rfc3339,
+                )
+                .unwrap();
+                let id = plant_grant_for(
+                    &db,
+                    (&run_id, eff, "a"),
+                    ("claude", "first"),
+                    (1, "tok-partial-a", until),
+                );
+                *g_slot.lock().unwrap() = Some(id);
+            } else if n == 2 {
+                assert_eq!(logs(&check_dir, "a"), ["attempt:refuse", "probe"]);
+                assert_eq!(logs(&check_dir, "b"), ["attempt:refuse"]);
+            } else {
+                assert_eq!(logs(&check_dir, "b"), ["attempt:refuse"]);
+            }
+        }),
+    };
+
+    engine.drive().unwrap();
+    let gid = grant_id.lock().unwrap().expect("grant planted on slice 1");
+    assert!(
+        slices.load(Ordering::SeqCst) >= 50,
+        "site b must wait to its until"
+    );
+    assert_eq!(
+        logs(dir.path(), "b"),
+        ["attempt:refuse", "probe", "attempt:succeed"]
+    );
+    let starts = start_rows(&journal);
+    let lifted_a: Vec<_> = starts.iter().filter(|s| s.lift == Some(gid.0)).collect();
+    assert_eq!(lifted_a.len(), 1, "starts: {starts:?}");
+    assert_eq!(lifted_a[0].probe, "tok-partial-a");
+    assert!(answer_starts(&journal).contains(&lifted_a[0].seq));
+}
+
+/// Fix round 0106c3ar1, L2: in a two-site held wait where site `a` ends last
+/// (`+120s`) and site `b` ends sooner (`+60s`), a grant for `b` lets resume
+/// take the wait, probes `b` early without probing `a`, clears `b`'s route,
+/// and ends the drive running without sleeping `a`'s held wait.
+#[test]
+fn a_held_wait_with_a_grant_for_its_second_site_takes_the_wait() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, now, compiled) = two_site_lift_engine(dir.path(), (120, 60), (2, 2));
+    engine.drive().unwrap();
+    assert_eq!(standing(&engine), (Status::Running, 0));
+    let journal = engine.store.path().to_path_buf();
+    let run_id = engine.run_id.clone();
+    let effect_id = effect_of(&engine);
+    let t0 = *now.lock().unwrap();
+    let entries = super::panel::wait_entries(&failed(&engine)[0]);
+    let b_until = OffsetDateTime::parse(
+        entries.iter().find(|w| w["site"] == "b").unwrap()["until"]
+            .as_str()
+            .unwrap(),
+        &Rfc3339,
+    )
+    .unwrap();
+    drop(engine);
+
+    let gid = plant_grant_for(
+        &journal,
+        (&run_id, &effect_id, "b"),
+        ("codex", "second"),
+        (1, "tok-second-b", b_until),
+    );
+    let mut resumed = resume_engine(dir.path(), compiled.clone(), &run_id);
+    resumed.cooldown.host = Some(super::panel::route_host(dir.path(), (1, 2), (1, 2)));
+    let (mut resumed, rnow) = with_clock(resumed);
+    *rnow.lock().unwrap() = t0;
+    resumed.drive().unwrap();
+
+    assert_eq!(standing(&resumed), (Status::Running, 0));
+    assert_eq!(
+        *rnow.lock().unwrap(),
+        t0,
+        "must not sleep site a's held wait"
+    );
+    assert_eq!(logs(dir.path(), "b"), ["attempt:refuse", "probe"]);
+    assert_eq!(logs(dir.path(), "a"), ["attempt:refuse"]);
+    let starts = start_rows(&journal);
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].lift, Some(gid.0));
+    assert_eq!(starts[0].probe, "tok-second-b");
+    assert_eq!(answer_starts(&journal), [starts[0].seq]);
+    assert_eq!(
+        resumed
+            .store
+            .cooldown("codex", "second", t0 + Duration::seconds(10))
+            .unwrap(),
+        None
+    );
+    assert!(resumed
+        .store
+        .cooldown("claude", "first", t0 + Duration::seconds(10))
+        .unwrap()
+        .is_some());
+    drop(resumed);
+
+    // A second resume now that b's grant is consumed refuses HeldWait on a.
+    let mut again = resume_engine(dir.path(), compiled, &run_id);
+    again.cooldown.host = Some(super::panel::route_host(dir.path(), (1, 2), (1, 2)));
+    let (mut again, anow) = with_clock(again);
+    *anow.lock().unwrap() = t0 + Duration::seconds(1);
+    let err = again.drive().unwrap_err();
+    assert!(
+        matches!(err, EngineError::HeldWait(ref hw) if hw.provider == "claude" && hw.route == "first"),
+        "expected HeldWait on claude/first, got {err:?}"
+    );
 }

@@ -177,12 +177,15 @@ impl Engine {
     /// recorded can never make this turn sleep. An episode that does not
     /// read names no held round here, and the wait that follows reads it
     /// again and parks by name, so nothing sleeps or retries on it.
-    pub(in crate::engine) fn held_turn(
-        &mut self,
+    /// Active held ends (`until > now`) across the recorded waits and the
+    /// effect's episode probe rounds.
+    pub(super) fn active_held_ends(
+        &self,
         events: &[EventEnvelope],
         effect_id: &str,
         waits: &[ProviderWait],
-    ) -> Result<bool, EngineError> {
+        now: OffsetDateTime,
+    ) -> Vec<HeldEnd> {
         let recorded = waits.iter().filter_map(|wait| {
             wait.held.map(|held| HeldEnd {
                 until: wait.until,
@@ -194,17 +197,27 @@ impl Engine {
         let rounds = episode_by_site(&self.store, &self.run_id, events, effect_id)
             .ok()
             .and_then(|episode| episode.held);
-        let Some(end) = recorded.chain(rounds).max_by_key(|end| end.until) else {
+        recorded
+            .chain(rounds)
+            .filter(|end| end.until > now)
+            .collect()
+    }
+
+    pub(in crate::engine) fn held_turn(
+        &mut self,
+        events: &[EventEnvelope],
+        effect_id: &str,
+        waits: &[ProviderWait],
+    ) -> Result<bool, EngineError> {
+        let held_ends = self.active_held_ends(events, effect_id, waits, self.now());
+        let Some(end) = held_ends.iter().max_by_key(|end| end.until).cloned() else {
             return Ok(false);
         };
-        if end.until <= self.now() {
-            return Ok(false);
-        }
         if std::mem::take(&mut self.cooldown.held) == HeldDrive::Written {
             self.cooldown.held = HeldDrive::Ended;
             return Ok(true);
         }
-        if self.held_wait_lifted(events, effect_id, waits, &end) {
+        if self.held_wait_lifted(events, effect_id, waits, &held_ends) {
             return Ok(false);
         }
         Err(EngineError::HeldWait(Box::new(HeldWait {
