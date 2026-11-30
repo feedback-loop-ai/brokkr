@@ -198,7 +198,7 @@ fn umask_child(mask: &str) {
 #[ignore = "played only when a test re-executes this binary"]
 fn umask_role() {
     let role = std::env::var(UMASK_ROLE).ok();
-    let umask = role.and_then(|octal| u32::from_str_radix(&octal, 8).ok());
+    let umask = role.and_then(|octal| rustix::fs::RawMode::from_str_radix(&octal, 8).ok());
     let (Some(umask), Some((_dir, home))) = (umask, home()) else {
         return;
     };

@@ -269,7 +269,7 @@ fn umask_role() {
     let Some(umask) = std::env::var_os(UMASK_ROLE) else {
         return;
     };
-    let umask = u32::from_str_radix(umask.to_str().unwrap(), 8).unwrap();
+    let umask = rustix::fs::RawMode::from_str_radix(umask.to_str().unwrap(), 8).unwrap();
     let (dir, mut engine) = engine(single_body(vec!["driver".into()]));
     engine.network_prefix = Some(false);
     let scratch = root(&engine);

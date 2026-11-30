@@ -1295,8 +1295,7 @@ fn a_temporary_directory_whose_place_cannot_be_proved_refuses() {
 
 /// The device and inode `fd` holds.
 fn object(fd: impl std::os::fd::AsFd) -> (u64, u64) {
-    let stat = rustix::fs::fstat(fd).unwrap();
-    (stat.st_dev, stat.st_ino)
+    crate::tree::identity_of(&rustix::fs::fstat(fd).unwrap())
 }
 
 /// The device and inode at `path`, not following a link there.
