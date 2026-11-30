@@ -687,11 +687,16 @@ fn routes_follow_the_flags_then_the_environment_and_never_create_a_store() {
         named(None, None, Some(realms)).unwrap(),
         Route::Journal(None)
     ));
-    host.env.set(
-        "BROKKR_STORE_URL",
-        ws.join("missing").display().to_string().as_str(),
+    // The `..` step is normalized away in the directory the refusal names.
+    let absent = format!("fs:{}", ws.join("store/../missing").display());
+    host.env.set("BROKKR_STORE_URL", &absent);
+    let err = named(None, None, None).err().unwrap();
+    let refused = err.downcast_ref::<PortReadError>();
+    assert!(
+        matches!(refused, Some(PortReadError::StoreDirMissing(dir)) if *dir == ws.join("missing")),
+        "{err:#}"
     );
-    assert!(named(None, None, None).is_err());
+    assert!(!ws.join("missing").exists());
 }
 
 #[test]

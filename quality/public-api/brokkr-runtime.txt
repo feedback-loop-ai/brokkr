@@ -20,6 +20,11 @@ pub brokkr_runtime::admission::AdmissionError::NothingLatched(brokkr_store::queu
 pub brokkr_runtime::admission::AdmissionError::OtherJournal(std::path::PathBuf)
 pub brokkr_runtime::admission::AdmissionError::Store(brokkr_store::error::StoreError)
 pub brokkr_runtime::admission::AdmissionError::Unmeasured(brokkr_store::queue::EntryId)
+pub enum brokkr_runtime::admission::AdmissionStanding
+pub brokkr_runtime::admission::AdmissionStanding::Judged(brokkr_runtime::admission::Standing)
+pub brokkr_runtime::admission::AdmissionStanding::Unjudged
+impl brokkr_runtime::admission::AdmissionStanding
+pub fn brokkr_runtime::admission::AdmissionStanding::word(self) -> &'static str
 pub enum brokkr_runtime::admission::Capacity
 pub brokkr_runtime::admission::Capacity::BoxedFull
 pub brokkr_runtime::admission::Capacity::BoxedFull::ceiling: u32

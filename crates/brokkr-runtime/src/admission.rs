@@ -63,6 +63,9 @@ mod cooling;
 mod demand;
 mod governing;
 mod host;
+mod standing;
+
+pub use standing::{AdmissionStanding, Standing};
 
 use awaited::{awaiting, came_to, observe, otherwise, unmerged, unstarted};
 // A cool-down end's one spelling, the reason's and a held wait's refusal's
@@ -360,27 +363,6 @@ impl fmt::Display for Released {
         match self.0.is_empty() {
             true => write!(f, "no difference: the realm is as it was queued"),
             false => write!(f, "{}", each(&self.0)),
-        }
-    }
-}
-
-/// Where an entry stands at admission.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Standing {
-    /// Nothing stops it starting now.
-    Admissible,
-    /// Every reason clears by itself.
-    Waiting,
-    /// A reason only the operator clears.
-    Held,
-}
-
-impl Standing {
-    pub fn word(self) -> &'static str {
-        match self {
-            Standing::Admissible => "admissible",
-            Standing::Waiting => "waiting",
-            Standing::Held => "held",
         }
     }
 }

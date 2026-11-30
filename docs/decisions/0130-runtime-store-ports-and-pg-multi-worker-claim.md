@@ -3,7 +3,7 @@
 Status: proposed
 Date: 2026-11-30
 
-Built: partial (#1455) — Slice 2A is built: the judged `claim_next` on `CoordinationStore` for the SQLite, split and PostgreSQL backends, and `brokkr queue add`, `list` and `cooldowns` over `--store`; Slice 2B (`Engine`, `launch`, `resume`, the dispatch lock, the seat trees, and the queue's other commands) is not
+Built: partial (#1455) — Slice 2A is built: the judged `claim_next` on `CoordinationStore` for the SQLite, split and PostgreSQL backends, and `brokkr queue add`, `list` and `cooldowns` over `--store`; the split claim on `fs:<dir>/queue.db` is not live, since nothing writes `dispatch_holders` there and every claim fails closed as `Superseded`; Slice 2B (that holder write, `Engine`, `launch`, `resume`, the dispatch lock, the seat trees, and the queue's other commands) is not
 Amends: 0128
 
 ## Context
@@ -54,7 +54,13 @@ on each backend, and which operations belong to Slice 2A and which to 2B.
    with `StoreError::Clock`, both before any write. The one loop that walks
    the queue and offers each entry to the judge lives once, in
    `brokkr_store::ports::screen`; a backend only reads the next pending entry
-   and writes the claim.
+   and writes the claim. The judge must not call back into the store that is
+   claiming, which holds its transaction until the judge returns: PostgreSQL
+   refuses a queue or cool-down call made back on the claiming thread with
+   `QueueRefusal::Reentered`, since its connection lock is not reentrant and
+   the call would otherwise wait for its own claim, while a call from any
+   other thread waits for the connection, so a judge that waits on one never
+   returns.
 
 2. **R2 — Admission is the caller's, and no backend weakens it.** The
    runtime's admission (decision 0068, 0095, 0103, 0125) stays in
@@ -86,7 +92,14 @@ on each backend, and which operations belong to Slice 2A and which to 2B.
    `reclaim`. No manifest digest reads as `port-claim`, so were the entry
    ever started under `claim_stands` it would be refused as a moved bundle.
    An entry the port claimed is never started as admitted by a pass that did
-   not admit it. The cool-down rows are read inside the transaction.
+   not admit it. The cool-down rows are read inside the transaction. On a
+   split `fs:<dir>/queue.db` the same holder fence holds and no code writes
+   the holder: `Store::dispatch_hold` writes `dispatch_holders` in the
+   journal's own database, and `SqliteCoordinationStore` offers no such
+   write. Every claim on a split store is therefore refused with
+   `QueueRefusal::Superseded`, whatever generation it carries, until Slice
+   2B writes `dispatch_holders` there. The split claim fails closed and is
+   not live; its tests plant the holder row themselves.
 
 4. **R4 — On PostgreSQL the claim is leased per worker and skips locked rows.**
    The claim opens one transaction and reads the cool-downs in force at
@@ -171,9 +184,13 @@ on each backend, and which operations belong to Slice 2A and which to 2B.
    served by PostgreSQL until 2B, and the CLI's `list` says so. A claim's
    locks on a deferred row are held only until the claim commits. A lease is
    one connection's: two connections that share one lease can each pass the
-   per-lease check; the worker is the dispatcher. Four further facts of the
+   per-lease check; the worker is the dispatcher. Five further facts of the
    port claim are said aloud:
 
+   - **No holder writer on a split store.** Nothing in 2A writes
+     `dispatch_holders` to an `fs:<dir>/queue.db`, so `claim_next` there
+     claims nothing: it is refused with `QueueRefusal::Superseded` (ruling
+     3) until Slice 2B writes the holder with the dispatch lock.
    - **Capacity and demand.** `SKIP LOCKED` keeps two workers off one entry;
      it does not serialise two workers over a count. The candidate carries
      waits and cool-downs, which are facts about the entry and the provider,

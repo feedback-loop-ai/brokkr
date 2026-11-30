@@ -3,10 +3,15 @@
 //! between workers, keyset paging past deferred rows, lease fencing and the
 //! facts the judge reads inside the claim's transaction.
 
+use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::sync::mpsc;
+use std::thread;
+use std::time::Duration;
+
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventType;
 use brokkr_store::ports::{
-    Awaited, ClaimCandidate, ClaimOutcome, ClaimRequest, CoordinationStore, Judgement,
+    Awaited, ClaimCandidate, ClaimOutcome, ClaimRequest, Claimed, CoordinationStore, Judgement,
 };
 use brokkr_store::{
     EntryId, EntryState, Generation, NewEntry, QueueRefusal, StoreError, Wait, WaitOn,
@@ -14,7 +19,7 @@ use brokkr_store::{
 use serde_json::json;
 
 use crate::test_support::{claim_admitting, sealed_env as env, MockPgServer};
-use crate::PgStore;
+use crate::{PgError, PgStore};
 
 const NOW: &str = "2026-11-27T12:00:00Z";
 
@@ -150,12 +155,22 @@ fn concurrent_workers_claim_disjoint_entries_and_one_lease_starts_one_entry() {
 
     let err = claim_admitting(&store, "worker-a", NOW).unwrap_err();
     assert!(matches!(err, StoreError::Queue(QueueRefusal::InFlight(id)) if id == first));
-    put(&store, 0, &[]);
+    let third = put(&store, 0, &[]);
     let mut admit_all = |_: &ClaimCandidate<'_>| Judgement::Admit;
     let newer = store
         .claim_next(&ask("worker-a", 2), &mut admit_all)
         .unwrap();
-    assert!(matches!(newer, ClaimOutcome::Claimed(_)));
+    let took = Claimed {
+        id: third,
+        priority: 0,
+        payload: "launch".to_string(),
+        added_at: NOW.to_string(),
+        waits: Vec::new(),
+        worker: "worker-a".to_string(),
+        generation: Generation(2),
+        claimed_at: NOW.to_string(),
+    };
+    assert_eq!(newer, ClaimOutcome::Claimed(took));
     assert_eq!(status_of(&srv, second), "launching");
 }
 
@@ -236,6 +251,108 @@ fn the_judge_reads_awaited_states_and_cool_downs_in_the_claims_transaction() {
         state: EntryState::Dropped,
     };
     assert_eq!(facts, [(child, vec![dropped], vec!["primary".to_string()])]);
+}
+
+/// The claim holds the connection while its judge runs: a call the judge
+/// makes back on that thread is refused by name, never left waiting for
+/// its own claim, and the claim it judges still lands and lets go. The
+/// claim and its mock server live on a thread of their own, so a wait
+/// fails the test rather than hanging it.
+#[test]
+fn a_judge_that_calls_back_into_the_claiming_store_is_refused_not_deadlocked() {
+    let (done, finished) = mpsc::channel();
+    thread::spawn(move || {
+        let (_srv, store) = store();
+        let first = put(&store, 0, &[]);
+        let mut calls = Vec::new();
+        let mut reenter = |_: &ClaimCandidate<'_>| {
+            let entry = NewEntry {
+                payload: "launch",
+                priority: 0,
+                waits: &[],
+            };
+            calls = vec![
+                store.enqueue(&entry, NOW).map(drop),
+                store.list_queue().map(drop),
+                store.active_cooldowns(NOW).map(drop),
+                store.apply_cooldowns("run", &[]).map(drop),
+                store.sync_cooldowns_from(&store).map(drop),
+                claim_admitting(&store, "worker-b", NOW).map(drop),
+            ];
+            Judgement::Admit
+        };
+        let outcome = store.claim_next(&ask("worker-a", 1), &mut reenter);
+        done.send((first, outcome, calls, store.list_queue()))
+            .unwrap();
+    });
+    let (first, outcome, calls, after) = finished
+        .recv_timeout(Duration::from_secs(10))
+        .expect("a call back into the store waited for its own claim");
+
+    assert_eq!(calls.len(), 6);
+    assert_eq!(
+        QueueRefusal::Reentered.to_string(),
+        "a queue claim's judge called back into the store that is claiming; the call read and \
+         wrote nothing"
+    );
+    for call in calls {
+        assert!(
+            matches!(call, Err(StoreError::Queue(QueueRefusal::Reentered))),
+            "{call:?}"
+        );
+    }
+    let ClaimOutcome::Claimed(took) = outcome.unwrap() else {
+        panic!("the judge admitted the entry");
+    };
+    assert_eq!((took.id, took.worker.as_str()), (first, "worker-a"));
+    let after: Vec<_> = after.unwrap().into_iter().map(|e| e.id).collect();
+    assert_eq!(after, [first]);
+}
+
+#[test]
+fn a_call_from_another_thread_waits_for_the_claim_and_is_answered() {
+    let (_srv, store) = store();
+    put(&store, 0, &[]);
+    let listed = thread::scope(|scope| {
+        let store = &store;
+        let mut other = None;
+        let mut admit_beside_a_reader = |_: &ClaimCandidate<'_>| {
+            let (calling, called) = mpsc::channel();
+            other = Some(scope.spawn(move || {
+                calling.send(()).unwrap();
+                store.list_queue()
+            }));
+            called.recv().unwrap();
+            // Long enough for a refusal to be answered inside the claim.
+            thread::sleep(Duration::from_millis(100));
+            Judgement::Admit
+        };
+        store
+            .claim_next(&ask("worker-a", 1), &mut admit_beside_a_reader)
+            .unwrap();
+        other.expect("the judge ran").join().unwrap()
+    });
+    assert_eq!(listed.unwrap()[0].state, EntryState::Launching);
+}
+
+#[test]
+fn a_judge_that_panics_leaves_no_claim_standing_on_its_thread() {
+    let (_srv, store) = store();
+    put(&store, 0, &[]);
+    let mut panics = |_: &ClaimCandidate<'_>| -> Judgement { panic!("the judge") };
+    let unwound = catch_unwind(AssertUnwindSafe(|| {
+        store.claim_next(&ask("worker-a", 1), &mut panics)
+    }));
+    let said = unwound.unwrap_err();
+    assert_eq!(said.downcast_ref::<&str>(), Some(&"the judge"));
+
+    // The panic closed the connection mid-transaction, and that is what a
+    // later call on this thread is told, not that a claim still holds it.
+    let StoreError::Io(err) = store.list_queue().unwrap_err() else {
+        panic!("a closed connection is an io refusal");
+    };
+    let closed = err.get_ref().and_then(|e| e.downcast_ref::<PgError>());
+    assert!(matches!(closed, Some(PgError::ConnectionClosed)), "{err}");
 }
 
 #[test]

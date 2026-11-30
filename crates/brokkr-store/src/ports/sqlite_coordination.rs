@@ -277,6 +277,10 @@ impl CoordinationStore for SqliteCoordinationStore {
         })
     }
 
+    /// Fenced by the latest `dispatch_holders` row in this database, which
+    /// nothing outside a test writes to a split store yet: every claim here
+    /// is refused as [`crate::QueueRefusal::Superseded`] until Slice 2B
+    /// (decision 0130 ruling 3).
     fn claim_next(
         &self,
         ask: &ClaimRequest<'_>,

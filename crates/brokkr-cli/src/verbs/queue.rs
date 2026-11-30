@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{Context, Result};
-use brokkr_runtime::admission::{self, Host, Judged, Machine, Reason, Sized, Verdict};
+use brokkr_runtime::admission::{
+    self, AdmissionStanding, Host, Judged, Machine, Reason, Sized, Verdict,
+};
 use brokkr_runtime::launch::{BundleSource, QueuedLaunch};
 use brokkr_store::{Attribution, EntryState, NewEntry, QueueCommand, Wait};
 use serde::Serialize;
@@ -398,13 +400,13 @@ struct ReasonRow {
 
 impl AdmissionRow {
     /// The cell of an entry in `state`: its `verdict`, or, since a pass
-    /// over the journal judges every entry that waits, `unjudged` for one
-    /// that waits with none.
+    /// over the journal judges every entry that waits,
+    /// [`AdmissionStanding::Unjudged`] for one that waits with none.
     fn of_entry(state: &EntryState, verdict: Option<&Verdict>) -> Option<AdmissionRow> {
         match (verdict, state) {
             (Some(verdict), _) => Some(AdmissionRow::of(verdict)),
             (None, EntryState::Queued | EntryState::Held) => Some(AdmissionRow {
-                standing: "unjudged",
+                standing: AdmissionStanding::Unjudged.word(),
                 reasons: Vec::new(),
             }),
             (None, EntryState::Launching | EntryState::Claimed { .. } | EntryState::Dropped) => {
@@ -415,7 +417,7 @@ impl AdmissionRow {
 
     fn of(verdict: &Verdict) -> AdmissionRow {
         AdmissionRow {
-            standing: verdict.standing().word(),
+            standing: AdmissionStanding::Judged(verdict.standing()).word(),
             reasons: verdict
                 .reasons
                 .iter()

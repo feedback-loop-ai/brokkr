@@ -715,6 +715,12 @@ pub trait CoordinationStore {
     /// ([`crate::QueueRefusal::InFlight`]). A PostgreSQL store lets many
     /// workers claim at once and refuses only a second claim by the same
     /// lease, skipping rows another worker's claim has locked.
+    ///
+    /// `judge` must not re-enter the same store: it runs inside the claim's
+    /// transaction, on the connection the claim holds until it returns.
+    /// PostgreSQL refuses a queue or cool-down call made back on the claiming
+    /// thread with [`crate::QueueRefusal::Reentered`]; one made on another
+    /// thread the judge waits for never returns.
     fn claim_next(
         &self,
         ask: &ClaimRequest<'_>,

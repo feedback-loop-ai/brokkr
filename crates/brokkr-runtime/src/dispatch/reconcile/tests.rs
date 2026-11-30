@@ -420,7 +420,8 @@ fn a_journal_with_no_id_is_reconciled_by_no_dispatcher() {
 #[test]
 fn a_port_claimed_entry_is_reclaimed_uncounted_by_the_next_dispatcher() {
     use brokkr_store::ports::{
-        ClaimCandidate, ClaimOutcome, ClaimRequest, CoordinationStore, Judgement, SqlitePorts,
+        ClaimCandidate, ClaimOutcome, ClaimRequest, Claimed, CoordinationStore, Judgement,
+        SqlitePorts,
     };
     use brokkr_store::{Attribution, NewEntry};
 
@@ -443,8 +444,19 @@ fn a_port_claimed_entry_is_reclaimed_uncounted_by_the_next_dispatcher() {
         now: "2026-11-30T10:00:00Z",
     };
     let mut admit = |_: &ClaimCandidate<'_>| Judgement::Admit;
+    let added_at = store.queue_entry(EntryId(1)).unwrap().added_at;
     let outcome = SqlitePorts::new(&store).claim_next(&ask, &mut admit);
-    assert!(matches!(outcome, Ok(ClaimOutcome::Claimed(_))));
+    let took = Claimed {
+        id: EntryId(1),
+        priority: 0,
+        payload: "launch".to_string(),
+        added_at,
+        waits: Vec::new(),
+        worker: "port-worker".to_string(),
+        generation: first.generation,
+        claimed_at: "2026-11-30T10:00:00Z".to_string(),
+    };
+    assert_eq!(outcome.unwrap(), ClaimOutcome::Claimed(took));
     drop(first);
     drop(store);
 

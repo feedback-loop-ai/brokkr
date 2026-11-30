@@ -10,6 +10,9 @@
 //! commits, so a deferred entry is out of reach of other workers only for
 //! the length of this claim.
 
+use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::thread::{self, ThreadId};
+
 use brokkr_store::ports::{
     screen, validate_claim_request, After, Awaited, ClaimOutcome, ClaimRequest, Judge, Pending,
 };
@@ -17,8 +20,62 @@ use brokkr_store::{EntryId, QueueRefusal, StoreError, Wait};
 
 use crate::coordination::{cooldowns_at, decode_entry_state, parse_wait_on};
 use crate::error::PgError;
+use crate::lock_client;
 use crate::schema::{decode_pg_text, encode_pg_text};
 use crate::wire::PgClient;
+
+/// The coordination connection, and the thread whose claim holds it. A
+/// claim runs its judge with the connection locked, and the lock is not
+/// reentrant: a call the judge makes back on that thread is refused as
+/// [`QueueRefusal::Reentered`], never left waiting for its own claim
+/// (decision 0130 ruling 1). Every other thread waits for the connection.
+pub(crate) struct CoordinationClient {
+    client: Mutex<PgClient>,
+    claimant: Mutex<Option<ThreadId>>,
+}
+
+/// Names this thread as the claimant until it is dropped, a judge's panic
+/// included.
+struct Claiming<'a>(&'a Mutex<Option<ThreadId>>);
+
+fn claimant(of: &Mutex<Option<ThreadId>>) -> MutexGuard<'_, Option<ThreadId>> {
+    of.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Drop for Claiming<'_> {
+    fn drop(&mut self) {
+        *claimant(self.0) = None;
+    }
+}
+
+impl CoordinationClient {
+    pub(crate) fn new(client: Mutex<PgClient>) -> Self {
+        Self {
+            client,
+            claimant: Mutex::new(None),
+        }
+    }
+
+    /// The connection, once no other thread holds it.
+    pub(crate) fn lock(&self) -> Result<MutexGuard<'_, PgClient>, StoreError> {
+        if *claimant(&self.claimant) == Some(thread::current().id()) {
+            return Err(QueueRefusal::Reentered.into());
+        }
+        Ok(lock_client(&self.client))
+    }
+
+    /// [`claim_next`] over the connection, held for this thread's claim.
+    pub(crate) fn claim_next(
+        &self,
+        ask: &ClaimRequest<'_>,
+        judge: Judge<'_>,
+    ) -> Result<ClaimOutcome, StoreError> {
+        let mut client = self.lock()?;
+        *claimant(&self.claimant) = Some(thread::current().id());
+        let _claiming = Claiming(&self.claimant);
+        claim_next(&mut client, ask, judge)
+    }
+}
 
 /// The next pending entry after the keyset `($1, $2)` (priority, id), or the
 /// first when both are null: locked for this transaction, rows another
@@ -51,7 +108,7 @@ fn lease_text(ask: &ClaimRequest<'_>) -> String {
     encode_pg_text(&lease).into_owned()
 }
 
-pub(crate) fn claim_next(
+fn claim_next(
     client: &mut PgClient,
     ask: &ClaimRequest<'_>,
     judge: Judge<'_>,

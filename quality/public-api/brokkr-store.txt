@@ -500,6 +500,7 @@ pub brokkr_store::QueueRefusal::ProbeHoldUnending(alloc::boxed::Box<brokkr_store
 pub brokkr_store::QueueRefusal::ProbeHoldUnsettled(alloc::boxed::Box<brokkr_store::UnsettledHold>)
 pub brokkr_store::QueueRefusal::ProbeHoldUnstorable(alloc::boxed::Box<brokkr_store::UnwrittenHold>)
 pub brokkr_store::QueueRefusal::ProbeHoldUnwritten(alloc::boxed::Box<brokkr_store::UnwrittenHold>)
+pub brokkr_store::QueueRefusal::Reentered
 pub brokkr_store::QueueRefusal::RunTaken
 pub brokkr_store::QueueRefusal::RunTaken::entry: brokkr_store::EntryId
 pub brokkr_store::QueueRefusal::RunTaken::run: alloc::string::String

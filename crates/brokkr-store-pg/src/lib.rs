@@ -50,6 +50,7 @@ pub mod test_support;
 #[cfg(test)]
 mod wire_tests;
 
+use claim::CoordinationClient;
 pub use config::{PgConfig, DEFAULT_CONNECT_TIMEOUT, DEFAULT_IO_TIMEOUT, DEFAULT_PORT};
 pub use error::PgError;
 pub use migrate::{PgMigrationRun, PgMigrationView};
@@ -181,14 +182,14 @@ macro_rules! impl_pg_coordination_inherent {
                 run_id: &str,
                 envelopes: &[EventEnvelope],
             ) -> Result<u64, StoreError> {
-                coordination::apply_cooldowns(&mut lock_client(&self.$field), run_id, envelopes)
+                coordination::apply_cooldowns(&mut *self.$field.lock()?, run_id, envelopes)
             }
 
             /// Scan every verified run in `log` and idempotently catch up provider
             /// cooldowns, returning newly inserted row count.
             pub fn sync_cooldowns_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
                 let verified = read_verified_log(log)?;
-                coordination::sync_verified_cooldowns(&mut lock_client(&self.$field), &verified)
+                coordination::sync_verified_cooldowns(&mut *self.$field.lock()?, &verified)
             }
         }
     };
@@ -198,15 +199,15 @@ macro_rules! impl_pg_coordination_store {
     ($ty:ty, $field:ident) => {
         impl CoordinationStore for $ty {
             fn enqueue(&self, entry: &NewEntry<'_>, now: &str) -> Result<EntryId, StoreError> {
-                coordination::enqueue(&mut lock_client(&self.$field), entry, now)
+                coordination::enqueue(&mut *self.$field.lock()?, entry, now)
             }
 
             fn list_queue(&self) -> Result<Vec<QueueEntry>, StoreError> {
-                coordination::list_queue(&mut lock_client(&self.$field))
+                coordination::list_queue(&mut *self.$field.lock()?)
             }
 
             fn active_cooldowns(&self, now: &str) -> Result<Vec<Cooldown>, StoreError> {
-                coordination::active_cooldowns(&mut lock_client(&self.$field), now)
+                coordination::active_cooldowns(&mut *self.$field.lock()?, now)
             }
 
             fn claim_next(
@@ -214,7 +215,7 @@ macro_rules! impl_pg_coordination_store {
                 ask: &ClaimRequest<'_>,
                 judge: Judge<'_>,
             ) -> Result<ClaimOutcome, StoreError> {
-                claim::claim_next(&mut lock_client(&self.$field), ask, judge)
+                self.$field.claim_next(ask, judge)
             }
         }
     };
@@ -256,14 +257,15 @@ impl_pg_projection_store!(PgProjectionStore, client);
 /// PostgreSQL [`CoordinationStore`] backend over `brokkr_queue_entries`,
 /// `brokkr_queue_waits`, and `brokkr_provider_cooldowns`.
 pub struct PgCoordinationStore {
-    client: Mutex<PgClient>,
+    client: CoordinationClient,
 }
 
 impl PgCoordinationStore {
     /// Connect to PostgreSQL and initialize the coordination tables idempotently.
     pub fn connect(config: &PgConfig) -> Result<Self, PgError> {
+        let client = connect_initialized(config, schema::SchemaKind::Coordination)?;
         Ok(Self {
-            client: connect_initialized(config, schema::SchemaKind::Coordination)?,
+            client: CoordinationClient::new(client),
         })
     }
 }
@@ -276,27 +278,33 @@ impl_pg_coordination_store!(PgCoordinationStore, client);
 pub struct PgStore {
     event_log: Mutex<PgClient>,
     projections: Mutex<PgClient>,
-    coordination: Mutex<PgClient>,
+    coordination: CoordinationClient,
 }
 
 impl PgStore {
     /// Connect to PostgreSQL and initialize all event-log, projection, and
     /// coordination tables idempotently.
     pub fn connect(config: &PgConfig) -> Result<Self, PgError> {
+        let event_log = connect_initialized(config, schema::SchemaKind::EventLog)?;
+        let projections = connect_initialized(config, schema::SchemaKind::Projection)?;
+        let coordination = connect_initialized(config, schema::SchemaKind::Coordination)?;
         Ok(Self {
-            event_log: connect_initialized(config, schema::SchemaKind::EventLog)?,
-            projections: connect_initialized(config, schema::SchemaKind::Projection)?,
-            coordination: connect_initialized(config, schema::SchemaKind::Coordination)?,
+            event_log,
+            projections,
+            coordination: CoordinationClient::new(coordination),
         })
     }
 
     /// Connect to an already-initialized PostgreSQL store strictly read-only,
     /// verifying schema compatibility without running any DDL or write queries.
     pub fn connect_read_only(config: &PgConfig) -> Result<Self, PgError> {
+        let event_log = connect_read_only_checked(config, schema::SchemaKind::EventLog)?;
+        let projections = connect_read_only_checked(config, schema::SchemaKind::Projection)?;
+        let coordination = connect_read_only_checked(config, schema::SchemaKind::Coordination)?;
         Ok(Self {
-            event_log: connect_read_only_checked(config, schema::SchemaKind::EventLog)?,
-            projections: connect_read_only_checked(config, schema::SchemaKind::Projection)?,
-            coordination: connect_read_only_checked(config, schema::SchemaKind::Coordination)?,
+            event_log,
+            projections,
+            coordination: CoordinationClient::new(coordination),
         })
     }
 

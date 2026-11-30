@@ -685,3 +685,57 @@ fn the_listing_carries_what_an_entry_was_sized_by() {
     );
     assert_eq!(listed[1].get("demand"), None);
 }
+
+/// Every admission standing word, walked from the one typed vocabulary: a
+/// standing added to [`AdmissionStanding`] stops this compiling until the
+/// walk reaches it.
+fn standing_words() -> Vec<&'static str> {
+    use admission::Standing::{Admissible, Held, Waiting};
+    use AdmissionStanding::{Judged, Unjudged};
+
+    let next = |standing: &AdmissionStanding| match standing {
+        Judged(Admissible) => Some(Judged(Waiting)),
+        Judged(Waiting) => Some(Judged(Held)),
+        Judged(Held) => Some(Unjudged),
+        Unjudged => None,
+    };
+    std::iter::successors(Some(Judged(Admissible)), next)
+        .map(AdmissionStanding::word)
+        .collect()
+}
+
+/// The JavaScript between `open` and the next `close` of a console source.
+fn between<'a>(source: &'a str, open: &str, close: &str) -> &'a str {
+    let (_, rest) = source.split_once(open).expect("the declaration");
+    rest.split_once(close).expect("its end").0
+}
+
+/// The console cannot name the Rust type, so its two copies of the standing
+/// words are held to it: what it accepts on the wire and what it paints are
+/// exactly the typed words (decision 0071 ruling 5).
+#[test]
+fn the_console_accepts_and_paints_exactly_the_typed_standing_words() {
+    let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/dsh/brokkr-console/lib");
+    let source = |file: &str| std::fs::read_to_string(lib.join(file)).unwrap();
+
+    let readouts = source("host/readouts.js");
+    let accepted: Vec<&str> = between(&readouts, "const ADMISSIONS = [", "]")
+        .split(", ")
+        .map(|word| word.trim_matches('\''))
+        .collect();
+    assert_eq!(accepted, standing_words());
+
+    // Each painted entry is `word: ['label', 'tone']`.
+    let client = source("client.js");
+    let painted: Vec<&str> = between(&client, "const ADMISSION = {", " }\n")
+        .split_inclusive(']')
+        .map(|entry| {
+            entry
+                .split(':')
+                .next()
+                .unwrap()
+                .trim_start_matches([',', ' '])
+        })
+        .collect();
+    assert_eq!(painted, standing_words());
+}
