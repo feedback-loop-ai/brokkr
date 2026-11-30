@@ -14,6 +14,7 @@ fn link(model: &str, effort: Option<&str>) -> Candidate {
         resume: Default::default(),
         hands_notice: None,
         route_overlay: None,
+        route_credential: None,
         lowering: Lowering::Unavailable,
     }
 }

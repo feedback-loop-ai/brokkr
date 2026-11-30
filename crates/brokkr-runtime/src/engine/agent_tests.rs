@@ -30,6 +30,7 @@ pub(super) fn candidate(agent: &str, model: &str) -> Candidate {
         lowering: Lowering::Unavailable,
         hands_notice: None,
         route_overlay: None,
+        route_credential: None,
     })
 }
 
@@ -415,6 +416,7 @@ fn a_pre_session_refusal_advances_the_chain_and_keeps_its_reason() {
             resume: Default::default(),
             hands_notice: None,
             route_overlay: None,
+            route_credential: None,
             argv: vec!["driver".into(), "--model".into(), "fable".into()],
             lowering: Lowering::Unavailable,
         }),

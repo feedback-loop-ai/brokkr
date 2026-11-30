@@ -309,6 +309,7 @@ fn dsh_link(script: &str, extras: &[&str], resume: crate::agents::ResumeAssessme
         resume,
         hands_notice: None,
         route_overlay: None,
+        route_credential: None,
         lowering: Lowering::Composed(super::tests::composition(
             segments,
             super::tests::unlimited(HandsIntent::None),
@@ -496,6 +497,7 @@ fn a_chain_fallback_is_handed_no_session_at_all() {
             resume: Default::default(),
             hands_notice: None,
             route_overlay: None,
+            route_credential: None,
             lowering: Lowering::Unavailable,
         })
     };
@@ -1550,6 +1552,7 @@ fn the_site_key_is_structural_and_the_owner_key_moves_on_every_axis() {
         resume: Default::default(),
         hands_notice: None,
         route_overlay: None,
+        route_credential: None,
         lowering: Lowering::Unavailable,
     });
     let manifest = json!({"engine":"0.10.0", "files":{}, "hands":{"work":{}}});
@@ -2364,6 +2367,7 @@ fn a_valid_route_overlay_binds_on_an_offered_start_too() {
         resume: Default::default(),
         hands_notice: None,
         route_overlay: Default::default(),
+        route_credential: None,
         lowering: Lowering::Unavailable,
     });
     let mut seats: BTreeMap<String, Seat> = BTreeMap::new();
@@ -2663,6 +2667,7 @@ fn an_offered_dsh_start_carries_the_recorded_home_at_the_single_site() {
         resume: dsh_assessment_declaring(Some(&"c".repeat(64))),
         hands_notice: Default::default(),
         route_overlay: None,
+        route_credential: None,
         lowering: Lowering::Unavailable,
     });
     let mut seats = BTreeMap::new();
@@ -2780,6 +2785,7 @@ fn an_offered_dsh_start_carries_the_recorded_home_at_the_panel_member() {
         resume: dsh_assessment_declaring(Some(&"d".repeat(64))),
         hands_notice: None,
         route_overlay: None,
+        route_credential: None,
         lowering: Lowering::Unavailable,
     })];
     let mut seats = BTreeMap::new();
@@ -3860,6 +3866,7 @@ fn a_declared_wrapper_digest_reaches_the_private_start_context() {
             resume,
             hands_notice: None,
             route_overlay: None,
+            route_credential: None,
             lowering: Lowering::Unavailable,
         });
         let mut seats = BTreeMap::new();

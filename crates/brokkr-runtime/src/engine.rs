@@ -1153,6 +1153,7 @@ impl Engine {
             input["launch_arguments"] = Value::Null;
             return;
         };
+        marks::stamp_route_credential(facts, link, &self.secrets_store_path(), spawn, input);
         input["launch_arguments"] = spawn.launch_arguments();
         if input.get(LAUNCH_RECORD).is_some() {
             spawn.refusal.get_or_insert_with(|| {

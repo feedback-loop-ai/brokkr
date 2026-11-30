@@ -4729,6 +4729,7 @@ fn exec_selection(step: &str, argv: Vec<String>) -> Selection {
             resume: Default::default(),
             hands_notice: None,
             route_overlay: None,
+            route_credential: None,
             argv,
         }),
     );

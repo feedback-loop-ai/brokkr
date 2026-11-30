@@ -348,6 +348,7 @@ fn candidate(provider: &str, model: &str, script: Vec<String>) -> Candidate {
         lowering: Lowering::Unavailable,
         hands_notice: None,
         route_overlay: None,
+        route_credential: None,
     })
 }
 

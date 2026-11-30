@@ -55,6 +55,7 @@ mod pinned_refusal;
 use pinned_refusal::PinnedScriptRefusal;
 mod pins;
 mod reference;
+mod route_credential;
 mod route_policy;
 mod sandbox;
 pub(crate) mod sequence;
@@ -490,18 +491,14 @@ pub struct SiteFacts {
     /// of the site's command at dispatch, and the box expands its tokens.
     /// `None` at a site whose dialect carries no hands fragment.
     pub inline_hands: Option<Segment>,
-    /// The discovery notice the adapter an INLINE built-in model driver
-    /// names declares (decision 0069). An agent-resolved site
-    /// carries its notice on each `Candidate` instead, and the engine
-    /// reads this only when no candidate serves the site. The adapter it
-    /// was read from is witnessed through `pin_drivers`.
+    /// Discovery notice for an INLINE built-in model driver (decision 0069);
+    /// agent sites carry theirs on each `Candidate`, witnessed via `pin_drivers`.
     pub inline_hands_notice: Option<HandsNotice>,
-    /// Decision 0065 slice two, U1f (SI2, MB1): the MCP server set an INLINE
-    /// site's serving intends, from its resolved hands and dispatched driver,
-    /// never its bytes; a dialect step, served by exec, records NoModelSurface.
-    /// Agent-backed candidates carry theirs in their own composition; `None`
-    /// at those sites, at a panel, sequence or select, and an unsupported check.
+    /// Decision 0065 slice two, U1f (SI2, MB1): MCP server set for an INLINE
+    /// site; agent candidates carry theirs in their own composition.
     pub(crate) inline_mcp: Option<McpIntent>,
+    /// Adapter-declared route credential for an INLINE site (R1, R2; names only).
+    pub(crate) inline_route_credential: Option<crate::agents::RouteCredential>,
 }
 
 /// One inline Codex seat's lowered sandbox (rebuild unit 5d): the class
