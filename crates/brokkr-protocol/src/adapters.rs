@@ -6515,7 +6515,7 @@ fn serve_with(
             Some("resume") => {
                 let handle = message.get("session_ref").and_then(Value::as_str);
                 let correlation = (field("effect_id"), field("attempt_id"));
-                offer = start::reoffered(&offer, negotiated, correlation, handle);
+                offer = start::reoffered(kind, &offer, negotiated, correlation, handle);
             }
             Some("start") => {
                 let (effect_id, attempt_id) = (field("effect_id"), field("attempt_id"));

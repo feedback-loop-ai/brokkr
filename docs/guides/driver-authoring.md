@@ -198,7 +198,8 @@ What a driver has to do to participate:
   4). The message carries `effect_id` and `attempt_id`; compare them
   with the `start` that follows. An offer whose correlation does not
   match, a second offer before one `start`, a `resume` before
-  `capabilities` were negotiated, or an envelope with no handle at all
+  `capabilities` were negotiated, a `resume` to a driver that did not
+  advertise `resume`, or an envelope with no handle at all
   is a **poisoned exchange**: launch no provider, and do not repair it
   into a cold execution — a cold run there is work the engine did not
   ask for, on an attempt whose instructions were already confused. Send
