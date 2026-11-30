@@ -248,21 +248,18 @@ fn probe_store_candidate(path: &Path) -> Result<bool, SecretsStoreError> {
     Ok(true)
 }
 
-fn file_type_label(file_type: std::fs::FileType) -> &'static str {
+pub(super) fn file_type_label(file_type: std::fs::FileType) -> &'static str {
     use std::os::unix::fs::FileTypeExt;
-    if file_type.is_dir() {
-        "directory"
-    } else if file_type.is_fifo() {
-        "FIFO"
-    } else if file_type.is_socket() {
-        "socket"
-    } else if file_type.is_char_device() {
-        "character device"
-    } else if file_type.is_block_device() {
-        "block device"
-    } else {
-        "non-regular file"
-    }
+    [
+        (file_type.is_dir(), "directory"),
+        (file_type.is_fifo(), "FIFO"),
+        (file_type.is_socket(), "socket"),
+        (file_type.is_char_device(), "character device"),
+        (file_type.is_block_device(), "block device"),
+    ]
+    .into_iter()
+    .find_map(|(matched, label)| matched.then_some(label))
+    .unwrap_or("non-regular file")
 }
 
 /// Whether `store` belongs to the run's own `run_local` directory, which the
