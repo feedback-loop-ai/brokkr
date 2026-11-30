@@ -6,6 +6,7 @@
 //! harness), and `PGPASSWORD` fallback inside dedicated test-owned schemas
 //! against a live PostgreSQL instance named by `BROKKR_TEST_PG_URL`.
 
+use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -16,21 +17,12 @@ use serde_json::{json, Value};
 
 use crate::built::brokkr;
 use crate::isolated::Alone;
+use live_pg::live_pg_config;
+
+#[path = "../../../tests/support/live_pg.rs"]
+mod live_pg;
 
 static SCHEMA_COUNTER: AtomicU64 = AtomicU64::new(0);
-
-fn live_pg_config() -> Option<PgConfig> {
-    let url = std::env::var("BROKKR_TEST_PG_URL").ok()?;
-    if url.trim().is_empty() {
-        return None;
-    }
-    let mut cfg = PgConfig::parse(&url).expect("valid BROKKR_TEST_PG_URL");
-    if cfg.password.is_none() {
-        let env_pw = std::env::var("PGPASSWORD").ok().filter(|v| !v.is_empty());
-        cfg = cfg.with_password(env_pw).expect("valid PGPASSWORD");
-    }
-    Some(cfg)
-}
 
 fn unique_schema_name(suffix: &str) -> String {
     let nanos = SystemTime::now()
@@ -95,19 +87,7 @@ fn run_brokkr_pg(
     cfg: &PgConfig,
     args: &[&str],
 ) -> (String, String, Option<i32>) {
-    let mut cmd = brokkr(args);
-    cmd.current_dir(dir);
-    if let Some(pw) = cfg.password.as_deref() {
-        cmd.env("PGPASSWORD", pw);
-    } else {
-        cmd.env_remove("PGPASSWORD");
-    }
-    let output = cmd.output().expect("run brokkr binary");
-    (
-        String::from_utf8_lossy(&output.stdout).into_owned(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
-        output.status.code(),
-    )
+    run_with_pg_password(&mut brokkr(args), dir, cfg, "run brokkr binary")
 }
 
 fn run_brokkr_doctor_pg(
@@ -117,13 +97,25 @@ fn run_brokkr_doctor_pg(
     pg_hint_url: &str,
 ) -> (String, String, Option<i32>) {
     let mut cmd = alone.brokkr(["doctor", "--store", pg_hint_url]);
-    cmd.current_dir(dir);
+    run_with_pg_password(&mut cmd, dir, cfg, "run isolated brokkr doctor")
+}
+
+/// `command` run in `dir`, `cfg`'s password its only `PGPASSWORD`: its
+/// stdout, its stderr and its exit code, or a panic saying `expected` where
+/// it did not run.
+fn run_with_pg_password(
+    command: &mut Command,
+    dir: &std::path::Path,
+    cfg: &PgConfig,
+    expected: &str,
+) -> (String, String, Option<i32>) {
+    command.current_dir(dir);
     if let Some(pw) = cfg.password.as_deref() {
-        cmd.env("PGPASSWORD", pw);
+        command.env("PGPASSWORD", pw);
     } else {
-        cmd.env_remove("PGPASSWORD");
+        command.env_remove("PGPASSWORD");
     }
-    let output = cmd.output().expect("run isolated brokkr doctor");
+    let output = command.output().expect(expected);
     (
         String::from_utf8_lossy(&output.stdout).into_owned(),
         String::from_utf8_lossy(&output.stderr).into_owned(),

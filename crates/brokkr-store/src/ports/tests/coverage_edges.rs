@@ -10,8 +10,14 @@ use rusqlite::Connection;
 use tempfile::tempdir;
 
 use super::sample_manifest;
-use crate::ports::{EventLog, FsEventLog, SqliteCoordinationStore, SqliteProjectionStore};
+use crate::ports::{
+    EventLog, FsEventLog, NewEvent, SqliteCoordinationStore, SqliteProjectionStore,
+};
 use crate::{Damage, StoreError};
+use effect_started::effect_started_after;
+
+#[path = "../../../../../tests/support/effect_started.rs"]
+mod effect_started;
 
 #[test]
 fn coverage_edges_paths_fs_log_and_locks() {
@@ -468,7 +474,6 @@ fn read_only_projection_and_coordination_retry_on_busy_without_panicking() {
     use crate::ports::sqlite_coordination::read_only_coordination;
     use crate::ports::sqlite_projection::read_only_projection;
     use crate::ports::{SqliteCoordinationStore, SqliteProjectionStore};
-    use crate::StoreError;
 
     let tmp = tempfile::tempdir().unwrap();
     let idx_path = tmp.path().join("index.db");
@@ -478,15 +483,7 @@ fn read_only_projection_and_coordination_retry_on_busy_without_panicking() {
 
     let mut proj_attempts = 0u32;
     let proj_res = read_only_projection(&idx_path, "busy_retry_proj", |_, _| {
-        proj_attempts += 1;
-        if proj_attempts == 1 {
-            Err(StoreError::Sqlite(rusqlite::Error::SqliteFailure(
-                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
-                Some("simulated busy".into()),
-            )))
-        } else {
-            Ok("projection-ok")
-        }
+        busy_on_first(&mut proj_attempts, "projection-ok")
     })
     .unwrap();
     assert_eq!(proj_res, "projection-ok");
@@ -494,19 +491,23 @@ fn read_only_projection_and_coordination_retry_on_busy_without_panicking() {
 
     let mut coord_attempts = 0u32;
     let coord_res = read_only_coordination(&q_path, "busy_retry_coord", |_, _| {
-        coord_attempts += 1;
-        if coord_attempts == 1 {
-            Err(StoreError::Sqlite(rusqlite::Error::SqliteFailure(
-                rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
-                Some("simulated busy".into()),
-            )))
-        } else {
-            Ok("coordination-ok")
-        }
+        busy_on_first(&mut coord_attempts, "coordination-ok")
     })
     .unwrap();
     assert_eq!(coord_res, "coordination-ok");
     assert_eq!(coord_attempts, 2);
+}
+
+/// Count an attempt in `attempts`: SQLite busy on the first, `then` after.
+fn busy_on_first(attempts: &mut u32, then: &'static str) -> Result<&'static str, StoreError> {
+    *attempts += 1;
+    if *attempts > 1 {
+        return Ok(then);
+    }
+    Err(StoreError::Sqlite(rusqlite::Error::SqliteFailure(
+        rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_BUSY),
+        Some("simulated busy".into()),
+    )))
 }
 
 fn make_parity_test_run(
@@ -514,7 +515,7 @@ fn make_parity_test_run(
     list_order: Option<u64>,
     with_events: bool,
 ) -> crate::ports::VerifiedRun {
-    use crate::ports::{NewEvent, RunMetadata, VerifiedRun};
+    use crate::ports::{RunMetadata, VerifiedRun};
     use brokkr_core::canonical::ZERO_HASH;
     use brokkr_core::envelope::EventType;
     use serde_json::json;
@@ -529,14 +530,7 @@ fn make_parity_test_run(
             ts: "2026-11-28T10:00:00Z",
         }
         .seal(id, 1, format!("ev-{id}-1"), ZERO_HASH);
-        let e2 = NewEvent {
-            event_type: EventType::EffectStarted,
-            payload: json!({ "effect_id": "eff-1", "attempt_id": "att-1", "member": "m1" }),
-            causation_id: Some(&e1.event_id),
-            attempt_id: Some("att-1"),
-            ts: "2026-11-28T10:01:00Z",
-        }
-        .seal(id, 2, format!("ev-{id}-2"), &e1.event_hash);
+        let e2 = effect_started_after(&e1, id, format!("ev-{id}-2"));
         vec![e1, e2]
     } else {
         Vec::new()
@@ -821,24 +815,25 @@ fn evaluate_projection_parity_checks_zero_head_listing_fields() {
 
     let run = make_parity_test_run("r1", Some(0), true);
     let one = std::slice::from_ref(&run);
-    for (valid_f, valid_ts) in [("f", ""), ("f", "2026-11-28T10:00:00Z")] {
+    // A header at seq 0 is lagging where its listing fields are the run's or
+    // unset, and divergent where either is another's.
+    for (feature, created_at, lagging_and_divergent) in [
+        ("f", "", (1, 0)),
+        ("f", "2026-11-28T10:00:00Z", (1, 0)),
+        ("corrupted", "", (0, 1)),
+        ("f", "2026-11-28T09:00:00Z", (0, 1)),
+    ] {
         let hdr = StoredProjectionRun {
-            feature: valid_f.into(),
-            created_at: valid_ts.into(),
+            feature: feature.into(),
+            created_at: created_at.into(),
             head_seq: 0,
             head_hash: ZERO_HASH.into(),
         };
         let p = evaluate_projection_parity(one, &[("r1".into(), hdr)], &[]).unwrap();
-        assert_eq!((p.lagging_runs, p.divergent_runs), (1, 0));
-    }
-    for (bad_f, bad_ts) in [("corrupted", ""), ("f", "2026-11-28T09:00:00Z")] {
-        let hdr = StoredProjectionRun {
-            feature: bad_f.into(),
-            created_at: bad_ts.into(),
-            head_seq: 0,
-            head_hash: ZERO_HASH.into(),
-        };
-        let p = evaluate_projection_parity(one, &[("r1".into(), hdr)], &[]).unwrap();
-        assert_eq!((p.lagging_runs, p.divergent_runs), (0, 1));
+        assert_eq!(
+            (p.lagging_runs, p.divergent_runs),
+            lagging_and_divergent,
+            "feature {feature:?}, created at {created_at:?}"
+        );
     }
 }

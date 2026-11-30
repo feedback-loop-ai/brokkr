@@ -20,10 +20,9 @@ use crate::{
 
 use super::sqlite_schema::{read_user_version, ExpectedSchema, SchemaMatch};
 use super::{
-    extract_cooldowns, normalize_storage_path, open_standalone_store, parse_clock,
-    read_verified_log, reject_non_regular_file, reject_symlink, sqlite_sidecar_path,
-    validate_cooldown_envelopes, ClaimOutcome, ClaimRequest, CooldownBatch, CoordinationStore,
-    EventLog, Judge,
+    extract_cooldowns, normalize_storage_path, open_standalone_store, parse_clock, read_only_store,
+    read_verified_log, validate_cooldown_envelopes, ClaimOutcome, ClaimRequest, CooldownBatch,
+    CoordinationStore, EventLog, Judge,
 };
 
 const META_DDL: &str = "CREATE TABLE IF NOT EXISTS meta (
@@ -184,21 +183,9 @@ fn apply_derived(
 pub(super) fn read_only_coordination<T>(
     normalized: &Path,
     op: &'static str,
-    mut f: impl FnMut(&Transaction<'_>, CoordinationSchemaState) -> Result<T, StoreError>,
+    f: impl FnMut(&Transaction<'_>, CoordinationSchemaState) -> Result<T, StoreError>,
 ) -> Result<T, StoreError> {
-    let _ = reject_non_regular_file(normalized)?;
-    let _ = reject_symlink(&sqlite_sidecar_path(normalized, "-wal"))?;
-    let _ = reject_symlink(&sqlite_sidecar_path(normalized, "-shm"))?;
-    crate::untouched::read_connection_untouched(normalized, |conn| {
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        patiently(op, BUSY_TIMEOUT, normalized, || {
-            let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Deferred)?;
-            let state = inspect_coordination_schema(&tx, normalized)?;
-            let out = f(&tx, state)?;
-            tx.commit()?;
-            Ok(out)
-        })
-    })
+    read_only_store(normalized, op, inspect_coordination_schema, f)
 }
 
 fn require_ready_coordination_schema(

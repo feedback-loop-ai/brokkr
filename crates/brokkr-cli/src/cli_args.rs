@@ -34,7 +34,7 @@ use std::path::PathBuf;
 /// takes one (#374): `--db` outranks the journal the map names, and
 /// with neither the discovered folder's (decision 0083). Resolved once,
 /// by `JournalArgs::journal`, before the verb opens anything.
-#[derive(clap::Args)]
+#[derive(clap::Args, Default)]
 #[group(skip)]
 pub(super) struct JournalArgs {
     /// The world's map — the journal it names is the one opened (default the found folder's
@@ -45,6 +45,22 @@ pub(super) struct JournalArgs {
     /// .brokkr/state/forge.db, or a library's .forge/forge.db.
     #[arg(long)]
     pub(super) db: Option<PathBuf>,
+}
+
+/// What `runs` and `runs inspect` read, the journal or a storage backend,
+/// and how they print it, asked the same way at both.
+#[derive(clap::Args, Default)]
+#[group(skip)]
+pub(super) struct ReadViewArgs {
+    #[command(flatten)]
+    pub(super) journal: JournalArgs,
+    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to
+    /// `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted.
+    #[arg(long, value_name = "TARGET", conflicts_with = "db")]
+    pub(super) store: Option<String>,
+    /// Emit the view model verbatim — this is what scripts read.
+    #[arg(long)]
+    pub(super) json: bool,
 }
 
 #[derive(clap::Args)]
@@ -400,21 +416,8 @@ pub(super) struct InspectArgs {
     /// Full run id, a unique run-id prefix, or `latest`.
     #[arg(long)]
     pub(super) run: String,
-    /// The world's map — the journal it names is the one opened (default the found folder's
-    /// .brokkr/realms.json, or a library's ./realms.json, when present).
-    #[arg(long)]
-    pub(super) realms: Option<PathBuf>,
-    /// The workspace journal. Outranks the map's journal; without either, the found folder's
-    /// .brokkr/state/forge.db, or a library's .forge/forge.db.
-    #[arg(long)]
-    pub(super) db: Option<PathBuf>,
-    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to
-    /// `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted.
-    #[arg(long, value_name = "TARGET", conflicts_with = "db")]
-    pub(super) store: Option<String>,
-    /// Emit the view model verbatim — this is what scripts read.
-    #[arg(long)]
-    pub(super) json: bool,
+    #[command(flatten)]
+    pub(super) read: ReadViewArgs,
     /// Scope the readout to one phase.
     #[arg(long)]
     pub(super) phase: Option<String>,
@@ -462,14 +465,8 @@ pub(super) struct SeatsArgs {
     /// Full run id, a unique run-id prefix, or `latest`.
     #[arg(long)]
     pub(super) run: String,
-    /// The world's map — the journal it names is the one opened (default the found folder's
-    /// .brokkr/realms.json, or a library's ./realms.json, when present).
-    #[arg(long)]
-    pub(super) realms: Option<PathBuf>,
-    /// The workspace journal. Outranks the map's journal; without either, the found folder's
-    /// .brokkr/state/forge.db, or a library's .forge/forge.db.
-    #[arg(long)]
-    pub(super) db: Option<PathBuf>,
+    #[command(flatten)]
+    pub(super) journal: JournalArgs,
     /// Emit the view model verbatim — `runs inspect --json`'s own bytes.
     #[arg(long)]
     pub(super) json: bool,
@@ -590,21 +587,8 @@ pub(super) struct BridgeArgs {
 #[derive(clap::Args, Default)]
 #[group(skip)]
 pub(super) struct RunsArgs {
-    /// The world's map — the journal it names is the one opened (default the found folder's
-    /// .brokkr/realms.json, or a library's ./realms.json, when present).
-    #[arg(long)]
-    pub(super) realms: Option<PathBuf>,
-    /// The workspace journal. Outranks the map's journal; without either, the found folder's
-    /// .brokkr/state/forge.db, or a library's .forge/forge.db.
-    #[arg(long)]
-    pub(super) db: Option<PathBuf>,
-    /// Storage backend target (`sqlite:<path>`, `fs:<dir>`, or `postgres://<user>@<host>/<db>`). Falls back to
-    /// `BROKKR_STORE_URL` when `--store`, `--db`, and `--realms` are all omitted.
-    #[arg(long, value_name = "TARGET", conflicts_with = "db")]
-    pub(super) store: Option<String>,
-    /// Emit the view model verbatim — this is what scripts read.
-    #[arg(long)]
-    pub(super) json: bool,
+    #[command(flatten)]
+    pub(super) read: ReadViewArgs,
     /// Print one page of at most N runs, and where the next page starts (`next`).
     #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(1..))]
     pub(super) limit: Option<u32>,

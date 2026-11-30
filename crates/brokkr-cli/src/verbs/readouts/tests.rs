@@ -152,14 +152,11 @@ fn every_run_reader_reads_through_the_pages() {
 /// `brokkr runs inspect --run <run>`, `--json` as `json` asks, over `db`, and
 /// `--capability-call` where `call` names one.
 fn inspect_args(db: &Path, run: &str, json: bool, call: Option<&str>) -> InspectArgs {
-    let (realms, db, capability_call) = (None, Some(db.to_path_buf()), call.map(String::from));
+    let (read, capability_call) = (crate::tests::read_at(db, json), call.map(String::from));
     let (run, phase, seat, repo) = (run.to_string(), None, None, None);
     InspectArgs {
         run,
-        realms,
-        db,
-        store: None,
-        json,
+        read,
         phase,
         seat,
         capability_call,
@@ -169,13 +166,8 @@ fn inspect_args(db: &Path, run: &str, json: bool, call: Option<&str>) -> Inspect
 
 /// `brokkr runs seats --run <run>`, `--json` as `json` asks, over `db`.
 fn seats_args(db: &Path, run: &str, json: bool) -> SeatsArgs {
-    let (run, realms, db) = (run.to_string(), None, Some(db.to_path_buf()));
-    SeatsArgs {
-        run,
-        realms,
-        db,
-        json,
-    }
+    let (run, journal) = (run.to_string(), crate::tests::at(db));
+    SeatsArgs { run, journal, json }
 }
 
 /// `inspect` and `seats` print the pages (decision 0089 slice 3), each

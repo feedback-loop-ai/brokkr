@@ -79,10 +79,7 @@ fn inspected(workspace: &Path, db: &Path, run: &str) -> String {
     let mut out = Vec::new();
     let args = InspectArgs {
         run: run.into(),
-        realms: None,
-        db: Some(db.to_path_buf()),
-        store: None,
-        json: true,
+        read: crate::tests::read_at(db, true),
         phase: None,
         seat: None,
         capability_call: None,

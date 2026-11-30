@@ -1,4 +1,4 @@
-use super::{pi64, pstr, CooldownDbRow, MockDb, SqlRes};
+use super::{pi64, pstr, CooldownDbRow, MockDb, ProjEventRow, SqlRes};
 
 pub(super) fn exec_event_log(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
     if norm
@@ -141,17 +141,9 @@ fn exec_proj(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
             .proj_events
             .iter()
             .map(|((r, s), row)| {
-                vec![
-                    Some(r.clone()),
-                    Some(s.to_string()),
-                    Some(row.0.clone()),
-                    Some(row.1.clone()),
-                    row.2.clone(),
-                    row.3.clone(),
-                    Some(row.4.clone()),
-                    Some(row.5.clone()),
-                    Some(row.6.clone()),
-                ]
+                let mut columns = vec![Some(r.clone())];
+                columns.extend(projected_event_columns(*s, row));
+                columns
             })
             .collect();
         return Ok((rows, "SELECT".into()));
@@ -165,22 +157,26 @@ fn exec_proj(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {
             .proj_events
             .iter()
             .filter(|((r, s), _)| r == run_id && *s <= limit)
-            .map(|((_, s), row)| {
-                vec![
-                    Some(s.to_string()),
-                    Some(row.0.clone()),
-                    Some(row.1.clone()),
-                    row.2.clone(),
-                    row.3.clone(),
-                    Some(row.4.clone()),
-                    Some(row.5.clone()),
-                    Some(row.6.clone()),
-                ]
-            })
+            .map(|((_, s), row)| projected_event_columns(*s, row))
             .collect();
         return Ok((rows, "SELECT".into()));
     }
     exec_proj_writes(db, norm, params)
+}
+
+/// A projected event's columns from `seq` on, as both stream queries select
+/// them.
+fn projected_event_columns(seq: i64, row: &ProjEventRow) -> Vec<Option<String>> {
+    vec![
+        Some(seq.to_string()),
+        Some(row.0.clone()),
+        Some(row.1.clone()),
+        row.2.clone(),
+        row.3.clone(),
+        Some(row.4.clone()),
+        Some(row.5.clone()),
+        Some(row.6.clone()),
+    ]
 }
 
 fn exec_proj_writes(db: &mut MockDb, norm: &str, params: &[Option<String>]) -> SqlRes {

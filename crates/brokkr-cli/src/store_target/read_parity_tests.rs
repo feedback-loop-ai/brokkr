@@ -15,52 +15,33 @@ use brokkr_store_pg::PgStore;
 use serde_json::json;
 
 use super::read::{
-    inspect_load, report_doctor_at, report_fs_log_and_index_with, runs, runs_on_pg, PortReadError,
+    inspect_load, report_doctor_at, report_fs_log_and_index_with, runs_on_pg, PortReadError,
     PortRunsAsk, PortTarget,
 };
-use super::read_tests::started_and_completed_events_at;
+use super::read_tests::{json_runs, open_split_dir, started_and_completed_events_at};
 use crate::doctor::Report;
 use crate::fleet::Filter;
 use crate::render::Style;
 use crate::selector::{refusal_kind, Refusal};
 use crate::store_target::FsStorePaths;
 
-fn json_fs_runs(split: &std::path::Path, run: Option<&str>) -> anyhow::Result<serde_json::Value> {
-    let mut out = Vec::new();
-    runs(
-        PortTarget::Fs(split),
-        PortRunsAsk {
-            json: true,
-            limit: None,
-            after: None,
-            run,
-            filter: Filter::default(),
-            now: "2026-11-28T12:00:00Z",
-        },
-        &Style::plain(120),
-        &mut out,
-    )?;
-    Ok(serde_json::from_slice(&out).unwrap())
-}
+/// The instant the tied runs start and complete at.
+const TIED_TS: &str = "2026-11-28T10:00:00Z";
 
-fn open_split_dir(
-    root: &std::path::Path,
-    name: &str,
-) -> (std::path::PathBuf, FsStorePaths, FsEventLog) {
-    let split = root.join(name);
-    let paths = FsStorePaths::of(&split);
-    let log = FsEventLog::open(&paths.runs).unwrap();
-    (split, paths, log)
+/// `run-<tag>` of feature `feat-<tag>`, started and completed at
+/// [`TIED_TS`]: its events beside its manifest.
+fn tied_run(tag: &str) -> (Vec<brokkr_core::EventEnvelope>, serde_json::Value) {
+    let (run, feature) = (format!("run-{tag}"), format!("feat-{tag}"));
+    (
+        started_and_completed_events_at(&run, &feature, TIED_TS, TIED_TS),
+        sample_manifest(&feature),
+    )
 }
 
 #[test]
 fn fs_partial_stale_and_mixed_list_order_keep_identical_latest_before_and_after_reindex() {
     let tmp = tempfile::tempdir().unwrap();
-    let ts = "2026-11-28T10:00:00Z";
-    let ev_z = started_and_completed_events_at("run-z", "feat-z", ts, ts);
-    let ev_a = started_and_completed_events_at("run-a", "feat-a", ts, ts);
-    let m_z = sample_manifest("feat-z");
-    let m_a = sample_manifest("feat-a");
+    let ((ev_z, m_z), (ev_a, m_a)) = (tied_run("z"), tied_run("a"));
 
     // 1. Partial index: run-z has list_order=0 (unindexed), run-a has list_order=1 (indexed).
     let split_partial = tmp.path().join("partial");
@@ -73,7 +54,7 @@ fn fs_partial_stale_and_mixed_list_order_keep_identical_latest_before_and_after_
                 m,
                 &RunMetadata {
                     feature: m["feature"].as_str().unwrap().into(),
-                    created_at: ts.into(),
+                    created_at: TIED_TS.into(),
                     list_order: Some(ord),
                 },
             )
@@ -137,11 +118,7 @@ fn fs_partial_stale_and_mixed_list_order_keep_identical_latest_before_and_after_
 #[test]
 fn fs_stale_timestamp_and_mixed_list_order_keep_identical_latest_after_reindex() {
     let tmp = tempfile::tempdir().unwrap();
-    let ts = "2026-11-28T10:00:00Z";
-    let ev_z = started_and_completed_events_at("run-z", "feat-z", ts, ts);
-    let ev_a = started_and_completed_events_at("run-a", "feat-a", ts, ts);
-    let m_z = sample_manifest("feat-z");
-    let m_a = sample_manifest("feat-a");
+    let ((ev_z, m_z), (ev_a, m_a)) = (tied_run("z"), tied_run("a"));
 
     // 3. Stale timestamp in index.db must NOT distort projected_pos.
     let split_stale = tmp.path().join("stale-ts");
@@ -197,7 +174,7 @@ fn fs_stale_timestamp_and_mixed_list_order_keep_identical_latest_after_reindex()
             &m_z,
             &RunMetadata {
                 feature: "feat-z".into(),
-                created_at: ts.into(),
+                created_at: TIED_TS.into(),
                 list_order: Some(0),
             },
         )
@@ -260,9 +237,7 @@ fn sample_mixed_cooldown_event(run_id: &str, event_id: &str) -> brokkr_core::Eve
 #[test]
 fn negative_projected_head_seq_never_blocks_fs_reads_and_doctor_flags_divergence_queue_and_clock() {
     let tmp = tempfile::tempdir().unwrap();
-    let split = tmp.path().join("split");
-    let paths = FsStorePaths::of(&split);
-    let log = FsEventLog::open(&paths.runs).unwrap();
+    let (split, paths, log) = open_split_dir(tmp.path(), "split");
     let ev1 = started_and_completed_events_at(
         "run-ok-1",
         "feat-1",
@@ -394,7 +369,7 @@ fn assert_fs_doctor_queue_and_cooldown_clock(
         )
         .unwrap();
     let _ = std::fs::remove_file(&paths.queue);
-    let fleet_val = json_fs_runs(split, None).unwrap();
+    let fleet_val = json_runs(PortTarget::Fs(split), None).unwrap();
     assert_eq!(fleet_val["count"], 2);
     let (_, exact_id, _, _) =
         inspect_load(PortTarget::Fs(split), "run-ok-1", "2026-11-28T12:00:00Z").unwrap();
@@ -413,8 +388,8 @@ fn assert_fs_doctor_queue_and_cooldown_clock(
     let wal_link = paths.index.with_file_name("index.db-wal");
     let _ = std::fs::remove_file(&wal_link);
     std::os::unix::fs::symlink(paths.root.join("elsewhere-wal"), &wal_link).unwrap();
-    let sym_err =
-        json_fs_runs(split, None).expect_err("symlinked index.db-wal must still be refused");
+    let sym_err = json_runs(PortTarget::Fs(split), None)
+        .expect_err("symlinked index.db-wal must still be refused");
     assert!(matches!(
         sym_err.downcast_ref::<PortReadError>(),
         Some(PortReadError::Store(StoreError::SymlinkRefused(_)))
@@ -667,7 +642,7 @@ fn exact_inspect_and_single_run_bypass_locked_and_unrelated_streams() {
         inspect_load(PortTarget::Fs(&split), "run-go", "2026-11-28T12:00:00Z").unwrap();
     assert_eq!(prefix_id, "run-good-1");
 
-    let single_val = json_fs_runs(&split, Some("run-good-1")).unwrap();
+    let single_val = json_runs(PortTarget::Fs(&split), Some("run-good-1")).unwrap();
     assert_eq!(single_val["runs"][0]["run_id"], "run-good-1");
 
     // Empty and unsafe path selectors still refuse cleanly via selector rules without touching locks.
@@ -853,7 +828,7 @@ fn latest_never_skips_unreadable_newest_run_with_or_without_index() {
     )
     .unwrap();
     std::fs::write(paths.runs.join("run-new/events.ndjson"), b"not-json\n").unwrap();
-    let meta_fleet = json_fs_runs(&split, None).unwrap();
+    let meta_fleet = json_runs(PortTarget::Fs(&split), None).unwrap();
     let meta_row = meta_fleet["runs"]
         .as_array()
         .unwrap()
@@ -878,7 +853,7 @@ fn latest_never_skips_unreadable_newest_run_with_or_without_index() {
         ),
         "expected latest to fail on corrupt newest run, got: {err_indexed}"
     );
-    let fleet_val = json_fs_runs(&split, None).unwrap();
+    let fleet_val = json_runs(PortTarget::Fs(&split), None).unwrap();
     let new_row = fleet_val["runs"]
         .as_array()
         .unwrap()

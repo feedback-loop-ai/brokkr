@@ -4,8 +4,7 @@
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventType;
 use brokkr_store::ports::{
-    export_canonical_ndjson, CoordinationStore, EventLog, FsEventLog, NewEvent, ProjectionStore,
-    RunMetadata,
+    export_canonical_ndjson, CoordinationStore, EventLog, FsEventLog, ProjectionStore, RunMetadata,
 };
 use brokkr_store::{Store, StoreError};
 use brokkr_store_pg::test_support::{sample_manifest, sealed_env, MockPgServer};
@@ -20,6 +19,7 @@ use super::pg::{
 use super::{migrate, reindex, MigrateArgs, ParityKind, ReindexArgs, SplitError};
 use crate::cli_args::JournalArgs;
 use crate::store_target::StoreTargetError;
+use crate::tests::rate_limited::rate_limited_failure;
 
 fn seed_sqlite_store(db_path: &std::path::Path) {
     let mut store = Store::open(db_path).unwrap();
@@ -576,26 +576,7 @@ fn assert_refuses_non_empty_coordination_and_projection_pg(db_path: &std::path::
     let pg_cd_only = MockPgServer::start();
     {
         let cd_store = PgStore::connect(&pg_cd_only.config()).unwrap();
-        let cd_ev = NewEvent {
-            event_type: EventType::EffectFailed,
-            payload: json!({
-                "effect_id": "eff-1",
-                "attempt_id": "att-1",
-                "waits": [{
-                    "provider": "anthropic",
-                    "route": "sonnet",
-                    "until": "2026-11-28T13:00:00Z",
-                    "words": "rate limited",
-                    "retry_after_seconds": 60,
-                    "seconds": 60,
-                    "rounds": 1
-                }]
-            }),
-            causation_id: None,
-            attempt_id: Some("att-1"),
-            ts: "2026-11-28T11:59:00Z",
-        }
-        .seal("cd-only-run", 1, "e1".into(), ZERO_HASH);
+        let cd_ev = rate_limited_failure("cd-only-run", 1, "e1", ZERO_HASH);
         cd_store.apply_cooldowns("cd-only-run", &[cd_ev]).unwrap();
     }
     let err_cd = migrate_to_postgres(

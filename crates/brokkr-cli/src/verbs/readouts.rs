@@ -16,8 +16,9 @@ use brokkr_store::{Store, StoreError};
 use brokkr_view::capability_calls::{CallEvidence, CapabilityCall, NO_RETAINED};
 use serde_json::json;
 
-use crate::cli_args::{CompareArgs, CostsArgs, InspectArgs, LedgerArgs, RealmsArgs};
-use crate::cli_args::{ReplayArgs, RunsArgs, SeatsArgs, TuiArgs, UiArgs, WatchArgs};
+use crate::cli_args::{CompareArgs, CostsArgs, InspectArgs, JournalArgs, LedgerArgs, RealmsArgs};
+use crate::cli_args::{ReadViewArgs, ReplayArgs, RunsArgs};
+use crate::cli_args::{SeatsArgs, TuiArgs, UiArgs, WatchArgs};
 use crate::run_pages::{self, Rows, Shows};
 use crate::store_target::read::{self as port_read, PortRunsAsk, PortTarget};
 use crate::store_target::StoreTarget;
@@ -200,10 +201,12 @@ fn inspect_with(
     workspace: &Path,
     InspectArgs {
         run,
-        realms,
-        db,
-        store,
-        json,
+        read:
+            ReadViewArgs {
+                journal: JournalArgs { realms, db },
+                store,
+                json,
+            },
         phase,
         seat,
         capability_call,
@@ -440,8 +443,7 @@ fn seats_with(
     workspace: &Path,
     SeatsArgs {
         run,
-        realms,
-        db,
+        journal: JournalArgs { realms, db },
         json,
     }: SeatsArgs,
     out: &mut dyn Write,
@@ -544,10 +546,12 @@ pub(crate) fn replay(
 /// hearths. One hearth is read a page at a time (decision 0089).
 pub(crate) fn runs(workspace: &Path, args: RunsArgs) -> Result<ExitCode> {
     let RunsArgs {
-        realms,
-        db,
-        store,
-        json,
+        read:
+            ReadViewArgs {
+                journal: JournalArgs { realms, db },
+                store,
+                json,
+            },
         limit,
         after,
         run,

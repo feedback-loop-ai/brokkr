@@ -4,6 +4,7 @@
 //! migrates all runs from a monolithic `forge.db` into a split layout with
 //! canonical NDJSON parity verification.
 
+use std::fmt::Arguments;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -262,22 +263,17 @@ fn reindex_explicit(target: StoreTarget) -> Result<ExitCode> {
     match target {
         StoreTarget::Postgres(cfg) => {
             let report = pg::reindex_postgres(&cfg)?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
-            eprintln!(
-                "reindexed {} runs ({} events) in {}",
-                report.runs, report.events, report.store
-            );
-            Ok(Exit::Completed.into())
+            print_report(
+                &report,
+                format_args!(
+                    "reindexed {} runs ({} events) in {}",
+                    report.runs, report.events, report.store
+                ),
+            )
         }
         StoreTarget::Fs(dir) => {
             let paths = crate::store_target::FsStorePaths::of(&dir);
-            let report = reindex_report(&paths.runs, &paths.index)?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
-            eprintln!(
-                "reindexed {} runs ({} events) from {} into {}",
-                report.runs, report.events, report.runs_dir, report.index
-            );
-            Ok(Exit::Completed.into())
+            reindex_split(&paths.runs, &paths.index)
         }
         StoreTarget::Sqlite(_) => Err(SplitError::UnsupportedReindexTarget.into()),
     }
@@ -290,13 +286,39 @@ fn reindex_local(
     journal: JournalArgs,
 ) -> Result<ExitCode> {
     let (runs_dir, index_path) = resolve_split_paths(workspace, runs, index, journal)?;
-    let report = reindex_report(&runs_dir, &index_path)?;
-    println!("{}", serde_json::to_string_pretty(&report)?);
-    eprintln!(
-        "reindexed {} runs ({} events) from {} into {}",
-        report.runs, report.events, report.runs_dir, report.index
-    );
+    reindex_split(&runs_dir, &index_path)
+}
+
+/// Rebuild the split layout's index from its runs directory and report it.
+fn reindex_split(runs_dir: &Path, index_path: &Path) -> Result<ExitCode> {
+    let report = reindex_report(runs_dir, index_path)?;
+    print_report(
+        &report,
+        format_args!(
+            "reindexed {} runs ({} events) from {} into {}",
+            report.runs, report.events, report.runs_dir, report.index
+        ),
+    )
+}
+
+/// How a split verb ends: its report as JSON on stdout, then its summary on
+/// stderr.
+fn print_report(report: &impl Serialize, summary: Arguments<'_>) -> Result<ExitCode> {
+    println!("{}", serde_json::to_string_pretty(report)?);
+    eprintln!("{summary}");
     Ok(Exit::Completed.into())
+}
+
+/// [`print_report`] for a migration, whichever backend it wrote.
+fn print_migrated(
+    report: &impl Serialize,
+    (runs, events): (u64, u64),
+    (from, to): (&str, &str),
+) -> Result<ExitCode> {
+    print_report(
+        report,
+        format_args!("migrated {runs} runs ({events} events) from {from} to {to}"),
+    )
 }
 
 fn reindex_report(runs_dir: &Path, index_path: &Path) -> Result<ReindexReport, SplitError> {
@@ -351,12 +373,8 @@ pub(crate) fn migrate(
     match pg::parse_migrate_dest_env(&to)? {
         pg::MigrateDest::Postgres(cfg) => {
             let report = pg::migrate_to_postgres(&source, &cfg)?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
-            eprintln!(
-                "migrated {} runs ({} events) from {} to {}",
-                report.runs, report.events, report.from, report.to
-            );
-            Ok(Exit::Completed.into())
+            let (counts, ends) = ((report.runs, report.events), (&*report.from, &*report.to));
+            print_migrated(&report, counts, ends)
         }
         pg::MigrateDest::Fs(dest_dir) => {
             let pg::MigrateSource::Sqlite(from_db) = source else {
@@ -367,12 +385,8 @@ pub(crate) fn migrate(
             };
             let store = open_journal(&from_db, Access::Read)?;
             let report = migrate_report(&store, &from_db, &dest_dir)?;
-            println!("{}", serde_json::to_string_pretty(&report)?);
-            eprintln!(
-                "migrated {} runs ({} events) from {} to {}",
-                report.runs, report.events, report.from, report.to
-            );
-            Ok(Exit::Completed.into())
+            let (counts, ends) = ((report.runs, report.events), (&*report.from, &*report.to));
+            print_migrated(&report, counts, ends)
         }
     }
 }

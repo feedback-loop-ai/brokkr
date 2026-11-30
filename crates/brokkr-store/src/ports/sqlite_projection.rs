@@ -23,11 +23,10 @@ use super::sqlite_schema::{read_user_version, ExpectedSchema, SchemaMatch};
 
 use super::{
     checked_seq, divergent, missing_manifest_feature, normalize_storage_path,
-    open_standalone_store, projection_ops::resolve_projection_listing, read_verified_log,
-    rebuild_run_header, reconcile_projection_batch, reject_non_regular_file, reject_symlink,
-    sort_verified_runs, sqlite_sidecar_path, validate_projection_apply, EventLog,
-    ProjectionBatchOps, ProjectionPlan, ProjectionSnapshot, ProjectionStore, RunMetadata,
-    StoredProjectionEvent, StoredProjectionRun,
+    open_standalone_store, projection_ops::resolve_projection_listing, read_only_store,
+    read_verified_log, rebuild_run_header, reconcile_projection_batch, sort_verified_runs,
+    validate_projection_apply, EventLog, ProjectionBatchOps, ProjectionPlan, ProjectionSnapshot,
+    ProjectionStore, RunMetadata, StoredProjectionEvent, StoredProjectionRun,
 };
 
 const PROJECTION_SCHEMA_VERSION_V1: &str = "1";
@@ -252,21 +251,9 @@ struct ProjectedEventRow {
 pub(super) fn read_only_projection<T>(
     normalized: &Path,
     op: &'static str,
-    mut f: impl FnMut(&Transaction<'_>, ProjectionSchemaState) -> Result<T, StoreError>,
+    f: impl FnMut(&Transaction<'_>, ProjectionSchemaState) -> Result<T, StoreError>,
 ) -> Result<T, StoreError> {
-    let _ = reject_non_regular_file(normalized)?;
-    let _ = reject_symlink(&sqlite_sidecar_path(normalized, "-wal"))?;
-    let _ = reject_symlink(&sqlite_sidecar_path(normalized, "-shm"))?;
-    crate::untouched::read_connection_untouched(normalized, |conn| {
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        patiently(op, BUSY_TIMEOUT, normalized, || {
-            let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Deferred)?;
-            let state = inspect_projection_schema(&tx, normalized)?;
-            let out = f(&tx, state)?;
-            tx.commit()?;
-            Ok(out)
-        })
-    })
+    read_only_store(normalized, op, inspect_projection_schema, f)
 }
 
 fn query_projected_runs(conn: &Connection) -> Result<Vec<(String, String, String)>, StoreError> {

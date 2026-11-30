@@ -15,6 +15,42 @@ use crate::test_support::{
     claim_admitting, sample_manifest, sealed_env, MockPgServer, MockSearchPath,
 };
 use crate::{PgCoordinationStore, PgError, PgEventLog, PgProjectionStore, PgStore};
+use effect_started::effect_started_after;
+use pg_queries::assert_no_mutating_queries;
+
+#[path = "../../../tests/support/effect_started.rs"]
+mod effect_started;
+#[path = "../../../tests/support/pg_queries.rs"]
+mod pg_queries;
+
+/// Whether an empty-database migration of `run` alone, its parity check
+/// passing, is admitted.
+fn migration_admitted(client: &mut crate::PgClient, run: &crate::PgMigrationRun<'_>) -> bool {
+    PgStore::migrate_empty_database(client, std::slice::from_ref(run), |_| Ok::<(), ()>(()))
+        .unwrap()
+        .unwrap()
+}
+
+/// A mock server and its store, holding the one run `m-run-1`, started and
+/// projected.
+fn started_edge_run() -> (MockPgServer, PgStore) {
+    let srv = MockPgServer::start();
+    let store = PgStore::connect(&srv.config()).unwrap();
+    let m1 = sample_manifest("edge-1");
+    let e1 = sealed_env(
+        "m-run-1",
+        1,
+        ZERO_HASH,
+        EventType::RunStarted,
+        json!({ "feature": "edge-1", "manifest": m1 }),
+        "2026-11-28T10:00:00Z",
+    );
+    store
+        .import_run_stream("m-run-1", &m1, std::slice::from_ref(&e1))
+        .unwrap();
+    store.rebuild_from(&store).unwrap();
+    (srv, store)
+}
 
 #[test]
 fn journal_end_to_end_over_split_pg_ports_and_unified_pg_store() {
@@ -1243,21 +1279,7 @@ fn config_redaction_with_password_and_store_read_only_and_metadata() {
     let server = MockPgServer::start();
     let err = PgStore::connect_read_only(&server.config()).err().unwrap();
     assert!(matches!(err, PgError::IncompatibleSchema(_)));
-    {
-        let db = server.db.lock().unwrap();
-        for q in &db.queries {
-            assert!(
-                !q.starts_with("CREATE")
-                    && !q.starts_with("INSERT")
-                    && !q.starts_with("UPDATE")
-                    && !q.starts_with("DELETE")
-                    && !q.starts_with("LOCK")
-                    && !q.starts_with("DROP")
-                    && !q.contains("pg_advisory_xact_lock"),
-                "read-only connect issued mutating query: {q}"
-            );
-        }
-    }
+    assert_no_mutating_queries(&server.db.lock().unwrap().queries, "read-only connect");
 
     // Initialize once via connect(), create an unstarted run with metadata, rebuild.
     let writer = PgStore::connect(&server.config()).unwrap();
@@ -1300,21 +1322,7 @@ fn config_redaction_with_password_and_store_read_only_and_metadata() {
         .active_cooldowns("2026-11-28T00:00:00Z")
         .unwrap()
         .is_empty());
-    {
-        let db = server.db.lock().unwrap();
-        for q in &db.queries {
-            assert!(
-                !q.starts_with("CREATE")
-                    && !q.starts_with("INSERT")
-                    && !q.starts_with("UPDATE")
-                    && !q.starts_with("DELETE")
-                    && !q.starts_with("LOCK")
-                    && !q.starts_with("DROP")
-                    && !q.contains("pg_advisory_xact_lock"),
-                "read-only operations issued mutating query: {q}"
-            );
-        }
-    }
+    assert_no_mutating_queries(&server.db.lock().unwrap().queries, "read-only operations");
 
     // Missing schema_meta column -> IncompatibleSchema.
     server
@@ -1472,13 +1480,7 @@ fn atomic_migration_rolls_back_ddl_legacy_indexes_and_reads_headers() {
             "brokkr_projected_runs".into(),
         );
     }
-    assert!(
-        !PgStore::migrate_empty_database(&mut client, std::slice::from_ref(&run), |_| {
-            Ok::<(), ()>(())
-        })
-        .unwrap()
-        .unwrap()
-    );
+    assert!(!migration_admitted(&mut client, &run));
     assert!(srv.db.lock().unwrap().created_tables.is_empty());
     assert!(srv.db.lock().unwrap().schema_meta.is_empty());
     assert!(srv
@@ -1514,13 +1516,7 @@ fn assert_atomic_migration_remaining_probes_and_headers(
             "{}".into(),
         ),
     );
-    assert!(
-        !PgStore::migrate_empty_database(client, std::slice::from_ref(run), |_| {
-            Ok::<(), ()>(())
-        })
-        .unwrap()
-        .unwrap()
-    );
+    assert!(!migration_admitted(client, run));
     srv.db.lock().unwrap().proj_events.clear();
 
     srv.db
@@ -1528,13 +1524,7 @@ fn assert_atomic_migration_remaining_probes_and_headers(
         .unwrap()
         .queue_waits
         .insert((1, 1), "cond".into());
-    assert!(
-        !PgStore::migrate_empty_database(client, std::slice::from_ref(run), |_| {
-            Ok::<(), ()>(())
-        })
-        .unwrap()
-        .unwrap()
-    );
+    assert!(!migration_admitted(client, run));
     srv.db.lock().unwrap().queue_waits.clear();
 
     // Clean empty-DB migration commits DDL + started & unstarted runs (with equal created_at) atomically.
@@ -1680,23 +1670,10 @@ fn concurrent_migrations_refuse_second_disjoint_import_under_repeatable_read_def
 
 #[test]
 fn mock_pg_server_edge_paths() {
-    use crate::{PgClient, PgError, PgStore};
+    use crate::{PgClient, PgError};
 
-    let srv = MockPgServer::start();
-    let store = PgStore::connect(&srv.config()).unwrap();
-    let m1 = sample_manifest("edge-1");
-    let e1 = sealed_env(
-        "m-run-1",
-        1,
-        ZERO_HASH,
-        EventType::RunStarted,
-        json!({ "feature": "edge-1", "manifest": m1 }),
-        "2026-11-28T10:00:00Z",
-    );
-    store
-        .import_run_stream("m-run-1", &m1, std::slice::from_ref(&e1))
-        .unwrap();
-    store.rebuild_from(&store).unwrap();
+    // The store stays connected while the raw client queries beside it.
+    let (srv, _store) = started_edge_run();
 
     let mut raw = PgClient::connect(&srv.config()).unwrap();
     assert_eq!(
@@ -1746,23 +1723,7 @@ fn mock_pg_server_edge_paths() {
 
 #[test]
 fn mock_pg_server_wait_claims_and_eof_close() {
-    use crate::PgStore;
-
-    let srv = MockPgServer::start();
-    let store = PgStore::connect(&srv.config()).unwrap();
-    let m1 = sample_manifest("edge-1");
-    let e1 = sealed_env(
-        "m-run-1",
-        1,
-        ZERO_HASH,
-        EventType::RunStarted,
-        json!({ "feature": "edge-1", "manifest": m1 }),
-        "2026-11-28T10:00:00Z",
-    );
-    store
-        .import_run_stream("m-run-1", &m1, std::slice::from_ref(&e1))
-        .unwrap();
-    store.rebuild_from(&store).unwrap();
+    let (srv, store) = started_edge_run();
 
     let m2 = sample_manifest("second-proj");
     let e2 = sealed_env(
@@ -1857,14 +1818,7 @@ fn decode_count_validates_cardinality_and_non_negative_range_and_pg_parity_check
         json!({ "feature": "pg-par", "manifest": m }),
         "2026-11-28T10:00:00Z",
     );
-    let e2 = NewEvent {
-        event_type: EventType::EffectStarted,
-        payload: json!({ "effect_id": "eff-1", "attempt_id": "att-1", "member": "m1" }),
-        causation_id: Some(&e1.event_id),
-        attempt_id: Some("att-1"),
-        ts: "2026-11-28T10:01:00Z",
-    }
-    .seal("pg-par-1", 2, "ev-pg-par-2".into(), &e1.event_hash);
+    let e2 = effect_started_after(&e1, "pg-par-1", "ev-pg-par-2".into());
     store.create_run("pg-par-1", &m).unwrap();
     store
         .append_envelopes("pg-par-1", (0, ZERO_HASH), &[e1, e2])

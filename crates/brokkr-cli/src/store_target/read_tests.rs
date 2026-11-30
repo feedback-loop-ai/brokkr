@@ -5,7 +5,7 @@ use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::ending::Ending;
 use brokkr_core::envelope::EventType;
 use brokkr_store::ports::{
-    EventLog, FsEventLog, NewEvent, ProjectionStore, RunMetadata, SqliteCoordinationStore,
+    EventLog, FsEventLog, ProjectionStore, RunMetadata, SqliteCoordinationStore,
     SqliteProjectionStore,
 };
 use brokkr_store::{Store, StoreError};
@@ -22,20 +22,60 @@ use crate::doctor::Report;
 use crate::fleet::Filter;
 use crate::render::Style;
 use crate::store_target::FsStorePaths;
+use crate::tests::rate_limited::rate_limited_failure;
+use pg_queries::assert_no_mutating_queries;
 
-fn assert_no_mutating_pg_queries(queries: &[String]) {
-    for q in queries {
-        assert!(
-            !q.starts_with("CREATE")
-                && !q.starts_with("INSERT")
-                && !q.starts_with("UPDATE")
-                && !q.starts_with("DELETE")
-                && !q.starts_with("LOCK")
-                && !q.starts_with("DROP")
-                && !q.contains("pg_advisory_xact_lock"),
-            "read-only operation emitted mutating SQL: {q}"
-        );
-    }
+#[path = "../../../../tests/support/pg_queries.rs"]
+mod pg_queries;
+
+/// A split store directory `name` under `root`, its event log open.
+pub(super) fn open_split_dir(
+    root: &std::path::Path,
+    name: &str,
+) -> (std::path::PathBuf, FsStorePaths, FsEventLog) {
+    let split = root.join(name);
+    let paths = FsStorePaths::of(&split);
+    let log = FsEventLog::open(&paths.runs).unwrap();
+    (split, paths, log)
+}
+
+/// `runs --json` over `target`, unfiltered and unpaged at the tests' clock,
+/// of every run or of the one `run` names.
+pub(super) fn json_runs(
+    target: PortTarget<'_>,
+    run: Option<&str>,
+) -> anyhow::Result<serde_json::Value> {
+    let mut out = Vec::new();
+    let ask = PortRunsAsk {
+        json: true,
+        limit: None,
+        after: None,
+        run,
+        filter: Filter::default(),
+        now: "2026-11-28T12:00:00Z",
+    };
+    runs(target, ask, &Style::plain(120), &mut out)?;
+    Ok(serde_json::from_slice(&out).unwrap())
+}
+
+/// The text `runs` prints over `target` for the first one-run page of the
+/// runs that shipped.
+fn first_shipped_page(target: PortTarget<'_>) -> String {
+    let mut out = Vec::new();
+    let ask = PortRunsAsk {
+        json: false,
+        limit: Some(1),
+        after: None,
+        run: None,
+        filter: Filter {
+            ending: Some(Ending::Shipped),
+            needs_operator: false,
+            hide_settled: false,
+        },
+        now: "2026-11-28T12:00:00Z",
+    };
+    runs(target, ask, &Style::plain(120), &mut out).unwrap();
+    String::from_utf8(out).unwrap()
 }
 
 pub(super) fn started_and_completed_events_at(
@@ -145,22 +185,7 @@ fn fs_read_surfaces_are_strictly_read_only_and_work_with_or_without_index() {
     assert!(!paths.queue.exists());
 
     // runs (without index.db) falls back to FsEventLog read-only.
-    let mut json_out = Vec::new();
-    runs(
-        PortTarget::Fs(&split_root),
-        PortRunsAsk {
-            json: true,
-            limit: None,
-            after: None,
-            run: None,
-            filter: Filter::default(),
-            now: "2026-11-28T12:00:00Z",
-        },
-        &Style::plain(120),
-        &mut json_out,
-    )
-    .unwrap();
-    let parsed: serde_json::Value = serde_json::from_slice(&json_out).unwrap();
+    let parsed = json_runs(PortTarget::Fs(&split_root), None).unwrap();
     assert_eq!(parsed["count"], 2);
     assert!(!paths.index.exists());
 }
@@ -191,26 +216,7 @@ fn fs_read_surfaces_with_index_queue_paging_filters_and_unindexed_membership() {
         let idx = SqliteProjectionStore::open(&paths.index).unwrap();
         idx.rebuild_from(&log).unwrap();
         let coord = SqliteCoordinationStore::open(&paths.queue).unwrap();
-        let cd_ev = NewEvent {
-            event_type: EventType::EffectFailed,
-            payload: json!({
-                "effect_id": "eff-1",
-                "attempt_id": "att-1",
-                "waits": [{
-                    "provider": "anthropic",
-                    "route": "sonnet",
-                    "until": "2026-11-28T13:00:00Z",
-                    "words": "rate limited",
-                    "retry_after_seconds": 60,
-                    "seconds": 60,
-                    "rounds": 1
-                }]
-            }),
-            causation_id: None,
-            attempt_id: Some("att-1"),
-            ts: "2026-11-28T11:59:00Z",
-        }
-        .seal("run-alpha-1", 3, "e3".into(), &evs1[1].event_hash);
+        let cd_ev = rate_limited_failure("run-alpha-1", 3, "e3", &evs1[1].event_hash);
         coord.apply_cooldowns("run-alpha-1", &[cd_ev]).unwrap();
     }
     for sidecar in [
@@ -223,26 +229,7 @@ fn fs_read_surfaces_with_index_queue_paging_filters_and_unindexed_membership() {
     }
 
     // Paged continuation hint preserves --ending / --needs-operator / --hide-settled flags.
-    let mut text_out = Vec::new();
-    runs(
-        PortTarget::Fs(&split_root),
-        PortRunsAsk {
-            json: false,
-            limit: Some(1),
-            after: None,
-            run: None,
-            filter: Filter {
-                ending: Some(Ending::Shipped),
-                needs_operator: false,
-                hide_settled: false,
-            },
-            now: "2026-11-28T12:00:00Z",
-        },
-        &Style::plain(120),
-        &mut text_out,
-    )
-    .unwrap();
-    let text_str = String::from_utf8(text_out).unwrap();
+    let text_str = first_shipped_page(PortTarget::Fs(&split_root));
     assert!(text_str.contains("next page  brokkr runs --store "));
     assert!(text_str.contains("--ending shipped"));
 
@@ -262,22 +249,7 @@ fn assert_fs_unindexed_run_membership_and_lag(split_root: &std::path::Path, log:
     );
     log.import_run_stream("run-gamma-3", &sample_manifest("feat-gamma"), &evs3)
         .unwrap();
-    let mut all_out = Vec::new();
-    runs(
-        PortTarget::Fs(split_root),
-        PortRunsAsk {
-            json: true,
-            limit: None,
-            after: None,
-            run: None,
-            filter: Filter::default(),
-            now: "2026-11-28T12:00:00Z",
-        },
-        &Style::plain(120),
-        &mut all_out,
-    )
-    .unwrap();
-    let all_val: serde_json::Value = serde_json::from_slice(&all_out).unwrap();
+    let all_val = json_runs(PortTarget::Fs(split_root), None).unwrap();
     assert_eq!(all_val["count"], 3);
     let (_, latest_id, _, _) =
         inspect_load(PortTarget::Fs(split_root), "latest", "2026-11-28T12:00:00Z").unwrap();
@@ -312,20 +284,7 @@ fn assert_fs_single_inspect_and_doctor(split_root: &std::path::Path) {
         .unwrap()
         .contains("run-alpha-1"));
 
-    let missing_err = runs(
-        PortTarget::Fs(split_root),
-        PortRunsAsk {
-            json: true,
-            limit: None,
-            after: None,
-            run: Some("no-such-run"),
-            filter: Filter::default(),
-            now: "2026-11-28T12:00:00Z",
-        },
-        &Style::plain(120),
-        &mut Vec::new(),
-    )
-    .unwrap_err();
+    let missing_err = json_runs(PortTarget::Fs(split_root), Some("no-such-run")).unwrap_err();
     assert!(matches!(
         missing_err.downcast_ref::<PortReadError>(),
         Some(PortReadError::Store(StoreError::RunNotFound(id))) if id == "no-such-run"
@@ -396,22 +355,7 @@ fn unpaged_port_runs_uses_view_section_order_needs_operator_before_newer_complet
     log.import_run_stream("run-newer-done", &sample_manifest("done-feat"), &evs_new)
         .unwrap();
 
-    let mut out = Vec::new();
-    runs(
-        PortTarget::Fs(&split),
-        PortRunsAsk {
-            json: true,
-            limit: None,
-            after: None,
-            run: None,
-            filter: Filter::default(),
-            now: "2026-11-28T12:00:00Z",
-        },
-        &Style::plain(120),
-        &mut out,
-    )
-    .unwrap();
-    let val: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    let val = json_runs(PortTarget::Fs(&split), None).unwrap();
     assert_eq!(val["count"], 2);
     assert_eq!(val["runs"][0]["run_id"], "run-needs-op");
     assert_eq!(val["runs"][1]["run_id"], "run-newer-done");
@@ -422,20 +366,7 @@ fn postgres_read_surfaces_are_strictly_read_only_reconcile_membership_and_strip_
     let server = MockPgServer::start();
     let cfg = server.config();
 
-    let uninit_err = runs(
-        PortTarget::Postgres(&cfg),
-        PortRunsAsk {
-            json: true,
-            limit: None,
-            after: None,
-            run: None,
-            filter: Filter::default(),
-            now: "2026-11-28T12:00:00Z",
-        },
-        &Style::plain(120),
-        &mut Vec::new(),
-    )
-    .unwrap_err();
+    let uninit_err = json_runs(PortTarget::Postgres(&cfg), None).unwrap_err();
     assert!(!uninit_err.to_string().contains(":pw@"));
 
     let mut doc_uninit = Report::empty();
@@ -444,7 +375,7 @@ fn postgres_read_surfaces_are_strictly_read_only_reconcile_membership_and_strip_
     let rendered = doc_uninit.render();
     assert!(rendered.contains("postgres://brokkr:***@127.0.0.1:"));
     assert!(!rendered.contains(":pw@"));
-    assert_no_mutating_pg_queries(&server.db.lock().unwrap().queries);
+    assert_no_mutating_queries(&server.db.lock().unwrap().queries, "read-only operation");
 
     {
         let writer = PgStore::connect(&cfg).unwrap();
@@ -472,26 +403,7 @@ fn postgres_read_surfaces_are_strictly_read_only_reconcile_membership_and_strip_
     server.db.lock().unwrap().queries.clear();
 
     // Paged text hint omits :***@ password so PGPASSWORD works, and keeps filter flags.
-    let mut paged_text = Vec::new();
-    runs(
-        PortTarget::Postgres(&cfg),
-        PortRunsAsk {
-            json: false,
-            limit: Some(1),
-            after: None,
-            run: None,
-            filter: Filter {
-                ending: Some(Ending::Shipped),
-                needs_operator: false,
-                hide_settled: false,
-            },
-            now: "2026-11-28T12:00:00Z",
-        },
-        &Style::plain(120),
-        &mut paged_text,
-    )
-    .unwrap();
-    let paged_str = String::from_utf8(paged_text).unwrap();
+    let paged_str = first_shipped_page(PortTarget::Postgres(&cfg));
     assert!(paged_str.contains(&format!(
         "next page  brokkr runs --store {} --limit 1 --after ",
         cfg.hint_url()
@@ -516,22 +428,7 @@ fn assert_pg_unindexed_membership_and_doctor(
     }
     server.db.lock().unwrap().queries.clear();
 
-    let mut json_out = Vec::new();
-    runs(
-        PortTarget::Postgres(cfg),
-        PortRunsAsk {
-            json: true,
-            limit: None,
-            after: None,
-            run: None,
-            filter: Filter::default(),
-            now: "2026-11-28T12:00:00Z",
-        },
-        &Style::plain(120),
-        &mut json_out,
-    )
-    .unwrap();
-    let val: serde_json::Value = serde_json::from_slice(&json_out).unwrap();
+    let val = json_runs(PortTarget::Postgres(cfg), None).unwrap();
     assert_eq!(val["count"], 3);
 
     let (view, resolved, state, events) = inspect_load(
@@ -557,7 +454,7 @@ fn assert_pg_unindexed_membership_and_doctor(
     )));
     assert!(!doc_str.contains(&format!("--store {}", cfg.redacted_url())));
     assert!(!doc_str.contains(":pw@"));
-    assert_no_mutating_pg_queries(&server.db.lock().unwrap().queries);
+    assert_no_mutating_queries(&server.db.lock().unwrap().queries, "read-only operation");
 }
 
 #[test]
@@ -640,7 +537,7 @@ fn postgres_doctor_detects_corrupt_chain_manifest_and_equal_length_mismatched_id
     .unwrap_err();
     assert!(clk_err.to_string().contains("not-rfc3339"));
     assert!(!clk_err.to_string().contains(":pw@"));
-    assert_no_mutating_pg_queries(&server2.db.lock().unwrap().queries);
+    assert_no_mutating_queries(&server2.db.lock().unwrap().queries, "read-only operation");
 }
 
 fn store_inspect_args(
@@ -652,10 +549,11 @@ fn store_inspect_args(
 ) -> crate::cli_args::InspectArgs {
     crate::cli_args::InspectArgs {
         run: run.into(),
-        realms,
-        db,
-        store,
-        json,
+        read: crate::cli_args::ReadViewArgs {
+            journal: crate::cli_args::JournalArgs { realms, db },
+            store,
+            json,
+        },
         phase: None,
         seat: None,
         capability_call: None,
@@ -736,10 +634,11 @@ fn cli_runs_inspect_and_doctor_route_via_store_flag_and_validate_realms() {
     let err_runs_bad_store = crate::verbs::readouts::runs(
         tmp.path(),
         crate::cli_args::RunsArgs {
-            realms: None,
-            db: None,
-            store: Some("mysql://bad".into()),
-            json: true,
+            read: crate::cli_args::ReadViewArgs {
+                journal: crate::cli_args::JournalArgs::default(),
+                store: Some("mysql://bad".into()),
+                json: true,
+            },
             limit: None,
             after: None,
             run: None,
@@ -873,22 +772,7 @@ fn port_read_quarantines_corrupt_runs_manifest_and_meta_and_checks_fs_doctor_str
         .unwrap();
     std::fs::write(paths.runs.join("run-bad-meta/run_meta.json"), b"{bad-json").unwrap();
 
-    let mut q_out = Vec::new();
-    runs(
-        PortTarget::Fs(&split),
-        PortRunsAsk {
-            json: true,
-            limit: None,
-            after: None,
-            run: None,
-            filter: Filter::default(),
-            now: "2026-11-28T12:00:00Z",
-        },
-        &Style::plain(120),
-        &mut q_out,
-    )
-    .unwrap();
-    let q_val: serde_json::Value = serde_json::from_slice(&q_out).unwrap();
+    let q_val = json_runs(PortTarget::Fs(&split), None).unwrap();
     assert_eq!(q_val["count"], 4);
     let by_id: std::collections::BTreeMap<&str, &serde_json::Value> = q_val["runs"]
         .as_array()
@@ -1021,22 +905,7 @@ fn assert_fs_doctor_strict_index_and_queue_checks(
         idx.apply_envelopes("run-bad-load", Some(&sample_manifest("bad-load")), evs)
             .unwrap();
     }
-    let mut indexed_bad_out = Vec::new();
-    runs(
-        PortTarget::Fs(split),
-        PortRunsAsk {
-            json: true,
-            limit: None,
-            after: None,
-            run: Some("run-bad-load"),
-            filter: Filter::default(),
-            now: "2026-11-28T12:00:00Z",
-        },
-        &Style::plain(120),
-        &mut indexed_bad_out,
-    )
-    .unwrap();
-    let idx_bad_val: serde_json::Value = serde_json::from_slice(&indexed_bad_out).unwrap();
+    let idx_bad_val = json_runs(PortTarget::Fs(split), Some("run-bad-load")).unwrap();
     assert_eq!(idx_bad_val["runs"][0]["quarantine"], "does_not_load");
     let mut valid_idx_tampered_log_doc = Report::empty();
     report_doctor(&mut valid_idx_tampered_log_doc, PortTarget::Fs(split));
@@ -1296,9 +1165,7 @@ fn assert_fs_json_paging(split_root: &std::path::Path) {
 #[test]
 fn fs_reconcile_preserves_list_order_and_split_index_order_on_tied_timestamps() {
     let tmp = tempfile::tempdir().unwrap();
-    let split = tmp.path().join("split");
-    let paths = FsStorePaths::of(&split);
-    let log = FsEventLog::open(&paths.runs).unwrap();
+    let (split, paths, log) = open_split_dir(tmp.path(), "split");
     let ts = "2026-11-28T10:00:00Z";
 
     let m_z = sample_manifest("feat-z");
@@ -1371,9 +1238,7 @@ fn fs_reconcile_preserves_list_order_and_split_index_order_on_tied_timestamps() 
 #[test]
 fn fs_missing_manifest_quarantines_bad_run_without_blocking_healthy_fleet_or_inspect() {
     let tmp = tempfile::tempdir().unwrap();
-    let split = tmp.path().join("split");
-    let paths = FsStorePaths::of(&split);
-    let log = FsEventLog::open(&paths.runs).unwrap();
+    let (split, paths, log) = open_split_dir(tmp.path(), "split");
 
     let ev_ok = started_and_completed_events("run-healthy", "healthy-feat");
     log.import_run_stream("run-healthy", &sample_manifest("healthy-feat"), &ev_ok)
@@ -1384,22 +1249,7 @@ fn fs_missing_manifest_quarantines_bad_run_without_blocking_healthy_fleet_or_ins
     let missing_manifest = paths.runs.join("run-no-manifest/manifest.json");
     std::fs::remove_file(&missing_manifest).unwrap();
 
-    let mut out = Vec::new();
-    runs(
-        PortTarget::Fs(&split),
-        PortRunsAsk {
-            json: true,
-            limit: None,
-            after: None,
-            run: None,
-            filter: Filter::default(),
-            now: "2026-11-28T12:00:00Z",
-        },
-        &Style::plain(120),
-        &mut out,
-    )
-    .unwrap();
-    let val: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    let val = json_runs(PortTarget::Fs(&split), None).unwrap();
     assert_eq!(val["count"], 2);
     let by_id: std::collections::BTreeMap<&str, &serde_json::Value> = val["runs"]
         .as_array()
@@ -1446,9 +1296,7 @@ fn fs_missing_manifest_quarantines_bad_run_without_blocking_healthy_fleet_or_ins
 #[test]
 fn reconcile_rejects_stale_projected_headers_and_corrupt_manifest_even_when_indexed() {
     let tmp = tempfile::tempdir().unwrap();
-    let split = tmp.path().join("split");
-    let paths = FsStorePaths::of(&split);
-    let log = FsEventLog::open(&paths.runs).unwrap();
+    let (split, paths, log) = open_split_dir(tmp.path(), "split");
 
     let ev_old = started_and_completed_events_at(
         "run-old",
@@ -1484,22 +1332,7 @@ fn reconcile_rejects_stale_projected_headers_and_corrupt_manifest_even_when_inde
         inspect_load(PortTarget::Fs(&split), "latest", "2026-11-28T12:00:00Z").unwrap();
     assert_eq!(latest, "run-new");
 
-    let mut out = Vec::new();
-    runs(
-        PortTarget::Fs(&split),
-        PortRunsAsk {
-            json: true,
-            limit: None,
-            after: None,
-            run: Some("run-new"),
-            filter: Filter::default(),
-            now: "2026-11-28T12:00:00Z",
-        },
-        &Style::plain(120),
-        &mut out,
-    )
-    .unwrap();
-    let val: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    let val = json_runs(PortTarget::Fs(&split), Some("run-new")).unwrap();
     assert_eq!(val["runs"][0]["feature"], "fresh-feat");
 
     let mut fs_doc = Report::empty();
@@ -1510,22 +1343,7 @@ fn reconcile_rejects_stale_projected_headers_and_corrupt_manifest_even_when_inde
         .contains("projection out of date (1 lagging, 0 unindexed"));
 
     std::fs::write(paths.runs.join("run-new/run_meta.json"), b"{bad-meta").unwrap();
-    let mut bad_out = Vec::new();
-    runs(
-        PortTarget::Fs(&split),
-        PortRunsAsk {
-            json: true,
-            limit: None,
-            after: None,
-            run: Some("run-new"),
-            filter: Filter::default(),
-            now: "2026-11-28T12:00:00Z",
-        },
-        &Style::plain(120),
-        &mut bad_out,
-    )
-    .unwrap();
-    let bad_val: serde_json::Value = serde_json::from_slice(&bad_out).unwrap();
+    let bad_val = json_runs(PortTarget::Fs(&split), Some("run-new")).unwrap();
     assert_eq!(bad_val["runs"][0]["quarantine"], "does_not_load");
     let err = inspect_load(PortTarget::Fs(&split), "run-new", "2026-11-28T12:00:00Z")
         .err()

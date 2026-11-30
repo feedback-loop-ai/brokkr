@@ -19,18 +19,10 @@ use brokkr_store_pg::{
 };
 use serde_json::{json, Value};
 
-fn live_config() -> Option<PgConfig> {
-    let url = std::env::var("BROKKR_TEST_PG_URL").ok()?;
-    if url.trim().is_empty() {
-        return None;
-    }
-    let mut cfg = PgConfig::parse(&url).expect("valid BROKKR_TEST_PG_URL");
-    if cfg.password.is_none() {
-        let env_pw = std::env::var("PGPASSWORD").ok().filter(|v| !v.is_empty());
-        cfg = cfg.with_password(env_pw).expect("valid PGPASSWORD");
-    }
-    Some(cfg)
-}
+use live_pg::live_pg_config;
+
+#[path = "../../../tests/support/live_pg.rs"]
+mod live_pg;
 
 static LIVE_SCHEMA_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -61,7 +53,7 @@ const MULTI_ROUNDS: i64 = 3;
 #[test]
 #[ignore = "needs a live PostgreSQL named by BROKKR_TEST_PG_URL"]
 fn live_pg_workers_enqueue_and_claim_disjoint_entries_in_one_database() {
-    let Some(base_cfg) = live_config() else {
+    let Some(base_cfg) = live_pg_config() else {
         return;
     };
     let (_guard, cfg) = OwnedSchemaGuard::create(&base_cfg, "mw");
@@ -188,7 +180,7 @@ fn verify_leases(cfg: &PgConfig, claims: &[(usize, i64, EntryId)]) {
 
 #[test]
 fn live_pg_journal_round_trip_concurrency_rebuild_and_skip_locked() {
-    let Some(base_cfg) = live_config() else {
+    let Some(base_cfg) = live_pg_config() else {
         return;
     };
     let (_guard, cfg) = OwnedSchemaGuard::create(&base_cfg, "rt");
@@ -633,7 +625,7 @@ fn configure_bounded_live_session(client: &mut PgClient, repeatable_read: bool) 
 
 #[test]
 fn live_pg_concurrent_migrations_refuse_second_disjoint_import_under_repeatable_read_default() {
-    let Some(base_cfg) = live_config() else {
+    let Some(base_cfg) = live_pg_config() else {
         return;
     };
     let (_guard, scoped_cfg) = OwnedSchemaGuard::create(&base_cfg, "mig_rr");
