@@ -12,13 +12,15 @@
 //! binds they sit under, and an argv that breaks the rule is refused, never
 //! built.
 //!
-//! The rule reads targets as the words spell them, and a `..` cannot be
-//! read that way: bubblewrap resolves it in the box, through whatever
+//! The rule reads targets as the words spell them, so every target, a
+//! mount's or a made one's (`--proc`, `--dev`, `--dir`), must be absolute
+//! and free of `..`. A target that does not start at `/` cannot be compared
+//! with a mask's: `data` may be `/data` to the box and is not to the words.
+//! Nor can a `..` be: bubblewrap resolves it in the box, through whatever
 //! symlinks lie on the way, so `/data/x/..` may be `/data` or somewhere
-//! else. A mount whose target has a `..` segment is therefore refused,
-//! wherever it stands and whether or not a mask is placed, rather than
-//! guessed at; a `.` segment and a doubled or trailing `/` change no path
-//! and are read through.
+//! else. Either is refused, wherever it stands and whether or not a mask is
+//! placed, rather than guessed at. Within an absolute target a `.` segment
+//! and a doubled or trailing `/` change no path and are read through.
 
 use std::path::{Component, Path, PathBuf};
 
@@ -79,13 +81,22 @@ enum Refusal {
          symlinks, so the mounts it covers cannot be told; a mount target is spelled without it"
     )]
     ParentDir(String),
+    /// A target that does not start at the root, which the rule cannot
+    /// place.
+    #[error(
+        "the mount at {0} is not absolute, so the mounts it covers cannot be told; a mount \
+         target is spelled from `/`"
+    )]
+    Relative(String),
 }
 
 /// A mount list the builder refuses: a mask that a later mount would put
 /// back, or a mount target the rule cannot place.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error(transparent)]
-pub struct MountOrder(Refusal);
+pub struct MountOrder {
+    refusal: Refusal,
+}
 
 /// One mount the builder placed, by its target and whether it hides what
 /// lies beneath it.
@@ -99,21 +110,22 @@ struct Placed {
 }
 
 /// A bubblewrap argv under construction. The words are kept in the order
-/// they were written; each mount is recorded beside them for the ordering
-/// rule [`Bwrap::finish`] holds.
+/// they were written; each mount, and each made target, is recorded beside
+/// them for the rule [`Bwrap::finish`] holds.
 #[derive(Debug, Default)]
 pub(crate) struct Bwrap {
     argv: Vec<String>,
     placed: Vec<Placed>,
+    made: Vec<PathBuf>,
 }
 
 impl Bwrap {
-    /// An argv already written, none of its mounts recorded: the entry's
+    /// An argv already written, none of its targets recorded: the entry's
     /// argv is rebuilt from words its box laid down earlier.
     pub(crate) fn from_words(words: Vec<String>) -> Bwrap {
         Bwrap {
             argv: words,
-            placed: Vec::new(),
+            ..Bwrap::default()
         }
     }
 
@@ -148,6 +160,7 @@ impl Bwrap {
     /// An option that makes `target` in the box and mounts nothing of the
     /// host's: `--proc`, `--dev` or `--dir`.
     pub(crate) fn made(&mut self, flag: &str, target: &str) {
+        self.made.push(PathBuf::from(target));
         self.flags([flag, target]);
     }
 
@@ -217,30 +230,38 @@ impl Bwrap {
         });
     }
 
-    /// The argv, once no mount target spells a `..` and no mask is shadowed
-    /// by a mount after it.
+    /// The argv, once every target, of a mount it holds or made in the box,
+    /// is absolute and free of `..`, and no mask is shadowed by a mount
+    /// after it.
     pub(crate) fn finish(self) -> Result<Vec<String>, MountOrder> {
         let held: Vec<&Placed> = self.placed.iter().filter(|mount| !mount.dropped).collect();
-        if let Some(mount) = held.iter().find(|mount| spells_parent(&mount.target)) {
-            let target = mount.target.to_string_lossy().into_owned();
-            return Err(MountOrder(Refusal::ParentDir(target)));
+        let mut targets = held.iter().map(|mount| &mount.target).chain(&self.made);
+        if let Some(refusal) = targets.find_map(|target| unplaceable(target)) {
+            return Err(MountOrder { refusal });
         }
         let shadowed = held.iter().enumerate().find_map(|(at, mask)| {
             let shadowing = held[at + 1..]
                 .iter()
                 .find(|mount| mask.masks && mask.target.starts_with(&mount.target))?;
-            Some(MountOrder(Refusal::Shadowed {
+            let refusal = Refusal::Shadowed {
                 masked: mask.target.to_string_lossy().into_owned(),
                 shadowing: shadowing.target.to_string_lossy().into_owned(),
-            }))
+            };
+            Some(MountOrder { refusal })
         });
         shadowed.map_or(Ok(self.argv), Err)
     }
 }
 
-/// Whether `target` has a `..` segment.
-fn spells_parent(target: &Path) -> bool {
-    target.components().any(|part| part == Component::ParentDir)
+/// Why the rule cannot place `target`, or none where it can: it compares
+/// paths spelled from the root and without `..`.
+fn unplaceable(target: &Path) -> Option<Refusal> {
+    let spelled = || target.to_string_lossy().into_owned();
+    if target.components().any(|part| part == Component::ParentDir) {
+        return Some(Refusal::ParentDir(spelled()));
+    }
+    let rooted = target.components().next() == Some(Component::RootDir);
+    (!rooted).then(|| Refusal::Relative(spelled()))
 }
 
 #[cfg(test)]

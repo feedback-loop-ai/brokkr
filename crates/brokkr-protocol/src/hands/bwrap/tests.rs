@@ -4,6 +4,15 @@ fn words(argv: &[&str]) -> Vec<String> {
     argv.iter().map(|word| word.to_string()).collect()
 }
 
+fn shadowed(masked: &str, shadowing: &str) -> MountOrder {
+    MountOrder {
+        refusal: Refusal::Shadowed {
+            masked: masked.into(),
+            shadowing: shadowing.into(),
+        },
+    }
+}
+
 #[test]
 fn each_mount_kind_spells_one_flag_and_reads_back_from_it() {
     let table = [
@@ -104,13 +113,7 @@ fn a_mount_that_would_put_a_mask_back_is_refused_by_both_paths() {
             mask(&mut bwrap);
             bwrap.bind(mount, Path::new("/host"), Path::new(target));
             let refused = bwrap.finish().unwrap_err();
-            assert_eq!(
-                refused,
-                MountOrder(Refusal::Shadowed {
-                    masked: "/git/config".into(),
-                    shadowing: target.into(),
-                })
-            );
+            assert_eq!(refused, shadowed("/git/config", target));
         }
     }
 }
@@ -159,13 +162,7 @@ fn a_null_mask_writes_the_words_of_a_read_only_bind_and_is_a_mask() {
     );
     assert_eq!(bwrap.words(), plain.words());
     bwrap.bind_in_place(Mount::Bind, Path::new("/work"));
-    assert_eq!(
-        bwrap.finish().unwrap_err(),
-        MountOrder(Refusal::Shadowed {
-            masked: "/work/.env".into(),
-            shadowing: "/work".into(),
-        })
-    );
+    assert_eq!(bwrap.finish().unwrap_err(), shadowed("/work/.env", "/work"));
     // The same words as a plain bind are no mask: a bind over it is layering.
     plain.bind_in_place(Mount::Bind, Path::new("/work"));
     assert_eq!(plain.finish().unwrap().len(), 6);
@@ -174,15 +171,12 @@ fn a_null_mask_writes_the_words_of_a_read_only_bind_and_is_a_mask() {
 #[test]
 fn an_overlay_is_a_mount_a_mask_must_not_sit_under() {
     let overlay = words(&["--overlay-src", "/lower", "--tmp-overlay", "/work"]);
-    let mut shadowed = Bwrap::default();
-    shadowed.null_mask(Path::new("/work/.env"));
-    shadowed.overlaid(Path::new("/work"), overlay.clone());
+    let mut covered = Bwrap::default();
+    covered.null_mask(Path::new("/work/.env"));
+    covered.overlaid(Path::new("/work"), overlay.clone());
     assert_eq!(
-        shadowed.finish().unwrap_err(),
-        MountOrder(Refusal::Shadowed {
-            masked: "/work/.env".into(),
-            shadowing: "/work".into(),
-        })
+        covered.finish().unwrap_err(),
+        shadowed("/work/.env", "/work")
     );
     let mut ordered = Bwrap::default();
     ordered.overlaid(Path::new("/work"), overlay.clone());
@@ -211,15 +205,14 @@ fn a_mount_a_rewrite_dropped_shadows_nothing() {
     left.replace(kept, &[]);
     assert_eq!(
         left.finish().unwrap_err(),
-        MountOrder(Refusal::Shadowed {
-            masked: "/data/app/.env".into(),
-            shadowing: "/data".into(),
-        })
+        shadowed("/data/app/.env", "/data")
     );
 }
 
 fn parent_dir(target: &str) -> MountOrder {
-    MountOrder(Refusal::ParentDir(target.into()))
+    MountOrder {
+        refusal: Refusal::ParentDir(target.into()),
+    }
 }
 
 /// `/data/x/..` is `/data` to a reader of the words and may be anywhere to
@@ -235,22 +228,25 @@ fn a_bind_spelled_with_a_parent_segment_is_refused_after_a_mask() {
     }
 }
 
+type Place = fn(&mut Bwrap, &Path);
+
+/// Each call that places a mount, by its kind.
+const KINDS: [(&str, Place); 4] = [
+    ("overlay", |bwrap, target| {
+        bwrap.overlaid(target, words(&["--tmp-overlay", "/work"]));
+    }),
+    ("tmpfs", |bwrap, target| bwrap.tmpfs(target)),
+    ("mask", |bwrap, target| bwrap.null_mask(target)),
+    ("bind", |bwrap, target| {
+        bwrap.bind(Mount::Bind, Path::new("/host"), target);
+    }),
+];
+
 /// A `..` is refused in every kind of target, wherever it stands and with
 /// no mask placed at all.
 #[test]
 fn a_parent_segment_is_refused_in_every_kind_of_mount_target() {
-    type Place = fn(&mut Bwrap, &Path);
-    let kinds: [(&str, Place); 4] = [
-        ("overlay", |bwrap, target| {
-            bwrap.overlaid(target, words(&["--tmp-overlay", "/a/.."]));
-        }),
-        ("tmpfs", |bwrap, target| bwrap.tmpfs(target)),
-        ("mask", |bwrap, target| bwrap.null_mask(target)),
-        ("bind", |bwrap, target| {
-            bwrap.bind(Mount::Bind, Path::new("/host"), target);
-        }),
-    ];
-    for (kind, place) in kinds {
+    for (kind, place) in KINDS {
         for target in ["/a/..", "/a/../b", "../a", "/a/b/../.."] {
             let mut bwrap = Bwrap::default();
             place(&mut bwrap, Path::new(target));
@@ -280,10 +276,7 @@ fn only_a_parent_segment_is_refused_and_a_dropped_one_is_not() {
     spelled.bind_in_place(Mount::Bind, Path::new("/data/./"));
     assert_eq!(
         spelled.finish().unwrap_err(),
-        MountOrder(Refusal::Shadowed {
-            masked: "/data/app/.env".into(),
-            shadowing: "/data/./".into(),
-        })
+        shadowed("/data/app/.env", "/data/./")
     );
 }
 
@@ -293,5 +286,68 @@ fn the_parent_refusal_names_the_target_in_its_own_words() {
         parent_dir("/data/x/..").to_string(),
         "the mount at /data/x/.. spells a `..` segment, which the box resolves through its own \
          symlinks, so the mounts it covers cannot be told; a mount target is spelled without it"
+    );
+}
+
+fn relative(target: &str) -> MountOrder {
+    MountOrder {
+        refusal: Refusal::Relative(target.into()),
+    }
+}
+
+/// `data` is no path under `/data` to a reader of the words and may be one
+/// to the box, so a relative bind after a mask at `/data/app/.env` is
+/// refused, not taken for a mount beside it.
+#[test]
+fn a_relative_bind_is_refused_after_a_mask() {
+    for mount in Mount::ALL {
+        for target in ["data", "./data", "."] {
+            let mut bwrap = Bwrap::default();
+            bwrap.null_mask(Path::new("/data/app/.env"));
+            bwrap.bind_in_place(mount, Path::new(target));
+            assert_eq!(bwrap.finish().unwrap_err(), relative(target));
+        }
+    }
+}
+
+#[test]
+fn a_relative_target_is_refused_in_every_kind_of_mount_target() {
+    for (kind, place) in KINDS {
+        for target in ["data", "./data", ".", ""] {
+            let mut bwrap = Bwrap::default();
+            place(&mut bwrap, Path::new(target));
+            assert_eq!(bwrap.finish().unwrap_err(), relative(target), "{kind}");
+        }
+    }
+}
+
+#[test]
+fn a_made_target_is_held_to_the_spelling_of_a_mounted_one() {
+    let refused = [
+        ("data", relative("data")),
+        ("./data", relative("./data")),
+        (".", relative(".")),
+        ("", relative("")),
+        ("/a/..", parent_dir("/a/..")),
+        ("../a", parent_dir("../a")),
+    ];
+    for flag in ["--proc", "--dev", "--dir"] {
+        for (target, refusal) in &refused {
+            let mut bwrap = Bwrap::default();
+            bwrap.made(flag, target);
+            assert_eq!(&bwrap.finish().unwrap_err(), refusal, "{flag}");
+        }
+        let mut rooted = Bwrap::default();
+        rooted.made(flag, "/a");
+        assert_eq!(rooted.finish().unwrap(), words(&[flag, "/a"]));
+    }
+}
+
+#[test]
+fn the_relative_refusal_names_the_target_in_its_own_words() {
+    assert_eq!(
+        relative("./data").to_string(),
+        "the mount at ./data is not absolute, so the mounts it covers cannot be told; a mount \
+         target is spelled from `/`"
     );
 }

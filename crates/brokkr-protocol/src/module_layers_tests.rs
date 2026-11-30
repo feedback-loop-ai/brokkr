@@ -55,7 +55,7 @@ fn use_heads(tree: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut word = String::new();
     for next in tree.chars().chain(std::iter::once(' ')) {
-        if next.is_alphanumeric() || next == '_' {
+        if ident(next) {
             word.push(next);
             continue;
         }
@@ -124,12 +124,8 @@ fn use_body(line: &str) -> Option<&str> {
 /// with no identifier character before it.
 fn names_path(line: &str, module: &str) -> bool {
     let path = format!("{module}::");
-    line.match_indices(&path).any(|(at, _)| {
-        !line[..at]
-            .chars()
-            .next_back()
-            .is_some_and(|before| before.is_alphanumeric() || before == '_')
-    })
+    line.match_indices(&path)
+        .any(|(at, _)| !line[..at].chars().next_back().is_some_and(ident))
 }
 
 /// Whether `c` can be part of an identifier.
@@ -147,6 +143,10 @@ fn strip_comments(text: &str) -> String {
     let mut out = String::new();
     let mut at = 0;
     while at < chars.len() {
+        if let Some(close) = raw_close(&chars, at) {
+            at = copy_until(&chars, (at, close.len() + 1), (&close, false), &mut out);
+            continue;
+        }
         at = match (chars[at], chars.get(at + 1)) {
             ('/', Some('/')) => chars[at..]
                 .iter()
@@ -154,10 +154,6 @@ fn strip_comments(text: &str) -> String {
                 .map_or(chars.len(), |end| at + end),
             ('/', Some('*')) => block_comment(&chars, at, &mut out),
             ('"', _) => copy_until(&chars, (at, 1), (&['"'], true), &mut out),
-            ('r', _) if raw_close(&chars, at).is_some() => {
-                let close = raw_close(&chars, at).unwrap_or_default();
-                copy_until(&chars, (at, close.len() + 1), (&close, false), &mut out)
-            }
             ('\'', Some('\\')) => copy_until(&chars, (at, 3), (&['\''], false), &mut out),
             ('\'', _) if chars.get(at + 2) == Some(&'\'') => {
                 out.extend(&chars[at..at + 3]);
@@ -172,10 +168,13 @@ fn strip_comments(text: &str) -> String {
     out
 }
 
-/// The text that closes a raw string opening at `at` (`r#"` closes with
-/// `"#`), or none where `at` does not open one.
+/// The text that closes a raw string whose `r` is at `at` (`r#"` closes with
+/// `"#`, and so does a `br#"` or `cr#"` one), or none where `at` does not
+/// open one.
 fn raw_close(chars: &[char], at: usize) -> Option<Vec<char>> {
-    if at > 0 && ident(chars[at - 1]) {
+    let prefixed = at > 0 && matches!(chars[at - 1], 'b' | 'c');
+    let start = at - usize::from(prefixed);
+    if chars[at] != 'r' || (start > 0 && ident(chars[start - 1])) {
         return None;
     }
     let hashes = chars[at + 1..].iter().take_while(|c| **c == '#').count();
@@ -437,6 +436,23 @@ fn comments_are_taken_out_and_strings_and_lines_are_kept() {
     assert_eq!(strip_comments("r\"open // b"), "r\"open // b");
     assert_eq!(strip_comments("'\\"), "'\\");
     assert_eq!(strip_comments("var \"x\""), "var \"x\"");
+    // A name that only ends in `br` opens no raw string.
+    assert_eq!(strip_comments("abr\"\\\" // x\" // c"), "abr\"\\\" // x\" ");
+}
+
+/// A `\` in a raw string escapes nothing, whatever its prefix, so the string
+/// closes at its quote and a `//` in the next one hides no path.
+#[test]
+fn a_backslash_ending_a_raw_string_of_any_prefix_hides_no_path() {
+    let written = r#"let a = br"\"; let b = "x // "; crate::adapters::x();"#;
+    assert_eq!(upward_uses(written), [(1, "adapters")]);
+    for prefix in ["r", "br", "cr"] {
+        for hashes in ["", "#", "##"] {
+            let raw = format!("{prefix}{hashes}\"\\\"{hashes}");
+            let text = format!("let a = {raw}; let b = \"x // \"; crate::adapters::x();");
+            assert_eq!(upward_uses(&text), [(1, "adapters")], "{text}");
+        }
+    }
 }
 
 #[test]
