@@ -1,0 +1,43 @@
+126a127,150
+>    },
+>    {
+>     "ambient": {
+>      "measured": "lab only: the live rejoin measurement of #1227 slice 3 is what this run takes"
+>     },
+>     "hands": "none",
+>     "invocation": {
+>      "resume": "stream-work-site"
+>     },
+>     "measured_on": {
+>      "binary": "agy",
+>      "harness": "agy",
+>      "host": "linux",
+>      "version": "1.5.19"
+>     },
+>     "native_write": {
+>      "unmeasured": "lab only: not measured"
+>     },
+>     "process_read": {
+>      "unmeasured": "lab only: not measured"
+>     },
+>     "store_read": {
+>      "unmeasured": "lab only: not measured"
+>     }
+204c228,231
+<     "interface": "docs/evidence/adapters/agy-cli-1-5.md, Seventh (1.5.14: l2-01..02, l2-07, l2-10..11, l2b-01..03) and Ninth (1.5.18: l2c-01..03, l2c-06..22) measurements, Linux"
+---
+>     "accounting": "lab only: the live rejoin measurement of #1227 slice 3 is what this run takes",
+>     "interface": "lab only: the live rejoin measurement of #1227 slice 3 is what this run takes",
+>     "restrictions": "lab only: the live rejoin measurement of #1227 slice 3 is what this run takes",
+>     "root": "lab only: the live rejoin measurement of #1227 slice 3 is what this run takes"
+208,209c235,236
+<     "applies_to": "1.5.18",
+<     "version": "1.5.18"
+---
+>     "applies_to": "1.5.19",
+>     "version": "1.5.19"
+211,212c238
+<    "reason": "rejoin from kept conversations/<id>.db and brain/<id>/ was measured on 1.5.14 (l2-01..07, l2-10..11, l2b-01..03) and 1.5.18 (l2c-01..22); brokkr driver agy keeps state and implements the --conversation launch (#1227), but a live rejoin through the driver itself has not been measured yet, which supported waits for",
+<    "status": "unsupported"
+---
+>    "status": "supported"

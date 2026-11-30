@@ -1223,25 +1223,29 @@ fn the_agy_example_maps_six_aliases_no_provisional_two_judges_and_argumentless_h
 }
 
 /// `workspace`'s copy of Agy's example with the `mcp` shapes of `hands`
-/// for `missing` taken out.
+/// for `missing` (cold, replacement, or a resume shape name) taken out.
 #[cfg(target_os = "linux")]
 fn agy_without_shape<'w>(workspace: &'w Workspace, missing: &str, hands: &str) -> &'w Workspace {
     let path = workspace.path("adapters/agy.json");
     let mut example: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
     let declared = example["mcp"]["shapes"].as_array_mut().unwrap();
-    declared.retain(|declared| declared["invocation"] != missing || declared["hands"] != hands);
+    declared.retain(|declared| {
+        let matches_inv = declared["invocation"] == missing
+            || declared["invocation"].get("resume").and_then(Value::as_str) == Some(missing);
+        !matches_inv || declared["hands"] != hands
+    });
     std::fs::write(path, example.to_string()).unwrap();
     workspace
 }
 
-/// SI2 past the lifted fence on Linux (#1200), the one host the record
-/// measured: the example's cold and replacement shapes without hands admit
-/// a work seat, and each is needed.
+/// SI2 past the lifted fence on Linux (#1200, #1227 slice 3), the one host
+/// the record measured: the example's cold, replacement and `stream-work-site`
+/// resume shapes without hands admit an unboxed work seat, and each is needed.
 #[cfg(target_os = "linux")]
 #[test]
 fn si2_admits_an_agy_seat_without_hands_on_its_measured_shapes() {
     assert_eq!(chain(&si2(&agy_workspace()).unwrap()), ["agy-neon"]);
-    for missing in ["cold", "replacement"] {
+    for missing in ["cold", "replacement", "stream-work-site"] {
         let workspace = agy_workspace();
         let refused = si2_refusal(agy_without_shape(&workspace, missing, "none"));
         let cause = agy_unmeasured(missing);

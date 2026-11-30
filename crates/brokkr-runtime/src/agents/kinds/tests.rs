@@ -462,45 +462,278 @@ fn named_reads_masked_keys_at_the_record_and_result_only() {
     );
 }
 
-/// An agy seat declares `agy-conversation` for both its transcript and its
-/// root session kind (#1227), with `stream-work-site` still `unsupported`: it
-/// admits `agy-conversation` and `none` as transcript kinds, admits
-/// `agy-conversation` as a root session kind, refuses every built-in kind, and
-/// still never rejoins.
-#[test]
-fn an_agy_seat_records_agy_conversation_and_none_and_never_rejoins() {
-    let workspace = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let shipped = workspace.join("docs/examples/adapters/agy.json");
-    let shipped = serde_json::from_str(&std::fs::read_to_string(shipped).unwrap()).unwrap();
-    let driver = argv(&["{brokkr}", "driver", "agy", "--"]);
-    let agy = loaded_from(&[shipped]).seat(Some("agy"), &driver);
+fn shaped_seat(provider: &str, driver: &[&str], root: &str, shape: Value) -> SeatKinds {
+    let adapter = adapter_file(
+        provider,
+        driver,
+        json!({
+            "record_kinds": {
+                "transcript": root,
+                "root_session": root,
+                "resume_shape": "stream-work-site",
+            },
+            "resume": { "stream-work-site": shape },
+        }),
+    );
+    loaded_from(&[adapter]).seat(Some(provider), &argv(driver))
+}
+
+fn supported_shape(classes: &[&str], boundaries: &[&str], hands: &str) -> Value {
+    json!({
+        "status": "supported",
+        "identity": { "version": "1.5.19", "applies_to": "1.5.19" },
+        "classes": classes,
+        "boundaries": boundaries,
+        "hands": hands,
+        "evidence": {
+            "interface": "l3-04",
+            "restrictions": "l3-04",
+            "root": "l3-03",
+            "accounting": "l3-06",
+        },
+    })
+}
+
+fn supported_work_shape(classes: &[&str]) -> Value {
+    supported_shape(classes, &["not applicable"], "none")
+}
+
+fn assert_agy_shipped_admits(agy: &SeatKinds) {
     assert!(agy.declares_its_kinds());
-    assert!(!agy.rejoins_by_legacy());
-    let standing = Some(Standing {
-        boundary: "namespace",
-        hands: "none",
-    });
-    assert!(!agy.rejoins("agy-conversation", standing));
     for allowed in ["agy-conversation", "none"] {
-        let transcript = json!({"step": "s", "transcript": {"kind": allowed}});
-        assert_eq!(agy.admit(&transcript, "work"), Ok(()), "{allowed}");
+        let row = json!({"step": "s", "transcript": {"kind": allowed}});
+        assert_eq!(agy.admit(&row, "work"), Ok(()), "{allowed}");
     }
-    let agy_root = json!({"step": "s", "root_session": {"kind": "agy-conversation"}});
-    assert_eq!(agy.admit(&agy_root, "work"), Ok(()));
+    let root = json!({"step": "s", "root_session": {"kind": "agy-conversation"}});
+    assert_eq!(agy.admit(&root, "work"), Ok(()));
     for kind in BUILT_IN {
-        let transcript = json!({"step": "s", "transcript": {"kind": kind}});
-        assert_eq!(
-            agy.admit(&transcript, "work"),
-            refused(Member::Transcript, kind),
-            "{kind}"
-        );
-        let root = json!({"step": "s", "root_session": {"kind": kind}});
-        assert_eq!(
-            agy.admit(&root, "work"),
-            refused(Member::RootSession, kind),
-            "root {kind}"
+        let t = json!({"step": "s", "transcript": {"kind": kind}});
+        assert_eq!(agy.admit(&t, "work"), refused(Member::Transcript, kind));
+        let r = json!({"step": "s", "root_session": {"kind": kind}});
+        assert_eq!(agy.admit(&r, "work"), refused(Member::RootSession, kind));
+    }
+}
+
+fn agy_and_qoder_rejoin_controls() -> Vec<(&'static str, SeatKinds, &'static str)> {
+    let agy = ["{brokkr}", "driver", "agy", "--"];
+    let qoder = ["{brokkr}", "driver", "qoder", "--"];
+    let unsupported = json!({
+        "status": "unsupported",
+        "identity": {"version": "1.5.19", "applies_to": "1.5.19"},
+        "classes": ["work"],
+        "boundaries": ["not applicable"],
+        "hands": "none",
+        "reason": "inline control",
+    });
+    let unmeasured = json!({
+        "status": "unmeasured",
+        "identity": {"unknown": "inline control"},
+        "classes": ["work"],
+        "boundaries": ["not applicable"],
+        "hands": "none",
+    });
+    let bare = |p: &str, cmd: &[&str]| {
+        loaded_from(&[adapter_file(p, cmd, json!({}))]).seat(Some(p), &argv(cmd))
+    };
+    vec![
+        (
+            "agy unsupported",
+            shaped_seat("agy", &agy, "agy-conversation", unsupported),
+            "agy-conversation",
+        ),
+        (
+            "agy unmeasured",
+            shaped_seat("agy", &agy, "agy-conversation", unmeasured),
+            "agy-conversation",
+        ),
+        (
+            "agy gate-only",
+            shaped_seat(
+                "agy",
+                &agy,
+                "agy-conversation",
+                supported_work_shape(&["gate"]),
+            ),
+            "agy-conversation",
+        ),
+        (
+            "agy built-in root",
+            shaped_seat("agy", &agy, "codex-thread", supported_work_shape(&["work"])),
+            "codex-thread",
+        ),
+        ("agy no record_kinds", bare("agy", &agy), "agy-conversation"),
+        (
+            "agy adapterless",
+            loaded_from(&[]).seat(None, &argv(&agy)),
+            "agy-conversation",
+        ),
+        (
+            "qoder supported",
+            shaped_seat(
+                "qoder",
+                &qoder,
+                "qoder-session",
+                supported_work_shape(&["work"]),
+            ),
+            "qoder-session",
+        ),
+        (
+            "qoder no record_kinds",
+            bare("qoder", &qoder),
+            "qoder-session",
+        ),
+    ]
+}
+
+/// The agy example adapter as it ships under `docs/examples/adapters/`.
+pub(crate) fn shipped_agy_example() -> Value {
+    let workspace = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    serde_json::from_str(
+        &std::fs::read_to_string(workspace.join("docs/examples/adapters/agy.json")).unwrap(),
+    )
+    .unwrap()
+}
+
+/// An agy seat declares `agy-conversation` for both its transcript and its
+/// root session kind (#1227) and opens rejoin ONLY on its declared root under
+/// a `supported` covering shape (#1227 slice 3, decision 0075 addendum of
+/// 2026-11-29): never on an `unsupported` or `unmeasured` shape, never outside
+/// the shape's hands/boundary/class, never without `record_kinds`, never by
+/// decision 0030's flat session id, and never on a built-in driver's root kind.
+/// Qoder stays closed on every road, even with a `supported` covering shape.
+#[test]
+fn an_agy_seat_rejoins_only_its_declared_root_under_a_supported_covering_shape() {
+    let shipped = shipped_agy_example();
+    let agy_cmd = argv(&["{brokkr}", "driver", "agy", "--"]);
+    let agy = loaded_from(&[shipped]).seat(Some("agy"), &agy_cmd);
+    assert_agy_shipped_admits(&agy);
+
+    let stand = |boundary, hands| Some(Standing { boundary, hands });
+    let unboxed = stand("not applicable", "none");
+    let shipped_cases = [
+        (
+            "agy shipped unboxed declared root",
+            "agy-conversation",
+            unboxed,
+            true,
+        ),
+        (
+            "agy shipped boxed hands",
+            "agy-conversation",
+            stand("not applicable", "boxed"),
+            false,
+        ),
+        (
+            "agy shipped namespace boundary",
+            "agy-conversation",
+            stand("namespace", "none"),
+            false,
+        ),
+        (
+            "agy shipped harness boundary",
+            "agy-conversation",
+            stand("harness", "none"),
+            false,
+        ),
+        (
+            "agy shipped unknown standing",
+            "agy-conversation",
+            None,
+            false,
+        ),
+        ("agy shipped foreign kind", "trellis-thread", unboxed, false),
+    ];
+    for (label, kind, standing, expected) in shipped_cases {
+        assert_eq!(agy.rejoins(kind, standing), expected, "{label}");
+    }
+    assert!(!agy.rejoins_by_legacy());
+    for builtin in BUILT_IN {
+        assert!(
+            !agy.rejoins(builtin, unboxed),
+            "agy shipped: never {builtin}"
         );
     }
+    for (label, seat, kind) in agy_and_qoder_rejoin_controls() {
+        assert!(!seat.rejoins(kind, unboxed), "{label}");
+        assert!(!seat.rejoins_by_legacy(), "{label}: never legacy flat id");
+        for builtin in BUILT_IN {
+            assert!(!seat.rejoins(builtin, unboxed), "{label}: never {builtin}");
+        }
+    }
+}
+
+/// #1227 slice 3, rule R5: the engine holds the measured unboxed standing
+/// (`boundary: "not applicable"`, `hands: "none"`) for the `agy` driver
+/// regardless of what an adapter's `supported` shape declares. A widened agy
+/// adapter loads cleanly and cannot open boxed hands or any other boundary,
+/// while the shipped unboxed standing stays open and non-agy drivers keep
+/// main's behaviour for a declared root covering a boxed standing.
+#[test]
+fn agy_standing_ceiling_cannot_be_widened_by_adapter_declaration() {
+    let agy = ["{brokkr}", "driver", "agy", "--"];
+    let qoder = ["{brokkr}", "driver", "qoder", "--"];
+    let codex = ["{brokkr}", "driver", "codex", "--"];
+    let raw = ["sh", "-c", "true"];
+    let stand = |boundary, hands| Some(Standing { boundary, hands });
+
+    let boxed_ns = supported_shape(&["work"], &["namespace"], "boxed");
+    let boxed_na = supported_shape(&["work"], &["not applicable"], "boxed");
+    let other_bounds = supported_shape(&["work"], &["namespace", "harness", "open"], "none");
+    let mixed_bounds = supported_shape(&["work"], &["not applicable", "namespace"], "none");
+
+    let agy_boxed_ns = shaped_seat("agy", &agy, "agy-conversation", boxed_ns.clone());
+    let agy_boxed_na = shaped_seat("agy", &agy, "agy-conversation", boxed_na);
+    let agy_other_bounds = shaped_seat("agy", &agy, "agy-conversation", other_bounds);
+    let agy_mixed = shaped_seat("agy", &agy, "agy-conversation", mixed_bounds);
+    let agy_shipped = loaded_from(&[shipped_agy_example()]).seat(Some("agy"), &argv(&agy));
+
+    let blocked = [
+        (
+            "agy widened boxed namespace",
+            &agy_boxed_ns,
+            stand("namespace", "boxed"),
+        ),
+        (
+            "agy widened boxed not-applicable",
+            &agy_boxed_na,
+            stand("not applicable", "boxed"),
+        ),
+        (
+            "agy widened namespace no hands",
+            &agy_other_bounds,
+            stand("namespace", "none"),
+        ),
+        (
+            "agy widened harness no hands",
+            &agy_other_bounds,
+            stand("harness", "none"),
+        ),
+        (
+            "agy widened open no hands",
+            &agy_other_bounds,
+            stand("open", "none"),
+        ),
+        (
+            "agy mixed widened namespace",
+            &agy_mixed,
+            stand("namespace", "none"),
+        ),
+    ];
+    for (label, seat, standing) in blocked {
+        assert!(!seat.rejoins("agy-conversation", standing), "{label}");
+    }
+    assert!(agy_shipped.rejoins("agy-conversation", stand("not applicable", "none")));
+    assert!(agy_mixed.rejoins("agy-conversation", stand("not applicable", "none")));
+
+    // Non-agy drivers keep main's behaviour: a declared root under a `supported`
+    // shape covering a boxed standing is offered, while Qoder stays closed.
+    let trellis_boxed = shaped_seat("trellis", &raw, "trellis-thread", boxed_ns.clone());
+    let codex_boxed = shaped_seat("codex", &codex, "codex-custom", boxed_ns.clone());
+    let qoder_boxed = shaped_seat("qoder", &qoder, "qoder-session", boxed_ns);
+    let ns_boxed = stand("namespace", "boxed");
+    assert!(trellis_boxed.rejoins("trellis-thread", ns_boxed));
+    assert!(codex_boxed.rejoins("codex-custom", ns_boxed));
+    assert!(!qoder_boxed.rejoins("qoder-session", ns_boxed));
 }
 
 /// #1227 U2(a) & U2(c): `agy-conversation` is admitted ONLY where the seat's

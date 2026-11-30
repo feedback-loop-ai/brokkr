@@ -4,11 +4,48 @@ Changes merged since v0.16.1 that the next release's notes carry.
 
 ## Added
 
-- **Antigravity CLI `--conversation` rejoin launch built (not switched on)**
+- **Antigravity CLI unboxed work-seat rejoin switched on for 1.5.19** (#1227,
+  decision 0075 addendum of 2026-11-29, proposed). The engine now offers an
+  Antigravity CLI work seat its own kept `agy-conversation` root only at the
+  measured unboxed standing (`boundary: "not applicable"`, `hands: "none"`)
+  when the seat's adapter declares `record_kinds.root_session` and a
+  `supported` `resume_shape` covering the site's class, boundary, and hands,
+  while keeping decision 0030's flat session id and built-in driver root kinds
+  closed to agy (and keeping Qoder closed on every road). The unboxed standing
+  limit is held by the engine at the offer and by the `agy` driver at the
+  launch (rule R6: offered a conversation at any other standing, or with
+  either marker absent, the driver declines cold, by whatever command and under
+  whatever adapter text it was reached, with `resume_refusal:
+  "restrictions-unavailable"` where the assessment itself would have enabled
+  the rejoin and with the shared gate's own token where it would not): an adapter's declaration can narrow it
+  and does not lift it. `docs/examples/adapters/agy.json`
+  now sets `resume.stream-work-site` to `"supported"` for Antigravity CLI
+  `1.5.19` (`work`, `not applicable`, `none`, Linux), records all four evidence
+  axes from the tenth measurement (`l3-01` through `l3-06`, with the seventh
+  and ninth measurements) plus its `limitations`, and adds the strict MCP
+  isolation row for `{"resume": "stream-work-site"}` without hands so bundles
+  seating an unboxed agy work seat compile (a boxed agy seat compiled without
+  it). A boxed agy rejoin was
+  recorded without the driver on `1.5.18` (`l2c-12`, `l2c-13`), while a boxed
+  rejoin through the driver is not measured and is not switched on; inline
+  adapterless seats and older libraries without `record_kinds` or a `supported`
+  shape are offered nothing and launch cold with no notice, and so are boxed
+  agy seats (whatever their adapter declares) whose command the engine reads
+  as the `agy` driver, while a boxed agy seat reached by another command can
+  be offered a session, which the driver declines cold with `resume_refusal:
+  "restrictions-unavailable"` (rule R6); another installed `agy` version (including
+  after a self-update) is declined cold by the driver's gate with
+  `unverified-harness` until the new version is measured
+  ([provider adapters](../guides/provider-adapters.md#antigravity-cli-a-trusted-harness)).
+
+- **Antigravity CLI `--conversation` rejoin launch built (slice 2; switched on by
+  slice 3, above)**
   (#1227, decision 0075 addendum of 2026-11-27, proposed). `brokkr driver agy`
   now declares `resume` offer receipt and rejoins a kept conversation through
   the shared resume machinery (`resume_gate`, `version_qualifies`,
-  `LaunchPlan`, `LaunchHold`, `Confirmation`, and `LaunchTerminal`) when an
+  `LaunchPlan`, `LaunchHold`, `Confirmation`, and `LaunchTerminal`) when,
+  since slice 3 (above), the standing is boundary `not applicable` and hands
+  `none` (rule R6; a covered standing other than that is declined cold) and an
   enabling assessment covers the site's boundary, hands, MCP isolation, every
   required `owned_target` coordinate (strictly `provider_id`,
   `persistence_locator`, and `persistence_home`), a present non-empty
@@ -37,15 +74,18 @@ Changes merged since v0.16.1 that the next release's notes carry.
   `harness-started` row and keeps nothing; unremoved set-aside directories
   stay under non-live names for `#1323`). Every decline runs cold with no
   `--conversation` and records a bounded `resume_refusal` token.
-  `docs/examples/adapters/agy.json` keeps `resume.stream-work-site.status` at
-  `"unsupported"` and the engine offers agy seats no session by default until a
-  live rejoin through the driver is measured (slice 3)
+  At slice 2 `docs/examples/adapters/agy.json` kept
+  `resume.stream-work-site.status` at `"unsupported"` and the engine offered
+  agy seats no session until a live rejoin through the driver was measured;
+  slice 3, above, measured it, set the status to `"supported"` for 1.5.19 and
+  switched the offer on at the unboxed standing
   ([provider adapters](../guides/provider-adapters.md#antigravity-cli-a-trusted-harness)).
 
 - **Antigravity CLI work seats keep rejoin state and record `root_session`**
   (#1227, decision 0075 addendum of 2026-11-26, proposed). `docs/examples/adapters/agy.json`
   now declares `record_kinds.root_session: "agy-conversation"` with
-  `resume_shape: "stream-work-site"` (status still `"unsupported"`). After a
+  `resume_shape: "stream-work-site"` (status `"unsupported"` at slice 1;
+  slice 3, above, sets it to `"supported"` for 1.5.19). After a
   declaring work turn, `brokkr driver agy` keeps `conversations/<id>.db` and
   `brain/<id>/` operator-only (`0700`/`0600`) under
   `~/.local/state/brokkr/agy-conversations/<id>/rejoin/` (bounded at 128 MiB,
@@ -64,8 +104,9 @@ Changes merged since v0.16.1 that the next release's notes carry.
   or kept tree during the keep (operator rulings of 2026-11-25 and 2026-11-26).
   Probes, gate seats, turns whose
   `init` did not confirm the pinned model, turns without a UUID, and undeclared
-  seats are unchanged, and every offered session is still
-  refused before launch because `--conversation` rejoin is not built yet
+  seats are unchanged. At slice 1 every offered session was still refused
+  before launch because `--conversation` rejoin was not built yet; slice 2,
+  above, built it and slice 3 switched it on at the unboxed standing
   ([provider adapters](../guides/provider-adapters.md#antigravity-cli-a-trusted-harness)).
 
 ## Changed

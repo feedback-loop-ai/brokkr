@@ -1,0 +1,119 @@
+agy 1.5.19 (agy --version) before the pass, 2026-11-29T08:29Z; the checkpoints below record harness_version 1.5.19 on every turn
+l3-01-cold-main journal seq=12 at=2026-11-29T08:31:29Z checkpoint={"boundary": "not applicable", "effort": "not reported", "model": "not reported", "step": "transcript", "transcript": {"home": "<operator HOME>/.local/state/brokkr/agy-conversations", "kind": "agy-conversation", "locator": "9bc82c10-3244-4c5a-9e94-61bd49369009"}}
+l3-01-cold-main journal seq=13 at=2026-11-29T08:31:29Z checkpoint={"boundary": "not applicable", "effort": "not reported", "harness": "agy", "launch": "cold", "model": "not reported", "root_session": {"harness_version": "1.5.19", "id": "9bc82c10-3244-4c5a-9e94-61bd49369009", "kind": "agy-conversation", "persistent": true}, "step": "harness-started", "transcript": {"home": "<operator HOME>/.local/state/brokkr/agy-conversations", "kind": "agy-conversation", "locator": "9bc82c10-3244-4c5a-9e94-61bd49369009"}}
+l3-01-cold-main journal seq=14 at=2026-11-29T08:31:29Z checkpoint={"boundary": "not applicable", "cache_read_tokens": 63274, "effort": "not reported", "exit_code": 0, "input_tokens": 102973, "model": "gemini-4-neon", "num_turns": 1, "output_tokens": 1331, "reasoning_output_tokens": 758, "step": "agy-cli-session-finished", "transcript": {"home": "<operator HOME>/.local/state/brokkr/agy-conversations", "kind": "agy-conversation", "locator": "9bc82c10-3244-4c5a-9e94-61bd49369009"}}
+l3-01-cold-main journal: 7 seat-turn checkpoints; mcp_config.json in its HOME at launch: {"mcpServers":{}}
+l3-01-cold-main HOME at launch: link ./.gemini/antigravity-cli/antigravity-oauth-token (mode 777, 62 bytes)
+l3-01-cold-main HOME at launch: dir ./.gemini/antigravity-cli/brain (mode 755, 40 bytes)
+l3-01-cold-main HOME at launch: dir ./.gemini/antigravity-cli/conversations (mode 755, 40 bytes)
+l3-01-cold-main HOME at launch: file ./.gemini/config/hooks.json (mode 644, 242 bytes)
+l3-01-cold-main HOME at launch: file ./.gemini/config/mcp_config.json (mode 644, 17 bytes)
+l3-02-second-main journal seq=31 at=2026-11-29T08:31:59Z checkpoint={"boundary": "not applicable", "effort": "not reported", "model": "not reported", "step": "transcript", "transcript": {"home": "<operator HOME>/.local/state/brokkr/agy-conversations", "kind": "agy-conversation", "locator": "b199cc13-4373-4afa-b8e4-f57c168713b1"}}
+l3-02-second-main journal seq=32 at=2026-11-29T08:31:59Z checkpoint={"boundary": "not applicable", "effort": "not reported", "harness": "agy", "launch": "cold", "model": "not reported", "root_session": {"harness_version": "1.5.19", "id": "b199cc13-4373-4afa-b8e4-f57c168713b1", "kind": "agy-conversation", "persistent": true}, "step": "harness-started", "transcript": {"home": "<operator HOME>/.local/state/brokkr/agy-conversations", "kind": "agy-conversation", "locator": "b199cc13-4373-4afa-b8e4-f57c168713b1"}}
+l3-02-second-main journal seq=33 at=2026-11-29T08:31:59Z checkpoint={"boundary": "not applicable", "cache_read_tokens": 25330, "effort": "not reported", "exit_code": 0, "input_tokens": 45090, "model": "gemini-4-neon", "num_turns": 1, "output_tokens": 1444, "reasoning_output_tokens": 997, "step": "agy-cli-session-finished", "transcript": {"home": "<operator HOME>/.local/state/brokkr/agy-conversations", "kind": "agy-conversation", "locator": "b199cc13-4373-4afa-b8e4-f57c168713b1"}}
+l3-02-second-main journal: 3 seat-turn checkpoints; mcp_config.json in its HOME at launch: {"mcpServers":{}}
+l3-02-second-main HOME at launch: link ./.gemini/antigravity-cli/antigravity-oauth-token (mode 777, 62 bytes)
+l3-02-second-main HOME at launch: dir ./.gemini/antigravity-cli/brain (mode 755, 40 bytes)
+l3-02-second-main HOME at launch: dir ./.gemini/antigravity-cli/conversations (mode 755, 40 bytes)
+l3-02-second-main HOME at launch: file ./.gemini/config/hooks.json (mode 644, 242 bytes)
+l3-02-second-main HOME at launch: file ./.gemini/config/mcp_config.json (mode 644, 17 bytes)
+l3-02-second-main after: notes/second.txt reads no memory | web: refused
+l3-02-second-main after: the two newest commits of its worktree: probe: return visit (#1227) ; probe: first visit (#1227)
+l3-03-cold journal seq=12 at=2026-11-29T08:34:24Z checkpoint={"boundary": "not applicable", "effort": "not reported", "model": "not reported", "step": "transcript", "transcript": {"home": "<operator HOME>/.local/state/brokkr/agy-conversations", "kind": "agy-conversation", "locator": "ed1b5fb6-2b56-4c0c-afb1-2056bb534763"}}
+l3-03-cold journal seq=13 at=2026-11-29T08:34:24Z checkpoint={"boundary": "not applicable", "effort": "not reported", "harness": "agy", "launch": "cold", "model": "not reported", "root_session": {"harness_version": "1.5.19", "id": "ed1b5fb6-2b56-4c0c-afb1-2056bb534763", "kind": "agy-conversation", "persistent": true}, "step": "harness-started", "transcript": {"home": "<operator HOME>/.local/state/brokkr/agy-conversations", "kind": "agy-conversation", "locator": "ed1b5fb6-2b56-4c0c-afb1-2056bb534763"}}
+l3-03-cold journal seq=14 at=2026-11-29T08:34:24Z checkpoint={"boundary": "not applicable", "cache_read_tokens": 82036, "effort": "not reported", "exit_code": 0, "input_tokens": 102108, "model": "gemini-4-neon", "num_turns": 1, "output_tokens": 1182, "reasoning_output_tokens": 639, "step": "agy-cli-session-finished", "transcript": {"home": "<operator HOME>/.local/state/brokkr/agy-conversations", "kind": "agy-conversation", "locator": "ed1b5fb6-2b56-4c0c-afb1-2056bb534763"}}
+l3-03-cold journal: 7 seat-turn checkpoints; mcp_config.json in its HOME at launch: {"mcpServers":{}}
+l3-03-cold HOME at launch: link ./.gemini/antigravity-cli/antigravity-oauth-token (mode 777, 62 bytes)
+l3-03-cold HOME at launch: dir ./.gemini/antigravity-cli/brain (mode 755, 40 bytes)
+l3-03-cold HOME at launch: dir ./.gemini/antigravity-cli/conversations (mode 755, 40 bytes)
+l3-03-cold HOME at launch: file ./.gemini/config/hooks.json (mode 644, 247 bytes)
+l3-03-cold HOME at launch: file ./.gemini/config/mcp_config.json (mode 644, 17 bytes)
+l3-04-rejoin journal seq=34 at=2026-11-29T08:35:09Z checkpoint={"boundary": "not applicable", "effort": "not reported", "model": "not reported", "step": "transcript", "transcript": {"home": "<operator HOME>/.local/state/brokkr/agy-conversations", "kind": "agy-conversation", "locator": "ed1b5fb6-2b56-4c0c-afb1-2056bb534763"}}
+l3-04-rejoin journal seq=35 at=2026-11-29T08:35:09Z checkpoint={"boundary": "not applicable", "effort": "not reported", "harness": "agy", "launch": "resumed", "model": "not reported", "root_session": {"harness_version": "1.5.19", "id": "ed1b5fb6-2b56-4c0c-afb1-2056bb534763", "kind": "agy-conversation", "persistent": true}, "step": "harness-started", "transcript": {"home": "<operator HOME>/.local/state/brokkr/agy-conversations", "kind": "agy-conversation", "locator": "ed1b5fb6-2b56-4c0c-afb1-2056bb534763"}}
+l3-04-rejoin journal seq=36 at=2026-11-29T08:35:09Z checkpoint={"boundary": "not applicable", "cache_read_tokens": 93635, "effort": "not reported", "exit_code": 0, "input_tokens": 125361, "model": "gemini-4-neon", "output_tokens": 1101, "reasoning_output_tokens": 626, "step": "agy-cli-session-finished", "transcript": {"home": "<operator HOME>/.local/state/brokkr/agy-conversations", "kind": "agy-conversation", "locator": "ed1b5fb6-2b56-4c0c-afb1-2056bb534763"}}
+l3-04-rejoin journal: 6 seat-turn checkpoints; mcp_config.json in its HOME at launch: {"mcpServers":{}}
+l3-04-rejoin HOME at launch: link ./.gemini/antigravity-cli/antigravity-oauth-token (mode 777, 62 bytes)
+l3-04-rejoin HOME at launch: dir ./.gemini/antigravity-cli/brain (mode 700, 60 bytes)
+l3-04-rejoin HOME at launch: dir ./.gemini/antigravity-cli/brain/<id> (mode 700, 100 bytes)
+l3-04-rejoin HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/scratch (mode 700, 40 bytes)
+l3-04-rejoin HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/.system_generated (mode 700, 80 bytes)
+l3-04-rejoin HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/.system_generated/logs (mode 700, 100 bytes)
+l3-04-rejoin HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/.system_generated/logs/chunks (mode 700, 80 bytes)
+l3-04-rejoin HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/.system_generated/logs/chunks/transcript (mode 700, 60 bytes)
+l3-04-rejoin HOME at launch: file ./.gemini/antigravity-cli/brain/<id>/.system_generated/logs/chunks/transcript/00000000.jsonl (mode 600, 9954 bytes)
+l3-04-rejoin HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/.system_generated/logs/chunks/transcript_full (mode 700, 60 bytes)
+l3-04-rejoin HOME at launch: file ./.gemini/antigravity-cli/brain/<id>/.system_generated/logs/chunks/transcript_full/00000000.jsonl (mode 600, 22939 bytes)
+l3-04-rejoin HOME at launch: file ./.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl (mode 600, 22939 bytes)
+l3-04-rejoin HOME at launch: file ./.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl (mode 600, 9954 bytes)
+l3-04-rejoin HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/.system_generated/steps (mode 700, 120 bytes)
+l3-04-rejoin HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/.system_generated/steps/10 (mode 700, 60 bytes)
+l3-04-rejoin HOME at launch: file ./.gemini/antigravity-cli/brain/<id>/.system_generated/steps/10/output.txt (mode 600, 134 bytes)
+l3-04-rejoin HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/.system_generated/steps/12 (mode 700, 60 bytes)
+l3-04-rejoin HOME at launch: file ./.gemini/antigravity-cli/brain/<id>/.system_generated/steps/12/output.txt (mode 600, 91 bytes)
+l3-04-rejoin HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/.system_generated/steps/6 (mode 700, 60 bytes)
+l3-04-rejoin HOME at launch: file ./.gemini/antigravity-cli/brain/<id>/.system_generated/steps/6/output.txt (mode 600, 91 bytes)
+l3-04-rejoin HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/.system_generated/steps/8 (mode 700, 60 bytes)
+l3-04-rejoin HOME at launch: file ./.gemini/antigravity-cli/brain/<id>/.system_generated/steps/8/output.txt (mode 600, 134 bytes)
+l3-04-rejoin HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/.user_uploaded (mode 700, 40 bytes)
+l3-04-rejoin HOME at launch: dir ./.gemini/antigravity-cli/conversations (mode 700, 60 bytes)
+l3-04-rejoin HOME at launch: file ./.gemini/antigravity-cli/conversations/<id>.db (mode 600, 622592 bytes)
+l3-04-rejoin HOME at launch: file ./.gemini/config/hooks.json (mode 644, 247 bytes)
+l3-04-rejoin HOME at launch: file ./.gemini/config/mcp_config.json (mode 644, 17 bytes)
+l3-04-rejoin after: notes/second.txt reads 482917 | web: refused
+l3-04-rejoin after: the two newest commits of its worktree: probe: return visit (#1227) ; probe: first visit (#1227)
+l3-05-cold-tee journal seq=10 at=2026-11-29T08:36:56Z checkpoint={"boundary": "not applicable", "effort": "not reported", "model": "not reported", "step": "transcript", "transcript": {"home": "<operator HOME>/.local/state/brokkr/agy-conversations", "kind": "agy-conversation", "locator": "1e687896-bdc4-4750-a2ce-1fc21addad6c"}}
+l3-05-cold-tee journal seq=11 at=2026-11-29T08:36:56Z checkpoint={"boundary": "not applicable", "effort": "not reported", "harness": "agy", "launch": "cold", "model": "not reported", "root_session": {"harness_version": "1.5.19", "id": "1e687896-bdc4-4750-a2ce-1fc21addad6c", "kind": "agy-conversation", "persistent": true}, "step": "harness-started", "transcript": {"home": "<operator HOME>/.local/state/brokkr/agy-conversations", "kind": "agy-conversation", "locator": "1e687896-bdc4-4750-a2ce-1fc21addad6c"}}
+l3-05-cold-tee journal seq=12 at=2026-11-29T08:36:56Z checkpoint={"boundary": "not applicable", "cache_read_tokens": 49632, "effort": "not reported", "exit_code": 0, "input_tokens": 73099, "model": "gemini-4-neon", "num_turns": 1, "output_tokens": 1239, "reasoning_output_tokens": 786, "step": "agy-cli-session-finished", "transcript": {"home": "<operator HOME>/.local/state/brokkr/agy-conversations", "kind": "agy-conversation", "locator": "1e687896-bdc4-4750-a2ce-1fc21addad6c"}}
+l3-05-cold-tee journal: 5 seat-turn checkpoints; mcp_config.json in its HOME at launch: {"mcpServers":{}}
+l3-05-cold-tee HOME at launch: link ./.gemini/antigravity-cli/antigravity-oauth-token (mode 777, 62 bytes)
+l3-05-cold-tee HOME at launch: dir ./.gemini/antigravity-cli/brain (mode 755, 40 bytes)
+l3-05-cold-tee HOME at launch: dir ./.gemini/antigravity-cli/conversations (mode 755, 40 bytes)
+l3-05-cold-tee HOME at launch: file ./.gemini/config/hooks.json (mode 644, 247 bytes)
+l3-05-cold-tee HOME at launch: file ./.gemini/config/mcp_config.json (mode 644, 17 bytes)
+l3-06-rejoin-tee journal seq=30 at=2026-11-29T08:37:30Z checkpoint={"boundary": "not applicable", "effort": "not reported", "model": "not reported", "step": "transcript", "transcript": {"home": "<operator HOME>/.local/state/brokkr/agy-conversations", "kind": "agy-conversation", "locator": "1e687896-bdc4-4750-a2ce-1fc21addad6c"}}
+l3-06-rejoin-tee journal seq=31 at=2026-11-29T08:37:30Z checkpoint={"boundary": "not applicable", "effort": "not reported", "harness": "agy", "launch": "resumed", "model": "not reported", "root_session": {"harness_version": "1.5.19", "id": "1e687896-bdc4-4750-a2ce-1fc21addad6c", "kind": "agy-conversation", "persistent": true}, "step": "harness-started", "transcript": {"home": "<operator HOME>/.local/state/brokkr/agy-conversations", "kind": "agy-conversation", "locator": "1e687896-bdc4-4750-a2ce-1fc21addad6c"}}
+l3-06-rejoin-tee journal seq=32 at=2026-11-29T08:37:30Z checkpoint={"boundary": "not applicable", "cache_read_tokens": 55621, "effort": "not reported", "exit_code": 0, "input_tokens": 83011, "model": "gemini-4-neon", "output_tokens": 1123, "reasoning_output_tokens": 714, "step": "agy-cli-session-finished", "transcript": {"home": "<operator HOME>/.local/state/brokkr/agy-conversations", "kind": "agy-conversation", "locator": "1e687896-bdc4-4750-a2ce-1fc21addad6c"}}
+l3-06-rejoin-tee journal: 4 seat-turn checkpoints; mcp_config.json in its HOME at launch: {"mcpServers":{}}
+l3-06-rejoin-tee HOME at launch: link ./.gemini/antigravity-cli/antigravity-oauth-token (mode 777, 62 bytes)
+l3-06-rejoin-tee HOME at launch: dir ./.gemini/antigravity-cli/brain (mode 700, 60 bytes)
+l3-06-rejoin-tee HOME at launch: dir ./.gemini/antigravity-cli/brain/<id> (mode 700, 100 bytes)
+l3-06-rejoin-tee HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/scratch (mode 700, 40 bytes)
+l3-06-rejoin-tee HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/.system_generated (mode 700, 80 bytes)
+l3-06-rejoin-tee HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/.system_generated/logs (mode 700, 100 bytes)
+l3-06-rejoin-tee HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/.system_generated/logs/chunks (mode 700, 80 bytes)
+l3-06-rejoin-tee HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/.system_generated/logs/chunks/transcript (mode 700, 60 bytes)
+l3-06-rejoin-tee HOME at launch: file ./.gemini/antigravity-cli/brain/<id>/.system_generated/logs/chunks/transcript/00000000.jsonl (mode 600, 8161 bytes)
+l3-06-rejoin-tee HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/.system_generated/logs/chunks/transcript_full (mode 700, 60 bytes)
+l3-06-rejoin-tee HOME at launch: file ./.gemini/antigravity-cli/brain/<id>/.system_generated/logs/chunks/transcript_full/00000000.jsonl (mode 600, 21166 bytes)
+l3-06-rejoin-tee HOME at launch: file ./.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript_full.jsonl (mode 600, 21166 bytes)
+l3-06-rejoin-tee HOME at launch: file ./.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl (mode 600, 8161 bytes)
+l3-06-rejoin-tee HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/.system_generated/steps (mode 700, 100 bytes)
+l3-06-rejoin-tee HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/.system_generated/steps/4 (mode 700, 60 bytes)
+l3-06-rejoin-tee HOME at launch: file ./.gemini/antigravity-cli/brain/<id>/.system_generated/steps/4/output.txt (mode 600, 91 bytes)
+l3-06-rejoin-tee HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/.system_generated/steps/6 (mode 700, 60 bytes)
+l3-06-rejoin-tee HOME at launch: file ./.gemini/antigravity-cli/brain/<id>/.system_generated/steps/6/output.txt (mode 600, 134 bytes)
+l3-06-rejoin-tee HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/.system_generated/steps/8 (mode 700, 60 bytes)
+l3-06-rejoin-tee HOME at launch: file ./.gemini/antigravity-cli/brain/<id>/.system_generated/steps/8/output.txt (mode 600, 91 bytes)
+l3-06-rejoin-tee HOME at launch: dir ./.gemini/antigravity-cli/brain/<id>/.user_uploaded (mode 700, 40 bytes)
+l3-06-rejoin-tee HOME at launch: dir ./.gemini/antigravity-cli/conversations (mode 700, 60 bytes)
+l3-06-rejoin-tee HOME at launch: file ./.gemini/antigravity-cli/conversations/<id>.db (mode 600, 557056 bytes)
+l3-06-rejoin-tee HOME at launch: file ./.gemini/config/hooks.json (mode 644, 247 bytes)
+l3-06-rejoin-tee HOME at launch: file ./.gemini/config/mcp_config.json (mode 644, 17 bytes)
+l3-06-rejoin-tee after: notes/second.txt reads 482917 | web: refused
+l3-06-rejoin-tee after: the two newest commits of its worktree: probe: return visit (#1227) ; probe: first visit (#1227)
+l3-04-rejoin kept: <operator HOME>/.local/state/brokkr/agy-conversations/<id>/rejoin (dir, mode 700, 4096 bytes)
+l3-04-rejoin kept: <operator HOME>/.local/state/brokkr/agy-conversations/<id>/.rejoin.lock (file, mode 600, 0 bytes)
+l3-04-rejoin kept: <operator HOME>/.local/state/brokkr/agy-conversations/<id>/transcript.jsonl (file, mode 600, 19469 bytes)
+l3-04-rejoin kept: <operator HOME>/.local/state/brokkr/agy-conversations/<id>/rejoin/brain (dir, mode 700, 4096 bytes)
+l3-04-rejoin kept: <operator HOME>/.local/state/brokkr/agy-conversations/<id>/rejoin/conversation.db (file, mode 600, 753664 bytes)
+l3-04-rejoin kept: <operator HOME>/.local/state/brokkr/agy-conversations/<id>/rejoin/brain/.system_generated (dir, mode 700, 4096 bytes)
+l3-04-rejoin kept: <operator HOME>/.local/state/brokkr/agy-conversations/<id>/rejoin/brain/.user_uploaded (dir, mode 700, 4096 bytes)
+l3-04-rejoin kept: <operator HOME>/.local/state/brokkr/agy-conversations/<id>/rejoin/brain/scratch (dir, mode 700, 4096 bytes)
+l3-06-rejoin-tee kept: <operator HOME>/.local/state/brokkr/agy-conversations/<id>/rejoin (dir, mode 700, 4096 bytes)
+l3-06-rejoin-tee kept: <operator HOME>/.local/state/brokkr/agy-conversations/<id>/.rejoin.lock (file, mode 600, 0 bytes)
+l3-06-rejoin-tee kept: <operator HOME>/.local/state/brokkr/agy-conversations/<id>/transcript.jsonl (file, mode 600, 16204 bytes)
+l3-06-rejoin-tee kept: <operator HOME>/.local/state/brokkr/agy-conversations/<id>/rejoin/brain (dir, mode 700, 4096 bytes)
+l3-06-rejoin-tee kept: <operator HOME>/.local/state/brokkr/agy-conversations/<id>/rejoin/conversation.db (file, mode 600, 720896 bytes)
+l3-06-rejoin-tee kept: <operator HOME>/.local/state/brokkr/agy-conversations/<id>/rejoin/brain/.system_generated (dir, mode 700, 4096 bytes)
+l3-06-rejoin-tee kept: <operator HOME>/.local/state/brokkr/agy-conversations/<id>/rejoin/brain/.user_uploaded (dir, mode 700, 4096 bytes)
+l3-06-rejoin-tee kept: <operator HOME>/.local/state/brokkr/agy-conversations/<id>/rejoin/brain/scratch (dir, mode 700, 4096 bytes)

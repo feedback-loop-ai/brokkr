@@ -1,0 +1,7 @@
+#!/bin/bash
+# Lab only (#1227 slice 3): pass everything to the real agy and keep a copy of its stdout stream.
+set -o pipefail
+real=<operator HOME>/.local/bin/agy
+case " $* " in *" --version "*) exec "$real" "$@";; esac
+out=/var/tmp/probe-agy/rec/rejoin-live-${REJOIN_LAB_N:-x}/stream-$(date +%s%N).jsonl
+"$real" "$@" | tee "$out"

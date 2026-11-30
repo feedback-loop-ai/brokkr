@@ -33,7 +33,7 @@ use super::rejoin::{
 use super::{Prepared, StartMode};
 use crate::adapters::{
     originating_harness_version, resume_gate, spawn, version_qualifies, LaunchPlan, ResumeGate,
-    AGY_SHAPE,
+    AGY_REJOIN_STANDING, AGY_SHAPE,
 };
 use crate::secret::BoundSecret;
 
@@ -205,6 +205,18 @@ fn declined_cold(
     }
 }
 
+/// Whether the input's own `boundary` and `hands` are the one standing the
+/// rejoin was measured at ([`AGY_REJOIN_STANDING`], decision 0075 addendum
+/// of 2026-11-29, rule R6). Checked here, at the point of use, whatever the
+/// assessment in the input declares: a command or an adapter text that
+/// reached this driver by another road must not buy a rejoin the engine
+/// would not have offered. An absent marker is no statement of the standing.
+fn states_rejoin_standing(input: &Value) -> bool {
+    let (boundary, hands) = AGY_REJOIN_STANDING;
+    input.get("boundary").and_then(Value::as_str) == Some(boundary)
+        && input.get("hands").and_then(Value::as_str) == Some(hands)
+}
+
 fn pre_version_gate(
     prepared: &Prepared,
     offered: &str,
@@ -214,6 +226,11 @@ fn pre_version_gate(
         ResumeGate::Disabled(reason) => return Err(PreVersionDecline::Gate(reason)),
         ResumeGate::Enabled { applies_to } => applies_to,
     };
+    if !states_rejoin_standing(input) {
+        return Err(PreVersionDecline::Agy(
+            AgyResumeRefusal::RestrictionsUnavailable,
+        ));
+    }
     if !prepared.declared_root {
         return Err(PreVersionDecline::Agy(AgyResumeRefusal::UnsupportedResume));
     }
