@@ -34,7 +34,7 @@ mod secrets;
 
 pub(crate) use queued::HeldAndNow;
 pub use queued::{Encoding, HeldWorld, MapSource, QueuedLaunch};
-pub use secrets::{JsonKind, SecretsPinError};
+pub use secrets::{started_secrets_store, JsonKind, SecretsPinError, StartedSecretsStore};
 
 /// What every launch is asked with.
 #[derive(Debug, Clone)]

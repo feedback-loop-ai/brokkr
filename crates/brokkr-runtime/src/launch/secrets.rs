@@ -6,8 +6,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use super::{LaunchError, LaunchRequest};
-pub use crate::engine::boxed::JsonKind;
-use crate::engine::boxed::StartedSecretsStore;
+pub use crate::engine::boxed::{started_secrets_store, JsonKind, StartedSecretsStore};
 use crate::places::{
     kept_store_place, resolve_secrets_store, run_local, store_in_run_local, SecretsStore,
     SecretsStoreSource, SECRETS,
