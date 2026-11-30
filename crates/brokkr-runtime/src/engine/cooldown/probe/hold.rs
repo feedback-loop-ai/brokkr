@@ -7,7 +7,7 @@
 
 use brokkr_core::park::Park;
 use brokkr_core::{EventEnvelope, ProviderWait};
-use brokkr_store::{ProbeHold, QueueRefusal, StoreError};
+use brokkr_store::{LiftGrant, ProbeHold, QueueRefusal, StoreError};
 use time::OffsetDateTime;
 
 use super::super::lift::current_round;
@@ -38,7 +38,7 @@ impl Engine {
     pub(super) fn hold_the_route(
         &mut self,
         events: &[EventEnvelope],
-        (effect_id, wait, attempt): (&str, &ProviderWait, &str),
+        (effect_id, wait, attempt, grant): (&str, &ProviderWait, &str, Option<&LiftGrant>),
         now: OffsetDateTime,
         deadline: OffsetDateTime,
     ) -> Option<Probe> {
@@ -61,7 +61,11 @@ impl Engine {
         self.cooldown.hold = None;
         #[cfg(test)]
         before_hold();
-        match self.store.hold_probe(&hold, now) {
+        let written = match grant {
+            Some(grant) => self.store.hold_lifted_probe(&hold, grant, now),
+            None => self.store.hold_probe(&hold, now),
+        };
+        match written {
             Ok(held) => {
                 self.cooldown.hold = Some(held);
                 None
@@ -77,7 +81,12 @@ impl Engine {
 /// unadmitted, in the store's words, so no probe runs on a route it could
 /// not hold.
 pub(super) fn unheld(wait: &ProviderWait, refused: &StoreError) -> Probe {
-    if let StoreError::Queue(QueueRefusal::ProbeHoldContended(_)) = refused {
+    if matches!(
+        refused,
+        StoreError::Queue(
+            QueueRefusal::ProbeHoldContended(_) | QueueRefusal::LiftAlreadyConsumed { .. }
+        )
+    ) {
         return Probe::Held;
     }
     Probe::Parked(Park::ruled(format!(

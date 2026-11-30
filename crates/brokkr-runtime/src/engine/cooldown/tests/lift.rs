@@ -1,8 +1,92 @@
 //! Decision 0106 ruling 3 (slice 0106c3a): current round on every probe and
 //! waiting-driver lift consumption.
 
-use super::probe_rows::{answer_starts, start_rows};
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use brokkr_store::{LiftId, NewLiftGrant, QueueRefusal, Store, StoreError};
+use time::Duration;
+
+use super::held_route::{holds_written, legs, slicing, unended_holds, Gates, Shared};
+use super::held_settlement::written;
+use super::held_wait::{effect_of, held_until, retried_without_a_park, standing};
+use super::probe_rounds::{append_second_row_with, second_run, second_run_with_attempt};
+use super::probe_rows::{
+    answer_starts, assert_both_cooling, hold_attempts, max_cooldown_seq, start_rows, FOLDABLE_PEER,
+};
 use super::*;
+use crate::engine::EngineError;
+
+/// Plant one lift grant for `(run_id, effect_id, "", rounds)` on
+/// `claude/first` and return its [`LiftId`].
+fn plant_grant(
+    journal: &Path,
+    run_id: &str,
+    effect_id: &str,
+    rounds: u64,
+    token: &str,
+    until_at: OffsetDateTime,
+) -> LiftId {
+    let mut store = Store::open(journal).unwrap();
+    let cmd = format!("cmd-{token}");
+    let ids = store
+        .grant_lifts(
+            &[NewLiftGrant {
+                command_id: &cmd,
+                run_id,
+                effect_id,
+                site: "",
+                rounds,
+                probe: token,
+                provider: "claude",
+                route: "first",
+                until_at,
+                operator: "operator",
+                reason: "lift early",
+            }],
+            until_at - Duration::seconds(5),
+        )
+        .unwrap();
+    ids[0]
+}
+
+/// Start a held-wait run on `claude/first` whose first drive ends `Running` at
+/// `t0` with `until = t0 + wait_seconds` (past `max_seconds = 2`).
+fn held_waiting_run(
+    dir: &Path,
+    verdicts: &[&str],
+    probed: Probed,
+    wait_seconds: u64,
+    max_attempts: u64,
+) -> (Engine, Arc<Mutex<OffsetDateTime>>, crate::bundle::Bundle) {
+    let command = driver(
+        dir,
+        "work",
+        verdicts,
+        probed,
+        Some(wait_seconds),
+        "claude",
+        "first",
+    );
+    let limits = Limits {
+        max_attempts,
+        timeout_seconds: 30,
+    };
+    let mut engine = started(dir, single_body(command), limits);
+    let compiled = engine.bundle.clone();
+    engine.cooldown.host = Some(host(dir, 1, 2));
+    let (mut engine, now) = with_clock(engine);
+    engine.drive().unwrap();
+    assert_eq!(standing(&engine), (Status::Running, 0));
+    (engine, now, compiled)
+}
+
+/// Assert that both the pass and the claim admit `claude/first`.
+fn assert_both_admit(legs: &super::held_route::Legs, label: &str) {
+    for leg in legs {
+        assert!(leg.is_ok(), "{label}: expected admission, got {leg:?}");
+    }
+}
 
 /// Decision 0106 ruling 3 (slice 0106c3a): after a probe's rate-limit refusal
 /// writes round 2 in the same drive, the next probe's `'start'` row carries
@@ -86,4 +170,1084 @@ fn hold_the_route_parks_when_episode_is_unreadable() {
         }
         _ => panic!("expected Probe::Parked"),
     }
+}
+
+/// Ruled test 1: a lifted probe before its `until` takes its hold over the
+/// run's own unexpired row and another run's earlier row, answers, clears
+/// both, and retries on the same effect id without spending an attempt on the
+/// probe.
+#[test]
+fn a_lifted_probe_before_its_until_takes_its_hold_and_retries() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, now, _compiled) =
+        held_waiting_run(dir.path(), &["refuse", "succeed"], Probed::Answer, 60, 2);
+    let journal = engine.store.path().to_path_buf();
+    let effect_id = effect_of(&engine);
+    let until = held_until(&engine);
+    let t0 = *now.lock().unwrap();
+
+    // Plant another run's earlier unexpired row on the same route.
+    let peer = second_run_with_attempt(dir.path(), Some("peer-a1"));
+    append_second_row_with(
+        &journal,
+        &peer,
+        ("claude", "first"),
+        t0 + Duration::seconds(120),
+        FOLDABLE_PEER,
+    );
+    let max_before = max_cooldown_seq(&journal);
+
+    let grant_id = plant_grant(&journal, &engine.run_id, &effect_id, 1, "tok-r1", until);
+    assert!(*now.lock().unwrap() < until);
+    engine.drive().unwrap();
+
+    assert_eq!(
+        logs(dir.path(), "work"),
+        ["attempt:refuse", "probe", "attempt:succeed"]
+    );
+    retried_without_a_park(&engine);
+    let effect_failed = failed(&engine)
+        .into_iter()
+        .filter(|e| e.payload["effect_id"].as_str() == Some(effect_id.as_str()))
+        .count();
+    assert_eq!(effect_failed, 1, "probe spent no attempt");
+    assert!(*now.lock().unwrap() < until, "retried before until");
+
+    let starts = start_rows(&journal);
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].lift, Some(grant_id.0));
+    assert_eq!(starts[0].probe, "tok-r1");
+    assert_eq!(starts[0].rounds, 1);
+    assert!(starts[0].cleared_through_seq >= max_before);
+    assert_eq!(hold_attempts(&journal), ["tok-r1"]);
+    assert_eq!(answer_starts(&journal), [starts[0].seq]);
+    assert_eq!(unended_holds(&journal), 0);
+}
+
+/// Ruled test 2: a lifted probe whose hold contends with another run's
+/// standing probe hold writes no start, leaves its grant unconsumed, waits in
+/// slices without spinning (at most one hold attempt per wait-slice
+/// transition), and probes once the other hold ends.
+#[test]
+fn a_lifted_probe_waits_while_another_runs_hold_stands() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, now, _compiled) =
+        held_waiting_run(dir.path(), &["refuse", "succeed"], Probed::Answer, 60, 2);
+    let journal = engine.store.path().to_path_buf();
+    let effect_id = effect_of(&engine);
+    let until = held_until(&engine);
+    let t0 = *now.lock().unwrap();
+    let peer = second_run(dir.path());
+    let grant_id = plant_grant(
+        &journal,
+        &engine.run_id,
+        &effect_id,
+        1,
+        "tok-contend",
+        until,
+    );
+
+    let peer_hold: Arc<Mutex<Option<brokkr_store::ProbeHoldId>>> = Arc::new(Mutex::new(None));
+    let hold_attempts_seen = Arc::new(AtomicUsize::new(0));
+    let (peer_slot, seen_calls, peer_db, peer_run) = (
+        Arc::clone(&peer_hold),
+        Arc::clone(&hold_attempts_seen),
+        journal.clone(),
+        peer.clone(),
+    );
+    super::super::probe::before_hold_here(Some(Box::new(move || {
+        let call = seen_calls.fetch_add(1, Ordering::SeqCst);
+        assert!(call < 10, "lifted wait spun against a standing probe hold");
+        if call == 0 {
+            plant_grant(&peer_db, &peer_run, "peer-eff", 1, "peer-hold-1", until);
+            let mut store = Store::open(&peer_db).unwrap();
+            let peer_grant = store
+                .unconsumed_lifts(&peer_run, "peer-eff")
+                .unwrap()
+                .remove(0);
+            let held = store
+                .hold_lifted_probe(
+                    &brokkr_store::ProbeHold {
+                        run_id: &peer_run,
+                        effect_id: "peer-eff",
+                        attempt_id: &peer_grant.probe,
+                        site: "",
+                        rounds: 1,
+                        provider: "claude",
+                        route: "first",
+                        deadline: t0 + Duration::seconds(30),
+                    },
+                    &peer_grant,
+                    t0,
+                )
+                .unwrap();
+            *peer_slot.lock().unwrap() = Some(held.hold());
+        }
+    })));
+
+    let slices = Arc::new(AtomicUsize::new(0));
+    let slices_seen = Arc::clone(&slices);
+    let release_slot = Arc::clone(&peer_hold);
+    let release_db = journal.clone();
+    let mut advance = slicing(&now);
+    let read_now = Arc::clone(&now);
+    let run_id_check = engine.run_id.clone();
+    let effect_check = effect_id.clone();
+    engine.cooldown.clock = Clock {
+        now: Box::new(move || *read_now.lock().unwrap()),
+        sleep: Box::new(move |slice| {
+            let n = slices_seen.fetch_add(1, Ordering::SeqCst) + 1;
+            if n <= 2 {
+                let store = Store::open(&release_db).unwrap();
+                assert_eq!(
+                    store
+                        .unconsumed_lifts(&run_id_check, &effect_check)
+                        .unwrap()
+                        .len(),
+                    1,
+                    "grant must stay unconsumed while peer hold stands (slice {n})"
+                );
+                assert_eq!(
+                    start_rows(&release_db)
+                        .iter()
+                        .filter(|r| r.run_id == run_id_check)
+                        .count(),
+                    0,
+                    "no start written for lifted run while peer hold stands"
+                );
+            }
+            advance(slice);
+            if n == 2 {
+                if let Some(id) = release_slot.lock().unwrap().take() {
+                    let mut store = Store::open(&release_db).unwrap();
+                    store
+                        .end_probe_hold(Some(id), t0 + Duration::seconds(2))
+                        .unwrap();
+                }
+            }
+        }),
+    };
+
+    engine.drive().unwrap();
+    super::super::probe::before_hold_here(None);
+
+    assert_eq!(
+        logs(dir.path(), "work"),
+        ["attempt:refuse", "probe", "attempt:succeed"]
+    );
+    retried_without_a_park(&engine);
+    assert_eq!(hold_attempts_seen.load(Ordering::SeqCst), 2);
+    assert_eq!(slices.load(Ordering::SeqCst), 2);
+    let own_starts: Vec<_> = start_rows(&journal)
+        .into_iter()
+        .filter(|r| r.run_id == engine.run_id)
+        .collect();
+    assert_eq!(own_starts.len(), 1);
+    assert_eq!(own_starts[0].lift, Some(grant_id.0));
+    assert_eq!(own_starts[0].probe, "tok-contend");
+    assert_eq!(answer_starts(&journal), [own_starts[0].seq]);
+}
+
+/// Ruled test 3: a cool-down row appended after a lifted probe's start and
+/// before its answer survives the answer; the pass, the claim, and the run's
+/// own post-probe re-read all still hold the route.
+#[test]
+fn a_row_recorded_after_a_lifted_start_still_holds_the_route() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, now, _compiled) =
+        held_waiting_run(dir.path(), &["refuse", "succeed"], Probed::Barrier, 60, 2);
+    let journal = engine.store.path().to_path_buf();
+    let effect_id = effect_of(&engine);
+    let until = held_until(&engine);
+    let t0 = *now.lock().unwrap();
+    let during_end = t0 + Duration::seconds(50);
+    let gates: Shared = Arc::new(Mutex::new(Gates::over(
+        &journal,
+        t0 + Duration::seconds(7200),
+    )));
+    let peer = second_run_with_attempt(dir.path(), Some("peer-a1"));
+
+    let grant_id = plant_grant(&journal, &engine.run_id, &effect_id, 1, "tok-during", until);
+
+    let started = dir.path().join("work.started");
+    let release = dir.path().join("work.release");
+    let during_journal = journal.clone();
+    let appender = std::thread::spawn(move || {
+        written(&started);
+        append_second_row_with(
+            &during_journal,
+            &peer,
+            ("claude", "first"),
+            during_end,
+            FOLDABLE_PEER,
+        );
+        std::fs::write(release, "").unwrap();
+    });
+
+    let checked_after = Arc::new(AtomicUsize::new(0));
+    let checked = Arc::clone(&checked_after);
+    let gates_check = Arc::clone(&gates);
+    let stop_journal = journal.clone();
+    let stop_run = engine.run_id.clone();
+    let read_now = Arc::clone(&now);
+    let mut advance = slicing(&now);
+    engine.cooldown.clock = Clock {
+        now: Box::new(move || *read_now.lock().unwrap()),
+        sleep: Box::new(move |slice| {
+            if checked.fetch_add(1, Ordering::SeqCst) == 0 {
+                let after = t0 + Duration::seconds(10);
+                assert_both_cooling(&legs(&gates_check, after), "post-start row after answer");
+                append_stop(&stop_journal, &stop_run);
+            }
+            advance(slice);
+        }),
+    };
+
+    engine.drive().unwrap();
+    appender.join().unwrap();
+
+    assert_eq!(
+        checked_after.load(Ordering::SeqCst),
+        1,
+        "run's own post-probe re-read must hold the route and re-enter wait"
+    );
+    assert_eq!(standing(&engine).0, Status::Stopped);
+    let starts = start_rows(&journal);
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].lift, Some(grant_id.0));
+    assert_eq!(answer_starts(&journal), [starts[0].seq]);
+    assert!(starts[0].cleared_through_seq < max_cooldown_seq(&journal));
+    assert_eq!(logs(dir.path(), "work"), ["attempt:refuse", "probe"]);
+}
+
+/// Ruled test 4: without a grant, an unlifted wait before its `until` makes no
+/// probe before `until`.
+#[test]
+fn an_unlifted_probe_before_its_until_still_waits() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let command = driver(
+        dir.path(),
+        "work",
+        &["refuse", "succeed"],
+        Probed::Answer,
+        Some(10),
+        "claude",
+        "first",
+    );
+    let mut engine = started(dir.path(), single_body(command), work(2));
+    engine.cooldown.host = Some(host(dir.path(), 1, 30));
+    let (mut engine, now) = with_clock(engine);
+    let read_now = Arc::clone(&now);
+    let probe_at: Arc<Mutex<Option<OffsetDateTime>>> = Arc::new(Mutex::new(None));
+    let seen = Arc::clone(&probe_at);
+    let sample_dir = dir.path().to_path_buf();
+    let mut advance = slicing(&now);
+    engine.cooldown.clock = Clock {
+        now: Box::new(move || *read_now.lock().unwrap()),
+        sleep: Box::new(move |slice| {
+            assert_eq!(
+                logs(&sample_dir, "work"),
+                ["attempt:refuse"],
+                "no probe may run while unlifted before until"
+            );
+            advance(slice);
+        }),
+    };
+    super::super::probe::before_hold_here(Some(Box::new(move || {
+        *seen.lock().unwrap() = Some(*now.lock().unwrap());
+    })));
+    engine.drive().unwrap();
+    super::super::probe::before_hold_here(None);
+
+    let until = held_until(&engine);
+    assert!(
+        probe_at.lock().unwrap().expect("probed") >= until,
+        "unlifted probe must not run before until"
+    );
+    assert_eq!(
+        logs(dir.path(), "work"),
+        ["attempt:refuse", "probe", "attempt:succeed"]
+    );
+}
+
+/// Decision 0106: an ordinary wait's live engine reads a grant planted during
+/// its slices, ends the remaining sleep early, probes once and retries on the
+/// same effect.
+#[test]
+fn an_ordinary_wait_is_lifted_like_a_held_one() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let command = driver(
+        dir.path(),
+        "work",
+        &["refuse", "succeed"],
+        Probed::Answer,
+        Some(60),
+        "claude",
+        "first",
+    );
+    let mut engine = started(dir.path(), single_body(command), work(2));
+    engine.cooldown.host = Some(host(dir.path(), 1, 120));
+    let (mut engine, now) = with_clock(engine);
+    let journal = engine.store.path().to_path_buf();
+    let run_id = engine.run_id.clone();
+
+    let slices = Arc::new(AtomicUsize::new(0));
+    let slices_seen = Arc::clone(&slices);
+    let read_now = Arc::clone(&now);
+    let mut advance = slicing(&now);
+    engine.cooldown.clock = Clock {
+        now: Box::new(move || *read_now.lock().unwrap()),
+        sleep: Box::new(move |slice| {
+            advance(slice);
+            if slices_seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                let store = Store::open(&journal).unwrap();
+                let events = store.load(&run_id).unwrap();
+                let failed = events
+                    .iter()
+                    .find(|e| e.event_type == EventType::EffectFailed)
+                    .unwrap();
+                let eff = failed.payload["effect_id"].as_str().unwrap();
+                let until = OffsetDateTime::parse(
+                    failed.payload["waits"][0]["until"].as_str().unwrap(),
+                    &Rfc3339,
+                )
+                .unwrap();
+                plant_grant(&journal, &run_id, eff, 1, "tok-ordinary", until);
+            }
+        }),
+    };
+
+    engine.drive().unwrap();
+    assert_eq!(
+        logs(dir.path(), "work"),
+        ["attempt:refuse", "probe", "attempt:succeed"]
+    );
+    retried_without_a_park(&engine);
+    assert_eq!(
+        slices.load(Ordering::SeqCst),
+        1,
+        "must wake on the first slice, well before the 60s wait"
+    );
+    let starts = start_rows(engine.store.path());
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].probe, "tok-ordinary");
+    assert!(starts[0].lift.is_some());
+}
+
+/// Decision 0106: a held wait lifted before its `until` is driven by resume,
+/// probes once on the same effect, and retries with no park.
+#[test]
+fn a_held_wait_lifted_early_probes_once_on_the_same_effect() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, now, compiled) =
+        held_waiting_run(dir.path(), &["refuse", "succeed"], Probed::Answer, 60, 2);
+    let journal = engine.store.path().to_path_buf();
+    let run_id = engine.run_id.clone();
+    let effect_id = effect_of(&engine);
+    let until = held_until(&engine);
+    let t0 = *now.lock().unwrap();
+    drop(engine);
+
+    let grant_id = plant_grant(&journal, &run_id, &effect_id, 1, "tok-held-early", until);
+
+    let mut resumed = resume_engine(dir.path(), compiled, &run_id);
+    resumed.cooldown.host = Some(host(dir.path(), 1, 2));
+    let (mut resumed, resumed_now) = with_clock(resumed);
+    *resumed_now.lock().unwrap() = t0;
+    resumed.drive().unwrap();
+
+    assert_eq!(
+        logs(dir.path(), "work"),
+        ["attempt:refuse", "probe", "attempt:succeed"]
+    );
+    retried_without_a_park(&resumed);
+    assert!(*resumed_now.lock().unwrap() < until);
+    let starts = start_rows(&journal);
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].lift, Some(grant_id.0));
+    assert_eq!(starts[0].effect_id, effect_id);
+    assert_eq!(answer_starts(&journal), [starts[0].seq]);
+}
+
+/// Decision 0106: a lift grant is consumed by its one probe and no longer
+/// appears in `unconsumed_lifts` afterwards.
+#[test]
+fn a_lift_is_consumed_by_its_probe_once() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, _now, _compiled) =
+        held_waiting_run(dir.path(), &["refuse", "succeed"], Probed::Answer, 60, 2);
+    let journal = engine.store.path().to_path_buf();
+    let effect_id = effect_of(&engine);
+    let until = held_until(&engine);
+    let grant_id = plant_grant(&journal, &engine.run_id, &effect_id, 1, "tok-once", until);
+
+    assert_eq!(
+        engine
+            .store
+            .unconsumed_lifts(&engine.run_id, &effect_id)
+            .unwrap()
+            .len(),
+        1
+    );
+    engine.drive().unwrap();
+
+    assert!(engine
+        .store
+        .unconsumed_lifts(&engine.run_id, &effect_id)
+        .unwrap()
+        .is_empty());
+    let starts = start_rows(&journal);
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].lift, Some(grant_id.0));
+    assert_eq!(starts[0].probe, "tok-once");
+    assert_eq!(holds_written(&journal), 1);
+}
+
+/// Decision 0106: after a lifted probe is rate-limited (writing round 2) and
+/// the engine stops/crashes, a resume before round 2's `until` makes no second
+/// probe because the consumed grant named round 1, not round 2.
+#[test]
+fn a_lift_then_a_rate_limit_refusal_then_a_crash_and_resume_before_the_new_until_makes_no_second_probe(
+) {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, now, compiled) =
+        held_waiting_run(dir.path(), &["refuse", "succeed"], Probed::Refuse, 60, 2);
+    let journal = engine.store.path().to_path_buf();
+    let run_id = engine.run_id.clone();
+    let effect_id = effect_of(&engine);
+    let until = held_until(&engine);
+    let t0 = *now.lock().unwrap();
+
+    plant_grant(&journal, &run_id, &effect_id, 1, "tok-r1-refuse", until);
+    // Drive consumes round 1's grant, probes, gets rate-limited (60s > 2s max
+    // -> held round 2), and ends the drive running.
+    engine.drive().unwrap();
+    assert_eq!(standing(&engine), (Status::Running, 0));
+    assert_eq!(logs(dir.path(), "work"), ["attempt:refuse", "probe"]);
+    assert_eq!(start_rows(&journal).len(), 1);
+    assert!(answer_starts(&journal).is_empty());
+    drop(engine);
+
+    // Resume before round 2's `until`: must refuse HeldWait and make no second probe.
+    let mut resumed = resume_engine(dir.path(), compiled, &run_id);
+    resumed.cooldown.host = Some(host(dir.path(), 1, 2));
+    let (mut resumed, resumed_now) = with_clock(resumed);
+    *resumed_now.lock().unwrap() = t0 + Duration::seconds(1);
+    let err = resumed.drive().unwrap_err();
+    assert!(
+        matches!(err, EngineError::HeldWait(_)),
+        "expected HeldWait before round 2 until, got {err}"
+    );
+    assert_eq!(logs(dir.path(), "work"), ["attempt:refuse", "probe"]);
+    assert_eq!(start_rows(&journal).len(), 1);
+}
+
+/// Decision 0106: a direct (non-queued) run's lift is driven by `resume` and
+/// probes once on the same effect.
+#[test]
+fn a_direct_runs_lift_is_driven_by_resume_and_probes_once_on_the_same_effect() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, now, compiled) =
+        held_waiting_run(dir.path(), &["refuse", "succeed"], Probed::Answer, 60, 2);
+    let journal = engine.store.path().to_path_buf();
+    let run_id = engine.run_id.clone();
+    let effect_id = effect_of(&engine);
+    let until = held_until(&engine);
+    let t0 = *now.lock().unwrap();
+    drop(engine);
+
+    // Confirm no queue entry exists (direct run).
+    let queued: i64 = rusqlite::Connection::open(&journal)
+        .unwrap()
+        .query_row("SELECT COUNT(*) FROM queue_entries", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(queued, 0, "direct run has no queue entry");
+
+    plant_grant(&journal, &run_id, &effect_id, 1, "tok-direct", until);
+
+    let mut resumed = resume_engine(dir.path(), compiled, &run_id);
+    resumed.cooldown.host = Some(host(dir.path(), 1, 2));
+    let (mut resumed, rnow) = with_clock(resumed);
+    *rnow.lock().unwrap() = t0;
+    resumed.drive().unwrap();
+
+    assert_eq!(
+        logs(dir.path(), "work"),
+        ["attempt:refuse", "probe", "attempt:succeed"]
+    );
+    retried_without_a_park(&resumed);
+    let starts = start_rows(&journal);
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].effect_id, effect_id);
+}
+
+/// Decision 0106: a lift on an ordinary wait with no live engine is taken once
+/// by `resume`.
+#[test]
+fn a_lift_with_no_live_engine_is_taken_by_resume_once() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let command = driver(
+        dir.path(),
+        "work",
+        &["succeed"],
+        Probed::Answer,
+        Some(60),
+        "claude",
+        "first",
+    );
+    let limits = Limits {
+        max_attempts: 2,
+        timeout_seconds: 30,
+    };
+    let mut seed = started(dir.path(), single_body(command), limits);
+    let compiled = seed.bundle.clone();
+    let until = base() + Duration::seconds(60);
+    append_waited(&mut seed, wait_value(until, 60));
+    let terminal = failed(&seed)[0].seq;
+    super::probe_rounds::append_round(&mut seed, terminal, until, 1, 60);
+    let run_id = seed.run_id.clone();
+    let journal = seed.store.path().to_path_buf();
+    drop(seed);
+
+    let grant_id = plant_grant(&journal, &run_id, "effect", 1, "tok-nolive", until);
+
+    let mut resumed = resume_engine(dir.path(), compiled, &run_id);
+    resumed.cooldown.host = Some(host(dir.path(), 1, 120));
+    let (mut resumed, rnow) = with_clock(resumed);
+    *rnow.lock().unwrap() = base();
+    resumed.drive().unwrap();
+
+    assert_eq!(logs(dir.path(), "work"), ["probe", "attempt:succeed"]);
+    assert!(*rnow.lock().unwrap() < until);
+    let starts = start_rows(&journal);
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].lift, Some(grant_id.0));
+    assert_eq!(answer_starts(&journal), [starts[0].seq]);
+}
+
+/// Decision 0106: a lift reaches at most one driver. First line: a live engine
+/// holds the run lock so a competing `resume` is refused before reading any
+/// grant. Second line: at the store, a second lifted hold of the same grant
+/// refuses `LiftAlreadyConsumed`, and a driver whose hold hits
+/// `LiftAlreadyConsumed` waits again rather than probing twice.
+#[test]
+fn a_lift_reaches_exactly_one_driver() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let command = driver(
+        dir.path(),
+        "work",
+        &["refuse", "succeed"],
+        Probed::Answer,
+        Some(60),
+        "claude",
+        "first",
+    );
+    let limits = work(2);
+    let mut live = started(dir.path(), single_body(command), limits);
+    let compiled = live.bundle.clone();
+    live.cooldown.host = Some(host(dir.path(), 1, 120));
+    let (mut live, now) = with_clock(live);
+    let journal = live.store.path().to_path_buf();
+    let run_id = live.run_id.clone();
+
+    let comp_refused = Arc::new(Mutex::new(false));
+    let comp_flag = Arc::clone(&comp_refused);
+    let comp_dir = dir.path().to_path_buf();
+    let comp_journal = journal.clone();
+    let comp_run = run_id.clone();
+    let read_now = Arc::clone(&now);
+    let mut advance = slicing(&now);
+    let did_race = Arc::new(AtomicUsize::new(0));
+    live.cooldown.clock = Clock {
+        now: Box::new(move || *read_now.lock().unwrap()),
+        sleep: Box::new(move |slice| {
+            advance(slice);
+            if did_race.fetch_add(1, Ordering::SeqCst) == 0 {
+                let store = Store::open(&comp_journal).unwrap();
+                let events = store.load(&comp_run).unwrap();
+                let failed = events
+                    .iter()
+                    .find(|e| e.event_type == EventType::EffectFailed)
+                    .unwrap();
+                let eff = failed.payload["effect_id"].as_str().unwrap();
+                let until = OffsetDateTime::parse(
+                    failed.payload["waits"][0]["until"].as_str().unwrap(),
+                    &Rfc3339,
+                )
+                .unwrap();
+                plant_grant(&comp_journal, &comp_run, eff, 1, "tok-one-driver", until);
+                let err = match Engine::resume(
+                    Store::open(&comp_journal).unwrap(),
+                    compiled.clone(),
+                    &comp_run,
+                    Some(comp_dir.join("work")),
+                ) {
+                    Ok(_) => panic!("competing resume must be refused by the run lock"),
+                    Err(err) => err,
+                };
+                assert!(
+                    matches!(err, EngineError::RunLock(_)),
+                    "competing resume must be refused by the run lock, got {err:?}"
+                );
+                *comp_flag.lock().unwrap() = true;
+            }
+        }),
+    };
+
+    live.drive().unwrap();
+    assert!(*comp_refused.lock().unwrap());
+    assert_eq!(
+        logs(dir.path(), "work"),
+        ["attempt:refuse", "probe", "attempt:succeed"]
+    );
+    let starts = start_rows(&journal);
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].probe, "tok-one-driver");
+
+    // Second line: store refuses a second lifted hold with LiftAlreadyConsumed,
+    // and an engine hitting LiftAlreadyConsumed waits again rather than probing.
+    let dir2 = tempfile::tempdir().unwrap();
+    let (mut engine2, now2, _compiled2) =
+        held_waiting_run(dir2.path(), &["refuse", "succeed"], Probed::Answer, 5, 2);
+    let journal2 = engine2.store.path().to_path_buf();
+    let run2 = engine2.run_id.clone();
+    let eff2 = effect_of(&engine2);
+    let until2 = held_until(&engine2);
+    let t0 = *now2.lock().unwrap();
+    let grant2 = plant_grant(&journal2, &run2, &eff2, 1, "tok-race", until2);
+
+    let stolen = Arc::new(AtomicUsize::new(0));
+    let stolen_flag = Arc::clone(&stolen);
+    let steal_db = journal2.clone();
+    let steal_run = run2.clone();
+    let steal_eff = eff2.clone();
+    super::super::probe::before_hold_here(Some(Box::new(move || {
+        if stolen_flag.fetch_add(1, Ordering::SeqCst) == 0 {
+            let mut store = Store::open(&steal_db).unwrap();
+            let g = store
+                .unconsumed_lifts(&steal_run, &steal_eff)
+                .unwrap()
+                .remove(0);
+            let hold = brokkr_store::ProbeHold {
+                run_id: &steal_run,
+                effect_id: &steal_eff,
+                attempt_id: &g.probe,
+                site: "",
+                rounds: 1,
+                provider: "claude",
+                route: "first",
+                deadline: t0 + Duration::seconds(30),
+            };
+            let first = store.hold_lifted_probe(&hold, &g, t0).unwrap();
+            store.end_probe_hold(Some(first.hold()), t0).unwrap();
+            let second = store.hold_lifted_probe(&hold, &g, t0).unwrap_err();
+            assert!(matches!(
+                second,
+                StoreError::Queue(QueueRefusal::LiftAlreadyConsumed { lift }) if lift == grant2.0
+            ));
+        }
+    })));
+    engine2.drive().unwrap();
+    super::super::probe::before_hold_here(None);
+    assert!(*now2.lock().unwrap() >= until2);
+    assert_eq!(
+        logs(dir2.path(), "work"),
+        ["attempt:refuse", "probe", "attempt:succeed"]
+    );
+    let starts2 = start_rows(&journal2);
+    assert_eq!(starts2.len(), 2);
+    assert_eq!(starts2[0].lift, Some(grant2.0));
+    assert_eq!(starts2[1].lift, None);
+}
+
+/// Decision 0106: a stop journaled after a lift, before the probe runs, ends
+/// the run at `Status::Stopped` without probing or consuming the grant.
+#[test]
+fn a_stop_after_a_lift_wins() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, _now, _compiled) =
+        held_waiting_run(dir.path(), &["refuse", "succeed"], Probed::Answer, 60, 2);
+    let journal = engine.store.path().to_path_buf();
+    let effect_id = effect_of(&engine);
+    let until = held_until(&engine);
+
+    plant_grant(
+        &journal,
+        &engine.run_id,
+        &effect_id,
+        1,
+        "tok-stopped",
+        until,
+    );
+    append_stop(&journal, &engine.run_id);
+
+    engine.drive().unwrap();
+    assert_eq!(standing(&engine).0, Status::Stopped);
+    assert_eq!(logs(dir.path(), "work"), ["attempt:refuse"]);
+    assert!(start_rows(&journal).is_empty());
+    assert_eq!(
+        engine
+            .store
+            .unconsumed_lifts(&engine.run_id, &effect_id)
+            .unwrap()
+            .len(),
+        1,
+        "stopped run must not consume the grant"
+    );
+}
+
+/// Decision 0106: a lifted probe's answer clears rows recorded before its
+/// start snapshot while a row planted during the probe survives.
+#[test]
+fn a_probe_answer_clears_only_rows_recorded_before_it() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, now, _compiled) =
+        held_waiting_run(dir.path(), &["refuse", "succeed"], Probed::Barrier, 60, 2);
+    let journal = engine.store.path().to_path_buf();
+    let effect_id = effect_of(&engine);
+    let until = held_until(&engine);
+    let t0 = *now.lock().unwrap();
+
+    let peer_before = second_run_with_attempt(dir.path(), Some("peer-b1"));
+    append_second_row_with(
+        &journal,
+        &peer_before,
+        ("claude", "first"),
+        t0 + Duration::seconds(120),
+        FOLDABLE_PEER,
+    );
+    plant_grant(
+        &journal,
+        &engine.run_id,
+        &effect_id,
+        1,
+        "tok-clear-before",
+        until,
+    );
+
+    let peer_during = second_run_with_attempt(dir.path(), Some("peer-d1"));
+    let during_end = t0 + Duration::seconds(180);
+    let started = dir.path().join("work.started");
+    let release = dir.path().join("work.release");
+    let during_journal = journal.clone();
+    let appender = std::thread::spawn(move || {
+        written(&started);
+        append_second_row_with(
+            &during_journal,
+            &peer_during,
+            ("claude", "first"),
+            during_end,
+            FOLDABLE_PEER,
+        );
+        std::fs::write(release, "").unwrap();
+    });
+
+    let stop_journal = journal.clone();
+    let stop_run = engine.run_id.clone();
+    let read_now = Arc::clone(&now);
+    let mut advance = slicing(&now);
+    engine.cooldown.clock = Clock {
+        now: Box::new(move || *read_now.lock().unwrap()),
+        sleep: Box::new(move |slice| {
+            append_stop(&stop_journal, &stop_run);
+            advance(slice);
+        }),
+    };
+
+    engine.drive().unwrap();
+    appender.join().unwrap();
+
+    let in_force = engine
+        .store
+        .cooldowns_in_force(t0 + Duration::seconds(10))
+        .unwrap();
+    assert_eq!(in_force.len(), 1, "only the during-probe row survives");
+    assert_eq!(in_force[0].until_at, during_end);
+}
+
+/// Decision 0106: B's seq-1 row ends at T+1h; A's lifted probe answers at T
+/// with snapshot >= 1; at T+10m, both the pass (`cooldowns_in_force` + Gates
+/// pass) and the claim admit.
+#[test]
+fn an_admission_and_a_claim_admit_after_an_answered_probe_clears_an_unexpired_row() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, now, _compiled) =
+        held_waiting_run(dir.path(), &["refuse", "succeed"], Probed::Answer, 3600, 2);
+    let journal = engine.store.path().to_path_buf();
+    let effect_id = effect_of(&engine);
+    let until = held_until(&engine);
+    let t0 = *now.lock().unwrap();
+
+    let peer_b = second_run_with_attempt(dir.path(), Some("peer-b1"));
+    append_second_row_with(
+        &journal,
+        &peer_b,
+        ("claude", "first"),
+        t0 + Duration::seconds(3600),
+        FOLDABLE_PEER,
+    );
+    let gates: Shared = Arc::new(Mutex::new(Gates::over(
+        &journal,
+        t0 + Duration::seconds(7200),
+    )));
+    assert_both_cooling(&legs(&gates, t0 + Duration::seconds(600)), "before lift");
+
+    plant_grant(&journal, &engine.run_id, &effect_id, 1, "tok-admit", until);
+    engine.drive().unwrap();
+    retried_without_a_park(&engine);
+
+    let at_10m = t0 + Duration::seconds(600);
+    assert!(
+        engine.store.cooldowns_in_force(at_10m).unwrap().is_empty(),
+        "unexpired rows at or below snapshot must be cleared at T+10m"
+    );
+    assert_both_admit(
+        &legs(&gates, at_10m),
+        "after lifted answer clears seq<=snap",
+    );
+}
+
+/// Decision 0106: a row recorded during or after a lifted probe has a higher
+/// seq than the probe's snapshot and still refuses both the pass and the claim.
+#[test]
+fn a_row_recorded_during_or_after_the_probe_still_refuses_the_pass_and_the_claim() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, now, _compiled) =
+        held_waiting_run(dir.path(), &["refuse", "succeed"], Probed::Answer, 3600, 2);
+    let journal = engine.store.path().to_path_buf();
+    let effect_id = effect_of(&engine);
+    let until = held_until(&engine);
+    let t0 = *now.lock().unwrap();
+    let gates: Shared = Arc::new(Mutex::new(Gates::over(
+        &journal,
+        t0 + Duration::seconds(7200),
+    )));
+
+    plant_grant(&journal, &engine.run_id, &effect_id, 1, "tok-after", until);
+    engine.drive().unwrap();
+    retried_without_a_park(&engine);
+
+    let peer = second_run_with_attempt(dir.path(), Some("peer-after"));
+    append_second_row_with(
+        &journal,
+        &peer,
+        ("claude", "first"),
+        t0 + Duration::seconds(3600),
+        FOLDABLE_PEER,
+    );
+    let at_10m = t0 + Duration::seconds(600);
+    assert_eq!(engine.store.cooldowns_in_force(at_10m).unwrap().len(), 1);
+    assert_both_cooling(&legs(&gates, at_10m), "row recorded after lifted probe");
+}
+
+/// Decision 0106: a rate-limit refusal after a lift writes round 2 and waits;
+/// a stale grant naming round 1 authorizes nothing, and a fresh grant naming
+/// round 2 wakes the wait, probes round 2, and retries.
+#[test]
+fn a_refusal_after_a_lift_writes_a_new_round_and_waits_for_a_fresh_lift() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let command = driver(
+        dir.path(),
+        "work",
+        &["refuse", "succeed"],
+        Probed::RefuseThenAnswer,
+        Some(60),
+        "claude",
+        "first",
+    );
+    let mut engine = started(dir.path(), single_body(command), work(2));
+    engine.cooldown.host = Some(host(dir.path(), 1, 200));
+    let (mut engine, now) = with_clock(engine);
+    let journal = engine.store.path().to_path_buf();
+    let run_id = engine.run_id.clone();
+
+    let slices = Arc::new(AtomicUsize::new(0));
+    let slices_seen = Arc::clone(&slices);
+    let read_now = Arc::clone(&now);
+    let mut advance = slicing(&now);
+    let grant_db = journal.clone();
+    let grant_run = run_id.clone();
+    engine.cooldown.clock = Clock {
+        now: Box::new(move || *read_now.lock().unwrap()),
+        sleep: Box::new(move |slice| {
+            advance(slice);
+            let n = slices_seen.fetch_add(1, Ordering::SeqCst) + 1;
+            let store = Store::open(&grant_db).unwrap();
+            let events = store.load(&grant_run).unwrap();
+            let failed = events
+                .iter()
+                .find(|e| e.event_type == EventType::EffectFailed)
+                .unwrap();
+            let eff = failed.payload["effect_id"].as_str().unwrap();
+            let until = OffsetDateTime::parse(
+                failed.payload["waits"][0]["until"].as_str().unwrap(),
+                &Rfc3339,
+            )
+            .unwrap();
+            match n {
+                1 => {
+                    plant_grant(&grant_db, &grant_run, eff, 1, "tok-r1", until);
+                }
+                2 => {
+                    plant_grant(&grant_db, &grant_run, eff, 1, "tok-stale-r1", until);
+                }
+                4 => {
+                    assert_eq!(
+                        start_rows(&grant_db).len(),
+                        1,
+                        "stale round-1 grant must not trigger a round-2 probe"
+                    );
+                    plant_grant(
+                        &grant_db,
+                        &grant_run,
+                        eff,
+                        2,
+                        "tok-r2",
+                        until + Duration::seconds(60),
+                    );
+                }
+                _ => {}
+            }
+        }),
+    };
+
+    engine.drive().unwrap();
+    assert_eq!(
+        logs(dir.path(), "work"),
+        ["attempt:refuse", "probe", "probe", "attempt:succeed"]
+    );
+    retried_without_a_park(&engine);
+    assert_eq!(slices.load(Ordering::SeqCst), 4);
+    let starts = start_rows(&journal);
+    let summary: Vec<(&str, i64)> = starts
+        .iter()
+        .map(|s| (s.probe.as_str(), s.rounds))
+        .collect();
+    assert_eq!(summary, [("tok-r1", 1), ("tok-r2", 2)]);
+    assert_eq!(answer_starts(&journal), [starts[1].seq]);
+}
+
+/// Fail-closed coverage: a corrupted lift grant row refuses both an ordinary
+/// wait slice and a held-wait resume, parking with `LiftsUnreadable`.
+#[test]
+fn an_unreadable_lift_row_parks_ordinary_and_held_waits_by_name() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let command = driver(
+        dir.path(),
+        "work",
+        &["refuse", "succeed"],
+        Probed::Answer,
+        Some(60),
+        "claude",
+        "first",
+    );
+    let mut engine = started(dir.path(), single_body(command), work(2));
+    engine.cooldown.host = Some(host(dir.path(), 1, 120));
+    let (mut engine, now) = with_clock(engine);
+    let journal = engine.store.path().to_path_buf();
+    let read_now = Arc::clone(&now);
+    let mut advance = slicing(&now);
+    let did = Arc::new(AtomicUsize::new(0));
+    let bad_db = journal.clone();
+    let run_id = engine.run_id.clone();
+    engine.cooldown.clock = Clock {
+        now: Box::new(move || *read_now.lock().unwrap()),
+        sleep: Box::new(move |slice| {
+            advance(slice);
+            if did.fetch_add(1, Ordering::SeqCst) == 0 {
+                let conn = rusqlite::Connection::open(&bad_db).unwrap();
+                conn.execute_batch(&format!(
+                    "INSERT INTO provider_lifts
+                       (command_id, run_id, effect_id, site, rounds, probe, provider, route,
+                        until_at, operator, reason, recorded_at)
+                     VALUES ('c', '{run_id}', 'e', '', 1, 'p', 'claude', 'first', 9223372036854775807, 'op', 'r', 1);"
+                ))
+                .unwrap();
+            }
+        }),
+    };
+    engine.drive().unwrap();
+    assert_eq!(standing(&engine), (Status::AwaitingOperator, 1));
+    assert!(
+        park_reason(&engine).contains("the cool-down lifts for run"),
+        "{}",
+        park_reason(&engine)
+    );
+
+    let dir2 = tempfile::tempdir().unwrap();
+    let (mut held_eng, _now2, _compiled2) =
+        held_waiting_run(dir2.path(), &["refuse", "succeed"], Probed::Answer, 60, 2);
+    let db2 = held_eng.store.path().to_path_buf();
+    let run2 = held_eng.run_id.clone();
+    let conn = rusqlite::Connection::open(&db2).unwrap();
+    conn.execute_batch(&format!(
+        "INSERT INTO provider_lifts
+           (command_id, run_id, effect_id, site, rounds, probe, provider, route,
+            until_at, operator, reason, recorded_at)
+         VALUES ('c', '{run2}', 'e', '', 1, 'p', 'claude', 'first', 9223372036854775807, 'op', 'r', 1);"
+    ))
+    .unwrap();
+    drop(conn);
+    held_eng.drive().unwrap();
+    assert_eq!(standing(&held_eng), (Status::AwaitingOperator, 1));
+    assert!(
+        park_reason(&held_eng).contains("the cool-down lifts for run"),
+        "{}",
+        park_reason(&held_eng)
+    );
+
+    // 3. With a valid grant present and an unreadable episode event, active_lifts
+    //    and probe_gate both park with the episode error.
+    let dir3 = tempfile::tempdir().unwrap();
+    let (eng3, _now3, _compiled3) =
+        held_waiting_run(dir3.path(), &["refuse", "succeed"], Probed::Answer, 60, 2);
+    let eff3 = effect_of(&eng3);
+    let until3 = held_until(&eng3);
+    plant_grant(
+        eng3.store.path(),
+        &eng3.run_id,
+        &eff3,
+        1,
+        "tok-bad-ep",
+        until3,
+    );
+    let bad_ev = crate::envelope_builder::EnvelopeBuilder::new(
+        EventType::EffectFailed,
+        json!({"effect_id": eff3, "waits": "not-an-array"}),
+    )
+    .seq(99)
+    .build();
+    let wait3 = brokkr_core::ProviderWait {
+        site: None,
+        provider: "claude".into(),
+        route: "first".into(),
+        words: "rate limited".into(),
+        retry_after_seconds: Some(60),
+        seconds: 60,
+        until: until3,
+        rounds: 1,
+        held: None,
+    };
+    assert!(matches!(
+        eng3.probe_gate(&[bad_ev], &eff3, &[wait3], &[]),
+        super::super::lift::ProbeGate::Parked(park)
+            if park.reason().contains("an earlier wait does not read")
+    ));
 }

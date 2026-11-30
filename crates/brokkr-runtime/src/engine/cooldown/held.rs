@@ -204,6 +204,9 @@ impl Engine {
             self.cooldown.held = HeldDrive::Ended;
             return Ok(true);
         }
+        if self.held_wait_lifted(events, effect_id, waits, &end) {
+            return Ok(false);
+        }
         Err(EngineError::HeldWait(Box::new(HeldWait {
             run_id: self.run_id.clone(),
             provider: end.provider,

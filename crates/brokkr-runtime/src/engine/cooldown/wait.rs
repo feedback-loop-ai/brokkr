@@ -11,6 +11,7 @@ use brokkr_store::{CooldownRound, RoundAppend};
 use time::{Duration as TimeDuration, OffsetDateTime};
 
 use super::held::{bound, judged_episode, Bound, SiteMax};
+use super::lift::{ProbeGate, SliceWatch};
 use super::probe::{NextRound, Probe};
 use super::{
     episode_by_site, maximum_reason, park_of, sites, CooldownError, Engine, EngineError, HeldDrive,
@@ -23,7 +24,7 @@ pub(super) use charge::{Charge, Span, WaitBudget};
 mod charge;
 mod fenced;
 pub(crate) use fenced::FencedCharges;
-use fenced::WaitEnds;
+pub(super) use fenced::WaitEnds;
 
 impl Engine {
     /// Wait the recorded remainder in bounded slices, honouring an operator
@@ -256,42 +257,49 @@ impl Engine {
         if self.moved_from_the_effect()? {
             return Ok(WaitRound::Stopped);
         }
-        let mut now = self.now();
-        let mut ends = match self.cool_down_ends(waits, now) {
-            Ok(end) => end,
-            Err(error) => return Ok(WaitRound::Parked(park_of(&error))),
+        let mut snap = match self.wait_snapshot(events, effect_id, waits) {
+            Ok(snap) => snap,
+            Err(park) => return Ok(WaitRound::Parked(*park)),
         };
         loop {
             // The maximum is judged before every wait this round takes,
             // including a re-wait to an end another run moved during the
             // slices.
             let span = Span {
-                end: ends.recorded,
+                end: snap.ends.recorded,
                 counted,
-                now,
+                now: snap.now,
             };
             let (end, budget) =
-                match self.judge_wait(events, effect_id, waits, span, &ends, *charge) {
+                match self.judge_wait(events, effect_id, waits, span, &snap.ends, *charge) {
                     Ok(judged) => judged,
                     Err(park) => return Ok(WaitRound::Parked(*park)),
                 };
             *charge = budget.charged;
             *maxima = budget.maxima;
-            if self.wait_in_slices(end)? {
+            let mut watch = SliceWatch {
+                events,
+                effect_id,
+                waits,
+                known: &snap.lifted,
+                seen_lifts: snap.seen_lifts,
+            };
+            if self.wait_in_slices(&mut watch, end)? == Slept::Stopped {
                 return Ok(WaitRound::Stopped);
             }
-            // Re-read the aggregate at the wait's own end, before any
-            // probe: a row recorded during the slices can hold every
-            // cooled site past the end sampled before them.
-            now = self.now();
-            ends = match self.cool_down_ends(waits, now) {
-                Ok(end) => end,
-                Err(error) => return Ok(WaitRound::Parked(park_of(&error))),
+            // Re-read the aggregate and active grants after sleeping: a new
+            // grant clears its lifted site's own `until` and ordinary rows,
+            // while a standing probe hold or a row on an unlifted or fenced
+            // route holds it.
+            snap = match self.wait_snapshot(events, effect_id, waits) {
+                Ok(snap) => snap,
+                Err(park) => return Ok(WaitRound::Parked(*park)),
             };
-            if ends.clear_at(now) {
+            if snap.ends.clear_at(snap.now) {
                 break;
             }
         }
+        let now = snap.now;
         // The sample that found the end passed charges the last wait's
         // time, which the round's judge then counts; it judges nothing.
         self.cooldown.fenced_charge.sample(now);
@@ -347,19 +355,19 @@ impl Engine {
             if self.moved_from_the_effect()? {
                 return Ok(ProbeRound::Stopped);
             }
-            let now = self.now();
-            match self.cool_down_ends(waits, now) {
-                Ok(ends) if ends.clear_at(now) => {}
-                Ok(_) => return Ok(ProbeRound::Held),
-                Err(error) => return Ok(ProbeRound::Parked(park_of(&error))),
-            }
+            let lifted = match self.probe_gate(events, effect_id, waits, &answers) {
+                ProbeGate::Clear(lifted) => lifted,
+                ProbeGate::Held => return Ok(ProbeRound::Held),
+                ProbeGate::Parked(park) => return Ok(ProbeRound::Parked(park)),
+            };
+            let grant = lifted.for_wait(wait);
             // An answer or a park settles the probe's lease here; a renewed
             // refusal keeps it standing until its round is committed
             // ([`Engine::hold_extension`], fix round 0106b1r3). The probe's
             // own hold on its route has already ended where its tree was
             // proven ended with no refusal, an answer's included, and stands
             // otherwise (fix round 0106b1r10, H1).
-            match self.probe_wait(events, state, effect_id, seat, wait)? {
+            match self.probe_wait(events, state, effect_id, seat, wait, grant)? {
                 Probe::Answered(answer) => answers.push(self.settle_probe(answer)?),
                 Probe::Extended(round) => return Ok(ProbeRound::Extended(round)),
                 Probe::Parked(reason) => return Ok(ProbeRound::Parked(self.settle_probe(reason)?)),
@@ -605,15 +613,18 @@ impl Engine {
     }
 
     /// Wait the recorded remainder in bounded slices, honouring an operator
-    /// `stop` through the journal's high-water mark. `true` is a stop:
-    /// nothing may probe or retry after it.
-    pub(super) fn wait_in_slices(&mut self, until: OffsetDateTime) -> Result<bool, EngineError> {
+    /// `stop` first and then a new lift grant for this effect.
+    pub(super) fn wait_in_slices(
+        &mut self,
+        watch: &mut SliceWatch<'_>,
+        until: OffsetDateTime,
+    ) -> Result<Slept, EngineError> {
         // Sample BEFORE the first stop check: an event journaled between
         // the caller's fold and this sample is then still a change, and the
         // check below sees it now rather than the sample swallowing it.
         let mut seen = self.store.high_water()?;
         if self.moved_from_the_effect()? {
-            return Ok(true);
+            return Ok(Slept::Stopped);
         }
         loop {
             let remaining = until - self.now();
@@ -621,15 +632,35 @@ impl Engine {
                 break;
             }
             (self.cooldown.clock.sleep)(SLICE);
-            let high = self.store.high_water()?;
-            if high != seen {
-                seen = high;
-                if self.moved_from_the_effect()? {
-                    return Ok(true);
-                }
+            if let Some(slept) = self.slice_woke(watch, &mut seen)? {
+                return Ok(slept);
             }
         }
-        self.moved_from_the_effect()
+        match self.moved_from_the_effect()? {
+            true => Ok(Slept::Stopped),
+            false => Ok(Slept::Ended),
+        }
+    }
+
+    fn slice_woke(
+        &self,
+        watch: &mut SliceWatch<'_>,
+        seen: &mut i64,
+    ) -> Result<Option<Slept>, EngineError> {
+        let high = self.store.high_water()?;
+        let lifts = self.store.lift_high_water().ok();
+        if high == *seen && lifts == watch.seen_lifts {
+            return Ok(None);
+        }
+        *seen = high;
+        watch.seen_lifts = lifts;
+        if self.moved_from_the_effect()? {
+            return Ok(Some(Slept::Stopped));
+        }
+        if self.has_new_lift(watch) {
+            return Ok(Some(Slept::Lifted));
+        }
+        Ok(None)
     }
 
     /// Has the run left this effect's executable position: an operator
@@ -643,6 +674,15 @@ impl Engine {
             Run::Running(Cursor::ExecuteEffect { .. })
         ))
     }
+}
+
+/// What ended [`Engine::wait_in_slices`]: a stop (checked first), the wait's
+/// end, or a new lift grant read in a slice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Slept {
+    Stopped,
+    Ended,
+    Lifted,
 }
 
 /// What one round's wait left.

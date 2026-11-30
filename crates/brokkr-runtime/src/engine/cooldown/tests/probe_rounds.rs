@@ -1187,12 +1187,20 @@ fn a_run_that_left_the_effect_sleeps_no_slice() {
     engine.cooldown.clock = clock;
     append_stop(&dir.path().join("forge.db"), &engine.run_id);
 
+    let known = super::super::lift::ActiveLifts::empty();
+    let mut watch = super::super::lift::SliceWatch {
+        events: &[],
+        effect_id: "",
+        waits: &[],
+        known: &known,
+        seen_lifts: Some(0),
+    };
     let stopped = engine
-        .wait_in_slices(base() + Duration::seconds(2))
+        .wait_in_slices(&mut watch, base() + Duration::seconds(2))
         .unwrap();
     let slices = *slept.lock().unwrap();
     drive_to_stop(&mut engine);
-    assert_eq!((stopped, slices), (true, 0));
+    assert_eq!((stopped, slices), (super::super::wait::Slept::Stopped, 0));
 }
 
 /// A resume over a round already written counts that round's remainder
