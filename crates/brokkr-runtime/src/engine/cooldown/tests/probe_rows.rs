@@ -12,10 +12,10 @@ use time::Duration;
 use super::held_charge::hold_route;
 use super::held_deadline::{pausing_at, SAMPLE};
 use super::held_park::park_unsettled_answered_probe;
-use super::held_route::{acting_on_read, holds_written, legs, probing, unended_holds};
+use super::held_route::{acting_on_read, holds_written, legs, probing, unended_holds, Shared};
 use super::held_settlement::{alive, pid_in, written};
 use super::held_wait::{effect_of, standing};
-use super::panel::two_route_engine;
+use super::panel::answering_two_route_panel;
 use super::probe_rounds::{
     append_second_row_with, second_run, second_run_with_attempt, PeerRefusal,
 };
@@ -187,6 +187,14 @@ fn a_rate_limited_probe_writes_a_start_and_no_answer() {
     assert_eq!(answer_starts(&journal), Vec::<i64>::new());
 }
 
+/// Assert `journal` holds one ended probe hold, one `'start'` row, and zero
+/// `'answer'` rows.
+fn assert_one_unanswered_ended_hold(journal: &Path) {
+    assert_eq!((holds_written(journal), unended_holds(journal)), (1, 0));
+    assert_eq!(start_rows(journal).len(), 1);
+    assert_eq!(answer_starts(journal), Vec::<i64>::new());
+}
+
 /// Every parked probe end — a provider refusal of another class, a late probe
 /// whose deadline passed before spawn, and an unspawned probe — wrote its
 /// `'start'` row with its hold and writes no `'answer'` row.
@@ -200,9 +208,7 @@ fn a_parked_probe_writes_no_answer() {
         let journal = engine.store.path().to_path_buf();
         engine.drive().unwrap();
         assert_eq!(standing(&engine), (Status::AwaitingOperator, 1));
-        assert_eq!((holds_written(&journal), unended_holds(&journal)), (1, 0));
-        assert_eq!(start_rows(&journal).len(), 1);
-        assert_eq!(answer_starts(&journal), Vec::<i64>::new());
+        assert_one_unanswered_ended_hold(&journal);
     }
 
     // 2. Late probe whose deadline passed before spawn.
@@ -214,26 +220,13 @@ fn a_parked_probe_writes_no_answer() {
         engine.drive().unwrap();
         assert_eq!(standing(&engine), (Status::AwaitingOperator, 1));
         assert!(park_reason(&engine).contains("was not spawned: its deadline"));
-        assert_eq!((holds_written(&journal), unended_holds(&journal)), (1, 0));
-        assert_eq!(start_rows(&journal).len(), 1);
-        assert_eq!(answer_starts(&journal), Vec::<i64>::new());
+        assert_one_unanswered_ended_hold(&journal);
     }
 
     // 3. Unspawned probe whose driver command cannot spawn.
     {
-        let dir = tempfile::tempdir().unwrap();
-        let engine = journaled(
-            dir.path(),
-            single_body(vec!["missing-driver".into()]),
-            wait_value(base(), 1),
-        );
-        let (mut engine, _now) = with_clock_at(engine, base());
-        let journal = engine.store.path().to_path_buf();
-        engine.drive().unwrap();
-        assert!(park_reason(&engine).contains("did not spawn"));
-        assert_eq!((holds_written(&journal), unended_holds(&journal)), (1, 0));
-        assert_eq!(start_rows(&journal).len(), 1);
-        assert_eq!(answer_starts(&journal), Vec::<i64>::new());
+        let (_dir, engine) = drive_unspawned_probe();
+        assert_one_unanswered_ended_hold(engine.store.path());
     }
 }
 
@@ -356,13 +349,20 @@ fn a_lingering_answered_probe_writes_its_answer_only_after_it_is_reaped() {
     );
 }
 
-/// A crash between a probe's hold+start and its answer leaves an unanswered
-/// start row that clears nothing for either `Store::cooldowns_in_force` (the
-/// pass) or the claim: both return the exact pre-crash readings.
-#[test]
-fn a_crash_between_the_start_and_the_answer_clears_nothing() {
-    own_engine!();
-    let (dir, mut engine, now, probe_at, gates) = probing(Probed::Answer);
+/// Shared fixture for the clearing tests: an answering probe beside a peer
+/// cool-down row ending at `probe_at`, read at `early = probe_at - 1s`.
+struct PeerProbeFixture {
+    dir: tempfile::TempDir,
+    engine: Engine,
+    now: Arc<Mutex<OffsetDateTime>>,
+    probe_at: OffsetDateTime,
+    gates: Shared,
+    journal: PathBuf,
+    early: OffsetDateTime,
+}
+
+fn probing_with_peer_at_probe_start() -> PeerProbeFixture {
+    let (dir, engine, now, probe_at, gates) = probing(Probed::Answer);
     let journal = engine.store.path().to_path_buf();
     let peer = second_run_with_attempt(dir.path(), Some("peer-a1"));
     append_second_row_with(
@@ -373,6 +373,32 @@ fn a_crash_between_the_start_and_the_answer_clears_nothing() {
         FOLDABLE_PEER,
     );
     let early = probe_at - Duration::seconds(1);
+    PeerProbeFixture {
+        dir,
+        engine,
+        now,
+        probe_at,
+        gates,
+        journal,
+        early,
+    }
+}
+
+/// A crash between a probe's hold+start and its answer leaves an unanswered
+/// start row that clears nothing for either `Store::cooldowns_in_force` (the
+/// pass) or the claim: both return the exact pre-crash readings.
+#[test]
+fn a_crash_between_the_start_and_the_answer_clears_nothing() {
+    own_engine!();
+    let PeerProbeFixture {
+        dir,
+        mut engine,
+        now,
+        probe_at,
+        gates,
+        journal,
+        early,
+    } = probing_with_peer_at_probe_start();
 
     let before_in_force = engine.store.cooldowns_in_force(early).unwrap();
     assert_eq!(
@@ -423,17 +449,14 @@ fn a_crash_between_the_start_and_the_answer_clears_nothing() {
 #[test]
 fn an_answered_probe_clears_the_rows_before_its_start_for_every_reader() {
     own_engine!();
-    let (dir, mut engine, _now, probe_at, gates) = probing(Probed::Answer);
-    let journal = engine.store.path().to_path_buf();
-    let peer = second_run_with_attempt(dir.path(), Some("peer-a1"));
-    append_second_row_with(
-        &journal,
-        &peer,
-        ("claude", "first"),
-        probe_at,
-        FOLDABLE_PEER,
-    );
-    let early = probe_at - Duration::seconds(1);
+    let PeerProbeFixture {
+        dir,
+        mut engine,
+        gates,
+        journal,
+        early,
+        ..
+    } = probing_with_peer_at_probe_start();
 
     // Before the probe answers, both the pass and the claim hold the route at `early`.
     assert_eq!(engine.store.cooldowns_in_force(early).unwrap().len(), 2);
@@ -501,14 +524,7 @@ fn a_row_recorded_during_the_probe_still_holds_the_route() {
 fn each_panel_members_probe_writes_its_own_start_and_answer() {
     own_engine!();
     let dir = tempfile::tempdir().unwrap();
-    let mut engine = two_route_engine(
-        dir.path(),
-        &["refuse", "succeed"],
-        &["refuse", "succeed"],
-        Probed::Answer,
-        Probed::Answer,
-        2,
-    );
+    let mut engine = answering_two_route_panel(dir.path());
     let journal = engine.store.path().to_path_buf();
     engine.drive().unwrap();
     assert_eq!(

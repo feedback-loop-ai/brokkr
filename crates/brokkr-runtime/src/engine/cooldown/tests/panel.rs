@@ -262,6 +262,13 @@ pub(super) fn two_route_engine(
     engine
 }
 
+/// A two-route panel engine where both members refuse once, answer their
+/// probes, and succeed on retry.
+pub(super) fn answering_two_route_panel(dir: &Path) -> Engine {
+    let verdicts = ["refuse", "succeed"];
+    two_route_engine(dir, &verdicts, &verdicts, Probed::Answer, Probed::Answer, 2)
+}
+
 /// A panel bundle the crash tests rebuild in their resumed engine.
 fn panel_bundle(dir: &Path, body: SeatBody) -> Bundle {
     let mut compiled = bundle(dir, body);

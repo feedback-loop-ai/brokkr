@@ -17,7 +17,8 @@ use time::format_description::well_known::Rfc3339;
 use time::{Duration, OffsetDateTime};
 
 use crate::admission::capacity::tests::{
-    ceilings, claimed, refused_rows as refuse, route, started_run, verdicts, Fixture, PLENTY, TEMP,
+    ceilings, claimed, refused_rows as refuse, route, started_run, verdicts, with_plenty_host,
+    Fixture, PLENTY, TEMP,
 };
 use crate::admission::capacity::{Capacity, Room};
 use crate::admission::{pass_within_at, AdmissionError, Host, Judged, Reason, Standing};
@@ -93,14 +94,7 @@ fn pass_at(
     file: &Path,
     now: OffsetDateTime,
 ) -> Result<(Vec<Judged>, Vec<Reason>), AdmissionError> {
-    let probe = |_: &Path| Ok(PLENTY);
-    let host = Host {
-        file,
-        temp: TEMP.as_ref(),
-        free: &probe,
-        machine: None,
-    };
-    pass_within_at(store, &host, now)
+    with_plenty_host(file, |host| pass_within_at(store, host, now))
 }
 
 /// Every entry the pass over `store` judged at `now`.

@@ -112,11 +112,7 @@ fn probe_hold(run: &str, deadline: OffsetDateTime) -> crate::ProbeHold<'_> {
 /// once, and a version 6 queue takes none.
 #[test]
 fn a_probe_hold_is_in_force_until_it_ends_whatever_the_time() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = journal(dir.path());
-    let first = store
-        .hold_probe(&probe_hold("run-a", at(30)), at(0))
-        .unwrap();
+    let (_dir, mut store, first) = held_run_a();
     let read = store.cooldowns_in_force(at(10)).unwrap();
     assert_eq!(
         read,
@@ -1054,11 +1050,7 @@ fn a_held_probe_writes_its_start_in_the_holds_transaction() {
 /// before `start_probe_in`, and a second hold row stands.
 #[test]
 fn a_start_the_store_refuses_writes_no_hold() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = journal(dir.path());
-    let first = store
-        .hold_probe(&probe_hold("run-a", at(30)), at(0))
-        .unwrap();
+    let (_dir, mut store, first) = held_run_a();
     store.end_probe_hold(Some(first.hold()), at(10)).unwrap();
 
     let refused = store
@@ -1089,11 +1081,7 @@ fn a_start_the_store_refuses_writes_no_hold() {
 /// refuses with `ProbeHoldUnended` and rolls the `'answer'` row back too.
 #[test]
 fn an_answered_hold_ends_with_its_answer_in_one_transaction() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = journal(dir.path());
-    let held = store
-        .hold_probe(&probe_hold("run-a", at(30)), at(0))
-        .unwrap();
+    let (_dir, mut store, held) = held_run_a();
     let answer_id = store.answer_probe_hold(held, at(20)).unwrap();
 
     assert_eq!(store.cooldowns_in_force(at(20)).unwrap(), []);
@@ -1149,11 +1137,7 @@ fn an_answered_hold_ends_with_its_answer_in_one_transaction() {
 /// hold no longer stands.
 #[test]
 fn an_answer_the_store_refuses_leaves_the_hold_standing() {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = journal(dir.path());
-    let held = store
-        .hold_probe(&probe_hold("run-a", at(30)), at(0))
-        .unwrap();
+    let (_dir, mut store, held) = held_run_a();
     store.answer_probe(held.start(), at(10)).unwrap();
 
     let refused = store.answer_probe_hold(held, at(20)).unwrap_err();
