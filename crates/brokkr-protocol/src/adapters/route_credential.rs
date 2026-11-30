@@ -107,7 +107,7 @@ pub fn route_credential_delivery(
 
 /// The driver-input key carrying a candidate's adapter-declared route
 /// credential variable name (R2).
-const ROUTE_CREDENTIAL: &str = "route_credential";
+pub const ROUTE_CREDENTIAL: &str = "route_credential";
 
 /// Why a malformed `route_credential` input failed closed.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]

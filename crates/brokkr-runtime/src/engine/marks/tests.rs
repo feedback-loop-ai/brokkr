@@ -237,7 +237,7 @@ fn bundle_with_no_dsh_candidate_builds_byte_identical_seat_inputs() {
     );
     let after = serde_json::to_string(&input).unwrap();
     assert_eq!(before, after);
-    assert!(input.get("route_credential").is_none());
+    assert!(input.get(crate::engine::marks::ROUTE_CREDENTIAL).is_none());
     assert!(input.get("secrets").is_none());
     assert!(input.get("secrets_file").is_none());
 }
