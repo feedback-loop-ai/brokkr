@@ -46,9 +46,7 @@ impl Host {
         let environment: BTreeMap<String, String> = (environment.into_iter())
             .filter_map(|(key, value)| Some((key.into_string().ok()?, value.into_string().ok()?)))
             .collect();
-        let home = Some(hands::home_dir(&environment)).filter(|home| home.is_absolute());
-        let home = home.and_then(|home| std::fs::canonicalize(home).ok());
-        let home = home.ok_or(Unprovisioned::Root)?;
+        let home = hands::engine_home(&environment).ok_or(Unprovisioned::Root)?;
         let bootstrap = this.and_then(std::fs::canonicalize);
         Ok(Host {
             home,

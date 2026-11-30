@@ -369,7 +369,10 @@ fn document(workdir: &Path, broker: Option<&SealedBroker>) -> String {
     );
     let sealed =
         brokkr_protocol::hands::seal(&spec, &home, workdir, &git, Some((&place.unwrap(), &store)));
-    let reach = serde_json::to_string(&serde_json::to_string(&sealed).unwrap()).unwrap();
+    // The run state's key, sealed beside the HOME (#1091 ar14, W3).
+    let key = brokkr_protocol::hands::StateKey::of(&crate::places::run_local(None, workdir));
+    let reach = serde_json::to_string(&sealed.for_run_state(key)).unwrap();
+    let reach = serde_json::to_string(&reach).unwrap();
     let (exe, workdir) = (exe.to_str().unwrap(), workdir.to_str().unwrap());
     let spec = r#"{\"binds\":[],\"kind\":\"workspace\",\"network\":false}"#;
     let hands = format!(

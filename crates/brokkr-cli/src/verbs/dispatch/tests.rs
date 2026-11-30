@@ -394,13 +394,14 @@ fn set_bound_two_governs_the_next_pass() {
     let host_secrets =
         brokkr_runtime::places::host_secrets(Some(dir.path().as_os_str().to_os_string()), None)
             .unwrap();
-    let passed = dispatch::pass(
+    let passed = dispatch::pass_in(
         &mut store,
         &held,
         &host,
         OsString::new(),
         &host_secrets,
         seams,
+        None,
     )
     .unwrap();
     assert!(matches!(
@@ -527,6 +528,27 @@ fn a_pass_over_an_empty_queue_says_what_it_read_and_exits_zero() {
     assert!(said.ends_with("queue: 0 waiting, 0 held\n"), "{said}");
     let (_, store) = journal(&places);
     assert_eq!(store.dispatch_holder().unwrap().unwrap().0 .0, 1);
+}
+
+#[test]
+fn dispatch_once_reaps_the_invoking_workspaces_keyed_session() {
+    use crate::verbs::sweep::tests::{keyed_dead_session, own_host};
+    use brokkr_store::Swept;
+
+    let (mut env, places) = own_host();
+    env.set("XDG_CONFIG_HOME", places.join("config"));
+    let workspace = places.join("workspace");
+    let tree = keyed_dead_session(&workspace);
+    let (db, store) = journal(&places);
+    let (exit, said) = ran(&workspace, &["--once", "--db", db.to_str().unwrap()]);
+    assert_eq!(exit, ExitCode::from(Exit::Completed));
+    let rows = store.tree_sweeps().unwrap();
+    let recorded: Vec<_> = rows.iter().map(|row| (row.kind, &row.path)).collect();
+    assert_eq!(recorded, [(Swept::Hands, &tree)], "{said}");
+    assert_eq!(
+        tree.symlink_metadata().unwrap_err().kind(),
+        std::io::ErrorKind::NotFound,
+    );
 }
 
 /// A driver handed `claim`'s run `run-1` under `journal`.

@@ -31,7 +31,7 @@ pub(super) const FORK: usize = 2;
 /// A clock over `now` whose `read`th read once the journal at `journal`
 /// holds a standing probe hold moves `now` on by `pause` first; its slices
 /// advance `now`.
-fn pausing_at(
+pub(super) fn pausing_at(
     now: &Arc<Mutex<OffsetDateTime>>,
     journal: PathBuf,
     (read, pause): (usize, time::Duration),

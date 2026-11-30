@@ -37,8 +37,8 @@ pub(super) const ALLOWED_EVENT_FILTERS: &str = "unfiltered event, or branches, t
 pub(super) const ALLOWED_CONDITIONS: &str = "omitted, always(), comparisons joined by && (optionally prefixed by always() &&), comparisons joined by ||, or one bare boolean input or string matrix axis, without ${{ }}";
 pub(super) const ALLOWED_LITERALS: &str =
     "non-empty ASCII string of letters, digits, `.`, `_`, `/` and `-` that is not a number";
-pub(super) const ALLOWED_BARE_PATHS: &str = "bare inputs.<name> declared type: boolean, or bare matrix.<axis> with at least one non-empty string row and every other row a non-empty string or omitted";
-pub(super) const ALLOWED_PATHS: &str = "github.event_name, runner.environment, matrix.<axis> (non-empty string in every row), inputs.<name> (type: string or choice), needs.<job>.result, needs.<job>.outputs.<name> (declared on a needed job), or steps.<id>.outputs.<name> (from an earlier step on a step if)";
+pub(super) const ALLOWED_BARE_PATHS: &str = "bare inputs.<name> declared type: boolean, or bare matrix.<axis> with at least one row a one-line non-empty string with no ${{ and every other row such a string or omitted";
+pub(super) const ALLOWED_PATHS: &str = "github.event_name, runner.environment, matrix.<axis> (one-line non-empty string with no ${{ in every row), inputs.<name> (type: string or choice), needs.<job>.result, needs.<job>.outputs.<name> (declared on a needed job), or steps.<id>.outputs.<name> (from an earlier step on a step if)";
 pub(super) const ALLOWED_COMPARISONS: &str = "a context path statically known to be a string compared with == or != against a non-empty non-numeric ASCII literal";
 pub(super) const ALLOWED_ARTIFACT_NAMES: &str = "a plain [A-Za-z0-9._-]+ literal with no blanks, ${{ matrix.<axis> }} over plain literals, <literal>${{ strategy.job-index }}, or for pattern a plain literal or <literal>*";
 pub(super) const ALLOWED_MATRIX: &str = "non-empty matrix axes with no exclude, and include only on ci.yml pr-caches or release.yml build";

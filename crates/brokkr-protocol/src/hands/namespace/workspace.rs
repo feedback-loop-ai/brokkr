@@ -6,7 +6,7 @@
 //! last observation, and the box carries those handles, and no other, into
 //! bubblewrap ([`Boxed::launch`]).
 
-use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
 #[cfg(target_os = "linux")]
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -17,21 +17,56 @@ use super::super::{evidence, sealed, session, HandsSpec, OverlayWrites, Sealed, 
 use super::{namespace_join, namespace_path, Mount, Namespace, Profile, SANDBOX_HOME};
 
 /// What one workspace box is built from. `artifacts` is the engine's
-/// run-local artifact root, which the box never writes (U8a). `scratch`
-/// holds this call's generated identity files and private home and tmp;
-/// `writes` says where the upper layers of overlay binds live: a session's
-/// are the seat's to remove when it ends. `sealed` is the reach the box is
-/// built from (U8a2c), its `~/` the sealed HOME; `identity` who the seat
-/// commits as; `bundle_root` the bundle an exec box binds read-only.
+/// run-local artifact root, which the box never writes (U8a). `scratch`,
+/// the call's scratch held by its descriptor, holds this call's generated
+/// identity files and private home and tmp, each made relative to that
+/// descriptor and never reached by a name through the session above it
+/// (#1091 ar7, B1; ar10, P3); `writes` says where the upper layers
+/// of overlay binds live: a session's are the seat's to remove when it
+/// ends. `sealed` is the reach the box is built from (U8a2c), its `~/` the
+/// sealed HOME; `identity` who the seat commits as; `bundle_root` the
+/// bundle an exec box binds read-only. `masks` says where the run state's
+/// seat scratch roots are taken from: a production box's from where its
+/// session was placed (#1091 ar10, M1), never from the artifact root.
 pub(in crate::hands) struct Workspace<'a> {
     pub(in crate::hands) spec: &'a HandsSpec,
     pub(in crate::hands) workdir: &'a Path,
     pub(in crate::hands) artifacts: &'a Path,
     pub(in crate::hands) sealed: &'a Sealed,
-    pub(in crate::hands) scratch: &'a Path,
+    pub(in crate::hands) scratch: &'a session::Anchor,
     pub(in crate::hands) writes: OverlayWrites<'a>,
     pub(in crate::hands) identity: &'a [(String, String)],
     pub(in crate::hands) bundle_root: Option<&'a Path>,
+    pub(in crate::hands) masks: sealed::Masks<'a>,
+}
+
+/// The call's own: its private home and tmp, each by its name below the
+/// call's scratch, its host path and the descriptor the walk returned for
+/// it (#1091 ar3), and the identity's files by their paths and the handles
+/// they were written through (#1091 ar7).
+struct Private {
+    dirs: [(&'static str, PathBuf, OwnedFd); 2],
+    files: Vec<(PathBuf, OwnedFd)>,
+}
+
+/// A test's step handed a path.
+#[cfg(test)]
+type Step = Box<dyn FnOnce(&Path)>;
+
+#[cfg(test)]
+thread_local! {
+    /// A test's step at the box's last look, before its private home and
+    /// tmp are admitted the last time, handed the call's scratch: the
+    /// window where a mode changed in place would reach bubblewrap
+    /// (#1091 ar7, B3).
+    pub(in crate::hands) static FINISHING: std::cell::RefCell<Option<Step>> =
+        const { std::cell::RefCell::new(None) };
+    /// A test's step once the box holds its call's scratch and before it
+    /// makes anything in it, handed the scratch: the window where a make by
+    /// a name through the session would reach whatever stands at the
+    /// scratch's name by then (#1091 ar10, P3).
+    pub(in crate::hands) static SCRATCHED: std::cell::RefCell<Option<Step>> =
+        const { std::cell::RefCell::new(None) };
 }
 
 /// A workspace box ready to enter: its argv, and the handle of each source
@@ -41,6 +76,9 @@ pub(in crate::hands) struct Workspace<'a> {
 pub(in crate::hands) struct Boxed {
     argv: Vec<String>,
     held: Vec<(PathBuf, OwnedFd)>,
+    /// Every destination the one check admitted after the private `/tmp`.
+    #[cfg(test)]
+    checked: Vec<PathBuf>,
 }
 
 impl Workspace<'_> {
@@ -53,7 +91,7 @@ impl Workspace<'_> {
             bundle_root,
             ..
         } = *self;
-        let (workdir, mut namespace, mut protected) = self.opened()?;
+        let ((workdir, home), mut namespace, mut protected, private) = self.opened()?;
         let worktree = sealed.worktree();
         namespace.mount(Mount::Bind, worktree, &namespace_path(&workdir));
         if let Some(bundle_root) = bundle_root {
@@ -67,26 +105,36 @@ impl Workspace<'_> {
         // binds follow, and the store is hidden after every writable mount.
         let seen = (workdir.as_path(), bundle_root);
         let writes = self.writes;
-        let store =
-            sealed::mount_binds(&mut namespace, &mut protected, spec, sealed, seen, writes)?;
+        // #1091 ar8, P1: the run state's seat scratch roots, masked wherever
+        // a writable mount shows them, as the session's placement names
+        // them (#1091 ar10, M1).
+        let masked = self.masks.masked(self.artifacts)?;
+        let held = (&mut protected, &masked);
+        let reach = (sealed, home.as_path());
+        let views = sealed::mount_binds(&mut namespace, held, spec, reach, seen, writes)?;
         // U8a: a root the worktree holds read-only, after every writable
         // mount; one outside every writable mount is never mounted at all.
         if let Some(root) = protected.held() {
             namespace.mount_in_place(Mount::RoBind, root);
         }
-        for (key, value) in box_environment(spec, sealed.home()) {
+        for (key, value) in box_environment(spec, views.home()) {
             namespace.setenv(key, &value);
         }
         for (key, value) in self.identity {
             namespace.setenv(key, value);
         }
-        self.finished(namespace, &protected, &store, &workdir, command)
+        self.finished(namespace, &protected, &views, (&workdir, private), command)
     }
 
-    /// The box as it opens: its workdir as an absolute path, its namespace
-    /// with the identity and the private home and tmp mounted first, and the
-    /// evidence it protects observed before any other mount (U8a, U8a2c).
-    fn opened(&self) -> std::io::Result<(PathBuf, Namespace, evidence::Protected)> {
+    /// The box as it opens: its workdir as an absolute path beside the
+    /// absolute HOME its reach was confirmed under (#1091 ar17, L4), its namespace
+    /// with the identity and the private home and tmp mounted first, the
+    /// evidence it protects observed before any other mount (U8a, U8a2c),
+    /// and the private home and tmp the walk opened, each by its host path,
+    /// for the box to mount from those very descriptors (#1091 ar3).
+    fn opened(
+        &self,
+    ) -> std::io::Result<((PathBuf, PathBuf), Namespace, evidence::Protected, Private)> {
         let Workspace {
             spec,
             sealed,
@@ -101,26 +149,43 @@ impl Workspace<'_> {
         // that, "Can't mkdir parents for /runtime/bundle". Symlinks stay as
         // the host spells them; only the relative prefix is resolved.
         let workdir = std::path::absolute(self.workdir)?;
-        let private_home = scratch.join("home");
-        let private_tmp = scratch.join("tmp");
+        // The worktree is mounted after the private /tmp: a workdir at /tmp
+        // or above it would cover it, so it refuses before anything is made
+        // (#1091 ar3). One below /tmp is mounted on top, as before.
+        sealed::workdir(&workdir).map_err(std::io::Error::other)?;
+        let at = scratch.path();
+        let (private_home, private_tmp) = (at.join("home"), at.join("tmp"));
+        #[cfg(test)]
+        if let Some(step) = SCRATCHED.with_borrow_mut(Option::take) {
+            step(at);
+        }
+        // The anchor is the call's scratch, held: each leaf is made in the
+        // descriptor the scratch was made and opened by, following no link,
+        // and both before anything else is written there. Nothing is made
+        // by a name through the session above it (#1091 ar7, B1; ar10, P3).
+        let narrow = session::Existing::Narrow;
+        let home = session::private_dir(scratch, Path::new("home"), narrow)?;
+        let tmp = session::private_dir(scratch, Path::new("tmp"), narrow)?;
         let mut namespace = Namespace::open(Profile::Workspace, spec.network);
-        namespace.identity(&scratch.join("etc"))?;
-        session::private_dir(&private_home)?;
-        session::private_dir(&private_tmp)?;
+        let etc = namespace.identity(scratch, Path::new("etc"))?;
         // U8a: the engine's own facts of the evidence, observed before any
         // mount and never authored; no writable mount may alias it.
         let mut protected = evidence::Protected::observe(self.artifacts, &workdir)?;
         // U8a2c: the reach sealed for the box, observed again before any mount.
-        sealed.confirm(spec, &workdir)?;
+        let sealed_home = sealed.confirm(spec, &workdir)?.to_path_buf();
         for private in [&private_home, &private_tmp] {
             protected.exclude(private)?;
         }
         // The private home and tmp go in BEFORE the worktree, so a worktree
         // that itself lives under /tmp is mounted on top of the private /tmp
-        // rather than hidden beneath it.
+        // rather than hidden beneath it. Every mount after the private /tmp,
+        // authored or the box's own, passes the one destination check
+        // (#1091 ar4).
         namespace.mount(Mount::Bind, &private_home, SANDBOX_HOME);
-        namespace.mount(Mount::Bind, &private_tmp, "/tmp");
-        Ok((workdir, namespace, protected))
+        namespace.private_tmp(&private_tmp);
+        let dirs = [("home", private_home, home), ("tmp", private_tmp, tmp)];
+        let private = Private { dirs, files: etc };
+        Ok(((workdir, sealed_home), namespace, protected, private))
     }
 
     /// The box made final: what was observed is observed again as the argv
@@ -129,25 +194,62 @@ impl Workspace<'_> {
     /// observation, and mounted from its handle, so bubblewrap never names it
     /// again, and what the box mounts from inside one, Git's config, the pins
     /// and the artifact root, opened beneath that handle as it was observed
-    /// (U8k).
+    /// (U8k). The private home and tmp join those handles, so bubblewrap
+    /// mounts the directories the walk opened and checked, by descriptor,
+    /// whatever stands at their paths by then (#1091 ar3), and only once
+    /// they pass, on those very descriptors, the one final admission the
+    /// unboxed seat's pass before its spawn ([`session::unchanged`], #1091
+    /// ar7, B3): owned by the engine's uid, exactly 0700, and reached from
+    /// the held scratch by their names, following no link, as the same
+    /// device and inode. A mode changed in place since the walk refuses
+    /// here. What follows is the argv's close and `Boxed::launch`, which
+    /// hands the descriptors to bubblewrap.
     fn finished(
         &self,
         mut namespace: Namespace,
         protected: &evidence::Protected,
-        store: &sealed::Hidden,
-        workdir: &Path,
+        views: &sealed::MountedViews,
+        (workdir, private): (&Path, Private),
         command: &[String],
     ) -> std::io::Result<Boxed> {
         let Workspace { spec, sealed, .. } = *self;
-        protected.confirm()?;
-        store.confirm(sealed, spec, workdir)?;
-        let mut opened = sealed.opened()?;
+        protected.confirm(views.home())?;
+        views.store.confirm(sealed, spec, workdir)?;
+        // An overlay's layers go to bubblewrap by name: each name is held
+        // to the directory the walk made there, at this last look (#1091
+        // ar7, B1).
+        if let OverlayWrites::Session(anchor) = self.writes {
+            for (below, held) in &namespace.layers {
+                session::unchanged(anchor, below, held.as_fd())?;
+            }
+        }
+        let mut opened = views.opened(sealed)?;
         let inner = sealed.retained().into_iter();
-        let inner = inner.chain(store.beneath(sealed, workdir)).collect();
+        let inner = inner.chain(views.store.beneath(sealed, workdir)).collect();
         opened.extend(sealed::beneath(&opened, inner)?);
+        #[cfg(test)]
+        if let Some(step) = FINISHING.with_borrow_mut(Option::take) {
+            step(self.scratch.path());
+        }
+        let Private { dirs, files } = private;
+        for (name, _, held) in &dirs {
+            session::unchanged(self.scratch, Path::new(name), held.as_fd())?;
+        }
+        let private = dirs
+            .into_iter()
+            .map(|(_, path, fd)| (path, fd))
+            .chain(files);
+        opened.extend(private.map(|(path, fd)| (path, Some(fd))));
         let held = namespace.held(opened)?;
+        #[cfg(test)]
+        let checked = namespace.checked();
         let argv = namespace.enter(workdir, command);
-        Ok(Boxed { argv, held })
+        Ok(Boxed {
+            argv,
+            held,
+            #[cfg(test)]
+            checked,
+        })
     }
 }
 
@@ -200,9 +302,11 @@ fn git(
         .strip_prefix(worktree)
         .ok()
         .map(|rest| workdir.join(rest));
-    if inside.is_none() {
-        protected.exclude(common)?;
-        namespace.mount_in_place(Mount::Bind, common);
+    // #1091 ar12, H2: mounted read-write, it is one of the box's generated
+    // writable views, scanned and masked as the worktree is.
+    if let Some(outside) = sealed.common_outside() {
+        protected.exclude(outside)?;
+        namespace.mount_in_place(Mount::Bind, outside);
     }
     let seen = inside.unwrap_or_else(|| common.to_path_buf());
     namespace.tmpfs(&namespace_join(&namespace_path(&seen), Path::new("hooks")));
@@ -255,4 +359,17 @@ impl Boxed {
     pub(in crate::hands) fn argv(&self) -> &[String] {
         &self.argv
     }
+
+    /// Every destination the one check admitted after the private `/tmp`,
+    /// in order (#1091 ar4).
+    #[cfg(test)]
+    pub(in crate::hands) fn checked(&self) -> &[PathBuf] {
+        &self.checked
+    }
 }
+
+/// Linux only: on macOS `/tmp` is a link to `/private/tmp`, so a sealed
+/// common directory there is mounted at its canonical path, which no
+/// workspace box builds on that host anyway (`seatbelt` is unbuilt).
+#[cfg(all(test, target_os = "linux"))]
+mod tests;

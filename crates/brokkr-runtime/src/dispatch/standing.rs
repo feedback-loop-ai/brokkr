@@ -27,7 +27,7 @@ use brokkr_core::fold::{fold, Status};
 use brokkr_store::{Claim, Store};
 
 use super::lock::Dispatcher;
-use super::pass::{pass, Ended, Ending, Passed, Seams};
+use super::pass::{pass_in, Ended, Ending, Passed, Seams};
 use super::start::{Spawn, SpawnFailed, Spawned};
 use crate::admission::Host;
 use crate::EngineError;
@@ -73,7 +73,9 @@ pub struct Stopped;
 /// clock; `reap` hands back each driver that exited, without waiting; and
 /// `report` writes each tick's facts, a write that fails ending the loop
 /// with [`Ending::Unreported`], since a driver's exit and a resume command
-/// are printed nowhere else.
+/// are printed nowhere else; and `workspace`, when present, gives each tick's
+/// pass the invoking workspace's run state so sweep reaps its keyed root and
+/// lists its legacy trees.
 pub struct Stand<'a> {
     pub every: Duration,
     pub stands: &'a mut dyn FnMut() -> Result<(), Ending>,
@@ -83,6 +85,7 @@ pub struct Stand<'a> {
     pub sleep: &'a mut dyn FnMut(Duration),
     pub reap: &'a mut dyn FnMut() -> Vec<Exited>,
     pub report: &'a mut dyn FnMut(Tick<'_>) -> io::Result<()>,
+    pub workspace: Option<crate::sweep::Workspace<'a>>,
 }
 
 /// Stand over the journal `dispatcher` holds, with the machine `host`
@@ -139,13 +142,14 @@ fn tick(
         spawn: &mut *stand.spawn,
         claims: || !stopped(),
     };
-    let passed = pass(
+    let passed = pass_in(
         store,
         dispatcher,
         host,
         host_path.clone(),
         host_secrets,
         seams,
+        stand.workspace,
     );
     let report = match &passed {
         Ok(passed) => passed,

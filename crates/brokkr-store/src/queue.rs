@@ -50,8 +50,8 @@ pub(crate) use cooldown::{
     until_second as cooldown_until_second,
 };
 pub use cooldown::{
-    Cooldown, CooldownAggregate, CooldownRound, Cooling, ProbeHold, ProbeHoldId, RoundAppend,
-    RowEnd,
+    Cooldown, CooldownAggregate, CooldownRound, Cooling, HeldProbe, ProbeHold, ProbeHoldId,
+    RoundAppend, RowEnd,
 };
 #[cfg(test)]
 use entry::UnknownWord;
@@ -62,9 +62,9 @@ pub use lift::{
 };
 pub use refusal::{
     CooldownDuplicate, CooldownRoundMismatch, ForeignKeyParent, LiftGrantRun, LiftGrantTarget,
-    NotNullColumn, QueueRefusal, QueueSchemaDrift, SchemaCheck, SchemaDriftKind, SchemaObjectKind,
-    StartedProbeKey, TableConstraint, TableConstraintViolation, UnsettledHold, UnwrittenHold,
-    UnwrittenRow,
+    NotNullColumn, ProbePairMismatch, QueueRefusal, QueueSchemaDrift, SchemaCheck, SchemaDriftKind,
+    SchemaObjectKind, StartedProbeKey, TableConstraint, TableConstraintViolation, UnsettledHold,
+    UnwrittenHold, UnwrittenRow,
 };
 pub(crate) use storage::{
     has_foreign_queue_triggers, migrate_queue, queue_intact, queue_schema, QUEUE_SCHEMA,

@@ -17,10 +17,11 @@ use std::path::{Path, PathBuf};
 use brokkr_core::envelope::{EventEnvelope, EventType};
 use brokkr_core::fold::{fold, OperatorCommand, Run};
 use brokkr_core::{accepted_command, operator_command, succeeded_effect};
+use brokkr_protocol::hands::{self, Keyed};
 use brokkr_store::{SeatTree, Store};
 use uuid::Uuid;
 
-use super::{HeldReason, KeptReason, ShapeReason, SCRATCH};
+use super::{HeldReason, KeptReason, LegacyReason, ShapeReason, SCRATCH};
 
 // The payloads the sweep reads are read by brokkr-core's own readers, the
 // one home of their shapes (0071 rulings 3 and 5): a payload that does not
@@ -140,7 +141,8 @@ pub(super) fn decide(
             continue;
         }
         let all = store.seat_trees(&row.run_id)?;
-        roots.insert(row.run_id.clone(), one_root(&all));
+        let root = one_root(&all).or_else(|| migrated_root(&all));
+        roots.insert(row.run_id.clone(), root);
         facts.insert(row.run_id.clone(), Facts::of(store, &row.run_id));
     }
     let mut verdicts = Vec::with_capacity(rows.len());
@@ -160,6 +162,44 @@ fn one_root(rows: &[SeatTree]) -> Option<PathBuf> {
         1 => roots.into_iter().next().map(Path::to_path_buf),
         _ => None,
     }
+}
+
+/// A run resumed across the upgrade may record one transition, from its own
+/// workspace's legacy scratch to that workspace's keyed scratch (#1091 ar19,
+/// M1; ar20, M2). The oldest row must name an absolute legacy scratch root,
+/// every later row after the legacy prefix must name one root in the engine's
+/// keyed scratch layout for that workspace's key (under the HOME that root
+/// itself names, never the caller's), and no row may switch back.
+pub(super) fn migrated_root(rows: &[SeatTree]) -> Option<PathBuf> {
+    let (first, rest) = rows.split_first()?;
+    let mut after = rest.iter().skip_while(|row| row.root == first.root);
+    let current = keyed_for_legacy(&first.root, after.next().map(|row| row.root.as_path()))?;
+    after.all(|row| row.root == current).then_some(current)
+}
+
+/// The keyed scratch root `candidate` where it parses through
+/// [`Keyed::of_scratch`] for the workspace key derived from `legacy` under an
+/// absolute HOME (#1091 ar20 M2, ar21 L2).
+fn keyed_for_legacy(legacy: &Path, candidate: Option<&Path>) -> Option<PathBuf> {
+    let key = legacy_key(legacy)?;
+    matching_keyed(candidate?, &key)
+}
+
+/// The workspace key derived from an absolute legacy seat scratch root.
+fn legacy_key(legacy: &Path) -> Option<hands::StateKey> {
+    let state = legacy
+        .parent()
+        .filter(|_| legacy.is_absolute() && hands::legacy_seat_root(legacy))?;
+    Some(hands::StateKey::of(state))
+}
+
+/// The keyed scratch root parsed from `candidate` through
+/// [`Keyed::of_scratch`] when its key matches `key` and its HOME is absolute
+/// (#1091 ar21, L2). Component-wise matching leaves non-canonical spellings
+/// (such as a trailing slash) to the `RootNotCanonical` shape verdict.
+fn matching_keyed(candidate: &Path, key: &hands::StateKey) -> Option<PathBuf> {
+    let keyed = Keyed::of_scratch(candidate)?;
+    (keyed.key() == key && keyed.path().is_absolute()).then(|| keyed.path().join(SCRATCH))
 }
 
 impl Facts {
@@ -320,6 +360,24 @@ fn verdict(
     device_of: &impl Fn(&Path, u64) -> u64,
 ) -> Verdict {
     let path = row.root.join(&row.attempt_id);
+    // #1091 ar15, H1: a row whose root is at an old layout position in a
+    // worktree is kept and listed by its names alone: nothing there is
+    // observed, counted or removed.
+    if hands::legacy_seat_root(&row.root) {
+        let reason = KeptReason::Legacy(LegacyReason::Row);
+        return Verdict::Kept { path, reason };
+    }
+    keyed_verdict(row, path, roots, facts, device_of)
+}
+
+/// Decide a row after rejecting old worktree positions by name.
+fn keyed_verdict(
+    row: SeatTree,
+    path: PathBuf,
+    roots: &HashMap<String, Option<PathBuf>>,
+    facts: &Facts,
+    device_of: &impl Fn(&Path, u64) -> u64,
+) -> Verdict {
     let same_root =
         roots.get(&row.run_id).and_then(|root| root.as_deref()) == Some(row.root.as_path());
     let presence = match shaped(&row, same_root, device_of) {

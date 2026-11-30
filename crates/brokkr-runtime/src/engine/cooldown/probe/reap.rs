@@ -42,36 +42,41 @@ pub(in crate::engine) struct Unreaped {
 
 impl Engine {
     /// End the probe's own hold once its tree is proven ended, and go on
-    /// with what the probe left. A hold the store cannot end parks the
-    /// probe by the store's words: its route stays held until a settlement
-    /// ends it.
+    /// with what the probe left. An answered probe that holds a [`brokkr_store::HeldProbe`]
+    /// writes its `'answer'` row and ends its hold in one transaction
+    /// (decision 0106 ruling 3, slice 0106c2); every other case, including an
+    /// answered probe with no hold, closes whatever hold stands (or none)
+    /// through [`brokkr_store::Store::end_probe_hold`] and writes no answer (fix round
+    /// 0106c2r1, I1). A hold the store cannot end parks the probe by the
+    /// store's words: its route stays held until a settlement ends it.
     pub(in crate::engine::cooldown) fn end_the_hold(
         &mut self,
         wait: &ProviderWait,
         probe: Probe,
     ) -> Probe {
-        let unended = self.end_own_hold(&wait.provider, &wait.route);
-        unended.map_or(probe, Probe::Parked)
+        let ended = match (self.cooldown.hold.take(), &probe) {
+            (Some(held), Probe::Answered(_)) => {
+                self.store.answer_probe_hold(held, self.now()).map(|_| ())
+            }
+            (held, _) => self
+                .store
+                .end_probe_hold(held.map(|h| h.hold()), self.now()),
+        };
+        park_unended(&wait.provider, &wait.route, ended).map_or(probe, Probe::Parked)
     }
 
-    /// End the probe's own hold, if it still holds one, on `provider` and
-    /// `route`: the one end both a probe's settled end and a renewal its
-    /// wait parks before take (fix round 0106b1r12, S5). `Some` is the
-    /// park a hold the store cannot end gives, its route held until a
-    /// settlement ends it.
+    /// End the probe's own hold without writing an answer, if it still holds
+    /// one, on `provider` and `route`: used by a renewal its wait parks before
+    /// take (fix round 0106b1r12, S5). `Some` is the park a hold the store
+    /// cannot end gives, its route held until a settlement ends it.
     pub(in crate::engine::cooldown) fn end_own_hold(
         &mut self,
         provider: &str,
         route: &str,
     ) -> Option<Park> {
-        let hold = self.cooldown.hold.take();
+        let hold = self.cooldown.hold.take().map(|held| held.hold());
         let ended = self.store.end_probe_hold(hold, self.now());
-        ended.err().map(|error| {
-            Park::ruled(format!(
-                "the cool-down probe for {provider}/{route} ended, and its route's hold could not \
-                 be ended: {error}"
-            ))
-        })
+        park_unended(provider, route, ended)
     }
 
     /// End every probe hold of this run whose attempt the run's own
@@ -107,4 +112,14 @@ impl Engine {
         let reaped = self.reap_probe_holds(&observed);
         drop((recovered, reaped));
     }
+}
+
+/// The park an unended probe hold gives, in the store's words.
+fn park_unended(provider: &str, route: &str, ended: Result<(), StoreError>) -> Option<Park> {
+    ended.err().map(|error| {
+        Park::ruled(format!(
+            "the cool-down probe for {provider}/{route} ended, and its route's hold could not \
+             be ended: {error}"
+        ))
+    })
 }

@@ -919,7 +919,8 @@ fn a_host_only_dialect_tool_is_unreachable_in_the_gate_box() {
     std::fs::write(&tool, "#!/bin/sh\necho 'fixture 1.0.0'\n").unwrap();
     std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o755)).unwrap();
     let work = dir.path().join("work");
-    std::fs::create_dir_all(&work).unwrap();
+    std::fs::create_dir_all(work.join(".brokkr")).unwrap();
+    crate::hands::HOME.set(dir.path().canonicalize().unwrap().join("home"));
 
     // The host runs the fixture, which is the reading doctor used to take
     // and report as green. It is run by its own path, so the host's PATH,

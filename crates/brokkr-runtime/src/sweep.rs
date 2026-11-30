@@ -13,7 +13,7 @@
 
 use std::path::{Path, PathBuf};
 
-use brokkr_protocol::hands;
+use brokkr_protocol::hands::{self, Keyed};
 use brokkr_protocol::tree::{self, TreeError};
 use brokkr_store::{SeatTree, Store, StoreError, Swept as Closed, TreeSweepRecord};
 use thiserror::Error;
@@ -21,8 +21,10 @@ use thiserror::Error;
 use crate::dispatch::Dispatcher;
 
 mod eligibility;
+mod reason;
 
 use eligibility::Verdict;
+use reason::{HeldReason, KeptReason, LegacyReason, ShapeReason, TmpdirReason};
 
 /// The component every run-local scratch root ends in, as the engine
 /// spells it.
@@ -30,119 +32,6 @@ const SCRATCH: &str = "scratch";
 
 /// The words a queue that does not record sweeps is refused with.
 const UNRECORDED: &str = "the journal's queue is not one this binary writes tree sweeps in";
-
-/// Why a tree was kept, in the closed vocabulary the report prints. The
-/// words never claim more than the journal shows: no reason says a process
-/// may still hold the tree.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum KeptReason {
-    /// The attempt's terminal event is `effect/indeterminate`.
-    Indeterminate,
-    /// The attempt's terminal event is `effect/failed`.
-    Failed,
-    /// The terminal event is caused by the `operator/accepted` of a stop
-    /// command: `close_riding_attempt` writes one, and so does a resumed
-    /// engine's `ended_restarted` terminal while that acceptance is the
-    /// tip.
-    Concluded,
-    EffectOpen,
-    NoEventNamesAttempt,
-    NoTerminalEvent,
-    RunCannotBeRead,
-    RunDoesNotFold,
-    /// An `operator/commanded` annotation after the terminal event, which
-    /// the fold admits unread, whose command id or word does not read.
-    OperatorPayloadUnread,
-    TmpdirRelative,
-    TmpdirNotUtf8,
-    /// The row's path is not the engine's shape (R5).
-    Shape(ShapeReason),
-    /// A reason the pass's own reading gives, grouped so neither `Display`
-    /// reaches ruling 4's ceiling.
-    Held(HeldReason),
-    /// The hands reaper kept the tree for its own reason, whose words are
-    /// the reaper's (a lock it could not probe, a walk it could not do).
-    Hands(String),
-}
-
-/// The reasons the pass's own reading holds a row for, its own closed set:
-/// a late event, a run that has not ended, a tree that went before the
-/// walk, or a record refusal that stopped the pass.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum HeldReason {
-    RunNotEnded,
-    LateEvent,
-    Vanished,
-    NotReached,
-}
-
-/// The path-shape reasons, their own closed set: `KeptReason::fmt` groups
-/// them so neither reading reaches ruling 4's ceiling.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ShapeReason {
-    AnotherRoot,
-    RootNotAbsolute,
-    AttemptNotEngineUuid,
-    RootNotCanonical,
-    RootGone,
-    RootUnreadable,
-    TreeIsLink,
-    TreeNotDirectory,
-    TreeUnreadable,
-    ForeignFilesystem,
-}
-
-impl std::fmt::Display for KeptReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let words = match self {
-            KeptReason::Indeterminate => "its attempt ended indeterminate",
-            KeptReason::Failed => "its attempt ended failed",
-            KeptReason::Concluded => "its attempt was closed under an accepted stop",
-            KeptReason::EffectOpen => "its effect is still open",
-            KeptReason::NoEventNamesAttempt => "no event names its attempt",
-            KeptReason::NoTerminalEvent => "no terminal event names its attempt",
-            KeptReason::RunCannotBeRead => "its run cannot be read",
-            KeptReason::RunDoesNotFold => "its run does not fold",
-            KeptReason::OperatorPayloadUnread => "an operator command after its end does not read",
-            KeptReason::TmpdirRelative => "its TMPDIR is not an absolute path",
-            KeptReason::TmpdirNotUtf8 => "its TMPDIR is not UTF-8",
-            KeptReason::Shape(reason) => return reason.fmt(f),
-            KeptReason::Held(reason) => return reason.fmt(f),
-            KeptReason::Hands(words) => words,
-        };
-        f.write_str(words)
-    }
-}
-
-impl std::fmt::Display for HeldReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let words = match self {
-            HeldReason::RunNotEnded => "its run has not ended",
-            HeldReason::LateEvent => "a late event names its attempt",
-            HeldReason::Vanished => "its tree went before the walk",
-            HeldReason::NotReached => "not reached: a record was refused",
-        };
-        f.write_str(words)
-    }
-}
-
-impl std::fmt::Display for ShapeReason {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        let words = match self {
-            ShapeReason::AnotherRoot => "another row of its run names a different root",
-            ShapeReason::RootNotAbsolute => "its root is not an absolute path ending in 'scratch'",
-            ShapeReason::AttemptNotEngineUuid => "its attempt id is not the one the engine mints",
-            ShapeReason::RootNotCanonical => "its root is not its own canonical path",
-            ShapeReason::RootGone => "its root is gone",
-            ShapeReason::RootUnreadable => "its root cannot be read",
-            ShapeReason::TreeIsLink => "its tree is a link, not a directory",
-            ShapeReason::TreeNotDirectory => "its tree is not a directory",
-            ShapeReason::TreeUnreadable => "its tree cannot be read",
-            ShapeReason::ForeignFilesystem => "its tree is on another filesystem than its root",
-        };
-        f.write_str(words)
-    }
-}
 
 /// Why one tree a pass could not remove stayed: the walk refused it, or
 /// the removal completed and its sweep row did not. The record refusal
@@ -202,6 +91,24 @@ impl Kept {
     pub fn reason(&self) -> String {
         self.reason.to_string()
     }
+
+    /// The kept line of one tree the listing of a run state's old layout
+    /// positions found (#1091 ar15, H1), as the sweep says it.
+    pub fn legacy(found: hands::Legacy) -> Kept {
+        LegacyReason::kept(found)
+    }
+
+    fn line_with(&self, safe: fn(&str) -> String) -> String {
+        let path = safe(&self.path.display().to_string());
+        let reason = safe(&self.reason.to_string());
+        format!("sweep: kept {path}: {reason}\n")
+    }
+
+    /// Whether it stands at an old layout position, so no count is taken
+    /// of it (#1091 ar15, H1).
+    pub fn is_legacy(&self) -> bool {
+        matches!(self.reason, KeptReason::Legacy(_))
+    }
 }
 
 /// One tree a pass could not remove, with the walk's or the record's
@@ -231,7 +138,7 @@ pub struct Swept {
 pub enum SweepError {
     #[error(transparent)]
     Store(#[from] StoreError),
-    /// The dispatcher handed to [`pass`] took another journal, so nothing
+    /// The dispatcher handed to [`pass_in`] took another journal, so nothing
     /// was read or written.
     #[error(transparent)]
     Dispatcher(#[from] crate::dispatch::DispatcherError),
@@ -287,9 +194,7 @@ impl Swept {
             said.push_str(&format!("sweep: {verb} {path}: {outcome}\n"));
         }
         for kept in &self.kept {
-            let path = safe(&kept.path.display().to_string());
-            let reason = safe(&kept.reason.to_string());
-            said.push_str(&format!("sweep: kept {path}: {reason}\n"));
+            said.push_str(&kept.line_with(safe));
         }
         for failed in &self.failed {
             let path = safe(&failed.path.display().to_string());
@@ -313,14 +218,28 @@ impl Swept {
     }
 }
 
-/// Run one pass under `store`'s dispatch lock. `held` is the proof of the
-/// lock: slice 6's dispatcher hands its own, and each removal records its
-/// generation.
-pub fn pass(store: &mut Store, held: &Dispatcher) -> Result<Swept, SweepError> {
-    pass_with(store, held, same_device, tree::remove_tree)
+/// The run state of the workspace a sweep runs in, as `places::run_state`
+/// resolves it, wherever its journal lives (#1091 ar12, M1): its anchor in
+/// the worktree, whose old layout positions are listed and never touched
+/// (#1091 ar15, H1), and its root under
+/// the engine's protected per-user root, where its hands and scratch stand
+/// (#1091 ar14, W2).
+pub type Workspace<'a> = (&'a Path, &'a Keyed);
+
+/// Run one pass under the dispatch lock `held`. Each removal records its
+/// generation. Reap ambient sessions and, when available, the invoking
+/// workspace's keyed sessions ([`Workspace`]).
+pub fn pass_in(
+    store: &mut Store,
+    held: &Dispatcher,
+    state: Option<Workspace<'_>>,
+) -> Result<Swept, SweepError> {
+    // #1091 ar14, L1: a seat tree is removed only from its admitted root's
+    // held descriptor, its chain reached following no link.
+    pass_with(store, held, same_device, hands::remove_seat_tree, state)
 }
 
-/// [`pass`], with the walk and the device check a test drives: the seams
+/// [`pass_in`], with the walk and the device check a test drives: the seams
 /// 5c1's removal walk has, so a foreign device and a partial removal are
 /// provable on one host.
 fn pass_with(
@@ -328,6 +247,7 @@ fn pass_with(
     held: &Dispatcher,
     device_of: impl Fn(&Path, u64) -> u64,
     remove: impl Fn(&Path) -> Result<Option<u64>, TreeError>,
+    state: Option<Workspace<'_>>,
 ) -> Result<Swept, SweepError> {
     held.took(store.journal()?)?;
     let verdicts = eligibility::decide(store, &device_of)?;
@@ -350,7 +270,7 @@ fn pass_with(
     // The reaper removes every tree it finds before the pass can record
     // one, so a pass that has already refused a record does not start it.
     if refusal.is_none() {
-        pass_hands(store, held, &mut swept, &mut refusal);
+        pass_hands(store, held, state, (&mut swept, &mut refusal));
     }
     match refusal {
         Some(cause) => Err(SweepError::Record {
@@ -486,19 +406,67 @@ fn record_removal(
 
 /// Run the hands reaper and record each dead owner's free tree it removes,
 /// keeping every removal and refusal in the report it is handed. A `TMPDIR`
-/// that is not absolute or not UTF-8 refuses the half before the reaper
-/// reads it, so a relative tree is never removed of the host's.
+/// that is not absolute or not UTF-8 refuses the temporary directory's
+/// half before the reaper reads it, so a relative tree is never removed of
+/// the host's. The workspace's run state `state` has the session root of
+/// its root under the protected per-user root reaped beside it, where
+/// every box's session stands (#1091 ar14, W2), wherever the journal lives
+/// (ar12, M1); the trees at its old layout positions in the worktree are
+/// listed as kept, never counted or removed (#1091 ar15, H1: [`legacy`]).
 fn pass_hands(
     store: &mut Store,
     held: &Dispatcher,
-    swept: &mut Swept,
-    refusal: &mut Option<String>,
+    state: Option<Workspace<'_>>,
+    (swept, refusal): (&mut Swept, &mut Option<String>),
 ) {
-    if let Err(reason) = hands_tmp() {
-        swept.hands = Some(reason);
-        return;
+    // #1091 ar12, H3: the temporary directory is admitted by the reaper;
+    // ar15, H1: one at an old layout position is never reaped.
+    let tmp = match hands_tmp() {
+        Ok(_) => Some(hands::reap_dead_sessions()),
+        Err(reason) => {
+            swept.hands = Some(reason);
+            None
+        }
+    };
+    let keyed = state.map(|(_, keyed)| hands::reap_keyed(keyed));
+    for reaped in tmp.into_iter().chain(keyed) {
+        record_reaped(store, held, reaped, (swept, refusal));
     }
-    let reaped = hands::reap_dead_sessions();
+    legacy(state, swept);
+}
+
+/// The trees at the old layout positions of the workspace's run state,
+/// each kept and said with what stands there, read following no link and
+/// never counted or removed (#1091 ar15, H1: [`hands::legacy_trees`]).
+fn legacy(state: Option<Workspace<'_>>, swept: &mut Swept) {
+    let found = state
+        .into_iter()
+        .flat_map(|(state, _)| legacy_entries(state));
+    swept.kept.extend(found);
+}
+
+fn legacy_entries(state: &Path) -> impl Iterator<Item = Kept> {
+    hands::legacy_trees(state)
+        .into_iter()
+        .map(LegacyReason::kept)
+}
+
+/// The read-only lines for legacy positions when a layout refusal stops
+/// the sweep before it opens a journal.
+pub fn legacy_lines_with(state: &Path, safe: fn(&str) -> String) -> String {
+    legacy_entries(state)
+        .map(|entry| entry.line_with(safe))
+        .collect()
+}
+
+/// Record each tree one reaping removed, and keep each it kept with the
+/// reaper's reason.
+fn record_reaped(
+    store: &mut Store,
+    held: &Dispatcher,
+    reaped: hands::Reaped,
+    (swept, refusal): (&mut Swept, &mut Option<String>),
+) {
     for (path, bytes) in reaped.removed() {
         record_removal(
             store,
@@ -510,16 +478,16 @@ fn pass_hands(
             refusal,
         );
     }
-    keep_hands(reaped.kept(), swept);
+    keep_hands(reaped.into_kept(), swept);
 }
 
 /// Fold the hands trees the reaper kept, or would keep, into the report:
-/// one home for the kept hands line, so a pass and a dry run name a kept
-/// hands tree in the same words.
-fn keep_hands<'a>(kept: impl Iterator<Item = (&'a Path, String)>, swept: &mut Swept) {
+/// one home for the kept hands line over typed causes, so a pass and a
+/// dry run name a kept hands tree in the same words.
+fn keep_hands(kept: impl Iterator<Item = (PathBuf, hands::ReapCause)>, swept: &mut Swept) {
     for (path, reason) in kept {
         swept.kept.push(Kept {
-            path: path.to_path_buf(),
+            path,
             reason: KeptReason::Hands(reason),
         });
     }
@@ -528,15 +496,22 @@ fn keep_hands<'a>(kept: impl Iterator<Item = (&'a Path, String)>, swept: &mut Sw
 /// What a pass would remove, with the bytes it would free and every tree
 /// it would keep with its reason, writing nothing (R3): no row, no holder
 /// and no migration. The hands half reads the reaper's own listing, so a
-/// hands tree the reaper would keep is named as a pass names it.
-pub fn plan(store: &Store) -> Result<Swept, SweepError> {
-    plan_with(store, hands_tmp(), same_device, tree::count_tree)
+/// hands tree the reaper would keep is named as a pass names it. The run
+/// state `state` is listed as [`pass_in`] reaps it (#1091 ar12, M1).
+pub fn plan(store: &Store, state: Option<Workspace<'_>>) -> Result<Swept, SweepError> {
+    plan_with(
+        store,
+        hands_tmp(),
+        same_device,
+        hands::count_seat_tree,
+        state,
+    )
 }
 
 /// Every tree the journal keeps, with the reason it gives, derived by the
 /// same eligibility the pass and the dry run read. Doctor paints each one;
 /// it removes nothing and reads no hands tree.
-pub fn kept(store: &Store) -> Result<Vec<Kept>, SweepError> {
+pub fn kept_in(store: &Store) -> Result<Vec<Kept>, SweepError> {
     let verdicts = eligibility::decide(store, &same_device)?;
     Ok(verdicts
         .into_iter()
@@ -553,6 +528,7 @@ fn plan_with(
     tmp: Result<PathBuf, KeptReason>,
     device_of: impl Fn(&Path, u64) -> u64,
     count: impl Fn(&Path) -> Result<Option<tree::Counted>, TreeError>,
+    state: Option<Workspace<'_>>,
 ) -> Result<Swept, SweepError> {
     let verdicts = eligibility::decide(store, &device_of)?;
     let mut swept = Swept::default();
@@ -573,6 +549,14 @@ fn plan_with(
         Ok(tmp) => plan_hands(&tmp, &mut swept),
         Err(reason) => swept.hands = Some(reason),
     }
+    // The workspace's run state's session root under the protected
+    // per-user root, as the pass reaps it (#1091 ar11, R3; ar12, M1; ar14,
+    // W2), and its old layout positions listed as the pass lists them
+    // (#1091 ar15, H1).
+    if let Some((_, keyed)) = state {
+        plan_hands_listing(hands::list_reapable_keyed(keyed), &mut swept);
+    }
+    legacy(state, &mut swept);
     Ok(swept)
 }
 
@@ -593,11 +577,18 @@ fn removed(path: PathBuf, counted: Option<tree::Counted>) -> Removed {
 }
 
 /// The trees the hands reaper would remove under `tmp`, with their sizes,
-/// and the trees it would keep, with its reasons.
+/// and the trees it would keep, with its reasons, as the pass reaps it
+/// (#1091 ar12, H3; #1142).
 fn plan_hands(tmp: &Path, swept: &mut Swept) {
-    let listing = hands::list_reapable_under(tmp);
-    keep_hands(listing.kept(), swept);
-    plan_hands_with(listing.reapable.into_iter(), swept);
+    plan_hands_listing(hands::list_reapable_under(tmp), swept);
+}
+
+/// Fold one hands [`hands::Listing`] into `swept`: its kept trees through
+/// [`keep_hands`] and its reapable trees through [`plan_hands_with`].
+fn plan_hands_listing(mut listing: hands::Listing, swept: &mut Swept) {
+    let reapable = std::mem::take(&mut listing.reapable);
+    keep_hands(listing.into_kept(), swept);
+    plan_hands_with(reapable.into_iter(), swept);
 }
 
 /// [`plan_hands`] over one listing, so a count that refuses is provable
@@ -625,10 +616,10 @@ fn hands_tmp() -> Result<PathBuf, KeptReason> {
     };
     let path = PathBuf::from(&value);
     if !path.is_absolute() {
-        return Err(KeptReason::TmpdirRelative);
+        return Err(KeptReason::Tmpdir(TmpdirReason::Relative));
     }
     if path.to_str().is_none() {
-        return Err(KeptReason::TmpdirNotUtf8);
+        return Err(KeptReason::Tmpdir(TmpdirReason::NotUtf8));
     }
     Ok(path)
 }
@@ -681,4 +672,4 @@ fn same_device(_: &Path, device: u64) -> u64 {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

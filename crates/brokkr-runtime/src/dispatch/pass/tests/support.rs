@@ -7,7 +7,7 @@ use std::path::Path;
 
 use brokkr_store::Store;
 
-use super::super::super::{pass, Ended, Ending, Passed, Seams, Spawn, SpawnFailed, Spawned};
+use super::super::super::{pass_in, Ended, Ending, Passed, Seams, Spawn, SpawnFailed, Spawned};
 use crate::admission::Host;
 use crate::dispatch::pass::PassSeams;
 use crate::dispatch::Dispatcher;
@@ -38,13 +38,14 @@ where
     let secrets =
         crate::places::host_secrets(Some(file.parent().unwrap_or(Path::new("/")).into()), None)
             .unwrap();
-    pass(
+    pass_in(
         store,
         dispatcher,
         &host(file),
         OsString::new(),
         &secrets,
         seams,
+        None,
     )
 }
 

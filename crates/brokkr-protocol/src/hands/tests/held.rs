@@ -26,6 +26,8 @@ const NAMED: [&str; 5] = [
 /// handle mounted read-only beneath it, a bind sealed absent not at all, and
 /// none by a flag that resolves its path. The box holds the handles its argv
 /// mounts, and not the Git directory's, which it opened and does not mount.
+/// The private home and tmp are mounted from the descriptors the walk that
+/// made them returned, by `--bind-fd` too (#1091 ar3).
 #[test]
 fn every_sealed_source_is_mounted_from_its_handle_and_none_by_its_path() {
     let (dir, root, _) = fixture();
@@ -51,8 +53,18 @@ fn every_sealed_source_is_mounted_from_its_handle_and_none_by_its_path() {
     let boxed = boxed.unwrap();
     let common = main.join(".git");
     let config = common.join("config");
+    let (home, tmp) = (
+        dir.path().join("scratch/home"),
+        dir.path().join("scratch/tmp"),
+    );
     let held: Vec<&PathBuf> = boxed.held().iter().map(|(path, _)| path).collect();
-    assert_eq!(held, [&linked, &common, &tools, &pad, &layer, &config]);
+    // The generated identity is mounted from the handles it was written
+    // through, in the call's held scratch (#1091 ar7).
+    let etc = ["passwd", "group", "hosts", "nsswitch.conf"]
+        .map(|name| dir.path().join("scratch/etc").join(name));
+    let mounted = [&linked, &common, &tools, &pad, &layer, &config, &home, &tmp];
+    let mounted: Vec<&PathBuf> = mounted.into_iter().chain(&etc).collect();
+    assert_eq!(held, mounted);
     let raw = boxed.argv().join(" ");
     let n = boxed.held()[4].1.as_raw_fd();
     let lower = format!(
@@ -62,8 +74,9 @@ fn every_sealed_source_is_mounted_from_its_handle_and_none_by_its_path() {
     assert!(raw.contains(&lower), "{lower}: {raw}");
     let git_dir = common.join("worktrees/linked");
     let sealed = [
-        &linked, &git_dir, &common, &tools, &pad, &absent, &layer, &config,
+        &linked, &git_dir, &common, &tools, &pad, &absent, &layer, &config, &home, &tmp,
     ];
+    let sealed: Vec<&PathBuf> = sealed.into_iter().chain(&etc).collect();
     let named: Vec<PathBuf> = (boxed.argv().windows(2))
         .filter(|pair| NAMED.contains(&pair[0].as_str()))
         .map(|pair| PathBuf::from(&pair[1]))
@@ -84,6 +97,10 @@ fn every_sealed_source_is_mounted_from_its_handle_and_none_by_its_path() {
         assert!(text.contains(&mounted), "{mounted}: {text}");
     }
     assert!(!text.contains(&absent.display().to_string()), "{text}");
+    for (source, target) in [(&home, SANDBOX_HOME), (&tmp, "/tmp")] {
+        let mounted = format!("--bind-fd {} {target} ", source.display());
+        assert!(text.contains(&mounted), "{mounted}: {text}");
+    }
 }
 
 /// An overlay over a source sealed where nothing stood refuses before any
@@ -193,7 +210,8 @@ fn a_source_replaced_after_the_last_observation_is_not_the_object_mounted() {
         {"path": layer, "mode": "overlay"}
     ]}));
     let reach = sealed(&spec, &work, &root.join("home"));
-    let (artifacts, session) = (artifact_root(dir.path()), dir.path().join("session"));
+    let artifacts = artifact_root(dir.path());
+    let session = Session::placed_under(dir.path(), &work, "test");
     let decoys = vec![work.clone(), tools.clone(), pad.clone(), layer.clone()];
     super::super::sealed::OPENED.set(Some(decoyed(decoys)));
     let (t, p, l) = (tools.display(), pad.display(), layer.display());
@@ -276,7 +294,8 @@ fn the_retained_common_directory_keeps_its_config_read_only_when_its_path_goes()
          touch {common}/hooks/post-commit && git {who} commit -q --allow-empty -m boxed && \
          echo committed"
     );
-    let (artifacts, session) = (artifact_root(dir.path()), dir.path().join("session"));
+    let artifacts = artifact_root(dir.path());
+    let session = Session::placed_under(dir.path(), &linked, "test");
     let long = Duration::from_secs(30);
     let ran = execute(&spec, &linked, &artifacts, &reach, &session, &command, long).unwrap();
     assert_eq!(ran.stdout, "read-only\ncommitted\n", "{}", ran.render());
@@ -357,6 +376,7 @@ fn a_kernel_without_close_range_s_close_on_exec_form_fails_the_launch() {
             let long = Duration::from_secs(30);
             let bwrap = Path::new("/bin/true");
             let (spec, work) = (&spec, &work);
+            allow_boxed_without_sysfs();
             execute_in(
                 bwrap,
                 spec,

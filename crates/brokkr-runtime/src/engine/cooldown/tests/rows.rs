@@ -9,7 +9,8 @@ use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
 use super::panel::{
-    b_only_panel, indeterminate_once, last_terminal, route_host, two_route_engine, wait_entries,
+    answering_two_route_panel, b_only_panel, indeterminate_once, last_terminal, route_host,
+    wait_entries,
 };
 use super::*;
 use crate::engine::contention_tests::{in_flight, write_lock_on};
@@ -28,14 +29,7 @@ fn rows_of(engine: &Engine, event: &brokkr_core::EventEnvelope) -> Vec<brokkr_st
 fn a_two_route_panel_writes_a_row_per_refused_site() {
     own_engine!();
     let dir = tempfile::tempdir().unwrap();
-    let mut engine = two_route_engine(
-        dir.path(),
-        &["refuse", "succeed"],
-        &["refuse", "succeed"],
-        Probed::Answer,
-        Probed::Answer,
-        2,
-    );
+    let mut engine = answering_two_route_panel(dir.path());
     // The fixture's clock starts `LONG_WAIT` ahead of the journal, so the
     // failed event records while both waits still run, however loaded the
     // host is (#857): the table holds what is in force when it records.

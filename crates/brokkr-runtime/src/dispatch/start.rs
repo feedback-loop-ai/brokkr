@@ -497,6 +497,7 @@ fn queue_refusal(refusal: QueueRefusal) -> Queue {
         | QueueRefusal::LiftGrantMismatch(_)
         | QueueRefusal::ProbeNotAStart { .. }
         | QueueRefusal::ProbeAlreadyAnswered { .. }
+        | QueueRefusal::ProbeStartUnpaired { .. }
         | QueueRefusal::LiftTime { .. }
         | QueueRefusal::LiftRow { .. }
         | QueueRefusal::LiftProbeTime { .. }

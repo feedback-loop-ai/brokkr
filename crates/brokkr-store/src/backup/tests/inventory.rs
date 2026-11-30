@@ -209,12 +209,24 @@ fn a_backup_whose_inventory_would_exceed_the_bound_is_refused_by_name() {
         },
     )
     .unwrap_err();
+    let words = refused.to_string();
     let BackupError::InventoryTooLarge { path, bound } = refused else {
         panic!("an inventory past the bound is refused by name: {refused:?}");
     };
     assert_eq!(
         (path, bound),
         (to.join(INVENTORY_FILE), INVENTORY_MAX_BYTES)
+    );
+    // The words name the file the backup would have written, and never
+    // say one is there.
+    let destination = to.join(INVENTORY_FILE);
+    assert_eq!(
+        words,
+        format!(
+            "the backup's {INVENTORY_FILE} for '{}' comes to more than this build's \
+             {INVENTORY_MAX_BYTES}-byte bound",
+            destination.display()
+        )
     );
     assert!(
         !to.join(INVENTORY_FILE).exists(),

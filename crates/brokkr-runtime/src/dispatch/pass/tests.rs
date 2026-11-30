@@ -308,17 +308,14 @@ where
     O: FnMut(Stage),
 {
     let secrets = crate::places::host_secrets(Some(fixture.root.as_os_str().into()), None).unwrap();
-    pass_with(
-        &mut fixture.store,
-        dispatcher,
-        &host(file),
-        PassEnv {
-            host_path: OsString::new(),
-            host_secrets: &secrets,
-        },
-        seams,
-        watch,
-    )
+    let host = host(file);
+    let context = PassContext {
+        host: &host,
+        host_path: OsString::new(),
+        host_secrets: &secrets,
+        workspace: None,
+    };
+    pass_with(&mut fixture.store, dispatcher, context, seams, watch)
 }
 
 #[test]
@@ -1545,6 +1542,43 @@ fn a_contended_disposal_is_retried_until_it_lands_with_no_other_claim() {
     );
 }
 
+#[test]
+fn the_dispatchers_sweep_reaps_the_workspaces_keyed_sessions() {
+    use brokkr_protocol::hands::Keyed;
+    use brokkr_store::Swept as Recorded;
+
+    let mut fixture = Fixture::new();
+    let state = fixture.root.join(".forge");
+    let home = fixture.root.join("home");
+    std::fs::create_dir(&home).unwrap();
+    let keyed = Keyed::of(&home, &state);
+    keyed.anchor().unwrap();
+    let tree = crate::sweep::tests::state_hands_tree(&keyed.path());
+    let held = take_dispatch(&mut fixture.store).unwrap().unwrap();
+    let mut passed = Passed::default();
+
+    sweep_once(
+        &mut fixture.store,
+        &held,
+        &mut passed,
+        Some((&state, &keyed)),
+    )
+    .unwrap();
+
+    let Some(SweepOutcome::Swept(swept)) = passed.sweep else {
+        panic!("the dispatcher's sweep did not finish: {:?}", passed.sweep);
+    };
+    let removed: Vec<_> = swept
+        .removed()
+        .iter()
+        .map(|removed| &removed.path)
+        .collect();
+    assert_eq!(removed, [&tree]);
+    assert!(!tree.exists());
+    let rows = fixture.store.tree_sweeps().unwrap();
+    assert_eq!((rows[0].kind, &rows[0].path), (Recorded::Hands, &tree));
+}
+
 /// What admission finds of `entry` now, `None` once it is no longer
 /// judged.
 fn reasons_of(fixture: &Fixture, file: &Path, entry: EntryId) -> Option<Vec<Reason>> {
@@ -1787,13 +1821,14 @@ fn pass_uses_host_secrets_from_config_dir_even_when_host_file_lies_elsewhere() {
     });
     let _entry = queue_named(&mut fixture.store, &fixture.root, realms);
     let dispatcher = take_dispatch(&mut fixture.store).unwrap().unwrap();
-    let passed = pass(
+    let passed = pass_in(
         &mut fixture.store,
         &dispatcher,
         &host(&host_file),
         OsString::new(),
         &expected_host_secrets,
         quiet(),
+        None,
     )
     .unwrap();
     assert_eq!(passed.started.len(), 1);

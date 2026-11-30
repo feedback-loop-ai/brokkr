@@ -43,9 +43,8 @@ fn start_beta(
     )
 }
 
-fn with_db<T>(fixture: &Fixture, f: impl FnOnce(&rusqlite::Connection) -> T) -> T {
-    let conn = rusqlite::Connection::open(fixture.root.join("forge.db")).unwrap();
-    f(&conn)
+fn open_db(fixture: &Fixture) -> rusqlite::Connection {
+    rusqlite::Connection::open(fixture.root.join("forge.db")).unwrap()
 }
 
 fn room_with_planted_runs() -> (Fixture, PathBuf, crate::admission::capacity::Room, i64, i64) {
@@ -63,35 +62,30 @@ fn claim_once(
     room.claim_at(store, Generation(1), "admitted", &mut || true, at_time)
 }
 
-fn open_db(fixture: &Fixture) -> rusqlite::Connection {
-    rusqlite::Connection::open(fixture.root.join("forge.db")).unwrap()
-}
-
 fn plant_answer(conn: &rusqlite::Connection, start_seq: i64, answered_at: i64) {
-    conn.execute(
-        "INSERT INTO provider_lift_probes (kind, start_seq, answered_at)
-         VALUES ('answer', ?1, ?2)",
-        rusqlite::params![start_seq, answered_at],
-    )
-    .unwrap();
+    brokkr_store::test_support::plant_raw_answer(conn, start_seq, answered_at);
 }
 
 fn plant_raw_start(
     conn: &rusqlite::Connection,
     probe_sql: &str,
     run_sql: &str,
-    cleared_through_sql: &str,
+    cleared_through: &dyn rusqlite::ToSql,
     started_at: i64,
 ) -> i64 {
-    let sql = format!(
-        "INSERT INTO provider_lift_probes
-            (started_at, cleared_through_seq, provider, route, rounds, site,
-             effect_id, run_id, probe, kind)
-         VALUES (?1, {cleared_through_sql}, 'beta', 'cloud', 1, '',
-                 'eff-1', {run_sql}, {probe_sql}, 'start')
-         RETURNING seq"
-    );
-    conn.query_row(&sql, [started_at], |r| r.get(0)).unwrap()
+    brokkr_store::test_support::plant_raw_start(
+        conn,
+        &brokkr_store::test_support::RawStart {
+            probe_sql,
+            run_sql,
+            effect_id: "eff-1",
+            rounds: 1,
+            provider: "beta",
+            route: "cloud",
+            cleared_through,
+            started_at: &started_at,
+        },
+    )
 }
 
 fn plant_answered_probe(
@@ -105,7 +99,7 @@ fn plant_answered_probe(
         conn,
         &format!("'{probe}'"),
         "'run-a'",
-        &cleared_through_seq.to_string(),
+        &cleared_through_seq,
         started_at,
     );
     plant_answer(conn, start_seq, answered_at);
@@ -120,16 +114,19 @@ fn plant_raw_cooldown(
     reason_sql: &str,
     recorded_at: i64,
 ) {
-    let sql = format!(
-        "INSERT INTO provider_cooldowns
-            (provider, route, rounds, recorded_at, until_at, reason, site, event_seq, run_id)
-         VALUES ('beta', 'cloud', 1, ?1, ?2, {reason_sql}, {site_sql}, ?3, ?4)"
+    brokkr_store::test_support::plant_raw_cooldown(
+        conn,
+        &brokkr_store::test_support::RawCooldown {
+            run_id,
+            event_seq,
+            site_sql,
+            provider: "beta",
+            route: "cloud",
+            until: &until,
+            reason_sql,
+            recorded_at,
+        },
     );
-    conn.execute(
-        &sql,
-        rusqlite::params![recorded_at, until, event_seq, run_id],
-    )
-    .unwrap();
 }
 
 fn assert_pass_and_claim_admit(
@@ -157,18 +154,7 @@ fn assert_pass_and_claim_queue_refusal(
     label: &str,
     pred: impl Fn(&QueueRefusal) -> bool,
 ) {
-    let probe = |_: &Path| Ok(PLENTY);
-    let pass_err = pass_within_at(
-        &fixture.store,
-        &Host {
-            file,
-            temp: TEMP.as_ref(),
-            free: &probe,
-            machine: None,
-        },
-        at_time,
-    )
-    .unwrap_err();
+    let pass_err = pass_at(&fixture.store, file, at_time).unwrap_err();
     assert!(
         matches!(&pass_err, AdmissionError::Store(StoreError::Queue(r)) if pred(r)),
         "{label}: pass returned {pass_err:?}"
@@ -239,13 +225,13 @@ fn a_start_with_an_unreadable_snapshot_refuses_the_pass_and_the_claim() {
     let end = at(3600);
     let check = at(600);
     let cases = [
-        ("text", "'x'"),
-        ("real", "1.5"),
-        ("negative", "-1"),
-        ("above-max", "99"),
+        ("text", Value::Text("x".into())),
+        ("real", Value::Real(1.5)),
+        ("negative", Value::Integer(-1)),
+        ("above-max", Value::Integer(99)),
     ];
 
-    for (label, snapshot_sql) in cases {
+    for (label, snapshot) in cases {
         let (mut fixture, file, room) = room_with_held_beta("before probe");
         let conn = open_db(&fixture);
         conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
@@ -254,7 +240,7 @@ fn a_start_with_an_unreadable_snapshot_refuses_the_pass_and_the_claim() {
             &conn,
             "'probe-bad'",
             "'run-a'",
-            snapshot_sql,
+            &snapshot,
             (t - Duration::seconds(5)).unix_timestamp(),
         );
         conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
@@ -291,9 +277,10 @@ fn an_unreadable_cooldown_row_covered_by_an_answered_probe_refuses_the_pass_and_
     let t = base();
     let check = at(600);
 
-    with_db(&fixture, |conn| {
+    {
+        let conn = open_db(&fixture);
         plant_raw_cooldown(
-            conn,
+            &conn,
             "run-planted",
             ev_planted,
             "''",
@@ -301,7 +288,7 @@ fn an_unreadable_cooldown_row_covered_by_an_answered_probe_refuses_the_pass_and_
             "'unreadable'",
             t.unix_timestamp(),
         );
-    });
+    }
 
     let start_err = start_beta(&mut fixture.store, "probe-a", "cloud", 1, -5).unwrap_err();
     let StoreError::Queue(QueueRefusal::CooldownTime { seq: 1 }) = start_err else {
@@ -344,21 +331,22 @@ fn a_blob_probe_token_refuses_the_pass_and_the_claim() {
     let (mut fixture, file, room) = room_with_held_beta("held");
     let t = base();
 
-    let start_seq = with_db(&fixture, |conn| {
+    let start_seq = {
+        let conn = open_db(&fixture);
         conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
             .unwrap();
         let seq = plant_raw_start(
-            conn,
+            &conn,
             "X'70726f6265'",
             "'run-a'",
-            "1",
+            &1_i64,
             (t - Duration::seconds(5)).unix_timestamp(),
         );
-        plant_answer(conn, seq, t.unix_timestamp());
+        plant_answer(&conn, seq, t.unix_timestamp());
         conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
             .unwrap();
         seq
-    });
+    };
 
     assert_pass_and_claim_queue_refusal(&mut fixture, &file, &room, at(600), "blob-probe", |r| {
         matches!(
@@ -482,7 +470,7 @@ fn decreasing_probe_snapshots_refuse_the_pass_and_the_claim() {
         &conn,
         "'p-1'",
         "'run-a'",
-        "2",
+        &2_i64,
         (t - Duration::seconds(10)).unix_timestamp(),
     );
     drop(conn);
@@ -563,18 +551,21 @@ fn bad_probe_kind_and_answer_shape_refuse_the_pass_and_the_claim() {
         let (mut fixture, file, room) = room_before_rows();
         stopped_run(&mut fixture.store, "run-a");
         let start = start_beta(&mut fixture.store, "p-ok", "cloud", 1, -5).unwrap();
-        let ans_seq: i64 = with_db(&fixture, |conn| {
+        let ans_seq: i64 = {
+            let conn = open_db(&fixture);
             conn.execute_batch("PRAGMA foreign_keys = OFF; PRAGMA ignore_check_constraints = ON;")
                 .unwrap();
-            let seq = conn.query_row(
-                &format!("INSERT INTO provider_lift_probes (kind, start_seq, answered_at, {sql_col}) VALUES ('answer', ?1, ?2, ?3) RETURNING seq"),
-                rusqlite::params![start.id.0, t.unix_timestamp(), val],
-                |r| r.get(0),
-            ).unwrap();
+            let seq = conn
+                .query_row(
+                    &format!("INSERT INTO provider_lift_probes (kind, start_seq, answered_at, {sql_col}) VALUES ('answer', ?1, ?2, ?3) RETURNING seq"),
+                    rusqlite::params![start.id.0, t.unix_timestamp(), val],
+                    |r| r.get(0),
+                )
+                .unwrap();
             conn.execute_batch("PRAGMA ignore_check_constraints = OFF; PRAGMA foreign_keys = ON;")
                 .unwrap();
             seq
-        });
+        };
         assert_pass_and_claim_queue_refusal(&mut fixture, &file, &room, at(600), label, |r| {
             let QueueRefusal::TableConstraint(v) = r else {
                 return false;
@@ -600,11 +591,12 @@ fn real_and_text_cooldown_until_refuse_pass_and_claim_covered_and_uncovered() {
 
     for (label, bad_until, covered) in cases {
         let (mut fixture, file, room, ev_planted, ev_a) = room_with_planted_runs();
-        with_db(&fixture, |conn| {
+        {
+            let conn = open_db(&fixture);
             conn.execute_batch("PRAGMA ignore_check_constraints = ON;")
                 .unwrap();
             plant_raw_cooldown(
-                conn,
+                &conn,
                 "run-planted",
                 ev_planted,
                 "''",
@@ -615,10 +607,10 @@ fn real_and_text_cooldown_until_refuse_pass_and_claim_covered_and_uncovered() {
             conn.execute_batch("PRAGMA ignore_check_constraints = OFF;")
                 .unwrap();
             if covered {
-                plant_raw_cooldown(conn, "run-a", ev_a, "''", 90_i64, "'valid-expired'", 50);
-                plant_answered_probe(conn, "probe-a", 1, 90, 95);
+                plant_raw_cooldown(&conn, "run-a", ev_a, "''", 90_i64, "'valid-expired'", 50);
+                plant_answered_probe(&conn, "probe-a", 1, 90, 95);
             }
-        });
+        }
 
         assert_pass_and_claim_queue_refusal(&mut fixture, &file, &room, check, label, |r| {
             matches!(
@@ -693,18 +685,19 @@ fn ghost_run_and_nul_token_starts_refuse_pass_and_claim() {
     ];
     for (label, disable_pragma, enable_pragma, probe_sql, run_sql, is_fk) in cases {
         let (mut fixture, file, room) = room_with_held_beta("held");
-        with_db(&fixture, |conn| {
+        {
+            let conn = open_db(&fixture);
             conn.execute_batch(disable_pragma).unwrap();
             let seq = plant_raw_start(
-                conn,
+                &conn,
                 probe_sql,
                 run_sql,
-                "1",
+                &1_i64,
                 (t - Duration::seconds(5)).unix_timestamp(),
             );
-            plant_answer(conn, seq, t.unix_timestamp());
+            plant_answer(&conn, seq, t.unix_timestamp());
             conn.execute_batch(enable_pragma).unwrap();
-        });
+        }
         assert_pass_and_claim_queue_refusal(&mut fixture, &file, &room, at(600), label, |r| {
             matches!(
                 r,
@@ -785,7 +778,7 @@ fn invalid_utf8_start_and_cooldown_refuse_pass_and_claim_without_panicking() {
         &conn,
         "CAST(X'FF' AS TEXT)",
         "'run-a'",
-        "1",
+        &1_i64,
         (t - Duration::seconds(5)).unix_timestamp(),
     );
     plant_answer(&conn, seq, t.unix_timestamp());

@@ -63,6 +63,15 @@ fn host_path() -> OsString {
     std::env::var_os("PATH").unwrap_or_default()
 }
 
+/// Borrow an invoking workspace's run state and keyed root for a dispatch pass.
+fn as_workspace(
+    local: &Option<(PathBuf, brokkr_protocol::hands::Keyed)>,
+) -> Option<brokkr_runtime::sweep::Workspace<'_>> {
+    local
+        .as_ref()
+        .map(|(state, keyed)| (state.as_path(), keyed))
+}
+
 /// `brokkr queue dispatch --once`: take the journal's lock, run one pass whose
 /// seams are this binary's identity and its driver's spawn, and paint the
 /// pass's report. An ending exits non-zero.
@@ -75,13 +84,16 @@ fn once(workspace: &Path, args: DispatchArgs, out: &mut impl Write) -> Result<Ex
         claims: || true,
     };
     let passed = on_this_host_with_secrets(&journals, |host, host_secrets| {
-        Ok(dispatch::pass(
+        let local = super::sweep::workspace_state(workspace)?;
+        let state = as_workspace(&local);
+        Ok(dispatch::pass_in(
             &mut store,
             &held,
             host,
             host_path(),
             host_secrets,
             seams,
+            state,
         ))
     })?;
     let (lines, exit) = match passed {
@@ -140,6 +152,8 @@ fn standing(workspace: &Path, args: DispatchArgs, out: &mut impl Write) -> Resul
         // an unwritable stdout ends the loop.
         out.write_all(lines.as_bytes())
     };
+    let local = super::sweep::workspace_state(workspace)?;
+    let state = as_workspace(&local);
     let stand = Stand {
         every,
         stands: &mut || binary.stands(),
@@ -149,6 +163,7 @@ fn standing(workspace: &Path, args: DispatchArgs, out: &mut impl Write) -> Resul
         sleep: &mut |rest| nap(&stop, rest),
         reap: &mut || reaped(&mut drivers.borrow_mut()),
         report: &mut report,
+        workspace: state,
     };
     let path = host_path();
     let stood = on_this_host_with_secrets(&journals, |host, host_secrets| {

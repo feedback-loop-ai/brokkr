@@ -9,13 +9,15 @@
 use std::os::unix::fs::MetadataExt;
 
 #[cfg(target_os = "linux")]
-use super::super::evidence::{named, numbered, observed};
+use super::super::evidence::{backing_targets, named, numbered, observed};
 #[cfg(target_os = "linux")]
 use super::super::evidence::{reached, shown_elsewhere, wanted};
 #[cfg(target_os = "linux")]
 use super::super::evidence::{unaliased_on, unaliased_with};
 #[cfg(target_os = "linux")]
-use super::super::evidence::{Block, Contained, Facts, Root, Seen, Source};
+use super::super::evidence::{
+    Backing, BackingTarget, Block, Contained, Facts, ObservedLayer, Root, RunStates, Seen, Source,
+};
 use super::super::evidence::{Protected, Unprotected};
 #[cfg(target_os = "linux")]
 use super::super::namespace::sources::host::Record;
@@ -445,20 +447,10 @@ fn a_box_cannot_change_the_evidence_it_reads() {
     let artifact = publish(&artifacts, "evidence\n");
     let pad = made(&root, "pad");
     let spec = rw(&pad, "rw");
-    let owner = Session::create_under(dir.path(), "test").unwrap();
+    let owner = Session::placed_under(dir.path(), &work, "test");
     let long = Duration::from_secs(30);
     let reach = sealed(&spec, &work, &root.join("home"));
-    let run = |command: &str| {
-        execute(
-            &spec,
-            &work,
-            &artifacts,
-            &reach,
-            owner.path(),
-            command,
-            long,
-        )
-    };
+    let run = |command: &str| execute(&spec, &work, &artifacts, &reach, &owner, command, long);
     let held = [&artifact, &artifacts, &work.join(".forge")];
     let before: Vec<(u64, u64)> = held.iter().map(|path| identity(path)).collect();
     let a = format!(".forge/artifacts/sha256/{HEX}");
@@ -553,24 +545,14 @@ fn a_box_cannot_reach_a_root_outside_every_bind() {
     let artifacts = made(&root, "adopter/.brokkr/state/artifacts");
     let artifact = publish(&artifacts, "evidence\n");
     let before = [identity(&artifact), identity(&artifacts)];
-    let owner = Session::create_under(dir.path(), "test").unwrap();
+    let owner = Session::placed_under(dir.path(), &work, "test");
     let (spec, long) = (HandsSpec::default(), Duration::from_secs(30));
     let reach = sealed(&spec, &work, &root.join("home"));
     // Each target quoted, so a tamper is refused on the path it names, not
     // on one a shell made of it (#1187).
     let (a, listing) = (shell_quoted(&artifact), shell_quoted(&artifacts));
     let planted = shell_quoted(&artifacts.join("sha256/planted"));
-    let launch = |command: &str| {
-        execute(
-            &spec,
-            &work,
-            &artifacts,
-            &reach,
-            owner.path(),
-            command,
-            long,
-        )
-    };
+    let launch = |command: &str| execute(&spec, &work, &artifacts, &reach, &owner, command, long);
     // A missing directory listed: 2 from uutils and GNU coreutils, 1 from
     // BusyBox, each measured (#1187).
     let listed = Refusal {
@@ -591,7 +573,7 @@ fn a_box_cannot_reach_a_root_outside_every_bind() {
         &work,
         &artifacts,
         &reach,
-        owner.path(),
+        &owner,
         "echo w > made",
         long,
     );
@@ -627,9 +609,12 @@ fn a_protection_mount_that_cannot_be_made_refuses_the_command() {
         format!("echo ran > {}", ran.display()),
     ];
     let spec = HandsSpec::default();
-    let (home, scratch) = (dir.path().join("home"), dir.path().join("scratch"));
+    let home = dir.path().join("home");
     let reach = sealed(&spec, &work, &home);
+    let at = Anchor::open(dir.path()).unwrap();
+    let scratch = at.below(Path::new("scratch")).unwrap();
     let workspace = Workspace {
+        masks: crate::hands::sealed::Masks::Named,
         spec: &spec,
         workdir: &work,
         artifacts: &artifacts,
@@ -639,6 +624,7 @@ fn a_protection_mount_that_cannot_be_made_refuses_the_command() {
         identity: &[],
         bundle_root: None,
     };
+    allow_boxed_without_sysfs();
     let boxed = workspace.boxed(&command).unwrap();
     std::fs::remove_dir_all(&artifacts).unwrap();
     std::fs::write(&artifacts, "").unwrap();
@@ -689,9 +675,10 @@ fn a_directory_or_source_changed_after_its_observation_refuses() {
         for host in [&pad, &root.join("absent")] {
             protected.exclude(host).unwrap();
         }
-        assert_eq!(protected.confirm(), Ok(()), "{name}");
+        let home = root.join("home");
+        assert_eq!(protected.confirm(&home), Ok(()), "{name}");
         let changed = change(&root, &work, &artifacts);
-        let refused = protected.confirm();
+        let refused = protected.confirm(&home);
         assert_eq!(refused, Err(Unprotected::Changed(changed)), "{name}");
     }
     let at = Path::new("/w/.forge");
@@ -708,7 +695,23 @@ fn a_directory_or_source_changed_after_its_observation_refuses() {
 /// mounted at `point`, with octal escapes as the kernel writes them.
 #[cfg(target_os = "linux")]
 fn line(id: u64, dev: &str, root: &str, point: &str) -> String {
-    format!("{id} 1 {dev} {root} {point} rw,relatime shared:1 - ext4 /dev/sda1 rw")
+    child_line(id, 1, dev, root, point)
+}
+
+/// One recorded mount table line with an explicit `parent` mount id.
+#[cfg(target_os = "linux")]
+fn child_line(id: u64, parent: u64, dev: &str, root: &str, point: &str) -> String {
+    format!("{id} {parent} {dev} {root} {point} rw,relatime shared:1 - ext4 /dev/sda1 rw")
+}
+
+/// One observed overlay layer fact for tests.
+#[cfg(target_os = "linux")]
+fn seen_layer(canonical: &str, identity: (u64, u64), mount: Contained) -> ObservedLayer {
+    ObservedLayer {
+        canonical: PathBuf::from(canonical),
+        identity,
+        mount,
+    }
 }
 
 /// A recorded mount table of `lines`, each ended as the kernel ends it.
@@ -992,6 +995,8 @@ struct Observe<'o> {
     mounts: &'o [(&'o str, Contained)],
     layers: &'o [(&'o str, Seen)],
     blocks: &'o [(&'o str, Block)],
+    backings: &'o [(BackingTarget, Backing)],
+    run_states_places: Option<&'o super::super::sealed::bound::Places>,
 }
 
 #[cfg(target_os = "linux")]
@@ -1002,18 +1007,60 @@ impl Observe<'_> {
         let placed = (records.iter())
             .filter(|record| at.starts_with(&record.point))
             .max_by_key(|record| record.point.components().count());
-        named.map_or(Contained::Mount(placed.unwrap().id), |(_, mount)| *mount)
+        let fallback = placed.map_or(Contained::Unnamed, |record| Contained::Mount(record.id));
+        named.map_or(fallback, |(_, mount)| *mount)
     }
 
     /// What the recorded edge sees of the layer `at`.
-    fn layer(&self, at: &Path) -> Seen {
+    fn layer(&self, records: &[Record], at: &Path) -> Seen {
         let named = self.layers.iter().find(|(path, _)| Path::new(path) == at);
         let unseen = at.starts_with("/var/lib/docker") | at.starts_with("/oldroot");
         let found = match unseen {
             true => Err(std::io::ErrorKind::NotFound),
-            false => Ok((at.to_path_buf(), known(at))),
+            false => {
+                let mount = crate::hands::sealed::bound::resolve_record(records, at).map_or_else(
+                    || self.mount(records, at),
+                    |record| Contained::Mount(record.id),
+                );
+                Ok(ObservedLayer {
+                    canonical: at.to_path_buf(),
+                    identity: known(at),
+                    mount,
+                })
+            }
         };
         named.map_or(found, |(_, seen)| seen.clone())
+    }
+
+    /// What the recorded edge sees of mount source `at`: explicit overrides
+    /// first, then a plain block device for local block-backed records (so
+    /// unrelated table tests pass without planting `/dev/sda1`), and absent
+    /// for unknown types.
+    fn block(&self, records: &[Record], at: &Path) -> Block {
+        if let Some((_, block)) = self.blocks.iter().find(|(path, _)| Path::new(path) == at) {
+            return *block;
+        }
+        let local = records.iter().find(|record| {
+            record.local && record.filesystem != "tmpfs" && Path::new(&record.source) == at
+        });
+        match local {
+            Some(record) if record.dev.0 != 0 => Block::Device(record.dev),
+            Some(_) => Block::Device((8, 1)),
+            None => Block::Unobserved(std::io::ErrorKind::NotFound),
+        }
+    }
+
+    /// What the recorded edge sees of backing target `target`: explicit
+    /// overrides first, unobserved for unplanted major-259 devices, plain
+    /// otherwise.
+    fn backing(&self, target: BackingTarget) -> Backing {
+        if let Some((_, backing)) = self.backings.iter().find(|(seen, _)| *seen == target) {
+            return *backing;
+        }
+        match target.dev.0 {
+            259 => Backing::Unobserved(std::io::ErrorKind::NotFound),
+            _ => Backing::Plain,
+        }
     }
 }
 
@@ -1047,30 +1094,50 @@ fn rule(
         own: 21,
         holders: &holders,
     };
+    let run_states_path = Path::new(RUN_STATES);
+    let run_states_holders = run_states_path.ancestors().map(known).collect();
+    let derived_places = observe.run_states_places.is_none().then(|| {
+        super::super::sealed::bound::Places::of_owned(
+            run_states_path,
+            run_states_path,
+            records,
+            |at| observe.mount(records, at),
+        )
+        .expect("planted table places RUN_STATES")
+    });
+    let run_states_own = derived_places.as_ref().map_or(21, |(own, _)| *own);
+    let run_states = RunStates {
+        canonical: run_states_path,
+        own: run_states_own,
+        holders: &run_states_holders,
+        places: observe
+            .run_states_places
+            .or(derived_places.as_ref().map(|(_, places)| places))
+            .unwrap(),
+    };
     let sources: Vec<Source> = (sources.iter().map(Path::new))
         .map(|path| Source {
             path: path.to_path_buf(),
             mount: observe.mount(records, path),
         })
         .collect();
-    let (layers, blocks) = wanted(records, &root, &sources);
-    let found = |at: &PathBuf| {
-        observe
-            .blocks
-            .iter()
-            .find(|(path, _)| Path::new(path) == at)
-    };
-    let absent = Block::Unobserved(std::io::ErrorKind::NotFound);
+    let wanted = wanted(records, &root, run_states.own, &sources);
+    let blocks: std::collections::BTreeMap<PathBuf, Block> = (wanted.blocks.iter())
+        .map(|at| (at.clone(), observe.block(records, at)))
+        .collect();
+    let backings = backing_targets(&wanted, &blocks)
+        .into_iter()
+        .map(|target| (target, observe.backing(target)))
+        .collect();
     let facts = Facts {
-        layers: (layers.into_iter())
-            .map(|at| (at.clone(), observe.layer(&at)))
+        layers: (wanted.layers.into_iter())
+            .map(|at| (at.clone(), observe.layer(records, &at)))
             .collect(),
-        blocks: (blocks.into_iter())
-            .map(|at| (at.clone(), found(&at).map_or(absent, |(_, block)| *block)))
-            .collect(),
+        blocks,
+        backings,
         sources,
     };
-    reached(records, &root, &facts)
+    reached(records, &root, &run_states, &facts)
 }
 
 /// [`judge`] over the root's own mount `own` then `extra`, observed by
@@ -1097,6 +1164,10 @@ const SOURCES: [&str; 6] = ["/w", "/s/rw", "/s/ov", "/g/common", "/p/home", "/p/
 /// The root of the recorded box, inside its worktree, on mount 21.
 #[cfg(target_os = "linux")]
 const ROOT: &str = "/w/.forge/artifacts";
+
+/// The engine's protected per-user root (`run-states`) in recorded verdicts.
+#[cfg(target_os = "linux")]
+const RUN_STATES: &str = "/home/u/.local/state/brokkr/run-states";
 
 /// An overlay reading `/l` that writes through `upper` and `work`.
 #[cfg(target_os = "linux")]
@@ -1176,7 +1247,11 @@ fn an_overlay_the_box_reaches_that_writes_into_the_root_refuses() {
     // An upper directory another name for the root, by its identity.
     let alias = [(
         "/mnt/alias",
-        Ok(("/mnt/alias".into(), known(Path::new(ROOT)))),
+        Ok(seen_layer(
+            "/mnt/alias",
+            known(Path::new(ROOT)),
+            Contained::Mount(21),
+        )),
     )];
     let observe = Observe {
         layers: &alias,
@@ -1449,13 +1524,19 @@ fn an_unknown_filesystem_builds_only_on_its_own_block_device() {
     }
     let ci = typed(21, "/", "ext4", "/dev/mapper/ci--vg-root", "rw");
     assert_eq!(verdict(&ci, &[], ROOT, &SOURCES), Ok(()));
-    // A device named empty, as the kernel writes it: an unknown type has no
-    // block device to observe, and a known local one needs none.
+    // A device named empty, as the kernel writes it: an unknown type or a
+    // non-own block-backed local type has no block device to observe and
+    // refuses (#1091 ar21 H5), while tmpfs is not block-backed and passes.
     let unnamed = typed(30, "/w/m", "vfat", "", "rw");
     let found = verdict(&own, &[unnamed], ROOT, &SOURCES);
     assert_eq!(found, Err(Unprotected::Stacked("/w/m".into())));
     let unnamed = typed(30, "/w/m", "ext4", "", "rw");
-    assert_eq!(verdict(&own, &[unnamed], ROOT, &SOURCES), Ok(()));
+    assert_eq!(
+        verdict(&own, &[unnamed], ROOT, &SOURCES),
+        Err(Unprotected::Stacked("/w/m".into()))
+    );
+    let unnamed_tmpfs = typed(30, "/w/m", "tmpfs", "", "rw");
+    assert_eq!(verdict(&own, &[unnamed_tmpfs], ROOT, &SOURCES), Ok(()));
     // A stacking type proves nothing by its device.
     let blocks = [("/dev/sdb1", Block::Device((0, 30)))];
     let observe = Observe {
@@ -1491,6 +1572,7 @@ fn the_edge_observes_each_fact_the_verdict_reads() {
         typed(own + 3, &point, "overlay", "overlay", &writing(&worker)),
         typed(own + 1, &format!("{lower}/m"), "vfat", "/dev/null", "rw"),
         typed(own + 2, &format!("{lower}/n"), "vfat", &worker, "rw"),
+        line(own + 4, "259:999999", "/", &format!("{lower}/ext")),
     ];
     let records = super::super::namespace::sources::host::records(&table(&lines), 64).unwrap();
     let canonical = work.join(".forge/artifacts");
@@ -1500,19 +1582,36 @@ fn the_edge_observes_each_fact_the_verdict_reads() {
         own,
         holders: &holders,
     };
-    let facts = observed(&records, &at, std::slice::from_ref(&work));
+    let facts = observed(&records, &at, own, std::slice::from_ref(&work));
     assert_eq!(facts.sources[0].mount, Contained::Mount(own));
     let layers = std::collections::BTreeMap::from([
-        (work.clone(), Ok((work.clone(), identity(&work)))),
+        (
+            work.clone(),
+            Ok(ObservedLayer {
+                canonical: work.clone(),
+                identity: identity(&work),
+                mount: Contained::Mount(own),
+            }),
+        ),
         (file, Err(std::io::ErrorKind::NotADirectory)),
         (absent.clone(), Err(std::io::ErrorKind::NotFound)),
     ]);
     assert_eq!(facts.layers, layers);
-    let blocks = std::collections::BTreeMap::from([
-        ("/dev/null".into(), Block::Other),
-        (absent, Block::Unobserved(std::io::ErrorKind::NotFound)),
-    ]);
-    assert_eq!(facts.blocks, blocks);
+    assert_eq!(
+        facts.blocks.get(Path::new("/dev/null")),
+        Some(&Block::Other)
+    );
+    assert_eq!(
+        facts.blocks.get(&absent),
+        Some(&Block::Unobserved(std::io::ErrorKind::NotFound))
+    );
+    assert_eq!(
+        facts.backings.get(&BackingTarget {
+            dev: (259, 999_999),
+            btrfs: false,
+        }),
+        Some(&Backing::Unobserved(std::io::ErrorKind::NotFound))
+    );
     let mask = StatxFlags::MNT_ID.bits();
     assert_eq!(
         [named(mask, 9), named(0, 9)],
@@ -1675,6 +1774,16 @@ fn each_mount_verdict_states_the_managed_writer_refusal() {
              holding it",
         ),
         (
+            Unprotected::OverlaidRunStates {
+                point: at.clone(),
+                layer: "/home/u/.local/state/brokkr/run-states/k/up".into(),
+                root: RUN_STATES.into(),
+            },
+            "the overlay at '/w/v' writes layer '/home/u/.local/state/brokkr/run-states/k/up', \
+             inside or holding '/home/u/.local/state/brokkr/run-states'; no box is built while an \
+             overlay it reaches writes inside the engine's protected per-user root",
+        ),
+        (
             Unprotected::Unfollowed(at.clone(), "/oldroot/u".into(), kind),
             "the overlay at '/w/v' names the layer '/oldroot/u', which cannot be observed: \
              permission denied",
@@ -1712,263 +1821,125 @@ fn the_box_confirms_its_observation_as_its_argv_is_final() {
     assert_eq!(refused(built), Unprotected::Changed(artifacts));
 }
 
-/// What a refused command prints first: the box's own HOME, no host's.
-#[cfg(target_os = "linux")]
-const STOOD: &str = "printf '%s\\n' \"$HOME\"";
-
-/// The refusal a tamper expects: the exit codes its command may finish
-/// with and the words the box's file system may refuse it in, one of each
-/// for every system set that words the same refusal its own way (uutils,
-/// GNU coreutils, BusyBox).
-#[cfg(target_os = "linux")]
-#[derive(Clone, Copy, Debug)]
-struct Refusal {
-    codes: &'static [i32],
-    words: &'static [&'static str],
-}
-
-#[cfg(target_os = "linux")]
-impl Refusal {
-    /// A refusal exactly one code and one wording name.
-    const fn one(code: &'static [i32; 1], words: &'static [&'static str; 1]) -> Self {
-        Self { codes: code, words }
-    }
-
-    /// Whether `ran` finished uncut with one of this refusal's codes, in one
-    /// of its words as the final reason its whole stderr ends with, never a
-    /// line's, which an operand or a later line can end (#1187).
-    fn met_by(&self, ran: &Executed) -> bool {
-        let diagnostic = ran.stderr.strip_suffix('\n').unwrap_or(&ran.stderr);
-        !ran.timed_out && self.codes.contains(&ran.exit_code) && self.gives(diagnostic)
-    }
-
-    /// Whether `diagnostic` ends in one of the words as its reason, after the
-    /// `: ` every system set puts before it, before the ` (os error N)`, N
-    /// only digits, uutils puts after it, each measured (#1187).
-    fn gives(&self, diagnostic: &str) -> bool {
-        let numbered = |code: &str| !code.is_empty() && code.bytes().all(|b| b.is_ascii_digit());
-        let reason = diagnostic
-            .rsplit_once(" (os error ")
-            .filter(|(_, code)| code.strip_suffix(')').is_some_and(numbered))
-            .map_or(diagnostic, |(reason, _)| reason);
-        self.words.iter().any(|words| {
-            reason
-                .strip_suffix(words)
-                .is_some_and(|head| head.ends_with(": "))
-        })
-    }
-}
-
-/// A write through a symlink the tamper first makes, which must stand: a
-/// link refused alone exits 3, which no refusal expects (#1187).
-#[cfg(target_os = "linux")]
-fn through_a_link(target: &str) -> String {
-    format!("ln -s {target} through || exit 3; echo forged > through")
-}
-
-/// A write, removal or permission change the read-only artifact bind
-/// refuses.
-#[cfg(target_os = "linux")]
-const READ_ONLY: Refusal = Refusal::one(&[1], &["Read-only file system"]);
-
-/// A path no bind brings into the box.
-#[cfg(target_os = "linux")]
-const ABSENT: Refusal = Refusal::one(&[1], &["No such file or directory"]);
-
-/// That `tamper`, run by `launch` after [`STOOD`] in one launch, finished
-/// in a box that stood with exactly the `refusal` it expects. A launch
-/// that errs, a stand-in bubblewrap or a box that failed to stand prints
-/// no box HOME and fails as not established (#1187). After it, a tamper
-/// cut off at its deadline, or whose exit code is none of the refusal's,
-/// or whose whole stderr's final reason is none of its words, fails as one
-/// that did not finish refused.
-#[cfg(target_os = "linux")]
-fn refused_in_a_stood_box<E: std::fmt::Display>(
-    launch: impl Fn(&str) -> Result<Executed, E>,
-    tamper: &str,
-    refusal: Refusal,
-) {
-    let ran = launch(&format!("{STOOD}; {tamper}")).unwrap_or_else(|error| {
-        panic!("the box was not established, so no refusal can be read in it: {tamper}: {error}")
-    });
-    let home = format!("{SANDBOX_HOME}\n");
-    assert!(
-        ran.stdout.starts_with(&home),
-        "the box was not established, so no refusal can be read in it: {tamper}: {}",
-        ran.render()
-    );
-    assert!(
-        refusal.met_by(&ran),
-        "the tamper did not finish refused in the box as {refusal:?}: {tamper}: {}",
-        ran.render()
-    );
-}
-
-/// A launch whose box stood, printing its HOME, then whose tamper ended so.
-#[cfg(target_os = "linux")]
-fn stood_then(
-    exit_code: i32,
-    stderr: &str,
-    timed_out: bool,
-) -> impl Fn(&str) -> Result<Executed, std::convert::Infallible> {
-    let stderr = stderr.to_string();
-    move |_| {
-        Ok(Executed {
-            stdout: format!("{SANDBOX_HOME}\n"),
-            stderr: stderr.clone(),
-            exit_code,
-            timed_out,
-        })
-    }
-}
-
-/// What a tamper refused by the read-only bind prints before it goes on.
-#[cfg(target_os = "linux")]
-const REFUSED_FIRST: &str = "/bin/sh: 1: cannot create a: Read-only file system\n";
-
-/// A tamper killed at its deadline after the box stood is no refusal,
-/// though it exits with the refusal's code in its words (#1187).
+/// #1091 ar20, H2b: for every overlay the evidence verdict judges (at or under
+/// a writable source), an observed written layer that is `run-states`, lies
+/// inside it, or holds it — by canonical path (catching a symlink spelling
+/// outside `run-states`) or by identity — refuses as `OverlaidRunStates`.
+/// Prefix-sharing siblings (`<run-states>-other`) and unrelated layers pass,
+/// unobservable layers keep refusing as `Unfollowed`, and an unobservable
+/// `run-states` in `Protected::confirm` refuses as `Unobserved`. Removal
+/// control: drop the `run_states` check from `judge_layer`, and the
+/// symlink-resolved layer inside `run-states` is admitted.
 #[cfg(target_os = "linux")]
 #[test]
-#[should_panic(expected = "the tamper did not finish refused in the box")]
-fn a_tamper_cut_off_at_its_deadline_is_no_refusal() {
-    refused_in_a_stood_box(stood_then(1, REFUSED_FIRST, true), "sleep 600", READ_ONLY);
-}
-
-/// A tamper whose command never ran, exit 127 as a missing tool gives,
-/// is no refusal, though its stderr ends in the refusal's words (#1187).
-#[cfg(target_os = "linux")]
-#[test]
-#[should_panic(expected = "the tamper did not finish refused in the box")]
-fn a_tamper_that_never_ran_is_no_refusal() {
-    refused_in_a_stood_box(stood_then(127, REFUSED_FIRST, false), "chmod a", READ_ONLY);
-}
-
-/// A tamper killed by a signal, 128 plus SIGKILL as bubblewrap reports
-/// it, with no deadline passed, is no refusal, though its stderr ends in
-/// the refusal's words (#1187).
-#[cfg(target_os = "linux")]
-#[test]
-#[should_panic(expected = "the tamper did not finish refused in the box")]
-fn a_tamper_killed_by_a_signal_is_no_refusal() {
-    refused_in_a_stood_box(stood_then(137, REFUSED_FIRST, false), "sleep 9", READ_ONLY);
-}
-
-/// A refusal's words and OS error a later line follows are no refusal (#1187).
-#[cfg(target_os = "linux")]
-#[test]
-#[should_panic(expected = "the tamper did not finish refused in the box")]
-fn a_refusal_a_later_line_follows_is_not_its_refusal() {
-    let later = "t: a: Read-only file system (os error 30)\nt: later failure (unrelated)\n";
-    refused_in_a_stood_box(stood_then(1, later, false), "echo forged > a", READ_ONLY);
-}
-
-/// A tamper that exits with the expected code in words other than its
-/// refusal's was refused by something else, and fails naming the refusal
-/// it expected (#1187).
-#[cfg(target_os = "linux")]
-#[test]
-#[should_panic(
-    expected = "the tamper did not finish refused in the box as Refusal { codes: [1], \
-                           words: [\"Read-only file system\"] }"
-)]
-fn a_tamper_refused_in_other_words_is_not_its_refusal() {
-    let other = "/bin/bash: line 1: a: Permission denied\n";
-    refused_in_a_stood_box(stood_then(1, other, false), "echo forged > a", READ_ONLY);
-}
-
-/// A tamper refused in another reason, its words only in its operand, in
-/// a path and ending a line through a newline, is not its refusal (#1187).
-#[cfg(target_os = "linux")]
-#[test]
-#[should_panic(expected = "the tamper did not finish refused in the box")]
-fn a_tamper_whose_operand_holds_the_words_is_not_its_refusal() {
-    let operand = "/x/No such file or directory/a: No such file or directory\nb";
-    let other = format!("/bin/bash: line 1: {operand}: Not a directory\n");
-    let tamper = format!("echo forged > '{operand}'");
-    refused_in_a_stood_box(stood_then(1, &other, false), &tamper, ABSENT);
-}
-
-/// A write through a link whose `ln` alone was refused, in the read-only
-/// words and code, is no refusal: the write was never tried (#1187).
-#[cfg(target_os = "linux")]
-#[test]
-#[should_panic(expected = "the tamper did not finish refused in the box")]
-fn a_write_through_a_link_never_made_is_no_refusal() {
-    let dir = tempfile::tempdir().unwrap();
-    let refused_link = "ln() { echo \"ln: failed to create symbolic link 'through': \
-                        Read-only file system\" >&2; return 1; }";
-    let launch = |command: &str| {
-        let ran = std::process::Command::new("/bin/sh")
-            .current_dir(dir.path())
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin")
-            .env("HOME", SANDBOX_HOME)
-            .arg("-c")
-            .arg(format!("{refused_link}; {command}"))
-            .output()?;
-        Ok::<_, std::io::Error>(Executed {
-            stdout: String::from_utf8_lossy(&ran.stdout).into_owned(),
-            stderr: String::from_utf8_lossy(&ran.stderr).into_owned(),
-            exit_code: ran.status.code().unwrap_or(-1),
-            timed_out: false,
+fn a_judged_overlay_whose_observed_layer_reaches_run_states_refuses() {
+    let own = line(21, "8:1", "/", "/");
+    let up = format!("{RUN_STATES}/k/scratch/up");
+    let work = format!("{RUN_STATES}/k/scratch/work");
+    let refused = |point: &str, layer: &str| {
+        Err(Unprotected::OverlaidRunStates {
+            point: point.into(),
+            layer: layer.into(),
+            root: RUN_STATES.into(),
         })
     };
-    refused_in_a_stood_box(launch, &through_a_link("a"), READ_ONLY);
-}
 
-/// A launch that errs before any box is built, here a bubblewrap that
-/// cannot be spawned, fails as not established (#1187).
-#[cfg(target_os = "linux")]
-#[test]
-#[should_panic(expected = "the box was not established")]
-fn a_launch_that_errs_before_the_box_fails_as_not_established() {
-    refused_through("/nonexistent/bwrap");
-}
+    // Direct spelling beneath `/w` and at `/w` itself.
+    let probe = writes(&up, &work);
+    assert_eq!(
+        verdict(&own, &[overlay("/w/sub", &probe)], ROOT, &SOURCES),
+        refused("/w/sub", &up)
+    );
+    assert_eq!(
+        verdict(&own, &[overlay("/w", &probe)], ROOT, &SOURCES),
+        refused("/w", &up)
+    );
+    // Run-states itself and its holders (parent, HOME); `/` holds both roots and also refuses.
+    for holder in [RUN_STATES, "/home/u/.local/state/brokkr", "/home/u"] {
+        assert_eq!(
+            verdict(
+                &own,
+                &[overlay("/w/sub", &writes(holder, "/wk"))],
+                ROOT,
+                &SOURCES
+            ),
+            refused("/w/sub", holder),
+            "{holder}"
+        );
+    }
+    assert_eq!(
+        verdict(
+            &own,
+            &[overlay("/w/sub", &writes("/", "/wk"))],
+            ROOT,
+            &SOURCES
+        ),
+        Err(Unprotected::Overlaid("/w/sub".into()))
+    );
 
-/// A box no bubblewrap built, the stand-in `/bin/true` a concurrent test
-/// once put first on the shared `PATH`, fails as not established, not as a
-/// command that succeeded (#1187).
-#[cfg(target_os = "linux")]
-#[test]
-#[should_panic(expected = "the box was not established")]
-fn a_box_that_never_stood_fails_as_not_established() {
-    refused_through("/bin/true");
-}
+    // Observed canonical path inside run-states (symlink) or holder identity match.
+    let holder_id = known(Path::new("/home/u/.local/state/brokkr"));
+    for (spelled, canonical, id, expected) in [
+        (
+            "/srv/link/up",
+            up.as_str(),
+            known(Path::new(&up)),
+            up.as_str(),
+        ),
+        ("/mnt/alias", "/mnt/alias", holder_id, "/mnt/alias"),
+    ] {
+        let layers = [(spelled, Ok(seen_layer(canonical, id, Contained::Mount(21))))];
+        let observe = Observe {
+            layers: &layers,
+            ..Observe::default()
+        };
+        let lines = [own.clone(), overlay("/w/sub", &writes(spelled, "/wk"))];
+        assert_eq!(
+            judge(&lines, ROOT, &SOURCES, &observe),
+            refused("/w/sub", expected),
+            "{spelled}"
+        );
+    }
 
-/// A bubblewrap that exits non-zero without building the box, as one
-/// refused a namespace under load does, is no refusal (#1187).
-#[cfg(target_os = "linux")]
-#[test]
-#[should_panic(expected = "the box was not established")]
-fn a_box_that_failed_to_stand_is_no_refusal() {
-    refused_through("/bin/false");
-}
+    // Sibling prefix `<run-states>-other` and unrelated layers pass.
+    let sibling = writes(
+        &format!("{RUN_STATES}-other/up"),
+        &format!("{RUN_STATES}-other/work"),
+    );
+    assert_eq!(
+        verdict(&own, &[overlay("/w/sub", &sibling)], ROOT, &SOURCES),
+        Ok(())
+    );
+    assert_eq!(
+        verdict(
+            &own,
+            &[overlay("/w/sub", &writes("/u", "/wk"))],
+            ROOT,
+            &SOURCES
+        ),
+        Ok(())
+    );
 
-/// A refusal read through the stand-in bubblewrap `bwrap`, which builds no
-/// box.
-#[cfg(target_os = "linux")]
-fn refused_through(bwrap: &str) {
+    // Unobservable run-states (dangling symlink at `.local`) refuses in `Protected::confirm`.
     let (_dir, root, work) = fixture();
-    let spec = HandsSpec::default();
-    let (artifacts, reach) = (
-        artifact_root(&root),
-        sealed(&spec, &work, &root.join("home")),
+    let artifacts = library(&work);
+    let bad_home = made(&root, "bad-home");
+    std::os::unix::fs::symlink(bad_home.join("missing"), bad_home.join(".local")).unwrap();
+    let protected = Protected::observe(&artifacts, &work).unwrap();
+    assert_eq!(
+        protected.confirm(&bad_home),
+        Err(Unprotected::Unobserved(
+            bad_home.join(".local"),
+            std::io::ErrorKind::NotFound,
+        ))
     );
-    let (scratch, session) = (root.join("scratch"), root.join("session"));
-    let launch = |command: &str| {
-        execute_in(
-            Path::new(bwrap),
-            &spec,
-            &work,
-            &artifacts,
-            &reach,
-            &scratch,
-            &session,
-            &[],
-            command,
-            Duration::from_secs(30),
-        )
-    };
-    refused_in_a_stood_box(launch, "false", READ_ONLY);
 }
+
+#[cfg(target_os = "linux")]
+mod backing;
+#[cfg(target_os = "linux")]
+mod layers;
+#[cfg(target_os = "linux")]
+mod stood;
+#[cfg(target_os = "linux")]
+use stood::{refused_in_a_stood_box, through_a_link, Refusal, ABSENT, READ_ONLY};

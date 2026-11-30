@@ -8,7 +8,7 @@ use time::OffsetDateTime;
 use crate::queue::judged::tests::support::{
     append_cooling_with_retry, assert_all_readers_refuse, at_2099 as at, default_probe_hold,
     default_retry_append, open_store, plant_answer, plant_answered_probe, plant_cooldown_raw,
-    plant_start_ts, with_pragmas,
+    plant_start, with_pragmas,
 };
 use crate::queue::refusal::QueueRefusal;
 use crate::{CooldownAggregate, ProbeHold, ProbeStart, Store, StoreError};
@@ -74,7 +74,15 @@ fn a_probe_answer_clears_only_rows_recorded_before_it() {
     assert_eq!(store.cooldowns_in_force(at(600)).unwrap(), vec![]);
     assert_eq!(store.cooldown("claude", "first", at(600)).unwrap(), None);
 
-    plant_start_ts(&store.conn, "p-bad", "eff", 3, &99_i64, &i64::MAX);
+    plant_start(
+        &store.conn,
+        "'p-bad'",
+        "'run-a'",
+        "eff",
+        3,
+        &99_i64,
+        &i64::MAX,
+    );
     let err1 = store.cooldowns_in_force(at(600)).unwrap_err();
     let err2 = store.cooldown("claude", "first", at(600)).unwrap_err();
     assert!(matches!(
@@ -236,9 +244,10 @@ fn a_cleared_row_no_longer_holds_a_probe_hold_or_a_retry_start() {
 
 fn plant_corrupt_start(store: &Store, probe_name: &str, snapshot: &dyn rusqlite::ToSql) -> i64 {
     with_pragmas(&store.conn, false, true, |conn| {
-        plant_start_ts(
+        plant_start(
             conn,
-            probe_name,
+            &format!("'{probe_name}'"),
+            "'run-a'",
             "eff",
             1,
             snapshot,

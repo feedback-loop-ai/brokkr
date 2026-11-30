@@ -11,6 +11,8 @@
 //! shown to do what operator ruling 3 of 2026-10-23 records. A box that
 //! hides it makes no nested user namespace (U8j).
 
+use std::time::Instant;
+
 use super::super::evidence::CONFIRMING;
 use super::super::sealed::{Drifted, Unhidden, OPENED, TABLE};
 use super::held::{decoyed, restored};
@@ -60,7 +62,7 @@ impl Stored {
             .iter()
             .map(|(path, mode)| json!({"path": path, "mode": mode}))
             .collect::<Vec<_>>()}));
-        let session = Session::create_under(dir.path(), "test").unwrap();
+        let session = Session::placed_under(dir.path(), &work, "test");
         let artifacts = artifact_root(&root.join("run"));
         let mut stored = Stored {
             dir,
@@ -90,7 +92,7 @@ impl Stored {
     /// The next workspace call, as `hands serve` runs it, running
     /// `command` in its box.
     fn call(&self, command: &str) -> Result<Executed, String> {
-        let at = self.session.path();
+        let at = &self.session;
         let long = Duration::from_secs(30);
         let (spec, work, reach) = (&self.spec, &self.work, &self.reach);
         execute(spec, work, &self.artifacts, reach, at, command, long)
@@ -517,16 +519,20 @@ fn every_mount_the_box_makes_is_the_store_s_description_in_order() {
     std::fs::create_dir(&bundle).unwrap();
     let (scratch, session) = (dir.join("scratch"), dir.join("session"));
     let (spec, work, reach) = (&stored.spec, &stored.work, &stored.reach);
+    let (at, held) = (Anchor::open(&dir).unwrap(), Anchor::open(&session).unwrap());
+    let called = at.below(Path::new("scratch")).unwrap();
     let workspace = Workspace {
+        masks: super::super::sealed::Masks::Named,
         spec,
         workdir: work,
         artifacts: &stored.artifacts,
         sealed: reach,
-        scratch: &scratch,
-        writes: OverlayWrites::Session(&session),
+        scratch: &called,
+        writes: OverlayWrites::Session(&held),
         identity: &[],
         bundle_root: Some(&bundle),
     };
+    allow_boxed_without_sysfs();
     let argv = workspace.boxed(&one("true")).map(described).unwrap();
     let common = main.join(".git");
     let planned = planned(&stored, (&scratch, &session), (&bundle, &common));
@@ -534,7 +540,8 @@ fn every_mount_the_box_makes_is_the_store_s_description_in_order() {
     assert_eq!(emitted(&argv), steps, "{argv:?}");
     let protected = Protected::observe(&stored.artifacts, work).unwrap();
     let artifacts = (protected.held(), protected.ancestors());
-    let hidden = Hidden::observe(spec, reach, (work, Some(&bundle)), artifacts).unwrap();
+    let homed = (reach, reach.home().unwrap());
+    let hidden = Hidden::observe(spec, homed, (work, Some(&bundle)), artifacts).unwrap();
     let canonical = |at: &Path| std::fs::canonicalize(at).unwrap_or(at.to_path_buf());
     let described: Vec<(Held, PathBuf, String)> = (hidden.mounts().iter())
         .map(|mount| (mount.held, mount.host.clone(), namespace_path(&mount.shown)))
@@ -584,11 +591,12 @@ fn planned(
     }
     for file in ["passwd", "group", "hosts", "nsswitch.conf"] {
         let (source, shown) = (at(&scratch.join("etc").join(file)), format!("/etc/{file}"));
-        planned.push((step(&["--ro-bind", &source, &shown]), None));
+        // Mounted from the handle it was written through (#1091 ar7).
+        planned.push((step(&["--ro-bind-fd", &source, &shown]), None));
     }
     let (home, tmp) = (at(&scratch.join("home")), at(&scratch.join("tmp")));
-    planned.push((step(&["--bind", &home, "/runtime/home"]), None));
-    planned.push((step(&["--bind", &tmp, "/tmp"]), None));
+    planned.push((step(&["--bind-fd", &home, "/runtime/home"]), None));
+    planned.push((step(&["--bind-fd", &tmp, "/tmp"]), None));
     let both = |flag: &str, path: &Path| step(&[flag, &at(path), &at(path)]);
     planned.push((both("--bind-fd", work), Some(Held::Writable)));
     let bundled = step(&["--ro-bind", &at(bundle), "/runtime/bundle"]);
@@ -974,6 +982,9 @@ fn a_store_whose_folder_pins_would_uncover_the_git_directory_refuses() {
     std::fs::remove_dir(&linked.work).unwrap();
     let common = linked.root.join("repo/.git");
     linked_worktree(&linked.root.join("repo"), &linked.work);
+    // A workdir made again is another directory: its session is placed for
+    // it anew, as a session is bound to the workdir it proved (#1091 ar4).
+    linked.session = Session::placed_under(linked.dir.path(), &linked.work, "test");
     planted(&common.join("hooks/secrets.env"), FAKE);
     linked.reseal(common.join("hooks/secrets.env"));
     linked.refused(&Unhidden::Gitted(linked.store.clone()));

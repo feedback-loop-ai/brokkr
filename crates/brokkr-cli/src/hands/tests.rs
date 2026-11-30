@@ -1,11 +1,40 @@
 use super::*;
 
 /// The reach a default box in `work` is sealed as `--reach` carries it,
-/// its HOME beside the worktree (U8a2c).
+/// its HOME beside the worktree (U8a2c), made 0700 and canonical: the
+/// test's own, which the run state's root stands under (#1091 ar14, W2).
 fn reach(work: &std::path::Path) -> String {
-    let (spec, home) = (hands::HandsSpec::default(), work.join("home"));
+    use std::os::unix::fs::PermissionsExt;
+    let home = work.parent().unwrap().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let (spec, home) = (hands::HandsSpec::default(), home.canonicalize().unwrap());
     let sealed = hands::seal(&spec, &home, work, &hands::git_facts(work), None);
-    serde_json::to_string(&sealed).unwrap()
+    let key = hands::StateKey::of(&work.parent().unwrap().join("state"));
+    serde_json::to_string(&sealed.for_run_state(key)).unwrap()
+}
+
+/// A test's seat scratch root made by the production private-directory
+/// walk under its own HOME. CLI doctor and sweep use the same fixture.
+pub(crate) fn keyed_scratch(dir: &Path) -> PathBuf {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let home = dir.join("home");
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&home)
+        .unwrap();
+    let keyed = Keyed::of(&home, &dir.join(".forge"));
+    let anchor = keyed.anchor().unwrap();
+    let scratch = Path::new(hands::SEAT_SCRATCH);
+    hands::private_dir(&anchor, scratch, hands::Existing::Keep).unwrap();
+    anchor.path().join(scratch)
+}
+
+/// The session seam of a verb refused before any session is made.
+fn unreached(_: &str, _: &Placement) -> Result<Session, SessionError> {
+    panic!("no session is made")
 }
 
 /// U8a2c: a reach that does not read refuses both verbs with MB3's
@@ -13,7 +42,6 @@ fn reach(work: &std::path::Path) -> String {
 #[test]
 fn a_reach_that_does_not_read_refuses_both_verbs_before_any_box() {
     let tmp = tempfile::tempdir().unwrap();
-    let unreached = |_: &str| -> Result<Session, SessionError> { panic!("no session is made") };
     let (workdir, artifacts) = (tmp.path().to_path_buf(), tmp.path().join("artifacts"));
     let serve = HandsCommand::Serve {
         workdir: workdir.clone(),
@@ -49,8 +77,8 @@ fn a_reach_that_does_not_read_refuses_both_verbs_before_any_box() {
 #[test]
 fn a_reach_sealed_without_the_store_refuses_both_verbs_before_any_box() {
     let tmp = tempfile::tempdir().unwrap();
-    let unreached = |_: &str| -> Result<Session, SessionError> { panic!("no session is made") };
-    let (workdir, artifacts) = (tmp.path().to_path_buf(), tmp.path().join("artifacts"));
+    let (workdir, artifacts) = (tmp.path().join("work"), tmp.path().join("artifacts"));
+    std::fs::create_dir(&workdir).unwrap();
     let mut sealed: serde_json::Value = serde_json::from_str(&reach(&workdir)).unwrap();
     assert_eq!(sealed["store"], serde_json::Value::Null);
     sealed.as_object_mut().unwrap().remove("store");
@@ -78,6 +106,43 @@ fn a_reach_sealed_without_the_store_refuses_both_verbs_before_any_box() {
     );
     assert_eq!(run_with(serve, unreached).unwrap_err().to_string(), refused);
     assert_eq!(run_with(exec, unreached).unwrap_err().to_string(), refused);
+}
+
+#[test]
+fn both_hands_verbs_preserve_typed_missing_home_and_key() {
+    use hands::Rootless;
+    let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().join("work");
+    let artifacts = dir.path().join("elsewhere/artifacts");
+    std::fs::create_dir(&workdir).unwrap();
+    let reach = reach(&workdir);
+    for (field, expected) in [
+        ("home", Rootless::Homeless),
+        ("run_state", Rootless::Keyless),
+    ] {
+        let mut sealed: serde_json::Value = serde_json::from_str(&reach).unwrap();
+        sealed.as_object_mut().unwrap().remove(field).unwrap();
+        let serve = HandsCommand::Serve {
+            workdir: workdir.clone(),
+            artifacts: artifacts.clone(),
+            reach: Some(sealed.to_string()),
+            reach_base64url: None,
+            spec: Some("\"workspace\"".to_string()),
+            spec_base64url: None,
+        };
+        let exec = HandsCommand::Exec {
+            workdir: workdir.clone(),
+            artifacts: artifacts.clone(),
+            reach: sealed.to_string(),
+            bundle_root: None,
+            spec: "\"workspace\"".to_string(),
+            command: vec!["true".to_string()],
+        };
+        for command in [serve, exec] {
+            let refused = run_with(command, unreached).unwrap_err();
+            assert_eq!(refused.downcast_ref::<Rootless>(), Some(&expected));
+        }
+    }
 }
 
 /// Decision 0043 through the in-process verb: a boxed command runs whole
@@ -160,17 +225,19 @@ fn a_session_that_cannot_lock_prints_the_lock_and_the_errno() {
     let tmp = tempfile::tempdir().unwrap();
     let nolck = || std::io::Error::from_raw_os_error(rustix::io::Errno::NOLCK.raw_os_error());
     let tree = tmp.path().join("brokkr-hands-serve-tree");
-    let refused = |label: &str| {
+    let refused = |label: &str, _: &Placement| {
         assert_eq!(label, "serve");
         Err(SessionError::Lock {
             path: tree.join(".owner.lock"),
             cause: nolck(),
         })
     };
+    let work = tmp.path().join("work");
+    std::fs::create_dir(&work).unwrap();
     let serve = HandsCommand::Serve {
-        workdir: tmp.path().to_path_buf(),
+        workdir: work.clone(),
         artifacts: tmp.path().join("artifacts"),
-        reach: Some(reach(tmp.path())),
+        reach: Some(reach(&work)),
         reach_base64url: None,
         spec: Some("\"workspace\"".to_string()),
         spec_base64url: None,
@@ -900,7 +967,8 @@ fn non_missing_reach_clap_errors_on_hands_serve_keep_clap_usage() {
 #[test]
 fn plain_json_refusals_match_main_byte_for_byte_on_both_verbs() {
     let tmp = tempfile::tempdir().unwrap();
-    let unreached = |_: &str| -> Result<Session, SessionError> { panic!("no session is made") };
+    let unreached =
+        |_: &str, _: &Placement| -> Result<Session, SessionError> { panic!("no session is made") };
     let (workdir, artifacts) = (tmp.path().to_path_buf(), tmp.path().join("artifacts"));
     let valid_reach = reach(&workdir);
 
@@ -1750,4 +1818,53 @@ fn encoded_serve_keeps_help_non_utf8_and_hyphen_h_values_working() {
             cause: Base64UrlError::NotUtf8,
         }
     ));
+}
+
+/// #1091 M2: `placement` passes its `git_ignored` callback to `Placement::of`
+/// when the keyed root stands inside the Git worktree, handling both an
+/// ignored root (`Ok`) and a Git refusal (`SkipError::Git` mapped to its
+/// detail).
+#[test]
+fn placement_inside_worktree_asks_git_ignored_and_surfaces_git_error() {
+    use std::process::Command;
+
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path().canonicalize().unwrap().join("repo");
+    std::fs::create_dir(&repo).unwrap();
+    let status = Command::new("git")
+        .args(["init", "-q"])
+        .current_dir(&repo)
+        .status()
+        .unwrap();
+    assert!(status.success());
+
+    let home = repo.join("home");
+    std::fs::create_dir(&home).unwrap();
+    let state = dir.path().canonicalize().unwrap().join("state");
+    std::fs::create_dir(&state).unwrap();
+    let keyed = Keyed::of(&home, &state);
+
+    // Unignored by Git: placement refuses through `git_ignored_detail`.
+    let refused = placement(&repo, &keyed).unwrap_err();
+    assert!(
+        refused.to_string().contains("beneath no path Git ignores"),
+        "expected unignored refusal, got: {refused}"
+    );
+
+    // Ignored by Git: placement succeeds through `git_ignored_detail`.
+    std::fs::write(
+        repo.join(".gitignore"),
+        "/home/
+",
+    )
+    .unwrap();
+    let placed = placement(&repo, &keyed).unwrap();
+    assert!(placed.proves(&repo).is_ok());
+
+    // A broken `.git` pointer fails `git_ignored_detail` with Git's detail string.
+    let broken = dir.path().join("broken-repo");
+    std::fs::create_dir(&broken).unwrap();
+    std::fs::write(broken.join(".git"), "gitdir: /nonexistent-gitdir\n").unwrap();
+    let detail = git_ignored_detail(&broken, "x").unwrap_err();
+    assert!(!detail.is_empty(), "expected non-empty git failure detail");
 }

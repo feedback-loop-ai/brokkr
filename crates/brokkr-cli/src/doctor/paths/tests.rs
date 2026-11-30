@@ -17,6 +17,8 @@ fn tempdir() -> tempfile::TempDir {
     tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
 }
 
+pub(super) use crate::hands::tests::keyed_scratch as laid;
+
 /// A journal of `runs`, each created and started, written and closed.
 fn journal(dir: &Path, runs: &[&str]) -> PathBuf {
     let db = dir.join("forge.db");
@@ -328,7 +330,7 @@ fn a_tree_no_row_names_is_warned_after_the_database_line_and_kept() {
     let db = journal(dir.path(), &[]);
     requested(&db, "seated");
     succeeded(&db, "seated", "fx", "11111111-1111-4111-8111-111111111111");
-    let root = dir.path().join("scratch");
+    let root = laid(dir.path());
     let named = root.join("11111111-1111-4111-8111-111111111111");
     let orphan = root.join("orphan");
     std::fs::create_dir_all(&named).unwrap();
@@ -380,7 +382,7 @@ fn a_kept_attempt_tree_is_warned_with_its_reason_after_the_database_line() {
     requested(&db, "kept");
     let attempt = "22222222-2222-4222-8222-222222222222";
     indeterminate(&db, "kept", "fx", attempt);
-    let root = dir.path().join("scratch");
+    let root = laid(dir.path());
     let tree = root.join(attempt);
     std::fs::create_dir_all(&tree).unwrap();
     std::fs::write(tree.join("data"), b"x").unwrap();

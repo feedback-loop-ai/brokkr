@@ -137,9 +137,13 @@ pub(super) fn made(homes: Homes<'_>, written: Written<'_>) -> Result<Home, Launc
         .ok()
         .ok_or(LaunchError::SignedOut)?;
     let parent = owned_parent(homes.temp)?;
+    // Resolve OS or operator symlinks above the verified parent (such as
+    // macOS `/var` -> `/private/var`) so the descriptor reaper's unlinked walk
+    // reaches it while still judging every component from `/` (#1200, #1091).
+    let resolved = std::fs::canonicalize(&parent).map_err(LaunchError::Unhomed)?;
     // Only removed where its owner is dead and holds no lock; what this
     // reaping kept or removed is no fact of this launch's.
-    crate::hands::reap_dead_sessions_under(&parent);
+    crate::hands::reap_dead_sessions_under(&resolved);
     let session = Session::create_under(&parent, LABEL).map_err(unsessioned)?;
     #[cfg(test)]
     MADE.with(|made| made.borrow_mut().push(session.path().to_path_buf()));

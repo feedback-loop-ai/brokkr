@@ -32,9 +32,9 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OpenFlags};
 
-use crate::schema::{schema_supported, RECORDED_SCHEMA};
+use crate::schema::{recorded_schema, schema_supported};
 use crate::{damage, literal, patiently, Damage, Store, StoreError, READER_CACHE_KIB};
 
 impl Store {
@@ -69,9 +69,7 @@ impl Store {
         conn.busy_timeout(patience)?;
         conn.pragma_update(None, "cache_size", -READER_CACHE_KIB)?;
         let found: Option<String> = patiently("open_read_only", patience, path, || {
-            Ok(conn
-                .query_row(RECORDED_SCHEMA, [], |row| row.get(0))
-                .optional()?)
+            Ok(recorded_schema(&conn)?)
         })?;
         let found = found.ok_or_else(|| StoreError::Damaged {
             journal: path.into(),
