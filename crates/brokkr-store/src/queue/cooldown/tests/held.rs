@@ -1398,3 +1398,224 @@ fn every_remaining_probe_pair_field_mismatch_refuses_by_name() {
     );
     assert_eq!(answer_count(&store.conn), 0);
 }
+
+fn grant_run_a(store: &mut Store, command_id: &str, token: &str) -> crate::LiftGrant {
+    store
+        .grant_lifts(
+            &[crate::NewLiftGrant {
+                command_id,
+                run_id: "run-a",
+                effect_id: "effect",
+                site: "",
+                rounds: 1,
+                probe: token,
+                provider: "claude",
+                route: "first",
+                until_at: at(60),
+                operator: "op",
+                reason: "probe now",
+            }],
+            at(1),
+        )
+        .unwrap();
+    store
+        .unconsumed_lifts("run-a", "effect")
+        .unwrap()
+        .into_iter()
+        .find(|grant| grant.probe == token)
+        .expect("planted grant")
+}
+
+fn lifted_hold<'a>(grant: &'a crate::LiftGrant, deadline: OffsetDateTime) -> crate::ProbeHold<'a> {
+    crate::ProbeHold {
+        attempt_id: &grant.probe,
+        ..probe_hold("run-a", deadline)
+    }
+}
+
+fn plant_two_unexpired_rows(store: &mut Store) -> (i64, crate::LiftGrant) {
+    planted(store, "run-b");
+    request(store, "run-b");
+    append(store, "run-b", &[row("", "claude", "first", at(90))]).unwrap();
+    append(store, "run-a", &[row("", "claude", "first", at(60))]).unwrap();
+    let max_seq: i64 = store
+        .conn
+        .query_row("SELECT MAX(seq) FROM provider_cooldowns", [], |r| r.get(0))
+        .unwrap();
+    let grant = grant_run_a(store, "cmd-1", "lift-tok-1");
+    (max_seq, grant)
+}
+
+/// Decision 0106 ruling 3 (slice 0106c3a): a lifted probe hold is admitted
+/// over the run's own unexpired row and another run's earlier one; its start
+/// records `cleared_through_seq` at or above both and names the consumed grant.
+#[test]
+fn a_lifted_hold_is_admitted_over_every_row_at_or_below_its_snapshot() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = journal(dir.path());
+    let (max_seq, grant) = plant_two_unexpired_rows(&mut store);
+
+    let held = store
+        .hold_lifted_probe(&lifted_hold(&grant, at(30)), &grant, at(5))
+        .unwrap();
+    assert_eq!(unended_holds(&store.conn), ["run-a"]);
+    let (probe, lift, snapshot): (String, Option<i64>, i64) = store
+        .conn
+        .query_row(
+            "SELECT probe, lift, cleared_through_seq FROM provider_lift_probes WHERE seq = ?1",
+            [held.start().0],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        )
+        .unwrap();
+    assert_eq!(probe, grant.probe);
+    assert_eq!(lift, Some(grant.id.0));
+    assert!(
+        snapshot >= max_seq,
+        "snapshot {snapshot} < max_seq {max_seq}"
+    );
+    assert!(store
+        .unconsumed_lifts("run-a", "effect")
+        .unwrap()
+        .is_empty());
+}
+
+/// Decision 0106 ruling 3 (slice 0106c3a): a standing probe hold still refuses
+/// a lifted hold with `ProbeHoldContended`, writing no hold or start and
+/// leaving the grant unconsumed.
+#[test]
+fn a_lifted_hold_refuses_while_another_probe_hold_stands() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = journal(dir.path());
+    planted(&store, "run-b");
+    request(&mut store, "run-b");
+    let _peer = store
+        .hold_probe(
+            &crate::ProbeHold {
+                attempt_id: "peer-1",
+                ..probe_hold("run-b", at(30))
+            },
+            at(0),
+        )
+        .unwrap();
+    let grant = grant_run_a(&mut store, "cmd-1", "lift-tok-1");
+
+    let err = store
+        .hold_lifted_probe(&lifted_hold(&grant, at(30)), &grant, at(5))
+        .unwrap_err();
+    assert!(
+        matches!(err, StoreError::Queue(QueueRefusal::ProbeHoldContended(_))),
+        "expected ProbeHoldContended, got {err:?}"
+    );
+    assert_eq!(unended_holds(&store.conn), ["run-b"]);
+    let starts: i64 = store
+        .conn
+        .query_row(
+            "SELECT COUNT(*) FROM provider_lift_probes WHERE kind = 'start'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(starts, 1, "only peer's start row exists");
+    assert_eq!(
+        store.unconsumed_lifts("run-a", "effect").unwrap(),
+        vec![grant]
+    );
+}
+
+/// Decision 0106 ruling 3 (slice 0106c3a): an unlifted `hold_probe` before
+/// `until` over an unexpired cool-down row still refuses `ProbeHoldContended`.
+#[test]
+fn an_unlifted_hold_before_its_until_still_refuses() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = journal(dir.path());
+    let (_max_seq, _grant) = plant_two_unexpired_rows(&mut store);
+
+    let err = store
+        .hold_probe(&probe_hold("run-a", at(30)), at(5))
+        .unwrap_err();
+    assert!(
+        matches!(err, StoreError::Queue(QueueRefusal::ProbeHoldContended(_))),
+        "expected ProbeHoldContended, got {err:?}"
+    );
+    assert!(unended_holds(&store.conn).is_empty());
+}
+
+/// Decision 0106 ruling 3 (slice 0106c3a): a grant is consumed by one lifted
+/// hold; a second lifted hold naming the same grant refuses
+/// `LiftAlreadyConsumed` and writes no second hold row.
+#[test]
+fn a_grant_is_consumed_by_one_lifted_hold() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = journal(dir.path());
+    let (_max_seq, grant) = plant_two_unexpired_rows(&mut store);
+
+    let first = store
+        .hold_lifted_probe(&lifted_hold(&grant, at(30)), &grant, at(5))
+        .unwrap();
+    store.end_probe_hold(Some(first.hold()), at(6)).unwrap();
+
+    let err = store
+        .hold_lifted_probe(&lifted_hold(&grant, at(30)), &grant, at(7))
+        .unwrap_err();
+    assert!(
+        matches!(
+            err,
+            StoreError::Queue(QueueRefusal::LiftAlreadyConsumed { lift }) if lift == grant.id.0
+        ),
+        "expected LiftAlreadyConsumed, got {err:?}"
+    );
+    let holds: i64 = store
+        .conn
+        .query_row("SELECT COUNT(*) FROM probe_holds", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(holds, 1, "no second hold row written");
+}
+
+/// Decision 0106 ruling 3 (slice 0106c3a): `answer_probe_hold` on a lifted
+/// `HeldProbe` pairs, writes one answer, ends the hold, and clears the
+/// unexpired rows at or below its start snapshot; a start whose token differs
+/// from its grant's token refuses `ProbePairMismatch::Lift`.
+#[test]
+fn a_lifted_hold_and_its_answer_pair() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = journal(dir.path());
+    let grant = grant_run_a(&mut store, "cmd-clear", "lift-tok-clear");
+    let held = store
+        .hold_lifted_probe(&lifted_hold(&grant, at(30)), &grant, at(2))
+        .unwrap();
+    store.answer_probe_hold(held, at(3)).unwrap();
+    assert!(unended_holds(&store.conn).is_empty());
+    assert_eq!(answer_count(&store.conn), 1);
+
+    // Tampered start whose `probe` matches the hold's attempt but differs from
+    // the grant's own token refuses with `ProbePairMismatch::Lift`.
+    let grant2 = grant_run_a(&mut store, "cmd-tamper", "real-grant-tok");
+    let unlifted = store
+        .hold_probe(
+            &crate::ProbeHold {
+                attempt_id: "forged-tok",
+                ..probe_hold("run-a", at(60))
+            },
+            at(10),
+        )
+        .unwrap();
+    let forged_start: i64 = store
+        .conn
+        .query_row(
+            "INSERT INTO provider_lift_probes
+                (kind, probe, lift, run_id, effect_id, site, rounds, provider, route,
+                 cleared_through_seq, started_at)
+             VALUES ('start', 'forged-tok', ?1, 'run-a', 'effect', '', 2, 'claude', 'first', 0, ?2)
+             RETURNING seq",
+            rusqlite::params![grant2.id.0, at(11).unix_timestamp()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_unpaired(
+        &mut store,
+        crate::HeldProbe::for_test(unlifted.hold(), crate::ProbeStartId(forged_start)),
+        at(12),
+        crate::ProbePairMismatch::Lift,
+    );
+    assert_eq!(answer_count(&store.conn), 1);
+}

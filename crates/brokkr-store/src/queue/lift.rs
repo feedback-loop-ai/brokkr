@@ -520,6 +520,36 @@ impl Store {
             })
         })
     }
+
+    /// The highest `seq` of `provider_lifts`, `0` where none stands or the
+    /// queue holds no version 8 lift table: an unjudged watermark sampled
+    /// beside [`Store::high_water`] so a waiting engine runs the judged
+    /// [`Store::unconsumed_lifts`] read only when a grant or event may have
+    /// landed (decision 0106 ruling 3, slice 0106c3a). The sample decides only
+    /// whether to read and relies on no row.
+    pub fn lift_high_water(&self) -> Result<i64, StoreError> {
+        patiently(
+            "lift_high_water",
+            self.patience,
+            &self.path,
+            || match queue_stored(&self.conn)? {
+                Some(Stored::V8) => {
+                    let query = "SELECT COALESCE(MAX(seq), 0) FROM provider_lifts";
+                    Ok(self.conn.query_row(query, [], |row| row.get(0))?)
+                }
+                Some(
+                    Stored::V1
+                    | Stored::V2
+                    | Stored::V3
+                    | Stored::V4
+                    | Stored::V5
+                    | Stored::V6
+                    | Stored::V7,
+                )
+                | None => Ok(0),
+            },
+        )
+    }
 }
 
 #[cfg(test)]

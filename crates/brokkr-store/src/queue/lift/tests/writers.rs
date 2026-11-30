@@ -1087,3 +1087,52 @@ fn non_integer_probe_instants_refuse_by_name() {
         |r| matches!(r, QueueRefusal::TableConstraint(v) if v.table == "provider_lift_probes" && v.seq == Some(bad_answer)),
     );
 }
+
+/// `Store::lift_high_water` returns 0 when no lift exists or on queues older
+/// than version 8, rises to the newest grant's `seq` on version 8, and returns
+/// an error if `provider_lifts` is missing on a version 8 queue.
+#[test]
+fn lift_high_water_tracks_v8_grants_and_reads_zero_on_older_queues() {
+    let (_dir, _path, mut store) = open_store(&["run-a"]);
+    assert_eq!(store.lift_high_water().unwrap(), 0);
+    let ids = store
+        .grant_lifts(
+            &[NewLiftGrant {
+                command_id: "cmd-hw",
+                run_id: "run-a",
+                effect_id: "eff-1",
+                site: "",
+                rounds: 1,
+                probe: "tok-hw",
+                provider: "claude",
+                route: "first",
+                until_at: at(60),
+                operator: "op",
+                reason: "watermark",
+            }],
+            at(1),
+        )
+        .unwrap();
+    assert_eq!(store.lift_high_water().unwrap(), ids[0].0);
+
+    // Older queue version reads 0 without touching provider_lifts.
+    store
+        .conn
+        .execute("UPDATE meta SET value = '7' WHERE key = 'queue_schema'", [])
+        .unwrap();
+    assert_eq!(store.lift_high_water().unwrap(), 0);
+
+    // Missing table on v8 surfaces the SQLite error.
+    store
+        .conn
+        .execute_batch(
+            "UPDATE meta SET value = '8' WHERE key = 'queue_schema';
+             DROP TABLE provider_lift_probes;
+             DROP TABLE provider_lifts;",
+        )
+        .unwrap();
+    assert!(matches!(
+        store.lift_high_water(),
+        Err(StoreError::Sqlite(_))
+    ));
+}
