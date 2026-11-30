@@ -2,9 +2,11 @@
 //! and v2 (decision 0035) through v8 (decision 0075 ruling 2), never one
 //! pretending to be another.
 //!
-//! Every schema is embedded beside this module so a packaged `brokkr`
-//! remains an offline verifier. A test pins each embedded copy to the
-//! published file in `contracts/`; they cannot drift inside this tree.
+//! Every schema is embedded, so a packaged `brokkr` remains an offline
+//! verifier. Its one home is the published file in `contracts/` (#1358):
+//! the path beside this module is a link to it, which `cargo package`
+//! follows, packing the published bytes. brokkr-cli's packaging test
+//! refuses a copy in a link's place.
 //!
 //! **A record is validated against the version its run's engine wrote**
 //! (decision 0035 ruling 7). There is no per-record version marker and
