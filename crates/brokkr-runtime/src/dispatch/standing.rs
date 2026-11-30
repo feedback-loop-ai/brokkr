@@ -19,6 +19,7 @@
 
 use std::ffi::OsString;
 use std::io;
+use std::path::Path;
 use std::process::ExitStatus;
 use std::time::{Duration, Instant};
 
@@ -96,11 +97,12 @@ pub fn stand(
     dispatcher: &Dispatcher,
     host: &Host<'_>,
     host_path: &OsString,
+    host_secrets: &Path,
     mut stand: Stand<'_>,
 ) -> Result<Stopped, Box<Ended>> {
     while !(stand.stopped)() {
         let began = (stand.now)();
-        tick(store, dispatcher, host, host_path, &mut stand)?;
+        tick(store, dispatcher, host, host_path, host_secrets, &mut stand)?;
         if !(stand.stopped)() {
             let spent = (stand.now)().saturating_duration_since(began);
             let rest = stand.every.saturating_sub(spent);
@@ -131,6 +133,7 @@ fn tick(
     dispatcher: &Dispatcher,
     host: &Host<'_>,
     host_path: &OsString,
+    host_secrets: &Path,
     stand: &mut Stand<'_>,
 ) -> Result<(), Box<Ended>> {
     let stopped = stand.stopped;
@@ -144,6 +147,7 @@ fn tick(
         dispatcher,
         host,
         host_path.clone(),
+        host_secrets,
         seams,
         stand.workspace,
     );

@@ -537,24 +537,30 @@ fn a_folder_bundle_whose_layout_cannot_be_read_refuses_a_base() {
     assert!(pinned);
 }
 
-/// The personal shelf stands beside `host.json`, in the one directory
-/// `host_file` finds it in (#697): under `$XDG_CONFIG_HOME`, else
-/// `$HOME/.config`, and refused in its words where neither is absolute.
-#[test]
-fn the_personal_shelf_stands_beside_the_host_file() {
+fn assert_beside_host_file(
+    file_name: &str,
+    lookup: fn(
+        Option<std::ffi::OsString>,
+        Option<std::ffi::OsString>,
+    ) -> Result<PathBuf, crate::admission::HostError>,
+) {
     let placed = |xdg: Option<&str>, home: Option<&str>| {
         let (xdg, home) = (xdg.map(Into::into), home.map(Into::into));
-        let shelf = super::personal_shelf(xdg.clone(), home.clone()).map_err(|e| e.to_string());
+        let found = lookup(xdg.clone(), home.clone()).map_err(|e| e.to_string());
         let host = crate::admission::host_file(xdg, home).map_err(|e| e.to_string());
-        (shelf, host.map(|file| file.with_file_name("recipes")))
+        (found, host.map(|file| file.with_file_name(file_name)))
     };
-    for (xdg, home, shelf) in [
-        (Some("/x"), Some("/h"), "/x/brokkr/recipes"),
-        (None, Some("/h"), "/h/.config/brokkr/recipes"),
-        (Some("relative"), Some("/h"), "/h/.config/brokkr/recipes"),
+    for (xdg, home, expected) in [
+        (Some("/x"), Some("/h"), format!("/x/brokkr/{file_name}")),
+        (None, Some("/h"), format!("/h/.config/brokkr/{file_name}")),
+        (
+            Some("relative"),
+            Some("/h"),
+            format!("/h/.config/brokkr/{file_name}"),
+        ),
     ] {
         let (found, beside) = placed(xdg, home);
-        assert_eq!(found, Ok(PathBuf::from(shelf)), "{xdg:?}");
+        assert_eq!(found, Ok(PathBuf::from(expected)), "{xdg:?}");
         assert_eq!(found, beside, "{xdg:?}");
     }
     let unplaced = "no host configuration can be found: neither XDG_CONFIG_HOME nor HOME \
@@ -562,6 +568,26 @@ fn the_personal_shelf_stands_beside_the_host_file() {
     let (found, beside) = placed(None, Some("relative"));
     assert_eq!(found, Err(unplaced.to_string()));
     assert_eq!(found, beside);
+    assert!(matches!(
+        lookup(None, None),
+        Err(crate::admission::HostError::Unplaced)
+    ));
+}
+
+/// The personal shelf stands beside `host.json`, in the one directory
+/// `host_file` finds it in (#697): under `$XDG_CONFIG_HOME`, else
+/// `$HOME/.config`, and refused in its words where neither is absolute.
+#[test]
+fn the_personal_shelf_stands_beside_the_host_file() {
+    assert_beside_host_file("recipes", super::personal_shelf);
+}
+
+/// The host secrets store stands beside `host.json` (#1461 ruling A):
+/// `secrets.env` under `$XDG_CONFIG_HOME/brokkr`, else `$HOME/.config/brokkr`,
+/// refused with `HostError::Unplaced` where neither names an absolute directory.
+#[test]
+fn the_host_secrets_store_stands_beside_the_host_file() {
+    assert_beside_host_file("secrets.env", super::host_secrets);
 }
 
 /// #908: a path that does not start with a name has no first name, and a
@@ -600,5 +626,603 @@ fn a_git_refusal_names_its_status_with_or_without_stderr() {
     assert_eq!(
         super::git_refusal(&spoken, "check-ignore"),
         "git check-ignore answered exit status: 128: fatal: not a git repository"
+    );
+}
+
+/// #1461 ruling B: one resolver picks one whole store in order:
+/// `--secrets-file`, else workspace store if that file exists, else host store
+/// if that file exists, else today's workspace spelling.
+#[test]
+fn resolve_secrets_store_follows_ruling_b_order() {
+    use super::{resolve_secrets_store, SecretsStore, SecretsStoreSource};
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join(".brokkr/state/secrets.env");
+    let host = dir.path().join("xdg/brokkr/secrets.env");
+    let flag = dir.path().join("explicit.env");
+
+    // Neither store exists -> default workspace spelling.
+    let resolved = resolve_secrets_store(None, workspace.clone(), Ok(host.clone())).unwrap();
+    assert_eq!(
+        resolved,
+        SecretsStore {
+            path: workspace.clone(),
+            source: SecretsStoreSource::Default,
+        }
+    );
+    assert_eq!(resolved.source.word(), "default");
+
+    // Host store exists, workspace does not -> host store.
+    std::fs::create_dir_all(host.parent().unwrap()).unwrap();
+    std::fs::write(&host, "NAME=fake-1461-value\n").unwrap();
+    let resolved = resolve_secrets_store(None, workspace.clone(), Ok(host.clone())).unwrap();
+    assert_eq!(
+        resolved,
+        SecretsStore {
+            path: host.clone(),
+            source: SecretsStoreSource::Host,
+        }
+    );
+    assert_eq!(resolved.source.word(), "host");
+
+    // Workspace store exists too -> workspace wins whole.
+    std::fs::create_dir_all(workspace.parent().unwrap()).unwrap();
+    std::fs::write(&workspace, "OTHER=fake-1461-value\n").unwrap();
+    let resolved = resolve_secrets_store(None, workspace.clone(), Ok(host.clone())).unwrap();
+    assert_eq!(
+        resolved,
+        SecretsStore {
+            path: workspace.clone(),
+            source: SecretsStoreSource::Workspace,
+        }
+    );
+    assert_eq!(resolved.source.word(), "workspace");
+
+    // --secrets-file wins over both.
+    let resolved =
+        resolve_secrets_store(Some(flag.clone()), workspace.clone(), Ok(host.clone())).unwrap();
+    assert_eq!(
+        resolved,
+        SecretsStore {
+            path: flag,
+            source: SecretsStoreSource::Flag,
+        }
+    );
+    assert_eq!(resolved.source.word(), "flag");
+}
+
+/// #1461 H1: `kept_store_place` resolves via the one `store_place` walk,
+/// agrees before and after a default run-local folder is created, and refuses
+/// a dangling store symlink naming both the link and its target.
+#[test]
+fn kept_store_place_resolves_once_and_refuses_dangling_link() {
+    use super::{kept_store_place, SecretsStore, SecretsStoreError, SecretsStoreSource};
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    std::fs::create_dir_all(real.join(".brokkr")).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+
+    let default_before = SecretsStore {
+        path: link.join(".brokkr/state/secrets.env"),
+        source: SecretsStoreSource::Default,
+    };
+    let before = kept_store_place(&default_before, &link.join(".brokkr/state")).unwrap();
+    std::fs::create_dir_all(real.join(".brokkr/state")).unwrap();
+    let default_after = SecretsStore {
+        path: real.join(".brokkr/state/secrets.env"),
+        source: SecretsStoreSource::Default,
+    };
+    let after = kept_store_place(&default_after, &real.join(".brokkr/state")).unwrap();
+    assert_eq!(before, after);
+    assert_eq!(
+        before,
+        real.canonicalize()
+            .unwrap()
+            .join(".brokkr/state/secrets.env")
+    );
+
+    let target = real.join("missing.env");
+    let dangling = real.join("dangling.env");
+    std::os::unix::fs::symlink(&target, &dangling).unwrap();
+    let err = kept_store_place(
+        &SecretsStore {
+            path: dangling.clone(),
+            source: SecretsStoreSource::Flag,
+        },
+        &real.join(".brokkr/state"),
+    )
+    .unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            SecretsStoreError::DanglingLink { link: l, target: t }
+                if *l == std::path::absolute(&dangling).unwrap() && *t == target
+        ),
+        "unexpected error: {err:?}"
+    );
+    let msg = err.to_string();
+    assert!(
+        msg.contains(&dangling.display().to_string())
+            && msg.contains(&target.display().to_string()),
+        "{msg}"
+    );
+}
+
+/// #1461 H3: candidate existence is decided fail-closed: EACCES on parent,
+/// dangling workspace symlink, and non-regular file (directory) each refuse
+/// with a typed error naming the path and cause rather than falling through to
+/// the host store; a symlink to a regular file resolves and follows to its
+/// kept canonical place.
+#[test]
+fn resolve_secrets_store_refuses_probe_errors_dangling_links_and_non_regular_files() {
+    use super::{kept_store_place, resolve_secrets_store, SecretsStoreError, SecretsStoreSource};
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let host = dir.path().join("xdg/brokkr/secrets.env");
+    std::fs::create_dir_all(host.parent().unwrap()).unwrap();
+    std::fs::write(&host, "KEY=host\n").unwrap();
+
+    // 1. Workspace store under a mode-000 parent directory refuses (EACCES)
+    // and never falls through to the host store.
+    let shut_dir = dir.path().join("shut");
+    std::fs::create_dir_all(&shut_dir).unwrap();
+    let ws_shut = shut_dir.join("secrets.env");
+    std::fs::write(&ws_shut, "KEY=ws\n").unwrap();
+    std::fs::set_permissions(&shut_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert_mode_000_refuses_process(&shut_dir, &ws_shut);
+    let eacces = resolve_secrets_store(None, ws_shut.clone(), Ok(host.clone()));
+    std::fs::set_permissions(&shut_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let eacces_err = eacces.unwrap_err();
+    assert!(
+        matches!(
+            &eacces_err,
+            SecretsStoreError::Probe { path, kind, .. }
+                if *path == ws_shut && *kind == std::io::ErrorKind::PermissionDenied
+        ),
+        "unexpected error for mode-000 parent: {eacces_err:?}"
+    );
+    assert!(
+        eacces_err
+            .to_string()
+            .contains(&ws_shut.display().to_string()),
+        "{eacces_err}"
+    );
+
+    // 2. Dangling workspace store symlink refuses naming link and target.
+    let missing_target = dir.path().join("gone.env");
+    let ws_dangling = dir.path().join("dangling.env");
+    std::os::unix::fs::symlink(&missing_target, &ws_dangling).unwrap();
+    let dangling_err =
+        resolve_secrets_store(None, ws_dangling.clone(), Ok(host.clone())).unwrap_err();
+    assert!(
+        matches!(
+            &dangling_err,
+            SecretsStoreError::DanglingLink { link, target }
+                if *link == ws_dangling && *target == missing_target
+        ),
+        "unexpected error for dangling link: {dangling_err:?}"
+    );
+
+    // 3. Directory at workspace store path refuses as NotRegularFile.
+    let ws_dir = dir.path().join("dir-store.env");
+    std::fs::create_dir_all(&ws_dir).unwrap();
+    let dir_err = resolve_secrets_store(None, ws_dir.clone(), Ok(host.clone())).unwrap_err();
+    assert!(
+        matches!(
+            &dir_err,
+            SecretsStoreError::NotRegularFile { path, file_type }
+                if *path == ws_dir && *file_type == "directory"
+        ),
+        "unexpected error for directory: {dir_err:?}"
+    );
+    assert!(
+        dir_err.to_string().contains("directory")
+            && dir_err.to_string().contains(&ws_dir.display().to_string()),
+        "{dir_err}"
+    );
+
+    // 4. Symlink to a regular file resolves as Workspace and follows to its kept place.
+    let real_ws = dir.path().join("real-ws.env");
+    std::fs::write(&real_ws, "KEY=ws\n").unwrap();
+    let ws_link = dir.path().join("ws-link.env");
+    std::os::unix::fs::symlink(&real_ws, &ws_link).unwrap();
+    let chosen = resolve_secrets_store(None, ws_link.clone(), Ok(host)).unwrap();
+    assert_eq!(chosen.source, SecretsStoreSource::Workspace);
+    assert_eq!(
+        kept_store_place(&chosen, dir.path()).unwrap(),
+        real_ws.canonicalize().unwrap()
+    );
+}
+
+/// #1461 M3: when neither `XDG_CONFIG_HOME` nor `HOME` is absolute (so
+/// `host_secrets` returns `HostError::Unplaced`), resolving with no flag and no
+/// workspace store refuses with `SecretsStoreError::HostUnplaced`, while a
+/// workspace store or flag succeeds without consulting the host.
+#[test]
+fn unplaced_host_refuses_when_consulted_and_skips_for_workspace_or_flag() {
+    use super::{host_secrets, resolve_secrets_store, SecretsStoreError, SecretsStoreSource};
+    use crate::admission::HostError;
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join(".brokkr/state/secrets.env");
+    let flag = dir.path().join("explicit.env");
+
+    // Neither XDG_CONFIG_HOME nor HOME absolute, no flag, no workspace -> refuse.
+    for (xdg, home) in [
+        (None, None),
+        (Some("relative/xdg".into()), Some("relative/home".into())),
+    ] {
+        let err =
+            resolve_secrets_store(None, workspace.clone(), host_secrets(xdg, home)).unwrap_err();
+        assert!(
+            matches!(&err, SecretsStoreError::HostUnplaced(inner) if matches!(**inner, HostError::Unplaced)),
+            "unexpected error: {err:?}"
+        );
+    }
+
+    // With --secrets-file flag -> host is never consulted -> succeeds.
+    let chosen = resolve_secrets_store(
+        Some(flag.clone()),
+        workspace.clone(),
+        host_secrets(None, None),
+    )
+    .unwrap();
+    assert_eq!(chosen.source, SecretsStoreSource::Flag);
+    assert_eq!(chosen.path, flag);
+
+    // With a workspace store present -> host is never consulted -> resolves to workspace.
+    std::fs::create_dir_all(workspace.parent().unwrap()).unwrap();
+    std::fs::write(&workspace, "KEY=ws\n").unwrap();
+    let chosen = resolve_secrets_store(None, workspace.clone(), host_secrets(None, None)).unwrap();
+    assert_eq!(chosen.source, SecretsStoreSource::Workspace);
+    assert_eq!(chosen.path, workspace);
+}
+
+/// #1461 L5: `store_in_run_local` is the one rule shared by `kept_store_place`
+/// and launch pinning: true for `Default` and for any store whose parent equals
+/// `run_local`, false for external flags and host stores.
+#[test]
+fn store_in_run_local_classifies_default_run_local_and_external_stores() {
+    use super::{store_in_run_local, SecretsStore, SecretsStoreSource};
+
+    let rl = Path::new("/tmp/repo/.brokkr/state");
+    assert!(store_in_run_local(
+        &SecretsStore {
+            path: PathBuf::from("/tmp/other/secrets.env"),
+            source: SecretsStoreSource::Default,
+        },
+        rl,
+    ));
+    assert!(store_in_run_local(
+        &SecretsStore {
+            path: rl.join("secrets.env"),
+            source: SecretsStoreSource::Flag,
+        },
+        rl,
+    ));
+    assert!(store_in_run_local(
+        &SecretsStore {
+            path: rl.join("secrets.env"),
+            source: SecretsStoreSource::Workspace,
+        },
+        rl,
+    ));
+    assert!(!store_in_run_local(
+        &SecretsStore {
+            path: PathBuf::from("/tmp/xdg/brokkr/secrets.env"),
+            source: SecretsStoreSource::Host,
+        },
+        rl,
+    ));
+    assert!(!store_in_run_local(
+        &SecretsStore {
+            path: PathBuf::from("/tmp/elsewhere/secrets.env"),
+            source: SecretsStoreSource::Flag,
+        },
+        rl,
+    ));
+}
+
+/// #1461 L6: every arm of the single store-entry classifier
+/// (`classify_store_entry` / `classify_store_entry_with`): absent, regular
+/// file, `symlink_metadata` error, symlink to file, dangling symlink,
+/// `read_link` failure after `symlink_metadata` succeeded (never collapses to
+/// `DanglingLink { target: "" }`), and symlink loop (`metadata` non-NotFound
+/// error).
+#[test]
+fn classify_store_entry_covers_every_arm_including_failed_read_link() {
+    use super::secrets::{classify_store_entry, classify_store_entry_with};
+    use super::SecretsStoreError;
+    use std::io::ErrorKind;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+
+    // 1. NotFound -> Ok(None)
+    assert!(classify_store_entry(&dir.path().join("absent.env"))
+        .unwrap()
+        .is_none());
+
+    // 2. Non-symlink regular file -> Ok(Some(meta))
+    let regular = dir.path().join("regular.env");
+    std::fs::write(&regular, "K=v\n").unwrap();
+    let meta = classify_store_entry(&regular).unwrap().expect("some meta");
+    assert!(meta.file_type().is_file());
+
+    // 3. symlink_metadata non-NotFound error (mode-000 parent) -> Probe(PermissionDenied)
+    let shut = dir.path().join("shut");
+    std::fs::create_dir(&shut).unwrap();
+    let blocked = shut.join("secrets.env");
+    std::fs::write(&blocked, "K=v\n").unwrap();
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert_mode_000_refuses_process(&shut, &blocked);
+    let probe_err = classify_store_entry(&blocked);
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert!(
+        matches!(
+            probe_err,
+            Err(SecretsStoreError::Probe { ref path, kind: ErrorKind::PermissionDenied, .. })
+                if *path == blocked
+        ),
+        "unexpected error for mode-000 parent: {probe_err:?}"
+    );
+
+    // 4. Symlink to existing file -> Ok(Some(target_meta))
+    let good_link = dir.path().join("good-link.env");
+    std::os::unix::fs::symlink(&regular, &good_link).unwrap();
+    let target_meta = classify_store_entry(&good_link)
+        .unwrap()
+        .expect("target meta");
+    assert!(target_meta.file_type().is_file());
+
+    // 5. Dangling symlink with successful read_link -> DanglingLink { link, target }
+    let missing_target = dir.path().join("gone.env");
+    let dangling = dir.path().join("dangling.env");
+    std::os::unix::fs::symlink(&missing_target, &dangling).unwrap();
+    let dangling_err = classify_store_entry(&dangling).unwrap_err();
+    assert!(
+        matches!(
+            dangling_err,
+            SecretsStoreError::DanglingLink { ref link, ref target }
+                if *link == dangling && *target == missing_target
+        ),
+        "unexpected error for dangling link: {dangling_err:?}"
+    );
+
+    // 6. Dangling symlink where read_link fails after symlink_metadata
+    // succeeded -> Probe with read_link's io::ErrorKind, never DanglingLink { target: "" }.
+    let rl_err = classify_store_entry_with(&dangling, |_| {
+        Err(std::io::Error::new(
+            ErrorKind::PermissionDenied,
+            "simulated read_link EACCES",
+        ))
+    })
+    .unwrap_err();
+    assert!(
+        matches!(
+            rl_err,
+            SecretsStoreError::Probe { ref path, kind: ErrorKind::PermissionDenied, .. }
+                if *path == dangling
+        ),
+        "failed read_link must refuse with typed Probe cause, not DanglingLink: {rl_err:?}"
+    );
+
+    // 7. Symlink loop (metadata returns non-NotFound error) -> Probe(FilesystemLoop)
+    let loop_a = dir.path().join("loop-a.env");
+    let loop_b = dir.path().join("loop-b.env");
+    std::os::unix::fs::symlink(&loop_b, &loop_a).unwrap();
+    std::os::unix::fs::symlink(&loop_a, &loop_b).unwrap();
+    let loop_err = classify_store_entry(&loop_a).unwrap_err();
+    let expected_loop = std::io::Error::from(rustix::io::Errno::LOOP).kind();
+    assert!(
+        matches!(
+            loop_err,
+            SecretsStoreError::Probe { ref path, kind, .. }
+                if *path == loop_a && kind == expected_loop
+        ),
+        "unexpected error for symlink loop: {loop_err:?}"
+    );
+}
+
+/// Assert that a planted mode-000 directory `dir` actually refuses traversal to
+/// `child` in this process (#1461 I2). Restores `0o700` before panicking if the
+/// premise does not hold (for example, when tests run as root with
+/// `CAP_DAC_OVERRIDE`) so the suite fails loudly rather than passing untested.
+pub(crate) fn assert_mode_000_refuses_process(dir: &Path, child: &Path) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let check = std::fs::symlink_metadata(child);
+    if !matches!(&check, Err(err) if err.kind() == std::io::ErrorKind::PermissionDenied) {
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        panic!(
+            "planted mode-000 directory '{}' did not refuse this process when probing '{}' \
+             ({check:?}); refusing to pass untested (tests may be running as root)",
+            dir.display(),
+            child.display()
+        );
+    }
+}
+
+/// #1461 I2: `assert_mode_000_refuses_process` panics loudly naming root when
+/// the directory does not refuse traversal.
+#[test]
+#[should_panic(expected = "running as root")]
+fn mode_000_premise_check_panics_loudly_when_directory_is_readable() {
+    let dir = tempfile::tempdir().unwrap();
+    let child = dir.path().join("secrets.env");
+    std::fs::write(&child, "K=v\n").unwrap();
+    assert_mode_000_refuses_process(dir.path(), &child);
+}
+
+/// #1461r4 C1: `resolve_secrets_store_here` with an explicit `--secrets-file`
+/// flag returns the flag's path with `SecretsStoreSource::Flag` for an
+/// explicit file, a directory and a dangling link (callers validate later).
+#[test]
+fn resolve_secrets_store_here_with_flag_returns_flag_for_file_dir_and_dangling_link() {
+    use super::{resolve_secrets_store_here, SecretsStore, SecretsStoreSource};
+
+    let dir = tempfile::tempdir().unwrap();
+    let workspace = dir.path().join(".brokkr/state/secrets.env");
+    let explicit = dir.path().join("explicit.env");
+    let as_dir = dir.path().join("flag-dir");
+    std::fs::create_dir(&as_dir).unwrap();
+    let dangling = dir.path().join("flag-dangling.env");
+    std::os::unix::fs::symlink(dir.path().join("absent.env"), &dangling).unwrap();
+
+    for candidate in [explicit, as_dir, dangling] {
+        let resolved = resolve_secrets_store_here(Some(candidate.clone()), workspace.clone())
+            .expect("explicit flag must always resolve to Flag");
+        assert_eq!(
+            resolved,
+            SecretsStore {
+                path: candidate,
+                source: SecretsStoreSource::Flag,
+            }
+        );
+    }
+}
+
+/// #1461r4 C1: non-regular workspace candidates (FIFO, Unix socket, character
+/// device) each refuse with `NotRegularFile` naming their kind and path, and
+/// `file_type_label` falls back to `"non-regular file"` for uncategorised kinds.
+#[test]
+fn resolve_secrets_store_refuses_fifo_socket_and_char_device_by_kind() {
+    use super::{resolve_secrets_store, SecretsStoreError};
+    use std::os::unix::net::UnixListener;
+
+    let dir = tempfile::tempdir().unwrap();
+    let host = dir.path().join("xdg/brokkr/secrets.env");
+    let assert_kind = |candidate: PathBuf, expected: &str| {
+        let err = resolve_secrets_store(None, candidate.clone(), Ok(host.clone())).unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                SecretsStoreError::NotRegularFile { path, file_type }
+                    if *path == candidate && *file_type == expected
+            ),
+            "expected NotRegularFile({expected}) for {}: {err:?}",
+            candidate.display()
+        );
+        let msg = err.to_string();
+        assert!(
+            msg.contains(expected) && msg.contains(&candidate.display().to_string()),
+            "{msg}"
+        );
+    };
+
+    let fifo = dir.path().join("store.fifo");
+    let made = std::process::Command::new("mkfifo").arg(&fifo).status();
+    assert!(made.unwrap().success(), "mkfifo {}", fifo.display());
+    assert_kind(fifo, "FIFO");
+
+    let sock = dir.path().join("s.sock");
+    let _listener = UnixListener::bind(&sock).expect("bind unix socket");
+    assert_kind(sock, "socket");
+
+    assert_kind(PathBuf::from("/dev/null"), "character device");
+
+    let link = dir.path().join("link.env");
+    std::os::unix::fs::symlink(dir.path().join("target.env"), &link).unwrap();
+    let link_type = std::fs::symlink_metadata(&link).unwrap().file_type();
+    assert_eq!(
+        super::secrets::file_type_label(link_type),
+        "non-regular file"
+    );
+}
+
+/// #1461r4 C1: `store_in_run_local` falls back cleanly when either `store.path`
+/// or `run_local` is empty (the one input `std::path::absolute` refuses).
+#[test]
+fn store_in_run_local_handles_empty_paths_as_false() {
+    use super::{store_in_run_local, SecretsStore, SecretsStoreSource};
+
+    let rl = Path::new("/tmp/repo/.brokkr/state");
+    for (path, run_local) in [
+        (PathBuf::new(), rl),
+        (rl.join("secrets.env"), Path::new("")),
+    ] {
+        let store = SecretsStore {
+            path,
+            source: SecretsStoreSource::Flag,
+        };
+        assert!(!store_in_run_local(&store, run_local));
+    }
+}
+
+/// #1461r4 C1: `kept_store_place` covers empty path (`absolute` refusal),
+/// parentless root `"/"` fallthrough, non-`NotFound` error on the run-local
+/// parent probe (`EACCES`), and `store_place(parent)` refusal when the
+/// run-local grandparent is absent.
+#[test]
+fn kept_store_place_handles_empty_root_eacces_and_missing_grandparent() {
+    use super::{kept_store_place, SecretsStore, SecretsStoreError, SecretsStoreSource};
+    use std::io::ErrorKind;
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = tempfile::tempdir().unwrap();
+    let rl = dir.path().join(".brokkr/state");
+    let assert_unresolvable = |err: SecretsStoreError, expected_path: &Path, expected_kind| {
+        assert!(
+            matches!(
+                &err,
+                SecretsStoreError::Unresolvable { path, kind, .. }
+                    if path == expected_path && *kind == expected_kind
+            ),
+            "expected Unresolvable({expected_kind:?}, {}): {err:?}",
+            expected_path.display()
+        );
+    };
+
+    // 1. Empty store path -> absolute() refuses with InvalidInput.
+    let empty_store = SecretsStore {
+        path: PathBuf::new(),
+        source: SecretsStoreSource::Flag,
+    };
+    assert_unresolvable(
+        kept_store_place(&empty_store, &rl).unwrap_err(),
+        Path::new(""),
+        ErrorKind::InvalidInput,
+    );
+
+    // 2. Root "/" has neither parent nor file_name -> falls through to store_place("/").
+    let root_store = SecretsStore {
+        path: PathBuf::from("/"),
+        source: SecretsStoreSource::Default,
+    };
+    assert_eq!(
+        kept_store_place(&root_store, &rl).unwrap(),
+        PathBuf::from("/")
+    );
+
+    // 3. Run-local parent under a mode-000 directory -> symlink_metadata(parent)
+    // returns PermissionDenied (!= NotFound), falling through to store_place(&abs).
+    let shut = dir.path().join("shut");
+    let shut_state = shut.join("state");
+    std::fs::create_dir_all(&shut_state).unwrap();
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+    assert_mode_000_refuses_process(&shut, &shut_state);
+    let shut_store = SecretsStore {
+        path: shut_state.join("secrets.env"),
+        source: SecretsStoreSource::Default,
+    };
+    let eacces_res = kept_store_place(&shut_store, &shut_state);
+    std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_unresolvable(
+        eacces_res.unwrap_err(),
+        &shut_store.path,
+        ErrorKind::PermissionDenied,
+    );
+
+    // 4. Run-local parent missing AND its grandparent missing -> store_place(parent) refuses.
+    let missing_parent = dir.path().join("no-such-grandparent/state");
+    let missing_store = SecretsStore {
+        path: missing_parent.join("secrets.env"),
+        source: SecretsStoreSource::Default,
+    };
+    assert_unresolvable(
+        kept_store_place(&missing_store, &missing_parent).unwrap_err(),
+        &missing_store.path,
+        ErrorKind::NotFound,
     );
 }

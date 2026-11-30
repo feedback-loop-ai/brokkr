@@ -29,6 +29,7 @@ mod folder;
 mod paths;
 mod providers;
 mod provisional;
+mod secrets;
 mod version;
 
 pub(crate) struct Report {
@@ -42,6 +43,10 @@ impl Report {
     }
     fn warn(&mut self, what: &str, detail: String) {
         self.lines.push(format!("warn     {what}: {detail}"));
+    }
+    /// Information only: it leaves `healthy` as it is (#1204).
+    fn info(&mut self, what: &str, detail: String) {
+        self.lines.push(format!("info     {what}: {detail}"));
     }
     fn missing(&mut self, what: &str, detail: String) {
         self.healthy = false;
@@ -402,6 +407,7 @@ fn probe_providers(
     };
     for adapter in adapters.providers() {
         providers::probe_provider(report, &mut availability, adapter, probe, composite);
+        providers::report_scaffold_drift(report, adapter);
     }
     availability
 }
@@ -419,102 +425,6 @@ enum Seats<'a> {
     Declared(&'a BTreeSet<String>),
     NoBundleGiven,
     BundleDidNotCompile,
-}
-
-/// Decision 0036 ruling 5: a credential a route declares, which no seat
-/// binds and the process environment DOES hold, is reported by route
-/// name. The ambient channel is not forbidden here — that would strand
-/// every route whose class the operator has not yet ruled — but it stops
-/// being invisible. It is the one channel the machine cannot refuse at
-/// compile time, cannot record in the journal and cannot move a digest
-/// for, so this line is the only place it can be seen at all.
-///
-/// Decision 0040 ruling 4 fixes what "ambient" tests. A name sitting in
-/// the bindings STORE that no seat declares in its `secrets` is never
-/// bound to the driver: the run passes it nothing, so if the launching
-/// shell exports it the driver takes it ambiently and the old reading —
-/// store membership — said nothing. A false negative on exactly the
-/// channel ruling 5 exists to make visible. So the test is now the
-/// inspected bundle's declared names, and store membership is necessary
-/// for a binding but is not one.
-///
-/// Necessary is the half that is easy to drop, so it is spelled out: a
-/// name a seat DECLARES and the store does not hold is bound to nothing
-/// either. The declaring seat refuses at spawn, which closes its own
-/// half — but `declared` is a union over every seat, so a sibling seat
-/// on the same route that does not declare the name spawns anyway and
-/// its driver reads the launching shell's copy. Reading declaration
-/// alone as coverage would put that back under the same silence ruling
-/// 4 was written to lift.
-///
-/// With no bundle to inspect doctor reports store membership and SAYS
-/// that is what it checked — a weaker question honestly named beats a
-/// strong one silently missed — and says WHICH way it came to have no
-/// seats to ask, because an operator who passed `--bundle` and reads
-/// "no bundle" beside their `MISSING bundle` line is owed the link.
-///
-/// Names only, on every side: `store_names` never reads a value, a
-/// seat's `secrets` is a list of names, and the ambient probe answers
-/// "is this variable set", never with what it is set to.
-fn report_ambient_credentials(
-    report: &mut Report,
-    adapters_root: &Path,
-    secrets_store: &Path,
-    seats: Seats<'_>,
-    ambient: fn(&str) -> bool,
-) {
-    // An unreadable adapters tree is already a warning of its own from
-    // `probe_providers`; saying it twice would be noise.
-    let Ok(adapters) = Adapters::load(adapters_root) else {
-        return;
-    };
-    let held = brokkr_protocol::secret::store_names(secrets_store).unwrap_or_default();
-    let in_store = |variable: &String| held.contains(variable);
-    for adapter in adapters.providers() {
-        for (route, variable) in &adapter.credentials {
-            let covered = match seats {
-                // A binding is both halves at once: a seat that names
-                // the variable, and a store that can answer for it.
-                Seats::Declared(declared) => declared.contains(variable) && in_store(variable),
-                Seats::NoBundleGiven | Seats::BundleDidNotCompile => in_store(variable),
-            };
-            if covered || !ambient(variable) {
-                continue;
-            }
-            let checked = match seats {
-                Seats::Declared(declared) if declared.contains(variable) => format!(
-                    "the seat declaring it can be handed nothing the bindings \
-                     store at {} does not hold (decision 0040 ruling 4 — store \
-                     membership is necessary for a binding)",
-                    secrets_store.display()
-                ),
-                Seats::Declared(_) => "no seat of the inspected bundle binds it (decision \
-                                       0040 ruling 4 — a name in the store that no seat \
-                                       declares is bound to nothing)"
-                    .to_string(),
-                Seats::NoBundleGiven => format!(
-                    "no bundle was given to inspect, so this checked membership \
-                     of the bindings store at {} and not whether any seat binds \
-                     it (decision 0040 ruling 4)",
-                    secrets_store.display()
-                ),
-                Seats::BundleDidNotCompile => format!(
-                    "the bundle given does not compile, so it declares no seats \
-                     to ask and this checked membership of the bindings store at \
-                     {} and not whether any seat binds it (decision 0040 ruling 4)",
-                    secrets_store.display()
-                ),
-            };
-            report.warn(
-                &format!("route {route}"),
-                format!(
-                    "credential '{variable}' is satisfied from the process \
-                     environment — an ambient value is journaled nowhere and \
-                     moves no digest (decision 0036 ruling 5); {checked}"
-                ),
-            );
-        }
-    }
 }
 
 /// Per agent, which model would be chosen HERE — by calling the same
@@ -541,15 +451,26 @@ fn report_agents(
     };
     for agent in library.agents() {
         match resolve_agent(&library, &adapters, availability, &agent.name) {
-            Ok(resolution) => report.ok(
-                &format!("agent {}", agent.name),
-                format!(
-                    "would run {} via {} here (chain {})",
-                    resolution.candidates[0].model,
-                    resolution.candidates[0].provider,
-                    agent.models.join(" → ")
-                ),
-            ),
+            Ok(resolution) => {
+                let chosen = &resolution.candidates[0];
+                // The id is the chosen provider's adapter-file text (#1204).
+                // Resolution picks a provider only where its adapter maps
+                // the model (`Adapters::serving`), so the lookup holds.
+                let id = adapters
+                    .adapter(&chosen.provider)
+                    .and_then(|adapter| adapter.models.get(&chosen.model))
+                    .map(|id| safe(id))
+                    .expect("resolution chose an adapter that maps the model");
+                report.ok(
+                    &format!("agent {}", agent.name),
+                    format!(
+                        "would run {} ({id}) via {} here (chain {})",
+                        chosen.model,
+                        chosen.provider,
+                        agent.models.join(" → ")
+                    ),
+                );
+            }
             Err(error) => report.warn(&format!("agent {}", agent.name), error.to_string()),
         }
     }
@@ -886,13 +807,17 @@ fn doctor_in(
         });
         folder::Inspected::Given(dir.to_path_buf(), compiled)
     });
+    let secrets_store = Ok(brokkr_runtime::places::SecretsStore {
+        path: secrets_store.to_path_buf(),
+        source: brokkr_runtime::places::SecretsStoreSource::Flag,
+    });
     doctor_observed(
         &inspected,
         Paths {
             db: Ok(db),
             library_root,
             adapters_root,
-            secrets_store,
+            secrets_store: &secrets_store,
         },
         probe,
         ambient,
@@ -997,7 +922,7 @@ fn doctor_observed(
             .collect()
     });
     let seats = bundle.seats(declared.as_ref());
-    report_ambient_credentials(&mut report, adapters_root, secrets_store, seats, ambient);
+    secrets::report(&mut report, adapters_root, secrets_store, seats, ambient);
     paths::report_database(&mut report, db);
 
     if let Some((dir, result)) = bundle.line() {
@@ -1025,6 +950,8 @@ fn doctor_observed(
 mod capability_tests;
 #[cfg(test)]
 mod hermetic_tests;
+#[cfg(test)]
+mod model_id_tests;
 #[cfg(test)]
 mod placement_tests;
 #[cfg(test)]

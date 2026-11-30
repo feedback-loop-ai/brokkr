@@ -61,6 +61,42 @@ pub struct UnsettledHold {
     pub attempt_id: String,
 }
 
+/// The `(probe, site, rounds)` key a [`QueueRefusal::ProbeAlreadyStarted`]
+/// names (decision 0106 ruling 3, slice 0106c1), boxed so the store's error
+/// stays small.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartedProbeKey {
+    pub probe: String,
+    pub site: String,
+    pub rounds: u64,
+}
+
+/// The lift grant and probe target a [`QueueRefusal::LiftGrantMismatch`]
+/// names (decision 0106 ruling 3, slice 0106c1), boxed so the store's error
+/// stays small.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiftGrantTarget {
+    pub lift: i64,
+    pub run_id: String,
+    pub effect_id: String,
+    pub site: String,
+    pub rounds: u64,
+}
+
+/// The event run and mismatched grant run a
+/// [`QueueRefusal::LiftGrantRunMismatch`] names (decision 0106 ruling 3, slice
+/// 0106c1), boxed so the store's error stays small.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LiftGrantRun {
+    pub event_run: String,
+    pub grant_run: String,
+}
+
+pub use super::schema_refusal::{
+    ForeignKeyParent, NotNullColumn, QueueSchemaDrift, SchemaCheck, SchemaDriftKind,
+    SchemaObjectKind, TableConstraint, TableConstraintViolation,
+};
+
 /// Why the queue refused, with the operator's text. Nothing was written.
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum QueueRefusal {
@@ -122,6 +158,11 @@ pub enum QueueRefusal {
     /// seconds outside `time`'s range is never read as a wait.
     #[error("the journal's provider cool-down {seq} records a time it cannot read")]
     CooldownTime { seq: i64 },
+    /// A `provider_cooldowns` row whose stored column does not match its
+    /// storage class or CHECK constraint, named by its `seq` (decision 0103
+    /// ruling 2 as amended, slice 0106c1).
+    #[error("the journal's provider cool-down {seq} records a field it cannot read")]
+    CooldownRow { seq: i64 },
     /// A lost unique cool-down index over duplicated rows (0103, slice 4d1):
     /// the run, event seq, site and round of the duplicate, boxed so the
     /// error stays small as the store's callers carry it.
@@ -252,6 +293,146 @@ pub enum QueueRefusal {
         .0.run_id, .0.attempt_id
     )]
     ProbeHoldUnended(Box<UnsettledHold>),
+    /// A lift grant or probe write on a queue whose storage version this
+    /// binary does not write (decision 0106 ruling 3, slice 0106c1). Nothing
+    /// was written.
+    #[error(
+        "the journal's queue storage is not one this binary writes, so it takes no lift or probe \
+         record and nothing was written"
+    )]
+    LiftUnstorable,
+    /// A second probe start for the same `(probe, site, rounds)` key
+    /// (decision 0106 ruling 3, slice 0106c1). Nothing was written.
+    #[error(
+        "the journal's provider lift probes already recorded a start for probe '{}' site '{}' \
+         round {}; nothing was written",
+        .0.probe, .0.site, .0.rounds
+    )]
+    ProbeAlreadyStarted(Box<StartedProbeKey>),
+    /// A second probe start consuming the same lift grant `lift` (decision
+    /// 0106 ruling 3, slice 0106c1). Nothing was written.
+    #[error(
+        "the journal's provider lift grant {lift} was already consumed by a probe; nothing was \
+         written"
+    )]
+    LiftAlreadyConsumed { lift: i64 },
+    /// A probe start naming a lift grant that does not exist or whose run,
+    /// effect, site, round, probe, provider or route differs from the start
+    /// (decision 0106 ruling 3, slice 0106c1). Nothing was written.
+    #[error(
+        "the journal's provider lift grant {} does not authorize run '{}' effect '{}' site '{}' \
+         round {}; nothing was written",
+        .0.lift, .0.run_id, .0.effect_id, .0.site, .0.rounds
+    )]
+    LiftGrantMismatch(Box<LiftGrantTarget>),
+    /// A probe answer naming a row that does not exist or is not a `'start'`
+    /// row (decision 0106 ruling 3, slice 0106c1). Nothing was written.
+    #[error(
+        "the journal's provider lift probe {seq} is not a probe start, so no answer was written"
+    )]
+    ProbeNotAStart { seq: i64 },
+    /// A second probe answer naming the same start row (decision 0106 ruling
+    /// 3, slice 0106c1). Nothing was written.
+    #[error(
+        "the journal's provider lift probe start {start_seq} was already answered; nothing was \
+         written"
+    )]
+    ProbeAlreadyAnswered { start_seq: i64 },
+    /// A `provider_lifts` row whose stored instant this reader cannot spell,
+    /// named by its `seq` (decision 0106 ruling 3, slice 0106c1).
+    #[error("the journal's provider lift {seq} records a time it cannot read")]
+    LiftTime { seq: i64 },
+    /// A `provider_lifts` row whose stored column does not match its storage
+    /// class or CHECK constraint, named by its `seq` (decision 0106 ruling 3,
+    /// slice 0106c1).
+    #[error("the journal's provider lift {seq} records a field it cannot read")]
+    LiftRow { seq: i64 },
+    /// A `provider_lift_probes` row whose stored instant this reader cannot
+    /// spell, named by its `seq` (decision 0106 ruling 3, slice 0106c1).
+    #[error("the journal's provider lift probe {seq} records a time it cannot read")]
+    LiftProbeTime { seq: i64 },
+    /// A `provider_lift_probes` `'start'` row whose `cleared_through_seq` is
+    /// not a whole number between `0` and the highest `provider_cooldowns.seq`
+    /// the queue has issued, named by its `seq` (decision 0106 ruling 3, slice
+    /// 0106c1).
+    #[error("the journal's provider lift probe {seq} records a snapshot it cannot read")]
+    LiftProbeSnapshot { seq: i64 },
+    /// A `provider_lift_probes` row whose stored columns do not match its
+    /// kind's storage class, CHECK constraint or NULL shape, named by its
+    /// `seq` (decision 0106 ruling 3, slice 0106c1).
+    #[error("the journal's provider lift probe {seq} records a row it cannot read")]
+    LiftProbeRow { seq: i64 },
+    /// A `provider_lift_probes` `'answer'` row whose `start_seq` does not name
+    /// a `'start'` row with a lower `seq`, named by its `seq` (decision 0106
+    /// ruling 3, slice 0106c1).
+    #[error("the journal's provider lift probe answer {seq} does not follow an earlier start")]
+    LiftProbeAnswerOrder { seq: i64 },
+    /// A `provider_lift_probes` `'start'` row whose consumed `lift` grant is
+    /// missing or does not authorize that start's run, effect, site, round,
+    /// token, provider and route, named by the start's `seq` and the grant's
+    /// `lift` (decision 0106 ruling 3, slice 0106c1).
+    #[error(
+        "the journal's provider lift probe {seq} consumes lift grant {lift} which does not authorize it"
+    )]
+    LiftProbeGrant { seq: i64, lift: i64 },
+    /// A per-run lift append (`append_with_lifts`) without a head fence
+    /// (decision 0106 ruling 3, slice 0106c1). Nothing was written.
+    #[error(
+        "the journal's per-run lift append for run '{run_id}' requires a head fence; nothing was \
+         written"
+    )]
+    LiftAppendUnfenced { run_id: String },
+    /// A per-run lift append (`append_with_lifts`) carrying a grant whose
+    /// `run_id` differs from the event's own run (decision 0106 ruling 3,
+    /// slice 0106c1). Nothing was written.
+    #[error(
+        "the journal's per-run lift append for run '{}' cannot write a grant for run '{}'; \
+         nothing was written",
+        .0.event_run, .0.grant_run
+    )]
+    LiftGrantRunMismatch(Box<LiftGrantRun>),
+    /// A lost unique index `provider_lift_probes_start_once` over duplicated
+    /// start rows (decision 0106 ruling 3, slice 0106c1): the `(probe, site,
+    /// rounds)` key, boxed so the error stays small.
+    #[error(
+        "the journal's provider lift probes hold probe '{}' site '{}' round {} more than once; \
+         the lost unique index is not rebuilt over them",
+        .0.probe, .0.site, .0.rounds
+    )]
+    LiftProbeStartDuplicate(Box<StartedProbeKey>),
+    /// A lost unique index `provider_lift_probes_lift_once` over duplicated
+    /// grant consumptions (decision 0106 ruling 3, slice 0106c1).
+    #[error(
+        "the journal's provider lift probes consume lift grant {lift} more than once; the lost \
+         unique index is not rebuilt over them"
+    )]
+    LiftProbeConsumedDuplicate { lift: i64 },
+    /// A lost unique index `provider_lift_probes_answer_once` over duplicated
+    /// answer rows (decision 0106 ruling 3, slice 0106c1).
+    #[error(
+        "the journal's provider lift probes answer start {start_seq} more than once; the lost \
+         unique index is not rebuilt over them"
+    )]
+    LiftProbeAnswerDuplicate { start_seq: i64 },
+    /// Two `provider_lifts` rows sharing one probe token (decision 0106
+    /// ruling 3, slice 0106c1), named by the later row's `seq`.
+    #[error("the journal's provider lift {seq} duplicates a probe token")]
+    LiftTokenDuplicate { seq: i64 },
+    /// Two `provider_lifts` rows sharing one `(command_id, run_id, effect_id,
+    /// site, rounds)` key (decision 0106 ruling 3, slice 0106c1), named by the
+    /// later row's `seq`.
+    #[error("the journal's provider lift {seq} duplicates a command grant key")]
+    LiftGrantDuplicate { seq: i64 },
+    /// A judged queue table's stored `sqlite_schema` is missing a canonical
+    /// object, carries altered DDL, or holds an extra object (decision 0106
+    /// slice 0106c1, #1035).
+    #[error("{}", .0)]
+    TableSchema(Box<QueueSchemaDrift>),
+    /// A row of a judged queue table violates one of its SQLite `NOT NULL`,
+    /// `CHECK`, or `FOREIGN KEY` constraints (decision 0106 slice 0106c1,
+    /// #1035).
+    #[error("{}", .0)]
+    TableConstraint(Box<TableConstraintViolation>),
     /// A command on an entry the dispatcher has claimed and not yet
     /// linked, returned or held (decision 0095 ruling 1).
     #[error("queue entry {0} is launching; the dispatcher links, returns or holds it first")]

@@ -83,8 +83,11 @@ impl Repo {
                 "user.name=scripts",
                 "-c",
                 "user.email=scripts@example.invalid",
+                // Keep the host's signing settings out of fixture commits and tags.
                 "-c",
                 "commit.gpgsign=false",
+                "-c",
+                "tag.gpgsign=false",
             ])
             .args(args)
             .status()
@@ -539,6 +542,94 @@ fn a_fence_the_renderer_skips_or_no_diagram_at_all_is_refused() {
         stderr(&output),
         "lint-diagrams: no mermaid diagram found in the tracked Markdown\n"
     );
+}
+
+/// puppeteer's error when the browser mermaid-cli starts reports no
+/// endpoint within its launch timeout (#1453).
+const LAUNCH_TIMEOUT: &str =
+    "TimeoutError: Timed out after 30000 ms while waiting for the WS endpoint URL to appear in stdout!";
+
+/// `documents` with a renderer that fails its first `failures` calls with
+/// `message` on stderr and exit 1, then hands over to `STUB_MMDC`. Every
+/// call is counted in `calls`, which `renderer_calls` reads. The failures
+/// are bounded, so a lint that retries without end still finishes.
+fn failing_renderer(texts: &[(&str, &str)], failures: u32, message: &str) -> Repo {
+    let repo = documents(texts);
+    let bin = ".github/lint/node_modules/.bin";
+    repo.executable(&format!("{bin}/mmdc-render"), STUB_MMDC);
+    let calls = repo.path().join("calls");
+    let calls = calls.display();
+    repo.executable(
+        &format!("{bin}/mmdc"),
+        &format!(
+            r#"#!/usr/bin/env bash
+echo >> "{calls}"
+if [ "$(wc -l < "{calls}")" -le {failures} ]; then printf '%s\n' '{message}' >&2; exit 1; fi
+exec "$(dirname "$0")/mmdc-render" "$@"
+"#
+        ),
+    );
+    repo
+}
+
+fn renderer_calls(repo: &Repo) -> usize {
+    repo.read("calls").lines().count()
+}
+
+/// Lints one README diagram through a renderer that fails its first
+/// `failures` calls with `message`, requires the lint to exit 1, and hands
+/// back its stderr and how many times the renderer ran.
+fn failed_readme_lint(failures: u32, message: &str) -> (String, usize) {
+    let diagram = format!("# r\n\n```mermaid\n{DIAGRAM}```\n");
+    let repo = failing_renderer(&[("README.md", &diagram)], failures, message);
+    let output = repo.run("scripts/lint-diagrams.sh", &[], &[]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    (stderr(&output), renderer_calls(&repo))
+}
+
+#[test]
+fn a_browser_that_does_not_start_in_time_is_launched_once_more() {
+    let repo = failing_renderer(
+        &[
+            ("README.md", &format!("# r\n\n```mermaid\n{DIAGRAM}```\n")),
+            ("other.md", &format!("# o\n\n```mermaid\n{DIAGRAM}```\n")),
+        ],
+        1,
+        LAUNCH_TIMEOUT,
+    );
+    let output = repo.run("scripts/lint-diagrams.sh", &[], &[]);
+    assert!(output.status.success(), "{}", stderr(&output));
+    assert_eq!(
+        stderr(&output),
+        format!(
+            "{LAUNCH_TIMEOUT}\nlint-diagrams: README.md: the browser did not start in time; retrying the launch once\n"
+        )
+    );
+    assert_eq!(
+        stdout(&output),
+        "lint-diagrams: README.md renders\nlint-diagrams: other.md renders\n"
+    );
+    assert_eq!(renderer_calls(&repo), 3);
+}
+
+#[test]
+fn a_second_launch_timeout_fails_with_what_the_renderer_printed() {
+    let (printed, calls) = failed_readme_lint(2, LAUNCH_TIMEOUT);
+    assert_eq!(
+        printed,
+        format!(
+            "{LAUNCH_TIMEOUT}\nlint-diagrams: README.md: the browser did not start in time; retrying the launch once\n{LAUNCH_TIMEOUT}\n"
+        )
+    );
+    assert_eq!(calls, 2);
+}
+
+#[test]
+fn a_diagram_that_fails_to_render_is_never_retried() {
+    let parse = "Error: Parse error on line 2: Expecting SEMI, got EOF";
+    let (printed, calls) = failed_readme_lint(1, parse);
+    assert_eq!(printed, format!("{parse}\n"));
+    assert_eq!(calls, 1);
 }
 
 /// What `lint-non-rust.sh` and fast's verify seat need on `PATH` beside

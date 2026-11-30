@@ -391,7 +391,19 @@ fn set_bound_two_governs_the_next_pass() {
         claims: || true,
         spawn: |_: &Spawn| Ok(Spawned { pid: 1 }),
     };
-    let passed = dispatch::pass_in(&mut store, &held, &host, OsString::new(), seams, None).unwrap();
+    let host_secrets =
+        brokkr_runtime::places::host_secrets(Some(dir.path().as_os_str().to_os_string()), None)
+            .unwrap();
+    let passed = dispatch::pass_in(
+        &mut store,
+        &held,
+        &host,
+        OsString::new(),
+        &host_secrets,
+        seams,
+        None,
+    )
+    .unwrap();
     assert!(matches!(
         passed.bound,
         Some(dispatch::BoundOutcome::Read(bound)) if bound == NonZeroU32::new(2).unwrap()

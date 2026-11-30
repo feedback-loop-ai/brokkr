@@ -106,36 +106,160 @@ pub(crate) fn width_of(text: &str) -> usize {
     span(text, plain()).width()
 }
 
+/// Walk sanitized `text` by grapheme cluster, reporting each cluster, the
+/// signed display-column delta `measure(previous + cluster) - measure(previous)`
+/// it adds to what came before, and its standalone width `measure(cluster)`,
+/// until `visit` returns `false` or `text` ends.
+///
+/// A width can hang on its own sequence (`♥` then U+FE0F draws two cells), on
+/// the grapheme before it (a Lisu tone letter after another draws none, an
+/// Arabic Lam-Alef pair draws one, a Khmer consonant after coeng costs one
+/// column less), or fall where a joiner joins a pair (Tifinagh `ⵏ⵿` draws
+/// two cells, `ⵏ⵿ⴾ` one). The walk sums to `width_of(text)` wherever a width
+/// hangs on no more than the grapheme before; where joins overlap across more
+/// than two graphemes, the walk is off by that much.
+fn walk_each(
+    text: &str,
+    measure: &mut impl FnMut(&str) -> usize,
+    mut before: impl FnMut(&str, isize) -> bool,
+    mut after: impl FnMut(&str, isize, usize),
+) {
+    let sanitized = span(text, plain());
+    let (mut previous, mut alone, mut pair) = ("", 0isize, String::new());
+    for grapheme in sanitized.styled_graphemes(plain()) {
+        pair.clear();
+        pair.push_str(previous);
+        pair.push_str(grapheme.symbol);
+        let delta = measure(&pair) as isize - alone;
+        if !before(grapheme.symbol, delta) {
+            break;
+        }
+        let own = measure(grapheme.symbol);
+        after(grapheme.symbol, delta, own);
+        (previous, alone) = (grapheme.symbol, own as isize);
+    }
+}
+
+pub(crate) fn walk_by(
+    text: &str,
+    measure: &mut impl FnMut(&str) -> usize,
+    visit: impl FnMut(&str, isize) -> bool,
+) {
+    walk_each(text, measure, visit, |_, _, _| {});
+}
+
+/// One cell unit of sanitized text from [`walk_by`]: byte range `start..end`,
+/// display columns `cols` following its predecessor, and standalone display
+/// columns `solo` when starting a fresh line.
+#[derive(Clone, Copy)]
+pub(super) struct Unit {
+    pub(super) start: usize,
+    pub(super) end: usize,
+    pub(super) cols: usize,
+    pub(super) solo: usize,
+}
+
+fn units_of(
+    text: &str,
+    merge_discounted: bool,
+    measure: &mut impl FnMut(&str) -> usize,
+) -> (String, Vec<Unit>) {
+    let text = safe(text);
+    let mut units: Vec<Unit> = Vec::new();
+    let mut pos = 0usize;
+    walk_each(
+        &text,
+        measure,
+        |_, _| true,
+        |cluster, delta, own| {
+            let next = pos + cluster.len();
+            let starts_new = delta > 0 && (!merge_discounted || delta as usize >= own);
+            if starts_new {
+                let start = if units.is_empty() { 0 } else { pos };
+                units.push(Unit {
+                    start,
+                    end: next,
+                    cols: delta as usize,
+                    solo: own,
+                });
+            } else if let Some(last) = units.last_mut() {
+                last.end = next;
+                last.cols = (last.cols as isize + delta).max(0) as usize;
+                last.solo = (last.solo as isize + delta).max(0) as usize;
+            }
+            pos = next;
+        },
+    );
+    (text, units)
+}
+
+/// Sanitized `text` grouped into self-contained paint [`Unit`]s by [`walk_by`]:
+/// zero-, negative- and discounted-delta clusters join the unit before them so
+/// each cell's standalone width matches `cols`.
+pub(super) fn cells_of(text: &str, measure: &mut impl FnMut(&str) -> usize) -> (String, Vec<Unit>) {
+    units_of(text, true, measure)
+}
+
+/// Sanitized `text` grouped into wrappable [`Unit`]s by [`walk_by`]: positive
+/// discounted clusters stay splittable across line breaks and carry their
+/// standalone `solo` width for the start of a new line.
+pub(super) fn wrap_units(
+    text: &str,
+    measure: &mut impl FnMut(&str) -> usize,
+) -> (String, Vec<Unit>) {
+    units_of(text, false, measure)
+}
+
+/// Pack as many units from `units[at..]` as fit in `room` columns starting at
+/// a line break (`units[at]` pays `solo`; following units pay `cols`).
+pub(super) fn pack_units(units: &[Unit], at: usize, room: usize) -> (usize, usize, usize) {
+    let (mut end, mut used, mut spent_cols) = (at, 0usize, 0usize);
+    // Remaining width exceeds `room`, so the loop stops before `units.len()`
+    // (omission held by `property_3_wrapper_holds_width_minimal_ellipsis_and_roundtrip`).
+    loop {
+        let step = if end == at {
+            units[end].solo
+        } else {
+            units[end].cols
+        };
+        if used + step > room {
+            return (end, used, spent_cols);
+        }
+        used += step;
+        spent_cols += units[end].cols;
+        end += 1;
+    }
+}
+
 /// Clamp to a display width, marking the cut with `…`. Text is what
 /// gives way when a segment is tight; the rail, the arrows, the fork
 /// corners and the rejoin never are.
+///
+/// A display-width bound alone is structural: for the classes of text
+/// `tui/width_tests.rs` binds, the painter spends `width_of` cells per text
+/// (attaching zero-width and joining graphemes to their neighbour's cell),
+/// so a scalar-count bound is unnecessary and would cut combining
+/// sequences that fit. Text whose width depends on more than the grapheme
+/// before it is the debt decision 0129 records (#1475).
 pub(super) fn clamp(text: &str, max: usize) -> String {
     let text = safe(text);
-    // TWO bounds, deliberately. Display width is what the layout plans
-    // in, but the buffer consumes a cell per `char`, and a zero-width
-    // char (a combining mark, a variation selector) costs 0 columns and
-    // 1 cell. Bounding on width alone let a label of N such marks plan
-    // one column and overwrite N — erasing the rail, the arrows and a
-    // neighbour's state glyph. Bounding on the char count too is
-    // structural: it holds for every zero-width class, present and
-    // future, where enumerating them would not.
-    if width_of(&text) <= max && text.chars().count() <= max {
+    if width_of(&text) <= max {
         return text;
     }
     if max == 0 {
         return String::new();
     }
-    let mut out = String::new();
-    for character in text.chars() {
-        let mut wider = out.clone();
-        wider.push(character);
-        if width_of(&wider) + 1 > max || wider.chars().count() + 1 > max {
-            break;
+    let budget = (max - 1) as isize;
+    let (mut spent, mut end) = (0isize, 0usize);
+    walk_by(&text, &mut width_of, |grapheme, delta| {
+        spent += delta;
+        if spent > budget {
+            return false;
         }
-        out = wider;
-    }
-    out.push('…');
-    out
+        end += grapheme.len();
+        true
+    });
+    format!("{}…", &text[..end])
 }
 
 /// `×N` only when the phase was revisited — the console's rule, not

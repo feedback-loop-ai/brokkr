@@ -238,26 +238,31 @@ impl SeatKinds {
 
     /// Whether a work site of this harness standing at `standing` may be
     /// offered a root of `kind` (the controller's rulings R4 and R11 of
-    /// 2026-11-21): one of the three kinds a built-in driver writes, as
-    /// today; otherwise only the root session kind this harness's adapter
-    /// declares, where the one shape it names as the shape it rejoins by
-    /// (`resume_shape`) is `supported` and covers the site, so the engine
+    /// 2026-11-21): one of the three kinds a built-in driver writes, only
+    /// where this driver keeps v7's roads open ([`keeps_v7_rejoin`]);
+    /// otherwise, where this driver rejoins a declared root at `standing`
+    /// ([`rejoins_declared_root`]), only the root session kind this harness's
+    /// adapter declares, where the one shape it names as the shape it rejoins
+    /// by (`resume_shape`) is `supported` and covers the site, so the engine
     /// offers no wider than the driver's resume gate, asked about that
     /// shape, would rejoin (the controller's ruling R14 of 2026-11-22).
-    /// Unknown standing declines. A seat whose driver keeps v7's roads
-    /// closed ([`keeps_v7_rejoin`]) is offered nothing, whatever its
-    /// adapter declares, since that driver rejoins no root (the
-    /// controller's ruling Y1 of 2026-11-22).
+    /// Unknown standing declines. A Qoder seat keeps every road closed
+    /// (ruling Y1 of 2026-11-22); an agy seat keeps v7's roads closed and
+    /// reaches only its declared root at the unboxed standing
+    /// (`boundary: "not applicable"`, `hands: "none"`, [`AGY_REJOIN_STANDING`])
+    /// under a `supported` covering shape — an adapter's declaration can narrow
+    /// that standing and cannot widen it (#1227 slice 3, decision 0075 addendum
+    /// of 2026-11-29, rules R2, R4 and R5).
     pub(crate) fn rejoins(&self, kind: &str, standing: Option<Standing>) -> bool {
-        if !keeps_v7_rejoin(self.driver) {
-            return false;
-        }
         if driver_kinds().contains(&kind) {
-            return true;
+            return keeps_v7_rejoin(self.driver);
         }
         let (Some(adapter), Some(standing)) = (&self.adapter, standing) else {
             return false;
         };
+        if !rejoins_declared_root(self.driver, standing) {
+            return false;
+        }
         let declared = adapter.declared.as_ref();
         let root = declared.and_then(|kinds| kinds.root_session.as_ref());
         root.is_some_and(|root| root.kind == kind)
@@ -310,12 +315,46 @@ impl SeatKinds {
 /// a rejoin: a root of a kind a built-in driver writes, and decision
 /// 0030's flat session id. Qoder's level 1 runs `--no-session-persistence`
 /// and its driver refuses a start offered a resume (#1178), so neither is
-/// its road, nor is its adapter's (the controller's ruling Y1 of
-/// 2026-11-22). Agy's level 1 is the same: its adapter declares no resume
-/// and its driver refuses a start offered one (#1200).
+/// its road (the controller's ruling Y1 of 2026-11-22). Agy keeps both v7
+/// roads closed too (#1200, #1227 slice 3): an agy seat's only road to an
+/// offer is its adapter's declared root under a `supported` covering shape
+/// ([`rejoins_declared_root`]).
 fn keeps_v7_rejoin(driver: Option<AdapterKind>) -> bool {
     match driver {
         Some(AdapterKind::Qoder | AdapterKind::Agy) => false,
+        None
+        | Some(
+            AdapterKind::Claude
+            | AdapterKind::Lanetally
+            | AdapterKind::Codex
+            | AdapterKind::Dsh
+            | AdapterKind::Exec,
+        ) => true,
+    }
+}
+
+/// The one site standing measured for an `agy` rejoin through the driver:
+/// a work seat with no hands and no box (#1227 slice 3, decision 0075
+/// addendum of 2026-11-29, rule R5). Its one home is
+/// `brokkr_protocol::adapters::AGY_REJOIN_STANDING`, which the driver reads
+/// at the launch (rule R6).
+const AGY_REJOIN_STANDING: Standing = Standing {
+    boundary: brokkr_protocol::adapters::AGY_REJOIN_STANDING.0,
+    hands: brokkr_protocol::adapters::AGY_REJOIN_STANDING.1,
+};
+
+/// Whether a seat whose own command runs `driver` at `standing` may be offered
+/// a root of the kind its own adapter declares in `record_kinds.root_session`
+/// when the named `resume_shape` is `supported` and covers the site. Qoder
+/// keeps this road closed too (#1178, ruling Y1); Agy reaches it only at
+/// [`AGY_REJOIN_STANDING`] whatever its adapter's shape declares — a
+/// declaration can narrow what an agy seat is offered and cannot widen it
+/// (#1227 slice 3, decision 0075 addendum of 2026-11-29, rule R5). Every other
+/// driver keeps its behaviour from main.
+fn rejoins_declared_root(driver: Option<AdapterKind>, standing: Standing) -> bool {
+    match driver {
+        Some(AdapterKind::Qoder) => false,
+        Some(AdapterKind::Agy) => standing == AGY_REJOIN_STANDING,
         None
         | Some(
             AdapterKind::Claude

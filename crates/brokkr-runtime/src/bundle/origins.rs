@@ -34,6 +34,7 @@ impl Bundle {
         manifest: &Value,
         charters: Value,
         entry: Option<&brokkr_core::entry::RunEntry>,
+        secrets_store: Option<&str>,
     ) -> Value {
         let mut started = json!({"feature": feature, "manifest": manifest, "charters": charters, "phases": self.machine.phases});
         if let Some(layers) = self.layers() {
@@ -41,6 +42,9 @@ impl Bundle {
         }
         if let Some(entry) = entry {
             started["entry"] = json!(entry);
+        }
+        if let Some(store) = secrets_store {
+            started["secrets_store"] = json!(store);
         }
         started
     }

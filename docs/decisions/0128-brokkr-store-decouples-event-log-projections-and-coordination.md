@@ -75,6 +75,7 @@ the storage edge are warranted.
      Slice 1's co-located `SqlitePorts` projection role when the event log
      lives outside SQLite).
    - Isolated `SqliteCoordinationStore` (`queue.db`).
+     Its cool-down read holds decision 0106's closed list except the journal parents, and clears nothing, per the 0106 addendum (2026-11-29, #1035).
 
 5. **R5 — Future service backend (Slice 3).**
    Slice 3 introduces a PostgreSQL implementation (`brokkr-store-pg`) of the

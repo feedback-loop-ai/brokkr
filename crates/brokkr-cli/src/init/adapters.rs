@@ -15,6 +15,8 @@
 //! the shipped declaration that it has no model MCP surface, never a
 //! strictness of its own.
 
+use std::collections::BTreeMap;
+
 use brokkr_protocol::native_controls::Overlay;
 use serde_json::{json, Map, Value};
 
@@ -27,6 +29,25 @@ pub(super) fn declaration(cli: Cli, grants: &Grants) -> String {
         Cli::Codex => CODEX.to_string(),
         Cli::Dsh => dsh(),
     }
+}
+
+/// The model ids this release's `init` writes for `provider`, alias to id,
+/// read from the declaration it scaffolds, so the ids keep that one home
+/// (#1204). `None` for a provider `init` never scaffolds. The grants shape
+/// claude's tools and never its models, so the base set serves.
+pub(crate) fn scaffold_models(provider: &str) -> Option<BTreeMap<String, String>> {
+    let cli = super::CLIS
+        .into_iter()
+        .find(|cli| cli.binary() == provider)?;
+    let declared: Declared = serde_json::from_str(&declaration(cli, &super::grants(None)))
+        .expect("init's own declaration is JSON with a models map");
+    Some(declared.models)
+}
+
+/// The one field of a scaffolded declaration [`scaffold_models`] reads.
+#[derive(serde::Deserialize)]
+struct Declared {
+    models: BTreeMap<String, String>,
 }
 
 /// The scaffold's exec adapter: the deterministic verify and ship offices.

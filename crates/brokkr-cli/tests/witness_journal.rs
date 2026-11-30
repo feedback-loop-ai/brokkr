@@ -34,9 +34,11 @@ const GOLDEN: [(&str, &[&str]); 11] = [
     // `charters`: the bindings a start checked, which its resume is held
     // to (rebuild unit 19; operator ruling 2026-09-29, admission 2a).
     // Decision 0094 ruling 6 adds the compiled phase order, without moving the manifest.
+    // Decision 0012 addendum (#1461): record the resolved secrets store at
+    // start so continuations refuse rather than silently switching stores.
     (
         "run/started",
-        &["charters", "feature", "manifest", "phases"],
+        &["charters", "feature", "manifest", "phases", "secrets_store"],
     ),
     ("phase/entered", &["phase"]),
     REQUESTED,

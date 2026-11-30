@@ -316,7 +316,7 @@ fn a_boundary_this_engine_does_not_build_refuses_at_every_entry_before_any_row()
     ));
     let bound = unbuilt(Boundary::Container);
     let envelope = super::tests::dispatch(&bound);
-    let refused = Engine::start_with_dispatch(
+    let refused = Engine::start_dispatched(
         store_at(dir.path()),
         bound,
         "f",
@@ -2543,7 +2543,7 @@ fn doors(root: &Path, bundle: &Bundle, run: &str, work: Option<&Path>) -> [Door;
     let dispatch = super::tests::dispatch(bundle);
     [
         Engine::start(store(), bundle.clone(), "f", work()),
-        Engine::start_with_dispatch(store(), bundle.clone(), "f", work(), dispatch),
+        Engine::start_dispatched(store(), bundle.clone(), "f", work(), dispatch),
         Engine::resume(store(), bundle.clone(), run, work()),
     ]
 }

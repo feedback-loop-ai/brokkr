@@ -44,7 +44,7 @@ use brokkr_protocol::{AttemptReport, CleanupEvidence};
 use serde::Serialize;
 
 pub mod artifacts;
-mod boxed;
+pub(crate) mod boxed;
 mod broker;
 use boxed::{artifact_root, boxed_spawn};
 pub use broker::evidence;
@@ -690,7 +690,7 @@ impl Engine {
         world: Option<crate::realms::World>,
         entry: Option<brokkr_core::entry::RunEntry>,
     ) -> Result<Engine, EngineError> {
-        Engine::start_claimed(store, bundle, feature, repo, (world, entry), None)
+        Engine::start_claimed(store, bundle, feature, repo, (world, entry), (None, None))
     }
 
     /// [`Engine::start_in_world`], a dispatcher's start under the queue
@@ -704,10 +704,13 @@ impl Engine {
             Option<crate::realms::World>,
             Option<brokkr_core::entry::RunEntry>,
         ),
-        claim: Option<(brokkr_store::Claim, brokkr_store::Generation)>,
+        started: (
+            Option<(brokkr_store::Claim, brokkr_store::Generation)>,
+            Option<&str>,
+        ),
     ) -> Result<Engine, EngineError> {
         let begun = (world.as_ref(), entry.as_ref());
-        let admitted = start::journaled(&mut store, &bundle, feature, repo, begun, claim)?;
+        let admitted = start::journaled(&mut store, &bundle, feature, repo, begun, started)?;
         let start::Admitted {
             run_id,
             operated,
@@ -730,8 +733,10 @@ impl Engine {
         feature: &str,
         repo: Option<PathBuf>,
         dispatch: DispatchEnvelopeV2,
+        secrets_store: Option<&str>,
     ) -> Result<Engine, EngineError> {
-        let (run_id, lock) = start::dispatched(&mut store, &bundle, feature, dispatch)?;
+        let (run_id, lock) =
+            start::dispatched(&mut store, &bundle, feature, dispatch, secrets_store)?;
         // A Looper-bound run pins a run-manifest/v2, whose bytes a
         // counterpart system reads; the map's pin belongs to the
         // v1→v5 local lineage. The CLI refuses the combination rather
@@ -991,7 +996,7 @@ impl Engine {
             }
         }
         let mut payload = self.stamp_covered(event_type, payload);
-        self.stderr.name(event_type, &mut payload);
+        self.stderr.name(event_type, &mut payload)?;
         self.append_settled(event_type, payload, attempt_id)
     }
 
@@ -3290,6 +3295,8 @@ mod conclude_tests;
 mod contention_tests;
 #[cfg(test)]
 mod gate_head_tests;
+#[cfg(test)]
+mod host_secrets_tests;
 #[cfg(test)]
 mod kinds_tests;
 #[cfg(test)]

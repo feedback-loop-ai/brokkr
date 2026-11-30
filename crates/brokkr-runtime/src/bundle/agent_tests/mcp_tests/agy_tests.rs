@@ -36,7 +36,7 @@ const SANDBOX: &[Row] = &[(
 
 /// What each sentence of agy's example cites, keyed by its hands and axis
 /// (or `carriage`). Both invocations of a hands kind share the entry.
-const AGY_CITATIONS: [(&str, &[Row]); 9] = [
+const AGY_CITATIONS: [(&str, &[Row]); 13] = [
     (
         "carriage",
         &[
@@ -146,6 +146,24 @@ const AGY_CITATIONS: [(&str, &[Row]); 9] = [
             ),
         ],
     ),
+    (
+        "resume none ambient",
+        &[("l3-04", "l3-04-rejoin.transcript.ndjson", "1.5.19")],
+    ),
+    ("resume none native_write", SANDBOX),
+    ("resume none store_read", SANDBOX),
+    ("resume none process_read", SANDBOX),
+];
+
+/// Prior-version non-driver rejoin citations named in `resume none ambient`.
+const RESUME_PRIOR_CITATIONS: &[Row] = &[
+    ("l2b-02", "l2b-02-iso-rejoin-fresh-home.ndjson", "1.5.14"),
+    (
+        "l2b-03",
+        "l2b-03-iso-rejoin-same-home-empty-set.ndjson",
+        "1.5.14",
+    ),
+    ("l2c-11", "l2c-11-iso-rejoin.ndjson", "1.5.18"),
 ];
 
 /// The rows of [`AGY_CITATIONS`] for `key`.
@@ -195,9 +213,11 @@ fn sentences(mcp: &McpSupport) -> Vec<Sentence<'_>> {
     }];
     for (shape, measurement) in shapes {
         let isolation = &measurement.isolation;
-        let hands = match shape.hands == McpHands::Boxed {
-            true => "boxed",
-            false => "none",
+        let resume = matches!(shape.invocation, McpInvocation::Resume(_));
+        let hands = match (resume, shape.hands == McpHands::Boxed) {
+            (true, false) => "resume none",
+            (_, true) => "boxed",
+            (_, false) => "none",
         };
         for (axis, value) in [
             ("ambient", &isolation.ambient),
@@ -210,10 +230,11 @@ fn sentences(mcp: &McpSupport) -> Vec<Sentence<'_>> {
                 McpAxis::Unmeasured(McpUnmeasured::Declared(why)) => (why.as_str(), false),
                 other => panic!("{shape}: {other:?}"),
             };
+            let version = (!resume || measured).then_some(measurement.version.as_str());
             all.push(Sentence {
                 key: format!("{hands} {axis}"),
                 name: format!("{shape} {axis}"),
-                version: Some(&measurement.version),
+                version,
                 text,
                 measured,
             });
@@ -358,47 +379,27 @@ fn assert_the_guide_agrees(boxed: (&str, bool), without_hands: &str) {
     );
 }
 
-/// E1 and E2 of #1224's fourth round, cut down to what binds (#1224): every
-/// sentence of agy's example, the carriage's and each axis of each shape,
-/// holds each row [`AGY_CITATIONS`] lists for it by (a), (b) and (c); a
-/// misspelt token, a file that does not exist, a changed shape version and
-/// a carriage row whose `-v14` file is not on 1.5.14 each fail, as do a token continued past a `.` and a token led by another
-/// word, which a substring check passes; the boxed shapes are measured on 1.5.14, each of their four
-/// axes measured; the shapes without hands are still on 1.5.13, their
-/// ambient axis alone measured; and the guide says what the adapter does.
-#[test]
-fn each_agy_shape_names_the_version_its_recordings_are_from() {
-    let files = evidence_files();
-    let (_dir, adapters) = agy_example();
-    let agy = adapters.adapter("agy").unwrap();
-    let all = sentences(&agy.mcp);
-    for sentence in &all {
-        let cited = uncited(rows(&sentence.key), sentence, &files);
-        assert_eq!(cited, Ok(()), "{}: {}", sentence.name, sentence.text);
-    }
-    // The three negatives, one for each of (b), (a) and (c).
+/// Assert the negative citation controls of [`uncited`] against `agy` and `all`.
+fn assert_citation_negatives(agy: &Adapter, all: &[Sentence<'_>], files: &BTreeSet<String>) {
     let process = (all.iter())
         .find(|sentence| sentence.key == "boxed process_read")
         .unwrap();
     let misspelt = process.text.replace("box-reach-v14", "box-reach-v41");
-    let misspelt = reworded(process, &misspelt);
     let missing: &[Row] = &[("box-reach-v14", "box-reach-v14.stderr", "1.5.14")];
     assert_eq!(
         [
-            uncited(rows(&process.key), &misspelt, &files),
-            uncited(missing, process, &files),
+            uncited(rows(&process.key), &reworded(process, &misspelt), files),
+            uncited(missing, process, files),
         ],
         [
             Err(Uncited::Unwritten("box-reach-v14")),
             Err(Uncited::Unrecorded("box-reach-v14.stderr")),
         ]
     );
-    // The two boundary negatives: each passes a plain substring check, so
-    // only the boundary of [`whole`] fails it.
     for token in ["box-reach-v14./extra", "fake-box-reach-v14"] {
         let text = process.text.replace("box-reach-v14", token);
         assert!(text.contains("box-reach-v14"), "{text}");
-        let cited = uncited(rows(&process.key), &reworded(process, &text), &files);
+        let cited = uncited(rows(&process.key), &reworded(process, &text), files);
         assert_eq!(cited, Err(Uncited::Unwritten("box-reach-v14")), "{token}");
     }
     let mut changed = agy.clone();
@@ -409,18 +410,51 @@ fn each_agy_shape_names_the_version_its_recordings_are_from() {
     }
     let refused = (sentences(&changed.mcp).iter())
         .find(|sentence| sentence.key == "boxed process_read")
-        .map(|sentence| uncited(rows(&sentence.key), sentence, &files));
-    let misversioned = Err(Uncited::Misversioned("box-reach-v14.ndjson"));
-    assert_eq!(refused, Some(misversioned));
-    // The carriage is of no shape, so only its file's `-v14` name judges
-    // the version of its row.
+        .map(|sentence| uncited(rows(&sentence.key), sentence, files));
+    assert_eq!(
+        refused,
+        Some(Err(Uncited::Misversioned("box-reach-v14.ndjson")))
+    );
     let carried: &[Row] = &[(
         "iso-07-engine-carriage-cold-v14",
         "iso-07-engine-carriage-cold-v14.ndjson",
         "1.5.13",
     )];
-    let misversioned = Uncited::Misversioned("iso-07-engine-carriage-cold-v14.ndjson");
-    assert_eq!(uncited(carried, &all[0], &files), Err(misversioned));
+    assert_eq!(
+        uncited(carried, &all[0], files),
+        Err(Uncited::Misversioned(
+            "iso-07-engine-carriage-cold-v14.ndjson"
+        ))
+    );
+}
+
+/// E1 and E2 of #1224's fourth round plus #1227 slice 3's rejoin shape: every
+/// sentence of agy's example holds its listed citations and versions, negative
+/// citation checks fail, the five shapes' versions and measured axes match,
+/// and the guide says what the adapter declares.
+#[test]
+fn each_agy_shape_names_the_version_its_recordings_are_from() {
+    let files = evidence_files();
+    let (_dir, adapters) = agy_example();
+    let agy = adapters.adapter("agy").unwrap();
+    let all = sentences(&agy.mcp);
+    for sentence in &all {
+        let cited = uncited(rows(&sentence.key), sentence, &files);
+        assert_eq!(cited, Ok(()), "{}: {}", sentence.name, sentence.text);
+    }
+    let resume_ambient = (all.iter())
+        .find(|sentence| sentence.key == "resume none ambient")
+        .unwrap();
+    let unversioned = Sentence {
+        version: None,
+        ..reworded(resume_ambient, resume_ambient.text)
+    };
+    assert_eq!(
+        uncited(RESUME_PRIOR_CITATIONS, &unversioned, &files),
+        Ok(())
+    );
+    assert_citation_negatives(agy, &all, &files);
+
     let McpSupport::Declared { shapes, .. } = &agy.mcp else {
         unreachable!("sentences read the declared facts");
     };
@@ -431,11 +465,10 @@ fn each_agy_shape_names_the_version_its_recordings_are_from() {
         })
         .collect();
     let shape = |invocation, hands, version, store| {
-        let host = McpHost::Linux;
         let shape = McpShape {
             invocation,
             hands,
-            host,
+            host: McpHost::Linux,
         };
         (shape.to_string(), version, store)
     };
@@ -449,13 +482,23 @@ fn each_agy_shape_names_the_version_its_recordings_are_from() {
             "1.5.13",
             false,
         ),
+        shape(
+            McpInvocation::Resume("stream-work-site".into()),
+            McpHands::NoHands,
+            "1.5.19",
+            false,
+        ),
     ];
     assert_eq!(versions, expected);
-    // Each axis of a boxed shape is measured, and only the ambient axis of a
-    // shape without hands.
     let boxed = ["ambient", "native_write", "store_read", "process_read"];
     let expected_measured: Vec<String> = (expected.iter())
-        .zip([&boxed[..], &boxed[..1], &boxed[..], &boxed[..1]])
+        .zip([
+            &boxed[..],
+            &boxed[..1],
+            &boxed[..],
+            &boxed[..1],
+            &boxed[..1],
+        ])
         .flat_map(|((shape, _, _), axes)| axes.iter().map(move |axis| format!("{shape} {axis}")))
         .collect();
     let measured: Vec<&str> = (all.iter().skip(1))
@@ -463,9 +506,7 @@ fn each_agy_shape_names_the_version_its_recordings_are_from() {
         .map(|sentence| sentence.name.as_str())
         .collect();
     assert_eq!(measured, expected_measured);
-    // The carriage and the four axes of each of the four shapes, and every
-    // entry of the table judged.
-    assert_eq!(all.len(), 17);
+    assert_eq!(all.len(), 21);
     let judged: BTreeSet<&str> = all.iter().map(|sentence| sentence.key.as_str()).collect();
     let listed: BTreeSet<&str> = AGY_CITATIONS.iter().map(|(key, _)| *key).collect();
     assert_eq!(judged, listed);

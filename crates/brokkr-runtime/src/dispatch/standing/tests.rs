@@ -150,7 +150,19 @@ impl<'a> Script<'a> {
             report: &mut report,
             workspace: None,
         };
-        let ended = super::stand(store, dispatcher, &host(file), &OsString::new(), stand);
+        let secrets = crate::places::host_secrets(
+            Some(file.parent().unwrap_or(std::path::Path::new("/")).into()),
+            None,
+        )
+        .unwrap();
+        let ended = super::stand(
+            store,
+            dispatcher,
+            &host(file),
+            &OsString::new(),
+            &secrets,
+            stand,
+        );
         (ended, seen.into_inner())
     }
 }
@@ -595,11 +607,15 @@ fn a_standing_tick_sweeps_the_invoking_workspace_state() {
         report: &mut report,
         workspace: Some((state.as_path(), &keyed)),
     };
+    let secrets =
+        crate::places::host_secrets(Some(file.parent().unwrap_or(Path::new("/")).into()), None)
+            .unwrap();
     let ended = super::stand(
         &mut fixture.store,
         &dispatcher,
         &host(&file),
         &OsString::new(),
+        &secrets,
         stand,
     );
     assert_eq!(ended.unwrap(), Stopped);

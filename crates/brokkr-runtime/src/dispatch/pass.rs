@@ -16,6 +16,7 @@
 
 use std::ffi::OsString;
 use std::num::NonZeroU32;
+use std::path::Path;
 
 use brokkr_store::{Attribution, Claim, EntryId, Generation, StartRefusal, Store, StoreError};
 
@@ -259,6 +260,7 @@ pub fn pass_in<S, P, C>(
     dispatcher: &Dispatcher,
     host: &Host<'_>,
     host_path: OsString,
+    host_secrets: &Path,
     seams: Seams<S, P, C>,
     workspace: Option<sweep::Workspace<'_>>,
 ) -> Result<Passed, Box<Ended>>
@@ -269,11 +271,12 @@ where
 {
     let watch = Watch {
         observe: |_| {},
-        launch: crate::launch::start,
+        launch: crate::launch::start_with_host,
     };
     let context = PassContext {
         host,
         host_path,
+        host_secrets,
         workspace,
     };
     let Seams {
@@ -290,10 +293,15 @@ where
     pass_with(store, dispatcher, context, seams, watch)
 }
 
-/// Host observations and workspace identity for this pass.
+/// Host observations, per-host environment paths and workspace identity for
+/// this pass, threaded into [`pass_with`] and [`run`] as one parameter object
+/// (decision 0071 ruling 10): the boundary tool's `PATH`, the machine-wide
+/// host secrets store derived once by `places::host_secrets` (#1461 L3), and
+/// the invoking workspace's run state.
 struct PassContext<'a> {
     host: &'a Host<'a>,
     host_path: OsString,
+    host_secrets: &'a Path,
     workspace: Option<sweep::Workspace<'a>>,
 }
 
@@ -335,6 +343,7 @@ fn run<S, P, O>(
     PassContext {
         host,
         host_path,
+        host_secrets,
         workspace,
     }: PassContext<'_>,
     mut seams: PassSeams<'_, S, P>,
@@ -370,6 +379,7 @@ where
     let shared = start::Shared {
         bound,
         host_path: &host_path,
+        host_secrets,
         launch: watch.launch,
     };
     for judged in judged {

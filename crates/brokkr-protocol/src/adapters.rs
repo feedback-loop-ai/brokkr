@@ -108,6 +108,13 @@ pub const MODEL_NOT_APPLICABLE: &str = "not applicable";
 pub const EFFORT_NOT_REPORTED: &str = MODEL_NOT_REPORTED;
 pub const EFFORT_NOT_APPLICABLE: &str = MODEL_NOT_APPLICABLE;
 
+/// The one site standing measured for an `agy` rejoin through the driver,
+/// as `(boundary, hands)`: a work seat with no hands and no box (#1227
+/// slice 3, decision 0075 addendum of 2026-11-29, rules R2, R5 and R6). It
+/// has one home: the engine offers an agy seat its declared root only at
+/// this standing, and the agy driver rejoins only an input that states it.
+pub const AGY_REJOIN_STANDING: (&str, &str) = (brokkr_core::realms::NOT_APPLICABLE, "none");
+
 const USAGE_FIELDS: [&str; 5] = [
     "input_tokens",
     "output_tokens",
@@ -136,8 +143,10 @@ probe::adapter_kinds! {
     /// Qoder CLI, a provisional harness at level 1 (#1178; decision 0075):
     /// unboxed, never a gate, and never resumed.
     Qoder => "qoder",
-    /// Antigravity CLI, a provisional harness at level 1 (#1200; decision
-    /// 0075): unboxed, never a gate, never resumed, under the engine's HOME.
+    /// Antigravity CLI, a trusted harness (#1200; decision 0075): unboxed,
+    /// except where its site boxes its hands (level 3, #1224). An unboxed work
+    /// seat rejoins the conversation it kept when the engine offers it
+    /// (#1227 slice 3, rules R5 and R6) and a boxed seat never does.
     Agy => "agy",
     Exec => "exec",
 }
@@ -154,9 +163,9 @@ impl AdapterKind {
     ///
     /// All five resuming model adapters declare receipt so that a retry
     /// can be told about its own session and answer honestly, which is
-    /// issue #226's complaint; Agy declares receipt once its rejoin launch
-    /// is built (#1227), while its shipped adapter keeps `stream-work-site`
-    /// unsupported until a live rejoin through the driver is measured.
+    /// issue #226's complaint; Agy declares receipt for its `--conversation`
+    /// rejoin launch (#1227), and its example adapter marks `stream-work-site`
+    /// `supported` for unboxed work seats on Antigravity CLI 1.5.19.
     /// Exec declares none: it has no model turn and no provider to hold a
     /// session. Qoder declares none either: its seat runs
     /// `--no-session-persistence`, so there is no session to be told about
@@ -5932,8 +5941,8 @@ fn transcript_locator(session_meta: &Map<String, Value>) -> Option<String> {
 
 /// `session` is the prior session the engine handed back for this seat
 /// (decision 0030), or `None` for the cold start every attempt was
-/// before it. Only the codex arm knows what to do with one; the rest
-/// ignore it exactly as they ignored the message that carried it.
+/// before it. Claude, Lanetally, Codex, Dsh and Agy pass it to their launch;
+/// Exec and Qoder declare no `resume`, and `start::reoffered` refuses theirs.
 /// Whether the start sent a result: one that did not ends the driver.
 fn run_seat(
     kind: AdapterKind,
@@ -6515,7 +6524,7 @@ fn serve_with(
             Some("resume") => {
                 let handle = message.get("session_ref").and_then(Value::as_str);
                 let correlation = (field("effect_id"), field("attempt_id"));
-                offer = start::reoffered(&offer, negotiated, correlation, handle);
+                offer = start::reoffered(kind, &offer, negotiated, correlation, handle);
             }
             Some("start") => {
                 let (effect_id, attempt_id) = (field("effect_id"), field("attempt_id"));

@@ -56,22 +56,67 @@ impl super::Engine {
     /// `secrets.env` in the run-local directory, as spelled: the spelling
     /// a reach seals beside the place it leads to (U8h, ruling 17).
     pub(super) fn secrets_store_spelling(&self) -> PathBuf {
-        (self.secrets_file.clone()).unwrap_or_else(|| self.run_local().join(crate::places::SECRETS))
+        self.secrets_file
+            .clone()
+            .unwrap_or_else(|| self.run_local().join(crate::places::SECRETS))
     }
 
-    /// The secrets store as this run keeps it (U8h, ruling 18): its
-    /// configured spelling resolved to its canonical place the first time
-    /// anything uses it, a seat's input or a box, and never again for the
-    /// run, so making the store, the path a seat's input names and the place
-    /// a box's reach seals are one. The run-local directory, the default
-    /// store's folder, is the run's own, made first as its results and
-    /// artifact root are; any other folder of the store is resolved as it
-    /// stands, and one that is missing refuses (run 6's L1).
+    /// The secrets store recorded on this run's `run/started` event
+    /// (decision 0012 addendum, #1461 M2): absent for legacy runs, pinned when
+    /// a string, or malformed when present with a non-string JSON type.
+    pub(crate) fn started_secrets_store(&self) -> StartedSecretsStore<'_> {
+        const FIELD: &str = "secrets_store";
+        let Some(event) = self
+            .replay
+            .events
+            .first()
+            .filter(|event| event.event_type == brokkr_core::EventType::RunStarted)
+        else {
+            return StartedSecretsStore::Absent;
+        };
+        let Some(value) = event.payload.get(FIELD) else {
+            return StartedSecretsStore::Absent;
+        };
+        match JsonKind::classify(value) {
+            Ok(store) => StartedSecretsStore::Pinned(store),
+            Err(found) => StartedSecretsStore::Malformed {
+                field: FIELD,
+                found,
+            },
+        }
+    }
+
+    /// The secrets store as this run keeps it (U8h, ruling 18): launch always
+    /// resolves the configured store once and pins it here via
+    /// [`Self::pin_kept_store`] (#1461 H1/S1), so making the store, the path a
+    /// seat's input names and the place a box's reach seals are one. Only an
+    /// engine constructed directly without launch resolves its spelling lazily
+    /// on first use, making the run-local directory first while any other
+    /// missing folder refuses (run 6's L1).
     pub(super) fn kept_store(&self) -> &KeptStore {
         self.store_place.get_or_init(|| {
             drop(std::fs::create_dir_all(self.run_local()));
             KeptStore::resolved(self.secrets_store_spelling())
         })
+    }
+
+    /// Hand the engine the store's kept canonical `place` resolved once at
+    /// launch (#1461 H1) alongside its absolute configured `spelling` (S1):
+    /// every seat input, driver argument and box reach binds only `place`,
+    /// while `spelling` is kept solely for ruling 17's `led` checks in the
+    /// engine and the box.
+    pub(crate) fn pin_kept_store(
+        &mut self,
+        spelling: PathBuf,
+        place: PathBuf,
+        create_run_local: bool,
+    ) {
+        if create_run_local {
+            drop(std::fs::create_dir_all(self.run_local()));
+        }
+        let kept = KeptStore::pinned(spelling, place);
+        self.secrets_file = Some(kept.spelling.clone());
+        self.store_place = std::sync::OnceLock::from(kept);
     }
 
     /// The operator-side store path threaded to drivers and sealed in a
@@ -91,11 +136,11 @@ impl super::Engine {
         let unresolved =
             |spelling: &Path, kind| Unprepared::Unresolved(spelling.to_path_buf(), kind);
         let place = (kept.place.as_ref()).map_err(|kind| unresolved(&kept.spelling, *kind))?;
-        let spelling = self.secrets_store_spelling();
-        match store_place(&spelling) {
+        let spelling = &kept.spelling;
+        match store_place(spelling) {
             Ok(now) if now == *place => Ok(place),
-            Ok(_) => Err(Unprepared::Strayed(spelling, place.clone())),
-            Err(error) => Err(unresolved(&spelling, error.kind())),
+            Ok(_) => Err(Unprepared::Strayed(spelling.clone(), place.clone())),
+            Err(error) => Err(unresolved(spelling, error.kind())),
         }
     }
 
@@ -109,11 +154,11 @@ impl super::Engine {
     /// another place, before anything is made there (ruling 17). Doctor's
     /// and the probe's own seals, which name no store, are not boxed writers
     /// and never pass through here. An unboxed spawn, `hands` none, makes
-    /// nothing, but once the run has resolved its kept place, as a seat's
-    /// input names it or a box seals or makes it, it refuses as a box would
-    /// where the spelling no longer leads there (ruling 18); a run that never
-    /// used the store resolves nothing, so its unboxed spawns are never
-    /// judged by it.
+    /// nothing, and because launch always pins `store_place`, [`Self::led`]
+    /// always judges unboxed spawns of launched runs too, refusing as a box
+    /// would if the spelling no longer leads to the kept place (ruling 17/18).
+    /// Only an engine constructed directly without launch that never resolved
+    /// its store has no kept place to judge.
     pub(super) fn prepared(
         &self,
         artifacts: &Path,
@@ -129,15 +174,69 @@ impl super::Engine {
             let sealed = self.reach.sealed(spec).and_then(sealed_store);
             let place = sealed.ok_or(Unprepared::Storeless)?;
             make_root(artifacts)?;
-            let store = self.led(self.kept_store())?;
+            let kept = self.kept_store();
+            let store = self.led(kept)?;
             if place != store {
-                let spelling = self.secrets_store_spelling();
-                return Err(Unprepared::Strayed(spelling, place.to_path_buf()));
+                return Err(Unprepared::Strayed(
+                    kept.spelling.clone(),
+                    place.to_path_buf(),
+                ));
             }
             Ok(make_store(store)?)
         };
         made().err()
     }
+}
+
+/// Closed set of non-string JSON value kinds found in a malformed
+/// `secrets_store` pin (#1461 M2, L7).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JsonKind {
+    Null,
+    Bool,
+    Number,
+    Array,
+    Object,
+}
+
+impl JsonKind {
+    /// Decode a `secrets_store` JSON value as its string or its non-string kind.
+    fn classify(value: &serde_json::Value) -> Result<&str, Self> {
+        match value {
+            serde_json::Value::String(store) => Ok(store.as_str()),
+            serde_json::Value::Null => Err(Self::Null),
+            serde_json::Value::Bool(_) => Err(Self::Bool),
+            serde_json::Value::Number(_) => Err(Self::Number),
+            serde_json::Value::Array(_) => Err(Self::Array),
+            serde_json::Value::Object(_) => Err(Self::Object),
+        }
+    }
+}
+
+impl std::fmt::Display for JsonKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Null => "null",
+            Self::Bool => "boolean",
+            Self::Number => "number",
+            Self::Array => "array",
+            Self::Object => "object",
+        })
+    }
+}
+
+/// The `secrets_store` pin decoded from a run's `run/started` event (#1461 M2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum StartedSecretsStore<'a> {
+    /// No `secrets_store` field was written (run started before #1461).
+    Absent,
+    /// Valid string pin.
+    Pinned(&'a str),
+    /// Field is present but its JSON value is not a string.
+    Malformed {
+        field: &'static str,
+        found: JsonKind,
+    },
 }
 
 /// The secrets store one run keeps (U8h, ruling 18): the spelling it was
@@ -151,11 +250,26 @@ pub(super) struct KeptStore {
 }
 
 impl KeptStore {
+    /// Make the configured spelling absolute in one home (decision 0071 ruling 5).
+    fn absolute_spelling(spelling: PathBuf) -> PathBuf {
+        std::path::absolute(&spelling).unwrap_or(spelling)
+    }
+
     /// The store configured at `spelling`, resolved now.
     fn resolved(spelling: PathBuf) -> KeptStore {
-        let spelling = std::path::absolute(&spelling).unwrap_or(spelling);
+        let spelling = Self::absolute_spelling(spelling);
         let place = store_place(&spelling).map_err(|error| error.kind());
         KeptStore { spelling, place }
+    }
+
+    /// A store resolved once at launch to its canonical kept `place` (#1461
+    /// H1), keeping the absolute configured `spelling` only for ruling 17's
+    /// engine and box checks (S1).
+    pub(crate) fn pinned(spelling: PathBuf, place: PathBuf) -> KeptStore {
+        KeptStore {
+            spelling: Self::absolute_spelling(spelling),
+            place: Ok(place),
+        }
     }
 
     /// The store as a box's reach seals it, `(place, spelling)`. Unresolved,

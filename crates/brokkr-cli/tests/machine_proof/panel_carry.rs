@@ -370,10 +370,26 @@ fn the_member_verb_forwards_the_same_secret_store_that_resume_uses() {
     assert_eq!(code, Some(2), "{stderr}");
     let run = Workspace::run_id(&stderr);
     let before = journal(&ws, &run).len();
-    for extra in [vec![], vec!["--secrets-file", other.to_str().unwrap()]] {
+    let root = std::fs::canonicalize(ws.path()).unwrap();
+    let started = root.join(".forge/ops.env");
+    for (extra, resolved) in [
+        (vec![], root.join(".forge/secrets.env")),
+        (
+            vec!["--secrets-file", other.to_str().unwrap()],
+            root.join(".forge/other.env"),
+        ),
+    ] {
         let (code, _, stderr) = retry_with(&ws, &run, &extra);
         assert_eq!(code, Some(1), "{stderr}");
-        assert!(stderr.starts_with("inputs moved for effects "), "{stderr}");
+        let expected = format!(
+            "error: run '{run}' started with secrets store '{}', which differs from the store '{}' \
+             resolved now (decision 0012); continue it with `brokkr resume --run {run} \
+             --secrets-file '{}'` to keep the store the run started with",
+            started.display(),
+            resolved.display(),
+            started.display()
+        );
+        assert_eq!(stderr.trim(), expected, "{stderr}");
         assert_eq!(journal(&ws, &run).len(), before);
     }
     let (code, _, stderr) = retry_with(&ws, &run, &["--secrets-file", store.to_str().unwrap()]);

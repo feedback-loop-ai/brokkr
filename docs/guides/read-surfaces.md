@@ -299,6 +299,36 @@ over time, cost limits, costs for codex and dsh, and why findings were
 dismissed — is listed under `not_recorded` instead of a number. Reading
 writes nothing and creates no journal.
 
+### `brokkr stats graph` — one recipe's delivery graph
+
+One recipe's state machine and its journal traffic over `--range` (`24h`,
+`7d` default, or `30d`), for `--recipe` (default the realm's busiest in the
+range, else the first known by name) and `--realm` (decision 0129, #1145,
+#1167). Without `--json`, it prints two parts from one derivation in
+`brokkr-view`:
+
+- **The delivery graph**, drawn in the run rail's grammar by the TUI's shared
+  painter: each state as a node with runs entered and median stay (`∙` when a
+  run is live there, `·` when never entered, `⊗` on terminals), arrows with
+  counts only for taken links, `↻n` for self-loops, return arcs with `×n` for
+  taken back rules (nested onto further rows and split across `›` and `‹`
+  where a wide recipe folds), roads down `╰─ n ─ᐳ ⊗` to terminals beneath
+  the row, parks and never-fired rules, and a legend. A recipe that does not
+  compile and that no run carries omits the drawing and prints its refusal,
+  both tables' headers empty, and the footer lines.
+- **The aligned states and rules tables**, followed by any retired rules,
+  drift count, run endings, ledger summary and live runs, unchanged from
+  #1167.
+
+Both parts read the terminal's width once through `Width::Stdout` (a whole,
+nonzero `COLUMNS`, else stdout's own columns when stdout is a terminal): the
+drawing fits any positive narrow width down to one column (capped at 1000,
+else 100 columns when piped or unreadable), while the tables keep their
+20-to-1000 column clamp (else 80). That fit is exact for the text
+`tui/width_tests.rs` binds; text whose width depends on its neighbours is
+accepted debt (decision 0129, #1475). `--json` emits the `GraphView` model
+verbatim, and reading writes nothing.
+
 ### `brokkr queue list` — what waits, and why
 
 The dispatcher's queue (decision 0068), in order: each waiting entry with

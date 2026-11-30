@@ -1,31 +1,114 @@
 //! The graph's painter: it walks a [`Plan`] and writes cells through the
 //! one sanitized constructor, and computes no geometry of its own.
 
+use ratatui::buffer::Buffer;
+
 use super::*;
 
-/// One frame's cells. A cell holding `None` is the second column of a
-/// double-width glyph, already paid for by its neighbour — which is why
+/// One frame's cells. A cell holding `None` is a trailing column of a
+/// multi-width glyph, already paid for by its neighbour — which is why
 /// every width here is ratatui's own measurement rather than a count.
 pub(super) type Cells = Vec<Vec<Option<(String, Style)>>>;
 
-/// Write sanitized text at a cell position. Bounded by the grid itself
-/// rather than by a branch: the plan fits, and the zip is what makes
-/// that structural instead of asserted.
+/// Turn orphaned `None` spacer slots starting at `at` back into blank cells.
+fn clear_orphan_spacers(line: &mut [Option<(String, Style)>], at: usize) {
+    for slot in line.iter_mut().skip(at) {
+        if slot.is_some() {
+            break;
+        }
+        *slot = Some((" ".to_string(), plain()));
+    }
+}
+
+/// Attach zero-width sanitized text `shown` at column `x`, preserving the
+/// hosting cell's style and updating its trailing `None` spacers whenever
+/// appending a selector narrows or widens the cell. At column `0`, parks
+/// `shown` ahead of a blank cell so the next write at `0` keeps it.
+fn put_zero_width(line: &mut [Option<(String, Style)>], x: usize, shown: &str) {
+    if x == 0 {
+        for (cell, _) in line.iter_mut().take(1).flatten() {
+            if let Some(prefix) = cell.strip_suffix(' ') {
+                *cell = format!("{prefix}{shown} ");
+            } else {
+                cell.insert_str(0, shown);
+            }
+        }
+        return;
+    }
+    let end = x.min(line.len());
+    let Some(idx) = line[..end].iter().rposition(Option::is_some) else {
+        return;
+    };
+    let (before, after) = line.split_at_mut(idx + 1);
+    let old_w = 1 + after.iter().take_while(|c| c.is_none()).count();
+    for (cell, _) in before[idx].iter_mut() {
+        let candidate = format!("{cell}{shown}");
+        let new_w = width_of(&candidate).max(1);
+        if new_w - 1 > after.len() {
+            return;
+        }
+        *cell = candidate;
+        if new_w < old_w {
+            for slot in &mut after[new_w - 1..old_w - 1] {
+                *slot = Some((" ".to_string(), plain()));
+            }
+        } else if new_w > old_w {
+            for slot in &mut after[old_w - 1..new_w - 1] {
+                *slot = None;
+            }
+            clear_orphan_spacers(after, new_w - 1);
+        }
+    }
+}
+
+/// Write sanitized text at a cell position. Bounded by the grid itself:
+/// each unit spends the display columns [`cells_of`] measures, zero-width
+/// writes attach without corrupting spacers or style, and widths over one
+/// are followed by `None` spacers for the remaining columns, so for the
+/// text `tui/width_tests.rs` binds, a painted row's first `i` cells measure
+/// `i` columns wherever a glyph ends there. The rest is the debt decision
+/// 0129 records (#1475).
 pub(super) fn put(cells: &mut Cells, x: usize, row: usize, text: &str, style: Style) {
-    let glyphs: Vec<Option<(String, Style)>> = safe(text)
-        .chars()
-        .flat_map(|character| {
-            let glyph = character.to_string();
-            let wide = width_of(&glyph) > 1;
-            let mut pair = vec![Some((glyph, style))];
-            pair.resize(1 + usize::from(wide), None);
-            pair
-        })
-        .collect();
+    let (shown, units) = cells_of(text, &mut width_of);
     for line in cells.iter_mut().skip(row).take(1) {
+        if units.is_empty() {
+            if !shown.is_empty() {
+                put_zero_width(line, x, &shown);
+            }
+            return;
+        }
+        let mut glyphs: Vec<Option<(String, Style)>> = Vec::new();
+        let mut col = x;
+        for unit in &units {
+            if col + unit.cols > line.len() {
+                break;
+            }
+            glyphs.push(Some((shown[unit.start..unit.end].to_string(), style)));
+            glyphs.resize(glyphs.len() + unit.cols.saturating_sub(1), None);
+            col += unit.cols;
+        }
+        if !glyphs.is_empty() && line.get(x).is_some_and(Option::is_none) {
+            let head = line[..x].iter().rposition(Option::is_some).unwrap_or(0);
+            for slot in &mut line[head..x] {
+                *slot = Some((" ".to_string(), plain()));
+            }
+        }
+        if x == 0 {
+            for ((cell, _), (first, _)) in line
+                .iter()
+                .take(1)
+                .flatten()
+                .zip(glyphs.iter_mut().take(1).flatten())
+            {
+                if let Some(prefix) = cell.strip_suffix(' ') {
+                    first.insert_str(0, prefix);
+                }
+            }
+        }
         for (cell, glyph) in line.iter_mut().skip(x).zip(glyphs.iter()) {
             cell.clone_from(glyph);
         }
+        clear_orphan_spacers(line, col);
     }
 }
 
@@ -164,13 +247,44 @@ pub(super) fn selection_box(cells: &mut Cells, seg: &Seg, plan: &Plan) {
 /// wears a head, matching the rail's own asymmetry: `ᐳ` marks arrival,
 /// never departure. The head sits inside the landing corner, pointing
 /// into it.
+///
+/// An arc [`nest`] dealt a deeper row rides `level` rows under `row`, and
+/// its ends rise to `row` through the rows between ([`stem`]). An arc a
+/// fold cut ends at the fold's own marks, `›` and `‹` (#1145).
 pub(super) fn arc(cells: &mut Cells, arc: &Arc, row: usize) {
+    let at = row + arc.level;
     for x in arc.to..=arc.from {
-        put(cells, x, row, "─", plain());
+        put(cells, x, at, "─", plain());
     }
-    put(cells, arc.to, row, "╰", plain());
-    put(cells, arc.from, row, "╯", plain());
-    put(cells, arc.to + 1, row, "ᐸ", plain());
+    let (left, right, head) = match arc.reach {
+        Reach::Whole => ("╰", "╯", true),
+        Reach::FromLater => ("╰", "›", true),
+        Reach::ToEarlier => ("‹", "╯", false),
+        Reach::Through => ("‹", "›", false),
+        Reach::Down => ("╰", "─", false),
+    };
+    put(cells, arc.to, at, left, plain());
+    put(cells, arc.from, at, right, plain());
+    if head {
+        put(cells, arc.to + 1, at, "ᐸ", plain());
+    }
+    for x in arc.stems() {
+        for above in row..at {
+            stem(cells, x, above);
+        }
+    }
+}
+
+/// A deeper arc's end passing a shallower row: a junction where it meets
+/// a road already drawn there, so both read through it, else `│`.
+fn stem(cells: &mut Cells, x: usize, row: usize) {
+    let glyph = match under(cells, x, row).as_str() {
+        "─" | "┼" => "┼",
+        "╰" | "├" => "├",
+        "╯" | "┤" => "┤",
+        _ => "│",
+    };
+    put(cells, x, row, glyph, plain());
 }
 
 /// A fork and its rejoin. **The rejoin is drawn always** — it is the
@@ -268,6 +382,14 @@ fn paint_seg(cells: &mut Cells, seg: &Seg, plan: &Plan, tick: usize, animate: bo
 /// table and the trail; current is the filled, coloured rail glyph.
 /// Different attribute, different cell, different axis.
 pub(super) fn paint(plan: &Plan, tick: usize, animate: bool) -> Vec<Line<'static>> {
+    let cells = paint_cells(plan, tick, animate);
+    cells.iter().map(|row| row_line(row)).collect()
+}
+
+/// The plan painted into cells, before they become lines: the run rail's
+/// frame, and the grid `brokkr stats graph` writes a recipe's counts over
+/// (#1145), so the one painter draws both.
+pub(super) fn paint_cells(plan: &Plan, tick: usize, animate: bool) -> Cells {
     let blank = Some((" ".to_string(), plain()));
     let mut cells: Cells = vec![vec![blank; plan.width]; plan.rows];
     // One rail, from the first segment's first node to the last one's.
@@ -297,9 +419,12 @@ pub(super) fn paint(plan: &Plan, tick: usize, animate: bool) -> Vec<Line<'static
     }
     // The roads back run on their own reserved row, under the names and
     // under the box's lower edge: nothing else is drawn there, so the
-    // arcs overwrite nothing and are overwritten by nothing.
+    // arcs overwrite nothing and are overwritten by nothing. The shallow
+    // rows first, so a deeper arc's ends find the roads they pass.
     if let Some(row) = plan.arc_row {
-        for road in &plan.arcs {
+        let mut roads: Vec<&Arc> = plan.arcs.iter().collect();
+        roads.sort_by_key(|road| road.level);
+        for road in roads {
             arc(&mut cells, road, row);
         }
     }
@@ -310,7 +435,7 @@ pub(super) fn paint(plan: &Plan, tick: usize, animate: bool) -> Vec<Line<'static
         let x = plan.width.saturating_sub(1);
         put(&mut cells, x, plan.rail_row, "›", plain());
     }
-    cells.iter().map(|row| row_line(row)).collect()
+    cells
 }
 
 /// Where the rail's cursor stands on a graph: the selected phase, and
@@ -373,6 +498,33 @@ pub(super) fn graph_lines(
     lines
 }
 
+/// Write sanitized lines into `buf` inside `area` using [`cells_of`], so each
+/// cell unit keeps its measured column width instead of letting `Paragraph`
+/// re-segment multi-grapheme clusters (such as Lam-Alef) and clip the row.
+pub(super) fn render_lines(lines: &[Line<'_>], area: Rect, buf: &mut Buffer) {
+    let right = usize::from(area.right());
+    for (dy, line) in lines.iter().take(usize::from(area.height)).enumerate() {
+        let y = area.y + dy as u16;
+        let mut x = usize::from(area.x);
+        'spans: for span in &line.spans {
+            let style = line.style.patch(span.style);
+            let (shown, units) = cells_of(&span.content, &mut width_of);
+            for unit in units {
+                if x + unit.cols > right {
+                    break 'spans;
+                }
+                buf[(x as u16, y)]
+                    .set_symbol(&shown[unit.start..unit.end])
+                    .set_style(style);
+                for offset in 1..unit.cols {
+                    buf[((x + offset) as u16, y)].reset();
+                }
+                x += unit.cols;
+            }
+        }
+    }
+}
+
 pub(super) fn draw_graph(
     frame: &mut Frame,
     area: Rect,
@@ -385,16 +537,16 @@ pub(super) fn draw_graph(
         phase: tui.cursor[0].as_deref(),
         node: tui.node.as_deref(),
     };
-    let cells = (
-        usize::from(area.width.saturating_sub(2)),
-        usize::from(area.height.saturating_sub(2)),
+    let block = pane("graph", tui.pane == 0)
+        .title_top(brand(fleet_live(views), tui.ticks, tui.animate).right_aligned());
+    let inner = block.inner(area);
+    frame.render_widget(block, area);
+    let lines = graph_lines(
+        tui,
+        view,
+        lens,
+        &rail,
+        (usize::from(inner.width), usize::from(inner.height)),
     );
-    let lines = graph_lines(tui, view, lens, &rail, cells);
-    frame.render_widget(
-        Paragraph::new(lines).block(
-            pane("graph", tui.pane == 0)
-                .title_top(brand(fleet_live(views), tui.ticks, tui.animate).right_aligned()),
-        ),
-        area,
-    );
+    render_lines(&lines, inner, frame.buffer_mut());
 }

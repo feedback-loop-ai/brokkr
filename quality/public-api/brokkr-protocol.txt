@@ -108,6 +108,7 @@ pub fn brokkr_protocol::adapters::HandsNotice::parse(&serde_json::value::Value) 
 pub fn brokkr_protocol::adapters::HandsNotice::to_value(&self) -> serde_json::value::Value
 pub fn brokkr_protocol::adapters::HandsNotice::workspace_tool(&self) -> &str
 pub const brokkr_protocol::adapters::ACCESS: &str
+pub const brokkr_protocol::adapters::AGY_REJOIN_STANDING: (&str, &str)
 pub const brokkr_protocol::adapters::DEFAULT_WORKSPACE_TOOL: &str
 pub const brokkr_protocol::adapters::EFFORT_NOT_APPLICABLE: &str
 pub const brokkr_protocol::adapters::EFFORT_NOT_REPORTED: &str

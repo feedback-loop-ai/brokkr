@@ -1170,7 +1170,10 @@ fn doctor_reports_providers_and_models_read_from_the_adapter_files() {
     assert!(rendered.contains("BROKKR_LANETALLY_BIN"), "{rendered}");
     // The declared models are read from the file, not from a list here.
     assert!(
-        rendered.contains("serves fable, haiku, opus, sonnet"),
+        rendered.contains(
+            "serves fable (claude-fable-5-2), haiku (claude-haiku-4-5-20251001), \
+             opus (claude-opus-5-5), sonnet (claude-sonnet-5-5)"
+        ),
         "{rendered}"
     );
     assert!(
@@ -1205,7 +1208,9 @@ fn doctor_says_which_model_each_agent_would_run_here() {
     let dir = tempfile::tempdir().unwrap();
     let rendered = shipped(dir.path(), always_present).render();
     assert!(
-        rendered.contains("ok       agent chief-architect: would run fable via claude here"),
+        rendered.contains(
+            "ok       agent chief-architect: would run fable (claude-fable-5-2) via claude here"
+        ),
         "{rendered}"
     );
     assert!(rendered.contains("chain fable → opus"), "{rendered}");
@@ -1406,7 +1411,7 @@ fn doctor_names_every_route_taking_its_credential_from_the_ambient_environment()
 
 /// An adapters tree with one provider fronting two routes, each with a
 /// credential of its own: the shape decision 0040 ruling 4 is about.
-fn two_credentialled_routes(adapters: &Path) {
+pub(super) fn two_credentialled_routes(adapters: &Path) {
     std::fs::create_dir_all(adapters).unwrap();
     let many = json!({
         "provider": "many",

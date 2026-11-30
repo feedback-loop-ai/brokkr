@@ -10,7 +10,7 @@ use anyhow::{Context, Result};
 use brokkr_core::policy::audit::SWEEP_BUDGET;
 use brokkr_runtime::bundle::is_engine_owned;
 use brokkr_runtime::launch::{self, BundleSource};
-use brokkr_runtime::places::{FOLDER, SECRETS};
+use brokkr_runtime::places::{SecretsStore, FOLDER, SECRETS};
 use brokkr_runtime::realms::World;
 
 use crate::cli_args::{CompileArgs, DoctorArgs, DriverArgs, FakeDriverArgs, InitArgs};
@@ -54,7 +54,7 @@ pub(crate) fn init(InitArgs { dir, cli }: InitArgs) -> Result<ExitCode> {
     let root = crate::folder::admit::root(&dir)?;
     let home = std::env::var_os("HOME").unwrap_or_default();
     let os = std::env::consts::OS;
-    let scaffold = scaffold_with_host(&root, &path, os, &home, cli)?;
+    let scaffold = scaffold_with_host(&root, &path, os, &home, &cli)?;
     let folder = root.join(FOLDER);
     eprintln!(
         "initialized {} (digest {}), writing:",
@@ -104,9 +104,9 @@ fn scaffold_with_host(
     path: &OsStr,
     os: &str,
     home: &OsStr,
-    cli: Option<init::Cli>,
+    cli: &[init::Cli],
 ) -> Result<init::Scaffold> {
-    let mut scaffold = init::init(root, path, os, Path::new(home), cli)?;
+    let mut scaffold = init::init(root, path, os, Path::new(home), cli.iter().copied())?;
     let host_file = brokkr_runtime::admission::host_file(
         std::env::var_os("XDG_CONFIG_HOME"),
         Some(home.to_owned()),
@@ -150,7 +150,12 @@ pub(crate) fn doctor(
     let report = doctor::doctor(
         bundle.as_deref(),
         db.as_deref(),
-        &DoctorDefaults::of(cwd, secrets_file).with_personal(recipes::personal::placed()),
+        &DoctorDefaults::of_in(
+            cwd,
+            secrets_file,
+            brokkr_runtime::places::host_secrets_here(),
+        )
+        .with_personal(recipes::personal::placed()),
         realms.as_deref(),
     );
     println!("{}", report.render());
@@ -310,48 +315,117 @@ fn record_of(layout: &Layout, escape: bool, flag: Option<PathBuf>) -> Result<Pat
     Ok(flag.map_or_else(place, Ok)?)
 }
 
-/// `brokkr system secrets`: set, list or remove a name in the secrets store,
-/// the flag's, else the run-local state's (decision 0083).
+/// Resolve the secrets store for `brokkr system secrets` and
+/// `brokkr system probe harness` (`probe::read_places`): `--host`, else
+/// `--secrets-file`, else the one resolver over the workspace and host stores
+/// (decision 0012 addendum, #1461 rulings A and B).
+pub(super) fn resolve_secrets_target(
+    layout: &Layout,
+    host: bool,
+    flag: Option<PathBuf>,
+) -> Result<SecretsStore> {
+    use brokkr_runtime::places::{
+        host_secrets_here, resolve_secrets_store_here, SecretsStoreSource,
+    };
+    if host {
+        return Ok(SecretsStore {
+            path: host_secrets_here()?,
+            source: SecretsStoreSource::Host,
+        });
+    }
+    // `resolve_secrets_store` returns `Ok(Flag)` unconditionally when `flag` is
+    // `Some` (proved by `resolve_secrets_store_here_with_flag_returns_flag_for_file_dir_and_dangling_link`);
+    // one call avoids an unreachable `?` on a `Some`-only arm while leaving
+    // `layout.state_file` untouched when `--secrets-file` is passed.
+    let workspace = match flag {
+        Some(_) => PathBuf::new(),
+        None => layout.state_file(false, SECRETS)?,
+    };
+    Ok(resolve_secrets_store_here(flag, workspace)?)
+}
+
+/// Create any missing directories leading to the host secrets store with mode
+/// `0700` without altering the permissions of any directory that already
+/// exists (#1461 ruling A).
+pub(super) fn ensure_host_dir(store: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::DirBuilderExt;
+    let Some(parent) = store.parent().filter(|p| !p.as_os_str().is_empty()) else {
+        return Ok(());
+    };
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(parent)
+}
+
+/// `brokkr system secrets`: set, list or remove a name in the secrets store
+/// (decision 0012 addendum, #1461).
 pub(crate) fn secrets(workspace: &Path, command: SecretsCmd) -> Result<ExitCode> {
-    use brokkr_protocol::secret;
     let layout = Layout::discover(workspace)?;
     layout.refuse_old()?;
-    let store = |flag: Option<PathBuf>| -> Result<PathBuf> {
-        Ok(flag.map_or_else(|| layout.state_file(false, SECRETS), Ok)?)
+    let (host, secrets_file) = match &command {
+        SecretsCmd::Set {
+            host, secrets_file, ..
+        }
+        | SecretsCmd::List { host, secrets_file }
+        | SecretsCmd::Remove {
+            host, secrets_file, ..
+        } => (*host, secrets_file.clone()),
     };
+    let store = resolve_secrets_target(&layout, host, secrets_file)?;
     match command {
-        SecretsCmd::Set { name, secrets_file } => {
-            let secrets_file = store(secrets_file)?;
-            let value = std::io::read_to_string(std::io::stdin())
-                .context("reading the secret value from stdin")?;
-            // stdin values arrive newline-terminated; the value
-            // itself must be single-line (validated in the store).
-            let value = value.strip_suffix('\n').unwrap_or(&value);
-            let value = value.strip_suffix('\r').unwrap_or(value);
-            let warning =
-                secret::store_set(&secrets_file, &name, value).map_err(|e| anyhow::anyhow!(e))?;
-            if let Some(warning) = warning {
-                eprintln!("{warning}");
-            }
-            eprintln!("set {name} in {}", secrets_file.display());
-        }
-        SecretsCmd::List { secrets_file } => {
-            for name in secret::store_names(&store(secrets_file)?).map_err(anyhow::Error::msg)? {
-                println!("{name}");
-            }
-        }
-        SecretsCmd::Remove { name, secrets_file } => {
-            let secrets_file = store(secrets_file)?;
-            let removed = secret::store_remove(&secrets_file, &name).map_err(anyhow::Error::msg)?;
-            anyhow::ensure!(
-                removed,
-                "no secret named '{name}' in {}",
-                secrets_file.display()
-            );
-            eprintln!("removed {name} from {}", secrets_file.display());
-        }
-    }
+        SecretsCmd::Set { name, .. } => secrets_set(&store, &name, host),
+        SecretsCmd::List { .. } => secrets_list(&store),
+        SecretsCmd::Remove { name, .. } => secrets_remove(&store, &name),
+    }?;
     Ok(Exit::Completed.into())
+}
+
+fn secrets_set(store: &SecretsStore, name: &str, host: bool) -> Result<()> {
+    let value =
+        std::io::read_to_string(std::io::stdin()).context("reading the secret value from stdin")?;
+    // stdin values arrive newline-terminated; the value
+    // itself must be single-line (validated in the store).
+    let value = value.strip_suffix('\n').unwrap_or(&value);
+    let value = value.strip_suffix('\r').unwrap_or(value);
+    if host {
+        ensure_host_dir(&store.path).with_context(|| {
+            format!(
+                "creating host secrets directory for {}",
+                store.path.display()
+            )
+        })?;
+    }
+    let warning = brokkr_protocol::secret::store_set(&store.path, name, value)
+        .map_err(|e| anyhow::anyhow!(e))?;
+    if let Some(warning) = warning {
+        eprintln!("{warning}");
+    }
+    eprintln!("set {name} in {} ({})", store.path.display(), store.source);
+    Ok(())
+}
+
+fn secrets_list(store: &SecretsStore) -> Result<()> {
+    for name in brokkr_protocol::secret::store_names(&store.path).map_err(anyhow::Error::msg)? {
+        println!("{name}");
+    }
+    Ok(())
+}
+
+fn secrets_remove(store: &SecretsStore, name: &str) -> Result<()> {
+    let removed =
+        brokkr_protocol::secret::store_remove(&store.path, name).map_err(anyhow::Error::msg)?;
+    anyhow::ensure!(
+        removed,
+        "no secret named '{name}' in {}",
+        store.path.display()
+    );
+    eprintln!(
+        "removed {name} from {} ({})",
+        store.path.display(),
+        store.source
+    );
+    Ok(())
 }
 
 /// `brokkr driver`: serve a built-in forge-driver/v1 adapter.

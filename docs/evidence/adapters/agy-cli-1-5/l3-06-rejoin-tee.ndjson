@@ -1,0 +1,36 @@
+{"conversation_id": "1e687896-bdc4-4750-a2ce-1fc21addad6c", "event": "init", "init": {"model": "gemini-4-neon", "permission_mode": "request-review"}}
+{"event": "step_update", "step_update": {"state": "DONE", "step_index": 10, "step_type": "user_input"}}
+{"event": "step_update", "step_update": {"state": "DONE", "step_index": 11, "step_type": "system_message"}}
+{"event": "step_update", "step_update": {"state": "DONE", "step_index": 12, "step_type": "agent_response", "usage": {"cache_read_tokens": 0, "input_tokens": 20043, "output_tokens": 640, "thinking_tokens": 571, "total_tokens": 20683}}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 13, "step_type": "tool"}}
+{"event": "step_update", "step_update": {"state": "DONE", "step_index": 13, "step_type": "tool"}}
+{"event": "step_update", "step_update": {"state": "DONE", "step_index": 14, "step_type": "agent_response", "usage": {"cache_read_tokens": 17994, "input_tokens": 2772, "output_tokens": 99, "thinking_tokens": 35, "total_tokens": 2871}}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 15, "step_type": "tool"}}
+{"event": "step_update", "step_update": {"state": "DONE", "step_index": 15, "step_type": "tool"}}
+{"event": "step_update", "step_update": {"state": "DONE", "step_index": 16, "step_type": "agent_response", "usage": {"cache_read_tokens": 18717, "input_tokens": 2242, "output_tokens": 201, "thinking_tokens": 93, "total_tokens": 2443}}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 17, "step_type": "tool"}}
+{"event": "step_update", "step_update": {"state": "DONE", "step_index": 17, "step_type": "tool"}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 18, "step_type": "agent_response"}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 18, "step_type": "agent_response"}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 18, "step_type": "agent_response"}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 18, "step_type": "agent_response"}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 18, "step_type": "agent_response"}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 18, "step_type": "agent_response"}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 18, "step_type": "agent_response"}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 18, "step_type": "agent_response"}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 18, "step_type": "agent_response"}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 18, "step_type": "agent_response"}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 18, "step_type": "agent_response"}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 18, "step_type": "agent_response"}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 18, "step_type": "agent_response"}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 18, "step_type": "agent_response"}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 18, "step_type": "agent_response"}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 18, "step_type": "agent_response"}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 18, "step_type": "agent_response"}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 18, "step_type": "agent_response"}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 18, "step_type": "agent_response"}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 18, "step_type": "agent_response"}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 18, "step_type": "agent_response"}}
+{"event": "step_update", "step_update": {"state": "ACTIVE", "step_index": 18, "step_type": "agent_response"}}
+{"event": "step_update", "step_update": {"state": "DONE", "step_index": 18, "step_type": "agent_response", "usage": {"cache_read_tokens": 18910, "input_tokens": 2333, "output_tokens": 183, "thinking_tokens": 15, "total_tokens": 2516}}}
+{"event": "result", "result": {"conversation_id": "1e687896-bdc4-4750-a2ce-1fc21addad6c", "duration_seconds": 56.263433652, "num_turns": 2, "status": "SUCCESS", "usage": {"cache_read_tokens": 105253, "input_tokens": 50857, "output_tokens": 2362, "thinking_tokens": 1500, "total_tokens": 53219}}}

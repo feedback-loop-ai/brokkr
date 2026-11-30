@@ -1639,7 +1639,7 @@ fn bound_start_resume_and_manifest_differences_are_explicit() {
     let bundle = bundle(dir.path(), single_body(vec!["driver".into()]));
     let store = Store::open(&dir.path().join("bound.db")).unwrap();
     let dispatch = dispatch(&bundle);
-    let engine = Engine::start_with_dispatch(
+    let engine = Engine::start_dispatched(
         store,
         bundle.clone(),
         "bound",
@@ -1754,7 +1754,7 @@ fn a_composed_run_resumes_and_refuses_when_its_base_moved() {
     // that lineage gains a version that can carry `capabilities`.
     let store = Store::open(&dir.path().join("composed.db")).unwrap();
     let envelope = dispatch(&composed);
-    match Engine::start_with_dispatch(
+    match Engine::start_dispatched(
         store,
         composed.clone(),
         "composed",
@@ -2130,77 +2130,6 @@ pub(super) fn panel_input(names: &[&str]) -> Value {
         "feature":"feature", "phase":"work", "workdir":".",
         "allowed_results":["complete"], "context":{}, "members":members,
     })
-}
-
-#[test]
-fn panel_execution_covers_spawn_failure_indeterminate_and_success_joins() {
-    let (_dir, mut failed) = engine(single_body(vec!["driver".into()]));
-    crate::engine::panel_tests::unanimous(
-        &mut failed,
-        PanelAt::new("failed-effect", "failed-attempt", "work", false),
-        &[member("missing", vec!["missing-driver".into()])],
-        &panel_input(&["missing"]),
-        1,
-    )
-    .unwrap();
-    assert!(failed
-        .store
-        .load(&failed.run_id)
-        .unwrap()
-        .iter()
-        .any(|event| {
-            event.event_type == EventType::EffectFailed
-                && event.payload["error"]
-                    .as_str()
-                    .unwrap()
-                    .contains("did not spawn")
-        }));
-
-    let indeterminate_command = driver_command(
-        "lost-effect",
-        "lost-attempt",
-        AttemptOutcome::Indeterminate {
-            reason: "lost".into(),
-        },
-    );
-    let (_dir, mut lost) = engine(single_body(vec!["driver".into()]));
-    crate::engine::panel_tests::unanimous(
-        &mut lost,
-        PanelAt::new("lost-effect", "lost-attempt", "work", false),
-        &[member("lost", indeterminate_command)],
-        &panel_input(&["lost"]),
-        2,
-    )
-    .unwrap();
-    assert!(lost
-        .store
-        .load(&lost.run_id)
-        .unwrap()
-        .iter()
-        .any(|event| event.event_type == EventType::EffectIndeterminate));
-
-    let success_command = driver_command(
-        "ok-effect",
-        "ok-attempt",
-        AttemptOutcome::Succeeded {
-            result: json!({"result":"pass"}),
-        },
-    );
-    let (_dir, mut succeeded) = engine(single_body(vec!["driver".into()]));
-    crate::engine::panel_tests::unanimous(
-        &mut succeeded,
-        PanelAt::new("ok-effect", "ok-attempt", "work", false),
-        &[member("ok", success_command)],
-        &panel_input(&["ok"]),
-        2,
-    )
-    .unwrap();
-    assert!(succeeded
-        .store
-        .load(&succeeded.run_id)
-        .unwrap()
-        .iter()
-        .any(|event| event.event_type == EventType::EffectSucceeded));
 }
 
 fn step_input() -> Value {
@@ -3143,7 +3072,7 @@ fn start_append_and_running_cursor_storage_failures_propagate() {
     fail_event(&bound_db, "run/started");
     let bound_bundle = bundle(dir.path(), single_body(vec!["driver".into()]));
     let envelope = dispatch(&bound_bundle);
-    assert!(Engine::start_with_dispatch(store, bound_bundle, "feature", None, envelope).is_err());
+    assert!(Engine::start_dispatched(store, bound_bundle, "feature", None, envelope).is_err());
 
     let (_kept, mut direct) = engine_failing("phase/entered");
     assert!(direct

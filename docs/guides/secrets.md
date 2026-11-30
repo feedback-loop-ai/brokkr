@@ -11,7 +11,7 @@ store 0600:
 
 ```
 $ brokkr system secrets set GITHUB_TOKEN
-set GITHUB_TOKEN in /home/you/my-app/.brokkr/state/secrets.env
+set GITHUB_TOKEN in /home/you/my-app/.brokkr/state/secrets.env (default)
 ```
 
 `system secrets list` prints the bound names, one per line: there is no
@@ -27,18 +27,36 @@ removed it from:
 
 ```
 $ brokkr system secrets remove GITHUB_TOKEN
-removed GITHUB_TOKEN from /home/you/my-app/.brokkr/state/secrets.env
+removed GITHUB_TOKEN from /home/you/my-app/.brokkr/state/secrets.env (workspace)
 ```
 
-The store defaults to `.brokkr/state/secrets.env` in the repository's
-folder, found from anywhere in it, which `.brokkr/.gitignore` keeps out
-of git (decision
-[0083](../decisions/0083-an-adopters-brokkr-lives-in-one-folder.md)). A
-recipe library, which has no folder, keeps it at `.forge/secrets.env`
-in the workspace. A repository with neither has no place for it: the
-secrets verbs refuse there, create nothing, and name `brokkr init .`.
-`--secrets-file` on the secrets verbs and on `brokkr run` points
-elsewhere. A seat declares which names it binds,
+Each run, `brokkr system secrets`, `brokkr system probe harness`, and
+`brokkr doctor` select one whole store through a single shared resolver
+in strict order (decision 0012's 2026-11-29 addendum):
+
+1. `--secrets-file` (`flag`), pointing at an explicit path;
+2. the workspace store (`workspace`) if that file exists — `.brokkr/state/secrets.env`
+   in the repository's folder (found from anywhere in it and kept out of
+   git by `.brokkr/.gitignore`, decision
+   [0083](../decisions/0083-an-adopters-brokkr-lives-in-one-folder.md)),
+   or `.forge/secrets.env` in a recipe library;
+3. the machine-wide host store (`host`) if that file exists —
+   `$XDG_CONFIG_HOME/brokkr/secrets.env`, else `$HOME/.config/brokkr/secrets.env`
+   (beside `$XDG_CONFIG_HOME/brokkr/host.json` or
+   `$HOME/.config/brokkr/host.json`, created `0600` in any missing
+   configuration directory created `0700`);
+4. today's workspace spelling (`default`) when neither store file exists.
+
+There is no per-name fallthrough between stores: a workspace store that
+exists wins whole even when it lacks a name held in the host store. A
+run resolves its store once at start, pins that canonical place in
+`run/started`, and refuses a continuation whose store order would now
+pick a different place. On `brokkr system secrets set|list|remove`,
+`--host` (conflicting with `--secrets-file`) targets the host store
+directly; without `--host` or `--secrets-file`, a repository with
+neither a `.brokkr/` folder nor a recipe library has no workspace place
+for the store, so the secrets verbs refuse there, create nothing, and
+name `brokkr init .`. A seat declares which names it binds,
 and compilation fails on an undeclared one. A declared name reaches the
 seat's process — a claude, codex or dsh harness as much as an exec
 command — through its environment, never its argv. A model seat may

@@ -32,7 +32,7 @@ use rustix::event::PollFlags;
 use signal_hook::consts::{SIGINT, SIGTERM};
 
 use super::delivery::operator_name;
-use super::queue::{admission_target, on_this_host};
+use super::queue::{admission_target, on_this_host_with_secrets};
 use crate::broker::ready;
 use crate::cli_args::{DispatchArgs, DispatchCmd, DriveArgs, SetBoundArgs, StatusArgs};
 use crate::{drive_to_end, open_journal, Access, Exit};
@@ -83,7 +83,7 @@ fn once(workspace: &Path, args: DispatchArgs, out: &mut impl Write) -> Result<Ex
         spawn: |spawn: &Spawn| driver(&binary, &journal, spawn).map(|child| spawned(&child)),
         claims: || true,
     };
-    let passed = on_this_host(&journals, |host| {
+    let passed = on_this_host_with_secrets(&journals, |host, host_secrets| {
         let local = super::sweep::workspace_state(workspace)?;
         let state = as_workspace(&local);
         Ok(dispatch::pass_in(
@@ -91,6 +91,7 @@ fn once(workspace: &Path, args: DispatchArgs, out: &mut impl Write) -> Result<Ex
             &held,
             host,
             host_path(),
+            host_secrets,
             seams,
             state,
         ))
@@ -165,8 +166,15 @@ fn standing(workspace: &Path, args: DispatchArgs, out: &mut impl Write) -> Resul
         workspace: state,
     };
     let path = host_path();
-    let stood = on_this_host(&journals, |host| {
-        Ok(dispatch::stand(&mut store, &held, host, &path, stand))
+    let stood = on_this_host_with_secrets(&journals, |host, host_secrets| {
+        Ok(dispatch::stand(
+            &mut store,
+            &held,
+            host,
+            &path,
+            host_secrets,
+            stand,
+        ))
     })?;
     let mut lines = report::running(&drivers.into_inner());
     let exit = match stood {

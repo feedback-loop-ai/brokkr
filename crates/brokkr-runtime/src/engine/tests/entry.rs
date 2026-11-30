@@ -342,6 +342,7 @@ fn landing_inputs_preserve_classification_without_inventing_a_return() {
             &compiled.manifest,
             json!([]),
             engine.entry.as_ref(),
+            None,
         );
         let events = vec![
             EnvelopeBuilder::new(EventType::RunStarted, payload).build(),

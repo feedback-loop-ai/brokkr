@@ -127,12 +127,13 @@ fn a_drifted_bundle_is_refused_by_resume_after_the_records_and_before_any_panel_
     let _held = crate::run_lock::take(&runtime.store, &runtime.run_id).unwrap();
     for names in [vec!["b"], vec!["unknown"], vec!["a", "b"]] {
         let names: Vec<String> = names.into_iter().map(str::to_owned).collect();
-        let refusal = crate::launch::operator_retry_members(
+        let refusal = crate::launch::operator_retry_members_with_host(
             drifted_request(dir.path(), &runtime),
             &runtime.run_id,
             &names,
             "test",
             "again",
+            Ok(dir.path().join("no-host/secrets.env")),
         )
         .expect_err("refused");
         assert!(
@@ -150,12 +151,13 @@ fn a_drifted_bundle_is_refused_by_resume_after_the_records_and_before_any_panel_
     let _held = crate::run_lock::take(&unread.store, &unread.run_id).unwrap();
     for names in [vec!["b"], vec!["a", "b"]] {
         let names: Vec<String> = names.into_iter().map(str::to_owned).collect();
-        let outcome = crate::launch::operator_retry_members(
+        let outcome = crate::launch::operator_retry_members_with_host(
             drifted_request(dir.path(), &unread),
             &unread.run_id,
             &names,
             "test",
             "again",
+            Ok(dir.path().join("no-host/secrets.env")),
         )
         .unwrap();
         assert!(

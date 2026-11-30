@@ -240,26 +240,37 @@ impl Repo {
 
     /// Every file under the root but `.git`, with its bytes.
     pub(crate) fn files(&self) -> BTreeMap<PathBuf, Vec<u8>> {
-        let mut files = BTreeMap::new();
-        let mut pending = vec![self.root.clone()];
-        while let Some(dir) = pending.pop() {
-            for entry in std::fs::read_dir(&dir).unwrap().flatten() {
-                let path = entry.path();
-                let kind = entry.file_type().unwrap();
-                if path.ends_with(".git") {
-                    continue;
-                }
-                match kind.is_dir() {
-                    true => pending.push(path),
-                    false => {
-                        let bytes = std::fs::read(&path).unwrap_or_default();
-                        files.insert(path.strip_prefix(&self.root).unwrap().into(), bytes);
-                    }
-                }
+        files_under(&self.root)
+    }
+}
+
+/// Every file under `root` but `.git`, by its path there, with its bytes.
+pub(crate) fn files_under(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let outside_git = |key: &Path| !key.iter().any(|part| part == ".git");
+    let entries = entries_under(root).into_iter();
+    let kept = entries.filter(|(key, _)| outside_git(key));
+    kept.filter_map(|(key, bytes)| bytes.map(|bytes| (key, bytes)))
+        .collect()
+}
+
+/// Every entry under `root`, `.git` included, by its path there: a
+/// directory as `None`, a file with its bytes (empty when unreadable).
+pub(crate) fn entries_under(root: &Path) -> BTreeMap<PathBuf, Option<Vec<u8>>> {
+    fn gather(root: &Path, here: &Path, into: &mut BTreeMap<PathBuf, Option<Vec<u8>>>) {
+        for child in std::fs::read_dir(here).unwrap().flatten() {
+            let at = child.path();
+            let key = at.strip_prefix(root).unwrap().to_path_buf();
+            if child.file_type().unwrap().is_dir() {
+                gather(root, &at, into);
+                into.insert(key, None);
+            } else {
+                into.insert(key, Some(std::fs::read(&at).unwrap_or_default()));
             }
         }
-        files
     }
+    let mut found = BTreeMap::new();
+    gather(root, root, &mut found);
+    found
 }
 
 pub(crate) fn completes() -> Value {
@@ -463,7 +474,9 @@ fn discovery_finds_the_folder_from_a_subdirectory() {
             state.join("forge.db").display()
         ),
         // The folder's own office, hired from its agents (U9b1).
-        "ok       agent folder-office: would run folder-office via folder-fake here".to_string(),
+        "ok       agent folder-office: would run folder-office (folder-fake/folder-office) via \
+         folder-fake here"
+            .to_string(),
         "credential 'SPARK_API_KEY' is satisfied from the process environment — an ambient \
          value is journaled nowhere and moves no digest (decision 0036 ruling 5); no seat of \
          the inspected bundle binds it"

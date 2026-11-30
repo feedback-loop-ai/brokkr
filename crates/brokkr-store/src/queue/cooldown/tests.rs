@@ -392,10 +392,20 @@ fn a_lost_cool_down_table_refuses_only_what_reads_or_writes_rows() {
     assert_eq!(store.load("run-a").unwrap().len(), 2, "the event landed");
 
     let error = store.cooldowns_in_force(at(0)).unwrap_err();
-    assert!(matches!(error, StoreError::Sqlite(_)), "{error:?}");
+    assert!(
+        matches!(
+            &error,
+            StoreError::Queue(QueueRefusal::TableSchema(drift))
+                if drift.table == "provider_cooldowns"
+                    && drift.kind == crate::SchemaObjectKind::Table
+                    && drift.object == "provider_cooldowns"
+                    && drift.drift == crate::SchemaDriftKind::Missing
+        ),
+        "{error:?}"
+    );
     assert_eq!(
         error.to_string(),
-        "sqlite: no such table: provider_cooldowns"
+        "the journal's provider_cooldowns schema is missing table 'provider_cooldowns' (no such table: provider_cooldowns)"
     );
 }
 
@@ -901,6 +911,18 @@ fn a_time_the_reader_cannot_spell_is_refused_by_name() {
     ));
 }
 
+/// The judged clearing decodes its own instants, so `time_of`'s refusal is
+/// proved here, where the hold readers and `ports::cooldown_time_of` meet
+/// it: a second past `time`'s range refuses with the row's own sequence.
+#[test]
+fn an_instant_past_times_range_refuses_with_its_rows_sequence() {
+    assert!(matches!(
+        time_of(i64::MAX, 7),
+        Err(StoreError::Queue(QueueRefusal::CooldownTime { seq: 7 }))
+    ));
+    assert_eq!(time_of(0, 7).unwrap(), OffsetDateTime::UNIX_EPOCH);
+}
+
 /// Both readers judge the queue's version before they read the table: a
 /// version this binary does not know refuses, even with v4's table and a
 /// row still there.
@@ -920,7 +942,7 @@ fn a_cool_down_reader_refuses_an_unknown_queue_version() {
     ] {
         assert_eq!(
             error.to_string(),
-            "queue storage 9 unsupported (want 7)",
+            "queue storage 9 unsupported (want 8)",
             "{error:?}"
         );
         assert!(matches!(

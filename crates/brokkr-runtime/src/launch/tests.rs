@@ -163,11 +163,22 @@ fn a_recipe_that_is_not_installed_is_refused_at_every_entry_point_before_a_row_i
 
     let refusal = resume(uninstalled.clone(), &run).err().expect("refused");
     assert_eq!(refusal.to_string(), missing);
-    let refusal = rerun(uninstalled.clone(), &run, None)
-        .err()
-        .expect("refused");
+    let refusal = rerun(
+        uninstalled.clone(),
+        &run,
+        None,
+        Ok(dir.path().join("host/secrets.env")),
+    )
+    .err()
+    .expect("refused");
     assert_eq!(refusal.to_string(), missing);
-    let refusal = rerun(uninstalled.clone(), "gone", None).err();
+    let refusal = rerun(
+        uninstalled.clone(),
+        "gone",
+        None,
+        Ok(dir.path().join("host/secrets.env")),
+    )
+    .err();
     assert!(matches!(refusal, Some(LaunchError::SourceRun { ref run, .. }) if run == "gone"));
     let refusal = resume(uninstalled.clone(), "gone").err();
     assert!(
@@ -216,7 +227,14 @@ fn an_unboxable_bundle_is_refused_at_every_entry_point_before_a_row_is_written()
 
     let refusal = resume(unboxable.clone(), &run).err().expect("refused");
     assert_eq!(refusal.to_string(), missing);
-    let refusal = rerun(unboxable.clone(), &run, None).err().expect("refused");
+    let refusal = rerun(
+        unboxable.clone(),
+        &run,
+        None,
+        Ok(dir.path().join("host/secrets.env")),
+    )
+    .err()
+    .expect("refused");
     assert_eq!(refusal.to_string(), missing);
     assert_eq!(rows(&unboxable.journal), before);
 }
@@ -268,7 +286,14 @@ fn a_moved_crossing_is_refused_at_every_entry_point_before_a_row_is_written() {
     assert!(!elsewhere.journal.exists());
 
     let reloaded = World::inspect(dir.path(), None).unwrap();
-    let refusal = rerun(asked.clone(), &run, reloaded).err().expect("refused");
+    let refusal = rerun(
+        asked.clone(),
+        &run,
+        reloaded,
+        Ok(dir.path().join("host/secrets.env")),
+    )
+    .err()
+    .expect("refused");
     assert_eq!(refusal.to_string(), moved);
     let refusal = resume(asked.clone(), &run).err().expect("refused");
     assert_eq!(refusal.to_string(), moved);
@@ -432,11 +457,59 @@ fn a_rerun_of_a_run_the_journal_does_not_hold_names_it() {
     let dir = tempfile::tempdir().unwrap();
     let bundle = bundle_at(dir.path(), false);
     let asked = request(dir.path(), &bundle, dir.path(), dir.path());
-    let refusal = rerun(asked, "absent", None).err().expect("refused");
+    let refusal = rerun(
+        asked,
+        "absent",
+        None,
+        Ok(dir.path().join("host/secrets.env")),
+    )
+    .err()
+    .expect("refused");
     assert!(matches!(refusal, LaunchError::SourceRun { ref run, .. } if run == "absent"));
     assert!(refusal
         .to_string()
         .starts_with("loading source run 'absent'"));
+}
+
+/// #1461r4 C2: a `rerun` whose `Engine::start_claimed` refuses returns that
+/// typed engine refusal and leaves the journal untouched.
+#[test]
+fn a_rerun_whose_engine_start_refuses_returns_that_refusal() {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = bundle_at(dir.path(), false);
+    let asked = request(dir.path(), &bundle, dir.path(), dir.path());
+    let engine = start(asked.clone(), new_run(None), &mut silent).unwrap();
+    let run = engine.run_id.clone();
+    drop(engine);
+    let before = rows(&asked.journal);
+
+    // Replace the run-lock directory with a regular file so `open_launch`,
+    // `source_feature`, `admit_new` and store resolution all succeed, and
+    // `Engine::start_claimed` refuses when taking the new run's lock.
+    let mut lock_dir = asked.journal.as_os_str().to_os_string();
+    lock_dir.push(".runs");
+    let lock_dir = PathBuf::from(lock_dir);
+    std::fs::remove_dir_all(&lock_dir).unwrap();
+    std::fs::write(&lock_dir, "not a directory").unwrap();
+
+    let refusal = rerun(
+        asked.clone(),
+        &run,
+        None,
+        Ok(dir.path().join("host/secrets.env")),
+    )
+    .err()
+    .expect("rerun must surface Engine::start_claimed refusal");
+    assert!(
+        matches!(
+            refusal,
+            LaunchError::Engine(EngineError::RunLock(
+                crate::run_lock::RunLockError::Directory(ref path)
+            )) if *path == lock_dir
+        ),
+        "unexpected refusal: {refusal:?}"
+    );
+    assert_eq!(rows(&asked.journal), before);
 }
 
 /// Rebuild unit 12-fix-f, the council's A-E1 (design D6): a resume whose

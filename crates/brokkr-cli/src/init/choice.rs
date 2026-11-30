@@ -4,7 +4,8 @@
 //! npm, could otherwise never be scaffolded for any but the first. File
 //! presence is the whole of the evidence, as it is for the stack: nothing
 //! is executed, and a named CLI that PATH lacks is scaffolded for all the
-//! same, its note naming the binary to install.
+//! same, its note naming the binary to install. Each CLI `--cli` names
+//! after the first gets its adapter file and a note, and no seat (#1203).
 
 use std::ffi::OsStr;
 
@@ -71,4 +72,46 @@ pub(super) fn chosen(path: &OsStr, named: Option<Cli>) -> (Cli, Vec<String>) {
         ));
     }
     (cli, notes)
+}
+
+/// A `--cli` list that names one agent CLI twice: refused before anything
+/// is written, naming it, never deduplicated (decision 0006).
+#[derive(Debug, thiserror::Error, PartialEq, Eq)]
+#[error("--cli names `{}` twice; name each agent CLI once", .0.binary())]
+pub(super) struct Twice(pub(super) Cli);
+
+/// `named` as `--cli` listed it, refused where one CLI stands in it twice.
+pub(super) fn once(named: &[Cli]) -> Result<(), Twice> {
+    let mut seen = Vec::with_capacity(named.len());
+    for &cli in named {
+        if seen.contains(&cli) {
+            return Err(Twice(cli));
+        }
+        seen.push(cli);
+    }
+    Ok(())
+}
+
+/// The CLIs `--cli` names after the first that no seat is hired from, each
+/// with the note that says its adapter was written: they get an adapter
+/// file and nothing else, and one PATH lacks is named to install.
+pub(super) fn further(path: &OsStr, named: &[Cli], hired: &[Cli]) -> Vec<(Cli, String)> {
+    let look = crate::boundary::on_path(path);
+    let rest = named.iter().skip(1).filter(|cli| !hired.contains(cli));
+    rest.map(|&cli| {
+        let install = match look(cli.binary()) {
+            Some(_) => String::new(),
+            None => format!(
+                " No `{0}` was found on PATH. Install `{0}` before a seat is hired from it.",
+                cli.binary()
+            ),
+        };
+        let said = format!(
+            "Wrote `adapters/{0}.json`, as --cli named `{0}`; no seat is hired from \
+             `{0}` yet.{install}",
+            cli.binary()
+        );
+        (cli, said)
+    })
+    .collect()
 }

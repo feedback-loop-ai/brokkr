@@ -19,7 +19,6 @@ use brokkr_runtime::agents::{Adapter, Adapters, ResumeIdentity};
 use brokkr_runtime::capabilities::{
     harness_of, Authority, Denial, NativeInventory, NativePlan, Requests, ADAPTER_SEAT, UNMAPPED,
 };
-use brokkr_runtime::places;
 
 use crate::cli_args::{ProbeCmd, ProbeHarnessArgs};
 use crate::now_rfc3339;
@@ -119,10 +118,7 @@ fn read_places(
 ) -> Result<(PathBuf, PathBuf)> {
     let layout = crate::folder::Layout::discover(workspace)?;
     layout.refuse_old()?;
-    let secrets_file = match secrets_file {
-        Some(file) => file,
-        None => layout.state_file(false, places::SECRETS)?,
-    };
+    let secrets_file = super::setup::resolve_secrets_target(&layout, false, secrets_file)?.path;
     Ok((layout.adapters(adapters_dir), secrets_file))
 }
 

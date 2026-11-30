@@ -97,8 +97,8 @@ pub use fleet::{
     WaitFact, Waits, AHEAD_ROWS, PAGE_ROWS, TITLE_COLUMNS, VERDICT_COLUMNS,
 };
 pub use graph::{
-    graph, GraphError, GraphQuery, GraphResolution, GraphTable, GraphView, Table,
-    GRAPH_VIEW_VERSION,
+    graph, GraphError, GraphQuery, GraphResolution, GraphTable, GraphView, Link, Place, RuleKind,
+    State, Table, GRAPH_VIEW_VERSION,
 };
 
 pub use fleet::{WaitKind, WaitRefusal, WaitRound};

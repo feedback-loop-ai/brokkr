@@ -97,7 +97,7 @@ pub(super) fn journaled(
     feature: &str,
     repo: Option<PathBuf>,
     (world, entry): (Option<&World>, Option<&RunEntry>),
-    claim: Option<(Claim, Generation)>,
+    (claim, secrets_store): (Option<(Claim, Generation)>, Option<&str>),
 ) -> Result<Admitted, EngineError> {
     let mut admitted = door(bundle, feature, repo, world, entry)?;
     // The lock comes before the run's first append, so no second driver can
@@ -108,7 +108,7 @@ pub(super) fn journaled(
         admitted.manifest["queue_entry"] = json!({"entry": queued.0, "claim": seq});
     }
     let charters = std::mem::take(&mut admitted.charters);
-    let started = bundle.run_started(feature, &admitted.manifest, charters, entry);
+    let started = bundle.run_started(feature, &admitted.manifest, charters, entry, secrets_store);
     let digest = bundle.manifest_digest();
     let mut fence = claim.map(|(claim, generation)| claim_stands(claim, generation, &digest));
     let fence = fence.as_mut().map(|fence| fence as _);
@@ -125,6 +125,7 @@ pub(super) fn dispatched(
     bundle: &Bundle,
     feature: &str,
     dispatch: DispatchEnvelopeV2,
+    secrets_store: Option<&str>,
 ) -> Result<(String, RunLock), EngineError> {
     let run_id = dispatch.forge_run_id.clone();
     refuse_unbuilt(bundle)?;
@@ -132,7 +133,7 @@ pub(super) fn dispatched(
     verify_dispatch_bundle_bounds(&dispatch, bundle)?;
     let charters = refuse_moved_charter(bundle)?;
     let manifest = build_run_manifest_v2(&bundle.manifest, dispatch)?;
-    let started = bundle.run_started(feature, &manifest, charters, None);
+    let started = bundle.run_started(feature, &manifest, charters, None, secrets_store);
     let lock = run_lock::take(store, &run_id)?;
     store.start_run(&run_id, feature, &bundle.name, &manifest, started, None)?;
     Ok((run_id, lock))

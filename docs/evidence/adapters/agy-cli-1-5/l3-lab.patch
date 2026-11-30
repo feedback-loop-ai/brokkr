@@ -1,0 +1,18 @@
+diff --git a/crates/brokkr-runtime/src/agents/kinds.rs b/crates/brokkr-runtime/src/agents/kinds.rs
+index a085b5c27..bc8371a2a 100644
+--- a/crates/brokkr-runtime/src/agents/kinds.rs
++++ b/crates/brokkr-runtime/src/agents/kinds.rs
+@@ -315,10 +315,11 @@ impl SeatKinds {
+ /// and its driver refuses a start offered one (#1200).
+ fn keeps_v7_rejoin(driver: Option<AdapterKind>) -> bool {
+     match driver {
+-        Some(AdapterKind::Qoder | AdapterKind::Agy) => false,
++        Some(AdapterKind::Qoder) => false,
+         None
+         | Some(
+-            AdapterKind::Claude
++            AdapterKind::Agy
++            | AdapterKind::Claude
+             | AdapterKind::Lanetally
+             | AdapterKind::Codex
+             | AdapterKind::Dsh

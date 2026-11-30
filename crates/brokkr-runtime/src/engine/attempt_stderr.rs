@@ -38,17 +38,29 @@ impl AttemptStderr {
             .map(|(_, stderr)| stderr);
     }
 
-    pub(super) fn name(&self, event: EventType, payload: &mut Value) {
-        let Some(stderr) = &self.active else { return };
+    /// Name the active stderr in a failed or indeterminate payload's reason.
+    /// A reason that is not text is a defect of the site that built it:
+    /// refused, the payload left as it was, so nothing is journaled.
+    pub(super) fn name(&self, event: EventType, payload: &mut Value) -> Result<(), EngineError> {
+        let Some(stderr) = &self.active else {
+            return Ok(());
+        };
         let field = match event {
             EventType::EffectFailed => "error",
             EventType::EffectIndeterminate => "reason",
-            _ => return,
+            _ => return Ok(()),
         };
-        let reason = payload[field]
-            .as_str()
-            .expect("terminal payload has reason text");
+        let Some(reason) = payload[field].as_str() else {
+            return Err(EngineError::Invariant(
+                "terminal reason is text",
+                format!(
+                    "an {} payload holds no `{field}` text to name its driver stderr in",
+                    event.as_str()
+                ),
+            ));
+        };
         payload[field] = DriverStderr::of(stderr).named(reason).into();
+        Ok(())
     }
 
     pub(super) fn landed(&mut self, event: EventType, attempt_id: Option<&str>) {

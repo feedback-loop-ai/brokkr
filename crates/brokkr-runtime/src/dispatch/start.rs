@@ -18,6 +18,7 @@
 
 use std::ffi::OsString;
 use std::num::NonZeroU32;
+use std::path::{Path, PathBuf};
 
 use brokkr_store::{
     Claim, Disposal, EntryId, Generation, QueueEntry, QueueRefusal, StartRefusal, Store, StoreError,
@@ -32,15 +33,21 @@ use crate::{Engine, EngineError};
 
 /// What starts a run from its rebuilt request: [`crate::launch::start`],
 /// or a test's fault in its place (a closure seam, decision 0071 ruling 2).
-pub(crate) type Launch =
-    fn(LaunchRequest, NewRun, &mut dyn FnMut(&str)) -> Result<Engine, LaunchError>;
+pub(crate) type Launch = fn(
+    LaunchRequest,
+    NewRun,
+    &mut dyn FnMut(&str),
+    Result<PathBuf, crate::admission::HostError>,
+) -> Result<Engine, LaunchError>;
 
 /// What every start of one pass shares: the journal's bound as the pass
-/// read it, the boundary tool's search path and the launch. A parameter
-/// object, as decision 0071 ruling 10 asks.
+/// read it, the boundary tool's search path, the host secrets store beside
+/// `host.json`, and the launch. A parameter object, as decision 0071 ruling
+/// 10 asks.
 pub(crate) struct Shared<'a> {
     pub(crate) bound: NonZeroU32,
     pub(crate) host_path: &'a OsString,
+    pub(crate) host_secrets: &'a Path,
     pub(crate) launch: Launch,
 }
 
@@ -161,7 +168,12 @@ where
         Err(error) => return dispose(store, claim, generation, bound, class(error)),
     };
     run.claim = Some((claim, generation));
-    let engine = match (shared.launch)(request, run, &mut silent) {
+    let engine = match (shared.launch)(
+        request,
+        run,
+        &mut silent,
+        Ok(shared.host_secrets.to_path_buf()),
+    ) {
         Ok(engine) => engine,
         Err(error) => return dispose(store, claim, generation, bound, class(error)),
     };
@@ -465,6 +477,7 @@ fn queue_refusal(refusal: QueueRefusal) -> Queue {
         | QueueRefusal::Unmeasured { .. }
         | QueueRefusal::TableLost { .. }
         | QueueRefusal::CooldownTime { .. }
+        | QueueRefusal::CooldownRow { .. }
         | QueueRefusal::CooldownDuplicate(_)
         | QueueRefusal::CooldownRoundEvent { .. }
         | QueueRefusal::CooldownRoundWait { .. }
@@ -478,6 +491,28 @@ fn queue_refusal(refusal: QueueRefusal) -> Queue {
         | QueueRefusal::StartHeld(_)
         | QueueRefusal::ProbeHoldUnsettled(_)
         | QueueRefusal::ProbeHoldUnended(_)
+        | QueueRefusal::LiftUnstorable
+        | QueueRefusal::ProbeAlreadyStarted(_)
+        | QueueRefusal::LiftAlreadyConsumed { .. }
+        | QueueRefusal::LiftGrantMismatch(_)
+        | QueueRefusal::ProbeNotAStart { .. }
+        | QueueRefusal::ProbeAlreadyAnswered { .. }
+        | QueueRefusal::LiftTime { .. }
+        | QueueRefusal::LiftRow { .. }
+        | QueueRefusal::LiftProbeTime { .. }
+        | QueueRefusal::LiftProbeSnapshot { .. }
+        | QueueRefusal::LiftProbeRow { .. }
+        | QueueRefusal::LiftProbeAnswerOrder { .. }
+        | QueueRefusal::LiftProbeGrant { .. }
+        | QueueRefusal::LiftAppendUnfenced { .. }
+        | QueueRefusal::LiftGrantRunMismatch(_)
+        | QueueRefusal::LiftProbeStartDuplicate(_)
+        | QueueRefusal::LiftProbeConsumedDuplicate { .. }
+        | QueueRefusal::LiftProbeAnswerDuplicate { .. }
+        | QueueRefusal::LiftTokenDuplicate { .. }
+        | QueueRefusal::LiftGrantDuplicate { .. }
+        | QueueRefusal::TableSchema(_)
+        | QueueRefusal::TableConstraint(_)
         | QueueRefusal::Launching(_)
         | QueueRefusal::InFlight(_)
         | QueueRefusal::Unseen(_)
@@ -535,7 +570,15 @@ fn class(error: LaunchError) -> Class {
         | LaunchError::DecodeQueued(_)
         | LaunchError::Dispatch(_)
         | LaunchError::SourceRun { .. }
-        | LaunchError::NoFeature { .. }) => Class::Start(error),
+        | LaunchError::NoFeature { .. }
+        | LaunchError::SecretsStore(_)
+        // `SecretsPin` and `SecretsStoreChanged` are continuation-only
+        // (raised by `resume`, `queue dispatch drive`, and `retry --member`,
+        // like `SourceRun` / `NoFeature` for `rerun`); they remain here so
+        // `class` matches `LaunchError` exhaustively with no wildcard arm
+        // (decision 0071 ruling 2; #1461 I2).
+        | LaunchError::SecretsPin(_)
+        | LaunchError::SecretsStoreChanged { .. }) => Class::Start(error),
     }
 }
 

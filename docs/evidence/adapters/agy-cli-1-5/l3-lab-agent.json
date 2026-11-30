@@ -1,0 +1,21 @@
+{
+  "description": "Lab only (#1227 slice 3): an unboxed agy work seat on Gemini 4 Neon at low effort, to measure a rejoin through the engine's driver.",
+  "charter": "charters/implementer.md",
+  "models": [
+    "agy-neon"
+  ],
+  "efforts": {
+    "agy-neon": "low"
+  },
+  "limits": {
+    "max_attempts": 1,
+    "timeout_seconds": 900
+  },
+  "tools": {
+    "allow": [
+      "git",
+      "mkdir"
+    ],
+    "mcp": []
+  }
+}
