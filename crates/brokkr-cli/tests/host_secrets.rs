@@ -577,3 +577,51 @@ fn cli_resume_refuses_when_host_store_is_created_between_start_and_resume() {
         "refusal must name both started and current stores: {err}"
     );
 }
+
+/// #1461r4 C3: `system secrets` and `system probe harness` both refuse through
+/// the shared store-target resolver when the workspace store is not a regular
+/// file (for example, a directory).
+#[test]
+fn secrets_and_probe_refuse_unresolvable_workspace_store() {
+    let fx = HostSecretsFixture::new();
+    let ws = fx.workspace_store();
+    std::fs::create_dir_all(&ws).unwrap();
+    let expected = format!(
+        "secrets store '{}' is a directory, not a regular file",
+        ws.display()
+    );
+
+    let secrets_err = fx.run_err(&["system", "secrets", "list"], None);
+    assert!(
+        secrets_err.contains(&expected),
+        "system secrets must surface store resolution error: {secrets_err}"
+    );
+
+    let probe_err = fx.run_err(&["system", "probe", "harness", "--adapter", "claude"], None);
+    assert!(
+        probe_err.contains(&expected),
+        "system probe harness must surface store resolution error: {probe_err}"
+    );
+}
+
+/// #1461r4 C3: `system secrets set --host` refuses with context naming the host
+/// store path when its host directory cannot be created (here `XDG_CONFIG_HOME`
+/// points at a regular file, passed to the child process only).
+#[test]
+fn set_host_refuses_when_host_directory_cannot_be_created() {
+    let fx = HostSecretsFixture::new();
+    std::fs::write(&fx.xdg, "not a directory").unwrap();
+
+    let stderr = fx.run_err(
+        &["system", "secrets", "set", "API_TOKEN", "--host"],
+        Some("fake-1461-value\n"),
+    );
+    let expected = format!(
+        "creating host secrets directory for {}",
+        fx.host_store().display()
+    );
+    assert!(
+        stderr.contains(&expected),
+        "expected {expected:?} in stderr: {stderr}"
+    );
+}

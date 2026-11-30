@@ -113,3 +113,14 @@ fn ensure_host_dir_creates_missing_0700_and_keeps_existing_modes() {
         "existing brokkr/ mode must not change"
     );
 }
+
+/// #1461r4 C3: `ensure_host_dir` returns `Ok(())` without creating anything
+/// when given a store path with an empty parent (a bare file name) or no
+/// parent (`/` or empty path).
+#[test]
+fn ensure_host_dir_is_noop_when_store_has_no_or_empty_parent() {
+    for store in [Path::new("secrets.env"), Path::new("/"), Path::new("")] {
+        super::ensure_host_dir(store)
+            .unwrap_or_else(|err| panic!("expected Ok(()) for {}: {err}", store.display()));
+    }
+}
