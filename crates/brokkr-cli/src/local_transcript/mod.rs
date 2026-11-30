@@ -170,39 +170,25 @@ pub(crate) fn store_beside(journal: &Path) -> PathBuf {
 /// so, naming the path, never the contents. A read with no turns has no
 /// prose to mask.
 pub(crate) fn mask_secrets(mut read: TranscriptRead, store: &Path) -> TranscriptRead {
-    use brokkr_protocol::secret;
     if read.turns.is_empty() {
         return read;
     }
-    let bindings = match secret::store_names(store)
-        .and_then(|names| secret::resolve_bindings(store, &names))
-    {
-        Ok(bindings) => bindings,
-        Err(error) => {
-            read.notices.push(format!("secrets not masked: {error}"));
-            return read;
-        }
-    };
-    if bindings.is_empty() {
+    let gathered = mask::gather_bindings(&[store.to_path_buf()]);
+    if !gathered.bindings.is_empty() {
+        mask::apply_mask(&mut read, &gathered.bindings);
         read.notices.push(format!(
-            "secrets not masked: no values found in {}; a value bound from another store, or \
-             removed since the run, is shown as written",
-            store.display()
+            "secrets masked against the store's current values for {}; a value rotated or \
+             removed since the run is not masked",
+            mask::unique_names(&gathered.bindings).join(", ")
         ));
         return read;
     }
-    for turn in &mut read.turns {
-        turn.ts = secret::mask_projected(&turn.ts, &bindings);
-        for block in &mut turn.blocks {
-            block.text = secret::mask_projected(&block.text, &bindings);
-        }
+    read.notices.extend(gathered.errors);
+    if !gathered.empty_stores.is_empty() {
+        read.notices.push(mask::no_values_notice(&mask::join_paths(
+            &gathered.empty_stores,
+        )));
     }
-    let names: Vec<&str> = bindings.iter().map(secret::BoundSecret::name).collect();
-    read.notices.push(format!(
-        "secrets masked against the store's current values for {}; a value rotated or \
-         removed since the run is not masked",
-        names.join(", ")
-    ));
     read
 }
 
