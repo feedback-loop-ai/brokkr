@@ -400,9 +400,9 @@ impl Store {
     /// Write `hold` at `now`, before its probe is reserved, in its own
     /// `Immediate` transaction: the id is the evidence of the write, and
     /// every other end refuses by name, so the engine parks rather than
-    /// probing an unheld route. A queue that holds no table this binary
-    /// may write refuses ([`QueueRefusal::ProbeHoldUnstorable`]; fix round
-    /// 0106b1r9, E3). An insert the table took without writing its row, as
+    /// probing an unheld route. A queue older than version 8 or a newer
+    /// binary's (`cool_downs_writable`) refuses
+    /// ([`QueueRefusal::ProbeHoldUnstorable`]; fix round 0106b1r9, E3). An insert the table took without writing its row, as
     /// a trigger that ignores it leaves it, refuses
     /// ([`QueueRefusal::ProbeHoldUnwritten`]), so no probe runs on a hold
     /// believed written (fix round 0106b1r6, D2). A hold whose end cannot
@@ -413,7 +413,8 @@ impl Store {
     /// ([`QueueRefusal::ProbeHoldContended`]; fix round 0106b1r13, H2).
     ///
     /// After the contention check and the `probe_holds` insert, the same
-    /// transaction writes the probe's `provider_lift_probes` `'start'` row
+    /// transaction writes the probe's version 8 `provider_lift_probes`
+    /// `'start'` row
     /// (`probe = hold.attempt_id`, `lift = None`, `cleared_through_seq` from
     /// the judged highest `provider_cooldowns.seq`) and returns both ids in
     /// [`HeldProbe`] (decision 0106 ruling 3, slice 0106c2). Any start
