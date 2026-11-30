@@ -576,6 +576,17 @@ fn renderer_calls(repo: &Repo) -> usize {
     repo.read("calls").lines().count()
 }
 
+/// Lints one README diagram through a renderer that fails its first
+/// `failures` calls with `message`, requires the lint to exit 1, and hands
+/// back its stderr and how many times the renderer ran.
+fn failed_readme_lint(failures: u32, message: &str) -> (String, usize) {
+    let diagram = format!("# r\n\n```mermaid\n{DIAGRAM}```\n");
+    let repo = failing_renderer(&[("README.md", &diagram)], failures, message);
+    let output = repo.run("scripts/lint-diagrams.sh", &[], &[]);
+    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    (stderr(&output), renderer_calls(&repo))
+}
+
 #[test]
 fn a_browser_that_does_not_start_in_time_is_launched_once_more() {
     let repo = failing_renderer(
@@ -603,28 +614,22 @@ fn a_browser_that_does_not_start_in_time_is_launched_once_more() {
 
 #[test]
 fn a_second_launch_timeout_fails_with_what_the_renderer_printed() {
-    let diagram = format!("# r\n\n```mermaid\n{DIAGRAM}```\n");
-    let repo = failing_renderer(&[("README.md", &diagram)], 2, LAUNCH_TIMEOUT);
-    let output = repo.run("scripts/lint-diagrams.sh", &[], &[]);
-    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
+    let (printed, calls) = failed_readme_lint(2, LAUNCH_TIMEOUT);
     assert_eq!(
-        stderr(&output),
+        printed,
         format!(
             "{LAUNCH_TIMEOUT}\nlint-diagrams: README.md: the browser did not start in time; retrying the launch once\n{LAUNCH_TIMEOUT}\n"
         )
     );
-    assert_eq!(renderer_calls(&repo), 2);
+    assert_eq!(calls, 2);
 }
 
 #[test]
 fn a_diagram_that_fails_to_render_is_never_retried() {
-    let diagram = format!("# r\n\n```mermaid\n{DIAGRAM}```\n");
     let parse = "Error: Parse error on line 2: Expecting SEMI, got EOF";
-    let repo = failing_renderer(&[("README.md", &diagram)], 1, parse);
-    let output = repo.run("scripts/lint-diagrams.sh", &[], &[]);
-    assert_eq!(output.status.code(), Some(1), "{}", stderr(&output));
-    assert_eq!(stderr(&output), format!("{parse}\n"));
-    assert_eq!(renderer_calls(&repo), 1);
+    let (printed, calls) = failed_readme_lint(1, parse);
+    assert_eq!(printed, format!("{parse}\n"));
+    assert_eq!(calls, 1);
 }
 
 /// What `lint-non-rust.sh` and fast's verify seat need on `PATH` beside
