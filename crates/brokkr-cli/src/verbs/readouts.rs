@@ -154,6 +154,26 @@ enum LoadedInspect {
     Port(Vec<brokkr_core::EventEnvelope>),
 }
 
+impl LoadedInspect {
+    /// The rows the verdicts block of `run`'s frame reads, up to its head
+    /// `head`: a journal's within the frame's budget ([`verdict_rows`])
+    /// unless `scoped`, which reads it whole, and a port's as loaded.
+    fn verdict_rows(
+        self,
+        (run, head): (&str, u64),
+        scoped: bool,
+    ) -> Result<VerdictRows, StoreError> {
+        Ok(match self {
+            LoadedInspect::Sqlite(inner) if scoped => VerdictRows::whole(inner.0.load(run)?),
+            LoadedInspect::Sqlite(inner) => match inner.1 {
+                Rows::Trail(trail) => verdict_rows(&inner.0, run, head, trail)?,
+                Rows::Whole(events) => VerdictRows::whole(events),
+            },
+            LoadedInspect::Port(events) => VerdictRows::whole(events),
+        })
+    }
+}
+
 type Loaded = (
     brokkr_view::RunView,
     String,
@@ -253,14 +273,7 @@ fn inspect_with(
     // read and this one shows on no frame that predates it (fix round
     // 0109a1r7, X6). Unscoped, it reads within the frame's budget
     // ([`verdict_rows`]); a scope reads the journal whole.
-    let read = match (scope, loaded) {
-        (Some(_), LoadedInspect::Sqlite(inner)) => VerdictRows::whole(inner.0.load(&run)?),
-        (None, LoadedInspect::Sqlite(inner)) => match inner.1 {
-            Rows::Trail(trail) => verdict_rows(&inner.0, &run, state.seq, trail)?,
-            Rows::Whole(events) => VerdictRows::whole(events),
-        },
-        (_, LoadedInspect::Port(events)) => VerdictRows::whole(events),
-    };
+    let read = loaded.verdict_rows((&run, state.seq), scope.is_some())?;
     let gates = brokkr_view::gate_records_within(&read.events, Some(&state), read.unread);
     let gates: Vec<_> = (gates.iter())
         .filter_map(|record| record.kept_by(lens.as_ref()))
