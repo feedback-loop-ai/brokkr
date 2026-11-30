@@ -6171,8 +6171,7 @@ fn run_seat_with(
                     });
                 }
             }
-            let masked = secret::mask_text(error.as_bytes(), &bindings);
-            lost::invocation_failed(send, effect_id, attempt_id, masked);
+            lost::invocation_failed(send, effect_id, attempt_id, error);
             return;
         }
     };

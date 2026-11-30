@@ -599,3 +599,64 @@ fn route_credential_edge_cases_deduplicate_ignore_non_dsh_and_fail_closed() {
     std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
     assert!(res.unwrap_err().contains("cannot read secrets store"));
 }
+
+#[cfg(target_os = "linux")]
+#[test]
+fn route_credential_is_masked_once_in_dump_config_composition_refusal() {
+    let mut env = EnvGuard::lock();
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let (home, work) = (root.join("home"), root.join("work"));
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::create_dir_all(&work).unwrap();
+    env.set("HOME", &home);
+    env.remove("DSH_HOME");
+    env.remove("DASHSCOPE_API_KEY");
+
+    let store = root.join("secrets.env");
+    // Using "secret" proves the mask runs once: a second pass would turn
+    // `[secret:DASHSCOPE_API_KEY]` into `[[secret:DASHSCOPE_API_KEY]:DASHSCOPE_API_KEY]`.
+    let fake_secret = "secret";
+    store_set(&store, "DASHSCOPE_API_KEY", fake_secret).unwrap();
+
+    let dump = root.join("unmeasured.yml");
+    std::fs::write(
+        &dump,
+        format!(
+            "{}- id: {fake_secret}\n  name: extra-pkg\n",
+            composed::with_sandbox_mode(&measured_dump(), "workspace-write")
+        ),
+    )
+    .unwrap();
+    let observe = root.join("observe.log");
+    let result_path = root.join("result.json");
+    let shim = recording_dsh_shim(&root, &dump, &observe, &result_path);
+    let extra = vec![
+        "--model".into(),
+        "dashscope/qwen4-max".into(),
+        "--patch".into(),
+        "route.yml".into(),
+    ];
+
+    let sent = run_dsh_attempt(
+        &shim,
+        &extra,
+        dsh_hands_input(&work, &result_path, &store, Some("DASHSCOPE_API_KEY")),
+    );
+    let err = sent
+        .iter()
+        .find_map(|b| match b {
+            Body::Result {
+                status: crate::ResultStatus::Failed,
+                error: Some(error),
+                ..
+            } => Some(error.as_str()),
+            _ => None,
+        })
+        .expect("composition refusal result");
+    assert!(
+        err.contains("row '[secret:DASHSCOPE_API_KEY]' of package 'extra-pkg'"),
+        "expected single-masked composition refusal, got: {err}"
+    );
+    assert!(!err.contains("[[secret:"), "must not double-mask: {err}");
+}
