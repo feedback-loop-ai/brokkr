@@ -1613,3 +1613,96 @@ fn a_held_wait_with_a_grant_for_its_second_site_takes_the_wait() {
         "expected HeldWait on claude/first, got {err:?}"
     );
 }
+
+/// Fix round 0106c3ar1, I1: a grant whose site and round match but whose
+/// provider or route differs authorizes nothing: no probe before `until` and
+/// no `LiftGrantMismatch` park.
+#[test]
+fn a_grant_for_another_route_or_provider_authorizes_nothing_and_does_not_park() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let command = driver(
+        dir.path(),
+        "work",
+        &["refuse", "succeed"],
+        Probed::Answer,
+        Some(10),
+        "claude",
+        "first",
+    );
+    let mut engine = started(dir.path(), single_body(command), work(2));
+    engine.cooldown.host = Some(host(dir.path(), 1, 30));
+    let (mut engine, now) = with_clock(engine);
+    let journal = engine.store.path().to_path_buf();
+    let run_id = engine.run_id.clone();
+
+    let probe_at: Arc<Mutex<Option<OffsetDateTime>>> = Arc::new(Mutex::new(None));
+    let seen_probe = Arc::clone(&probe_at);
+    let probe_clock = Arc::clone(&now);
+    let slices = Arc::new(AtomicUsize::new(0));
+    let (slices_seen, read_now, check_dir, db, run_check) = (
+        Arc::clone(&slices),
+        Arc::clone(&now),
+        dir.path().to_path_buf(),
+        journal.clone(),
+        run_id.clone(),
+    );
+    let mut advance = slicing(&now);
+    engine.cooldown.clock = Clock {
+        now: Box::new(move || *read_now.lock().unwrap()),
+        sleep: Box::new(move |slice| {
+            assert_eq!(logs(&check_dir, "work"), ["attempt:refuse"]);
+            advance(slice);
+            if slices_seen.fetch_add(1, Ordering::SeqCst) == 0 {
+                let events = Store::open(&db).unwrap().load(&run_check).unwrap();
+                let ev = events
+                    .iter()
+                    .find(|e| e.event_type == EventType::EffectFailed)
+                    .unwrap();
+                let eff = ev.payload["effect_id"].as_str().unwrap();
+                let until = OffsetDateTime::parse(
+                    ev.payload["waits"][0]["until"].as_str().unwrap(),
+                    &Rfc3339,
+                )
+                .unwrap();
+                plant_grant_for(
+                    &db,
+                    (&run_check, eff, ""),
+                    ("claude", "second"),
+                    (1, "tok-wrong-route", until),
+                );
+                plant_grant_for(
+                    &db,
+                    (&run_check, eff, ""),
+                    ("codex", "first"),
+                    (1, "tok-wrong-provider", until),
+                );
+            }
+        }),
+    };
+    super::super::probe::before_hold_here(Some(Box::new(move || {
+        *seen_probe.lock().unwrap() = Some(*probe_clock.lock().unwrap());
+    })));
+    engine.drive().unwrap();
+    super::super::probe::before_hold_here(None);
+
+    let until = held_until(&engine);
+    assert!(probe_at.lock().unwrap().expect("probed") >= until);
+    retried_without_a_park(&engine);
+    assert_eq!(
+        logs(dir.path(), "work"),
+        ["attempt:refuse", "probe", "attempt:succeed"]
+    );
+    let starts = start_rows(&journal);
+    assert_eq!(starts.len(), 1);
+    assert_eq!(starts[0].lift, None);
+    let effect_id = effect_of(&engine);
+    assert_eq!(
+        engine
+            .store
+            .unconsumed_lifts(&run_id, &effect_id)
+            .unwrap()
+            .len(),
+        2
+    );
+}

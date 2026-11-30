@@ -127,6 +127,20 @@ fn round_of(episode: &Episode, wait: &ProviderWait) -> u64 {
         .max(wait.rounds)
 }
 
+fn grant_matches(episode: &Episode, wait: &ProviderWait, grant: &LiftGrant) -> bool {
+    (
+        site_key(wait),
+        round_of(episode, wait),
+        wait.provider.as_str(),
+        wait.route.as_str(),
+    ) == (
+        grant.site.as_str(),
+        grant.rounds,
+        grant.provider.as_str(),
+        grant.route.as_str(),
+    )
+}
+
 /// A cooled site's current round in `effect_id`'s episode: the latest terminal
 /// wait's `rounds` or any later probe round recorded for that site, read whole
 /// through [`episode_by_site`] without resetting the chain.
@@ -172,10 +186,10 @@ impl Engine {
             episode_by_site(&self.store, &self.run_id, events, effect_id).map_err(box_park)?;
         let mut by_site = BTreeMap::new();
         for grant in grants {
-            let matches_current = waits.iter().any(|wait| {
-                site_key(wait) == grant.site && round_of(&episode, wait) == grant.rounds
-            });
-            if matches_current {
+            if waits
+                .iter()
+                .any(|wait| grant_matches(&episode, wait, &grant))
+            {
                 by_site.entry(grant.site.clone()).or_insert(grant);
             }
         }
