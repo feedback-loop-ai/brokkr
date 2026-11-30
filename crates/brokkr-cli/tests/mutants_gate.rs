@@ -623,11 +623,15 @@ fn the_private_list_names_the_hands_box_home() {
 
 /// This host has no box home, so the parent is refused as given, before it
 /// is resolved: resolving it would fail as a parent that cannot be opened.
-/// Written with a leading `//`, it is refused the same way.
+/// Written with two or three leading slashes, it is refused the same way.
 #[test]
 fn a_copy_parent_under_the_hands_box_home_is_refused_before_calling_cargo() {
     let home = sandbox_home();
-    for parent in [format!("{home}/x"), format!("/{home}/x")] {
+    for parent in [
+        format!("{home}/x"),
+        format!("/{home}/x"),
+        format!("//{home}/x"),
+    ] {
         let gate = Gate::new();
         refused_inside(&gate, &["shard", "1"], Path::new(&parent), &home);
         assert!(!gate.path("argv").exists(), "cargo was called for {parent}");
