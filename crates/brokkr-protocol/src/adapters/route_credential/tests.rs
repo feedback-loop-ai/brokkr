@@ -660,3 +660,130 @@ fn route_credential_is_masked_once_in_dump_config_composition_refusal() {
     );
     assert!(!err.contains("[[secret:"), "must not double-mask: {err}");
 }
+
+/// S1: direct proof of the one shared `route_credential_delivery` rule across
+/// every boundary, no-hands, unsealed, missing-boundary and non-dsh cases.
+#[test]
+fn route_credential_delivery_rule_covers_boundaries_hands_seal_and_harness() {
+    let cases = [
+        (
+            Some(AdapterKind::Dsh),
+            LaunchHands::Sealed {
+                has_hands: true,
+                boundary: Some(SealedBoundary::Namespace),
+            },
+            RouteCredentialDelivery::Delivered,
+        ),
+        (
+            Some(AdapterKind::Dsh),
+            LaunchHands::Sealed {
+                has_hands: true,
+                boundary: Some(SealedBoundary::Harness),
+            },
+            RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::UnboxedBoundary(
+                SealedBoundary::Harness,
+            )),
+        ),
+        (
+            Some(AdapterKind::Dsh),
+            LaunchHands::Sealed {
+                has_hands: true,
+                boundary: Some(SealedBoundary::Open),
+            },
+            RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::UnboxedBoundary(
+                SealedBoundary::Open,
+            )),
+        ),
+        (
+            Some(AdapterKind::Dsh),
+            LaunchHands::Sealed {
+                has_hands: false,
+                boundary: Some(SealedBoundary::Namespace),
+            },
+            RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::NoHands),
+        ),
+        (
+            Some(AdapterKind::Dsh),
+            LaunchHands::Sealed {
+                has_hands: true,
+                boundary: None,
+            },
+            RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::UnsealedLaunch),
+        ),
+        (
+            Some(AdapterKind::Dsh),
+            LaunchHands::Unsealed,
+            RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::UnsealedLaunch),
+        ),
+        (
+            Some(AdapterKind::Claude),
+            LaunchHands::Sealed {
+                has_hands: true,
+                boundary: Some(SealedBoundary::Namespace),
+            },
+            RouteCredentialDelivery::NotDsh,
+        ),
+        (
+            None,
+            LaunchHands::Sealed {
+                has_hands: true,
+                boundary: Some(SealedBoundary::Namespace),
+            },
+            RouteCredentialDelivery::NotDsh,
+        ),
+    ];
+    for (kind, hands, expected) in cases {
+        assert_eq!(
+            route_credential_delivery(kind, hands),
+            expected,
+            "{kind:?} / {hands:?}"
+        );
+    }
+}
+
+/// S1: driver delivery across every built boundary (`namespace`, `harness`,
+/// `open`) and a sealed site without hands agrees with `mcp::dsh_hands`.
+#[test]
+fn driver_delivers_for_namespace_hands_only_not_harness_open_or_no_hands() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = dir.path().join("secrets.env");
+    store_set(&store, "DASHSCOPE_API_KEY", "fake-boundary-s1-val").unwrap();
+
+    for (stands, should_deliver) in [
+        (SealedBoundary::Namespace, true),
+        (SealedBoundary::Harness, false),
+        (SealedBoundary::Open, false),
+    ] {
+        let mut input = sealed(stands, Some("writes"));
+        input["workdir"] = json!(dir.path().to_str().unwrap());
+        input["secrets_file"] = json!(store.to_str().unwrap());
+        input[ROUTE_CREDENTIAL] = json!("DASHSCOPE_API_KEY");
+        let resolved = resolve_attempt_bindings(AdapterKind::Dsh, &input).unwrap();
+        assert_eq!(
+            resolved.len() == 1,
+            should_deliver,
+            "boundary {stands:?} delivery mismatch"
+        );
+        let dsh_hands_active = mcp::dsh_hands(&input, dir.path().to_str().unwrap())
+            .unwrap()
+            .is_some();
+        assert_eq!(
+            dsh_hands_active, should_deliver,
+            "mcp::dsh_hands {stands:?}"
+        );
+    }
+
+    // Sealed launch whose site has no hands (`spec: none`, `stands: none`).
+    let mut no_hands = sealed(SealedBoundary::Namespace, None);
+    no_hands["serving_inputs"]["spec"] = json!({"kind": "none"});
+    no_hands["serving_inputs"]["dialect"]["stands"] = json!({"kind": "none"});
+    no_hands["workdir"] = json!(dir.path().to_str().unwrap());
+    no_hands["secrets_file"] = json!(store.to_str().unwrap());
+    no_hands[ROUTE_CREDENTIAL] = json!("DASHSCOPE_API_KEY");
+    assert!(resolve_attempt_bindings(AdapterKind::Dsh, &no_hands)
+        .unwrap()
+        .is_empty());
+    assert!(mcp::dsh_hands(&no_hands, dir.path().to_str().unwrap())
+        .unwrap()
+        .is_none());
+}

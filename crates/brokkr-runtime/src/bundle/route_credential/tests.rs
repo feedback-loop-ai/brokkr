@@ -422,17 +422,19 @@ fn bundle_route_credential_sites_reports_agent_hands_non_hands_and_inline_sites(
         default_credentials(),
     )
     .unwrap();
-    assert_eq!(fb.route_credential_sites().len(), 2);
+    assert_eq!(
+        fb.route_credential_sites(Some(Boundary::Namespace)).len(),
+        2
+    );
 
     assert_eq!(
-        bundle.route_credential_sites(),
+        bundle.route_credential_sites(Some(Boundary::Namespace)),
         vec![RouteCredentialSite {
             site: "work".into(),
             candidate: Some("dash-hands (qwen4-max)".into()),
             route: "dashscope".into(),
             variable: "DASHSCOPE_API_KEY".into(),
-            dsh: true,
-            has_hands: true,
+            delivery: RouteCredentialDelivery::Delivered,
         }]
     );
 
@@ -449,14 +451,62 @@ fn bundle_route_credential_sites_reports_agent_hands_non_hands_and_inline_sites(
     )
     .unwrap();
     assert_eq!(
-        bundle.route_credential_sites(),
+        bundle.route_credential_sites(Some(Boundary::Namespace)),
         vec![RouteCredentialSite {
             site: "work".into(),
             candidate: None,
             route: "dashscope".into(),
             variable: "DASHSCOPE_API_KEY".into(),
-            dsh: true,
-            has_hands: false,
+            delivery: RouteCredentialDelivery::DeclaredNotDelivered(
+                brokkr_protocol::adapters::NotDeliveredReason::NoHands,
+            ),
         }]
+    );
+}
+
+#[test]
+fn bundle_route_credential_sites_follows_boundary_and_unproven_seal() {
+    use brokkr_protocol::adapters::NotDeliveredReason;
+
+    let dir = tempfile::tempdir().unwrap();
+    let hands_bundle = compile(
+        dir.path(),
+        json!({"agent": "dash-hands", "results": ["built"]}),
+        default_credentials(),
+    )
+    .unwrap();
+    let check =
+        |boundary: Option<Boundary>| hands_bundle.route_credential_sites(boundary)[0].delivery;
+    assert_eq!(
+        check(Some(Boundary::Namespace)),
+        RouteCredentialDelivery::Delivered
+    );
+    assert_eq!(
+        check(Some(Boundary::Harness)),
+        RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::UnboxedBoundary(
+            SealedBoundary::Harness,
+        ))
+    );
+    assert_eq!(
+        check(Some(Boundary::Open)),
+        RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::UnboxedBoundary(
+            SealedBoundary::Open,
+        ))
+    );
+    assert_eq!(
+        check(Some(Boundary::Seatbelt)),
+        RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::UnsealedLaunch)
+    );
+    assert_eq!(
+        check(Some(Boundary::Container)),
+        RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::UnsealedLaunch)
+    );
+    assert_eq!(
+        check(None),
+        RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::UnsealedLaunch)
+    );
+    assert_eq!(
+        crate::boundary::resolved(None, dir.path()),
+        Boundary::Namespace
     );
 }

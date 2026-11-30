@@ -369,7 +369,7 @@ pub enum BuiltBoundary {
     Open,
 }
 
-fn built_boundary(boundary: Boundary) -> Result<BuiltBoundary, &'static str> {
+pub(crate) fn built_boundary(boundary: Boundary) -> Result<BuiltBoundary, &'static str> {
     match boundary {
         Boundary::Namespace => Ok(BuiltBoundary::Namespace),
         Boundary::Harness => Ok(BuiltBoundary::Harness),

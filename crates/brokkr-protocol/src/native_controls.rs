@@ -1336,7 +1336,7 @@ impl SealedBoundary {
             .find(|boundary| boundary.word() == word)
     }
 
-    pub(crate) fn word(self) -> &'static str {
+    pub fn word(self) -> &'static str {
         match self {
             SealedBoundary::Namespace => "namespace",
             SealedBoundary::Seatbelt => "seatbelt",

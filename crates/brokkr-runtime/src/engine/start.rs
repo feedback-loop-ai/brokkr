@@ -13,7 +13,6 @@ use std::path::{Path, PathBuf};
 
 use brokkr_core::dispatch::{build_run_manifest_v2, DispatchEnvelopeV2};
 use brokkr_core::entry::RunEntry;
-use brokkr_core::realms::Boundary;
 use brokkr_store::{claim_stands, Claim, Generation, Store};
 use serde_json::{json, Map, Value};
 use uuid::Uuid;
@@ -162,10 +161,7 @@ fn boundary_fence(
     world: Option<&World>,
     operated: &Path,
 ) -> Result<(), EngineError> {
-    let resolved = match world {
-        Some(world) => world.boundary_for(operated),
-        None => Boundary::Namespace,
-    };
+    let resolved = crate::boundary::resolved(world, operated);
     if resolved != bundle.boundary {
         return Err(EngineError::BoundaryMismatch {
             compiled: bundle.boundary,

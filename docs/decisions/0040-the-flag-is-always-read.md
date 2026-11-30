@@ -187,17 +187,27 @@ proposed 2026-11-30 addendum to decision 0012 (operator ruling `#1461`,
 "1461 - 1", option 1 of c-7272836384):
 
 - **Delivered is not ambient.** A route's credential counts as delivered,
-  not ambient, when the inspected bundle runs a dsh hands candidate on
-  that route and the resolved secrets store holds the variable. Ambient
-  means a variable present in the process environment that no seat of the
-  inspected bundle declares in `secrets` and no route-credential delivery
-  covers.
+  not ambient, when the inspected bundle runs a dsh candidate whose launch
+  carries Brokkr's sealed boxed hands on that route (decided by the same
+  rule the driver calls at spawn, using the site's hands state and the
+  boundary this host resolves for the engine) and the resolved secrets
+  store holds the variable. Where delivery is not proven (for example an
+  unboxed boundary such as `harness` or `open`, or a boundary that cannot
+  be proven ahead of time), `doctor` never reports delivered and keeps the
+  ambient warning. Ambient means a variable present in the process
+  environment that no seat of the inspected bundle declares in `secrets`
+  and no route-credential delivery covers.
 - **Per-route doctor reporting.** `brokkr doctor` reports per route
   whether the credential is delivered from the resolved store (naming the
   store and why it was chosen), bound by a declaring seat, or ambient. It
-  also names each dsh candidate left undelivered because dsh's own tools
-  are live (no Brokkr hands). Doctor prints store paths and variable
-  names only, never a value.
-- **Enforcement binding.** `report` and `report_route` in
-  `crates/brokkr-cli/src/doctor/secrets.rs` (replacing the retired
-  `report_ambient_credentials` in `crates/brokkr-cli/src/doctor.rs`).
+  also names each dsh candidate left undelivered and why — dsh's own tools
+  are live (no Brokkr hands), the realm's boundary builds no Brokkr box,
+  or the launch is not proven sealed. Doctor prints store paths and
+  variable names only, never a value.
+- **Enforcement binding.** `route_credential_delivery` in
+  `crates/brokkr-protocol/src/adapters/route_credential.rs` (the single
+  rule read by both the driver and `doctor`), `Bundle::route_credential_sites`
+  in `crates/brokkr-runtime/src/bundle/route_credential.rs`, and `report`
+  and `report_route` in `crates/brokkr-cli/src/doctor/secrets.rs`
+  (replacing the retired `report_ambient_credentials` in
+  `crates/brokkr-cli/src/doctor.rs`).

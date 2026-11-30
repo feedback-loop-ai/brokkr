@@ -4,7 +4,14 @@
 
 use std::collections::BTreeMap;
 
+use brokkr_core::realms::Boundary;
+use brokkr_protocol::adapters::{
+    route_credential_delivery, AdapterKind, LaunchHands, RouteCredentialDelivery,
+};
+use brokkr_protocol::native_controls::SealedBoundary;
+
 use crate::agents::{route_credential, Adapters};
+use crate::engine::{built_boundary, BuiltBoundary};
 
 use super::{
     built_in_model_driver, inline_route_pin, model_policy, site_facts, Bundle, HandsState,
@@ -55,38 +62,65 @@ pub struct RouteCredentialSite {
     pub candidate: Option<String>,
     pub route: String,
     pub variable: String,
-    pub dsh: bool,
-    pub has_hands: bool,
+    pub delivery: RouteCredentialDelivery,
+}
+
+/// Convert a site's compiled hands state and resolved host boundary into the
+/// shared [`LaunchHands`] input for [`route_credential_delivery`]. An unknown
+/// boundary (`None`) or an unbuilt boundary (`seatbelt`/`container`) cannot
+/// prove a sealed boxed launch and yields [`LaunchHands::Unsealed`].
+fn site_launch_hands(has_hands: bool, boundary: Option<Boundary>) -> LaunchHands {
+    if !has_hands {
+        return LaunchHands::Sealed {
+            has_hands: false,
+            boundary: None,
+        };
+    }
+    let sealed = boundary.and_then(|boundary| match built_boundary(boundary) {
+        Ok(BuiltBoundary::Namespace) => Some(SealedBoundary::Namespace),
+        Ok(BuiltBoundary::Harness) => Some(SealedBoundary::Harness),
+        Ok(BuiltBoundary::Open) => Some(SealedBoundary::Open),
+        Err(_) => None,
+    });
+    match sealed {
+        Some(boundary) => LaunchHands::Sealed {
+            has_hands: true,
+            boundary: Some(boundary),
+        },
+        None => LaunchHands::Unsealed,
+    }
 }
 
 impl Bundle {
     /// Every compiled site candidate carrying an adapter-declared route
-    /// credential, in deterministic site and candidate order, for `brokkr
-    /// doctor` (decision 0040 ruling 4 proposed addendum, #1461 item 5, R7).
-    pub fn route_credential_sites(&self) -> Vec<RouteCredentialSite> {
+    /// credential, with its delivery answer under `boundary` (`None` when the
+    /// boundary cannot be known ahead of time), in deterministic site and
+    /// candidate order, for `brokkr doctor` (decision 0040 ruling 4 proposed
+    /// addendum, #1461 item 5, R7).
+    pub fn route_credential_sites(&self, boundary: Option<Boundary>) -> Vec<RouteCredentialSite> {
         let mut out = Vec::new();
         for (site, facts) in &self.sites {
-            let has_hands = matches!(facts.hands, HandsState::Hands(_));
+            let hands = site_launch_hands(matches!(facts.hands, HandsState::Hands(_)), boundary);
             for candidate in &facts.chain {
                 if let Some(cred) = &candidate.route_credential {
+                    let kind = cred.dsh.then_some(AdapterKind::Dsh);
                     out.push(RouteCredentialSite {
                         site: site.clone(),
                         candidate: Some(format!("{} ({})", candidate.agent, candidate.model)),
                         route: cred.route.clone(),
                         variable: cred.variable.clone(),
-                        dsh: cred.dsh,
-                        has_hands,
+                        delivery: route_credential_delivery(kind, hands),
                     });
                 }
             }
             if let Some(cred) = &facts.inline_route_credential {
+                let kind = cred.dsh.then_some(AdapterKind::Dsh);
                 out.push(RouteCredentialSite {
                     site: site.clone(),
                     candidate: None,
                     route: cred.route.clone(),
                     variable: cred.variable.clone(),
-                    dsh: cred.dsh,
-                    has_hands,
+                    delivery: route_credential_delivery(kind, hands),
                 });
             }
         }

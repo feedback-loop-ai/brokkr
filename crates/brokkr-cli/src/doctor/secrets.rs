@@ -11,6 +11,7 @@
 
 use std::path::Path;
 
+use brokkr_protocol::adapters::{NotDeliveredReason, RouteCredentialDelivery};
 use brokkr_runtime::bundle::RouteCredentialSite;
 use brokkr_runtime::places::{SecretsStore, SecretsStoreError};
 use brokkr_runtime::Adapters;
@@ -125,25 +126,63 @@ fn format_site(site: &RouteCredentialSite) -> String {
     }
 }
 
-/// Partition dsh site candidates for `(route, variable)` into delivered (with
-/// Brokkr hands) and undelivered (without hands — dsh's own tools live).
+/// Partition dsh site candidates for `(route, variable)` using the shared
+/// [`RouteCredentialDelivery`] answer into delivered and undelivered (with
+/// each undelivered candidate's reason).
 fn partition_dsh_sites(
     routes: &[RouteCredentialSite],
     route: &str,
     variable: &str,
-) -> (Vec<String>, Vec<String>) {
+) -> (Vec<String>, Vec<(String, NotDeliveredReason)>) {
     let mut delivered = Vec::new();
     let mut undelivered = Vec::new();
     for site in routes {
-        if site.dsh && site.route == route && site.variable == variable {
-            if site.has_hands {
-                delivered.push(format_site(site));
-            } else {
-                undelivered.push(format_site(site));
+        if site.route == route && site.variable == variable {
+            match site.delivery {
+                RouteCredentialDelivery::Delivered => delivered.push(format_site(site)),
+                RouteCredentialDelivery::DeclaredNotDelivered(reason) => {
+                    undelivered.push((format_site(site), reason));
+                }
+                RouteCredentialDelivery::NotDsh => {}
             }
         }
     }
     (delivered, undelivered)
+}
+
+/// Emit one warning per distinct undelivered reason for `(route, variable)`,
+/// naming the affected candidates and the reason (boundary, live dsh tools, or
+/// unproven seal).
+fn warn_undelivered(
+    report: &mut Report,
+    route: &str,
+    variable: &str,
+    undelivered: &[(String, NotDeliveredReason)],
+) {
+    let mut grouped: Vec<(NotDeliveredReason, Vec<&str>)> = Vec::new();
+    for (site, reason) in undelivered {
+        if let Some((_, sites)) = grouped.iter_mut().find(|(r, _)| r == reason) {
+            sites.push(site);
+        } else {
+            grouped.push((*reason, vec![site]));
+        }
+    }
+    for (reason, sites) in grouped {
+        let sites = sites.join(", ");
+        let detail = match reason {
+            NotDeliveredReason::NoHands => format!(
+ "'{variable}' is undelivered for {sites} because dsh's own tools are live (only dsh hands seats receive route credentials from the store)"
+            ),
+            NotDeliveredReason::UnboxedBoundary(boundary) => format!(
+ "'{variable}' is undelivered for {sites} because boundary '{}' builds no Brokkr box (only dsh launches with sealed boxed hands receive route credentials from the store)",
+                boundary.word()
+            ),
+            NotDeliveredReason::UnsealedLaunch => format!(
+ "'{variable}' is declared, not proven delivered for {sites} because this host cannot prove the launch carries Brokkr's sealed boxed hands"
+            ),
+        };
+        report.warn(&format!("route {route} undelivered"), detail);
+    }
 }
 
 /// Report one route against a compiled bundle (R7): delivered to dsh hands
@@ -221,16 +260,7 @@ fn report_with_bundle(
             ),
         );
     }
-    if !undelivered.is_empty() {
-        report.warn(
-            &format!("route {route} undelivered"),
-            format!(
-                "'{variable}' is undelivered for {} because dsh's own tools are live \
-                 (only dsh hands seats receive route credentials from the store)",
-                undelivered.join(", ")
-            ),
-        );
-    }
+    warn_undelivered(report, route, variable, &undelivered);
 }
 
 /// Report one route when seat declarations are unavailable (either no bundle

@@ -506,8 +506,8 @@ pub(crate) fn doctor(
     // a single "realms map" one (decision 0057).
     let world = brokkr_runtime::realms::World::inspect(&workspace, realms);
     let boundary = match &world {
-        Ok(Some(world)) => world.boundary_for(&workspace),
-        _ => Boundary::Namespace,
+        Ok(mapped) => brokkr_runtime::boundary::resolved(mapped.as_ref(), &workspace),
+        Err(_) => Boundary::Namespace,
     };
     let db = db
         .map(|db| Ok(db.to_path_buf()))
@@ -929,7 +929,7 @@ fn doctor_observed(
     });
     let route_sites = bundle
         .compiled()
-        .map(brokkr_runtime::Bundle::route_credential_sites)
+        .map(|bundle| bundle.route_credential_sites(Some(boundary)))
         .unwrap_or_default();
     let creds = declared.as_ref().map(|declared| BundleCredentials {
         declared,
