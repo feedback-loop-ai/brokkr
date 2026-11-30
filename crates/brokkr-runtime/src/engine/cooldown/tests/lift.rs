@@ -15,7 +15,38 @@ use super::probe_rows::{
     answer_starts, assert_both_cooling, hold_attempts, max_cooldown_seq, start_rows, FOLDABLE_PEER,
 };
 use super::*;
+use crate::engine::broker::admission::tests::{reservation_path, Coordinated};
 use crate::engine::EngineError;
+
+#[cfg(target_os = "linux")]
+#[path = "lift_rejoin.rs"]
+mod lift_rejoin;
+
+/// Read `(standing_attempts, settled_attempts)` from a reservation file.
+fn reservation_sets(at: &Path) -> (Vec<String>, Vec<String>) {
+    let val: Value = serde_json::from_slice(&std::fs::read(at).unwrap()).unwrap();
+    let attempts = val["attempts"]
+        .as_object()
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+    let settled = val["settled"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .map(str::to_string)
+        .collect();
+    (attempts, settled)
+}
+
+/// Bind a protected coordination root under `dir/home` when `rooted` is true.
+fn maybe_rooted(dir: &Path, rooted: bool) -> Option<(PathBuf, Coordinated)> {
+    rooted.then(|| {
+        let home = super::lease::home(dir);
+        let stand = Coordinated::at(&home);
+        (home, stand)
+    })
+}
 
 /// Plant one lift grant for `(run_id, effect_id, "", rounds)` on
 /// `claude/first` and return its [`LiftId`].
@@ -207,10 +238,9 @@ fn hold_the_route_parks_when_episode_is_unreadable() {
 /// run's own unexpired row and another run's earlier row, answers, clears
 /// both, and retries on the same effect id without spending an attempt on the
 /// probe.
-#[test]
-fn a_lifted_probe_before_its_until_takes_its_hold_and_retries() {
-    own_engine!();
+fn lifted_probe_before_until(rooted: bool) {
     let dir = tempfile::tempdir().unwrap();
+    let root = maybe_rooted(dir.path(), rooted);
     let (mut engine, now, _compiled) =
         held_waiting_run(dir.path(), &["refuse", "succeed"], Probed::Answer, 60, 2);
     let journal = engine.store.path().to_path_buf();
@@ -254,16 +284,36 @@ fn a_lifted_probe_before_its_until_takes_its_hold_and_retries() {
     assert_eq!(hold_attempts(&journal), ["tok-r1"]);
     assert_eq!(answer_starts(&journal), [starts[0].seq]);
     assert_eq!(unended_holds(&journal), 0);
+    if let Some((home, _stand)) = root {
+        let at = reservation_path(&home, &dir.path().join("work"), &engine.run_id);
+        let (attempts, settled) = reservation_sets(&at);
+        assert!(
+            attempts.is_empty(),
+            "all attempts must settle: {attempts:?}"
+        );
+        assert!(settled.iter().any(|a| a == "tok-r1"), "{settled:?}");
+    }
+}
+
+#[test]
+fn a_lifted_probe_before_its_until_takes_its_hold_and_retries() {
+    own_engine!();
+    lifted_probe_before_until(false);
+}
+
+#[test]
+fn a_lifted_probe_before_its_until_takes_its_hold_and_retries_at_a_protected_root() {
+    own_engine!();
+    lifted_probe_before_until(true);
 }
 
 /// Ruled test 2: a lifted probe whose hold contends with another run's
 /// standing probe hold writes no start, leaves its grant unconsumed, waits in
 /// slices without spinning (at most one hold attempt per wait-slice
 /// transition), and probes once the other hold ends.
-#[test]
-fn a_lifted_probe_waits_while_another_runs_hold_stands() {
-    own_engine!();
+fn lifted_probe_waits_while_peer_hold_stands(rooted: bool) {
     let dir = tempfile::tempdir().unwrap();
+    let root = maybe_rooted(dir.path(), rooted);
     let (mut engine, now, _compiled) =
         held_waiting_run(dir.path(), &["refuse", "succeed"], Probed::Answer, 60, 2);
     let journal = engine.store.path().to_path_buf();
@@ -282,11 +332,15 @@ fn a_lifted_probe_waits_while_another_runs_hold_stands() {
 
     let peer_hold: Arc<Mutex<Option<brokkr_store::ProbeHoldId>>> = Arc::new(Mutex::new(None));
     let hold_attempts_seen = Arc::new(AtomicUsize::new(0));
-    let (peer_slot, seen_calls, peer_db, peer_run) = (
+    let res_at = root
+        .as_ref()
+        .map(|(home, _)| reservation_path(home, &dir.path().join("work"), &engine.run_id));
+    let (peer_slot, seen_calls, peer_db, peer_run, hook_res) = (
         Arc::clone(&peer_hold),
         Arc::clone(&hold_attempts_seen),
         journal.clone(),
         peer.clone(),
+        res_at.clone(),
     );
     super::super::probe::before_hold_here(Some(Box::new(move || {
         let call = seen_calls.fetch_add(1, Ordering::SeqCst);
@@ -294,6 +348,13 @@ fn a_lifted_probe_waits_while_another_runs_hold_stands() {
         if call == 0 {
             let held = plant_peer_lifted_hold(&peer_db, &peer_run, t0, until);
             *peer_slot.lock().unwrap() = Some(held.hold());
+        } else if let Some(at) = &hook_res {
+            let (attempts, settled) = reservation_sets(at);
+            assert!(attempts.iter().any(|a| a == "tok-contend"), "{attempts:?}");
+            assert!(
+                !settled.iter().any(|a| a == "tok-contend"),
+                "re-admitted attempt must leave settled: {settled:?}"
+            );
         }
     })));
 
@@ -358,6 +419,23 @@ fn a_lifted_probe_waits_while_another_runs_hold_stands() {
     assert_eq!(own_starts[0].lift, Some(grant_id.0));
     assert_eq!(own_starts[0].probe, "tok-contend");
     assert_eq!(answer_starts(&journal), [own_starts[0].seq]);
+    if let Some(at) = res_at {
+        let (attempts, settled) = reservation_sets(&at);
+        assert!(attempts.is_empty(), "{attempts:?}");
+        assert!(settled.iter().any(|a| a == "tok-contend"), "{settled:?}");
+    }
+}
+
+#[test]
+fn a_lifted_probe_waits_while_another_runs_hold_stands() {
+    own_engine!();
+    lifted_probe_waits_while_peer_hold_stands(false);
+}
+
+#[test]
+fn a_lifted_probe_waits_while_another_runs_hold_stands_at_a_protected_root() {
+    own_engine!();
+    lifted_probe_waits_while_peer_hold_stands(true);
 }
 
 /// Ruled test 3: a cool-down row appended after a lifted probe's start and
