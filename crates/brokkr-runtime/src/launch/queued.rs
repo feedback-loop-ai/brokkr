@@ -356,14 +356,14 @@ impl QueuedLaunch {
         )
     }
 
-    /// Where the seats of the run this entry starts make their scratch
-    /// trees, as the engine places them: under its workspace's folder
-    /// state, else under the repository it operates (decision 0083); a
-    /// workspace with no place for them refuses ([`crate::places::state_of`]).
-    pub(crate) fn scratch(&self) -> Result<PathBuf, LaunchError> {
+    /// The keyed root holding this run's seat scratch and boxed sessions.
+    /// It may not exist yet, so the free-space probe can measure its
+    /// deepest standing ancestor under the engine's HOME.
+    pub(crate) fn scratch(&self) -> Result<Option<PathBuf>, LaunchError> {
         let state = crate::places::state_of(&self.workspace)?;
         let operated = self.operated(&self.workspace);
-        Ok(crate::places::run_local(state.as_deref(), &operated).join(crate::engine::SEAT_SCRATCH))
+        let state = crate::places::run_local(state.as_deref(), &operated);
+        Ok(crate::engine::seat_tree::keyed(&state).map(|keyed| keyed.path()))
     }
 
     /// The repository the entry operates, anchored to `workspace`: the

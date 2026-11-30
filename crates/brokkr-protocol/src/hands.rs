@@ -26,8 +26,8 @@
 
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+use std::time::Duration;
 
 use serde_json::{json, Map, Value};
 
@@ -36,6 +36,7 @@ use call_refusal::CallRefusal;
 pub use spec_refusal::SpecRefusal;
 
 mod bind_refusal;
+mod call;
 mod call_refusal;
 pub(crate) mod environment;
 mod evidence;
@@ -58,15 +59,14 @@ use namespace::workspace::Workspace;
 #[cfg(test)]
 use namespace::{workspace::Boxed, Namespace, Profile};
 pub use overlay::{overlay_supported_with, OverlayWrites};
-pub use sealed::{drifted, seal, sealed_store, store_place, Sealed, SEALED_REACH, UNHIDDEN_STORE};
+#[rustfmt::skip] pub use sealed::{drifted, seal, sealed_store, store_place, Rootless, Sealed, SEALED_REACH, UNHIDDEN_STORE};
 pub(crate) use serve_args::serve_args_encoded;
-pub use serve_args::{
-    serve_args, REACH_BASE64URL_OPTION, REACH_OPTION, SPEC_BASE64URL_OPTION, SPEC_OPTION,
-};
+#[rustfmt::skip] pub use serve_args::{serve_args, REACH_BASE64URL_OPTION, REACH_OPTION, SPEC_BASE64URL_OPTION, SPEC_OPTION};
+#[rustfmt::skip] pub use session::{count_seat_tree, engine_home, list_reapable_keyed, reap_keyed, remove_seat_tree, Keyed, SeatScratch, StateKey, Unkeyed};
+#[rustfmt::skip] pub use session::{legacy_seat_root, legacy_trees, list_reapable_under, private_dir, reap_dead_sessions, Legacy};
 pub(crate) use session::reap_dead_sessions_under;
-pub use session::{
-    list_reapable_under, reap_dead_sessions, Listed, Listing, Reaped, Session, SessionError,
-};
+#[rustfmt::skip] pub use session::{run_state, unchanged, Anchor, Existing, Listed, Listing, Misplaced, Narrowed, Placement, ReapCause, Reaped};
+#[rustfmt::skip] pub use session::{Session, SessionError, RUN_STATE_ANCHORS, SEAT_SCRATCH};
 
 /// The boxed tool Brokkr serves. Claude Code names it `mcp__brokkr__workspace`.
 pub const SERVER_NAME: &str = "brokkr";
@@ -267,10 +267,7 @@ impl Bind {
                 return Err(BindRefusal::MaskNotArray { path });
             };
             for name in names {
-                match name
-                    .as_str()
-                    .filter(|name| !name.is_empty() && !name.contains('/'))
-                {
+                match name.as_str().filter(|name| sealed::one_name(name)) {
                     Some(name) => mask.push(name.to_string()),
                     None => return Err(BindRefusal::MaskName { path }),
                 }
@@ -350,9 +347,10 @@ pub fn ids() -> (u32, u32) {
 /// the credentials the engine's environment carries never enter it —
 /// this sets exactly:
 ///
-/// - `HOME` and `TMPDIR`: the two private directories the caller created
-///   for the attempt, never the operator's own, because the real home
-///   carries `.ssh`, `.netrc` and `.cargo/credentials.toml`;
+/// - `HOME`, and `TMPDIR` with `TMP` and `TEMP`
+///   ([`environment::TEMPORARY`]): the two private directories the caller
+///   created for the attempt, never the operator's own, because the real
+///   home carries `.ssh`, `.netrc` and `.cargo/credentials.toml`;
 /// - `PATH`, `USER` and `LOGNAME`: the engine's own, each only when set
 ///   there — the box's fixed `PATH` names mounts that exist only inside a
 ///   namespace, and a `runner` name would not match the operator's uid;
@@ -387,7 +385,9 @@ pub fn unboxed_environment(
         table.insert(key.to_string(), value);
     };
     set("HOME", private_home.to_string_lossy().into_owned());
-    set("TMPDIR", private_tmp.to_string_lossy().into_owned());
+    for key in environment::TEMPORARY {
+        set(key, private_tmp.to_string_lossy().into_owned());
+    }
     for key in ["PATH", "USER", "LOGNAME", HANDS_BOX_ENV] {
         if let Some(value) = engine_env.get(key) {
             set(key, value.clone());
@@ -618,27 +618,47 @@ fn rendered(bytes: &[u8], truncated: bool) -> String {
 
 /// Run one `bash -lc <command>` inside the box, bounded in time and
 /// output, built from the reach `sealed` (U8a2c). This call's scratch is
-/// removed afterwards; `session` is the caller's.
+/// removed afterwards; `session` is the caller's, and only a session
+/// placed by [`Placement::of`] for this very workdir runs one
+/// ([`Session::placed_for`], #1091 ar3, ar4): serve's, exec's and doctor's
+/// probe's alike.
 pub fn execute(
     spec: &HandsSpec,
     workdir: &Path,
     artifacts: &Path,
     sealed: &Sealed,
-    session: &Path,
+    session: &Session,
     command: &str,
     timeout: Duration,
 ) -> Result<Executed, String> {
+    session
+        .placed_for(workdir)
+        .map_err(|refused| refused.to_string())?;
+    // The call runs in the tree the session holds, only while its published
+    // name is still that tree, and its scratch is made there by the walk,
+    // owner-only whatever the umask, and removed there (#1091 ar3, ar4, ar7).
+    let held = io_context(session.anchor(), "session")?;
     let bwrap = require_bwrap_for(spec)?;
-    let scratch = session.join(format!("call-{}", uuid::Uuid::new_v4()));
-    io_context(std::fs::create_dir_all(&scratch), "scratch")?;
+    let scratch = session::call_scratch(&held)?;
     let identity = git_identity(workdir);
-    let result = execute_in(
-        &bwrap, spec, workdir, artifacts, sealed, &scratch, session, &identity, command, timeout,
-    );
-    let _ = std::fs::remove_dir_all(&scratch);
+    let bounded = call::Bounded {
+        spec,
+        workdir,
+        artifacts,
+        sealed,
+        scratch: scratch.held(),
+        writes: &held,
+        identity: &identity,
+        masks: sealed::Masks::Placed(session.placement()),
+    };
+    let result = bounded.run(&bwrap, command, timeout);
+    scratch.remove(&held);
     result
 }
 
+/// [`execute`]'s seam by path, for a test that names its own scratch and
+/// session: each opened here as an anchor, by name, the scratch made below
+/// its parent.
 #[expect(clippy::too_many_arguments, reason = "baseline 2026-09, #288")]
 pub fn execute_in(
     bwrap: &Path,
@@ -652,13 +672,12 @@ pub fn execute_in(
     command: &str,
     timeout: Duration,
 ) -> Result<Executed, String> {
-    let inner = vec![
-        "/bin/bash".to_string(),
-        "-lc".to_string(),
-        command.to_string(),
-    ];
-    let writes = OverlayWrites::Session(session);
-    let workspace = Workspace {
+    let parent = scratch.parent().unwrap_or(scratch);
+    let call = scratch.strip_prefix(parent).unwrap_or(scratch);
+    let at = io_context(Anchor::open(parent), "scratch")?;
+    let scratch = &io_context(at.below(call), "scratch")?;
+    let writes = &io_context(Anchor::open(session), "session")?;
+    let bounded = call::Bounded {
         spec,
         workdir,
         artifacts,
@@ -666,45 +685,9 @@ pub fn execute_in(
         scratch,
         writes,
         identity,
-        bundle_root: None,
+        masks: sealed::Masks::Named,
     };
-    let boxed = io_context(workspace.boxed(&inner), "namespace")?;
-    let spawned = boxed.launch(bwrap, |bwrap| {
-        let bwrap = bwrap
-            .current_dir("/")
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin");
-        let bwrap = bwrap.stdin(Stdio::null()).stdout(Stdio::piped());
-        crate::process::spawned::spawn(bwrap.stderr(Stdio::piped()))
-    });
-    let mut child = io_context(spawned, "could not spawn bwrap")?;
-    let stdout_pipe = child.stdout.take().expect("piped");
-    let stderr_pipe = child.stderr.take().expect("piped");
-    let stdout_thread = std::thread::spawn(move || drain_bounded(stdout_pipe));
-    let stderr_thread = std::thread::spawn(move || drain_bounded(stderr_pipe));
-    let started = Instant::now();
-    let mut timed_out = false;
-    let status = loop {
-        let waited = io_context(child.try_wait(), "wait")?;
-        if let Some(status) = waited {
-            break status;
-        }
-        if started.elapsed() >= timeout {
-            timed_out = true;
-            let _ = child.kill();
-            let reaped = io_context(child.wait(), "wait after kill");
-            break reaped?;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    let (stdout, stdout_cut) = stdout_thread.join().unwrap_or_default();
-    let (stderr, stderr_cut) = stderr_thread.join().unwrap_or_default();
-    Ok(Executed {
-        stdout: rendered(&stdout, stdout_cut),
-        stderr: rendered(&stderr, stderr_cut),
-        exit_code: status.code().unwrap_or(if timed_out { 124 } else { -1 }),
-        timed_out,
-    })
+    bounded.run(bwrap, command, timeout)
 }
 
 /// Run a whole command inside the box with its stdio passed through —
@@ -713,34 +696,43 @@ pub fn execute_in(
 /// dispatch. Returns the child's exit code. The box is single-shot, so
 /// its overlay binds write to RAM (`OverlayWrites::Ram`) and its session
 /// holds only the call's scratch (#504). It is built from the reach
-/// `sealed` (U8a2c).
+/// `sealed` (U8a2c). Its session is made only under the temporary
+/// directory `placement` proved for `workdir` ([`Placement::of`], #1091
+/// ar3); a placement proved for another workdir refuses before anything
+/// is made ([`Placement::proves`], #1091 ar4).
 pub fn run_boxed(
     spec: &HandsSpec,
     workdir: &Path,
+    placement: &Placement,
     artifacts: &Path,
     sealed: &Sealed,
     bundle_root: Option<&Path>,
     command: &[String],
 ) -> Result<i32, String> {
+    placement
+        .proves(workdir)
+        .map_err(|refused| refused.to_string())?;
     let bwrap = require_bwrap_for(spec)?;
-    let session = Session::create("exec")?;
-    let identity = git_identity(workdir);
-    run_boxed_in(
-        &bwrap,
+    let session = Session::placed("exec", placement)?;
+    // The box runs in the tree the session holds, never its name (#1091 ar7).
+    let held = io_context(session.anchor(), "session")?;
+    let (identity, masks) = (git_identity(workdir), session.placement());
+    let (session, identity) = (&held, &identity);
+    let passed = call::Passed {
         spec,
         workdir,
         artifacts,
         sealed,
-        session.path(),
-        &identity,
+        session,
+        identity,
         bundle_root,
-        command,
-    )
+        masks: sealed::Masks::Placed(masks),
+    };
+    passed.run(&bwrap, command)
 }
 
-/// [`run_boxed`] under `bwrap` in `session`. The engine's own executable is
-/// sealed beside the writer's reach as the box is built, for it is no
-/// writer's reach ([`Sealed::beside`]).
+/// [`run_boxed`] under `bwrap` in `session`, opened here as an anchor by
+/// name: the seam a test names its own session through.
 #[expect(clippy::too_many_arguments, reason = "baseline 2026-09, #288")]
 pub fn run_boxed_in(
     bwrap: &Path,
@@ -753,32 +745,18 @@ pub fn run_boxed_in(
     bundle_root: Option<&Path>,
     command: &[String],
 ) -> Result<i32, String> {
-    let exe = std::env::current_exe().ok();
-    let sealed = exe.iter().fold(sealed.clone(), |at, exe| at.beside(exe));
-    let mut with_self = spec.clone();
-    with_self.binds.extend(exe.iter().map(|exe| Bind {
-        path: exe.to_string_lossy().into_owned(),
-        mode: BindMode::Ro,
-        mask: Vec::new(),
-    }));
-    let scratch = session.join("call");
-    let workspace = Workspace {
-        spec: &with_self,
+    let session = &io_context(Anchor::open(session), "session")?;
+    let passed = call::Passed {
+        spec,
         workdir,
         artifacts,
-        sealed: &sealed,
-        scratch: &scratch,
-        writes: OverlayWrites::Ram,
+        sealed,
+        session,
         identity,
         bundle_root,
+        masks: sealed::Masks::Named,
     };
-    let boxed = io_context(workspace.boxed(command), "namespace")?;
-    let ran = boxed.launch(bwrap, |bwrap| {
-        let bwrap = bwrap.current_dir("/").env_clear();
-        crate::process::spawned::status(bwrap.env("PATH", "/usr/bin:/bin"))
-    });
-    let status = io_context(ran, "could not spawn bwrap")?;
-    Ok(status.code().unwrap_or(-1))
+    passed.run(bwrap, command)
 }
 
 /// The tool as MCP lists it.

@@ -188,11 +188,8 @@ fn an_old_journal_reads_none_read_only_and_gains_the_table_on_a_writable_open() 
     // same schema version.
     let mut store = Store::open(&db).unwrap();
     assert!(acknowledgements_intact(&store.conn).unwrap());
-    let recorded: String = store
-        .conn
-        .query_row(crate::schema::RECORDED_SCHEMA, [], |row| row.get(0))
-        .unwrap();
-    assert_eq!((recorded.as_str(), DATABASE_SCHEMA), ("1", 1));
+    let recorded = crate::schema::recorded_schema(&store.conn).unwrap();
+    assert_eq!((recorded.as_deref(), DATABASE_SCHEMA), (Some("1"), 1));
     let empty = store.acknowledge_quarantine("old", (0, ZERO_HASH), BY);
     assert_eq!(empty.unwrap().event_hash, ZERO_HASH, "an empty run's head");
     assert_eq!(store.acknowledgement("old").unwrap().unwrap().seq, 0);

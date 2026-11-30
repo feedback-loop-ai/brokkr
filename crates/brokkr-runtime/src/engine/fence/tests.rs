@@ -402,8 +402,10 @@ fn a_refused_start_discards_its_gate_observation() {
     let now = engine.now();
     let hold = brokkr_store::ProbeHold {
         run_id: &run_id,
+        effect_id: "eff-1",
         attempt_id: "peer-probe",
         site: "",
+        rounds: 1,
         provider,
         route,
         deadline: now + time::Duration::minutes(1),

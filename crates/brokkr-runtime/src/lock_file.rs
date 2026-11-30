@@ -125,17 +125,20 @@ pub(crate) fn judged(file: impl AsFd, user: u32) -> Result<(), Unopened> {
 }
 
 /// Whether what `stat` describes is `user`'s, and no one else's to read,
-/// write or enter.
-pub(crate) fn alone(stat: &Stat, user: u32) -> bool {
-    exposed(stat, user).is_none()
-}
+/// write or enter: moved with the protected walk to brokkr-protocol's
+/// `protected` (#1091 ar14, W1).
+pub(crate) use brokkr_protocol::protected::alone;
 
-/// The clause by which what `stat` describes is not `user`'s alone.
+/// The clause by which what `stat` describes is not `user`'s alone
+/// ([`alone`]).
 fn exposed(stat: &Stat, user: u32) -> Option<Unopened> {
-    if stat.st_uid != user {
-        return Some(Unopened::Owner(stat.st_uid));
+    if alone(stat, user) {
+        return None;
     }
-    (stat.st_mode & 0o077 != 0).then_some(Unopened::Mode(stat.st_mode & 0o777))
+    match stat.st_uid == user {
+        false => Some(Unopened::Owner(stat.st_uid)),
+        true => Some(Unopened::Mode(stat.st_mode & 0o777)),
+    }
 }
 
 /// A link count as the one width its words carry: `st_nlink` is a `u64`

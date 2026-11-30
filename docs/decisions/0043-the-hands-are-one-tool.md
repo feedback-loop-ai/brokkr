@@ -305,3 +305,156 @@ succeeded (#504). The engine's settlement does not change.
    needs the directory to exist and be a tmpfs on every host, and a box
    filling it would starve the user's own session services.
 5. The box is Linux's, so nothing changes on macOS.
+
+## Addendum — 2026-11-28, ruled on #1091: seat scratch under the protected per-user run-states root
+
+Status: accepted — operator ruled in chat 2026-11-30, "1477 - accepted" (https://github.com/feedback-loop-ai/brokkr/pull/1477)
+
+This addendum amends ruling 1 for run-state scratch placement and its Linux
+pre-spawn boundary checks. It cites decision 0046 ruling 4: the defended
+writers under T1 are other UIDs and boxed seats. An unboxed
+dispatch or a same-UID process outside a box already holds the engine's own
+authority and stands outside the box boundary (decision 0046 ruling 4).
+T2 (macOS Seatbelt) remains deferred to its own slice; the mount-table and
+sysfs checks below apply on Linux.
+
+### Where things live
+
+- **Hands and scratch** for a run state stand under the engine's protected
+  per-user root, `HOME/.local/state/brokkr/run-states/<key>/`, reached by
+  the protected walk from `/` and kept private (`0700`) to the engine's
+  user.
+- **Journal, results, artifacts and store** stay at the run state's anchor
+  in the worktree.
+- **Legacy trees** at the old layout positions are never counted as live or
+  removed by the engine: they are listed, following no symlink, for
+  operator cleanup.
+
+### Restrictions
+
+Before any Linux box spawns, the single pre-spawn path enforces the
+following checks and refuses fail-closed when `/proc/self/mountinfo` or
+`/sys/block` cannot be read or parsed:
+
+1. **Writable views of the root and its chain (H2).** No box's writable
+   view (each generated view and each read-write bind, plus every mount at
+   or below it) may hold or show the protected root, anything inside it,
+   any directory on its chain up to `/`, or `HOME`. Each directory from `/`
+   through `run-states` is placed by its own observed mount, and writable
+   sources are judged by filesystem device and path within the filesystem.
+2. **Interior mounts (H1).** No box is built while any mount point in the
+   mount table lies strictly inside `run-states`, compared by path
+   component (`run-states` itself being a mount point is not interior).
+3. **Written overlay layers (H2a/H4a).** No box is built while any overlay
+   record in the mount table has unparseable written-layer options or a
+   written layer (`upperdir` or `workdir`) that overlaps `run-states`
+   lexically, cannot be placed in the table, or places where
+   `Places::shows` holds. On the evidence side, each judged overlay's
+   observed written layers are placed by their observed mount ID (`statx`)
+   and refused on disagreement with the walk or when unproved.
+4. **Loop-backed mount rule (H3/H5).** Any mount beneath a writable source
+   backed by a loop device — directly, as a partition, as a Btrfs member,
+   or through `dm` or `md` — refuses as stacked (`Unprotected::Stacked`),
+   and any mount whose backing cannot be observed or named refuses
+   fail-closed. The worktree's and `run-states`'s own mounts keep their
+   exact-ID exemption under H3/H5 (they remain subject to H7; plain Btrfs
+   on NVMe and ext4 on dm-crypt over NVMe are admitted).
+5. **H6, the kernel walk.** A path's mount is resolved by walking parent
+   IDs from the namespace's single root record at `/` (whose parent ID
+   names no record in the table) downward through each path prefix,
+   following stacked children at the same mount point so the top of a
+   stack decides, bounded by the table's length. Missing or multiple
+   roots, ambiguous `(parent, point)` siblings, looping parent chains and
+   relative paths refuse as `Unmapped`. One `project` helper maps
+   `(record, path)` to `(dev, within)` for both the walk and `placed_id`.
+6. **F1, hidden-prefix candidates for layer and backing strings.** An
+   overlay's `upperdir`/`workdir` and a loop's `backing_file` were
+   resolved when the overlay was mounted or the file opened; a later mount
+   covering the resolving mount leaves the hidden record in mountinfo
+   while H6's walk names the cover. For these two inputs only
+   (`judge_overlay_layer` and `judge_loop_backing`), a box is refused when
+   H6's walk OR any record whose mount point is a component prefix of the
+   path (hidden or not), projected through the one `project` helper,
+   places the path where `Places::shows` holds. For these two inputs only,
+   this fail-closed rule replaces ar22's `top_unrelated` (stacked unrelated
+   cover) and `unshadowed` (deeper unrelated child beneath a `run-states`
+   prefix) layer verdicts with refusal, while H6's walk serves every other
+   caller unchanged.
+7. **H7, the host-wide loop scan.** Before spawning, the engine reads
+   `/sys/block/*/loop/backing_file` on Linux behind the edge seam. An
+   unreadable `/sys/block` listing or unreadable `backing_file` (other
+   than `NotFound` when an entry vanishes between listing and read)
+   refuses (`Bound::LoopUnread`). Each bound loop's backing path — other
+   than one ending in ` (deleted)` — must be a strict absolute path and
+   refuses (`Bound::LoopBacking`) whenever H6's walk or F1's prefix
+   candidates place it where `Places::shows` holds. Snap-style backings
+   under `/var/lib/snapd/snaps` on an unshadowed root and hosts with no
+   loop devices are admitted.
+
+### Residual
+
+Under the operator's stop rule (2026-11-28, on #1091 c-7243662290, ruling
+option 1 of c-7239351771):
+
+> "if ar22 holds again on a root-made instance, the unit lands with that
+> residual instead of running a thirteenth round."
+
+The following cases are accepted as recorded residual and not remediated
+here:
+
+- **The ` (deleted)` spelling.** A live file named
+  `<run-states>/k/x.img (deleted)`, or an unlinked name whose inode keeps
+  a hard link inside `run-states`, is admitted because H7 checks the
+  ` (deleted)` suffix before placement. *Precondition:* write access in
+  `run-states` plus loop set-up; under T1, a same-UID actor outside a box
+  already holds the engine's authority (decision 0046 ruling 4).
+- **A symlink-spelled overlay layer on an overlay outside the judged
+  sources.** For example, `/srv/link` pointing into `run-states` and used
+  as `upperdir=/srv/link/k/up` on an unreached overlay projects lexically
+  outside `run-states` and is not observed by the evidence edge.
+  *Precondition:* root mounts the overlay; correctness established no
+  writable route from the box to it.
+- **A loop opened through a lazily unmounted bind (`umount -l`).** `d_path`
+  renders a path relative to the detached mount root (for example
+  `/k/log.img`), which places on the namespace root. *Precondition:* root
+  binds, sets up the loop, and lazily unmounts the bind.
+- **An overlay whose resolving bind was moved (`mount --move`) or plainly
+  unmounted after the overlay mounted.** Linux overlayfs takes a private
+  clone of the upper mount (`clone_private_mount`) and drops its path
+  reference to the bind, so the bind can be moved or plainly unmounted
+  while the overlay stays live. Its record then leaves mountinfo or moves
+  to an unrelated mount point, leaving the stale `upperdir`/`workdir`
+  string indistinguishable from an honest overlay whose upper lives on
+  the root filesystem. *Precondition:* root binds `run-states`, mounts
+  the overlay through that bind, and then moves or unmounts the bind
+  (and, for a box-reached overlay, creates the stale directory path on
+  the underlying filesystem).
+- **Pre-spawn snapshot and overlay-rename input (R, ruled before ar22).** A
+  mount changed or an overlay layer renamed after pre-spawn validation is
+  outside the pre-spawn snapshot. *Precondition:* root (for mount changes)
+  or a concurrent privileged/same-UID writer renaming outside the box
+  after validation.
+- **Other file-backed block drivers (`nbd`, `ublk`, ruled before ar22).**
+  H5 and H7 inspect loop devices and standard block-stack topology, not
+  `nbd`, `ublk` or other file-backed block drivers. *Precondition:* root
+  configures a non-loop file-backed block device over a file inside
+  `run-states`.
+- **Mounts in namespaces this host's mount table does not show (ruled
+  before ar22).** Pre-spawn checks read `/proc/self/mountinfo` in the
+  engine's mount namespace. *Precondition:* root arranges a mount in
+  another mount namespace absent from this host's mount table.
+
+Reported non-blocking follow-ups (tracked for a follow-up story, not
+remediated here): a self-parent root record (`1 1 … / /`) refusing
+fail-closed as `Unmapped` (this host's root names an absent parent); the
+conditional two-root refusal when a table has no overlays and no loops;
+and the LOWs (the `backing_file` `fs::read` outside the opener inventory
+matcher's token list, unrecorded individual removal controls on earlier
+fixtures, doubly optional results in `child_at`/`split_layer`, and surplus
+visibility on `place_at`).
+
+### Rounds
+
+The commissions and rulings for the `#1091` rounds are recorded in
+`.forge/fires/commissions/1091ar*.md`.
+This unit was merged onto `main` at `f28a19171`.

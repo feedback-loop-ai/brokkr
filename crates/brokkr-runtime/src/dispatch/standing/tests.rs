@@ -148,6 +148,7 @@ impl<'a> Script<'a> {
             sleep: &mut sleep,
             reap: &mut self.reap,
             report: &mut report,
+            workspace: None,
         };
         let secrets = crate::places::host_secrets(
             Some(file.parent().unwrap_or(std::path::Path::new("/")).into()),
@@ -564,4 +565,63 @@ fn a_stop_asked_before_the_first_tick_runs_no_pass() {
     assert_eq!(ended.unwrap(), Stopped);
     assert_eq!(seen, vec![]);
     assert_eq!(words(&fixture.store), ["add"]);
+}
+
+/// When the standing loop carries the invoking workspace's run state, each
+/// tick hands it to `pass_in` so sweep lists legacy worktree trees and reaps
+/// its keyed root just as `--once` does (#1091).
+#[test]
+fn a_standing_tick_sweeps_the_invoking_workspace_state() {
+    let (mut fixture, file, dispatcher) = setup(0);
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let state = root.join(".forge");
+    let legacy = state.join("hands");
+    std::fs::create_dir_all(&legacy).unwrap();
+    let keyed = brokkr_protocol::hands::Keyed::of(&root, &state);
+
+    let stop = Cell::new(false);
+    let mut kept_seen = Vec::new();
+    let mut now = Instant::now;
+    let mut sleep = |_| {};
+    let mut stands = || Ok(());
+    let mut spawn = spawned_one;
+    let mut reap = Vec::new;
+    let mut report = |tick: Tick<'_>| {
+        if let Tick::Passed(passed) = tick {
+            if let Some(crate::dispatch::SweepOutcome::Swept(swept)) = &passed.sweep {
+                kept_seen.extend(swept.kept().iter().cloned());
+            }
+            stop.set(true);
+        }
+        Ok(())
+    };
+    let stand = Stand {
+        every: Duration::from_secs(60),
+        stands: &mut stands,
+        spawn: &mut spawn,
+        stopped: &|| stop.get(),
+        now: &mut now,
+        sleep: &mut sleep,
+        reap: &mut reap,
+        report: &mut report,
+        workspace: Some((state.as_path(), &keyed)),
+    };
+    let secrets =
+        crate::places::host_secrets(Some(file.parent().unwrap_or(Path::new("/")).into()), None)
+            .unwrap();
+    let ended = super::stand(
+        &mut fixture.store,
+        &dispatcher,
+        &host(&file),
+        &OsString::new(),
+        &secrets,
+        stand,
+    );
+    assert_eq!(ended.unwrap(), Stopped);
+    let expected = crate::sweep::Kept::legacy(brokkr_protocol::hands::Legacy::Standing(legacy));
+    assert!(
+        kept_seen.contains(&expected),
+        "expected {expected:?} in {kept_seen:?}"
+    );
 }

@@ -215,7 +215,7 @@ pub(crate) enum Skip {
 /// refused by name rather than read as "pin everything" or "skip
 /// everything".
 #[derive(Debug, PartialEq, Eq, Error)]
-pub(crate) enum SkipError {
+pub enum SkipError {
     #[error(
         "asking git which trees the bundle at {} ignores failed ({detail}); a bundle's walk \
          skips a git-ignored tree only when git says so, never by guessing",
@@ -308,7 +308,7 @@ pub(crate) fn unpinned_holds(skip: Skip) -> &'static str {
 }
 
 mod ignored;
-use ignored::git_ignored;
+pub use ignored::git_ignored;
 #[cfg(test)]
 use ignored::git_refusal;
 
@@ -695,6 +695,15 @@ fn marks(path: &Path) -> Result<bool, PlacesError> {
 /// folder's `state/` when it was handed one, else `workdir/.forge`.
 pub fn run_local(state: Option<&Path>, workdir: &Path) -> PathBuf {
     state.map_or_else(|| workdir.join(LIBRARY_STATE), Path::to_path_buf)
+}
+
+/// The run state a launch from `workspace` writes in: its layout's state
+/// ([`state_of`]), or the library's run-local directory ([`run_local`]).
+/// Where a box's session stands, whichever journal the workspace keeps:
+/// what doctor's probe places its session in and `brokkr sweep` reaps
+/// (#1091 ar12, M1).
+pub fn run_state(workspace: &Path) -> Result<PathBuf, PlacesError> {
+    Ok(run_local(state_of(workspace)?.as_deref(), workspace))
 }
 
 /// The library the layer at `dir`, its canonical directory, composes its

@@ -700,10 +700,28 @@ Under the folder's `state/`, at the repository root:
 - `.brokkr/state/results/<effect_id>.json` — one typed result file per
   seat attempt. This file is the only channel the engine reads from a
   seat; anything a seat prints to stdout is not a result.
-- `.brokkr/state/scratch/` — each seat's scratch directory.
 - `.brokkr/state/ledger/<run-id>.md` — the shipper's close-out, if the
   run got that far.
 - `.brokkr/state/secrets.env` — only if you used `brokkr system secrets`.
+
+Each seat's scratch, a box's session and an unboxed seat's private
+`HOME` and `TMPDIR`, does not stand in the repository: it stands under
+your own protected per-user root,
+`~/.local/state/brokkr/run-states/<key>/hands/` and `.../scratch/`, one
+`<key>` per run state, private to you and outside every box's reach. A
+`hands/` or `scratch/` an older Brokkr left in `.brokkr/state/` (or a
+library's `.forge/`) is never counted or removed: `brokkr queue sweep`,
+its dry run and `brokkr doctor` list each one, following no link, for you
+to remove by hand, and nothing new is made there. Removing the worktree
+removes them with it.
+
+The engine checks HOME before placing a box session, using the capability
+broker's ownership rule. A group-writable HOME, such as mode 0775 on a
+host set up with umask 002, prevents every box session from starting.
+
+Replacing the binary under a live run ends it. A reach sealed by an
+engine before keyed run-state roots carries no key. After an in-place
+upgrade, both `hands serve` and `hands exec` refuse those reaches.
 
 `.brokkr/.gitignore`, which `init` wrote, keeps all of it out of git: it
 is evidence, not source, and your own `.gitignore` needs no line. A

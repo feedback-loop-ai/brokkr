@@ -472,3 +472,85 @@ fn a_readdir_error_is_the_walks_error_and_the_counts_lower_bound() {
     descend(&fd, &path, 1, &mut listing, &same_device).unwrap();
     assert_eq!(listing.unreadable.as_deref(), Some(path.as_path()));
 }
+
+/// Move the directory at `at` aside to its `.old` name and put another in
+/// its place holding `held`, if anything: what a writer of its parent does
+/// just before a step that would reach the entry by its name.
+fn swapped_holding(at: &Path, held: Option<&str>) {
+    std::fs::rename(at, at.with_extension("old")).unwrap();
+    std::fs::create_dir(at).unwrap();
+    if let Some(held) = held {
+        std::fs::write(at.join(held), "kept").unwrap();
+    }
+}
+
+/// #1091 ar10, P3, the removal step: a removal holds each directory it
+/// enters to the one its look found, relative to the held parent. A child
+/// replaced just before it is opened (`ENTERING`) refuses as `Replaced`
+/// and its replacement keeps its file; one replaced, empty, just before
+/// its unlink (`UNLINKING`) refuses so too, and its replacement stands.
+/// Their words are pinned once. Removal controls: drop the identity check
+/// on the opened child, and the first replacement's file is removed; drop
+/// the check before the unlink, and the second replacement is unlinked.
+#[test]
+fn a_removal_never_removes_a_directory_replaced_after_its_look() {
+    for (seam, held) in [(&ENTERING, Some("kept")), (&UNLINKING, None)] {
+        let tmp = tempfile::tempdir().unwrap();
+        let (tree, child) = (tmp.path().join("tree"), tmp.path().join("tree/child"));
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::write(child.join("file"), "").unwrap();
+        seam.set(Some(Box::new(move |at: &Path| swapped_holding(at, held))));
+        let refused = remove_tree(&tree).unwrap_err();
+        let replaced = TreeError::Replaced {
+            path: child.clone(),
+        };
+        assert_eq!(refused, replaced, "{held:?}");
+        let left = std::fs::read_dir(&child).unwrap();
+        let left: Vec<_> = left.map(|entry| entry.unwrap().file_name()).collect();
+        assert_eq!(
+            left,
+            held.into_iter().collect::<Vec<_>>(),
+            "the replacement"
+        );
+    }
+    let replaced = TreeError::Replaced {
+        path: PathBuf::from("/t/c"),
+    };
+    let words = "is not the directory the removal found there: something replaced it, and it \
+                 is left as it stands";
+    assert_eq!(replaced.to_string(), format!("/t/c {words}"));
+    assert_eq!(replaced.cause(), words);
+}
+
+/// #1091 M2: if the held root directory itself is replaced at its parent name
+/// during `descend`, `remove_held`'s post-descend `holding` check refuses with
+/// `Unheld::Replaced` and leaves the replacement untouched.
+#[test]
+fn remove_held_refuses_when_root_is_replaced_during_descend() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let tree = root.join("session");
+    let child = tree.join("child");
+    std::fs::create_dir_all(&child).unwrap();
+    std::fs::write(child.join("file"), b"old").unwrap();
+
+    let parent = openat(CWD, &root, dir_flags(), Mode::empty()).unwrap();
+    let stat = statat(&parent, "session", AtFlags::SYMLINK_NOFOLLOW).unwrap();
+    let held = identity_of(&stat);
+
+    let swap_tree = tree.clone();
+    let aside = root.join("aside");
+    let marker = tree.join("kept");
+    UNLINKING.set(Some(Box::new(move |_| {
+        if !aside.exists() {
+            std::fs::rename(&swap_tree, &aside).unwrap();
+            std::fs::create_dir(&swap_tree).unwrap();
+            std::fs::write(&marker, b"replacement").unwrap();
+        }
+    })));
+
+    let err = remove_held(&parent, OsStr::new("session"), &tree, held).unwrap_err();
+    UNLINKING.set(None);
+    assert!(matches!(err, Unheld::Replaced { path } if path == tree));
+    assert_eq!(std::fs::read(tree.join("kept")).unwrap(), b"replacement");
+}

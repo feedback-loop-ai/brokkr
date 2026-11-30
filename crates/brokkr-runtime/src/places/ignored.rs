@@ -26,7 +26,11 @@ fn stands_in_git(dir: &Path) -> bool {
 /// [`GIT`]. A `.git` stands above the bundle but git cannot answer for it:
 /// that refusal is by name, with git's own stderr, never read as "nothing
 /// is ignored" or "everything is".
-pub(super) fn git_ignored(dir: &Path, rel: &str) -> Result<bool, SkipError> {
+///
+/// The house's one asker: the hands placement check asks it too, of a
+/// worktree and its temporary directory's path in it, before any session
+/// tree is made there (brokkr-cli `hands`, #1091 ar3).
+pub fn git_ignored(dir: &Path, rel: &str) -> Result<bool, SkipError> {
     // A directory that is no longer there has no repository to ask: the
     // read that follows names it missing, as it always did, rather than
     // asking git about a bundle that does not stand.

@@ -13,8 +13,40 @@
 #[path = "../../../tests/support/env_guard.rs"]
 mod env_guard;
 
-use brokkr_protocol::hands::{execute_in, git_facts, run_boxed, run_boxed_in, seal, Sealed};
-use brokkr_protocol::hands::{GitFacts, HandsSpec};
+use brokkr_protocol::hands::{
+    boundary_evidence_required, execute_in, git_facts, run_boxed, run_boxed_in, seal,
+    skip_boundary_proof, Sealed, HANDS_BOX_ENV,
+};
+
+fn skip_if_boxed_without_sysfs() -> bool {
+    if std::env::var_os(HANDS_BOX_ENV).is_some() {
+        skip_boundary_proof(
+            boundary_evidence_required(),
+            "a seat's hands box hides /sys, so H7 refuses a live box build",
+        );
+        return true;
+    }
+    false
+}
+use brokkr_protocol::hands::{GitFacts, HandsSpec, Keyed, Placement};
+
+/// The run state `state` placed for a box over `work`: its root under a
+/// HOME of the test's own beside it, `state`'s parent's `home`, outside the
+/// worktree, so Git is never asked, and would answer "not ignored" (#1091
+/// ar8, P1; ar14, W2), whatever the host's `TMPDIR`.
+fn placed(state: &Path, work: &Path) -> Placement {
+    let unasked = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(false);
+    Placement::of(&keyed(state), work, unasked).unwrap()
+}
+
+/// The root of the run state `state` under the HOME `state`'s parent's
+/// `home`, made 0700 (#1091 ar14, W2).
+fn keyed(state: &Path) -> Keyed {
+    let home = state.parent().unwrap().canonicalize().unwrap().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    Keyed::of(&home, state)
+}
 use env_guard::EnvGuard;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -59,25 +91,23 @@ fn artifact_root(dir: &Path) -> PathBuf {
 }
 
 /// The reach a default box in `dir` is sealed, Git asked through the PATH
-/// in force (U8a2c).
-fn sealed(dir: &Path) -> Sealed {
-    seal(
-        &HandsSpec::default(),
-        &dir.join("home"),
-        dir,
-        &git_facts(dir),
-        None,
-    )
+/// in force (U8a2c). Its HOME, `home`, stands outside `dir`: a box whose
+/// writable view holds HOME is refused before it spawns (#1091 ar14, W4).
+fn sealed(dir: &Path, home: &Path) -> Sealed {
+    seal(&HandsSpec::default(), home, dir, &git_facts(dir), None)
 }
 
 /// A box killed by a signal has no exit code, and says so as `-1`, both
 /// through the bounded `execute_in` and the pass-through `run_boxed_in`.
 #[test]
 fn a_box_killed_by_a_signal_reports_minus_one() {
+    if skip_if_boxed_without_sysfs() {
+        return;
+    }
     let _env = EnvGuard::lock();
-    let dir = tempfile::tempdir().unwrap();
+    let (dir, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
     let bwrap = stand_ins(dir.path(), 1).join("bwrap");
-    let (spec, reach) = (HandsSpec::default(), sealed(dir.path()));
+    let (spec, reach) = (HandsSpec::default(), sealed(dir.path(), home.path()));
     let session = dir.path().join("session");
     let artifacts = artifact_root(dir.path());
     let executed = execute_in(
@@ -115,14 +145,21 @@ fn a_box_killed_by_a_signal_reports_minus_one() {
 /// `run_boxed` finds bwrap on PATH and returns the box's own code.
 #[test]
 fn run_boxed_returns_the_exit_code_of_the_box() {
+    if skip_if_boxed_without_sysfs() {
+        return;
+    }
     let mut env = EnvGuard::lock();
     let dir = tempfile::tempdir().unwrap();
+    let state = tempfile::tempdir().unwrap();
     env.set("PATH", stand_ins(dir.path(), 1));
-    let (artifacts, reach) = (artifact_root(dir.path()), sealed(dir.path()));
+    let placement = placed(&state.path().join("state"), dir.path());
+    let home = state.path().join("home");
+    let (artifacts, reach) = (artifact_root(dir.path()), sealed(dir.path(), &home));
     let run = |text: &str| {
         run_boxed(
             &HandsSpec::default(),
             dir.path(),
+            &placement,
             &artifacts,
             &reach,
             None,
@@ -134,28 +171,42 @@ fn run_boxed_returns_the_exit_code_of_the_box() {
     assert_eq!(run("signal"), Ok(-1));
 }
 
-/// A session tree that cannot be made refuses the box before it spawns,
-/// in the session's own words (#415).
+/// A session tree that cannot be made refuses the box before it spawns
+/// (#415). The run state stands outside the worktree, so the worktree
+/// refusal (#1091) is not what answers. It is a plain file: the placement,
+/// which holds its parent and makes nothing, admits it, and the session
+/// the box would run in refuses when it enters the run state as its
+/// anchor (#1091 ar8, P1). The stand-in box is never reached, and the file
+/// is left as it was.
 #[test]
 fn run_boxed_refuses_when_its_session_cannot_be_made() {
     let mut env = EnvGuard::lock();
     let dir = tempfile::tempdir().unwrap();
+    let outside = tempfile::tempdir().unwrap();
     env.set("PATH", stand_ins(dir.path(), 1));
-    let file = dir.path().join("not-a-directory");
+    // The run state's root stands; its seat scratch root is a plain file.
+    let root = keyed(&outside.path().join("state"));
+    root.anchor().unwrap();
+    let file = root.path().join("scratch");
     std::fs::write(&file, "").unwrap();
-    env.set("TMPDIR", &file);
-    let (artifacts, reach) = (artifact_root(dir.path()), sealed(dir.path()));
+    let unasked = |_: &Path, _: &str| Ok::<bool, std::convert::Infallible>(false);
+    let placement = Placement::of(&root, dir.path(), unasked).unwrap();
+    let home = outside.path().join("home");
+    let (artifacts, reach) = (artifact_root(dir.path()), sealed(dir.path(), &home));
+    let refused = run_boxed(
+        &HandsSpec::default(),
+        dir.path(),
+        &placement,
+        &artifacts,
+        &reach,
+        None,
+        &command("0"),
+    );
     assert_eq!(
-        run_boxed(
-            &HandsSpec::default(),
-            dir.path(),
-            &artifacts,
-            &reach,
-            None,
-            &command("0")
-        ),
+        refused,
         Err("hands session: Not a directory (os error 20)".to_string())
     );
+    assert!(std::fs::metadata(&file).unwrap().is_file(), "nothing made");
 }
 
 /// A `git rev-parse` that fails names no directory, whatever it printed

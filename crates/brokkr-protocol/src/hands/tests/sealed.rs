@@ -281,7 +281,7 @@ impl Admitted {
         let (deep, absent) = (linked.join("vendor/tools"), linked.join("cache"));
         let spec = binding(&[(&deep, "ro"), (&absent, "rw")]);
         let reach = sealed(&spec, &linked, &root.join("home"));
-        let session = Session::create_under(dir.path(), "test").unwrap();
+        let session = Session::placed_under(dir.path(), &linked, "test");
         let artifacts = artifact_root(dir.path());
         Some(Admitted {
             dir,
@@ -310,7 +310,7 @@ impl Admitted {
     /// The writer's next workspace call, running `command` in its box.
     fn call(&self, command: &str) -> Result<Executed, String> {
         let long = Duration::from_secs(30);
-        let at = self.session.path();
+        let at = &self.session;
         execute(
             &self.spec,
             &self.linked,
@@ -518,4 +518,145 @@ fn a_writers_own_box_cannot_redirect_a_later_box_through_its_git_pointer() {
     ));
     writer.refused(&main, "its commondir");
     assert_eq!(writer.protected(), before, "the other repository unchanged");
+}
+
+/// #1091 ar14, W3: a reach names the run state's root a server and an exec
+/// box place their session in only by the key admission sealed beside its
+/// HOME: a reach sealing none refuses as `Keyless`, one whose HOME is not
+/// absolute as `Homeless`, typed, each in MB3's words pinned here once; a
+/// sealed key round-trips the wire, and a reach sealed without one writes
+/// no key at all.
+#[test]
+fn a_reach_names_its_run_states_root_only_by_its_sealed_key() {
+    use super::super::sealed::RelativeHome;
+    use super::super::{Keyed, Rootless, StateKey};
+    let (_dir, root, work) = fixture();
+    let spec = HandsSpec::default();
+    let home = root.join("home");
+    let keyless = seal(&spec, &home, &work, &GitFacts::default(), None);
+    assert_eq!(keyless.keyed(), Err(Rootless::Keyless));
+    let key = StateKey::of(&root.join("state"));
+    let keyed = keyless.clone().for_run_state(key.clone());
+    let wire: Sealed = serde_json::from_str(&serde_json::to_string(&keyed).unwrap()).unwrap();
+    assert_eq!(wire.keyed(), Ok(Keyed::new(&home, key.clone())));
+    let wire = serde_json::to_string(&keyless).unwrap();
+    assert!(!wire.contains("run_state"), "{wire}");
+    let relative = seal(&spec, Path::new("h"), &work, &GitFacts::default(), None);
+    let homeless = relative.for_run_state(key).keyed();
+    let relative_home = RelativeHome::new("h".into()).unwrap();
+    assert_eq!(homeless, Err(Rootless::Relative(relative_home.clone())));
+    let identity = crate::broker::Refusal::Identity;
+    assert_eq!(
+        [
+            Rootless::Keyless.to_string(),
+            Rootless::Relative(relative_home).to_string(),
+            Rootless::Homeless.to_string(),
+        ],
+        [
+            format!(
+                "{identity}: the box's reach seals no run state's key, so no session of it is \
+                 placed"
+            ),
+            format!(
+                "{identity}: the box's reach seals no absolute HOME ('h'), so no run state's root \
+                 stands under it"
+            ),
+            format!(
+                "{identity}: the box's reach seals no absolute HOME (''), so no run state's root \
+                 stands under it"
+            ),
+        ]
+    );
+}
+
+/// #1091 ar17, L4: a reach that seals no HOME, or one that is not
+/// absolute, reaches no reader of the HOME. The box refuses it, typed, at
+/// its first confirmation ([`Sealed::confirm`]), before its binds'
+/// destinations, the store's observation, the protected root's views and
+/// mounts or its environment read one; those take the HOME it confirmed
+/// by type. The re-observation admission runs names its worktree, as one
+/// that never rechecks clean. The same reach under its absolute HOME
+/// builds. Removal controls: `Sealed::confirm` reading the HOME as
+/// `self.home().unwrap_or(Path::new(""))` refuses the HOME-less box by
+/// another cause than `Drifted::Rootless`; `drifted` re-observing it under
+/// the empty path answers `None`.
+#[test]
+fn a_reach_without_an_absolute_home_refuses_before_any_reader_of_it() {
+    use super::super::sealed::RelativeHome;
+    use super::super::Rootless;
+    let (_dir, root, work) = fixture();
+    let (_, spec) = tools_bound(&root);
+    let home = root.join("home");
+    std::fs::create_dir(&home).unwrap();
+    let dir = root.join("box");
+    std::fs::create_dir(&dir).unwrap();
+    assert!(built(&spec, &work, &sealed(&spec, &work, &home), &dir).is_ok());
+    for (spelled, refused) in [
+        ("", Rootless::Homeless),
+        (
+            "h",
+            Rootless::Relative(RelativeHome::new("h".into()).unwrap()),
+        ),
+    ] {
+        let reach = sealed(&spec, &work, Path::new(spelled));
+        let built = built(&spec, &work, &reach, &dir);
+        assert_eq!(drifted_of(built), Drifted::Rootless(refused), "{spelled:?}");
+        assert_eq!(
+            super::super::drifted(&reach, &spec, &work),
+            Some(work.clone())
+        );
+    }
+    let under = sealed(&spec, &work, &home);
+    assert_eq!(super::super::drifted(&under, &spec, &work), None);
+}
+
+#[test]
+fn an_empty_home_on_the_wire_round_trips_as_typed_absence() {
+    use super::super::{Rootless, StateKey};
+
+    let keyed = Sealed::default().for_run_state(StateKey::of(Path::new("/work/.forge")));
+    let wire = serde_json::to_value(&keyed).unwrap();
+    assert_eq!(wire["home"].as_str(), Some(""));
+    let read: Sealed = serde_json::from_value(wire).unwrap();
+    assert_eq!(read, keyed);
+    assert_eq!(read.keyed(), Err(Rootless::Homeless));
+}
+
+/// #1091 ar18, L3: `Rootless::Relative` holds a `RelativeHome` whose
+/// constructor admits only non-empty relative paths, refusing empty and
+/// absolute paths. Removal control: dropping either check in
+/// `RelativeHome::new` admits the corresponding refused shape.
+#[test]
+fn a_relative_home_refuses_empty_and_absolute_paths() {
+    use super::super::sealed::RelativeHome;
+
+    assert_eq!(RelativeHome::new(PathBuf::new()), None);
+    assert_eq!(RelativeHome::new(PathBuf::from("/")), None);
+    assert_eq!(RelativeHome::new(PathBuf::from("/home/u")), None);
+    assert!(RelativeHome::new(PathBuf::from("h")).is_some());
+}
+
+/// #1091 M2: an unobservable run-states root under HOME refuses in `unkept`
+/// as `Unkept::Unobserved`, and an unobservable writable view refuses in
+/// `Kept::refuse` as `Unkept::Unobserved`.
+#[test]
+fn unkept_and_kept_refuse_map_unobserved_exclusion_errors() {
+    use super::super::sealed::{unkept, Unkept};
+
+    let (_dir, root, _work) = fixture();
+    let bad_home = root.join("bad-home");
+    std::fs::create_dir(&bad_home).unwrap();
+    std::os::unix::fs::symlink(bad_home.join("missing"), bad_home.join(".local")).unwrap();
+    let err = unkept(&bad_home)
+        .err()
+        .expect("expected Unkept::Unobserved");
+    assert!(matches!(err, Unkept::Unobserved { .. }), "{err:?}");
+
+    let good_home = root.join("good-home");
+    std::fs::create_dir(&good_home).unwrap();
+    let kept = unkept(&good_home).expect("expected valid Kept");
+    let loop_view = root.join("loop-view");
+    std::os::unix::fs::symlink(&loop_view, &loop_view).unwrap();
+    let err = kept.refuse(&loop_view).unwrap_err();
+    assert!(matches!(err, Unkept::Unobserved { .. }), "{err:?}");
 }

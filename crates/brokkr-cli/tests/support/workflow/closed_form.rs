@@ -270,8 +270,12 @@ impl ClosedWorkflow {
         find_workflow_call_input(&self.workflow_call_inputs, name)
     }
 
+    /// Reads each job's permissions from `jobs`: admission moved them out of `raw`.
     pub(crate) fn grants_permission(&self, scope: &str, level: &str) -> bool {
-        self.raw.grants_permission(scope, level)
+        std::iter::once(self.raw.permissions.as_ref())
+            .chain(self.jobs.iter().map(ClosedJob::permissions))
+            .flatten()
+            .any(|p| p.grants(scope, level))
     }
 
     pub(crate) fn require_job(&self, file: &str, id: &str) -> Result<&ClosedJob, WorkflowError> {
@@ -300,7 +304,48 @@ impl ClosedWorkflow {
     }
 }
 
-fn admit_workflow(file: &str, raw: Workflow) -> Result<ClosedWorkflow, ClosedWorkflowError> {
+/// The typed parts admission derives for one step, read by reference before
+/// the step itself moves into its `ClosedStep`.
+struct AdmittedStep {
+    condition: ClosedCondition,
+    artifact_name: Option<ArtifactName>,
+    artifact_pattern: Option<ArtifactPattern>,
+}
+
+impl AdmittedStep {
+    fn close(self, raw: Step) -> ClosedStep {
+        ClosedStep {
+            raw,
+            condition: self.condition,
+            artifact_name: self.artifact_name,
+            artifact_pattern: self.artifact_pattern,
+        }
+    }
+}
+
+/// The typed parts admission derives for one job and its steps, read by
+/// reference before the job itself moves into its `ClosedJob`.
+struct AdmittedJob {
+    condition: ClosedCondition,
+    steps: Vec<AdmittedStep>,
+}
+
+impl AdmittedJob {
+    fn close(self, mut raw: Job) -> ClosedJob {
+        let steps = std::mem::take(&mut raw.steps)
+            .into_iter()
+            .zip(self.steps)
+            .map(|(step, parts)| parts.close(step))
+            .collect();
+        ClosedJob {
+            raw,
+            condition: self.condition,
+            steps,
+        }
+    }
+}
+
+fn admit_workflow(file: &str, mut raw: Workflow) -> Result<ClosedWorkflow, ClosedWorkflowError> {
     validate_top_level(&raw, file)?;
     if let Some(issue) = raw.event_shape_issues.first() {
         return Err(ClosedFormRefusal::new(
@@ -319,10 +364,15 @@ fn admit_workflow(file: &str, raw: Workflow) -> Result<ClosedWorkflow, ClosedWor
             workflow_call_inputs = admitted_inputs;
         }
     }
-    let mut closed_jobs = Vec::with_capacity(raw.jobs.len());
+    let mut admitted = Vec::with_capacity(raw.jobs.len());
     for job in &raw.jobs {
-        closed_jobs.push(admit_job(file, &raw, &workflow_call_inputs, job)?);
+        admitted.push(admit_job(file, &raw, &workflow_call_inputs, job)?);
     }
+    let closed_jobs = std::mem::take(&mut raw.jobs)
+        .into_iter()
+        .zip(admitted)
+        .map(|(job, parts)| parts.close(job))
+        .collect();
     Ok(ClosedWorkflow {
         raw,
         workflow_call_inputs,
@@ -555,7 +605,7 @@ fn admit_job(
     wf: &Workflow,
     workflow_call_inputs: &[(String, ClosedWorkflowInput)],
     job: &Job,
-) -> Result<ClosedJob, ClosedWorkflowError> {
+) -> Result<AdmittedJob, ClosedWorkflowError> {
     if let Some(matrix) = &job.matrix {
         validate_matrix_closed_form(file, &job.id, matrix)?;
     }
@@ -571,14 +621,13 @@ fn admit_job(
         &job_place,
     )?;
 
-    let mut closed_steps = Vec::with_capacity(job.steps.len());
+    let mut steps = Vec::with_capacity(job.steps.len());
     for (idx, step) in job.steps.iter().enumerate() {
-        closed_steps.push(admit_step(file, wf, workflow_call_inputs, job, idx, step)?);
+        steps.push(admit_step(file, wf, workflow_call_inputs, job, idx, step)?);
     }
-    Ok(ClosedJob {
-        raw: job.clone(),
+    Ok(AdmittedJob {
         condition: job_cond,
-        steps: closed_steps,
+        steps,
     })
 }
 
@@ -589,7 +638,7 @@ fn admit_step(
     job: &Job,
     idx: usize,
     step: &Step,
-) -> Result<ClosedStep, ClosedWorkflowError> {
+) -> Result<AdmittedStep, ClosedWorkflowError> {
     let step_place = format!("job {} step {} if", job.id, idx + 1);
     let condition = ClosedCondition::parse_raw(step.if_raw.as_ref(), file, &step_place)?;
     validate_condition_static(
@@ -611,8 +660,7 @@ fn admit_step(
             },
         });
     }
-    Ok(ClosedStep {
-        raw: step.clone(),
+    Ok(AdmittedStep {
         condition,
         artifact_name,
         artifact_pattern,
@@ -807,7 +855,7 @@ fn validate_bare_path(
                 place,
                 RefusalKind::ConditionBarePath,
                 format!(
-                    "bare matrix axis `matrix.{axis}` does not name a non-empty string row with all other rows non-empty strings or omitted"
+                    "bare matrix axis `matrix.{axis}` does not name a row of one-line non-empty string with no ${{{{ and all other rows such strings or omitted"
                 ),
                 ALLOWED_BARE_PATHS,
             ))
@@ -846,7 +894,7 @@ fn validate_matrix_comparison(
         file,
         place,
         RefusalKind::ConditionTypeMismatch,
-        format!("comparison on `matrix.{axis}` which is not a non-empty string in every row"),
+        format!("comparison on `matrix.{axis}` which is not a one-line non-empty string with no ${{{{ in every row"),
         ALLOWED_COMPARISONS,
     ))
 }

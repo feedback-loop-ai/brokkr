@@ -10,17 +10,18 @@
 #[path = "../../../../tests/support/env_guard.rs"]
 mod env_guard;
 mod gone;
+mod reaped;
+mod rooted;
 
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::PermissionsExt;
-use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use brokkr_core::ending::Ending;
 use brokkr_core::envelope::{EventEnvelope, EventType};
-use brokkr_protocol::hands::Listed;
+use brokkr_protocol::hands::{Keyed, Listed};
 use brokkr_protocol::tree::{self, TreeError};
 use brokkr_store::{Store, Swept as Closed};
 use serde_json::{json, Value};
@@ -249,10 +250,15 @@ fn completed(store: &mut Store, run: &str) {
     append(store, run, EventType::RunCompleted, json!({}), None);
 }
 
+/// The seat scratch root of the run state `dir/.forge` under a HOME of the
+/// test's own in `dir`, made by the protected walk at 0700, as the engine
+/// records one (#1091 ar14, W2): the only root a pass removes from (#1091
+/// ar15, H1).
 fn scratch(dir: &Path) -> PathBuf {
-    let root = dir.join("scratch");
-    std::fs::create_dir_all(&root).unwrap();
-    root
+    std::fs::create_dir_all(dir).unwrap();
+    let anchor = homed(dir).anchor().unwrap();
+    hands::private_dir(&anchor, Path::new(SCRATCH), hands::Existing::Keep).unwrap();
+    anchor.path().join(SCRATCH)
 }
 
 fn plant(root: &Path, attempt: &str) -> PathBuf {
@@ -271,7 +277,7 @@ fn seat(store: &mut Store, run: &str, effect: &str, attempt: &str, root: &Path) 
 fn pass_one(store: &mut Store) -> (Swept, i64) {
     let held = crate::dispatch::take_dispatch(store).unwrap().unwrap();
     let generation = held.generation.0;
-    (pass(store, &held).unwrap(), generation)
+    (pass_in(store, &held, None).unwrap(), generation)
 }
 
 /// The bytes `tree` holds, counted before a pass removes it.
@@ -314,7 +320,7 @@ fn walk(
     remove: impl Fn(&Path) -> Result<Option<u64>, TreeError>,
 ) -> Swept {
     let held = held(fixture);
-    pass_with(&mut fixture.store, &held, device_of, remove).unwrap()
+    pass_with(&mut fixture.store, &held, device_of, remove, None).unwrap()
 }
 
 /// The one reason a pass kept a tree.
@@ -358,7 +364,7 @@ fn kept_saying(fixture: &mut Fixture, tree: &Path, reason: KeptReason, words: &s
 /// Run a pass under the journal's own dispatcher and hand back its refusal.
 fn pass_refusal(fixture: &mut Fixture) -> SweepError {
     let held = held(fixture);
-    pass(&mut fixture.store, &held).unwrap_err()
+    pass_in(&mut fixture.store, &held, None).unwrap_err()
 }
 
 /// Make every `tree_sweeps` insert fail, so a complete removal's record
@@ -744,7 +750,7 @@ fn a_pass_refuses_a_dispatcher_that_took_another_journal() {
     let tree = plant(&root, ATTEMPT);
     seat(&mut second, RUN, EFFECT, ATTEMPT, &root);
 
-    let refused = pass(&mut second, &held).unwrap_err();
+    let refused = pass_in(&mut second, &held, None).unwrap_err();
 
     assert!(matches!(
         refused,
@@ -932,14 +938,53 @@ fn a_hands_tree_with_no_lock_is_kept_and_reported() {
 
     assert!(tree.exists());
     assert_eq!(swept.kept().len(), 1);
-    assert_eq!(
-        swept.kept()[0].reason,
-        KeptReason::Hands(
-            "its lock cannot be probed: it holds no lock file; trees from before #415 are no \
-             longer reaped (0.13.0)"
-                .to_string()
-        )
-    );
+    let kept = &swept.kept()[0];
+    let KeptReason::Hands(cause) = &kept.reason else {
+        panic!("expected the lockless hands refusal: {:?}", kept.reason);
+    };
+    assert_eq!(cause.legacy_root(), None);
+    assert_eq!(kept.reason(), "its lock cannot be probed: it holds no lock file; trees from before #415 are no longer reaped (0.13.0)");
+    assert_eq!(fixture.store.tree_sweeps().unwrap(), vec![]);
+}
+
+/// A dead owner's free tree in `sessions`, `TMPDIR` naming it, and one pass
+/// of the dispatcher's sweep: the tree, and what the pass did.
+fn swept_from_tmpdir(fixture: &mut Fixture, sessions: &Path) -> (PathBuf, Swept) {
+    let tree = hands_tree(sessions, exited_pid(), "dead");
+    std::fs::write(tree.join(".owner.lock"), "").unwrap();
+    fixture._env.set("TMPDIR", sessions);
+    (tree, pass_one(&mut fixture.store).0)
+}
+
+/// #1091 ar15, H1: the dispatcher's sweep never reaps a `TMPDIR` at an old
+/// layout position. `TMPDIR` a workspace's `.forge/hands`, its chain the
+/// engine's at 0700, holding a dead owner's free tree: the tree is kept as
+/// the layout position's refusal, as `brokkr sweep` and a run's start keep
+/// it, and nothing is recorded. Removal control: judge only `shared` again
+/// (`admitted::temporary` without `laid_out`), and the pass removes the
+/// tree.
+#[test]
+fn the_dispatchers_sweep_keeps_a_tree_in_a_rejected_session_root_as_its_temporary_directory() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut fixture = Fixture::new();
+    let state = fixture.tmp.join("workspace/.forge");
+    let sessions = state.join("hands");
+    for root in [&state, &sessions, &state.join("scratch")] {
+        std::fs::create_dir_all(root).unwrap();
+        std::fs::set_permissions(root, std::fs::Permissions::from_mode(0o700)).unwrap();
+    }
+    let (tree, swept) = swept_from_tmpdir(&mut fixture, &sessions);
+
+    assert!(tree.exists());
+    assert!(swept.removed().is_empty());
+    let [kept] = swept.kept() else {
+        panic!("expected one kept session root: {swept:?}");
+    };
+    assert_eq!(kept.path, sessions);
+    let KeptReason::Hands(why) = &kept.reason else {
+        panic!("expected a hands refusal: {:?}", kept.reason);
+    };
+    assert_eq!(why.legacy_root(), Some(sessions.as_path()));
     assert_eq!(fixture.store.tree_sweeps().unwrap(), vec![]);
 }
 
@@ -955,7 +1000,7 @@ fn a_dry_run_and_a_pass_name_a_kept_lockless_hands_tree_alike() {
         tree.display()
     );
 
-    let planned = plan(&fixture.store).unwrap();
+    let planned = plan(&fixture.store, None).unwrap();
 
     assert!(tree.exists());
     assert_eq!(
@@ -982,7 +1027,7 @@ fn a_dry_run_lists_what_a_pass_would_remove_without_removing_it() {
     let freed = bytes(&tree);
     seat(&mut fixture.store, RUN2, EFFECT, ATTEMPT2, &fixture.root);
 
-    let plan = plan(&fixture.store).unwrap();
+    let plan = plan(&fixture.store, None).unwrap();
 
     assert!(tree.exists());
     assert_eq!(plan.removed().len(), 2);
@@ -999,12 +1044,35 @@ fn a_dry_run_lists_a_dead_hands_tree_with_its_size() {
     std::fs::write(tree.join(".owner.lock"), "").unwrap();
     let freed = bytes(&tree);
 
-    let plan = plan(&fixture.store).unwrap();
+    let plan = plan(&fixture.store, None).unwrap();
 
     assert!(tree.exists());
     assert_eq!(plan.removed()[0].path, tree);
     assert_eq!(plan.removed()[0].bytes, Some(freed));
     assert_eq!(fixture.store.tree_sweeps().unwrap(), vec![]);
+}
+
+/// A dead owner's free hands tree in the session root of the run state
+/// `state`, its chain the engine's at 0700 as a placed session leaves it.
+pub(crate) fn state_hands_tree(state: &Path) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
+    for root in ["hands", "scratch"] {
+        std::fs::create_dir(state.join(root)).unwrap();
+        let owner_only = std::fs::Permissions::from_mode(0o700);
+        std::fs::set_permissions(state.join(root), owner_only).unwrap();
+    }
+    let tree = hands_tree(&state.join("hands"), exited_pid(), "state");
+    std::fs::write(tree.join(".owner.lock"), "").unwrap();
+    tree
+}
+
+/// The root of the run state `at` names under a HOME of the test's own,
+/// `at/home`, made 0700 (#1091 ar14, W2).
+fn homed(at: &Path) -> Keyed {
+    let home = at.canonicalize().unwrap().join("home");
+    std::fs::create_dir_all(&home).unwrap();
+    std::fs::set_permissions(&home, std::fs::Permissions::from_mode(0o700)).unwrap();
+    Keyed::of(&home, at)
 }
 
 #[test]
@@ -1020,7 +1088,7 @@ fn a_queue_that_does_not_record_sweeps_refuses_the_removal() {
         .execute_batch("UPDATE meta SET value = '5' WHERE key = 'queue_schema';")
         .unwrap();
 
-    let refused = pass(&mut fixture.store, &held).unwrap_err();
+    let refused = pass_in(&mut fixture.store, &held, None).unwrap_err();
 
     assert!(!tree.exists());
     assert_eq!(record_refusal(&refused).removed()[0].path, tree);
@@ -1204,6 +1272,7 @@ fn a_plan_count_that_refuses_is_reported_and_removes_nothing() {
                 cause: std::io::Error::from_raw_os_error(13),
             })
         },
+        None,
     )
     .unwrap();
 
@@ -1232,6 +1301,7 @@ fn a_plan_that_cannot_read_every_name_says_at_least() {
                 unreadable: Some(PathBuf::from("/x/sealed")),
             }))
         },
+        None,
     )
     .unwrap();
 
@@ -1582,32 +1652,38 @@ fn a_relative_or_non_utf8_tmpdir_refuses_the_hands_half() {
     let dir = tempfile::tempdir().unwrap();
     let mut store = journal(dir.path());
     let cases: [(OsString, KeptReason); 2] = [
-        (OsString::from("relative/tmp"), KeptReason::TmpdirRelative),
+        (
+            OsString::from("relative/tmp"),
+            KeptReason::Tmpdir(TmpdirReason::Relative),
+        ),
         (
             OsString::from_vec(b"/tmp/brokkr-not-utf8-\xff".to_vec()),
-            KeptReason::TmpdirNotUtf8,
+            KeptReason::Tmpdir(TmpdirReason::NotUtf8),
         ),
     ];
     for (value, reason) in cases {
         let mut env = EnvGuard::lock();
         env.set("TMPDIR", &value);
-        let plan = plan(&store).unwrap();
+        let plan = plan(&store, None).unwrap();
         assert_eq!(plan.hands, Some(reason.clone()));
         assert!(plan.removed().is_empty());
         assert!(plan.kept().is_empty());
         let said = plan.lines_with(safe, true);
         assert!(said.contains("sweep: hands trees kept: "), "{said}");
-        if matches!(reason, KeptReason::TmpdirRelative) {
+        if matches!(reason, KeptReason::Tmpdir(TmpdirReason::Relative)) {
             let held = crate::dispatch::take_dispatch(&mut store).unwrap().unwrap();
-            let swept = pass(&mut store, &held).unwrap();
-            assert_eq!(swept.hands, Some(KeptReason::TmpdirRelative));
+            let swept = pass_in(&mut store, &held, None).unwrap();
+            assert_eq!(
+                swept.hands,
+                Some(KeptReason::Tmpdir(TmpdirReason::Relative))
+            );
             assert!(swept.removed().is_empty());
         }
         drop(env);
     }
     let mut env = EnvGuard::lock();
     env.remove("TMPDIR");
-    let plan = plan(&store).unwrap();
+    let plan = plan(&store, None).unwrap();
     assert_eq!(plan.hands, None);
     drop(env);
 }
@@ -1687,13 +1763,12 @@ fn every_kept_reason_has_words() {
         KeptReason::RunCannotBeRead,
         KeptReason::RunDoesNotFold,
         KeptReason::OperatorPayloadUnread,
-        KeptReason::TmpdirRelative,
-        KeptReason::TmpdirNotUtf8,
+        KeptReason::Tmpdir(TmpdirReason::Relative),
+        KeptReason::Tmpdir(TmpdirReason::NotUtf8),
         KeptReason::Held(HeldReason::RunNotEnded),
         KeptReason::Held(HeldReason::LateEvent),
         KeptReason::Held(HeldReason::Vanished),
         KeptReason::Held(HeldReason::NotReached),
-        KeptReason::Hands("the reaper's words".to_string()),
     ] {
         assert!(!reason.to_string().is_empty(), "{reason:?}");
     }
@@ -1764,15 +1839,7 @@ fn a_root_that_cannot_be_canonicalized_is_kept() {
     let looped = fixture.tmp.join("loop");
     std::os::unix::fs::symlink(&looped, &looped).unwrap();
     let root = looped.join("scratch");
-    let conn = rusqlite::Connection::open(fixture.store.path()).unwrap();
-    conn.execute_batch("PRAGMA ignore_check_constraints = ON")
-        .unwrap();
-    conn.execute(
-        "INSERT INTO seat_trees (run_id, effect_id, attempt_id, root, recorded_at)
-         VALUES (?1, ?2, ?3, ?4, 0)",
-        rusqlite::params![RUN, EFFECT, ATTEMPT, root.to_str().unwrap()],
-    )
-    .unwrap();
+    insert_unchecked_seat_tree(&fixture.store, RUN, ATTEMPT, &root);
 
     let reason = kept_after_pass(&mut fixture);
 
@@ -1788,193 +1855,24 @@ fn hands_tree(tmp: &Path, pid: u32, label: &str) -> PathBuf {
     tree
 }
 
-/// The patience the fixture's own tests give it: under twice `REAP_GRACE`,
-/// so the grace it keeps back is half of it, and a fresh `REAP_GRACE`
-/// after the stop would overrun it.
-const FIXTURE_PATIENCE: std::time::Duration = std::time::Duration::from_secs(1);
-
-/// A child that never exits on its own.
-fn never_exits() -> Command {
-    let mut never_exits = Command::new("sleep");
-    never_exits.arg("600").stdout(std::process::Stdio::null());
-    never_exits.stderr(std::process::Stdio::null());
-    never_exits
-}
-
-/// What the fixture gave back for a child that never exits, stopped by
-/// `stop`, and how long it took.
-fn overdue_after(
-    stop: impl FnOnce(&mut std::process::Child),
-) -> (std::time::Duration, crate::reaped::Overdue) {
-    let started = std::time::Instant::now();
-    let overdue = crate::reaped::reaped_with(&mut never_exits(), FIXTURE_PATIENCE, stop)
-        .err()
-        .unwrap();
-    (started.elapsed(), overdue)
-}
-
-/// The words the fixture's entry point fails with on a child that never
-/// exits, stopped by `stop`; that child's pid; and how long the entry point
-/// took to fail.
-fn entry_failed_after(
-    stop: impl FnOnce(&mut std::process::Child),
-) -> (String, u32, std::time::Duration) {
-    let pid = std::cell::Cell::new(0);
-    let started = std::time::Instant::now();
-    let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        crate::reaped::pid_within(&mut never_exits(), FIXTURE_PATIENCE, |child| {
-            pid.set(child.id());
-            stop(child)
-        })
-    }));
-    let elapsed = started.elapsed();
-    let words = *panicked.err().unwrap().downcast::<String>().unwrap();
-    (words, pid.get(), elapsed)
-}
-
-/// The reaped-pid fixture is bounded by its one patience: a child that never
-/// exits is killed with the grace kept back, reaped, and given back as
-/// stopped before that patience runs out rather than hang; the entry point
-/// fails as soon, with the fixture's words for it.
-#[test]
-fn the_reaped_pid_fixture_fails_within_its_patience_on_a_child_that_never_exits() {
-    use crate::reaped::{kill, OverdueOutcome};
-    let (elapsed, overdue) = overdue_after(kill);
-    let status = match &overdue.outcome {
-        OverdueOutcome::Stopped(status) => *status,
-        OverdueOutcome::Unreaped(_) => panic!("{overdue}"),
-    };
-    let (words, pid, failed_after) = entry_failed_after(kill);
-
-    assert!(elapsed < FIXTURE_PATIENCE, "{elapsed:?}");
-    assert_eq!(status.signal(), Some(SIGKILL));
-    assert!(failed_after < FIXTURE_PATIENCE, "{failed_after:?}");
-    assert_eq!(
-        words,
-        format!(
-            "the fixture's child {pid} did not exit within 1s; it was stopped, and ended {status}"
-        )
-    );
-}
-
-/// The reap after the stop shares that patience, and so does the entry
-/// point's failure: a child the stop leaves alive is given back unreaped by
-/// the patience's end, and the entry point fails on it with no fresh grace,
-/// sends it SIGKILL, and leaves it reaped rather than a zombie.
-#[test]
-fn the_reaped_pid_fixture_fails_within_its_patience_on_a_child_its_stop_leaves_alive() {
-    use crate::reaped::{OverdueOutcome, REAP_GRACE};
-    let (elapsed, overdue) = overdue_after(|_| {});
-    let OverdueOutcome::Unreaped(mut child) = overdue.outcome else {
-        panic!("a child the stop left alive was given back reaped")
-    };
-    child.kill().unwrap();
-    let killed = child.id();
-    let reaped = crate::reaped::exited_before(
-        &mut child,
-        std::time::Instant::now() + crate::reaped::PATIENCE,
-    );
-    assert!(
-        reaped.is_some(),
-        "the given-back child {killed} was not reaped within PATIENCE of its kill"
-    );
-    let (words, pid, failed_after) = entry_failed_after(|_| {});
-    let gone = gone_before(pid, std::time::Instant::now() + REAP_GRACE);
-
-    let slack = std::time::Duration::from_millis(100);
-    assert!(elapsed < FIXTURE_PATIENCE + slack, "{elapsed:?}");
-    assert!(failed_after < FIXTURE_PATIENCE + slack, "{failed_after:?}");
-    assert_eq!(
-        words,
-        format!(
-            "the fixture's child {pid} did not exit within 1s; it was stopped but not reaped within it"
-        )
-    );
-    assert!(gone, "the fixture's child {pid} was left unreaped");
-}
-
-/// A child its stop lets end by itself is given back stopped, and the
-/// fixture says it ended by itself rather than that the stop ended it: here
-/// the stop closes the stdin the child reads, so it exits with a code.
-#[test]
-fn the_reaped_pid_fixture_says_a_child_ended_by_itself_when_no_signal_ended_it() {
-    use crate::reaped::OverdueOutcome;
-    let mut reads = Command::new("sh");
-    reads.args(["-c", "read -r line"]);
-    reads.stdin(std::process::Stdio::piped());
-    let overdue = crate::reaped::reaped_with(&mut reads, FIXTURE_PATIENCE, |child| {
-        drop(child.stdin.take())
-    })
-    .err()
-    .unwrap();
-    let OverdueOutcome::Stopped(status) = overdue.outcome else {
-        panic!("{overdue}")
-    };
-
-    assert_eq!(status.signal(), None, "{status}");
-    assert_eq!(
-        overdue.to_string(),
-        format!(
-            "the fixture's child {} did not exit within 1s; it was sent its stop, but ended by itself: {status}",
-            overdue.pid
-        )
-    );
-}
-
-/// A status is the fixture's only when a poll begun before the deadline
-/// collected it: a child that has ended, still unreaped, is not reported as
-/// reaped by a deadline already past, and the next bounded poll reaps it.
-#[test]
-fn the_reaped_pid_fixture_reports_no_reap_that_a_poll_after_its_deadline_collected() {
-    let mut child = Command::new("true").spawn().unwrap();
-    let pid = rustix::process::Pid::from_raw(i32::try_from(child.id()).unwrap()).unwrap();
-    assert!(
-        ended_unreaped_before(pid, std::time::Instant::now() + crate::reaped::PATIENCE),
-        "the fixture's child {pid:?} did not end within PATIENCE"
-    );
-
-    let past = std::time::Instant::now();
-    assert_eq!(crate::reaped::exited_before(&mut child, past), None);
-    let reaped = crate::reaped::exited_before(
-        &mut child,
-        std::time::Instant::now() + crate::reaped::PATIENCE,
-    );
-    assert!(reaped.is_some_and(|status| status.success()), "{reaped:?}");
-}
-
-/// Has `pid`, a child of this process, ended by `deadline`? Observed with
-/// `WNOWAIT`, so it stays unreaped for the caller.
-fn ended_unreaped_before(pid: rustix::process::Pid, deadline: std::time::Instant) -> bool {
-    use rustix::process::{waitid, WaitId, WaitIdOptions};
-    let options = WaitIdOptions::EXITED | WaitIdOptions::NOHANG | WaitIdOptions::NOWAIT;
-    loop {
-        let ended = matches!(waitid(WaitId::Pid(pid), options), Ok(Some(_)));
-        if ended || std::time::Instant::now() >= deadline {
-            return ended;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-}
-
-/// Is `pid` gone, reaped and no zombie, by `deadline`?
-fn gone_before(pid: u32, deadline: std::time::Instant) -> bool {
-    let pid = rustix::process::Pid::from_raw(i32::try_from(pid).unwrap()).unwrap();
-    loop {
-        let gone = rustix::process::test_kill_process(pid) == Err(rustix::io::Errno::SRCH);
-        if gone || std::time::Instant::now() >= deadline {
-            return gone;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(5));
-    }
-}
-
-/// The signal number of SIGKILL on both supported hosts.
-const SIGKILL: i32 = 9;
-
 /// A safe renderer for the lines: the CLI's own strips controls and the
 /// bidi marks, and this pins the same visible result for a control byte.
 fn safe(text: &str) -> String {
     text.chars()
         .filter(|character| !character.is_control() && *character != '\u{202e}')
         .collect()
+}
+
+/// Insert a `seat_trees` row bypassing the schema CHECK constraints, for tests
+/// exercising shape verdicts on malformed or non-canonical roots.
+fn insert_unchecked_seat_tree(store: &Store, run_id: &str, attempt_id: &str, root: &Path) {
+    let conn = rusqlite::Connection::open(store.path()).unwrap();
+    conn.execute_batch("PRAGMA ignore_check_constraints = ON")
+        .unwrap();
+    conn.execute(
+        "INSERT INTO seat_trees (run_id, effect_id, attempt_id, root, recorded_at)
+         VALUES (?1, ?2, ?3, ?4, 0)",
+        rusqlite::params![run_id, EFFECT, attempt_id, root.to_str().unwrap()],
+    )
+    .unwrap();
 }

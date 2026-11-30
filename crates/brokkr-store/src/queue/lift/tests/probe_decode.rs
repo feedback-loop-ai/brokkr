@@ -9,8 +9,8 @@ use time::OffsetDateTime;
 
 use crate::queue::judged::tests::support::{
     append_cooling, assert_all_readers_refuse as refuse_all, at_now as at, make_grant, make_start,
-    open_store, plant_answer, plant_answered_probe, plant_cooldown_raw, plant_grant_raw,
-    plant_start_raw, planted_run, with_pragmas,
+    open_store, plant_answer, plant_answered_probe, plant_cooldown_raw, plant_grant, plant_start,
+    planted_run, with_pragmas, RawGrant,
 };
 use crate::queue::QueueRefusal;
 use crate::{NewLiftGrant, ProbeStart, ProbeStartId, Store, StoreError};
@@ -131,7 +131,15 @@ fn answer_defaults(start_seq: i64) -> [(&'static str, Value); 13] {
 fn a_start_with_a_blob_probe_token_refuses_every_reader() {
     let (_dir, mut store) = open_held_store();
     let start_seq = with_pragmas(&store.conn, false, true, |conn| {
-        let seq = plant_start_raw(conn, "X'70726f6265'", "'run-a'", "1", at(5));
+        let seq = plant_start(
+            conn,
+            "X'70726f6265'",
+            "'run-a'",
+            "eff",
+            1,
+            &1_i64,
+            &at(5).unix_timestamp(),
+        );
         plant_answer(conn, seq, at(10));
         seq
     });
@@ -799,7 +807,18 @@ fn a_lifted_start_with_missing_or_malformed_grant_refuses_every_reader() {
     // Malformed grant (empty operator) referenced by an otherwise valid start.
     let (_dir2, mut store2) = open_held_store();
     with_pragmas(&store2.conn, false, true, |conn| {
-        plant_grant_raw(conn, "'run-a'", "'eff'", "'p-1'", "''", at(3600), at(0));
+        plant_grant(
+            conn,
+            &RawGrant {
+                command_id: "c1",
+                run_sql: "'run-a'",
+                effect_sql: "'eff'",
+                probe_sql: "'p-1'",
+                operator_sql: "''",
+                until_at: at(3600).unix_timestamp(),
+                recorded_at: at(0).unix_timestamp(),
+            },
+        );
     });
     let seq2 = plant_probe_override(&store2, start_defaults(), "lift", Value::Integer(1));
     let text2 = "the journal's provider_lifts row 1 violates lift_operator_named";

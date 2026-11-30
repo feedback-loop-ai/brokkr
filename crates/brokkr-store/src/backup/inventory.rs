@@ -218,22 +218,12 @@ pub(crate) fn write(bytes: &[u8], temporary: &Path) -> Result<(), BackupError> {
 }
 
 /// Open `path` read-only without waiting for a writer: a FIFO with no
-/// writer must answer the open, not block it.
+/// writer must answer the open, not block it. The flag is the store's own
+/// `O_NONBLOCK`, stated once for both hosts in `ports::fs_openat`.
 fn open_nonblocking(path: &Path) -> std::io::Result<File> {
     let mut options = OpenOptions::new();
     options.read(true);
     #[cfg(unix)]
-    options.custom_flags(O_NONBLOCK);
+    options.custom_flags(crate::ports::O_NONBLOCK);
     options.open(path)
 }
-
-/// `O_NONBLOCK`, as the two Unix hosts spell it. The standard library names
-/// no open flag, and the house admits no new dependency for one number
-/// (decision 0014), so the value is stated here: Linux `0o4000`, macOS and
-/// the BSDs `0x0004` (decision 0063: Linux and macOS are the hosts).
-#[cfg(unix)]
-const O_NONBLOCK: i32 = if cfg!(target_os = "linux") {
-    0o4000
-} else {
-    0x0004
-};

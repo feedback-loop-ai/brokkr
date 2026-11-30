@@ -92,6 +92,42 @@ pub struct LiftGrantRun {
     pub grant_run: String,
 }
 
+/// The first reason a probe hold and `'start'` row passed to
+/// [`crate::Store::answer_probe_hold`] do not pair to one probe (decision 0106
+/// ruling 3, slice 0106c2, fix round 0106c2r1).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProbePairMismatch {
+    Hold,
+    Start,
+    RunId,
+    Site,
+    Provider,
+    Route,
+    Lift,
+    Attempt,
+}
+
+impl ProbePairMismatch {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Hold => "hold row missing",
+            Self::Start => "start row missing or not a start",
+            Self::RunId => "run_id differs",
+            Self::Site => "site differs",
+            Self::Provider => "provider differs",
+            Self::Route => "route differs",
+            Self::Lift => "lift is set",
+            Self::Attempt => "attempt_id differs from start probe",
+        }
+    }
+}
+
+impl std::fmt::Display for ProbePairMismatch {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 pub use super::schema_refusal::{
     ForeignKeyParent, NotNullColumn, QueueSchemaDrift, SchemaCheck, SchemaDriftKind,
     SchemaObjectKind, TableConstraint, TableConstraintViolation,
@@ -338,6 +374,20 @@ pub enum QueueRefusal {
          written"
     )]
     ProbeAlreadyAnswered { start_seq: i64 },
+    /// A probe hold and `'start'` row passed to
+    /// [`crate::Store::answer_probe_hold`] that do not belong to the same
+    /// probe (decision 0106 ruling 3, slice 0106c2, fix round 0106c2r1): a
+    /// missing hold or start row, a row of the wrong kind, a lifted start, or
+    /// any differing identity field. Nothing was written, and the hold stands.
+    #[error(
+        "the journal's probe hold {hold_seq} and probe start {start_seq} do not pair to one \
+         probe ({mismatch}); no answer was written and the hold stands"
+    )]
+    ProbeStartUnpaired {
+        hold_seq: i64,
+        start_seq: i64,
+        mismatch: ProbePairMismatch,
+    },
     /// A `provider_lifts` row whose stored instant this reader cannot spell,
     /// named by its `seq` (decision 0106 ruling 3, slice 0106c1).
     #[error("the journal's provider lift {seq} records a time it cannot read")]

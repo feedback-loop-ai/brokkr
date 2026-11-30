@@ -10,7 +10,7 @@ use std::process::{Command, Stdio};
 
 use serde_json::Value;
 
-use crate::engine::{brokkr_in, dead_pid};
+use crate::engine::{brokkr_in, dead_pid, home_in};
 
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -25,19 +25,36 @@ fn artifact_root(dir: &Path) -> PathBuf {
 }
 
 /// The reach a box of `spec` in `work` is sealed under `home`, as
-/// `--reach` carries it to both verbs (U8a2c).
-fn reach_of(spec: &brokkr_protocol::hands::HandsSpec, home: &Path, work: &Path) -> String {
-    use brokkr_protocol::hands::{git_facts, seal};
-    serde_json::to_string(&seal(spec, home, work, &git_facts(work), None)).unwrap()
+/// `--reach` carries it to both verbs (U8a2c), sealing the key of the run
+/// state `state`, as admission does (#1091 ar14, W3).
+fn reach_of(
+    spec: &brokkr_protocol::hands::HandsSpec,
+    home: &Path,
+    work: &Path,
+    state: &Path,
+) -> String {
+    use brokkr_protocol::hands::{git_facts, seal, StateKey};
+    let sealed = seal(spec, home, work, &git_facts(work), None);
+    serde_json::to_string(&sealed.for_run_state(StateKey::of(state))).unwrap()
 }
 
-/// [`reach_of`] the default box, its HOME beside the worktree.
+/// [`reach_of`] the default box, its HOME beside the worktree, the test's
+/// own and made ([`home_in`]): the root of the run state `state` beside the
+/// worktree stands under it (#1091 ar14, W2).
 fn reach(work: &Path) -> String {
+    let beside = work.parent().unwrap();
     reach_of(
         &Default::default(),
-        &work.parent().unwrap().join("home"),
+        &home_in(beside),
         work,
+        &beside.join("state"),
     )
+}
+
+/// The root of the run state `state` under the HOME [`reach`] seals beside
+/// the worktree `tmp/work` (#1091 ar14, W2).
+fn keyed(tmp: &Path, state: &Path) -> brokkr_protocol::hands::Keyed {
+    brokkr_protocol::hands::Keyed::of(&home_in(tmp), state)
 }
 
 /// Ask the boundary itself, quietly, before a test claims it can build a box.
@@ -125,13 +142,42 @@ fn hands_serve_lists_one_tool_and_runs_it_in_the_box() {
     assert!(text.ends_with("[exit code: 0]"), "{text}");
 }
 
+/// A running `hands serve` pinged, answering: by then its session tree
+/// stands.
+fn pinged(server: &mut std::process::Child) {
+    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
+    writeln!(server.stdin.as_mut().unwrap(), "{ping}").unwrap();
+    let mut reply = String::new();
+    let mut out = std::io::BufReader::new(server.stdout.as_mut().unwrap());
+    std::io::BufRead::read_line(&mut out, &mut reply).unwrap();
+    assert_eq!(reply, "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{}}\n");
+}
+
+/// The session root of the run state `tmp/state` that [`serving`] hands
+/// its server, where every session tree stands: its root's, under the
+/// HOME its reach seals (#1091 ar8, P1; ar14, W2).
+fn sessions(tmp: &Path) -> PathBuf {
+    keyed(tmp, &tmp.join("state")).path().join("hands")
+}
+
 /// A `hands serve` whose temporary directory is `tmp`, answering: its
 /// session tree exists and its signal handler stands. Returns the server
-/// and its tree.
+/// and its tree. Its worktree is `tmp/work` and its run state `tmp/state`,
+/// so its session tree stands beside the worktree, never in it (#1091), in
+/// the run state's session root, never in `tmp` (#1091 ar8).
 fn serving(tmp: &Path) -> (std::process::Child, PathBuf) {
+    serving_under(tmp, "022")
+}
+
+/// [`serving`], the server started under `umask`, set in its own shell
+/// before it execs, so no parallel test's umask moves.
+fn serving_under(tmp: &Path, umask: &str) -> (std::process::Child, PathBuf) {
     let artifacts = artifact_root(&tmp.join("state"));
-    let (work_arg, root_arg) = (tmp.to_str().unwrap(), artifacts.to_str().unwrap());
-    let mut server = crate::built::brokkr([
+    let work = tmp.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    let (work_arg, root_arg) = (work.to_str().unwrap(), artifacts.to_str().unwrap());
+    let set = "umask \"$1\"; shift; exec \"$@\"";
+    let argv = crate::built_argv!([
         "hands",
         "serve",
         "--workdir",
@@ -139,26 +185,22 @@ fn serving(tmp: &Path) -> (std::process::Child, PathBuf) {
         "--artifacts",
         root_arg,
         "--reach",
-        &reach(tmp),
+        &reach(&work),
         "--spec",
         "\"workspace\"",
-    ])
-    .env("TMPDIR", tmp)
-    .stdin(Stdio::piped())
-    .stdout(Stdio::piped())
-    .spawn()
-    .unwrap();
-    let ping = r#"{"jsonrpc":"2.0","id":1,"method":"ping"}"#;
-    writeln!(server.stdin.as_mut().unwrap(), "{ping}").unwrap();
-    let mut reply = String::new();
-    std::io::BufRead::read_line(
-        &mut std::io::BufReader::new(server.stdout.as_mut().unwrap()),
-        &mut reply,
-    )
-    .unwrap();
-    assert_eq!(reply, "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{}}\n");
+    ]);
+    let mut server = Command::new("/bin/sh")
+        .args(["-c", set, "sh", umask])
+        .args(&argv)
+        .env_remove("XDG_CONFIG_HOME")
+        .env("TMPDIR", tmp)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    pinged(&mut server);
     let prefix = format!("brokkr-hands-serve-{}-", server.id());
-    let trees: Vec<PathBuf> = std::fs::read_dir(tmp)
+    let trees: Vec<PathBuf> = std::fs::read_dir(sessions(tmp))
         .unwrap()
         .map(|entry| entry.unwrap().path())
         .filter(|path| {
@@ -212,9 +254,227 @@ fn start_run(tmp: &Path, bundle: &Path) -> std::process::Output {
         .unwrap()
 }
 
+/// The next hands start in [`serving`]'s run state, its stdin closed so it
+/// ends once its session stands: what it said on stderr. With every session
+/// tree in the run state's session root, never under `TMPDIR`, it is the
+/// start that reaps them (#1091 ar8, P1).
+fn next_start(tmp: &Path) -> String {
+    let started = started_in(tmp);
+    assert!(started.status.success(), "{started:?}");
+    String::from_utf8_lossy(&started.stderr).into_owned()
+}
+
+/// A hands start over `tmp/work` in the run state `tmp/state`, its stdin
+/// closed so it ends once its session stands, or once it is refused.
+fn started_in(tmp: &Path) -> std::process::Output {
+    let (work, artifacts) = (tmp.join("work"), tmp.join("state/artifacts"));
+    crate::built::brokkr([
+        "hands",
+        "serve",
+        "--workdir",
+        work.to_str().unwrap(),
+        "--artifacts",
+        artifacts.to_str().unwrap(),
+        "--reach",
+        &reach(&work),
+    ])
+    .stdin(Stdio::null())
+    .output()
+    .unwrap()
+}
+
+/// The launch's overlay version probe runs after layout discovery. At
+/// that instant the test moves the adopter's folder. The boxed exec
+/// reaches session placement before the evidence check refuses the
+/// redirected artifact root. The stub never enters a namespace.
+fn redirect_on_overlay_probe(root: &Path) -> std::ffi::OsString {
+    bwrap_stub(
+        root,
+        r#"#!/bin/sh
+if [ "$1" = --version ]; then
+    if [ ! -L .brokkr ]; then
+        mv .brokkr ../zzz && ln -s ../zzz .brokkr || exit 1
+    fi
+    printf 'bubblewrap 0.11.0\n'
+    exit 0
+fi
+exit 65
+"#,
+    )
+}
+
+fn bwrap_stub(root: &Path, script: &str) -> std::ffi::OsString {
+    use std::os::unix::fs::PermissionsExt;
+
+    let bin = root.join("bin");
+    std::fs::create_dir(&bin).unwrap();
+    let probe = bin.join("bwrap");
+    std::fs::write(&probe, script).unwrap();
+    std::fs::set_permissions(probe, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let existing = std::env::var_os("PATH").unwrap();
+    let paths = std::iter::once(bin).chain(std::env::split_paths(&existing));
+    std::env::join_paths(paths).unwrap()
+}
+
+#[test]
+fn the_boxed_dispatch_places_its_session_after_the_adopter_folder_moves() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let outer = repository(&root, "/nested/\n", &[]);
+    let checkout = repository(&outer, "/.brokkr/state/\n", &[".brokkr/marker"]);
+    let nested = outer.join("nested");
+    std::fs::rename(checkout, &nested).unwrap();
+    let state = nested.join(".brokkr/state");
+    std::fs::create_dir(&state).unwrap();
+    let home = home_in(&root);
+    let keyed = brokkr_protocol::hands::Keyed::of(&home, &state).path();
+    let overlay = root.join("cache");
+    std::fs::create_dir(&overlay).unwrap();
+    let bundle = reap_bundle(&root);
+    let config = bundle.join("bundle.json");
+    let mut authored: Value = serde_json::from_slice(&std::fs::read(&config).unwrap()).unwrap();
+    authored["seats"]["work"]["limits"] =
+        serde_json::json!({"max_attempts": 1, "timeout_seconds": 10});
+    authored["seats"]["work"]["hands"] =
+        serde_json::json!({"kind": "workspace", "binds": [{"path": overlay, "mode": "overlay"}]});
+    std::fs::write(config, authored.to_string()).unwrap();
+
+    let db = root.join("run.db");
+    let mut command = crate::built::brokkr([
+        "run",
+        "--no-view",
+        "--feature",
+        "redirected adopter",
+        "--bundle",
+    ]);
+    command
+        .current_dir(&nested)
+        .env("HOME", &home)
+        .env("TMPDIR", &root)
+        .env("PATH", redirect_on_overlay_probe(&root))
+        .arg(&bundle)
+        .arg("--db")
+        .arg(&db);
+    let ran = own_git_rules(&mut command, &root).output().unwrap();
+
+    let redirected = outer.join("zzz/state");
+    assert_eq!(
+        std::fs::read_link(nested.join(".brokkr")).unwrap(),
+        Path::new("../zzz")
+    );
+    assert!(redirected.join("results").is_dir(), "{ran:?}");
+    assert!(redirected.join("artifacts").is_dir(), "{ran:?}");
+    assert!(redirected.join("secrets.env").is_file(), "{ran:?}");
+    assert_eq!(ran.status.code(), Some(2), "{ran:?}");
+    let sessions = keyed.join("hands");
+    assert_eq!(std::fs::read_dir(&sessions).unwrap().count(), 0, "{ran:?}");
+    assert!(keyed.join("scratch").is_dir(), "{ran:?}");
+    for name in ["hands", "scratch"] {
+        assert!(!redirected.join(name).exists());
+    }
+}
+
+/// Each verb uses its own fresh sealed key, independently of the
+/// artifacts path. The exec stub returns without running a seat; inside a
+/// hands box (`/sys` unmounted), `exec` still places and cleans up its
+/// session at its sealed key before H7's `/sys/block` scan refuses the box.
+#[test]
+fn serve_and_exec_each_place_a_session_at_their_sealed_key() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (work, elsewhere) = (tmp.path().join("work"), tmp.path().join("elsewhere"));
+    std::fs::create_dir_all(&work).unwrap();
+    let artifacts = artifact_root(&elsewhere);
+    let home = home_in(tmp.path());
+    let path = bwrap_stub(tmp.path(), "#!/bin/sh\nexit 65\n");
+    let boxed = std::env::var_os(brokkr_protocol::hands::HANDS_BOX_ENV).is_some();
+    for (verb, code) in [("serve", 0), ("exec", 65)] {
+        let state = tmp.path().join(format!("{verb}-state"));
+        let reach = reach_of(&Default::default(), &home, &work, &state);
+        let sessions = keyed(tmp.path(), &state).path().join("hands");
+        assert!(!sessions.exists());
+        let mut command = crate::built::brokkr([
+            "hands",
+            verb,
+            "--workdir",
+            work.to_str().unwrap(),
+            "--artifacts",
+            artifacts.to_str().unwrap(),
+            "--reach",
+            &reach,
+        ]);
+        command.env("PATH", &path).env("HOME", &home);
+        if verb == "exec" {
+            command.args(["--", "true"]);
+        }
+        let ran = command.stdin(Stdio::null()).output().unwrap();
+        if boxed && verb == "exec" {
+            let refusal = "error: hands namespace: hands box: loop backing at '/sys/block' \
+                           cannot be read (entity not found); no box is built\n";
+            assert_eq!(ran.status.code(), Some(1), "{ran:?}");
+            assert_eq!(String::from_utf8_lossy(&ran.stderr), refusal);
+        } else {
+            assert_eq!(ran.status.code(), Some(code), "{ran:?}");
+        }
+        assert_eq!(std::fs::read_dir(&sessions).unwrap().count(), 0);
+    }
+    let beside: Vec<_> = std::fs::read_dir(&elsewhere)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .collect();
+    assert_eq!(beside, [artifacts]);
+}
+
+#[test]
+fn sweep_and_doctor_list_a_linked_adopter_folder_without_reading_through_it() {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().canonicalize().unwrap();
+    let repo = repository(&root, "/.brokkr/\n", &[]);
+    let outside = root.join("outside/state/scratch");
+    std::fs::create_dir_all(&outside).unwrap();
+    let data = outside.join("preserved");
+    std::fs::write(&data, b"legacy data").unwrap();
+    let link = repo.join(".brokkr");
+    std::os::unix::fs::symlink("../outside", &link).unwrap();
+    let home = home_in(&root);
+    let db = root.join("journal.db");
+    drop(brokkr_store::Store::open(&db).unwrap());
+    let reason = "a link on the chain of an old layout position, so nothing through it is read";
+
+    let run = |command: &mut Command| {
+        command
+            .current_dir(&repo)
+            .env("HOME", &home)
+            .arg("--db")
+            .arg(&db);
+        own_git_rules(command, &root).output().unwrap()
+    };
+    for args in [&["sweep"][..], &["sweep", "--dry-run"], &["doctor"]] {
+        let result = if args[0] == "doctor" {
+            let Some(alone) = crate::isolated::alone() else {
+                continue;
+            };
+            run(&mut alone.brokkr(args))
+        } else {
+            run(&mut crate::built::brokkr(args))
+        };
+        let said = String::from_utf8(result.stdout).unwrap();
+        let expected = match args[0] {
+            "doctor" => format!("warn     tree: {}: kept: {reason}", link.display()),
+            "sweep" => format!("sweep: kept {}: {reason}", link.display()),
+            _ => unreachable!(),
+        };
+        assert!(
+            said.lines().any(|line| line == expected),
+            "{args:?}: {said}"
+        );
+        assert_eq!(std::fs::read(&data).unwrap(), b"legacy data");
+        assert_eq!(std::fs::read_link(&link).unwrap(), Path::new("../outside"));
+    }
+}
+
 /// #415, both halves: a SIGKILLed server leaves its tree, and the next
-/// engine start reaps it while a live server's tree stays; SIGTERM ends a
-/// server that removes its own tree on the way out.
+/// start reaps it while a live server's tree stays; SIGTERM ends a server
+/// that removes its own tree on the way out.
 #[test]
 fn a_killed_servers_tree_is_reaped_at_the_next_start_and_a_live_ones_kept() {
     let tmp = tempfile::tempdir().unwrap();
@@ -224,27 +484,16 @@ fn a_killed_servers_tree_is_reaped_at_the_next_start_and_a_live_ones_kept() {
     killed.wait().unwrap();
     assert!(killed_tree.is_dir(), "SIGKILL runs no cleanup");
 
-    let bundle = reap_bundle(tmp.path());
-    let started = start_run(tmp.path(), &bundle);
-    let stderr = String::from_utf8_lossy(&started.stderr);
-    let run = stderr
-        .lines()
-        .find_map(|line| line.strip_prefix("run started: "))
-        .unwrap_or_else(|| panic!("{stderr}"));
-    // The start says each tree it reaped, once, right after it names the
-    // run and before any seat speaks.
+    let stderr = next_start(tmp.path());
+    // The start says each tree it reaped, once, before anything else.
     assert_eq!(
-        stderr.lines().take(2).collect::<Vec<_>>(),
-        [
-            format!("run started: {run}"),
-            format!(
-                "hands: reaped {}: its owner is dead and holds no lock",
-                killed_tree.display()
-            ),
-        ],
+        stderr.lines().collect::<Vec<_>>(),
+        [format!(
+            "hands: reaped {}: its owner is dead and holds no lock",
+            killed_tree.display()
+        )],
         "{stderr}"
     );
-    assert!(run.starts_with("reap-"), "{run}");
     assert!(
         !killed_tree.exists(),
         "the start reaped the dead server's tree"
@@ -263,6 +512,261 @@ fn a_killed_servers_tree_is_reaped_at_the_next_start_and_a_live_ones_kept() {
     assert_eq!(live.wait().unwrap().code(), Some(143));
     drop(stdin);
     assert!(!live_tree.exists(), "SIGTERM removes the server's own tree");
+}
+
+/// #1091 ar4, A4: a server started under umask 0777 makes its lock 0600,
+/// so once it is SIGKILLed the next start's reaper can open it, and
+/// removes the dead tree.
+#[test]
+fn a_server_killed_under_umask_777_has_its_tree_reaped_at_the_next_start() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut killed, tree) = serving_under(tmp.path(), "777");
+    let lock = std::fs::metadata(tree.join(".owner.lock")).unwrap();
+    let lock = lock.permissions().mode() & 0o7777;
+    killed.kill().unwrap();
+    let killed = killed.wait().unwrap();
+    assert!(
+        !killed.success() && tree.is_dir(),
+        "SIGKILL runs no cleanup"
+    );
+    let (stderr, reaped) = reaping(tmp.path(), &tree);
+    assert!(stderr.lines().any(|line| line == reaped), "{stderr}");
+    assert!(!tree.exists(), "the start reaped the dead server's tree");
+    assert_eq!(lock, 0o600, "its lock was its owner's to read");
+}
+
+/// #1091 ar11, R2: no reap touches a tree before its chain is admitted. A
+/// run state whose session root is a real directory at 0755, holding a
+/// dead owner's free tree at 0500, and whose seat scratch root is a file:
+/// a start in it refuses, as its session cannot be placed there, and its
+/// reap kept the root whole and said why, so the tree and both modes
+/// stand as they were. Removal control: reap before admitting again (the
+/// judgement in the protocol's `admitted::entered` skipped), and the tree
+/// is removed.
+#[test]
+fn a_start_in_a_rejected_run_state_leaves_its_trees_and_their_modes() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = tempfile::tempdir().unwrap();
+    // The run state's root, under the test's HOME, made by the walk.
+    let root = keyed(tmp.path(), &tmp.path().join("state"));
+    root.anchor().unwrap();
+    let state = root.path();
+    let (sessions, work) = (sessions(tmp.path()), tmp.path().join("work"));
+    std::fs::create_dir_all(&work).unwrap();
+    let uuid = "123e4567-e89b-12d3-a456-426614174000";
+    let tree = sessions.join(format!("brokkr-hands-serve-{}-{uuid}", dead_pid()));
+    std::fs::create_dir_all(&tree).unwrap();
+    unheld(&tree);
+    std::fs::write(state.join("scratch"), "").unwrap();
+    artifact_root(&tmp.path().join("state"));
+    mode(&sessions, 0o755);
+    mode(&tree, 0o500);
+    let started = started_in(tmp.path());
+    let stderr = String::from_utf8_lossy(&started.stderr);
+    assert!(!started.status.success(), "{stderr}");
+    let kept = format!(
+        "hands: kept {}: its run state is not admitted, so nothing in it is reaped: {}: Not a \
+         directory (os error 20)",
+        sessions.display(),
+        state.join("scratch").display()
+    );
+    assert_eq!(stderr.lines().next(), Some(kept.as_str()), "{stderr}");
+    let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    assert!(tree.is_dir(), "the tree stands");
+    assert_eq!((mode_of(&sessions), mode_of(&tree)), (0o755, 0o500));
+    mode(&tree, 0o700);
+}
+
+/// #1091 ar15, H1: an ordinary run's start never reaps, counts or names a
+/// tree at an old layout position. A dead owner's free tree in
+/// `<repo>/.forge/hands`, its chain the engine's at 0700, stands after
+/// `brokkr run`, and nothing the start says names it. Removal control: the
+/// parent commit's `reap_at_start`, which called `reap_run_state`, reaps
+/// it (this test inverts that commit's
+/// `a_runs_start_reaps_a_dead_tree_in_its_run_states_session_root`).
+#[test]
+fn a_runs_start_never_reaps_a_tree_at_an_old_layout_position() {
+    let tmp = tempfile::tempdir().unwrap();
+    let state = tmp.path().join(".forge");
+    for root in [&state, &state.join("hands"), &state.join("scratch")] {
+        std::fs::create_dir_all(root).unwrap();
+        mode(root, 0o700);
+    }
+    let uuid = "123e4567-e89b-12d3-a456-426614174000";
+    let tree = (state.join("hands")).join(format!("brokkr-hands-serve-{}-{uuid}", dead_pid()));
+    std::fs::create_dir(&tree).unwrap();
+    unheld(&tree);
+    let started = start_run(tmp.path(), &reap_bundle(tmp.path()));
+    let stderr = String::from_utf8_lossy(&started.stderr);
+    assert!(!stderr.contains(&tree.display().to_string()), "{stderr}");
+    assert!(tree.is_dir(), "the legacy tree stands: {stderr}");
+}
+
+/// #1091 ar12, H3: no cleanup of the engine's temporary directory runs
+/// before its admission. A library's run state whose session root is a
+/// real directory at 0755, a chain the run state's admission refuses,
+/// holding a dead owner's free tree at 0500: an ordinary run's start, the
+/// sweep's dry run and its pass, each with `TMPDIR` aliasing that session
+/// root, by its own path and through a link, leave the tree and both
+/// modes, and none names the tree. Removal control: open the temporary
+/// directory as named, following a link, and judge nothing
+/// (`admitted::temporary` listing it at once), and the start reaps the
+/// tree.
+#[test]
+fn a_temporary_directory_aliasing_a_rejected_session_root_is_never_reaped() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (sessions, alias) = (tmp.path().join(".forge/hands"), tmp.path().join("alias"));
+    std::os::unix::fs::symlink(".forge/hands", &alias).unwrap();
+    never_reaped(tmp.path(), &sessions, &[&sessions, &alias]);
+}
+
+/// #1091 ar13, O1: no reap reaches a session root through a link at a
+/// parent component of the engine's temporary directory. Another
+/// library's run state beside the workspace's, its session root a real
+/// directory at 0755 holding a dead owner's free tree at 0500, named as
+/// `TMPDIR` through a link at its parent (`up -> other/.forge`): an
+/// ordinary run's start, the sweep's dry run and its pass each leave the
+/// tree and both modes, none names the tree, and each says the temporary
+/// directory is refused at that link, typed as a link (`Misplaced::Linked`,
+/// ar14 M5). Removal control: open the directory
+/// above the temporary directory as named again, following a link
+/// (admitted.rs's old `above`), and the start reaps the tree.
+#[test]
+fn a_link_at_a_parent_of_the_temporary_directory_refuses_its_reap() {
+    let tmp = tempfile::tempdir().unwrap();
+    let (up, other) = (tmp.path().join("up"), tmp.path().join("other/.forge"));
+    std::os::unix::fs::symlink("other/.forge", &up).unwrap();
+    let aliased = up.join("hands");
+    let said = never_reaped(tmp.path(), &other.join("hands"), &[&aliased]);
+    let kept = format!(
+        " {}: the temporary directory is not admitted, so nothing in it is reaped: hands run \
+         state '{}' would be placed through '{}', which is a link; no run state is placed \
+         through one, so its sessions and seat scratch stand only where it is named\n",
+        aliased.display(),
+        tmp.path().display(),
+        up.display()
+    );
+    for said in said {
+        assert!(said.contains(&kept), "{said}");
+    }
+}
+
+/// A dead owner's free tree at 0500 in the session root `sessions` at
+/// 0755, a chain its run state's admission refuses, beside the library's
+/// own run state at `tmp`: an ordinary run's start, the sweep's dry run and
+/// its pass there, each with `TMPDIR` at each of `aliases`, leave the tree
+/// and both modes, and none names the tree. What each said.
+fn never_reaped(tmp: &Path, sessions: &Path, aliases: &[&Path]) -> Vec<String> {
+    use std::os::unix::fs::PermissionsExt;
+    let state = tmp.join(".forge");
+    let theirs = sessions.parent().unwrap();
+    for root in [&state, &state.join("hands"), &state.join("scratch")] {
+        std::fs::create_dir_all(root).unwrap();
+        mode(root, 0o700);
+    }
+    for root in [theirs, sessions, &theirs.join("scratch")] {
+        std::fs::create_dir_all(root).unwrap();
+        mode(root, 0o700);
+    }
+    let uuid = "123e4567-e89b-12d3-a456-426614174000";
+    let tree = sessions.join(format!("brokkr-hands-serve-{}-{uuid}", dead_pid()));
+    std::fs::create_dir(&tree).unwrap();
+    unheld(&tree);
+    let (bundle, db) = (reap_bundle(tmp), state.join("forge.db"));
+    let journal = ["--db", db.to_str().unwrap()];
+    let run = [
+        "run",
+        "--bundle",
+        bundle.to_str().unwrap(),
+        "--feature",
+        "reap",
+    ];
+    let run = [&run[..], &journal, &["--repo", tmp.to_str().unwrap()]].concat();
+    let (dry, pass) = (
+        ["sweep", "--dry-run", journal[0], journal[1]],
+        ["sweep", journal[0], journal[1]],
+    );
+    // The journal the dry run opens, made by a pass whose `TMPDIR` is
+    // the test's own, once the run state's chain is one it refuses.
+    mode(sessions, 0o755);
+    let made = brokkr_in(tmp, &pass).output().unwrap();
+    assert!(made.status.success(), "{made:?}");
+    let mode_of = |path: &Path| std::fs::metadata(path).unwrap().permissions().mode() & 0o7777;
+    let mut saids = Vec::new();
+    for aliased in aliases {
+        for args in [&dry[..], &pass, &run] {
+            mode(sessions, 0o755);
+            mode(&tree, 0o500);
+            let ran = brokkr_in(tmp, args)
+                .env("TMPDIR", aliased)
+                .output()
+                .unwrap();
+            let (out, err) = (ran.stdout, ran.stderr);
+            let said = String::from_utf8_lossy(&[out, err].concat()).into_owned();
+            assert!(ran.status.success() || args[0] == "run", "{args:?}: {said}");
+            assert!(tree.is_dir(), "{args:?} over {aliased:?}: {said}");
+            assert_eq!((mode_of(sessions), mode_of(&tree)), (0o755, 0o500));
+            assert!(!said.contains(&tree.display().to_string()), "{said}");
+            saids.push(said);
+        }
+    }
+    mode(&tree, 0o700);
+    saids
+}
+
+/// The next start on [`serving`]'s run state: what it said on stderr, and
+/// the line that says it reaped `tree`.
+fn reaping(tmp: &Path, tree: &Path) -> (String, String) {
+    let reaped = format!(
+        "hands: reaped {}: its owner is dead and holds no lock",
+        tree.display()
+    );
+    (next_start(tmp), reaped)
+}
+
+/// The first file `mktemp` made in a call's private tmp under a server's
+/// `tree`, once one stands: the call's scratch is `call-<uuid>`.
+fn a_calls_temporary_file(tree: &Path) -> Option<PathBuf> {
+    let calls = std::fs::read_dir(tree).ok()?.flatten();
+    let tmps = calls.filter(|call| call.file_name().to_string_lossy().starts_with("call-"));
+    let made = tmps.filter_map(|call| std::fs::read_dir(call.path().join("tmp")).ok());
+    let mut made = made.flatten().flatten();
+    made.find(|file| file.file_name().to_string_lossy().starts_with("tmp."))
+        .map(|file| file.path())
+}
+
+/// #1091, the kill: a server SIGKILLed while its call's `mktemp` file
+/// stands in the call's private tmp leaves both in the server's tree, and
+/// the next start's hands reaper, the one that reaps every dead session,
+/// removes the tree and the file with it.
+#[test]
+fn a_killed_calls_mktemp_file_is_reaped_with_its_servers_tree() {
+    if !can_create_namespace() {
+        return;
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let (mut server, tree) = serving(tmp.path());
+    let call = r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"workspace","arguments":{"command":"mktemp && sleep 60","timeoutMs":120000}}}"#;
+    writeln!(server.stdin.as_mut().unwrap(), "{call}").unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+    let made = loop {
+        if let Some(made) = a_calls_temporary_file(&tree) {
+            break made;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "no mktemp file in {tree:?}"
+        );
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    };
+    server.kill().unwrap();
+    server.wait().unwrap();
+    assert!(made.is_file(), "SIGKILL runs no cleanup");
+
+    let (stderr, reaped) = reaping(tmp.path(), &tree);
+    assert_eq!(stderr.lines().next(), Some(reaped.as_str()), "{stderr}");
+    assert!(!made.exists() && !tree.exists(), "the reaper took both");
 }
 
 /// #468: a hostile tree name reaches the terminal through the same safe
@@ -574,7 +1078,12 @@ fn boxed_verify_seat_reports_pass_and_quotes_a_real_failure() {
     if !can_create_namespace() {
         return;
     }
-    let home = std::env::var("HOME").unwrap();
+    // A HOME of the test's own, the operator's toolchain linked in it, which
+    // the reach seals and the run state's root stands under, never the
+    // operator's (#1091 ar14, W2).
+    let homes = tempfile::tempdir().unwrap();
+    let own = crate::engine::toolchain_home_in(homes.path());
+    let home = own.display();
     let spec = serde_json::json!({
         "kind": "workspace", "network": false,
         "binds": [
@@ -586,8 +1095,7 @@ fn boxed_verify_seat_reports_pass_and_quotes_a_real_failure() {
     let work = verifier_workspace();
     let artifacts = artifact_root(work.path());
     let parsed = brokkr_protocol::hands::HandsSpec::parse(&serde_json::from_str(&spec).unwrap());
-    // Sealed under the operator's HOME, which its toolchain binds name.
-    let sealed = reach_of(&parsed.unwrap(), Path::new(&home), work.path());
+    let sealed = reach_of(&parsed.unwrap(), &own, work.path(), work.path());
     for (failing, expected) in [(false, "pass"), (true, "fail")] {
         if failing {
             std::fs::write(work.path().join("FAIL"), "fail this named test\n").unwrap();
@@ -1051,699 +1559,274 @@ fn boxed_exec_settles_under_load() {
     assert_eq!(failed, Vec::<(usize, &str)>::new());
 }
 
-struct HandsFixture {
-    tmp: tempfile::TempDir,
-    work_arg: String,
-    root_arg: String,
-    reach_json: String,
+/// `command` asking Git only the repository's own rules: no global or
+/// system configuration, and no default excludes file, so the host's own
+/// ignore rules decide nothing here.
+fn own_git_rules<'c>(command: &'c mut Command, dir: &Path) -> &'c mut Command {
+    command
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("XDG_CONFIG_HOME", dir.join("xdg"))
 }
 
-impl HandsFixture {
-    fn new() -> Self {
-        let tmp = tempfile::tempdir().unwrap();
-        let artifacts = artifact_root(&tmp.path().join("state"));
-        let work_arg = tmp.path().to_str().unwrap().to_string();
-        let root_arg = artifacts.to_str().unwrap().to_string();
-        let reach_json = reach(tmp.path());
-        Self {
-            tmp,
-            work_arg,
-            root_arg,
-            reach_json,
-        }
+/// A Git repository at `dir/work`, its `.gitignore` holding `ignore` and
+/// each of `tracked` committed, so `git status --porcelain` reads it clean.
+fn repository(dir: &Path, ignore: &str, tracked: &[&str]) -> PathBuf {
+    let work = dir.join("work");
+    std::fs::create_dir_all(&work).unwrap();
+    std::fs::write(work.join(".gitignore"), ignore).unwrap();
+    for file in tracked {
+        let at = work.join(file);
+        std::fs::create_dir_all(at.parent().unwrap()).unwrap();
+        std::fs::write(at, "tracked\n").unwrap();
     }
-
-    fn argv<'a>(&'a self, verb: &'a str, extra: &[&'a str]) -> Vec<&'a str> {
-        let mut args = vec![
-            "hands",
-            verb,
-            "--workdir",
-            &self.work_arg,
-            "--artifacts",
-            &self.root_arg,
-        ];
-        args.extend_from_slice(extra);
-        args
-    }
-
-    fn assert_refused(&self, verb: &str, extra: &[&str], expected_stderr: &str) {
-        let out = crate::built::brokkr(self.argv(verb, extra))
-            .output()
-            .unwrap();
-        assert_eq!(
-            out.status.code(),
-            Some(1),
-            "expected exit 1, stderr: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(String::from_utf8_lossy(&out.stderr), expected_stderr);
-    }
-
-    fn assert_serve_refused(&self, extra: &[&str], expected_stderr: &str) {
-        self.assert_refused("serve", extra, expected_stderr);
-    }
-
-    fn ping_serve(&self, extra_args: &[&str]) {
-        let mut child = crate::built::brokkr(self.argv("serve", extra_args))
-            .env("TMPDIR", self.tmp.path())
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .unwrap();
-        writeln!(
-            child.stdin.as_mut().unwrap(),
-            r#"{{"jsonrpc":"2.0","id":1,"method":"ping"}}"#
-        )
-        .unwrap();
-        drop(child.stdin.take());
-        let out = child.wait_with_output().unwrap();
+    let who = ["-c", "user.name=t", "-c", "user.email=t@example.invalid"];
+    for args in [
+        &["init", "-q"][..],
+        &["add", "-A"],
+        &[who[0], who[1], who[2], who[3], "commit", "-q", "-m", "base"],
+    ] {
+        let git = own_git_rules(Command::new("git").args(args), dir)
+            .current_dir(&work)
+            .output();
+        let git = git.unwrap();
         assert!(
-            out.status.success(),
+            git.status.success(),
             "{}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(
-            String::from_utf8_lossy(&out.stdout),
-            "{\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{}}\n"
+            String::from_utf8_lossy(&git.stderr)
         );
     }
+    work
 }
 
-#[test]
-fn hands_serve_accepts_base64url_documents_and_refuses_invalid_spellings() {
-    let fx = HandsFixture::new();
-    let spec_json = r#"{"binds":[],"kind":"workspace","network":false}"#;
-    let reach_b64 = brokkr_protocol::hands::encode_base64url(fx.reach_json.as_bytes());
-    let spec_b64 = brokkr_protocol::hands::encode_base64url(spec_json.as_bytes());
+/// What `git status --porcelain` says of `work`, its own rules alone.
+fn porcelain(work: &Path, dir: &Path) -> String {
+    let mut git = Command::new("git");
+    own_git_rules(git.args(["status", "--porcelain", "--ignored=no"]), dir);
+    String::from_utf8(git.current_dir(work).output().unwrap().stdout).unwrap()
+}
 
-    // Encoded reach and spec answer ping cleanly.
-    fx.ping_serve(&[
-        "--reach-base64url",
-        &reach_b64,
-        "--spec-base64url",
-        &spec_b64,
+/// `brokkr hands <verb>` over `work`, handed the artifact root of the run
+/// state `state` as the engine makes it, its engine's TMPDIR outside
+/// everything, its stdin closed: a refused placement exits before any
+/// session entry is made (#1091 ar8, P1: the run state, not TMPDIR, places
+/// the session).
+fn verb_in_state(verb: &str, work: &Path, state: &Path, dir: &Path) -> std::process::Output {
+    let artifacts = artifact_root(state);
+    let tmp = dir.join("engine-tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let (work_arg, root_arg) = (work.to_str().unwrap(), artifacts.to_str().unwrap());
+    let mut command = crate::built::brokkr([
+        "hands",
+        verb,
+        "--workdir",
+        work_arg,
+        "--artifacts",
+        root_arg,
+        "--reach",
+        &reach_of(&Default::default(), &home_in(dir), work, state),
     ]);
+    if verb == "exec" {
+        command.args(["--", "true"]);
+    }
+    let command = own_git_rules(command.env("TMPDIR", tmp), dir);
+    command.stdin(Stdio::null()).output().unwrap()
+}
 
-    // R1: omitting `--spec` defaults to `"workspace"`, and `--help` shows the default.
-    fx.ping_serve(&["--reach", &fx.reach_json]);
-    let help = crate::built::brokkr(["hands", "serve", "--help"])
-        .output()
+/// #1091 ar3, G4; ar14, W2: `hands serve` whose run state is an unignored
+/// directory of its worktree places its session under that run state's
+/// root under the engine's protected per-user root, never in the worktree:
+/// no session root, staged tree or `.owner.lock` is made in it, and `git
+/// status --porcelain` stays empty. Removal control: put the session back
+/// under `<state>/hands`, and the placement is refused as unignored.
+#[test]
+fn serve_with_an_unignored_run_state_in_its_worktree_places_its_session_outside_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let work = repository(&dir, "", &[]);
+    served_outside(&work, &work.join("state"), &work, &dir);
+}
+
+/// `hands serve --workdir <workdir>` in the run state `state`, inside the
+/// worktree `work` beneath no ignored path, its stdin closed: it served and
+/// ended, its session made and removed under the run state's root under the
+/// HOME its reach seals, none in `state`, and `work`'s porcelain empty.
+fn served_outside(workdir: &Path, state: &Path, work: &Path, dir: &Path) {
+    let served = verb_in_state("serve", workdir, state, dir);
+    assert!(served.status.success(), "{served:?}");
+    let root = keyed(dir, &state.canonicalize().unwrap())
+        .path()
+        .join("hands");
+    assert_eq!(
+        std::fs::read_dir(&root).unwrap().count(),
+        0,
+        "made and removed"
+    );
+    assert!(!state.join("hands").exists(), "nothing in the worktree");
+    assert_eq!(porcelain(work, dir), "");
+}
+
+/// #1091 ar3, G4: a run state inside a worktree whose repository Git
+/// cannot read (its `.git` names a directory that is not there) refuses in
+/// Git's own words, with nothing made: since the worktree is Git's own
+/// answer (#1091 ar7, B2), at the question that names it.
+#[test]
+fn a_run_state_in_a_worktree_git_cannot_read_refuses_in_gits_words() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let work = dir.join("work");
+    std::fs::create_dir(&work).unwrap();
+    std::fs::write(work.join(".git"), "gitdir: /nonexistent-1091\n").unwrap();
+    let state = work.join("state");
+    let served = verb_in_state("serve", &work, &state, &dir);
+    let said = String::from_utf8_lossy(&served.stderr);
+    let head = format!(
+        "error: hands workdir '{}' stands in a Git checkout, and Git could not name its \
+         worktree: git rev-parse answered exit status: 128: ",
+        work.display()
+    );
+    assert!(said.starts_with(&head), "{said}");
+    assert!(!state.join("hands").exists(), "nothing is made");
+}
+
+/// #1091 ar3, G4; ar14, W2: a run state spelled
+/// `beside/../work/new-state`, `beside` standing, is a name for its key,
+/// and `hands serve` places its session with nothing made in the worktree.
+#[test]
+fn a_run_state_through_dotdot_into_the_worktree_makes_nothing_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let work = repository(&dir, "", &[]);
+    std::fs::create_dir(dir.join("beside")).unwrap();
+    let state = dir.join("beside/../work/new-state");
+    served_outside(&work, &state, &work, &dir);
+}
+
+/// #1091 ar3, G4; ar14, W2: no run state's session stands in the worktree,
+/// whatever Git ignores. In an adopter's layout (decision 0083), `.forge`
+/// tracked and `.brokkr/state` ignored, each, and one outside the worktree
+/// too, answers with its session tree in its root under the protected
+/// per-user root, and the worktree reads clean.
+#[test]
+fn every_run_states_session_stands_outside_the_worktree_whatever_git_ignores() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let work = repository(&dir, "/.brokkr/state/\n", &[".forge/keep"]);
+    for state in [
+        work.join(".forge"),
+        work.join(".brokkr/state"),
+        dir.join("outside"),
+    ] {
+        serves_clean(&work, &state, &dir.join("engine-tmp"), &dir);
+    }
+}
+
+/// `hands serve` over `work` in the run state `state`, its engine's
+/// TMPDIR `tmp`, answers with its one session tree in the session root of
+/// the run state's root under the HOME its reach seals and none under
+/// `tmp`, the worktree reading clean, and ends cleanly.
+fn serves_clean(work: &Path, state: &Path, tmp: &Path, dir: &Path) {
+    let artifacts = artifact_root(state);
+    std::fs::create_dir_all(tmp).unwrap();
+    let before = std::fs::read_dir(tmp).unwrap().count();
+    let mut server = crate::built::brokkr([
+        "hands",
+        "serve",
+        "--workdir",
+        work.to_str().unwrap(),
+        "--artifacts",
+        artifacts.to_str().unwrap(),
+        "--reach",
+        &reach_of(&Default::default(), &home_in(dir), work, state),
+    ]);
+    let server = own_git_rules(server.env("TMPDIR", tmp), dir);
+    let mut server = server
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
         .unwrap();
-    assert!(help.status.success());
-    assert!(
-        String::from_utf8_lossy(&help.stdout).contains("[default: \"workspace\"]"),
-        "{}",
-        String::from_utf8_lossy(&help.stdout)
-    );
-
-    // R5: passing both spellings or padded base64url refuses with exact stderr and exit code 1.
-    let padded = format!("{reach_b64}=");
-    let refusal_cases: &[(&[&str], &str, &str)] = &[
-        (
-            &[
-                "--reach",
-                &fx.reach_json,
-                "--reach-base64url",
-                &reach_b64,
-                "--spec",
-                spec_json,
-            ],
-            "error: --reach: both --reach and --reach-base64url were given; pass only one\n",
-            &reach_b64,
-        ),
-        (
-            &[
-                "--reach",
-                &fx.reach_json,
-                "--spec",
-                spec_json,
-                "--spec-base64url",
-                &spec_b64,
-            ],
-            "error: --spec: both --spec and --spec-base64url were given; pass only one\n",
-            &spec_b64,
-        ),
-        (
-            &["--reach-base64url", &padded, "--spec-base64url", &spec_b64],
-            "error: --reach-base64url: contains '=' padding, which unpadded base64url forbids\n",
-            &padded,
-        ),
-    ];
-    for &(extra, expected_stderr, secret_needle) in refusal_cases {
-        fx.assert_serve_refused(extra, expected_stderr);
-        assert!(!expected_stderr.contains(secret_needle));
-    }
+    pinged(&mut server);
+    let root = keyed(dir, &state.canonicalize().unwrap())
+        .path()
+        .join("hands");
+    let trees = std::fs::read_dir(root).unwrap().count();
+    assert_eq!(trees, 1, "{}: its session tree", state.display());
+    assert!(!state.join("hands").exists(), "{}", state.display());
+    let after = std::fs::read_dir(tmp).unwrap().count();
+    assert_eq!(after, before, "nothing under TMPDIR {}", tmp.display());
+    assert_eq!(porcelain(work, dir), "", "{}", state.display());
+    drop(server.stdin.take());
+    assert!(server.wait().unwrap().success());
 }
 
-/// #1277 R2: leading-hyphen encoded values (both space-separated and `=`
-/// forms) reach the typed decoder and never echo the argument value.
+/// #1091 ar8, P1: an engine TMPDIR beneath an ignored part of the
+/// worktree, `target/tmp`, places nothing: the session tree is made in the
+/// run state's session root, `.forge/hands`, `target/tmp` stays empty and
+/// the worktree reads clean. Removal control: place the session under the
+/// engine's TMPDIR again, and the tree is made in `target/tmp`.
 #[test]
-fn hands_serve_passes_leading_hyphen_encoded_values_to_typed_decoder() {
-    let fx = HandsFixture::new();
-    let hyphen = "-wNotADoc123";
-    let reach_eq = format!("--reach-base64url={hyphen}");
-    let spec_eq = format!("--spec-base64url={hyphen}");
-
-    let reach_stderr = "error: --reach-base64url: decoded bytes are not valid UTF-8\n";
-    let spec_stderr = "error: --spec-base64url: decoded bytes are not valid UTF-8\n";
-    assert!(!reach_stderr.contains(hyphen));
-    assert!(!spec_stderr.contains(hyphen));
-
-    let cases: &[(&[&str], &str)] = &[
-        (&["--reach-base64url", hyphen], reach_stderr),
-        (&[&reach_eq], reach_stderr),
-        (
-            &["--reach", &fx.reach_json, "--spec-base64url", hyphen],
-            spec_stderr,
-        ),
-        (&["--reach", &fx.reach_json, &spec_eq], spec_stderr),
-    ];
-    for &(extra, expected_stderr) in cases {
-        fx.assert_serve_refused(extra, expected_stderr);
-    }
+fn an_engine_tmpdir_under_an_ignored_part_of_the_worktree_holds_no_session_tree() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let work = repository(&dir, "/.forge/\n/target/\n", &[]);
+    let tmp = work.join("target/tmp");
+    serves_clean(&work, &work.join(".forge"), &tmp, &dir);
+    assert_eq!(
+        std::fs::read_dir(&tmp).unwrap().count(),
+        0,
+        "nothing made there"
+    );
 }
 
-/// #1277 R3: an encoded document that fails JSON parse or a document check
-/// names the argument and failure class and never discloses any marker from
-/// a decoded wrong field or wrong value.
+/// #1091 ar4, A5, the adversarial position's case; ar14, W2: `hands serve
+/// --workdir <repo>/subdir` with its run state `<repo>/state`, no ignore
+/// rule, places its session outside the worktree, and `git status` at the
+/// repository root shows nothing.
 #[test]
-fn hands_serve_encoded_refusals_never_disclose_decoded_document() {
-    let fx = HandsFixture::new();
-    let marker = "SECRET_DECODED_MARKER_1277";
-    let b64 = |text: String| brokkr_protocol::hands::encode_base64url(text.as_bytes());
-    let assert_refused = |extra: &[&str], expected: &str| {
-        assert!(!expected.contains(marker));
-        fx.assert_serve_refused(extra, expected);
-    };
-
-    let reach_not_json = b64(format!("{{{marker}"));
-    let reach_surrogate_known = b64(r#"{"home":"\uD800"}"#.to_string());
-    let reach_surrogate_unknown = b64(format!(r#"{{"{marker}":"\uD800"}}"#));
-    let reach_bad_doc = b64(format!(r#"{{"{marker}_FIELD":"{marker}_VALUE"}}"#));
-    let reach_dup = b64(fx
-        .reach_json
-        .replacen(r#""home":"#, r#""home":"/dup","home":"#, 1));
-    let spec_not_json = b64(format!("{{{marker}"));
-    let spec_wrong_field = b64(format!(
-        r#"{{"kind":"workspace","{marker}_FIELD":"{marker}_VALUE"}}"#
-    ));
-    let spec_wrong_value = b64(format!(
-        r#"{{"kind":"workspace","network":"{marker}_VALUE"}}"#
-    ));
-
-    let bad_reach_syntax = format!(
-        "error: --reach-base64url: {}: decoded document is not a valid sealed reach (Syntax)\n",
-        brokkr_protocol::broker::Refusal::Identity
-    );
-    let bad_reach_data = format!(
-        "error: --reach-base64url: {}: decoded document is not a valid sealed reach (Data)\n",
-        brokkr_protocol::broker::Refusal::Identity
-    );
-    assert_refused(&["--reach-base64url", &reach_not_json], &bad_reach_syntax);
-    assert_refused(
-        &["--reach-base64url", &reach_surrogate_known],
-        &bad_reach_syntax,
-    );
-    assert_refused(
-        &["--reach-base64url", &reach_surrogate_unknown],
-        &bad_reach_data,
-    );
-    assert_refused(&["--reach-base64url", &reach_bad_doc], &bad_reach_data);
-    assert_refused(&["--reach-base64url", &reach_dup], &bad_reach_data);
-    assert_refused(
-        &[
-            "--reach",
-            &fx.reach_json,
-            "--spec-base64url",
-            &spec_not_json,
-        ],
-        "error: --spec-base64url: decoded document is not valid JSON (Syntax)\n",
-    );
-    assert_refused(
-        &[
-            "--reach",
-            &fx.reach_json,
-            "--spec-base64url",
-            &spec_wrong_field,
-        ],
-        "error: --spec-base64url: decoded document is not a valid hands spec (UnknownKey)\n",
-    );
-    assert_refused(
-        &[
-            "--reach",
-            &fx.reach_json,
-            "--spec-base64url",
-            &spec_wrong_value,
-        ],
-        "error: --spec-base64url: decoded document is not a valid hands spec (Network)\n",
-    );
+fn a_run_state_beside_a_subdirectory_workdir_in_its_worktree_makes_nothing_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let work = repository(&dir, "", &["subdir/keep"]);
+    served_outside(&work.join("subdir"), &work.join("state"), &work, &dir);
 }
 
-/// #1277 R4: plain JSON refusals on `hands serve` and `hands exec` print
-/// main's exact diagnostics byte for byte.
+/// #1091 ar7, B2; ar14, W2: a stray, empty `.git` directory in a
+/// subdirectory of the checkout, the workdir there and the run state
+/// `<repo>/state` with no ignore rule: `hands serve` places its session
+/// outside the worktree, `git status` showing nothing.
 #[test]
-fn hands_serve_and_exec_plain_json_refusals_match_main() {
-    let fx = HandsFixture::new();
-
-    let bad_reach_expected = format!(
-        "error: --reach: {}: missing field `worktree` at line 1 column 13\n",
-        brokkr_protocol::broker::Refusal::Identity
-    );
-    let cases = [
-        (
-            "{",
-            fx.reach_json.as_str(),
-            "error: EOF while parsing an object at line 1 column 1\n",
-        ),
-        (
-            r#"{"kind":"mitten"}"#,
-            fx.reach_json.as_str(),
-            "error: --spec: hands.kind must be \"workspace\"\n",
-        ),
-        (
-            r#""workspace""#,
-            r#"{"home":"/h"}"#,
-            bad_reach_expected.as_str(),
-        ),
-    ];
-
-    for (spec_arg, reach_arg, expected) in cases {
-        fx.assert_serve_refused(&["--reach", reach_arg, "--spec", spec_arg], expected);
-        fx.assert_refused(
-            "exec",
-            &["--reach", reach_arg, "--spec", spec_arg, "--", "true"],
-            expected,
-        );
-    }
+fn a_stray_git_entry_in_a_subdirectory_does_not_stand_for_the_worktree() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let work = repository(&dir, "", &["sub/keep"]);
+    std::fs::create_dir(work.join("sub/.git")).unwrap();
+    served_outside(&work.join("sub"), &work.join("state"), &work, &dir);
 }
 
-/// #1277 V3: omitting `--reach` (even alongside malformed plain `--spec`) exits
-/// with clap's 2 and main's exact missing `--reach <REACH>` diagnostic and
-/// usage order (`--reach <REACH>` before `--spec <SPEC>`) on both `serve` and
-/// `exec`.
+/// #1091 ar7, B2: the same stray entry, the run state beneath a path the
+/// checkout's own rules ignore: admitted, its session tree made there, and
+/// the worktree reads clean.
 #[test]
-fn hands_serve_and_exec_missing_reach_usage_matches_main() {
-    let tmp = tempfile::tempdir().unwrap();
-    let artifacts = artifact_root(&tmp.path().join("state"));
-    let (work_arg, root_arg) = (tmp.path().to_str().unwrap(), artifacts.to_str().unwrap());
-
-    for (args, expected_usage) in [
-        (
-            &[
-                "hands",
-                "serve",
-                "--workdir",
-                work_arg,
-                "--artifacts",
-                root_arg,
-            ][..],
-            "Usage: brokkr hands serve --workdir <WORKDIR> --artifacts <ARTIFACTS> --reach <REACH>",
-        ),
-        (
-            &[
-                "hands",
-                "serve",
-                "--workdir",
-                work_arg,
-                "--artifacts",
-                root_arg,
-                "--spec",
-                "{",
-            ][..],
-            "Usage: brokkr hands serve --workdir <WORKDIR> --artifacts <ARTIFACTS> --reach <REACH> --spec <SPEC>",
-        ),
-        (
-            &[
-                "hands",
-                "exec",
-                "--workdir",
-                work_arg,
-                "--artifacts",
-                root_arg,
-                "--",
-                "true",
-            ][..],
-            "Usage: brokkr hands exec --workdir <WORKDIR> --artifacts <ARTIFACTS> --reach <REACH> <COMMAND>...",
-        ),
-        (
-            &[
-                "hands",
-                "exec",
-                "--workdir",
-                work_arg,
-                "--artifacts",
-                root_arg,
-                "--spec",
-                "{",
-                "--",
-                "true",
-            ][..],
-            "Usage: brokkr hands exec --workdir <WORKDIR> --artifacts <ARTIFACTS> --reach <REACH> --spec <SPEC> <COMMAND>...",
-        ),
-    ] {
-        let expected_missing_reach = format!(
-            "error: the following required arguments were not provided:\n  --reach <REACH>\n\n{expected_usage}\n\nFor more information, try '--help'.\n"
-        );
-        let out = crate::built::brokkr(args).output().unwrap();
-        assert_eq!(
-            out.status.code(),
-            Some(2),
-            "expected clap exit 2, stderr: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert_eq!(String::from_utf8_lossy(&out.stderr), expected_missing_reach);
-    }
+fn a_stray_git_entry_leaves_an_ignored_run_state_admitted() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let work = repository(&dir, "/state/\n", &["sub/keep"]);
+    std::fs::create_dir(work.join("sub/.git")).unwrap();
+    serves_clean(&work.join("sub"), &work.join("state"), &dir.join("t"), &dir);
 }
 
-fn assert_serve_clap_redacted(argv: &[&str], label: &str, expected_kind: &str, forbidden: &[&str]) {
-    let out = crate::built::brokkr(argv).output().unwrap();
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(2), "{label}: stderr={stderr}");
-    assert!(stderr.contains(expected_kind), "{label}: stderr={stderr}");
-    assert!(
-        stderr.contains("Usage: brokkr hands serve"),
-        "{label}: stderr={stderr}"
-    );
-    for needle in forbidden {
-        assert!(
-            !stderr.contains(needle),
-            "{label}: leaked {needle} in {stderr}"
-        );
-    }
-}
-
-struct EncodedClapFixture {
-    fx: HandsFixture,
-    reach_doc: String,
-    spec_doc: String,
-    reach_marker: &'static str,
-    spec_marker: &'static str,
-}
-
-impl EncodedClapFixture {
-    fn new() -> Self {
-        let fx = HandsFixture::new();
-        let reach_marker = "SECRET_CLAP_MARKER_1277_REACH";
-        let spec_marker = "SECRET_CLAP_MARKER_1277_SPEC";
-        let reach_doc = brokkr_protocol::hands::encode_base64url(
-            format!(r#"{{"secret":"{reach_marker}"}}"#).as_bytes(),
-        );
-        let spec_doc = brokkr_protocol::hands::encode_base64url(
-            format!(r#"{{"kind":"workspace","{spec_marker}":"v"}}"#).as_bytes(),
-        );
-        Self {
-            fx,
-            reach_doc,
-            spec_doc,
-            reach_marker,
-            spec_marker,
-        }
-    }
-
-    fn forbidden(&self) -> [&str; 4] {
-        [
-            self.reach_doc.as_str(),
-            self.spec_doc.as_str(),
-            self.reach_marker,
-            self.spec_marker,
-        ]
-    }
-}
-
-/// #1277 V3 (decision 0127 ruling 4): missing values on encoded
-/// options (beside the other encoded option, beside their plain twin, or last
-/// with no value) exit with code 2 and omit all values and decoded markers.
+/// #1091 ar4, A5: the session root, not standing yet, exactly at a
+/// directory an `/ignored/hands/` rule names, is asked of Git as the
+/// directory it will be (`ignored/hands/`), so it is admitted, made, and
+/// the worktree reads clean.
 #[test]
-fn hands_serve_encoded_clap_missing_value_errors_omit_documents() {
-    let e = EncodedClapFixture::new();
-    let spec_eq = format!("--spec-base64url={}", e.spec_doc);
-    let forbidden = e.forbidden();
-
-    let cases: &[(&str, &[&str])] = &[
-        (
-            "--reach-base64url --spec-base64url <doc>",
-            &["--reach-base64url", "--spec-base64url", &e.spec_doc],
-        ),
-        (
-            "--spec-base64url --reach-base64url <doc>",
-            &["--spec-base64url", "--reach-base64url", &e.reach_doc],
-        ),
-        (
-            "--reach-base64url last with no value",
-            &["--reach-base64url"],
-        ),
-        (
-            "--spec-base64url last with no value",
-            &["--reach", &e.fx.reach_json, "--spec-base64url"],
-        ),
-        (
-            "--reach-base64url beside plain --reach",
-            &["--reach-base64url", "--reach", &e.reach_doc],
-        ),
-        (
-            "plain --reach beside --reach-base64url",
-            &["--reach", "--reach-base64url", &e.reach_doc],
-        ),
-        (
-            "--spec-base64url beside plain --spec",
-            &[
-                "--reach",
-                &e.fx.reach_json,
-                "--spec-base64url",
-                "--spec",
-                &e.spec_doc,
-            ],
-        ),
-        (
-            "plain --spec beside --spec-base64url",
-            &[
-                "--reach",
-                &e.fx.reach_json,
-                "--spec",
-                "--spec-base64url",
-                &e.spec_doc,
-            ],
-        ),
-        (
-            "--reach-base64url --spec-base64url without trailing doc",
-            &["--reach-base64url", "--spec-base64url"],
-        ),
-        (
-            "--reach-base64url followed by --spec-base64url=<doc>",
-            &["--reach-base64url", &spec_eq],
-        ),
-    ];
-
-    for &(label, extra) in cases {
-        let argv = e.fx.argv("serve", extra);
-        assert_serve_clap_redacted(&argv, label, "InvalidValue", &forbidden);
-    }
+fn a_missing_session_root_at_an_ignored_directory_is_admitted() {
+    let dir = tempfile::tempdir().unwrap();
+    let dir = dir.path().canonicalize().unwrap();
+    let work = repository(&dir, "/ignored/hands/\n/ignored/artifacts/\n", &[]);
+    let state = work.join("ignored");
+    assert!(!state.join("hands").exists());
+    serves_clean(&work, &state, &dir.join("t"), &dir);
 }
 
-/// #1277 V3: unexpected arguments, repeated encoded options, unknown options,
-/// and missing required flags beside an encoded option all exit with code 2
-/// without printing any raw token or decoded marker, while `-h`-prefixed valid
-/// base64url values still reach the typed decoder.
-#[test]
-fn hands_serve_encoded_clap_other_errors_omit_documents_and_hyphen_values_work() {
-    let e = EncodedClapFixture::new();
-    let reach_eq = format!("--reach-base64url={}", e.reach_doc);
-    let spec_eq = format!("--spec-base64url={}", e.spec_doc);
-    let forbidden = e.forbidden();
-
-    let cases: &[(&str, &[&str], &str)] = &[
-        (
-            "--reach-base64url=<doc> <doc2>",
-            &[&reach_eq, &e.spec_doc],
-            "UnknownArgument",
-        ),
-        (
-            "--spec-base64url=<doc> <doc2>",
-            &["--reach", &e.fx.reach_json, &spec_eq, &e.reach_doc],
-            "UnknownArgument",
-        ),
-        (
-            "repeated --reach-base64url",
-            &[
-                "--reach-base64url",
-                &e.reach_doc,
-                "--reach-base64url",
-                &e.spec_doc,
-            ],
-            "ArgumentConflict",
-        ),
-        (
-            "repeated --spec-base64url",
-            &[
-                "--reach",
-                &e.fx.reach_json,
-                "--spec-base64url",
-                &e.spec_doc,
-                "--spec-base64url",
-                &e.reach_doc,
-            ],
-            "ArgumentConflict",
-        ),
-        (
-            "unknown option after encoded option",
-            &["--reach-base64url", &e.reach_doc, "--unknown-flag"],
-            "UnknownArgument",
-        ),
-        (
-            "unknown option with value after encoded option",
-            &[
-                "--reach-base64url",
-                &e.reach_doc,
-                "--unknown-flag",
-                &e.spec_doc,
-            ],
-            "UnknownArgument",
-        ),
-        (
-            "unexpected positional after --",
-            &["--reach-base64url", &e.reach_doc, "--", &e.spec_doc],
-            "UnknownArgument",
-        ),
-    ];
-
-    for &(label, extra, expected_kind) in cases {
-        let argv = e.fx.argv("serve", extra);
-        assert_serve_clap_redacted(&argv, label, expected_kind, &forbidden);
-    }
-
-    assert_serve_clap_redacted(
-        &[
-            "hands",
-            "serve",
-            "--workdir",
-            &e.fx.work_arg,
-            "--reach-base64url",
-            &e.reach_doc,
-        ],
-        "missing --artifacts with --reach-base64url",
-        "MissingRequiredArgument",
-        &forbidden,
-    );
-
-    let hyphen_h = "-hNotADoc123";
-    let reach_h_eq = format!("--reach-base64url={hyphen_h}");
-    let spec_h_eq = format!("--spec-base64url={hyphen_h}");
-    let reach_err = "error: --reach-base64url: decoded bytes are not valid UTF-8\n";
-    let spec_err = "error: --spec-base64url: decoded bytes are not valid UTF-8\n";
-    for &(extra, expected) in &[
-        (&["--reach-base64url", hyphen_h][..], reach_err),
-        (&[reach_h_eq.as_str()][..], reach_err),
-        (
-            &["--reach", &e.fx.reach_json, "--spec-base64url", hyphen_h][..],
-            spec_err,
-        ),
-        (
-            &["--reach", &e.fx.reach_json, spec_h_eq.as_str()][..],
-            spec_err,
-        ),
-    ] {
-        e.fx.assert_serve_refused(extra, expected);
-    }
-}
-
-struct BothSpellingsCase<'a> {
-    prefix: &'a [&'a str],
-    plain: (&'a str, &'a str),
-    encoded: (&'a str, &'a str),
-    markers: &'a [&'a str],
-    expected_stderr: &'a str,
-}
-
-fn assert_both_spellings_refused(fx: &HandsFixture, case: &BothSpellingsCase<'_>) {
-    let (plain_flag, plain_val) = case.plain;
-    let (encoded_flag, encoded_decoded) = case.encoded;
-    let encoded_val = brokkr_protocol::hands::encode_base64url(encoded_decoded.as_bytes());
-    let mut forbidden = vec![plain_val, encoded_val.as_str()];
-    forbidden.extend_from_slice(case.markers);
-    for pair in [
-        [plain_flag, plain_val, encoded_flag, encoded_val.as_str()],
-        [encoded_flag, encoded_val.as_str(), plain_flag, plain_val],
-    ] {
-        let mut extra = case.prefix.to_vec();
-        extra.extend_from_slice(&pair);
-        let out = crate::built::brokkr(fx.argv("serve", &extra))
-            .output()
-            .unwrap();
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert_eq!(out.status.code(), Some(1), "stderr={stderr}");
-        assert_eq!(stderr, case.expected_stderr);
-        for needle in &forbidden {
-            assert!(!stderr.contains(needle), "leaked {needle} in {stderr}");
-        }
-    }
-}
-
-/// #1277 X1 (decision 0127 rulings 2 and 4): passing both `--reach`
-/// and `--reach-base64url` with values exits with code 1 and
-/// `DocumentError::BothSpellings`, showing neither raw value nor any marker.
-#[test]
-fn hands_serve_both_reach_spellings_with_values_exit_1_without_values() {
-    let fx = HandsFixture::new();
-    let plain_marker = "SECRET_BOTH_REACH_PLAIN_1277";
-    let encoded_marker = "SECRET_BOTH_REACH_ENCODED_1277";
-    let plain_val = format!(r#"{{"secret":"{plain_marker}"}}"#);
-    let encoded_decoded = format!(r#"{{"secret":"{encoded_marker}"}}"#);
-    assert_both_spellings_refused(
-        &fx,
-        &BothSpellingsCase {
-            prefix: &[],
-            plain: ("--reach", &plain_val),
-            encoded: ("--reach-base64url", &encoded_decoded),
-            markers: &[plain_marker, encoded_marker],
-            expected_stderr:
-                "error: --reach: both --reach and --reach-base64url were given; pass only one\n",
-        },
-    );
-}
-
-/// #1277 X1 (decision 0127 rulings 2 and 4): passing both `--spec`
-/// and `--spec-base64url` with values exits with code 1 and
-/// `DocumentError::BothSpellings`, showing neither raw value nor any marker.
-#[test]
-fn hands_serve_both_spec_spellings_with_values_exit_1_without_values() {
-    let fx = HandsFixture::new();
-    let plain_marker = "SECRET_BOTH_SPEC_PLAIN_1277";
-    let encoded_marker = "SECRET_BOTH_SPEC_ENCODED_1277";
-    let plain_val = format!(r#"{{"kind":"workspace","{plain_marker}":"v"}}"#);
-    let encoded_decoded = format!(r#"{{"kind":"workspace","{encoded_marker}":"v"}}"#);
-    assert_both_spellings_refused(
-        &fx,
-        &BothSpellingsCase {
-            prefix: &["--reach", &fx.reach_json],
-            plain: ("--spec", &plain_val),
-            encoded: ("--spec-base64url", &encoded_decoded),
-            markers: &[plain_marker, encoded_marker],
-            expected_stderr:
-                "error: --spec: both --spec and --spec-base64url were given; pass only one\n",
-        },
-    );
-}
-
-/// #1277 F4 (decision 0127 ruling 2): when more than one thing is
-/// wrong, `hands serve` reports the first refusal it reaches — a spec that is
-/// not a hands spec (`--spec '{}'`) is refused before the reach spellings are
-/// compared, showing neither reach value nor any marker.
-#[test]
-fn hands_serve_refuses_invalid_spec_before_both_reach_spellings() {
-    let fx = HandsFixture::new();
-    let plain_marker = "SECRET_SPEC_BEFORE_REACH_PLAIN_1277";
-    let encoded_marker = "SECRET_SPEC_BEFORE_REACH_ENCODED_1277";
-    let plain_val = format!(r#"{{"secret":"{plain_marker}"}}"#);
-    let encoded_decoded = format!(r#"{{"secret":"{encoded_marker}"}}"#);
-    assert_both_spellings_refused(
-        &fx,
-        &BothSpellingsCase {
-            prefix: &["--spec", "{}"],
-            plain: ("--reach", &plain_val),
-            encoded: ("--reach-base64url", &encoded_decoded),
-            markers: &[plain_marker, encoded_marker],
-            expected_stderr: "error: --spec: hands.kind must be \"workspace\"\n",
-        },
-    );
-}
+mod encoded;

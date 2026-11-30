@@ -300,7 +300,15 @@ fn prepared(layout: &Layout<'_>, plan: &Plan) -> Result<ServerBox, Refusal> {
         bootstrap: &intent.bootstrap.path,
         writers: &intent.writers.uids,
     };
-    ServerBox::prepare(&program, &profile)
+    // Its identity tree is placed against the checkout each root of the
+    // seat's reach lies in, Git asked through places.rs (#1091 ar7, B6).
+    ServerBox::prepare_placed(&program, &profile, &placement_ignored)
+}
+
+/// Ask Git through `places::git_ignored`, converting `SkipError` to `io::Error`
+/// for `ServerBox::prepare_placed`'s placement callback (#1091 ar7, B6).
+fn placement_ignored(dir: &Path, rel: &str) -> std::io::Result<bool> {
+    brokkr_runtime::places::git_ignored(dir, rel).map_err(std::io::Error::other)
 }
 
 /// The checks after a box stands, in MB3's order: the identity facts,
@@ -775,3 +783,6 @@ mod helper {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests;

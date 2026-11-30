@@ -18,6 +18,8 @@ use crate::{
     BUSY_TIMEOUT,
 };
 
+use crate::schema::DATABASE_SCHEMA_KEY;
+
 use super::sqlite_schema::{read_user_version, ExpectedSchema, SchemaMatch};
 use super::{
     extract_cooldowns, open_standalone_store, parse_clock, read_verified_log,
@@ -28,7 +30,9 @@ const META_DDL: &str = "CREATE TABLE IF NOT EXISTS meta (
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
 );";
-const MONOLITH_META_SQL: &str = "SELECT COUNT(*) FROM meta WHERE key = 'database_schema'";
+/// Counts the journal schema's row, with [`DATABASE_SCHEMA_KEY`] bound as
+/// `?1`: a coordination database that holds one is a monolith journal.
+const MONOLITH_META_SQL: &str = "SELECT COUNT(*) FROM meta WHERE key = ?1";
 
 static EXPECTED_COORDINATION_SCHEMA: LazyLock<ExpectedSchema> = LazyLock::new(|| {
     ExpectedSchema::from_initializer(|conn| {
@@ -158,7 +162,8 @@ fn inspect_coordination_schema(
         SchemaMatch::Empty => Ok(CoordinationSchemaState::Fresh),
         SchemaMatch::Foreign => Err(foreign_coordination_db(path)),
         SchemaMatch::Exact => {
-            let monolith_meta: i64 = conn.query_row(MONOLITH_META_SQL, [], |row| row.get(0))?;
+            let monolith_meta: i64 =
+                conn.query_row(MONOLITH_META_SQL, [DATABASE_SCHEMA_KEY], |row| row.get(0))?;
             if monolith_meta > 0 || queue::queue_schema(conn)? != Some(queue::QUEUE_SCHEMA) {
                 return Err(foreign_coordination_db(path));
             }

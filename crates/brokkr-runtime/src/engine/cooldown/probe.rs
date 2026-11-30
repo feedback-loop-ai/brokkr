@@ -222,7 +222,7 @@ impl Engine {
                 wait.provider, wait.route
             )))));
         }
-        if let Err(unheld) = self.hold_the_route((wait, &attempt), now, ends.ends) {
+        if let Err(unheld) = self.hold_the_route((effect_id, wait, &attempt), now, ends.ends) {
             return Ok(Err(hold::unheld(wait, &unheld)));
         }
         Ok(Ok(AdmittedProbe {

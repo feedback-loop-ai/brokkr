@@ -1436,6 +1436,7 @@ mod held_wait;
 mod lease;
 mod probe_driver;
 mod probe_rounds;
+mod probe_rows;
 mod sequence;
 mod support;
 
@@ -1849,9 +1850,9 @@ fn a_wait_recorded_at_a_panel_refuses_by_name() {
     assert!(reason.contains("not a single seat"), "{reason}");
 }
 
-#[test]
-fn a_probe_that_does_not_spawn_parks() {
-    own_engine!();
+/// Drive a probe whose driver command cannot spawn and assert it parked
+/// with `"did not spawn"`, returning its tempdir and engine for inspection.
+fn drive_unspawned_probe() -> (tempfile::TempDir, Engine) {
     let dir = tempfile::tempdir().unwrap();
     let engine = journaled(
         dir.path(),
@@ -1862,6 +1863,13 @@ fn a_probe_that_does_not_spawn_parks() {
     engine.drive().unwrap();
     let reason = park_reason(&engine);
     assert!(reason.contains("did not spawn"), "{reason}");
+    (dir, engine)
+}
+
+#[test]
+fn a_probe_that_does_not_spawn_parks() {
+    own_engine!();
+    let (_dir, _engine) = drive_unspawned_probe();
 }
 
 #[test]
