@@ -3,15 +3,17 @@
 //! `served_route` (never `resolve_route`), reading only the adapter's
 //! `credentials` map with no default-key fallback. Names only — never a value.
 
+use brokkr_protocol::adapters::AdapterKind;
+
 use super::Adapter;
 
-/// The served route and environment variable name declared by an adapter's
-/// `credentials` map for one candidate or inline site.
+/// The served route, environment variable name, and typed harness kind
+/// declared by an adapter's `credentials` map for one candidate or inline site.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RouteCredential {
     pub(crate) route: String,
     pub(crate) variable: String,
-    pub(crate) dsh: bool,
+    pub(crate) kind: Option<AdapterKind>,
 }
 
 /// The route credential declared by `adapter`'s `credentials` map for
@@ -24,6 +26,6 @@ pub(crate) fn for_adapter(adapter: &Adapter, concrete_model: &str) -> Option<Rou
     Some(RouteCredential {
         route: route.to_string(),
         variable: variable.clone(),
-        dsh: harness == "dsh",
+        kind: AdapterKind::parse(harness),
     })
 }
