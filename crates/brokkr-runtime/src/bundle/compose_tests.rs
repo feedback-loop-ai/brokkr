@@ -3464,8 +3464,10 @@ fn replaced_directory(key: &str, moment: &str) -> String {
 fn opened_while(watched: &Path, act: impl FnOnce() -> String) -> (String, Vec<u32>) {
     use rustix::fs::inotify::{self, CreateFlags, WatchFlags};
     use std::io::Read;
-    let fd = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).expect("inotify");
-    inotify::add_watch(&fd, watched, WatchFlags::OPEN | WatchFlags::ACCESS).expect("inotify");
+    let init_failed = "inotify_init failed before the test reached the code under test. EMFILE (errno 24) can mean the host's fs.inotify.max_user_instances limit, shared by every process of the user, was reached";
+    let watch_failed = "inotify_add_watch failed before the test reached the code under test. ENOSPC (errno 28) can mean the host's fs.inotify.max_user_watches limit, shared by every process of the user, was reached";
+    let fd = inotify::init(CreateFlags::NONBLOCK | CreateFlags::CLOEXEC).expect(init_failed);
+    inotify::add_watch(&fd, watched, WatchFlags::OPEN | WatchFlags::ACCESS).expect(watch_failed);
     let mut events = std::fs::File::from(fd);
     let said = act();
     let mut buffer = vec![0u8; 64 * 1024];
@@ -3476,12 +3478,10 @@ fn opened_while(watched: &Path, act: impl FnOnce() -> String) -> (String, Vec<u3
     };
     // Each event: `wd`, `mask`, `cookie`, `len`, then `len` bytes of name.
     let (mut masks, mut at) = (Vec::new(), 0);
+    let word = |offset| u32::from_ne_bytes(buffer[offset..offset + 4].try_into().unwrap());
     while at < length {
-        let word = |offset: usize| {
-            u32::from_ne_bytes(buffer[at + offset..at + offset + 4].try_into().unwrap())
-        };
-        masks.push(word(4));
-        at += 16 + word(12) as usize;
+        masks.push(word(at + 4));
+        at += 16 + word(at + 12) as usize;
     }
     (said, masks)
 }

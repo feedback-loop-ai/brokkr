@@ -28,14 +28,13 @@ A diff mutates only part of the scope, so the gate cannot tell a new miss from a
 ## Refresh
 
 ```sh
-TMPDIR=/var/tmp/<dir> MUTANTS_JOBS=6 BROKKR_REQUIRE_BOUNDARY_EVIDENCE=1 \
-  scripts/mutants.sh baseline brokkr-core
-TMPDIR=/var/tmp/<dir> MUTANTS_JOBS=6 BROKKR_REQUIRE_BOUNDARY_EVIDENCE=1 \
-  scripts/mutants.sh baseline brokkr-protocol
+MUTANTS_JOBS=6 BROKKR_REQUIRE_BOUNDARY_EVIDENCE=1 scripts/mutants.sh baseline brokkr-core
+MUTANTS_JOBS=6 BROKKR_REQUIRE_BOUNDARY_EVIDENCE=1 scripts/mutants.sh baseline brokkr-protocol
 git diff quality/mutants/
 ```
 
-- **`TMPDIR`:** cargo-mutants copies the tree into `TMPDIR` once per job. Keep it off `/tmp`, which is a tmpfs on the operator's host.
+- **`TMPDIR` is the script's to set:** cargo-mutants copies the tree into `TMPDIR` once per job, so the script hands it a fresh owner-only directory for each run and removes it when the run ends. The hands box refuses a program tree under its private `/tmp`, and `/tmp` is a tmpfs on the operator's host. A `TMPDIR` set by the caller does not reach cargo-mutants.
+- **`MUTANTS_TMP_PARENT`** places those directories (default `/var/tmp`). The script refuses a parent inside the hands box's private directories, as given or resolved.
 - **`BROKKR_REQUIRE_BOUNDARY_EVIDENCE=1`:** a skipped boundary proof then fails. Otherwise a host with no namespaces would let every `hands.rs` mutant survive unseen.
 
 ## Tools

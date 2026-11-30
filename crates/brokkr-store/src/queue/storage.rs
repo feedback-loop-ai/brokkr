@@ -4,11 +4,20 @@
 
 use rusqlite::{params, Connection, OptionalExtension};
 
+use super::lift::{
+    refuse_lift_duplicates, LIFT_ANSWER_INDEX, LIFT_CONSUMED_INDEX, LIFT_PROBE_TABLE,
+    LIFT_START_INDEX, LIFT_TABLE, MIGRATION_QUEUE_V8,
+};
 use super::{CooldownDuplicate, EntryId, Latch, QueueRefusal, Wait};
 use crate::schema::{all_present, holds, objects};
 use crate::seat_tree::sweep::{refuse_sweep_duplicates, TREE_SWEEP_INDEX, TREE_SWEEP_TABLE};
 use crate::seat_tree::{refuse_duplicates, SEAT_TREE_INDEX, SEAT_TREE_TABLE};
 use crate::StoreError;
+
+mod triggers;
+
+pub(crate) use triggers::has_foreign_queue_triggers;
+use triggers::queue_triggers_intact;
 
 /// The launch an entry stands for: the one it was last re-pinned to,
 /// else the one it was queued with. A version 1 queue holds no pins.
@@ -66,8 +75,10 @@ pub(super) fn wait_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Wait> {
 /// ruling 8, slice 5c1). Version 7 adds `provider_cooldowns`' two nullable
 /// columns, `held` and `max_seconds`, so a held wait's row carries its own
 /// kind (decision 0106 ruling 2, slice 0106b1), and the `probe_holds` table
-/// a probe in flight holds its route by (fix round 0106b1r4).
-pub(crate) const QUEUE_SCHEMA: u32 = 7;
+/// a probe in flight holds its route by (fix round 0106b1r4). Version 8 adds
+/// `provider_lifts` and `provider_lift_probes` (decision 0106 ruling 3,
+/// slice 0106c1).
+pub(crate) const QUEUE_SCHEMA: u32 = 8;
 
 /// The `meta` key a journal records [`QUEUE_SCHEMA`] under: one home for
 /// the spelling, read by this module and by a backup's missing-schema
@@ -98,6 +109,9 @@ pub(crate) const QUEUE_SCHEMA_V5: u32 = 5;
 /// fifth is, its every row an ordinary wait.
 pub(crate) const QUEUE_SCHEMA_V6: u32 = 6;
 
+/// The seventh, which held no lift or lift-probe tables.
+pub(crate) const QUEUE_SCHEMA_V7: u32 = 7;
+
 /// A queue storage version this brokkr reads, matched by version wherever
 /// what it holds differs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +123,7 @@ pub(crate) enum Stored {
     V5,
     V6,
     V7,
+    V8,
 }
 
 impl Stored {
@@ -122,13 +137,13 @@ impl Stored {
             QUEUE_SCHEMA_V4 => Some(Stored::V4),
             QUEUE_SCHEMA_V5 => Some(Stored::V5),
             QUEUE_SCHEMA_V6 => Some(Stored::V6),
-            QUEUE_SCHEMA => Some(Stored::V7),
+            QUEUE_SCHEMA_V7 => Some(Stored::V7),
+            QUEUE_SCHEMA => Some(Stored::V8),
             _ => None,
         }
     }
 
-    /// How many of [`QUEUE_TABLES`] this version holds. Version 7 adds
-    /// cool-down columns and the probe holds' table.
+    /// How many of [`QUEUE_TABLES`] this version holds.
     fn tables(self) -> usize {
         match self {
             Stored::V1 => 3,
@@ -137,7 +152,8 @@ impl Stored {
             Stored::V4 => QUEUE_TABLES_V4,
             Stored::V5 => QUEUE_TABLES_V5,
             Stored::V6 => QUEUE_TABLES_V6,
-            Stored::V7 => QUEUE_TABLES.len(),
+            Stored::V7 => QUEUE_TABLES_V7,
+            Stored::V8 => QUEUE_TABLES.len(),
         }
     }
 }
@@ -315,7 +331,7 @@ CREATE TRIGGER IF NOT EXISTS dispatch_settings_append_only_delete
 /// a `unixepoch(text)` CHECK passes on malformed text because the
 /// function returns NULL and a NULL CHECK passes. The reader converts
 /// them. An expired row is history and is never deleted.
-const MIGRATION_QUEUE_V4: &str = r#"
+pub(super) const MIGRATION_QUEUE_V4: &str = r#"
 CREATE TABLE IF NOT EXISTS provider_cooldowns (
     seq INTEGER PRIMARY KEY,
     run_id TEXT NOT NULL REFERENCES runs(run_id),
@@ -419,7 +435,7 @@ CREATE TRIGGER IF NOT EXISTS tree_sweeps_append_only_delete
 /// `max_seconds` after `recorded_at`. SQLite has no `ADD COLUMN IF NOT
 /// EXISTS`, so presence is asked rather than an error swallowed, and
 /// `max_seconds` comes first because `held`'s CHECK names it.
-const MIGRATION_QUEUE_V7: [(&str, &str); 2] = [
+pub(super) const MIGRATION_QUEUE_V7: [(&str, &str); 2] = [
     (
         "max_seconds",
         "ALTER TABLE provider_cooldowns ADD COLUMN max_seconds INTEGER
@@ -478,7 +494,7 @@ CREATE TRIGGER IF NOT EXISTS probe_holds_kept
 "#;
 
 /// Add version 7's columns that `provider_cooldowns` does not declare yet.
-fn add_cool_down_kinds(conn: &Connection) -> Result<(), StoreError> {
+pub(super) fn add_cool_down_kinds(conn: &Connection) -> Result<(), StoreError> {
     for (column, statement) in MIGRATION_QUEUE_V7 {
         if !holds(conn, COOLDOWN_TABLE, [column])? {
             conn.execute(statement, [])?;
@@ -497,59 +513,27 @@ fn cool_down_kinds_present(conn: &Connection) -> Result<bool, StoreError> {
     )
 }
 
-/// The guards the migrations install, by name, so an open can ask
-/// whether a journal still carries every one.
-const QUEUE_TRIGGERS: [&str; 30] = [
-    "queue_entries_fixed",
-    "queue_entries_run_once",
-    "queue_entries_kept",
-    "queue_waits_fixed",
-    "queue_waits_kept",
-    "queue_commands_append_only_update",
-    "queue_commands_append_only_delete",
-    "queue_latches_append_only_update",
-    "queue_latches_append_only_delete",
-    "queue_pins_append_only_update",
-    "queue_pins_append_only_delete",
-    "queue_claims_fixed",
-    "queue_claims_run_once",
-    "queue_claims_kept",
-    "queue_entries_run_while_launching",
-    "queue_refusals_append_only_update",
-    "queue_refusals_append_only_delete",
-    "dispatch_holders_append_only_update",
-    "dispatch_holders_append_only_delete",
-    "dispatch_settings_append_only_update",
-    "dispatch_settings_append_only_delete",
-    "provider_cooldowns_append_only_update",
-    "provider_cooldowns_append_only_delete",
-    "seat_trees_append_only_update",
-    "seat_trees_append_only_delete",
-    "tree_sweeps_append_only_update",
-    "tree_sweeps_append_only_delete",
-    "probe_holds_fixed",
-    "probe_holds_end_once",
-    "probe_holds_kept",
-];
-
 /// The version 4 table and the unique index on it, by name beyond the
 /// migration's DDL: the intact check asks for both, and a lost index over
 /// rows that already hold a duplicate is refused by its key.
-const COOLDOWN_TABLE: &str = "provider_cooldowns";
+pub(super) const COOLDOWN_TABLE: &str = "provider_cooldowns";
 const COOLDOWN_INDEX: &str = "provider_cooldowns_once";
 
 /// The indexes the migrations install, by name, so an open can ask whether
 /// a journal still carries every one. A table's guards go with it when it
 /// is dropped, and so does its unique index, which no trigger can stand in
 /// for: without it two rows of one site and round both commit.
-const QUEUE_INDEXES: [&str; 3] = [COOLDOWN_INDEX, SEAT_TREE_INDEX, TREE_SWEEP_INDEX];
+const QUEUE_INDEXES: [&str; 6] = [
+    COOLDOWN_INDEX,
+    SEAT_TREE_INDEX,
+    TREE_SWEEP_INDEX,
+    LIFT_START_INDEX,
+    LIFT_CONSUMED_INDEX,
+    LIFT_ANSWER_INDEX,
+];
 
-/// The queue's tables, in the order the migrations create them: version
-/// 1's three, then version 2's latches and pins, then version 3's claims,
-/// refusals, holders and settings, then version 4's provider cool-downs,
-/// then version 5's seat trees, then version 6's tree sweeps, then version
-/// 7's probe holds.
-const QUEUE_TABLES: [&str; 13] = [
+/// The queue's tables, in migration order, through version 8's lift tables.
+const QUEUE_TABLES: [&str; 15] = [
     "queue_entries",
     "queue_waits",
     "queue_commands",
@@ -563,6 +547,8 @@ const QUEUE_TABLES: [&str; 13] = [
     SEAT_TREE_TABLE,
     TREE_SWEEP_TABLE,
     PROBE_HOLD_TABLE,
+    LIFT_TABLE,
+    LIFT_PROBE_TABLE,
 ];
 
 /// Version 7's probe holds, by name: the in-force read joins it.
@@ -574,17 +560,11 @@ pub(super) const PROBE_HOLD_TABLE: &str = "probe_holds";
 /// may hold [`QUEUE_TABLES_UNHELD`] of them.
 const QUEUE_TABLES_V3: usize = 9;
 
-/// How many of [`QUEUE_TABLES`] version 4 held: all but the version 5 and
-/// version 6 tables.
+/// Table counts held by versions 4 through 7 of [`QUEUE_TABLES`].
 const QUEUE_TABLES_V4: usize = 10;
-
-/// How many of [`QUEUE_TABLES`] version 5 held: all but the version 6 and
-/// version 7 tables.
 const QUEUE_TABLES_V5: usize = 11;
-
-/// How many of [`QUEUE_TABLES`] version 6 held: all but the version 7
-/// table.
 const QUEUE_TABLES_V6: usize = 12;
+const QUEUE_TABLES_V7: usize = 13;
 
 /// How many of [`QUEUE_TABLES`] version 3 held as slice 3a's build wrote
 /// it: all but the holders and the settings (decision 0095 slice 3b).
@@ -639,13 +619,13 @@ pub(crate) fn queue_intact(conn: &Connection) -> Result<bool, StoreError> {
     // An older queue has not every guard or index, and a version 6 queue's
     // cool-downs have no kind: migrated. The presence question is
     // `schema::all_present`'s, as it is for every other repair.
-    Ok(all_present(conn, "trigger", &QUEUE_TRIGGERS)?
+    Ok(queue_triggers_intact(conn)?
         && all_present(conn, "index", &QUEUE_INDEXES)?
         && cool_down_kinds_present(conn)?)
 }
 
 /// Create the queue's tables and guards and record its version, on a
-/// connection already holding the write lock. A version 1 to 6 queue is
+/// connection already holding the write lock. A version 1 to 7 queue is
 /// moved to this version; a version this binary does not know is not.
 pub(crate) fn migrate_queue(conn: &Connection) -> Result<(), StoreError> {
     conn.execute_batch(MIGRATION_QUEUE_V1)?;
@@ -659,6 +639,8 @@ pub(crate) fn migrate_queue(conn: &Connection) -> Result<(), StoreError> {
     conn.execute_batch(MIGRATION_QUEUE_V6)?;
     add_cool_down_kinds(conn)?;
     conn.execute_batch(MIGRATION_QUEUE_V7_HOLDS)?;
+    refuse_lift_duplicates(conn)?;
+    conn.execute_batch(MIGRATION_QUEUE_V8)?;
     record_queue_version(conn)
 }
 
@@ -666,31 +648,27 @@ pub(crate) fn migrate_queue(conn: &Connection) -> Result<(), StoreError> {
 /// version it replaces.
 const RECORD_QUEUE_VERSION: &str = "INSERT INTO meta (key, value) VALUES (?1, ?2)
      ON CONFLICT (key) DO UPDATE SET value = excluded.value
-     WHERE value IN (?3, ?4, ?5, ?6, ?7, ?8)";
+     WHERE value IN (?3, ?4, ?5, ?6, ?7, ?8, ?9)";
 
-/// Record [`QUEUE_SCHEMA`] over a version 1 to 6 queue, and leave any
-/// version this binary does not know as it was found.
+/// Record [`QUEUE_SCHEMA`] over a version 1 to 7 queue, leaving any unknown
+/// version as found.
 fn record_queue_version(conn: &Connection) -> Result<(), StoreError> {
-    let versions = [
-        QUEUE_SCHEMA_V1.to_string(),
-        QUEUE_SCHEMA_V2.to_string(),
-        QUEUE_SCHEMA_V3.to_string(),
-        QUEUE_SCHEMA_V4.to_string(),
-        QUEUE_SCHEMA_V5.to_string(),
-        QUEUE_SCHEMA_V6.to_string(),
-    ];
+    let prior = [1, 2, 3, 4, 5, 6, 7].map(|n| n.to_string());
     let current = QUEUE_SCHEMA.to_string();
-    let values: [&dyn rusqlite::ToSql; 8] = [
-        &QUEUE_SCHEMA_KEY,
-        &current,
-        &versions[0],
-        &versions[1],
-        &versions[2],
-        &versions[3],
-        &versions[4],
-        &versions[5],
-    ];
-    conn.execute(RECORD_QUEUE_VERSION, values)?;
+    conn.execute(
+        RECORD_QUEUE_VERSION,
+        params![
+            QUEUE_SCHEMA_KEY,
+            current,
+            prior[0],
+            prior[1],
+            prior[2],
+            prior[3],
+            prior[4],
+            prior[5],
+            prior[6]
+        ],
+    )?;
     Ok(())
 }
 
@@ -759,11 +737,17 @@ pub(crate) fn queue_stored(conn: &Connection) -> Result<Option<Stored>, StoreErr
 /// 2 or 3 queue is from before the table, and no queue at all holds none;
 /// a version this binary does not know refuses, because only its own
 /// binary can say what it holds.
-pub(super) fn cool_downs_held(conn: &Connection) -> Result<bool, StoreError> {
+pub(super) fn cool_downs_stored(conn: &Connection) -> Result<Option<Stored>, StoreError> {
     match queue_stored(conn)? {
-        Some(Stored::V4 | Stored::V5 | Stored::V6 | Stored::V7) => Ok(true),
-        Some(Stored::V1 | Stored::V2 | Stored::V3) | None => Ok(false),
+        Some(stored @ (Stored::V4 | Stored::V5 | Stored::V6 | Stored::V7 | Stored::V8)) => {
+            Ok(Some(stored))
+        }
+        Some(Stored::V1 | Stored::V2 | Stored::V3) | None => Ok(None),
     }
+}
+
+pub(super) fn cool_downs_held(conn: &Connection) -> Result<bool, StoreError> {
+    Ok(cool_downs_stored(conn)?.is_some())
 }
 
 /// Does the queue hold the cool-down table a rows-bearing append writes?

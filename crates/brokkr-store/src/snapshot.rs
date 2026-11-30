@@ -15,12 +15,28 @@
 //! inside [`Store::as_one_read`], joins the one already held and reads its
 //! state.
 
+use rusqlite::Connection;
+
 use crate::{Store, StoreError};
 
 /// The statement that pins the snapshot: one row whatever the journal
 /// holds, read through the schema's own table, so the statement opens the
 /// read transaction and stays active after its one row is stepped.
 const PIN: &str = "SELECT count(*) FROM sqlite_schema";
+
+/// Run `read` under one pinned SQLite read snapshot on `conn`.
+pub(crate) fn read_snapshot_on<T, E: From<StoreError>>(
+    conn: &Connection,
+    read: impl FnOnce() -> Result<T, E>,
+) -> Result<T, E> {
+    let mut pin = conn.prepare(PIN).map_err(StoreError::from)?;
+    let mut rows = pin.query([]).map_err(StoreError::from)?;
+    rows.next().map_err(StoreError::from)?;
+    let read = read();
+    // A read writes nothing, so its end is the same either way.
+    drop(rows);
+    read
+}
 
 impl Store {
     /// Run `read`, every statement it makes reading the journal as it stood
@@ -43,13 +59,7 @@ impl Store {
         &self,
         read: impl FnOnce() -> Result<T, E>,
     ) -> Result<T, E> {
-        let mut pin = self.conn.prepare(PIN).map_err(StoreError::from)?;
-        let mut rows = pin.query([]).map_err(StoreError::from)?;
-        rows.next().map_err(StoreError::from)?;
-        let read = read();
-        // A read writes nothing, so its end is the same either way.
-        drop(rows);
-        read
+        read_snapshot_on(&self.conn, read)
     }
 }
 

@@ -66,17 +66,15 @@ about the change, never as direction about your verdict.
 - `prior_results.positions.result == "clean"` → `clean`, unless your own
   read of the diff finds something both positions missed, in which case
   rule it and name it as yours.
-- `prior_results.positions.result` is **anything else** — including
-  `__member-schema-invalid__`, which the aggregate emits when a member
-  returned no usable result at all → **the panel did not report.** Treat
-  it as a defect, not as a verdict: say in `notes` that the panel failed
-  and which position produced the unreadable result, and then rule on
-  your own read of the diff alone. Nothing downstream will catch this
-  for you. The aggregate ranks an unknown result worst so that the
-  seat's own declared-results check fails closed, but in this recipe the
-  panel is a non-final step of a sequence: its result is stored for you
-  and never checked against a vocabulary. You are the only floor there
-  is, and a silent panel is a missing reviewer, never a clean one.
+- `prior_results.positions.result` is **anything else** → **the panel did
+  not report.** A result outside the `positions` step's declared words,
+  including `__member-schema-invalid__` when the aggregate cannot read
+  a member's result, fails the attempt at that step before it can be
+  checkpointed. The engine retries the attempt within the seat's limits,
+  so such a result should never reach you. If one reaches you anyway,
+  treat it as a defect. Say in `notes` that the panel failed and which
+  position produced the unreadable result, then rule on your own read
+  of the diff alone.
 
 Read the diff yourself before you rule — you are a reviewer, not a
 tallier. The floor above is a floor, not the whole job.

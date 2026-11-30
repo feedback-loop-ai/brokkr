@@ -335,6 +335,7 @@ impl AgentSpec {
 // The declarations written under `adapters/`, each model one's MCP facts
 // copied from its shipped adapter.
 mod adapters;
+pub(crate) use adapters::scaffold_models;
 // The scaffold's seats and verify's binds, written as `bundle.json`.
 mod bundle;
 // Which agent CLI the seats are hired from, and the notes that say why.

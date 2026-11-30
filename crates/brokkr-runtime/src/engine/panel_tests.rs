@@ -1,6 +1,11 @@
 //! The unanimous panel invocation shared by terminal and storage tests.
-use super::tests::run_panel;
+use super::tests::{driver_command, engine, member, panel_input, run_panel, single_body};
 use super::*;
+
+/// The bound of a member that must join: room for a loaded, instrumented
+/// host, where 2 s once expired before a success joined (#1400). A member
+/// that joins returns at once, so a quiet host pays nothing for it.
+const JOINS: u64 = 30;
 
 pub(super) fn unanimous(
     engine: &mut Engine,
@@ -18,6 +23,79 @@ pub(super) fn unanimous(
         seconds,
         &Selection::new(),
     )
+}
+
+#[test]
+fn panel_execution_covers_spawn_failure_indeterminate_and_success_joins() {
+    crate::engine::tests::own_engine!();
+    let (_dir, mut failed) = engine(single_body(vec!["driver".into()]));
+    unanimous(
+        &mut failed,
+        PanelAt::new("failed-effect", "failed-attempt", "work", false),
+        &[member("missing", vec!["missing-driver".into()])],
+        &panel_input(&["missing"]),
+        JOINS,
+    )
+    .unwrap();
+    journal_holds(&failed, |event| {
+        event.event_type == EventType::EffectFailed
+            && event.payload["error"]
+                .as_str()
+                .unwrap()
+                .contains("did not spawn")
+    });
+
+    let indeterminate_command = driver_command(
+        "lost-effect",
+        "lost-attempt",
+        AttemptOutcome::Indeterminate {
+            reason: "lost".into(),
+        },
+    );
+    let (_dir, mut lost) = engine(single_body(vec!["driver".into()]));
+    // The lost member keeps a short bound: it must be able to expire.
+    unanimous(
+        &mut lost,
+        PanelAt::new("lost-effect", "lost-attempt", "work", false),
+        &[member("lost", indeterminate_command)],
+        &panel_input(&["lost"]),
+        2,
+    )
+    .unwrap();
+    journal_holds(&lost, |event| {
+        event.event_type == EventType::EffectIndeterminate
+    });
+
+    let success_command = driver_command(
+        "ok-effect",
+        "ok-attempt",
+        AttemptOutcome::Succeeded {
+            result: json!({"result":"pass"}),
+        },
+    );
+    let (_dir, mut succeeded) = engine(single_body(vec!["driver".into()]));
+    unanimous(
+        &mut succeeded,
+        PanelAt::new("ok-effect", "ok-attempt", "work", false),
+        &[member("ok", success_command)],
+        &panel_input(&["ok"]),
+        JOINS,
+    )
+    .unwrap();
+    journal_holds(&succeeded, |event| {
+        event.event_type == EventType::EffectSucceeded
+    });
+}
+
+/// Assert that `engine`'s run journaled an event `holds` accepts, and name
+/// the event types it held, in order, when it did not.
+fn journal_holds(engine: &Engine, holds: impl Fn(&EventEnvelope) -> bool) {
+    let events = engine.store.load(&engine.run_id).unwrap();
+    let types = events
+        .iter()
+        .map(|event| event.event_type.as_str())
+        .collect::<Vec<_>>();
+    assert!(events.iter().any(holds), "the journal held {types:?}");
 }
 
 /// Decision 0103 ruling 1(a): a panel drives each member as its own

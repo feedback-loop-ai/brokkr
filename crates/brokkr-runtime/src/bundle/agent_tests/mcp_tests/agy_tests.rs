@@ -527,6 +527,38 @@ fn the_agy_examples_boxed_store_read_is_measured_and_a_secret_passes_the_store_r
     }
 }
 
+/// Split one trimmed table row, allowing either of its outer pipes to be omitted.
+fn agy_table_cells(line: &str) -> impl Iterator<Item = &str> {
+    let line = line.strip_prefix('|').unwrap_or(line);
+    let line = line.strip_suffix('|').unwrap_or(line);
+    line.split('|').map(str::trim)
+}
+
+/// Read the guide's model table up to its first blank line.
+fn agy_model_table(guide: &str) -> Vec<Vec<&str>> {
+    let header = ["Alias", "Agy model", "Efforts"];
+    let mut rows = guide.lines().map(str::trim);
+    rows.by_ref()
+        .find(|line| agy_table_cells(line).eq(header))
+        .expect("agy model table header");
+    let block_start = regex::Regex::new(concat!(
+        r"^(?:#{1,6}(?:[ \t]|$)|`{3,}[^`]*$|~{3,}|>|",
+        r"(?:[-+*]|[0-9]{1,9}[.)])(?:[ \t]|$)|",
+        r"(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})$)",
+    ))
+    .unwrap();
+    rows.skip(1)
+        .take_while(|line| !line.is_empty())
+        .map(|line| {
+            assert!(
+                !block_start.is_match(line),
+                "block in agy model table: {line}"
+            );
+            agy_table_cells(line).collect()
+        })
+        .collect()
+}
+
 /// The provider-adapters guide's agy model table matches every alias in
 /// `docs/examples/adapters/agy.json` and records the measured efforts for each
 /// (#1382).
@@ -537,6 +569,7 @@ fn the_guide_table_names_every_agy_model_and_its_measured_efforts() {
     let guide =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/guides/provider-adapters.md");
     let guide = std::fs::read_to_string(guide).unwrap();
+    let table = agy_model_table(&guide);
     let expected = [
         ("agy-neon", "`low`, `medium`, `high`, `xhigh`"),
         ("agy-carbon", "`low`, `medium`, `high`"),
@@ -551,32 +584,21 @@ fn the_guide_table_names_every_agy_model_and_its_measured_efforts() {
             .models
             .get(alias)
             .unwrap_or_else(|| panic!("missing adapter alias {alias}"));
-        let start = format!("| `{alias}` |");
-        let mut rows = guide.lines().filter(|line| line.starts_with(&start));
-        let row: Vec<&str> = rows
-            .next()
-            .unwrap_or_else(|| panic!("no row {start}"))
-            .split(" | ")
-            .collect();
-        assert_eq!(rows.next(), None, "duplicate row {start}");
+        let alias_cell = format!("`{alias}`");
+        let slug_cell = format!("`{slug}`");
+        let mut rows = table
+            .iter()
+            .filter(|row| row.first() == Some(&alias_cell.as_str()));
+        let row = rows.next().unwrap_or_else(|| panic!("no row for {alias}"));
+        assert_eq!(rows.next(), None, "duplicate row for {alias}");
         assert_eq!(
-            row,
-            [
-                format!("| `{alias}`"),
-                format!("`{slug}`"),
-                format!("{efforts} |"),
-            ],
+            row.as_slice(),
+            [alias_cell.as_str(), slug_cell.as_str(), efforts],
             "{alias}"
         );
     }
-    let table_rows = guide
-        .lines()
-        .skip_while(|line| *line != "| Alias | Agy model | Efforts |")
-        .skip(2)
-        .take_while(|line| line.starts_with('|'))
-        .count();
     assert_eq!(
-        table_rows,
+        table.len(),
         expected.len(),
         "unexpected row count in agy model table"
     );

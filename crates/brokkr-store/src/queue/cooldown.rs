@@ -13,14 +13,18 @@
 use std::collections::BTreeMap;
 
 use brokkr_core::envelope::{EventEnvelope, EventType};
-use brokkr_core::{provider_waits, Held};
+use brokkr_core::{provider_waits, Held, ProviderWait};
 use rusqlite::{params, Connection, OptionalExtension};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
-use super::storage::{cool_downs_held, cool_downs_writable};
+mod write;
+
+use super::judged::{self, read_text, read_time, Backend, BoundBackend};
+use super::storage::{cool_downs_held, cool_downs_stored, cool_downs_writable, Stored};
 use super::QueueRefusal;
 use crate::{patiently, Store, StoreError};
+pub(crate) use write::insert_idempotent;
 
 mod hold;
 mod joined;
@@ -51,6 +55,21 @@ pub struct Cooling {
     /// parsed from the event's own `waits` entry when it derived this row,
     /// carried here so the payload is read once (fix round 0106b1r3).
     pub held: Option<Held>,
+}
+
+impl From<&ProviderWait> for Cooling {
+    fn from(wait: &ProviderWait) -> Self {
+        Self {
+            site: wait.site.clone().unwrap_or_default(),
+            provider: wait.provider.clone(),
+            route: wait.route.clone(),
+            until_at: wait.until,
+            reason: wait.words.clone(),
+            retry_after_seconds: wait.retry_after_seconds,
+            rounds: wait.rounds,
+            held: wait.held,
+        }
+    }
 }
 
 /// One `provider_cooldowns` row as a reader holds it: the cool-down the
@@ -255,6 +274,23 @@ fn insert_row(
     Ok(())
 }
 
+/// Every cool-down row in force at `now` on `store`, checking the queue version
+/// in one read snapshot under coordination duties. Taking `store` directly
+/// binds the read to `store`'s own connection.
+pub(crate) fn active_in_force(
+    store: &crate::ports::SqliteCoordinationStore,
+    now: OffsetDateTime,
+) -> Result<Vec<Cooldown>, StoreError> {
+    let target = BoundBackend::coordination(store);
+    crate::snapshot::read_snapshot_on(target.conn(), || {
+        if let Some(stored) = cool_downs_stored(target.conn())? {
+            in_force_bound(target, now.unix_timestamp(), stored)
+        } else {
+            Ok(Vec::new())
+        }
+    })
+}
+
 /// The last whole second an RFC 3339 instant can name:
 /// `9999-12-31T23:59:59Z`. A stored end is bounded here, not by whatever
 /// range `time` happens to be built with: `large-dates` moves that range
@@ -267,7 +303,7 @@ const LAST_SECOND: i64 = 253_402_300_799;
 /// a second, never shortened. An end in the last second's fraction rounds
 /// to that second, the latest this binary can spell, rather than past it
 /// into a value no reader can name.
-fn until_second(at: OffsetDateTime) -> i64 {
+pub(crate) fn until_second(at: OffsetDateTime) -> i64 {
     let seconds = at.unix_timestamp();
     let rounded = if at.nanosecond() == 0 {
         seconds
@@ -280,7 +316,8 @@ fn until_second(at: OffsetDateTime) -> i64 {
 /// The columns every cool-down reader selects, in the order [`Raw`] reads
 /// them: one home for the projection, so the in-force read and the
 /// readout's newest read cannot drift apart.
-const ROWS: &str = "seq, site, provider, route, until_at, reason, retry_after_seconds, rounds,
+pub(super) const ROWS: &str =
+    "seq, site, provider, route, until_at, reason, retry_after_seconds, rounds,
                 recorded_at";
 
 /// Every row in force at `now`, in the order it was written, then every
@@ -297,21 +334,34 @@ const ROWS: &str = "seq, site, provider, route, until_at, reason, retry_after_se
 /// refusal that commits its renewed row and ends its hold between them
 /// leaves neither visible, and the route reads open though it was held in
 /// every committed state.
-pub(super) fn in_force(conn: &Connection, now: i64) -> Result<Vec<Cooldown>, StoreError> {
-    let sql = format!("SELECT {ROWS} FROM provider_cooldowns WHERE until_at > ?1 ORDER BY seq");
-    let mut rows = read_rows(conn, &sql, now)?;
-    rows.extend(hold::standing(conn)?);
-    Ok(rows)
+/// Candidate cool-down query for [`in_force`]: fetches every row whose
+/// `until_at` is not an SQLite integer alongside unexpired integer rows, so a
+/// malformed instant (such as REAL `99.5` at `now = 100`) is decoded and
+/// refused by name rather than filtered out in SQL.
+pub(super) fn in_force(
+    conn: &Connection,
+    now: i64,
+    stored: Stored,
+    backend: Backend,
+) -> Result<Vec<Cooldown>, StoreError> {
+    in_force_bound(BoundBackend::journal(conn, backend), now, stored)
 }
 
-/// The rows `sql` selects at `now`, each read and typed once: the one
-/// home of the prepare, the query and the refusal-by-row the in-force
-/// readers share.
-fn read_rows(conn: &Connection, sql: &str, now: i64) -> Result<Vec<Cooldown>, StoreError> {
-    let mut statement = conn.prepare(sql)?;
-    let raw = statement.query_map([now], Raw::read)?;
-    let rows = raw.collect::<Result<Vec<_>, _>>()?;
-    rows.into_iter().map(Raw::typed).collect()
+fn in_force_bound(
+    target: BoundBackend<'_>,
+    now: i64,
+    stored: Stored,
+) -> Result<Vec<Cooldown>, StoreError> {
+    judged::judge_schema_bound(target, stored)?;
+    let candidates = judged::read_cooldown_candidates(target, now, stored)?;
+    let holds = if judged::holds_v7(stored) {
+        hold::standing(target.conn())?
+    } else {
+        Vec::new()
+    };
+    let mut rows = judged::clear_candidates(target, candidates, stored)?;
+    rows.extend(holds);
+    Ok(rows)
 }
 
 /// A row's columns as SQLite hands them over, before its instants are
@@ -320,13 +370,13 @@ fn read_rows(conn: &Connection, sql: &str, now: i64) -> Result<Vec<Cooldown>, St
 struct Raw {
     seq: i64,
     site: String,
-    provider: String,
-    route: String,
-    until: i64,
+    provider: Option<String>,
+    route: Option<String>,
+    until: Option<OffsetDateTime>,
     reason: String,
     retry_after: Option<i64>,
     rounds: i64,
-    recorded: i64,
+    recorded: Option<OffsetDateTime>,
 }
 
 impl Raw {
@@ -334,26 +384,33 @@ impl Raw {
         Ok(Raw {
             seq: row.get(0)?,
             site: row.get(1)?,
-            provider: row.get(2)?,
-            route: row.get(3)?,
-            until: row.get(4)?,
+            provider: read_text(row, 2),
+            route: read_text(row, 3),
+            until: read_time(row, 4),
             reason: row.get(5)?,
             retry_after: row.get(6)?,
             rounds: row.get(7)?,
-            recorded: row.get(8)?,
+            recorded: read_time(row, 8),
         })
     }
 
     fn typed(self) -> Result<Cooldown, StoreError> {
+        let seq = self.seq;
         Ok(Cooldown {
             site: self.site,
-            provider: self.provider,
-            route: self.route,
-            until_at: time_of(self.until, self.seq)?,
+            provider: self
+                .provider
+                .filter(|t| !t.is_empty())
+                .ok_or(QueueRefusal::CooldownRow { seq })?,
+            route: self
+                .route
+                .filter(|t| !t.is_empty())
+                .ok_or(QueueRefusal::CooldownRow { seq })?,
+            until_at: self.until.ok_or(QueueRefusal::CooldownTime { seq })?,
             reason: self.reason,
             retry_after_seconds: self.retry_after.map(|retry| retry as u64),
             rounds: self.rounds as u64,
-            recorded_at: time_of(self.recorded, self.seq)?,
+            recorded_at: self.recorded.ok_or(QueueRefusal::CooldownTime { seq })?,
             probe: false,
         })
     }
@@ -371,8 +428,10 @@ fn aggregate(
     provider: &str,
     route: &str,
     now: i64,
+    stored: Stored,
+    backend: Backend,
 ) -> Result<Option<CooldownAggregate>, StoreError> {
-    let held = in_force(conn, now)?
+    let held = in_force(conn, now, stored, backend)?
         .iter()
         .filter(|row| row.provider == provider && row.route == route)
         .fold(None, |held, row| Some(CooldownAggregate::joined(held, row)));
@@ -381,7 +440,7 @@ fn aggregate(
 
 /// A stored instant this reader can name, or the row's refusal: a whole
 /// number of seconds outside `time`'s range is never guessed at.
-fn time_of(seconds: i64, seq: i64) -> Result<OffsetDateTime, StoreError> {
+pub(crate) fn time_of(seconds: i64, seq: i64) -> Result<OffsetDateTime, StoreError> {
     OffsetDateTime::from_unix_timestamp(seconds)
         .map_err(|_| QueueRefusal::CooldownTime { seq }.into())
 }
@@ -417,9 +476,6 @@ fn held_rounds(
     event_seq: u64,
     site: &str,
 ) -> Result<BTreeMap<u64, Held>, StoreError> {
-    if !cool_downs_writable(conn)? {
-        return Ok(BTreeMap::new());
-    }
     const HELD_ROUNDS: &str = "SELECT rounds, max_seconds FROM provider_cooldowns
          WHERE run_id = ?1 AND event_seq = ?2 AND site = ?3 AND held = 1";
     let mut statement = conn.prepare(HELD_ROUNDS)?;
@@ -479,8 +535,15 @@ impl Store {
     ) -> Result<Option<CooldownAggregate>, StoreError> {
         patiently("cooldown", self.patience, &self.path, || {
             self.read_snapshot(|| {
-                if cool_downs_held(&self.conn)? {
-                    aggregate(&self.conn, provider, route, now.unix_timestamp())
+                if let Some(stored) = cool_downs_stored(&self.conn)? {
+                    aggregate(
+                        &self.conn,
+                        provider,
+                        route,
+                        now.unix_timestamp(),
+                        stored,
+                        Backend::JOURNAL,
+                    )
                 } else {
                     Ok(None)
                 }
@@ -496,8 +559,8 @@ impl Store {
     pub fn cooldowns_in_force(&self, now: OffsetDateTime) -> Result<Vec<Cooldown>, StoreError> {
         patiently("cooldowns_in_force", self.patience, &self.path, || {
             self.read_snapshot(|| {
-                if cool_downs_held(&self.conn)? {
-                    in_force(&self.conn, now.unix_timestamp())
+                if let Some(stored) = cool_downs_stored(&self.conn)? {
+                    in_force(&self.conn, now.unix_timestamp(), stored, Backend::JOURNAL)
                 } else {
                     Ok(Vec::new())
                 }
@@ -583,7 +646,7 @@ impl Store {
         site: &str,
     ) -> Result<BTreeMap<u64, Held>, StoreError> {
         patiently("cooldown_held_rounds", self.patience, &self.path, || {
-            if cool_downs_held(&self.conn)? {
+            if cool_downs_stored(&self.conn)?.is_some_and(judged::holds_v7) {
                 held_rounds(&self.conn, run_id, event_seq, site)
             } else {
                 Ok(BTreeMap::new())

@@ -14,6 +14,8 @@ mod engine;
 mod fake_office;
 #[path = "support/isolated.rs"]
 mod isolated;
+#[path = "support/json5.rs"]
+mod json5;
 #[path = "support/numbered.rs"]
 mod numbered;
 #[path = "support/pidns.rs"]
@@ -113,6 +115,7 @@ mod transcript_command;
 mod transcript_privacy;
 mod view_derivations;
 mod witness_journal;
+mod workflow_digests;
 mod workflow_pins;
 mod writer_lease;
 
