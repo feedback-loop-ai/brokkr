@@ -256,50 +256,35 @@ fn doctor_reports_missing_when_secrets_store_cannot_be_resolved() {
     std::fs::create_dir_all(root.join(".brokkr/state")).unwrap();
     let adapters = write_adapters(&root);
 
+    let assert_missing = |res: &Result<SecretsStore, SecretsStoreError>| {
+        let err = res.as_ref().unwrap_err();
+        let mut out = Report {
+            healthy: true,
+            lines: Vec::new(),
+        };
+        report(&mut out, &adapters, res, Seats::NoBundleGiven, |_| false);
+        assert!(
+            !out.healthy,
+            "unresolvable secrets store must mark doctor unhealthy"
+        );
+        assert_eq!(out.render(), format!("MISSING  secrets store: {err}"));
+    };
+
     // 1. Host unplaced, no workspace store.
     let unplaced = DoctorDefaults::of_in(root.clone(), None, Err(HostError::Unplaced));
-    let unplaced_err = unplaced.secrets.as_ref().unwrap_err();
-    assert!(matches!(unplaced_err, SecretsStoreError::HostUnplaced(_)));
-    let mut out = Report {
-        healthy: true,
-        lines: Vec::new(),
-    };
-    report(
-        &mut out,
-        &adapters,
-        &unplaced.secrets,
-        Seats::NoBundleGiven,
-        |_| false,
-    );
-    assert!(
-        !out.healthy,
-        "unresolvable secrets store must mark doctor unhealthy"
-    );
-    assert_eq!(
-        out.render(),
-        format!("MISSING  secrets store: {unplaced_err}")
-    );
+    assert!(matches!(
+        unplaced.secrets,
+        Err(SecretsStoreError::HostUnplaced(_))
+    ));
+    assert_missing(&unplaced.secrets);
 
     // 2. Dangling workspace store symlink.
     let dangling = root.join(".brokkr/state/secrets.env");
     std::os::unix::fs::symlink(root.join("gone.env"), &dangling).unwrap();
     let broken = DoctorDefaults::of_in(root.clone(), None, Ok(root.join("xdg/brokkr/secrets.env")));
-    let broken_err = broken.secrets.as_ref().unwrap_err();
-    assert!(matches!(broken_err, SecretsStoreError::DanglingLink { .. }));
-    let mut out = Report {
-        healthy: true,
-        lines: Vec::new(),
-    };
-    report(
-        &mut out,
-        &adapters,
-        &broken.secrets,
-        Seats::NoBundleGiven,
-        |_| false,
-    );
-    assert!(!out.healthy);
-    assert_eq!(
-        out.render(),
-        format!("MISSING  secrets store: {broken_err}")
-    );
+    assert!(matches!(
+        broken.secrets,
+        Err(SecretsStoreError::DanglingLink { .. })
+    ));
+    assert_missing(&broken.secrets);
 }

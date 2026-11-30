@@ -1138,20 +1138,16 @@ fn store_in_run_local_handles_empty_paths_as_false() {
     use super::{store_in_run_local, SecretsStore, SecretsStoreSource};
 
     let rl = Path::new("/tmp/repo/.brokkr/state");
-    assert!(!store_in_run_local(
-        &SecretsStore {
-            path: PathBuf::new(),
+    for (path, run_local) in [
+        (PathBuf::new(), rl),
+        (rl.join("secrets.env"), Path::new("")),
+    ] {
+        let store = SecretsStore {
+            path,
             source: SecretsStoreSource::Flag,
-        },
-        rl,
-    ));
-    assert!(!store_in_run_local(
-        &SecretsStore {
-            path: rl.join("secrets.env"),
-            source: SecretsStoreSource::Flag,
-        },
-        Path::new(""),
-    ));
+        };
+        assert!(!store_in_run_local(&store, run_local));
+    }
 }
 
 /// #1461r4 C1: `kept_store_place` covers empty path (`absolute` refusal),
@@ -1166,35 +1162,38 @@ fn kept_store_place_handles_empty_root_eacces_and_missing_grandparent() {
 
     let dir = tempfile::tempdir().unwrap();
     let rl = dir.path().join(".brokkr/state");
+    let assert_unresolvable = |err: SecretsStoreError, expected_path: &Path, expected_kind| {
+        assert!(
+            matches!(
+                &err,
+                SecretsStoreError::Unresolvable { path, kind, .. }
+                    if path == expected_path && *kind == expected_kind
+            ),
+            "expected Unresolvable({expected_kind:?}, {}): {err:?}",
+            expected_path.display()
+        );
+    };
 
     // 1. Empty store path -> absolute() refuses with InvalidInput.
-    let empty_err = kept_store_place(
-        &SecretsStore {
-            path: PathBuf::new(),
-            source: SecretsStoreSource::Flag,
-        },
-        &rl,
-    )
-    .unwrap_err();
-    assert!(
-        matches!(
-            &empty_err,
-            SecretsStoreError::Unresolvable { path, kind: ErrorKind::InvalidInput, .. }
-                if path.as_os_str().is_empty()
-        ),
-        "unexpected error for empty path: {empty_err:?}"
+    let empty_store = SecretsStore {
+        path: PathBuf::new(),
+        source: SecretsStoreSource::Flag,
+    };
+    assert_unresolvable(
+        kept_store_place(&empty_store, &rl).unwrap_err(),
+        Path::new(""),
+        ErrorKind::InvalidInput,
     );
 
     // 2. Root "/" has neither parent nor file_name -> falls through to store_place("/").
-    let root = kept_store_place(
-        &SecretsStore {
-            path: PathBuf::from("/"),
-            source: SecretsStoreSource::Default,
-        },
-        &rl,
-    )
-    .unwrap();
-    assert_eq!(root, PathBuf::from("/"));
+    let root_store = SecretsStore {
+        path: PathBuf::from("/"),
+        source: SecretsStoreSource::Default,
+    };
+    assert_eq!(
+        kept_store_place(&root_store, &rl).unwrap(),
+        PathBuf::from("/")
+    );
 
     // 3. Run-local parent under a mode-000 directory -> symlink_metadata(parent)
     // returns PermissionDenied (!= NotFound), falling through to store_place(&abs).
@@ -1203,42 +1202,27 @@ fn kept_store_place_handles_empty_root_eacces_and_missing_grandparent() {
     std::fs::create_dir_all(&shut_state).unwrap();
     std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
     assert_mode_000_refuses_process(&shut, &shut_state);
-    let shut_store = shut_state.join("secrets.env");
-    let eacces_res = kept_store_place(
-        &SecretsStore {
-            path: shut_store.clone(),
-            source: SecretsStoreSource::Default,
-        },
-        &shut_state,
-    );
+    let shut_store = SecretsStore {
+        path: shut_state.join("secrets.env"),
+        source: SecretsStoreSource::Default,
+    };
+    let eacces_res = kept_store_place(&shut_store, &shut_state);
     std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o700)).unwrap();
-    let eacces_err = eacces_res.unwrap_err();
-    assert!(
-        matches!(
-            &eacces_err,
-            SecretsStoreError::Unresolvable { path, kind: ErrorKind::PermissionDenied, .. }
-                if *path == shut_store
-        ),
-        "unexpected error for mode-000 run-local parent: {eacces_err:?}"
+    assert_unresolvable(
+        eacces_res.unwrap_err(),
+        &shut_store.path,
+        ErrorKind::PermissionDenied,
     );
 
     // 4. Run-local parent missing AND its grandparent missing -> store_place(parent) refuses.
     let missing_parent = dir.path().join("no-such-grandparent/state");
-    let missing_store = missing_parent.join("secrets.env");
-    let missing_err = kept_store_place(
-        &SecretsStore {
-            path: missing_store.clone(),
-            source: SecretsStoreSource::Default,
-        },
-        &missing_parent,
-    )
-    .unwrap_err();
-    assert!(
-        matches!(
-            &missing_err,
-            SecretsStoreError::Unresolvable { path, kind: ErrorKind::NotFound, .. }
-                if *path == missing_store
-        ),
-        "unexpected error for missing grandparent: {missing_err:?}"
+    let missing_store = SecretsStore {
+        path: missing_parent.join("secrets.env"),
+        source: SecretsStoreSource::Default,
+    };
+    assert_unresolvable(
+        kept_store_place(&missing_store, &missing_parent).unwrap_err(),
+        &missing_store.path,
+        ErrorKind::NotFound,
     );
 }
