@@ -83,6 +83,7 @@ Changes merged since v0.16.1 that the next release's notes carry.
   in the same change with `bash scripts/refresh-workflow-digests.sh` and
   describe the change in their pull request
   ([CONTRIBUTING.md](../../CONTRIBUTING.md#7-workflow-closed-form)).
+- **A built-in driver that declares no `resume` (exec, Qoder) refuses an offered one** (#1190).
 - **`brokkr doctor` names the model id behind each alias** (#1204).
   Provider and agent lines print each alias with its id, and an `info`
   line names an adapter id that differs from the one this release's

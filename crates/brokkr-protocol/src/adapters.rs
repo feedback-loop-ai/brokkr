@@ -5932,8 +5932,8 @@ fn transcript_locator(session_meta: &Map<String, Value>) -> Option<String> {
 
 /// `session` is the prior session the engine handed back for this seat
 /// (decision 0030), or `None` for the cold start every attempt was
-/// before it. Only the codex arm knows what to do with one; the rest
-/// ignore it exactly as they ignored the message that carried it.
+/// before it. Claude, Lanetally, Codex, Dsh and Agy pass it to their launch;
+/// Exec and Qoder declare no `resume`, and `start::reoffered` refuses theirs.
 /// Whether the start sent a result: one that did not ends the driver.
 fn run_seat(
     kind: AdapterKind,
@@ -6515,7 +6515,7 @@ fn serve_with(
             Some("resume") => {
                 let handle = message.get("session_ref").and_then(Value::as_str);
                 let correlation = (field("effect_id"), field("attempt_id"));
-                offer = start::reoffered(&offer, negotiated, correlation, handle);
+                offer = start::reoffered(kind, &offer, negotiated, correlation, handle);
             }
             Some("start") => {
                 let (effect_id, attempt_id) = (field("effect_id"), field("attempt_id"));

@@ -198,7 +198,8 @@ What a driver has to do to participate:
   4). The message carries `effect_id` and `attempt_id`; compare them
   with the `start` that follows. An offer whose correlation does not
   match, a second offer before one `start`, a `resume` before
-  `capabilities` were negotiated, or an envelope with no handle at all
+  `capabilities` were negotiated, a `resume` to a driver that did not
+  advertise `resume`, or an envelope with no handle at all
   is a **poisoned exchange**: launch no provider, and do not repair it
   into a cold execution — a cold run there is work the engine did not
   ask for, on an attempt whose instructions were already confused. Send
@@ -208,9 +209,10 @@ What a driver has to do to participate:
   an ordinary driver defect.
 - **Advertising `resume` is receipt, not capability.** It says you know
   what a handle is, will correlate it, and will decide it — including
-  deciding to decline it and say why. All four built-in model adapters
-  advertise it; only the ones whose shape has been measured actually
-  rejoin anything.
+  deciding to decline it and say why. Five built-in adapters advertise
+  it — Claude, Lanetally, Codex, Dsh and Agy — and only the ones whose
+  shape has been measured actually rejoin anything. Exec and Qoder
+  declare no `resume`, so an offer to either is refused before any start.
 - **Rejoin that session itself.** What you resume is your provider's own
   session, by the id you captured — never a fork, a copy, or a new
   session seeded with the old transcript. A session belongs to the

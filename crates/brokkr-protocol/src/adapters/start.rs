@@ -52,9 +52,11 @@ pub(super) fn admitted(
 /// The exchange's offer once a `resume` envelope arrives with `correlation`
 /// (its effect and attempt) and `handle` (decision 0030): the first
 /// well-formed offer after negotiation waits for the next start, while a
-/// second offer, one before capabilities were negotiated, or a malformed
-/// envelope poisons the exchange, which stays poisoned.
+/// second offer, one before capabilities were negotiated, one to a `kind`
+/// whose `supports` declares no `resume`, or a malformed envelope poisons
+/// the exchange, which stays poisoned.
 pub(super) fn reoffered(
+    kind: AdapterKind,
     offer: &OfferState,
     negotiated: bool,
     correlation: (String, String),
@@ -68,6 +70,10 @@ pub(super) fn reoffered(
         OfferState::Poisoned(reason) => OfferState::Poisoned(reason),
         OfferState::None if !negotiated => {
             OfferState::Poisoned("resume before capabilities were negotiated")
+        }
+        // The engine never sends one; this is the driver's own second line (decision 0030).
+        OfferState::None if !kind.supports().iter().any(|feature| feature == "resume") => {
+            OfferState::Poisoned("resume offered to a driver that declares no resume")
         }
         OfferState::None => {
             let (effect_id, attempt_id) = correlation;
@@ -159,3 +165,6 @@ fn session(
         }
     }
 }
+
+#[cfg(test)]
+mod tests;
