@@ -91,11 +91,13 @@ pub(super) struct Namespace {
     binds: Vec<Bind>,
 }
 
-/// One host source: where its flag lies in the argv, the source, where the
-/// box shows it, and how it is mounted there.
+/// One host source: where its flag lies in the argv, the number its mount
+/// was placed under ([`Bwrap::placed`]), the source, where the box shows
+/// it, and how it is mounted there.
 #[derive(Debug)]
 struct Bind {
     at: usize,
+    placed: usize,
     host: PathBuf,
     target: String,
     layer: Layer,
@@ -200,16 +202,31 @@ impl Namespace {
 
     /// Mount `host` at `target` inside the box.
     pub(super) fn mount(&mut self, mount: Mount, host: &Path, target: &str) {
+        self.note(mount, host, target);
+        self.argv.bind(mount, host, Path::new(target));
+    }
+
+    /// Mount `/dev/null` read-only over `target`, hiding what lies there:
+    /// recorded as a mask, so a later mount of `target` or of a directory
+    /// above it is refused when the argv is finished.
+    pub(super) fn null_mask(&mut self, target: &str) {
+        self.note(Mount::RoBind, Path::new("/dev/null"), target);
+        self.argv.null_mask(Path::new(target));
+    }
+
+    /// Keep what a mount of `host` at `target` is, before its words are
+    /// written: the paths it names and the place it takes in the argv.
+    fn note(&mut self, mount: Mount, host: &Path, target: &str) {
         self.paths
             .extend([host.to_path_buf(), PathBuf::from(target)]);
         self.targets.push(PathBuf::from(target));
         self.binds.push(Bind {
             at: self.argv.words().len(),
+            placed: self.argv.placed(),
             host: host.to_path_buf(),
             target: target.to_string(),
             layer: Layer::Mounted(mount),
         });
-        self.argv.bind(mount, host, Path::new(target));
     }
 
     /// Mount `host` at its own path inside the box.
@@ -236,11 +253,12 @@ impl Namespace {
     pub(super) fn overlay(&mut self, lower: &Path, target: &str, argv: Vec<String>) {
         self.binds.push(Bind {
             at: self.argv.words().len(),
+            placed: self.argv.placed(),
             host: lower.to_path_buf(),
             target: target.to_string(),
             layer: Layer::Lower,
         });
-        self.argv.flags(argv);
+        self.argv.overlaid(Path::new(target), argv);
     }
 
     /// One entry of the box's environment, which `open` cleared.

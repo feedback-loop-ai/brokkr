@@ -1092,6 +1092,27 @@ fn a_mount_that_would_shadow_a_hide_refuses_and_the_host_is_unchanged() {
     assert_eq!(entries(&bundle), before);
 }
 
+/// The hide is a mask the builder holds (decision 0129 ruling 5): a mount
+/// of the store's folder made after it, which no observation planned, is
+/// refused when the argv is final, never built to show the store again.
+#[test]
+fn a_mount_after_the_hide_over_the_store_s_place_is_refused_when_the_argv_is_final() {
+    use super::super::bwrap::Mount;
+    use super::super::evidence::Protected;
+    use super::super::sealed::Hidden;
+    let stored = Stored::at("work/secrets.env", &[]);
+    let protected = Protected::observe(&stored.artifacts, &stored.work).unwrap();
+    let artifacts = (protected.held(), protected.ancestors());
+    let seen = (stored.work.as_path(), None);
+    let hidden = Hidden::observe(&stored.spec, &stored.reach, seen, artifacts).unwrap();
+    let mut namespace = Namespace::open(Profile::Workspace, false);
+    hidden.hide(&mut namespace);
+    let work = namespace_path(&stored.work);
+    namespace.mount(Mount::Bind, &stored.work, &work);
+    let expected = super::held::mount_order(&stored.store, &stored.work);
+    assert_eq!(namespace.enter(&stored.work, &[]), Err(expected));
+}
+
 /// A store replaced at its name once the box hid it, before its argv is
 /// final, refuses with the one cause before the command runs: the second
 /// observation is not the first.

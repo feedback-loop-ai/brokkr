@@ -37,7 +37,7 @@ macro_rules! messages {
         /// One message of either direction, whole: what a driver process,
         /// which reads the engine's half and writes its own, handles, and
         /// what the tests build. The engine's own process layer sends an
-        /// [`EngineMessage`] and admits a [`DriverMessage`], the typed
+        /// `EngineMessage` and admits a `DriverMessage`, the typed
         /// halves of this enum, generated with it from one table with the
         /// same tags and fields (decision 0129 ruling 2).
         #[derive(Debug, Clone, Serialize, Deserialize)]

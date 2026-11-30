@@ -32,7 +32,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub use served_home::{dsh_served, holds_dotenv, DshRefusal, DshServed};
 pub use transcript::{driver_kind, driver_kinds};
-pub use wire::{Body, DriverMessage, EngineMessage};
+pub use wire::Body;
+// Nothing outside this crate reads the two typed halves in slice one
+// (decision 0071 ruling 6); slice two exposes them to `brokkr-drivers`.
+pub(crate) use wire::{DriverMessage, EngineMessage};
 
 pub const PROTO: &str = "forge-driver/v1";
 

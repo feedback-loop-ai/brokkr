@@ -101,3 +101,24 @@ fn the_harness_config_names_this_binary_and_the_spec() {
     let definition = tool_definition();
     assert_eq!(definition["inputSchema"]["required"], json!(["command"]));
 }
+
+/// The name the hands held until 0.16.2 still answers, with exactly the
+/// document `native_controls::mcp_config` writes, until 0.17.0 removes it.
+#[test]
+#[expect(deprecated, reason = "the test calls the deprecated name on purpose")]
+fn the_deprecated_hands_name_forwards_to_the_one_builder() {
+    use crate::hands::{seal, GitFacts, HandsSpec};
+    use std::path::Path;
+
+    let spec = HandsSpec::parse(&serde_json::json!({"kind": "workspace"})).unwrap();
+    let (work, artifacts) = (Path::new("/work"), Path::new("/state/artifacts"));
+    let reach = seal(&spec, Path::new("/home"), work, &GitFacts::default(), None);
+    let brokkr = Path::new("/usr/local/bin/brokkr");
+    let built = super::super::mcp_config(brokkr, work, artifacts, &reach, &spec);
+    let old = crate::hands::mcp_config(brokkr, work, artifacts, &reach, &spec);
+    assert_eq!(old, built);
+    assert_eq!(
+        old["mcpServers"]["brokkr"]["command"],
+        "/usr/local/bin/brokkr"
+    );
+}

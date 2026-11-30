@@ -96,7 +96,14 @@ order is the boundary" as a comment.
    ordering rule when the argv is finished: a mask, an empty tmpfs or a
    staged file mounted over a path, is never shadowed by a later mount of
    that path or of a directory above it. A violating argv is refused as a
-   `MountOrder`, never built. The hands' `Namespace` and the dsh runner both
+   `MountOrder`, never built: the refusal is fail-closed and covers every
+   mask the builders write: a staged file, an empty tmpfs and a
+   `/dev/null` mask (`Bwrap::null_mask`, which writes the words of a
+   read-only bind of the device), and every mount a mask can sit under,
+   an overlay (`Bwrap::overlaid`) included. A mount a box's handles drop
+   (an optional source sealed absent) is no longer in the argv, so it is
+   dropped from the rule too (`Bwrap::replace` is told which), and never
+   refuses an argv it is not in. The hands' `Namespace` and the dsh runner both
    write their mounts through `Bwrap`, and the dsh runner reads the
    profile's mount flags back through `Mount::from_flag`. The argv either
    writes is byte for byte the argv it wrote before.
@@ -130,7 +137,8 @@ order is the boundary" as a comment.
 
 - Ruling 1's direction and slice one's cut edges: the unit test
   `module_layers_tests` in `brokkr-protocol` reads every source file of the
-  hands-side modules and refuses a path naming a driver-side module. Once
+  hands-side modules (`bounded` among them) and refuses a path or a `use`
+  tree, aliased or grouped, naming a driver-side module. Once
   the crates exist, the layering test in `crates/brokkr-cli/tests/layering`
   holds the crate graph; that is slice two's and three's to add.
 - Ruling 2 and 3: `wire::tests` pins each message's bytes to its `Body`
@@ -140,8 +148,11 @@ order is the boundary" as a comment.
 - Ruling 4: `process::tests::attempt_correlation` refuses a foreign
   `attempt_id` and `effect_id` on each of the three messages.
 - Ruling 5: `hands::bwrap::tests` pins the words each call writes and the
-  refusal of a shadowed mask; the dsh runner's argv test pins the whole
-  scoped argv.
+  refusal of a shadowed mask, a `/dev/null` mask and an overlay's included,
+  and a dropped mount's leaving the rule; the hands' tests (`tests::held`,
+  `tests::store`) pin the refusal and the dropped mount through
+  `Namespace::enter`; the dsh runner's argv test pins the whole scoped argv
+  and a refused store through `RunnerRefusal::Mounts`.
 - Ruling 6 and 7's staging are judgment-guidance: no gate refuses a
   `BoxRequest`-less caller, and the staging is the order the commissions
   take.
@@ -152,11 +163,18 @@ order is the boundary" as a comment.
   changes. A later slice that moves the driver side of the code to
   `DriverMessage` and `EngineMessage` may remove `Body`, under a release
   that names its removal.
-- The public API gains `EngineMessage`, `DriverMessage`,
-  `hands::MountOrder` and a `RunnerRefusal::Mounts` variant, and
-  `hands::mcp_config` is `native_controls::mcp_config`: it was a hands
-  function only because the hands once held the MCP builder, and its only
-  callers are the probe and the tests.
+- The public API gains `hands::MountOrder` and a `RunnerRefusal::Mounts`
+  variant. `EngineMessage` and `DriverMessage` stay crate-private in slice
+  one, as nothing outside `brokkr-protocol` reads them (decision 0071
+  ruling 6); slice two exposes them when `brokkr-drivers` consumes them.
+- `hands::mcp_config` is `native_controls::mcp_config`: it was a hands
+  function only because the hands once held the MCP builder. The old name
+  stays, `#[deprecated(since = "0.16.2")]`, a function that forwards to the
+  new one, so a crates.io consumer is not broken outright; release 0.17.0
+  removes it. It is the one edge from the hands side up to the driver side,
+  named in `module_layers_tests` by its file and its line, and it must go
+  before slice three makes the hands a crate of their own, where the edge
+  would be a cycle.
 - `Bwrap`, `Mount` and the parameter object stay crate-private in slice
   one. Slice two promotes what `brokkr-drivers` reads, with a consumer.
 - The exact-coverage gate's denominator moves with the code: the moved

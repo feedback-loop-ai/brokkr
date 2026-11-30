@@ -375,7 +375,7 @@ pub(super) fn mount_binds(
         store.pin(namespace, index);
         for name in bind.mask.iter().filter(|name| from.join(name).exists()) {
             let target = namespace_path(&host.join(name));
-            namespace.mount(Mount::RoBind, Path::new("/dev/null"), &target);
+            namespace.null_mask(&target);
         }
     }
     store.hide(namespace);

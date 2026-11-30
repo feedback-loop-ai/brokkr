@@ -91,6 +91,7 @@ impl Namespace {
         let words = self.argv.words();
         let mut argv = Vec::with_capacity(words.len());
         let (mut from, mut used, mut duplicates) = (0, Vec::new(), Vec::new());
+        let mut dropped = Vec::new();
         for bind in std::mem::take(&mut self.binds) {
             argv.extend_from_slice(&words[from..bind.at]);
             from = bind.at + bind.span();
@@ -99,7 +100,10 @@ impl Namespace {
                     argv.extend_from_slice(&words[bind.at..from]);
                     continue;
                 }
-                (Placed::Dropped, Layer::Mounted(_)) => continue,
+                (Placed::Dropped, Layer::Mounted(_)) => {
+                    dropped.push(bind.placed);
+                    continue;
+                }
                 (Placed::Dropped, Layer::Lower) => {
                     let kind = std::io::ErrorKind::NotFound;
                     return Err(Drifted::Unopened(bind.host, kind).into());
@@ -116,7 +120,7 @@ impl Namespace {
             argv.extend(bind.held(number));
         }
         argv.extend_from_slice(&words[from..]);
-        self.argv.replace(argv);
+        self.argv.replace(argv, &dropped);
         Ok((used, duplicates))
     }
 }

@@ -282,9 +282,9 @@ impl Hidden {
 
     /// Mount `/dev/null` read-only over the store at every place the box
     /// shows it, after every writable mount.
-    pub(super) fn hide(&self, namespace: &mut Namespace) {
+    pub(in crate::hands) fn hide(&self, namespace: &mut Namespace) {
         for target in self.observed.seen.iter().flat_map(|seen| &seen.targets) {
-            namespace.mount(Mount::RoBind, Path::new("/dev/null"), target);
+            namespace.null_mask(target);
         }
     }
 

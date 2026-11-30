@@ -6,13 +6,23 @@
 //! primitives now live below, and this test holds the edge shut.
 //!
 //! The scan is closed: a lower module is every `.rs` file under its path,
-//! tests included, and a use is any path whose first or later segment is an
-//! upper module's name followed by `::`, on a line that is not a comment.
+//! tests included, and an upward use is either a `use` statement whose
+//! tree names an upper module as the first segment of any path it spells
+//! (`use crate::adapters::x`, `use crate::native_controls as nc`,
+//! `use crate::{adapters}`, `use crate::{secret, fake::run}`), or a path
+//! naming an upper module on a line that is not a comment
+//! (`crate::adapters::x()`).
+//!
+//! One edge is allowed, by name: the deprecated `hands::mcp_config`
+//! forward, until the release that removes it ([`ALLOWED_EDGE`]).
 
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The modules that become `brokkr-hands`, by their path under `src/`.
-const LOWER: [&str; 6] = ["hands", "secret", "broker", "tree", "base64", "object"];
+const LOWER: [&str; 7] = [
+    "hands", "secret", "broker", "tree", "base64", "object", "bounded",
+];
 
 /// The modules that become `brokkr-drivers`.
 const UPPER: [&str; 6] = [
@@ -24,28 +34,142 @@ const UPPER: [&str; 6] = [
     "oneshot",
 ];
 
-/// Every upper module `text` names as a path segment on a non-comment
-/// line, as `(line number, module)`.
+/// The one upward edge allowed: the deprecated forward of `hands::mcp_config`
+/// to the builder that moved above it, in this file and on this line alone,
+/// removed with release 0.17.0, before the hands are a crate of their own.
+const ALLOWED_EDGE: (&str, &str, &str) = (
+    "hands/deprecated.rs",
+    "native_controls",
+    "crate::native_controls::mcp_config(brokkr, workdir, artifacts, sealed, spec)",
+);
+
+/// The upper module `name` is, where it is one.
+fn upper(name: &str) -> Option<&'static str> {
+    UPPER.into_iter().find(|module| *module == name)
+}
+
+/// The first named segment of every path a `use` tree spells, after its
+/// `crate`, `super` and `self` prefixes: `crate::{adapters, secret::x}`
+/// spells two, `adapters` and `secret`. An alias is no segment.
+fn use_heads(tree: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut word = String::new();
+    for next in tree.chars().chain(std::iter::once(' ')) {
+        if next.is_alphanumeric() || next == '_' {
+            word.push(next);
+            continue;
+        }
+        if !word.is_empty() {
+            tokens.push(std::mem::take(&mut word));
+        }
+        if matches!(next, '{' | '}' | ',' | ';') {
+            tokens.push(next.to_string());
+        }
+    }
+    let mut heads = Vec::new();
+    walk_list(&tokens, &mut 0, false, &mut heads);
+    heads
+}
+
+/// Paths separated by commas, up to the `}` or `;` that closes them;
+/// `named` where a head was already named before the list opened.
+fn walk_list(tokens: &[String], at: &mut usize, named: bool, heads: &mut Vec<String>) {
+    loop {
+        walk_path(tokens, at, named, heads);
+        if tokens.get(*at).is_some_and(|token| token == ",") {
+            *at += 1;
+        } else {
+            return;
+        }
+    }
+}
+
+/// One path, up to the `,`, `}` or `;` that ends it, its head recorded.
+fn walk_path(tokens: &[String], at: &mut usize, mut named: bool, heads: &mut Vec<String>) {
+    while let Some(token) = tokens.get(*at) {
+        match token.as_str() {
+            "," | "}" | ";" => return,
+            "{" => {
+                *at += 1;
+                walk_list(tokens, at, named, heads);
+                *at += usize::from(tokens.get(*at).is_some_and(|token| token == "}"));
+            }
+            "crate" | "super" | "self" if !named => *at += 1,
+            head => {
+                if !named {
+                    heads.push(head.to_string());
+                    named = true;
+                }
+                *at += 1;
+            }
+        }
+    }
+}
+
+/// What follows `use ` on a line that opens a `use` statement, whatever
+/// its visibility.
+fn use_body(line: &str) -> Option<&str> {
+    let line = line.trim_start();
+    let rest = match line.strip_prefix("pub") {
+        Some(rest) => match rest.trim_start().strip_prefix('(') {
+            Some(scoped) => scoped.split_once(')').map_or(rest, |(_, after)| after),
+            None => rest,
+        },
+        None => line,
+    };
+    rest.trim_start().strip_prefix("use ")
+}
+
+/// Whether `line` names an upper module as a path segment, `<module>::`,
+/// with no identifier character before it.
+fn names_path(line: &str, module: &str) -> bool {
+    let path = format!("{module}::");
+    line.match_indices(&path).any(|(at, _)| {
+        !line[..at]
+            .chars()
+            .next_back()
+            .is_some_and(|before| before.is_alphanumeric() || before == '_')
+    })
+}
+
+/// Every upper module `text` names on a non-comment line, as `(line
+/// number, module)`: a `use` statement by its first line, every other line
+/// by the path it spells.
 fn upward_uses(text: &str) -> Vec<(usize, &'static str)> {
-    let mut found = Vec::new();
+    let mut found = BTreeSet::new();
+    let mut statement: Option<(usize, String)> = None;
     for (index, line) in text.lines().enumerate() {
         if line.trim_start().starts_with("//") {
             continue;
         }
-        for module in UPPER {
-            let path = format!("{module}::");
-            let named = line.match_indices(&path).any(|(at, _)| {
-                !line[..at]
-                    .chars()
-                    .next_back()
-                    .is_some_and(|before| before.is_alphanumeric() || before == '_')
-            });
-            if named {
-                found.push((index + 1, module));
+        if statement.is_none() {
+            if let Some(body) = use_body(line) {
+                statement = Some((index + 1, body.to_string()));
+            } else {
+                found.extend(
+                    UPPER
+                        .into_iter()
+                        .filter(|m| names_path(line, m))
+                        .map(|m| (index + 1, m)),
+                );
+                continue;
             }
+        } else if let Some((_, body)) = statement.as_mut() {
+            body.push(' ');
+            body.push_str(line);
+        }
+        if line.contains(';') {
+            let (first, body) = statement.take().unwrap_or_default();
+            let heads = use_heads(&body);
+            found.extend(
+                heads
+                    .iter()
+                    .filter_map(|head| upper(head))
+                    .map(|m| (first, m)),
+            );
         }
     }
-    found
+    found.into_iter().collect()
 }
 
 /// Every `.rs` file of the module at `path` under `src/`: its file and its
@@ -71,17 +195,30 @@ fn sources(src: &Path, module: &str) -> Vec<PathBuf> {
     files
 }
 
+/// Whether the upward use at `line` of `text` in `file` is the one edge
+/// allowed.
+fn allowed(file: &Path, text: &str, line: usize, module: &str) -> bool {
+    let (path, allowed, spelled) = ALLOWED_EDGE;
+    let spelled_here = text.lines().nth(line - 1).map(str::trim);
+    file.ends_with(path) && module == allowed && spelled_here.is_some_and(|l| l.contains(spelled))
+}
+
 #[test]
 fn the_hands_side_modules_import_nothing_of_the_driver_side() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut read = 0;
     let mut upward = Vec::new();
+    let mut edge = 0;
     for module in LOWER {
         for file in sources(&src, module) {
             read += 1;
             let text = std::fs::read_to_string(&file).unwrap();
             for (line, upper) in upward_uses(&text) {
-                upward.push(format!("{}:{line} names `{upper}`", file.display()));
+                if allowed(&file, &text, line, upper) {
+                    edge += 1;
+                } else {
+                    upward.push(format!("{}:{line} names `{upper}`", file.display()));
+                }
             }
         }
     }
@@ -89,6 +226,8 @@ fn the_hands_side_modules_import_nothing_of_the_driver_side() {
     // `secret` alone are dozens of files.
     assert!(read > 50, "the scan read only {read} files");
     assert_eq!(upward, Vec::<String>::new());
+    // The allowed edge is held, not forgotten: it is there until removed.
+    assert_eq!(edge, 1, "the allowed edge is spelled once, where it is");
 }
 
 #[test]
@@ -103,4 +242,77 @@ fn a_path_segment_is_found_and_a_comment_or_a_longer_name_is_not() {
         upward_uses(text),
         [(1, "adapters"), (3, "native_controls"), (5, "fake")]
     );
+}
+
+#[test]
+fn aliased_grouped_and_wrapped_imports_of_an_upper_module_are_found() {
+    let text = "use crate::native_controls as nc;\n\
+                use crate::{adapters};\n\
+                pub(crate) use crate::{secret::ansi, dsh_sandbox as sandbox};\n\
+                pub use super::{broker::Refusal, oneshot::{self, Thing}};\n\
+                use crate::{\n\
+                    broker::Refusal,\n\
+                    // fake::x is a comment\n\
+                    transcript::{kind, other as renamed},\n\
+                };\n\
+                use super::*;\n\
+                use crate::hands::{fake, transcript as t};\n\
+                use crate::secret::oneshot_like;\n\
+                use std::fake as not_a_module;\n\
+                use crate::bounded::{self as b, fake_line};\n\
+                #[cfg(test)]\n\
+                use crate::{tree::Tree, adapters::escapes::{a, b}};\n";
+    let modules = |line: usize| -> Vec<&str> {
+        let found = upward_uses(text);
+        found
+            .iter()
+            .filter(|(at, _)| *at == line)
+            .map(|(_, m)| *m)
+            .collect()
+    };
+    assert_eq!(modules(1), ["native_controls"]);
+    assert_eq!(modules(2), ["adapters"]);
+    assert_eq!(modules(3), ["dsh_sandbox"]);
+    assert_eq!(modules(4), ["oneshot"]);
+    assert_eq!(modules(5), ["transcript"]);
+    // A leaf that is named like an upper module, an alias, a lookalike
+    // and a glob are not a first segment.
+    for line in [6, 7, 8, 9, 10, 11, 12, 13, 14] {
+        assert_eq!(modules(line), Vec::<&str>::new(), "line {line}");
+    }
+    assert_eq!(modules(16), ["adapters"]);
+}
+
+#[test]
+fn use_trees_name_the_first_segment_of_every_path_they_spell() {
+    let heads = |tree: &str| use_heads(tree);
+    assert_eq!(
+        heads("crate::{a, b::c, d as e, f::{g, h}};"),
+        ["a", "b", "d", "f"]
+    );
+    assert_eq!(heads("super::super::x::{y, z};"), ["x"]);
+    assert_eq!(heads("a::b as c;"), ["a"]);
+    assert_eq!(heads("crate::{a, b,};"), ["a", "b"]);
+    assert_eq!(heads("self::*;"), Vec::<String>::new());
+}
+
+#[test]
+fn only_the_one_named_edge_is_allowed() {
+    let (path, module, spelled) = ALLOWED_EDGE;
+    let text = format!("    {spelled}\n");
+    let file = Path::new("/src/hands").join(Path::new(path).file_name().unwrap());
+    assert!(allowed(&file, &text, 1, module));
+    assert!(!allowed(&file, &text, 1, "adapters"));
+    assert!(!allowed(
+        &file,
+        "    crate::native_controls::other()\n",
+        1,
+        module
+    ));
+    assert!(!allowed(
+        Path::new("/src/hands/sealed.rs"),
+        &text,
+        1,
+        module
+    ));
 }

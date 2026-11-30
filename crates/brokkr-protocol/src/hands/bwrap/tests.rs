@@ -67,7 +67,7 @@ fn every_call_writes_the_words_the_house_has_always_written() {
 fn a_rewrite_keeps_the_words_it_is_given_and_a_rebuilt_argv_starts_from_its_words() {
     let mut bwrap = Bwrap::from_words(words(&["bwrap", "--bind", "/a", "/b"]));
     assert_eq!(bwrap.words(), words(&["bwrap", "--bind", "/a", "/b"]));
-    bwrap.replace(words(&["bwrap", "--bind-fd", "7", "/b"]));
+    bwrap.replace(words(&["bwrap", "--bind-fd", "7", "/b"]), &[]);
     assert_eq!(
         bwrap.finish().unwrap(),
         words(&["bwrap", "--bind-fd", "7", "/b"])
@@ -140,5 +140,80 @@ fn the_refusal_names_both_paths_in_the_words_it_always_carries() {
         bwrap.finish().unwrap_err().to_string(),
         "the mount at /runtime comes after the mask at /runtime/home and covers it, which \
          would put back what the mask hides; a mask follows the binds it sits under"
+    );
+}
+
+#[test]
+fn a_null_mask_writes_the_words_of_a_read_only_bind_and_is_a_mask() {
+    let mut bwrap = Bwrap::default();
+    bwrap.null_mask(Path::new("/work/.env"));
+    let mut plain = Bwrap::default();
+    plain.bind(
+        Mount::RoBind,
+        Path::new("/dev/null"),
+        Path::new("/work/.env"),
+    );
+    assert_eq!(
+        bwrap.words(),
+        words(&["--ro-bind", "/dev/null", "/work/.env"])
+    );
+    assert_eq!(bwrap.words(), plain.words());
+    bwrap.bind_in_place(Mount::Bind, Path::new("/work"));
+    assert_eq!(
+        bwrap.finish().unwrap_err(),
+        MountOrder {
+            masked: "/work/.env".into(),
+            shadowing: "/work".into(),
+        }
+    );
+    // The same words as a plain bind are no mask: a bind over it is layering.
+    plain.bind_in_place(Mount::Bind, Path::new("/work"));
+    assert_eq!(plain.finish().unwrap().len(), 6);
+}
+
+#[test]
+fn an_overlay_is_a_mount_a_mask_must_not_sit_under() {
+    let overlay = words(&["--overlay-src", "/lower", "--tmp-overlay", "/work"]);
+    let mut shadowed = Bwrap::default();
+    shadowed.null_mask(Path::new("/work/.env"));
+    shadowed.overlaid(Path::new("/work"), overlay.clone());
+    assert_eq!(
+        shadowed.finish().unwrap_err(),
+        MountOrder {
+            masked: "/work/.env".into(),
+            shadowing: "/work".into(),
+        }
+    );
+    let mut ordered = Bwrap::default();
+    ordered.overlaid(Path::new("/work"), overlay.clone());
+    ordered.null_mask(Path::new("/work/.env"));
+    let mut expected = overlay;
+    expected.extend(words(&["--ro-bind", "/dev/null", "/work/.env"]));
+    assert_eq!(ordered.finish().unwrap(), expected);
+}
+
+#[test]
+fn a_mount_a_rewrite_dropped_shadows_nothing() {
+    let build = || {
+        let mut bwrap = Bwrap::default();
+        bwrap.null_mask(Path::new("/data/app/.env"));
+        assert_eq!(bwrap.placed(), 1);
+        bwrap.bind_in_place(Mount::RoBindTry, Path::new("/data"));
+        assert_eq!(bwrap.placed(), 2);
+        bwrap
+    };
+    let kept = words(&["--ro-bind", "/dev/null", "/data/app/.env"]);
+    let mut dropped = build();
+    dropped.replace(kept.clone(), &[1]);
+    assert_eq!(dropped.finish().unwrap(), kept);
+    // The same rewrite that names nothing dropped leaves the mount in force.
+    let mut left = build();
+    left.replace(kept, &[]);
+    assert_eq!(
+        left.finish().unwrap_err(),
+        MountOrder {
+            masked: "/data/app/.env".into(),
+            shadowing: "/data".into(),
+        }
     );
 }

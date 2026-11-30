@@ -5,6 +5,7 @@
 //! with its exact cause, and in real namespaces a source replaced after
 //! that observation is not the object the box mounts.
 
+use super::super::bwrap::{Bwrap, Mount};
 use super::super::sealed::Drifted;
 use super::*;
 
@@ -141,6 +142,78 @@ fn a_source_that_no_longer_opens_as_sealed_refuses_with_its_exact_cause() {
     assert_eq!(Drifted::Unopened(tools.clone(), kind).to_string(), text);
     std::fs::rename(&old, &tools).unwrap();
     assert_eq!(opened(), Ok(whole));
+}
+
+/// The refusal of a mount of `shadowing` after a `/dev/null` mask at
+/// `masked`, as the one builder words it (decision 0129 ruling 5).
+pub(super) fn mount_order(masked: &Path, shadowing: &Path) -> MountOrder {
+    let mut bwrap = Bwrap::default();
+    bwrap.null_mask(masked);
+    bwrap.bind_in_place(Mount::Bind, shadowing);
+    bwrap.finish().unwrap_err()
+}
+
+/// A bind declared after one it holds, whose `.env` that one masks, would
+/// put the file back: the box refuses with the mask's `MountOrder` whether
+/// the later bind is read-only, writable or an overlay, and builds once the
+/// binds are in the other order, the mask last.
+#[test]
+fn a_bind_over_a_declared_mask_is_refused_and_the_other_order_is_built() {
+    let (dir, root, work) = fixture();
+    let (data, app) = (root.join("data"), root.join("data/app"));
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::write(app.join(".env"), "TOKEN=fake\n").unwrap();
+    let masked = json!({"path": app, "mode": "ro", "mask": [".env"]});
+    let build = |mode: &str, binds: [Value; 2]| {
+        let spec = spec_of(json!({"kind": "workspace", "binds": binds}));
+        let reach = sealed(&spec, &work, &root.join("home"));
+        let artifacts = artifact_root(dir.path());
+        let built = held_from(&spec, &work, &artifacts, &reach, dir.path());
+        (mode.to_string(), built)
+    };
+    for mode in ["ro", "rw", "overlay"] {
+        let over = json!({"path": data, "mode": mode});
+        let (mode, built) = build(mode, [masked.clone(), over]);
+        let refused = built.unwrap_err().into_inner().unwrap();
+        let refused = refused.downcast::<MountOrder>().map(|order| *order).ok();
+        let expected = mount_order(&app.join(".env"), &data);
+        assert_eq!(refused, Some(expected), "{mode}");
+    }
+    let under = json!({"path": data, "mode": "ro"});
+    let (_, built) = build("ro", [under, masked]);
+    let argv = built.map(described).unwrap().join(" ");
+    let (bound, hidden) = (
+        format!("{d} {d}", d = data.display()),
+        "--ro-bind /dev/null",
+    );
+    assert!(argv.find(&bound) < argv.find(hidden), "{argv}");
+    assert!(argv.contains(&format!("{hidden} {}", app.join(".env").display())));
+}
+
+/// A mount a box's handles dropped, its optional source sealed absent, is
+/// not in the argv, so it puts back no mask: the box builds, and the same
+/// mounts all kept by name are refused.
+#[test]
+fn a_mount_dropped_for_an_absent_source_puts_back_no_mask() {
+    let (_dir, root, _) = fixture();
+    let (data, app) = (root.join("data"), root.join("data/app"));
+    let build = |sources: Vec<(PathBuf, Option<std::os::fd::OwnedFd>)>| {
+        let mut namespace = Namespace::open(Profile::Workspace, false);
+        namespace.mount(Mount::RoBindTry, &app, &namespace_path(&app));
+        namespace.null_mask(&namespace_path(&app.join(".env")));
+        namespace.mount(Mount::RoBindTry, &data, &namespace_path(&data));
+        namespace.held(sources).unwrap();
+        namespace.enter(&root, &[])
+    };
+    let argv = build(vec![(data.clone(), None)]).unwrap();
+    let named = data.to_string_lossy();
+    assert!(!argv.iter().any(|word| *word == *named), "{argv:?}");
+    let mask = argv.windows(3).any(|words| {
+        words[..2] == ["--ro-bind", "/dev/null"] && Path::new(&words[2]) == app.join(".env")
+    });
+    assert!(mask, "{argv:?}");
+    let kept = build(Vec::new());
+    assert_eq!(kept, Err(mount_order(&app.join(".env"), &data)));
 }
 
 /// A step putting a decoy at each of `paths` once the box holds its handles:

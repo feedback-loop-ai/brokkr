@@ -274,6 +274,34 @@ fn the_runner_adds_the_scoped_git_binds_and_nothing_wider() {
     assert_eq!(argv, expected);
 }
 
+/// A private store that lies above the worktree's own git directory would
+/// be bound after the masks inside it and put back the config they hide:
+/// the runner refuses with the builder's `MountOrder`, never an argv.
+#[test]
+fn a_store_above_a_mask_the_runner_placed_is_refused_not_built() {
+    let layout = Layout::linked();
+    let common = layout.scope.common_dir.clone();
+    let profile = dsh_workspace_write_profile(&layout.scope.workspace);
+    let args = runner_args_for(
+        Path::new(BWRAP),
+        &layout.scope,
+        &common,
+        &layout.trusted,
+        &profile,
+        &["true"],
+    );
+    let expected = {
+        let mut bwrap = crate::hands::bwrap::Bwrap::default();
+        bwrap.mask(
+            &layout.trusted.join(MASK_FILE),
+            &layout.scope.git_dir.join("config"),
+        );
+        bwrap.bind_in_place(crate::hands::bwrap::Mount::Bind, &common);
+        bwrap.finish().unwrap_err()
+    };
+    assert_eq!(runner_argv(&args), Err(RunnerRefusal::Mounts(expected)));
+}
+
 #[test]
 fn a_read_only_profile_and_a_primary_checkout_get_no_scoped_binds() {
     let layout = Layout::linked();

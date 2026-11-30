@@ -38,11 +38,17 @@ use serde_json::{json, Map, Value};
 pub use bind_refusal::BindRefusal;
 pub use bwrap::MountOrder;
 use call_refusal::CallRefusal;
+#[expect(
+    deprecated,
+    reason = "the shim is re-exported, deprecated, until 0.17.0"
+)]
+pub use deprecated::mcp_config;
 pub use spec_refusal::SpecRefusal;
 
 mod bind_refusal;
 pub(crate) mod bwrap;
 mod call_refusal;
+mod deprecated;
 pub(crate) mod environment;
 mod evidence;
 mod git;

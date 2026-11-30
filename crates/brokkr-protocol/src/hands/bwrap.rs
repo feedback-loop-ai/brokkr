@@ -73,6 +73,9 @@ pub struct MountOrder {
 struct Placed {
     target: PathBuf,
     masks: bool,
+    /// Not in the argv any more: a rewrite dropped the mount, so it
+    /// shadows nothing and puts nothing back.
+    dropped: bool,
 }
 
 /// A bubblewrap argv under construction. The words are kept in the order
@@ -99,10 +102,21 @@ impl Bwrap {
         &self.argv
     }
 
-    /// Replace the words in place, with the mounts as recorded: a rewrite
-    /// that changes how each source is named and keeps the order.
-    pub(crate) fn replace(&mut self, words: Vec<String>) {
+    /// How many mounts have been placed: the number the next one is
+    /// recorded under, which a rewrite names a mount it drops by.
+    pub(crate) fn placed(&self) -> usize {
+        self.placed.len()
+    }
+
+    /// Replace the words in place: a rewrite that changes how each source
+    /// is named and keeps the order. Each mount it leaves out of the words
+    /// is named in `dropped`, by the number [`Bwrap::placed`] gave it, so
+    /// the ordering rule is held over the mounts the argv still holds.
+    pub(crate) fn replace(&mut self, words: Vec<String>, dropped: &[usize]) {
         self.argv = words;
+        for number in dropped {
+            self.placed[*number].dropped = true;
+        }
     }
 
     /// Words that are options and no mount: the isolation set, an
@@ -137,7 +151,8 @@ impl Bwrap {
     /// creates the mount point for a missing destination under a writable
     /// parent, so the host gains an empty file rather than a writable path.
     ///
-    /// The source is always a REGULAR file, never `/dev/null`: bubblewrap
+    /// The source of a mask git reads is always a REGULAR file, never
+    /// `/dev/null` ([`Bwrap::null_mask`] is for the rest): bubblewrap
     /// mounts every bind source with `MS_NODEV`, so a bound character device
     /// cannot be opened inside the box, and git answers an unreadable
     /// configuration file with `fatal: unknown error occurred while reading
@@ -153,6 +168,21 @@ impl Bwrap {
         ]);
     }
 
+    /// Mount `/dev/null` read-only over `target`, hiding what lies there:
+    /// a secret of the box's own, never a file git reads, so the character
+    /// device is no hazard (see [`Bwrap::mask`]). The words are those of
+    /// any read-only bind of the device; the mount is recorded as a mask.
+    pub(crate) fn null_mask(&mut self, target: &Path) {
+        self.mask(Path::new("/dev/null"), target);
+    }
+
+    /// An overlay at `target`, written as `words`: a mount like any bind,
+    /// recorded so a mask above it is not put back by it.
+    pub(crate) fn overlaid(&mut self, target: &Path, words: Vec<String>) {
+        self.place(target, false);
+        self.flags(words);
+    }
+
     /// An empty tmpfs over `target`, hiding what lies beneath it.
     pub(crate) fn tmpfs(&mut self, target: &Path) {
         self.place(target, true);
@@ -163,13 +193,15 @@ impl Bwrap {
         self.placed.push(Placed {
             target: target.to_path_buf(),
             masks,
+            dropped: false,
         });
     }
 
     /// The argv, once no mask is shadowed by a mount after it.
     pub(crate) fn finish(self) -> Result<Vec<String>, MountOrder> {
-        let shadowed = self.placed.iter().enumerate().find_map(|(at, mask)| {
-            let shadowing = self.placed[at + 1..]
+        let held: Vec<&Placed> = self.placed.iter().filter(|mount| !mount.dropped).collect();
+        let shadowed = held.iter().enumerate().find_map(|(at, mask)| {
+            let shadowing = held[at + 1..]
                 .iter()
                 .find(|mount| mask.masks && mask.target.starts_with(&mount.target))?;
             Some(MountOrder {
