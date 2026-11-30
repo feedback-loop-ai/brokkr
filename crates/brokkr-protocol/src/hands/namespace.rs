@@ -13,6 +13,8 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
+pub(super) use super::bwrap::Mount;
+use super::bwrap::{Bwrap, MountOrder};
 use super::SERVER_RESOLVER as RESOLV_CONF; // the name `sources` reads it by
 use super::{ids, Session, HANDS_BOX_ENV, HOST_TOOLCHAIN_BINDS, SANDBOX_HOME};
 use crate::broker::{Network, Reach, Refusal, Sources, Tree};
@@ -40,27 +42,6 @@ pub fn namespace_join(root: &str, relative: &Path) -> String {
         root.trim_end_matches('/'),
         namespace_path(relative).trim_start_matches('/')
     )
-}
-
-/// How a host path is mounted into the box. The `-try` forms skip an
-/// absent source rather than fail; the others refuse to build without it.
-#[derive(Debug, Clone, Copy)]
-pub(super) enum Mount {
-    Bind,
-    BindTry,
-    RoBind,
-    RoBindTry,
-}
-
-impl Mount {
-    fn flag(self) -> &'static str {
-        match self {
-            Mount::Bind => "--bind",
-            Mount::BindTry => "--bind-try",
-            Mount::RoBind => "--ro-bind",
-            Mount::RoBindTry => "--ro-bind-try",
-        }
-    }
 }
 
 /// Which box the builder opens (U6c4): the workspace box the hands and an
@@ -104,7 +85,7 @@ pub(super) enum Resolver {
 /// its sources from their checked handles instead.
 #[derive(Debug)]
 pub(super) struct Namespace {
-    argv: Vec<String>,
+    argv: Bwrap,
     paths: Vec<PathBuf>,
     targets: Vec<PathBuf>,
     binds: Vec<Bind>,
@@ -142,16 +123,17 @@ impl Namespace {
             Profile::Workspace => Some("--new-session"),
             Profile::Server => None,
         };
-        let mut argv: Vec<String> = ["bwrap", "--die-with-parent"]
-            .into_iter()
-            .chain(session)
-            .chain(isolation::ISOLATION)
-            .map(String::from)
-            .collect();
+        let mut argv = Bwrap::default();
+        argv.flags(
+            ["bwrap", "--die-with-parent"]
+                .into_iter()
+                .chain(session)
+                .chain(isolation::ISOLATION),
+        );
         if !network {
-            argv.push("--unshare-net".to_string());
+            argv.flags(["--unshare-net"]);
         }
-        argv.extend(["--clearenv", "--setenv", HANDS_BOX_ENV, "1"].map(String::from));
+        argv.flags(["--clearenv", "--setenv", HANDS_BOX_ENV, "1"]);
         let mut namespace = Namespace {
             argv,
             paths: Vec::new(),
@@ -213,7 +195,7 @@ impl Namespace {
     /// `flag` making `target` inside the box: a skeleton or a tmpfs.
     fn made(&mut self, flag: &str, target: &str) {
         self.targets.push(PathBuf::from(target));
-        self.argv.extend([flag, target].map(String::from));
+        self.argv.made(flag, target);
     }
 
     /// Mount `host` at `target` inside the box.
@@ -222,16 +204,12 @@ impl Namespace {
             .extend([host.to_path_buf(), PathBuf::from(target)]);
         self.targets.push(PathBuf::from(target));
         self.binds.push(Bind {
-            at: self.argv.len(),
+            at: self.argv.words().len(),
             host: host.to_path_buf(),
             target: target.to_string(),
             layer: Layer::Mounted(mount),
         });
-        self.argv.extend([
-            mount.flag().to_string(),
-            host.to_string_lossy().into_owned(),
-            target.to_string(),
-        ]);
+        self.argv.bind(mount, host, Path::new(target));
     }
 
     /// Mount `host` at its own path inside the box.
@@ -241,13 +219,14 @@ impl Namespace {
 
     /// An empty tmpfs over `target`, hiding what lies beneath it.
     pub(super) fn tmpfs(&mut self, target: &str) {
-        self.made("--tmpfs", target);
+        self.targets.push(PathBuf::from(target));
+        self.argv.tmpfs(Path::new(target));
     }
 
     /// A private directory: an empty tmpfs only its owner may enter,
     /// whatever umask the launcher runs under (#570).
     fn private(&mut self, target: &str) {
-        self.argv.extend(["--perms", "0700"].map(String::from));
+        self.argv.flags(["--perms", "0700"]);
         self.tmpfs(target);
     }
 
@@ -256,34 +235,36 @@ impl Namespace {
     /// its lower layer (U8k).
     pub(super) fn overlay(&mut self, lower: &Path, target: &str, argv: Vec<String>) {
         self.binds.push(Bind {
-            at: self.argv.len(),
+            at: self.argv.words().len(),
             host: lower.to_path_buf(),
             target: target.to_string(),
             layer: Layer::Lower,
         });
-        self.argv.extend(argv);
+        self.argv.flags(argv);
     }
 
     /// One entry of the box's environment, which `open` cleared.
     pub(super) fn setenv(&mut self, key: &str, value: &str) {
-        self.argv.extend(["--setenv", key, value].map(String::from));
+        self.argv.flags(["--setenv", key, value]);
     }
 
     /// The finished argv: enter `workdir` inside the box, then run
-    /// `command` there.
-    pub(super) fn enter(mut self, workdir: &Path, command: &[String]) -> Vec<String> {
+    /// `command` there. A mask a later mount would put back is refused
+    /// (decision 0129 ruling 5).
+    pub(super) fn enter(
+        mut self,
+        workdir: &Path,
+        command: &[String],
+    ) -> Result<Vec<String>, MountOrder> {
         self.close(workdir, command);
-        self.argv
+        self.argv.finish()
     }
 
     /// Close the argv in place: enter `workdir`, then run `command`.
     fn close(&mut self, workdir: &Path, command: &[String]) {
-        self.argv.extend([
-            "--chdir".to_string(),
-            namespace_path(workdir),
-            "--".to_string(),
-        ]);
-        self.argv.extend(command.iter().cloned());
+        self.argv
+            .flags(["--chdir", namespace_path(workdir).as_str(), "--"]);
+        self.argv.flags(command.iter().map(String::as_str));
     }
 }
 

@@ -82,6 +82,8 @@
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::hands::bwrap::{Bwrap, Mount};
+
 mod errors;
 
 pub use errors::{
@@ -147,7 +149,8 @@ pub struct GitScope {
 pub fn runner_argv(args: &[String]) -> Result<Vec<String>, RunnerRefusal> {
     let (scope, paths, rest) = parse_scope(args)?;
     let (profile, command) = split_profile(rest)?;
-    if profile.len() < 3 || profile[0] != "--ro-bind" || profile[1] != "/" || profile[2] != "/" {
+    let rooted = Mount::RoBind.flag();
+    if profile.len() < 3 || profile[0] != rooted || profile[1] != "/" || profile[2] != "/" {
         return Err(RunnerRefusal::NotRootedReadOnly);
     }
     let binds = writable_binds(profile)?;
@@ -291,6 +294,18 @@ struct ProfileFlag {
 /// opaque descriptor that this scan cannot inspect.
 fn profile_flag(flag: &str) -> Option<ProfileFlag> {
     let plain = |arity| Some(ProfileFlag { arity, writes: &[] });
+    // The four host mounts are read back by the builder's own table, so
+    // what the runner reads and what it writes cannot disagree.
+    if let Some(mount) = Mount::from_flag(flag) {
+        return Some(ProfileFlag {
+            arity: 2,
+            writes: if mount.writable() {
+                &[(0, Some(1))]
+            } else {
+                &[]
+            },
+        });
+    }
     match flag {
         "--help"
         | "--version"
@@ -317,9 +332,9 @@ fn profile_flag(flag: &str) -> Option<ProfileFlag> {
         | "--dir" | "--seccomp" | "--add-seccomp-fd" | "--block-fd" | "--userns-block-fd"
         | "--info-fd" | "--json-status-fd" | "--cap-add" | "--cap-drop" | "--perms" | "--size"
         | "--overlay-src" | "--tmp-overlay" | "--ro-overlay" => plain(1),
-        "--setenv" | "--ro-bind" | "--ro-bind-try" | "--ro-bind-fd" | "--file" | "--bind-data"
-        | "--ro-bind-data" | "--symlink" | "--chmod" => plain(2),
-        "--bind" | "--bind-try" | "--dev-bind" | "--dev-bind-try" => Some(ProfileFlag {
+        "--setenv" | "--ro-bind-fd" | "--file" | "--bind-data" | "--ro-bind-data" | "--symlink"
+        | "--chmod" => plain(2),
+        "--dev-bind" | "--dev-bind-try" => Some(ProfileFlag {
             arity: 2,
             writes: &[(0, Some(1))],
         }),
@@ -606,14 +621,14 @@ fn scoped_git_binds(
     if let Some(problem) = trusted_refusal(paths, scope, binds) {
         return Err(RunnerRefusal::Staged(problem));
     }
-    let mut argv = Vec::new();
+    let mut argv = Bwrap::default();
     let git = &scope.git_dir;
     let common = &scope.common_dir;
     let store = &paths.store;
     // The per-worktree directory holds index, HEAD and its reflog. Every
     // served scope keeps it outside the workspace (`scope_refusal` proves
     // it is `<common>/worktrees/<name>`), so it always needs the bind.
-    bind("--bind", &mut argv, git);
+    argv.bind_in_place(Mount::Bind, git);
     // Config, wherever git reads it, is masked rather than bound
     // read-only-try: `--ro-bind-try` no-ops when the host file is absent —
     // the normal state of a linked worktree's per-worktree directory —
@@ -623,19 +638,19 @@ fn scoped_git_binds(
     // `core.hooksPath` written into `config.worktree`. Bubblewrap creates
     // the mount point for a missing destination, so the host gains an
     // empty file and the box gains no way to fill it.
-    over(&mut argv, &paths.mask(), &git.join("config"));
-    over(&mut argv, &paths.mask(), &git.join("config.worktree"));
+    argv.mask(&paths.mask(), &git.join("config"));
+    argv.mask(&paths.mask(), &git.join("config.worktree"));
     // `commondir` is the file git reads to find the shared directory, and
     // this is where the whole boundary turns: the box's git is handed the
     // PRIVATE store instead. Read-only and hard, so a write is `EROFS`
     // and unlink or rename over the mount point is `EBUSY`; the host's own
     // file is untouched, so a host `git` in the same worktree still reads
     // the real shared directory.
-    over(&mut argv, &paths.commondir(), &git.join("commondir"));
+    argv.mask(&paths.commondir(), &git.join("commondir"));
     // The worktree's pointer back to its own `.git` file stays what the
     // host wrote: left writable, a boxed command could point the next
     // seat's resolution somewhere else.
-    bind("--ro-bind", &mut argv, &git.join("gitdir"));
+    argv.bind_in_place(Mount::RoBind, &git.join("gitdir"));
     // So does the worktree's `HEAD`, and for the same reason one level
     // up: `HEAD` is what says which branch this worktree OWNS, and it is
     // the ref the driver promotes. Left writable, a seat could point it
@@ -644,15 +659,15 @@ fn scoped_git_binds(
     // the branch `HEAD` names — so the work path is untouched; switching
     // branches or rebasing inside a seat is not served, and says so with
     // a lock failure rather than by quietly widening the write set.
-    bind("--ro-bind", &mut argv, &git.join("HEAD"));
-    tmpfs(&mut argv, &git.join("hooks"));
+    argv.bind_in_place(Mount::RoBind, &git.join("HEAD"));
+    argv.tmpfs(&git.join("hooks"));
     // The private common directory: the seat's objects, refs and reflogs.
-    bind("--bind", &mut argv, store);
+    argv.bind_in_place(Mount::Bind, store);
     // Read-only inside the store, because each is something git reads and
     // the seat must not choose: the repository's config (so `git config
     // --local` cannot plant a `core.hooksPath`), the shared HEAD, and the
     // alternates line that makes the real object store readable.
-    over(&mut argv, &common.join("config"), &store.join("config"));
+    argv.mask(&common.join("config"), &store.join("config"));
     // The store's `config.worktree` is live for the same reason the
     // per-worktree one is, and it matters one step further: `<store>/config`
     // is a copy of the shared config, so it carries
@@ -661,47 +676,17 @@ fn scoped_git_binds(
     // over that config after the seat exits. Masked with the same empty
     // file, so the box cannot leave a configuration behind for the
     // promotion to read.
-    over(&mut argv, &paths.mask(), &store.join("config.worktree"));
-    over(&mut argv, &common.join("HEAD"), &store.join("HEAD"));
-    over(
-        &mut argv,
-        &paths.alternates(),
-        &store.join("objects/info/alternates"),
-    );
+    argv.mask(&paths.mask(), &store.join("config.worktree"));
+    argv.mask(&common.join("HEAD"), &store.join("HEAD"));
+    argv.mask(&paths.alternates(), &store.join("objects/info/alternates"));
     // The hooks the seat's git would run are an empty tmpfs, per-worktree
     // and shared: the host's hooks are never on the seat's hook path, and
     // anything the seat writes there dies with the box.
-    tmpfs(&mut argv, &store.join("hooks"));
-    Ok(argv)
-}
-
-fn bind(flag: &str, argv: &mut Vec<String>, path: &Path) {
-    let path = path.to_string_lossy().into_owned();
-    argv.extend([flag.to_string(), path.clone(), path]);
-}
-
-/// Mount one staged host file read-only over a path in the box, whether
-/// or not the host file exists. Bubblewrap creates the mount point for a
-/// missing destination under a writable parent, so the host gains an
-/// empty file rather than a writable path.
-///
-/// The source is always a REGULAR file, never `/dev/null`: bubblewrap
-/// mounts every bind source with `MS_NODEV`, so a bound character device
-/// cannot be opened inside the box, and git answers an unreadable
-/// configuration file with `fatal: unknown error occurred while reading
-/// the configuration files` — which would break every git command in the
-/// seat, in exactly the repositories (`extensions.worktreeConfig`) the
-/// mask exists for. Measured on Linux 6.17 with bubblewrap 0.11.
-fn over(argv: &mut Vec<String>, source: &Path, path: &Path) {
-    argv.extend([
-        "--ro-bind".to_string(),
-        source.to_string_lossy().into_owned(),
-        path.to_string_lossy().into_owned(),
-    ]);
-}
-
-fn tmpfs(argv: &mut Vec<String>, path: &Path) {
-    argv.extend(["--tmpfs".to_string(), path.to_string_lossy().into_owned()]);
+    argv.tmpfs(&store.join("hooks"));
+    // The order above is fixed, so no mask is shadowed by a later mount;
+    // the builder holds that rule where the argv is finished, and the
+    // fixtures' argv tests would refuse a profile that broke it.
+    argv.finish().map_err(RunnerRefusal::Mounts)
 }
 
 /// Everything the driver stages on the host for one seat's life: the

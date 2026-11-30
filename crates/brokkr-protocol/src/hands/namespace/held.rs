@@ -88,14 +88,15 @@ impl Namespace {
         &mut self,
         placed: impl Fn(&Path) -> Placed<'h>,
     ) -> std::io::Result<Mounted> {
-        let mut argv = Vec::with_capacity(self.argv.len());
+        let words = self.argv.words();
+        let mut argv = Vec::with_capacity(words.len());
         let (mut from, mut used, mut duplicates) = (0, Vec::new(), Vec::new());
         for bind in std::mem::take(&mut self.binds) {
-            argv.extend_from_slice(&self.argv[from..bind.at]);
+            argv.extend_from_slice(&words[from..bind.at]);
             from = bind.at + bind.span();
             let fd = match (placed(&bind.host), bind.layer) {
                 (Placed::Kept, _) => {
-                    argv.extend_from_slice(&self.argv[bind.at..from]);
+                    argv.extend_from_slice(&words[bind.at..from]);
                     continue;
                 }
                 (Placed::Dropped, Layer::Mounted(_)) => continue,
@@ -114,8 +115,8 @@ impl Namespace {
             used.push(number);
             argv.extend(bind.held(number));
         }
-        argv.extend_from_slice(&self.argv[from..]);
-        self.argv = argv;
+        argv.extend_from_slice(&words[from..]);
+        self.argv.replace(argv);
         Ok((used, duplicates))
     }
 }

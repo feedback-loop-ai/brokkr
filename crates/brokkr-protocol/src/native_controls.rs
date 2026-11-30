@@ -23,6 +23,8 @@
 //!   authority for it — a refusal, never a default-ON launch;
 //! - the key is an object: the plan.
 
+use crate::bounded::shortened;
+pub use crate::bounded::{bounded_line, LINE};
 use serde_json::Value;
 use std::collections::BTreeMap;
 mod access;
@@ -39,7 +41,9 @@ mod floor;
 use floor::floor;
 use listed::{listed, Listing};
 use mcp::untransported;
-pub use mcp::{authored_server_conflict, SealedBroker, SealedServers, Transport, ARTIFACT_ROOT};
+pub use mcp::{
+    authored_server_conflict, mcp_config, SealedBroker, SealedServers, Transport, ARTIFACT_ROOT,
+};
 use read::read_state;
 
 /// One list flag of a harness's tool selection, as its adapter names it.
@@ -3403,28 +3407,6 @@ const IDENTITY: usize = 128;
 /// most.
 const NAME: usize = 64;
 
-/// The scalar values a whole refusal line takes at most, as it leaves the
-/// engine with every prefix and note (design D6).
-pub const LINE: usize = 512;
-
-/// The ONE sink of a capability refusal line (rebuild unit 12-fix-e;
-/// design D6), applied where the line leaves the engine: the driver's
-/// [`Refusal::at_launch`], [`conflict_refusal`], [`managed`] and
-/// [`launch_arguments`], and the runtime's `CompileError::Capability` with
-/// its `bundle: ` and any composition-chain note. Every control character
-/// is escaped as Rust's debug escape spells it, so the line stays one line,
-/// and the escaped line is cut to [`LINE`] scalar values, its last `…`.
-pub fn bounded_line(line: &str) -> String {
-    let mut escaped = String::with_capacity(line.len());
-    for c in line.chars() {
-        match c.is_control() {
-            true => escaped.extend(c.escape_debug()),
-            false => escaped.push(c),
-        }
-    }
-    shortened(&escaped, LINE)
-}
-
 /// The ONE rendering of a refusal (rebuild units 12-fix-d and 12-fix-e;
 /// design D6): every [`Refusal`] this module makes is made here. A tool is
 /// named by the tool name of its pattern alone — never a permission
@@ -3467,15 +3449,6 @@ fn refused(why: Why, pieces: Vec<Piece<'_>>) -> Refusal {
     Refusal {
         authored: why.authored(),
         cause: cause.concat(),
-    }
-}
-
-/// `name` whole where it has at most `keep` scalar values, and otherwise
-/// its first `keep - 1` and `…`.
-fn shortened(name: &str, keep: usize) -> String {
-    match name.chars().count() <= keep {
-        true => name.to_string(),
-        false => name.chars().take(keep - 1).chain(['…']).collect(),
     }
 }
 

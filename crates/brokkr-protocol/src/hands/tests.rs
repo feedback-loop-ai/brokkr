@@ -1,4 +1,5 @@
 use super::*;
+use crate::executable;
 use std::io::Cursor;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
@@ -1006,37 +1007,6 @@ fn transport_errors_surface_instead_of_being_swallowed() {
     .is_err());
 }
 
-#[test]
-fn the_harness_config_names_this_binary_and_the_spec() {
-    let spec = spec_of(json!({"kind": "workspace", "network": true}));
-    let (work, artifacts) = (Path::new("/work"), Path::new("/state/artifacts"));
-    let reach = seal(&spec, Path::new("/home"), work, &GitFacts::default(), None);
-    let brokkr = Path::new("/usr/local/bin/brokkr");
-    let config = mcp_config(brokkr, work, artifacts, &reach, &spec);
-    assert_eq!(
-        config["mcpServers"][SERVER_NAME]["command"],
-        "/usr/local/bin/brokkr"
-    );
-    let args = serve_args(work, artifacts, &reach, &spec);
-    let carried = [
-        "--workdir",
-        "/work",
-        "--artifacts",
-        "/state/artifacts",
-        "--reach",
-    ];
-    assert_eq!(&args[..7], [&["hands", "serve"][..], &carried].concat());
-    assert_eq!(serde_json::from_str::<Sealed>(&args[7]).unwrap(), reach);
-    assert_eq!(args[8], "--spec");
-    assert_eq!(
-        HandsSpec::parse(&serde_json::from_str(&args[9]).unwrap()).unwrap(),
-        spec
-    );
-    assert_eq!(config["mcpServers"][SERVER_NAME]["args"], json!(args));
-    let definition = tool_definition();
-    assert_eq!(definition["inputSchema"]["required"], json!(["command"]));
-}
-
 /// The box, for real: Linux with bubblewrap on PATH, which is where the
 /// boundary is meant to hold and the only place it is claimed to.
 #[cfg(target_os = "linux")]
@@ -1688,7 +1658,7 @@ fn the_network_prefix_is_eight_tokens_and_the_probe_asks_the_dispatchs_path() {
         let plant = |name: &str, script: &str| {
             let bin = dir.path().join(name);
             std::fs::create_dir_all(&bin).unwrap();
-            crate::adapters::tests::executable(&bin, "unshare", script);
+            executable::install(&bin, "unshare", script);
             bin
         };
         let failing = plant("failing", "#!/bin/sh\nexit 1\n");

@@ -146,7 +146,9 @@ impl Workspace<'_> {
         let inner = inner.chain(store.beneath(sealed, workdir)).collect();
         opened.extend(sealed::beneath(&opened, inner)?);
         let held = namespace.held(opened)?;
-        let argv = namespace.enter(workdir, command);
+        let argv = namespace
+            .enter(workdir, command)
+            .map_err(std::io::Error::other)?;
         Ok(Boxed { argv, held })
     }
 }

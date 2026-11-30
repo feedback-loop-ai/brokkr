@@ -37,7 +37,7 @@ use serde::{Deserialize, Serialize};
 
 use super::ServerBox;
 #[cfg(target_os = "linux")]
-use super::{namespace_path, Namespace};
+use super::{namespace_path, Bwrap, Namespace};
 use crate::broker::Refusal;
 #[cfg(target_os = "linux")]
 use crate::hands::SANDBOX_HOME;
@@ -191,7 +191,7 @@ impl ServerBox {
     /// The bubblewrap argv that builds the box, up to its entry, which
     /// [`ServerBox::entry`] names for the launch.
     pub(in crate::hands) fn argv(&self) -> &[String] {
-        &self.intent.argv
+        self.intent.argv.words()
     }
 
     /// The box's entry, for the broker that launches it: its argv with
@@ -298,7 +298,7 @@ impl ServerBox {
         let mut namespace = Namespace::entered(argv);
         namespace
             .argv
-            .extend(["--info-fd".to_string(), info_fd.to_string()]);
+            .flags(["--info-fd".to_string(), info_fd.to_string()]);
         let bootstrap = [namespace_path(&entry.bootstrap)].into_iter();
         let entered = UNSET_PWD.map(String::from).into_iter().chain(bootstrap);
         let entered = entered.chain(command(intent_fd, ready_fd, status_fd));
@@ -306,7 +306,7 @@ impl ServerBox {
         let launcher = handles.get(entry.launcher).ok_or(Refusal::Identity)?;
         let mut launch = Command::new(format!("/proc/self/fd/{}", launcher.as_raw_fd()));
         launch
-            .args(&namespace.argv[1..])
+            .args(&namespace.argv.words()[1..])
             .env_clear()
             .current_dir("/")
             .stdin(stdin)
@@ -349,7 +349,7 @@ impl Namespace {
     /// The namespace an entry's argv opened, to close on its bootstrap.
     fn entered(argv: Vec<String>) -> Namespace {
         Namespace {
-            argv,
+            argv: Bwrap::from_words(argv),
             paths: Vec::new(),
             targets: Vec::new(),
             binds: Vec::new(),

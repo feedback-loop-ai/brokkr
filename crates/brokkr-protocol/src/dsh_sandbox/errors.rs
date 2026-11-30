@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use thiserror::Error;
 
 use super::oid_or_absent;
+use crate::hands::MountOrder;
 
 /// A flag the runner reads off its own argv, before the profile.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -96,6 +97,9 @@ pub enum RunnerRefusal {
     Scope(ScopeRefusal),
     #[error("{0}")]
     Staged(StagedRefusal),
+    /// The mounts the runner would add break the shared builder's order.
+    #[error("dsh sandbox runner: {0}")]
+    Mounts(MountOrder),
 }
 
 /// Why a git scope cannot be served under the declared boundary

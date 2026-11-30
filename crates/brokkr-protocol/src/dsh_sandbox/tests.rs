@@ -188,35 +188,18 @@ fn runner_args_for(
 }
 
 #[test]
-#[expect(clippy::too_many_lines, reason = "baseline 2026-09, #288")]
 fn the_runner_adds_the_scoped_git_binds_and_nothing_wider() {
     let layout = Layout::linked();
     let argv = layout.argv(&["bash", "-lc", "git add -A"]).unwrap();
-    assert_eq!(argv[0], BWRAP);
     let text = argv.join(" ");
     let git = &layout.scope.git_dir;
     let common = &layout.scope.common_dir;
     let store = &layout.store;
     let mask = layout.trusted.join(MASK_FILE).display().to_string();
 
-    // The per-worktree directory — index, HEAD, its own reflog — and the
-    // private common directory the seat's git is pointed at. Those are the
-    // only two read-write mounts the runner adds.
-    let git_path = git.display().to_string();
-    let store_path = store.display().to_string();
-    assert!(
-        text.contains(&format!("--bind {git_path} {git_path}")),
-        "{text}"
-    );
-    assert!(
-        text.contains(&format!("--bind {store_path} {store_path}")),
-        "{text}"
-    );
-    assert_eq!(
-        argv.iter().filter(|token| *token == "--bind").count(),
-        3,
-        "the profile's workspace grant plus exactly two scoped ones: {text}"
-    );
+    let (git_path, store_path) = (git.display().to_string(), store.display().to_string());
+    let trusted = |name: &str| layout.trusted.join(name).display().to_string();
+    let line = |parts: &[&str]| -> Vec<String> { parts.iter().map(|p| p.to_string()).collect() };
 
     // Nothing under the SHARED git directory is writable — not `objects`,
     // not `refs`, not `packed-refs`, not `logs`, and no sibling. The seat
@@ -243,99 +226,52 @@ fn the_runner_adds_the_scoped_git_binds_and_nothing_wider() {
         "the whole common dir must not be mounted writable: {text}"
     );
 
-    // The `commondir` file is where the redirect lives: the box's git
-    // reads the staged pointer, which names the private store, and cannot
-    // write over it.
-    assert!(
-        text.contains(&format!(
-            "--ro-bind {} {}",
-            layout.trusted.join(COMMONDIR_FILE).display(),
-            inside(git, "commondir")
-        )),
-        "{text}"
-    );
-    for name in ["gitdir", "HEAD"] {
-        // `HEAD` says which branch this worktree owns, and that is the
-        // ref the driver promotes: read-only, so no seat can retarget
-        // the next one. `gitdir` is the pointer back at this seat's own
-        // `.git`, and the same.
-        let path = inside(git, name);
-        assert!(text.contains(&format!("--ro-bind {path} {path}")), "{text}");
-    }
-
-    // Both per-worktree config paths are masked with the staged empty
-    // file, never with `--ro-bind-try` and never with a device node:
-    // `-try` no-ops on the absent file a linked worktree normally has,
-    // and the writable directory around it would let the box create one.
-    assert!(
-        text.contains(&format!(
-            "--ro-bind {mask} {}",
-            inside(git, "config.worktree")
-        )),
-        "{text}"
-    );
-    assert!(
-        text.contains(&format!("--ro-bind {mask} {}", inside(git, "config"))),
-        "{text}"
-    );
     assert!(!text.contains("/dev/null"), "{text}");
     assert!(
         !text.contains(&format!("--ro-bind-try {}", inside(git, "config"))),
         "{text}"
     );
 
-    // Inside the store: the repository's own config and HEAD are mounted
-    // read-only over the driver's copies, and the alternates line the
-    // whole object store is read through cannot be repointed.
-    assert!(
-        text.contains(&format!(
-            "--ro-bind {} {}",
-            inside(common, "config"),
-            inside(store, "config")
-        )),
-        "{text}"
-    );
-    assert!(
-        text.contains(&format!(
-            "--ro-bind {} {}",
-            inside(common, "HEAD"),
-            inside(store, "HEAD")
-        )),
-        "{text}"
-    );
-    // The store's own `config.worktree` is masked too: `<store>/config` is
-    // a copy of the shared one, so it carries `extensions.worktreeConfig`
-    // for a repository that has run `git sparse-checkout` — and the
-    // trusted driver reads the store as a repository afterwards.
-    assert!(
-        text.contains(&format!(
-            "--ro-bind {mask} {}",
-            inside(store, "config.worktree")
-        )),
-        "{text}"
-    );
-    assert!(
-        text.contains(&format!(
-            "--ro-bind {} {}",
-            layout.trusted.join(ALTERNATES_FILE).display(),
-            inside(store, "objects/info/alternates")
-        )),
-        "{text}"
-    );
-
-    // Hooks are an empty tmpfs on both hook paths git could use.
-    assert!(
-        text.contains(&format!("--tmpfs {}", inside(git, "hooks"))),
-        "{text}"
-    );
-    assert!(
-        text.contains(&format!("--tmpfs {}", inside(store, "hooks"))),
-        "{text}"
-    );
-
-    // The profile and the command travel verbatim, separated by the bare `--`.
-    assert!(text.contains("--ro-bind / / --dev /dev"));
-    assert!(text.ends_with("-- bash -lc git add -A"), "{text}");
+    // The whole argv, word for word and in mount order (decision 0129 ruling
+    // 5): the bubblewrap, the profile verbatim, the scoped mounts, then the
+    // bare `--` and the command. The per-worktree directory and the private
+    // common directory are the only two read-write mounts added; the config
+    // paths are masked with the staged empty file, never `-try` and never a
+    // device node; `commondir` is the staged pointer at the private store;
+    // `gitdir` and `HEAD` stay read-only; the store's own `config`, `HEAD`,
+    // `config.worktree` and `alternates` cannot be repointed; and hooks are
+    // an empty tmpfs on both paths git could use.
+    let scoped = [
+        line(&["--bind", &git_path, &git_path]),
+        line(&["--ro-bind", &mask, &inside(git, "config")]),
+        line(&["--ro-bind", &mask, &inside(git, "config.worktree")]),
+        line(&[
+            "--ro-bind",
+            &trusted(COMMONDIR_FILE),
+            &inside(git, "commondir"),
+        ]),
+        line(&["--ro-bind", &inside(git, "gitdir"), &inside(git, "gitdir")]),
+        line(&["--ro-bind", &inside(git, "HEAD"), &inside(git, "HEAD")]),
+        line(&["--tmpfs", &inside(git, "hooks")]),
+        line(&["--bind", &store_path, &store_path]),
+        line(&[
+            "--ro-bind",
+            &inside(common, "config"),
+            &inside(store, "config"),
+        ]),
+        line(&["--ro-bind", &mask, &inside(store, "config.worktree")]),
+        line(&["--ro-bind", &inside(common, "HEAD"), &inside(store, "HEAD")]),
+        line(&[
+            "--ro-bind",
+            &trusted(ALTERNATES_FILE),
+            &inside(store, "objects/info/alternates"),
+        ]),
+        line(&["--tmpfs", &inside(store, "hooks")]),
+    ];
+    let profile = dsh_workspace_write_profile(&layout.scope.workspace);
+    let command = line(&["--", "bash", "-lc", "git add -A"]);
+    let expected = [vec![BWRAP.to_string()], profile, scoped.concat(), command].concat();
+    assert_eq!(argv, expected);
 }
 
 #[test]

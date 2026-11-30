@@ -11,6 +11,7 @@ use super::facts::{Capability, Eligibility, Fact, Verdict};
 use super::measure::{self, Observed};
 use super::observe::{Captured, Observation, Transcript, Trial, Written};
 use super::*;
+use crate::executable;
 use crate::process::in_its_own_engine;
 use crate::secret;
 
@@ -18,8 +19,6 @@ mod answered;
 mod compressed;
 mod credential_file;
 mod evidence;
-#[path = "../../../../tests/support/executable.rs"]
-mod executable;
 mod listings;
 mod native;
 mod streams;

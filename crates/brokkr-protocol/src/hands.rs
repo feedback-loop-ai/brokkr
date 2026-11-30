@@ -26,22 +26,29 @@
 
 use std::io::{BufRead, Read, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
+use std::process::Command;
+#[cfg(test)]
+use std::process::Stdio;
+use std::time::Duration;
+#[cfg(test)]
+use std::time::Instant;
 
 use serde_json::{json, Map, Value};
 
 pub use bind_refusal::BindRefusal;
+pub use bwrap::MountOrder;
 use call_refusal::CallRefusal;
 pub use spec_refusal::SpecRefusal;
 
 mod bind_refusal;
+pub(crate) mod bwrap;
 mod call_refusal;
 pub(crate) mod environment;
 mod evidence;
 mod git;
 mod namespace;
 mod overlay;
+mod request;
 mod sealed;
 mod serve_args;
 mod session;
@@ -54,10 +61,13 @@ pub use git::{git_facts, GitFacts};
 #[rustfmt::skip] pub use namespace::{entry::ServerEntry, namespace_join, server_environment, ServerBox, ServerProfile, ServerProgram};
 pub use crate::base64::{decode_base64url, encode_base64url, Base64UrlError};
 use namespace::namespace_path;
-use namespace::workspace::Workspace;
 #[cfg(test)]
-use namespace::{workspace::Boxed, Namespace, Profile};
+use namespace::{
+    workspace::{Boxed, Workspace},
+    Namespace, Profile,
+};
 pub use overlay::{overlay_supported_with, OverlayWrites};
+use request::BoxRequest;
 pub use sealed::{drifted, seal, sealed_store, store_place, Sealed, SEALED_REACH, UNHIDDEN_STORE};
 pub(crate) use serve_args::serve_args_encoded;
 pub use serve_args::{
@@ -652,59 +662,16 @@ pub fn execute_in(
     command: &str,
     timeout: Duration,
 ) -> Result<Executed, String> {
-    let inner = vec![
-        "/bin/bash".to_string(),
-        "-lc".to_string(),
-        command.to_string(),
-    ];
-    let writes = OverlayWrites::Session(session);
-    let workspace = Workspace {
+    let request = BoxRequest {
+        bwrap,
         spec,
         workdir,
         artifacts,
         sealed,
-        scratch,
-        writes,
+        session,
         identity,
-        bundle_root: None,
     };
-    let boxed = io_context(workspace.boxed(&inner), "namespace")?;
-    let spawned = boxed.launch(bwrap, |bwrap| {
-        let bwrap = bwrap
-            .current_dir("/")
-            .env_clear()
-            .env("PATH", "/usr/bin:/bin");
-        let bwrap = bwrap.stdin(Stdio::null()).stdout(Stdio::piped());
-        crate::process::spawned::spawn(bwrap.stderr(Stdio::piped()))
-    });
-    let mut child = io_context(spawned, "could not spawn bwrap")?;
-    let stdout_pipe = child.stdout.take().expect("piped");
-    let stderr_pipe = child.stderr.take().expect("piped");
-    let stdout_thread = std::thread::spawn(move || drain_bounded(stdout_pipe));
-    let stderr_thread = std::thread::spawn(move || drain_bounded(stderr_pipe));
-    let started = Instant::now();
-    let mut timed_out = false;
-    let status = loop {
-        let waited = io_context(child.try_wait(), "wait")?;
-        if let Some(status) = waited {
-            break status;
-        }
-        if started.elapsed() >= timeout {
-            timed_out = true;
-            let _ = child.kill();
-            let reaped = io_context(child.wait(), "wait after kill");
-            break reaped?;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    };
-    let (stdout, stdout_cut) = stdout_thread.join().unwrap_or_default();
-    let (stderr, stderr_cut) = stderr_thread.join().unwrap_or_default();
-    Ok(Executed {
-        stdout: rendered(&stdout, stdout_cut),
-        stderr: rendered(&stderr, stderr_cut),
-        exit_code: status.code().unwrap_or(if timed_out { 124 } else { -1 }),
-        timed_out,
-    })
+    request.execute(scratch, command, timeout)
 }
 
 /// Run a whole command inside the box with its stdio passed through —
@@ -753,32 +720,16 @@ pub fn run_boxed_in(
     bundle_root: Option<&Path>,
     command: &[String],
 ) -> Result<i32, String> {
-    let exe = std::env::current_exe().ok();
-    let sealed = exe.iter().fold(sealed.clone(), |at, exe| at.beside(exe));
-    let mut with_self = spec.clone();
-    with_self.binds.extend(exe.iter().map(|exe| Bind {
-        path: exe.to_string_lossy().into_owned(),
-        mode: BindMode::Ro,
-        mask: Vec::new(),
-    }));
-    let scratch = session.join("call");
-    let workspace = Workspace {
-        spec: &with_self,
+    let request = BoxRequest {
+        bwrap,
+        spec,
         workdir,
         artifacts,
-        sealed: &sealed,
-        scratch: &scratch,
-        writes: OverlayWrites::Ram,
+        sealed,
+        session,
         identity,
-        bundle_root,
     };
-    let boxed = io_context(workspace.boxed(command), "namespace")?;
-    let ran = boxed.launch(bwrap, |bwrap| {
-        let bwrap = bwrap.current_dir("/").env_clear();
-        crate::process::spawned::status(bwrap.env("PATH", "/usr/bin:/bin"))
-    });
-    let status = io_context(ran, "could not spawn bwrap")?;
-    Ok(status.code().unwrap_or(-1))
+    request.run(bundle_root, command)
 }
 
 /// The tool as MCP lists it.
@@ -802,26 +753,6 @@ pub fn tool_definition() -> Value {
             }
         }
     })
-}
-
-/// The MCP config a harness is handed to reach this server alone: one
-/// entry, `brokkr`, running this very binary, as the engine's one MCP
-/// builder writes it (decision 0065 slice two, U7a).
-pub fn mcp_config(
-    brokkr: &Path,
-    workdir: &Path,
-    artifacts: &Path,
-    sealed: &Sealed,
-    spec: &HandsSpec,
-) -> Value {
-    let transport = crate::native_controls::Transport {
-        brokkr,
-        workdir,
-        artifacts,
-        sealed,
-        spec,
-    };
-    transport.document()
 }
 
 /// One JSON-RPC exchange of the MCP stdio transport: newline-delimited

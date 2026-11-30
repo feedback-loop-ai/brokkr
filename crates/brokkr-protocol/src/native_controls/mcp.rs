@@ -17,7 +17,10 @@ use crate::hands::SERVER_NAME;
 use crate::object::{self, Member};
 
 pub(crate) mod agy;
+mod config;
 pub(crate) mod qoder;
+
+pub use config::mcp_config;
 
 /// One value as the body of a TOML basic string (rebuild unit 13-fix-c,
 /// R2): the ONE encoder every value interpolated into a Codex TOML

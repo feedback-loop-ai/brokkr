@@ -33,7 +33,8 @@ use thiserror::Error;
 #[cfg(test)]
 use crate::ResultStatus;
 use crate::{
-    AttemptOutcome, AttemptReport, Body, Cleanup, Message, PreSessionRefusal, Probe, PROTO,
+    AttemptOutcome, AttemptReport, Body, Cleanup, DriverMessage, EngineMessage, Message,
+    PreSessionRefusal, Probe, PROTO,
 };
 mod attempts;
 mod deadline;
@@ -58,7 +59,7 @@ pub use evidence::DriverStderr;
 pub(crate) use evidence::Evidence;
 pub(crate) use launched::Launched;
 use limits::{Exceeded, Frame, Limits, Retained, STDOUT_LINES};
-use outcome::{reached, refuse_foreign, unread};
+use outcome::{out_of_turn, reached, refuse_foreign, unread, write_message};
 // A test seam, hidden from documentation and outside the supported
 // surface: the probe's tests and the runtime engine's play a test whose
 // launches must see no other test's orphan through this one helper.
@@ -240,13 +241,6 @@ fn forward(
     drop(tx.send(Stdout::Eof, 0));
 }
 
-fn write_message(stdin: &mut dyn Write, body: Body) -> std::io::Result<()> {
-    let line = serde_json::to_string(&Message::new(body))?;
-    stdin.write_all(line.as_bytes())?;
-    stdin.write_all(b"\n")?;
-    stdin.flush()
-}
-
 /// The driver's stderr once its pipe reaches EOF, no more than
 /// `stderr_bytes` of it kept (`limits::retained_stderr`).
 fn read_stderr(stderr: impl Read + Send + 'static, stderr_bytes: usize) -> mpsc::Receiver<String> {
@@ -362,8 +356,8 @@ impl DriverProcess {
         self
     }
 
-    fn send(&mut self, body: Body) -> std::io::Result<()> {
-        write_message(&mut self.stdin, body)
+    fn send(&mut self, message: EngineMessage) -> std::io::Result<()> {
+        write_message(&mut self.stdin, message)
     }
 
     /// Send `shutdown`, waiting for the write no later than `until`: a
@@ -374,7 +368,7 @@ impl DriverProcess {
         let mut stdin = std::mem::replace(&mut self.stdin, Box::new(std::io::sink()));
         let (written, done) = mpsc::channel();
         std::thread::spawn(move || {
-            drop(write_message(&mut stdin, Body::Shutdown));
+            drop(write_message(&mut stdin, EngineMessage::Shutdown));
             let _ = written.send(());
         });
         let _ = done.recv_timeout(until.saturating_duration_since(Instant::now()));
@@ -601,7 +595,7 @@ impl DriverProcess {
             };
         }
 
-        if let Err(e) = self.send(Body::Hello {
+        if let Err(e) = self.send(EngineMessage::Hello {
             engine_version: engine_version.to_string(),
         }) {
             // A pipe broken at the greeting is a driver already gone —
@@ -643,7 +637,7 @@ impl DriverProcess {
         if let Some(session_ref) =
             offered.filter(|_| supports.iter().any(|feature| feature == "resume"))
         {
-            if let Err(e) = self.send(Body::Resume {
+            if let Err(e) = self.send(EngineMessage::Resume {
                 effect_id: effect_id.to_string(),
                 attempt_id: attempt_id.to_string(),
                 session_ref,
@@ -652,7 +646,7 @@ impl DriverProcess {
                 return self.end(ended, account);
             }
         }
-        if let Err(e) = self.send(Body::Start {
+        if let Err(e) = self.send(EngineMessage::Start {
             effect_id: effect_id.to_string(),
             attempt_id: attempt_id.to_string(),
             seat: seat.to_string(),
@@ -686,8 +680,12 @@ impl DriverProcess {
                 Err(Ended::Failed(error)) => return Ended::Unread(error),
                 Err(ended) => return ended,
             };
-            match message.body {
-                Body::Accepted {
+            let driver = match DriverMessage::try_from(message.body) {
+                Ok(driver) => driver,
+                Err(engine) => return Ended::Unread(out_of_turn(engine)),
+            };
+            match driver {
+                DriverMessage::Accepted {
                     effect_id: eid,
                     attempt_id: aid,
                     session_ref,
@@ -700,7 +698,7 @@ impl DriverProcess {
                     account.accepted = true;
                     account.session_ref = session_ref;
                 }
-                Body::Checkpoint {
+                DriverMessage::Checkpoint {
                     data,
                     effect_id: eid,
                     attempt_id: aid,
@@ -715,7 +713,7 @@ impl DriverProcess {
                         Err(exceeded) => return Ended::Exceeded(exceeded),
                     }
                 }
-                Body::Result {
+                DriverMessage::Result {
                     refusal,
                     effect_id: eid,
                     attempt_id: aid,
@@ -730,11 +728,8 @@ impl DriverProcess {
                     account.refusal = refusal;
                     return Ended::Reached(reached(status, result, error));
                 }
-                other => {
-                    return Ended::Unread(format!(
-                        "unexpected driver {}",
-                        evidence::of_type(&other)
-                    ))
+                other @ (DriverMessage::Capabilities { .. } | DriverMessage::Cancelled { .. }) => {
+                    return Ended::Unread(out_of_turn(Body::from(other)))
                 }
             }
         }

@@ -67,6 +67,17 @@ fn every_runner_refusal_reads_as_it_always_has() {
             RunnerRefusal::Truncated("--bind".into()),
             "the dsh sandbox profile ends inside --bind's arguments".into(),
         ),
+        (
+            RunnerRefusal::Mounts({
+                let mut bwrap = crate::hands::bwrap::Bwrap::default();
+                bwrap.tmpfs(std::path::Path::new("/a/b"));
+                bwrap.bind_in_place(crate::hands::bwrap::Mount::Bind, std::path::Path::new("/a"));
+                bwrap.finish().unwrap_err()
+            }),
+            "dsh sandbox runner: the mount at /a comes after the mask at /a/b and covers it, \
+             which would put back what the mask hides; a mask follows the binds it sits under"
+                .into(),
+        ),
         // A scope or staged refusal prints as itself, with nothing added.
         (RunnerRefusal::Scope(scope.clone()), scope.to_string()),
         (RunnerRefusal::Staged(staged.clone()), staged.to_string()),

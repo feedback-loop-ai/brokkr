@@ -63,3 +63,41 @@ pub(super) const ESCAPED_ARGUMENTS: &str = "[\"hands\",\"serve\",\"--workdir\",\
     \"{\\\"home\\\":\\\"\\\",\\\"worktree\\\":{\\\"path\\\":\\\"\\\",\\\"identity\\\":null},\
     \\\"git\\\":null,\\\"binds\\\":[],\\\"store\\\":null}\",\"--spec\",\
     \"{\\\"binds\\\":[],\\\"kind\\\":\\\"workspace\\\",\\\"network\\\":false}\"]";
+
+#[test]
+fn the_harness_config_names_this_binary_and_the_spec() {
+    use crate::hands::{seal, serve_args, tool_definition, GitFacts, HandsSpec, SERVER_NAME};
+    use serde_json::json;
+    use std::path::Path;
+
+    let spec = HandsSpec::parse(&json!({"kind": "workspace", "network": true})).unwrap();
+    let (work, artifacts) = (Path::new("/work"), Path::new("/state/artifacts"));
+    let reach = seal(&spec, Path::new("/home"), work, &GitFacts::default(), None);
+    let brokkr = Path::new("/usr/local/bin/brokkr");
+    let config = super::super::mcp_config(brokkr, work, artifacts, &reach, &spec);
+    assert_eq!(
+        config["mcpServers"][SERVER_NAME]["command"],
+        "/usr/local/bin/brokkr"
+    );
+    let args = serve_args(work, artifacts, &reach, &spec);
+    let carried = [
+        "--workdir",
+        "/work",
+        "--artifacts",
+        "/state/artifacts",
+        "--reach",
+    ];
+    assert_eq!(&args[..7], [&["hands", "serve"][..], &carried].concat());
+    assert_eq!(
+        serde_json::from_str::<crate::hands::Sealed>(&args[7]).unwrap(),
+        reach
+    );
+    assert_eq!(args[8], "--spec");
+    assert_eq!(
+        HandsSpec::parse(&serde_json::from_str(&args[9]).unwrap()).unwrap(),
+        spec
+    );
+    assert_eq!(config["mcpServers"][SERVER_NAME]["args"], json!(args));
+    let definition = tool_definition();
+    assert_eq!(definition["inputSchema"]["required"], json!(["command"]));
+}

@@ -3,6 +3,7 @@ use rustix::process::Pid;
 use serde_json::json;
 
 mod attempt_correlation;
+mod direction;
 mod refusal_tests;
 mod tracker_scope;
 

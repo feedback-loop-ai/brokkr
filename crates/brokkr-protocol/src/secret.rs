@@ -754,6 +754,7 @@ pub fn mask_text(bytes: &[u8], bindings: &[BoundSecret]) -> String {
 pub use guard::{json_numbers, Guard};
 pub use handoff::{exec_confined, send_environment};
 
+pub(crate) mod ansi;
 mod guard;
 pub(crate) mod handoff;
 mod mask;

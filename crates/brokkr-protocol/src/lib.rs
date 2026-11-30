@@ -8,6 +8,7 @@
 
 pub mod adapters;
 pub(crate) mod base64;
+mod bounded;
 pub mod broker;
 mod declared_transcript;
 pub mod dsh_sandbox;
@@ -23,6 +24,7 @@ pub mod secret;
 mod served_home;
 mod transcript;
 pub mod tree;
+mod wire;
 pub mod zstd;
 
 pub use declared_transcript::{DeclaredTranscriptKind, InvalidDeclaredTranscriptKind};
@@ -30,6 +32,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 pub use served_home::{dsh_served, holds_dotenv, DshRefusal, DshServed};
 pub use transcript::{driver_kind, driver_kinds};
+pub use wire::{Body, DriverMessage, EngineMessage};
 
 pub const PROTO: &str = "forge-driver/v1";
 
@@ -316,7 +319,9 @@ impl<'de> Deserialize<'de> for PreSessionRefusal {
 /// 1(a)). A missing key still takes the field's `default`. The impl is the
 /// one reader, so this field never restates its body (#430 L4; decision
 /// 0071 rulings 5 and 6).
-fn read_present_refusal<'de, D>(deserializer: D) -> Result<Option<PreSessionRefusal>, D::Error>
+pub(crate) fn read_present_refusal<'de, D>(
+    deserializer: D,
+) -> Result<Option<PreSessionRefusal>, D::Error>
 where
     D: serde::Deserializer<'de>,
 {
@@ -362,80 +367,6 @@ pub struct Message {
     pub msg_id: String,
     #[serde(flatten)]
     pub body: Body,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
-pub enum Body {
-    // engine -> driver
-    Hello {
-        engine_version: String,
-    },
-    Start {
-        effect_id: String,
-        attempt_id: String,
-        seat: String,
-        input: Value,
-        /// Decision 0103 ruling 4(a): this invocation is a one-turn probe,
-        /// present and `true` only under `driver-refusal/v1`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        probe: Option<Probe>,
-    },
-    Resume {
-        effect_id: String,
-        attempt_id: String,
-        session_ref: String,
-    },
-    Cancel {
-        effect_id: String,
-    },
-    Shutdown,
-    // driver -> engine
-    Capabilities {
-        driver: String,
-        version: String,
-        supports: Vec<String>,
-        /// Decision 0103 ruling 4(a): the driver can run a one-turn probe,
-        /// present and `true` only under `driver-refusal/v1`. It is never
-        /// a `supports` entry: that list is closed by the frozen v1
-        /// schema to `resume`, `checkpoint` and `cancel`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        probe: Option<Probe>,
-    },
-    Accepted {
-        effect_id: String,
-        attempt_id: String,
-        #[serde(default)]
-        session_ref: Option<String>,
-    },
-    Checkpoint {
-        effect_id: String,
-        attempt_id: String,
-        data: Value,
-    },
-    Result {
-        effect_id: String,
-        attempt_id: String,
-        status: ResultStatus,
-        #[serde(default)]
-        result: Option<Value>,
-        #[serde(default)]
-        error: Option<String>,
-        /// Decision 0103 ruling 1(a): the one typed provider refusal this
-        /// invocation classified before its first turn, present only under
-        /// `driver-refusal/v1`. Absent reads as no typed refusal and the
-        /// engine keeps today's path; a present value that cannot be read
-        /// is refused by name, `null` included.
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "read_present_refusal"
-        )]
-        refusal: Option<PreSessionRefusal>,
-    },
-    Cancelled {
-        effect_id: String,
-    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -592,10 +523,20 @@ pub struct CleanupEvidence {
     cleanup: Cleanup,
 }
 
+// The hands-side modules import nothing of the driver side (decision 0129).
+#[cfg(test)]
+mod module_layers_tests;
+
 // The binary's one environment guard (#357).
 #[cfg(test)]
 #[path = "../../../tests/support/env_guard.rs"]
 mod env_guard;
+
+// The one script installer no test descriptor wrote (#255), shared by the
+// probe and hands suites.
+#[cfg(test)]
+#[path = "../../../tests/support/executable.rs"]
+mod executable;
 
 // The one bounded fixture for a reaped pid (#430).
 #[cfg(test)]

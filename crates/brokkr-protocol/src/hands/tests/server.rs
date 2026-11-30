@@ -660,7 +660,7 @@ fn a_package_root_that_widens_or_shadows_the_box_refuses() {
 
 /// A server box's argv closed on `/` with no command.
 fn closed(namespace: Namespace) -> Vec<String> {
-    namespace.enter(Path::new("/"), &[])
+    namespace.enter(Path::new("/"), &[]).unwrap()
 }
 
 #[test]

@@ -2,11 +2,11 @@
 
 use std::ops::Range;
 
+use super::ansi::{without_ansi, without_ansi_with_offsets};
 use super::{
     advance, covered, needles, projected_encodings, BoundSecret, Encoder, MIN_VALUE_BYTES,
     NEEDLE_ENCODINGS,
 };
-use crate::adapters::escapes::{without_ansi, without_ansi_with_offsets};
 
 type Run<'a> = (usize, usize, &'a str);
 

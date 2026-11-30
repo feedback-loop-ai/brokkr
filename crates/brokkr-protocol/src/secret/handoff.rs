@@ -13,8 +13,8 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::{bind_environment, store, wipe, BoundSecret, Secret};
+use crate::bounded::bounded_line;
 use crate::broker::Refusal;
-use crate::native_controls::bounded_line;
 
 /// The most bytes the binding frame's body holds (MB4).
 pub(super) const HANDOFF_MAX: usize = 1 << 20;
