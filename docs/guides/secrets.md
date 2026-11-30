@@ -210,6 +210,7 @@ without declaring `secrets` on each seat (decision 0012's proposed
 - **How to bind one.** Store the provider key in the machine-wide host
   store (or a workspace store) from STDIN:
 
-  ```
-  $ brokkr system secrets set --host DASHSCOPE_API_KEY
-  ```
+```
+$ brokkr system secrets set --host DASHSCOPE_API_KEY
+set DASHSCOPE_API_KEY in …/brokkr/secrets.env (host)
+```
