@@ -223,7 +223,8 @@ fn participant_transcript(db: &Path, store: &Store, rest: &str) -> Response {
     // The browser reads one journal, so its subject is hearth zero's.
     let subject = brokkr_view::Subject::of(0, None, run_id.clone(), &participant);
     let read = local_transcript::read_local(&subject, crate::local_projects_home().as_deref());
-    let read = local_transcript::mask_secrets(read, &local_transcript::store_beside(db));
+    let pinned = local_transcript::pinned_store(store, &run_id);
+    let read = local_transcript::mask_run_secrets(read, pinned.as_deref(), db);
     Response {
         status: if read.is_readable() {
             "200 OK"

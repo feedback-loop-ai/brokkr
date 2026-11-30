@@ -72,16 +72,18 @@ fn resolve_subject(
     subject: &tui::Subject,
     force: bool,
     seen: &mut Option<SourceStamp>,
-    secrets: &std::path::Path,
+    stores: (&Store, &std::path::Path),
     projects_home: Option<&str>,
 ) -> (Option<TranscriptRead>, bool) {
     let identity_changed = seen
         .as_ref()
         .is_none_or(|stamp| !stamp.same_subject(subject));
     let fresh = if force || subject.working || identity_changed {
-        Some(local_transcript::mask_secrets(
+        let pinned = local_transcript::pinned_store(stores.0, &subject.run);
+        Some(local_transcript::mask_run_secrets(
             local_transcript::read_local(subject, projects_home),
-            secrets,
+            pinned.as_deref(),
+            stores.1,
         ))
     } else {
         None
@@ -103,14 +105,14 @@ fn resolve_subject(
 fn resolve_transcript(
     ask: &tui::Ask,
     seen: &mut Option<SourceStamp>,
-    secrets: &std::path::Path,
+    stores: (&Store, &std::path::Path),
     projects_home: Option<&str>,
 ) -> (Option<TranscriptRead>, bool) {
     let Some(subject) = ask.subject.as_ref() else {
         *seen = None;
         return (None, false);
     };
-    resolve_subject(subject, ask.force, seen, secrets, projects_home)
+    resolve_subject(subject, ask.force, seen, stores, projects_home)
 }
 
 /// Rebuild the selected subject from the freshly folded run, so authority
@@ -213,10 +215,9 @@ fn read_views(
     // The prose is masked against the secrets store beside this journal
     // before the stamp keeps it, so a refresh compares masked to masked.
     // The projects home is resolved once for both reads this frame makes.
-    let secrets = local_transcript::store_beside(db);
     let home = crate::local_projects_home();
     let (transcript, transcript_changed) =
-        resolve_transcript(&ask, seen, &secrets, home.as_deref());
+        resolve_transcript(&ask, seen, (&store, db), home.as_deref());
     // A journal that is not the file the fleet was kept from has moved,
     // whatever head the open run still holds in it: the selected run is
     // opened again with the fleet.
@@ -244,7 +245,8 @@ fn read_views(
         Reconcile {
             prior: ask.subject.as_ref(),
             view: run.as_ref(),
-            secrets: &secrets,
+            store: &store,
+            journal: db,
             home: home.as_deref(),
         },
         transcript,
@@ -525,7 +527,8 @@ fn no_journal_yet(
 struct Reconcile<'a> {
     prior: Option<&'a tui::Subject>,
     view: Option<&'a brokkr_view::RunView>,
-    secrets: &'a Path,
+    store: &'a Store,
+    journal: &'a Path,
     home: Option<&'a str>,
 }
 
@@ -544,7 +547,14 @@ fn reconciled(
     };
     match refreshed_subject(prior, view) {
         Some(fresh) if &fresh != prior => {
-            resolve_subject(&fresh, true, seen, against.secrets, against.home).0
+            resolve_subject(
+                &fresh,
+                true,
+                seen,
+                (against.store, against.journal),
+                against.home,
+            )
+            .0
         }
         // An unchanged participant: the resolved read still speaks for
         // it.
