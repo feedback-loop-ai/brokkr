@@ -4,12 +4,12 @@ use serde_json::json;
 use std::path::PathBuf;
 use std::process::Command;
 
-fn always_missing(_: &str) -> Option<String> {
-    None
+fn always_missing(_: &str) -> Probed {
+    Probed::NotFound
 }
 
-fn always_present(_: &str) -> Option<String> {
-    Some("1.0.0".into())
+fn always_present(_: &str) -> Probed {
+    Probed::Answered("1.0.0".into())
 }
 
 fn openspec_present(program: &str) -> Option<String> {
@@ -212,7 +212,7 @@ fn doctor_reports_a_realms_dialect_tool_pin_and_required_files() {
 fn doctor_reports_a_realm_without_a_dialect() {
     let dir = tempfile::tempdir().unwrap();
     let world = dialect_world(dir.path(), false);
-    let report = dialects(&world, always_missing, box_missing);
+    let report = dialects(&world, |p| always_missing(p).version(), box_missing);
     assert_eq!(report.render(), "ok       dialect app: none declared");
     assert!(report.healthy);
 }
@@ -259,7 +259,7 @@ fn realm_report(dir: &Path) -> Report {
         healthy: true,
         lines: Vec::new(),
     };
-    report_realm(&mut report, dir, None, always_missing);
+    report_realm(&mut report, dir, None, |p| always_missing(p).version());
     report
 }
 
@@ -391,7 +391,7 @@ fn doctor_reports_a_broken_realm_map_and_an_unusable_dialect() {
         healthy: true,
         lines: Vec::new(),
     };
-    report_realm(&mut report, broken.path(), None, always_missing);
+    report_realm(&mut report, broken.path(), None, |_| None);
     assert!(report.render().contains("MISSING  realms map:"));
 
     let invalid = tempfile::tempdir().unwrap();
@@ -438,7 +438,7 @@ fn doctor_warns_for_a_missing_dialect_tool_but_fails_a_missing_required_file() {
     let dir = tempfile::tempdir().unwrap();
     install_openspec_dialect(dir.path());
     let world = dialect_world(dir.path(), true);
-    let report = dialects(&world, always_missing, box_missing);
+    let report = dialects(&world, |p| always_missing(p).version(), box_missing);
     let rendered = report.render();
     assert!(rendered.contains("warn     dialect app: openspec · tool binary 'openspec' not found · pinned 1.12.0 — the design route will refuse to run · probed inside the box"), "{rendered}");
     assert!(
@@ -447,7 +447,7 @@ fn doctor_warns_for_a_missing_dialect_tool_but_fails_a_missing_required_file() {
     );
     assert!(!report.healthy);
 
-    let mismatch = dialects(&world, always_present, box_present);
+    let mismatch = dialects(&world, |p| always_present(p).version(), box_present);
     assert!(mismatch
         .render()
         .contains("pinned 1.12.0 (version differs)"));
@@ -484,7 +484,7 @@ fn doctor_believes_the_box_over_the_host() {
     let dir = tempfile::tempdir().unwrap();
     dialect_realm(dir.path(), "app");
     let world = dialect_world(dir.path(), true);
-    let report = dialects(&world, always_missing, box_openspec);
+    let report = dialects(&world, |p| always_missing(p).version(), box_openspec);
     let rendered = report.render();
     assert!(
         rendered.contains(
@@ -536,7 +536,7 @@ fn doctor_says_when_the_box_could_not_be_built() {
     // With no host answer either, the existing refusal stands — and it
     // still names the surface that answered, because "not found" read
     // off a host whose box never stood is not the gate's verdict.
-    let absent = dialects(&world, always_missing, box_unbuildable);
+    let absent = dialects(&world, |p| always_missing(p).version(), box_unbuildable);
     assert!(
         absent.render().contains(
             "tool binary 'openspec' not found · pinned 1.12.0 — the design route will \
@@ -980,7 +980,7 @@ fn spark_key_is_set(name: &str) -> bool {
     name == "SPARK_API_KEY"
 }
 
-fn shipped(dir: &Path, probe: fn(&str) -> Option<String>) -> Report {
+fn shipped(dir: &Path, probe: fn(&str) -> Probed) -> Report {
     doctor_with_probe(
         None,
         dir,
@@ -1723,12 +1723,12 @@ fn doctor_names_the_boundaries_this_machine_offers_and_judges_hands_by_the_realm
     if hermetic_tests::rerun_with_git() {
         return;
     }
-    fn linux_box(program: &str) -> Option<String> {
+    fn linux_box(program: &str) -> Probed {
         match program {
-            "bwrap" => Some("0.11.0".into()),
-            "docker" => Some("27.0".into()),
-            "sandbox-exec" => None,
-            _ => Some("1.0.0".into()),
+            "bwrap" => Probed::Answered("0.11.0".into()),
+            "docker" => Probed::Answered("27.0".into()),
+            "sandbox-exec" => Probed::NotFound,
+            _ => Probed::Answered("1.0.0".into()),
         }
     }
     let dir = tempfile::tempdir().unwrap();
@@ -1757,7 +1757,7 @@ fn doctor_names_the_boundaries_this_machine_offers_and_judges_hands_by_the_realm
     // `--bundle` in a `harness` realm on a machine without bubblewrap
     // stays healthy on the hands account; in a `seatbelt` realm the line
     // warns about the slice with and without the tool.
-    let under = |boundary: Boundary, probe: fn(&str) -> Option<String>| {
+    let under = |boundary: Boundary, probe: fn(&str) -> Probed| {
         doctor_in(
             Some(&workspace().join("recipes/fast")),
             dir.path(),
@@ -1784,7 +1784,7 @@ fn doctor_names_the_boundaries_this_machine_offers_and_judges_hands_by_the_realm
         harness.contains("ok       bundle: 'fast' compiles"),
         "{harness}"
     );
-    for probe in [always_missing as fn(&str) -> Option<String>, always_present] {
+    for probe in [always_missing as fn(&str) -> Probed, always_present] {
         let seatbelt = under(Boundary::Seatbelt, probe);
         assert!(
             seatbelt.contains(
@@ -1973,10 +1973,10 @@ fn the_dsh_composite_detail_reports_each_disposition() {
 #[test]
 fn doctor_appends_the_dsh_composite_detail_to_the_provider_line() {
     let dir = tempfile::tempdir().unwrap();
-    fn fake_composite(adapter: &Adapter, probe: fn(&str) -> Option<String>) -> Observed {
+    fn fake_composite(adapter: &Adapter, probe: fn(&str) -> Probed) -> Observed {
         Observed {
             binary: adapter.binary.clone(),
-            version: probe(&adapter.binary),
+            version: probe(&adapter.binary).version(),
             warning: false,
             suffix: "composite deadbeef plugin feedface (no declared wrapper_digest)".to_string(),
             cause: None,
@@ -2007,10 +2007,10 @@ fn doctor_appends_the_dsh_composite_detail_to_the_provider_line() {
 #[test]
 fn doctor_warns_when_the_dsh_composite_differs_from_a_declared_digest() {
     let dir = tempfile::tempdir().unwrap();
-    fn warning_composite(adapter: &Adapter, probe: fn(&str) -> Option<String>) -> Observed {
+    fn warning_composite(adapter: &Adapter, probe: fn(&str) -> Probed) -> Observed {
         Observed {
             binary: adapter.binary.clone(),
-            version: probe(&adapter.binary),
+            version: probe(&adapter.binary).version(),
             warning: true,
             suffix:
                 "composite deadbeef plugin feedface (differs from the declared wrapper_digest feedface)"
@@ -2057,7 +2057,7 @@ fn dsh_provider_line_reads_the_real_adapter_and_its_seams() {
         .providers()
         .find(|adapter| adapter.provider == "dsh")
         .expect("the shipped dsh adapter");
-    let observed = dsh_provider_line(adapter, tool_version);
+    let observed = dsh_provider_line(adapter, tool_probed);
     // A host without DSH reports no version and no composite suffix; a
     // host with one reports both. Either way the two halves agree, and
     // the line names what the seam selected or what it looked for.
@@ -2950,7 +2950,7 @@ fn a_refused_pnpm_lock_stops_the_line_before_either_probe() {
 /// that was never made.
 #[test]
 fn a_selected_and_unprobed_dsh_is_not_reported_missing() {
-    fn refused_admission(adapter: &Adapter, _: fn(&str) -> Option<String>) -> Observed {
+    fn refused_admission(adapter: &Adapter, _: fn(&str) -> Probed) -> Observed {
         dsh_provider_line_with(
             adapter,
             |invocation| panic!("a probe of {invocation:?} after a refused admission"),
@@ -2972,7 +2972,7 @@ fn a_selected_and_unprobed_dsh_is_not_reported_missing() {
     let availability = probe_providers(
         &mut report,
         &workspace().join("adapters"),
-        |_| None,
+        |_| Probed::NotFound,
         refused_admission,
     );
     let rendered = report.render();
@@ -3082,7 +3082,7 @@ fn the_dsh_probe_runs_the_selected_invocation_and_not_its_canonical_target() {
 #[test]
 fn the_unavailable_line_escapes_the_binary_and_the_selection_cause() {
     let dir = tempfile::tempdir().unwrap();
-    fn injected(adapter: &Adapter, _: fn(&str) -> Option<String>) -> Observed {
+    fn injected(adapter: &Adapter, _: fn(&str) -> Probed) -> Observed {
         assert_eq!(adapter.provider, "dsh");
         Observed {
             binary: "/tmp/x\n\u{1b}[2Jdsh".to_string(),
@@ -3120,7 +3120,7 @@ fn the_unavailable_line_escapes_the_binary_and_the_selection_cause() {
     );
     // A provider whose probe failed with an executable in hand renders
     // no cause: the arm is the same, the suffix is not.
-    fn selected_but_silent(adapter: &Adapter, _: fn(&str) -> Option<String>) -> Observed {
+    fn selected_but_silent(adapter: &Adapter, _: fn(&str) -> Probed) -> Observed {
         Observed {
             binary: adapter.binary.clone(),
             version: None,

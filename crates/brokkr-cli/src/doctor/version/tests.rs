@@ -13,6 +13,7 @@ use crate::doctor::hermetic_tests::{doctored_in, rerun_alone, rerun_alone_throug
 use rustix::io::Errno;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::ChildStdout;
 
 /// How long a test waits for anything before it fails instead of hanging:
 /// the bound and generous slack for a loaded host.
@@ -853,6 +854,12 @@ fn an_esrch_first_asked_past_the_settle_is_not_gone() {
     assert_eq!((gone, asked), (false, 0));
 }
 
+/// What the spawned `child` answered by `deadline`, as [`settled_with`]
+/// reads it: its output, only where it answered.
+fn settled(child: Child, deadline: Instant, call: &mut Calls<'_>) -> Option<Vec<u8>> {
+    settled_with(child, deadline, call, Some).answer()
+}
+
 /// K2 of #1137: a leader the probe cannot wait for (ECHILD) left no
 /// status, and its id may be another process's: no version, at once, and
 /// neither kill nor any question is sent to its id.
@@ -1083,4 +1090,80 @@ fn the_posix_shell_probe_executes_a_portable_shell_operation() {
         return;
     }
     assert_eq!(tool_version("sh").as_deref(), Some("POSIX shell"));
+}
+
+/// #515: what a tool planted to run `body` did, probed by its absolute
+/// path as doctor probes a provider's binary.
+#[cfg(target_os = "linux")]
+fn scripted(body: &str) -> Probed {
+    let dir = tempfile::tempdir().unwrap();
+    let tool = plant(dir.path(), "provider", body);
+    let program = tool.to_str().unwrap().to_owned();
+    timed(move || tool_probed(&program)).0
+}
+
+/// The issue's own wrapper: it refuses `--version` with exit 1 and its
+/// reason on standard error, which the probe reads.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tool_refusing_its_probe_exited_with_its_first_stderr_line() {
+    if rerun_alone(&[]) {
+        return;
+    }
+    let body = "echo 'REFUSE: UNSTAMPED repo' >&2\necho 'second' >&2\nexit 1";
+    let said = "REFUSE: UNSTAMPED repo".to_string();
+    let ended = Ended::Code(1);
+    assert_eq!(scripted(body), Probed::Exited { ended, said });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tool_failing_in_silence_exited_and_said_nothing() {
+    if rerun_alone(&[]) {
+        return;
+    }
+    let said = String::new();
+    let ended = Ended::Code(1);
+    assert_eq!(scripted("exit 1"), Probed::Exited { ended, said });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tool_succeeding_without_a_line_is_silent() {
+    if rerun_alone(&[]) {
+        return;
+    }
+    assert_eq!(scripted("exit 0"), Probed::Silent);
+}
+
+/// What a failing tool wrote is not doctor's: its escape is stripped.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failing_tools_stderr_line_is_escaped() {
+    if rerun_alone(&[]) {
+        return;
+    }
+    let said = "no[2Jwiring".to_string();
+    let ended = Ended::Code(2);
+    let body = "printf 'no\\033[2Jwiring\\n' >&2\nexit 2";
+    assert_eq!(scripted(body), Probed::Exited { ended, said });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tool_answering_is_its_version() {
+    if rerun_alone(&[]) {
+        return;
+    }
+    let version = Probed::Answered("provider 2.0".to_string());
+    assert_eq!(scripted("echo 'provider 2.0'"), version);
+}
+
+/// Nothing is spawned for a path that does not exist, so no kill can be
+/// sent and the test needs no PID namespace.
+#[test]
+fn a_path_that_does_not_exist_is_not_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let absent = dir.path().join("absent");
+    assert_eq!(tool_probed(absent.to_str().unwrap()), Probed::NotFound);
 }

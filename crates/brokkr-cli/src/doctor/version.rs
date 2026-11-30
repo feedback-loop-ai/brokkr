@@ -22,9 +22,15 @@
 //!
 //! What a process group cannot do: a descendant that leaves the group
 //! (`setsid`, `setpgid`) is out of the group kill's reach and survives it.
-//! It may hold the tool's standard output open. The read ends at the bound
-//! all the same, whatever holds the pipe, so it never holds doctor past
-//! the bound, and a tool whose output did not close gave no version.
+//! It may hold the tool's standard output or standard error open. Each
+//! read ends at the bound all the same, whatever holds the pipe, so it
+//! never holds doctor past the bound, and a tool whose output did not
+//! close gave no version. A standard error still held says nothing.
+//!
+//! What a probe saw is a [`Probed`] (#515): a version only on exactly the
+//! terms above, and otherwise the spawn's error, the leader's failing
+//! status with the first line it wrote on standard error, a success that
+//! printed no line, or no answer, so doctor can say which.
 //!
 //! SIGCHLD is at its default for a probe's life ([`ChildrenWaited`]), so
 //! the kernel never reaps the leader itself: it stays the probe's zombie,
@@ -43,10 +49,10 @@
 //! child (ECHILD), is looked for once more just before the kills, whatever
 //! the clock reads.
 
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::os::fd::AsFd;
-use std::os::unix::process::CommandExt;
-use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -80,17 +86,94 @@ const READ_CAP: usize = 4096;
 /// How often the wait looks whether the tool has exited.
 const POLL: Duration = Duration::from_millis(10);
 
+/// What one probe saw of a tool (#515). `V` is its version: the line
+/// doctor reports, or the bytes the tool wrote where a test reads them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Probed<V = String> {
+    /// It exited 0 within the bound, its output closed, it was reaped and
+    /// its group answered gone within the settle, and it said this.
+    Answered(V),
+    /// As [`Probed::Answered`], but the line it printed is empty.
+    Silent,
+    /// The spawn found no such file.
+    NotFound,
+    /// The spawn failed otherwise, with this error.
+    Unstarted(String),
+    /// SIGCHLD's default was refused, so nothing was spawned.
+    NotAsked,
+    /// As [`Probed::Answered`], but its status was not success: how it
+    /// ended, and the first line of its standard error through `Safe`,
+    /// empty when it wrote none.
+    Exited { ended: Ended, said: String },
+    /// Anything else: the bound passed, the output did not close, the
+    /// group was not gone or the status not read by the settle, or the
+    /// leader was reaped by someone else.
+    Unanswered,
+}
+
+/// How a leader whose status was read and is not success ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ended {
+    /// It exited with this code.
+    Code(i32),
+    /// This signal ended it.
+    Signal(i32),
+}
+
+impl Ended {
+    /// How `status` ended. The reap asks for no stopped child, so a
+    /// status with no exit code is a signalled one.
+    fn of(status: ExitStatus) -> Ended {
+        match status.code() {
+            Some(code) => Ended::Code(code),
+            None => Ended::Signal(libc::WTERMSIG(status.into_raw())),
+        }
+    }
+}
+
+impl<V> Probed<V> {
+    /// The version, only where the tool answered with one.
+    pub(super) fn answer(self) -> Option<V> {
+        match self {
+            Probed::Answered(version) => Some(version),
+            Probed::Silent
+            | Probed::NotFound
+            | Probed::Unstarted(_)
+            | Probed::NotAsked
+            | Probed::Exited { .. }
+            | Probed::Unanswered => None,
+        }
+    }
+}
+
+impl Probed {
+    /// The version as [`tool_version`] gives it: an empty line where the
+    /// tool answered with none, and `None` where it did not answer.
+    pub(super) fn version(&self) -> Option<String> {
+        let silent = (*self == Probed::Silent).then(String::new);
+        self.clone().answer().or(silent)
+    }
+}
+
 pub(super) fn tool_version(program: &str) -> Option<String> {
+    tool_probed(program).version()
+}
+
+/// What `program` did when doctor asked its version (#515).
+pub(super) fn tool_probed(program: &str) -> Probed {
     let mut command = Command::new(program);
     // POSIX `sh` has no portable `--version`; dash exits 2 for it even
     // though the executable is healthy. The exec adapter needs presence,
     // not a shell brand, so probe the one operation every `sh` promises.
-    if program == "sh" {
+    let read: fn(Vec<u8>) -> String = if program == "sh" {
         command.args(["-c", "printf 'POSIX shell'"]);
-        return answered(command, VERSION_BOUND).map(|out| String::from_utf8_lossy(&out).into());
-    }
-    command.arg("--version");
-    answered(command, VERSION_BOUND).map(|out| safe_line(&out))
+        |out| String::from_utf8_lossy(&out).into()
+    } else {
+        command.arg("--version");
+        |out| safe_line(&out)
+    };
+    let line = |out| Some(read(out)).filter(|line: &String| !line.is_empty());
+    probed_with(command, VERSION_BOUND, &mut sent, disposed, line)
 }
 
 /// The version of a SELECTED executable, asked as native asks it: the
@@ -117,47 +200,73 @@ fn answered(command: Command, bound: Duration) -> Option<Vec<u8>> {
 /// [`disposed`] on the host, a played answer in a test. A default that
 /// `set` refuses spawns nothing.
 fn answered_with(
-    mut command: Command,
+    command: Command,
     bound: Duration,
     call: &mut Calls<'_>,
     set: Sigaction,
 ) -> Option<Vec<u8>> {
-    let _waited = ChildrenWaited::held(set)?;
+    probed_with(command, bound, call, set, Some).answer()
+}
+
+/// What `command` did, probed as [`answered_with`] probes it, with what
+/// it wrote read by `read`: `None` from `read` is a tool that printed no
+/// version. A default that `set` refuses spawns nothing.
+fn probed_with<V>(
+    mut command: Command,
+    bound: Duration,
+    call: &mut Calls<'_>,
+    set: Sigaction,
+    read: impl FnOnce(Vec<u8>) -> Option<V>,
+) -> Probed<V> {
+    let Some(_waited) = ChildrenWaited::held(set) else {
+        return Probed::NotAsked;
+    };
     let deadline = Instant::now() + bound;
     let spawned = command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .process_group(0)
         .spawn();
-    settled(spawned.ok()?, deadline, call)
+    match spawned {
+        Ok(child) => settled_with(child, deadline, call, read),
+        Err(error) if error.kind() == ErrorKind::NotFound => Probed::NotFound,
+        Err(error) => Probed::Unstarted(error.to_string()),
+    }
 }
 
-/// What the spawned `child` answered by `deadline`, once its group and
-/// it are killed and it is reaped. Both kills are sent before the reap,
-/// while the leader is unreaped and its zombie pins the group's id, so
-/// neither lands on a recycled id; a leader the probe cannot wait for is
-/// sent neither. After the reap the group is only asked ([`group_gone`]).
+/// What the spawned `child` did by `deadline`, once its group and it are
+/// killed and it is reaped. Both kills are sent before the reap, while
+/// the leader is unreaped and its zombie pins the group's id, so neither
+/// lands on a recycled id; a leader the probe cannot wait for is sent
+/// neither. After the reap the group is only asked ([`group_gone`]).
 ///
 /// One group kill is enough, so it is not repeated: once the kernel has
 /// delivered SIGKILL to a group, no member of it can fork a new one. A
 /// member doctor may not signal (EPERM) is not killed, keeps the group,
-/// and so the read is no version: fail-closed.
-fn settled(mut child: Child, deadline: Instant, call: &mut Calls<'_>) -> Option<Vec<u8>> {
-    let read = drained(child.stdout.take(), deadline);
+/// and so the read is unanswered: fail-closed. Its standard error is read
+/// only once all of that is settled, so it moves no kill.
+fn settled_with<V>(
+    mut child: Child,
+    deadline: Instant,
+    call: &mut Calls<'_>,
+    read: impl FnOnce(Vec<u8>) -> Option<V>,
+) -> Probed<V> {
+    let out = drained(child.stdout.take(), deadline);
+    let err = drained(child.stderr.take(), deadline);
     let exited = match exited_by(&child, deadline) {
-        Leader::Reaped => return None,
+        Leader::Reaped => return Probed::Unanswered,
         Leader::Exited => true,
         Leader::Running => false,
     };
     let left = deadline.saturating_duration_since(Instant::now());
-    let output = exited.then(|| read.recv_timeout(left).ok()).flatten();
+    let output = exited.then(|| out.recv_timeout(left).ok()).flatten();
     let leader = Pid::from_child(&child);
     // One last look just before the kills, whatever the clock reads: a
     // leader that is no child to wait for is sent neither, even when its
     // ECHILD was first seen past the deadline, which `before` refuses.
     if seen(leader) == Some(Leader::Reaped) {
-        return None;
+        return Probed::Unanswered;
     }
     // Neither kill's own answer is read: the bounded reap shows whether
     // the leader ended, and the kernel's answer whether the group did.
@@ -168,10 +277,27 @@ fn settled(mut child: Child, deadline: Instant, call: &mut Calls<'_>) -> Option<
     // so a killed group's end is observed on the timed-out path too.
     let status = reaped(&mut child, settle);
     let gone = status.is_some() && group_gone(leader, settle, call);
-    let answered = gone && status.is_some_and(|status| status.success());
-    match output {
-        Some(Answer::Closed(bytes)) => answered.then_some(bytes),
-        Some(Answer::Expired) | None => None,
+    match (output, status.filter(|_| gone)) {
+        (Some(Answer::Closed(bytes)), Some(status)) if status.success() => {
+            read(bytes).map_or(Probed::Silent, Probed::Answered)
+        }
+        (Some(Answer::Closed(_)), Some(status)) => Probed::Exited {
+            ended: Ended::of(status),
+            said: said(err, deadline),
+        },
+        (Some(Answer::Expired) | None, _) | (_, None) => Probed::Unanswered,
+    }
+}
+
+/// The first line a tool that failed wrote on its standard error, through
+/// `Safe`; empty when it wrote none, or its pipe was still held open at
+/// `deadline`. Its group is gone by now, so only a descendant that left
+/// the group can hold the pipe, and only to `deadline`.
+fn said(err: Receiver<Answer>, deadline: Instant) -> String {
+    let left = deadline.saturating_duration_since(Instant::now());
+    match err.recv_timeout(left) {
+        Ok(Answer::Closed(bytes)) => safe_line(&bytes),
+        Ok(Answer::Expired) | Err(_) => String::new(),
     }
 }
 
@@ -362,7 +488,10 @@ enum Answer {
 
 /// How `pipe` ended by `deadline`, read on a thread of its own so the
 /// wait keeps its bound.
-fn drained(pipe: Option<ChildStdout>, deadline: Instant) -> Receiver<Answer> {
+fn drained<P>(pipe: Option<P>, deadline: Instant) -> Receiver<Answer>
+where
+    P: Read + AsFd + Send + 'static,
+{
     let (sender, received) = channel();
     std::thread::spawn(move || {
         let answer = pipe.map_or(Answer::Expired, |pipe| kept(pipe, deadline));

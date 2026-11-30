@@ -2,38 +2,52 @@
 //! observes of each provider an adapter file declares, the line it prints,
 //! and the availability fact it records.
 
+use std::ffi::OsStr;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+
 use brokkr_runtime::agents::Adapter;
 use brokkr_runtime::{Availability, Presence};
 
+use super::version::{Ended, Probed, VERSION_BOUND};
 use super::{safe, CompositeProbe, Observed, Report};
 use crate::render::Safe;
 
 /// Probe one provider and report its line: its version where the probe
-/// answered, why it was not probed where selection refused, and the
+/// answered, why it was not probed where selection refused, what its
+/// binary did where it was found and did not answer (#515), and the
 /// binary it could not find otherwise.
 pub(super) fn probe_provider(
     report: &mut Report,
     availability: &mut Availability,
     adapter: &Adapter,
-    probe: fn(&str) -> Option<String>,
+    probe: fn(&str) -> Probed,
     composite: CompositeProbe,
 ) {
     let serves = serves(adapter);
     // DSH resolves its own executable through the adapter seam, so
     // its version and its composite describe one installation; every
     // other provider keeps the declared name and the bare probe.
-    let observed = match adapter.provider.as_str() {
-        "dsh" => composite(adapter, probe),
-        _ => Observed {
-            binary: adapter.binary.clone(),
-            version: probe(&adapter.binary),
-            warning: false,
-            suffix: String::new(),
-            cause: None,
-        },
+    let (observed, probed) = match adapter.provider.as_str() {
+        "dsh" => (composite(adapter, probe), None),
+        _ => {
+            let probed = probe(&adapter.binary);
+            let observed = Observed {
+                binary: adapter.binary.clone(),
+                // Only an answer with a line is a version here, so a
+                // binary that printed none is reported as such.
+                version: probed.clone().answer(),
+                warning: false,
+                suffix: String::new(),
+                cause: None,
+            };
+            (observed, Some(probed))
+        }
     };
-    match &observed.version {
-        Some(version) => {
+    let path = std::env::var_os("PATH");
+    let found = probed.and_then(|probed| found(&adapter.binary, path.as_deref(), probed));
+    match (&observed.version, found) {
+        (Some(version), _) => {
             availability.record(&adapter.provider, Presence::Available);
             let detail = match observed.suffix.is_empty() {
                 true => format!("{version} · {serves}"),
@@ -51,7 +65,7 @@ pub(super) fn probe_provider(
         // malformed pnpm lock to reinstall an executable that is
         // there; nothing is recorded about an availability that was
         // never asked.
-        None if !observed.suffix.is_empty() => {
+        (None, _) if !observed.suffix.is_empty() => {
             let binary = Safe::new(&observed.binary).as_str().to_string();
             report.warn(
                 &adapter.provider,
@@ -61,11 +75,81 @@ pub(super) fn probe_provider(
                 ),
             );
         }
-        None => {
+        // Found, and no version: what it did, and neither the hint nor
+        // the spawn failure, since the binary is there (#515).
+        (None, Some(found)) => {
+            availability.record(&adapter.provider, Presence::Unavailable);
+            let binary = safe(&observed.binary);
+            report.warn(
+                &adapter.provider,
+                format!("binary '{binary}' {found} · {serves}"),
+            );
+        }
+        (None, None) => {
             availability.record(&adapter.provider, Presence::Unavailable);
             report_not_found(report, adapter, observed, &serves);
         }
     }
+}
+
+/// What `binary` did where it is there and gave no version, in the words
+/// its line prints after its name; `None` where it answered or was not
+/// found. The path is where `search` puts it, through `Safe`.
+fn found(binary: &str, search: Option<&OsStr>, probed: Probed) -> Option<String> {
+    let at = || match found_at(binary, search) {
+        Some(path) => format!("found at '{}'", safe(&path.display().to_string())),
+        None => "found on PATH".to_string(),
+    };
+    let probe = "and its version probe";
+    let words = match probed {
+        Probed::Answered(_) | Probed::NotFound => return None,
+        Probed::NotAsked => {
+            "was not probed: doctor could not hold SIGCHLD at its default".to_string()
+        }
+        Probed::Exited { ended, said } => format!("{}, {probe} {}", at(), exited(ended, &said)),
+        Probed::Silent => format!("{}, {probe} printed no version", at()),
+        Probed::Unanswered => format!(
+            "{}, {probe} did not answer within {} s",
+            at(),
+            VERSION_BOUND.as_secs()
+        ),
+        Probed::Unstarted(error) => {
+            format!("{}, {probe} could not start it: {}", at(), safe(&error))
+        }
+    };
+    Some(words)
+}
+
+/// How a probe that failed ended, with what it said; `said` is through
+/// `Safe` already.
+fn exited(ended: Ended, said: &str) -> String {
+    let ended = match ended {
+        Ended::Code(code) => format!("exited {code}"),
+        Ended::Signal(signal) => format!("was ended by signal {signal}"),
+    };
+    match said.is_empty() {
+        true => ended,
+        false => format!("{ended}: {said}"),
+    }
+}
+
+/// The file `execvp` runs for `binary`: the binary itself when it names a
+/// path, and otherwise the first regular file of that name on `search`
+/// with an execute bit. `boundary::on_path` asks no execute bit, so the
+/// bit is asked here.
+fn found_at(binary: &str, search: Option<&OsStr>) -> Option<PathBuf> {
+    if binary.contains('/') {
+        return Some(PathBuf::from(binary));
+    }
+    std::env::split_paths(search?)
+        .map(|dir| dir.join(binary))
+        .find(|candidate| executable(candidate))
+}
+
+/// A regular file, after links, with an execute bit.
+fn executable(candidate: &Path) -> bool {
+    let metadata = std::fs::metadata(candidate);
+    metadata.is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
 /// What a provider serves: each alias with the model id it resolves to
@@ -137,3 +221,6 @@ fn report_not_found(report: &mut Report, adapter: &Adapter, observed: Observed, 
         ),
     );
 }
+
+#[cfg(test)]
+mod tests;

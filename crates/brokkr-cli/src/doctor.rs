@@ -21,7 +21,7 @@ use brokkr_runtime::{resolve_agent, Adapters, Availability, Library};
 use crate::boundary;
 use crate::render::Safe;
 use paths::Paths;
-use version::{invocation_version, tool_version};
+use version::{invocation_version, tool_probed, tool_version, Probed};
 
 mod capabilities;
 mod floors;
@@ -210,7 +210,7 @@ struct Observed {
 /// version of THAT executable, and the composite over the same seams.
 /// Injected so the shipped tests build synthetic homes instead of
 /// resolving the operator's real one.
-type CompositeProbe = fn(&Adapter, fn(&str) -> Option<String>) -> Observed;
+type CompositeProbe = fn(&Adapter, fn(&str) -> Probed) -> Observed;
 
 /// The composite's canonical digest and plugin component, as the detail
 /// line and the qualification record both need them. Named rather than
@@ -238,7 +238,7 @@ fn composite_identity(composite: DshComposite) -> (String, String) {
 ///
 /// The report's ordinary probe runs a NAME, and is not used here: DSH is
 /// probed as the INVOCATION its selection carries (`invocation_version`).
-fn dsh_provider_line(adapter: &Adapter, _: fn(&str) -> Option<String>) -> Observed {
+fn dsh_provider_line(adapter: &Adapter, _: fn(&str) -> Probed) -> Observed {
     dsh_provider_line_probing(adapter, invocation_version)
 }
 
@@ -401,7 +401,7 @@ fn composite_detail(
 fn probe_providers(
     report: &mut Report,
     adapters_root: &Path,
-    probe: fn(&str) -> Option<String>,
+    probe: fn(&str) -> Probed,
     composite: CompositeProbe,
 ) -> Availability {
     let mut availability = Availability::unspecified();
@@ -521,7 +521,7 @@ pub(crate) fn doctor(
             adapters_root: &defaults.adapters,
             secrets_store: &defaults.secrets,
         },
-        tool_version,
+        tool_probed,
         ambient_variable,
         boundary,
         dsh_provider_line,
@@ -750,10 +750,10 @@ fn report_realm_dialects(
 /// for the DSH composite reader, so a report is assembled without a
 /// provider home on disk.
 #[cfg(test)]
-fn no_composite(adapter: &Adapter, probe: fn(&str) -> Option<String>) -> Observed {
+fn no_composite(adapter: &Adapter, probe: fn(&str) -> Probed) -> Observed {
     Observed {
         binary: adapter.binary.clone(),
-        version: probe(&adapter.binary),
+        version: probe(&adapter.binary).version(),
         warning: false,
         suffix: String::new(),
         cause: None,
@@ -769,7 +769,7 @@ fn doctor_with_probe(
     library_root: &Path,
     adapters_root: &Path,
     secrets_store: &Path,
-    probe: fn(&str) -> Option<String>,
+    probe: fn(&str) -> Probed,
     ambient: fn(&str) -> bool,
 ) -> Report {
     doctor_in(
@@ -795,7 +795,7 @@ fn doctor_in(
     library_root: &Path,
     adapters_root: &Path,
     secrets_store: &Path,
-    probe: fn(&str) -> Option<String>,
+    probe: fn(&str) -> Probed,
     ambient: fn(&str) -> bool,
     boundary: Boundary,
     compiled: Option<anyhow::Result<brokkr_runtime::Bundle>>,
@@ -832,7 +832,7 @@ fn doctor_in(
 fn doctor_observed(
     bundle: &folder::Inspected,
     paths: Paths<'_>,
-    probe: fn(&str) -> Option<String>,
+    probe: fn(&str) -> Probed,
     ambient: fn(&str) -> bool,
     boundary: Boundary,
     composite: CompositeProbe,
@@ -861,7 +861,7 @@ fn doctor_observed(
     );
 
     // Required: the engine's own effects use git (drift/dirty gates).
-    match probe("git") {
+    match probe("git").version() {
         Some(v) => report.ok("git", v),
         None => report.missing(
             "git",
@@ -877,7 +877,7 @@ fn doctor_observed(
     // start under here, and the `hands` line judged against the realm's
     // boundary rather than against bubblewrap alone (decision 0043's
     // consequence, generalised). The boundary is never simulated.
-    let offers = boundary::offered(&probe);
+    let offers = boundary::offered(&|tool| probe(tool).version());
     report.ok("boundaries", boundary::doctor_line(&offers));
     match boundary::hands_line(boundary, &offers[&boundary], hands) {
         (true, line) => report.ok("hands", line),
@@ -891,7 +891,7 @@ fn doctor_observed(
     let availability = probe_providers(&mut report, adapters_root, probe, composite);
     // Python is not a provider; it is what the `exec` driver's script
     // templates usually invoke, so it stays a named warning of its own.
-    match probe("python3") {
+    match probe("python3").version() {
         Some(v) => report.ok("python3", v),
         None => report.warn(
             "python3",

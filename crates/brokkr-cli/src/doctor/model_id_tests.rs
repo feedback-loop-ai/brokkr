@@ -3,11 +3,11 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{doctor_with_probe, Report};
+use super::{doctor_with_probe, Probed, Report};
 use crate::init::{init, Cli};
 
-fn present(_: &str) -> Option<String> {
-    Some("1.0.0".into())
+fn present(_: &str) -> Probed {
+    Probed::Answered("1.0.0".into())
 }
 
 fn no_ambient(_: &str) -> bool {
