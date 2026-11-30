@@ -1164,6 +1164,16 @@ fn held_run_a() -> (tempfile::TempDir, Store, crate::HeldProbe) {
     (dir, store, held)
 }
 
+/// Hold `run-a` again at `at(20)` through `at(60)` under a second attempt,
+/// `a-2`: the same run, site, provider and route as [`held_run_a`]'s hold.
+fn hold_run_a_again(store: &mut Store) -> crate::HeldProbe {
+    let second_hold = crate::ProbeHold {
+        attempt_id: "a-2",
+        ..probe_hold("run-a", at(60))
+    };
+    store.hold_probe(&second_hold, at(20)).unwrap()
+}
+
 /// Count `'answer'` rows currently in `provider_lift_probes`.
 fn answer_count(conn: &Connection) -> i64 {
     conn.query_row(
@@ -1248,12 +1258,7 @@ fn an_unpaired_hold_and_start_from_different_probes_refuses_and_clears_nothing()
 fn a_pair_differing_only_in_attempt_refuses_by_name() {
     let (_dir, mut store, first) = held_run_a();
     store.end_probe_hold(Some(first.hold()), at(10)).unwrap();
-
-    let second_hold = crate::ProbeHold {
-        attempt_id: "a-2",
-        ..probe_hold("run-a", at(60))
-    };
-    let second = store.hold_probe(&second_hold, at(20)).unwrap();
+    let second = hold_run_a_again(&mut store);
 
     let pair = crate::HeldProbe::for_test(second.hold(), first.start());
     assert_unpaired(&mut store, pair, at(30), crate::ProbePairMismatch::Attempt);
@@ -1281,12 +1286,7 @@ fn a_missing_hold_missing_start_or_wrong_kind_refuses_by_name() {
         crate::ProbePairMismatch::Start,
     );
     let answer_id = store.answer_probe_hold(first, at(10)).unwrap();
-
-    let second_hold = crate::ProbeHold {
-        attempt_id: "a-2",
-        ..probe_hold("run-a", at(60))
-    };
-    let second = store.hold_probe(&second_hold, at(20)).unwrap();
+    let second = hold_run_a_again(&mut store);
     assert_unpaired(
         &mut store,
         crate::HeldProbe::for_test(second.hold(), crate::ProbeStartId(answer_id.0)),
