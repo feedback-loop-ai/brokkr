@@ -1252,6 +1252,19 @@ fn si2_admits_an_agy_seat_without_hands_on_its_measured_shapes() {
         assert_eq!(si2_cause(&workspace), Some(cause.clone()), "{missing}");
         assert_eq!(refused, format!("{SI2_WORK_SEAT}: {cause}"));
     }
+    // Unboxed work seat does not need the boxed resume row (S5).
+    let workspace = agy_workspace();
+    assert_eq!(
+        chain(
+            &si2(agy_without_shape(
+                &workspace,
+                "stream-work-site-boxed",
+                "boxed"
+            ))
+            .unwrap()
+        ),
+        ["agy-neon"]
+    );
 }
 
 /// Who an SI2 refusal of the `researcher` work seat names.
@@ -1305,13 +1318,19 @@ fn a_boxed_agy_seat_holds_a_gate_and_is_refused_on_an_undeclared_shape() {
     let workspace = boxed_agy_workspace();
     let gate = workspace.compile(seat("researcher", "gate"), &[]);
     assert_eq!(chain(&gate.unwrap()), ["agy-neon"]);
-    for missing in ["cold", "replacement"] {
+    for missing in ["cold", "replacement", "stream-work-site-boxed"] {
         let workspace = boxed_agy_workspace();
         let refused = si2_refusal(agy_without_shape(&workspace, missing, "boxed"));
         let cause = agy_unmeasured(missing);
         assert_eq!(si2_cause(&workspace), Some(cause.clone()), "{missing}");
         assert_eq!(refused, format!("{SI2_WORK_SEAT}: {cause}"));
     }
+    // Boxed work seat does not need the unboxed resume row (S5).
+    let workspace = boxed_agy_workspace();
+    assert_agy_neon_launch(
+        &si2(agy_without_shape(&workspace, "stream-work-site", "none")).unwrap(),
+        &[],
+    );
 }
 
 /// SI2 past the lifted fence on macOS (#1200; decision 0063): the record

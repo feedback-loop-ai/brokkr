@@ -108,12 +108,23 @@ pub const MODEL_NOT_APPLICABLE: &str = "not applicable";
 pub const EFFORT_NOT_REPORTED: &str = MODEL_NOT_REPORTED;
 pub const EFFORT_NOT_APPLICABLE: &str = MODEL_NOT_APPLICABLE;
 
-/// The one site standing measured for an `agy` rejoin through the driver,
-/// as `(boundary, hands)`: a work seat with no hands and no box (#1227
-/// slice 3, decision 0075 addendum of 2026-11-29, rules R2, R5 and R6). It
-/// has one home: the engine offers an agy seat its declared root only at
-/// this standing, and the agy driver rejoins only an input that states it.
-pub const AGY_REJOIN_STANDING: (&str, &str) = (brokkr_core::realms::NOT_APPLICABLE, "none");
+/// The site standings measured for an `agy` rejoin through the driver, each
+/// paired as `((boundary, hands), resume_shape)`: the unboxed work seat
+/// (`not applicable`, `none`) with `stream-work-site` (#1227 slice 3,
+/// decision 0075 addenda of 2026-11-29 and 2026-12-01), and the boxed work
+/// seat (`namespace`, `boxed`) with `stream-work-site-boxed` (#1492, #1227
+/// slice 4, decision 0075 addendum of 2026-12-01). This constant is the one
+/// home of both the standings and their shape names: the engine offers an
+/// agy seat its declared root only for a pair listed here (R5), and the agy
+/// driver rejoins only an input stating a listed standing against its paired
+/// shape (R6).
+pub const AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2] = [
+    (
+        (brokkr_core::realms::NOT_APPLICABLE, "none"),
+        "stream-work-site",
+    ),
+    (("namespace", "boxed"), "stream-work-site-boxed"),
+];
 
 const USAGE_FIELDS: [&str; 5] = [
     "input_tokens",
@@ -144,9 +155,9 @@ probe::adapter_kinds! {
     /// unboxed, never a gate, and never resumed.
     Qoder => "qoder",
     /// Antigravity CLI, a trusted harness (#1200; decision 0075): unboxed,
-    /// except where its site boxes its hands (level 3, #1224). An unboxed work
-    /// seat rejoins the conversation it kept when the engine offers it
-    /// (#1227 slice 3, rules R5 and R6) and a boxed seat never does.
+    /// except where its site boxes its hands (level 3, #1224). An unboxed or
+    /// boxed work seat rejoins the conversation it kept when the engine offers
+    /// it (#1227 slices 3 and 4, #1492, rules R5 and R6).
     Agy => "agy",
     Exec => "exec",
 }
@@ -165,7 +176,8 @@ impl AdapterKind {
     /// can be told about its own session and answer honestly, which is
     /// issue #226's complaint; Agy declares receipt for its `--conversation`
     /// rejoin launch (#1227), and its example adapter marks `stream-work-site`
-    /// `supported` for unboxed work seats on Antigravity CLI 1.5.20.
+    /// and `stream-work-site-boxed` `supported` for unboxed and boxed work
+    /// seats on Antigravity CLI 1.5.20.
     /// Exec declares none: it has no model turn and no provider to hold a
     /// session. Qoder declares none either: its seat runs
     /// `--no-session-persistence`, so there is no session to be told about
@@ -2343,7 +2355,20 @@ const CODEX_SHAPE: &str = "work-site";
 const CLAUDE_SHAPE: &str = "boxed-workspace";
 const LANETALLY_SHAPE: &str = "wrapper-work-site";
 const DSH_SHAPE: &str = "headless-work";
-const AGY_SHAPE: &str = "stream-work-site";
+
+/// The resume shape paired in [`AGY_REJOIN_STANDINGS`] with the `(boundary,
+/// hands)` standing `input` states, or `None` when either marker is absent or
+/// the standing is not listed (decision 0075 addendum of 2026-12-01, rule R6).
+pub(in crate::adapters) fn agy_rejoin_shape(input: &Value) -> Option<&'static str> {
+    let standing = (
+        input.get("boundary").and_then(Value::as_str)?,
+        input.get("hands").and_then(Value::as_str)?,
+    );
+    AGY_REJOIN_STANDINGS
+        .iter()
+        .find(|(listed, _)| *listed == standing)
+        .map(|(_, shape)| *shape)
+}
 
 /// The shape a claude stream-json seat runs: the wrapper's own when it is
 /// LaneTally's, otherwise claude's.

@@ -332,7 +332,7 @@ fn r5_rejoin_fails_on_malformed_result_usage_or_num_turns() {
 fn r7_declined_offer_masking_judges_resume_refusal_token() {
     let cold_stdout = recorded_box("l2c-01-cold.ndjson").replace(UUID_A, UUID_B);
     let (mut world, conv, mut input) = seeded_rejoin_world(b"orig-db", b"orig-brain");
-    input["resume_context"]["assessment"][AGY_SHAPE]["status"] = json!("unsupported");
+    input["resume_context"]["assessment"][UNBOXED_SHAPE]["status"] = json!("unsupported");
     let spec = FakeAgySpec::turn(
         UUID_B,
         &cold_stdout,
@@ -504,7 +504,7 @@ fn t2_sealed_standing_fence_unbuilt_intent_declines_cold_before_lock() {
         ("no-resume-assessment", json!({})),
         (
             "measured-resume-unbuilt-replacement",
-            json!({ AGY_SHAPE: "measured" }),
+            json!({ UNBOXED_SHAPE: "measured" }),
         ),
     ] {
         let (world, conv, mut input) = seeded_rejoin_world(b"orig-db", b"orig-brain");

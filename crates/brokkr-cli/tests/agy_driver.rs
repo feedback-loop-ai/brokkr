@@ -767,7 +767,8 @@ fn seed_rejoin_driver_fixture(
     dir: &Path,
     offered: &str,
     keep_db: bool,
-) -> (PathBuf, PathBuf, Value) {
+    boxed: bool,
+) -> (PathBuf, PathBuf, PathBuf, Value) {
     use std::os::unix::fs::PermissionsExt;
     const L2C_02: &str =
         include_str!("../../../docs/evidence/adapters/agy-cli-1-5/l2c-02-rejoin-kept.ndjson");
@@ -803,12 +804,14 @@ fn seed_rejoin_driver_fixture(
     } else {
         format!("rm -f \"$HOME/.gemini/antigravity-cli/conversations/{offered}.db\"\n")
     };
+    let argv_log = seat_dir.join("argv.log");
     let bin = seat_dir.join("agy");
     write_mode(
         &bin,
         format!(
             "#!/bin/sh\n\
-             if [ \"$1\" = \"--version\" ]; then printf '1.5.18\\n'; exit 0; fi\n\
+             if [ \"$1\" = \"--version\" ]; then printf '1.5.20\\n'; exit 0; fi\n\
+             printf '%s\\n' \"$@\" > '{}'\n\
              cat >/dev/null\n\
              {db_action}\
              mkdir -p \"$HOME/.gemini/antigravity-cli/brain/{offered}/.system_generated/logs\"\n\
@@ -816,39 +819,42 @@ fn seed_rejoin_driver_fixture(
              printf '{{\"turn\":2}}\\n' > \"$HOME/.gemini/antigravity-cli/brain/{offered}/.system_generated/logs/transcript.jsonl\"\n\
              printf '{{\"result\":\"complete\"}}' > '{}'\n\
              cat '{}'\n",
+            argv_log.display(),
             result_path.display(),
             stdout_path.display(),
         )
         .as_bytes(),
         0o755,
     );
-    let input = json!({
+    let ((boundary, hands), shape) =
+        brokkr_protocol::adapters::AGY_REJOIN_STANDINGS[usize::from(boxed)];
+    let mut input = json!({
         "workdir": workdir,
         "role_path": charter,
         "allowed_results": ["complete"],
         "result_path": result_path,
         "context": {},
-        "boundary": "not applicable",
-        "hands": "none",
+        "boundary": boundary,
+        "hands": hands,
         "resume_context": {
             "assessment": {
-                "stream-work-site": {
+                shape: {
                     "status": "supported",
-                    "identity": { "version": "1.5.18", "applies_to": "1.5.18" },
+                    "identity": { "version": "1.5.20", "applies_to": "1.5.20" },
                     "classes": ["work"],
-                    "boundaries": ["not applicable"],
-                    "hands": "none",
+                    "boundaries": [boundary],
+                    "hands": hands,
                     "evidence": {
-                        "interface": "l2c-01..03",
-                        "restrictions": "l2c-19..22",
-                        "root": "l2c-02",
-                        "accounting": "l2c-01..13"
+                        "interface": "l4-04",
+                        "restrictions": "l4-14",
+                        "root": "l4-04",
+                        "accounting": "l4-box-facts.log"
                     }
                 }
             },
             "declared_transcript_kind": "agy-conversation",
             "declared_root_session_kind": "agy-conversation",
-            "originating_harness_version": "1.5.18",
+            "originating_harness_version": "1.5.20",
             "owned_target": {
                 "provider_id": offered,
                 "persistence_locator": offered,
@@ -856,7 +862,46 @@ fn seed_rejoin_driver_fixture(
             }
         }
     });
-    (op_home, bin, input)
+    if boxed {
+        attach_boxed_rejoin_serving(dir, &op_home, &workdir, shape, &mut input);
+    }
+    (op_home, bin, argv_log, input)
+}
+
+fn attach_boxed_rejoin_serving(
+    dir: &Path,
+    op_home: &Path,
+    workdir: &Path,
+    shape: &str,
+    input: &mut Value,
+) {
+    let mut serving = brokkr_protocol::native_controls::SealedServing {
+        dialect: brokkr_protocol::native_controls::SealedDialect {
+            stands: Some(brokkr_protocol::native_controls::SealedBoundary::Namespace),
+            ..Default::default()
+        },
+        pins: Vec::new(),
+        spec: Some(brokkr_protocol::hands::HandsSpec::default()),
+        isolation: brokkr_protocol::native_controls::SealedIsolation::default(),
+    }
+    .value();
+    serving["isolation"] = json!({
+        "fence": "lifted",
+        "servers": "hands",
+        "cold": "measured",
+        "replacement": "measured",
+        "resume": { shape: "measured" },
+    });
+    let reach = brokkr_protocol::hands::seal(
+        &Default::default(),
+        op_home,
+        workdir,
+        &Default::default(),
+        None,
+    );
+    input[brokkr_protocol::native_controls::SERVING_INPUTS] = serving;
+    input[brokkr_protocol::hands::SEALED_REACH] = serde_json::to_value(reach).unwrap();
+    input[brokkr_protocol::native_controls::ARTIFACT_ROOT] = json!(dir.join("artifacts"));
 }
 
 #[test]
@@ -866,12 +911,15 @@ fn rejoin_emitted_resumed_row_passes_v8_seat_record_with_site_ref() {
 
     const OFFERED: &str = "764607c1-0f06-4973-9fa7-1a1054494a3b";
 
-    for (label, keep_db, expect_persistent) in
-        [("persistent", true, true), ("non-persistent", false, false)]
-    {
-        let dir = tempfile::tempdir().unwrap();
-        let (op_home, bin, input) = seed_rejoin_driver_fixture(dir.path(), OFFERED, keep_db);
-        let payload: String = [
+    for (standing, boxed) in [("unboxed", false), ("boxed", true)] {
+        for (kind, keep_db, expect_persistent) in
+            [("persistent", true, true), ("non-persistent", false, false)]
+        {
+            let label = format!("{standing}-{kind}");
+            let dir = tempfile::tempdir().unwrap();
+            let (op_home, bin, argv_log, input) =
+                seed_rejoin_driver_fixture(dir.path(), OFFERED, keep_db, boxed);
+            let payload: String = [
             json!({"proto": "forge-driver/v1", "msg_id": "m1", "type": "hello", "engine_version": "test"}),
             json!({"proto": "forge-driver/v1", "msg_id": "m2", "type": "resume", "effect_id": "fx", "attempt_id": "a1", "session_ref": OFFERED}),
             json!({"proto": "forge-driver/v1", "msg_id": "m3", "type": "start", "effect_id": "fx", "attempt_id": "a1", "seat": "work", "input": input}),
@@ -881,63 +929,79 @@ fn rejoin_emitted_resumed_row_passes_v8_seat_record_with_site_ref() {
         .map(|row| format!("{row}\n"))
         .collect();
 
-        let mut proc =
-            crate::built::brokkr(["driver", "agy", "--", "--model", "gemini-3.8-flash-low"]);
-        proc.envs([
-            ("BROKKR_AGY_BIN", bin.as_os_str()),
-            ("HOME", op_home.as_os_str()),
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-        let mut child = proc.spawn().unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(payload.as_bytes())
-            .unwrap();
-        let out = child.wait_with_output().unwrap();
-        assert!(
-            out.status.success(),
-            "{label}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let rows: Vec<Value> = String::from_utf8(out.stdout)
-            .unwrap()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
-        let started = rows
-            .iter()
-            .find(|m| m["type"] == "checkpoint" && m["data"]["step"] == "harness-started")
-            .unwrap_or_else(|| panic!("{label}: missing harness-started in {rows:?}"))["data"]
-            .clone();
-        assert_eq!(started["launch"], "resumed", "{label}");
-        assert_eq!(
-            started["root_session"]["persistent"],
-            json!(expect_persistent),
-            "{label}"
-        );
+            let mut proc =
+                crate::built::brokkr(["driver", "agy", "--", "--model", "gemini-3.8-flash-low"]);
+            proc.envs([
+                ("BROKKR_AGY_BIN", bin.as_os_str()),
+                ("HOME", op_home.as_os_str()),
+            ])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+            let mut child = proc.spawn().unwrap();
+            child
+                .stdin
+                .take()
+                .unwrap()
+                .write_all(payload.as_bytes())
+                .unwrap();
+            let out = child.wait_with_output().unwrap();
+            assert!(
+                out.status.success(),
+                "{label}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            let rows: Vec<Value> = String::from_utf8(out.stdout)
+                .unwrap()
+                .lines()
+                .map(|l| serde_json::from_str(l).unwrap())
+                .collect();
+            let started = rows
+                .iter()
+                .find(|m| m["type"] == "checkpoint" && m["data"]["step"] == "harness-started")
+                .unwrap_or_else(|| panic!("{label}: missing harness-started in {rows:?}"))["data"]
+                .clone();
+            assert_eq!(started["launch"], "resumed", "{label}");
+            assert_eq!(
+                started["root_session"]["persistent"],
+                json!(expect_persistent),
+                "{label}"
+            );
+            let argv: Vec<String> = std::fs::read_to_string(&argv_log)
+                .unwrap()
+                .lines()
+                .map(str::to_string)
+                .collect();
+            assert!(
+                argv.windows(2).any(|w| w == ["--conversation", OFFERED]),
+                "{label}: {argv:?}"
+            );
+            assert_eq!(
+                argv.iter().any(|a| a == "--mode"),
+                !boxed,
+                "{label}: {argv:?}"
+            );
 
-        let mut stamped = started.clone();
-        let obj = stamped.as_object_mut().unwrap();
-        obj.insert("site_ref".into(), json!("a".repeat(64)));
-        obj.insert("instance_ref".into(), json!("b".repeat(64)));
-        validate_seat_record(&stamped, 1, SeatRecordVersion::V8)
-            .unwrap_or_else(|e| panic!("{label}: v8 rejected stamped resumed row: {e}: {stamped}"));
+            let mut stamped = started.clone();
+            let obj = stamped.as_object_mut().unwrap();
+            obj.insert("site_ref".into(), json!("a".repeat(64)));
+            obj.insert("instance_ref".into(), json!("b".repeat(64)));
+            validate_seat_record(&stamped, 1, SeatRecordVersion::V8).unwrap_or_else(|e| {
+                panic!("{label}: v8 rejected stamped resumed row: {e}: {stamped}")
+            });
 
-        let mut without_root = stamped.clone();
-        without_root.as_object_mut().unwrap().remove("root_session");
-        assert_eq!(
-            validate_seat_record(&without_root, 1, SeatRecordVersion::V8),
-            Err(SeatRecordError {
-                seq: 1,
-                path: "/".to_string(),
-                contract: "contracts/seat-record.v8.schema.json",
-                settled_member: None,
-            }),
-            "{label}: v8 must refuse stamped launch: resumed without root_session"
-        );
+            let mut without_root = stamped.clone();
+            without_root.as_object_mut().unwrap().remove("root_session");
+            assert_eq!(
+                validate_seat_record(&without_root, 1, SeatRecordVersion::V8),
+                Err(SeatRecordError {
+                    seq: 1,
+                    path: "/".to_string(),
+                    contract: "contracts/seat-record.v8.schema.json",
+                    settled_member: None,
+                }),
+                "{label}: v8 must refuse stamped launch: resumed without root_session"
+            );
+        }
     }
 }

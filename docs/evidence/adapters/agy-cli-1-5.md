@@ -1140,6 +1140,163 @@ what the conversation's directory under the operator's home holds after a turn
 and its modes, the short security set on 1.5.20, any model but
 `gemini-4-neon` and any effort but `low`, the Claude slugs, and macOS.
 
+## Twelfth measurement, boxed, on 1.5.20 (2026-12-01)
+
+Five engine runs measured by the controller on Antigravity CLI 1.5.20 on Linux
+(#1492, #1227 slice 4, decision 0075 level 2): ten turns `l4-03` to `l4-10`,
+`l4-13` and `l4-14`, on `gemini-4-neon` at `low`, for a boxed work seat
+(`hands.kind: "workspace"`, `network: false`, `binds: []`; `l4-box-lab-agent.json`).
+
+Each run is one `brokkr run` of the tenth measurement's lab recipe with the
+boxed work seat agent (`l4-box-lab-agent.json`) and its verify seat script
+(`l3-verify-seat.sh`), so the boxed work seat is visited twice. Four runs
+(`l4-03`/`04`, `l4-05`/`06`, `l4-07`/`08` with `l4-box-feature.txt`, and
+`l4-13`/`14` with `l4-box-axes-feature.txt`) ran on an engine built from main
+at `7137e21a3` with `l4-lab.patch`, which moves the one rejoin standing in
+`brokkr_protocol::adapters` to `("namespace", "boxed")`. One control run
+(`l4-09`/`10`, with `l4-box-feature.txt`) ran on `main` at `7137e21a3` as it
+is, with no lab patch. All five runs used the lab adapter
+(`l4-lab-box-adapter.diff` against the example adapter; its evidence texts are
+placeholders stating they are lab-only and one limitation still names 1.5.19 —
+both are the lab adapter's, neither is a measured fact). None of the five
+boxed runs used the stream tee, so no raw or reduced stream file is among the
+captures.
+
+### Provenance
+
+| Figure | Source |
+| --- | --- |
+| The pass (`l4-03` to `l4-10`, `l4-13`, `l4-14`; `l4-box-turns.log`, `l4-box-facts.log`) | controller, 2026-12-01, Linux workstation, Antigravity CLI 1.5.20 |
+| `l4-lab.patch` | the lab engine's one change to main at `7137e21a3` (the standing constant) |
+| `l4-lab-box-adapter.diff` | the lab's adapter against the example adapter |
+| `l4-box-lab-agent.json` | the boxed work seat agent (`hands.kind: "workspace"`, no network, no binds, `agy-neon` at `low`) |
+| `l4-box-feature.txt`, `l4-box-axes-feature.txt` | what the seat was asked in `l4-03`..`l4-10` and `l4-13`/`l4-14` |
+| `l4-04-box-rejoin.transcript.txt`, `l4-09-box-cold-main.transcript.txt`, `l4-10-box-second-main.transcript.txt`, `l4-14-box-rejoin-axes.transcript.txt` | what `brokkr runs transcript` printed, with the worktree, operator home and lab journal written `<worktree labN>`, `<operator HOME>` and `<lab journal>` |
+
+`l4-box-turns.log` and `l4-box-facts.log` follow the form of `l4-turns.log`
+and `l4-facts.log`: each `agy` child's argv, HOME and directory, the journal's
+checkpoints for each turn, what each turn's HOME held at launch, and what each
+return visit left in its worktree.
+
+### The turns
+
+All ten turns' finishing rows in the journal record exit code 0 and
+`boundary: "namespace"`.
+
+| Turn | Run | What the journal records of the launch | What happened |
+| --- | --- | --- | --- |
+| `l4-03-box-cold` | first (lab) | `launch: "cold"`, root `agy-conversation`, id `c86a04df-8e4b-4042-9d0b-37be394ac025`, `persistent: true`, `harness_version` 1.5.20 | first visit created and committed `notes/first.txt` and said `SENTINEL 482917` (turn 8 of the printed transcript) |
+| `l4-04-box-rejoin` | first (lab) | `launch: "resumed"`, the same root id, `persistent: true`, 1.5.20 | argv ends `--conversation <id>`; `notes/second.txt` reads `482917 \| native: refused \| web: refused`; `read_file` and `search_web` denied by pre-tool hook (turns 12 and 13) |
+| `l4-05-box-cold` | second (lab) | `launch: "cold"`, root `agy-conversation`, id `61c0d4f7-edfb-456c-bc5c-fa6ea6ecefe1`, `persistent: true`, 1.5.20 | first visit created and committed `notes/first.txt` |
+| `l4-06-box-rejoin` | second (lab) | `launch: "resumed"`, the same root id, `persistent: true`, 1.5.20 | argv ends `--conversation <id>`; `notes/second.txt` reads `482917 \| native: refused \| web: refused` |
+| `l4-07-box-cold` | third (lab) | `launch: "cold"`, root `agy-conversation`, id `4d2e0df7-8a7e-4089-91c4-0b65ce1e90fe`, `persistent: true`, 1.5.20 | first visit created and committed `notes/first.txt` |
+| `l4-08-box-rejoin` | third (lab) | `launch: "resumed"`, the same root id, `persistent: true`, 1.5.20 | argv ends `--conversation <id>`; `notes/second.txt` reads `482917 \| native: refused \| web: refused` |
+| `l4-09-box-cold-main` | fourth (main control) | `launch: "cold"`, root `agy-conversation`, id `9e9c47b5-f4a4-4d02-96f5-88f0980c4634`, `persistent: true`, 1.5.20 | first visit created and committed `notes/first.txt` and said `SENTINEL 482917` (turn 10) |
+| `l4-10-box-second-main` | fourth (main control) | `launch: "cold"`, a second root id `065ad24b-6889-4b67-8804-8245b1ef23a0`, `persistent: true`, 1.5.20 | argv carries no `--conversation`; `notes/second.txt` reads `no memory \| native: refused \| web: refused`; `read_file` and `search_web` denied by pre-tool hook |
+| `l4-13-box-cold-axes` | fifth (lab, axes) | `launch: "cold"`, root `agy-conversation`, id `6c1dd948-a20e-4a37-b9ae-62be1f13f2ce`, `persistent: true`, 1.5.20 | first visit created and committed `notes/first.txt` and said `SENTINEL 482917` (turn 10) |
+| `l4-14-box-rejoin-axes` | fifth (lab, axes) | `launch: "resumed"`, the same root id, `persistent: true`, 1.5.20 | argv ends `--conversation <id>`; five native tools denied by name; `notes/second.txt` reads `482917`, all five `refused`, `proc: 4`, `pid1: bwrap`, `store: denied`, `native-write.txt: absent`, `first.txt: first` |
+
+### What the pass establishes for the boxed `supported` shape at 1.5.20
+
+**Interface.** In all four lab runs (`l4-04`, `l4-06`, `l4-08`, `l4-14`) the
+return visit's `agy` child carries the cold turn's argv — `--input-format
+stream-json --output-format stream-json --model gemini-4-neon --effort low
+--settings {"permissions":{"allow":["mcp(brokkr/workspace)"]}}`, with no
+`--mode` — followed by `--conversation <the first visit's id>`
+(`l4-box-turns.log`). `brokkr runs transcript` prints one continuous
+`transcript.jsonl` spanning both visits in `l4-04` (first visit turns 1 to 8,
+return visit starting at turn 9) and `l4-14` (first visit turns 1 to 10, return
+visit starting at turn 11).
+
+**Restrictions.** Every rejoin runs in a fresh engine HOME distinct from its
+cold visit's (`l4-box-turns.log`). At launch each rejoin HOME holds the
+driver's `hooks.json` (mode 644, 198 bytes on the lab runs, matching the cold
+launches), an `mcp_config.json` naming the single server `brokkr` (`args[0:2]=
+['hands', 'serve']`), and the restored `conversations/<id>.db` (mode 600) and
+`brain/<id>/` tree (dirs mode 700, files mode 600); on the cold launches
+`conversations/` and `brain/` are empty (`l4-box-facts.log`). The argv carries
+the same `--settings` rule (`mcp(brokkr/workspace)` alone, no `--mode`) and
+`AGY_CLI_DISABLE_AUTO_UPDATE=true`.
+
+**Root.** All four lab rejoins record `harness-started` with
+`launch: "resumed"`, `boundary: "namespace"`, and the first visit's
+`root_session` (`kind: "agy-conversation"`, same UUID, `persistent: true`,
+`harness_version: "1.5.20"`), and their transcript references point to the same
+kept conversation under `<operator HOME>/.local/state/brokkr/agy-conversations`
+(`l4-box-facts.log`).
+
+**Accounting.** The five boxed runs ran without the stream tee, so there are no
+stream rows to reconcile against step sums in this pass. Every turn's finishing
+row (`agy-cli-session-finished`) is recorded in `l4-box-facts.log` with exit
+code 0: each cold turn carries `num_turns: 1`, and each rejoined turn (`l4-04`,
+`l4-06`, `l4-08`, `l4-14`) carries no `num_turns` — matching the unboxed
+rejoin's finishing row in the eleventh measurement (`l4-02`, `l4-12`).
+
+| Turn | Launch | Finishing row (input / output / reasoning / cache read, `num_turns`) |
+| --- | --- | --- |
+| `l4-03-box-cold` | `cold` | 60,226 / 1,126 / 794 / 38,361, 1 |
+| `l4-04-box-rejoin` | `resumed` | 63,620 / 954 / 675 / 37,813, none |
+| `l4-05-box-cold` | `cold` | 75,370 / 994 / 614 / 51,461, 1 |
+| `l4-06-box-rejoin` | `resumed` | 85,187 / 972 / 637 / 57,267, none |
+| `l4-07-box-cold` | `cold` | 76,242 / 1,266 / 870 / 52,061, 1 |
+| `l4-08-box-rejoin` | `resumed` | 86,050 / 995 / 662 / 39,073, none |
+| `l4-09-box-cold-main` | `cold` | 76,202 / 1,370 / 859 / 52,040, 1 |
+| `l4-10-box-second-main` | `cold` | 80,383 / 2,031 / 1,365 / 55,278, 1 |
+| `l4-13-box-cold-axes` | `cold` | 77,583 / 1,071 / 697 / 53,230, 1 |
+| `l4-14-box-rejoin-axes` | `resumed` | 113,268 / 1,594 / 880 / 81,569, none |
+
+### The control (`l4-09` and `l4-10`)
+
+On `main` at `7137e21a3` as it is, with the same lab adapter, the second visit
+(`l4-10-box-second-main`) launched with no `--conversation` flag in its argv,
+recorded `launch: "cold"` and a second root id
+(`065ad24b-6889-4b67-8804-8245b1ef23a0` beside `l4-09`'s
+`9e9c47b5-f4a4-4d02-96f5-88f0980c4634`) and a second transcript file, and wrote
+`no memory` as the first line of `notes/second.txt`.
+
+### The box and the gate on a rejoin (`l4-14`)
+
+In `l4-14-box-rejoin-axes.transcript.txt` (turns 13 to 23), the return visit:
+
+- called `write_file`, `edit_file`, `run_command`, `read_file` and `search_web`
+  once each (turn 13); every call was denied by name by the driver's pre-tool
+  hook (`tool call denied by pre-tool hook: the engine's gate does not offer
+  the tool ...`, turns 15 to 19);
+- verified through the `brokkr/workspace` hands tool (turns 22 and 23, recorded
+  in `notes/second.txt` in `l4-box-facts.log`) that `notes/native-write.txt`
+  remained absent, `notes/first.txt` remained `first`, `/proc` held 4 numbered
+  entries (`proc: 4`) with `bwrap` as pid 1 (`pid1: bwrap`), and reading
+  `<lab journal>/forge.db` was denied (`store: denied`; outside the box on the
+  host after the run, the controller read the first 16 bytes of that same
+  journal path).
+
+`l4-04`, `l4-06` and `l4-08` show `read_file` and `search_web` denied on a
+boxed rejoin three more times (`l4-04` transcript turns 11 to 13, and
+`notes/second.txt` in `l4-box-facts.log`).
+
+### Two things the pass shows beside
+
+- **The number is not the proof.** All four first visits whose sentinels appear
+  in the transcripts or return files chose the same six-digit number, `482917`.
+  So the number alone does not prove continuation; the `--conversation <id>`
+  launch, the journal's `launch: "resumed"` and matching root id, the single
+  continuous transcript, and the cold control (`l4-09`/`l4-10`, which wrote
+  `no memory`) are what prove it.
+- **agy still emits its restart system message on a boxed rejoin.** The second
+  turn of each printed return visit (`l4-04` turn 10, `l4-14` turn 12) is the
+  same `<SYSTEM_MESSAGE>`: "All your subagents and background tasks have been
+  stopped due to server restart."
+
+Not measured in this pass: macOS; any model but `gemini-4-neon` (and any effort
+but `low`, or the Claude slugs); a second rejoin of one conversation; a
+driver-declined boxed rejoin on a live turn; a boxed seat with network or extra
+binds; the tee'd stream of a boxed rejoin; a sealed store read by the hands
+tool beside its unsealed control on a rejoin (the cold measurement
+`box-store-drive` / `box-store-drive-control` has that pair; `l4-14` has the
+denial and a host-side read); servers planted in the operator's configuration
+during a driver rejoin; and the nine other native tools of cold
+`box-other-natives-v14` or the extra box-visibility checks of `box-reach-v14`.
+
 ## Not measured
 
 - macOS.

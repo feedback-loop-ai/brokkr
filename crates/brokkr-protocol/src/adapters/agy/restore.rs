@@ -32,8 +32,8 @@ use super::rejoin::{
 };
 use super::{Prepared, StartMode};
 use crate::adapters::{
-    originating_harness_version, resume_gate, spawn, version_qualifies, LaunchPlan, ResumeGate,
-    AGY_REJOIN_STANDING, AGY_SHAPE,
+    agy_rejoin_shape, originating_harness_version, resume_gate, spawn, version_qualifies,
+    LaunchPlan, ResumeGate,
 };
 use crate::secret::BoundSecret;
 
@@ -205,32 +205,34 @@ fn declined_cold(
     }
 }
 
-/// Whether the input's own `boundary` and `hands` are the one standing the
-/// rejoin was measured at ([`AGY_REJOIN_STANDING`], decision 0075 addendum
-/// of 2026-11-29, rule R6). Checked here, at the point of use, whatever the
-/// assessment in the input declares: a command or an adapter text that
-/// reached this driver by another road must not buy a rejoin the engine
-/// would not have offered. An absent marker is no statement of the standing.
-fn states_rejoin_standing(input: &Value) -> bool {
-    let (boundary, hands) = AGY_REJOIN_STANDING;
-    input.get("boundary").and_then(Value::as_str) == Some(boundary)
-        && input.get("hands").and_then(Value::as_str) == Some(hands)
-}
-
+/// Checks the input's standing against [`crate::adapters::AGY_REJOIN_STANDINGS`]
+/// (decision 0075 addendum of 2026-12-01, rule R6) and asks the shared
+/// `resume_gate`, declared-root and MCP-isolation questions about that
+/// standing's paired shape and no other. An absent or empty assessment keeps
+/// `unsupported-resume`; any unlisted standing or absent marker declines before
+/// the version is read with `restrictions-unavailable`, whatever the
+/// assessment in the input declares.
 fn pre_version_gate(
     prepared: &Prepared,
     offered: &str,
     input: &Value,
 ) -> Result<(String, PathBuf), PreVersionDecline> {
-    let applies_to = match resume_gate(input, AGY_SHAPE) {
-        ResumeGate::Disabled(reason) => return Err(PreVersionDecline::Gate(reason)),
-        ResumeGate::Enabled { applies_to } => applies_to,
-    };
-    if !states_rejoin_standing(input) {
+    let has_assessment = input
+        .pointer("/resume_context/assessment")
+        .and_then(Value::as_object)
+        .is_some_and(|map| !map.is_empty());
+    if !has_assessment {
+        return Err(PreVersionDecline::Gate("unsupported-resume"));
+    }
+    let Some(shape) = agy_rejoin_shape(input) else {
         return Err(PreVersionDecline::Agy(
             AgyResumeRefusal::RestrictionsUnavailable,
         ));
-    }
+    };
+    let applies_to = match resume_gate(input, shape) {
+        ResumeGate::Disabled(reason) => return Err(PreVersionDecline::Gate(reason)),
+        ResumeGate::Enabled { applies_to } => applies_to,
+    };
     if !prepared.declared_root {
         return Err(PreVersionDecline::Agy(AgyResumeRefusal::UnsupportedResume));
     }

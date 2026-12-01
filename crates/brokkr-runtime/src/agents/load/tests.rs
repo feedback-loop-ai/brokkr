@@ -343,27 +343,30 @@ fn a_root_session_kind_without_a_resume_is_refused_by_its_own_variant() {
     );
 }
 
-/// A root session kind names the one shape of the adapter's `resume` its
-/// seats rejoin by (the controller's ruling R14): a `root_session` without
-/// a `resume_shape`, a `resume_shape` without a `root_session`, and a
-/// `resume_shape` naming no shape the adapter declares are each refused
-/// by their own cause, naming the adapter; a named declared shape loads.
-#[test]
-fn a_root_session_kind_names_the_one_declared_shape_it_rejoins_by() {
+/// A root session kind names the shape or non-empty list of distinct shapes
+/// of the adapter's `resume` its seats rejoin by (ruling R14; #1492):
+/// missing `resume_shape`, rootless `resume_shape`, empty list, repeated name,
+/// and undeclared name (string or list) are each refused by their own cause,
+/// naming the adapter; a string and a one-member list load identically, and a
+/// distinct multi-shape list loads in order.
+fn load_two_shape_adapter(kinds: Value) -> (Result<Adapters, LibraryError>, String) {
     let shape = json!({"status": "unsupported", "identity": {"unknown": "fixture"},
         "classes": ["work"], "boundaries": ["not applicable"], "hands": "none",
         "reason": "fixture: cannot rejoin"});
-    let loaded = |kinds: Value| {
-        let dir = tempfile::tempdir().unwrap();
-        let mut adapter = loadable_adapter();
-        adapter["resume"] = json!({"headless": shape});
-        adapter["record_kinds"] = kinds;
-        let root = dir.path().canonicalize().unwrap();
-        let path = root.join("claude.json");
-        std::fs::write(&path, adapter.to_string()).unwrap();
-        let named = format!("adapter 'claude' ({})", path.display());
-        (Adapters::load(&root), named)
-    };
+    let dir = tempfile::tempdir().unwrap();
+    let mut adapter = loadable_adapter();
+    adapter["resume"] = json!({"headless": shape, "boxed": shape});
+    adapter["record_kinds"] = kinds;
+    let root = dir.path().canonicalize().unwrap();
+    let path = root.join("claude.json");
+    std::fs::write(&path, adapter.to_string()).unwrap();
+    let named = format!("adapter 'claude' ({})", path.display());
+    (Adapters::load(&root), named)
+}
+
+#[test]
+fn a_root_session_kind_names_the_declared_shapes_it_rejoins_by() {
+    let loaded = load_two_shape_adapter;
     let (trail, thread) = ("trellis-trail", "trellis-thread");
     for (kinds, unmet, text) in [
         (
@@ -377,7 +380,27 @@ fn a_root_session_kind_names_the_one_declared_shape_it_rejoins_by() {
             "names a 'resume_shape' and declares no 'root_session' kind to rejoin",
         ),
         (
+            json!({"transcript": trail, "resume_shape": ["headless"]}),
+            RootShapeUnmet::Rootless,
+            "names a 'resume_shape' and declares no 'root_session' kind to rejoin",
+        ),
+        (
+            json!({"transcript": trail, "root_session": thread, "resume_shape": []}),
+            RootShapeUnmet::Empty,
+            "names an empty 'resume_shape' list",
+        ),
+        (
+            json!({"transcript": trail, "root_session": thread, "resume_shape": ["headless", "headless"]}),
+            RootShapeUnmet::Repeated("headless".into()),
+            "names 'resume_shape' 'headless' more than once",
+        ),
+        (
             json!({"transcript": trail, "root_session": thread, "resume_shape": "interactive"}),
+            RootShapeUnmet::Undeclared("interactive".into()),
+            "names 'resume_shape' 'interactive', which its 'resume' does not declare",
+        ),
+        (
+            json!({"transcript": trail, "root_session": thread, "resume_shape": ["headless", "interactive"]}),
             RootShapeUnmet::Undeclared("interactive".into()),
             "names 'resume_shape' 'interactive', which its 'resume' does not declare",
         ),
@@ -392,15 +415,76 @@ fn a_root_session_kind_names_the_one_declared_shape_it_rejoins_by() {
         let text = format!("{named} 'record_kinds' {text} (decision 0075 ruling 1)");
         assert_eq!(refusal.to_string(), text);
     }
-    let kinds = json!({"transcript": trail, "root_session": thread, "resume_shape": "headless"});
-    let (adapters, _) = loaded(kinds);
-    let adapters = adapters.unwrap();
-    let declared = adapters.adapter("claude").unwrap().record_kinds.clone();
-    let root = crate::agents::kinds::RootKind {
+}
+
+#[test]
+fn resume_shape_string_and_one_member_list_load_identically_and_reject_bad_types() {
+    let loaded = load_two_shape_adapter;
+    let (trail, thread) = ("trellis-trail", "trellis-thread");
+    for (bad, suffix) in [
+        (
+            json!(42),
+            "must be a non-empty string or an array of non-empty strings",
+        ),
+        (
+            json!(""),
+            "must be a non-empty string or an array of non-empty strings",
+        ),
+        (json!([""]), "must hold non-empty strings only"),
+        (json!(["headless", 7]), "must hold non-empty strings only"),
+    ] {
+        let kinds = json!({"transcript": trail, "root_session": thread, "resume_shape": bad});
+        let (refusal, named) = loaded(kinds);
+        let expected = format!("{named} 'record_kinds' 'resume_shape' {suffix}");
+        assert!(
+            matches!(&refusal, Err(LibraryError::Invalid(msg)) if *msg == expected),
+            "{refusal:?}"
+        );
+    }
+    let single_str =
+        loaded(json!({"transcript": trail, "root_session": thread, "resume_shape": "headless"}))
+            .0
+            .unwrap();
+    let single_list =
+        loaded(json!({"transcript": trail, "root_session": thread, "resume_shape": ["headless"]}))
+            .0
+            .unwrap();
+    let expected_single = Some(crate::agents::kinds::RootKind {
         kind: thread.into(),
-        resume_shape: "headless".into(),
-    };
-    assert_eq!(declared.unwrap().root_session, Some(root));
+        resume_shape: vec!["headless".into()],
+    });
+    assert_eq!(
+        single_str
+            .adapter("claude")
+            .unwrap()
+            .record_kinds
+            .as_ref()
+            .unwrap()
+            .root_session,
+        expected_single
+    );
+    assert_eq!(
+        single_list.adapter("claude").unwrap().record_kinds,
+        single_str.adapter("claude").unwrap().record_kinds
+    );
+
+    let both = loaded(
+        json!({"transcript": trail, "root_session": thread, "resume_shape": ["headless", "boxed"]}),
+    )
+    .0
+    .unwrap();
+    assert_eq!(
+        both.adapter("claude")
+            .unwrap()
+            .record_kinds
+            .as_ref()
+            .unwrap()
+            .root_session,
+        Some(crate::agents::kinds::RootKind {
+            kind: thread.into(),
+            resume_shape: vec!["headless".into(), "boxed".into()],
+        })
+    );
 }
 
 /// One read (the controller's ruling R9 of 2026-11-21): an adapter is

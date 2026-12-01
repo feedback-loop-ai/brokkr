@@ -56,7 +56,14 @@ pub(super) fn agy_set_at(
 /// intent and admits `shape`. A sealed intent that the standing fence let
 /// through unbuilt declines cold (`#1227`), because Antigravity CLI has no
 /// pre-fence rejoin behaviour to fall back to.
-pub(in crate::adapters) fn agy_resumes(edge: &Edge<'_>, isolated: &Isolated, shape: &str) -> bool {
+pub(in crate::adapters) fn agy_resumes(
+    edge: &Edge<'_>,
+    isolated: &Isolated,
+    shape: Option<&str>,
+) -> bool {
+    let Some(shape) = shape else {
+        return false;
+    };
     match &isolated.isolation {
         Some(_) => isolated.resumes("agy", shape),
         None => edge.sealed().is_none(),
