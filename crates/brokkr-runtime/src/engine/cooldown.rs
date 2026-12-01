@@ -39,7 +39,7 @@ mod terminal;
 #[cfg(test)]
 use probe::Probe;
 use terminal::{record_refusal, refusal_record, refusal_text, representable_end, waiter};
-mod sites;
+pub(in crate::engine) mod sites;
 mod wait;
 pub(in crate::engine) use sites::{cooldown_rows, refused_members, RefusedMember};
 

@@ -6,13 +6,14 @@
 use brokkr_core::envelope::EventType;
 use brokkr_core::fold::{acceptance_refusal, OperatorCommand, RunState};
 use brokkr_core::{EventEnvelope, ProviderWait};
-use brokkr_store::{CooldownAppend, EffectLifts, LiftGrant, NewLiftGrant, Store, StoreError};
+use brokkr_store::{CooldownAppend, EffectLifts, NewLiftGrant, Store, StoreError};
 use serde_json::Value;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{EngineError, Head};
-use crate::engine::cooldown::lift::current_round;
+use crate::engine::cooldown::lift::{current_round, grant_matches, site_key};
+use crate::engine::cooldown::{sites, CooldownError};
 
 pub(super) struct LiftAccept<'a> {
     pub(super) run_id: &'a str,
@@ -74,7 +75,7 @@ pub(super) fn preflight(
     if acceptance_refusal(asked, OperatorCommand::Lift).is_none() {
         let events = store.load(run_id)?;
         let waiting_seq = asked.waiting.expect("acceptance_refusal checked waiting");
-        let _ = read_waits(&events, waiting_seq)?;
+        let _ = read_waits(&events, waiting_seq).map_err(lift_invariant)?;
     }
     Ok(())
 }
@@ -82,7 +83,7 @@ pub(super) fn preflight(
 fn read_waits(
     events: &[EventEnvelope],
     waiting_seq: u64,
-) -> Result<(String, Vec<ProviderWait>), EngineError> {
+) -> Result<(String, Vec<ProviderWait>), CooldownError> {
     let event = events
         .iter()
         .find(|event| event.seq == waiting_seq)
@@ -92,32 +93,16 @@ fn read_waits(
         .get("effect_id")
         .and_then(Value::as_str)
         .expect("fold verified effect_id on terminal event");
-    let parsed = brokkr_core::provider_waits(event).map_err(lift_invariant);
-    let waits = parsed?.expect("fold saw non-empty waits array");
-    if waits.len() > 1 && waits.iter().any(|wait| wait.site.is_none()) {
-        return Err(lift_invariant(format!(
-            "event {waiting_seq}: a single seat carries at most one wait, not {}",
-            waits.len()
-        )));
-    }
+    let waits = sites::read_waits(event)?.expect("fold saw non-empty waits array");
     Ok((effect_id.to_string(), waits))
 }
 
-fn grant_covers(grant: &LiftGrant, site: &str, rounds: u64, wait: &ProviderWait) -> bool {
-    (
-        grant.site.as_str(),
-        grant.rounds,
-        grant.provider.as_str(),
-        grant.route.as_str(),
-    ) == (site, rounds, wait.provider.as_str(), wait.route.as_str())
-}
-
-fn already_covered(existing: &EffectLifts, site: &str, rounds: u64, wait: &ProviderWait) -> bool {
+fn already_covered(existing: &EffectLifts, rounds: u64, wait: &ProviderWait) -> bool {
     existing
         .unconsumed
         .iter()
         .chain(existing.answered.iter().map(|ans| &ans.grant))
-        .any(|grant| grant_covers(grant, site, rounds, wait))
+        .any(|grant| grant_matches(rounds, wait, grant))
 }
 
 fn round_until(
@@ -143,14 +128,14 @@ fn plan_grants(
     state: &RunState,
 ) -> Result<Vec<OwnedGrant>, EngineError> {
     let waiting_seq = state.waiting.expect("standing_refusal checked waiting");
-    let (effect_id, waits) = read_waits(events, waiting_seq)?;
+    let (effect_id, waits) = read_waits(events, waiting_seq).map_err(lift_invariant)?;
     let existing = store.effect_lifts(run_id, &effect_id)?;
     let mut grants = Vec::new();
     for wait in &waits {
-        let site = wait.site.as_deref().unwrap_or("");
+        let site = site_key(wait);
         let round = current_round(store, run_id, events, &effect_id, wait).map_err(lift_invariant);
         let rounds = round?;
-        if already_covered(&existing, site, rounds, wait) {
+        if already_covered(&existing, rounds, wait) {
             continue;
         }
         let until_at = round_until(store, run_id, waiting_seq, site, wait, rounds)?;

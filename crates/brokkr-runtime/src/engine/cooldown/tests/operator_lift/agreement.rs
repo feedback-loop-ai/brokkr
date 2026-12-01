@@ -45,21 +45,21 @@ fn the_fold_and_the_engine_agree_on_the_wait_at_every_execute_effect() {
     check_journal("success after a wait", &success);
 }
 
-fn requested(effect: &str) -> Entry {
+pub(super) fn requested(effect: &str) -> Entry {
     (
         EventType::EffectRequested,
         json!({"effect_id": effect, "seat": "work"}),
     )
 }
 
-fn entered_attempt(effect: &str) -> Entry {
+pub(super) fn entered_attempt(effect: &str) -> Entry {
     (
         EventType::EffectStarted,
         json!({"effect_id": effect, "attempt_id": "attempt"}),
     )
 }
 
-fn held_wait(seconds: i64) -> Value {
+pub(super) fn held_wait(seconds: i64) -> Value {
     let until = (base() + Duration::seconds(seconds))
         .format(&Rfc3339)
         .unwrap();
@@ -139,7 +139,7 @@ fn agreement_engine(dir: &Path) -> (Engine, Arc<Mutex<OffsetDateTime>>) {
     with_clock(started(dir, single_body(command), work(3)))
 }
 
-fn plant(store: &mut Store, run: &str, checkpoint: &[Entry]) {
+pub(super) fn plant(store: &mut Store, run: &str, checkpoint: &[Entry]) {
     let phase = (EventType::PhaseEntered, json!({"phase": "work"}));
     for (kind, payload) in std::iter::once(&phase).chain(checkpoint) {
         store

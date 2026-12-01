@@ -632,3 +632,85 @@ fn a_resumed_lifted_answer_is_evicted_if_its_route_is_recooled_before_its_siblin
 }
 
 mod agreement;
+
+#[test]
+fn the_probe_gate_takes_each_grant_the_operator_plans_for_its_wait() {
+    for (site, rounds) in [(None, 1), (Some("member"), 1), (Some("member"), 2)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (mut engine, _) = with_clock_at(bare_engine(dir.path(), 3), base());
+        let run = engine.run_id.clone();
+        let effect = "effect";
+        let mut waits = agreement::held_wait(60);
+        if let Some(site) = site {
+            waits[0]["site"] = json!(site);
+        }
+        let terminal = (
+            EventType::EffectFailed,
+            json!({"effect_id": effect, "waits": waits}),
+        );
+        agreement::plant(
+            &mut engine.store,
+            &run,
+            &[
+                agreement::requested(effect),
+                agreement::entered_attempt(effect),
+                terminal,
+            ],
+        );
+        let events = engine.store.load(&run).unwrap();
+        let terminal = events.last().unwrap();
+        let waits = brokkr_core::provider_waits(terminal).unwrap().unwrap();
+        let wait = &waits[0];
+        if rounds == 2 {
+            plant_probe_rounds(&mut engine.store, &run, terminal.seq, wait);
+        }
+
+        let accepted = operator_command(
+            &mut engine.store,
+            &run,
+            OperatorCommand::Retry,
+            "op",
+            "lift the site",
+        )
+        .unwrap();
+        assert!(matches!(accepted, FencedCommandOutcome::Accepted { .. }));
+        let planned = engine.store.effect_lifts(&run, effect).unwrap().unconsumed;
+        let [planned] = planned.as_slice() else {
+            panic!("expected one planned grant: {planned:?}")
+        };
+        let super::super::lift::ProbeGate::Clear(active) =
+            engine.probe_gate(&events, effect, &waits, &[], wait)
+        else {
+            panic!("the planned lift must clear {site:?} in round {rounds}")
+        };
+        assert_eq!(active.for_wait(wait), Some(planned));
+        assert_eq!(
+            (planned.site.as_str(), planned.rounds),
+            (site.unwrap_or(""), rounds)
+        );
+    }
+}
+
+fn plant_probe_rounds(store: &mut Store, run: &str, seq: u64, wait: &brokkr_core::ProviderWait) {
+    for rounds in 1..=2 {
+        store
+            .append_held_round(
+                brokkr_store::CooldownRound {
+                    run_id: run,
+                    event_seq: seq,
+                    site: wait.site.as_deref().unwrap(),
+                    provider: &wait.provider,
+                    route: &wait.route,
+                    until_at: wait.until
+                        + Duration::seconds(i64::try_from(rounds - 1).unwrap() * 60),
+                    reason: "cool-down",
+                    retry_after_seconds: Some(60),
+                    rounds,
+                    seconds: 60,
+                    ends: None,
+                },
+                brokkr_core::Held { max_seconds: 2 },
+            )
+            .unwrap();
+    }
+}

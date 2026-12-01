@@ -188,7 +188,7 @@ fn box_park(error: CooldownError) -> Box<Park> {
     Box::new(park_of(&error))
 }
 
-fn site_key(wait: &ProviderWait) -> &str {
+pub(in crate::engine) fn site_key(wait: &ProviderWait) -> &str {
     wait.site.as_deref().unwrap_or("")
 }
 
@@ -201,10 +201,14 @@ fn round_of(episode: &Episode, wait: &ProviderWait) -> u64 {
         .max(wait.rounds)
 }
 
-fn grant_matches(episode: &Episode, wait: &ProviderWait, grant: &LiftGrant) -> bool {
+pub(in crate::engine) fn grant_matches(
+    rounds: u64,
+    wait: &ProviderWait,
+    grant: &LiftGrant,
+) -> bool {
     (
         site_key(wait),
-        round_of(episode, wait),
+        rounds,
         wait.provider.as_str(),
         wait.route.as_str(),
     ) == (
@@ -220,7 +224,7 @@ fn filter_active(episode: &Episode, waits: &[ProviderWait], grants: Vec<LiftGran
     for grant in grants {
         if waits
             .iter()
-            .any(|wait| grant_matches(episode, wait, &grant))
+            .any(|wait| grant_matches(round_of(episode, wait), wait, &grant))
         {
             by_site.entry(grant.site.clone()).or_insert(grant);
         }
@@ -238,7 +242,7 @@ fn filter_answered(
         .filter(|item| {
             waits
                 .iter()
-                .any(|wait| grant_matches(episode, wait, &item.grant))
+                .any(|wait| grant_matches(round_of(episode, wait), wait, &item.grant))
         })
         .map(|item| ProbeAnswer {
             site: (!item.grant.site.is_empty()).then_some(item.grant.site),
