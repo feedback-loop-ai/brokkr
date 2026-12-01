@@ -373,12 +373,9 @@ fn sealed(files: [&File; 2]) -> [i32; 2] {
 /// second (#1239).
 #[test]
 fn the_launch_hook_run_in_a_process_of_its_own_seals_all_it_does_not_name() {
-    use rustix::process::{getrlimit, setrlimit, Resource};
+    use rustix::process::{getrlimit, Resource};
     if std::env::var_os(SEALING).is_some() {
-        let mut limit = getrlimit(Resource::Nofile);
-        limit.current = Some(limit.maximum.map_or(1024, |hard| hard.min(1024)));
-        setrlimit(Resource::Nofile, limit).unwrap();
-        let raised = Some(limit.maximum.map_or(65_536, |hard| hard.min(65_536)));
+        let raised = Some(super::open_files::lower_open_files());
         let (carried, stray) = (File::open("/").unwrap(), File::open("/").unwrap());
         // SAFETY: one `fcntl` clearing a flag of a descriptor this test
         // holds, as one inherited without close-on-exec stands.

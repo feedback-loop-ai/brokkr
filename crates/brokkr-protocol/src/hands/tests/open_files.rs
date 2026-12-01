@@ -10,6 +10,28 @@ use super::*;
 /// value names the file the role records what it saw in.
 const OPEN_FILES_RECORD: &str = "BROKKR_HANDS_TEST_OPEN_FILES_RECORD";
 
+/// The soft open-file limit a test lowers to under `hard`: 1024, never
+/// above the hard limit, `None` being infinite.
+pub(super) fn lowered(hard: Option<u64>) -> u64 {
+    hard.map_or(1024, |hard| hard.min(1024))
+}
+
+/// The soft open-file limit a box starts with under `hard`: the lower of
+/// it and 65536 (#1239), `None` being infinite.
+pub(super) fn raised(hard: Option<u64>) -> u64 {
+    hard.map_or(65_536, |hard| hard.min(65_536))
+}
+
+/// Lowers this process's soft open-file limit to [`lowered`], its hard
+/// limit untouched, and returns the bound a box or hook raises it to.
+/// Call it only in a process of its own: parallel tests share the limit.
+pub(super) fn lower_open_files() -> u64 {
+    let mut limit = getrlimit(Resource::Nofile);
+    limit.current = Some(lowered(limit.maximum));
+    setrlimit(Resource::Nofile, limit).unwrap();
+    raised(limit.maximum)
+}
+
 /// The part this test binary plays when the open-file proof re-executes
 /// it: it lowers its own soft open-file limit to 1024 (never above its
 /// hard limit), runs `ulimit -Sn` in a real box, and records what the box
@@ -21,9 +43,7 @@ fn open_files_role() {
     let Some(record) = std::env::var_os(OPEN_FILES_RECORD) else {
         return;
     };
-    let mut limit = getrlimit(Resource::Nofile);
-    limit.current = Some(limit.maximum.map_or(1024, |hard| hard.min(1024)));
-    setrlimit(Resource::Nofile, limit).unwrap();
+    lower_open_files();
     let Some(ran) = super::tmpdir::ran_in(None, "sh -c 'ulimit -Sn'") else {
         return;
     };
@@ -57,11 +77,9 @@ fn a_box_starts_with_its_soft_open_file_limit_raised_to_the_bound() {
     let said = String::from_utf8_lossy(&played.stderr);
     assert!(played.status.success(), "{said}");
     let hard = getrlimit(Resource::Nofile).maximum;
-    let lowered = hard.map_or(1024, |hard| hard.min(1024));
-    let raised = hard.map_or(65_536, |hard| hard.min(65_536));
     assert_eq!(
         std::fs::read_to_string(&record).unwrap(),
-        format!("{raised}\n{:?} {hard:?}", Some(lowered)),
+        format!("{}\n{:?} {hard:?}", raised(hard), Some(lowered(hard))),
         "the child said: {said}"
     );
 }
