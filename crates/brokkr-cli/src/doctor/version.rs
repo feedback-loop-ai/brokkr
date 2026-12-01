@@ -243,7 +243,7 @@ fn spawned<V>(
     for candidate in candidates(program, search) {
         match spawn(&mut command(&candidate)) {
             Err(error) if passed_over(&error) => {
-                unstarted = reported(unstarted, (candidate, error));
+                unstarted = Some(reported(unstarted, (candidate, error)));
             }
             spawned => {
                 *at = Some(candidate);
@@ -284,11 +284,11 @@ type Failed = (PathBuf, std::io::Error);
 /// `kept` (the earlier ones' choice) and `failed` (the next): the first
 /// that failed with EACCES, as `execvpe` reports EACCES when any file
 /// gave it, and otherwise the first.
-fn reported(kept: Option<Failed>, failed: Failed) -> Option<Failed> {
+fn reported(kept: Option<Failed>, failed: Failed) -> Failed {
     let denied = |error: &std::io::Error| Errno::from_io_error(error) == Some(Errno::ACCESS);
     match kept {
-        Some(kept) if denied(&kept.1) || !denied(&failed.1) => Some(kept),
-        _ => Some(failed),
+        Some(kept) if denied(&kept.1) || !denied(&failed.1) => kept,
+        _ => failed,
     }
 }
 

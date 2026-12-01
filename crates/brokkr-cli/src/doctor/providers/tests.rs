@@ -12,6 +12,8 @@ use brokkr_runtime::{Adapters, Availability, Presence};
 use super::*;
 use crate::doctor::no_composite;
 use crate::doctor::version::candidates;
+#[cfg(target_os = "linux")]
+use crate::doctor::version::{probed_on, tests::planted};
 
 /// Where the issue's wrapper stands: a path, so it is where it was found.
 const AT: &str = "/home/op/.local/bin/claude-lanetally";
@@ -203,12 +205,9 @@ fn a_binary_is_found_where_execvp_would_run_it() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_file_whose_spawn_finds_no_interpreter_is_passed_over_and_the_next_named() {
-    use crate::doctor::version::{probed_on, tests::planted};
-    if crate::doctor::hermetic_tests::rerun_alone(&[]) {
+    let Some((dir, [a, b, c])) = walk_dirs([("a", 0o755), ("b", 0o755), ("c", 0o755)]) else {
         return;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let [a, b, c] = tools(dir.path(), [("a", 0o755), ("b", 0o755), ("c", 0o755)]);
+    };
     for missing in [&a, &c] {
         planted(missing, "tool", &dir.path().join("absent"), "exit 0");
     }
@@ -232,17 +231,19 @@ fn a_file_whose_spawn_finds_no_interpreter_is_passed_over_and_the_next_named() {
 #[cfg(target_os = "linux")]
 #[test]
 fn a_file_whose_exec_is_denied_is_passed_over_and_named_when_all_fail() {
-    use crate::doctor::version::{probed_on, tests::planted};
-    if crate::doctor::hermetic_tests::rerun_alone(&[]) {
+    let runs = 0o755;
+    let modes = [
+        ("a", runs),
+        ("b", runs),
+        ("c", runs),
+        ("d", runs),
+        ("plain", 0o644),
+    ];
+    let Some((dir, [a, b, c, d, plain])) = walk_dirs(modes) else {
         return;
-    }
-    let dir = tempfile::tempdir().unwrap();
-    let [a, b, c, plain] = tools(
-        dir.path(),
-        [("a", 0o755), ("b", 0o755), ("c", 0o755), ("plain", 0o644)],
-    );
-    let walked = |first: &Path, next: &Path| {
-        let search = std::env::join_paths([first, next]).unwrap();
+    };
+    let walked = |dirs: &[&Path]| {
+        let search = std::env::join_paths(dirs).unwrap();
         probed_on("tool", Some(&search))
     };
     let denied = plain.join("tool");
@@ -253,12 +254,16 @@ fn a_file_whose_exec_is_denied_is_passed_over_and_named_when_all_fail() {
         "found at '{}', and its version probe exited 1",
         ran.display()
     );
-    assert_eq!(found(walked(&a, &b)), Some(line));
+    assert_eq!(found(walked(&[&a, &b])), Some(line));
     planted(&a, "tool", &dir.path().join("absent"), "exit 0");
-    planted(&c, "tool", &denied, "exit 0");
+    for denied_at in [&c, &d] {
+        planted(denied_at, "tool", &denied, "exit 0");
+    }
     let probed = Probed::Unstarted("Permission denied (os error 13)".into());
     let at = Some(c.join("tool"));
-    assert_eq!(walked(&a, &c), Probe { probed, at });
+    let first_denied = Probe { probed, at };
+    assert_eq!(walked(&[&a, &c]), first_denied);
+    assert_eq!(walked(&[&a, &c, &d]), first_denied);
 }
 
 /// `execvp` skips a file whose only execute bit is someone else's, so the
@@ -274,6 +279,20 @@ fn a_binary_this_user_may_not_execute_is_passed_over() {
     let search = std::env::join_paths([&others, &owner]).unwrap();
     let first = candidates("tool", Some(&search)).next();
     assert_eq!(first, Some(owner.join("tool")));
+}
+
+/// The walk tests' opening: `None` where the test skips, rerun alone
+/// ([`rerun_alone`](crate::doctor::hermetic_tests::rerun_alone)), and
+/// otherwise the tempdir, which the caller keeps alive, with [`tools`]'
+/// directories in it.
+#[cfg(target_os = "linux")]
+fn walk_dirs<const N: usize>(modes: [(&str, u32); N]) -> Option<(tempfile::TempDir, [PathBuf; N])> {
+    if crate::doctor::hermetic_tests::rerun_alone(&[]) {
+        return None;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let dirs = tools(dir.path(), modes);
+    Some((dir, dirs))
 }
 
 /// One directory under `root` per name, each holding an empty `tool` at
