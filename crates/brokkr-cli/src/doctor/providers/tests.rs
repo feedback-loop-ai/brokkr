@@ -226,6 +226,41 @@ fn a_file_whose_spawn_finds_no_interpreter_is_passed_over_and_the_next_named() {
     assert_eq!(probed_on("tool", Some(&search)), Probe { probed, at });
 }
 
+/// `execvp` goes past a file whose exec is denied (EACCES), here a `#!`
+/// naming an interpreter no one may execute, so the probe does too (#515).
+/// Where every file fails, the first denied one is named with its error.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_whose_exec_is_denied_is_passed_over_and_named_when_all_fail() {
+    use crate::doctor::version::{probed_on, tests::planted};
+    if crate::doctor::hermetic_tests::rerun_alone(&[]) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b, c, plain] = tools(
+        dir.path(),
+        [("a", 0o755), ("b", 0o755), ("c", 0o755), ("plain", 0o644)],
+    );
+    let walked = |first: &Path, next: &Path| {
+        let search = std::env::join_paths([first, next]).unwrap();
+        probed_on("tool", Some(&search))
+    };
+    let denied = plain.join("tool");
+    planted(&a, "tool", &denied, "exit 0");
+    planted(&b, "tool", Path::new("/bin/sh"), "exit 1");
+    let ran = b.join("tool");
+    let line = format!(
+        "found at '{}', and its version probe exited 1",
+        ran.display()
+    );
+    assert_eq!(found(walked(&a, &b)), Some(line));
+    planted(&a, "tool", &dir.path().join("absent"), "exit 0");
+    planted(&c, "tool", &denied, "exit 0");
+    let probed = Probed::Unstarted("Permission denied (os error 13)".into());
+    let at = Some(c.join("tool"));
+    assert_eq!(walked(&a, &c), Probe { probed, at });
+}
+
 /// `execvp` skips a file whose only execute bit is someone else's, so the
 /// path named is the next. Root may execute either, so it skips.
 #[test]

@@ -1189,5 +1189,9 @@ fn a_script_whose_interpreter_is_missing_is_found_and_unstarted() {
     let interpreter = dir.path().join("absent");
     let tool = planted(dir.path(), "provider", &interpreter, "exit 0");
     let unstarted = Probed::Unstarted("No such file or directory (os error 2)".into());
-    assert_eq!(tool_probed(tool.to_str().unwrap()).probed, unstarted);
+    let probe = Probe {
+        probed: unstarted,
+        at: Some(tool.clone()),
+    };
+    assert_eq!(tool_probed(tool.to_str().unwrap()), probe);
 }

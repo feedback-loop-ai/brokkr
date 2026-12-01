@@ -220,11 +220,12 @@ pub(super) fn probed_on(program: &str, search: Option<&OsStr>) -> Probe {
 /// is, searched for as `execvp` searches. Each file of that name on
 /// `search` that this user may execute ([`candidates`]) is spawned in
 /// turn by its path, with `program` as its argv[0]. A spawn that fails
-/// with ENOENT (its `#!` interpreter or its loader is missing) goes on to
+/// with an error [`passed_over`] holds (ENOENT where its `#!` interpreter
+/// or its loader is missing, EACCES where its exec is denied) goes on to
 /// the next, as `execvp` does: no child exists after a failed spawn, so
 /// nothing is killed, settled or reaped twice. The first whose spawn does
-/// anything else is the one spawned and named; when every one failed with
-/// ENOENT, it could not be started, and the first is named. With no
+/// anything else is the one spawned and named; when every one failed so,
+/// it could not be started, and the one [`reported`] is named. With no
 /// candidate, `program` is spawned as it is: a path is its own file, and
 /// a name keeps `execvp`'s own search, naming no file.
 fn spawned<V>(
@@ -241,9 +242,8 @@ fn spawned<V>(
     let mut unstarted = None;
     for candidate in candidates(program, search) {
         match spawn(&mut command(&candidate)) {
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                at.get_or_insert(candidate);
-                unstarted.get_or_insert(error);
+            Err(error) if passed_over(&error) => {
+                unstarted = reported(unstarted, (candidate, error));
             }
             spawned => {
                 *at = Some(candidate);
@@ -251,12 +251,45 @@ fn spawned<V>(
             }
         }
     }
-    if let Some(error) = unstarted {
+    if let Some((candidate, error)) = unstarted {
+        *at = Some(candidate);
         return Err(Probed::Unstarted(error.to_string()));
     }
     *at = program.contains('/').then(|| PathBuf::from(program));
     let spawned = spawn(&mut command(Path::new(program)));
     spawned.map_err(|error| unspawned(error, at.as_deref().filter(|at| executable(at))))
+}
+
+/// The errors after which glibc's `execvpe` (posix/execvpe.c) tries the
+/// next file on PATH; any other ends its search there.
+const PASSED_OVER: [Errno; 6] = [
+    Errno::ACCESS,
+    Errno::NOENT,
+    Errno::STALE,
+    Errno::NOTDIR,
+    Errno::NODEV,
+    Errno::TIMEDOUT,
+];
+
+/// Whether a candidate whose spawn failed with `error` is passed over for
+/// the next, as `execvp` passes it over ([`PASSED_OVER`]).
+fn passed_over(error: &std::io::Error) -> bool {
+    Errno::from_io_error(error).is_some_and(|errno| PASSED_OVER.contains(&errno))
+}
+
+/// A candidate and the error its spawn failed with.
+type Failed = (PathBuf, std::io::Error);
+
+/// Which failed candidate a walk in which every spawn failed reports, of
+/// `kept` (the earlier ones' choice) and `failed` (the next): the first
+/// that failed with EACCES, as `execvpe` reports EACCES when any file
+/// gave it, and otherwise the first.
+fn reported(kept: Option<Failed>, failed: Failed) -> Option<Failed> {
+    let denied = |error: &std::io::Error| Errno::from_io_error(error) == Some(Errno::ACCESS);
+    match kept {
+        Some(kept) if denied(&kept.1) || !denied(&failed.1) => Some(kept),
+        _ => Some(failed),
+    }
 }
 
 /// What a spawn that failed with `error` saw, where `there` is the file
