@@ -51,7 +51,7 @@
 //! the clock reads.
 
 use std::ffi::OsStr;
-use std::io::{ErrorKind, Read};
+use std::io::Read;
 use std::os::fd::AsFd;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
@@ -99,12 +99,10 @@ pub(super) enum Probed<V = String> {
     Answered(V),
     /// As [`Probed::Answered`], but the line it printed is empty.
     Silent,
-    /// The spawn found no such file, and nothing of that name is there
-    /// for this user to execute ([`candidates`]).
+    /// The spawn failed, and no file of that name is there ([`there`]).
     NotFound,
-    /// The spawn failed otherwise, with this error: ENOENT included,
-    /// where the file is there and its `#!` interpreter is not
-    /// ([`spawned`]).
+    /// The spawn failed with this error where a file is there: ENOENT
+    /// included, where its `#!` interpreter is not ([`spawned`]).
     Unstarted(String),
     /// SIGCHLD's default was refused, so nothing was spawned.
     NotAsked,
@@ -227,7 +225,9 @@ pub(super) fn probed_on(program: &str, search: Option<&OsStr>) -> Probe {
 /// anything else is the one spawned and named; when every one failed so,
 /// it could not be started, and the one [`reported`] is named. With no
 /// candidate, `program` is spawned as it is: a path is its own file, and
-/// a name keeps `execvp`'s own search, naming no file.
+/// a name keeps `execvp`'s own search, naming no file. Its failed spawn
+/// could not start it only where a file of that name is [`there`], and
+/// is otherwise not found, whatever the errno ([`unspawned`]).
 fn spawned<V>(
     program: &str,
     search: Option<&OsStr>,
@@ -257,7 +257,18 @@ fn spawned<V>(
     }
     *at = program.contains('/').then(|| PathBuf::from(program));
     let spawned = spawn(&mut command(Path::new(program)));
-    spawned.map_err(|error| unspawned(error, at.as_deref().filter(|at| executable(at))))
+    spawned.map_err(|error| unspawned(error, there(program, search)))
+}
+
+/// Whether a regular file `program` names is there, after links: the
+/// file a path names, and for a name one of that name in some entry of
+/// `search`, split as [`candidates`] splits it. A directory is no file,
+/// and neither is one this user cannot stat.
+fn there(program: &str, search: Option<&OsStr>) -> bool {
+    if program.contains('/') {
+        return file(Path::new(program));
+    }
+    (search.into_iter().flat_map(std::env::split_paths)).any(|dir| file(&dir.join(program)))
 }
 
 /// The errors after which glibc's `execvpe` (posix/execvpe.c) tries the
@@ -292,14 +303,16 @@ fn reported(kept: Option<Failed>, failed: Failed) -> Failed {
     }
 }
 
-/// What a spawn that failed with `error` saw, where `there` is the file
-/// it named when this user may execute it: ENOENT is not found only where
-/// nothing is there. A file that is there, whose `#!` interpreter is
-/// missing, could not be started.
-fn unspawned<V>(error: std::io::Error, there: Option<&Path>) -> Probed<V> {
-    match (error.kind(), there) {
-        (ErrorKind::NotFound, None) => Probed::NotFound,
-        _ => Probed::Unstarted(error.to_string()),
+/// What a spawn that failed with `error` saw, where `there` says whether
+/// a file of the name it spawned is [`there`]: it could not be started
+/// only where one is, a file whose `#!` interpreter is missing (ENOENT)
+/// included, and otherwise it is not found, whatever the errno (EACCES
+/// from a directory this user may not search, ENOTDIR from a file listed
+/// as one).
+fn unspawned<V>(error: std::io::Error, there: bool) -> Probed<V> {
+    match there {
+        true => Probed::Unstarted(error.to_string()),
+        false => Probed::NotFound,
     }
 }
 
@@ -356,7 +369,7 @@ fn probed_with<V>(
     set: Sigaction,
     read: impl FnOnce(Vec<u8>) -> Option<V>,
 ) -> Probed<V> {
-    let spawned = || spawn(&mut command).map_err(|error| unspawned(error, None));
+    let spawned = || spawn(&mut command).map_err(|error| unspawned(error, false));
     probed_by(spawned, bound, call, set, read)
 }
 
@@ -397,8 +410,12 @@ pub(super) fn candidates<'a>(
 /// A regular file, after links, that this user may execute: `execvp`
 /// skips one whose execute bit is someone else's.
 fn executable(candidate: &Path) -> bool {
-    let file = std::fs::metadata(candidate).is_ok_and(|meta| meta.is_file());
-    file && access(candidate, Access::EXEC_OK).is_ok()
+    file(candidate) && access(candidate, Access::EXEC_OK).is_ok()
+}
+
+/// A regular file, after links, that this user may stat.
+fn file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
 }
 
 /// What the spawned `child` did by `deadline`, once its group and it are

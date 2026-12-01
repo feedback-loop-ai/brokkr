@@ -1195,3 +1195,72 @@ fn a_script_whose_interpreter_is_missing_is_found_and_unstarted() {
     };
     assert_eq!(tool_probed(tool.to_str().unwrap()), probe);
 }
+
+/// An empty directory `locked` under a tempdir, at mode 0o000 while it
+/// lives and back at 0o755 when dropped, so the tempdir can remove it.
+struct Locked(PathBuf);
+
+impl Locked {
+    fn under(root: &Path) -> Locked {
+        let at = root.join("locked");
+        std::fs::create_dir(&at).unwrap();
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o000)).unwrap();
+        Locked(at)
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        let open = std::fs::Permissions::from_mode(0o755);
+        let _ = std::fs::set_permissions(&self.0, open);
+    }
+}
+
+/// #515: a path under a directory this user may not search fails its
+/// spawn with EACCES, and no file is there, so it is not found. Root may
+/// search it and gets ENOENT, the same answer. Nothing is spawned, so the
+/// test needs no PID namespace.
+#[test]
+fn a_path_under_a_directory_this_user_may_not_search_is_not_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let locked = Locked::under(dir.path());
+    let tool = locked.0.join("tool");
+    assert_eq!(tool_probed(tool.to_str().unwrap()).probed, Probed::NotFound);
+}
+
+/// #515: a regular file is there after links whatever its mode; a
+/// directory, a file listed as a directory and a directory this user may
+/// not search hold none, for a name searched for and for a path.
+#[test]
+fn only_a_regular_file_this_user_may_stat_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let locked = Locked::under(dir.path());
+    let listed = plant(dir.path(), "listed", "exit 0");
+    let holds = dir.path().join("holds");
+    std::fs::create_dir_all(holds.join("tool")).unwrap();
+    let plain = dir.path().join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    let tool = plant(&plain, "tool", "exit 0");
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let on = |dirs: &[&Path]| there("tool", Some(&std::env::join_paths(dirs).unwrap()));
+    assert!(!on(&[&locked.0, &listed, &holds]));
+    assert!(on(&[&locked.0, &listed, &holds, &plain]));
+    let at = |path: &Path| there(path.to_str().unwrap(), None);
+    assert!(at(&tool));
+    assert!(!at(&listed.join("tool")));
+    assert!(!at(&holds));
+}
+
+/// #515: a failed spawn with nothing there is not found whatever the
+/// errno, and with a file there could not start it, ENOENT included.
+#[test]
+fn a_failed_spawn_is_unstarted_only_where_a_file_is_there() {
+    let error = std::io::Error::from_raw_os_error;
+    let failed = |errno: Errno, there| unspawned::<String>(error(errno.raw_os_error()), there);
+    assert_eq!(failed(Errno::ACCESS, false), Probed::NotFound);
+    assert_eq!(failed(Errno::NOTDIR, false), Probed::NotFound);
+    let denied = Probed::Unstarted("Permission denied (os error 13)".into());
+    assert_eq!(failed(Errno::ACCESS, true), denied);
+    let missing = Probed::Unstarted("No such file or directory (os error 2)".into());
+    assert_eq!(failed(Errno::NOENT, true), missing);
+}

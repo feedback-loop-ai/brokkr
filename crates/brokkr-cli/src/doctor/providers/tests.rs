@@ -11,7 +11,7 @@ use brokkr_runtime::{Adapters, Availability, Presence};
 
 use super::*;
 use crate::doctor::no_composite;
-use crate::doctor::version::candidates;
+use crate::doctor::version::{candidates, tool_probed};
 #[cfg(target_os = "linux")]
 use crate::doctor::version::{probed_on, tests::planted};
 
@@ -197,6 +197,24 @@ fn a_binary_is_found_where_execvp_would_run_it() {
     let words = found(Probed::Silent.into());
     let expected = "found on PATH, and its version probe printed no version";
     assert_eq!(words.as_deref(), Some(expected));
+}
+
+/// A binary configured under a file, whose spawn fails with ENOTDIR, is
+/// not found and carries the hint (#515). Nothing is spawned, so the test
+/// needs no PID namespace.
+#[test]
+fn a_binary_under_a_file_is_not_found_and_carries_the_hint() {
+    let dir = tempfile::tempdir().unwrap();
+    let file = dir.path().join("file");
+    std::fs::write(&file, "").unwrap();
+    let under = file.join("tool");
+    let binary = under.to_str().unwrap();
+    assert_eq!(tool_probed(binary).probed, Probed::NotFound);
+    let words = format!("not found — seats resolving to this provider will fail to spawn ({HINT})");
+    let serves = serves(&lanetally());
+    let line = format!("warn     lanetally: binary '{binary}' {words} · {serves}");
+    let reported = reported_as(binary, tool_probed);
+    assert_eq!(reported, (line, Presence::Unavailable));
 }
 
 /// `execvp` goes past a file whose spawn fails with ENOENT, here a `#!`
