@@ -836,6 +836,19 @@ fn doctor_in(
     .0
 }
 
+/// The seats the credential lines read: with the realms map unread, no
+/// boundary is known, so no launch's delivery is asked of any (#1461).
+fn credential_seats<'a>(
+    boundary: &'a Result<Boundary, String>,
+    bundle: &folder::Inspected,
+    creds: Option<BundleCredentials<'a>>,
+) -> Seats<'a> {
+    match boundary {
+        Ok(_) => bundle.seats(creds),
+        Err(unread) => Seats::MapUnread(unread),
+    }
+}
+
 fn doctor_observed(
     bundle: &folder::Inspected,
     paths: Paths<'_>,
@@ -888,7 +901,8 @@ fn doctor_observed(
     report.ok("boundaries", boundary::doctor_line(&offers));
     // With the realms map unread, the `hands` line is judged as `namespace`,
     // as it always has been. That answer judges this line alone and decides
-    // no delivery: the credential lines below read the unread map itself.
+    // no delivery: the credential lines below read the unread map itself
+    // ([`credential_seats`]).
     let judged = boundary.as_ref().map_or(Boundary::Namespace, |read| *read);
     match boundary::hands_line(judged, &offers[&judged], hands) {
         (true, line) => report.ok("hands", line),
@@ -942,10 +956,7 @@ fn doctor_observed(
         declared,
         routes: &route_sites,
     });
-    let seats = match boundary {
-        Ok(_) => bundle.seats(creds),
-        Err(unread) => Seats::MapUnread(unread),
-    };
+    let seats = credential_seats(boundary, bundle, creds);
     secrets::report(&mut report, adapters_root, secrets_store, seats, ambient);
     paths::report_database(&mut report, db);
 

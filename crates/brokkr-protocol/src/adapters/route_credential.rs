@@ -78,14 +78,15 @@ pub fn route_credential_delivery(
 }
 
 /// Why inputs that declare no server set of the box's hands deliver nothing,
-/// in the words an operator acts on.
+/// in the words an operator acts on. Hands under a boundary that boxes never
+/// reach here, since `mcp::sealed_servers` declares them, so a boundary
+/// named here builds no box
+/// (`driver_delivery_follows_the_sealed_servers_over_every_input`).
 fn withheld(sealed: &SealedServing) -> NotDeliveredReason {
     match (&sealed.spec, sealed.dialect.stands) {
         (None, _) => NotDeliveredReason::NoHands,
-        (Some(_), Some(boundary)) if !boundary.boxes() => {
-            NotDeliveredReason::UnboxedBoundary(boundary)
-        }
-        (Some(_), _) => NotDeliveredReason::UnsealedLaunch,
+        (Some(_), Some(boundary)) => NotDeliveredReason::UnboxedBoundary(boundary),
+        (Some(_), None) => NotDeliveredReason::UnsealedLaunch,
     }
 }
 

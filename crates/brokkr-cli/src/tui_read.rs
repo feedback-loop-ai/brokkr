@@ -79,12 +79,9 @@ fn pinned_for(
     run_id: &str,
     force: bool,
 ) -> Result<Option<PathBuf>, local_transcript::PinnedStoreError> {
-    if !force {
-        if let Some((cached, pin)) = &kept.pinned {
-            if cached == run_id {
-                return Ok(pin.clone());
-            }
-        }
+    let held = kept.pinned.as_ref();
+    if let Some((_, pin)) = held.filter(|(cached, _)| !force && cached == run_id) {
+        return Ok(pin.clone());
     }
     kept.pinned = None;
     let pin = local_transcript::pinned_store(store, run_id)?;

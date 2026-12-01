@@ -100,22 +100,13 @@ fn report_route(
                 ambient,
             );
         }
-        Seats::NoBundleGiven => report_without_bundle(
+        Seats::NoBundleGiven | Seats::BundleDidNotCompile => report_without_bundle(
             report,
             (&label, route, variable),
             secrets_store,
             in_store,
             seats,
-            "no bundle given to check seat declarations",
-            ambient,
-        ),
-        Seats::BundleDidNotCompile => report_without_bundle(
-            report,
-            (&label, route, variable),
-            secrets_store,
-            in_store,
-            seats,
-            "bundle did not compile; seat declarations unchecked",
+            unchecked_note(seats),
             ambient,
         ),
         Seats::MapUnread(unread) => report_map_unread(
@@ -126,6 +117,15 @@ fn report_route(
             unread,
             ambient,
         ),
+    }
+}
+
+/// Why a report with no bundle to ask checked no seat's declarations.
+fn unchecked_note(seats: Seats<'_>) -> &'static str {
+    if matches!(seats, Seats::NoBundleGiven) {
+        "no bundle given to check seat declarations"
+    } else {
+        "bundle did not compile; seat declarations unchecked"
     }
 }
 
@@ -431,18 +431,7 @@ fn ambient_checked(
             bundle.declared.contains(variable),
             route_ambient,
         ),
-        Seats::NoBundleGiven => format!(
-            "no bundle was given to inspect, so this checked membership \
-             of the bindings store at {} and not whether any seat binds \
-             it (decision 0040 ruling 4)",
-            secrets_store.display()
-        ),
-        Seats::BundleDidNotCompile => format!(
-            "the bundle given does not compile, so it declares no seats \
-             to ask and this checked membership of the bindings store at \
-             {} and not whether any seat binds it (decision 0040 ruling 4)",
-            secrets_store.display()
-        ),
+        Seats::NoBundleGiven | Seats::BundleDidNotCompile => membership_only(seats, secrets_store),
         Seats::MapUnread(unread) => format!(
             "the realms map cannot be read ({unread}), so no boundary is known and no delivery \
              was proven (decision 0040 ruling 4)"
@@ -450,6 +439,22 @@ fn ambient_checked(
     }
 }
 
+/// What a report with no bundle to ask did check: the store's membership.
+fn membership_only(seats: Seats<'_>, secrets_store: &Path) -> String {
+    let why = if matches!(seats, Seats::NoBundleGiven) {
+        "no bundle was given to inspect, so this"
+    } else {
+        "the bundle given does not compile, so it declares no seats to ask and this"
+    };
+    format!(
+        "{why} checked membership of the bindings store at {} and not whether any seat binds \
+         it (decision 0040 ruling 4)",
+        secrets_store.display()
+    )
+}
+
+/// What an inspected bundle found of an ambient variable: each seat or
+/// candidate that is not handed it from the store, or that nothing binds it.
 fn declared_ambient_note(
     route: &str,
     variable: &str,
@@ -458,43 +463,52 @@ fn declared_ambient_note(
     facts: RouteAmbient<'_>,
 ) -> String {
     let store = secrets_store.display();
-    let mut checked = Vec::new();
-    if seat_declared && !facts.in_store {
-        checked.push(format!(
+    let unserved = (seat_declared && !facts.in_store).then(|| {
+        format!(
             "the seat declaring it can be handed nothing the bindings \
              store at {store} does not hold (decision 0040 ruling 4 — store \
              membership is necessary for a binding)"
-        ));
-    }
-    if facts.delivered && !facts.in_store {
-        checked.push(format!(
+        )
+    });
+    let missing = (facts.delivered && !facts.in_store).then(|| {
+        format!(
             "route '{route}' wants '{variable}' for dsh hands delivery, but the bindings \
              store at {store} does not hold it (decision 0040 ruling 4)"
-        ));
-    }
-    if !facts.undelivered.is_empty() {
-        let candidates: Vec<String> = by_reason(facts.undelivered)
-            .into_iter()
-            .map(|(reason, sites)| {
-                format!(
-                    "because {}, for {}",
-                    reason_phrase(reason),
-                    sites.join(", ")
-                )
-            })
-            .collect();
-        checked.push(format!(
-            "route '{route}' declares '{variable}', but it is not delivered {} \
-             (decision 0040 ruling 4)",
-            candidates.join(" and ")
-        ));
-    }
+        )
+    });
+    let withheld = undelivered_note(route, variable, facts.undelivered);
+    let checked: Vec<String> = [unserved, missing, withheld]
+        .into_iter()
+        .flatten()
+        .collect();
     if checked.is_empty() {
         return "no seat of the inspected bundle binds it (decision 0040 ruling 4 — a name in \
                 the store that no seat declares is bound to nothing)"
             .to_string();
     }
     checked.join("; ")
+}
+
+/// The candidates of a route not delivered its variable, with why, if any.
+fn undelivered_note(
+    route: &str,
+    variable: &str,
+    undelivered: &[(String, NotDeliveredReason)],
+) -> Option<String> {
+    let candidates: Vec<String> = by_reason(undelivered)
+        .into_iter()
+        .map(|(reason, sites)| {
+            let why = reason_phrase(reason);
+            format!("because {why}, for {}", sites.join(", "))
+        })
+        .collect();
+    (!candidates.is_empty()).then(|| {
+        format!(
+            "route '{route}' declares '{variable}', but it is not delivered {} \
+             (decision 0040 ruling 4)",
+            candidates.join(" and ")
+        )
+    })
 }
 
 #[cfg(test)]
