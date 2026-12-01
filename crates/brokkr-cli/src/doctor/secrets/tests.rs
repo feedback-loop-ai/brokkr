@@ -980,17 +980,8 @@ fn public_doctor_delivers_nothing_in_a_world_run_refuses() {
 
     crossing_map(&root, "what was published before");
     let refusal = run_reads().unwrap_err().to_string();
-    let line = format!(
-        "warn     credential dashscope: 'DASHSCOPE_API_KEY' is declared, not proven delivered, \
-         because `brokkr run` refuses this realms map: {refusal}; store {} (flag) holds it \
-         (decision 0040 ruling 4)",
-        fx.store_path.display()
-    );
-    let warning = format!(
-        "{AMBIENT} — an ambient value is journaled nowhere and moves no digest (decision 0036 \
-         ruling 5); `brokkr run` refuses this realms map ({refusal}), so no delivery was proven \
-         (decision 0040 ruling 4)"
-    );
+    let store = format!("store {} (flag) holds it", fx.store_path.display());
+    let [line, warning] = run_refused_lines(&refusal, &store);
     for bundle in [Some(fx.hands_bundle.as_path()), None] {
         let moved = doctored(bundle);
         assert!(!moved.contains(DELIVERED), "{moved}");
@@ -1027,16 +1018,8 @@ fn public_doctor_names_runs_refusal_where_no_store_can_be_placed() {
     defaults.adapters = fx.adapters.clone();
     let unplaced = defaults.secrets.as_ref().unwrap_err().to_string();
 
-    let line = format!(
-        "warn     credential dashscope: 'DASHSCOPE_API_KEY' is declared, not proven delivered, \
-         because `brokkr run` refuses this realms map: {refusal}; no secrets store can be \
-         placed: {unplaced} (decision 0040 ruling 4)"
-    );
-    let warning = format!(
-        "{AMBIENT} — an ambient value is journaled nowhere and moves no digest (decision 0036 \
-         ruling 5); `brokkr run` refuses this realms map ({refusal}), so no delivery was proven \
-         (decision 0040 ruling 4)"
-    );
+    let store = format!("no secrets store can be placed: {unplaced}");
+    let [line, warning] = run_refused_lines(&refusal, &store);
     for bundle in [Some(fx.hands_bundle.as_path()), None] {
         let journal = (Some(fx.db.as_path()), None);
         let out = crate::doctor::doctor(bundle, journal, &defaults, Some(&map)).render();
@@ -1047,6 +1030,24 @@ fn public_doctor_names_runs_refusal_where_no_store_can_be_placed() {
         assert!(out.contains(&line) && out.contains(&warning), "{out}");
         assert!(!out.contains(DELIVERED), "{out}");
     }
+}
+
+/// The dashscope route's two lines where run refuses the world in `refusal`'s
+/// words, `of_the_store` being what its credential line says of the secrets
+/// store: that line, and the ambient warning.
+fn run_refused_lines(refusal: &str, of_the_store: &str) -> [String; 2] {
+    [
+        format!(
+            "warn     credential dashscope: 'DASHSCOPE_API_KEY' is declared, not proven \
+             delivered, because `brokkr run` refuses this realms map: {refusal}; {of_the_store} \
+             (decision 0040 ruling 4)"
+        ),
+        format!(
+            "{AMBIENT} — an ambient value is journaled nowhere and moves no digest (decision \
+             0036 ruling 5); `brokkr run` refuses this realms map ({refusal}), so no delivery \
+             was proven (decision 0040 ruling 4)"
+        ),
+    ]
 }
 
 const AMBIENT: &str = "warn     route dashscope: credential 'DASHSCOPE_API_KEY' is satisfied from \
