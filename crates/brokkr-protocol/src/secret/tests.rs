@@ -617,13 +617,17 @@ fn each_name_answers_whether_the_binder_takes_its_value() {
     let path = store_at(
         dir.path(),
         "secrets.env",
-        b"TAKEN=fake-text-value\nRAW=fake-\xff\n",
+        b"TAKEN=fake-text-value\nRAW=fake-\xff\nENDED=fake-\0cut\n",
         0o600,
     );
     let answered = store_bindability(&path).unwrap();
     assert_eq!(
         answered,
-        [("TAKEN".to_string(), true), ("RAW".to_string(), false)]
+        [
+            ("TAKEN".to_string(), true),
+            ("RAW".to_string(), false),
+            ("ENDED".to_string(), false)
+        ]
     );
     let bind = |name: &str| {
         let bindings = resolve_bindings(&path, &[name.to_string()]).unwrap();
@@ -631,6 +635,11 @@ fn each_name_answers_whether_the_binder_takes_its_value() {
     };
     assert_eq!(bind("TAKEN"), Ok(()));
     assert_eq!(bind("RAW"), Err(BindError::NotUtf8("RAW".into())));
+    assert_eq!(bind("ENDED"), Err(BindError::HoldsNul("ENDED".into())));
+    assert_eq!(
+        BindError::HoldsNul("ENDED".into()).to_string(),
+        "secret 'ENDED' holds a NUL byte, which no environment value can carry"
+    );
 }
 
 /// Where nothing stands, every reader finds nothing; where a store stands,

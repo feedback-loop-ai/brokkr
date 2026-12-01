@@ -217,7 +217,8 @@ without declaring `secrets` on each seat (decision 0012's proposed
   (naming the store and why it was chosen), bound by a declaring seat, or
   ambient. A candidate is delivered only where `brokkr run` would also
   start the bundle on this host (under `namespace`, with `bwrap` on `PATH`)
-  and the driver can bind the stored value (it must be UTF-8). It names any
+  and the driver can bind the stored value (it must be UTF-8 and hold no
+  NUL byte, which no environment value can carry). It names any
   dsh candidate left undelivered and why — dsh's own tools are live, the
   realm's boundary (`harness` or `open`) builds no Brokkr box, the launch
   cannot be proven sealed, launch refuses the bundle here, or the stored

@@ -125,18 +125,34 @@ pub fn store_bindings(path: &Path) -> Result<Vec<BoundSecret>, StoreError> {
 pub fn store_bindability(path: &Path) -> Result<Vec<(String, bool)>, StoreError> {
     let entries = read_standing(path)?;
     let answered = entries.into_iter().map(|(name, secret)| {
-        let binds = bindable(&secret.bytes).is_some();
+        let binds = bindable(&name, &secret.bytes).is_ok();
         (name, binds)
     });
     Ok(answered.collect())
 }
 
+/// A binding the spawn injector cannot hand a child. The text names the
+/// binding, never its value.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum BindError {
+    #[error("secret '{0}' is not valid UTF-8")]
+    NotUtf8(String),
+    #[error("secret '{0}' holds a NUL byte, which no environment value can carry")]
+    HoldsNul(String),
+}
+
 /// The binder's one acceptance rule: the text a child's environment is given
-/// for `value`, or `None` where it cannot be bound.
+/// for `name`'s `value`, or why it cannot be given one. It must be UTF-8 and
+/// hold no NUL, the one byte an environment value cannot carry (#1461).
 /// [`super::bind_environment`] binds by it, and [`store_bindability`]
 /// answers by it.
-pub(super) fn bindable(value: &[u8]) -> Option<&str> {
-    std::str::from_utf8(value).ok()
+pub(super) fn bindable<'v>(name: &str, value: &'v [u8]) -> Result<&'v str, BindError> {
+    std::str::from_utf8(value)
+        .map_err(|_| BindError::NotUtf8(name.to_string()))
+        .and_then(|text| {
+            let whole = (!text.contains('\0')).then_some(text);
+            whole.ok_or_else(|| BindError::HoldsNul(name.to_string()))
+        })
 }
 
 /// The store at `path` opened for reading without waiting on a peer

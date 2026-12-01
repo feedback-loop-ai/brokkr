@@ -1009,10 +1009,20 @@ fn doctor_delivers_nothing_where_launch_would_refuse_the_bundle() {
 /// line carries a byte of the value.
 #[test]
 fn doctor_delivers_no_value_the_binder_refuses() {
+    // Not UTF-8, and UTF-8 holding the one byte an environment cannot carry.
+    for value in [&b"fake-raw-\xff-1461br3"[..], &b"fake-raw-\0-1461br3"[..]] {
+        doctor_delivers_nothing_of(value);
+    }
+}
+
+/// [`doctor_delivers_no_value_the_binder_refuses`] over one refused value,
+/// written into the store by hand.
+fn doctor_delivers_nothing_of(value: &[u8]) {
     use brokkr_core::realms::Boundary;
 
     let fx = s1_boundary_fixture();
-    std::fs::write(&fx.store_path, b"DASHSCOPE_API_KEY=fake-raw-\xff-1461br3\n").unwrap();
+    let assignment = [&b"DASHSCOPE_API_KEY="[..], value, b"\n"].concat();
+    std::fs::write(&fx.store_path, assignment).unwrap();
     let store = SecretsStore {
         path: fx.store_path.clone(),
         source: SecretsStoreSource::Host,

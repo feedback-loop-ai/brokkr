@@ -105,14 +105,6 @@ impl BoundSecret {
     }
 }
 
-/// A binding the spawn injector cannot hand a child. The text names the
-/// binding, never its value.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum BindError {
-    #[error("secret '{0}' is not valid UTF-8")]
-    NotUtf8(String),
-}
-
 /// Injection discipline (decision 0012, layer 3): values reach the child
 /// ONLY through its environment, resolved at spawn time — never argv
 /// (/proc/*/cmdline is world-readable), never the template. Every harness
@@ -126,8 +118,7 @@ pub(crate) fn bind_environment(
     bindings: &[BoundSecret],
 ) -> Result<(), BindError> {
     for binding in bindings {
-        let value = store::bindable(binding.secret.expose_for_spawn())
-            .ok_or_else(|| BindError::NotUtf8(binding.name.clone()))?;
+        let value = store::bindable(&binding.name, binding.secret.expose_for_spawn())?;
         command.env(&binding.name, value);
     }
     Ok(())
@@ -769,6 +760,7 @@ pub fn mask_text(bytes: &[u8], bindings: &[BoundSecret]) -> String {
 
 pub use guard::{json_numbers, Guard};
 pub use handoff::{exec_confined, send_environment};
+pub(crate) use store::BindError;
 pub use store::{file_type_label, store_bindability, store_bindings, StoreError};
 
 mod guard;
