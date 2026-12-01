@@ -1,8 +1,8 @@
 //! Transcript masking (decision 0012's layer 5, #380, and its proposed
 //! 2026-11-30 addendum, #1461 item 5, R8): masks a transcript read against the
 //! run's pinned kept store (`run/started` `secrets_store`), and also against
-//! the store beside the journal when that differs (a superset of needles). An
-//! unpinned run masks against the store beside the journal alone.
+//! the store beside the journal when its path differs as given (a superset of
+//! needles). An unpinned run masks against the store beside the journal alone.
 
 use std::path::{Path, PathBuf};
 
@@ -77,10 +77,10 @@ pub(crate) fn pinned_store(
     pinned_store_from_events(run_id, &events)
 }
 
-/// Mask a transcript read against the run's pinned kept store plus the store
-/// beside `journal` whenever the two differ (R8). A run with no pin masks
-/// against `store_beside(journal)` alone ([`super::mask_secrets`]). A pin
-/// that cannot be read refuses the read ([`refused`]).
+/// Mask a transcript read against the run's pinned kept store and the store
+/// beside `journal` (R8), each read on its own ([`stores_to_read`]). A run
+/// with no pin masks against the store beside the journal alone. A pin that
+/// cannot be read refuses the read ([`refused`]).
 pub(crate) fn mask_run_secrets(
     read: TranscriptRead,
     pinned: Result<Option<&Path>, &PinnedStoreError>,
@@ -90,13 +90,19 @@ pub(crate) fn mask_run_secrets(
         Ok(pinned) => pinned,
         Err(error) => return refused(read, error.to_string()),
     };
-    let beside = super::store_beside(journal);
+    let stores = stores_to_read(pinned, super::store_beside(journal));
+    mask_against(read, &stores)
+}
+
+/// The stores a read is masked against, decided by the two paths as given and
+/// by nothing on disk (#1461): the pinned one, and the one beside the journal.
+/// A link or a `..` spelling that leads one to the other now can lead
+/// elsewhere by the time it is opened, so each is opened and read. Paths equal
+/// as given are one path to read.
+fn stores_to_read(pinned: Option<&Path>, beside: PathBuf) -> Vec<PathBuf> {
     match pinned {
-        Some(pinned) if !same_store(pinned, &beside) => {
-            mask_against(read, &[pinned.to_path_buf(), beside])
-        }
-        Some(pinned) => super::mask_secrets(read, pinned),
-        None => super::mask_secrets(read, &beside),
+        Some(pinned) if pinned != beside => vec![pinned.to_path_buf(), beside],
+        _ => vec![beside],
     }
 }
 
@@ -226,14 +232,6 @@ fn join_paths(paths: &[PathBuf]) -> String {
         .map(|path| path.display().to_string())
         .collect::<Vec<_>>()
         .join(", ")
-}
-
-fn same_store(a: &Path, b: &Path) -> bool {
-    a == b
-        || std::fs::canonicalize(a)
-            .ok()
-            .zip(std::fs::canonicalize(b).ok())
-            .is_some_and(|(ca, cb)| ca == cb)
 }
 
 #[cfg(test)]

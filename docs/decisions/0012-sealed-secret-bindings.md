@@ -300,9 +300,12 @@ Rules (R1–R6 and R8):
   (`brokkr runs transcript`, the TUI transcript pane, and the browser
   session view) mask against the run's pinned kept store (`run/started`
   `secrets_store`), and also against the store beside the journal when
-  that differs — a superset of needles. A run with no pin keeps its
-  existing behaviour (masking against the store beside the journal). The
-  notice names each store masked against. Either store, pinned or beside
+  its path differs as written — a superset of needles. No lookup, link or
+  file identity chooses which stores are read: a path that leads to the
+  other store today is still opened itself, so what stands there when it
+  is read is what masks or refuses. A run with no pin keeps its existing
+  behaviour (masking against the store beside the journal). The notice
+  names each store masked against. Either store, pinned or beside
   the journal, that exists and cannot be read — broader than `0600`,
   unreadable, malformed, not a regular file (a FIFO is refused without
   waiting on it), or a broken link — or whose lookup fails, refuses the

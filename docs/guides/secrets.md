@@ -116,10 +116,11 @@ words; the browser's document carries the refusal as `unreadable`. A
 store that is absent or holds no values masks nothing, and the notice
 says so and names the path it looked at. When a run pinned its kept store
 in `run/started` (`secrets_store`), the surfaces mask against that pinned
-store and also against the store beside the journal whenever the two
-differ — a superset of needles — and the notice names each store masked
-against. Older runs with no pin mask against the store beside the journal
-alone.
+store and also against the store beside the journal whenever the two paths
+differ as written — a superset of needles — and the notice names each store
+masked against. A link or a `..` path that leads one to the other is still
+read itself. Older runs with no pin mask against the store beside the
+journal alone.
 
 ## The store and the box
 

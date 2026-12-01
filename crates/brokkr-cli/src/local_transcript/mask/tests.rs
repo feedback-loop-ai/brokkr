@@ -402,6 +402,68 @@ fn only_an_absent_store_holds_nothing() {
     );
 }
 
+/// #1461: which stores are read is decided by the two paths as given. A pin
+/// that a symlink or a `..` spelling leads to the same file is still its own
+/// path, so both are read; only paths equal as given are one.
+#[test]
+fn a_pin_that_aliases_the_store_beside_the_journal_is_read_beside_it() {
+    let (_dir, root, _journal, beside, host) = mask_dirs();
+    store_set(&host, "DASHSCOPE_API_KEY", "fake-aliased-host-value").unwrap();
+    std::os::unix::fs::symlink(&host, &beside).unwrap();
+    assert_eq!(
+        stores_to_read(Some(&host), beside.clone()),
+        [host.clone(), beside.clone()]
+    );
+
+    std::fs::remove_file(&beside).unwrap();
+    store_set(&beside, "GH_TOKEN", "fake-aliased-beside-value").unwrap();
+    let dotted = root.join("xdg/../state/secrets.env");
+    assert_eq!(
+        stores_to_read(Some(&dotted), beside.clone()),
+        [dotted.clone(), beside.clone()]
+    );
+
+    assert_eq!(
+        stores_to_read(Some(&beside), beside.clone()),
+        [beside.clone()]
+    );
+    assert_eq!(stores_to_read(None, beside.clone()), [beside]);
+}
+
+/// #1461: the store beside the journal starts as a link to the pinned store
+/// and is replaced by a store too wide to read. The replacement is opened and
+/// refuses the transcript, whether it is put there before the read or after
+/// the stores to read were chosen, and its value is never shown.
+#[test]
+fn a_store_that_replaces_an_alias_of_the_pin_still_refuses_the_transcript() {
+    let replaced = "fake?replacement value*never shown";
+    for after_the_choice in [true, false] {
+        let (_dir, _root, journal, beside, host) = mask_dirs();
+        store_set(&host, "DASHSCOPE_API_KEY", "fake-pinned-host-value").unwrap();
+        std::os::unix::fs::symlink(&host, &beside).unwrap();
+        let replace = || {
+            std::fs::remove_file(&beside).unwrap();
+            store_set(&beside, "GH_TOKEN", replaced).unwrap();
+            too_wide(&beside);
+        };
+        let held = sample_read(&format!("held {replaced}"));
+
+        let read = if after_the_choice {
+            let chosen =
+                stores_to_read(Some(&host), crate::local_transcript::store_beside(&journal));
+            replace();
+            mask_against(held, &chosen)
+        } else {
+            replace();
+            mask_run_secrets(held, Ok(Some(&host)), &journal)
+        };
+
+        assert_refused_naming(&read, &beside, "permissions 644 are broader than 0600");
+        let shown = format!("{read:?}");
+        assert!(!shown.contains(replaced), "{shown}");
+    }
+}
+
 #[test]
 fn pinned_store_reads_run_started_secrets_store_from_journal() {
     let (_dir, _db, store) = open_and_start(&[
