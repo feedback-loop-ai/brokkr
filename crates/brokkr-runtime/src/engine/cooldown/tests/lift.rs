@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use brokkr_store::{LiftId, NewLiftGrant, QueueRefusal, Store, StoreError};
 use time::Duration;
 
-use super::held_panel::assert_a_probed_twice_b_once;
 use super::held_route::{holds_written, legs, slicing, unended_holds, Gates, Shared};
 use super::held_wait::{effect_of, held_until, retried_without_a_park, standing};
 use super::probe_rounds::{append_second_row_with, second_run, second_run_with_attempt};
@@ -1299,7 +1298,7 @@ fn assert_own_answered_start(journal: &Path, run_id: &str, gid: LiftId, token: &
     assert_eq!(answer_starts(journal), [own[0].seq]);
 }
 
-fn assert_panel_retried_once(dir: &Path) {
+pub(super) fn assert_panel_retried_once(dir: &Path) {
     assert_eq!(
         logs(dir, "a"),
         ["attempt:refuse", "probe", "attempt:succeed"],
@@ -1312,17 +1311,17 @@ fn assert_panel_retried_once(dir: &Path) {
     );
 }
 
-struct HeldPanel {
-    dir: tempfile::TempDir,
-    compiled: crate::bundle::Bundle,
-    journal: PathBuf,
-    run_id: String,
-    t0: OffsetDateTime,
-    host_file: PathBuf,
-    gid: LiftId,
+pub(super) struct HeldPanel {
+    pub(super) dir: tempfile::TempDir,
+    pub(super) compiled: crate::bundle::Bundle,
+    pub(super) journal: PathBuf,
+    pub(super) run_id: String,
+    pub(super) t0: OffsetDateTime,
+    pub(super) host_file: PathBuf,
+    pub(super) gid: LiftId,
 }
 
-fn held_panel_with_grant(
+pub(super) fn held_panel_with_grant(
     waits: (u64, u64),
     maxes: (u64, u64),
     (site, provider, route, token): (&str, &str, &str, &str),
@@ -1358,7 +1357,7 @@ fn site_until(engine: &Engine, site: &str) -> OffsetDateTime {
     OffsetDateTime::parse(raw, &Rfc3339).unwrap()
 }
 
-fn resumed_panel_at(
+pub(super) fn resumed_panel_at(
     dir: &Path,
     compiled: &crate::bundle::Bundle,
     run_id: &str,
@@ -1591,7 +1590,7 @@ fn a_lifted_held_site_does_not_block_later_resumes_and_retries_at_siblings_until
         after_b,
         "must not sleep to answered site a's +600s until"
     );
-    assert_a_probed_twice_b_once(dir.path());
+    assert_panel_retried_once(dir.path());
 }
 
 /// Fix round 0106c3ar1, L2 (mixed held + ordinary): when the sole held site

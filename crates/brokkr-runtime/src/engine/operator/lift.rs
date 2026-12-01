@@ -116,7 +116,7 @@ fn already_covered(existing: &EffectLifts, site: &str, rounds: u64, wait: &Provi
     existing
         .unconsumed
         .iter()
-        .chain(existing.answered.iter())
+        .chain(existing.answered.iter().map(|ans| &ans.grant))
         .any(|grant| grant_covers(grant, site, rounds, wait))
 }
 

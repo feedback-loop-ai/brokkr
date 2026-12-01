@@ -774,7 +774,7 @@ fn unwritten(error: &CooldownError) -> bool {
 /// Keep one answer per cooled site: a later round's answer replaces the
 /// earlier one, so the retry's `effect/started` records the final answers
 /// (decision 0103 ruling 4(a)).
-fn record_answer(answers: &mut Vec<ProbeAnswer>, answer: ProbeAnswer) {
+pub(super) fn record_answer(answers: &mut Vec<ProbeAnswer>, answer: ProbeAnswer) {
     match answers.iter_mut().find(|seen| seen.site == answer.site) {
         Some(slot) => *slot = answer,
         None => answers.push(answer),

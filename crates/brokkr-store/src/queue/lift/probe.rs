@@ -21,6 +21,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use rusqlite::{Connection, Row};
+use time::OffsetDateTime;
 
 use super::grant::{grant_matches_start, read_grants_by_id, StartTarget};
 use super::{LiftGrant, LiftId};
@@ -69,6 +70,7 @@ struct DecodedStart {
 struct DecodedAnswer {
     seq: i64,
     start_seq: i64,
+    answered_at: OffsetDateTime,
 }
 
 enum DecodedProbe {
@@ -118,9 +120,13 @@ fn decode_start(
 }
 
 fn decode_answer(row: &Row<'_>, seq: i64) -> Result<DecodedAnswer, StoreError> {
-    read_time(row, 13).ok_or(QueueRefusal::LiftProbeTime { seq })?;
+    let answered_at = read_time(row, 13).ok_or(QueueRefusal::LiftProbeTime { seq })?;
     let start_seq = read_i64(row, 12).expect("SQLite verified start_seq is positive integer");
-    Ok(DecodedAnswer { seq, start_seq })
+    Ok(DecodedAnswer {
+        seq,
+        start_seq,
+        answered_at,
+    })
 }
 
 struct StartSnapshot {
@@ -137,7 +143,7 @@ struct ProbeLedger {
     seen_keys: HashSet<(String, String, u64)>,
     seen_lifts: HashSet<LiftId>,
     seen_answers: HashSet<i64>,
-    answered_lifts: HashSet<LiftId>,
+    answered_lifts: HashMap<LiftId, OffsetDateTime>,
     grants: Option<BTreeMap<LiftId, LiftGrant>>,
     cutoffs: RouteCutoffs,
 }
@@ -188,7 +194,7 @@ impl ProbeLedger {
             .into());
         }
         if let Some(lift) = start.lift {
-            self.answered_lifts.insert(lift);
+            self.answered_lifts.insert(lift, answer.answered_at);
         }
         self.cutoffs
             .entry(start.provider.clone())
@@ -236,7 +242,7 @@ pub(super) struct ProbeSummary {
     pub(super) cutoffs: RouteCutoffs,
     pub(super) starts: HashSet<i64>,
     pub(super) consumed_lifts: HashSet<LiftId>,
-    pub(super) answered_lifts: HashSet<LiftId>,
+    pub(super) answered_lifts: HashMap<LiftId, OffsetDateTime>,
     pub(super) grants: Option<BTreeMap<LiftId, LiftGrant>>,
 }
 
