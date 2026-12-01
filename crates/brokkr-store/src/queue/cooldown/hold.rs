@@ -14,14 +14,14 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use time::OffsetDateTime;
 
-use super::{aggregate, time_of, Cooldown, LAST_SECOND};
+use super::{aggregate, time_of, Cooldown, CooldownAggregate, LAST_SECOND};
 use crate::queue::judged::Backend;
 use crate::queue::lift::{answer_probe_in, start_probe_in};
 use crate::queue::storage::{cool_downs_stored, cool_downs_writable, Stored};
 use crate::queue::{ProbePairMismatch, QueueRefusal, UnsettledHold, UnwrittenHold};
 use crate::{
-    chain, patiently, CooldownAppend, Landed, ProbeAnswerId, ProbeStart, ProbeStartId, Store,
-    StoreError,
+    chain, patiently, CooldownAppend, Landed, LiftGrant, LiftId, ProbeAnswerId, ProbeStart,
+    ProbeStartId, Store, StoreError,
 };
 
 /// The hold one probe takes on its route before it is dispatched: the run,
@@ -68,7 +68,8 @@ impl ProbeHoldId {
 
 /// A written probe hold and its `provider_lift_probes` `'start'` row,
 /// committed in one `Immediate` transaction (decision 0106 ruling 3,
-/// slice 0106c2). Only [`Store::hold_probe`] constructs one. An answered probe
+/// slice 0106c2). Only [`Store::hold_probe`] and [`Store::hold_lifted_probe`]
+/// construct one. An answered probe
 /// ends both together through [`Store::answer_probe_hold`]; every other end
 /// passes only [`Self::hold`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -242,6 +243,7 @@ fn unsettled(conn: &Connection, run_id: &str, attempts: &[String]) -> Result<(),
 fn insert_hold_and_start(
     tx: &Connection,
     hold: &ProbeHold<'_>,
+    lift: Option<LiftId>,
     now: OffsetDateTime,
     ends: i64,
     unwritten: &impl Fn() -> UnwrittenHold,
@@ -272,7 +274,7 @@ fn insert_hold_and_start(
     };
     let start = ProbeStart {
         probe: hold.attempt_id,
-        lift: None,
+        lift,
         run_id: hold.run_id,
         effect_id: hold.effect_id,
         site: hold.site,
@@ -301,6 +303,7 @@ struct HoldPair {
 struct StartPair {
     probe: String,
     lift: Option<i64>,
+    grant_probe: Option<String>,
     run_id: String,
     site: String,
     provider: String,
@@ -328,17 +331,20 @@ fn read_hold_pair(tx: &Connection, hold: ProbeHoldId) -> Result<Option<HoldPair>
 fn read_start_pair(tx: &Connection, start: ProbeStartId) -> Result<Option<StartPair>, StoreError> {
     Ok(tx
         .query_row(
-            "SELECT probe, lift, run_id, site, provider, route
-             FROM provider_lift_probes WHERE seq = ?1 AND kind = 'start'",
+            "SELECT p.probe, p.lift, g.probe, p.run_id, p.site, p.provider, p.route
+             FROM provider_lift_probes p
+             LEFT JOIN provider_lifts g ON g.seq = p.lift
+             WHERE p.seq = ?1 AND p.kind = 'start'",
             [start.0],
             |row| {
                 Ok(StartPair {
                     probe: row.get(0)?,
                     lift: row.get(1)?,
-                    run_id: row.get(2)?,
-                    site: row.get(3)?,
-                    provider: row.get(4)?,
-                    route: row.get(5)?,
+                    grant_probe: row.get(2)?,
+                    run_id: row.get(3)?,
+                    site: row.get(4)?,
+                    provider: row.get(5)?,
+                    route: row.get(6)?,
                 })
             },
         )
@@ -346,16 +352,23 @@ fn read_start_pair(tx: &Connection, start: ProbeStartId) -> Result<Option<StartP
 }
 
 fn first_pair_mismatch(hold: &HoldPair, start: &StartPair) -> Option<ProbePairMismatch> {
-    // Every start 0106c2 writes is unlifted (`lift IS NULL`, `probe = attempt_id`,
-    // see `insert_hold_and_start`). 0106c3 extends this check for lifted probes,
-    // whose `probe` is the consumed lift grant's token rather than `attempt_id`.
+    // An unlifted start carries `lift IS NULL` and `probe = attempt_id`; a
+    // lifted start (decision 0106 ruling 3, slice 0106c3a) carries its
+    // grant's id and `probe = grant.probe = hold.attempt_id`.
+    let (identity_differs, identity_kind) = match start.lift {
+        Some(_) => (
+            start.grant_probe.as_deref() != Some(start.probe.as_str())
+                || hold.attempt_id != start.probe,
+            ProbePairMismatch::Lift,
+        ),
+        None => (hold.attempt_id != start.probe, ProbePairMismatch::Attempt),
+    };
     [
         (hold.run_id != start.run_id, ProbePairMismatch::RunId),
         (hold.site != start.site, ProbePairMismatch::Site),
         (hold.provider != start.provider, ProbePairMismatch::Provider),
         (hold.route != start.route, ProbePairMismatch::Route),
-        (start.lift.is_some(), ProbePairMismatch::Lift),
-        (hold.attempt_id != start.probe, ProbePairMismatch::Attempt),
+        (identity_differs, identity_kind),
     ]
     .into_iter()
     .find_map(|(differs, mismatch)| differs.then_some(mismatch))
@@ -427,6 +440,33 @@ impl Store {
         hold: &ProbeHold<'_>,
         now: OffsetDateTime,
     ) -> Result<HeldProbe, StoreError> {
+        self.hold_probe_with("hold_probe", hold, None, now)
+    }
+
+    /// Write `hold` and consume `grant` at `now` in one `Immediate`
+    /// transaction (decision 0106 ruling 3, slice 0106c3a; operator lift-point
+    /// ruling of 2026-11-27): refused by another standing probe hold
+    /// ([`QueueRefusal::ProbeHoldContended`]), and admitted over every
+    /// ordinary cool-down row standing in the same transaction's snapshot.
+    /// `hold.attempt_id` is `grant.probe`; `start_probe_in` verifies the grant
+    /// against the start (`LiftGrantMismatch`) and enforces one consumption
+    /// per grant (`LiftAlreadyConsumed`).
+    pub fn hold_lifted_probe(
+        &mut self,
+        hold: &ProbeHold<'_>,
+        grant: &LiftGrant,
+        now: OffsetDateTime,
+    ) -> Result<HeldProbe, StoreError> {
+        self.hold_probe_with("hold_lifted_probe", hold, Some(grant), now)
+    }
+
+    fn hold_probe_with(
+        &mut self,
+        op: &'static str,
+        hold: &ProbeHold<'_>,
+        lift: Option<&LiftGrant>,
+        now: OffsetDateTime,
+    ) -> Result<HeldProbe, StoreError> {
         let unwritten = || UnwrittenHold {
             run_id: hold.run_id.to_string(),
             provider: hold.provider.to_string(),
@@ -435,7 +475,7 @@ impl Store {
         let Some(ends) = after_second(hold.deadline) else {
             return Err(QueueRefusal::ProbeHoldUnending(Box::new(unwritten())).into());
         };
-        patiently("hold_probe", self.patience, &self.path, || {
+        patiently(op, self.patience, &self.path, || {
             let tx = self
                 .conn
                 .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
@@ -443,23 +483,29 @@ impl Store {
                 return Err(QueueRefusal::ProbeHoldUnstorable(Box::new(unwritten())).into());
             }
             // The route as every reader judges it, read in this write's own
-            // transaction: another standing hold or an unexpired row holds
-            // it, so no second hold is written, and no reader can admit
-            // between the read and the insert (fix round 0106b1r13, H2).
+            // transaction: an unlifted hold refuses on another standing hold or
+            // an unexpired row (fix round 0106b1r13, H2); a lifted hold
+            // (decision 0106 ruling 3, slice 0106c3a) refuses only on another
+            // standing probe hold and is admitted over ordinary rows at or
+            // below the snapshot its start takes in this same transaction.
             let at = now.unix_timestamp();
-            if aggregate(
+            let standing = aggregate(
                 &tx,
                 hold.provider,
                 hold.route,
                 at,
                 Stored::V8,
                 Backend::JOURNAL,
-            )?
-            .is_some()
-            {
+            )?;
+            let contended = match lift {
+                Some(_) => matches!(standing, Some(CooldownAggregate::Held { .. })),
+                None => standing.is_some(),
+            };
+            if contended {
                 return Err(QueueRefusal::ProbeHoldContended(Box::new(unwritten())).into());
             }
-            let held = insert_hold_and_start(&tx, hold, now, ends, &unwritten)?;
+            let lift_id = lift.map(|grant| grant.id);
+            let held = insert_hold_and_start(&tx, hold, lift_id, now, ends, &unwritten)?;
             tx.commit()?;
             Ok(held)
         })

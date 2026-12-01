@@ -14,6 +14,20 @@ use super::held_wait::{effect_of, standing};
 use super::panel::{panel_engine, route_host, two_candidate_panel, wait_entries};
 use super::*;
 
+/// The two members' logs where `a` refused, probed twice and succeeded, and
+/// `b` refused, probed once and succeeded: a mixed panel's retry after `a`'s
+/// second probe, here and in the lift tests.
+pub(super) fn assert_a_probed_twice_b_once(dir: &Path) {
+    assert_eq!(
+        logs(dir, "a"),
+        ["attempt:refuse", "probe", "probe", "attempt:succeed"]
+    );
+    assert_eq!(
+        logs(dir, "b"),
+        ["attempt:refuse", "probe", "attempt:succeed"]
+    );
+}
+
 /// One panel member's stated resets: the attempt's and its first probe's.
 struct Stated {
     attempt: u64,
@@ -176,14 +190,7 @@ fn an_ordinary_members_rounds_are_never_judged_by_a_held_members_maximum() {
     };
     let (dir, mut engine, now) = mixed_panel(&a, &b);
     probed_at_held_end(&mut engine, &now, "b");
-    assert_eq!(
-        logs(dir.path(), "a"),
-        ["attempt:refuse", "probe", "probe", "attempt:succeed"]
-    );
-    assert_eq!(
-        logs(dir.path(), "b"),
-        ["attempt:refuse", "probe", "attempt:succeed"]
-    );
+    assert_a_probed_twice_b_once(dir.path());
     // The retry is the effect's next event after its refused terminal: no
     // park came between. (The fixture panel's result is outside its
     // declared results, so the run parks `ruled` after the retry.)

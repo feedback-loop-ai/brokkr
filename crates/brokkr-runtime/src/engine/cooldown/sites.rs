@@ -106,10 +106,13 @@ impl Engine {
         effect_id: &str,
         seat: &str,
         wait: &ProviderWait,
+        grant: Option<&brokkr_store::LiftGrant>,
     ) -> Result<Probe, EngineError> {
         match wait.site.as_deref() {
-            Some(member) => self.probe_member(events, state, effect_id, seat, wait, member),
-            None => self.probe(events, state, effect_id, seat, wait),
+            Some(member) => {
+                self.probe_member_with(events, state, (effect_id, seat), (wait, member), grant)
+            }
+            None => self.probe_with(events, state, (effect_id, seat), wait, grant),
         }
     }
 

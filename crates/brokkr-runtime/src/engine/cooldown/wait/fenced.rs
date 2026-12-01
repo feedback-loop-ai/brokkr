@@ -1,7 +1,7 @@
 //! Additional routes discovered by the retry fence have their own wait
 //! bounds. They contribute no rows or probes to the effect's episode.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use brokkr_core::park::{Park, ParkCause, ProviderLimitRefusal};
 use brokkr_core::ProviderWait;
@@ -9,6 +9,7 @@ use brokkr_store::{CooldownAggregate, RowEnd};
 use time::{Duration as TimeDuration, OffsetDateTime};
 
 use super::super::held::{bound, Bound};
+use super::super::lift::{ActiveLifts, AnsweredSites};
 use super::super::{park_of, CooldownError, Engine, SLICE};
 use super::{whole, Charge};
 
@@ -18,11 +19,62 @@ type Route<'a> = (&'a str, &'a str);
 pub(in crate::engine::cooldown) struct WaitEnds {
     pub(super) recorded: OffsetDateTime,
     fenced: Vec<((String, String), RouteEnd)>,
+    lifted_ready: BTreeSet<Option<String>>,
+    lifted_held: bool,
 }
 
 impl WaitEnds {
-    pub(super) fn clear_at(&self, now: OffsetDateTime) -> bool {
-        self.recorded <= now && self.fenced.is_empty()
+    /// Whether `site` is clear to probe at `now`: fenced routes are empty, and
+    /// either the full wait passed or `site` itself has an active lift with no
+    /// standing probe hold on its route (fix round 0106c3ar1, L2).
+    pub(in crate::engine::cooldown) fn site_clear_at(
+        &self,
+        site: &Option<String>,
+        now: OffsetDateTime,
+    ) -> bool {
+        self.fenced.is_empty() && (self.recorded <= now || self.lifted_ready.contains(site))
+    }
+
+    /// Whether the wait loop can stop sleeping and probe at least one site at
+    /// `now`: either every site passed or at least one lifted site is ready.
+    pub(in crate::engine::cooldown) fn any_ready_at(&self, now: OffsetDateTime) -> bool {
+        self.fenced.is_empty() && (self.recorded <= now || !self.lifted_ready.is_empty())
+    }
+
+    /// The target instant to sleep to: `now` if a site is already ready to
+    /// probe, at most one slice if a lifted site is waiting on a standing
+    /// probe hold, or `end` otherwise.
+    pub(in crate::engine::cooldown) fn wake_at(
+        &self,
+        end: OffsetDateTime,
+        now: OffsetDateTime,
+    ) -> OffsetDateTime {
+        if self.any_ready_at(now) {
+            return now;
+        }
+        if self.lifted_held {
+            return end.min(now.saturating_add(slice()));
+        }
+        end
+    }
+
+    fn mark_lifted(
+        &mut self,
+        waits: &[ProviderWait],
+        lifted: &ActiveLifts,
+        answered: &AnsweredSites<'_>,
+        held_routes: &BTreeSet<Route<'_>>,
+    ) {
+        for wait in waits {
+            if answered.contains(wait) || !lifted.contains(wait) {
+                continue;
+            }
+            if held_routes.contains(&(wait.provider.as_str(), wait.route.as_str())) {
+                self.lifted_held = true;
+            } else {
+                self.lifted_ready.insert(wait.site.clone());
+            }
+        }
     }
 }
 
@@ -43,24 +95,48 @@ impl RouteEnd {
         }
     }
 
-    fn of(
+    fn held(
         (provider, route): Route<'_>,
+        probe: RowEnd,
+        now: OffsetDateTime,
+    ) -> Result<Self, CooldownError> {
+        let target = now
+            .checked_add(slice())
+            .ok_or_else(|| CooldownError::HeldPastTheClock {
+                provider: provider.to_string(),
+                route: route.to_string(),
+            })?;
+        Ok(Self { target, row: probe })
+    }
+
+    fn of(
+        key: Route<'_>,
         aggregate: CooldownAggregate,
         now: OffsetDateTime,
     ) -> Result<Self, CooldownError> {
         match aggregate {
             CooldownAggregate::Ordinary(row) => Ok(Self::ordinary(row)),
             CooldownAggregate::Held { probe, ordinary } => {
-                let target =
-                    now.checked_add(slice())
-                        .ok_or_else(|| CooldownError::HeldPastTheClock {
-                            provider: provider.to_string(),
-                            route: route.to_string(),
-                        })?;
+                let held = Self::held(key, probe, now)?;
                 Ok(ordinary
-                    .filter(|row| row.until >= target)
-                    .map_or(Self { target, row: probe }, Self::ordinary))
+                    .filter(|row| row.until >= held.target)
+                    .map_or(held, Self::ordinary))
             }
+        }
+    }
+
+    fn for_route(
+        key: Route<'_>,
+        aggregate: CooldownAggregate,
+        now: OffsetDateTime,
+        route_lifted: bool,
+    ) -> Result<Option<Self>, CooldownError> {
+        if !route_lifted {
+            return Self::of(key, aggregate, now).map(Some);
+        }
+        match aggregate {
+            CooldownAggregate::Ordinary(_) => Ok(None),
+            CooldownAggregate::Held { probe, .. } => Self::held(key, probe, now).map(Some),
         }
     }
 }
@@ -84,31 +160,62 @@ impl FencedCharges {
 }
 
 impl Engine {
+    #[cfg(test)]
     pub(in crate::engine::cooldown) fn cool_down_ends(
         &self,
         waits: &[ProviderWait],
         now: OffsetDateTime,
     ) -> Result<WaitEnds, CooldownError> {
+        let aggregates = self.cool_down_aggregates(waits, now)?;
+        Self::wait_ends_from(
+            waits,
+            now,
+            aggregates,
+            &ActiveLifts::empty(),
+            &AnsweredSites::empty(),
+        )
+    }
+
+    pub(in crate::engine::cooldown) fn wait_ends_from(
+        waits: &[ProviderWait],
+        now: OffsetDateTime,
+        aggregates: Vec<(Route<'_>, CooldownAggregate)>,
+        lifted: &ActiveLifts,
+        answered: &AnsweredSites<'_>,
+    ) -> Result<WaitEnds, CooldownError> {
+        let recorded = waits
+            .iter()
+            .filter(|wait| !lifted.contains(wait) && !answered.contains(wait))
+            .map(|wait| wait.until)
+            .max()
+            .unwrap_or(now);
         let mut ends = WaitEnds {
-            recorded: waits
-                .iter()
-                .map(|wait| wait.until)
-                .max()
-                .expect("a wait to take"),
+            recorded,
             fenced: Vec::new(),
+            lifted_ready: BTreeSet::new(),
+            lifted_held: false,
         };
-        for (key @ (provider, route), aggregate) in self.cool_down_aggregates(waits, now)? {
-            let end = RouteEnd::of(key, aggregate, now)?;
-            if waits
+        let mut held_routes = BTreeSet::new();
+        for (key @ (provider, route), aggregate) in aggregates {
+            if matches!(aggregate, CooldownAggregate::Held { .. }) {
+                held_routes.insert(key);
+            }
+            let mut matching = waits
                 .iter()
-                .any(|wait| wait.provider == provider && wait.route == route)
-            {
-                ends.recorded = ends.recorded.max(end.target);
+                .filter(|wait| (wait.provider.as_str(), wait.route.as_str()) == key)
+                .peekable();
+            if matching.peek().is_some() {
+                let route_lifted = matching.all(|wait| lifted.contains(wait));
+                if let Some(end) = RouteEnd::for_route(key, aggregate, now, route_lifted)? {
+                    ends.recorded = ends.recorded.max(end.target);
+                }
             } else {
+                let end = RouteEnd::of(key, aggregate, now)?;
                 ends.fenced
                     .push(((provider.to_string(), route.to_string()), end));
             }
         }
+        ends.mark_lifted(waits, lifted, answered, &held_routes);
         Ok(ends)
     }
 
@@ -181,7 +288,7 @@ impl Engine {
     /// its wait reads: its answer or settled end ends its hold, its renewed
     /// round's commit ends it, and any other end parks. A store refusal
     /// gives the park reason.
-    pub(super) fn cool_down_aggregates<'w>(
+    pub(in crate::engine::cooldown) fn cool_down_aggregates<'w>(
         &'w self,
         waits: &'w [ProviderWait],
         now: OffsetDateTime,

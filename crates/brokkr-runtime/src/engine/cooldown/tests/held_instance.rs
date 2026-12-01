@@ -11,7 +11,7 @@ use super::held_route::{hold_end_of, holds_written, legs, probing, unended_holds
 use super::*;
 
 /// The attempt every unended hold in the journal at `path` names.
-fn unended_attempts(path: &std::path::Path) -> Vec<String> {
+pub(super) fn unended_attempts(path: &std::path::Path) -> Vec<String> {
     rusqlite::Connection::open(path)
         .unwrap()
         .prepare("SELECT attempt_id FROM probe_holds WHERE ended_at IS NULL ORDER BY seq")
@@ -196,8 +196,19 @@ fn a_resume_that_stops_before_any_wait_still_reaps_the_crashed_probes_hold() {
         unended_attempts(&journal),
         std::slice::from_ref(&crashed.first)
     );
-    let mut store = brokkr_store::Store::open(&journal).unwrap();
-    let cited = brokkr_store::Store::open_read_only(&journal).unwrap();
+    stop_run(&journal, &crashed.run, "the operator stopped it");
+    let resumed = crashed.resumed();
+    assert_eq!(logs(crashed.dir.path(), "work"), ["probe"]);
+    assert_eq!(unended_attempts(&journal), Vec::<String>::new());
+    let mut gates = super::held_route::Gates::over(&journal, base());
+    assert_eq!(gates.legs(base()), [Ok(()), Ok(())]);
+    assert_eq!(super::held_wait::standing(&resumed).0, Status::Stopped);
+}
+
+/// Journal an operator stop for `run` in `journal`.
+pub(super) fn stop_run(journal: &std::path::Path, run: &str, reason: &str) {
+    let mut store = brokkr_store::Store::open(journal).unwrap();
+    let cited = brokkr_store::Store::open_read_only(journal).unwrap();
     let named = crate::engine::Named {
         cause: crate::engine::Cause {
             ending: brokkr_core::ending::Ending::OperatorStopped,
@@ -205,15 +216,8 @@ fn a_resume_that_stops_before_any_wait_still_reaps_the_crashed_probes_hold() {
             by_run: None,
             by_ref: None,
         },
-        reason: "the operator stopped it",
+        reason,
         operator: "operator",
     };
-    crate::engine::operator_stop(&mut store, &cited, &crashed.run, &named).unwrap();
-    drop((store, cited));
-    let resumed = crashed.resumed();
-    assert_eq!(logs(crashed.dir.path(), "work"), ["probe"]);
-    assert_eq!(unended_attempts(&journal), Vec::<String>::new());
-    let mut gates = super::held_route::Gates::over(&journal, base());
-    assert_eq!(gates.legs(base()), [Ok(()), Ok(())]);
-    assert_eq!(super::held_wait::standing(&resumed).0, Status::Stopped);
+    crate::engine::operator_stop(&mut store, &cited, run, &named).unwrap();
 }

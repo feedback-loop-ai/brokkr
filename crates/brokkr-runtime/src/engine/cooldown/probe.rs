@@ -11,6 +11,7 @@ use brokkr_core::park::Park;
 use brokkr_core::{EventEnvelope, ProbeAnswer, ProviderWait};
 use brokkr_protocol::hands::HandsSpec;
 use brokkr_protocol::Cleanup;
+use brokkr_store::LiftGrant;
 use serde_json::Value;
 use time::OffsetDateTime;
 use uuid::Uuid;
@@ -65,6 +66,7 @@ struct ProbeSite<'a> {
     seat: &'a str,
     wait: &'a ProviderWait,
     picked: &'a ProbeSeat,
+    grant: Option<&'a LiftGrant>,
 }
 
 /// The selected body in the shape the probe composes.
@@ -176,14 +178,16 @@ impl Engine {
         &mut self,
         events: &[EventEnvelope],
         state: &RunState,
-        effect_id: &str,
-        wait: &ProviderWait,
+        (effect_id, wait, grant): (&str, &ProviderWait, Option<&LiftGrant>),
         (picked, body): (&ProbeSeat, ExecutableBody<'_>),
         selection: &Selection,
     ) -> Result<Result<AdmittedProbe, Probe>, EngineError> {
         let phase = phase_of(state, "probe without a phase")?;
         let input = self.seat_input(state, &phase, effect_id)?;
-        let attempt = Uuid::new_v4().to_string();
+        let attempt = match grant {
+            Some(grant) => grant.probe.clone(),
+            None => Uuid::new_v4().to_string(),
+        };
         let observed = observed();
         let began = Instant::now();
         let deadline = Duration::from_secs(picked.seat.limits.timeout_seconds);
@@ -222,8 +226,10 @@ impl Engine {
                 wait.provider, wait.route
             )))));
         }
-        if let Err(unheld) = self.hold_the_route((effect_id, wait, &attempt), now, ends.ends) {
-            return Ok(Err(hold::unheld(wait, &unheld)));
+        if let Some(unheld) =
+            self.hold_the_route(events, (effect_id, wait, &attempt, grant), now, ends.ends)
+        {
+            return Ok(Err(unheld));
         }
         Ok(Ok(AdmittedProbe {
             attempt,
@@ -264,6 +270,7 @@ impl Engine {
     /// settles it once the probe's end is recorded,
     /// so a renewed refusal's round is committed before the release (fix
     /// round 0106b1r3).
+    #[cfg(test)]
     pub(super) fn probe(
         &mut self,
         events: &[EventEnvelope],
@@ -271,6 +278,17 @@ impl Engine {
         effect_id: &str,
         seat: &str,
         wait: &ProviderWait,
+    ) -> Result<Probe, EngineError> {
+        self.probe_with(events, state, (effect_id, seat), wait, None)
+    }
+
+    pub(super) fn probe_with(
+        &mut self,
+        events: &[EventEnvelope],
+        state: &RunState,
+        (effect_id, seat): (&str, &str),
+        wait: &ProviderWait,
+        grant: Option<&LiftGrant>,
     ) -> Result<Probe, EngineError> {
         let picked = self.probe_seat(seat, state.strategy.as_deref());
         let candidates = match &picked.form {
@@ -290,11 +308,17 @@ impl Engine {
         }
         let hands = self.runtime_hands(&picked.site);
         let body = probe_body(&picked, state.strategy.as_deref());
-        let admitted =
-            match self.admit_probe(events, state, effect_id, wait, (&picked, body), &selection)? {
-                Ok(admitted) => admitted,
-                Err(parked) => return Ok(parked),
-            };
+        let admission = self.admit_probe(
+            events,
+            state,
+            (effect_id, wait, grant),
+            (&picked, body),
+            &selection,
+        );
+        let admitted = match admission? {
+            Ok(admitted) => admitted,
+            Err(parked) => return Ok(parked),
+        };
         let at = Self::probe_dispatch(
             effect_id,
             &admitted.attempt,
@@ -318,6 +342,7 @@ impl Engine {
     /// member's through [`Engine::member_runs`] (decision 0103 slice 4c2a),
     /// and a sequence step's or step member's through the step's own
     /// composition (slice 4c2b).
+    #[cfg(test)]
     pub(super) fn probe_member(
         &mut self,
         events: &[EventEnvelope],
@@ -326,6 +351,17 @@ impl Engine {
         seat: &str,
         wait: &ProviderWait,
         member: &str,
+    ) -> Result<Probe, EngineError> {
+        self.probe_member_with(events, state, (effect_id, seat), (wait, member), None)
+    }
+
+    pub(super) fn probe_member_with(
+        &mut self,
+        events: &[EventEnvelope],
+        state: &RunState,
+        (effect_id, seat): (&str, &str),
+        (wait, member): (&ProviderWait, &str),
+        grant: Option<&LiftGrant>,
     ) -> Result<Probe, EngineError> {
         let picked = self.probe_seat(seat, state.strategy.as_deref());
         match &picked.form {
@@ -347,8 +383,7 @@ impl Engine {
                 let prepared = match self.admit_probe(
                     events,
                     state,
-                    effect_id,
-                    wait,
+                    (effect_id, wait, grant),
                     (&picked, body),
                     &selection,
                 )? {
@@ -389,6 +424,7 @@ impl Engine {
                     seat,
                     wait,
                     picked: &picked,
+                    grant,
                 };
                 self.probe_sequence_site(&at, steps, member)
             }
@@ -434,8 +470,7 @@ impl Engine {
         self.admit_probe(
             at.events,
             at.state,
-            at.effect_id,
-            at.wait,
+            (at.effect_id, at.wait, at.grant),
             (picked, body),
             selection,
         )

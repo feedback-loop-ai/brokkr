@@ -24,21 +24,21 @@ use crate::admission::Capacity;
 
 /// One `'start'` row read from `provider_lift_probes`.
 #[derive(Debug, PartialEq, Eq)]
-struct StartRow {
-    seq: i64,
-    probe: String,
-    lift: Option<i64>,
-    run_id: String,
-    effect_id: String,
-    site: String,
-    rounds: i64,
-    provider: String,
-    route: String,
-    cleared_through_seq: i64,
+pub(super) struct StartRow {
+    pub(super) seq: i64,
+    pub(super) probe: String,
+    pub(super) lift: Option<i64>,
+    pub(super) run_id: String,
+    pub(super) effect_id: String,
+    pub(super) site: String,
+    pub(super) rounds: i64,
+    pub(super) provider: String,
+    pub(super) route: String,
+    pub(super) cleared_through_seq: i64,
 }
 
 /// Every `'start'` row in `provider_lift_probes`, in `seq` order.
-fn start_rows(journal: &Path) -> Vec<StartRow> {
+pub(super) fn start_rows(journal: &Path) -> Vec<StartRow> {
     rusqlite::Connection::open(journal)
         .unwrap()
         .prepare(
@@ -69,7 +69,7 @@ fn start_rows(journal: &Path) -> Vec<StartRow> {
 }
 
 /// Every `'answer'` row's `start_seq` in `provider_lift_probes`, in `seq` order.
-fn answer_starts(journal: &Path) -> Vec<i64> {
+pub(super) fn answer_starts(journal: &Path) -> Vec<i64> {
     rusqlite::Connection::open(journal)
         .unwrap()
         .prepare("SELECT start_seq FROM provider_lift_probes WHERE kind = 'answer' ORDER BY seq")
@@ -81,7 +81,7 @@ fn answer_starts(journal: &Path) -> Vec<i64> {
 }
 
 /// The `attempt_id` of every `probe_holds` row, in `seq` order.
-fn hold_attempts(journal: &Path) -> Vec<String> {
+pub(super) fn hold_attempts(journal: &Path) -> Vec<String> {
     rusqlite::Connection::open(journal)
         .unwrap()
         .prepare("SELECT attempt_id FROM probe_holds ORDER BY seq")
@@ -93,7 +93,7 @@ fn hold_attempts(journal: &Path) -> Vec<String> {
 }
 
 /// Highest `provider_cooldowns.seq` in `journal`.
-fn max_cooldown_seq(journal: &Path) -> i64 {
+pub(super) fn max_cooldown_seq(journal: &Path) -> i64 {
     rusqlite::Connection::open(journal)
         .unwrap()
         .query_row(
@@ -106,7 +106,7 @@ fn max_cooldown_seq(journal: &Path) -> i64 {
 
 /// Peer refusal parameters shared by the clearing tests: one started attempt
 /// on `effect`, stopped afterwards so `Gates` counts zero extra running runs.
-const FOLDABLE_PEER: PeerRefusal<'static> = PeerRefusal {
+pub(super) const FOLDABLE_PEER: PeerRefusal<'static> = PeerRefusal {
     effect_id: "effect",
     attempt_id: Some("peer-a1"),
     words: "peer refused",
@@ -114,7 +114,7 @@ const FOLDABLE_PEER: PeerRefusal<'static> = PeerRefusal {
 };
 
 /// Assert that both the pass and the claim refuse `claude/first` as cooling down.
-fn assert_both_cooling(legs: &super::held_route::Legs, label: &str) {
+pub(super) fn assert_both_cooling(legs: &super::held_route::Legs, label: &str) {
     for leg in legs {
         assert!(
             matches!(leg, Err(Capacity::CoolingDown { .. })),
@@ -483,21 +483,8 @@ fn a_row_recorded_during_the_probe_still_holds_the_route() {
     let (dir, mut engine, _now, probe_at, gates) = probing(Probed::Barrier);
     let journal = engine.store.path().to_path_buf();
     let peer = second_run_with_attempt(dir.path(), Some("peer-a1"));
-    let started = dir.path().join("work.started");
-    let release = dir.path().join("work.release");
     let during_end = probe_at + Duration::seconds(60);
-    let during_journal = journal.clone();
-    let appender = std::thread::spawn(move || {
-        written(&started);
-        append_second_row_with(
-            &during_journal,
-            &peer,
-            ("claude", "first"),
-            during_end,
-            FOLDABLE_PEER,
-        );
-        std::fs::write(release, "").unwrap();
-    });
+    let appender = spawn_during_probe_row(dir.path(), journal.clone(), peer, during_end);
 
     engine.drive().unwrap();
     appender.join().unwrap();
@@ -561,4 +548,22 @@ fn each_panel_members_probe_writes_its_own_start_and_answer() {
         ]
     );
     assert_eq!(answers, [starts[0].seq, starts[1].seq]);
+}
+
+/// Spawn a background thread that waits for `work.started`, appends a peer
+/// cool-down row on `claude/first` ending at `until`, and releases the barrier
+/// probe via `work.release`.
+pub(super) fn spawn_during_probe_row(
+    dir: &Path,
+    journal: std::path::PathBuf,
+    peer: String,
+    until: OffsetDateTime,
+) -> std::thread::JoinHandle<()> {
+    let started = dir.join("work.started");
+    let release = dir.join("work.release");
+    std::thread::spawn(move || {
+        written(&started);
+        append_second_row_with(&journal, &peer, ("claude", "first"), until, FOLDABLE_PEER);
+        std::fs::write(release, "").unwrap();
+    })
 }

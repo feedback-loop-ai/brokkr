@@ -11,6 +11,7 @@ use brokkr_store::{CooldownRound, RoundAppend};
 use time::{Duration as TimeDuration, OffsetDateTime};
 
 use super::held::{bound, judged_episode, Bound, SiteMax};
+use super::lift::{HeldOutcome, LiftWater, ProbeGate, SliceWatch};
 use super::probe::{NextRound, Probe};
 use super::{
     episode_by_site, maximum_reason, park_of, sites, CooldownError, Engine, EngineError, HeldDrive,
@@ -18,12 +19,12 @@ use super::{
 };
 pub(crate) use charge::Carried;
 use charge::{beyond_the_record, whole};
-pub(super) use charge::{Charge, Span, WaitBudget};
+pub(super) use charge::{Charge, Round, Span, WaitBudget};
 
 mod charge;
 mod fenced;
 pub(crate) use fenced::FencedCharges;
-use fenced::WaitEnds;
+pub(super) use fenced::WaitEnds;
 
 impl Engine {
     /// Wait the recorded remainder in bounded slices, honouring an operator
@@ -72,17 +73,8 @@ impl Engine {
             .map_or_else(Charge::default, |carried| carried.charge);
         // The latest own or probe-round end the episode counts. A written
         // round is counted once by `episode`, never again as a remainder.
-        let mut round = Round {
-            answers: Vec::with_capacity(waits.len()),
-            charge,
-            counted: waits
-                .iter()
-                .map(|wait| wait.until)
-                .max()
-                .expect("a wait to take"),
-            waits,
-            maxima: Vec::new(),
-        };
+        let counted = waits.iter().map(|w| w.until).max().expect("a wait to take");
+        let mut round = Round::new(waits, charge, counted);
         loop {
             match self.step(&mut round, events, state, effect_id, seat)? {
                 Step::Proceed => {
@@ -118,14 +110,7 @@ impl Engine {
         effect_id: &str,
         seat: &str,
     ) -> Result<Step, EngineError> {
-        match self.wait_round(
-            events,
-            effect_id,
-            round.waits,
-            &mut round.charge,
-            round.counted,
-            &mut round.maxima,
-        )? {
+        match self.wait_round(round, events, effect_id)? {
             WaitRound::Stopped => return Ok(Step::Stopped),
             WaitRound::Parked(reason) => return Ok(Step::Parked(reason)),
             WaitRound::Waited => {}
@@ -145,7 +130,10 @@ impl Engine {
         // the wait and the probes repeat.
         match self.aggregate_in_force(round.waits) {
             Ok(false) => Ok(Step::Proceed),
-            Ok(true) => Ok(Step::Again),
+            Ok(true) => {
+                round.answers.clear();
+                Ok(Step::Again)
+            }
             Err(error) => Ok(Step::Parked(park_of(&error))),
         }
     }
@@ -165,11 +153,15 @@ impl Engine {
         seat: &str,
     ) -> Result<ProbedRound, EngineError> {
         let waits = round.waits;
-        match self.probe_each(events, state, effect_id, seat, waits)? {
+        match self.probe_each(events, state, effect_id, seat, waits, &round.answers)? {
             ProbeRound::Stopped => Ok(ProbedRound::Stopped),
             ProbeRound::Parked(reason) => Ok(ProbedRound::Parked(reason)),
-            ProbeRound::Held => Ok(ProbedRound::Again),
+            ProbeRound::Held(outcome, answers) => {
+                round.answers = answers;
+                Ok(ProbedRound::from(outcome))
+            }
             ProbeRound::Extended(extension) => {
+                round.answers.clear();
                 // The probe ran after the wait's last sample and before the
                 // new row began. Charge that gap before moving the counted end.
                 round.charge = round.charge.to_uncovered(self.now());
@@ -246,56 +238,63 @@ impl Engine {
     /// 0106b1r14 and 0106b1r15, M1).
     pub(super) fn wait_round(
         &mut self,
+        round: &mut Round<'_>,
         events: &[EventEnvelope],
         effect_id: &str,
-        waits: &[ProviderWait],
-        charge: &mut Charge,
-        counted: OffsetDateTime,
-        maxima: &mut Vec<Option<SiteMax>>,
     ) -> Result<WaitRound, EngineError> {
+        let waits = round.waits;
         if self.moved_from_the_effect()? {
             return Ok(WaitRound::Stopped);
         }
-        let mut now = self.now();
-        let mut ends = match self.cool_down_ends(waits, now) {
-            Ok(end) => end,
-            Err(error) => return Ok(WaitRound::Parked(park_of(&error))),
+        let mut snap = match self.round_snapshot(events, effect_id, round) {
+            Ok(snap) => snap,
+            Err(park) => return Ok(WaitRound::Parked(*park)),
         };
         loop {
             // The maximum is judged before every wait this round takes,
             // including a re-wait to an end another run moved during the
             // slices.
             let span = Span {
-                end: ends.recorded,
-                counted,
-                now,
+                end: snap.ends.recorded,
+                counted: round.counted,
+                now: snap.now,
             };
             let (end, budget) =
-                match self.judge_wait(events, effect_id, waits, span, &ends, *charge) {
+                match self.judge_wait(events, effect_id, waits, span, &snap.ends, round.charge) {
                     Ok(judged) => judged,
                     Err(park) => return Ok(WaitRound::Parked(*park)),
                 };
-            *charge = budget.charged;
-            *maxima = budget.maxima;
-            if self.wait_in_slices(end)? {
+            round.charge = budget.charged;
+            round.maxima = budget.maxima;
+            let mut watch = SliceWatch {
+                events,
+                effect_id,
+                waits,
+                known: &snap.lifted,
+                seen_lifts: snap.seen_lifts,
+            };
+            let wake = snap.ends.wake_at(end, snap.now);
+            if self.wait_in_slices(&mut watch, wake)? == Slept::Stopped {
                 return Ok(WaitRound::Stopped);
             }
-            // Re-read the aggregate at the wait's own end, before any
-            // probe: a row recorded during the slices can hold every
-            // cooled site past the end sampled before them.
-            now = self.now();
-            ends = match self.cool_down_ends(waits, now) {
-                Ok(end) => end,
-                Err(error) => return Ok(WaitRound::Parked(park_of(&error))),
+            // Re-read the aggregate and active grants after sleeping: a new
+            // grant clears its lifted site's own `until` and ordinary rows,
+            // while a standing probe hold or a row on an unlifted or fenced
+            // route holds it.
+            snap = match self.round_snapshot(events, effect_id, round) {
+                Ok(snap) => snap,
+                Err(park) => return Ok(WaitRound::Parked(*park)),
             };
-            if ends.clear_at(now) {
+            if snap.ends.any_ready_at(snap.now) {
                 break;
             }
         }
+        let now = snap.now;
         // The sample that found the end passed charges the last wait's
         // time, which the round's judge then counts; it judges nothing.
         self.cooldown.fenced_charge.sample(now);
-        Ok(self.finish_wait(events, effect_id, waits, (counted, now), charge))
+        let span = (round.counted, now);
+        Ok(self.finish_wait(events, effect_id, waits, span, &mut round.charge))
     }
 
     /// Judge recorded waits and additional retry routes independently. When
@@ -341,36 +340,63 @@ impl Engine {
         effect_id: &str,
         seat: &str,
         waits: &[ProviderWait],
+        carried: &[ProbeAnswer],
     ) -> Result<ProbeRound, EngineError> {
-        let mut answers = Vec::new();
+        let mut answers = carried.to_vec();
+        let mut lifted_answers = carried.to_vec();
+        let mut pending = false;
         for wait in waits {
             if self.moved_from_the_effect()? {
                 return Ok(ProbeRound::Stopped);
             }
-            let now = self.now();
-            match self.cool_down_ends(waits, now) {
-                Ok(ends) if ends.clear_at(now) => {}
-                Ok(_) => return Ok(ProbeRound::Held),
-                Err(error) => return Ok(ProbeRound::Parked(park_of(&error))),
+            if answers.iter().any(|ans| ans.site == wait.site) {
+                continue;
             }
-            // An answer or a park settles the probe's lease here; a renewed
-            // refusal keeps it standing until its round is committed
-            // ([`Engine::hold_extension`], fix round 0106b1r3). The probe's
-            // own hold on its route has already ended where its tree was
-            // proven ended with no refusal, an answer's included, and stands
-            // otherwise (fix round 0106b1r10, H1).
-            match self.probe_wait(events, state, effect_id, seat, wait)? {
-                Probe::Answered(answer) => answers.push(self.settle_probe(answer)?),
-                Probe::Extended(round) => return Ok(ProbeRound::Extended(round)),
-                Probe::Parked(reason) => return Ok(ProbeRound::Parked(self.settle_probe(reason)?)),
-                // Another hold or a cool-down took the route between this
-                // read and the probe's own hold: no probe ran, its unused
-                // lease is settled, and the round waits again (fix round
-                // 0106b1r13, H2).
-                Probe::Held => return self.settle_probe(ProbeRound::Held),
+            match self.probe_one_site(events, state, (effect_id, seat, wait), (waits, &answers))? {
+                SiteProbe::Answered { answer, lifted } => {
+                    if lifted {
+                        lifted_answers.push(answer.clone());
+                    }
+                    answers.push(answer);
+                }
+                SiteProbe::Deferred => pending = true,
+                SiteProbe::Contended => {
+                    return Ok(ProbeRound::Held(HeldOutcome::WaitAgain, lifted_answers));
+                }
+                SiteProbe::Done(outcome) => return Ok(outcome),
             }
         }
+        if pending {
+            let outcome = self.remaining_held_outcome(events, effect_id, waits, &lifted_answers);
+            return Ok(ProbeRound::Held(outcome, lifted_answers));
+        }
         Ok(ProbeRound::Answered(answers))
+    }
+
+    fn probe_one_site(
+        &mut self,
+        events: &[EventEnvelope],
+        state: &RunState,
+        (effect_id, seat, wait): (&str, &str, &ProviderWait),
+        (waits, answers): (&[ProviderWait], &[ProbeAnswer]),
+    ) -> Result<SiteProbe, EngineError> {
+        let lifted = match self.probe_gate(events, effect_id, waits, answers, wait) {
+            ProbeGate::Clear(lifted) => lifted,
+            ProbeGate::Held => return Ok(SiteProbe::Deferred),
+            ProbeGate::Parked(park) => return Ok(SiteProbe::Done(ProbeRound::Parked(park))),
+        };
+        let grant = lifted.for_wait(wait);
+        match self.probe_wait(events, state, effect_id, seat, wait, grant)? {
+            Probe::Answered(answer) => Ok(SiteProbe::Answered {
+                answer: self.settle_probe(answer)?,
+                lifted: grant.is_some(),
+            }),
+            Probe::Extended(round) => Ok(SiteProbe::Done(ProbeRound::Extended(round))),
+            Probe::Parked(reason) => Ok(SiteProbe::Done(ProbeRound::Parked(
+                self.settle_probe(reason)?,
+            ))),
+            Probe::Held => Ok(self.settle_probe(SiteProbe::Contended)?),
+        }
     }
 
     /// The maximum judged over the episode through `end`, the seconds waited
@@ -605,15 +631,18 @@ impl Engine {
     }
 
     /// Wait the recorded remainder in bounded slices, honouring an operator
-    /// `stop` through the journal's high-water mark. `true` is a stop:
-    /// nothing may probe or retry after it.
-    pub(super) fn wait_in_slices(&mut self, until: OffsetDateTime) -> Result<bool, EngineError> {
+    /// `stop` first and then a new lift grant for this effect.
+    pub(super) fn wait_in_slices(
+        &mut self,
+        watch: &mut SliceWatch<'_>,
+        until: OffsetDateTime,
+    ) -> Result<Slept, EngineError> {
         // Sample BEFORE the first stop check: an event journaled between
         // the caller's fold and this sample is then still a change, and the
         // check below sees it now rather than the sample swallowing it.
         let mut seen = self.store.high_water()?;
         if self.moved_from_the_effect()? {
-            return Ok(true);
+            return Ok(Slept::Stopped);
         }
         loop {
             let remaining = until - self.now();
@@ -621,15 +650,35 @@ impl Engine {
                 break;
             }
             (self.cooldown.clock.sleep)(SLICE);
-            let high = self.store.high_water()?;
-            if high != seen {
-                seen = high;
-                if self.moved_from_the_effect()? {
-                    return Ok(true);
-                }
+            if let Some(slept) = self.slice_woke(watch, &mut seen)? {
+                return Ok(slept);
             }
         }
-        self.moved_from_the_effect()
+        match self.moved_from_the_effect()? {
+            true => Ok(Slept::Stopped),
+            false => Ok(Slept::Ended),
+        }
+    }
+
+    fn slice_woke(
+        &self,
+        watch: &mut SliceWatch<'_>,
+        seen: &mut i64,
+    ) -> Result<Option<Slept>, EngineError> {
+        let high = self.store.high_water()?;
+        let lifts = LiftWater::sample(&self.store);
+        if high == *seen && lifts.unchanged(watch.seen_lifts) {
+            return Ok(None);
+        }
+        *seen = high;
+        watch.seen_lifts = lifts;
+        if self.moved_from_the_effect()? {
+            return Ok(Some(Slept::Stopped));
+        }
+        if self.has_new_lift(watch) {
+            return Ok(Some(Slept::Lifted));
+        }
+        Ok(None)
     }
 
     /// Has the run left this effect's executable position: an operator
@@ -643,6 +692,15 @@ impl Engine {
             Run::Running(Cursor::ExecuteEffect { .. })
         ))
     }
+}
+
+/// What ended [`Engine::wait_in_slices`]: a stop (checked first), the wait's
+/// end, or a new lift grant read in a slice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Slept {
+    Stopped,
+    Ended,
+    Lifted,
 }
 
 /// What one round's wait left.
@@ -680,17 +738,6 @@ enum ProbedRound {
     Parked(Park),
 }
 
-/// The state one effect's wait carries between rounds: the answers taken so
-/// far, the time charged on rows this episode does not own, the latest end
-/// the episode counts, and the cooled sites.
-struct Round<'a> {
-    answers: Vec<ProbeAnswer>,
-    charge: Charge,
-    counted: OffsetDateTime,
-    waits: &'a [ProviderWait],
-    maxima: Vec<Option<SiteMax>>,
-}
-
 /// What one step left the round loop.
 enum Step {
     Proceed,
@@ -705,9 +752,8 @@ enum ProbeRound {
     Answered(Vec<ProbeAnswer>),
     /// A rate-limited refusal's next round, before its row is written.
     Extended(NextRound),
-    /// The aggregate still stands on a cooled site: the round waits again
-    /// before any probe (finding 3).
-    Held,
+    /// At least one site still waits, carrying answers gathered so far.
+    Held(HeldOutcome, Vec<ProbeAnswer>),
     Stopped,
     Parked(Park),
 }
@@ -728,5 +774,21 @@ fn record_answer(answers: &mut Vec<ProbeAnswer>, answer: ProbeAnswer) {
     match answers.iter_mut().find(|seen| seen.site == answer.site) {
         Some(slot) => *slot = answer,
         None => answers.push(answer),
+    }
+}
+
+enum SiteProbe {
+    Answered { answer: ProbeAnswer, lifted: bool },
+    Deferred,
+    Contended,
+    Done(ProbeRound),
+}
+
+impl From<HeldOutcome> for ProbedRound {
+    fn from(outcome: HeldOutcome) -> Self {
+        match outcome {
+            HeldOutcome::WaitAgain => Self::Again,
+            HeldOutcome::EndDrive => Self::HeldRound,
+        }
     }
 }

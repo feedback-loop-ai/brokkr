@@ -47,6 +47,7 @@ mod probe;
 mod processes;
 mod reach;
 mod recovery;
+mod rejoin;
 mod retirement;
 mod sealing;
 mod support;

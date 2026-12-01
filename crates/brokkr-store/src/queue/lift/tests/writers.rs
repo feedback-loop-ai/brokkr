@@ -11,8 +11,8 @@ use crate::queue::judged::tests::support::{
 };
 use crate::queue::refusal::{LiftGrantRun, LiftGrantTarget, QueueRefusal, StartedProbeKey};
 use crate::{
-    CooldownAppend, Cooling, LiftGrant, LiftId, NewLiftGrant, ProbeStart, ProbeStartId, Store,
-    StoreError,
+    CooldownAppend, Cooling, EffectLifts, LiftGrant, LiftId, NewLiftGrant, ProbeStart,
+    ProbeStartId, Store, StoreError,
 };
 
 fn lift_command_append<'a>(
@@ -1085,5 +1085,130 @@ fn non_integer_probe_instants_refuse_by_name() {
         "eff-1",
         "bad answer",
         |r| matches!(r, QueueRefusal::TableConstraint(v) if v.table == "provider_lift_probes" && v.seq == Some(bad_answer)),
+    );
+}
+
+/// `Store::lift_high_water` returns 0 when no lift exists or on queues older
+/// than version 8, rises to the newest grant's `seq` on version 8, and returns
+/// an error if `provider_lifts` is missing on a version 8 queue.
+#[test]
+fn lift_high_water_tracks_v8_grants_and_reads_zero_on_older_queues() {
+    let (_dir, _path, mut store) = open_store(&["run-a"]);
+    assert_eq!(store.lift_high_water().unwrap(), 0);
+    let ids = store
+        .grant_lifts(
+            &[NewLiftGrant {
+                command_id: "cmd-hw",
+                run_id: "run-a",
+                effect_id: "eff-1",
+                site: "",
+                rounds: 1,
+                probe: "tok-hw",
+                provider: "claude",
+                route: "first",
+                until_at: at(60),
+                operator: "op",
+                reason: "watermark",
+            }],
+            at(1),
+        )
+        .unwrap();
+    assert_eq!(store.lift_high_water().unwrap(), ids[0].0);
+
+    // Older queue version reads 0 without touching provider_lifts.
+    store
+        .conn
+        .execute("UPDATE meta SET value = '7' WHERE key = 'queue_schema'", [])
+        .unwrap();
+    assert_eq!(store.lift_high_water().unwrap(), 0);
+
+    // Missing table on v8 surfaces the SQLite error.
+    store
+        .conn
+        .execute_batch(
+            "UPDATE meta SET value = '8' WHERE key = 'queue_schema';
+             DROP TABLE provider_lift_probes;
+             DROP TABLE provider_lifts;",
+        )
+        .unwrap();
+    assert!(matches!(
+        store.lift_high_water(),
+        Err(StoreError::Sqlite(_))
+    ));
+}
+
+/// `Store::effect_lifts` returns unconsumed and answered lift grants for one
+/// `(run_id, effect_id)` in one snapshot: unlifted answers, started-but-unanswered
+/// grants, and other runs' or effects' answered grants are excluded.
+#[test]
+fn effect_lifts_partitions_unconsumed_and_answered_grants_in_one_snapshot() {
+    let (_dir, _path, mut store) = open_store(&["run-a", "run-b"]);
+    let ids = store
+        .grant_lifts(
+            &[
+                grant("cmd-1", "run-a", "eff-1", "a", 1, "tok-unanswered"),
+                grant("cmd-1", "run-a", "eff-1", "b", 1, "tok-answered"),
+                grant("cmd-1", "run-a", "eff-1", "c", 1, "tok-open"),
+                grant("cmd-2", "run-b", "eff-1", "b", 1, "tok-other-run"),
+                grant("cmd-3", "run-a", "eff-2", "b", 1, "tok-other-eff"),
+            ],
+            at(1),
+        )
+        .unwrap();
+    // Before any lifted start exists, `answered` is empty and all 3 grants are open.
+    let before = store.effect_lifts("run-a", "eff-1").unwrap();
+    assert_eq!(before.unconsumed.len(), 3);
+    assert!(before.answered.is_empty());
+
+    // An unlifted answered probe does not appear in `answered`.
+    let unlifted = store
+        .start_probe(
+            &probe_start("unlifted-1", None, "run-a", "eff-1", "d", 1),
+            at(2),
+        )
+        .unwrap();
+    store.answer_probe(unlifted.id, at(3)).unwrap();
+    assert!(store
+        .effect_lifts("run-a", "eff-1")
+        .unwrap()
+        .answered
+        .is_empty());
+
+    // Start `a` without answering; start and answer `b`, run-b's grant, and eff-2's grant.
+    store
+        .start_probe(
+            &probe_start("tok-unanswered", Some(ids[0]), "run-a", "eff-1", "a", 1),
+            at(4),
+        )
+        .unwrap();
+    for (tok, id, run, eff) in [
+        ("tok-answered", ids[1], "run-a", "eff-1"),
+        ("tok-other-run", ids[3], "run-b", "eff-1"),
+        ("tok-other-eff", ids[4], "run-a", "eff-2"),
+    ] {
+        let started = store
+            .start_probe(&probe_start(tok, Some(id), run, eff, "b", 1), at(5))
+            .unwrap();
+        store.answer_probe(started.id, at(6)).unwrap();
+    }
+
+    let lifts = store.effect_lifts("run-a", "eff-1").unwrap();
+    assert_eq!(
+        lifts.unconsumed.iter().map(|g| g.id).collect::<Vec<_>>(),
+        vec![ids[2]]
+    );
+    assert_eq!(
+        lifts.answered.iter().map(|g| g.id).collect::<Vec<_>>(),
+        vec![ids[1]]
+    );
+
+    // Pre-v8 queues report empty lifts without reading v8 tables.
+    store
+        .conn
+        .execute("UPDATE meta SET value = '7' WHERE key = 'queue_schema'", [])
+        .unwrap();
+    assert_eq!(
+        store.effect_lifts("run-a", "eff-1").unwrap(),
+        EffectLifts::default()
     );
 }
