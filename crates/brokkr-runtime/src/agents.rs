@@ -54,6 +54,8 @@ mod load;
 mod mcp;
 mod route;
 pub(crate) mod route_credential;
+#[cfg(test)]
+mod test_support;
 pub use brokkr_protocol::adapters::HandsNotice;
 pub use kinds::{DeclaredKinds, RecordKinds, RootShapeUnmet};
 pub use load::{resolve_route, valid_name, Adapters, Library, LibraryError, NAME_GRAMMAR};
