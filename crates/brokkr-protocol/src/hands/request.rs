@@ -10,6 +10,7 @@ use std::process::Stdio;
 use std::time::{Duration, Instant};
 
 use super::namespace::workspace::Workspace;
+use super::sealed::beside;
 use super::{drain_bounded, io_context, rendered, Bind, BindMode, Executed, HandsSpec};
 use super::{OverlayWrites, Sealed};
 
@@ -91,7 +92,7 @@ impl BoxRequest<'_> {
 
     /// Run a whole command inside the box with its stdio passed through.
     /// The engine's own executable is sealed beside the writer's reach as
-    /// the box is built, for it is no writer's reach ([`Sealed::beside`]).
+    /// the box is built, for it is no writer's reach ([`beside`]).
     /// The box is single-shot, so its overlay binds write to RAM.
     pub(crate) fn run(
         &self,
@@ -101,7 +102,7 @@ impl BoxRequest<'_> {
         let exe = std::env::current_exe().ok();
         let sealed = exe
             .iter()
-            .fold(self.sealed.clone(), |at, exe| at.beside(exe));
+            .fold(self.sealed.clone(), |at, exe| beside(&at, exe));
         let mut with_self = self.spec.clone();
         with_self.binds.extend(exe.iter().map(|exe| Bind {
             path: exe.to_string_lossy().into_owned(),

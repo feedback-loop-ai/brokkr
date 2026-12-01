@@ -1,0 +1,38 @@
+//! What the capability grammar and the adapter data read of the hands, as
+//! pure data (decision 0129 ruling 9, #348 slice 3A): the boxed tool's
+//! names, a site's `hands` spec and its refusals, the sealed reach record,
+//! the `brokkr hands serve` argument vectors and the secret name grammar.
+//!
+//! It stays in `brokkr-protocol` when the hands become a crate of their own,
+//! and it reads nothing of them: it observes no path, builds no box and runs
+//! no process. What a box does with a spec or a reach is the hands', which
+//! re-export each public name here at the path it always had.
+
+mod bind_refusal;
+mod sealed;
+mod serve_args;
+mod spec;
+mod spec_refusal;
+
+pub use bind_refusal::BindRefusal;
+pub use sealed::{Git, Sealed, Source, Store};
+pub use serve_args::{
+    serve_args, serve_args_encoded, REACH_BASE64URL_OPTION, REACH_OPTION, SPEC_BASE64URL_OPTION,
+    SPEC_OPTION,
+};
+pub use spec::{Bind, BindMode, HandsSpec, BOUNDARY_IS_THE_REALMS};
+pub use spec_refusal::SpecRefusal;
+
+/// The boxed tool Brokkr serves. Claude Code names it `mcp__brokkr__workspace`.
+pub const SERVER_NAME: &str = "brokkr";
+pub const TOOL_NAME: &str = "workspace";
+
+/// The name grammar of a bound secret (decision 0012): `[A-Z][A-Z0-9_]*`.
+pub fn valid_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    match chars.next() {
+        Some(c) if c.is_ascii_uppercase() => {}
+        _ => return false,
+    }
+    chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
+}

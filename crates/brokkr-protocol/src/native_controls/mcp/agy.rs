@@ -16,7 +16,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::{document, Transport};
-use crate::hands::{SERVER_NAME, TOOL_NAME};
+use crate::hands_data::{SERVER_NAME, TOOL_NAME};
 
 /// What the engine's set gives one agy launch: the document its HOME holds,
 /// and the allow rule of each tool that document serves, as Agy spells a

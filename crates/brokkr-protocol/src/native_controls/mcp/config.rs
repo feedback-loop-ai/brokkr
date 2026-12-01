@@ -7,7 +7,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::Transport;
-use crate::hands::{HandsSpec, Sealed};
+use crate::hands_data::{HandsSpec, Sealed};
 
 /// The MCP config a harness is handed to reach the hands server alone: one
 /// entry, `brokkr`, running this very binary, as the engine's one MCP

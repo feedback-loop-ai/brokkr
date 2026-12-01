@@ -133,15 +133,9 @@ pub fn bind_environment(
     Ok(())
 }
 
-/// The name grammar: `[A-Z][A-Z0-9_]*`.
-pub fn valid_name(name: &str) -> bool {
-    let mut chars = name.chars();
-    match chars.next() {
-        Some(c) if c.is_ascii_uppercase() => {}
-        _ => return false,
-    }
-    chars.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-}
+/// The name grammar, which the adapter data holds its `harness_auth` names
+/// to as well, so it is `brokkr-protocol`'s (decision 0129 ruling 9).
+pub use crate::hands_data::valid_name;
 
 pub fn denylisted(name: &str) -> bool {
     DENYLIST.contains(&name)

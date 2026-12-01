@@ -18,7 +18,7 @@
 //! reach that seals no worktree, or not each bind the box declares, refuses
 //! the same way: nothing derives it again. At that second observation each
 //! source is opened once and its handle held to its sealed identity, and
-//! the box mounts it from that handle ([`Sealed::opened`], U8k), so
+//! the box mounts it from that handle (`open_sources`, U8k), so
 //! bubblewrap never resolves its path again.
 //!
 //! The reach seals the operator's secrets store by its canonical path, each
@@ -29,23 +29,24 @@
 //! that no longer leads there (ruling 17), pins the store's folders and
 //! hides the store behind `/dev/null` wherever it mounts it ([`hidden`]). A
 //! reach sealed before the store was sealed in it does not read.
+//!
+//! The reach as a record is [`Sealed`], in `brokkr-protocol`'s `hands_data`
+//! (decision 0129 ruling 9). What observes the host for it, or builds a box
+//! from it, is here, as functions over that record.
 
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
-
-use serde::{Deserialize, Deserializer, Serialize};
 
 use super::evidence::Protected;
 use super::namespace::{namespace_path, Mount, Namespace};
 use super::overlay::overlay_argv;
 use super::{expand_home, git_dirs, BindMode, GitFacts, HandsSpec, OverlayWrites};
 use crate::broker::Refusal;
-use crate::object;
+use crate::hands_data::{Git, Sealed, Source, Store};
 
 /// The secrets store each box hides, observed twice (U8h).
 mod hidden;
 pub(super) use hidden::Hidden;
-use hidden::Store;
 #[cfg(all(test, target_os = "linux"))]
 pub(super) use hidden::{placed, Held, Mounted, Unhidden, TABLE};
 pub use hidden::{store_place, UNHIDDEN_STORE};
@@ -54,85 +55,12 @@ mod opened;
 use opened::Expected;
 #[cfg(test)]
 pub(super) use opened::OPENED;
-pub(super) use opened::{beneath, Beneath};
+pub(super) use opened::{beneath, open_sources, Beneath};
 
 /// The driver-input key the box's sealed reach rides under, beside the
 /// artifact root and written with it (U8a2c): the final check binds the
 /// box's hands to it as the engine sealed it, never derived.
 pub const SEALED_REACH: &str = "sealed_reach";
-
-// Declare the fields once. Direct deserialization keeps the CLI's reach
-// grammar (decision 0127), while the driver reads objects at every depth.
-macro_rules! reach_record {
-    (
-        $(#[$record_attr:meta])*
-        $visibility:vis struct $record:ident, $driver:ident {
-            $(
-                $(#[$direct:meta])*
-                $field:ident: $ty:ty $(=> [$driver_attr:meta])?
-            ),+ $(,)?
-        }
-    ) => {
-        $(#[$record_attr])*
-        #[serde(deny_unknown_fields)]
-        $visibility struct $record {
-            $($(#[$direct])* $field: $ty,)+
-        }
-
-        #[derive(Deserialize)]
-        #[serde(deny_unknown_fields)]
-        struct $driver {
-            $($(#[$driver_attr])? $field: $ty,)+
-        }
-
-        impl $driver {
-            fn into_record(self) -> $record {
-                $record { $($field: self.$field,)+ }
-            }
-        }
-    };
-}
-
-reach_record! {
-    /// What one writer's boxes are built from, as it was sealed: the HOME its
-    /// binds' `~/` named, the worktree, its two Git directories where it is a
-    /// repository, each bind's source in the order the hands declare them, and
-    /// the secrets store its boxes hide, by its canonical place and the
-    /// absolute path the engine spells it at, or none. The store must be
-    /// written, `null` where none is sealed: a reach without it does not read.
-    /// The default seals nothing, and no box is built from it.
-    #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-    pub struct Sealed, DriverReach {
-        home: PathBuf,
-        worktree: Source => [serde(deserialize_with = "object::one")],
-        git: Option<Git> => [serde(default, deserialize_with = "driver_git")],
-        binds: Vec<Source> => [serde(deserialize_with = "object::list")],
-        #[serde(deserialize_with = "Option::deserialize")]
-        store: Option<Store> => [serde(deserialize_with = "object::optional")],
-    }
-}
-
-reach_record! {
-    /// The worktree's Git directory and Git common directory, as sealed.
-    #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-    struct Git, DriverGit {
-        dir: Source => [serde(deserialize_with = "object::one")],
-        common: Source => [serde(deserialize_with = "object::one")],
-    }
-}
-
-fn driver_git<'de, D: Deserializer<'de>>(reader: D) -> Result<Option<Git>, D::Error> {
-    object::optional::<_, DriverGit>(reader).map(|git| git.map(DriverGit::into_record))
-}
-
-/// One path a box is built from: canonical where it resolves, as spelled
-/// where it does not, and its device and inode where it stands.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Source {
-    path: PathBuf,
-    identity: Option<(u64, u64)>,
-}
 
 /// Why a box is not built from its sealed reach: MB3's identity cause.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -165,7 +93,7 @@ pub(super) enum Drifted {
 
 #[cfg(test)]
 thread_local! {
-    /// A test's step once [`Sealed::confirm`] observed the reach as sealed:
+    /// A test's step once [`confirm`] observed the reach as sealed:
     /// the window between that observation and the box's mounts, where a
     /// box built from what Git says now would differ from one built from
     /// the reach sealed.
@@ -193,18 +121,15 @@ pub fn seal(
     store: Option<(&Path, &Path)>,
 ) -> Sealed {
     let dirs = git.git_dir.as_deref().zip(git.common_dir.as_deref());
-    Sealed {
-        home: home.to_path_buf(),
-        worktree: source(workdir),
-        git: dirs.map(|(dir, common)| Git {
-            dir: source(dir),
-            common: source(common),
-        }),
-        binds: (spec.binds.iter())
-            .map(|bind| source(&expand_home(&bind.path, home)))
-            .collect(),
-        store: store.map(Store::sealed),
-    }
+    let binds = spec.binds.iter();
+    let binds = binds.map(|bind| source(&expand_home(&bind.path, home)));
+    Sealed::new(
+        home.to_path_buf(),
+        source(workdir),
+        dirs.map(|(dir, common)| Git::new(source(dir), source(common))),
+        binds.collect(),
+        store.map(|(place, spelling)| Store::new(place.to_path_buf(), spelling.to_path_buf())),
+    )
 }
 
 /// The first path `sealed` was built from that, observed again now as it
@@ -219,11 +144,11 @@ pub fn drifted(sealed: &Sealed, spec: &HandsSpec, workdir: &Path) -> Option<Path
         common_dir,
         identity: Vec::new(),
     };
-    let now = seal(spec, &sealed.home, workdir, &git, None);
-    let (was, now) = (sealed.sources(), now.sources());
+    let now = seal(spec, sealed.home(), workdir, &git, None);
+    let (was, now) = (sources(sealed), sources(&now));
     let at = (0..was.len().max(now.len())).find(|&at| was.get(at) != now.get(at))?;
     let moved = was.get(at).or(now.get(at));
-    moved.map(|source| source.path.clone())
+    moved.map(|source| source.path().to_path_buf())
 }
 
 /// The canonical place of the secrets store `sealed` seals, where it seals
@@ -231,93 +156,78 @@ pub fn drifted(sealed: &Sealed, spec: &HandsSpec, workdir: &Path) -> Option<Path
 /// refuses the launch where its configured spelling now leads elsewhere
 /// (ruling 17).
 pub fn sealed_store(sealed: &Sealed) -> Option<&Path> {
-    sealed.store()
+    sealed.store().map(Store::place)
 }
 
-impl Sealed {
-    /// Read the start input's reach, including one carried by its MCP command.
-    pub fn read_driver<'de, D: Deserializer<'de>>(reader: D) -> Result<Self, D::Error> {
-        object::one(reader).map(DriverReach::into_record)
+/// Refuse a box of `spec` in `workdir` that `sealed` does not seal, or
+/// whose reach no longer resolves as sealed ([`drifted`]).
+pub(super) fn confirm(sealed: &Sealed, spec: &HandsSpec, workdir: &Path) -> Result<(), Drifted> {
+    let worktree = sealed.worktree().identity().is_some();
+    let covered = worktree & (sealed.binds().len() == spec.binds.len());
+    covered.then_some(()).ok_or(Drifted::Unsealed)?;
+    if let Some(moved) = drifted(sealed, spec, workdir) {
+        return Err(Drifted::Moved(moved));
     }
+    #[cfg(test)]
+    if let Some(step) = CONFIRMED.with_borrow_mut(Option::take) {
+        step();
+    }
+    Ok(())
+}
 
-    /// Refuse a box of `spec` in `workdir` this reach does not seal, or
-    /// whose reach no longer resolves as sealed ([`drifted`]).
-    pub(super) fn confirm(&self, spec: &HandsSpec, workdir: &Path) -> Result<(), Drifted> {
-        let covered = self.worktree.identity.is_some() & (self.binds.len() == spec.binds.len());
-        covered.then_some(()).ok_or(Drifted::Unsealed)?;
-        if let Some(moved) = drifted(self, spec, workdir) {
-            return Err(Drifted::Moved(moved));
-        }
-        #[cfg(test)]
-        if let Some(step) = CONFIRMED.with_borrow_mut(Option::take) {
-            step();
-        }
-        Ok(())
-    }
+/// The Git common directory's canonical path, where there is one.
+fn common(sealed: &Sealed) -> Option<&Path> {
+    sealed.git().map(|git| git.common().path())
+}
 
-    /// The HOME the binds' `~/` named.
-    pub(super) fn home(&self) -> &Path {
-        &self.home
-    }
+/// What the box holds of the Git common directory it retains (decision
+/// 0043 ruling 6, U8k): its `config`, opened beneath that directory's
+/// own handle and one regular file; and, where the worktree holds the
+/// directory, the directory beneath the worktree's handle, the very one
+/// sealed, so the hooks and config the box hides there are its own.
+pub(super) fn retained(sealed: &Sealed) -> Vec<Beneath> {
+    let Some(common) = sealed.git().map(Git::common) else {
+        return Vec::new();
+    };
+    let config = Beneath {
+        host: common.path().join("config"),
+        within: common.path().to_path_buf(),
+        rest: PathBuf::from("config"),
+        expected: Expected::File,
+    };
+    let worktree = sealed.worktree().path();
+    let inside = common.path().strip_prefix(worktree).ok();
+    let inside = inside.map(|rest| Beneath {
+        host: common.path().to_path_buf(),
+        within: worktree.to_path_buf(),
+        rest: rest.to_path_buf(),
+        expected: Expected::Seen(common.identity()),
+    });
+    std::iter::once(config).chain(inside).collect()
+}
 
-    /// The worktree's canonical path.
-    pub(super) fn worktree(&self) -> &Path {
-        &self.worktree.path
-    }
+/// `sealed` with `host` sealed now beside its binds: the engine's own
+/// executable an exec box binds read-only, which is no writer's reach.
+pub(super) fn beside(sealed: &Sealed, host: &Path) -> Sealed {
+    let binds = sealed.binds().iter().cloned();
+    Sealed::new(
+        sealed.home().to_path_buf(),
+        sealed.worktree().clone(),
+        sealed.git().cloned(),
+        binds.chain(std::iter::once(source(host))).collect(),
+        sealed.store().cloned(),
+    )
+}
 
-    /// The Git common directory's canonical path, where there is one.
-    pub(super) fn common(&self) -> Option<&Path> {
-        self.git.as_ref().map(|git| git.common.path.as_path())
-    }
-
-    /// What the box holds of the Git common directory it retains (decision
-    /// 0043 ruling 6, U8k): its `config`, opened beneath that directory's
-    /// own handle and one regular file; and, where the worktree holds the
-    /// directory, the directory beneath the worktree's handle, the very one
-    /// sealed, so the hooks and config the box hides there are its own.
-    pub(super) fn retained(&self) -> Vec<Beneath> {
-        let Some(Git { common, .. }) = &self.git else {
-            return Vec::new();
-        };
-        let config = Beneath {
-            host: common.path.join("config"),
-            within: common.path.clone(),
-            rest: PathBuf::from("config"),
-            expected: Expected::File,
-        };
-        let inside = common.path.strip_prefix(&self.worktree.path).ok();
-        let inside = inside.map(|rest| Beneath {
-            host: common.path.clone(),
-            within: self.worktree.path.clone(),
-            rest: rest.to_path_buf(),
-            expected: Expected::Seen(common.identity),
-        });
-        std::iter::once(config).chain(inside).collect()
-    }
-
-    /// The canonical place of the secrets store its boxes hide, where one
-    /// is sealed (U8h).
-    fn store(&self) -> Option<&Path> {
-        self.store.as_ref().map(Store::place)
-    }
-
-    /// This reach with `host` sealed now beside its binds: the engine's own
-    /// executable an exec box binds read-only, which is no writer's reach.
-    pub(super) fn beside(&self, host: &Path) -> Sealed {
-        let mut sealed = self.clone();
-        sealed.binds.push(source(host));
-        sealed
-    }
-
-    /// Every path sealed, in order: the worktree, the Git directory and
-    /// Git common directory, and each bind's source.
-    fn sources(&self) -> Vec<&Source> {
-        let git = self.git.iter().flat_map(|git| [&git.dir, &git.common]);
-        (std::iter::once(&self.worktree))
-            .chain(git)
-            .chain(&self.binds)
-            .collect()
-    }
+/// Every path sealed, in order: the worktree, the Git directory and
+/// Git common directory, and each bind's source.
+fn sources(sealed: &Sealed) -> Vec<&Source> {
+    let git = sealed.git().into_iter();
+    let git = git.flat_map(|git| [git.dir(), git.common()]);
+    (std::iter::once(sealed.worktree()))
+        .chain(git)
+        .chain(sealed.binds())
+        .collect()
 }
 
 /// `path` as a box's sealed source: canonical where it resolves, and its
@@ -326,14 +236,14 @@ fn source(path: &Path) -> Source {
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
     let found = std::fs::metadata(&path).ok();
     let identity = found.map(|found| (found.dev(), found.ino()));
-    Source { path, identity }
+    Source::new(path, identity)
 }
 
 /// Mount each of `spec`'s binds into `namespace` from the source `sealed`
 /// holds for it, at the path its authored spelling names under the sealed
 /// HOME: read-only, read-write or as an overlay whose upper layer lives
 /// where `writes` says, every writable one excluded from the evidence
-/// `protected` keeps (U8a) by that spelling, which [`Sealed::confirm`] has
+/// `protected` keeps (U8a) by that spelling, which [`confirm`] has
 /// just held to its sealed source, and each masked file the source holds
 /// hidden behind `/dev/null`. A mask over a file that is not there would
 /// make bwrap create it on the host to mount over, so only what exists is
@@ -358,8 +268,8 @@ pub(super) fn mount_binds(
     let root = (protected.held(), protected.ancestors());
     let store = Hidden::observe(spec, sealed, seen, root)?;
     store.pin_worktree(namespace);
-    for (index, (bind, source)) in spec.binds.iter().zip(&sealed.binds).enumerate() {
-        let (host, from) = (expand_home(&bind.path, &sealed.home), &source.path);
+    for (index, (bind, source)) in spec.binds.iter().zip(sealed.binds()).enumerate() {
+        let (host, from) = (expand_home(&bind.path, sealed.home()), source.path());
         if bind.mode != BindMode::Ro {
             protected.exclude(&host)?;
         }

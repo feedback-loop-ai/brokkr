@@ -33,9 +33,8 @@ use std::time::Duration;
 #[cfg(test)]
 use std::time::Instant;
 
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
-pub use bind_refusal::BindRefusal;
 pub use bwrap::MountOrder;
 use call_refusal::CallRefusal;
 #[expect(
@@ -43,9 +42,14 @@ use call_refusal::CallRefusal;
     reason = "the shim is re-exported, deprecated, until 0.17.0"
 )]
 pub use deprecated::mcp_config;
-pub use spec_refusal::SpecRefusal;
+// The pure data the capability grammar reads is `brokkr-protocol`'s
+// (decision 0129 ruling 9); each name keeps its path here.
+pub use crate::hands_data::{
+    serve_args, serve_args_encoded, Bind, BindMode, BindRefusal, HandsSpec, Sealed, SpecRefusal,
+    BOUNDARY_IS_THE_REALMS, REACH_BASE64URL_OPTION, REACH_OPTION, SERVER_NAME,
+    SPEC_BASE64URL_OPTION, SPEC_OPTION, TOOL_NAME,
+};
 
-mod bind_refusal;
 pub mod bwrap;
 mod call_refusal;
 mod deprecated;
@@ -56,9 +60,7 @@ mod namespace;
 mod overlay;
 mod request;
 mod sealed;
-mod serve_args;
 mod session;
-mod spec_refusal;
 pub use evidence::UNPROTECTED_EVIDENCE;
 #[cfg(test)]
 use git::parse_git_dirs;
@@ -74,19 +76,12 @@ use namespace::{
 };
 pub use overlay::{overlay_supported_with, OverlayWrites};
 use request::BoxRequest;
-pub use sealed::{drifted, seal, sealed_store, store_place, Sealed, SEALED_REACH, UNHIDDEN_STORE};
-pub use serve_args::{
-    serve_args, serve_args_encoded, REACH_BASE64URL_OPTION, REACH_OPTION, SPEC_BASE64URL_OPTION,
-    SPEC_OPTION,
-};
+pub use sealed::{drifted, seal, sealed_store, store_place, SEALED_REACH, UNHIDDEN_STORE};
 pub use session::{
     list_reapable_under, reap_dead_sessions, reap_dead_sessions_under, Listed, Listing, Reaped,
     Session, SessionError,
 };
 
-/// The boxed tool Brokkr serves. Claude Code names it `mcp__brokkr__workspace`.
-pub const SERVER_NAME: &str = "brokkr";
-pub const TOOL_NAME: &str = "workspace";
 /// The workdir is bound at its own path, so the paths a prompt names are
 /// the paths the command sees.
 const SANDBOX_HOME: &str = "/runtime/home";
@@ -130,171 +125,12 @@ pub fn skip_boundary_proof(required: bool, reason: &str) {
     );
     eprintln!("skipped: {reason}");
 }
-/// Where the boundary lives (decision 0046 ruling 1), said once for
-/// every site that tries to write it into a bundle or an agent file.
-pub const BOUNDARY_IS_THE_REALMS: &str = "the boundary is declared by the realm \
-    (realms.json, forge.realms/v4) and never by a bundle or an agent, because the \
-    machine a realm runs on is the realm's fact (decision 0046 ruling 1)";
 const OUTPUT_BYTES: usize = 262_144;
 const DEFAULT_TIMEOUT_MS: u64 = 30_000;
 // One command may run up to an hour: a cold Rust build plus a full test
 // suite outlasts ten minutes, and the seat's own `timeout_seconds` still
 // bounds the session (decision 0123).
 const MAX_TIMEOUT_MS: u64 = 3_600_000;
-
-/// How a bound host path may be touched from inside the box.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BindMode {
-    /// Read-only.
-    Ro,
-    /// Read-write: writes land on the host. For the worktree and for
-    /// nothing a hostile command could turn into a program you run.
-    Rw,
-    /// An overlay: the host path is the read-only lower layer and every
-    /// write goes to an upper layer that lives for the seat and never
-    /// touches the host. A toolchain cache is bound this way.
-    Overlay,
-}
-
-impl BindMode {
-    fn name(self) -> &'static str {
-        match self {
-            BindMode::Ro => "ro",
-            BindMode::Rw => "rw",
-            BindMode::Overlay => "overlay",
-        }
-    }
-}
-
-/// One extra bind into the box. `path` may start with `~/`, resolved
-/// against the host home at spawn; `mask` names files UNDER the bind
-/// that are hidden behind `/dev/null` — a credentials file inside a
-/// toolchain directory that must otherwise be readable.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Bind {
-    pub path: String,
-    pub mode: BindMode,
-    pub mask: Vec<String>,
-}
-
-/// What a site declared under `hands`. The string `"workspace"` is the
-/// default spec; an object refines it.
-#[derive(Debug, Clone, PartialEq, Eq, Default)]
-pub struct HandsSpec {
-    pub network: bool,
-    pub binds: Vec<Bind>,
-}
-
-impl HandsSpec {
-    /// Parse a site's `hands` value. Closed vocabulary: the kind is
-    /// `workspace` and nothing else; unknown keys are refused, because a
-    /// dropped key here would be a dropped boundary.
-    pub fn parse(raw: &Value) -> Result<HandsSpec, String> {
-        HandsSpec::checked(raw).map_err(|refusal| refusal.to_string())
-    }
-
-    /// The string-or-object read: a string is the kind, an object is
-    /// checked whole, refusing in its typed [`SpecRefusal`].
-    pub fn checked(raw: &Value) -> Result<HandsSpec, SpecRefusal> {
-        match raw {
-            Value::String(kind) if kind == "workspace" => Ok(HandsSpec::default()),
-            Value::String(kind) => Err(SpecRefusal::UnknownKind { kind: kind.clone() }),
-            Value::Object(object) => HandsSpec::checked_object(object),
-            got => Err(SpecRefusal::NotKindOrObject {
-                got: got.to_string(),
-            }),
-        }
-    }
-
-    /// The object's checks, in order, each refusing in its own variant.
-    fn checked_object(object: &Map<String, Value>) -> Result<HandsSpec, SpecRefusal> {
-        // Named as a misplaced field, never as an unknown key: the author
-        // is told where the word lives (decision 0046 ruling 1).
-        if object.contains_key("boundary") {
-            return Err(SpecRefusal::Boundary);
-        }
-        let known = ["kind", "network", "binds"];
-        if let Some(key) = object.keys().find(|key| !known.contains(&key.as_str())) {
-            return Err(SpecRefusal::UnknownKey { key: key.clone() });
-        }
-        if object.get("kind").and_then(Value::as_str) != Some("workspace") {
-            return Err(SpecRefusal::Kind);
-        }
-        let network = match object.get("network") {
-            None => false,
-            Some(Value::Bool(flag)) => *flag,
-            Some(got) => {
-                return Err(SpecRefusal::Network {
-                    got: got.to_string(),
-                });
-            }
-        };
-        let mut binds = Vec::new();
-        if let Some(raw_binds) = object.get("binds") {
-            let Some(entries) = raw_binds.as_array() else {
-                return Err(SpecRefusal::BindsNotArray);
-            };
-            for entry in entries {
-                binds.push(Bind::checked(entry).map_err(SpecRefusal::Bind)?);
-            }
-        }
-        Ok(HandsSpec { network, binds })
-    }
-
-    /// The spec as data again: what the manifest pins and what
-    /// `brokkr hands serve --spec` is handed.
-    pub fn to_value(&self) -> Value {
-        json!({
-            "kind": "workspace",
-            "network": self.network,
-            "binds": self.binds.iter().map(|bind| json!({
-                "path": bind.path,
-                "mode": bind.mode.name(),
-                "mask": bind.mask,
-            })).collect::<Vec<_>>(),
-        })
-    }
-}
-
-impl Bind {
-    /// The bind's checks, in order, each refusing in its own variant.
-    fn checked(raw: &Value) -> Result<Bind, BindRefusal> {
-        let Some(object) = raw.as_object() else {
-            return Err(BindRefusal::NotObject);
-        };
-        let known = ["path", "mode", "mask"];
-        if let Some(key) = object.keys().find(|key| !known.contains(&key.as_str())) {
-            return Err(BindRefusal::UnknownKey { key: key.clone() });
-        }
-        let present = object.get("path").and_then(Value::as_str);
-        let Some(path) = present.filter(|path| !path.is_empty()) else {
-            return Err(BindRefusal::NoPath);
-        };
-        let path = path.to_string();
-        let mode = match object.get("mode").and_then(Value::as_str) {
-            Some("ro") => BindMode::Ro,
-            Some("rw") => BindMode::Rw,
-            Some("overlay") => BindMode::Overlay,
-            _ => return Err(BindRefusal::Mode { path }),
-        };
-        let mut mask = Vec::new();
-        if let Some(raw_mask) = object.get("mask") {
-            let Some(names) = raw_mask.as_array() else {
-                return Err(BindRefusal::MaskNotArray { path });
-            };
-            for name in names {
-                match name
-                    .as_str()
-                    .filter(|name| !name.is_empty() && !name.contains('/'))
-                {
-                    Some(name) => mask.push(name.to_string()),
-                    None => return Err(BindRefusal::MaskName { path }),
-                }
-            }
-        }
-        Ok(Bind { path, mode, mask })
-    }
-}
 
 /// The engine's home as an environment table states it: `HOME`, or
 /// nothing — the `~` every bind and every toolchain locator resolves
@@ -713,7 +549,7 @@ pub fn run_boxed(
 
 /// [`run_boxed`] under `bwrap` in `session`. The engine's own executable is
 /// sealed beside the writer's reach as the box is built, for it is no
-/// writer's reach ([`Sealed::beside`]).
+/// writer's reach (`sealed::beside`).
 #[expect(clippy::too_many_arguments, reason = "baseline 2026-09, #288")]
 pub fn run_boxed_in(
     bwrap: &Path,

@@ -391,7 +391,13 @@ impl core::fmt::Display for brokkr_protocol::hands::Reaped
 pub fn brokkr_protocol::hands::Reaped::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub struct brokkr_protocol::hands::Sealed
 impl brokkr_protocol::hands::Sealed
+pub fn brokkr_protocol::hands::Sealed::binds(&self) -> &[brokkr_protocol::hands_data::Source]
+pub fn brokkr_protocol::hands::Sealed::git(&self) -> core::option::Option<&brokkr_protocol::hands_data::Git>
+pub fn brokkr_protocol::hands::Sealed::home(&self) -> &std::path::Path
+pub fn brokkr_protocol::hands::Sealed::new(std::path::PathBuf, brokkr_protocol::hands_data::Source, core::option::Option<brokkr_protocol::hands_data::Git>, alloc::vec::Vec<brokkr_protocol::hands_data::Source>, core::option::Option<brokkr_protocol::hands_data::Store>) -> brokkr_protocol::hands::Sealed
 pub fn brokkr_protocol::hands::Sealed::read_driver<'de, D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub fn brokkr_protocol::hands::Sealed::store(&self) -> core::option::Option<&brokkr_protocol::hands_data::Store>
+pub fn brokkr_protocol::hands::Sealed::worktree(&self) -> &brokkr_protocol::hands_data::Source
 pub struct brokkr_protocol::hands::ServerBox
 impl brokkr_protocol::hands::ServerBox
 pub fn brokkr_protocol::hands::ServerBox::entry(&mut self, u32) -> core::result::Result<brokkr_protocol::hands::ServerEntry, brokkr_protocol::broker::Refusal>
@@ -481,6 +487,80 @@ pub fn brokkr_protocol::hands::store_place(&std::path::Path) -> core::io::error:
 pub fn brokkr_protocol::hands::tool_definition() -> serde_json::value::Value
 pub fn brokkr_protocol::hands::unboxed_environment(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, &std::path::Path, &brokkr_protocol::hands::HandsSpec, &[(alloc::string::String, alloc::string::String)], &std::path::Path, &std::path::Path) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
 pub type brokkr_protocol::hands::Executor = dyn core::ops::function::Fn(&brokkr_protocol::hands::HandsSpec, &std::path::Path, &std::path::Path, &std::path::Path, &str, core::time::Duration) -> core::result::Result<brokkr_protocol::hands::Executed, alloc::string::String>
+pub mod brokkr_protocol::hands_data
+pub enum brokkr_protocol::hands_data::BindMode
+pub brokkr_protocol::hands_data::BindMode::Overlay
+pub brokkr_protocol::hands_data::BindMode::Ro
+pub brokkr_protocol::hands_data::BindMode::Rw
+pub enum brokkr_protocol::hands_data::BindRefusal
+pub brokkr_protocol::hands_data::BindRefusal::MaskName
+pub brokkr_protocol::hands_data::BindRefusal::MaskName::path: alloc::string::String
+pub brokkr_protocol::hands_data::BindRefusal::MaskNotArray
+pub brokkr_protocol::hands_data::BindRefusal::MaskNotArray::path: alloc::string::String
+pub brokkr_protocol::hands_data::BindRefusal::Mode
+pub brokkr_protocol::hands_data::BindRefusal::Mode::path: alloc::string::String
+pub brokkr_protocol::hands_data::BindRefusal::NoPath
+pub brokkr_protocol::hands_data::BindRefusal::NotObject
+pub brokkr_protocol::hands_data::BindRefusal::UnknownKey
+pub brokkr_protocol::hands_data::BindRefusal::UnknownKey::key: alloc::string::String
+pub enum brokkr_protocol::hands_data::SpecRefusal
+pub brokkr_protocol::hands_data::SpecRefusal::Bind(brokkr_protocol::hands::BindRefusal)
+pub brokkr_protocol::hands_data::SpecRefusal::BindsNotArray
+pub brokkr_protocol::hands_data::SpecRefusal::Boundary
+pub brokkr_protocol::hands_data::SpecRefusal::Kind
+pub brokkr_protocol::hands_data::SpecRefusal::Network
+pub brokkr_protocol::hands_data::SpecRefusal::Network::got: alloc::string::String
+pub brokkr_protocol::hands_data::SpecRefusal::NotKindOrObject
+pub brokkr_protocol::hands_data::SpecRefusal::NotKindOrObject::got: alloc::string::String
+pub brokkr_protocol::hands_data::SpecRefusal::UnknownKey
+pub brokkr_protocol::hands_data::SpecRefusal::UnknownKey::key: alloc::string::String
+pub brokkr_protocol::hands_data::SpecRefusal::UnknownKind
+pub brokkr_protocol::hands_data::SpecRefusal::UnknownKind::kind: alloc::string::String
+pub struct brokkr_protocol::hands_data::Bind
+pub brokkr_protocol::hands_data::Bind::mask: alloc::vec::Vec<alloc::string::String>
+pub brokkr_protocol::hands_data::Bind::mode: brokkr_protocol::hands::BindMode
+pub brokkr_protocol::hands_data::Bind::path: alloc::string::String
+pub struct brokkr_protocol::hands_data::Git
+impl brokkr_protocol::hands_data::Git
+pub fn brokkr_protocol::hands_data::Git::common(&self) -> &brokkr_protocol::hands_data::Source
+pub fn brokkr_protocol::hands_data::Git::dir(&self) -> &brokkr_protocol::hands_data::Source
+pub fn brokkr_protocol::hands_data::Git::new(brokkr_protocol::hands_data::Source, brokkr_protocol::hands_data::Source) -> brokkr_protocol::hands_data::Git
+pub struct brokkr_protocol::hands_data::HandsSpec
+pub brokkr_protocol::hands_data::HandsSpec::binds: alloc::vec::Vec<brokkr_protocol::hands::Bind>
+pub brokkr_protocol::hands_data::HandsSpec::network: bool
+impl brokkr_protocol::hands::HandsSpec
+pub fn brokkr_protocol::hands::HandsSpec::checked(&serde_json::value::Value) -> core::result::Result<brokkr_protocol::hands::HandsSpec, brokkr_protocol::hands::SpecRefusal>
+pub fn brokkr_protocol::hands::HandsSpec::parse(&serde_json::value::Value) -> core::result::Result<brokkr_protocol::hands::HandsSpec, alloc::string::String>
+pub fn brokkr_protocol::hands::HandsSpec::to_value(&self) -> serde_json::value::Value
+pub struct brokkr_protocol::hands_data::Sealed
+impl brokkr_protocol::hands::Sealed
+pub fn brokkr_protocol::hands::Sealed::binds(&self) -> &[brokkr_protocol::hands_data::Source]
+pub fn brokkr_protocol::hands::Sealed::git(&self) -> core::option::Option<&brokkr_protocol::hands_data::Git>
+pub fn brokkr_protocol::hands::Sealed::home(&self) -> &std::path::Path
+pub fn brokkr_protocol::hands::Sealed::new(std::path::PathBuf, brokkr_protocol::hands_data::Source, core::option::Option<brokkr_protocol::hands_data::Git>, alloc::vec::Vec<brokkr_protocol::hands_data::Source>, core::option::Option<brokkr_protocol::hands_data::Store>) -> brokkr_protocol::hands::Sealed
+pub fn brokkr_protocol::hands::Sealed::read_driver<'de, D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub fn brokkr_protocol::hands::Sealed::store(&self) -> core::option::Option<&brokkr_protocol::hands_data::Store>
+pub fn brokkr_protocol::hands::Sealed::worktree(&self) -> &brokkr_protocol::hands_data::Source
+pub struct brokkr_protocol::hands_data::Source
+impl brokkr_protocol::hands_data::Source
+pub fn brokkr_protocol::hands_data::Source::identity(&self) -> core::option::Option<(u64, u64)>
+pub fn brokkr_protocol::hands_data::Source::new(std::path::PathBuf, core::option::Option<(u64, u64)>) -> brokkr_protocol::hands_data::Source
+pub fn brokkr_protocol::hands_data::Source::path(&self) -> &std::path::Path
+pub struct brokkr_protocol::hands_data::Store
+impl brokkr_protocol::hands_data::Store
+pub fn brokkr_protocol::hands_data::Store::new(std::path::PathBuf, std::path::PathBuf) -> brokkr_protocol::hands_data::Store
+pub fn brokkr_protocol::hands_data::Store::place(&self) -> &std::path::Path
+pub fn brokkr_protocol::hands_data::Store::spelling(&self) -> &std::path::Path
+pub const brokkr_protocol::hands_data::BOUNDARY_IS_THE_REALMS: &str
+pub const brokkr_protocol::hands_data::REACH_BASE64URL_OPTION: &str
+pub const brokkr_protocol::hands_data::REACH_OPTION: &str
+pub const brokkr_protocol::hands_data::SERVER_NAME: &str
+pub const brokkr_protocol::hands_data::SPEC_BASE64URL_OPTION: &str
+pub const brokkr_protocol::hands_data::SPEC_OPTION: &str
+pub const brokkr_protocol::hands_data::TOOL_NAME: &str
+pub fn brokkr_protocol::hands_data::serve_args(&std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, &brokkr_protocol::hands::HandsSpec) -> alloc::vec::Vec<alloc::string::String>
+pub fn brokkr_protocol::hands_data::serve_args_encoded(&std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, &brokkr_protocol::hands::HandsSpec) -> alloc::vec::Vec<alloc::string::String>
+pub fn brokkr_protocol::hands_data::valid_name(&str) -> bool
 pub mod brokkr_protocol::native_controls
 pub mod brokkr_protocol::native_controls::dsh
 pub enum brokkr_protocol::native_controls::dsh::Overlay

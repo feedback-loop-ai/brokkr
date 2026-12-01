@@ -55,7 +55,7 @@ pub fn harness_auth(value: &Value) -> Result<Vec<String>, HarnessAuthError> {
     }
     let mut names: Vec<String> = Vec::with_capacity(declared.names.len());
     for name in declared.names {
-        if !crate::secret::valid_name(&name) {
+        if !crate::hands_data::valid_name(&name) {
             return Err(HarnessAuthError::Name(name));
         }
         if names.contains(&name) {

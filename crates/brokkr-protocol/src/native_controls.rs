@@ -1254,7 +1254,7 @@ pub struct SealedServing {
     /// effort where one is pinned; none at an inline site.
     pub pins: Vec<String>,
     /// The typed hands declaration, `None` where the site has none.
-    pub spec: Option<crate::hands::HandsSpec>,
+    pub spec: Option<crate::hands_data::HandsSpec>,
     /// The engine's MCP isolation intent for the launch (U1g2).
     pub isolation: SealedIsolation,
 }
@@ -1431,14 +1431,14 @@ fn decode_serving(inputs: Option<&Value>) -> Result<SealedServing, Fault> {
 /// lenient — `"workspace"` and omitted members default — so a sealed one
 /// must also be exactly the form the engine writes, one spelling per
 /// declaration.
-fn decode_spec(spec: &Value) -> Result<Option<crate::hands::HandsSpec>, Fault> {
+fn decode_spec(spec: &Value) -> Result<Option<crate::hands_data::HandsSpec>, Fault> {
     let typed = only("typed", &["declaration"]);
     let (kind, spec) = tagged(spec, "serving.spec", &["none", "typed"], typed)?;
     if kind != "typed" {
         return Ok(None);
     }
     let (declaration, path) = (&spec["declaration"], "serving.spec.declaration");
-    let parsed = crate::hands::HandsSpec::parse(declaration)
+    let parsed = crate::hands_data::HandsSpec::parse(declaration)
         .map_err(|_| (path.to_string(), "is not a hands declaration"))?;
     if parsed.to_value() != *declaration {
         let cause = "is not a hands declaration's canonical form";

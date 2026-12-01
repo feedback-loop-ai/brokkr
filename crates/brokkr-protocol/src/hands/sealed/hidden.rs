@@ -15,7 +15,7 @@
 //! retarget a link between boxes and leave a decoy for a later box to hide;
 //! a store `brokkr system secrets set` renames over adds no link. It refuses a
 //! configured spelling that no longer leads to the sealed place
-//! ([`Store::led`]), where an update would land unhidden. There the store
+//! ([`led`]), where an update would land unhidden. There the store
 //! is one regular file of one link its user owns that grants its group and
 //! others nothing (ruling 8), which no other mount the table shows puts
 //! anywhere in the box's reach. Every place the box mounts is described
@@ -60,13 +60,13 @@ use std::path::{Path, PathBuf};
 
 use super::super::namespace::{namespace_path, Mount, Namespace};
 use super::super::{expand_home, BindMode, HandsSpec, HOST_TOOLCHAIN_BINDS, SANDBOX_BUNDLE};
-use super::{Beneath, Expected, Sealed};
+use super::{common, confirm, sealed_store, Beneath, Expected};
+use crate::hands_data::{Sealed, Store};
 
 /// The store's one place, as sealed and as the box checks it still holds.
 mod place;
 pub use place::store_place;
-use place::unlinked;
-pub(in crate::hands) use place::Store;
+use place::{led, unlinked};
 /// The store's own facts, judged against the host's mount table.
 mod table;
 use table::judged;
@@ -288,7 +288,7 @@ impl Hidden {
         }
     }
 
-    /// Confirm the reach `sealed` as the argv is final ([`Sealed::confirm`]),
+    /// Confirm the reach `sealed` as the argv is final (`sealed::confirm`),
     /// then observe the store and the box's mounts again: either not what
     /// the box was built from refuses.
     pub(in crate::hands) fn confirm(
@@ -297,10 +297,10 @@ impl Hidden {
         spec: &HandsSpec,
         workdir: &Path,
     ) -> std::io::Result<()> {
-        sealed.confirm(spec, workdir)?;
+        confirm(sealed, spec, workdir)?;
         let artifacts = (self.root.as_deref(), self.chain.as_slice());
         let again = observe(spec, sealed, (workdir, self.bundle.as_deref()), artifacts)?;
-        let place = sealed.store().unwrap_or(Path::new(""));
+        let place = sealed_store(sealed).unwrap_or(Path::new(""));
         (again == self.observed)
             .then_some(())
             .ok_or_else(|| Unhidden::Changed(place.to_path_buf()).into())
@@ -310,10 +310,11 @@ impl Hidden {
     /// as a source beneath the sealed one it lies in, the worktree seen at
     /// `workdir` or a bind's, held to what the observations saw (U8k).
     pub(in crate::hands) fn beneath(&self, sealed: &Sealed, workdir: &Path) -> Vec<Beneath> {
-        let worktree = sealed.worktree();
+        let worktree = sealed.worktree().path();
         let pins = (self.observed.mounts.iter()).filter(|pin| pin.held == Held::Pinned);
         let pins = pins.map(|pin| {
-            let within = pin.bind.map_or(worktree, |bind| &sealed.binds[bind].path);
+            let bound = |bind: usize| sealed.binds()[bind].path();
+            let within = pin.bind.map_or(worktree, bound);
             (&pin.host, within, pin.host.strip_prefix(within))
         });
         let root = (self.root.iter()).map(|root| (root, worktree, root.strip_prefix(workdir)));
@@ -341,7 +342,7 @@ fn observe(
     (root, chain): (Option<&Path>, &[PathBuf]),
 ) -> Result<Observed, Unhidden> {
     let mounts = mounted(spec, sealed, seen);
-    let worktree = sealed.worktree();
+    let worktree = sealed.worktree().path();
     let chained = chain.iter().map(|at| Mounted {
         host: worktree.join(at.strip_prefix(seen.0).unwrap_or(at)),
         shown: at.clone(),
@@ -349,7 +350,7 @@ fn observe(
         bind: None,
     });
     let mut pins: Vec<Mounted> = chained.collect();
-    let Some(place) = present(sealed.store.as_ref(), &mounts)? else {
+    let Some(place) = present(sealed.store(), &mounts)? else {
         let mounts = assembled(mounts, pins);
         let held = standing(&mounts, root);
         return Ok(Observed {
@@ -359,7 +360,7 @@ fn observe(
         });
     };
     let facts = judged(place, &mounts)?;
-    pins.extend(pinned(place, &mounts, sealed.common())?);
+    pins.extend(pinned(place, &mounts, common(sealed))?);
     let mounts = assembled(mounts, pins);
     let targets = placed(place, &mounts)?;
     let place = place.to_path_buf();
@@ -384,7 +385,7 @@ fn standing(mounts: &[Mounted], root: Option<&Path>) -> Vec<Option<(u64, u64)>> 
 
 /// The sealed `store`'s place where a box must hide it, refused where it is
 /// not valid UTF-8 (ruling 12), no longer resolves to itself ([`unlinked`])
-/// or is no longer where its spelling leads ([`Store::led`]); none where
+/// or is no longer where its spelling leads ([`led`]); none where
 /// none is sealed, or where it is absent and none of `mounts` holds it. A
 /// store absent where one does refuses: bwrap would create it on the host
 /// to mount over it.
@@ -396,7 +397,7 @@ fn present<'s>(store: Option<&'s Store>, mounts: &[Mounted]) -> Result<Option<&'
     let spelled = store.to_str().map(drop);
     spelled.ok_or_else(|| Unhidden::Unspelled(store.to_path_buf()))?;
     unlinked(store)?;
-    sealed.led()?;
+    led(sealed)?;
     if std::fs::symlink_metadata(store).is_ok() {
         return Ok(Some(store));
     }
@@ -419,8 +420,8 @@ fn mounted(
     sealed: &Sealed,
     (workdir, bundle): (&Path, Option<&Path>),
 ) -> Vec<Mounted> {
-    let worktree = sealed.worktree();
-    let common = (sealed.common()).filter(|common| !common.starts_with(worktree));
+    let worktree = sealed.worktree().path();
+    let common = common(sealed).filter(|common| !common.starts_with(worktree));
     let held = |held: Held| {
         move |host: PathBuf, shown: &Path| Mounted {
             host,
@@ -437,9 +438,9 @@ fn mounted(
     mounted.push(writable(worktree.to_path_buf(), workdir));
     mounted.extend(bundle.map(|bundle| fixed(canonical(bundle), Path::new(SANDBOX_BUNDLE))));
     mounted.extend(common.map(|common| writable(common.to_path_buf(), common)));
-    let binds = spec.binds.iter().zip(&sealed.binds).enumerate();
+    let binds = spec.binds.iter().zip(sealed.binds()).enumerate();
     mounted.extend(binds.map(|(index, (bind, source))| Mounted {
-        host: source.path.clone(),
+        host: source.path().to_path_buf(),
         shown: expand_home(&bind.path, sealed.home()),
         held: match bind.mode {
             BindMode::Rw => Held::Writable,

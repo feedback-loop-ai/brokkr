@@ -113,6 +113,10 @@ fn every_call_refusal_reads_as_it_always_has() {
 #[test]
 fn the_advertised_timeout_bound_is_the_checked_one() {
     let definition = crate::hands::tool_definition();
+    assert_eq!(
+        definition["inputSchema"]["required"],
+        serde_json::json!(["command"])
+    );
     let timeout = &definition["inputSchema"]["properties"]["timeoutMs"];
     assert_eq!(timeout["minimum"], 100);
     assert_eq!(timeout["maximum"], 3_600_000);

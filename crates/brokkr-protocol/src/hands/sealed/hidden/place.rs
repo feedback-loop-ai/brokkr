@@ -1,53 +1,29 @@
 //! Where the secrets store a reach seals lies (decision 0065 slice two,
 //! U8h): its one canonical place, resolved once by the engine outside any
 //! box and kept for the run (operator rulings 15, 17 and 18), sealed beside
-//! the spelling the engine configured it at, and the box's check that the
-//! sealed path still resolves to itself. Moved out of `hidden.rs`, which
-//! the store's judgments outgrew.
+//! the spelling the engine configured it at ([`Store`]), and the box's
+//! checks that the spelling still leads there and that the sealed path still
+//! resolves to itself. Moved out of `hidden.rs`, which the store's judgments
+//! outgrew.
 
 // `readlink` of an entry that is no link is EINVAL.
 use std::io::ErrorKind::{InvalidInput as NotLink, NotFound};
 use std::path::{Component, Path, PathBuf};
 
-use serde::{Deserialize, Serialize};
-
 use super::Unhidden;
+use crate::hands_data::Store;
 
-/// The secrets store a reach seals: its canonical place, and the absolute
-/// spelling the engine configured it at, which must still lead there
-/// (operator ruling 17 of 2026-10-25).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-pub(in crate::hands) struct Store {
-    place: PathBuf,
-    spelling: PathBuf,
-}
-
-impl Store {
-    /// The store the engine keeps at `place`, configured at `spelling`, as
-    /// it hands them: the place it resolved once for the run, never
-    /// resolved again here (ruling 18).
-    pub(in crate::hands) fn sealed((place, spelling): (&Path, &Path)) -> Store {
-        let (place, spelling) = (place.to_path_buf(), spelling.to_path_buf());
-        Store { place, spelling }
-    }
-
-    /// The store's canonical place.
-    pub(in crate::hands) fn place(&self) -> &Path {
-        &self.place
-    }
-
-    /// Refuse the store where its configured spelling, resolved again now,
-    /// no longer leads to its sealed place: a route on the spelling changed
-    /// since it was sealed, so the store the engine and `brokkr system secrets`
-    /// use now lies where no box would hide it (ruling 17); or where the
-    /// spelling no longer resolves at all, by the error it is (ruling 18).
-    pub(in crate::hands) fn led(&self) -> Result<(), Unhidden> {
-        match store_place(&self.spelling) {
-            Ok(now) if now == self.place => Ok(()),
-            Ok(_) => Err(Unhidden::Strayed(self.spelling.clone(), self.place.clone())),
-            Err(error) => Err(Unhidden::Unobserved(self.spelling.clone(), error.kind())),
-        }
+/// Refuse `store` where its configured spelling, resolved again now, no
+/// longer leads to its sealed place: a route on the spelling changed since
+/// it was sealed, so the store the engine and `brokkr system secrets` use
+/// now lies where no box would hide it (ruling 17); or where the spelling no
+/// longer resolves at all, by the error it is (ruling 18).
+pub(super) fn led(store: &Store) -> Result<(), Unhidden> {
+    let (place, spelling) = (store.place(), store.spelling().to_path_buf());
+    match store_place(&spelling) {
+        Ok(now) if now == place => Ok(()),
+        Ok(_) => Err(Unhidden::Strayed(spelling, place.to_path_buf())),
+        Err(error) => Err(Unhidden::Unobserved(spelling, error.kind())),
     }
 }
 

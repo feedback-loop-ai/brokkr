@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 
 use super::grammar::{self, Command, Effect, ListKind};
 use super::State;
-use crate::hands::SERVER_NAME;
+use crate::hands_data::SERVER_NAME;
 use crate::object::{self, Member};
 
 pub mod agy;
@@ -67,8 +67,8 @@ pub struct Transport<'a> {
     pub brokkr: &'a std::path::Path,
     pub workdir: &'a std::path::Path,
     pub artifacts: &'a std::path::Path,
-    pub sealed: &'a crate::hands::Sealed,
-    pub spec: &'a crate::hands::HandsSpec,
+    pub sealed: &'a crate::hands_data::Sealed,
+    pub spec: &'a crate::hands_data::HandsSpec,
 }
 
 impl Transport<'_> {
@@ -199,9 +199,12 @@ impl Owed<'_> {
     /// executable or the bootstrap.
     fn args(&self) -> Vec<String> {
         match self {
-            Owed::Hands(hands) => {
-                crate::hands::serve_args(hands.workdir, hands.artifacts, hands.sealed, hands.spec)
-            }
+            Owed::Hands(hands) => crate::hands_data::serve_args(
+                hands.workdir,
+                hands.artifacts,
+                hands.sealed,
+                hands.spec,
+            ),
             Owed::Broker(broker) => [
                 "broker",
                 "serve",
@@ -228,8 +231,10 @@ impl Owed<'_> {
             ) => {
                 Some(*workdir) == hands.workdir.to_str()
                     && Some(*artifacts) == hands.artifacts.to_str()
-                    && object::json(reach, |reader| crate::hands::Sealed::read_driver(reader))
-                        .is_ok_and(|reach| reach == *hands.sealed)
+                    && object::json(reach, |reader| {
+                        crate::hands_data::Sealed::read_driver(reader)
+                    })
+                    .is_ok_and(|reach| reach == *hands.sealed)
                     && serde_json::from_str(spec)
                         .is_ok_and(|spec: Value| spec == hands.spec.to_value())
             }
@@ -696,7 +701,7 @@ pub(crate) fn untransported(
     let named = |name: &str| hands.nodes.iter().any(|node| node.name() == name);
     let profiled = || matches!(grammar::profile(hands, bound), Ok(Some(_)));
     let bound = |part: &str| {
-        let key = format!("mcp_servers.{}.{part}", crate::hands::SERVER_NAME);
+        let key = format!("mcp_servers.{}.{part}", crate::hands_data::SERVER_NAME);
         hands
             .nodes
             .iter()

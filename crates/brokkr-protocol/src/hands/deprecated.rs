@@ -5,10 +5,10 @@
 //! The hands once held the MCP document builder, so `hands::mcp_config`
 //! was a hands function; it is `native_controls::mcp_config` now, and this
 //! forwards to it. The forward is the one edge from the hands side into
-//! `native_controls`, which reads the hands in turn: `module_layers_tests`
-//! allows it by this file alone, holding the file to the one function.
-//! Release 0.17.0 removes the function and this file with it, before the
-//! hands become a crate of their own and the edge would be a cycle.
+//! `native_controls`, one way: `brokkr-protocol` reads nothing of the
+//! hands (decision 0129 ruling 9), so as `brokkr-hands`' it is an edge to
+//! the crate below. `module_layers_tests` allows it by this file and this
+//! line alone. Release 0.17.0 removes the function and this file with it.
 
 use std::path::Path;
 
@@ -30,3 +30,6 @@ pub fn mcp_config(
 ) -> Value {
     crate::native_controls::mcp_config(brokkr, workdir, artifacts, sealed, spec)
 }
+
+#[cfg(test)]
+mod tests;

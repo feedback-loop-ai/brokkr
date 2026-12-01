@@ -54,7 +54,7 @@ impl Workspace<'_> {
             ..
         } = *self;
         let (workdir, mut namespace, mut protected) = self.opened()?;
-        let worktree = sealed.worktree();
+        let worktree = sealed.worktree().path();
         namespace.mount(Mount::Bind, worktree, &namespace_path(&workdir));
         if let Some(bundle_root) = bundle_root {
             let target = namespace_path(Path::new(SANDBOX_BUNDLE));
@@ -111,7 +111,7 @@ impl Workspace<'_> {
         // mount and never authored; no writable mount may alias it.
         let mut protected = evidence::Protected::observe(self.artifacts, &workdir)?;
         // U8a2c: the reach sealed for the box, observed again before any mount.
-        sealed.confirm(spec, &workdir)?;
+        sealed::confirm(sealed, spec, &workdir)?;
         for private in [&private_home, &private_tmp] {
             protected.exclude(private)?;
         }
@@ -141,8 +141,8 @@ impl Workspace<'_> {
         let Workspace { spec, sealed, .. } = *self;
         protected.confirm()?;
         store.confirm(sealed, spec, workdir)?;
-        let mut opened = sealed.opened()?;
-        let inner = sealed.retained().into_iter();
+        let mut opened = sealed::open_sources(sealed)?;
+        let inner = sealed::retained(sealed).into_iter();
         let inner = inner.chain(store.beneath(sealed, workdir)).collect();
         opened.extend(sealed::beneath(&opened, inner)?);
         let held = namespace.held(opened)?;
@@ -185,7 +185,7 @@ impl Workspace<'_> {
 /// one inside the worktree is where the box sees the worktree. U8k: the
 /// `config` is mounted from a handle opened beneath the common directory's
 /// own, and one inside the worktree is held to the very directory sealed
-/// ([`Sealed::retained`]), so the protection lands on the directory the
+/// (`sealed::retained`), so the protection lands on the directory the
 /// box retains, or the box refuses; the `hooks` tmpfs is made inside the
 /// box, on that directory as the box mounts it.
 fn git(
@@ -194,10 +194,10 @@ fn git(
     sealed: &Sealed,
     workdir: &Path,
 ) -> std::io::Result<()> {
-    let Some(common) = sealed.common() else {
+    let Some(common) = sealed.git().map(|git| git.common().path()) else {
         return Ok(());
     };
-    let worktree = sealed.worktree();
+    let worktree = sealed.worktree().path();
     let inside = common
         .strip_prefix(worktree)
         .ok()

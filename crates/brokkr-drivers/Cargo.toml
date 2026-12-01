@@ -18,7 +18,7 @@ workspace = true
 # which a driver reads as the protocol does.
 brokkr-core = { workspace = true }
 # The wire, the process transport, the capability grammar, the pure adapter
-# data and, until `brokkr-hands` is cut (decision 0129 slice three), the
+# data and, until `brokkr-hands` is cut (decision 0129 slice 3B), the
 # hands. The edge runs one way.
 brokkr-protocol = { workspace = true }
 serde = { workspace = true }

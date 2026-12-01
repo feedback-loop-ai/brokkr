@@ -7,9 +7,10 @@
 //! the adapter data (ruling 8). Each primitive now lives below its readers,
 //! and the drivers are a crate of their own, `brokkr-drivers`, which the
 //! crate graph holds (`brokkr-cli`'s layering test). This test keeps a
-//! driver module from coming back here, and holds the edge the crate graph
-//! cannot yet: the hands do not read `native_controls`, which stays in
-//! `brokkr-protocol` and reads them.
+//! driver module from coming back here, and holds the two edges the crate
+//! graph cannot yet (ruling 9): no module that stays in `brokkr-protocol`
+//! reads one that becomes `brokkr-hands`, and no hands module reads
+//! `native_controls`, nor does a primitive below it.
 //!
 //! The scan is closed: every top-level module is listed in exactly one of
 //! the two sets, the crate root is `lib.rs` alone, every other module is
@@ -18,7 +19,9 @@
 //! path it spells (`use crate::adapters::x`, `use crate::oneshot as o`,
 //! `use crate::{adapters}`, `use crate::{secret, fake::run}`,
 //! `pub use served_home::x`), or a path naming one on a line that is not a
-//! comment (`crate::adapters::x()`).
+//! comment (`crate::adapters::x()`). One name is also a protocol module's
+//! own submodule, `process::tree`: it is the hands' only where its path
+//! starts at the crate root ([`SHADOWED`]).
 //!
 //! One edge is allowed, by name: the deprecated `hands::mcp_config`
 //! forward, until the release that removes it ([`ALLOWED_EDGE`]).
@@ -27,23 +30,26 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 /// The modules that stay in `brokkr-protocol`, by their path under `src/`:
-/// the crate root, the wire and the transport, the capability grammar and
-/// the pure data it and the engine read, and what the drivers' suites read
-/// of them under the `test-support` feature.
-const PROTOCOL: [&str; 9] = [
+/// the crate root, the wire and the transport, the capability grammar, the
+/// pure data it and the engine read, the primitives below them, and what the
+/// drivers' suites read under the `test-support` feature.
+const PROTOCOL: [&str; 12] = [
     "lib",
     "wire",
     "process",
     "native_controls",
     "adapter_data",
+    "hands_data",
     "declared_transcript",
     "bounded",
+    "object",
+    "base64",
     "zstd",
     "test_support",
 ];
 
 /// The modules that become `brokkr-hands`.
-const HANDS: [&str; 6] = ["hands", "secret", "broker", "tree", "base64", "object"];
+const HANDS: [&str; 4] = ["hands", "secret", "broker", "tree"];
 
 /// The modules `brokkr-drivers` holds, none of which comes back here.
 const DRIVERS: [&str; 8] = [
@@ -57,12 +63,20 @@ const DRIVERS: [&str; 8] = [
     "served_home",
 ];
 
-/// The protocol module no hands module reads, nor the refusal-line sink
-/// below it: the capability grammar reads them both.
+/// The protocol module no hands module reads, nor a primitive below it
+/// ([`BELOW`]): the capability grammar.
 const GRAMMAR: &str = "native_controls";
 
-/// The modules the scan finds a use of.
-const NAMED: [&str; 9] = [
+/// The primitives the capability grammar reads, none of which reads it back.
+const BELOW: [&str; 4] = ["bounded", "object", "base64", "hands_data"];
+
+/// The one hands module whose name a protocol module also gives a submodule
+/// of its own (`process::tree`).
+const SHADOWED: &str = "tree";
+
+/// The modules the scan finds a use of: the drivers, the grammar and the
+/// hands.
+const NAMED: [&str; 13] = [
     "adapters",
     "dsh_sandbox",
     "transcript",
@@ -72,6 +86,10 @@ const NAMED: [&str; 9] = [
     "overrides",
     "served_home",
     GRAMMAR,
+    "hands",
+    "secret",
+    "broker",
+    SHADOWED,
 ];
 
 /// The one use of [`GRAMMAR`] a hands module is allowed: the deprecated
@@ -89,16 +107,60 @@ fn named(name: &str) -> Option<&'static str> {
 }
 
 /// Whether the module `reader` may not use the named module `read`: no
-/// module below the drivers reads a driver, and neither the hands nor the
-/// refusal-line sink reads the grammar that reads them.
+/// module below the drivers reads a driver, no module that stays reads the
+/// hands, and neither the hands nor a primitive below the grammar reads it.
 fn refused(reader: &str, read: &str) -> bool {
-    DRIVERS.contains(&read) || (read == GRAMMAR && (HANDS.contains(&reader) || reader == "bounded"))
+    DRIVERS.contains(&read)
+        || (HANDS.contains(&read) && PROTOCOL.contains(&reader))
+        || (read == GRAMMAR && (HANDS.contains(&reader) || BELOW.contains(&reader)))
+}
+
+/// What a path spells before its first named segment: `crate`, and how many
+/// `super`s.
+#[derive(Clone, Copy, Default)]
+struct Prefix {
+    krate: bool,
+    supers: usize,
+}
+
+impl Prefix {
+    /// This prefix with `word` after it, where `word` is a prefix segment.
+    fn with(self, word: &str) -> Option<Prefix> {
+        match word {
+            "crate" => Some(Prefix {
+                krate: true,
+                ..self
+            }),
+            "super" => Some(Prefix {
+                supers: self.supers + 1,
+                ..self
+            }),
+            "self" => Some(self),
+            _ => None,
+        }
+    }
+
+    /// Whether the path starts at the crate root, spelled in a module
+    /// `depth` below it: by `crate`, or by as many `super`s as climb there,
+    /// which is none in the crate root itself.
+    fn reaches_root(self, depth: usize) -> bool {
+        self.krate || self.supers >= depth
+    }
+}
+
+/// Whether `name`, spelled after `prefix` in a module `depth` below the
+/// crate root, can name the named module of that name: every one can but
+/// [`SHADOWED`], which only a path from the root does. No prefix is another
+/// segment's path.
+fn names_module(name: &str, prefix: Option<Prefix>, depth: usize) -> bool {
+    name != SHADOWED || prefix.is_some_and(|prefix| prefix.reaches_root(depth))
 }
 
 /// The first named segment of every path a `use` tree spells, after its
-/// `crate`, `super` and `self` prefixes: `crate::{adapters, secret::x}`
-/// spells two, `adapters` and `secret`. An alias is no segment.
-fn use_heads(tree: &str) -> Vec<String> {
+/// `crate`, `super` and `self` prefixes, with those prefixes:
+/// `crate::{adapters, secret::x}` spells two, `adapters` and `secret`. An
+/// alias is no segment.
+fn use_heads(tree: &str) -> Vec<(String, Prefix)> {
     let mut tokens = Vec::new();
     let mut word = String::new();
     for next in tree.chars().chain(std::iter::once(' ')) {
@@ -114,15 +176,21 @@ fn use_heads(tree: &str) -> Vec<String> {
         }
     }
     let mut heads = Vec::new();
-    walk_list(&tokens, &mut 0, false, &mut heads);
+    walk_list(&tokens, &mut 0, Some(Prefix::default()), &mut heads);
     heads
 }
 
-/// Paths separated by commas, up to the `}` or `;` that closes them;
-/// `named` where a head was already named before the list opened.
-fn walk_list(tokens: &[String], at: &mut usize, named: bool, heads: &mut Vec<String>) {
+/// Paths separated by commas, up to the `}` or `;` that closes them, each
+/// opening after `before`: the prefix so far, or none where a head was
+/// already named before the list opened.
+fn walk_list(
+    tokens: &[String],
+    at: &mut usize,
+    before: Option<Prefix>,
+    heads: &mut Vec<(String, Prefix)>,
+) {
     loop {
-        walk_path(tokens, at, named, heads);
+        walk_path(tokens, at, before, heads);
         if tokens.get(*at).is_some_and(|token| token == ",") {
             *at += 1;
         } else {
@@ -132,20 +200,26 @@ fn walk_list(tokens: &[String], at: &mut usize, named: bool, heads: &mut Vec<Str
 }
 
 /// One path, up to the `,`, `}` or `;` that ends it, its head recorded.
-fn walk_path(tokens: &[String], at: &mut usize, mut named: bool, heads: &mut Vec<String>) {
+fn walk_path(
+    tokens: &[String],
+    at: &mut usize,
+    mut before: Option<Prefix>,
+    heads: &mut Vec<(String, Prefix)>,
+) {
     while let Some(token) = tokens.get(*at) {
         match token.as_str() {
             "," | "}" | ";" => return,
             "{" => {
                 *at += 1;
-                walk_list(tokens, at, named, heads);
+                walk_list(tokens, at, before, heads);
                 *at += usize::from(tokens.get(*at).is_some_and(|token| token == "}"));
             }
-            "crate" | "super" | "self" if !named => *at += 1,
-            head => {
-                if !named {
-                    heads.push(head.to_string());
-                    named = true;
+            word => {
+                if let Some(prefix) = before {
+                    before = prefix.with(word);
+                    if before.is_none() {
+                        heads.push((word.to_string(), prefix));
+                    }
                 }
                 *at += 1;
             }
@@ -167,12 +241,29 @@ fn use_body(line: &str) -> Option<&str> {
     rest.trim_start().strip_prefix("use ")
 }
 
-/// Whether `line` names an upper module as a path segment, `<module>::`,
-/// with no identifier character before it.
-fn names_path(line: &str, module: &str) -> bool {
+/// Whether `line`, in a module `depth` below the crate root, names the
+/// module as a path segment, `<module>::`, with no identifier character
+/// before it.
+fn names_path(line: &str, module: &str, depth: usize) -> bool {
     let path = format!("{module}::");
-    line.match_indices(&path)
-        .any(|(at, _)| !line[..at].chars().next_back().is_some_and(ident))
+    line.match_indices(&path).any(|(at, _)| {
+        let before = &line[..at];
+        !before.chars().next_back().is_some_and(ident)
+            && names_module(module, spelled_prefix(before), depth)
+    })
+}
+
+/// The prefix a path spells right before a segment, `before` ending where
+/// the segment starts; none where another segment stands between it and the
+/// path's start.
+fn spelled_prefix(mut before: &str) -> Option<Prefix> {
+    let mut prefix = Prefix::default();
+    while let Some(rest) = before.strip_suffix("::") {
+        let start = rest.trim_end_matches(ident).len();
+        prefix = prefix.with(&rest[start..])?;
+        before = &rest[..start];
+    }
+    Some(prefix)
 }
 
 /// Whether `c` can be part of an identifier.
@@ -280,10 +371,10 @@ fn copy_until(
     i
 }
 
-/// Every [`NAMED`] module `text` names on a non-comment line, as `(line
-/// number, module)`: a `use` statement by its first line, every other line
-/// by the path it spells.
-fn named_uses(text: &str) -> Vec<(usize, &'static str)> {
+/// Every [`NAMED`] module `text`, in a module `depth` below the crate root,
+/// names on a non-comment line, as `(line number, module)`: a `use`
+/// statement by its first line, every other line by the path it spells.
+fn named_uses(text: &str, depth: usize) -> Vec<(usize, &'static str)> {
     let text = strip_comments(text);
     let mut found = BTreeSet::new();
     let mut statement: Option<(usize, String)> = None;
@@ -295,7 +386,7 @@ fn named_uses(text: &str) -> Vec<(usize, &'static str)> {
                 found.extend(
                     NAMED
                         .into_iter()
-                        .filter(|m| names_path(line, m))
+                        .filter(|m| names_path(line, m, depth))
                         .map(|m| (index + 1, m)),
                 );
                 continue;
@@ -306,13 +397,11 @@ fn named_uses(text: &str) -> Vec<(usize, &'static str)> {
         }
         if line.contains(';') {
             let (first, body) = statement.take().unwrap_or_default();
-            let heads = use_heads(&body);
-            found.extend(
-                heads
-                    .iter()
-                    .filter_map(|head| named(head))
-                    .map(|m| (first, m)),
-            );
+            let heads = use_heads(&body).into_iter();
+            found.extend(heads.filter_map(|(head, prefix)| {
+                let module = named(&head)?;
+                names_module(module, Some(prefix), depth).then_some((first, module))
+            }));
         }
     }
     found.into_iter().collect()
@@ -341,6 +430,17 @@ fn sources(src: &Path, module: &str) -> Vec<PathBuf> {
     files
 }
 
+/// How many modules below the crate root the module written in `file`,
+/// under `src`, is: none for the root itself.
+fn depth(src: &Path, file: &Path) -> usize {
+    let under = file.strip_prefix(src).unwrap();
+    if under == Path::new("lib.rs") {
+        0
+    } else {
+        under.components().count()
+    }
+}
+
 /// Whether the use at `line` of `text` in `file` is the one edge allowed.
 fn allowed(file: &Path, text: &str, line: usize, module: &str) -> bool {
     let (path, allowed, spelled) = ALLOWED_EDGE;
@@ -349,7 +449,7 @@ fn allowed(file: &Path, text: &str, line: usize, module: &str) -> bool {
 }
 
 #[test]
-fn no_module_below_the_drivers_imports_a_driver_nor_the_hands_the_grammar() {
+fn no_module_imports_a_driver_the_protocol_no_hands_and_the_hands_no_grammar() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
     let mut read = 0;
     let mut refusals = Vec::new();
@@ -358,7 +458,7 @@ fn no_module_below_the_drivers_imports_a_driver_nor_the_hands_the_grammar() {
         for file in sources(&src, module) {
             read += 1;
             let text = std::fs::read_to_string(&file).unwrap();
-            for (line, used) in named_uses(&text) {
+            for (line, used) in named_uses(&text, depth(&src, &file)) {
                 if !refused(module, used) {
                     continue;
                 }
@@ -400,22 +500,96 @@ fn every_top_level_module_is_listed_in_exactly_one_set() {
     assert_eq!(written, once);
 }
 
-/// The rule itself: a driver is read from no module below it, and the
-/// grammar from no hands module and not the refusal-line sink.
+/// The rule itself: a driver is read from no module below it, a hands module
+/// from no module that stays, and the grammar from no hands module and no
+/// primitive below it.
 #[test]
-fn a_driver_is_refused_below_and_the_grammar_to_the_hands_alone() {
+fn a_driver_is_refused_below_the_hands_to_the_protocol_and_the_grammar_beneath_it() {
+    // Ruling 9 names these readers; the grammar itself may not be read by
+    // the last four and the hands.
+    let named = [
+        "lib",
+        "process",
+        "native_controls",
+        "adapter_data",
+        "hands_data",
+        "object",
+        "base64",
+        "bounded",
+    ];
+    for reader in named {
+        for hands in ["hands", "secret", "broker", "tree"] {
+            assert!(refused(reader, hands), "{reader} reads {hands}");
+        }
+    }
     for reader in PROTOCOL.into_iter().chain(HANDS) {
         for driver in DRIVERS {
             assert!(refused(reader, driver), "{reader} reads {driver}");
         }
-        let hands_side = HANDS.contains(&reader) || reader == "bounded";
-        assert_eq!(refused(reader, GRAMMAR), hands_side, "{reader}");
+        let stays = PROTOCOL.contains(&reader);
+        for hands in HANDS {
+            assert_eq!(refused(reader, hands), stays, "{reader} reads {hands}");
+        }
+        let beneath = !stays || named[4..].contains(&reader);
+        assert_eq!(refused(reader, GRAMMAR), beneath, "{reader}");
     }
-    // The nine names the scan finds are the drivers and the grammar.
-    assert_eq!(
-        NAMED,
-        std::array::from_fn(|at| *DRIVERS.get(at).unwrap_or(&GRAMMAR))
-    );
+    // The names the scan finds are the drivers, the grammar and the hands.
+    let all = DRIVERS.into_iter().chain([GRAMMAR]).chain(HANDS);
+    assert_eq!(NAMED.to_vec(), all.collect::<Vec<_>>());
+}
+
+/// A hands module is found however it is spelled, and `tree` from the crate
+/// root alone: `process`'s own submodule of that name is not the hands'.
+#[test]
+fn a_hands_module_is_found_however_spelled_and_tree_from_the_root_alone() {
+    let text = "use crate::{hands::Sealed, secret as s, broker, tree::Tree};\n\
+                crate::hands::serve_args();\n\
+                let n = secret::valid_name(x);\n\
+                super::broker::Refusal::Identity;\n\
+                crate::tree::Tree::new();\n\
+                super::super::tree::new();\n\
+                use super::{super::tree, Bounds};\n\
+                use super::{tree, Unsettled};\n\
+                super::tree::end();\n\
+                tree::end();\n\
+                crate::process::tree::end(); ::tree::end(); other::tree::end();\n\
+                use crate::process::{tree, Host};\n\
+                use super::tree::{self, GroupRefusal};\n";
+    let from_two = [
+        (1, "broker"),
+        (1, "hands"),
+        (1, "secret"),
+        (1, "tree"),
+        (2, "hands"),
+        (3, "secret"),
+        (4, "broker"),
+        (5, "tree"),
+        (6, "tree"),
+        (7, "tree"),
+    ];
+    assert_eq!(named_uses(text, 2), from_two);
+    // One below the root, `super` is the root; in the root, a bare path is.
+    let tree_at = |depth: usize| -> Vec<usize> {
+        let found = named_uses(text, depth).into_iter();
+        let found = found.filter(|(_, module)| *module == "tree");
+        found.map(|(line, _)| line).collect()
+    };
+    assert_eq!(tree_at(1), [1, 5, 6, 7, 8, 9, 13]);
+    assert_eq!(tree_at(0), [1, 5, 6, 7, 8, 9, 10, 13]);
+    assert_eq!(tree_at(3), [1, 5]);
+}
+
+#[test]
+fn a_module_is_as_deep_as_its_file_lies_under_the_root() {
+    let src = Path::new("/src");
+    for (file, below) in [
+        ("lib.rs", 0),
+        ("process.rs", 1),
+        ("process/launched.rs", 2),
+        ("native_controls/mcp/tests.rs", 3),
+    ] {
+        assert_eq!(depth(src, &src.join(file)), below, "{file}");
+    }
 }
 
 #[test]
@@ -427,7 +601,7 @@ fn a_path_segment_is_found_and_a_comment_or_a_longer_name_is_not() {
                 use super::super::fake::run;\n\
                 let ok = crate::bounded::bounded_line;\n";
     assert_eq!(
-        named_uses(text),
+        named_uses(text, 1),
         [(1, "adapters"), (3, "native_controls"), (5, "fake")]
     );
 }
@@ -453,7 +627,7 @@ fn aliased_grouped_and_wrapped_imports_of_an_upper_module_are_found() {
                 pub use served_home::{dsh_served, holds_dotenv};\n\
                 use crate::{probe::Plan, overrides::read};\n";
     let modules = |line: usize| -> Vec<&str> {
-        let found = named_uses(text);
+        let found = named_uses(text, 1);
         found
             .iter()
             .filter(|(at, _)| *at == line)
@@ -462,15 +636,17 @@ fn aliased_grouped_and_wrapped_imports_of_an_upper_module_are_found() {
     };
     assert_eq!(modules(1), ["native_controls"]);
     assert_eq!(modules(2), ["adapters"]);
-    assert_eq!(modules(3), ["dsh_sandbox"]);
-    assert_eq!(modules(4), ["oneshot"]);
-    assert_eq!(modules(5), ["transcript"]);
+    assert_eq!(modules(3), ["dsh_sandbox", "secret"]);
+    assert_eq!(modules(4), ["broker", "oneshot"]);
+    assert_eq!(modules(5), ["broker", "transcript"]);
     // A leaf that is named like an upper module, an alias, a lookalike
     // and a glob are not a first segment.
-    for line in [6, 7, 8, 9, 10, 11, 12, 13, 14] {
+    for line in [6, 7, 8, 9, 10, 13, 14] {
         assert_eq!(modules(line), Vec::<&str>::new(), "line {line}");
     }
-    assert_eq!(modules(16), ["adapters"]);
+    assert_eq!(modules(11), ["hands"]);
+    assert_eq!(modules(12), ["secret"]);
+    assert_eq!(modules(16), ["adapters", "tree"]);
     assert_eq!(modules(17), ["served_home"]);
     assert_eq!(modules(18), ["overrides", "probe"]);
 }
@@ -493,11 +669,16 @@ fn a_comment_inside_a_grouped_use_is_no_path_word_and_hides_no_path() {
                 let c = ['/', '\\'', '\"', '\\n']; crate::transcript::run();\n\
                 let l: &'static str = \"\"; crate::native_controls::run();\n";
     assert_eq!(
-        named_uses(text),
+        named_uses(text, 1),
         [
             (1, "adapters"),
+            (1, "secret"),
             (3, "fake"),
+            (3, "secret"),
             (4, "oneshot"),
+            (4, "secret"),
+            (8, "secret"),
+            (8, "tree"),
             (11, "dsh_sandbox"),
             (12, "fake"),
             (13, "oneshot"),
@@ -538,19 +719,22 @@ fn comments_are_taken_out_and_strings_and_lines_are_kept() {
 #[test]
 fn a_backslash_ending_a_raw_string_of_any_prefix_hides_no_path() {
     let written = r#"let a = br"\"; let b = "x // "; crate::adapters::x();"#;
-    assert_eq!(named_uses(written), [(1, "adapters")]);
+    assert_eq!(named_uses(written, 1), [(1, "adapters")]);
     for prefix in ["r", "br", "cr"] {
         for hashes in ["", "#", "##"] {
             let raw = format!("{prefix}{hashes}\"\\\"{hashes}");
             let text = format!("let a = {raw}; let b = \"x // \"; crate::adapters::x();");
-            assert_eq!(named_uses(&text), [(1, "adapters")], "{text}");
+            assert_eq!(named_uses(&text, 1), [(1, "adapters")], "{text}");
         }
     }
 }
 
 #[test]
 fn use_trees_name_the_first_segment_of_every_path_they_spell() {
-    let heads = |tree: &str| use_heads(tree);
+    let heads = |tree: &str| -> Vec<String> {
+        let heads = use_heads(tree).into_iter();
+        heads.map(|(head, _)| head).collect()
+    };
     assert_eq!(
         heads("crate::{a, b::c, d as e, f::{g, h}};"),
         ["a", "b", "d", "f"]

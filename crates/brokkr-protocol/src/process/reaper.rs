@@ -92,6 +92,20 @@ fn handled() -> MutexGuard<'static, Handled> {
     HANDLED.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Serve the registry with no reaper started, so no sweep runs but one a
+/// test makes. It and [`held_pids`] are what a suite outside this module
+/// needs of the registry: the hands' launched box is held in it.
+#[cfg(test)]
+pub(crate) fn serve_unswept() {
+    handled().serving = true;
+}
+
+/// The pid of each child the registry holds, in order.
+#[cfg(test)]
+pub(crate) fn held_pids() -> Vec<i32> {
+    handled().held.keys().copied().collect()
+}
+
 /// A held child's handle's claim on its hold: released once the handle
 /// reaps its child (`process::spawned`), or else dropped with the handle,
 /// it releases the hold, whatever kind it is, so no hold outlasts the

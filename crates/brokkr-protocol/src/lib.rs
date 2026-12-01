@@ -12,6 +12,7 @@ mod bounded;
 pub mod broker;
 mod declared_transcript;
 pub mod hands;
+pub mod hands_data;
 pub mod native_controls;
 pub mod object;
 pub mod process;
@@ -546,3 +547,9 @@ mod executable;
 #[cfg(test)]
 #[path = "../../../tests/support/reaped.rs"]
 mod reaped;
+
+// The one bounded wait (#1133), shared by the reaper suite, the hands'
+// launched-box case and the drivers' suite.
+#[cfg(test)]
+#[path = "../../../tests/support/until.rs"]
+mod until;

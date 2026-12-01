@@ -18,11 +18,12 @@ use std::os::unix::fs::MetadataExt;
 use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 
-use super::{Drifted, Sealed, Source};
+use super::{sources, Drifted};
+use crate::hands_data::{Sealed, Source};
 
 #[cfg(test)]
 thread_local! {
-    /// A test's step once [`Sealed::opened`] holds every handle: the window
+    /// A test's step once [`open_sources`] holds every handle: the window
     /// between the box's last observation and bubblewrap's mounts, where a
     /// box mounting a source by its path would mount whatever stands there.
     pub(in crate::hands) static OPENED: std::cell::RefCell<Option<Box<dyn FnOnce()>>> =
@@ -51,21 +52,21 @@ pub(in crate::hands) enum Expected {
     File,
 }
 
-impl Sealed {
-    /// A handle on each source sealed, by its canonical path, in sealed
-    /// order: none for a source sealed where nothing stood, which the box
-    /// does not mount. A source that cannot be opened now, or whose handle
-    /// is not the object sealed, refuses with MB3's identity cause.
-    pub(in crate::hands) fn opened(&self) -> Result<Vec<(PathBuf, Option<OwnedFd>)>, Drifted> {
-        let sources = self.sources().into_iter();
-        let held = sources.map(|source| Ok((source.path.clone(), held(source)?)));
-        let held = held.collect::<Result<Vec<_>, Drifted>>()?;
-        #[cfg(test)]
-        if let Some(step) = OPENED.with_borrow_mut(Option::take) {
-            step();
-        }
-        Ok(held)
+/// A handle on each source `sealed` seals, by its canonical path, in sealed
+/// order: none for a source sealed where nothing stood, which the box
+/// does not mount. A source that cannot be opened now, or whose handle
+/// is not the object sealed, refuses with MB3's identity cause.
+pub(in crate::hands) fn open_sources(
+    sealed: &Sealed,
+) -> Result<Vec<(PathBuf, Option<OwnedFd>)>, Drifted> {
+    let sources = sources(sealed).into_iter();
+    let held = sources.map(|source| Ok((source.path().to_path_buf(), held(source)?)));
+    let held = held.collect::<Result<Vec<_>, Drifted>>()?;
+    #[cfg(test)]
+    if let Some(step) = OPENED.with_borrow_mut(Option::take) {
+        step();
     }
+    Ok(held)
 }
 
 /// A handle on each of `beneath`, by its host path, opened from the handle
@@ -129,15 +130,15 @@ fn below(within: &OwnedFd, rest: &Path) -> std::io::Result<OwnedFd> {
 /// A handle on `source`'s object where one was sealed: refused where its
 /// path no longer opens, or opens another object.
 fn held(source: &Source) -> Result<Option<OwnedFd>, Drifted> {
-    let Some(sealed) = source.identity else {
+    let Some(sealed) = source.identity() else {
         return Ok(None);
     };
-    let path = &source.path;
-    let unopened = |error: std::io::Error| Drifted::Unopened(path.clone(), error.kind());
+    let path = source.path();
+    let unopened = |error: std::io::Error| Drifted::Unopened(path.to_path_buf(), error.kind());
     let (fd, now, _) = handle(path).and_then(identified).map_err(unopened)?;
     (now == sealed)
         .then_some(Some(fd))
-        .ok_or_else(|| Drifted::Moved(path.clone()))
+        .ok_or_else(|| Drifted::Moved(path.to_path_buf()))
 }
 
 /// `path` opened.

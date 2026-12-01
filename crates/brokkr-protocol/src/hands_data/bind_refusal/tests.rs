@@ -5,7 +5,7 @@
 use serde_json::{json, Value};
 
 use super::*;
-use crate::hands::{Bind, BindMode, HandsSpec};
+use crate::hands_data::{Bind, BindMode, HandsSpec};
 
 /// A read-only bind of `/opt/tool` with `extra` merged over it.
 fn entry(extra: Value) -> Value {

@@ -5,7 +5,7 @@
 use serde_json::{json, Map, Value};
 
 use super::*;
-use crate::hands::{Bind, BindMode, HandsSpec};
+use crate::hands_data::{Bind, BindMode, HandsSpec};
 
 /// A `workspace` object with `fields` set over its kind; a null field is
 /// dropped, so `{"kind": null}` is an object without a kind.

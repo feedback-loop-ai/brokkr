@@ -6,7 +6,7 @@
 //! that observation is not the object the box mounts.
 
 use super::super::bwrap::{Bwrap, Mount};
-use super::super::sealed::Drifted;
+use super::super::sealed::{open_sources, Drifted};
 use super::*;
 
 /// The flags that mount a source, or read an overlay's, by resolving its
@@ -121,7 +121,7 @@ fn a_source_that_no_longer_opens_as_sealed_refuses_with_its_exact_cause() {
     let spec = spec_of(json!({"kind": "workspace", "binds": [{"path": tools, "mode": "ro"}]}));
     let reach = sealed(&spec, &work, &root.join("home"));
     let opened = || {
-        let held = reach.opened()?.into_iter();
+        let held = open_sources(&reach)?.into_iter();
         Ok(held
             .map(|(path, fd)| (path, fd.is_some()))
             .collect::<Vec<_>>())

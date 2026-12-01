@@ -15,6 +15,7 @@ mod launcher;
 #[cfg(target_os = "linux")]
 mod provision;
 mod quoted;
+mod reaped_launch;
 mod sealed;
 mod server;
 #[cfg(target_os = "linux")]

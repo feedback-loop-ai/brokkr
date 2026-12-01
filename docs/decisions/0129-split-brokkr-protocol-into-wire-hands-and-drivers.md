@@ -3,7 +3,7 @@
 Status: proposed
 Date: 2026-11-30
 
-Built: partial (#348) — slice one (#348a2), slice 2A and slice 2B are built: the typed wire halves, the shared bubblewrap builder, the cut module cycles, under ruling 8 every import of a driver module from the modules below it, and the `brokkr-drivers` crate; slice three, the `brokkr-hands` crate, is not
+Built: partial (#348) — slice one (#348a2), slice 2A, slice 2B and slice 3A are built: the typed wire halves, the shared bubblewrap builder, the cut module cycles, under ruling 8 every import of a driver module from the modules below it, the `brokkr-drivers` crate, and under ruling 9 every import of a hands module from the modules that stay; slice 3B, the `brokkr-hands` crate, is not
 
 ## Context
 
@@ -43,6 +43,15 @@ drivers' serving builder, `Authority::assess` called the drivers' cold
 command builders, and the engine read pure adapter data that was written
 inside the driver modules. Ruling 8 answers each.
 
+A third sizing check (`348c1`), made before the hands' crate was cut, mapped
+every edge between `brokkr-protocol` and the hands' modules, and found a
+cycle. `native_controls` read the boxed tool's names, a site's hands spec,
+the sealed reach and the `hands serve` arguments from `hands`, and the
+object reader from `object`; `adapter_data` read the secret name grammar
+from `secret`; and two of the protocol's suites sealed or launched a box.
+The hands in turn read `process`, `bounded`, `object` and `base64`. Ruling 9
+answers it.
+
 The wire itself was one enum, `Body`, of ten message types in both
 directions. The engine's process layer sent from it and read into it, so
 the type said nothing about which direction a message belonged to, and the
@@ -58,22 +67,24 @@ order is the boundary" as a comment.
 
 1. **Three crates, by what each is.** `brokkr-protocol` keeps the wire
    (`forge-driver/v1`, its typed messages and refusals), the transport
-   (`process`, the attempt, the deadline and the settlement proof), and the
-   capability grammar and the pure adapter data the engine reads (ruling 8).
-   `brokkr-hands` holds the sandbox. `brokkr-drivers` holds the code that
-   serves a harness. Every module of the crate belongs to one of the three:
+   (`process`, the attempt, the deadline and the settlement proof), the
+   capability grammar and the pure adapter data the engine reads (ruling 8),
+   and the pure data of the hands the grammar and the adapter data read, with
+   the primitives below them (ruling 9). `brokkr-hands` holds the sandbox.
+   `brokkr-drivers` holds the code that serves a harness. Every module of the
+   crate belongs to one of the three:
 
    | Crate | Modules |
    |---|---|
-   | `brokkr-protocol` | the crate root (`lib`), `wire`, `process`, `native_controls`, `adapter_data`, `declared_transcript`, `bounded`, `zstd` |
-   | `brokkr-hands` (slice three) | `hands`, `secret`, `broker`, `tree`, `base64`, `object` |
+   | `brokkr-protocol` | the crate root (`lib`), `wire`, `process`, `native_controls`, `adapter_data`, `hands_data`, `declared_transcript`, `bounded`, `object`, `base64`, `zstd` |
+   | `brokkr-hands` (slice 3B) | `hands`, `secret`, `broker`, `tree` |
    | `brokkr-drivers` (slice 2B) | `adapters`, `dsh_sandbox`, `transcript`, `fake`, `oneshot`, `probe`, `overrides`, `served_home` |
 
    The dependency order is one way: `brokkr-drivers` reads
    `brokkr-hands` and `brokkr-protocol`; `brokkr-hands` reads
    `brokkr-protocol`; `brokkr-protocol` reads neither. No crate of the
-   three imports one above it. The last clause does not yet hold between
-   `brokkr-protocol` and the hands' modules (ruling 7, slice three).
+   three imports one above it. Since slice 3A no module of
+   `brokkr-protocol`'s row imports one of the hands' row.
 
 2. **The wire is two typed directions.** `EngineMessage` (`hello`,
    `start`, `resume`, `cancel`, `shutdown`) is what the engine writes to a
@@ -162,12 +173,18 @@ order is the boundary" as a comment.
      `native_controls::tests` and `process::reaper::tests`; the pure data's
      public names get a path in `brokkr-protocol`; and ruling 8's
      dependency gate and layering test are added.
-   - *Slice three* extracts `brokkr-hands`. It is not ready to be cut:
-     `native_controls` reads `hands` and `object`, and `adapter_data` reads
-     `secret`, while the hands read `process` and `bounded`, so the two
-     crates would depend on each other. Ruling 8 put the readers in
-     `brokkr-protocol`; which side of each edge moves is a ruling this
-     decision does not yet have, and slice three waits for it.
+   - *Slice 3A* amends this decision by ruling 9 and creates no crate. It
+     moves the pure data of the hands that stays down into `hands_data`, and
+     cuts every import of a hands module from the modules that stay, their
+     suites included.
+   - *Slice 3B* creates `brokkr-hands` and moves its row of ruling 1's table
+     there. An import is not the only thing a crate boundary refuses, and
+     slice 3A leaves these for it: the items of `brokkr-protocol` the hands
+     read that are not public (the process layer's spawn door, `bounded`'s
+     refusal line, `base64`'s encoders and `object`'s reader) are made public
+     with their consumer, and the hands' suites get what they read of the
+     `cfg(test)` code: the shared fixtures, the reaper's registry readings and
+     the rerun of one test in an engine of its own.
 
    No slice creates a crate before the modules it will hold import nothing
    of the modules above them.
@@ -202,6 +219,28 @@ order is the boundary" as a comment.
    - `probe`, `overrides` and `served_home` are drivers' modules, named in
      ruling 1's table.
 
+9. **The operator's ruling B on #348, for slices 3A and 3B.**
+   - What `brokkr-protocol` reads of the hands moves down as pure data, into
+     `brokkr_protocol::hands_data`: `SERVER_NAME` and `TOOL_NAME`;
+     `HandsSpec`, `Bind` and `BindMode`, with their refusals `SpecRefusal`
+     and `BindRefusal` and the `BOUNDARY_IS_THE_REALMS` text one of them
+     carries; the `Sealed` reach record, with `Source`, `Git`, `Store` and
+     `read_driver`, and a constructor and read accessors for the crate that
+     seals it; `serve_args` and `serve_args_encoded` with their option names;
+     and `secret::valid_name`.
+   - `object`, `base64` and `bounded` stay in `brokkr-protocol`.
+   - `hands` and `secret` re-export every public name they held, so their
+     public paths do not move.
+   - What observes the host or builds a box stays the hands', as functions
+     over the record, since a crate declares no method on another's type:
+     `seal`, `drifted` and `sealed_store`, and the crate-private
+     confirmation of a reach, the handles it is mounted from, what a box
+     holds of its Git directory, the reach with the engine's executable
+     sealed beside it, and the check that the store's spelling still leads
+     to its place.
+   - `hands::mcp_config` stays as a deprecated forward until release 0.17.0,
+     one way, from the hands to `native_controls`.
+
 ## Enforcement
 
 - Ruling 1's table and direction, and the edges slices one and 2A cut: the
@@ -214,8 +253,16 @@ order is the boundary" as a comment.
   `brokkr-protocol` holds every top-level module left there to exactly one of
   its two rows, so no driver module is written back, and reads every source
   file of the modules that stay and of the hands', tests included, refusing
-  the hands and `bounded` a `native_controls` path. The crate graph of the
-  hands is slice three's to add.
+  the hands, `bounded`, `object`, `base64` and `hands_data` a
+  `native_controls` path, the one forward ruling 9 names excepted. The crate
+  graph of the hands is slice 3B's to add.
+- Ruling 9: the same `module_layers_tests` refuses every module of
+  `brokkr-protocol`'s row, tests included, a path into `hands`, `secret`,
+  `broker` or `tree` (`process`'s own `tree` submodule is told from the
+  hands' by whether its path starts at the crate root).
+  `hands_data::sealed::tests` pins the record's accessors and its bytes,
+  `quality/public-api` pins the re-exported names, and the hands'
+  `deprecated::tests` holds the forward's document.
 - Ruling 8: `quality/public-api` pins the public names. The required closure
   is the signature of `Authority::assess`, and the runtime's
   `capabilities::tests::binding` holds that it is asked with the kind's
@@ -266,10 +313,11 @@ order is the boundary" as a comment.
   stays, `#[deprecated(since = "0.16.2")]`, a function that forwards to the
   new one, so a crates.io consumer is not broken outright; release 0.17.0
   removes it. Since ruling 8 the module it forwards to stays in
-  `brokkr-protocol`; it is the one edge from the hands into
-  `native_controls`, which reads the hands in turn, named in
-  `module_layers_tests` by its file and its line, and it must go before
-  slice three makes the hands a crate of their own.
+  `brokkr-protocol`, and since ruling 9 that module reads nothing of the
+  hands, so the forward is a one-way edge that slice 3B carries into
+  `brokkr-hands`, a dependency on the crate below. It is the one edge from
+  the hands into `native_controls`, named in `module_layers_tests` by its
+  file and its line.
 - `Bwrap`, `Mount` and the parameter object stay crate-private in slice
   one. Slice 2B promotes what `brokkr-drivers` reads, with a consumer.
 - The exact-coverage gate's denominator moves with the code: the moved
@@ -303,3 +351,9 @@ order is the boundary" as a comment.
   `harness_auth`, `HarnessAuthError` or `TOOL_IDENTIFIER_LIMIT`, an
   exception to ruling 8's re-export: their one path is
   `brokkr_protocol::adapter_data`.
+- Slice 3A adds `brokkr_protocol::hands_data` to the public API and moves no
+  public path: `hands` and `secret` re-export what they held. `Sealed` gains
+  a public constructor and read accessors, and `Source`, `Git` and `Store`
+  become public with theirs, which a crate that seals a reach needs. The
+  public API listings of the crates above name `HandsSpec` and `Sealed` by
+  where they are now defined. A reach's bytes do not move.
