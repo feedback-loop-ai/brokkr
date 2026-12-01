@@ -473,6 +473,38 @@ fn a_pin_that_aliases_the_store_beside_the_journal_is_read_beside_it() {
     assert_eq!(stores_to_read(&beside, beside.clone()), [beside]);
 }
 
+/// #1461: through the masking entry point too, a pin that is the store beside
+/// the journal under another path, by a link or by a `..` spelling, is read
+/// beside it: the notice names both paths, so nothing looked up on disk chose
+/// between them.
+#[test]
+fn masking_a_pinned_run_reads_both_paths_of_an_alias() {
+    let (_dir, root, journal, beside, host) = mask_dirs();
+    let value = "fake-aliased-entry-value";
+    let masked_from_both = |pin: &Path| {
+        let held = sample_read(&format!("held {value}"));
+        let read = mask_run_secrets(held, Ok(Some(pin)), &journal);
+        assert_eq!(read.turns[0].blocks[0].text, "held [secret:GH_TOKEN]");
+        assert_eq!(
+            read.notices,
+            [format!(
+                "secrets masked against current values from {}, {} for GH_TOKEN; a value \
+                 rotated or removed since the run is not masked",
+                pin.display(),
+                beside.display()
+            )]
+        );
+    };
+
+    store_set(&host, "GH_TOKEN", value).unwrap();
+    std::os::unix::fs::symlink(&host, &beside).unwrap();
+    masked_from_both(&host);
+
+    std::fs::remove_file(&beside).unwrap();
+    store_set(&beside, "GH_TOKEN", value).unwrap();
+    masked_from_both(&root.join("xdg/../state/secrets.env"));
+}
+
 /// #1461: the store beside the journal starts as a link to the pinned store
 /// and is replaced by a store too wide to read. The replacement is opened and
 /// refuses the transcript, whether it is put there before the read or after
