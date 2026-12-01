@@ -282,13 +282,25 @@ pub(crate) fn active_in_force(
     now: OffsetDateTime,
 ) -> Result<Vec<Cooldown>, StoreError> {
     let target = BoundBackend::coordination(store);
-    crate::snapshot::read_snapshot_on(target.conn(), || {
-        if let Some(stored) = cool_downs_stored(target.conn())? {
-            in_force_bound(target, now.unix_timestamp(), stored)
-        } else {
-            Ok(Vec::new())
-        }
-    })
+    crate::snapshot::read_snapshot_on(target.conn(), || in_force_if_stored(target, now))
+}
+
+/// Active cool-downs inside a read-only split coordination transaction.
+pub(crate) fn active_in_force_coordination_tx(
+    tx: &rusqlite::Transaction<'_>,
+    now: OffsetDateTime,
+) -> Result<Vec<Cooldown>, StoreError> {
+    in_force_if_stored(BoundBackend::coordination_tx(tx), now)
+}
+
+fn in_force_if_stored(
+    target: BoundBackend<'_>,
+    now: OffsetDateTime,
+) -> Result<Vec<Cooldown>, StoreError> {
+    match cool_downs_stored(target.conn())? {
+        Some(stored) => in_force_bound(target, now.unix_timestamp(), stored),
+        None => Ok(Vec::new()),
+    }
 }
 
 /// The last whole second an RFC 3339 instant can name:
@@ -347,7 +359,7 @@ pub(super) fn in_force(
     in_force_bound(BoundBackend::journal(conn, backend), now, stored)
 }
 
-fn in_force_bound(
+pub(super) fn in_force_bound(
     target: BoundBackend<'_>,
     now: i64,
     stored: Stored,

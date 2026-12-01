@@ -2,10 +2,11 @@
 //! both [`super::SqliteProjectionStore`] and external [`super::ProjectionStore`]
 //! backends such as `brokkr-store-pg` (decision 0071 ruling 5).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventEnvelope;
+use brokkr_core::event_index::Indexed;
 use serde_json::Value;
 
 use crate::StoreError;
@@ -64,11 +65,198 @@ pub fn rebuild_run_header(run: &VerifiedRun) -> (&str, &str, u64, &str) {
     (feature, created_at, head_seq, head_hash)
 }
 
+/// Snapshot of a projected event row loaded for read-only parity verification.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredProjectionEvent {
+    pub run_id: String,
+    pub seq: i64,
+    pub event_id: String,
+    pub event_type: String,
+    pub attempt_id: Option<String>,
+    pub member: Option<String>,
+    pub event_hash: String,
+    pub recorded_at: String,
+    pub payload: String,
+}
+
+/// Single-transaction read-only snapshot of projected run headers and events.
+pub type ProjectionSnapshot = (
+    Vec<(String, StoredProjectionRun)>,
+    Vec<StoredProjectionEvent>,
+);
+
+/// Summary of read-only projection parity against a verified [`super::EventLog`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ProjectionParity {
+    pub projected_runs: usize,
+    pub orphan_runs: usize,
+    pub unindexed_runs: usize,
+    pub lagging_runs: usize,
+    pub divergent_runs: usize,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RunParity {
+    Synced,
+    Lagging,
+    Divergent,
+}
+
+fn projected_event_matches(row: &StoredProjectionEvent, expected: &EventEnvelope) -> bool {
+    let indexed = Indexed::of(expected);
+    let expected_payload = expected.payload.to_string();
+    (
+        row.seq,
+        row.event_id.as_str(),
+        row.event_type.as_str(),
+        row.attempt_id.as_deref(),
+        row.member.as_deref(),
+        row.event_hash.as_str(),
+        row.recorded_at.as_str(),
+        row.payload.as_str(),
+    ) == (
+        expected.seq as i64,
+        expected.event_id.as_str(),
+        expected.event_type.as_str(),
+        indexed.attempt_id,
+        indexed.member,
+        expected.event_hash.as_str(),
+        expected.recorded_at.as_str(),
+        expected_payload.as_str(),
+    )
+}
+
+fn prefix_events_match(
+    proj_events: &[&StoredProjectionEvent],
+    expected_prefix: &[EventEnvelope],
+) -> bool {
+    proj_events.len() == expected_prefix.len()
+        && proj_events
+            .iter()
+            .zip(expected_prefix)
+            .all(|(row, expected)| projected_event_matches(row, expected))
+}
+
+fn classify_run_parity(
+    run: &VerifiedRun,
+    proj: &StoredProjectionRun,
+    proj_events: &[&StoredProjectionEvent],
+) -> RunParity {
+    let (exp_feature, exp_created_at, exp_head_seq, exp_head_hash) = rebuild_run_header(run);
+    if proj.head_seq > exp_head_seq {
+        return RunParity::Divergent;
+    }
+    let prefix = &run.events[..proj.head_seq as usize];
+    if !prefix_events_match(proj_events, prefix) {
+        return RunParity::Divergent;
+    }
+    if proj.head_seq == exp_head_seq {
+        let same_header = (
+            proj.feature.as_str(),
+            proj.created_at.as_str(),
+            proj.head_hash.as_str(),
+        ) == (exp_feature, exp_created_at, exp_head_hash);
+        return if same_header {
+            RunParity::Synced
+        } else {
+            RunParity::Divergent
+        };
+    }
+    let exp_prefix_hash = prefix
+        .last()
+        .map_or(ZERO_HASH, |last| last.event_hash.as_str());
+    if proj.head_hash != exp_prefix_hash {
+        return RunParity::Divergent;
+    }
+    if !prefix_listing_matches(run, prefix, proj) {
+        return RunParity::Divergent;
+    }
+    RunParity::Lagging
+}
+
+fn prefix_listing_matches(
+    run: &VerifiedRun,
+    prefix: &[EventEnvelope],
+    proj: &StoredProjectionRun,
+) -> bool {
+    let actual = (proj.feature.as_str(), proj.created_at.as_str());
+    if !prefix.is_empty() {
+        let expected =
+            resolve_projection_listing(prefix, Some(&run.manifest), None, run.metadata.as_ref());
+        return actual == expected;
+    }
+    let from_manifest = resolve_projection_listing(&[], Some(&run.manifest), None, None);
+    let from_metadata =
+        resolve_projection_listing(&[], Some(&run.manifest), None, run.metadata.as_ref());
+    actual == from_manifest || actual == from_metadata
+}
+
+/// Evaluate read-only projection parity against a verified [`super::EventLog`],
+/// distinguishing recoverable lag (unindexed runs or valid shorter prefixes)
+/// from structural divergence (orphan runs/events, ahead-of-log headers,
+/// mismatched prefix hashes, altered listing fields, or missing/tampered
+/// projected event rows).
+pub fn evaluate_projection_parity(
+    verified: &[VerifiedRun],
+    headers: &[(String, StoredProjectionRun)],
+    events: &[StoredProjectionEvent],
+) -> Result<ProjectionParity, StoreError> {
+    for run in verified {
+        verify_chain_checked(&run.run_id, (0, ZERO_HASH), &run.events)?;
+    }
+    let proj_by_id: BTreeMap<&str, &StoredProjectionRun> =
+        headers.iter().map(|(id, hdr)| (id.as_str(), hdr)).collect();
+    let mut events_by_run: BTreeMap<&str, Vec<&StoredProjectionEvent>> = BTreeMap::new();
+    for ev in events {
+        events_by_run
+            .entry(ev.run_id.as_str())
+            .or_default()
+            .push(ev);
+    }
+    let log_ids: BTreeSet<&str> = verified.iter().map(|r| r.run_id.as_str()).collect();
+    let mut orphan_ids: BTreeSet<&str> = proj_by_id
+        .keys()
+        .copied()
+        .filter(|id| !log_ids.contains(id))
+        .collect();
+    for id in events_by_run.keys() {
+        if !log_ids.contains(id) {
+            orphan_ids.insert(*id);
+        }
+    }
+    let mut unindexed_runs = 0usize;
+    let mut lagging_runs = 0usize;
+    let mut divergent_runs = 0usize;
+    for run in verified {
+        let proj_events = events_by_run
+            .get(run.run_id.as_str())
+            .map_or(&[][..], Vec::as_slice);
+        match proj_by_id.get(run.run_id.as_str()) {
+            None if proj_events.is_empty() => unindexed_runs += 1,
+            None => divergent_runs += 1,
+            Some(proj) => match classify_run_parity(run, proj, proj_events) {
+                RunParity::Synced => {}
+                RunParity::Lagging => lagging_runs += 1,
+                RunParity::Divergent => divergent_runs += 1,
+            },
+        }
+    }
+    Ok(ProjectionParity {
+        projected_runs: headers.len(),
+        orphan_runs: orphan_ids.len(),
+        unindexed_runs,
+        lagging_runs,
+        divergent_runs,
+    })
+}
+
 pub fn sort_verified_runs(runs: &mut [VerifiedRun]) {
     runs.sort_by(|a, b| {
         let order_a = a.metadata.as_ref().and_then(|m| m.list_order);
         let order_b = b.metadata.as_ref().and_then(|m| m.list_order);
-        order_a.cmp(&order_b).then_with(|| a.run_id.cmp(&b.run_id))
+        (order_a.is_none(), order_a)
+            .cmp(&(order_b.is_none(), order_b))
+            .then_with(|| a.run_id.cmp(&b.run_id))
     });
 }
 

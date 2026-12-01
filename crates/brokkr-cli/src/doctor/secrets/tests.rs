@@ -524,7 +524,7 @@ fn observed(
         source: SecretsStoreSource::Host,
     });
     let paths = crate::doctor::Paths {
-        db: Ok(&fx.db),
+        db: crate::doctor::paths::StoreProbe::Sqlite(Ok(&fx.db)),
         library_root: &fx.agents,
         adapters_root: &fx.adapters,
         secrets_store: &store,
@@ -857,8 +857,13 @@ fn public_doctor_over_an_unreadable_realms_map_prints_no_delivery() {
     defaults.agents = fx.agents.clone();
     defaults.adapters = fx.adapters.clone();
 
-    let rendered =
-        crate::doctor::doctor(Some(&fx.hands_bundle), Some(&fx.db), &defaults, None).render();
+    let rendered = crate::doctor::doctor(
+        Some(&fx.hands_bundle),
+        (Some(&fx.db), None),
+        &defaults,
+        None,
+    )
+    .render();
 
     assert!(!rendered.contains("is delivered from store"), "{rendered}");
     assert!(rendered.contains("MISSING  bundle:"), "{rendered}");
@@ -889,8 +894,13 @@ fn public_doctor_over_an_unreadable_realms_map_prints_no_delivery() {
     unplaced.adapters = fx.adapters.clone();
     let refusal = unplaced.secrets.as_ref().unwrap_err().to_string();
 
-    let rendered =
-        crate::doctor::doctor(Some(&fx.hands_bundle), Some(&fx.db), &unplaced, None).render();
+    let rendered = crate::doctor::doctor(
+        Some(&fx.hands_bundle),
+        (Some(&fx.db), None),
+        &unplaced,
+        None,
+    )
+    .render();
 
     assert!(
         rendered.contains(&format!("MISSING  secrets store: {refusal}")),

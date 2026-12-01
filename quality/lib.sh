@@ -42,9 +42,10 @@ test_glob="**/{$(IFS=,; printf '%s' "${test_source_globs[*]}")}"
 
 # Left out of the data scan, and why:
 # - contracts/, reference/ and fixtures/ are deliberately frozen copies;
-# - their in-crate twins are pinned byte for byte to them by tests: the
-#   embedded seat-record schemas (seat_record.rs, against contracts/) and the
-#   dialect library brokkr-cli scaffolds (tests/packaging.rs, against dialects/);
+# - the dialect library brokkr-cli scaffolds is an in-crate twin of dialects/,
+#   pinned byte for byte to it by brokkr-cli's tests/packaging.rs. The schemas
+#   a crate embeds need no entry: each is a link into contracts/ (#1358), which
+#   jscpd does not scan, while a regular copy put in a link's place is scanned;
 # - openspec/changes/archive/ and docs/evidence/ are append-only history whose
 #   text the specs and features repeat by design (decision 0042's archive step);
 # - .github/lint/ holds the lint tools' generated npm lockfile;
@@ -52,10 +53,10 @@ test_glob="**/{$(IFS=,; printf '%s' "${test_source_globs[*]}")}"
 #   output. jscpd also honours .gitignore, so the scan reads the tree as git
 #   sees it; measure.sh and ratchet.sh are run on a clean checkout.
 data_ignore='contracts/**,reference/**,fixtures/**,quality/**,target/**,.forge/**'
-data_ignore+=',crates/brokkr-store/src/seat-record.v*.schema.json,crates/brokkr-cli/dialects/**'
+data_ignore+=',crates/brokkr-cli/dialects/**'
 data_ignore+=',openspec/changes/archive/**,docs/evidence/**,.github/lint/**'
 # 0117a's captured forge payloads (#1093): pinned by digest, never authored.
-data_ignore+=',crates/brokkr-core/src/ci/evidence/**'
+data_ignore+=',crates/brokkr-core/tests/fixtures/ci/**'
 
 # jscpd 5.3.2 has no default --max-lines cap, but any explicit value caps
 # whole files, not clone blocks: -x 1000 would skip every file longer than

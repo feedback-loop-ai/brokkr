@@ -26,6 +26,8 @@ use identity::{generate, identity};
 mod isolation;
 #[cfg(any(target_os = "linux", test))]
 pub(super) mod mountinfo;
+#[cfg(target_os = "linux")]
+mod open_files;
 mod provision;
 #[cfg(target_os = "linux")]
 pub(super) mod sources;

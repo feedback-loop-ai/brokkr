@@ -36,6 +36,7 @@ mod holder;
 mod judged;
 use judged::Backend;
 mod lift;
+mod port_claim;
 mod refusal;
 mod schema_refusal;
 pub(crate) mod storage;
@@ -45,7 +46,8 @@ use beside::{beside_once, Beside};
 pub use claim::{claim_stands, Claim, ClaimFacts, Claiming, Disposal, Generation, StartRefusal};
 use cooldown::in_force;
 pub(crate) use cooldown::{
-    active_in_force as cooldowns_in_force_coordination, insert as insert_cooldowns,
+    active_in_force as cooldowns_in_force_coordination,
+    active_in_force_coordination_tx as cooldowns_in_force_conn, insert as insert_cooldowns,
     insert_idempotent as insert_cooldowns_idempotent, time_of as cooldown_time_of,
     until_second as cooldown_until_second,
 };
@@ -58,8 +60,10 @@ use entry::UnknownWord;
 use entry::{read_word, Standing};
 pub use entry::{EntryState, Latch, NewEntry, NotAWait, QueueCommand, WaitOn};
 pub use lift::{
-    LiftGrant, LiftId, NewLiftGrant, ProbeAnswerId, ProbeStart, ProbeStartId, StartedProbe,
+    EffectLifts, LiftGrant, LiftId, NewLiftGrant, ProbeAnswerId, ProbeStart, ProbeStartId,
+    StartedProbe,
 };
+pub(crate) use port_claim::{claim_next_at_coordination, claim_next_at_journal};
 pub use refusal::{
     CooldownDuplicate, CooldownRoundMismatch, ForeignKeyParent, LiftGrantRun, LiftGrantTarget,
     NotNullColumn, ProbePairMismatch, QueueRefusal, QueueSchemaDrift, SchemaCheck, SchemaDriftKind,
@@ -203,6 +207,16 @@ fn standing(tx: &Transaction<'_>, entry: EntryId) -> Result<EntryState, StoreErr
         .optional()?;
     let (standing, run, merged) = row.ok_or(QueueRefusal::UnknownEntry(entry))?;
     Ok(EntryState::of(standing, run, merged))
+}
+
+/// The first entry standing launching with no run linked, if any: the one
+/// start a journal's claim leaves in flight (decision 0095 ruling 7).
+fn launching_unlinked(tx: &Transaction<'_>) -> Result<Option<EntryId>, StoreError> {
+    let sql = "SELECT entry_id FROM queue_entries WHERE state = ?1 AND run_id IS NULL
+         ORDER BY entry_id LIMIT 1";
+    let word = Standing::Launching.word();
+    let found = tx.query_row(sql, [word], |row| row.get(0)).optional()?;
+    Ok(found.map(EntryId))
 }
 
 /// Does the table hold a row with this key?
@@ -518,6 +532,13 @@ pub(crate) fn list_once(
     between: &mut dyn FnMut(),
 ) -> Result<Vec<QueueEntry>, StoreError> {
     let _snapshot = conn.unchecked_transaction()?;
+    list_in_tx(conn, between)
+}
+
+pub(crate) fn list_in_tx(
+    conn: &Connection,
+    between: &mut dyn FnMut(),
+) -> Result<Vec<QueueEntry>, StoreError> {
     match queue_stored(conn)? {
         Some(stored) => entries(
             conn,

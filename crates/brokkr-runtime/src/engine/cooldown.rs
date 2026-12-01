@@ -32,6 +32,7 @@ mod held;
 pub(crate) use held::HeldDrive;
 use held::HeldEnd;
 pub use held::HeldWait;
+pub(in crate::engine) mod lift;
 mod probe;
 pub(in crate::engine) use probe::cleanup_failure;
 mod terminal;

@@ -28,24 +28,28 @@ flowchart TB
     runtime["brokkr-runtime<br/>engine loop · bundles · recovery · the boundary"]
     core["brokkr-core — PURE<br/>envelope · hashing · fold · policy"]
     store[("brokkr-store<br/>SQLite journal, hash-chained")]
+    store-pg[("brokkr-store-pg<br/>PostgreSQL storage backend")]
     protocol["brokkr-protocol<br/>forge-driver/v1 over stdio"]
     view["brokkr-view — PURE<br/>one display derivation"]
     bridge["brokkr-bridge<br/>Looper dispatch over verified journals"]
-    cli --> runtime & view & bridge & core & store & protocol
+    cli --> runtime & view & bridge & core & store & store-pg & protocol
     runtime --> core & store & protocol
     view --> core
     bridge --> core & store & runtime
     store --> core
+    store-pg --> core & store
     protocol --> core
   end
   protocol -- "NDJSON" --> harness([Claude Code · Codex · dsh · LaneTally · Qoder CLI · Antigravity CLI · exec<br/>capability, as leaf effects])
-  store-pg[("brokkr-store-pg<br/>PostgreSQL storage backend")]
-  store-pg --> core & store
   seatbelt-probe["brokkr-seatbelt-probe<br/>test-support"]
 ```
 
 Every edge is a declared dependency, every `[dependencies]` entry between
 workspace crates is an edge, and every crate is drawn (decision 0037).
+`brokkr-cli` acts as the composition root owning `StoreTarget` backend selection
+and the concrete `brokkr-store-pg` dependency, keeping `brokkr-runtime`
+backend-agnostic against `brokkr_store::ports` traits (decision 0128; Slice 2
+wires `Engine`, `launch`, and `dispatch` generically against those ports).
 
 `brokkr-core` performs no I/O, clock reads, randomness or process execution,
 so state and ruling replay exactly; effects sit above, journaled.

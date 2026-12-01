@@ -94,7 +94,8 @@ fn the_probes_box_masks_its_run_states_seat_scratch_roots_in_both_layouts() {
 
 /// When `execute` returns an error inside `probe_in_box` (here an authored
 /// bind that covers `/tmp`, refused before spawning bwrap), doctor wraps it
-/// with `unbuilt`.
+/// with `unbuilt`. macOS has no bubblewrap, and `execute` refuses for want
+/// of it before any bind is judged: that refusal is wrapped there.
 #[test]
 fn probe_in_box_wraps_execute_refusal_as_unbuilt() {
     let dir = tempfile::tempdir().unwrap();
@@ -110,8 +111,10 @@ fn probe_in_box_wraps_execute_refusal_as_unbuilt() {
     }))
     .unwrap();
     let err = probe_in_box(&spec, &work, "sh").unwrap_err();
-    assert_eq!(
-        err,
-        "the box could not be built: hands namespace: hands.binds entry '/tmp' covers the call's private /tmp"
-    );
+    let refused = if cfg!(target_os = "macos") {
+        "hands need bubblewrap: no `bwrap` on PATH, and the boundary is never simulated"
+    } else {
+        "hands namespace: hands.binds entry '/tmp' covers the call's private /tmp"
+    };
+    assert_eq!(err, format!("the box could not be built: {refused}"));
 }

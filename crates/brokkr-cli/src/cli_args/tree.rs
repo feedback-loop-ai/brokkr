@@ -199,12 +199,13 @@ enum JournalCmd {
     /// the snapshot's digest, SQLite's integrity, every chain and the
     /// counts all pass. It starts nothing.
     Restore(backup::RestoreArgs),
-    /// Rebuild a disposable SQLite projection index (`index.db`) from a
-    /// filesystem event-log runs directory.
+    /// Rebuild read-model projections from the event log (`index.db` from a
+    /// filesystem `runs` directory, or PostgreSQL projections via `--store`).
     Reindex(split::ReindexArgs),
-    /// Migrate all runs from a monolithic SQLite journal (`forge.db`) into a
-    /// split layout (`<to>/runs` and rebuilt `<to>/index.db`), verifying
-    /// canonical NDJSON parity atomically without modifying the source.
+    /// Migrate all runs from monolithic SQLite (`forge.db`) or local split
+    /// `fs:<dir>` into a split layout or PostgreSQL (`postgres://<user>@<host>/<db>`),
+    /// verifying canonical NDJSON and projection parity without modifying the
+    /// source.
     Migrate(split::MigrateArgs),
     /// Anchor a run's journal head in refs/forge/<run> (tamper evidence),
     /// or verify the existing anchor with --check.

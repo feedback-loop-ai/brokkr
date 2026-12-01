@@ -585,16 +585,25 @@ fn plan_keeps_unreadable_legacy_root_and_lockless_keyed_hands_tree() {
     }
     let lockless = hands_tree(&sessions, exited_pid(), "lockless");
 
-    // Mode 000 on `.brokkr` prevents observing `.brokkr/state`, producing
-    // `hands::Legacy::Unread(state, Errno::ACCESS)`.
+    // Mode 000 on `.brokkr` leaves `.brokkr/state` unobserved,
+    // `hands::Legacy::Unread` with `Errno::ACCESS`, at a place each platform
+    // names for itself. Linux enters `.brokkr` by an `O_PATH` open, which
+    // needs no bit of it, and is refused observing `state` below it: it
+    // reports `.brokkr/state`. macOS enters it by an open for reading, which
+    // is refused there: it reports `.brokkr`.
     std::fs::set_permissions(&dot_brokkr, std::fs::Permissions::from_mode(0o000)).unwrap();
     let planned = plan(&fixture.store, Some((&state, &keyed))).unwrap();
     std::fs::set_permissions(&dot_brokkr, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let position = if cfg!(target_os = "macos") {
+        &dot_brokkr
+    } else {
+        &state
+    };
 
     let unread = planned
         .kept()
         .iter()
-        .find(|kept| kept.path == state)
+        .find(|kept| kept.path == *position)
         .expect("expected unreadable legacy position in kept list");
     assert_eq!(
         unread.reason,

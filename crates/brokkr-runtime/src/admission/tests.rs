@@ -1526,10 +1526,12 @@ fn every_reason_and_standing_has_its_word() {
         said,
         words.map(|(says, kind, holds)| (says.to_string(), kind, holds))
     );
-    assert_eq!(
-        [Standing::Admissible, Standing::Waiting, Standing::Held].map(Standing::word),
-        ["admissible", "waiting", "held"]
-    );
+    let judged = [Standing::Admissible, Standing::Waiting, Standing::Held];
+    let words = ["admissible", "waiting", "held"];
+    assert_eq!(judged.map(Standing::word), words);
+    let listed = judged.map(AdmissionStanding::Judged);
+    assert_eq!(listed.map(AdmissionStanding::word), words);
+    assert_eq!(AdmissionStanding::Unjudged.word(), "unjudged");
 }
 
 #[test]

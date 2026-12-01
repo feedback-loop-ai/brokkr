@@ -43,6 +43,10 @@ pub(super) fn joined(claim: &Claim, standing: Vec<Standing>) -> (Reservation, Op
         ),
     };
     let reserved = claim.reserved.clone();
+    // Any earlier settlement proof belonged to that attempt's previous tree;
+    // re-admitting it starts a new tree, so a reservation never holds an
+    // attempt in both `attempts` and `settled` (fix round 0106c3ar1, S1).
+    reservation.settled.remove(&claim.attempt);
     reservation.attempts.insert(claim.attempt.clone(), reserved);
     (reservation, read)
 }

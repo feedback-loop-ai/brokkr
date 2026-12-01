@@ -118,8 +118,8 @@ pub use page::{keyed, place_of, Keyed, Paged, RowRefusal, Unread};
 pub use ports::ManifestRefusal;
 pub use queue::{
     claim_stands, Attribution, Claim, ClaimFacts, Claiming, Cooldown, CooldownAggregate,
-    CooldownDuplicate, CooldownRound, CooldownRoundMismatch, Cooling, Disposal, EntryId,
-    EntryState, ForeignKeyParent, Generation, HeldProbe, Latch, LiftGrant, LiftGrantRun,
+    CooldownDuplicate, CooldownRound, CooldownRoundMismatch, Cooling, Disposal, EffectLifts,
+    EntryId, EntryState, ForeignKeyParent, Generation, HeldProbe, Latch, LiftGrant, LiftGrantRun,
     LiftGrantTarget, LiftId, NewEntry, NewLiftGrant, NotAWait, NotNullColumn, ProbeAnswerId,
     ProbeHold, ProbeHoldId, ProbePairMismatch, ProbeStart, ProbeStartId, QueueCommand, QueueEntry,
     QueueRefusal, QueueSchemaDrift, RoundAppend, RowEnd, SchemaCheck, SchemaDriftKind,

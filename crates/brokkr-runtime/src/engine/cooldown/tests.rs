@@ -1434,6 +1434,7 @@ mod held_settlement;
 pub(super) mod held_start;
 mod held_wait;
 mod lease;
+mod lift;
 mod probe_driver;
 mod probe_rounds;
 mod probe_rows;

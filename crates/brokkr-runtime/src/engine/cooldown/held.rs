@@ -7,10 +7,13 @@
 //! end the wait is taken as any other, and its probe runs on the same
 //! effect.
 
+use std::collections::BTreeSet;
+
 use brokkr_core::{EventEnvelope, Held, ProviderWait};
 use thiserror::Error;
 use time::OffsetDateTime;
 
+use super::lift::{lifts_cover_any, AnsweredSites};
 use super::probe::NextRound;
 use super::{episode_by_site, CooldownError, Engine, EngineError, Episode, MaximumFacts};
 use crate::engine::replay::Replay;
@@ -118,6 +121,7 @@ pub(super) struct SiteMax {
 /// kind: what a resume before it refuses naming.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(in crate::engine) struct HeldEnd {
+    pub(super) site: String,
     pub(super) until: OffsetDateTime,
     pub(super) provider: String,
     pub(super) route: String,
@@ -135,6 +139,7 @@ impl Episode {
             return;
         }
         self.held = Some(HeldEnd {
+            site: row.site.clone(),
             until: row.until_at,
             provider: row.provider.clone(),
             route: row.route.clone(),
@@ -162,6 +167,35 @@ impl Engine {
         }))
     }
 
+    /// Active held ends (`until > now`) across the recorded waits and the
+    /// effect's episode probe rounds, excluding sites whose current round has
+    /// already answered in this drive or via an answered lifted probe.
+    pub(super) fn active_held_ends(
+        &self,
+        events: &[EventEnvelope],
+        effect_id: &str,
+        waits: &[ProviderWait],
+        now: OffsetDateTime,
+        answered: &AnsweredSites<'_>,
+    ) -> Vec<HeldEnd> {
+        let recorded = waits.iter().filter_map(|wait| {
+            wait.held.map(|held| HeldEnd {
+                site: wait.site.clone().unwrap_or_default(),
+                until: wait.until,
+                provider: wait.provider.clone(),
+                route: wait.route.clone(),
+                held,
+            })
+        });
+        let rounds = episode_by_site(&self.store, &self.run_id, events, effect_id)
+            .ok()
+            .and_then(|episode| episode.held);
+        recorded
+            .chain(rounds)
+            .filter(|end| end.until > now && !answered.contains_site(&end.site))
+            .collect()
+    }
+
     /// The held turn, before any wait is taken: `Ok(false)` where no
     /// recorded wait is held or the latest held end has come, so the wait
     /// is taken as any other; `Ok(true)` where this turn ended the drive
@@ -183,26 +217,20 @@ impl Engine {
         effect_id: &str,
         waits: &[ProviderWait],
     ) -> Result<bool, EngineError> {
-        let recorded = waits.iter().filter_map(|wait| {
-            wait.held.map(|held| HeldEnd {
-                until: wait.until,
-                provider: wait.provider.clone(),
-                route: wait.route.clone(),
-                held,
-            })
-        });
-        let rounds = episode_by_site(&self.store, &self.run_id, events, effect_id)
-            .ok()
-            .and_then(|episode| episode.held);
-        let Some(end) = recorded.chain(rounds).max_by_key(|end| end.until) else {
+        let lifts = self.site_lifts(events, effect_id, waits);
+        let empty = BTreeSet::new();
+        let answered_lifts = lifts.as_ref().map_or(&empty, |lifts| &lifts.answered);
+        let answered = AnsweredSites::new(&[], answered_lifts);
+        let held_ends = self.active_held_ends(events, effect_id, waits, self.now(), &answered);
+        let Some(end) = held_ends.iter().max_by_key(|end| end.until).cloned() else {
             return Ok(false);
         };
-        if end.until <= self.now() {
-            return Ok(false);
-        }
         if std::mem::take(&mut self.cooldown.held) == HeldDrive::Written {
             self.cooldown.held = HeldDrive::Ended;
             return Ok(true);
+        }
+        if lifts_cover_any(&lifts, &held_ends) {
+            return Ok(false);
         }
         Err(EngineError::HeldWait(Box::new(HeldWait {
             run_id: self.run_id.clone(),

@@ -354,6 +354,172 @@ fn the_default_temporary_directory_is_admitted_below_a_root_owned_parent() {
     assert_eq!(refused, []);
 }
 
+/// `/var` as macOS ships it (#1504): a link in `/`, root's, in a `/` that is
+/// root's at 0755, reading `private/var`.
+fn system_var() -> opener::Met<'static> {
+    opener::Met {
+        holder: Path::new("/"),
+        owner: 0,
+        holder_owner: 0,
+        holder_mode: 0o755,
+        target: b"private/var",
+        name: OsStr::new("var"),
+    }
+}
+
+/// #1504: macOS's three system links are each admitted as that host ships
+/// them, in a `/` only its owner may write.
+#[test]
+fn each_macos_system_link_in_a_root_owned_root_is_admitted() {
+    for (name, target) in [
+        ("var", "private/var"),
+        ("tmp", "private/tmp"),
+        ("etc", "private/etc"),
+    ] {
+        for holder_mode in [0o755, 0o555] {
+            let met = opener::Met {
+                name: OsStr::new(name),
+                target: target.as_bytes(),
+                holder_mode,
+                ..system_var()
+            };
+            assert!(opener::system_link(&met), "{met:?}");
+        }
+    }
+}
+
+/// #1504, where it stands: a link of the same shape anywhere but directly in
+/// `/` is no system link. Removal control: drop the holder's condition.
+#[test]
+fn a_link_that_does_not_stand_directly_in_root_is_no_system_link() {
+    for holder in ["/private", "/Users/someone", "/private/var/folders", ""] {
+        let met = opener::Met {
+            holder: Path::new(holder),
+            ..system_var()
+        };
+        assert!(!opener::system_link(&met), "{met:?}");
+    }
+}
+
+/// #1504, its owner: a link another uid owns is no system link. Removal
+/// control: drop the link's owner condition.
+#[test]
+fn a_link_root_does_not_own_is_no_system_link() {
+    for owner in [1, 501] {
+        let met = opener::Met {
+            owner,
+            ..system_var()
+        };
+        assert!(!opener::system_link(&met), "{met:?}");
+    }
+}
+
+/// #1504, `/`'s owner: a link in a directory another uid owns is no system
+/// link. Removal control: drop the holder's owner condition.
+#[test]
+fn a_link_in_a_root_that_root_does_not_own_is_no_system_link() {
+    for holder_owner in [1, 501] {
+        let met = opener::Met {
+            holder_owner,
+            ..system_var()
+        };
+        assert!(!opener::system_link(&met), "{met:?}");
+    }
+}
+
+/// #1504, `/`'s mode: a link in a directory group or other may write is no
+/// system link, sticky or not. Removal control: drop the holder's mode
+/// condition, or either bit of it.
+#[test]
+fn a_link_in_a_root_group_or_other_may_write_is_no_system_link() {
+    for holder_mode in [0o775, 0o757, 0o1777] {
+        let met = opener::Met {
+            holder_mode,
+            ..system_var()
+        };
+        assert!(!opener::system_link(&met), "{met:?}");
+    }
+}
+
+/// #1504, its target: only `private/` and the link's own name, byte for
+/// byte, is a system link's. Removal control: drop the target's condition.
+#[test]
+fn a_link_reading_anything_but_private_and_its_own_name_is_no_system_link() {
+    let targets: [&[u8]; 9] = [
+        b"/private/var",
+        b"private/tmp",
+        b"private/var/",
+        b"private//var",
+        b"./private/var",
+        b"private/var/folders",
+        b"private",
+        b"var",
+        b"",
+    ];
+    for target in targets {
+        let met = opener::Met {
+            target,
+            ..system_var()
+        };
+        assert!(!opener::system_link(&met), "{met:?}");
+    }
+    let renamed = opener::Met {
+        name: OsStr::new("etc"),
+        ..system_var()
+    };
+    assert!(!opener::system_link(&renamed), "{renamed:?}");
+}
+
+/// #1504: a temporary directory macOS names through `/var`, as a user's own
+/// is, is admitted: its dead owner's free tree is listed, and reaped, each
+/// under the name the directory was given. Removal control: drop the walk's
+/// macOS step (`opener::passed`), and both refuse it as a link at `/var`.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_temporary_directory_named_through_var_is_admitted_and_reaped() {
+    let dir = tempfile::tempdir().unwrap();
+    let tmp = dir.path();
+    assert!(tmp.starts_with("/var/folders"), "{}", tmp.display());
+    let tree = tests::unheld(tmp, "serve", &tests::dead_pid().to_string());
+    let listed = list_reapable_in(tmp, flock);
+    assert_eq!(listed.kept().count(), 0);
+    let found: Vec<_> = (listed.reapable.into_iter())
+        .map(|found| found.tree)
+        .collect();
+    assert_eq!(found, std::slice::from_ref(&tree));
+    let reaped = reap_dead_sessions_in(tmp, flock);
+    let removed: Vec<_> = reaped.removed().map(|(at, _)| at).collect();
+    assert_eq!(removed, [tree.as_path()], "{reaped}");
+    assert_eq!(reaped.kept().count(), 0, "{reaped}");
+    assert!(!tree.exists());
+}
+
+/// #1504: only the system's own link passes. A link a user makes below it
+/// still refuses the reap and its dry run at that link, named through
+/// `/var` as the directory was, and the tree beyond it stands.
+#[cfg(target_os = "macos")]
+#[test]
+fn a_users_link_below_var_still_refuses_at_that_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    assert!(root.starts_with("/var/folders"), "{}", root.display());
+    let real = root.join("real/tmp");
+    std::fs::create_dir_all(&real).unwrap();
+    let tree = tests::unheld(&real, "serve", &tests::dead_pid().to_string());
+    std::os::unix::fs::symlink("real", root.join("up")).unwrap();
+    let tmp = root.join("up/tmp");
+    let refused = (
+        reap_dead_sessions_in(&tmp, flock),
+        list_reapable_in(&tmp, flock),
+    );
+    let at = admitted::Unadmitted::Misplaced(Misplaced::Linked {
+        state: root.to_path_buf(),
+        at: root.join("up"),
+    });
+    kept_whole((&refused.0, refused.1), &tmp, Kept::Untrusted(at));
+    assert!(tree.is_dir(), "the tree stands");
+}
+
 /// A start whose run state stands without a session root, or not at all,
 /// reaps nothing and says nothing.
 #[test]

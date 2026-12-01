@@ -215,7 +215,7 @@ window.__ModuleLoader__.load({
       hold: 'Hold',
       answer_here: 'Answer here',
     }
-    const ADMISSION = { admissible: ['could start', 'bk-ship'], waiting: ['waiting', 'bk-park'], held: ['held', 'bk-stop'] }
+    const ADMISSION = { admissible: ['could start', 'bk-ship'], waiting: ['waiting', 'bk-park'], held: ['held', 'bk-stop'], unjudged: ['not judged', 'bk-later'] }
 
     // ------------------------------------------------------------ the icon
 

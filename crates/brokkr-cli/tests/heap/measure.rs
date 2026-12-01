@@ -12,13 +12,14 @@ thread_local! {
     static MEASURING: Cell<bool> = const { Cell::new(false) };
 }
 
-/// dhat sees the measuring thread's allocations alone. It counts every
-/// thread's, and libtest allocates its own "has been running for over 60
-/// seconds" warning on the harness's thread at the 60-second mark: a
-/// window that spans it reads the warning's bytes as the readout's, which
-/// moved one hosted run's peak 622 B (#965). The read is the measuring
-/// thread's and no other thread's, so the allocator sends that thread's
-/// allocations to dhat and every other thread's to the system.
+/// dhat's own allocator counts every thread's allocations, and libtest
+/// allocates its own "has been running for over 60 seconds" warning on
+/// the harness's thread at the 60-second mark: a window that spans it
+/// would read the warning's bytes as the readout's. #965 names that
+/// mechanism for the 622 B one hosted run's peak moved, though the delta
+/// itself was not reproduced. The read is the measuring thread's and no
+/// other thread's, so `Measured` sends that thread's allocations to dhat
+/// and every other thread's to the system.
 struct Measured;
 
 // SAFETY: every block is the system allocator's, whichever side made it.

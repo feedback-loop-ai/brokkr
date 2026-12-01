@@ -1,6 +1,7 @@
 //! #1091: every way Brokkr starts a seat's shell hands it a temporary
 //! directory it can write, its own, outside the worktree. Each kind runs
-//! `mktemp` with no arguments, then `mktemp -d`, in the environment that
+//! `mktemp` with no arguments, then `mktemp -d` (on macOS, the unboxed
+//! dispatch gives each a template under `TMPDIR`), in the environment that
 //! kind is handed, and the test reads where both landed: the workspace
 //! box's call (Linux), the unboxed `harness` and `open` exec dispatch
 //! (Linux and macOS; it is the only seat shell a macOS realm can start,
@@ -657,12 +658,13 @@ fn every_destination_the_box_mounts_after_its_private_tmp_was_checked() {
     assert_eq!(once, boxed.checked());
 }
 
-/// In a real namespace, where one can be built: a call over `work` runs.
+/// A call of `command` in a real namespace, over `work` or else the box's
+/// own fresh worktree, or `None` with the proof skipped where no namespace
+/// can be built here ([`boxable`]).
 #[cfg(target_os = "linux")]
-fn launched_in(work: &Path) {
-    let Some(boxed) = boxable() else {
-        return;
-    };
+pub(super) fn ran_in(work: Option<&Path>, command: &str) -> Option<Executed> {
+    let boxed = boxable()?;
+    let work = work.unwrap_or(&boxed.work);
     let reach = sealed(&boxed.spec, work, &boxed.root.join("home"));
     let ran = execute_in(
         &require_bwrap().unwrap(),
@@ -673,10 +675,18 @@ fn launched_in(work: &Path) {
         &boxed.root.join("scratch"),
         &boxed.root.join("session"),
         &[],
-        "pwd",
+        command,
         Duration::from_secs(30),
-    )
-    .unwrap();
+    );
+    Some(ran.unwrap())
+}
+
+/// In a real namespace, where one can be built: a call over `work` runs.
+#[cfg(target_os = "linux")]
+fn launched_in(work: &Path) {
+    let Some(ran) = ran_in(Some(work), "pwd") else {
+        return;
+    };
     let pwd = format!("{}\n", work.display());
     assert_eq!(
         (ran.exit_code, ran.stdout.as_str()),
@@ -705,10 +715,19 @@ fn a_bind_that_expands_to_no_absolute_destination_is_refused() {
     );
 }
 
+/// [`MKTEMP`] with a template under `TMPDIR` given to each `mktemp`: what
+/// the unboxed seat shell runs on macOS, whose `mktemp` takes its directory
+/// from the system, not from `TMPDIR`, unless a template names it (decision
+/// 0043, #1504).
+const TEMPLATED: &str = "f=$(mktemp \"$TMPDIR/tmp.XXXXXX\") && \
+    d=$(mktemp -d \"$TMPDIR/tmp.XXXXXX\") && \
+    printf '%s\\n' \"$f\" \"$d\" \"$TMPDIR\" \"$TMP\" \"$TEMP\"";
+
 /// The unboxed dispatch, under `harness` and `open`: `mktemp` lands in
 /// the temporary directory its caller made for the attempt, which
-/// [`unboxed_environment`] names, never the engine's own. Not confined to
-/// Linux: this is the seat shell CI's macOS leg runs.
+/// [`unboxed_environment`] names, never the engine's own: Linux's bare, and
+/// macOS's given a template there ([`TEMPLATED`]). Not confined to Linux:
+/// this is the seat shell CI's macOS leg runs.
 #[test]
 fn an_unboxed_dispatchs_mktemp_lands_in_the_tmp_its_caller_made() {
     let (_dir, root, work) = fixture();
@@ -719,8 +738,13 @@ fn an_unboxed_dispatchs_mktemp_lands_in_the_tmp_its_caller_made() {
     let engine = BTreeMap::from([("PATH".to_string(), path)]);
     let (home, spec) = (root.join("engine-home"), HandsSpec::default());
     let table = unboxed_environment(&engine, &home, &spec, &[], &private_home, &private_tmp);
+    let script = if cfg!(target_os = "macos") {
+        TEMPLATED
+    } else {
+        MKTEMP
+    };
     let out = Command::new("/bin/sh")
-        .args(["-c", MKTEMP])
+        .args(["-c", script])
         .current_dir(&work)
         .env_clear()
         .envs(&table)

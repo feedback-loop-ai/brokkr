@@ -15,6 +15,8 @@ mod launcher;
 #[cfg(target_os = "linux")]
 mod masked;
 #[cfg(target_os = "linux")]
+mod open_files;
+#[cfg(target_os = "linux")]
 mod provision;
 mod quoted;
 mod sealed;

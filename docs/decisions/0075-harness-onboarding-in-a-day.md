@@ -949,3 +949,34 @@ the seventh (`1.5.14`) and ninth (`1.5.18`) measurements.
   declaration does not lift it),
   version-matching policy beyond exact match or a pinned `agy` binary, `#1323`,
   `#1324`, `#1245`, the Claude slugs, and macOS are not part of this slice.
+
+## Addendum — 2026-12-01, the Antigravity CLI example moves to 1.5.20
+
+Addendum status: proposed
+
+On 2026-11-30, the day after the tenth measurement, `agy` updated itself on the
+measuring host from 1.5.19 to 1.5.20. That is what the exact rule costs: under
+R3 the example's rejoin was declined on that host (`unverified-harness`) until
+this move. The rule says so; no declined turn was recorded.
+
+The operator ruled on 2026-12-01, by question dialog:
+
+- "Exact, move to 1.5.20": the version rule stays exact, and the example moves
+  to 1.5.20.
+- "Small PR first": the move lands on its own, ahead of the boxed rejoin
+  (`#1492`), which is no part of it.
+
+So:
+
+- **R3 stands.** The version is matched exactly, and the example's version is
+  now `1.5.20`, in place of the `1.5.19` the addendum of 2026-11-29 names.
+- **The evidence is the eleventh measurement**
+  (`docs/evidence/adapters/agy-cli-1-5.md`, `l4-01`, `l4-02`, `l4-11` and
+  `l4-12`), taken on `main` at `7137e21a3` as it is, unboxed, on
+  `gemini-4-neon` at `low`, on Linux. The example's `stream-work-site` identity,
+  its evidence members, the limitation that names the version and the MCP row
+  for a resume of that shape move with it.
+- **R1 holds for this move:** the controller repeats the rejoin on the judged
+  head with the tree's own example adapter before opening a pull request.
+- Nothing else of the addendum of 2026-11-29 changes: the standing is the
+  unboxed one, and a boxed agy seat does not rejoin.

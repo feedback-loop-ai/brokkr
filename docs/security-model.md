@@ -89,7 +89,11 @@ reaches the box.
   `--unshare-uts` and `--unshare-cgroup-try`, and `--unshare-net`
   unless the seat's hands grant the network. `--die-with-parent` ends
   the box with its caller, and `--new-session` detaches it from the
-  caller's terminal.
+  caller's terminal. Every box, workspace and MCP server alike, starts
+  with its soft open-file limit raised to the lower of its hard limit
+  and 65536 (`hands/namespace/open_files.rs`, #1239): the hard limit is
+  untouched, no limit is lowered, and a failure to raise starts the box
+  with the limits it inherited.
 - **What is observed is what is mounted.** Every sealed source, Git's
   config, the store's folder pins, the artifact root and an overlay's
   lower layer is mounted from the handle opened at the box's last
@@ -654,7 +658,10 @@ provisioning hashes the whole running binary.
   Brokkr has not measured what that sandbox enforces. An unboxed `exec`
   script starts from a rebuilt environment with a private `HOME` and
   `TMPDIR`, which confines nothing on disk: it may open any path the
-  operator's user can. On Linux the engine attempts a network narrowing
+  operator's user can. On macOS a tool that takes its temporary directory
+  from the system and not from `TMPDIR`, `mktemp` without a template among
+  them, writes outside the seat's `TMPDIR`, and what it writes there is not
+  removed with the attempt. On Linux the engine attempts a network narrowing
   for it and does not report when the narrowing is unavailable.
 - **Process settlement.** A timed-out attempt's whole process tree is
   ended before its report returns, and an end that cannot be proven
@@ -663,7 +670,9 @@ provisioning hashes the whole running binary.
   temporary directory for the next run, resume or rerun to start. That
   start removes it when its recorded owner is dead and no process holds
   its lock, keeps it while its lock is held, and keeps and names it on
-  stderr when its lock cannot be probed.
+  stderr when its lock cannot be probed. On macOS it removes nothing that
+  `mktemp` without a template, or another tool that takes its temporary
+  directory from the system and not from the seat's `TMPDIR`, wrote there.
 
 ## What Brokkr does not enforce
 

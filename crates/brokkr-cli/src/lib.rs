@@ -33,11 +33,11 @@ mod render;
 mod run_pages;
 mod run_view;
 mod selector;
+mod store_target;
 mod tui;
 mod tui_read;
 mod ui;
 mod verbs;
-
 // Test seams, hidden from documentation and outside the CLI's supported
 // surface: the renderers the binary serves, for 11.2's cross-surface proof,
 // and the TUI frames and listing #342's CPU budget and decision 0089's
@@ -1205,6 +1205,20 @@ fn journal_of(
     Ok(Invocation::resolve(workspace, realms, db)?
         .announce()
         .journal)
+}
+
+/// Validate an explicitly supplied `--realms` map even when `--store` selects
+/// a non-SQLite backend (decision 0046, #1455).
+pub(crate) fn validate_realms(
+    workspace: &std::path::Path,
+    realms: Option<&std::path::Path>,
+) -> Result<()> {
+    if let Some(path) = realms {
+        let layout = folder::Layout::discover(workspace)?;
+        let typed = layout.typed(path.to_path_buf());
+        let _ = World::discover(&layout.workspace(), Some(&typed))?;
+    }
+    Ok(())
 }
 
 impl JournalArgs {

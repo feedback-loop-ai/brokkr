@@ -4,8 +4,19 @@ Changes merged since v0.16.1 that the next release's notes carry.
 
 ## Added
 
-- **Antigravity CLI unboxed work-seat rejoin switched on for 1.5.19** (#1227,
-  decision 0075 addendum of 2026-11-29, proposed). The engine now offers an
+- **The Antigravity CLI example's rejoin moves to 1.5.20** (#1227, decision
+  0075 addendum of 2026-12-01, proposed). `docs/examples/adapters/agy.json`
+  now stands at Antigravity CLI `1.5.20`: the `stream-work-site` identity, its
+  evidence members, the limitation naming the version and the resume MCP row
+  rest on the eleventh measurement (`l4-01`, `l4-02`, `l4-11`, `l4-12`, with
+  the seventh and ninth measurements the shape already cited). It moves because
+  `agy` updated itself from `1.5.19` to `1.5.20` on the measuring host on
+  2026-11-30, the day after the tenth measurement, and the version is matched
+  exactly, as before: by that rule a `1.5.19` shape is declined there. The
+  standing is unchanged: unboxed work seats on Linux.
+
+- **Antigravity CLI unboxed work-seat rejoin switched on, first for 1.5.19**
+  (#1227, decision 0075 addendum of 2026-11-29, proposed). The engine now offers an
   Antigravity CLI work seat its own kept `agy-conversation` root only at the
   measured unboxed standing (`boundary: "not applicable"`, `hands: "none"`)
   when the seat's adapter declares `record_kinds.root_session` and a
@@ -18,11 +29,12 @@ Changes merged since v0.16.1 that the next release's notes carry.
   whatever adapter text it was reached, with `resume_refusal:
   "restrictions-unavailable"` where the assessment itself would have enabled
   the rejoin and with the shared gate's own token where it would not): an adapter's declaration can narrow it
-  and does not lift it. `docs/examples/adapters/agy.json`
-  now sets `resume.stream-work-site` to `"supported"` for Antigravity CLI
-  `1.5.19` (`work`, `not applicable`, `none`, Linux), records all four evidence
+  and does not lift it. At this slice `docs/examples/adapters/agy.json`
+  set `resume.stream-work-site` to `"supported"` for Antigravity CLI
+  `1.5.19` (`work`, `not applicable`, `none`, Linux), recorded all four evidence
   axes from the tenth measurement (`l3-01` through `l3-06`, with the seventh
-  and ninth measurements) plus its `limitations`, and adds the strict MCP
+  and ninth measurements) plus its `limitations` (the version has since moved,
+  entry above), and added the strict MCP
   isolation row for `{"resume": "stream-work-site"}` without hands so bundles
   seating an unboxed agy work seat compile (a boxed agy seat compiled without
   it). A boxed agy rejoin was
@@ -77,7 +89,8 @@ Changes merged since v0.16.1 that the next release's notes carry.
   At slice 2 `docs/examples/adapters/agy.json` kept
   `resume.stream-work-site.status` at `"unsupported"` and the engine offered
   agy seats no session until a live rejoin through the driver was measured;
-  slice 3, above, measured it, set the status to `"supported"` for 1.5.19 and
+  slice 3, above, measured it, set the status to `"supported"` (for 1.5.19
+  then, 1.5.20 now) and
   switched the offer on at the unboxed standing
   ([provider adapters](../guides/provider-adapters.md#antigravity-cli-a-trusted-harness)).
 
@@ -85,7 +98,7 @@ Changes merged since v0.16.1 that the next release's notes carry.
   (#1227, decision 0075 addendum of 2026-11-26, proposed). `docs/examples/adapters/agy.json`
   now declares `record_kinds.root_session: "agy-conversation"` with
   `resume_shape: "stream-work-site"` (status `"unsupported"` at slice 1;
-  slice 3, above, sets it to `"supported"` for 1.5.19). After a
+  slice 3, above, sets it to `"supported"`, now at 1.5.20). After a
   declaring work turn, `brokkr driver agy` keeps `conversations/<id>.db` and
   `brain/<id>/` operator-only (`0700`/`0600`) under
   `~/.local/state/brokkr/agy-conversations/<id>/rejoin/` (bounded at 128 MiB,
@@ -130,6 +143,12 @@ Changes merged since v0.16.1 that the next release's notes carry.
 
 ## Changed
 
+- **Every namespace box raises its soft open-file limit to 65536, within the
+  hard limit it inherited, as it is made** (Linux). A box used to inherit the
+  user manager's soft limit, often 1024, and a verifier's `cargo test` inside
+  it failed under load with `Too many open files (os error 24)`. The hard limit
+  is never touched, no limit is ever lowered, the engine's own process keeps
+  its limits, and a box whose limit cannot be raised starts as before (#1239).
 - **Workflow, local action, and Renovate configuration files are pinned by SHA-256 digest** (#1417,
   operator ruling 2026-11-27). Every file under `.github/workflows/` and
   `.github/actions/` (with every path component restricted to ASCII
@@ -153,3 +172,15 @@ Changes merged since v0.16.1 that the next release's notes carry.
   other one's adapter file as `init --cli <that one>` writes it, and
   refuses a CLI named twice; a single `--cli` writes what it did.
 - **`journal backup`'s refusal of an inventory past the bound no longer reads as if the file were already at the destination** (#945).
+
+## Fixed
+
+- **On macOS dead sessions' trees in the engine's temporary directory are
+  reaped again** (#1504, decision 0043 addendum of 2026-12-01, proposed).
+  The walk to that directory from `/` followed no link, and macOS spells a
+  user's temporary directory through `/var`, a system link, so every run
+  start, sweep and dry run kept it whole and said so. On macOS that walk now
+  passes a link in `/` that root owns, in a `/` that root owns and group and
+  others cannot write, and that reads `private/` and its own name; every
+  other link refuses as before, and Linux is unchanged. The failure to reap
+  never shipped in a release.

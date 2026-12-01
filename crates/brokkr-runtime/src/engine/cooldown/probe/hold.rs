@@ -6,10 +6,12 @@
 //! unadmitted. Its end and its reaper are [`super::reap`]'s.
 
 use brokkr_core::park::Park;
-use brokkr_core::ProviderWait;
-use brokkr_store::{ProbeHold, QueueRefusal, StoreError};
+use brokkr_core::{EventEnvelope, ProviderWait};
+use brokkr_store::{LiftGrant, ProbeHold, QueueRefusal, StoreError};
 use time::OffsetDateTime;
 
+use super::super::lift::current_round;
+use super::super::park_of;
 use super::Probe;
 use crate::engine::Engine;
 
@@ -35,16 +37,21 @@ impl Engine {
     /// 0106b1r12, S3).
     pub(super) fn hold_the_route(
         &mut self,
-        (effect_id, wait, attempt): (&str, &ProviderWait, &str),
+        events: &[EventEnvelope],
+        (effect_id, wait, attempt, grant): (&str, &ProviderWait, &str, Option<&LiftGrant>),
         now: OffsetDateTime,
         deadline: OffsetDateTime,
-    ) -> Result<(), StoreError> {
+    ) -> Option<Probe> {
+        let rounds = match current_round(&self.store, &self.run_id, events, effect_id, wait) {
+            Ok(rounds) => rounds,
+            Err(error) => return Some(Probe::Parked(park_of(&error))),
+        };
         let hold = ProbeHold {
             run_id: &self.run_id,
             effect_id,
             attempt_id: attempt,
             site: wait.site.as_deref().unwrap_or(""),
-            rounds: wait.rounds,
+            rounds,
             provider: &wait.provider,
             route: &wait.route,
             deadline,
@@ -54,8 +61,17 @@ impl Engine {
         self.cooldown.hold = None;
         #[cfg(test)]
         before_hold();
-        self.cooldown.hold = Some(self.store.hold_probe(&hold, now)?);
-        Ok(())
+        let written = match grant {
+            Some(grant) => self.store.hold_lifted_probe(&hold, grant, now),
+            None => self.store.hold_probe(&hold, now),
+        };
+        match written {
+            Ok(held) => {
+                self.cooldown.hold = Some(held);
+                None
+            }
+            Err(refused) => Some(unheld(wait, &refused)),
+        }
     }
 }
 
@@ -65,7 +81,12 @@ impl Engine {
 /// unadmitted, in the store's words, so no probe runs on a route it could
 /// not hold.
 pub(super) fn unheld(wait: &ProviderWait, refused: &StoreError) -> Probe {
-    if let StoreError::Queue(QueueRefusal::ProbeHoldContended(_)) = refused {
+    if matches!(
+        refused,
+        StoreError::Queue(
+            QueueRefusal::ProbeHoldContended(_) | QueueRefusal::LiftAlreadyConsumed { .. }
+        )
+    ) {
         return Probe::Held;
     }
     Probe::Parked(Park::ruled(format!(

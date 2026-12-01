@@ -1,0 +1,22 @@
+--- docs/examples/adapters/agy.json
++++ lab/adapters/agy.json
+@@ -160,7 +160,7 @@
+         "measured_on": {
+           "harness": "agy",
+           "binary": "agy",
+-          "version": "1.5.19",
++          "version": "1.5.20",
+           "host": "linux"
+         },
+         "ambient": {
+@@ -240,8 +240,8 @@
+     "stream-work-site": {
+       "status": "supported",
+       "identity": {
+-        "version": "1.5.19",
+-        "applies_to": "1.5.19"
++        "version": "1.5.20",
++        "applies_to": "1.5.20"
+       },
+       "classes": [
+         "work"

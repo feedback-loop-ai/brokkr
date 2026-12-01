@@ -1014,6 +1014,7 @@ fn an_earlier_held_round_keeps_the_later_held_end() {
     assert_eq!(
         episode.held,
         Some(super::super::HeldEnd {
+            site: String::new(),
             until: base() + Duration::seconds(5),
             provider: wait.provider,
             route: wait.route,
@@ -1096,12 +1097,9 @@ fn the_wait_rounds_park_by_name_when_the_store_bounds_or_rounds_cannot_read() {
         "DROP TABLE provider_cooldowns",
     );
     let waits = [wait()];
-    let mut charge = super::super::wait::Charge::default();
-    let mut maxima = Vec::new();
-    match engine
-        .wait_round(&events, "effect", &waits, &mut charge, base(), &mut maxima)
-        .unwrap()
-    {
+    let mut round =
+        super::super::wait::Round::new(&waits, super::super::wait::Charge::default(), base());
+    match engine.wait_round(&mut round, &events, "effect").unwrap() {
         super::super::wait::WaitRound::Parked(park) => {
             let reason = park.reason();
             assert!(
@@ -1187,12 +1185,20 @@ fn a_run_that_left_the_effect_sleeps_no_slice() {
     engine.cooldown.clock = clock;
     append_stop(&dir.path().join("forge.db"), &engine.run_id);
 
+    let known = super::super::lift::ActiveLifts::empty();
+    let mut watch = super::super::lift::SliceWatch {
+        events: &[],
+        effect_id: "",
+        waits: &[],
+        known: &known,
+        seen_lifts: super::super::lift::LiftWater::Known(0),
+    };
     let stopped = engine
-        .wait_in_slices(base() + Duration::seconds(2))
+        .wait_in_slices(&mut watch, base() + Duration::seconds(2))
         .unwrap();
     let slices = *slept.lock().unwrap();
     drive_to_stop(&mut engine);
-    assert_eq!((stopped, slices), (true, 0));
+    assert_eq!((stopped, slices), (super::super::wait::Slept::Stopped, 0));
 }
 
 /// A resume over a round already written counts that round's remainder
