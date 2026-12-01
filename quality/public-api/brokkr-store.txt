@@ -763,6 +763,9 @@ pub brokkr_store::Adoption::arrival: brokkr_store::Arrival
 pub brokkr_store::Adoption::events: usize
 pub brokkr_store::Adoption::head_hash: alloc::string::String
 pub brokkr_store::Adoption::run_id: alloc::string::String
+pub struct brokkr_store::AnsweredLift
+pub brokkr_store::AnsweredLift::answered_at: time::offset_date_time::OffsetDateTime
+pub brokkr_store::AnsweredLift::grant: brokkr_store::LiftGrant
 pub struct brokkr_store::Arrival
 pub brokkr_store::Arrival::imported_at: alloc::string::String
 pub brokkr_store::Arrival::imported_from: alloc::string::String
@@ -838,7 +841,7 @@ pub brokkr_store::Cooling::until_at: time::offset_date_time::OffsetDateTime
 impl core::convert::From<&brokkr_core::payload::provider_wait::ProviderWait> for brokkr_store::Cooling
 pub fn brokkr_store::Cooling::from(&brokkr_core::payload::provider_wait::ProviderWait) -> Self
 pub struct brokkr_store::EffectLifts
-pub brokkr_store::EffectLifts::answered: alloc::vec::Vec<brokkr_store::LiftGrant>
+pub brokkr_store::EffectLifts::answered: alloc::vec::Vec<brokkr_store::AnsweredLift>
 pub brokkr_store::EffectLifts::unconsumed: alloc::vec::Vec<brokkr_store::LiftGrant>
 pub struct brokkr_store::EntryId(pub i64)
 impl core::fmt::Display for brokkr_store::EntryId
@@ -995,7 +998,6 @@ pub fn brokkr_store::Store::effect_lifts(&self, &str, &str) -> core::result::Res
 pub fn brokkr_store::Store::grant_lifts(&mut self, &[brokkr_store::NewLiftGrant<'_>], time::offset_date_time::OffsetDateTime) -> core::result::Result<alloc::vec::Vec<brokkr_store::LiftId>, brokkr_store::StoreError>
 pub fn brokkr_store::Store::lift_high_water(&self) -> core::result::Result<i64, brokkr_store::StoreError>
 pub fn brokkr_store::Store::start_probe(&mut self, &brokkr_store::ProbeStart<'_>, time::offset_date_time::OffsetDateTime) -> core::result::Result<brokkr_store::StartedProbe, brokkr_store::StoreError>
-pub fn brokkr_store::Store::unconsumed_lifts(&self, &str, &str) -> core::result::Result<alloc::vec::Vec<brokkr_store::LiftGrant>, brokkr_store::StoreError>
 impl brokkr_store::Store
 pub fn brokkr_store::Store::answer_probe_hold(&mut self, brokkr_store::HeldProbe, time::offset_date_time::OffsetDateTime) -> core::result::Result<brokkr_store::ProbeAnswerId, brokkr_store::StoreError>
 pub fn brokkr_store::Store::append_clear(&mut self, brokkr_store::CooldownAppend<'_>, &[(&str, &str)], time::offset_date_time::OffsetDateTime) -> core::result::Result<brokkr_store::Landed, brokkr_store::StoreError>
