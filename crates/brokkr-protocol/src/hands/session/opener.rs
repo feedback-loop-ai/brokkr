@@ -144,7 +144,9 @@ impl RunState {
 /// reached from `/` one name at a time without following a link (#1091
 /// ar13, O1): how the reap and its dry run reach the engine's temporary
 /// directory, which no layout roots. `None` where a name on the way is
-/// absent. A link at any refuses, as the name it stands at and `ELOOP`;
+/// absent. A link at any refuses, as the name it stands at and `ELOOP`,
+/// but for one of macOS's own links in `/`, which that host passes
+/// (`system_link`, #1504), every name still reported as `path` spells it;
 /// one at the directory's own name is its caller's to refuse, as it opens
 /// that name following none. A path that is not absolute, or names `..`
 /// or `.`, refuses as itself and `EINVAL`; any other open that fails, a
@@ -165,7 +167,10 @@ pub(super) fn unlinked_from_root(
             _ => return Err(invalid()),
         };
         at.push(part);
-        match descended(held.as_fd(), part).map_err(at_err(&at))? {
+        let below = descended(held.as_fd(), part);
+        #[cfg(target_os = "macos")]
+        let below = below.or_else(|errno| passed(held.as_fd(), &at, part, errno));
+        match below.map_err(at_err(&at))? {
             Some(below) => held = below,
             None => return Ok(None),
         }
@@ -176,6 +181,75 @@ pub(super) fn unlinked_from_root(
 /// Build the `(PathBuf, Errno)` error mapper shared by `unlinked_from_root`.
 fn at_err(at: &Path) -> impl FnOnce(Errno) -> (PathBuf, Errno) + '_ {
     move |errno| (at.to_path_buf(), errno)
+}
+
+/// A link met on the way to the temporary directory, as observed without
+/// following it: what [`system_link`] judges.
+#[cfg(any(test, target_os = "macos"))]
+#[derive(Debug)]
+pub(super) struct Met<'a> {
+    /// The directory it stands in.
+    pub(super) holder: &'a Path,
+    /// Its owner's uid.
+    pub(super) owner: u32,
+    /// Its holder's owner's uid.
+    pub(super) holder_owner: u32,
+    /// Its holder's permission bits.
+    pub(super) holder_mode: u32,
+    /// Its target's bytes.
+    pub(super) target: &'a [u8],
+    /// Its own name.
+    pub(super) name: &'a OsStr,
+}
+
+/// Whether `link` is a system link as macOS ships `/var`, `/tmp` and `/etc`
+/// (#1504; decision 0043's addendum): it stands directly in `/`, root owns
+/// it and `/`, neither group nor other may write `/`, and it reads exactly
+/// `private/` and its own name. So only root can have made it, and only root
+/// can replace it.
+#[cfg(any(test, target_os = "macos"))]
+pub(super) fn system_link(link: &Met<'_>) -> bool {
+    use std::os::unix::ffi::OsStrExt;
+    link.holder == Path::new("/")
+        && link.owner == 0
+        && link.holder_owner == 0
+        && link.holder_mode & 0o022 == 0
+        && link.target.strip_prefix(b"private/") == Some(link.name.as_bytes())
+}
+
+/// The walk's step where `name`, at `at` in the directory `holder` holds,
+/// refused with `errno`: for a link [`system_link`] admits, the directory
+/// `private/<name>` it stands for, `private` and then `name` each entered
+/// from `holder` by [`descended`], never through the link. Anything else
+/// refuses as it did.
+#[cfg(target_os = "macos")]
+fn passed(
+    holder: BorrowedFd<'_>,
+    at: &Path,
+    name: &OsStr,
+    errno: Errno,
+) -> Result<Option<OwnedFd>, Errno> {
+    let (Errno::LOOP, Some(above)) = (errno, at.parent()) else {
+        return Err(errno);
+    };
+    let holding = rustix::fs::fstat(holder)?;
+    let link = rustix::fs::statat(holder, name, rustix::fs::AtFlags::SYMLINK_NOFOLLOW)?;
+    let target = rustix::fs::readlinkat(holder, name, Vec::new())?;
+    let met = Met {
+        holder: above,
+        owner: link.st_uid,
+        holder_owner: holding.st_uid,
+        holder_mode: super::unprivate::mode(&holding),
+        target: target.as_bytes(),
+        name,
+    };
+    if !system_link(&met) {
+        return Err(errno);
+    }
+    match descended(holder, OsStr::new("private"))? {
+        Some(private) => descended(private.as_fd(), name),
+        None => Ok(None),
+    }
 }
 
 /// What stands at one of a run state's old layout positions in its

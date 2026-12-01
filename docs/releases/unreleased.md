@@ -159,3 +159,15 @@ Changes merged since v0.16.1 that the next release's notes carry.
   other one's adapter file as `init --cli <that one>` writes it, and
   refuses a CLI named twice; a single `--cli` writes what it did.
 - **`journal backup`'s refusal of an inventory past the bound no longer reads as if the file were already at the destination** (#945).
+
+## Fixed
+
+- **On macOS dead sessions' trees in the engine's temporary directory are
+  reaped again** (#1504, decision 0043 addendum of 2026-12-01, proposed).
+  The walk to that directory from `/` followed no link, and macOS spells a
+  user's temporary directory through `/var`, a system link, so every run
+  start, sweep and dry run kept it whole and said so. On macOS that walk now
+  passes a link in `/` that root owns, in a `/` that root owns and group and
+  others cannot write, and that reads `private/` and its own name; every
+  other link refuses as before, and Linux is unchanged. The failure to reap
+  never shipped in a release.
