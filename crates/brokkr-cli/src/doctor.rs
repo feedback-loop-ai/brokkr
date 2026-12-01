@@ -431,6 +431,9 @@ enum Seats<'a> {
     Declared(BundleCredentials<'a>),
     NoBundleGiven,
     BundleDidNotCompile,
+    /// The realms map cannot be read, for this reason: no boundary is known,
+    /// so no route credential's delivery is answered (#1461).
+    MapUnread(&'a str),
 }
 
 /// Per agent, which model would be chosen HERE — by calling the same
@@ -505,10 +508,10 @@ pub(crate) fn doctor(
     // replace every house, dialect and boundary line in this report with
     // a single "realms map" one (decision 0057).
     let world = brokkr_runtime::realms::World::inspect(&workspace, realms);
-    let boundary = match &world {
-        Ok(mapped) => brokkr_runtime::boundary::resolved(mapped.as_ref(), &workspace),
-        Err(_) => Boundary::Namespace,
-    };
+    let boundary = world
+        .as_ref()
+        .map(|mapped| brokkr_runtime::boundary::resolved(mapped.as_ref(), &workspace))
+        .map_err(ToString::to_string);
     let db = db
         .map(|db| Ok(db.to_path_buf()))
         .unwrap_or_else(|| match &world {
@@ -527,7 +530,7 @@ pub(crate) fn doctor(
         },
         tool_version,
         ambient_variable,
-        boundary,
+        &boundary,
         dsh_provider_line,
     );
     floors::report(&mut report, &defaults.adapters);
@@ -827,7 +830,7 @@ fn doctor_in(
         },
         probe,
         ambient,
-        boundary,
+        &Ok(boundary),
         composite,
     )
     .0
@@ -838,7 +841,7 @@ fn doctor_observed(
     paths: Paths<'_>,
     probe: fn(&str) -> Option<String>,
     ambient: fn(&str) -> bool,
-    boundary: Boundary,
+    boundary: &Result<Boundary, String>,
     composite: CompositeProbe,
 ) -> (Report, Availability) {
     let Paths {
@@ -883,7 +886,11 @@ fn doctor_observed(
     // consequence, generalised). The boundary is never simulated.
     let offers = boundary::offered(&probe);
     report.ok("boundaries", boundary::doctor_line(&offers));
-    match boundary::hands_line(boundary, &offers[&boundary], hands) {
+    // With the realms map unread, the `hands` line is judged as `namespace`,
+    // as it always has been. That answer judges this line alone and decides
+    // no delivery: the credential lines below read the unread map itself.
+    let judged = boundary.as_ref().map_or(Boundary::Namespace, |read| *read);
+    match boundary::hands_line(judged, &offers[&judged], hands) {
         (true, line) => report.ok("hands", line),
         (false, line) => report.warn("hands", line),
     }
@@ -929,13 +936,16 @@ fn doctor_observed(
     });
     let route_sites = bundle
         .compiled()
-        .map(|bundle| bundle.route_credential_sites(Some(boundary)))
+        .map(brokkr_runtime::Bundle::route_credential_sites)
         .unwrap_or_default();
     let creds = declared.as_ref().map(|declared| BundleCredentials {
         declared,
         routes: &route_sites,
     });
-    let seats = bundle.seats(creds);
+    let seats = match boundary {
+        Ok(_) => bundle.seats(creds),
+        Err(unread) => Seats::MapUnread(unread),
+    };
     secrets::report(&mut report, adapters_root, secrets_store, seats, ambient);
     paths::report_database(&mut report, db);
 

@@ -7,7 +7,9 @@
 //! in the adapters tree, it reports whether the credential is delivered from
 //! the store to a dsh hands candidate, bound by a declaring seat, or ambient,
 //! and names any dsh candidate left undelivered because dsh's own tools are
-//! live. Names only, never a value.
+//! live. Where the realms map cannot be read, no boundary is known: every
+//! route credential is declared, not proven delivered. Names only, never a
+//! value.
 
 use std::path::Path;
 
@@ -115,6 +117,47 @@ fn report_route(
             "bundle did not compile; seat declarations unchecked",
             ambient,
         ),
+        Seats::MapUnread(unread) => report_map_unread(
+            report,
+            (&label, route, variable),
+            secrets_store,
+            in_store,
+            unread,
+            ambient,
+        ),
+    }
+}
+
+/// Report one route where the realms map cannot be read: no boundary is
+/// known, so whatever the store holds, the credential is declared and not
+/// proven delivered, and its ambient variable is warned (#1461).
+fn report_map_unread(
+    report: &mut Report,
+    (label, route, variable): (&str, &str, &str),
+    secrets_store: &SecretsStore,
+    in_store: bool,
+    unread: &str,
+    ambient: fn(&str) -> bool,
+) {
+    let holds = if in_store { "holds" } else { "does not hold" };
+    report.warn(
+        label,
+        format!(
+            "'{variable}' is declared, not proven delivered, because the realms map cannot be \
+             read: {unread}; store {} ({}) {holds} it (decision 0040 ruling 4)",
+            secrets_store.path.display(),
+            secrets_store.source
+        ),
+    );
+    if ambient(variable) {
+        warn_ambient(
+            report,
+            route,
+            variable,
+            &secrets_store.path,
+            Seats::MapUnread(unread),
+            RouteAmbient::None,
+        );
     }
 }
 
@@ -389,6 +432,10 @@ fn ambient_checked(
              to ask and this checked membership of the bindings store at \
              {} and not whether any seat binds it (decision 0040 ruling 4)",
             secrets_store.display()
+        ),
+        Seats::MapUnread(unread) => format!(
+            "the realms map cannot be read ({unread}), so no boundary is known and no delivery \
+             was proven (decision 0040 ruling 4)"
         ),
     }
 }

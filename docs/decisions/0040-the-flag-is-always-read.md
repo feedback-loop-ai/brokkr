@@ -190,13 +190,15 @@ proposed 2026-11-30 addendum to decision 0012 (operator ruling `#1461`,
   not ambient, when the inspected bundle runs a dsh candidate whose launch
   carries Brokkr's sealed boxed hands on that route (decided by the same
   rule the driver calls at spawn, using the site's hands state and the
-  boundary this host resolves for the engine) and the resolved secrets
-  store holds the variable. Where delivery is not proven (for example an
-  unboxed boundary such as `harness` or `open`, or a boundary that cannot
-  be proven ahead of time), `doctor` never reports delivered and keeps the
-  ambient warning. Ambient means a variable present in the process
-  environment that no seat of the inspected bundle declares in `secrets`
-  and no route-credential delivery covers.
+  boundary the bundle was compiled under, the one the engine seals its
+  launches from) and the resolved secrets store holds the variable. Where
+  delivery is not proven (for example an unboxed boundary such as
+  `harness` or `open`, a boundary that cannot be proven ahead of time, or
+  a realms map that cannot be read, which names no boundary at all),
+  `doctor` never reports delivered and keeps the ambient warning. Ambient
+  means a variable present in the process environment that no seat of the
+  inspected bundle declares in `secrets` and no route-credential delivery
+  covers.
 - **Per-route doctor reporting.** `brokkr doctor` reports per route
   whether the credential is delivered from the resolved store (naming the
   store and why it was chosen), bound by a declaring seat, or ambient. It

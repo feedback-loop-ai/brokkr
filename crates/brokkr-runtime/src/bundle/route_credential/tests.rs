@@ -384,13 +384,10 @@ fn bundle_route_credential_sites_reports_agent_hands_non_hands_and_inline_sites(
     let bundle = compile_default(json!({"agent": "dash-hands", "results": ["built"]})).unwrap();
     // Fallback chain mixing Some and None candidates exercises both arms
     let fb = compile_default(json!({"agent": "fallback-worker", "results": ["built"]})).unwrap();
-    assert_eq!(
-        fb.route_credential_sites(Some(Boundary::Namespace)).len(),
-        2
-    );
+    assert_eq!(fb.route_credential_sites().len(), 2);
 
     assert_eq!(
-        bundle.route_credential_sites(Some(Boundary::Namespace)),
+        bundle.route_credential_sites(),
         vec![RouteCredentialSite {
             site: "work".into(),
             candidate: Some("dash-hands (qwen4-max)".into()),
@@ -403,7 +400,7 @@ fn bundle_route_credential_sites_reports_agent_hands_non_hands_and_inline_sites(
     // Inline site without hands
     let bundle = compile_default(inline_dsh_work("dashscope/qwen4-max")).unwrap();
     assert_eq!(
-        bundle.route_credential_sites(Some(Boundary::Namespace)),
+        bundle.route_credential_sites(),
         vec![RouteCredentialSite {
             site: "work".into(),
             candidate: None,
@@ -421,38 +418,27 @@ fn bundle_route_credential_sites_follows_boundary_and_unproven_seal() {
     use brokkr_protocol::adapters::NotDeliveredReason;
 
     let dir = tempfile::tempdir().unwrap();
-    let hands_bundle =
+    let mut hands_bundle =
         compile_default(json!({"agent": "dash-hands", "results": ["built"]})).unwrap();
-    let check =
-        |boundary: Option<Boundary>| hands_bundle.route_credential_sites(boundary)[0].delivery;
+    assert_eq!(hands_bundle.boundary, Boundary::Namespace);
+    // The bundle's own boundary, the one the engine seals from, decides.
+    let mut check = |boundary: Boundary| {
+        hands_bundle.boundary = boundary;
+        hands_bundle.route_credential_sites()[0].delivery
+    };
+    let unboxed = |boundary| {
+        RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::UnboxedBoundary(boundary))
+    };
+    let unsealed =
+        RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::UnsealedLaunch);
     assert_eq!(
-        check(Some(Boundary::Namespace)),
+        check(Boundary::Namespace),
         RouteCredentialDelivery::Delivered
     );
-    assert_eq!(
-        check(Some(Boundary::Harness)),
-        RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::UnboxedBoundary(
-            SealedBoundary::Harness,
-        ))
-    );
-    assert_eq!(
-        check(Some(Boundary::Open)),
-        RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::UnboxedBoundary(
-            SealedBoundary::Open,
-        ))
-    );
-    assert_eq!(
-        check(Some(Boundary::Seatbelt)),
-        RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::UnsealedLaunch)
-    );
-    assert_eq!(
-        check(Some(Boundary::Container)),
-        RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::UnsealedLaunch)
-    );
-    assert_eq!(
-        check(None),
-        RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::UnsealedLaunch)
-    );
+    assert_eq!(check(Boundary::Harness), unboxed(SealedBoundary::Harness));
+    assert_eq!(check(Boundary::Open), unboxed(SealedBoundary::Open));
+    assert_eq!(check(Boundary::Seatbelt), unsealed);
+    assert_eq!(check(Boundary::Container), unsealed);
     assert_eq!(
         crate::boundary::resolved(None, dir.path()),
         Boundary::Namespace

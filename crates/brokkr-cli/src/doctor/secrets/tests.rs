@@ -605,14 +605,16 @@ fn doctor_matches_driver_delivery_across_boundaries_no_hands_and_unproven() {
         "{plain}"
     );
 
-    let compiled = brokkr_runtime::Bundle::compile_under(
+    let mut compiled = brokkr_runtime::Bundle::compile_under(
         &fx.hands_bundle,
         &fx.agents,
         &fx.adapters,
         Boundary::Namespace,
     )
     .unwrap();
-    let unproven_sites = compiled.route_credential_sites(None);
+    // A boundary no engine here builds proves no sealed launch.
+    compiled.boundary = Boundary::Seatbelt;
+    let unproven_sites = compiled.route_credential_sites();
     let store = SecretsStore {
         path: fx.store_path,
         source: SecretsStoreSource::Host,
@@ -633,4 +635,122 @@ fn doctor_matches_driver_delivery_across_boundaries_no_hands_and_unproven() {
         unproven.contains("declared, not proven delivered"),
         "{unproven}"
     );
+}
+
+/// #1461: with the realms map unread, the report reads no boundary at all.
+/// Even a bundle that compiled, with a store holding the variable, has no
+/// delivery answered: the credential is declared, not proven delivered, and
+/// its ambient variable is warned, each naming the unread map.
+#[test]
+fn doctor_reports_nothing_delivered_where_the_realms_map_cannot_be_read() {
+    use brokkr_core::realms::Boundary;
+
+    let fx = s1_boundary_fixture();
+    let report = |store_path: &Path, ambient: fn(&str) -> bool| {
+        let compiled = brokkr_runtime::Bundle::compile_under(
+            &fx.hands_bundle,
+            &fx.agents,
+            &fx.adapters,
+            Boundary::Namespace,
+        )
+        .unwrap();
+        let inspected =
+            crate::doctor::folder::Inspected::Given(fx.hands_bundle.clone(), Ok(compiled));
+        let store = Ok(SecretsStore {
+            path: store_path.to_path_buf(),
+            source: SecretsStoreSource::Host,
+        });
+        let paths = crate::doctor::Paths {
+            db: Ok(&fx.db),
+            library_root: &fx.agents,
+            adapters_root: &fx.adapters,
+            secrets_store: &store,
+        };
+        let unread = Err("the map's own words".to_string());
+        crate::doctor::doctor_observed(
+            &inspected,
+            paths,
+            |_| Some("1.0".into()),
+            ambient,
+            &unread,
+            crate::doctor::no_composite,
+        )
+        .0
+        .render()
+    };
+    let declared = |holds: &str, store: &Path| {
+        format!(
+            "warn     credential dashscope: 'DASHSCOPE_API_KEY' is declared, not proven \
+             delivered, because the realms map cannot be read: the map's own words; store {} \
+             (host) {holds} it (decision 0040 ruling 4)",
+            store.display()
+        )
+    };
+
+    let held = report(&fx.store_path, |name| name == "DASHSCOPE_API_KEY");
+    assert!(!held.contains("is delivered from store"), "{held}");
+    assert!(held.contains(&declared("holds", &fx.store_path)), "{held}");
+    assert!(
+        held.contains(
+            "warn     route dashscope: credential 'DASHSCOPE_API_KEY' is satisfied from the \
+             process environment"
+        ) && held.contains(
+            "the realms map cannot be read (the map's own words), so no boundary is known and \
+             no delivery was proven"
+        ),
+        "{held}"
+    );
+
+    let absent = fx.db.with_file_name("absent.env");
+    let unset = report(&absent, |_| false);
+    assert!(!unset.contains("is delivered from store"), "{unset}");
+    assert!(
+        unset.contains(&declared("does not hold", &absent)),
+        "{unset}"
+    );
+    assert!(!unset.contains("warn     route dashscope:"), "{unset}");
+}
+
+/// #1461: `brokkr doctor` over a realms map that cannot be read compiles no
+/// bundle, so no route site exists, and its report says no credential is
+/// delivered: each declared route is not proven, and the ambient variable is
+/// warned.
+#[cfg(target_os = "linux")]
+#[test]
+fn public_doctor_over_an_unreadable_realms_map_prints_no_delivery() {
+    use crate::doctor::hermetic_tests::{host_tool, rerun_alone};
+    if rerun_alone(&[("git", &host_tool("git"))]) {
+        return;
+    }
+    let fx = s1_boundary_fixture();
+    let root = fx.db.parent().unwrap().to_path_buf();
+    std::fs::write(root.join("realms.json"), "not json").unwrap();
+    let mut env = crate::tests::env_guard::EnvGuard::lock();
+    env.set("HOME", &root);
+    env.set("XDG_STATE_HOME", root.join(".local/state"));
+    env.set("DASHSCOPE_API_KEY", "fake-ambient-1461br2");
+    let mut defaults = DoctorDefaults::of(root, Some(fx.store_path.clone()));
+    defaults.agents = fx.agents.clone();
+    defaults.adapters = fx.adapters.clone();
+
+    let rendered =
+        crate::doctor::doctor(Some(&fx.hands_bundle), Some(&fx.db), &defaults, None).render();
+
+    assert!(!rendered.contains("is delivered from store"), "{rendered}");
+    assert!(rendered.contains("MISSING  bundle:"), "{rendered}");
+    assert!(
+        rendered.contains(
+            "warn     credential dashscope: 'DASHSCOPE_API_KEY' is declared, not proven \
+             delivered, because the realms map cannot be read:"
+        ),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(
+            "warn     route dashscope: credential 'DASHSCOPE_API_KEY' is satisfied from the \
+             process environment"
+        ),
+        "{rendered}"
+    );
+    assert!(!rendered.contains("fake-ambient-1461br2"), "{rendered}");
 }

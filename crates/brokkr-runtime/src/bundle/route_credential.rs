@@ -63,42 +63,40 @@ pub struct RouteCredentialSite {
     pub delivery: RouteCredentialDelivery,
 }
 
-/// Convert a site's compiled hands state and resolved host boundary into the
-/// shared [`LaunchHands`] input for [`route_credential_delivery`]. An unknown
-/// boundary (`None`) or an unbuilt boundary (`seatbelt`/`container`) cannot
-/// prove a sealed boxed launch and yields [`LaunchHands::Unsealed`].
-fn site_launch_hands(has_hands: bool, boundary: Option<Boundary>) -> LaunchHands {
+/// Convert a site's compiled hands state and the bundle's boundary into the
+/// shared [`LaunchHands`] input for [`route_credential_delivery`]. An unbuilt
+/// boundary (`seatbelt`/`container`) cannot prove a sealed boxed launch and
+/// yields [`LaunchHands::Unsealed`].
+fn site_launch_hands(has_hands: bool, boundary: Boundary) -> LaunchHands {
     if !has_hands {
         return LaunchHands::Sealed {
             has_hands: false,
             boundary: None,
         };
     }
-    let sealed = boundary.and_then(|boundary| match built_boundary(boundary) {
-        Ok(BuiltBoundary::Namespace) => Some(SealedBoundary::Namespace),
-        Ok(BuiltBoundary::Harness) => Some(SealedBoundary::Harness),
-        Ok(BuiltBoundary::Open) => Some(SealedBoundary::Open),
-        Err(_) => None,
-    });
-    match sealed {
-        Some(boundary) => LaunchHands::Sealed {
-            has_hands: true,
-            boundary: Some(boundary),
-        },
-        None => LaunchHands::Unsealed,
+    let sealed = match built_boundary(boundary) {
+        Ok(BuiltBoundary::Namespace) => SealedBoundary::Namespace,
+        Ok(BuiltBoundary::Harness) => SealedBoundary::Harness,
+        Ok(BuiltBoundary::Open) => SealedBoundary::Open,
+        Err(_) => return LaunchHands::Unsealed,
+    };
+    LaunchHands::Sealed {
+        has_hands: true,
+        boundary: Some(sealed),
     }
 }
 
 impl Bundle {
     /// Every compiled site candidate carrying an adapter-declared route
-    /// credential, with its delivery answer under `boundary` (`None` when the
-    /// boundary cannot be known ahead of time), in deterministic site and
-    /// candidate order, for `brokkr doctor` (decision 0040 ruling 4 proposed
-    /// addendum, #1461 item 5, R7).
-    pub fn route_credential_sites(&self, boundary: Option<Boundary>) -> Vec<RouteCredentialSite> {
+    /// credential, with its delivery answer under the boundary this bundle was
+    /// compiled under, the one the engine seals each launch from, in
+    /// deterministic site and candidate order, for `brokkr doctor` (decision
+    /// 0040 ruling 4 proposed addendum, #1461 item 5, R7).
+    pub fn route_credential_sites(&self) -> Vec<RouteCredentialSite> {
         let mut out = Vec::new();
         for (site, facts) in &self.sites {
-            let hands = site_launch_hands(matches!(facts.hands, HandsState::Hands(_)), boundary);
+            let hands =
+                site_launch_hands(matches!(facts.hands, HandsState::Hands(_)), self.boundary);
             for candidate in &facts.chain {
                 if let Some(cred) = &candidate.route_credential {
                     out.push(RouteCredentialSite {
