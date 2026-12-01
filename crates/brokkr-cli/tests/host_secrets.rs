@@ -585,6 +585,7 @@ fn secrets_and_probe_refuse_unresolvable_workspace_store() {
     let fx = HostSecretsFixture::new();
     let ws = fx.workspace_store();
     std::fs::create_dir_all(&ws).unwrap();
+    let ws = ws.canonicalize().unwrap();
     let expected = format!(
         "secrets store '{}' is a directory, not a regular file",
         ws.display()
