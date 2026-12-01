@@ -7,7 +7,6 @@ use brokkr_core::envelope::EventType;
 use brokkr_core::park::Park;
 use brokkr_core::{EventEnvelope, ProbeAnswer, ProviderWait};
 use brokkr_store::{AnsweredLift, LiftGrant, Store, StoreError};
-use serde_json::Value;
 use thiserror::Error;
 use time::OffsetDateTime;
 
@@ -418,15 +417,22 @@ impl Engine {
 }
 
 fn is_lift_event(events: &[EventEnvelope], event: &EventEnvelope) -> bool {
+    use EventType::*;
+
     match event.event_type {
-        EventType::OperatorCommanded => {
-            event.payload.get("command").and_then(Value::as_str) == Some("lift")
+        OperatorCommanded => commanded_lift(event),
+        OperatorAccepted | OperatorRejected => {
+            crate::engine::operator::command_for(events, event).is_some_and(commanded_lift)
         }
-        EventType::OperatorAccepted | EventType::OperatorRejected => {
-            crate::engine::operator::command_for(events, event).is_some_and(|cmd| {
-                cmd.payload.get("command").and_then(Value::as_str) == Some("lift")
-            })
-        }
-        _ => false,
+        RunStarted | PhaseEntered | EffectRequested | EffectStarted | EffectCheckpointed
+        | EffectSucceeded | EffectFailed | EffectIndeterminate | TransitionDecided | RunParked
+        | RunCompleted | RunStopped => false,
     }
+}
+
+fn commanded_lift(event: &EventEnvelope) -> bool {
+    brokkr_core::operator_command(event)
+        .ok()
+        .and_then(|(_, word)| brokkr_core::fold::OperatorCommand::parse(word))
+        == Some(brokkr_core::fold::OperatorCommand::Lift)
 }

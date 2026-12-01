@@ -361,6 +361,12 @@ fn a_lift_and_an_annotation_during_a_live_wait_keep_the_engines_fence() {
     );
 }
 
+#[test]
+fn a_commanded_retry_in_a_lift_tail_keeps_the_engines_fence() {
+    own_engine!();
+    mixed_wait_tail_keeps_fence(OperatorCommand::Retry.as_str(), json!({}));
+}
+
 fn mixed_wait_tail_keeps_fence(command: &'static str, args: serde_json::Value) {
     let dir = tempfile::tempdir().unwrap();
     let (mut engine, now, journal) = ordinary_lift_run(dir.path(), Probed::Answer, 2, 10);
