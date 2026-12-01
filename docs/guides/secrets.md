@@ -221,8 +221,9 @@ without declaring `secrets` on each seat (decision 0012's proposed
   variable wherever any candidate of the route is not delivered it, naming
   that candidate and why, even where other candidates of the route are
   delivered; a route whose every candidate is delivered does not warn. Where
-  the realms map cannot be read, no boundary is known: every route
-  credential is declared, not proven delivered, and its ambient variable is
+  no secrets store can be placed, or the realms map cannot be read (so no
+  boundary is known), every route credential is declared, not proven
+  delivered, and its ambient variable is
   warned. Names only, never a value.
 - **How to bind one.** Store the provider key in the machine-wide host
   store (or a workspace store) from STDIN:

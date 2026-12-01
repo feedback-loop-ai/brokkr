@@ -26,6 +26,8 @@ use brokkr_runtime::{Adapters, Bundle};
 use super::{BundleCredentials, Report, Seats};
 
 /// Report the resolved secrets store and every route's credential status.
+/// A store that cannot be placed keeps every route's line: none of them is
+/// proven delivered.
 pub(super) fn report(
     report: &mut Report,
     adapters_root: &Path,
@@ -33,35 +35,11 @@ pub(super) fn report(
     seats: Seats<'_>,
     ambient: fn(&str) -> bool,
 ) {
-    let secrets_store = match secrets_store {
-        Ok(store) => store,
+    let placed = match secrets_store {
+        Ok(store) => Ok((store, report_store(report, store))),
         Err(error) => {
             report.missing("secrets store", error.to_string());
-            return;
-        }
-    };
-    let held = match brokkr_protocol::secret::store_bindability(&secrets_store.path) {
-        Ok(held) => {
-            report.ok(
-                "secrets store",
-                format!(
-                    "{} ({})",
-                    secrets_store.path.display(),
-                    secrets_store.source
-                ),
-            );
-            held
-        }
-        Err(error) => {
-            report.warn(
-                "secrets store",
-                format!(
-                    "{} ({}): {error}",
-                    secrets_store.path.display(),
-                    secrets_store.source
-                ),
-            );
-            Vec::new()
+            Err(error.to_string())
         }
     };
     let Ok(adapters) = Adapters::load(adapters_root) else {
@@ -69,15 +47,52 @@ pub(super) fn report(
     };
     for adapter in adapters.providers() {
         for (route, variable) in &adapter.credentials {
-            report_route(
-                report,
-                (route, variable),
-                secrets_store,
-                &held,
-                seats,
-                ambient,
-            );
+            let declared = (route.as_str(), variable.as_str());
+            match &placed {
+                Ok((store, held)) => report_route(report, declared, store, held, seats, ambient),
+                Err(unplaced) => report_unplaced(report, declared, unplaced, ambient),
+            }
         }
+    }
+}
+
+/// The resolved store's own line, and what it holds: a warning, and nothing
+/// held, where it cannot be read.
+fn report_store(report: &mut Report, store: &SecretsStore) -> Vec<(String, bool)> {
+    match brokkr_protocol::secret::store_bindability(&store.path) {
+        Ok(held) => {
+            report.ok("secrets store", describe(store));
+            held
+        }
+        Err(error) => {
+            report.warn("secrets store", format!("{}: {error}", describe(store)));
+            Vec::new()
+        }
+    }
+}
+
+/// Report one route where no store can be placed, for this reason: whatever
+/// binds it, the credential is declared and not proven delivered, and its
+/// ambient variable is warned (#1461).
+fn report_unplaced(
+    report: &mut Report,
+    (route, variable): (&str, &str),
+    unplaced: &str,
+    ambient: fn(&str) -> bool,
+) {
+    report.warn(
+        &format!("credential {route}"),
+        format!(
+            "'{variable}' is declared, not proven delivered, because no secrets store can be \
+             placed: {unplaced} (decision 0040 ruling 4)"
+        ),
+    );
+    if ambient(variable) {
+        let checked = format!(
+            "no secrets store can be placed ({unplaced}), so no delivery was proven (decision \
+             0040 ruling 4)"
+        );
+        ambient_line(report, (route, variable), &checked);
     }
 }
 
@@ -561,6 +576,11 @@ fn warn_ambient(
     route_ambient: RouteAmbient<'_>,
 ) {
     let checked = ambient_checked(route, variable, secrets_store, seats, route_ambient);
+    ambient_line(report, (route, variable), &checked);
+}
+
+/// The ambient warning's words, ending with what was `checked`.
+fn ambient_line(report: &mut Report, (route, variable): (&str, &str), checked: &str) {
     report.warn(
         &format!("route {route}"),
         format!(

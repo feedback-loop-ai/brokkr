@@ -251,10 +251,12 @@ fn doctor_reports_unbound_route_state() {
     );
 }
 
-/// #1461r4 C3: when the secrets store cannot be resolved (for example, host
-/// configuration unplaced or a dangling workspace store symlink), doctor
-/// reports `MISSING` on `secrets store`, marks the report unhealthy, and stops
-/// before reporting any route line.
+/// #1461r4 C3 and #1461: when the secrets store cannot be resolved (for
+/// example, host configuration unplaced or a dangling workspace store
+/// symlink), doctor reports `MISSING` on `secrets store`, marks the report
+/// unhealthy, and still reports every route it can name: declared, not proven
+/// delivered, with the placement error, and its ambient variable warned, with
+/// the realms map read or not.
 #[test]
 fn doctor_reports_missing_when_secrets_store_cannot_be_resolved() {
     use brokkr_runtime::admission::HostError;
@@ -267,16 +269,41 @@ fn doctor_reports_missing_when_secrets_store_cannot_be_resolved() {
 
     let assert_missing = |res: &Result<SecretsStore, SecretsStoreError>| {
         let err = res.as_ref().unwrap_err();
-        let mut out = Report {
-            healthy: true,
-            lines: Vec::new(),
+        let declared = |route: &str, variable: &str| {
+            format!(
+                "warn     credential {route}: '{variable}' is declared, not proven delivered, \
+                 because no secrets store can be placed: {err} (decision 0040 ruling 4)"
+            )
         };
-        report(&mut out, &adapters, res, Seats::NoBundleGiven, |_| false);
-        assert!(
-            !out.healthy,
-            "unresolvable secrets store must mark doctor unhealthy"
-        );
-        assert_eq!(out.render(), format!("MISSING  secrets store: {err}"));
+        for seats in [Seats::NoBundleGiven, Seats::MapUnread("the map's words")] {
+            let mut out = Report {
+                healthy: true,
+                lines: Vec::new(),
+            };
+            report(&mut out, &adapters, res, seats, |name| {
+                name == "PARTNER_API_KEY"
+            });
+            assert!(
+                !out.healthy,
+                "unresolvable secrets store must mark doctor unhealthy"
+            );
+            let warned = format!(
+                "warn     route partner: credential 'PARTNER_API_KEY' is satisfied from the \
+                 process environment — an ambient value is journaled nowhere and moves no digest \
+                 (decision 0036 ruling 5); no secrets store can be placed ({err}), so no \
+                 delivery was proven (decision 0040 ruling 4)"
+            );
+            assert_eq!(
+                out.render(),
+                [
+                    format!("MISSING  secrets store: {err}"),
+                    declared("nearby", "NEARBY_API_KEY"),
+                    declared("partner", "PARTNER_API_KEY"),
+                    warned,
+                ]
+                .join("\n")
+            );
+        }
     };
 
     // 1. Host unplaced, no workspace store.
@@ -850,6 +877,34 @@ fn public_doctor_over_an_unreadable_realms_map_prints_no_delivery() {
         "{rendered}"
     );
     assert!(!rendered.contains("fake-ambient-1461br2"), "{rendered}");
+
+    // The default workspace store a dangling link too: no store can be
+    // placed, and each route keeps its line and its warning.
+    let root = fx.db.parent().unwrap().to_path_buf();
+    let state = root.join(".brokkr/state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::os::unix::fs::symlink(root.join("gone.env"), state.join("secrets.env")).unwrap();
+    let mut unplaced = DoctorDefaults::of(root, None);
+    unplaced.agents = fx.agents.clone();
+    unplaced.adapters = fx.adapters.clone();
+    let refusal = unplaced.secrets.as_ref().unwrap_err().to_string();
+
+    let rendered =
+        crate::doctor::doctor(Some(&fx.hands_bundle), Some(&fx.db), &unplaced, None).render();
+
+    assert!(
+        rendered.contains(&format!("MISSING  secrets store: {refusal}")),
+        "{rendered}"
+    );
+    assert!(
+        rendered.contains(&format!(
+            "warn     credential dashscope: 'DASHSCOPE_API_KEY' is declared, not proven \
+             delivered, because no secrets store can be placed: {refusal}"
+        )),
+        "{rendered}"
+    );
+    assert!(rendered.contains(AMBIENT), "{rendered}");
+    assert!(!rendered.contains("is delivered from store"), "{rendered}");
 }
 
 const AMBIENT: &str = "warn     route dashscope: credential 'DASHSCOPE_API_KEY' is satisfied from \

@@ -196,8 +196,9 @@ proposed 2026-11-30 addendum to decision 0012 (operator ruling `#1461`,
   secrets store holds the variable with a value the driver's binder takes.
   Where delivery is not proven (for example an unboxed boundary such as
   `harness` or `open`, a boundary that cannot be proven ahead of time, a
-  bundle launch refuses here, a value the binder refuses, or a realms map
-  that cannot be read, which names no boundary at all),
+  bundle launch refuses here, a value the binder refuses, a secrets store
+  that cannot be placed, or a realms map that cannot be read, which names
+  no boundary at all),
   `doctor` never reports delivered. It warns the ambient variable wherever
   any candidate of the route is not delivered it, naming that candidate and
   why, whatever else binds the variable; a route whose every candidate is
