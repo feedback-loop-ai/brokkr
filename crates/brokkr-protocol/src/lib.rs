@@ -528,7 +528,8 @@ pub struct CleanupEvidence {
     cleanup: Cleanup,
 }
 
-// The hands-side modules import nothing of the driver side (decision 0129).
+// No module here imports a driver, and none that stays here imports one of
+// the hands' (decision 0129).
 #[cfg(test)]
 mod module_layers_tests;
 
