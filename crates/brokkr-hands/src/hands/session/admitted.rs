@@ -295,10 +295,11 @@ pub(super) fn listing(
 /// before any reap or listing touches it (#1091 ar12, H3), as a
 /// run state's session root is ([`entered`]): the directory above it is
 /// reached from `/` by the one opener, following no link at any name
-/// (#1091 ar13, O1), so a link anywhere on its path refuses; `tmp` itself
-/// is opened in it as a directory following no link, and both are judged
-/// through their descriptors
-/// ([`shared`]) before anything is listed. An absent directory holds no
+/// (#1091 ar13, O1), so a link anywhere on its path refuses, macOS's own
+/// links in `/` excepted ([`super::opener::unlinked_from_root`], #1504);
+/// `tmp` itself is opened in it as a directory following no link, and both
+/// are judged through their descriptors ([`shared`]) before anything is
+/// listed. An absent directory holds no
 /// tree to reap (`None`). One at an old layout position, any run state's
 /// `hands` or `scratch` in a worktree, is never reaped or counted, whoever
 /// calls ([`laid_out`], #1091 ar15, H1): it is kept whole, and the sweep

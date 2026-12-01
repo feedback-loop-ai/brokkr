@@ -14,7 +14,7 @@ the run view's seat row (`.seat.json`).
 
 | Figure | Source |
 | --- | --- |
-| Live turns of the first three measurements | controller, 2026-11-20, Linux workstation (the fourth through tenth measurements carry their own dates, versions and slugs below) |
+| Live turns of the first three measurements | controller, 2026-11-20, Linux workstation (the fourth through eleventh measurements carry their own dates, versions and slugs below) |
 | The flag list | `agy --help`, recorded as `help.txt` |
 | The model list | `agy models`, recorded as `models.txt` |
 | The environment names | `strings` of the installed 1.5.13 binary, 2026-11-20 |
@@ -28,7 +28,7 @@ No implementing seat can re-run these figures, because none has a signed-in
 | Item | Value |
 | --- | --- |
 | Host | Linux x86-64, Ubuntu, `kernel.apparmor_restrict_unprivileged_userns = 1`. macOS: pending |
-| Antigravity CLI | 1.5.13 (`version.txt`) for everything but the fifth, sixth and seventh measurements, which ran on 1.5.14, the eighth, which ran on 1.5.17, and the ninth, which ran on 1.5.18; one native binary of 270,103,240 bytes that Google's installer (`https://antigravity.google/cli/install.sh`, SHA-512 checked against its manifest) put at `~/.local/bin/agy` |
+| Antigravity CLI | 1.5.13 (`version.txt`) for everything but the fifth, sixth and seventh measurements, which ran on 1.5.14, the eighth, which ran on 1.5.17, the ninth, which ran on 1.5.18, the tenth, which ran on 1.5.19, and the eleventh, which ran on 1.5.20; one native binary of 270,103,240 bytes that Google's installer (`https://antigravity.google/cli/install.sh`, SHA-512 checked against its manifest) put at `~/.local/bin/agy` |
 | Account | a personal Google account on the Google AI Ultra plan, signed in through the browser; the login is one file, `~/.gemini/antigravity-cli/antigravity-oauth-token`, mode 0600 |
 | Working directory | a scratch directory under `/var/tmp/probe-agy/` for each lab turn (the eighth measurement's two engine seats ran in linked git worktrees) |
 | Model | `--model gemini-3.8-flash-low` for the first through seventh measurements and the ninth, except the named-model and model-refusal turns and the ninth's three `gemini-4-neon` turns; the eighth measurement ran on `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-sonnet-5-5-high` and `claude-sonnet-5-5-low` as its section states |
@@ -1021,6 +1021,124 @@ servers planted in the operator's own configuration during a rejoin (the
 rejoin's HOME held the driver's empty set; the planted servers of `l2b-02`,
 `l2b-03` and `l2c-11` were measured on rejoins without the driver), the
 Claude slugs, and macOS.
+
+## Eleventh measurement, on 1.5.20: the unboxed rejoin again, after agy updated itself (2026-12-01)
+
+Two engine runs measured by the controller on Antigravity CLI 1.5.20 on Linux
+(#1227, decision 0075 level 2): four turns `l4-*` on `gemini-4-neon` at `low`.
+The host's `agy` had updated itself from 1.5.19 on 2026-11-30, the day after
+the tenth measurement. The version is matched exactly (rule R3), so by that
+rule the example's shape at 1.5.19 no longer covered this host's `agy`; no
+declined turn was recorded.
+
+Each run is one `brokkr run` of the tenth measurement's lab recipe, using its
+work seat's agent (`l3-lab-agent.json`), its verify seat's script
+(`l3-verify-seat.sh`) and its feature text (`l3-feature.txt`), so the work
+seat, which has no hands, is visited twice. The engine is built from main at
+`7137e21a3` as it is, with no lab patch. The lab's adapter is the
+example adapter of that commit with three strings changed to 1.5.20, the
+resume MCP row's `measured_on` version and the two versions of the shape's
+identity (`l4-lab-adapter.diff`). The first run is `l4-01` and `l4-02`; the
+second, `l4-11` and `l4-12`, has `agy` behind `l3-tee.txt`. The names `l4-03`
+to `l4-10` are taken by turns that are not in this record.
+
+### Provenance
+
+| Figure | Source |
+| --- | --- |
+| The pass (`l4-01`, `l4-02`, `l4-11`, `l4-12`; `l4-turns.log`, `l4-facts.log`) | controller, 2026-12-01, Linux workstation, Antigravity CLI 1.5.20 |
+| `l4-lab-adapter.diff` | the lab's adapter against the example adapter |
+| `l3-lab-agent.json`, `l3-verify-seat.sh`, `l3-feature.txt`, `l3-tee.txt` | the tenth measurement's work seat agent, verify seat script, feature text and stream keeper, used again |
+| `l4-11-cold-tee.ndjson`, `l4-12-rejoin-tee.ndjson` | the second run's two streams, reduced by the controller to each row's event, ids, state and `usage` |
+| `l4-02-rejoin.transcript.txt` | what `brokkr runs transcript` printed for the first run's conversation, both visits |
+
+`l4-turns.log` and `l4-facts.log` are the controller's own lists, in the form
+of the tenth measurement's: each `agy` child's argv, HOME and directory, the
+journal's checkpoints for the turn, what the turn's HOME held at launch, and
+what each run's return visit left in its worktree. The reduced streams drop
+every text member and the printed transcript cuts long texts short, so none of
+the three is byte for byte. The worktree's path is written `<worktree labN>`
+and the operator's home `<operator HOME>`.
+
+### The turns
+
+All four turns' finishing rows in the journal record exit code 0.
+
+| Turn | Run | What the journal records of the launch | What happened |
+| --- | --- | --- | --- |
+| `l4-01-cold` | first | `launch: "cold"`, a root of kind `agy-conversation`, id `d2d63150-84a8-47a5-8495-c7d993c6d166`, `persistent: true`, `harness_version` 1.5.20 | the seat said `SENTINEL 739412` (turn 14 of the printed transcript) |
+| `l4-02-rejoin` | first | `launch: "resumed"`, the same root id, `persistent: true`, 1.5.20 | the argv ends `--conversation <id>`; the seat wrote `739412`; `search_web` was denied by the gate hook |
+| `l4-11-cold-tee` | second | `launch: "cold"`, the same kind, id `594755e8-554e-4642-a7ee-6166ad0fcaa3`, `persistent: true`, 1.5.20 | the stream's `init` names that id; its steps are 0 to 13 |
+| `l4-12-rejoin-tee` | second | `launch: "resumed"`, the same root id, `persistent: true`, 1.5.20 | the argv ends `--conversation <id>`; the stream's `init` names the offered id; its first step is index 14; `notes/second.txt` reads `482917` and `web: refused` |
+
+### What the pass establishes for the `supported` shape at 1.5.20
+
+**Interface.** In both runs the second visit's `agy` child has the first
+visit's argv with `--conversation <id>` after it (`l4-turns.log`). In
+`l4-12-rejoin-tee` the stream's `init` row names that id and the turn's first
+step is index 14 where the first visit ended at 13. `brokkr runs transcript`
+prints the first run's conversation from one `transcript.jsonl` over both
+visits: turns 1 to 14 are the first visit's and the return visit's request is
+turn 15 (`l4-02-rejoin.transcript.txt`).
+
+**Restrictions.** In both runs the rejoin runs in a HOME of its own, a
+different directory from the first visit's. That HOME holds the driver's
+`hooks.json` (242 bytes, as on the cold launch), an MCP set of
+`{"mcpServers":{}}`, and the conversation's `conversations/<id>.db` and
+`brain/<id>/` restored with no group or other access; on the cold launch
+`conversations/` and `brain/` are listed with nothing in them
+(`l4-facts.log`). The argv carries the same `--mode` and the same `--settings`
+rule as the cold launch, and `AGY_CLI_DISABLE_AUTO_UPDATE=true`. In
+`l4-02-rejoin` the seat called `search_web` and was refused: "tool call denied
+by pre-tool hook: the engine's gate does not offer the tool search_web" (turns
+17 and 18 of the printed transcript). `l4-12`'s return visit wrote
+`web: refused` too; its reduced stream shows tool step 17 ending `ERROR` and
+names no tool. `init` reports `permission_mode` `request-review` on both of the
+second run's launches.
+
+**Root.** Both rejoined turns' `harness-started` rows carry `launch: "resumed"`
+and the root the first visit recorded: the same id, kind `agy-conversation`,
+`persistent: true`, `harness_version` 1.5.20. Their transcript references name
+the same conversation under
+`<operator HOME>/.local/state/brokkr/agy-conversations` (`l4-facts.log`).
+
+**Accounting.** The driver charges a rejoined turn its own step rows and not
+the result row, which holds the conversation's totals.
+
+| Turn | Sum of its own step rows (input / output / thinking / cache read) | Its result's `usage` | Result's `num_turns`, `duration_seconds` | What the journal's finishing row records (input / output / reasoning / cache read, `num_turns`) |
+| --- | --- | --- | --- | --- |
+| `l4-11-cold-tee` (seven step rows with `usage`) | 27,750 / 1,271 / 745 / 75,156 | 27,750 / 1,271 / 745 / 75,156 | 1, 68.4 | 102,906 / 1,271 / 745 / 75,156, 1 |
+| `l4-12-rejoin-tee` (six) | 32,052 / 1,320 / 828 / 95,032 | 59,802 / 2,591 / 1,573 / 170,188 | 2, 132.2 | 127,084 / 1,320 / 828 / 95,032, none |
+
+The rejoin's result is the cold turn plus its own rows, member by member:
+27,750 + 32,052 = 59,802, 1,271 + 1,320 = 2,591, 745 + 828 = 1,573 and
+75,156 + 95,032 = 170,188. The journal's input is the step rows' input and
+cache read together: 27,750 + 75,156 = 102,906 and 32,052 + 95,032 = 127,084.
+The rejoined turn's finishing row carries no `num_turns`. No stream of the
+first run is among the files, so its two finishing rows (102,440 / 1,228 / 675
+/ 74,714 with `num_turns` 1, and 125,399 / 1,054 / 575 / 93,672 with none) are
+set against no step rows.
+
+### Two things the pass shows beside
+
+- **The number is not the proof.** The seat said 739412 in `l4-01` and wrote it
+  in `l4-02`. `l4-12` wrote 482917, the number the tenth measurement's `l3-03`
+  and `l3-05` chose; what `l4-11` said is not among the files. What shows the
+  rejoin is the launch, the `init` id and the step indexes. This pass launched
+  no return visit cold to set against it.
+- **agy still tells a rejoined conversation that it restarted.** The second step
+  of a rejoined turn is a system message (turn 16 of the printed transcript;
+  step type `system_message` at index 15 in `l4-12`'s stream): "All your
+  subagents and background tasks have been stopped due to server restart."
+
+Not measured in this pass: a second rejoin of the same conversation through the
+driver, a boxed seat's rejoin through the driver, a rejoin the driver declines
+(on 1.5.20, on another version, or for a substituted model), a turn killed
+mid-command and its rejoin, MCP servers planted in the operator's own
+configuration during a rejoin (the rejoin's HOME held the driver's empty set),
+what the conversation's directory under the operator's home holds after a turn
+and its modes, the short security set on 1.5.20, any model but
+`gemini-4-neon` and any effort but `low`, the Claude slugs, and macOS.
 
 ## Not measured
 

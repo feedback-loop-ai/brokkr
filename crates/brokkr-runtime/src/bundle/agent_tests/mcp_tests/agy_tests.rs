@@ -8,8 +8,11 @@
 //! sentence is of a shape, and 1.5.14 for a file whose name ends `-v14`. It
 //! does not detect a citation the table does not list, and it does not
 //! judge prose. A version written in a sentence's prose is not judged.
+//! [`AGY_RESUME_CITATIONS`] is held the same way to the resume shape's
+//! identity version.
 
 use super::*;
+use crate::agents::ResumeIdentity;
 
 /// Agy's example adapter, loaded from a copy of the shipped file, and the
 /// directory that holds the copy.
@@ -148,7 +151,7 @@ const AGY_CITATIONS: [(&str, &[Row]); 13] = [
     ),
     (
         "resume none ambient",
-        &[("l3-04", "l3-04-rejoin.transcript.ndjson", "1.5.19")],
+        &[("l4-02", "l4-02-rejoin.transcript.txt", "1.5.20")],
     ),
     ("resume none native_write", SANDBOX),
     ("resume none store_read", SANDBOX),
@@ -485,7 +488,7 @@ fn each_agy_shape_names_the_version_its_recordings_are_from() {
         shape(
             McpInvocation::Resume("stream-work-site".into()),
             McpHands::NoHands,
-            "1.5.19",
+            "1.5.20",
             false,
         ),
     ];
@@ -511,6 +514,82 @@ fn each_agy_shape_names_the_version_its_recordings_are_from() {
     let listed: BTreeSet<&str> = AGY_CITATIONS.iter().map(|(key, _)| *key).collect();
     assert_eq!(judged, listed);
     assert_the_guide_agrees((versions[0].1, versions[0].2), versions[1].1);
+}
+
+/// The rows of the four evidence members of the example's `stream-work-site`
+/// resume shape, in the order interface, restrictions, root, accounting: the
+/// turns of the measurement the shape's identity is from. The members' prior
+/// citations (`l2*`) are not listed.
+const AGY_RESUME_CITATIONS: [(&str, &[Row]); 4] = [
+    (
+        "interface",
+        &[
+            ("l4-02", "l4-02-rejoin.transcript.txt", "1.5.20"),
+            ("l4-12", "l4-12-rejoin-tee.ndjson", "1.5.20"),
+        ],
+    ),
+    (
+        "restrictions",
+        &[("l4-02", "l4-02-rejoin.transcript.txt", "1.5.20")],
+    ),
+    (
+        "root",
+        &[
+            ("l4-01", "l4-facts.log", "1.5.20"),
+            ("l4-02", "l4-facts.log", "1.5.20"),
+            ("l4-11", "l4-facts.log", "1.5.20"),
+            ("l4-12", "l4-facts.log", "1.5.20"),
+        ],
+    ),
+    (
+        "accounting",
+        &[
+            ("l4-11", "l4-11-cold-tee.ndjson", "1.5.20"),
+            ("l4-12", "l4-12-rejoin-tee.ndjson", "1.5.20"),
+        ],
+    ),
+];
+
+/// #1227: the example's resume shape names one version, each of its evidence
+/// members cites that version's recorded turns, and its limitation says the
+/// version is matched exactly.
+#[test]
+fn the_agy_examples_resume_shape_cites_the_version_it_names() {
+    let files = evidence_files();
+    let (_dir, adapters) = agy_example();
+    let agy = adapters.adapter("agy").unwrap();
+    let shape = agy.resume.shape("stream-work-site").unwrap();
+    let version = "1.5.20";
+    assert_eq!(
+        shape.identity,
+        ResumeIdentity::Measured {
+            version: version.into(),
+            applies_to: version.into(),
+            wrapper_digest: None,
+        }
+    );
+    let evidence = &shape.evidence;
+    let members = [
+        &evidence.interface,
+        &evidence.restrictions,
+        &evidence.root,
+        &evidence.accounting,
+    ];
+    for ((member, rows), text) in AGY_RESUME_CITATIONS.iter().zip(members) {
+        let sentence = Sentence {
+            key: (*member).into(),
+            name: (*member).into(),
+            version: Some(version),
+            text: text.as_deref().unwrap(),
+            measured: true,
+        };
+        assert_eq!(uncited(rows, &sentence, &files), Ok(()), "{member}");
+    }
+    let exact = format!("version is matched exactly to Antigravity CLI {version};");
+    let naming: Vec<&String> = (shape.limitations.iter())
+        .filter(|limit| limit.starts_with(&exact))
+        .collect();
+    assert_eq!(naming.len(), 1, "{:?}", shape.limitations);
 }
 
 /// E2 of #1224's fourth round: Agy's boxed shapes declare store read

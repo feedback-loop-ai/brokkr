@@ -160,11 +160,11 @@
         "measured_on": {
           "harness": "agy",
           "binary": "agy",
-          "version": "1.5.19",
+          "version": "1.5.20",
           "host": "linux"
         },
         "ambient": {
-          "measured": "l3-04 (1.5.19, through brokkr driver agy): rejoin ran in a fresh HOME holding the driver's empty MCP set {\"mcpServers\":{}}; servers planted in a user's configuration were measured on rejoins without the driver (l2b-02 and l2b-03 on 1.5.14; l2c-11 on 1.5.18) and not during a driver rejoin (docs/evidence/adapters/agy-cli-1-5.md, Tenth measurement)"
+          "measured": "l4-02 (1.5.20, through brokkr driver agy): rejoin ran in a fresh HOME holding the driver's empty MCP set {\"mcpServers\":{}}; servers planted in a user's configuration were measured on rejoins without the driver (l2b-02 and l2b-03 on 1.5.14; l2c-11 on 1.5.18) and not during a driver rejoin (docs/evidence/adapters/agy-cli-1-5.md, Eleventh measurement)"
         },
         "native_write": {
           "unmeasured": "native writes under the terminal sandbox are not measured: the record's host has none, and on 1.5.13 --sandbox restricted nothing in sandbox-skip-permissions (docs/evidence/adapters/agy-cli-1-5.md, Facts and Not measured)"
@@ -240,8 +240,8 @@
     "stream-work-site": {
       "status": "supported",
       "identity": {
-        "version": "1.5.19",
-        "applies_to": "1.5.19"
+        "version": "1.5.20",
+        "applies_to": "1.5.20"
       },
       "classes": [
         "work"
@@ -251,13 +251,13 @@
       ],
       "hands": "none",
       "evidence": {
-        "interface": "docs/evidence/adapters/agy-cli-1-5.md, Tenth (1.5.19: l3-04, l3-06; driver passes --conversation <id>, init names the offered id, steps continue from index 10 in l3-06 and one transcript spans both visits in l3-04), Seventh (1.5.14: l2-01..02, l2-07, l2-10..11, l2b-01..03) and Ninth (1.5.18: l2c-01..03, l2c-06..22) measurements, Linux",
-        "restrictions": "docs/evidence/adapters/agy-cli-1-5.md, Tenth (1.5.19: l3-04; fresh HOME with driver's hooks.json, empty MCP set, restored conversations/<id>.db and brain/<id>/ mode 700/600, same --mode and --settings, AGY_CLI_DISABLE_AUTO_UPDATE=true, search_web denied by gate hook at step 17) and Ninth (1.5.18: l2c-19 to l2c-22, gate and --settings re-imposed on rejoin) measurements, Linux",
-        "root": "docs/evidence/adapters/agy-cli-1-5.md, Tenth measurement (1.5.19, Linux): l3-03 and l3-04 record the same root_session id ed1b5fb6-2b56-4c0c-afb1-2056bb534763 (kind agy-conversation, persistent true, harness_version 1.5.19), cold then launch resumed, with kept rejoin/ state mode 700/600",
-        "accounting": "docs/evidence/adapters/agy-cli-1-5.md, Tenth (1.5.19: l3-05 and l3-06; l3-06 result holds conversation totals while the journal records l3-06's own four step rows' usage with no num_turns) and Ninth (1.5.18: l2c-01..03, l2c-10..11, l2c-13; result cumulative, step_update per turn) measurements, Linux"
+        "interface": "docs/evidence/adapters/agy-cli-1-5.md, Eleventh (1.5.20: l4-02, l4-12; driver passes --conversation <id>, l4-12's init names the offered id and its steps continue from index 14, and one transcript spans both visits in l4-02), Seventh (1.5.14: l2-01..02, l2-07, l2-10..11, l2b-01..03) and Ninth (1.5.18: l2c-01..03, l2c-06..22) measurements, Linux",
+        "restrictions": "docs/evidence/adapters/agy-cli-1-5.md, Eleventh (1.5.20: l4-02; fresh HOME with driver's hooks.json, empty MCP set, restored conversations/<id>.db and brain/<id>/ mode 700/600, same --mode and --settings, AGY_CLI_DISABLE_AUTO_UPDATE=true, search_web denied by gate hook, transcript turn 18) and Ninth (1.5.18: l2c-19 to l2c-22, gate and --settings re-imposed on rejoin) measurements, Linux",
+        "root": "docs/evidence/adapters/agy-cli-1-5.md, Eleventh measurement (1.5.20, Linux): l4-01 and l4-02 record the same root_session id d2d63150-84a8-47a5-8495-c7d993c6d166 (kind agy-conversation, persistent true, harness_version 1.5.20), cold then launch resumed, and l4-11 and l4-12 the same with id 594755e8-554e-4642-a7ee-6166ad0fcaa3",
+        "accounting": "docs/evidence/adapters/agy-cli-1-5.md, Eleventh (1.5.20: l4-11 and l4-12; l4-12 result holds conversation totals while the journal records l4-12's own six step rows' usage with no num_turns) and Ninth (1.5.18: l2c-01..03, l2c-10..11, l2c-13; result cumulative, step_update per turn) measurements, Linux"
       },
       "limitations": [
-        "version is matched exactly to Antigravity CLI 1.5.19; when agy updates itself the driver's gate declines the rejoin with unverified-harness until the new version is measured and the shape updated",
+        "version is matched exactly to Antigravity CLI 1.5.20; when agy updates itself the driver's gate declines the rejoin with unverified-harness until the new version is measured and the shape updated",
         "covers only the unboxed work seat (boundary not applicable, hands none) on Linux; a boxed rejoin was recorded without the driver on 1.5.18 (l2c-12, l2c-13) and not through it, so it is not switched on: the engine holds this limit at the offer and the agy driver at the launch, whatever the adapter declares; macOS is not measured",
         "live driver turns in the tenth measurement ran on main with l3-lab.patch (not this engine's production offer rule); a second rejoin of the same conversation through the driver, a driver-declined rejoin (other version or substituted model), and a turn killed mid-command and its rejoin were not measured in that pass",
         "MCP servers planted in the operator's configuration during a driver rejoin were not measured (the rejoin's HOME held the driver's empty set; planted servers in l2b-02, l2b-03 and l2c-11 ran on rejoins without the driver), and the Claude slugs are not measured for rejoin"

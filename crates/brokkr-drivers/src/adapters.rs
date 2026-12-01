@@ -146,7 +146,7 @@ const RESULT_RECORD_FIELDS: [&str; 9] = [
 /// `resume` is **offer receipt** only (decision 0056 ruling 4): the adapter
 /// knows what a handle is, correlates it, and decides whether to resume or
 /// decline based on its measured execution shape. All five resuming model
-/// adapters (including Agy's `--conversation` rejoin on 1.5.19, #1227)
+/// adapters (including Agy's `--conversation` rejoin on 1.5.20, #1227)
 /// declare receipt (#226); Exec and Qoder (`--no-session-persistence`, #1178)
 /// declare none and are never handed a handle.
 fn supports(kind: AdapterKind) -> Vec<String> {
