@@ -1142,6 +1142,14 @@ fn the_descriptor_reader_returns_typed_causes() {
         store::read_store_file(opened, &directory),
         Err(StoreError::NotRegularFile { path, file_type: "directory" }) if path == directory
     ));
+    // A regular store whose handle cannot be read is the read's own cause.
+    let unread = store_at(dir.path(), "unread.env", b"A=b\n", 0o600);
+    let write_only = std::fs::OpenOptions::new().write(true).open(&unread);
+    assert!(matches!(
+        store::read_store_file(write_only.unwrap(), &unread),
+        Err(StoreError::Io { path, source })
+            if path == unread && source.raw_os_error() == Some(libc::EBADF)
+    ));
 }
 
 /// Comments, blank lines and CRLF are skipped, a line splits at its first
