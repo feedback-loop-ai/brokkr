@@ -219,8 +219,8 @@ fn too_wide(store: &Path) {
     std::fs::set_permissions(store, std::fs::Permissions::from_mode(0o644)).unwrap();
 }
 
-/// A directory of a store's own mode: it opens, and no read of it answers,
-/// whoever asks.
+/// A directory of a store's own mode: it opens, and the reader refuses its
+/// type, whoever asks.
 fn a_directory(store: &Path) {
     std::fs::remove_file(store).unwrap();
     std::fs::create_dir(store).unwrap();
@@ -244,7 +244,7 @@ fn a_store_that_stands_and_cannot_be_read_refuses_the_transcript_by_name() {
     let (host_val, local_val) = ("fake-host-1461br2", "fake-beside-1461br2");
     let failures: [Failure; 4] = [
         (too_wide, "permissions 644 are broader than 0600"),
-        (a_directory, "cannot read secrets store"),
+        (a_directory, "it is a directory, not a regular file"),
         (malformed, "line 1 is not NAME=value"),
         (a_broken_link, "cannot read secrets store"),
     ];

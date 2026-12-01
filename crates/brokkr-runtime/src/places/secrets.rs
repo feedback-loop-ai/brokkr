@@ -8,6 +8,8 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use super::SECRETS;
+/// The store reader's file-type words, which this resolver refuses with too.
+pub(super) use brokkr_protocol::secret::file_type_label;
 
 /// Why resolving a secrets store or its canonical kept place refused (#1461).
 #[derive(Debug, Error)]
@@ -246,20 +248,6 @@ fn probe_store_candidate(path: &Path) -> Result<bool, SecretsStoreError> {
         });
     }
     Ok(true)
-}
-
-pub(super) fn file_type_label(file_type: std::fs::FileType) -> &'static str {
-    use std::os::unix::fs::FileTypeExt;
-    [
-        (file_type.is_dir(), "directory"),
-        (file_type.is_fifo(), "FIFO"),
-        (file_type.is_socket(), "socket"),
-        (file_type.is_char_device(), "character device"),
-        (file_type.is_block_device(), "block device"),
-    ]
-    .into_iter()
-    .find_map(|(matched, label)| matched.then_some(label))
-    .unwrap_or("non-regular file")
 }
 
 /// Whether `store` belongs to the run's own `run_local` directory, which the

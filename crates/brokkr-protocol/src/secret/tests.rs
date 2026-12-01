@@ -1109,8 +1109,7 @@ fn the_descriptor_reader_returns_typed_causes() {
     let opened = std::fs::File::open(&directory).unwrap();
     assert!(matches!(
         store::read_store_file(opened, &directory),
-        Err(StoreError::Io { path, source })
-            if path == directory && source.kind() == std::io::ErrorKind::IsADirectory
+        Err(StoreError::NotRegularFile { path, file_type: "directory" }) if path == directory
     ));
 }
 
@@ -1228,29 +1227,41 @@ fn a_broad_store_path_refuses_on_its_mode_before_any_open() {
     );
 }
 
-/// `resolve_bindings` classifies a miss from its one read: the store is a
-/// FIFO written once, so a second open would wait for a writer that never
-/// comes.
+/// One reader of a store, answering the words it refused with.
+type Reader = fn(&Path) -> Option<String>;
+
+/// #1461: a mode-0600 FIFO that no one writes to, standing at the path
+/// beside a journal or at a pinned one, refuses every reader of the store at
+/// once, by its type: none waits on a peer, and none reads it as a store.
 #[test]
-fn resolve_bindings_classifies_a_miss_from_its_one_read() {
+fn a_writerless_fifo_at_a_store_path_refuses_every_reader_at_once() {
+    let readers: [Reader; 5] = [
+        |path| store_names(path).err(),
+        |path| store_bindings(path).err(),
+        |path| store_remove(path, "TOKEN").err(),
+        |path| resolve_bindings(path, &["TOKEN".to_string()]).err(),
+        |path| {
+            let refused = resolve_optional_binding(path, "TOKEN").err();
+            refused.map(|error| error.to_string())
+        },
+    ];
     let dir = tempfile::tempdir().unwrap();
-    let fifo = fifo_at(dir.path(), "600");
-    let writer = fifo.clone();
-    std::thread::spawn(move || {
-        std::io::Write::write_all(&mut std::fs::File::create(writer)?, b"PRESENT=somevalue\n")
-    });
-    let at = fifo.clone();
-    let names = vec!["PRESENT".to_string(), "ABSENT".to_string()];
-    let resolved = within_bound(&fifo, move || {
-        resolve_bindings(&at, &names).map(|bindings| bindings.len())
-    });
-    assert_eq!(
-        resolved,
-        Some(Err(format!(
-            "secret 'ABSENT' is not in the store at {} (brokkr system secrets set ABSENT)",
+    for place in ["state", "pinned"] {
+        let at = dir.path().join(place);
+        std::fs::create_dir(&at).unwrap();
+        let fifo = fifo_at(&at, "600");
+        let refused = format!(
+            "refusing secrets store {}: it is a FIFO, not a regular file",
             fifo.display()
-        )))
-    );
+        );
+        for reader in readers {
+            let at = fifo.clone();
+            assert_eq!(
+                within_bound(&fifo, move || reader(&at)),
+                Some(Some(refused.clone()))
+            );
+        }
+    }
 }
 
 /// A store size the allocator refuses is the `out of memory` I/O cause,

@@ -286,15 +286,15 @@ fn read_store(path: &Path) -> Result<Vec<(String, Secret)>, String> {
 }
 
 /// The path's mode refuses before any open, as it always has, so a broad
-/// FIFO cannot block the open and a broad unreadable file refuses on its
-/// mode. The reader then checks the opened handle's own mode again.
+/// unreadable file refuses on its mode. The open waits on no peer, and the
+/// reader then checks the opened handle's own type and mode.
 fn open_store(path: &Path) -> Result<Vec<(String, Secret)>, store::StoreError> {
     let io = |source| store::StoreError::Io {
         path: path.to_path_buf(),
         source,
     };
     store::check_mode(&std::fs::metadata(path).map_err(io)?, path)?;
-    let file = std::fs::File::open(path).map_err(io)?;
+    let file = store::open_unwaiting(path).map_err(io)?;
     store::read_store_file(file, path)
 }
 
@@ -782,6 +782,7 @@ pub fn mask_text(bytes: &[u8], bindings: &[BoundSecret]) -> String {
 
 pub use guard::{json_numbers, Guard};
 pub use handoff::{exec_confined, send_environment};
+pub use store::file_type_label;
 
 mod guard;
 pub(crate) mod handoff;

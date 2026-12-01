@@ -8,7 +8,7 @@
 //! causes at their own edge.
 
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::{valid_name, wipe, BoundSecret, Secret};
@@ -26,6 +26,14 @@ pub(crate) enum StoreError {
         .path.display()
     )]
     BroadMode { path: PathBuf, mode: u32 },
+    #[error(
+        "refusing secrets store {}: it is a {file_type}, not a regular file",
+        .path.display()
+    )]
+    NotRegularFile {
+        path: PathBuf,
+        file_type: &'static str,
+    },
     #[error("secrets store {} line {line} is not NAME=value", .path.display())]
     NotAssignment { path: PathBuf, line: usize },
     #[error("secrets store {} line {line} has a non-UTF-8 name", .path.display())]
@@ -97,10 +105,21 @@ pub(super) fn bind_every(entries: Vec<(String, Secret)>) -> Vec<BoundSecret> {
         .collect()
 }
 
+/// The store at `path` opened for reading without waiting on a peer
+/// (#1461): a writerless FIFO, or any other special file whose open would
+/// wait, answers at once, and [`read_store_file`] refuses its type. A
+/// regular file reads as it does without the flag.
+pub(super) fn open_unwaiting(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+}
+
 /// Read the store behind `file`, which `path` only names in a cause.
-/// Refuses a store whose permissions are broader than 0600 — ssh's
-/// posture; a silent read of a world-readable file would make the
-/// create-time mode meaningless.
+/// Refuses a handle that is not a regular file, and a store whose
+/// permissions are broader than 0600 — ssh's posture; a silent read of a
+/// world-readable file would make the create-time mode meaningless.
 pub(super) fn read_store_file(
     mut file: std::fs::File,
     path: &Path,
@@ -110,7 +129,7 @@ pub(super) fn read_store_file(
         source,
     };
     let meta = file.metadata().map_err(io)?;
-    check_mode(&meta, path)?;
+    check_handle(&meta, path)?;
     // Sized from the same handle, so a store that does not grow after its
     // metadata is read fills without a reallocation. Best effort only: one
     // that grows meanwhile reallocates, and the abandoned copy is not wiped.
@@ -119,6 +138,33 @@ pub(super) fn read_store_file(
     let parsed = read.and_then(|_| parse_store(&buf, path));
     wipe(&mut buf);
     parsed
+}
+
+/// What an opened store's own `meta` must be: a regular file, no broader
+/// than 0600.
+fn check_handle(meta: &std::fs::Metadata, path: &Path) -> Result<(), StoreError> {
+    if !meta.is_file() {
+        return Err(StoreError::NotRegularFile {
+            path: path.to_path_buf(),
+            file_type: file_type_label(meta.file_type()),
+        });
+    }
+    check_mode(meta, path)
+}
+
+/// A non-regular file's type, in the words an operator acts on: the one
+/// vocabulary this reader and the runtime's store resolver refuse with.
+pub fn file_type_label(file_type: std::fs::FileType) -> &'static str {
+    [
+        (file_type.is_dir(), "directory"),
+        (file_type.is_fifo(), "FIFO"),
+        (file_type.is_socket(), "socket"),
+        (file_type.is_char_device(), "character device"),
+        (file_type.is_block_device(), "block device"),
+    ]
+    .into_iter()
+    .find_map(|(matched, label)| matched.then_some(label))
+    .unwrap_or("non-regular file")
 }
 
 /// The 0600 ceiling on `meta`'s mode, from a handle or from the path.
