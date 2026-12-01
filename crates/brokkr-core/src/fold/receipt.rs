@@ -25,10 +25,11 @@ impl Refusal {
     /// [`Refusal::PreviouslyRejected`] when an older binary's word is not
     /// one of ours (decision 0108 ruling 4, #440 fix round 440c4).
     pub fn parse(word: &str) -> Option<Refusal> {
-        const ALL: [Refusal; 8] = [
+        const ALL: [Refusal; 9] = [
             Refusal::CommandNotAllowed,
             Refusal::AfterTerminal,
             Refusal::RunNotAwaitingOperator,
+            Refusal::RunNotWaiting,
             Refusal::NoPhaseToRetry,
             Refusal::LostFence,
             Refusal::StaleCursor,
