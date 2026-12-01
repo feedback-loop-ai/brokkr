@@ -638,3 +638,77 @@ fn a_lift_on_a_later_probe_round_names_that_round_and_redecides_on_head_moved() 
         .unconsumed
         .is_empty());
 }
+
+#[test]
+fn a_racing_unreadable_wait_gets_a_fenced_rejection() {
+    let (_dir, mut store, run) = open_waiting_run(json!([wait_json(
+        None,
+        "claude",
+        "first",
+        "2026-11-01T01:00:00Z",
+        1
+    )]));
+    let before = store.head_hash(&run).unwrap().0;
+    let mut moved = false;
+    let error = operator_command_racing(
+        &mut store,
+        &run,
+        OperatorCommand::Retry,
+        "op",
+        "lift after move",
+        |peer| {
+            if std::mem::replace(&mut moved, true) {
+                return;
+            }
+            peer.append_next(
+                &run,
+                EventType::EffectStarted,
+                json!({"effect_id": "eff-1", "attempt_id": "att-2"}),
+                None,
+                None,
+            )
+            .unwrap();
+            peer.append_next(
+                &run,
+                EventType::EffectFailed,
+                json!({"effect_id": "eff-1", "waits": [{}]}),
+                None,
+                None,
+            )
+            .unwrap();
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, EngineError::Invariant("lift", _)),
+        "{error:?}"
+    );
+    let events = store.load(&run).unwrap();
+    let tail = &events[before as usize..];
+    assert_eq!(
+        tail.iter()
+            .map(|event| event.event_type)
+            .collect::<Vec<_>>(),
+        [
+            EventType::OperatorCommanded,
+            EventType::EffectStarted,
+            EventType::EffectFailed,
+            EventType::OperatorRejected
+        ],
+    );
+    let (commanded, rejected) = (&tail[0], &tail[3]);
+    assert_eq!(
+        rejected.causation_id.as_deref(),
+        Some(commanded.event_id.as_str())
+    );
+    assert_eq!(
+        rejected.payload["command_id"],
+        commanded.payload["command_id"]
+    );
+    assert_eq!(rejected.payload["reason"], error.to_string());
+    assert_eq!(fold(&events).unwrap().pending_command, None);
+    assert_eq!(
+        store.effect_lifts(&run, "eff-1").unwrap().unconsumed.len(),
+        0
+    );
+}

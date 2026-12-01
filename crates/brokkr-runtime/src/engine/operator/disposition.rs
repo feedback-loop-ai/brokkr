@@ -22,7 +22,7 @@ impl Disposition {
 }
 
 enum AcceptanceWrite {
-    Landed,
+    Landed(Option<EngineError>),
     HeadMoved,
 }
 
@@ -82,7 +82,7 @@ fn append_acceptance(
         "operator": request.operator,
         "reason": request.reason,
     });
-    let written = match request.command {
+    let (written, error) = match request.command {
         OperatorCommand::Lift => {
             let target = lift::LiftAccept {
                 run_id,
@@ -93,22 +93,39 @@ fn append_acceptance(
                 head,
                 payload,
             };
-            lift::accept(store, events, state, target)?
+            lift::accept(store, events, state, target)
         }
-        OperatorCommand::Retry | OperatorCommand::Stop | OperatorCommand::Release => fenced_append(
-            store,
-            run_id,
-            head,
-            cause,
-            EventType::OperatorAccepted,
-            payload,
+        OperatorCommand::Retry | OperatorCommand::Stop | OperatorCommand::Release => (
+            fenced_append(
+                store,
+                run_id,
+                head,
+                cause,
+                EventType::OperatorAccepted,
+                payload,
+                None,
+            ),
             None,
         ),
     };
     match written {
-        Ok(_) => Ok(AcceptanceWrite::Landed),
+        Ok(_) => Ok(AcceptanceWrite::Landed(error)),
         Err(StoreError::HeadMoved { .. }) => Ok(AcceptanceWrite::HeadMoved),
         Err(error) => Err(error.into()),
+    }
+}
+
+fn landed(
+    store: &mut Store,
+    run_id: &str,
+    plan_error: Option<EngineError>,
+) -> Result<Disposition, EngineError> {
+    match plan_error {
+        None => accepted(store, run_id).map(Disposition::Accepted),
+        Some(error) => {
+            read_back(store, run_id)?;
+            Err(error)
+        }
     }
 }
 
@@ -168,7 +185,7 @@ pub(super) fn disposed(
         let ids = (run_id, command_id.as_str(), commanded.event_id.as_str());
         let outcome = append_acceptance(store, &events, &state, &head, &request, ids)?;
         match outcome {
-            AcceptanceWrite::Landed => break Disposition::Accepted(accepted(store, run_id)?),
+            AcceptanceWrite::Landed(error) => break landed(store, run_id, error)?,
             // A peer appended between the fold and the write. The
             // acceptance was never written; decide again against what it
             // wrote, and refuse rather than spin forever.

@@ -11,7 +11,7 @@ use serde_json::Value;
 use time::OffsetDateTime;
 use uuid::Uuid;
 
-use super::{EngineError, Head};
+use super::{fenced_append, EngineError, Head};
 use crate::engine::cooldown::lift::{answer_recooled, current_round, grant_matches, site_key};
 use crate::engine::cooldown::{sites, CooldownError};
 
@@ -179,15 +179,41 @@ fn plan_grants(
     Ok(grants)
 }
 
-/// Plan the uncovered grants for `state`'s waiting effect and append
-/// `operator/accepted` with them in one fenced transaction.
+/// Dispose of the lift at the deciding head. A planning defect still
+/// records a rejection for the command already in the journal.
 pub(super) fn accept(
     store: &mut Store,
     events: &[EventEnvelope],
     state: &RunState,
+    target: LiftAccept<'_>,
+) -> (Result<EventEnvelope, StoreError>, Option<EngineError>) {
+    match plan_grants(store, target.run_id, events, state) {
+        Ok(owned) => (append_grants(store, target, &owned), None),
+        Err(error) => {
+            let payload = serde_json::json!({
+                "command_id": target.command_id,
+                "operator": target.operator,
+                "reason": error.to_string(),
+            });
+            let written = fenced_append(
+                store,
+                target.run_id,
+                target.head,
+                target.cause,
+                EventType::OperatorRejected,
+                payload,
+                None,
+            );
+            (written, Some(error))
+        }
+    }
+}
+
+fn append_grants(
+    store: &mut Store,
     mut target: LiftAccept<'_>,
-) -> Result<Result<EventEnvelope, StoreError>, EngineError> {
-    let owned = plan_grants(store, target.run_id, events, state)?;
+    owned: &[OwnedGrant],
+) -> Result<EventEnvelope, StoreError> {
     let payload = std::mem::take(&mut target.payload);
     let grants: Vec<NewLiftGrant<'_>> = owned.iter().map(|grant| grant.as_new(&target)).collect();
     let append = CooldownAppend {
@@ -199,9 +225,9 @@ pub(super) fn accept(
         attempt_id: None,
     };
     let now = OffsetDateTime::now_utc();
-    Ok(store
+    store
         .append_with_lifts(append, &grants, now)
-        .map(|(env, _)| env))
+        .map(|(env, _)| env)
 }
 
 #[cfg(test)]
