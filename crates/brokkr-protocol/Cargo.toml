@@ -45,8 +45,8 @@ ruzstd = { version = "0.9.0", default-features = false, features = ["std", "hash
 # the standard library exposes no such call. This extends a direct edge
 # to a version already in Cargo.lock; no registry version moves.
 #
-# rustix's `process` is also the attempt's process group (#403): signal the group,
-# probe it, and observe the leader's exit without reaping it.
+# rustix's `process` is also the attempt's process group (#403): signal the
+# group, probe it, and observe the leader's exit without reaping it.
 # `signal-hook` and `libc` are the engine's stop handler (#403): SIGINT,
 # SIGTERM and SIGHUP end every live attempt before the engine exits, and
 # `libc::sigaction` reads whether a signal was inherited as ignored. Both

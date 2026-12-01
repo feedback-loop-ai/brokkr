@@ -532,7 +532,8 @@ pub struct CleanupEvidence {
 #[cfg(test)]
 mod module_layers_tests;
 
-// The one bounded wait (#1133), shared by the reaper suite and the drivers'.
-#[cfg(test)]
+// The one bounded wait (#1133), shared by the reaper suite, Linux's alone,
+// and the drivers'.
+#[cfg(all(test, target_os = "linux"))]
 #[path = "../../../tests/support/until.rs"]
 mod until;
