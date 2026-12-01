@@ -44,9 +44,9 @@ pub(super) fn run_refusal(workspace: &Path, realms: Option<&Path>) -> Option<Str
 }
 
 /// Report the resolved secrets store and every route's credential status.
-/// A store that cannot be placed keeps every route's line, and where run
-/// refuses the world (`run_refused`, [`run_refusal`]) so does every other:
-/// none of them is proven delivered.
+/// Where no store can be placed, or run refuses the world (`run_refused`,
+/// [`run_refusal`]), no route is proven delivered, and each keeps its line,
+/// which names every one of those that holds.
 pub(super) fn report(
     report: &mut Report,
     adapters_root: &Path,
@@ -67,20 +67,29 @@ pub(super) fn report(
     for adapter in adapters.providers() {
         for (route, variable) in &adapter.credentials {
             let declared = (route.as_str(), variable.as_str());
+            let asked = (seats, run_refused);
             match &placed {
                 Ok((store, held)) => {
-                    let asked = (seats, run_refused);
                     report_placed(report, declared, (store, held), asked, ambient);
                 }
-                Err(unplaced) => report_unplaced(report, declared, unplaced, ambient),
+                Err(unplaced) => report_unplaced(report, declared, unplaced, asked, ambient),
             }
         }
     }
 }
 
+/// The run refusal a route's lines name: run's own words where it refuses
+/// the world, except over a map that cannot be read at all, which keeps its
+/// own line.
+fn named_refusal<'r>(seats: Seats<'_>, run_refused: Option<&'r str>) -> Option<&'r str> {
+    match seats {
+        Seats::MapUnread(_) => None,
+        Seats::Declared(_) | Seats::NoBundleGiven | Seats::BundleDidNotCompile => run_refused,
+    }
+}
+
 /// Report one route against a placed store. Where run refuses the world it
-/// starts no driver, so no seat is asked what it is handed; a map that cannot
-/// be read at all keeps its own line.
+/// starts no driver, so no seat is asked what it is handed.
 fn report_placed(
     report: &mut Report,
     declared: (&str, &str),
@@ -88,13 +97,11 @@ fn report_placed(
     (seats, run_refused): (Seats<'_>, Option<&str>),
     ambient: fn(&str) -> bool,
 ) {
-    match (run_refused, seats) {
-        (None, _) | (Some(_), Seats::MapUnread(_)) => {
-            report_route(report, declared, secrets_store, held, seats, ambient)
-        }
-        (Some(refused), Seats::Declared(_) | Seats::NoBundleGiven | Seats::BundleDidNotCompile) => {
-            let stored = Stored::of(held, declared.1);
-            report_run_refused(report, declared, secrets_store, stored, refused, ambient);
+    match named_refusal(seats, run_refused) {
+        None => report_route(report, declared, secrets_store, held, seats, ambient),
+        Some(refused) => {
+            let held = holding(secrets_store, Stored::of(held, declared.1));
+            report_run_refused(report, declared, &held, refused, ambient);
         }
     }
 }
@@ -128,17 +135,15 @@ fn holding(secrets_store: &SecretsStore, stored: Stored<'_>) -> String {
 }
 
 /// Report one route where `brokkr run` refuses the world, in `refused`'s
-/// words (#1461).
+/// words, with what is known of the secrets store (#1461).
 fn report_run_refused(
     report: &mut Report,
     declared: (&str, &str),
-    secrets_store: &SecretsStore,
-    stored: Stored<'_>,
+    of_the_store: &str,
     refused: &str,
     ambient: fn(&str) -> bool,
 ) {
-    let held = holding(secrets_store, stored);
-    let because = format!("`brokkr run` refuses this realms map: {refused}; {held}");
+    let because = format!("`brokkr run` refuses this realms map: {refused}; {of_the_store}");
     let checked = format!(
         "`brokkr run` refuses this realms map ({refused}), so no delivery was proven (decision \
          0040 ruling 4)"
@@ -163,19 +168,26 @@ fn report_store(report: &mut Report, store: &SecretsStore) -> Vec<Held> {
 
 /// Report one route where no store can be placed, for this reason: whatever
 /// binds it, the credential is declared and not proven delivered, and its
-/// ambient variable is warned (#1461).
+/// ambient variable is warned. Where run refuses the world too, the lines say
+/// so first (#1461).
 fn report_unplaced(
     report: &mut Report,
     declared: (&str, &str),
     unplaced: &str,
+    (seats, run_refused): (Seats<'_>, Option<&str>),
     ambient: fn(&str) -> bool,
 ) {
     let because = format!("no secrets store can be placed: {unplaced}");
-    let checked = format!(
-        "no secrets store can be placed ({unplaced}), so no delivery was proven (decision \
-         0040 ruling 4)"
-    );
-    report_unproven(report, declared, &because, &checked, ambient);
+    match named_refusal(seats, run_refused) {
+        Some(refused) => report_run_refused(report, declared, &because, refused, ambient),
+        None => {
+            let checked = format!(
+                "no secrets store can be placed ({unplaced}), so no delivery was proven \
+                 (decision 0040 ruling 4)"
+            );
+            report_unproven(report, declared, &because, &checked, ambient);
+        }
+    }
 }
 
 /// Why launch would refuse `bundle` on this host, looking for a boundary's

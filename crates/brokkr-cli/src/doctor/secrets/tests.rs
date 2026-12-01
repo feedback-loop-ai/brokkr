@@ -1002,6 +1002,53 @@ fn public_doctor_delivers_nothing_in_a_world_run_refuses() {
     assert!(compiled.contains("ok       bundle:"), "{compiled}");
 }
 
+/// #1461: where no store can be placed and run refuses the world too, each
+/// route's lines name run's refusal beside the placement failure, with a
+/// bundle or without one.
+#[test]
+fn public_doctor_names_runs_refusal_where_no_store_can_be_placed() {
+    if crate::doctor::hermetic_tests::rerun_with_git() {
+        return;
+    }
+    let fx = s1_boundary_fixture();
+    let root = fx.db.parent().unwrap().to_path_buf();
+    crossing_map(&root, "what was published before");
+    // Named, since the state folder below would move the default map.
+    let map = root.join("realms.json");
+    let state = root.join(".brokkr/state");
+    std::fs::create_dir_all(&state).unwrap();
+    std::os::unix::fs::symlink(root.join("gone.env"), state.join("secrets.env")).unwrap();
+    let discovered = brokkr_runtime::realms::World::discover(&root, Some(&map));
+    let refusal = discovered.unwrap_err().to_string();
+    let mut env = crate::tests::env_guard::EnvGuard::lock();
+    env.set("DASHSCOPE_API_KEY", "fake-ambient-value-1461");
+    let mut defaults = DoctorDefaults::of(root, None);
+    defaults.agents = fx.agents.clone();
+    defaults.adapters = fx.adapters.clone();
+    let unplaced = defaults.secrets.as_ref().unwrap_err().to_string();
+
+    let line = format!(
+        "warn     credential dashscope: 'DASHSCOPE_API_KEY' is declared, not proven delivered, \
+         because `brokkr run` refuses this realms map: {refusal}; no secrets store can be \
+         placed: {unplaced} (decision 0040 ruling 4)"
+    );
+    let warning = format!(
+        "{AMBIENT} — an ambient value is journaled nowhere and moves no digest (decision 0036 \
+         ruling 5); `brokkr run` refuses this realms map ({refusal}), so no delivery was proven \
+         (decision 0040 ruling 4)"
+    );
+    for bundle in [Some(fx.hands_bundle.as_path()), None] {
+        let journal = (Some(fx.db.as_path()), None);
+        let out = crate::doctor::doctor(bundle, journal, &defaults, Some(&map)).render();
+        assert!(
+            out.contains(&format!("MISSING  secrets store: {unplaced}")),
+            "{out}"
+        );
+        assert!(out.contains(&line) && out.contains(&warning), "{out}");
+        assert!(!out.contains(DELIVERED), "{out}");
+    }
+}
+
 const AMBIENT: &str = "warn     route dashscope: credential 'DASHSCOPE_API_KEY' is satisfied from \
                        the process environment";
 const DELIVERED: &str = "is delivered from store";

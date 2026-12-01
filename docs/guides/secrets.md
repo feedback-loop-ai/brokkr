@@ -233,7 +233,8 @@ without declaring `secrets` on each seat (decision 0012's proposed
   no secrets store can be placed, the realms map cannot be read (so no
   boundary is known), or `brokkr run` refuses the map (`doctor` still
   reports the rest of that world), every route credential is declared, not
-  proven delivered, with that reason, and its ambient variable is
+  proven delivered, with that reason (both, where no store can be placed
+  and `brokkr run` refuses the map), and its ambient variable is
   warned. Names only, never a value.
 - **How to bind one.** Store the provider key in the machine-wide host
   store (or a workspace store) from STDIN:
