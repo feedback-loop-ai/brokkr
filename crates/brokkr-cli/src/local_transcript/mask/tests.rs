@@ -364,7 +364,11 @@ fn a_writerless_fifo_at_either_store_refuses_the_transcript_at_once() {
 
         let (sent, answer) = std::sync::mpsc::channel();
         let (pin, held) = (host.clone(), sample_read(&format!("held {value}")));
-        std::thread::spawn(move || sent.send(mask_run_secrets(held, Ok(Some(&pin)), &journal)));
+        std::thread::spawn(move || {
+            // A receiver that gave up at the bound takes nothing.
+            sent.send(mask_run_secrets(held, Ok(Some(&pin)), &journal))
+                .ok();
+        });
         let read = answer
             .recv_timeout(std::time::Duration::from_secs(5))
             .expect("masking answers without waiting on a writer");
