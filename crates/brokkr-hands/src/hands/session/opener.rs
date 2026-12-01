@@ -24,7 +24,7 @@ use rustix::fs::{Mode, OFlags};
 use rustix::io::Errno;
 use thiserror::Error;
 
-use super::placement::{Misplaced, RUN_STATE_ANCHORS, SEAT_SCRATCH, SESSIONS};
+use super::placement::{Misplaced, SEAT_SCRATCH, SESSIONS};
 use super::{said, Anchor, DESCEND};
 
 /// A run state as its layout names it (#1091 ar13, O1): the repository's
@@ -288,14 +288,7 @@ fn rooted(above: &Path, name: &OsStr) -> (PathBuf, Vec<OsString>) {
 /// it ends with ([`RUN_STATE_ANCHORS`]), where it is a run state's anchor
 /// by its names: the one reading of a layout position, which placement's
 /// rooting and the temporary directory's admission share (#1091 ar13, M1).
-pub(crate) fn layout_of(state: &Path) -> Option<(&Path, &'static [&'static str])> {
-    RUN_STATE_ANCHORS.into_iter().find_map(|anchor| {
-        let tail = state.iter().rev().take(anchor.len());
-        let at = tail.eq(anchor.iter().rev().map(OsStr::new));
-        let root = state.ancestors().nth(anchor.len())?;
-        at.then_some((root, anchor))
-    })
-}
+pub(crate) use crate::hands_data::layout_of;
 
 /// `name` in `at`, opened as a directory without following a link: `None`
 /// where nothing stands there, `LOOP` for a link, `NOTDIR` for anything
