@@ -404,7 +404,7 @@ type or frozen byte moves.
 
 ## Addendum — 2026-12-01: a live wait's fence moves over a lift-only tail (#1035, decision 0106 ruling 3)
 
-Status: proposed — asked of the operator in the PR for decision 0106 slice 0106c3b (#1035).
+Status: accepted — operator ruled in chat 2026-12-01 ("accept the 0029 addendum"), asked in PR #1517 for decision 0106 slice 0106c3b and recorded on #1035 (c-7318397111).
 
 An engine waiting in a cool-down may advance its armed fence over a tail
 made entirely of `operator/commanded` events for `lift` and
