@@ -62,22 +62,47 @@ fn rejoin_engine_child(dir: &Path, run_id: &str) -> ! {
     let now = Arc::new(Mutex::new(t0));
     let peer_run = second_run(dir);
 
+    let res_at = reservation_path(&dir.join("home"), &dir.join("work"), run_id);
+    let contended_marker = dir.join("contended.ok");
     let peer_hold: Arc<Mutex<Option<brokkr_store::ProbeHoldId>>> = Arc::new(Mutex::new(None));
     let hold_calls = Arc::new(AtomicUsize::new(0));
-    let (slot, calls, db) = (
+    let (slot, calls, db, marker_check) = (
         Arc::clone(&peer_hold),
         Arc::clone(&hold_calls),
         journal.clone(),
+        contended_marker.clone(),
     );
     super::super::super::probe::before_hold_here(Some(Box::new(move || {
-        if calls.fetch_add(1, Ordering::SeqCst) == 0 {
+        let call = calls.fetch_add(1, Ordering::SeqCst);
+        if call == 0 {
             let held = plant_peer_lifted_hold(&db, &peer_run, t0, until);
             *slot.lock().unwrap() = Some(held.hold());
+        } else {
+            assert!(
+                marker_check.exists(),
+                "second lifted hold reached without proven first-hold contention"
+            );
         }
     })));
 
-    let (release_slot, release_db) = (Arc::clone(&peer_hold), journal.clone());
+    let (release_slot, release_db, slice_calls) = (
+        Arc::clone(&peer_hold),
+        journal.clone(),
+        Arc::clone(&hold_calls),
+    );
     engine.cooldown.clock = clock_on_slice(&now, true, move |_| {
+        assert_eq!(
+            slice_calls.load(Ordering::SeqCst),
+            1,
+            "first lifted hold must have contended before the wait slice"
+        );
+        let (standing_count, settled) = reservation_after(&res_at);
+        assert_eq!(standing_count, 0, "contended hold must release tok-rejoin");
+        assert!(
+            settled.iter().any(|a| a == "tok-rejoin"),
+            "contended first lifted hold must place tok-rejoin in settled: {settled:?}"
+        );
+        std::fs::write(&contended_marker, b"contended").unwrap();
         end_saved_hold(&release_slot, &release_db, t0 + Duration::seconds(1));
     })
     .0;
@@ -144,6 +169,10 @@ fn a_readmitted_lifted_probe_killed_while_live_keeps_its_hold_until_settled() {
     let pid = dir.path().join("work.pid");
     let mut child = spawn_live(test, dir.path(), &run_a, REJOIN_DIR, REJOIN_RUN);
     wait_for_probe(&mut child, &done, &pid, "the lifted probe");
+    assert!(
+        dir.path().join("contended.ok").exists(),
+        "child must have contended on its first lifted hold before re-admitting"
+    );
     child.kill().unwrap();
     child.wait().unwrap();
     let live = left_probe(&pid, "lifted probe");
