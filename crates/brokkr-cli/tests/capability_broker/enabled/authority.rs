@@ -7,7 +7,7 @@
 //! no lookup and no server start. A broker refusing an unbound plan opens no
 //! ledger, so the engine's settlement parks on the ledger it misses.
 
-use brokkr_protocol::broker::Refusal;
+use brokkr_hands::broker::Refusal;
 
 use super::World;
 

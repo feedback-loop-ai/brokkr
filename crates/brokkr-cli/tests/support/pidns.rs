@@ -126,7 +126,7 @@ fn namespace() -> &'static Result<String, Unavailable> {
 /// The bwrap that can build [`ALONE`] here, proved by running `true` in
 /// it, or why none can.
 fn built() -> Result<String, Unavailable> {
-    let bwrap = brokkr_protocol::hands::require_bwrap().map_err(Unavailable::NoBwrap)?;
+    let bwrap = brokkr_hands::hands::require_bwrap().map_err(Unavailable::NoBwrap)?;
     let bwrap = bwrap.to_str().expect("bwrap's path is UTF-8").to_owned();
     let tried = Command::new(&bwrap)
         .args(ALONE)

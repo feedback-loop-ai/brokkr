@@ -56,7 +56,7 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use brokkr_protocol::secret::{self, BoundSecret, Guard};
+use brokkr_hands::secret::{self, BoundSecret, Guard};
 
 use super::{Ended, Startup};
 use crate::broker::rpc::pieces::{self, put, Put};

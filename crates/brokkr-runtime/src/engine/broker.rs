@@ -52,13 +52,13 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use brokkr_core::canonical;
-use brokkr_protocol::broker::{
+use brokkr_hands::broker::{
     BoxIntent, Connection as PlanConnection, Dialect, Excluded, Inventory, Owner, Pin, Plan,
     Privilege, Provisioned, Reach, Refusal, Restrictions, Survey, Surveyed, Unread, Writers,
 };
-use brokkr_protocol::hands::{self, BindMode, GitFacts, HandsSpec};
+use brokkr_hands::hands::{self, BindMode, GitFacts, HandsSpec};
+use brokkr_hands::protected;
 use brokkr_protocol::native_controls::SealedBroker;
-use brokkr_protocol::protected;
 use rustix::fs::{fsync, mkdirat, openat, Mode, OFlags};
 use rustix::io::Errno;
 use rustix::process::{kill_process_group, Pid, Signal};
@@ -676,7 +676,7 @@ fn answered(bytes: &[u8]) -> Result<Provisioned, Unprovisioned> {
 /// walk's judgement of a directory: moved to brokkr-protocol's
 /// `protected`, the one home the broker and a run state's hands call
 /// (#1091 ar14, W1).
-pub(super) use brokkr_protocol::protected::{directory, owned, Synced};
+pub(super) use brokkr_hands::protected::{directory, owned, Synced};
 
 /// The run's directory below the protected root, reached from `/` one
 /// component at a time without following a symlink, and made owner-only

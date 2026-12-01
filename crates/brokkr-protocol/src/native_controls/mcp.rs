@@ -13,11 +13,14 @@ use serde_json::{json, Value};
 
 use super::grammar::{self, Command, Effect, ListKind};
 use super::State;
-use crate::hands::SERVER_NAME;
+use crate::hands_data::SERVER_NAME;
 use crate::object::{self, Member};
 
-pub(crate) mod agy;
-pub(crate) mod qoder;
+pub mod agy;
+mod config;
+pub mod qoder;
+
+pub use config::mcp_config;
 
 /// One value as the body of a TOML basic string (rebuild unit 13-fix-c,
 /// R2): the ONE encoder every value interpolated into a Codex TOML
@@ -27,7 +30,7 @@ pub(crate) mod qoder;
 /// `\uXXXX`, and every other scalar value stands as itself, so what a TOML
 /// reader decodes is `value` exactly: a literal `/` stays those six
 /// characters and never decodes as a slash.
-pub(super) fn toml_basic(value: &str) -> String {
+pub(crate) fn toml_basic(value: &str) -> String {
     let mut body = String::with_capacity(value.len());
     for c in value.chars() {
         match c {
@@ -64,8 +67,8 @@ pub struct Transport<'a> {
     pub brokkr: &'a std::path::Path,
     pub workdir: &'a std::path::Path,
     pub artifacts: &'a std::path::Path,
-    pub sealed: &'a crate::hands::Sealed,
-    pub spec: &'a crate::hands::HandsSpec,
+    pub sealed: &'a crate::hands_data::Sealed,
+    pub spec: &'a crate::hands_data::HandsSpec,
 }
 
 impl Transport<'_> {
@@ -102,7 +105,7 @@ impl Transport<'_> {
     /// box's hands and, beside them, `brokers` (U7d; MB1), as the set's one
     /// builder writes it; `None` where the set cannot be served as sealed
     /// ([`Servers::named`]).
-    pub(crate) fn beside(&self, brokers: &[SealedBroker]) -> Option<Value> {
+    pub fn beside(&self, brokers: &[SealedBroker]) -> Option<Value> {
         let servers = Servers {
             hands: Some(*self),
             brokers,
@@ -114,7 +117,7 @@ impl Transport<'_> {
 impl SealedServers {
     /// The brokers this set seals beside the box's hands, none outside
     /// [`SealedServers::Brokered`].
-    pub(crate) fn brokers(&self) -> &[SealedBroker] {
+    pub fn brokers(&self) -> &[SealedBroker] {
         match self {
             SealedServers::Brokered(brokers) => brokers,
             SealedServers::Empty | SealedServers::Hands | SealedServers::NoModelSurface => &[],
@@ -125,7 +128,7 @@ impl SealedServers {
     /// from every broker it spawns (U7d; MB4): each broker's sealed
     /// removals, each name once, sorted, which is the list the final check
     /// ([`Servers::served`]) is handed as what the spawn removed.
-    pub(crate) fn removals(&self) -> Vec<String> {
+    pub fn removals(&self) -> Vec<String> {
         let names: BTreeSet<&String> = (self.brokers().iter())
             .flat_map(|broker| &broker.removals)
             .collect();
@@ -165,7 +168,7 @@ impl SealedBroker {
     /// The one name a holding's broker is served as, `cap-<capability>`,
     /// `None` where `capability` is not one bare name: the set's builder
     /// and the guidance that names it to a seat (U7d; MB1) read it here.
-    pub(crate) fn server(capability: &str) -> Option<String> {
+    pub fn server(capability: &str) -> Option<String> {
         bare(capability).then(|| format!("cap-{capability}"))
     }
 
@@ -175,7 +178,7 @@ impl SealedBroker {
     /// gate on which of them run (MB3). The set's builder writes them
     /// ([`Servers::expand`]) and the final check binds a launch's allow
     /// list to them. `None` where a capability is not one bare name.
-    pub(crate) fn allowance(brokers: &[SealedBroker]) -> Option<Vec<String>> {
+    pub fn allowance(brokers: &[SealedBroker]) -> Option<Vec<String>> {
         (brokers.iter())
             .map(|broker| Some(format!("mcp__{}", Self::server(&broker.capability)?)))
             .collect()
@@ -196,9 +199,12 @@ impl Owed<'_> {
     /// executable or the bootstrap.
     fn args(&self) -> Vec<String> {
         match self {
-            Owed::Hands(hands) => {
-                crate::hands::serve_args(hands.workdir, hands.artifacts, hands.sealed, hands.spec)
-            }
+            Owed::Hands(hands) => crate::hands_data::serve_args(
+                hands.workdir,
+                hands.artifacts,
+                hands.sealed,
+                hands.spec,
+            ),
             Owed::Broker(broker) => [
                 "broker",
                 "serve",
@@ -225,8 +231,10 @@ impl Owed<'_> {
             ) => {
                 Some(*workdir) == hands.workdir.to_str()
                     && Some(*artifacts) == hands.artifacts.to_str()
-                    && object::json(reach, |reader| crate::hands::Sealed::read_driver(reader))
-                        .is_ok_and(|reach| reach == *hands.sealed)
+                    && object::json(reach, |reader| {
+                        crate::hands_data::Sealed::read_driver(reader)
+                    })
+                    .is_ok_and(|reach| reach == *hands.sealed)
                     && serde_json::from_str(spec)
                         .is_ok_and(|spec: Value| spec == hands.spec.to_value())
             }
@@ -685,7 +693,7 @@ fn toml_strings(text: &str) -> Option<Vec<String>> {
 /// sandbox class and the server's three bindings for Codex, the class
 /// carried by `--sandbox` or by the engine's permission profile bound to
 /// `bound` (U9c1; operator ruling 4 of 2026-10-23).
-pub(super) fn untransported(
+pub(crate) fn untransported(
     provider: &str,
     hands: &Command,
     bound: grammar::Bound<'_>,
@@ -693,7 +701,7 @@ pub(super) fn untransported(
     let named = |name: &str| hands.nodes.iter().any(|node| node.name() == name);
     let profiled = || matches!(grammar::profile(hands, bound), Ok(Some(_)));
     let bound = |part: &str| {
-        let key = format!("mcp_servers.{}.{part}", crate::hands::SERVER_NAME);
+        let key = format!("mcp_servers.{}.{part}", crate::hands_data::SERVER_NAME);
         hands
             .nodes
             .iter()

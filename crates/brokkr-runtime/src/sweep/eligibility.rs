@@ -17,7 +17,7 @@ use std::path::{Path, PathBuf};
 use brokkr_core::envelope::{EventEnvelope, EventType};
 use brokkr_core::fold::{fold, OperatorCommand, Run};
 use brokkr_core::{accepted_command, operator_command, succeeded_effect};
-use brokkr_protocol::hands::{self, Keyed};
+use brokkr_hands::hands::{self, Keyed};
 use brokkr_store::{SeatTree, Store};
 use uuid::Uuid;
 

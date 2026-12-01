@@ -1,0 +1,47 @@
+//! The closed transcript kind vocabulary the built-in drivers write
+//! (decision 0032). The drivers' transcript law lives above, with them.
+
+use super::AdapterKind;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    ClaudeSession,
+    CodexThread,
+    DshSession,
+    AgyConversation,
+    None,
+}
+
+impl Kind {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Kind::ClaudeSession => "claude-session",
+            Kind::CodexThread => "codex-thread",
+            Kind::DshSession => "dsh-session",
+            Kind::AgyConversation => brokkr_core::seat::AGY_TRANSCRIPT_KIND,
+            Kind::None => "none",
+        }
+    }
+}
+
+/// The kinds the built-in drivers declare by writing them (decision 0075
+/// ruling 2): each harness's transcript kind, which is also the kind of
+/// the root session its driver confirms. `none` needs no declaration.
+pub fn driver_kinds() -> [&'static str; 3] {
+    [Kind::ClaudeSession, Kind::CodexThread, Kind::DshSession].map(Kind::label)
+}
+
+/// The one kind `driver` writes, as its transcript's and its confirmed
+/// root session's (decision 0075 ruling 2): LaneTally wraps claude, so it
+/// writes claude's, and `exec`, `qoder` and `agy` write none by driver alone:
+/// Qoder's level 1 runs `--no-session-persistence`, and `agy-conversation` is
+/// admitted only where the seat's loaded adapter declares it in `record_kinds`
+/// (#1227 U2).
+pub fn driver_kind(driver: AdapterKind) -> Option<&'static str> {
+    match driver {
+        AdapterKind::Claude | AdapterKind::Lanetally => Some(Kind::ClaudeSession.label()),
+        AdapterKind::Codex => Some(Kind::CodexThread.label()),
+        AdapterKind::Dsh => Some(Kind::DshSession.label()),
+        AdapterKind::Exec | AdapterKind::Qoder | AdapterKind::Agy => None,
+    }
+}

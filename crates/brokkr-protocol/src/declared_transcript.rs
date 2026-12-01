@@ -3,11 +3,11 @@
 
 use serde_json::{Map, Value};
 
-use crate::transcript::Kind;
+use crate::adapter_data::transcript_kind::Kind;
 
 /// The JSON key inside `resume_context` where [`DeclaredTranscriptKind`] is
 /// written by the engine (`brokkr-runtime`) and read by the driver
-/// (`brokkr-protocol`). One home so both sides cannot disagree (#1227 W6).
+/// (`brokkr-drivers`). One home so both sides cannot disagree (#1227 W6).
 const DECLARED_TRANSCRIPT_KIND_KEY: &str = "declared_transcript_kind";
 
 /// The JSON key inside `resume_context` where an adapter's declared
@@ -24,7 +24,7 @@ pub struct InvalidDeclaredTranscriptKind;
 /// declared root session kind. Names the member, never any value (#1227).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 #[error("resume_context.declared_root_session_kind is not a valid declared root session kind")]
-pub(crate) struct InvalidDeclaredRootSessionKind;
+pub struct InvalidDeclaredRootSessionKind;
 
 /// The transcript kind a seat's loaded adapter declared in `record_kinds`,
 /// carried from the engine to the driver inside `resume_context` (#1227 W6).
@@ -58,7 +58,7 @@ impl DeclaredTranscriptKind {
     }
 
     /// Whether this declaration is `agy-conversation`.
-    pub(crate) fn is_agy_conversation(&self) -> bool {
+    pub fn is_agy_conversation(&self) -> bool {
         matches!(self, Self::AgyConversation)
     }
 
@@ -94,7 +94,7 @@ impl DeclaredTranscriptKind {
 
     /// Read the engine's declared `record_kinds.root_session` kind from a
     /// driver start `input` (#1227).
-    pub(crate) fn read_root_session_from(
+    pub fn read_root_session_from(
         input: &Value,
     ) -> Result<Option<Self>, InvalidDeclaredRootSessionKind> {
         Self::read_key_from(input, DECLARED_ROOT_SESSION_KIND_KEY)

@@ -44,7 +44,7 @@ fn full_serving() -> SealedServing {
         },
         pins: argv(&["--model", "claude-opus-5", "--effort", "high"]),
         spec: Some(
-            crate::hands::HandsSpec::parse(&json!({"kind": "workspace", "network": true,
+            crate::hands_data::HandsSpec::parse(&json!({"kind": "workspace", "network": true,
                 "binds": [{"path": "~/.cargo", "mode": "overlay", "mask": ["credentials.toml"]}]}))
             .unwrap(),
         ),

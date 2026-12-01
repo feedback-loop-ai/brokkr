@@ -1488,7 +1488,7 @@ fn packages_under_test(work: &Path, extension: &str) -> PathBuf {
 
 /// The crates.io publication the operator ruled on 2026-09-05: one job
 /// after the release is published, the token read from the environment
-/// by name, the seven crates in dependency order so each `cargo publish`
+/// by name, the published crates in dependency order so each `cargo publish`
 /// can wait on the index for the one before, and a loud skip when the
 /// secret is not provisioned rather than a red tail.
 #[test]
@@ -1526,6 +1526,8 @@ fn the_crates_are_published_in_dependency_order_after_the_release() {
         "brokkr-store",
         "brokkr-store-pg",
         "brokkr-protocol",
+        "brokkr-hands",
+        "brokkr-drivers",
         "brokkr-view",
         "brokkr-runtime",
         "brokkr-bridge",

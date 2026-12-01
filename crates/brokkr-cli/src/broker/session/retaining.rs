@@ -11,8 +11,8 @@ use std::os::fd::OwnedFd;
 use std::path::Path;
 
 use brokkr_core::canonical;
-use brokkr_protocol::broker::ledger::Unrecorded;
-use brokkr_protocol::broker::{Inventory, Plan, Refusal};
+use brokkr_hands::broker::ledger::Unrecorded;
+use brokkr_hands::broker::{Inventory, Plan, Refusal};
 
 use super::{ensure, protected, Ended, INVENTORY};
 

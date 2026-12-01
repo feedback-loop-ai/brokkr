@@ -17,14 +17,15 @@ const DIGEST_HEX: usize = 16;
 
 /// Refused bytes, described without their content.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Evidence {
+pub struct Evidence {
     bytes: usize,
     first: FirstByte,
     digest: String,
 }
 
 impl Evidence {
-    pub(crate) fn of(bytes: &[u8]) -> Self {
+    /// The evidence of `bytes`.
+    pub fn of(bytes: &[u8]) -> Self {
         let mut digest = hex::encode(Sha256::digest(bytes));
         digest.truncate(DIGEST_HEX);
         Evidence {

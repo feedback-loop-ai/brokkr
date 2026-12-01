@@ -53,7 +53,7 @@ fn host() -> Host {
     let cli = executable::install(dir.path(), "fake-cli", FAKE);
     std::fs::write(dir.path().join("version"), "1.0.0 (Fake)\n").unwrap();
     let store = dir.path().join("secrets.env");
-    brokkr_protocol::secret::store_set(&store, "FAKE_TOKEN", "fake-token-4e1d").unwrap();
+    brokkr_hands::secret::store_set(&store, "FAKE_TOKEN", "fake-token-4e1d").unwrap();
     Host { dir, cli, store }
 }
 

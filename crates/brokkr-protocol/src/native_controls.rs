@@ -23,23 +23,29 @@
 //!   authority for it — a refusal, never a default-ON launch;
 //! - the key is an object: the plan.
 
+use crate::adapter_data::ServingShape;
+use crate::bounded::shortened;
+pub use crate::bounded::{bounded_line, LINE};
 use serde_json::Value;
 use std::collections::BTreeMap;
 mod access;
-pub(crate) mod dsh;
+mod boundary;
+pub mod dsh;
 pub use access::Access;
 pub use dsh::Overlay;
 pub mod grammar;
 mod listed;
-pub(crate) mod mcp;
-mod read;
+pub mod mcp;
+pub(crate) mod read;
 
 use grammar::{Command, Effect, ListKind};
 mod floor;
 use floor::floor;
 use listed::{listed, Listing};
 use mcp::untransported;
-pub use mcp::{authored_server_conflict, SealedBroker, SealedServers, Transport, ARTIFACT_ROOT};
+pub use mcp::{
+    authored_server_conflict, mcp_config, SealedBroker, SealedServers, Transport, ARTIFACT_ROOT,
+};
 use read::read_state;
 
 /// One list flag of a harness's tool selection, as its adapter names it.
@@ -802,7 +808,7 @@ pub enum SandboxIntent {
 }
 
 impl SandboxIntent {
-    fn word(self) -> &'static str {
+    pub(crate) fn word(self) -> &'static str {
         match self {
             SandboxIntent::Unspecified => "unspecified",
             SandboxIntent::ReadOnly => "read-only",
@@ -1233,7 +1239,7 @@ fn decode_record(record: Option<&Value>) -> Result<LaunchRecord, Fault> {
 /// launch record and written with it (rebuild unit 14a2).
 pub const SERVING_INPUTS: &str = "serving_inputs";
 
-/// The typed inputs [`check_final`] rebuilds one serving command from
+/// The typed inputs the final check rebuilds one serving command from
 /// beside its sealed record (rebuild unit 14a2): the adapter's declared
 /// dialect, its model and effort pins apart from its template, and the
 /// typed hands the box's transport is bound to. The engine seals them from
@@ -1248,7 +1254,7 @@ pub struct SealedServing {
     /// effort where one is pinned; none at an inline site.
     pub pins: Vec<String>,
     /// The typed hands declaration, `None` where the site has none.
-    pub spec: Option<crate::hands::HandsSpec>,
+    pub spec: Option<crate::hands_data::HandsSpec>,
     /// The engine's MCP isolation intent for the launch (U1g2).
     pub isolation: SealedIsolation,
 }
@@ -1320,31 +1326,6 @@ pub enum SealedBoundary {
     Container,
     Harness,
     Open,
-}
-
-impl SealedBoundary {
-    /// The five, in the order decision 0046 ruling 1 lists them.
-    const ALL: [SealedBoundary; 5] = {
-        use SealedBoundary::*;
-        [Namespace, Seatbelt, Container, Harness, Open]
-    };
-
-    /// The boundary `word` names, `None` for any other word.
-    pub fn named(word: &str) -> Option<SealedBoundary> {
-        Self::ALL
-            .into_iter()
-            .find(|boundary| boundary.word() == word)
-    }
-
-    pub(crate) fn word(self) -> &'static str {
-        match self {
-            SealedBoundary::Namespace => "namespace",
-            SealedBoundary::Seatbelt => "seatbelt",
-            SealedBoundary::Container => "container",
-            SealedBoundary::Harness => "harness",
-            SealedBoundary::Open => "open",
-        }
-    }
 }
 
 impl SealedServing {
@@ -1450,14 +1431,14 @@ fn decode_serving(inputs: Option<&Value>) -> Result<SealedServing, Fault> {
 /// lenient — `"workspace"` and omitted members default — so a sealed one
 /// must also be exactly the form the engine writes, one spelling per
 /// declaration.
-fn decode_spec(spec: &Value) -> Result<Option<crate::hands::HandsSpec>, Fault> {
+fn decode_spec(spec: &Value) -> Result<Option<crate::hands_data::HandsSpec>, Fault> {
     let typed = only("typed", &["declaration"]);
     let (kind, spec) = tagged(spec, "serving.spec", &["none", "typed"], typed)?;
     if kind != "typed" {
         return Ok(None);
     }
     let (declaration, path) = (&spec["declaration"], "serving.spec.declaration");
-    let parsed = crate::hands::HandsSpec::parse(declaration)
+    let parsed = crate::hands_data::HandsSpec::parse(declaration)
         .map_err(|_| (path.to_string(), "is not a hands declaration"))?;
     if parsed.to_value() != *declaration {
         let cause = "is not a hands declaration's canonical form";
@@ -1609,7 +1590,7 @@ impl State {
 }
 
 /// What the engine chose for one serving command beside its plan, from
-/// which [`check_final`] rebuilds the complete command (rebuild unit
+/// which the final check rebuilds the complete command (rebuild unit
 /// 13-fix-c, R4): the executable it spawns and the site's workdir; the
 /// parts no capability rule composes — the recipe's own words at an inline
 /// site, which lead, and the adapter's model and effort emissions, which
@@ -1661,28 +1642,6 @@ pub struct Dialect<'a> {
     pub stands: Option<SealedBoundary>,
 }
 
-/// A command whose capability state [`check_final`] proved equal to its
-/// sealed plan's (rebuild unit 13; design D6). Its argv can be read or
-/// taken whole and nothing else, so no argument is appended, removed or
-/// edited between the check and the spawn that consumes it; an argv taken
-/// out and changed is another command, which needs a check of its own.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Checked {
-    argv: Vec<String>,
-}
-
-impl Checked {
-    /// The checked command, its program first.
-    pub fn argv(&self) -> &[String] {
-        &self.argv
-    }
-
-    /// The checked command, for the spawn that consumes it.
-    pub fn into_argv(self) -> Vec<String> {
-        self.argv
-    }
-}
-
 /// The three sandbox classes a command can name, by their words.
 const CLASSES: [SandboxIntent; 3] = [
     SandboxIntent::ReadOnly,
@@ -1717,13 +1676,16 @@ fn unchecked<'a>(harness: &'a str, problem: Vec<Piece<'a>>) -> Refusal {
     refused(Why::Final, pieces)
 }
 
-/// The ONE pure check of a complete serving command before its spawn
-/// (rebuild units 13, 13-fix and 13-fix-b; operator ruling 2 of 2026-09-23;
-/// design D6). The checker keeps no rulebook of its own: it RECOMPOSES the
-/// command from the sealed typed inputs through the same
-/// [`compose_for_provider`] the launch uses, and compares the two exactly.
-/// A success is the private [`Checked`] value the spawn consumes; every
-/// departure refuses with a bounded cause that echoes no value.
+/// The judgment of the ONE pure check of a complete serving command before
+/// its spawn (rebuild units 13, 13-fix and 13-fix-b; operator ruling 2 of
+/// 2026-09-23; design D6), which the drivers' `check_final` runs and alone
+/// turns into the proof a spawn consumes (decision 0132 ruling 8). The
+/// judgment keeps no rulebook of its own: it RECOMPOSES the command from the
+/// sealed typed inputs through the same [`compose_for_provider`] the launch
+/// uses, and compares the command with the one `rebuild` makes of that
+/// composition exactly. `rebuild` is the driver's own serving builder, which
+/// lives above this module, so the caller passes it; it has no default.
+/// Every departure refuses with a bounded cause that echoes no value.
 ///
 /// 1. The plan, the expected state and the launch name one harness and
 ///    provider, and the whole `command` — its program first, after every
@@ -1751,28 +1713,28 @@ fn unchecked<'a>(harness: &'a str, problem: Vec<Piece<'a>>) -> Refusal {
 ///    held or hands tool any denial would remove, typed hands without
 ///    their whole transport, a limit that excludes a holding — is the
 ///    check's refusal, unchanged.
-/// 4. The complete serving command is rebuilt from that composition by the
-///    driver's own builder ([`crate::adapters::serving_command`]): the
-///    executable, the lead and its workdir, the Codex effort and rejoin
-///    transformations, the session and the prompt as data. `command` must
-///    equal it token for token (rebuild unit 13-fix-c, R4). Nothing is
-///    dropped as inert before the comparison, so `--tools=` for
+/// 4. The complete serving command is rebuilt from that composition by
+///    `rebuild`: the executable, the lead and its workdir, the Codex effort
+///    and rejoin transformations, the session and the prompt as data.
+///    `command` must equal it token for token (rebuild unit 13-fix-c, R4).
+///    Nothing is dropped as inert before the comparison, so `--tools=` for
 ///    `--tools ""` departs as surely as a lost denial.
 ///
 /// A harness with no modelled grammar has no final command this can read,
 /// and an opaque driver acquires no guarantee from it.
-pub fn check_final(
+pub fn judge_final_with(
     harness: &str,
-    command: Vec<String>,
+    command: &[String],
     controls: &Controls,
     expected: &Expected,
     dialect: Dialect<'_>,
     serving: Serving<'_>,
-) -> Result<Checked, Refusal> {
+    rebuild: impl FnOnce(ServingShape, &Composed) -> Result<Vec<String>, &'static str>,
+) -> Result<(), Refusal> {
     let refuse = |problem: Vec<Piece<'_>>| unchecked(harness, problem);
     // A modelled harness has both its grammar and the shape its driver
     // serves; one without either is read by neither (unit 26c).
-    let shape = crate::adapters::ServingShape::of(harness);
+    let shape = ServingShape::of(harness);
     let (Some(table), Some(shape)) = (grammar::grammar(harness), shape) else {
         return Err(refuse(vec![Piece::Words(
             "has no modelled grammar, so no capability state can be read from it",
@@ -1826,16 +1788,15 @@ pub fn check_final(
     // The server set it carries is read on its own (U7a; MB1, SI2).
     serving.sealed_set(harness, dialect.stands, &state)?;
     carried(harness, &composition, &state)?;
-    let rebuilt =
-        crate::adapters::serving_command(shape, &serving, &composed).map_err(|cause| {
-            refuse(vec![
-                Piece::Words(
-                    "rebuilds no serving command from its sealed inputs and the engine's serving \
+    let rebuilt = rebuild(shape, &composed).map_err(|cause| {
+        refuse(vec![
+            Piece::Words(
+                "rebuilds no serving command from its sealed inputs and the engine's serving \
                  choices: ",
-                ),
-                Piece::Words(cause),
-            ])
-        })?;
+            ),
+            Piece::Words(cause),
+        ])
+    })?;
     let arguments = command.len().max(rebuilt.len());
     if let Some(at) = (0..arguments).find(|&at| command.get(at) != rebuilt.get(at)) {
         return Err(refuse(vec![
@@ -1847,7 +1808,7 @@ pub fn check_final(
             ),
         ]));
     }
-    Ok(Checked { argv: command })
+    Ok(())
 }
 
 /// Where one sealed contribution stands, in the words a refusal names it
@@ -1950,7 +1911,7 @@ fn captured(
     }
 }
 
-/// Step 2 of [`check_final`]: the engine's two argv parts, rebuilt from the
+/// Step 2 of [`judge_final_with`]: the engine's two argv parts, rebuilt from the
 /// sealed typed inputs and the adapter's dialect alone, once the inputs are
 /// proved to be the plan's (rebuild unit 13-fix-b). Neither command and no
 /// recorded argv is read.
@@ -3352,7 +3313,7 @@ enum Why {
     Outside,
     Excluded,
     Clause,
-    /// [`check_final`]: a final command departs from its sealed plan.
+    /// [`judge_final_with`]: a final command departs from its sealed plan.
     Final,
 }
 
@@ -3403,28 +3364,6 @@ const IDENTITY: usize = 128;
 /// most.
 const NAME: usize = 64;
 
-/// The scalar values a whole refusal line takes at most, as it leaves the
-/// engine with every prefix and note (design D6).
-pub const LINE: usize = 512;
-
-/// The ONE sink of a capability refusal line (rebuild unit 12-fix-e;
-/// design D6), applied where the line leaves the engine: the driver's
-/// [`Refusal::at_launch`], [`conflict_refusal`], [`managed`] and
-/// [`launch_arguments`], and the runtime's `CompileError::Capability` with
-/// its `bundle: ` and any composition-chain note. Every control character
-/// is escaped as Rust's debug escape spells it, so the line stays one line,
-/// and the escaped line is cut to [`LINE`] scalar values, its last `…`.
-pub fn bounded_line(line: &str) -> String {
-    let mut escaped = String::with_capacity(line.len());
-    for c in line.chars() {
-        match c.is_control() {
-            true => escaped.extend(c.escape_debug()),
-            false => escaped.push(c),
-        }
-    }
-    shortened(&escaped, LINE)
-}
-
 /// The ONE rendering of a refusal (rebuild units 12-fix-d and 12-fix-e;
 /// design D6): every [`Refusal`] this module makes is made here. A tool is
 /// named by the tool name of its pattern alone — never a permission
@@ -3467,15 +3406,6 @@ fn refused(why: Why, pieces: Vec<Piece<'_>>) -> Refusal {
     Refusal {
         authored: why.authored(),
         cause: cause.concat(),
-    }
-}
-
-/// `name` whole where it has at most `keep` scalar values, and otherwise
-/// its first `keep - 1` and `…`.
-fn shortened(name: &str, keep: usize) -> String {
-    match name.chars().count() <= keep {
-        true => name.to_string(),
-        false => name.chars().take(keep - 1).chain(['…']).collect(),
     }
 }
 
@@ -3611,7 +3541,9 @@ pub fn compose_for_provider(
     compose_launch(provider, authored, fragment, controls).map(|(argv, _)| argv)
 }
 
-pub(crate) fn compose_launch(
+/// [`compose_for_provider`], and the DSH web state beside it where the
+/// provider's plan carries one: what a driver composes its launch from.
+pub fn compose_launch(
     provider: &str,
     authored: &[String],
     fragment: &[String],

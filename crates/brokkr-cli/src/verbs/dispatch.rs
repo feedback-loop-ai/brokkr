@@ -65,7 +65,7 @@ fn host_path() -> OsString {
 
 /// Borrow an invoking workspace's run state and keyed root for a dispatch pass.
 fn as_workspace(
-    local: &Option<(PathBuf, brokkr_protocol::hands::Keyed)>,
+    local: &Option<(PathBuf, brokkr_hands::hands::Keyed)>,
 ) -> Option<brokkr_runtime::sweep::Workspace<'_>> {
     local
         .as_ref()

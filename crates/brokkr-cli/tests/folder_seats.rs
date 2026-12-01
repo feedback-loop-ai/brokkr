@@ -14,7 +14,7 @@
 
 use std::path::Path;
 
-use brokkr_protocol::hands::{boundary_evidence_required, skip_boundary_proof};
+use brokkr_hands::hands::{boundary_evidence_required, skip_boundary_proof};
 use serde_json::{json, Value};
 
 use crate::bootstrap_bench::can_box_the_gates;

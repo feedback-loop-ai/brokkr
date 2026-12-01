@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use anyhow::{anyhow, Result};
-use brokkr_protocol::hands::Keyed;
+use brokkr_hands::hands::Keyed;
 use brokkr_runtime::places::{PlacesError, FOLDER, STATE};
 use brokkr_runtime::sweep::{self as sweep_run, SweepError};
 

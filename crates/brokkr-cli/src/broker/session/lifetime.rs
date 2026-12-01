@@ -23,9 +23,9 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::time::Instant;
 
-use brokkr_protocol::broker::ledger::{Failure, Ledger, Unrecorded};
-use brokkr_protocol::broker::{Owner, Refusal};
-use brokkr_protocol::secret::BoundSecret;
+use brokkr_hands::broker::ledger::{Failure, Ledger, Unrecorded};
+use brokkr_hands::broker::{Owner, Refusal};
+use brokkr_hands::secret::BoundSecret;
 
 use super::readiness::Handed;
 use super::retaining::{self, Retention};

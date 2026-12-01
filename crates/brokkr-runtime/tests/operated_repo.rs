@@ -12,8 +12,10 @@ use brokkr_runtime::{Bundle, Engine};
 use brokkr_store::Store;
 use serde_json::json;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
+#[path = "../../../tests/support/git.rs"]
+mod git_support;
+use git_support::git;
 #[path = "../../../tests/support/hired_office.rs"]
 mod hired_office;
 #[path = "support/office.rs"]
@@ -72,15 +74,6 @@ fn bundle(dir: &Path, gate: &str) -> Bundle {
     let mut compiled = Bundle::compile_with(&bundle, &agents, &adapters).unwrap();
     compiled.seats.get_mut("work").unwrap().gate = brokkr_runtime::bundle::GateAssessment::AllGate;
     compiled
-}
-
-fn git(repo: &Path, args: &[&str]) {
-    assert!(Command::new("git")
-        .args(args)
-        .current_dir(repo)
-        .status()
-        .unwrap()
-        .success());
 }
 
 /// A fresh repository with one commit, and the process standing in it.

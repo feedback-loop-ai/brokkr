@@ -18,8 +18,8 @@ use std::rc::Rc;
 
 use brokkr_core::canonical;
 use brokkr_core::envelope::EventType;
-use brokkr_protocol::broker::ledger::{Denial, Ledger};
-use brokkr_protocol::broker::{Owner, Refusal};
+use brokkr_hands::broker::ledger::{Denial, Ledger};
+use brokkr_hands::broker::{Owner, Refusal};
 use brokkr_protocol::native_controls::{SealedIsolation, SealedServing, SERVING_INPUTS};
 use brokkr_protocol::process::Unsettled;
 use brokkr_protocol::AttemptOutcome;

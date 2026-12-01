@@ -9,7 +9,7 @@
 //! driven too, on a host a test stands in for its provisioning
 //! ([`stood_in`]).
 
-use brokkr_protocol::hands::SEALED_REACH;
+use brokkr_hands::hands::SEALED_REACH;
 use brokkr_protocol::native_controls::{SealedBroker, SealedServers, SERVING_INPUTS};
 
 use super::*;
@@ -243,7 +243,7 @@ impl Claude {
         input["native_controls"] = outcome.controls();
         input.as_object_mut().unwrap().remove("role_path");
         let extra = &argv[argv.iter().position(|part| part == "--").unwrap() + 1..];
-        brokkr_protocol::adapters::claude_command(bin, extra, session, &input)
+        brokkr_drivers::adapters::claude_command(bin, extra, session, &input)
     }
 
     /// `command`, the Claude command the driver served for the sealed
@@ -278,7 +278,7 @@ impl Claude {
             panic!("the seat is brokered");
         };
         let dialect = &sealed.dialect;
-        let checked = controls::check_final(
+        let checked = brokkr_drivers::adapters::check_final(
             "claude",
             command,
             &managed,
@@ -308,7 +308,7 @@ impl Claude {
             },
         );
         checked
-            .map(controls::Checked::into_argv)
+            .map(brokkr_drivers::adapters::Checked::into_argv)
             .map_err(|refusal| refusal.cause)
     }
 
@@ -361,16 +361,16 @@ fn cold(program: &str, document: &str) -> Vec<String> {
 fn document(workdir: &Path, broker: Option<&SealedBroker>) -> String {
     let exe = std::env::current_exe().unwrap();
     let home = workdir.parent().unwrap().join("home");
-    let git = brokkr_protocol::hands::git_facts(workdir);
+    let git = brokkr_hands::hands::git_facts(workdir);
     let store = crate::places::run_local(None, workdir).join(crate::places::SECRETS);
     let (spec, place) = (
         HandsSpec::default(),
-        brokkr_protocol::hands::store_place(&store),
+        brokkr_hands::hands::store_place(&store),
     );
     let sealed =
-        brokkr_protocol::hands::seal(&spec, &home, workdir, &git, Some((&place.unwrap(), &store)));
+        brokkr_hands::hands::seal(&spec, &home, workdir, &git, Some((&place.unwrap(), &store)));
     // The run state's key, sealed beside the HOME (#1091 ar14, W3).
-    let key = brokkr_protocol::hands::StateKey::of(&crate::places::run_local(None, workdir));
+    let key = brokkr_hands::hands::StateKey::of(&crate::places::run_local(None, workdir));
     let reach = serde_json::to_string(&sealed.for_run_state(key)).unwrap();
     let reach = serde_json::to_string(&reach).unwrap();
     let (exe, workdir) = (exe.to_str().unwrap(), workdir.to_str().unwrap());

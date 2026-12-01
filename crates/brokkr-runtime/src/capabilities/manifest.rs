@@ -8,7 +8,7 @@
 //! or call id is a fact of a holding, so none reaches identity.
 
 use brokkr_core::realms::GrantRetention;
-use brokkr_protocol::adapters::AdapterKind;
+use brokkr_protocol::adapter_data::AdapterKind;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{json, Map, Value};
 
@@ -214,7 +214,7 @@ impl Served {
 /// A concrete model id's route: its prefix before the first `/`, where it
 /// has one (decision 0036 ruling 2).
 pub(crate) fn route(model_id: &str) -> Option<&str> {
-    brokkr_protocol::adapters::split_route(model_id).0
+    brokkr_protocol::adapter_data::split_route(model_id).0
 }
 
 /// The route a driver of `harness` serves `model_id` on: the built-in

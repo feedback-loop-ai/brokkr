@@ -29,7 +29,7 @@ use super::{document, Transport};
 /// three together. This is their one home: no launch path writes the strict
 /// flag without the sources, because Q03 to Q06 show that leaks the
 /// user-scope server.
-pub(crate) fn isolation(file: &str) -> [String; 5] {
+pub fn isolation(file: &str) -> [String; 5] {
     [
         "--strict-mcp-config",
         "--mcp-config",
@@ -44,9 +44,9 @@ pub(crate) fn isolation(file: &str) -> [String; 5] {
 /// holds, and the grant of each tool that document serves, as Qoder names
 /// it. No grant is no server, so the launch denies the MCP meta-tools.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Served {
-    pub(crate) document: Value,
-    pub(crate) grants: Vec<String>,
+pub struct Served {
+    pub document: Value,
+    pub grants: Vec<String>,
 }
 
 /// The engine's set at a qoder launch: the empty document with no grant,
@@ -55,7 +55,7 @@ pub(crate) struct Served {
 /// since no document value represents it exactly ([`Transport::expand`]).
 /// Qoder carries no broker: its broker grant is unmeasured, so the edge
 /// refuses a brokered set before it reaches here.
-pub(crate) fn served(hands: Option<Transport<'_>>) -> Option<Served> {
+pub fn served(hands: Option<Transport<'_>>) -> Option<Served> {
     let Some(hands) = hands else {
         let empty = document(std::path::Path::new(""), &BTreeMap::new());
         return Some(Served {

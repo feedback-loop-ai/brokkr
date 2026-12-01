@@ -505,7 +505,7 @@ fn an_engine_run_keeps_the_agy_transcript_and_runs_transcript_masks_it() {
     );
 
     // Secrets store beside forge.db masks the sentinel on `brokkr runs transcript`.
-    brokkr_protocol::secret::store_set(&root.join("secrets.env"), "L2B_SENTINEL", PRINTED_SENTINEL)
+    brokkr_hands::secret::store_set(&root.join("secrets.env"), "L2B_SENTINEL", PRINTED_SENTINEL)
         .unwrap();
     let out = crate::built::brokkr([
         "runs",

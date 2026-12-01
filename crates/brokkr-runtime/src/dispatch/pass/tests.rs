@@ -1544,7 +1544,7 @@ fn a_contended_disposal_is_retried_until_it_lands_with_no_other_claim() {
 
 #[test]
 fn the_dispatchers_sweep_reaps_the_workspaces_keyed_sessions() {
-    use brokkr_protocol::hands::Keyed;
+    use brokkr_hands::hands::Keyed;
     use brokkr_store::Swept as Recorded;
 
     let mut fixture = Fixture::new();
@@ -1806,13 +1806,13 @@ fn pass_uses_host_secrets_from_config_dir_even_when_host_file_lies_elsewhere() {
     let host_file = elsewhere.join("host.json");
     std::fs::write(&host_file, ceilings(4, 4, json!({})).to_string()).unwrap();
     let decoy = elsewhere.join(crate::places::SECRETS);
-    brokkr_protocol::secret::store_set(&decoy, "API_KEY", "fake-decoy").unwrap();
+    brokkr_hands::secret::store_set(&decoy, "API_KEY", "fake-decoy").unwrap();
 
     let xdg = fixture.root.join("xdg");
     let expected_host_secrets =
         crate::places::host_secrets(Some(xdg.as_os_str().to_os_string()), None).unwrap();
     std::fs::create_dir_all(expected_host_secrets.parent().unwrap()).unwrap();
-    brokkr_protocol::secret::store_set(&expected_host_secrets, "API_KEY", "fake-1461-l3").unwrap();
+    brokkr_hands::secret::store_set(&expected_host_secrets, "API_KEY", "fake-1461-l3").unwrap();
 
     let realms = json!({
         "schema": "forge.realms/v7",

@@ -96,7 +96,7 @@ pub(super) fn codex_served(
 ) -> Result<Vec<String>, String> {
     let mut input = input.clone();
     input["secrets_file"] = json!(STORE);
-    brokkr_protocol::adapters::codex_command(bin, extra, "/w", session, &input)
+    brokkr_drivers::adapters::codex_command(bin, extra, "/w", session, &input)
 }
 
 /// The cold command a sealed `spawn` served by `provider` is composed into
@@ -111,7 +111,7 @@ pub(super) fn cold_served(
     let extra = &argv[argv.iter().position(|part| part == "--").unwrap() + 1..];
     match provider {
         "codex" => codex_served("codex", extra, None, input),
-        _ => brokkr_protocol::adapters::claude_command("claude", extra, None, input),
+        _ => brokkr_drivers::adapters::claude_command("claude", extra, None, input),
     }
 }
 

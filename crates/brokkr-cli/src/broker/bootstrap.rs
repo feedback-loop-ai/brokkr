@@ -27,9 +27,9 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use brokkr_core::canonical;
-use brokkr_protocol::broker::{Network, Refusal};
-use brokkr_protocol::hands::server_environment;
-use brokkr_protocol::secret;
+use brokkr_hands::broker::{Network, Refusal};
+use brokkr_hands::hands::server_environment;
+use brokkr_hands::secret;
 
 use crate::cli_args::BrokerBootstrapArgs;
 use handshake::{Intent, Ready, Source, Spaces, Status, FRAME_MAX};

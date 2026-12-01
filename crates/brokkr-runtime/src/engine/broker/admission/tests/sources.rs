@@ -21,7 +21,7 @@
 use std::ffi::{OsStr, OsString};
 use std::process::Command;
 
-use brokkr_protocol::hands::{ServerBox, SERVER_RESOLVER};
+use brokkr_hands::hands::{ServerBox, SERVER_RESOLVER};
 
 use super::*;
 use crate::engine::broker::inventory::Writing;
@@ -205,7 +205,7 @@ fn aliases(host: &Host, docs: &Path) -> [(PathBuf, PathBuf, PathBuf); 3] {
 fn a_servers_fixed_inputs_are_the_bootstrap_the_system_and_the_resolver() {
     let host = Host::new();
     let boot = bootstrap(&host);
-    let system = brokkr_protocol::hands::HOST_TOOLCHAIN_BINDS.iter();
+    let system = brokkr_hands::hands::HOST_TOOLCHAIN_BINDS.iter();
     let system = system.chain([&SERVER_RESOLVER]).map(PathBuf::from);
     let mut expected = vec![Served::Source(boot.clone())];
     expected.extend(system.map(Served::Source));
@@ -1158,11 +1158,11 @@ fn real_binds_of_a_source_are_refused_by_the_mount_table() {
             .env(BOUND_DIR, host.dir.path())
             .output()
     };
-    let bwrap = brokkr_protocol::hands::require_bwrap().unwrap_or_default();
+    let bwrap = brokkr_hands::hands::require_bwrap().unwrap_or_default();
     if !boxed(&bwrap, &[], &["true".as_ref()]).is_ok_and(|probed| probed.status.success()) {
-        let required = brokkr_protocol::hands::boundary_evidence_required();
+        let required = brokkr_hands::hands::boundary_evidence_required();
         let reason = "no mount namespace for real binds: host result pending";
-        return brokkr_protocol::hands::skip_boundary_proof(required, reason);
+        return brokkr_hands::hands::skip_boundary_proof(required, reason);
     }
     let exe = std::env::current_exe().unwrap();
     let argv = [
@@ -1782,7 +1782,7 @@ fn a_boxed_writer_is_refused_by_its_own_cause_where_the_host_names_no_home() {
         format!(
             "dispatch refused: {}: this host names no HOME, so no boxed writer is proved apart \
              from its coordination root",
-            brokkr_protocol::broker::Refusal::Identity
+            brokkr_hands::broker::Refusal::Identity
         )
     );
     assert_eq!(seat.held, None);

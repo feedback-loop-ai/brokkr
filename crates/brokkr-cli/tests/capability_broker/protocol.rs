@@ -17,8 +17,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant};
 
-use brokkr_protocol::broker::ledger::{Disposition, Failure, Invalid, Outcome};
-use brokkr_protocol::secret::Guard;
+use brokkr_hands::broker::ledger::{Disposition, Failure, Invalid, Outcome};
+use brokkr_hands::secret::Guard;
 use serde_json::{json, Value};
 
 use super::ledger::{failed_with, sealed_ledger, Proved};
@@ -73,9 +73,9 @@ pub(super) fn unheld(
     let bound: Vec<_> = values
         .iter()
         .map(|value| {
-            brokkr_protocol::secret::store_set(&store, "VALUE", value).unwrap();
+            brokkr_hands::secret::store_set(&store, "VALUE", value).unwrap();
             let declared = ["VALUE".to_string()];
-            brokkr_protocol::secret::resolve_bindings(&store, &declared).unwrap()
+            brokkr_hands::secret::resolve_bindings(&store, &declared).unwrap()
         })
         .collect();
     let guards: Vec<_> = bound.iter().map(|one| Guard::new(one)).collect();

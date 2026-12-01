@@ -13,8 +13,8 @@
 
 use std::path::{Path, PathBuf};
 
-use brokkr_protocol::hands::{self, Keyed};
-use brokkr_protocol::tree::{self, TreeError};
+use brokkr_hands::hands::{self, Keyed};
+use brokkr_hands::tree::{self, TreeError};
 use brokkr_store::{SeatTree, Store, StoreError, Swept as Closed, TreeSweepRecord};
 use thiserror::Error;
 

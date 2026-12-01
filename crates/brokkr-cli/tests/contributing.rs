@@ -1292,7 +1292,7 @@ const JOBS_IN_THE_QUEUE: [(&str, &str, InTheQueue); 29] = [
     // base, and the queue lands that diff. A miss two pull requests make
     // only together is left to the weekly run.
     ("mutants.yml", "core-gate", InTheQueue::PullRequestOnly),
-    // In no required check: brokkr-protocol's report on the pull
+    // In no required check: brokkr-hands' report on the pull
     // request's own diff.
     ("mutants.yml", "in-diff", InTheQueue::PullRequestOnly),
     ("mutants.yml", "weekly", InTheQueue::Scheduled),

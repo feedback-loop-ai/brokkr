@@ -67,7 +67,7 @@ Ruled on 2026-11-25 (#1350).
   streams mask known secret encodings, and accounting carries transcript
   locators instead of bodies; the separate result/inputs/notes" read
   "and decision 0034; bindings use names (decision 0012);
-  `crates/brokkr-protocol/src/secret/mask.rs` masks known secret
+  `crates/brokkr-hands/src/secret/mask.rs` masks known secret
   encodings in captured streams; `contracts/seat-record.v8.schema.json`:
   accounting carries a transcript locator, never transcript content; the
   separate result/inputs/notes". (ruled: "approve all the fact and

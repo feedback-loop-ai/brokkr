@@ -129,8 +129,8 @@ fn named(plan: &Command, kind: ListKind) -> Vec<String> {
 pub(super) fn hands_grant() -> String {
     format!(
         "mcp__{}__{}",
-        crate::hands::SERVER_NAME,
-        crate::hands::TOOL_NAME
+        crate::hands_data::SERVER_NAME,
+        crate::hands_data::TOOL_NAME
     )
 }
 

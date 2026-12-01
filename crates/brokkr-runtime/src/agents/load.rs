@@ -983,14 +983,14 @@ fn hands_notice(
     hands: &Map<String, Value>,
     workspace: &[String],
     what: &str,
-) -> Result<Option<brokkr_protocol::adapters::HandsNotice>, LibraryError> {
+) -> Result<Option<brokkr_protocol::adapter_data::HandsNotice>, LibraryError> {
     let Some(declared) = hands.get("notice") else {
         return Ok(None);
     };
     if workspace.is_empty() {
         return invalid(format!("{what} 'hands.notice' {NOTICE_NEEDS_WORKSPACE}"));
     }
-    brokkr_protocol::adapters::HandsNotice::parse(declared)
+    brokkr_protocol::adapter_data::HandsNotice::parse(declared)
         .map(Some)
         .map_err(|problem| LibraryError::Invalid(format!("{what} 'hands.notice' {problem}")))
 }

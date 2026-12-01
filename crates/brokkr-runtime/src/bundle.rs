@@ -5,7 +5,7 @@
 //! protected review phase, name a result no rule covers, or reference a
 //! missing role never loads at all.
 
-use brokkr_protocol::hands::HandsSpec;
+use brokkr_hands::hands::HandsSpec;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
@@ -4120,7 +4120,7 @@ fn parse_secrets(phase: &str, raw: &Value) -> Result<Vec<String>, CompileError> 
                 "seat '{phase}' secrets must be an array of strings"
             ))
         })?;
-        brokkr_protocol::secret::validate_name(name)
+        brokkr_hands::secret::validate_name(name)
             .map_err(|e| CompileError::Invalid(format!("seat '{phase}': {e}")))?;
         if names.iter().any(|n| n == name) {
             return Err(CompileError::Invalid(format!(
@@ -4174,7 +4174,7 @@ fn parse_command(
 /// REFERENCING seat's declared secrets.
 fn lint_secret_refs(what: &str, parts: &[String], secrets: &[String]) -> Result<(), CompileError> {
     for part in parts {
-        let refs = brokkr_protocol::secret::scan_secret_refs(part)
+        let refs = brokkr_hands::secret::scan_secret_refs(part)
             .map_err(|e| CompileError::Invalid(format!("seat '{what}' command template: {e}")))?;
         for name in refs {
             if !secrets.contains(&name) {

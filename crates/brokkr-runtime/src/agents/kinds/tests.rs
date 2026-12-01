@@ -426,9 +426,9 @@ fn an_inline_exec_site_and_a_raw_command_answer_to_no_adapter() {
 pub(crate) fn masked_by(mut checkpoint: Value, value: &str) -> Value {
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("secrets.env");
-    brokkr_protocol::secret::store_set(&store, "K", value).unwrap();
-    let bindings = brokkr_protocol::secret::resolve_bindings(&store, &["K".into()]).unwrap();
-    brokkr_protocol::secret::mask_json(&mut checkpoint, &bindings);
+    brokkr_hands::secret::store_set(&store, "K", value).unwrap();
+    let bindings = brokkr_hands::secret::resolve_bindings(&store, &["K".into()]).unwrap();
+    brokkr_hands::secret::mask_json(&mut checkpoint, &bindings);
     checkpoint
 }
 
@@ -829,8 +829,8 @@ fn agy_driver_child() {
     let Ok(model) = std::env::var(SERVE_AGY_KINDS) else {
         return;
     };
-    let served = brokkr_protocol::adapters::serve(
-        brokkr_protocol::adapters::AdapterKind::Agy,
+    let served = brokkr_drivers::adapters::serve(
+        brokkr_drivers::adapters::AdapterKind::Agy,
         vec!["--model".into(), model],
         || Ok(()),
     );
@@ -889,7 +889,7 @@ fn drive_agy_keep_with_secret(secret_value: &str) -> (bool, Vec<Value>) {
     )
     .unwrap();
     let store = dir.path().join("secrets.env");
-    brokkr_protocol::secret::store_set(&store, "K", secret_value).unwrap();
+    brokkr_hands::secret::store_set(&store, "K", secret_value).unwrap();
     let result_path = seat_dir.join("result.json");
     let fake_agy = install_fake_agy(dir.path(), UUID, MODEL, &result_path);
 

@@ -9,7 +9,7 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use brokkr_protocol::secret::{self, BoundSecret, Guard};
+use brokkr_hands::secret::{self, BoundSecret, Guard};
 use rustix::event::PollFlags;
 use rustix::io::Errno;
 

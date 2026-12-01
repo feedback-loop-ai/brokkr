@@ -97,7 +97,7 @@ fn a_tree_no_row_names_is_listed_with_its_size_and_never_removed() {
     store
         .record_seat_tree(RUN, "effect", "11111111-1111-4111-8111-111111111111", &root)
         .unwrap();
-    let bytes = brokkr_protocol::tree::count_tree(&orphan)
+    let bytes = brokkr_hands::tree::count_tree(&orphan)
         .unwrap()
         .unwrap()
         .bytes;
@@ -141,7 +141,7 @@ fn a_journal_with_no_seat_rows_adds_no_line_and_a_gone_root_is_reported() {
     let mut store = journal(dir.path());
     succeeded(&mut store, "11111111-1111-4111-8111-111111111111");
     let missing = dir.path().join("missing");
-    let keyed = brokkr_protocol::hands::Keyed::of(&missing.join("home"), &missing.join(".forge"));
+    let keyed = brokkr_hands::hands::Keyed::of(&missing.join("home"), &missing.join(".forge"));
     let root = keyed.path().join("scratch");
     store
         .record_seat_tree(RUN, "effect", "11111111-1111-4111-8111-111111111111", &root)
@@ -226,7 +226,7 @@ fn a_hostile_kept_name_and_reason_are_stripped_from_the_line() {
 
     let path = Safe::new(&tree.display().to_string()).as_str().to_string();
     let reason = Safe::new(reason).as_str().to_string();
-    let bytes = brokkr_protocol::tree::count_tree(&tree)
+    let bytes = brokkr_hands::tree::count_tree(&tree)
         .unwrap()
         .unwrap()
         .bytes;
@@ -241,13 +241,13 @@ fn a_hostile_kept_name_and_reason_are_stripped_from_the_line() {
 
 /// A tree with one sealed directory, and the count that reads only its
 /// lower bound. The caller restores the directory's mode.
-fn sealed_tree(dir: &Path) -> (PathBuf, brokkr_protocol::tree::Counted) {
+fn sealed_tree(dir: &Path) -> (PathBuf, brokkr_hands::tree::Counted) {
     let tree = laid(dir).join("tree");
     let sealed = tree.join("sealed");
     std::fs::create_dir_all(&sealed).unwrap();
     std::fs::write(sealed.join("data"), b"x").unwrap();
     std::fs::set_permissions(&sealed, std::fs::Permissions::from_mode(0o000)).unwrap();
-    let counted = brokkr_protocol::tree::count_tree(&tree).unwrap().unwrap();
+    let counted = brokkr_hands::tree::count_tree(&tree).unwrap().unwrap();
     (tree, counted)
 }
 
@@ -487,7 +487,7 @@ fn a_tree_recreated_at_a_closed_rows_path_is_named_with_its_size() {
         .unwrap();
     std::fs::create_dir_all(tree.join("home")).unwrap();
     std::fs::write(tree.join("home").join("cache"), b"x").unwrap();
-    let bytes = brokkr_protocol::tree::count_tree(&tree)
+    let bytes = brokkr_hands::tree::count_tree(&tree)
         .unwrap()
         .unwrap()
         .bytes;
@@ -570,7 +570,7 @@ fn a_legacy_tree_is_listed_and_never_counted_or_read() {
 
 #[test]
 fn doctor_reports_the_legacy_row_without_keeping_eligible_keyed_scratch() {
-    use brokkr_protocol::hands::Keyed;
+    use brokkr_hands::hands::Keyed;
 
     let dir = tempdir();
     let mut store = journal(dir.path());

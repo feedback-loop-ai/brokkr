@@ -416,8 +416,7 @@ fn secrets_verbs_follow_ruling_b_order_without_host_flag() {
         "{stderr}"
     );
     // Recreate workspace store -> workspace wins whole.
-    brokkr_protocol::secret::store_set(&fx.workspace_store(), "ONLY_WS", "fake-1461-only-ws")
-        .unwrap();
+    brokkr_hands::secret::store_set(&fx.workspace_store(), "ONLY_WS", "fake-1461-only-ws").unwrap();
     let (stdout, _) = fx.run_ok(&["system", "secrets", "list"], None);
     assert_eq!(stdout, "ONLY_WS\n");
     let (_, stderr) = fx.run_ok(
@@ -471,7 +470,7 @@ fn host_store_journal_invariant_masks_all_listed_encodings() {
     assert!(!workdir.join(".forge/secrets.env").exists());
 
     let mut needles = Vec::new();
-    for (_, encode) in brokkr_protocol::secret::NEEDLE_ENCODINGS {
+    for (_, encode) in brokkr_hands::secret::NEEDLE_ENCODINGS {
         needles.extend_from_slice(&encode(FAKE_SECRET.as_bytes()));
         needles.push(b'\n');
     }
@@ -497,7 +496,7 @@ printf '{"result":"complete","notes":"argv=%s env=%s leaks=%s"}\n' "$1" "$API_TO
     let run_id = HostSecretsFixture::parse_run_started(&stderr);
 
     let journal = fx.export_journal(&lib, &db, &run_id);
-    for (label, encode) in brokkr_protocol::secret::NEEDLE_ENCODINGS {
+    for (label, encode) in brokkr_hands::secret::NEEDLE_ENCODINGS {
         let needle = encode(FAKE_SECRET.as_bytes());
         assert!(
             !contains_bytes(&journal, &needle),

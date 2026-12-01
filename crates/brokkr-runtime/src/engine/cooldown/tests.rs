@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use brokkr_core::canonical::sha256_hex;
 use brokkr_core::envelope::EventType;
 use brokkr_core::fold::{fold, Status};
-use brokkr_protocol::hands::HandsSpec;
+use brokkr_hands::hands::HandsSpec;
 use brokkr_store::CooldownAggregate;
 use serde_json::{json, Value};
 use time::format_description::well_known::Rfc3339;

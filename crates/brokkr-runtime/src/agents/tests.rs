@@ -4570,7 +4570,7 @@ fn unit3_primitives_cannot_bypass_the_delivery_handoff() {
         (entry.lowering, entry.gap.map(|gap| gap.to_string()))
     };
     // Serving inputs (unit 14a1) and MCP set (U1f): fragment and server only where boxed.
-    let spec = brokkr_protocol::hands::HandsSpec::parse(&boxed_agent()["hands"]).unwrap();
+    let spec = brokkr_hands::hands::HandsSpec::parse(&boxed_agent()["hands"]).unwrap();
     let dormant = |allow: &[&str], sandbox: SandboxIntent, segments: &[Segment]| {
         let (workspace, mcp) = match segments == boxed.as_slice() {
             true => (strings(&fragment), crate::bundle::McpIntent::Hands),
@@ -4696,7 +4696,7 @@ fn a_composition_carries_each_serving_input_as_its_adapter_declares_it() {
         .unwrap();
         composition_of(&report.entries[0]).map(|composition| *composition.serving)
     };
-    let spec = brokkr_protocol::hands::HandsSpec::parse(&boxed_agent()["hands"]).unwrap();
+    let spec = brokkr_hands::hands::HandsSpec::parse(&boxed_agent()["hands"]).unwrap();
     let expected = |hands: &[&str], boundary: BoundaryFragments, spec: &Option<_>| {
         Ok(ServingInputs {
             dialect: DeclaredDialect {

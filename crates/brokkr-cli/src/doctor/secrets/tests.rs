@@ -64,15 +64,15 @@ fn doctor_reports_chosen_secrets_store_for_all_four_sources() {
 
     // 2. Host: host store exists, workspace does not.
     std::fs::create_dir_all(host.parent().unwrap()).unwrap();
-    brokkr_protocol::secret::store_set(&host, "NEARBY_API_KEY", "fake-1461-value").unwrap();
+    brokkr_hands::secret::store_set(&host, "NEARBY_API_KEY", "fake-1461-value").unwrap();
     assert_source(None, SecretsStoreSource::Host, &host, "host");
 
     // 3. Workspace: workspace store exists too -> wins whole over host.
-    brokkr_protocol::secret::store_set(&workspace, "PARTNER_API_KEY", "fake-1461-value").unwrap();
+    brokkr_hands::secret::store_set(&workspace, "PARTNER_API_KEY", "fake-1461-value").unwrap();
     assert_source(None, SecretsStoreSource::Workspace, &workspace, "workspace");
 
     // 4. Flag: --secrets-file wins over both.
-    brokkr_protocol::secret::store_set(&flag, "NEARBY_API_KEY", "fake-1461-value").unwrap();
+    brokkr_hands::secret::store_set(&flag, "NEARBY_API_KEY", "fake-1461-value").unwrap();
     assert_source(Some(flag.clone()), SecretsStoreSource::Flag, &flag, "flag");
 }
 
@@ -152,7 +152,7 @@ fn host_store_fixture(with_nearby: bool) -> (tempfile::TempDir, std::path::PathB
     let host = dir.path().join("brokkr/secrets.env");
     if with_nearby {
         std::fs::create_dir_all(host.parent().unwrap()).unwrap();
-        brokkr_protocol::secret::store_set(&host, "NEARBY_API_KEY", "fake-1461-value").unwrap();
+        brokkr_hands::secret::store_set(&host, "NEARBY_API_KEY", "fake-1461-value").unwrap();
     }
     let store = SecretsStore {
         path: host,

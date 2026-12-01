@@ -6,7 +6,7 @@
 
 use std::path::PathBuf;
 
-use brokkr_protocol::broker::{Network, Refusal};
+use brokkr_hands::broker::{Network, Refusal};
 use serde::{Deserialize, Serialize};
 
 /// The most bytes one control message holds: the intent frame's body, and

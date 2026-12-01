@@ -17,7 +17,7 @@ use std::sync::mpsc::Receiver;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use brokkr_protocol::broker::Refusal;
+use brokkr_hands::broker::Refusal;
 use serde_json::{json, Value};
 
 #[cfg(target_os = "linux")]
@@ -720,7 +720,7 @@ fn admitted() -> (Option<i32>, String) {
 /// The exit and stderr of a session that ends with `failure` once its
 /// server has started (U6e).
 #[cfg(target_os = "linux")]
-fn ended(failure: brokkr_protocol::broker::ledger::Failure) -> (Option<i32>, String) {
+fn ended(failure: brokkr_hands::broker::ledger::Failure) -> (Option<i32>, String) {
     (Some(1), format!("error: {failure}\n"))
 }
 
@@ -739,14 +739,14 @@ read -r line
 /// Whether this run stands in a seat's hands box, where no box is prepared.
 fn boxed() -> bool {
     // An unprivileged bubblewrap user namespace maps root-owned host files to the overflow uid, so MB3 rightly refuses their filesystem identity.
-    std::env::var_os(brokkr_protocol::hands::HANDS_BOX_ENV).is_some()
+    std::env::var_os(brokkr_hands::hands::HANDS_BOX_ENV).is_some()
 }
 
 /// Skip a proof this run cannot give, for `reason`: a run that declared
 /// boundary evidence fails instead of passing on it.
 pub(crate) fn skip(reason: &str) {
-    let required = brokkr_protocol::hands::boundary_evidence_required();
-    brokkr_protocol::hands::skip_boundary_proof(required, reason);
+    let required = brokkr_hands::hands::boundary_evidence_required();
+    brokkr_hands::hands::skip_boundary_proof(required, reason);
 }
 
 /// Why a boxed run skips: a seat's hands box prepares no server box.
@@ -1554,7 +1554,7 @@ fn every_record_is_an_object_never_a_positional_array() {
 
 #[test]
 fn no_public_decoder_reads_a_record_by_position() {
-    use brokkr_protocol::broker::{Inventory, Owner, Restrictions, Tree};
+    use brokkr_hands::broker::{Inventory, Owner, Restrictions, Tree};
     use serde::Deserialize;
     // Called as any caller outside the crate calls them, each record's
     // decoder refuses its fields by position.
@@ -1695,7 +1695,7 @@ fn binding_names_are_checked_then_fixed_keys_refuse_before_lookup() {
     }
     let sealed = Sealed::new();
     let named = |name: &str| sealed.with("/secrets", json!(["DOCS_TOKEN", name]));
-    let cause = |name: &str| brokkr_protocol::secret::validate_name(name).unwrap_err();
+    let cause = |name: &str| brokkr_hands::secret::validate_name(name).unwrap_err();
     assert_eq!(
         cause("lower"),
         "secret name 'lower' does not match [A-Z][A-Z0-9_]*"

@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-use brokkr_protocol::hands::BindMode;
+use brokkr_hands::hands::BindMode;
 use brokkr_runtime::{
     resolve_agent, Adapters, Availability, Bundle, Candidate, Invocation, Library, PanelMember,
     Presence, SeatBody, SeatClass, StepBody,

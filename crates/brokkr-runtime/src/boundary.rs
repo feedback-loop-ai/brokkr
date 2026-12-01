@@ -17,7 +17,7 @@ use std::ffi::OsStr;
 use std::path::PathBuf;
 
 use brokkr_core::realms::{Boundary, BOUNDARIES};
-use brokkr_protocol::hands::HandsSpec;
+use brokkr_hands::hands::HandsSpec;
 use thiserror::Error;
 
 use crate::Bundle;
@@ -131,7 +131,7 @@ pub fn refuse_unboxable(bundle: &Bundle, path: &OsStr) -> Result<(), Unboxable> 
         Offer::Offered(found) if boundary == Boundary::Namespace => {
             let bwrap = PathBuf::from(found);
             overlays_buildable(&bundle.hands, |spec| {
-                brokkr_protocol::hands::overlay_supported(spec, &bwrap)
+                brokkr_hands::hands::overlay_supported(spec, &bwrap)
             })
         }
         Offer::Offered(_) => Ok(()),

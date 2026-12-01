@@ -2,8 +2,9 @@ use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
 use std::process::{Command, Stdio};
 
-use brokkr_protocol::adapters::{self, AdapterKind};
-use brokkr_protocol::{secret, Body, Message};
+use brokkr_drivers::adapters::{self, AdapterKind};
+use brokkr_hands::secret;
+use brokkr_protocol::{Body, Message};
 
 use super::*;
 

@@ -131,7 +131,7 @@ fn a_call_unanswered_when_a_second_signal_comes_fails_by_the_timeout_and_the_led
         return;
     };
     let ended = world.run();
-    let timeout = brokkr_protocol::broker::ledger::Failure::Timeout.to_string();
+    let timeout = brokkr_hands::broker::ledger::Failure::Timeout.to_string();
     assert_eq!(
         (ended.status.as_str(), ended.cause.as_deref()),
         ("awaiting_operator", Some(timeout.as_str()))

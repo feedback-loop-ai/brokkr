@@ -39,7 +39,7 @@ pub(crate) mod ledger;
 
 pub(crate) use ledger::*;
 
-use brokkr_protocol::hands::HOST_TOOLCHAIN_BINDS;
+use brokkr_hands::hands::HOST_TOOLCHAIN_BINDS;
 use std::fmt;
 
 /// The adversarial families the R3 probe must exercise. The list is the
