@@ -685,53 +685,72 @@ impl DriverProcess {
                 Ok(driver) => driver,
                 Err(engine) => return Ended::Unread(out_of_turn(engine)),
             };
-            match driver {
-                DriverMessage::Accepted {
-                    effect_id: eid,
-                    attempt_id: aid,
-                    session_ref,
-                } => {
-                    if let Some(ended) =
-                        refuse_foreign("driver accepted a different", current, (&eid, &aid))
-                    {
-                        return ended;
-                    }
-                    account.accepted = true;
-                    account.session_ref = session_ref;
+            if let Some(ended) =
+                self.converse_message(driver, bytes, current, account, on_checkpoint)
+            {
+                return ended;
+            }
+        }
+    }
+
+    /// Process one driver message received during [`DriverProcess::converse`],
+    /// returning `Some(ended)` when the conversation terminates.
+    fn converse_message(
+        &self,
+        driver: DriverMessage,
+        bytes: usize,
+        current: (&str, &str),
+        account: &mut Account,
+        on_checkpoint: &mut impl FnMut(&Value),
+    ) -> Option<Ended> {
+        match driver {
+            DriverMessage::Accepted {
+                effect_id: eid,
+                attempt_id: aid,
+                session_ref,
+            } => {
+                if let Some(ended) =
+                    refuse_foreign("driver accepted a different", current, (&eid, &aid))
+                {
+                    return Some(ended);
                 }
-                DriverMessage::Checkpoint {
-                    data,
-                    effect_id: eid,
-                    attempt_id: aid,
-                } => {
-                    if let Some(ended) =
-                        refuse_foreign("checkpoint for foreign", current, (&eid, &aid))
-                    {
-                        return ended;
-                    }
-                    match account.retained.keep(data, bytes, &self.limits) {
-                        Ok(kept) => on_checkpoint(kept),
-                        Err(exceeded) => return Ended::Exceeded(exceeded),
-                    }
+                account.accepted = true;
+                account.session_ref = session_ref;
+                None
+            }
+            DriverMessage::Checkpoint {
+                data,
+                effect_id: eid,
+                attempt_id: aid,
+            } => {
+                if let Some(ended) = refuse_foreign("checkpoint for foreign", current, (&eid, &aid))
+                {
+                    return Some(ended);
                 }
-                DriverMessage::Result {
-                    refusal,
-                    effect_id: eid,
-                    attempt_id: aid,
-                    status,
-                    result,
-                    error,
-                } => {
-                    if let Some(ended) = refuse_foreign("result for foreign", current, (&eid, &aid))
-                    {
-                        return ended;
+                match account.retained.keep(data, bytes, &self.limits) {
+                    Ok(kept) => {
+                        on_checkpoint(kept);
+                        None
                     }
-                    account.refusal = refusal;
-                    return Ended::Reached(reached(status, result, error));
+                    Err(exceeded) => Some(Ended::Exceeded(exceeded)),
                 }
-                other @ (DriverMessage::Capabilities { .. } | DriverMessage::Cancelled { .. }) => {
-                    return Ended::Unread(out_of_turn(Body::from(other)))
+            }
+            DriverMessage::Result {
+                refusal,
+                effect_id: eid,
+                attempt_id: aid,
+                status,
+                result,
+                error,
+            } => {
+                if let Some(ended) = refuse_foreign("result for foreign", current, (&eid, &aid)) {
+                    return Some(ended);
                 }
+                account.refusal = refusal;
+                Some(Ended::Reached(reached(status, result, error)))
+            }
+            other @ (DriverMessage::Capabilities { .. } | DriverMessage::Cancelled { .. }) => {
+                Some(Ended::Unread(out_of_turn(Body::from(other))))
             }
         }
     }
