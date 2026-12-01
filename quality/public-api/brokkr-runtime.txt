@@ -1023,8 +1023,8 @@ pub brokkr_runtime::capabilities::Unbound::Missing
 pub brokkr_runtime::capabilities::Unbound::Missing::capability: alloc::string::String
 pub brokkr_runtime::capabilities::Unbound::Missing::realm: alloc::string::String
 pub struct brokkr_runtime::capabilities::Admitted
-pub brokkr_runtime::capabilities::Admitted::clearance: brokkr_protocol::broker::Clearance
-pub brokkr_runtime::capabilities::Admitted::network: brokkr_protocol::broker::Network
+pub brokkr_runtime::capabilities::Admitted::clearance: brokkr_hands::broker::Clearance
+pub brokkr_runtime::capabilities::Admitted::network: brokkr_hands::broker::Network
 pub struct brokkr_runtime::capabilities::Authored
 pub brokkr_runtime::capabilities::Authored::config_flags: alloc::vec::Vec<alloc::string::String>
 pub brokkr_runtime::capabilities::Authored::config_keys: alloc::vec::Vec<alloc::string::String>

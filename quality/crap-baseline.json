@@ -8179,7 +8179,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "Bind::parse",
       "line": 203,
       "cyclomatic": 13.0,
@@ -8187,7 +8187,7 @@
       "crap": 13.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "BindMode::name",
       "line": 107,
       "cyclomatic": 4.0,
@@ -8195,7 +8195,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "Executed::render",
       "line": 904,
       "cyclomatic": 4.0,
@@ -8203,15 +8203,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
-      "function": "HandsSpec::parse",
-      "line": 139,
-      "cyclomatic": 17.0,
-      "coverage": 100.0,
-      "crap": 17.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "HandsSpec::to_value",
       "line": 189,
       "cyclomatic": 1.0,
@@ -8219,7 +8211,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "boundary_evidence_declared",
       "line": 67,
       "cyclomatic": 1.0,
@@ -8227,7 +8219,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "boundary_evidence_required",
       "line": 58,
       "cyclomatic": 1.0,
@@ -8235,7 +8227,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "bwrap_on",
       "line": 866,
       "cyclomatic": 3.0,
@@ -8243,7 +8235,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "call_arguments",
       "line": 1240,
       "cyclomatic": 9.0,
@@ -8251,7 +8243,7 @@
       "crap": 9.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "drain_bounded",
       "line": 923,
       "cyclomatic": 5.0,
@@ -8259,7 +8251,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "execute",
       "line": 952,
       "cyclomatic": 3.0,
@@ -8267,7 +8259,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "execute_in",
       "line": 972,
       "cyclomatic": 9.0,
@@ -8275,7 +8267,7 @@
       "crap": 9.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "expand_home",
       "line": 260,
       "cyclomatic": 3.0,
@@ -8283,7 +8275,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "git_facts",
       "line": 295,
       "cyclomatic": 5.0,
@@ -8291,7 +8283,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "handle",
       "line": 1180,
       "cyclomatic": 12.0,
@@ -8299,7 +8291,7 @@
       "crap": 12.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "home_dir",
       "line": 255,
       "cyclomatic": 1.0,
@@ -8307,7 +8299,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "ids",
       "line": 670,
       "cyclomatic": 1.0,
@@ -8315,7 +8307,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "io_context",
       "line": 881,
       "cyclomatic": 3.0,
@@ -8323,7 +8315,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "mcp_config",
       "line": 1121,
       "cyclomatic": 1.0,
@@ -8331,7 +8323,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "namespace_join",
       "line": 363,
       "cyclomatic": 1.0,
@@ -8339,7 +8331,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "namespace_path",
       "line": 356,
       "cyclomatic": 1.0,
@@ -8347,7 +8339,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "network_prefix",
       "line": 762,
       "cyclomatic": 1.0,
@@ -8355,7 +8347,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "overlay_supported",
       "line": 829,
       "cyclomatic": 2.0,
@@ -8363,7 +8355,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "overlay_supported_by",
       "line": 843,
       "cyclomatic": 3.0,
@@ -8371,7 +8363,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "parse_git_dirs",
       "line": 339,
       "cyclomatic": 4.0,
@@ -8379,7 +8371,7 @@
       "crap": 4.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "parse_version",
       "line": 855,
       "cyclomatic": 6.0,
@@ -8387,7 +8379,7 @@
       "crap": 6.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "probe_network_prefix",
       "line": 782,
       "cyclomatic": 1.0,
@@ -8395,7 +8387,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "rendered",
       "line": 941,
       "cyclomatic": 2.0,
@@ -8403,7 +8395,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "require_bwrap",
       "line": 815,
       "cyclomatic": 1.0,
@@ -8411,7 +8403,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "require_bwrap_for",
       "line": 822,
       "cyclomatic": 3.0,
@@ -8419,7 +8411,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "rpc_error",
       "line": 1171,
       "cyclomatic": 1.0,
@@ -8427,7 +8419,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "rpc_result",
       "line": 1175,
       "cyclomatic": 1.0,
@@ -8435,7 +8427,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "run_boxed",
       "line": 1033,
       "cyclomatic": 3.0,
@@ -8443,7 +8435,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "run_boxed_in",
       "line": 1056,
       "cyclomatic": 3.0,
@@ -8451,7 +8443,7 @@
       "crap": 3.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "serve",
       "line": 1148,
       "cyclomatic": 7.0,
@@ -8459,7 +8451,7 @@
       "crap": 7.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "serve_args",
       "line": 1133,
       "cyclomatic": 1.0,
@@ -8467,7 +8459,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "skip_boundary_proof",
       "line": 75,
       "cyclomatic": 1.0,
@@ -8475,7 +8467,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "tool_definition",
       "line": 1097,
       "cyclomatic": 1.0,
@@ -8483,7 +8475,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands.rs",
+      "file": "./crates/brokkr-hands/src/hands.rs",
       "function": "unboxed_environment",
       "line": 702,
       "cyclomatic": 7.0,
@@ -8491,7 +8483,7 @@
       "crap": 7.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands/session.rs",
+      "file": "./crates/brokkr-hands/src/hands/session.rs",
       "function": "Reaped::fmt",
       "line": 164,
       "cyclomatic": 5.0,
@@ -8499,7 +8491,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands/session.rs",
+      "file": "./crates/brokkr-hands/src/hands/session.rs",
       "function": "Session::create",
       "line": 91,
       "cyclomatic": 1.0,
@@ -8507,7 +8499,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands/session.rs",
+      "file": "./crates/brokkr-hands/src/hands/session.rs",
       "function": "Session::create_in",
       "line": 95,
       "cyclomatic": 5.0,
@@ -8515,7 +8507,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands/session.rs",
+      "file": "./crates/brokkr-hands/src/hands/session.rs",
       "function": "Session::drop",
       "line": 146,
       "cyclomatic": 1.0,
@@ -8523,7 +8515,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands/session.rs",
+      "file": "./crates/brokkr-hands/src/hands/session.rs",
       "function": "Session::path",
       "line": 123,
       "cyclomatic": 1.0,
@@ -8531,7 +8523,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands/session.rs",
+      "file": "./crates/brokkr-hands/src/hands/session.rs",
       "function": "Session::remove_on_termination",
       "line": 131,
       "cyclomatic": 2.0,
@@ -8539,7 +8531,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands/session.rs",
+      "file": "./crates/brokkr-hands/src/hands/session.rs",
       "function": "String::from",
       "line": 76,
       "cyclomatic": 1.0,
@@ -8547,7 +8539,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands/session.rs",
+      "file": "./crates/brokkr-hands/src/hands/session.rs",
       "function": "alive",
       "line": 243,
       "cyclomatic": 2.0,
@@ -8555,7 +8547,7 @@
       "crap": 2.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands/session.rs",
+      "file": "./crates/brokkr-hands/src/hands/session.rs",
       "function": "dead_owner",
       "line": 225,
       "cyclomatic": 1.0,
@@ -8563,7 +8555,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands/session.rs",
+      "file": "./crates/brokkr-hands/src/hands/session.rs",
       "function": "flock",
       "line": 53,
       "cyclomatic": 1.0,
@@ -8571,7 +8563,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands/session.rs",
+      "file": "./crates/brokkr-hands/src/hands/session.rs",
       "function": "owner_pid",
       "line": 233,
       "cyclomatic": 9.0,
@@ -8579,7 +8571,7 @@
       "crap": 9.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands/session.rs",
+      "file": "./crates/brokkr-hands/src/hands/session.rs",
       "function": "probe",
       "line": 273,
       "cyclomatic": 10.0,
@@ -8587,7 +8579,7 @@
       "crap": 10.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands/session.rs",
+      "file": "./crates/brokkr-hands/src/hands/session.rs",
       "function": "reap_dead_sessions",
       "line": 200,
       "cyclomatic": 1.0,
@@ -8595,7 +8587,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands/session.rs",
+      "file": "./crates/brokkr-hands/src/hands/session.rs",
       "function": "reap_dead_sessions_in",
       "line": 204,
       "cyclomatic": 5.0,
@@ -8603,7 +8595,7 @@
       "crap": 5.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands/session.rs",
+      "file": "./crates/brokkr-hands/src/hands/session.rs",
       "function": "said",
       "line": 58,
       "cyclomatic": 1.0,
@@ -8611,7 +8603,7 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands/session.rs",
+      "file": "./crates/brokkr-hands/src/hands/session.rs",
       "function": "zombie",
       "line": 250,
       "cyclomatic": 1.0,
@@ -8619,12 +8611,348 @@
       "crap": 1.0
     },
     {
-      "file": "./crates/brokkr-protocol/src/hands/session.rs",
+      "file": "./crates/brokkr-hands/src/hands/session.rs",
       "function": "zombie",
       "line": 260,
       "cyclomatic": 1.0,
       "coverage": 100.0,
       "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "BoundSecret::name",
+      "line": 97,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "BoundSecret::secret",
+      "line": 100,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "Secret::drop",
+      "line": 71,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "Secret::expose_for_spawn",
+      "line": 59,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "Secret::fmt",
+      "line": 65,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "Secret::new",
+      "line": 51,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "b64",
+      "line": 492,
+      "cyclomatic": 6.0,
+      "coverage": 100.0,
+      "crap": 6.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "denylisted",
+      "line": 115,
+      "cyclomatic": 2.0,
+      "coverage": 100.0,
+      "crap": 2.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "enc_b64_std",
+      "line": 514,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "enc_b64_std_nopad",
+      "line": 517,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "enc_b64_url",
+      "line": 520,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "enc_b64_url_nopad",
+      "line": 523,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "enc_hex_lower",
+      "line": 536,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "enc_hex_upper",
+      "line": 539,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "enc_json_string",
+      "line": 602,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "enc_pct_lower",
+      "line": 564,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "enc_pct_upper",
+      "line": 561,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "enc_raw",
+      "line": 485,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "hex",
+      "line": 527,
+      "cyclomatic": 2.0,
+      "coverage": 100.0,
+      "crap": 2.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "is_unreserved",
+      "line": 543,
+      "cyclomatic": 2.0,
+      "coverage": 100.0,
+      "crap": 2.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "mask_bytes",
+      "line": 581,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "mask_json",
+      "line": 651,
+      "cyclomatic": 7.0,
+      "coverage": 100.0,
+      "crap": 7.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "mask_needles",
+      "line": 607,
+      "cyclomatic": 9.0,
+      "coverage": 100.0,
+      "crap": 9.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "mask_projected",
+      "line": 595,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "mask_text",
+      "line": 672,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "pct",
+      "line": 547,
+      "cyclomatic": 3.0,
+      "coverage": 100.0,
+      "crap": 3.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "read_store",
+      "line": 246,
+      "cyclomatic": 11.0,
+      "coverage": 100.0,
+      "crap": 11.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "resolve_bindings",
+      "line": 442,
+      "cyclomatic": 5.0,
+      "coverage": 100.0,
+      "crap": 5.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "scan_secret_refs",
+      "line": 177,
+      "cyclomatic": 15.0,
+      "coverage": 100.0,
+      "crap": 15.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "set_store_mode",
+      "line": 318,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "store_io",
+      "line": 235,
+      "cyclomatic": 3.0,
+      "coverage": 100.0,
+      "crap": 3.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "store_names",
+      "line": 413,
+      "cyclomatic": 3.0,
+      "coverage": 100.0,
+      "crap": 3.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "store_parent",
+      "line": 373,
+      "cyclomatic": 3.0,
+      "coverage": 100.0,
+      "crap": 3.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "store_remove",
+      "line": 424,
+      "cyclomatic": 5.0,
+      "coverage": 100.0,
+      "crap": 5.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "store_set",
+      "line": 392,
+      "cyclomatic": 7.0,
+      "coverage": 100.0,
+      "crap": 7.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "valid_name",
+      "line": 106,
+      "cyclomatic": 3.0,
+      "coverage": 100.0,
+      "crap": 3.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "validate_name",
+      "line": 124,
+      "cyclomatic": 3.0,
+      "coverage": 100.0,
+      "crap": 3.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "validate_value",
+      "line": 143,
+      "cyclomatic": 7.0,
+      "coverage": 100.0,
+      "crap": 7.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "wipe",
+      "line": 78,
+      "cyclomatic": 2.0,
+      "coverage": 100.0,
+      "crap": 2.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "write_store",
+      "line": 380,
+      "cyclomatic": 1.0,
+      "coverage": 100.0,
+      "crap": 1.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "write_store_entry",
+      "line": 323,
+      "cyclomatic": 4.0,
+      "coverage": 100.0,
+      "crap": 4.0
+    },
+    {
+      "file": "./crates/brokkr-hands/src/secret.rs",
+      "function": "write_store_with",
+      "line": 330,
+      "cyclomatic": 7.0,
+      "coverage": 100.0,
+      "crap": 7.0
     },
     {
       "file": "./crates/brokkr-protocol/src/lib.rs",
@@ -10465,342 +10793,6 @@
       "cyclomatic": 5.0,
       "coverage": 100.0,
       "crap": 5.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "BoundSecret::name",
-      "line": 97,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "BoundSecret::secret",
-      "line": 100,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "Secret::drop",
-      "line": 71,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "Secret::expose_for_spawn",
-      "line": 59,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "Secret::fmt",
-      "line": 65,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "Secret::new",
-      "line": 51,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "b64",
-      "line": 492,
-      "cyclomatic": 6.0,
-      "coverage": 100.0,
-      "crap": 6.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "denylisted",
-      "line": 115,
-      "cyclomatic": 2.0,
-      "coverage": 100.0,
-      "crap": 2.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "enc_b64_std",
-      "line": 514,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "enc_b64_std_nopad",
-      "line": 517,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "enc_b64_url",
-      "line": 520,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "enc_b64_url_nopad",
-      "line": 523,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "enc_hex_lower",
-      "line": 536,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "enc_hex_upper",
-      "line": 539,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "enc_json_string",
-      "line": 602,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "enc_pct_lower",
-      "line": 564,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "enc_pct_upper",
-      "line": 561,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "enc_raw",
-      "line": 485,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "hex",
-      "line": 527,
-      "cyclomatic": 2.0,
-      "coverage": 100.0,
-      "crap": 2.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "is_unreserved",
-      "line": 543,
-      "cyclomatic": 2.0,
-      "coverage": 100.0,
-      "crap": 2.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "mask_bytes",
-      "line": 581,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "mask_json",
-      "line": 651,
-      "cyclomatic": 7.0,
-      "coverage": 100.0,
-      "crap": 7.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "mask_needles",
-      "line": 607,
-      "cyclomatic": 9.0,
-      "coverage": 100.0,
-      "crap": 9.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "mask_projected",
-      "line": 595,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "mask_text",
-      "line": 672,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "pct",
-      "line": 547,
-      "cyclomatic": 3.0,
-      "coverage": 100.0,
-      "crap": 3.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "read_store",
-      "line": 246,
-      "cyclomatic": 11.0,
-      "coverage": 100.0,
-      "crap": 11.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "resolve_bindings",
-      "line": 442,
-      "cyclomatic": 5.0,
-      "coverage": 100.0,
-      "crap": 5.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "scan_secret_refs",
-      "line": 177,
-      "cyclomatic": 15.0,
-      "coverage": 100.0,
-      "crap": 15.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "set_store_mode",
-      "line": 318,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "store_io",
-      "line": 235,
-      "cyclomatic": 3.0,
-      "coverage": 100.0,
-      "crap": 3.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "store_names",
-      "line": 413,
-      "cyclomatic": 3.0,
-      "coverage": 100.0,
-      "crap": 3.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "store_parent",
-      "line": 373,
-      "cyclomatic": 3.0,
-      "coverage": 100.0,
-      "crap": 3.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "store_remove",
-      "line": 424,
-      "cyclomatic": 5.0,
-      "coverage": 100.0,
-      "crap": 5.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "store_set",
-      "line": 392,
-      "cyclomatic": 7.0,
-      "coverage": 100.0,
-      "crap": 7.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "valid_name",
-      "line": 106,
-      "cyclomatic": 3.0,
-      "coverage": 100.0,
-      "crap": 3.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "validate_name",
-      "line": 124,
-      "cyclomatic": 3.0,
-      "coverage": 100.0,
-      "crap": 3.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "validate_value",
-      "line": 143,
-      "cyclomatic": 7.0,
-      "coverage": 100.0,
-      "crap": 7.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "wipe",
-      "line": 78,
-      "cyclomatic": 2.0,
-      "coverage": 100.0,
-      "crap": 2.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "write_store",
-      "line": 380,
-      "cyclomatic": 1.0,
-      "coverage": 100.0,
-      "crap": 1.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "write_store_entry",
-      "line": 323,
-      "cyclomatic": 4.0,
-      "coverage": 100.0,
-      "crap": 4.0
-    },
-    {
-      "file": "./crates/brokkr-protocol/src/secret.rs",
-      "function": "write_store_with",
-      "line": 330,
-      "cyclomatic": 7.0,
-      "coverage": 100.0,
-      "crap": 7.0
     },
     {
       "file": "./crates/brokkr-runtime/src/agents.rs",

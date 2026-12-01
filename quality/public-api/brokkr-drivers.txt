@@ -123,7 +123,7 @@ impl core::fmt::Display for brokkr_drivers::dsh_sandbox::RunnerFlag
 pub fn brokkr_drivers::dsh_sandbox::RunnerFlag::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 pub enum brokkr_drivers::dsh_sandbox::RunnerRefusal
 pub brokkr_drivers::dsh_sandbox::RunnerRefusal::GivenTwice(brokkr_drivers::dsh_sandbox::RunnerFlag)
-pub brokkr_drivers::dsh_sandbox::RunnerRefusal::Mounts(brokkr_protocol::hands::bwrap::MountOrder)
+pub brokkr_drivers::dsh_sandbox::RunnerRefusal::Mounts(brokkr_hands::hands::bwrap::MountOrder)
 pub brokkr_drivers::dsh_sandbox::RunnerRefusal::NeedsPath(brokkr_drivers::dsh_sandbox::RunnerFlag)
 pub brokkr_drivers::dsh_sandbox::RunnerRefusal::NoSeparator
 pub brokkr_drivers::dsh_sandbox::RunnerRefusal::NotAbsolute
@@ -289,7 +289,7 @@ pub brokkr_drivers::probe::NativePower::key: alloc::string::String
 pub brokkr_drivers::probe::NativePower::off: brokkr_drivers::probe::DeclaredOff
 pub brokkr_drivers::probe::NativePower::tools: alloc::vec::Vec<alloc::string::String>
 pub struct brokkr_drivers::probe::ProbeInput<'a>
-pub brokkr_drivers::probe::ProbeInput::bindings: &'a [brokkr_protocol::secret::BoundSecret]
+pub brokkr_drivers::probe::ProbeInput::bindings: &'a [brokkr_hands::secret::BoundSecret]
 pub brokkr_drivers::probe::ProbeInput::brokkr: &'a std::path::Path
 pub brokkr_drivers::probe::ProbeInput::cli: &'a str
 pub brokkr_drivers::probe::ProbeInput::credential_files: &'a [brokkr_drivers::probe::CredentialFile]

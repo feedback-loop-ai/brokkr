@@ -204,35 +204,48 @@
    319 crates/brokkr-drivers/src/probe/plan.rs
    157 crates/brokkr-drivers/src/served_home.rs
    759 crates/brokkr-drivers/src/transcript.rs
+   375 crates/brokkr-hands/src/broker.rs
+   694 crates/brokkr-hands/src/broker/ledger.rs
+   202 crates/brokkr-hands/src/broker/ledger/retention.rs
+   732 crates/brokkr-hands/src/hands.rs
+   268 crates/brokkr-hands/src/hands/bwrap.rs
+    28 crates/brokkr-hands/src/hands/call_refusal.rs
+    36 crates/brokkr-hands/src/hands/deprecated.rs
+   130 crates/brokkr-hands/src/hands/environment.rs
+   485 crates/brokkr-hands/src/hands/evidence.rs
+   150 crates/brokkr-hands/src/hands/evidence/observed.rs
+   144 crates/brokkr-hands/src/hands/evidence/options.rs
+   197 crates/brokkr-hands/src/hands/evidence/verdict.rs
+   101 crates/brokkr-hands/src/hands/git.rs
+   782 crates/brokkr-hands/src/hands/namespace.rs
+   510 crates/brokkr-hands/src/hands/namespace/entry.rs
+   162 crates/brokkr-hands/src/hands/namespace/held.rs
+    23 crates/brokkr-hands/src/hands/namespace/isolation.rs
+    37 crates/brokkr-hands/src/hands/namespace/provision.rs
+   800 crates/brokkr-hands/src/hands/namespace/sources.rs
+   800 crates/brokkr-hands/src/hands/namespace/sources/host.rs
+   721 crates/brokkr-hands/src/hands/namespace/sources/launcher.rs
+   167 crates/brokkr-hands/src/hands/namespace/sources/store.rs
+   260 crates/brokkr-hands/src/hands/namespace/workspace.rs
+    64 crates/brokkr-hands/src/hands/overlay.rs
+   131 crates/brokkr-hands/src/hands/request.rs
+   293 crates/brokkr-hands/src/hands/sealed.rs
+   548 crates/brokkr-hands/src/hands/sealed/hidden.rs
+   106 crates/brokkr-hands/src/hands/sealed/hidden/place.rs
+    83 crates/brokkr-hands/src/hands/sealed/hidden/table.rs
+   159 crates/brokkr-hands/src/hands/sealed/opened.rs
+   532 crates/brokkr-hands/src/hands/session.rs
+    39 crates/brokkr-hands/src/lib.rs
+   764 crates/brokkr-hands/src/secret.rs
+    97 crates/brokkr-hands/src/secret/ansi.rs
+   565 crates/brokkr-hands/src/secret/guard.rs
+   337 crates/brokkr-hands/src/secret/handoff.rs
+   248 crates/brokkr-hands/src/secret/mask.rs
+    65 crates/brokkr-hands/src/secret/refusal.rs
+   184 crates/brokkr-hands/src/secret/store.rs
+   513 crates/brokkr-hands/src/tree.rs
     31 crates/brokkr-protocol/src/adapter_data/cold_command.rs
     42 crates/brokkr-protocol/src/adapters/served_route.rs
-   392 crates/brokkr-protocol/src/broker.rs
-   693 crates/brokkr-protocol/src/broker/ledger.rs
-   202 crates/brokkr-protocol/src/broker/ledger/retention.rs
-  1010 crates/brokkr-protocol/src/hands.rs
-    63 crates/brokkr-protocol/src/hands/environment.rs
-   484 crates/brokkr-protocol/src/hands/evidence.rs
-   150 crates/brokkr-protocol/src/hands/evidence/observed.rs
-   144 crates/brokkr-protocol/src/hands/evidence/options.rs
-   197 crates/brokkr-protocol/src/hands/evidence/verdict.rs
-   107 crates/brokkr-protocol/src/hands/git.rs
-   783 crates/brokkr-protocol/src/hands/namespace.rs
-   508 crates/brokkr-protocol/src/hands/namespace/entry.rs
-   157 crates/brokkr-protocol/src/hands/namespace/held.rs
-    23 crates/brokkr-protocol/src/hands/namespace/isolation.rs
-    37 crates/brokkr-protocol/src/hands/namespace/provision.rs
-   800 crates/brokkr-protocol/src/hands/namespace/sources.rs
-   800 crates/brokkr-protocol/src/hands/namespace/sources/host.rs
-   717 crates/brokkr-protocol/src/hands/namespace/sources/launcher.rs
-   167 crates/brokkr-protocol/src/hands/namespace/sources/store.rs
-   231 crates/brokkr-protocol/src/hands/namespace/workspace.rs
-    64 crates/brokkr-protocol/src/hands/overlay.rs
-   339 crates/brokkr-protocol/src/hands/sealed.rs
-   547 crates/brokkr-protocol/src/hands/sealed/hidden.rs
-   130 crates/brokkr-protocol/src/hands/sealed/hidden/place.rs
-    83 crates/brokkr-protocol/src/hands/sealed/hidden/table.rs
-   158 crates/brokkr-protocol/src/hands/sealed/opened.rs
-   442 crates/brokkr-protocol/src/hands/session.rs
    222 crates/brokkr-protocol/src/lib.rs
   3959 crates/brokkr-protocol/src/native_controls.rs
     41 crates/brokkr-protocol/src/native_controls/boundary.rs
@@ -253,10 +266,6 @@
    111 crates/brokkr-protocol/src/process/queue.rs
    295 crates/brokkr-protocol/src/process/table.rs
    331 crates/brokkr-protocol/src/process/tree.rs
-   666 crates/brokkr-protocol/src/secret.rs
-   565 crates/brokkr-protocol/src/secret/guard.rs
-   337 crates/brokkr-protocol/src/secret/handoff.rs
-   150 crates/brokkr-protocol/src/secret/store.rs
     55 crates/brokkr-protocol/src/test_support.rs
    137 crates/brokkr-protocol/src/zstd.rs
    769 crates/brokkr-runtime/src/admission.rs
@@ -730,22 +739,35 @@
    612 crates/brokkr-drivers/src/probe/tests/listings.rs
    867 crates/brokkr-drivers/src/probe/tests/native.rs
    300 crates/brokkr-drivers/src/probe/tests/streams.rs
+   555 crates/brokkr-hands/src/broker/ledger/tests.rs
+   326 crates/brokkr-hands/src/broker/tests.rs
+   353 crates/brokkr-hands/src/hands/bwrap/tests.rs
+   128 crates/brokkr-hands/src/hands/call_refusal/tests.rs
+    25 crates/brokkr-hands/src/hands/deprecated/tests.rs
+   216 crates/brokkr-hands/src/hands/environment/tests.rs
+  1027 crates/brokkr-hands/src/hands/session/tests.rs
+  1907 crates/brokkr-hands/src/hands/tests.rs
+   527 crates/brokkr-hands/src/hands/tests/checked.rs
+   428 crates/brokkr-hands/src/hands/tests/entry.rs
+  1974 crates/brokkr-hands/src/hands/tests/evidence.rs
+   493 crates/brokkr-hands/src/hands/tests/held.rs
+  1467 crates/brokkr-hands/src/hands/tests/launcher.rs
+   176 crates/brokkr-hands/src/hands/tests/provision.rs
+    73 crates/brokkr-hands/src/hands/tests/quoted.rs
+    45 crates/brokkr-hands/src/hands/tests/reaped_launch.rs
+   521 crates/brokkr-hands/src/hands/tests/sealed.rs
+  1145 crates/brokkr-hands/src/hands/tests/server.rs
+  1923 crates/brokkr-hands/src/hands/tests/sources.rs
+  1297 crates/brokkr-hands/src/hands/tests/store.rs
+    15 crates/brokkr-hands/src/path_writes_tests.rs
+   210 crates/brokkr-hands/src/secret/guard/tests.rs
+   188 crates/brokkr-hands/src/secret/refusal/tests.rs
+  1625 crates/brokkr-hands/src/secret/tests.rs
+   474 crates/brokkr-hands/src/tree/tests.rs
+   179 crates/brokkr-hands/tests/hands_exits.rs
+    73 crates/brokkr-hands/tests/secret_drop.rs
     21 crates/brokkr-protocol/src/adapter_data/cold_command/tests.rs
     23 crates/brokkr-protocol/src/adapters/served_route/tests.rs
-   555 crates/brokkr-protocol/src/broker/ledger/tests.rs
-   326 crates/brokkr-protocol/src/broker/tests.rs
-   625 crates/brokkr-protocol/src/hands/session/tests.rs
-  1917 crates/brokkr-protocol/src/hands/tests.rs
-   527 crates/brokkr-protocol/src/hands/tests/checked.rs
-   428 crates/brokkr-protocol/src/hands/tests/entry.rs
-  1690 crates/brokkr-protocol/src/hands/tests/evidence.rs
-   454 crates/brokkr-protocol/src/hands/tests/held.rs
-  1467 crates/brokkr-protocol/src/hands/tests/launcher.rs
-   176 crates/brokkr-protocol/src/hands/tests/provision.rs
-   521 crates/brokkr-protocol/src/hands/tests/sealed.rs
-  1134 crates/brokkr-protocol/src/hands/tests/server.rs
-  1900 crates/brokkr-protocol/src/hands/tests/sources.rs
-  1276 crates/brokkr-protocol/src/hands/tests/store.rs
     63 crates/brokkr-protocol/src/native_controls/dsh/tests.rs
     35 crates/brokkr-protocol/src/native_controls/grammar/managed/tests.rs
    309 crates/brokkr-protocol/src/native_controls/mcp/tests.rs
@@ -763,11 +785,7 @@
    114 crates/brokkr-protocol/src/process/queue_tests.rs
    341 crates/brokkr-protocol/src/process/table/tests.rs
   1991 crates/brokkr-protocol/src/process/tests.rs
-   210 crates/brokkr-protocol/src/secret/guard/tests.rs
-  1355 crates/brokkr-protocol/src/secret/tests.rs
    110 crates/brokkr-protocol/src/zstd/tests.rs
-   179 crates/brokkr-protocol/tests/hands_exits.rs
-    73 crates/brokkr-protocol/tests/secret_drop.rs
   1124 crates/brokkr-runtime/src/admission/capacity/tests.rs
    193 crates/brokkr-runtime/src/admission/host/tests.rs
   1354 crates/brokkr-runtime/src/admission/tests.rs

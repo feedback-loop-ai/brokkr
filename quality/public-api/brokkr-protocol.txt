@@ -82,411 +82,18 @@ pub fn brokkr_protocol::adapter_data::dsh_route(&str) -> &str
 pub fn brokkr_protocol::adapter_data::harness_auth(&serde_json::value::Value) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_protocol::adapter_data::HarnessAuthError>
 pub fn brokkr_protocol::adapter_data::split_route(&str) -> (core::option::Option<&str>, &str)
 pub fn brokkr_protocol::adapter_data::tool_identifier(&str) -> core::result::Result<(), alloc::string::String>
-pub mod brokkr_protocol::broker
-pub mod brokkr_protocol::broker::ledger
-pub enum brokkr_protocol::broker::ledger::Denial
-pub brokkr_protocol::broker::ledger::Denial::Active
-pub brokkr_protocol::broker::ledger::Denial::Budget
-pub brokkr_protocol::broker::ledger::Denial::Ungranted
-pub enum brokkr_protocol::broker::ledger::Disposition
-pub brokkr_protocol::broker::ledger::Disposition::Clean
-pub brokkr_protocol::broker::ledger::Disposition::Failed(brokkr_protocol::broker::ledger::Failure)
-pub enum brokkr_protocol::broker::ledger::Failure
-pub brokkr_protocol::broker::ledger::Failure::Limit
-pub brokkr_protocol::broker::ledger::Failure::Masking
-pub brokkr_protocol::broker::ledger::Failure::Protocol
-pub brokkr_protocol::broker::ledger::Failure::Refused(brokkr_protocol::broker::Refusal)
-pub brokkr_protocol::broker::ledger::Failure::Response
-pub brokkr_protocol::broker::ledger::Failure::Timeout
-pub brokkr_protocol::broker::ledger::Failure::Undelivered
-pub brokkr_protocol::broker::ledger::Failure::Version
-pub enum brokkr_protocol::broker::ledger::Invalid
-pub brokkr_protocol::broker::ledger::Invalid::Conflict
-pub brokkr_protocol::broker::ledger::Invalid::Gap
-pub brokkr_protocol::broker::ledger::Invalid::Lifecycle
-pub brokkr_protocol::broker::ledger::Invalid::Malformed
-pub brokkr_protocol::broker::ledger::Invalid::Owner
-pub brokkr_protocol::broker::ledger::Invalid::Partial
-pub enum brokkr_protocol::broker::ledger::Outcome
-pub brokkr_protocol::broker::ledger::Outcome::Failed
-pub brokkr_protocol::broker::ledger::Outcome::Refused(brokkr_protocol::broker::ledger::Denial)
-pub brokkr_protocol::broker::ledger::Outcome::Succeeded
-pub enum brokkr_protocol::broker::ledger::Unrecorded
-pub brokkr_protocol::broker::ledger::Unrecorded::Limit
-pub brokkr_protocol::broker::ledger::Unrecorded::Masking
-pub brokkr_protocol::broker::ledger::Unrecorded::Record
-pub brokkr_protocol::broker::ledger::Unrecorded::Reopened
-pub struct brokkr_protocol::broker::ledger::Call
-pub struct brokkr_protocol::broker::ledger::Ledger<'b>
-impl brokkr_protocol::broker::ledger::Ledger<'_>
-pub fn brokkr_protocol::broker::ledger::Ledger<'_>::answered(&mut self, brokkr_protocol::broker::ledger::Call, brokkr_protocol::broker::ledger::Outcome, (&[u8], &str)) -> core::result::Result<(), brokkr_protocol::broker::ledger::Unrecorded>
-pub fn brokkr_protocol::broker::ledger::Ledger<'_>::reserve(&mut self, &mut brokkr_protocol::broker::ledger::Call) -> core::result::Result<(), brokkr_protocol::broker::ledger::Denial>
-pub fn brokkr_protocol::broker::ledger::Ledger<'_>::retain(&mut self, std::os::fd::owned::OwnedFd, &std::ffi::os_str::OsStr, usize)
-pub fn brokkr_protocol::broker::ledger::Ledger<'_>::retain_with(&mut self, impl core::ops::function::FnMut(u64, &[u8]) -> core::io::error::Result<()> + 'static, usize)
-impl<'b> brokkr_protocol::broker::ledger::Ledger<'b>
-pub fn brokkr_protocol::broker::ledger::Ledger<'b>::bind(&mut self, &'b [brokkr_protocol::secret::BoundSecret]) -> core::result::Result<(), brokkr_protocol::broker::ledger::Unrecorded>
-pub fn brokkr_protocol::broker::ledger::Ledger<'b>::close(self) -> core::result::Result<brokkr_protocol::broker::ledger::Disposition, brokkr_protocol::broker::ledger::Unrecorded>
-pub fn brokkr_protocol::broker::ledger::Ledger<'b>::end(&mut self, brokkr_protocol::broker::ledger::Call, brokkr_protocol::broker::ledger::Outcome) -> core::result::Result<(), brokkr_protocol::broker::ledger::Unrecorded>
-pub fn brokkr_protocol::broker::ledger::Ledger<'b>::fail(&mut self, brokkr_protocol::broker::ledger::Failure)
-pub fn brokkr_protocol::broker::ledger::Ledger<'b>::open(impl std::os::fd::owned::AsFd, &std::ffi::os_str::OsStr, (&brokkr_protocol::broker::Owner, &str), &'b [brokkr_protocol::secret::BoundSecret]) -> core::result::Result<brokkr_protocol::broker::ledger::Ledger<'b>, brokkr_protocol::broker::ledger::Unrecorded>
-pub fn brokkr_protocol::broker::ledger::Ledger<'b>::open_with(impl core::ops::function::FnMut(&[u8]) -> core::io::error::Result<()> + 'static, (&brokkr_protocol::broker::Owner, &str), &'b [brokkr_protocol::secret::BoundSecret]) -> core::result::Result<brokkr_protocol::broker::ledger::Ledger<'b>, brokkr_protocol::broker::ledger::Unrecorded>
-pub fn brokkr_protocol::broker::ledger::Ledger<'b>::room(&mut self) -> core::result::Result<brokkr_protocol::broker::ledger::Room<'_, 'b>, brokkr_protocol::broker::ledger::Failure>
-pub struct brokkr_protocol::broker::ledger::Lifecycle
-impl brokkr_protocol::broker::ledger::Lifecycle
-pub fn brokkr_protocol::broker::ledger::Lifecycle::calls(&self) -> &[(alloc::string::String, core::option::Option<brokkr_protocol::broker::ledger::Outcome>)]
-pub fn brokkr_protocol::broker::ledger::Lifecycle::cited(&self) -> impl core::iter::traits::iterator::Iterator<Item = (u64, &str, u64)> + '_
-pub fn brokkr_protocol::broker::ledger::Lifecycle::closed(&self) -> core::option::Option<&brokkr_protocol::broker::ledger::Disposition>
-pub struct brokkr_protocol::broker::ledger::Room<'l, 'b>(_)
-impl brokkr_protocol::broker::ledger::Room<'_, '_>
-pub fn brokkr_protocol::broker::ledger::Room<'_, '_>::begin(self, &str) -> core::result::Result<brokkr_protocol::broker::ledger::Call, brokkr_protocol::broker::ledger::Unrecorded>
-pub fn brokkr_protocol::broker::ledger::recover(&[u8], &brokkr_protocol::broker::Owner, &str) -> (brokkr_protocol::broker::ledger::Lifecycle, core::option::Option<brokkr_protocol::broker::ledger::Invalid>)
-pub enum brokkr_protocol::broker::Network
-pub brokkr_protocol::broker::Network::Isolated
-pub brokkr_protocol::broker::Network::Shared
-pub enum brokkr_protocol::broker::Privilege
-pub brokkr_protocol::broker::Privilege::Confined
-pub enum brokkr_protocol::broker::Refusal
-pub brokkr_protocol::broker::Refusal::BindOverlapsReach
-pub brokkr_protocol::broker::Refusal::Establishment
-pub brokkr_protocol::broker::Refusal::Exec
-pub brokkr_protocol::broker::Refusal::Handoff
-pub brokkr_protocol::broker::Refusal::Identity
-pub brokkr_protocol::broker::Refusal::LaunchInReach
-pub brokkr_protocol::broker::Refusal::Linked
-pub brokkr_protocol::broker::Refusal::Masking
-pub brokkr_protocol::broker::Refusal::Name(alloc::string::String)
-pub brokkr_protocol::broker::Refusal::ProgramTree
-pub brokkr_protocol::broker::Refusal::Response
-pub brokkr_protocol::broker::Refusal::StartupInputs
-pub brokkr_protocol::broker::Refusal::StoreInBox
-pub brokkr_protocol::broker::Refusal::StoreReachable
-pub brokkr_protocol::broker::Refusal::Timeout
-pub brokkr_protocol::broker::Refusal::Unavailable
-pub brokkr_protocol::broker::Refusal::Unbound
-pub enum brokkr_protocol::broker::Surveyed
-pub brokkr_protocol::broker::Surveyed::Provisioned(brokkr_protocol::broker::Provisioned)
-pub brokkr_protocol::broker::Surveyed::Refused(brokkr_protocol::broker::Refusal)
-pub brokkr_protocol::broker::Surveyed::Unread(brokkr_protocol::broker::Unread)
-pub enum brokkr_protocol::broker::Tree
-pub brokkr_protocol::broker::Tree::Package
-pub brokkr_protocol::broker::Tree::Package::root: std::path::PathBuf
-pub brokkr_protocol::broker::Tree::System
-impl serde_core::ser::Serialize for brokkr_protocol::broker::Tree
-pub fn brokkr_protocol::broker::Tree::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
-impl<'de> serde_core::de::Deserialize<'de> for brokkr_protocol::broker::Tree
-pub fn brokkr_protocol::broker::Tree::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
-pub enum brokkr_protocol::broker::Unread
-pub brokkr_protocol::broker::Unread::Input
-pub brokkr_protocol::broker::Unread::Malformed
-pub brokkr_protocol::broker::Unread::Oversized
-pub brokkr_protocol::broker::Unread::Truncated
-pub struct brokkr_protocol::broker::Bootstrap
-pub brokkr_protocol::broker::Bootstrap::digest: alloc::string::String
-pub brokkr_protocol::broker::Bootstrap::path: std::path::PathBuf
-impl<'de> serde_core::de::Deserialize<'de> for brokkr_protocol::broker::Bootstrap
-pub fn brokkr_protocol::broker::Bootstrap::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
-pub struct brokkr_protocol::broker::BoxIntent
-pub brokkr_protocol::broker::BoxIntent::bootstrap: brokkr_protocol::broker::Bootstrap
-pub brokkr_protocol::broker::BoxIntent::environment: alloc::vec::Vec<alloc::string::String>
-pub brokkr_protocol::broker::BoxIntent::excluded: brokkr_protocol::broker::Excluded
-pub brokkr_protocol::broker::BoxIntent::executable: std::path::PathBuf
-pub brokkr_protocol::broker::BoxIntent::network: brokkr_protocol::broker::Network
-pub brokkr_protocol::broker::BoxIntent::reach: brokkr_protocol::broker::Reach
-pub brokkr_protocol::broker::BoxIntent::sources: brokkr_protocol::broker::Sources
-pub brokkr_protocol::broker::BoxIntent::tree: brokkr_protocol::broker::Tree
-pub brokkr_protocol::broker::BoxIntent::writers: brokkr_protocol::broker::Writers
-impl<'de> serde_core::de::Deserialize<'de> for brokkr_protocol::broker::BoxIntent
-pub fn brokkr_protocol::broker::BoxIntent::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
-pub struct brokkr_protocol::broker::Clearance
-pub brokkr_protocol::broker::Clearance::dialect: alloc::string::String
-pub brokkr_protocol::broker::Clearance::policy: alloc::string::String
-impl<'de> serde_core::de::Deserialize<'de> for brokkr_protocol::broker::Clearance
-pub fn brokkr_protocol::broker::Clearance::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
-pub struct brokkr_protocol::broker::Connection
-pub brokkr_protocol::broker::Connection::argv: alloc::vec::Vec<alloc::string::String>
-impl<'de> serde_core::de::Deserialize<'de> for brokkr_protocol::broker::Connection
-pub fn brokkr_protocol::broker::Connection::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
-pub struct brokkr_protocol::broker::Dialect
-pub brokkr_protocol::broker::Dialect::definition: alloc::string::String
-pub brokkr_protocol::broker::Dialect::digest: alloc::string::String
-pub brokkr_protocol::broker::Dialect::name: alloc::string::String
-pub brokkr_protocol::broker::Dialect::version: alloc::string::String
-impl<'de> serde_core::de::Deserialize<'de> for brokkr_protocol::broker::Dialect
-pub fn brokkr_protocol::broker::Dialect::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
-pub struct brokkr_protocol::broker::Excluded
-pub brokkr_protocol::broker::Excluded::control: alloc::vec::Vec<std::path::PathBuf>
-pub brokkr_protocol::broker::Excluded::store: std::path::PathBuf
-impl<'de> serde_core::de::Deserialize<'de> for brokkr_protocol::broker::Excluded
-pub fn brokkr_protocol::broker::Excluded::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
-pub struct brokkr_protocol::broker::Inventory
-pub brokkr_protocol::broker::Inventory::plans: alloc::vec::Vec<brokkr_protocol::broker::Pin>
-impl<'de> serde_core::de::Deserialize<'de> for brokkr_protocol::broker::Inventory
-pub fn brokkr_protocol::broker::Inventory::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
-pub struct brokkr_protocol::broker::Owner
-pub brokkr_protocol::broker::Owner::attempt: alloc::string::String
-pub brokkr_protocol::broker::Owner::effect: alloc::string::String
-pub brokkr_protocol::broker::Owner::instance: alloc::string::String
-pub brokkr_protocol::broker::Owner::repo: alloc::string::String
-pub brokkr_protocol::broker::Owner::run: alloc::string::String
-pub brokkr_protocol::broker::Owner::site: alloc::string::String
-impl<'de> serde_core::de::Deserialize<'de> for brokkr_protocol::broker::Owner
-pub fn brokkr_protocol::broker::Owner::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
-pub struct brokkr_protocol::broker::Pin
-pub brokkr_protocol::broker::Pin::digest: alloc::string::String
-pub brokkr_protocol::broker::Pin::locator: std::path::PathBuf
-impl<'de> serde_core::de::Deserialize<'de> for brokkr_protocol::broker::Pin
-pub fn brokkr_protocol::broker::Pin::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
-pub struct brokkr_protocol::broker::Plan
-pub brokkr_protocol::broker::Plan::capability: alloc::string::String
-pub brokkr_protocol::broker::Plan::clearance: brokkr_protocol::broker::Clearance
-pub brokkr_protocol::broker::Plan::connection: brokkr_protocol::broker::Connection
-pub brokkr_protocol::broker::Plan::dialect: brokkr_protocol::broker::Dialect
-pub brokkr_protocol::broker::Plan::intent: brokkr_protocol::broker::BoxIntent
-pub brokkr_protocol::broker::Plan::owner: brokkr_protocol::broker::Owner
-pub brokkr_protocol::broker::Plan::restrictions: brokkr_protocol::broker::Restrictions
-pub brokkr_protocol::broker::Plan::retained: bool
-pub brokkr_protocol::broker::Plan::secrets: alloc::vec::Vec<alloc::string::String>
-pub brokkr_protocol::broker::Plan::server: alloc::string::String
-pub brokkr_protocol::broker::Plan::tools: alloc::vec::Vec<alloc::string::String>
-impl<'de> serde_core::de::Deserialize<'de> for brokkr_protocol::broker::Plan
-pub fn brokkr_protocol::broker::Plan::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
-pub struct brokkr_protocol::broker::Provisioned
-pub brokkr_protocol::broker::Provisioned::bootstrap: brokkr_protocol::broker::Bootstrap
-pub brokkr_protocol::broker::Provisioned::executable: std::path::PathBuf
-pub brokkr_protocol::broker::Provisioned::sources: brokkr_protocol::broker::Sources
-pub brokkr_protocol::broker::Provisioned::tree: brokkr_protocol::broker::Tree
-impl<'de> serde_core::de::Deserialize<'de> for brokkr_protocol::broker::Provisioned
-pub fn brokkr_protocol::broker::Provisioned::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
-pub struct brokkr_protocol::broker::Reach
-pub brokkr_protocol::broker::Reach::readable: alloc::vec::Vec<std::path::PathBuf>
-pub brokkr_protocol::broker::Reach::writable: alloc::vec::Vec<std::path::PathBuf>
-impl<'de> serde_core::de::Deserialize<'de> for brokkr_protocol::broker::Reach
-pub fn brokkr_protocol::broker::Reach::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
-pub struct brokkr_protocol::broker::Restrictions
-impl<'de> serde_core::de::Deserialize<'de> for brokkr_protocol::broker::Restrictions
-pub fn brokkr_protocol::broker::Restrictions::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
-pub struct brokkr_protocol::broker::Sources
-pub brokkr_protocol::broker::Sources::digest: alloc::string::String
-pub brokkr_protocol::broker::Sources::entries: u64
-pub brokkr_protocol::broker::Sources::mounts: u64
-impl<'de> serde_core::de::Deserialize<'de> for brokkr_protocol::broker::Sources
-pub fn brokkr_protocol::broker::Sources::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
-pub struct brokkr_protocol::broker::Survey
-pub brokkr_protocol::broker::Survey::home: std::path::PathBuf
-pub brokkr_protocol::broker::Survey::launch: alloc::string::String
-pub brokkr_protocol::broker::Survey::network: brokkr_protocol::broker::Network
-pub brokkr_protocol::broker::Survey::reach: brokkr_protocol::broker::Reach
-pub brokkr_protocol::broker::Survey::writers: alloc::vec::Vec<u32>
-impl<'de> serde_core::de::Deserialize<'de> for brokkr_protocol::broker::Survey
-pub fn brokkr_protocol::broker::Survey::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
-pub struct brokkr_protocol::broker::Writers
-pub brokkr_protocol::broker::Writers::privilege: brokkr_protocol::broker::Privilege
-pub brokkr_protocol::broker::Writers::uids: alloc::vec::Vec<u32>
-impl<'de> serde_core::de::Deserialize<'de> for brokkr_protocol::broker::Writers
-pub fn brokkr_protocol::broker::Writers::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
-pub mod brokkr_protocol::hands
-pub mod brokkr_protocol::hands::bwrap
-pub enum brokkr_protocol::hands::bwrap::Mount
-pub brokkr_protocol::hands::bwrap::Mount::Bind
-pub brokkr_protocol::hands::bwrap::Mount::BindTry
-pub brokkr_protocol::hands::bwrap::Mount::RoBind
-pub brokkr_protocol::hands::bwrap::Mount::RoBindTry
-impl brokkr_protocol::hands::bwrap::Mount
-pub const fn brokkr_protocol::hands::bwrap::Mount::flag(self) -> &'static str
-pub fn brokkr_protocol::hands::bwrap::Mount::from_flag(&str) -> core::option::Option<brokkr_protocol::hands::bwrap::Mount>
-pub const fn brokkr_protocol::hands::bwrap::Mount::writable(self) -> bool
-pub struct brokkr_protocol::hands::bwrap::Bwrap
-impl brokkr_protocol::hands::bwrap::Bwrap
-pub fn brokkr_protocol::hands::bwrap::Bwrap::bind_in_place(&mut self, brokkr_protocol::hands::bwrap::Mount, &std::path::Path)
-pub fn brokkr_protocol::hands::bwrap::Bwrap::finish(self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_protocol::hands::bwrap::MountOrder>
-pub fn brokkr_protocol::hands::bwrap::Bwrap::mask(&mut self, &std::path::Path, &std::path::Path)
-pub fn brokkr_protocol::hands::bwrap::Bwrap::tmpfs(&mut self, &std::path::Path)
-pub struct brokkr_protocol::hands::bwrap::MountOrder
-pub mod brokkr_protocol::hands::environment
-pub fn brokkr_protocol::hands::environment::inherited_git_group_closed() -> (&'static str, &'static str)
-pub fn brokkr_protocol::hands::environment::seat_git_environment() -> (&'static str, &'static str)
-pub fn brokkr_protocol::hands::environment::volta_home(core::option::Option<&std::ffi::os_str::OsStr>, core::option::Option<&std::ffi::os_str::OsStr>, &std::path::Path) -> core::option::Option<(&'static str, std::path::PathBuf)>
-pub enum brokkr_protocol::hands::Base64UrlError
-pub brokkr_protocol::hands::Base64UrlError::InvalidAlphabet
-pub brokkr_protocol::hands::Base64UrlError::InvalidLength
-pub brokkr_protocol::hands::Base64UrlError::NonZeroTrailingBits
-pub brokkr_protocol::hands::Base64UrlError::NotUtf8
-pub brokkr_protocol::hands::Base64UrlError::Padding
-pub enum brokkr_protocol::hands::BindMode
-pub brokkr_protocol::hands::BindMode::Overlay
-pub brokkr_protocol::hands::BindMode::Ro
-pub brokkr_protocol::hands::BindMode::Rw
-pub enum brokkr_protocol::hands::BindRefusal
-pub brokkr_protocol::hands::BindRefusal::MaskName
-pub brokkr_protocol::hands::BindRefusal::MaskName::path: alloc::string::String
-pub brokkr_protocol::hands::BindRefusal::MaskNotArray
-pub brokkr_protocol::hands::BindRefusal::MaskNotArray::path: alloc::string::String
-pub brokkr_protocol::hands::BindRefusal::Mode
-pub brokkr_protocol::hands::BindRefusal::Mode::path: alloc::string::String
-pub brokkr_protocol::hands::BindRefusal::NoPath
-pub brokkr_protocol::hands::BindRefusal::NotObject
-pub brokkr_protocol::hands::BindRefusal::UnknownKey
-pub brokkr_protocol::hands::BindRefusal::UnknownKey::key: alloc::string::String
-pub enum brokkr_protocol::hands::OverlayWrites<'a>
-pub brokkr_protocol::hands::OverlayWrites::Ram
-pub brokkr_protocol::hands::OverlayWrites::Session(&'a std::path::Path)
-pub enum brokkr_protocol::hands::SessionError
-pub brokkr_protocol::hands::SessionError::Io(core::io::error::Error)
-pub brokkr_protocol::hands::SessionError::Lock
-pub brokkr_protocol::hands::SessionError::Lock::cause: core::io::error::Error
-pub brokkr_protocol::hands::SessionError::Lock::path: std::path::PathBuf
-impl core::convert::From<brokkr_protocol::hands::SessionError> for alloc::string::String
-pub fn alloc::string::String::from(brokkr_protocol::hands::SessionError) -> alloc::string::String
-pub enum brokkr_protocol::hands::SpecRefusal
-pub brokkr_protocol::hands::SpecRefusal::Bind(brokkr_protocol::hands::BindRefusal)
-pub brokkr_protocol::hands::SpecRefusal::BindsNotArray
-pub brokkr_protocol::hands::SpecRefusal::Boundary
-pub brokkr_protocol::hands::SpecRefusal::Kind
-pub brokkr_protocol::hands::SpecRefusal::Network
-pub brokkr_protocol::hands::SpecRefusal::Network::got: alloc::string::String
-pub brokkr_protocol::hands::SpecRefusal::NotKindOrObject
-pub brokkr_protocol::hands::SpecRefusal::NotKindOrObject::got: alloc::string::String
-pub brokkr_protocol::hands::SpecRefusal::UnknownKey
-pub brokkr_protocol::hands::SpecRefusal::UnknownKey::key: alloc::string::String
-pub brokkr_protocol::hands::SpecRefusal::UnknownKind
-pub brokkr_protocol::hands::SpecRefusal::UnknownKind::kind: alloc::string::String
-pub struct brokkr_protocol::hands::Bind
-pub brokkr_protocol::hands::Bind::mask: alloc::vec::Vec<alloc::string::String>
-pub brokkr_protocol::hands::Bind::mode: brokkr_protocol::hands::BindMode
-pub brokkr_protocol::hands::Bind::path: alloc::string::String
-pub struct brokkr_protocol::hands::Executed
-pub brokkr_protocol::hands::Executed::exit_code: i32
-pub brokkr_protocol::hands::Executed::stderr: alloc::string::String
-pub brokkr_protocol::hands::Executed::stdout: alloc::string::String
-pub brokkr_protocol::hands::Executed::timed_out: bool
-impl brokkr_protocol::hands::Executed
-pub fn brokkr_protocol::hands::Executed::render(&self) -> alloc::string::String
-pub struct brokkr_protocol::hands::GitFacts
-pub brokkr_protocol::hands::GitFacts::common_dir: core::option::Option<std::path::PathBuf>
-pub brokkr_protocol::hands::GitFacts::git_dir: core::option::Option<std::path::PathBuf>
-pub brokkr_protocol::hands::GitFacts::identity: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
-pub struct brokkr_protocol::hands::HandsSpec
-pub brokkr_protocol::hands::HandsSpec::binds: alloc::vec::Vec<brokkr_protocol::hands::Bind>
-pub brokkr_protocol::hands::HandsSpec::network: bool
-impl brokkr_protocol::hands::HandsSpec
-pub fn brokkr_protocol::hands::HandsSpec::checked(&serde_json::value::Value) -> core::result::Result<brokkr_protocol::hands::HandsSpec, brokkr_protocol::hands::SpecRefusal>
-pub fn brokkr_protocol::hands::HandsSpec::parse(&serde_json::value::Value) -> core::result::Result<brokkr_protocol::hands::HandsSpec, alloc::string::String>
-pub fn brokkr_protocol::hands::HandsSpec::to_value(&self) -> serde_json::value::Value
-pub struct brokkr_protocol::hands::Listed
-pub brokkr_protocol::hands::Listed::count: core::result::Result<core::option::Option<brokkr_protocol::tree::Counted>, brokkr_protocol::tree::TreeError>
-pub brokkr_protocol::hands::Listed::tree: std::path::PathBuf
-impl brokkr_protocol::hands::Listed
-pub fn brokkr_protocol::hands::Listed::line_with(&self, fn(&str) -> alloc::string::String) -> alloc::string::String
-pub struct brokkr_protocol::hands::Listing
-pub brokkr_protocol::hands::Listing::reapable: alloc::vec::Vec<brokkr_protocol::hands::Listed>
-impl brokkr_protocol::hands::Listing
-pub fn brokkr_protocol::hands::Listing::kept(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&std::path::Path, alloc::string::String)>
-pub struct brokkr_protocol::hands::MountOrder
-pub struct brokkr_protocol::hands::Reaped
-impl brokkr_protocol::hands::Reaped
-pub fn brokkr_protocol::hands::Reaped::kept(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&std::path::Path, alloc::string::String)>
-pub fn brokkr_protocol::hands::Reaped::lines_with(&self, fn(&str) -> alloc::string::String) -> alloc::string::String
-pub fn brokkr_protocol::hands::Reaped::removed(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&std::path::Path, u64)>
-impl core::fmt::Display for brokkr_protocol::hands::Reaped
-pub fn brokkr_protocol::hands::Reaped::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-pub struct brokkr_protocol::hands::Sealed
-impl brokkr_protocol::hands::Sealed
-pub fn brokkr_protocol::hands::Sealed::binds(&self) -> &[brokkr_protocol::hands_data::Source]
-pub fn brokkr_protocol::hands::Sealed::git(&self) -> core::option::Option<&brokkr_protocol::hands_data::Git>
-pub fn brokkr_protocol::hands::Sealed::home(&self) -> &std::path::Path
-pub fn brokkr_protocol::hands::Sealed::new(std::path::PathBuf, brokkr_protocol::hands_data::Source, core::option::Option<brokkr_protocol::hands_data::Git>, alloc::vec::Vec<brokkr_protocol::hands_data::Source>, core::option::Option<brokkr_protocol::hands_data::Store>) -> brokkr_protocol::hands::Sealed
-pub fn brokkr_protocol::hands::Sealed::read_driver<'de, D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
-pub fn brokkr_protocol::hands::Sealed::store(&self) -> core::option::Option<&brokkr_protocol::hands_data::Store>
-pub fn brokkr_protocol::hands::Sealed::worktree(&self) -> &brokkr_protocol::hands_data::Source
-pub struct brokkr_protocol::hands::ServerBox
-impl brokkr_protocol::hands::ServerBox
-pub fn brokkr_protocol::hands::ServerBox::entry(&mut self, u32) -> core::result::Result<brokkr_protocol::hands::ServerEntry, brokkr_protocol::broker::Refusal>
-pub fn brokkr_protocol::hands::ServerBox::launch<'e>(&'e brokkr_protocol::hands::ServerEntry, &[std::os::fd::owned::BorrowedFd<'_>], impl core::ops::function::FnOnce(std::os::fd::raw::RawFd, std::os::fd::raw::RawFd, std::os::fd::raw::RawFd) -> alloc::vec::Vec<alloc::string::String>, (std::time::Instant, &'_ (dyn core::ops::function::Fn() -> bool + core::marker::Sync))) -> core::result::Result<brokkr_protocol::hands::namespace::entry::Launched<'e>, brokkr_protocol::broker::Refusal>
-impl brokkr_protocol::hands::ServerBox
-pub fn brokkr_protocol::hands::ServerBox::handles(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&std::path::Path, &std::os::fd::owned::OwnedFd)>
-pub fn brokkr_protocol::hands::ServerBox::paths(&self) -> impl core::iter::traits::iterator::Iterator<Item = &std::path::Path>
-pub fn brokkr_protocol::hands::ServerBox::prepare(&brokkr_protocol::hands::ServerProgram, &brokkr_protocol::hands::ServerProfile<'_>) -> core::result::Result<brokkr_protocol::hands::ServerBox, brokkr_protocol::broker::Refusal>
-pub fn brokkr_protocol::hands::ServerBox::sources(&self) -> &brokkr_protocol::broker::Sources
-pub fn brokkr_protocol::hands::ServerBox::store(&self, &std::path::Path, &brokkr_protocol::broker::Reach) -> core::result::Result<std::os::fd::owned::OwnedFd, brokkr_protocol::broker::Refusal>
-pub fn brokkr_protocol::hands::ServerBox::writers(&self) -> core::option::Option<&[u32]>
-impl brokkr_protocol::hands::ServerBox
-pub fn brokkr_protocol::hands::ServerBox::launchers() -> alloc::vec::Vec<std::path::PathBuf>
-impl brokkr_protocol::hands::ServerBox
-pub fn brokkr_protocol::hands::ServerBox::provision(&brokkr_protocol::hands::ServerProgram, &brokkr_protocol::hands::ServerProfile<'_>) -> core::result::Result<brokkr_protocol::broker::Sources, brokkr_protocol::broker::Refusal>
-pub struct brokkr_protocol::hands::ServerEntry
-pub struct brokkr_protocol::hands::ServerProfile<'a>
-pub brokkr_protocol::hands::ServerProfile::bootstrap: &'a std::path::Path
-pub brokkr_protocol::hands::ServerProfile::network: &'a brokkr_protocol::broker::Network
-pub brokkr_protocol::hands::ServerProfile::reach: &'a brokkr_protocol::broker::Reach
-pub brokkr_protocol::hands::ServerProfile::writers: &'a [u32]
-pub struct brokkr_protocol::hands::ServerProgram
-impl brokkr_protocol::hands::ServerProgram
-pub fn brokkr_protocol::hands::ServerProgram::candidates(&str) -> alloc::vec::Vec<std::path::PathBuf>
-pub fn brokkr_protocol::hands::ServerProgram::executable(&self) -> &std::path::Path
-pub fn brokkr_protocol::hands::ServerProgram::resolve(&str, &std::path::Path) -> core::result::Result<brokkr_protocol::hands::ServerProgram, brokkr_protocol::broker::Refusal>
-pub fn brokkr_protocol::hands::ServerProgram::tree(&self) -> &brokkr_protocol::broker::Tree
-pub struct brokkr_protocol::hands::Session
-impl brokkr_protocol::hands::Session
-pub fn brokkr_protocol::hands::Session::create(&str) -> core::result::Result<brokkr_protocol::hands::Session, brokkr_protocol::hands::SessionError>
-pub fn brokkr_protocol::hands::Session::create_under(&std::path::Path, &str) -> core::result::Result<brokkr_protocol::hands::Session, brokkr_protocol::hands::SessionError>
-pub fn brokkr_protocol::hands::Session::path(&self) -> &std::path::Path
-pub fn brokkr_protocol::hands::Session::remove_on_termination(&self, fn(i32) -> i32) -> core::result::Result<(), brokkr_protocol::hands::SessionError>
-impl core::ops::drop::Drop for brokkr_protocol::hands::Session
-pub fn brokkr_protocol::hands::Session::drop(&mut self)
-pub const brokkr_protocol::hands::BOUNDARY_EVIDENCE_ENV: &str
-pub const brokkr_protocol::hands::BOUNDARY_IS_THE_REALMS: &str
-pub const brokkr_protocol::hands::HANDS_BOX_ENV: &str
-pub const brokkr_protocol::hands::HOST_TOOLCHAIN_BINDS: &[&str]
-pub const brokkr_protocol::hands::REACH_BASE64URL_OPTION: &str
-pub const brokkr_protocol::hands::REACH_OPTION: &str
-pub const brokkr_protocol::hands::SANDBOX_BUNDLE: &str
-pub const brokkr_protocol::hands::SEALED_REACH: &str
-pub const brokkr_protocol::hands::SERVER_NAME: &str
-pub const brokkr_protocol::hands::SERVER_RESOLVER: &str
-pub const brokkr_protocol::hands::SPEC_BASE64URL_OPTION: &str
-pub const brokkr_protocol::hands::SPEC_OPTION: &str
-pub const brokkr_protocol::hands::TOOL_NAME: &str
-pub const brokkr_protocol::hands::UNHIDDEN_STORE: &str
-pub const brokkr_protocol::hands::UNPROTECTED_EVIDENCE: &str
-pub fn brokkr_protocol::hands::boundary_evidence_required() -> bool
-pub fn brokkr_protocol::hands::bwrap_on(&std::ffi::os_str::OsStr) -> core::result::Result<std::path::PathBuf, alloc::string::String>
-pub fn brokkr_protocol::hands::decode_base64url(&str) -> core::result::Result<alloc::string::String, brokkr_protocol::hands::Base64UrlError>
-pub fn brokkr_protocol::hands::drain_bounded<R: alloc::io::read::Read>(R) -> (alloc::vec::Vec<u8>, bool)
-pub fn brokkr_protocol::hands::drifted(&brokkr_protocol::hands::Sealed, &brokkr_protocol::hands::HandsSpec, &std::path::Path) -> core::option::Option<std::path::PathBuf>
-pub fn brokkr_protocol::hands::encode_base64url(&[u8]) -> alloc::string::String
-pub fn brokkr_protocol::hands::execute(&brokkr_protocol::hands::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, &std::path::Path, &str, core::time::Duration) -> core::result::Result<brokkr_protocol::hands::Executed, alloc::string::String>
-pub fn brokkr_protocol::hands::execute_in(&std::path::Path, &brokkr_protocol::hands::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, &std::path::Path, &std::path::Path, &[(alloc::string::String, alloc::string::String)], &str, core::time::Duration) -> core::result::Result<brokkr_protocol::hands::Executed, alloc::string::String>
-pub fn brokkr_protocol::hands::git_facts(&std::path::Path) -> brokkr_protocol::hands::GitFacts
-pub fn brokkr_protocol::hands::handle(&str, &std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::HandsSpec, &brokkr_protocol::hands::Executor) -> core::option::Option<serde_json::value::Value>
-pub fn brokkr_protocol::hands::home_dir(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> std::path::PathBuf
-pub fn brokkr_protocol::hands::ids() -> (u32, u32)
-pub fn brokkr_protocol::hands::io_context<T>(core::io::error::Result<T>, &str) -> core::result::Result<T, alloc::string::String>
-pub fn brokkr_protocol::hands::list_reapable_under(&std::path::Path) -> brokkr_protocol::hands::Listing
-pub fn brokkr_protocol::hands::mcp_config(&std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, &brokkr_protocol::hands::HandsSpec) -> serde_json::value::Value
-pub fn brokkr_protocol::hands::namespace_join(&str, &std::path::Path) -> alloc::string::String
-pub fn brokkr_protocol::hands::network_prefix(u32, u32) -> alloc::vec::Vec<alloc::string::String>
-pub fn brokkr_protocol::hands::overlay_supported(&brokkr_protocol::hands::HandsSpec, &std::path::Path) -> core::result::Result<(), alloc::string::String>
-pub fn brokkr_protocol::hands::overlay_supported_by(&str, &std::path::Path) -> core::result::Result<(), alloc::string::String>
-pub fn brokkr_protocol::hands::overlay_supported_with(&brokkr_protocol::hands::HandsSpec, &std::path::Path, impl core::ops::function::FnOnce() -> alloc::string::String) -> core::result::Result<(), alloc::string::String>
-pub fn brokkr_protocol::hands::parse_version(&str) -> core::option::Option<(u32, u32, u32)>
-pub fn brokkr_protocol::hands::probe_network_prefix(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, u32, u32) -> bool
-pub fn brokkr_protocol::hands::reap_dead_sessions() -> brokkr_protocol::hands::Reaped
-pub fn brokkr_protocol::hands::reap_dead_sessions_under(&std::path::Path) -> brokkr_protocol::hands::Reaped
-pub fn brokkr_protocol::hands::require_bwrap() -> core::result::Result<std::path::PathBuf, alloc::string::String>
-pub fn brokkr_protocol::hands::require_bwrap_for(&brokkr_protocol::hands::HandsSpec) -> core::result::Result<std::path::PathBuf, alloc::string::String>
-pub fn brokkr_protocol::hands::run_boxed(&brokkr_protocol::hands::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, core::option::Option<&std::path::Path>, &[alloc::string::String]) -> core::result::Result<i32, alloc::string::String>
-pub fn brokkr_protocol::hands::run_boxed_in(&std::path::Path, &brokkr_protocol::hands::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, &std::path::Path, &[(alloc::string::String, alloc::string::String)], core::option::Option<&std::path::Path>, &[alloc::string::String]) -> core::result::Result<i32, alloc::string::String>
-pub fn brokkr_protocol::hands::seal(&brokkr_protocol::hands::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::GitFacts, core::option::Option<(&std::path::Path, &std::path::Path)>) -> brokkr_protocol::hands::Sealed
-pub fn brokkr_protocol::hands::sealed_store(&brokkr_protocol::hands::Sealed) -> core::option::Option<&std::path::Path>
-pub fn brokkr_protocol::hands::serve<R: alloc::io::buf_read::BufRead, W: core::io::write::Write>(R, W, &std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::HandsSpec, &brokkr_protocol::hands::Executor) -> core::io::error::Result<()>
-pub fn brokkr_protocol::hands::serve_args(&std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, &brokkr_protocol::hands::HandsSpec) -> alloc::vec::Vec<alloc::string::String>
-pub fn brokkr_protocol::hands::serve_args_encoded(&std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, &brokkr_protocol::hands::HandsSpec) -> alloc::vec::Vec<alloc::string::String>
-pub fn brokkr_protocol::hands::server_environment() -> impl core::iter::traits::iterator::Iterator<Item = &'static str>
-pub fn brokkr_protocol::hands::skip_boundary_proof(bool, &str)
-pub fn brokkr_protocol::hands::store_place(&std::path::Path) -> core::io::error::Result<std::path::PathBuf>
-pub fn brokkr_protocol::hands::tool_definition() -> serde_json::value::Value
-pub fn brokkr_protocol::hands::unboxed_environment(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, &std::path::Path, &brokkr_protocol::hands::HandsSpec, &[(alloc::string::String, alloc::string::String)], &std::path::Path, &std::path::Path) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
-pub type brokkr_protocol::hands::Executor = dyn core::ops::function::Fn(&brokkr_protocol::hands::HandsSpec, &std::path::Path, &std::path::Path, &std::path::Path, &str, core::time::Duration) -> core::result::Result<brokkr_protocol::hands::Executed, alloc::string::String>
+pub mod brokkr_protocol::base64
+pub enum brokkr_protocol::base64::Base64UrlError
+pub brokkr_protocol::base64::Base64UrlError::InvalidAlphabet
+pub brokkr_protocol::base64::Base64UrlError::InvalidLength
+pub brokkr_protocol::base64::Base64UrlError::NonZeroTrailingBits
+pub brokkr_protocol::base64::Base64UrlError::NotUtf8
+pub brokkr_protocol::base64::Base64UrlError::Padding
+pub fn brokkr_protocol::base64::decode_base64url(&str) -> core::result::Result<alloc::string::String, brokkr_protocol::base64::Base64UrlError>
+pub fn brokkr_protocol::base64::encode_base64url(&[u8]) -> alloc::string::String
+pub fn brokkr_protocol::base64::encode_std(&[u8]) -> alloc::vec::Vec<u8>
+pub fn brokkr_protocol::base64::encode_std_nopad(&[u8]) -> alloc::vec::Vec<u8>
+pub fn brokkr_protocol::base64::encode_url(&[u8]) -> alloc::vec::Vec<u8>
 pub mod brokkr_protocol::hands_data
 pub enum brokkr_protocol::hands_data::BindMode
 pub brokkr_protocol::hands_data::BindMode::Overlay
@@ -504,7 +111,7 @@ pub brokkr_protocol::hands_data::BindRefusal::NotObject
 pub brokkr_protocol::hands_data::BindRefusal::UnknownKey
 pub brokkr_protocol::hands_data::BindRefusal::UnknownKey::key: alloc::string::String
 pub enum brokkr_protocol::hands_data::SpecRefusal
-pub brokkr_protocol::hands_data::SpecRefusal::Bind(brokkr_protocol::hands::BindRefusal)
+pub brokkr_protocol::hands_data::SpecRefusal::Bind(brokkr_protocol::hands_data::BindRefusal)
 pub brokkr_protocol::hands_data::SpecRefusal::BindsNotArray
 pub brokkr_protocol::hands_data::SpecRefusal::Boundary
 pub brokkr_protocol::hands_data::SpecRefusal::Kind
@@ -518,7 +125,7 @@ pub brokkr_protocol::hands_data::SpecRefusal::UnknownKind
 pub brokkr_protocol::hands_data::SpecRefusal::UnknownKind::kind: alloc::string::String
 pub struct brokkr_protocol::hands_data::Bind
 pub brokkr_protocol::hands_data::Bind::mask: alloc::vec::Vec<alloc::string::String>
-pub brokkr_protocol::hands_data::Bind::mode: brokkr_protocol::hands::BindMode
+pub brokkr_protocol::hands_data::Bind::mode: brokkr_protocol::hands_data::BindMode
 pub brokkr_protocol::hands_data::Bind::path: alloc::string::String
 pub struct brokkr_protocol::hands_data::Git
 impl brokkr_protocol::hands_data::Git
@@ -526,21 +133,21 @@ pub fn brokkr_protocol::hands_data::Git::common(&self) -> &brokkr_protocol::hand
 pub fn brokkr_protocol::hands_data::Git::dir(&self) -> &brokkr_protocol::hands_data::Source
 pub fn brokkr_protocol::hands_data::Git::new(brokkr_protocol::hands_data::Source, brokkr_protocol::hands_data::Source) -> brokkr_protocol::hands_data::Git
 pub struct brokkr_protocol::hands_data::HandsSpec
-pub brokkr_protocol::hands_data::HandsSpec::binds: alloc::vec::Vec<brokkr_protocol::hands::Bind>
+pub brokkr_protocol::hands_data::HandsSpec::binds: alloc::vec::Vec<brokkr_protocol::hands_data::Bind>
 pub brokkr_protocol::hands_data::HandsSpec::network: bool
-impl brokkr_protocol::hands::HandsSpec
-pub fn brokkr_protocol::hands::HandsSpec::checked(&serde_json::value::Value) -> core::result::Result<brokkr_protocol::hands::HandsSpec, brokkr_protocol::hands::SpecRefusal>
-pub fn brokkr_protocol::hands::HandsSpec::parse(&serde_json::value::Value) -> core::result::Result<brokkr_protocol::hands::HandsSpec, alloc::string::String>
-pub fn brokkr_protocol::hands::HandsSpec::to_value(&self) -> serde_json::value::Value
+impl brokkr_protocol::hands_data::HandsSpec
+pub fn brokkr_protocol::hands_data::HandsSpec::checked(&serde_json::value::Value) -> core::result::Result<brokkr_protocol::hands_data::HandsSpec, brokkr_protocol::hands_data::SpecRefusal>
+pub fn brokkr_protocol::hands_data::HandsSpec::parse(&serde_json::value::Value) -> core::result::Result<brokkr_protocol::hands_data::HandsSpec, alloc::string::String>
+pub fn brokkr_protocol::hands_data::HandsSpec::to_value(&self) -> serde_json::value::Value
 pub struct brokkr_protocol::hands_data::Sealed
-impl brokkr_protocol::hands::Sealed
-pub fn brokkr_protocol::hands::Sealed::binds(&self) -> &[brokkr_protocol::hands_data::Source]
-pub fn brokkr_protocol::hands::Sealed::git(&self) -> core::option::Option<&brokkr_protocol::hands_data::Git>
-pub fn brokkr_protocol::hands::Sealed::home(&self) -> &std::path::Path
-pub fn brokkr_protocol::hands::Sealed::new(std::path::PathBuf, brokkr_protocol::hands_data::Source, core::option::Option<brokkr_protocol::hands_data::Git>, alloc::vec::Vec<brokkr_protocol::hands_data::Source>, core::option::Option<brokkr_protocol::hands_data::Store>) -> brokkr_protocol::hands::Sealed
-pub fn brokkr_protocol::hands::Sealed::read_driver<'de, D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
-pub fn brokkr_protocol::hands::Sealed::store(&self) -> core::option::Option<&brokkr_protocol::hands_data::Store>
-pub fn brokkr_protocol::hands::Sealed::worktree(&self) -> &brokkr_protocol::hands_data::Source
+impl brokkr_protocol::hands_data::Sealed
+pub fn brokkr_protocol::hands_data::Sealed::binds(&self) -> &[brokkr_protocol::hands_data::Source]
+pub fn brokkr_protocol::hands_data::Sealed::git(&self) -> core::option::Option<&brokkr_protocol::hands_data::Git>
+pub fn brokkr_protocol::hands_data::Sealed::home(&self) -> &std::path::Path
+pub fn brokkr_protocol::hands_data::Sealed::new(std::path::PathBuf, brokkr_protocol::hands_data::Source, core::option::Option<brokkr_protocol::hands_data::Git>, alloc::vec::Vec<brokkr_protocol::hands_data::Source>, core::option::Option<brokkr_protocol::hands_data::Store>) -> brokkr_protocol::hands_data::Sealed
+pub fn brokkr_protocol::hands_data::Sealed::read_driver<'de, D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub fn brokkr_protocol::hands_data::Sealed::store(&self) -> core::option::Option<&brokkr_protocol::hands_data::Store>
+pub fn brokkr_protocol::hands_data::Sealed::worktree(&self) -> &brokkr_protocol::hands_data::Source
 pub struct brokkr_protocol::hands_data::Source
 impl brokkr_protocol::hands_data::Source
 pub fn brokkr_protocol::hands_data::Source::identity(&self) -> core::option::Option<(u64, u64)>
@@ -558,8 +165,8 @@ pub const brokkr_protocol::hands_data::SERVER_NAME: &str
 pub const brokkr_protocol::hands_data::SPEC_BASE64URL_OPTION: &str
 pub const brokkr_protocol::hands_data::SPEC_OPTION: &str
 pub const brokkr_protocol::hands_data::TOOL_NAME: &str
-pub fn brokkr_protocol::hands_data::serve_args(&std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, &brokkr_protocol::hands::HandsSpec) -> alloc::vec::Vec<alloc::string::String>
-pub fn brokkr_protocol::hands_data::serve_args_encoded(&std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, &brokkr_protocol::hands::HandsSpec) -> alloc::vec::Vec<alloc::string::String>
+pub fn brokkr_protocol::hands_data::serve_args(&std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::Sealed, &brokkr_protocol::hands_data::HandsSpec) -> alloc::vec::Vec<alloc::string::String>
+pub fn brokkr_protocol::hands_data::serve_args_encoded(&std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::Sealed, &brokkr_protocol::hands_data::HandsSpec) -> alloc::vec::Vec<alloc::string::String>
 pub fn brokkr_protocol::hands_data::valid_name(&str) -> bool
 pub mod brokkr_protocol::native_controls
 pub mod brokkr_protocol::native_controls::dsh
@@ -735,8 +342,8 @@ pub fn brokkr_protocol::native_controls::mcp::SealedBroker::server(&str) -> core
 pub struct brokkr_protocol::native_controls::mcp::Transport<'a>
 pub brokkr_protocol::native_controls::mcp::Transport::artifacts: &'a std::path::Path
 pub brokkr_protocol::native_controls::mcp::Transport::brokkr: &'a std::path::Path
-pub brokkr_protocol::native_controls::mcp::Transport::sealed: &'a brokkr_protocol::hands::Sealed
-pub brokkr_protocol::native_controls::mcp::Transport::spec: &'a brokkr_protocol::hands::HandsSpec
+pub brokkr_protocol::native_controls::mcp::Transport::sealed: &'a brokkr_protocol::hands_data::Sealed
+pub brokkr_protocol::native_controls::mcp::Transport::spec: &'a brokkr_protocol::hands_data::HandsSpec
 pub brokkr_protocol::native_controls::mcp::Transport::workdir: &'a std::path::Path
 impl brokkr_protocol::native_controls::mcp::Transport<'_>
 pub fn brokkr_protocol::native_controls::mcp::Transport<'_>::beside(&self, &[brokkr_protocol::native_controls::mcp::SealedBroker]) -> core::option::Option<serde_json::value::Value>
@@ -744,7 +351,7 @@ pub fn brokkr_protocol::native_controls::mcp::Transport<'_>::expand(&self, &[all
 pub fn brokkr_protocol::native_controls::mcp::Transport<'_>::expand_beside(&self, &[alloc::string::String], &[brokkr_protocol::native_controls::mcp::SealedBroker]) -> core::option::Option<alloc::vec::Vec<alloc::string::String>>
 pub const brokkr_protocol::native_controls::mcp::ARTIFACT_ROOT: &str
 pub fn brokkr_protocol::native_controls::mcp::authored_server_conflict(&brokkr_protocol::native_controls::grammar::Command) -> core::option::Option<alloc::string::String>
-pub fn brokkr_protocol::native_controls::mcp::mcp_config(&std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, &brokkr_protocol::hands::HandsSpec) -> serde_json::value::Value
+pub fn brokkr_protocol::native_controls::mcp::mcp_config(&std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::Sealed, &brokkr_protocol::hands_data::HandsSpec) -> serde_json::value::Value
 pub enum brokkr_protocol::native_controls::Access
 pub brokkr_protocol::native_controls::Access::ReadOnly
 pub brokkr_protocol::native_controls::Access::Writes
@@ -957,7 +564,7 @@ pub struct brokkr_protocol::native_controls::SealedServing
 pub brokkr_protocol::native_controls::SealedServing::dialect: brokkr_protocol::native_controls::SealedDialect
 pub brokkr_protocol::native_controls::SealedServing::isolation: brokkr_protocol::native_controls::SealedIsolation
 pub brokkr_protocol::native_controls::SealedServing::pins: alloc::vec::Vec<alloc::string::String>
-pub brokkr_protocol::native_controls::SealedServing::spec: core::option::Option<brokkr_protocol::hands::HandsSpec>
+pub brokkr_protocol::native_controls::SealedServing::spec: core::option::Option<brokkr_protocol::hands_data::HandsSpec>
 impl brokkr_protocol::native_controls::SealedServing
 pub fn brokkr_protocol::native_controls::SealedServing::decode(core::option::Option<&serde_json::value::Value>) -> core::result::Result<brokkr_protocol::native_controls::SealedServing, alloc::string::String>
 pub fn brokkr_protocol::native_controls::SealedServing::value(&self) -> serde_json::value::Value
@@ -1008,8 +615,8 @@ pub brokkr_protocol::native_controls::Toolset::include: core::option::Option<all
 pub struct brokkr_protocol::native_controls::Transport<'a>
 pub brokkr_protocol::native_controls::Transport::artifacts: &'a std::path::Path
 pub brokkr_protocol::native_controls::Transport::brokkr: &'a std::path::Path
-pub brokkr_protocol::native_controls::Transport::sealed: &'a brokkr_protocol::hands::Sealed
-pub brokkr_protocol::native_controls::Transport::spec: &'a brokkr_protocol::hands::HandsSpec
+pub brokkr_protocol::native_controls::Transport::sealed: &'a brokkr_protocol::hands_data::Sealed
+pub brokkr_protocol::native_controls::Transport::spec: &'a brokkr_protocol::hands_data::HandsSpec
 pub brokkr_protocol::native_controls::Transport::workdir: &'a std::path::Path
 impl brokkr_protocol::native_controls::mcp::Transport<'_>
 pub fn brokkr_protocol::native_controls::mcp::Transport<'_>::beside(&self, &[brokkr_protocol::native_controls::mcp::SealedBroker]) -> core::option::Option<serde_json::value::Value>
@@ -1036,7 +643,7 @@ pub fn brokkr_protocol::native_controls::judge_final_with(&str, &[alloc::string:
 pub fn brokkr_protocol::native_controls::known_powers(&str) -> &'static [&'static str]
 pub fn brokkr_protocol::native_controls::launch_arguments(&serde_json::value::Value, &[alloc::string::String]) -> core::result::Result<(alloc::vec::Vec<alloc::string::String>, alloc::vec::Vec<alloc::string::String>), alloc::string::String>
 pub fn brokkr_protocol::native_controls::managed(&serde_json::value::Value) -> core::result::Result<core::option::Option<brokkr_protocol::native_controls::Controls>, alloc::string::String>
-pub fn brokkr_protocol::native_controls::mcp_config(&std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands::Sealed, &brokkr_protocol::hands::HandsSpec) -> serde_json::value::Value
+pub fn brokkr_protocol::native_controls::mcp_config(&std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::Sealed, &brokkr_protocol::hands_data::HandsSpec) -> serde_json::value::Value
 pub fn brokkr_protocol::native_controls::native_segment(&str, &brokkr_protocol::native_controls::Controls) -> core::result::Result<brokkr_protocol::native_controls::Segment, brokkr_protocol::native_controls::Refusal>
 pub fn brokkr_protocol::native_controls::opaque_conflict(&[alloc::string::String], &[brokkr_protocol::native_controls::Guard]) -> core::option::Option<(alloc::string::String, alloc::string::String)>
 pub fn brokkr_protocol::native_controls::parse_origin(&str, &[alloc::string::String], bool) -> core::result::Result<core::option::Option<brokkr_protocol::native_controls::grammar::Command>, brokkr_protocol::native_controls::Refusal>
@@ -1067,6 +674,7 @@ impl core::ops::deref::DerefMut for brokkr_protocol::process::spawned::Spawned
 pub fn brokkr_protocol::process::spawned::Spawned::deref_mut(&mut self) -> &mut std::process::Child
 pub fn brokkr_protocol::process::spawned::output(&mut std::process::Command) -> core::io::error::Result<std::process::Output>
 pub fn brokkr_protocol::process::spawned::spawn(&mut std::process::Command) -> core::io::error::Result<brokkr_protocol::process::spawned::Spawned>
+pub fn brokkr_protocol::process::spawned::status(&mut std::process::Command) -> core::io::error::Result<std::process::ExitStatus>
 pub fn brokkr_protocol::process::spawned::succeeds(&mut std::process::Command) -> bool
 pub mod brokkr_protocol::process::usage
 pub enum brokkr_protocol::process::usage::MemoryPressure
@@ -1145,86 +753,6 @@ impl brokkr_protocol::process::Launched
 pub fn brokkr_protocol::process::Launched::end(self) -> core::result::Result<core::option::Option<i32>, brokkr_protocol::process::Unsettled>
 pub fn brokkr_protocol::process::Launched::exited(&self) -> bool
 pub fn brokkr_protocol::process::Launched::spawn(&mut std::process::Command) -> core::io::error::Result<Self>
-pub mod brokkr_protocol::secret
-pub enum brokkr_protocol::secret::BindError
-pub brokkr_protocol::secret::BindError::NotUtf8(alloc::string::String)
-pub enum brokkr_protocol::secret::MaskedSplit
-pub brokkr_protocol::secret::MaskedSplit::Parts
-pub brokkr_protocol::secret::MaskedSplit::Parts::left: alloc::string::String
-pub brokkr_protocol::secret::MaskedSplit::Parts::right: alloc::string::String
-pub brokkr_protocol::secret::MaskedSplit::Whole(alloc::string::String)
-pub struct brokkr_protocol::secret::BoundSecret
-impl brokkr_protocol::secret::BoundSecret
-pub fn brokkr_protocol::secret::BoundSecret::mask_ansi_evidence(&[u8], &[Self]) -> alloc::string::String
-impl brokkr_protocol::secret::BoundSecret
-pub fn brokkr_protocol::secret::BoundSecret::name(&self) -> &str
-pub fn brokkr_protocol::secret::BoundSecret::secret(&self) -> &brokkr_protocol::secret::Secret
-pub struct brokkr_protocol::secret::Guard<'b>
-impl<'b> brokkr_protocol::secret::Guard<'b>
-pub fn brokkr_protocol::secret::Guard<'b>::json(&self, &[u8]) -> bool
-pub fn brokkr_protocol::secret::Guard<'b>::json_within<B>(&self, &[u8], impl core::ops::function::FnMut() -> core::result::Result<(), B>) -> core::result::Result<bool, B>
-pub fn brokkr_protocol::secret::Guard<'b>::new(&'b [brokkr_protocol::secret::BoundSecret]) -> brokkr_protocol::secret::Guard<'b>
-pub fn brokkr_protocol::secret::Guard<'b>::text(&self, &[u8]) -> bool
-impl core::ops::drop::Drop for brokkr_protocol::secret::Guard<'_>
-pub fn brokkr_protocol::secret::Guard<'_>::drop(&mut self)
-pub struct brokkr_protocol::secret::Secret
-impl brokkr_protocol::secret::Secret
-pub fn brokkr_protocol::secret::Secret::expose_for_spawn(&self) -> &[u8]
-pub fn brokkr_protocol::secret::Secret::new(alloc::vec::Vec<u8>) -> brokkr_protocol::secret::Secret
-impl core::fmt::Debug for brokkr_protocol::secret::Secret
-pub fn brokkr_protocol::secret::Secret::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
-impl core::ops::drop::Drop for brokkr_protocol::secret::Secret
-pub fn brokkr_protocol::secret::Secret::drop(&mut self)
-pub struct brokkr_protocol::secret::SecretMatcher
-impl brokkr_protocol::secret::SecretMatcher
-pub fn brokkr_protocol::secret::SecretMatcher::feed(&mut self, &[u8]) -> bool
-pub fn brokkr_protocol::secret::SecretMatcher::new(&[brokkr_protocol::secret::BoundSecret]) -> Self
-pub fn brokkr_protocol::secret::SecretMatcher::reset(&mut self)
-pub const brokkr_protocol::secret::DENYLIST: [&str; 4]
-pub const brokkr_protocol::secret::DENYLIST_PREFIXES: [&str; 1]
-pub const brokkr_protocol::secret::MIN_VALUE_BYTES: usize
-pub const brokkr_protocol::secret::NEEDLE_ENCODINGS: [(&str, brokkr_protocol::secret::Encoder); 9]
-pub const brokkr_protocol::secret::SHORT_VALUE_WARN_BYTES: usize
-pub fn brokkr_protocol::secret::bind_environment(&mut std::process::Command, &[brokkr_protocol::secret::BoundSecret]) -> core::result::Result<(), brokkr_protocol::secret::BindError>
-pub fn brokkr_protocol::secret::denylisted(&str) -> bool
-pub fn brokkr_protocol::secret::exec_confined(impl alloc::io::read::Read, &[alloc::string::String], alloc::vec::Vec<(std::ffi::os_str::OsString, std::ffi::os_str::OsString)>, (&std::path::Path, &[alloc::string::String]), impl core::ops::function::FnOnce() -> bool) -> brokkr_protocol::broker::Refusal
-pub fn brokkr_protocol::secret::json_numbers(&[u8]) -> alloc::vec::Vec<&[u8]>
-pub fn brokkr_protocol::secret::mask_bytes(&[u8], &[brokkr_protocol::secret::BoundSecret]) -> alloc::vec::Vec<u8>
-pub fn brokkr_protocol::secret::mask_intersects(&str, &[brokkr_protocol::secret::BoundSecret], core::ops::range::Range<usize>) -> bool
-pub fn brokkr_protocol::secret::mask_json(&mut serde_json::value::Value, &[brokkr_protocol::secret::BoundSecret])
-pub fn brokkr_protocol::secret::mask_projected(&str, &[brokkr_protocol::secret::BoundSecret]) -> alloc::string::String
-pub fn brokkr_protocol::secret::mask_split(&str, &[brokkr_protocol::secret::BoundSecret], usize, core::ops::range::Range<usize>) -> brokkr_protocol::secret::MaskedSplit
-pub fn brokkr_protocol::secret::mask_text(&[u8], &[brokkr_protocol::secret::BoundSecret]) -> alloc::string::String
-pub fn brokkr_protocol::secret::resolve_bindings(&std::path::Path, &[alloc::string::String]) -> core::result::Result<alloc::vec::Vec<brokkr_protocol::secret::BoundSecret>, alloc::string::String>
-pub fn brokkr_protocol::secret::scan_secret_refs(&str) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, alloc::string::String>
-pub fn brokkr_protocol::secret::send_environment(std::os::fd::owned::BorrowedFd<'_>, &std::path::Path, &[alloc::string::String], impl core::ops::function::FnOnce(alloc::vec::Vec<brokkr_protocol::secret::BoundSecret>), impl core::ops::function::FnOnce(&[u8]) -> core::result::Result<(), brokkr_protocol::broker::Refusal>) -> core::result::Result<(), brokkr_protocol::broker::Refusal>
-pub fn brokkr_protocol::secret::store_names(&std::path::Path) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, alloc::string::String>
-pub fn brokkr_protocol::secret::store_remove(&std::path::Path, &str) -> core::result::Result<bool, alloc::string::String>
-pub fn brokkr_protocol::secret::store_set(&std::path::Path, &str, &str) -> core::result::Result<core::option::Option<alloc::string::String>, alloc::string::String>
-pub fn brokkr_protocol::secret::valid_name(&str) -> bool
-pub fn brokkr_protocol::secret::validate_name(&str) -> core::result::Result<(), alloc::string::String>
-pub fn brokkr_protocol::secret::validate_value(&str) -> core::result::Result<core::option::Option<alloc::string::String>, alloc::string::String>
-pub fn brokkr_protocol::secret::without_ansi(&str) -> alloc::string::String
-pub type brokkr_protocol::secret::Encoder = fn(&[u8]) -> alloc::vec::Vec<u8>
-pub mod brokkr_protocol::tree
-pub enum brokkr_protocol::tree::TreeError
-pub brokkr_protocol::tree::TreeError::Foreign
-pub brokkr_protocol::tree::TreeError::Foreign::device: u64
-pub brokkr_protocol::tree::TreeError::Foreign::path: std::path::PathBuf
-pub brokkr_protocol::tree::TreeError::Foreign::tree: u64
-pub brokkr_protocol::tree::TreeError::Io
-pub brokkr_protocol::tree::TreeError::Io::cause: core::io::error::Error
-pub brokkr_protocol::tree::TreeError::Io::path: std::path::PathBuf
-impl brokkr_protocol::tree::TreeError
-pub fn brokkr_protocol::tree::TreeError::cause(&self) -> alloc::string::String
-impl core::cmp::Eq for brokkr_protocol::tree::TreeError
-impl core::cmp::PartialEq for brokkr_protocol::tree::TreeError
-pub fn brokkr_protocol::tree::TreeError::eq(&self, &brokkr_protocol::tree::TreeError) -> bool
-pub struct brokkr_protocol::tree::Counted
-pub brokkr_protocol::tree::Counted::bytes: u64
-pub brokkr_protocol::tree::Counted::unreadable: core::option::Option<std::path::PathBuf>
-pub fn brokkr_protocol::tree::count_tree(&std::path::Path) -> core::result::Result<core::option::Option<brokkr_protocol::tree::Counted>, brokkr_protocol::tree::TreeError>
-pub fn brokkr_protocol::tree::remove_tree(&std::path::Path) -> core::result::Result<core::option::Option<u64>, brokkr_protocol::tree::TreeError>
 pub mod brokkr_protocol::zstd
 pub enum brokkr_protocol::zstd::Refused
 pub brokkr_protocol::zstd::Refused::Mismatch(u32)
@@ -1416,5 +944,6 @@ pub fn brokkr_protocol::Probe::deserialize<D>(D) -> core::result::Result<Self, <
 pub const brokkr_protocol::DRIVER_REFUSAL_SCHEMA: &str
 pub const brokkr_protocol::PROTO: &str
 pub const brokkr_protocol::REFUSAL_WORDS_LIMIT: usize
+pub fn brokkr_protocol::bounded_line(&str) -> alloc::string::String
 pub fn brokkr_protocol::driver_kind(brokkr_protocol::adapter_data::AdapterKind) -> core::option::Option<&'static str>
 pub fn brokkr_protocol::driver_kinds() -> [&'static str; 3]
