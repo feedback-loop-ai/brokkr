@@ -2,6 +2,16 @@
 
 # Brokkr
 
+**Delivery-as-code for coding agents, compiled.**
+
+Stop letting AI agents grade their own homework. Brokkr compiles your software delivery lifecycle, from accepted spec to production, into a checked state machine where agents and deterministic tools each own a step, and nothing verifies its own work.
+
+- **Checked before a token is spent.** The compiler validates every step, pins the workflow, and proves there are no unhandled states before any agent runs.
+- **Your lifecycle outlives your model.** The [provider behind any step](docs/guides/provider-adapters.md) is one line: swap Claude, Codex, Antigravity, Qoder, dsh or a local model, or chain one behind another as a fallback.
+- **Queue it and walk away.** A run [starts automatically](docs/guides/dispatching.md) when your machine has the free RAM and cores it actually needs, learned from that workflow's own past runs.
+- **Every token accounted for.** [Tokens, cost, time and rework](docs/guides/read-surfaces.md) per step, per model and per run, read back from a [journal you can replay and audit](docs/guides/journal-and-verification.md).
+- **Install in a minute, first run in five.** One binary, a 15 MB download, no server. [`brokkr init`](docs/guides/quickstart.md) scaffolds a minimal workflow and proves it compiles. The [size](scripts/binary-size.sh) and [time](scripts/bootstrap-bench.sh) budgets are enforced in CI.
+
 [![ci](https://github.com/feedback-loop-ai/brokkr/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/feedback-loop-ai/brokkr/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/feedback-loop-ai/brokkr?label=release&color=blue)](https://github.com/feedback-loop-ai/brokkr/releases/latest)
 [![license: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
@@ -10,10 +20,6 @@
 [![deps · permissive-only](https://img.shields.io/badge/deps%20%C2%B7%20permissive--only-brightgreen)](deny.toml)
 [![platforms](https://img.shields.io/badge/linux%20x86__64%2Faarch64%20%C2%B7%20macos%20x86__64%2Farm64-blue)](https://github.com/feedback-loop-ai/brokkr/releases/latest)
 [![rust](https://img.shields.io/badge/rust-1.89%2B-orange)](Cargo.toml)
-
-**Coordination tools help agents work together. Brokkr proves what they did.**
-
-Brokkr is a deterministic delivery engine for autonomous multi-agent software delivery: you give it a feature and a reviewable recipe, its agents implement, verify, review and ship, and its event-sourced phase machine records every result and ruling in a journal you can replay and audit.
 
 The [v0.16.1 release](docs/releases/v0.16.1.md) adds `brokkr orders` for
 journaled work orders as the fourteenth command-line root, lets a
