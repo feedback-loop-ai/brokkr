@@ -708,8 +708,11 @@ Each seat's scratch, a box's session and an unboxed seat's private
 `HOME` and `TMPDIR`, does not stand in the repository: it stands under
 your own protected per-user root,
 `~/.local/state/brokkr/run-states/<key>/hands/` and `.../scratch/`, one
-`<key>` per run state, private to you and outside every box's reach. A
-`hands/` or `scratch/` an older Brokkr left in `.brokkr/state/` (or a
+`<key>` per run state, private to you and outside every box's reach. On
+macOS a tool that takes its temporary directory from the system and not
+from `TMPDIR`, `mktemp` without a template among them, writes outside the
+seat's `TMPDIR`, and what it writes there is not removed with the attempt.
+A `hands/` or `scratch/` an older Brokkr left in `.brokkr/state/` (or a
 library's `.forge/`) is never counted or removed: `brokkr queue sweep`,
 its dry run and `brokkr doctor` list each one, following no link, for you
 to remove by hand, and nothing new is made there. Removing the worktree

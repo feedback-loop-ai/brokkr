@@ -298,7 +298,11 @@ fn a_hostile_name_is_sanitized_before_the_lines_are_joined() {
 }
 
 /// A dead owner's tree whose lock cannot be read, opened or locked is
-/// kept, and each is said: one line naming the tree and the reason.
+/// kept, and each is said: one line naming the tree and the reason. Linux
+/// opens a tree `O_PATH`, which needs no bit, so its mode-000 tree opens and
+/// the lock's stat is refused, while macOS's reap opens a tree to read it,
+/// so the tree's own open is refused and, its lock out of reach, it is not
+/// unsealed (`held::UNSEALING`).
 #[test]
 fn a_lock_that_cannot_be_probed_keeps_the_tree_and_says_so() {
     use std::os::unix::fs::PermissionsExt;
@@ -329,10 +333,11 @@ fn a_lock_that_cannot_be_probed_keeps_the_tree_and_says_so() {
     assert_eq!(accessor.len(), 2);
     let mut kept = reaped.kept;
     kept.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut expected = vec![
-        (unopenable, Kept::Unreadable(0o000)),
-        (unsearchable, Kept::Unprobed(Unprobed::Stat(Errno::ACCESS))),
-    ];
+    #[cfg(target_os = "linux")]
+    let shut = Kept::Unprobed(Unprobed::Stat(Errno::ACCESS));
+    #[cfg(not(target_os = "linux"))]
+    let shut = Kept::Unopened(Errno::ACCESS);
+    let mut expected = vec![(unopenable, Kept::Unreadable(0o000)), (unsearchable, shut)];
     expected.sort_by(|a, b| a.0.cmp(&b.0));
     assert_eq!(
         (

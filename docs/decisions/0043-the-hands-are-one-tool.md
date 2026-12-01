@@ -458,3 +458,48 @@ visibility on `place_at`).
 The commissions and rulings for the `#1091` rounds are recorded in
 `.forge/fires/commissions/1091ar*.md`.
 This unit was merged onto `main` at `f28a19171`.
+
+## Addendum — 2026-12-01, proposed: the temporary directory's walk passes macOS's system links (#1504)
+
+Status: proposed; the operator rules on it at the pull request.
+
+Before the engine reaps or lists dead sessions' trees in its temporary
+directory, it reaches the directory above it from `/` following no link
+(#1091). On macOS `/var`, `/tmp` and `/etc` are links in `/`, and a user's
+temporary directory is spelled through `/var`, so it was never admitted
+and nothing in it was reaped. The defended writers are those of the #1091
+addendum: other UIDs and boxed seats (decision 0046 ruling 4).
+
+### The rule
+
+On macOS only, that walk passes a link when all of these hold: it stands
+directly in `/`; uid 0 owns it; uid 0 owns `/`, and neither group nor
+others may write `/`; and its target, read without following it, is
+exactly `private/` followed by the link's own name. The walk goes on at
+`/private/<name>`, entering `private` and then `<name>` following no link,
+and judges everything below as before. Every other link, at any depth, of
+any owner, with any other target, refuses as before. A temporary directory
+whose own name is such a link (a `TMPDIR` of `/tmp` itself) is refused as
+before: the rule is for the walk to it. Only the temporary directory's
+admission takes this walk (the reap at a run's start, the sweep's pass and
+its dry run, and agy's reap of its engine HOME directories). No other walk
+changes, and nothing changes on Linux.
+
+### Why a defended writer cannot use it
+
+An entry of `/` is made, renamed or removed only by whoever may write `/`.
+The rule passes a link only where uid 0 owns `/` and neither group nor
+others may write it, and only a link uid 0 owns. So another user can
+neither make such a link nor replace one, and neither can a boxed seat,
+which holds no more than the engine's uid, where that uid is not 0. A link
+either makes below `/` does not stand directly in `/`, whatever its target
+reads. This trusts root, as the #1091 addendum's residuals do: a link of
+this shape that root puts in `/`, and what root puts under `/private`, are
+root's arrangement.
+
+### The limit on macOS
+
+On macOS a tool that takes its temporary directory from the system and not
+from `TMPDIR`, `mktemp` without a template among them, writes outside the
+seat's `TMPDIR`, and what it writes there is not removed with the attempt.
+A template that names `$TMPDIR` lands in it.
