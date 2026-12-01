@@ -657,12 +657,13 @@ fn every_destination_the_box_mounts_after_its_private_tmp_was_checked() {
     assert_eq!(once, boxed.checked());
 }
 
-/// In a real namespace, where one can be built: a call over `work` runs.
+/// A call of `command` in a real namespace, over `work` or else the box's
+/// own fresh worktree, or `None` with the proof skipped where no namespace
+/// can be built here ([`boxable`]).
 #[cfg(target_os = "linux")]
-fn launched_in(work: &Path) {
-    let Some(boxed) = boxable() else {
-        return;
-    };
+pub(super) fn ran_in(work: Option<&Path>, command: &str) -> Option<Executed> {
+    let boxed = boxable()?;
+    let work = work.unwrap_or(&boxed.work);
     let reach = sealed(&boxed.spec, work, &boxed.root.join("home"));
     let ran = execute_in(
         &require_bwrap().unwrap(),
@@ -673,10 +674,18 @@ fn launched_in(work: &Path) {
         &boxed.root.join("scratch"),
         &boxed.root.join("session"),
         &[],
-        "pwd",
+        command,
         Duration::from_secs(30),
-    )
-    .unwrap();
+    );
+    Some(ran.unwrap())
+}
+
+/// In a real namespace, where one can be built: a call over `work` runs.
+#[cfg(target_os = "linux")]
+fn launched_in(work: &Path) {
+    let Some(ran) = ran_in(Some(work), "pwd") else {
+        return;
+    };
     let pwd = format!("{}\n", work.display());
     assert_eq!(
         (ran.exit_code, ran.stdout.as_str()),

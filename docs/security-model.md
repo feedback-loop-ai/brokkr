@@ -89,7 +89,11 @@ reaches the box.
   `--unshare-uts` and `--unshare-cgroup-try`, and `--unshare-net`
   unless the seat's hands grant the network. `--die-with-parent` ends
   the box with its caller, and `--new-session` detaches it from the
-  caller's terminal.
+  caller's terminal. Every box, workspace and MCP server alike, starts
+  with its soft open-file limit raised to the lower of its hard limit
+  and 65536 (`hands/namespace/open_files.rs`, #1239): the hard limit is
+  untouched, no limit is lowered, and a failure to raise starts the box
+  with the limits it inherited.
 - **What is observed is what is mounted.** Every sealed source, Git's
   config, the store's folder pins, the artifact root and an overlay's
   lower layer is mounted from the handle opened at the box's last

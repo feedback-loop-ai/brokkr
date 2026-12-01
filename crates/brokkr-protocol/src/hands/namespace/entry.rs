@@ -363,13 +363,19 @@ impl Namespace {
 /// above the standard streams closed by it, one this process inherited
 /// without close-on-exec included: run in a launch's child between its fork
 /// and its exec, so the process it starts, and no other, inherits them, and
-/// nothing else. Async-signal-safe: one `close_range`, which the
-/// bootstrap's exec shares ([`close_on_exec_above_stdio`]), and one `fcntl` each, and an error that
-/// allocates nothing. A kernel without `close_range`'s close-on-exec form
-/// (before 5.11) fails the start, with whatever descriptor's flag was
-/// cleared meanwhile.
+/// nothing else. First the box's soft open-file limit is raised to its
+/// bound, within the hard limit ([`super::open_files::raise_open_files`],
+/// #1239), which every box's launch runs here, and before the steps whose
+/// error `last_os_error` reads. Async-signal-safe: one `getrlimit` and at
+/// most one `setrlimit` on a stack value, one `close_range`, which the
+/// bootstrap's exec shares ([`close_on_exec_above_stdio`]), one `fcntl`
+/// each, and an error that allocates nothing. A kernel without
+/// `close_range`'s close-on-exec form (before 5.11) fails the start, with
+/// whatever descriptor's flag was cleared meanwhile; a limit that cannot be
+/// raised never does.
 #[cfg(target_os = "linux")]
 fn inherit(fds: &[RawFd]) -> std::io::Result<()> {
+    super::open_files::raise_open_files();
     let sealed = close_on_exec_above_stdio();
     // SAFETY: `fcntl` sets one flag of a descriptor by its number, which
     // the launch holds open for the child's whole start; it reads and
@@ -421,7 +427,8 @@ pub(in crate::hands) fn started(
     let ends = [reporting.as_raw_fd(), hold.as_raw_fd()];
     // SAFETY: both hooks run between fork and exec, and make system calls
     // on descriptors and stack buffers alone ([`reported`], and `hook`'s
-    // own); neither allocates.
+    // own: the box's [`inheritor`] adds `getrlimit` and `setrlimit` on a
+    // stack value); neither allocates.
     unsafe { launch.pre_exec(reporter(ends)).pre_exec(hook) };
     let ended = AtomicBool::new(false);
     let (started, timely) = std::thread::scope(|scope| {

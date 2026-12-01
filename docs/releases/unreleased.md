@@ -130,6 +130,12 @@ Changes merged since v0.16.1 that the next release's notes carry.
 
 ## Changed
 
+- **Every namespace box raises its soft open-file limit to 65536, within the
+  hard limit it inherited, as it is made** (Linux). A box used to inherit the
+  user manager's soft limit, often 1024, and a verifier's `cargo test` inside
+  it failed under load with `Too many open files (os error 24)`. The hard limit
+  is never touched, no limit is ever lowered, the engine's own process keeps
+  its limits, and a box whose limit cannot be raised starts as before (#1239).
 - **Workflow, local action, and Renovate configuration files are pinned by SHA-256 digest** (#1417,
   operator ruling 2026-11-27). Every file under `.github/workflows/` and
   `.github/actions/` (with every path component restricted to ASCII

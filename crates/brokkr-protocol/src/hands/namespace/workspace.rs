@@ -338,7 +338,8 @@ impl Boxed {
         command.args(&self.argv[1..]);
         let fds: Vec<RawFd> = self.held.iter().map(|(_, fd)| fd.as_raw_fd()).collect();
         // SAFETY: the hook runs between fork and exec and makes system calls
-        // on descriptors alone, which `self` holds open meanwhile.
+        // on descriptors alone, which `self` holds open meanwhile, and on
+        // the stack value its `getrlimit` and `setrlimit` share.
         #[cfg(target_os = "linux")]
         unsafe {
             command.pre_exec(super::entry::inheritor(fds))

@@ -367,10 +367,15 @@ fn sealed(files: [&File; 2]) -> [i32; 2] {
 /// rerun, it runs the launch hook in this process, which it seals, so the
 /// hook is measured where it ran: the descriptor it names is left open
 /// across an exec, a stray inherited without close-on-exec is not, and a
-/// descriptor that is not open is the system's error.
+/// descriptor that is not open is the system's error. The rerun's soft
+/// open-file limit, lowered to 1024 in it alone, is raised by the first
+/// hook to the lower of its hard limit and 65536, and left there by the
+/// second (#1239).
 #[test]
 fn the_launch_hook_run_in_a_process_of_its_own_seals_all_it_does_not_name() {
+    use rustix::process::{getrlimit, Resource};
     if std::env::var_os(SEALING).is_some() {
+        let raised = Some(super::open_files::lower_open_files());
         let (carried, stray) = (File::open("/").unwrap(), File::open("/").unwrap());
         // SAFETY: one `fcntl` clearing a flag of a descriptor this test
         // holds, as one inherited without close-on-exec stands.
@@ -378,9 +383,11 @@ fn the_launch_hook_run_in_a_process_of_its_own_seals_all_it_does_not_name() {
         let mut hook = namespace::entry::inheritor(vec![carried.as_raw_fd()]);
         assert_eq!(hook().map_err(|error| error.raw_os_error()), Ok(()));
         assert_eq!(sealed([&carried, &stray]), [0, libc::FD_CLOEXEC]);
+        assert_eq!(getrlimit(Resource::Nofile).current, raised);
         let mut closed = namespace::entry::inheritor(vec![i32::MAX]);
         let failed = closed().map_err(|error| error.raw_os_error());
         assert_eq!(failed, Err(Some(libc::EBADF)));
+        assert_eq!(getrlimit(Resource::Nofile).current, raised);
         return;
     }
     let rerun = Command::new(std::env::current_exe().unwrap())
