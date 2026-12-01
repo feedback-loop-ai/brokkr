@@ -327,12 +327,12 @@ fn a_run_pinned_to_an_unreadable_store_names_it_in_the_404() {
     use std::os::unix::fs::PermissionsExt;
     let mut env = EnvGuard::lock();
     let (home, projects) = claude_projects_home();
-    let said = "{\"type\":\"assistant\",\"message\":{\"content\":\"says fake-pinned-1461\"}}\n";
+    let said = "{\"type\":\"assistant\",\"message\":{\"content\":\"says fake?pinned*1461\"}}\n";
     std::fs::write(projects.join("seat/abcd-1234.jsonl"), said).unwrap();
     env.set("HOME", home.path());
     let held = tempfile::tempdir().unwrap();
     let pinned = held.path().join("kept.env");
-    brokkr_protocol::secret::store_set(&pinned, "GH_TOKEN", "fake-pinned-1461").unwrap();
+    brokkr_protocol::secret::store_set(&pinned, "GH_TOKEN", "fake?pinned*1461").unwrap();
     let (_dir, db, key) = pinned_to(&pinned);
     std::fs::set_permissions(&pinned, std::fs::Permissions::from_mode(0o000)).unwrap();
 
@@ -340,7 +340,7 @@ fn a_run_pinned_to_an_unreadable_store_names_it_in_the_404() {
 
     assert_eq!(response.status, "404 Not Found", "{}", response.body);
     assert!(
-        !response.body.contains("fake-pinned-1461"),
+        !response.body.contains("fake?pinned*1461"),
         "{}",
         response.body
     );

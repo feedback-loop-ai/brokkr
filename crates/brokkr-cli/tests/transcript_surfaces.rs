@@ -1553,7 +1553,7 @@ fn agy_masks_json_text_secret_in_command_line_on_all_three_surfaces() {
 fn a_store_that_cannot_be_read_refuses_every_surface_and_shows_no_prose() {
     use std::os::unix::fs::PermissionsExt;
     let _env = EnvGuard::lock();
-    const SENTINEL: &str = "fake-surface-sentinel-1461br2";
+    const SENTINEL: &str = "fake?surface*sentinel-1461br2";
 
     let body = format!(
         "{{\"type\":\"assistant\",\"message\":{{\"role\":\"assistant\",\"content\":\"said \

@@ -244,7 +244,7 @@ fn a_broken_link(store: &Path) {
 /// value shows.
 #[test]
 fn a_store_that_stands_and_cannot_be_read_refuses_the_transcript_by_name() {
-    let (host_val, local_val) = ("fake-host-1461br2", "fake-beside-1461br2");
+    let (host_val, local_val) = ("fake?host*1461br2", "fake?beside*1461br2");
     let failures: [Failure; 4] = [
         (too_wide, "permissions 644 are broader than 0600"),
         (a_directory, "it is a directory, not a regular file"),
@@ -297,7 +297,7 @@ enum Shut {
 /// the pinned store and the one beside the journal.
 #[test]
 fn a_store_whose_lookup_fails_refuses_the_transcript_by_name() {
-    let (host_val, local_val) = ("fake-host-1461br3", "fake-beside-1461br3");
+    let (host_val, local_val) = ("fake?host*1461br3", "fake?beside*1461br3");
     for shut in [Shut::Parent, Shut::BehindALink] {
         for (pinned, shuts_beside) in [(true, false), (true, true), (false, true)] {
             let (_dir, root, journal, beside, host) = mask_dirs();
@@ -406,11 +406,14 @@ fn only_an_absent_store_holds_nothing() {
         &journal,
     );
     assert_eq!(read.turns[0].blocks[0].text, "val=[secret:GH_TOKEN]");
-    assert_one_notice_contains(&read, &[&beside.display().to_string()]);
-    assert!(
-        !read.notices[0].contains(&host.display().to_string()),
-        "{:?}",
-        read.notices
+    // The one store that held a value is named, the absent pin not.
+    assert_eq!(
+        read.notices,
+        [format!(
+            "secrets masked against current values from {} for GH_TOKEN; a value rotated or \
+             removed since the run is not masked",
+            beside.display()
+        )]
     );
 
     std::fs::write(root.join("plain"), "x").unwrap();
@@ -527,7 +530,7 @@ fn malformed_pin_and_unloadable_run_refuse_transcript_with_nothing_shown() {
         ("bad-pin", json!({"feature": "f", "secrets_store": 7})),
         ("empty-pin", json!({"feature": "f", "secrets_store": ""})),
     ]);
-    let secret = "fake-l1-must-never-appear-unmasked";
+    let secret = "fake?l1*must-never-appear-unmasked";
 
     // 1. Malformed non-string pin (`secrets_store: 7`).
     let err = pinned_store(&store, "bad-pin").unwrap_err();

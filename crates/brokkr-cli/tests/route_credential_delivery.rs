@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use crate::route_overlay_driver::{make_executable, patch, policy, write};
 
 /// The store's made-up value: what the fake dsh compares the variable with.
-const FAKE: &str = "fake-route-credential-e2e-1461br2";
+const FAKE: &str = "fake?route-credential*e2e-1461br2";
 
 fn script(path: &Path, body: String) {
     write(path, format!("#!/bin/sh\n{body}").as_bytes());

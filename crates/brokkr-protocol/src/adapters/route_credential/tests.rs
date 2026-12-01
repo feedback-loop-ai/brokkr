@@ -276,7 +276,7 @@ fn succeeded_on_dashscope(ctx: &DshTestEnv, shim: &Path, extra: &[String]) -> St
 #[test]
 fn dsh_hands_probe_and_harness_receive_route_credential_in_env_and_never_in_argv() {
     let ctx = DshTestEnv::setup(&["DASHSCOPE_API_KEY"]);
-    let fake_val = "fake-dashscope-cred-1461b-xyz";
+    let fake_val = "fake?dashscope-cred*1461b-xyz";
     store_set(&ctx.store, "DASHSCOPE_API_KEY", fake_val).unwrap();
     let shim = ctx.measured_shim();
     let extra = dashscope_extra();
@@ -390,7 +390,7 @@ fn missing_variable_proceeds_and_broad_store_refuses_by_name() {
 
 #[test]
 fn route_credential_is_masked_in_result_stderr_and_checkpoint() {
-    let fake_secret = "fake-mask-needle-1461b-secret";
+    let fake_secret = "fake?mask-needle*1461b-secret";
     let (_dir, root, work, store) = work_and_store(fake_secret);
     let result_path = root.join("result.json");
     std::fs::write(
@@ -460,7 +460,7 @@ fn route_credential_is_masked_in_result_stderr_and_checkpoint() {
 
 #[test]
 fn route_credential_is_masked_in_provider_refusal() {
-    let fake_secret = "fake-mask-needle-1461b-secret";
+    let fake_secret = "fake?mask-needle*1461b-secret";
     let (_dir, root, work, store) = work_and_store(fake_secret);
     let refusal_result_path = root.join("refusal-result.json");
     let input = dsh_hands_input(

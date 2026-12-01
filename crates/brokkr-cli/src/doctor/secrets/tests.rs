@@ -84,15 +84,15 @@ fn doctor_reports_chosen_secrets_store_for_all_four_sources() {
 
     // 2. Host: host store exists, workspace does not.
     std::fs::create_dir_all(host.parent().unwrap()).unwrap();
-    brokkr_protocol::secret::store_set(&host, "NEARBY_API_KEY", "fake-1461-value").unwrap();
+    brokkr_protocol::secret::store_set(&host, "NEARBY_API_KEY", "fake?1461*value").unwrap();
     assert_source(None, SecretsStoreSource::Host, &host, "host");
 
     // 3. Workspace: workspace store exists too -> wins whole over host.
-    brokkr_protocol::secret::store_set(&workspace, "PARTNER_API_KEY", "fake-1461-value").unwrap();
+    brokkr_protocol::secret::store_set(&workspace, "PARTNER_API_KEY", "fake?1461*value").unwrap();
     assert_source(None, SecretsStoreSource::Workspace, &workspace, "workspace");
 
     // 4. Flag: --secrets-file wins over both.
-    brokkr_protocol::secret::store_set(&flag, "NEARBY_API_KEY", "fake-1461-value").unwrap();
+    brokkr_protocol::secret::store_set(&flag, "NEARBY_API_KEY", "fake?1461*value").unwrap();
     assert_source(Some(flag.clone()), SecretsStoreSource::Flag, &flag, "flag");
 }
 
@@ -164,7 +164,7 @@ fn host_store_fixture(with_nearby: bool) -> (tempfile::TempDir, std::path::PathB
     let host = dir.path().join("brokkr/secrets.env");
     if with_nearby {
         std::fs::create_dir_all(host.parent().unwrap()).unwrap();
-        brokkr_protocol::secret::store_set(&host, "NEARBY_API_KEY", "fake-1461-value").unwrap();
+        brokkr_protocol::secret::store_set(&host, "NEARBY_API_KEY", "fake?1461*value").unwrap();
     }
     let store = SecretsStore {
         path: host,
@@ -187,7 +187,7 @@ fn doctor_reports_bound_route_state() {
         )),
         "{rendered}"
     );
-    assert!(!rendered.contains("fake-1461-value"), "{rendered}");
+    assert!(!rendered.contains("fake?1461*value"), "{rendered}");
 }
 
 /// #1461 M5: ambient state — no binding, ambient environment supplies the
@@ -205,7 +205,7 @@ fn doctor_reports_ambient_route_state() {
         ),
         "{rendered}"
     );
-    assert!(!rendered.contains("fake-1461-value"), "{rendered}");
+    assert!(!rendered.contains("fake?1461*value"), "{rendered}");
 }
 
 /// #1461 M5: unbound state — no store entry, no declaring seat, and no ambient
@@ -224,7 +224,7 @@ fn doctor_reports_unbound_route_state() {
         "{declared_render}"
     );
     assert!(
-        !declared_render.contains("fake-1461-value"),
+        !declared_render.contains("fake?1461*value"),
         "{declared_render}"
     );
 
@@ -238,7 +238,7 @@ fn doctor_reports_unbound_route_state() {
         "{no_bundle_render}"
     );
     assert!(
-        !no_bundle_render.contains("fake-1461-value"),
+        !no_bundle_render.contains("fake?1461*value"),
         "{no_bundle_render}"
     );
 
@@ -367,7 +367,7 @@ fn dsh_adapter_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::P
 /// missing from the store with the variable in the environment reports ambient.
 #[test]
 fn doctor_reports_dsh_hands_delivered_and_ambient_when_missing() {
-    let fake_val = "fake-doctor-secret-value-1461b-never-print";
+    let fake_val = "fake?doctor-secret-value*1461b-never-print";
     let (_dir, root, adapters, store) = dsh_host_store_fixture(fake_val);
     let host = &store.path;
     let hands_site = RouteCredentialSite {
@@ -445,7 +445,7 @@ fn doctor_reports_dsh_hands_delivered_and_ambient_when_missing() {
 /// undelivered naming why, and doctor never prints secret values.
 #[test]
 fn doctor_reports_undelivered_dsh_candidates_and_never_prints_values() {
-    let fake_val = "fake-doctor-undelivered-val-1461b";
+    let fake_val = "fake?doctor-undelivered-val*1461b";
     let (_dir, _root, adapters, store) = dsh_host_store_fixture(fake_val);
     let no_hands_sites = vec![
         RouteCredentialSite {
@@ -725,7 +725,7 @@ fn dash_site(site: &str, delivery: RouteCredentialDelivery) -> RouteCredentialSi
 fn doctor_warns_the_ambient_variable_wherever_a_candidate_is_not_delivered() {
     use RouteCredentialDelivery::{DeclaredNotDelivered, Delivered};
 
-    let (_dir, root, adapters, store) = dsh_host_store_fixture("fake-mixed-1461br2");
+    let (_dir, root, adapters, store) = dsh_host_store_fixture("fake?mixed*1461br2");
     let empty = SecretsStore {
         path: root.join("empty-store.env"),
         source: SecretsStoreSource::Host,
@@ -782,7 +782,7 @@ fn doctor_warns_the_ambient_variable_wherever_a_candidate_is_not_delivered() {
             && missing.contains(live_review),
         "{missing}"
     );
-    assert!(!mixed.contains("fake-mixed-1461br2"), "{mixed}");
+    assert!(!mixed.contains("fake?mixed*1461br2"), "{mixed}");
 }
 
 /// #1461: with the realms map unread, the report reads no boundary at all.
@@ -853,7 +853,7 @@ fn public_doctor_over_an_unreadable_realms_map_prints_no_delivery() {
     let mut env = crate::tests::env_guard::EnvGuard::lock();
     env.set("HOME", &root);
     env.set("XDG_STATE_HOME", root.join(".local/state"));
-    env.set("DASHSCOPE_API_KEY", "fake-ambient-1461br2");
+    env.set("DASHSCOPE_API_KEY", "fake?ambient*1461br2");
     let mut defaults = DoctorDefaults::of(root, Some(fx.store_path.clone()));
     defaults.agents = fx.agents.clone();
     defaults.adapters = fx.adapters.clone();
@@ -882,7 +882,7 @@ fn public_doctor_over_an_unreadable_realms_map_prints_no_delivery() {
         ),
         "{rendered}"
     );
-    assert!(!rendered.contains("fake-ambient-1461br2"), "{rendered}");
+    assert!(!rendered.contains("fake?ambient*1461br2"), "{rendered}");
 
     // The default workspace store a dangling link too: no store can be
     // placed, and each route keeps its line and its warning.
@@ -1095,18 +1095,30 @@ fn doctor_delivers_nothing_where_launch_would_refuse_the_bundle() {
 #[test]
 fn doctor_delivers_no_value_the_binder_refuses() {
     // Not UTF-8, and UTF-8 holding the one byte an environment cannot carry.
-    for value in [&b"fake-raw-\xff-1461br3"[..], &b"fake-raw-\0-1461br3"[..]] {
-        doctor_delivers_nothing_of(value);
+    for refused in [0xff, 0] {
+        doctor_delivers_nothing_refused_at(refused);
     }
 }
 
-/// [`doctor_delivers_no_value_the_binder_refuses`] over one refused value,
-/// written into the store by hand.
-fn doctor_delivers_nothing_of(value: &[u8]) {
+/// The refused value's own bytes either side of the one the binder refuses:
+/// no branch or run id holds `?` or `*`, and no path of a test does.
+const BEFORE: &str = "fake?refused*value";
+const AFTER: &str = "never?shown*here";
+
+/// [`doctor_delivers_no_value_the_binder_refuses`] over one value, `refused`
+/// the byte the binder refuses in it, written into the store by hand.
+fn doctor_delivers_nothing_refused_at(refused: u8) {
     use brokkr_core::realms::Boundary;
 
     let fx = s1_boundary_fixture();
-    let assignment = [&b"DASHSCOPE_API_KEY="[..], value, b"\n"].concat();
+    let assignment = [
+        b"DASHSCOPE_API_KEY=",
+        BEFORE.as_bytes(),
+        &[refused],
+        AFTER.as_bytes(),
+        b"\n",
+    ]
+    .concat();
     std::fs::write(&fx.store_path, assignment).unwrap();
     let store = SecretsStore {
         path: fx.store_path.clone(),
@@ -1174,10 +1186,7 @@ fn doctor_delivers_nothing_of(value: &[u8]) {
 
     for out in [bundle, seat, alone, quiet, unread] {
         assert!(!out.contains(DELIVERED), "{out}");
-        assert!(
-            !out.contains("fake-raw") && !out.contains("1461br3"),
-            "{out}"
-        );
+        assert!(!out.contains(BEFORE) && !out.contains(AFTER), "{out}");
     }
 }
 
