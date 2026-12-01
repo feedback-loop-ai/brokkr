@@ -760,8 +760,7 @@ pub fn mask_text(bytes: &[u8], bindings: &[BoundSecret]) -> String {
 
 pub use guard::{json_numbers, Guard};
 pub use handoff::{exec_confined, send_environment};
-pub(crate) use store::BindError;
-pub use store::{file_type_label, store_bindability, store_bindings, StoreError};
+pub use store::{file_type_label, store_bindability, store_bindings, BindError, StoreError};
 
 mod guard;
 pub(crate) mod handoff;

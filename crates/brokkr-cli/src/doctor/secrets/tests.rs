@@ -1089,14 +1089,21 @@ fn doctor_delivers_nothing_where_launch_would_refuse_the_bundle() {
 }
 
 /// #1461: a stored value the driver's binder refuses is delivered to nothing:
-/// declared, not proven delivered, with the reason, and the ambient variable
-/// warned, whether a bundle, no bundle or an unread map answers for it. No
-/// line carries a byte of the value.
+/// declared, not proven delivered, with the binder's own cause, and the
+/// ambient variable warned, whether a bundle, no bundle or an unread map
+/// answers for it. No line carries a byte of the value.
 #[test]
 fn doctor_delivers_no_value_the_binder_refuses() {
+    use brokkr_protocol::secret::BindError;
+
+    let variable = "DASHSCOPE_API_KEY".to_string();
     // Not UTF-8, and UTF-8 holding the one byte an environment cannot carry.
-    for refused in [0xff, 0] {
-        doctor_delivers_nothing_refused_at(refused);
+    let rows = [
+        (0xff, BindError::NotUtf8(variable.clone())),
+        (0, BindError::HoldsNul(variable)),
+    ];
+    for (refused, cause) in rows {
+        doctor_delivers_nothing_refused_at(refused, &cause);
     }
 }
 
@@ -1106,8 +1113,9 @@ const BEFORE: &str = "fake?refused*value";
 const AFTER: &str = "never?shown*here";
 
 /// [`doctor_delivers_no_value_the_binder_refuses`] over one value, `refused`
-/// the byte the binder refuses in it, written into the store by hand.
-fn doctor_delivers_nothing_refused_at(refused: u8) {
+/// the byte the binder refuses in it, for `cause`, written into the store by
+/// hand.
+fn doctor_delivers_nothing_refused_at(refused: u8, cause: &brokkr_protocol::secret::BindError) {
     use brokkr_core::realms::Boundary;
 
     let fx = s1_boundary_fixture();
@@ -1127,11 +1135,12 @@ fn doctor_delivers_nothing_refused_at(refused: u8) {
     let at = format!("{} (host)", fx.store_path.display());
     let line = format!(
         "warn     credential dashscope: 'DASHSCOPE_API_KEY' is declared, not proven delivered, \
-         because the driver's binder refuses the value held in store {at} (decision 0040 ruling 4)"
+         because the driver's binder refuses the value held in store {at}: {cause} (decision 0040 \
+         ruling 4)"
     );
     let noted = format!(
-        "the driver's binder refuses the value the bindings store at {} holds, so nothing is \
-         handed it",
+        "the driver's binder refuses the value the bindings store at {} holds ({cause}), so \
+         nothing is handed it",
         fx.store_path.display()
     );
 
@@ -1148,11 +1157,11 @@ fn doctor_delivers_nothing_refused_at(refused: u8) {
         "{bundle}"
     );
     assert!(
-        bundle.contains(
+        bundle.contains(&format!(
             "warn     route dashscope undelivered: 'DASHSCOPE_API_KEY' is declared, not proven \
              delivered for work (dash-hands (qwen4-max)) because the driver's binder refuses the \
-             value the store holds"
-        ),
+             value the store holds: {cause}"
+        )),
         "{bundle}"
     );
 
@@ -1179,7 +1188,8 @@ fn doctor_delivers_nothing_refused_at(refused: u8) {
     );
     assert!(
         unread.contains(&format!(
-            "store {at} holds a value the driver's binder refuses for it (decision 0040 ruling 4)"
+            "store {at} holds a value the driver's binder refuses for it: {cause} (decision 0040 \
+             ruling 4)"
         )),
         "{unread}"
     );
@@ -1201,7 +1211,8 @@ fn a_candidate_is_delivered_only_where_the_rule_launch_and_the_binder_let_it() {
     let open = UnboxedBoundary(SealedBoundary::named("open").unwrap());
     let refusal = Some("launch's words");
     let refused = Answer::Withheld(Withheld::Unlaunchable("launch's words"));
-    for stored in [Stored::Nothing, Stored::Bindable, Stored::Refused] {
+    let cause = brokkr_protocol::secret::BindError::HoldsNul("DASHSCOPE_API_KEY".into());
+    for stored in [Stored::Nothing, Stored::Bindable, Stored::Refused(&cause)] {
         assert_eq!(host_answer(NotDsh, refusal, stored), Answer::NotDsh);
         for unlaunchable in [None, refusal] {
             assert_eq!(
@@ -1220,8 +1231,8 @@ fn a_candidate_is_delivered_only_where_the_rule_launch_and_the_binder_let_it() {
         assert_eq!(host_answer(Delivered, refusal, stored), refused);
     }
     assert_eq!(
-        host_answer(Delivered, None, Stored::Refused),
-        Answer::Withheld(Withheld::Refused)
+        host_answer(Delivered, None, Stored::Refused(&cause)),
+        Answer::Withheld(Withheld::Refused(&cause))
     );
     for stored in [Stored::Nothing, Stored::Bindable] {
         assert_eq!(host_answer(Delivered, None, stored), Answer::Delivered);

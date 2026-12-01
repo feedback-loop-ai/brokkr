@@ -19,6 +19,7 @@ use std::ffi::OsStr;
 use std::path::Path;
 
 use brokkr_protocol::adapters::{NotDeliveredReason, RouteCredentialDelivery};
+use brokkr_protocol::secret::BindError;
 use brokkr_runtime::boundary::refuse_unboxable;
 use brokkr_runtime::bundle::RouteCredentialSite;
 use brokkr_runtime::places::{SecretsStore, SecretsStoreError};
@@ -26,6 +27,10 @@ use brokkr_runtime::realms::World;
 use brokkr_runtime::{Adapters, Bundle};
 
 use super::{BundleCredentials, Report, Seats};
+
+/// One name the resolved store holds, with the driver's binder's answer for
+/// its value, as the store reader gives it: never the value.
+type Held = (String, Result<(), BindError>);
 
 /// Why `brokkr run` would refuse the world in `workspace` before any driver
 /// starts, or `None` where it would not: the answer of [`World::discover`],
@@ -79,7 +84,7 @@ pub(super) fn report(
 fn report_placed(
     report: &mut Report,
     declared: (&str, &str),
-    (secrets_store, held): (&SecretsStore, &[(String, bool)]),
+    (secrets_store, held): (&SecretsStore, &[Held]),
     (seats, run_refused): (Seats<'_>, Option<&str>),
     ambient: fn(&str) -> bool,
 ) {
@@ -118,7 +123,7 @@ fn report_unproven(
 
 /// A placed store as an unproven route's line names it, with what it holds of
 /// the variable.
-fn holding(secrets_store: &SecretsStore, stored: Stored) -> String {
+fn holding(secrets_store: &SecretsStore, stored: Stored<'_>) -> String {
     format!("store {} {}", describe(secrets_store), stored.words())
 }
 
@@ -128,7 +133,7 @@ fn report_run_refused(
     report: &mut Report,
     declared: (&str, &str),
     secrets_store: &SecretsStore,
-    stored: Stored,
+    stored: Stored<'_>,
     refused: &str,
     ambient: fn(&str) -> bool,
 ) {
@@ -143,7 +148,7 @@ fn report_run_refused(
 
 /// The resolved store's own line, and what it holds: a warning, and nothing
 /// held, where it cannot be read.
-fn report_store(report: &mut Report, store: &SecretsStore) -> Vec<(String, bool)> {
+fn report_store(report: &mut Report, store: &SecretsStore) -> Vec<Held> {
     match brokkr_protocol::secret::store_bindability(&store.path) {
         Ok(held) => {
             report.ok("secrets store", describe(store));
@@ -182,35 +187,46 @@ pub(super) fn launch_refusal(bundle: &Bundle, search_path: &OsStr) -> Option<Str
         .map(|refusal| refusal.to_string())
 }
 
-/// What the resolved store holds of a route credential's variable: its name
-/// and whether the driver's binder takes the value, never the value.
+/// What the resolved store holds of a route credential's variable: whether
+/// the driver's binder takes the value, and why it does not, never the value.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-enum Stored {
+enum Stored<'a> {
     /// The store holds no such name.
     #[default]
     Nothing,
     /// It holds a value the binder takes.
     Bindable,
-    /// It holds a value the binder refuses, so nothing is handed it.
-    Refused,
+    /// It holds a value the binder refuses, for this cause, so nothing is
+    /// handed it.
+    Refused(&'a BindError),
 }
 
-impl Stored {
+impl<'a> Stored<'a> {
     /// `variable` as `held`, the store reader's answer per name, has it.
-    fn of(held: &[(String, bool)], variable: &str) -> Stored {
+    fn of(held: &'a [Held], variable: &str) -> Stored<'a> {
         match held.iter().find(|(name, _)| name == variable) {
-            Some((_, true)) => Stored::Bindable,
-            Some((_, false)) => Stored::Refused,
+            Some((_, Ok(()))) => Stored::Bindable,
+            Some((_, Err(cause))) => Stored::Refused(cause),
             None => Stored::Nothing,
         }
     }
 
-    /// What the unread map's line says the store holds.
-    fn words(self) -> &'static str {
+    /// Why the binder refuses the value held, where it does.
+    fn refusal(self) -> Option<&'a BindError> {
         match self {
-            Stored::Nothing => "does not hold it",
-            Stored::Bindable => "holds it",
-            Stored::Refused => "holds a value the driver's binder refuses for it",
+            Stored::Refused(cause) => Some(cause),
+            Stored::Nothing | Stored::Bindable => None,
+        }
+    }
+
+    /// What an unproven route's line says the store holds.
+    fn words(self) -> String {
+        match self {
+            Stored::Nothing => "does not hold it".to_string(),
+            Stored::Bindable => "holds it".to_string(),
+            Stored::Refused(cause) => {
+                format!("holds a value the driver's binder refuses for it: {cause}")
+            }
         }
     }
 }
@@ -221,7 +237,7 @@ fn report_route(
     report: &mut Report,
     (route, variable): (&str, &str),
     secrets_store: &SecretsStore,
-    held: &[(String, bool)],
+    held: &[Held],
     seats: Seats<'_>,
     ambient: fn(&str) -> bool,
 ) {
@@ -274,7 +290,7 @@ fn report_map_unread(
     report: &mut Report,
     (route, variable): (&str, &str),
     secrets_store: &SecretsStore,
-    stored: Stored,
+    stored: Stored<'_>,
     unread: &str,
     ambient: fn(&str) -> bool,
 ) {
@@ -307,8 +323,8 @@ enum Withheld<'a> {
     Rule(NotDeliveredReason),
     /// Launch refuses the bundle on this host, in these words.
     Unlaunchable(&'a str),
-    /// The driver's binder refuses the value the store holds.
-    Refused,
+    /// The driver's binder refuses the value the store holds, for this cause.
+    Refused(&'a BindError),
 }
 
 /// A candidate's route credential on this host.
@@ -324,11 +340,11 @@ enum Answer<'a> {
 /// every one on a hands site is withheld where launch refuses the bundle
 /// ([`launch_refusal`]); and one the rule delivers is withheld where the
 /// binder refuses the value (#1461).
-fn host_answer(
+fn host_answer<'a>(
     delivery: RouteCredentialDelivery,
-    unlaunchable: Option<&str>,
-    stored: Stored,
-) -> Answer<'_> {
+    unlaunchable: Option<&'a str>,
+    stored: Stored<'a>,
+) -> Answer<'a> {
     use NotDeliveredReason::{NoHands, UnboxedBoundary, UnsealedLaunch};
     use RouteCredentialDelivery::{DeclaredNotDelivered, Delivered, NotDsh};
     match (delivery, unlaunchable) {
@@ -338,8 +354,9 @@ fn host_answer(
             Answer::Withheld(Withheld::Unlaunchable(refusal))
         }
         (DeclaredNotDelivered(reason), None) => Answer::Withheld(Withheld::Rule(reason)),
-        (Delivered, None) if stored == Stored::Refused => Answer::Withheld(Withheld::Refused),
-        (Delivered, None) => Answer::Delivered,
+        (Delivered, None) => stored.refusal().map_or(Answer::Delivered, |cause| {
+            Answer::Withheld(Withheld::Refused(cause))
+        }),
     }
 }
 
@@ -349,7 +366,7 @@ fn partition_dsh_sites<'a>(
     bundle: BundleCredentials<'a>,
     route: &str,
     variable: &str,
-    stored: Stored,
+    stored: Stored<'a>,
 ) -> (Vec<String>, Vec<(String, Withheld<'a>)>) {
     let mut delivered = Vec::new();
     let mut undelivered = Vec::new();
@@ -390,7 +407,7 @@ fn warn_undelivered(
             ),
             Withheld::Rule(NotDeliveredReason::UnsealedLaunch)
             | Withheld::Unlaunchable(_)
-            | Withheld::Refused => {
+            | Withheld::Refused(_) => {
                 format!("'{variable}' is declared, not proven delivered for {sites} because {why}")
             }
         };
@@ -405,7 +422,9 @@ fn reason_phrase(why: Withheld<'_>) -> String {
         Withheld::Unlaunchable(refusal) => {
             format!("launch refuses this bundle on this host: {refusal}")
         }
-        Withheld::Refused => "the driver's binder refuses the value the store holds".to_string(),
+        Withheld::Refused(cause) => {
+            format!("the driver's binder refuses the value the store holds: {cause}")
+        }
     }
 }
 
@@ -443,7 +462,7 @@ fn by_reason<'s, 'a>(
 #[derive(Clone, Copy, Default)]
 struct RouteAmbient<'a> {
     /// What the store holds of the variable.
-    stored: Stored,
+    stored: Stored<'a>,
     /// A candidate is delivered it where the store holds it.
     delivered: bool,
     /// Each candidate not delivered it, with why.
@@ -459,7 +478,7 @@ fn report_with_bundle(
     report: &mut Report,
     (label, route, variable): (&str, &str, &str),
     secrets_store: &SecretsStore,
-    stored: Stored,
+    stored: Stored<'_>,
     bundle: BundleCredentials<'_>,
     ambient: fn(&str) -> bool,
 ) {
@@ -494,11 +513,11 @@ fn report_label(
     report: &mut Report,
     names: (&str, &str),
     store_desc: &str,
-    (delivered, is_declared, stored): (&[String], bool, Stored),
+    (delivered, is_declared, stored): (&[String], bool, Stored<'_>),
     warned: bool,
 ) {
     match stored {
-        Stored::Refused => report_refused(report, names, store_desc),
+        Stored::Refused(cause) => report_refused(report, names, store_desc, cause),
         Stored::Bindable if !delivered.is_empty() || is_declared => {
             report_satisfied(report, names, store_desc, delivered)
         }
@@ -529,13 +548,19 @@ fn report_satisfied(
     report.ok(label, format!("'{variable}' is {how}"));
 }
 
-/// The line of a route whose stored value the driver's binder refuses.
-fn report_refused(report: &mut Report, (label, variable): (&str, &str), store_desc: &str) {
+/// The line of a route whose stored value the driver's binder refuses, for
+/// `cause`.
+fn report_refused(
+    report: &mut Report,
+    (label, variable): (&str, &str),
+    store_desc: &str,
+    cause: &BindError,
+) {
     report.warn(
         label,
         format!(
             "'{variable}' is declared, not proven delivered, because the driver's binder \
-             refuses the value held in store {store_desc} (decision 0040 ruling 4)"
+             refuses the value held in store {store_desc}: {cause} (decision 0040 ruling 4)"
         ),
     );
 }
@@ -591,7 +616,7 @@ fn report_without_bundle(
     report: &mut Report,
     (label, route, variable): (&str, &str, &str),
     secrets_store: &SecretsStore,
-    stored: Stored,
+    stored: Stored<'_>,
     seats: Seats<'_>,
     note: &str,
     ambient: fn(&str) -> bool,
@@ -612,7 +637,7 @@ fn report_membership(
     report: &mut Report,
     (label, variable): (&str, &str),
     store_desc: &str,
-    (stored, warned): (Stored, bool),
+    (stored, warned): (Stored<'_>, bool),
     note: &str,
 ) {
     match stored {
@@ -620,7 +645,7 @@ fn report_membership(
             label,
             format!("'{variable}' is held in store {store_desc} ({note}; decision 0040 ruling 4)"),
         ),
-        Stored::Refused => report_refused(report, (label, variable), store_desc),
+        Stored::Refused(cause) => report_refused(report, (label, variable), store_desc, cause),
         Stored::Nothing if warned => {}
         Stored::Nothing => report.ok(
             label,
@@ -719,10 +744,10 @@ fn declared_ambient_note(
              store at {store} does not hold it (decision 0040 ruling 4)"
         )
     });
-    let refused = (facts.stored == Stored::Refused).then(|| {
+    let refused = facts.stored.refusal().map(|cause| {
         format!(
-            "the driver's binder refuses the value the bindings store at {store} holds, so \
-             nothing is handed it (decision 0040 ruling 4)"
+            "the driver's binder refuses the value the bindings store at {store} holds \
+             ({cause}), so nothing is handed it (decision 0040 ruling 4)"
         )
     });
     let withheld = undelivered_note(route, variable, facts.undelivered);

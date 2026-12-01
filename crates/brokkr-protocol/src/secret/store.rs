@@ -119,13 +119,17 @@ pub fn store_bindings(path: &Path) -> Result<Vec<BoundSecret>, StoreError> {
     })
 }
 
+/// One name a store holds, with the binder's answer for its value.
+type Answered = (String, Result<(), BindError>);
+
 /// Each name the store at `path` holds, from one read, with whether the
-/// driver's binder takes its value ([`bindable`]), and never a value:
-/// what `brokkr doctor` reads before it calls a credential delivered (#1461).
-pub fn store_bindability(path: &Path) -> Result<Vec<(String, bool)>, StoreError> {
+/// driver's binder takes its value ([`bindable`]) or why it refuses it, and
+/// never a value: what `brokkr doctor` reads before it calls a credential
+/// delivered (#1461).
+pub fn store_bindability(path: &Path) -> Result<Vec<Answered>, StoreError> {
     let entries = read_standing(path)?;
     let answered = entries.into_iter().map(|(name, secret)| {
-        let binds = bindable(&name, &secret.bytes).is_ok();
+        let binds = bindable(&name, &secret.bytes).map(|_| ());
         (name, binds)
     });
     Ok(answered.collect())
@@ -134,7 +138,7 @@ pub fn store_bindability(path: &Path) -> Result<Vec<(String, bool)>, StoreError>
 /// A binding the spawn injector cannot hand a child. The text names the
 /// binding, never its value.
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum BindError {
+pub enum BindError {
     #[error("secret '{0}' is not valid UTF-8")]
     NotUtf8(String),
     #[error("secret '{0}' holds a NUL byte, which no environment value can carry")]

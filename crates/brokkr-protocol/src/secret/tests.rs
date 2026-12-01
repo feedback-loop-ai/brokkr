@@ -610,7 +610,8 @@ fn a_store_that_stands_and_cannot_be_looked_up_refuses_every_reader() {
 }
 
 /// #1461: doctor's answer per name is the binder's own: a value the binder
-/// refuses answers `false`, and one it takes `true`, and binding agrees.
+/// refuses answers with the binder's cause, one it takes answers `Ok`, and
+/// binding agrees.
 #[test]
 fn each_name_answers_whether_the_binder_takes_its_value() {
     let dir = tempfile::tempdir().unwrap();
@@ -624,9 +625,12 @@ fn each_name_answers_whether_the_binder_takes_its_value() {
     assert_eq!(
         answered,
         [
-            ("TAKEN".to_string(), true),
-            ("RAW".to_string(), false),
-            ("ENDED".to_string(), false)
+            ("TAKEN".to_string(), Ok(())),
+            ("RAW".to_string(), Err(BindError::NotUtf8("RAW".into()))),
+            (
+                "ENDED".to_string(),
+                Err(BindError::HoldsNul("ENDED".into()))
+            )
         ]
     );
     let bind = |name: &str| {

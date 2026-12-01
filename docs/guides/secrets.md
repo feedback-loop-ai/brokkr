@@ -225,7 +225,8 @@ without declaring `secrets` on each seat (decision 0012's proposed
   dsh candidate left undelivered and why — dsh's own tools are live, the
   realm's boundary (`harness` or `open`) builds no Brokkr box, the launch
   cannot be proven sealed, launch refuses the bundle here, or the stored
-  value cannot be bound. It warns the ambient
+  value cannot be bound (saying whether it is not UTF-8 or holds a NUL
+  byte). It warns the ambient
   variable wherever any candidate of the route is not delivered it, naming
   that candidate and why, even where other candidates of the route are
   delivered; a route whose every candidate is delivered does not warn. Where

@@ -214,9 +214,10 @@ proposed 2026-11-30 addendum to decision 0012 (operator ruling `#1461`,
   also names each dsh candidate left undelivered and why — dsh's own tools
   are live (no Brokkr hands), the realm's boundary builds no Brokkr box,
   the launch is not proven sealed, launch refuses the bundle here, or the
-  binder refuses the stored value. Doctor prints store paths and variable
-  names only, never a value, and learns of each name only whether its value
-  binds.
+  binder refuses the stored value, for the binder's own cause (not UTF-8,
+  or holding a NUL). Doctor prints store paths and variable names only,
+  never a value, and learns of each name only whether its value binds and
+  that cause where it does not.
 - **Enforcement binding.** `route_credential_delivery` in
   `crates/brokkr-protocol/src/adapters/route_credential.rs` (the single
   rule read by both the driver and `doctor`, which delivers where
