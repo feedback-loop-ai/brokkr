@@ -61,3 +61,25 @@ pub const CLAUDE_SELECTORS_BARE: [&str; 8] = [
     "-w",
     "--worktree",
 ];
+
+/// Whether a resume shape's declared `(classes, boundaries, hands)` covers a
+/// site standing at `(class, boundary, hands)`: `class` among `classes`,
+/// `boundary` among `boundaries`, and `shape_hands == Some(hands)`.
+///
+/// Owned here in pure data (decision 0132 ruling 8) as the one statement of
+/// covering called by both the engine's offer (`brokkr-runtime`) and the
+/// drivers' `resume_gate` (`brokkr-drivers`), so neither can check a subset of
+/// the three members.
+pub fn resume_shape_covers(
+    classes: &[&str],
+    boundaries: &[&str],
+    shape_hands: Option<&str>,
+    class: &str,
+    boundary: &str,
+    hands: &str,
+) -> bool {
+    classes.contains(&class) && boundaries.contains(&boundary) && shape_hands == Some(hands)
+}
+
+#[cfg(test)]
+mod tests;

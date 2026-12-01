@@ -290,9 +290,12 @@ impl SeatKinds {
     /// addendum of 2026-12-01, rule R5; #1492): for an adapter that declares
     /// `record_kinds.resume_shape`, only the shapes in its rejoin set (named
     /// in `resume_shape` and `supported`), taken from the same value
-    /// [`Self::rejoins`] decides the offer by so the offer and the driver's
-    /// input cannot disagree. An adapter with no `resume_shape` (every
-    /// built-in) keeps `full` unchanged.
+    /// [`Self::rejoins`] decides declared-root offers by, whatever its driver.
+    /// A built-in driver whose adapter declares `record_kinds.resume_shape`
+    /// without naming its own built-in shape is still offered its v7 root and
+    /// fails closed (`unsupported-resume`) because the narrowed assessment
+    /// omits the unnamed shape. An adapter with no `resume_shape` (every
+    /// shipped built-in) keeps `full` unchanged.
     pub(crate) fn rejoin_assessment(&self, full: Value) -> Value {
         match self
             .adapter
@@ -385,8 +388,8 @@ fn agy_rejoin_shape(standing: Standing) -> Option<&'static str> {
 /// ruling Y1); Agy reaches it only at a standing listed in
 /// [`AGY_REJOIN_STANDINGS`] when the paired shape name is among `rejoin` and
 /// covers the site — a declaration can narrow this and cannot widen it (#1492,
-/// decision 0075 addendum of 2026-12-01, rule R5). Every other driver keeps
-/// its behaviour from main: any named `supported` shape covering the site.
+/// decision 0075 addendum of 2026-12-01, rule R5). Every other driver offers
+/// a declared root where any named `supported` shape covers the site.
 fn rejoins_declared_root(
     driver: Option<AdapterKind>,
     standing: Standing,

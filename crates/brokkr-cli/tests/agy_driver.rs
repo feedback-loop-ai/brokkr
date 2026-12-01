@@ -975,18 +975,21 @@ fn seed_kept_conversation(op_home: &Path, offered: &str) -> PathBuf {
     parent
 }
 
-/// Write the reviewer's H2 opaque-wrapper adapter (`resume_shape` naming only
-/// `stream-work-site`, widened to `namespace`/`boxed`, while
-/// `stream-work-site-boxed` is `supported` at 1.5.20 with its measured MCP row
-/// and unnamed) and boxed work-seat recipe under `root_dir`.
-fn seed_h2_opaque_wrapper_recipe(root_dir: &Path, wrapper: String) -> PathBuf {
+/// Write an opaque-wrapper boxed work-seat adapter and recipe under `root_dir`,
+/// starting from the shipped `agy.json` with `stream-work-site` widened to
+/// `namespace`/`boxed` and `mutate_adapter` applying the scenario's own shape
+/// setup (H2 or H3).
+fn seed_opaque_wrapper_recipe(
+    root_dir: &Path,
+    wrapper: String,
+    mutate_adapter: impl FnOnce(&mut Value),
+) -> PathBuf {
     let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let mut agy: Value = serde_json::from_slice(
         &std::fs::read(shipped.join("docs/examples/adapters/agy.json")).unwrap(),
     )
     .unwrap();
     agy["driver"] = json!(["sh", "-c", wrapper]);
-    agy["record_kinds"]["resume_shape"] = json!("stream-work-site");
     agy["resume"]["stream-work-site"]["boundaries"] = json!(["namespace"]);
     agy["resume"]["stream-work-site"]["hands"] = json!("boxed");
     let host = if cfg!(target_os = "macos") {
@@ -1001,6 +1004,7 @@ fn seed_h2_opaque_wrapper_recipe(root_dir: &Path, wrapper: String) -> PathBuf {
             row["hands"] = json!("boxed");
         }
     }
+    mutate_adapter(&mut agy);
     write(
         &root_dir.join("adapters/agy.json"),
         &serde_json::to_vec_pretty(&agy).unwrap(),
@@ -1043,9 +1047,14 @@ fn seed_h2_opaque_wrapper_recipe(root_dir: &Path, wrapper: String) -> PathBuf {
     recipe
 }
 
-/// Run two visits of the reviewer's H2 opaque-wrapper recipe through the real
+/// Run two visits of an opaque-wrapper boxed work-seat recipe through the real
 /// engine and return the wire messages (`resume` + `start`) captured on disk.
-fn run_h2_opaque_wrapper_engine(root_dir: &Path, offered: &str, parent: &Path) -> Vec<Value> {
+fn run_opaque_wrapper_engine(
+    root_dir: &Path,
+    offered: &str,
+    parent: &Path,
+    mutate_adapter: impl FnOnce(&mut Value),
+) -> Vec<Value> {
     let (workdir, wire_dir) = (root_dir.join("work"), root_dir.join("wire"));
     std::fs::create_dir_all(&workdir).unwrap();
     std::fs::create_dir_all(&wire_dir).unwrap();
@@ -1087,7 +1096,7 @@ read -r shutdown"#,
         done = done,
     );
 
-    let recipe = seed_h2_opaque_wrapper_recipe(root_dir, wrapper);
+    let recipe = seed_opaque_wrapper_recipe(root_dir, wrapper, mutate_adapter);
     let law = RealmLaw {
         boundary: Boundary::Namespace,
         provisional_offices: Vec::new(),
@@ -1230,25 +1239,17 @@ fn run_agy_driver_with_engine_input(
     (started, argv)
 }
 
-/// H2 (#1492, decision 0075 addendum of 2026-12-01, rule R5): the reviewer's
-/// construction end to end through both the real engine and `brokkr driver agy`.
-/// An opaque adapter command on a boxed work seat (`namespace`, `boxed`) names
-/// only `stream-work-site` in `record_kinds.resume_shape` (hand-edited to cover
-/// `namespace`/`boxed`), while declaring `stream-work-site-boxed` `supported`
-/// at `1.5.20` with its measured MCP row and NOT naming it. The engine's generic
-/// arm offers the kept root by the named entry, narrows `Start.input`'s
-/// assessment to hold ONLY `stream-work-site`, and `brokkr driver agy` — given
-/// that exact engine-built `Start.input` at `("namespace", "boxed")` — declines
-/// cold with `unsupported-resume` and passes no `--conversation`.
-#[test]
-fn h2_opaque_wrapper_unnamed_boxed_shape_is_offered_by_engine_and_declined_cold_by_agy_driver() {
-    let test = concat!(
-        "agy_driver::",
-        "h2_opaque_wrapper_unnamed_boxed_shape_is_offered_by_engine_and_declined_cold_by_agy_driver",
-    );
-    if !brokkr_protocol::process::in_its_own_engine(test) {
-        return;
-    }
+/// Run an opaque-wrapper boxed work-seat scenario end to end through the real
+/// engine and `brokkr driver agy`, asserting the engine offers `OFFERED`, hands
+/// `expected_shapes` in `Start.input`'s assessment, and `brokkr driver agy`
+/// declines cold with `expected_refusal` and no `--conversation`. Returns the
+/// temporary directory, operator home, offered UUID, and exact engine-built
+/// `Start.input` so a caller can run a positive control on the same input.
+fn opaque_wrapper_boxed_decline(
+    mutate_adapter: impl FnOnce(&mut Value),
+    expected_shapes: &[&str],
+    expected_refusal: &str,
+) -> (tempfile::TempDir, PathBuf, &'static str, Value) {
     use std::collections::BTreeSet;
     const OFFERED: &str = "764607c1-0f06-4973-9fa7-1a1054494a3b";
 
@@ -1256,7 +1257,7 @@ fn h2_opaque_wrapper_unnamed_boxed_shape_is_offered_by_engine_and_declined_cold_
     let op_home = dir.path().join("home");
     let parent = seed_kept_conversation(&op_home, OFFERED);
 
-    let wire = run_h2_opaque_wrapper_engine(dir.path(), OFFERED, &parent);
+    let wire = run_opaque_wrapper_engine(dir.path(), OFFERED, &parent, mutate_adapter);
     let resumes: Vec<&Value> = wire.iter().filter(|m| m["type"] == "resume").collect();
     let starts: Vec<&Value> = wire.iter().filter(|m| m["type"] == "start").collect();
     assert_eq!(starts.len(), 2, "engine retried visit 1");
@@ -1276,15 +1277,94 @@ fn h2_opaque_wrapper_unnamed_boxed_shape_is_offered_by_engine_and_declined_cold_
         .keys()
         .map(String::as_str)
         .collect();
-    assert_eq!(
-        assessment_keys,
-        BTreeSet::from(["stream-work-site"]),
-        "engine must drop unnamed stream-work-site-boxed from the driver's assessment"
+    let expected: BTreeSet<&str> = expected_shapes.iter().copied().collect();
+    assert_eq!(assessment_keys, expected);
+
+    let declined_dir = dir.path().join("declined");
+    std::fs::create_dir_all(&declined_dir).unwrap();
+    let (started, argv) =
+        run_agy_driver_with_engine_input(&declined_dir, &op_home, OFFERED, engine_input.clone());
+    assert_eq!(started["launch"], "cold", "{started}");
+    assert_eq!(started["resume_refusal"], expected_refusal, "{started}");
+    assert!(!argv.iter().any(|a| a == "--conversation"), "{argv:?}");
+    (dir, op_home, OFFERED, engine_input)
+}
+
+/// H2 (#1492, decision 0075 addendum of 2026-12-01, rule R5): the reviewer's
+/// construction end to end through both the real engine and `brokkr driver agy`.
+/// An opaque adapter command on a boxed work seat (`namespace`, `boxed`) names
+/// only `stream-work-site` in `record_kinds.resume_shape` (hand-edited to cover
+/// `namespace`/`boxed`), while declaring `stream-work-site-boxed` `supported`
+/// at `1.5.20` with its measured MCP row and NOT naming it. The engine's generic
+/// arm offers the kept root by the named entry, narrows `Start.input`'s
+/// assessment to hold ONLY `stream-work-site`, and `brokkr driver agy` — given
+/// that exact engine-built `Start.input` at `("namespace", "boxed")` — declines
+/// cold with `unsupported-resume` and passes no `--conversation`.
+#[test]
+fn h2_opaque_wrapper_unnamed_boxed_shape_is_offered_by_engine_and_declined_cold_by_agy_driver() {
+    let test = concat!(
+        "agy_driver::",
+        "h2_opaque_wrapper_unnamed_boxed_shape_is_offered_by_engine_and_declined_cold_by_agy_driver",
+    );
+    if !brokkr_protocol::process::in_its_own_engine(test) {
+        return;
+    }
+    opaque_wrapper_boxed_decline(
+        |agy| {
+            agy["record_kinds"]["resume_shape"] = json!("stream-work-site");
+        },
+        &["stream-work-site"],
+        "unsupported-resume",
+    );
+}
+
+/// H3 (#1492, decision 0075 addendum of 2026-12-01, rule R6): the reviewer's
+/// construction end to end through both the real engine and `brokkr driver agy`.
+/// Both shapes are named in `record_kinds.resume_shape`; `stream-work-site` is
+/// hand-edited to cover (`work`, `namespace`, `boxed`); `stream-work-site-boxed`
+/// stays `supported` at `1.5.20` with its measured MCP row and `classes: ["gate"]`.
+/// The engine's generic arm offers the kept root (earned by `stream-work-site`)
+/// and hands both named shapes in `Start.input`. `brokkr driver agy`, given that
+/// exact engine-built `Start.input`, pairs `("namespace", "boxed")` with
+/// `stream-work-site-boxed`, refuses its `classes` through the shared
+/// `resume_shape_covers` gate, declines cold with `restrictions-unavailable`,
+/// and passes no `--conversation`. Flipping ONLY `stream-work-site-boxed`'s
+/// `classes` to `["work"]` on that same `Start.input` rejoins with
+/// `--conversation`.
+#[test]
+fn h3_opaque_wrapper_gate_only_boxed_shape_is_offered_by_engine_and_declined_cold_by_agy_driver() {
+    let test = concat!(
+        "agy_driver::",
+        "h3_opaque_wrapper_gate_only_boxed_shape_is_offered_by_engine_and_declined_cold_by_agy_driver",
+    );
+    if !brokkr_protocol::process::in_its_own_engine(test) {
+        return;
+    }
+    let (dir, op_home, offered, mut work_input) = opaque_wrapper_boxed_decline(
+        |agy| {
+            agy["resume"]["stream-work-site-boxed"]["classes"] = json!(["gate"]);
+        },
+        &["stream-work-site", "stream-work-site-boxed"],
+        "restrictions-unavailable",
     );
 
-    let (started, argv) =
-        run_agy_driver_with_engine_input(dir.path(), &op_home, OFFERED, engine_input);
-    assert_eq!(started["launch"], "cold", "{started}");
-    assert_eq!(started["resume_refusal"], "unsupported-resume", "{started}");
-    assert!(!argv.iter().any(|a| a == "--conversation"), "{argv:?}");
+    // Control: on that exact engine-built Start.input, flipping ONLY
+    // `stream-work-site-boxed`'s `classes` to `["work"]` rejoins.
+    let control_dir = dir.path().join("control");
+    std::fs::create_dir_all(&control_dir).unwrap();
+    work_input["resume_context"]["assessment"]["stream-work-site-boxed"]["classes"] =
+        json!(["work"]);
+    let (resumed, resumed_argv) =
+        run_agy_driver_with_engine_input(&control_dir, &op_home, offered, work_input);
+    assert_eq!(resumed["launch"], "resumed", "{resumed}");
+    assert!(
+        resumed_argv
+            .windows(2)
+            .any(|w| w == ["--conversation", offered]),
+        "{resumed_argv:?}"
+    );
+    assert!(
+        !resumed_argv.iter().any(|a| a == "--mode"),
+        "{resumed_argv:?}"
+    );
 }

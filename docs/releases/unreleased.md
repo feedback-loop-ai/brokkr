@@ -29,11 +29,19 @@ Changes merged since v0.16.1 that the next release's notes carry.
     `stream-work-site-boxed`, adds `resume.stream-work-site-boxed` (`supported`
     at exact `1.5.20`, `work`, `namespace`, `boxed`, with its own evidence and
     limitations) and its Linux boxed resume MCP isolation row. Version matching
-    stays exact per shape, and the engine and `agy` driver pair each standing
-    strictly with its own shape name and with the launch's actual hands, and
-    for any adapter declaring `record_kinds.resume_shape` the engine narrows
-    the driver's resume assessment from the same rejoin set that decides the
-    offer (rules R5 and R6). As a change from slice 3, because the standing selects which
+    stays exact per shape, the engine's offer and the drivers' `resume_gate`
+    now share one covering check (`brokkr_protocol::adapter_data::resume_shape_covers`,
+    checking `classes` for `"work"` beside `boundaries` and `hands`), the
+    engine and `agy` driver pair each standing strictly with its own shape name
+    and with the launch's actual hands, and for any adapter declaring
+    `record_kinds.resume_shape` the engine narrows the driver's resume
+    assessment to its named `supported` shapes whatever its driver (rules R5
+    and R6): if a built-in driver (`claude`, `codex`, `dsh`, `lanetally`) uses
+    an adapter declaring `record_kinds.resume_shape` while also declaring that
+    driver's own shape without naming it, the v7 rule still offers its built-in
+    root while the narrowed assessment omits that shape so the driver declines
+    cold with `unsupported-resume` (failing closed; no shipped adapter is such
+    an adapter). As a change from slice 3, because the standing selects which
     shape is asked about, an unlisted standing or absent marker with a
     non-empty assessment now declines cold with `restrictions-unavailable`
     (even when the assessment holds `stream-work-site` at a status other than

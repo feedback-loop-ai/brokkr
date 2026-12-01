@@ -33,6 +33,7 @@ use super::{secret, Emitted, Invocation, LaunchTerminal};
 
 mod fold;
 mod gate;
+mod hands;
 mod home;
 mod keep;
 mod rejoin;
@@ -44,6 +45,7 @@ use crate::native_controls::SealedBoundary;
 use crate::PreSessionRefusal;
 use fold::{AgyFold, Failed, Verdict};
 pub(super) use gate::{gate, gate_listed};
+use hands::Hands;
 use home::{Home, Homes, Written};
 
 /// What every agy launch runs first: a stream turn read from stdin.
@@ -53,47 +55,6 @@ const HEAD: [&str; 4] = [
     "--output-format",
     "stream-json",
 ];
-
-/// The mode an unboxed launch runs in after [`HEAD`], accepting edits. A
-/// boxed launch carries no mode, as every boxed turn of the record ran.
-const ACCEPT_EDITS: [&str; 2] = ["--mode", "accept-edits"];
-
-/// Whether a launch's hands are boxed: the one value that decides mode, gate
-/// list, `--allow` admission, and rejoin standing match, made once in
-/// [`prepared_with`] from the launch's sealed inputs (#1224, #1492).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Hands<'a> {
-    /// No sealed boxing boundary: native tools, seat grants, `--mode accept-edits`.
-    Native,
-    /// Engine box under `SealedBoundary`, serving these rules alone (`call_mcp_tool`, no mode).
-    Boxed(SealedBoundary, &'a [String]),
-}
-
-impl<'a> Hands<'a> {
-    /// Native when unboxed, boxed when the set serves the box's rules, or refused.
-    fn of(boxing: Option<SealedBoundary>, rules: &'a [String]) -> Result<Hands<'a>, LaunchError> {
-        match boxing {
-            None => Ok(Hands::Native),
-            Some(boundary) if rules.is_empty() => Err(LaunchError::Unboxed(boundary)),
-            Some(boundary) => Ok(Hands::Boxed(boundary, rules)),
-        }
-    }
-
-    fn mode(self) -> &'static [&'static str] {
-        match self {
-            Hands::Native => &ACCEPT_EDITS,
-            Hands::Boxed(_, _) => &[],
-        }
-    }
-
-    /// Whether actual launch hands match the standing (`AGY_REJOIN_STANDINGS`).
-    fn matches_standing(self, (boundary, hands): (&str, &str)) -> bool {
-        match (self, crate::adapter_data::AGY_REJOIN_STANDINGS) {
-            (Hands::Native, [((_, none), _), _]) => hands == none,
-            (Hands::Boxed(s, _), [_, ((_, boxed), _)]) => hands == boxed && s.word() == boundary,
-        }
-    }
-}
 
 /// The three controls a seat's argv may carry, each once and each with one
 /// value: the adapter's model flag, its effort flag and its tool
@@ -572,7 +533,7 @@ fn prepared_with(
     let served = mcp::agy_set(&edge, &isolated, workdir).map_err(unserved)?;
     let hands = Hands::of(boxing, &served.rules)?;
     let isolated_resumes = restore::agy_rejoin_standing(input).is_some_and(|(standing, shape)| {
-        hands.matches_standing(standing) && mcp::agy_resumes(&edge, &isolated, shape)
+        hands.standing() == standing && mcp::agy_resumes(&edge, &isolated, shape)
     });
     let launch = launch(bin, &isolated.argv, hands)?;
     let workdir = home::resolved(workdir)?;

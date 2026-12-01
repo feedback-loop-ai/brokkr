@@ -1764,13 +1764,13 @@ fn the_engine_offers_a_new_root_kind_only_where_the_drivers_resume_gate_enables_
             resume_shaped(true, (NO_HANDS.0, "boxed")),
             (false, false),
         ),
-        // The class is the engine's check alone (the controller's ruling
-        // R15): the gate reads no class, and only the engine knows a
-        // site's, so here the engine declines what the gate would enable.
+        // Both the engine's offer and `resume_gate` call the shared
+        // `resume_shape_covers` check with class `"work"` (#1492, H3), so a
+        // gate-only shape is declined by both.
         (
             "class",
             shape_with(&json!({"classes": ["gate"]})),
-            (false, true),
+            (false, false),
         ),
         ("status", unmeasured, (false, false)),
     ];

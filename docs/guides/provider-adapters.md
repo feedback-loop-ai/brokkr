@@ -1115,10 +1115,14 @@ absent member is not counted. Nothing reaps
 `~/.local/state/brokkr/dsh-homes/`; a shared reaper is tracked as #1323
 (decision 0075 addendum of 2026-11-24, proposed).
 
-**Out of scope for level 2 (follow-ups).** Any standing outside the two in
-`AGY_REJOIN_STANDINGS` (including macOS and any third standing — held by the
-engine at the offer and by the `agy` driver at the launch, whatever the adapter
-declares), a boxed rejoin with network or extra binds (the boxed standing
+**Out of scope for level 2 (follow-ups).** Any third standing outside the two in
+`AGY_REJOIN_STANDINGS` (held by the engine at the offer and by the `agy` driver
+at the launch, whatever the adapter declares), macOS (the standing has no host
+in it: the shipped example carries no measured macOS row, so an engine-run seat
+on macOS does not compile with a rejoin, while a driver called by hand on macOS
+with a complete unboxed assessment is outside both checks, as every hand-made
+call is — rule R6's limit), a boxed rejoin with network or extra binds (the
+boxed standing
 `("namespace", "boxed")` does not read network or binds — the box's reach is
 the engine's and is rebuilt on every visit from the site, so a boxed seat with
 toolchain binds rejoins under it — while the twelfth measurement ran with no

@@ -1219,3 +1219,95 @@ fn agy_seat_masked_record_agrees_with_kind_admission() {
     );
     assert_eq!(agy.admit(row_kind_val, "work"), Ok(()));
 }
+
+/// L14 (#1492, decision 0075 addendum of 2026-12-01, beside rule R5): for a
+/// built-in driver (`claude`, `codex`, `dsh`, `lanetally`) whose adapter
+/// declares `record_kinds` with `resume_shape` and ALSO declares that driver's
+/// own shape without naming it, the v7 rule still offers the built-in root
+/// while `rejoin_assessment` narrows the assessment to the named shapes only,
+/// omitting the driver's own shape so the driver's `resume_gate` fails closed
+/// (`unsupported-resume`, launching cold).
+#[test]
+fn l14_builtin_driver_declaring_resume_shape_without_own_shape_fails_closed() {
+    let cases = [
+        (
+            "claude",
+            ["brokkr", "driver", "claude", "--"],
+            "claude-session",
+            "boxed-workspace",
+            ("namespace", "boxed"),
+        ),
+        (
+            "codex",
+            ["brokkr", "driver", "codex", "--"],
+            "codex-thread",
+            "work-site",
+            ("not applicable", "none"),
+        ),
+        (
+            "dsh",
+            ["brokkr", "driver", "dsh", "--"],
+            "dsh-session",
+            "headless-work",
+            ("not applicable", "none"),
+        ),
+        (
+            "lanetally",
+            ["brokkr", "driver", "lanetally", "--"],
+            "claude-session",
+            "wrapper-work-site",
+            ("not applicable", "none"),
+        ),
+    ];
+    for (provider, driver, builtin_root, own_shape, (boundary, hands)) in cases {
+        let standing = Standing { boundary, hands };
+        let mut resume = serde_json::Map::new();
+        resume.insert(
+            own_shape.to_string(),
+            supported_shape(&["work"], &[boundary], hands),
+        );
+        resume.insert(
+            "custom-shape".to_string(),
+            supported_shape(&["work"], &[boundary], hands),
+        );
+        let full = Value::Object(resume);
+        let declared = loaded_from(&[adapter_file(
+            provider,
+            &driver,
+            json!({
+                "resume": full,
+                "record_kinds": {
+                    "transcript": "custom-log",
+                    "root_session": "custom-root",
+                    "resume_shape": ["custom-shape"],
+                }
+            }),
+        )]);
+        let seat = declared.seat(Some(provider), &argv(&driver));
+        assert!(
+            seat.rejoins(builtin_root, Some(standing)),
+            "{provider}: v7 rule still offers built-in root"
+        );
+        let narrowed = seat.rejoin_assessment(full);
+        let keys: Vec<&str> = narrowed
+            .as_object()
+            .expect("narrowed assessment")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        assert_eq!(
+            keys,
+            vec!["custom-shape"],
+            "{provider}: unnamed own shape dropped"
+        );
+        let input = json!({
+            "boundary": boundary,
+            "hands": hands,
+            "resume_context": { "assessment": narrowed },
+        });
+        assert!(
+            !brokkr_drivers::adapters::resume_enabled(&input, own_shape),
+            "{provider}: driver gate fails closed on omitted own shape"
+        );
+    }
+}

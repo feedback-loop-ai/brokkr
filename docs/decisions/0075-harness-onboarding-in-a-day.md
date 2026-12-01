@@ -1044,8 +1044,7 @@ What changes:
   rejoins if its version matches.
 - **R4 and R5 (engine offer).** An agy seat's only road to an offer remains
   its declared `agy-conversation` root (never decision 0030's flat session id
-  or a built-in driver's root kind; Qoder stays closed on every road, and
-  every other driver keeps its behaviour with a list of named shapes). The
+  or a built-in driver's root kind; Qoder stays closed on every road). The
   engine offers an agy seat its declared root only when all four hold: the
   site's standing is listed in `AGY_REJOIN_STANDINGS`; the adapter's
   `record_kinds.resume_shape` names the shape paired with that standing; that
@@ -1055,15 +1054,26 @@ What changes:
   name that covers a standing buys nothing, and a third standing is never
   offered whatever is declared. For an adapter that declares
   `record_kinds.resume_shape`, a shape of its `resume` that `resume_shape` does
-  not name does not exist for rejoin downstream of the loader — neither at the
-  offer nor in the assessment the engine hands a driver, enforced in one place
-  from the same rejoin set (named and `supported`) so the offer and the
-  driver's input cannot disagree; an adapter that declares no `record_kinds`
-  (every built-in) is handed its full assessment unchanged.
-- **R6 (driver launch).** Offered a conversation, `brokkr driver agy` looks up
-  the standing the input states in `AGY_REJOIN_STANDINGS` and asks every launch
-  question — the shared `resume_gate` (status, exact version, boundaries and
-  hands equal to the input's), the declared root, and the measured resume MCP
+  not name does not exist for rejoin downstream of the loader — neither at a
+  declared-root offer nor in the assessment the engine hands a driver, enforced
+  in one place from the same rejoin set (named and `supported`), whatever its
+  driver. For a built-in driver (`claude`, `codex`, `dsh`, `lanetally`) whose
+  adapter declares `record_kinds` with `resume_shape` and also declares that
+  driver's own shape without naming it, the engine's v7 rule still offers its
+  built-in root while the narrowed assessment omits that unnamed shape, so the
+  driver declines cold with `unsupported-resume` (failing closed: an adapter
+  that names its rejoin shapes rejoins by the named ones only, whatever its
+  driver; no shipped adapter is such an adapter). An adapter that declares no
+  `record_kinds` (every shipped built-in) is handed its full assessment
+  unchanged.
+- **R6 (driver launch).** If the `agy` driver rejoins, then an engine that read
+  the seat's command as the `agy` driver would have offered that root. Offered
+  a conversation, `brokkr driver agy` looks up the standing the input states in
+  `AGY_REJOIN_STANDINGS` and asks every launch question — the shared
+  `resume_gate` (status, accounting evidence, covering of `class: "work"`,
+  boundary and hands through the shared
+  `brokkr_protocol::adapter_data::resume_shape_covers` check the engine's offer
+  also calls, and exact version), the declared root, and the measured resume MCP
   row — about that paired shape and no other. The driver also binds the stated
   standing to the hands the launch will actually run with: the boxed shape is
   rejoined only by a launch whose hands are the engine's box built from a
