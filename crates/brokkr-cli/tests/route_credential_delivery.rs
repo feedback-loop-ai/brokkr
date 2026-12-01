@@ -4,12 +4,12 @@
 //! compile to driver under every boundary. `brokkr doctor` answers for it,
 //! the ENGINE seals and dispatches it, and the REAL `{brokkr} driver dsh`
 //! reads the spawn input the engine handed it and spawns a fake dsh, which
-//! writes whether it holds the credential, never the value. The driver
-//! delivers exactly where doctor says "delivered". Under `namespace` with no
-//! bubblewrap on the search path, doctor says nothing is delivered and
-//! `brokkr run` refuses the bundle. No attempt succeeds: under `namespace`
-//! the fake composes nothing, so the launch ends at the composition gate,
-//! whose probe is the spawn that holds the credential.
+//! composes the measured tree and writes, of each spawn, whether its
+//! environment holds the credential and whether its argv carries it, never
+//! the value. The model session's spawn holds it, never on argv, exactly
+//! where doctor says "delivered". Under `namespace` with no bubblewrap on the
+//! search path, doctor says nothing is delivered and `brokkr run` refuses the
+//! bundle. No attempt succeeds: the fake session writes no result.
 
 use std::path::{Path, PathBuf};
 
@@ -111,20 +111,41 @@ fn tree(root: &Path) -> PathBuf {
     root.join("recipe")
 }
 
-/// The fake dsh, which notes of each spawn past its version probe whether it
-/// holds the store's value, and the engine's `{brokkr}`: the built binary
-/// behind a wrapper that points it at that dsh under a home of its own, with
-/// no ambient credential.
+/// The measured 0.2.1 tree as `--dump-config` writes it, its sandbox policy
+/// in the mode a work seat's hands run under, so the composition gate admits
+/// it and the model session is spawned.
+fn composition() -> String {
+    let measured = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../docs/evidence/adapters/dsh-hands-round2/dump-stdio.txt");
+    let dump = std::fs::read_to_string(measured).unwrap();
+    let writing = dump.replacen("    mode: read-only\n", "    mode: workspace-write\n", 1);
+    assert_ne!(writing, dump, "the measured dump names its sandbox mode");
+    writing
+}
+
+/// The fake dsh, which composes [`composition`] for `--dump-config` and notes
+/// of each spawn past its version probe which it is, whether its environment
+/// holds the store's value and whether its argv carries it, and the engine's
+/// `{brokkr}`: the built binary behind a wrapper that points it at that dsh
+/// under a home of its own, with no ambient credential.
 fn fakes(root: &Path) -> PathBuf {
     let dsh = root.join("fake/dsh");
     let seen = root.join("fake/seen");
+    let dump = root.join("fake/dump.yml");
+    write(&dump, composition().as_bytes());
     script(
         &dsh,
         format!(
             "case \"$1\" in --version|-V|-v) printf '0.2.1-rc.2\\n'; exit 0 ;; esac\n\
-             if [ \"${{DASHSCOPE_API_KEY-}}\" = '{FAKE}' ]; then echo delivered; \
-             else echo withheld; fi >> '{}'\nexit 0\n",
-            seen.display()
+             spawn=session argv=clean env=withheld\n\
+             for a in \"$@\"; do\n\
+             case \"$a\" in --dump-config) spawn=probe ;; *'{FAKE}'*) argv=carried ;; esac\n\
+             done\n\
+             if [ \"${{DASHSCOPE_API_KEY-}}\" = '{FAKE}' ]; then env=held; fi\n\
+             echo \"$spawn env=$env argv=$argv\" >> '{}'\n\
+             if [ $spawn = probe ]; then cat '{}'; fi\nexit 0\n",
+            seen.display(),
+            dump.display()
         ),
     );
     let engine = root.join("fake/brokkr");
@@ -283,20 +304,24 @@ fn the_driver_delivers_exactly_where_doctor_says_delivered_under_every_boundary(
         let said = doctor_says_delivered(&alone, (&root, &map, &tools));
         let seen = driven(&root, &map, &engine, boundary);
 
-        let delivered = seen.lines().any(|line| line == "delivered");
-        assert_eq!(delivered, said, "{boundary:?}: the driver saw {seen:?}");
-        answers.push((boundary, said, !seen.is_empty()));
+        let held = seen.contains("session env=held argv=clean");
+        assert_eq!(held, said, "{boundary:?}: the driver spawned {seen:?}");
+        answers.push((boundary, said, seen));
     }
-    // Each word's answer, and whether its engine reached dsh at all: the two
-    // boundaries no engine here builds start no run.
+    // Each word's answer, and every spawn its engine reached: the model
+    // session holds the credential, never on argv, exactly where doctor says
+    // "delivered", and the two boundaries no engine here builds start no run.
+    let boxed = "probe env=held argv=clean\nsession env=held argv=clean\n";
+    let unboxed = "session env=withheld argv=clean\n";
+    let expected = [
+        (Boundary::Namespace, true, boxed),
+        (Boundary::Seatbelt, false, ""),
+        (Boundary::Container, false, ""),
+        (Boundary::Harness, false, unboxed),
+        (Boundary::Open, false, unboxed),
+    ];
     assert_eq!(
         answers,
-        [
-            (Boundary::Namespace, true, true),
-            (Boundary::Seatbelt, false, false),
-            (Boundary::Container, false, false),
-            (Boundary::Harness, false, true),
-            (Boundary::Open, false, true),
-        ]
+        expected.map(|(boundary, said, seen)| (boundary, said, seen.to_string()))
     );
 }
