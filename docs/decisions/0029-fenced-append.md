@@ -401,3 +401,27 @@ stop` refuse while a live driver holds the run, which needs a per-run
 liveness signal and a short decision; unit 3 stops a quarantined run from
 holding its worktree and repairs an already-broken run. No contract, event
 type or frozen byte moves.
+
+## Addendum — 2026-12-01: a live wait's fence moves over a lift-only tail (#1035, decision 0106 ruling 3)
+
+Status: proposed — asked of the operator in the PR for decision 0106 slice 0106c3b (#1035).
+
+An engine waiting in a cool-down may advance its armed fence over a tail
+made entirely of `operator/commanded` events for `lift` and
+`operator/accepted` or `operator/rejected` events for commands of that
+same kind. The engine carries the run's account through the new head
+before moving the fence. Any other event in the tail keeps the fence
+where it was, so the engine's next fenced append refuses `JournalMoved`.
+
+Decision 0106 ruling 3 lets the live engine see a lift and probe while
+the ordinary wait is in progress. The grant rows and the lift's acceptance
+are written in the same fenced transaction. This lets the waiting engine
+observe the operator's authority without carrying another writer's facts
+past the fence.
+
+`Engine::advance_fence_over_lifts` applies this rule from `take_cooldown`.
+`an_indeterminate_panels_retried_wait_is_lifted_on_its_waited_effect` pins
+the advance and must fail with `JournalMoved` when the advance is removed.
+`a_non_lift_peer_append_during_wait_keeps_the_engines_fence` and
+`a_lift_and_an_annotation_during_a_live_wait_keep_the_engines_fence` pin
+the refusal for a non-lift tail and a mixed tail.

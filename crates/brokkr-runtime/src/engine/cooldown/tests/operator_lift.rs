@@ -352,6 +352,66 @@ fn a_non_lift_peer_append_during_wait_keeps_the_engines_fence() {
     );
 }
 
+#[test]
+fn a_lift_and_an_annotation_during_a_live_wait_keep_the_engines_fence() {
+    own_engine!();
+    mixed_wait_tail_keeps_fence(
+        "classify",
+        json!({"cause": "withdrawn", "reason": "peer annotation"}),
+    );
+}
+
+fn mixed_wait_tail_keeps_fence(command: &'static str, args: serde_json::Value) {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, now, journal) = ordinary_lift_run(dir.path(), Probed::Answer, 2, 10);
+    let slice_run = engine.run_id.clone();
+    let slice_journal = journal.clone();
+    let (clock, _) = clock_on_slice(&now, true, move |slice| {
+        if slice != 1 {
+            return;
+        }
+        let mut store = Store::open(&slice_journal).unwrap();
+        let events = store.load(&slice_run).unwrap();
+        store.carry(brokkr_core::summary::Account::whole(&slice_run, &events));
+        append_peer_command(&mut store, &slice_run, "lift-1", "lift", json!({}));
+        append_peer_command(&mut store, &slice_run, "peer-1", command, args.clone());
+    });
+    engine.cooldown.clock = clock;
+    let Err(EngineError::JournalMoved {
+        run_id,
+        expected_seq,
+        found_seq,
+    }) = engine.drive()
+    else {
+        panic!("a mixed tail must refuse JournalMoved");
+    };
+    let events = engine.store.load(&run_id).unwrap();
+    let (before, tail) = events.split_at(events.len() - 2);
+    assert_eq!(
+        (expected_seq, found_seq),
+        (before.last().unwrap().seq, tail[1].seq)
+    );
+    assert_eq!(engine.fence, crate::engine::fence::tip_of(before).1);
+}
+
+fn append_peer_command(
+    store: &mut Store,
+    run_id: &str,
+    id: &str,
+    command: &str,
+    args: serde_json::Value,
+) {
+    store
+        .append_next(
+            run_id,
+            EventType::OperatorCommanded,
+            json!({"command_id": id, "command": command, "args": args, "operator": "peer"}),
+            None,
+            None,
+        )
+        .unwrap();
+}
+
 fn plant_held_b_round_and_lift(
     store: &mut Store,
     (run_id, effect_id, event_seq): (&str, &str, u64),
