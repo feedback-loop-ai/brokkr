@@ -316,22 +316,6 @@ impl<'de> Deserialize<'de> for PreSessionRefusal {
     }
 }
 
-/// Read `Body::Result`'s optional `refusal` field exactly when the key is
-/// present. Handing every present value to [`PreSessionRefusal::read`]
-/// keeps `null` and every other non-object a named refusal instead of
-/// letting serde's `Option` read them as absent (decision 0103 ruling
-/// 1(a)). A missing key still takes the field's `default`. The impl is the
-/// one reader, so this field never restates its body (#430 L4; decision
-/// 0071 rulings 5 and 6).
-pub(crate) fn read_present_refusal<'de, D>(
-    deserializer: D,
-) -> Result<Option<PreSessionRefusal>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    PreSessionRefusal::deserialize(deserializer).map(Some)
-}
-
 /// A typed probe marker (decision 0103 ruling 4(a)). It is written as
 /// `true` where present and never as `false`: an absent field is the only
 /// absence, so a doubly-optional boolean cannot stand in for a closed

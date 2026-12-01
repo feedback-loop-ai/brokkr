@@ -19,7 +19,21 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{read_present_refusal, PreSessionRefusal, Probe, ResultStatus};
+use crate::{PreSessionRefusal, Probe, ResultStatus};
+
+/// Read `Body::Result`'s optional `refusal` field whenever the key is
+/// present. Handing every present value to [`PreSessionRefusal::deserialize`]
+/// keeps `null` and every other non-object a named refusal instead of
+/// letting serde's `Option` read them as absent (decision 0103 ruling
+/// 1(a)). A missing key still takes the field's `default`. The impl is the
+/// one reader, so this field never restates its body (#430 L4; decision
+/// 0071 rulings 5 and 6).
+fn read_present_refusal<'de, D>(deserializer: D) -> Result<Option<PreSessionRefusal>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    PreSessionRefusal::deserialize(deserializer).map(Some)
+}
 
 /// Generate [`Body`], [`EngineMessage`] and [`DriverMessage`] from one list
 /// of variants, and the conversions between them. A variant is a name and,
