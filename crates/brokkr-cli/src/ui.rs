@@ -725,6 +725,8 @@ fn serve_on(
 #[cfg(test)]
 mod limit_tests;
 #[cfg(test)]
+mod refused_pane_tests;
+#[cfg(test)]
 mod runs_route_tests;
 #[cfg(test)]
 mod tests;

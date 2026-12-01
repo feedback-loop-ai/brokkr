@@ -112,7 +112,9 @@ as written, which the notice says. A store that exists and cannot be
 read — permissions broader than `0600`, unreadable, malformed, a broken
 link — refuses the whole transcript read: nothing of it is shown, and the
 refusal names the store and why. The command and the terminal print those
-words; the browser's document carries the refusal as `unreadable`. A
+words; the browser's document carries the refusal as `unreadable` with
+those words in its notices, which the session view paints above the
+checkpoint stream. A
 store that is absent or holds no values masks nothing, and the notice
 says so and names the path it looked at. When a run pinned its kept store
 in `run/started` (`secrets_store`), the surfaces mask against that pinned

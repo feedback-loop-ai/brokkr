@@ -988,19 +988,20 @@ function createTranscriptController(effects) {
         paint('body');
         maybeOpenWatch();
       },
-      () => {
+      (failure) => {
         if (bodyPending === gen) bodyPending = 0;
         if (gen !== generation || request !== bodyRequest) return;
-        refuseBody();
+        refuseBody(failure);
       },
     );
   }
-  function refuseBody() {
+  // Of a refused body only the notices are kept, for the failure view.
+  function refuseBody(failure) {
     closeOwnedWatch();
     generation += 1;
     bodyPending = 0;
     bodyState = 'refused';
-    body = null;
+    body = { notices: (failure && failure.notices) || [] };
     effects.clear();
     paint('failure');
     requestPresentation(generation);
@@ -1182,6 +1183,15 @@ function participantSubject(runId, part) {
   };
 }
 
+// The reader's own notices, as the command and the TUI print them: the size
+// cap, what secrets masking covered and could not, and why a transcript was
+// withheld.
+function paintNotices(view) {
+  for (const notice of (view.body && view.body.notices) ?? []) {
+    transcriptBox.appendChild(el('p', 'cause', notice));
+  }
+}
+
 // Paint the controller's view model. Every value is untrusted and reaches
 // the DOM only through el()'s textContent; the checkpoint stream is the
 // fallback whenever no successful body is displayed.
@@ -1218,14 +1228,11 @@ function renderTranscriptView(view) {
     if (turns.length === 0) {
       transcriptBox.appendChild(el('p', 'cause', 'transcript holds no prose'));
     }
-    // The reader's own notices, as the command and the TUI print them:
-    // the size cap, and what secrets masking covered and could not.
-    for (const notice of (view.body && view.body.notices) ?? []) {
-      transcriptBox.appendChild(el('p', 'cause', notice));
-    }
+    paintNotices(view);
     return;
   }
   if (view.phase === 'failure') {
+    paintNotices(view);
     transcriptBox.appendChild(el('p', 'cause',
       'no local transcript for this session — showing the journal checkpoint stream'));
     if (transcriptPart) transcriptBox.appendChild(checkpointTable(transcriptPart));
@@ -1254,14 +1261,17 @@ async function readOne(url) {
   if (res.ok && body !== null && !Object.hasOwn(body, 'error')) return { body: body };
   const refused = body !== null && typeof body.error === 'string'
     ? body.error : 'the server answered ' + res.status;
-  return { refused: refused, status: res.status };
+  // A withheld transcript's document says why in its notices.
+  const notices = body !== null && Array.isArray(body.notices) ? body.notices : [];
+  return { refused: refused, notices: notices, status: res.status };
 }
 
 // A participant's read refuses with the store's words where the store
-// refused its run, as the run's own read does.
+// refused its run, as the run's own read does, and keeps the notices of a
+// refused document.
 function fetchJson(url) {
-  return readOne(url).then((read) =>
-    read.refused === undefined ? read.body : Promise.reject({ refused: read.refused }));
+  return readOne(url).then((read) => read.refused === undefined ? read.body
+    : Promise.reject({ refused: read.refused, notices: read.notices }));
 }
 
 async function loadDetail(id) {
