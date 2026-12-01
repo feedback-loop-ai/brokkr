@@ -1660,6 +1660,21 @@ fn the_waiting_fact_is_set_and_cleared_across_terminal_events() {
     assert_eq!(closed_empty.waiting, None);
 }
 
+#[test]
+fn an_indeterminate_close_without_waits_clears_the_previous_wait() {
+    let closed = waiting_prefix(&[
+        (
+            EventType::EffectFailed,
+            json!({"effect_id": "eff1", "waits": non_empty_waits()}),
+        ),
+        (
+            EventType::EffectIndeterminate,
+            json!({"effect_id": "eff1", "reason": "died"}),
+        ),
+    ]);
+    assert_eq!(closed.waiting, None);
+}
+
 /// An indeterminate panel with waits carries `waiting` across `Cursor::Park`,
 /// `run/parked`, operator `retry` and `request` onto the new effect; an
 /// attempt-cap park leaving `ExecuteEffect` clears a failure's `waiting`.
