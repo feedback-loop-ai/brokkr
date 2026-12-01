@@ -169,5 +169,5 @@ Changes merged since v0.16.1 that the next release's notes carry.
   start, sweep and dry run kept it whole and said so. On macOS that walk now
   passes a link in `/` that root owns, in a `/` that root owns and group and
   others cannot write, and that reads `private/` and its own name; every
-  other link refuses as before, and Linux is unchanged. This never shipped
-  in a release.
+  other link refuses as before, and Linux is unchanged. The failure to reap
+  never shipped in a release.

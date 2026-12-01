@@ -169,7 +169,7 @@ pub(super) fn unlinked_from_root(
         at.push(part);
         let below = descended(held.as_fd(), part);
         #[cfg(target_os = "macos")]
-        let below = below.or_else(|errno| passed((held.as_fd(), &at), part, errno));
+        let below = below.or_else(|errno| passed(held.as_fd(), &at, part, errno));
         match below.map_err(at_err(&at))? {
             Some(below) => held = below,
             None => return Ok(None),
@@ -186,7 +186,7 @@ fn at_err(at: &Path) -> impl FnOnce(Errno) -> (PathBuf, Errno) + '_ {
 /// A link met on the way to the temporary directory, as observed without
 /// following it: what [`system_link`] judges.
 #[cfg(any(test, target_os = "macos"))]
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug)]
 pub(super) struct Met<'a> {
     /// The directory it stands in.
     pub(super) holder: &'a Path,
@@ -224,7 +224,8 @@ pub(super) fn system_link(link: &Met<'_>) -> bool {
 /// refuses as it did.
 #[cfg(target_os = "macos")]
 fn passed(
-    (holder, at): (BorrowedFd<'_>, &Path),
+    holder: BorrowedFd<'_>,
+    at: &Path,
     name: &OsStr,
     errno: Errno,
 ) -> Result<Option<OwnedFd>, Errno> {
