@@ -367,18 +367,19 @@ fn an_invalid_definition_is_refused_naming_the_file_and_the_closed_vocabulary() 
 /// the empty path does not canonicalize: read as "nothing is inside it",
 /// every definition of an operator standing in their own configuration
 /// directory was refused as an escape. The empty root is the directory the
-/// caller stands in — here the crate's, whose embedded contract is a JSON
+/// caller stands in — here the crate's, whose witness digests are a JSON
 /// document at a known relative path.
 #[test]
 fn an_empty_root_is_the_directory_the_caller_stands_in() {
-    let (contract, digest) = read_document(Path::new(""), "src/tool-dialect.v1.schema.json")
+    const WITNESSES: &[u8] = include_bytes!("../../tests/witnesses.json");
+    let (document, digest) = read_document(Path::new(""), "tests/witnesses.json")
         .unwrap()
-        .expect("the crate's embedded contract is readable from its own directory");
-    assert_eq!(contract["title"], "Brokkr tool dialect v1");
+        .expect("the crate's witness file is readable from its own directory");
     assert_eq!(
-        digest,
-        sha256_bytes(include_bytes!("../tool-dialect.v1.schema.json"))
+        document,
+        serde_json::from_slice::<Value>(WITNESSES).unwrap()
     );
+    assert_eq!(digest, sha256_bytes(WITNESSES));
     assert_eq!(read_document(Path::new(""), "src/absent.json"), Ok(None));
 }
 

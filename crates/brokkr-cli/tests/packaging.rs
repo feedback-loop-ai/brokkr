@@ -1588,6 +1588,42 @@ fn the_crate_carries_the_dialect_library_it_scaffolds_byte_for_byte() {
     }
 }
 
+/// A published contract has one home, `contracts/` (#1358). A crate that
+/// embeds one includes a path of its own that links there, so the tree
+/// holds no second copy and `cargo package`, which follows the link,
+/// still packs the published bytes. Every file under `crates/` bearing a
+/// published contract's name is exactly such a link.
+#[test]
+fn the_crates_link_each_contract_they_embed_and_copy_none() {
+    let root = workspace();
+    let mut found = BTreeMap::new();
+    let mut stack = vec![root.join("crates")];
+    while let Some(current) = stack.pop() {
+        for entry in std::fs::read_dir(&current).unwrap().map(Result::unwrap) {
+            let (path, name) = (entry.path(), entry.file_name());
+            if entry.file_type().unwrap().is_dir() {
+                stack.push(path);
+            } else if name.to_string_lossy().ends_with(".schema.json")
+                && root.join("contracts").join(&name).is_file()
+            {
+                let relative = path.strip_prefix(&root).unwrap().to_path_buf();
+                // A regular file has no target: `None` is a copy.
+                found.insert(relative, std::fs::read_link(&path).ok());
+            }
+        }
+    }
+    let seat_records = (1..=8).map(|v| ("brokkr-store", format!("seat-record.v{v}.schema.json")));
+    let tool_dialect = ("brokkr-runtime", "tool-dialect.v1.schema.json".to_string());
+    let expected: BTreeMap<_, _> = seat_records
+        .chain([tool_dialect])
+        .map(|(krate, name)| {
+            let at = Path::new("crates").join(krate).join("src").join(&name);
+            (at, Some(Path::new("../../../contracts").join(name)))
+        })
+        .collect();
+    assert_eq!(found, expected);
+}
+
 /// No `include_str!` or `include_bytes!` in any crate reaches above its
 /// own directory: such a file is absent from the published tarball and
 /// the crate fails to verify at `cargo publish`.

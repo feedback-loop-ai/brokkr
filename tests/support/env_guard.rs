@@ -176,7 +176,7 @@ fn writers_under(
             .file_type();
         if kind.is_dir() {
             writers_under(root, &name, offenders, read);
-        } else if kind.is_symlink() {
+        } else if kind.is_symlink() && !is_contract_link(root, &name) {
             offenders.push(format!(
                 "{}: a link the walk will not follow",
                 name.display()
@@ -187,6 +187,62 @@ fn writers_under(
             writers_in(root, &name, offenders, read);
         }
     }
+}
+
+/// The one link the walk passes (#1358): a path bearing a published
+/// contract's name that resolves to that file in `contracts/`, which is
+/// how a crate embeds it. It names a schema, never a directory or a Rust
+/// file, so it hides nothing the walk reads.
+fn is_contract_link(root: &std::path::Path, name: &std::path::Path) -> bool {
+    let Some(file) = name.file_name() else {
+        return false;
+    };
+    let published = root.join("contracts").join(file);
+    file.to_string_lossy().ends_with(".schema.json")
+        && published.is_file()
+        && root.join(name).canonicalize().ok() == published.canonicalize().ok()
+}
+
+/// Only a contract link passes: a link under another contract's name, a
+/// `.rs` name, a name nothing publishes and a linked directory are each
+/// refused, and the passed link is not counted as a Rust file read.
+#[test]
+fn the_walk_passes_a_link_to_the_published_contract_of_its_name_and_no_other() {
+    let tree = tempfile::TempDir::new().expect("a temporary tree");
+    let root = tree.path();
+    for dir in ["contracts", "crates/k/src"] {
+        std::fs::create_dir_all(root.join(dir)).expect("a directory");
+    }
+    for published in ["a.schema.json", "b.schema.json", "c.rs"] {
+        std::fs::write(root.join("contracts").join(published), "{}").expect("a file");
+    }
+    for (link, target) in [
+        ("a.schema.json", "a.schema.json"),
+        ("b.schema.json", "a.schema.json"),
+        ("c.rs", "c.rs"),
+        ("gone.schema.json", "gone.schema.json"),
+        ("linked", ""),
+    ] {
+        std::os::unix::fs::symlink(
+            std::path::Path::new("../../../contracts").join(target),
+            root.join("crates/k/src").join(link),
+        )
+        .expect("a link");
+    }
+    let (mut offenders, mut read) = (Vec::new(), Vec::new());
+    writers_under(
+        root,
+        std::path::Path::new("crates"),
+        &mut offenders,
+        &mut read,
+    );
+    offenders.sort();
+    assert_eq!(
+        offenders,
+        ["b.schema.json", "c.rs", "gone.schema.json", "linked"]
+            .map(|link| format!("crates/k/src/{link}: a link the walk will not follow"))
+    );
+    assert_eq!(read, Vec::<std::path::PathBuf>::new());
 }
 
 /// Name each line of `name` that holds a writer, and record `name` as

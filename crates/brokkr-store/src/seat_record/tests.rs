@@ -2,7 +2,6 @@
 //! own fields and refusals, and the engine-line dispatch that picks it.
 
 use super::*;
-use brokkr_core::canonical::sha256_bytes;
 use brokkr_core::envelope::EventEnvelope;
 use brokkr_core::EventType;
 use serde_json::{json, Value};
@@ -24,33 +23,22 @@ fn started(engine: &str) -> EventEnvelope {
     )
 }
 
+/// Each version validates against the contract it names: the schema it
+/// embeds declares that file's own `$id`. The embedded bytes are the
+/// published file's through the link (#1358), which brokkr-cli's
+/// packaging test holds.
 #[test]
-fn embedded_schemas_are_the_published_contracts() {
-    let workspace = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .parent()
-        .unwrap()
-        .parent()
-        .unwrap();
-    for (relative, embedded) in [
-        (CONTRACT_V1, SCHEMA_V1),
-        (CONTRACT_V2, SCHEMA_V2),
-        (CONTRACT_V3, SCHEMA_V3),
-        (CONTRACT_V4, SCHEMA_V4),
-        (CONTRACT_V5, SCHEMA_V5),
-        (CONTRACT_V6, SCHEMA_V6),
-        (CONTRACT_V7, SCHEMA_V7),
-        (CONTRACT_V8, SCHEMA_V8),
-    ] {
-        let published = std::fs::read(workspace.join(relative)).unwrap();
+fn each_version_embeds_the_contract_it_names() {
+    use SeatRecordVersion::*;
+    for version in [V1, V2, V3, V4, V5, V6, V7, V8] {
+        let schema: Value = serde_json::from_str(version.source()).unwrap();
+        let name = version
+            .contract()
+            .trim_start_matches("contracts/")
+            .trim_end_matches(".schema.json");
         assert_eq!(
-            serde_json::from_slice::<Value>(&published).unwrap(),
-            serde_json::from_str::<Value>(embedded).unwrap(),
-            "{relative}"
-        );
-        assert_eq!(
-            sha256_bytes(&published),
-            sha256_bytes(embedded.as_bytes()),
-            "{relative}"
+            schema["$id"],
+            format!("https://feedback-loop.ai/forge/contracts/{name}.json"),
         );
     }
 }
