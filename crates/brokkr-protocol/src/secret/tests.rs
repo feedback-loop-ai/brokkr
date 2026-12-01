@@ -587,7 +587,13 @@ fn a_store_that_stands_and_cannot_be_looked_up_refuses_every_reader() {
         let names = store_names(path).map(|names| names.len());
         let removed = store_remove(path, "TOKEN");
         let held = store_bindings(path).map(|held| held.len());
-        (names, removed, held)
+        let bindable = store_bindability(path);
+        (
+            names,
+            removed,
+            held.map_err(|error| error.to_string()),
+            bindable.map_err(|error| error.to_string()),
+        )
     });
     mode(0o700).unwrap();
 
@@ -597,9 +603,34 @@ fn a_store_that_stands_and_cannot_be_looked_up_refuses_every_reader() {
             Err(refused.clone()),
             Err(refused.clone()),
             Err(refused.clone()),
+            Err(refused.clone()),
         );
         assert_eq!(answer, expected);
     }
+}
+
+/// #1461: doctor's answer per name is the binder's own: a value the binder
+/// refuses answers `false`, and one it takes `true`, and binding agrees.
+#[test]
+fn each_name_answers_whether_the_binder_takes_its_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = store_at(
+        dir.path(),
+        "secrets.env",
+        b"TAKEN=fake-text-value\nRAW=fake-\xff\n",
+        0o600,
+    );
+    let answered = store_bindability(&path).unwrap();
+    assert_eq!(
+        answered,
+        [("TAKEN".to_string(), true), ("RAW".to_string(), false)]
+    );
+    let bind = |name: &str| {
+        let bindings = resolve_bindings(&path, &[name.to_string()]).unwrap();
+        bind_environment(&mut std::process::Command::new("true"), &bindings)
+    };
+    assert_eq!(bind("TAKEN"), Ok(()));
+    assert_eq!(bind("RAW"), Err(BindError::NotUtf8("RAW".into())));
 }
 
 /// Where nothing stands, every reader finds nothing; where a store stands,
@@ -1237,7 +1268,10 @@ type Reader = fn(&Path) -> Option<String>;
 fn a_writerless_fifo_at_a_store_path_refuses_every_reader_at_once() {
     let readers: [Reader; 5] = [
         |path| store_names(path).err(),
-        |path| store_bindings(path).err(),
+        |path| {
+            let refused = store_bindings(path).err();
+            refused.map(|error| error.to_string())
+        },
         |path| store_remove(path, "TOKEN").err(),
         |path| resolve_bindings(path, &["TOKEN".to_string()]).err(),
         |path| {

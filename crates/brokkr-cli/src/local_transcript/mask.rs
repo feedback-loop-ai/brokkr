@@ -174,9 +174,9 @@ fn gather_bindings(stores: &[PathBuf]) -> Result<Gathered, UnreadableStore> {
 /// Anything else that yields no values is a refusal, a broken link or a path
 /// that cannot be looked up included.
 fn store_values(store: &Path) -> Result<Vec<BoundSecret>, UnreadableStore> {
-    secret::store_bindings(store).map_err(|reason| UnreadableStore {
+    secret::store_bindings(store).map_err(|error| UnreadableStore {
         path: store.to_path_buf(),
-        reason,
+        reason: error.to_string(),
     })
 }
 

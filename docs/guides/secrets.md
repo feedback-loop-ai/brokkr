@@ -211,9 +211,13 @@ without declaring `secrets` on each seat (decision 0012's proposed
   the site's hands state and the boundary the bundle was compiled under)
   and reports whether the credential is delivered from the resolved store
   (naming the store and why it was chosen), bound by a declaring seat, or
-  ambient. It names any dsh candidate left undelivered and why — dsh's own
-  tools are live, the realm's boundary (`harness` or `open`) builds no
-  Brokkr box, or the launch cannot be proven sealed. It warns the ambient
+  ambient. A candidate is delivered only where `brokkr run` would also
+  start the bundle on this host (under `namespace`, with `bwrap` on `PATH`)
+  and the driver can bind the stored value (it must be UTF-8). It names any
+  dsh candidate left undelivered and why — dsh's own tools are live, the
+  realm's boundary (`harness` or `open`) builds no Brokkr box, the launch
+  cannot be proven sealed, launch refuses the bundle here, or the stored
+  value cannot be bound. It warns the ambient
   variable wherever any candidate of the route is not delivered it, naming
   that candidate and why, even where other candidates of the route are
   delivered; a route whose every candidate is delivered does not warn. Where

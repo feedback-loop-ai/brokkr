@@ -191,10 +191,13 @@ proposed 2026-11-30 addendum to decision 0012 (operator ruling `#1461`,
   carries Brokkr's sealed boxed hands on that route (decided by the same
   rule the driver calls at spawn, using the site's hands state and the
   boundary the bundle was compiled under, the one the engine seals its
-  launches from) and the resolved secrets store holds the variable. Where
-  delivery is not proven (for example an unboxed boundary such as
-  `harness` or `open`, a boundary that cannot be proven ahead of time, or
-  a realms map that cannot be read, which names no boundary at all),
+  launches from), a launch on this host would start that bundle (the
+  boundary check launch calls passes on this `PATH`), and the resolved
+  secrets store holds the variable with a value the driver's binder takes.
+  Where delivery is not proven (for example an unboxed boundary such as
+  `harness` or `open`, a boundary that cannot be proven ahead of time, a
+  bundle launch refuses here, a value the binder refuses, or a realms map
+  that cannot be read, which names no boundary at all),
   `doctor` never reports delivered. It warns the ambient variable wherever
   any candidate of the route is not delivered it, naming that candidate and
   why, whatever else binds the variable; a route whose every candidate is
@@ -206,14 +209,20 @@ proposed 2026-11-30 addendum to decision 0012 (operator ruling `#1461`,
   store and why it was chosen), bound by a declaring seat, or ambient. It
   also names each dsh candidate left undelivered and why — dsh's own tools
   are live (no Brokkr hands), the realm's boundary builds no Brokkr box,
-  or the launch is not proven sealed. Doctor prints store paths and
-  variable names only, never a value.
+  the launch is not proven sealed, launch refuses the bundle here, or the
+  binder refuses the stored value. Doctor prints store paths and variable
+  names only, never a value, and learns of each name only whether its value
+  binds.
 - **Enforcement binding.** `route_credential_delivery` in
   `crates/brokkr-protocol/src/adapters/route_credential.rs` (the single
   rule read by both the driver and `doctor`, which delivers where
   `sealed_servers` in `crates/brokkr-protocol/src/adapters/mcp.rs` declares
   the box's hands), `Bundle::route_credential_sites`
-  in `crates/brokkr-runtime/src/bundle/route_credential.rs`, and `report`
-  and `report_route` in `crates/brokkr-cli/src/doctor/secrets.rs`
+  in `crates/brokkr-runtime/src/bundle/route_credential.rs`,
+  `refuse_unboxable` in `crates/brokkr-runtime/src/boundary.rs` (the check
+  launch calls), the binder's rule that `bind_environment` and
+  `store_bindability` read in `crates/brokkr-protocol/src/secret/store.rs`,
+  and `report`, `report_route` and `host_answer` in
+  `crates/brokkr-cli/src/doctor/secrets.rs`
   (replacing the retired `report_ambient_credentials` in
   `crates/brokkr-cli/src/doctor.rs`).

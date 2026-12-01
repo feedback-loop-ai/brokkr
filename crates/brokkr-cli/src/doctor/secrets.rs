@@ -6,18 +6,22 @@
 //! (`flag`, `workspace`, `host`, or `default`). Then, for each route declared
 //! in the adapters tree, it reports whether the credential is delivered from
 //! the store to a dsh hands candidate, bound by a declaring seat, or ambient,
-//! and names any dsh candidate left undelivered because dsh's own tools are
-//! live. The ambient variable is warned wherever any candidate of the route is
-//! not delivered it. Where the realms map cannot be read, no boundary is
-//! known: every route credential is declared, not proven delivered. Names
-//! only, never a value.
+//! and names any dsh candidate left undelivered and why. A candidate is
+//! delivered only where the driver's delivery rule says so, launch would
+//! start the bundle on this host ([`launch_refusal`]) and the driver's binder
+//! takes the stored value. The ambient variable is warned wherever any
+//! candidate of the route is not delivered it. Where the realms map cannot be
+//! read, no boundary is known: every route credential is declared, not proven
+//! delivered. Names only, never a value.
 
+use std::ffi::OsStr;
 use std::path::Path;
 
 use brokkr_protocol::adapters::{NotDeliveredReason, RouteCredentialDelivery};
+use brokkr_runtime::boundary::refuse_unboxable;
 use brokkr_runtime::bundle::RouteCredentialSite;
 use brokkr_runtime::places::{SecretsStore, SecretsStoreError};
-use brokkr_runtime::Adapters;
+use brokkr_runtime::{Adapters, Bundle};
 
 use super::{BundleCredentials, Report, Seats};
 
@@ -36,8 +40,8 @@ pub(super) fn report(
             return;
         }
     };
-    let held = match brokkr_protocol::secret::store_names(&secrets_store.path) {
-        Ok(names) => {
+    let held = match brokkr_protocol::secret::store_bindability(&secrets_store.path) {
+        Ok(held) => {
             report.ok(
                 "secrets store",
                 format!(
@@ -46,7 +50,7 @@ pub(super) fn report(
                     secrets_store.source
                 ),
             );
-            names
+            held
         }
         Err(error) => {
             report.warn(
@@ -77,17 +81,59 @@ pub(super) fn report(
     }
 }
 
+/// Why launch would refuse `bundle` on this host, looking for a boundary's
+/// tool on `search_path`: the answer of the very function launch calls
+/// before any driver starts, or `None` where it passes (#1461).
+pub(super) fn launch_refusal(bundle: &Bundle, search_path: &OsStr) -> Option<String> {
+    refuse_unboxable(bundle, search_path)
+        .err()
+        .map(|refusal| refusal.to_string())
+}
+
+/// What the resolved store holds of a route credential's variable: its name
+/// and whether the driver's binder takes the value, never the value.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum Stored {
+    /// The store holds no such name.
+    #[default]
+    Nothing,
+    /// It holds a value the binder takes.
+    Bindable,
+    /// It holds a value the binder refuses, so nothing is handed it.
+    Refused,
+}
+
+impl Stored {
+    /// `variable` as `held`, the store reader's answer per name, has it.
+    fn of(held: &[(String, bool)], variable: &str) -> Stored {
+        match held.iter().find(|(name, _)| name == variable) {
+            Some((_, true)) => Stored::Bindable,
+            Some((_, false)) => Stored::Refused,
+            None => Stored::Nothing,
+        }
+    }
+
+    /// What the unread map's line says the store holds.
+    fn words(self) -> &'static str {
+        match self {
+            Stored::Nothing => "does not hold it",
+            Stored::Bindable => "holds it",
+            Stored::Refused => "holds a value the driver's binder refuses for it",
+        }
+    }
+}
+
 /// Report one route's credential status against `secrets_store`, `seats` and
 /// `ambient`.
 fn report_route(
     report: &mut Report,
     (route, variable): (&str, &str),
     secrets_store: &SecretsStore,
-    held: &[String],
+    held: &[(String, bool)],
     seats: Seats<'_>,
     ambient: fn(&str) -> bool,
 ) {
-    let in_store = held.iter().any(|name| name == variable);
+    let stored = Stored::of(held, variable);
     let label = format!("credential {route}");
     match seats {
         Seats::Declared(bundle) => {
@@ -95,7 +141,7 @@ fn report_route(
                 report,
                 (&label, route, variable),
                 secrets_store,
-                in_store,
+                stored,
                 bundle,
                 ambient,
             );
@@ -104,7 +150,7 @@ fn report_route(
             report,
             (&label, route, variable),
             secrets_store,
-            in_store,
+            stored,
             seats,
             unchecked_note(seats),
             ambient,
@@ -113,7 +159,7 @@ fn report_route(
             report,
             (&label, route, variable),
             secrets_store,
-            in_store,
+            stored,
             unread,
             ambient,
         ),
@@ -136,18 +182,18 @@ fn report_map_unread(
     report: &mut Report,
     (label, route, variable): (&str, &str, &str),
     secrets_store: &SecretsStore,
-    in_store: bool,
+    stored: Stored,
     unread: &str,
     ambient: fn(&str) -> bool,
 ) {
-    let holds = if in_store { "holds" } else { "does not hold" };
     report.warn(
         label,
         format!(
             "'{variable}' is declared, not proven delivered, because the realms map cannot be \
-             read: {unread}; store {} ({}) {holds} it (decision 0040 ruling 4)",
+             read: {unread}; store {} ({}) {} (decision 0040 ruling 4)",
             secrets_store.path.display(),
-            secrets_store.source
+            secrets_store.source,
+            stored.words()
         ),
     );
     if ambient(variable) {
@@ -170,52 +216,99 @@ fn format_site(site: &RouteCredentialSite) -> String {
     }
 }
 
-/// Partition dsh site candidates for `(route, variable)` using the shared
-/// [`RouteCredentialDelivery`] answer into delivered and undelivered (with
-/// each undelivered candidate's reason).
-fn partition_dsh_sites(
-    routes: &[RouteCredentialSite],
+/// Why a candidate is not proven to be handed its route credential here: the
+/// driver's delivery rule withholds it, or this host would refuse the launch,
+/// or the driver's binder refuses the stored value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Withheld<'a> {
+    /// The delivery rule's own reason.
+    Rule(NotDeliveredReason),
+    /// Launch refuses the bundle on this host, in these words.
+    Unlaunchable(&'a str),
+    /// The driver's binder refuses the value the store holds.
+    Refused,
+}
+
+/// A candidate's route credential on this host.
+#[derive(Debug, PartialEq, Eq)]
+enum Answer<'a> {
+    NotDsh,
+    Delivered,
+    Withheld(Withheld<'a>),
+}
+
+/// What this host makes of a candidate the delivery rule answered
+/// `delivery`. A candidate with dsh's own tools keeps the rule's reason;
+/// every one on a hands site is withheld where launch refuses the bundle
+/// ([`launch_refusal`]); and one the rule delivers is withheld where the
+/// binder refuses the value (#1461).
+fn host_answer(
+    delivery: RouteCredentialDelivery,
+    unlaunchable: Option<&str>,
+    stored: Stored,
+) -> Answer<'_> {
+    use NotDeliveredReason::{NoHands, UnboxedBoundary, UnsealedLaunch};
+    use RouteCredentialDelivery::{DeclaredNotDelivered, Delivered, NotDsh};
+    match (delivery, unlaunchable) {
+        (NotDsh, _) => Answer::NotDsh,
+        (DeclaredNotDelivered(NoHands), _) => Answer::Withheld(Withheld::Rule(NoHands)),
+        (Delivered | DeclaredNotDelivered(UnboxedBoundary(_) | UnsealedLaunch), Some(refusal)) => {
+            Answer::Withheld(Withheld::Unlaunchable(refusal))
+        }
+        (DeclaredNotDelivered(reason), None) => Answer::Withheld(Withheld::Rule(reason)),
+        (Delivered, None) if stored == Stored::Refused => Answer::Withheld(Withheld::Refused),
+        (Delivered, None) => Answer::Delivered,
+    }
+}
+
+/// Partition the dsh site candidates of `(route, variable)` into those
+/// delivered here and those withheld, each with why ([`host_answer`]).
+fn partition_dsh_sites<'a>(
+    bundle: BundleCredentials<'a>,
     route: &str,
     variable: &str,
-) -> (Vec<String>, Vec<(String, NotDeliveredReason)>) {
+    stored: Stored,
+) -> (Vec<String>, Vec<(String, Withheld<'a>)>) {
     let mut delivered = Vec::new();
     let mut undelivered = Vec::new();
-    for site in routes {
-        if site.route == route && site.variable == variable {
-            match site.delivery {
-                RouteCredentialDelivery::Delivered => delivered.push(format_site(site)),
-                RouteCredentialDelivery::DeclaredNotDelivered(reason) => {
-                    undelivered.push((format_site(site), reason));
-                }
-                RouteCredentialDelivery::NotDsh => {}
-            }
+    let wanted = bundle
+        .routes
+        .iter()
+        .filter(|site| site.route == route && site.variable == variable);
+    for site in wanted {
+        match host_answer(site.delivery, bundle.unlaunchable, stored) {
+            Answer::Delivered => delivered.push(format_site(site)),
+            Answer::Withheld(why) => undelivered.push((format_site(site), why)),
+            Answer::NotDsh => {}
         }
     }
     (delivered, undelivered)
 }
 
 /// Emit one warning per distinct undelivered reason for `(route, variable)`,
-/// naming the affected candidates and the reason (boundary, live dsh tools, or
-/// unproven seal).
+/// naming the affected candidates and the reason (boundary, live dsh tools,
+/// unproven seal, a refused launch or a refused value).
 fn warn_undelivered(
     report: &mut Report,
     route: &str,
     variable: &str,
-    undelivered: &[(String, NotDeliveredReason)],
+    undelivered: &[(String, Withheld<'_>)],
 ) {
     for (reason, sites) in by_reason(undelivered) {
         let sites = sites.join(", ");
         let why = reason_phrase(reason);
         let detail = match reason {
-            NotDeliveredReason::NoHands => format!(
+            Withheld::Rule(NotDeliveredReason::NoHands) => format!(
                 "'{variable}' is undelivered for {sites} because {why} (only dsh hands seats \
                  receive route credentials from the store)"
             ),
-            NotDeliveredReason::UnboxedBoundary(_) => format!(
+            Withheld::Rule(NotDeliveredReason::UnboxedBoundary(_)) => format!(
                 "'{variable}' is undelivered for {sites} because {why} (only dsh launches with \
                  sealed boxed hands receive route credentials from the store)"
             ),
-            NotDeliveredReason::UnsealedLaunch => {
+            Withheld::Rule(NotDeliveredReason::UnsealedLaunch)
+            | Withheld::Unlaunchable(_)
+            | Withheld::Refused => {
                 format!("'{variable}' is declared, not proven delivered for {sites} because {why}")
             }
         };
@@ -223,8 +316,19 @@ fn warn_undelivered(
     }
 }
 
-/// Shared human phrase for each [`NotDeliveredReason`] (decision 0071 ruling 5).
-fn reason_phrase(reason: NotDeliveredReason) -> String {
+/// Shared human phrase for each [`Withheld`] reason (decision 0071 ruling 5).
+fn reason_phrase(why: Withheld<'_>) -> String {
+    match why {
+        Withheld::Rule(reason) => rule_phrase(reason),
+        Withheld::Unlaunchable(refusal) => {
+            format!("launch refuses this bundle on this host: {refusal}")
+        }
+        Withheld::Refused => "the driver's binder refuses the value the store holds".to_string(),
+    }
+}
+
+/// The delivery rule's own reasons, in words.
+fn rule_phrase(reason: NotDeliveredReason) -> String {
     match reason {
         NotDeliveredReason::NoHands => "dsh's own tools are live".to_string(),
         NotDeliveredReason::UnboxedBoundary(boundary) => {
@@ -237,8 +341,10 @@ fn reason_phrase(reason: NotDeliveredReason) -> String {
 }
 
 /// The undelivered candidates grouped by their reason, in first-seen order.
-fn by_reason(undelivered: &[(String, NotDeliveredReason)]) -> Vec<(NotDeliveredReason, Vec<&str>)> {
-    let mut grouped: Vec<(NotDeliveredReason, Vec<&str>)> = Vec::new();
+fn by_reason<'s, 'a>(
+    undelivered: &'s [(String, Withheld<'a>)],
+) -> Vec<(Withheld<'a>, Vec<&'s str>)> {
+    let mut grouped: Vec<(Withheld<'a>, Vec<&str>)> = Vec::new();
     for (site, reason) in undelivered {
         if let Some((_, sites)) = grouped.iter_mut().find(|(r, _)| r == reason) {
             sites.push(site);
@@ -254,12 +360,12 @@ fn by_reason(undelivered: &[(String, NotDeliveredReason)]) -> Vec<(NotDeliveredR
 /// holds the default and says nothing of them.
 #[derive(Clone, Copy, Default)]
 struct RouteAmbient<'a> {
-    /// The store holds the variable.
-    in_store: bool,
+    /// What the store holds of the variable.
+    stored: Stored,
     /// A candidate is delivered it where the store holds it.
     delivered: bool,
     /// Each candidate not delivered it, with why.
-    undelivered: &'a [(String, NotDeliveredReason)],
+    undelivered: &'a [(String, Withheld<'a>)],
 }
 
 /// Report one route against a compiled bundle (R7): delivered to dsh hands
@@ -271,42 +377,85 @@ fn report_with_bundle(
     report: &mut Report,
     (label, route, variable): (&str, &str, &str),
     secrets_store: &SecretsStore,
-    in_store: bool,
+    stored: Stored,
     bundle: BundleCredentials<'_>,
     ambient: fn(&str) -> bool,
 ) {
-    let (delivered, undelivered) = partition_dsh_sites(bundle.routes, route, variable);
+    let (delivered, undelivered) = partition_dsh_sites(bundle, route, variable, stored);
     let is_declared = bundle.declared.contains(variable);
-    let store_desc = format!(
-        "{} ({})",
-        secrets_store.path.display(),
-        secrets_store.source
-    );
-    let satisfied = in_store && (!delivered.is_empty() || is_declared);
-    if satisfied {
-        let how = if delivered.is_empty() {
-            format!("bound by store {store_desc} and a declaring seat")
-        } else {
-            format!(
-                "delivered from store {store_desc} to dsh hands candidate(s) {}",
-                delivered.join(", ")
-            )
-        };
-        report.ok(label, format!("'{variable}' is {how}"));
-    }
-    if ambient(variable) && (!satisfied || !undelivered.is_empty()) {
+    let satisfied = stored == Stored::Bindable && (!delivered.is_empty() || is_declared);
+    let warned = ambient(variable) && (!satisfied || !undelivered.is_empty());
+    let holding = (delivered.as_slice(), is_declared, stored);
+    let store_desc = describe(secrets_store);
+    report_label(report, (label, variable), &store_desc, holding, warned);
+    if warned {
         let facts = RouteAmbient {
-            in_store,
+            stored,
             delivered: !delivered.is_empty(),
             undelivered: &undelivered,
         };
         let seats = Seats::Declared(bundle);
         warn_ambient(report, route, variable, &secrets_store.path, seats, facts);
-    } else if !satisfied {
-        let holding = (delivered.as_slice(), is_declared, in_store);
-        report_unsatisfied(report, (label, variable), &store_desc, holding);
     }
     warn_undelivered(report, route, variable, &undelivered);
+}
+
+/// A store as a report line names it: its path and why it was chosen.
+fn describe(store: &SecretsStore) -> String {
+    format!("{} ({})", store.path.display(), store.source)
+}
+
+/// The route's own line against a compiled bundle: that the binder refuses
+/// the stored value, that the store satisfies the route, or, where no
+/// ambient warning answers for it, what the store lacks.
+fn report_label(
+    report: &mut Report,
+    names: (&str, &str),
+    store_desc: &str,
+    (delivered, is_declared, stored): (&[String], bool, Stored),
+    warned: bool,
+) {
+    match stored {
+        Stored::Refused => report_refused(report, names, store_desc),
+        Stored::Bindable if !delivered.is_empty() || is_declared => {
+            report_satisfied(report, names, store_desc, delivered)
+        }
+        Stored::Bindable | Stored::Nothing if !warned => {
+            let holding = (delivered, is_declared, stored == Stored::Bindable);
+            report_unsatisfied(report, names, store_desc, holding)
+        }
+        Stored::Bindable | Stored::Nothing => {}
+    }
+}
+
+/// The line of a route the store satisfies: delivered to its dsh hands
+/// candidates, or bound by a declaring seat.
+fn report_satisfied(
+    report: &mut Report,
+    (label, variable): (&str, &str),
+    store_desc: &str,
+    delivered: &[String],
+) {
+    let how = if delivered.is_empty() {
+        format!("bound by store {store_desc} and a declaring seat")
+    } else {
+        format!(
+            "delivered from store {store_desc} to dsh hands candidate(s) {}",
+            delivered.join(", ")
+        )
+    };
+    report.ok(label, format!("'{variable}' is {how}"));
+}
+
+/// The line of a route whose stored value the driver's binder refuses.
+fn report_refused(report: &mut Report, (label, variable): (&str, &str), store_desc: &str) {
+    report.warn(
+        label,
+        format!(
+            "'{variable}' is declared, not proven delivered, because the driver's binder \
+             refuses the value held in store {store_desc} (decision 0040 ruling 4)"
+        ),
+    );
 }
 
 /// The line of a route the store satisfies nothing of and no ambient value
@@ -354,44 +503,50 @@ fn report_unsatisfied(
 }
 
 /// Report one route when seat declarations are unavailable (either no bundle
-/// was given or the bundle did not compile).
+/// was given or the bundle did not compile). The ambient variable is warned
+/// where the store holds no value the binder takes.
 fn report_without_bundle(
     report: &mut Report,
     (label, route, variable): (&str, &str, &str),
     secrets_store: &SecretsStore,
-    in_store: bool,
+    stored: Stored,
     seats: Seats<'_>,
     note: &str,
     ambient: fn(&str) -> bool,
 ) {
-    if in_store {
-        report.ok(
+    let warned = stored != Stored::Bindable && ambient(variable);
+    let store_desc = describe(secrets_store);
+    let holding = (stored, warned);
+    report_membership(report, (label, variable), &store_desc, holding, note);
+    if warned {
+        let facts = RouteAmbient::default();
+        warn_ambient(report, route, variable, &secrets_store.path, seats, facts);
+    }
+}
+
+/// The route's line where no bundle can be asked: what the store holds of
+/// it, and, where no ambient warning answers, that nothing holds it.
+fn report_membership(
+    report: &mut Report,
+    (label, variable): (&str, &str),
+    store_desc: &str,
+    (stored, warned): (Stored, bool),
+    note: &str,
+) {
+    match stored {
+        Stored::Bindable => report.ok(
+            label,
+            format!("'{variable}' is held in store {store_desc} ({note}; decision 0040 ruling 4)"),
+        ),
+        Stored::Refused => report_refused(report, (label, variable), store_desc),
+        Stored::Nothing if warned => {}
+        Stored::Nothing => report.ok(
             label,
             format!(
-                "'{variable}' is held in store {} ({}) ({note}; decision 0040 ruling 4)",
-                secrets_store.path.display(),
-                secrets_store.source
+                "'{variable}' is unbound (not in store {store_desc} and not set in the \
+                 environment; {note})"
             ),
-        );
-    } else if ambient(variable) {
-        warn_ambient(
-            report,
-            route,
-            variable,
-            &secrets_store.path,
-            seats,
-            RouteAmbient::default(),
-        );
-    } else {
-        report.ok(
-            label,
-            format!(
-                "'{variable}' is unbound (not in store {} ({}) and not set in the \
-                 environment; {note})",
-                secrets_store.path.display(),
-                secrets_store.source
-            ),
-        );
+        ),
     }
 }
 
@@ -463,21 +618,28 @@ fn declared_ambient_note(
     facts: RouteAmbient<'_>,
 ) -> String {
     let store = secrets_store.display();
-    let unserved = (seat_declared && !facts.in_store).then(|| {
+    let lacking = facts.stored == Stored::Nothing;
+    let unserved = (seat_declared && lacking).then(|| {
         format!(
             "the seat declaring it can be handed nothing the bindings \
              store at {store} does not hold (decision 0040 ruling 4 — store \
              membership is necessary for a binding)"
         )
     });
-    let missing = (facts.delivered && !facts.in_store).then(|| {
+    let missing = (facts.delivered && lacking).then(|| {
         format!(
             "route '{route}' wants '{variable}' for dsh hands delivery, but the bindings \
              store at {store} does not hold it (decision 0040 ruling 4)"
         )
     });
+    let refused = (facts.stored == Stored::Refused).then(|| {
+        format!(
+            "the driver's binder refuses the value the bindings store at {store} holds, so \
+             nothing is handed it (decision 0040 ruling 4)"
+        )
+    });
     let withheld = undelivered_note(route, variable, facts.undelivered);
-    let checked: Vec<String> = [unserved, missing, withheld]
+    let checked: Vec<String> = [unserved, missing, refused, withheld]
         .into_iter()
         .flatten()
         .collect();
@@ -493,7 +655,7 @@ fn declared_ambient_note(
 fn undelivered_note(
     route: &str,
     variable: &str,
-    undelivered: &[(String, NotDeliveredReason)],
+    undelivered: &[(String, Withheld<'_>)],
 ) -> Option<String> {
     let candidates: Vec<String> = by_reason(undelivered)
         .into_iter()

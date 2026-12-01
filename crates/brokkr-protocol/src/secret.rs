@@ -126,8 +126,8 @@ pub(crate) fn bind_environment(
     bindings: &[BoundSecret],
 ) -> Result<(), BindError> {
     for binding in bindings {
-        let value = std::str::from_utf8(binding.secret.expose_for_spawn())
-            .map_err(|_| BindError::NotUtf8(binding.name.clone()))?;
+        let value = store::bindable(binding.secret.expose_for_spawn())
+            .ok_or_else(|| BindError::NotUtf8(binding.name.clone()))?;
         command.env(&binding.name, value);
     }
     Ok(())
@@ -275,14 +275,9 @@ fn quoted_reference(text: &str, at: usize, name_end: usize) -> &str {
 
 /// Parse the store at `path` through the one handle the typed reader
 /// checks and reads; no entry where nothing stands there
-/// ([`store::stands`]). The typed cause becomes text only here.
+/// ([`store::read_standing`]). The typed cause becomes text only here.
 fn read_store(path: &Path) -> Result<Vec<(String, Secret)>, String> {
-    store::stands(path)
-        .and_then(|stands| match stands {
-            true => open_store(path),
-            false => Ok(Vec::new()),
-        })
-        .map_err(|error| error.to_string())
+    store::read_standing(path).map_err(|error| error.to_string())
 }
 
 /// The path's mode refuses before any open, as it always has, so a broad
@@ -405,14 +400,6 @@ pub fn store_names(path: &Path) -> Result<Vec<String>, String> {
         .into_iter()
         .map(|(name, _)| name)
         .collect())
-}
-
-/// Every binding the store at `path` holds, from one open, for a read
-/// surface to mask against: none where nothing stands there, and a refusal
-/// for anything else that yields none, so no second lookup answers for a
-/// store the first one saw (#1461).
-pub fn store_bindings(path: &Path) -> Result<Vec<BoundSecret>, String> {
-    read_store(path).map(store::bind_every)
 }
 
 /// `brokkr system secrets remove`: Ok(true) when the name existed.
@@ -782,14 +769,13 @@ pub fn mask_text(bytes: &[u8], bindings: &[BoundSecret]) -> String {
 
 pub use guard::{json_numbers, Guard};
 pub use handoff::{exec_confined, send_environment};
-pub use store::file_type_label;
+pub use store::{file_type_label, store_bindability, store_bindings, StoreError};
 
 mod guard;
 pub(crate) mod handoff;
 mod mask;
 mod refusal;
 mod store;
-pub(crate) use store::StoreError;
 
 use mask::mask_needles;
 pub(crate) use mask::{mask_intersects, mask_split, MaskedSplit, SecretMatcher};

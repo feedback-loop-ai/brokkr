@@ -15,7 +15,7 @@ use super::{valid_name, wipe, BoundSecret, Secret};
 
 /// Why the store yielded no binding.
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum StoreError {
+pub enum StoreError {
     #[error("cannot read secrets store {}: {source}", .path.display())]
     Io {
         path: PathBuf,
@@ -97,12 +97,46 @@ pub(super) fn stands(path: &Path) -> Result<bool, StoreError> {
     }
 }
 
-/// Every parsed entry as a binding, in the store's own order.
-pub(super) fn bind_every(entries: Vec<(String, Secret)>) -> Vec<BoundSecret> {
-    entries
-        .into_iter()
-        .map(|(name, secret)| BoundSecret { name, secret })
-        .collect()
+/// Every entry the store at `path` holds, through the one handle the reader
+/// checks and reads; none where nothing stands there ([`stands`]).
+pub(super) fn read_standing(path: &Path) -> Result<Vec<(String, Secret)>, StoreError> {
+    match stands(path)? {
+        true => super::open_store(path),
+        false => Ok(Vec::new()),
+    }
+}
+
+/// Every binding the store at `path` holds, from one open, for a read
+/// surface to mask against: none where nothing stands there, and a refusal
+/// for anything else that yields none, so no second lookup answers for a
+/// store the first one saw (#1461).
+pub fn store_bindings(path: &Path) -> Result<Vec<BoundSecret>, StoreError> {
+    read_standing(path).map(|entries| {
+        let bound = entries.into_iter();
+        bound
+            .map(|(name, secret)| BoundSecret { name, secret })
+            .collect()
+    })
+}
+
+/// Each name the store at `path` holds, from one read, with whether the
+/// driver's binder takes its value ([`bindable`]), and never a value:
+/// what `brokkr doctor` reads before it calls a credential delivered (#1461).
+pub fn store_bindability(path: &Path) -> Result<Vec<(String, bool)>, StoreError> {
+    let entries = read_standing(path)?;
+    let answered = entries.into_iter().map(|(name, secret)| {
+        let binds = bindable(&secret.bytes).is_some();
+        (name, binds)
+    });
+    Ok(answered.collect())
+}
+
+/// The binder's one acceptance rule: the text a child's environment is given
+/// for `value`, or `None` where it cannot be bound.
+/// [`super::bind_environment`] binds by it, and [`store_bindability`]
+/// answers by it.
+pub(super) fn bindable(value: &[u8]) -> Option<&str> {
+    std::str::from_utf8(value).ok()
 }
 
 /// The store at `path` opened for reading without waiting on a peer

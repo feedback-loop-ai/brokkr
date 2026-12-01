@@ -422,6 +422,8 @@ fn probe_providers(
 struct BundleCredentials<'a> {
     declared: &'a BTreeSet<String>,
     routes: &'a [brokkr_runtime::bundle::RouteCredentialSite],
+    /// Why launch would refuse the bundle on this host, if it would.
+    unlaunchable: Option<&'a str>,
 }
 
 #[derive(Clone, Copy)]
@@ -520,6 +522,9 @@ pub(crate) fn doctor(
         });
     let mapped = world.as_ref().ok().and_then(Option::as_ref);
     let inspected = folder::bundle(bundle, defaults, realms, &world);
+    // The search path a launch from this shell looks for its boundary's
+    // tool on, read as the run verbs read it.
+    let search_path = std::env::var_os("PATH").unwrap_or_default();
     let (mut report, availability) = doctor_observed(
         &inspected,
         Paths {
@@ -527,6 +532,7 @@ pub(crate) fn doctor(
             library_root: &defaults.agents,
             adapters_root: &defaults.adapters,
             secrets_store: &defaults.secrets,
+            search_path: &search_path,
         },
         tool_version,
         ambient_variable,
@@ -827,6 +833,8 @@ fn doctor_in(
             library_root,
             adapters_root,
             secrets_store: &secrets_store,
+            // No boundary tool: a test of delivery names its own path.
+            search_path: std::ffi::OsStr::new(""),
         },
         probe,
         ambient,
@@ -862,6 +870,7 @@ fn doctor_observed(
         library_root,
         adapters_root,
         secrets_store,
+        search_path,
     } = paths;
     let mut report = Report {
         healthy: true,
@@ -952,9 +961,15 @@ fn doctor_observed(
         .compiled()
         .map(brokkr_runtime::Bundle::route_credential_sites)
         .unwrap_or_default();
+    // Asked of the very function launch calls, so no credential is reported
+    // delivered where launch would refuse the bundle (#1461).
+    let unlaunchable = bundle
+        .compiled()
+        .and_then(|bundle| secrets::launch_refusal(bundle, search_path));
     let creds = declared.as_ref().map(|declared| BundleCredentials {
         declared,
         routes: &route_sites,
+        unlaunchable: unlaunchable.as_deref(),
     });
     let seats = credential_seats(boundary, bundle, creds);
     secrets::report(&mut report, adapters_root, secrets_store, seats, ambient);

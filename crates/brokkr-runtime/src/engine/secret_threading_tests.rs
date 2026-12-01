@@ -308,6 +308,7 @@ fn brokkr_runtime_production_code_never_touches_the_secret_store() {
             "read_store",
             "store_names",
             "store_bindings",
+            "store_bindability",
             "store_set",
         ] {
             assert!(

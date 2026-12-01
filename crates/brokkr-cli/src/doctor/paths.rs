@@ -12,14 +12,16 @@ use crate::folder::FolderError;
 mod trees;
 
 /// The paths a report reads, one parameter (decision 0071 ruling 10):
-/// the journal, or why it has none, the agent library, the adapters and
-/// the secrets store.
+/// the journal, or why it has none, the agent library, the adapters, the
+/// secrets store, and the search path a launch here finds its boundary's
+/// tool on.
 pub(super) struct Paths<'a> {
     pub(super) db: Result<&'a Path, &'a FolderError>,
     pub(super) library_root: &'a Path,
     pub(super) adapters_root: &'a Path,
     pub(super) secrets_store:
         &'a Result<brokkr_runtime::places::SecretsStore, brokkr_runtime::places::SecretsStoreError>,
+    pub(super) search_path: &'a std::ffi::OsStr,
 }
 
 /// Deliberately read-write, unlike every reading verb (#375): the probe

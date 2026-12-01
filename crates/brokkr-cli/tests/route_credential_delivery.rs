@@ -5,9 +5,11 @@
 //! the ENGINE seals and dispatches it, and the REAL `{brokkr} driver dsh`
 //! reads the spawn input the engine handed it and spawns a fake dsh, which
 //! writes whether it holds the credential, never the value. The driver
-//! delivers exactly where doctor says "delivered". No attempt succeeds: under
-//! `namespace` the fake composes nothing, so the launch ends at the
-//! composition gate, whose probe is the spawn that holds the credential.
+//! delivers exactly where doctor says "delivered". Under `namespace` with no
+//! bubblewrap on the search path, doctor says nothing is delivered and
+//! `brokkr run` refuses the bundle. No attempt succeeds: under `namespace`
+//! the fake composes nothing, so the launch ends at the composition gate,
+//! whose probe is the spawn that holds the credential.
 
 use std::path::{Path, PathBuf};
 
@@ -104,6 +106,8 @@ fn tree(root: &Path) -> PathBuf {
         .status()
         .unwrap();
     assert!(init.success(), "git init -q at {}", root.display());
+    // A recipe library's mark, so `brokkr run` stands here (decision 0083).
+    write(&root.join("recipes/mark/bundle.json"), b"{}");
     root.join("recipe")
 }
 
@@ -148,29 +152,70 @@ fn map(root: &Path, boundary: Boundary) -> PathBuf {
     path
 }
 
-/// Whether `brokkr doctor`, asked of the recipe in this world, says the
-/// route's credential is delivered from the store.
-fn doctor_says_delivered(alone: &crate::isolated::Alone, root: &Path, map: &Path) -> bool {
-    let path = root.join("fake/path");
-    if !path.exists() {
-        std::fs::create_dir_all(&path).unwrap();
-        crate::brokkr_folder::plant_git(&path);
+/// A search path named `name` holding git and, with `bwrap`, a bubblewrap
+/// that answers its version.
+fn search_path(root: &Path, name: &str, bwrap: bool) -> PathBuf {
+    let path = root.join("fake").join(name);
+    std::fs::create_dir_all(&path).unwrap();
+    crate::brokkr_folder::plant_git(&path);
+    if bwrap {
+        script(
+            &path.join("bwrap"),
+            "echo 'bubblewrap 0.11.0'\n".to_string(),
+        );
     }
-    let mut doctor = alone.brokkr(["doctor", "--bundle", "recipe"]);
-    let out = doctor
+    path
+}
+
+/// `command`, aimed at the recipe's world at `root`, its store and a journal
+/// of its own, finding tools on `search` alone, with no ambient credential.
+fn aimed<'a>(
+    command: &'a mut std::process::Command,
+    (root, map, search): (&Path, &Path, &Path),
+    journal: &str,
+) -> &'a mut std::process::Command {
+    command
         .arg("--realms")
         .arg(map)
-        .args(["--secrets-file", "secrets.env", "--db", "doctor.db"])
-        .env("PATH", &path)
+        .args(["--secrets-file", "secrets.env", "--db", journal])
+        .env("PATH", search)
         .env("HOME", root.join("fake/home"))
         .env_remove("DASHSCOPE_API_KEY")
         .current_dir(root)
-        .output()
-        .unwrap();
+}
+
+/// Whether `brokkr doctor`, asked of the recipe in this world with `search`
+/// to find tools on, says the route's credential is delivered from the store.
+fn doctor_says_delivered(alone: &crate::isolated::Alone, world: (&Path, &Path, &Path)) -> bool {
+    let mut doctor = alone.brokkr(["doctor", "--bundle", "recipe"]);
+    let out = aimed(&mut doctor, world, "doctor.db").output().unwrap();
     let said = String::from_utf8_lossy(&out.stdout);
     assert!(said.contains("credential dashscope:"), "{said}");
     assert!(!said.contains(FAKE), "{said}");
     said.contains("'DASHSCOPE_API_KEY' is delivered from store")
+}
+
+/// Under `namespace` with no bubblewrap on the search path, `brokkr run`
+/// refuses the bundle before any driver starts, and doctor says nothing of
+/// the site is delivered.
+fn an_unlaunchable_site_is_delivered_nothing(
+    alone: &crate::isolated::Alone,
+    root: &Path,
+    map: &Path,
+) {
+    let bare = search_path(root, "bare", false);
+    assert!(!doctor_says_delivered(alone, (root, map, &bare)));
+    let mut run = crate::built::brokkr(["run", "--bundle", "recipe", "--feature", "route"]);
+    let out = aimed(&mut run, (root, map, &bare), "launch.db")
+        .output()
+        .unwrap();
+    let said = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{said}");
+    assert!(
+        said.contains("the `namespace` boundary needs `bwrap` on PATH"),
+        "{said}"
+    );
+    assert!(!root.join("fake/seen").exists(), "no driver started");
 }
 
 /// What the fake dsh saw once the engine had driven the site under
@@ -231,7 +276,11 @@ fn the_driver_delivers_exactly_where_doctor_says_delivered_under_every_boundary(
         let engine = fakes(&root);
         let map = map(&root, boundary);
 
-        let said = doctor_says_delivered(&alone, &root, &map);
+        if boundary == Boundary::Namespace {
+            an_unlaunchable_site_is_delivered_nothing(&alone, &root, &map);
+        }
+        let tools = search_path(&root, "tools", true);
+        let said = doctor_says_delivered(&alone, (&root, &map, &tools));
         let seen = driven(&root, &map, &engine, boundary);
 
         let delivered = seen.lines().any(|line| line == "delivered");

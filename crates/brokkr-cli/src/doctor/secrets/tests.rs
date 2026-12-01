@@ -44,6 +44,7 @@ fn render_declared(
         Seats::Declared(BundleCredentials {
             declared: &declared,
             routes,
+            unlaunchable: None,
         }),
         ambient,
     )
@@ -472,6 +473,46 @@ struct S1Fixture {
     plain_bundle: std::path::PathBuf,
     store_path: std::path::PathBuf,
     db: std::path::PathBuf,
+    /// A search path holding a bubblewrap, and one holding none.
+    tools: std::path::PathBuf,
+    no_tools: std::path::PathBuf,
+}
+
+/// `brokkr doctor`'s report over `fx`'s `bundle_dir` compiled under
+/// `boundary`, with the realms map answering `read`, the store at
+/// `store_path` and each boundary's tool looked for on `search_path`.
+fn observed(
+    fx: &S1Fixture,
+    (bundle_dir, boundary): (&Path, brokkr_core::realms::Boundary),
+    read: &Result<brokkr_core::realms::Boundary, String>,
+    (store_path, search_path): (&Path, &Path),
+    ambient: fn(&str) -> bool,
+) -> String {
+    let compiled =
+        brokkr_runtime::Bundle::compile_under(bundle_dir, &fx.agents, &fx.adapters, boundary)
+            .unwrap();
+    let inspected = crate::doctor::folder::Inspected::Given(bundle_dir.to_path_buf(), Ok(compiled));
+    let store = Ok(SecretsStore {
+        path: store_path.to_path_buf(),
+        source: SecretsStoreSource::Host,
+    });
+    let paths = crate::doctor::Paths {
+        db: Ok(&fx.db),
+        library_root: &fx.agents,
+        adapters_root: &fx.adapters,
+        secrets_store: &store,
+        search_path: search_path.as_os_str(),
+    };
+    crate::doctor::doctor_observed(
+        &inspected,
+        paths,
+        |_| Some("1.0".into()),
+        ambient,
+        read,
+        crate::doctor::no_composite,
+    )
+    .0
+    .render()
 }
 
 fn s1_boundary_fixture() -> S1Fixture {
@@ -527,6 +568,11 @@ fn s1_boundary_fixture() -> S1Fixture {
     std::fs::create_dir_all(store_path.parent().unwrap()).unwrap();
     brokkr_protocol::secret::store_set(&store_path, "DASHSCOPE_API_KEY", "fake-s1-cli-val")
         .unwrap();
+    let (tools, no_tools) = (root.join("tools"), root.join("no-tools"));
+    std::fs::create_dir_all(&tools).unwrap();
+    std::fs::create_dir_all(&no_tools).unwrap();
+    // The search a boundary's tool is found by reads a file's presence.
+    std::fs::write(tools.join("bwrap"), "").unwrap();
     S1Fixture {
         _dir,
         adapters,
@@ -535,6 +581,8 @@ fn s1_boundary_fixture() -> S1Fixture {
         plain_bundle: write_bundle("plain-bundle", "dash-plain"),
         store_path,
         db: root.join("journal.db"),
+        tools,
+        no_tools,
     }
 }
 
@@ -544,19 +592,13 @@ fn doctor_matches_driver_delivery_across_boundaries_no_hands_and_unproven() {
 
     let fx = s1_boundary_fixture();
     let run_doctor = |bundle_dir: &Path, boundary: Boundary| {
-        crate::doctor::doctor_in(
-            Some(bundle_dir),
-            &fx.db,
-            &fx.agents,
-            &fx.adapters,
-            &fx.store_path,
-            |_| Some("1.0".into()),
+        observed(
+            &fx,
+            (bundle_dir, boundary),
+            &Ok(boundary),
+            (&fx.store_path, &fx.tools),
             |name| name == "DASHSCOPE_API_KEY",
-            boundary,
-            None,
-            crate::doctor::no_composite,
         )
-        .render()
     };
 
     let ns = run_doctor(&fx.hands_bundle, Boundary::Namespace);
@@ -725,36 +767,13 @@ fn doctor_reports_nothing_delivered_where_the_realms_map_cannot_be_read() {
 
     let fx = s1_boundary_fixture();
     let report = |store_path: &Path, ambient: fn(&str) -> bool| {
-        let compiled = brokkr_runtime::Bundle::compile_under(
-            &fx.hands_bundle,
-            &fx.agents,
-            &fx.adapters,
-            Boundary::Namespace,
-        )
-        .unwrap();
-        let inspected =
-            crate::doctor::folder::Inspected::Given(fx.hands_bundle.clone(), Ok(compiled));
-        let store = Ok(SecretsStore {
-            path: store_path.to_path_buf(),
-            source: SecretsStoreSource::Host,
-        });
-        let paths = crate::doctor::Paths {
-            db: Ok(&fx.db),
-            library_root: &fx.agents,
-            adapters_root: &fx.adapters,
-            secrets_store: &store,
-        };
-        let unread = Err("the map's own words".to_string());
-        crate::doctor::doctor_observed(
-            &inspected,
-            paths,
-            |_| Some("1.0".into()),
+        observed(
+            &fx,
+            (&fx.hands_bundle, Boundary::Namespace),
+            &Err("the map's own words".to_string()),
+            (store_path, &fx.tools),
             ambient,
-            &unread,
-            crate::doctor::no_composite,
         )
-        .0
-        .render()
     };
     let declared = |holds: &str, store: &Path| {
         format!(
@@ -831,4 +850,211 @@ fn public_doctor_over_an_unreadable_realms_map_prints_no_delivery() {
         "{rendered}"
     );
     assert!(!rendered.contains("fake-ambient-1461br2"), "{rendered}");
+}
+
+const AMBIENT: &str = "warn     route dashscope: credential 'DASHSCOPE_API_KEY' is satisfied from \
+                       the process environment";
+const DELIVERED: &str = "is delivered from store";
+
+/// Whether the ambient environment of a report carries the dashscope key.
+fn ambient_dashscope(name: &str) -> bool {
+    name == "DASHSCOPE_API_KEY"
+}
+
+/// #1461: where launch would refuse the bundle on this host, no credential on
+/// a hands site is reported delivered: each is declared, not proven delivered,
+/// with launch's own refusal, and the ambient variable is warned. A namespace
+/// bundle whose search path holds no bubblewrap is refused, and so is one
+/// under a boundary no engine here builds.
+#[test]
+fn doctor_delivers_nothing_where_launch_would_refuse_the_bundle() {
+    use brokkr_core::realms::Boundary;
+
+    let fx = s1_boundary_fixture();
+    let report = |tools: &Path| {
+        observed(
+            &fx,
+            (&fx.hands_bundle, Boundary::Namespace),
+            &Ok(Boundary::Namespace),
+            (&fx.store_path, tools),
+            ambient_dashscope,
+        )
+    };
+    let found = report(&fx.tools);
+    assert!(
+        found.contains(DELIVERED) && !found.contains(AMBIENT),
+        "{found}"
+    );
+
+    let refused = report(&fx.no_tools);
+    assert!(!refused.contains(DELIVERED), "{refused}");
+    assert!(
+        refused.contains(AMBIENT)
+            && refused.contains(
+                "because launch refuses this bundle on this host: the `namespace` boundary needs \
+                 `bwrap` on PATH"
+            ),
+        "{refused}"
+    );
+
+    let store = SecretsStore {
+        path: fx.store_path.clone(),
+        source: SecretsStoreSource::Host,
+    };
+    for boundary in [Boundary::Namespace, Boundary::Seatbelt] {
+        let mut compiled = brokkr_runtime::Bundle::compile_under(
+            &fx.hands_bundle,
+            &fx.agents,
+            &fx.adapters,
+            Boundary::Namespace,
+        )
+        .unwrap();
+        compiled.boundary = boundary;
+        let refusal = launch_refusal(&compiled, fx.no_tools.as_os_str()).unwrap();
+        let sites = compiled.route_credential_sites();
+        let declared = BTreeSet::new();
+        let seats = Seats::Declared(BundleCredentials {
+            declared: &declared,
+            routes: &sites,
+            unlaunchable: Some(&refusal),
+        });
+        let out = render_report(&fx.adapters, &store, seats, ambient_dashscope);
+        let why = format!("because launch refuses this bundle on this host: {refusal}");
+        assert!(!out.contains(DELIVERED), "{out}");
+        assert!(
+            out.contains(&format!(
+                "warn     route dashscope undelivered: 'DASHSCOPE_API_KEY' is declared, not \
+                 proven delivered for work (dash-hands (qwen4-max)) {why}"
+            )),
+            "{out}"
+        );
+        assert!(
+            out.contains(AMBIENT)
+                && out.contains(&format!(
+                    "route 'dashscope' declares 'DASHSCOPE_API_KEY', but it is not delivered {why}"
+                )),
+            "{out}"
+        );
+    }
+}
+
+/// #1461: a stored value the driver's binder refuses is delivered to nothing:
+/// declared, not proven delivered, with the reason, and the ambient variable
+/// warned, whether a bundle, no bundle or an unread map answers for it. No
+/// line carries a byte of the value.
+#[test]
+fn doctor_delivers_no_value_the_binder_refuses() {
+    use brokkr_core::realms::Boundary;
+
+    let fx = s1_boundary_fixture();
+    std::fs::write(&fx.store_path, b"DASHSCOPE_API_KEY=fake-raw-\xff-1461br3\n").unwrap();
+    let store = SecretsStore {
+        path: fx.store_path.clone(),
+        source: SecretsStoreSource::Host,
+    };
+    let at = format!("{} (host)", fx.store_path.display());
+    let line = format!(
+        "warn     credential dashscope: 'DASHSCOPE_API_KEY' is declared, not proven delivered, \
+         because the driver's binder refuses the value held in store {at} (decision 0040 ruling 4)"
+    );
+    let noted = format!(
+        "the driver's binder refuses the value the bindings store at {} holds, so nothing is \
+         handed it",
+        fx.store_path.display()
+    );
+
+    let bundle = observed(
+        &fx,
+        (&fx.hands_bundle, Boundary::Namespace),
+        &Ok(Boundary::Namespace),
+        (&fx.store_path, &fx.tools),
+        ambient_dashscope,
+    );
+    assert!(bundle.contains(&line), "{bundle}");
+    assert!(
+        bundle.contains(AMBIENT) && bundle.contains(&noted),
+        "{bundle}"
+    );
+    assert!(
+        bundle.contains(
+            "warn     route dashscope undelivered: 'DASHSCOPE_API_KEY' is declared, not proven \
+             delivered for work (dash-hands (qwen4-max)) because the driver's binder refuses the \
+             value the store holds"
+        ),
+        "{bundle}"
+    );
+
+    let declared = ["DASHSCOPE_API_KEY"];
+    let seat = render_declared(&fx.adapters, &store, &declared, &[], ambient_dashscope);
+    assert!(
+        seat.contains(&line) && seat.contains(AMBIENT) && seat.contains(&noted),
+        "{seat}"
+    );
+    let alone = render_report(
+        &fx.adapters,
+        &store,
+        Seats::NoBundleGiven,
+        ambient_dashscope,
+    );
+    assert!(alone.contains(&line) && alone.contains(AMBIENT), "{alone}");
+    let quiet = render_report(&fx.adapters, &store, Seats::BundleDidNotCompile, |_| false);
+    assert!(quiet.contains(&line) && !quiet.contains(AMBIENT), "{quiet}");
+    let unread = render_report(
+        &fx.adapters,
+        &store,
+        Seats::MapUnread("words"),
+        ambient_dashscope,
+    );
+    assert!(
+        unread.contains(&format!(
+            "store {at} holds a value the driver's binder refuses for it (decision 0040 ruling 4)"
+        )),
+        "{unread}"
+    );
+
+    for out in [bundle, seat, alone, quiet, unread] {
+        assert!(!out.contains(DELIVERED), "{out}");
+        assert!(
+            !out.contains("fake-raw") && !out.contains("1461br3"),
+            "{out}"
+        );
+    }
+}
+
+/// #1461: a candidate is delivered only where the delivery rule, launch's
+/// check of the bundle and the driver's binder all let it be.
+#[test]
+fn a_candidate_is_delivered_only_where_the_rule_launch_and_the_binder_let_it() {
+    use brokkr_protocol::native_controls::SealedBoundary;
+    use NotDeliveredReason::{NoHands, UnboxedBoundary, UnsealedLaunch};
+    use RouteCredentialDelivery::{DeclaredNotDelivered, Delivered, NotDsh};
+
+    let open = UnboxedBoundary(SealedBoundary::named("open").unwrap());
+    let refusal = Some("launch's words");
+    let refused = Answer::Withheld(Withheld::Unlaunchable("launch's words"));
+    for stored in [Stored::Nothing, Stored::Bindable, Stored::Refused] {
+        assert_eq!(host_answer(NotDsh, refusal, stored), Answer::NotDsh);
+        for unlaunchable in [None, refusal] {
+            assert_eq!(
+                host_answer(DeclaredNotDelivered(NoHands), unlaunchable, stored),
+                Answer::Withheld(Withheld::Rule(NoHands))
+            );
+        }
+        for reason in [open, UnsealedLaunch] {
+            let rule = DeclaredNotDelivered(reason);
+            assert_eq!(
+                host_answer(rule, None, stored),
+                Answer::Withheld(Withheld::Rule(reason))
+            );
+            assert_eq!(host_answer(rule, refusal, stored), refused);
+        }
+        assert_eq!(host_answer(Delivered, refusal, stored), refused);
+    }
+    assert_eq!(
+        host_answer(Delivered, None, Stored::Refused),
+        Answer::Withheld(Withheld::Refused)
+    );
+    for stored in [Stored::Nothing, Stored::Bindable] {
+        assert_eq!(host_answer(Delivered, None, stored), Answer::Delivered);
+    }
 }
