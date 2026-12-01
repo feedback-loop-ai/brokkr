@@ -351,3 +351,129 @@ fn a_non_lift_peer_append_during_wait_keeps_the_engines_fence() {
         "a non-lift peer append must still trip JournalMoved, got: {err}"
     );
 }
+
+fn plant_held_b_round_and_lift(
+    store: &mut Store,
+    (run_id, effect_id, event_seq): (&str, &str, u64),
+    t_after: OffsetDateTime,
+    b_until: OffsetDateTime,
+) {
+    store
+        .append_held_round(
+            brokkr_store::CooldownRound {
+                run_id,
+                event_seq,
+                site: "b",
+                provider: "codex",
+                route: "second",
+                until_at: b_until,
+                reason: "rate_limit: slow down",
+                retry_after_seconds: Some(30),
+                rounds: 2,
+                seconds: 30,
+                ends: None,
+            },
+            brokkr_core::Held { max_seconds: 2 },
+        )
+        .unwrap();
+    store
+        .grant_lifts(
+            &[brokkr_store::NewLiftGrant {
+                command_id: "cmd-lift-b",
+                run_id,
+                effect_id,
+                site: "b",
+                rounds: 2,
+                probe: "probe-b-r2",
+                provider: "codex",
+                route: "second",
+                until_at: b_until,
+                operator: "op",
+                reason: "lift b only",
+            }],
+            t_after,
+        )
+        .unwrap();
+}
+
+/// Decision 0106 slice 0106c3b (LOW `held-probe-round-collapse-hides-sibling`):
+/// two sites each have a held probe round in `provider_cooldowns`; when the
+/// later-ending site answers through a lift, a subsequent resume before the
+/// sibling's held end still refuses `HeldWait` naming the sibling's route.
+#[test]
+fn a_siblings_held_probe_round_is_not_hidden_when_the_later_held_site_answers() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let verdicts = ["refuse", "succeed"];
+    let a_raw = driver(
+        dir.path(),
+        "a",
+        &verdicts,
+        Probed::RefuseThenAnswer,
+        Some(1),
+        "claude",
+        "first",
+    );
+    let a = super::held_panel::probe_states(a_raw, 1, 10);
+    let b = driver(
+        dir.path(),
+        "b",
+        &verdicts,
+        Probed::Answer,
+        Some(1),
+        "codex",
+        "second",
+    );
+    let host_file = route_host(dir.path(), (1, 2), (1, 2));
+    let body = super::panel::two_candidate_panel(a, b);
+    let (mut engine, now) = with_clock(panel_engine(dir.path(), body, 2, host_file.clone()));
+    let compiled = engine.bundle.clone();
+    let journal = engine.store.path().to_path_buf();
+    let run_id = engine.run_id.clone();
+    engine.drive().unwrap();
+    assert_eq!(standing(&engine), (Status::Running, 0));
+
+    let failed_event = last_terminal(&engine);
+    let effect_id = failed_event.payload["effect_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let t_after = *now.lock().unwrap();
+    let mut store = Store::open(&journal).unwrap();
+    plant_held_b_round_and_lift(
+        &mut store,
+        (&run_id, &effect_id, failed_event.seq),
+        t_after,
+        t_after + Duration::seconds(30),
+    );
+
+    let (mut r1, r1_now) = with_clock(resume_run(
+        dir.path(),
+        compiled.clone(),
+        &run_id,
+        host_file.clone(),
+    ));
+    *r1_now.lock().unwrap() = t_after + Duration::seconds(1);
+    r1.drive().unwrap();
+    assert_eq!(standing(&r1), (Status::Running, 0));
+    assert_eq!(
+        store
+            .effect_lifts(&run_id, &effect_id)
+            .unwrap()
+            .answered
+            .len(),
+        1
+    );
+
+    let (mut r2, r2_now) = with_clock(resume_run(dir.path(), compiled, &run_id, host_file));
+    *r2_now.lock().unwrap() = t_after + Duration::seconds(2);
+    match r2.drive().unwrap_err() {
+        EngineError::HeldWait(held) => {
+            assert_eq!(
+                (held.provider.as_str(), held.route.as_str()),
+                ("claude", "first")
+            );
+        }
+        other => panic!("expected HeldWait naming sibling claude/first, got: {other}"),
+    }
+}
