@@ -174,7 +174,7 @@ fn patch_candidate(candidate: &mut Candidate, from: &str, to: &str) {
 /// Point every composed `{brokkr}` at `to`: the compiler expanded it to
 /// this test's executable, and the run needs either the driver shim or
 /// the built binary.
-fn patch(bundle: &mut Bundle, to: &str) {
+pub(crate) fn patch(bundle: &mut Bundle, to: &str) {
     let from = std::env::current_exe()
         .unwrap()
         .to_string_lossy()

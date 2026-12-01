@@ -210,7 +210,9 @@ proposed 2026-11-30 addendum to decision 0012 (operator ruling `#1461`,
   variable names only, never a value.
 - **Enforcement binding.** `route_credential_delivery` in
   `crates/brokkr-protocol/src/adapters/route_credential.rs` (the single
-  rule read by both the driver and `doctor`), `Bundle::route_credential_sites`
+  rule read by both the driver and `doctor`, which delivers where
+  `sealed_servers` in `crates/brokkr-protocol/src/adapters/mcp.rs` declares
+  the box's hands), `Bundle::route_credential_sites`
   in `crates/brokkr-runtime/src/bundle/route_credential.rs`, and `report`
   and `report_route` in `crates/brokkr-cli/src/doctor/secrets.rs`
   (replacing the retired `report_ambient_credentials` in

@@ -12,7 +12,8 @@ use crate::adapters::dsh_launch::invoke_dsh_launch_observed;
 use crate::adapters::step::{Emitted, Step};
 use crate::adapters::{dsh_launch_with, run_seat_with, LaunchTerminal};
 use crate::env_guard::EnvGuard;
-use crate::native_controls::SealedBoundary;
+use crate::hands::HandsSpec;
+use crate::native_controls::{SealedBoundary, SealedDialect, SERVING_INPUTS};
 use crate::secret::store_set;
 use crate::Body;
 use crate::{PreSessionRefusal, RefusalClass};
@@ -595,14 +596,24 @@ fn route_credential_is_masked_once_in_dump_config_composition_refusal() {
     assert!(!err.contains("[[secret:"), "must not double-mask: {err}");
 }
 
+/// Serving inputs as delivery reads them: hands declared or none, and the
+/// boundary the site stands under.
+fn serving(has_hands: bool, stands: Option<SealedBoundary>) -> SealedServing {
+    SealedServing {
+        dialect: SealedDialect {
+            stands,
+            ..SealedDialect::default()
+        },
+        spec: has_hands.then(HandsSpec::default),
+        ..SealedServing::default()
+    }
+}
+
 /// S1: direct proof of the one shared `route_credential_delivery` rule across
 /// every boundary, no-hands, unsealed, missing-boundary and non-dsh cases.
 #[test]
 fn route_credential_delivery_rule_covers_boundaries_hands_seal_and_harness() {
-    let sealed = |has_hands, boundary| LaunchHands::Sealed {
-        has_hands,
-        boundary,
-    };
+    let sealed = |has_hands, stands| Some(serving(has_hands, stands));
     let cases = [
         (
             Some(AdapterKind::Dsh),
@@ -635,7 +646,7 @@ fn route_credential_delivery_rule_covers_boundaries_hands_seal_and_harness() {
         ),
         (
             Some(AdapterKind::Dsh),
-            LaunchHands::Unsealed,
+            None,
             RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::UnsealedLaunch),
         ),
         (
@@ -649,57 +660,74 @@ fn route_credential_delivery_rule_covers_boundaries_hands_seal_and_harness() {
             RouteCredentialDelivery::NotDsh,
         ),
     ];
-    for (kind, hands, expected) in cases {
+    for (kind, sealed, expected) in cases {
         assert_eq!(
-            route_credential_delivery(kind, hands),
+            route_credential_delivery(kind, sealed.as_ref()),
             expected,
-            "{kind:?} / {hands:?}"
+            "{kind:?} / {sealed:?}"
         );
     }
 }
 
-/// S1: driver delivery across every built boundary (`namespace`, `harness`,
-/// `open`) and a sealed site without hands agrees with `mcp::dsh_hands`.
+/// S4: over every combination of the rule's inputs (every adapter kind, and
+/// serving inputs absent, unreadable, or with hands or none under no boundary
+/// and each of the five), the driver delivers exactly where the rule does, and
+/// the rule delivers to dsh exactly where `mcp::dsh_hands` serves the box's
+/// hands.
 #[test]
-fn driver_delivers_for_namespace_hands_only_not_harness_open_or_no_hands() {
+fn driver_delivery_follows_the_sealed_servers_over_every_input() {
+    use SealedBoundary::{Container, Harness, Namespace, Open, Seatbelt};
+
     let dir = tempfile::tempdir().unwrap();
+    let workdir = dir.path().to_str().unwrap();
     let store = dir.path().join("secrets.env");
     store_set(&store, "DASHSCOPE_API_KEY", "fake-boundary-s1-val").unwrap();
 
-    for (stands, should_deliver) in [
-        (SealedBoundary::Namespace, true),
-        (SealedBoundary::Harness, false),
-        (SealedBoundary::Open, false),
-    ] {
-        let mut input = sealed(stands, Some("writes"));
-        input["workdir"] = json!(dir.path().to_str().unwrap());
+    let boundaries = [
+        None,
+        Some(Namespace),
+        Some(Seatbelt),
+        Some(Container),
+        Some(Harness),
+        Some(Open),
+    ];
+    // What the input carries, and what the driver reads of it.
+    let mut inputs = vec![(None, None), (Some(json!({"unreadable": true})), None)];
+    for has_hands in [false, true] {
+        for stands in boundaries {
+            let sealed = serving(has_hands, stands);
+            inputs.push((Some(sealed.value()), Some(sealed)));
+        }
+    }
+    let mut served = 0;
+    for (carried, read) in inputs {
+        let mut input = sealed(Namespace, Some("writes"));
+        input["workdir"] = json!(workdir);
         input["secrets_file"] = json!(store.to_str().unwrap());
         input[ROUTE_CREDENTIAL] = json!("DASHSCOPE_API_KEY");
-        let resolved = resolve_attempt_bindings(AdapterKind::Dsh, &input).unwrap();
+        match &carried {
+            Some(carried) => input[SERVING_INPUTS] = carried.clone(),
+            None => drop(input.as_object_mut().unwrap().remove(SERVING_INPUTS)),
+        }
+        for &kind in AdapterKind::ALL {
+            let rule = route_credential_delivery(Some(kind), read.as_ref());
+            let bound = resolve_attempt_bindings(kind, &input).unwrap();
+            assert_eq!(
+                bound.len() == 1,
+                rule == RouteCredentialDelivery::Delivered,
+                "{kind:?} / {carried:?}"
+            );
+        }
+        let hands = mcp::dsh_hands(&input, workdir);
+        let hands = matches!(hands, Ok(Some(_)));
         assert_eq!(
-            resolved.len() == 1,
-            should_deliver,
-            "boundary {stands:?} delivery mismatch"
+            route_credential_delivery(Some(AdapterKind::Dsh), read.as_ref())
+                == RouteCredentialDelivery::Delivered,
+            hands,
+            "{carried:?}"
         );
-        let dsh_hands_active = mcp::dsh_hands(&input, dir.path().to_str().unwrap())
-            .unwrap()
-            .is_some();
-        assert_eq!(
-            dsh_hands_active, should_deliver,
-            "mcp::dsh_hands {stands:?}"
-        );
+        served += usize::from(hands);
     }
-
-    let mut no_hands = sealed(SealedBoundary::Namespace, None);
-    no_hands["serving_inputs"]["spec"] = json!({"kind": "none"});
-    no_hands["serving_inputs"]["dialect"]["stands"] = json!({"kind": "none"});
-    no_hands["workdir"] = json!(dir.path().to_str().unwrap());
-    no_hands["secrets_file"] = json!(store.to_str().unwrap());
-    no_hands[ROUTE_CREDENTIAL] = json!("DASHSCOPE_API_KEY");
-    assert!(resolve_attempt_bindings(AdapterKind::Dsh, &no_hands)
-        .unwrap()
-        .is_empty());
-    assert!(mcp::dsh_hands(&no_hands, dir.path().to_str().unwrap())
-        .unwrap()
-        .is_none());
+    // Hands under namespace, seatbelt and container, and nowhere else.
+    assert_eq!(served, 3);
 }

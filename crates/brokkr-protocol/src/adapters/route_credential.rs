@@ -12,23 +12,8 @@ use serde_json::Value;
 use thiserror::Error;
 
 use super::{mcp, AdapterKind};
-use crate::native_controls::SealedBoundary;
+use crate::native_controls::{SealedBoundary, SealedServers, SealedServing};
 use crate::secret::{self, BoundSecret};
-
-/// What is known about whether a launch carries Brokkr's engine-sealed hands
-/// and under which boundary.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum LaunchHands {
-    /// Engine-sealed hands state and the boundary the site stands under.
-    Sealed {
-        has_hands: bool,
-        boundary: Option<SealedBoundary>,
-    },
-    /// Not proven engine-sealed (for example, a hand-invoked driver without
-    /// sealed inputs, unreadable sealed inputs, or a host boundary that cannot
-    /// be proven ahead of time).
-    Unsealed,
-}
 
 /// Why a `dsh` candidate's launch does not receive its adapter-declared route
 /// credential.
@@ -51,8 +36,8 @@ pub enum NotDeliveredReason {
 /// decision 0040 ruling 4 proposed addendum, #1461 item 5).
 ///
 /// Decided by one shared rule ([`route_credential_delivery`]), called by both
-/// the driver at spawn and `brokkr doctor` from the compiled bundle and
-/// resolved boundary (decision 0071 ruling 7).
+/// the driver at spawn and `brokkr doctor` from the compiled bundle and its
+/// boundary (decision 0071 ruling 7).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RouteCredentialDelivery {
     /// A `dsh` launch carrying Brokkr's sealed boxed hands: the driver
@@ -68,40 +53,39 @@ pub enum RouteCredentialDelivery {
 
 /// The one rule deciding whether a launch receives its adapter-declared route
 /// credential: `Delivered` if and only if `kind == Some(AdapterKind::Dsh)` and
-/// `hands` carries Brokkr's sealed hands under a boundary that boxes
-/// (`SealedBoundary::boxes`).
+/// `sealed`, the serving inputs the engine seals beside the launch, declare
+/// the server set of the box's hands. That answer is `mcp::sealed_servers`,
+/// the one the engine's seal and `mcp::dsh_hands` read. `None` is a launch not
+/// proven engine-sealed: a driver run by hand, sealed inputs that cannot be
+/// read, or a site under a boundary no engine builds.
 ///
 /// Called by both the driver at spawn (reading `mcp::Edge::sealed`) and
-/// `brokkr doctor` (reading the site's compiled hands state and the boundary
-/// resolved for this host).
+/// `brokkr doctor` (from the compiled site's hands and the bundle's boundary).
 pub fn route_credential_delivery(
     kind: Option<AdapterKind>,
-    hands: LaunchHands,
+    sealed: Option<&SealedServing>,
 ) -> RouteCredentialDelivery {
     if kind != Some(AdapterKind::Dsh) {
         return RouteCredentialDelivery::NotDsh;
     }
-    match hands {
-        LaunchHands::Unsealed => {
-            RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::UnsealedLaunch)
+    let Some(sealed) = sealed else {
+        return RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::UnsealedLaunch);
+    };
+    if mcp::sealed_servers(sealed) == SealedServers::Hands {
+        return RouteCredentialDelivery::Delivered;
+    }
+    RouteCredentialDelivery::DeclaredNotDelivered(withheld(sealed))
+}
+
+/// Why inputs that declare no server set of the box's hands deliver nothing,
+/// in the words an operator acts on.
+fn withheld(sealed: &SealedServing) -> NotDeliveredReason {
+    match (&sealed.spec, sealed.dialect.stands) {
+        (None, _) => NotDeliveredReason::NoHands,
+        (Some(_), Some(boundary)) if !boundary.boxes() => {
+            NotDeliveredReason::UnboxedBoundary(boundary)
         }
-        LaunchHands::Sealed {
-            has_hands: false, ..
-        } => RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::NoHands),
-        LaunchHands::Sealed {
-            has_hands: true,
-            boundary: None,
-        } => RouteCredentialDelivery::DeclaredNotDelivered(NotDeliveredReason::UnsealedLaunch),
-        LaunchHands::Sealed {
-            has_hands: true,
-            boundary: Some(boundary),
-        } if !boundary.boxes() => RouteCredentialDelivery::DeclaredNotDelivered(
-            NotDeliveredReason::UnboxedBoundary(boundary),
-        ),
-        LaunchHands::Sealed {
-            has_hands: true,
-            boundary: Some(_),
-        } => RouteCredentialDelivery::Delivered,
+        (Some(_), _) => NotDeliveredReason::UnsealedLaunch,
     }
 }
 
@@ -207,18 +191,12 @@ fn parse_route_credential(input: &Value) -> Result<Option<&str>, RouteCredential
 
 /// R4: the launch's route-credential delivery decision from the driver input,
 /// reading the same sealed serving edge (`mcp::Edge::sealed`) that
-/// `mcp::dsh_hands` reads and delegating to [`route_credential_delivery`]
-/// (decision 0071 rulings 5 and 7).
+/// `mcp::dsh_hands` reads and delegating to [`route_credential_delivery`],
+/// which asks `mcp::sealed_servers` of it (decision 0071 rulings 5 and 7).
 fn launch_delivery(kind: AdapterKind, input: &Value) -> RouteCredentialDelivery {
     let edge = mcp::Edge::new(input);
-    let hands = match edge.sealed() {
-        Some(Ok(sealed)) => LaunchHands::Sealed {
-            has_hands: sealed.spec.is_some(),
-            boundary: sealed.dialect.stands,
-        },
-        Some(Err(_)) | None => LaunchHands::Unsealed,
-    };
-    route_credential_delivery(Some(kind), hands)
+    let sealed = edge.sealed().and_then(|sealed| sealed.as_ref().ok());
+    route_credential_delivery(Some(kind), sealed)
 }
 
 #[cfg(test)]

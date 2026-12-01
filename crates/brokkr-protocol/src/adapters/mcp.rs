@@ -557,7 +557,7 @@ impl DshIsolation {
 /// empty set otherwise. Under `harness` the harness's own sandbox carries an
 /// office's hands and under `open` nothing does, so hands sealed under
 /// either are served the empty set, as the compile intended it.
-fn sealed_servers(sealed: &SealedServing) -> SealedServers {
+pub(super) fn sealed_servers(sealed: &SealedServing) -> SealedServers {
     let boxed = sealed.dialect.stands.is_some_and(SealedBoundary::boxes);
     match sealed.spec.is_some() && boxed {
         true => SealedServers::Hands,

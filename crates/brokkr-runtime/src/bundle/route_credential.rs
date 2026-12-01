@@ -5,11 +5,11 @@
 use std::collections::BTreeMap;
 
 use brokkr_core::realms::Boundary;
-use brokkr_protocol::adapters::{route_credential_delivery, LaunchHands, RouteCredentialDelivery};
-use brokkr_protocol::native_controls::SealedBoundary;
+use brokkr_protocol::adapters::{route_credential_delivery, RouteCredentialDelivery};
+use brokkr_protocol::native_controls::{SealedBoundary, SealedDialect, SealedServing};
 
 use crate::agents::{route_credential, Adapters};
-use crate::engine::{built_boundary, BuiltBoundary};
+use crate::engine::built_boundary;
 
 use super::{
     built_in_model_driver, inline_route_pin, model_policy, site_facts, Bundle, HandsState,
@@ -63,27 +63,29 @@ pub struct RouteCredentialSite {
     pub delivery: RouteCredentialDelivery,
 }
 
-/// Convert a site's compiled hands state and the bundle's boundary into the
-/// shared [`LaunchHands`] input for [`route_credential_delivery`]. An unbuilt
-/// boundary (`seatbelt`/`container`) cannot prove a sealed boxed launch and
-/// yields [`LaunchHands::Unsealed`].
-fn site_launch_hands(has_hands: bool, boundary: Boundary) -> LaunchHands {
-    if !has_hands {
-        return LaunchHands::Sealed {
-            has_hands: false,
-            boundary: None,
-        };
-    }
-    let sealed = match built_boundary(boundary) {
-        Ok(BuiltBoundary::Namespace) => SealedBoundary::Namespace,
-        Ok(BuiltBoundary::Harness) => SealedBoundary::Harness,
-        Ok(BuiltBoundary::Open) => SealedBoundary::Open,
-        Err(_) => return LaunchHands::Unsealed,
+/// What [`route_credential_delivery`] reads of the serving inputs the engine
+/// seals a site's launch with: the site's hands and, for a site with hands,
+/// the boundary it stands under. `None` where hands stand under a boundary no
+/// engine builds (`seatbelt`/`container`), so no sealed launch is proven.
+fn site_serving(hands: &HandsState, boundary: Boundary) -> Option<SealedServing> {
+    let spec = match hands {
+        HandsState::Hands(spec) => {
+            built_boundary(boundary).ok()?;
+            Some(spec.clone())
+        }
+        HandsState::Unknown | HandsState::NoHands => None,
     };
-    LaunchHands::Sealed {
-        has_hands: true,
-        boundary: Some(sealed),
-    }
+    let stands = spec
+        .as_ref()
+        .and_then(|_| SealedBoundary::named(boundary.word()));
+    Some(SealedServing {
+        dialect: SealedDialect {
+            stands,
+            ..SealedDialect::default()
+        },
+        spec,
+        ..SealedServing::default()
+    })
 }
 
 impl Bundle {
@@ -95,8 +97,7 @@ impl Bundle {
     pub fn route_credential_sites(&self) -> Vec<RouteCredentialSite> {
         let mut out = Vec::new();
         for (site, facts) in &self.sites {
-            let hands =
-                site_launch_hands(matches!(facts.hands, HandsState::Hands(_)), self.boundary);
+            let serving = site_serving(&facts.hands, self.boundary);
             for candidate in &facts.chain {
                 if let Some(cred) = &candidate.route_credential {
                     out.push(RouteCredentialSite {
@@ -104,7 +105,7 @@ impl Bundle {
                         candidate: Some(format!("{} ({})", candidate.agent, candidate.model)),
                         route: cred.route.clone(),
                         variable: cred.variable.clone(),
-                        delivery: route_credential_delivery(cred.kind, hands),
+                        delivery: route_credential_delivery(cred.kind, serving.as_ref()),
                     });
                 }
             }
@@ -114,7 +115,7 @@ impl Bundle {
                     candidate: None,
                     route: cred.route.clone(),
                     variable: cred.variable.clone(),
-                    delivery: route_credential_delivery(cred.kind, hands),
+                    delivery: route_credential_delivery(cred.kind, serving.as_ref()),
                 });
             }
         }
