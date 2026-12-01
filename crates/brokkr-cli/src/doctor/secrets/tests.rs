@@ -1107,10 +1107,12 @@ fn doctor_delivers_no_value_the_binder_refuses() {
     }
 }
 
-/// The refused value's own bytes either side of the one the binder refuses:
-/// no branch or run id holds `?` or `*`, and no path of a test does.
-const BEFORE: &str = "fake?refused*value";
-const AFTER: &str = "never?shown*here";
+/// The refused value's own bytes either side of the one the binder refuses.
+/// Each holds a NUL, which no path, run id or branch name can, so a report
+/// that holds either holds the value's bytes. The binder judges UTF-8 first,
+/// so the `0xff` value is refused as not UTF-8.
+const BEFORE: &str = "fake\0refused";
+const AFTER: &str = "never\0shown";
 
 /// [`doctor_delivers_no_value_the_binder_refuses`] over one value, `refused`
 /// the byte the binder refuses in it, for `cause`, written into the store by
