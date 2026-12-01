@@ -1264,3 +1264,29 @@ fn a_failed_spawn_is_unstarted_only_where_a_file_is_there() {
     let missing = Probed::Unstarted("No such file or directory (os error 2)".into());
     assert_eq!(failed(Errno::NOENT, true), missing);
 }
+
+/// #515: a status with no exit code is the signal that ended the tool,
+/// with the core-dump bit masked off; an exit is its code.
+#[test]
+fn a_status_a_signal_ended_is_that_signal_and_an_exit_its_code() {
+    assert_eq!(Ended::of(ExitStatus::from_raw(9 | 0x80)), Ended::Signal(9));
+    assert_eq!(Ended::of(ExitStatus::from_raw(1 << 8)), Ended::Code(1));
+}
+
+/// #515: a failed tool's error read that expired, or whose reader went
+/// without answering, says nothing; a closed one says its first line.
+#[test]
+fn a_failed_tools_error_says_nothing_unless_its_pipe_closed() {
+    let answered = |answer: Option<Answer>| {
+        let (sender, err) = channel();
+        if let Some(answer) = answer {
+            sender.send(answer).unwrap();
+        }
+        drop(sender);
+        said(err, Instant::now() + PATIENCE)
+    };
+    assert_eq!(answered(Some(Answer::Expired)), "");
+    assert_eq!(answered(None), "");
+    let closed = Answer::Closed(b"first\nsecond".to_vec());
+    assert_eq!(answered(Some(closed)), "first");
+}

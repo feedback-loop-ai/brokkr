@@ -284,6 +284,26 @@ fn a_file_whose_exec_is_denied_is_passed_over_and_named_when_all_fail() {
     assert_eq!(walked(&[&a, &c, &d]), first_denied);
 }
 
+/// `execvpe`'s rule on `version.rs:274`, for an errno outside its six: a
+/// file whose spawn fails so ends the walk there, here ETXTBSY because a
+/// writer holds it open (#255), and the probe is that file's failure
+/// (#515). The next file on the search is never spawned.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_whose_spawn_fails_outside_the_passed_over_errors_ends_the_walk() {
+    let Some((_dir, [a, b])) = walk_dirs([("a", 0o755), ("b", 0o755)]) else {
+        return;
+    };
+    let busy = planted(&a, "tool", Path::new("/bin/sh"), "exit 0");
+    planted(&b, "tool", Path::new("/bin/sh"), "exit 1");
+    let writer = std::fs::OpenOptions::new().write(true).open(&busy).unwrap();
+    let walked = probed_on("tool", Some(&std::env::join_paths([&a, &b]).unwrap()));
+    let probed = Probed::Unstarted("Text file busy (os error 26)".into());
+    let at = Some(busy);
+    assert_eq!(walked, Probe { probed, at });
+    drop(writer);
+}
+
 /// `execvp` skips a file whose only execute bit is someone else's, so the
 /// path named is the next. Root may execute either, so it skips.
 #[test]
