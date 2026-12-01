@@ -477,3 +477,96 @@ fn a_siblings_held_probe_round_is_not_hidden_when_the_later_held_site_answers() 
         other => panic!("expected HeldWait naming sibling claude/first, got: {other}"),
     }
 }
+
+/// Decision 0106 slice 0106c3b (LOW `probe-each-skip-misses-store-answered`):
+/// after a lifted probe for site `a` answers on an earlier drive, a resumed
+/// drive at sibling `b`'s `until` skips probing `a` a second time and still
+/// journals `a`'s stored answer in the retry's `effect/started` `probes`.
+#[test]
+fn a_resumed_round_skips_a_site_whose_lifted_probe_answered_and_journals_its_answer() {
+    own_engine!();
+    let p = super::lift::held_panel_with_grant(
+        (600, 120),
+        (2, 2),
+        ("a", "claude", "first", "tok-resumed-a"),
+    );
+    let (mut r1, _) =
+        super::lift::resumed_panel_at(p.dir.path(), &p.compiled, &p.run_id, &p.host_file, p.t0);
+    r1.drive().unwrap();
+    assert_eq!(standing(&r1), (Status::Running, 0));
+    assert_eq!(logs(p.dir.path(), "a"), ["attempt:refuse", "probe"]);
+    assert_eq!(logs(p.dir.path(), "b"), ["attempt:refuse"]);
+    drop(r1);
+
+    let after_b = p.t0 + Duration::seconds(125);
+    let (mut r2, r2_now) =
+        super::lift::resumed_panel_at(p.dir.path(), &p.compiled, &p.run_id, &p.host_file, after_b);
+    r2.drive().unwrap();
+    assert_eq!(*r2_now.lock().unwrap(), after_b);
+    super::lift::assert_panel_retried_once(p.dir.path());
+
+    let started = starts(&r2);
+    assert_eq!(started.len(), 2, "{started:?}");
+    let probes = started[1]["probes"]
+        .as_array()
+        .expect("retry carries probes");
+    assert_eq!(probes.len(), 2, "{probes:?}");
+    let a_probe = probes.iter().find(|entry| entry["site"] == "a").unwrap();
+    let b_probe = probes.iter().find(|entry| entry["site"] == "b").unwrap();
+    assert_eq!(a_probe["provider"], "claude");
+    assert_eq!(a_probe["route"], "first");
+    assert_eq!(a_probe["answered_at"], p.t0.format(&Rfc3339).unwrap());
+    assert_eq!(b_probe["provider"], "codex");
+    assert_eq!(b_probe["route"], "second");
+    assert_eq!(b_probe["answered_at"], after_b.format(&Rfc3339).unwrap());
+}
+
+/// Decision 0106 slice 0106c3b (resumed variant of `a_lifted_answer_is_evicted`):
+/// when site `a`'s lifted probe answered on an earlier drive and another run
+/// re-cools `a`'s route before the next resume, the seeded answer is evicted
+/// and `a` re-probes once the new aggregate passes (without waiting to `a`'s
+/// old `+600s` held end).
+#[test]
+fn a_resumed_lifted_answer_is_evicted_if_its_route_is_recooled_before_its_sibling() {
+    own_engine!();
+    let p = super::lift::held_panel_with_grant(
+        (600, 120),
+        (60, 60),
+        ("a", "claude", "first", "tok-resumed-recool-a"),
+    );
+    let (mut r1, _) =
+        super::lift::resumed_panel_at(p.dir.path(), &p.compiled, &p.run_id, &p.host_file, p.t0);
+    r1.drive().unwrap();
+    assert_eq!(standing(&r1), (Status::Running, 0));
+    assert_eq!(logs(p.dir.path(), "a"), ["attempt:refuse", "probe"]);
+    drop(r1);
+
+    let peer = super::probe_rounds::second_run_with_attempt(p.dir.path(), Some("peer-resumed"));
+    let peer_end = p.t0 + Duration::seconds(150);
+    super::probe_rounds::append_second_row_with(
+        &p.journal,
+        &peer,
+        ("claude", "first"),
+        peer_end,
+        super::probe_rows::FOLDABLE_PEER,
+    );
+
+    let after_b = p.t0 + Duration::seconds(125);
+    let (mut r2, r2_now) =
+        super::lift::resumed_panel_at(p.dir.path(), &p.compiled, &p.run_id, &p.host_file, after_b);
+    r2.drive().unwrap();
+    let ended_at = *r2_now.lock().unwrap();
+    assert!(
+        ended_at >= peer_end && ended_at < p.t0 + Duration::seconds(200),
+        "must wait for peer's +150s row, not a's +600s; ended_at={ended_at}"
+    );
+    assert_eq!(
+        logs(p.dir.path(), "a"),
+        ["attempt:refuse", "probe", "probe", "attempt:succeed"],
+        "evicted site a must re-probe after the peer row passes"
+    );
+    assert_eq!(
+        logs(p.dir.path(), "b"),
+        ["attempt:refuse", "probe", "attempt:succeed"]
+    );
+}

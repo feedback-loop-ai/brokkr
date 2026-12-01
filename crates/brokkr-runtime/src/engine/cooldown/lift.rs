@@ -1,12 +1,12 @@
 //! Provider cool-down lift consumption and per-site current-round derivation
 //! (decision 0106 ruling 3, slice 0106c3a).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use brokkr_core::envelope::EventType;
 use brokkr_core::park::Park;
 use brokkr_core::{EventEnvelope, ProbeAnswer, ProviderWait};
-use brokkr_store::{LiftGrant, Store, StoreError};
+use brokkr_store::{AnsweredLift, LiftGrant, Store, StoreError};
 use serde_json::Value;
 use thiserror::Error;
 use time::OffsetDateTime;
@@ -70,36 +70,35 @@ impl ActiveLifts {
 #[derive(Debug, Default)]
 pub(super) struct SiteLifts {
     pub(super) active: ActiveLifts,
-    pub(super) answered: BTreeSet<String>,
+    pub(super) answered: Vec<ProbeAnswer>,
 }
 
 /// Sites whose current round has already answered: either in this drive's
 /// carried `answers` or through an answered lifted probe recorded in the store.
 pub(super) struct AnsweredSites<'a> {
     answers: &'a [ProbeAnswer],
-    lifts: &'a BTreeSet<String>,
+    lifts: &'a [ProbeAnswer],
 }
 
 impl<'a> AnsweredSites<'a> {
     #[cfg(test)]
     pub(super) fn empty() -> Self {
-        static EMPTY: BTreeSet<String> = BTreeSet::new();
         Self {
             answers: &[],
-            lifts: &EMPTY,
+            lifts: &[],
         }
     }
 
-    pub(super) fn new(answers: &'a [ProbeAnswer], lifts: &'a BTreeSet<String>) -> Self {
+    pub(super) fn new(answers: &'a [ProbeAnswer], lifts: &'a [ProbeAnswer]) -> Self {
         Self { answers, lifts }
     }
 
     pub(super) fn contains_site(&self, site: &str) -> bool {
-        self.lifts.contains(site)
-            || self
-                .answers
-                .iter()
+        let has = |list: &[ProbeAnswer]| {
+            list.iter()
                 .any(|ans| ans.site.as_deref().unwrap_or("") == site)
+        };
+        has(self.lifts) || has(self.answers)
     }
 
     pub(super) fn contains(&self, wait: &ProviderWait) -> bool {
@@ -164,6 +163,7 @@ pub(super) struct WaitSnapshot {
     pub(super) now: OffsetDateTime,
     pub(super) seen_lifts: LiftWater,
     pub(super) lifted: ActiveLifts,
+    pub(super) answered_lifts: Vec<ProbeAnswer>,
     pub(super) ends: WaitEnds,
     cooled_routes: Vec<(String, String)>,
 }
@@ -231,12 +231,21 @@ fn filter_active(episode: &Episode, waits: &[ProviderWait], grants: Vec<LiftGran
 fn filter_answered(
     episode: &Episode,
     waits: &[ProviderWait],
-    grants: Vec<LiftGrant>,
-) -> BTreeSet<String> {
+    grants: Vec<AnsweredLift>,
+) -> Vec<ProbeAnswer> {
     grants
         .into_iter()
-        .filter(|grant| waits.iter().any(|wait| grant_matches(episode, wait, grant)))
-        .map(|grant| grant.site)
+        .filter(|item| {
+            waits
+                .iter()
+                .any(|wait| grant_matches(episode, wait, &item.grant))
+        })
+        .map(|item| ProbeAnswer {
+            site: (!item.grant.site.is_empty()).then_some(item.grant.site),
+            provider: item.grant.provider,
+            route: item.grant.route,
+            answered_at: item.answered_at,
+        })
         .collect()
 }
 
@@ -321,8 +330,7 @@ impl Engine {
         answers: &[ProbeAnswer],
     ) -> HeldOutcome {
         let lifts = self.site_lifts(events, effect_id, waits);
-        let empty = BTreeSet::new();
-        let answered_lifts = lifts.as_ref().map_or(&empty, |lifts| &lifts.answered);
+        let answered_lifts = lifts.as_ref().map_or(&[][..], |lifts| &lifts.answered);
         let answered = AnsweredSites::new(answers, answered_lifts);
         let held_ends = self.active_held_ends(events, effect_id, waits, self.now(), &answered);
         if held_ends.is_empty() || lifts_cover_any(&lifts, &held_ends) {
@@ -356,6 +364,7 @@ impl Engine {
             now,
             seen_lifts,
             lifted: lifts.active,
+            answered_lifts: lifts.answered,
             ends,
             cooled_routes,
         })

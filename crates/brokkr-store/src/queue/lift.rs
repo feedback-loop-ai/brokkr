@@ -12,7 +12,7 @@
 //! `answered_at`. Both tables' instants are Unix seconds (UTC), never text,
 //! for the reason version 4's are.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use brokkr_core::envelope::EventEnvelope;
 use rusqlite::{params, Connection, TransactionBehavior};
@@ -220,12 +220,20 @@ pub struct LiftGrant {
     pub recorded_at: OffsetDateTime,
 }
 
+/// One answered lift grant and the instant its probe answered, as a reader
+/// holds it (decision 0106 ruling 3, slice 0106c3b).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnsweredLift {
+    pub grant: LiftGrant,
+    pub answered_at: OffsetDateTime,
+}
+
 /// Unconsumed and answered lift grants for one `(run_id, effect_id)`, read in
 /// one snapshot (decision 0106 ruling 3, slice 0106c3a).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EffectLifts {
     pub unconsumed: Vec<LiftGrant>,
-    pub answered: Vec<LiftGrant>,
+    pub answered: Vec<AnsweredLift>,
 }
 
 /// One probe's start to write into `provider_lift_probes`.
@@ -583,19 +591,22 @@ impl Store {
 
 fn answered_grants(
     grants: Option<&BTreeMap<LiftId, LiftGrant>>,
-    answered: &HashSet<LiftId>,
+    answered: &HashMap<LiftId, OffsetDateTime>,
     run_id: &str,
     effect_id: &str,
-) -> Vec<LiftGrant> {
+) -> Vec<AnsweredLift> {
     let Some(grants) = grants else {
         return Vec::new();
     };
     grants
         .values()
-        .filter(|grant| {
-            answered.contains(&grant.id) && grant.run_id == run_id && grant.effect_id == effect_id
+        .filter_map(|grant| {
+            let answered_at = *answered.get(&grant.id)?;
+            (grant.run_id == run_id && grant.effect_id == effect_id).then(|| AnsweredLift {
+                grant: grant.clone(),
+                answered_at,
+            })
         })
-        .cloned()
         .collect()
 }
 

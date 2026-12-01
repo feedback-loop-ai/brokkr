@@ -7,8 +7,6 @@
 //! end the wait is taken as any other, and its probe runs on the same
 //! effect.
 
-use std::collections::BTreeSet;
-
 use brokkr_core::{EventEnvelope, Held, ProviderWait};
 use thiserror::Error;
 use time::OffsetDateTime;
@@ -222,8 +220,7 @@ impl Engine {
         waits: &[ProviderWait],
     ) -> Result<bool, EngineError> {
         let lifts = self.site_lifts(events, effect_id, waits);
-        let empty = BTreeSet::new();
-        let answered_lifts = lifts.as_ref().map_or(&empty, |lifts| &lifts.answered);
+        let answered_lifts = lifts.as_ref().map_or(&[][..], |lifts| &lifts.answered);
         let answered = AnsweredSites::new(&[], answered_lifts);
         let held_ends = self.active_held_ends(events, effect_id, waits, self.now(), &answered);
         let Some(end) = held_ends.iter().max_by_key(|end| end.until).cloned() else {
