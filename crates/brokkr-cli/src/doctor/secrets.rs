@@ -7,12 +7,13 @@
 //! in the adapters tree, it reports whether the credential is delivered from
 //! the store to a dsh hands candidate, bound by a declaring seat, or ambient,
 //! and names any dsh candidate left undelivered and why. A candidate is
-//! delivered only where the driver's delivery rule says so, launch would
-//! start the bundle on this host ([`launch_refusal`]) and the driver's binder
-//! takes the stored value. The ambient variable is warned wherever any
-//! candidate of the route is not delivered it. Where the realms map cannot be
-//! read, no boundary is known: every route credential is declared, not proven
-//! delivered. Names only, never a value.
+//! delivered only where the driver's delivery rule says so, run would take
+//! this world ([`run_refusal`]), launch would start the bundle on this host
+//! ([`launch_refusal`]) and the driver's binder takes the stored value. The
+//! ambient variable is warned wherever any candidate of the route is not
+//! delivered it. Where the realms map cannot be read, no boundary is known,
+//! and where run refuses it, no driver starts: every route credential is then
+//! declared, not proven delivered. Names only, never a value.
 
 use std::ffi::OsStr;
 use std::path::Path;
@@ -21,18 +22,31 @@ use brokkr_protocol::adapters::{NotDeliveredReason, RouteCredentialDelivery};
 use brokkr_runtime::boundary::refuse_unboxable;
 use brokkr_runtime::bundle::RouteCredentialSite;
 use brokkr_runtime::places::{SecretsStore, SecretsStoreError};
+use brokkr_runtime::realms::World;
 use brokkr_runtime::{Adapters, Bundle};
 
 use super::{BundleCredentials, Report, Seats};
 
+/// Why `brokkr run` would refuse the world in `workspace` before any driver
+/// starts, or `None` where it would not: the answer of [`World::discover`],
+/// the very call run's invocation makes, over the map `doctor` inspects
+/// (`realms`, else the workspace's), such as a published crossing that has
+/// moved (#1461).
+pub(super) fn run_refusal(workspace: &Path, realms: Option<&Path>) -> Option<String> {
+    World::discover(workspace, realms)
+        .err()
+        .map(|refusal| refusal.to_string())
+}
+
 /// Report the resolved secrets store and every route's credential status.
-/// A store that cannot be placed keeps every route's line: none of them is
-/// proven delivered.
+/// A store that cannot be placed keeps every route's line, and where run
+/// refuses the world (`run_refused`, [`run_refusal`]) so does every other:
+/// none of them is proven delivered.
 pub(super) fn report(
     report: &mut Report,
     adapters_root: &Path,
     secrets_store: &Result<SecretsStore, SecretsStoreError>,
-    seats: Seats<'_>,
+    (seats, run_refused): (Seats<'_>, Option<&str>),
     ambient: fn(&str) -> bool,
 ) {
     let placed = match secrets_store {
@@ -49,11 +63,82 @@ pub(super) fn report(
         for (route, variable) in &adapter.credentials {
             let declared = (route.as_str(), variable.as_str());
             match &placed {
-                Ok((store, held)) => report_route(report, declared, store, held, seats, ambient),
+                Ok((store, held)) => {
+                    let asked = (seats, run_refused);
+                    report_placed(report, declared, (store, held), asked, ambient);
+                }
                 Err(unplaced) => report_unplaced(report, declared, unplaced, ambient),
             }
         }
     }
+}
+
+/// Report one route against a placed store. Where run refuses the world it
+/// starts no driver, so no seat is asked what it is handed; a map that cannot
+/// be read at all keeps its own line.
+fn report_placed(
+    report: &mut Report,
+    declared: (&str, &str),
+    (secrets_store, held): (&SecretsStore, &[(String, bool)]),
+    (seats, run_refused): (Seats<'_>, Option<&str>),
+    ambient: fn(&str) -> bool,
+) {
+    match (run_refused, seats) {
+        (None, _) | (Some(_), Seats::MapUnread(_)) => {
+            report_route(report, declared, secrets_store, held, seats, ambient)
+        }
+        (Some(refused), Seats::Declared(_) | Seats::NoBundleGiven | Seats::BundleDidNotCompile) => {
+            let stored = Stored::of(held, declared.1);
+            report_run_refused(report, declared, secrets_store, stored, refused, ambient);
+        }
+    }
+}
+
+/// One route no delivery was proven for: it is declared, not proven
+/// delivered, `because` of this, and its ambient variable is warned with what
+/// was `checked`.
+fn report_unproven(
+    report: &mut Report,
+    (route, variable): (&str, &str),
+    because: &str,
+    checked: &str,
+    ambient: fn(&str) -> bool,
+) {
+    report.warn(
+        &format!("credential {route}"),
+        format!(
+            "'{variable}' is declared, not proven delivered, because {because} \
+             (decision 0040 ruling 4)"
+        ),
+    );
+    if ambient(variable) {
+        ambient_line(report, (route, variable), checked);
+    }
+}
+
+/// A placed store as an unproven route's line names it, with what it holds of
+/// the variable.
+fn holding(secrets_store: &SecretsStore, stored: Stored) -> String {
+    format!("store {} {}", describe(secrets_store), stored.words())
+}
+
+/// Report one route where `brokkr run` refuses the world, in `refused`'s
+/// words (#1461).
+fn report_run_refused(
+    report: &mut Report,
+    declared: (&str, &str),
+    secrets_store: &SecretsStore,
+    stored: Stored,
+    refused: &str,
+    ambient: fn(&str) -> bool,
+) {
+    let held = holding(secrets_store, stored);
+    let because = format!("`brokkr run` refuses this realms map: {refused}; {held}");
+    let checked = format!(
+        "`brokkr run` refuses this realms map ({refused}), so no delivery was proven (decision \
+         0040 ruling 4)"
+    );
+    report_unproven(report, declared, &because, &checked, ambient);
 }
 
 /// The resolved store's own line, and what it holds: a warning, and nothing
@@ -76,24 +161,16 @@ fn report_store(report: &mut Report, store: &SecretsStore) -> Vec<(String, bool)
 /// ambient variable is warned (#1461).
 fn report_unplaced(
     report: &mut Report,
-    (route, variable): (&str, &str),
+    declared: (&str, &str),
     unplaced: &str,
     ambient: fn(&str) -> bool,
 ) {
-    report.warn(
-        &format!("credential {route}"),
-        format!(
-            "'{variable}' is declared, not proven delivered, because no secrets store can be \
-             placed: {unplaced} (decision 0040 ruling 4)"
-        ),
+    let because = format!("no secrets store can be placed: {unplaced}");
+    let checked = format!(
+        "no secrets store can be placed ({unplaced}), so no delivery was proven (decision \
+         0040 ruling 4)"
     );
-    if ambient(variable) {
-        let checked = format!(
-            "no secrets store can be placed ({unplaced}), so no delivery was proven (decision \
-             0040 ruling 4)"
-        );
-        ambient_line(report, (route, variable), &checked);
-    }
+    report_unproven(report, declared, &because, &checked, ambient);
 }
 
 /// Why launch would refuse `bundle` on this host, looking for a boundary's
@@ -172,7 +249,7 @@ fn report_route(
         ),
         Seats::MapUnread(unread) => report_map_unread(
             report,
-            (&label, route, variable),
+            (route, variable),
             secrets_store,
             stored,
             unread,
@@ -195,32 +272,22 @@ fn unchecked_note(seats: Seats<'_>) -> &'static str {
 /// proven delivered, and its ambient variable is warned (#1461).
 fn report_map_unread(
     report: &mut Report,
-    (label, route, variable): (&str, &str, &str),
+    (route, variable): (&str, &str),
     secrets_store: &SecretsStore,
     stored: Stored,
     unread: &str,
     ambient: fn(&str) -> bool,
 ) {
-    report.warn(
-        label,
-        format!(
-            "'{variable}' is declared, not proven delivered, because the realms map cannot be \
-             read: {unread}; store {} ({}) {} (decision 0040 ruling 4)",
-            secrets_store.path.display(),
-            secrets_store.source,
-            stored.words()
-        ),
+    let held = holding(secrets_store, stored);
+    let because = format!("the realms map cannot be read: {unread}; {held}");
+    let checked = ambient_checked(
+        route,
+        variable,
+        &secrets_store.path,
+        Seats::MapUnread(unread),
+        RouteAmbient::default(),
     );
-    if ambient(variable) {
-        warn_ambient(
-            report,
-            route,
-            variable,
-            &secrets_store.path,
-            Seats::MapUnread(unread),
-            RouteAmbient::default(),
-        );
-    }
+    report_unproven(report, (route, variable), &because, &checked, ambient);
 }
 
 /// Format a site candidate for doctor output (names only).

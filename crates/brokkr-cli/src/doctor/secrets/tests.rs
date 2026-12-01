@@ -26,7 +26,7 @@ fn render_report(
         lines: Vec::new(),
     };
     let ok = Ok(store.clone());
-    report(&mut out, adapters, &ok, seats, ambient);
+    report(&mut out, adapters, &ok, (seats, None), ambient);
     out.render()
 }
 
@@ -280,7 +280,7 @@ fn doctor_reports_missing_when_secrets_store_cannot_be_resolved() {
                 healthy: true,
                 lines: Vec::new(),
             };
-            report(&mut out, &adapters, res, seats, |name| {
+            report(&mut out, &adapters, res, (seats, None), |name| {
                 name == "PARTNER_API_KEY"
             });
             assert!(
@@ -536,6 +536,7 @@ fn observed(
         |_| Some("1.0".into()),
         ambient,
         read,
+        None,
         crate::doctor::no_composite,
     )
     .0
@@ -915,6 +916,90 @@ fn public_doctor_over_an_unreadable_realms_map_prints_no_delivery() {
     );
     assert!(rendered.contains(AMBIENT), "{rendered}");
     assert!(!rendered.contains("is delivered from store"), "{rendered}");
+}
+
+/// A realms map under `root` with a crossing no recipe here uses: `beta` pins
+/// the file `alpha` publishes at the digest of `pinned`.
+fn crossing_map(root: &Path, pinned: &str) {
+    use serde_json::json;
+
+    for realm in ["alpha", "beta"] {
+        std::fs::create_dir_all(root.join(realm)).unwrap();
+    }
+    std::fs::write(root.join("alpha/orders.json"), "published").unwrap();
+    let publishes = json!([{"name": "orders.api", "path": "orders.json"}]);
+    let consumes = json!([{
+        "name": "orders.api",
+        "realm": "alpha",
+        "sha256": brokkr_core::canonical::sha256_bytes(pinned.as_bytes()),
+    }]);
+    let map = json!({
+        "schema": "forge.realms/v5",
+        "realms": [
+            {"name": "alpha", "path": "alpha", "default_branch": "main", "publishes": publishes},
+            {"name": "beta", "path": "beta", "default_branch": "main", "consumes": consumes},
+        ],
+        "journal": ".forge/forge.db",
+    });
+    std::fs::write(root.join("realms.json"), map.to_string()).unwrap();
+}
+
+/// #1461: `brokkr doctor` says delivered only where `brokkr run` would take
+/// the same world. A crossing that moved, one the recipe never uses, is
+/// refused there before any driver starts, so every route credential is
+/// declared, not proven delivered, with that refusal, and the ambient
+/// variable is warned; the rest of the report still reads the world.
+#[test]
+fn public_doctor_delivers_nothing_in_a_world_run_refuses() {
+    use crate::doctor::hermetic_tests::{host_tool, rerun};
+    // A boundary's tool is found by a file of its name on the search path.
+    let tools = [("git", host_tool("git")), ("bwrap", host_tool("true"))];
+    if rerun(&tools.each_ref().map(|(name, at)| (*name, at.as_path()))) {
+        return;
+    }
+    let fx = s1_boundary_fixture();
+    let root = fx.db.parent().unwrap().to_path_buf();
+    let mut env = crate::tests::env_guard::EnvGuard::lock();
+    env.set("DASHSCOPE_API_KEY", "fake?ambient value*1461");
+    let mut defaults = DoctorDefaults::of(root.clone(), Some(fx.store_path.clone()));
+    defaults.agents = fx.agents.clone();
+    defaults.adapters = fx.adapters.clone();
+    let doctored = |bundle: Option<&Path>| {
+        let journal = (Some(fx.db.as_path()), None);
+        crate::doctor::doctor(bundle, journal, &defaults, None).render()
+    };
+    let run_reads = || brokkr_runtime::realms::World::discover(&root, None);
+
+    crossing_map(&root, "published");
+    assert!(run_reads().is_ok());
+    let sound = doctored(Some(&fx.hands_bundle));
+    assert!(
+        sound.contains(DELIVERED) && !sound.contains(AMBIENT),
+        "{sound}"
+    );
+
+    crossing_map(&root, "what was published before");
+    let refusal = run_reads().unwrap_err().to_string();
+    let line = format!(
+        "warn     credential dashscope: 'DASHSCOPE_API_KEY' is declared, not proven delivered, \
+         because `brokkr run` refuses this realms map: {refusal}; store {} (flag) holds it \
+         (decision 0040 ruling 4)",
+        fx.store_path.display()
+    );
+    let warning = format!(
+        "{AMBIENT} — an ambient value is journaled nowhere and moves no digest (decision 0036 \
+         ruling 5); `brokkr run` refuses this realms map ({refusal}), so no delivery was proven \
+         (decision 0040 ruling 4)"
+    );
+    for bundle in [Some(fx.hands_bundle.as_path()), None] {
+        let moved = doctored(bundle);
+        assert!(!moved.contains(DELIVERED), "{moved}");
+        assert!(moved.contains(&line) && moved.contains(&warning), "{moved}");
+        assert!(moved.contains("MISSING  crossings beta"), "{moved}");
+        assert!(!moved.contains("fake?ambient value*"), "{moved}");
+    }
+    let compiled = doctored(Some(&fx.hands_bundle));
+    assert!(compiled.contains("ok       bundle:"), "{compiled}");
 }
 
 const AMBIENT: &str = "warn     route dashscope: credential 'DASHSCOPE_API_KEY' is satisfied from \

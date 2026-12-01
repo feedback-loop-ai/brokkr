@@ -216,7 +216,8 @@ without declaring `secrets` on each seat (decision 0012's proposed
   and reports whether the credential is delivered from the resolved store
   (naming the store and why it was chosen), bound by a declaring seat, or
   ambient. A candidate is delivered only where `brokkr run` would also
-  start the bundle on this host (under `namespace`, with `bwrap` on `PATH`)
+  take the realms map (for example, no published crossing has moved) and
+  start the bundle on this host (under `namespace`, with `bwrap` on `PATH`),
   and the driver can bind the stored value (it must be UTF-8 and hold no
   NUL byte, which no environment value can carry). It names any
   dsh candidate left undelivered and why — dsh's own tools are live, the
@@ -226,9 +227,10 @@ without declaring `secrets` on each seat (decision 0012's proposed
   variable wherever any candidate of the route is not delivered it, naming
   that candidate and why, even where other candidates of the route are
   delivered; a route whose every candidate is delivered does not warn. Where
-  no secrets store can be placed, or the realms map cannot be read (so no
-  boundary is known), every route credential is declared, not proven
-  delivered, and its ambient variable is
+  no secrets store can be placed, the realms map cannot be read (so no
+  boundary is known), or `brokkr run` refuses the map (`doctor` still
+  reports the rest of that world), every route credential is declared, not
+  proven delivered, with that reason, and its ambient variable is
   warned. Names only, never a value.
 - **How to bind one.** Store the provider key in the machine-wide host
   store (or a workspace store) from STDIN:

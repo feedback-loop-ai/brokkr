@@ -191,14 +191,17 @@ proposed 2026-11-30 addendum to decision 0012 (operator ruling `#1461`,
   carries Brokkr's sealed boxed hands on that route (decided by the same
   rule the driver calls at spawn, using the site's hands state and the
   boundary the bundle was compiled under, the one the engine seals its
-  launches from), a launch on this host would start that bundle (the
+  launches from), `brokkr run` would take the same world (the realms map
+  `doctor` inspects passes `World::discover`, the read run makes before any
+  driver starts), a launch on this host would start that bundle (the
   boundary check launch calls passes on this `PATH`), and the resolved
-  secrets store holds the variable with a value the driver's binder takes.
-  Where delivery is not proven (for example an unboxed boundary such as
-  `harness` or `open`, a boundary that cannot be proven ahead of time, a
-  bundle launch refuses here, a value the binder refuses, a secrets store
-  that cannot be placed, or a realms map that cannot be read, which names
-  no boundary at all),
+  secrets store holds the variable with a value the driver's binder takes:
+  UTF-8 holding no NUL. Where delivery is not proven (for example an
+  unboxed boundary such as `harness` or `open`, a boundary that cannot be
+  proven ahead of time, a bundle launch refuses here, a value the binder
+  refuses, a secrets store that cannot be placed, a realms map that cannot
+  be read, which names no boundary at all, or one run refuses, such as a
+  published crossing that has moved),
   `doctor` never reports delivered. It warns the ambient variable wherever
   any candidate of the route is not delivered it, naming that candidate and
   why, whatever else binds the variable; a route whose every candidate is
@@ -223,7 +226,8 @@ proposed 2026-11-30 addendum to decision 0012 (operator ruling `#1461`,
   `refuse_unboxable` in `crates/brokkr-runtime/src/boundary.rs` (the check
   launch calls), the binder's rule that `bind_environment` and
   `store_bindability` read in `crates/brokkr-protocol/src/secret/store.rs`,
-  and `report`, `report_route` and `host_answer` in
+  `World::discover` in `crates/brokkr-runtime/src/realms.rs` (run's read of
+  the map), and `run_refusal`, `report`, `report_route` and `host_answer` in
   `crates/brokkr-cli/src/doctor/secrets.rs`
   (replacing the retired `report_ambient_credentials` in
   `crates/brokkr-cli/src/doctor.rs`).

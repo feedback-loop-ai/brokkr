@@ -539,6 +539,7 @@ pub(crate) fn doctor(
         tool_version,
         ambient_variable,
         &boundary,
+        secrets::run_refusal(&workspace, realms).as_deref(),
         dsh_provider_line,
     );
     floors::report(&mut report, &defaults.adapters);
@@ -841,6 +842,7 @@ fn doctor_in(
         probe,
         ambient,
         &Ok(boundary),
+        None,
         composite,
     )
     .0
@@ -865,6 +867,7 @@ fn doctor_observed(
     probe: fn(&str) -> Option<String>,
     ambient: fn(&str) -> bool,
     boundary: &Result<Boundary, String>,
+    run_refused: Option<&str>,
     composite: CompositeProbe,
 ) -> (Report, Availability) {
     let Paths {
@@ -973,7 +976,7 @@ fn doctor_observed(
         routes: &route_sites,
         unlaunchable: unlaunchable.as_deref(),
     });
-    let seats = credential_seats(boundary, bundle, creds);
+    let seats = (credential_seats(boundary, bundle, creds), run_refused);
     secrets::report(&mut report, adapters_root, secrets_store, seats, ambient);
     paths::report_store(&mut report, db);
 
