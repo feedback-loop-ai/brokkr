@@ -71,7 +71,8 @@ impl SourceStamp {
 /// Read the run's pinned `secrets_store` once when opened and cache it on
 /// `Kept`, avoiding reloading the run journal on every working-subject frame
 /// (`tui-pinned-store-reload`). Invalidated on run switch, journal replacement,
-/// or explicit `force` refresh.
+/// or explicit `force` refresh. Only a pin that read is kept: an error is read
+/// again on the next resolution, and refuses while it stands.
 fn pinned_for(
     kept: &mut Kept,
     store: &Store,
@@ -81,13 +82,14 @@ fn pinned_for(
     if !force {
         if let Some((cached, pin)) = &kept.pinned {
             if cached == run_id {
-                return pin.clone();
+                return Ok(pin.clone());
             }
         }
     }
-    let pin = local_transcript::pinned_store(store, run_id);
+    kept.pinned = None;
+    let pin = local_transcript::pinned_store(store, run_id)?;
     kept.pinned = Some((run_id.to_string(), pin.clone()));
-    pin
+    Ok(pin)
 }
 
 fn resolve_subject(
@@ -186,10 +188,8 @@ pub(crate) struct Kept {
     read: usize,
     /// Cached `secrets_store` pin for the opened run (`(run_id, pin)`), read
     /// once when opened so working-subject frames do not reload the journal.
-    pinned: Option<(
-        String,
-        Result<Option<PathBuf>, local_transcript::PinnedStoreError>,
-    )>,
+    /// A pin that did not read is never kept.
+    pinned: Option<(String, Option<PathBuf>)>,
 }
 
 impl Kept {

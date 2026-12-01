@@ -435,7 +435,7 @@ fn tui_caches_pinned_store_per_opened_run_until_switch_force_or_replacement() {
     // frame for the same run reuses the cache without calling `store.load`.
     kept.pinned = Some((
         "run-a".into(),
-        Ok(Some(std::path::PathBuf::from("/cached-sentinel"))),
+        Some(std::path::PathBuf::from("/cached-sentinel")),
     ));
     assert_eq!(
         pinned_for(&mut kept, &store, "run-a", false),
@@ -447,7 +447,7 @@ fn tui_caches_pinned_store_per_opened_run_until_switch_force_or_replacement() {
         Ok(Some(std::path::PathBuf::from("/opt/host-b/secrets.env")))
     );
     // Explicit force reloads from the store.
-    kept.pinned = Some(("run-b".into(), Ok(None)));
+    kept.pinned = Some(("run-b".into(), None));
     assert_eq!(
         pinned_for(&mut kept, &store, "run-b", true),
         Ok(Some(std::path::PathBuf::from("/opt/host-b/secrets.env")))
@@ -457,4 +457,56 @@ fn tui_caches_pinned_store_per_opened_run_until_switch_force_or_replacement() {
     assert!(kept.pinned.is_some());
     kept.invalidate_pin(true);
     assert!(kept.pinned.is_none());
+}
+
+/// A run started with `pin` as its `secrets_store`.
+fn started_with(store: &mut Store, run: &str, pin: serde_json::Value) {
+    store.create_run(run, "b", "d", &json!({})).unwrap();
+    let started = json!({"feature": "f", "secrets_store": pin});
+    store
+        .append_next(run, EventType::RunStarted, started, None, None)
+        .unwrap();
+}
+
+/// #1461: only a pin that read is kept. An error is read again at the next
+/// resolution, refusing while it stands and not once it has cleared, and a
+/// forced read that errs drops the pin kept before it.
+#[test]
+fn tui_keeps_only_a_pin_that_read() {
+    use local_transcript::PinnedStoreError;
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("forge.db")).unwrap();
+    started_with(&mut store, "bad", json!(7));
+    let mut kept = Kept::default();
+    for _ in 0..2 {
+        let refused = pinned_for(&mut kept, &store, "bad", false);
+        assert!(
+            matches!(refused, Err(PinnedStoreError::Malformed { .. })),
+            "{refused:?}"
+        );
+        assert_eq!(kept.pinned, None);
+    }
+
+    let refused = pinned_for(&mut kept, &store, "late", false);
+    assert!(
+        matches!(refused, Err(PinnedStoreError::Load { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(kept.pinned, None);
+    started_with(&mut store, "late", json!("/opt/late/secrets.env"));
+    let read = Some(PathBuf::from("/opt/late/secrets.env"));
+    assert_eq!(
+        pinned_for(&mut kept, &store, "late", false),
+        Ok(read.clone())
+    );
+    assert_eq!(kept.pinned, Some(("late".into(), read)));
+
+    kept.pinned = Some(("bad".into(), None));
+    let refused = pinned_for(&mut kept, &store, "bad", true);
+    assert!(
+        matches!(refused, Err(PinnedStoreError::Malformed { .. })),
+        "{refused:?}"
+    );
+    assert_eq!(kept.pinned, None);
 }
