@@ -88,31 +88,34 @@ fn fs_partial_stale_and_mixed_list_order_keep_identical_latest_before_and_after_
 
     // 2. Partial index with absent list_order: run-a indexed, run-z unindexed -> latest matches reindex.
     let split_partial_none = tmp.path().join("partial-none");
-    let pn_paths = FsStorePaths::of(&split_partial_none);
-    let pn_log = FsEventLog::open(&pn_paths.runs).unwrap();
-    pn_log.import_run_stream("run-z", &m_z, &ev_z).unwrap();
-    pn_log.import_run_stream("run-a", &m_a, &ev_a).unwrap();
+    let partial_paths = FsStorePaths::of(&split_partial_none);
+    let partial_log = FsEventLog::open(&partial_paths.runs).unwrap();
+    partial_log.import_run_stream("run-z", &m_z, &ev_z).unwrap();
+    partial_log.import_run_stream("run-a", &m_a, &ev_a).unwrap();
     {
-        let idx = SqliteProjectionStore::open(&pn_paths.index).unwrap();
+        let idx = SqliteProjectionStore::open(&partial_paths.index).unwrap();
         idx.apply_envelopes("run-a", Some(&m_a), &ev_a).unwrap();
     }
-    let (_, pn_before, _, _) = inspect_load(
+    let (_, partial_before, _, _) = inspect_load(
         PortTarget::Fs(&split_partial_none),
         "latest",
         "2026-11-28T12:00:00Z",
     )
     .unwrap();
     {
-        let idx = SqliteProjectionStore::open(&pn_paths.index).unwrap();
-        idx.rebuild_from(&pn_log).unwrap();
+        let idx = SqliteProjectionStore::open(&partial_paths.index).unwrap();
+        idx.rebuild_from(&partial_log).unwrap();
     }
-    let (_, pn_after, _, _) = inspect_load(
+    let (_, partial_after, _, _) = inspect_load(
         PortTarget::Fs(&split_partial_none),
         "latest",
         "2026-11-28T12:00:00Z",
     )
     .unwrap();
-    assert_eq!((pn_before.as_str(), pn_after.as_str()), ("run-z", "run-z"));
+    assert_eq!(
+        (partial_before.as_str(), partial_after.as_str()),
+        ("run-z", "run-z")
+    );
 }
 
 #[test]

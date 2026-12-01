@@ -65,10 +65,11 @@ fn claim_next_bound(
     if let Some(other) = launching_unlinked(&tx)? {
         return Err(QueueRefusal::InFlight(other).into());
     }
-    let cooling = match stored {
-        Some(stored) => cooldown::in_force_bound(target, at.unix_timestamp(), stored)?,
-        None => Vec::new(),
-    };
+    let cooling = cooldown::in_force_bound(
+        target,
+        at.unix_timestamp(),
+        stored.expect("queue schema stored"),
+    )?;
     let mut queued = queued_in_order(&tx)?.into_iter();
     let outcome = screen(|_| Ok(queued.next()), &cooling, judge)?
         .into_outcome(|pending| mark(&tx, ask, pending))?;
