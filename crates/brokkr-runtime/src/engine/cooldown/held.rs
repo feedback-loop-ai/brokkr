@@ -129,22 +129,25 @@ pub(in crate::engine) struct HeldEnd {
 }
 
 impl Episode {
-    /// Keep the held round that ends last.
+    /// Keep each site's held round that ends last.
     pub(super) fn hold_to(&mut self, row: &brokkr_store::Cooldown, held: Held) {
         if self
             .held
-            .as_ref()
+            .get(&row.site)
             .is_some_and(|end| end.until >= row.until_at)
         {
             return;
         }
-        self.held = Some(HeldEnd {
-            site: row.site.clone(),
-            until: row.until_at,
-            provider: row.provider.clone(),
-            route: row.route.clone(),
-            held,
-        });
+        self.held.insert(
+            row.site.clone(),
+            HeldEnd {
+                site: row.site.clone(),
+                until: row.until_at,
+                provider: row.provider.clone(),
+                route: row.route.clone(),
+                held,
+            },
+        );
     }
 }
 
@@ -189,7 +192,8 @@ impl Engine {
         });
         let rounds = episode_by_site(&self.store, &self.run_id, events, effect_id)
             .ok()
-            .and_then(|episode| episode.held);
+            .into_iter()
+            .flat_map(|episode| episode.held.into_values());
         recorded
             .chain(rounds)
             .filter(|end| end.until > now && !answered.contains_site(&end.site))
