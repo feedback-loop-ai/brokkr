@@ -13,7 +13,7 @@ use brokkr_core::realms::Boundary;
 use brokkr_store::Store;
 use serde_json::{json, Value};
 
-use super::super::tests::git_commit;
+use super::super::tests::{git_commit, own_engine};
 use super::super::Engine;
 use super::{driver, received, write, Visit};
 use crate::agents::kinds::tests::shipped_agy_example;
@@ -152,6 +152,7 @@ fn single_visit_assessment(fixture: SeatFixture<'_>, model: &str) -> Value {
 /// assessment it builds into `Start.input` holds ONLY `stream-work-site`.
 #[test]
 fn h2_opaque_wrapper_offers_named_shape_and_drops_unnamed_shape_from_assessment() {
+    own_engine!();
     let mut adapter = shipped_agy_example();
     adapter["record_kinds"]["resume_shape"] = json!("stream-work-site");
     adapter["resume"]["stream-work-site"]["boundaries"] = json!(["namespace"]);
@@ -234,6 +235,7 @@ fn h2_opaque_wrapper_offers_named_shape_and_drops_unnamed_shape_from_assessment(
 /// (`stream-work-site` and `stream-work-site-boxed`).
 #[test]
 fn shipped_agy_example_assessment_holds_exactly_its_two_named_shapes() {
+    own_engine!();
     let mut adapter = shipped_agy_example();
     for row in adapter["mcp"]["shapes"].as_array_mut().unwrap() {
         row["measured_on"]["harness"] = json!("<custom>");
@@ -264,6 +266,7 @@ fn shipped_agy_example_assessment_holds_exactly_its_two_named_shapes() {
 /// entries that a `resume_shape`-filtered adapter would drop.
 #[test]
 fn builtin_adapter_without_record_kinds_hands_full_assessment_unchanged() {
+    own_engine!();
     let adapter = json!({
         "provider": "codex",
         "trust_tier": "trusted",

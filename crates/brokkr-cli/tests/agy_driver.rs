@@ -1242,6 +1242,13 @@ fn run_agy_driver_with_engine_input(
 /// cold with `unsupported-resume` and passes no `--conversation`.
 #[test]
 fn h2_opaque_wrapper_unnamed_boxed_shape_is_offered_by_engine_and_declined_cold_by_agy_driver() {
+    let test = concat!(
+        "agy_driver::",
+        "h2_opaque_wrapper_unnamed_boxed_shape_is_offered_by_engine_and_declined_cold_by_agy_driver",
+    );
+    if !brokkr_protocol::process::in_its_own_engine(test) {
+        return;
+    }
     use std::collections::BTreeSet;
     const OFFERED: &str = "764607c1-0f06-4973-9fa7-1a1054494a3b";
 
