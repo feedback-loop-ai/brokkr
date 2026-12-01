@@ -13,6 +13,7 @@ use crate::doctor::hermetic_tests::{doctored_in, rerun_alone, rerun_alone_throug
 use rustix::io::Errno;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
+use std::process::ChildStdout;
 
 /// How long a test waits for anything before it fails instead of hanging:
 /// the bound and generous slack for a loaded host.
@@ -22,10 +23,21 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// process so no write descriptor of this test binary's is open on it
 /// when it is executed (ETXTBSY, #255).
 fn plant(dir: &Path, name: &str, body: &str) -> PathBuf {
+    planted(dir, name, Path::new("/bin/sh"), body)
+}
+
+/// [`plant`], with `interpreter` on its `#!` line.
+pub(in crate::doctor) fn planted(
+    dir: &Path,
+    name: &str,
+    interpreter: &Path,
+    body: &str,
+) -> PathBuf {
     let path = dir.join(name);
     let mut writer = Command::new("/bin/sh")
-        .args(["-c", "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$0\""])
+        .args(["-c", "printf '#!%s\\n%s\\n' \"$1\" \"$2\" > \"$0\""])
         .arg(&path)
+        .arg(interpreter)
         .arg(body)
         .spawn()
         .unwrap();
@@ -853,6 +865,12 @@ fn an_esrch_first_asked_past_the_settle_is_not_gone() {
     assert_eq!((gone, asked), (false, 0));
 }
 
+/// What the spawned `child` answered by `deadline`, as [`settled_with`]
+/// reads it: its output, only where it answered.
+fn settled(child: Child, deadline: Instant, call: &mut Calls<'_>) -> Option<Vec<u8>> {
+    settled_with(child, deadline, call, Some).answer()
+}
+
 /// K2 of #1137: a leader the probe cannot wait for (ECHILD) left no
 /// status, and its id may be another process's: no version, at once, and
 /// neither kill nor any question is sent to its id.
@@ -1083,4 +1101,192 @@ fn the_posix_shell_probe_executes_a_portable_shell_operation() {
         return;
     }
     assert_eq!(tool_version("sh").as_deref(), Some("POSIX shell"));
+}
+
+/// #515: what a tool planted to run `body` did, probed by its absolute
+/// path as doctor probes a provider's binary.
+#[cfg(target_os = "linux")]
+fn scripted(body: &str) -> Probed {
+    let dir = tempfile::tempdir().unwrap();
+    let tool = plant(dir.path(), "provider", body);
+    let program = tool.to_str().unwrap().to_owned();
+    timed(move || tool_probed(&program).probed).0
+}
+
+/// The issue's own wrapper: it refuses `--version` with exit 1 and its
+/// reason on standard error, which the probe reads.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tool_refusing_its_probe_exited_with_its_first_stderr_line() {
+    if rerun_alone(&[]) {
+        return;
+    }
+    let body = "echo 'REFUSE: UNSTAMPED repo' >&2\necho 'second' >&2\nexit 1";
+    let said = "REFUSE: UNSTAMPED repo".to_string();
+    let ended = Ended::Code(1);
+    assert_eq!(scripted(body), Probed::Exited { ended, said });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tool_failing_in_silence_exited_and_said_nothing() {
+    if rerun_alone(&[]) {
+        return;
+    }
+    let said = String::new();
+    let ended = Ended::Code(1);
+    assert_eq!(scripted("exit 1"), Probed::Exited { ended, said });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tool_succeeding_without_a_line_is_silent() {
+    if rerun_alone(&[]) {
+        return;
+    }
+    assert_eq!(scripted("exit 0"), Probed::Silent);
+}
+
+/// What a failing tool wrote is not doctor's: its escape is stripped.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_failing_tools_stderr_line_is_escaped() {
+    if rerun_alone(&[]) {
+        return;
+    }
+    let said = "no[2Jwiring".to_string();
+    let ended = Ended::Code(2);
+    let body = "printf 'no\\033[2Jwiring\\n' >&2\nexit 2";
+    assert_eq!(scripted(body), Probed::Exited { ended, said });
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn a_tool_answering_is_its_version() {
+    if rerun_alone(&[]) {
+        return;
+    }
+    let version = Probed::Answered("provider 2.0".to_string());
+    assert_eq!(scripted("echo 'provider 2.0'"), version);
+}
+
+/// Nothing is spawned for a path that does not exist, so no kill can be
+/// sent and the test needs no PID namespace.
+#[test]
+fn a_path_that_does_not_exist_is_not_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let absent = dir.path().join("absent");
+    let probe = tool_probed(absent.to_str().unwrap());
+    assert_eq!(probe.probed, Probed::NotFound);
+}
+
+/// A script that is there, whose `#!` names an interpreter that is not,
+/// fails its spawn with ENOENT all the same: it is found and unstarted.
+/// Nothing is spawned, so the test needs no PID namespace.
+#[test]
+fn a_script_whose_interpreter_is_missing_is_found_and_unstarted() {
+    let dir = tempfile::tempdir().unwrap();
+    let interpreter = dir.path().join("absent");
+    let tool = planted(dir.path(), "provider", &interpreter, "exit 0");
+    let unstarted = Probed::Unstarted("No such file or directory (os error 2)".into());
+    let probe = Probe {
+        probed: unstarted,
+        at: Some(tool.clone()),
+    };
+    assert_eq!(tool_probed(tool.to_str().unwrap()), probe);
+}
+
+/// An empty directory `locked` under a tempdir, at mode 0o000 while it
+/// lives and back at 0o755 when dropped, so the tempdir can remove it.
+struct Locked(PathBuf);
+
+impl Locked {
+    fn under(root: &Path) -> Locked {
+        let at = root.join("locked");
+        std::fs::create_dir(&at).unwrap();
+        std::fs::set_permissions(&at, std::fs::Permissions::from_mode(0o000)).unwrap();
+        Locked(at)
+    }
+}
+
+impl Drop for Locked {
+    fn drop(&mut self) {
+        let open = std::fs::Permissions::from_mode(0o755);
+        let _ = std::fs::set_permissions(&self.0, open);
+    }
+}
+
+/// #515: a path under a directory this user may not search fails its
+/// spawn with EACCES, and no file is there, so it is not found. Root may
+/// search it and gets ENOENT, the same answer. Nothing is spawned, so the
+/// test needs no PID namespace.
+#[test]
+fn a_path_under_a_directory_this_user_may_not_search_is_not_found() {
+    let dir = tempfile::tempdir().unwrap();
+    let locked = Locked::under(dir.path());
+    let tool = locked.0.join("tool");
+    assert_eq!(tool_probed(tool.to_str().unwrap()).probed, Probed::NotFound);
+}
+
+/// #515: a regular file is there after links whatever its mode; a
+/// directory, a file listed as a directory and a directory this user may
+/// not search hold none, for a name searched for and for a path.
+#[test]
+fn only_a_regular_file_this_user_may_stat_is_there() {
+    let dir = tempfile::tempdir().unwrap();
+    let locked = Locked::under(dir.path());
+    let listed = plant(dir.path(), "listed", "exit 0");
+    let holds = dir.path().join("holds");
+    std::fs::create_dir_all(holds.join("tool")).unwrap();
+    let plain = dir.path().join("plain");
+    std::fs::create_dir(&plain).unwrap();
+    let tool = plant(&plain, "tool", "exit 0");
+    std::fs::set_permissions(&tool, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let on = |dirs: &[&Path]| there("tool", Some(&std::env::join_paths(dirs).unwrap()));
+    assert!(!on(&[&locked.0, &listed, &holds]));
+    assert!(on(&[&locked.0, &listed, &holds, &plain]));
+    let at = |path: &Path| there(path.to_str().unwrap(), None);
+    assert!(at(&tool));
+    assert!(!at(&listed.join("tool")));
+    assert!(!at(&holds));
+}
+
+/// #515: a failed spawn with nothing there is not found whatever the
+/// errno, and with a file there could not start it, ENOENT included.
+#[test]
+fn a_failed_spawn_is_unstarted_only_where_a_file_is_there() {
+    let error = std::io::Error::from_raw_os_error;
+    let failed = |errno: Errno, there| unspawned::<String>(error(errno.raw_os_error()), there);
+    assert_eq!(failed(Errno::ACCESS, false), Probed::NotFound);
+    assert_eq!(failed(Errno::NOTDIR, false), Probed::NotFound);
+    let denied = Probed::Unstarted("Permission denied (os error 13)".into());
+    assert_eq!(failed(Errno::ACCESS, true), denied);
+    let missing = Probed::Unstarted("No such file or directory (os error 2)".into());
+    assert_eq!(failed(Errno::NOENT, true), missing);
+}
+
+/// #515: a status with no exit code is the signal that ended the tool,
+/// with the core-dump bit masked off; an exit is its code.
+#[test]
+fn a_status_a_signal_ended_is_that_signal_and_an_exit_its_code() {
+    assert_eq!(Ended::of(ExitStatus::from_raw(9 | 0x80)), Ended::Signal(9));
+    assert_eq!(Ended::of(ExitStatus::from_raw(1 << 8)), Ended::Code(1));
+}
+
+/// #515: a failed tool's error read that expired, or whose reader went
+/// without answering, says nothing; a closed one says its first line.
+#[test]
+fn a_failed_tools_error_says_nothing_unless_its_pipe_closed() {
+    let answered = |answer: Option<Answer>| {
+        let (sender, err) = channel();
+        if let Some(answer) = answer {
+            sender.send(answer).unwrap();
+        }
+        drop(sender);
+        said(err, Instant::now() + PATIENCE)
+    };
+    assert_eq!(answered(Some(Answer::Expired)), "");
+    assert_eq!(answered(None), "");
+    let closed = Answer::Closed(b"first\nsecond".to_vec());
+    assert_eq!(answered(Some(closed)), "first");
 }
