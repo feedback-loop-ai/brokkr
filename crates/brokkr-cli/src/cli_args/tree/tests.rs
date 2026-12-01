@@ -48,7 +48,7 @@ fn the_help_lists_fourteen_roots_and_each_family_its_verbs() {
     assert_eq!(family("library"), "recipes agents compile");
     assert_eq!(
         family("queue"),
-        "add list judge move hold release repin drop merged dispatch sweep"
+        "add list cooldowns judge move hold release repin drop merged dispatch sweep"
     );
     assert_eq!(family("orders"), "list show add edit rule");
     assert_eq!(family("stats"), "analytics graph costs ledger");
@@ -77,7 +77,7 @@ fn a_bare_runs_lists_runs_as_runs_list_does() {
     ] {
         let parsed = Cli::try_parse_from(line).unwrap();
         assert!(
-            matches!(parsed.command, Cmd::Runs(args) if args.json && args.limit == Some(2)),
+            matches!(parsed.command, Cmd::Runs(args) if args.read.json && args.limit == Some(2)),
             "{line:?}"
         );
     }
@@ -123,7 +123,7 @@ fn a_family_verb_reaches_the_command_its_flat_one_did() {
     ));
     assert!(matches!(
         parsed(&["brokkr", "runs", "inspect", "--run", "r", "--json"]),
-        Cmd::Inspect(args) if args.run == "r" && args.json
+        Cmd::Inspect(args) if args.run == "r" && args.read.json
     ));
     assert!(matches!(
         parsed(&["brokkr", "queue", "list"]),

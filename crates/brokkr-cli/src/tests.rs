@@ -21,6 +21,8 @@ mod dispatch_fixture;
 pub(crate) mod env_guard;
 #[path = "../../../tests/support/envelope.rs"]
 pub(crate) mod envelope_builder;
+#[path = "../../../tests/support/rate_limited.rs"]
+pub(crate) mod rate_limited;
 #[path = "../../../tests/support/run_state.rs"]
 pub(crate) mod run_state;
 use dispatch_fixture::dispatch_envelope;
@@ -193,9 +195,7 @@ pub(crate) fn two_hearths(dir: &std::path::Path) {
 fn inspect_r1(db: &std::path::Path, json: bool) -> Cmd {
     Cmd::Inspect(InspectArgs {
         run: "r1".into(),
-        realms: None,
-        db: Some(db.to_path_buf()),
-        json,
+        read: read_at(db, json),
         phase: None,
         seat: None,
         capability_call: None,
@@ -205,10 +205,13 @@ fn inspect_r1(db: &std::path::Path, json: bool) -> Cmd {
 
 /// `brokkr runs` over the world `realms` and `db` name, every run listed.
 pub(crate) fn every_run(realms: Option<PathBuf>, db: Option<PathBuf>, json: bool) -> Cmd {
+    let journal = JournalArgs { realms, db };
     Cmd::Runs(RunsArgs {
-        realms,
-        db,
-        json,
+        read: ReadViewArgs {
+            journal,
+            store: None,
+            json,
+        },
         ..RunsArgs::default()
     })
 }
@@ -427,6 +430,15 @@ pub(crate) fn at(db: &std::path::Path) -> JournalArgs {
     JournalArgs {
         realms: None,
         db: Some(db.to_path_buf()),
+    }
+}
+
+/// [`at`] with no storage backend, the view model printed where `json`.
+pub(crate) fn read_at(db: &std::path::Path, json: bool) -> ReadViewArgs {
+    ReadViewArgs {
+        journal: at(db),
+        store: None,
+        json,
     }
 }
 
@@ -1754,9 +1766,7 @@ fn every_reading_verb_in_an_empty_directory_refuses_and_creates_nothing() {
             "inspect",
             Cmd::Inspect(InspectArgs {
                 run: "x".into(),
-                realms: None,
-                db: Some(db.clone()),
-                json: false,
+                read: read_at(&db, false),
                 phase: None,
                 seat: None,
                 capability_call: None,
@@ -1767,8 +1777,7 @@ fn every_reading_verb_in_an_empty_directory_refuses_and_creates_nothing() {
             "seats",
             Cmd::Seats(SeatsArgs {
                 run: "x".into(),
-                realms: None,
-                db: Some(db.clone()),
+                journal: at(&db),
                 json: false,
             }),
         ),
@@ -2835,9 +2844,7 @@ fn the_readouts_render_and_scope_from_the_one_derivation() {
     assert_eq!(
         run(cli(Cmd::Inspect(InspectArgs {
             run: "r1".into(),
-            realms: None,
-            db: Some(db.clone()),
-            json: false,
+            read: read_at(&db, false),
             phase: Some("work".into()),
             seat: None,
             capability_call: None,
@@ -2848,9 +2855,7 @@ fn the_readouts_render_and_scope_from_the_one_derivation() {
     );
     let unknown = run(cli(Cmd::Inspect(InspectArgs {
         run: "r1".into(),
-        realms: None,
-        db: Some(db.clone()),
-        json: false,
+        read: read_at(&db, false),
         phase: None,
         seat: Some("nobody".into()),
         capability_call: None,
@@ -2961,9 +2966,7 @@ fn an_operator_stop_mid_flight_lists_with_its_real_status() {
     assert_eq!(
         run(cli(Cmd::Inspect(InspectArgs {
             run: "stopped-mid-flight".into(),
-            realms: None,
-            db: Some(db.clone()),
-            json: true,
+            read: read_at(&db, true),
             phase: None,
             seat: None,
             capability_call: None,
@@ -3114,9 +3117,7 @@ fn one_unfoldable_journal_is_quarantined_by_the_fleet_and_fatal_to_its_own_verbs
     for command in [
         Cmd::Inspect(InspectArgs {
             run: "poisoned".into(),
-            realms: None,
-            db: Some(db.clone()),
-            json: false,
+            read: read_at(&db, false),
             phase: None,
             seat: None,
             capability_call: None,
@@ -4058,8 +4059,7 @@ fn brokkr_seats_is_a_thin_verb_over_inspects_view() {
         assert_eq!(
             run(cli(Cmd::Seats(SeatsArgs {
                 run: "r1".into(),
-                realms: None,
-                db: Some(db.clone()),
+                journal: at(&db),
                 json,
             })))
             .unwrap(),
@@ -4069,8 +4069,7 @@ fn brokkr_seats_is_a_thin_verb_over_inspects_view() {
     // The selector's refusal is the verb's, as it is `inspect`'s.
     let unknown = run(cli(Cmd::Seats(SeatsArgs {
         run: "nobody".into(),
-        realms: None,
-        db: Some(db),
+        journal: at(&db),
         json: false,
     })))
     .unwrap_err()

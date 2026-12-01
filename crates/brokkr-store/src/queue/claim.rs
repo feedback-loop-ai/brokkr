@@ -62,8 +62,9 @@ use super::beside::standing_now;
 use super::holder::{holds, latest};
 use super::storage::{queue_stored, wait_row, Stored, WAITS};
 use super::{
-    exists, in_force, leave_order, read_word, record, set_standing, standing, Attribution, Backend,
-    Cooldown, EntryId, EntryState, QueueEntry, QueueRefusal, Seen, Standing, Wait,
+    exists, in_force, launching_unlinked, leave_order, read_word, record, set_standing, standing,
+    Attribution, Backend, Cooldown, EntryId, EntryState, QueueEntry, QueueRefusal, Seen, Standing,
+    Wait,
 };
 use crate::read::rows_in;
 use crate::schema::journal_named;
@@ -253,16 +254,8 @@ fn claimable(tx: &Transaction<'_>, entry: EntryId, seen: Seen) -> Result<(), Sto
     if let Some(refusal) = unclaimable(entry, standing(tx, entry)?) {
         return Err(refusal.into());
     }
-    let launching: Option<i64> = tx
-        .query_row(
-            "SELECT entry_id FROM queue_entries WHERE state = ?1 AND run_id IS NULL
-             ORDER BY entry_id LIMIT 1",
-            params![Standing::Launching.word()],
-            |row| row.get(0),
-        )
-        .optional()?;
-    if let Some(other) = launching {
-        return Err(QueueRefusal::InFlight(EntryId(other)).into());
+    if let Some(other) = launching_unlinked(tx)? {
+        return Err(QueueRefusal::InFlight(other).into());
     }
     let (latch, pin) = standing_now(tx, entry)?;
     let now = Seen {

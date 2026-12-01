@@ -17,7 +17,7 @@ use crate::{failure_line, report, Cli, Cmd};
 /// test's whole body, with `XDG_CONFIG_HOME` at a directory the test owns
 /// and that holds no host configuration, so the verb reads neither the
 /// ambient `HOME` nor a value another test is writing.
-fn own_host() -> (EnvGuard, tempfile::TempDir) {
+pub(super) fn own_host() -> (EnvGuard, tempfile::TempDir) {
     let mut env = EnvGuard::lock();
     let config = tempfile::tempdir().unwrap();
     env.set("XDG_CONFIG_HOME", config.path());
@@ -35,7 +35,7 @@ fn completed() -> ExitCode {
 
 /// A temporary workspace a run's state has a place in, a recipe library
 /// keeping its `.forge/` layout (decision 0083), and its journal.
-fn library(dir: &tempfile::TempDir) -> (&Path, std::path::PathBuf) {
+pub(super) fn library(dir: &tempfile::TempDir) -> (&Path, std::path::PathBuf) {
     crate::folder::folder_tests::plant_library(dir.path());
     (dir.path(), dir.path().join("forge.db"))
 }
@@ -60,8 +60,8 @@ fn queue_in(workspace: &Path, db: &Path, words: &[&str]) -> Result<ExitCode> {
 fn stderr_of(workspace: &Path, db: &Path, words: &[&str]) -> String {
     let mut stderr = Vec::new();
     let exit = match parsed(db, words) {
-        QueueCmd::List(args) => list(workspace, args, &mut stderr),
-        QueueCmd::Judge(args) => judge(workspace, args, &mut stderr),
+        QueueCmd::List(args) => list(workspace, args, &mut std::io::sink(), &mut stderr),
+        QueueCmd::Judge(args) => judge(workspace, args, &mut std::io::sink(), &mut stderr),
         QueueCmd::Repin(args) => repin(workspace, args, &mut stderr),
         QueueCmd::Move(args) => {
             let command = QueueCommand::Move { to: args.to };
@@ -86,7 +86,7 @@ fn failed(line: &str) -> (String, ExitCode) {
 }
 
 /// Write `workspace`'s realms map: one realm, `here`, at `boundary`.
-fn map_of(workspace: &Path, boundary: &str) {
+pub(super) fn map_of(workspace: &Path, boundary: &str) {
     let map = json!({"schema": "forge.realms/v4", "journal": "forge.db",
         "realms": [{"name": "here", "path": ".", "default_branch": "main",
                     "boundary": boundary}]});
@@ -721,4 +721,58 @@ fn on_the_host_at_derives_host_secrets_from_same_xdg_and_home() {
     })
     .unwrap();
     assert_eq!(fallback_seen, fallback_expected);
+}
+
+/// Every admission standing word, walked from the one typed vocabulary: a
+/// standing added to [`AdmissionStanding`] stops this compiling until the
+/// walk reaches it.
+fn standing_words() -> Vec<&'static str> {
+    use admission::Standing::{Admissible, Held, Waiting};
+    use AdmissionStanding::{Judged, Unjudged};
+
+    let next = |standing: &AdmissionStanding| match standing {
+        Judged(Admissible) => Some(Judged(Waiting)),
+        Judged(Waiting) => Some(Judged(Held)),
+        Judged(Held) => Some(Unjudged),
+        Unjudged => None,
+    };
+    std::iter::successors(Some(Judged(Admissible)), next)
+        .map(AdmissionStanding::word)
+        .collect()
+}
+
+/// The JavaScript between `open` and the next `close` of a console source.
+fn between<'a>(source: &'a str, open: &str, close: &str) -> &'a str {
+    let (_, rest) = source.split_once(open).expect("the declaration");
+    rest.split_once(close).expect("its end").0
+}
+
+/// The console cannot name the Rust type, so its two copies of the standing
+/// words are held to it: what it accepts on the wire and what it paints are
+/// exactly the typed words (decision 0071 ruling 5).
+#[test]
+fn the_console_accepts_and_paints_exactly_the_typed_standing_words() {
+    let lib = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../extensions/dsh/brokkr-console/lib");
+    let source = |file: &str| std::fs::read_to_string(lib.join(file)).unwrap();
+
+    let readouts = source("host/readouts.js");
+    let accepted: Vec<&str> = between(&readouts, "const ADMISSIONS = [", "]")
+        .split(", ")
+        .map(|word| word.trim_matches('\''))
+        .collect();
+    assert_eq!(accepted, standing_words());
+
+    // Each painted entry is `word: ['label', 'tone']`.
+    let client = source("client.js");
+    let painted: Vec<&str> = between(&client, "const ADMISSION = {", " }\n")
+        .split_inclusive(']')
+        .map(|entry| {
+            entry
+                .split(':')
+                .next()
+                .unwrap()
+                .trim_start_matches([',', ' '])
+        })
+        .collect();
+    assert_eq!(painted, standing_words());
 }

@@ -43,7 +43,7 @@ impl Filter {
 
     /// The flags that ask for this filter, each after a space, as the
     /// next page's command repeats them so it lists what this page did.
-    fn flags(&self) -> String {
+    pub(crate) fn flags(&self) -> String {
         let mut flags = String::new();
         if let Some(ending) = self.ending {
             flags.push_str(" --ending ");

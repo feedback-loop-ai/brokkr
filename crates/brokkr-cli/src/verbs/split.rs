@@ -4,6 +4,7 @@
 //! migrates all runs from a monolithic `forge.db` into a split layout with
 //! canonical NDJSON parity verification.
 
+use std::fmt::Arguments;
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -20,7 +21,10 @@ use serde::Serialize;
 use serde_json::Value;
 
 use crate::cli_args::JournalArgs;
+use crate::store_target::{StoreTarget, StoreTargetError};
 use crate::{journal_of, open_journal, Access, Exit};
+
+mod pg;
 
 /// Split-backend journal subcommands dispatched through `GroupedCmd::Split`.
 pub(crate) enum SplitCmd {
@@ -94,12 +98,33 @@ pub(crate) enum SplitError {
     Store(#[from] StoreError),
     #[error("{0}")]
     Io(#[from] std::io::Error),
+    #[error("migration destination PostgreSQL database '{0}' is not empty")]
+    PgTargetNotEmpty(String),
+    #[error("postgres store '{target}': {source}")]
+    Postgres {
+        target: String,
+        #[source]
+        source: brokkr_store_pg::PgError,
+    },
+    #[error("{0}")]
+    StoreTarget(#[from] StoreTargetError),
+    #[error("journal reindex requires a split fs:<dir> or postgres:// target, not sqlite:")]
+    UnsupportedReindexTarget,
+    #[error("{0}")]
+    UnsupportedMigration(&'static str),
+    #[error("source journal '{}': {source}", path.display())]
+    SourceOpen {
+        path: PathBuf,
+        #[source]
+        source: StoreError,
+    },
     #[error("{0}")]
     Json(#[from] serde_json::Error),
 }
 
-/// `brokkr journal reindex`: rebuild a disposable SQLite projection index
-/// (`index.db`) from a filesystem event-log runs directory.
+/// `brokkr journal reindex`: rebuild read-model projections from the event log
+/// (`index.db` from a filesystem `runs` directory, or PostgreSQL projections
+/// via `--store postgres://<user>@<host>/<db>`).
 #[derive(clap::Args)]
 #[group(skip)]
 pub(crate) struct ReindexArgs {
@@ -111,22 +136,30 @@ pub(crate) struct ReindexArgs {
     /// `index.db` beside the workspace journal).
     #[arg(long)]
     pub(crate) index: Option<PathBuf>,
+    /// Storage backend target (`fs:<dir>` or `postgres://<user>@<host>/<db>`). Falls back to
+    /// `BROKKR_STORE_URL` when `--store`, `--db`, `--realms`, `--runs`, and
+    /// `--index` are all omitted.
+    #[arg(long, value_name = "TARGET", conflicts_with_all = ["db", "runs", "index"])]
+    pub(crate) store: Option<String>,
     #[command(flatten)]
     pub(crate) journal: JournalArgs,
 }
 
-/// `brokkr journal migrate`: migrate all runs from a monolithic SQLite journal
-/// (`forge.db`) into a split layout (`<to>/runs` + rebuilt `<to>/index.db`),
-/// verifying canonical NDJSON parity and failing atomically without touching
-/// the source database.
+/// `brokkr journal migrate`: migrate all runs from monolithic SQLite
+/// (`forge.db`) or local split `fs:<dir>` into a split layout (`<to>/runs` +
+/// `<to>/index.db`) or a PostgreSQL database (`postgres://<user>@<host>/<db>`), verifying
+/// canonical NDJSON and projection parity without modifying the source.
 #[derive(clap::Args)]
 #[group(skip)]
 pub(crate) struct MigrateArgs {
-    /// The target directory for the split layout (`<to>/runs` and
-    /// `<to>/index.db`); it must be absent or empty, and nothing in it is
-    /// overwritten.
+    /// Optional source store (`sqlite:<path>` or `fs:<dir>`). Omit to read the
+    /// workspace SQLite journal (`--db` or default).
+    #[arg(long, value_name = "SOURCE", conflicts_with = "db")]
+    pub(crate) from: Option<String>,
+    /// Destination directory / `fs:<dir>` (must be absent or empty) or target
+    /// PostgreSQL URL (`postgres://<user>@<host>/<db>`, must be empty).
     #[arg(long)]
-    pub(crate) to: PathBuf,
+    pub(crate) to: String,
     #[command(flatten)]
     pub(crate) journal: JournalArgs,
 }
@@ -201,24 +234,91 @@ pub(crate) fn run(workspace: &Path, command: SplitCmd) -> Result<ExitCode> {
     }
 }
 
-/// `brokkr journal reindex [--runs <dir>] [--index <path>]`.
+/// `brokkr journal reindex [--store <target>] [--runs <dir>] [--index <path>]`.
 pub(crate) fn reindex(
     workspace: &Path,
     ReindexArgs {
         runs,
         index,
+        store,
         journal,
     }: ReindexArgs,
 ) -> Result<ExitCode> {
-    let (runs_dir, index_path) = resolve_split_paths(workspace, runs, index, journal)?;
-    let report = reindex_report(&runs_dir, &index_path)?;
+    let has_local_flag = [&runs, &index, &journal.db]
+        .into_iter()
+        .any(Option::is_some);
+    let explicit = (!has_local_flag)
+        .then(|| StoreTarget::explicit_from_env(store.as_deref(), None, journal.realms.is_some()))
+        .flatten();
+    match explicit {
+        Some(target) => {
+            crate::validate_realms(workspace, journal.realms.as_deref())?;
+            reindex_explicit(target?)
+        }
+        None => reindex_local(workspace, runs, index, journal),
+    }
+}
 
-    println!("{}", serde_json::to_string_pretty(&report)?);
-    eprintln!(
-        "reindexed {} runs ({} events) from {} into {}",
-        report.runs, report.events, report.runs_dir, report.index
-    );
+fn reindex_explicit(target: StoreTarget) -> Result<ExitCode> {
+    match target {
+        StoreTarget::Postgres(cfg) => {
+            let report = pg::reindex_postgres(&cfg)?;
+            print_report(
+                &report,
+                format_args!(
+                    "reindexed {} runs ({} events) in {}",
+                    report.runs, report.events, report.store
+                ),
+            )
+        }
+        StoreTarget::Fs(dir) => {
+            let paths = crate::store_target::FsStorePaths::of(&dir);
+            reindex_split(&paths.runs, &paths.index)
+        }
+        StoreTarget::Sqlite(_) => Err(SplitError::UnsupportedReindexTarget.into()),
+    }
+}
+
+fn reindex_local(
+    workspace: &Path,
+    runs: Option<PathBuf>,
+    index: Option<PathBuf>,
+    journal: JournalArgs,
+) -> Result<ExitCode> {
+    let (runs_dir, index_path) = resolve_split_paths(workspace, runs, index, journal)?;
+    reindex_split(&runs_dir, &index_path)
+}
+
+/// Rebuild the split layout's index from its runs directory and report it.
+fn reindex_split(runs_dir: &Path, index_path: &Path) -> Result<ExitCode> {
+    let report = reindex_report(runs_dir, index_path)?;
+    print_report(
+        &report,
+        format_args!(
+            "reindexed {} runs ({} events) from {} into {}",
+            report.runs, report.events, report.runs_dir, report.index
+        ),
+    )
+}
+
+/// How a split verb ends: its report as JSON on stdout, then its summary on
+/// stderr.
+fn print_report(report: &impl Serialize, summary: Arguments<'_>) -> Result<ExitCode> {
+    println!("{}", serde_json::to_string_pretty(report)?);
+    eprintln!("{summary}");
     Ok(Exit::Completed.into())
+}
+
+/// [`print_report`] for a migration, whichever backend it wrote.
+fn print_migrated(
+    report: &impl Serialize,
+    (runs, events): (u64, u64),
+    (from, to): (&str, &str),
+) -> Result<ExitCode> {
+    print_report(
+        report,
+        format_args!("migrated {runs} runs ({events} events) from {from} to {to}"),
+    )
 }
 
 fn reindex_report(runs_dir: &Path, index_path: &Path) -> Result<ReindexReport, SplitError> {
@@ -258,22 +358,37 @@ fn reindex_paths(runs_dir: &Path, index_path: &Path) -> Result<(u64, u64), Split
     Ok((report.runs, report.events))
 }
 
-/// `brokkr journal migrate --to <dir>`.
+/// `brokkr journal migrate [--from <source>] --to <dest>`.
 pub(crate) fn migrate(
     workspace: &Path,
-    MigrateArgs { to, journal }: MigrateArgs,
+    MigrateArgs { from, to, journal }: MigrateArgs,
 ) -> Result<ExitCode> {
-    let from = journal_of(workspace, journal.realms, journal.db)?;
-    // Open read-only so migration can never mutate or corrupt the source DB.
-    let store = open_journal(&from, Access::Read)?;
-    let report = migrate_report(&store, &from, &to)?;
-
-    println!("{}", serde_json::to_string_pretty(&report)?);
-    eprintln!(
-        "migrated {} runs ({} events) from {} to {}",
-        report.runs, report.events, report.from, report.to
-    );
-    Ok(Exit::Completed.into())
+    let source = match from {
+        Some(raw) => {
+            crate::validate_realms(workspace, journal.realms.as_deref())?;
+            pg::parse_migrate_source(&raw)?
+        }
+        None => pg::MigrateSource::Sqlite(journal_of(workspace, journal.realms, journal.db)?),
+    };
+    match pg::parse_migrate_dest_env(&to)? {
+        pg::MigrateDest::Postgres(cfg) => {
+            let report = pg::migrate_to_postgres(&source, &cfg)?;
+            let (counts, ends) = ((report.runs, report.events), (&*report.from, &*report.to));
+            print_migrated(&report, counts, ends)
+        }
+        pg::MigrateDest::Fs(dest_dir) => {
+            let pg::MigrateSource::Sqlite(from_db) = source else {
+                return Err(SplitError::UnsupportedMigration(
+                    "migrating from fs:<dir> requires a postgres:// destination",
+                )
+                .into());
+            };
+            let store = open_journal(&from_db, Access::Read)?;
+            let report = migrate_report(&store, &from_db, &dest_dir)?;
+            let (counts, ends) = ((report.runs, report.events), (&*report.from, &*report.to));
+            print_migrated(&report, counts, ends)
+        }
+    }
 }
 
 fn migrate_report(store: &Store, from: &Path, to: &Path) -> Result<MigrateReport, SplitError> {
@@ -344,7 +459,10 @@ fn resolve_split_paths(
     journal: JournalArgs,
 ) -> Result<(PathBuf, PathBuf)> {
     match (runs, index) {
-        (Some(runs), Some(index)) => Ok((runs, index)),
+        (Some(runs), Some(index)) => {
+            crate::validate_realms(workspace, journal.realms.as_deref())?;
+            Ok((runs, index))
+        }
         (runs, index) => {
             let db = journal_of(workspace, journal.realms, journal.db)?;
             let state_dir = db.parent().unwrap_or(workspace);
@@ -634,5 +752,7 @@ fn fsync_dir(dir: &Path) -> Result<(), SplitError> {
     Ok(())
 }
 
+#[cfg(test)]
+mod pg_tests;
 #[cfg(test)]
 mod tests;

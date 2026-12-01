@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 
-import { analyticsOf, fleetOf, runViewOf } from '../lib/host/readouts.js'
+import { analyticsOf, fleetOf, queueOf, runViewOf } from '../lib/host/readouts.js'
 import { NOW, buttons, findAll, mountClient, openedOn, textOf } from './support/client.js'
 import { analyticsDoc, fleetDoc, journalRow, offered, row, runViewDoc } from './support/world.js'
 
@@ -45,6 +45,15 @@ test('the Realms header reads the same count', () => {
   client.push({ type: 'snapshot', fleet: fleet(), overview: null, run: null })
   const status = findAll(client.tree(), (node) => node.props.className === 'bk-status')[0]
   assert.equal(textOf(status), '1 running · 3 waiting on you')
+})
+
+test('a queued entry nothing judged is painted as not judged, not left out of the queue', () => {
+  const queued = { entry: 1, state: 'queued', added_at: '2026-10-13T08:30:00Z', launch: { feature: 'queued over a backend', bundle: { dir: 'self' } }, admission: { standing: 'unjudged', reasons: [] } }
+  const client = mountClient('main')
+  client.push({ type: 'snapshot', fleet: fleet(), overview: { queue: { value: queueOf([queued]) } }, run: null })
+  const queue = findAll(client.tree(), (node) => node.props.className === 'bk-queue')[0]
+  assert.deepEqual(findAll(queue, (node) => node.props.className === 'bk-chip bk-later').map(textOf), ['not judged'])
+  assert.ok(textOf(queue).includes('queued over a backend'))
 })
 
 test('a fleet message keeps the workspace and ask a snapshot carried', () => {

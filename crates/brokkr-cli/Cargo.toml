@@ -53,6 +53,7 @@ pkg-url = "{ repo }/releases/download/v{ version }/brokkr-macos-x86_64.tar.gz"
 brokkr-core = { workspace = true }
 brokkr-bridge = { workspace = true }
 brokkr-store = { workspace = true }
+brokkr-store-pg = { workspace = true }
 brokkr-protocol = { workspace = true }
 brokkr-runtime = { workspace = true }
 brokkr-view = { workspace = true }
@@ -92,6 +93,7 @@ libc = "0.2.189"
 
 [dev-dependencies]
 brokkr-store = { workspace = true, features = ["test-support"] }
+brokkr-store-pg = { workspace = true, features = ["test-support"] }
 rusqlite = { workspace = true }
 # `contract_lifecycle`'s driven instances are held to their row's own
 # contract file before their loader runs. Already in the workspace graph

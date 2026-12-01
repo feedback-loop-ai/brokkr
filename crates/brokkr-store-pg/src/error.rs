@@ -15,8 +15,6 @@ pub enum PgError {
     InvalidUrl(&'static str),
     #[error("postgres connection closed")]
     ConnectionClosed,
-    #[error("worker_id must not be empty")]
-    EmptyWorkerId,
     #[error("postgres io: {0}")]
     Io(#[from] io::Error),
     #[error("postgres protocol: {0}")]
@@ -42,7 +40,6 @@ impl PgError {
             PgError::Server { sqlstate, .. } => Some(sqlstate.as_str()),
             PgError::InvalidUrl(_)
             | PgError::ConnectionClosed
-            | PgError::EmptyWorkerId
             | PgError::Io(_)
             | PgError::Protocol(_)
             | PgError::Auth(_)
@@ -55,9 +52,6 @@ impl PgError {
     pub fn into_store_error(self) -> StoreError {
         match self {
             PgError::Io(err) => StoreError::Io(err),
-            PgError::EmptyWorkerId => {
-                StoreError::Io(io::Error::new(io::ErrorKind::InvalidInput, self))
-            }
             other => StoreError::Io(io::Error::other(other)),
         }
     }

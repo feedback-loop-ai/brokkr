@@ -14,16 +14,17 @@ use brokkr_core::envelope::EventEnvelope;
 use rusqlite::{Connection, Transaction, TransactionBehavior};
 
 use crate::{
-    patiently, queue, Attribution, Cooldown, EntryId, NewEntry, QueueEntry, StoreError,
-    BUSY_TIMEOUT,
+    damage, patiently, queue, Attribution, Cooldown, Damage, EntryId, NewEntry, QueueEntry,
+    StoreError, BUSY_TIMEOUT,
 };
 
 use crate::schema::DATABASE_SCHEMA_KEY;
 
 use super::sqlite_schema::{read_user_version, ExpectedSchema, SchemaMatch};
 use super::{
-    extract_cooldowns, open_standalone_store, parse_clock, read_verified_log,
-    validate_cooldown_envelopes, CooldownBatch, CoordinationStore, EventLog,
+    extract_cooldowns, normalize_storage_path, open_standalone_store, parse_clock, read_only_store,
+    read_verified_log, validate_cooldown_envelopes, ClaimOutcome, ClaimRequest, CooldownBatch,
+    CoordinationStore, EventLog, Judge,
 };
 
 const META_DDL: &str = "CREATE TABLE IF NOT EXISTS meta (
@@ -43,7 +44,7 @@ static EXPECTED_COORDINATION_SCHEMA: LazyLock<ExpectedSchema> = LazyLock::new(||
 });
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum CoordinationSchemaState {
+pub(super) enum CoordinationSchemaState {
     Fresh,
     Ready,
 }
@@ -78,6 +79,50 @@ impl SqliteCoordinationStore {
             path: owned,
             patience: BUSY_TIMEOUT,
         })
+    }
+
+    /// Read active provider cooldowns from an existing SQLite coordination
+    /// database strictly untouched in read-only mode.
+    pub fn active_cooldowns_read_only(
+        path: impl AsRef<Path>,
+        now: &str,
+    ) -> Result<Vec<Cooldown>, StoreError> {
+        let parsed = parse_clock(now)?;
+        let normalized = normalize_storage_path(path.as_ref())?;
+        read_only_coordination(&normalized, "cooldowns_in_force", |tx, state| {
+            require_ready_coordination_schema(&normalized, state)?;
+            queue::cooldowns_in_force_conn(tx, parsed)
+        })
+        .map_err(|err| damage::classified(&normalized, err))
+    }
+
+    /// Read the queue in dispatch order from an existing SQLite coordination
+    /// database strictly untouched in read-only mode.
+    pub fn list_queue_read_only(path: impl AsRef<Path>) -> Result<Vec<QueueEntry>, StoreError> {
+        let normalized = normalize_storage_path(path.as_ref())?;
+        read_only_coordination(&normalized, "queue_list", |tx, state| {
+            require_ready_coordination_schema(&normalized, state)?;
+            queue::list_in_tx(tx, &mut || {})
+        })
+        .map_err(|err| damage::classified(&normalized, err))
+    }
+
+    /// Inspect an existing SQLite coordination database strictly untouched in
+    /// read-only mode, decoding both queue entries and active cooldowns at `now`
+    /// and returning `(queued_count, active_cooldown_count)`.
+    pub fn inspect_coordination_read_only(
+        path: impl AsRef<Path>,
+        now: &str,
+    ) -> Result<(usize, usize), StoreError> {
+        let parsed = parse_clock(now)?;
+        let normalized = normalize_storage_path(path.as_ref())?;
+        read_only_coordination(&normalized, "coordination_inspect", |tx, state| {
+            require_ready_coordination_schema(&normalized, state)?;
+            let queued = queue::list_in_tx(tx, &mut || {})?;
+            let cooldowns = queue::cooldowns_in_force_conn(tx, parsed)?;
+            Ok((queued.len(), cooldowns.len()))
+        })
+        .map_err(|err| damage::classified(&normalized, err))
     }
 
     /// Return the path to this coordination database file.
@@ -143,6 +188,27 @@ fn apply_derived(
     Ok(inserted)
 }
 
+pub(super) fn read_only_coordination<T>(
+    normalized: &Path,
+    op: &'static str,
+    f: impl FnMut(&Transaction<'_>, CoordinationSchemaState) -> Result<T, StoreError>,
+) -> Result<T, StoreError> {
+    read_only_store(normalized, op, inspect_coordination_schema, f)
+}
+
+fn require_ready_coordination_schema(
+    normalized: &Path,
+    state: CoordinationSchemaState,
+) -> Result<(), StoreError> {
+    match state {
+        CoordinationSchemaState::Ready => Ok(()),
+        CoordinationSchemaState::Fresh => Err(StoreError::Damaged {
+            journal: normalized.to_path_buf(),
+            damage: Damage::NoSchema,
+        }),
+    }
+}
+
 fn foreign_coordination_db(path: &Path) -> StoreError {
     StoreError::ForeignDatabase {
         path: path.to_path_buf(),
@@ -204,6 +270,20 @@ impl CoordinationStore for SqliteCoordinationStore {
         let parsed = parse_clock(now)?;
         patiently("cooldowns_in_force", self.patience, &self.path, || {
             queue::cooldowns_in_force_coordination(self, parsed)
+        })
+    }
+
+    /// Fenced by the latest `dispatch_holders` row in this database, which
+    /// nothing outside a test writes to a split store yet: every claim here
+    /// is refused as [`crate::QueueRefusal::Superseded`] until Slice 2B
+    /// (decision 0130 ruling 3).
+    fn claim_next(
+        &self,
+        ask: &ClaimRequest<'_>,
+        judge: Judge<'_>,
+    ) -> Result<ClaimOutcome, StoreError> {
+        patiently("queue_claim", self.patience, &self.path, || {
+            queue::claim_next_at_coordination(self, ask, &mut *judge)
         })
     }
 }

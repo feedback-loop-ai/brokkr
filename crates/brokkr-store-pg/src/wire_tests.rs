@@ -1,7 +1,7 @@
 //! Unit tests for `config`, `scram`, `error`, and `wire` over an in-process
 //! mock PostgreSQL v3 TCP wire server (`127.0.0.1:0`).
 
-use std::io::{Read, Write};
+use std::io::Write;
 use std::net::{TcpListener, TcpStream};
 use std::thread;
 use std::time::Duration;
@@ -17,85 +17,10 @@ use crate::scram::{
 };
 use crate::wire::{checked_wire_len, connect_first_reachable, push_cstr, PgClient};
 
-pub(crate) fn send_frame(stream: &mut TcpStream, tag: u8, payload: &[u8]) {
-    let mut buf = Vec::with_capacity(payload.len() + 5);
-    buf.push(tag);
-    buf.extend_from_slice(&((payload.len() + 4) as i32).to_be_bytes());
-    buf.extend_from_slice(payload);
-    stream.write_all(&buf).expect("write server frame");
-}
-
-pub(crate) fn read_startup(stream: &mut TcpStream) -> Vec<u8> {
-    let mut len_buf = [0u8; 4];
-    stream.read_exact(&mut len_buf).expect("read startup len");
-    let len = u32::from_be_bytes(len_buf) as usize;
-    let mut body = vec![0u8; len - 4];
-    stream.read_exact(&mut body).expect("read startup body");
-    body
-}
-
-pub(crate) fn read_client_frame(stream: &mut TcpStream) -> Option<(u8, Vec<u8>)> {
-    let mut hdr = [0u8; 5];
-    if stream.read_exact(&mut hdr).is_err() {
-        return None;
-    }
-    let len = u32::from_be_bytes([hdr[1], hdr[2], hdr[3], hdr[4]]) as usize;
-    let mut body = vec![0u8; len - 4];
-    stream
-        .read_exact(&mut body)
-        .expect("read client frame body");
-    Some((hdr[0], body))
-}
-
-pub(crate) fn error_payload(sqlstate: &str, msg: &str, constraint: Option<&str>) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.push(b'S');
-    out.extend_from_slice(b"ERROR\0");
-    out.push(b'C');
-    out.extend_from_slice(sqlstate.as_bytes());
-    out.push(0);
-    out.push(b'M');
-    out.extend_from_slice(msg.as_bytes());
-    out.push(0);
-    if let Some(c) = constraint {
-        out.push(b'n');
-        out.extend_from_slice(c.as_bytes());
-        out.push(0);
-    }
-    out.push(0);
-    out
-}
-
-pub(crate) fn data_row_payload(cols: &[Option<&str>]) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&(cols.len() as i16).to_be_bytes());
-    for col in cols {
-        match col {
-            None => out.extend_from_slice(&(-1i32).to_be_bytes()),
-            Some(s) => {
-                out.extend_from_slice(&(s.len() as i32).to_be_bytes());
-                out.extend_from_slice(s.as_bytes());
-            }
-        }
-    }
-    out
-}
-
-pub(crate) fn row_description_payload(col_count: usize) -> Vec<u8> {
-    let mut out = Vec::new();
-    out.extend_from_slice(&(col_count as i16).to_be_bytes());
-    for i in 0..col_count {
-        out.extend_from_slice(format!("c{i}").as_bytes());
-        out.push(0);
-        out.extend_from_slice(&0i32.to_be_bytes());
-        out.extend_from_slice(&0i16.to_be_bytes());
-        out.extend_from_slice(&25i32.to_be_bytes());
-        out.extend_from_slice(&(-1i16).to_be_bytes());
-        out.extend_from_slice(&(-1i32).to_be_bytes());
-        out.extend_from_slice(&0i16.to_be_bytes());
-    }
-    out
-}
+use crate::test_support::wire_frame::{
+    data_row_payload, error_payload, read_client_frame, read_startup, row_description_payload,
+    send_frame,
+};
 
 fn complete_trust_startup(s: &mut TcpStream) {
     let _ = read_startup(s);
@@ -757,7 +682,7 @@ fn wire_refuses_nul_cstrs_length_overflow_and_bad_row_descriptions() {
         Err(PgError::Protocol(_))
     ));
     assert_eq!(checked_wire_len(10, 4).unwrap(), 14);
-    assert_eq!(PgError::EmptyWorkerId.sqlstate(), None);
+    assert_eq!(PgError::ConnectionClosed.sqlstate(), None);
 
     // Malformed RowDescription / DataRow mismatch cases.
     let mut bad_fmt = row_description_payload(1);
@@ -962,8 +887,8 @@ fn wire_transaction_tracks_tx_status_begin_self_rollback_and_unwind_poison() {
     ] {
         let (mut c_rbb, h_rb_bad) = spawn_tx_single_reply(true, tag, status);
         assert!(matches!(
-            c_rbb.in_transaction(|_| Err::<(), PgError>(PgError::EmptyWorkerId), |e| e),
-            Err(PgError::EmptyWorkerId)
+            c_rbb.in_transaction(|_| Err::<(), PgError>(PgError::InvalidUrl("test")), |e| e),
+            Err(PgError::InvalidUrl("test"))
         ));
         assert!(matches!(
             c_rbb.query("SELECT 1", &[]),
@@ -1109,7 +1034,7 @@ fn wire_transaction_compromise_overrides_callback_error_while_preserving_ordinar
         .in_transaction(
             |tx| {
                 tx.query("SELECT 1", &[])?;
-                Err::<(), PgError>(PgError::EmptyWorkerId)
+                Err::<(), PgError>(PgError::InvalidUrl("test"))
             },
             |e| e,
         )
@@ -1433,7 +1358,7 @@ fn wire_tx_rejects_active_status_after_error_and_preserves_compromise_on_close()
             |tx| {
                 tx.query("COMMIT", &[])?;
                 assert!(matches!(tx.query("SELECT 1", &[]), Err(PgError::Io(_))));
-                Err::<(), PgError>(PgError::EmptyWorkerId)
+                Err::<(), PgError>(PgError::InvalidUrl("test"))
             },
             |e| e,
         )
