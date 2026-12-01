@@ -51,7 +51,7 @@ use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use brokkr_protocol::adapters::DshInvocation;
+use brokkr_drivers::adapters::DshInvocation;
 use rustix::event::PollFlags;
 use rustix::io::Errno;
 use rustix::process::{

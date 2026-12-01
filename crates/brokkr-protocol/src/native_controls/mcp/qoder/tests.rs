@@ -52,7 +52,7 @@ fn served_by(brokkr: &Path) -> Option<Served> {
 #[test]
 fn the_hands_serve_their_document_and_grant_their_one_tool() {
     let (spec, reach) = (Default::default(), Default::default());
-    let args = crate::hands::serve_args(Path::new("/w"), Path::new("/a"), &reach, &spec);
+    let args = crate::hands_data::serve_args(Path::new("/w"), Path::new("/a"), &reach, &spec);
     assert_eq!(
         served_by(Path::new("/bin/brokkr")),
         Some(Served {

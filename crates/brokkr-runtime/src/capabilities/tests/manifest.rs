@@ -232,7 +232,7 @@ fn effective_retention_is_the_one_rule_manifest_v12_records() {
 /// network and receipt, record the same bytes.
 #[test]
 fn the_admitted_network_and_receipt_never_reach_the_record() {
-    use brokkr_protocol::broker::{Clearance, Network};
+    use brokkr_hands::broker::{Clearance, Network};
     let root = cq1_root();
     let base = retaining(root.path());
     let sealed = |network, digit: &str| Admitted {

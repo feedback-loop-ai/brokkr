@@ -40,8 +40,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use brokkr_protocol::broker::Refusal;
-use brokkr_protocol::hands::{self, HandsSpec, UNPROTECTED_EVIDENCE};
+use brokkr_hands::broker::Refusal;
+use brokkr_hands::hands::{self, HandsSpec, UNPROTECTED_EVIDENCE};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 

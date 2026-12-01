@@ -276,7 +276,7 @@ pub(crate) fn store_in_run_local(store: &SecretsStore, run_local: &Path) -> bool
 }
 
 /// Resolve `store` ONCE to its canonical kept place (#1461 H1; U8h rulings 17
-/// and 18), using the one [`brokkr_protocol::hands::store_place`] walk.
+/// and 18), using the one [`brokkr_hands::hands::store_place`] walk.
 ///
 /// A store that is a symlink whose target leaf does not exist is refused with
 /// [`SecretsStoreError::DanglingLink`], naming the link and its target. For a
@@ -304,18 +304,17 @@ pub(crate) fn kept_store_place(
                 Err(ref err) if err.kind() == std::io::ErrorKind::NotFound
             )
         {
-            let resolved_parent =
-                brokkr_protocol::hands::store_place(parent).map_err(|source| {
-                    SecretsStoreError::Unresolvable {
-                        path: abs.clone(),
-                        kind: source.kind(),
-                        source,
-                    }
-                })?;
+            let resolved_parent = brokkr_hands::hands::store_place(parent).map_err(|source| {
+                SecretsStoreError::Unresolvable {
+                    path: abs.clone(),
+                    kind: source.kind(),
+                    source,
+                }
+            })?;
             return Ok(resolved_parent.join(name));
         }
     }
-    brokkr_protocol::hands::store_place(&abs).map_err(|source| SecretsStoreError::Unresolvable {
+    brokkr_hands::hands::store_place(&abs).map_err(|source| SecretsStoreError::Unresolvable {
         path: abs,
         kind: source.kind(),
         source,

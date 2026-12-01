@@ -13,8 +13,8 @@ use std::process::{Command, Stdio};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime};
 
-use brokkr_protocol::broker::ledger::{Disposition, Failure, Outcome};
-use brokkr_protocol::secret::{BoundSecret, Guard};
+use brokkr_hands::broker::ledger::{Disposition, Failure, Outcome};
+use brokkr_hands::secret::{BoundSecret, Guard};
 use rustix::fs::OFlags;
 use serde_json::{json, Value};
 
@@ -267,7 +267,7 @@ fn stubbed() -> bool {
 /// has, and, where its network is `shared`, the host's `resolv.conf`.
 fn etc(shared: bool) -> Vec<String> {
     let generated = ["group", "hosts", "nsswitch.conf", "passwd"].map(String::from);
-    let system = brokkr_protocol::hands::HOST_TOOLCHAIN_BINDS
+    let system = brokkr_hands::hands::HOST_TOOLCHAIN_BINDS
         .iter()
         .filter_map(|bind| bind.strip_prefix("/etc/"))
         .map(|name| (name, if name == "ssl" { "ssl/certs" } else { name }))
@@ -633,9 +633,9 @@ fn a_standard_error_that_takes_one_write_holds_only_a_piece_the_guard_passed() {
 fn bound(value: &str) -> Vec<BoundSecret> {
     let root = tempfile::tempdir().unwrap();
     let store = root.path().canonicalize().unwrap().join("store.env");
-    brokkr_protocol::secret::store_set(&store, "DOCS_TOKEN", value).unwrap();
+    brokkr_hands::secret::store_set(&store, "DOCS_TOKEN", value).unwrap();
     let declared = ["DOCS_TOKEN".to_string()];
-    brokkr_protocol::secret::resolve_bindings(&store, &declared).unwrap()
+    brokkr_hands::secret::resolve_bindings(&store, &declared).unwrap()
 }
 
 /// The frame the harness is told for its call `c` answered with `result`,

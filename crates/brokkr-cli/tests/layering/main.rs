@@ -179,8 +179,10 @@ const PURE: [(&str, &[&str]); 2] = [
 /// admits a wrapper's edge of any kind, so this test refuses a normal or
 /// build edge between these pairs. The engine reads the view in its tests
 /// alone: it admits nothing by a display crate (decision 0071 ruling 7;
-/// #351).
-const DEV_ONLY: [(&str, &str); 4] = [
+/// #351). Nor does it run a driver: no driver execution code is in its
+/// normal dependency tree (decision 0132 ruling 8).
+const DEV_ONLY: [(&str, &str); 5] = [
+    ("brokkr-runtime", "brokkr-drivers"),
     ("brokkr-runtime", "brokkr-view"),
     ("brokkr-runtime", "rusqlite"),
     ("brokkr-bridge", "rusqlite"),
@@ -190,7 +192,7 @@ const DEV_ONLY: [(&str, &str); 4] = [
 /// The workspace crates `deny.toml` does not place in the graph: the
 /// binary, which nothing may depend on, and the seatbelt probe (#341), a
 /// `publish = false` test helper whose only workspace edge is a
-/// dev-dependency on brokkr-protocol. A crate added here is one no other
+/// dev-dependency on brokkr-hands. A crate added here is one no other
 /// crate may name, so cargo-deny has nothing to govern.
 const UNGOVERNED: [&str; 2] = ["brokkr-cli", "brokkr-seatbelt-probe"];
 

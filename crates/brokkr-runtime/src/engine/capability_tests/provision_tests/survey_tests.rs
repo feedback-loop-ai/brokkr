@@ -14,10 +14,10 @@ use std::os::unix::fs::MetadataExt;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
-use brokkr_protocol::broker::{
+use brokkr_hands::broker::{
     Bootstrap, Network, Plan, Provisioned, Reach, Refusal, Sources, Survey, Surveyed, Tree, Unread,
 };
-use brokkr_protocol::hands::{self, ServerProgram};
+use brokkr_hands::hands::{self, ServerProgram};
 
 use super::super::super::broker::{surveyed, Host, Unprovisioned};
 use super::{admitted, scratch, sealed, Fixture};
@@ -25,7 +25,7 @@ use super::{Path, PathBuf, PermissionsExt};
 
 /// What `broker serve` says of a plan the attempt's inventory does not pin.
 fn unbound() -> String {
-    format!("error: {}\n", brokkr_protocol::broker::Refusal::Unbound)
+    format!("error: {}\n", brokkr_hands::broker::Refusal::Unbound)
 }
 
 /// Whether the test `test` of this module runs here, in an engine of its

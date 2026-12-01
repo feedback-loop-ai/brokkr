@@ -34,7 +34,7 @@ pub(super) fn report(
             return;
         }
     };
-    let held = match brokkr_protocol::secret::store_names(&secrets_store.path) {
+    let held = match brokkr_hands::secret::store_names(&secrets_store.path) {
         Ok(names) => {
             report.ok(
                 "secrets store",

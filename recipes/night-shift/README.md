@@ -67,7 +67,7 @@ How the pin reaches the harness: dsh has no model flag of its own; the
 model is a row of its composed profile tree, and the launcher's only
 override is a `--patch` overlay. The `dsh` driver turns `--model <id>`
 into that overlay for the one seat and passes the rest of its arguments
-through — see `crates/brokkr-protocol/src/adapters.rs`. The abstract
+through — see `crates/brokkr-drivers/src/adapters.rs`. The abstract
 name `glm-flash` in `adapters/dsh.json` is deliberately not a claude
 tier, so no agent chain written for one provider lands on the other.
 

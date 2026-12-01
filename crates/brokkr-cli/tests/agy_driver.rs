@@ -505,7 +505,7 @@ fn an_engine_run_keeps_the_agy_transcript_and_runs_transcript_masks_it() {
     );
 
     // Secrets store beside forge.db masks the sentinel on `brokkr runs transcript`.
-    brokkr_protocol::secret::store_set(&root.join("secrets.env"), "L2B_SENTINEL", PRINTED_SENTINEL)
+    brokkr_hands::secret::store_set(&root.join("secrets.env"), "L2B_SENTINEL", PRINTED_SENTINEL)
         .unwrap();
     let out = crate::built::brokkr([
         "runs",
@@ -827,7 +827,7 @@ fn seed_rejoin_driver_fixture(
         0o755,
     );
     let ((boundary, hands), shape) =
-        brokkr_protocol::adapters::AGY_REJOIN_STANDINGS[usize::from(boxed)];
+        brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS[usize::from(boxed)];
     let mut input = json!({
         "workdir": workdir,
         "role_path": charter,
@@ -881,7 +881,7 @@ fn attach_boxed_rejoin_serving(
             ..Default::default()
         },
         pins: Vec::new(),
-        spec: Some(brokkr_protocol::hands::HandsSpec::default()),
+        spec: Some(brokkr_hands::hands::HandsSpec::default()),
         isolation: brokkr_protocol::native_controls::SealedIsolation::default(),
     }
     .value();
@@ -892,7 +892,7 @@ fn attach_boxed_rejoin_serving(
         "replacement": "measured",
         "resume": { shape: "measured" },
     });
-    let reach = brokkr_protocol::hands::seal(
+    let reach = brokkr_hands::hands::seal(
         &Default::default(),
         op_home,
         workdir,
@@ -900,7 +900,7 @@ fn attach_boxed_rejoin_serving(
         None,
     );
     input[brokkr_protocol::native_controls::SERVING_INPUTS] = serving;
-    input[brokkr_protocol::hands::SEALED_REACH] = serde_json::to_value(reach).unwrap();
+    input[brokkr_hands::hands::SEALED_REACH] = serde_json::to_value(reach).unwrap();
     input[brokkr_protocol::native_controls::ARTIFACT_ROOT] = json!(dir.join("artifacts"));
 }
 

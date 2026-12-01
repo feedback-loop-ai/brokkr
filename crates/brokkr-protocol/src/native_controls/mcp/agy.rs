@@ -16,15 +16,15 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use super::{document, Transport};
-use crate::hands::{SERVER_NAME, TOOL_NAME};
+use crate::hands_data::{SERVER_NAME, TOOL_NAME};
 
 /// What the engine's set gives one agy launch: the document its HOME holds,
 /// and the allow rule of each tool that document serves, as Agy spells a
 /// rule. No rule is no server.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Served {
-    pub(crate) document: Value,
-    pub(crate) rules: Vec<String>,
+pub struct Served {
+    pub document: Value,
+    pub rules: Vec<String>,
 }
 
 /// The engine's set at an agy launch: the box's `hands` and the rule of
@@ -32,7 +32,7 @@ pub(crate) struct Served {
 /// `None` where a path the hands name is not UTF-8, since no document value
 /// represents it exactly ([`Transport::expand`]). Agy carries no broker:
 /// its broker grant is unmeasured, so the edge refuses a brokered set first.
-pub(crate) fn served(hands: Option<Transport<'_>>) -> Option<Served> {
+pub fn served(hands: Option<Transport<'_>>) -> Option<Served> {
     let rules: Vec<String> = hands.iter().map(|_| hands_rule()).collect();
     let document = match hands {
         Some(hands) => hands.expand(&[]).map(|_| hands.document())?,

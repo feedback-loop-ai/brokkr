@@ -10,9 +10,9 @@ use std::os::fd::OwnedFd;
 use std::process::ExitCode;
 use std::time::Duration;
 
-use brokkr_protocol::broker::ledger::{recover, Disposition, Failure, Invalid, Outcome};
-use brokkr_protocol::broker::Owner;
-use brokkr_protocol::secret::{self, BoundSecret};
+use brokkr_hands::broker::ledger::{recover, Disposition, Failure, Invalid, Outcome};
+use brokkr_hands::broker::Owner;
+use brokkr_hands::secret::{self, BoundSecret};
 use rustix::io::Errno;
 
 use super::{lived, Ended, Handed, Held};

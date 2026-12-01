@@ -259,7 +259,7 @@ cannot reach a cgroup tree or nest the namespaces.
 | 2 | Where the engine already stands in a cgroup delegated to its user, a child cgroup per attempt gives the same guarantee without a unit start | planned | #472 |
 | 3 | A pid write to `cgroup.procs` before exec contains a driver as surely as `clone3(CLONE_INTO_CGROUP)`, with no spawn code beside `std::process::Command` | planned | #472 |
 | 4 | Re-executing the engine under `systemd-run` to obtain delegation is not needed once a per-attempt scope is available from outside | not-planned | |
-| 5 | A PID namespace ends every descendant when its init exits; Brokkr's boxed hands already run in one | implemented | decision 0043, `crates/brokkr-protocol/src/hands/namespace.rs` |
+| 5 | A PID namespace ends every descendant when its init exits; Brokkr's boxed hands already run in one | implemented | decision 0043, `crates/brokkr-hands/src/hands/namespace.rs` |
 | 6 | Wrapping each harness in a PID namespace, where cgroups cannot be had, is unmeasured against the harnesses' own sandboxes and unavailable in Docker | not-planned | |
 | 7 | Polling the process table cannot close the table-read race or the read-to-fork instant, and stays the fallback where no containment is offered | implemented | decision 0006, `crates/brokkr-protocol/src/process/tree.rs` |
 | 8 | macOS offers no cgroup; whether a launchd job's coalition holds an escape tree is unmeasured | not-planned | |
@@ -282,8 +282,8 @@ Ruled on 2026-11-25 (#1350).
   decision 0080 ruling 2 rules re-execution out of the containment
   ladder (accepted 2026-10-12, unbuilt) (ruled: "0020 - approved")
 - **Row 5** keeps `implemented`. Citation: After "decision 0043,
-  `crates/brokkr-protocol/src/hands/namespace.rs`" add "and
-  `crates/brokkr-protocol/src/hands/namespace/isolation.rs`
+  `crates/brokkr-hands/src/hands/namespace.rs`" add "and
+  `crates/brokkr-hands/src/hands/namespace/isolation.rs`
   (`--unshare-pid`, `--die-with-parent`); the escape-tree result was
   measured on the operator's host only; on both GitHub Linux runners
   bwrap refused to start ("setting up uid map: Permission denied", runs

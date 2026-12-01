@@ -15,7 +15,7 @@ use super::controls::{
     HOST_WRITE_DENIAL_TARGET,
 };
 use super::StartupNegativeAllowance;
-use brokkr_protocol::hands::HOST_TOOLCHAIN_BINDS;
+use brokkr_hands::hands::HOST_TOOLCHAIN_BINDS;
 
 /// The typed placeholder replacing the concrete cell root in normalized units.
 pub(crate) const PLACEHOLDER_CELL_ROOT: &str = "<cell-root>";

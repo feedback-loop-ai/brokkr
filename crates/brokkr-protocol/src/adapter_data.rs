@@ -1,0 +1,63 @@
+//! The pure data about the built-in adapters and their transcripts that the
+//! lower layers and the engine read (decision 0132 ruling 8): the adapter
+//! kinds, the route each serves on and the serving shapes; the hands notice
+//! and the access carrier; the strict-MCP cause and the harness
+//! authentication declaration; the tool-call observation and the transcript
+//! kinds. Nothing here launches a harness or reads its output.
+//! `brokkr-drivers`' `adapters` does that, reads these, and re-exports the
+//! names its callers use, as the crate root does the transcript kinds.
+
+mod capability_calls;
+mod cold_command;
+mod kind;
+mod mcp;
+mod notice;
+mod route;
+mod serving_shape;
+pub(crate) mod transcript_kind;
+
+pub use capability_calls::{Format, Observation, Tool, OBSERVATION_KEY};
+pub use cold_command::ColdCommand;
+pub use kind::AdapterKind;
+pub use mcp::{harness_auth, HarnessAuthError, StrictCause};
+pub use notice::{tool_identifier, HandsNotice, ACCESS, TOOL_IDENTIFIER_LIMIT};
+pub(crate) use route::route_form;
+pub use route::{dsh_route, split_route};
+pub use serving_shape::ServingShape;
+pub use transcript_kind::{driver_kind, driver_kinds, Kind as TranscriptKind};
+
+/// The site standings measured for an `agy` rejoin through the driver, each
+/// paired as `((boundary, hands), resume_shape)`: the unboxed work seat
+/// (`not applicable`, `none`) with `stream-work-site` (#1227 slice 3,
+/// decision 0075 addenda of 2026-11-29 and 2026-12-01), and the boxed work
+/// seat (`namespace`, `boxed`) with `stream-work-site-boxed` (#1492, #1227
+/// slice 4, decision 0075 addendum of 2026-12-01). Owned here in pure data
+/// (decision 0132 ruling 8) as the one home of both the standings and their
+/// shape names: `brokkr-runtime` offers an agy seat its declared root only
+/// for a pair listed here (R5), and `brokkr-drivers` rejoins only an input
+/// stating a listed standing against its paired shape (R6).
+pub const AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2] = [
+    (
+        (brokkr_core::realms::NOT_APPLICABLE, "none"),
+        "stream-work-site",
+    ),
+    (
+        (brokkr_core::realms::Boundary::Namespace.word(), "boxed"),
+        "stream-work-site-boxed",
+    ),
+];
+
+/// Claude's session selectors that stand alone, taking no value. The Claude
+/// launch refuses them beside the ones that take one, and the capability
+/// grammar reads a switch among them as a selector too (rebuild unit 13,
+/// review F4).
+pub const CLAUDE_SELECTORS_BARE: [&str; 8] = [
+    "-c",
+    "--continue",
+    "--fork-session",
+    "--bg",
+    "--background",
+    "--cloud",
+    "-w",
+    "--worktree",
+];

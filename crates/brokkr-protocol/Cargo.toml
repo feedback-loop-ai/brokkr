@@ -1,30 +1,23 @@
 [package]
 name = "brokkr-protocol"
-description = "forge-driver/v1: NDJSON stdio driver protocol, subprocess transport, fake driver."
+description = "forge-driver/v1: the NDJSON stdio driver protocol, its subprocess transport and the capability grammar."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
-# The integration tests are declared below (#423).
+# The crate has no integration test of its own; a file added under tests/ is
+# declared here (#423).
 autotests = false
 
 [lints]
 workspace = true
 
-# Each integration test file here needs a process of its own, so this crate
-# has no one-binary root (#423); brokkr-cli's `test_targets` refuses a file
-# under tests/ that is not declared below.
-#
-# Writes PATH and TMPDIR through the env guard, which every other file's
-# spawned children and temporary directories would inherit.
-[[test]]
-name = "hands_exits"
-
-# Installs its own global allocator to witness what a secret's drop wipes:
-# a process holds one allocator.
-[[test]]
-name = "secret_drop"
+[features]
+# What the drivers' and the hands' suites read of this crate's internals
+# (decision 0132 slices 2B and 3B). A development edge alone turns it on; no
+# shipped build does.
+test-support = []
 
 [dependencies]
 # The one object-only JSON reader (#998): a closed record is an object and
@@ -36,7 +29,6 @@ sha2 = { workspace = true }
 hex = { workspace = true }
 thiserror = { workspace = true }
 uuid = { workspace = true }
-tempfile = { workspace = true }
 # The operator's ruling of 2026-10-04 on #484: the harness probe reads
 # dsh's session log, which dsh writes zstd-compressed
 # (`session.v3.jsonl.zstd`), through a pure-Rust, decode-only decoder,
@@ -53,14 +45,8 @@ ruzstd = { version = "0.9.0", default-features = false, features = ["std", "hash
 # the standard library exposes no such call. This extends a direct edge
 # to a version already in Cargo.lock; no registry version moves.
 #
-# #415 widens it for a hands session's scratch tree: `process` asks the
-# kernel whether an owner pid is alive (kill with no signal) and
-# `signal-hook` lets a server remove its tree when a termination signal
-# ends it. Both are crates Cargo.lock already holds (signal-hook through
-# crossterm); no registry version moves.
-#
-# `process` is also the attempt's process group (#403): signal the group,
-# probe it, and observe the leader's exit without reaping it.
+# rustix's `process` is also the attempt's process group (#403): signal the
+# group, probe it, and observe the leader's exit without reaping it.
 # `signal-hook` and `libc` are the engine's stop handler (#403): SIGINT,
 # SIGTERM and SIGHUP end every live attempt before the engine exits, and
 # `libc::sigaction` reads whether a signal was inherited as ignored. Both
@@ -70,3 +56,6 @@ ruzstd = { version = "0.9.0", default-features = false, features = ["std", "hash
 rustix = { version = "1.1.4", default-features = false, features = ["fs", "param", "process", "std"] }
 signal-hook = "0.3.18"
 libc = "0.2.189"
+
+[dev-dependencies]
+tempfile = { workspace = true }

@@ -1784,7 +1784,7 @@ fn the_engine_offers_a_new_root_kind_only_where_the_drivers_resume_gate_enables_
 /// very input the engine wrote for the retry, enables it.
 fn offered_and_enabled(rejoin: &Rejoin) -> (bool, bool) {
     let retry = retried(rejoin);
-    let enabled = brokkr_protocol::adapters::resume_enabled(&retry.input, rejoin.by);
+    let enabled = brokkr_drivers::adapters::resume_enabled(&retry.input, rejoin.by);
     let offered = retry.target.is_some();
     assert_eq!(retry.resumes.len(), usize::from(offered), "{retry:?}");
     (offered, enabled)

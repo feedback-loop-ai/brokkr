@@ -3,8 +3,8 @@
 //! the store is read is pinned to no lookup and no server start; one after it
 //! keeps its later cause. The harness reports success in every case.
 
-use brokkr_protocol::broker::ledger::Failure;
-use brokkr_protocol::broker::Refusal;
+use brokkr_hands::broker::ledger::Failure;
+use brokkr_hands::broker::Refusal;
 use serde_json::{json, Value};
 
 use super::{answering, boxed, put, World, FRAMES, STARTS};

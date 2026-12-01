@@ -14,7 +14,7 @@ use super::*;
 #[cfg(target_os = "linux")]
 use super::super::boxed::Unnamed;
 #[cfg(target_os = "linux")]
-use brokkr_protocol::hands::{run_boxed_in, GitFacts};
+use brokkr_hands::hands::{run_boxed_in, GitFacts};
 #[cfg(target_os = "linux")]
 use std::os::unix::fs::MetadataExt;
 
@@ -196,7 +196,7 @@ fn a_zero_grant_exec_box_keeps_historical_evidence_without_an_authored_key() {
     inner.push(tamper.clone());
     let spec = HandsSpec::default();
     let home = dir.path().join("home");
-    let reach = brokkr_protocol::hands::seal(&spec, &home, &work, &GitFacts::default(), None);
+    let reach = brokkr_hands::hands::seal(&spec, &home, &work, &GitFacts::default(), None);
     let carried = (&*ENGINE, artifacts.as_path(), Some(&reach));
     let argv = hands_command(inner, Some(&spec), &work, carried, &[]).unwrap();
     let (work_arg, root_arg) = (work.display().to_string(), artifacts.display().to_string());
@@ -238,7 +238,7 @@ fn a_zero_grant_exec_box_keeps_historical_evidence_without_an_authored_key() {
     let session = dir.path().join("session");
     // The box is built from the reach the argv carries, as `hands exec`
     // builds it (U8a2c).
-    let sealed: brokkr_protocol::hands::Sealed = serde_json::from_str(&argv[8]).unwrap();
+    let sealed: brokkr_hands::hands::Sealed = serde_json::from_str(&argv[8]).unwrap();
     let boxed = run_boxed_in(
         &bwrap,
         &spec,

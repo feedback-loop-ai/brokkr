@@ -13,7 +13,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use brokkr_protocol::adapters::StrictCause;
+use brokkr_protocol::adapter_data::StrictCause;
 
 use super::assemble::{compile_seats, hold_own_drivers, open_agents, wrapped_verify, Seated};
 use super::mcp::Planned;

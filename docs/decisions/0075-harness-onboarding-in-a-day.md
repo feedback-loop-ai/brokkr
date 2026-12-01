@@ -998,7 +998,7 @@ The operator ruled on 2026-12-01, by question dialog:
 - **"Both"**: the boxed and the unboxed standing both rejoin, and the contract
   changes so that an adapter can name more than one resume shape.
 - **"Replace it"**: one plural public constant
-  (`brokkr_protocol::adapters::AGY_REJOIN_STANDINGS`) replaces
+  (`brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS`) replaces
   `AGY_REJOIN_STANDING`; the singular constant is removed, not kept beside it
   (it has shipped in no release).
 - **"Exact, move to 1.5.20"**: the version rule stays exact, per shape.
@@ -1019,7 +1019,7 @@ What changes:
   `resume_shape`, and a `resume_shape` with no `root_session`. `resume_shape`
   is still never serialized: no wire, journal, export, or contract-schema
   change.
-- **One constant, two shapes.** `brokkr_protocol::adapters::AGY_REJOIN_STANDINGS`
+- **One constant, two shapes.** `brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS`
   is the one home of both measured standings and their paired shape names:
   `("not applicable", "none")` with `stream-work-site`, and
   `("namespace", "boxed")` with `stream-work-site-boxed`. Each shape carries

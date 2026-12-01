@@ -35,7 +35,7 @@ Changes merged since v0.16.1 that the next release's notes carry.
     `unsupported-resume` remains the token for an absent or empty assessment
     and for a listed standing whose paired shape is absent or not `supported`.
   - *Breaking change to an unreleased item:*
-    `brokkr_protocol::adapters::AGY_REJOIN_STANDINGS` replaces
+    `brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS` replaces
     `AGY_REJOIN_STANDING` (which had shipped in no release and is removed),
     pairing each measured agy standing with its resume shape name in one place
     ([provider adapters](../guides/provider-adapters.md#antigravity-cli-a-trusted-harness)).

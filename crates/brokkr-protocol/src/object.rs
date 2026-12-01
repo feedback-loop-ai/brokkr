@@ -21,14 +21,13 @@ impl<'de, D: Deserializer<'de>> Deserializer<'de> for Object<D> {
     }
 }
 
-pub(crate) fn one<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
-    deserializer: D,
-) -> Result<T, D::Error> {
+/// Read one record as an object and nothing else.
+pub fn one<'de, D: Deserializer<'de>, T: Deserialize<'de>>(deserializer: D) -> Result<T, D::Error> {
     T::deserialize(Object(deserializer))
 }
 
 /// Apply the object reader at the member of a container.
-pub(crate) struct Member<T>(pub(crate) T);
+pub struct Member<T>(pub T);
 
 impl<'de, T: Deserialize<'de>> Deserialize<'de> for Member<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
@@ -36,7 +35,8 @@ impl<'de, T: Deserialize<'de>> Deserialize<'de> for Member<T> {
     }
 }
 
-pub(crate) fn list<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+/// [`one`] for every member of a list.
+pub fn list<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
     deserializer: D,
 ) -> Result<Vec<T>, D::Error> {
     Vec::<Member<T>>::deserialize(deserializer)
@@ -50,7 +50,7 @@ pub(crate) fn optional<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
 }
 
 /// Read one JSON document with a typed reader and require the end of input.
-pub(crate) fn json<T>(
+pub fn json<T>(
     text: &str,
     read: impl FnOnce(
         &mut serde_json::Deserializer<serde_json::de::StrRead<'_>>,

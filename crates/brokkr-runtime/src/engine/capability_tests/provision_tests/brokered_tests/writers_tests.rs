@@ -313,7 +313,7 @@ const BOXER: &str =
 /// seat's own box, which the controller's host run covers.
 #[cfg(target_os = "linux")]
 fn boxes_here(test: &str) -> bool {
-    use brokkr_protocol::hands::{require_bwrap, HANDS_BOX_ENV};
+    use brokkr_hands::hands::{require_bwrap, HANDS_BOX_ENV};
     let probe = require_bwrap().ok().filter(|bwrap| {
         let probed = std::process::Command::new(bwrap)
             .args(["--ro-bind", "/", "/", "--", "true"])
@@ -323,9 +323,9 @@ fn boxes_here(test: &str) -> bool {
     });
     let boxes = probe.is_some() & std::env::var_os(HANDS_BOX_ENV).is_none();
     if !boxes {
-        let required = brokkr_protocol::hands::boundary_evidence_required();
+        let required = brokkr_hands::hands::boundary_evidence_required();
         let reason = format!("{test}: no bubblewrap namespace here");
-        brokkr_protocol::hands::skip_boundary_proof(required, &reason);
+        brokkr_hands::hands::skip_boundary_proof(required, &reason);
     }
     boxes
 }
@@ -344,10 +344,10 @@ fn dispatched(claude: &mut Claude, case: &str, (spec, attack): (&HandsSpec, &str
     let artifacts = crate::engine::boxed::artifact_root(&engine.run_local());
     let exec = ["brokkr", "driver", "exec", "--", "/bin/sh", "-c", attack].map(String::from);
     // Its reach sealed as its admission seals it, under the fixture's HOME.
-    let git = brokkr_protocol::hands::git_facts(&work);
+    let git = brokkr_hands::hands::git_facts(&work);
     let home = claude.fixture.root.join("home");
-    let reach = brokkr_protocol::hands::seal(spec, &home, &work, &git, None);
-    let key = brokkr_protocol::hands::StateKey::of(&engine.run_local());
+    let reach = brokkr_hands::hands::seal(spec, &home, &work, &git, None);
+    let key = brokkr_hands::hands::StateKey::of(&engine.run_local());
     let reach = reach.for_run_state(key);
     let boxed = (
         &*crate::argv::tests::ENGINE,
@@ -406,16 +406,16 @@ fn boxed_attacker() {
     let standing = reservation["attempts"]
         .as_object()
         .is_some_and(|map| !map.is_empty());
-    let reach: brokkr_protocol::hands::Sealed = serde_json::from_str(&flag("--reach")).unwrap();
+    let reach: brokkr_hands::hands::Sealed = serde_json::from_str(&flag("--reach")).unwrap();
     // Anchored in the run state's root its reach seals, as `brokkr hands
     // exec` places it, whatever the engine's `TMPDIR` (#1091 ar8, P1;
     // ar14, W3).
-    let keyed = reach.keyed().unwrap();
+    let keyed = brokkr_hands::hands::keyed_reach(&reach).unwrap();
     let ignored = crate::places::git_ignored;
-    let placed = brokkr_protocol::hands::Placement::of(&keyed, &work, ignored);
+    let placed = brokkr_hands::hands::Placement::of(&keyed, &work, ignored);
     let (placed, inner) = (placed.unwrap(), &argv[inner..]);
     let ran =
-        brokkr_protocol::hands::run_boxed(&spec, &work, &placed, &artifacts, &reach, None, inner);
+        brokkr_hands::hands::run_boxed(&spec, &work, &placed, &artifacts, &reach, None, inner);
     let mark = json!({"standing": standing, "ran": ran.is_ok()});
     std::fs::write(request.with_extension("ran"), mark.to_string()).unwrap();
 }
@@ -622,7 +622,7 @@ fn a_bind_alias_attacker_is_refused_on_the_dispatch_path() {
     std::fs::write(digests.join(canonical::sha256_bytes(b"kept")), "kept").unwrap();
     std::fs::create_dir_all(root.join("alias")).unwrap();
     std::fs::create_dir_all(root.join("fixture")).unwrap();
-    let bwrap = brokkr_protocol::hands::require_bwrap().unwrap();
+    let bwrap = brokkr_hands::hands::require_bwrap().unwrap();
     let name =
         format!("engine::capability_tests::provision_tests::brokered_tests::writers_tests::{test}");
     let ran = std::process::Command::new(bwrap)
@@ -1120,7 +1120,7 @@ fn lease_dir(root: &Path, run: &str) -> PathBuf {
 /// The one plan the inventory of the one attempt in the run directory
 /// `run` pins, its bytes checked against the pin, as a broker binds it.
 #[cfg(target_os = "linux")]
-fn pinned(run: &Path) -> brokkr_protocol::broker::Plan {
+fn pinned(run: &Path) -> brokkr_hands::broker::Plan {
     let entries = std::fs::read_dir(run).unwrap();
     let entries = entries.map(|entry| entry.unwrap().path().join("inventory.json"));
     let inventories: Vec<PathBuf> = entries.filter(|path| path.is_file()).collect();
@@ -1131,7 +1131,7 @@ fn pinned(run: &Path) -> brokkr_protocol::broker::Plan {
         );
     };
     let inventory = std::fs::read(inventory).unwrap();
-    let inventory: brokkr_protocol::broker::Inventory = serde_json::from_slice(&inventory).unwrap();
+    let inventory: brokkr_hands::broker::Inventory = serde_json::from_slice(&inventory).unwrap();
     let [pin] = &inventory.plans[..] else {
         panic!("one plan is pinned");
     };
@@ -1187,7 +1187,7 @@ fn serving_broker() {
 #[derive(Debug, thiserror::Error)]
 enum Unserved {
     #[error(transparent)]
-    Refused(#[from] brokkr_protocol::broker::Refusal),
+    Refused(#[from] brokkr_hands::broker::Refusal),
     #[error("the box never readied: {0:?}")]
     Unready(std::io::Result<std::process::ExitStatus>),
 }
@@ -1201,9 +1201,9 @@ enum Unserved {
 fn served_box(
     dir: &Path,
     root: &Path,
-    plan: &brokkr_protocol::broker::Plan,
+    plan: &brokkr_hands::broker::Plan,
 ) -> Result<std::convert::Infallible, Unserved> {
-    use brokkr_protocol::hands::{ServerBox, ServerProfile, ServerProgram};
+    use brokkr_hands::hands::{ServerBox, ServerProfile, ServerProgram};
     use std::io::Read;
     use std::os::fd::AsFd;
     let home = root.join("home");
@@ -1312,7 +1312,7 @@ fn incoming(home: &Path, writable: &Path) -> ((tempfile::TempDir, Engine), PathB
     let (dir, mut engine) = crate::engine::capability_tests::canonical_engine_in(dir, body);
     set_site_hands(&mut engine.bundle, "work", hands(&[writable]));
     let (home, bootstrap) = (home.to_path_buf(), PathBuf::from(BOOTSTRAP));
-    let writer = brokkr_protocol::hands::ids().0;
+    let writer = brokkr_hands::hands::ids().0;
     let _lift = McpFence::lift();
     let _host = StoodIn::new(Host {
         home,
@@ -1545,9 +1545,9 @@ fn a_dispatched_engine_killed_while_its_server_box_lives_keeps_its_sources() {
         return;
     }
     let Some(setpriv) = setpriv() else {
-        let required = brokkr_protocol::hands::boundary_evidence_required();
+        let required = brokkr_hands::hands::boundary_evidence_required();
         let reason = format!("{test}: no setpriv to confine the broker's harness here");
-        return brokkr_protocol::hands::skip_boundary_proof(required, &reason);
+        return brokkr_hands::hands::skip_boundary_proof(required, &reason);
     };
     in_a_process_of_its_own(setpriv.as_os_str());
 }

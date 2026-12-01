@@ -22,8 +22,8 @@ use std::path::{Path, PathBuf};
 use brokkr_core::envelope::{EventEnvelope, EventType};
 use brokkr_core::fold::{RunState, Status};
 use brokkr_core::realms::Boundary;
-use brokkr_protocol::adapters::capability_calls::{Format, Observation, Tool, OBSERVATION_KEY};
-use brokkr_protocol::adapters::AdapterKind;
+use brokkr_protocol::adapter_data::AdapterKind;
+use brokkr_protocol::adapter_data::{Format, Observation, Tool, OBSERVATION_KEY};
 use brokkr_runtime::capabilities::CapabilityContext;
 use brokkr_runtime::{Bundle, Engine, World};
 use brokkr_store::{SeatRecordError, Store, StoreError};
@@ -81,7 +81,7 @@ fn serve_child(var: &str, kind: AdapterKind) {
         return;
     };
     let extra = extra.lines().map(str::to_string).collect();
-    let served = brokkr_protocol::adapters::serve(kind, extra, || Ok(()));
+    let served = brokkr_drivers::adapters::serve(kind, extra, || Ok(()));
     std::process::exit(if served.is_ok() { 0 } else { 70 });
 }
 

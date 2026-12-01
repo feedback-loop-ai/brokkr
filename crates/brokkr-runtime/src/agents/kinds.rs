@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 
-use brokkr_protocol::adapters::{AdapterKind, AGY_REJOIN_STANDINGS};
+use brokkr_protocol::adapter_data::{AdapterKind, AGY_REJOIN_STANDINGS};
 use brokkr_protocol::{driver_kind, driver_kinds, AttemptOutcome, AttemptReport};
 use serde::de::IgnoredAny;
 use serde::Deserialize;
@@ -34,7 +34,7 @@ use crate::bundle::built_in_model_driver;
 pub(crate) fn masked(name: &str) -> bool {
     (name.split("[secret:").skip(1)).any(|rest| {
         rest.split_once(']')
-            .is_some_and(|(binding, _)| brokkr_protocol::secret::valid_name(binding))
+            .is_some_and(|(binding, _)| brokkr_hands::secret::valid_name(binding))
     })
 }
 
@@ -347,8 +347,9 @@ fn keeps_v7_rejoin(driver: Option<AdapterKind>) -> bool {
 
 /// The resume shape name paired in [`AGY_REJOIN_STANDINGS`] with `standing`
 /// (#1227 slices 3 and 4, #1492, decision 0075 addendum of 2026-12-01,
-/// rule R5). Its one home is `brokkr_protocol::adapters::AGY_REJOIN_STANDINGS`,
-/// which the driver reads at the launch (rule R6).
+/// rule R5). Its one home is
+/// `brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS`, which the driver
+/// reads at the launch (rule R6).
 fn agy_rejoin_shape(standing: Standing) -> Option<&'static str> {
     AGY_REJOIN_STANDINGS
         .iter()

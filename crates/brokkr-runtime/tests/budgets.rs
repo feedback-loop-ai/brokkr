@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use brokkr_core::realms::Boundary;
-use brokkr_protocol::adapters::{render_prompt, AdapterKind};
+use brokkr_drivers::adapters::{render_prompt, AdapterKind};
 use brokkr_runtime::bundle::{Invocation, PanelMember, SeatBody, StepBody};
 use brokkr_runtime::dialect::Dialect;
 use brokkr_runtime::engine::SiteMarks;

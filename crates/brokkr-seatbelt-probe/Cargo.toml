@@ -36,4 +36,4 @@ test = false
 bench = false
 
 [dev-dependencies]
-brokkr-protocol = { workspace = true }
+brokkr-hands = { workspace = true }

@@ -916,13 +916,13 @@ fn dialect_validate_expands_the_chiefs_change_and_records_tool_evidence() {
     // The marker catches a Brokkr box; a harness-owned sandbox (a dsh seat,
     // for one) refuses the namespace without setting it, so the probe
     // decides the same way the hands tests do.
-    let required = brokkr_protocol::hands::boundary_evidence_required();
-    if std::env::var_os(brokkr_protocol::hands::HANDS_BOX_ENV).is_some() {
-        brokkr_protocol::hands::skip_boundary_proof(required, "this environment is already a box");
+    let required = brokkr_hands::hands::boundary_evidence_required();
+    if std::env::var_os(brokkr_hands::hands::HANDS_BOX_ENV).is_some() {
+        brokkr_hands::hands::skip_boundary_proof(required, "this environment is already a box");
         return;
     }
-    let Ok(bwrap) = brokkr_protocol::hands::require_bwrap() else {
-        brokkr_protocol::hands::skip_boundary_proof(required, "no bubblewrap on PATH");
+    let Ok(bwrap) = brokkr_hands::hands::require_bwrap() else {
+        brokkr_hands::hands::skip_boundary_proof(required, "no bubblewrap on PATH");
         return;
     };
     let can_open_a_box = std::process::Command::new(bwrap)
@@ -930,7 +930,7 @@ fn dialect_validate_expands_the_chiefs_change_and_records_tool_evidence() {
         .output()
         .is_ok_and(|out| out.status.success());
     if !can_open_a_box {
-        brokkr_protocol::hands::skip_boundary_proof(
+        brokkr_hands::hands::skip_boundary_proof(
             required,
             "this environment cannot create a bubblewrap namespace",
         );
@@ -2955,11 +2955,11 @@ mod journal_invariant {
         make_exec_seat(&ws, "implement", &script);
         stage_adapters(&ws);
         let store = ws.path().join("secrets.env");
-        brokkr_protocol::secret::store_set(&store, "API_TOKEN", SECRET_VALUE).unwrap();
+        brokkr_hands::secret::store_set(&store, "API_TOKEN", SECRET_VALUE).unwrap();
         // The child prints the needles the SAME shared constant defines —
         // the proof and the masker cannot drift apart.
         let mut needles = Vec::new();
-        for (_, encode) in brokkr_protocol::secret::NEEDLE_ENCODINGS {
+        for (_, encode) in brokkr_hands::secret::NEEDLE_ENCODINGS {
             needles.extend_from_slice(&encode(SECRET_VALUE.as_bytes()));
             needles.push(b'\n');
         }
@@ -2995,7 +2995,7 @@ mod journal_invariant {
     /// encoding, iterating the shared needle constant. Zero hits or fail.
     fn assert_journal_sealed(ws: &Workspace, run_id: &str) -> Vec<u8> {
         let journal = std::fs::read(ws.export(run_id)).unwrap();
-        for (label, encode) in brokkr_protocol::secret::NEEDLE_ENCODINGS {
+        for (label, encode) in brokkr_hands::secret::NEEDLE_ENCODINGS {
             let needle = encode(SECRET_VALUE.as_bytes());
             assert!(
                 !contains(&journal, &needle),
@@ -3065,7 +3065,7 @@ fn expose_for_spawn_has_exactly_one_production_call_site() {
     // Layer 4's single-egress property, enforced by grep as decision 0012 prescribes: the
     // plaintext accessor is CALLED exactly once in all production code, secret.rs included —
     // inside the one spawn injector every harness shares. Its definition is not a call.
-    let injector = PathBuf::from("brokkr-protocol/src/secret.rs");
+    let injector = PathBuf::from("brokkr-hands/src/secret.rs");
     let calls = egress::production_calls(&["expose_for", "_spawn("].concat());
     assert_eq!(calls, [(injector, "bind_environment".to_string())]);
 }

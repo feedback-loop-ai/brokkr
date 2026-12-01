@@ -1,22 +1,13 @@
-//! Subprocess transport for `forge-driver/v1`: spawn and handshake with the driver,
-//! offer the prior session if it can rejoin, send `start`, and drive to a terminal outcome.
-//! A protocol violation in the handshake, before `start`, degrades to
-//! `Failed` (the executor never began, so a retry is a new attempt).
-//! Every end after `start` with no result read degrades to
-//! `Indeterminate`: a protocol violation, a silent exit and a deadline
-//! expiry, which kills the driver. A kill proves the process tree gone,
-//! never what the attempt did, so it earns no retry (decision 0006's
-//! 2026-10-11 addendum, ruling 1). A driver past the transport's limits (`limits`,
-//! #433) degrades to `Indeterminate`, and a line the stdout reader
-//! refused outranks every ending but the driver's result and a refused
-//! checkpoint: a protocol violation read before it, a write to stdin
-//! that failed, the deadline and the driver's exit (decision 0079
-//! ruling 3). It is read once stdout is closed, so the refusal of
-//! anything the driver wrote before its tree ended is never missed.
+//! Subprocess transport for `forge-driver/v1`: spawn, handshake, optional session
+//! resume, `start`, and terminal outcome. Pre-`start` protocol violations degrade
+//! to `Failed`; post-`start` endings without a result (violation, silent exit,
+//! deadline kill, or limit refusal) degrade to `Indeterminate` (decision 0006
+//! 2026-10-11 addendum ruling 1; #433). Once stdout closes, any line the reader
+//! refused outranks every ending except the driver's result and a refused
+//! checkpoint (decision 0079 ruling 3).
 //!
-//! The attempt is the driver's whole process tree (#403, `tree`). A report waits for proof
-//! that the tree is gone so retries cannot overlap. An unproven end carries unresolved
-//! `Cleanup` beside the outcome and parks.
+//! Each attempt owns its whole process tree (#403, `tree`); unproven cleanup
+//! carries unresolved `Cleanup` beside the outcome and parks.
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
@@ -33,7 +24,8 @@ use thiserror::Error;
 #[cfg(test)]
 use crate::ResultStatus;
 use crate::{
-    AttemptOutcome, AttemptReport, Body, Cleanup, Message, PreSessionRefusal, Probe, PROTO,
+    AttemptOutcome, AttemptReport, Body, Cleanup, DriverMessage, EngineMessage, Message,
+    PreSessionRefusal, Probe, PROTO,
 };
 mod attempts;
 mod deadline;
@@ -44,9 +36,9 @@ mod outcome;
 mod own_engine;
 mod queue;
 #[cfg(target_os = "linux")]
-pub(crate) mod reaper;
+pub mod reaper;
 mod refusal;
-pub(crate) mod spawned;
+pub mod spawned;
 mod table;
 mod tree;
 pub mod usage;
@@ -54,11 +46,12 @@ pub mod usage;
 use attempts::{Attempt, Unspawned};
 pub use deadline::By;
 use deadline::{Arm, Deadline};
-pub use evidence::DriverStderr;
-pub(crate) use evidence::Evidence;
-pub(crate) use launched::Launched;
+pub use evidence::{DriverStderr, Evidence};
+pub use launched::Launched;
 use limits::{Exceeded, Frame, Limits, Retained, STDOUT_LINES};
-use outcome::{reached, refuse_foreign, unread};
+use outcome::{out_of_turn, reached, refuse_foreign, unread, write_message};
+#[cfg(all(target_os = "linux", feature = "test-support"))]
+pub(crate) use {attempts::detach, table::child_states};
 // A test seam, hidden from documentation and outside the supported
 // surface: the probe's tests and the runtime engine's play a test whose
 // launches must see no other test's orphan through this one helper.
@@ -240,13 +233,6 @@ fn forward(
     drop(tx.send(Stdout::Eof, 0));
 }
 
-fn write_message(stdin: &mut dyn Write, body: Body) -> std::io::Result<()> {
-    let line = serde_json::to_string(&Message::new(body))?;
-    stdin.write_all(line.as_bytes())?;
-    stdin.write_all(b"\n")?;
-    stdin.flush()
-}
-
 /// The driver's stderr once its pipe reaches EOF, no more than
 /// `stderr_bytes` of it kept (`limits::retained_stderr`).
 fn read_stderr(stderr: impl Read + Send + 'static, stderr_bytes: usize) -> mpsc::Receiver<String> {
@@ -362,8 +348,8 @@ impl DriverProcess {
         self
     }
 
-    fn send(&mut self, body: Body) -> std::io::Result<()> {
-        write_message(&mut self.stdin, body)
+    fn send(&mut self, message: EngineMessage) -> std::io::Result<()> {
+        write_message(&mut self.stdin, message)
     }
 
     /// Send `shutdown`, waiting for the write no later than `until`: a
@@ -374,7 +360,7 @@ impl DriverProcess {
         let mut stdin = std::mem::replace(&mut self.stdin, Box::new(std::io::sink()));
         let (written, done) = mpsc::channel();
         std::thread::spawn(move || {
-            drop(write_message(&mut stdin, Body::Shutdown));
+            drop(write_message(&mut stdin, EngineMessage::Shutdown));
             let _ = written.send(());
         });
         let _ = done.recv_timeout(until.saturating_duration_since(Instant::now()));
@@ -601,7 +587,7 @@ impl DriverProcess {
             };
         }
 
-        if let Err(e) = self.send(Body::Hello {
+        if let Err(e) = self.send(EngineMessage::Hello {
             engine_version: engine_version.to_string(),
         }) {
             // A pipe broken at the greeting is a driver already gone —
@@ -643,7 +629,7 @@ impl DriverProcess {
         if let Some(session_ref) =
             offered.filter(|_| supports.iter().any(|feature| feature == "resume"))
         {
-            if let Err(e) = self.send(Body::Resume {
+            if let Err(e) = self.send(EngineMessage::Resume {
                 effect_id: effect_id.to_string(),
                 attempt_id: attempt_id.to_string(),
                 session_ref,
@@ -652,7 +638,7 @@ impl DriverProcess {
                 return self.end(ended, account);
             }
         }
-        if let Err(e) = self.send(Body::Start {
+        if let Err(e) = self.send(EngineMessage::Start {
             effect_id: effect_id.to_string(),
             attempt_id: attempt_id.to_string(),
             seat: seat.to_string(),
@@ -666,12 +652,9 @@ impl DriverProcess {
         self.end(ended, account)
     }
 
-    /// Read the driver's account of the attempt to its end. Each message
-    /// is admitted as this invocation's by `refuse_foreign` before
-    /// anything of it is kept. Each checkpoint is kept within the limits
-    /// before `on_checkpoint` journals it, so a checkpoint past them is
-    /// neither. `start` has been sent, so a violation here is `Unread`,
-    /// whichever read found it.
+    /// Read the driver's account of the attempt to its end, admitting each
+    /// message via `refuse_foreign` and enforcing checkpoint limits before
+    /// `on_checkpoint`. `start` has been sent, so violations here are `Unread`.
     fn converse(
         &self,
         effect_id: &str,
@@ -686,67 +669,80 @@ impl DriverProcess {
                 Err(Ended::Failed(error)) => return Ended::Unread(error),
                 Err(ended) => return ended,
             };
-            match message.body {
-                Body::Accepted {
-                    effect_id: eid,
-                    attempt_id: aid,
-                    session_ref,
-                } => {
-                    if let Some(ended) =
-                        refuse_foreign("driver accepted a different", current, (&eid, &aid))
-                    {
-                        return ended;
-                    }
-                    account.accepted = true;
-                    account.session_ref = session_ref;
-                }
-                Body::Checkpoint {
-                    data,
-                    effect_id: eid,
-                    attempt_id: aid,
-                } => {
-                    if let Some(ended) =
-                        refuse_foreign("checkpoint for foreign", current, (&eid, &aid))
-                    {
-                        return ended;
-                    }
-                    match account.retained.keep(data, bytes, &self.limits) {
-                        Ok(kept) => on_checkpoint(kept),
-                        Err(exceeded) => return Ended::Exceeded(exceeded),
-                    }
-                }
-                Body::Result {
-                    refusal,
-                    effect_id: eid,
-                    attempt_id: aid,
-                    status,
-                    result,
-                    error,
-                } => {
-                    if let Some(ended) = refuse_foreign("result for foreign", current, (&eid, &aid))
-                    {
-                        return ended;
-                    }
-                    account.refusal = refusal;
-                    return Ended::Reached(reached(status, result, error));
-                }
-                other => {
-                    return Ended::Unread(format!(
-                        "unexpected driver {}",
-                        evidence::of_type(&other)
-                    ))
-                }
+            let driver = match DriverMessage::try_from(message.body) {
+                Ok(driver) => driver,
+                Err(engine) => return Ended::Unread(out_of_turn(engine)),
+            };
+            if let Some(ended) =
+                self.converse_message(driver, bytes, current, account, on_checkpoint)
+            {
+                return ended;
             }
         }
     }
 
-    /// End the attempt as it ended. A protocol violation or a failed
-    /// write keeps nothing of the driver's account but whether it
-    /// accepted. Any end short of the driver's result or a refused
-    /// checkpoint, a success with no payload included, yields to the
-    /// line the reader refused, if it refused
-    /// one: what the driver sent past a limit outranks how the engine
-    /// stopped listening (#433, decision 0079 ruling 3).
+    fn converse_message(
+        &self,
+        driver: DriverMessage,
+        bytes: usize,
+        current: (&str, &str),
+        account: &mut Account,
+        on_checkpoint: &mut impl FnMut(&Value),
+    ) -> Option<Ended> {
+        use DriverMessage as Dm;
+        match driver {
+            Dm::Accepted {
+                effect_id: eid,
+                attempt_id: aid,
+                session_ref,
+            } => {
+                if let Some(e) =
+                    refuse_foreign("driver accepted a different", current, (&eid, &aid))
+                {
+                    return Some(e);
+                }
+                account.accepted = true;
+                account.session_ref = session_ref;
+                None
+            }
+            Dm::Checkpoint {
+                data,
+                effect_id: eid,
+                attempt_id: aid,
+            } => {
+                if let Some(e) = refuse_foreign("checkpoint for foreign", current, (&eid, &aid)) {
+                    return Some(e);
+                }
+                match account.retained.keep(data, bytes, &self.limits) {
+                    Ok(kept) => {
+                        on_checkpoint(kept);
+                        None
+                    }
+                    Err(exceeded) => Some(Ended::Exceeded(exceeded)),
+                }
+            }
+            Dm::Result {
+                refusal,
+                effect_id: eid,
+                attempt_id: aid,
+                status,
+                result,
+                error,
+            } => {
+                if let Some(e) = refuse_foreign("result for foreign", current, (&eid, &aid)) {
+                    return Some(e);
+                }
+                account.refusal = refusal;
+                Some(Ended::Reached(reached(status, result, error)))
+            }
+            other @ (Dm::Capabilities { .. } | Dm::Cancelled { .. }) => {
+                Some(Ended::Unread(out_of_turn(Body::from(other))))
+            }
+        }
+    }
+
+    /// End the attempt; any end short of a result or refused checkpoint yields
+    /// to a stdout line the reader refused (#433, decision 0079 ruling 3).
     fn end(self, ended: Ended, account: Account) -> AttemptReport {
         let Account {
             accepted,

@@ -578,7 +578,7 @@ fn a_standing_tick_sweeps_the_invoking_workspace_state() {
     let state = root.join(".forge");
     let legacy = state.join("hands");
     std::fs::create_dir_all(&legacy).unwrap();
-    let keyed = brokkr_protocol::hands::Keyed::of(&root, &state);
+    let keyed = brokkr_hands::hands::Keyed::of(&root, &state);
 
     let stop = Cell::new(false);
     let mut kept_seen = Vec::new();
@@ -619,7 +619,7 @@ fn a_standing_tick_sweeps_the_invoking_workspace_state() {
         stand,
     );
     assert_eq!(ended.unwrap(), Stopped);
-    let expected = crate::sweep::Kept::legacy(brokkr_protocol::hands::Legacy::Standing(legacy));
+    let expected = crate::sweep::Kept::legacy(brokkr_hands::hands::Legacy::Standing(legacy));
     assert!(
         kept_seen.contains(&expected),
         "expected {expected:?} in {kept_seen:?}"

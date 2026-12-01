@@ -3,10 +3,27 @@
 //! that read no result. They live here so `process.rs` stays inside its
 //! measured ceiling.
 
+use std::io::Write;
+
 use serde_json::Value;
 
 use super::{evidence, Ended, Standing};
-use crate::{AttemptOutcome, ResultStatus};
+use crate::{AttemptOutcome, Body, EngineMessage, Message, ResultStatus};
+
+/// One engine message, as the line the driver reads on its stdin.
+pub(super) fn write_message(stdin: &mut dyn Write, message: EngineMessage) -> std::io::Result<()> {
+    let line = serde_json::to_string(&Message::new(message.into()))?;
+    stdin.write_all(line.as_bytes())?;
+    stdin.write_all(b"\n")?;
+    stdin.flush()
+}
+
+/// A message the conversation did not expect at this point, named by its
+/// wire type alone: an engine message from a driver, or a driver message
+/// that has no place after `start`.
+pub(super) fn out_of_turn(message: Body) -> String {
+    format!("unexpected driver {}", evidence::of_type(&message))
+}
 
 /// The end of a message after `start` that is not this invocation's:
 /// `said` of a foreign effect, or, the effect being this one, of a

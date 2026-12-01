@@ -108,7 +108,7 @@ the sole Rust producer computes over the recorded rc.2 inputs — the
 311,184-byte hidden npm lock, the 1,982-byte profile pnpm lock, the
 217-byte profile patch and the six committed plugin files — materialized
 at D6's locators in
-`crates/brokkr-protocol/src/adapters/composite/tests.rs`. They are a
+`crates/brokkr-drivers/src/adapters/composite/tests.rs`. They are a
 fixture result, not a reading of a retained home: task 10.7's doctor
 recording on the live pair, and the `wrapper_digest` declaration that
 would follow it, are both still pending.
@@ -932,7 +932,7 @@ unconfirmed emits no `harness-started` row, keeps nothing, and leaves
 `rejoin/` empty), and placing the turn's end state at `rejoin/` by one rename
 of a complete staged copy or leaving the live path empty. Rejoin is switched on
 for two Linux agy work-seat standings on Antigravity CLI `1.5.20`, each paired
-with its own shape in `brokkr_protocol::adapters::AGY_REJOIN_STANDINGS`
+with its own shape in `brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS`
 (decision 0075 addenda of 2026-11-29 and 2026-12-01, proposed): the unboxed
 work seat (`boundary: "not applicable"`, `hands: "none"`, shape
 `stream-work-site`) and the boxed work seat (`boundary: "namespace"`,

@@ -6,7 +6,7 @@
 
 use std::path::Path;
 
-use brokkr_protocol::broker::Refusal;
+use brokkr_hands::broker::Refusal;
 use serde_json::{json, Value};
 
 use super::matrix::refused_unread;

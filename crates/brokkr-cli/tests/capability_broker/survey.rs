@@ -10,8 +10,8 @@ use std::os::fd::OwnedFd;
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 
-use brokkr_protocol::broker::{Network, Reach, Survey, Surveyed};
-use brokkr_protocol::hands::ServerProgram;
+use brokkr_hands::broker::{Network, Reach, Survey, Surveyed};
+use brokkr_hands::hands::ServerProgram;
 use rustix::io::Errno;
 use rustix::process::{kill_process_group, test_kill_process_group, Pid, Signal};
 
@@ -214,8 +214,8 @@ fn the_end_of_its_input_after_the_request_kills_the_survey_and_its_group() {
 #[cfg(target_os = "linux")]
 #[test]
 fn the_survey_replies_the_program_bootstrap_and_sources_provisioning_observes() {
-    use brokkr_protocol::broker::{Bootstrap, Provisioned, Tree};
-    use brokkr_protocol::hands::{ServerBox, ServerProfile};
+    use brokkr_hands::broker::{Bootstrap, Provisioned, Tree};
+    use brokkr_hands::hands::{ServerBox, ServerProfile};
     if let Some(reason) = unservable() {
         return skip(&reason);
     }

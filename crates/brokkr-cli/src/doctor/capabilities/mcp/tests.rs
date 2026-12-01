@@ -7,7 +7,7 @@
 
 use std::collections::BTreeMap;
 
-use brokkr_protocol::adapters::StrictCause;
+use brokkr_protocol::adapter_data::StrictCause;
 use brokkr_protocol::native_controls::Provenance;
 use brokkr_runtime::capabilities::{Connection, McpServer, NativePlan, Outcome, SiteAsks};
 use brokkr_runtime::SeatClass;

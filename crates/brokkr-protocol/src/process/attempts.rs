@@ -698,7 +698,7 @@ fn start(host: Host) {
 /// Linux adopt its own tree's orphans. Async-signal-safe: system calls,
 /// and an error that allocates nothing. `process::tests` plays it in a
 /// child that exits normally, since what it covers is lost at the exec.
-pub(super) fn detach() -> std::io::Result<()> {
+pub(crate) fn detach() -> std::io::Result<()> {
     rustix::process::setsid()?;
     #[cfg(target_os = "linux")]
     subreaper()?;

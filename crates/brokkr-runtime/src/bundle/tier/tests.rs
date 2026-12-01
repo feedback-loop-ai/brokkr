@@ -8,7 +8,7 @@ use super::*;
 use crate::agents::{LibraryError, TrustTier};
 use crate::bundle::{Bundle, Invocation, SeatBody};
 use crate::places::places_tests::clean_git_config;
-use brokkr_protocol::adapters::StrictCause;
+use brokkr_protocol::adapter_data::StrictCause;
 use serde_json::json;
 use std::path::{Path, PathBuf};
 

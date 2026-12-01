@@ -10,8 +10,8 @@ use std::path::{Path, PathBuf};
 
 // #1091 ar14, L1: a seat tree is counted only from its admitted seat
 // scratch root's held descriptor, never through its path.
-use brokkr_protocol::hands::{self, count_seat_tree, SeatScratch};
-use brokkr_protocol::tree::{Counted, TreeError};
+use brokkr_hands::hands::{self, count_seat_tree, SeatScratch};
+use brokkr_hands::tree::{Counted, TreeError};
 use brokkr_runtime::sweep;
 use brokkr_store::{SeatTree, Store, StoreError};
 

@@ -13,7 +13,7 @@
 use brokkr_core::canonical::{sha256_bytes, to_bytes};
 use brokkr_core::realms::GrantDialect;
 use brokkr_core::realms::{CapabilityGrant, GrantRetention};
-use brokkr_protocol::broker::{Clearance, Network};
+use brokkr_hands::broker::{Clearance, Network};
 use serde_json::{Map, Value};
 
 use super::{
@@ -221,7 +221,7 @@ fn stands(fence: McpFence) -> bool {
 /// Does this argument name a decision 0012 secret? The loader refused a
 /// malformed or undeclared reference, so what remains is a declared one.
 fn references(part: &str) -> bool {
-    brokkr_protocol::secret::scan_secret_refs(part).is_ok_and(|names| !names.is_empty())
+    brokkr_hands::secret::scan_secret_refs(part).is_ok_and(|names| !names.is_empty())
 }
 
 /// SC4: an `mcp` holding's identity, which a broker call's attribution

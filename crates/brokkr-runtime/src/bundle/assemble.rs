@@ -14,7 +14,7 @@ use std::path::Path;
 use brokkr_core::findings::ResidualPair;
 use brokkr_core::policy::Machine;
 use brokkr_core::realms::Boundary;
-use brokkr_protocol::hands::HandsSpec;
+use brokkr_hands::hands::HandsSpec;
 use serde_json::{Map, Value};
 
 use inputs::seat_inputs;

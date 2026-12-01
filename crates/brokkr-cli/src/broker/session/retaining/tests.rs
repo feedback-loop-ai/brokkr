@@ -9,8 +9,8 @@ use std::path::Path;
 use std::sync::{Arc, Barrier};
 
 use brokkr_core::canonical;
-use brokkr_protocol::broker::ledger::{recover, Denial, Disposition, Ledger, Outcome};
-use brokkr_protocol::broker::{Plan, Refusal};
+use brokkr_hands::broker::ledger::{recover, Denial, Disposition, Ledger, Outcome};
+use brokkr_hands::broker::{Plan, Refusal};
 use rustix::io::{fcntl_getfd, FdFlags};
 use serde_json::{json, Value};
 

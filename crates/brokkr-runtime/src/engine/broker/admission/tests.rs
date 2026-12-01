@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use brokkr_core::canonical;
 use brokkr_core::envelope::EventType;
-use brokkr_protocol::hands::{Bind, BindMode, HandsSpec};
+use brokkr_hands::hands::{Bind, BindMode, HandsSpec};
 use brokkr_protocol::process::Unsettled;
 use brokkr_protocol::Cleanup;
 use rustix::fs::{flock, FlockOperation};
@@ -175,7 +175,7 @@ fn base() -> PathBuf {
 /// Whether `base` and every ancestor of it protect what lies below them
 /// by the writer's own rule (`owned`), as D6 asks of a HOME's.
 fn protects(base: &Path) -> bool {
-    let user = brokkr_protocol::hands::ids().0;
+    let user = brokkr_hands::hands::ids().0;
     let judged = |at: &Path| rustix::fs::stat(at).is_ok_and(|stat| owned(&stat, user, false));
     base.ancestors().all(judged)
 }
@@ -273,9 +273,9 @@ impl Host {
             .filter(|at| protects(at))
             .find_map(|at| made_in(&at));
         if made.is_none() {
-            let required = brokkr_protocol::hands::boundary_evidence_required();
+            let required = brokkr_hands::hands::boundary_evidence_required();
             let reason = "no protected location for a HOME (TMPDIR, /tmp, /var/tmp; D6)";
-            brokkr_protocol::hands::skip_boundary_proof(required, reason);
+            brokkr_hands::hands::skip_boundary_proof(required, reason);
         }
         made.map(Host::in_dir)
     }
@@ -607,7 +607,7 @@ fn every_refusal_reads_as_its_cause() {
         "dispatch refused: capability evidence root cannot be protected from every managed writer",
         format!(
             "dispatch refused: {}",
-            brokkr_protocol::broker::Refusal::Identity
+            brokkr_hands::broker::Refusal::Identity
         ),
     );
     let path = PathBuf::from("/r");
@@ -1970,6 +1970,6 @@ fn off_linux_no_boxed_writer_is_kept_from_a_servers_inputs() {
 /// unbounded (there is no sealed reach to key).
 #[test]
 fn unbounded_reach_for_run_state_stays_unbounded() {
-    let key = brokkr_protocol::hands::StateKey::of(Path::new("/tmp/state"));
+    let key = brokkr_hands::hands::StateKey::of(Path::new("/tmp/state"));
     assert_eq!(Reach::Unbounded.for_run_state(&key), Reach::Unbounded);
 }

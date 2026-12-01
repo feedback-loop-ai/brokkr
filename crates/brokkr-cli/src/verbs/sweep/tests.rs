@@ -152,7 +152,7 @@ fn ready(name: &str) -> (EnvGuard, PathBuf, PathBuf, Store, PathBuf, u64) {
     succeeded_run(&mut store);
     seat(&mut store, &root);
     let tree = plant(&root);
-    let freed = brokkr_protocol::tree::count_tree(&tree)
+    let freed = brokkr_hands::tree::count_tree(&tree)
         .unwrap()
         .unwrap()
         .bytes;
@@ -284,7 +284,7 @@ fn the_sweep_reaps_the_workspaces_run_state_wherever_its_journal_lives() {
          never counts or removes: remove it by hand",
         state.join("hands").display()
     );
-    let freed = brokkr_protocol::tree::count_tree(&ours)
+    let freed = brokkr_hands::tree::count_tree(&ours)
         .unwrap()
         .unwrap()
         .bytes;

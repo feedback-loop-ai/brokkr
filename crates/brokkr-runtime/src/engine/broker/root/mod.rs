@@ -13,7 +13,7 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use brokkr_protocol::protected as walk;
+use brokkr_hands::protected as walk;
 use rustix::fs::{
     flock, fstat, fsync, openat, renameat_with, FileType, FlockOperation, Mode, OFlags,
     RenameFlags, Stat, CWD,

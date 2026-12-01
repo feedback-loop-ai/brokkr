@@ -420,7 +420,7 @@ pub(super) struct Hands {
     pub(super) hands: Option<Vec<String>>,
     pub(super) hands_gap: Option<String>,
     pub(super) harness: HarnessHands,
-    pub(super) hands_notice: Option<brokkr_protocol::adapters::HandsNotice>,
+    pub(super) hands_notice: Option<brokkr_protocol::adapter_data::HandsNotice>,
 }
 
 pub(super) fn hands(map: &Map<String, Value>, what: &str) -> Result<Hands, LibraryError> {

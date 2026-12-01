@@ -38,8 +38,8 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
 use brokkr_core::canonical;
-use brokkr_protocol::broker::ledger::recover;
-use brokkr_protocol::broker::{Inventory, Pin, Plan};
+use brokkr_hands::broker::ledger::recover;
+use brokkr_hands::broker::{Inventory, Pin, Plan};
 use rustix::fs::{fsync, linkat, mkdirat, openat, unlinkat, AtFlags, Mode, OFlags, CWD};
 use rustix::io::Errno;
 use thiserror::Error;
@@ -323,7 +323,7 @@ fn owned(handle: OwnedFd, identity: Option<(u64, u64)>, mode: u32) -> Option<Own
     let shape = found.is_dir() | (found.is_file() & (found.nlink() == 1));
     let shut = found.mode() & mode == 0;
     let same = identity.is_none_or(|identity| identity == (found.dev(), found.ino()));
-    let mine = found.uid() == brokkr_protocol::hands::ids().0;
+    let mine = found.uid() == brokkr_hands::hands::ids().0;
     (shape & shut & same & mine).then(|| OwnedFd::from(file))
 }
 

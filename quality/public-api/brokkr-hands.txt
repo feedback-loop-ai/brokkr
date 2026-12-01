@@ -1,0 +1,561 @@
+# produced by quality/measure.sh with cargo-public-api 0.52.0 on nightly-2026-09-05, -sss
+pub mod brokkr_hands
+pub mod brokkr_hands::broker
+pub mod brokkr_hands::broker::ledger
+pub enum brokkr_hands::broker::ledger::Denial
+pub brokkr_hands::broker::ledger::Denial::Active
+pub brokkr_hands::broker::ledger::Denial::Budget
+pub brokkr_hands::broker::ledger::Denial::Ungranted
+pub enum brokkr_hands::broker::ledger::Disposition
+pub brokkr_hands::broker::ledger::Disposition::Clean
+pub brokkr_hands::broker::ledger::Disposition::Failed(brokkr_hands::broker::ledger::Failure)
+pub enum brokkr_hands::broker::ledger::Failure
+pub brokkr_hands::broker::ledger::Failure::Limit
+pub brokkr_hands::broker::ledger::Failure::Masking
+pub brokkr_hands::broker::ledger::Failure::Protocol
+pub brokkr_hands::broker::ledger::Failure::Refused(brokkr_hands::broker::Refusal)
+pub brokkr_hands::broker::ledger::Failure::Response
+pub brokkr_hands::broker::ledger::Failure::Timeout
+pub brokkr_hands::broker::ledger::Failure::Undelivered
+pub brokkr_hands::broker::ledger::Failure::Version
+pub enum brokkr_hands::broker::ledger::Invalid
+pub brokkr_hands::broker::ledger::Invalid::Conflict
+pub brokkr_hands::broker::ledger::Invalid::Gap
+pub brokkr_hands::broker::ledger::Invalid::Lifecycle
+pub brokkr_hands::broker::ledger::Invalid::Malformed
+pub brokkr_hands::broker::ledger::Invalid::Owner
+pub brokkr_hands::broker::ledger::Invalid::Partial
+pub enum brokkr_hands::broker::ledger::Outcome
+pub brokkr_hands::broker::ledger::Outcome::Failed
+pub brokkr_hands::broker::ledger::Outcome::Refused(brokkr_hands::broker::ledger::Denial)
+pub brokkr_hands::broker::ledger::Outcome::Succeeded
+pub enum brokkr_hands::broker::ledger::Unrecorded
+pub brokkr_hands::broker::ledger::Unrecorded::Limit
+pub brokkr_hands::broker::ledger::Unrecorded::Masking
+pub brokkr_hands::broker::ledger::Unrecorded::Record
+pub brokkr_hands::broker::ledger::Unrecorded::Reopened
+pub struct brokkr_hands::broker::ledger::Call
+pub struct brokkr_hands::broker::ledger::Ledger<'b>
+impl brokkr_hands::broker::ledger::Ledger<'_>
+pub fn brokkr_hands::broker::ledger::Ledger<'_>::answered(&mut self, brokkr_hands::broker::ledger::Call, brokkr_hands::broker::ledger::Outcome, (&[u8], &str)) -> core::result::Result<(), brokkr_hands::broker::ledger::Unrecorded>
+pub fn brokkr_hands::broker::ledger::Ledger<'_>::reserve(&mut self, &mut brokkr_hands::broker::ledger::Call) -> core::result::Result<(), brokkr_hands::broker::ledger::Denial>
+pub fn brokkr_hands::broker::ledger::Ledger<'_>::retain(&mut self, std::os::fd::owned::OwnedFd, &std::ffi::os_str::OsStr, usize)
+pub fn brokkr_hands::broker::ledger::Ledger<'_>::retain_with(&mut self, impl core::ops::function::FnMut(u64, &[u8]) -> core::io::error::Result<()> + 'static, usize)
+impl<'b> brokkr_hands::broker::ledger::Ledger<'b>
+pub fn brokkr_hands::broker::ledger::Ledger<'b>::bind(&mut self, &'b [brokkr_hands::secret::BoundSecret]) -> core::result::Result<(), brokkr_hands::broker::ledger::Unrecorded>
+pub fn brokkr_hands::broker::ledger::Ledger<'b>::close(self) -> core::result::Result<brokkr_hands::broker::ledger::Disposition, brokkr_hands::broker::ledger::Unrecorded>
+pub fn brokkr_hands::broker::ledger::Ledger<'b>::end(&mut self, brokkr_hands::broker::ledger::Call, brokkr_hands::broker::ledger::Outcome) -> core::result::Result<(), brokkr_hands::broker::ledger::Unrecorded>
+pub fn brokkr_hands::broker::ledger::Ledger<'b>::fail(&mut self, brokkr_hands::broker::ledger::Failure)
+pub fn brokkr_hands::broker::ledger::Ledger<'b>::open(impl std::os::fd::owned::AsFd, &std::ffi::os_str::OsStr, (&brokkr_hands::broker::Owner, &str), &'b [brokkr_hands::secret::BoundSecret]) -> core::result::Result<brokkr_hands::broker::ledger::Ledger<'b>, brokkr_hands::broker::ledger::Unrecorded>
+pub fn brokkr_hands::broker::ledger::Ledger<'b>::open_with(impl core::ops::function::FnMut(&[u8]) -> core::io::error::Result<()> + 'static, (&brokkr_hands::broker::Owner, &str), &'b [brokkr_hands::secret::BoundSecret]) -> core::result::Result<brokkr_hands::broker::ledger::Ledger<'b>, brokkr_hands::broker::ledger::Unrecorded>
+pub fn brokkr_hands::broker::ledger::Ledger<'b>::room(&mut self) -> core::result::Result<brokkr_hands::broker::ledger::Room<'_, 'b>, brokkr_hands::broker::ledger::Failure>
+pub struct brokkr_hands::broker::ledger::Lifecycle
+impl brokkr_hands::broker::ledger::Lifecycle
+pub fn brokkr_hands::broker::ledger::Lifecycle::calls(&self) -> &[(alloc::string::String, core::option::Option<brokkr_hands::broker::ledger::Outcome>)]
+pub fn brokkr_hands::broker::ledger::Lifecycle::cited(&self) -> impl core::iter::traits::iterator::Iterator<Item = (u64, &str, u64)> + '_
+pub fn brokkr_hands::broker::ledger::Lifecycle::closed(&self) -> core::option::Option<&brokkr_hands::broker::ledger::Disposition>
+pub struct brokkr_hands::broker::ledger::Room<'l, 'b>(_)
+impl brokkr_hands::broker::ledger::Room<'_, '_>
+pub fn brokkr_hands::broker::ledger::Room<'_, '_>::begin(self, &str) -> core::result::Result<brokkr_hands::broker::ledger::Call, brokkr_hands::broker::ledger::Unrecorded>
+pub fn brokkr_hands::broker::ledger::recover(&[u8], &brokkr_hands::broker::Owner, &str) -> (brokkr_hands::broker::ledger::Lifecycle, core::option::Option<brokkr_hands::broker::ledger::Invalid>)
+pub enum brokkr_hands::broker::Network
+pub brokkr_hands::broker::Network::Isolated
+pub brokkr_hands::broker::Network::Shared
+pub enum brokkr_hands::broker::Privilege
+pub brokkr_hands::broker::Privilege::Confined
+pub enum brokkr_hands::broker::Refusal
+pub brokkr_hands::broker::Refusal::BindOverlapsReach
+pub brokkr_hands::broker::Refusal::Establishment
+pub brokkr_hands::broker::Refusal::Exec
+pub brokkr_hands::broker::Refusal::Handoff
+pub brokkr_hands::broker::Refusal::Identity
+pub brokkr_hands::broker::Refusal::LaunchInReach
+pub brokkr_hands::broker::Refusal::Linked
+pub brokkr_hands::broker::Refusal::Masking
+pub brokkr_hands::broker::Refusal::Name(alloc::string::String)
+pub brokkr_hands::broker::Refusal::ProgramTree
+pub brokkr_hands::broker::Refusal::Response
+pub brokkr_hands::broker::Refusal::StartupInputs
+pub brokkr_hands::broker::Refusal::StoreInBox
+pub brokkr_hands::broker::Refusal::StoreReachable
+pub brokkr_hands::broker::Refusal::Timeout
+pub brokkr_hands::broker::Refusal::Unavailable
+pub brokkr_hands::broker::Refusal::Unbound
+pub enum brokkr_hands::broker::Surveyed
+pub brokkr_hands::broker::Surveyed::Provisioned(brokkr_hands::broker::Provisioned)
+pub brokkr_hands::broker::Surveyed::Refused(brokkr_hands::broker::Refusal)
+pub brokkr_hands::broker::Surveyed::Unread(brokkr_hands::broker::Unread)
+pub enum brokkr_hands::broker::Tree
+pub brokkr_hands::broker::Tree::Package
+pub brokkr_hands::broker::Tree::Package::root: std::path::PathBuf
+pub brokkr_hands::broker::Tree::System
+impl serde_core::ser::Serialize for brokkr_hands::broker::Tree
+pub fn brokkr_hands::broker::Tree::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>
+impl<'de> serde_core::de::Deserialize<'de> for brokkr_hands::broker::Tree
+pub fn brokkr_hands::broker::Tree::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub enum brokkr_hands::broker::Unread
+pub brokkr_hands::broker::Unread::Input
+pub brokkr_hands::broker::Unread::Malformed
+pub brokkr_hands::broker::Unread::Oversized
+pub brokkr_hands::broker::Unread::Truncated
+pub struct brokkr_hands::broker::Bootstrap
+pub brokkr_hands::broker::Bootstrap::digest: alloc::string::String
+pub brokkr_hands::broker::Bootstrap::path: std::path::PathBuf
+impl<'de> serde_core::de::Deserialize<'de> for brokkr_hands::broker::Bootstrap
+pub fn brokkr_hands::broker::Bootstrap::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub struct brokkr_hands::broker::BoxIntent
+pub brokkr_hands::broker::BoxIntent::bootstrap: brokkr_hands::broker::Bootstrap
+pub brokkr_hands::broker::BoxIntent::environment: alloc::vec::Vec<alloc::string::String>
+pub brokkr_hands::broker::BoxIntent::excluded: brokkr_hands::broker::Excluded
+pub brokkr_hands::broker::BoxIntent::executable: std::path::PathBuf
+pub brokkr_hands::broker::BoxIntent::network: brokkr_hands::broker::Network
+pub brokkr_hands::broker::BoxIntent::reach: brokkr_hands::broker::Reach
+pub brokkr_hands::broker::BoxIntent::sources: brokkr_hands::broker::Sources
+pub brokkr_hands::broker::BoxIntent::tree: brokkr_hands::broker::Tree
+pub brokkr_hands::broker::BoxIntent::writers: brokkr_hands::broker::Writers
+impl<'de> serde_core::de::Deserialize<'de> for brokkr_hands::broker::BoxIntent
+pub fn brokkr_hands::broker::BoxIntent::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub struct brokkr_hands::broker::Clearance
+pub brokkr_hands::broker::Clearance::dialect: alloc::string::String
+pub brokkr_hands::broker::Clearance::policy: alloc::string::String
+impl<'de> serde_core::de::Deserialize<'de> for brokkr_hands::broker::Clearance
+pub fn brokkr_hands::broker::Clearance::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub struct brokkr_hands::broker::Connection
+pub brokkr_hands::broker::Connection::argv: alloc::vec::Vec<alloc::string::String>
+impl<'de> serde_core::de::Deserialize<'de> for brokkr_hands::broker::Connection
+pub fn brokkr_hands::broker::Connection::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub struct brokkr_hands::broker::Dialect
+pub brokkr_hands::broker::Dialect::definition: alloc::string::String
+pub brokkr_hands::broker::Dialect::digest: alloc::string::String
+pub brokkr_hands::broker::Dialect::name: alloc::string::String
+pub brokkr_hands::broker::Dialect::version: alloc::string::String
+impl<'de> serde_core::de::Deserialize<'de> for brokkr_hands::broker::Dialect
+pub fn brokkr_hands::broker::Dialect::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub struct brokkr_hands::broker::Excluded
+pub brokkr_hands::broker::Excluded::control: alloc::vec::Vec<std::path::PathBuf>
+pub brokkr_hands::broker::Excluded::store: std::path::PathBuf
+impl<'de> serde_core::de::Deserialize<'de> for brokkr_hands::broker::Excluded
+pub fn brokkr_hands::broker::Excluded::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub struct brokkr_hands::broker::Inventory
+pub brokkr_hands::broker::Inventory::plans: alloc::vec::Vec<brokkr_hands::broker::Pin>
+impl<'de> serde_core::de::Deserialize<'de> for brokkr_hands::broker::Inventory
+pub fn brokkr_hands::broker::Inventory::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub struct brokkr_hands::broker::Owner
+pub brokkr_hands::broker::Owner::attempt: alloc::string::String
+pub brokkr_hands::broker::Owner::effect: alloc::string::String
+pub brokkr_hands::broker::Owner::instance: alloc::string::String
+pub brokkr_hands::broker::Owner::repo: alloc::string::String
+pub brokkr_hands::broker::Owner::run: alloc::string::String
+pub brokkr_hands::broker::Owner::site: alloc::string::String
+impl<'de> serde_core::de::Deserialize<'de> for brokkr_hands::broker::Owner
+pub fn brokkr_hands::broker::Owner::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub struct brokkr_hands::broker::Pin
+pub brokkr_hands::broker::Pin::digest: alloc::string::String
+pub brokkr_hands::broker::Pin::locator: std::path::PathBuf
+impl<'de> serde_core::de::Deserialize<'de> for brokkr_hands::broker::Pin
+pub fn brokkr_hands::broker::Pin::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub struct brokkr_hands::broker::Plan
+pub brokkr_hands::broker::Plan::capability: alloc::string::String
+pub brokkr_hands::broker::Plan::clearance: brokkr_hands::broker::Clearance
+pub brokkr_hands::broker::Plan::connection: brokkr_hands::broker::Connection
+pub brokkr_hands::broker::Plan::dialect: brokkr_hands::broker::Dialect
+pub brokkr_hands::broker::Plan::intent: brokkr_hands::broker::BoxIntent
+pub brokkr_hands::broker::Plan::owner: brokkr_hands::broker::Owner
+pub brokkr_hands::broker::Plan::restrictions: brokkr_hands::broker::Restrictions
+pub brokkr_hands::broker::Plan::retained: bool
+pub brokkr_hands::broker::Plan::secrets: alloc::vec::Vec<alloc::string::String>
+pub brokkr_hands::broker::Plan::server: alloc::string::String
+pub brokkr_hands::broker::Plan::tools: alloc::vec::Vec<alloc::string::String>
+impl<'de> serde_core::de::Deserialize<'de> for brokkr_hands::broker::Plan
+pub fn brokkr_hands::broker::Plan::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub struct brokkr_hands::broker::Provisioned
+pub brokkr_hands::broker::Provisioned::bootstrap: brokkr_hands::broker::Bootstrap
+pub brokkr_hands::broker::Provisioned::executable: std::path::PathBuf
+pub brokkr_hands::broker::Provisioned::sources: brokkr_hands::broker::Sources
+pub brokkr_hands::broker::Provisioned::tree: brokkr_hands::broker::Tree
+impl<'de> serde_core::de::Deserialize<'de> for brokkr_hands::broker::Provisioned
+pub fn brokkr_hands::broker::Provisioned::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub struct brokkr_hands::broker::Reach
+pub brokkr_hands::broker::Reach::readable: alloc::vec::Vec<std::path::PathBuf>
+pub brokkr_hands::broker::Reach::writable: alloc::vec::Vec<std::path::PathBuf>
+impl<'de> serde_core::de::Deserialize<'de> for brokkr_hands::broker::Reach
+pub fn brokkr_hands::broker::Reach::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub struct brokkr_hands::broker::Restrictions
+impl<'de> serde_core::de::Deserialize<'de> for brokkr_hands::broker::Restrictions
+pub fn brokkr_hands::broker::Restrictions::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub struct brokkr_hands::broker::Sources
+pub brokkr_hands::broker::Sources::digest: alloc::string::String
+pub brokkr_hands::broker::Sources::entries: u64
+pub brokkr_hands::broker::Sources::mounts: u64
+impl<'de> serde_core::de::Deserialize<'de> for brokkr_hands::broker::Sources
+pub fn brokkr_hands::broker::Sources::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub struct brokkr_hands::broker::Survey
+pub brokkr_hands::broker::Survey::home: std::path::PathBuf
+pub brokkr_hands::broker::Survey::launch: alloc::string::String
+pub brokkr_hands::broker::Survey::network: brokkr_hands::broker::Network
+pub brokkr_hands::broker::Survey::reach: brokkr_hands::broker::Reach
+pub brokkr_hands::broker::Survey::writers: alloc::vec::Vec<u32>
+impl<'de> serde_core::de::Deserialize<'de> for brokkr_hands::broker::Survey
+pub fn brokkr_hands::broker::Survey::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub struct brokkr_hands::broker::Writers
+pub brokkr_hands::broker::Writers::privilege: brokkr_hands::broker::Privilege
+pub brokkr_hands::broker::Writers::uids: alloc::vec::Vec<u32>
+impl<'de> serde_core::de::Deserialize<'de> for brokkr_hands::broker::Writers
+pub fn brokkr_hands::broker::Writers::deserialize<D: serde_core::de::Deserializer<'de>>(D) -> core::result::Result<Self, <D as serde_core::de::Deserializer>::Error>
+pub mod brokkr_hands::hands
+pub use brokkr_hands::hands::BOUNDARY_IS_THE_REALMS
+pub use brokkr_hands::hands::Base64UrlError
+pub use brokkr_hands::hands::Bind
+pub use brokkr_hands::hands::BindMode
+pub use brokkr_hands::hands::BindRefusal
+pub use brokkr_hands::hands::HandsSpec
+pub use brokkr_hands::hands::REACH_BASE64URL_OPTION
+pub use brokkr_hands::hands::REACH_OPTION
+pub use brokkr_hands::hands::RUN_STATE_ANCHORS
+pub use brokkr_hands::hands::SERVER_NAME
+pub use brokkr_hands::hands::SPEC_BASE64URL_OPTION
+pub use brokkr_hands::hands::SPEC_OPTION
+pub use brokkr_hands::hands::Sealed
+pub use brokkr_hands::hands::SpecRefusal
+pub use brokkr_hands::hands::StateKey
+pub use brokkr_hands::hands::TOOL_NAME
+pub use brokkr_hands::hands::Unkeyed
+pub use brokkr_hands::hands::decode_base64url
+pub use brokkr_hands::hands::encode_base64url
+pub use brokkr_hands::hands::serve_args
+pub use brokkr_hands::hands::serve_args_encoded
+pub mod brokkr_hands::hands::bwrap
+pub enum brokkr_hands::hands::bwrap::Mount
+pub brokkr_hands::hands::bwrap::Mount::Bind
+pub brokkr_hands::hands::bwrap::Mount::BindTry
+pub brokkr_hands::hands::bwrap::Mount::RoBind
+pub brokkr_hands::hands::bwrap::Mount::RoBindTry
+impl brokkr_hands::hands::bwrap::Mount
+pub const fn brokkr_hands::hands::bwrap::Mount::flag(self) -> &'static str
+pub fn brokkr_hands::hands::bwrap::Mount::from_flag(&str) -> core::option::Option<brokkr_hands::hands::bwrap::Mount>
+pub const fn brokkr_hands::hands::bwrap::Mount::writable(self) -> bool
+pub struct brokkr_hands::hands::bwrap::Bwrap
+impl brokkr_hands::hands::bwrap::Bwrap
+pub fn brokkr_hands::hands::bwrap::Bwrap::bind_in_place(&mut self, brokkr_hands::hands::bwrap::Mount, &std::path::Path)
+pub fn brokkr_hands::hands::bwrap::Bwrap::finish(self) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_hands::hands::bwrap::MountOrder>
+pub fn brokkr_hands::hands::bwrap::Bwrap::mask(&mut self, &std::path::Path, &std::path::Path)
+pub fn brokkr_hands::hands::bwrap::Bwrap::tmpfs(&mut self, &std::path::Path)
+pub struct brokkr_hands::hands::bwrap::MountOrder
+pub mod brokkr_hands::hands::environment
+pub fn brokkr_hands::hands::environment::inherited_git_group_closed() -> (&'static str, &'static str)
+pub fn brokkr_hands::hands::environment::seat_git_environment() -> (&'static str, &'static str)
+pub fn brokkr_hands::hands::environment::volta_home(core::option::Option<&std::ffi::os_str::OsStr>, core::option::Option<&std::ffi::os_str::OsStr>, &std::path::Path) -> core::option::Option<(&'static str, std::path::PathBuf)>
+pub enum brokkr_hands::hands::Existing
+pub brokkr_hands::hands::Existing::Keep
+pub brokkr_hands::hands::Existing::Narrow
+pub enum brokkr_hands::hands::Legacy
+pub brokkr_hands::hands::Legacy::Linked(std::path::PathBuf)
+pub brokkr_hands::hands::Legacy::Standing(std::path::PathBuf)
+pub brokkr_hands::hands::Legacy::Unread(std::path::PathBuf, rustix::backend::io::errno::Errno)
+pub enum brokkr_hands::hands::Misplaced
+pub brokkr_hands::hands::Misplaced::Elsewhere
+pub brokkr_hands::hands::Misplaced::Elsewhere::proved: std::path::PathBuf
+pub brokkr_hands::hands::Misplaced::Elsewhere::workdir: std::path::PathBuf
+pub brokkr_hands::hands::Misplaced::Linked
+pub brokkr_hands::hands::Misplaced::Linked::at: std::path::PathBuf
+pub brokkr_hands::hands::Misplaced::Linked::state: std::path::PathBuf
+pub brokkr_hands::hands::Misplaced::Parent
+pub brokkr_hands::hands::Misplaced::Parent::path: std::path::PathBuf
+pub brokkr_hands::hands::Misplaced::Rerooted
+pub brokkr_hands::hands::Misplaced::Rerooted::proved: std::path::PathBuf
+pub brokkr_hands::hands::Misplaced::Rerooted::worktree: std::path::PathBuf
+pub brokkr_hands::hands::Misplaced::Unanchored
+pub brokkr_hands::hands::Misplaced::Unanchored::artifacts: std::path::PathBuf
+pub brokkr_hands::hands::Misplaced::Unasked
+pub brokkr_hands::hands::Misplaced::Unasked::detail: alloc::string::String
+pub brokkr_hands::hands::Misplaced::Unasked::root: std::path::PathBuf
+pub brokkr_hands::hands::Misplaced::Unasked::workdir: std::path::PathBuf
+pub brokkr_hands::hands::Misplaced::Ungitted
+pub brokkr_hands::hands::Misplaced::Ungitted::detail: alloc::string::String
+pub brokkr_hands::hands::Misplaced::Ungitted::workdir: std::path::PathBuf
+pub brokkr_hands::hands::Misplaced::Unignored
+pub brokkr_hands::hands::Misplaced::Unignored::root: std::path::PathBuf
+pub brokkr_hands::hands::Misplaced::Unignored::workdir: std::path::PathBuf
+pub brokkr_hands::hands::Misplaced::Unplaced
+pub brokkr_hands::hands::Misplaced::Unplaced::session: std::path::PathBuf
+pub brokkr_hands::hands::Misplaced::Unprotected(brokkr_hands::protected::Unprotected)
+pub brokkr_hands::hands::Misplaced::Unresolved
+pub brokkr_hands::hands::Misplaced::Unresolved::cause: alloc::string::String
+pub brokkr_hands::hands::Misplaced::Unresolved::path: std::path::PathBuf
+pub enum brokkr_hands::hands::OverlayWrites<'a>
+pub brokkr_hands::hands::OverlayWrites::Ram
+pub brokkr_hands::hands::OverlayWrites::Session(&'a brokkr_hands::hands::Anchor)
+pub enum brokkr_hands::hands::Rootless
+pub brokkr_hands::hands::Rootless::Homeless
+pub brokkr_hands::hands::Rootless::Keyless
+pub brokkr_hands::hands::Rootless::Relative(brokkr_hands::hands::sealed::RelativeHome)
+pub enum brokkr_hands::hands::SessionError
+pub brokkr_hands::hands::SessionError::Io(core::io::error::Error)
+pub brokkr_hands::hands::SessionError::Lock
+pub brokkr_hands::hands::SessionError::Lock::cause: core::io::error::Error
+pub brokkr_hands::hands::SessionError::Lock::path: std::path::PathBuf
+impl core::convert::From<brokkr_hands::hands::SessionError> for alloc::string::String
+pub fn alloc::string::String::from(brokkr_hands::hands::SessionError) -> alloc::string::String
+pub struct brokkr_hands::hands::Anchor
+impl brokkr_hands::hands::Anchor
+pub fn brokkr_hands::hands::Anchor::narrowed(&self) -> core::option::Option<&brokkr_hands::hands::Narrowed>
+pub fn brokkr_hands::hands::Anchor::open(&std::path::Path) -> core::io::error::Result<brokkr_hands::hands::Anchor>
+pub fn brokkr_hands::hands::Anchor::path(&self) -> &std::path::Path
+impl std::os::fd::owned::AsFd for brokkr_hands::hands::Anchor
+pub fn brokkr_hands::hands::Anchor::as_fd(&self) -> std::os::fd::owned::BorrowedFd<'_>
+pub struct brokkr_hands::hands::Executed
+pub brokkr_hands::hands::Executed::exit_code: i32
+pub brokkr_hands::hands::Executed::stderr: alloc::string::String
+pub brokkr_hands::hands::Executed::stdout: alloc::string::String
+pub brokkr_hands::hands::Executed::timed_out: bool
+impl brokkr_hands::hands::Executed
+pub fn brokkr_hands::hands::Executed::render(&self) -> alloc::string::String
+pub struct brokkr_hands::hands::GitFacts
+pub brokkr_hands::hands::GitFacts::common_dir: core::option::Option<std::path::PathBuf>
+pub brokkr_hands::hands::GitFacts::git_dir: core::option::Option<std::path::PathBuf>
+pub brokkr_hands::hands::GitFacts::identity: alloc::vec::Vec<(alloc::string::String, alloc::string::String)>
+pub struct brokkr_hands::hands::Keyed
+impl brokkr_hands::hands::Keyed
+pub fn brokkr_hands::hands::Keyed::anchor(&self) -> core::result::Result<brokkr_hands::hands::Anchor, brokkr_hands::protected::Unprotected>
+pub fn brokkr_hands::hands::Keyed::key(&self) -> &brokkr_protocol::hands_data::state_key::StateKey
+pub fn brokkr_hands::hands::Keyed::new(&std::path::Path, brokkr_protocol::hands_data::state_key::StateKey) -> brokkr_hands::hands::Keyed
+pub fn brokkr_hands::hands::Keyed::of(&std::path::Path, &std::path::Path) -> brokkr_hands::hands::Keyed
+pub fn brokkr_hands::hands::Keyed::of_scratch(&std::path::Path) -> core::option::Option<brokkr_hands::hands::Keyed>
+pub fn brokkr_hands::hands::Keyed::path(&self) -> std::path::PathBuf
+pub struct brokkr_hands::hands::Listed
+pub brokkr_hands::hands::Listed::count: core::result::Result<core::option::Option<brokkr_hands::tree::Counted>, brokkr_hands::tree::TreeError>
+pub brokkr_hands::hands::Listed::tree: std::path::PathBuf
+impl brokkr_hands::hands::Listed
+pub fn brokkr_hands::hands::Listed::line_with(&self, fn(&str) -> alloc::string::String) -> alloc::string::String
+pub struct brokkr_hands::hands::Listing
+pub brokkr_hands::hands::Listing::reapable: alloc::vec::Vec<brokkr_hands::hands::Listed>
+impl brokkr_hands::hands::Listing
+pub fn brokkr_hands::hands::Listing::into_kept(self) -> impl core::iter::traits::iterator::Iterator<Item = (std::path::PathBuf, brokkr_hands::hands::ReapCause)>
+pub struct brokkr_hands::hands::MountOrder
+pub struct brokkr_hands::hands::Narrowed
+pub brokkr_hands::hands::Narrowed::from: u32
+pub brokkr_hands::hands::Narrowed::path: std::path::PathBuf
+pub brokkr_hands::hands::Narrowed::to: u32
+pub struct brokkr_hands::hands::Placement
+impl brokkr_hands::hands::Placement
+pub fn brokkr_hands::hands::Placement::of<E: core::fmt::Display>(&brokkr_hands::hands::Keyed, &std::path::Path, impl core::ops::function::FnOnce(&std::path::Path, &str) -> core::result::Result<bool, E>) -> core::result::Result<brokkr_hands::hands::Placement, brokkr_hands::hands::Misplaced>
+pub fn brokkr_hands::hands::Placement::proves(&self, &std::path::Path) -> core::result::Result<(), brokkr_hands::hands::Misplaced>
+pub fn brokkr_hands::hands::Placement::reap(&self) -> brokkr_hands::hands::Reaped
+pub struct brokkr_hands::hands::ReapCause(_)
+impl brokkr_hands::hands::ReapCause
+pub fn brokkr_hands::hands::ReapCause::legacy_root(&self) -> core::option::Option<&std::path::Path>
+impl core::fmt::Display for brokkr_hands::hands::ReapCause
+pub fn brokkr_hands::hands::ReapCause::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct brokkr_hands::hands::Reaped
+impl brokkr_hands::hands::Reaped
+pub fn brokkr_hands::hands::Reaped::into_kept(self) -> impl core::iter::traits::iterator::Iterator<Item = (std::path::PathBuf, brokkr_hands::hands::ReapCause)>
+impl brokkr_hands::hands::Reaped
+pub fn brokkr_hands::hands::Reaped::lines_with(&self, fn(&str) -> alloc::string::String) -> alloc::string::String
+pub fn brokkr_hands::hands::Reaped::removed(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&std::path::Path, u64)>
+impl core::fmt::Display for brokkr_hands::hands::Reaped
+pub fn brokkr_hands::hands::Reaped::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+pub struct brokkr_hands::hands::SeatScratch
+impl brokkr_hands::hands::SeatScratch
+pub fn brokkr_hands::hands::SeatScratch::count(&self, &std::ffi::os_str::OsStr) -> core::result::Result<core::option::Option<brokkr_hands::tree::Counted>, brokkr_hands::tree::TreeError>
+pub fn brokkr_hands::hands::SeatScratch::is_directory(&self, &std::ffi::os_str::OsStr) -> bool
+pub fn brokkr_hands::hands::SeatScratch::names(&self) -> core::io::error::Result<impl core::iter::traits::iterator::Iterator<Item = std::ffi::os_str::OsString>>
+pub fn brokkr_hands::hands::SeatScratch::open(&std::path::Path) -> core::result::Result<core::option::Option<brokkr_hands::hands::SeatScratch>, brokkr_hands::tree::TreeError>
+pub struct brokkr_hands::hands::ServerBox
+impl brokkr_hands::hands::ServerBox
+pub fn brokkr_hands::hands::ServerBox::entry(&mut self, u32) -> core::result::Result<brokkr_hands::hands::ServerEntry, brokkr_hands::broker::Refusal>
+pub fn brokkr_hands::hands::ServerBox::launch<'e>(&'e brokkr_hands::hands::ServerEntry, &[std::os::fd::owned::BorrowedFd<'_>], impl core::ops::function::FnOnce(std::os::fd::raw::RawFd, std::os::fd::raw::RawFd, std::os::fd::raw::RawFd) -> alloc::vec::Vec<alloc::string::String>, (std::time::Instant, &'_ (dyn core::ops::function::Fn() -> bool + core::marker::Sync))) -> core::result::Result<brokkr_hands::hands::namespace::entry::Launched<'e>, brokkr_hands::broker::Refusal>
+impl brokkr_hands::hands::ServerBox
+pub fn brokkr_hands::hands::ServerBox::handles(&self) -> impl core::iter::traits::iterator::Iterator<Item = (&std::path::Path, &std::os::fd::owned::OwnedFd)>
+pub fn brokkr_hands::hands::ServerBox::paths(&self) -> impl core::iter::traits::iterator::Iterator<Item = &std::path::Path>
+pub fn brokkr_hands::hands::ServerBox::prepare(&brokkr_hands::hands::ServerProgram, &brokkr_hands::hands::ServerProfile<'_>) -> core::result::Result<brokkr_hands::hands::ServerBox, brokkr_hands::broker::Refusal>
+pub fn brokkr_hands::hands::ServerBox::sources(&self) -> &brokkr_hands::broker::Sources
+pub fn brokkr_hands::hands::ServerBox::store(&self, &std::path::Path, &brokkr_hands::broker::Reach) -> core::result::Result<std::os::fd::owned::OwnedFd, brokkr_hands::broker::Refusal>
+pub fn brokkr_hands::hands::ServerBox::writers(&self) -> core::option::Option<&[u32]>
+impl brokkr_hands::hands::ServerBox
+pub fn brokkr_hands::hands::ServerBox::launchers() -> alloc::vec::Vec<std::path::PathBuf>
+impl brokkr_hands::hands::ServerBox
+pub fn brokkr_hands::hands::ServerBox::prepare_placed(&brokkr_hands::hands::ServerProgram, &brokkr_hands::hands::ServerProfile<'_>, &dyn core::ops::function::Fn(&std::path::Path, &str) -> core::io::error::Result<bool>) -> core::result::Result<brokkr_hands::hands::ServerBox, brokkr_hands::broker::Refusal>
+impl brokkr_hands::hands::ServerBox
+pub fn brokkr_hands::hands::ServerBox::provision(&brokkr_hands::hands::ServerProgram, &brokkr_hands::hands::ServerProfile<'_>) -> core::result::Result<brokkr_hands::broker::Sources, brokkr_hands::broker::Refusal>
+pub struct brokkr_hands::hands::ServerEntry
+pub struct brokkr_hands::hands::ServerProfile<'a>
+pub brokkr_hands::hands::ServerProfile::bootstrap: &'a std::path::Path
+pub brokkr_hands::hands::ServerProfile::network: &'a brokkr_hands::broker::Network
+pub brokkr_hands::hands::ServerProfile::reach: &'a brokkr_hands::broker::Reach
+pub brokkr_hands::hands::ServerProfile::writers: &'a [u32]
+pub struct brokkr_hands::hands::ServerProgram
+impl brokkr_hands::hands::ServerProgram
+pub fn brokkr_hands::hands::ServerProgram::candidates(&str) -> alloc::vec::Vec<std::path::PathBuf>
+pub fn brokkr_hands::hands::ServerProgram::executable(&self) -> &std::path::Path
+pub fn brokkr_hands::hands::ServerProgram::resolve(&str, &std::path::Path) -> core::result::Result<brokkr_hands::hands::ServerProgram, brokkr_hands::broker::Refusal>
+pub fn brokkr_hands::hands::ServerProgram::tree(&self) -> &brokkr_hands::broker::Tree
+pub struct brokkr_hands::hands::Session
+impl brokkr_hands::hands::Session
+pub fn brokkr_hands::hands::Session::create(&str) -> core::result::Result<brokkr_hands::hands::Session, brokkr_hands::hands::SessionError>
+pub fn brokkr_hands::hands::Session::create_under(&std::path::Path, &str) -> core::result::Result<brokkr_hands::hands::Session, brokkr_hands::hands::SessionError>
+pub fn brokkr_hands::hands::Session::path(&self) -> &std::path::Path
+pub fn brokkr_hands::hands::Session::placed(&str, &brokkr_hands::hands::Placement) -> core::result::Result<brokkr_hands::hands::Session, brokkr_hands::hands::SessionError>
+pub fn brokkr_hands::hands::Session::placed_for(&self, &std::path::Path) -> core::result::Result<(), brokkr_hands::hands::Misplaced>
+pub fn brokkr_hands::hands::Session::remove_on_termination(&self, fn(i32) -> i32) -> core::result::Result<(), brokkr_hands::hands::SessionError>
+impl core::ops::drop::Drop for brokkr_hands::hands::Session
+pub fn brokkr_hands::hands::Session::drop(&mut self)
+pub const brokkr_hands::hands::BOUNDARY_EVIDENCE_ENV: &str
+pub const brokkr_hands::hands::HANDS_BOX_ENV: &str
+pub const brokkr_hands::hands::HOST_TOOLCHAIN_BINDS: &[&str]
+pub const brokkr_hands::hands::SANDBOX_BUNDLE: &str
+pub const brokkr_hands::hands::SEALED_REACH: &str
+pub const brokkr_hands::hands::SEAT_SCRATCH: &str
+pub const brokkr_hands::hands::SERVER_RESOLVER: &str
+pub const brokkr_hands::hands::UNHIDDEN_STORE: &str
+pub const brokkr_hands::hands::UNPROTECTED_EVIDENCE: &str
+pub fn brokkr_hands::hands::boundary_evidence_required() -> bool
+pub fn brokkr_hands::hands::bwrap_on(&std::ffi::os_str::OsStr) -> core::result::Result<std::path::PathBuf, alloc::string::String>
+pub fn brokkr_hands::hands::count_seat_tree(&std::path::Path) -> core::result::Result<core::option::Option<brokkr_hands::tree::Counted>, brokkr_hands::tree::TreeError>
+pub fn brokkr_hands::hands::drain_bounded<R: alloc::io::read::Read>(R) -> (alloc::vec::Vec<u8>, bool)
+pub fn brokkr_hands::hands::drifted(&brokkr_protocol::hands_data::sealed::Sealed, &brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path) -> core::option::Option<std::path::PathBuf>
+pub fn brokkr_hands::hands::engine_home(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> core::option::Option<std::path::PathBuf>
+pub fn brokkr_hands::hands::execute(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::sealed::Sealed, &brokkr_hands::hands::Session, &str, core::time::Duration) -> core::result::Result<brokkr_hands::hands::Executed, alloc::string::String>
+pub fn brokkr_hands::hands::execute_in(&std::path::Path, &brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::sealed::Sealed, &std::path::Path, &std::path::Path, &[(alloc::string::String, alloc::string::String)], &str, core::time::Duration) -> core::result::Result<brokkr_hands::hands::Executed, alloc::string::String>
+pub fn brokkr_hands::hands::git_facts(&std::path::Path) -> brokkr_hands::hands::GitFacts
+pub fn brokkr_hands::hands::handle(&str, &std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::spec::HandsSpec, &brokkr_hands::hands::Executor) -> core::option::Option<serde_json::value::Value>
+pub fn brokkr_hands::hands::home_dir(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>) -> std::path::PathBuf
+pub fn brokkr_hands::hands::ids() -> (u32, u32)
+pub fn brokkr_hands::hands::io_context<T>(core::io::error::Result<T>, &str) -> core::result::Result<T, alloc::string::String>
+pub fn brokkr_hands::hands::keyed_reach(&brokkr_protocol::hands_data::sealed::Sealed) -> core::result::Result<brokkr_hands::hands::Keyed, brokkr_hands::hands::Rootless>
+pub fn brokkr_hands::hands::legacy_seat_root(&std::path::Path) -> bool
+pub fn brokkr_hands::hands::legacy_trees(&std::path::Path) -> alloc::vec::Vec<brokkr_hands::hands::Legacy>
+pub fn brokkr_hands::hands::list_reapable_keyed(&brokkr_hands::hands::Keyed) -> brokkr_hands::hands::Listing
+pub fn brokkr_hands::hands::list_reapable_under(&std::path::Path) -> brokkr_hands::hands::Listing
+pub fn brokkr_hands::hands::mcp_config(&std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::sealed::Sealed, &brokkr_protocol::hands_data::spec::HandsSpec) -> serde_json::value::Value
+pub fn brokkr_hands::hands::namespace_join(&str, &std::path::Path) -> alloc::string::String
+pub fn brokkr_hands::hands::network_prefix(u32, u32) -> alloc::vec::Vec<alloc::string::String>
+pub fn brokkr_hands::hands::overlay_supported(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path) -> core::result::Result<(), alloc::string::String>
+pub fn brokkr_hands::hands::overlay_supported_by(&str, &std::path::Path) -> core::result::Result<(), alloc::string::String>
+pub fn brokkr_hands::hands::overlay_supported_with(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, impl core::ops::function::FnOnce() -> alloc::string::String) -> core::result::Result<(), alloc::string::String>
+pub fn brokkr_hands::hands::parse_version(&str) -> core::option::Option<(u32, u32, u32)>
+pub fn brokkr_hands::hands::private_dir(&brokkr_hands::hands::Anchor, &std::path::Path, brokkr_hands::hands::Existing) -> core::io::error::Result<std::os::fd::owned::OwnedFd>
+pub fn brokkr_hands::hands::probe_network_prefix(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, u32, u32) -> bool
+pub fn brokkr_hands::hands::reap_dead_sessions() -> brokkr_hands::hands::Reaped
+pub fn brokkr_hands::hands::reap_dead_sessions_under(&std::path::Path) -> brokkr_hands::hands::Reaped
+pub fn brokkr_hands::hands::reap_keyed(&brokkr_hands::hands::Keyed) -> brokkr_hands::hands::Reaped
+pub fn brokkr_hands::hands::remove_seat_tree(&std::path::Path) -> core::result::Result<core::option::Option<u64>, brokkr_hands::tree::TreeError>
+pub fn brokkr_hands::hands::require_bwrap() -> core::result::Result<std::path::PathBuf, alloc::string::String>
+pub fn brokkr_hands::hands::require_bwrap_for(&brokkr_protocol::hands_data::spec::HandsSpec) -> core::result::Result<std::path::PathBuf, alloc::string::String>
+pub fn brokkr_hands::hands::run_boxed(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &brokkr_hands::hands::Placement, &std::path::Path, &brokkr_protocol::hands_data::sealed::Sealed, core::option::Option<&std::path::Path>, &[alloc::string::String]) -> core::result::Result<i32, alloc::string::String>
+pub fn brokkr_hands::hands::run_boxed_in(&std::path::Path, &brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::sealed::Sealed, &std::path::Path, &[(alloc::string::String, alloc::string::String)], core::option::Option<&std::path::Path>, &[alloc::string::String]) -> core::result::Result<i32, alloc::string::String>
+pub fn brokkr_hands::hands::run_state(&std::path::Path) -> core::result::Result<&std::path::Path, brokkr_hands::hands::Misplaced>
+pub fn brokkr_hands::hands::seal(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &brokkr_hands::hands::GitFacts, core::option::Option<(&std::path::Path, &std::path::Path)>) -> brokkr_protocol::hands_data::sealed::Sealed
+pub fn brokkr_hands::hands::sealed_store(&brokkr_protocol::hands_data::sealed::Sealed) -> core::option::Option<&std::path::Path>
+pub fn brokkr_hands::hands::serve<R: alloc::io::buf_read::BufRead, W: core::io::write::Write>(R, W, &std::path::Path, &std::path::Path, &std::path::Path, &brokkr_protocol::hands_data::spec::HandsSpec, &brokkr_hands::hands::Executor) -> core::io::error::Result<()>
+pub fn brokkr_hands::hands::server_environment() -> impl core::iter::traits::iterator::Iterator<Item = &'static str>
+pub fn brokkr_hands::hands::skip_boundary_proof(bool, &str)
+pub fn brokkr_hands::hands::store_place(&std::path::Path) -> core::io::error::Result<std::path::PathBuf>
+pub fn brokkr_hands::hands::tool_definition() -> serde_json::value::Value
+pub fn brokkr_hands::hands::unboxed_environment(&alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>, &std::path::Path, &brokkr_protocol::hands_data::spec::HandsSpec, &[(alloc::string::String, alloc::string::String)], &std::path::Path, &std::path::Path) -> alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::string::String>
+pub fn brokkr_hands::hands::unchanged(&brokkr_hands::hands::Anchor, &std::path::Path, std::os::fd::owned::BorrowedFd<'_>) -> core::io::error::Result<()>
+pub type brokkr_hands::hands::Executor = dyn core::ops::function::Fn(&brokkr_protocol::hands_data::spec::HandsSpec, &std::path::Path, &std::path::Path, &std::path::Path, &str, core::time::Duration) -> core::result::Result<brokkr_hands::hands::Executed, alloc::string::String>
+pub mod brokkr_hands::protected
+pub enum brokkr_hands::protected::Unprotected
+pub brokkr_hands::protected::Unprotected::Absent(std::path::PathBuf)
+pub brokkr_hands::protected::Unprotected::Exposed
+pub brokkr_hands::protected::Unprotected::Exposed::at: std::path::PathBuf
+pub brokkr_hands::protected::Unprotected::Exposed::mode: u32
+pub brokkr_hands::protected::Unprotected::Exposed::owner: u32
+pub brokkr_hands::protected::Unprotected::Home(std::path::PathBuf)
+pub brokkr_hands::protected::Unprotected::Linked(std::path::PathBuf)
+pub brokkr_hands::protected::Unprotected::NotDirectory(std::path::PathBuf)
+pub brokkr_hands::protected::Unprotected::Unopened(std::path::PathBuf, rustix::backend::io::errno::Errno)
+pub struct brokkr_hands::protected::Below<'a>
+pub brokkr_hands::protected::Below::made: bool
+pub brokkr_hands::protected::Below::private: &'a [&'a str]
+pub brokkr_hands::protected::Below::shared: &'a [&'a str]
+pub const brokkr_hands::protected::STATE: [&str; 3]
+pub fn brokkr_hands::protected::alone(&rustix::backend::fs::types::Stat, u32) -> bool
+pub fn brokkr_hands::protected::directory() -> rustix::backend::fs::types::OFlags
+pub fn brokkr_hands::protected::owned(&rustix::backend::fs::types::Stat, u32, bool) -> bool
+pub fn brokkr_hands::protected::plain(&std::ffi::os_str::OsStr) -> bool
+pub fn brokkr_hands::protected::step(&std::os::fd::owned::OwnedFd, &std::ffi::os_str::OsStr, &std::path::Path, (bool, bool), brokkr_hands::protected::Synced<'_>) -> core::result::Result<std::os::fd::owned::OwnedFd, brokkr_hands::protected::Unprotected>
+pub fn brokkr_hands::protected::walk_with(&std::path::Path, brokkr_hands::protected::Below<'_>, brokkr_hands::protected::Synced<'_>) -> core::result::Result<std::os::fd::owned::OwnedFd, brokkr_hands::protected::Unprotected>
+pub type brokkr_hands::protected::Synced<'s> = &'s dyn core::ops::function::Fn(&std::os::fd::owned::OwnedFd) -> rustix::io::errno::Result<()>
+pub mod brokkr_hands::secret
+pub use brokkr_hands::secret::valid_name
+pub enum brokkr_hands::secret::BindError
+pub brokkr_hands::secret::BindError::NotUtf8(alloc::string::String)
+pub enum brokkr_hands::secret::MaskedSplit
+pub brokkr_hands::secret::MaskedSplit::Parts
+pub brokkr_hands::secret::MaskedSplit::Parts::left: alloc::string::String
+pub brokkr_hands::secret::MaskedSplit::Parts::right: alloc::string::String
+pub brokkr_hands::secret::MaskedSplit::Whole(alloc::string::String)
+pub struct brokkr_hands::secret::BoundSecret
+impl brokkr_hands::secret::BoundSecret
+pub fn brokkr_hands::secret::BoundSecret::mask_ansi_evidence(&[u8], &[Self]) -> alloc::string::String
+impl brokkr_hands::secret::BoundSecret
+pub fn brokkr_hands::secret::BoundSecret::name(&self) -> &str
+pub fn brokkr_hands::secret::BoundSecret::secret(&self) -> &brokkr_hands::secret::Secret
+pub struct brokkr_hands::secret::Guard<'b>
+impl<'b> brokkr_hands::secret::Guard<'b>
+pub fn brokkr_hands::secret::Guard<'b>::json(&self, &[u8]) -> bool
+pub fn brokkr_hands::secret::Guard<'b>::json_within<B>(&self, &[u8], impl core::ops::function::FnMut() -> core::result::Result<(), B>) -> core::result::Result<bool, B>
+pub fn brokkr_hands::secret::Guard<'b>::new(&'b [brokkr_hands::secret::BoundSecret]) -> brokkr_hands::secret::Guard<'b>
+pub fn brokkr_hands::secret::Guard<'b>::text(&self, &[u8]) -> bool
+impl core::ops::drop::Drop for brokkr_hands::secret::Guard<'_>
+pub fn brokkr_hands::secret::Guard<'_>::drop(&mut self)
+pub struct brokkr_hands::secret::Secret
+impl brokkr_hands::secret::Secret
+pub fn brokkr_hands::secret::Secret::expose_for_spawn(&self) -> &[u8]
+pub fn brokkr_hands::secret::Secret::new(alloc::vec::Vec<u8>) -> brokkr_hands::secret::Secret
+impl core::fmt::Debug for brokkr_hands::secret::Secret
+pub fn brokkr_hands::secret::Secret::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
+impl core::ops::drop::Drop for brokkr_hands::secret::Secret
+pub fn brokkr_hands::secret::Secret::drop(&mut self)
+pub struct brokkr_hands::secret::SecretMatcher
+impl brokkr_hands::secret::SecretMatcher
+pub fn brokkr_hands::secret::SecretMatcher::feed(&mut self, &[u8]) -> bool
+pub fn brokkr_hands::secret::SecretMatcher::new(&[brokkr_hands::secret::BoundSecret]) -> Self
+pub fn brokkr_hands::secret::SecretMatcher::reset(&mut self)
+pub const brokkr_hands::secret::DENYLIST: [&str; 4]
+pub const brokkr_hands::secret::DENYLIST_PREFIXES: [&str; 1]
+pub const brokkr_hands::secret::MIN_VALUE_BYTES: usize
+pub const brokkr_hands::secret::NEEDLE_ENCODINGS: [(&str, brokkr_hands::secret::Encoder); 9]
+pub const brokkr_hands::secret::SHORT_VALUE_WARN_BYTES: usize
+pub fn brokkr_hands::secret::bind_environment(&mut std::process::Command, &[brokkr_hands::secret::BoundSecret]) -> core::result::Result<(), brokkr_hands::secret::BindError>
+pub fn brokkr_hands::secret::denylisted(&str) -> bool
+pub fn brokkr_hands::secret::exec_confined(impl alloc::io::read::Read, &[alloc::string::String], alloc::vec::Vec<(std::ffi::os_str::OsString, std::ffi::os_str::OsString)>, (&std::path::Path, &[alloc::string::String]), impl core::ops::function::FnOnce() -> bool) -> brokkr_hands::broker::Refusal
+pub fn brokkr_hands::secret::json_numbers(&[u8]) -> alloc::vec::Vec<&[u8]>
+pub fn brokkr_hands::secret::mask_bytes(&[u8], &[brokkr_hands::secret::BoundSecret]) -> alloc::vec::Vec<u8>
+pub fn brokkr_hands::secret::mask_intersects(&str, &[brokkr_hands::secret::BoundSecret], core::ops::range::Range<usize>) -> bool
+pub fn brokkr_hands::secret::mask_json(&mut serde_json::value::Value, &[brokkr_hands::secret::BoundSecret])
+pub fn brokkr_hands::secret::mask_projected(&str, &[brokkr_hands::secret::BoundSecret]) -> alloc::string::String
+pub fn brokkr_hands::secret::mask_split(&str, &[brokkr_hands::secret::BoundSecret], usize, core::ops::range::Range<usize>) -> brokkr_hands::secret::MaskedSplit
+pub fn brokkr_hands::secret::mask_text(&[u8], &[brokkr_hands::secret::BoundSecret]) -> alloc::string::String
+pub fn brokkr_hands::secret::resolve_bindings(&std::path::Path, &[alloc::string::String]) -> core::result::Result<alloc::vec::Vec<brokkr_hands::secret::BoundSecret>, alloc::string::String>
+pub fn brokkr_hands::secret::scan_secret_refs(&str) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, alloc::string::String>
+pub fn brokkr_hands::secret::send_environment(std::os::fd::owned::BorrowedFd<'_>, &std::path::Path, &[alloc::string::String], impl core::ops::function::FnOnce(alloc::vec::Vec<brokkr_hands::secret::BoundSecret>), impl core::ops::function::FnOnce(&[u8]) -> core::result::Result<(), brokkr_hands::broker::Refusal>) -> core::result::Result<(), brokkr_hands::broker::Refusal>
+pub fn brokkr_hands::secret::store_names(&std::path::Path) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, alloc::string::String>
+pub fn brokkr_hands::secret::store_remove(&std::path::Path, &str) -> core::result::Result<bool, alloc::string::String>
+pub fn brokkr_hands::secret::store_set(&std::path::Path, &str, &str) -> core::result::Result<core::option::Option<alloc::string::String>, alloc::string::String>
+pub fn brokkr_hands::secret::validate_name(&str) -> core::result::Result<(), alloc::string::String>
+pub fn brokkr_hands::secret::validate_value(&str) -> core::result::Result<core::option::Option<alloc::string::String>, alloc::string::String>
+pub fn brokkr_hands::secret::without_ansi(&str) -> alloc::string::String
+pub type brokkr_hands::secret::Encoder = fn(&[u8]) -> alloc::vec::Vec<u8>
+pub mod brokkr_hands::tree
+pub enum brokkr_hands::tree::TreeError
+pub brokkr_hands::tree::TreeError::Foreign
+pub brokkr_hands::tree::TreeError::Foreign::device: u64
+pub brokkr_hands::tree::TreeError::Foreign::path: std::path::PathBuf
+pub brokkr_hands::tree::TreeError::Foreign::tree: u64
+pub brokkr_hands::tree::TreeError::Io
+pub brokkr_hands::tree::TreeError::Io::cause: core::io::error::Error
+pub brokkr_hands::tree::TreeError::Io::path: std::path::PathBuf
+pub brokkr_hands::tree::TreeError::Replaced
+pub brokkr_hands::tree::TreeError::Replaced::path: std::path::PathBuf
+impl brokkr_hands::tree::TreeError
+pub fn brokkr_hands::tree::TreeError::cause(&self) -> alloc::string::String
+impl core::cmp::Eq for brokkr_hands::tree::TreeError
+impl core::cmp::PartialEq for brokkr_hands::tree::TreeError
+pub fn brokkr_hands::tree::TreeError::eq(&self, &brokkr_hands::tree::TreeError) -> bool
+pub struct brokkr_hands::tree::Counted
+pub brokkr_hands::tree::Counted::bytes: u64
+pub brokkr_hands::tree::Counted::unreadable: core::option::Option<std::path::PathBuf>
+pub fn brokkr_hands::tree::count_tree(&std::path::Path) -> core::result::Result<core::option::Option<brokkr_hands::tree::Counted>, brokkr_hands::tree::TreeError>
+pub fn brokkr_hands::tree::remove_tree(&std::path::Path) -> core::result::Result<core::option::Option<u64>, brokkr_hands::tree::TreeError>

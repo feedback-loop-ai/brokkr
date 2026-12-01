@@ -336,7 +336,7 @@ fn a_tree_no_row_names_is_warned_after_the_database_line_and_kept() {
     std::fs::create_dir_all(&named).unwrap();
     std::fs::create_dir_all(&orphan).unwrap();
     std::fs::write(orphan.join("data"), b"x").unwrap();
-    let bytes = brokkr_protocol::tree::count_tree(&orphan)
+    let bytes = brokkr_hands::tree::count_tree(&orphan)
         .unwrap()
         .unwrap()
         .bytes;
@@ -386,7 +386,7 @@ fn a_kept_attempt_tree_is_warned_with_its_reason_after_the_database_line() {
     let tree = root.join(attempt);
     std::fs::create_dir_all(&tree).unwrap();
     std::fs::write(tree.join("data"), b"x").unwrap();
-    let bytes = brokkr_protocol::tree::count_tree(&tree)
+    let bytes = brokkr_hands::tree::count_tree(&tree)
         .unwrap()
         .unwrap()
         .bytes;

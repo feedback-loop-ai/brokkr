@@ -62,7 +62,7 @@ pub(super) fn assignment_parts(assignment: &str) -> Result<(Vec<&str>, &str), &'
 /// (U9c1; SI2), each at the argument it stands at. The text names fixed
 /// words and canonical options only, never a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum Unisolated {
+pub enum Unisolated {
     #[error(
         "carries '--enable' (argument {0}), which switches a feature on, and no feature is \
          switched on"
@@ -145,7 +145,7 @@ const ISOLATION: [(&str, Option<&str>, Isolation); 3] = [
 ];
 
 /// The isolation options, as a Codex launch carries them.
-pub(crate) fn isolation_options() -> Vec<String> {
+pub fn isolation_options() -> Vec<String> {
     let parts = ISOLATION
         .iter()
         .flat_map(|(option, value, _)| [Some(*option), *value]);
@@ -155,7 +155,7 @@ pub(crate) fn isolation_options() -> Vec<String> {
 /// The isolation one node of a Codex command expresses, its fixed cause
 /// where it is a toggle the engine does not compose, or `None` for a node
 /// that is no isolation option.
-pub(crate) fn isolation(node: &Node) -> Option<Result<Isolation, Unisolated>> {
+pub fn isolation(node: &Node) -> Option<Result<Isolation, Unisolated>> {
     let at = node.at + 1;
     let spelled = (node.name(), node.values.first().map(String::as_str));
     let measured = ISOLATION
@@ -193,7 +193,7 @@ const PROFILE: &str = "brokkr";
 /// workspace-write, followed by every folder [`pinned`] names (U8i), exactly
 /// the store denied, then the selector. `None` where no store is handed or
 /// the word names neither read-only nor workspace-write.
-pub(crate) fn rendered(class: &str, bound: Bound<'_>) -> Option<Vec<String>> {
+pub fn rendered(class: &str, bound: Bound<'_>) -> Option<Vec<String>> {
     let store = bound.store?;
     let written = if class == SandboxIntent::WorkspaceWrite.word() {
         // A store the paths cannot place renders the root alone, which
@@ -228,7 +228,7 @@ pub(crate) fn rendered(class: &str, bound: Bound<'_>) -> Option<Vec<String>> {
 /// while a folder named as written is its own mount in every sandbox, which
 /// the kernel never moves (U0b's X29 and X31).
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Pins<'a> {
+pub enum Pins<'a> {
     /// None to write: another class, no store handed, or a store outside
     /// the root.
     Unneeded,
@@ -249,7 +249,7 @@ pub(crate) enum Pins<'a> {
 /// A root that cannot be resolved is compared as spelled alone, and a
 /// relative one is [`Pins::Unplaceable`] whatever it resolves to, so no
 /// answer turns on the process's directory.
-pub(crate) fn pinned<'a>(class: &str, bound: Bound<'a>) -> Pins<'a> {
+pub fn pinned<'a>(class: &str, bound: Bound<'a>) -> Pins<'a> {
     let canonical = std::fs::canonicalize(bound.workdir).ok();
     pins_in(class, bound, canonical.as_deref())
 }
@@ -493,6 +493,6 @@ fn quoted(text: &str) -> Option<(&str, &str)> {
 /// nonempty, holding no quote, backslash or control character. A path that
 /// is not is refused at a Codex launch, never escape-encoded into its
 /// profile (U9c2; operator ruling of 2026-10-23).
-pub(crate) fn carried(text: &str) -> bool {
+pub fn carried(text: &str) -> bool {
     !text.is_empty() && !text.contains(['"', '\\']) && !text.chars().any(char::is_control)
 }

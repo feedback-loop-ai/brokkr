@@ -14,8 +14,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use brokkr_protocol::broker::ledger::{Failure, Invalid};
-use brokkr_protocol::secret::NEEDLE_ENCODINGS;
+use brokkr_hands::broker::ledger::{Failure, Invalid};
+use brokkr_hands::secret::NEEDLE_ENCODINGS;
 use serde_json::json;
 
 use super::ledger::{failed_with, sealed_ledger};

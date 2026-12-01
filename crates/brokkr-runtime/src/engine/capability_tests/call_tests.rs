@@ -12,7 +12,7 @@
 use super::*;
 use crate::agents::kinds::tests::masked_by;
 use crate::engine::tests::run_panel;
-use brokkr_protocol::adapters::capability_calls::{Format, Observation, Tool, OBSERVATION_KEY};
+use brokkr_protocol::adapter_data::{Format, Observation, Tool, OBSERVATION_KEY};
 
 const DEADLINE: std::time::Duration = std::time::Duration::from_secs(10);
 

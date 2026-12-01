@@ -7,7 +7,7 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
-use brokkr_protocol::broker::ledger::{Failure, Outcome};
+use brokkr_hands::broker::ledger::{Failure, Outcome};
 use serde_json::json;
 
 use super::{admitted, answer, call, cancellable, echoed, edged, lookup_failed, mcp, mcp_but};

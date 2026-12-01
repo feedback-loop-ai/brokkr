@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use brokkr_core::findings::ResidualPair;
 use brokkr_core::policy::CHANGE;
 use brokkr_core::realms::Boundary;
-use brokkr_protocol::hands::HandsSpec;
+use brokkr_hands::hands::HandsSpec;
 use serde_json::{Map, Value};
 
 use super::site_form::{classify, CaseShape, MemberShape, SeatShape, CASE, MEMBER, SEAT};

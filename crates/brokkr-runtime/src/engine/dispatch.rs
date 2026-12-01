@@ -13,7 +13,7 @@ use brokkr_core::envelope::EventType;
 use brokkr_core::fold::RunState;
 use brokkr_core::park::Park;
 use brokkr_core::EventEnvelope;
-use brokkr_protocol::hands::HandsSpec;
+use brokkr_hands::hands::HandsSpec;
 use brokkr_protocol::native_controls::{Origin, SealedBroker};
 use brokkr_protocol::process::DriverProcess;
 use serde_json::{json, Value};

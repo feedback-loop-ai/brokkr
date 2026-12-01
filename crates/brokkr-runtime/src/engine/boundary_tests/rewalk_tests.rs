@@ -9,11 +9,11 @@
 use super::*;
 use crate::argv::Executable;
 use crate::engine::capability_tests::provision_tests::survey_tests::installed;
-use brokkr_protocol::hands::SANDBOX_BUNDLE;
+use brokkr_hands::hands::SANDBOX_BUNDLE;
 
 /// A layer on disk whose pinned identity the bundle carries: the
 /// bundle's own files map for the leaf, computed by the same digest.
-pub(super) fn pinned_layer(dir: &Path) -> (PathBuf, Bundle) {
+fn pinned_layer(dir: &Path) -> (PathBuf, Bundle) {
     let layer = dir.join("layer");
     std::fs::create_dir_all(layer.join("scripts")).unwrap();
     std::fs::write(layer.join("scripts/gate.sh"), "#!/bin/sh\ntrue\n").unwrap();
@@ -31,6 +31,19 @@ pub(super) fn pinned_layer(dir: &Path) -> (PathBuf, Bundle) {
     }
     bundle.manifest["files"] = Value::Object(files);
     (layer, bundle)
+}
+
+/// A one-seat engine, its directory, and [`pinned_layer`]'s layer and
+/// bundle in it, for a spawn proof of the re-walk; none where this test
+/// already runs in a box, which cannot open the namespace such a proof
+/// needs.
+pub(super) fn pinned_engine() -> Option<(tempfile::TempDir, Engine, PathBuf, Bundle)> {
+    if crate::engine::boundary_tests::sealed_tests::already_boxed() {
+        return None;
+    }
+    let (dir, engine) = crate::engine::tests::engine(single_body(vec!["driver".into()]));
+    let (layer, pinned) = pinned_layer(dir.path());
+    Some((dir, engine, layer, pinned))
 }
 
 /// The driver-protocol body of a seat ending in `outcome`, as a script.

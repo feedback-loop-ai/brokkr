@@ -374,6 +374,8 @@ dependencies = [
  "boa_engine",
  "brokkr-bridge",
  "brokkr-core",
+ "brokkr-drivers",
+ "brokkr-hands",
  "brokkr-protocol",
  "brokkr-runtime",
  "brokkr-store",
@@ -413,6 +415,41 @@ dependencies = [
 ]
 
 [[package]]
+name = "brokkr-drivers"
+version = "0.16.1"
+dependencies = [
+ "brokkr-core",
+ "brokkr-hands",
+ "brokkr-protocol",
+ "hex",
+ "libc",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
+name = "brokkr-hands"
+version = "0.16.1"
+dependencies = [
+ "brokkr-protocol",
+ "hex",
+ "libc",
+ "rustix",
+ "serde",
+ "serde_json",
+ "sha2",
+ "signal-hook",
+ "tempfile",
+ "thiserror",
+ "uuid",
+]
+
+[[package]]
 name = "brokkr-protocol"
 version = "0.16.1"
 dependencies = [
@@ -435,6 +472,8 @@ name = "brokkr-runtime"
 version = "0.16.1"
 dependencies = [
  "brokkr-core",
+ "brokkr-drivers",
+ "brokkr-hands",
  "brokkr-protocol",
  "brokkr-store",
  "brokkr-view",
@@ -456,7 +495,7 @@ dependencies = [
 name = "brokkr-seatbelt-probe"
 version = "0.16.1"
 dependencies = [
- "brokkr-protocol",
+ "brokkr-hands",
 ]
 
 [[package]]
