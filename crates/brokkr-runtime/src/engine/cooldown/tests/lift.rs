@@ -98,7 +98,7 @@ fn plant_grant(
 
 /// Build an inline `claude/first` engine with `verdicts = &["refuse", "succeed"]`
 /// and `max_seconds = max_s`.
-fn ordinary_lift_run(
+pub(super) fn ordinary_lift_run(
     dir: &Path,
     probed: Probed,
     wait_seconds: u64,
@@ -217,7 +217,7 @@ impl HeldLift {
 
 /// Resume `run_id` under `compiled` with `host(dir, 1, max_s)` and a clock set
 /// to `at`.
-fn resumed_at_clock(
+pub(super) fn resumed_at_clock(
     dir: &Path,
     compiled: crate::bundle::Bundle,
     run_id: &str,
@@ -347,7 +347,7 @@ fn assert_single_start(journal: &Path, lift: Option<i64>, probe: Option<&str>, a
 
 /// Drive `engine` into its held wait (`Status::Running`, 0 parks) and return
 /// `(journal, run_id, effect_id, t0)`.
-fn drive_to_held(
+pub(super) fn drive_to_held(
     engine: &mut Engine,
     now: &Arc<Mutex<OffsetDateTime>>,
 ) -> (PathBuf, String, String, OffsetDateTime) {

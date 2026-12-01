@@ -38,8 +38,8 @@ pub(crate) enum HeldDrive {
 #[error(
     "run {run_id} is held until {until}: {provider}/{route} stated a reset past the declared \
      {max_seconds}s maximum, so nothing is parked and no attempt is spent; `brokkr resume` \
-     probes at or after {until}, and the operator's lift, `brokkr operator retry --run \
-     {run_id}`, ends the wait sooner"
+     probes at or after {until}, and the operator's lift, `brokkr runs operator retry --run \
+     {run_id} --reason <why>`, ends the wait sooner"
 )]
 pub struct HeldWait {
     pub(crate) run_id: String,

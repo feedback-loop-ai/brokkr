@@ -340,7 +340,8 @@ pub(crate) fn operator(
     if command == "acknowledge" {
         return super::acknowledge::acknowledge(workspace, &run, &reason, journal);
     }
-    let Some(verb) = OperatorCommand::parse(&command) else {
+    let Some(verb) = OperatorCommand::parse(&command).filter(|verb| *verb != OperatorCommand::Lift)
+    else {
         anyhow::bail!(
             "operator command must be 'retry', 'stop', 'supersede', 'classify', 'repair', \
              'settle' or 'acknowledge'"

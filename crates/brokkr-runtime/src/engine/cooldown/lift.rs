@@ -3,15 +3,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use brokkr_core::envelope::EventType;
 use brokkr_core::park::Park;
 use brokkr_core::{EventEnvelope, ProbeAnswer, ProviderWait};
 use brokkr_store::{LiftGrant, Store, StoreError};
+use serde_json::Value;
 use thiserror::Error;
 use time::OffsetDateTime;
 
 use super::held::HeldEnd;
 use super::wait::WaitEnds;
-use super::{episode_by_site, park_of, CooldownError, Engine, Episode};
+use super::{episode_by_site, park_of, CooldownError, Engine, EngineError, Episode};
 
 /// Why a waiting engine could not read its effect's lift grants: the store
 /// refused, in its own words, and the run parks rather than probing or
@@ -378,5 +380,40 @@ impl Engine {
             Ok(_) => ProbeGate::Held,
             Err(park) => ProbeGate::Parked(*park),
         }
+    }
+
+    /// Advance the engine's armed fence past per-run `lift` operator events
+    /// that lawfully landed while this driver waited in `take_cooldown`
+    /// (decision 0106 ruling 3, slice 0106c3b). Any non-lift event leaves the
+    /// fence untouched so decision 0029's `JournalMoved` still fires.
+    pub(super) fn advance_fence_over_lifts(&mut self) -> Result<(), EngineError> {
+        let Some((fenced_seq, _)) = self.fence else {
+            return Ok(());
+        };
+        let events = self.store.load(&self.run_id)?;
+        let tail: Vec<&EventEnvelope> = events.iter().filter(|e| e.seq > fenced_seq).collect();
+        if tail.is_empty() {
+            return Ok(());
+        }
+        if tail.iter().all(|event| is_lift_event(&events, event)) {
+            self.store
+                .carry(brokkr_core::summary::Account::whole(&self.run_id, &events));
+            (self.current_cause, self.fence) = crate::engine::fence::tip_of(&events);
+        }
+        Ok(())
+    }
+}
+
+fn is_lift_event(events: &[EventEnvelope], event: &EventEnvelope) -> bool {
+    match event.event_type {
+        EventType::OperatorCommanded => {
+            event.payload.get("command").and_then(Value::as_str) == Some("lift")
+        }
+        EventType::OperatorAccepted | EventType::OperatorRejected => {
+            crate::engine::operator::command_for(events, event).is_some_and(|cmd| {
+                cmd.payload.get("command").and_then(Value::as_str) == Some("lift")
+            })
+        }
+        _ => false,
     }
 }

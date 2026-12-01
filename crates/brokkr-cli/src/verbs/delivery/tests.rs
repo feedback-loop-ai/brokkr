@@ -647,3 +647,39 @@ fn an_outside_crate_names_the_settle_refusals_payload() {
         ))) if found == &at
     ));
 }
+
+/// Decision 0106 slice 0106c3b: `brokkr runs operator lift` is refused with
+/// the existing word-list message because per-run lifts go through `retry` and
+/// `lift` is reserved for 0106c4's provider-wide verb.
+#[test]
+fn a_typed_lift_command_is_refused_with_the_word_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let err = operator(
+        dir.path(),
+        OperatorArgs {
+            run: "any-run".into(),
+            command: "lift".into(),
+            reason: "quota raised".into(),
+            cause: None,
+            findings: Vec::new(),
+            by_run: None,
+            by_seq: None,
+            by_realm: None,
+            by_ref: None,
+            member: Default::default(),
+            journal: JournalArgs {
+                realms: None,
+                db: Some(dir.path().join("never-created.db")),
+            },
+        },
+    )
+    .unwrap_err();
+    let text = failure_line(&err);
+    assert!(
+        text.contains(
+            "operator command must be 'retry', 'stop', 'supersede', 'classify', 'repair', \
+             'settle' or 'acknowledge'"
+        ),
+        "{text}"
+    );
+}

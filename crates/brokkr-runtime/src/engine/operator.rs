@@ -9,8 +9,8 @@
 use brokkr_core::ending::ended;
 use brokkr_core::envelope::EventType;
 use brokkr_core::fold::{
-    acceptance_refusal, concluded, fold, Cursor, OperatorCommand, ReceiptReason, Refusal, Run,
-    RunState,
+    acceptance_refusal, concluded, fold, retry_command, Cursor, OperatorCommand, ReceiptReason,
+    Refusal, Run, RunState,
 };
 use brokkr_core::summary::Account;
 use brokkr_core::EventEnvelope;
@@ -25,6 +25,7 @@ mod classify;
 mod conclusion;
 mod disposition;
 mod ending;
+mod lift;
 mod retry;
 use disposition::{disposed, Commanded, Disposition};
 pub use retry::MemberRetryOutcome;
@@ -105,8 +106,18 @@ fn read_back(store: &mut Store, run_id: &str) -> Result<RunState, EngineError> {
 
 /// The run's journal as it stands now, [`decided`].
 fn folded(store: &mut Store, run_id: &str) -> Result<(RunState, Head), EngineError> {
+    let (_, state, head) = folded_events(store, run_id)?;
+    Ok((state, head))
+}
+
+/// The run's journal events together with their deciding fold and head.
+fn folded_events(
+    store: &mut Store,
+    run_id: &str,
+) -> Result<(Vec<EventEnvelope>, RunState, Head), EngineError> {
     let events = store.load(run_id)?;
-    decided(store, run_id, &events)
+    let (state, head) = decided(store, run_id, &events)?;
+    Ok((events, state, head))
 }
 
 /// The run as a deciding fold reads `events`, and the head a write decided
@@ -293,7 +304,7 @@ pub fn operator_command(
 ) -> Result<FencedCommandOutcome, EngineError> {
     match command {
         OperatorCommand::Release => release::released(store, run_id, operator, reason),
-        OperatorCommand::Retry | OperatorCommand::Stop => {
+        OperatorCommand::Retry | OperatorCommand::Stop | OperatorCommand::Lift => {
             operator_command_racing(store, run_id, command, operator, reason, |_| {})
         }
     }
@@ -353,6 +364,10 @@ pub(super) fn operator_command_racing(
         return Err(CauseRefusal::Missing { verb }.into());
     }
     let read = folded(store, run_id)?;
+    let command = match command {
+        OperatorCommand::Retry => retry_command(&read.0),
+        other => other,
+    };
     let request = Commanded {
         command,
         operator,
