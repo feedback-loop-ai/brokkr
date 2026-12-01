@@ -6,7 +6,7 @@
 //! form, then tools beside a container. Each site dispatches on its own
 //! result enum, so no site holds an arm for a form it cannot write.
 
-use brokkr_protocol::hands::BOUNDARY_IS_THE_REALMS;
+use brokkr_hands::hands::BOUNDARY_IS_THE_REALMS;
 use serde_json::Value;
 
 use super::{bounded_site, CompileError};

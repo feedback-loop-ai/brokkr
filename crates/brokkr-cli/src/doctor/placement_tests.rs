@@ -26,7 +26,7 @@ fn the_probes_session_is_placed_or_the_probe_refuses() {
     assert!(init.unwrap().success());
     crate::hands::HOME.set(dir.join("absent"));
     let refused = probe_in_box(&HandsSpec::default(), &work, "sh");
-    let absent = brokkr_protocol::protected::Unprotected::Absent(dir.join("absent"));
+    let absent = brokkr_hands::protected::Unprotected::Absent(dir.join("absent"));
     let words = format!("the box could not be built: hands run state root: {absent}");
     assert_eq!(refused, Err(words));
     std::fs::create_dir(dir.join("home")).unwrap();
@@ -34,7 +34,7 @@ fn the_probes_session_is_placed_or_the_probe_refuses() {
     // A box is built here or not; the placement stands before either.
     let _probed = probe_in_box(&HandsSpec::default(), &work, "sh");
     let state = work.join(".brokkr/state");
-    let keyed = brokkr_protocol::hands::Keyed::of(&dir.join("home"), &state);
+    let keyed = brokkr_hands::hands::Keyed::of(&dir.join("home"), &state);
     assert!(
         keyed.path().join("hands").is_dir(),
         "the session root stands"
@@ -82,8 +82,8 @@ fn the_probes_box_masks_its_run_states_seat_scratch_roots_in_both_layouts() {
         // A box is built here, or the proof is skipped as every boundary
         // proof is (decision 0054 ruling 9): the probe's own answer.
         if probe_in_box(&HandsSpec::default(), &work, "sh").is_err() {
-            return brokkr_protocol::hands::skip_boundary_proof(
-                brokkr_protocol::hands::boundary_evidence_required(),
+            return brokkr_hands::hands::skip_boundary_proof(
+                brokkr_hands::hands::boundary_evidence_required(),
                 "no box can be built here",
             );
         }

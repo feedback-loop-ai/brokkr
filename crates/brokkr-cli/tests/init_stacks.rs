@@ -1023,7 +1023,7 @@ fn a_volta_npm_folder_binds_the_volta_root_on_verify() {
         .iter()
         .map(|bind| (bind.path.as_str(), bind.mode))
         .collect();
-    assert_eq!(held, [("~/.volta", brokkr_protocol::hands::BindMode::Ro)]);
+    assert_eq!(held, [("~/.volta", brokkr_hands::hands::BindMode::Ro)]);
     let script = verifier(&bundle);
     let exports: Vec<&str> = script
         .lines()

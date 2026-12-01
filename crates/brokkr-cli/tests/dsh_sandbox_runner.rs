@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::process::Output;
 
 #[cfg(unix)]
-use brokkr_protocol::dsh_sandbox::{RunnerRefusal, ScopeRefusal, RUNNER_FAILURE_SIGNATURE};
+use brokkr_drivers::dsh_sandbox::{RunnerRefusal, ScopeRefusal, RUNNER_FAILURE_SIGNATURE};
 
 fn brokkr(args: &[&str], path: &Path, dump: Option<&Path>) -> Output {
     let mut command = crate::built::brokkr(args);

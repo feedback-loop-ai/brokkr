@@ -315,6 +315,13 @@ pub(super) fn children_of(pid: i32) -> Option<Vec<Entry>> {
     children_in(std::path::Path::new(PROC), pid)
 }
 
+/// [`children_of`], each row as its pid and whether it stands a zombie:
+/// what the drivers' reaper suite reads (`crate::test_support`).
+#[cfg(all(target_os = "linux", feature = "test-support"))]
+pub(crate) fn child_states(pid: i32) -> Option<Vec<(i32, bool)>> {
+    children_of(pid).map(|rows| rows.iter().map(|row| (row.id.pid, row.zombie)).collect())
+}
+
 /// The row of `pid`, or `None` once it is gone: how the driver's reaper
 /// reads the start of a child it holds, and sees its handle reaped it.
 #[cfg(target_os = "linux")]

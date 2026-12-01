@@ -14,11 +14,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-use brokkr_protocol::broker::ledger::{
+use brokkr_hands::broker::ledger::{
     recover, Denial, Disposition, Failure, Invalid, Ledger, Lifecycle, Outcome, Unrecorded,
 };
-use brokkr_protocol::broker::Owner;
-use brokkr_protocol::secret::{self, BoundSecret};
+use brokkr_hands::broker::Owner;
+use brokkr_hands::secret::{self, BoundSecret};
 use serde_json::{json, Value};
 
 use super::{admitted, bindable, binds, refused, set, skip, unservable};

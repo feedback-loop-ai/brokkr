@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use brokkr_core::realms::Boundary;
-use brokkr_protocol::hands::HandsSpec;
+use brokkr_hands::hands::HandsSpec;
 use serde_json::json;
 
 use super::*;
@@ -371,7 +371,7 @@ fn a_run_states_root_others_may_write_refuses_the_unboxed_scratch() {
     let refused = unboxed(&mut engine, ids(), &HandsSpec::default()).unwrap_err();
     let exposed = Unprotected::Exposed {
         at: state.clone(),
-        owner: brokkr_protocol::hands::ids().0,
+        owner: brokkr_hands::hands::ids().0,
         mode: 0o777,
     };
     assert!(
@@ -697,15 +697,15 @@ fn a_linked_ancestor_of_the_tree_refuses_and_leaves_the_outside_tree_alone() {
 /// `.forge` and an adopter's `.brokkr/state`.
 #[test]
 fn the_protocols_run_state_names_are_the_engines() {
-    assert_eq!(brokkr_protocol::hands::SEAT_SCRATCH, SEAT_SCRATCH);
+    assert_eq!(brokkr_hands::hands::SEAT_SCRATCH, SEAT_SCRATCH);
     use crate::places::{FOLDER, LIBRARY_STATE, STATE};
     let anchors: [&[&str]; 2] = [&[LIBRARY_STATE], &[FOLDER, STATE]];
-    assert_eq!(brokkr_protocol::hands::RUN_STATE_ANCHORS, anchors);
+    assert_eq!(brokkr_hands::hands::RUN_STATE_ANCHORS, anchors);
     let (_dir, engine) = engine(single_body(vec!["driver".into()]));
     let artifacts = crate::engine::artifacts::artifact_root(&engine.run_local());
     let state = std::path::absolute(engine.run_local()).unwrap();
     assert_eq!(
-        brokkr_protocol::hands::run_state(&artifacts),
+        brokkr_hands::hands::run_state(&artifacts),
         Ok(state.as_path())
     );
 }

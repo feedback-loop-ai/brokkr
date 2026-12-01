@@ -207,7 +207,7 @@ fn the_session_drill_masks_a_bound_value_and_says_what_it_covered() {
     env.set("HOME", home.path());
     let (_dir, db, key) = participant_fixture(None, Some("claude"), Some("abcd-1234"));
     let store = crate::local_transcript::store_beside(&db);
-    brokkr_protocol::secret::store_set(&store, "GH_TOKEN", "ghp-bound-7f3a9c").unwrap();
+    brokkr_hands::secret::store_set(&store, "GH_TOKEN", "ghp-bound-7f3a9c").unwrap();
     let drill = || serde_json::from_str::<Value>(&transcript_route(&db, &key).body).unwrap();
 
     let response = transcript_route(&db, &key);
@@ -238,7 +238,7 @@ fn the_session_drill_masks_a_bound_value_and_says_what_it_covered() {
          removed since the run, is shown as written",
         store.display()
     )]);
-    assert!(brokkr_protocol::secret::store_remove(&store, "GH_TOKEN").unwrap());
+    assert!(brokkr_hands::secret::store_remove(&store, "GH_TOKEN").unwrap());
     let emptied = drill();
     assert_eq!(
         emptied["turns"][0]["blocks"][0]["text"],
@@ -255,7 +255,7 @@ fn the_session_drill_masks_a_bound_value_and_says_what_it_covered() {
 
     #[cfg(unix)]
     {
-        brokkr_protocol::secret::store_set(&store, "GH_TOKEN", "ghp-bound-7f3a9c").unwrap();
+        brokkr_hands::secret::store_set(&store, "GH_TOKEN", "ghp-bound-7f3a9c").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o644)).unwrap();
         let parsed = drill();

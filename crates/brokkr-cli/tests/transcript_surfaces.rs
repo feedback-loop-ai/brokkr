@@ -1138,7 +1138,7 @@ fn r25_portable_hint_is_identical_across_every_surface() {
 fn the_command_masks_a_bound_value_and_states_what_a_rotation_leaves() {
     let body = "{\"timestamp\":\"2026-01-01T00:00:01Z\",\"type\":\"response_item\",\"payload\":{\"type\":\"message\",\"role\":\"assistant\",\"content\":[{\"type\":\"output_text\",\"text\":\"now ghp-bound-7f3a9c, before ghp-rotated-0c11\"}]}}\n";
     let world = make_world("codex-thread", "0199mine", body);
-    brokkr_protocol::secret::store_set(
+    brokkr_hands::secret::store_set(
         &world.dir.path().join("secrets.env"),
         "GH_TOKEN",
         "ghp-bound-7f3a9c",
@@ -1201,12 +1201,8 @@ fn the_command_masks_a_bound_value_a_structured_call_reserialised() {
         assert!(std::fs::read_to_string(&world.path)
             .unwrap()
             .contains(escaped));
-        brokkr_protocol::secret::store_set(
-            &world.dir.path().join("secrets.env"),
-            "GH_TOKEN",
-            value,
-        )
-        .unwrap();
+        brokkr_hands::secret::store_set(&world.dir.path().join("secrets.env"), "GH_TOKEN", value)
+            .unwrap();
         let json_face = command(&world, &["--json"]);
         assert!(json_face.status.success());
         let document = parse(&json_face);
@@ -1258,7 +1254,7 @@ fn assert_metadata_stays_out_of_surfaces(
     let read = shared_read(&world);
     compare(&world, &read, Some(0));
 
-    brokkr_protocol::secret::store_set(
+    brokkr_hands::secret::store_set(
         &world.dir.path().join("secrets.env"),
         "GH_TOKEN",
         BOUND_VALUE,
@@ -1346,7 +1342,7 @@ fn agy_surface_world_body(body: &str, secrets: &[(&str, &str)]) -> World {
     let manifest = json!({"engine": env!("CARGO_PKG_VERSION"), "files": {}});
     let world = make_world_with_manifest("agy-conversation", UUID, body, "home", manifest);
     for (name, value) in secrets {
-        brokkr_protocol::secret::store_set(&world.dir.path().join("secrets.env"), name, value)
+        brokkr_hands::secret::store_set(&world.dir.path().join("secrets.env"), name, value)
             .unwrap();
     }
     world
@@ -1568,7 +1564,7 @@ fn mask_secrets_masks_turn_timestamp_across_all_surfaces_for_agy_claude_and_code
         "{{\"type\":\"assistant\",\"timestamp\":\"{TS}\",\"message\":{{\"role\":\"assistant\",\"content\":\"hello claude\"}}}}\n"
     );
     let claude_world = make_world("claude-session", "abcd-1234", &claude_body);
-    brokkr_protocol::secret::store_set(
+    brokkr_hands::secret::store_set(
         &claude_world.dir.path().join("secrets.env"),
         "TS_SECRET",
         TS,
@@ -1582,12 +1578,8 @@ fn mask_secrets_masks_turn_timestamp_across_all_surfaces_for_agy_claude_and_code
         "{{\"timestamp\":\"{TS}\",\"type\":\"response_item\",\"payload\":{{\"type\":\"message\",\"role\":\"user\",\"content\":[{{\"type\":\"input_text\",\"text\":\"hello codex\"}}]}}}}\n"
     );
     let codex_world = make_world("codex-thread", "0199tsmask", &codex_body);
-    brokkr_protocol::secret::store_set(
-        &codex_world.dir.path().join("secrets.env"),
-        "TS_SECRET",
-        TS,
-    )
-    .unwrap();
+    brokkr_hands::secret::store_set(&codex_world.dir.path().join("secrets.env"), "TS_SECRET", TS)
+        .unwrap();
     let codex_doc = check_all_surfaces(&codex_world, 0, &[TS], &["hello codex"]);
     assert_eq!(codex_doc["turns"][0]["ts"], "[secret:TS_SECRET]");
 }

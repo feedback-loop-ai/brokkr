@@ -33,7 +33,7 @@ b/crates/brokkr-core/src/planted.rs\nnew file mode 100644\n--- /dev/null\n\
 /// `STUB_JSON` (when set; one mutant when not) as its mutants.json,
 /// leaving out the file `STUB_OMIT` names, and exits `STUB_STATUS`. With
 /// `STUB_RESIDUE` set, a run first leaves in its `TMPDIR` a mode-0000
-/// directory holding a file, as a brokkr-protocol hands session test does.
+/// directory holding a file, as a brokkr-hands session test does.
 const STUB: &str = r#"#!/usr/bin/env bash
 printf '%s\n' "$*" >> "$STUB_ARGV"
 mode="$(ls -ld -- "${TMPDIR:-/tmp}" 2> /dev/null)"
@@ -109,7 +109,7 @@ impl Gate {
             let mode = std::os::unix::fs::PermissionsExt::from_mode(0o755);
             std::fs::set_permissions(&stub, mode).unwrap();
         }
-        for crate_name in ["brokkr-core", "brokkr-protocol"] {
+        for crate_name in ["brokkr-core", "brokkr-hands"] {
             let allow = dir.path().join(format!("allow/{crate_name}.missed.txt"));
             std::fs::write(
                 allow,
@@ -592,10 +592,10 @@ fn a_copy_parent_under_tmp_is_refused_before_a_run_starts_though_a_listing_may()
     }
 }
 
-/// `SANDBOX_HOME` as brokkr-protocol's hands.rs declares it. It is a
-/// private `const`, so its source line is read.
+/// `SANDBOX_HOME` as brokkr-hands' hands.rs declares it. It is a private
+/// `const`, so its source line is read.
 fn sandbox_home() -> String {
-    let hands = std::fs::read_to_string(workspace().join("crates/brokkr-protocol/src/hands.rs"))
+    let hands = std::fs::read_to_string(workspace().join("crates/brokkr-hands/src/hands.rs"))
         .expect("hands.rs");
     let value = hands
         .lines()
@@ -818,7 +818,7 @@ fn a_failed_list_fails_the_gate_before_any_run() {
 #[test]
 fn the_gate_holds_brokkr_core_alone_and_needs_its_allow_list() {
     let gate = Gate::new();
-    let output = gate.run(&["gate", "HEAD", "brokkr-protocol"], &[]);
+    let output = gate.run(&["gate", "HEAD", "brokkr-hands"], &[]);
     assert_eq!(output.status.code(), Some(1));
     assert!(text(&output.stderr).contains("only brokkr-core is gated"));
     std::fs::remove_file(gate.path("allow/brokkr-core.missed.txt")).unwrap();
@@ -870,11 +870,11 @@ fn a_base_git_cannot_resolve_fails_the_gate() {
 }
 
 /// The check branch protection names runs the gate, whole and unsoftened,
-/// under the name the guide gives it; the protocol job only reports. The
-/// #420 landing found that turning the run line to `in-diff` left every
-/// test green while the required check stopped failing anything.
+/// under the name the guide gives it; the hands job only reports. The #420
+/// landing found that turning the run line to `in-diff` left every test
+/// green while the required check stopped failing anything.
 #[test]
-fn the_required_job_runs_the_gate_and_protocol_only_reports() {
+fn the_required_job_runs_the_gate_and_hands_only_reports() {
     let raw = std::fs::read_to_string(workspace().join(".github/workflows/mutants.yml"))
         .expect("mutants.yml");
     let wf = workflow::Workflow::parse(&raw).expect("mutants.yml parses");
@@ -925,16 +925,16 @@ fn the_required_job_runs_the_gate_and_protocol_only_reports() {
         })
         .count();
     assert_eq!(gate_steps, 1);
-    let protocol = wf.require_job("mutants.yml", "in-diff").unwrap();
+    let hands = wf.require_job("mutants.yml", "in-diff").unwrap();
     assert_eq!(
-        protocol.name.as_deref(),
-        Some("mutants in the diff: brokkr-protocol (report only)")
+        hands.name.as_deref(),
+        Some("mutants in the diff: brokkr-hands (report only)")
     );
     assert!(
-        protocol.steps.iter().any(|s| {
-            s.run.as_deref() == Some("bash scripts/mutants.sh in-diff \"$BASE\" brokkr-protocol")
+        hands.steps.iter().any(|s| {
+            s.run.as_deref() == Some("bash scripts/mutants.sh in-diff \"$BASE\" brokkr-hands")
         }),
-        "in-diff lacks the brokkr-protocol report step"
+        "in-diff lacks the brokkr-hands report step"
     );
     let guide = std::fs::read_to_string(workspace().join("docs/guides/contributing-by-hand.md"))
         .expect("the contributing guide");

@@ -28,8 +28,8 @@ use std::path::PathBuf;
 use std::process::{Child, Stdio};
 use std::time::{Duration, Instant, SystemTime};
 
-use brokkr_protocol::broker::ledger::{Failure, Invalid};
-use brokkr_protocol::broker::Refusal;
+use brokkr_hands::broker::ledger::{Failure, Invalid};
+use brokkr_hands::broker::Refusal;
 use rustix::process::{kill_process, Pid, Signal};
 use serde_json::{json, Value};
 

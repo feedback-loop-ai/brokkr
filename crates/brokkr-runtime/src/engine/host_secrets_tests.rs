@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 
 use super::broker::admission::Reach;
 use brokkr_core::realms::Boundary;
-use brokkr_protocol::hands::{sealed_store, HandsSpec};
-use brokkr_protocol::secret;
+use brokkr_hands::hands::{sealed_store, HandsSpec};
+use brokkr_hands::secret;
 
 use super::secret_threading_tests::{work_input, write_two_seat_bundle};
 use super::*;
@@ -545,7 +545,7 @@ fn launched_retargeted_workspace_store_link_refuses_boxed_spawn_strayed() {
     // Ruling 17 box check (`Store::led` inside `run_boxed_in` before bwrap exec)
     // refuses with the exact spelling and pin.
     let session = h.dir.path().join("session");
-    let boxed_err = brokkr_protocol::hands::run_boxed_in(
+    let boxed_err = brokkr_hands::hands::run_boxed_in(
         Path::new("/nonexistent-bwrap"),
         &spec,
         &workdir,

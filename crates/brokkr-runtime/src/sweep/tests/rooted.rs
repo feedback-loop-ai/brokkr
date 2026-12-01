@@ -478,7 +478,7 @@ fn shared_journal_migration_refuses_other_workspace_switch_back_and_unanchored_l
         recorded_at: 0,
     };
     let legacy = row(1, shared.b.legacy.clone());
-    let b_key = brokkr_protocol::hands::StateKey::of(&shared.b.state);
+    let b_key = brokkr_hands::hands::StateKey::of(&shared.b.state);
     let rel_keyed = Keyed::new(Path::new("rel"), b_key.clone())
         .path()
         .join("scratch");

@@ -22,7 +22,7 @@ use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
-use brokkr_protocol::hands;
+use brokkr_hands::hands;
 use rustix::fs::{openat, statat, AtFlags, Dir, FileType, Mode};
 
 use super::admission::{Conflict, Unadmitted, Unknown, LOCK, RESERVATION, STAGED};

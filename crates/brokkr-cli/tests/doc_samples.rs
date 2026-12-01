@@ -1109,8 +1109,8 @@ fn runnable(boxed: bool, alone: bool) -> Vec<Sample> {
 fn every_sample_is_what_the_binary_prints() {
     let boxed = can_box_the_gates();
     if !boxed {
-        brokkr_protocol::hands::skip_boundary_proof(
-            brokkr_protocol::hands::boundary_evidence_required(),
+        brokkr_hands::hands::skip_boundary_proof(
+            brokkr_hands::hands::boundary_evidence_required(),
             "no namespace can be built here for the scaffold's boxed gates, \
              so the samples at its places are not run",
         );

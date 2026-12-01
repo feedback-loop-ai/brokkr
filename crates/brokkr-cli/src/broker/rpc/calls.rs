@@ -48,9 +48,9 @@ use std::os::fd::AsFd;
 use std::time::{Duration, Instant};
 
 use brokkr_core::canonical;
-use brokkr_protocol::broker::ledger::{Call, Denial, Failure, Ledger, Outcome, Unrecorded};
-use brokkr_protocol::broker::Plan;
-use brokkr_protocol::secret::{BoundSecret, Guard};
+use brokkr_hands::broker::ledger::{Call, Denial, Failure, Ledger, Outcome, Unrecorded};
+use brokkr_hands::broker::Plan;
+use brokkr_hands::secret::{BoundSecret, Guard};
 use serde::Deserialize;
 use serde_json::{json, Value};
 

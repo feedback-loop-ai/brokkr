@@ -7,7 +7,7 @@
 
 use std::sync::LazyLock;
 
-use brokkr_protocol::hands::Sealed;
+use brokkr_hands::hands::Sealed;
 
 use super::*;
 pub(in crate::engine) use crate::argv::tests::ENGINE;
@@ -41,10 +41,10 @@ pub(in crate::engine) fn boxed_a() -> (&'static Executable, &'static Path, Optio
 /// produce boundary evidence fails instead of printing `ok` (decision 0054
 /// ruling 9).
 pub(in crate::engine) fn already_boxed() -> bool {
-    let boxed = std::env::var_os(brokkr_protocol::hands::HANDS_BOX_ENV).is_some();
+    let boxed = std::env::var_os(brokkr_hands::hands::HANDS_BOX_ENV).is_some();
     if boxed {
-        brokkr_protocol::hands::skip_boundary_proof(
-            brokkr_protocol::hands::boundary_evidence_required(),
+        brokkr_hands::hands::skip_boundary_proof(
+            brokkr_hands::hands::boundary_evidence_required(),
             "this environment is already a box",
         );
     }
@@ -56,19 +56,17 @@ pub(in crate::engine) fn already_boxed() -> bool {
 /// failed on a host that declared it must produce boundary evidence.
 #[cfg(target_os = "linux")]
 pub(in crate::engine) fn namespace_bwrap() -> Option<PathBuf> {
-    let probe = brokkr_protocol::hands::require_bwrap()
-        .ok()
-        .filter(|bwrap| {
-            Command::new(bwrap)
-                .args(["--ro-bind", "/", "/", "--", "true"])
-                .stderr(std::process::Stdio::null())
-                .status()
-                .is_ok_and(|status| status.success())
-        });
-    let found = probe.filter(|_| std::env::var_os(brokkr_protocol::hands::HANDS_BOX_ENV).is_none());
+    let probe = brokkr_hands::hands::require_bwrap().ok().filter(|bwrap| {
+        Command::new(bwrap)
+            .args(["--ro-bind", "/", "/", "--", "true"])
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|status| status.success())
+    });
+    let found = probe.filter(|_| std::env::var_os(brokkr_hands::hands::HANDS_BOX_ENV).is_none());
     if found.is_none() {
-        brokkr_protocol::hands::skip_boundary_proof(
-            brokkr_protocol::hands::boundary_evidence_required(),
+        brokkr_hands::hands::skip_boundary_proof(
+            brokkr_hands::hands::boundary_evidence_required(),
             "this environment cannot create a bubblewrap namespace",
         );
     }

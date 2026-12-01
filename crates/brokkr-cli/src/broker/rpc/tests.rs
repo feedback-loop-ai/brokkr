@@ -12,11 +12,11 @@ use std::sync::mpsc::{channel, Sender};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use brokkr_protocol::broker::ledger::{
+use brokkr_hands::broker::ledger::{
     recover, Denial, Disposition, Failure, Invalid, Ledger, Outcome, Unrecorded,
 };
-use brokkr_protocol::broker::Plan;
-use brokkr_protocol::secret::BoundSecret;
+use brokkr_hands::broker::Plan;
+use brokkr_hands::secret::BoundSecret;
 use serde_json::{json, Value};
 
 use super::calls::{served, served_within};

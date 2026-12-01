@@ -76,7 +76,7 @@ pub(crate) fn init(InitArgs { dir, cli }: InitArgs) -> Result<ExitCode> {
     // boundary, and `namespace` — the default — is the one that
     // needs bubblewrap; a realm may declare `harness` instead, and
     // a scaffold that already did asks nothing of bubblewrap.
-    if let (true, Err(reason)) = (scaffold.namespace, brokkr_protocol::hands::bwrap_on(&path)) {
+    if let (true, Err(reason)) = (scaffold.namespace, brokkr_hands::hands::bwrap_on(&path)) {
         let quoted: Vec<String> = scaffold.hands.iter().map(|s| format!("\"{s}\"")).collect();
         eprintln!(
             "warning: {reason}; the scaffolded seats [{}] declare hands and \
@@ -397,7 +397,7 @@ fn secrets_set(store: &SecretsStore, name: &str, host: bool) -> Result<()> {
             )
         })?;
     }
-    let warning = brokkr_protocol::secret::store_set(&store.path, name, value)
+    let warning = brokkr_hands::secret::store_set(&store.path, name, value)
         .map_err(|e| anyhow::anyhow!(e))?;
     if let Some(warning) = warning {
         eprintln!("{warning}");
@@ -407,7 +407,7 @@ fn secrets_set(store: &SecretsStore, name: &str, host: bool) -> Result<()> {
 }
 
 fn secrets_list(store: &SecretsStore) -> Result<()> {
-    for name in brokkr_protocol::secret::store_names(&store.path).map_err(anyhow::Error::msg)? {
+    for name in brokkr_hands::secret::store_names(&store.path).map_err(anyhow::Error::msg)? {
         println!("{name}");
     }
     Ok(())
@@ -415,7 +415,7 @@ fn secrets_list(store: &SecretsStore) -> Result<()> {
 
 fn secrets_remove(store: &SecretsStore, name: &str) -> Result<()> {
     let removed =
-        brokkr_protocol::secret::store_remove(&store.path, name).map_err(anyhow::Error::msg)?;
+        brokkr_hands::secret::store_remove(&store.path, name).map_err(anyhow::Error::msg)?;
     anyhow::ensure!(
         removed,
         "no secret named '{name}' in {}",
@@ -431,13 +431,13 @@ fn secrets_remove(store: &SecretsStore, name: &str) -> Result<()> {
 
 /// `brokkr driver`: serve a built-in forge-driver/v1 adapter.
 pub(crate) fn driver(DriverArgs { kind, args }: DriverArgs) -> Result<ExitCode> {
-    let kind = brokkr_protocol::adapters::AdapterKind::parse(&kind).ok_or_else(|| {
+    let kind = brokkr_drivers::adapters::AdapterKind::parse(&kind).ok_or_else(|| {
         anyhow::anyhow!(
             "unknown driver '{kind}'; known: claude, lanetally, codex, dsh, qoder, agy, exec"
         )
     })?;
     let extra = driver_payload(kind, args);
-    brokkr_protocol::adapters::serve(kind, extra, confine)?;
+    brokkr_drivers::adapters::serve(kind, extra, confine)?;
     Ok(Exit::Completed.into())
 }
 
@@ -467,7 +467,7 @@ pub(crate) fn fake_driver(
         effort,
     }: FakeDriverArgs,
 ) -> Result<ExitCode> {
-    brokkr_protocol::fake::run_fake_driver(&script, &state, model.as_deref(), effort.as_deref())?;
+    brokkr_drivers::fake::run_fake_driver(&script, &state, model.as_deref(), effort.as_deref())?;
     Ok(Exit::Completed.into())
 }
 

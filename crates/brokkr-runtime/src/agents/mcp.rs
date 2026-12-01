@@ -23,7 +23,7 @@
 use std::collections::BTreeMap;
 use std::fmt;
 
-use brokkr_protocol::adapters::{AdapterKind, StrictCause};
+use brokkr_protocol::adapter_data::{AdapterKind, StrictCause};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 use thiserror::Error;

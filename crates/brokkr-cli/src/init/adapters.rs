@@ -57,7 +57,7 @@ pub(super) const EXEC: &str = r#"{
   "egress": "contracted",
   "harness_auth": {
     "names": [],
-    "measured": "brokkr driver exec runs the command its bundle names with the seat's bindings and contacts no provider; the only variable it reads is BROKKR_EXEC_NAME, its label (crates/brokkr-protocol/src/adapters.rs, the AdapterKind::Exec invocation arm), so it reads no authentication name"
+    "measured": "brokkr driver exec runs the command its bundle names with the seat's bindings and contacts no provider; the only variable it reads is BROKKR_EXEC_NAME, its label (crates/brokkr-drivers/src/adapters.rs, the AdapterKind::Exec invocation arm), so it reads no authentication name"
   },
   "binary": "sh",
   "driver": ["{brokkr}", "driver", "exec", "--"],

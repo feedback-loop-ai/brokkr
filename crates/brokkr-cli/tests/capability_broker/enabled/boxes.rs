@@ -260,7 +260,7 @@ fn a_bind_alias_of_the_package_refuses_with_no_lookup_or_start() {
         .arg(brokkr)
         .args(world.run_args());
     let ended = super::ended(world.in_world(command).output().unwrap());
-    let identity = brokkr_protocol::broker::Refusal::Identity;
+    let identity = brokkr_hands::broker::Refusal::Identity;
     let cause = ended.cause.clone().unwrap_or_default();
     assert_eq!(
         (

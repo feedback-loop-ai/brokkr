@@ -25,8 +25,8 @@ use std::fmt;
 use super::SandboxIntent;
 use config::assignment_parts;
 pub use config::Bound;
-pub(crate) use config::{carried, feature, isolation, isolation_options, profile, rendered};
-pub(crate) use config::{pinned, Pins, Unisolated};
+pub use config::{carried, isolation, isolation_options, pinned, rendered, Pins, Unisolated};
+pub(crate) use config::{feature, profile};
 pub use inline::{judge_inline_codex_command, judge_inline_codex_launch};
 pub use managed::{managed_patterns, managed_separator};
 

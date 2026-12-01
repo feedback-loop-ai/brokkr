@@ -167,7 +167,7 @@ explains the declaration.
 ## What each harness does in a run
 
 This table is written by hand from the drivers' code in
-`crates/brokkr-protocol/src/adapters.rs`. The test above holds its rows
+`crates/brokkr-drivers/src/adapters.rs`. The test above holds its rows
 to the adapter list, one row per adapter, and renders the claude row's
 web cell from the adapter and the agent library.
 

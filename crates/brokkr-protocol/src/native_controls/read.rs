@@ -45,7 +45,7 @@ impl super::Serving<'_> {
 /// it stands at, in the fixed words [`read_state`] renders: an option's
 /// canonical name and a grammar's fixed cause, never a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(super) enum Unread {
+pub(crate) enum Unread {
     #[error(
         "carries '{0}' (argument {1}), whose value names no sandbox class: read-only, \
          workspace-write or danger-full-access"
@@ -173,12 +173,12 @@ fn controlled(node: &Node) -> Result<Expressed, Unread> {
 /// stands, and the definition expresses nothing of its own. Each isolation
 /// option is its own effect, and a feature toggle the engine does not
 /// compose refuses (U9c1; SI2).
-pub(super) fn read_state(command: &Command, bound: Bound<'_>) -> Result<State, String> {
+pub(crate) fn read_state(command: &Command, bound: Bound<'_>) -> Result<State, String> {
     expressed(command, bound).map_err(|fault| fault.to_string())
 }
 
 /// [`read_state`], its fault typed.
-pub(super) fn expressed(command: &Command, bound: Bound<'_>) -> Result<State, Unread> {
+pub(crate) fn expressed(command: &Command, bound: Bound<'_>) -> Result<State, Unread> {
     let profile = grammar::profile(command, bound)?;
     let mut state = State::default();
     for node in &command.nodes {
@@ -197,7 +197,7 @@ pub(super) fn expressed(command: &Command, bound: Bound<'_>) -> Result<State, Un
             Effect::Session => return Err(Unread::Selector(node.name(), at)),
             // A switch that copies, forks or relocates a conversation is a
             // selector, as the adapter's structural reader judges it.
-            Effect::Switch if crate::adapters::CLAUDE_SELECTORS_BARE.contains(&node.name()) => {
+            Effect::Switch if crate::adapter_data::CLAUDE_SELECTORS_BARE.contains(&node.name()) => {
                 return Err(Unread::Selector(node.name(), at))
             }
             Effect::Inert | Effect::Switch | Effect::Route => {}

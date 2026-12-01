@@ -8,11 +8,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use brokkr_core::realms::Boundary;
-use brokkr_protocol::adapters::{
+use brokkr_drivers::adapters::{
     dsh_composite_prepared, DshComposite, DshInvocation, DshPrepared, DshSeams, DshSelection,
     DshUnprepared, DshUnselected,
 };
-use brokkr_protocol::hands::{execute, git_facts, seal, HandsSpec};
+use brokkr_hands::hands::{execute, git_facts, seal, HandsSpec};
 use brokkr_runtime::agents::{Adapter, ResumeIdentity, ResumeStatus};
 #[cfg(test)]
 use brokkr_runtime::Presence;
@@ -138,7 +138,7 @@ fn unbuilt(error: String) -> String {
 /// never returned — is a fact about the box, and reporting it as a fact
 /// about the tool is the same defect issue #218 exists to close: doctor
 /// would tell an operator to install a tool that is already installed.
-fn box_answer(executed: &brokkr_protocol::hands::Executed) -> Result<Option<String>, String> {
+fn box_answer(executed: &brokkr_hands::hands::Executed) -> Result<Option<String>, String> {
     if executed.timed_out {
         return Err(format!(
             "the probe was still running in the box after {} seconds",

@@ -178,7 +178,7 @@ impl Fixture {
     /// The seat scratch an entry queued here measures by default.
     fn scratch(&self) -> PathBuf {
         let home = self.home.path().canonicalize().unwrap();
-        brokkr_protocol::hands::Keyed::of(&home, &self.root.join(".forge")).path()
+        brokkr_hands::hands::Keyed::of(&home, &self.root.join(".forge")).path()
     }
 
     /// A run that is running now and whose manifest says `manifest`.

@@ -43,18 +43,20 @@ impl std::fmt::Display for Overlay {
 /// The complete tool-web config. A standalone driver has no grant and uses
 /// the OFF default. A managed launch must explicitly supply both states.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Web {
+pub struct Web {
     fetch: bool,
     search: bool,
 }
 
 impl Web {
-    pub(crate) fn row(self) -> String {
+    /// The `tool-web` row that writes both states.
+    pub fn row(self) -> String {
         let Self { fetch, search } = self;
         format!("- id: tool-web\n  config:\n    fetch: {fetch}\n    search: {search}\n")
     }
 
-    pub(crate) fn any_enabled(self) -> bool {
+    /// Whether either web tool is on.
+    pub fn any_enabled(self) -> bool {
         self.fetch || self.search
     }
 }

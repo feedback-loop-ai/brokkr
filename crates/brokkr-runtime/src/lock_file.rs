@@ -127,7 +127,7 @@ pub(crate) fn judged(file: impl AsFd, user: u32) -> Result<(), Unopened> {
 /// Whether what `stat` describes is `user`'s, and no one else's to read,
 /// write or enter: moved with the protected walk to brokkr-protocol's
 /// `protected` (#1091 ar14, W1).
-pub(crate) use brokkr_protocol::protected::alone;
+pub(crate) use brokkr_hands::protected::alone;
 
 /// The clause by which what `stat` describes is not `user`'s alone
 /// ([`alone`]).
@@ -151,7 +151,7 @@ fn widened(count: impl Into<u64>) -> u64 {
 /// The engine's own uid, which every lock and directory it makes is owned
 /// by.
 pub(crate) fn user() -> u32 {
-    brokkr_protocol::hands::ids().0
+    brokkr_hands::hands::ids().0
 }
 
 #[cfg(test)]

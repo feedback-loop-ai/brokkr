@@ -296,8 +296,9 @@ None of the scripts carries an executable bit; each is invoked as
    minutes.
 
    ```sh
-   for crate in brokkr-core brokkr-store brokkr-protocol brokkr-view \
-                brokkr-runtime brokkr-bridge brokkr-cli; do
+   for crate in brokkr-core brokkr-store brokkr-store-pg brokkr-protocol \
+                brokkr-hands brokkr-drivers brokkr-view brokkr-runtime \
+                brokkr-bridge brokkr-cli; do
      cargo publish -p "$crate" --locked
    done
    ```

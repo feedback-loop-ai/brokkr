@@ -668,7 +668,7 @@ fn a_harness_realm_runs_its_exec_gate_unboxed_and_records_the_word() {
         .unwrap();
     // The unboxed seat's HOME stands under the engine's protected per-user
     // root at the run state's key, never in the worktree (#1091 ar14, W2).
-    use brokkr_protocol::hands::{Keyed, SEAT_SCRATCH};
+    use brokkr_hands::hands::{Keyed, SEAT_SCRATCH};
     let keyed = Keyed::of(
         &ws.home.path().canonicalize().unwrap(),
         &ws.path().join(".forge"),

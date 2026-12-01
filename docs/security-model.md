@@ -5,7 +5,7 @@ page says what stands between a seat and the host on `main` today, what
 does not, how secrets move, and how the engine treats what a seat hands
 back. Every statement here is read from the code, and each one cites the
 file that does it. The box is built in
-`crates/brokkr-protocol/src/hands.rs`. A seat's typed tools are read in
+`crates/brokkr-hands/src/hands.rs`. A seat's typed tools are read in
 `crates/brokkr-runtime/src/agents/load.rs` and lowered in
 `crates/brokkr-runtime/src/agents.rs` and
 `crates/brokkr-runtime/src/bundle.rs`. What a seat holds is ruled in
@@ -249,7 +249,7 @@ Decision 0065's slice two serves a realm's `mcp` grant through
 `brokkr broker serve`, which runs the dialect's server in a namespace
 box of its own (decision 0077; `crates/brokkr-cli/src/broker.rs`,
 `crates/brokkr-runtime/src/engine/broker.rs`,
-`crates/brokkr-protocol/src/hands/namespace.rs`). Everything below is
+`crates/brokkr-hands/src/hands/namespace.rs`). Everything below is
 what the merged code does and what the slice's evidence under
 `openspec/changes/archive/2026-11-03-decision-0065-capabilities-slice-two/evidence/`
 measured; what was not measured is said so.
@@ -676,7 +676,7 @@ provisioning hashes the whole running binary.
   Linux the engine now holds that for the launches it seals, where the
   seat's shape is measured: a Claude or LaneTally seat without hands is
   given `--strict-mcp-config` and an empty `--mcp-config`
-  (`with_empty_set`, `crates/brokkr-protocol/src/adapters/mcp.rs`), a
+  (`with_empty_set`, `crates/brokkr-drivers/src/adapters/mcp.rs`), a
   boxed one its fragment's,
   and a Codex seat `--ignore-user-config --disable apps --disable
   plugins` (U9c2). What U0 and U0b measured those against is in

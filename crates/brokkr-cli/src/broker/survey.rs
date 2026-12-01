@@ -19,8 +19,8 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use brokkr_core::canonical;
-use brokkr_protocol::broker::{Bootstrap, Provisioned, Refusal, Survey, Surveyed, Tree, Unread};
-use brokkr_protocol::hands::{ServerBox, ServerProfile, ServerProgram};
+use brokkr_hands::broker::{Bootstrap, Provisioned, Refusal, Survey, Surveyed, Tree, Unread};
+use brokkr_hands::hands::{ServerBox, ServerProfile, ServerProgram};
 use rustix::process::{getpgid, getpid, kill_current_process_group, Signal};
 
 /// The most bytes a request line may hold, its newline included: MB3's

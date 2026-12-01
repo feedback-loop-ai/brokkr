@@ -18,7 +18,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::sync::Arc;
 
-use brokkr_protocol::broker::ledger::Outcome;
+use brokkr_hands::broker::ledger::Outcome;
 
 use super::coordination::{died_after_its_end, settled_a1};
 use super::late::{
@@ -544,7 +544,7 @@ fn a_failed_settlement_says_whether_its_lease_was_released() {
     let mb3 = format!(
         "dispatch refused: {}: the attempt's reservation was committed, but its directory was \
          not proven synced",
-        brokkr_protocol::broker::Refusal::Identity
+        brokkr_hands::broker::Refusal::Identity
     );
     let standing = "the attempt's writer lease stands, for its settlement was not sealed";
     let released = "the attempt's writer lease was released, but a seal of its reservation \

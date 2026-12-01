@@ -37,8 +37,8 @@ use std::io::{ErrorKind, Read, Write};
 use std::os::fd::AsFd;
 use std::time::Duration;
 
-use brokkr_protocol::broker::ledger::{Failure, Ledger};
-use brokkr_protocol::broker::Plan;
+use brokkr_hands::broker::ledger::{Failure, Ledger};
+use brokkr_hands::broker::Plan;
 use rustix::event::{PollFd, PollFlags, Timespec};
 use serde::de::{DeserializeOwned, IgnoredAny};
 use serde::{Deserialize, Deserializer, Serialize};
