@@ -181,15 +181,14 @@ fn report_unplaced(
     ambient: fn(&str) -> bool,
 ) {
     let because = format!("no secrets store can be placed: {unplaced}");
-    match named_refusal(seats, run_refused) {
-        Some(refused) => report_run_refused(report, declared, &because, refused, ambient),
-        None => {
-            let checked = format!(
-                "no secrets store can be placed ({unplaced}), so no delivery was proven \
-                 (decision 0040 ruling 4)"
-            );
-            report_unproven(report, declared, &because, &checked, ambient);
-        }
+    if let Some(refused) = named_refusal(seats, run_refused) {
+        report_run_refused(report, declared, &because, refused, ambient);
+    } else {
+        let checked = format!(
+            "no secrets store can be placed ({unplaced}), so no delivery was proven (decision \
+             0040 ruling 4)"
+        );
+        report_unproven(report, declared, &because, &checked, ambient);
     }
 }
 
