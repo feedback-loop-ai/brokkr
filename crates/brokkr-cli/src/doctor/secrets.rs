@@ -23,7 +23,7 @@ use brokkr_protocol::secret::BindError;
 use brokkr_runtime::boundary::refuse_unboxable;
 use brokkr_runtime::bundle::RouteCredentialSite;
 use brokkr_runtime::places::{SecretsStore, SecretsStoreError};
-use brokkr_runtime::realms::World;
+use brokkr_runtime::realms::{World, WorldError};
 use brokkr_runtime::{Adapters, Bundle};
 
 use super::{BundleCredentials, Report, Seats};
@@ -35,15 +35,19 @@ mod ambient;
 /// its value, as the store reader gives it: never the value.
 type Held = (String, Result<(), BindError>);
 
-/// Why `brokkr run` would refuse the world in `workspace` before any driver
-/// starts, or `None` where it would not: the answer of [`World::discover`],
-/// the very call run's invocation makes, over the map `doctor` inspects
-/// (`realms`, else the workspace's), such as a published crossing that has
-/// moved (#1461).
-pub(super) fn run_refusal(workspace: &Path, realms: Option<&Path>) -> Option<String> {
-    World::discover(workspace, realms)
-        .err()
-        .map(|refusal| refusal.to_string())
+/// Why `brokkr run` would refuse the world `doctor` inspected before any
+/// driver starts, or `None` where it would not: the refusal
+/// [`World::discover`], the call run's invocation makes, gives over that very
+/// read (it is [`World::inspect`] plus [`World::crossing_failure`]), such as a
+/// published crossing that has moved. The answer follows the world the report
+/// is compiled and printed from, never a second look at the disk, so a map
+/// replaced in between cannot make the two disagree (#1461).
+pub(super) fn run_refusal(world: &Result<Option<World>, WorldError>) -> Option<String> {
+    match world {
+        Ok(Some(mapped)) => mapped.crossing_failure().map(|refusal| refusal.to_string()),
+        Ok(None) => None,
+        Err(refusal) => Some(refusal.to_string()),
+    }
 }
 
 /// Report the resolved secrets store and every route's credential status.

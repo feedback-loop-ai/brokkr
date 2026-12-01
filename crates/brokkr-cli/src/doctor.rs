@@ -539,7 +539,7 @@ pub(crate) fn doctor(
         tool_version,
         ambient_variable,
         &boundary,
-        secrets::run_refusal(&workspace, realms).as_deref(),
+        secrets::run_refusal(&world).as_deref(),
         dsh_provider_line,
     );
     floors::report(&mut report, &defaults.adapters);

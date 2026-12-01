@@ -993,6 +993,39 @@ fn public_doctor_delivers_nothing_in_a_world_run_refuses() {
     assert!(compiled.contains("ok       bundle:"), "{compiled}");
 }
 
+/// #1461: run's refusal is read off the world doctor inspected, never off a
+/// second look at the disk. A map replaced after the inspection, either way,
+/// leaves the answer where the inspected read put it, and the words are those
+/// of `World::discover` over the same bytes; a map that cannot be read, and
+/// no map at all, answer as run does.
+#[test]
+fn run_refusal_follows_the_inspected_world_not_the_disk() {
+    use brokkr_runtime::realms::World;
+
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let map = root.join("realms.json");
+
+    crossing_map(root, "published");
+    let sound = World::inspect(root, Some(&map));
+    crossing_map(root, "what was published before");
+    let moved = World::discover(root, Some(&map)).unwrap_err().to_string();
+    assert_eq!(run_refusal(&sound), None);
+
+    let inspected = World::inspect(root, Some(&map));
+    crossing_map(root, "published");
+    assert!(World::discover(root, Some(&map)).is_ok());
+    assert_eq!(run_refusal(&inspected), Some(moved));
+
+    let absent = root.join("absent.json");
+    let unread = World::discover(root, Some(&absent))
+        .unwrap_err()
+        .to_string();
+    let missing = World::inspect(root, Some(&absent));
+    assert_eq!(run_refusal(&missing), Some(unread));
+    assert_eq!(run_refusal(&Ok(None)), None);
+}
+
 /// #1461: where no store can be placed and run refuses the world too, each
 /// route's lines name run's refusal beside the placement failure, with a
 /// bundle or without one.
