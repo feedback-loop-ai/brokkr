@@ -2,12 +2,10 @@
 //! observes of each provider an adapter file declares, the line it prints,
 //! and the availability fact it records.
 
-use std::ffi::OsStr;
-
 use brokkr_runtime::agents::Adapter;
 use brokkr_runtime::{Availability, Presence};
 
-use super::version::{found_at, Ended, Probed, VERSION_BOUND};
+use super::version::{Ended, Probe, Probed, VERSION_BOUND};
 use super::{safe, CompositeProbe, Observed, Report};
 use crate::render::Safe;
 
@@ -19,37 +17,37 @@ pub(super) fn probe_provider(
     report: &mut Report,
     availability: &mut Availability,
     adapter: &Adapter,
-    probe: fn(&str) -> Probed,
+    probe: fn(&str) -> Probe,
     composite: CompositeProbe,
 ) {
     let serves = serves(adapter);
     // DSH resolves its own executable through the adapter seam, so
     // its version and its composite describe one installation; every
     // other provider keeps the declared name and the bare probe.
-    let (observed, probed) = match adapter.provider.as_str() {
+    let (observed, seen) = match adapter.provider.as_str() {
         "dsh" => (composite(adapter, probe), None),
         _ => {
-            let probed = probe(&adapter.binary);
+            let seen = probe(&adapter.binary);
             let observed = Observed {
                 binary: adapter.binary.clone(),
                 // Only an answer with a line is a version here, so a
                 // binary that printed none is reported as such.
-                version: probed.clone().answer(),
+                version: seen.probed.clone().answer(),
                 warning: false,
                 suffix: String::new(),
                 cause: None,
             };
-            (observed, Some(probed))
+            (observed, Some(seen))
         }
     };
     // A binary that answered with no line is there and ran: it stays
     // available, as before #515, and only its words changed.
-    let presence = match probed == Some(Probed::Silent) {
+    let silent = seen.as_ref().is_some_and(|it| it.probed == Probed::Silent);
+    let presence = match silent {
         true => Presence::Available,
         false => Presence::Unavailable,
     };
-    let path = std::env::var_os("PATH");
-    let found = probed.and_then(|probed| found(&adapter.binary, path.as_deref(), probed));
+    let found = seen.and_then(found);
     match (&observed.version, found) {
         (Some(version), _) => {
             availability.record(&adapter.provider, Presence::Available);
@@ -97,11 +95,11 @@ pub(super) fn probe_provider(
     }
 }
 
-/// What `binary` did where it is there and gave no version, in the words
+/// What a binary did where it is there and gave no version, in the words
 /// its line prints after its name; `None` where it answered or was not
-/// found. The path is where `search` puts it, through `Safe`.
-fn found(binary: &str, search: Option<&OsStr>, probed: Probed) -> Option<String> {
-    let at = || match found_at(binary, search) {
+/// found. The path is the file the probe spawned, through `Safe`.
+fn found(Probe { probed, at }: Probe) -> Option<String> {
+    let at = || match &at {
         Some(path) => format!("found at '{}'", safe(&path.display().to_string())),
         None => "found on PATH".to_string(),
     };

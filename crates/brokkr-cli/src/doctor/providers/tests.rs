@@ -1,6 +1,7 @@
 //! A provider's line for each thing its probe saw (#515), with the probe
 //! injected so no test runs a tool.
 
+use std::ffi::OsStr;
 use std::fs::Permissions;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -10,6 +11,7 @@ use brokkr_runtime::{Adapters, Availability, Presence};
 
 use super::*;
 use crate::doctor::no_composite;
+use crate::doctor::version::candidates;
 
 /// Where the issue's wrapper stands: a path, so it is where it was found.
 const AT: &str = "/home/op/.local/bin/claude-lanetally";
@@ -32,12 +34,12 @@ fn lanetally() -> Adapter {
 }
 
 /// The line `probe` gives the lanetally provider, and what it recorded.
-fn reported(probe: fn(&str) -> Probed) -> (String, Presence) {
+fn reported(probe: fn(&str) -> Probe) -> (String, Presence) {
     reported_as(AT, probe)
 }
 
 /// [`reported`], with the adapter's binary `binary`.
-fn reported_as(binary: &str, probe: fn(&str) -> Probed) -> (String, Presence) {
+fn reported_as(binary: &str, probe: fn(&str) -> Probe) -> (String, Presence) {
     let mut adapter = lanetally();
     adapter.binary = binary.to_string();
     let mut report = Report {
@@ -55,50 +57,75 @@ fn reported_as(binary: &str, probe: fn(&str) -> Probed) -> (String, Presence) {
     (report.render(), availability.presence("lanetally"))
 }
 
-/// An injected probe, with the words its line says after the binary.
-type Arm = (fn(&str) -> Probed, String);
+/// What a probe saw of the file at [`AT`], as the probe spawned it.
+fn at(probed: Probed) -> Probe {
+    let at = Some(AT.into());
+    Probe { probed, at }
+}
+
+/// An injected probe, with the words its line says after the binary and
+/// the presence it records.
+type Arm = (fn(&str) -> Probe, String, Presence);
 
 /// Each probe that saw no version. The first is the issue's own wrapper.
 fn unanswered() -> [Arm; 8] {
     let found = format!("found at '{AT}', and its version probe");
+    let unavailable = Presence::Unavailable;
     [
         (
-            |_| Probed::Exited {
-                ended: Ended::Code(1),
-                said: "REFUSE: UNSTAMPED repo (no settings)".into(),
+            |_| {
+                at(Probed::Exited {
+                    ended: Ended::Code(1),
+                    said: "REFUSE: UNSTAMPED repo (no settings)".into(),
+                })
             },
             format!("{found} exited 1: REFUSE: UNSTAMPED repo (no settings)"),
+            unavailable,
         ),
         (
-            |_| Probed::Exited {
-                ended: Ended::Code(1),
-                said: String::new(),
+            |_| {
+                at(Probed::Exited {
+                    ended: Ended::Code(1),
+                    said: String::new(),
+                })
             },
             format!("{found} exited 1"),
+            unavailable,
         ),
         (
-            |_| Probed::Exited {
-                ended: Ended::Signal(9),
-                said: String::new(),
+            |_| {
+                at(Probed::Exited {
+                    ended: Ended::Signal(9),
+                    said: String::new(),
+                })
             },
             format!("{found} was ended by signal 9"),
+            unavailable,
         ),
-        (|_| Probed::Silent, format!("{found} printed no version")),
         (
-            |_| Probed::Unanswered,
+            |_| at(Probed::Silent),
+            format!("{found} printed no version"),
+            Presence::Available,
+        ),
+        (
+            |_| at(Probed::Unanswered),
             format!("{found} did not answer within 5 s"),
+            unavailable,
         ),
         (
-            |_| Probed::Unstarted("denied\u{1b}[2J".into()),
+            |_| at(Probed::Unstarted("denied\u{1b}[2J".into())),
             format!("{found} could not start it: denied[2J"),
+            unavailable,
         ),
         (
-            |_| Probed::NotAsked,
+            |_| at(Probed::NotAsked),
             "was not probed: doctor could not hold SIGCHLD at its default".into(),
+            unavailable,
         ),
         (
-            |_| Probed::NotFound,
+            |_| at(Probed::NotFound),
             format!("not found — seats resolving to this provider will fail to spawn ({HINT})"),
+            unavailable,
         ),
     ]
 }
@@ -108,12 +135,8 @@ fn unanswered() -> [Arm; 8] {
 #[test]
 fn each_unanswered_probe_has_its_own_line_and_only_a_silent_one_is_available() {
     let serves = serves(&lanetally());
-    for (probe, words) in unanswered() {
+    for (probe, words, presence) in unanswered() {
         let expected = format!("warn     lanetally: binary '{AT}' {words} · {serves}");
-        let presence = match probe(AT) == Probed::Silent {
-            true => Presence::Available,
-            false => Presence::Unavailable,
-        };
         assert_eq!(reported(probe), (expected, presence));
     }
 }
@@ -123,30 +146,24 @@ fn each_unanswered_probe_has_its_own_line_and_only_a_silent_one_is_available() {
 #[test]
 fn a_found_lines_binary_and_path_are_escaped() {
     let serves = serves(&lanetally());
-    let (line, _) = reported_as("lane\u{1b}[2J\ntally", |_| Probed::Silent);
+    let (line, _) = reported_as("lane\u{1b}[2J\ntally", |_| Probed::Silent.into());
     let words = "found on PATH, and its version probe printed no version";
     let expected = format!("warn     lanetally: binary 'lane[2Jtally' {words} · {serves}");
     assert_eq!(line, expected);
-    let dir = tempfile::tempdir().unwrap();
-    let [bin] = tools(dir.path(), [("b\u{1b}[2J\nin", 0o755)]);
-    let at = dir.path().join("b[2Jin/tool");
-    let expected = format!(
-        "found at '{}', and its version probe exited 1",
-        at.display()
-    );
-    let exited = Probed::Exited {
+    let expected = "found at '/b[2Jin/tool', and its version probe exited 1";
+    let probed = Probed::Exited {
         ended: Ended::Code(1),
         said: String::new(),
     };
-    let words = found("tool", Some(bin.as_os_str()), exited);
-    assert_eq!(words, Some(expected));
+    let at = Some("/b\u{1b}[2J\nin/tool".into());
+    assert_eq!(found(Probe { probed, at }).as_deref(), Some(expected));
 }
 
 #[test]
 fn only_a_binary_not_found_carries_the_hint_and_the_spawn_failure() {
-    for (probe, _) in unanswered() {
+    for (probe, _, _) in unanswered() {
         let (line, _) = reported(probe);
-        let missing = probe(AT) == Probed::NotFound;
+        let missing = probe(AT).probed == Probed::NotFound;
         assert_eq!(line.contains(HINT), missing, "{line}");
         assert_eq!(line.contains("will fail to spawn"), missing, "{line}");
     }
@@ -156,23 +173,57 @@ fn only_a_binary_not_found_carries_the_hint_and_the_spawn_failure() {
 fn an_answered_probe_is_the_providers_version_and_available() {
     let serves = serves(&lanetally());
     let expected = format!("ok       lanetally: lanetally 0.3 · {serves}");
-    let answered = reported(|_| Probed::Answered("lanetally 0.3".into()));
+    let answered = reported(|_| Probed::Answered("lanetally 0.3".into()).into());
     assert_eq!(answered, (expected, Presence::Available));
 }
 
-/// The file `execvp` runs: the first of the name with an execute bit, a
-/// path as itself, and nothing where no file of the name runs.
+/// The files `execvp` may run: those of the name with an execute bit, a
+/// path searched for not at all, and none where no file of the name runs.
 #[test]
 fn a_binary_is_found_where_execvp_would_run_it() {
     let dir = tempfile::tempdir().unwrap();
     let [plain, runs] = tools(dir.path(), [("plain", 0o644), ("runs", 0o755)]);
     let search = std::env::join_paths([&plain, &runs]).unwrap();
-    assert_eq!(found_at("tool", Some(&search)), Some(runs.join("tool")));
-    assert_eq!(found_at("tool", Some(plain.as_os_str())), None);
-    assert_eq!(found_at(AT, None), Some(AT.into()));
-    let words = found("tool", Some(plain.as_os_str()), Probed::Silent);
+    let found_at = |binary: &str, search: &OsStr| -> Vec<PathBuf> {
+        candidates(binary, Some(search)).collect()
+    };
+    assert_eq!(found_at("tool", &search), [runs.join("tool")]);
+    let none = Vec::<PathBuf>::new();
+    assert_eq!(found_at("tool", plain.as_os_str()), none);
+    let runs_at = runs.join("tool");
+    assert_eq!(found_at(runs_at.to_str().unwrap(), &search), none);
+    let words = found(Probed::Silent.into());
     let expected = "found on PATH, and its version probe printed no version";
     assert_eq!(words.as_deref(), Some(expected));
+}
+
+/// `execvp` goes past a file whose spawn fails with ENOENT, here a `#!`
+/// naming no interpreter, so the probe does too, and its line names the
+/// file it ran (#515). Where every file fails so, the first is named.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_file_whose_spawn_finds_no_interpreter_is_passed_over_and_the_next_named() {
+    use crate::doctor::version::{probed_on, tests::planted};
+    if crate::doctor::hermetic_tests::rerun_alone(&[]) {
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let [a, b, c] = tools(dir.path(), [("a", 0o755), ("b", 0o755), ("c", 0o755)]);
+    for missing in [&a, &c] {
+        planted(missing, "tool", &dir.path().join("absent"), "exit 0");
+    }
+    planted(&b, "tool", Path::new("/bin/sh"), "exit 1");
+    let search = std::env::join_paths([&a, &b]).unwrap();
+    let probe = probed_on("tool", Some(&search));
+    let expected = format!(
+        "found at '{}', and its version probe exited 1",
+        b.join("tool").display()
+    );
+    assert_eq!(found(probe).as_deref(), Some(expected.as_str()));
+    let probed = Probed::Unstarted("No such file or directory (os error 2)".into());
+    let at = Some(a.join("tool"));
+    let search = std::env::join_paths([&a, &c]).unwrap();
+    assert_eq!(probed_on("tool", Some(&search)), Probe { probed, at });
 }
 
 /// `execvp` skips a file whose only execute bit is someone else's, so the
@@ -186,7 +237,8 @@ fn a_binary_this_user_may_not_execute_is_passed_over() {
     let dir = tempfile::tempdir().unwrap();
     let [others, owner] = tools(dir.path(), [("others", 0o601), ("owner", 0o755)]);
     let search = std::env::join_paths([&others, &owner]).unwrap();
-    assert_eq!(found_at("tool", Some(&search)), Some(owner.join("tool")));
+    let first = candidates("tool", Some(&search)).next();
+    assert_eq!(first, Some(owner.join("tool")));
 }
 
 /// One directory under `root` per name, each holding an empty `tool` at

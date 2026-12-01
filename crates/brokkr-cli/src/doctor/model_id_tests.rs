@@ -3,11 +3,12 @@
 
 use std::path::{Path, PathBuf};
 
-use super::{doctor_with_probe, Probed, Report};
+use super::version::{Probe, Probed};
+use super::{doctor_with_probe, Report};
 use crate::init::{init, Cli};
 
-fn present(_: &str) -> Probed {
-    Probed::Answered("1.0.0".into())
+fn present(_: &str) -> Probe {
+    Probed::Answered("1.0.0".into()).into()
 }
 
 fn no_ambient(_: &str) -> bool {

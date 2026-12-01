@@ -3,13 +3,14 @@ use brokkr_protocol::adapters::{dsh_composite, CompositeError};
 use serde_json::json;
 use std::path::PathBuf;
 use std::process::Command;
+use version::Probed;
 
-fn always_missing(_: &str) -> Probed {
-    Probed::NotFound
+fn always_missing(_: &str) -> Probe {
+    Probed::NotFound.into()
 }
 
-fn always_present(_: &str) -> Probed {
-    Probed::Answered("1.0.0".into())
+fn always_present(_: &str) -> Probe {
+    Probed::Answered("1.0.0".into()).into()
 }
 
 fn openspec_present(program: &str) -> Option<String> {
@@ -980,7 +981,7 @@ fn spark_key_is_set(name: &str) -> bool {
     name == "SPARK_API_KEY"
 }
 
-fn shipped(dir: &Path, probe: fn(&str) -> Probed) -> Report {
+fn shipped(dir: &Path, probe: fn(&str) -> Probe) -> Report {
     doctor_with_probe(
         None,
         dir,
@@ -1723,13 +1724,13 @@ fn doctor_names_the_boundaries_this_machine_offers_and_judges_hands_by_the_realm
     if hermetic_tests::rerun_with_git() {
         return;
     }
-    fn linux_box(program: &str) -> Probed {
-        match program {
+    fn linux_box(program: &str) -> Probe {
+        Probe::from(match program {
             "bwrap" => Probed::Answered("0.11.0".into()),
             "docker" => Probed::Answered("27.0".into()),
             "sandbox-exec" => Probed::NotFound,
             _ => Probed::Answered("1.0.0".into()),
-        }
+        })
     }
     let dir = tempfile::tempdir().unwrap();
     let rendered = shipped(dir.path(), linux_box).render();
@@ -1757,7 +1758,7 @@ fn doctor_names_the_boundaries_this_machine_offers_and_judges_hands_by_the_realm
     // `--bundle` in a `harness` realm on a machine without bubblewrap
     // stays healthy on the hands account; in a `seatbelt` realm the line
     // warns about the slice with and without the tool.
-    let under = |boundary: Boundary, probe: fn(&str) -> Probed| {
+    let under = |boundary: Boundary, probe: fn(&str) -> Probe| {
         doctor_in(
             Some(&workspace().join("recipes/fast")),
             dir.path(),
@@ -1784,7 +1785,7 @@ fn doctor_names_the_boundaries_this_machine_offers_and_judges_hands_by_the_realm
         harness.contains("ok       bundle: 'fast' compiles"),
         "{harness}"
     );
-    for probe in [always_missing as fn(&str) -> Probed, always_present] {
+    for probe in [always_missing as fn(&str) -> Probe, always_present] {
         let seatbelt = under(Boundary::Seatbelt, probe);
         assert!(
             seatbelt.contains(
@@ -1973,7 +1974,7 @@ fn the_dsh_composite_detail_reports_each_disposition() {
 #[test]
 fn doctor_appends_the_dsh_composite_detail_to_the_provider_line() {
     let dir = tempfile::tempdir().unwrap();
-    fn fake_composite(adapter: &Adapter, probe: fn(&str) -> Probed) -> Observed {
+    fn fake_composite(adapter: &Adapter, probe: fn(&str) -> Probe) -> Observed {
         Observed {
             binary: adapter.binary.clone(),
             version: probe(&adapter.binary).version(),
@@ -2007,7 +2008,7 @@ fn doctor_appends_the_dsh_composite_detail_to_the_provider_line() {
 #[test]
 fn doctor_warns_when_the_dsh_composite_differs_from_a_declared_digest() {
     let dir = tempfile::tempdir().unwrap();
-    fn warning_composite(adapter: &Adapter, probe: fn(&str) -> Probed) -> Observed {
+    fn warning_composite(adapter: &Adapter, probe: fn(&str) -> Probe) -> Observed {
         Observed {
             binary: adapter.binary.clone(),
             version: probe(&adapter.binary).version(),
@@ -2950,7 +2951,7 @@ fn a_refused_pnpm_lock_stops_the_line_before_either_probe() {
 /// that was never made.
 #[test]
 fn a_selected_and_unprobed_dsh_is_not_reported_missing() {
-    fn refused_admission(adapter: &Adapter, _: fn(&str) -> Probed) -> Observed {
+    fn refused_admission(adapter: &Adapter, _: fn(&str) -> Probe) -> Observed {
         dsh_provider_line_with(
             adapter,
             |invocation| panic!("a probe of {invocation:?} after a refused admission"),
@@ -2972,7 +2973,7 @@ fn a_selected_and_unprobed_dsh_is_not_reported_missing() {
     let availability = probe_providers(
         &mut report,
         &workspace().join("adapters"),
-        |_| Probed::NotFound,
+        |_| Probed::NotFound.into(),
         refused_admission,
     );
     let rendered = report.render();
@@ -3082,7 +3083,7 @@ fn the_dsh_probe_runs_the_selected_invocation_and_not_its_canonical_target() {
 #[test]
 fn the_unavailable_line_escapes_the_binary_and_the_selection_cause() {
     let dir = tempfile::tempdir().unwrap();
-    fn injected(adapter: &Adapter, _: fn(&str) -> Probed) -> Observed {
+    fn injected(adapter: &Adapter, _: fn(&str) -> Probe) -> Observed {
         assert_eq!(adapter.provider, "dsh");
         Observed {
             binary: "/tmp/x\n\u{1b}[2Jdsh".to_string(),
@@ -3120,7 +3121,7 @@ fn the_unavailable_line_escapes_the_binary_and_the_selection_cause() {
     );
     // A provider whose probe failed with an executable in hand renders
     // no cause: the arm is the same, the suffix is not.
-    fn selected_but_silent(adapter: &Adapter, _: fn(&str) -> Probed) -> Observed {
+    fn selected_but_silent(adapter: &Adapter, _: fn(&str) -> Probe) -> Observed {
         Observed {
             binary: adapter.binary.clone(),
             version: None,

@@ -30,7 +30,8 @@
 //! What a probe saw is a [`Probed`] (#515): a version only on exactly the
 //! terms above, and otherwise the spawn's error, the leader's failing
 //! status with the first line it wrote on standard error, a success that
-//! printed no line, or no answer, so doctor can say which.
+//! printed no line, or no answer, so doctor can say which. A [`Probe`]
+//! carries it with the file the probe spawned, which doctor names.
 //!
 //! SIGCHLD is at its default for a probe's life ([`ChildrenWaited`]), so
 //! the kernel never reaps the leader itself: it stays the probe's zombie,
@@ -52,7 +53,6 @@
 use std::ffi::OsStr;
 use std::io::{ErrorKind, Read};
 use std::os::fd::AsFd;
-use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
@@ -100,10 +100,11 @@ pub(super) enum Probed<V = String> {
     /// As [`Probed::Answered`], but the line it printed is empty.
     Silent,
     /// The spawn found no such file, and nothing of that name is there
-    /// for this user to execute ([`found_at`]).
+    /// for this user to execute ([`candidates`]).
     NotFound,
     /// The spawn failed otherwise, with this error: ENOENT included,
-    /// where the file is there and its `#!` interpreter is not.
+    /// where the file is there and its `#!` interpreter is not
+    /// ([`spawned`]).
     Unstarted(String),
     /// SIGCHLD's default was refused, so nothing was spawned.
     NotAsked,
@@ -161,25 +162,123 @@ impl Probed {
     }
 }
 
+/// What one probe saw, and the file it spawned to see it (#515): the
+/// path a found line names. `None` where nothing was spawned by a path:
+/// `execvp`'s own search spawned it, or nothing was spawned at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Probe {
+    pub(super) probed: Probed,
+    pub(super) at: Option<PathBuf>,
+}
+
+impl From<Probed> for Probe {
+    fn from(probed: Probed) -> Probe {
+        Probe { probed, at: None }
+    }
+}
+
+impl Probe {
+    /// [`Probed::version`].
+    pub(super) fn version(&self) -> Option<String> {
+        self.probed.version()
+    }
+}
+
 pub(super) fn tool_version(program: &str) -> Option<String> {
     tool_probed(program).version()
 }
 
-/// What `program` did when doctor asked its version (#515).
-pub(super) fn tool_probed(program: &str) -> Probed {
-    let mut command = Command::new(program);
+/// What `program` did when doctor asked its version (#515), looked up on
+/// `PATH` ([`probed_on`]).
+pub(super) fn tool_probed(program: &str) -> Probe {
+    let path = std::env::var_os("PATH");
+    probed_on(program, path.as_deref())
+}
+
+/// [`tool_probed`], with `program` looked up on `search`.
+pub(super) fn probed_on(program: &str, search: Option<&OsStr>) -> Probe {
     // POSIX `sh` has no portable `--version`; dash exits 2 for it even
     // though the executable is healthy. The exec adapter needs presence,
     // not a shell brand, so probe the one operation every `sh` promises.
-    let read: fn(Vec<u8>) -> String = if program == "sh" {
-        command.args(["-c", "printf 'POSIX shell'"]);
-        |out| String::from_utf8_lossy(&out).into()
-    } else {
-        command.arg("--version");
-        |out| safe_line(&out)
+    let sh = program == "sh";
+    let args: &[&str] = match sh {
+        true => &["-c", "printf 'POSIX shell'"],
+        false => &["--version"],
+    };
+    let read: fn(Vec<u8>) -> String = match sh {
+        true => |out| String::from_utf8_lossy(&out).into(),
+        false => |out| safe_line(&out),
     };
     let line = |out| Some(read(out)).filter(|line: &String| !line.is_empty());
-    probed_with(command, VERSION_BOUND, &mut sent, disposed, line)
+    let mut at = None;
+    let spawn = || spawned(program, search, args, &mut at);
+    let probed = probed_by(spawn, VERSION_BOUND, &mut sent, disposed, line);
+    Probe { probed, at }
+}
+
+/// The child spawned for `program` with `args`, and in `at` the file it
+/// is, searched for as `execvp` searches. Each file of that name on
+/// `search` that this user may execute ([`candidates`]) is spawned in
+/// turn by its path, with `program` as its argv[0]. A spawn that fails
+/// with ENOENT (its `#!` interpreter or its loader is missing) goes on to
+/// the next, as `execvp` does: no child exists after a failed spawn, so
+/// nothing is killed, settled or reaped twice. The first whose spawn does
+/// anything else is the one spawned and named; when every one failed with
+/// ENOENT, it could not be started, and the first is named. With no
+/// candidate, `program` is spawned as it is: a path is its own file, and
+/// a name keeps `execvp`'s own search, naming no file.
+fn spawned<V>(
+    program: &str,
+    search: Option<&OsStr>,
+    args: &[&str],
+    at: &mut Option<PathBuf>,
+) -> Result<Child, Probed<V>> {
+    let command = |file: &Path| {
+        let mut command = Command::new(file);
+        command.arg0(program).args(args);
+        command
+    };
+    let mut unstarted = None;
+    for candidate in candidates(program, search) {
+        match spawn(&mut command(&candidate)) {
+            Err(error) if error.kind() == ErrorKind::NotFound => {
+                at.get_or_insert(candidate);
+                unstarted.get_or_insert(error);
+            }
+            spawned => {
+                *at = Some(candidate);
+                return spawned.map_err(|error| Probed::Unstarted(error.to_string()));
+            }
+        }
+    }
+    if let Some(error) = unstarted {
+        return Err(Probed::Unstarted(error.to_string()));
+    }
+    *at = program.contains('/').then(|| PathBuf::from(program));
+    let spawned = spawn(&mut command(Path::new(program)));
+    spawned.map_err(|error| unspawned(error, at.as_deref().filter(|at| executable(at))))
+}
+
+/// What a spawn that failed with `error` saw, where `there` is the file
+/// it named when this user may execute it: ENOENT is not found only where
+/// nothing is there. A file that is there, whose `#!` interpreter is
+/// missing, could not be started.
+fn unspawned<V>(error: std::io::Error, there: Option<&Path>) -> Probed<V> {
+    match (error.kind(), there) {
+        (ErrorKind::NotFound, None) => Probed::NotFound,
+        _ => Probed::Unstarted(error.to_string()),
+    }
+}
+
+/// `command` spawned as a probe spawns it: stdin null, both outputs
+/// piped, in a process group of its own.
+fn spawn(command: &mut Command) -> std::io::Result<Child> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
 }
 
 /// The version of a SELECTED executable, asked as native asks it: the
@@ -224,46 +323,42 @@ fn probed_with<V>(
     set: Sigaction,
     read: impl FnOnce(Vec<u8>) -> Option<V>,
 ) -> Probed<V> {
+    let spawned = || spawn(&mut command).map_err(|error| unspawned(error, None));
+    probed_by(spawned, bound, call, set, read)
+}
+
+/// What the child `spawn` gives did, probed as [`answered_with`] probes
+/// it; `spawn` runs only once SIGCHLD's default is held, and a default
+/// that `set` refuses spawns nothing.
+fn probed_by<V>(
+    spawn: impl FnOnce() -> Result<Child, Probed<V>>,
+    bound: Duration,
+    call: &mut Calls<'_>,
+    set: Sigaction,
+    read: impl FnOnce(Vec<u8>) -> Option<V>,
+) -> Probed<V> {
     let Some(_waited) = ChildrenWaited::held(set) else {
         return Probed::NotAsked;
     };
     let deadline = Instant::now() + bound;
-    let spawned = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .process_group(0)
-        .spawn();
-    match spawned {
+    match spawn() {
         Ok(child) => settled_with(child, deadline, call, read),
-        Err(error) if error.kind() == ErrorKind::NotFound => missing(command.get_program(), error),
-        Err(error) => Probed::Unstarted(error.to_string()),
+        Err(unspawned) => unspawned,
     }
 }
 
-/// What a spawn of `program` that failed with ENOENT saw: not found only
-/// where [`found_at`] finds nothing this user may execute. A file that is
-/// there, whose `#!` interpreter is missing, could not be started.
-fn missing<V>(program: &OsStr, error: std::io::Error) -> Probed<V> {
-    let path = std::env::var_os("PATH");
-    match found_at(program, path.as_deref()).filter(|at| executable(at)) {
-        Some(_) => Probed::Unstarted(error.to_string()),
-        None => Probed::NotFound,
-    }
-}
-
-/// The file `execvp` runs for `binary`: the binary itself when it names a
-/// path, and otherwise the first regular file of that name on `search`
-/// that this user may execute. `boundary::on_path` asks no execute
-/// permission, so it is asked here.
-pub(super) fn found_at(binary: impl AsRef<OsStr>, search: Option<&OsStr>) -> Option<PathBuf> {
-    let binary = binary.as_ref();
-    if binary.as_bytes().contains(&b'/') {
-        return Some(PathBuf::from(binary));
-    }
-    std::env::split_paths(search?)
-        .map(|dir| dir.join(binary))
-        .find(|candidate| executable(candidate))
+/// Each file `execvp` may run for `binary` on `search`, in its order:
+/// every regular file of that name this user may execute. A binary that
+/// names a path is not searched for, and has none. `boundary::on_path`
+/// asks no execute permission, so it is asked here.
+pub(super) fn candidates<'a>(
+    binary: &'a str,
+    search: Option<&'a OsStr>,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    let search = search.filter(|_| !binary.contains('/'));
+    (search.into_iter().flat_map(std::env::split_paths))
+        .map(move |dir| dir.join(binary))
+        .filter(|candidate| executable(candidate))
 }
 
 /// A regular file, after links, that this user may execute: `execvp`
@@ -598,4 +693,4 @@ fn seen(leader: Pid) -> Option<Leader> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

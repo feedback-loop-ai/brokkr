@@ -27,7 +27,12 @@ fn plant(dir: &Path, name: &str, body: &str) -> PathBuf {
 }
 
 /// [`plant`], with `interpreter` on its `#!` line.
-fn planted(dir: &Path, name: &str, interpreter: &Path, body: &str) -> PathBuf {
+pub(in crate::doctor) fn planted(
+    dir: &Path,
+    name: &str,
+    interpreter: &Path,
+    body: &str,
+) -> PathBuf {
     let path = dir.join(name);
     let mut writer = Command::new("/bin/sh")
         .args(["-c", "printf '#!%s\\n%s\\n' \"$1\" \"$2\" > \"$0\""])
@@ -1105,7 +1110,7 @@ fn scripted(body: &str) -> Probed {
     let dir = tempfile::tempdir().unwrap();
     let tool = plant(dir.path(), "provider", body);
     let program = tool.to_str().unwrap().to_owned();
-    timed(move || tool_probed(&program)).0
+    timed(move || tool_probed(&program).probed).0
 }
 
 /// The issue's own wrapper: it refuses `--version` with exit 1 and its
@@ -1171,7 +1176,8 @@ fn a_tool_answering_is_its_version() {
 fn a_path_that_does_not_exist_is_not_found() {
     let dir = tempfile::tempdir().unwrap();
     let absent = dir.path().join("absent");
-    assert_eq!(tool_probed(absent.to_str().unwrap()), Probed::NotFound);
+    let probe = tool_probed(absent.to_str().unwrap());
+    assert_eq!(probe.probed, Probed::NotFound);
 }
 
 /// A script that is there, whose `#!` names an interpreter that is not,
@@ -1183,5 +1189,5 @@ fn a_script_whose_interpreter_is_missing_is_found_and_unstarted() {
     let interpreter = dir.path().join("absent");
     let tool = planted(dir.path(), "provider", &interpreter, "exit 0");
     let unstarted = Probed::Unstarted("No such file or directory (os error 2)".into());
-    assert_eq!(tool_probed(tool.to_str().unwrap()), unstarted);
+    assert_eq!(tool_probed(tool.to_str().unwrap()).probed, unstarted);
 }

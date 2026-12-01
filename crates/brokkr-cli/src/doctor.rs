@@ -21,7 +21,7 @@ use brokkr_runtime::{resolve_agent, Adapters, Availability, Library};
 use crate::boundary;
 use crate::render::Safe;
 use paths::Paths;
-use version::{invocation_version, tool_probed, tool_version, Probed};
+use version::{invocation_version, tool_probed, tool_version, Probe};
 
 mod capabilities;
 mod floors;
@@ -210,7 +210,7 @@ struct Observed {
 /// version of THAT executable, and the composite over the same seams.
 /// Injected so the shipped tests build synthetic homes instead of
 /// resolving the operator's real one.
-type CompositeProbe = fn(&Adapter, fn(&str) -> Probed) -> Observed;
+type CompositeProbe = fn(&Adapter, fn(&str) -> Probe) -> Observed;
 
 /// The composite's canonical digest and plugin component, as the detail
 /// line and the qualification record both need them. Named rather than
@@ -238,7 +238,7 @@ fn composite_identity(composite: DshComposite) -> (String, String) {
 ///
 /// The report's ordinary probe runs a NAME, and is not used here: DSH is
 /// probed as the INVOCATION its selection carries (`invocation_version`).
-fn dsh_provider_line(adapter: &Adapter, _: fn(&str) -> Probed) -> Observed {
+fn dsh_provider_line(adapter: &Adapter, _: fn(&str) -> Probe) -> Observed {
     dsh_provider_line_probing(adapter, invocation_version)
 }
 
@@ -401,7 +401,7 @@ fn composite_detail(
 fn probe_providers(
     report: &mut Report,
     adapters_root: &Path,
-    probe: fn(&str) -> Probed,
+    probe: fn(&str) -> Probe,
     composite: CompositeProbe,
 ) -> Availability {
     let mut availability = Availability::unspecified();
@@ -750,7 +750,7 @@ fn report_realm_dialects(
 /// for the DSH composite reader, so a report is assembled without a
 /// provider home on disk.
 #[cfg(test)]
-fn no_composite(adapter: &Adapter, probe: fn(&str) -> Probed) -> Observed {
+fn no_composite(adapter: &Adapter, probe: fn(&str) -> Probe) -> Observed {
     Observed {
         binary: adapter.binary.clone(),
         version: probe(&adapter.binary).version(),
@@ -769,7 +769,7 @@ fn doctor_with_probe(
     library_root: &Path,
     adapters_root: &Path,
     secrets_store: &Path,
-    probe: fn(&str) -> Probed,
+    probe: fn(&str) -> Probe,
     ambient: fn(&str) -> bool,
 ) -> Report {
     doctor_in(
@@ -795,7 +795,7 @@ fn doctor_in(
     library_root: &Path,
     adapters_root: &Path,
     secrets_store: &Path,
-    probe: fn(&str) -> Probed,
+    probe: fn(&str) -> Probe,
     ambient: fn(&str) -> bool,
     boundary: Boundary,
     compiled: Option<anyhow::Result<brokkr_runtime::Bundle>>,
@@ -832,7 +832,7 @@ fn doctor_in(
 fn doctor_observed(
     bundle: &folder::Inspected,
     paths: Paths<'_>,
-    probe: fn(&str) -> Probed,
+    probe: fn(&str) -> Probe,
     ambient: fn(&str) -> bool,
     boundary: Boundary,
     composite: CompositeProbe,
