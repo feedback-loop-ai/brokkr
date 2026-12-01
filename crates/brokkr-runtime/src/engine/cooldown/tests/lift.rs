@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use brokkr_store::{LiftId, NewLiftGrant, QueueRefusal, Store, StoreError};
 use time::Duration;
 
+use super::held_panel::assert_a_probed_twice_b_once;
 use super::held_route::{holds_written, legs, slicing, unended_holds, Gates, Shared};
 use super::held_wait::{effect_of, held_until, retried_without_a_park, standing};
 use super::probe_rounds::{append_second_row_with, second_run, second_run_with_attempt};
@@ -417,6 +418,20 @@ fn assert_lifted_retry(dir: &Path, engine: &Engine) {
     retried_without_a_park(engine);
 }
 
+/// Drive the resumed engine, then hold its lifted retry to the one start
+/// that consumed `grant`, on `effect_id`, `answered` or not.
+fn drive_lifted_retry(
+    (dir, journal): (&Path, &Path),
+    resumed: &mut Engine,
+    (grant, effect_id): (LiftId, &str),
+    answered: bool,
+) {
+    resumed.drive().unwrap();
+    assert_lifted_retry(dir, resumed);
+    assert_single_start(journal, Some(grant.0), None, answered);
+    assert_eq!(start_rows(journal)[0].effect_id, effect_id);
+}
+
 /// Decision 0106 ruling 3 (slice 0106c3a): after a probe's rate-limit refusal
 /// writes round 2 in the same drive, the next probe's `'start'` row carries
 /// round 2 rather than the terminal event's round 1.
@@ -727,12 +742,9 @@ fn a_held_wait_lifted_early_probes_once_on_the_same_effect() {
 
     let (mut resumed, resumed_now) =
         resumed_at_clock(fx.dir.path(), fx.compiled, &fx.run_id, 2, fx.t0);
-    resumed.drive().unwrap();
-
-    assert_lifted_retry(fx.dir.path(), &resumed);
+    let at = (fx.dir.path(), fx.journal.as_path());
+    drive_lifted_retry(at, &mut resumed, (grant_id, &fx.effect_id), true);
     assert!(*resumed_now.lock().unwrap() < fx.until);
-    assert_single_start(&fx.journal, Some(grant_id.0), None, true);
-    assert_eq!(start_rows(&fx.journal)[0].effect_id, fx.effect_id);
 }
 
 /// Decision 0106: a lift grant is consumed by its one probe and no longer
@@ -810,11 +822,8 @@ fn a_direct_runs_lift_is_driven_by_resume_and_probes_once_on_the_same_effect() {
         .unwrap();
     assert_eq!(queued, 0, "direct run has no queue entry");
     let (mut resumed, _rnow) = resumed_at_clock(fx.dir.path(), fx.compiled, &fx.run_id, 2, fx.t0);
-    resumed.drive().unwrap();
-
-    assert_lifted_retry(fx.dir.path(), &resumed);
-    assert_single_start(&fx.journal, Some(grant_id.0), None, false);
-    assert_eq!(start_rows(&fx.journal)[0].effect_id, fx.effect_id);
+    let at = (fx.dir.path(), fx.journal.as_path());
+    drive_lifted_retry(at, &mut resumed, (grant_id, &fx.effect_id), false);
 }
 
 /// Decision 0106: a lift on an ordinary wait with no live engine is taken once
@@ -1264,6 +1273,21 @@ fn two_site_lift_engine(
     (engine, now, compiled)
 }
 
+/// The partial-lift tests' two-site wait: site `a` ends at `+600s` and `b`
+/// at `+60s`, both under a `700s` maximum, with the journal and the run id.
+fn late_a_early_b() -> (
+    tempfile::TempDir,
+    Engine,
+    Arc<Mutex<OffsetDateTime>>,
+    (PathBuf, String),
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let (engine, now, _compiled) = two_site_lift_engine(dir.path(), (600, 60), (700, 700));
+    let journal = engine.store.path().to_path_buf();
+    let run_id = engine.run_id.clone();
+    (dir, engine, now, (journal, run_id))
+}
+
 fn assert_own_answered_start(journal: &Path, run_id: &str, gid: LiftId, token: &str) {
     let own: Vec<_> = start_rows(journal)
         .into_iter()
@@ -1355,10 +1379,7 @@ fn resumed_panel_at(
 #[test]
 fn a_partial_lift_on_a_two_site_wait_probes_only_the_lifted_site_early() {
     own_engine!();
-    let dir = tempfile::tempdir().unwrap();
-    let (mut engine, now, _compiled) = two_site_lift_engine(dir.path(), (600, 60), (700, 700));
-    let journal = engine.store.path().to_path_buf();
-    let run_id = engine.run_id.clone();
+    let (dir, mut engine, now, (journal, run_id)) = late_a_early_b();
 
     let grant_id: Arc<Mutex<Option<LiftId>>> = Arc::new(Mutex::new(None));
     let (g_slot, check_dir, db) = (
@@ -1570,14 +1591,7 @@ fn a_lifted_held_site_does_not_block_later_resumes_and_retries_at_siblings_until
         after_b,
         "must not sleep to answered site a's +600s until"
     );
-    assert_eq!(
-        logs(dir.path(), "a"),
-        ["attempt:refuse", "probe", "probe", "attempt:succeed"]
-    );
-    assert_eq!(
-        logs(dir.path(), "b"),
-        ["attempt:refuse", "probe", "attempt:succeed"]
-    );
+    assert_a_probed_twice_b_once(dir.path());
 }
 
 /// Fix round 0106c3ar1, L2 (mixed held + ordinary): when the sole held site
@@ -1604,10 +1618,7 @@ fn a_lifted_held_site_with_an_ordinary_sibling_sleeps_the_sibling_and_retries() 
 #[test]
 fn a_lifted_answer_is_evicted_if_its_route_is_recooled_before_its_sibling() {
     own_engine!();
-    let dir = tempfile::tempdir().unwrap();
-    let (mut engine, now, _compiled) = two_site_lift_engine(dir.path(), (600, 60), (700, 700));
-    let journal = engine.store.path().to_path_buf();
-    let run_id = engine.run_id.clone();
+    let (dir, mut engine, now, (journal, run_id)) = late_a_early_b();
     let peer = second_run_with_attempt(dir.path(), Some("peer-recool"));
     let db = journal.clone();
     let peer_end = *now.lock().unwrap() + Duration::seconds(90);

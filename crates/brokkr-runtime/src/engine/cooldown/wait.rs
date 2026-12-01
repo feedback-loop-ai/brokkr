@@ -246,11 +246,10 @@ impl Engine {
         if self.moved_from_the_effect()? {
             return Ok(WaitRound::Stopped);
         }
-        let mut snap = match self.wait_snapshot(events, effect_id, waits, &round.answers) {
+        let mut snap = match self.round_snapshot(events, effect_id, round) {
             Ok(snap) => snap,
             Err(park) => return Ok(WaitRound::Parked(*park)),
         };
-        snap.evict_recooled(waits, &mut round.answers);
         loop {
             // The maximum is judged before every wait this round takes,
             // including a re-wait to an end another run moved during the
@@ -282,11 +281,10 @@ impl Engine {
             // grant clears its lifted site's own `until` and ordinary rows,
             // while a standing probe hold or a row on an unlifted or fenced
             // route holds it.
-            snap = match self.wait_snapshot(events, effect_id, waits, &round.answers) {
+            snap = match self.round_snapshot(events, effect_id, round) {
                 Ok(snap) => snap,
                 Err(park) => return Ok(WaitRound::Parked(*park)),
             };
-            snap.evict_recooled(waits, &mut round.answers);
             if snap.ends.any_ready_at(snap.now) {
                 break;
             }

@@ -7,14 +7,30 @@
 //! start a hold refused all count, and a hold that never ends parks the run
 //! at its maximum, within one slice.
 
+use brokkr_core::park::Park;
 use brokkr_core::{EventEnvelope, ProbeAnswer, ProviderWait};
 use time::{Duration as TimeDuration, OffsetDateTime};
 
 use super::super::held::SiteMax;
+use super::super::lift::WaitSnapshot;
 use super::super::{episode_by_site, park_of, CooldownError, Engine, Episode};
 use super::WaitRound;
 
 impl Engine {
+    /// `round`'s wait snapshot, with the answers it carried for sites that
+    /// have since cooled again evicted: the one read the round takes before
+    /// its first wait and after every sleep.
+    pub(super) fn round_snapshot(
+        &self,
+        events: &[EventEnvelope],
+        effect_id: &str,
+        round: &mut Round<'_>,
+    ) -> Result<WaitSnapshot, Box<Park>> {
+        let snap = self.wait_snapshot(events, effect_id, round.waits, &round.answers)?;
+        snap.evict_recooled(round.waits, &mut round.answers);
+        Ok(snap)
+    }
+
     /// The effect's episode, and the latest end it counts: `counted`, or
     /// a later end of the episode's own stored rows, so a round written
     /// before this wait is never charged as time waited on another's.
