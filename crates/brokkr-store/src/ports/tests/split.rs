@@ -39,7 +39,7 @@ fn seed_two_events(
     (e1, e2)
 }
 
-fn waits_effect_payload(until_a: &str, until_b: &str) -> Value {
+pub(super) fn waits_effect_payload(until_a: &str, until_b: &str) -> Value {
     json!({
         "effect_id": "eff-wait",
         "attempt_id": "att-wait",

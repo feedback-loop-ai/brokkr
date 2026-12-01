@@ -143,13 +143,14 @@ pub(crate) fn doctor(
         bundle,
         realms,
         db,
+        store,
         secrets_file,
     }: DoctorArgs,
 ) -> Result<ExitCode> {
     let cwd = std::env::current_dir().unwrap_or_default();
     let report = doctor::doctor(
         bundle.as_deref(),
-        db.as_deref(),
+        (db.as_deref(), store.as_deref()),
         &DoctorDefaults::of_in(
             cwd,
             secrets_file,

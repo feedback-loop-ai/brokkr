@@ -1,14 +1,15 @@
 //! PostgreSQL implementation of [`brokkr_store::ports::ProjectionStore`] (decision 0128 ruling 5).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventEnvelope;
 use brokkr_core::event_index::Indexed;
 use brokkr_store::ports::{
-    checked_seq, manifest_meta, missing_manifest_feature, read_verified_log, rebuild_run_header,
-    reconcile_projection_batch, sort_verified_runs, validate_projection_apply, EventLog,
-    ProjectionBatchOps, ProjectionPlan, StoredProjectionRun,
+    checked_seq, evaluate_projection_parity, manifest_meta, missing_manifest_feature,
+    read_verified_log, rebuild_run_header, reconcile_projection_batch, sort_verified_runs,
+    validate_projection_apply, EventLog, ProjectionBatchOps, ProjectionParity, ProjectionPlan,
+    StoredProjectionEvent, StoredProjectionRun, VerifiedRun,
 };
 use brokkr_store::StoreError;
 use serde_json::Value;
@@ -16,7 +17,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::PgError;
 use crate::schema::{decode_pg_text, encode_pg_text, jsonb_param};
-use crate::wire::PgClient;
+use crate::wire::{PgClient, PgRow};
 
 const LOCK_PROJECTED_RUN_ADVISORY_SQL: &str = "SELECT pg_advisory_xact_lock($1::bigint)";
 const LOCK_PROJECTED_RUN_SQL: &str = "SELECT feature, bundle_name, created_at, head_seq, head_hash
@@ -46,10 +47,17 @@ const UPSERT_PROJECTED_RUN_SQL: &str =
          head_hash = EXCLUDED.head_hash";
 const LIST_PROJECTED_RUNS_SQL: &str =
     "SELECT run_id, feature, created_at FROM brokkr_projected_runs";
+const LIST_PROJECTED_HEADERS_SQL: &str =
+    "SELECT run_id, feature, bundle_name, created_at, head_seq, head_hash FROM brokkr_projected_runs";
+const LIST_ALL_PROJECTED_EVENTS_SQL: &str =
+    "SELECT run_id, seq, event_id, event_type, attempt_id, member, event_hash, recorded_at, payload_json
+     FROM brokkr_projected_events
+     ORDER BY run_id, seq";
 const LOCK_PROJECTION_TABLES_SQL: &str =
     "LOCK TABLE brokkr_projected_runs, brokkr_projected_events IN EXCLUSIVE MODE";
 const DELETE_PROJECTED_EVENTS_SQL: &str = "DELETE FROM brokkr_projected_events";
 const DELETE_PROJECTED_RUNS_SQL: &str = "DELETE FROM brokkr_projected_runs";
+const COUNT_ALL_PROJECTED_EVENTS_SQL: &str = "SELECT COUNT(*) FROM brokkr_projected_events";
 
 struct StoredRun {
     head: StoredProjectionRun,
@@ -87,6 +95,18 @@ pub(crate) fn apply_envelopes(
 /// after decoding escaped NUL/backslash text. Equal `created_at` timestamps
 /// tie-break by `run_id` byte order so incremental `apply_envelopes` and
 /// `rebuild_from` produce identical ordering regardless of insertion sequence.
+fn row_str(row: &PgRow, idx: usize) -> Result<String, StoreError> {
+    Ok(row
+        .get_str(idx)
+        .map_err(PgError::into_store_error)?
+        .to_string())
+}
+
+fn row_decoded(row: &PgRow, idx: usize) -> Result<String, StoreError> {
+    decode_pg_text(row.get_str(idx).map_err(PgError::into_store_error)?)
+        .map_err(PgError::into_store_error)
+}
+
 pub(crate) fn list_runs(
     client: &mut PgClient,
 ) -> Result<Vec<(String, String, String)>, StoreError> {
@@ -95,15 +115,7 @@ pub(crate) fn list_runs(
         .map_err(PgError::into_store_error)?;
     let mut rows = Vec::with_capacity(res.rows.len());
     for row in &res.rows {
-        let run_id = row
-            .get_str(0)
-            .map_err(PgError::into_store_error)?
-            .to_string();
-        let feature = decode_pg_text(row.get_str(1).map_err(PgError::into_store_error)?)
-            .map_err(PgError::into_store_error)?;
-        let created_at = decode_pg_text(row.get_str(2).map_err(PgError::into_store_error)?)
-            .map_err(PgError::into_store_error)?;
-        rows.push((created_at, run_id, feature));
+        rows.push((row_decoded(row, 2)?, row_str(row, 0)?, row_decoded(row, 1)?));
     }
     rows.sort();
     Ok(rows
@@ -112,36 +124,195 @@ pub(crate) fn list_runs(
         .collect())
 }
 
+/// List projected run headers (`feature`, `created_at`, `head_seq`,
+/// `head_hash`) in deterministic `(created_at, run_id)` UTF-8 byte order.
+#[cfg(test)]
+pub(crate) fn list_run_headers(
+    client: &mut PgClient,
+) -> Result<Vec<(String, StoredProjectionRun)>, StoreError> {
+    Ok(list_run_headers_with_bundle(client)?
+        .into_iter()
+        .map(|(id, hdr, _)| (id, hdr))
+        .collect())
+}
+
+fn list_run_headers_with_bundle(
+    client: &mut PgClient,
+) -> Result<Vec<(String, StoredProjectionRun, String)>, StoreError> {
+    let res = client
+        .query(LIST_PROJECTED_HEADERS_SQL, &[])
+        .map_err(PgError::into_store_error)?;
+    let mut rows = Vec::with_capacity(res.rows.len());
+    for row in &res.rows {
+        let run_id = row_str(row, 0)?;
+        let feature = row_decoded(row, 1)?;
+        let bundle_name = row_decoded(row, 2)?;
+        let created_at = row_decoded(row, 3)?;
+        let raw_seq = row.get_i64(4).map_err(PgError::into_store_error)?;
+        let head_seq = u64::try_from(raw_seq).map_err(|_| divergent(&run_id))?;
+        let head_hash = row_str(row, 5)?;
+        rows.push((
+            run_id,
+            StoredProjectionRun {
+                feature,
+                created_at,
+                head_seq,
+                head_hash,
+            },
+            bundle_name,
+        ));
+    }
+    rows.sort_by(|a, b| {
+        a.1.created_at
+            .cmp(&b.1.created_at)
+            .then_with(|| a.0.cmp(&b.0))
+    });
+    Ok(rows)
+}
+
 pub(crate) fn rebuild_from(client: &mut PgClient, log: &dyn EventLog) -> Result<u64, StoreError> {
     client.in_transaction(
         |tx| {
             tx.query(LOCK_PROJECTION_TABLES_SQL, &[])
                 .map_err(PgError::into_store_error)?;
             let mut verified = read_verified_log(log)?;
-            sort_verified_runs(&mut verified);
-            tx.query(DELETE_PROJECTED_EVENTS_SQL, &[])
-                .map_err(PgError::into_store_error)?;
-            tx.query(DELETE_PROJECTED_RUNS_SQL, &[])
-                .map_err(PgError::into_store_error)?;
-            let mut total = 0u64;
-            for run in &verified {
-                let (feature, created_at, head_seq, head_hash) = rebuild_run_header(run);
-                let (_, bundle_name) = manifest_meta(&run.manifest);
-                let meta = ProjectedRunMeta {
-                    feature,
-                    bundle_name,
-                    created_at,
-                    head_seq,
-                    head_hash,
-                };
-                upsert_projected_run(tx, &run.run_id, &meta)?;
-                insert_projected_events(tx, &run.run_id, &run.events)?;
-                total += run.events.len() as u64;
-            }
-            Ok(total)
+            rebuild_from_verified_tx(tx, &mut verified)
         },
         PgError::into_store_error,
     )
+}
+
+pub(crate) fn rebuild_from_verified_tx(
+    tx: &mut PgClient,
+    verified: &mut [VerifiedRun],
+) -> Result<u64, StoreError> {
+    sort_verified_runs(verified);
+    tx.query(DELETE_PROJECTED_EVENTS_SQL, &[])
+        .map_err(PgError::into_store_error)?;
+    tx.query(DELETE_PROJECTED_RUNS_SQL, &[])
+        .map_err(PgError::into_store_error)?;
+    let mut total = 0u64;
+    for run in verified.iter() {
+        let (feature, created_at, head_seq, head_hash) = rebuild_run_header(run);
+        let (_, bundle_name) = manifest_meta(&run.manifest);
+        let meta = ProjectedRunMeta {
+            feature,
+            bundle_name,
+            created_at,
+            head_seq,
+            head_hash,
+        };
+        upsert_projected_run(tx, &run.run_id, &meta)?;
+        insert_projected_events(tx, &run.run_id, &run.events)?;
+        total += run.events.len() as u64;
+    }
+    Ok(total)
+}
+
+pub(crate) fn decode_count(rows: &[PgRow]) -> Result<u64, PgError> {
+    let [row] = rows else {
+        return Err(PgError::Protocol(format!(
+            "expected exactly 1 count row, got {}",
+            rows.len()
+        )));
+    };
+    let raw = row.get_i64(0)?;
+    u64::try_from(raw)
+        .map_err(|_| PgError::Protocol(format!("expected non-negative count, got {raw}")))
+}
+
+pub(crate) fn count_projected_events(client: &mut PgClient) -> Result<u64, StoreError> {
+    let res = client
+        .query(COUNT_ALL_PROJECTED_EVENTS_SQL, &[])
+        .map_err(PgError::into_store_error)?;
+    decode_count(&res.rows).map_err(PgError::into_store_error)
+}
+
+pub(crate) fn inspect_projection_parity_tx(
+    tx: &mut PgClient,
+    verified: &[VerifiedRun],
+) -> Result<ProjectionParity, StoreError> {
+    let header_rows = list_run_headers_with_bundle(tx)?;
+    let events = list_projected_events(tx)?;
+    let headers: Vec<(String, StoredProjectionRun)> = header_rows
+        .iter()
+        .map(|(id, hdr, _)| (id.clone(), hdr.clone()))
+        .collect();
+    // `event_log::read_verified_log_tx` verifies every chain before returning (verified by
+    // `ports_tests::doctor_snapshot_checks_bundle_name_and_isolates_concurrent_commits`).
+    let mut parity = evaluate_projection_parity(verified, &headers, &events)
+        .expect("verified runs already passed chain verification");
+    reconcile_bundle_name_parity(verified, &header_rows, &events, &mut parity);
+    Ok(parity)
+}
+
+fn reconcile_bundle_name_parity(
+    verified: &[VerifiedRun],
+    header_rows: &[(String, StoredProjectionRun, String)],
+    events: &[StoredProjectionEvent],
+    parity: &mut ProjectionParity,
+) {
+    let by_id: BTreeMap<&str, (&StoredProjectionRun, &str)> = header_rows
+        .iter()
+        .map(|(id, hdr, bundle)| (id.as_str(), (hdr, bundle.as_str())))
+        .collect();
+    for run in verified {
+        let Some((hdr, stored_bundle)) = by_id.get(run.run_id.as_str()) else {
+            continue;
+        };
+        let (_, expected_bundle) = manifest_meta(&run.manifest);
+        if *stored_bundle == expected_bundle {
+            continue;
+        }
+        let run_events: Vec<StoredProjectionEvent> = events
+            .iter()
+            .filter(|ev| ev.run_id == run.run_id)
+            .cloned()
+            .collect();
+        let single = evaluate_projection_parity(
+            std::slice::from_ref(run),
+            &[(run.run_id.clone(), (*hdr).clone())],
+            &run_events,
+        )
+        .expect("run already passed evaluate_projection_parity");
+        if single.divergent_runs == 0 {
+            parity.divergent_runs += 1;
+            parity.lagging_runs -= single.lagging_runs;
+        }
+    }
+}
+
+fn list_projected_events(client: &mut PgClient) -> Result<Vec<StoredProjectionEvent>, StoreError> {
+    let res = client
+        .query(LIST_ALL_PROJECTED_EVENTS_SQL, &[])
+        .map_err(PgError::into_store_error)?;
+    res.rows
+        .iter()
+        .map(|row| decode_projected_event_row(row).map_err(PgError::into_store_error))
+        .collect()
+}
+
+fn decode_projected_event_row(row: &PgRow) -> Result<StoredProjectionEvent, PgError> {
+    let run_id = row.get_str(0)?.to_string();
+    let seq = row.get_i64(1)?;
+    let event_id = decode_pg_text(row.get_str(2)?)?;
+    let event_type = row.get_str(3)?.to_string();
+    let attempt_id = row.get_opt_str(4)?.map(decode_pg_text).transpose()?;
+    let member = row.get_opt_str(5)?.map(decode_pg_text).transpose()?;
+    let event_hash = row.get_str(6)?.to_string();
+    let recorded_at = decode_pg_text(row.get_str(7)?)?;
+    let payload = row.get_str(8)?.to_string();
+    Ok(StoredProjectionEvent {
+        run_id,
+        seq,
+        event_id,
+        event_type,
+        attempt_id,
+        member,
+        event_hash,
+        recorded_at,
+        payload,
+    })
 }
 
 fn projection_run_lock_key(run_id: &str) -> i64 {
@@ -266,13 +437,12 @@ fn query_event_count(
     sql: &str,
     run_id: &str,
     limit: i64,
-) -> Result<i64, StoreError> {
+) -> Result<u64, StoreError> {
     let limit_str = limit.to_string();
     let res = tx
         .query(sql, &[Some(run_id), Some(&limit_str)])
         .map_err(PgError::into_store_error)?;
-    // SQL `SELECT COUNT(*)` always returns one row; verified by `ports_tests`.
-    res.rows[0].get_i64(0).map_err(PgError::into_store_error)
+    decode_count(&res.rows).map_err(PgError::into_store_error)
 }
 
 fn refuse_out_of_range_events(
@@ -293,7 +463,7 @@ fn verify_stored_event_count(
     head_seq: u64,
 ) -> Result<(), StoreError> {
     let expected = checked_seq(head_seq)?;
-    if query_event_count(tx, SELECT_IN_RANGE_COUNT_SQL, run_id, expected)? != expected {
+    if query_event_count(tx, SELECT_IN_RANGE_COUNT_SQL, run_id, expected)? != head_seq {
         return Err(divergent(run_id));
     }
     Ok(())

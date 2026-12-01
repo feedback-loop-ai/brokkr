@@ -23,10 +23,10 @@ use super::sqlite_schema::{read_user_version, ExpectedSchema, SchemaMatch};
 
 use super::{
     checked_seq, divergent, missing_manifest_feature, normalize_storage_path,
-    open_standalone_store, projection_ops::resolve_projection_listing, read_verified_log,
-    rebuild_run_header, reconcile_projection_batch, reject_non_regular_file, reject_symlink,
-    sort_verified_runs, sqlite_sidecar_path, validate_projection_apply, EventLog,
-    ProjectionBatchOps, ProjectionPlan, ProjectionStore, RunMetadata, StoredProjectionRun,
+    open_standalone_store, projection_ops::resolve_projection_listing, read_only_store,
+    read_verified_log, rebuild_run_header, reconcile_projection_batch, sort_verified_runs,
+    validate_projection_apply, EventLog, ProjectionBatchOps, ProjectionPlan, ProjectionSnapshot,
+    ProjectionStore, RunMetadata, StoredProjectionEvent, StoredProjectionRun,
 };
 
 const PROJECTION_SCHEMA_VERSION_V1: &str = "1";
@@ -125,6 +125,12 @@ const UPSERT_META_SQL: &str =
     "INSERT OR REPLACE INTO projection_meta (key, value) VALUES ('projection_schema', ?1)";
 const LIST_PROJECTED_RUNS_SQL: &str =
     "SELECT run_id, feature, created_at FROM projected_runs ORDER BY created_at, rowid";
+const LIST_PROJECTED_HEADERS_SQL: &str =
+    "SELECT run_id, feature, created_at, head_seq, head_hash FROM projected_runs ORDER BY created_at, rowid";
+const LIST_ALL_PROJECTED_EVENTS_SQL: &str =
+    "SELECT run_id, seq, event_id, event_type, attempt_id, member, event_hash, recorded_at, payload
+     FROM projected_events
+     ORDER BY run_id, seq";
 const SELECT_PREFIX_ROWS_SQL: &str =
     "SELECT seq, event_id, event_type, attempt_id, member, event_hash, recorded_at, payload
      FROM projected_events
@@ -138,7 +144,7 @@ const SELECT_EVENT_HASH_AT_SQL: &str =
     "SELECT event_hash FROM projected_events WHERE run_id = ?1 AND seq = ?2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ProjectionSchemaState {
+pub(super) enum ProjectionSchemaState {
     Fresh,
     UpgradeMeta,
     UpgradeLegacyV1,
@@ -178,7 +184,38 @@ impl SqliteProjectionStore {
     /// `-wal`/`-shm` sidecar creation, no schema creation, and no upgrade.
     pub fn inspect_read_only(path: impl AsRef<Path>) -> Result<(), StoreError> {
         let normalized = normalize_storage_path(path.as_ref())?;
-        inspect_read_only_inner(&normalized).map_err(|err| damage::classified(&normalized, err))
+        read_only_projection(&normalized, "projection_inspect", |_, _| Ok(()))
+            .map_err(|err| damage::classified(&normalized, err))
+    }
+
+    /// List projected run headers (`feature`, `created_at`, `head_seq`,
+    /// `head_hash`) in split SQLite listing order (`created_at, rowid`) from an
+    /// existing SQLite projection database strictly untouched in read-only mode
+    /// (creating no file, `-wal`, or `-shm`, and performing no schema mutation).
+    pub fn list_run_headers_read_only(
+        path: impl AsRef<Path>,
+    ) -> Result<Vec<(String, StoredProjectionRun)>, StoreError> {
+        let normalized = normalize_storage_path(path.as_ref())?;
+        read_only_projection(&normalized, "projection_list_headers", |tx, state| {
+            require_readable_projection_schema(&normalized, state)?;
+            query_projected_headers(tx)
+        })
+        .map_err(|err| damage::classified(&normalized, err))
+    }
+
+    /// Read a single-transaction read-only snapshot of both `projected_runs`
+    /// headers and `projected_events` rows for parity verification.
+    pub fn read_projection_snapshot_read_only(
+        path: impl AsRef<Path>,
+    ) -> Result<ProjectionSnapshot, StoreError> {
+        let normalized = normalize_storage_path(path.as_ref())?;
+        read_only_projection(&normalized, "projection_snapshot", |tx, state| {
+            require_readable_projection_schema(&normalized, state)?;
+            let headers = query_projected_headers(tx)?;
+            let events = query_all_projected_events(tx)?;
+            Ok((headers, events))
+        })
+        .map_err(|err| damage::classified(&normalized, err))
     }
 
     /// Resolve a run's `(feature, created_at)` listing metadata using the
@@ -211,19 +248,80 @@ struct ProjectedEventRow {
     payload: String,
 }
 
-fn inspect_read_only_inner(normalized: &Path) -> Result<(), StoreError> {
-    let _ = reject_non_regular_file(normalized)?;
-    let _ = reject_symlink(&sqlite_sidecar_path(normalized, "-wal"))?;
-    let _ = reject_symlink(&sqlite_sidecar_path(normalized, "-shm"))?;
-    crate::untouched::read_connection_untouched(normalized, |conn| {
-        conn.busy_timeout(BUSY_TIMEOUT)?;
-        patiently("projection_inspect", BUSY_TIMEOUT, normalized, || {
-            let tx = Transaction::new_unchecked(&conn, TransactionBehavior::Deferred)?;
-            let _ = inspect_projection_schema(&tx, normalized)?;
-            tx.commit()?;
-            Ok(())
+pub(super) fn read_only_projection<T>(
+    normalized: &Path,
+    op: &'static str,
+    f: impl FnMut(&Transaction<'_>, ProjectionSchemaState) -> Result<T, StoreError>,
+) -> Result<T, StoreError> {
+    read_only_store(normalized, op, inspect_projection_schema, f)
+}
+
+fn query_projected_runs(conn: &Connection) -> Result<Vec<(String, String, String)>, StoreError> {
+    let mut stmt = conn.prepare(LIST_PROJECTED_RUNS_SQL)?;
+    let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+fn query_projected_headers(
+    conn: &Connection,
+) -> Result<Vec<(String, StoredProjectionRun)>, StoreError> {
+    let mut stmt = conn.prepare(LIST_PROJECTED_HEADERS_SQL)?;
+    let rows = stmt.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, String>(4)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (run_id, feature, created_at, raw_seq, head_hash) = row?;
+        let head_seq = u64::try_from(raw_seq).map_err(|_| divergent(&run_id))?;
+        out.push((
+            run_id,
+            StoredProjectionRun {
+                feature,
+                created_at,
+                head_seq,
+                head_hash,
+            },
+        ));
+    }
+    Ok(out)
+}
+
+fn require_readable_projection_schema(
+    normalized: &Path,
+    state: ProjectionSchemaState,
+) -> Result<(), StoreError> {
+    match state {
+        ProjectionSchemaState::Ready | ProjectionSchemaState::UpgradeMeta => Ok(()),
+        ProjectionSchemaState::Fresh => Err(StoreError::Damaged {
+            journal: normalized.to_path_buf(),
+            damage: crate::Damage::NoSchema,
+        }),
+        ProjectionSchemaState::UpgradeLegacyV1 => Err(foreign_projection_db(normalized)),
+    }
+}
+
+fn query_all_projected_events(conn: &Connection) -> Result<Vec<StoredProjectionEvent>, StoreError> {
+    let mut stmt = conn.prepare(LIST_ALL_PROJECTED_EVENTS_SQL)?;
+    let rows = stmt.query_map([], |row| {
+        Ok(StoredProjectionEvent {
+            run_id: row.get(0)?,
+            seq: row.get(1)?,
+            event_id: row.get(2)?,
+            event_type: row.get(3)?,
+            attempt_id: row.get(4)?,
+            member: row.get(5)?,
+            event_hash: row.get(6)?,
+            recorded_at: row.get(7)?,
+            payload: row.get(8)?,
         })
-    })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
 fn foreign_projection_db(path: &Path) -> StoreError {
@@ -533,9 +631,7 @@ impl ProjectionStore for SqliteProjectionStore {
 
     fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError> {
         patiently("projection_list_runs", self.patience, &self.path, || {
-            let mut stmt = self.conn.prepare(LIST_PROJECTED_RUNS_SQL)?;
-            let rows = stmt.query_map([], |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)))?;
-            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            query_projected_runs(&self.conn)
         })
     }
 

@@ -65,6 +65,15 @@ impl<'a> BoundBackend<'a> {
         }
     }
 
+    /// Bind coordination duties to a read-only transaction opened by
+    /// [`crate::ports::SqliteCoordinationStore`].
+    pub(in crate::queue) fn coordination_tx(tx: &'a rusqlite::Transaction<'_>) -> Self {
+        Self {
+            conn: tx,
+            kind: BackendKind::Coordination,
+        }
+    }
+
     pub(in crate::queue) const fn conn(self) -> &'a Connection {
         self.conn
     }

@@ -302,7 +302,7 @@ fn reran(launcher: &[&str], tools: &[(&str, &Path)], env: &[(&str, &str)]) -> Re
 #[cfg(target_os = "linux")]
 pub(super) fn doctored_in(dir: &Path) -> super::Report {
     let defaults = crate::folder::DoctorDefaults::of(dir.into(), None);
-    super::doctor(None, Some(&dir.join("forge.db")), &defaults, None)
+    super::doctor(None, (Some(&dir.join("forge.db")), None), &defaults, None)
 }
 
 /// [`rerun`] with the one tool a bundle's compile asks, the real `git`.

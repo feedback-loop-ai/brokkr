@@ -3,47 +3,187 @@
 //! When `BROKKR_TEST_PG_URL` is unset, every test returns cleanly so offline
 //! `cargo test --workspace` runs without an external PostgreSQL daemon.
 
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Barrier};
 use std::thread;
 
+use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventType;
-use brokkr_store::ports::{CoordinationStore, EventLog, Journal, NewEvent, ProjectionStore};
-use brokkr_store::{EntryState, NewEntry, StoreError};
+use brokkr_store::ports::{
+    ClaimCandidate, ClaimOutcome, ClaimRequest, CoordinationStore, EventLog, Journal, Judgement,
+    NewEvent, ProjectionStore, RunMetadata,
+};
+use brokkr_store::{EntryId, EntryState, Generation, NewEntry, StoreError};
 use brokkr_store_pg::{
-    PgClient, PgConfig, PgCoordinationStore, PgEventLog, PgProjectionStore, PgStore,
+    PgClient, PgConfig, PgCoordinationStore, PgEventLog, PgMigrationRun, PgProjectionStore, PgStore,
 };
 use serde_json::{json, Value};
 
-fn live_config() -> Option<PgConfig> {
-    let url = std::env::var("BROKKR_TEST_PG_URL").ok()?;
-    if url.trim().is_empty() {
-        return None;
-    }
-    Some(PgConfig::parse(&url).expect("valid BROKKR_TEST_PG_URL"))
+use live_pg::live_pg_config;
+
+#[path = "../../../tests/support/live_pg.rs"]
+mod live_pg;
+
+static LIVE_SCHEMA_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+/// A claim as `worker` holding lease `generation`, the judge admitting
+/// whatever it is offered: a test of locking, not of admission.
+fn claim_admitting(
+    store: &dyn CoordinationStore,
+    worker: &str,
+    generation: i64,
+    now: &str,
+) -> ClaimOutcome {
+    let ask = ClaimRequest {
+        worker,
+        generation: Generation(generation),
+        now,
+    };
+    let mut admit = |_: &ClaimCandidate<'_>| Judgement::Admit;
+    store.claim_next(&ask, &mut admit).expect("live claim")
 }
 
-fn reset_tables(cfg: &PgConfig) {
-    let mut client = PgClient::connect(cfg).expect("connect to live postgres");
-    for stmt in [
-        "DROP TABLE IF EXISTS brokkr_queue_waits",
-        "DROP TABLE IF EXISTS brokkr_queue_entries",
-        "DROP TABLE IF EXISTS brokkr_provider_cooldowns",
-        "DROP TABLE IF EXISTS brokkr_projected_events",
-        "DROP TABLE IF EXISTS brokkr_projected_runs",
-        "DROP TABLE IF EXISTS brokkr_events",
-        "DROP TABLE IF EXISTS brokkr_runs",
-        "DROP TABLE IF EXISTS brokkr_pg_schema_meta",
-    ] {
-        client.query(stmt, &[]).expect("drop test table");
+const MULTI_WORKERS: usize = 4;
+const MULTI_ROUNDS: i64 = 3;
+
+/// Several workers, each on its own connection, enqueue and claim against
+/// one shared database (decision 0130 ruling 4). `SKIP LOCKED` hands each
+/// racing worker a different row without waiting on another's lock, and no
+/// run is exported or imported to make that so.
+#[test]
+#[ignore = "needs a live PostgreSQL named by BROKKR_TEST_PG_URL"]
+fn live_pg_workers_enqueue_and_claim_disjoint_entries_in_one_database() {
+    let Some(base_cfg) = live_pg_config() else {
+        return;
+    };
+    let (_guard, cfg) = OwnedSchemaGuard::create(&base_cfg, "mw");
+    let entries = enqueue_concurrently(&cfg);
+    assert_eq!(entries.len(), MULTI_WORKERS * MULTI_ROUNDS as usize);
+
+    let store = PgStore::connect(&cfg).expect("connect observer");
+    let mut defer = |_: &ClaimCandidate<'_>| Judgement::Defer;
+    let ask = ClaimRequest {
+        worker: "observer",
+        generation: Generation(1),
+        now: "2026-11-30T09:59:00Z",
+    };
+    let outcome = store.claim_next(&ask, &mut defer).expect("deferring claim");
+    assert_eq!(outcome, ClaimOutcome::Deferred { judged: 12 });
+    assert!(store
+        .list_queue()
+        .expect("list pending")
+        .iter()
+        .all(|entry| entry.state == EntryState::Queued));
+
+    let claims = claim_in_rounds(&cfg);
+    let mut claimed: Vec<EntryId> = claims.iter().map(|(.., id)| *id).collect();
+    claimed.sort();
+    claimed.dedup();
+    assert_eq!(claimed, entries, "every entry claimed once, none twice");
+    assert_eq!(
+        claim_admitting(&store, "observer", 1, "2026-11-30T10:09:00Z"),
+        ClaimOutcome::Empty
+    );
+    assert!(store
+        .list_queue()
+        .expect("list launched")
+        .iter()
+        .all(|entry| entry.state == EntryState::Launching));
+    assert_eq!(
+        store.list_run_ids().expect("no run moved"),
+        Vec::<String>::new()
+    );
+    verify_leases(&cfg, &claims);
+}
+
+/// Run `work` for every worker at once, each on a connection of its own,
+/// and gather what they return. `work` waits on the barrier it is handed
+/// before each step the workers race.
+fn on_every_worker<T: Send>(
+    cfg: &PgConfig,
+    work: impl Fn(usize, &PgStore, &Barrier) -> Vec<T> + Sync,
+) -> Vec<T> {
+    let barrier = Barrier::new(MULTI_WORKERS);
+    thread::scope(|scope| {
+        let handles: Vec<_> = (0..MULTI_WORKERS)
+            .map(|worker| {
+                let (barrier, work) = (&barrier, &work);
+                scope.spawn(move || {
+                    let store = PgStore::connect(cfg).expect("connect worker");
+                    work(worker, &store, barrier)
+                })
+            })
+            .collect();
+        handles
+            .into_iter()
+            .flat_map(|handle| handle.join().expect("worker finished"))
+            .collect()
+    })
+}
+
+/// Each worker enqueues its share at once, through its own connection.
+fn enqueue_concurrently(cfg: &PgConfig) -> Vec<EntryId> {
+    let mut ids = on_every_worker(cfg, |worker, store, barrier| {
+        barrier.wait();
+        (0..MULTI_ROUNDS)
+            .map(|n| {
+                let payload = format!(r#"{{"worker":{worker},"n":{n}}}"#);
+                let entry = NewEntry {
+                    payload: &payload,
+                    // Two priorities, so a deferring walk crosses from the
+                    // higher to the lower by the keyset's `priority <` branch
+                    // as well as its `id >`.
+                    priority: n % 2,
+                    waits: &[],
+                };
+                store
+                    .enqueue(&entry, "2026-11-30T10:00:00Z")
+                    .expect("enqueue")
+            })
+            .collect()
+    });
+    ids.sort();
+    ids
+}
+
+/// Every round, all workers race one claim at once under that round's lease
+/// generation; each must win exactly one entry without waiting on a lock.
+fn claim_in_rounds(cfg: &PgConfig) -> Vec<(usize, i64, EntryId)> {
+    on_every_worker(cfg, |worker, store, barrier| {
+        let name = format!("worker-{worker}");
+        (1..=MULTI_ROUNDS)
+            .map(|round| {
+                barrier.wait();
+                match claim_admitting(store, &name, round, "2026-11-30T10:05:00Z") {
+                    ClaimOutcome::Claimed(took) => (worker, round, took.id),
+                    other => panic!("{name} round {round} claimed nothing: {other:?}"),
+                }
+            })
+            .collect()
+    })
+}
+
+/// Each launching row records the lease its claim was taken under.
+fn verify_leases(cfg: &PgConfig, claims: &[(usize, i64, EntryId)]) {
+    let mut client = PgClient::connect(cfg).expect("connect lease reader");
+    let rows = client
+        .query("SELECT id, claimed_by FROM brokkr_queue_entries", &[])
+        .expect("read leases");
+    assert_eq!(rows.rows.len(), claims.len());
+    for row in &rows.rows {
+        let id = EntryId(row.get_i64(0).expect("entry id"));
+        let lease = row.get_str(1).expect("claimed_by");
+        let (worker, round, _) = claims.iter().find(|(.., won)| *won == id).expect("a claim");
+        assert_eq!(lease, format!("{round}:worker-{worker}"));
     }
 }
 
 #[test]
 fn live_pg_journal_round_trip_concurrency_rebuild_and_skip_locked() {
-    let Some(cfg) = live_config() else {
+    let Some(base_cfg) = live_pg_config() else {
         return;
     };
-    reset_tables(&cfg);
+    let (_guard, cfg) = OwnedSchemaGuard::create(&base_cfg, "rt");
 
     let event_log = PgEventLog::connect(&cfg).expect("init event log");
     let projections = PgProjectionStore::connect(&cfg).expect("init projections");
@@ -73,7 +213,7 @@ fn live_pg_journal_round_trip_concurrency_rebuild_and_skip_locked() {
 
     // 3. Rebuild projections, verify JSONB columns, cooldown catch-up, and export/import round-trip.
     verify_live_rebuild_and_cooldowns(&cfg, &journal);
-    verify_live_export_import_canonical(&cfg, &journal, &manifest);
+    verify_live_export_import_canonical(&base_cfg, &journal, &manifest);
     verify_live_skip_locked_and_unified(&cfg, journal.coordination());
 }
 
@@ -181,7 +321,7 @@ fn verify_live_rebuild_and_cooldowns(
 }
 
 fn verify_live_export_import_canonical(
-    cfg: &PgConfig,
+    base_cfg: &PgConfig,
     journal: &Journal<PgEventLog, PgProjectionStore, PgCoordinationStore>,
     manifest: &Value,
 ) {
@@ -192,8 +332,8 @@ fn verify_live_export_import_canonical(
     assert!(ndjson.contains("\\u0000"));
     let expected = journal.load_verified("pg-live-run-1").expect("load");
 
-    reset_tables(cfg);
-    let store = PgStore::connect(cfg).expect("reconnect unified store");
+    let (_import_guard, import_cfg) = OwnedSchemaGuard::create(base_cfg, "imp");
+    let store = PgStore::connect(&import_cfg).expect("reconnect unified store");
     let imported_journal = Journal::new(&store, &store, &store);
     let count = imported_journal
         .import_ndjson("pg-live-run-1", manifest, &ndjson)
@@ -245,12 +385,12 @@ fn verify_live_skip_locked_and_unified(cfg: &PgConfig, _coord: &PgCoordinationSt
     assert_eq!(locked.rows[0].get_i64(0).unwrap(), e1.0);
 
     let worker2 = PgCoordinationStore::connect(cfg).expect("worker 2");
-    let claimed_by_w2 = worker2
-        .claim_next_entry("worker-2", "2026-11-27T12:06:00Z")
-        .expect("worker 2 skip locked claim")
-        .expect("worker 2 got e2");
+    let claimed_by_w2 = claim_admitting(&worker2, "worker-2", 1, "2026-11-27T12:06:00Z");
+    let ClaimOutcome::Claimed(claimed_by_w2) = claimed_by_w2 else {
+        panic!("worker 2 skips the locked row and claims e2, got {claimed_by_w2:?}");
+    };
     assert_eq!(claimed_by_w2.id, e2);
-    assert_eq!(claimed_by_w2.worker_id, "worker-2");
+    assert_eq!(claimed_by_w2.worker, "worker-2");
 
     let listed = worker2.list_queue().expect("list queue");
     assert!(listed
@@ -260,15 +400,15 @@ fn verify_live_skip_locked_and_unified(cfg: &PgConfig, _coord: &PgCoordinationSt
     locker.query("ROLLBACK", &[]).expect("release lock on e1");
 
     let unified = PgStore::connect(cfg).expect("connect unified PgStore");
-    let claimed_by_w1 = unified
-        .claim_next_entry("worker-1", "2026-11-27T12:06:05Z")
-        .expect("worker 1 claim")
-        .expect("worker 1 got e1");
+    let claimed_by_w1 = claim_admitting(&unified, "worker-1", 1, "2026-11-27T12:06:05Z");
+    let ClaimOutcome::Claimed(claimed_by_w1) = claimed_by_w1 else {
+        panic!("worker 1 claims e1 once its lock is released, got {claimed_by_w1:?}");
+    };
     assert_eq!(claimed_by_w1.id, e1);
-    assert!(unified
-        .claim_next_entry("worker-3", "2026-11-27T12:06:10Z")
-        .expect("empty claim")
-        .is_none());
+    assert_eq!(
+        claim_admitting(&unified, "worker-3", 1, "2026-11-27T12:06:10Z"),
+        ClaimOutcome::Empty
+    );
 
     assert_eq!(
         unified.list_run_ids().expect("list ids"),
@@ -371,4 +511,184 @@ fn append_live_effect_lifecycle(
     assert_eq!(failed.seq, 5);
 
     failed
+}
+
+struct OwnedSchemaGuard {
+    base_cfg: PgConfig,
+    schema: String,
+}
+
+impl OwnedSchemaGuard {
+    fn create(base_cfg: &PgConfig, tag: &str) -> (Self, PgConfig) {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock after unix epoch")
+            .as_nanos();
+        let seq = LIVE_SCHEMA_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let schema = format!(
+            "brokkr_live_{:x}_{seq:x}_{nanos:x}_{tag}",
+            std::process::id()
+        );
+        let mut client = PgClient::connect(base_cfg).expect("connect to create owned schema");
+        client
+            .query(&format!("CREATE SCHEMA {schema}"), &[])
+            .expect("create owned schema");
+        let hint = base_cfg.hint_url();
+        let sep = if hint.contains('?') { '&' } else { '?' };
+        let scoped = PgConfig::parse(&format!("{hint}{sep}search_path={schema}"))
+            .expect("valid schema-scoped url")
+            .with_password(base_cfg.password.clone())
+            .expect("preserve password");
+        (
+            Self {
+                base_cfg: base_cfg.clone(),
+                schema,
+            },
+            scoped,
+        )
+    }
+}
+
+impl Drop for OwnedSchemaGuard {
+    fn drop(&mut self) {
+        let _ = std::panic::catch_unwind(|| {
+            let mut client = PgClient::connect(&self.base_cfg).expect("connect for schema drop");
+            client
+                .query(
+                    &format!("DROP SCHEMA IF EXISTS {} CASCADE", self.schema),
+                    &[],
+                )
+                .expect("drop owned schema");
+        });
+    }
+}
+
+fn wait_for_pg_advisory_waiter(observer: &mut PgClient, waiter_pid: &str) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        let res = observer
+            .query(
+                "SELECT COUNT(*) FROM pg_locks WHERE pid = $1::int AND locktype = 'advisory' AND granted = false",
+                &[Some(waiter_pid)],
+            )
+            .expect("query pg_locks");
+        if res.rows[0].get_i64(0).expect("count") > 0 {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for PostgreSQL session {waiter_pid} to block on advisory lock"
+        );
+        thread::sleep(std::time::Duration::from_millis(10));
+    }
+}
+
+fn build_live_migration_fixture(
+    run_id: &str,
+    feature: &str,
+    ts: &str,
+) -> (String, RunMetadata, brokkr_core::EventEnvelope) {
+    let manifest = json!({ "engine": "0.16.1", "feature": feature, "bundle_name": "fast" });
+    let manifest_json = serde_json::to_string(&manifest).unwrap();
+    let event = NewEvent {
+        event_type: EventType::RunStarted,
+        payload: json!({ "feature": feature, "manifest": manifest }),
+        causation_id: None,
+        attempt_id: None,
+        ts,
+    }
+    .seal(run_id, 1, format!("ev-{run_id}-1"), ZERO_HASH);
+    let metadata = RunMetadata {
+        feature: feature.into(),
+        created_at: ts.into(),
+        list_order: Some(0),
+    };
+    (manifest_json, metadata, event)
+}
+
+fn configure_bounded_live_session(client: &mut PgClient, repeatable_read: bool) {
+    if repeatable_read {
+        client
+            .query(
+                "SET SESSION CHARACTERISTICS AS TRANSACTION ISOLATION LEVEL REPEATABLE READ",
+                &[],
+            )
+            .expect("set repeatable read session default");
+    }
+    client
+        .query("SET lock_timeout = '10s'", &[])
+        .expect("set lock_timeout");
+    client
+        .query("SET statement_timeout = '10s'", &[])
+        .expect("set statement_timeout");
+}
+
+#[test]
+fn live_pg_concurrent_migrations_refuse_second_disjoint_import_under_repeatable_read_default() {
+    let Some(base_cfg) = live_pg_config() else {
+        return;
+    };
+    let (_guard, scoped_cfg) = OwnedSchemaGuard::create(&base_cfg, "mig_rr");
+
+    let mut client1 = PgClient::connect(&scoped_cfg).expect("connect session 1");
+    configure_bounded_live_session(&mut client1, false);
+
+    let mut client2 = PgClient::connect(&scoped_cfg).expect("connect session 2");
+    configure_bounded_live_session(&mut client2, true);
+    let pid2 = client2
+        .query("SELECT pg_backend_pid()::text", &[])
+        .expect("read session 2 backend pid")
+        .rows[0]
+        .get_str(0)
+        .expect("pid text")
+        .to_string();
+
+    let mut observer = PgClient::connect(&scoped_cfg).expect("connect pg_locks observer");
+    let (tx_start, rx_start) = std::sync::mpsc::channel::<()>();
+
+    let second = thread::spawn(move || {
+        rx_start.recv().expect("start signal");
+        let (m2_json, meta2, e2) =
+            build_live_migration_fixture("conc-live-2", "second", "2026-11-28T10:01:00Z");
+        let run2 = PgMigrationRun {
+            run_id: "conc-live-2",
+            manifest_json: &m2_json,
+            metadata: &meta2,
+            events: std::slice::from_ref(&e2),
+        };
+        PgStore::migrate_empty_database(&mut client2, std::slice::from_ref(&run2), |_| {
+            Ok::<(), ()>(())
+        })
+        .expect("session 2 migrate call")
+        .expect("session 2 verify")
+    });
+
+    let (m1_json, meta1, e1) =
+        build_live_migration_fixture("conc-live-1", "first", "2026-11-28T10:00:00Z");
+    let run1 = PgMigrationRun {
+        run_id: "conc-live-1",
+        manifest_json: &m1_json,
+        metadata: &meta1,
+        events: std::slice::from_ref(&e1),
+    };
+    let first_admitted =
+        PgStore::migrate_empty_database(&mut client1, std::slice::from_ref(&run1), |_| {
+            tx_start.send(()).expect("signal session 2");
+            wait_for_pg_advisory_waiter(&mut observer, &pid2);
+            Ok::<(), ()>(())
+        })
+        .expect("session 1 migrate call")
+        .expect("session 1 verify");
+    assert!(first_admitted);
+
+    let second_admitted = second.join().expect("join session 2");
+    assert!(
+        !second_admitted,
+        "second concurrent migration under REPEATABLE READ session default must see first commit and refuse"
+    );
+    let ro = PgStore::connect_read_only(&scoped_cfg).expect("connect read only");
+    assert_eq!(
+        ro.list_run_ids().expect("list run ids"),
+        vec!["conc-live-1"]
+    );
 }

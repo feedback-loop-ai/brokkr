@@ -50,9 +50,13 @@ pub(crate) fn cooling(
     let at = OffsetDateTime::parse(now, &Rfc3339).map_err(|_| brokkr_store::StoreError::Clock {
         now: now.to_string(),
     })?;
-    Ok(store
-        .cooldowns_newest(at)?
-        .into_iter()
+    Ok(cooling_rows(store.cooldowns_newest(at)?))
+}
+
+/// Convert stored provider cooldown rows into view-layer [`Cooling`] values
+/// through brokkr-core's one stamp writer (decision 0071 ruling 5).
+pub(crate) fn cooling_rows(rows: Vec<brokkr_store::Cooldown>) -> Vec<brokkr_view::Cooling> {
+    rows.into_iter()
         .filter_map(|row| {
             let until = brokkr_core::stamp::write_millis(row.until_at).ok()?;
             Some(brokkr_view::Cooling {
@@ -61,7 +65,7 @@ pub(crate) fn cooling(
                 until,
             })
         })
-        .collect())
+        .collect()
 }
 
 /// Read the latest stored round and its held maximum for each recorded site.

@@ -2,24 +2,116 @@
 //! (#374): the journal every other verb opens, or `none` where that
 //! journal has no place (decision 0083 ruling 5).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use brokkr_store::Store;
 
 use super::Report;
-use crate::folder::FolderError;
+use crate::folder::{DoctorDefaults, FolderError};
+use crate::store_target::read::{report_doctor, PortTarget};
+use crate::store_target::{StoreTarget, StoreTargetError};
 
 mod trees;
 
+/// Resolved store backend for `brokkr doctor` before reporting.
+pub(super) enum ResolvedStore<'a> {
+    /// Legacy `--db` or default workspace/realm journal (read-write probe, #375).
+    Sqlite(Result<PathBuf, &'a FolderError>),
+    /// Explicit `--store sqlite:<path>` or `BROKKR_STORE_URL=sqlite:<path>`
+    /// (strictly read-only probe, #1455).
+    SqliteReadOnly(PathBuf),
+    Fs(PathBuf),
+    Postgres(brokkr_store_pg::PgConfig),
+    Invalid(StoreTargetError),
+}
+
+impl<'a> ResolvedStore<'a> {
+    pub(super) fn as_probe(&'a self) -> StoreProbe<'a> {
+        match self {
+            Self::Sqlite(db) => StoreProbe::Sqlite(db.as_deref().map_err(|err| *err)),
+            Self::SqliteReadOnly(db) => StoreProbe::SqliteReadOnly(db),
+            Self::Fs(dir) => StoreProbe::Fs(dir),
+            Self::Postgres(cfg) => StoreProbe::Postgres(cfg),
+            Self::Invalid(err) => StoreProbe::Invalid(err),
+        }
+    }
+}
+
+/// Borrowed store backend checked by [`report_store`].
+pub(super) enum StoreProbe<'a> {
+    Sqlite(Result<&'a Path, &'a FolderError>),
+    SqliteReadOnly(&'a Path),
+    Fs(&'a Path),
+    Postgres(&'a brokkr_store_pg::PgConfig),
+    Invalid(&'a StoreTargetError),
+}
+
+/// Resolve the store backend `brokkr doctor` inspects: explicit `--store`,
+/// `--db`, or `--realms`, else ambient `BROKKR_STORE_URL`, else the map's or
+/// default SQLite journal.
+pub(super) fn resolve_store<'a>(
+    db: Option<&Path>,
+    store: Option<&str>,
+    has_realms: bool,
+    world: &Result<Option<brokkr_runtime::realms::World>, brokkr_runtime::realms::WorldError>,
+    defaults: &'a DoctorDefaults,
+) -> ResolvedStore<'a> {
+    let from_db_flag = store.is_none() && db.is_some();
+    if let Some(explicit) = StoreTarget::explicit_from_env(store, db, has_realms) {
+        return match explicit {
+            Ok(StoreTarget::Sqlite(path)) if from_db_flag => ResolvedStore::Sqlite(Ok(path)),
+            Ok(StoreTarget::Sqlite(path)) => ResolvedStore::SqliteReadOnly(path),
+            Ok(StoreTarget::Fs(dir)) => ResolvedStore::Fs(dir),
+            Ok(StoreTarget::Postgres(cfg)) => ResolvedStore::Postgres(cfg),
+            Err(err) => ResolvedStore::Invalid(err),
+        };
+    }
+    let default_db = match world {
+        Ok(Some(world)) => Ok(world.journal()),
+        _ => defaults.journal(),
+    };
+    ResolvedStore::Sqlite(default_db)
+}
+
 /// The paths a report reads, one parameter (decision 0071 ruling 10):
-/// the journal, or why it has none, the agent library, the adapters and
+/// the journal or store target, the agent library, the adapters and
 /// the secrets store.
 pub(super) struct Paths<'a> {
-    pub(super) db: Result<&'a Path, &'a FolderError>,
+    pub(super) db: StoreProbe<'a>,
     pub(super) library_root: &'a Path,
     pub(super) adapters_root: &'a Path,
     pub(super) secrets_store:
         &'a Result<brokkr_runtime::places::SecretsStore, brokkr_runtime::places::SecretsStoreError>,
+}
+
+/// Dispatch doctor's store health check across SQLite, `sqlite:`, `fs:<dir>`,
+/// and `postgres://` targets without creating files or mutating schema on
+/// `--store` / `BROKKR_STORE_URL` probes.
+pub(super) fn report_store(report: &mut Report, store: StoreProbe<'_>) {
+    match store {
+        StoreProbe::Sqlite(db) => report_database(report, db),
+        StoreProbe::SqliteReadOnly(db) => report_sqlite_read_only(report, db),
+        StoreProbe::Fs(dir) => report_doctor(report, PortTarget::Fs(dir)),
+        StoreProbe::Postgres(cfg) => report_doctor(report, PortTarget::Postgres(cfg)),
+        StoreProbe::Invalid(err) => report.missing("database", err.to_string()),
+    }
+}
+
+/// Strictly read-only SQLite probe for `--store sqlite:<path>` and
+/// `BROKKR_STORE_URL=sqlite:<path>`: never creates missing files or migrates
+/// schema during a read-only doctor check.
+fn report_sqlite_read_only(report: &mut Report, db: &Path) {
+    match Store::open_read_only(db) {
+        Ok(store) => {
+            report.ok(
+                "database",
+                format!("{} opens (read-only verified)", db.display()),
+            );
+            report_summaries(report, &store);
+            trees::report(report, &store);
+        }
+        Err(e) => report.missing("database", format!("{}: {e}", db.display())),
+    }
 }
 
 /// Deliberately read-write, unlike every reading verb (#375): the probe

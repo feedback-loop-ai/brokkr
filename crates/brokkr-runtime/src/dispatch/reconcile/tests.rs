@@ -412,3 +412,77 @@ fn a_journal_with_no_id_is_reconciled_by_no_dispatcher() {
     refused_elsewhere(refused, named, None);
     assert_eq!(written(&store), before);
 }
+
+/// An entry a storage port's claim took (decision 0130 ruling 3) is left
+/// launching with no run, and no claim token a dispatcher holds: the next
+/// dispatcher's reconciliation returns it to its place by the same
+/// uncounted `reclaim`, so a port claim is never started as admitted.
+#[test]
+fn a_port_claimed_entry_is_reclaimed_uncounted_by_the_next_dispatcher() {
+    use brokkr_store::ports::{
+        ClaimCandidate, ClaimOutcome, ClaimRequest, Claimed, CoordinationStore, Judgement,
+        SqlitePorts,
+    };
+    use brokkr_store::{Attribution, NewEntry};
+
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = journal(dir.path());
+    let new = NewEntry {
+        payload: "launch",
+        priority: 0,
+        waits: &[],
+    };
+    let by = Attribution {
+        operator: "vy",
+        reason: "queued",
+    };
+    store.queue_add(new, by).unwrap();
+    let first = take_dispatch(&mut store).unwrap().unwrap();
+    let ask = ClaimRequest {
+        worker: "port-worker",
+        generation: first.generation,
+        now: "2026-11-30T10:00:00Z",
+    };
+    let mut admit = |_: &ClaimCandidate<'_>| Judgement::Admit;
+    let added_at = store.queue_entry(EntryId(1)).unwrap().added_at;
+    let outcome = SqlitePorts::new(&store).claim_next(&ask, &mut admit);
+    let took = Claimed {
+        id: EntryId(1),
+        priority: 0,
+        payload: "launch".to_string(),
+        added_at,
+        waits: Vec::new(),
+        worker: "port-worker".to_string(),
+        generation: first.generation,
+        claimed_at: "2026-11-30T10:00:00Z".to_string(),
+    };
+    assert_eq!(outcome.unwrap(), ClaimOutcome::Claimed(took));
+    drop(first);
+    drop(store);
+
+    let mut store = journal(dir.path());
+    let next = take_dispatch(&mut store).unwrap().unwrap();
+    let settled = reconciled(&mut store, &next);
+    let [Settled::Reclaimed(claim)] = settled.as_slice() else {
+        panic!("one reclaim, got {settled:?}");
+    };
+    assert_eq!(claim.parts(), (EntryId(1), 2));
+    assert_eq!(
+        store.queue_entry(EntryId(1)).unwrap().state,
+        EntryState::Queued
+    );
+    let reason = "reconciled: no run carries claim 2 of entry 1, so the claim ends and the entry \
+                  returns to its place";
+    let claimed = row(
+        2,
+        "claim",
+        "port-worker",
+        "claimed through the storage port",
+    );
+    let rows = vec![
+        row(1, "add", "vy", "queued"),
+        claimed,
+        row(3, "reclaim", "dispatch", reason),
+    ];
+    assert_eq!(commands(&store), rows);
+}

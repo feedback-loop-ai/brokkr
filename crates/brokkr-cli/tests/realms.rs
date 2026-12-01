@@ -472,6 +472,25 @@ fn the_map_chooses_the_journal_for_the_run_and_for_every_read_surface() {
     assert!(!announced(&stderr), "{stderr}");
 }
 
+/// `inspect` resolves the journal once, so an ambient map is announced once,
+/// by the one note that names the journal it redirected to — never again as
+/// an adopted-but-unchanged map (#1455 final round,
+/// `adv-inspect-double-map-notice`).
+#[test]
+fn inspect_announces_an_ambient_map_exactly_once() {
+    let ws = Workspace::new(Some(map_over(".")));
+    let (code, _, stderr) = ws.brokkr_run(&[]);
+    assert_eq!(code, Some(0), "{stderr}");
+
+    let (code, _, stderr) = ws.run(&["runs", "inspect", "--run", "latest", "--json"]);
+    assert_eq!(code, Some(0), "{stderr}");
+    assert_eq!(
+        stderr,
+        "note: the journal is ./state/world.db, named by the map ./realms.json found in \
+         this workspace rather than typed with --realms; --db outranks it\n"
+    );
+}
+
 /// #374: the recovery verbs address the journal `run` wrote. In a mapped
 /// world a parked run is resumed, stopped and concluded with no `--db`
 /// anywhere, every step lands in the map's journal, and the default one

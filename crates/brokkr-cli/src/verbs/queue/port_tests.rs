@@ -1,0 +1,764 @@
+//! `brokkr queue add`, `list` and `cooldowns` over a decoupled storage
+//! backend (decision 0130 ruling 5): `fs:<dir>` and `postgres://…`
+//! (`MockPgServer`) route through [`CoordinationStore`], `sqlite:<path>`
+//! and no target keep the journal, and no refusal echoes a password.
+
+use brokkr_core::canonical::ZERO_HASH;
+use brokkr_core::envelope::EventType;
+use brokkr_store::ports::{CoordinationStore, NewEvent, SqliteCoordinationStore};
+use brokkr_store::{EntryId, EntryState, QueueEntry, QueueRefusal, Store, StoreError, WaitOn};
+use brokkr_store_pg::test_support::{claim_admitting, MockPgServer};
+use brokkr_store_pg::PgStore;
+use clap::Parser;
+use serde_json::{json, Value};
+
+use super::port::{journal_only, Coordination, JournalOnly};
+use super::tests::{library, map_of, own_host};
+use super::*;
+use crate::fleet::page::tests::Refusing;
+use crate::store_target::read::PortReadError;
+use crate::store_target::StoreTargetError;
+use crate::tests::env_guard::EnvGuard;
+use crate::{Cli, Cmd};
+
+/// The test's own machine, with no storage target in its environment, and
+/// a workspace on it that holds the recipe library. The directories are
+/// declared first, so they go before the environment is released.
+struct Host {
+    dir: tempfile::TempDir,
+    _config: tempfile::TempDir,
+    env: EnvGuard,
+}
+
+impl Host {
+    fn new() -> Host {
+        let (mut env, config) = own_host();
+        env.remove("BROKKR_STORE_URL");
+        env.remove("PGPASSWORD");
+        let dir = tempfile::tempdir().unwrap();
+        library(&dir);
+        Host {
+            dir,
+            _config: config,
+            env,
+        }
+    }
+
+    fn ws(&self) -> &Path {
+        self.dir.path()
+    }
+
+    /// An empty directory in the workspace, and the `fs:` target naming it.
+    fn fs(&self) -> (PathBuf, String) {
+        let store = self.ws().join("store");
+        std::fs::create_dir_all(&store).unwrap();
+        let target = format!("fs:{}", store.display());
+        (store, target)
+    }
+}
+
+/// A PostgreSQL that is the mock server, and the URL naming it.
+fn mock_pg() -> (MockPgServer, String) {
+    let server = MockPgServer::start();
+    let url = server.url();
+    (server, url)
+}
+
+fn parsed(words: &[&str]) -> QueueCmd {
+    let argv = ["brokkr", "queue"].iter().chain(words);
+    let Cmd::Queue { command } = Cli::try_parse_from(argv).unwrap().command else {
+        unreachable!("parsed as a queue command")
+    };
+    command
+}
+
+/// `brokkr queue <words>` run in `workspace`.
+fn queue_of(workspace: &Path, words: &[&str]) -> Result<ExitCode> {
+    queue(workspace, parsed(words))
+}
+
+/// What `brokkr queue list <words>` prints on stdout and on stderr.
+fn list_of(workspace: &Path, words: &[&str]) -> (String, String) {
+    let QueueCmd::List(args) = parsed(&[&["list"], words].concat()) else {
+        unreachable!("parsed as list")
+    };
+    let (mut out, mut stderr) = (Vec::new(), Vec::new());
+    list(workspace, args, &mut out, &mut stderr).unwrap();
+    (
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(stderr).unwrap(),
+    )
+}
+
+/// All `brokkr queue list` says on stderr over the backend `label` names.
+fn unjudged_notice(label: &str) -> String {
+    format!(
+        "{label}: admission is not judged over this backend; the queue is shown as stored, and \
+         `move`, `hold`, `drop` and the other commands that change an entry act on the SQLite \
+         journal only\n"
+    )
+}
+
+/// A printed table as its lines' words.
+fn cells(table: &str) -> Vec<Vec<&str>> {
+    table
+        .lines()
+        .map(|line| line.split_whitespace().collect())
+        .collect()
+}
+
+const HEADER: [&str; 9] = [
+    "PLACE",
+    "ENTRY",
+    "STATE",
+    "PRIORITY",
+    "AFTER",
+    "RUN",
+    "BUNDLE",
+    "FEATURE",
+    "ADMISSION",
+];
+
+/// An entry as `--json` carries it over a backend: queued by [`add`] in
+/// `ws`, `admission` its word.
+fn row_json(
+    ws: &Path,
+    (place, entry, priority, feature): (u32, i64, i64, &str),
+    (state, waits, added_at, admission): (&str, Value, &str, Value),
+) -> Value {
+    json!({
+        "place": place, "entry": entry, "state": state, "run": null, "priority": priority,
+        "waits": waits, "added_at": added_at,
+        "launch": {"encoding": "queued-launch/v1", "workspace": ws,
+                   "bundle": {"dir": ws.join("b")}, "repo": null, "secrets": null,
+                   "feature": feature, "map": "unmapped", "dispatch": null},
+        "admission": admission
+    })
+}
+
+/// What `brokkr queue cooldowns <words>` prints on stdout.
+fn cooldowns_of(workspace: &Path, words: &[&str]) -> Result<String> {
+    let QueueCmd::Cooldowns(args) = parsed(&[&["cooldowns"], words].concat()) else {
+        unreachable!("parsed as cooldowns")
+    };
+    let mut out = Vec::new();
+    cooldowns::cooldowns(workspace, args, &mut out)?;
+    Ok(String::from_utf8(out).unwrap())
+}
+
+fn add(workspace: &Path, target: &str, feature: &str, more: &[&str]) {
+    let base = ["add", "--bundle", "b", "--reason", "r", "--store", target];
+    let words = [&base[..], &["--feature", feature], more].concat();
+    assert_eq!(
+        queue_of(workspace, &words).unwrap(),
+        crate::Exit::Completed.into()
+    );
+}
+
+/// Write `ws` a realms map, so the journal a command opens when nothing
+/// names one is the returned path inside `ws`; without a map it is relative
+/// to this test process's own directory.
+fn mapped_journal(ws: &Path) -> PathBuf {
+    map_of(ws, "open");
+    ws.join("forge.db")
+}
+
+/// A provider wait still running in 2099, as a terminal event carries it.
+fn cooling_event(run: &str) -> brokkr_core::EventEnvelope {
+    NewEvent {
+        event_type: EventType::EffectFailed,
+        payload: json!({
+            "effect_id": "eff-1",
+            "attempt_id": "att-1",
+            "waits": [{
+                "site": "implement",
+                "provider": "anthropic",
+                "route": "claude-sonnet",
+                "until": "2099-01-01T00:00:00Z",
+                "words": "rate limited \u{1b}[2J",
+                "retry_after_seconds": 60,
+                "seconds": 60,
+                "rounds": 1
+            }]
+        }),
+        causation_id: None,
+        attempt_id: None,
+        ts: "2026-11-30T09:00:00Z",
+    }
+    .seal(run, 2, "ev-cooling".into(), ZERO_HASH)
+}
+
+#[test]
+fn an_fs_store_queues_lists_and_reads_through_the_coordination_port() {
+    let host = Host::new();
+    let (ws, (store, target)) = (host.ws(), host.fs());
+
+    add(ws, &target, "first", &[]);
+    add(
+        ws,
+        &target,
+        "second",
+        &["--after", "1:completed", "--priority", "3"],
+    );
+
+    let queue_db = store.join("queue.db");
+    let queued = SqliteCoordinationStore::open(&queue_db)
+        .unwrap()
+        .list_queue()
+        .unwrap();
+    let ids: Vec<EntryId> = queued.iter().map(|entry| entry.id).collect();
+    assert_eq!(ids, [EntryId(2), EntryId(1)]);
+    assert_eq!(queued[0].waits.len(), 1);
+    assert_eq!(queued[0].waits[0].on, WaitOn::Completed);
+
+    let (printed, said) = list_of(ws, &["--store", &target]);
+    assert_eq!(
+        said,
+        unjudged_notice(&format!("fs:{}", store.display())),
+        "{printed}"
+    );
+    let b = ws.join("b").display().to_string();
+    let second = [
+        "1",
+        "2",
+        "queued",
+        "3",
+        "1:completed",
+        "-",
+        &b,
+        "second",
+        "unjudged",
+    ];
+    let first = ["2", "1", "queued", "0", "-", "-", &b, "first", "unjudged"];
+    assert_eq!(cells(&printed), [HEADER, second, first]);
+
+    let (printed, _) = list_of(ws, &["--store", &target, "--json"]);
+    let unjudged = json!({"standing": "unjudged", "reasons": []});
+    let waits = json!([{"entry": 1, "on": "completed"}]);
+    assert_eq!(
+        serde_json::from_str::<Value>(&printed).unwrap(),
+        json!([
+            row_json(
+                ws,
+                (1, 2, 3, "second"),
+                ("queued", waits, &queued[0].added_at, unjudged.clone())
+            ),
+            row_json(
+                ws,
+                (2, 1, 0, "first"),
+                ("queued", json!([]), &queued[1].added_at, unjudged)
+            ),
+        ])
+    );
+}
+
+#[test]
+fn a_listing_whose_notice_cannot_be_written_fails_and_prints_no_queue() {
+    let host = Host::new();
+    let (ws, (_, target)) = (host.ws(), host.fs());
+    let QueueCmd::List(args) = parsed(&["list", "--store", &target]) else {
+        unreachable!("parsed as list")
+    };
+    let mut out = Vec::new();
+    let err = list(ws, args, &mut out, &mut Refusing::default()).unwrap_err();
+    let refused = err.downcast_ref::<std::io::Error>().expect("the writer's");
+    assert_eq!(refused.kind(), std::io::ErrorKind::BrokenPipe);
+    assert_eq!(out, b"");
+}
+
+#[test]
+fn an_fs_store_with_no_queue_lists_empty_and_creates_nothing() {
+    let host = Host::new();
+    let (ws, (store, target)) = (host.ws(), host.fs());
+
+    let (printed, said) = list_of(ws, &["--store", &target]);
+    assert_eq!(printed, "the queue is empty\n");
+    assert_eq!(said, unjudged_notice(&format!("fs:{}", store.display())));
+    let (printed, _) = list_of(ws, &["--store", &target, "--json"]);
+    assert_eq!(printed, "[]\n");
+    let cooling = cooldowns_of(ws, &["--store", &target]).unwrap();
+    assert_eq!(cooling, "no provider is cooling\n");
+    assert_eq!(std::fs::read_dir(&store).unwrap().count(), 0);
+}
+
+#[test]
+fn a_directory_that_is_no_fs_store_has_no_queue_started_in_it() {
+    let host = Host::new();
+    let (ws, (store, target)) = (host.ws(), host.fs());
+    let journal = mapped_journal(ws);
+    std::fs::write(store.join("notes.txt"), "not a store").unwrap();
+
+    let words = ["add", "--bundle", "b", "--feature", "f", "--reason", "r"];
+    let words = [&words[..], &["--store", &target]].concat();
+    let err = queue_of(ws, &words).unwrap_err();
+    assert!(matches!(
+        err.downcast_ref::<PortReadError>(),
+        Some(PortReadError::NotAnFsStore(_))
+    ));
+    assert_eq!(
+        err.to_string(),
+        format!(
+            "fs:{} is no fs: store: it holds neither runs/ nor queue.db and is not empty, so no \
+             queue is started in it",
+            store.display()
+        )
+    );
+    assert_eq!(std::fs::read_dir(&store).unwrap().count(), 1);
+
+    // A file by the event log's name is no event log.
+    std::fs::write(store.join("runs"), "").unwrap();
+    let err = queue_of(ws, &words).unwrap_err();
+    assert!(matches!(
+        err.downcast_ref::<PortReadError>(),
+        Some(PortReadError::NotAnFsStore(_))
+    ));
+    assert!(!store.join("queue.db").exists());
+    std::fs::remove_file(store.join("runs")).unwrap();
+
+    // An event log makes it a store, and a queue once started keeps it one.
+    std::fs::create_dir(store.join("runs")).unwrap();
+    add(ws, &target, "first", &[]);
+    std::fs::remove_dir(store.join("runs")).unwrap();
+    add(ws, &target, "second", &[]);
+    let queue = SqliteCoordinationStore::open(store.join("queue.db")).unwrap();
+    assert_eq!(queue.list_queue().unwrap().len(), 2);
+    assert!(!journal.exists(), "no SQLite journal was opened");
+}
+
+#[test]
+fn cool_downs_in_force_are_read_from_an_fs_store_as_json_and_as_a_table() {
+    let host = Host::new();
+    let (ws, (store, target)) = (host.ws(), host.fs());
+    let coordination = SqliteCoordinationStore::open(store.join("queue.db")).unwrap();
+    assert_eq!(
+        coordination
+            .apply_cooldowns("run-1", &[cooling_event("run-1")])
+            .unwrap(),
+        1
+    );
+
+    let out = cooldowns_of(ws, &["--store", &target, "--json"]).unwrap();
+    let rows: Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(
+        rows,
+        json!([{
+            "provider": "anthropic",
+            "route": "claude-sonnet",
+            "site": "implement",
+            "until": "2099-01-01T00:00:00Z",
+            "reason": "rate limited \u{1b}[2J",
+            "retry_after_seconds": 60,
+            "rounds": 1,
+            "recorded_at": "2026-11-30T09:00:00Z",
+            "probe": false
+        }])
+    );
+    let table = cooldowns_of(ws, &["--store", &target]).unwrap();
+    assert!(table.starts_with("PROVIDER"), "{table}");
+    assert!(table.contains("anthropic  claude-sonnet  implement  2099-01-01T00:00:00Z  1"));
+    assert!(
+        !table.contains('\u{1b}'),
+        "the provider's words are made safe: {table:?}"
+    );
+}
+
+#[test]
+fn a_sqlite_target_is_the_journal_and_the_default_reads_the_journal() {
+    let host = Host::new();
+    let (ws, db) = (host.ws(), host.ws().join("forge.db"));
+    let target = format!("sqlite:{}", db.display());
+    add(ws, &target, "first", &[]);
+    let queued = Store::open(&db).unwrap().queue_list().unwrap();
+    assert_eq!(queued.len(), 1);
+    assert_eq!(queued[0].state, EntryState::Queued);
+
+    let (_, said) = list_of(ws, &["--store", &target]);
+    assert!(!said.contains("not judged"), "a journal is judged: {said}");
+    let out = cooldowns_of(ws, &["--db", db.to_str().unwrap()]).unwrap();
+    assert_eq!(out, "no provider is cooling\n");
+}
+
+#[test]
+fn the_journals_cool_downs_are_listed_as_the_aggregate_holds_them() {
+    let _host = Host::new();
+    let (_dir, db) = crate::tests::cooling::cooling_journal();
+    let ws = db.parent().unwrap();
+    let out = cooldowns_of(ws, &["--db", db.to_str().unwrap(), "--json"]).unwrap();
+    let rows: Value = serde_json::from_str(&out).unwrap();
+    let held: Vec<(&Value, &Value, &Value)> = rows
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|row| (&row["rounds"], &row["until"], &row["reason"]))
+        .collect();
+    assert_eq!(
+        held,
+        [
+            (
+                &json!(1),
+                &json!(crate::tests::cooling::COOLING_FIRST),
+                &json!(crate::tests::cooling::COOLING_WORDS)
+            ),
+            (
+                &json!(2),
+                &json!(crate::tests::cooling::COOLING_LATER),
+                &json!("probe refused: usage limit")
+            ),
+        ]
+    );
+}
+
+#[test]
+fn a_postgres_target_queues_and_reads_without_writing_on_a_read() {
+    let host = Host::new();
+    let (ws, (server, url)) = (host.ws(), mock_pg());
+
+    add(ws, &url, "first", &[]);
+    assert_eq!(server.db.lock().unwrap().queue_entries.len(), 1);
+    let before = server.db.lock().unwrap().queries.len();
+
+    let (printed, said) = list_of(ws, &["--store", &url]);
+    assert!(
+        said.starts_with("postgres://brokkr:***@127.0.0.1:"),
+        "{said}"
+    );
+    assert!(
+        !said.contains(":pw@"),
+        "the password is never echoed: {said}"
+    );
+    let b = ws.join("b").display().to_string();
+    let first = ["1", "1", "queued", "0", "-", "-", &b, "first", "unjudged"];
+    assert_eq!(cells(&printed), [HEADER, first]);
+    assert_eq!(
+        cooldowns_of(ws, &["--store", &url]).unwrap(),
+        "no provider is cooling\n"
+    );
+    let queries = server.db.lock().unwrap().queries.clone();
+    let writes = |q: &&String| {
+        ["INSERT", "UPDATE", "DELETE", "CREATE"]
+            .iter()
+            .any(|w| q.starts_with(w))
+    };
+    assert_eq!(
+        queries[before..].iter().filter(writes).count(),
+        0,
+        "{queries:?}"
+    );
+}
+
+/// A script tells an entry that waits unjudged from one the dispatcher
+/// has: only the second carries a null `admission`.
+#[test]
+fn a_claimed_entry_alone_carries_no_admission_over_a_backend() {
+    let host = Host::new();
+    let (ws, (server, url)) = (host.ws(), mock_pg());
+    add(ws, &url, "first", &[]);
+    add(ws, &url, "second", &["--priority", "1"]);
+    let store = PgStore::connect(&server.config()).unwrap();
+    claim_admitting(&store, "worker-a", "2026-11-30T09:00:00Z").unwrap();
+    let held = store.list_queue().unwrap();
+
+    let (printed, _) = list_of(ws, &["--store", &url, "--json"]);
+    let rows: Value = serde_json::from_str(&printed).unwrap();
+    assert_eq!(
+        rows,
+        json!([
+            row_json(
+                ws,
+                (1, 2, 1, "second"),
+                ("launching", json!([]), &held[0].added_at, Value::Null)
+            ),
+            row_json(
+                ws,
+                (2, 1, 0, "first"),
+                (
+                    "queued",
+                    json!([]),
+                    &held[1].added_at,
+                    json!({"standing": "unjudged", "reasons": []})
+                )
+            ),
+        ])
+    );
+}
+
+/// The commands that change or judge an entry and take no `--store`.
+const JOURNAL_COMMANDS: [&[&str]; 7] = [
+    &["move", "1", "--to", "1", "--reason", "r"],
+    &["hold", "1", "--reason", "r"],
+    &["release", "1", "--reason", "r"],
+    &["repin", "1", "--reason", "r"],
+    &["drop", "1", "--reason", "r"],
+    &["merged", "1", "--reason", "r"],
+    &["judge", "--reason", "r"],
+];
+
+/// An id `queue list` printed from a backend is never changed in the
+/// journal behind it.
+#[test]
+fn a_command_with_no_backend_form_refuses_a_backend_the_environment_names() {
+    let mut host = Host::new();
+    let (store, target) = host.fs();
+    let ws = host.dir.path();
+    let journal = mapped_journal(ws);
+    queue_of(
+        ws,
+        &["add", "--bundle", "b", "--feature", "f", "--reason", "r"],
+    )
+    .unwrap();
+    let before = Store::open(&journal).unwrap().queue_list().unwrap();
+    assert_eq!(before.len(), 1);
+
+    let pg = "postgres://operator:s3cret@127.0.0.1:1/brokkr";
+    let named = [
+        (target.as_str(), format!("fs:{}", store.display())),
+        (pg, "postgres://operator:***@127.0.0.1:1/brokkr".to_string()),
+    ];
+    for (url, label) in named {
+        host.env.set("BROKKR_STORE_URL", url);
+        for words in JOURNAL_COMMANDS {
+            let err = queue_of(ws, words).unwrap_err();
+            let JournalOnly(backend) = err.downcast_ref().expect("refused as journal only");
+            assert_eq!(*backend, label, "{words:?}");
+            assert_eq!(
+                err.to_string(),
+                format!(
+                    "BROKKR_STORE_URL names {label}, and this command acts on the SQLite journal \
+                     only (decision 0130 ruling 5): name the journal with --db <path> or --realms \
+                     <map>, or unset BROKKR_STORE_URL"
+                )
+            );
+        }
+    }
+    assert_eq!(Store::open(&journal).unwrap().queue_list().unwrap(), before);
+
+    // A journal named by flag outranks the environment.
+    let words = ["hold", "1", "--reason", "r", "--db"];
+    let words = [&words[..], &[journal.to_str().unwrap()]].concat();
+    queue_of(ws, &words).unwrap();
+    let held = Store::open(&journal).unwrap().queue_list().unwrap();
+    assert_eq!(held[0].state, EntryState::Held);
+}
+
+/// Under `BROKKR_STORE_URL=sqlite:<path>` the ids `list` prints are the
+/// ids every other command changes.
+#[test]
+fn a_sqlite_target_in_the_environment_is_the_journal_every_command_changes() {
+    let mut host = Host::new();
+    let ws = host.dir.path();
+    let default = mapped_journal(ws);
+    let other = ws.join("other.db");
+    let add = ["add", "--bundle", "b", "--feature", "f", "--reason", "r"];
+    queue_of(ws, &add).unwrap();
+    queue_of(ws, &[&add[..], &["--db", other.to_str().unwrap()]].concat()).unwrap();
+    let untouched = Store::open(&default).unwrap().queue_list().unwrap();
+    host.env
+        .set("BROKKR_STORE_URL", format!("sqlite:{}", other.display()));
+
+    let states = || {
+        let queued = Store::open(&other).unwrap().queue_list().unwrap();
+        queued
+            .into_iter()
+            .map(|entry| entry.state)
+            .collect::<Vec<_>>()
+    };
+    // A dropped entry leaves the listing.
+    let changes: [(&[&str], &[EntryState]); 3] = [
+        (JOURNAL_COMMANDS[1], &[EntryState::Held]),
+        (JOURNAL_COMMANDS[2], &[EntryState::Queued]),
+        (JOURNAL_COMMANDS[4], &[]),
+    ];
+    for (words, expected) in changes {
+        queue_of(ws, words).unwrap();
+        assert_eq!(states(), expected, "{words:?}");
+    }
+    assert_eq!(
+        Store::open(&default).unwrap().queue_list().unwrap(),
+        untouched
+    );
+}
+
+#[test]
+fn the_environment_moves_a_journal_command_only_where_no_flag_names_the_journal() {
+    let mut host = Host::new();
+    let named = |db: Option<&str>, realms: Option<&str>| {
+        journal_only(JournalArgs {
+            db: db.map(PathBuf::from),
+            realms: realms.map(PathBuf::from),
+        })
+    };
+    let paths = |args: JournalArgs| (args.db, args.realms);
+    assert_eq!(paths(named(None, None).unwrap()), (None, None));
+
+    host.env.set("BROKKR_STORE_URL", "sqlite:env.db");
+    let moved = (Some(PathBuf::from("env.db")), None);
+    assert_eq!(paths(named(None, None).unwrap()), moved);
+    let typed = (Some(PathBuf::from("typed.db")), None);
+    assert_eq!(paths(named(Some("typed.db"), None).unwrap()), typed);
+    let mapped = (None, Some(PathBuf::from("realms.json")));
+    assert_eq!(paths(named(None, Some("realms.json")).unwrap()), mapped);
+
+    host.env.set("BROKKR_STORE_URL", "mysql://x");
+    let err = named(None, None).err().unwrap();
+    assert!(matches!(
+        err.downcast_ref::<StoreTargetError>(),
+        Some(StoreTargetError::UnsupportedScheme)
+    ));
+}
+
+#[test]
+fn a_postgres_refusal_of_the_entry_names_the_target_and_leaves_the_queue_alone() {
+    let host = Host::new();
+    let (ws, (server, url)) = (host.ws(), mock_pg());
+
+    let words = ["add", "--bundle", "b", "--feature", "f", "--reason", "r"];
+    let words = [&words[..], &["--after", "9:completed", "--store", &url]].concat();
+    let err = queue_of(ws, &words).unwrap_err();
+    assert!(
+        matches!(
+            err.downcast_ref::<PortReadError>(),
+            Some(PortReadError::PostgresStore {
+                source: StoreError::Queue(QueueRefusal::UnknownWait(EntryId(9))),
+                ..
+            })
+        ),
+        "{err:#}"
+    );
+    assert!(!format!("{err:#}").contains(":pw@"));
+    assert!(server.db.lock().unwrap().queue_entries.is_empty());
+}
+
+#[test]
+fn a_refused_postgres_connection_names_the_target_and_never_the_password() {
+    let host = Host::new();
+    let ws = host.ws();
+    let target = "postgres://operator:s3cret@127.0.0.1:1/brokkr";
+    for words in [
+        vec!["list", "--store", target],
+        vec!["cooldowns", "--store", target],
+    ] {
+        let err = queue_of(ws, &words).unwrap_err();
+        let said = format!("{err:#}");
+        assert!(!said.contains("s3cret"), "{said}");
+        assert!(
+            said.starts_with("postgres://operator:***@127.0.0.1:1/brokkr: "),
+            "{said}"
+        );
+        assert!(matches!(
+            err.downcast_ref::<PortReadError>(),
+            Some(PortReadError::PostgresConnect { .. })
+        ));
+    }
+}
+
+#[test]
+fn routes_follow_the_flags_then_the_environment_and_never_create_a_store() {
+    let mut host = Host::new();
+    let (store, target) = host.fs();
+    let ws = host.dir.path();
+    let db = PathBuf::from("forge.db");
+
+    let named = |s: Option<&str>, d: Option<PathBuf>, r: Option<&Path>| route(ws, r, s, d);
+    assert!(
+        matches!(named(None, Some(db.clone()), None).unwrap(), Route::Journal(Some(p)) if p == db)
+    );
+    assert!(matches!(
+        named(None, None, None).unwrap(),
+        Route::Journal(None)
+    ));
+    assert!(
+        matches!(named(Some("sqlite:x.db"), None, None).unwrap(), Route::Journal(Some(p)) if p == Path::new("x.db"))
+    );
+    assert!(
+        matches!(named(Some(&target), None, None).unwrap(), Route::Port(Coordination::Fs(p)) if p.root == store)
+    );
+
+    host.env.set("BROKKR_STORE_URL", &target);
+    assert!(matches!(
+        named(None, None, None).unwrap(),
+        Route::Port(Coordination::Fs(_))
+    ));
+    assert!(matches!(
+        named(None, Some(db.clone()), None).unwrap(),
+        Route::Journal(Some(_))
+    ));
+    let realms = Path::new("realms.json");
+    assert!(matches!(
+        named(None, None, Some(realms)).unwrap(),
+        Route::Journal(None)
+    ));
+    // The `..` step is normalized away in the directory the refusal names.
+    let absent = format!("fs:{}", ws.join("store/../missing").display());
+    host.env.set("BROKKR_STORE_URL", &absent);
+    let err = named(None, None, None).err().unwrap();
+    let refused = err.downcast_ref::<PortReadError>();
+    assert!(
+        matches!(refused, Some(PortReadError::StoreDirMissing(dir)) if *dir == ws.join("missing")),
+        "{err:#}"
+    );
+    assert!(!ws.join("missing").exists());
+}
+
+#[test]
+fn a_target_that_is_missing_conflicting_or_unknown_is_refused_by_name() {
+    let host = Host::new();
+    let ws = host.ws();
+    let missing = format!("fs:{}", ws.join("missing").display());
+    // Each verb that takes `--store` answers with the same refusal.
+    let add = ["add", "--bundle", "b", "--feature", "f", "--reason", "r"];
+    for words in [&add[..], &["list"], &["cooldowns"]] {
+        let words = [words, &["--store", &missing]].concat();
+        let err = queue_of(ws, &words).unwrap_err();
+        assert!(
+            matches!(
+                err.downcast_ref::<PortReadError>(),
+                Some(PortReadError::StoreDirMissing(_))
+            ),
+            "{words:?}"
+        );
+    }
+
+    let err = route(ws, None, Some("sqlite:a.db"), Some(PathBuf::from("b.db")))
+        .err()
+        .unwrap();
+    assert!(matches!(
+        err.downcast_ref::<StoreTargetError>(),
+        Some(StoreTargetError::ConflictingFlags)
+    ));
+    let err = route(ws, None, Some("mysql://x"), None).err().unwrap();
+    assert!(matches!(
+        err.downcast_ref::<StoreTargetError>(),
+        Some(StoreTargetError::UnsupportedScheme)
+    ));
+
+    let (_, target) = host.fs();
+    let err = route(
+        ws,
+        Some(Path::new("absent-realms.json")),
+        Some(&target),
+        None,
+    )
+    .err();
+    assert_eq!(
+        err.unwrap().to_string(),
+        "no realms map at absent-realms.json"
+    );
+}
+
+#[test]
+fn an_entry_whose_launch_cannot_be_read_is_refused_by_id_not_skipped() {
+    let entry = QueueEntry::new(
+        EntryId(7),
+        Some(1),
+        EntryState::Queued,
+        0,
+        Vec::new(),
+        "not a launch".to_string(),
+        "2026-11-30T09:00:00Z".to_string(),
+    );
+    let err = unjudged(entry).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "queue entry 7 holds no launch brokkr can read"
+    );
+}

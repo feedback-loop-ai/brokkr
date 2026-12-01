@@ -516,6 +516,8 @@ fn queue_refusal(refusal: QueueRefusal) -> Queue {
         | QueueRefusal::TableConstraint(_)
         | QueueRefusal::Launching(_)
         | QueueRefusal::InFlight(_)
+        | QueueRefusal::BlankWorker
+        | QueueRefusal::Reentered
         | QueueRefusal::Unseen(_)
         | QueueRefusal::Stale(_)
         | QueueRefusal::OtherGeneration(..)

@@ -100,7 +100,8 @@ fn journal_migrate_and_reindex_end_to_end_preserve_ndjson_and_listing_parity() {
     let split_dir = dir.path().join("split");
     let exit = run(Cli {
         command: Cmd::Grouped(GroupedCmd::Split(SplitCmd::Migrate(MigrateArgs {
-            to: split_dir.clone(),
+            from: None,
+            to: split_dir.to_string_lossy().into_owned(),
             journal: JournalArgs {
                 realms: None,
                 db: Some(db.clone()),
@@ -148,6 +149,7 @@ fn journal_migrate_and_reindex_end_to_end_preserve_ndjson_and_listing_parity() {
         command: Cmd::Grouped(GroupedCmd::Split(SplitCmd::Reindex(ReindexArgs {
             runs: Some(runs_dir.clone()),
             index: Some(index_path.clone()),
+            store: None,
             journal: JournalArgs {
                 realms: None,
                 db: None,
@@ -195,6 +197,7 @@ fn journal_reindex_uses_workspace_defaults_and_refuses_bad_paths() {
         ReindexArgs {
             runs: None,
             index: None,
+            store: None,
             journal: JournalArgs {
                 realms: None,
                 db: Some(db),
@@ -386,7 +389,8 @@ fn journal_migrate_fails_atomically_after_staging_valid_run_and_normalizes_targe
     let err = migrate(
         dir.path(),
         MigrateArgs {
-            to: dest.clone(),
+            from: None,
+            to: dest.to_string_lossy().into_owned(),
             journal: JournalArgs {
                 realms: None,
                 db: Some(db.clone()),
@@ -1101,4 +1105,32 @@ fn journal_cli_parse_empty_dir_migrate_and_sidecar_removal_edges() {
         remove_sidecar_if_exists(&dir_sidecar),
         Err(SplitError::SidecarRemovalFailed { .. })
     ));
+}
+
+#[test]
+fn reindex_with_runs_and_index_still_validates_explicit_realms() {
+    let dir = tempdir().unwrap();
+    let runs_dir = dir.path().join("runs");
+    fs::create_dir(&runs_dir).unwrap();
+    let index_path = dir.path().join("index.db");
+    let missing_realms = dir.path().join("no-such-realms.json");
+
+    let err = reindex(
+        dir.path(),
+        ReindexArgs {
+            runs: Some(runs_dir),
+            index: Some(index_path.clone()),
+            store: None,
+            journal: JournalArgs {
+                realms: Some(missing_realms),
+                db: None,
+            },
+        },
+    )
+    .expect_err("explicit missing --realms must be refused even when --runs and --index are set");
+    assert!(
+        err.to_string().contains("no-such-realms.json"),
+        "expected missing realms error, got: {err}"
+    );
+    assert!(!index_path.exists());
 }
