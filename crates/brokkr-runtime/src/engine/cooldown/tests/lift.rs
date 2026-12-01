@@ -303,8 +303,9 @@ fn plant_peer_lifted_hold(
     plant_grant(journal, peer_run, "peer-eff", 1, "peer-hold-1", until);
     let mut store = Store::open(journal).unwrap();
     let peer_grant = store
-        .unconsumed_lifts(peer_run, "peer-eff")
+        .effect_lifts(peer_run, "peer-eff")
         .unwrap()
+        .unconsumed
         .remove(0);
     let hold = claude_first_hold(peer_run, "peer-eff", &peer_grant.probe, t0);
     store.hold_lifted_probe(&hold, &peer_grant, t0).unwrap()
@@ -594,8 +595,9 @@ fn lifted_probe_waits_while_peer_hold_stands(rooted: bool) {
             let store = Store::open(&release_db).unwrap();
             assert_eq!(
                 store
-                    .unconsumed_lifts(&run_id_check, &effect_check)
+                    .effect_lifts(&run_id_check, &effect_check)
                     .unwrap()
+                    .unconsumed
                     .len(),
                 1,
                 "grant must stay unconsumed while peer hold stands (slice {n})"
@@ -757,8 +759,9 @@ fn a_lift_is_consumed_by_its_probe_once() {
     assert_eq!(
         fx.engine
             .store
-            .unconsumed_lifts(&fx.run_id, &fx.effect_id)
+            .effect_lifts(&fx.run_id, &fx.effect_id)
             .unwrap()
+            .unconsumed
             .len(),
         1
     );
@@ -767,8 +770,9 @@ fn a_lift_is_consumed_by_its_probe_once() {
     assert!(fx
         .engine
         .store
-        .unconsumed_lifts(&fx.run_id, &fx.effect_id)
+        .effect_lifts(&fx.run_id, &fx.effect_id)
         .unwrap()
+        .unconsumed
         .is_empty());
     assert_single_start(&fx.journal, Some(grant_id.0), Some("tok-once"), false);
     assert_eq!(holds_written(&fx.journal), 1);
@@ -937,8 +941,9 @@ fn assert_consumed_grant_sends_racer_back_to_wait() {
         if stolen_flag.fetch_add(1, Ordering::SeqCst) == 0 {
             let mut store = Store::open(&steal_db).unwrap();
             let g = store
-                .unconsumed_lifts(&steal_run, &steal_eff)
+                .effect_lifts(&steal_run, &steal_eff)
                 .unwrap()
+                .unconsumed
                 .remove(0);
             let hold = claude_first_hold(&steal_run, &steal_eff, &g.probe, t0);
             let first = store.hold_lifted_probe(&hold, &g, t0).unwrap();
@@ -979,8 +984,9 @@ fn a_stop_after_a_lift_wins() {
     assert_eq!(
         fx.engine
             .store
-            .unconsumed_lifts(&fx.run_id, &fx.effect_id)
+            .effect_lifts(&fx.run_id, &fx.effect_id)
             .unwrap()
+            .unconsumed
             .len(),
         1,
         "stopped run must not consume the grant"
@@ -1516,8 +1522,9 @@ fn a_grant_for_another_route_or_provider_authorizes_nothing_and_does_not_park() 
     assert_eq!(
         engine
             .store
-            .unconsumed_lifts(&run_id, &effect_id)
+            .effect_lifts(&run_id, &effect_id)
             .unwrap()
+            .unconsumed
             .len(),
         2
     );
