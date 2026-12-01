@@ -1598,7 +1598,7 @@ pub fn brokkr_runtime::CauseRefusal::verb(&self) -> brokkr_runtime::Verb
 impl core::convert::From<brokkr_runtime::CauseRefusal> for brokkr_runtime::engine::EngineError
 pub fn brokkr_runtime::engine::EngineError::from(brokkr_runtime::CauseRefusal) -> brokkr_runtime::engine::EngineError
 pub enum brokkr_runtime::engine::CommandWord<'a>
-pub brokkr_runtime::engine::CommandWord::Known(brokkr_core::fold::OperatorCommand)
+pub brokkr_runtime::engine::CommandWord::Known(brokkr_core::fold::operator::OperatorCommand)
 pub brokkr_runtime::engine::CommandWord::Unknown(&'a str)
 impl<'a> brokkr_runtime::CommandWord<'a>
 pub fn brokkr_runtime::CommandWord<'a>::parse(&'a str) -> brokkr_runtime::CommandWord<'a>
@@ -1609,7 +1609,7 @@ pub brokkr_runtime::engine::ConcludeRefusal::Driven
 pub brokkr_runtime::engine::ConcludeRefusal::Driven::holder: core::option::Option<brokkr_runtime::Holder>
 pub brokkr_runtime::engine::ConcludeRefusal::JournalMoved
 pub brokkr_runtime::engine::ConcludeRefusal::StopRefused
-pub brokkr_runtime::engine::ConcludeRefusal::StopRefused::refusal: brokkr_core::fold::Refusal
+pub brokkr_runtime::engine::ConcludeRefusal::StopRefused::refusal: brokkr_core::fold::operator::Refusal
 pub enum brokkr_runtime::engine::Conflict
 pub brokkr_runtime::engine::Conflict::Corrupt(std::path::PathBuf)
 pub brokkr_runtime::engine::Conflict::Driven
@@ -1635,7 +1635,7 @@ pub enum brokkr_runtime::engine::EngineError
 pub brokkr_runtime::engine::EngineError::AlreadyConcluded
 pub brokkr_runtime::engine::EngineError::AlreadyConcluded::run_id: alloc::string::String
 pub brokkr_runtime::engine::EngineError::AlreadyConcluded::status: brokkr_core::fold::Status
-pub brokkr_runtime::engine::EngineError::AlreadyConcluded::verb: brokkr_core::fold::OperatorCommand
+pub brokkr_runtime::engine::EngineError::AlreadyConcluded::verb: brokkr_core::fold::operator::OperatorCommand
 pub brokkr_runtime::engine::EngineError::BoundaryMismatch
 pub brokkr_runtime::engine::EngineError::BoundaryMismatch::compiled: brokkr_core::realms::Boundary
 pub brokkr_runtime::engine::EngineError::BoundaryMismatch::world: brokkr_core::realms::Boundary
@@ -1711,7 +1711,7 @@ pub brokkr_runtime::engine::Live::Unproven::why: brokkr_runtime::UnprovenWhy
 pub enum brokkr_runtime::engine::MemberRetryOutcome
 pub brokkr_runtime::engine::MemberRetryOutcome::CarryRefused(brokkr_runtime::CarryRefusal)
 pub brokkr_runtime::engine::MemberRetryOutcome::Disposed(brokkr_runtime::FencedCommandOutcome)
-pub brokkr_runtime::engine::MemberRetryOutcome::FoldRefused(brokkr_core::fold::Refusal)
+pub brokkr_runtime::engine::MemberRetryOutcome::FoldRefused(brokkr_core::fold::operator::Refusal)
 pub enum brokkr_runtime::engine::SettleRefusal
 pub brokkr_runtime::engine::SettleRefusal::Live(brokkr_runtime::Live)
 pub brokkr_runtime::engine::SettleRefusal::NoRoot
@@ -1858,7 +1858,7 @@ pub fn brokkr_runtime::engine::expected_state(&brokkr_runtime::capabilities::Out
 pub fn brokkr_runtime::engine::git_head(&std::path::Path) -> core::option::Option<alloc::string::String>
 pub fn brokkr_runtime::engine::named_cause(brokkr_runtime::Verb, core::option::Option<&str>) -> core::result::Result<brokkr_core::ending::Ending, brokkr_runtime::CauseRefusal>
 pub fn brokkr_runtime::engine::operator_classify(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::engine::operator_command(&mut brokkr_store::Store, &str, brokkr_core::fold::OperatorCommand, &str, &str) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::engine::EngineError>
+pub fn brokkr_runtime::engine::operator_command(&mut brokkr_store::Store, &str, brokkr_core::fold::operator::OperatorCommand, &str, &str) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::engine::EngineError>
 pub fn brokkr_runtime::engine::operator_repair(&mut brokkr_store::Store, &str, &brokkr_runtime::Repair<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
 pub fn brokkr_runtime::engine::operator_settle(&mut brokkr_store::Store, &str, &brokkr_runtime::Settle<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
 pub fn brokkr_runtime::engine::operator_stop(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::engine::EngineError>
@@ -2298,7 +2298,7 @@ pub fn brokkr_runtime::CauseRefusal::verb(&self) -> brokkr_runtime::Verb
 impl core::convert::From<brokkr_runtime::CauseRefusal> for brokkr_runtime::engine::EngineError
 pub fn brokkr_runtime::engine::EngineError::from(brokkr_runtime::CauseRefusal) -> brokkr_runtime::engine::EngineError
 pub enum brokkr_runtime::CommandWord<'a>
-pub brokkr_runtime::CommandWord::Known(brokkr_core::fold::OperatorCommand)
+pub brokkr_runtime::CommandWord::Known(brokkr_core::fold::operator::OperatorCommand)
 pub brokkr_runtime::CommandWord::Unknown(&'a str)
 impl<'a> brokkr_runtime::CommandWord<'a>
 pub fn brokkr_runtime::CommandWord<'a>::parse(&'a str) -> brokkr_runtime::CommandWord<'a>
@@ -2321,7 +2321,7 @@ pub brokkr_runtime::ConcludeRefusal::Driven
 pub brokkr_runtime::ConcludeRefusal::Driven::holder: core::option::Option<brokkr_runtime::Holder>
 pub brokkr_runtime::ConcludeRefusal::JournalMoved
 pub brokkr_runtime::ConcludeRefusal::StopRefused
-pub brokkr_runtime::ConcludeRefusal::StopRefused::refusal: brokkr_core::fold::Refusal
+pub brokkr_runtime::ConcludeRefusal::StopRefused::refusal: brokkr_core::fold::operator::Refusal
 pub enum brokkr_runtime::EgressClass
 pub brokkr_runtime::EgressClass::Contracted
 pub brokkr_runtime::EgressClass::Local
@@ -2334,7 +2334,7 @@ pub enum brokkr_runtime::EngineError
 pub brokkr_runtime::EngineError::AlreadyConcluded
 pub brokkr_runtime::EngineError::AlreadyConcluded::run_id: alloc::string::String
 pub brokkr_runtime::EngineError::AlreadyConcluded::status: brokkr_core::fold::Status
-pub brokkr_runtime::EngineError::AlreadyConcluded::verb: brokkr_core::fold::OperatorCommand
+pub brokkr_runtime::EngineError::AlreadyConcluded::verb: brokkr_core::fold::operator::OperatorCommand
 pub brokkr_runtime::EngineError::BoundaryMismatch
 pub brokkr_runtime::EngineError::BoundaryMismatch::compiled: brokkr_core::realms::Boundary
 pub brokkr_runtime::EngineError::BoundaryMismatch::world: brokkr_core::realms::Boundary
@@ -2436,7 +2436,7 @@ pub brokkr_runtime::Live::Unproven::why: brokkr_runtime::UnprovenWhy
 pub enum brokkr_runtime::MemberRetryOutcome
 pub brokkr_runtime::MemberRetryOutcome::CarryRefused(brokkr_runtime::CarryRefusal)
 pub brokkr_runtime::MemberRetryOutcome::Disposed(brokkr_runtime::FencedCommandOutcome)
-pub brokkr_runtime::MemberRetryOutcome::FoldRefused(brokkr_core::fold::Refusal)
+pub brokkr_runtime::MemberRetryOutcome::FoldRefused(brokkr_core::fold::operator::Refusal)
 pub enum brokkr_runtime::Presence
 pub brokkr_runtime::Presence::Available
 pub brokkr_runtime::Presence::Unavailable
@@ -2732,7 +2732,7 @@ pub fn brokkr_runtime::git_head(&std::path::Path) -> core::option::Option<alloc:
 pub fn brokkr_runtime::list_keep_refs(&std::path::Path) -> core::result::Result<alloc::collections::btree::map::BTreeMap<alloc::string::String, alloc::vec::Vec<alloc::string::String>>, brokkr_runtime::keep_refs::KeepRefsError>
 pub fn brokkr_runtime::named_cause(brokkr_runtime::Verb, core::option::Option<&str>) -> core::result::Result<brokkr_core::ending::Ending, brokkr_runtime::CauseRefusal>
 pub fn brokkr_runtime::operator_classify(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
-pub fn brokkr_runtime::operator_command(&mut brokkr_store::Store, &str, brokkr_core::fold::OperatorCommand, &str, &str) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::engine::EngineError>
+pub fn brokkr_runtime::operator_command(&mut brokkr_store::Store, &str, brokkr_core::fold::operator::OperatorCommand, &str, &str) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::engine::EngineError>
 pub fn brokkr_runtime::operator_repair(&mut brokkr_store::Store, &str, &brokkr_runtime::Repair<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
 pub fn brokkr_runtime::operator_settle(&mut brokkr_store::Store, &str, &brokkr_runtime::Settle<'_>) -> core::result::Result<brokkr_core::envelope::EventEnvelope, brokkr_runtime::engine::EngineError>
 pub fn brokkr_runtime::operator_stop(&mut brokkr_store::Store, &brokkr_store::Store, &str, &brokkr_runtime::Named<'_>) -> core::result::Result<brokkr_runtime::FencedCommandOutcome, brokkr_runtime::engine::EngineError>

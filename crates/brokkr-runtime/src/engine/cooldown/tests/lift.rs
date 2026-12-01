@@ -7,7 +7,6 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use brokkr_store::{LiftId, NewLiftGrant, QueueRefusal, Store, StoreError};
 use time::Duration;
 
-use super::held_panel::assert_a_probed_twice_b_once;
 use super::held_route::{holds_written, legs, slicing, unended_holds, Gates, Shared};
 use super::held_wait::{effect_of, held_until, retried_without_a_park, standing};
 use super::probe_rounds::{append_second_row_with, second_run, second_run_with_attempt};
@@ -50,7 +49,7 @@ fn maybe_rooted(dir: &Path, rooted: bool) -> Option<(PathBuf, Coordinated)> {
 }
 
 /// Plant one lift grant for `(run_id, effect_id, site)` on `(provider, route)`.
-fn plant_grant_for(
+pub(super) fn plant_grant_for(
     journal: &Path,
     (run_id, effect_id, site): (&str, &str, &str),
     (provider, route): (&str, &str),
@@ -98,7 +97,7 @@ fn plant_grant(
 
 /// Build an inline `claude/first` engine with `verdicts = &["refuse", "succeed"]`
 /// and `max_seconds = max_s`.
-fn ordinary_lift_run(
+pub(super) fn ordinary_lift_run(
     dir: &Path,
     probed: Probed,
     wait_seconds: u64,
@@ -223,7 +222,7 @@ impl HeldLift {
 
 /// Resume `run_id` under `compiled` with `host(dir, 1, max_s)` and a clock set
 /// to `at`.
-fn resumed_at_clock(
+pub(super) fn resumed_at_clock(
     dir: &Path,
     compiled: crate::bundle::Bundle,
     run_id: &str,
@@ -266,7 +265,7 @@ pub(super) fn clock_on_slice(
 }
 
 /// Read `(effect_id, first_wait_until)` from the run's first `EffectFailed`.
-fn failed_effect_and_until(journal: &Path, run_id: &str) -> (String, OffsetDateTime) {
+pub(super) fn failed_effect_and_until(journal: &Path, run_id: &str) -> (String, OffsetDateTime) {
     let events = Store::open(journal).unwrap().load(run_id).unwrap();
     let failed = events
         .iter()
@@ -301,7 +300,7 @@ fn claude_first_hold<'a>(
 }
 
 /// Acquire a standing lifted hold for `peer_run` on `claude/first` at `t0`.
-fn plant_peer_lifted_hold(
+pub(super) fn plant_peer_lifted_hold(
     journal: &Path,
     peer_run: &str,
     t0: OffsetDateTime,
@@ -310,8 +309,9 @@ fn plant_peer_lifted_hold(
     plant_grant(journal, peer_run, "peer-eff", 1, "peer-hold-1", until);
     let mut store = Store::open(journal).unwrap();
     let peer_grant = store
-        .unconsumed_lifts(peer_run, "peer-eff")
+        .effect_lifts(peer_run, "peer-eff")
         .unwrap()
+        .unconsumed
         .remove(0);
     let hold = claude_first_hold(peer_run, "peer-eff", &peer_grant.probe, t0);
     store.hold_lifted_probe(&hold, &peer_grant, t0).unwrap()
@@ -353,7 +353,7 @@ fn assert_single_start(journal: &Path, lift: Option<i64>, probe: Option<&str>, a
 
 /// Drive `engine` into its held wait (`Status::Running`, 0 parks) and return
 /// `(journal, run_id, effect_id, t0)`.
-fn drive_to_held(
+pub(super) fn drive_to_held(
     engine: &mut Engine,
     now: &Arc<Mutex<OffsetDateTime>>,
 ) -> (PathBuf, String, String, OffsetDateTime) {
@@ -597,8 +597,9 @@ fn lifted_probe_waits_while_peer_hold_stands(rooted: bool) {
             let store = Store::open(&release_db).unwrap();
             assert_eq!(
                 store
-                    .unconsumed_lifts(&run_id_check, &effect_check)
+                    .effect_lifts(&run_id_check, &effect_check)
                     .unwrap()
+                    .unconsumed
                     .len(),
                 1,
                 "grant must stay unconsumed while peer hold stands (slice {n})"
@@ -760,8 +761,9 @@ fn a_lift_is_consumed_by_its_probe_once() {
     assert_eq!(
         fx.engine
             .store
-            .unconsumed_lifts(&fx.run_id, &fx.effect_id)
+            .effect_lifts(&fx.run_id, &fx.effect_id)
             .unwrap()
+            .unconsumed
             .len(),
         1
     );
@@ -770,8 +772,9 @@ fn a_lift_is_consumed_by_its_probe_once() {
     assert!(fx
         .engine
         .store
-        .unconsumed_lifts(&fx.run_id, &fx.effect_id)
+        .effect_lifts(&fx.run_id, &fx.effect_id)
         .unwrap()
+        .unconsumed
         .is_empty());
     assert_single_start(&fx.journal, Some(grant_id.0), Some("tok-once"), false);
     assert_eq!(holds_written(&fx.journal), 1);
@@ -940,8 +943,9 @@ fn assert_consumed_grant_sends_racer_back_to_wait() {
         if stolen_flag.fetch_add(1, Ordering::SeqCst) == 0 {
             let mut store = Store::open(&steal_db).unwrap();
             let g = store
-                .unconsumed_lifts(&steal_run, &steal_eff)
+                .effect_lifts(&steal_run, &steal_eff)
                 .unwrap()
+                .unconsumed
                 .remove(0);
             let hold = claude_first_hold(&steal_run, &steal_eff, &g.probe, t0);
             let first = store.hold_lifted_probe(&hold, &g, t0).unwrap();
@@ -982,8 +986,9 @@ fn a_stop_after_a_lift_wins() {
     assert_eq!(
         fx.engine
             .store
-            .unconsumed_lifts(&fx.run_id, &fx.effect_id)
+            .effect_lifts(&fx.run_id, &fx.effect_id)
             .unwrap()
+            .unconsumed
             .len(),
         1,
         "stopped run must not consume the grant"
@@ -1277,7 +1282,7 @@ fn two_site_lift_engine(
 
 /// The partial-lift tests' two-site wait: site `a` ends at `+600s` and `b`
 /// at `+60s`, both under a `700s` maximum, with the journal and the run id.
-fn late_a_early_b() -> (
+pub(super) fn late_a_early_b() -> (
     tempfile::TempDir,
     Engine,
     Arc<Mutex<OffsetDateTime>>,
@@ -1301,7 +1306,7 @@ fn assert_own_answered_start(journal: &Path, run_id: &str, gid: LiftId, token: &
     assert_eq!(answer_starts(journal), [own[0].seq]);
 }
 
-fn assert_panel_retried_once(dir: &Path) {
+pub(super) fn assert_panel_retried_once(dir: &Path) {
     assert_eq!(
         logs(dir, "a"),
         ["attempt:refuse", "probe", "attempt:succeed"],
@@ -1314,17 +1319,17 @@ fn assert_panel_retried_once(dir: &Path) {
     );
 }
 
-struct HeldPanel {
-    dir: tempfile::TempDir,
-    compiled: crate::bundle::Bundle,
-    journal: PathBuf,
-    run_id: String,
-    t0: OffsetDateTime,
-    host_file: PathBuf,
-    gid: LiftId,
+pub(super) struct HeldPanel {
+    pub(super) dir: tempfile::TempDir,
+    pub(super) compiled: crate::bundle::Bundle,
+    pub(super) journal: PathBuf,
+    pub(super) run_id: String,
+    pub(super) t0: OffsetDateTime,
+    pub(super) host_file: PathBuf,
+    pub(super) gid: LiftId,
 }
 
-fn held_panel_with_grant(
+pub(super) fn held_panel_with_grant(
     waits: (u64, u64),
     maxes: (u64, u64),
     (site, provider, route, token): (&str, &str, &str, &str),
@@ -1360,7 +1365,7 @@ fn site_until(engine: &Engine, site: &str) -> OffsetDateTime {
     OffsetDateTime::parse(raw, &Rfc3339).unwrap()
 }
 
-fn resumed_panel_at(
+pub(super) fn resumed_panel_at(
     dir: &Path,
     compiled: &crate::bundle::Bundle,
     run_id: &str,
@@ -1519,8 +1524,9 @@ fn a_grant_for_another_route_or_provider_authorizes_nothing_and_does_not_park() 
     assert_eq!(
         engine
             .store
-            .unconsumed_lifts(&run_id, &effect_id)
+            .effect_lifts(&run_id, &effect_id)
             .unwrap()
+            .unconsumed
             .len(),
         2
     );
@@ -1593,7 +1599,7 @@ fn a_lifted_held_site_does_not_block_later_resumes_and_retries_at_siblings_until
         after_b,
         "must not sleep to answered site a's +600s until"
     );
-    assert_a_probed_twice_b_once(dir.path());
+    assert_panel_retried_once(dir.path());
 }
 
 /// Fix round 0106c3ar1, L2 (mixed held + ordinary): when the sole held site

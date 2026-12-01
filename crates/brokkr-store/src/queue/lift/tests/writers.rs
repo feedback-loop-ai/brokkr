@@ -1198,8 +1198,12 @@ fn effect_lifts_partitions_unconsumed_and_answered_grants_in_one_snapshot() {
         vec![ids[2]]
     );
     assert_eq!(
-        lifts.answered.iter().map(|g| g.id).collect::<Vec<_>>(),
-        vec![ids[1]]
+        lifts
+            .answered
+            .iter()
+            .map(|a| (a.grant.id, a.answered_at))
+            .collect::<Vec<_>>(),
+        vec![(ids[1], at(6))]
     );
 
     // Pre-v8 queues report empty lifts without reading v8 tables.

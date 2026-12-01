@@ -1012,7 +1012,7 @@ fn an_earlier_held_round_keeps_the_later_held_end() {
     let episode =
         super::super::episode_by_site(&engine.store, &engine.run_id, &events, "effect").unwrap();
     assert_eq!(
-        episode.held,
+        episode.held.get("").cloned(),
         Some(super::super::HeldEnd {
             site: String::new(),
             until: base() + Duration::seconds(5),

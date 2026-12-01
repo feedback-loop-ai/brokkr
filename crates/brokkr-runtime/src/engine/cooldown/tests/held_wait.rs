@@ -387,7 +387,10 @@ fn a_resume_before_the_held_until_refuses_and_names_the_lift() {
     );
     let text = error.to_string();
     assert!(text.contains(&format!("held until {until}")), "{text}");
-    let lift = format!("brokkr operator retry --run {}", engine.run_id);
+    let lift = format!(
+        "brokkr runs operator retry --run {} --reason <why>",
+        engine.run_id
+    );
     assert!(text.contains(&lift), "{text}");
     assert_eq!(engine.store.load(&engine.run_id).unwrap().len(), before);
     assert_eq!(logs(dir.path(), "work"), ["attempt:refuse"]);

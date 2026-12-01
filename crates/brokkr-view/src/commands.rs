@@ -5,8 +5,8 @@
 //! nothing itself (decision 0013); the engine never admits by it.
 
 use brokkr_core::fold::{
-    acceptance_refusal, concluded, concluded_command_text, concluded_text, OperatorCommand,
-    Refusal, RunState, Status,
+    acceptance_refusal, concluded, concluded_command_text, concluded_text, retry_command,
+    OperatorCommand, Refusal, RunState, Status,
 };
 use brokkr_core::residual::ResidualPhase;
 use serde::{Serialize, Serializer};
@@ -190,7 +190,7 @@ pub(crate) fn commands(state: &RunState) -> Vec<Offered> {
         phase: state.phase.clone(),
     };
     vec![
-        Offered::new(retry, operator_rule(state, OperatorCommand::Retry), run_id),
+        Offered::new(retry, operator_rule(state, retry_command(state)), run_id),
         Offered::new(
             Command::Stop,
             operator_rule(state, OperatorCommand::Stop),

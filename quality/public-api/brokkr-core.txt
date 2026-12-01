@@ -472,11 +472,12 @@ pub brokkr_core::fold::FoldError::UnknownCommand::seq: u64
 impl brokkr_core::fold::FoldError
 pub fn brokkr_core::fold::FoldError::seq(&self) -> u64
 pub enum brokkr_core::fold::OperatorCommand
+pub brokkr_core::fold::OperatorCommand::Lift
 pub brokkr_core::fold::OperatorCommand::Release
 pub brokkr_core::fold::OperatorCommand::Retry
 pub brokkr_core::fold::OperatorCommand::Stop
 impl brokkr_core::fold::OperatorCommand
-pub const brokkr_core::fold::OperatorCommand::ALL: [brokkr_core::fold::OperatorCommand; 3]
+pub const brokkr_core::fold::OperatorCommand::ALL: [brokkr_core::fold::OperatorCommand; 4]
 pub const fn brokkr_core::fold::OperatorCommand::as_str(self) -> &'static str
 pub fn brokkr_core::fold::OperatorCommand::parse(&str) -> core::option::Option<brokkr_core::fold::OperatorCommand>
 pub enum brokkr_core::fold::ParkReason
@@ -494,11 +495,14 @@ pub const fn brokkr_core::fold::ReceiptReason::word(self) -> &'static str
 pub enum brokkr_core::fold::Refusal
 pub brokkr_core::fold::Refusal::AfterTerminal
 pub brokkr_core::fold::Refusal::CommandNotAllowed
+pub brokkr_core::fold::Refusal::EmptyOperator
+pub brokkr_core::fold::Refusal::EmptyReason
 pub brokkr_core::fold::Refusal::IncompleteCommandReplay
 pub brokkr_core::fold::Refusal::LostFence
 pub brokkr_core::fold::Refusal::NoPhaseToRetry
 pub brokkr_core::fold::Refusal::PreviouslyRejected
 pub brokkr_core::fold::Refusal::RunNotAwaitingOperator
+pub brokkr_core::fold::Refusal::RunNotWaiting
 pub brokkr_core::fold::Refusal::StaleCursor
 impl brokkr_core::fold::Refusal
 pub fn brokkr_core::fold::Refusal::parse(&str) -> core::option::Option<brokkr_core::fold::Refusal>
@@ -562,6 +566,7 @@ pub brokkr_core::fold::RunState::strategy: core::option::Option<alloc::string::S
 pub brokkr_core::fold::RunState::tail_types: alloc::collections::btree::map::BTreeMap<u64, brokkr_core::envelope::EventType>
 pub brokkr_core::fold::RunState::terminal_seq: core::option::Option<u64>
 pub brokkr_core::fold::RunState::visits: alloc::collections::btree::map::BTreeMap<alloc::string::String, u64>
+pub brokkr_core::fold::RunState::waiting: core::option::Option<u64>
 impl brokkr_core::fold::RunState
 pub fn brokkr_core::fold::RunState::applies(&self, u64) -> bool
 impl brokkr_core::fold::RunState
@@ -590,6 +595,7 @@ pub fn brokkr_core::fold::is_repair(&brokkr_core::envelope::EventEnvelope) -> bo
 pub fn brokkr_core::fold::lawful_after_terminal(brokkr_core::envelope::EventType) -> bool
 pub fn brokkr_core::fold::reserved_annotation(&str) -> bool
 pub fn brokkr_core::fold::reserved_word(&brokkr_core::envelope::EventEnvelope) -> core::option::Option<&'static str>
+pub fn brokkr_core::fold::retry_command(&brokkr_core::fold::RunState) -> brokkr_core::fold::OperatorCommand
 pub fn brokkr_core::fold::skipped_annotations(&[brokkr_core::envelope::EventEnvelope], &brokkr_core::envelope::EventEnvelope) -> core::result::Result<alloc::vec::Vec<brokkr_core::fold::SkippedAnnotation>, brokkr_core::fold::FoldError>
 pub fn brokkr_core::fold::terminal_event(brokkr_core::envelope::EventType) -> core::option::Option<brokkr_core::fold::Status>
 pub mod brokkr_core::gate_moved_head
@@ -1863,6 +1869,7 @@ pub brokkr_core::RunState::strategy: core::option::Option<alloc::string::String>
 pub brokkr_core::RunState::tail_types: alloc::collections::btree::map::BTreeMap<u64, brokkr_core::envelope::EventType>
 pub brokkr_core::RunState::terminal_seq: core::option::Option<u64>
 pub brokkr_core::RunState::visits: alloc::collections::btree::map::BTreeMap<alloc::string::String, u64>
+pub brokkr_core::RunState::waiting: core::option::Option<u64>
 impl brokkr_core::fold::RunState
 pub fn brokkr_core::fold::RunState::applies(&self, u64) -> bool
 impl brokkr_core::fold::RunState

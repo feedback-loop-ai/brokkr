@@ -12,7 +12,7 @@
 //! `answered_at`. Both tables' instants are Unix seconds (UTC), never text,
 //! for the reason version 4's are.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap};
 
 use brokkr_core::envelope::EventEnvelope;
 use rusqlite::{params, Connection, TransactionBehavior};
@@ -220,12 +220,20 @@ pub struct LiftGrant {
     pub recorded_at: OffsetDateTime,
 }
 
+/// One answered lift grant and the instant its probe answered, as a reader
+/// holds it (decision 0106 ruling 3, slice 0106c3b).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AnsweredLift {
+    pub grant: LiftGrant,
+    pub answered_at: OffsetDateTime,
+}
+
 /// Unconsumed and answered lift grants for one `(run_id, effect_id)`, read in
 /// one snapshot (decision 0106 ruling 3, slice 0106c3a).
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct EffectLifts {
     pub unconsumed: Vec<LiftGrant>,
-    pub answered: Vec<LiftGrant>,
+    pub answered: Vec<AnsweredLift>,
 }
 
 /// One probe's start to write into `provider_lift_probes`.
@@ -498,7 +506,8 @@ impl Store {
     /// queue older than version 8 holds none and errors on nothing; an
     /// unknown version refuses by name; any unreadable lift or probe row
     /// refuses by name with its `seq`.
-    pub fn unconsumed_lifts(
+    #[cfg(test)]
+    pub(crate) fn unconsumed_lifts(
         &self,
         run_id: &str,
         effect_id: &str,
@@ -508,9 +517,9 @@ impl Store {
 
     /// The unconsumed and answered lift grants for `(run_id, effect_id)` in
     /// `seq` order, read from one snapshot (decision 0106 ruling 3, slice
-    /// 0106c3a). Shares [`Store::unconsumed_lifts`]'s queue version and schema
-    /// judgment so callers see one consistent view of which grants remain open
-    /// and which lifted probes already answered.
+    /// 0106c3a). A queue older than version 8 holds none and errors on
+    /// nothing; an unknown version refuses by name; any unreadable lift or
+    /// probe row refuses by name with its `seq`.
     pub fn effect_lifts(&self, run_id: &str, effect_id: &str) -> Result<EffectLifts, StoreError> {
         patiently("effect_lifts", self.patience, &self.path, || {
             self.read_snapshot(|| match queue_stored(&self.conn)? {
@@ -553,7 +562,7 @@ impl Store {
     /// The highest `seq` of `provider_lifts`, `0` where none stands or the
     /// queue holds no version 8 lift table: an unjudged watermark sampled
     /// beside [`Store::high_water`] so a waiting engine runs the judged
-    /// [`Store::unconsumed_lifts`] read only when a grant or event may have
+    /// [`Store::effect_lifts`] read only when a grant or event may have
     /// landed (decision 0106 ruling 3, slice 0106c3a). The sample decides only
     /// whether to read and relies on no row.
     pub fn lift_high_water(&self) -> Result<i64, StoreError> {
@@ -583,19 +592,22 @@ impl Store {
 
 fn answered_grants(
     grants: Option<&BTreeMap<LiftId, LiftGrant>>,
-    answered: &HashSet<LiftId>,
+    answered: &HashMap<LiftId, OffsetDateTime>,
     run_id: &str,
     effect_id: &str,
-) -> Vec<LiftGrant> {
+) -> Vec<AnsweredLift> {
     let Some(grants) = grants else {
         return Vec::new();
     };
     grants
         .values()
-        .filter(|grant| {
-            answered.contains(&grant.id) && grant.run_id == run_id && grant.effect_id == effect_id
+        .filter_map(|grant| {
+            let answered_at = *answered.get(&grant.id)?;
+            (grant.run_id == run_id && grant.effect_id == effect_id).then(|| AnsweredLift {
+                grant: grant.clone(),
+                answered_at,
+            })
         })
-        .cloned()
         .collect()
 }
 

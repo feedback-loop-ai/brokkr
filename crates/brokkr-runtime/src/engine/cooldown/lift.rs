@@ -1,17 +1,18 @@
 //! Provider cool-down lift consumption and per-site current-round derivation
 //! (decision 0106 ruling 3, slice 0106c3a).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
+use brokkr_core::envelope::EventType;
 use brokkr_core::park::Park;
 use brokkr_core::{EventEnvelope, ProbeAnswer, ProviderWait};
-use brokkr_store::{LiftGrant, Store, StoreError};
+use brokkr_store::{AnsweredLift, CooldownAggregate, LiftGrant, Store, StoreError};
 use thiserror::Error;
 use time::OffsetDateTime;
 
 use super::held::HeldEnd;
 use super::wait::WaitEnds;
-use super::{episode_by_site, park_of, CooldownError, Engine, Episode};
+use super::{episode_by_site, park_of, CooldownError, Engine, EngineError, Episode};
 
 /// Why a waiting engine could not read its effect's lift grants: the store
 /// refused, in its own words, and the run parks rather than probing or
@@ -68,36 +69,35 @@ impl ActiveLifts {
 #[derive(Debug, Default)]
 pub(super) struct SiteLifts {
     pub(super) active: ActiveLifts,
-    pub(super) answered: BTreeSet<String>,
+    pub(super) answered: Vec<ProbeAnswer>,
 }
 
 /// Sites whose current round has already answered: either in this drive's
 /// carried `answers` or through an answered lifted probe recorded in the store.
 pub(super) struct AnsweredSites<'a> {
     answers: &'a [ProbeAnswer],
-    lifts: &'a BTreeSet<String>,
+    lifts: &'a [ProbeAnswer],
 }
 
 impl<'a> AnsweredSites<'a> {
     #[cfg(test)]
     pub(super) fn empty() -> Self {
-        static EMPTY: BTreeSet<String> = BTreeSet::new();
         Self {
             answers: &[],
-            lifts: &EMPTY,
+            lifts: &[],
         }
     }
 
-    pub(super) fn new(answers: &'a [ProbeAnswer], lifts: &'a BTreeSet<String>) -> Self {
+    pub(super) fn new(answers: &'a [ProbeAnswer], lifts: &'a [ProbeAnswer]) -> Self {
         Self { answers, lifts }
     }
 
     pub(super) fn contains_site(&self, site: &str) -> bool {
-        self.lifts.contains(site)
-            || self
-                .answers
-                .iter()
+        let has = |list: &[ProbeAnswer]| {
+            list.iter()
                 .any(|ans| ans.site.as_deref().unwrap_or("") == site)
+        };
+        has(self.lifts) || has(self.answers)
     }
 
     pub(super) fn contains(&self, wait: &ProviderWait) -> bool {
@@ -162,31 +162,69 @@ pub(super) struct WaitSnapshot {
     pub(super) now: OffsetDateTime,
     pub(super) seen_lifts: LiftWater,
     pub(super) lifted: ActiveLifts,
+    pub(super) answered_lifts: Vec<ProbeAnswer>,
     pub(super) ends: WaitEnds,
-    cooled_routes: Vec<(String, String)>,
+    cooled_routes: Vec<RouteCooldown>,
 }
 
 impl WaitSnapshot {
     /// Drop any carried answer whose route is back in force (a row or hold
     /// recorded after that site answered), so the site re-probes once the new
     /// aggregate passes.
-    pub(super) fn evict_recooled(&self, waits: &[ProviderWait], answers: &mut Vec<ProbeAnswer>) {
-        answers.retain(|ans| {
-            !waits.iter().any(|wait| {
-                wait.site == ans.site
-                    && self.cooled_routes.iter().any(|(p, r)| {
-                        (p.as_str(), r.as_str()) == (wait.provider.as_str(), wait.route.as_str())
-                    })
-            })
-        });
+    pub(super) fn evict_recooled(&self, answers: &mut Vec<ProbeAnswer>) {
+        answers.retain(|answer| !recooled_on(&self.cooled_routes, answer));
     }
+}
+
+type RouteCooldown = ((String, String), CooldownAggregate);
+
+/// A standing hold still holds. An ordinary end must reach past this
+/// answer even if the store sample was taken on an earlier clock.
+pub(in crate::engine) fn answer_recooled(
+    aggregate: Option<&CooldownAggregate>,
+    answered_at: OffsetDateTime,
+) -> bool {
+    match aggregate {
+        Some(CooldownAggregate::Ordinary(row)) => row.until > answered_at,
+        Some(CooldownAggregate::Held { .. }) => true,
+        None => false,
+    }
+}
+
+fn recooled_on(cooled: &[RouteCooldown], answer: &ProbeAnswer) -> bool {
+    cooled
+        .iter()
+        .filter(|((provider, route), _)| (provider, route) == (&answer.provider, &answer.route))
+        .any(|(_, aggregate)| answer_recooled(Some(aggregate), answer.answered_at))
+}
+
+/// A new lift for a re-cooled site can wake it despite its old answer.
+/// Without a new lift the old answer still keeps the site's original
+/// reset out of the wait end while the new aggregate holds it.
+fn gate_answers(
+    carried: &[ProbeAnswer],
+    lifts: &SiteLifts,
+    cooled: &[RouteCooldown],
+) -> Vec<ProbeAnswer> {
+    carried
+        .iter()
+        .chain(&lifts.answered)
+        .filter(|answer| {
+            !lifts
+                .active
+                .by_site
+                .contains_key(answer.site.as_deref().unwrap_or(""))
+                || !recooled_on(cooled, answer)
+        })
+        .cloned()
+        .collect()
 }
 
 fn box_park(error: CooldownError) -> Box<Park> {
     Box::new(park_of(&error))
 }
 
-fn site_key(wait: &ProviderWait) -> &str {
+pub(in crate::engine) fn site_key(wait: &ProviderWait) -> &str {
     wait.site.as_deref().unwrap_or("")
 }
 
@@ -199,10 +237,14 @@ fn round_of(episode: &Episode, wait: &ProviderWait) -> u64 {
         .max(wait.rounds)
 }
 
-fn grant_matches(episode: &Episode, wait: &ProviderWait, grant: &LiftGrant) -> bool {
+pub(in crate::engine) fn grant_matches(
+    rounds: u64,
+    wait: &ProviderWait,
+    grant: &LiftGrant,
+) -> bool {
     (
         site_key(wait),
-        round_of(episode, wait),
+        rounds,
         wait.provider.as_str(),
         wait.route.as_str(),
     ) == (
@@ -218,7 +260,7 @@ fn filter_active(episode: &Episode, waits: &[ProviderWait], grants: Vec<LiftGran
     for grant in grants {
         if waits
             .iter()
-            .any(|wait| grant_matches(episode, wait, &grant))
+            .any(|wait| grant_matches(round_of(episode, wait), wait, &grant))
         {
             by_site.entry(grant.site.clone()).or_insert(grant);
         }
@@ -229,12 +271,21 @@ fn filter_active(episode: &Episode, waits: &[ProviderWait], grants: Vec<LiftGran
 fn filter_answered(
     episode: &Episode,
     waits: &[ProviderWait],
-    grants: Vec<LiftGrant>,
-) -> BTreeSet<String> {
+    grants: Vec<AnsweredLift>,
+) -> Vec<ProbeAnswer> {
     grants
         .into_iter()
-        .filter(|grant| waits.iter().any(|wait| grant_matches(episode, wait, grant)))
-        .map(|grant| grant.site)
+        .filter(|item| {
+            waits
+                .iter()
+                .any(|wait| grant_matches(round_of(episode, wait), wait, &item.grant))
+        })
+        .map(|item| ProbeAnswer {
+            site: (!item.grant.site.is_empty()).then_some(item.grant.site),
+            provider: item.grant.provider,
+            route: item.grant.route,
+            answered_at: item.answered_at,
+        })
         .collect()
 }
 
@@ -319,8 +370,7 @@ impl Engine {
         answers: &[ProbeAnswer],
     ) -> HeldOutcome {
         let lifts = self.site_lifts(events, effect_id, waits);
-        let empty = BTreeSet::new();
-        let answered_lifts = lifts.as_ref().map_or(&empty, |lifts| &lifts.answered);
+        let answered_lifts = lifts.as_ref().map_or(&[][..], |lifts| &lifts.answered);
         let answered = AnsweredSites::new(answers, answered_lifts);
         let held_ends = self.active_held_ends(events, effect_id, waits, self.now(), &answered);
         if held_ends.is_empty() || lifts_cover_any(&lifts, &held_ends) {
@@ -341,19 +391,21 @@ impl Engine {
     ) -> Result<WaitSnapshot, Box<Park>> {
         let now = self.now();
         let aggregates = self.cool_down_aggregates(waits, now).map_err(box_park)?;
-        let cooled_routes = aggregates
+        let cooled_routes: Vec<_> = aggregates
             .iter()
-            .map(|((p, r), _)| ((*p).to_string(), (*r).to_string()))
+            .map(|((p, r), aggregate)| (((*p).to_string(), (*r).to_string()), aggregate.clone()))
             .collect();
         let seen_lifts = LiftWater::sample(&self.store);
         let lifts = self.site_lifts(events, effect_id, waits)?;
-        let answered = AnsweredSites::new(answers, &lifts.answered);
+        let standing = gate_answers(answers, &lifts, &cooled_routes);
+        let answered = AnsweredSites::new(&standing, &[]);
         let ends = Self::wait_ends_from(waits, now, aggregates, &lifts.active, &answered)
             .map_err(box_park)?;
         Ok(WaitSnapshot {
             now,
             seen_lifts,
             lifted: lifts.active,
+            answered_lifts: lifts.answered,
             ends,
             cooled_routes,
         })
@@ -379,4 +431,46 @@ impl Engine {
             Err(park) => ProbeGate::Parked(*park),
         }
     }
+
+    /// Advance the engine's armed fence past per-run `lift` operator events
+    /// that lawfully landed while this driver waited in `take_cooldown`
+    /// (decision 0106 ruling 3, slice 0106c3b). Any non-lift event leaves the
+    /// fence untouched so decision 0029's `JournalMoved` still fires.
+    pub(super) fn advance_fence_over_lifts(&mut self) -> Result<(), EngineError> {
+        let Some((fenced_seq, _)) = self.fence else {
+            return Ok(());
+        };
+        let events = self.store.load(&self.run_id)?;
+        let tail: Vec<&EventEnvelope> = events.iter().filter(|e| e.seq > fenced_seq).collect();
+        if tail.is_empty() {
+            return Ok(());
+        }
+        if tail.iter().all(|event| is_lift_event(&events, event)) {
+            self.store
+                .carry(brokkr_core::summary::Account::whole(&self.run_id, &events));
+            (self.current_cause, self.fence) = crate::engine::fence::tip_of(&events);
+        }
+        Ok(())
+    }
+}
+
+fn is_lift_event(events: &[EventEnvelope], event: &EventEnvelope) -> bool {
+    use EventType::*;
+
+    match event.event_type {
+        OperatorCommanded => commanded_lift(event),
+        OperatorAccepted | OperatorRejected => {
+            crate::engine::operator::command_for(events, event).is_some_and(commanded_lift)
+        }
+        RunStarted | PhaseEntered | EffectRequested | EffectStarted | EffectCheckpointed
+        | EffectSucceeded | EffectFailed | EffectIndeterminate | TransitionDecided | RunParked
+        | RunCompleted | RunStopped => false,
+    }
+}
+
+fn commanded_lift(event: &EventEnvelope) -> bool {
+    brokkr_core::operator_command(event)
+        .ok()
+        .and_then(|(_, word)| brokkr_core::fold::OperatorCommand::parse(word))
+        == Some(brokkr_core::fold::OperatorCommand::Lift)
 }
