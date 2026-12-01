@@ -286,54 +286,33 @@ fn list_projected_events(client: &mut PgClient) -> Result<Vec<StoredProjectionEv
     let res = client
         .query(LIST_ALL_PROJECTED_EVENTS_SQL, &[])
         .map_err(PgError::into_store_error)?;
-    let mut events = Vec::with_capacity(res.rows.len());
-    for row in &res.rows {
-        let run_id = row
-            .get_str(0)
-            .map_err(PgError::into_store_error)?
-            .to_string();
-        let seq = row.get_i64(1).map_err(PgError::into_store_error)?;
-        let event_id = decode_pg_text(row.get_str(2).map_err(PgError::into_store_error)?)
-            .map_err(PgError::into_store_error)?;
-        let event_type = row
-            .get_str(3)
-            .map_err(PgError::into_store_error)?
-            .to_string();
-        let attempt_id = row
-            .get_opt_str(4)
-            .map_err(PgError::into_store_error)?
-            .map(decode_pg_text)
-            .transpose()
-            .map_err(PgError::into_store_error)?;
-        let member = row
-            .get_opt_str(5)
-            .map_err(PgError::into_store_error)?
-            .map(decode_pg_text)
-            .transpose()
-            .map_err(PgError::into_store_error)?;
-        let event_hash = row
-            .get_str(6)
-            .map_err(PgError::into_store_error)?
-            .to_string();
-        let recorded_at = decode_pg_text(row.get_str(7).map_err(PgError::into_store_error)?)
-            .map_err(PgError::into_store_error)?;
-        let payload = row
-            .get_str(8)
-            .map_err(PgError::into_store_error)?
-            .to_string();
-        events.push(StoredProjectionEvent {
-            run_id,
-            seq,
-            event_id,
-            event_type,
-            attempt_id,
-            member,
-            event_hash,
-            recorded_at,
-            payload,
-        });
-    }
-    Ok(events)
+    res.rows
+        .iter()
+        .map(|row| decode_projected_event_row(row).map_err(PgError::into_store_error))
+        .collect()
+}
+
+fn decode_projected_event_row(row: &PgRow) -> Result<StoredProjectionEvent, PgError> {
+    let run_id = row.get_str(0)?.to_string();
+    let seq = row.get_i64(1)?;
+    let event_id = decode_pg_text(row.get_str(2)?)?;
+    let event_type = row.get_str(3)?.to_string();
+    let attempt_id = row.get_opt_str(4)?.map(decode_pg_text).transpose()?;
+    let member = row.get_opt_str(5)?.map(decode_pg_text).transpose()?;
+    let event_hash = row.get_str(6)?.to_string();
+    let recorded_at = decode_pg_text(row.get_str(7)?)?;
+    let payload = row.get_str(8)?.to_string();
+    Ok(StoredProjectionEvent {
+        run_id,
+        seq,
+        event_id,
+        event_type,
+        attempt_id,
+        member,
+        event_hash,
+        recorded_at,
+        payload,
+    })
 }
 
 fn projection_run_lock_key(run_id: &str) -> i64 {

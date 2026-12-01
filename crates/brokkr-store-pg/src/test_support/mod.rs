@@ -440,6 +440,51 @@ fn rollback_mock_tx(db: &mut MockDb, tx: &mut ConnTx) {
     db.force_insert_event_error = None;
 }
 
+fn exec_tx_control(db: &mut MockDb, tx: &mut ConnTx, norm: &str) -> Option<(SqlRes, bool)> {
+    if norm == "ROLLBACK" {
+        rollback_mock_tx(db, tx);
+        return Some((Ok((vec![], "ROLLBACK".into())), true));
+    }
+    if let Some(err) = db.force_next_error.take() {
+        return Some((Err(err), false));
+    }
+    if norm == "BEGIN"
+        || norm == "BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED"
+        || norm == "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+    {
+        tx.active = true;
+        tx.repeatable_read = norm == "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+            || (norm == "BEGIN" && db.default_repeatable_read);
+        tx.rr_snapshot = None;
+        tx.rollback_base = None;
+        return Some((Ok((vec![], "BEGIN".into())), false));
+    }
+    if norm == "COMMIT" {
+        tx.active = false;
+        tx.rr_snapshot = None;
+        tx.rollback_base = None;
+        db.committed_base = None;
+        return Some((Ok((vec![], "COMMIT".into())), true));
+    }
+    None
+}
+
+fn has_nul_param(params: &[Option<String>]) -> bool {
+    params
+        .iter()
+        .any(|p| p.as_deref().is_some_and(|val| val.as_bytes().contains(&0)))
+}
+
+fn capture_rollback_base(db: &mut MockDb, tx: &mut ConnTx, is_read_only: bool) {
+    if tx.active && !is_read_only && tx.rollback_base.is_none() {
+        let mut snap = db.clone();
+        snap.committed_base = None;
+        snap.on_query = None;
+        tx.rollback_base = Some(snap.clone());
+        db.committed_base = Some(Box::new(snap));
+    }
+}
+
 fn exec_sql(
     db_arc: &Arc<Mutex<MockDb>>,
     locks: &(Mutex<LockTable>, Condvar),
@@ -452,39 +497,14 @@ fn exec_sql(
     let mut db = db_arc.lock().unwrap();
     db.queries.push(norm.clone());
 
-    if norm == "ROLLBACK" {
-        rollback_mock_tx(&mut db, tx);
+    if let Some((res, release_locks)) = exec_tx_control(&mut db, tx, &norm) {
         drop(db);
-        release_conn_locks(locks, conn_id);
-        return Ok((vec![], "ROLLBACK".into()));
+        if release_locks {
+            release_conn_locks(locks, conn_id);
+        }
+        return res;
     }
-    if let Some(err) = db.force_next_error.take() {
-        return Err(err);
-    }
-    if norm == "BEGIN"
-        || norm == "BEGIN TRANSACTION ISOLATION LEVEL READ COMMITTED"
-        || norm == "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
-    {
-        tx.active = true;
-        tx.repeatable_read = norm == "BEGIN TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
-            || (norm == "BEGIN" && db.default_repeatable_read);
-        tx.rr_snapshot = None;
-        tx.rollback_base = None;
-        return Ok((vec![], "BEGIN".into()));
-    }
-    if norm == "COMMIT" {
-        tx.active = false;
-        tx.rr_snapshot = None;
-        tx.rollback_base = None;
-        db.committed_base = None;
-        drop(db);
-        release_conn_locks(locks, conn_id);
-        return Ok((vec![], "COMMIT".into()));
-    }
-    if params
-        .iter()
-        .any(|p| p.as_deref().is_some_and(|val| val.as_bytes().contains(&0)))
-    {
+    if has_nul_param(params) {
         return Err((
             "22P05".into(),
             "invalid byte sequence for encoding \"UTF8\": 0x00".into(),
@@ -505,13 +525,7 @@ fn exec_sql(
         return Ok((vec![vec![Some(String::new())]], "SELECT 1".into()));
     }
     let is_read_only = norm.starts_with("SELECT ") && !norm.contains("FOR UPDATE");
-    if tx.active && !is_read_only && tx.rollback_base.is_none() {
-        let mut snap = db.clone();
-        snap.committed_base = None;
-        snap.on_query = None;
-        tx.rollback_base = Some(snap.clone());
-        db.committed_base = Some(Box::new(snap));
-    }
+    capture_rollback_base(&mut db, tx, is_read_only);
     if let Some(res) = exec_ddl_or_lock(&mut db, &norm) {
         return res;
     }
