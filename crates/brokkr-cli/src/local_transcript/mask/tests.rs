@@ -335,6 +335,46 @@ fn a_store_whose_lookup_fails_refuses_the_transcript_by_name() {
     }
 }
 
+/// A mode-0600 FIFO at `path` that nothing writes to, made by `mkfifo(1)`
+/// because rustix offers no FIFO call on macOS.
+fn a_writerless_fifo(path: &Path) {
+    let made = std::process::Command::new("mkfifo")
+        .args(["-m", "600"])
+        .arg(path)
+        .status()
+        .unwrap();
+    assert!(made.success(), "mkfifo {}", path.display());
+}
+
+/// #1461: a writerless mode-0600 FIFO at the pinned path, or beside the
+/// journal, refuses the transcript through the masking path itself, by name,
+/// within five seconds, and nothing of it shows. A read that waited on a
+/// writer would miss the bound and fail rather than hang.
+#[test]
+fn a_writerless_fifo_at_either_store_refuses_the_transcript_at_once() {
+    let value = "fake?fifo value*never shown";
+    for at_the_pin in [true, false] {
+        let (_dir, _root, journal, beside, host) = mask_dirs();
+        let (fifo, other) = match at_the_pin {
+            true => (&host, &beside),
+            false => (&beside, &host),
+        };
+        store_set(other, "GH_TOKEN", value).unwrap();
+        a_writerless_fifo(fifo);
+
+        let (sent, answer) = std::sync::mpsc::channel();
+        let (pin, held) = (host.clone(), sample_read(&format!("held {value}")));
+        std::thread::spawn(move || sent.send(mask_run_secrets(held, Ok(Some(&pin)), &journal)));
+        let read = answer
+            .recv_timeout(std::time::Duration::from_secs(5))
+            .expect("masking answers without waiting on a writer");
+
+        assert_refused_naming(&read, fifo, "it is a FIFO, not a regular file");
+        let shown = format!("{read:?}");
+        assert!(!shown.contains(value), "{shown}");
+    }
+}
+
 #[test]
 fn the_unreadable_store_refusal_says_the_stores_own_words() {
     let (_dir, _root, journal, beside, _host) = mask_dirs();
