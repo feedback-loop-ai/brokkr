@@ -262,7 +262,8 @@ fn mode(path: &std::path::Path) -> u32 {
 /// exists yet. Under
 /// it the scratch root the tree makes, the attempt's directory and its
 /// `home/` and `tmp/` are 0700, and a `mktemp` in the seat's shell lands in
-/// its `tmp/`. Run on its own, it plays none.
+/// its `tmp/` (on macOS, one given a template there). Run on its own, it
+/// plays none.
 #[test]
 #[ignore = "played only when a test re-executes this binary"]
 fn umask_role() {
@@ -292,8 +293,15 @@ fn umask_role() {
     let made = [&scratch, &tree, &tree.join("home"), &tree.join("tmp")];
     let modes = made.map(|path| mode(path));
     assert_eq!(modes, [0o700; 4], "owner-only under umask {umask:o}");
+    // macOS's `mktemp` takes its directory from the system, not from
+    // `TMPDIR`, unless a template names it (decision 0043, #1504).
+    let mktemp = if cfg!(target_os = "macos") {
+        "mktemp \"$TMPDIR/tmp.XXXXXX\""
+    } else {
+        "mktemp"
+    };
     let out = std::process::Command::new("/bin/sh")
-        .args(["-c", "mktemp"])
+        .args(["-c", mktemp])
         .env_clear()
         .envs(&unboxed.env)
         .output()
