@@ -129,18 +129,12 @@ fn the_dialect_edge_checks_refuse_with_typed_variants() {
     );
 }
 
-/// The embedded contract is the published one, byte for byte: a dialect
-/// the loader admits is a dialect the contract admits. Its egress words
-/// are decision 0036's whole vocabulary, which the loader's typed reading
-/// relies on.
+/// The tool-dialect contract's egress words are decision 0036's whole
+/// vocabulary, which the loader's typed reading relies on.
 #[test]
-fn the_embedded_tool_dialect_contract_is_the_published_file() {
-    let published = std::fs::read_to_string(
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../contracts/tool-dialect.v1.schema.json"),
-    )
-    .unwrap();
-    assert_eq!(crate::capabilities::dialect::TOOL_DIALECT_SCHEMA, published);
-    let contract: Value = serde_json::from_str(&published).unwrap();
+fn the_tool_dialect_contracts_egress_words_are_the_whole_vocabulary() {
+    let schema = crate::capabilities::dialect::TOOL_DIALECT_SCHEMA;
+    let contract: Value = serde_json::from_str(schema).unwrap();
     let words = contract["properties"]["egress"]["enum"].as_array().unwrap();
     let classes: Vec<_> = words
         .iter()

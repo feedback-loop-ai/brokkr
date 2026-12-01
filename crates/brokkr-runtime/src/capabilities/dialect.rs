@@ -17,6 +17,8 @@ use serde_json::{json, Map, Value};
 use super::{embedded, read_document, violation, DIALECTS_DIR};
 use crate::agents::EgressClass;
 
+/// The published contract (#1358): the included path is a link into
+/// `contracts/`, which `cargo package` follows.
 pub(super) const TOOL_DIALECT_SCHEMA: &str = include_str!("../tool-dialect.v1.schema.json");
 
 /// The grant key `forge.realms/v8` reserves beside the three every
