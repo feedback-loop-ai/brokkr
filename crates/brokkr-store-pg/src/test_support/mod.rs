@@ -485,6 +485,30 @@ fn capture_rollback_base(db: &mut MockDb, tx: &mut ConnTx, is_read_only: bool) {
     }
 }
 
+fn capture_rr_snapshot(db: &MockDb, tx: &mut ConnTx, clear_hook: bool) {
+    if tx.repeatable_read && tx.rr_snapshot.is_none() {
+        let mut committed = db
+            .committed_base
+            .as_deref()
+            .cloned()
+            .unwrap_or_else(|| db.clone());
+        if clear_hook {
+            committed.on_query = None;
+        }
+        tx.rr_snapshot = Some(committed);
+    }
+}
+
+fn run_on_query_hook(db: &mut MockDb, norm: &str) {
+    if let Some((trigger, hook)) = db.on_query.take() {
+        if norm == trigger {
+            hook(db);
+        } else {
+            db.on_query = Some((trigger, hook));
+        }
+    }
+}
+
 fn exec_sql(
     db_arc: &Arc<Mutex<MockDb>>,
     locks: &(Mutex<LockTable>, Condvar),
@@ -511,14 +535,7 @@ fn exec_sql(
         ));
     }
     if norm == "SELECT pg_advisory_xact_lock($1::bigint)" {
-        if tx.repeatable_read && tx.rr_snapshot.is_none() {
-            let committed = db
-                .committed_base
-                .as_deref()
-                .cloned()
-                .unwrap_or_else(|| db.clone());
-            tx.rr_snapshot = Some(committed);
-        }
+        capture_rr_snapshot(&db, tx, false);
         let key = pi64(params, 0);
         drop(db);
         acquire_advisory_lock(locks, conn_id, key);
@@ -529,22 +546,10 @@ fn exec_sql(
     if let Some(res) = exec_ddl_or_lock(&mut db, &norm) {
         return res;
     }
-    if tx.active && tx.repeatable_read && tx.rr_snapshot.is_none() {
-        let mut committed = db
-            .committed_base
-            .as_deref()
-            .cloned()
-            .unwrap_or_else(|| db.clone());
-        committed.on_query = None;
-        tx.rr_snapshot = Some(committed);
+    if tx.active {
+        capture_rr_snapshot(&db, tx, true);
     }
-    if let Some((trigger, hook)) = db.on_query.take() {
-        if norm == trigger {
-            hook(&mut db);
-        } else {
-            db.on_query = Some((trigger, hook));
-        }
-    }
+    run_on_query_hook(&mut db, &norm);
     let read_view: &mut MockDb = if is_read_only {
         tx.rr_snapshot.as_mut().unwrap_or(&mut db)
     } else {
