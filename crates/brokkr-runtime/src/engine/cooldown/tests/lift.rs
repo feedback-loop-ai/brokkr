@@ -49,7 +49,7 @@ fn maybe_rooted(dir: &Path, rooted: bool) -> Option<(PathBuf, Coordinated)> {
 }
 
 /// Plant one lift grant for `(run_id, effect_id, site)` on `(provider, route)`.
-fn plant_grant_for(
+pub(super) fn plant_grant_for(
     journal: &Path,
     (run_id, effect_id, site): (&str, &str, &str),
     (provider, route): (&str, &str),
@@ -259,7 +259,7 @@ pub(super) fn clock_on_slice(
 }
 
 /// Read `(effect_id, first_wait_until)` from the run's first `EffectFailed`.
-fn failed_effect_and_until(journal: &Path, run_id: &str) -> (String, OffsetDateTime) {
+pub(super) fn failed_effect_and_until(journal: &Path, run_id: &str) -> (String, OffsetDateTime) {
     let events = Store::open(journal).unwrap().load(run_id).unwrap();
     let failed = events
         .iter()
@@ -1280,7 +1280,7 @@ fn two_site_lift_engine(
 
 /// The partial-lift tests' two-site wait: site `a` ends at `+600s` and `b`
 /// at `+60s`, both under a `700s` maximum, with the journal and the run id.
-fn late_a_early_b() -> (
+pub(super) fn late_a_early_b() -> (
     tempfile::TempDir,
     Engine,
     Arc<Mutex<OffsetDateTime>>,

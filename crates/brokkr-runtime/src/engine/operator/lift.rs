@@ -12,7 +12,7 @@ use time::OffsetDateTime;
 use uuid::Uuid;
 
 use super::{EngineError, Head};
-use crate::engine::cooldown::lift::{current_round, grant_matches, site_key};
+use crate::engine::cooldown::lift::{answer_recooled, current_round, grant_matches, site_key};
 use crate::engine::cooldown::{sites, CooldownError};
 
 pub(super) struct LiftAccept<'a> {
@@ -84,12 +84,53 @@ fn read_waits(
     Ok((effect_id.to_string(), waits))
 }
 
-fn already_covered(existing: &EffectLifts, rounds: u64, wait: &ProviderWait) -> bool {
+fn already_covered(
+    store: &Store,
+    existing: &EffectLifts,
+    rounds: u64,
+    wait: &ProviderWait,
+) -> Result<bool, StoreError> {
     existing
         .unconsumed
         .iter()
-        .chain(existing.answered.iter().map(|ans| &ans.grant))
-        .any(|grant| grant_matches(rounds, wait, grant))
+        .find(|grant| grant_matches(rounds, wait, grant))
+        .map_or_else(
+            || answered_covers(store, existing, rounds, wait),
+            |_| Ok(true),
+        )
+}
+
+fn answered_covers(
+    store: &Store,
+    existing: &EffectLifts,
+    rounds: u64,
+    wait: &ProviderWait,
+) -> Result<bool, StoreError> {
+    let latest = existing
+        .answered
+        .iter()
+        .filter(|answer| grant_matches(rounds, wait, &answer.grant))
+        .map(|answer| answer.answered_at)
+        .max();
+    latest.map_or(Ok(false), |answered_at| {
+        store
+            .cooldown(&wait.provider, &wait.route, OffsetDateTime::now_utc())
+            .map(|aggregate| !answer_recooled(aggregate.as_ref(), answered_at))
+    })
+}
+
+fn uncovered_round(
+    store: &Store,
+    existing: &EffectLifts,
+    run_id: &str,
+    events: &[EventEnvelope],
+    effect_id: &str,
+    wait: &ProviderWait,
+) -> Result<Option<u64>, EngineError> {
+    let round = current_round(store, run_id, events, effect_id, wait).map_err(lift_invariant);
+    let rounds = round?;
+    let covered = already_covered(store, existing, rounds, wait)?;
+    Ok((!covered).then_some(rounds))
 }
 
 fn round_until(
@@ -120,11 +161,10 @@ fn plan_grants(
     let mut grants = Vec::new();
     for wait in &waits {
         let site = site_key(wait);
-        let round = current_round(store, run_id, events, &effect_id, wait).map_err(lift_invariant);
-        let rounds = round?;
-        if already_covered(&existing, rounds, wait) {
+        let round = uncovered_round(store, &existing, run_id, events, &effect_id, wait);
+        let Some(rounds) = round? else {
             continue;
-        }
+        };
         let until_at = round_until(store, run_id, waiting_seq, site, wait, rounds)?;
         grants.push(OwnedGrant {
             effect_id: effect_id.clone(),

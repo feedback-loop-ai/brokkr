@@ -720,3 +720,77 @@ fn plant_probe_rounds(store: &mut Store, run: &str, seq: u64, wait: &brokkr_core
             .unwrap();
     }
 }
+
+#[test]
+fn a_live_wait_probes_on_a_fresh_lift_after_its_answered_route_recools() {
+    own_engine!();
+    let (dir, mut engine, now, (journal, run)) = super::lift::late_a_early_b();
+    let peer = super::probe_rounds::second_run_with_attempt(dir.path(), Some("peer-recools"));
+    let peer_end = *now.lock().unwrap() + Duration::seconds(90);
+    let fresh = Arc::new(Mutex::new(None));
+    let observed = Arc::clone(&fresh);
+    let db = journal.clone();
+    let slice_run = run.clone();
+    let (clock, _) = clock_on_slice(&now, true, move |slice| {
+        if slice > 2 {
+            return;
+        }
+        let (effect, until) = super::lift::failed_effect_and_until(&db, &slice_run);
+        if slice == 1 {
+            super::lift::plant_grant_for(
+                &db,
+                (&slice_run, &effect, "a"),
+                ("claude", "first"),
+                (1, "first-lift-a", until),
+            );
+            return;
+        }
+        let mut store = Store::open(&db).unwrap();
+        let answered = store.effect_lifts(&slice_run, &effect).unwrap().answered;
+        assert_eq!(answered.len(), 1);
+        assert_eq!(
+            (answered[0].grant.site.as_str(), answered[0].grant.rounds),
+            ("a", 1)
+        );
+        super::probe_rounds::append_second_row_with(
+            &db,
+            &peer,
+            ("claude", "first"),
+            peer_end,
+            super::probe_rows::FOLDABLE_PEER,
+        );
+        let outcome = operator_command(
+            &mut store,
+            &slice_run,
+            OperatorCommand::Retry,
+            "op",
+            "route cooled again",
+        )
+        .unwrap();
+        assert!(matches!(outcome, FencedCommandOutcome::Accepted { .. }));
+        let planned = store.effect_lifts(&slice_run, &effect).unwrap().unconsumed;
+        let grant = planned
+            .iter()
+            .find(|grant| grant.site == "a")
+            .expect("a re-cooled answered site must get a fresh grant");
+        assert_eq!(grant.rounds, 1);
+        assert_ne!(grant.id, answered[0].grant.id);
+        *observed.lock().unwrap() = Some(grant.id.0);
+    });
+    engine.cooldown.clock = clock;
+    engine.drive().unwrap();
+    let started: Vec<_> = start_rows(&journal)
+        .into_iter()
+        .filter(|row| row.run_id == run && row.site == "a")
+        .collect();
+    assert_eq!(started.len(), 2);
+    assert_eq!(started[1].lift, Some(fresh.lock().unwrap().unwrap()));
+    assert_eq!(
+        logs(dir.path(), "a"),
+        ["attempt:refuse", "probe", "probe", "attempt:succeed"]
+    );
+    assert!(
+        *now.lock().unwrap() < peer_end,
+        "the fresh grant probes before the peer row ends"
+    );
+}

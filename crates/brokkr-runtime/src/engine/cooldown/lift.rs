@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use brokkr_core::envelope::EventType;
 use brokkr_core::park::Park;
 use brokkr_core::{EventEnvelope, ProbeAnswer, ProviderWait};
-use brokkr_store::{AnsweredLift, LiftGrant, Store, StoreError};
+use brokkr_store::{AnsweredLift, CooldownAggregate, LiftGrant, Store, StoreError};
 use thiserror::Error;
 use time::OffsetDateTime;
 
@@ -164,23 +164,60 @@ pub(super) struct WaitSnapshot {
     pub(super) lifted: ActiveLifts,
     pub(super) answered_lifts: Vec<ProbeAnswer>,
     pub(super) ends: WaitEnds,
-    cooled_routes: Vec<(String, String)>,
+    cooled_routes: Vec<RouteCooldown>,
 }
 
 impl WaitSnapshot {
     /// Drop any carried answer whose route is back in force (a row or hold
     /// recorded after that site answered), so the site re-probes once the new
     /// aggregate passes.
-    pub(super) fn evict_recooled(&self, waits: &[ProviderWait], answers: &mut Vec<ProbeAnswer>) {
-        answers.retain(|ans| {
-            !waits.iter().any(|wait| {
-                wait.site == ans.site
-                    && self.cooled_routes.iter().any(|(p, r)| {
-                        (p.as_str(), r.as_str()) == (wait.provider.as_str(), wait.route.as_str())
-                    })
-            })
-        });
+    pub(super) fn evict_recooled(&self, answers: &mut Vec<ProbeAnswer>) {
+        answers.retain(|answer| !recooled_on(&self.cooled_routes, answer));
     }
+}
+
+type RouteCooldown = ((String, String), CooldownAggregate);
+
+/// A standing hold still holds. An ordinary end must reach past this
+/// answer even if the store sample was taken on an earlier clock.
+pub(in crate::engine) fn answer_recooled(
+    aggregate: Option<&CooldownAggregate>,
+    answered_at: OffsetDateTime,
+) -> bool {
+    match aggregate {
+        Some(CooldownAggregate::Ordinary(row)) => row.until > answered_at,
+        Some(CooldownAggregate::Held { .. }) => true,
+        None => false,
+    }
+}
+
+fn recooled_on(cooled: &[RouteCooldown], answer: &ProbeAnswer) -> bool {
+    cooled
+        .iter()
+        .filter(|((provider, route), _)| (provider, route) == (&answer.provider, &answer.route))
+        .any(|(_, aggregate)| answer_recooled(Some(aggregate), answer.answered_at))
+}
+
+/// A new lift for a re-cooled site can wake it despite its old answer.
+/// Without a new lift the old answer still keeps the site's original
+/// reset out of the wait end while the new aggregate holds it.
+fn gate_answers(
+    carried: &[ProbeAnswer],
+    lifts: &SiteLifts,
+    cooled: &[RouteCooldown],
+) -> Vec<ProbeAnswer> {
+    carried
+        .iter()
+        .chain(&lifts.answered)
+        .filter(|answer| {
+            !lifts
+                .active
+                .by_site
+                .contains_key(answer.site.as_deref().unwrap_or(""))
+                || !recooled_on(cooled, answer)
+        })
+        .cloned()
+        .collect()
 }
 
 fn box_park(error: CooldownError) -> Box<Park> {
@@ -354,13 +391,14 @@ impl Engine {
     ) -> Result<WaitSnapshot, Box<Park>> {
         let now = self.now();
         let aggregates = self.cool_down_aggregates(waits, now).map_err(box_park)?;
-        let cooled_routes = aggregates
+        let cooled_routes: Vec<_> = aggregates
             .iter()
-            .map(|((p, r), _)| ((*p).to_string(), (*r).to_string()))
+            .map(|((p, r), aggregate)| (((*p).to_string(), (*r).to_string()), aggregate.clone()))
             .collect();
         let seen_lifts = LiftWater::sample(&self.store);
         let lifts = self.site_lifts(events, effect_id, waits)?;
-        let answered = AnsweredSites::new(answers, &lifts.answered);
+        let standing = gate_answers(answers, &lifts, &cooled_routes);
+        let answered = AnsweredSites::new(&standing, &[]);
         let ends = Self::wait_ends_from(waits, now, aggregates, &lifts.active, &answered)
             .map_err(box_park)?;
         Ok(WaitSnapshot {

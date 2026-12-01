@@ -33,7 +33,7 @@ impl Engine {
             }
             round.seeded = true;
         }
-        snap.evict_recooled(round.waits, &mut round.answers);
+        snap.evict_recooled(&mut round.answers);
         Ok(snap)
     }
 
