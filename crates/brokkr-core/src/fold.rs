@@ -668,7 +668,16 @@ fn rule(state: &mut RunState, event: &EventEnvelope) -> Result<(), FoldError> {
 /// strategy and no default also parks while entering the phase, before
 /// an effect can be requested.
 fn park(state: &mut RunState, event: &EventEnvelope) -> Result<(), FoldError> {
-    if !matches!(state.run, Run::Running(Cursor::Park { .. })) {
+    // A failed attempt's waits belong to that effect alone. A park of an
+    // effect with no terminal keeps its predecessor's indeterminate wait
+    // for the next request (decision 0103 ruling 7).
+    if matches!(
+        state.run,
+        Run::Running(Cursor::ExecuteEffect {
+            failed_attempts: 1..,
+            ..
+        })
+    ) {
         state.waiting = None;
     }
     state.run = Run::AwaitingOperator {
