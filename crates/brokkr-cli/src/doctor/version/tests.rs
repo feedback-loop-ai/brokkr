@@ -23,10 +23,16 @@ const PATIENCE: Duration = Duration::from_secs(60);
 /// process so no write descriptor of this test binary's is open on it
 /// when it is executed (ETXTBSY, #255).
 fn plant(dir: &Path, name: &str, body: &str) -> PathBuf {
+    planted(dir, name, Path::new("/bin/sh"), body)
+}
+
+/// [`plant`], with `interpreter` on its `#!` line.
+fn planted(dir: &Path, name: &str, interpreter: &Path, body: &str) -> PathBuf {
     let path = dir.join(name);
     let mut writer = Command::new("/bin/sh")
-        .args(["-c", "printf '#!/bin/sh\\n%s\\n' \"$1\" > \"$0\""])
+        .args(["-c", "printf '#!%s\\n%s\\n' \"$1\" \"$2\" > \"$0\""])
         .arg(&path)
+        .arg(interpreter)
         .arg(body)
         .spawn()
         .unwrap();
@@ -1166,4 +1172,16 @@ fn a_path_that_does_not_exist_is_not_found() {
     let dir = tempfile::tempdir().unwrap();
     let absent = dir.path().join("absent");
     assert_eq!(tool_probed(absent.to_str().unwrap()), Probed::NotFound);
+}
+
+/// A script that is there, whose `#!` names an interpreter that is not,
+/// fails its spawn with ENOENT all the same: it is found and unstarted.
+/// Nothing is spawned, so the test needs no PID namespace.
+#[test]
+fn a_script_whose_interpreter_is_missing_is_found_and_unstarted() {
+    let dir = tempfile::tempdir().unwrap();
+    let interpreter = dir.path().join("absent");
+    let tool = planted(dir.path(), "provider", &interpreter, "exit 0");
+    let unstarted = Probed::Unstarted("No such file or directory (os error 2)".into());
+    assert_eq!(tool_probed(tool.to_str().unwrap()), unstarted);
 }

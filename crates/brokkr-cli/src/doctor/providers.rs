@@ -3,13 +3,11 @@
 //! and the availability fact it records.
 
 use std::ffi::OsStr;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
 
 use brokkr_runtime::agents::Adapter;
 use brokkr_runtime::{Availability, Presence};
 
-use super::version::{Ended, Probed, VERSION_BOUND};
+use super::version::{found_at, Ended, Probed, VERSION_BOUND};
 use super::{safe, CompositeProbe, Observed, Report};
 use crate::render::Safe;
 
@@ -44,6 +42,12 @@ pub(super) fn probe_provider(
             (observed, Some(probed))
         }
     };
+    // A binary that answered with no line is there and ran: it stays
+    // available, as before #515, and only its words changed.
+    let presence = match probed == Some(Probed::Silent) {
+        true => Presence::Available,
+        false => Presence::Unavailable,
+    };
     let path = std::env::var_os("PATH");
     let found = probed.and_then(|probed| found(&adapter.binary, path.as_deref(), probed));
     match (&observed.version, found) {
@@ -76,9 +80,10 @@ pub(super) fn probe_provider(
             );
         }
         // Found, and no version: what it did, and neither the hint nor
-        // the spawn failure, since the binary is there (#515).
+        // the spawn failure, since the binary is there (#515). Only a
+        // silent one is available.
         (None, Some(found)) => {
-            availability.record(&adapter.provider, Presence::Unavailable);
+            availability.record(&adapter.provider, presence);
             let binary = safe(&observed.binary);
             report.warn(
                 &adapter.provider,
@@ -131,25 +136,6 @@ fn exited(ended: Ended, said: &str) -> String {
         true => ended,
         false => format!("{ended}: {said}"),
     }
-}
-
-/// The file `execvp` runs for `binary`: the binary itself when it names a
-/// path, and otherwise the first regular file of that name on `search`
-/// with an execute bit. `boundary::on_path` asks no execute bit, so the
-/// bit is asked here.
-fn found_at(binary: &str, search: Option<&OsStr>) -> Option<PathBuf> {
-    if binary.contains('/') {
-        return Some(PathBuf::from(binary));
-    }
-    std::env::split_paths(search?)
-        .map(|dir| dir.join(binary))
-        .find(|candidate| executable(candidate))
-}
-
-/// A regular file, after links, with an execute bit.
-fn executable(candidate: &Path) -> bool {
-    let metadata = std::fs::metadata(candidate);
-    metadata.is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0)
 }
 
 /// What a provider serves: each alias with the model id it resolves to

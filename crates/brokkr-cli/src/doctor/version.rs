@@ -49,9 +49,12 @@
 //! child (ECHILD), is looked for once more just before the kills, whatever
 //! the clock reads.
 
+use std::ffi::OsStr;
 use std::io::{ErrorKind, Read};
 use std::os::fd::AsFd;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -59,6 +62,7 @@ use std::time::{Duration, Instant};
 
 use brokkr_protocol::adapters::DshInvocation;
 use rustix::event::PollFlags;
+use rustix::fs::{access, Access};
 use rustix::io::Errno;
 use rustix::process::{
     kill_process, kill_process_group, test_kill_process_group, waitid, Pid, Signal, WaitId,
@@ -95,9 +99,11 @@ pub(super) enum Probed<V = String> {
     Answered(V),
     /// As [`Probed::Answered`], but the line it printed is empty.
     Silent,
-    /// The spawn found no such file.
+    /// The spawn found no such file, and nothing of that name is there
+    /// for this user to execute ([`found_at`]).
     NotFound,
-    /// The spawn failed otherwise, with this error.
+    /// The spawn failed otherwise, with this error: ENOENT included,
+    /// where the file is there and its `#!` interpreter is not.
     Unstarted(String),
     /// SIGCHLD's default was refused, so nothing was spawned.
     NotAsked,
@@ -230,9 +236,41 @@ fn probed_with<V>(
         .spawn();
     match spawned {
         Ok(child) => settled_with(child, deadline, call, read),
-        Err(error) if error.kind() == ErrorKind::NotFound => Probed::NotFound,
+        Err(error) if error.kind() == ErrorKind::NotFound => missing(command.get_program(), error),
         Err(error) => Probed::Unstarted(error.to_string()),
     }
+}
+
+/// What a spawn of `program` that failed with ENOENT saw: not found only
+/// where [`found_at`] finds nothing this user may execute. A file that is
+/// there, whose `#!` interpreter is missing, could not be started.
+fn missing<V>(program: &OsStr, error: std::io::Error) -> Probed<V> {
+    let path = std::env::var_os("PATH");
+    match found_at(program, path.as_deref()).filter(|at| executable(at)) {
+        Some(_) => Probed::Unstarted(error.to_string()),
+        None => Probed::NotFound,
+    }
+}
+
+/// The file `execvp` runs for `binary`: the binary itself when it names a
+/// path, and otherwise the first regular file of that name on `search`
+/// that this user may execute. `boundary::on_path` asks no execute
+/// permission, so it is asked here.
+pub(super) fn found_at(binary: impl AsRef<OsStr>, search: Option<&OsStr>) -> Option<PathBuf> {
+    let binary = binary.as_ref();
+    if binary.as_bytes().contains(&b'/') {
+        return Some(PathBuf::from(binary));
+    }
+    std::env::split_paths(search?)
+        .map(|dir| dir.join(binary))
+        .find(|candidate| executable(candidate))
+}
+
+/// A regular file, after links, that this user may execute: `execvp`
+/// skips one whose execute bit is someone else's.
+fn executable(candidate: &Path) -> bool {
+    let file = std::fs::metadata(candidate).is_ok_and(|meta| meta.is_file());
+    file && access(candidate, Access::EXEC_OK).is_ok()
 }
 
 /// What the spawned `child` did by `deadline`, once its group and it are
