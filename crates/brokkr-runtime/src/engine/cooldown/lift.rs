@@ -1,7 +1,7 @@
 //! Provider cool-down lift consumption and per-site current-round derivation
 //! (decision 0106 ruling 3, slice 0106c3a).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use brokkr_core::park::Park;
 use brokkr_core::{EventEnvelope, ProbeAnswer, ProviderWait};
@@ -52,11 +52,66 @@ impl ActiveLifts {
             .any(|site| !known.by_site.contains_key(site))
     }
 
-    pub(super) fn covers_route(&self, provider: &str, route: &str) -> bool {
-        self.by_site
-            .values()
-            .any(|grant| (grant.provider.as_str(), grant.route.as_str()) == (provider, route))
+    /// Whether an active grant matches `end`'s own site, provider and route
+    /// (fix round 0106c3ar1: a grant for an ordinary site sharing a held
+    /// site's route does not take the held wait).
+    pub(super) fn covers_held(&self, end: &HeldEnd) -> bool {
+        self.by_site.get(&end.site).is_some_and(|grant| {
+            (grant.provider.as_str(), grant.route.as_str())
+                == (end.provider.as_str(), end.route.as_str())
+        })
     }
+}
+
+/// Active (unconsumed) and answered lift grants for an effect's current
+/// rounds, derived from one store snapshot.
+#[derive(Debug, Default)]
+pub(super) struct SiteLifts {
+    pub(super) active: ActiveLifts,
+    pub(super) answered: BTreeSet<String>,
+}
+
+/// Sites whose current round has already answered: either in this drive's
+/// carried `answers` or through an answered lifted probe recorded in the store.
+pub(super) struct AnsweredSites<'a> {
+    answers: &'a [ProbeAnswer],
+    lifts: &'a BTreeSet<String>,
+}
+
+impl<'a> AnsweredSites<'a> {
+    #[cfg(test)]
+    pub(super) fn empty() -> Self {
+        static EMPTY: BTreeSet<String> = BTreeSet::new();
+        Self {
+            answers: &[],
+            lifts: &EMPTY,
+        }
+    }
+
+    pub(super) fn new(answers: &'a [ProbeAnswer], lifts: &'a BTreeSet<String>) -> Self {
+        Self { answers, lifts }
+    }
+
+    pub(super) fn contains_site(&self, site: &str) -> bool {
+        self.lifts.contains(site)
+            || self
+                .answers
+                .iter()
+                .any(|ans| ans.site.as_deref().unwrap_or("") == site)
+    }
+
+    pub(super) fn contains(&self, wait: &ProviderWait) -> bool {
+        self.contains_site(site_key(wait))
+    }
+}
+
+/// What a deferred probe round leaves the wait loop: sleep again (an ordinary
+/// sibling waits, or a lifted site deferred on a peer hold or fenced route),
+/// or end the drive quietly on an unlifted held site.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum HeldOutcome {
+    WaitAgain,
+    EndDrive,
 }
 
 /// Sampled watermark of `provider_lifts` across wait slices (fix round
@@ -108,6 +163,23 @@ pub(super) struct WaitSnapshot {
     pub(super) seen_lifts: LiftWater,
     pub(super) lifted: ActiveLifts,
     pub(super) ends: WaitEnds,
+    cooled_routes: Vec<(String, String)>,
+}
+
+impl WaitSnapshot {
+    /// Drop any carried answer whose route is back in force (a row or hold
+    /// recorded after that site answered), so the site re-probes once the new
+    /// aggregate passes.
+    pub(super) fn evict_recooled(&self, waits: &[ProviderWait], answers: &mut Vec<ProbeAnswer>) {
+        answers.retain(|ans| {
+            !waits.iter().any(|wait| {
+                wait.site == ans.site
+                    && self.cooled_routes.iter().any(|(p, r)| {
+                        (p.as_str(), r.as_str()) == (wait.provider.as_str(), wait.route.as_str())
+                    })
+            })
+        });
+    }
 }
 
 fn box_park(error: CooldownError) -> Box<Park> {
@@ -141,6 +213,40 @@ fn grant_matches(episode: &Episode, wait: &ProviderWait, grant: &LiftGrant) -> b
     )
 }
 
+fn filter_active(episode: &Episode, waits: &[ProviderWait], grants: Vec<LiftGrant>) -> ActiveLifts {
+    let mut by_site = BTreeMap::new();
+    for grant in grants {
+        if waits
+            .iter()
+            .any(|wait| grant_matches(episode, wait, &grant))
+        {
+            by_site.entry(grant.site.clone()).or_insert(grant);
+        }
+    }
+    ActiveLifts { by_site }
+}
+
+fn filter_answered(
+    episode: &Episode,
+    waits: &[ProviderWait],
+    grants: Vec<LiftGrant>,
+) -> BTreeSet<String> {
+    grants
+        .into_iter()
+        .filter(|grant| waits.iter().any(|wait| grant_matches(episode, wait, grant)))
+        .map(|grant| grant.site)
+        .collect()
+}
+
+/// Whether `lifts` authorizes any held site in `held_ends`, or refused to read
+/// so the wait loop must run and park by name instead of masking the refusal.
+pub(super) fn lifts_cover_any(lifts: &Result<SiteLifts, Box<Park>>, held_ends: &[HeldEnd]) -> bool {
+    match lifts {
+        Ok(lifts) => held_ends.iter().any(|end| lifts.active.covers_held(end)),
+        Err(_) => true,
+    }
+}
+
 /// A cooled site's current round in `effect_id`'s episode: the latest terminal
 /// wait's `rounds` or any later probe round recorded for that site, read whole
 /// through [`episode_by_site`] without resetting the chain.
@@ -156,19 +262,19 @@ pub(in crate::engine) fn current_round(
 }
 
 impl Engine {
-    /// Unconsumed lift grants for `(self.run_id, effect_id)` whose `(site,
-    /// rounds)` match a cooled site's current round in `effect_id`'s episode.
-    /// Grants for older rounds authorize nothing; any store or episode refusal
-    /// returns the park reason to park with.
-    pub(super) fn active_lifts(
+    /// Unconsumed and answered lift grants for `(self.run_id, effect_id)`
+    /// whose `(site, rounds, provider, route)` match a cooled site's current
+    /// round in `effect_id`'s episode. Grants for older rounds or other routes
+    /// authorize nothing; any store or episode refusal returns the park reason.
+    pub(super) fn site_lifts(
         &self,
         events: &[EventEnvelope],
         effect_id: &str,
         waits: &[ProviderWait],
-    ) -> Result<ActiveLifts, Box<Park>> {
-        let grants = self
+    ) -> Result<SiteLifts, Box<Park>> {
+        let lifts = self
             .store
-            .unconsumed_lifts(&self.run_id, effect_id)
+            .effect_lifts(&self.run_id, effect_id)
             .map_err(|source| {
                 Box::new(Park::ruled(
                     LiftsUnreadable {
@@ -179,103 +285,84 @@ impl Engine {
                     .to_string(),
                 ))
             })?;
-        if grants.is_empty() {
-            return Ok(ActiveLifts::default());
+        if lifts.unconsumed.is_empty() && lifts.answered.is_empty() {
+            return Ok(SiteLifts::default());
         }
         let episode =
             episode_by_site(&self.store, &self.run_id, events, effect_id).map_err(box_park)?;
-        let mut by_site = BTreeMap::new();
-        for grant in grants {
-            if waits
-                .iter()
-                .any(|wait| grant_matches(&episode, wait, &grant))
-            {
-                by_site.entry(grant.site.clone()).or_insert(grant);
-            }
-        }
-        Ok(ActiveLifts { by_site })
+        Ok(SiteLifts {
+            active: filter_active(&episode, waits, lifts.unconsumed),
+            answered: filter_answered(&episode, waits, lifts.answered),
+        })
     }
 
     /// Whether a new active lift (or an unreadable lift store, which the wait
     /// loop then parks on) appeared since `watch.known` was sampled.
     pub(super) fn has_new_lift(&self, watch: &SliceWatch<'_>) -> bool {
-        match self.active_lifts(watch.events, watch.effect_id, watch.waits) {
-            Ok(lifted) => lifted.has_new_over(watch.known),
+        match self.site_lifts(watch.events, watch.effect_id, watch.waits) {
+            Ok(lifts) => lifts.active.has_new_over(watch.known),
             Err(_) => true,
         }
     }
 
-    /// Whether a held wait with active `held_ends` should proceed into the
-    /// wait loop rather than refusing `HeldWait`: true when an unconsumed
-    /// grant names any held site's current round on its route (fix round
-    /// 0106c3ar1, L2), or when the lift read refuses so the wait loop parks by
-    /// name instead of masking the refusal.
-    pub(super) fn held_wait_lifted(
+    /// Decide whether a deferred probe round waits again or ends the drive
+    /// quietly: end quietly only when at least one unanswered held site
+    /// remains past `now` and no remaining held site still holds an active
+    /// unconsumed lift (so a peer hold or fenced route deferring a lifted site
+    /// returns to the sliced wait). A lift-store read error also returns
+    /// [`HeldOutcome::WaitAgain`] so the next wait snapshot parks by name.
+    pub(super) fn remaining_held_outcome(
         &self,
         events: &[EventEnvelope],
         effect_id: &str,
         waits: &[ProviderWait],
-        held_ends: &[HeldEnd],
-    ) -> bool {
-        match self.active_lifts(events, effect_id, waits) {
-            Ok(lifted) => held_ends
-                .iter()
-                .any(|end| lifted.covers_route(&end.provider, &end.route)),
-            Err(_) => true,
+        answers: &[ProbeAnswer],
+    ) -> HeldOutcome {
+        let lifts = self.site_lifts(events, effect_id, waits);
+        let empty = BTreeSet::new();
+        let answered_lifts = lifts.as_ref().map_or(&empty, |lifts| &lifts.answered);
+        let answered = AnsweredSites::new(answers, answered_lifts);
+        let held_ends = self.active_held_ends(events, effect_id, waits, self.now(), &answered);
+        if held_ends.is_empty() || lifts_cover_any(&lifts, &held_ends) {
+            HeldOutcome::WaitAgain
+        } else {
+            HeldOutcome::EndDrive
         }
     }
 
-    /// Whether an unlifted held site still stands after a partial lift probed
-    /// its own site: true when at least one active held end remains past `now`,
-    /// so the drive ends quietly instead of sleeping an unlifted held wait
-    /// in-process.
-    pub(super) fn has_remaining_held(
-        &self,
-        events: &[EventEnvelope],
-        effect_id: &str,
-        waits: &[ProviderWait],
-    ) -> bool {
-        !self
-            .active_held_ends(events, effect_id, waits, self.now())
-            .is_empty()
-    }
-
-    /// Read the current time, lift watermark, active grants and wait ends for
-    /// one wait-loop sample.
+    /// Read the current time, lift watermark, active/answered grants and wait
+    /// ends for one wait-loop or probe-gate sample.
     pub(super) fn wait_snapshot(
         &self,
         events: &[EventEnvelope],
         effect_id: &str,
         waits: &[ProviderWait],
-    ) -> Result<WaitSnapshot, Box<Park>> {
-        self.wait_snapshot_for(events, effect_id, waits, &[])
-    }
-
-    fn wait_snapshot_for(
-        &self,
-        events: &[EventEnvelope],
-        effect_id: &str,
-        waits: &[ProviderWait],
-        answered: &[ProbeAnswer],
+        answers: &[ProbeAnswer],
     ) -> Result<WaitSnapshot, Box<Park>> {
         let now = self.now();
         let aggregates = self.cool_down_aggregates(waits, now).map_err(box_park)?;
+        let cooled_routes = aggregates
+            .iter()
+            .map(|((p, r), _)| ((*p).to_string(), (*r).to_string()))
+            .collect();
         let seen_lifts = LiftWater::sample(&self.store);
-        let lifted = self.active_lifts(events, effect_id, waits)?;
-        let ends =
-            Self::wait_ends_from(waits, now, aggregates, &lifted, answered).map_err(box_park)?;
+        let lifts = self.site_lifts(events, effect_id, waits)?;
+        let answered = AnsweredSites::new(answers, &lifts.answered);
+        let ends = Self::wait_ends_from(waits, now, aggregates, &lifts.active, &answered)
+            .map_err(box_park)?;
         Ok(WaitSnapshot {
             now,
             seen_lifts,
-            lifted,
+            lifted: lifts.active,
             ends,
+            cooled_routes,
         })
     }
 
-    /// Pre-probe gate for `wait`: read active lifts and check whether `wait`
-    /// is clear to probe now (a lifted site skips its own `until` and ordinary
-    /// rows on its route while still waiting on a standing probe hold or a
-    /// fenced route; an unlifted site keeps its own `until`).
+    /// Pre-probe gate for `wait`: read active/answered lifts and check whether
+    /// `wait` is clear to probe now (a lifted site skips its own `until` and
+    /// ordinary rows on its route while still waiting on a standing probe hold
+    /// or a fenced route; an unlifted site keeps its own `until`).
     pub(super) fn probe_gate(
         &self,
         events: &[EventEnvelope],
@@ -284,7 +371,7 @@ impl Engine {
         answered: &[ProbeAnswer],
         wait: &ProviderWait,
     ) -> ProbeGate {
-        match self.wait_snapshot_for(events, effect_id, waits, answered) {
+        match self.wait_snapshot(events, effect_id, waits, answered) {
             Ok(snap) if snap.ends.site_clear_at(&wait.site, snap.now) => {
                 ProbeGate::Clear(snap.lifted)
             }

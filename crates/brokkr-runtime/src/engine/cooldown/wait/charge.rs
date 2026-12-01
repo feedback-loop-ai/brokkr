@@ -7,7 +7,7 @@
 //! start a hold refused all count, and a hold that never ends parks the run
 //! at its maximum, within one slice.
 
-use brokkr_core::{EventEnvelope, ProviderWait};
+use brokkr_core::{EventEnvelope, ProbeAnswer, ProviderWait};
 use time::{Duration as TimeDuration, OffsetDateTime};
 
 use super::super::held::SiteMax;
@@ -132,4 +132,31 @@ pub(super) fn beyond_the_record(
 /// fraction is dropped once, from the total, never from each slice.
 pub(super) fn whole(waited: TimeDuration) -> u64 {
     waited.whole_seconds().max(0) as u64
+}
+
+/// The state one effect's wait carries between rounds: the answers taken so
+/// far, the time charged on rows this episode does not own, the latest end
+/// the episode counts, and the cooled sites.
+pub(in crate::engine::cooldown) struct Round<'a> {
+    pub(super) answers: Vec<ProbeAnswer>,
+    pub(super) charge: Charge,
+    pub(super) counted: OffsetDateTime,
+    pub(super) waits: &'a [ProviderWait],
+    pub(super) maxima: Vec<Option<SiteMax>>,
+}
+
+impl<'a> Round<'a> {
+    pub(in crate::engine::cooldown) fn new(
+        waits: &'a [ProviderWait],
+        charge: Charge,
+        counted: OffsetDateTime,
+    ) -> Self {
+        Self {
+            answers: Vec::with_capacity(waits.len()),
+            charge,
+            counted,
+            waits,
+            maxima: Vec::new(),
+        }
+    }
 }

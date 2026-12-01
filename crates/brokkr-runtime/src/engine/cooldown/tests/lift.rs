@@ -607,14 +607,7 @@ fn lifted_probe_waits_while_peer_hold_stands(rooted: bool) {
     assert_lifted_retry(fx.dir.path(), &fx.engine);
     assert_eq!(hold_attempts_seen.load(Ordering::SeqCst), 2);
     assert_eq!(slices.load(Ordering::SeqCst), 2);
-    let own_starts: Vec<_> = start_rows(&fx.journal)
-        .into_iter()
-        .filter(|r| r.run_id == fx.run_id)
-        .collect();
-    assert_eq!(own_starts.len(), 1);
-    assert_eq!(own_starts[0].lift, Some(grant_id.0));
-    assert_eq!(own_starts[0].probe, "tok-contend");
-    assert_eq!(answer_starts(&fx.journal), [own_starts[0].seq]);
+    assert_own_answered_start(&fx.journal, &fx.run_id, grant_id, "tok-contend");
     if let Some(at) = res_at {
         let (attempts, settled) = reservation_sets(&at);
         assert!(attempts.is_empty(), "{attempts:?}");
@@ -1220,7 +1213,7 @@ fn a_failing_lift_watermark_forces_the_judged_read() {
     });
     let park = fx1
         .engine
-        .active_lifts(&ev1, &fx1.effect_id, &waits1)
+        .site_lifts(&ev1, &fx1.effect_id, &waits1)
         .unwrap_err();
     assert!(
         park.reason().contains("the cool-down lifts for run"),
@@ -1271,14 +1264,99 @@ fn two_site_lift_engine(
     (engine, now, compiled)
 }
 
-/// Fix round 0106c3ar1, L2: in a two-site wait, a grant for one site probes
-/// that site on the next slice while the unlifted sibling waits for its own
-/// `until`.
+fn assert_own_answered_start(journal: &Path, run_id: &str, gid: LiftId, token: &str) {
+    let own: Vec<_> = start_rows(journal)
+        .into_iter()
+        .filter(|r| r.run_id == run_id)
+        .collect();
+    assert_eq!(own.len(), 1, "starts: {own:?}");
+    assert_eq!(own[0].lift, Some(gid.0));
+    assert_eq!(own[0].probe, token);
+    assert_eq!(answer_starts(journal), [own[0].seq]);
+}
+
+fn assert_panel_retried_once(dir: &Path) {
+    assert_eq!(
+        logs(dir, "a"),
+        ["attempt:refuse", "probe", "attempt:succeed"],
+        "site a must probe once and retry"
+    );
+    assert_eq!(
+        logs(dir, "b"),
+        ["attempt:refuse", "probe", "attempt:succeed"],
+        "site b must probe once and retry"
+    );
+}
+
+struct HeldPanel {
+    dir: tempfile::TempDir,
+    compiled: crate::bundle::Bundle,
+    journal: PathBuf,
+    run_id: String,
+    t0: OffsetDateTime,
+    host_file: PathBuf,
+    gid: LiftId,
+}
+
+fn held_panel_with_grant(
+    waits: (u64, u64),
+    maxes: (u64, u64),
+    (site, provider, route, token): (&str, &str, &str, &str),
+) -> HeldPanel {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, now, compiled) = two_site_lift_engine(dir.path(), waits, maxes);
+    let (journal, run_id, effect_id, t0) = drive_to_held(&mut engine, &now);
+    let until = site_until(&engine, site);
+    drop(engine);
+    let gid = plant_grant_for(
+        &journal,
+        (&run_id, &effect_id, site),
+        (provider, route),
+        (1, token, until),
+    );
+    let host_file = super::panel::route_host(dir.path(), (1, maxes.0), (1, maxes.1));
+    HeldPanel {
+        dir,
+        compiled,
+        journal,
+        run_id,
+        t0,
+        host_file,
+        gid,
+    }
+}
+
+fn site_until(engine: &Engine, site: &str) -> OffsetDateTime {
+    let entries = super::panel::wait_entries(&failed(engine)[0]);
+    let raw = entries.iter().find(|w| w["site"] == site).unwrap()["until"]
+        .as_str()
+        .unwrap();
+    OffsetDateTime::parse(raw, &Rfc3339).unwrap()
+}
+
+fn resumed_panel_at(
+    dir: &Path,
+    compiled: &crate::bundle::Bundle,
+    run_id: &str,
+    host_file: &Path,
+    at: OffsetDateTime,
+) -> (Engine, Arc<Mutex<OffsetDateTime>>) {
+    let mut engine = resume_engine(dir, compiled.clone(), run_id);
+    engine.cooldown.host = Some(host_file.to_path_buf());
+    let (engine, now) = with_clock(engine);
+    *now.lock().unwrap() = at;
+    (engine, now)
+}
+
+/// Fix round 0106c3ar1, L2: in a two-site wait where site `a` ends much later
+/// (`+600s`) than site `b` (`+60s`), a grant for `a` probes `a` on slice 1,
+/// carries `a`'s answer across the deferral without a second unlifted probe,
+/// and retries at `b`'s `+60s` rather than sleeping to `a`'s `+600s`.
 #[test]
 fn a_partial_lift_on_a_two_site_wait_probes_only_the_lifted_site_early() {
     own_engine!();
     let dir = tempfile::tempdir().unwrap();
-    let (mut engine, now, _compiled) = two_site_lift_engine(dir.path(), (60, 60), (200, 200));
+    let (mut engine, now, _compiled) = two_site_lift_engine(dir.path(), (600, 60), (700, 700));
     let journal = engine.store.path().to_path_buf();
     let run_id = engine.run_id.clone();
 
@@ -1309,15 +1387,14 @@ fn a_partial_lift_on_a_two_site_wait_probes_only_the_lifted_site_early() {
 
     engine.drive().unwrap();
     let gid = grant_id.lock().unwrap().expect("grant planted on slice 1");
+    let waited = slices.load(Ordering::SeqCst);
     assert!(
-        slices.load(Ordering::SeqCst) >= 50,
-        "site b must wait to its until"
+        (50..120).contains(&waited),
+        "must retry at b's +60s, not a's +600s; slices={waited}"
     );
-    assert_eq!(
-        logs(dir.path(), "b"),
-        ["attempt:refuse", "probe", "attempt:succeed"]
-    );
+    assert_panel_retried_once(dir.path());
     let starts = start_rows(&journal);
+    assert_eq!(starts.len(), 2, "expected one start per site: {starts:?}");
     let lifted_a: Vec<_> = starts.iter().filter(|s| s.lift == Some(gid.0)).collect();
     assert_eq!(lifted_a.len(), 1, "starts: {starts:?}");
     assert_eq!(lifted_a[0].probe, "tok-partial-a");
@@ -1331,30 +1408,17 @@ fn a_partial_lift_on_a_two_site_wait_probes_only_the_lifted_site_early() {
 #[test]
 fn a_held_wait_with_a_grant_for_its_second_site_takes_the_wait() {
     own_engine!();
-    let dir = tempfile::tempdir().unwrap();
-    let (mut engine, now, compiled) = two_site_lift_engine(dir.path(), (120, 60), (2, 2));
-    let (journal, run_id, effect_id, t0) = drive_to_held(&mut engine, &now);
-    let entries = super::panel::wait_entries(&failed(&engine)[0]);
-    let b_until = OffsetDateTime::parse(
-        entries.iter().find(|w| w["site"] == "b").unwrap()["until"]
-            .as_str()
-            .unwrap(),
-        &Rfc3339,
-    )
-    .unwrap();
-    drop(engine);
-
-    let gid = plant_grant_for(
-        &journal,
-        (&run_id, &effect_id, "b"),
-        ("codex", "second"),
-        (1, "tok-second-b", b_until),
+    let p = held_panel_with_grant((120, 60), (2, 2), ("b", "codex", "second", "tok-second-b"));
+    let (dir, compiled, journal, run_id, t0, panel_host, gid) = (
+        p.dir,
+        p.compiled,
+        p.journal,
+        p.run_id,
+        p.t0,
+        p.host_file,
+        p.gid,
     );
-    let panel_host = super::panel::route_host(dir.path(), (1, 2), (1, 2));
-    let mut resumed = resume_engine(dir.path(), compiled.clone(), &run_id);
-    resumed.cooldown.host = Some(panel_host.clone());
-    let (mut resumed, rnow) = with_clock(resumed);
-    *rnow.lock().unwrap() = t0;
+    let (mut resumed, rnow) = resumed_panel_at(dir.path(), &compiled, &run_id, &panel_host, t0);
     resumed.drive().unwrap();
 
     assert_eq!(standing(&resumed), (Status::Running, 0));
@@ -1380,10 +1444,13 @@ fn a_held_wait_with_a_grant_for_its_second_site_takes_the_wait() {
         .is_some());
     drop(resumed);
 
-    let mut again = resume_engine(dir.path(), compiled, &run_id);
-    again.cooldown.host = Some(panel_host);
-    let (mut again, anow) = with_clock(again);
-    *anow.lock().unwrap() = t0 + Duration::seconds(1);
+    let (mut again, _) = resumed_panel_at(
+        dir.path(),
+        &compiled,
+        &run_id,
+        &panel_host,
+        t0 + Duration::seconds(1),
+    );
     let err = again.drive().unwrap_err();
     assert!(
         matches!(err, EngineError::HeldWait(ref hw) if hw.provider == "claude" && hw.route == "first"),
@@ -1462,4 +1529,213 @@ fn a_lifted_probe_gate_holds_while_a_fenced_route_is_cooled() {
             .probe_gate(&events, &fx.effect_id, &waits, &[], &waits[0]),
         super::super::lift::ProbeGate::Held
     ));
+}
+
+/// Fix round 0106c3ar1, L2 (Case B): after the longer held site (`a`, `+600s`)
+/// answers via a lift while `b` (`+120s`) stays held, a resume before `b`'s
+/// `until` refuses naming `b` (not `a`), and a resume after `b`'s `until`
+/// (still before `a`'s `+600s`) retries at once without blocking on `a`.
+#[test]
+fn a_lifted_held_site_does_not_block_later_resumes_and_retries_at_siblings_until() {
+    own_engine!();
+    let p = held_panel_with_grant((600, 120), (2, 2), ("a", "claude", "first", "tok-held-a"));
+    let (dir, compiled, run_id, t0, panel_host) = (p.dir, p.compiled, p.run_id, p.t0, p.host_file);
+    let (mut r1, r1_now) = resumed_panel_at(dir.path(), &compiled, &run_id, &panel_host, t0);
+    r1.drive().unwrap();
+    assert_eq!(standing(&r1), (Status::Running, 0));
+    assert_eq!(*r1_now.lock().unwrap(), t0);
+    assert_eq!(logs(dir.path(), "a"), ["attempt:refuse", "probe"]);
+    assert_eq!(logs(dir.path(), "b"), ["attempt:refuse"]);
+    drop(r1);
+
+    let (mut r2, _) = resumed_panel_at(
+        dir.path(),
+        &compiled,
+        &run_id,
+        &panel_host,
+        t0 + Duration::seconds(10),
+    );
+    let err = r2.drive().unwrap_err();
+    assert!(
+        matches!(err, EngineError::HeldWait(ref hw) if hw.provider == "codex" && hw.route == "second"),
+        "answered site a must not mask remaining held site b, got {err:?}"
+    );
+    drop(r2);
+
+    let after_b = t0 + Duration::seconds(125);
+    let (mut r3, r3_now) = resumed_panel_at(dir.path(), &compiled, &run_id, &panel_host, after_b);
+    r3.drive().unwrap();
+    assert_eq!(
+        *r3_now.lock().unwrap(),
+        after_b,
+        "must not sleep to answered site a's +600s until"
+    );
+    assert_eq!(
+        logs(dir.path(), "a"),
+        ["attempt:refuse", "probe", "probe", "attempt:succeed"]
+    );
+    assert_eq!(
+        logs(dir.path(), "b"),
+        ["attempt:refuse", "probe", "attempt:succeed"]
+    );
+}
+
+/// Fix round 0106c3ar1, L2 (mixed held + ordinary): when the sole held site
+/// (`a`, `+600s`) answers via a lift and its ordinary sibling (`b`, `+60s`)
+/// defers, the drive stays alive to sleep `b`'s ordinary wait and retries at
+/// `+60s` without double-probing `a`.
+#[test]
+fn a_lifted_held_site_with_an_ordinary_sibling_sleeps_the_sibling_and_retries() {
+    own_engine!();
+    let p = held_panel_with_grant((600, 60), (2, 200), ("a", "claude", "first", "tok-mixed-a"));
+    let (mut resumed, rnow) =
+        resumed_panel_at(p.dir.path(), &p.compiled, &p.run_id, &p.host_file, p.t0);
+    resumed.drive().unwrap();
+    assert!(
+        *rnow.lock().unwrap() < p.t0 + Duration::seconds(120),
+        "must retry at ordinary sibling b's +60s, not a's +600s"
+    );
+    assert_panel_retried_once(p.dir.path());
+}
+
+/// Fix round 0106c3ar1, L2 (re-cooled route): if a peer records a new row on
+/// the lifted site's route while its sibling is still waiting, the carried
+/// answer is evicted so the lifted site re-probes after the peer row passes.
+#[test]
+fn a_lifted_answer_is_evicted_if_its_route_is_recooled_before_its_sibling() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, now, _compiled) = two_site_lift_engine(dir.path(), (600, 60), (700, 700));
+    let journal = engine.store.path().to_path_buf();
+    let run_id = engine.run_id.clone();
+    let peer = second_run_with_attempt(dir.path(), Some("peer-recool"));
+    let db = journal.clone();
+    let peer_end = *now.lock().unwrap() + Duration::seconds(90);
+    let (clock, slices) = clock_on_slice(&now, true, move |n| {
+        if n == 1 {
+            let (eff, until) = failed_effect_and_until(&db, &run_id);
+            plant_grant_for(
+                &db,
+                (&run_id, &eff, "a"),
+                ("claude", "first"),
+                (1, "tok-recool-a", until),
+            );
+        } else if n == 2 {
+            append_second_row_with(&db, &peer, ("claude", "first"), peer_end, FOLDABLE_PEER);
+        }
+    });
+    engine.cooldown.clock = clock;
+    engine.drive().unwrap();
+    let waited = slices.load(Ordering::SeqCst);
+    assert!(
+        (80..150).contains(&waited),
+        "must wait for peer's +90s row, not a's +600s; slices={waited}"
+    );
+    assert_eq!(
+        logs(dir.path(), "a"),
+        ["attempt:refuse", "probe", "probe", "attempt:succeed"],
+        "evicted site a must re-probe after the peer row passes"
+    );
+}
+
+/// Fix round 0106c3ar1 (deferred-lifted-hold-ends-drive): when a peer takes a
+/// standing probe hold between `wait_round`'s snapshot and `probe_gate`, the
+/// lifted held site defers back to the sliced wait rather than ending the
+/// drive quietly with its grant unconsumed.
+#[test]
+fn a_lifted_site_deferred_by_a_peer_hold_at_probe_gate_waits_and_consumes_its_grant() {
+    own_engine!();
+    let mut fx = HeldLift::new(Probed::Answer, 60, false);
+    let gid = fx.grant(1, "tok-defer-gate");
+    let peer_run = second_run(fx.dir.path());
+    let peer_hold: Arc<Mutex<Option<brokkr_store::ProbeHoldId>>> = Arc::new(Mutex::new(None));
+    let route_reads = Arc::new(AtomicUsize::new(0));
+    let (slot, reads, db, t0, until) = (
+        Arc::clone(&peer_hold),
+        Arc::clone(&route_reads),
+        fx.journal.clone(),
+        fx.t0,
+        fx.until,
+    );
+    super::held_start::before_route_here(Some(Box::new(move |_, _| {
+        // Calls 0..=1 are `wait_round`'s snapshots (clear); call 2 is `probe_gate` (peer holds).
+        if reads.fetch_add(1, Ordering::SeqCst) == 2 {
+            let held = plant_peer_lifted_hold(&db, &peer_run, t0, until);
+            *slot.lock().unwrap() = Some(held.hold());
+        }
+    })));
+    let (release_slot, release_db) = (Arc::clone(&peer_hold), fx.journal.clone());
+    let (clock, slices) = clock_on_slice(&fx.now, true, move |_| {
+        end_saved_hold(&release_slot, &release_db, t0 + Duration::seconds(1));
+    });
+    fx.engine.cooldown.clock = clock;
+    fx.engine.drive().unwrap();
+    super::held_start::before_route_here(None);
+
+    assert!(slices.load(Ordering::SeqCst) >= 1, "must wait in slices");
+    assert_lifted_retry(fx.dir.path(), &fx.engine);
+    assert_own_answered_start(&fx.journal, &fx.run_id, gid, "tok-defer-gate");
+}
+
+/// Fix round 0106c3ar1 (held-wait-lift-route-wide): when an ordinary site and
+/// a held site share the same route, a grant naming only the ordinary site
+/// does not lift the held wait; a grant naming the held site itself does.
+#[test]
+fn a_grant_for_an_ordinary_site_sharing_a_held_sites_route_still_refuses_held_wait() {
+    own_engine!();
+    let dir = tempfile::tempdir().unwrap();
+    let verdicts = ["refuse", "succeed"];
+    let a = driver(
+        dir.path(),
+        "a",
+        &verdicts,
+        Probed::Answer,
+        Some(2),
+        "claude",
+        "first",
+    );
+    let b = driver(
+        dir.path(),
+        "b",
+        &verdicts,
+        Probed::Answer,
+        Some(120),
+        "claude",
+        "first",
+    );
+    let host_file = super::panel::route_host(dir.path(), (1, 5), (1, 5));
+    let engine = super::panel::panel_engine(
+        dir.path(),
+        super::panel::two_candidate_panel(a, b),
+        2,
+        host_file.clone(),
+    );
+    let compiled = engine.bundle.clone();
+    let (mut engine, now) = with_clock(engine);
+    let (journal, run_id, effect_id, t0) = drive_to_held(&mut engine, &now);
+    let (a_until, b_until) = (site_until(&engine, "a"), site_until(&engine, "b"));
+    drop(engine);
+
+    plant_grant_for(
+        &journal,
+        (&run_id, &effect_id, "a"),
+        ("claude", "first"),
+        (1, "tok-ordinary-shared", a_until),
+    );
+    let (mut r1, _) = resumed_panel_at(dir.path(), &compiled, &run_id, &host_file, t0);
+    assert!(
+        matches!(r1.drive(), Err(EngineError::HeldWait(_))),
+        "grant for ordinary site a must not lift held site b on the same route"
+    );
+    drop(r1);
+
+    plant_grant_for(
+        &journal,
+        (&run_id, &effect_id, "b"),
+        ("claude", "first"),
+        (1, "tok-held-shared", b_until),
+    );
+    let (mut r2, _) = resumed_panel_at(dir.path(), &compiled, &run_id, &host_file, t0);
+    r2.drive().unwrap();
+    assert_panel_retried_once(dir.path());
 }

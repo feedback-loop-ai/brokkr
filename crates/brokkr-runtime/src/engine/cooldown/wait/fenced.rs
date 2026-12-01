@@ -4,12 +4,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use brokkr_core::park::{Park, ParkCause, ProviderLimitRefusal};
-use brokkr_core::{ProbeAnswer, ProviderWait};
+use brokkr_core::ProviderWait;
 use brokkr_store::{CooldownAggregate, RowEnd};
 use time::{Duration as TimeDuration, OffsetDateTime};
 
 use super::super::held::{bound, Bound};
-use super::super::lift::ActiveLifts;
+use super::super::lift::{ActiveLifts, AnsweredSites};
 use super::super::{park_of, CooldownError, Engine, SLICE};
 use super::{whole, Charge};
 
@@ -62,11 +62,11 @@ impl WaitEnds {
         &mut self,
         waits: &[ProviderWait],
         lifted: &ActiveLifts,
-        answered: &[ProbeAnswer],
+        answered: &AnsweredSites<'_>,
         held_routes: &BTreeSet<Route<'_>>,
     ) {
         for wait in waits {
-            if answered.iter().any(|ans| ans.site == wait.site) || !lifted.contains(wait) {
+            if answered.contains(wait) || !lifted.contains(wait) {
                 continue;
             }
             if held_routes.contains(&(wait.provider.as_str(), wait.route.as_str())) {
@@ -167,7 +167,13 @@ impl Engine {
         now: OffsetDateTime,
     ) -> Result<WaitEnds, CooldownError> {
         let aggregates = self.cool_down_aggregates(waits, now)?;
-        Self::wait_ends_from(waits, now, aggregates, &ActiveLifts::empty(), &[])
+        Self::wait_ends_from(
+            waits,
+            now,
+            aggregates,
+            &ActiveLifts::empty(),
+            &AnsweredSites::empty(),
+        )
     }
 
     pub(in crate::engine::cooldown) fn wait_ends_from(
@@ -175,13 +181,11 @@ impl Engine {
         now: OffsetDateTime,
         aggregates: Vec<(Route<'_>, CooldownAggregate)>,
         lifted: &ActiveLifts,
-        answered: &[ProbeAnswer],
+        answered: &AnsweredSites<'_>,
     ) -> Result<WaitEnds, CooldownError> {
         let recorded = waits
             .iter()
-            .filter(|wait| {
-                !lifted.contains(wait) && !answered.iter().any(|ans| ans.site == wait.site)
-            })
+            .filter(|wait| !lifted.contains(wait) && !answered.contains(wait))
             .map(|wait| wait.until)
             .max()
             .unwrap_or(now);
