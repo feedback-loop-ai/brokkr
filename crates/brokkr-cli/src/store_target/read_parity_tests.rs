@@ -947,3 +947,32 @@ fn assert_pg_doctor_complete_after_projection_error(rendered: &str) {
         "expected coordination probe to still run after projection error, got:\n{rendered}"
     );
 }
+
+#[test]
+fn runs_verb_returns_early_for_fs_store_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let split = dir.path().join("split-runs");
+    let paths = FsStorePaths::of(&split);
+    let _log = FsEventLog::open(&paths.runs).unwrap();
+    let code = crate::verbs::readouts::runs(
+        dir.path(),
+        crate::cli_args::RunsArgs {
+            read: crate::cli_args::ReadViewArgs {
+                journal: crate::cli_args::JournalArgs {
+                    realms: None,
+                    db: None,
+                },
+                store: Some(format!("fs:{}", split.display())),
+                json: true,
+            },
+            limit: None,
+            after: None,
+            run: None,
+            ending: None,
+            needs_operator: false,
+            hide_settled: false,
+        },
+    )
+    .unwrap();
+    assert_eq!(code, std::process::ExitCode::SUCCESS);
+}
