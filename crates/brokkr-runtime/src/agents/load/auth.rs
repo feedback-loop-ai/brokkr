@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use brokkr_protocol::secret;
+use brokkr_hands::secret;
 use serde_json::{Map, Value};
 
 use super::{invalid, route_name, LibraryError, ROUTE_GRAMMAR, SECRET_NAME_GRAMMAR};
@@ -74,7 +74,7 @@ pub(super) fn harness_auth(
 ) -> Result<Vec<String>, LibraryError> {
     let declared = match map.get("harness_auth") {
         None => Vec::new(),
-        Some(value) => brokkr_protocol::adapters::harness_auth(value)
+        Some(value) => brokkr_protocol::adapter_data::harness_auth(value)
             .map_err(|problem| LibraryError::Invalid(format!("{what} 'harness_auth' {problem}")))?,
     };
     let names: BTreeSet<String> = declared

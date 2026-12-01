@@ -8,7 +8,7 @@
 use std::path::Path;
 
 use brokkr_core::realms::Boundary;
-use brokkr_protocol::adapters::{HandsNotice, ACCESS};
+use brokkr_protocol::adapter_data::{HandsNotice, ACCESS};
 use brokkr_protocol::native_controls::Access;
 use serde_json::{json, Value};
 
@@ -25,7 +25,7 @@ pub(super) const SELECTED_SERVERS: &str = "capability_servers";
 /// The per-candidate route credential variable name (decision 0012 proposed
 /// 2026-11-30 addendum, #1461 item 5, R2): written beside `secrets_file` for
 /// the serving candidate alone, outside the requested digest.
-pub(super) use brokkr_protocol::adapters::ROUTE_CREDENTIAL;
+pub(super) use brokkr_protocol::adapter_data::ROUTE_CREDENTIAL;
 
 /// One MCP holding the serving candidate's own intended set brokers
 /// (U7c; MB1): its capability, its `cap-<capability>` server and the

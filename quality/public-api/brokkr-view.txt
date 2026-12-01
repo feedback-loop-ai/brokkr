@@ -175,12 +175,12 @@ pub brokkr_view::Command::Stop
 pub enum brokkr_view::CommandRefusal
 pub brokkr_view::CommandRefusal::Concluded(brokkr_core::fold::Status)
 pub brokkr_view::CommandRefusal::ConcludedCommand
-pub brokkr_view::CommandRefusal::ConcludedCommand::command: brokkr_core::fold::OperatorCommand
+pub brokkr_view::CommandRefusal::ConcludedCommand::command: brokkr_core::fold::operator::OperatorCommand
 pub brokkr_view::CommandRefusal::ConcludedCommand::status: brokkr_core::fold::Status
 pub brokkr_view::CommandRefusal::Ended(brokkr_core::fold::Status)
 pub brokkr_view::CommandRefusal::Operator
-pub brokkr_view::CommandRefusal::Operator::command: brokkr_core::fold::OperatorCommand
-pub brokkr_view::CommandRefusal::Operator::refusal: brokkr_core::fold::Refusal
+pub brokkr_view::CommandRefusal::Operator::command: brokkr_core::fold::operator::OperatorCommand
+pub brokkr_view::CommandRefusal::Operator::refusal: brokkr_core::fold::operator::Refusal
 pub brokkr_view::CommandRefusal::Parked
 impl serde_core::ser::Serialize for brokkr_view::CommandRefusal
 pub fn brokkr_view::CommandRefusal::serialize<S: serde_core::ser::Serializer>(&self, S) -> core::result::Result<<S as serde_core::ser::Serializer>::Ok, <S as serde_core::ser::Serializer>::Error>

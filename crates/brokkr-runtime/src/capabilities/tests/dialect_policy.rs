@@ -164,7 +164,7 @@ fn an_mcp_dialect_keeps_every_executable_fact_and_runs_nothing() {
         dialect(root.path(), &docs);
         ToolDialect::load(root.path(), "docs").unwrap()
     };
-    brokkr_protocol::secret::store_set(&store, "DOCS_TOKEN", "first-value").unwrap();
+    brokkr_hands::secret::store_set(&store, "DOCS_TOKEN", "first-value").unwrap();
     let loaded = load(&|_| {});
     let argv = serde_json::from_value(launch["argv"].clone()).unwrap();
     let server = McpServer {
@@ -176,7 +176,7 @@ fn an_mcp_dialect_keeps_every_executable_fact_and_runs_nothing() {
     assert_eq!(loaded.kind, DialectKind::Mcp(server.clone()));
     let bytes = std::fs::read(root.path().join(ToolDialect::source_of("docs"))).unwrap();
     assert_eq!(loaded.sha256, sha256_bytes(&bytes));
-    brokkr_protocol::secret::store_set(&store, "DOCS_TOKEN", "second-value").unwrap();
+    brokkr_hands::secret::store_set(&store, "DOCS_TOKEN", "second-value").unwrap();
     assert_eq!(load(&|_| {}).sha256, loaded.sha256);
     // Omitted, the declaration reads false and is still a change of bytes.
     let omitted = load(&|docs| {

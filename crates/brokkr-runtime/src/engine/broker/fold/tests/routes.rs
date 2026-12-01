@@ -13,7 +13,7 @@
 use std::time::Duration;
 
 use brokkr_core::fold::Cursor;
-use brokkr_protocol::broker::Refusal;
+use brokkr_hands::broker::Refusal;
 use brokkr_store::StoreError;
 use rusqlite::ffi::SQLITE_CONSTRAINT_TRIGGER;
 use rusqlite::Error::SqliteFailure;

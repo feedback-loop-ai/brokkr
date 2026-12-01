@@ -8,11 +8,11 @@ use std::path::Path;
 use std::time::Duration;
 
 use brokkr_core::realms::Boundary;
-use brokkr_protocol::adapters::{
+use brokkr_drivers::adapters::{
     dsh_composite_prepared, DshComposite, DshInvocation, DshPrepared, DshSeams, DshSelection,
     DshUnprepared, DshUnselected,
 };
-use brokkr_protocol::hands::{execute, git_facts, seal, HandsSpec};
+use brokkr_hands::hands::{execute, git_facts, seal, HandsSpec};
 use brokkr_runtime::agents::{Adapter, ResumeIdentity, ResumeStatus};
 #[cfg(test)]
 use brokkr_runtime::Presence;
@@ -21,7 +21,7 @@ use brokkr_runtime::{resolve_agent, Adapters, Availability, Library};
 use crate::boundary;
 use crate::render::Safe;
 use paths::Paths;
-use version::{invocation_version, tool_version};
+use version::{invocation_version, tool_probed, tool_version, Probe};
 
 mod capabilities;
 mod floors;
@@ -138,7 +138,7 @@ fn unbuilt(error: String) -> String {
 /// never returned — is a fact about the box, and reporting it as a fact
 /// about the tool is the same defect issue #218 exists to close: doctor
 /// would tell an operator to install a tool that is already installed.
-fn box_answer(executed: &brokkr_protocol::hands::Executed) -> Result<Option<String>, String> {
+fn box_answer(executed: &brokkr_hands::hands::Executed) -> Result<Option<String>, String> {
     if executed.timed_out {
         return Err(format!(
             "the probe was still running in the box after {} seconds",
@@ -210,7 +210,7 @@ struct Observed {
 /// version of THAT executable, and the composite over the same seams.
 /// Injected so the shipped tests build synthetic homes instead of
 /// resolving the operator's real one.
-type CompositeProbe = fn(&Adapter, fn(&str) -> Option<String>) -> Observed;
+type CompositeProbe = fn(&Adapter, fn(&str) -> Probe) -> Observed;
 
 /// The composite's canonical digest and plugin component, as the detail
 /// line and the qualification record both need them. Named rather than
@@ -238,7 +238,7 @@ fn composite_identity(composite: DshComposite) -> (String, String) {
 ///
 /// The report's ordinary probe runs a NAME, and is not used here: DSH is
 /// probed as the INVOCATION its selection carries (`invocation_version`).
-fn dsh_provider_line(adapter: &Adapter, _: fn(&str) -> Option<String>) -> Observed {
+fn dsh_provider_line(adapter: &Adapter, _: fn(&str) -> Probe) -> Observed {
     dsh_provider_line_probing(adapter, invocation_version)
 }
 
@@ -401,7 +401,7 @@ fn composite_detail(
 fn probe_providers(
     report: &mut Report,
     adapters_root: &Path,
-    probe: fn(&str) -> Option<String>,
+    probe: fn(&str) -> Probe,
     composite: CompositeProbe,
 ) -> Availability {
     let mut availability = Availability::unspecified();
@@ -536,7 +536,7 @@ pub(crate) fn doctor(
             secrets_store: &defaults.secrets,
             search_path: &search_path,
         },
-        tool_version,
+        tool_probed,
         ambient_variable,
         &boundary,
         secrets::run_refusal(&world).as_deref(),
@@ -766,10 +766,10 @@ fn report_realm_dialects(
 /// for the DSH composite reader, so a report is assembled without a
 /// provider home on disk.
 #[cfg(test)]
-fn no_composite(adapter: &Adapter, probe: fn(&str) -> Option<String>) -> Observed {
+fn no_composite(adapter: &Adapter, probe: fn(&str) -> Probe) -> Observed {
     Observed {
         binary: adapter.binary.clone(),
-        version: probe(&adapter.binary),
+        version: probe(&adapter.binary).version(),
         warning: false,
         suffix: String::new(),
         cause: None,
@@ -785,7 +785,7 @@ fn doctor_with_probe(
     library_root: &Path,
     adapters_root: &Path,
     secrets_store: &Path,
-    probe: fn(&str) -> Option<String>,
+    probe: fn(&str) -> Probe,
     ambient: fn(&str) -> bool,
 ) -> Report {
     doctor_in(
@@ -811,7 +811,7 @@ fn doctor_in(
     library_root: &Path,
     adapters_root: &Path,
     secrets_store: &Path,
-    probe: fn(&str) -> Option<String>,
+    probe: fn(&str) -> Probe,
     ambient: fn(&str) -> bool,
     boundary: Boundary,
     compiled: Option<anyhow::Result<brokkr_runtime::Bundle>>,
@@ -864,7 +864,7 @@ fn credential_seats<'a>(
 fn doctor_observed(
     bundle: &folder::Inspected,
     paths: Paths<'_>,
-    probe: fn(&str) -> Option<String>,
+    probe: fn(&str) -> Probe,
     ambient: fn(&str) -> bool,
     boundary: &Result<Boundary, String>,
     run_refused: Option<&str>,
@@ -895,7 +895,7 @@ fn doctor_observed(
     );
 
     // Required: the engine's own effects use git (drift/dirty gates).
-    match probe("git") {
+    match probe("git").version() {
         Some(v) => report.ok("git", v),
         None => report.missing(
             "git",
@@ -911,7 +911,7 @@ fn doctor_observed(
     // start under here, and the `hands` line judged against the realm's
     // boundary rather than against bubblewrap alone (decision 0043's
     // consequence, generalised). The boundary is never simulated.
-    let offers = boundary::offered(&probe);
+    let offers = boundary::offered(&|tool| probe(tool).version());
     report.ok("boundaries", boundary::doctor_line(&offers));
     // With the realms map unread, the `hands` line is judged as `namespace`,
     // as it always has been. That answer judges this line alone and decides
@@ -930,7 +930,7 @@ fn doctor_observed(
     let availability = probe_providers(&mut report, adapters_root, probe, composite);
     // Python is not a provider; it is what the `exec` driver's script
     // templates usually invoke, so it stays a named warning of its own.
-    match probe("python3") {
+    match probe("python3").version() {
         Some(v) => report.ok("python3", v),
         None => report.warn(
             "python3",

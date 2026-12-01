@@ -143,6 +143,11 @@ Changes merged since v0.16.1 that the next release's notes carry.
 
 ## Changed
 
+- **`brokkr doctor` no longer calls a provider's binary "not found" when it is there**:
+  a binary that refuses its version probe, prints no version, cannot be started or
+  never answers gets a line naming where it was found and what the probe saw, its
+  first standard-error line escaped, and only a missing binary keeps the install
+  hint (#515).
 - **Every namespace box raises its soft open-file limit to 65536, within the
   hard limit it inherited, as it is made** (Linux). A box used to inherit the
   user manager's soft limit, often 1024, and a verifier's `cargo test` inside

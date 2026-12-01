@@ -3,7 +3,7 @@
 //! through the protocol's own renderer: selection and rendering together,
 //! each bound by its own removal.
 
-use brokkr_protocol::adapters::{render_prompt, AdapterKind};
+use brokkr_drivers::adapters::{render_prompt, AdapterKind};
 
 use super::*;
 

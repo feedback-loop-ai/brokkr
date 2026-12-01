@@ -84,15 +84,15 @@ fn doctor_reports_chosen_secrets_store_for_all_four_sources() {
 
     // 2. Host: host store exists, workspace does not.
     std::fs::create_dir_all(host.parent().unwrap()).unwrap();
-    brokkr_protocol::secret::store_set(&host, "NEARBY_API_KEY", "fake?1461*value").unwrap();
+    brokkr_hands::secret::store_set(&host, "NEARBY_API_KEY", "fake?1461*value").unwrap();
     assert_source(None, SecretsStoreSource::Host, &host, "host");
 
     // 3. Workspace: workspace store exists too -> wins whole over host.
-    brokkr_protocol::secret::store_set(&workspace, "PARTNER_API_KEY", "fake?1461*value").unwrap();
+    brokkr_hands::secret::store_set(&workspace, "PARTNER_API_KEY", "fake?1461*value").unwrap();
     assert_source(None, SecretsStoreSource::Workspace, &workspace, "workspace");
 
     // 4. Flag: --secrets-file wins over both.
-    brokkr_protocol::secret::store_set(&flag, "NEARBY_API_KEY", "fake?1461*value").unwrap();
+    brokkr_hands::secret::store_set(&flag, "NEARBY_API_KEY", "fake?1461*value").unwrap();
     assert_source(Some(flag.clone()), SecretsStoreSource::Flag, &flag, "flag");
 }
 
@@ -164,7 +164,7 @@ fn host_store_fixture(with_nearby: bool) -> (tempfile::TempDir, std::path::PathB
     let host = dir.path().join("brokkr/secrets.env");
     if with_nearby {
         std::fs::create_dir_all(host.parent().unwrap()).unwrap();
-        brokkr_protocol::secret::store_set(&host, "NEARBY_API_KEY", "fake?1461*value").unwrap();
+        brokkr_hands::secret::store_set(&host, "NEARBY_API_KEY", "fake?1461*value").unwrap();
     }
     let store = SecretsStore {
         path: host,
@@ -348,7 +348,7 @@ fn dsh_host_store_fixture(
     let (dir, root, adapters) = dsh_adapter_fixture();
     let host = root.join("xdg/brokkr/secrets.env");
     std::fs::create_dir_all(host.parent().unwrap()).unwrap();
-    brokkr_protocol::secret::store_set(&host, "DASHSCOPE_API_KEY", fake_val).unwrap();
+    brokkr_hands::secret::store_set(&host, "DASHSCOPE_API_KEY", fake_val).unwrap();
     let store = SecretsStore {
         path: host,
         source: SecretsStoreSource::Host,
@@ -545,7 +545,7 @@ fn observed(
     crate::doctor::doctor_observed(
         &inspected,
         paths,
-        |_| Some("1.0".into()),
+        |_| crate::doctor::version::Probed::Answered("1.0".into()).into(),
         ambient,
         read,
         None,
@@ -606,8 +606,7 @@ fn s1_boundary_fixture() -> S1Fixture {
     };
     let store_path = root.join("host/secrets.env");
     std::fs::create_dir_all(store_path.parent().unwrap()).unwrap();
-    brokkr_protocol::secret::store_set(&store_path, "DASHSCOPE_API_KEY", "fake-s1-cli-val")
-        .unwrap();
+    brokkr_hands::secret::store_set(&store_path, "DASHSCOPE_API_KEY", "fake-s1-cli-val").unwrap();
     let (tools, no_tools) = (root.join("tools"), root.join("no-tools"));
     std::fs::create_dir_all(&tools).unwrap();
     std::fs::create_dir_all(&no_tools).unwrap();
@@ -1187,7 +1186,7 @@ fn doctor_delivers_nothing_where_launch_would_refuse_the_bundle() {
 /// answers for it. No line carries a byte of the value.
 #[test]
 fn doctor_delivers_no_value_the_binder_refuses() {
-    use brokkr_protocol::secret::BindError;
+    use brokkr_hands::secret::BindError;
 
     let variable = "DASHSCOPE_API_KEY".to_string();
     // Not UTF-8, and UTF-8 holding the one byte an environment cannot carry.
@@ -1210,7 +1209,7 @@ const AFTER: &str = "never\0shown";
 /// [`doctor_delivers_no_value_the_binder_refuses`] over one value, `refused`
 /// the byte the binder refuses in it, for `cause`, written into the store by
 /// hand.
-fn doctor_delivers_nothing_refused_at(refused: u8, cause: &brokkr_protocol::secret::BindError) {
+fn doctor_delivers_nothing_refused_at(refused: u8, cause: &brokkr_hands::secret::BindError) {
     use brokkr_core::realms::Boundary;
 
     let fx = s1_boundary_fixture();
@@ -1306,7 +1305,7 @@ fn a_candidate_is_delivered_only_where_the_rule_launch_and_the_binder_let_it() {
     let open = UnboxedBoundary(SealedBoundary::named("open").unwrap());
     let refusal = Some("launch's words");
     let refused = Answer::Withheld(Withheld::Unlaunchable("launch's words"));
-    let cause = brokkr_protocol::secret::BindError::HoldsNul("DASHSCOPE_API_KEY".into());
+    let cause = brokkr_hands::secret::BindError::HoldsNul("DASHSCOPE_API_KEY".into());
     for stored in [Stored::Nothing, Stored::Bindable, Stored::Refused(&cause)] {
         assert_eq!(host_answer(NotDsh, refusal, stored), Answer::NotDsh);
         for unlaunchable in [None, refusal] {

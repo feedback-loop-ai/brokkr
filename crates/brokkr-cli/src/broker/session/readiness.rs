@@ -25,8 +25,8 @@ use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use brokkr_protocol::broker::{BoxIntent, Privilege, Refusal};
-use brokkr_protocol::hands::ServerEntry;
+use brokkr_hands::broker::{BoxIntent, Privilege, Refusal};
+use brokkr_hands::hands::ServerEntry;
 
 use super::{ensure, Record};
 
@@ -193,9 +193,9 @@ pub(super) fn compared(
 #[cfg(not(target_os = "linux"))]
 pub(super) fn ready<T, B, E: From<Refusal>>(
     admitted: &Admitted,
-    _: (&brokkr_protocol::broker::Plan, &str),
+    _: (&brokkr_hands::broker::Plan, &str),
     _: Startup<'_>,
-    _: impl FnOnce(Handed<Vec<brokkr_protocol::secret::BoundSecret>>) -> Result<B, E>,
+    _: impl FnOnce(Handed<Vec<brokkr_hands::secret::BoundSecret>>) -> Result<B, E>,
     _: impl FnOnce(Link<'_>, &mut PipeReader, B) -> Result<T, E>,
 ) -> Result<T, E> {
     let _ = (&admitted.handles, &admitted.store, &admitted.entry);
@@ -213,9 +213,9 @@ mod linux {
     use std::sync::atomic::{AtomicBool, Ordering};
     use std::sync::{Arc, Mutex, PoisonError};
 
-    use brokkr_protocol::broker::{Plan, Refusal};
-    use brokkr_protocol::hands::ServerBox;
-    use brokkr_protocol::secret;
+    use brokkr_hands::broker::{Plan, Refusal};
+    use brokkr_hands::hands::ServerBox;
+    use brokkr_hands::secret;
     use serde::Deserialize;
 
     use super::{polled, Admitted, Handed, Link, Startup};

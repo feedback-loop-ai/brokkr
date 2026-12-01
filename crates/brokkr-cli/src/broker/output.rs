@@ -24,7 +24,7 @@
 use std::collections::BTreeMap;
 
 use brokkr_core::canonical;
-use brokkr_protocol::secret::{self, BoundSecret, Guard};
+use brokkr_hands::secret::{self, BoundSecret, Guard};
 use serde::de::IgnoredAny;
 use serde::Deserialize;
 use serde_json::{Map, Value};

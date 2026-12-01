@@ -92,8 +92,8 @@ impl HandsFixture {
 fn hands_serve_accepts_base64url_documents_and_refuses_invalid_spellings() {
     let fx = HandsFixture::new();
     let spec_json = r#"{"binds":[],"kind":"workspace","network":false}"#;
-    let reach_b64 = brokkr_protocol::hands::encode_base64url(fx.reach_json.as_bytes());
-    let spec_b64 = brokkr_protocol::hands::encode_base64url(spec_json.as_bytes());
+    let reach_b64 = brokkr_hands::hands::encode_base64url(fx.reach_json.as_bytes());
+    let spec_b64 = brokkr_hands::hands::encode_base64url(spec_json.as_bytes());
 
     // Encoded reach and spec answer ping cleanly.
     fx.ping_serve(&[
@@ -189,7 +189,7 @@ fn hands_serve_passes_leading_hyphen_encoded_values_to_typed_decoder() {
 fn hands_serve_encoded_refusals_never_disclose_decoded_document() {
     let fx = HandsFixture::new();
     let marker = "SECRET_DECODED_MARKER_1277";
-    let b64 = |text: String| brokkr_protocol::hands::encode_base64url(text.as_bytes());
+    let b64 = |text: String| brokkr_hands::hands::encode_base64url(text.as_bytes());
     let assert_refused = |extra: &[&str], expected: &str| {
         assert!(!expected.contains(marker));
         fx.assert_serve_refused(extra, expected);
@@ -212,11 +212,11 @@ fn hands_serve_encoded_refusals_never_disclose_decoded_document() {
 
     let bad_reach_syntax = format!(
         "error: --reach-base64url: {}: decoded document is not a valid sealed reach (Syntax)\n",
-        brokkr_protocol::broker::Refusal::Identity
+        brokkr_hands::broker::Refusal::Identity
     );
     let bad_reach_data = format!(
         "error: --reach-base64url: {}: decoded document is not a valid sealed reach (Data)\n",
-        brokkr_protocol::broker::Refusal::Identity
+        brokkr_hands::broker::Refusal::Identity
     );
     assert_refused(&["--reach-base64url", &reach_not_json], &bad_reach_syntax);
     assert_refused(
@@ -266,7 +266,7 @@ fn hands_serve_and_exec_plain_json_refusals_match_main() {
 
     let bad_reach_expected = format!(
         "error: --reach: {}: missing field `worktree` at line 1 column 13\n",
-        brokkr_protocol::broker::Refusal::Identity
+        brokkr_hands::broker::Refusal::Identity
     );
     let cases = [
         (
@@ -404,10 +404,10 @@ impl EncodedClapFixture {
         let fx = HandsFixture::new();
         let reach_marker = "SECRET_CLAP_MARKER_1277_REACH";
         let spec_marker = "SECRET_CLAP_MARKER_1277_SPEC";
-        let reach_doc = brokkr_protocol::hands::encode_base64url(
+        let reach_doc = brokkr_hands::hands::encode_base64url(
             format!(r#"{{"secret":"{reach_marker}"}}"#).as_bytes(),
         );
-        let spec_doc = brokkr_protocol::hands::encode_base64url(
+        let spec_doc = brokkr_hands::hands::encode_base64url(
             format!(r#"{{"kind":"workspace","{spec_marker}":"v"}}"#).as_bytes(),
         );
         Self {
@@ -616,7 +616,7 @@ struct BothSpellingsCase<'a> {
 fn assert_both_spellings_refused(fx: &HandsFixture, case: &BothSpellingsCase<'_>) {
     let (plain_flag, plain_val) = case.plain;
     let (encoded_flag, encoded_decoded) = case.encoded;
-    let encoded_val = brokkr_protocol::hands::encode_base64url(encoded_decoded.as_bytes());
+    let encoded_val = brokkr_hands::hands::encode_base64url(encoded_decoded.as_bytes());
     let mut forbidden = vec![plain_val, encoded_val.as_str()];
     forbidden.extend_from_slice(case.markers);
     for pair in [

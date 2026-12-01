@@ -5,6 +5,8 @@ members = [
     "crates/brokkr-store",
     "crates/brokkr-store-pg",
     "crates/brokkr-protocol",
+    "crates/brokkr-hands",
+    "crates/brokkr-drivers",
     "crates/brokkr-runtime",
     "crates/brokkr-view",
     "crates/brokkr-bridge",
@@ -46,6 +48,8 @@ brokkr-core = { path = "crates/brokkr-core", version = "0.16.1" }
 brokkr-store = { path = "crates/brokkr-store", version = "0.16.1" }
 brokkr-store-pg = { path = "crates/brokkr-store-pg", version = "0.16.1" }
 brokkr-protocol = { path = "crates/brokkr-protocol", version = "0.16.1" }
+brokkr-hands = { path = "crates/brokkr-hands", version = "0.16.1" }
+brokkr-drivers = { path = "crates/brokkr-drivers", version = "0.16.1" }
 brokkr-runtime = { path = "crates/brokkr-runtime", version = "0.16.1" }
 brokkr-bridge = { path = "crates/brokkr-bridge", version = "0.16.1" }
 brokkr-view = { path = "crates/brokkr-view", version = "0.16.1" }

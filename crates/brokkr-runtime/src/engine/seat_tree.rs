@@ -9,8 +9,8 @@ use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 
-use brokkr_protocol::hands::{private_dir, Anchor, Existing, HandsSpec, Keyed};
-use brokkr_protocol::protected::Unprotected;
+use brokkr_hands::hands::{private_dir, Anchor, Existing, HandsSpec, Keyed};
+use brokkr_hands::protected::Unprotected;
 use brokkr_store::StoreError;
 use thiserror::Error;
 
@@ -167,7 +167,7 @@ fn private_with(
 /// reaches it, walked from the anchor following no link, refuses.
 fn unchanged(attempt: &str, anchor: &Anchor, held: [(&Path, OwnedFd); 2]) -> Result<(), Unready> {
     for (below, fd) in held {
-        brokkr_protocol::hands::unchanged(anchor, below, fd.as_fd()).map_err(|cause| {
+        brokkr_hands::hands::unchanged(anchor, below, fd.as_fd()).map_err(|cause| {
             Unready::Changed {
                 attempt: attempt.to_string(),
                 path: anchor.path().join(below),
@@ -232,7 +232,7 @@ thread_local! {
 }
 
 /// The engine's HOME, which its run states' roots stand under: the one the
-/// broker resolves ([`brokkr_protocol::hands::engine_home`]), read from the
+/// broker resolves ([`brokkr_hands::hands::engine_home`]), read from the
 /// engine's environment. A unit test has none unless it hands one of its
 /// own ([`HOME`]), so no test reaches the real HOME; none refuses every
 /// unboxed seat, typed, as a HOME that names nothing does.
@@ -242,7 +242,7 @@ fn home() -> Option<PathBuf> {
     #[cfg(not(test))]
     {
         let environment: BTreeMap<String, String> = std::env::vars().collect();
-        brokkr_protocol::hands::engine_home(&environment)
+        brokkr_hands::hands::engine_home(&environment)
     }
 }
 
@@ -279,16 +279,16 @@ pub(super) fn unboxed(
     let tmp_fd = private_with(kept, ids.attempt, &anchor, &tmp)?;
     let (private_home, private_tmp) = (anchor.path().join(&home), anchor.path().join(&tmp));
     let engine_env: BTreeMap<String, String> = std::env::vars().collect();
-    let identity = brokkr_protocol::hands::git_facts(&engine.workdir()).identity;
-    let env = brokkr_protocol::hands::unboxed_environment(
+    let identity = brokkr_hands::hands::git_facts(&engine.workdir()).identity;
+    let env = brokkr_hands::hands::unboxed_environment(
         &engine_env,
-        &brokkr_protocol::hands::home_dir(&engine_env),
+        &brokkr_hands::hands::home_dir(&engine_env),
         spec,
         &identity,
         &private_home,
         &private_tmp,
     );
-    let (uid, gid) = brokkr_protocol::hands::ids();
+    let (uid, gid) = brokkr_hands::hands::ids();
     let passes = engine.network_narrowing(&env, uid, gid);
     #[cfg(test)]
     if let Some(step) = CHECKED.with_borrow_mut(Option::take) {

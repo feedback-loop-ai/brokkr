@@ -18,8 +18,8 @@
 use std::ffi::OsStr;
 use std::path::Path;
 
-use brokkr_protocol::adapters::{NotDeliveredReason, RouteCredentialDelivery};
-use brokkr_protocol::secret::BindError;
+use brokkr_hands::secret::BindError;
+use brokkr_protocol::adapter_data::{NotDeliveredReason, RouteCredentialDelivery};
 use brokkr_runtime::boundary::refuse_unboxable;
 use brokkr_runtime::bundle::RouteCredentialSite;
 use brokkr_runtime::places::{SecretsStore, SecretsStoreError};
@@ -161,7 +161,7 @@ fn report_run_refused(
 /// The resolved store's own line, and what it holds: a warning, and nothing
 /// held, where it cannot be read.
 fn report_store(report: &mut Report, store: &SecretsStore) -> Vec<Held> {
-    match brokkr_protocol::secret::store_bindability(&store.path) {
+    match brokkr_hands::secret::store_bindability(&store.path) {
         Ok(held) => {
             report.ok("secrets store", describe(store));
             held

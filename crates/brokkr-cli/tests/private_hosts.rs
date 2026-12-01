@@ -217,7 +217,7 @@ fn every_spelling_is_found_and_a_placeholder_is_not() {
     }
     for path in [
         "crates/brokkr-cli/tests/private_hosts.rs",
-        "crates/brokkr-protocol/src/adapters/tests.rs",
+        "crates/brokkr-drivers/src/adapters/tests.rs",
         "crates/brokkr-runtime/src/engine/resume_tests.rs",
     ] {
         assert_eq!(findings(path, &planted), Vec::<String>::new(), "{path}");

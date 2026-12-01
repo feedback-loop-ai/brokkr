@@ -11,8 +11,8 @@ use std::os::fd::{AsFd, BorrowedFd};
 use std::process::ExitCode;
 use std::time::{Duration, Instant};
 
-use brokkr_protocol::broker::ledger::Failure;
-use brokkr_protocol::secret::Guard;
+use brokkr_hands::broker::ledger::Failure;
+use brokkr_hands::secret::Guard;
 
 use super::{last, told_to, Drain, Said, Voice, SERVER, TOLD};
 use crate::broker::rpc::pieces::tests::{bound, held, sink, within};

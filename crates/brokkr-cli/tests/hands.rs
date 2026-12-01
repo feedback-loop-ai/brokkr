@@ -28,12 +28,12 @@ fn artifact_root(dir: &Path) -> PathBuf {
 /// `--reach` carries it to both verbs (U8a2c), sealing the key of the run
 /// state `state`, as admission does (#1091 ar14, W3).
 fn reach_of(
-    spec: &brokkr_protocol::hands::HandsSpec,
+    spec: &brokkr_hands::hands::HandsSpec,
     home: &Path,
     work: &Path,
     state: &Path,
 ) -> String {
-    use brokkr_protocol::hands::{git_facts, seal, StateKey};
+    use brokkr_hands::hands::{git_facts, seal, StateKey};
     let sealed = seal(spec, home, work, &git_facts(work), None);
     serde_json::to_string(&sealed.for_run_state(StateKey::of(state))).unwrap()
 }
@@ -53,8 +53,8 @@ fn reach(work: &Path) -> String {
 
 /// The root of the run state `state` under the HOME [`reach`] seals beside
 /// the worktree `tmp/work` (#1091 ar14, W2).
-fn keyed(tmp: &Path, state: &Path) -> brokkr_protocol::hands::Keyed {
-    brokkr_protocol::hands::Keyed::of(&home_in(tmp), state)
+fn keyed(tmp: &Path, state: &Path) -> brokkr_hands::hands::Keyed {
+    brokkr_hands::hands::Keyed::of(&home_in(tmp), state)
 }
 
 /// Ask the boundary itself, quietly, before a test claims it can build a box.
@@ -70,7 +70,7 @@ fn namespace_probe(program: &str) -> bool {
 }
 
 fn can_create_namespace() -> bool {
-    if std::env::var_os(brokkr_protocol::hands::HANDS_BOX_ENV).is_some() {
+    if std::env::var_os(brokkr_hands::hands::HANDS_BOX_ENV).is_some() {
         return false;
     }
     namespace_probe("bwrap")
@@ -327,7 +327,7 @@ fn the_boxed_dispatch_places_its_session_after_the_adopter_folder_moves() {
     let state = nested.join(".brokkr/state");
     std::fs::create_dir(&state).unwrap();
     let home = home_in(&root);
-    let keyed = brokkr_protocol::hands::Keyed::of(&home, &state).path();
+    let keyed = brokkr_hands::hands::Keyed::of(&home, &state).path();
     let overlay = root.join("cache");
     std::fs::create_dir(&overlay).unwrap();
     let bundle = reap_bundle(&root);
@@ -386,7 +386,7 @@ fn serve_and_exec_each_place_a_session_at_their_sealed_key() {
     let artifacts = artifact_root(&elsewhere);
     let home = home_in(tmp.path());
     let path = bwrap_stub(tmp.path(), "#!/bin/sh\nexit 65\n");
-    let boxed = std::env::var_os(brokkr_protocol::hands::HANDS_BOX_ENV).is_some();
+    let boxed = std::env::var_os(brokkr_hands::hands::HANDS_BOX_ENV).is_some();
     for (verb, code) in [("serve", 0), ("exec", 65)] {
         let state = tmp.path().join(format!("{verb}-state"));
         let reach = reach_of(&Default::default(), &home, &work, &state);
@@ -1094,7 +1094,7 @@ fn boxed_verify_seat_reports_pass_and_quotes_a_real_failure() {
     .to_string();
     let work = verifier_workspace();
     let artifacts = artifact_root(work.path());
-    let parsed = brokkr_protocol::hands::HandsSpec::parse(&serde_json::from_str(&spec).unwrap());
+    let parsed = brokkr_hands::hands::HandsSpec::parse(&serde_json::from_str(&spec).unwrap());
     let sealed = reach_of(&parsed.unwrap(), &own, work.path(), work.path());
     for (failing, expected) in [(false, "pass"), (true, "fail")] {
         if failing {

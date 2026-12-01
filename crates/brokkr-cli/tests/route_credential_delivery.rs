@@ -98,8 +98,7 @@ fn tree(root: &Path) -> PathBuf {
             },
         }),
     );
-    brokkr_protocol::secret::store_set(&root.join("secrets.env"), "DASHSCOPE_API_KEY", FAKE)
-        .unwrap();
+    brokkr_hands::secret::store_set(&root.join("secrets.env"), "DASHSCOPE_API_KEY", FAKE).unwrap();
     let init = std::process::Command::new("git")
         .args(["init", "-q"])
         .current_dir(root)

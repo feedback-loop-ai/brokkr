@@ -6,31 +6,29 @@
 //! that goes away after `accepted` without a `result` leaves the attempt
 //! indeterminate — never converted to success, never silently retried.
 
-pub mod adapters;
-pub(crate) mod base64;
-pub mod broker;
+pub mod adapter_data;
+pub mod base64;
+mod bounded;
 mod declared_transcript;
-pub mod dsh_sandbox;
-pub mod fake;
-pub mod hands;
+pub mod hands_data;
 pub mod native_controls;
-mod object;
-pub mod oneshot;
-pub mod overrides;
-pub mod probe;
+pub mod object;
 pub mod process;
-pub mod protected;
-pub mod secret;
-mod served_home;
-mod transcript;
-pub mod tree;
+#[cfg(feature = "test-support")]
+pub mod test_support;
+mod wire;
 pub mod zstd;
 
-pub use declared_transcript::{DeclaredTranscriptKind, InvalidDeclaredTranscriptKind};
+pub use adapter_data::{driver_kind, driver_kinds};
+// The bounded refusal line's path for a crate above that renders one without
+// reading the grammar (decision 0132 ruling 7, slice 3B).
+pub use bounded::bounded_line;
+pub use declared_transcript::{
+    DeclaredTranscriptKind, InvalidDeclaredRootSessionKind, InvalidDeclaredTranscriptKind,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-pub use served_home::{dsh_served, holds_dotenv, DshRefusal, DshServed};
-pub use transcript::{driver_kind, driver_kinds};
+pub use wire::{Body, DriverMessage, EngineMessage};
 
 pub const PROTO: &str = "forge-driver/v1";
 
@@ -79,14 +77,14 @@ pub struct PreSessionRefusal {
 /// The most `words` may carry: the refusal token's 80, a status and the
 /// excerpt's 160, with room for their punctuation. A greater bound from a
 /// driver is refused at the edge rather than journaled.
-const REFUSAL_WORDS_LIMIT: usize = 300;
+pub const REFUSAL_WORDS_LIMIT: usize = 300;
 
 /// Why a present `refusal` object could not be read (decision 0103 ruling
 /// 1(a)). Each variant names the field, never the driver's content: the
 /// text becomes a journal reason, and a secret a driver sent by accident
 /// must not be copied there (decision 0012).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum RefusalError {
+pub enum RefusalError {
     #[error("driver refusal is not an object")]
     Object,
     #[error("driver refusal `class` is neither `rate_limit` nor `other`")]
@@ -112,7 +110,7 @@ impl PreSessionRefusal {
     /// `route` are left unresolved here; the invocation that resolved the
     /// launch facts attributes it with [`PreSessionRefusal::attributed`],
     /// so no classifier invents either from prose.
-    pub(crate) fn from_parts(
+    pub fn from_parts(
         class: RefusalClass,
         words: String,
         status: Option<i64>,
@@ -131,16 +129,16 @@ impl PreSessionRefusal {
     /// Fill the provider and route from the adapter and launch facts the
     /// driver already resolved. `route` is a typed absence where the
     /// driver serves the model on none. A route outside the one form
-    /// [`route_form`](crate::adapters::route_form) reads is refused here,
+    /// [`route_form`](adapter_data::route_form) reads is refused here,
     /// before emission and by name: the producer never rewrites a route's
     /// identity, and never emits a refusal its own reader would reject
     /// (decision 0103 ruling 1(a); decision 0071 ruling 3).
-    pub(crate) fn attributed(
+    pub fn attributed(
         mut self,
         provider: &str,
         route: Option<&str>,
     ) -> Result<PreSessionRefusal, RefusalError> {
-        if route.is_some_and(|route| !crate::adapters::route_form(route)) {
+        if route.is_some_and(|route| !adapter_data::route_form(route)) {
             return Err(RefusalError::RouteForm);
         }
         self.provider = provider.to_string();
@@ -152,8 +150,15 @@ impl PreSessionRefusal {
     /// one choke point the refusal text has always passed through
     /// (decision 0012), applied to the field that carries the harness's
     /// bytes.
-    pub(crate) fn with_words(mut self, words: String) -> PreSessionRefusal {
+    pub fn with_words(mut self, words: String) -> PreSessionRefusal {
         self.words = words;
+        self
+    }
+
+    /// Replace the wait, where a later fact the classifier read takes
+    /// precedence over the one the refusal was built with.
+    pub fn with_retry_after_seconds(mut self, seconds: Option<u64>) -> PreSessionRefusal {
+        self.retry_after_seconds = seconds;
         self
     }
 
@@ -161,7 +166,8 @@ impl PreSessionRefusal {
     /// is refused by name, never read as absent (decision 0103 ruling
     /// 1(a)); an unresolved route is the explicit `null`, not a missing
     /// key. Each field has its own reader, so the closed shape stays under
-    /// the house complexity ceiling (decision 0071 ruling 4).
+    /// the house complexity ceiling (decision 0071 ruling 4). Outside
+    /// this crate the one door to this reader is the type's `Deserialize`.
     pub(crate) fn read(value: &serde_json::Value) -> Result<PreSessionRefusal, RefusalError> {
         let object = value.as_object().ok_or(RefusalError::Object)?;
         for key in object.keys() {
@@ -236,7 +242,7 @@ fn refusal_route(object: &RefusalObject) -> Result<Option<String>, RefusalError>
     match object.get("route") {
         None => Err(RefusalError::Route),
         Some(serde_json::Value::Null) => Ok(None),
-        Some(serde_json::Value::String(route)) if crate::adapters::route_form(route) => {
+        Some(serde_json::Value::String(route)) if adapter_data::route_form(route) => {
             Ok(Some(route.clone()))
         }
         Some(_) => Err(RefusalError::RouteForm),
@@ -285,7 +291,7 @@ fn refusal_retry_after_seconds(object: &RefusalObject) -> Result<Option<u64>, Re
 
 /// A provider identifier: 1–80 ASCII characters, alphanumeric first, then
 /// alphanumerics, underscores, hyphens and dots. The route's wider form is
-/// [`route_form`](crate::adapters::route_form)'s one home. The error never
+/// [`route_form`](adapter_data::route_form)'s one home. The error never
 /// echoes the value, so this is a shape test only.
 fn provider_identifier(value: &str) -> bool {
     let mut characters = value.chars();
@@ -308,20 +314,6 @@ impl<'de> Deserialize<'de> for PreSessionRefusal {
         let value = serde_json::Value::deserialize(deserializer)?;
         PreSessionRefusal::read(&value).map_err(serde::de::Error::custom)
     }
-}
-
-/// Read `Body::Result`'s optional `refusal` field exactly when the key is
-/// present. Handing every present value to [`PreSessionRefusal::read`]
-/// keeps `null` and every other non-object a named refusal instead of
-/// letting serde's `Option` read them as absent (decision 0103 ruling
-/// 1(a)). A missing key still takes the field's `default`. The impl is the
-/// one reader, so this field never restates its body (#430 L4; decision
-/// 0071 rulings 5 and 6).
-fn read_present_refusal<'de, D>(deserializer: D) -> Result<Option<PreSessionRefusal>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    PreSessionRefusal::deserialize(deserializer).map(Some)
 }
 
 /// A typed probe marker (decision 0103 ruling 4(a)). It is written as
@@ -363,80 +355,6 @@ pub struct Message {
     pub msg_id: String,
     #[serde(flatten)]
     pub body: Body,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(tag = "type", rename_all = "lowercase")]
-pub enum Body {
-    // engine -> driver
-    Hello {
-        engine_version: String,
-    },
-    Start {
-        effect_id: String,
-        attempt_id: String,
-        seat: String,
-        input: Value,
-        /// Decision 0103 ruling 4(a): this invocation is a one-turn probe,
-        /// present and `true` only under `driver-refusal/v1`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        probe: Option<Probe>,
-    },
-    Resume {
-        effect_id: String,
-        attempt_id: String,
-        session_ref: String,
-    },
-    Cancel {
-        effect_id: String,
-    },
-    Shutdown,
-    // driver -> engine
-    Capabilities {
-        driver: String,
-        version: String,
-        supports: Vec<String>,
-        /// Decision 0103 ruling 4(a): the driver can run a one-turn probe,
-        /// present and `true` only under `driver-refusal/v1`. It is never
-        /// a `supports` entry: that list is closed by the frozen v1
-        /// schema to `resume`, `checkpoint` and `cancel`.
-        #[serde(default, skip_serializing_if = "Option::is_none")]
-        probe: Option<Probe>,
-    },
-    Accepted {
-        effect_id: String,
-        attempt_id: String,
-        #[serde(default)]
-        session_ref: Option<String>,
-    },
-    Checkpoint {
-        effect_id: String,
-        attempt_id: String,
-        data: Value,
-    },
-    Result {
-        effect_id: String,
-        attempt_id: String,
-        status: ResultStatus,
-        #[serde(default)]
-        result: Option<Value>,
-        #[serde(default)]
-        error: Option<String>,
-        /// Decision 0103 ruling 1(a): the one typed provider refusal this
-        /// invocation classified before its first turn, present only under
-        /// `driver-refusal/v1`. Absent reads as no typed refusal and the
-        /// engine keeps today's path; a present value that cannot be read
-        /// is refused by name, `null` included.
-        #[serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            deserialize_with = "read_present_refusal"
-        )]
-        refusal: Option<PreSessionRefusal>,
-    },
-    Cancelled {
-        effect_id: String,
-    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -593,12 +511,13 @@ pub struct CleanupEvidence {
     cleanup: Cleanup,
 }
 
-// The binary's one environment guard (#357).
+// No module here imports a driver, and no module of the hands' above reads
+// the grammar (decision 0132).
 #[cfg(test)]
-#[path = "../../../tests/support/env_guard.rs"]
-mod env_guard;
+mod module_layers_tests;
 
-// The one bounded fixture for a reaped pid (#430).
-#[cfg(test)]
-#[path = "../../../tests/support/reaped.rs"]
-mod reaped;
+// The one bounded wait (#1133), shared by the reaper suite, Linux's alone,
+// and the drivers'.
+#[cfg(all(test, target_os = "linux"))]
+#[path = "../../../tests/support/until.rs"]
+mod until;

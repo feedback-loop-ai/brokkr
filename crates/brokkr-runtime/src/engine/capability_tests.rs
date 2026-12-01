@@ -1467,7 +1467,7 @@ fn chartered(
     reason = "baseline 2026-09-29, decision 0065 slice one merged with main; split after #319"
 )]
 fn every_dispatch_tells_its_seat_its_own_bound_charter_beside_its_own_holdings() {
-    use brokkr_protocol::adapters::{render_prompt, AdapterKind};
+    use brokkr_drivers::adapters::{render_prompt, AdapterKind};
     let captures = tempfile::tempdir().unwrap();
     let captures = std::fs::canonicalize(captures.path()).unwrap();
     let capturing = |name: &str, result: &str| {

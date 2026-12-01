@@ -8,7 +8,7 @@
 
 use std::path::Path;
 
-use brokkr_protocol::broker::Refusal;
+use brokkr_hands::broker::Refusal;
 
 use super::{chmod, put, World};
 

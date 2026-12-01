@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use brokkr_core::policy::{Machine, Rule};
-use brokkr_protocol::hands::HandsSpec;
+use brokkr_hands::hands::HandsSpec;
 use serde_json::Value;
 
 use super::charters::parse_role;

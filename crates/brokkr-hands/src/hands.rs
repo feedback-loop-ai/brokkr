@@ -1,0 +1,765 @@
+//! The model's hands are one tool, and the tool runs in an empty root
+//! (decision 0043).
+//!
+//! A harness keeps its credential and its network to the provider OUTSIDE the
+//! box. Brokkr serves one tool, `workspace`, over MCP on stdio by `brokkr hands
+//! serve`; each call runs `bash -lc <command>` in a bubblewrap namespace from an
+//! empty root: the worktree read-write at its own path, the host toolchain
+//! read-only, a private `HOME` and `/tmp`, no host home or credential, no other
+//! process, and no network unless the spec grants it. The box bounds a
+//! `workspace` call and nothing else: claude's fragment removes Claude Code's
+//! own tools but a realm-granted native power's, a boxed Codex seat keeps its
+//! native shell, read-only, outside the box, and a tool list only pre-approves.
+//!
+//! The same namespace boxes a deterministic `exec` seat whole, which is
+//! what lets a pinned script hold a gate (ruling 3). The strategy is part
+//! of the bundle, not the repository it operates on: an exec box binds the
+//! bundle root read-only at [`SANDBOX_BUNDLE`] so a bundle-relative script
+//! travels with that strategy without becoming writable project input.
+//!
+//! Every namespace carries [`HANDS_BOX_ENV`]. Tests which themselves open
+//! a box refuse nesting from that marker instead of depending on a kernel's
+//! user-namespace policy or eventual nesting limit.
+//!
+//! Linux only, like the boundary it builds: `bwrap` is refused when
+//! absent, never simulated.
+
+use std::io::{BufRead, Read, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+pub use bwrap::MountOrder;
+use call_refusal::CallRefusal;
+#[expect(
+    deprecated,
+    reason = "the shim is re-exported, deprecated, until 0.17.0"
+)]
+pub use deprecated::mcp_config;
+// The pure data the capability grammar reads is `brokkr-protocol`'s
+// (decision 0132 ruling 9); each name keeps its path here.
+pub use crate::hands_data::{
+    serve_args, serve_args_encoded, Bind, BindMode, BindRefusal, HandsSpec, Sealed, SpecRefusal,
+    StateKey, Unkeyed, BOUNDARY_IS_THE_REALMS, REACH_BASE64URL_OPTION, REACH_OPTION,
+    RUN_STATE_ANCHORS, SERVER_NAME, SPEC_BASE64URL_OPTION, SPEC_OPTION, TOOL_NAME,
+};
+
+pub mod bwrap;
+mod call;
+mod call_refusal;
+mod deprecated;
+pub mod environment;
+mod evidence;
+mod git;
+mod namespace;
+mod overlay;
+mod sealed;
+mod session;
+pub use evidence::UNPROTECTED_EVIDENCE;
+#[cfg(test)]
+use git::parse_git_dirs;
+use git::{git_dirs, git_identity};
+pub use git::{git_facts, GitFacts};
+#[rustfmt::skip] pub use namespace::{entry::ServerEntry, namespace_join, server_environment, ServerBox, ServerProfile, ServerProgram};
+pub use crate::base64::{decode_base64url, encode_base64url, Base64UrlError};
+use namespace::namespace_path;
+use namespace::workspace::Workspace;
+#[cfg(test)]
+use namespace::{workspace::Boxed, Namespace, Profile};
+pub use overlay::{overlay_supported_with, OverlayWrites};
+#[rustfmt::skip] pub use sealed::{drifted, keyed_reach, seal, sealed_store, store_place, Rootless, SEALED_REACH, UNHIDDEN_STORE};
+#[rustfmt::skip] pub use session::{count_seat_tree, engine_home, list_reapable_keyed, reap_keyed, remove_seat_tree, Keyed, SeatScratch};
+#[rustfmt::skip] pub use session::{legacy_seat_root, legacy_trees, list_reapable_under, private_dir, reap_dead_sessions, reap_dead_sessions_under, Legacy};
+#[rustfmt::skip] pub use session::{run_state, unchanged, Anchor, Existing, Listed, Listing, Misplaced, Narrowed, Placement, ReapCause, Reaped};
+#[rustfmt::skip] pub use session::{Session, SessionError, SEAT_SCRATCH};
+
+/// The workdir is bound at its own path, so the paths a prompt names are
+/// the paths the command sees.
+const SANDBOX_HOME: &str = "/runtime/home";
+/// The stable in-box mount point for the bundle that owns an exec seat.
+pub const SANDBOX_BUNDLE: &str = "/runtime/bundle";
+/// Set by the engine in every namespace so box-building tests do not recurse.
+pub const HANDS_BOX_ENV: &str = "BROKKR_HANDS_BOX";
+/// Set on a host that must PRODUCE the boundary evidence, not merely be
+/// allowed to. A boundary proof that cannot build a real namespace — no
+/// `bwrap`, an environment that is already a box, no fixture root — is
+/// worth logging as a skip on a developer's laptop and is worth failing
+/// on the host whose whole job is to run it. Without this, a skipped
+/// proof prints `... ok` and is indistinguishable in CI output from a
+/// pass, which is how a red behavioral test once reached a commit
+/// (decision 0054).
+pub const BOUNDARY_EVIDENCE_ENV: &str = "BROKKR_REQUIRE_BOUNDARY_EVIDENCE";
+
+/// Whether this host has declared that boundary proofs must really run.
+pub fn boundary_evidence_required() -> bool {
+    boundary_evidence_declared(std::env::var_os(BOUNDARY_EVIDENCE_ENV))
+}
+
+/// The declaration, read from a value rather than from the process, so a
+/// test can ask all three answers without changing the environment every
+/// other test in the binary shares. An empty value is not a declaration:
+/// a workflow that expands an unset variable must not silently arm the
+/// gate for a matrix leg that has no namespace to open.
+fn boundary_evidence_declared(value: Option<std::ffi::OsString>) -> bool {
+    value.is_some_and(|value| !value.is_empty())
+}
+
+/// Log a boundary proof's skip, or fail the test when this host declared
+/// that it must produce the evidence. `required` is passed in rather than
+/// read here so both answers are reachable from one process.
+#[track_caller]
+pub fn skip_boundary_proof(required: bool, reason: &str) {
+    assert!(
+        !required,
+        "{BOUNDARY_EVIDENCE_ENV} is set, so this host must produce real boundary evidence, \
+         but a proof skipped: {reason}"
+    );
+    eprintln!("skipped: {reason}");
+}
+const OUTPUT_BYTES: usize = 262_144;
+const DEFAULT_TIMEOUT_MS: u64 = 30_000;
+// One command may run up to an hour: a cold Rust build plus a full test
+// suite outlasts ten minutes, and the seat's own `timeout_seconds` still
+// bounds the session (decision 0123).
+const MAX_TIMEOUT_MS: u64 = 3_600_000;
+
+/// The engine's home as an environment table states it: `HOME`, or
+/// nothing — the `~` every bind and every toolchain locator resolves
+/// against.
+pub fn home_dir(env: &std::collections::BTreeMap<String, String>) -> PathBuf {
+    env.get("HOME").map(PathBuf::from).unwrap_or_default()
+}
+
+/// `~/x` against the host home; anything else as written.
+fn expand_home(path: &str, home: &Path) -> PathBuf {
+    match path.strip_prefix("~/") {
+        Some(rest) => home.join(rest),
+        None => PathBuf::from(path),
+    }
+}
+/// The one host resolver file a server box binds on a shared network (MB3).
+pub const SERVER_RESOLVER: &str = "/etc/resolv.conf";
+/// The host toolchain every box binds read-only, at the same path, where it
+/// exists. The namespace builder iterates exactly this item for its
+/// `--ro-bind-try` system binds, a server box keeping of `/etc/ssl` only
+/// `/etc/ssl/certs` (U6c4), and the Seatbelt startup-rule ledger reads it
+/// as its one fixed source set (decision 0046 slice II, design D3): one
+/// list, so a path added here is bound by bubblewrap and is in the ledger.
+///
+/// It lists toolchain paths only. A declared `ro`, `rw` or `overlay` bind a
+/// `HandsSpec` names, and the git common `config`, are bound by the box too
+/// but are never toolchain binds and never appear here.
+pub const HOST_TOOLCHAIN_BINDS: &[&str] = &[
+    "/usr/bin",
+    "/usr/lib",
+    "/usr/lib64",
+    // The libc headers belong to the toolchain as much as `cc` does.
+    // Without them a boxed gate holds only as long as something else
+    // already compiled the C in the dependency tree: `cargo test`
+    // against a warm target directory passes, and a gate that builds
+    // into a fresh one dies on `libsqlite3-sys` with "stdio.h: No such
+    // file or directory" — a C compiler failure in a seat that reads
+    // as the branch's fault. Headers are read-only declarations, so
+    // binding them grants no capability the bound `/usr/lib` beside
+    // them does not already imply.
+    "/usr/include",
+    "/usr/share",
+    "/usr/local",
+    "/usr/libexec",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
+    "/etc/ssl",
+    "/etc/ca-certificates",
+    "/etc/alternatives",
+    "/etc/ld.so.cache",
+    "/etc/ld.so.conf",
+    "/etc/ld.so.conf.d",
+];
+
+/// The engine's own uid and gid: what the box maps to `runner`, and what
+/// the unboxed network prefix maps root back to (decision 0046 ruling 4).
+pub fn ids() -> (u32, u32) {
+    // SAFETY: getuid/getgid take no arguments, read process credentials
+    // and cannot fail.
+    unsafe { (libc_getuid(), libc_getgid()) }
+}
+
+/// The environment an unboxed exec dispatch starts in under `harness`
+/// and `open` (decision 0046 ruling 4; design DD10): the box's own
+/// allow-list, with each entry that states a fact of a namespace
+/// replaced by the fact that stands outside one. From an EMPTY table —
+/// the credentials the engine's environment carries never enter it —
+/// this sets exactly:
+///
+/// - `HOME`, and `TMPDIR` with `TMP` and `TEMP`
+///   ([`environment::TEMPORARY`]): the two private directories the caller
+///   created for the attempt, never the operator's own, because the real
+///   home carries `.ssh`, `.netrc` and `.cargo/credentials.toml`;
+/// - `PATH`, `USER` and `LOGNAME`: the engine's own, each only when set
+///   there — the box's fixed `PATH` names mounts that exist only inside a
+///   namespace, and a `runner` name would not match the operator's uid;
+/// - `VOLTA_HOME`: the engine's own, or the operator's `~/.volta` where
+///   that `PATH` reaches its shims ([`environment::volta_home`]), so a
+///   volta shim does not recurse under the private `HOME`; read, like
+///   every inherited name here, from `engine_env`'s UTF-8 strings: a
+///   non-UTF-8 `PATH` or `VOLTA_HOME` panics before this table is built;
+/// - `CARGO_HOME`, `RUSTUP_HOME`, `NPM_CONFIG_CACHE`: the operator's
+///   `~/.cargo`, `~/.rustup`, `~/.npm` exactly when the spec's binds
+///   declare that path, as the box sets them; a bind's `mask` is declared
+///   and not enforced outside a namespace;
+/// - [`HANDS_BOX_ENV`]: inherited exactly when the engine itself already
+///   stands inside a box, never set here, because it is the marker every
+///   box-building test skips on;
+/// - the box's fixed switches, the seat's git environment
+///   ([`environment::seat_git_environment`]), and the bundle's git identity.
+///
+/// Pure over its inputs, so the table is read directly by tests.
+/// Clearing the environment confines nothing on disk: an unboxed script
+/// may open any host path the operator's uid may read.
+pub fn unboxed_environment(
+    engine_env: &std::collections::BTreeMap<String, String>,
+    home: &Path,
+    spec: &HandsSpec,
+    identity: &[(String, String)],
+    private_home: &Path,
+    private_tmp: &Path,
+) -> std::collections::BTreeMap<String, String> {
+    let mut table = std::collections::BTreeMap::new();
+    let mut set = |key: &str, value: String| {
+        table.insert(key.to_string(), value);
+    };
+    set("HOME", private_home.to_string_lossy().into_owned());
+    for key in environment::TEMPORARY {
+        set(key, private_tmp.to_string_lossy().into_owned());
+    }
+    for key in ["PATH", "USER", "LOGNAME", HANDS_BOX_ENV] {
+        if let Some(value) = engine_env.get(key) {
+            set(key, value.clone());
+        }
+    }
+    let os = |key: &str| engine_env.get(key).map(std::ffi::OsStr::new);
+    if let Some((key, value)) = environment::volta_home(os("VOLTA_HOME"), os("PATH"), home) {
+        set(key, value.to_string_lossy().into_owned());
+    }
+    for (key, value) in [
+        ("LANG", "C.UTF-8"),
+        ("LC_ALL", "C.UTF-8"),
+        ("CI", "true"),
+        ("DISABLE_AUTOUPDATER", "1"),
+        ("DISABLE_TELEMETRY", "1"),
+        environment::seat_git_environment(),
+    ] {
+        set(key, value.to_string());
+    }
+    for (key, dir) in [
+        ("CARGO_HOME", ".cargo"),
+        ("RUSTUP_HOME", ".rustup"),
+        ("NPM_CONFIG_CACHE", ".npm"),
+    ] {
+        let target = home.join(dir);
+        if spec
+            .binds
+            .iter()
+            .any(|bind| expand_home(&bind.path, home) == target)
+        {
+            set(key, target.to_string_lossy().into_owned());
+        }
+    }
+    for (key, value) in identity {
+        set(key, value.clone());
+    }
+    table
+}
+
+/// The network narrowing an unboxed exec dispatch runs behind on Linux
+/// when the probe passes (decision 0046 ruling 4): a user namespace with
+/// the engine mapped to root, so the exec'd `sh` keeps the capability to
+/// bring the loopback up, then a second user namespace mapping root back
+/// to the operator, so the dispatch runs as the operator with its
+/// capabilities dropped on exec and the network namespace inherited.
+/// Every layer replaces itself by exec, so the PID the engine holds is
+/// the driver's and the deadline kill reaches it. Eight tokens; the
+/// dispatch follows as `"$@"`.
+pub fn network_prefix(uid: u32, gid: u32) -> Vec<String> {
+    vec![
+        "unshare".to_string(),
+        "--map-root-user".to_string(),
+        "--net".to_string(),
+        "--".to_string(),
+        "sh".to_string(),
+        "-c".to_string(),
+        format!("ip link set lo up && exec unshare --map-user={uid} --map-group={gid} -- \"$@\""),
+        "sh".to_string(),
+    ]
+}
+
+/// Does the prefix work here? The prefix around `true`, run in the
+/// dispatch's own environment against the `PATH` that environment
+/// carries (decision 0046 ruling 4; design DD15). With no `unshare` on
+/// that path nothing is spawned and the answer is no; a non-zero exit is
+/// no; zero is yes. The engine asks once per process and remembers the
+/// answer, and nothing anywhere reports it: the record marks the run
+/// *unboxed* either way.
+pub fn probe_network_prefix(
+    env: &std::collections::BTreeMap<String, String>,
+    uid: u32,
+    gid: u32,
+) -> bool {
+    let path = env.get("PATH").cloned().unwrap_or_default();
+    let found = std::env::split_paths(&path)
+        .map(|dir| dir.join("unshare"))
+        .find(|candidate| candidate.is_file());
+    let Some(unshare) = found else {
+        return false;
+    };
+    let mut argv = network_prefix(uid, gid);
+    argv.push("true".to_string());
+    let mut command = Command::new(unshare);
+    crate::process::spawned::succeeds(command.args(&argv[1..]).env_clear().envs(env))
+}
+
+extern "C" {
+    #[link_name = "getuid"]
+    fn libc_getuid() -> u32;
+    #[link_name = "getgid"]
+    fn libc_getgid() -> u32;
+}
+
+/// The bwrap binary, or a refusal: the boundary is never simulated.
+pub fn require_bwrap() -> Result<PathBuf, String> {
+    bwrap_on(&std::env::var_os("PATH").unwrap_or_default())
+}
+
+/// The bwrap binary able to build THIS spec: overlays need bubblewrap
+/// 0.11 or newer (Ubuntu 24.04 ships 0.9, and 0.10.0 parses neither
+/// `--overlay-src` nor `--tmp-overlay`), and a spec that binds one is
+/// refused on an older bwrap rather than degraded to a writable bind.
+pub fn require_bwrap_for(spec: &HandsSpec) -> Result<PathBuf, String> {
+    let bwrap = require_bwrap()?;
+    overlay_supported(spec, &bwrap)?;
+    Ok(bwrap)
+}
+
+/// Refuse a spec with overlay binds on a bwrap older than 0.11.
+pub fn overlay_supported(spec: &HandsSpec, bwrap: &Path) -> Result<(), String> {
+    overlay_supported_with(spec, bwrap, || {
+        crate::process::spawned::output(Command::new(bwrap).arg("--version"))
+            .ok()
+            .map(|out| String::from_utf8_lossy(&out.stdout).trim().to_string())
+            .unwrap_or_default()
+    })
+}
+
+/// The version rule on the string bwrap reported — the testable half.
+pub fn overlay_supported_by(reported: &str, bwrap: &Path) -> Result<(), String> {
+    match parse_version(reported) {
+        Some(version) if version >= (0, 11, 0) => Ok(()),
+        _ => Err(format!(
+            "hands bind mode 'overlay' needs bubblewrap 0.11 or newer; {} reports {:?}",
+            bwrap.display(),
+            reported
+        )),
+    }
+}
+
+/// `bubblewrap 0.11.0` → `(0, 11, 0)`; anything else is unknown.
+pub fn parse_version(reported: &str) -> Option<(u32, u32, u32)> {
+    let digits = reported.split_whitespace().last()?;
+    let mut parts = digits.split('.').map(|part| part.parse::<u32>().ok());
+    Some((
+        parts.next()??,
+        parts.next()??,
+        parts.next().flatten().unwrap_or(0),
+    ))
+}
+
+/// `bwrap` on a given search path — the testable half of the refusal.
+pub fn bwrap_on(path: &std::ffi::OsStr) -> Result<PathBuf, String> {
+    match std::env::split_paths(path)
+        .map(|dir| dir.join("bwrap"))
+        .find(|candidate| candidate.is_file())
+    {
+        Some(found) => Ok(found),
+        None => Err(
+            "hands need bubblewrap: no `bwrap` on PATH, and the boundary is never simulated"
+                .to_string(),
+        ),
+    }
+}
+
+/// One I/O outcome named by what it was doing — the single shape every
+/// spawn-side error takes, so each site is a call and not a closure.
+pub fn io_context<T>(result: std::io::Result<T>, doing: &str) -> Result<T, String> {
+    match result {
+        Ok(value) => Ok(value),
+        Err(error) => Err(format!("hands {doing}: {error}")),
+    }
+}
+
+/// The executor the server calls per tool invocation, with the spec, the
+/// workdir, the artifact root and the session: production hands it
+/// [`execute`] over the reach the server was sealed (U8a2c); a test hands
+/// it a stub.
+pub type Executor =
+    dyn Fn(&HandsSpec, &Path, &Path, &Path, &str, Duration) -> Result<Executed, String>;
+
+/// One executed command, as the tool reports it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Executed {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: i32,
+    pub timed_out: bool,
+}
+
+impl Executed {
+    /// The rendering the model reads: stdout, then labelled stderr, then
+    /// the verdict lines.
+    pub fn render(&self) -> String {
+        let mut sections = Vec::new();
+        if !self.stdout.is_empty() {
+            sections.push(self.stdout.clone());
+        }
+        if !self.stderr.is_empty() {
+            sections.push(format!("[stderr]\n{}", self.stderr));
+        }
+        if self.timed_out {
+            sections.push("[timed out]".to_string());
+        }
+        sections.push(format!("[exit code: {}]", self.exit_code));
+        sections.join("\n")
+    }
+}
+
+/// Drain a pipe to its end, keeping at most `OUTPUT_BYTES` and noting
+/// when more arrived: the bound is on host memory, not only on what the
+/// model reads back.
+pub fn drain_bounded<R: Read>(mut pipe: R) -> (Vec<u8>, bool) {
+    let mut kept = Vec::new();
+    let mut truncated = false;
+    let mut chunk = [0_u8; 8192];
+    loop {
+        let read = match pipe.read(&mut chunk) {
+            Ok(0) | Err(_) => break,
+            Ok(read) => read,
+        };
+        let room = OUTPUT_BYTES.saturating_sub(kept.len());
+        if read > room {
+            truncated = true;
+        }
+        kept.extend_from_slice(&chunk[..read.min(room)]);
+    }
+    (kept, truncated)
+}
+
+fn rendered(bytes: &[u8], truncated: bool) -> String {
+    let mut text = String::from_utf8_lossy(bytes).into_owned();
+    if truncated {
+        text.push_str(&format!("\n[output truncated at {OUTPUT_BYTES} bytes]"));
+    }
+    text
+}
+
+/// Run one `bash -lc <command>` inside the box, bounded in time and
+/// output, built from the reach `sealed` (U8a2c). This call's scratch is
+/// removed afterwards; `session` is the caller's, and only a session
+/// placed by [`Placement::of`] for this very workdir runs one
+/// ([`Session::placed_for`], #1091 ar3, ar4): serve's, exec's and doctor's
+/// probe's alike.
+pub fn execute(
+    spec: &HandsSpec,
+    workdir: &Path,
+    artifacts: &Path,
+    sealed: &Sealed,
+    session: &Session,
+    command: &str,
+    timeout: Duration,
+) -> Result<Executed, String> {
+    session
+        .placed_for(workdir)
+        .map_err(|refused| refused.to_string())?;
+    // The call runs in the tree the session holds, only while its published
+    // name is still that tree, and its scratch is made there by the walk,
+    // owner-only whatever the umask, and removed there (#1091 ar3, ar4, ar7).
+    let held = io_context(session.anchor(), "session")?;
+    let bwrap = require_bwrap_for(spec)?;
+    let scratch = session::call_scratch(&held)?;
+    let identity = git_identity(workdir);
+    let bounded = call::Bounded {
+        spec,
+        workdir,
+        artifacts,
+        sealed,
+        scratch: scratch.held(),
+        writes: &held,
+        identity: &identity,
+        masks: sealed::Masks::Placed(session.placement()),
+    };
+    let result = bounded.run(&bwrap, command, timeout);
+    scratch.remove(&held);
+    result
+}
+
+/// [`execute`]'s seam by path, for a test that names its own scratch and
+/// session: each opened here as an anchor, by name, the scratch made below
+/// its parent.
+#[expect(clippy::too_many_arguments, reason = "baseline 2026-09, #288")]
+pub fn execute_in(
+    bwrap: &Path,
+    spec: &HandsSpec,
+    workdir: &Path,
+    artifacts: &Path,
+    sealed: &Sealed,
+    scratch: &Path,
+    session: &Path,
+    identity: &[(String, String)],
+    command: &str,
+    timeout: Duration,
+) -> Result<Executed, String> {
+    let parent = scratch.parent().unwrap_or(scratch);
+    let call = scratch.strip_prefix(parent).unwrap_or(scratch);
+    let at = io_context(Anchor::open(parent), "scratch")?;
+    let scratch = &io_context(at.below(call), "scratch")?;
+    let writes = &io_context(Anchor::open(session), "session")?;
+    let bounded = call::Bounded {
+        spec,
+        workdir,
+        artifacts,
+        sealed,
+        scratch,
+        writes,
+        identity,
+        masks: sealed::Masks::Named,
+    };
+    bounded.run(bwrap, command, timeout)
+}
+
+/// Run a whole command inside the box with its stdio passed through —
+/// how a deterministic `exec` seat holds a gate (ruling 3). This very
+/// binary is bound read-only so the command may be a `brokkr driver …`
+/// dispatch. Returns the child's exit code. The box is single-shot, so
+/// its overlay binds write to RAM (`OverlayWrites::Ram`) and its session
+/// holds only the call's scratch (#504). It is built from the reach
+/// `sealed` (U8a2c). Its session is made only under the temporary
+/// directory `placement` proved for `workdir` ([`Placement::of`], #1091
+/// ar3); a placement proved for another workdir refuses before anything
+/// is made ([`Placement::proves`], #1091 ar4).
+pub fn run_boxed(
+    spec: &HandsSpec,
+    workdir: &Path,
+    placement: &Placement,
+    artifacts: &Path,
+    sealed: &Sealed,
+    bundle_root: Option<&Path>,
+    command: &[String],
+) -> Result<i32, String> {
+    placement
+        .proves(workdir)
+        .map_err(|refused| refused.to_string())?;
+    let bwrap = require_bwrap_for(spec)?;
+    let session = Session::placed("exec", placement)?;
+    // The box runs in the tree the session holds, never its name (#1091 ar7).
+    let held = io_context(session.anchor(), "session")?;
+    let (identity, masks) = (git_identity(workdir), session.placement());
+    let (session, identity) = (&held, &identity);
+    let passed = call::Passed {
+        spec,
+        workdir,
+        artifacts,
+        sealed,
+        session,
+        identity,
+        bundle_root,
+        masks: sealed::Masks::Placed(masks),
+    };
+    passed.run(&bwrap, command)
+}
+
+/// [`run_boxed`] under `bwrap` in `session`, opened here as an anchor by
+/// name: the seam a test names its own session through.
+#[expect(clippy::too_many_arguments, reason = "baseline 2026-09, #288")]
+pub fn run_boxed_in(
+    bwrap: &Path,
+    spec: &HandsSpec,
+    workdir: &Path,
+    artifacts: &Path,
+    sealed: &Sealed,
+    session: &Path,
+    identity: &[(String, String)],
+    bundle_root: Option<&Path>,
+    command: &[String],
+) -> Result<i32, String> {
+    let session = &io_context(Anchor::open(session), "session")?;
+    let passed = call::Passed {
+        spec,
+        workdir,
+        artifacts,
+        sealed,
+        session,
+        identity,
+        bundle_root,
+        masks: sealed::Masks::Named,
+    };
+    passed.run(bwrap, command)
+}
+
+/// The tool as MCP lists it.
+pub fn tool_definition() -> Value {
+    json!({
+        "name": TOOL_NAME,
+        "description": format!(
+            "Run a bash command in the worktree. The command can read and write \
+             the worktree, but cannot see host files outside it, host credentials, \
+             host processes or the host HOME. Output is bounded to {OUTPUT_BYTES} \
+             bytes; timeoutMs defaults to {DEFAULT_TIMEOUT_MS} and may not exceed \
+             {MAX_TIMEOUT_MS}."
+        ),
+        "inputSchema": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["command"],
+            "properties": {
+                "command": {"type": "string", "minLength": 1, "maxLength": 16384},
+                "timeoutMs": {"type": "integer", "minimum": 100, "maximum": MAX_TIMEOUT_MS}
+            }
+        }
+    })
+}
+
+/// One JSON-RPC exchange of the MCP stdio transport: newline-delimited
+/// messages, a response for every request, silence for a notification.
+/// `run` is the executor, injected so the loop is testable without a
+/// namespace; production hands it [`execute`].
+pub fn serve<R: BufRead, W: Write>(
+    input: R,
+    mut output: W,
+    workdir: &Path,
+    artifacts: &Path,
+    session: &Path,
+    spec: &HandsSpec,
+    run: &Executor,
+) -> std::io::Result<()> {
+    for line in input.lines() {
+        let line = line?;
+        if line.trim().is_empty() {
+            continue;
+        }
+        let Some(reply) = handle(&line, workdir, artifacts, session, spec, run) else {
+            continue;
+        };
+        output.write_all(reply.to_string().as_bytes())?;
+        output.write_all(b"\n")?;
+        output.flush()?;
+    }
+    Ok(())
+}
+
+fn rpc_error(id: Value, code: i64, message: String) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "error": {"code": code, "message": message}})
+}
+
+fn rpc_result(id: Value, result: Value) -> Value {
+    json!({"jsonrpc": "2.0", "id": id, "result": result})
+}
+
+/// One message in, at most one message out.
+pub fn handle(
+    line: &str,
+    workdir: &Path,
+    artifacts: &Path,
+    session: &Path,
+    spec: &HandsSpec,
+    run: &Executor,
+) -> Option<Value> {
+    let message: Value = match serde_json::from_str(line) {
+        Ok(message) => message,
+        Err(error) => {
+            return Some(rpc_error(
+                Value::Null,
+                -32700,
+                format!("parse error: {error}"),
+            ))
+        }
+    };
+    let id = message.get("id").cloned();
+    let method = message.get("method").and_then(Value::as_str).unwrap_or("");
+    let params = message.get("params").cloned().unwrap_or(Value::Null);
+    let Some(id) = id else {
+        // A notification: acknowledged by silence, whatever it says.
+        return None;
+    };
+    Some(match method {
+        "initialize" => rpc_result(
+            id,
+            json!({
+                "protocolVersion": params
+                    .get("protocolVersion")
+                    .and_then(Value::as_str)
+                    .unwrap_or("2025-06-18"),
+                "capabilities": {"tools": {}},
+                "serverInfo": {"name": "brokkr-hands", "version": env!("CARGO_PKG_VERSION")},
+            }),
+        ),
+        "ping" => rpc_result(id, json!({})),
+        "tools/list" => rpc_result(id, json!({"tools": [tool_definition()]})),
+        "tools/call" => match call_arguments(&params) {
+            Err(problem) => rpc_error(id, -32602, problem),
+            Ok((command, timeout)) => {
+                match run(spec, workdir, artifacts, session, &command, timeout) {
+                    Ok(executed) => rpc_result(
+                        id,
+                        json!({
+                            "content": [{"type": "text", "text": executed.render()}],
+                            "isError": executed.exit_code != 0,
+                        }),
+                    ),
+                    Err(problem) => rpc_result(
+                        id,
+                        json!({"content": [{"type": "text", "text": problem}], "isError": true}),
+                    ),
+                }
+            }
+        },
+        other => rpc_error(id, -32601, format!("method not found: {other}")),
+    })
+}
+
+/// The tool's arguments, refused when they are not exactly the two the
+/// schema names.
+fn call_arguments(params: &Value) -> Result<(String, Duration), String> {
+    checked_call(params).map_err(|refusal| refusal.to_string())
+}
+
+/// The call's checks, in order, each refusing in its own variant. An
+/// absent or non-object `arguments` reads as an empty map.
+fn checked_call(params: &Value) -> Result<(String, Duration), CallRefusal<'_>> {
+    if params.get("name").and_then(Value::as_str) != Some(TOOL_NAME) {
+        return Err(CallRefusal::UnknownTool);
+    }
+    let arguments = params.get("arguments").and_then(Value::as_object);
+    let known = ["command", "timeoutMs"];
+    let mut keys = arguments.into_iter().flat_map(|arguments| arguments.keys());
+    if let Some(key) = keys.find(|key| !known.contains(&key.as_str())) {
+        return Err(CallRefusal::UnknownArgument { key });
+    }
+    let argument = |name| arguments.and_then(|arguments| arguments.get(name));
+    let command = argument("command")
+        .and_then(Value::as_str)
+        .filter(|command| !command.trim().is_empty() && command.len() <= 16_384)
+        .ok_or(CallRefusal::Command)?;
+    let timeout_ms = match argument("timeoutMs") {
+        None => DEFAULT_TIMEOUT_MS,
+        Some(value) => value
+            .as_u64()
+            .filter(|ms| (100..=MAX_TIMEOUT_MS).contains(ms))
+            .ok_or(CallRefusal::Timeout)?,
+    };
+    Ok((command.to_string(), Duration::from_millis(timeout_ms)))
+}
+
+#[cfg(test)]
+mod tests;

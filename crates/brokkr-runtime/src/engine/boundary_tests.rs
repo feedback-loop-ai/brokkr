@@ -14,7 +14,7 @@ use crate::bundle::{HandsState, McpIntent, SiteFacts};
 use crate::engine::sequence::SequenceAt;
 use crate::realms::World;
 use brokkr_core::canonical::sha256_bytes;
-use brokkr_protocol::hands::network_prefix;
+use brokkr_hands::hands::network_prefix;
 use sealed_tests::{boxed, boxed_a, ENGINE, REACH_ARG};
 
 impl Engine {
@@ -1013,7 +1013,7 @@ fn the_unboxed_exec_dispatch_composes_the_expected_argv_and_rewalk_directory() {
         panic!("the verify seat is a single exec site");
     };
     let spec = &bundle.hands["verify"];
-    let (uid, gid) = brokkr_protocol::hands::ids();
+    let (uid, gid) = brokkr_hands::hands::ids();
     let script = bundle.dir.join("scripts/verify-seat.sh");
     let script_argv = script.display().to_string();
     let mut expected_command = command.clone();
@@ -1505,9 +1505,9 @@ fn a_charter_replaced_during_or_after_the_dispatch_read_never_reaches_the_seat()
             input[brokkr_protocol::native_controls::ROLE_TEXT],
             "# work as written\n"
         );
-        let prompt = brokkr_protocol::adapters::render_prompt(
+        let prompt = brokkr_drivers::adapters::render_prompt(
             &input,
-            brokkr_protocol::adapters::AdapterKind::Dsh,
+            brokkr_drivers::adapters::AdapterKind::Dsh,
         )
         .unwrap();
         assert!(
@@ -2900,7 +2900,7 @@ fn the_network_probe_is_asked_once_and_remembered() {
     let (_dir, mut engine) = super::tests::engine(single_body(vec!["driver".into()]));
     let spec = HandsSpec::default();
     engine.network_prefix = Some(true);
-    let (uid, gid) = brokkr_protocol::hands::ids();
+    let (uid, gid) = brokkr_hands::hands::ids();
     let ids = AttemptIds::new("effect", "11111111-1111-4111-8111-111111111111");
     let first = super::seat_tree::unboxed(&mut engine, ids, &spec).unwrap();
     assert_eq!(
@@ -2930,22 +2930,13 @@ fn the_network_probe_is_asked_once_and_remembered() {
 // ─────────────────────── gate-boundary-policy: the spawn-time re-walk
 /// A site with no hands re-walks its exec dispatch too (#823).
 mod rewalk_tests;
-use rewalk_tests::pinned_layer;
+use rewalk_tests::pinned_engine;
 #[test]
 #[expect(clippy::too_many_lines, reason = "baseline 2026-09, #288")]
 fn an_unboxed_exec_dispatch_is_refused_at_spawn_when_its_layer_moved() {
-    if std::env::var_os(brokkr_protocol::hands::HANDS_BOX_ENV).is_some() {
-        // A nested box cannot open the namespace this proof needs. A host
-        // that declared it must produce boundary evidence fails here
-        // instead of printing `ok` (decision 0054 ruling 9).
-        brokkr_protocol::hands::skip_boundary_proof(
-            brokkr_protocol::hands::boundary_evidence_required(),
-            "this environment is already a box",
-        );
+    let Some((dir, mut engine, layer, pinned)) = pinned_engine() else {
         return;
-    }
-    let (dir, mut engine) = super::tests::engine(single_body(vec!["driver".into()]));
-    let (layer, pinned) = pinned_layer(dir.path());
+    };
     engine.bundle = pinned;
     let spawn = SiteSpawn {
         rewalk: Some(layer.join("scripts")),
@@ -3855,18 +3846,9 @@ pub(in crate::engine) mod sealed_tests;
 
 #[test]
 fn every_panel_spawn_rechecks_its_layer_and_journals_a_moved_member_failure() {
-    if std::env::var_os(brokkr_protocol::hands::HANDS_BOX_ENV).is_some() {
-        // A nested box cannot open the namespace this proof needs. A host
-        // that declared it must produce boundary evidence fails here
-        // instead of printing `ok` (decision 0054 ruling 9).
-        brokkr_protocol::hands::skip_boundary_proof(
-            brokkr_protocol::hands::boundary_evidence_required(),
-            "this environment is already a box",
-        );
+    let Some((_dir, mut engine, layer, pinned)) = pinned_engine() else {
         return;
-    }
-    let (dir, mut engine) = super::tests::engine(single_body(vec!["driver".into()]));
-    let (layer, pinned) = pinned_layer(dir.path());
+    };
     engine.bundle = pinned;
     let runs = [MemberRun {
         name: "judge".into(),
@@ -3962,18 +3944,9 @@ fn emitted_boundary_entries_validate_and_plain_started_payloads_keep_their_shape
 
 #[test]
 fn an_inherited_dispatch_rewalks_its_script_layer_even_when_an_argument_names_the_leaf() {
-    if std::env::var_os(brokkr_protocol::hands::HANDS_BOX_ENV).is_some() {
-        // A nested box cannot open the namespace this proof needs. A host
-        // that declared it must produce boundary evidence fails here
-        // instead of printing `ok` (decision 0054 ruling 9).
-        brokkr_protocol::hands::skip_boundary_proof(
-            brokkr_protocol::hands::boundary_evidence_required(),
-            "this environment is already a box",
-        );
+    let Some((dir, mut engine, layer, pinned)) = pinned_engine() else {
         return;
-    }
-    let (dir, mut engine) = super::tests::engine(single_body(vec!["driver".into()]));
-    let (layer, pinned) = pinned_layer(dir.path());
+    };
     let leaf = dir.path().join("child");
     engine.bundle.chain.push(crate::bundle::compose::Ancestor {
         name: pinned.name.clone(),
@@ -4169,9 +4142,9 @@ fn the_shipped_verify_input_and_prompt_name_no_workspace_tool_under_any_built_bo
                 json!("none")
             }
         );
-        let prompt = brokkr_protocol::adapters::render_prompt(
+        let prompt = brokkr_drivers::adapters::render_prompt(
             &input,
-            brokkr_protocol::adapters::AdapterKind::Exec,
+            brokkr_drivers::adapters::AdapterKind::Exec,
         )
         .unwrap();
         assert!(!prompt.contains("mcp__brokkr__workspace"));

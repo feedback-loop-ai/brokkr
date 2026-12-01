@@ -14,7 +14,7 @@ use time::{Duration as TimeDuration, OffsetDateTime};
 use super::super::held::SiteMax;
 use super::super::lift::WaitSnapshot;
 use super::super::{episode_by_site, park_of, CooldownError, Engine, Episode};
-use super::WaitRound;
+use super::{record_answer, WaitRound};
 
 impl Engine {
     /// `round`'s wait snapshot, with the answers it carried for sites that
@@ -27,7 +27,13 @@ impl Engine {
         round: &mut Round<'_>,
     ) -> Result<WaitSnapshot, Box<Park>> {
         let snap = self.wait_snapshot(events, effect_id, round.waits, &round.answers)?;
-        snap.evict_recooled(round.waits, &mut round.answers);
+        if !round.seeded {
+            for answer in &snap.answered_lifts {
+                record_answer(&mut round.answers, answer.clone());
+            }
+            round.seeded = true;
+        }
+        snap.evict_recooled(&mut round.answers);
         Ok(snap)
     }
 
@@ -155,6 +161,7 @@ pub(super) fn whole(waited: TimeDuration) -> u64 {
 /// the episode counts, and the cooled sites.
 pub(in crate::engine::cooldown) struct Round<'a> {
     pub(super) answers: Vec<ProbeAnswer>,
+    pub(super) seeded: bool,
     pub(super) charge: Charge,
     pub(super) counted: OffsetDateTime,
     pub(super) waits: &'a [ProviderWait],
@@ -169,6 +176,7 @@ impl<'a> Round<'a> {
     ) -> Self {
         Self {
             answers: Vec::with_capacity(waits.len()),
+            seeded: false,
             charge,
             counted,
             waits,

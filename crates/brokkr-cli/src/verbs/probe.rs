@@ -1,6 +1,6 @@
 //! `brokkr system probe harness`: measure one agent CLI and write the facts its
 //! adapter must declare (decision 0075 ruling 3, #484). The
-//! measuring is `brokkr_protocol::probe`'s; this handler resolves the
+//! measuring is `brokkr_drivers::probe`'s; this handler resolves the
 //! adapter and the credentials, and writes the report.
 
 use std::path::{Path, PathBuf};
@@ -8,20 +8,20 @@ use std::process::ExitCode;
 use std::time::Duration;
 
 use anyhow::{anyhow, Result};
-use brokkr_protocol::adapters::AdapterKind;
-use brokkr_protocol::native_controls::harness_arguments;
-use brokkr_protocol::probe::{
+use brokkr_drivers::adapters::AdapterKind;
+use brokkr_drivers::probe::{
     self, CredentialFile, Declared, DeclaredOff, Native, NativePower, OffControl, ProbeInput,
     Report,
 };
-use brokkr_protocol::secret;
+use brokkr_hands::secret;
+use brokkr_protocol::native_controls::harness_arguments;
 use brokkr_runtime::agents::{Adapter, Adapters, ResumeIdentity};
 use brokkr_runtime::capabilities::{
     harness_of, Authority, Denial, NativeInventory, NativePlan, Requests, ADAPTER_SEAT, UNMAPPED,
 };
 
 use crate::cli_args::{ProbeCmd, ProbeHarnessArgs};
-use crate::now_rfc3339;
+use crate::{cold_command, now_rfc3339};
 
 /// How long one launch may run. A turn that asks for one word ends well
 /// inside it; a CLI waiting on a prompt nobody answers is killed at it.
@@ -77,8 +77,12 @@ fn native(adapter: &Adapter) -> Native {
             },
         })
         .collect();
-    let assessed =
-        Authority::nothing(UNMAPPED, Path::new("")).assess(adapter, ADAPTER_SEAT, Requests::new());
+    let assessed = Authority::nothing(UNMAPPED, Path::new("")).assess(
+        adapter,
+        ADAPTER_SEAT,
+        Requests::new(),
+        cold_command::check,
+    );
     let off = match assessed.as_ref().map(|outcome| (outcome, &outcome.native)) {
         // The launch's own lowering refuses a plan its harness cannot
         // consume, and the probe reports that as the OFF control it is not.

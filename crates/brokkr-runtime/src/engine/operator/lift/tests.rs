@@ -1,0 +1,700 @@
+//! Decision 0106 ruling 3 (slice 0106c3b): per-run operator lift refusals,
+//! grant planning, pending-grant filtering, bridge and member doors.
+
+use brokkr_core::envelope::EventType;
+use brokkr_core::fold::{fold, Cursor, OperatorCommand, Refusal, Run};
+use brokkr_core::park::{FailureClass, Park, ParkCause, ProviderLimitRefusal};
+use brokkr_store::{CooldownRound, ProbeStart, Store};
+use serde_json::{json, Value};
+use time::format_description::well_known::Rfc3339;
+use time::OffsetDateTime;
+
+use crate::engine::operator::{
+    apply_fenced_operator_command, operator_command, operator_command_racing, CommandWord,
+    FencedCommand, FencedCommandOutcome, MemberRetryOutcome,
+};
+use crate::engine::{Engine, EngineError};
+
+pub(in crate::engine) fn accepted_retry(
+    store: &mut Store,
+    run: &str,
+    operator: &str,
+    reason: &str,
+) {
+    let outcome = operator_command(store, run, OperatorCommand::Retry, operator, reason).unwrap();
+    assert!(matches!(outcome, FencedCommandOutcome::Accepted { .. }));
+}
+
+pub(in crate::engine) fn last_commanded(
+    events: &[brokkr_core::EventEnvelope],
+) -> &brokkr_core::EventEnvelope {
+    events
+        .iter()
+        .rev()
+        .find(|event| event.event_type == EventType::OperatorCommanded)
+        .unwrap()
+}
+
+fn stamp(text: &str) -> OffsetDateTime {
+    OffsetDateTime::parse(text, &Rfc3339).unwrap()
+}
+
+fn wait_json(site: Option<&str>, provider: &str, route: &str, until: &str, rounds: u64) -> Value {
+    let mut obj = json!({
+        "provider": provider,
+        "route": route,
+        "words": "429 rate limited",
+        "seconds": 60,
+        "until": until,
+        "rounds": rounds,
+    });
+    if let Some(site) = site {
+        obj["site"] = json!(site);
+    }
+    obj
+}
+
+fn requested_run(id: &str, file: &str) -> (tempfile::TempDir, Store, String) {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join(file)).unwrap();
+    let run_id = id.to_string();
+    store
+        .create_run(&run_id, "feat", "test", &json!({}))
+        .unwrap();
+    store
+        .append_next(
+            &run_id,
+            EventType::RunStarted,
+            json!({"feature": "feat"}),
+            None,
+            None,
+        )
+        .unwrap();
+    store
+        .append_next(
+            &run_id,
+            EventType::PhaseEntered,
+            json!({"phase": "work"}),
+            None,
+            None,
+        )
+        .unwrap();
+    store
+        .append_next(
+            &run_id,
+            EventType::EffectRequested,
+            json!({"effect_id": "eff-1", "seat": "work"}),
+            None,
+            None,
+        )
+        .unwrap();
+    (dir, store, run_id)
+}
+
+fn open_waiting_run(waits: Value) -> (tempfile::TempDir, Store, String) {
+    let (dir, mut store, run_id) = requested_run("wait-run", "lift.db");
+    store
+        .append_next(
+            &run_id,
+            EventType::EffectStarted,
+            json!({"effect_id": "eff-1", "attempt_id": "att-1"}),
+            None,
+            None,
+        )
+        .unwrap();
+    store
+        .append_next(
+            &run_id,
+            EventType::EffectFailed,
+            json!({"effect_id": "eff-1", "attempt_id": "att-1", "waits": waits}),
+            None,
+            None,
+        )
+        .unwrap();
+    (dir, store, run_id)
+}
+
+fn open_parked_run(payload: Value) -> (tempfile::TempDir, Store, String) {
+    let (dir, mut store, run_id) = requested_run("parked-run", "parked.db");
+    store
+        .append_next(&run_id, EventType::RunParked, payload, None, None)
+        .unwrap();
+    (dir, store, run_id)
+}
+
+#[test]
+fn a_lift_on_a_parked_run_refuses_run_not_waiting() {
+    let (_dir, mut store, run_id) = open_parked_run(Park::ruled("ruled park").payload(json!({})));
+    let outcome =
+        operator_command(&mut store, &run_id, OperatorCommand::Lift, "op", "why").unwrap();
+    assert!(
+        matches!(outcome, FencedCommandOutcome::Rejected { ref reason, .. } if reason == Refusal::RunNotWaiting.word()),
+        "{outcome:?}"
+    );
+    let events = store.load(&run_id).unwrap();
+    assert!(matches!(
+        fold(&events).unwrap().run,
+        Run::AwaitingOperator { .. }
+    ));
+    assert!(store
+        .effect_lifts(&run_id, "eff-1")
+        .unwrap()
+        .unconsumed
+        .is_empty());
+}
+
+#[test]
+fn a_lift_with_no_waiting_effect_refuses_run_not_waiting() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut store = Store::open(&dir.path().join("running.db")).unwrap();
+    let run_id = "run-nowait";
+    store
+        .create_run(run_id, "feat", "test", &json!({}))
+        .unwrap();
+    store
+        .append_next(
+            run_id,
+            EventType::RunStarted,
+            json!({"feature": "feat"}),
+            None,
+            None,
+        )
+        .unwrap();
+    store
+        .append_next(
+            run_id,
+            EventType::PhaseEntered,
+            json!({"phase": "work"}),
+            None,
+            None,
+        )
+        .unwrap();
+    store
+        .append_next(
+            run_id,
+            EventType::EffectRequested,
+            json!({"effect_id": "eff-1", "seat": "work"}),
+            None,
+            None,
+        )
+        .unwrap();
+    let lift = operator_command(&mut store, run_id, OperatorCommand::Lift, "op", "why").unwrap();
+    assert!(
+        matches!(lift, FencedCommandOutcome::Rejected { ref reason, .. } if reason == "run_not_waiting"),
+        "{lift:?}"
+    );
+    let retry = operator_command(&mut store, run_id, OperatorCommand::Retry, "op", "why").unwrap();
+    assert!(
+        matches!(retry, FencedCommandOutcome::Rejected { ref reason, .. } if reason == "run_not_awaiting_operator"),
+        "{retry:?}"
+    );
+}
+
+#[test]
+fn a_ruled_park_is_never_lifted() {
+    let causes = [
+        ("ruled", Park::ruled("ruled park").payload(json!({}))),
+        (
+            "attempt-cap",
+            Park::new(
+                "attempt limit reached",
+                ParkCause::AttemptCap {
+                    failure_class: FailureClass::ProviderRefusal,
+                    detail: "attempt limit reached".into(),
+                },
+            )
+            .payload(json!({})),
+        ),
+        (
+            "infrastructure",
+            Park::new(
+                "host failed",
+                ParkCause::Infrastructure {
+                    retryable: true,
+                    detail: "host failed".into(),
+                },
+            )
+            .payload(json!({})),
+        ),
+        (
+            "provider-limit",
+            Park::new(
+                "quota exhausted",
+                ParkCause::ProviderLimit {
+                    provider: "claude".into(),
+                    detail: "quota exhausted".into(),
+                    refusal: ProviderLimitRefusal::RouteUnresolved,
+                },
+            )
+            .payload(json!({})),
+        ),
+        ("unknown", json!({"reason": "unknown park"})),
+    ];
+    for (label, payload) in causes {
+        let (_dir, mut store, run_id) = open_parked_run(payload);
+        let lift =
+            operator_command(&mut store, &run_id, OperatorCommand::Lift, "op", "why").unwrap();
+        assert!(
+            matches!(lift, FencedCommandOutcome::Rejected { ref reason, .. } if reason == "run_not_waiting"),
+            "{label}: {lift:?}"
+        );
+        let retry =
+            operator_command(&mut store, &run_id, OperatorCommand::Retry, "op", "why").unwrap();
+        assert!(
+            matches!(retry, FencedCommandOutcome::Accepted { .. }),
+            "{label}: {retry:?}"
+        );
+        let events = store.load(&run_id).unwrap();
+        assert_eq!(
+            fold(&events).unwrap().run,
+            Run::Running(Cursor::RequestEffect),
+            "{label}"
+        );
+    }
+}
+
+#[test]
+fn a_lift_journals_the_operators_reason_and_its_grants_carry_it() {
+    let until = "2026-11-01T01:00:00Z";
+    let waits = json!([
+        wait_json(Some("a"), "claude", "first", until, 1),
+        wait_json(Some("b"), "openai", "second", until, 1),
+    ]);
+    let (_dir, mut store, run_id) = open_waiting_run(waits);
+    accepted_retry(
+        &mut store,
+        &run_id,
+        "alice",
+        "quota raised on both providers",
+    );
+
+    let events = store.load(&run_id).unwrap();
+    let commanded = last_commanded(&events);
+    let accepted = events
+        .iter()
+        .rev()
+        .find(|e| e.event_type == EventType::OperatorAccepted)
+        .unwrap();
+    let cmd_id = commanded.payload["command_id"].as_str().unwrap();
+    assert_eq!(commanded.payload["command"], "lift");
+    assert_eq!(accepted.payload["command_id"], cmd_id);
+    assert_eq!(accepted.payload["operator"], "alice");
+    assert_eq!(accepted.payload["reason"], "quota raised on both providers");
+
+    let grants = store.effect_lifts(&run_id, "eff-1").unwrap().unconsumed;
+    assert_eq!(grants.len(), 2);
+    for (grant, (site, provider, route)) in grants
+        .iter()
+        .zip([("a", "claude", "first"), ("b", "openai", "second")])
+    {
+        assert_eq!(grant.command_id, cmd_id);
+        assert_eq!(grant.run_id, run_id);
+        assert_eq!(grant.effect_id, "eff-1");
+        assert_eq!(grant.site, site);
+        assert_eq!(grant.rounds, 1);
+        assert_eq!(grant.provider, provider);
+        assert_eq!(grant.route, route);
+        assert_eq!(grant.until_at, stamp(until));
+        assert_eq!(grant.operator, "alice");
+        assert_eq!(grant.reason, "quota raised on both providers");
+        assert!(!grant.probe.is_empty());
+    }
+    assert_ne!(grants[0].probe, grants[1].probe);
+}
+
+#[test]
+fn a_second_retry_while_a_grant_stands_writes_no_second_grant_for_that_round() {
+    let until = "2026-11-01T01:00:00Z";
+    let (_dir, mut store, run_id) =
+        open_waiting_run(json!([wait_json(None, "claude", "first", until, 1)]));
+
+    let first = operator_command(
+        &mut store,
+        &run_id,
+        OperatorCommand::Retry,
+        "op",
+        "first lift",
+    )
+    .unwrap();
+    assert!(matches!(first, FencedCommandOutcome::Accepted { .. }));
+    let first_grant = store
+        .effect_lifts(&run_id, "eff-1")
+        .unwrap()
+        .unconsumed
+        .pop()
+        .unwrap();
+
+    // While an unconsumed grant stands, a second retry lands acceptance with no new grant.
+    let second = operator_command(
+        &mut store,
+        &run_id,
+        OperatorCommand::Retry,
+        "op",
+        "second lift",
+    )
+    .unwrap();
+    assert!(matches!(second, FencedCommandOutcome::Accepted { .. }));
+    assert_eq!(
+        store.effect_lifts(&run_id, "eff-1").unwrap().unconsumed,
+        vec![first_grant.clone()]
+    );
+
+    // After the grant is consumed with no answer, a retry writes a fresh grant.
+    let started = store
+        .start_probe(
+            &ProbeStart {
+                probe: &first_grant.probe,
+                lift: Some(first_grant.id),
+                run_id: &run_id,
+                effect_id: "eff-1",
+                site: "",
+                rounds: 1,
+                provider: "claude",
+                route: "first",
+            },
+            stamp("2026-11-01T00:05:00Z"),
+        )
+        .unwrap();
+    let third = operator_command(
+        &mut store,
+        &run_id,
+        OperatorCommand::Retry,
+        "op",
+        "fresh lift after unanswered start",
+    )
+    .unwrap();
+    assert!(matches!(third, FencedCommandOutcome::Accepted { .. }));
+    let after_third = store.effect_lifts(&run_id, "eff-1").unwrap().unconsumed;
+    assert_eq!(after_third.len(), 1);
+    assert_ne!(after_third[0].id, first_grant.id);
+    assert_ne!(after_third[0].probe, first_grant.probe);
+
+    // Once a grant is answered (and the fresh one consumed), a retry writes no new grant.
+    let second_grant = after_third[0].clone();
+    store
+        .start_probe(
+            &ProbeStart {
+                probe: &second_grant.probe,
+                lift: Some(second_grant.id),
+                run_id: &run_id,
+                effect_id: "eff-1",
+                site: "",
+                rounds: 1,
+                provider: "claude",
+                route: "first",
+            },
+            stamp("2026-11-01T00:06:00Z"),
+        )
+        .unwrap();
+    store
+        .answer_probe(started.id, stamp("2026-11-01T00:07:00Z"))
+        .unwrap();
+    let fourth = operator_command(
+        &mut store,
+        &run_id,
+        OperatorCommand::Retry,
+        "op",
+        "after answered",
+    )
+    .unwrap();
+    assert!(matches!(fourth, FencedCommandOutcome::Accepted { .. }));
+    assert!(store
+        .effect_lifts(&run_id, "eff-1")
+        .unwrap()
+        .unconsumed
+        .is_empty());
+}
+
+#[test]
+fn the_bridge_refuses_lift_and_keeps_retry_on_a_waiting_run_refused() {
+    let until = "2026-11-01T01:00:00Z";
+    let (_dir, mut store, run_id) =
+        open_waiting_run(json!([wait_json(None, "claude", "first", until, 1)]));
+    let head = store.load(&run_id).unwrap().pop().unwrap();
+
+    let lift = apply_fenced_operator_command(
+        &mut store,
+        &run_id,
+        &FencedCommand {
+            command_id: "bridge-lift",
+            command: CommandWord::Known(OperatorCommand::Lift),
+            operator: "looper",
+            reason: "try lift",
+            expected_seq: head.seq,
+            expected_hash: &head.event_hash,
+        },
+    )
+    .unwrap();
+    assert!(
+        matches!(lift, FencedCommandOutcome::Rejected { ref reason, .. } if reason == "command_not_allowed"),
+        "{lift:?}"
+    );
+
+    let head = store.load(&run_id).unwrap().pop().unwrap();
+    let retry = apply_fenced_operator_command(
+        &mut store,
+        &run_id,
+        &FencedCommand {
+            command_id: "bridge-retry",
+            command: CommandWord::Known(OperatorCommand::Retry),
+            operator: "looper",
+            reason: "try retry",
+            expected_seq: head.seq,
+            expected_hash: &head.event_hash,
+        },
+    )
+    .unwrap();
+    assert!(
+        matches!(retry, FencedCommandOutcome::Rejected { ref reason, .. } if reason == "run_not_awaiting_operator"),
+        "{retry:?}"
+    );
+    assert!(store
+        .effect_lifts(&run_id, "eff-1")
+        .unwrap()
+        .unconsumed
+        .is_empty());
+}
+
+#[test]
+fn a_member_retry_on_a_waiting_run_refuses_and_journals_nothing() {
+    let until = "2026-11-01T01:00:00Z";
+    let (_dir, mut store, run_id) =
+        open_waiting_run(json!([wait_json(Some("a"), "claude", "first", until, 1)]));
+    let before = store.load(&run_id).unwrap().len();
+    let outcome = Engine::read_member_retry(&mut store, &run_id).unwrap();
+    assert!(matches!(
+        outcome,
+        Err(MemberRetryOutcome::FoldRefused(
+            Refusal::RunNotAwaitingOperator
+        ))
+    ));
+    assert_eq!(store.load(&run_id).unwrap().len(), before);
+}
+
+#[test]
+fn parked_and_waiting_retries_refuse_blank_input_without_journaling() {
+    let (_dir, waiting, waiting_run) = open_waiting_run(json!([wait_json(
+        None,
+        "claude",
+        "first",
+        "2026-11-01T01:00:00Z",
+        1
+    )]));
+    let (_park_dir, parked, parked_run) =
+        open_parked_run(Park::ruled("ruled park").payload(json!({})));
+    for (mut store, run) in [(parked, parked_run), (waiting, waiting_run)] {
+        let (seq, hash) = store.head_hash(&run).unwrap();
+        for (operator, reason, expected) in [
+            ("", "quota raised", Refusal::EmptyOperator),
+            (" ", "quota raised", Refusal::EmptyOperator),
+            ("op", "", Refusal::EmptyReason),
+            ("op", " ", Refusal::EmptyReason),
+        ] {
+            let outcome =
+                operator_command(&mut store, &run, OperatorCommand::Retry, operator, reason)
+                    .unwrap();
+            let FencedCommandOutcome::Rejected {
+                reason,
+                head_seq,
+                head_hash,
+            } = outcome
+            else {
+                panic!("expected {expected:?}, got {outcome:?}");
+            };
+            assert_eq!(Refusal::parse(&reason), Some(expected));
+            assert_eq!((head_seq, &head_hash), (seq, &hash));
+            assert_eq!(store.head_hash(&run).unwrap(), (seq, hash.clone()));
+        }
+    }
+}
+
+#[test]
+fn lift_preflight_refuses_unreadable_waits_with_nothing_written() {
+    let until = "2026-11-01T01:00:00Z";
+    let (_dir2, mut bad_store, bad_run) = open_waiting_run(json!([{"bad": 1}]));
+    let bad_before = bad_store.load(&bad_run).unwrap().len();
+    let err = operator_command(
+        &mut bad_store,
+        &bad_run,
+        OperatorCommand::Retry,
+        "op",
+        "why",
+    )
+    .unwrap_err();
+    assert!(matches!(err, EngineError::Invariant("lift", _)), "{err:?}");
+    assert_eq!(bad_store.load(&bad_run).unwrap().len(), bad_before);
+
+    let two_inline = json!([
+        wait_json(None, "claude", "first", until, 1),
+        wait_json(None, "claude", "first", until, 1),
+    ]);
+    let (_dir3, mut two_store, two_run) = open_waiting_run(two_inline);
+    let two_before = two_store.load(&two_run).unwrap().len();
+    let err = operator_command(
+        &mut two_store,
+        &two_run,
+        OperatorCommand::Retry,
+        "op",
+        "why",
+    )
+    .unwrap_err();
+    assert!(matches!(err, EngineError::Invariant("lift", _)), "{err:?}");
+    assert_eq!(two_store.load(&two_run).unwrap().len(), two_before);
+}
+
+#[test]
+fn a_lift_on_a_later_probe_round_names_that_round_and_redecides_on_head_moved() {
+    let t1 = "2026-11-01T01:00:00Z";
+    let t2 = "2026-11-01T02:00:00Z";
+    let (_dir, mut store, run_id) =
+        open_waiting_run(json!([wait_json(None, "claude", "first", t1, 1)]));
+    let waiting_seq = store.load(&run_id).unwrap().last().unwrap().seq;
+    store
+        .append_cooldown_round(CooldownRound {
+            run_id: &run_id,
+            event_seq: waiting_seq,
+            site: "",
+            provider: "claude",
+            route: "first",
+            until_at: stamp(t1),
+            reason: "initial wait",
+            retry_after_seconds: Some(60),
+            rounds: 1,
+            seconds: 60,
+            ends: None,
+        })
+        .unwrap();
+    store
+        .append_cooldown_round(CooldownRound {
+            run_id: &run_id,
+            event_seq: waiting_seq,
+            site: "",
+            provider: "claude",
+            route: "first",
+            until_at: stamp(t2),
+            reason: "probe refused",
+            retry_after_seconds: Some(3600),
+            rounds: 2,
+            seconds: 3600,
+            ends: None,
+        })
+        .unwrap();
+
+    // Lifting after a later probe round writes round 2 and round 2's until_at.
+    let accepted =
+        operator_command(&mut store, &run_id, OperatorCommand::Retry, "op", "lift r2").unwrap();
+    assert!(matches!(accepted, FencedCommandOutcome::Accepted { .. }));
+    let grants = store.effect_lifts(&run_id, "eff-1").unwrap().unconsumed;
+    assert_eq!(grants.len(), 1);
+    assert_eq!(grants[0].rounds, 2);
+    assert_eq!(grants[0].until_at, stamp(t2));
+
+    // A peer moving the head into EffectStarted causes HeadMoved -> LostFence.
+    let (_dir2, mut store2, run_id2) =
+        open_waiting_run(json!([wait_json(None, "claude", "first", t1, 1)]));
+    let mut moved = false;
+    let lost = operator_command_racing(
+        &mut store2,
+        &run_id2,
+        OperatorCommand::Retry,
+        "op",
+        "racing",
+        |peer| {
+            if !moved {
+                moved = true;
+                peer.append_next(
+                    &run_id2,
+                    EventType::EffectStarted,
+                    json!({"effect_id": "eff-1", "attempt_id": "att-2"}),
+                    None,
+                    None,
+                )
+                .unwrap();
+            }
+        },
+    )
+    .unwrap();
+    assert!(
+        matches!(lost, FencedCommandOutcome::Rejected { ref reason, .. } if reason == "lost_fence"),
+        "{lost:?}"
+    );
+    assert!(store2
+        .effect_lifts(&run_id2, "eff-1")
+        .unwrap()
+        .unconsumed
+        .is_empty());
+}
+
+#[test]
+fn a_racing_unreadable_wait_gets_a_fenced_rejection() {
+    let (_dir, mut store, run) = open_waiting_run(json!([wait_json(
+        None,
+        "claude",
+        "first",
+        "2026-11-01T01:00:00Z",
+        1
+    )]));
+    let before = store.head_hash(&run).unwrap().0;
+    let mut moved = false;
+    let error = operator_command_racing(
+        &mut store,
+        &run,
+        OperatorCommand::Retry,
+        "op",
+        "lift after move",
+        |peer| {
+            if std::mem::replace(&mut moved, true) {
+                return;
+            }
+            peer.append_next(
+                &run,
+                EventType::EffectStarted,
+                json!({"effect_id": "eff-1", "attempt_id": "att-2"}),
+                None,
+                None,
+            )
+            .unwrap();
+            peer.append_next(
+                &run,
+                EventType::EffectFailed,
+                json!({"effect_id": "eff-1", "waits": [{}]}),
+                None,
+                None,
+            )
+            .unwrap();
+        },
+    )
+    .unwrap_err();
+    assert!(
+        matches!(error, EngineError::Invariant("lift", _)),
+        "{error:?}"
+    );
+    let events = store.load(&run).unwrap();
+    let tail = &events[before as usize..];
+    assert_eq!(
+        tail.iter()
+            .map(|event| event.event_type)
+            .collect::<Vec<_>>(),
+        [
+            EventType::OperatorCommanded,
+            EventType::EffectStarted,
+            EventType::EffectFailed,
+            EventType::OperatorRejected
+        ],
+    );
+    let (commanded, rejected) = (&tail[0], &tail[3]);
+    assert_eq!(
+        rejected.causation_id.as_deref(),
+        Some(commanded.event_id.as_str())
+    );
+    assert_eq!(
+        rejected.payload["command_id"],
+        commanded.payload["command_id"]
+    );
+    assert_eq!(rejected.payload["reason"], error.to_string());
+    assert_eq!(fold(&events).unwrap().pending_command, None);
+    assert_eq!(
+        store.effect_lifts(&run, "eff-1").unwrap().unconsumed.len(),
+        0
+    );
+}

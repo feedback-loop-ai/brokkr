@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 
 use brokkr_core::realms::Boundary;
-use brokkr_protocol::adapters::{route_credential_delivery, RouteCredentialDelivery};
+use brokkr_protocol::adapter_data::{route_credential_delivery, RouteCredentialDelivery};
 use brokkr_protocol::native_controls::{SealedBoundary, SealedDialect, SealedServing};
 
 use crate::agents::{route_credential, Adapters};

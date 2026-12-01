@@ -7,8 +7,8 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use brokkr_protocol::broker::Refusal;
-use brokkr_protocol::hands::{
+use brokkr_hands::broker::Refusal;
+use brokkr_hands::hands::{
     self, Base64UrlError, BindRefusal, HandsSpec, Keyed, Placement, Sealed, Session, SessionError,
     SpecRefusal, REACH_BASE64URL_OPTION, REACH_OPTION, SPEC_BASE64URL_OPTION, SPEC_OPTION,
 };
@@ -516,7 +516,7 @@ pub(crate) fn reap_at_start(keyed: Option<&Keyed>) {
 /// root's parent (#1091 ar14, W3); a reach with no key or no HOME refuses,
 /// typed ([`hands::Rootless`]).
 fn anchored(workdir: &Path, sealed: &Sealed) -> anyhow::Result<Placement> {
-    placement(workdir, &sealed.keyed()?)
+    placement(workdir, &brokkr_hands::hands::keyed_reach(sealed)?)
 }
 
 /// A session `label` placed for a box over `workdir` in the root under

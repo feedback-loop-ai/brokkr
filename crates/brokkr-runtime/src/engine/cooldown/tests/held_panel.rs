@@ -72,7 +72,7 @@ fn mixed_panel(a: &Stated, b: &Stated) -> (tempfile::TempDir, Engine, Arc<Mutex<
 
 /// `argv` whose probe states `probe` seconds where its attempt states
 /// `attempt`: the probe's branch comes first in the fake driver's script.
-fn probe_states(mut argv: Vec<String>, attempt: u64, probe: u64) -> Vec<String> {
+pub(super) fn probe_states(mut argv: Vec<String>, attempt: u64, probe: u64) -> Vec<String> {
     let script = argv.pop().expect("a driver script");
     argv.push(script.replacen(
         &format!("\"retry_after_seconds\":{attempt}}}"),

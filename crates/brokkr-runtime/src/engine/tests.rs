@@ -226,7 +226,7 @@ pub(super) fn bundle(dir: &Path, body: SeatBody) -> Bundle {
 pub(super) fn set_site_hands(
     bundle: &mut Bundle,
     label: &str,
-    spec: brokkr_protocol::hands::HandsSpec,
+    spec: brokkr_hands::hands::HandsSpec,
 ) {
     bundle.hands.insert(label.into(), spec.clone());
     bundle.sites.insert(
@@ -391,7 +391,7 @@ read -r done
     set_site_hands(
         &mut compiled,
         "work:engine",
-        brokkr_protocol::hands::HandsSpec::default(),
+        brokkr_hands::hands::HandsSpec::default(),
     );
 
     let store = Store::open(&dir.path().join("forge.db")).unwrap();
@@ -3279,7 +3279,7 @@ pub(super) fn requested(engine: &Engine, effect_id: &str) -> EventEnvelope {
 /// such key, so its digest is what it always was.
 #[test]
 fn a_boxed_site_is_told_so_in_its_driver_input_and_an_unboxed_one_is_not() {
-    use brokkr_protocol::hands::HandsSpec;
+    use brokkr_hands::hands::HandsSpec;
 
     let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
     let plain = engine
@@ -3339,7 +3339,7 @@ fn a_boxed_site_is_told_so_in_its_driver_input_and_an_unboxed_one_is_not() {
 
 #[test]
 fn ship_journal_is_a_runtime_read_only_bind_not_a_digested_input() {
-    use brokkr_protocol::hands::{BindMode, HandsSpec};
+    use brokkr_hands::hands::{BindMode, HandsSpec};
 
     let (dir, mut engine) = engine(single_body(vec!["driver".into()]));
     set_site_hands(&mut engine.bundle, "ship", HandsSpec::default());
@@ -3379,7 +3379,7 @@ fn ship_journal_is_a_runtime_read_only_bind_not_a_digested_input() {
 
 #[test]
 fn selected_ship_site_receives_the_runtime_journal_bind() {
-    use brokkr_protocol::hands::{BindMode, HandsSpec};
+    use brokkr_hands::hands::{BindMode, HandsSpec};
 
     let (_dir, mut engine) = engine(single_body(vec!["driver".into()]));
     set_site_hands(&mut engine.bundle, "ship:feature", HandsSpec::default());
@@ -4576,9 +4576,9 @@ fn a_sequence_fake_driver_sees_step_results_then_the_seat_results() {
     let render = |input: &Value| {
         let mut input = input.clone();
         input["role_path"] = json!("/dev/null");
-        brokkr_protocol::adapters::render_prompt(
+        brokkr_drivers::adapters::render_prompt(
             &input,
-            brokkr_protocol::adapters::AdapterKind::Claude,
+            brokkr_drivers::adapters::AdapterKind::Claude,
         )
         .unwrap()
     };
@@ -5369,7 +5369,7 @@ fn a_site_without_hands_spawns_its_command_untouched() {
 
 #[test]
 fn a_model_seat_with_hands_gets_the_server_config_expanded_into_its_argv() {
-    let spec = brokkr_protocol::hands::HandsSpec::parse(&json!({
+    let spec = brokkr_hands::hands::HandsSpec::parse(&json!({
         "kind": "workspace", "network": true,
         "binds": [{"path": "~/.cargo", "mode": "rw", "mask": ["credentials.toml"]}]
     }))
@@ -5422,7 +5422,7 @@ fn a_model_seat_with_hands_gets_the_server_config_expanded_into_its_argv() {
 /// path.
 #[test]
 fn a_model_seats_hands_are_expanded_by_the_checks_one_encoder() {
-    let spec = brokkr_protocol::hands::HandsSpec::default();
+    let spec = brokkr_hands::hands::HandsSpec::default();
     let workdir = Path::new("/w\\\"\t\n\u{1}\u{7f}\u{8}\u{c}\r");
     let fragment: Vec<String> = [
         "--mcp-config",
@@ -5506,7 +5506,7 @@ fn a_model_seats_hands_are_expanded_by_the_checks_one_encoder() {
 
 #[test]
 fn only_an_exec_dispatch_is_boxed_whole() {
-    let spec = brokkr_protocol::hands::HandsSpec::default();
+    let spec = brokkr_hands::hands::HandsSpec::default();
     let short = vec!["true".to_string()];
     assert_eq!(
         hands_command(short.clone(), Some(&spec), Path::new("/w"), boxed_a(), &[]),
@@ -5538,7 +5538,7 @@ fn only_an_exec_dispatch_is_boxed_whole() {
 
 #[test]
 fn an_exec_seat_with_hands_is_boxed_whole() {
-    let spec = brokkr_protocol::hands::HandsSpec::default();
+    let spec = brokkr_hands::hands::HandsSpec::default();
     let inner = vec![
         "/usr/local/bin/brokkr".to_string(),
         "driver".to_string(),

@@ -72,6 +72,22 @@ pub(super) fn wait_until(now: OffsetDateTime, seconds: u64) -> Option<OffsetDate
     })
 }
 
+/// Type the waits at the journal edge, including the single-seat limit.
+pub(in crate::engine) fn read_waits(
+    event: &EventEnvelope,
+) -> Result<Option<Vec<ProviderWait>>, CooldownError> {
+    let Some(waits) = provider_waits(event).map_err(CooldownError::LastWaitUnreadable)? else {
+        return Ok(None);
+    };
+    if waits.len() > 1 && waits.iter().any(|wait| wait.site.is_none()) {
+        return Err(CooldownError::TooManyWaits {
+            seq: event.seq,
+            count: waits.len(),
+        });
+    }
+    Ok(Some(waits))
+}
+
 impl Engine {
     /// Every wait entry on the effect's last terminal event. An inline
     /// single seat carries exactly one; more refuses by name, as its own
@@ -82,19 +98,10 @@ impl Engine {
         events: &[EventEnvelope],
         effect_id: &str,
     ) -> Result<Option<Vec<ProviderWait>>, CooldownError> {
-        let Some(event) = super::terminal(events, effect_id) else {
-            return Ok(None);
-        };
-        let Some(waits) = provider_waits(event).map_err(CooldownError::LastWaitUnreadable)? else {
-            return Ok(None);
-        };
-        if waits.len() > 1 && waits.iter().any(|wait| wait.site.is_none()) {
-            return Err(CooldownError::TooManyWaits {
-                seq: event.seq,
-                count: waits.len(),
-            });
-        }
-        Ok(Some(waits))
+        super::terminal(events, effect_id)
+            .map(read_waits)
+            .transpose()
+            .map(Option::flatten)
     }
 
     /// The cooled site's probe: a member's own, through its panel member's

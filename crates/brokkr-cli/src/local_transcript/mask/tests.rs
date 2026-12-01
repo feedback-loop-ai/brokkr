@@ -4,7 +4,7 @@
 use std::os::unix::fs::PermissionsExt;
 
 use brokkr_core::envelope::EventType;
-use brokkr_protocol::secret::store_set;
+use brokkr_hands::secret::store_set;
 use brokkr_store::Store;
 use brokkr_view::transcript::{Block, BlockKind, TranscriptKind, TranscriptRead, Turn};
 use serde_json::json;

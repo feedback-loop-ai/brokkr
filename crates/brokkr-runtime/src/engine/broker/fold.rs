@@ -52,8 +52,8 @@ use std::os::unix::ffi::OsStrExt;
 
 use brokkr_core::envelope::EventType;
 use brokkr_core::EventEnvelope;
-use brokkr_protocol::broker::ledger::{recover, Disposition, Failure, Invalid, Outcome};
-use brokkr_protocol::broker::{Inventory, Pin, Plan};
+use brokkr_hands::broker::ledger::{recover, Disposition, Failure, Invalid, Outcome};
+use brokkr_hands::broker::{Inventory, Pin, Plan};
 use brokkr_protocol::native_controls::{SealedBroker, SealedServers};
 use brokkr_protocol::{AttemptReport, Cleanup};
 use brokkr_store::{SeatRecordError, Store, StoreError};

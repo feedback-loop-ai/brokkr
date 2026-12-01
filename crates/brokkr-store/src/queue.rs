@@ -60,8 +60,8 @@ use entry::UnknownWord;
 use entry::{read_word, Standing};
 pub use entry::{EntryState, Latch, NewEntry, NotAWait, QueueCommand, WaitOn};
 pub use lift::{
-    EffectLifts, LiftGrant, LiftId, NewLiftGrant, ProbeAnswerId, ProbeStart, ProbeStartId,
-    StartedProbe,
+    AnsweredLift, EffectLifts, LiftGrant, LiftId, NewLiftGrant, ProbeAnswerId, ProbeStart,
+    ProbeStartId, StartedProbe,
 };
 pub(crate) use port_claim::{claim_next_at_coordination, claim_next_at_journal};
 pub use refusal::{

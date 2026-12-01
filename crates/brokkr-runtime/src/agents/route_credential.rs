@@ -3,7 +3,7 @@
 //! `served_route` (never `resolve_route`), reading only the adapter's
 //! `credentials` map with no default-key fallback. Names only — never a value.
 
-use brokkr_protocol::adapters::AdapterKind;
+use brokkr_protocol::adapter_data::AdapterKind;
 
 use super::Adapter;
 

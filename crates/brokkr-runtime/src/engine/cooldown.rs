@@ -39,7 +39,7 @@ mod terminal;
 #[cfg(test)]
 use probe::Probe;
 use terminal::{record_refusal, refusal_record, refusal_text, representable_end, waiter};
-mod sites;
+pub(in crate::engine) mod sites;
 mod wait;
 pub(in crate::engine) use sites::{cooldown_rows, refused_members, RefusedMember};
 
@@ -465,10 +465,10 @@ pub(super) struct Episode {
     /// read this, so a park after a written probe round names that round's
     /// length rather than the first wait's (0103 ruling 3).
     pub(super) lengths: BTreeMap<Option<String>, u64>,
-    /// The probe's held round that ends last, where the episode has one
-    /// (decision 0106 ruling 2). A terminal's own held wait is read from its
-    /// event's `waits` entry, never from its row.
-    pub(super) held: Option<HeldEnd>,
+    /// Each site's held probe round that ends last, keyed by site (`""`
+    /// inline; decision 0106 ruling 2). A terminal's own held wait is read
+    /// from its event's `waits` entry, never from its row.
+    pub(super) held: BTreeMap<String, HeldEnd>,
 }
 
 pub(super) fn episode_by_site(
@@ -482,7 +482,7 @@ pub(super) fn episode_by_site(
         seconds: 0,
         latest: None,
         lengths: BTreeMap::new(),
-        held: None,
+        held: BTreeMap::new(),
     };
     for event in events {
         if !matches!(

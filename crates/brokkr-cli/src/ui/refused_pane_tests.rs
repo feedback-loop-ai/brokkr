@@ -71,7 +71,7 @@ fn the_pane_paints_why_a_transcript_was_withheld() {
     env.set("HOME", home.path());
     let (_dir, db, key) = participant_fixture(None, Some("claude"), Some("abcd-1234"));
     let store = crate::local_transcript::store_beside(&db);
-    brokkr_protocol::secret::store_set(&store, "GH_TOKEN", value).unwrap();
+    brokkr_hands::secret::store_set(&store, "GH_TOKEN", value).unwrap();
     std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o644)).unwrap();
 
     let withheld = transcript_route(&db, &key);

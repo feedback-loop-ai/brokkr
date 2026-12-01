@@ -7,8 +7,6 @@
 //! end the wait is taken as any other, and its probe runs on the same
 //! effect.
 
-use std::collections::BTreeSet;
-
 use brokkr_core::{EventEnvelope, Held, ProviderWait};
 use thiserror::Error;
 use time::OffsetDateTime;
@@ -38,8 +36,8 @@ pub(crate) enum HeldDrive {
 #[error(
     "run {run_id} is held until {until}: {provider}/{route} stated a reset past the declared \
      {max_seconds}s maximum, so nothing is parked and no attempt is spent; `brokkr resume` \
-     probes at or after {until}, and the operator's lift, `brokkr operator retry --run \
-     {run_id}`, ends the wait sooner"
+     probes at or after {until}, and the operator's lift, `brokkr runs operator retry --run \
+     {run_id} --reason <why>`, ends the wait sooner"
 )]
 pub struct HeldWait {
     pub(crate) run_id: String,
@@ -129,22 +127,25 @@ pub(in crate::engine) struct HeldEnd {
 }
 
 impl Episode {
-    /// Keep the held round that ends last.
+    /// Keep each site's held round that ends last.
     pub(super) fn hold_to(&mut self, row: &brokkr_store::Cooldown, held: Held) {
         if self
             .held
-            .as_ref()
+            .get(&row.site)
             .is_some_and(|end| end.until >= row.until_at)
         {
             return;
         }
-        self.held = Some(HeldEnd {
-            site: row.site.clone(),
-            until: row.until_at,
-            provider: row.provider.clone(),
-            route: row.route.clone(),
-            held,
-        });
+        self.held.insert(
+            row.site.clone(),
+            HeldEnd {
+                site: row.site.clone(),
+                until: row.until_at,
+                provider: row.provider.clone(),
+                route: row.route.clone(),
+                held,
+            },
+        );
     }
 }
 
@@ -189,7 +190,8 @@ impl Engine {
         });
         let rounds = episode_by_site(&self.store, &self.run_id, events, effect_id)
             .ok()
-            .and_then(|episode| episode.held);
+            .into_iter()
+            .flat_map(|episode| episode.held.into_values());
         recorded
             .chain(rounds)
             .filter(|end| end.until > now && !answered.contains_site(&end.site))
@@ -218,8 +220,7 @@ impl Engine {
         waits: &[ProviderWait],
     ) -> Result<bool, EngineError> {
         let lifts = self.site_lifts(events, effect_id, waits);
-        let empty = BTreeSet::new();
-        let answered_lifts = lifts.as_ref().map_or(&empty, |lifts| &lifts.answered);
+        let answered_lifts = lifts.as_ref().map_or(&[][..], |lifts| &lifts.answered);
         let answered = AnsweredSites::new(&[], answered_lifts);
         let held_ends = self.active_held_ends(events, effect_id, waits, self.now(), &answered);
         let Some(end) = held_ends.iter().max_by_key(|end| end.until).cloned() else {

@@ -1069,7 +1069,7 @@ fn tampered_launch(
     tamper(&mut input, &mut extra);
     match outcome.provider.as_str() {
         "codex" => codex_served("codex", &extra, None, &input),
-        _ => brokkr_protocol::adapters::claude_command("claude", &extra, None, &input),
+        _ => brokkr_drivers::adapters::claude_command("claude", &extra, None, &input),
     }
 }
 
@@ -4468,7 +4468,7 @@ fn sealed_rejoin(
     let bin = bin.to_str().unwrap();
     match outcome.provider.as_str() {
         "codex" => codex_served(bin, extra, Some(session), &input),
-        _ => brokkr_protocol::adapters::claude_command(bin, extra, Some(session), &input),
+        _ => brokkr_drivers::adapters::claude_command(bin, extra, Some(session), &input),
     }
 }
 
@@ -8340,7 +8340,7 @@ fn served_as(
     };
     match outcome.provider.as_str() {
         "codex" => codex_served(&bin, &extra, session, &input),
-        "claude" => brokkr_protocol::adapters::claude_command(&bin, &extra, session, &input),
+        "claude" => brokkr_drivers::adapters::claude_command(&bin, &extra, session, &input),
         other => panic!("{label}[{candidate}] is served by {other}, which is not read here"),
     }
 }
@@ -8407,7 +8407,7 @@ const SERVE_DRIVER: &str = "BROKKR_TEST_SERVE_DRIVER";
 /// harness can report on it.
 #[test]
 fn driver_serving_child() {
-    use brokkr_protocol::adapters::AdapterKind;
+    use brokkr_drivers::adapters::AdapterKind;
     let Ok(served) = std::env::var(SERVE_DRIVER) else {
         return;
     };
@@ -8418,7 +8418,7 @@ fn driver_serving_child() {
         other => panic!("no serving child for {other}"),
     };
     let extra: Vec<String> = serde_json::from_value(served["extra"].clone()).unwrap();
-    brokkr_protocol::adapters::serve(kind, extra, || Ok(())).unwrap();
+    brokkr_drivers::adapters::serve(kind, extra, || Ok(())).unwrap();
     std::process::exit(0);
 }
 

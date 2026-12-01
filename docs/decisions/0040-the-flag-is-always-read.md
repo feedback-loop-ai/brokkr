@@ -219,14 +219,13 @@ proposed 2026-11-30 addendum to decision 0012 (operator ruling `#1461`,
   never a value, and learns of each name only whether its value binds and
   that cause where it does not.
 - **Enforcement binding.** `route_credential_delivery` in
-  `crates/brokkr-protocol/src/adapters/route_credential.rs` (the single
+  `crates/brokkr-protocol/src/adapter_data/route_credential.rs` (the single
   rule read by both the driver and `doctor`, which delivers where
-  `sealed_servers` in `crates/brokkr-protocol/src/adapters/mcp.rs` declares
-  the box's hands), `Bundle::route_credential_sites`
+  `sealed_servers`, in the same file, declares the box's hands), `Bundle::route_credential_sites`
   in `crates/brokkr-runtime/src/bundle/route_credential.rs`,
   `refuse_unboxable` in `crates/brokkr-runtime/src/boundary.rs` (the check
   launch calls), the binder's rule that `bind_environment` and
-  `store_bindability` read in `crates/brokkr-protocol/src/secret/store.rs`,
+  `store_bindability` read in `crates/brokkr-hands/src/secret/store.rs`,
   `World::discover` in `crates/brokkr-runtime/src/realms.rs` (run's read of
   the map), and `run_refusal`, `report`, `report_route` and `host_answer` in
   `crates/brokkr-cli/src/doctor/secrets.rs`

@@ -273,3 +273,39 @@ fn each_unavailable_action_is_shown_under_its_condition_and_nowhere_else() {
         );
     }
 }
+
+/// Decision 0106 ruling 3 (slice 0106c3b): the console's `retry` offer judges
+/// by `retry_command(state)`, so a waiting run admits `retry` while a running
+/// run without a wait keeps `run_not_awaiting_operator` and the bridge's
+/// `operator_commands` still offers nothing on a running run.
+#[test]
+fn a_waiting_runs_retry_is_offered_by_the_lifts_rule() {
+    use brokkr_core::fold::{Cursor, Run};
+
+    let open = Run::Running(Cursor::ExecuteEffect {
+        effect_id: "e1".into(),
+        seat: "work".into(),
+        failed_attempts: 1,
+    });
+    let mut waiting = state(Some("work"), Status::Running, None);
+    waiting.run = open.clone();
+    waiting.waiting = Some(5);
+
+    let offered = commands(&waiting);
+    assert_eq!(offered[0].admission, Admission::Admitted);
+    assert!(operator_commands(&waiting).is_empty());
+
+    let mut not_waiting = state(Some("work"), Status::Running, None);
+    not_waiting.run = open;
+    let offered = commands(&not_waiting);
+    assert!(matches!(
+        offered[0].admission,
+        Admission::Refused {
+            refusal: CommandRefusal::Operator {
+                command: OperatorCommand::Retry,
+                refusal: Refusal::RunNotAwaitingOperator,
+            },
+            ..
+        }
+    ));
+}

@@ -2881,14 +2881,14 @@ fn serve_dsh_when_spawned() {
     if std::env::var_os(SERVE_DSH).is_some() {
         let extra = std::env::var(format!("{SERVE_DSH}_EXTRA")).unwrap();
         let extra = extra.split(' ').map(str::to_string).collect();
-        let kind = brokkr_protocol::adapters::AdapterKind::Dsh;
-        let served = brokkr_protocol::adapters::serve(kind, extra, || Ok(()));
+        let kind = brokkr_drivers::adapters::AdapterKind::Dsh;
+        let served = brokkr_drivers::adapters::serve(kind, extra, || Ok(()));
         // Nothing of the harness may follow the protocol on stdout.
         std::process::exit(if served.is_ok() { 0 } else { 70 });
     }
     if let Some(out) = std::env::var_os(MEASURE_DSH) {
-        let measured = brokkr_protocol::adapters::DshSeams::resolve()
-            .and_then(|seams| brokkr_protocol::adapters::dsh_composite(&seams))
+        let measured = brokkr_drivers::adapters::DshSeams::resolve()
+            .and_then(|seams| brokkr_drivers::adapters::dsh_composite(&seams))
             .map_or_else(
                 |error| format!("refused: {error}"),
                 |composite| composite.canonical().to_string(),

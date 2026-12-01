@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 
 use brokkr_core::EventEnvelope;
-use brokkr_protocol::secret::{self, BoundSecret};
+use brokkr_hands::secret::{self, BoundSecret};
 use brokkr_runtime::launch::{started_secrets_store, JsonKind, StartedSecretsStore};
 use brokkr_store::Store;
 use brokkr_view::transcript::{TranscriptRead, Unavailable};

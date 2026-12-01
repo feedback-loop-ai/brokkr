@@ -85,11 +85,11 @@ fn a_config_control_of_two_values_or_a_quoted_name_is_no_reading() {
 /// capability is no bare name expands nothing.
 #[test]
 fn a_fragment_expanded_beside_brokers_carries_the_whole_set() {
-    let spec = crate::hands::HandsSpec {
+    let spec = crate::hands_data::HandsSpec {
         network: false,
         binds: Vec::new(),
     };
-    let reach = crate::hands::Sealed::default();
+    let reach = crate::hands_data::Sealed::default();
     let hands = Transport {
         brokkr: std::path::Path::new("/bin/brokkr"),
         workdir: std::path::Path::new("/w"),
@@ -192,6 +192,13 @@ fn a_command_mcp_document_and_its_entries_are_objects() {
     }
 }
 
+/// A reach whose binds' `~/` named `home`, of no repository and no bind,
+/// its worktree `workdir` standing nowhere.
+fn reach_under(home: &str, workdir: &std::path::Path) -> crate::hands_data::Sealed {
+    let worktree = crate::hands_data::Source::new(workdir.to_path_buf(), None);
+    crate::hands_data::Sealed::new(home.into(), worktree, None, Vec::new(), None)
+}
+
 /// U8a: the box's hands server is read field by field, the artifact root
 /// the engine carries among them, so an entry naming another root or none
 /// is not the engine's hands, whatever else it carries.
@@ -199,8 +206,8 @@ fn a_command_mcp_document_and_its_entries_are_objects() {
 fn the_hands_entry_is_read_with_its_artifact_root() {
     let path = std::path::Path::new;
     let (brokkr, workdir, artifacts) = (path("/bin/brokkr"), path("/w"), path("/a"));
-    let spec = &crate::hands::HandsSpec::default();
-    let sealed = &crate::hands::seal(spec, path("/h"), workdir, &Default::default(), None);
+    let spec = &crate::hands_data::HandsSpec::default();
+    let sealed = &reach_under("/h", workdir);
     let owed = Owed::Hands(Transport {
         brokkr,
         workdir,
@@ -219,7 +226,7 @@ fn the_hands_entry_is_read_with_its_artifact_root() {
     let rootless = [&args[..4], &args[6..]].concat();
     // U8a2c: and with the reach sealed for it, read as its type; another
     // reach, one that does not read, or none, is not the engine's hands.
-    let other = crate::hands::seal(spec, path("/elsewhere"), workdir, &Default::default(), None);
+    let other = reach_under("/elsewhere", workdir);
     let (mut resealed, mut unread) = (args.clone(), args.clone());
     resealed[7] = serde_json::to_string(&other).unwrap();
     unread[7] = "{".into();
@@ -249,8 +256,8 @@ fn the_hands_entry_is_read_with_its_artifact_root() {
 #[test]
 fn dsh_carries_the_hands_alone_in_its_overlay() {
     let path = std::path::Path::new;
-    let spec = crate::hands::HandsSpec::default();
-    let reach = crate::hands::Sealed::default();
+    let spec = crate::hands_data::HandsSpec::default();
+    let reach = crate::hands_data::Sealed::default();
     let hands = Transport {
         brokkr: path("/bin/brokkr"),
         workdir: path("/w"),
@@ -299,7 +306,7 @@ fn a_harness_with_no_mcp_carrier_reads_no_servers() {
 #[test]
 fn a_fragment_allows_each_broker_by_its_served_name_after_the_hands_tool() {
     let path = std::path::Path::new;
-    let (spec, reach) = (crate::hands::HandsSpec::default(), Default::default());
+    let (spec, reach) = (crate::hands_data::HandsSpec::default(), Default::default());
     let hands = Transport {
         brokkr: path("/bin/brokkr"),
         workdir: path("/w"),

@@ -9,9 +9,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::AtomicBool;
 use std::time::{Duration, Instant};
 
-use brokkr_protocol::broker::ledger::{recover, Disposition, Failure, Invalid, Outcome};
-use brokkr_protocol::broker::{BoxIntent, Network, Plan, Refusal};
-use brokkr_protocol::secret::BoundSecret;
+use brokkr_hands::broker::ledger::{recover, Disposition, Failure, Invalid, Outcome};
+use brokkr_hands::broker::{BoxIntent, Network, Plan, Refusal};
+use brokkr_hands::secret::BoundSecret;
 use serde_json::json;
 
 use super::super::helper::{handed, received};

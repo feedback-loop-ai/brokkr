@@ -191,7 +191,10 @@ fn dsh_prefixed_bare_unlisted_and_non_dsh_candidates_record_declared_credentials
         .unwrap();
     assert_eq!(cred.route, "dashscope");
     assert_eq!(cred.variable, "DASHSCOPE_API_KEY");
-    assert_eq!(cred.kind, Some(brokkr_protocol::adapters::AdapterKind::Dsh));
+    assert_eq!(
+        cred.kind,
+        Some(brokkr_protocol::adapter_data::AdapterKind::Dsh)
+    );
 
     // 2. Bare dsh id (deepseek-v4-pro) -> deepseek-official row's name when present
     let dir = tempfile::tempdir().unwrap();
@@ -331,7 +334,7 @@ fn inline_dsh_site_records_route_credential_on_site_facts_and_handles_absent_cas
     assert_eq!(inline.variable, "DASHSCOPE_API_KEY");
     assert_eq!(
         inline.kind,
-        Some(brokkr_protocol::adapters::AdapterKind::Dsh)
+        Some(brokkr_protocol::adapter_data::AdapterKind::Dsh)
     );
 
     let dir = tempfile::tempdir().unwrap();
@@ -407,7 +410,7 @@ fn bundle_route_credential_sites_reports_agent_hands_non_hands_and_inline_sites(
             route: "dashscope".into(),
             variable: "DASHSCOPE_API_KEY".into(),
             delivery: RouteCredentialDelivery::DeclaredNotDelivered(
-                brokkr_protocol::adapters::NotDeliveredReason::NoHands,
+                brokkr_protocol::adapter_data::NotDeliveredReason::NoHands,
             ),
         }]
     );
@@ -415,7 +418,7 @@ fn bundle_route_credential_sites_reports_agent_hands_non_hands_and_inline_sites(
 
 #[test]
 fn bundle_route_credential_sites_follows_boundary_and_unproven_seal() {
-    use brokkr_protocol::adapters::NotDeliveredReason;
+    use brokkr_protocol::adapter_data::NotDeliveredReason;
 
     let dir = tempfile::tempdir().unwrap();
     let mut hands_bundle =

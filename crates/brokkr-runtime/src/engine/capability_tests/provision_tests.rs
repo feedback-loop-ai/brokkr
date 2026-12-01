@@ -12,11 +12,11 @@ use std::os::unix::fs::PermissionsExt;
 use std::time::{Duration, Instant};
 
 use brokkr_core::realms::GrantRetention;
-use brokkr_protocol::broker::{
+use brokkr_hands::broker::{
     Bootstrap, Clearance, Inventory, Network, Plan, Provisioned, Refusal, Sources, Survey, Tree,
     Unread,
 };
-use brokkr_protocol::hands::{Bind, BindMode, GitFacts, ServerProgram};
+use brokkr_hands::hands::{Bind, BindMode, GitFacts, ServerProgram};
 
 use super::super::broker::{
     left, owned, reach, share, startup, stored, Attempt, Commit, Host, Surveyor, Unprovisioned,
@@ -84,7 +84,7 @@ fn native_holding() -> Holding {
 /// rule (`owned`), or none where neither does — as in a seat's box whose
 /// `/tmp` is this user's and group-writable.
 pub(super) fn base() -> Option<PathBuf> {
-    let user = brokkr_protocol::hands::ids().0;
+    let user = brokkr_hands::hands::ids().0;
     let judged = |at: &Path| rustix::fs::stat(at).is_ok_and(|stat| owned(&stat, user, false));
     let candidates = [PathBuf::from("/var/tmp"), std::env::temp_dir()];
     let canonical = candidates
@@ -115,9 +115,9 @@ impl Fixture {
     /// it proves is written below a HOME the broker would trust.
     pub(super) fn protected(test: &str) -> Option<Fixture> {
         let Some(base) = base() else {
-            let required = brokkr_protocol::hands::boundary_evidence_required();
+            let required = brokkr_hands::hands::boundary_evidence_required();
             let reason = format!("{test}: no temporary directory here protects a HOME (D6)");
-            brokkr_protocol::hands::skip_boundary_proof(required, &reason);
+            brokkr_hands::hands::skip_boundary_proof(required, &reason);
             return None;
         };
         Some(Fixture::inline_in(&base))
@@ -215,7 +215,7 @@ impl Fixture {
         Host {
             home: self.root.join("home"),
             bootstrap: PathBuf::from(BOOTSTRAP),
-            writer: brokkr_protocol::hands::ids().0,
+            writer: brokkr_hands::hands::ids().0,
         }
     }
 
@@ -440,7 +440,7 @@ fn docs_plan(fixture: &Fixture, attempt: &str, control: &Path) -> Value {
                       "readable": [root.join("ro"), root.join("overlay")]},
             "executable": server, "tree": {"kind": "package", "root": root.join("opt/docs")},
             "sources": {"entries": 7, "mounts": 3, "digest": "5".repeat(64)},
-            "writers": {"uids": [brokkr_protocol::hands::ids().0], "privilege": "confined"},
+            "writers": {"uids": [brokkr_hands::hands::ids().0], "privilege": "confined"},
             "network": "isolated",
             "environment": ["PATH", "HOME", "TMPDIR", "USER", "LOGNAME", "LANG", "LC_ALL",
                             "BROKKR_HANDS_BOX"],
@@ -511,7 +511,7 @@ fn an_attempts_brokered_holdings_are_sealed_owner_only_and_pinned_by_its_invento
         home: fixture.root.join("home"),
         reach: serde_json::from_value(docs["box"]["reach"].clone()).unwrap(),
         network: Network::Isolated,
-        writers: vec![brokkr_protocol::hands::ids().0],
+        writers: vec![brokkr_hands::hands::ids().0],
     };
     let bootstrap = PathBuf::from(BOOTSTRAP);
     assert_eq!(
@@ -965,9 +965,9 @@ fn the_store_is_sealed_absolute_and_normal_its_symlinks_kept() {
 /// box binds it: a bind's `~/` is the host HOME the box is given.
 #[test]
 fn the_sealed_reach_names_each_hands_root_where_the_hands_box_binds_it() {
-    if std::env::var_os(brokkr_protocol::hands::HANDS_BOX_ENV).is_some() {
-        let required = brokkr_protocol::hands::boundary_evidence_required();
-        brokkr_protocol::hands::skip_boundary_proof(
+    if std::env::var_os(brokkr_hands::hands::HANDS_BOX_ENV).is_some() {
+        let required = brokkr_hands::hands::boundary_evidence_required();
+        brokkr_hands::hands::skip_boundary_proof(
             required,
             "a seat's hands box hides /sys, so H7 refuses a live box build",
         );
@@ -983,12 +983,12 @@ fn the_sealed_reach_names_each_hands_root_where_the_hands_box_binds_it() {
     let command = ["true".to_string()];
     let artifacts = fixture.root.join("artifacts");
     std::fs::create_dir_all(&artifacts).unwrap();
-    let observed = brokkr_protocol::hands::git_facts(&workdir);
-    let boxed = brokkr_protocol::hands::seal(&spec, &home, &workdir, &observed, None);
+    let observed = brokkr_hands::hands::git_facts(&workdir);
+    let boxed = brokkr_hands::hands::seal(&spec, &home, &workdir, &observed, None);
     // The launch that holds the box's handles (U8k), `echo` standing in
     // for bubblewrap: what it prints is the argv bubblewrap would read.
     let (echo, session) = (Path::new("/bin/echo"), fixture.root.join("session"));
-    let echoed = brokkr_protocol::hands::execute_in(
+    let echoed = brokkr_hands::hands::execute_in(
         echo,
         &spec,
         &workdir,
@@ -1036,10 +1036,10 @@ fn a_site_without_a_brokered_holding_provisions_nothing_and_the_requested_digest
 }
 
 /// The measured discovery declaration a Codex link carries.
-fn discovering() -> brokkr_protocol::adapters::HandsNotice {
+fn discovering() -> brokkr_protocol::adapter_data::HandsNotice {
     let declared =
         json!({"workspace_tool": "mcp__brokkr__workspace", "discovery_tool": "tool_search"});
-    brokkr_protocol::adapters::HandsNotice::parse(&declared).unwrap()
+    brokkr_protocol::adapter_data::HandsNotice::parse(&declared).unwrap()
 }
 
 /// What the selected servers carrier names for the fixture's

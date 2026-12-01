@@ -107,11 +107,11 @@ pub(super) fn chain(
 pub(super) fn hands(
     map: &Map<String, Value>,
     what: &str,
-) -> Result<Option<brokkr_protocol::hands::HandsSpec>, LibraryError> {
+) -> Result<Option<brokkr_hands::hands::HandsSpec>, LibraryError> {
     let hands = match map.get("hands") {
         None => None,
         Some(raw) => Some(
-            brokkr_protocol::hands::HandsSpec::parse(raw)
+            brokkr_hands::hands::HandsSpec::parse(raw)
                 .map_err(|problem| LibraryError::Invalid(format!("{what} 'hands': {problem}")))?,
         ),
     };

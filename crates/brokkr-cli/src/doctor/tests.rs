@@ -1,15 +1,16 @@
 use super::*;
-use brokkr_protocol::adapters::{dsh_composite, CompositeError};
+use brokkr_drivers::adapters::{dsh_composite, CompositeError};
 use serde_json::json;
 use std::path::PathBuf;
 use std::process::Command;
+use version::Probed;
 
-fn always_missing(_: &str) -> Option<String> {
-    None
+fn always_missing(_: &str) -> Probe {
+    Probed::NotFound.into()
 }
 
-fn always_present(_: &str) -> Option<String> {
-    Some("1.0.0".into())
+fn always_present(_: &str) -> Probe {
+    Probed::Answered("1.0.0".into()).into()
 }
 
 fn openspec_present(program: &str) -> Option<String> {
@@ -212,7 +213,7 @@ fn doctor_reports_a_realms_dialect_tool_pin_and_required_files() {
 fn doctor_reports_a_realm_without_a_dialect() {
     let dir = tempfile::tempdir().unwrap();
     let world = dialect_world(dir.path(), false);
-    let report = dialects(&world, always_missing, box_missing);
+    let report = dialects(&world, |p| always_missing(p).version(), box_missing);
     assert_eq!(report.render(), "ok       dialect app: none declared");
     assert!(report.healthy);
 }
@@ -259,7 +260,7 @@ fn realm_report(dir: &Path) -> Report {
         healthy: true,
         lines: Vec::new(),
     };
-    report_realm(&mut report, dir, None, always_missing);
+    report_realm(&mut report, dir, None, |p| always_missing(p).version());
     report
 }
 
@@ -391,7 +392,7 @@ fn doctor_reports_a_broken_realm_map_and_an_unusable_dialect() {
         healthy: true,
         lines: Vec::new(),
     };
-    report_realm(&mut report, broken.path(), None, always_missing);
+    report_realm(&mut report, broken.path(), None, |_| None);
     assert!(report.render().contains("MISSING  realms map:"));
 
     let invalid = tempfile::tempdir().unwrap();
@@ -438,7 +439,7 @@ fn doctor_warns_for_a_missing_dialect_tool_but_fails_a_missing_required_file() {
     let dir = tempfile::tempdir().unwrap();
     install_openspec_dialect(dir.path());
     let world = dialect_world(dir.path(), true);
-    let report = dialects(&world, always_missing, box_missing);
+    let report = dialects(&world, |p| always_missing(p).version(), box_missing);
     let rendered = report.render();
     assert!(rendered.contains("warn     dialect app: openspec · tool binary 'openspec' not found · pinned 1.12.0 — the design route will refuse to run · probed inside the box"), "{rendered}");
     assert!(
@@ -447,7 +448,7 @@ fn doctor_warns_for_a_missing_dialect_tool_but_fails_a_missing_required_file() {
     );
     assert!(!report.healthy);
 
-    let mismatch = dialects(&world, always_present, box_present);
+    let mismatch = dialects(&world, |p| always_present(p).version(), box_present);
     assert!(mismatch
         .render()
         .contains("pinned 1.12.0 (version differs)"));
@@ -484,7 +485,7 @@ fn doctor_believes_the_box_over_the_host() {
     let dir = tempfile::tempdir().unwrap();
     dialect_realm(dir.path(), "app");
     let world = dialect_world(dir.path(), true);
-    let report = dialects(&world, always_missing, box_openspec);
+    let report = dialects(&world, |p| always_missing(p).version(), box_openspec);
     let rendered = report.render();
     assert!(
         rendered.contains(
@@ -536,7 +537,7 @@ fn doctor_says_when_the_box_could_not_be_built() {
     // With no host answer either, the existing refusal stands — and it
     // still names the surface that answered, because "not found" read
     // off a host whose box never stood is not the gate's verdict.
-    let absent = dialects(&world, always_missing, box_unbuildable);
+    let absent = dialects(&world, |p| always_missing(p).version(), box_unbuildable);
     assert!(
         absent.render().contains(
             "tool binary 'openspec' not found · pinned 1.12.0 — the design route will \
@@ -822,8 +823,8 @@ fn executed(
     stdout: &str,
     stderr: &str,
     timed_out: bool,
-) -> brokkr_protocol::hands::Executed {
-    brokkr_protocol::hands::Executed {
+) -> brokkr_hands::hands::Executed {
+    brokkr_hands::hands::Executed {
         stdout: stdout.into(),
         stderr: stderr.into(),
         exit_code,
@@ -877,21 +878,10 @@ fn only_a_missing_command_reads_as_a_tool_the_box_cannot_see() {
     );
 }
 
-/// Can this process build a bubblewrap namespace at all? Nesting is
-/// refused by the engine-owned marker, not by a kernel policy (decision
-/// 0043).
+/// The namespace probe the integration tests also read.
 #[cfg(target_os = "linux")]
-fn can_create_namespace() -> bool {
-    if std::env::var_os(brokkr_protocol::hands::HANDS_BOX_ENV).is_some() {
-        return false;
-    }
-    Command::new("bwrap")
-        .args(["--ro-bind", "/", "/", "--", "true"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
+#[path = "../../tests/support/namespace.rs"]
+mod namespace;
 
 /// Issue #218's regression, measured against a real namespace: a tool
 /// that lives only on the host PATH — here a private HOME the box never
@@ -903,11 +893,11 @@ fn can_create_namespace() -> bool {
 #[test]
 fn a_host_only_dialect_tool_is_unreachable_in_the_gate_box() {
     use std::os::unix::fs::PermissionsExt;
-    if !can_create_namespace() {
+    if !namespace::can_create_namespace() {
         // A host that declared it must produce boundary evidence fails
         // here instead of printing `ok` (decision 0054 ruling 9).
-        brokkr_protocol::hands::skip_boundary_proof(
-            brokkr_protocol::hands::boundary_evidence_required(),
+        brokkr_hands::hands::skip_boundary_proof(
+            brokkr_hands::hands::boundary_evidence_required(),
             "no namespace can be built here",
         );
         return;
@@ -980,7 +970,7 @@ fn spark_key_is_set(name: &str) -> bool {
     name == "SPARK_API_KEY"
 }
 
-fn shipped(dir: &Path, probe: fn(&str) -> Option<String>) -> Report {
+fn shipped(dir: &Path, probe: fn(&str) -> Probe) -> Report {
     doctor_with_probe(
         None,
         dir,
@@ -1315,7 +1305,7 @@ fn doctor_names_the_shipped_spark_route_when_its_key_is_ambient() {
     // Bound in the store instead, the channel this line exists to make
     // visible is not in use, and the shipped tree goes quiet again.
     let store = dir.path().join("secrets.env");
-    brokkr_protocol::secret::store_set(&store, "SPARK_API_KEY", "long-enough").unwrap();
+    brokkr_hands::secret::store_set(&store, "SPARK_API_KEY", "long-enough").unwrap();
     let rendered = doctor_with_probe(
         None,
         dir.path(),
@@ -1366,7 +1356,7 @@ fn doctor_names_every_route_taking_its_credential_from_the_ambient_environment()
     )
     .unwrap();
     let store = dir.path().join("secrets.env");
-    brokkr_protocol::secret::store_set(&store, "PARTNER_API_KEY", "long-enough").unwrap();
+    brokkr_hands::secret::store_set(&store, "PARTNER_API_KEY", "long-enough").unwrap();
 
     let rendered = doctor_with_probe(
         None,
@@ -1501,8 +1491,8 @@ fn doctor_reads_ambient_against_the_bundles_own_bindings_not_the_store() {
     two_credentialled_routes(&adapters);
     // Both names sit in the store; only one of them is bound by a seat.
     let store = dir.path().join("secrets.env");
-    brokkr_protocol::secret::store_set(&store, "NEARBY_API_KEY", "long-enough").unwrap();
-    brokkr_protocol::secret::store_set(&store, "PARTNER_API_KEY", "long-enough").unwrap();
+    brokkr_hands::secret::store_set(&store, "NEARBY_API_KEY", "long-enough").unwrap();
+    brokkr_hands::secret::store_set(&store, "PARTNER_API_KEY", "long-enough").unwrap();
     let bundle = bundle_binding(dir.path(), &["NEARBY_API_KEY"]);
 
     let rendered = doctor_with_probe(
@@ -1586,7 +1576,7 @@ fn doctor_reads_a_declared_name_the_store_cannot_answer_for_as_ambient() {
     two_credentialled_routes(&adapters);
     // The store holds one of the two names; the bundle declares BOTH.
     let store = dir.path().join("secrets.env");
-    brokkr_protocol::secret::store_set(&store, "PARTNER_API_KEY", "long-enough").unwrap();
+    brokkr_hands::secret::store_set(&store, "PARTNER_API_KEY", "long-enough").unwrap();
     let bundle = bundle_binding(dir.path(), &["NEARBY_API_KEY", "PARTNER_API_KEY"]);
 
     let rendered = doctor_with_probe(
@@ -1643,7 +1633,7 @@ fn doctor_without_a_bundle_says_it_checked_the_store_and_not_the_seats() {
     let adapters = dir.path().join("adapters");
     two_credentialled_routes(&adapters);
     let store = dir.path().join("secrets.env");
-    brokkr_protocol::secret::store_set(&store, "NEARBY_API_KEY", "long-enough").unwrap();
+    brokkr_hands::secret::store_set(&store, "NEARBY_API_KEY", "long-enough").unwrap();
 
     let rendered = doctor_with_probe(
         None,
@@ -1723,13 +1713,13 @@ fn doctor_names_the_boundaries_this_machine_offers_and_judges_hands_by_the_realm
     if hermetic_tests::rerun_with_git() {
         return;
     }
-    fn linux_box(program: &str) -> Option<String> {
-        match program {
-            "bwrap" => Some("0.11.0".into()),
-            "docker" => Some("27.0".into()),
-            "sandbox-exec" => None,
-            _ => Some("1.0.0".into()),
-        }
+    fn linux_box(program: &str) -> Probe {
+        Probe::from(match program {
+            "bwrap" => Probed::Answered("0.11.0".into()),
+            "docker" => Probed::Answered("27.0".into()),
+            "sandbox-exec" => Probed::NotFound,
+            _ => Probed::Answered("1.0.0".into()),
+        })
     }
     let dir = tempfile::tempdir().unwrap();
     let rendered = shipped(dir.path(), linux_box).render();
@@ -1757,7 +1747,7 @@ fn doctor_names_the_boundaries_this_machine_offers_and_judges_hands_by_the_realm
     // `--bundle` in a `harness` realm on a machine without bubblewrap
     // stays healthy on the hands account; in a `seatbelt` realm the line
     // warns about the slice with and without the tool.
-    let under = |boundary: Boundary, probe: fn(&str) -> Option<String>| {
+    let under = |boundary: Boundary, probe: fn(&str) -> Probe| {
         doctor_in(
             Some(&workspace().join("recipes/fast")),
             dir.path(),
@@ -1784,7 +1774,7 @@ fn doctor_names_the_boundaries_this_machine_offers_and_judges_hands_by_the_realm
         harness.contains("ok       bundle: 'fast' compiles"),
         "{harness}"
     );
-    for probe in [always_missing as fn(&str) -> Option<String>, always_present] {
+    for probe in [always_missing as fn(&str) -> Probe, always_present] {
         let seatbelt = under(Boundary::Seatbelt, probe);
         assert!(
             seatbelt.contains(
@@ -1973,10 +1963,10 @@ fn the_dsh_composite_detail_reports_each_disposition() {
 #[test]
 fn doctor_appends_the_dsh_composite_detail_to_the_provider_line() {
     let dir = tempfile::tempdir().unwrap();
-    fn fake_composite(adapter: &Adapter, probe: fn(&str) -> Option<String>) -> Observed {
+    fn fake_composite(adapter: &Adapter, probe: fn(&str) -> Probe) -> Observed {
         Observed {
             binary: adapter.binary.clone(),
-            version: probe(&adapter.binary),
+            version: probe(&adapter.binary).version(),
             warning: false,
             suffix: "composite deadbeef plugin feedface (no declared wrapper_digest)".to_string(),
             cause: None,
@@ -2007,10 +1997,10 @@ fn doctor_appends_the_dsh_composite_detail_to_the_provider_line() {
 #[test]
 fn doctor_warns_when_the_dsh_composite_differs_from_a_declared_digest() {
     let dir = tempfile::tempdir().unwrap();
-    fn warning_composite(adapter: &Adapter, probe: fn(&str) -> Option<String>) -> Observed {
+    fn warning_composite(adapter: &Adapter, probe: fn(&str) -> Probe) -> Observed {
         Observed {
             binary: adapter.binary.clone(),
-            version: probe(&adapter.binary),
+            version: probe(&adapter.binary).version(),
             warning: true,
             suffix:
                 "composite deadbeef plugin feedface (differs from the declared wrapper_digest feedface)"
@@ -2057,7 +2047,7 @@ fn dsh_provider_line_reads_the_real_adapter_and_its_seams() {
         .providers()
         .find(|adapter| adapter.provider == "dsh")
         .expect("the shipped dsh adapter");
-    let observed = dsh_provider_line(adapter, tool_version);
+    let observed = dsh_provider_line(adapter, tool_probed);
     // A host without DSH reports no version and no composite suffix; a
     // host with one reports both. Either way the two halves agree, and
     // the line names what the seam selected or what it looked for.
@@ -2950,7 +2940,7 @@ fn a_refused_pnpm_lock_stops_the_line_before_either_probe() {
 /// that was never made.
 #[test]
 fn a_selected_and_unprobed_dsh_is_not_reported_missing() {
-    fn refused_admission(adapter: &Adapter, _: fn(&str) -> Option<String>) -> Observed {
+    fn refused_admission(adapter: &Adapter, _: fn(&str) -> Probe) -> Observed {
         dsh_provider_line_with(
             adapter,
             |invocation| panic!("a probe of {invocation:?} after a refused admission"),
@@ -2972,7 +2962,7 @@ fn a_selected_and_unprobed_dsh_is_not_reported_missing() {
     let availability = probe_providers(
         &mut report,
         &workspace().join("adapters"),
-        |_| None,
+        |_| Probed::NotFound.into(),
         refused_admission,
     );
     let rendered = report.render();
@@ -3082,7 +3072,7 @@ fn the_dsh_probe_runs_the_selected_invocation_and_not_its_canonical_target() {
 #[test]
 fn the_unavailable_line_escapes_the_binary_and_the_selection_cause() {
     let dir = tempfile::tempdir().unwrap();
-    fn injected(adapter: &Adapter, _: fn(&str) -> Option<String>) -> Observed {
+    fn injected(adapter: &Adapter, _: fn(&str) -> Probe) -> Observed {
         assert_eq!(adapter.provider, "dsh");
         Observed {
             binary: "/tmp/x\n\u{1b}[2Jdsh".to_string(),
@@ -3120,7 +3110,7 @@ fn the_unavailable_line_escapes_the_binary_and_the_selection_cause() {
     );
     // A provider whose probe failed with an executable in hand renders
     // no cause: the arm is the same, the suffix is not.
-    fn selected_but_silent(adapter: &Adapter, _: fn(&str) -> Option<String>) -> Observed {
+    fn selected_but_silent(adapter: &Adapter, _: fn(&str) -> Probe) -> Observed {
         Observed {
             binary: adapter.binary.clone(),
             version: None,

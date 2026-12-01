@@ -19,6 +19,13 @@ warn     lanetally: binary 'claude-lanetally' not found — seats resolving to t
 ok       boundaries: namespace (bubblewrap 0.11.0) · harness · open offered; seatbelt built by slice (ii) of decision 0046 ruling 6 (sandbox-exec not on PATH); container built by slice (iii) (docker found)
 ```
 
+A binary that is there but refuses its version probe is not reported as
+missing: its line names the path it was found at and how the probe ended,
+with the first line it wrote on standard error, for example `binary
+'claude-lanetally' found at '/home/op/.local/bin/claude-lanetally', and its
+version probe exited 1: REFUSE: …`. Only a binary that is not found gets
+the adapter's install hint.
+
 The `dsh` line also reports the **composite** the adapter's own seam
 resolution reads (`BROKKR_DSH_BIN` or `dsh` on `PATH`,
 and `$DSH_HOME` or `$HOME/.dsh`): the canonical composite digest, the
@@ -108,7 +115,7 @@ the sole Rust producer computes over the recorded rc.2 inputs — the
 311,184-byte hidden npm lock, the 1,982-byte profile pnpm lock, the
 217-byte profile patch and the six committed plugin files — materialized
 at D6's locators in
-`crates/brokkr-protocol/src/adapters/composite/tests.rs`. They are a
+`crates/brokkr-drivers/src/adapters/composite/tests.rs`. They are a
 fixture result, not a reading of a retained home: task 10.7's doctor
 recording on the live pair, and the `wrapper_digest` declaration that
 would follow it, are both still pending.

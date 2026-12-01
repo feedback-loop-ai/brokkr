@@ -15,8 +15,8 @@ use std::os::fd::OwnedFd;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
-use brokkr_protocol::broker::ledger::{Ledger, Outcome};
-use brokkr_protocol::broker::{Inventory, Owner, Pin, Plan};
+use brokkr_hands::broker::ledger::{Ledger, Outcome};
+use brokkr_hands::broker::{Inventory, Owner, Pin, Plan};
 use serde_json::json;
 
 use super::*;

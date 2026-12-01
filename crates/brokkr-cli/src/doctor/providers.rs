@@ -5,35 +5,51 @@
 use brokkr_runtime::agents::Adapter;
 use brokkr_runtime::{Availability, Presence};
 
+use super::version::{Ended, Probe, Probed, VERSION_BOUND};
 use super::{safe, CompositeProbe, Observed, Report};
 use crate::render::Safe;
 
 /// Probe one provider and report its line: its version where the probe
-/// answered, why it was not probed where selection refused, and the
+/// answered, why it was not probed where selection refused, what its
+/// binary did where it was found and did not answer (#515), and the
 /// binary it could not find otherwise.
 pub(super) fn probe_provider(
     report: &mut Report,
     availability: &mut Availability,
     adapter: &Adapter,
-    probe: fn(&str) -> Option<String>,
+    probe: fn(&str) -> Probe,
     composite: CompositeProbe,
 ) {
     let serves = serves(adapter);
     // DSH resolves its own executable through the adapter seam, so
     // its version and its composite describe one installation; every
     // other provider keeps the declared name and the bare probe.
-    let observed = match adapter.provider.as_str() {
-        "dsh" => composite(adapter, probe),
-        _ => Observed {
-            binary: adapter.binary.clone(),
-            version: probe(&adapter.binary),
-            warning: false,
-            suffix: String::new(),
-            cause: None,
-        },
+    let (observed, seen) = match adapter.provider.as_str() {
+        "dsh" => (composite(adapter, probe), None),
+        _ => {
+            let seen = probe(&adapter.binary);
+            let observed = Observed {
+                binary: adapter.binary.clone(),
+                // Only an answer with a line is a version here, so a
+                // binary that printed none is reported as such.
+                version: seen.probed.clone().answer(),
+                warning: false,
+                suffix: String::new(),
+                cause: None,
+            };
+            (observed, Some(seen))
+        }
     };
-    match &observed.version {
-        Some(version) => {
+    // A binary that answered with no line is there and ran: it stays
+    // available, as before #515, and only its words changed.
+    let silent = seen.as_ref().is_some_and(|it| it.probed == Probed::Silent);
+    let presence = match silent {
+        true => Presence::Available,
+        false => Presence::Unavailable,
+    };
+    let found = seen.and_then(found);
+    match (&observed.version, found) {
+        (Some(version), _) => {
             availability.record(&adapter.provider, Presence::Available);
             let detail = match observed.suffix.is_empty() {
                 true => format!("{version} · {serves}"),
@@ -51,7 +67,7 @@ pub(super) fn probe_provider(
         // malformed pnpm lock to reinstall an executable that is
         // there; nothing is recorded about an availability that was
         // never asked.
-        None if !observed.suffix.is_empty() => {
+        (None, _) if !observed.suffix.is_empty() => {
             let binary = Safe::new(&observed.binary).as_str().to_string();
             report.warn(
                 &adapter.provider,
@@ -61,10 +77,62 @@ pub(super) fn probe_provider(
                 ),
             );
         }
-        None => {
+        // Found, and no version: what it did, and neither the hint nor
+        // the spawn failure, since the binary is there (#515). Only a
+        // silent one is available.
+        (None, Some(found)) => {
+            availability.record(&adapter.provider, presence);
+            let binary = safe(&observed.binary);
+            report.warn(
+                &adapter.provider,
+                format!("binary '{binary}' {found} · {serves}"),
+            );
+        }
+        (None, None) => {
             availability.record(&adapter.provider, Presence::Unavailable);
             report_not_found(report, adapter, observed, &serves);
         }
+    }
+}
+
+/// What a binary did where it is there and gave no version, in the words
+/// its line prints after its name; `None` where it answered or was not
+/// found. The path is the file the probe spawned, through `Safe`.
+fn found(Probe { probed, at }: Probe) -> Option<String> {
+    let at = || match &at {
+        Some(path) => format!("found at '{}'", safe(&path.display().to_string())),
+        None => "found on PATH".to_string(),
+    };
+    let probe = "and its version probe";
+    let words = match probed {
+        Probed::Answered(_) | Probed::NotFound => return None,
+        Probed::NotAsked => {
+            "was not probed: doctor could not hold SIGCHLD at its default".to_string()
+        }
+        Probed::Exited { ended, said } => format!("{}, {probe} {}", at(), exited(ended, &said)),
+        Probed::Silent => format!("{}, {probe} printed no version", at()),
+        Probed::Unanswered => format!(
+            "{}, {probe} did not answer within {} s",
+            at(),
+            VERSION_BOUND.as_secs()
+        ),
+        Probed::Unstarted(error) => {
+            format!("{}, {probe} could not start it: {}", at(), safe(&error))
+        }
+    };
+    Some(words)
+}
+
+/// How a probe that failed ended, with what it said; `said` is through
+/// `Safe` already.
+fn exited(ended: Ended, said: &str) -> String {
+    let ended = match ended {
+        Ended::Code(code) => format!("exited {code}"),
+        Ended::Signal(signal) => format!("was ended by signal {signal}"),
+    };
+    match said.is_empty() {
+        true => ended,
+        false => format!("{ended}: {said}"),
     }
 }
 
@@ -137,3 +205,6 @@ fn report_not_found(report: &mut Report, adapter: &Adapter, observed: Observed, 
         ),
     );
 }
+
+#[cfg(test)]
+mod tests;

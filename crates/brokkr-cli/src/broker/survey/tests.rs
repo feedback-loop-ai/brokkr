@@ -4,7 +4,7 @@
 //! observed answered with its own. Each malformed request differs from a
 //! request that reads by its one defect alone.
 
-use brokkr_protocol::broker::{Network, Reach};
+use brokkr_hands::broker::{Network, Reach};
 use serde_json::json;
 
 use super::*;

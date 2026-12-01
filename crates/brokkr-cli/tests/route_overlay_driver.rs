@@ -5,7 +5,7 @@
 //! `{brokkr} driver dsh` reads that context and refuses a changed file
 //! (its one read and digest equality) or an absent binding
 //! (`PatchUnbound`). `route_overlay::claim` is private to
-//! `brokkr-protocol`, so the honest cross-crate form is the driver the
+//! `brokkr-drivers`, so the honest cross-crate form is the driver the
 //! engine actually spawns.
 
 use std::os::unix::fs::PermissionsExt;
@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 
 /// The shipped route overlay the driver's own tests use, byte for byte.
 const OVERLAY: &[u8] =
-    include_bytes!("../../brokkr-protocol/src/adapters/route_overlay/spark_glm_route.yml");
+    include_bytes!("../../brokkr-drivers/src/adapters/route_overlay/spark_glm_route.yml");
 
 const CONCRETE: &str = "spark-glm/GLM-5.3-Flash-EXL3";
 

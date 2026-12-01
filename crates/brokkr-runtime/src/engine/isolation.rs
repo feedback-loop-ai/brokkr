@@ -17,7 +17,7 @@
 use std::path::Path;
 
 use brokkr_core::realms::Boundary;
-use brokkr_protocol::hands::Sealed;
+use brokkr_hands::hands::Sealed;
 use brokkr_protocol::native_controls::{
     flatten, Origin, SealedAssessment, SealedBoundary, SealedBroker, SealedDialect, SealedFence,
     SealedIsolation, SealedServers, SealedServing, Transport,

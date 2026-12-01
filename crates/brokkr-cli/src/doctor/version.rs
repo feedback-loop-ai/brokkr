@@ -22,9 +22,16 @@
 //!
 //! What a process group cannot do: a descendant that leaves the group
 //! (`setsid`, `setpgid`) is out of the group kill's reach and survives it.
-//! It may hold the tool's standard output open. The read ends at the bound
-//! all the same, whatever holds the pipe, so it never holds doctor past
-//! the bound, and a tool whose output did not close gave no version.
+//! It may hold the tool's standard output or standard error open. Each
+//! read ends at the bound all the same, whatever holds the pipe, so it
+//! never holds doctor past the bound, and a tool whose output did not
+//! close gave no version. A standard error still held says nothing.
+//!
+//! What a probe saw is a [`Probed`] (#515): a version only on exactly the
+//! terms above, and otherwise the spawn's error, the leader's failing
+//! status with the first line it wrote on standard error, a success that
+//! printed no line, or no answer, so doctor can say which. A [`Probe`]
+//! carries it with the file the probe spawned, which doctor names.
 //!
 //! SIGCHLD is at its default for a probe's life ([`ChildrenWaited`]), so
 //! the kernel never reaps the leader itself: it stays the probe's zombie,
@@ -43,16 +50,19 @@
 //! child (ECHILD), is looked for once more just before the kills, whatever
 //! the clock reads.
 
+use std::ffi::OsStr;
 use std::io::Read;
 use std::os::fd::AsFd;
-use std::os::unix::process::CommandExt;
-use std::process::{Child, ChildStdout, Command, ExitStatus, Stdio};
+use std::os::unix::process::{CommandExt, ExitStatusExt};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::mpsc::{channel, Receiver};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use brokkr_protocol::adapters::DshInvocation;
+use brokkr_drivers::adapters::DshInvocation;
 use rustix::event::PollFlags;
+use rustix::fs::{access, Access};
 use rustix::io::Errno;
 use rustix::process::{
     kill_process, kill_process_group, test_kill_process_group, waitid, Pid, Signal, WaitId,
@@ -80,17 +90,241 @@ const READ_CAP: usize = 4096;
 /// How often the wait looks whether the tool has exited.
 const POLL: Duration = Duration::from_millis(10);
 
+/// What one probe saw of a tool (#515). `V` is its version: the line
+/// doctor reports, or the bytes the tool wrote where a test reads them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Probed<V = String> {
+    /// It exited 0 within the bound, its output closed, it was reaped and
+    /// its group answered gone within the settle, and it said this.
+    Answered(V),
+    /// As [`Probed::Answered`], but the line it printed is empty.
+    Silent,
+    /// The spawn failed, and no file of that name is there ([`there`]).
+    NotFound,
+    /// The spawn failed with this error where a file is there: ENOENT
+    /// included, where its `#!` interpreter is not ([`spawned`]).
+    Unstarted(String),
+    /// SIGCHLD's default was refused, so nothing was spawned.
+    NotAsked,
+    /// As [`Probed::Answered`], but its status was not success: how it
+    /// ended, and the first line of its standard error through `Safe`,
+    /// empty when it wrote none.
+    Exited { ended: Ended, said: String },
+    /// Anything else: the bound passed, the output did not close, the
+    /// group was not gone or the status not read by the settle, or the
+    /// leader was reaped by someone else.
+    Unanswered,
+}
+
+/// How a leader whose status was read and is not success ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Ended {
+    /// It exited with this code.
+    Code(i32),
+    /// This signal ended it.
+    Signal(i32),
+}
+
+impl Ended {
+    /// How `status` ended. The reap asks for no stopped child, so a
+    /// status with no exit code is a signalled one.
+    fn of(status: ExitStatus) -> Ended {
+        match status.code() {
+            Some(code) => Ended::Code(code),
+            None => Ended::Signal(libc::WTERMSIG(status.into_raw())),
+        }
+    }
+}
+
+impl<V> Probed<V> {
+    /// The version, only where the tool answered with one.
+    pub(super) fn answer(self) -> Option<V> {
+        match self {
+            Probed::Answered(version) => Some(version),
+            Probed::Silent
+            | Probed::NotFound
+            | Probed::Unstarted(_)
+            | Probed::NotAsked
+            | Probed::Exited { .. }
+            | Probed::Unanswered => None,
+        }
+    }
+}
+
+impl Probed {
+    /// The version as [`tool_version`] gives it: an empty line where the
+    /// tool answered with none, and `None` where it did not answer.
+    pub(super) fn version(&self) -> Option<String> {
+        let silent = (*self == Probed::Silent).then(String::new);
+        self.clone().answer().or(silent)
+    }
+}
+
+/// What one probe saw, and the file it spawned to see it (#515): the
+/// path a found line names. `None` where nothing was spawned by a path:
+/// `execvp`'s own search spawned it, or nothing was spawned at all.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Probe {
+    pub(super) probed: Probed,
+    pub(super) at: Option<PathBuf>,
+}
+
+impl From<Probed> for Probe {
+    fn from(probed: Probed) -> Probe {
+        Probe { probed, at: None }
+    }
+}
+
+impl Probe {
+    /// [`Probed::version`].
+    pub(super) fn version(&self) -> Option<String> {
+        self.probed.version()
+    }
+}
+
 pub(super) fn tool_version(program: &str) -> Option<String> {
-    let mut command = Command::new(program);
+    tool_probed(program).version()
+}
+
+/// What `program` did when doctor asked its version (#515), looked up on
+/// `PATH` ([`probed_on`]).
+pub(super) fn tool_probed(program: &str) -> Probe {
+    let path = std::env::var_os("PATH");
+    probed_on(program, path.as_deref())
+}
+
+/// [`tool_probed`], with `program` looked up on `search`.
+pub(super) fn probed_on(program: &str, search: Option<&OsStr>) -> Probe {
     // POSIX `sh` has no portable `--version`; dash exits 2 for it even
     // though the executable is healthy. The exec adapter needs presence,
     // not a shell brand, so probe the one operation every `sh` promises.
-    if program == "sh" {
-        command.args(["-c", "printf 'POSIX shell'"]);
-        return answered(command, VERSION_BOUND).map(|out| String::from_utf8_lossy(&out).into());
+    let sh = program == "sh";
+    let args: &[&str] = match sh {
+        true => &["-c", "printf 'POSIX shell'"],
+        false => &["--version"],
+    };
+    let read: fn(Vec<u8>) -> String = match sh {
+        true => |out| String::from_utf8_lossy(&out).into(),
+        false => |out| safe_line(&out),
+    };
+    let line = |out| Some(read(out)).filter(|line: &String| !line.is_empty());
+    let mut at = None;
+    let spawn = || spawned(program, search, args, &mut at);
+    let probed = probed_by(spawn, VERSION_BOUND, &mut sent, disposed, line);
+    Probe { probed, at }
+}
+
+/// The child spawned for `program` with `args`, and in `at` the file it
+/// is, searched for as `execvp` searches. Each file of that name on
+/// `search` that this user may execute ([`candidates`]) is spawned in
+/// turn by its path, with `program` as its argv[0]. A spawn that fails
+/// with an error [`passed_over`] holds (ENOENT where its `#!` interpreter
+/// or its loader is missing, EACCES where its exec is denied) goes on to
+/// the next, as `execvp` does: no child exists after a failed spawn, so
+/// nothing is killed, settled or reaped twice. The first whose spawn does
+/// anything else is the one spawned and named; when every one failed so,
+/// it could not be started, and the one [`reported`] is named. With no
+/// candidate, `program` is spawned as it is: a path is its own file, and
+/// a name keeps `execvp`'s own search, naming no file. Its failed spawn
+/// could not start it only where a file of that name is [`there`], and
+/// is otherwise not found, whatever the errno ([`unspawned`]).
+fn spawned<V>(
+    program: &str,
+    search: Option<&OsStr>,
+    args: &[&str],
+    at: &mut Option<PathBuf>,
+) -> Result<Child, Probed<V>> {
+    let command = |file: &Path| {
+        let mut command = Command::new(file);
+        command.arg0(program).args(args);
+        command
+    };
+    let mut unstarted = None;
+    for candidate in candidates(program, search) {
+        match spawn(&mut command(&candidate)) {
+            Err(error) if passed_over(&error) => {
+                unstarted = Some(reported(unstarted, (candidate, error)));
+            }
+            spawned => {
+                *at = Some(candidate);
+                return spawned.map_err(|error| Probed::Unstarted(error.to_string()));
+            }
+        }
     }
-    command.arg("--version");
-    answered(command, VERSION_BOUND).map(|out| safe_line(&out))
+    if let Some((candidate, error)) = unstarted {
+        *at = Some(candidate);
+        return Err(Probed::Unstarted(error.to_string()));
+    }
+    *at = program.contains('/').then(|| PathBuf::from(program));
+    let spawned = spawn(&mut command(Path::new(program)));
+    spawned.map_err(|error| unspawned(error, there(program, search)))
+}
+
+/// Whether a regular file `program` names is there, after links: the
+/// file a path names, and for a name one of that name in some entry of
+/// `search`, split as [`candidates`] splits it. A directory is no file,
+/// and neither is one this user cannot stat.
+fn there(program: &str, search: Option<&OsStr>) -> bool {
+    if program.contains('/') {
+        return file(Path::new(program));
+    }
+    (search.into_iter().flat_map(std::env::split_paths)).any(|dir| file(&dir.join(program)))
+}
+
+/// The errors after which glibc's `execvpe` (posix/execvpe.c) tries the
+/// next file on PATH; any other ends its search there.
+const PASSED_OVER: [Errno; 6] = [
+    Errno::ACCESS,
+    Errno::NOENT,
+    Errno::STALE,
+    Errno::NOTDIR,
+    Errno::NODEV,
+    Errno::TIMEDOUT,
+];
+
+/// Whether a candidate whose spawn failed with `error` is passed over for
+/// the next, as `execvp` passes it over ([`PASSED_OVER`]).
+fn passed_over(error: &std::io::Error) -> bool {
+    Errno::from_io_error(error).is_some_and(|errno| PASSED_OVER.contains(&errno))
+}
+
+/// A candidate and the error its spawn failed with.
+type Failed = (PathBuf, std::io::Error);
+
+/// Which failed candidate a walk in which every spawn failed reports, of
+/// `kept` (the earlier ones' choice) and `failed` (the next): the first
+/// that failed with EACCES, as `execvpe` reports EACCES when any file
+/// gave it, and otherwise the first.
+fn reported(kept: Option<Failed>, failed: Failed) -> Failed {
+    let denied = |error: &std::io::Error| Errno::from_io_error(error) == Some(Errno::ACCESS);
+    match kept {
+        Some(kept) if denied(&kept.1) || !denied(&failed.1) => kept,
+        _ => failed,
+    }
+}
+
+/// What a spawn that failed with `error` saw, where `there` says whether
+/// a file of the name it spawned is [`there`]: it could not be started
+/// only where one is, a file whose `#!` interpreter is missing (ENOENT)
+/// included, and otherwise it is not found, whatever the errno (EACCES
+/// from a directory this user may not search, ENOTDIR from a file listed
+/// as one).
+fn unspawned<V>(error: std::io::Error, there: bool) -> Probed<V> {
+    match there {
+        true => Probed::Unstarted(error.to_string()),
+        false => Probed::NotFound,
+    }
+}
+
+/// `command` spawned as a probe spawns it: stdin null, both outputs
+/// piped, in a process group of its own.
+fn spawn(command: &mut Command) -> std::io::Result<Child> {
+    command
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .process_group(0)
+        .spawn()
 }
 
 /// The version of a SELECTED executable, asked as native asks it: the
@@ -117,47 +351,105 @@ fn answered(command: Command, bound: Duration) -> Option<Vec<u8>> {
 /// [`disposed`] on the host, a played answer in a test. A default that
 /// `set` refuses spawns nothing.
 fn answered_with(
-    mut command: Command,
+    command: Command,
     bound: Duration,
     call: &mut Calls<'_>,
     set: Sigaction,
 ) -> Option<Vec<u8>> {
-    let _waited = ChildrenWaited::held(set)?;
-    let deadline = Instant::now() + bound;
-    let spawned = command
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::null())
-        .process_group(0)
-        .spawn();
-    settled(spawned.ok()?, deadline, call)
+    probed_with(command, bound, call, set, Some).answer()
 }
 
-/// What the spawned `child` answered by `deadline`, once its group and
-/// it are killed and it is reaped. Both kills are sent before the reap,
-/// while the leader is unreaped and its zombie pins the group's id, so
-/// neither lands on a recycled id; a leader the probe cannot wait for is
-/// sent neither. After the reap the group is only asked ([`group_gone`]).
+/// What `command` did, probed as [`answered_with`] probes it, with what
+/// it wrote read by `read`: `None` from `read` is a tool that printed no
+/// version. A default that `set` refuses spawns nothing.
+fn probed_with<V>(
+    mut command: Command,
+    bound: Duration,
+    call: &mut Calls<'_>,
+    set: Sigaction,
+    read: impl FnOnce(Vec<u8>) -> Option<V>,
+) -> Probed<V> {
+    let spawned = || spawn(&mut command).map_err(|error| unspawned(error, false));
+    probed_by(spawned, bound, call, set, read)
+}
+
+/// What the child `spawn` gives did, probed as [`answered_with`] probes
+/// it; `spawn` runs only once SIGCHLD's default is held, and a default
+/// that `set` refuses spawns nothing.
+fn probed_by<V>(
+    spawn: impl FnOnce() -> Result<Child, Probed<V>>,
+    bound: Duration,
+    call: &mut Calls<'_>,
+    set: Sigaction,
+    read: impl FnOnce(Vec<u8>) -> Option<V>,
+) -> Probed<V> {
+    let Some(_waited) = ChildrenWaited::held(set) else {
+        return Probed::NotAsked;
+    };
+    let deadline = Instant::now() + bound;
+    match spawn() {
+        Ok(child) => settled_with(child, deadline, call, read),
+        Err(unspawned) => unspawned,
+    }
+}
+
+/// Each file `execvp` may run for `binary` on `search`, in its order:
+/// every regular file of that name this user may execute. A binary that
+/// names a path is not searched for, and has none. `boundary::on_path`
+/// asks no execute permission, so it is asked here.
+pub(super) fn candidates<'a>(
+    binary: &'a str,
+    search: Option<&'a OsStr>,
+) -> impl Iterator<Item = PathBuf> + 'a {
+    let search = search.filter(|_| !binary.contains('/'));
+    (search.into_iter().flat_map(std::env::split_paths))
+        .map(move |dir| dir.join(binary))
+        .filter(|candidate| executable(candidate))
+}
+
+/// A regular file, after links, that this user may execute: `execvp`
+/// skips one whose execute bit is someone else's.
+fn executable(candidate: &Path) -> bool {
+    file(candidate) && access(candidate, Access::EXEC_OK).is_ok()
+}
+
+/// A regular file, after links, that this user may stat.
+fn file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|meta| meta.is_file())
+}
+
+/// What the spawned `child` did by `deadline`, once its group and it are
+/// killed and it is reaped. Both kills are sent before the reap, while
+/// the leader is unreaped and its zombie pins the group's id, so neither
+/// lands on a recycled id; a leader the probe cannot wait for is sent
+/// neither. After the reap the group is only asked ([`group_gone`]).
 ///
 /// One group kill is enough, so it is not repeated: once the kernel has
 /// delivered SIGKILL to a group, no member of it can fork a new one. A
 /// member doctor may not signal (EPERM) is not killed, keeps the group,
-/// and so the read is no version: fail-closed.
-fn settled(mut child: Child, deadline: Instant, call: &mut Calls<'_>) -> Option<Vec<u8>> {
-    let read = drained(child.stdout.take(), deadline);
+/// and so the read is unanswered: fail-closed. Its standard error is read
+/// only once all of that is settled, so it moves no kill.
+fn settled_with<V>(
+    mut child: Child,
+    deadline: Instant,
+    call: &mut Calls<'_>,
+    read: impl FnOnce(Vec<u8>) -> Option<V>,
+) -> Probed<V> {
+    let out = drained(child.stdout.take(), deadline);
+    let err = drained(child.stderr.take(), deadline);
     let exited = match exited_by(&child, deadline) {
-        Leader::Reaped => return None,
+        Leader::Reaped => return Probed::Unanswered,
         Leader::Exited => true,
         Leader::Running => false,
     };
     let left = deadline.saturating_duration_since(Instant::now());
-    let output = exited.then(|| read.recv_timeout(left).ok()).flatten();
+    let output = exited.then(|| out.recv_timeout(left).ok()).flatten();
     let leader = Pid::from_child(&child);
     // One last look just before the kills, whatever the clock reads: a
     // leader that is no child to wait for is sent neither, even when its
     // ECHILD was first seen past the deadline, which `before` refuses.
     if seen(leader) == Some(Leader::Reaped) {
-        return None;
+        return Probed::Unanswered;
     }
     // Neither kill's own answer is read: the bounded reap shows whether
     // the leader ended, and the kernel's answer whether the group did.
@@ -168,10 +460,27 @@ fn settled(mut child: Child, deadline: Instant, call: &mut Calls<'_>) -> Option<
     // so a killed group's end is observed on the timed-out path too.
     let status = reaped(&mut child, settle);
     let gone = status.is_some() && group_gone(leader, settle, call);
-    let answered = gone && status.is_some_and(|status| status.success());
-    match output {
-        Some(Answer::Closed(bytes)) => answered.then_some(bytes),
-        Some(Answer::Expired) | None => None,
+    match (output, status.filter(|_| gone)) {
+        (Some(Answer::Closed(bytes)), Some(status)) if status.success() => {
+            read(bytes).map_or(Probed::Silent, Probed::Answered)
+        }
+        (Some(Answer::Closed(_)), Some(status)) => Probed::Exited {
+            ended: Ended::of(status),
+            said: said(err, deadline),
+        },
+        (Some(Answer::Expired) | None, _) | (_, None) => Probed::Unanswered,
+    }
+}
+
+/// The first line a tool that failed wrote on its standard error, through
+/// `Safe`; empty when it wrote none, or its pipe was still held open at
+/// `deadline`. Its group is gone by now, so only a descendant that left
+/// the group can hold the pipe, and only to `deadline`.
+fn said(err: Receiver<Answer>, deadline: Instant) -> String {
+    let left = deadline.saturating_duration_since(Instant::now());
+    match err.recv_timeout(left) {
+        Ok(Answer::Closed(bytes)) => safe_line(&bytes),
+        Ok(Answer::Expired) | Err(_) => String::new(),
     }
 }
 
@@ -362,7 +671,10 @@ enum Answer {
 
 /// How `pipe` ended by `deadline`, read on a thread of its own so the
 /// wait keeps its bound.
-fn drained(pipe: Option<ChildStdout>, deadline: Instant) -> Receiver<Answer> {
+fn drained<P>(pipe: Option<P>, deadline: Instant) -> Receiver<Answer>
+where
+    P: Read + AsFd + Send + 'static,
+{
     let (sender, received) = channel();
     std::thread::spawn(move || {
         let answer = pipe.map_or(Answer::Expired, |pipe| kept(pipe, deadline));
@@ -431,4 +743,4 @@ fn seen(leader: Pid) -> Option<Leader> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;

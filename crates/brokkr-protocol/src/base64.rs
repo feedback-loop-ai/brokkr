@@ -1,9 +1,9 @@
 //! One RFC 4648 base64 codec for the workspace (#1277, decision 0071 ruling 5).
 //!
 //! Previously `secret.rs` held the workspace's only base64 encoder; it moved
-//! here so known-plaintext secret masking (`secret`) and the dsh hands
-//! overlay / `hands serve` (`hands`) share one encoder and one strict
-//! unpadded base64url decoder, with zero external dependency.
+//! here so known-plaintext secret masking (`brokkr-hands`' `secret`) and the
+//! dsh hands overlay / `hands serve` (its `hands`) share one encoder and one
+//! strict unpadded base64url decoder, with zero external dependency.
 
 use thiserror::Error;
 
@@ -48,15 +48,19 @@ fn encode(bytes: &[u8], alphabet: &[u8; 64], pad: bool) -> String {
     out
 }
 
-pub(crate) fn encode_std(bytes: &[u8]) -> Vec<u8> {
+/// Encode `bytes` as RFC 4648 Section 4 base64 with `=` padding, a form
+/// the secret masker also looks for.
+pub fn encode_std(bytes: &[u8]) -> Vec<u8> {
     encode(bytes, B64_STD, true).into_bytes()
 }
 
-pub(crate) fn encode_std_nopad(bytes: &[u8]) -> Vec<u8> {
+/// [`encode_std`] without its padding.
+pub fn encode_std_nopad(bytes: &[u8]) -> Vec<u8> {
     encode(bytes, B64_STD, false).into_bytes()
 }
 
-pub(crate) fn encode_url(bytes: &[u8]) -> Vec<u8> {
+/// Encode `bytes` as RFC 4648 Section 5 base64url with `=` padding.
+pub fn encode_url(bytes: &[u8]) -> Vec<u8> {
     encode(bytes, B64_URL, true).into_bytes()
 }
 
