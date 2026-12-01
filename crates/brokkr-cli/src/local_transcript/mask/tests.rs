@@ -279,6 +279,59 @@ fn a_store_that_stands_and_cannot_be_read_refuses_the_transcript_by_name() {
     }
 }
 
+/// How a store that stands turns unreadable to a lookup: the directory it
+/// stands in loses search permission, either with the store left at its path,
+/// or with the path made a link into it, which the first lookup finds
+/// standing and only the next one fails to follow.
+#[derive(Debug, Clone, Copy)]
+enum Shut {
+    Parent,
+    BehindALink,
+}
+
+/// #1461: a store whose lookup fails, after it was found standing too, never
+/// reads as absent: the transcript is refused by name and shows nothing, for
+/// the pinned store and the one beside the journal.
+#[test]
+fn a_store_whose_lookup_fails_refuses_the_transcript_by_name() {
+    let (host_val, local_val) = ("fake-host-1461br3", "fake-beside-1461br3");
+    for shut in [Shut::Parent, Shut::BehindALink] {
+        for (pinned, shuts_beside) in [(true, false), (true, true), (false, true)] {
+            let (_dir, root, journal, beside, host) = mask_dirs();
+            store_set(&host, "DASHSCOPE_API_KEY", host_val).unwrap();
+            store_set(&beside, "GH_TOKEN", local_val).unwrap();
+            let broken = if shuts_beside { &beside } else { &host };
+            let within = match shut {
+                Shut::Parent => broken.parent().unwrap().to_path_buf(),
+                Shut::BehindALink => {
+                    let away = root.join("away");
+                    std::fs::create_dir(&away).unwrap();
+                    std::fs::rename(broken, away.join("secrets.env")).unwrap();
+                    std::os::unix::fs::symlink(away.join("secrets.env"), broken).unwrap();
+                    away
+                }
+            };
+            let mode =
+                |mode| std::fs::set_permissions(&within, std::fs::Permissions::from_mode(mode));
+
+            mode(0o000).unwrap();
+            let read = mask_run_secrets(
+                sample_read(&format!("host={host_val} beside={local_val}")),
+                Ok(pinned.then_some(host.as_path())),
+                &journal,
+            );
+            mode(0o700).unwrap();
+
+            assert_refused_naming(&read, broken, "Permission denied (os error 13)");
+            let shown = format!("{read:?}");
+            assert!(
+                !shown.contains(host_val) && !shown.contains(local_val),
+                "{shut:?} {shown}"
+            );
+        }
+    }
+}
+
 #[test]
 fn the_unreadable_store_refusal_says_the_stores_own_words() {
     let (_dir, _root, journal, beside, _host) = mask_dirs();

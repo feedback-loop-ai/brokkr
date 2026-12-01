@@ -460,10 +460,9 @@ fn resolve_missing_name_names_the_secret_and_the_path_only() {
 #[test]
 fn corrupt_and_unavailable_store_paths_fail_without_exposing_bytes() {
     let dir = tempfile::tempdir().unwrap();
+    // Nothing stands at the path, so the store holds no entry (#1461).
     let missing = dir.path().join("missing.env");
-    assert!(read_store(&missing)
-        .unwrap_err()
-        .contains("cannot read secrets store"));
+    assert_eq!(read_store(&missing).map(|entries| entries.len()), Ok(0));
 
     #[cfg(unix)]
     {
@@ -556,6 +555,71 @@ fn store_write_remove_and_empty_resolve_cover_refusal_boundaries() {
     let missing = dir.path().join("absent.env");
     assert!(!store_remove(&missing, "TOKEN").unwrap());
     assert!(resolve_bindings(&missing, &[]).unwrap().is_empty());
+}
+
+/// #1461: a store is absent only where nothing stands at its path. A lookup
+/// that fails, after the store was found standing or at once, and a dangling
+/// link refuse every reader of the store, naming the path and the cause.
+#[test]
+fn a_store_that_stands_and_cannot_be_looked_up_refuses_every_reader() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let shut = root.join("shut");
+    std::fs::create_dir(&shut).unwrap();
+    let under_shut = store_at(&shut, "secrets.env", b"TOKEN=fake-value-1461\n", 0o600);
+    // The first lookup finds this link standing; the next one, which follows
+    // it, is refused search permission.
+    let through = root.join("through.env");
+    symlink(&under_shut, &through).unwrap();
+    let dangling = root.join("dangling.env");
+    symlink(root.join("gone.env"), &dangling).unwrap();
+    let mode = |mode| std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(mode));
+    let denied = "Permission denied (os error 13)";
+    let cases = [
+        (&through, denied),
+        (&under_shut, denied),
+        (&dangling, "No such file or directory (os error 2)"),
+    ];
+
+    mode(0o000).unwrap();
+    let answers = cases.map(|(path, _)| {
+        let names = store_names(path).map(|names| names.len());
+        let removed = store_remove(path, "TOKEN");
+        let held = store_bindings(path).map(|held| held.len());
+        (names, removed, held)
+    });
+    mode(0o700).unwrap();
+
+    for ((path, cause), answer) in cases.into_iter().zip(answers) {
+        let refused = format!("cannot read secrets store {}: {cause}", path.display());
+        let expected = (
+            Err(refused.clone()),
+            Err(refused.clone()),
+            Err(refused.clone()),
+        );
+        assert_eq!(answer, expected);
+    }
+}
+
+/// Where nothing stands, every reader finds nothing; where a store stands,
+/// [`store_bindings`] gives each of its bindings, in the store's own order.
+#[test]
+fn only_a_path_nothing_stands_at_holds_no_binding() {
+    let dir = tempfile::tempdir().unwrap();
+    let absent = dir.path().join("absent.env");
+    assert_eq!(store_names(&absent), Ok(Vec::new()));
+    assert_eq!(store_remove(&absent, "TOKEN"), Ok(false));
+    assert!(store_bindings(&absent).unwrap().is_empty());
+    assert!(!absent.exists(), "a remove writes no store");
+
+    let present = store_at(dir.path(), "present.env", b"B=fake-b\nA=fake-a\n", 0o600);
+    let held = store_bindings(&present).unwrap();
+    let pairs: Vec<(&str, &[u8])> = held
+        .iter()
+        .map(|bound| (bound.name(), bound.secret().expose_for_spawn()))
+        .collect();
+    assert_eq!(pairs, [("B", &b"fake-b"[..]), ("A", &b"fake-a"[..])]);
 }
 
 /// Each write refusal reads as the `format!` that built it did, tempfile's

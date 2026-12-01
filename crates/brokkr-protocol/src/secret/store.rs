@@ -73,6 +73,30 @@ pub(super) enum WriteRefusal {
     },
 }
 
+/// Whether anything stands at `path`. A store is absent only where
+/// `symlink_metadata` reports `NotFound` (#1461): any other lookup error
+/// refuses, naming the path and the cause, so a store that cannot be looked
+/// up is never read as holding nothing. A dangling link stands, and its open
+/// refuses.
+pub(super) fn stands(path: &Path) -> Result<bool, StoreError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(StoreError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// Every parsed entry as a binding, in the store's own order.
+pub(super) fn bind_every(entries: Vec<(String, Secret)>) -> Vec<BoundSecret> {
+    entries
+        .into_iter()
+        .map(|(name, secret)| BoundSecret { name, secret })
+        .collect()
+}
+
 /// Read the store behind `file`, which `path` only names in a cause.
 /// Refuses a store whose permissions are broader than 0600 — ssh's
 /// posture; a silent read of a world-readable file would make the

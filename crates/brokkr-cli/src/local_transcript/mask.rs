@@ -169,23 +169,15 @@ fn gather_bindings(stores: &[PathBuf]) -> Result<Gathered, UnreadableStore> {
     Ok(out)
 }
 
-/// `store`'s values: none where nothing stands at its path. Anything else
-/// that yields no values is a refusal, a broken link or a path that cannot be
-/// looked up included.
+/// `store`'s values, from the store reader's one open
+/// ([`secret::store_bindings`]): none where nothing stands at its path.
+/// Anything else that yields no values is a refusal, a broken link or a path
+/// that cannot be looked up included.
 fn store_values(store: &Path) -> Result<Vec<BoundSecret>, UnreadableStore> {
-    if std::fs::symlink_metadata(store)
-        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
-    {
-        return Ok(Vec::new());
-    }
-    std::fs::metadata(store)
-        .map_err(|error| format!("cannot read secrets store {}: {error}", store.display()))
-        .and_then(|_| secret::store_names(store))
-        .and_then(|names| secret::resolve_bindings(store, &names))
-        .map_err(|reason| UnreadableStore {
-            path: store.to_path_buf(),
-            reason,
-        })
+    secret::store_bindings(store).map_err(|reason| UnreadableStore {
+        path: store.to_path_buf(),
+        reason,
+    })
 }
 
 fn no_values_notice(stores: &str) -> String {

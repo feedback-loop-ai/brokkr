@@ -274,9 +274,15 @@ fn quoted_reference(text: &str, at: usize, name_end: usize) -> &str {
 // ---------------------------------------------------------------------
 
 /// Parse the store at `path` through the one handle the typed reader
-/// checks and reads. The typed cause becomes text only here.
+/// checks and reads; no entry where nothing stands there
+/// ([`store::stands`]). The typed cause becomes text only here.
 fn read_store(path: &Path) -> Result<Vec<(String, Secret)>, String> {
-    open_store(path).map_err(|error| error.to_string())
+    store::stands(path)
+        .and_then(|stands| match stands {
+            true => open_store(path),
+            false => Ok(Vec::new()),
+        })
+        .map_err(|error| error.to_string())
 }
 
 /// The path's mode refuses before any open, as it always has, so a broad
@@ -395,20 +401,22 @@ pub fn store_set(path: &Path, name: &str, value: &str) -> Result<Option<String>,
 /// `brokkr system secrets list`: names, never values. There is no value-printing
 /// verb anywhere — that is the one thing decision 0012 exists to prevent.
 pub fn store_names(path: &Path) -> Result<Vec<String>, String> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
     Ok(read_store(path)?
         .into_iter()
         .map(|(name, _)| name)
         .collect())
 }
 
+/// Every binding the store at `path` holds, from one open, for a read
+/// surface to mask against: none where nothing stands there, and a refusal
+/// for anything else that yields none, so no second lookup answers for a
+/// store the first one saw (#1461).
+pub fn store_bindings(path: &Path) -> Result<Vec<BoundSecret>, String> {
+    read_store(path).map(store::bind_every)
+}
+
 /// `brokkr system secrets remove`: Ok(true) when the name existed.
 pub fn store_remove(path: &Path, name: &str) -> Result<bool, String> {
-    if !path.exists() {
-        return Ok(false);
-    }
     let mut entries = read_store(path)?;
     let before = entries.len();
     entries.retain(|(n, _)| n != name);
