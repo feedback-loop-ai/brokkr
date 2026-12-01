@@ -2,11 +2,133 @@
 //! of `fold.rs`, which `release` would take past its 800 lines (decision
 //! 0065 slice two, U8e3; operator ruling of 2026-10-11).
 
-use super::{
-    acceptance_refusal, out_of_place, Cursor, EventEnvelope, FoldError, OperatorCommand, Run,
-    RunState,
-};
+use super::{out_of_place, terminal, Cursor, EventEnvelope, FoldError, Run, RunState, Status};
 use crate::payload;
+
+/// The commands an operator gives a live run, through `brokkr runs operator`
+/// or the Looper bridge, and the word the journal records for each. A
+/// word outside the set can still reach the journal as an
+/// `operator/commanded` on a live run (the bridge journals the word it
+/// was sent), and an acceptance of one folds to
+/// [`FoldError::UnknownCommand`]. The bridge's door answers a word it
+/// does not take on a terminal run, and a reserved annotation word, with
+/// nothing journaled (decision 0108 ruling 4, #440 fix round 440c4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OperatorCommand {
+    /// Moves a parked run back to running, into the phase it parked in.
+    Retry,
+    /// Concludes the run wherever it stands, riding an in-flight attempt
+    /// to its boundary first.
+    Stop,
+    /// Releases the writer reservation of a run's ended attempts on the
+    /// operator's attestation that every process they owned has ended
+    /// (decision 0065 slice two, U8e3). It moves nothing: the attempts stay
+    /// as they ended, and the run where it stands.
+    Release,
+}
+
+impl OperatorCommand {
+    /// Every command, in the order `brokkr runs operator` names them.
+    pub const ALL: [OperatorCommand; 3] = [
+        OperatorCommand::Retry,
+        OperatorCommand::Stop,
+        OperatorCommand::Release,
+    ];
+
+    /// The word `operator/commanded` records.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            OperatorCommand::Retry => "retry",
+            OperatorCommand::Stop => "stop",
+            OperatorCommand::Release => "release",
+        }
+    }
+
+    /// The command a typed or journaled word names, or `None` for a word
+    /// outside the set.
+    pub fn parse(word: &str) -> Option<OperatorCommand> {
+        Self::ALL
+            .into_iter()
+            .find(|command| command.as_str() == word)
+    }
+}
+
+/// Why an operator command was refused: the word `operator/rejected`
+/// journals as its `reason`. Two kinds of refusal share it. A command
+/// the run could never have taken names its condition; a command that
+/// was legal when asked and illegal by the time its disposition was
+/// written is [`Refusal::LostFence`], a run that moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refusal {
+    /// Not a word in [`OperatorCommand`].
+    CommandNotAllowed,
+    /// The run had already reached `Completed`/`Stopped`. Named for the
+    /// [`FoldError`] an acceptance there would mint, since that error is
+    /// what the refusal exists to prevent.
+    AfterTerminal,
+    /// `retry` asked of a run that is not parked.
+    RunNotAwaitingOperator,
+    /// `retry` asked of a run parked before it entered any phase (a
+    /// selector with no strategy and no default parks at `Start`), so
+    /// there is no phase to return to.
+    NoPhaseToRetry,
+    /// The run moved beneath the command: legal when the operator asked,
+    /// illegal by the time the disposition was written.
+    LostFence,
+    /// The caller's cursor no longer describes the run's head: the
+    /// fenced path's word for a race, `LostFence`'s counterpart on the
+    /// side that HAS a cursor to be stale.
+    StaleCursor,
+    /// A replayed command id whose `operator/commanded` is journaled with
+    /// no disposition after it.
+    IncompleteCommandReplay,
+    /// A replayed rejection whose journaled payload carries no reason.
+    PreviouslyRejected,
+}
+
+impl Refusal {
+    /// The word the journal records.
+    pub const fn word(self) -> &'static str {
+        match self {
+            Refusal::CommandNotAllowed => "command_not_allowed",
+            Refusal::AfterTerminal => "after_terminal",
+            Refusal::RunNotAwaitingOperator => "run_not_awaiting_operator",
+            Refusal::NoPhaseToRetry => "no_phase_to_retry",
+            Refusal::LostFence => "lost_fence",
+            Refusal::StaleCursor => "stale_cursor",
+            Refusal::IncompleteCommandReplay => "incomplete_command_replay",
+            Refusal::PreviouslyRejected => "previously_rejected",
+        }
+    }
+}
+
+/// Would an `operator/accepted` for `command` fold against this state,
+/// and if not, which condition refuses it? The one rule both sides read:
+/// [`fold`](super::fold) refuses an acceptance this names, and the engine asks it
+/// before writing one, because events are immutable and an acceptance
+/// that lands where fold refuses it is a journal that stops folding from
+/// that seq on.
+///
+/// Whether the acceptance disposes of the command still pending is the
+/// other half of fold's check, and is the writer's to fence: this rule
+/// reads the run, not the command queue.
+/// - A run that has gone `Completed`/`Stopped` takes no acceptance.
+/// - `retry` moves a run from parked back to running, so it needs the
+///   run still parked, and a phase to return to.
+/// - `stop` is a live kill switch and lands wherever a live run stands, and
+///   `release`, which moves nothing, lands wherever one stands too.
+pub fn acceptance_refusal(state: &RunState, command: OperatorCommand) -> Option<Refusal> {
+    if terminal(state.run.status()) {
+        return Some(Refusal::AfterTerminal);
+    }
+    match command {
+        OperatorCommand::Retry if state.run.status() != Status::AwaitingOperator => {
+            Some(Refusal::RunNotAwaitingOperator)
+        }
+        OperatorCommand::Retry if state.phase.is_none() => Some(Refusal::NoPhaseToRetry),
+        OperatorCommand::Retry | OperatorCommand::Stop | OperatorCommand::Release => None,
+    }
+}
 
 pub(super) fn command(state: &mut RunState, event: &EventEnvelope) -> Result<(), FoldError> {
     let commanded = payload::OperatorCommanded::read(event)?;
