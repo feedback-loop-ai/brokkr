@@ -224,10 +224,11 @@ fn the_session_drill_masks_a_bound_value_and_says_what_it_covered() {
     );
     assert_eq!(
         parsed["notices"],
-        json!([
-            "secrets masked against the store's current values for GH_TOKEN; a value \
-                rotated or removed since the run is not masked"
-        ])
+        json!([format!(
+            "secrets masked against current values from {} for GH_TOKEN; a value rotated or \
+             removed since the run is not masked",
+            store.display()
+        )])
     );
     assert!(PAGE.contains("for (const notice of (view.body && view.body.notices) ?? [])"));
 

@@ -191,6 +191,16 @@ fn journal_with_manifest(db: &Path, manifest: Value, started: Value, checkpoint:
 
 /// The shared reader's result for `world`'s recorded reference. A
 /// recorded reference needs no projects home, so the shell passes none.
+/// The one masked notice for `names`, naming the store beside `world`'s
+/// journal.
+fn masked_notice(world: &World, names: &str) -> String {
+    format!(
+        "secrets masked against current values from {} for {names}; a value rotated or removed \
+         since the run is not masked",
+        world.db.with_file_name("secrets.env").display()
+    )
+}
+
 fn world_subject(world: &World) -> brokkr_view::Subject {
     brokkr_view::Subject {
         run: "r222".to_string(),
@@ -1144,8 +1154,7 @@ fn the_command_masks_a_bound_value_and_states_what_a_rotation_leaves() {
         "ghp-bound-7f3a9c",
     )
     .unwrap();
-    let notice = "secrets masked against the store's current values for GH_TOKEN; a value \
-                  rotated or removed since the run is not masked";
+    let notice = masked_notice(&world, "GH_TOKEN");
 
     let json_face = command(&world, &["--json"]);
     assert!(json_face.status.success());
@@ -1307,11 +1316,7 @@ fn assert_metadata_stays_out_of_surfaces(
     assert_eq!(format!("{}\n", browser.body).as_bytes(), json_face.stdout);
     assert_eq!(
         document["notices"],
-        json!([
-            notice,
-            "secrets masked against the store's current values for GH_TOKEN; a value \
-             rotated or removed since the run is not masked"
-        ])
+        json!([notice, masked_notice(&world, "GH_TOKEN")])
     );
 }
 

@@ -2224,12 +2224,15 @@ fn the_console_masks_a_bound_value_the_dsh_session_file_holds() {
         read.turns[0].blocks[0].text,
         "the token is [secret:GH_TOKEN]"
     );
-    let notice = "secrets masked against the store's current values for GH_TOKEN; a value \
-                  rotated or removed since the run is not masked";
-    assert_eq!(read.notices, vec![notice.to_string()]);
+    let notice = format!(
+        "secrets masked against current values from {} for GH_TOKEN; a value rotated or removed \
+         since the run is not masked",
+        dir.path().join("secrets.env").display()
+    );
+    assert_eq!(read.notices, vec![notice.clone()]);
     let (_, _, pane) = crate::transcript_surfaces_for_test(&read, None);
     assert!(pane.contains("[secret:GH_TOKEN]"), "{pane}");
-    assert!(pane.contains(notice), "{pane}");
+    assert!(pane.contains(&notice), "{pane}");
     assert!(!pane.contains("ghp-bound-7f3a9c"), "{pane}");
 }
 

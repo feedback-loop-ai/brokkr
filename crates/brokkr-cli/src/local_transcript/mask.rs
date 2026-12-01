@@ -1,8 +1,8 @@
-//! Pinned-store transcript masking (decision 0012 proposed 2026-11-30 addendum,
-//! #1461 item 5, R8): masks a transcript read against the run's pinned kept
-//! store (`run/started` `secrets_store`), and also against the store beside
-//! the journal when that differs (a superset of needles). An unpinned run
-//! keeps `mask_secrets`'s existing behaviour unchanged.
+//! Transcript masking (decision 0012's layer 5, #380, and its proposed
+//! 2026-11-30 addendum, #1461 item 5, R8): masks a transcript read against the
+//! run's pinned kept store (`run/started` `secrets_store`), and also against
+//! the store beside the journal when that differs (a superset of needles). An
+//! unpinned run masks against the store beside the journal alone.
 
 use std::path::{Path, PathBuf};
 
@@ -78,12 +78,11 @@ pub(crate) fn pinned_store(
 }
 
 /// Mask a transcript read against the run's pinned kept store plus the store
-/// beside `journal` whenever the two differ (R8). A run with no pin keeps
-/// [`super::mask_secrets`]'s behaviour against `store_beside(journal)` alone.
-/// A pin that cannot be read, or a store that stands and cannot be read,
-/// refuses the read ([`refused`]).
+/// beside `journal` whenever the two differ (R8). A run with no pin masks
+/// against `store_beside(journal)` alone ([`super::mask_secrets`]). A pin
+/// that cannot be read refuses the read ([`refused`]).
 pub(crate) fn mask_run_secrets(
-    mut read: TranscriptRead,
+    read: TranscriptRead,
     pinned: Result<Option<&Path>, &PinnedStoreError>,
     journal: &Path,
 ) -> TranscriptRead {
@@ -92,17 +91,25 @@ pub(crate) fn mask_run_secrets(
         Err(error) => return refused(read, error.to_string()),
     };
     let beside = super::store_beside(journal);
-    let Some(pinned) = pinned else {
-        return super::mask_secrets(read, &beside);
-    };
+    match pinned {
+        Some(pinned) if !same_store(pinned, &beside) => {
+            mask_against(read, &[pinned.to_path_buf(), beside])
+        }
+        Some(pinned) => super::mask_secrets(read, pinned),
+        None => super::mask_secrets(read, &beside),
+    }
+}
+
+/// The one masking path (#380, #1461): `read`'s prose masked against every
+/// value `stores` hold now, and one notice naming the stores masked against,
+/// or saying none held a value. A store that stands and cannot be read refuses
+/// the read ([`refused`]). A read with no turns has no prose to mask, and an
+/// already refused one keeps its own refusal.
+pub(super) fn mask_against(mut read: TranscriptRead, stores: &[PathBuf]) -> TranscriptRead {
     if !read.is_readable() {
         return read;
     }
-    let mut stores = vec![pinned.to_path_buf()];
-    if !same_store(pinned, &beside) {
-        stores.push(beside);
-    }
-    let gathered = match gather_bindings(&stores) {
+    let gathered = match gather_bindings(stores) {
         Ok(gathered) => gathered,
         Err(unreadable) => return refused(read, unreadable.to_string()),
     };
@@ -110,7 +117,7 @@ pub(crate) fn mask_run_secrets(
         return read;
     }
     if gathered.bindings.is_empty() {
-        read.notices.push(no_values_notice(&join_paths(&stores)));
+        read.notices.push(no_values_notice(&join_paths(stores)));
         return read;
     }
     apply_mask(&mut read, &gathered.bindings);
@@ -125,7 +132,7 @@ pub(crate) fn mask_run_secrets(
 
 /// A read of which nothing is shown: the one refusal a pin or a store that
 /// cannot be read reaches, `why` naming it.
-pub(super) fn refused(read: TranscriptRead, why: String) -> TranscriptRead {
+fn refused(read: TranscriptRead, why: String) -> TranscriptRead {
     TranscriptRead::refused(
         read.reference,
         read.legacy,
@@ -139,15 +146,15 @@ pub(super) fn refused(read: TranscriptRead, why: String) -> TranscriptRead {
     )
 }
 
-pub(super) struct Gathered {
-    pub(super) bindings: Vec<BoundSecret>,
-    pub(super) masked_stores: Vec<PathBuf>,
+struct Gathered {
+    bindings: Vec<BoundSecret>,
+    masked_stores: Vec<PathBuf>,
 }
 
 /// Every value `stores` hold now, and which of them held one. A store that is
 /// absent or empty holds none; the first that stands and cannot be read is
 /// the refusal.
-pub(super) fn gather_bindings(stores: &[PathBuf]) -> Result<Gathered, UnreadableStore> {
+fn gather_bindings(stores: &[PathBuf]) -> Result<Gathered, UnreadableStore> {
     let mut out = Gathered {
         bindings: Vec::new(),
         masked_stores: Vec::new(),
@@ -181,14 +188,14 @@ fn store_values(store: &Path) -> Result<Vec<BoundSecret>, UnreadableStore> {
         })
 }
 
-pub(super) fn no_values_notice(stores: &str) -> String {
+fn no_values_notice(stores: &str) -> String {
     format!(
         "secrets not masked: no values found in {stores}; a value bound from another store, or \
          removed since the run, is shown as written"
     )
 }
 
-pub(super) fn apply_mask(read: &mut TranscriptRead, bindings: &[BoundSecret]) {
+fn apply_mask(read: &mut TranscriptRead, bindings: &[BoundSecret]) {
     for turn in &mut read.turns {
         turn.ts = secret::mask_projected(&turn.ts, bindings);
         for block in &mut turn.blocks {
@@ -197,7 +204,7 @@ pub(super) fn apply_mask(read: &mut TranscriptRead, bindings: &[BoundSecret]) {
     }
 }
 
-pub(super) fn unique_names(bindings: &[BoundSecret]) -> Vec<&str> {
+fn unique_names(bindings: &[BoundSecret]) -> Vec<&str> {
     let mut names = Vec::new();
     for binding in bindings {
         let name = binding.name();
@@ -208,7 +215,7 @@ pub(super) fn unique_names(bindings: &[BoundSecret]) -> Vec<&str> {
     names
 }
 
-pub(super) fn join_paths(paths: &[PathBuf]) -> String {
+fn join_paths(paths: &[PathBuf]) -> String {
     paths
         .iter()
         .map(|path| path.display().to_string())

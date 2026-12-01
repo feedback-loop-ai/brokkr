@@ -168,32 +168,10 @@ pub(crate) fn store_beside(journal: &Path) -> PathBuf {
 /// why the notice names what was masked against and says so. A store that
 /// is absent or holds no values masks nothing and says so, naming the path,
 /// never the contents. One that stands and cannot be read refuses the read,
-/// so nothing of it is shown unmasked (#1461). A read with no turns has no
-/// prose to mask, and an already refused one keeps its own refusal.
-pub(crate) fn mask_secrets(mut read: TranscriptRead, store: &Path) -> TranscriptRead {
-    if !read.is_readable() {
-        return read;
-    }
-    let stores = [store.to_path_buf()];
-    let gathered = match mask::gather_bindings(&stores) {
-        Ok(gathered) => gathered,
-        Err(unreadable) => return mask::refused(read, unreadable.to_string()),
-    };
-    if read.turns.is_empty() {
-        return read;
-    }
-    if gathered.bindings.is_empty() {
-        read.notices
-            .push(mask::no_values_notice(&mask::join_paths(&stores)));
-        return read;
-    }
-    mask::apply_mask(&mut read, &gathered.bindings);
-    read.notices.push(format!(
-        "secrets masked against the store's current values for {}; a value rotated or \
-         removed since the run is not masked",
-        mask::unique_names(&gathered.bindings).join(", ")
-    ));
-    read
+/// so nothing of it is shown unmasked (#1461). [`mask::mask_against`] is the
+/// path, here with the one store.
+pub(crate) fn mask_secrets(read: TranscriptRead, store: &Path) -> TranscriptRead {
+    mask::mask_against(read, &[store.to_path_buf()])
 }
 
 /// The fail-closed read-boundary refusal: a fresh acquisition that no
