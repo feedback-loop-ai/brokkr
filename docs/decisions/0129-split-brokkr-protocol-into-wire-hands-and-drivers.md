@@ -179,12 +179,12 @@ order is the boundary" as a comment.
      suites included.
    - *Slice 3B* creates `brokkr-hands` and moves its row of ruling 1's table
      there. An import is not the only thing a crate boundary refuses, and
-     slice 3A leaves these for it: the items of `brokkr-protocol` the hands
-     read that are not public (the process layer's spawn door, `bounded`'s
-     refusal line, `base64`'s encoders and `object`'s reader) are made public
-     with their consumer, and the hands' suites get what they read of the
-     `cfg(test)` code: the shared fixtures, the reaper's registry readings and
-     the rerun of one test in an engine of its own.
+     slice 3A leaves these for it: what the hands read of `brokkr-protocol`
+     that has no public path of its own (`process::spawned::status`,
+     `bounded`'s refusal line by a path that is not the grammar's, `base64`'s
+     encoders and `object`'s reader) is made public with its consumer, and the
+     hands' suites get what they read of the `cfg(test)` code: the shared
+     fixtures and the reaper's registry readings.
 
    No slice creates a crate before the modules it will hold import nothing
    of the modules above them.
