@@ -7,9 +7,10 @@
 //! in the adapters tree, it reports whether the credential is delivered from
 //! the store to a dsh hands candidate, bound by a declaring seat, or ambient,
 //! and names any dsh candidate left undelivered because dsh's own tools are
-//! live. Where the realms map cannot be read, no boundary is known: every
-//! route credential is declared, not proven delivered. Names only, never a
-//! value.
+//! live. The ambient variable is warned wherever any candidate of the route is
+//! not delivered it. Where the realms map cannot be read, no boundary is
+//! known: every route credential is declared, not proven delivered. Names
+//! only, never a value.
 
 use std::path::Path;
 
@@ -156,7 +157,7 @@ fn report_map_unread(
             variable,
             &secrets_store.path,
             Seats::MapUnread(unread),
-            RouteAmbient::None,
+            RouteAmbient::default(),
         );
     }
 }
@@ -202,15 +203,7 @@ fn warn_undelivered(
     variable: &str,
     undelivered: &[(String, NotDeliveredReason)],
 ) {
-    let mut grouped: Vec<(NotDeliveredReason, Vec<&str>)> = Vec::new();
-    for (site, reason) in undelivered {
-        if let Some((_, sites)) = grouped.iter_mut().find(|(r, _)| r == reason) {
-            sites.push(site);
-        } else {
-            grouped.push((*reason, vec![site]));
-        }
-    }
-    for (reason, sites) in grouped {
+    for (reason, sites) in by_reason(undelivered) {
         let sites = sites.join(", ");
         let why = reason_phrase(reason);
         let detail = match reason {
@@ -243,32 +236,37 @@ fn reason_phrase(reason: NotDeliveredReason) -> String {
     }
 }
 
-/// Why a route's ambient credential is not delivered to any dsh candidate on
-/// that route (for `warn_ambient`'s wording).
-#[derive(Clone, Copy)]
-enum RouteAmbient {
-    None,
-    MissingFromStore,
-    NotDelivered(NotDeliveredReason),
+/// The undelivered candidates grouped by their reason, in first-seen order.
+fn by_reason(undelivered: &[(String, NotDeliveredReason)]) -> Vec<(NotDeliveredReason, Vec<&str>)> {
+    let mut grouped: Vec<(NotDeliveredReason, Vec<&str>)> = Vec::new();
+    for (site, reason) in undelivered {
+        if let Some((_, sites)) = grouped.iter_mut().find(|(r, _)| r == reason) {
+            sites.push(site);
+        } else {
+            grouped.push((*reason, vec![site]));
+        }
+    }
+    grouped
 }
 
-fn route_ambient_kind(
-    has_delivered: bool,
-    undelivered: &[(String, NotDeliveredReason)],
-) -> RouteAmbient {
-    if has_delivered {
-        RouteAmbient::MissingFromStore
-    } else if let Some((_, reason)) = undelivered.first() {
-        RouteAmbient::NotDelivered(*reason)
-    } else {
-        RouteAmbient::None
-    }
+/// What an inspected bundle's candidates make of one route's ambient
+/// variable, for `warn_ambient`'s wording. A report with no bundle to ask
+/// holds the default and says nothing of them.
+#[derive(Clone, Copy, Default)]
+struct RouteAmbient<'a> {
+    /// The store holds the variable.
+    in_store: bool,
+    /// A candidate is delivered it where the store holds it.
+    delivered: bool,
+    /// Each candidate not delivered it, with why.
+    undelivered: &'a [(String, NotDeliveredReason)],
 }
 
 /// Report one route against a compiled bundle (R7): delivered to dsh hands
 /// candidate(s), bound by a declaring seat, ambient, missing from store, or
-/// unbound, plus any dsh candidate left undelivered because dsh's own tools
-/// are live.
+/// unbound, plus each dsh candidate left undelivered and why. The ambient
+/// variable is warned wherever any candidate of the route is not delivered
+/// it, whatever else binds it (#1461).
 fn report_with_bundle(
     report: &mut Report,
     (label, route, variable): (&str, &str, &str),
@@ -284,29 +282,42 @@ fn report_with_bundle(
         secrets_store.path.display(),
         secrets_store.source
     );
-    if !delivered.is_empty() && in_store {
-        report.ok(
-            label,
+    let satisfied = in_store && (!delivered.is_empty() || is_declared);
+    if satisfied {
+        let how = if delivered.is_empty() {
+            format!("bound by store {store_desc} and a declaring seat")
+        } else {
             format!(
-                "'{variable}' is delivered from store {store_desc} to dsh hands candidate(s) {}",
+                "delivered from store {store_desc} to dsh hands candidate(s) {}",
                 delivered.join(", ")
-            ),
-        );
-    } else if is_declared && in_store {
-        report.ok(
-            label,
-            format!("'{variable}' is bound by store {store_desc} and a declaring seat"),
-        );
-    } else if ambient(variable) {
-        warn_ambient(
-            report,
-            route,
-            variable,
-            &secrets_store.path,
-            Seats::Declared(bundle),
-            route_ambient_kind(!delivered.is_empty(), &undelivered),
-        );
-    } else if !delivered.is_empty() {
+            )
+        };
+        report.ok(label, format!("'{variable}' is {how}"));
+    }
+    if ambient(variable) && (!satisfied || !undelivered.is_empty()) {
+        let facts = RouteAmbient {
+            in_store,
+            delivered: !delivered.is_empty(),
+            undelivered: &undelivered,
+        };
+        let seats = Seats::Declared(bundle);
+        warn_ambient(report, route, variable, &secrets_store.path, seats, facts);
+    } else if !satisfied {
+        let holding = (delivered.as_slice(), is_declared, in_store);
+        report_unsatisfied(report, (label, variable), &store_desc, holding);
+    }
+    warn_undelivered(report, route, variable, &undelivered);
+}
+
+/// The line of a route the store satisfies nothing of and no ambient value
+/// answers.
+fn report_unsatisfied(
+    report: &mut Report,
+    (label, variable): (&str, &str),
+    store_desc: &str,
+    (delivered, is_declared, in_store): (&[String], bool, bool),
+) {
+    if !delivered.is_empty() {
         report.warn(
             label,
             format!(
@@ -340,7 +351,6 @@ fn report_with_bundle(
             ),
         );
     }
-    warn_undelivered(report, route, variable, &undelivered);
 }
 
 /// Report one route when seat declarations are unavailable (either no bundle
@@ -370,7 +380,7 @@ fn report_without_bundle(
             variable,
             &secrets_store.path,
             seats,
-            RouteAmbient::None,
+            RouteAmbient::default(),
         );
     } else {
         report.ok(
@@ -393,7 +403,7 @@ fn warn_ambient(
     variable: &str,
     secrets_store: &Path,
     seats: Seats<'_>,
-    route_ambient: RouteAmbient,
+    route_ambient: RouteAmbient<'_>,
 ) {
     let checked = ambient_checked(route, variable, secrets_store, seats, route_ambient);
     report.warn(
@@ -411,7 +421,7 @@ fn ambient_checked(
     variable: &str,
     secrets_store: &Path,
     seats: Seats<'_>,
-    route_ambient: RouteAmbient,
+    route_ambient: RouteAmbient<'_>,
 ) -> String {
     match seats {
         Seats::Declared(bundle) => declared_ambient_note(
@@ -445,32 +455,46 @@ fn declared_ambient_note(
     variable: &str,
     secrets_store: &Path,
     seat_declared: bool,
-    route_ambient: RouteAmbient,
+    facts: RouteAmbient<'_>,
 ) -> String {
-    if seat_declared {
-        return format!(
+    let store = secrets_store.display();
+    let mut checked = Vec::new();
+    if seat_declared && !facts.in_store {
+        checked.push(format!(
             "the seat declaring it can be handed nothing the bindings \
-             store at {} does not hold (decision 0040 ruling 4 — store \
-             membership is necessary for a binding)",
-            secrets_store.display()
-        );
+             store at {store} does not hold (decision 0040 ruling 4 — store \
+             membership is necessary for a binding)"
+        ));
     }
-    match route_ambient {
-        RouteAmbient::MissingFromStore => format!(
+    if facts.delivered && !facts.in_store {
+        checked.push(format!(
             "route '{route}' wants '{variable}' for dsh hands delivery, but the bindings \
-             store at {} does not hold it (decision 0040 ruling 4)",
-            secrets_store.display()
-        ),
-        RouteAmbient::NotDelivered(reason) => format!(
-            "route '{route}' declares '{variable}', but it is not delivered because {} \
-             (decision 0040 ruling 4)",
-            reason_phrase(reason)
-        ),
-        RouteAmbient::None => "no seat of the inspected bundle binds it (decision \
-                               0040 ruling 4 — a name in the store that no seat \
-                               declares is bound to nothing)"
-            .to_string(),
+             store at {store} does not hold it (decision 0040 ruling 4)"
+        ));
     }
+    if !facts.undelivered.is_empty() {
+        let candidates: Vec<String> = by_reason(facts.undelivered)
+            .into_iter()
+            .map(|(reason, sites)| {
+                format!(
+                    "because {}, for {}",
+                    reason_phrase(reason),
+                    sites.join(", ")
+                )
+            })
+            .collect();
+        checked.push(format!(
+            "route '{route}' declares '{variable}', but it is not delivered {} \
+             (decision 0040 ruling 4)",
+            candidates.join(" and ")
+        ));
+    }
+    if checked.is_empty() {
+        return "no seat of the inspected bundle binds it (decision 0040 ruling 4 — a name in \
+                the store that no seat declares is bound to nothing)"
+            .to_string();
+    }
+    checked.join("; ")
 }
 
 #[cfg(test)]

@@ -213,11 +213,13 @@ without declaring `secrets` on each seat (decision 0012's proposed
   (naming the store and why it was chosen), bound by a declaring seat, or
   ambient. It names any dsh candidate left undelivered and why — dsh's own
   tools are live, the realm's boundary (`harness` or `open`) builds no
-  Brokkr box, or the launch cannot be proven sealed — and keeps the
-  ambient warning whenever delivery is not proven. Where the realms map
-  cannot be read, no boundary is known: every route credential is
-  declared, not proven delivered, and its ambient variable is warned. Names
-  only, never a value.
+  Brokkr box, or the launch cannot be proven sealed. It warns the ambient
+  variable wherever any candidate of the route is not delivered it, naming
+  that candidate and why, even where other candidates of the route are
+  delivered; a route whose every candidate is delivered does not warn. Where
+  the realms map cannot be read, no boundary is known: every route
+  credential is declared, not proven delivered, and its ambient variable is
+  warned. Names only, never a value.
 - **How to bind one.** Store the provider key in the machine-wide host
   store (or a workspace store) from STDIN:
 

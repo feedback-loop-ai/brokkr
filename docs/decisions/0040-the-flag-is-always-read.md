@@ -195,10 +195,12 @@ proposed 2026-11-30 addendum to decision 0012 (operator ruling `#1461`,
   delivery is not proven (for example an unboxed boundary such as
   `harness` or `open`, a boundary that cannot be proven ahead of time, or
   a realms map that cannot be read, which names no boundary at all),
-  `doctor` never reports delivered and keeps the ambient warning. Ambient
-  means a variable present in the process environment that no seat of the
-  inspected bundle declares in `secrets` and no route-credential delivery
-  covers.
+  `doctor` never reports delivered. It warns the ambient variable wherever
+  any candidate of the route is not delivered it, naming that candidate and
+  why, whatever else binds the variable; a route whose every candidate is
+  delivered from the store does not warn. Ambient means a variable present
+  in the process environment that no seat of the inspected bundle declares
+  in `secrets` and no route-credential delivery covers.
 - **Per-route doctor reporting.** `brokkr doctor` reports per route
   whether the credential is delivered from the resolved store (naming the
   store and why it was chosen), bound by a declaring seat, or ambient. It

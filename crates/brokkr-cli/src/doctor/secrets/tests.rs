@@ -637,6 +637,84 @@ fn doctor_matches_driver_delivery_across_boundaries_no_hands_and_unproven() {
     );
 }
 
+/// A dashscope candidate of `site` answered `delivery`.
+fn dash_site(site: &str, delivery: RouteCredentialDelivery) -> RouteCredentialSite {
+    RouteCredentialSite {
+        site: site.into(),
+        candidate: None,
+        route: "dashscope".into(),
+        variable: "DASHSCOPE_API_KEY".into(),
+        delivery,
+    }
+}
+
+/// #1461: the ambient variable is warned wherever any candidate of the route
+/// is not delivered it, naming that candidate and why; a route whose every
+/// candidate is delivered from the store does not warn.
+#[test]
+fn doctor_warns_the_ambient_variable_wherever_a_candidate_is_not_delivered() {
+    use RouteCredentialDelivery::{DeclaredNotDelivered, Delivered};
+
+    let (_dir, root, adapters, store) = dsh_host_store_fixture("fake-mixed-1461br2");
+    let empty = SecretsStore {
+        path: root.join("empty-store.env"),
+        source: SecretsStoreSource::Host,
+    };
+    let built = || dash_site("implement", Delivered);
+    let live = || dash_site("review", DeclaredNotDelivered(NotDeliveredReason::NoHands));
+    let unsealed = dash_site(
+        "gate",
+        DeclaredNotDelivered(NotDeliveredReason::UnsealedLaunch),
+    );
+    let rendered = |store: &SecretsStore, declared: &[&str], routes: &[RouteCredentialSite]| {
+        render_declared(&adapters, store, declared, routes, |name| {
+            name == "DASHSCOPE_API_KEY"
+        })
+    };
+    let warned = "warn     route dashscope: credential 'DASHSCOPE_API_KEY' is satisfied from the \
+                  process environment";
+    let live_review = "route 'dashscope' declares 'DASHSCOPE_API_KEY', but it is not delivered \
+                       because dsh's own tools are live, for review";
+    let delivered = "ok       credential dashscope: 'DASHSCOPE_API_KEY' is delivered from store";
+
+    let mixed = rendered(&store, &[], &[built(), live()]);
+    assert!(mixed.contains(delivered), "{mixed}");
+    assert!(
+        mixed.contains(warned) && mixed.contains(live_review),
+        "{mixed}"
+    );
+
+    let all = rendered(&store, &[], &[built(), dash_site("plan", Delivered)]);
+    assert!(all.contains(delivered), "{all}");
+    assert!(!all.contains("warn     route dashscope"), "{all}");
+
+    // None delivered, and a declaring seat binding the variable changes
+    // nothing of the warning.
+    for declared in [&[][..], &["DASHSCOPE_API_KEY"][..]] {
+        let none = rendered(&store, declared, &[live(), unsealed.clone()]);
+        assert!(!none.contains(delivered), "{none}");
+        assert!(
+            none.contains(warned)
+                && none.contains(&format!(
+                    "{live_review} and because this host cannot prove the launch carries \
+                     Brokkr's sealed boxed hands, for gate (decision 0040 ruling 4)"
+                )),
+            "{none}"
+        );
+        assert!(!none.contains("the seat declaring it"), "{none}");
+    }
+
+    // A store that lacks it says so for each half that wanted it.
+    let missing = rendered(&empty, &["DASHSCOPE_API_KEY"], &[built(), live()]);
+    assert!(
+        missing.contains("the seat declaring it can be handed nothing")
+            && missing.contains("wants 'DASHSCOPE_API_KEY' for dsh hands delivery")
+            && missing.contains(live_review),
+        "{missing}"
+    );
+    assert!(!mixed.contains("fake-mixed-1461br2"), "{mixed}");
+}
+
 /// #1461: with the realms map unread, the report reads no boundary at all.
 /// Even a bundle that compiled, with a store holding the variable, has no
 /// delivery answered: the credential is declared, not proven delivered, and
