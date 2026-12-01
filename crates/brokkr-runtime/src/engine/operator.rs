@@ -25,7 +25,7 @@ mod classify;
 mod conclusion;
 mod disposition;
 mod ending;
-mod lift;
+pub(super) mod lift;
 mod retry;
 use disposition::{disposed, Commanded, Disposition};
 pub use retry::MemberRetryOutcome;
@@ -248,8 +248,7 @@ struct Rejection<'a> {
 
 impl Rejection<'_> {
     fn payload(&self) -> Value {
-        let (id, operator, reason) = (self.command_id, self.operator, self.refusal.word());
-        json!({"command_id": id, "operator": operator, "reason": reason})
+        disposition::payload(self.command_id, self.operator, self.refusal.word())
     }
 
     /// The refusal reported at the rejection that just landed. Its reason

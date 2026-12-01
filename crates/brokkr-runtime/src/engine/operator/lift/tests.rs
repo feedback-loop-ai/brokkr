@@ -15,6 +15,26 @@ use crate::engine::operator::{
 };
 use crate::engine::{Engine, EngineError};
 
+pub(in crate::engine) fn accepted_retry(
+    store: &mut Store,
+    run: &str,
+    operator: &str,
+    reason: &str,
+) {
+    let outcome = operator_command(store, run, OperatorCommand::Retry, operator, reason).unwrap();
+    assert!(matches!(outcome, FencedCommandOutcome::Accepted { .. }));
+}
+
+pub(in crate::engine) fn last_commanded(
+    events: &[brokkr_core::EventEnvelope],
+) -> &brokkr_core::EventEnvelope {
+    events
+        .iter()
+        .rev()
+        .find(|event| event.event_type == EventType::OperatorCommanded)
+        .unwrap()
+}
+
 fn stamp(text: &str) -> OffsetDateTime {
     OffsetDateTime::parse(text, &Rfc3339).unwrap()
 }
@@ -34,10 +54,10 @@ fn wait_json(site: Option<&str>, provider: &str, route: &str, until: &str, round
     obj
 }
 
-fn open_waiting_run(waits: Value) -> (tempfile::TempDir, Store, String) {
+fn requested_run(id: &str, file: &str) -> (tempfile::TempDir, Store, String) {
     let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("lift.db")).unwrap();
-    let run_id = "wait-run".to_string();
+    let mut store = Store::open(&dir.path().join(file)).unwrap();
+    let run_id = id.to_string();
     store
         .create_run(&run_id, "feat", "test", &json!({}))
         .unwrap();
@@ -68,6 +88,11 @@ fn open_waiting_run(waits: Value) -> (tempfile::TempDir, Store, String) {
             None,
         )
         .unwrap();
+    (dir, store, run_id)
+}
+
+fn open_waiting_run(waits: Value) -> (tempfile::TempDir, Store, String) {
+    let (dir, mut store, run_id) = requested_run("wait-run", "lift.db");
     store
         .append_next(
             &run_id,
@@ -90,39 +115,7 @@ fn open_waiting_run(waits: Value) -> (tempfile::TempDir, Store, String) {
 }
 
 fn open_parked_run(payload: Value) -> (tempfile::TempDir, Store, String) {
-    let dir = tempfile::tempdir().unwrap();
-    let mut store = Store::open(&dir.path().join("parked.db")).unwrap();
-    let run_id = "parked-run".to_string();
-    store
-        .create_run(&run_id, "feat", "test", &json!({}))
-        .unwrap();
-    store
-        .append_next(
-            &run_id,
-            EventType::RunStarted,
-            json!({"feature": "feat"}),
-            None,
-            None,
-        )
-        .unwrap();
-    store
-        .append_next(
-            &run_id,
-            EventType::PhaseEntered,
-            json!({"phase": "work"}),
-            None,
-            None,
-        )
-        .unwrap();
-    store
-        .append_next(
-            &run_id,
-            EventType::EffectRequested,
-            json!({"effect_id": "eff-1", "seat": "work"}),
-            None,
-            None,
-        )
-        .unwrap();
+    let (dir, mut store, run_id) = requested_run("parked-run", "parked.db");
     store
         .append_next(&run_id, EventType::RunParked, payload, None, None)
         .unwrap();
@@ -268,22 +261,15 @@ fn a_lift_journals_the_operators_reason_and_its_grants_carry_it() {
         wait_json(Some("b"), "openai", "second", until, 1),
     ]);
     let (_dir, mut store, run_id) = open_waiting_run(waits);
-    let outcome = operator_command(
+    accepted_retry(
         &mut store,
         &run_id,
-        OperatorCommand::Retry,
         "alice",
         "quota raised on both providers",
-    )
-    .unwrap();
-    assert!(matches!(outcome, FencedCommandOutcome::Accepted { .. }));
+    );
 
     let events = store.load(&run_id).unwrap();
-    let commanded = events
-        .iter()
-        .rev()
-        .find(|e| e.event_type == EventType::OperatorCommanded)
-        .unwrap();
+    let commanded = last_commanded(&events);
     let accepted = events
         .iter()
         .rev()

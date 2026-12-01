@@ -244,21 +244,8 @@ fn the_acceptance_rule_names_each_condition_and_pins_its_word() {
         assert_eq!(OperatorCommand::parse(command.as_str()), Some(command));
     }
     assert_eq!(OperatorCommand::parse("supersede"), None);
-    let refusals = [
-        Refusal::CommandNotAllowed,
-        Refusal::AfterTerminal,
-        Refusal::RunNotAwaitingOperator,
-        Refusal::RunNotWaiting,
-        Refusal::NoPhaseToRetry,
-        Refusal::LostFence,
-        Refusal::StaleCursor,
-        Refusal::IncompleteCommandReplay,
-        Refusal::PreviouslyRejected,
-        Refusal::EmptyOperator,
-        Refusal::EmptyReason,
-    ];
     assert_eq!(
-        refusals.map(Refusal::word),
+        Refusal::WORDS.map(|(refusal, _)| refusal.word()),
         [
             "command_not_allowed",
             "after_terminal",
@@ -1562,20 +1549,7 @@ fn panel_carry_extension_fields_do_not_change_the_fold() {
 #[test]
 fn every_receipt_reason_reads_back_from_its_word() {
     use crate::fold::{ReceiptReason, Refusal};
-    let all = [
-        Refusal::CommandNotAllowed,
-        Refusal::AfterTerminal,
-        Refusal::RunNotAwaitingOperator,
-        Refusal::RunNotWaiting,
-        Refusal::NoPhaseToRetry,
-        Refusal::LostFence,
-        Refusal::StaleCursor,
-        Refusal::IncompleteCommandReplay,
-        Refusal::PreviouslyRejected,
-        Refusal::EmptyOperator,
-        Refusal::EmptyReason,
-    ];
-    for refusal in all {
+    for (refusal, _) in Refusal::WORDS {
         assert_eq!(Refusal::parse(refusal.word()), Some(refusal));
         assert_eq!(ReceiptReason::Refusal(refusal).word(), refusal.word());
     }

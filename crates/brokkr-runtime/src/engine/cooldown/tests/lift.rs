@@ -294,7 +294,7 @@ fn claude_first_hold<'a>(
 }
 
 /// Acquire a standing lifted hold for `peer_run` on `claude/first` at `t0`.
-fn plant_peer_lifted_hold(
+pub(super) fn plant_peer_lifted_hold(
     journal: &Path,
     peer_run: &str,
     t0: OffsetDateTime,

@@ -14,8 +14,33 @@ use super::panel::{
 };
 use super::probe_rows::start_rows;
 use super::*;
+use crate::engine::operator::lift::tests::{accepted_retry, last_commanded};
 use crate::engine::operator::{operator_command, operator_command_racing, FencedCommandOutcome};
 use crate::engine::EngineError;
+
+struct HeldInline {
+    dir: tempfile::TempDir,
+    compiled: crate::bundle::Bundle,
+    journal: PathBuf,
+    run_id: String,
+    effect_id: String,
+    t0: OffsetDateTime,
+}
+
+fn held_inline() -> HeldInline {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, now, _) = ordinary_lift_run(dir.path(), Probed::Answer, 60, 2);
+    let compiled = engine.bundle.clone();
+    let (journal, run_id, effect_id, t0) = drive_to_held(&mut engine, &now);
+    HeldInline {
+        dir,
+        compiled,
+        journal,
+        run_id,
+        effect_id,
+        t0,
+    }
+}
 
 /// Decision 0106 ruling 3: `retry` on a waiting run journals `lift`, keeps the
 /// same open effect and writes one grant per cooled site; `retry` on a parked
@@ -24,28 +49,20 @@ use crate::engine::EngineError;
 fn retry_on_a_waiting_run_lifts_it_and_retry_on_a_parked_run_requests_a_new_effect() {
     own_engine!();
     // Waiting run: held wait -> operator retry -> lift grant -> resume probes same effect.
-    let dir = tempfile::tempdir().unwrap();
-    let (mut engine, now, _) = ordinary_lift_run(dir.path(), Probed::Answer, 60, 2);
-    let compiled = engine.bundle.clone();
-    let (journal, run_id, effect_id, t0) = drive_to_held(&mut engine, &now);
+    let HeldInline {
+        dir,
+        compiled,
+        journal,
+        run_id,
+        effect_id,
+        t0,
+    } = held_inline();
 
     let mut store = Store::open(&journal).unwrap();
-    let outcome = operator_command(
-        &mut store,
-        &run_id,
-        OperatorCommand::Retry,
-        "operator",
-        "quota raised",
-    )
-    .unwrap();
-    assert!(matches!(outcome, FencedCommandOutcome::Accepted { .. }));
+    accepted_retry(&mut store, &run_id, "operator", "quota raised");
 
     let events = store.load(&run_id).unwrap();
-    let commanded = events
-        .iter()
-        .rev()
-        .find(|e| e.event_type == EventType::OperatorCommanded)
-        .unwrap();
+    let commanded = last_commanded(&events);
     assert_eq!(commanded.payload["command"], "lift");
     let state = fold(&events).unwrap();
     assert!(matches!(
@@ -87,15 +104,7 @@ fn retry_on_a_waiting_run_lifts_it_and_retry_on_a_parked_run_requests_a_new_effe
     let run_id2 = parked_engine.run_id.clone();
 
     let mut store2 = Store::open(&journal2).unwrap();
-    let outcome2 = operator_command(
-        &mut store2,
-        &run_id2,
-        OperatorCommand::Retry,
-        "operator",
-        "retry parked",
-    )
-    .unwrap();
-    assert!(matches!(outcome2, FencedCommandOutcome::Accepted { .. }));
+    accepted_retry(&mut store2, &run_id2, "operator", "retry parked");
     let events2 = store2.load(&run_id2).unwrap();
     let commanded2 = events2
         .iter()
@@ -132,10 +141,14 @@ fn retry_on_a_waiting_run_lifts_it_and_retry_on_a_parked_run_requests_a_new_effe
 #[test]
 fn the_lift_acceptance_is_journaled_before_the_probe() {
     own_engine!();
-    let dir = tempfile::tempdir().unwrap();
-    let (mut engine, now, _) = ordinary_lift_run(dir.path(), Probed::Answer, 60, 2);
-    let compiled = engine.bundle.clone();
-    let (journal, run_id, effect_id, t0) = drive_to_held(&mut engine, &now);
+    let HeldInline {
+        dir,
+        compiled,
+        journal,
+        run_id,
+        effect_id,
+        t0,
+    } = held_inline();
 
     let seen_accepted: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let seen_in_hook = Arc::clone(&seen_accepted);
@@ -315,37 +328,18 @@ fn an_indeterminate_panels_retried_wait_is_lifted_on_its_waited_effect() {
 #[test]
 fn a_non_lift_peer_append_during_wait_keeps_the_engines_fence() {
     own_engine!();
-    let dir = tempfile::tempdir().unwrap();
-    let (mut engine, now, journal) = ordinary_lift_run(dir.path(), Probed::Answer, 2, 10);
-    let run_id = engine.run_id.clone();
-    let slice_journal = journal.clone();
-    let slice_run = run_id.clone();
-    let (clock, _slices) = clock_on_slice(&now, true, move |slice| {
-        if slice != 1 {
-            return;
-        }
-        let mut s = Store::open(&slice_journal).unwrap();
-        let before = s.load(&slice_run).unwrap();
-        s.carry(brokkr_core::summary::Account::whole(&slice_run, &before));
-        s.append_next(
-            &slice_run,
-            EventType::OperatorCommanded,
-            json!({"command_id": "rel-1", "command": "release", "args": {}, "operator": "peer"}),
-            None,
-            None,
-        )
-        .unwrap();
-        s.append_next(
-            &slice_run,
-            EventType::OperatorAccepted,
-            json!({"command_id": "rel-1", "operator": "peer", "reason": "peer release"}),
-            None,
-            None,
-        )
-        .unwrap();
+    let (_dir, _, err) = drive_with_peer_tail(|store, run| {
+        append_peer_command(store, run, "rel-1", "release", json!({}));
+        store
+            .append_next(
+                run,
+                EventType::OperatorAccepted,
+                json!({"command_id": "rel-1", "operator": "peer", "reason": "peer release"}),
+                None,
+                None,
+            )
+            .unwrap();
     });
-    engine.cooldown.clock = clock;
-    let err = engine.drive().unwrap_err();
     assert!(
         matches!(err, EngineError::JournalMoved { .. }),
         "a non-lift peer append must still trip JournalMoved, got: {err}"
@@ -368,28 +362,17 @@ fn a_commanded_retry_in_a_lift_tail_keeps_the_engines_fence() {
 }
 
 fn mixed_wait_tail_keeps_fence(command: &'static str, args: serde_json::Value) {
-    let dir = tempfile::tempdir().unwrap();
-    let (mut engine, now, journal) = ordinary_lift_run(dir.path(), Probed::Answer, 2, 10);
-    let slice_run = engine.run_id.clone();
-    let slice_journal = journal.clone();
-    let (clock, _) = clock_on_slice(&now, true, move |slice| {
-        if slice != 1 {
-            return;
-        }
-        let mut store = Store::open(&slice_journal).unwrap();
-        let events = store.load(&slice_run).unwrap();
-        store.carry(brokkr_core::summary::Account::whole(&slice_run, &events));
-        append_peer_command(&mut store, &slice_run, "lift-1", "lift", json!({}));
-        append_peer_command(&mut store, &slice_run, "peer-1", command, args.clone());
+    let (_dir, engine, error) = drive_with_peer_tail(move |store, run| {
+        append_peer_command(store, run, "lift-1", "lift", json!({}));
+        append_peer_command(store, run, "peer-1", command, args.clone());
     });
-    engine.cooldown.clock = clock;
-    let Err(EngineError::JournalMoved {
+    let EngineError::JournalMoved {
         run_id,
         expected_seq,
         found_seq,
-    }) = engine.drive()
+    } = error
     else {
-        panic!("a mixed tail must refuse JournalMoved");
+        panic!("a mixed tail must refuse JournalMoved, got {error}");
     };
     let events = engine.store.load(&run_id).unwrap();
     let (before, tail) = events.split_at(events.len() - 2);
@@ -398,6 +381,26 @@ fn mixed_wait_tail_keeps_fence(command: &'static str, args: serde_json::Value) {
         (before.last().unwrap().seq, tail[1].seq)
     );
     assert_eq!(engine.fence, crate::engine::fence::tip_of(before).1);
+}
+
+fn drive_with_peer_tail(
+    append: impl Fn(&mut Store, &str) + Send + Sync + 'static,
+) -> (tempfile::TempDir, Engine, EngineError) {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut engine, now, journal) = ordinary_lift_run(dir.path(), Probed::Answer, 2, 10);
+    let run = engine.run_id.clone();
+    let (clock, _) = clock_on_slice(&now, true, move |slice| {
+        if slice == 1 {
+            let mut store = Store::open(&journal).unwrap();
+            let events = store.load(&run).unwrap();
+            store.carry(brokkr_core::summary::Account::whole(&run, &events));
+            append(&mut store, &run);
+        }
+    });
+    engine.cooldown.clock = clock;
+    let error = engine.drive().unwrap_err();
+    // The test reads the journal after the refusal.
+    (dir, engine, error)
 }
 
 fn append_peer_command(
@@ -544,6 +547,29 @@ fn a_siblings_held_probe_round_is_not_hidden_when_the_later_held_site_answers() 
     }
 }
 
+fn answer_panel_a(maximums: (u64, u64), token: &str) -> super::lift::HeldPanel {
+    let panel =
+        super::lift::held_panel_with_grant((600, 120), maximums, ("a", "claude", "first", token));
+    let (mut first, _) = resume_panel(&panel, panel.t0);
+    first.drive().unwrap();
+    assert_eq!(standing(&first), (Status::Running, 0));
+    assert_eq!(logs(panel.dir.path(), "a"), ["attempt:refuse", "probe"]);
+    panel
+}
+
+fn resume_panel(
+    panel: &super::lift::HeldPanel,
+    at: OffsetDateTime,
+) -> (Engine, Arc<Mutex<OffsetDateTime>>) {
+    super::lift::resumed_panel_at(
+        panel.dir.path(),
+        &panel.compiled,
+        &panel.run_id,
+        &panel.host_file,
+        at,
+    )
+}
+
 /// Decision 0106 slice 0106c3b (LOW `probe-each-skip-misses-store-answered`):
 /// after a lifted probe for site `a` answers on an earlier drive, a resumed
 /// drive at sibling `b`'s `until` skips probing `a` a second time and still
@@ -551,22 +577,11 @@ fn a_siblings_held_probe_round_is_not_hidden_when_the_later_held_site_answers() 
 #[test]
 fn a_resumed_round_skips_a_site_whose_lifted_probe_answered_and_journals_its_answer() {
     own_engine!();
-    let p = super::lift::held_panel_with_grant(
-        (600, 120),
-        (2, 2),
-        ("a", "claude", "first", "tok-resumed-a"),
-    );
-    let (mut r1, _) =
-        super::lift::resumed_panel_at(p.dir.path(), &p.compiled, &p.run_id, &p.host_file, p.t0);
-    r1.drive().unwrap();
-    assert_eq!(standing(&r1), (Status::Running, 0));
-    assert_eq!(logs(p.dir.path(), "a"), ["attempt:refuse", "probe"]);
+    let p = answer_panel_a((2, 2), "tok-resumed-a");
     assert_eq!(logs(p.dir.path(), "b"), ["attempt:refuse"]);
-    drop(r1);
 
     let after_b = p.t0 + Duration::seconds(125);
-    let (mut r2, r2_now) =
-        super::lift::resumed_panel_at(p.dir.path(), &p.compiled, &p.run_id, &p.host_file, after_b);
+    let (mut r2, r2_now) = resume_panel(&p, after_b);
     r2.drive().unwrap();
     assert_eq!(*r2_now.lock().unwrap(), after_b);
     super::lift::assert_panel_retried_once(p.dir.path());
@@ -595,17 +610,7 @@ fn a_resumed_round_skips_a_site_whose_lifted_probe_answered_and_journals_its_ans
 #[test]
 fn a_resumed_lifted_answer_is_evicted_if_its_route_is_recooled_before_its_sibling() {
     own_engine!();
-    let p = super::lift::held_panel_with_grant(
-        (600, 120),
-        (60, 60),
-        ("a", "claude", "first", "tok-resumed-recool-a"),
-    );
-    let (mut r1, _) =
-        super::lift::resumed_panel_at(p.dir.path(), &p.compiled, &p.run_id, &p.host_file, p.t0);
-    r1.drive().unwrap();
-    assert_eq!(standing(&r1), (Status::Running, 0));
-    assert_eq!(logs(p.dir.path(), "a"), ["attempt:refuse", "probe"]);
-    drop(r1);
+    let p = answer_panel_a((60, 60), "tok-resumed-recool-a");
 
     let peer = super::probe_rounds::second_run_with_attempt(p.dir.path(), Some("peer-resumed"));
     let peer_end = p.t0 + Duration::seconds(150);
@@ -618,8 +623,7 @@ fn a_resumed_lifted_answer_is_evicted_if_its_route_is_recooled_before_its_siblin
     );
 
     let after_b = p.t0 + Duration::seconds(125);
-    let (mut r2, r2_now) =
-        super::lift::resumed_panel_at(p.dir.path(), &p.compiled, &p.run_id, &p.host_file, after_b);
+    let (mut r2, r2_now) = resume_panel(&p, after_b);
     r2.drive().unwrap();
     let ended_at = *r2_now.lock().unwrap();
     assert!(
@@ -792,5 +796,55 @@ fn a_live_wait_probes_on_a_fresh_lift_after_its_answered_route_recools() {
     assert!(
         *now.lock().unwrap() < peer_end,
         "the fresh grant probes before the peer row ends"
+    );
+}
+
+#[test]
+fn a_peer_park_in_a_lift_tail_keeps_the_armed_fence() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut engine = bare_engine(dir.path(), 2);
+    let run = engine.run_id.clone();
+    agreement::plant(&mut engine.store, &run, &[agreement::requested("effect")]);
+    let events = engine.store.load(&run).unwrap();
+    let (cause, fence) = crate::engine::fence::tip_of(&events);
+    engine.current_cause = cause;
+    engine.fence = fence.clone();
+    append_peer_command(&mut engine.store, &run, "lift-1", "lift", json!({}));
+    engine
+        .store
+        .append_next(
+            &run,
+            EventType::RunParked,
+            json!({"reason": "peer park"}),
+            None,
+            None,
+        )
+        .unwrap();
+
+    engine.advance_fence_over_lifts().unwrap();
+
+    assert_eq!(
+        engine.fence, fence,
+        "a peer park must keep the original fence"
+    );
+}
+
+#[test]
+fn a_standing_peer_probe_recools_an_answered_route_for_lift_planning() {
+    own_engine!();
+    let p = answer_panel_a((2, 2), "tok-standing-peer");
+    let (effect, until) = super::lift::failed_effect_and_until(&p.journal, &p.run_id);
+    let peer = super::probe_rounds::second_run(p.dir.path());
+    super::lift::plant_peer_lifted_hold(&p.journal, &peer, p.t0 + Duration::seconds(1), until);
+    let mut store = Store::open(&p.journal).unwrap();
+    accepted_retry(&mut store, &p.run_id, "op", "route held again");
+    let grants = store.effect_lifts(&p.run_id, &effect).unwrap().unconsumed;
+    assert_eq!(
+        grants
+            .iter()
+            .map(|grant| (grant.site.as_str(), grant.rounds))
+            .collect::<Vec<_>>(),
+        [("a", 1), ("b", 1)],
+        "the standing probe makes site a eligible for a fresh grant",
     );
 }

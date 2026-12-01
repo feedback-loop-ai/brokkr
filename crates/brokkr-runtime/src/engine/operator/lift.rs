@@ -187,14 +187,20 @@ pub(super) fn accept(
     state: &RunState,
     target: LiftAccept<'_>,
 ) -> (Result<EventEnvelope, StoreError>, Option<EngineError>) {
-    match plan_grants(store, target.run_id, events, state) {
+    let plan = plan_grants(store, target.run_id, events, state);
+    append_plan(store, target, plan)
+}
+
+fn append_plan(
+    store: &mut Store,
+    target: LiftAccept<'_>,
+    plan: Result<Vec<OwnedGrant>, EngineError>,
+) -> (Result<EventEnvelope, StoreError>, Option<EngineError>) {
+    match plan {
         Ok(owned) => (append_grants(store, target, &owned), None),
         Err(error) => {
-            let payload = serde_json::json!({
-                "command_id": target.command_id,
-                "operator": target.operator,
-                "reason": error.to_string(),
-            });
+            let payload =
+                super::disposition::payload(target.command_id, target.operator, &error.to_string());
             let written = fenced_append(
                 store,
                 target.run_id,
@@ -231,4 +237,4 @@ fn append_grants(
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::engine) mod tests;

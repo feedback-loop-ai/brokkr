@@ -69,6 +69,10 @@ fn preflight(
     }
 }
 
+pub(super) fn payload(command_id: &str, operator: &str, reason: &str) -> Value {
+    json!({"command_id": command_id, "operator": operator, "reason": reason})
+}
+
 fn append_acceptance(
     store: &mut Store,
     events: &[EventEnvelope],
@@ -77,11 +81,7 @@ fn append_acceptance(
     request: &Commanded<'_>,
     (run_id, command_id, cause): (&str, &str, &str),
 ) -> Result<AcceptanceWrite, EngineError> {
-    let payload = json!({
-        "command_id": command_id,
-        "operator": request.operator,
-        "reason": request.reason,
-    });
+    let payload = payload(command_id, request.operator, request.reason);
     let (written, error) = match request.command {
         OperatorCommand::Lift => {
             let target = lift::LiftAccept {
