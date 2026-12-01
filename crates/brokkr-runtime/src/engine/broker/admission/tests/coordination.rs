@@ -948,10 +948,10 @@ fn a_bind_alias_of_protected_evidence_is_refused() {
     if let Some(dir) = std::env::var_os(ALIASED) {
         return aliased(Path::new(&dir));
     }
-    let required = brokkr_protocol::hands::boundary_evidence_required();
-    if std::env::var_os(brokkr_protocol::hands::HANDS_BOX_ENV).is_some() {
+    let required = brokkr_hands::hands::boundary_evidence_required();
+    if std::env::var_os(brokkr_hands::hands::HANDS_BOX_ENV).is_some() {
         let reason = "a_bind_alias_of_protected_evidence_is_refused: a box cannot nest one";
-        return brokkr_protocol::hands::skip_boundary_proof(required, reason);
+        return brokkr_hands::hands::skip_boundary_proof(required, reason);
     }
     let host = Host::new();
     std::fs::create_dir_all(artifacts(&host.worktree("kept"))).unwrap();
@@ -965,7 +965,7 @@ fn a_bind_alias_of_protected_evidence_is_refused() {
         .output();
     if !host.dir.path().join("entered").exists() {
         let reason = "a_bind_alias_of_protected_evidence_is_refused: no user and mount namespace";
-        return brokkr_protocol::hands::skip_boundary_proof(required, reason);
+        return brokkr_hands::hands::skip_boundary_proof(required, reason);
     }
     let ran = ran.unwrap();
     let said = String::from_utf8_lossy(&ran.stdout);

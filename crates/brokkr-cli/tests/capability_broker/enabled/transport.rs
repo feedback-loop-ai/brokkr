@@ -7,8 +7,8 @@
 
 use std::time::{Duration, Instant};
 
-use brokkr_protocol::broker::ledger::{Failure, Invalid};
-use brokkr_protocol::broker::Refusal;
+use brokkr_hands::broker::ledger::{Failure, Invalid};
+use brokkr_hands::broker::Refusal;
 use serde_json::{json, Value};
 
 use super::{answering, World, STARTS};

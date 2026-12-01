@@ -133,7 +133,7 @@ pub struct Agent {
     /// not consulted. The box bounds only a call to it: claude's fragment
     /// removes Claude Code's own tools and the engine adds back only a
     /// realm-granted native power's tool; a Codex seat keeps its native shell.
-    pub hands: Option<brokkr_protocol::hands::HandsSpec>,
+    pub hands: Option<brokkr_hands::hands::HandsSpec>,
     pub limits: Option<Limits>,
     pub inputs: Option<Vec<String>>,
     /// Decision 0109 ruling 11: the results the office may report, where
@@ -1000,7 +1000,7 @@ pub struct ServingInputs {
     /// pinned. None at an inline site, whose recipe writes its own.
     pub pins: Vec<String>,
     /// The typed hands declaration, `None` where the site has none.
-    pub spec: Option<brokkr_protocol::hands::HandsSpec>,
+    pub spec: Option<brokkr_hands::hands::HandsSpec>,
 }
 
 /// An adapter's concrete values one serving command is composed from
@@ -1116,7 +1116,7 @@ pub struct Resolution {
     pub record: Value,
     pub notices: Vec<Notice>,
     /// Decision 0043: the agent's hands, carried to the site that hires it.
-    pub hands: Option<brokkr_protocol::hands::HandsSpec>,
+    pub hands: Option<brokkr_hands::hands::HandsSpec>,
 }
 
 fn capability_gap(

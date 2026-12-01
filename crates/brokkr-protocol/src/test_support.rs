@@ -1,7 +1,8 @@
-//! What the drivers' suites read of this crate's internals, and nothing
-//! else (decision 0129 slice 2B): each is one crate-private reading, handed
-//! out whole. Compiled only with the `test-support` feature, which the
-//! drivers' development edge alone turns on, so no shipped build has it.
+//! What the suites of the crates above read of this crate's internals, and
+//! nothing else (decision 0129 slices 2B and 3B): each is one crate-private
+//! reading, handed out whole. Compiled only with the `test-support` feature,
+//! which the drivers' and the hands' development edges alone turn on, so no
+//! shipped build has it.
 
 use crate::native_controls::grammar::{self, Bound, Command, Unisolated};
 use crate::native_controls::{mcp, read, SandboxIntent, State};
@@ -47,4 +48,17 @@ pub fn detached(command: &mut std::process::Command) {
 #[cfg(target_os = "linux")]
 pub fn children_of(pid: i32) -> Option<Vec<(i32, bool)>> {
     crate::process::child_states(pid)
+}
+
+/// Serve the reaper's registry with no reaper started, so the spawn door
+/// holds each child and no sweep releases it.
+#[cfg(target_os = "linux")]
+pub fn serve_unswept() {
+    crate::process::reaper::serve_unswept();
+}
+
+/// The pid of each child the reaper's registry holds, in order.
+#[cfg(target_os = "linux")]
+pub fn held_pids() -> Vec<i32> {
+    crate::process::reaper::held_pids()
 }

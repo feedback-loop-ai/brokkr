@@ -7,23 +7,22 @@
 //! indeterminate — never converted to success, never silently retried.
 
 pub mod adapter_data;
-pub(crate) mod base64;
+pub mod base64;
 mod bounded;
-pub mod broker;
 mod declared_transcript;
-pub mod hands;
 pub mod hands_data;
 pub mod native_controls;
 pub mod object;
 pub mod process;
-pub mod secret;
 #[cfg(feature = "test-support")]
 pub mod test_support;
-pub mod tree;
 mod wire;
 pub mod zstd;
 
 pub use adapter_data::{driver_kind, driver_kinds};
+// The bounded refusal line's path for a crate above that renders one without
+// reading the grammar (decision 0129 ruling 7, slice 3B).
+pub use bounded::bounded_line;
 pub use declared_transcript::{
     DeclaredTranscriptKind, InvalidDeclaredRootSessionKind, InvalidDeclaredTranscriptKind,
 };
@@ -528,29 +527,12 @@ pub struct CleanupEvidence {
     cleanup: Cleanup,
 }
 
-// No module here imports a driver, and none that stays here imports one of
-// the hands' (decision 0129).
+// No module here imports a driver, and no module of the hands' above reads
+// the grammar (decision 0129).
 #[cfg(test)]
 mod module_layers_tests;
 
-// The binary's one environment guard (#357).
-#[cfg(test)]
-#[path = "../../../tests/support/env_guard.rs"]
-mod env_guard;
-
-// The one script installer no test descriptor wrote (#255), shared by the
-// probe and hands suites.
-#[cfg(test)]
-#[path = "../../../tests/support/executable.rs"]
-mod executable;
-
-// The one bounded fixture for a reaped pid (#430).
-#[cfg(test)]
-#[path = "../../../tests/support/reaped.rs"]
-mod reaped;
-
-// The one bounded wait (#1133), shared by the reaper suite, the hands'
-// launched-box case and the drivers' suite.
+// The one bounded wait (#1133), shared by the reaper suite and the drivers'.
 #[cfg(test)]
 #[path = "../../../tests/support/until.rs"]
 mod until;

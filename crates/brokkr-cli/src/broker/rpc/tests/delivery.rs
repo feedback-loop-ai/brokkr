@@ -11,8 +11,8 @@ use std::sync::mpsc::channel;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use brokkr_protocol::broker::ledger::{recover, Disposition, Failure, Ledger, Outcome};
-use brokkr_protocol::broker::Plan;
+use brokkr_hands::broker::ledger::{recover, Disposition, Failure, Ledger, Outcome};
+use brokkr_hands::broker::Plan;
 use rustix::io::Errno;
 use serde_json::{json, Value};
 

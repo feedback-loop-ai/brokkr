@@ -94,14 +94,15 @@ fn handled() -> MutexGuard<'static, Handled> {
 
 /// Serve the registry with no reaper started, so no sweep runs but one a
 /// test makes. It and [`held_pids`] are what a suite outside this module
-/// needs of the registry: the hands' launched box is held in it.
-#[cfg(test)]
+/// needs of the registry: the hands' launched box is held in it, and their
+/// suite reads both through `crate::test_support`.
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn serve_unswept() {
     handled().serving = true;
 }
 
 /// The pid of each child the registry holds, in order.
-#[cfg(test)]
+#[cfg(any(test, feature = "test-support"))]
 pub(crate) fn held_pids() -> Vec<i32> {
     handled().held.keys().copied().collect()
 }

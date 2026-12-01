@@ -36,21 +36,22 @@ allow="${MUTANTS_ALLOW:-quality/mutants}"
 out="${MUTANTS_OUT:-target/mutants}"
 shards=8
 
-# The scope: all of brokkr-core, and two of brokkr-protocol's refusal
-# paths, the sealed secrets and the hands box. The rest of brokkr-protocol
-# is unmeasured: quality/mutants/README.md says what and why (#289).
+# The scope: all of brokkr-core, and two of brokkr-hands' refusal paths,
+# the sealed secrets and the hands box. The rest of brokkr-hands, and
+# brokkr-protocol, are unmeasured: quality/mutants/README.md says what and
+# why (#289).
 scope() {
   case "$1" in
     brokkr-core) printf '%s\n' --package brokkr-core --file 'crates/brokkr-core/**' ;;
-    brokkr-protocol)
-      printf '%s\n' --package brokkr-protocol \
-        --file crates/brokkr-protocol/src/secret.rs \
-        --file crates/brokkr-protocol/src/hands.rs
+    brokkr-hands)
+      printf '%s\n' --package brokkr-hands \
+        --file crates/brokkr-hands/src/secret.rs \
+        --file crates/brokkr-hands/src/hands.rs
       ;;
     *) printf 'mutants: %s is outside the measured scope\n' "$1" >&2 && return 1 ;;
   esac
 }
-crates=(brokkr-core brokkr-protocol)
+crates=(brokkr-core brokkr-hands)
 
 # The scope's arguments for the crates named, one per array element. A
 # read loop, not mapfile: macOS still ships bash 3.2.
@@ -64,8 +65,8 @@ scope_args() {
 }
 
 # The hands box's private directories: /tmp, and SANDBOX_HOME in
-# brokkr-protocol's hands.rs (crates/brokkr-cli/tests/mutants_gate.rs
-# holds this list to that source).
+# brokkr-hands' hands.rs (crates/brokkr-cli/tests/mutants_gate.rs holds
+# this list to that source).
 private_dirs=(/tmp /runtime/home)
 
 # Refuse the path $1 when it lies in a private directory or in where one

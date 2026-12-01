@@ -31,7 +31,7 @@ fn a_reach_that_does_not_read_refuses_both_verbs_before_any_box() {
         spec: "\"workspace\"".to_string(),
         command: vec!["true".to_string()],
     };
-    let cause = format!("--reach: {}", brokkr_protocol::broker::Refusal::Identity);
+    let cause = format!("--reach: {}", brokkr_hands::broker::Refusal::Identity);
     let serve = run_with(serve, unreached).unwrap_err().to_string();
     assert_eq!(
         serve,
@@ -73,7 +73,7 @@ fn a_reach_sealed_without_the_store_refuses_both_verbs_before_any_box() {
     };
     let refused = format!(
         "--reach: {}: missing field `store` at line 1 column {}",
-        brokkr_protocol::broker::Refusal::Identity,
+        brokkr_hands::broker::Refusal::Identity,
         legacy.len()
     );
     assert_eq!(run_with(serve, unreached).unwrap_err().to_string(), refused);
@@ -532,7 +532,7 @@ fn hands_serve_refuses_decoded_documents_without_disclosing_decoded_text() {
             &err,
             &format!(
                 "--reach-base64url: {}: decoded document is not a valid sealed reach ({cat_name})",
-                brokkr_protocol::broker::Refusal::Identity
+                brokkr_hands::broker::Refusal::Identity
             ),
         );
     }
@@ -944,7 +944,7 @@ fn plain_json_refusals_match_main_byte_for_byte_on_both_verbs() {
     let (serve_err, exec_err) = run_pair(DEFAULT_SPEC, r#"{"home":"/h"}"#);
     let expected_reach = format!(
         "--reach: {}: missing field `worktree` at line 1 column 13",
-        brokkr_protocol::broker::Refusal::Identity
+        brokkr_hands::broker::Refusal::Identity
     );
     assert_eq!(serve_err, expected_reach);
     assert_eq!(exec_err, expected_reach);
@@ -1164,7 +1164,7 @@ fn assert_reach_spelling_parity() {
 }
 
 fn spec_duplicate_cases() -> Vec<(&'static str, &'static str, HandsSpec)> {
-    use brokkr_protocol::hands::{Bind, BindMode};
+    use brokkr_hands::hands::{Bind, BindMode};
     let bind = |path: &str, mode: BindMode, mask: &[&str]| Bind {
         path: path.to_string(),
         mode,
@@ -1268,7 +1268,7 @@ fn spec_refusal_cases() -> Vec<(&'static str, &'static str, RefusalClass)> {
 }
 
 fn assert_spec_spelling_parity() {
-    use brokkr_protocol::hands::{Bind, BindMode};
+    use brokkr_hands::hands::{Bind, BindMode};
 
     let valid_reach = full_reach_json().to_string();
     let rich = HandsSpec {
@@ -1325,12 +1325,12 @@ fn plain_and_encoded_spellings_agree_on_every_document() {
     assert_spec_spelling_parity();
 }
 
-/// #1277 J1 + J2: `Cli` parses the vector `brokkr_protocol::hands::serve_args`
+/// #1277 J1 + J2: `Cli` parses the vector `brokkr_hands::hands::serve_args`
 /// builds and binds its `hands serve` long options to the four constants
-/// exported from `brokkr_protocol::hands`.
+/// exported from `brokkr_hands::hands`.
 #[test]
 fn hands_serve_cli_parses_protocol_serve_args_and_exported_options() {
-    use brokkr_protocol::hands::{Bind, BindMode};
+    use brokkr_hands::hands::{Bind, BindMode};
     use clap::{CommandFactory, Parser};
 
     let tmp = tempfile::tempdir().unwrap();

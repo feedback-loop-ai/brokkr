@@ -819,8 +819,8 @@ const NAMED_NOT_RUN: [&str; 13] = [
     "bash scripts/binary-size.sh target/release/brokkr quality/binary-size.json",
     "nix profile install github:feedback-loop-ai/brokkr",
     "for crate in brokkr-core brokkr-store brokkr-store-pg brokkr-protocol              \
-     brokkr-drivers brokkr-view brokkr-runtime brokkr-bridge              \
-     brokkr-cli; do",
+     brokkr-hands brokkr-drivers brokkr-view brokkr-runtime              \
+     brokkr-bridge brokkr-cli; do",
     "cargo install --path crates/brokkr-cli",
     "cargo install --path crates/brokkr-cli    # builds and installs the binary",
     "BROKKR_SUPPRESSION_BASE=origin/main scripts/run-it-tests.sh cargo test --locked -p \

@@ -20,8 +20,8 @@ use std::process::Command;
 
 use brokkr_core::ending::Ending;
 use brokkr_core::envelope::{EventEnvelope, EventType};
-use brokkr_protocol::hands::Listed;
-use brokkr_protocol::tree::{self, TreeError};
+use brokkr_hands::hands::Listed;
+use brokkr_hands::tree::{self, TreeError};
 use brokkr_store::{Store, Swept as Closed};
 use serde_json::{json, Value};
 use uuid::Uuid;
@@ -1289,7 +1289,7 @@ fn a_hands_listing_whose_count_refuses_is_reported() {
 }
 
 /// F4 of #430's 5c2 reviews: a walk refusal's line carries
-/// `TreeError::cause`'s own words, the one home brokkr-protocol keeps,
+/// `TreeError::cause`'s own words, the one home brokkr-hands keeps,
 /// and names no path the refusal carries. The line is compared with
 /// `error.cause()` before the words are pinned, so a restatement in sweep
 /// fails here as soon as the one home's words move.

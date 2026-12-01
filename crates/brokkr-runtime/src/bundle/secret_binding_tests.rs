@@ -183,14 +183,14 @@ fn rotation_never_changes_the_manifest_digest() {
     // bundle dir and digests carry names only.
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join(".forge/secrets.env");
-    brokkr_protocol::secret::store_set(&store, "GH_TOKEN", "first-value").unwrap();
+    brokkr_hands::secret::store_set(&store, "GH_TOKEN", "first-value").unwrap();
     let bundle = write_bundle(
         dir.path(),
         json!(["GH_TOKEN"]),
         json!(["bash", "-c", "echo {{secret:GH_TOKEN}}"]),
     );
     let before = compile(dir.path(), &bundle).unwrap().manifest_digest();
-    brokkr_protocol::secret::store_set(&store, "GH_TOKEN", "rotated-value").unwrap();
+    brokkr_hands::secret::store_set(&store, "GH_TOKEN", "rotated-value").unwrap();
     let after = compile(dir.path(), &bundle).unwrap().manifest_digest();
     assert_eq!(before, after, "rotation must never change a digest");
 }

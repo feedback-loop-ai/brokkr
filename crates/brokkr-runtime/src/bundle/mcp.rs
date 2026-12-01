@@ -30,8 +30,8 @@
 //! since U9b1 (operator rulings of 2026-10-07, 2026-10-08 and 2026-10-18).
 
 use brokkr_core::realms::Boundary;
+use brokkr_hands::hands::HandsSpec;
 use brokkr_protocol::adapter_data::{AdapterKind, StrictCause};
-use brokkr_protocol::hands::HandsSpec;
 use brokkr_protocol::native_controls::{Application, HandsIntent, Provenance, Site};
 use thiserror::Error;
 

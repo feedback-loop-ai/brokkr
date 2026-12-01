@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
-use brokkr_protocol::tree::count_tree;
+use brokkr_hands::tree::count_tree;
 use brokkr_runtime::sweep;
 use brokkr_store::{SeatTree, Store, StoreError};
 

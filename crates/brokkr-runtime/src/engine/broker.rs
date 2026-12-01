@@ -52,11 +52,11 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use brokkr_core::canonical;
-use brokkr_protocol::broker::{
+use brokkr_hands::broker::{
     BoxIntent, Connection as PlanConnection, Dialect, Excluded, Inventory, Owner, Pin, Plan,
     Privilege, Provisioned, Reach, Refusal, Restrictions, Survey, Surveyed, Unread, Writers,
 };
-use brokkr_protocol::hands::{self, BindMode, GitFacts, HandsSpec};
+use brokkr_hands::hands::{self, BindMode, GitFacts, HandsSpec};
 use brokkr_protocol::native_controls::SealedBroker;
 use rustix::fs::{fsync, mkdirat, openat, Mode, OFlags, Stat, CWD};
 use rustix::io::Errno;

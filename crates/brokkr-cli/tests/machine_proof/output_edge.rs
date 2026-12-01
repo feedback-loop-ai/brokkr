@@ -59,26 +59,30 @@ fn the_output_edge_masks_with_the_shared_masker_and_serializes_once() {
     );
     assert_eq!(broker_calls("parse_strict("), at(&output, "checked"));
     // Free text and standard error are masked by the one conversion
-    // protocol/secret.rs's mask_text makes, raw bytes first; a line of
+    // hands/secret.rs's mask_text makes, raw bytes first; a line of
     // standard error is masked raw and again as the text it sanitizes to.
     let texts = ["named", "prepared", "redact"].map(|function| at(&output, function));
     let masked = [texts.concat(), at(&stderr, "shown"), at(&stderr, "shown")];
     assert_eq!(broker_calls("mask_text("), masked.concat());
     assert_eq!(broker_calls("mask_bytes("), []);
-    // One final guard, protocol/secret.rs's: the edge holds one for its
+    // One final guard, hands/secret.rs's: the edge holds one for its
     // frames, ids and names and the drain one for its lines, the ledger
     // guards every record by it after the shared masker, and a number is
     // read as a bound value there alone.
     let calls = PathBuf::from("brokkr-cli/src/broker/rpc/calls.rs");
     let guards = [at(&calls, "served_within<'b>"), at(&stderr, "new")];
     assert_eq!(broker_calls("Guard::new("), guards.concat());
-    let ledger = PathBuf::from("brokkr-protocol/src/broker/ledger.rs");
-    let guard = PathBuf::from("brokkr-protocol/src/secret/guard.rs");
-    // The protocol and the drivers that serve it.
+    let ledger = PathBuf::from("brokkr-hands/src/broker/ledger.rs");
+    let guard = PathBuf::from("brokkr-hands/src/secret/guard.rs");
+    // The protocol, the sandbox and the drivers that serve them.
     let served = |needle: &str| {
         let mut calls = production_calls(needle);
         calls.retain(|(file, _)| {
-            let below = ["brokkr-protocol/src", "brokkr-drivers/src"];
+            let below = [
+                "brokkr-protocol/src",
+                "brokkr-hands/src",
+                "brokkr-drivers/src",
+            ];
             below.iter().any(|root| file.starts_with(root)) & !tests(file)
         });
         calls.sort();
@@ -105,7 +109,7 @@ fn the_servers_own_standard_error_reaches_the_drain_alone_and_the_ledger_is_boun
     // The launch gives the server a standard error of its own, which `serve`
     // hands one drain from the server's startup on, and nothing else reads;
     // its tail is kept in one place, for the lifetime to write (U6f1b).
-    let entry = PathBuf::from("brokkr-protocol/src/hands/namespace/entry.rs");
+    let entry = PathBuf::from("brokkr-hands/src/hands/namespace/entry.rs");
     let mut launched = production_calls(".stderr(");
     launched.retain(|(file, _)| *file == entry);
     assert_eq!(launched, [(entry, "launch<'e>".to_string())]);
@@ -194,7 +198,7 @@ fn the_brokers_own_standard_error_has_one_writer_and_one_voice() {
 
 #[test]
 fn no_broker_file_encodes_a_secret_of_its_own() {
-    // The shared encodings are protocol/secret.rs's alone: a broker file
+    // The shared encodings are hands/secret.rs's alone: a broker file
     // that wrote one, or read a secret's value, would mask by a copy.
     let forbidden = [
         "fn enc_",

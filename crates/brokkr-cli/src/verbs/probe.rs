@@ -13,8 +13,8 @@ use brokkr_drivers::probe::{
     self, CredentialFile, Declared, DeclaredOff, Native, NativePower, OffControl, ProbeInput,
     Report,
 };
+use brokkr_hands::secret;
 use brokkr_protocol::native_controls::harness_arguments;
-use brokkr_protocol::secret;
 use brokkr_runtime::agents::{Adapter, Adapters, ResumeIdentity};
 use brokkr_runtime::capabilities::{
     harness_of, Authority, Denial, NativeInventory, NativePlan, Requests, ADAPTER_SEAT, UNMAPPED,

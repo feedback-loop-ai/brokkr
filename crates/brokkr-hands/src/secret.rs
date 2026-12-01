@@ -43,7 +43,7 @@ pub const SHORT_VALUE_WARN_BYTES: usize = 8;
 ///
 /// ```compile_fail
 /// // No Display: a Secret can never reach println!/format! directly.
-/// let s = brokkr_protocol::secret::Secret::new(b"abcd".to_vec());
+/// let s = brokkr_hands::secret::Secret::new(b"abcd".to_vec());
 /// println!("{}", s);
 /// ```
 pub struct Secret {

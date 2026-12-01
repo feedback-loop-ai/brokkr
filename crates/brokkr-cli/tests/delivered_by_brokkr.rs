@@ -18,20 +18,7 @@ use brokkr_core::canonical::ZERO_HASH;
 use brokkr_core::envelope::EventEnvelope;
 use serde_json::{json, Value};
 
-/// A real namespace can be built here: bubblewrap answers, and this
-/// process is not itself inside a box (`BROKKR_HANDS_BOX`), where a
-/// box-building test skips explicitly rather than nesting.
-fn can_create_namespace() -> bool {
-    if std::env::var_os(brokkr_protocol::hands::HANDS_BOX_ENV).is_some() {
-        return false;
-    }
-    Command::new("bwrap")
-        .args(["--ro-bind", "/", "/", "--", "true"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
+use crate::namespace::can_create_namespace;
 
 fn workspace() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -909,8 +896,8 @@ fn a_harness_judged_run_reads_unboxed_and_an_unrecorded_boundary_says_so() {
 #[test]
 fn a_namespace_judged_run_carries_no_adjective() {
     if !can_create_namespace() {
-        brokkr_protocol::hands::skip_boundary_proof(
-            brokkr_protocol::hands::boundary_evidence_required(),
+        brokkr_hands::hands::skip_boundary_proof(
+            brokkr_hands::hands::boundary_evidence_required(),
             "no namespace can be built here",
         );
         return;

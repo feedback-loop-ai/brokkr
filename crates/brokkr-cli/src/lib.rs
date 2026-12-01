@@ -352,7 +352,7 @@ fn drive_to_end(
     engine: &mut brokkr_runtime::Engine,
     drive: impl FnOnce(&mut brokkr_runtime::Engine) -> Result<DriveEnd, EngineError>,
 ) -> Result<ExitCode> {
-    let reaped = brokkr_protocol::hands::reap_dead_sessions();
+    let reaped = brokkr_hands::hands::reap_dead_sessions();
     eprint!(
         "{}",
         reaped.lines_with(|tree| render::Safe::new(tree).as_str().to_owned())

@@ -9,7 +9,7 @@
 use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 
-use brokkr_protocol::broker::Refusal;
+use brokkr_hands::broker::Refusal;
 use serde_json::json;
 
 use super::{ended, Ended, World};

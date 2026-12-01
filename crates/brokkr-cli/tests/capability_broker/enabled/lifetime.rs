@@ -109,7 +109,7 @@ fn reach_cause(package: &Path, writer: &str) -> String {
     format!(
         "dispatch refused: {}: site 'work' of run '{writer}' can write '{}', which an MCP \
          server's box or lease rests on",
-        brokkr_protocol::broker::Refusal::Identity,
+        brokkr_hands::broker::Refusal::Identity,
         package.join("bin/docs-mcp").display()
     )
 }

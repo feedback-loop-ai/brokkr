@@ -1657,7 +1657,7 @@ const OLD_DATA: [(&str, &str); 7] = [
 /// Excerpts of the doc comments this story reworded, as the sources
 /// carried them.
 const OLD_SOURCES: [&str; 19] = [
-    // crates/brokkr-protocol/src/hands.rs
+    // crates/brokkr-hands/src/hands.rs
     "//! `/tmp`, no host home, no host credential, no other process, and no\n\
      //! network unless the spec grants it. A tool allow-list bounded what the\n\
      //! model may run; the box bounds what running anything can touch.",
@@ -1692,7 +1692,7 @@ const OLD_SOURCES: [&str; 19] = [
      //! read-only subset to the gates — and what is asserted is the resolved\n\
      //! argv the compiler composes for the implement seat, because a grant that\n\
      //! never reached `--allowedTools` is no grant.",
-    // crates/brokkr-protocol/src/hands.rs
+    // crates/brokkr-hands/src/hands.rs
     "/// The one tool the model sees. Claude Code names it `mcp__brokkr__workspace`.",
     // crates/brokkr-runtime/src/agents.rs and its tests
     "    /// anything can touch — and the adapter must say how it replaces the\n\
@@ -1717,7 +1717,7 @@ const OLD_SOURCES: [&str; 19] = [
     "//! that lets a gate seat judge is adapter data, and since decision 0016\n\
      //! what a seat may RUN is the agent data its `tools.allow` names,\n\
      //! expressed through the adapter's `tool_permissions.names`. A starter",
-    // crates/brokkr-protocol/src/hands.rs and crates/brokkr-runtime/src/agents.rs,
+    // crates/brokkr-hands/src/hands.rs and crates/brokkr-runtime/src/agents.rs,
     // before the grant was named
     "//! box bounds what a `workspace` call can touch and nothing else: claude's\n\
      //! fragment removes Claude Code's own tools, while a boxed Codex seat keeps its",
@@ -1898,7 +1898,7 @@ fn no_living_doc_says_a_tool_list_bounds_an_unboxed_seat() {
             .filter(|source| source != "crates/brokkr-cli/tests/status_pages.rs")
             .collect();
     for source in [
-        "crates/brokkr-protocol/src/hands.rs",
+        "crates/brokkr-hands/src/hands.rs",
         "crates/brokkr-runtime/src/agents.rs",
         "crates/brokkr-runtime/src/agents/tests.rs",
         "crates/brokkr-cli/tests/init_stacks.rs",

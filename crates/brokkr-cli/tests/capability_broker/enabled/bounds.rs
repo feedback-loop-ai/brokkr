@@ -5,7 +5,7 @@
 
 use std::path::{Path, PathBuf};
 
-use brokkr_protocol::broker::Refusal;
+use brokkr_hands::broker::Refusal;
 use serde_json::json;
 
 use super::{chmod, World};

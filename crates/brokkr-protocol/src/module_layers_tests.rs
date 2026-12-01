@@ -1,27 +1,29 @@
-//! Decision 0129 ruling 7: no module that stays in `brokkr-protocol` or
-//! becomes `brokkr-hands` imports a driver. `hands` once reached up for the
-//! MCP document builder and `secret` for the escape stripper and the
+//! Decision 0129 ruling 7: no module of `brokkr-protocol` or of
+//! `brokkr-hands` imports a driver. `hands` once reached up for the MCP
+//! document builder and `secret` for the escape stripper and the
 //! refusal-line sink; the crate root once reached up for the route form and
 //! the served-home names, the process layer's reaper suite for the exec
 //! driver, and `native_controls` for the final check's serving builder and
 //! the adapter data (ruling 8). Each primitive now lives below its readers,
-//! and the drivers are a crate of their own, `brokkr-drivers`, which the
-//! crate graph holds (`brokkr-cli`'s layering test). This test keeps a
-//! driver module from coming back here, and holds the two edges the crate
-//! graph cannot yet (ruling 9): no module that stays in `brokkr-protocol`
-//! reads one that becomes `brokkr-hands`, and no hands module reads
-//! `native_controls`, nor does a primitive below it.
+//! and the drivers and the hands are crates of their own, `brokkr-drivers`
+//! and `brokkr-hands`, which the crate graph holds (`brokkr-cli`'s layering
+//! test): this crate depends on neither. This test keeps a driver or a hands
+//! module from being written back here, and holds the one edge the crate
+//! graph cannot (ruling 9): `brokkr-hands` depends on this crate but reads
+//! no `native_controls`, nor does a primitive below it here.
 //!
-//! The scan is closed: every top-level module is listed in exactly one of
-//! the two sets, the crate root is `lib.rs` alone, every other module is
-//! every `.rs` file under its path, tests included, and a use is either a
-//! `use` statement whose tree names a module as the first segment of any
-//! path it spells (`use crate::adapters::x`, `use crate::oneshot as o`,
+//! The scan is closed: every top-level module of the two crates is listed in
+//! exactly one of the two sets, this crate's root is `lib.rs` alone and the
+//! hands' root is read as the hands', every other module is every `.rs` file
+//! under its path, tests included, and a use is either a `use` statement
+//! whose tree names a module as the first segment of any path it spells
+//! (`use crate::adapters::x`, `use crate::oneshot as o`,
 //! `use crate::{adapters}`, `use crate::{secret, fake::run}`,
-//! `pub use served_home::x`), or a path naming one on a line that is not a
-//! comment (`crate::adapters::x()`). One name is also a protocol module's
-//! own submodule, `process::tree`: it is the hands' only where its path
-//! starts at the crate root ([`SHADOWED`]).
+//! `use brokkr_protocol::{native_controls}`, `pub use served_home::x`), or a
+//! path naming one on a line that is not a comment
+//! (`crate::adapters::x()`). One name is also a protocol module's own
+//! submodule, `process::tree`: it is the hands' only where its path starts
+//! at a crate root ([`SHADOWED`]).
 //!
 //! One edge is allowed, by name: the deprecated `hands::mcp_config`
 //! forward, until the release that removes it ([`ALLOWED_EDGE`]).
@@ -29,10 +31,10 @@
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
-/// The modules that stay in `brokkr-protocol`, by their path under `src/`:
-/// the crate root, the wire and the transport, the capability grammar, the
-/// pure data it and the engine read, the primitives below them, and what the
-/// drivers' suites read under the `test-support` feature.
+/// The modules of `brokkr-protocol`, by their path under `src/`: the crate
+/// root, the wire and the transport, the capability grammar, the pure data it
+/// and the engine read, the primitives below them, and what the drivers' and
+/// the hands' suites read under the `test-support` feature.
 const PROTOCOL: [&str; 12] = [
     "lib",
     "wire",
@@ -48,7 +50,8 @@ const PROTOCOL: [&str; 12] = [
     "test_support",
 ];
 
-/// The modules that become `brokkr-hands`.
+/// The modules `brokkr-hands` holds, by their path under its `src/`, none of
+/// which comes back here.
 const HANDS: [&str; 4] = ["hands", "secret", "broker", "tree"];
 
 /// The modules `brokkr-drivers` holds, none of which comes back here.
@@ -98,7 +101,7 @@ const NAMED: [&str; 13] = [
 const ALLOWED_EDGE: (&str, &str, &str) = (
     "hands/deprecated.rs",
     GRAMMAR,
-    "crate::native_controls::mcp_config(brokkr, workdir, artifacts, sealed, spec)",
+    "brokkr_protocol::native_controls::mcp_config(brokkr, workdir, artifacts, sealed, spec)",
 );
 
 /// The named module `name` is, where it is one.
@@ -107,7 +110,7 @@ fn named(name: &str) -> Option<&'static str> {
 }
 
 /// Whether the module `reader` may not use the named module `read`: no
-/// module below the drivers reads a driver, no module that stays reads the
+/// module below the drivers reads a driver, no module of this crate reads the
 /// hands, and neither the hands nor a primitive below the grammar reads it.
 fn refused(reader: &str, read: &str) -> bool {
     DRIVERS.contains(&read)
@@ -115,8 +118,8 @@ fn refused(reader: &str, read: &str) -> bool {
         || (read == GRAMMAR && (HANDS.contains(&reader) || BELOW.contains(&reader)))
 }
 
-/// What a path spells before its first named segment: `crate`, and how many
-/// `super`s.
+/// What a path spells before its first named segment: a crate root, `crate`
+/// or, in a crate above, `brokkr_protocol`, and how many `super`s.
 #[derive(Clone, Copy, Default)]
 struct Prefix {
     krate: bool,
@@ -127,7 +130,7 @@ impl Prefix {
     /// This prefix with `word` after it, where `word` is a prefix segment.
     fn with(self, word: &str) -> Option<Prefix> {
         match word {
-            "crate" => Some(Prefix {
+            "crate" | "brokkr_protocol" => Some(Prefix {
                 krate: true,
                 ..self
             }),
@@ -448,18 +451,30 @@ fn allowed(file: &Path, text: &str, line: usize, module: &str) -> bool {
     file.ends_with(path) && module == allowed && spelled_here.is_some_and(|l| l.contains(spelled))
 }
 
+/// This crate's `src/` and the hands' beside it.
+fn roots() -> (PathBuf, PathBuf) {
+    let protocol = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let hands = protocol.with_file_name("brokkr-hands");
+    (protocol.join("src"), hands.join("src"))
+}
+
 #[test]
 fn no_module_imports_a_driver_the_protocol_no_hands_and_the_hands_no_grammar() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let (protocol, hands) = roots();
+    // Each module beside its crate's `src/` and the reader it is judged as:
+    // itself, but for the hands' crate root, which is one of the hands'.
+    let stays = PROTOCOL.map(|module| (&protocol, module, module));
+    let moved = HANDS.map(|module| (&hands, module, module));
+    let modules = stays.into_iter().chain(moved);
     let mut read = 0;
     let mut refusals = Vec::new();
     let mut edge = 0;
-    for module in PROTOCOL.into_iter().chain(HANDS) {
-        for file in sources(&src, module) {
+    for (src, module, reader) in modules.chain([(&hands, "lib", HANDS[0])]) {
+        for file in sources(src, module) {
             read += 1;
             let text = std::fs::read_to_string(&file).unwrap();
-            for (line, used) in named_uses(&text, depth(&src, &file)) {
-                if !refused(module, used) {
+            for (line, used) in named_uses(&text, depth(src, &file)) {
+                if !refused(reader, used) {
                     continue;
                 }
                 if allowed(&file, &text, line, used) {
@@ -479,25 +494,46 @@ fn no_module_imports_a_driver_the_protocol_no_hands_and_the_hands_no_grammar() {
 }
 
 /// No module escapes the scan by being listed nowhere, and no driver module
-/// is written here: each is `brokkr-drivers`'.
+/// is written in either crate, nor a hands module back here.
 #[test]
 fn every_top_level_module_is_listed_in_exactly_one_set() {
-    let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    let written: BTreeSet<String> = std::fs::read_dir(&src)
-        .unwrap()
-        .map(|entry| entry.unwrap().path())
-        .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
-        .map(|path| path.file_stem().unwrap().to_string_lossy().into_owned())
-        .collect();
-    let listed: Vec<&str> = PROTOCOL
-        .into_iter()
-        .chain(HANDS)
-        .chain(["module_layers_tests"])
-        .collect();
-    let once: BTreeSet<String> = listed.iter().map(|module| module.to_string()).collect();
-    assert_eq!(listed.len(), once.len(), "a module is listed twice");
-    // No driver is in either set, so one written back here fails this.
-    assert_eq!(written, once);
+    let written = |src: &Path| -> BTreeSet<String> {
+        std::fs::read_dir(src)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|extension| extension == "rs"))
+            .map(|path| path.file_stem().unwrap().to_string_lossy().into_owned())
+            .collect()
+    };
+    let set = |modules: &[&str]| -> BTreeSet<String> {
+        modules.iter().map(|module| module.to_string()).collect()
+    };
+    let listed: Vec<&str> = PROTOCOL.into_iter().chain(HANDS).collect();
+    assert_eq!(listed.len(), set(&listed).len(), "a module is listed twice");
+    let (protocol, hands) = roots();
+    // No driver is in either set, so one written in either crate fails this.
+    let mut stays = set(&PROTOCOL);
+    stays.insert("module_layers_tests".to_string());
+    assert_eq!(written(&protocol), stays);
+    let mut moved = set(&HANDS);
+    moved.extend(set(&["lib", "path_writes_tests"]));
+    assert_eq!(written(&hands), moved);
+}
+
+/// A module of the crate below is found where a crate above spells it from
+/// that crate's root, in a `use` and in a path.
+#[test]
+fn a_grammar_named_through_the_crate_below_is_found() {
+    let text = "use brokkr_protocol::{native_controls as grammar, process};\n\
+                use brokkr_protocol::native_controls::bounded_line;\n\
+                brokkr_protocol::native_controls::mcp_config(a, b);\n\
+                use brokkr_protocol::{base64, bounded_line, hands_data};\n";
+    let found = [
+        (1, "native_controls"),
+        (2, "native_controls"),
+        (3, "native_controls"),
+    ];
+    assert_eq!(named_uses(text, 1), found);
 }
 
 /// The rule itself: a driver is read from no module below it, a hands module

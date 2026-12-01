@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use brokkr_core::fold::RunState;
 use brokkr_core::park::Park;
 use brokkr_core::{EventEnvelope, ProbeAnswer, ProviderWait};
-use brokkr_protocol::hands::HandsSpec;
+use brokkr_hands::hands::HandsSpec;
 use brokkr_protocol::Cleanup;
 use serde_json::Value;
 use time::OffsetDateTime;

@@ -294,7 +294,7 @@ impl McpServer {
             Connection::Url(_) => &[],
         };
         for (index, part) in argv.iter().enumerate() {
-            let names = brokkr_protocol::secret::scan_secret_refs(part).map_err(|_| {
+            let names = brokkr_hands::secret::scan_secret_refs(part).map_err(|_| {
                 Undeclared::Malformed {
                     file: source.into(),
                     index,

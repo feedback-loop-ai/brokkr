@@ -9,7 +9,7 @@
 //! driven too, on a host a test stands in for its provisioning
 //! ([`stood_in`]).
 
-use brokkr_protocol::hands::SEALED_REACH;
+use brokkr_hands::hands::SEALED_REACH;
 use brokkr_protocol::native_controls::{SealedBroker, SealedServers, SERVING_INPUTS};
 
 use super::*;
@@ -361,14 +361,14 @@ fn cold(program: &str, document: &str) -> Vec<String> {
 fn document(workdir: &Path, broker: Option<&SealedBroker>) -> String {
     let exe = std::env::current_exe().unwrap();
     let home = workdir.parent().unwrap().join("home");
-    let git = brokkr_protocol::hands::git_facts(workdir);
+    let git = brokkr_hands::hands::git_facts(workdir);
     let store = crate::places::run_local(None, workdir).join(crate::places::SECRETS);
     let (spec, place) = (
         HandsSpec::default(),
-        brokkr_protocol::hands::store_place(&store),
+        brokkr_hands::hands::store_place(&store),
     );
     let sealed =
-        brokkr_protocol::hands::seal(&spec, &home, workdir, &git, Some((&place.unwrap(), &store)));
+        brokkr_hands::hands::seal(&spec, &home, workdir, &git, Some((&place.unwrap(), &store)));
     let reach = serde_json::to_string(&serde_json::to_string(&sealed).unwrap()).unwrap();
     let (exe, workdir) = (exe.to_str().unwrap(), workdir.to_str().unwrap());
     let spec = r#"{\"binds\":[],\"kind\":\"workspace\",\"network\":false}"#;

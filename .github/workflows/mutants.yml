@@ -6,7 +6,7 @@ name: mutants
 #
 # One job is a required check, by the operator's ruling on #289
 # (2026-09-26): "mutants in the diff: brokkr-core" fails a pull request
-# that adds a miss to brokkr-core. brokkr-protocol stays report-only until
+# that adds a miss to brokkr-core. brokkr-hands stays report-only until
 # its hung mutants are reaped, hands.rs also runs brokkr-cli's hands suite,
 # and two weekly cycles come back clean. Its pull-request report names
 # every miss in the diff and marks the ones that share a committed miss's
@@ -68,7 +68,7 @@ jobs:
           path: target/mutants/mutants.out/
 
   in-diff:
-    name: 'mutants in the diff: brokkr-protocol (report only)'
+    name: 'mutants in the diff: brokkr-hands (report only)'
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 120
@@ -95,11 +95,11 @@ jobs:
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           BROKKR_REQUIRE_BOUNDARY_EVIDENCE: '1'
-        run: bash scripts/mutants.sh in-diff "$BASE" brokkr-protocol
+        run: bash scripts/mutants.sh in-diff "$BASE" brokkr-hands
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: mutants-in-diff-brokkr-protocol
+          name: mutants-in-diff-brokkr-hands
           path: target/mutants/mutants.out/
 
   weekly:
@@ -133,7 +133,7 @@ jobs:
       - name: the unmutated scope is green
         env:
           BROKKR_REQUIRE_BOUNDARY_EVIDENCE: '1'
-        run: cargo test --locked -p brokkr-core -p brokkr-protocol
+        run: cargo test --locked -p brokkr-core -p brokkr-hands
       - name: this shard's mutants
         env:
           SHARD: ${{ matrix.shard }}

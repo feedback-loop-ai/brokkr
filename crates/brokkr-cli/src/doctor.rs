@@ -12,7 +12,7 @@ use brokkr_drivers::adapters::{
     dsh_composite_prepared, DshComposite, DshInvocation, DshPrepared, DshSeams, DshSelection,
     DshUnprepared, DshUnselected,
 };
-use brokkr_protocol::hands::{execute, git_facts, io_context, seal, HandsSpec, Session};
+use brokkr_hands::hands::{execute, git_facts, io_context, seal, HandsSpec, Session};
 use brokkr_runtime::agents::{Adapter, ResumeIdentity, ResumeStatus};
 #[cfg(test)]
 use brokkr_runtime::Presence;
@@ -133,7 +133,7 @@ fn unbuilt(error: String) -> String {
 /// never returned — is a fact about the box, and reporting it as a fact
 /// about the tool is the same defect issue #218 exists to close: doctor
 /// would tell an operator to install a tool that is already installed.
-fn box_answer(executed: &brokkr_protocol::hands::Executed) -> Result<Option<String>, String> {
+fn box_answer(executed: &brokkr_hands::hands::Executed) -> Result<Option<String>, String> {
     if executed.timed_out {
         return Err(format!(
             "the probe was still running in the box after {} seconds",
@@ -476,7 +476,7 @@ fn report_ambient_credentials(
     let Ok(adapters) = Adapters::load(adapters_root) else {
         return;
     };
-    let held = brokkr_protocol::secret::store_names(secrets_store).unwrap_or_default();
+    let held = brokkr_hands::secret::store_names(secrets_store).unwrap_or_default();
     let in_store = |variable: &String| held.contains(variable);
     for adapter in adapters.providers() {
         for (route, variable) in &adapter.credentials {

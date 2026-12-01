@@ -148,7 +148,7 @@ fn widened(count: impl Into<u64>) -> u64 {
 /// The engine's own uid, which every lock and directory it makes is owned
 /// by.
 pub(crate) fn user() -> u32 {
-    brokkr_protocol::hands::ids().0
+    brokkr_hands::hands::ids().0
 }
 
 #[cfg(test)]

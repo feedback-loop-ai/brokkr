@@ -13,8 +13,8 @@
 #[path = "../../../tests/support/env_guard.rs"]
 mod env_guard;
 
-use brokkr_protocol::hands::{execute_in, git_facts, run_boxed, run_boxed_in, seal, Sealed};
-use brokkr_protocol::hands::{GitFacts, HandsSpec};
+use brokkr_hands::hands::{execute_in, git_facts, run_boxed, run_boxed_in, seal, Sealed};
+use brokkr_hands::hands::{GitFacts, HandsSpec};
 use env_guard::EnvGuard;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

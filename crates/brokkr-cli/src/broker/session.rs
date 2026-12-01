@@ -39,10 +39,10 @@ use std::path::{Component, Path, PathBuf};
 use std::time::Duration;
 
 use brokkr_core::canonical;
-use brokkr_protocol::broker::{BoxIntent, Inventory, Owner, Plan, Refusal, Tree};
-use brokkr_protocol::hands::{ServerBox, ServerEntry, ServerProfile, ServerProgram};
+use brokkr_hands::broker::{BoxIntent, Inventory, Owner, Plan, Refusal, Tree};
+use brokkr_hands::hands::{ServerBox, ServerEntry, ServerProfile, ServerProgram};
+use brokkr_hands::{hands, secret};
 use brokkr_protocol::native_controls::bounded_line;
-use brokkr_protocol::{hands, secret};
 use rustix::fs::{fstat, openat, FileType, Mode, OFlags, Stat, CWD};
 use serde::{Deserialize, Serialize};
 
@@ -595,7 +595,7 @@ mod helper {
     use std::process::{Child, Command, Stdio};
     use std::time::{Duration, Instant};
 
-    use brokkr_protocol::broker::Refusal;
+    use brokkr_hands::broker::Refusal;
     use rustix::io::Errno;
     use rustix::net::sockopt::{self, Timeout};
     use rustix::net::{

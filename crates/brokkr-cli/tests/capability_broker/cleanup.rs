@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 use std::process::{ExitStatus, Stdio};
 use std::time::{Duration, Instant};
 
-use brokkr_protocol::broker::ledger::{Disposition, Failure, Invalid, Outcome};
+use brokkr_hands::broker::ledger::{Disposition, Failure, Invalid, Outcome};
 
 use super::ledger::{sealed_ledger, Proved};
 use super::observer::{awaited, processes, within};

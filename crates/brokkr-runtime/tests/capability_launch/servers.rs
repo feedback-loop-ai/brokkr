@@ -5,7 +5,7 @@
 //! composition carries the box's hands alone, so a broker set sealed beside
 //! it refuses before any spawn, and no grant is enabled here.
 
-use brokkr_protocol::hands::Sealed;
+use brokkr_hands::hands::Sealed;
 use brokkr_protocol::native_controls::{SealedBroker, SealedServers, SealedServing};
 
 use super::*;

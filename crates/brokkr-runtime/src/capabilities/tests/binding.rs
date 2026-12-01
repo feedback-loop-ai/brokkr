@@ -267,7 +267,7 @@ fn policy(minimum: &str) -> String {
 /// the policy digest, the dialect's digest only the receipt's dialect.
 #[test]
 fn an_admitted_mcp_dialect_seals_its_network_and_receipt_and_each_follows_its_own_input() {
-    use brokkr_protocol::broker::{Clearance, Network};
+    use brokkr_hands::broker::{Clearance, Network};
     let root = cq1_root();
     let class = |word| crate::agents::EgressClass::parse(word).unwrap();
     let admitted =
@@ -330,7 +330,7 @@ fn an_admitted_mcp_dialect_seals_its_network_and_receipt_and_each_follows_its_ow
 /// holding.
 #[test]
 fn the_resolver_seals_an_admitted_mcp_grant_on_its_holding_and_the_fence_still_follows_it() {
-    use brokkr_protocol::broker::{Clearance, Network};
+    use brokkr_hands::broker::{Clearance, Network};
     let root = cq1_root();
     let site = asks(json!({"library-docs": "requires"}));
     let resolver = docs_at(root.path(), "local", None);

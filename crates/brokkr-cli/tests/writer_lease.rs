@@ -66,7 +66,7 @@ impl Host {
         ];
         let guarded = candidates.iter().find(|at| guards(at));
         let Some(dir) = guarded.and_then(|at| tempfile::tempdir_in(at).ok()) else {
-            use brokkr_protocol::hands::{boundary_evidence_required, skip_boundary_proof};
+            use brokkr_hands::hands::{boundary_evidence_required, skip_boundary_proof};
             let reason = "writer_lease: no location here protects a HOME (D6)";
             skip_boundary_proof(boundary_evidence_required(), reason);
             return None;
@@ -327,7 +327,7 @@ fn reaching(run: &str, root: &Path) -> String {
 /// Whether this host builds a real box; the test skipped with its reason
 /// where it does not, as in a seat's own box.
 fn boxes_here() -> bool {
-    use brokkr_protocol::hands::{boundary_evidence_required, skip_boundary_proof, HANDS_BOX_ENV};
+    use brokkr_hands::hands::{boundary_evidence_required, skip_boundary_proof, HANDS_BOX_ENV};
     let probe = Command::new("bwrap")
         .args(["--ro-bind", "/", "/", "true"])
         .output();
@@ -388,7 +388,7 @@ fn refused_at_the_door(host: &Host, home: &Path) {
     let refused = format!(
         "dispatch refused: {}: site 'work' of run '{run}' can write '{}', which an MCP server's \
          box or lease rests on",
-        brokkr_protocol::broker::Refusal::Identity,
+        brokkr_hands::broker::Refusal::Identity,
         host.coordination().display()
     );
     assert_eq!(failures(&events), [refused]);

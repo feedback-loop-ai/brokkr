@@ -7,7 +7,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 
 use brokkr_core::realms::Boundary;
-use brokkr_protocol::hands::{overlay_supported_with, HandsSpec};
+use brokkr_hands::hands::{overlay_supported_with, HandsSpec};
 #[cfg(test)]
 use brokkr_runtime::boundary::refuse_unboxable;
 pub(crate) use brokkr_runtime::boundary::{offered, on_path, Offer};

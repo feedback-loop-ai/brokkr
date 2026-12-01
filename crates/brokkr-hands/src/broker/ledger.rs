@@ -57,7 +57,8 @@ use rustix::io::Errno;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use super::{Object, Owner, Refusal};
+use super::{Owner, Refusal};
+use crate::object;
 use crate::secret::{self, BoundSecret, Guard};
 use retention::{Response, Retention};
 
@@ -79,7 +80,7 @@ const _: () = {
     assert!((2 * CALLS_MAX as usize + 2) * RECORD_MAX <= LEDGER_MAX);
 };
 
-/// One record, read only through [`Object`].
+/// One record, read only through [`object::one`].
 #[derive(Debug, Serialize, Deserialize)]
 #[serde(tag = "record", rename_all = "lowercase", deny_unknown_fields)]
 enum Entry {
@@ -128,7 +129,7 @@ impl Entry {
     /// The record `line` holds, whole and closed, or none.
     fn read(line: &[u8]) -> Option<Entry> {
         let mut reader = serde_json::Deserializer::from_slice(line);
-        let entry = Entry::deserialize(Object(&mut reader)).ok()?;
+        let entry: Entry = object::one(&mut reader).ok()?;
         reader.end().ok()?;
         Some(entry)
     }

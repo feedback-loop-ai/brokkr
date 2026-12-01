@@ -11,6 +11,7 @@ use std::process::{Command, Stdio};
 use serde_json::Value;
 
 use crate::engine::{brokkr_in, dead_pid};
+use crate::namespace::{can_create_namespace, namespace_probe};
 
 fn workspace() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
@@ -26,8 +27,8 @@ fn artifact_root(dir: &Path) -> PathBuf {
 
 /// The reach a box of `spec` in `work` is sealed under `home`, as
 /// `--reach` carries it to both verbs (U8a2c).
-fn reach_of(spec: &brokkr_protocol::hands::HandsSpec, home: &Path, work: &Path) -> String {
-    use brokkr_protocol::hands::{git_facts, seal};
+fn reach_of(spec: &brokkr_hands::hands::HandsSpec, home: &Path, work: &Path) -> String {
+    use brokkr_hands::hands::{git_facts, seal};
     serde_json::to_string(&seal(spec, home, work, &git_facts(work), None)).unwrap()
 }
 
@@ -38,25 +39,6 @@ fn reach(work: &Path) -> String {
         &work.parent().unwrap().join("home"),
         work,
     )
-}
-
-/// Ask the boundary itself, quietly, before a test claims it can build a box.
-/// Nesting is refused by the engine-owned marker, not by an accidental kernel
-/// policy or namespace nesting limit.
-fn namespace_probe(program: &str) -> bool {
-    Command::new(program)
-        .args(["--ro-bind", "/", "/", "--", "true"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
-fn can_create_namespace() -> bool {
-    if std::env::var_os(brokkr_protocol::hands::HANDS_BOX_ENV).is_some() {
-        return false;
-    }
-    namespace_probe("bwrap")
 }
 
 #[test]
@@ -585,7 +567,7 @@ fn boxed_verify_seat_reports_pass_and_quotes_a_real_failure() {
     .to_string();
     let work = verifier_workspace();
     let artifacts = artifact_root(work.path());
-    let parsed = brokkr_protocol::hands::HandsSpec::parse(&serde_json::from_str(&spec).unwrap());
+    let parsed = brokkr_hands::hands::HandsSpec::parse(&serde_json::from_str(&spec).unwrap());
     // Sealed under the operator's HOME, which its toolchain binds name.
     let sealed = reach_of(&parsed.unwrap(), Path::new(&home), work.path());
     for (failing, expected) in [(false, "pass"), (true, "fail")] {
@@ -1134,8 +1116,8 @@ impl HandsFixture {
 fn hands_serve_accepts_base64url_documents_and_refuses_invalid_spellings() {
     let fx = HandsFixture::new();
     let spec_json = r#"{"binds":[],"kind":"workspace","network":false}"#;
-    let reach_b64 = brokkr_protocol::hands::encode_base64url(fx.reach_json.as_bytes());
-    let spec_b64 = brokkr_protocol::hands::encode_base64url(spec_json.as_bytes());
+    let reach_b64 = brokkr_hands::hands::encode_base64url(fx.reach_json.as_bytes());
+    let spec_b64 = brokkr_hands::hands::encode_base64url(spec_json.as_bytes());
 
     // Encoded reach and spec answer ping cleanly.
     fx.ping_serve(&[
@@ -1231,7 +1213,7 @@ fn hands_serve_passes_leading_hyphen_encoded_values_to_typed_decoder() {
 fn hands_serve_encoded_refusals_never_disclose_decoded_document() {
     let fx = HandsFixture::new();
     let marker = "SECRET_DECODED_MARKER_1277";
-    let b64 = |text: String| brokkr_protocol::hands::encode_base64url(text.as_bytes());
+    let b64 = |text: String| brokkr_hands::hands::encode_base64url(text.as_bytes());
     let assert_refused = |extra: &[&str], expected: &str| {
         assert!(!expected.contains(marker));
         fx.assert_serve_refused(extra, expected);
@@ -1254,11 +1236,11 @@ fn hands_serve_encoded_refusals_never_disclose_decoded_document() {
 
     let bad_reach_syntax = format!(
         "error: --reach-base64url: {}: decoded document is not a valid sealed reach (Syntax)\n",
-        brokkr_protocol::broker::Refusal::Identity
+        brokkr_hands::broker::Refusal::Identity
     );
     let bad_reach_data = format!(
         "error: --reach-base64url: {}: decoded document is not a valid sealed reach (Data)\n",
-        brokkr_protocol::broker::Refusal::Identity
+        brokkr_hands::broker::Refusal::Identity
     );
     assert_refused(&["--reach-base64url", &reach_not_json], &bad_reach_syntax);
     assert_refused(
@@ -1308,7 +1290,7 @@ fn hands_serve_and_exec_plain_json_refusals_match_main() {
 
     let bad_reach_expected = format!(
         "error: --reach: {}: missing field `worktree` at line 1 column 13\n",
-        brokkr_protocol::broker::Refusal::Identity
+        brokkr_hands::broker::Refusal::Identity
     );
     let cases = [
         (
@@ -1446,10 +1428,10 @@ impl EncodedClapFixture {
         let fx = HandsFixture::new();
         let reach_marker = "SECRET_CLAP_MARKER_1277_REACH";
         let spec_marker = "SECRET_CLAP_MARKER_1277_SPEC";
-        let reach_doc = brokkr_protocol::hands::encode_base64url(
+        let reach_doc = brokkr_hands::hands::encode_base64url(
             format!(r#"{{"secret":"{reach_marker}"}}"#).as_bytes(),
         );
-        let spec_doc = brokkr_protocol::hands::encode_base64url(
+        let spec_doc = brokkr_hands::hands::encode_base64url(
             format!(r#"{{"kind":"workspace","{spec_marker}":"v"}}"#).as_bytes(),
         );
         Self {
@@ -1658,7 +1640,7 @@ struct BothSpellingsCase<'a> {
 fn assert_both_spellings_refused(fx: &HandsFixture, case: &BothSpellingsCase<'_>) {
     let (plain_flag, plain_val) = case.plain;
     let (encoded_flag, encoded_decoded) = case.encoded;
-    let encoded_val = brokkr_protocol::hands::encode_base64url(encoded_decoded.as_bytes());
+    let encoded_val = brokkr_hands::hands::encode_base64url(encoded_decoded.as_bytes());
     let mut forbidden = vec![plain_val, encoded_val.as_str()];
     forbidden.extend_from_slice(case.markers);
     for pair in [

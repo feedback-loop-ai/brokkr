@@ -14,7 +14,7 @@ use brokkr_core::fold::{Cursor, OperatorCommand, Run, RunState, Status};
 use brokkr_core::park::{Park, ParkCause};
 use brokkr_core::realms::Boundary;
 use brokkr_core::EventEnvelope;
-use brokkr_protocol::hands::{HandsSpec, Sealed, SEALED_REACH};
+use brokkr_hands::hands::{HandsSpec, Sealed, SEALED_REACH};
 use brokkr_protocol::native_controls::{
     flatten, pin_fault, reassemble, AllowIntent, Application, Expected, HandsIntent, LaunchRecord,
     LocalExpectation, Origin, SandboxIntent, SealedBroker, SealedServing, Segment,
@@ -1216,7 +1216,7 @@ impl Engine {
     /// The hands spec this site's canonical family resolved, if any. An
     /// unresolved or resolved no-hands site answers `None`; only the site
     /// facts distinguish the two.
-    fn hands_for(&self, label: &str) -> Option<brokkr_protocol::hands::HandsSpec> {
+    fn hands_for(&self, label: &str) -> Option<brokkr_hands::hands::HandsSpec> {
         self.bundle
             .sites
             .get(label)
@@ -1447,7 +1447,7 @@ impl Engine {
     fn network_narrowing(&mut self, env: &BTreeMap<String, String>, uid: u32, gid: u32) -> bool {
         *self
             .network_prefix
-            .get_or_insert_with(|| brokkr_protocol::hands::probe_network_prefix(env, uid, gid))
+            .get_or_insert_with(|| brokkr_hands::hands::probe_network_prefix(env, uid, gid))
     }
 
     /// Off every other host: no `unshare` to ask, no probe spawned.
@@ -2649,7 +2649,7 @@ pub struct Unboxed {
 /// function of the answer and the ids, which the argv tests read.
 pub(crate) fn network_prefix_if(passes: bool, uid: u32, gid: u32) -> Vec<String> {
     match passes {
-        true => brokkr_protocol::hands::network_prefix(uid, gid),
+        true => brokkr_hands::hands::network_prefix(uid, gid),
         false => Vec::new(),
     }
 }

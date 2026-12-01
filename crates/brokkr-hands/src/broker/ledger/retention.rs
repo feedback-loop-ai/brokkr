@@ -12,7 +12,7 @@ use rustix::fs::{openat, Mode, OFlags};
 use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{ensure, Call, Denial, Ledger, Outcome, Unrecorded};
-use crate::broker::Object;
+use crate::object;
 
 /// One attempt's retention budget, which its retaining plans share
 /// (CR3). Every share is at most the budget, and the engine publishes at
@@ -64,10 +64,10 @@ impl Response {
 }
 
 /// A Terminal's response, where it has one: an object read as every record
-/// is ([`Object`]), never null and never positional, and sound, or the
+/// is ([`object::one`]), never null and never positional, and sound, or the
 /// record is malformed.
 pub(super) fn response<'de, D: Deserializer<'de>>(member: D) -> Result<Option<Response>, D::Error> {
-    let response = Response::deserialize(Object(member))?;
+    let response: Response = object::one(member)?;
     match response.sound() {
         true => Ok(Some(response)),
         false => Err(serde::de::Error::custom("unsound response")),

@@ -32,8 +32,10 @@
 #![cfg(unix)]
 
 use std::ffi::OsString;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
+
+use crate::git::git;
 
 /// The stub the adapter spawns instead of Claude Code. It reads the seat
 /// prompt on stdin — the same prompt a real session would — finds the
@@ -73,37 +75,12 @@ printf '{"type":"result","subtype":"success","num_turns":1,"total_cost_usd":0.0}
 /// stack, and the verify gate runs `make test` and `make lint`.
 const MAKEFILE: &str = "build:\n\t@true\ntest:\n\t@true\nlint:\n\t@true\n";
 
-/// On Linux the scaffold's gates stand under `namespace`, so the run
-/// needs a real box: bubblewrap answers, and this process is not itself
-/// inside one (`BROKKR_HANDS_BOX`), where the test skips rather than
-/// parking on a refused nest. macOS declares `harness` and never asks.
-#[cfg(target_os = "linux")]
-fn can_create_namespace() -> bool {
-    if std::env::var_os(brokkr_protocol::hands::HANDS_BOX_ENV).is_some() {
-        return false;
-    }
-    Command::new("bwrap")
-        .args(["--ro-bind", "/", "/", "--", "true"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
-
-fn git(repo: &Path, args: &[&str]) {
-    assert!(Command::new("git")
-        .args(args)
-        .current_dir(repo)
-        .status()
-        .unwrap()
-        .success());
-}
-
 /// Whether this host can box the scaffold's gates as `init` declares
-/// them: whether a namespace can be built.
+/// them. On Linux the gates stand under `namespace`, so the run needs a
+/// real box, and the test skips rather than parking on a refused nest.
 #[cfg(target_os = "linux")]
 pub(crate) fn can_box_the_gates() -> bool {
-    can_create_namespace()
+    crate::namespace::can_create_namespace()
 }
 
 /// macOS declares `harness`, and never asks.
@@ -195,8 +172,8 @@ pub(crate) fn scaffold_with(configure: impl Fn(&mut Command)) -> Scaffold {
 #[test]
 fn a_pristine_scaffold_reaches_a_completed_run_with_no_agent() {
     if !can_box_the_gates() {
-        brokkr_protocol::hands::skip_boundary_proof(
-            brokkr_protocol::hands::boundary_evidence_required(),
+        brokkr_hands::hands::skip_boundary_proof(
+            brokkr_hands::hands::boundary_evidence_required(),
             "no namespace can be built here for the scaffold's boxed gates",
         );
         return;

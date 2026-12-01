@@ -194,7 +194,7 @@ fn git(
     sealed: &Sealed,
     workdir: &Path,
 ) -> std::io::Result<()> {
-    let Some(common) = sealed.git().map(|git| git.common().path()) else {
+    let Some(common) = sealed::common(sealed) else {
         return Ok(());
     };
     let worktree = sealed.worktree().path();

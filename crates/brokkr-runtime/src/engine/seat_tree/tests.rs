@@ -6,7 +6,7 @@
 use std::path::PathBuf;
 
 use brokkr_core::realms::Boundary;
-use brokkr_protocol::hands::HandsSpec;
+use brokkr_hands::hands::HandsSpec;
 use serde_json::json;
 
 use super::*;

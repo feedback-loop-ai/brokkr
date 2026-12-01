@@ -39,6 +39,8 @@ name = "queued_launch"
 brokkr-core = { workspace = true }
 brokkr-store = { workspace = true }
 brokkr-protocol = { workspace = true }
+# The sandbox the engine seals, boxes and masks with (decision 0129).
+brokkr-hands = { workspace = true }
 # Decision 0065: a realm's restriction keys are judged against the schema
 # its tool dialect embeds, in production. The same locked package
 # brokkr-store already validates seat records with, default features off

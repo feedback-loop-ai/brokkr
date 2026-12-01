@@ -7,7 +7,7 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use brokkr_protocol::hands::HandsSpec;
+use brokkr_hands::hands::HandsSpec;
 use brokkr_store::StoreError;
 use thiserror::Error;
 
@@ -114,16 +114,16 @@ pub(super) fn unboxed(
         cause,
     })?;
     let engine_env: BTreeMap<String, String> = std::env::vars().collect();
-    let identity = brokkr_protocol::hands::git_facts(&engine.workdir()).identity;
-    let env = brokkr_protocol::hands::unboxed_environment(
+    let identity = brokkr_hands::hands::git_facts(&engine.workdir()).identity;
+    let env = brokkr_hands::hands::unboxed_environment(
         &engine_env,
-        &brokkr_protocol::hands::home_dir(&engine_env),
+        &brokkr_hands::hands::home_dir(&engine_env),
         spec,
         &identity,
         &private_home,
         &private_tmp,
     );
-    let (uid, gid) = brokkr_protocol::hands::ids();
+    let (uid, gid) = brokkr_hands::hands::ids();
     let passes = engine.network_narrowing(&env, uid, gid);
     Ok(Unboxed {
         env,

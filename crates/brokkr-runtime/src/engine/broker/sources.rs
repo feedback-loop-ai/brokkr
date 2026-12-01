@@ -75,8 +75,8 @@ use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use brokkr_protocol::broker::{Plan, Tree};
-use brokkr_protocol::hands::{ServerProgram, HOST_TOOLCHAIN_BINDS, SERVER_RESOLVER};
+use brokkr_hands::broker::{Plan, Tree};
+use brokkr_hands::hands::{ServerProgram, HOST_TOOLCHAIN_BINDS, SERVER_RESOLVER};
 use serde::{Deserialize, Serialize};
 
 use super::admission::{resealed, Claim, Held, Unadmitted, Unknown};
@@ -267,7 +267,7 @@ pub(super) const SYSTEM_ROOTS: [&str; 12] = [
 /// order (`hands::ServerBox::launchers`).
 pub(super) fn launchers() -> Vec<PathBuf> {
     #[cfg(target_os = "linux")]
-    return brokkr_protocol::hands::ServerBox::launchers();
+    return brokkr_hands::hands::ServerBox::launchers();
     // Off Linux no server box stands, so none is launched (decision 0063).
     #[cfg(not(target_os = "linux"))]
     Vec::new()

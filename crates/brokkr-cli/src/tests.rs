@@ -2175,7 +2175,7 @@ fn the_console_masks_a_bound_value_the_dsh_session_file_holds() {
     let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("forge.db");
     running_store(&db, "r1");
-    brokkr_protocol::secret::store_set(
+    brokkr_hands::secret::store_set(
         &dir.path().join("secrets.env"),
         "GH_TOKEN",
         "ghp-bound-7f3a9c",

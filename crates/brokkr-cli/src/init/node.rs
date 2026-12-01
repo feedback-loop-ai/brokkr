@@ -49,7 +49,7 @@
 use std::ffi::{OsStr, OsString};
 use std::path::{Component, Path, PathBuf};
 
-use brokkr_protocol::hands::HOST_TOOLCHAIN_BINDS;
+use brokkr_hands::hands::HOST_TOOLCHAIN_BINDS;
 
 use super::{shell_literal, Tool};
 

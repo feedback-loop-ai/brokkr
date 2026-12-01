@@ -13,7 +13,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::Path;
 
 use super::{bind_environment, store, wipe, BoundSecret, Secret};
-use crate::bounded::bounded_line;
+use crate::bounded_line;
 use crate::broker::Refusal;
 
 /// The most bytes the binding frame's body holds (MB4).

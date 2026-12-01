@@ -1,8 +1,8 @@
 //! The built-in `forge-driver/v1` drivers (decision 0129): the code that
 //! serves a harness. `brokkr-protocol` holds the wire, the process
 //! transport, the capability grammar and the pure adapter data the engine
-//! reads, and, until `brokkr-hands` is cut, the sandbox; this crate reads it
-//! and it never reads this crate.
+//! reads, and `brokkr-hands` the sandbox; this crate reads both and neither
+//! reads this crate.
 
 pub mod adapters;
 pub mod dsh_sandbox;
@@ -13,11 +13,11 @@ pub mod probe;
 mod served_home;
 mod transcript;
 
-// What the drivers read of the crate below, named once at this root, so a
-// module spells `crate::hands` as it did inside `brokkr-protocol` and slice
-// three re-points the hands' names to `brokkr-hands` here alone.
+// What the drivers read of the crates below, named once at this root, so a
+// module spells `crate::hands` as it did inside `brokkr-protocol`.
+use brokkr_hands::{hands, secret};
 use brokkr_protocol::{
-    adapter_data, hands, native_controls, object, process, secret, zstd, AttemptOutcome, Body,
+    adapter_data, native_controls, object, process, zstd, AttemptOutcome, Body,
     DeclaredTranscriptKind, DriverMessage, InvalidDeclaredRootSessionKind,
     InvalidDeclaredTranscriptKind, Message, PreSessionRefusal, Probe, RefusalClass, ResultStatus,
     REFUSAL_WORDS_LIMIT,

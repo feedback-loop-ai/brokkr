@@ -10,7 +10,7 @@
 use std::io::ErrorKind::{NotADirectory, NotFound, PermissionDenied};
 use std::os::unix::fs::PermissionsExt;
 
-use brokkr_protocol::hands::sealed_store;
+use brokkr_hands::hands::sealed_store;
 
 use super::*;
 use crate::engine::boxed::{make_store, Unprepared, Unstored};
@@ -355,7 +355,7 @@ fn a_store_the_engine_made_is_hidden_in_the_box_it_composes() {
     assert_eq!(spawn.refusal, None);
     made_empty(&store);
     let argv = spawn.argv;
-    let sealed: brokkr_protocol::hands::Sealed = serde_json::from_str(&argv[8]).unwrap();
+    let sealed: brokkr_hands::hands::Sealed = serde_json::from_str(&argv[8]).unwrap();
     let carried = serde_json::to_value(&sealed).unwrap();
     let spelling = engine.secrets_store_spelling();
     assert_eq!(
@@ -371,7 +371,7 @@ fn a_store_the_engine_made_is_hidden_in_the_box_it_composes() {
     let spec = HandsSpec::parse(&serde_json::from_str(&argv[10]).unwrap()).unwrap();
     let (work, artifacts) = (Path::new(&argv[4]), Path::new(&argv[6]));
     let session = dir.path().join("session");
-    let boxed = brokkr_protocol::hands::run_boxed_in(
+    let boxed = brokkr_hands::hands::run_boxed_in(
         &bwrap,
         &spec,
         work,

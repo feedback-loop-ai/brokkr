@@ -147,7 +147,7 @@ fn ready(name: &str) -> (EnvGuard, PathBuf, PathBuf, Store, PathBuf, u64) {
     succeeded_run(&mut store);
     seat(&mut store, &root);
     let tree = plant(&root);
-    let freed = brokkr_protocol::tree::count_tree(&tree)
+    let freed = brokkr_hands::tree::count_tree(&tree)
         .unwrap()
         .unwrap()
         .bytes;

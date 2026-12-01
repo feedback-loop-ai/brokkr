@@ -1495,6 +1495,7 @@ fn the_crates_are_published_in_dependency_order_after_the_release() {
         "brokkr-store",
         "brokkr-store-pg",
         "brokkr-protocol",
+        "brokkr-hands",
         "brokkr-drivers",
         "brokkr-view",
         "brokkr-runtime",

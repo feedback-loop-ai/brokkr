@@ -176,7 +176,7 @@ pub(super) fn confirm(sealed: &Sealed, spec: &HandsSpec, workdir: &Path) -> Resu
 }
 
 /// The Git common directory's canonical path, where there is one.
-fn common(sealed: &Sealed) -> Option<&Path> {
+pub(super) fn common(sealed: &Sealed) -> Option<&Path> {
     sealed.git().map(|git| git.common().path())
 }
 

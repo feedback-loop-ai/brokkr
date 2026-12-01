@@ -822,8 +822,8 @@ fn executed(
     stdout: &str,
     stderr: &str,
     timed_out: bool,
-) -> brokkr_protocol::hands::Executed {
-    brokkr_protocol::hands::Executed {
+) -> brokkr_hands::hands::Executed {
+    brokkr_hands::hands::Executed {
         stdout: stdout.into(),
         stderr: stderr.into(),
         exit_code,
@@ -877,21 +877,10 @@ fn only_a_missing_command_reads_as_a_tool_the_box_cannot_see() {
     );
 }
 
-/// Can this process build a bubblewrap namespace at all? Nesting is
-/// refused by the engine-owned marker, not by a kernel policy (decision
-/// 0043).
+/// The namespace probe the integration tests also read.
 #[cfg(target_os = "linux")]
-fn can_create_namespace() -> bool {
-    if std::env::var_os(brokkr_protocol::hands::HANDS_BOX_ENV).is_some() {
-        return false;
-    }
-    Command::new("bwrap")
-        .args(["--ro-bind", "/", "/", "--", "true"])
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
-}
+#[path = "../../tests/support/namespace.rs"]
+mod namespace;
 
 /// Issue #218's regression, measured against a real namespace: a tool
 /// that lives only on the host PATH — here a private HOME the box never
@@ -903,11 +892,11 @@ fn can_create_namespace() -> bool {
 #[test]
 fn a_host_only_dialect_tool_is_unreachable_in_the_gate_box() {
     use std::os::unix::fs::PermissionsExt;
-    if !can_create_namespace() {
+    if !namespace::can_create_namespace() {
         // A host that declared it must produce boundary evidence fails
         // here instead of printing `ok` (decision 0054 ruling 9).
-        brokkr_protocol::hands::skip_boundary_proof(
-            brokkr_protocol::hands::boundary_evidence_required(),
+        brokkr_hands::hands::skip_boundary_proof(
+            brokkr_hands::hands::boundary_evidence_required(),
             "no namespace can be built here",
         );
         return;
@@ -1314,7 +1303,7 @@ fn doctor_names_the_shipped_spark_route_when_its_key_is_ambient() {
     // Bound in the store instead, the channel this line exists to make
     // visible is not in use, and the shipped tree goes quiet again.
     let store = dir.path().join("secrets.env");
-    brokkr_protocol::secret::store_set(&store, "SPARK_API_KEY", "long-enough").unwrap();
+    brokkr_hands::secret::store_set(&store, "SPARK_API_KEY", "long-enough").unwrap();
     let rendered = doctor_with_probe(
         None,
         dir.path(),
@@ -1365,7 +1354,7 @@ fn doctor_names_every_route_taking_its_credential_from_the_ambient_environment()
     )
     .unwrap();
     let store = dir.path().join("secrets.env");
-    brokkr_protocol::secret::store_set(&store, "PARTNER_API_KEY", "long-enough").unwrap();
+    brokkr_hands::secret::store_set(&store, "PARTNER_API_KEY", "long-enough").unwrap();
 
     let rendered = doctor_with_probe(
         None,
@@ -1500,8 +1489,8 @@ fn doctor_reads_ambient_against_the_bundles_own_bindings_not_the_store() {
     two_credentialled_routes(&adapters);
     // Both names sit in the store; only one of them is bound by a seat.
     let store = dir.path().join("secrets.env");
-    brokkr_protocol::secret::store_set(&store, "NEARBY_API_KEY", "long-enough").unwrap();
-    brokkr_protocol::secret::store_set(&store, "PARTNER_API_KEY", "long-enough").unwrap();
+    brokkr_hands::secret::store_set(&store, "NEARBY_API_KEY", "long-enough").unwrap();
+    brokkr_hands::secret::store_set(&store, "PARTNER_API_KEY", "long-enough").unwrap();
     let bundle = bundle_binding(dir.path(), &["NEARBY_API_KEY"]);
 
     let rendered = doctor_with_probe(
@@ -1585,7 +1574,7 @@ fn doctor_reads_a_declared_name_the_store_cannot_answer_for_as_ambient() {
     two_credentialled_routes(&adapters);
     // The store holds one of the two names; the bundle declares BOTH.
     let store = dir.path().join("secrets.env");
-    brokkr_protocol::secret::store_set(&store, "PARTNER_API_KEY", "long-enough").unwrap();
+    brokkr_hands::secret::store_set(&store, "PARTNER_API_KEY", "long-enough").unwrap();
     let bundle = bundle_binding(dir.path(), &["NEARBY_API_KEY", "PARTNER_API_KEY"]);
 
     let rendered = doctor_with_probe(
@@ -1642,7 +1631,7 @@ fn doctor_without_a_bundle_says_it_checked_the_store_and_not_the_seats() {
     let adapters = dir.path().join("adapters");
     two_credentialled_routes(&adapters);
     let store = dir.path().join("secrets.env");
-    brokkr_protocol::secret::store_set(&store, "NEARBY_API_KEY", "long-enough").unwrap();
+    brokkr_hands::secret::store_set(&store, "NEARBY_API_KEY", "long-enough").unwrap();
 
     let rendered = doctor_with_probe(
         None,

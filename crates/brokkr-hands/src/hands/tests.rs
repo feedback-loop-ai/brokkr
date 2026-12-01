@@ -15,6 +15,8 @@ mod launcher;
 #[cfg(target_os = "linux")]
 mod provision;
 mod quoted;
+// The driver's reaper is Linux's alone.
+#[cfg(target_os = "linux")]
 mod reaped_launch;
 mod sealed;
 mod server;
@@ -209,15 +211,7 @@ fn can_create_namespace() -> bool {
     if std::env::var_os(HANDS_BOX_ENV).is_some() {
         return false;
     }
-    let Ok(bwrap) = require_bwrap() else {
-        return false;
-    };
-    Command::new(bwrap)
-        .args(["--ro-bind", "/", "/", "--", "true"])
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status()
-        .is_ok_and(|status| status.success())
+    require_bwrap().is_ok_and(crate::namespace::namespace_probe)
 }
 
 /// Each further user namespace a boxed command tries to make, and what it

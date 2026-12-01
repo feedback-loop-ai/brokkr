@@ -6,8 +6,8 @@
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
-use brokkr_protocol::broker::Refusal;
-use brokkr_protocol::hands::{
+use brokkr_hands::broker::Refusal;
+use brokkr_hands::hands::{
     sealed_store, store_place, HandsSpec, Sealed, UNHIDDEN_STORE, UNPROTECTED_EVIDENCE,
 };
 use brokkr_protocol::native_controls::{Segment, Transport};
@@ -42,9 +42,9 @@ impl super::Engine {
                 std::fs::canonicalize(self.store.path()).unwrap_or(self.store.path().to_path_buf());
             if !journal.starts_with(&workdir) {
                 let parent = journal.parent().unwrap_or(&journal);
-                spec.binds.push(brokkr_protocol::hands::Bind {
+                spec.binds.push(brokkr_hands::hands::Bind {
                     path: parent.to_string_lossy().into_owned(),
-                    mode: brokkr_protocol::hands::BindMode::Ro,
+                    mode: brokkr_hands::hands::BindMode::Ro,
                     mask: Vec::new(),
                 });
             }
@@ -346,8 +346,8 @@ pub(crate) fn hands_command(
                 bundle_root
                     .and_then(|root| Path::new(&part).strip_prefix(root).ok())
                     .map(|relative| {
-                        brokkr_protocol::hands::namespace_join(
-                            brokkr_protocol::hands::SANDBOX_BUNDLE,
+                        brokkr_hands::hands::namespace_join(
+                            brokkr_hands::hands::SANDBOX_BUNDLE,
                             relative,
                         )
                     })

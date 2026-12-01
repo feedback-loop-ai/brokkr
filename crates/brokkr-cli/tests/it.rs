@@ -12,10 +12,14 @@ mod built;
 mod engine;
 #[path = "support/fake_office.rs"]
 mod fake_office;
+#[path = "../../../tests/support/git.rs"]
+mod git;
 #[path = "support/isolated.rs"]
 mod isolated;
 #[path = "support/json5.rs"]
 mod json5;
+#[path = "support/namespace.rs"]
+mod namespace;
 #[path = "support/numbered.rs"]
 mod numbered;
 #[path = "support/pidns.rs"]

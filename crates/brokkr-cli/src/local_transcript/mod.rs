@@ -168,7 +168,7 @@ pub(crate) fn store_beside(journal: &Path) -> PathBuf {
 /// so, naming the path, never the contents. A read with no turns has no
 /// prose to mask.
 pub(crate) fn mask_secrets(mut read: TranscriptRead, store: &Path) -> TranscriptRead {
-    use brokkr_protocol::secret;
+    use brokkr_hands::secret;
     if read.turns.is_empty() {
         return read;
     }

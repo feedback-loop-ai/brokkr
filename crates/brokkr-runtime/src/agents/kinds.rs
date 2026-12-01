@@ -34,7 +34,7 @@ use crate::bundle::built_in_model_driver;
 pub(crate) fn masked(name: &str) -> bool {
     (name.split("[secret:").skip(1)).any(|rest| {
         rest.split_once(']')
-            .is_some_and(|(binding, _)| brokkr_protocol::secret::valid_name(binding))
+            .is_some_and(|(binding, _)| brokkr_hands::secret::valid_name(binding))
     })
 }
 

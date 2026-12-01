@@ -7,8 +7,8 @@ use std::fmt;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use brokkr_protocol::broker::Refusal;
-use brokkr_protocol::hands::{
+use brokkr_hands::broker::Refusal;
+use brokkr_hands::hands::{
     self, Base64UrlError, BindRefusal, HandsSpec, Sealed, Session, SessionError, SpecRefusal,
     REACH_BASE64URL_OPTION, REACH_OPTION, SPEC_BASE64URL_OPTION, SPEC_OPTION,
 };

@@ -8,7 +8,7 @@
 //! is never read. The watch is claimed by compare-and-swap, so a later
 //! allocation at the same address cannot overwrite what was seen.
 
-use brokkr_protocol::secret::Secret;
+use brokkr_hands::secret::Secret;
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering::SeqCst};
 

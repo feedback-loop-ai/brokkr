@@ -9,8 +9,8 @@ use std::time::Instant;
 use rustix::process::Pid;
 use serde_json::json;
 
-use crate::process::reaper::{held_pids, serve_unswept};
-use crate::until::PATIENCE;
+use crate::reaped::PATIENCE;
+use brokkr_protocol::test_support::{held_pids, serve_unswept};
 
 /// A launched box's launcher is held as the door holds every child: a wait
 /// on it releases its hold at once, while the box is still kept. A shell

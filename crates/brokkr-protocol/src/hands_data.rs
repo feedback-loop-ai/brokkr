@@ -3,10 +3,10 @@
 //! names, a site's `hands` spec and its refusals, the sealed reach record,
 //! the `brokkr hands serve` argument vectors and the secret name grammar.
 //!
-//! It stays in `brokkr-protocol` when the hands become a crate of their own,
-//! and it reads nothing of them: it observes no path, builds no box and runs
-//! no process. What a box does with a spec or a reach is the hands', which
-//! re-export each public name here at the path it always had.
+//! It is `brokkr-protocol`'s, below `brokkr-hands`, and reads nothing of the
+//! hands: it observes no path, builds no box and runs no process. What a box
+//! does with a spec or a reach is the hands', whose `hands` and `secret`
+//! re-export each public name here under the name it always had.
 
 mod bind_refusal;
 mod sealed;

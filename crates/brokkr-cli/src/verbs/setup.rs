@@ -76,7 +76,7 @@ pub(crate) fn init(InitArgs { dir, cli }: InitArgs) -> Result<ExitCode> {
     // boundary, and `namespace` — the default — is the one that
     // needs bubblewrap; a realm may declare `harness` instead, and
     // a scaffold that already did asks nothing of bubblewrap.
-    if let (true, Err(reason)) = (scaffold.namespace, brokkr_protocol::hands::bwrap_on(&path)) {
+    if let (true, Err(reason)) = (scaffold.namespace, brokkr_hands::hands::bwrap_on(&path)) {
         let quoted: Vec<String> = scaffold.hands.iter().map(|s| format!("\"{s}\"")).collect();
         eprintln!(
             "warning: {reason}; the scaffolded seats [{}] declare hands and \
@@ -313,7 +313,7 @@ fn record_of(layout: &Layout, escape: bool, flag: Option<PathBuf>) -> Result<Pat
 /// `brokkr system secrets`: set, list or remove a name in the secrets store,
 /// the flag's, else the run-local state's (decision 0083).
 pub(crate) fn secrets(workspace: &Path, command: SecretsCmd) -> Result<ExitCode> {
-    use brokkr_protocol::secret;
+    use brokkr_hands::secret;
     let layout = Layout::discover(workspace)?;
     layout.refuse_old()?;
     let store = |flag: Option<PathBuf>| -> Result<PathBuf> {

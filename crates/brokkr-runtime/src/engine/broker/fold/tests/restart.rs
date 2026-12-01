@@ -16,7 +16,7 @@ use std::rc::Rc;
 use std::time::Duration;
 
 use brokkr_core::fold::fold as folds;
-use brokkr_protocol::broker::Owner;
+use brokkr_hands::broker::Owner;
 
 use super::routes::{forced, restart, RESTARTED};
 use super::*;

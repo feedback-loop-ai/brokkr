@@ -1,0 +1,55 @@
+[package]
+name = "brokkr-hands"
+description = "Brokkr's sandbox: the bubblewrap box behind the one boxed workspace tool, the sealed secret bindings and the capability broker's records."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+# The integration tests are declared below (#423).
+autotests = false
+
+[lints]
+workspace = true
+
+# Each integration test file here needs a process of its own, so this crate
+# has no one-binary root (#423); brokkr-cli's `test_targets` refuses a file
+# under tests/ that is not declared below.
+#
+# Writes PATH and TMPDIR through the env guard, which every other file's
+# spawned children and temporary directories would inherit.
+[[test]]
+name = "hands_exits"
+
+# Installs its own global allocator to witness what a secret's drop wipes:
+# a process holds one allocator.
+[[test]]
+name = "secret_drop"
+
+[dependencies]
+# The pure data of the hands, the spawn door and the primitives the sandbox
+# reads (decision 0129 slice 3B). The edge runs one way.
+brokkr-protocol = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+sha2 = { workspace = true }
+hex = { workspace = true }
+thiserror = { workspace = true }
+uuid = { workspace = true }
+tempfile = { workspace = true }
+
+# Moved with the sandbox from brokkr-protocol, at the versions it takes:
+# `rustix` for the handles a box is mounted from and the broker's ledger,
+# `signal-hook` for a hands session removing its scratch tree when a
+# termination signal ends it (#415), and `libc` for the launch's calls
+# between fork and exec. Direct edges to versions already in Cargo.lock; no
+# registry version moves.
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.4", default-features = false, features = ["fs", "process", "std"] }
+signal-hook = "0.3.18"
+libc = "0.2.189"
+
+[dev-dependencies]
+# The fixtures the hands' suites read from the crate below (decision 0129
+# ruling 7, slice 3B).
+brokkr-protocol = { workspace = true, features = ["test-support"] }

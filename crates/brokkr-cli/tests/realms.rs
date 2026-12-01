@@ -9,6 +9,7 @@ use brokkr_core::realms::{GrantDialect, RealmMap};
 use brokkr_core::EventType;
 use serde_json::{json, Value};
 
+use crate::git::git;
 use crate::isolated::{alone, Alone};
 
 pub(crate) const POLICY: &str = r#"{
@@ -133,15 +134,6 @@ fn map_over(realm_path: &str) -> Value {
         "realms": [{"name": "brokkr", "path": realm_path, "default_branch": "main"}],
         "journal": "state/world.db",
     })
-}
-
-fn git(repo: &Path, args: &[&str]) {
-    assert!(Command::new("git")
-        .args(args)
-        .current_dir(repo)
-        .status()
-        .unwrap()
-        .success());
 }
 
 /// A repository with one commit of its own. The file it adds, that

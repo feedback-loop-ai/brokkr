@@ -18,13 +18,13 @@ use std::path::PathBuf;
 use serde::de::Deserializer;
 use serde::{Deserialize, Serialize};
 
-use crate::object::Object;
+use crate::object;
 
 pub mod ledger;
 
 /// Each record as its public struct with its one `Serialize`, and its one
 /// `Deserialize`: the same fields read by a struct no caller can name,
-/// through [`Object`]. A derived decoder the record itself carried would be
+/// through [`object::one`]. A derived decoder the record itself carried would be
 /// a public way in beside the trait, which a sequence would pass. A field's
 /// wire name is written once, in the record, and both directions read it
 /// (U7c0): the engine writes plans and the inventory through these types.
@@ -53,7 +53,7 @@ macro_rules! records {
                 struct Fields {
                     $($(#[serde($($wire)+)])? $field: $type,)*
                 }
-                let Fields { $($field),* } = Fields::deserialize(Object(deserializer))?;
+                let Fields { $($field),* } = object::one(deserializer)?;
                 Ok($record { $($field),* })
             }
         }
@@ -269,7 +269,7 @@ impl<'de> Deserialize<'de> for Tree {
     /// The tree its `kind` names, read as every record is: through a
     /// type no caller can name, offered a map and nothing else.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(match Kind::deserialize(Object(deserializer))? {
+        Ok(match object::one::<_, Kind<PathBuf>>(deserializer)? {
             Kind::System {} => Tree::System {},
             Kind::Package { root } => Tree::Package { root },
         })

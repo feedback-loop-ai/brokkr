@@ -3,7 +3,7 @@
 //! close no SEATBELT residual.
 
 use super::*;
-use brokkr_protocol::hands::HOST_TOOLCHAIN_BINDS;
+use brokkr_hands::hands::HOST_TOOLCHAIN_BINDS;
 
 /// A scripted host: returns one precondition, one startup observation per
 /// cell and one lifetime result per case, recording what it was asked to run.
@@ -1892,7 +1892,7 @@ fn a_unit_that_covers_a_toolchain_spelling_or_control_target_fails() {
 
 #[test]
 fn the_check_verdict_does_not_depend_on_hands_spec_home_or_git_facts() {
-    use brokkr_protocol::hands::{execute_in, git_facts, seal, Bind, BindMode, HandsSpec};
+    use brokkr_hands::hands::{execute_in, git_facts, seal, Bind, BindMode, HandsSpec};
     use std::path::PathBuf;
 
     let inputs = fixed_inputs();

@@ -53,9 +53,9 @@ fn an_engine_holds_its_lease_in_the_root_its_home_resolves() {
     }
     let home = home();
     if !protects(&home) {
-        let required = brokkr_protocol::hands::boundary_evidence_required();
+        let required = brokkr_hands::hands::boundary_evidence_required();
         let reason = "no protected location for a HOME (TMPDIR; D6)";
-        brokkr_protocol::hands::skip_boundary_proof(required, reason);
+        brokkr_hands::hands::skip_boundary_proof(required, reason);
         return;
     }
     let dir = tempfile::tempdir().unwrap();
@@ -141,7 +141,7 @@ fn run_of(work: &Path, drivers: [Vec<String>; 2]) -> brokkr_core::fold::RunState
 /// this user's or root's, writable by no one else unless root-owned and
 /// sticky, as the broker judges a HOME's ancestors.
 fn protects(at: &Path) -> bool {
-    let user = brokkr_protocol::hands::ids().0;
+    let user = brokkr_hands::hands::ids().0;
     let judged = |at: &Path| {
         std::fs::metadata(at).is_ok_and(|found| {
             let (owner, mode) = (found.uid(), found.mode());

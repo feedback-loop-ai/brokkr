@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-use brokkr_protocol::hands;
+use brokkr_hands::hands;
 
 use super::Unprovisioned;
 

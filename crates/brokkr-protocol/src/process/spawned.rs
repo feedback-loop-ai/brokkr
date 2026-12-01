@@ -86,7 +86,7 @@ pub fn output(command: &mut Command) -> Result<Output> {
 }
 
 /// [`Command::status`] through [`spawn`].
-pub(crate) fn status(command: &mut Command) -> Result<ExitStatus> {
+pub fn status(command: &mut Command) -> Result<ExitStatus> {
     spawn(command)?.wait()
 }
 
