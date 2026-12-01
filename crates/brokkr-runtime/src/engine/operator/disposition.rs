@@ -21,6 +21,78 @@ impl Disposition {
     }
 }
 
+enum AcceptanceWrite {
+    Landed,
+    HeadMoved,
+}
+
+fn preflight(
+    store: &Store,
+    run_id: &str,
+    request: &Commanded<'_>,
+    asked: &RunState,
+) -> Result<(), EngineError> {
+    // A command writes a disposition the fold refuses on a concluded run,
+    // so it is judged before its first append: a stop or retry on a run
+    // that already ended names the conclusion and appends nothing (#440).
+    // An annotation never takes this path: classify and supersede write
+    // only `operator/commanded`.
+    if let Some(status) = concluded(asked) {
+        return Err(EngineError::AlreadyConcluded {
+            run_id: run_id.to_string(),
+            status,
+            verb: request.command,
+        });
+    }
+    if request.command == OperatorCommand::Lift {
+        lift::preflight(store, run_id, asked, request.operator, request.reason)?;
+    }
+    Ok(())
+}
+
+fn append_acceptance(
+    store: &mut Store,
+    events: &[EventEnvelope],
+    state: &RunState,
+    head: &Head,
+    request: &Commanded<'_>,
+    (run_id, command_id, cause): (&str, &str, &str),
+) -> Result<AcceptanceWrite, EngineError> {
+    let payload = json!({
+        "command_id": command_id,
+        "operator": request.operator,
+        "reason": request.reason,
+    });
+    let written = match request.command {
+        OperatorCommand::Lift => {
+            let target = lift::LiftAccept {
+                run_id,
+                command_id,
+                operator: request.operator,
+                reason: request.reason,
+                cause,
+                head,
+                payload,
+            };
+            lift::accept(store, events, state, target)?
+        }
+        OperatorCommand::Retry | OperatorCommand::Stop | OperatorCommand::Release => fenced_append(
+            store,
+            run_id,
+            head,
+            cause,
+            EventType::OperatorAccepted,
+            payload,
+            None,
+        ),
+    };
+    match written {
+        Ok(_) => Ok(AcceptanceWrite::Landed),
+        Err(StoreError::HeadMoved { .. }) => Ok(AcceptanceWrite::HeadMoved),
+        Err(error) => Err(error.into()),
+    }
+}
+
 pub(super) fn disposed(
     store: &mut Store,
     run_id: &str,
@@ -28,24 +100,13 @@ pub(super) fn disposed(
     (asked, head): (RunState, Head),
     mut between: impl FnMut(&mut Store),
 ) -> Result<Disposition, EngineError> {
+    preflight(store, run_id, &request, &asked)?;
     let Commanded {
         command,
         operator,
-        reason,
-        args,
+        reason: _,
+        ref args,
     } = request;
-    // A command writes a disposition the fold refuses on a concluded run,
-    // so it is judged before its first append: a stop or retry on a run
-    // that already ended names the conclusion and appends nothing (#440).
-    // An annotation never takes this path: classify and supersede write
-    // only `operator/commanded`.
-    if let Some(status) = concluded(&asked) {
-        return Err(EngineError::AlreadyConcluded {
-            run_id: run_id.to_string(),
-            status,
-            verb: command,
-        });
-    }
     let command_id = Uuid::new_v4().to_string();
     // A journal that does not fold cannot host a legal acceptance at
     // all, so refuse before writing anything rather than adding to it.
@@ -77,29 +138,20 @@ pub(super) fn disposed(
         refuse(store, run_id, rejection).map(|outcome| Disposition::Refused(why, outcome))
     };
     let disposition = loop {
-        let (state, head) = folded(store, run_id)?;
+        let (events, state, head) = folded_events(store, run_id)?;
         between(store);
         if let Some(refusal) = standing_refusal(&state, command, &command_id, illegal_when_asked) {
             break refusal_of(store, refusal)?;
         }
-        let payload = json!({"command_id": command_id, "operator": operator, "reason": reason});
-        let cause = &commanded.event_id;
-        match fenced_append(
-            store,
-            run_id,
-            &head,
-            cause,
-            EventType::OperatorAccepted,
-            payload,
-            None,
-        ) {
-            Ok(_) => break Disposition::Accepted(accepted(store, run_id)?),
+        let ids = (run_id, command_id.as_str(), commanded.event_id.as_str());
+        let outcome = append_acceptance(store, &events, &state, &head, &request, ids)?;
+        match outcome {
+            AcceptanceWrite::Landed => break Disposition::Accepted(accepted(store, run_id)?),
             // A peer appended between the fold and the write. The
             // acceptance was never written; decide again against what it
             // wrote, and refuse rather than spin forever.
-            Err(StoreError::HeadMoved { .. }) if lost < FENCE_ATTEMPTS => lost += 1,
-            Err(StoreError::HeadMoved { .. }) => break refusal_of(store, Refusal::LostFence)?,
-            Err(error) => return Err(error.into()),
+            AcceptanceWrite::HeadMoved if lost < FENCE_ATTEMPTS => lost += 1,
+            AcceptanceWrite::HeadMoved => break refusal_of(store, Refusal::LostFence)?,
         }
     };
     // The pair that just landed must read back. Same proof the fenced

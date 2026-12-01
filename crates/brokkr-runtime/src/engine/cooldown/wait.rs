@@ -48,7 +48,11 @@ impl Engine {
                 return Ok(Waited::Parked(reason));
             }
         }
-        self.hold_the_aggregate(events, state, effect_id, seat, waits)
+        let waited = self.hold_the_aggregate(events, state, effect_id, seat, waits)?;
+        if matches!(waited, Waited::Proceed(_) | Waited::Parked(_)) {
+            self.advance_fence_over_lifts()?;
+        }
+        Ok(waited)
     }
 
     /// The wait's rounds: each round waits the record's own end and the

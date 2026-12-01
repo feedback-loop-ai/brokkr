@@ -473,6 +473,7 @@ fn every_receipt_reason_comes_from_the_typed_home() {
         (Refusal::CommandNotAllowed, "command_not_allowed"),
         (Refusal::AfterTerminal, "after_terminal"),
         (Refusal::RunNotAwaitingOperator, "run_not_awaiting_operator"),
+        (Refusal::RunNotWaiting, "run_not_waiting"),
         (Refusal::NoPhaseToRetry, "no_phase_to_retry"),
         (Refusal::LostFence, "lost_fence"),
         (Refusal::StaleCursor, "stale_cursor"),
