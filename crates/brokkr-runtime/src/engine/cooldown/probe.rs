@@ -308,13 +308,14 @@ impl Engine {
         }
         let hands = self.runtime_hands(&picked.site);
         let body = probe_body(&picked, state.strategy.as_deref());
-        let admitted = match self.admit_probe(
+        let admission = self.admit_probe(
             events,
             state,
             (effect_id, wait, grant),
             (&picked, body),
             &selection,
-        )? {
+        );
+        let admitted = match admission? {
             Ok(admitted) => admitted,
             Err(parked) => return Ok(parked),
         };
