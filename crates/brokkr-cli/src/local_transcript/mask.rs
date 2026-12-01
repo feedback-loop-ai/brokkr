@@ -90,20 +90,23 @@ pub(crate) fn mask_run_secrets(
         Ok(pinned) => pinned,
         Err(error) => return refused(read, error.to_string()),
     };
-    let stores = stores_to_read(pinned, super::store_beside(journal));
-    mask_against(read, &stores)
+    let beside = super::store_beside(journal);
+    match pinned {
+        Some(pinned) => mask_against(read, &stores_to_read(pinned, beside)),
+        None => super::mask_secrets(read, &beside),
+    }
 }
 
-/// The stores a read is masked against, decided by the two paths as given and
-/// by nothing on disk (#1461): the pinned one, and the one beside the journal.
-/// A link or a `..` spelling that leads one to the other now can lead
-/// elsewhere by the time it is opened, so each is opened and read. Paths equal
-/// as given are one path to read.
-fn stores_to_read(pinned: Option<&Path>, beside: PathBuf) -> Vec<PathBuf> {
-    match pinned {
-        Some(pinned) if pinned != beside => vec![pinned.to_path_buf(), beside],
-        _ => vec![beside],
+/// The stores a pinned run's read is masked against, decided by the two paths
+/// as given and by nothing on disk (#1461): the pinned one, and the one beside
+/// the journal. A link or a `..` spelling that leads one to the other now can
+/// lead elsewhere by the time it is opened, so each is opened and read. Paths
+/// equal as given are one path to read.
+fn stores_to_read(pinned: &Path, beside: PathBuf) -> Vec<PathBuf> {
+    if pinned == beside {
+        return vec![beside];
     }
+    vec![pinned.to_path_buf(), beside]
 }
 
 /// The one masking path (#380, #1461): `read`'s prose masked against every

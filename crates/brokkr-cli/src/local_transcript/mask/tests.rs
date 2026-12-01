@@ -411,7 +411,7 @@ fn a_pin_that_aliases_the_store_beside_the_journal_is_read_beside_it() {
     store_set(&host, "DASHSCOPE_API_KEY", "fake-aliased-host-value").unwrap();
     std::os::unix::fs::symlink(&host, &beside).unwrap();
     assert_eq!(
-        stores_to_read(Some(&host), beside.clone()),
+        stores_to_read(&host, beside.clone()),
         [host.clone(), beside.clone()]
     );
 
@@ -419,15 +419,11 @@ fn a_pin_that_aliases_the_store_beside_the_journal_is_read_beside_it() {
     store_set(&beside, "GH_TOKEN", "fake-aliased-beside-value").unwrap();
     let dotted = root.join("xdg/../state/secrets.env");
     assert_eq!(
-        stores_to_read(Some(&dotted), beside.clone()),
+        stores_to_read(&dotted, beside.clone()),
         [dotted.clone(), beside.clone()]
     );
 
-    assert_eq!(
-        stores_to_read(Some(&beside), beside.clone()),
-        [beside.clone()]
-    );
-    assert_eq!(stores_to_read(None, beside.clone()), [beside]);
+    assert_eq!(stores_to_read(&beside, beside.clone()), [beside]);
 }
 
 /// #1461: the store beside the journal starts as a link to the pinned store
@@ -449,8 +445,7 @@ fn a_store_that_replaces_an_alias_of_the_pin_still_refuses_the_transcript() {
         let held = sample_read(&format!("held {replaced}"));
 
         let read = if after_the_choice {
-            let chosen =
-                stores_to_read(Some(&host), crate::local_transcript::store_beside(&journal));
+            let chosen = stores_to_read(&host, crate::local_transcript::store_beside(&journal));
             replace();
             mask_against(held, &chosen)
         } else {
