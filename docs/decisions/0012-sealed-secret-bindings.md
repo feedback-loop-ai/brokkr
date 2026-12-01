@@ -302,4 +302,8 @@ Rules (R1–R6 and R8):
   `secrets_store`), and also against the store beside the journal when
   that differs — a superset of needles. A run with no pin keeps its
   existing behaviour (masking against the store beside the journal). The
-  notice names each store masked against.
+  notice names each store masked against. Either store, pinned or beside
+  the journal, that exists and cannot be read — broader than `0600`,
+  unreadable, malformed, or a broken link — refuses the transcript read,
+  naming the store and why, and nothing of the transcript is shown. A
+  store that does not exist holds no values.

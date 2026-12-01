@@ -258,19 +258,20 @@ fn the_session_drill_masks_a_bound_value_and_says_what_it_covered() {
         brokkr_protocol::secret::store_set(&store, "GH_TOKEN", "ghp-bound-7f3a9c").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let parsed = drill();
-        assert_eq!(
-            parsed["turns"][0]["blocks"][0]["text"],
-            "echo says ghp-bound-7f3a9c"
+        // A store that stands and cannot be read refuses the drill (#1461).
+        let response = transcript_route(&db, &key);
+        assert_eq!(response.status, "404 Not Found", "{}", response.body);
+        assert!(
+            !response.body.contains("ghp-bound-7f3a9c"),
+            "{}",
+            response.body
         );
-        assert_eq!(
-            parsed["notices"],
-            json!([format!(
-                "secrets not masked: refusing secrets store {}: permissions 644 are broader \
-                 than 0600",
-                store.display()
-            )])
-        );
+        let parsed: Value = serde_json::from_str(&response.body).unwrap();
+        // The document carries the refusal's closed token and nothing of
+        // the read; its words are the command's and the terminal's.
+        assert_eq!(parsed["unavailable"], "unreadable");
+        assert_eq!(parsed["turns"], json!([]));
+        assert_eq!(parsed["notices"], json!([]));
     }
 }
 

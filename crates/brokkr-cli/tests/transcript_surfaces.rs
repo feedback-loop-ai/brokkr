@@ -1541,6 +1541,53 @@ fn agy_masks_json_text_secret_in_command_line_on_all_three_surfaces() {
     );
 }
 
+/// #1461: a store beside the journal that stands and cannot be read refuses
+/// the transcript on every surface. The command names the store and why, the
+/// terminal draws the same words, the browser answers its refused document,
+/// and the value the session file holds reaches none of them.
+#[test]
+fn a_store_that_cannot_be_read_refuses_every_surface_and_shows_no_prose() {
+    use std::os::unix::fs::PermissionsExt;
+    let _env = EnvGuard::lock();
+    const SENTINEL: &str = "fake-surface-sentinel-1461br2";
+
+    let body = format!(
+        "{{\"type\":\"assistant\",\"message\":{{\"role\":\"assistant\",\"content\":\"said \
+         {SENTINEL}\"}}}}\n"
+    );
+    let world = make_world("claude-session", "abcd-1234", &body);
+    let store = world.dir.path().join("secrets.env");
+    brokkr_protocol::secret::store_set(&store, "SURFACE_SECRET", SENTINEL).unwrap();
+    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let why = format!(
+        "cannot be read: refusing secrets store {}: permissions 644 are broader than 0600",
+        store.display()
+    );
+
+    let text_face = command(&world, &[]);
+    assert!(!text_face.status.success(), "{text_face:?}");
+    let stderr = String::from_utf8_lossy(&text_face.stderr);
+    assert!(stderr.contains(&why), "{stderr}");
+    let json_face = command(&world, &["--json"]);
+    assert_eq!(parse(&json_face)["unavailable"], "unreadable");
+    assert_eq!(parse(&json_face)["turns"], json!([]));
+    same_bytes_in_the_browser(&world, &json_face, "404 Not Found");
+
+    // The terminal's refused pane paints the read's explanation.
+    let read =
+        brokkr_cli::tui_transcript_for_test(&world.db, "r222", &world_subject(&world)).unwrap();
+    assert!(read.turns.is_empty(), "{:?}", read.turns);
+    let explanation = read.explanation.as_deref().unwrap_or("");
+    assert!(explanation.contains(&why), "{explanation}");
+
+    let terminal = format!("{read:?}");
+    assert!(!terminal.contains(SENTINEL), "{terminal}");
+    for shown in [&text_face.stdout, &text_face.stderr, &json_face.stdout] {
+        let shown = String::from_utf8_lossy(shown);
+        assert!(!shown.contains(SENTINEL), "{shown}");
+    }
+}
+
 /// #1227 Y1: `local_transcript::mask_secrets` visits `Turn.ts` alongside block
 /// text across every kind and all three surfaces (CLI JSON, CLI text, browser,
 /// TUI): binding `2026-11-24T03:41:19Z` masks `Turn.ts` on kept agy, Claude and

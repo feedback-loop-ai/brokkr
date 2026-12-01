@@ -108,14 +108,18 @@ the page as serialised JSON, so each value is also masked as it reads
 inside a JSON string, with its quotes, backslashes and control
 characters escaped. That covers only the store's current values: a
 value rotated or removed since the run is no longer there and is shown
-as written, which the notice says. A store that cannot be read masks
-nothing, and the notice says why. A store that is absent or holds no
-values masks nothing either, and the notice says so and names the path
-it looked at. When a run pinned its kept store in `run/started` (`secrets_store`), the
-surfaces mask against that pinned store and also against the store beside
-the journal whenever the two differ — a superset of needles — and the
-notice names each store masked against. Older runs with no pin mask
-against the store beside the journal alone.
+as written, which the notice says. A store that exists and cannot be
+read — permissions broader than `0600`, unreadable, malformed, a broken
+link — refuses the whole transcript read: nothing of it is shown, and the
+refusal names the store and why. The command and the terminal print those
+words; the browser's document carries the refusal as `unreadable`. A
+store that is absent or holds no values masks nothing, and the notice
+says so and names the path it looked at. When a run pinned its kept store
+in `run/started` (`secrets_store`), the surfaces mask against that pinned
+store and also against the store beside the journal whenever the two
+differ — a superset of needles — and the notice names each store masked
+against. Older runs with no pin mask against the store beside the journal
+alone.
 
 ## The store and the box
 

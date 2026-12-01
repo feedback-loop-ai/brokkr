@@ -33,6 +33,16 @@ pub(crate) enum PinnedStoreError {
     Empty { run_id: String },
 }
 
+/// A secrets store a transcript must be masked against that stands, or may
+/// stand, and cannot be read (#1461). `reason` is the store reader's own
+/// words: they name the path and never a value.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("transcript not shown, since a secrets store it must be masked against cannot be read: {reason}")]
+pub(crate) struct UnreadableStore {
+    pub(crate) path: PathBuf,
+    pub(crate) reason: String,
+}
+
 /// Decode the run's pinned kept store from loaded `events` through the runtime's
 /// typed [`started_secrets_store`] reader; a malformed or empty pin fails closed.
 pub(crate) fn pinned_store_from_events(
@@ -70,8 +80,8 @@ pub(crate) fn pinned_store(
 /// Mask a transcript read against the run's pinned kept store plus the store
 /// beside `journal` whenever the two differ (R8). A run with no pin keeps
 /// [`super::mask_secrets`]'s behaviour against `store_beside(journal)` alone.
-/// A pin read error refuses the transcript read with nothing shown, using the
-/// existing [`TranscriptRead::refused`] (`Unavailable::Unreadable`) shape.
+/// A pin that cannot be read, or a store that stands and cannot be read,
+/// refuses the read ([`refused`]).
 pub(crate) fn mask_run_secrets(
     mut read: TranscriptRead,
     pinned: Result<Option<&Path>, &PinnedStoreError>,
@@ -79,76 +89,96 @@ pub(crate) fn mask_run_secrets(
 ) -> TranscriptRead {
     let pinned = match pinned {
         Ok(pinned) => pinned,
-        Err(error) => {
-            return TranscriptRead::refused(
-                read.reference,
-                read.legacy,
-                Unavailable::Unreadable,
-                error.to_string(),
-                read.path,
-                false,
-                0,
-                0,
-                read.full_session,
-            );
-        }
+        Err(error) => return refused(read, error.to_string()),
     };
     let beside = super::store_beside(journal);
     let Some(pinned) = pinned else {
         return super::mask_secrets(read, &beside);
     };
-    if read.turns.is_empty() {
+    if !read.is_readable() {
         return read;
     }
     let mut stores = vec![pinned.to_path_buf()];
     if !same_store(pinned, &beside) {
         stores.push(beside);
     }
-    let gathered = gather_bindings(&stores);
-    if !gathered.bindings.is_empty() {
-        apply_mask(&mut read, &gathered.bindings);
-        read.notices.push(format!(
-            "secrets masked against current values from {} for {}; a value rotated or \
-             removed since the run is not masked",
-            join_paths(&gathered.masked_stores),
-            unique_names(&gathered.bindings).join(", ")
-        ));
-        read.notices.extend(gathered.errors);
+    let gathered = match gather_bindings(&stores) {
+        Ok(gathered) => gathered,
+        Err(unreadable) => return refused(read, unreadable.to_string()),
+    };
+    if read.turns.is_empty() {
         return read;
     }
-    read.notices.extend(gathered.errors);
-    if !gathered.empty_stores.is_empty() {
-        read.notices
-            .push(no_values_notice(&join_paths(&gathered.empty_stores)));
+    if gathered.bindings.is_empty() {
+        read.notices.push(no_values_notice(&join_paths(&stores)));
+        return read;
     }
+    apply_mask(&mut read, &gathered.bindings);
+    read.notices.push(format!(
+        "secrets masked against current values from {} for {}; a value rotated or \
+         removed since the run is not masked",
+        join_paths(&gathered.masked_stores),
+        unique_names(&gathered.bindings).join(", ")
+    ));
     read
+}
+
+/// A read of which nothing is shown: the one refusal a pin or a store that
+/// cannot be read reaches, `why` naming it.
+pub(super) fn refused(read: TranscriptRead, why: String) -> TranscriptRead {
+    TranscriptRead::refused(
+        read.reference,
+        read.legacy,
+        Unavailable::Unreadable,
+        why,
+        read.path,
+        false,
+        0,
+        0,
+        read.full_session,
+    )
 }
 
 pub(super) struct Gathered {
     pub(super) bindings: Vec<BoundSecret>,
     pub(super) masked_stores: Vec<PathBuf>,
-    pub(super) empty_stores: Vec<PathBuf>,
-    pub(super) errors: Vec<String>,
 }
 
-pub(super) fn gather_bindings(stores: &[PathBuf]) -> Gathered {
+/// Every value `stores` hold now, and which of them held one. A store that is
+/// absent or empty holds none; the first that stands and cannot be read is
+/// the refusal.
+pub(super) fn gather_bindings(stores: &[PathBuf]) -> Result<Gathered, UnreadableStore> {
     let mut out = Gathered {
         bindings: Vec::new(),
         masked_stores: Vec::new(),
-        empty_stores: Vec::new(),
-        errors: Vec::new(),
     };
     for store in stores {
-        match secret::store_names(store).and_then(|names| secret::resolve_bindings(store, &names)) {
-            Ok(bindings) if !bindings.is_empty() => {
-                out.masked_stores.push(store.clone());
-                out.bindings.extend(bindings);
-            }
-            Ok(_) => out.empty_stores.push(store.clone()),
-            Err(error) => out.errors.push(format!("secrets not masked: {error}")),
+        let bindings = store_values(store)?;
+        if !bindings.is_empty() {
+            out.masked_stores.push(store.clone());
+            out.bindings.extend(bindings);
         }
     }
-    out
+    Ok(out)
+}
+
+/// `store`'s values: none where nothing stands at its path. Anything else
+/// that yields no values is a refusal, a broken link or a path that cannot be
+/// looked up included.
+fn store_values(store: &Path) -> Result<Vec<BoundSecret>, UnreadableStore> {
+    if std::fs::symlink_metadata(store)
+        .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(Vec::new());
+    }
+    std::fs::metadata(store)
+        .map_err(|error| format!("cannot read secrets store {}: {error}", store.display()))
+        .and_then(|_| secret::store_names(store))
+        .and_then(|names| secret::resolve_bindings(store, &names))
+        .map_err(|reason| UnreadableStore {
+            path: store.to_path_buf(),
+            reason,
+        })
 }
 
 pub(super) fn no_values_notice(stores: &str) -> String {

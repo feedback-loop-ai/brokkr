@@ -166,40 +166,24 @@ fn unpinned_run_keeps_todays_behaviour_and_pinned_errors_and_empty_stores_report
         ],
     );
 
-    // Broad-mode host store beside readable journal store -> journal store still masks + error notice
+    // Broad-mode host store beside readable journal store -> nothing is shown
     store_set(&host, "DASHSCOPE_API_KEY", "fake-broad-host-1461b").unwrap();
-    std::fs::set_permissions(&host, std::fs::Permissions::from_mode(0o644)).unwrap();
+    too_wide(&host);
     let read = mask_run_secrets(
         sample_read(&format!("val={local_val}")),
         Ok(Some(&host)),
         &journal,
     );
-    assert_eq!(read.turns[0].blocks[0].text, "val=[secret:GH_TOKEN]");
-    assert_eq!(read.notices.len(), 2, "{:?}", read.notices);
-    assert!(
-        read.notices[0].contains(&beside.display().to_string()),
-        "{:?}",
-        read.notices
-    );
-    assert!(
-        read.notices[1].contains("broader than 0600"),
-        "{:?}",
-        read.notices
-    );
+    assert_refused_naming(&read, &host, "broader than 0600");
 
-    // Single broad-mode store (pinned and unpinned) -> only error notice, no empty-stores notice
-    std::fs::set_permissions(&beside, std::fs::Permissions::from_mode(0o644)).unwrap();
-    let err_only = mask_run_secrets(sample_read("plain"), Ok(Some(&beside)), &journal);
-    assert_one_notice_contains(
-        &crate::local_transcript::mask_secrets(sample_read("plain"), &beside),
-        &["broader than 0600"],
-    );
-    assert_eq!(err_only.notices.len(), 1, "{:?}", err_only.notices);
-    assert!(
-        err_only.notices[0].contains("broader than 0600"),
-        "{:?}",
-        err_only.notices
-    );
+    // Single broad-mode store (pinned and unpinned) -> the same refusal
+    too_wide(&beside);
+    for read in [
+        mask_run_secrets(sample_read("plain"), Ok(Some(&beside)), &journal),
+        crate::local_transcript::mask_secrets(sample_read("plain"), &beside),
+    ] {
+        assert_refused_naming(&read, &beside, "broader than 0600");
+    }
     std::fs::set_permissions(&beside, std::fs::Permissions::from_mode(0o600)).unwrap();
 
     // Duplicate variable name across both stores appears once in the notice
@@ -215,6 +199,150 @@ fn unpinned_run_keeps_todays_behaviour_and_pinned_errors_and_empty_stores_report
         1,
         "{:?}",
         read.notices
+    );
+}
+
+/// Nothing of `read` is shown, and its refusal names `store` and `reason`.
+fn assert_refused_naming(read: &TranscriptRead, store: &Path, reason: &str) {
+    assert_eq!(read.unavailable, Some(Unavailable::Unreadable));
+    assert!(read.turns.is_empty(), "{:?}", read.turns);
+    assert!(read.notices.is_empty(), "{:?}", read.notices);
+    let why = read.explanation.as_deref().unwrap_or("");
+    assert!(why.contains(&store.display().to_string()), "{why}");
+    assert!(why.contains(reason), "{why}");
+}
+
+/// A way to break a store, and the words its refusal carries.
+type Failure = (fn(&Path), &'static str);
+
+fn too_wide(store: &Path) {
+    std::fs::set_permissions(store, std::fs::Permissions::from_mode(0o644)).unwrap();
+}
+
+/// A directory of a store's own mode: it opens, and no read of it answers,
+/// whoever asks.
+fn a_directory(store: &Path) {
+    std::fs::remove_file(store).unwrap();
+    std::fs::create_dir(store).unwrap();
+    std::fs::set_permissions(store, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+fn malformed(store: &Path) {
+    std::fs::write(store, "no assignment here\n").unwrap();
+}
+
+fn a_broken_link(store: &Path) {
+    std::fs::remove_file(store).unwrap();
+    std::os::unix::fs::symlink(store.with_file_name("gone"), store).unwrap();
+}
+
+/// #1461: a store file that stands and cannot be read, pinned or beside the
+/// journal, refuses the read through the one refusal, and neither store's
+/// value shows.
+#[test]
+fn a_store_that_stands_and_cannot_be_read_refuses_the_transcript_by_name() {
+    let (host_val, local_val) = ("fake-host-1461br2", "fake-beside-1461br2");
+    let failures: [Failure; 4] = [
+        (too_wide, "permissions 644 are broader than 0600"),
+        (a_directory, "cannot read secrets store"),
+        (malformed, "line 1 is not NAME=value"),
+        (a_broken_link, "cannot read secrets store"),
+    ];
+    for (arrange, reason) in failures {
+        // Whether the run is pinned, and whether the store beside the journal
+        // is the broken one.
+        for (pinned, breaks_beside) in [(true, false), (true, true), (false, true)] {
+            let (_dir, _root, journal, beside, host) = mask_dirs();
+            store_set(&host, "DASHSCOPE_API_KEY", host_val).unwrap();
+            store_set(&beside, "GH_TOKEN", local_val).unwrap();
+            let broken = if breaks_beside { &beside } else { &host };
+            arrange(broken);
+
+            let read = mask_run_secrets(
+                sample_read(&format!("host={host_val} beside={local_val}")),
+                Ok(pinned.then_some(host.as_path())),
+                &journal,
+            );
+
+            assert_refused_naming(&read, broken, reason);
+            let shown = format!("{read:?}");
+            assert!(
+                !shown.contains(host_val) && !shown.contains(local_val),
+                "{shown}"
+            );
+            let refusal = gather_bindings(std::slice::from_ref(broken))
+                .err()
+                .expect("the store is refused");
+            assert_eq!(&refusal.path, broken);
+            assert_eq!(read.explanation, Some(refusal.to_string()));
+        }
+    }
+}
+
+#[test]
+fn the_unreadable_store_refusal_says_the_stores_own_words() {
+    let (_dir, _root, journal, beside, _host) = mask_dirs();
+    store_set(&beside, "GH_TOKEN", "fake-words-1461br2").unwrap();
+    too_wide(&beside);
+    let read = mask_run_secrets(sample_read("plain"), Ok(None), &journal);
+    assert_eq!(
+        read.explanation,
+        Some(format!(
+            "transcript not shown, since a secrets store it must be masked against cannot be \
+             read: refusing secrets store {}: permissions 644 are broader than 0600",
+            beside.display()
+        ))
+    );
+}
+
+/// #1461: an absent store holds nothing, as before, and only an absent one: a
+/// path that cannot be looked up refuses. A read with no turns is refused
+/// alike, and an already refused read keeps its own words.
+#[test]
+fn only_an_absent_store_holds_nothing() {
+    let (_dir, root, journal, beside, host) = mask_dirs();
+    let local_val = "fake-beside-only-1461br2";
+    store_set(&beside, "GH_TOKEN", local_val).unwrap();
+
+    let read = mask_run_secrets(
+        sample_read(&format!("val={local_val}")),
+        Ok(Some(&host)),
+        &journal,
+    );
+    assert_eq!(read.turns[0].blocks[0].text, "val=[secret:GH_TOKEN]");
+    assert_one_notice_contains(&read, &[&beside.display().to_string()]);
+    assert!(
+        !read.notices[0].contains(&host.display().to_string()),
+        "{:?}",
+        read.notices
+    );
+
+    std::fs::write(root.join("plain"), "x").unwrap();
+    let under_a_file = root.join("plain/secrets.env");
+    let read = mask_run_secrets(sample_read(local_val), Ok(Some(&under_a_file)), &journal);
+    assert_refused_naming(&read, &under_a_file, "cannot read secrets store");
+
+    too_wide(&beside);
+    let read = crate::local_transcript::mask_secrets(empty_read(), &beside);
+    assert_refused_naming(&read, &beside, "broader than 0600");
+    let own = TranscriptRead::refused(
+        None,
+        false,
+        Unavailable::NotFound,
+        "its own words",
+        None,
+        false,
+        0,
+        0,
+        None,
+    );
+    assert_eq!(
+        crate::local_transcript::mask_secrets(own.clone(), &beside),
+        own
+    );
+    assert_eq!(
+        mask_run_secrets(own.clone(), Ok(Some(&host)), &journal),
+        own
     );
 }
 

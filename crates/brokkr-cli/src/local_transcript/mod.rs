@@ -166,29 +166,33 @@ pub(crate) fn store_beside(journal: &Path) -> PathBuf {
 /// what any seat could have bound from this store. A value rotated or
 /// removed since the run is no longer here and cannot be masked, which is
 /// why the notice names what was masked against and says so. A store that
-/// is absent, holds no values, or cannot be read masks nothing and says
-/// so, naming the path, never the contents. A read with no turns has no
-/// prose to mask.
+/// is absent or holds no values masks nothing and says so, naming the path,
+/// never the contents. One that stands and cannot be read refuses the read,
+/// so nothing of it is shown unmasked (#1461). A read with no turns has no
+/// prose to mask, and an already refused one keeps its own refusal.
 pub(crate) fn mask_secrets(mut read: TranscriptRead, store: &Path) -> TranscriptRead {
+    if !read.is_readable() {
+        return read;
+    }
+    let stores = [store.to_path_buf()];
+    let gathered = match mask::gather_bindings(&stores) {
+        Ok(gathered) => gathered,
+        Err(unreadable) => return mask::refused(read, unreadable.to_string()),
+    };
     if read.turns.is_empty() {
         return read;
     }
-    let gathered = mask::gather_bindings(&[store.to_path_buf()]);
-    if !gathered.bindings.is_empty() {
-        mask::apply_mask(&mut read, &gathered.bindings);
-        read.notices.push(format!(
-            "secrets masked against the store's current values for {}; a value rotated or \
-             removed since the run is not masked",
-            mask::unique_names(&gathered.bindings).join(", ")
-        ));
+    if gathered.bindings.is_empty() {
+        read.notices
+            .push(mask::no_values_notice(&mask::join_paths(&stores)));
         return read;
     }
-    read.notices.extend(gathered.errors);
-    if !gathered.empty_stores.is_empty() {
-        read.notices.push(mask::no_values_notice(&mask::join_paths(
-            &gathered.empty_stores,
-        )));
-    }
+    mask::apply_mask(&mut read, &gathered.bindings);
+    read.notices.push(format!(
+        "secrets masked against the store's current values for {}; a value rotated or \
+         removed since the run is not masked",
+        mask::unique_names(&gathered.bindings).join(", ")
+    ));
     read
 }
 
