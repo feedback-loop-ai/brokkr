@@ -1010,11 +1010,15 @@ What changes:
 - **Contract (`record_kinds.resume_shape`).** `record_kinds.resume_shape` is
   either one shape name (as before) or a non-empty list of distinct shape
   names; every name must be declared in the adapter's `resume`. A single name
-  written as a string and the same name written as a one-member list mean the
-  same thing in every respect. The loader refuses an empty list, a repeated
-  name, an undeclared name, a `root_session` with no `resume_shape`, and a
-  `resume_shape` with no `root_session`. `resume_shape` is still never
-  serialized: no wire, journal, export, or contract-schema change.
+  written as a string and the same name written as a one-member list parse to
+  the same declaration and behave the same in the loader, the offer, the
+  compile, and the driver; however, an adapter's digest is of its source bytes
+  (the witness rule), so the two spellings pin differently and a run started
+  under one does not get its offer under the other. The loader refuses an empty
+  list, a repeated name, an undeclared name, a `root_session` with no
+  `resume_shape`, and a `resume_shape` with no `root_session`. `resume_shape`
+  is still never serialized: no wire, journal, export, or contract-schema
+  change.
 - **One constant, two shapes.** `brokkr_protocol::adapters::AGY_REJOIN_STANDINGS`
   is the one home of both measured standings and their paired shape names:
   `("not applicable", "none")` with `stream-work-site`, and
@@ -1051,10 +1055,21 @@ What changes:
   the standing the input states in `AGY_REJOIN_STANDINGS` and asks every launch
   question — the shared `resume_gate` (status, exact version, boundaries and
   hands equal to the input's), the declared root, and the measured resume MCP
-  row — about that paired shape and no other. An input stating an unlisted
-  standing or omitting either marker is declined cold before the version is
-  read (`restrictions-unavailable`, or `unsupported-resume` when no assessment
-  is present), whatever the adapter text declares. The driver never rejoins on
+  row — about that paired shape and no other. The driver also binds the stated
+  standing to the hands the launch will actually run with: the boxed shape is
+  rejoined only by a launch whose hands are the engine's box built from a
+  sealed serving intent for that boundary (no `--mode`, workspace tool alone on
+  the gate), and the unboxed shape only by a launch with no box; either
+  mismatch declines cold with `restrictions-unavailable` and runs whatever cold
+  launch the input would have had. Because the standing decides which shape is
+  asked about, it is read ahead of `resume_gate` once a non-empty assessment is
+  confirmed — a change from slice 3: every input that states no listed standing
+  (or omits either marker) and carries a non-empty assessment declines cold
+  before the version is read with `restrictions-unavailable` (including when
+  that assessment holds `stream-work-site` at a status other than `supported`,
+  where slice 3 journaled `unsupported-resume`), while `unsupported-resume`
+  remains the token for an absent or empty assessment and for a listed standing
+  whose paired shape is absent or not `supported`. The driver never rejoins on
   the strength of any shape other than the one paired with the stated standing.
 - **Out of scope.** The same-user limit of earlier addenda stands. macOS; any
   model other than `gemini-4-neon` (including the Claude slugs); a boxed seat

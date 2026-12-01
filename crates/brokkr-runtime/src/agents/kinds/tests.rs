@@ -835,6 +835,7 @@ fn agy_standing_ceiling_blocks_every_third_standing() {
     }
     assert!(agy_mixed.rejoins("agy-conversation", stand("not applicable", "none")));
 }
+
 fn assert_non_agy_list_and_qoder_closed(
     unboxed_shape: &Value,
     boxed_ns: &Value,
@@ -859,20 +860,56 @@ fn assert_non_agy_list_and_qoder_closed(
         two_shapes.clone(),
     );
     let qoder_s = shaped_seat_named("qoder", qoder, "qoder-session", list, two_shapes);
-    for standing in [
-        Some(Standing {
-            boundary: "not applicable",
-            hands: "none",
-        }),
-        Some(Standing {
-            boundary: "namespace",
-            hands: "boxed",
-        }),
-    ] {
+    let unboxed = Some(Standing {
+        boundary: "not applicable",
+        hands: "none",
+    });
+    let ns_boxed = Some(Standing {
+        boundary: "namespace",
+        hands: "boxed",
+    });
+    for standing in [unboxed, ns_boxed] {
         assert!(trellis.rejoins("trellis-thread", standing));
         assert!(codex_s.rejoins("codex-custom", standing));
         assert!(!qoder_s.rejoins("qoder-session", standing));
     }
+}
+
+/// L5 (#1492): a non-agy adapter whose `resume` declares a `supported`
+/// covering shape that `record_kinds.resume_shape` does not name is refused
+/// the offer at that shape's standing while still offered at the named shape's.
+#[test]
+fn non_agy_unnamed_supported_covering_shape_is_refused_the_offer() {
+    let unboxed_shape = supported_shape(&["work"], &["not applicable"], "none");
+    let boxed_ns = supported_shape(&["work"], &["namespace"], "boxed");
+    let raw = ["trellis-cli", "--run"];
+    let codex = ["{brokkr}", "driver", "codex", "--"];
+    let unboxed = Some(Standing {
+        boundary: "not applicable",
+        hands: "none",
+    });
+    let ns_boxed = Some(Standing {
+        boundary: "namespace",
+        hands: "boxed",
+    });
+    let trellis = shaped_seat_named(
+        "trellis",
+        &raw,
+        "trellis-thread",
+        json!(["unboxed"]),
+        json!({ "unboxed": unboxed_shape, "boxed": boxed_ns }),
+    );
+    let codex_s = shaped_seat_named(
+        "codex",
+        &codex,
+        "codex-custom",
+        json!("unboxed"),
+        json!({ "unboxed": unboxed_shape, "boxed": boxed_ns }),
+    );
+    assert!(trellis.rejoins("trellis-thread", unboxed));
+    assert!(!trellis.rejoins("trellis-thread", ns_boxed));
+    assert!(codex_s.rejoins("codex-custom", unboxed));
+    assert!(!codex_s.rejoins("codex-custom", ns_boxed));
 }
 
 /// #1227 U2(a) & U2(c): `agy-conversation` is admitted ONLY where the seat's

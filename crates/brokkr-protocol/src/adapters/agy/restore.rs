@@ -32,8 +32,8 @@ use super::rejoin::{
 };
 use super::{Prepared, StartMode};
 use crate::adapters::{
-    agy_rejoin_shape, originating_harness_version, resume_gate, spawn, version_qualifies,
-    LaunchPlan, ResumeGate,
+    agy_rejoin_standing, originating_harness_version, resume_assessment, resume_gate, spawn,
+    version_qualifies, LaunchPlan, ResumeGate,
 };
 use crate::secret::BoundSecret;
 
@@ -217,14 +217,10 @@ fn pre_version_gate(
     offered: &str,
     input: &Value,
 ) -> Result<(String, PathBuf), PreVersionDecline> {
-    let has_assessment = input
-        .pointer("/resume_context/assessment")
-        .and_then(Value::as_object)
-        .is_some_and(|map| !map.is_empty());
-    if !has_assessment {
+    if resume_assessment(input).is_none() {
         return Err(PreVersionDecline::Gate("unsupported-resume"));
     }
-    let Some(shape) = agy_rejoin_shape(input) else {
+    let Some((_, shape)) = agy_rejoin_standing(input) else {
         return Err(PreVersionDecline::Agy(
             AgyResumeRefusal::RestrictionsUnavailable,
         ));

@@ -128,6 +128,24 @@ fn root_needs_resume(
     }
 }
 
+/// Collect a JSON array's string items, optionally refusing empty strings,
+/// with the caller's exact refusal text. Shared by `string_array` and
+/// `resume_shape_names` so the list walk lives once.
+pub(super) fn string_items(
+    items: &[Value],
+    allow_empty: bool,
+    refusal: impl FnOnce() -> String,
+) -> Result<Vec<String>, LibraryError> {
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        match item.as_str() {
+            Some(text) if allow_empty || !text.is_empty() => out.push(text.to_string()),
+            _ => return invalid(refusal()),
+        }
+    }
+    Ok(out)
+}
+
 /// Parse `record_kinds.resume_shape` as one non-empty shape name or a list of
 /// non-empty shape names. A single string and a one-member list normalize to
 /// the same vector (#1492).
@@ -140,20 +158,9 @@ fn resume_shape_names(
     };
     match value {
         Value::String(text) if !text.is_empty() => Ok(Some(vec![text.clone()])),
-        Value::Array(items) => {
-            let mut out = Vec::with_capacity(items.len());
-            for item in items {
-                match item.as_str() {
-                    Some(text) if !text.is_empty() => out.push(text.to_string()),
-                    _ => {
-                        return invalid(format!(
-                            "{what} 'resume_shape' must hold non-empty strings only"
-                        ));
-                    }
-                }
-            }
-            Ok(Some(out))
-        }
+        Value::Array(items) => Ok(Some(string_items(items, false, || {
+            format!("{what} 'resume_shape' must hold non-empty strings only")
+        })?)),
         _ => invalid(format!(
             "{what} 'resume_shape' must be a non-empty string or an array of non-empty strings"
         )),

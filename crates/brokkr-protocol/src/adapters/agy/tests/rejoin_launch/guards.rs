@@ -522,6 +522,112 @@ fn t2_sealed_standing_fence_unbuilt_intent_declines_cold_before_lock() {
     }
 }
 
+/// H1 (#1492): rejoin must bind the stated standing's shape to the launch's
+/// actual `Hands` built from the sealed serving intent: a boxed claim with no
+/// sealed intent (native hands), an unboxed claim on a boxed launch, and a
+/// boxed claim whose sealed boxing boundary differs from the stated standing
+/// must each decline cold with `restrictions-unavailable` and launch whatever
+/// cold launch the input would have had.
+#[test]
+fn h1_stated_standing_and_actual_launch_hands_mismatch_declines_cold() {
+    use crate::native_controls::SERVING_INPUTS;
+
+    // 1. Boxed claim with NO sealed serving intent -> runs native hands cold.
+    {
+        let (mut world, conv, _) = seeded_rejoin_world(b"orig-db", b"orig-brain");
+        let mut no_seal = boxed_rejoin_input(&world, "1.5.20", true);
+        no_seal.as_object_mut().unwrap().remove(SERVING_INPUTS);
+        assert_declined(
+            &mut world,
+            &no_seal,
+            UUID_A,
+            ("1.5.20", 0),
+            "restrictions-unavailable",
+            None,
+        );
+        let argv = read_argv(&world.seat());
+        assert!(
+            argv.windows(2).any(|w| w == ["--mode", "accept-edits"]),
+            "unsealed boxed claim must fall back to its native cold launch: {argv:?}"
+        );
+        assert!(!conv.join(LOCK_FILE).exists());
+        assert_kept_state(
+            &conv.join(REJOIN_DIR),
+            &[
+                (REJOIN_DB_FILE, b"orig-db"),
+                ("brain/note.txt", b"orig-brain"),
+            ],
+            "boxed claim without sealed intent",
+        );
+    }
+
+    // 2. Unboxed claim on a boxed launch -> runs boxed cold (no --mode).
+    {
+        let (mut world, conv, _) = seeded_rejoin_world(b"orig-db", b"orig-brain");
+        let mut unboxed_on_boxed =
+            boxed_rejoin_input_for(&world, UNBOXED_SHAPE, "1.5.20", Some(UNBOXED_SHAPE));
+        unboxed_on_boxed["boundary"] = json!("not applicable");
+        unboxed_on_boxed["hands"] = json!("none");
+        unboxed_on_boxed["resume_context"]["assessment"] =
+            enabled_assessment_for(UNBOXED_SHAPE, "1.5.20", "not applicable", "none");
+        assert_declined(
+            &mut world,
+            &unboxed_on_boxed,
+            UUID_A,
+            ("1.5.20", 0),
+            "restrictions-unavailable",
+            None,
+        );
+        let argv = read_argv(&world.seat());
+        assert!(
+            !argv.iter().any(|a| a == "--mode"),
+            "boxed cold fallback must carry no --mode: {argv:?}"
+        );
+        assert!(!conv.join(LOCK_FILE).exists());
+        assert_kept_state(
+            &conv.join(REJOIN_DIR),
+            &[
+                (REJOIN_DB_FILE, b"orig-db"),
+                ("brain/note.txt", b"orig-brain"),
+            ],
+            "unboxed claim on boxed launch",
+        );
+    }
+
+    // 3. Boxed claim stating `namespace` whose sealed box stands under `seatbelt`.
+    {
+        let (mut world, conv, _) = seeded_rejoin_world(b"orig-db", b"orig-brain");
+        let mut wrong_box = boxed_rejoin_input(&world, "1.5.20", true);
+        let mut serving = sealed(
+            crate::native_controls::SealedBoundary::Seatbelt,
+            "hands",
+            json!("measured"),
+            "standing",
+        );
+        serving["isolation"]["resume"] = json!({ BOXED_SHAPE: "measured" });
+        wrong_box[SERVING_INPUTS] = serving;
+        assert_declined(
+            &mut world,
+            &wrong_box,
+            UUID_A,
+            ("1.5.20", 0),
+            "restrictions-unavailable",
+            None,
+        );
+        let argv = read_argv(&world.seat());
+        assert!(!argv.iter().any(|a| a == "--mode"));
+        assert!(!conv.join(LOCK_FILE).exists());
+        assert_kept_state(
+            &conv.join(REJOIN_DIR),
+            &[
+                (REJOIN_DB_FILE, b"orig-db"),
+                ("brain/note.txt", b"orig-brain"),
+            ],
+            "boxed claim on seatbelt sealed boundary",
+        );
+    }
+}
+
 #[test]
 fn t4_lease_drop_unlocks_before_close_even_when_dup_fd_outlives_it() {
     let (_dir, op, eng, conv) = seeded_restore_dir(b"turn-1-db", b"turn-1");

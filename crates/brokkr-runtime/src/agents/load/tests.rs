@@ -343,12 +343,6 @@ fn a_root_session_kind_without_a_resume_is_refused_by_its_own_variant() {
     );
 }
 
-/// A root session kind names the shape or non-empty list of distinct shapes
-/// of the adapter's `resume` its seats rejoin by (ruling R14; #1492):
-/// missing `resume_shape`, rootless `resume_shape`, empty list, repeated name,
-/// and undeclared name (string or list) are each refused by their own cause,
-/// naming the adapter; a string and a one-member list load identically, and a
-/// distinct multi-shape list loads in order.
 fn load_two_shape_adapter(kinds: Value) -> (Result<Adapters, LibraryError>, String) {
     let shape = json!({"status": "unsupported", "identity": {"unknown": "fixture"},
         "classes": ["work"], "boundaries": ["not applicable"], "hands": "none",
@@ -364,6 +358,11 @@ fn load_two_shape_adapter(kinds: Value) -> (Result<Adapters, LibraryError>, Stri
     (Adapters::load(&root), named)
 }
 
+/// A root session kind names the shape or non-empty list of distinct shapes
+/// of the adapter's `resume` its seats rejoin by (ruling R14; #1492):
+/// missing `resume_shape`, rootless `resume_shape`, empty list, repeated name,
+/// and undeclared name (string or list) are each refused by their own cause,
+/// naming the adapter.
 #[test]
 fn a_root_session_kind_names_the_declared_shapes_it_rejoins_by() {
     let loaded = load_two_shape_adapter;
@@ -417,8 +416,14 @@ fn a_root_session_kind_names_the_declared_shapes_it_rejoins_by() {
     }
 }
 
+/// A single string `resume_shape` and the same name as a one-member list
+/// parse to the same declaration (and so behave identically in loader, offer,
+/// compile, and driver), while their source-byte adapter digests differ so
+/// the two spellings pin differently (M2, #1492). Empty or non-string/list
+/// values are refused with the updated type-union message (L4).
 #[test]
-fn resume_shape_string_and_one_member_list_load_identically_and_reject_bad_types() {
+fn resume_shape_string_and_one_member_list_parse_identically_pin_differently_and_reject_bad_types()
+{
     let loaded = load_two_shape_adapter;
     let (trail, thread) = ("trellis-trail", "trellis-thread");
     for (bad, suffix) in [
@@ -428,6 +433,10 @@ fn resume_shape_string_and_one_member_list_load_identically_and_reject_bad_types
         ),
         (
             json!(""),
+            "must be a non-empty string or an array of non-empty strings",
+        ),
+        (
+            json!(null),
             "must be a non-empty string or an array of non-empty strings",
         ),
         (json!([""]), "must hold non-empty strings only"),
@@ -466,6 +475,10 @@ fn resume_shape_string_and_one_member_list_load_identically_and_reject_bad_types
     assert_eq!(
         single_list.adapter("claude").unwrap().record_kinds,
         single_str.adapter("claude").unwrap().record_kinds
+    );
+    assert_ne!(
+        single_list.adapter("claude").unwrap().digest,
+        single_str.adapter("claude").unwrap().digest
     );
 
     let both = loaded(

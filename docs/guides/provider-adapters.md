@@ -789,23 +789,27 @@ rejoin state says; any third standing — or a boxed seat whose adapter does not
 name `stream-work-site-boxed` — is offered no conversation where the engine
 reads the command as the `agy` driver, and one reached by another command is
 declined cold by the driver (rule R6).
-Store reads are measured boxed, on 1.5.14, the version of every boxed
-axis, as two facts kept apart. The box's reach: with the store sealed at
-its production path, the hands tool was denied it (`box-store-drive`),
-and with no seal it read it (`box-store-drive-control`). The driver's
-gate: the native `read_file` and `run_command` were refused by name
-before either reached the path (`box-store`), which shows the gate, not
-the seal. So an MCP capability that binds a secret is not refused at a
-boxed agy seat for want of a store measurement. Not measured on any
-version: a box whose reach names a bind or the network (neither of the
-eighth measurement's engine seats probed bind or network reach). Every
-recorded lab boxed turn ran agy by hand, not through `brokkr driver agy`;
-on 1.5.14 the three boxed turns of the security set and `box-store` ran
-under the driver's own gate (as did the eighth measurement's three boxed
-turns on `claude-sonnet-5-5-low` on 1.5.17). No recorded boxed turn ran
-on Neon or Argon, and one, `box-store`, on Hydrogen; four boxed runs
-through the driver on the Gemini 4 models, one per model, are engine runs
-named on #1224, not recorded turns. For the Claude 5.5 models, the eighth
+Store reads are measured boxed, on 1.5.14, the version of every cold and
+replacement boxed axis, as two facts kept apart
+(the boxed rejoin MCP row is on 1.5.20, below). The box's reach: with the
+store sealed at its production path, the hands tool was denied it
+(`box-store-drive`), and with no seal it read it
+(`box-store-drive-control`). The driver's gate: the native `read_file` and
+`run_command` were refused by name before either reached the path
+(`box-store`), which shows the gate, not the seal. So an MCP capability that
+binds a secret is not refused at a boxed agy seat for want of a store
+measurement. Not measured on any version: a box whose reach names a bind or
+the network (neither of the eighth measurement's engine seats nor the twelfth
+measurement's boxed seats probed bind or network reach). The earlier cold
+boxed lab turns on 1.5.14 (the three boxed turns of the security set and
+`box-store`) and the eighth measurement's three boxed turns on
+`claude-sonnet-5-5-low` on 1.5.17 ran agy by hand under the driver's own
+gate, while the twelfth measurement on 1.5.20 (`l4-03` to `l4-10`, `l4-13`
+and `l4-14`) recorded ten boxed work-seat turns on `gemini-4-neon` at `low`
+through `brokkr driver agy`. No recorded boxed turn ran on Argon, and one
+cold turn (`box-store`) ran on Hydrogen; four cold boxed runs through the
+driver on the Gemini 4 models, one per model, are engine runs named on
+#1224, not recorded turns. For the Claude 5.5 models, the eighth
 measurement (on 1.5.17) records two `low`-effort boxed work-seat driver
 runs through the released 0.16.0 engine (`claude-engine-0160-*`, one each
 on `claude-opus-5-5` and `claude-sonnet-5-5` over a four-step task,
@@ -897,7 +901,10 @@ names six environment variables in the binary and exercised none.
 **Kept transcripts and rejoin state (`agy-conversation`).** Agy's example adapter declares
 `record_kinds: {"transcript": "agy-conversation", "root_session": "agy-conversation", "resume_shape": ["stream-work-site", "stream-work-site-boxed"]}`
 (`resume_shape` accepts one shape name or a non-empty list of distinct declared
-shape names; a string and a one-member list mean the same thing) and sets both
+shape names; a string and a one-member list parse to the same declaration and
+behave the same in the loader, offer, compile and driver, while the adapter's
+digest is of its source bytes so the two spellings pin differently and a run
+started under one does not get its offer under the other) and sets both
 `resume.stream-work-site` (unboxed work seat: class `work`, boundary
 `not applicable`, hands `none`, Linux; eleventh measurement, turns `l4-01`,
 `l4-02`, `l4-11` and `l4-12`, in [`agy-cli-1-5.md`](../evidence/adapters/agy-cli-1-5.md#eleventh-measurement-on-1520-the-unboxed-rejoin-again-after-agy-updated-itself-2026-12-01))
@@ -937,12 +944,16 @@ R5) — never decision 0030's flat session id or a built-in driver's root kind.
 An adapter can narrow this (for example, naming only one of the two shapes) and
 cannot widen it: another shape name buys nothing, and no third standing is ever
 offered. At launch, `brokkr driver agy` looks up the standing the input states
-in `AGY_REJOIN_STANDINGS` and asks the resume gate, declared-root, and resume
-MCP-isolation questions about that paired shape and no other; any unlisted
-standing or absent marker declines cold before the version is read with
-`resume_refusal: "restrictions-unavailable"` (or `"unsupported-resume"` when no
-assessment is present), by whatever command and under whatever adapter text it
-was reached (rule R6). When rejoin does not apply — an inline adapterless seat,
+in `AGY_REJOIN_STANDINGS`, binds it to the launch's actual hands (boxed from a
+sealed serving intent for that boundary, or native with no box), and asks the
+resume gate, declared-root, and resume MCP-isolation questions about that
+paired shape and no other; any unlisted standing or absent marker carrying a
+non-empty assessment — or any mismatch between stated standing and actual
+launch hands — declines cold before the version is read with
+`resume_refusal: "restrictions-unavailable"` (while an absent or empty
+assessment, or a listed standing whose paired shape is absent or not
+`supported`, declines with `"unsupported-resume"`), by whatever command and
+under whatever adapter text it was reached (rule R6). When rejoin does not apply — an inline adapterless seat,
 an older library whose adapter lacks `record_kinds` or the standing's paired
 `supported` shape, or any agy site at a third standing whose command the engine
 reads as the `agy` driver — the seat is offered nothing and launches cold with
@@ -1098,17 +1109,16 @@ absent member is not counted. Nothing reaps
 `~/.local/state/brokkr/dsh-homes/`; a shared reaper is tracked as #1323
 (decision 0075 addendum of 2026-11-24, proposed).
 
-**Out of scope for level 2 (follow-ups).** Boxed agy rejoin (a boxed rejoin was
-recorded without the driver on 1.5.18 in `l2c-12` and `l2c-13`; a boxed rejoin
-through the driver is not measured and is not switched on — the unboxed
-standing limit is held by the engine at the offer and by the `agy` driver at
-the launch, and an adapter's declaration does not lift it, and no harness has a supported boxed rejoin
-today), version-matching policy beyond exact match or a pinned `agy` binary
-(operator's decision), reporting applied effort from a transcript row's `model`
-slug (#1324), a shared reaper for kept transcripts, rejoin state, and dsh homes
-(#1323), and an unboxed seat's command that outlives a hard kill
-(`l2-14-kill-group`, #1245's family) (decision 0075 addenda of 2026-11-24,
-2026-11-26, 2026-11-27, and 2026-11-29, proposed).
+**Out of scope for level 2 (follow-ups).** Any standing outside the two in
+`AGY_REJOIN_STANDINGS` (including macOS, boxed seats with network or extra
+binds, and any third standing — held by the engine at the offer and by the
+`agy` driver at the launch, whatever the adapter declares), version-matching
+policy beyond exact match or a pinned `agy` binary (operator's decision),
+reporting applied effort from a transcript row's `model` slug (#1324), a shared
+reaper for kept transcripts, rejoin state, and dsh homes (#1323), and an
+unboxed seat's command that outlives a hard kill (`l2-14-kill-group`, #1245's
+family) (decision 0075 addenda of 2026-11-24, 2026-11-26, 2026-11-27,
+2026-11-29, and 2026-12-01, proposed).
 
 **MCP isolation.** Agy's cold and replacement shapes, without hands on
 1.5.13 and boxed on 1.5.14, and both of its 1.5.20 resume shapes —
@@ -1661,7 +1671,7 @@ stands and nothing here is claimed. The evidence is
 | `lanetally` | Cold and replacement without hands, through the wrapper itself: launcher sha256 `b886c95ab275956bfef3ba0d9e6c617ec0878abdbddbd7369d2fe27903205dfb` running LaneTally's session-wrapper.sh at 4614bb7, sha256 `ecac09b98a39eeb618812e4d5838c35f0b9ed48482d345befed4f198fbc325d7`, over Claude Code 2.1.287 (cold) and 2.1.308 (replacement). | Process reads; store read is `unsupported`, and native write is `unsupported` cold and unmeasured on replacement. A different wrapper is a different measurement. |
 | `exec` | `inapplicable`: no model MCP surface. | — |
 | `qoder` (example) | Cold and replacement without hands: Qoder CLI 1.1.92, against planted user, local, project and plugin sentinels (Q07, Q10, Q11, Q14, Q15 in [`qoder-cli-1-1.md`](../evidence/adapters/qoder-cli-1-1.md#mcp-isolation-si2)). Every launch carries `--strict-mcp-config --mcp-config <the engine's file> --setting-sources ""`: either flag alone still started a planted server. | Native write, store read and process read: Qoder's permission check refused the attempts, and that check is not an isolation mechanism. No boxed shape, so a site that boxes its hands refuses the seat. A managed or enterprise MCP configuration. |
-| `agy` (example) | Cold and replacement without hands: Antigravity CLI 1.5.13, against planted user, plugin, workspace, parent, workspace-plugin and added-directory sentinels (`iso-01` to `iso-06` in [`agy-cli-1-5.md`](../evidence/adapters/agy-cli-1-5.md#mcp-isolation-si2)). Every launch runs under an engine HOME of its own, which started none of the user's servers, and a workspace carrying `<dir>/.agents/mcp_config.json`, `<dir>/.agents/plugins` or `<dir>/.agents/hooks.json` in the working directory or any directory above it is refused before spawn, because agy starts those in a workspace nobody trusted (`iso-02`). Cold and replacement, boxed: Antigravity CLI 1.5.14, under a HOME whose one server is the engine's, which started and answered (`iso-07-engine-carriage-cold-v14`, `box-engine-workspace-tool-v14`); under the driver's gate listing `call_mcp_tool` alone, native writes and the native shell were refused by name, and the hands tool's command saw 4 entries in `/proc` (`box-other-natives-v14`, `box-reach-v14`, in the [sixth measurement](../evidence/adapters/agy-cli-1-5.md#sixth-measurement-on-1514-the-short-security-set-and-a-commands-stdin-2026-11-21)). Store read is two facts, kept apart as the [boxed seat's paragraph](#a-boxed-agy-seat) keeps them: the box's seal denied a store at its production path to the hands tool, which read it with no seal (`box-store-drive`, `box-store-drive-control`); and the driver's gate refused the native `read_file` and `run_command` by name before either reached the path (`box-store`), which shows the gate, not the seal. The native denial is the gate's, in agy's own process on the host, not a boundary of the operating system. Resume `stream-work-site` without hands: Antigravity CLI 1.5.20 (`l4-02` in the [eleventh measurement](../evidence/adapters/agy-cli-1-5.md#eleventh-measurement-on-1520-the-unboxed-rejoin-again-after-agy-updated-itself-2026-12-01)): through the driver the rejoin ran in a fresh HOME holding the driver's empty MCP set `{"mcpServers":{}}`; servers planted in a user's configuration were measured on rejoins without the driver (`l2b-02` and `l2b-03` on 1.5.14, `l2c-11` on 1.5.18). Resume `stream-work-site-boxed`, boxed: Antigravity CLI 1.5.20 (`l4-04`, `l4-06`, `l4-08` and `l4-14` in the [twelfth measurement](../evidence/adapters/agy-cli-1-5.md#twelfth-measurement-boxed-on-1520-2026-12-01)): fresh HOME naming only `brokkr` (`hands serve`), five native tools denied by name by the pre-tool hook, 4 `/proc` entries with `bwrap` as pid 1, and reading the lab journal denied to the hands tool (while planted servers, the cold sealed/unsealed pair control, the nine other native tools, and extra reach checks were not repeated on a rejoin). | Without hands: native write, store read and process read, since the record's host has no terminal sandbox, and servers planted in the operator's own configuration during a driver rejoin. Boxed: a box whose reach names a bind or the network; a boxed turn on Neon or Argon; any recorded turn through `brokkr driver agy` on the four Gemini 4 models (their recorded boxed turns ran agy by hand, those on 1.5.14 under the driver's gate; four boxed driver runs, one per Gemini 4 model, are engine runs on #1224, not recorded turns); and any recorded driver run on `claude-opus-5-5` or `claude-sonnet-5-5` above `low` effort (the eighth measurement on 1.5.17 records two `low`-effort boxed work-seat driver runs through the released 0.16.0 engine, `claude-engine-0160-*`, captured as launch argv, MCP config, the reader's rendered kept transcript and a run-view seat extract, without probing bind or network reach). macOS. |
+| `agy` (example) | Cold and replacement without hands: Antigravity CLI 1.5.13, against planted user, plugin, workspace, parent, workspace-plugin and added-directory sentinels (`iso-01` to `iso-06` in [`agy-cli-1-5.md`](../evidence/adapters/agy-cli-1-5.md#mcp-isolation-si2)). Every launch runs under an engine HOME of its own, which started none of the user's servers, and a workspace carrying `<dir>/.agents/mcp_config.json`, `<dir>/.agents/plugins` or `<dir>/.agents/hooks.json` in the working directory or any directory above it is refused before spawn, because agy starts those in a workspace nobody trusted (`iso-02`). Cold and replacement, boxed: Antigravity CLI 1.5.14, under a HOME whose one server is the engine's, which started and answered (`iso-07-engine-carriage-cold-v14`, `box-engine-workspace-tool-v14`); under the driver's gate listing `call_mcp_tool` alone, native writes and the native shell were refused by name, and the hands tool's command saw 4 entries in `/proc` (`box-other-natives-v14`, `box-reach-v14`, in the [sixth measurement](../evidence/adapters/agy-cli-1-5.md#sixth-measurement-on-1514-the-short-security-set-and-a-commands-stdin-2026-11-21)). Store read is two facts, kept apart as the [boxed seat's paragraph](#a-boxed-agy-seat) keeps them: the box's seal denied a store at its production path to the hands tool, which read it with no seal (`box-store-drive`, `box-store-drive-control`); and the driver's gate refused the native `read_file` and `run_command` by name before either reached the path (`box-store`), which shows the gate, not the seal. The native denial is the gate's, in agy's own process on the host, not a boundary of the operating system. Resume `stream-work-site` without hands: Antigravity CLI 1.5.20 (`l4-02` in the [eleventh measurement](../evidence/adapters/agy-cli-1-5.md#eleventh-measurement-on-1520-the-unboxed-rejoin-again-after-agy-updated-itself-2026-12-01)): through the driver the rejoin ran in a fresh HOME holding the driver's empty MCP set `{"mcpServers":{}}`; servers planted in a user's configuration were measured on rejoins without the driver (`l2b-02` and `l2b-03` on 1.5.14, `l2c-11` on 1.5.18). Resume `stream-work-site-boxed`, boxed: Antigravity CLI 1.5.20 (`l4-04`, `l4-06`, `l4-08` and `l4-14` in the [twelfth measurement](../evidence/adapters/agy-cli-1-5.md#twelfth-measurement-boxed-on-1520-2026-12-01)): fresh HOME naming only `brokkr` (`hands serve`), five native tools denied by name by the pre-tool hook in `l4-14` transcript turns 15-19 (and `read_file`/`search_web` in `l4-04` turns 12-13; `l4-06`/`l4-08` hold the seat's report in `l4-box-facts.log`), and `l4-box-facts.log` `after:` recording 4 `/proc` entries with `bwrap` as pid 1 and reading the lab journal denied to the hands tool (while planted servers, the cold sealed/unsealed pair control, the nine other native tools, and extra reach checks were not repeated on a rejoin). | Without hands: native write, store read and process read, since the record's host has no terminal sandbox, and servers planted in the operator's own configuration during a driver rejoin. Boxed: a box whose reach names a bind or the network; a boxed turn on Argon; any recorded boxed turn through `brokkr driver agy` on Carbon, Hydrogen or Argon (the earlier 1.5.14 boxed turns ran agy by hand under the driver's gate, four cold boxed driver runs across the Gemini 4 models are engine runs on #1224 rather than recorded turns, and the twelfth measurement on 1.5.20 recorded boxed driver turns on Neon at `low` effort alone); and any recorded driver run on `claude-opus-5-5` or `claude-sonnet-5-5` above `low` effort (the eighth measurement on 1.5.17 records two `low`-effort boxed work-seat driver runs through the released 0.16.0 engine, `claude-engine-0160-*`, captured as launch argv, MCP config, the reader's rendered kept transcript and a run-view seat extract, without probing bind or network reach). macOS. |
 
 A shape's `measured_on.version` is not compared with the version of
 the harness installed: a measurement stays applied after the binary

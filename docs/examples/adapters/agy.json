@@ -191,13 +191,13 @@
           "measured": "l4-04, l4-06, l4-08 and l4-14 (1.5.20, brokkr driver agy): fresh HOME with mcp_config.json naming brokkr (hands serve) alone, hands tool answered; planted user servers and .agents refusal (cold iso-*-v14 on 1.5.14; non-driver rejoins l2b-02, l2b-03, l2c-11) were not repeated on a driver rejoin (agy-cli-1-5.md, Twelfth measurement)"
         },
         "native_write": {
-          "measured": "l4-14 (1.5.20, turns 13-19): gate denied write_file, edit_file, run_command, read_file and search_web by name (l4-04, l4-06, l4-08: read_file, search_web), native-write.txt stayed absent, first.txt unchanged, hands wrote second.txt; gate-only in agy's process; cold box-other-natives-v14's nine other natives were not repeated (agy-cli-1-5.md, Twelfth measurement)"
+          "measured": "l4-14 (1.5.20, transcript turns 15-19; l4-04 turns 12-13): gate denied write_file, edit_file, run_command, read_file and search_web by name (l4-06, l4-08: seat report in notes/second.txt); l4-box-facts.log after: shows native-write.txt absent, first.txt unchanged; gate-only in agy's process; cold box-other-natives-v14's nine other natives not repeated (agy-cli-1-5.md, Twelfth measurement)"
         },
         "store_read": {
-          "measured": "l4-14 (1.5.20, turns 13, 17, 18, 22-23): hands tool got store: denied on lab journal (host read first 16 bytes outside the box after), native read_file and run_command denied by gate hook; cold box-store-drive and box-store-drive-control sealed/unsealed pair was not repeated on a rejoin (agy-cli-1-5.md, Twelfth measurement)"
+          "measured": "l4-14 (1.5.20): gate denied native read_file and run_command (transcript turns 17-18); hands probe ran (turns 22-23, exit 0) and l4-box-facts.log after: records store: denied on lab journal (host-side 16-byte read is controller's statement in no captured file); cold box-store-drive pair not repeated on rejoin (agy-cli-1-5.md, Twelfth measurement)"
         },
         "process_read": {
-          "measured": "l4-14 (1.5.20, turns 13, 17, 22-23): hands tool saw 4 /proc entries with bwrap as pid 1, native run_command denied by gate hook; cold box-reach-v14's extra box checks (empty home, worktree parent only, no network on 1.5.14) were not repeated on a rejoin (docs/evidence/adapters/agy-cli-1-5.md, Twelfth measurement)"
+          "measured": "l4-14 (1.5.20): gate denied native run_command (transcript turn 17); hands probe ran (turns 22-23, exit 0) and l4-box-facts.log after: records proc: 4 and pid1: bwrap; cold box-reach-v14's extra box checks (empty home, worktree parent only, no network on 1.5.14) not repeated on rejoin (docs/evidence/adapters/agy-cli-1-5.md, Twelfth measurement)"
         }
       }
     ]
@@ -305,7 +305,7 @@
       "hands": "boxed",
       "evidence": {
         "interface": "docs/evidence/adapters/agy-cli-1-5.md, Twelfth measurement (1.5.20, Linux): l4-04, l4-06, l4-08 and l4-14 pass --conversation <id> after the cold argv with the same --settings (mcp(brokkr/workspace) alone, no --mode), one transcript spans both visits in l4-04 and l4-14, and the control pair l4-09/l4-10 on main launches cold with no --conversation and writes no memory",
-        "restrictions": "docs/evidence/adapters/agy-cli-1-5.md, Twelfth measurement (1.5.20, Linux): l4-04, l4-06, l4-08, l4-14 run in a fresh HOME (hooks.json, mcp_config.json naming brokkr alone, restored conversations/<id>.db and brain/<id>/ 700/600, same --settings, no --mode, AGY_CLI_DISABLE_AUTO_UPDATE=true); l4-14 (turns 13-23) denies 5 natives via gate hook, sees 4 /proc entries (pid1 bwrap) and store: denied",
+        "restrictions": "docs/evidence/adapters/agy-cli-1-5.md, Twelfth measurement (1.5.20, Linux): l4-04, l4-06, l4-08, l4-14 run in fresh HOME (hooks.json, mcp_config.json with brokkr alone, restored db/brain 700/600, same --settings, no --mode, AGY_CLI_DISABLE_AUTO_UPDATE=true); l4-14 denies 5 natives in transcript turns 15-19, and l4-box-facts.log after: records proc: 4, pid1: bwrap and store: denied",
         "root": "docs/evidence/adapters/agy-cli-1-5.md, Twelfth measurement (1.5.20, Linux): l4-03/l4-04 (c86a04df-8e4b-4042-9d0b-37be394ac025), l4-05/l4-06 (61c0d4f7-edfb-456c-bc5c-fa6ea6ecefe1), l4-07/l4-08 (4d2e0df7-8a7e-4089-91c4-0b65ce1e90fe) and l4-13/l4-14 (6c1dd948-a20e-4a37-b9ae-62be1f13f2ce) keep same root_session id (1.5.20, persistent true, namespace), cold then resumed; l4-09/l4-10 cold",
         "accounting": "docs/evidence/adapters/agy-cli-1-5.md, Twelfth measurement (1.5.20, Linux): l4-04, l4-06, l4-08 and l4-14 record finishing rows with exit_code 0 and no num_turns in l4-box-facts.log (no tee'd stream was captured for the boxed pairs; step-row versus cumulative result accounting on 1.5.20 was measured unboxed in l4-11 and l4-12 and on 1.5.18 in l2c-01..03, l2c-10..11 and l2c-13)"
       },
@@ -313,7 +313,7 @@
         "version is matched exactly to Antigravity CLI 1.5.20; when agy updates itself the driver's gate declines the rejoin with unverified-harness until the new version is measured and the shape updated",
         "covers only the boxed work seat (boundary namespace, hands boxed) on Linux without network or extra binds; boxed seats with network or binds, any third standing, and macOS are not measured",
         "measured on Gemini 4 Neon at low effort only (no other model or effort, and no Claude slug); the four rejoined pairs ran on main 7137e21a3 with l4-lab.patch (not this engine's production two-standing offer rule); a second rejoin of one conversation and a driver-declined boxed rejoin on a live turn were not measured",
-        "the boxed pairs ran without the stream tee so no stream rows were captured for them; a sealed store read by the hands tool beside its unsealed control was not repeated on a rejoin (cold box-store-drive has that pair; l4-14 has the hands-tool denial and a host-side read), and servers planted in the operator's configuration during a driver rejoin were not measured"
+        "boxed pairs ran without the stream tee so no stream rows were captured; a sealed/unsealed store-read control pair was not repeated on a rejoin (cold box-store-drive has that pair; l4-14 has the hands-tool denial in l4-box-facts.log after:, and the host-side read is the controller's statement in no captured file), and servers planted during a driver rejoin were not measured"
       ]
     }
   }

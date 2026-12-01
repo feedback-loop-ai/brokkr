@@ -15,16 +15,25 @@ Changes merged since v0.16.1 that the next release's notes carry.
     any third standing, network or extra binds, or macOS.
   - *For adapter authors:* `record_kinds.resume_shape` now accepts either a
     single shape name or a non-empty list of distinct declared shape names (a
-    string and a one-member list mean the same thing; the loader refuses an
-    empty list, a repeated name, or an undeclared name via `RootShapeUnmet`,
-    which gains `Empty` and `Repeated(String)`, and `resume_shape` is still
-    never serialized). `docs/examples/adapters/agy.json` names both
-    `stream-work-site` and `stream-work-site-boxed`, adds
-    `resume.stream-work-site-boxed` (`supported` at exact `1.5.20`, `work`,
-    `namespace`, `boxed`, with its own evidence and limitations) and its Linux
-    boxed resume MCP isolation row. Version matching stays exact per shape, and
-    the engine and `agy` driver pair each standing strictly with its own shape
-    name (rules R5 and R6).
+    string and a one-member list parse to the same declaration and behave the
+    same, but an adapter's digest is of its source bytes so the two spellings
+    pin differently and a run started under one does not get its offer under
+    the other; the loader refuses an empty list, a repeated name, or an
+    undeclared name via `RootShapeUnmet`, which gains `Empty` and
+    `Repeated(String)`, and `resume_shape` is still never serialized).
+    `docs/examples/adapters/agy.json` names both `stream-work-site` and
+    `stream-work-site-boxed`, adds `resume.stream-work-site-boxed` (`supported`
+    at exact `1.5.20`, `work`, `namespace`, `boxed`, with its own evidence and
+    limitations) and its Linux boxed resume MCP isolation row. Version matching
+    stays exact per shape, and the engine and `agy` driver pair each standing
+    strictly with its own shape name and with the launch's actual hands (rules
+    R5 and R6). As a change from slice 3, because the standing selects which
+    shape is asked about, an unlisted standing or absent marker with a
+    non-empty assessment now declines cold with `restrictions-unavailable`
+    (even when the assessment holds `stream-work-site` at a status other than
+    `supported`, where slice 3 journaled `unsupported-resume`), while
+    `unsupported-resume` remains the token for an absent or empty assessment
+    and for a listed standing whose paired shape is absent or not `supported`.
   - *Breaking change to an unreleased item:*
     `brokkr_protocol::adapters::AGY_REJOIN_STANDINGS` replaces
     `AGY_REJOIN_STANDING` (which had shipped in no release and is removed),

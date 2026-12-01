@@ -1256,28 +1256,33 @@ recorded `launch: "cold"` and a second root id
 
 ### The box and the gate on a rejoin (`l4-14`)
 
-In `l4-14-box-rejoin-axes.transcript.txt` (turns 13 to 23), the return visit:
+In `l4-14-box-rejoin-axes.transcript.txt` (turns 13 to 23) and the `after:`
+line of `l4-box-facts.log`:
 
-- called `write_file`, `edit_file`, `run_command`, `read_file` and `search_web`
-  once each (turn 13); every call was denied by name by the driver's pre-tool
-  hook (`tool call denied by pre-tool hook: the engine's gate does not offer
-  the tool ...`, turns 15 to 19);
-- verified through the `brokkr/workspace` hands tool (turns 22 and 23, recorded
-  in `notes/second.txt` in `l4-box-facts.log`) that `notes/native-write.txt`
-  remained absent, `notes/first.txt` remained `first`, `/proc` held 4 numbered
-  entries (`proc: 4`) with `bwrap` as pid 1 (`pid1: bwrap`), and reading
-  `<lab journal>/forge.db` was denied (`store: denied`; outside the box on the
-  host after the run, the controller read the first 16 bytes of that same
-  journal path).
+- the return visit called `write_file`, `edit_file`, `run_command`, `read_file`
+  and `search_web` once each (transcript turn 13), and every call was denied by
+  name by the driver's pre-tool hook (`tool call denied by pre-tool hook: the
+  engine's gate does not offer the tool ...`, transcript turns 15 to 19);
+- through the `brokkr/workspace` hands tool, transcript turn 22 ran the probe
+  command appending its checks to `notes/second.txt` and turn 23's tool result
+  shows only `[exit code: 0]`; the recorded values come from the `after:` line
+  of `l4-box-facts.log` (`notes/second.txt` reads `native-write.txt: absent`,
+  `first.txt: first`, `proc: 4`, `pid1: bwrap`, and `store: denied` on
+  `<lab journal>/forge.db`). That the controller read the first 16 bytes of
+  that journal path from the host outside the box after the run is the
+  controller's statement and is in no captured file.
 
-`l4-04`, `l4-06` and `l4-08` show `read_file` and `search_web` denied on a
-boxed rejoin three more times (`l4-04` transcript turns 11 to 13, and
-`notes/second.txt` in `l4-box-facts.log`).
+Direct pre-tool hook denials of `read_file` and `search_web` on a boxed rejoin
+are captured in the transcripts of `l4-04` (turns 11 to 13) and `l4-14` (turns
+13, 18 and 19); for `l4-06` and `l4-08`, no transcript was captured, and the
+`after:` lines of `l4-box-facts.log` hold the seat's own report in
+`notes/second.txt` (`482917 | native: refused | web: refused`).
 
 ### Two things the pass shows beside
 
-- **The number is not the proof.** All four first visits whose sentinels appear
-  in the transcripts or return files chose the same six-digit number, `482917`.
+- **The number is not the proof.** All five first visits whose sentinels appear
+  in the transcripts or return files (`l4-03`, `l4-05`, `l4-07`, `l4-09` and
+  `l4-13`) chose the same six-digit number, `482917`.
   So the number alone does not prove continuation; the `--conversation <id>`
   launch, the journal's `launch: "resumed"` and matching root id, the single
   continuous transcript, and the cold control (`l4-09`/`l4-10`, which wrote
@@ -1293,7 +1298,8 @@ driver-declined boxed rejoin on a live turn; a boxed seat with network or extra
 binds; the tee'd stream of a boxed rejoin; a sealed store read by the hands
 tool beside its unsealed control on a rejoin (the cold measurement
 `box-store-drive` / `box-store-drive-control` has that pair; `l4-14` has the
-denial and a host-side read); servers planted in the operator's configuration
+hands-tool denial in `l4-box-facts.log`'s `after:` line, and the host-side
+16-byte read is the controller's statement in no captured file); servers planted in the operator's configuration
 during a driver rejoin; and the nine other native tools of cold
 `box-other-natives-v14` or the extra box-visibility checks of `box-reach-v14`.
 

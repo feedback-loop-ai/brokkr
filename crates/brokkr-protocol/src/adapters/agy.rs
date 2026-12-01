@@ -1,8 +1,8 @@
 //! `brokkr driver agy`: Antigravity CLI as a trusted harness at level 1
 //! (#1200; decision 0075) and, where its site boxes its hands, at level 3
 //! (#1224). The seat was never resumed at level 1; it rejoins its kept
-//! conversation only at the measured unboxed standing, where the engine offers
-//! one (#1227, rules R5 and R6). It runs under a HOME the engine owns, and it
+//! conversation only at the measured standings, where the engine offers
+//! one (#1227, #1492, rules R5 and R6). It runs under a HOME the engine owns, and it
 //! never reads a turn agy stopped at a denial, or a model it did not pin, as
 //! an answer. The facts come from the controller's hand measurement of
 //! Antigravity CLI 1.5.13 (`docs/evidence/adapters/agy-cli-1-5.md`).
@@ -58,41 +58,39 @@ const HEAD: [&str; 4] = [
 /// boxed launch carries no mode, as every boxed turn of the record ran.
 const ACCEPT_EDITS: [&str; 2] = ["--mode", "accept-edits"];
 
-/// Whether a launch's hands are boxed: the one value that decides the
-/// launch's mode, the gate's list and whether the seat's `--allow` is
-/// admitted, made once in [`prepared_with`] from the launch's sealed
-/// inputs (#1224).
+/// Whether a launch's hands are boxed: the one value that decides mode, gate
+/// list, `--allow` admission, and rejoin standing match, made once in
+/// [`prepared_with`] from the launch's sealed inputs (#1224, #1492).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Hands<'a> {
-    /// No sealed boundary that boxes: level 1, the native tools on the
-    /// gate's list, the seat's own grants, accepting edits.
+    /// No sealed boxing boundary: native tools, seat grants, `--mode accept-edits`.
     Native,
-    /// The engine's set serves the box's hands, granted by these rules:
-    /// `call_mcp_tool` alone on the gate's list, the rules alone in the
-    /// settings, and no mode.
-    Boxed(&'a [String]),
+    /// Engine box under `SealedBoundary`, serving these rules alone (`call_mcp_tool`, no mode).
+    Boxed(SealedBoundary, &'a [String]),
 }
 
 impl<'a> Hands<'a> {
-    /// The hands of a launch whose sealed inputs stand under `boxing`, the
-    /// boundary that boxes them ([`mcp::agy_boxing`]), and whose set grants
-    /// `rules`: native where nothing boxes, boxed where the set serves the
-    /// box's hands, and refused where a boundary boxes and they were not
-    /// served, so a seat compiled as boxed never runs with agy's native
-    /// tools.
+    /// Native when unboxed, boxed when the set serves the box's rules, or refused.
     fn of(boxing: Option<SealedBoundary>, rules: &'a [String]) -> Result<Hands<'a>, LaunchError> {
         match boxing {
             None => Ok(Hands::Native),
             Some(boundary) if rules.is_empty() => Err(LaunchError::Unboxed(boundary)),
-            Some(_) => Ok(Hands::Boxed(rules)),
+            Some(boundary) => Ok(Hands::Boxed(boundary, rules)),
         }
     }
 
-    /// The mode the launch runs in, after [`HEAD`].
     fn mode(self) -> &'static [&'static str] {
         match self {
             Hands::Native => &ACCEPT_EDITS,
-            Hands::Boxed(_) => &[],
+            Hands::Boxed(_, _) => &[],
+        }
+    }
+
+    /// Whether these actual launch hands match the stated rejoin standing.
+    fn matches_standing(self, (boundary, hands): (&str, &str)) -> bool {
+        match self {
+            Hands::Native => hands == "none",
+            Hands::Boxed(sealed, _) => hands == "boxed" && sealed.word() == boundary,
         }
     }
 }
@@ -373,8 +371,8 @@ fn launch(bin: &str, extra: &[String], hands: Hands<'_>) -> Result<Launch, Launc
         return Err(LaunchError::Unplain);
     }
     let allowed: Vec<&str> = match (hands, allow) {
-        (Hands::Boxed(_), Some(_)) => return Err(LaunchError::BoxedGrant),
-        (Hands::Boxed(rules), None) => rules.iter().map(String::as_str).collect(),
+        (Hands::Boxed(_, _), Some(_)) => return Err(LaunchError::BoxedGrant),
+        (Hands::Boxed(_, rules), None) => rules.iter().map(String::as_str).collect(),
         (Hands::Native, allow) => allow.map_or_else(Vec::new, |allow| allow.split(',').collect()),
     };
     for rule in &allowed {
@@ -570,10 +568,12 @@ fn prepared_with(
         None => LaunchError::Mcp(refusal),
     };
     let isolated = mcp::isolated("agy", &edge, extra, offered).map_err(unserved)?;
-    let isolated_resumes = mcp::agy_resumes(&edge, &isolated, super::agy_rejoin_shape(input));
     let workdir = input.get("workdir").and_then(Value::as_str).unwrap_or("");
     let served = mcp::agy_set(&edge, &isolated, workdir).map_err(unserved)?;
     let hands = Hands::of(boxing, &served.rules)?;
+    let isolated_resumes = super::agy_rejoin_standing(input).is_some_and(|(standing, shape)| {
+        hands.matches_standing(standing) && mcp::agy_resumes(&edge, &isolated, shape)
+    });
     let launch = launch(bin, &isolated.argv, hands)?;
     let workdir = home::resolved(workdir)?;
     let hooks = gate::hooks(brokkr, hands)?;

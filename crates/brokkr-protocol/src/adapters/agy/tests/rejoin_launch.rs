@@ -593,22 +593,86 @@ fn assert_declined(
     );
 }
 
+/// M1 (#1492): pin the three standing/assessment decline-token cases in the
+/// driver's decline table: absent or empty assessment keeps `unsupported-resume`
+/// (even at an unlisted standing); listed standing with absent or non-`supported`
+/// paired shape keeps `unsupported-resume`; unlisted standing or absent marker
+/// with a non-empty assessment holding `stream-work-site` at non-`supported`
+/// declines with `restrictions-unavailable` (changed from slice 3).
+fn decline_row(
+    mut w: World,
+    conv: PathBuf,
+    inp: Value,
+    offered: &str,
+    ver: (&str, i32),
+    refusal: &str,
+) {
+    assert_declined(&mut w, &inp, offered, ver, refusal, None);
+    assert!(!conv.join(LOCK_FILE).exists());
+    assert_kept_state(
+        &conv.join(REJOIN_DIR),
+        &[(REJOIN_DB_FILE, b"db"), ("brain/note.txt", b"b")],
+        refusal,
+    );
+}
+
+fn assert_standing_and_assessment_declines() {
+    let cases: [(Option<&str>, Option<Value>, &str); 6] = [
+        (Some("seatbelt"), None, "unsupported-resume"),
+        (Some("seatbelt"), Some(json!({})), "unsupported-resume"),
+        (
+            Some("not applicable"),
+            Some(json!({ UNBOXED_SHAPE: { "status": "unsupported" } })),
+            "unsupported-resume",
+        ),
+        (
+            Some("not applicable"),
+            Some(enabled_assessment_for(
+                BOXED_SHAPE,
+                "1.5.18",
+                "namespace",
+                "boxed",
+            )),
+            "unsupported-resume",
+        ),
+        (
+            Some("seatbelt"),
+            Some(json!({ UNBOXED_SHAPE: { "status": "unsupported" } })),
+            "restrictions-unavailable",
+        ),
+        (
+            None,
+            Some(json!({ UNBOXED_SHAPE: { "status": "unsupported" } })),
+            "restrictions-unavailable",
+        ),
+    ];
+    for (boundary, assessment, refusal) in cases {
+        let (w, conv, mut inp) = seeded_rejoin_world(b"db", b"b");
+        match boundary {
+            Some(word) => inp["boundary"] = json!(word),
+            None => {
+                inp.as_object_mut().unwrap().remove("boundary");
+            }
+        }
+        match assessment {
+            Some(val) => inp["resume_context"]["assessment"] = val,
+            None => {
+                inp["resume_context"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("assessment");
+            }
+        }
+        decline_row(w, conv, inp, UUID_A, ("1.5.18", 0), refusal);
+    }
+}
+
 #[test]
 fn l2_gate_isolation_id_target_and_version_declines_run_cold() {
     let base = || seeded_rejoin_world(b"db", b"b");
-    let decline = |mut w: World, conv: PathBuf, inp: Value, offered, ver, refusal| {
-        assert_declined(&mut w, &inp, offered, ver, refusal, None);
-        assert!(!conv.join(LOCK_FILE).exists());
-        assert_kept_state(
-            &conv.join(REJOIN_DIR),
-            &[(REJOIN_DB_FILE, b"db"), ("brain/note.txt", b"b")],
-            refusal,
-        );
-    };
+    let decline = decline_row;
 
-    let (w, conv, mut inp) = base();
-    inp["resume_context"]["assessment"][UNBOXED_SHAPE]["status"] = json!("unsupported");
-    decline(w, conv, inp, UUID_A, ("1.5.18", 0), "unsupported-resume");
+    assert_standing_and_assessment_declines();
 
     let (w, conv, mut inp) = base();
     inp["resume_context"]

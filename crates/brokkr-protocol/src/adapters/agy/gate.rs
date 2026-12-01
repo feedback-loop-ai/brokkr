@@ -49,7 +49,7 @@ const MCP_TOOL: &str = "call_mcp_tool";
 fn listed(hands: Hands<'_>) -> &'static [&'static str] {
     match hands {
         Hands::Native => &LISTED,
-        Hands::Boxed(_) => &[MCP_TOOL],
+        Hands::Boxed(_, _) => &[MCP_TOOL],
     }
 }
 

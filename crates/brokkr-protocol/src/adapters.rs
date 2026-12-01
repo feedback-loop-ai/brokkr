@@ -123,7 +123,10 @@ pub const AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2] = [
         (brokkr_core::realms::NOT_APPLICABLE, "none"),
         "stream-work-site",
     ),
-    (("namespace", "boxed"), "stream-work-site-boxed"),
+    (
+        (brokkr_core::realms::Boundary::Namespace.word(), "boxed"),
+        "stream-work-site-boxed",
+    ),
 ];
 
 const USAGE_FIELDS: [&str; 5] = [
@@ -1300,8 +1303,21 @@ enum ResumeGate {
 /// mode is not the one standing at this site is
 /// `restrictions-unavailable` — the restrictions were measured
 /// somewhere else, so they are not measured here.
+/// The non-empty assessment object carried in `input`'s private start
+/// context, or `None` when absent, non-object, or empty. One home for the
+/// "is there an assessment at all" rule shared by [`resume_gate`] and the
+/// `agy` pre-version standing check.
+pub(in crate::adapters) fn resume_assessment(
+    input: &Value,
+) -> Option<&serde_json::Map<String, Value>> {
+    input
+        .pointer("/resume_context/assessment")
+        .and_then(Value::as_object)
+        .filter(|map| !map.is_empty())
+}
+
 fn resume_gate(input: &Value, shape: &str) -> ResumeGate {
-    let Some(entry) = input.pointer(&format!("/resume_context/assessment/{shape}")) else {
+    let Some(entry) = resume_assessment(input).and_then(|map| map.get(shape)) else {
         return ResumeGate::Disabled("unsupported-resume");
     };
     if entry.get("status").and_then(Value::as_str) != Some("supported") {
@@ -2356,18 +2372,21 @@ const CLAUDE_SHAPE: &str = "boxed-workspace";
 const LANETALLY_SHAPE: &str = "wrapper-work-site";
 const DSH_SHAPE: &str = "headless-work";
 
-/// The resume shape paired in [`AGY_REJOIN_STANDINGS`] with the `(boundary,
-/// hands)` standing `input` states, or `None` when either marker is absent or
-/// the standing is not listed (decision 0075 addendum of 2026-12-01, rule R6).
-pub(in crate::adapters) fn agy_rejoin_shape(input: &Value) -> Option<&'static str> {
+/// The listed `((boundary, hands), resume_shape)` pair in
+/// [`AGY_REJOIN_STANDINGS`] matching the `(boundary, hands)` standing `input`
+/// states, or `None` when either marker is absent or the standing is not
+/// listed (decision 0075 addendum of 2026-12-01, rule R6).
+pub(in crate::adapters) fn agy_rejoin_standing(
+    input: &Value,
+) -> Option<((&'static str, &'static str), &'static str)> {
     let standing = (
         input.get("boundary").and_then(Value::as_str)?,
         input.get("hands").and_then(Value::as_str)?,
     );
     AGY_REJOIN_STANDINGS
         .iter()
+        .copied()
         .find(|(listed, _)| *listed == standing)
-        .map(|(_, shape)| *shape)
 }
 
 /// The shape a claude stream-json seat runs: the wrapper's own when it is
