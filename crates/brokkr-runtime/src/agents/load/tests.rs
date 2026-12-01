@@ -99,6 +99,20 @@ fn a_route_declaring_a_reserved_credential_name_does_not_load() {
     assert_eq!(observed, expected);
 }
 
+/// #1461: a credential that is no name may be a pasted key, so the refusal
+/// shows it once, in the row's own words: the name rule, whose words repeat
+/// the string, is not added to it.
+#[test]
+fn a_credential_that_is_no_name_is_shown_once() {
+    let rows = [(
+        json!({"credentials": {"dashscope": "fake-pasted?key*1461"}}),
+        "{what} 'credentials.dashscope' is \"fake-pasted?key*1461\"; a credential is the NAME \
+         of an environment variable (^[A-Z][A-Z0-9_]*$), never a value",
+    )];
+    let (observed, expected) = adapter_refusals(&rows);
+    assert_eq!(observed, expected);
+}
+
 #[test]
 fn an_adapter_failing_two_adjacent_steps_reports_the_earlier() {
     let rows = [

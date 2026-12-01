@@ -43,7 +43,12 @@ pub(super) fn credentials(
         match judged {
             Some(Ok(variable)) => out.insert(route.clone(), variable.to_string()),
             unfit => {
-                let rule = unfit.and_then(Result::err);
+                // The rule's words repeat the string, so they are added for
+                // a well-formed name alone, a reserved one: a string that is
+                // no name may be a pasted key, which this refusal shows once
+                // (#1461).
+                let named = value.as_str().is_some_and(secret::valid_name);
+                let rule = unfit.and_then(Result::err).filter(|_| named);
                 let rule = rule.map(|rule| format!(": {rule}")).unwrap_or_default();
                 return invalid(format!(
                     "{what} 'credentials.{route}' is {value}; a credential is the \
