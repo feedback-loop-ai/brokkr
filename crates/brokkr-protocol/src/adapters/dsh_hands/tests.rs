@@ -1703,12 +1703,9 @@ fn measured_dump_0_2_2() -> String {
     dump_of(Release::V0_2_2, &rows)
 }
 
-/// A provider shim that records the engine-only home, the working
-/// directory and (for the session) the one `--patch` overlay, and prints
-/// `dump` for the composition probe.
-#[cfg(target_os = "linux")]
 /// Build a fake `dsh` executable under `root` sharing the `--version` and
 /// `--dump-config` detection preamble, followed by `body`.
+#[cfg(target_os = "linux")]
 pub(in crate::adapters) fn dsh_shim_with(root: &std::path::Path, body: &str) -> std::path::PathBuf {
     let script = format!(
         "#!/bin/sh\ncase \"$1\" in\n  --version|-V|-v) printf '0.2.1-rc.2\\n'; exit 0 ;;\nesac\n\
@@ -1717,6 +1714,10 @@ pub(in crate::adapters) fn dsh_shim_with(root: &std::path::Path, body: &str) -> 
     super::super::tests::executable(root, "dsh", &script)
 }
 
+/// A provider shim that records the engine-only home, the working
+/// directory and (for the session) the one `--patch` overlay, and prints
+/// `dump` for the composition probe.
+#[cfg(target_os = "linux")]
 fn probe_shim(
     root: &std::path::Path,
     dump: &std::path::Path,

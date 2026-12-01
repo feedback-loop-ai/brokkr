@@ -7,10 +7,16 @@ use std::path::{Path, PathBuf};
 use serde_json::{json, Value};
 
 use super::*;
-use crate::adapters::dsh_hands::tests::{composed, dsh_shim_with, measured_dump, sealed};
+use crate::adapters::dsh_hands::tests::sealed;
+#[cfg(target_os = "linux")]
+use crate::adapters::dsh_hands::tests::{composed, dsh_shim_with, measured_dump};
+#[cfg(target_os = "linux")]
 use crate::adapters::dsh_launch::invoke_dsh_launch_observed;
+#[cfg(target_os = "linux")]
+use crate::adapters::dsh_launch_with;
 use crate::adapters::step::{Emitted, Step};
-use crate::adapters::{dsh_launch_with, run_seat_with, LaunchTerminal};
+use crate::adapters::{run_seat_with, LaunchTerminal};
+#[cfg(target_os = "linux")]
 use crate::env_guard::EnvGuard;
 use crate::hands::HandsSpec;
 use crate::native_controls::{SealedBoundary, SealedDialect, SERVING_INPUTS};
@@ -75,6 +81,7 @@ fn dsh_no_hands_input(
 
 /// Fake `dsh` writing ONLY environment variable NAMES and argv (never values),
 /// sharing the preamble in `dsh_hands::tests::dsh_shim_with`.
+#[cfg(target_os = "linux")]
 fn recording_dsh_shim(root: &Path, dump: &Path, observe: &Path, result_path: &Path) -> PathBuf {
     let body = r#"{
   if [ "$probe" = 1 ]; then
