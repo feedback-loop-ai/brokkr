@@ -363,20 +363,19 @@ fn the_member_verb_forwards_the_same_secret_store_that_resume_uses() {
     std::fs::write(&config_path, config.to_string()).unwrap();
     git(&ws, &["add", "."]);
     git(&ws, &["commit", "-qm", "synthetic secret binding"]);
-    let store = ws.path().join(".forge/ops.env");
-    let other = ws.path().join(".forge/other.env");
+    let root = std::fs::canonicalize(ws.path()).unwrap();
+    let store = root.join(".forge/ops.env");
+    let other = root.join(".forge/other.env");
     let extra = ["--secrets-file", store.to_str().unwrap()];
     let (code, _, stderr) = invoke(&ws, &["run", "--feature", "proof feature"], &extra);
     assert_eq!(code, Some(2), "{stderr}");
     let run = Workspace::run_id(&stderr);
     let before = journal(&ws, &run).len();
-    let root = std::fs::canonicalize(ws.path()).unwrap();
-    let started = root.join(".forge/ops.env");
     for (extra, resolved) in [
         (vec![], root.join(".forge/secrets.env")),
         (
             vec!["--secrets-file", other.to_str().unwrap()],
-            root.join(".forge/other.env"),
+            other.clone(),
         ),
     ] {
         let (code, _, stderr) = retry_with(&ws, &run, &extra);
@@ -385,9 +384,9 @@ fn the_member_verb_forwards_the_same_secret_store_that_resume_uses() {
             "error: run '{run}' started with secrets store '{}', which differs from the store '{}' \
              resolved now (decision 0012); continue it with `brokkr resume --run {run} \
              --secrets-file '{}'` to keep the store the run started with",
-            started.display(),
+            store.display(),
             resolved.display(),
-            started.display()
+            store.display()
         );
         assert_eq!(stderr.trim(), expected, "{stderr}");
         assert_eq!(journal(&ws, &run).len(), before);

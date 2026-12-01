@@ -171,6 +171,12 @@ impl HeldLift {
         }
     }
 
+    fn reservation(&self) -> Option<PathBuf> {
+        let (home, _) = self.root.as_ref()?;
+        let work = std::fs::canonicalize(self.dir.path().join("work")).unwrap();
+        Some(reservation_path(home, &work, &self.run_id))
+    }
+
     fn grant(&self, rounds: u64, token: &str) -> LiftId {
         plant_grant(
             &self.journal,
@@ -521,8 +527,7 @@ fn lifted_probe_before_until(rooted: bool) {
     assert!(starts[0].cleared_through_seq >= max_before);
     assert_eq!(hold_attempts(&fx.journal), ["tok-r1"]);
     assert_eq!(unended_holds(&fx.journal), 0);
-    if let Some((home, _stand)) = fx.root {
-        let at = reservation_path(&home, &fx.dir.path().join("work"), &fx.run_id);
+    if let Some(at) = fx.reservation() {
         let (attempts, settled) = reservation_sets(&at);
         assert!(
             attempts.is_empty(),
@@ -555,10 +560,7 @@ fn lifted_probe_waits_while_peer_hold_stands(rooted: bool) {
 
     let peer_hold: Arc<Mutex<Option<brokkr_store::ProbeHoldId>>> = Arc::new(Mutex::new(None));
     let hold_attempts_seen = Arc::new(AtomicUsize::new(0));
-    let res_at = fx
-        .root
-        .as_ref()
-        .map(|(home, _)| reservation_path(home, &fx.dir.path().join("work"), &fx.run_id));
+    let res_at = fx.reservation();
     let (peer_slot, seen_calls, peer_db, peer_run, hook_res, t0, until) = (
         Arc::clone(&peer_hold),
         Arc::clone(&hold_attempts_seen),
