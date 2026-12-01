@@ -1318,7 +1318,6 @@ pub fn brokkr_protocol::PreSessionRefusal::attributed(self, &str, core::option::
 pub fn brokkr_protocol::PreSessionRefusal::class(&self) -> brokkr_protocol::RefusalClass
 pub fn brokkr_protocol::PreSessionRefusal::from_parts(brokkr_protocol::RefusalClass, alloc::string::String, core::option::Option<i64>, core::option::Option<u64>) -> brokkr_protocol::PreSessionRefusal
 pub fn brokkr_protocol::PreSessionRefusal::provider(&self) -> &str
-pub fn brokkr_protocol::PreSessionRefusal::read(&serde_json::value::Value) -> core::result::Result<brokkr_protocol::PreSessionRefusal, brokkr_protocol::RefusalError>
 pub fn brokkr_protocol::PreSessionRefusal::retry_after_seconds(&self) -> core::option::Option<u64>
 pub fn brokkr_protocol::PreSessionRefusal::route(&self) -> core::option::Option<&str>
 pub fn brokkr_protocol::PreSessionRefusal::status(&self) -> core::option::Option<i64>

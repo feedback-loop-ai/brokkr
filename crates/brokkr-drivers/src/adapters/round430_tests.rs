@@ -286,9 +286,10 @@ fn reread_masked_refusal(
     assert_eq!(refusal.provider(), "claude");
     assert_eq!(refusal.route(), Some("featherless:qwen"));
     assert_eq!(refusal.status(), Some(429));
-    let reread = crate::PreSessionRefusal::read(serialized).unwrap_or_else(|error| {
-        panic!("the masked refusal must read back, not refuse `{error:?}`: {serialized}")
-    });
+    let reread: PreSessionRefusal =
+        serde_json::from_value(serialized.clone()).unwrap_or_else(|error| {
+            panic!("the masked refusal must read back, not refuse `{error}`: {serialized}")
+        });
     assert_eq!(&reread, refusal, "{serialized}");
     reread
 }

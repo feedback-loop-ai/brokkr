@@ -371,7 +371,8 @@ fn chief_review_attributed_refusal_must_roundtrip_its_own_reader() {
     assert_eq!(refusal.route(), Some("featherless:qwen"));
     let serialized = serde_json::to_value(refusal).expect("the refusal serializes");
     assert_eq!(
-        crate::PreSessionRefusal::read(&serialized),
+        serde_json::from_value::<crate::PreSessionRefusal>(serialized.clone())
+            .map_err(|error| error.to_string()),
         Ok(refusal.clone()),
         "the producer's refusal survives its own reader: {serialized}"
     );

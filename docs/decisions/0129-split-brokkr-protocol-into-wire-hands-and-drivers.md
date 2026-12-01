@@ -294,3 +294,12 @@ order is the boundary" as a comment.
   `test-support` feature (`test_support`), turned on by the drivers'
   development edge alone, and the fixtures both crates' suites share live
   once under `tests/support/`.
+- Slice 2B's three low review findings narrow what it made public, since
+  nothing shipped reads it (decision 0071 ruling 6).
+  `PreSessionRefusal::read` is crate-private again: outside
+  `brokkr-protocol` a refusal is read by its `Deserialize`, which calls the
+  same reader. `RefusalError` stays public, because the drivers receive it
+  from `PreSessionRefusal::attributed`. `adapters` no longer re-exports
+  `harness_auth`, `HarnessAuthError` or `TOOL_IDENTIFIER_LIMIT`, an
+  exception to ruling 8's re-export: their one path is
+  `brokkr_protocol::adapter_data`.

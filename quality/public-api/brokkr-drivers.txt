@@ -4,10 +4,7 @@ pub mod brokkr_drivers::adapters
 pub use brokkr_drivers::adapters::ACCESS
 pub use brokkr_drivers::adapters::AdapterKind
 pub use brokkr_drivers::adapters::HandsNotice
-pub use brokkr_drivers::adapters::HarnessAuthError
 pub use brokkr_drivers::adapters::StrictCause
-pub use brokkr_drivers::adapters::TOOL_IDENTIFIER_LIMIT
-pub use brokkr_drivers::adapters::harness_auth
 pub use brokkr_drivers::adapters::split_route
 pub mod brokkr_drivers::adapters::capability_calls
 pub use brokkr_drivers::adapters::capability_calls::Format

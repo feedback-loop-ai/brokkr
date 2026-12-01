@@ -166,8 +166,9 @@ impl PreSessionRefusal {
     /// is refused by name, never read as absent (decision 0103 ruling
     /// 1(a)); an unresolved route is the explicit `null`, not a missing
     /// key. Each field has its own reader, so the closed shape stays under
-    /// the house complexity ceiling (decision 0071 ruling 4).
-    pub fn read(value: &serde_json::Value) -> Result<PreSessionRefusal, RefusalError> {
+    /// the house complexity ceiling (decision 0071 ruling 4). Outside
+    /// this crate the one door to this reader is the type's `Deserialize`.
+    pub(crate) fn read(value: &serde_json::Value) -> Result<PreSessionRefusal, RefusalError> {
         let object = value.as_object().ok_or(RefusalError::Object)?;
         for key in object.keys() {
             if !matches!(

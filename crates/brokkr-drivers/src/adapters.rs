@@ -67,12 +67,10 @@ pub use composite::{
 pub use final_check::{check_final, Checked};
 
 // The pure data the lower layers and the engine read lives below the
-// drivers (decision 0129 ruling 8); its public names stay here.
+// drivers (decision 0129 ruling 8); the public names a driver's consumer
+// reads stay here, and the rest have their one path in `adapter_data`.
 use crate::adapter_data::{dsh_route, tool_identifier, ServingShape, CLAUDE_SELECTORS_BARE};
-pub use crate::adapter_data::{
-    harness_auth, split_route, AdapterKind, HandsNotice, HarnessAuthError, StrictCause, ACCESS,
-    TOOL_IDENTIFIER_LIMIT,
-};
+pub use crate::adapter_data::{split_route, AdapterKind, HandsNotice, StrictCause, ACCESS};
 // The served-home decision's public names, which doctor reads beside the
 // driver that serves them.
 pub use crate::served_home::{dsh_served, holds_dotenv, DshRefusal, DshServed};
