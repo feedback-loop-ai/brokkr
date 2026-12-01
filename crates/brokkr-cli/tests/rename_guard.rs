@@ -275,8 +275,7 @@ fn front_page_is_brief_proof_first_and_points_to_owners() {
         "README.md grew past the front-page budget"
     );
     assert!(
-        readme
-            .contains("Coordination tools help agents work together. Brokkr proves what they did."),
+        readme.contains("Delivery-as-code for coding agents, compiled."),
         "the positioning line moved"
     );
 
