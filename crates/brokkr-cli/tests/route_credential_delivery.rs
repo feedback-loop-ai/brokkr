@@ -9,27 +9,21 @@
 //! `namespace` the fake composes nothing, so the launch ends at the
 //! composition gate, whose probe is the spawn that holds the credential.
 
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
-use brokkr_core::canonical::sha256_bytes;
-use brokkr_core::realms::Boundary;
-use brokkr_runtime::realms::World;
-use brokkr_runtime::{Bundle, Engine};
+use brokkr_core::{canonical::sha256_bytes, realms::Boundary};
+use brokkr_runtime::{realms::World, Bundle, Engine};
 use brokkr_store::Store;
 use serde_json::{json, Value};
+
+use crate::route_overlay_driver::{make_executable, patch, policy, write};
 
 /// The store's made-up value: what the fake dsh compares the variable with.
 const FAKE: &str = "fake-route-credential-e2e-1461br2";
 
-fn write(path: &Path, body: &[u8]) {
-    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(path, body).unwrap();
-}
-
 fn script(path: &Path, body: String) {
     write(path, format!("#!/bin/sh\n{body}").as_bytes());
-    std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+    make_executable(path);
 }
 
 /// The `dashscope` route's provider entry, as its overlay file declares it.
@@ -88,18 +82,7 @@ fn tree(root: &Path) -> PathBuf {
         }),
     );
     write(&root.join("recipe/role.md"), b"# review\n");
-    json_at(
-        "recipe/policy.json",
-        json!({
-            "phases": ["work", "review", "done"],
-            "initial": "work",
-            "terminal": ["done"],
-            "rules": [
-                {"id": "advance", "from": "work", "result": "complete", "next": "review", "reason": "w"},
-                {"id": "close", "from": "review", "result": "clean", "next": "done", "reason": "r"},
-            ],
-        }),
-    );
+    json_at("recipe/policy.json", policy());
     let limits = json!({"max_attempts": 1, "timeout_seconds": 60});
     json_at(
         "recipe/bundle.json",
@@ -202,7 +185,7 @@ fn driven(root: &Path, map: &Path, engine: &Path, boundary: Boundary) -> String 
         boundary,
     )
     .expect("the recipe compiles under every word");
-    crate::route_overlay_driver::patch(&mut bundle, engine.to_str().unwrap());
+    patch(&mut bundle, engine.to_str().unwrap());
     let store = Store::open(&root.join("forge.db")).unwrap();
     let world = World::load(map).unwrap();
     let started = Engine::start_in_world(

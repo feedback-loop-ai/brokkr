@@ -1154,11 +1154,10 @@ fn the_command_masks_a_bound_value_and_states_what_a_rotation_leaves() {
         "ghp-bound-7f3a9c",
     )
     .unwrap();
-    let notice = masked_notice(&world, "GH_TOKEN");
 
     let json_face = command(&world, &["--json"]);
     assert!(json_face.status.success());
-    let document = parse(&json_face);
+    let (notice, document) = (masked_notice(&world, "GH_TOKEN"), parse(&json_face));
     assert_eq!(
         document["turns"][0]["blocks"][0]["text"],
         "now [secret:GH_TOKEN], before ghp-rotated-0c11"
