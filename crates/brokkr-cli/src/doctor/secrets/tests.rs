@@ -269,13 +269,25 @@ fn doctor_reports_missing_when_secrets_store_cannot_be_resolved() {
 
     let assert_missing = |res: &Result<SecretsStore, SecretsStoreError>| {
         let err = res.as_ref().unwrap_err();
-        let declared = |route: &str, variable: &str| {
-            format!(
-                "warn     credential {route}: '{variable}' is declared, not proven delivered, \
-                 because no secrets store can be placed: {err} (decision 0040 ruling 4)"
-            )
-        };
-        for seats in [Seats::NoBundleGiven, Seats::MapUnread("the map's words")] {
+        let unread = "the realms map cannot be read: the map's words";
+        let unreadable = [
+            (Seats::NoBundleGiven, None),
+            (Seats::MapUnread("the map's words"), Some(unread)),
+        ];
+        for (seats, map) in unreadable {
+            // An unread map's words follow the placement's, as a placed
+            // store's lines carry them.
+            let cause = match map {
+                Some(map) => format!("{err}; {map}"),
+                None => err.to_string(),
+            };
+            let declared = |route: &str, variable: &str| {
+                format!(
+                    "warn     credential {route}: '{variable}' is declared, not proven \
+                     delivered, because no secrets store can be placed: {cause} (decision \
+                     0040 ruling 4)"
+                )
+            };
             let mut out = Report {
                 healthy: true,
                 lines: Vec::new(),
@@ -290,7 +302,7 @@ fn doctor_reports_missing_when_secrets_store_cannot_be_resolved() {
             let warned = format!(
                 "warn     route partner: credential 'PARTNER_API_KEY' is satisfied from the \
                  process environment — an ambient value is journaled nowhere and moves no digest \
-                 (decision 0036 ruling 5); no secrets store can be placed ({err}), so no \
+                 (decision 0036 ruling 5); no secrets store can be placed ({cause}), so no \
                  delivery was proven (decision 0040 ruling 4)"
             );
             assert_eq!(

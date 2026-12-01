@@ -173,6 +173,18 @@ fn report_store(report: &mut Report, store: &SecretsStore) -> Vec<Held> {
     }
 }
 
+/// Why no store can be placed, `unplaced`, as a route's lines say it: where
+/// the realms map cannot be read either, the unread map's words follow, as a
+/// placed store's lines carry them ([`report_map_unread`]).
+fn unplaced_cause(unplaced: &str, seats: Seats<'_>) -> String {
+    match seats {
+        Seats::MapUnread(unread) => format!("{unplaced}; the realms map cannot be read: {unread}"),
+        Seats::Declared(_) | Seats::NoBundleGiven | Seats::BundleDidNotCompile => {
+            unplaced.to_string()
+        }
+    }
+}
+
 /// Report one route where no store can be placed, for this reason: whatever
 /// binds it, the credential is declared and not proven delivered, and its
 /// ambient variable is warned. Where run refuses the world too, the lines say
@@ -184,6 +196,7 @@ fn report_unplaced(
     (seats, run_refused): (Seats<'_>, Option<&str>),
     ambient: fn(&str) -> bool,
 ) {
+    let unplaced = unplaced_cause(unplaced, seats);
     let because = format!("no secrets store can be placed: {unplaced}");
     if let Some(refused) = named_refusal(seats, run_refused) {
         report_run_refused(report, declared, &because, refused, ambient);
