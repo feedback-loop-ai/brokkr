@@ -17,7 +17,7 @@
 
 use std::collections::BTreeMap;
 
-use brokkr_protocol::adapters::AdapterKind;
+use brokkr_protocol::adapters::{AdapterKind, AGY_REJOIN_STANDINGS};
 use brokkr_protocol::{driver_kind, driver_kinds, AttemptOutcome, AttemptReport};
 use serde::de::IgnoredAny;
 use serde::Deserialize;
@@ -345,39 +345,14 @@ fn keeps_v7_rejoin(driver: Option<AdapterKind>) -> bool {
     }
 }
 
-const fn agy_rejoin_standings<const N: usize>(
-    entries: &[((&'static str, &'static str), &'static str); N],
-) -> [(Standing, &'static str); N] {
-    let mut out = [(
-        Standing {
-            boundary: "",
-            hands: "",
-        },
-        "",
-    ); N];
-    let mut i = 0;
-    while i < N {
-        let ((boundary, hands), shape) = entries[i];
-        out[i] = (Standing { boundary, hands }, shape);
-        i += 1;
-    }
-    out
-}
-
-/// The site standings measured for an `agy` rejoin through the driver, each
-/// paired with its resume shape name (#1227 slices 3 and 4, #1492, decision
-/// 0075 addendum of 2026-12-01, rule R5). Its one home is
-/// `brokkr_protocol::adapters::AGY_REJOIN_STANDINGS`, which the driver reads
-/// at the launch (rule R6).
-const AGY_REJOIN_STANDINGS: [(Standing, &str);
-    brokkr_protocol::adapters::AGY_REJOIN_STANDINGS.len()] =
-    agy_rejoin_standings(&brokkr_protocol::adapters::AGY_REJOIN_STANDINGS);
-
-/// The resume shape name paired in [`AGY_REJOIN_STANDINGS`] with `standing`.
+/// The resume shape name paired in [`AGY_REJOIN_STANDINGS`] with `standing`
+/// (#1227 slices 3 and 4, #1492, decision 0075 addendum of 2026-12-01,
+/// rule R5). Its one home is `brokkr_protocol::adapters::AGY_REJOIN_STANDINGS`,
+/// which the driver reads at the launch (rule R6).
 fn agy_rejoin_shape(standing: Standing) -> Option<&'static str> {
     AGY_REJOIN_STANDINGS
         .iter()
-        .find(|(listed, _)| *listed == standing)
+        .find(|&((boundary, hands), _)| Standing { boundary, hands } == standing)
         .map(|(_, shape)| *shape)
 }
 
