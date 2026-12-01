@@ -258,6 +258,20 @@ fn failed_error(sent: &[Body]) -> &str {
         .expect("failed result error")
 }
 
+/// One succeeding dashscope hands attempt against the context's store, and
+/// the fake dsh's log after it.
+#[cfg(target_os = "linux")]
+fn succeeded_on_dashscope(ctx: &DshTestEnv, shim: &Path, extra: &[String]) -> String {
+    let input = dsh_hands_input(
+        &ctx.work,
+        &ctx.result_path,
+        &ctx.store,
+        Some("DASHSCOPE_API_KEY"),
+    );
+    assert_succeeded(&run_dsh_attempt(shim, extra, input));
+    ctx.read_observe()
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn dsh_hands_probe_and_harness_receive_route_credential_in_env_and_never_in_argv() {
@@ -272,15 +286,7 @@ fn dsh_hands_probe_and_harness_receive_route_credential_in_env_and_never_in_argv
         .unwrap()
         .is_empty());
 
-    let input = dsh_hands_input(
-        &ctx.work,
-        &ctx.result_path,
-        &ctx.store,
-        Some("DASHSCOPE_API_KEY"),
-    );
-    assert_succeeded(&run_dsh_attempt(&shim, &extra, input));
-
-    let log = ctx.read_observe();
+    let log = succeeded_on_dashscope(&ctx, &shim, &extra);
     let blocks: Vec<&str> = log
         .split("===END_BLOCK===\n")
         .filter(|s| !s.trim().is_empty())
@@ -351,14 +357,7 @@ fn missing_variable_proceeds_and_broad_store_refuses_by_name() {
     let shim = ctx.measured_shim();
     let extra = dashscope_extra();
 
-    let input = dsh_hands_input(
-        &ctx.work,
-        &ctx.result_path,
-        &ctx.store,
-        Some("DASHSCOPE_API_KEY"),
-    );
-    assert_succeeded(&run_dsh_attempt(&shim, &extra, input));
-    let log = ctx.read_observe();
+    let log = succeeded_on_dashscope(&ctx, &shim, &extra);
     assert!(!log.contains("DASHSCOPE_API_KEY"), "{log}");
     assert!(!log.contains("OTHER_API_KEY"), "{log}");
 
