@@ -8,11 +8,15 @@ Changes merged since v0.16.1 that the next release's notes carry.
   on 1.5.20** (#1492, slice 4 of #1227, decision 0075 addendum of 2026-12-01,
   proposed).
   - *For lane operators:* a boxed Antigravity CLI work seat (`boundary:
-    "namespace"`, `hands: "boxed"`, without network or extra binds) on Linux
-    now continues its kept `agy-conversation` on a return visit on Antigravity
-    CLI `1.5.20`, beside the unboxed work seat (twelfth measurement, turns
-    `l4-03` to `l4-10`, `l4-13` and `l4-14`). Neither standing is widened to
-    any third standing, network or extra binds, or macOS.
+    "namespace"`, `hands: "boxed"`) on Linux now continues its kept
+    `agy-conversation` on a return visit on Antigravity CLI `1.5.20`, beside
+    the unboxed work seat (twelfth measurement, turns `l4-03` to `l4-10`,
+    `l4-13` and `l4-14`). The boxed standing does not read network or binds —
+    the box's reach is the engine's and is rebuilt on every visit from the
+    site, so a boxed seat with toolchain binds rejoins under it — while the
+    twelfth measurement ran with no network and no binds, so a boxed rejoin
+    with either is not measured. Neither standing is widened to any third
+    standing or macOS.
   - *For adapter authors:* `record_kinds.resume_shape` now accepts either a
     single shape name or a non-empty list of distinct declared shape names (a
     string and a one-member list parse to the same declaration and behave the
@@ -26,8 +30,10 @@ Changes merged since v0.16.1 that the next release's notes carry.
     at exact `1.5.20`, `work`, `namespace`, `boxed`, with its own evidence and
     limitations) and its Linux boxed resume MCP isolation row. Version matching
     stays exact per shape, and the engine and `agy` driver pair each standing
-    strictly with its own shape name and with the launch's actual hands (rules
-    R5 and R6). As a change from slice 3, because the standing selects which
+    strictly with its own shape name and with the launch's actual hands, and
+    for any adapter declaring `record_kinds.resume_shape` the engine narrows
+    the driver's resume assessment from the same rejoin set that decides the
+    offer (rules R5 and R6). As a change from slice 3, because the standing selects which
     shape is asked about, an unlisted standing or absent marker with a
     non-empty assessment now declines cold with `restrictions-unavailable`
     (even when the assessment holds `stream-work-site` at a status other than
@@ -35,9 +41,10 @@ Changes merged since v0.16.1 that the next release's notes carry.
     `unsupported-resume` remains the token for an absent or empty assessment
     and for a listed standing whose paired shape is absent or not `supported`.
   - *Breaking change to an unreleased item:*
-    `brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS` replaces
-    `AGY_REJOIN_STANDING` (which had shipped in no release and is removed),
-    pairing each measured agy standing with its resume shape name in one place
+    `brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS` (re-exported by
+    `brokkr_drivers::adapters`) replaces `AGY_REJOIN_STANDING` at both paths
+    (the singular constant had shipped in no release and is removed), pairing
+    each measured agy standing with its resume shape name in one place
     ([provider adapters](../guides/provider-adapters.md#antigravity-cli-a-trusted-harness)).
 
 - **The Antigravity CLI example's rejoin moves to 1.5.20** (#1227, decision

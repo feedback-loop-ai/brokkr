@@ -1289,23 +1289,23 @@ impl Engine {
             let originating = offer
                 .as_ref()
                 .and_then(|_| resume::originating_root(events, &context.site_ref));
-            // An agent-resolved site carries its assessment on the selected
-            // candidate; an inline driver-bearing site carries the adapter's
-            // own, read at compile time where the adapters were opened
-            // (proposed decision 0056 ruling 5). A site no adapter answers
-            // for keeps the null the driver reads as unmeasured, never as
-            // implicit support; the shipped inline Codex work seat is the
-            // preserved rejoin and its adapter does answer.
-            let assessment = selection
-                .get(&entry.site)
-                .map(|candidate| candidate.resume.value())
-                .or_else(|| {
-                    self.bundle
-                        .sites
-                        .get(&label)
-                        .and_then(|facts| facts.inline_resume.clone())
-                })
-                .unwrap_or(Value::Null);
+            // Agent-resolved sites take their assessment from the selected
+            // candidate; inline driver sites take `inline_resume` (decision
+            // 0056 ruling 5). `rejoin_assessment` narrows declared `resume_shape`
+            // adapters from `context.kinds` in one place (rule R5, #1492);
+            // built-ins with no `record_kinds` keep their full assessment.
+            let assessment = context.kinds.rejoin_assessment(
+                selection
+                    .get(&entry.site)
+                    .map(|candidate| candidate.resume.value())
+                    .or_else(|| {
+                        self.bundle
+                            .sites
+                            .get(&label)
+                            .and_then(|facts| facts.inline_resume.clone())
+                    })
+                    .unwrap_or(Value::Null),
+            );
             // The route-overlay binding (design D6 mechanism 1; AS3): the
             // seat's single `--patch` value bound to the compiled leaf
             // layer, computed where the private context is built and

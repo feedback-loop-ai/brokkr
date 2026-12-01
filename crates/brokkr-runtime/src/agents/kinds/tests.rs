@@ -50,9 +50,12 @@ fn argv(words: &[&str]) -> Vec<String> {
 /// declare none: the shipped LaneTally adapter and `plain`, a fixture
 /// whose seats run a raw command.
 fn loaded() -> DeclaredKinds {
-    let adapter = |declared: Option<RecordKinds>| AdapterKinds {
-        declared,
-        rejoin: Vec::new(),
+    let adapter = |declared: Option<RecordKinds>| {
+        let rejoin = declared
+            .as_ref()
+            .and_then(|kinds| kinds.root_session.as_ref())
+            .map(|root| (root.kind.clone(), ResumeAssessment::default()));
+        AdapterKinds { declared, rejoin }
     };
     let fixture = |transcript: &str, root: &str| {
         let root = RootKind {

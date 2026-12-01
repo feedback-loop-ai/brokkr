@@ -12,8 +12,7 @@ use super::super::super::rejoin::{REJOIN_BRAIN_DIR, REJOIN_DB_FILE, REJOIN_DIR};
 use super::super::super::restore::LOCK_FILE;
 use super::super::boxed::boxed_input;
 use super::super::*;
-use crate::adapter_data::AGY_REJOIN_STANDINGS;
-use crate::adapters::{LaunchHold, LaunchPlan, Step};
+use crate::adapters::{LaunchHold, LaunchPlan, Step, AGY_REJOIN_STANDINGS};
 
 pub(super) const UNBOXED_SHAPE: &str = AGY_REJOIN_STANDINGS[0].1;
 pub(super) const BOXED_SHAPE: &str = AGY_REJOIN_STANDINGS[1].1;

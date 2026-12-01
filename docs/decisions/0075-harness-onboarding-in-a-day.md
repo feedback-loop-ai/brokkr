@@ -998,9 +998,10 @@ The operator ruled on 2026-12-01, by question dialog:
 - **"Both"**: the boxed and the unboxed standing both rejoin, and the contract
   changes so that an adapter can name more than one resume shape.
 - **"Replace it"**: one plural public constant
-  (`brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS`) replaces
-  `AGY_REJOIN_STANDING`; the singular constant is removed, not kept beside it
-  (it has shipped in no release).
+  (`brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS`, re-exported by
+  `brokkr_drivers::adapters`) replaces `AGY_REJOIN_STANDING` at both paths; the
+  singular constant is removed, not kept beside it (it has shipped in no
+  release).
 - **"Exact, move to 1.5.20"**: the version rule stays exact, per shape.
 - **"Small PR first"**: the 1.5.20 move for the unboxed standing landed first
   in its own addendum above.
@@ -1033,9 +1034,11 @@ What changes:
 - **R2 (two measured standings).** `supported` now covers two Linux work-seat
   standings on Antigravity CLI `1.5.20`: the unboxed work seat
   (`boundary: "not applicable"`, `hands: "none"`, shape `stream-work-site`) and
-  the boxed work seat (`boundary: "namespace"`, `hands: "boxed"`, without
-  network or extra binds, shape `stream-work-site-boxed`). No third standing is
-  covered.
+  the boxed work seat (`boundary: "namespace"`, `hands: "boxed"`, shape
+  `stream-work-site-boxed`). The boxed standing does not read network or binds
+  — the box's reach is the engine's and is rebuilt on every visit from the site
+  — while the twelfth measurement ran with no network and no binds, so a boxed
+  rejoin with either is not measured. No third standing is covered.
 - **R3 (exact version, per shape).** Exact version matching holds per shape, so
   one shape can be declined by version (`unverified-harness`) while the other
   rejoins if its version matches.
@@ -1050,7 +1053,13 @@ What changes:
   standing's boundary and hands). A declaration can narrow this (for example,
   naming only one of the two shapes) and cannot widen it: a shape of another
   name that covers a standing buys nothing, and a third standing is never
-  offered whatever is declared.
+  offered whatever is declared. For an adapter that declares
+  `record_kinds.resume_shape`, a shape of its `resume` that `resume_shape` does
+  not name does not exist for rejoin downstream of the loader — neither at the
+  offer nor in the assessment the engine hands a driver, enforced in one place
+  from the same rejoin set (named and `supported`) so the offer and the
+  driver's input cannot disagree; an adapter that declares no `record_kinds`
+  (every built-in) is handed its full assessment unchanged.
 - **R6 (driver launch).** Offered a conversation, `brokkr driver agy` looks up
   the standing the input states in `AGY_REJOIN_STANDINGS` and asks every launch
   question — the shared `resume_gate` (status, exact version, boundaries and
@@ -1070,7 +1079,10 @@ What changes:
   where slice 3 journaled `unsupported-resume`), while `unsupported-resume`
   remains the token for an absent or empty assessment and for a listed standing
   whose paired shape is absent or not `supported`. The driver never rejoins on
-  the strength of any shape other than the one paired with the stated standing.
+  the strength of any shape other than the one paired with the stated standing;
+  a call made by hand outside the engine can still hand the driver any
+  assessment, and the driver judges that assessment against the paired shape
+  alone.
 - **Out of scope.** The same-user limit of earlier addenda stands. macOS; any
   model other than `gemini-4-neon` (including the Claude slugs); a boxed seat
   with network or extra binds; any third standing; a second rejoin of one

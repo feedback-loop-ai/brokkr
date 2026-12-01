@@ -783,7 +783,7 @@ trusted, the four Gemini 4 aliases it named (`agy-neon`, `agy-carbon`,
 `agy-hydrogen` and `agy-argon`) promoted (while `agy-claude-opus` and
 `agy-claude-sonnet` are work models whose promotion needs its own ruling
 after an eval, #1382), and a gate open to Neon and Carbon alone. Like the unboxed work seat, the boxed work seat (`boundary: "namespace"`,
-`hands: "boxed"`, without network or extra binds) rejoins on 1.5.20 under its
+`hands: "boxed"`) rejoins on 1.5.20 under its
 own shape (`stream-work-site-boxed`), as the paragraph on kept transcripts and
 rejoin state says; any third standing — or a boxed seat whose adapter does not
 name `stream-work-site-boxed` — is offered no conversation where the engine
@@ -909,7 +909,7 @@ started under one does not get its offer under the other) and sets both
 `not applicable`, hands `none`, Linux; eleventh measurement, turns `l4-01`,
 `l4-02`, `l4-11` and `l4-12`, in [`agy-cli-1-5.md`](../evidence/adapters/agy-cli-1-5.md#eleventh-measurement-on-1520-the-unboxed-rejoin-again-after-agy-updated-itself-2026-12-01))
 and `resume.stream-work-site-boxed` (boxed work seat: class `work`, boundary
-`namespace`, hands `boxed`, without network or extra binds, Linux; twelfth
+`namespace`, hands `boxed`, Linux — measured with no network and no binds; twelfth
 measurement, turns `l4-03` to `l4-10`, `l4-13` and `l4-14`, in [`agy-cli-1-5.md`](../evidence/adapters/agy-cli-1-5.md#twelfth-measurement-boxed-on-1520-2026-12-01))
 to `"supported"` for Antigravity CLI `1.5.20`. `brokkr driver agy`
 now declares `resume` offer receipt and implements the `--conversation <id>`
@@ -933,17 +933,23 @@ unconfirmed emits no `harness-started` row, keeps nothing, and leaves
 of a complete staged copy or leaving the live path empty. Rejoin is switched on
 for two Linux agy work-seat standings on Antigravity CLI `1.5.20`, each paired
 with its own shape in `brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS`
-(decision 0075 addenda of 2026-11-29 and 2026-12-01, proposed): the unboxed
-work seat (`boundary: "not applicable"`, `hands: "none"`, shape
-`stream-work-site`) and the boxed work seat (`boundary: "namespace"`,
-`hands: "boxed"`, shape `stream-work-site-boxed`). The engine offers an agy
-seat its declared `agy-conversation` root only when the site's standing is
-listed in that constant, the adapter's `record_kinds.resume_shape` names the
-paired shape, that shape is `supported`, and that shape covers the site (rule
-R5) — never decision 0030's flat session id or a built-in driver's root kind.
-An adapter can narrow this (for example, naming only one of the two shapes) and
-cannot widen it: another shape name buys nothing, and no third standing is ever
-offered. At launch, `brokkr driver agy` looks up the standing the input states
+(re-exported by `brokkr_drivers::adapters`; decision 0075 addenda of 2026-11-29
+and 2026-12-01, proposed): the unboxed work seat (`boundary: "not applicable"`,
+`hands: "none"`, shape `stream-work-site`) and the boxed work seat
+(`boundary: "namespace"`, `hands: "boxed"`, shape `stream-work-site-boxed`).
+The engine offers an agy seat its declared `agy-conversation` root only when
+the site's standing is listed in that constant, the adapter's
+`record_kinds.resume_shape` names the paired shape, that shape is `supported`,
+and that shape covers the site (rule R5) — never decision 0030's flat session
+id or a built-in driver's root kind. For an adapter declaring
+`record_kinds.resume_shape`, the engine also narrows the assessment it hands
+the driver from that same rejoin set (named and `supported`), so an unnamed
+shape does not exist for rejoin at either check and the offer and the driver's
+input cannot disagree (while an adapter with no `record_kinds` keeps its full
+assessment unchanged). An adapter can narrow this (for example, naming only one
+of the two shapes) and cannot widen it: another shape name buys nothing, and no
+third standing is ever offered. At launch (where a call made by hand can still
+pass any assessment), `brokkr driver agy` looks up the standing the input states
 in `AGY_REJOIN_STANDINGS`, binds it to the launch's actual hands (boxed from a
 sealed serving intent for that boundary, or native with no box), and asks the
 resume gate, declared-root, and resume MCP-isolation questions about that
@@ -1110,9 +1116,14 @@ absent member is not counted. Nothing reaps
 (decision 0075 addendum of 2026-11-24, proposed).
 
 **Out of scope for level 2 (follow-ups).** Any standing outside the two in
-`AGY_REJOIN_STANDINGS` (including macOS, boxed seats with network or extra
-binds, and any third standing — held by the engine at the offer and by the
-`agy` driver at the launch, whatever the adapter declares), version-matching
+`AGY_REJOIN_STANDINGS` (including macOS and any third standing — held by the
+engine at the offer and by the `agy` driver at the launch, whatever the adapter
+declares), a boxed rejoin with network or extra binds (the boxed standing
+`("namespace", "boxed")` does not read network or binds — the box's reach is
+the engine's and is rebuilt on every visit from the site, so a boxed seat with
+toolchain binds rejoins under it — while the twelfth measurement ran with no
+network and no binds, so a boxed rejoin with either is not measured),
+version-matching
 policy beyond exact match or a pinned `agy` binary (operator's decision),
 reporting applied effort from a transcript row's `model` slug (#1324), a shared
 reaper for kept transcripts, rejoin state, and dsh homes (#1323), and an
@@ -1747,7 +1758,7 @@ accounting check still binding.
 | `lanetally` | `wrapper-work-site` | `unmeasured` | Main does not perform this rejoin. Identity explicitly **unknown**: a wrapper is qualified on its own wrapper, never on what it wraps. Claude's captured interface says nothing about what this wrapper forwards, and support by analogy is what the field refuses. |
 | `qoder` (example) | `print-work-site` | `unsupported` | The seat runs `--no-session-persistence`, which keeps no session on disk in print mode, so there is nothing to rejoin. The driver declares no `resume` receipt and is never offered a handle. |
 | `agy` (example) | `stream-work-site` | `supported` | Measured for unboxed work seats (`class: "work"`, `boundary: "not applicable"`, `hands: "none"`) on Antigravity CLI **1.5.20** on Linux (eleventh measurement `l4-01`, `l4-02`, `l4-11` and `l4-12`, with seventh and ninth measurements; the tenth, `l3-01` through `l3-06`, was taken on 1.5.19): `brokkr driver agy` keeps `conversations/<id>.db` and `brain/<id>/` operator-only past removal of the engine's HOME and rejoins with `--conversation <id>` under fresh HOME/hook/MCP/`--settings` restrictions, same `agy-conversation` root confirmation, and per-step accounting. Paired with `("not applicable", "none")` in `AGY_REJOIN_STANDINGS` (rules R5 and R6); exact version match per shape, so another `agy` version declines cold with `unverified-harness`. |
-| `agy` (example) | `stream-work-site-boxed` | `supported` | Measured for boxed work seats (`class: "work"`, `boundary: "namespace"`, `hands: "boxed"`, without network or extra binds) on Antigravity CLI **1.5.20** on Linux (twelfth measurement `l4-03` to `l4-10`, `l4-13` and `l4-14`): `brokkr driver agy` rejoins with `--conversation <id>`, same `--settings` (`mcp(brokkr/workspace)` alone, no `--mode`), fresh HOME naming only `brokkr`, same `agy-conversation` root confirmation, and gate and box enforcement (`l4-14`), beside the `l4-09`/`l4-10` cold control. Paired with `("namespace", "boxed")` in `AGY_REJOIN_STANDINGS` (rules R5 and R6): no third standing is offered or rejoined, another shape name buys nothing, and exact version match holds per shape. |
+| `agy` (example) | `stream-work-site-boxed` | `supported` | Measured for boxed work seats (`class: "work"`, `boundary: "namespace"`, `hands: "boxed"`) on Antigravity CLI **1.5.20** on Linux with no network and no binds (twelfth measurement `l4-03` to `l4-10`, `l4-13` and `l4-14`; the standing does not read network or binds — the box's reach is the engine's and is rebuilt on every visit from the site — while a boxed rejoin with network or binds is not measured): `brokkr driver agy` rejoins with `--conversation <id>`, same `--settings` (`mcp(brokkr/workspace)` alone, no `--mode`), fresh HOME naming only `brokkr`, same `agy-conversation` root confirmation, and gate and box enforcement (`l4-14`), beside the `l4-09`/`l4-10` cold control. Paired with `("namespace", "boxed")` in `AGY_REJOIN_STANDINGS` (rules R5 and R6): no third standing is offered or rejoined, another shape name buys nothing, and exact version match holds per shape. |
 
 So today the three unmeasured shapes spawn cold **and say so**, with the
 reason in the record, while Codex's harness work seat rejoins main's

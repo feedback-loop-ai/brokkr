@@ -593,12 +593,6 @@ fn assert_declined(
     );
 }
 
-/// M1 (#1492): pin the three standing/assessment decline-token cases in the
-/// driver's decline table: absent or empty assessment keeps `unsupported-resume`
-/// (even at an unlisted standing); listed standing with absent or non-`supported`
-/// paired shape keeps `unsupported-resume`; unlisted standing or absent marker
-/// with a non-empty assessment holding `stream-work-site` at non-`supported`
-/// declines with `restrictions-unavailable` (changed from slice 3).
 fn decline_row(
     mut w: World,
     conv: PathBuf,
@@ -616,6 +610,12 @@ fn decline_row(
     );
 }
 
+/// M1 (#1492): pin the three standing/assessment decline-token cases in the
+/// driver's decline table: absent or empty assessment keeps `unsupported-resume`
+/// (even at an unlisted standing); listed standing with absent or non-`supported`
+/// paired shape keeps `unsupported-resume`; unlisted standing or absent marker
+/// with a non-empty assessment holding `stream-work-site` at non-`supported`
+/// declines with `restrictions-unavailable` (changed from slice 3).
 fn assert_standing_and_assessment_declines() {
     let cases: [(Option<&str>, Option<Value>, &str); 6] = [
         (Some("seatbelt"), None, "unsupported-resume"),

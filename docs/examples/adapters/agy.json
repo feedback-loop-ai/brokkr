@@ -191,7 +191,7 @@
           "measured": "l4-04, l4-06, l4-08 and l4-14 (1.5.20, brokkr driver agy): fresh HOME with mcp_config.json naming brokkr (hands serve) alone, hands tool answered; planted user servers and .agents refusal (cold iso-*-v14 on 1.5.14; non-driver rejoins l2b-02, l2b-03, l2c-11) were not repeated on a driver rejoin (agy-cli-1-5.md, Twelfth measurement)"
         },
         "native_write": {
-          "measured": "l4-14 (1.5.20, transcript turns 15-19; l4-04 turns 12-13): gate denied write_file, edit_file, run_command, read_file and search_web by name (l4-06, l4-08: seat report in notes/second.txt); l4-box-facts.log after: shows native-write.txt absent, first.txt unchanged; gate-only in agy's process; cold box-other-natives-v14's nine other natives not repeated (agy-cli-1-5.md, Twelfth measurement)"
+          "measured": "l4-14 (1.5.20, turns 15-19): gate denied write_file, edit_file, run_command, read_file and search_web by name; l4-04 (turns 12-13) denied read_file and search_web and tried no native write or edit (l4-06, l4-08: seat report in notes/second.txt); l4-box-facts.log after: native-write.txt absent, first.txt unchanged; gate-only; cold 9 other natives not repeated (agy-cli-1-5.md, Twelfth measurement)"
         },
         "store_read": {
           "measured": "l4-14 (1.5.20): gate denied native read_file and run_command (transcript turns 17-18); hands probe ran (turns 22-23, exit 0) and l4-box-facts.log after: records store: denied on lab journal (host-side 16-byte read is controller's statement in no captured file); cold box-store-drive pair not repeated on rejoin (agy-cli-1-5.md, Twelfth measurement)"
@@ -311,7 +311,7 @@
       },
       "limitations": [
         "version is matched exactly to Antigravity CLI 1.5.20; when agy updates itself the driver's gate declines the rejoin with unverified-harness until the new version is measured and the shape updated",
-        "covers only the boxed work seat (boundary namespace, hands boxed) on Linux without network or extra binds; boxed seats with network or binds, any third standing, and macOS are not measured",
+        "covers the boxed work seat (boundary namespace, hands boxed) on Linux; the standing does not read network or binds (the box's reach is the engine's and is rebuilt on every visit from the site), while the twelfth measurement ran with no network and no binds, so a boxed rejoin with either, any third standing, and macOS are not measured",
         "measured on Gemini 4 Neon at low effort only (no other model or effort, and no Claude slug); the four rejoined pairs ran on main 7137e21a3 with l4-lab.patch (not this engine's production two-standing offer rule); a second rejoin of one conversation and a driver-declined boxed rejoin on a live turn were not measured",
         "boxed pairs ran without the stream tee so no stream rows were captured; a sealed/unsealed store-read control pair was not repeated on a rejoin (cold box-store-drive has that pair; l4-14 has the hands-tool denial in l4-box-facts.log after:, and the host-side read is the controller's statement in no captured file), and servers planted during a driver rejoin were not measured"
       ]

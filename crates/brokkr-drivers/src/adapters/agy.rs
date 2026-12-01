@@ -86,11 +86,11 @@ impl<'a> Hands<'a> {
         }
     }
 
-    /// Whether these actual launch hands match the stated rejoin standing.
+    /// Whether actual launch hands match the standing (`AGY_REJOIN_STANDINGS`).
     fn matches_standing(self, (boundary, hands): (&str, &str)) -> bool {
-        match self {
-            Hands::Native => hands == "none",
-            Hands::Boxed(sealed, _) => hands == "boxed" && sealed.word() == boundary,
+        match (self, crate::adapter_data::AGY_REJOIN_STANDINGS) {
+            (Hands::Native, [((_, none), _), _]) => hands == none,
+            (Hands::Boxed(s, _), [_, ((_, boxed), _)]) => hands == boxed && s.word() == boundary,
         }
     }
 }

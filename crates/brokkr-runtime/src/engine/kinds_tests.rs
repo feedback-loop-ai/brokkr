@@ -1962,3 +1962,5 @@ fn boxed_agy_work_site_offer_requires_all_four_s3_conditions() {
     wrong_cov["resume"]["stream-work-site-boxed"]["classes"] = json!(["gate"]);
     assert_eq!(offer_for(&wrong_cov, boxed), None);
 }
+
+mod rejoin_assessment_tests;

@@ -23,7 +23,7 @@ use serde::de::IgnoredAny;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Adapter, Adapters, ResumeShape, ResumeStatus};
+use super::{Adapter, Adapters, ResumeAssessment, ResumeShape, ResumeStatus};
 use crate::argv::Dispatch;
 use crate::bundle::built_in_model_driver;
 
@@ -140,32 +140,37 @@ pub(crate) struct SeatKinds {
     driver: Option<AdapterKind>,
 }
 
-/// What one adapter adds to a seat's harness: its `record_kinds`, and the
-/// shapes of its `resume` its root session kind names in `resume_shape`,
-/// kept beside their names only where their status is `supported`, the only
-/// status a driver's resume gate enables (decision 0056 ruling 5: any
-/// other is `unsupported-resume`). No unnamed shape buys an offer (the
-/// controller's ruling R14; #1492). Never a driver.
+/// What one adapter adds to a seat's harness: its `record_kinds`, and where
+/// `record_kinds` names a root session kind and `resume_shape`, the root kind
+/// paired with the adapter's rejoin set — only the shapes named in
+/// `resume_shape` whose status is `supported`, the only status a driver's
+/// resume gate enables (decision 0056 ruling 5). Both [`SeatKinds::rejoins`]
+/// and [`SeatKinds::rejoin_assessment`] read that one rejoin set so an unnamed
+/// shape buys no offer and never enters the driver's assessment (ruling R14;
+/// decision 0075 addendum of 2026-12-01, rule R5; #1492). Never a driver.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AdapterKinds {
     declared: Option<RecordKinds>,
-    rejoin: Vec<(String, ResumeShape)>,
+    rejoin: Option<(String, ResumeAssessment)>,
 }
 
 impl AdapterKinds {
     fn of(adapter: &Adapter) -> AdapterKinds {
         let root = (adapter.record_kinds.as_ref()).and_then(|kinds| kinds.root_session.as_ref());
-        let rejoin = root
-            .into_iter()
-            .flat_map(|root| &root.resume_shape)
-            .filter_map(|name| {
-                let shape = adapter
-                    .resume
-                    .shape(name)
-                    .filter(|shape| shape.status == ResumeStatus::Supported)?;
-                Some((name.clone(), shape.clone()))
-            })
-            .collect();
+        let rejoin = root.map(|root| {
+            let shapes = root
+                .resume_shape
+                .iter()
+                .filter_map(|name| {
+                    let shape = adapter
+                        .resume
+                        .shape(name)
+                        .filter(|shape| shape.status == ResumeStatus::Supported)?;
+                    Some((name.clone(), shape.clone()))
+                })
+                .collect();
+            (root.kind.clone(), ResumeAssessment::new(shapes))
+        });
         AdapterKinds {
             declared: adapter.record_kinds.clone(),
             rejoin,
@@ -276,10 +281,27 @@ impl SeatKinds {
         let (Some(adapter), Some(standing)) = (&self.adapter, standing) else {
             return false;
         };
-        let declared = adapter.declared.as_ref();
-        let root = declared.and_then(|kinds| kinds.root_session.as_ref());
-        root.is_some_and(|root| root.kind == kind)
-            && rejoins_declared_root(self.driver, standing, &adapter.rejoin)
+        adapter.rejoin.as_ref().is_some_and(|(root_kind, shapes)| {
+            root_kind == kind && rejoins_declared_root(self.driver, standing, shapes)
+        })
+    }
+
+    /// The resume assessment this harness hands its driver (decision 0075
+    /// addendum of 2026-12-01, rule R5; #1492): for an adapter that declares
+    /// `record_kinds.resume_shape`, only the shapes in its rejoin set (named
+    /// in `resume_shape` and `supported`), taken from the same value
+    /// [`Self::rejoins`] decides the offer by so the offer and the driver's
+    /// input cannot disagree. An adapter with no `resume_shape` (every
+    /// built-in) keeps `full` unchanged.
+    pub(crate) fn rejoin_assessment(&self, full: Value) -> Value {
+        match self
+            .adapter
+            .as_ref()
+            .and_then(|adapter| adapter.rejoin.as_ref())
+        {
+            Some((_, shapes)) => shapes.value(),
+            None => full,
+        }
     }
 
     /// `record`, which seat `seat` wrote, refused unless each of its kind
@@ -368,16 +390,14 @@ fn agy_rejoin_shape(standing: Standing) -> Option<&'static str> {
 fn rejoins_declared_root(
     driver: Option<AdapterKind>,
     standing: Standing,
-    rejoin: &[(String, ResumeShape)],
+    rejoin: &ResumeAssessment,
 ) -> bool {
     let covers = |shape: &ResumeShape| shape.covers("work", standing.boundary, standing.hands);
     match driver {
         Some(AdapterKind::Qoder) => false,
-        Some(AdapterKind::Agy) => agy_rejoin_shape(standing).is_some_and(|paired| {
-            rejoin
-                .iter()
-                .any(|(name, shape)| name == paired && covers(shape))
-        }),
+        Some(AdapterKind::Agy) => agy_rejoin_shape(standing)
+            .and_then(|paired| rejoin.shape(paired))
+            .is_some_and(covers),
         None
         | Some(
             AdapterKind::Claude
@@ -385,7 +405,7 @@ fn rejoins_declared_root(
             | AdapterKind::Codex
             | AdapterKind::Dsh
             | AdapterKind::Exec,
-        ) => rejoin.iter().any(|(_, shape)| covers(shape)),
+        ) => rejoin.0.values().any(covers),
     }
 }
 

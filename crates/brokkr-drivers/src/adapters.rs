@@ -70,7 +70,9 @@ pub use final_check::{check_final, Checked};
 // drivers (decision 0132 ruling 8); the public names a driver's consumer
 // reads stay here, and the rest have their one path in `adapter_data`.
 use crate::adapter_data::{dsh_route, tool_identifier, ServingShape, CLAUDE_SELECTORS_BARE};
-pub use crate::adapter_data::{split_route, AdapterKind, HandsNotice, StrictCause, ACCESS};
+pub use crate::adapter_data::{
+    split_route, AdapterKind, HandsNotice, StrictCause, ACCESS, AGY_REJOIN_STANDINGS,
+};
 // The served-home decision's public names, which doctor reads beside the
 // driver that serves them.
 pub use crate::served_home::{dsh_served, holds_dotenv, DshRefusal, DshServed};
@@ -1162,16 +1164,6 @@ enum ResumeGate {
     Disabled(&'static str),
 }
 
-/// Read the selected adapter's assessment out of the private start
-/// context and decide whether THIS invocation may rejoin (proposed
-/// decision 0056 ruling 5).
-///
-/// Every failure here is fail-closed and named: an absent assessment, an
-/// unnamed shape and a non-`supported` status are all
-/// `unsupported-resume`, while a shape whose measured boundary or hands
-/// mode is not the one standing at this site is
-/// `restrictions-unavailable` — the restrictions were measured
-/// somewhere else, so they are not measured here.
 /// The non-empty assessment object carried in `input`'s private start
 /// context, or `None` when absent, non-object, or empty. One home for the
 /// "is there an assessment at all" rule shared by [`resume_gate`] and the
@@ -1185,6 +1177,16 @@ pub(in crate::adapters) fn resume_assessment(
         .filter(|map| !map.is_empty())
 }
 
+/// Read the selected adapter's assessment out of the private start
+/// context and decide whether THIS invocation may rejoin (proposed
+/// decision 0056 ruling 5).
+///
+/// Every failure here is fail-closed and named: an absent assessment, an
+/// unnamed shape and a non-`supported` status are all
+/// `unsupported-resume`, while a shape whose measured boundary or hands
+/// mode is not the one standing at this site is
+/// `restrictions-unavailable` — the restrictions were measured
+/// somewhere else, so they are not measured here.
 fn resume_gate(input: &Value, shape: &str) -> ResumeGate {
     let Some(entry) = resume_assessment(input).and_then(|map| map.get(shape)) else {
         return ResumeGate::Disabled("unsupported-resume");
