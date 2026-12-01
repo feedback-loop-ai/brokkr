@@ -107,6 +107,11 @@ pub(super) enum RouteCredentialRefusal {
     )]
     InvalidName,
     #[error(
+        "malformed seat input: '{ROUTE_CREDENTIAL}' names '{0}', a reserved variable no secret \
+         may be bound to"
+    )]
+    Reserved(String),
+    #[error(
         "malformed seat input: '{ROUTE_CREDENTIAL}' requires a non-empty 'secrets_file' store path"
     )]
     MissingStore,
@@ -178,16 +183,25 @@ fn resolve_seat_secrets(input: &Value) -> Result<Vec<BoundSecret>, secret::Store
 }
 
 /// Decode and validate the optional `route_credential` input key; fails closed
-/// on any non-string or invalid secret name.
+/// on any non-string and on every name [`secret::validate_name`], the one rule
+/// a bound name obeys, refuses (#1461).
 fn parse_route_credential(input: &Value) -> Result<Option<&str>, RouteCredentialRefusal> {
     let Some(raw) = input.get(ROUTE_CREDENTIAL) else {
         return Ok(None);
     };
     let name = raw.as_str().ok_or(RouteCredentialRefusal::NotString)?;
-    if !secret::valid_name(name) {
-        return Err(RouteCredentialRefusal::InvalidName);
-    }
+    secret::validate_name(name).map_err(|_| refused_name(name))?;
     Ok(Some(name))
+}
+
+/// Which cause a name the rule refuses has: it is not a name at all, or it is
+/// one that is reserved.
+fn refused_name(name: &str) -> RouteCredentialRefusal {
+    if secret::valid_name(name) {
+        RouteCredentialRefusal::Reserved(name.to_string())
+    } else {
+        RouteCredentialRefusal::InvalidName
+    }
 }
 
 /// R4: the launch's route-credential delivery decision from the driver input,

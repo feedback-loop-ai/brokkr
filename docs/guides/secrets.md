@@ -196,7 +196,10 @@ without declaring `secrets` on each seat (decision 0012's proposed
   `DEEPSEEK_API_KEY`). The value is read from the run's kept store at
   spawn time and passed in the harness process's environment alone —
   never on argv and never to another route's harness — and masked on
-  every layer-5 surface.
+  every layer-5 surface. A `credentials` row names a variable a binding
+  could carry: a reserved name (`PATH`, `IFS`, `LD_PRELOAD`,
+  `LD_LIBRARY_PATH` or the `BROKKR_` prefix) is refused where the adapter
+  loads, and by the driver before it spawns anything.
 - **Which seats receive them.** Only dsh seats running with Brokkr's
   boxed hands (decision 0098), where dsh's native effectful tool rows are
   disabled and every command the model runs executes inside the

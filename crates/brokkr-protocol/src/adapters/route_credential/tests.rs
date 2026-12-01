@@ -565,6 +565,44 @@ fn route_credential_edge_cases_deduplicate_ignore_non_dsh_and_fail_closed() {
     ));
 }
 
+/// #1461: a route credential naming a reserved variable refuses before
+/// anything is invoked, so no child is ever handed what a store holds under
+/// it. The store is written by hand: `brokkr system secrets set` refuses
+/// these names.
+#[test]
+fn a_reserved_route_credential_name_refuses_before_any_spawn() {
+    let (_dir, root, work, store) = work_and_store("fake-replaced-value-1461");
+    let result_path = root.join("result.json");
+    let reserved = crate::secret::DENYLIST
+        .into_iter()
+        .chain(["BROKKR_DSH_BIN"]);
+    for name in reserved {
+        std::fs::write(&store, format!("{name}=fake?reserved value*never given\n")).unwrap();
+        let input = dsh_hands_input(&work, &result_path, &store, Some(name));
+
+        let err = resolve_attempt_bindings(AdapterKind::Dsh, &input).unwrap_err();
+        assert!(
+            matches!(
+                err,
+                AttemptBindingRefusal::RouteCredential(RouteCredentialRefusal::Reserved(ref refused))
+                    if refused == name
+            ),
+            "{err:?}"
+        );
+
+        let sent = run_dsh_seat("fx-reserved", input, |_, _, bindings, _| {
+            panic!("invoked with {bindings:?}")
+        });
+        assert_eq!(
+            failed_error(&sent),
+            format!(
+                "malformed seat input: 'route_credential' names '{name}', a reserved variable \
+                 no secret may be bound to"
+            )
+        );
+    }
+}
+
 #[cfg(target_os = "linux")]
 #[test]
 fn route_credential_is_masked_once_in_dump_config_composition_refusal() {

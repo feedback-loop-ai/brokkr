@@ -6,9 +6,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use brokkr_protocol::secret;
 use serde_json::{Map, Value};
 
-use super::{invalid, route_name, secret_name, LibraryError, ROUTE_GRAMMAR, SECRET_NAME_GRAMMAR};
+use super::{invalid, route_name, LibraryError, ROUTE_GRAMMAR, SECRET_NAME_GRAMMAR};
 
 /// A provider's declared credential variables (decision 0036 ruling 5):
 /// route name → the environment variable that route's endpoint needs.
@@ -35,14 +36,20 @@ pub(super) fn credentials(
                  {ROUTE_GRAMMAR}"
             ));
         }
-        match value.as_str().filter(|name| secret_name(name)) {
-            Some(variable) => out.insert(route.clone(), variable.to_string()),
-            None => {
+        // The one rule a bound name obeys, reserved names included (#1461).
+        let judged = value
+            .as_str()
+            .map(|name| secret::validate_name(name).map(|()| name));
+        match judged {
+            Some(Ok(variable)) => out.insert(route.clone(), variable.to_string()),
+            unfit => {
+                let rule = unfit.and_then(Result::err);
+                let rule = rule.map(|rule| format!(": {rule}")).unwrap_or_default();
                 return invalid(format!(
                     "{what} 'credentials.{route}' is {value}; a credential is the \
                      NAME of an environment variable ({SECRET_NAME_GRAMMAR}), \
-                     never a value"
-                ))
+                     never a value{rule}"
+                ));
             }
         };
     }
