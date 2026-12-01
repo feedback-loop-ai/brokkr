@@ -1571,10 +1571,16 @@ fn a_store_that_cannot_be_read_refuses_every_surface_and_shows_no_prose() {
     let text_face = command(&world, &[]);
     assert!(!text_face.status.success(), "{text_face:?}");
     let stderr = String::from_utf8_lossy(&text_face.stderr);
-    assert!(stderr.contains(&why), "{stderr}");
+    assert_eq!(stderr.matches(&why).count(), 1, "said once: {stderr}");
     let json_face = command(&world, &["--json"]);
     assert_eq!(parse(&json_face)["unavailable"], "unreadable");
     assert_eq!(parse(&json_face)["turns"], json!([]));
+    assert_eq!(
+        parse(&json_face)["notices"],
+        json!([format!(
+            "transcript not shown, since a secrets store it must be masked against {why}"
+        )])
+    );
     same_bytes_in_the_browser(&world, &json_face, "404 Not Found");
 
     // The terminal's refused pane paints the read's explanation.

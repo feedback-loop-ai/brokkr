@@ -131,19 +131,32 @@ pub(super) fn mask_against(mut read: TranscriptRead, stores: &[PathBuf]) -> Tran
 }
 
 /// A read of which nothing is shown: the one refusal a pin or a store that
-/// cannot be read reaches, `why` naming it.
+/// cannot be read reaches, `why` naming it. The v1 document the command and
+/// the browser serve has no explanation member, so its notices say `why`
+/// too (#1461).
 fn refused(read: TranscriptRead, why: String) -> TranscriptRead {
-    TranscriptRead::refused(
+    let mut refused = TranscriptRead::refused(
         read.reference,
         read.legacy,
         Unavailable::Unreadable,
-        why,
+        why.clone(),
         read.path,
         false,
         0,
         0,
         read.full_session,
-    )
+    );
+    refused.notices.push(why);
+    refused
+}
+
+/// `read`'s notices that say something beside its explanation, for a surface
+/// that paints both: a refusal that carries its words in each is said once.
+pub(crate) fn further_notices(read: &TranscriptRead) -> impl Iterator<Item = &String> {
+    let said = read.explanation.as_ref();
+    read.notices
+        .iter()
+        .filter(move |notice| said != Some(*notice))
 }
 
 struct Gathered {

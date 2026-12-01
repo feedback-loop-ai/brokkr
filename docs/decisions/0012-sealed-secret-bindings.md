@@ -304,6 +304,8 @@ Rules (R1–R6 and R8):
   existing behaviour (masking against the store beside the journal). The
   notice names each store masked against. Either store, pinned or beside
   the journal, that exists and cannot be read — broader than `0600`,
-  unreadable, malformed, or a broken link — refuses the transcript read,
-  naming the store and why, and nothing of the transcript is shown. A
-  store that does not exist holds no values.
+  unreadable, malformed, not a regular file (a FIFO is refused without
+  waiting on it), or a broken link — or whose lookup fails, refuses the
+  transcript read, naming the store and why, in the explanation and the
+  document's notices, and nothing of the transcript is shown. A store
+  holds no values only where nothing stands at its path.

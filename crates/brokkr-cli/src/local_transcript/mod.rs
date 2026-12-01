@@ -14,7 +14,7 @@ use brokkr_view::Subject;
 
 mod discover;
 mod mask;
-pub(crate) use mask::{mask_run_secrets, pinned_store, PinnedStoreError};
+pub(crate) use mask::{further_notices, mask_run_secrets, pinned_store, PinnedStoreError};
 mod safe_fs;
 
 use discover::acquisition_is_current;

@@ -318,7 +318,7 @@ pub(super) fn refused_lines(read: &TranscriptRead, reason: Unavailable) -> Vec<L
         &format!("path       {}", read.path.as_deref().unwrap_or("—")),
         plain(),
     ));
-    for notice in &read.notices {
+    for notice in crate::local_transcript::further_notices(read) {
         lines.push(line(notice, plain()));
     }
     if let Some(hint) = &read.full_session {

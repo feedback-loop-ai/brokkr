@@ -206,8 +206,11 @@ fn unpinned_run_keeps_todays_behaviour_and_pinned_errors_and_empty_stores_report
 fn assert_refused_naming(read: &TranscriptRead, store: &Path, reason: &str) {
     assert_eq!(read.unavailable, Some(Unavailable::Unreadable));
     assert!(read.turns.is_empty(), "{:?}", read.turns);
-    assert!(read.notices.is_empty(), "{:?}", read.notices);
     let why = read.explanation.as_deref().unwrap_or("");
+    // The v1 document carries the refusal in its notices, and a surface that
+    // paints the explanation says it once (#1461).
+    assert_eq!(read.notices, [why]);
+    assert_eq!(further_notices(read).count(), 0);
     assert!(why.contains(&store.display().to_string()), "{why}");
     assert!(why.contains(reason), "{why}");
 }

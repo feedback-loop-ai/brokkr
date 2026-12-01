@@ -996,7 +996,7 @@ fn transcript_command(
                 reason.as_str(),
                 render::Safe::new(&explanation).as_str()
             );
-            for notice in &read.notices {
+            for notice in local_transcript::further_notices(&read) {
                 line.push_str("; ");
                 line.push_str(render::Safe::new(notice).as_str());
             }
