@@ -19,7 +19,7 @@ use crate::policy::{CONSECUTIVE_FAILURES, REVIEWED_HEADS, STRATEGIES, STRATEGY_P
 
 mod operator;
 use operator::{accept, command};
-pub use operator::{acceptance_refusal, OperatorCommand, Refusal};
+pub use operator::{acceptance_refusal, retry_command, OperatorCommand, Refusal};
 mod relation;
 pub use relation::lawful_after_terminal;
 use relation::{Arm, Position, Transition};
@@ -235,6 +235,10 @@ pub struct RunState {
     pub step_records: StepRecords,
     /// The sequence step the latest success names as its producer (W1).
     pub ending_step: Option<String>,
+    /// The seq of the terminal event whose `waits` the open effect stands on
+    /// (decision 0106 ruling 3, slice 0106c3b). Presence only: the engine
+    /// types the entries.
+    pub waiting: Option<u64>,
 }
 
 impl RunState {
@@ -403,6 +407,7 @@ pub fn fold(events: &[EventEnvelope]) -> Result<RunState, FoldError> {
         tail_types: BTreeMap::new(),
         step_records: StepRecords::default(),
         ending_step: None,
+        waiting: None,
     };
     fold_onto(state, events)
 }
@@ -510,6 +515,7 @@ fn start(state: &mut RunState, event: &EventEnvelope) -> Result<(), FoldError> {
             failed_attempts,
         }) if *open == started.effect_id => {
             state.step_records = StepRecords::default();
+            state.waiting = None;
             state.run = Run::Running(Cursor::EffectInFlight {
                 effect_id: started.effect_id.to_string(),
                 attempt_id: started.attempt_id.to_string(),
@@ -558,6 +564,7 @@ fn succeed(state: &mut RunState, event: &EventEnvelope) -> Result<(), FoldError>
     let (effect_id, result) = (succeeded.effect_id.to_string(), succeeded.result.clone());
     state.ending_step = (event.payload.get("step").and_then(Value::as_str)).map(str::to_string);
     state.last_result = Some(result.clone());
+    state.waiting = None;
     conclude(state, Cursor::Decide { effect_id, result });
     Ok(())
 }
@@ -575,6 +582,7 @@ fn fail(state: &mut RunState, event: &EventEnvelope) -> Result<(), FoldError> {
             failed_attempts,
             ..
         }) if *open == effect_id => {
+            state.waiting = waits_seq(event);
             let normal = Cursor::ExecuteEffect {
                 effect_id: effect_id.to_string(),
                 seat: seat.clone(),
@@ -596,6 +604,7 @@ fn close(state: &mut RunState, event: &EventEnvelope) -> Result<(), FoldError> {
     let closed = payload::EffectIndeterminate::read(event)?;
     let effect_id = closed.effect_id;
     the_open_effect(state, event, effect_id)?;
+    state.waiting = waits_seq(event);
     let detail = closed.reason.unwrap_or("no detail recorded");
     let normal = Cursor::Park {
         reason: if gate_moved_head::decode::<Value>(detail).is_some() {
@@ -659,10 +668,25 @@ fn rule(state: &mut RunState, event: &EventEnvelope) -> Result<(), FoldError> {
 /// strategy and no default also parks while entering the phase, before
 /// an effect can be requested.
 fn park(state: &mut RunState, event: &EventEnvelope) -> Result<(), FoldError> {
+    if !matches!(state.run, Run::Running(Cursor::Park { .. })) {
+        state.waiting = None;
+    }
     state.run = Run::AwaitingOperator {
         reason: ParkReason::read(payload::RunParked::read(event)?.reason.to_string()),
     };
     Ok(())
+}
+
+/// The seq of a terminal event whose `waits` is a non-empty array. The fold
+/// reads presence only; the engine types the entries (decision 0106 ruling 3,
+/// slice 0106c3b).
+fn waits_seq(event: &EventEnvelope) -> Option<u64> {
+    event
+        .payload
+        .get("waits")
+        .and_then(Value::as_array)
+        .is_some_and(|entries| !entries.is_empty())
+        .then_some(event.seq)
 }
 
 /// `run/completed` or `run/stopped`, at any position of a running run.

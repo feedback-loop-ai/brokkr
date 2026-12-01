@@ -238,7 +238,7 @@ fn the_acceptance_rule_names_each_condition_and_pins_its_word() {
 
     assert_eq!(
         OperatorCommand::ALL.map(OperatorCommand::as_str),
-        ["retry", "stop", "release"]
+        ["retry", "stop", "release", "lift"]
     );
     for command in OperatorCommand::ALL {
         assert_eq!(OperatorCommand::parse(command.as_str()), Some(command));
@@ -248,6 +248,7 @@ fn the_acceptance_rule_names_each_condition_and_pins_its_word() {
         Refusal::CommandNotAllowed,
         Refusal::AfterTerminal,
         Refusal::RunNotAwaitingOperator,
+        Refusal::RunNotWaiting,
         Refusal::NoPhaseToRetry,
         Refusal::LostFence,
         Refusal::StaleCursor,
@@ -260,6 +261,7 @@ fn the_acceptance_rule_names_each_condition_and_pins_its_word() {
             "command_not_allowed",
             "after_terminal",
             "run_not_awaiting_operator",
+            "run_not_waiting",
             "no_phase_to_retry",
             "lost_fence",
             "stale_cursor",
@@ -1560,6 +1562,7 @@ fn every_receipt_reason_reads_back_from_its_word() {
         Refusal::CommandNotAllowed,
         Refusal::AfterTerminal,
         Refusal::RunNotAwaitingOperator,
+        Refusal::RunNotWaiting,
         Refusal::NoPhaseToRetry,
         Refusal::LostFence,
         Refusal::StaleCursor,
@@ -1572,4 +1575,213 @@ fn every_receipt_reason_reads_back_from_its_word() {
     }
     assert_eq!(Refusal::parse("dance"), None);
     assert_eq!(ReceiptReason::ReservedCommand.word(), "reserved_command");
+}
+
+/// Fold a journal for `r1` starting at `run/started` through an in-flight
+/// `eff1` attempt, plus `extra` events.
+fn waiting_prefix(extra: &[(EventType, Value)]) -> RunState {
+    let mut items = vec![
+        (EventType::RunStarted, json!({"feature": "f"})),
+        (EventType::PhaseEntered, json!({"phase": "work"})),
+        (
+            EventType::EffectRequested,
+            json!({"effect_id": "eff1", "seat": "work"}),
+        ),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "eff1", "attempt_id": "a1"}),
+        ),
+    ];
+    items.extend_from_slice(extra);
+    let journal: Vec<EventEnvelope> = items
+        .into_iter()
+        .enumerate()
+        .map(|(index, (event_type, payload))| {
+            let seq = (index + 1) as u64;
+            EnvelopeBuilder::new(event_type, payload)
+                .run("r1")
+                .seq(seq)
+                .event_id(format!("e{seq}"))
+                .at("2026-08-23T00:00:00Z")
+                .previous("")
+                .hash(format!("h{seq}"))
+                .build()
+        })
+        .collect();
+    fold(&journal).unwrap()
+}
+
+fn non_empty_waits() -> Value {
+    json!([{"provider": "stub", "route": "r", "until": "2026-08-23T01:00:00Z"}])
+}
+
+/// Decision 0106 ruling 3 (slice 0106c3b): `fail` and `close` set `waiting`
+/// when `waits` is a non-empty array and clear it otherwise; `start` and
+/// `succeed` clear it.
+#[test]
+fn the_waiting_fact_is_set_and_cleared_across_terminal_events() {
+    let failed_wait = waiting_prefix(&[(
+        EventType::EffectFailed,
+        json!({"effect_id": "eff1", "waits": non_empty_waits()}),
+    )]);
+    assert_eq!(failed_wait.waiting, Some(5));
+    assert_eq!(retry_command(&failed_wait), OperatorCommand::Lift);
+
+    let restarted = waiting_prefix(&[
+        (
+            EventType::EffectFailed,
+            json!({"effect_id": "eff1", "waits": non_empty_waits()}),
+        ),
+        (
+            EventType::EffectStarted,
+            json!({"effect_id": "eff1", "attempt_id": "a2"}),
+        ),
+    ]);
+    assert_eq!(restarted.waiting, None);
+
+    let failed_empty = waiting_prefix(&[(
+        EventType::EffectFailed,
+        json!({"effect_id": "eff1", "waits": []}),
+    )]);
+    assert_eq!(failed_empty.waiting, None);
+    let failed_none = waiting_prefix(&[(EventType::EffectFailed, json!({"effect_id": "eff1"}))]);
+    assert_eq!(failed_none.waiting, None);
+
+    let succeeded = waiting_prefix(&[(
+        EventType::EffectSucceeded,
+        json!({"effect_id": "eff1", "result": {"result": "ok"}}),
+    )]);
+    assert_eq!(succeeded.waiting, None);
+
+    let closed_empty = waiting_prefix(&[(
+        EventType::EffectIndeterminate,
+        json!({"effect_id": "eff1", "reason": "died", "waits": []}),
+    )]);
+    assert_eq!(closed_empty.waiting, None);
+}
+
+/// An indeterminate panel with waits carries `waiting` across `Cursor::Park`,
+/// `run/parked`, operator `retry` and `request` onto the new effect; an
+/// attempt-cap park leaving `ExecuteEffect` clears a failure's `waiting`.
+#[test]
+fn the_waiting_fact_survives_an_indeterminate_park_and_clears_on_attempt_cap() {
+    let retry_and_request = |terminal: (EventType, Value), park_reason: &str| {
+        waiting_prefix(&[
+            terminal,
+            (EventType::RunParked, json!({"reason": park_reason})),
+            (
+                EventType::OperatorCommanded,
+                json!({"command_id": "c1", "command": "retry", "args": {}, "operator": "op"}),
+            ),
+            (
+                EventType::OperatorAccepted,
+                json!({"command_id": "c1", "operator": "op", "reason": "go"}),
+            ),
+            (
+                EventType::EffectRequested,
+                json!({"effect_id": "eff2", "seat": "work"}),
+            ),
+        ])
+    };
+
+    let indet = retry_and_request(
+        (
+            EventType::EffectIndeterminate,
+            json!({"effect_id": "eff1", "reason": "rate-limited", "waits": non_empty_waits()}),
+        ),
+        "indeterminate",
+    );
+    assert_eq!(indet.waiting, Some(5));
+    assert_eq!(retry_command(&indet), OperatorCommand::Lift);
+    assert_eq!(acceptance_refusal(&indet, OperatorCommand::Lift), None);
+
+    let attempt_cap = retry_and_request(
+        (
+            EventType::EffectFailed,
+            json!({"effect_id": "eff1", "waits": non_empty_waits()}),
+        ),
+        "attempt limit",
+    );
+    assert_eq!(attempt_cap.waiting, None);
+    assert_eq!(retry_command(&attempt_cap), OperatorCommand::Retry);
+    assert_eq!(
+        acceptance_refusal(&attempt_cap, OperatorCommand::Lift),
+        Some(Refusal::RunNotWaiting)
+    );
+}
+
+/// `acceptance_refusal(Lift)` and `retry_command` across terminal, parked,
+/// running-without-wait, non-ExecuteEffect running, and waiting runs.
+#[test]
+fn lift_acceptance_refusal_and_retry_command_judge_waiting_runs() {
+    let exec = Run::Running(Cursor::ExecuteEffect {
+        effect_id: "e1".into(),
+        seat: "work".into(),
+        failed_attempts: 1,
+    });
+    let mut waiting = at(exec.clone());
+    waiting.waiting = Some(5);
+    assert_eq!(acceptance_refusal(&waiting, OperatorCommand::Lift), None);
+    assert_eq!(retry_command(&waiting), OperatorCommand::Lift);
+
+    let no_wait = at(exec);
+    assert_eq!(
+        acceptance_refusal(&no_wait, OperatorCommand::Lift),
+        Some(Refusal::RunNotWaiting)
+    );
+    assert_eq!(retry_command(&no_wait), OperatorCommand::Retry);
+
+    let mut parked_with_waits = at(parked());
+    parked_with_waits.waiting = Some(5);
+    for state_case in [
+        at(parked()),
+        parked_with_waits,
+        state(Cursor::RequestEffect),
+        state(in_flight(false)),
+    ] {
+        assert_eq!(
+            acceptance_refusal(&state_case, OperatorCommand::Lift),
+            Some(Refusal::RunNotWaiting)
+        );
+        assert_eq!(retry_command(&state_case), OperatorCommand::Retry);
+    }
+
+    for ended in [Run::Completed, Run::Stopped] {
+        let mut terminal_state = at(ended);
+        terminal_state.waiting = Some(5);
+        assert_eq!(
+            acceptance_refusal(&terminal_state, OperatorCommand::Lift),
+            Some(Refusal::AfterTerminal)
+        );
+        assert_eq!(retry_command(&terminal_state), OperatorCommand::Retry);
+    }
+}
+
+/// An accepted `lift` disposes of its pending command and leaves the cursor,
+/// open effect and `waiting` seq untouched; a `lift` accepted where the run is
+/// not waiting is refused as out of place.
+#[test]
+fn an_accepted_lift_leaves_the_cursor_and_effect_unchanged() {
+    let open = Run::Running(Cursor::ExecuteEffect {
+        effect_id: "e1".into(),
+        seat: "work".into(),
+        failed_attempts: 1,
+    });
+    let mut current = at(open.clone());
+    current.waiting = Some(5);
+    current.pending_command = Some(("c1".into(), "lift".into()));
+    let accepted = event(EventType::OperatorAccepted, json!({"command_id": "c1"}));
+    apply(&mut current, &accepted).unwrap();
+    assert_eq!(current.run, open);
+    assert_eq!(current.waiting, Some(5));
+    assert_eq!(current.pending_command, None);
+
+    // Accepting `lift` when not waiting fails the fold as out of place.
+    let mut not_waiting = at(open);
+    not_waiting.pending_command = Some(("c2".into(), "lift".into()));
+    let bad = event(EventType::OperatorAccepted, json!({"command_id": "c2"}));
+    assert!(matches!(
+        apply(&mut not_waiting, &bad),
+        Err(FoldError::OutOfPlace { .. })
+    ));
 }

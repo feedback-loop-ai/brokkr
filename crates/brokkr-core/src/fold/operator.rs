@@ -25,14 +25,20 @@ pub enum OperatorCommand {
     /// (decision 0065 slice two, U8e3). It moves nothing: the attempts stay
     /// as they ended, and the run where it stands.
     Release,
+    /// Lifts a waiting run's recorded provider cool-down on its open effect
+    /// (decision 0106 ruling 3, slice 0106c3b). It moves nothing: the run
+    /// stays at `ExecuteEffect`, and the acceptance's grant rows authorize
+    /// one early probe per cooled site.
+    Lift,
 }
 
 impl OperatorCommand {
     /// Every command, in the order `brokkr runs operator` names them.
-    pub const ALL: [OperatorCommand; 3] = [
+    pub const ALL: [OperatorCommand; 4] = [
         OperatorCommand::Retry,
         OperatorCommand::Stop,
         OperatorCommand::Release,
+        OperatorCommand::Lift,
     ];
 
     /// The word `operator/commanded` records.
@@ -41,6 +47,7 @@ impl OperatorCommand {
             OperatorCommand::Retry => "retry",
             OperatorCommand::Stop => "stop",
             OperatorCommand::Release => "release",
+            OperatorCommand::Lift => "lift",
         }
     }
 
@@ -68,6 +75,9 @@ pub enum Refusal {
     AfterTerminal,
     /// `retry` asked of a run that is not parked.
     RunNotAwaitingOperator,
+    /// `lift` asked of a run that is not waiting on a recorded cool-down at
+    /// an open effect (decision 0106 ruling 3).
+    RunNotWaiting,
     /// `retry` asked of a run parked before it entered any phase (a
     /// selector with no strategy and no default parks at `Start`), so
     /// there is no phase to return to.
@@ -93,6 +103,7 @@ impl Refusal {
             Refusal::CommandNotAllowed => "command_not_allowed",
             Refusal::AfterTerminal => "after_terminal",
             Refusal::RunNotAwaitingOperator => "run_not_awaiting_operator",
+            Refusal::RunNotWaiting => "run_not_waiting",
             Refusal::NoPhaseToRetry => "no_phase_to_retry",
             Refusal::LostFence => "lost_fence",
             Refusal::StaleCursor => "stale_cursor",
@@ -117,6 +128,8 @@ impl Refusal {
 ///   run still parked, and a phase to return to.
 /// - `stop` is a live kill switch and lands wherever a live run stands, and
 ///   `release`, which moves nothing, lands wherever one stands too.
+/// - `lift` moves nothing and lands only while the run is executing an open
+///   effect with a recorded provider wait.
 pub fn acceptance_refusal(state: &RunState, command: OperatorCommand) -> Option<Refusal> {
     if terminal(state.run.status()) {
         return Some(Refusal::AfterTerminal);
@@ -126,7 +139,26 @@ pub fn acceptance_refusal(state: &RunState, command: OperatorCommand) -> Option<
             Some(Refusal::RunNotAwaitingOperator)
         }
         OperatorCommand::Retry if state.phase.is_none() => Some(Refusal::NoPhaseToRetry),
-        OperatorCommand::Retry | OperatorCommand::Stop | OperatorCommand::Release => None,
+        OperatorCommand::Lift if !is_waiting(state) => Some(Refusal::RunNotWaiting),
+        OperatorCommand::Retry
+        | OperatorCommand::Stop
+        | OperatorCommand::Release
+        | OperatorCommand::Lift => None,
+    }
+}
+
+fn is_waiting(state: &RunState) -> bool {
+    matches!(state.run, Run::Running(Cursor::ExecuteEffect { .. })) && state.waiting.is_some()
+}
+
+/// Which command `brokkr runs operator retry` journals for `state`:
+/// [`OperatorCommand::Lift`] when the run is waiting on a recorded provider
+/// cool-down at an open effect, and [`OperatorCommand::Retry`] everywhere
+/// else (decision 0106 ruling 3, slice 0106c3b).
+pub fn retry_command(state: &RunState) -> OperatorCommand {
+    match is_waiting(state) {
+        true => OperatorCommand::Lift,
+        false => OperatorCommand::Retry,
     }
 }
 
@@ -182,9 +214,10 @@ pub(super) fn accept(state: &mut RunState, event: &EventEnvelope) -> Result<(), 
                 state.run = Run::Running(Cursor::Stop);
             }
         }
-        // The reservation's release is the engine's to effect; the run
-        // and its ended attempts stand as they were.
-        OperatorCommand::Release => {}
+        // The reservation's release and a provider cool-down's lift are the
+        // engine's to effect; the run and its open or ended effects stand as
+        // they were.
+        OperatorCommand::Release | OperatorCommand::Lift => {}
     }
     Ok(())
 }
