@@ -94,22 +94,33 @@ pub enum Refusal {
     IncompleteCommandReplay,
     /// A replayed rejection whose journaled payload carries no reason.
     PreviouslyRejected,
+    /// A retry or lift was asked without a nonblank operator.
+    EmptyOperator,
+    /// A retry or lift was asked without a nonblank reason.
+    EmptyReason,
 }
 
 impl Refusal {
-    /// The word the journal records.
+    pub(super) const WORDS: [(Refusal, &'static str); Refusal::EmptyReason as usize + 1] = [
+        (Refusal::CommandNotAllowed, "command_not_allowed"),
+        (Refusal::AfterTerminal, "after_terminal"),
+        (Refusal::RunNotAwaitingOperator, "run_not_awaiting_operator"),
+        (Refusal::RunNotWaiting, "run_not_waiting"),
+        (Refusal::NoPhaseToRetry, "no_phase_to_retry"),
+        (Refusal::LostFence, "lost_fence"),
+        (Refusal::StaleCursor, "stale_cursor"),
+        (
+            Refusal::IncompleteCommandReplay,
+            "incomplete_command_replay",
+        ),
+        (Refusal::PreviouslyRejected, "previously_rejected"),
+        (Refusal::EmptyOperator, "empty_operator"),
+        (Refusal::EmptyReason, "empty_reason"),
+    ];
+
+    /// The word the journal or a refusal receipt records.
     pub const fn word(self) -> &'static str {
-        match self {
-            Refusal::CommandNotAllowed => "command_not_allowed",
-            Refusal::AfterTerminal => "after_terminal",
-            Refusal::RunNotAwaitingOperator => "run_not_awaiting_operator",
-            Refusal::RunNotWaiting => "run_not_waiting",
-            Refusal::NoPhaseToRetry => "no_phase_to_retry",
-            Refusal::LostFence => "lost_fence",
-            Refusal::StaleCursor => "stale_cursor",
-            Refusal::IncompleteCommandReplay => "incomplete_command_replay",
-            Refusal::PreviouslyRejected => "previously_rejected",
-        }
+        Self::WORDS[self as usize].1
     }
 }
 

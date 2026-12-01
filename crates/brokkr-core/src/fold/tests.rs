@@ -254,6 +254,8 @@ fn the_acceptance_rule_names_each_condition_and_pins_its_word() {
         Refusal::StaleCursor,
         Refusal::IncompleteCommandReplay,
         Refusal::PreviouslyRejected,
+        Refusal::EmptyOperator,
+        Refusal::EmptyReason,
     ];
     assert_eq!(
         refusals.map(Refusal::word),
@@ -267,6 +269,8 @@ fn the_acceptance_rule_names_each_condition_and_pins_its_word() {
             "stale_cursor",
             "incomplete_command_replay",
             "previously_rejected",
+            "empty_operator",
+            "empty_reason",
         ]
     );
 }
@@ -1568,6 +1572,8 @@ fn every_receipt_reason_reads_back_from_its_word() {
         Refusal::StaleCursor,
         Refusal::IncompleteCommandReplay,
         Refusal::PreviouslyRejected,
+        Refusal::EmptyOperator,
+        Refusal::EmptyReason,
     ];
     for refusal in all {
         assert_eq!(Refusal::parse(refusal.word()), Some(refusal));

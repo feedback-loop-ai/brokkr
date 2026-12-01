@@ -26,12 +26,27 @@ enum AcceptanceWrite {
     HeadMoved,
 }
 
+fn input_refusal(request: &Commanded<'_>) -> Option<Refusal> {
+    match request.command {
+        OperatorCommand::Retry | OperatorCommand::Lift if request.operator.trim().is_empty() => {
+            Some(Refusal::EmptyOperator)
+        }
+        OperatorCommand::Retry | OperatorCommand::Lift if request.reason.trim().is_empty() => {
+            Some(Refusal::EmptyReason)
+        }
+        OperatorCommand::Retry
+        | OperatorCommand::Lift
+        | OperatorCommand::Stop
+        | OperatorCommand::Release => None,
+    }
+}
+
 fn preflight(
     store: &Store,
     run_id: &str,
     request: &Commanded<'_>,
     asked: &RunState,
-) -> Result<(), EngineError> {
+) -> Result<Option<Refusal>, EngineError> {
     // A command writes a disposition the fold refuses on a concluded run,
     // so it is judged before its first append: a stop or retry on a run
     // that already ended names the conclusion and appends nothing (#440).
@@ -44,10 +59,14 @@ fn preflight(
             verb: request.command,
         });
     }
-    if request.command == OperatorCommand::Lift {
-        lift::preflight(store, run_id, asked, request.operator, request.reason)?;
+    let refused = input_refusal(request);
+    match (request.command, refused) {
+        (OperatorCommand::Lift, None) => lift::preflight(store, run_id, asked).map(|()| None),
+        (OperatorCommand::Lift, Some(_))
+        | (OperatorCommand::Retry | OperatorCommand::Stop | OperatorCommand::Release, _) => {
+            Ok(refused)
+        }
     }
-    Ok(())
 }
 
 fn append_acceptance(
@@ -100,7 +119,10 @@ pub(super) fn disposed(
     (asked, head): (RunState, Head),
     mut between: impl FnMut(&mut Store),
 ) -> Result<Disposition, EngineError> {
-    preflight(store, run_id, &request, &asked)?;
+    if let Some(refusal) = preflight(store, run_id, &request, &asked)? {
+        let outcome = receipt::answered(ReceiptReason::Refusal(refusal), &head);
+        return Ok(Disposition::Refused(refusal, outcome));
+    }
     let Commanded {
         command,
         operator,
@@ -156,6 +178,5 @@ pub(super) fn disposed(
     };
     // The pair that just landed must read back. Same proof the fenced
     // path takes before it acknowledges anything to Looper.
-    read_back(store, run_id)?;
-    Ok(disposition)
+    read_back(store, run_id).map(|_| disposition)
 }

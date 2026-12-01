@@ -482,6 +482,8 @@ fn every_receipt_reason_comes_from_the_typed_home() {
             "incomplete_command_replay",
         ),
         (Refusal::PreviouslyRejected, "previously_rejected"),
+        (Refusal::EmptyOperator, "empty_operator"),
+        (Refusal::EmptyReason, "empty_reason"),
     ];
     for (refusal, word) in words {
         assert_eq!(ReceiptReason::Refusal(refusal).word(), word, "{refusal:?}");

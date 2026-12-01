@@ -57,21 +57,8 @@ fn lift_invariant(err: impl std::fmt::Display) -> EngineError {
     EngineError::Invariant("lift", err.to_string())
 }
 
-/// Validate a lift before `operator/commanded` lands so an empty operator, an
-/// empty reason, or unreadable recorded waits refuse with nothing written.
-pub(super) fn preflight(
-    store: &Store,
-    run_id: &str,
-    asked: &RunState,
-    operator: &str,
-    reason: &str,
-) -> Result<(), EngineError> {
-    if operator.trim().is_empty() {
-        return Err(lift_invariant("operator must not be empty"));
-    }
-    if reason.trim().is_empty() {
-        return Err(lift_invariant("reason must not be empty"));
-    }
+/// Refuse unreadable recorded waits before `operator/commanded` lands.
+pub(super) fn preflight(store: &Store, run_id: &str, asked: &RunState) -> Result<(), EngineError> {
     if acceptance_refusal(asked, OperatorCommand::Lift).is_none() {
         let events = store.load(run_id)?;
         let waiting_seq = asked.waiting.expect("acceptance_refusal checked waiting");

@@ -486,23 +486,45 @@ fn a_member_retry_on_a_waiting_run_refuses_and_journals_nothing() {
 }
 
 #[test]
-fn lift_preflight_refuses_empty_fields_and_unreadable_waits_with_nothing_written() {
-    let until = "2026-11-01T01:00:00Z";
-    let (_dir, mut store, run_id) =
-        open_waiting_run(json!([wait_json(None, "claude", "first", until, 1)]));
-    let before = store.load(&run_id).unwrap().len();
-    for (op, why) in [
-        ("", "quota raised"),
-        (" ", "quota raised"),
-        ("op", ""),
-        ("op", " "),
-    ] {
-        let err =
-            operator_command(&mut store, &run_id, OperatorCommand::Retry, op, why).unwrap_err();
-        assert!(matches!(err, EngineError::Invariant("lift", _)), "{err:?}");
-        assert_eq!(store.load(&run_id).unwrap().len(), before);
+fn parked_and_waiting_retries_refuse_blank_input_without_journaling() {
+    let (_dir, waiting, waiting_run) = open_waiting_run(json!([wait_json(
+        None,
+        "claude",
+        "first",
+        "2026-11-01T01:00:00Z",
+        1
+    )]));
+    let (_park_dir, parked, parked_run) =
+        open_parked_run(Park::ruled("ruled park").payload(json!({})));
+    for (mut store, run) in [(parked, parked_run), (waiting, waiting_run)] {
+        let (seq, hash) = store.head_hash(&run).unwrap();
+        for (operator, reason, expected) in [
+            ("", "quota raised", Refusal::EmptyOperator),
+            (" ", "quota raised", Refusal::EmptyOperator),
+            ("op", "", Refusal::EmptyReason),
+            ("op", " ", Refusal::EmptyReason),
+        ] {
+            let outcome =
+                operator_command(&mut store, &run, OperatorCommand::Retry, operator, reason)
+                    .unwrap();
+            let FencedCommandOutcome::Rejected {
+                reason,
+                head_seq,
+                head_hash,
+            } = outcome
+            else {
+                panic!("expected {expected:?}, got {outcome:?}");
+            };
+            assert_eq!(Refusal::parse(&reason), Some(expected));
+            assert_eq!((head_seq, &head_hash), (seq, &hash));
+            assert_eq!(store.head_hash(&run).unwrap(), (seq, hash.clone()));
+        }
     }
+}
 
+#[test]
+fn lift_preflight_refuses_unreadable_waits_with_nothing_written() {
+    let until = "2026-11-01T01:00:00Z";
     let (_dir2, mut bad_store, bad_run) = open_waiting_run(json!([{"bad": 1}]));
     let bad_before = bad_store.load(&bad_run).unwrap().len();
     let err = operator_command(
