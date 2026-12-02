@@ -1,0 +1,7 @@
+# Pinned container images for building and verifying Linux release binaries (#1530).
+# Format: <key> <image>:<tag>@sha256:<64 lowercase hex>
+# Renovate (.github/renovate.json5) updates the digests (and manylinux date tags) here.
+build-x86_64 quay.io/pypa/manylinux_2_28_x86_64:2026.12.01-1@sha256:13fcfc34ebda190dc5781b8abef30bb4ebd41b947cc9e48af93a21ce73492fd4
+build-aarch64 quay.io/pypa/manylinux_2_28_aarch64:2026.12.01-1@sha256:05d90f7f4d0ebc1992532a5da93eaf1e513356ce6c43eed885faf773e41583d5
+check-ubuntu-22-04 ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb
+check-floor-almalinux-8 almalinux:8@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342

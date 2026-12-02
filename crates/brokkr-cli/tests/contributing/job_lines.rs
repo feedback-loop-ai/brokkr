@@ -379,19 +379,22 @@ const JOB_LINES: [(&str, &str); 17] = [
         "release-binary",
         r#"
     name: release binary artifact
-<local build runner>
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
-<local checkout>
+<checkout>
 <stable toolchain>
 <rust-cache>
-        if: runner.environment != 'self-hosted'
+        with:
+          key: ${{ hashFiles('packaging/linux-release-images.txt') }}
+      - run:
+      - run:
       - run:
       - run:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: brokkr-linux-x86_64
-          path: target/release/brokkr
+          path: target/x86_64-unknown-linux-gnu/release/brokkr
 "#,
     ),
     (

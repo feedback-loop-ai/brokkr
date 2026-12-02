@@ -151,7 +151,25 @@ jobs:
         with:
           toolchain: 1.98.0
           targets: ${{ matrix.target }}
-      - run: cargo build --release --locked -p brokkr-cli --target ${{ matrix.target }}
+      # Linux legs build offline inside their pinned glibc-floor containers
+      # using the runner's pinned Rust toolchain mounted read-only, and prove
+      # the binary against the recorded floor and pinned older distributions
+      # before anything is packaged, attested or published (#1530).
+      - name: build (linux at glibc floor)
+        if: matrix.nfpm_arch
+        env:
+          BROKKR_TARGET: ${{ matrix.target }}
+        run: bash scripts/linux-release.sh build --target "${BROKKR_TARGET}"
+      - name: verify glibc floor and older distributions
+        if: matrix.nfpm_arch
+        env:
+          BROKKR_BINARY: target/${{ matrix.target }}/release/brokkr
+        run: |
+          bash scripts/glibc-floor.sh "${BROKKR_BINARY}"
+          bash scripts/linux-release.sh verify "${BROKKR_BINARY}"
+      - name: build (macOS)
+        if: matrix.os == 'macos-latest'
+        run: cargo build --release --locked -p brokkr-cli --target ${{ matrix.target }}
       # brokkr is the binary, and now the only one: the `forge` shim rode
       # along for one release (decision 0019 ruling 9) and is dropped.
       - name: package

@@ -192,6 +192,7 @@ Changes merged since v0.16.1 that the next release's notes carry.
 
 ## Changed
 
+- **Published Linux release binaries now run on glibc 2.28 and later** (before, glibc 2.39; #1530). Both Linux legs (`x86_64` and `aarch64`) build offline inside digest-pinned `manylinux_2_28` containers with the pinned Rust toolchain mounted read-only, check the binary against the single recorded floor in `packaging/glibc-floor.txt` (`scripts/glibc-floor.sh`), and exercise it under `--network none` inside pinned `ubuntu:22.04` and `almalinux:8` containers (`scripts/linux-release.sh verify`) before packaging or attestation. On `x86_64`, `--version` was measured on Ubuntu 20.04, Ubuntu 22.04, Debian 12, Rocky Linux 8 and Rocky Linux 9; CI's `release-binary` job runs the same build and checks on hosted `ubuntu-24.04` on every pull request. Not covered here: static musl binaries (deferred to a later story) and a host measurement on `aarch64` (first run at the tag, held there by the release workflow's own floor and container checks).
 - **`brokkr doctor` no longer calls a provider's binary "not found" when it is there**:
   a binary that refuses its version probe, prints no version, cannot be started or
   never answers gets a line naming where it was found and what the probe saw, its
