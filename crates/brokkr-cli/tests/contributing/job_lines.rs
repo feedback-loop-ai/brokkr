@@ -394,7 +394,7 @@ const JOB_LINES: [(&str, &str); 17] = [
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: brokkr-linux-x86_64
-          path: target/release/brokkr
+          path: target/x86_64-unknown-linux-gnu/release/brokkr
 "#,
     ),
     (

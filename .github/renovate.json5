@@ -238,7 +238,7 @@
       customType: 'regex',
       description: 'The Linux release build and glibc-floor check container images, by tag and digest, in their one home',
       managerFilePatterns: ['/^packaging/linux-release-images\\.txt$/'],
-      matchStrings: ['^[a-z0-9_-]+ (?<depName>[a-z0-9._/-]+):(?<currentValue>[A-Za-z0-9._-]+)@(?<currentDigest>sha256:[0-9a-f]{64})'],
+      matchStrings: ['(?:^|\\n)[a-z0-9_-]+ (?<depName>[a-z0-9._/-]+):(?<currentValue>[A-Za-z0-9._-]+)@(?<currentDigest>sha256:[0-9a-f]{64})'],
       datasourceTemplate: 'docker',
     },
   ],

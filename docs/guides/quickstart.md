@@ -53,7 +53,7 @@ together.
 
 On Windows, use WSL2: it is Linux, and every Linux row above serves it (decision [0063](../decisions/0063-windows-is-not-a-host.md)).
 
-The published Linux binaries (x86_64 and aarch64) require **glibc 2.28 or
+Starting with v0.17.0, the published Linux binaries (x86_64 and aarch64) require **glibc 2.28 or
 later** (the floor recorded in
 [`packaging/glibc-floor.txt`](../../packaging/glibc-floor.txt)): for example
 Ubuntu 20.04/22.04, Debian 12, or Rocky Linux 8/9, where `--version` was

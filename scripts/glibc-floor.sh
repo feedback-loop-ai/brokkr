@@ -51,7 +51,7 @@ version_info="$(LC_ALL=C readelf --version-info -W -- "$binary" 2>&1)" || {
   fail "readelf failed on ${binary}: ${version_info}"
 }
 
-highest="$(printf '%s\n' "$version_info" | awk '
+parsed="$(printf '%s\n' "$version_info" | awk '
   function cmp(a1, a2, a3, b1, b2, b3) {
     if (a1 != b1) return a1 - b1
     if (a2 != b2) return a2 - b2
@@ -70,9 +70,10 @@ highest="$(printf '%s\n' "$version_info" | awk '
     sub(/^.*Name:[[:space:]]+GLIBC_/, "", line)
     sub(/[[:space:]].*$/, "", line)
     if (line !~ /^[0-9]+\.[0-9]+(\.[0-9]+)?$/) {
-      printf("non-numeric GLIBC version need: GLIBC_%s\n", line) > "/dev/stderr"
-      bad = 1
-      exit 3
+      if (non_numeric == "") {
+        non_numeric = "GLIBC_" line
+      }
+      next
     }
     n = split(line, p, ".")
     maj = p[1] + 0
@@ -87,18 +88,44 @@ highest="$(printf '%s\n' "$version_info" | awk '
     }
   }
   END {
-    if (bad) exit 3
     if (!saw_needs) {
       printf("no .gnu.version_r version needs section\n") > "/dev/stderr"
       exit 4
+    }
+    if (non_numeric != "") {
+      printf("NONNUMERIC %s %s\n", non_numeric, (found ? max_ver : "none"))
+      exit 0
     }
     if (!found) {
       printf("no GLIBC_ version needs found\n") > "/dev/stderr"
       exit 4
     }
-    printf("%s\n", max_ver)
+    printf("NUMERIC %s\n", max_ver)
   }
-')" || fail "could not determine GLIBC version needs for ${binary}"
+')" || fail "could not determine GLIBC version needs for ${binary} (recorded floor GLIBC_${floor})"
+
+read -r kind first second <<EOF_PARSED
+$parsed
+EOF_PARSED
+
+case "${kind:-}" in
+  NONNUMERIC)
+    if [ "${second:-none}" != "none" ]; then
+      printf 'glibc floor: %s needs non-numeric %s (highest numeric GLIBC_%s); the floor is GLIBC_%s\n' \
+        "$binary" "$first" "$second" "$floor"
+    else
+      printf 'glibc floor: %s needs non-numeric %s; the floor is GLIBC_%s\n' \
+        "$binary" "$first" "$floor"
+    fi
+    fail "${binary} needs non-numeric ${first}, which cannot be proved against the recorded floor GLIBC_${floor} (${floor_file})"
+    ;;
+  NUMERIC)
+    highest="$first"
+    ;;
+  *)
+    fail "could not determine GLIBC version needs for ${binary} (recorded floor GLIBC_${floor})"
+    ;;
+esac
 
 printf 'glibc floor: %s needs at most GLIBC_%s; the floor is GLIBC_%s\n' "$binary" "$highest" "$floor"
 

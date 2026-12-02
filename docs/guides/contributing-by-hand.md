@@ -121,7 +121,7 @@ each local command is the job's own, and the sections below explain them:
 | 8 | `dependency licenses (cargo-deny)` | `license-compliance` | [`cargo deny check licenses bans sources`](#dependency-licences) |
 | 9 | `non-Rust lints` | `lint-non-rust` | [`bash scripts/lint-non-rust.sh`](#the-non-rust-lints), then [the diagram render and Renovate's validator](#the-non-rust-lints) |
 | 10 | `RustSec dependency audit` | `dependency-audit` | [`cargo audit`](#the-rustsec-advisory-audit), whose verdict moves with the advisory database |
-| 11 | `release binary artifact` | `release-binary` | [`bash scripts/linux-release.sh build`](#the-release-binary), `bash scripts/glibc-floor.sh target/release/brokkr`, `bash scripts/linux-release.sh verify target/release/brokkr`, then `bash scripts/binary-size.sh target/release/brokkr quality/binary-size.json`; the size budget holds only for CI's build, whose embedded paths yours do not share |
+| 11 | `release binary artifact` | `release-binary` | [`bash scripts/linux-release.sh build --target x86_64-unknown-linux-gnu`](#the-release-binary), `bash scripts/glibc-floor.sh target/x86_64-unknown-linux-gnu/release/brokkr`, `bash scripts/linux-release.sh verify target/x86_64-unknown-linux-gnu/release/brokkr`, then `bash scripts/binary-size.sh target/x86_64-unknown-linux-gnu/release/brokkr quality/binary-size.json`; the size budget holds only for CI's build, whose embedded paths yours do not share |
 | 12 | `mutants in the diff: brokkr-core` | `core-gate` (mutants.yml) | `bash scripts/mutants.sh gate origin/main brokkr-core` |
 
 The four checks the list above adds to the older eight:
@@ -515,13 +515,13 @@ ignore list in this repository and adding one would be a decision.
 ### The release binary
 
 ```
-bash scripts/linux-release.sh build
-bash scripts/glibc-floor.sh target/release/brokkr
-bash scripts/linux-release.sh verify target/release/brokkr
-bash scripts/binary-size.sh target/release/brokkr quality/binary-size.json
+bash scripts/linux-release.sh build --target x86_64-unknown-linux-gnu
+bash scripts/glibc-floor.sh target/x86_64-unknown-linux-gnu/release/brokkr
+bash scripts/linux-release.sh verify target/x86_64-unknown-linux-gnu/release/brokkr
+bash scripts/binary-size.sh target/x86_64-unknown-linux-gnu/release/brokkr quality/binary-size.json
 ```
 
-Builds `target/release/brokkr` offline inside the pinned glibc-floor container
+Builds `target/x86_64-unknown-linux-gnu/release/brokkr` offline inside the pinned glibc-floor container
 (`packaging/linux-release-images.txt`) with the pinned Rust toolchain mounted
 read-only, checks its ELF symbol versions against `packaging/glibc-floor.txt`
 and runs it under `--network none` inside the pinned older-distribution images,

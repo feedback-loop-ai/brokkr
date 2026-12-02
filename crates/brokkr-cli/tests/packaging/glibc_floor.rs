@@ -12,7 +12,7 @@ use std::process::{Command, Output};
 use tempfile::TempDir;
 
 use crate::json5;
-use crate::workflow::{ActionMatch, Step, Workflow};
+use crate::workflow::{ActionMatch, Job, Step, Workflow};
 use crate::workspace_root::{read, workspace};
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -23,6 +23,10 @@ enum FloorViolation {
     MissingJob(&'static str),
     #[error("missing step `{0}`")]
     MissingStep(&'static str),
+    #[error("job or step `{0}` must not set `continue-on-error`")]
+    ContinueOnError(String),
+    #[error("unexpected build step `{0}` outside the designated floor build")]
+    UnexpectedBuildStep(String),
     #[error("step `{step}` must carry `if: {expected}`, found {found:?}")]
     WrongStepIf {
         step: &'static str,
@@ -50,6 +54,11 @@ enum FloorViolation {
     WrongRunner(Option<String>),
     #[error("`release-binary` rust-cache must key on `packaging/linux-release-images.txt`")]
     MissingCacheImageKey,
+    #[error("`release-binary` upload-artifact path must be `{expected}`, found {found:?}")]
+    WrongUploadPath {
+        expected: &'static str,
+        found: Option<String>,
+    },
     #[error("`packaging/glibc-floor.txt` holds an invalid floor: `{0}`")]
     InvalidFloor(String),
     #[error("document `{doc}` does not state recorded floor `glibc {floor}`")]
@@ -63,8 +72,13 @@ enum FloorViolation {
         expected: Vec<String>,
         found: Vec<String>,
     },
-    #[error("Renovate regex for linux-release-images.txt did not match key `{0}`")]
-    RenovateMissedImage(String),
+    #[error("Renovate customManager for linux-release-images.txt is invalid: {0}")]
+    RenovateRegexInvalid(String),
+    #[error("Renovate regex extracted {found:?}, expected {expected:?}")]
+    RenovateExtractionMismatch {
+        expected: Vec<String>,
+        found: Vec<String>,
+    },
     #[error("Renovate does not restrict ubuntu/almalinux check images to digest-only updates")]
     RenovateUnboundedCheckImages,
 }
@@ -74,6 +88,39 @@ fn step_index(steps: &[Step], name: &'static str) -> Result<usize, FloorViolatio
         .iter()
         .position(|s| s.name.as_deref() == Some(name))
         .ok_or(FloorViolation::MissingStep(name))
+}
+
+fn check_no_continue_on_error(job_name: &str, job: &Job) -> Result<(), FloorViolation> {
+    if job.continue_on_error.is_some() {
+        return Err(FloorViolation::ContinueOnError(job_name.to_string()));
+    }
+    for (idx, step) in job.steps.iter().enumerate() {
+        if step.continue_on_error.is_some() {
+            let label = step
+                .name
+                .clone()
+                .unwrap_or_else(|| format!("{job_name} step {idx}"));
+            return Err(FloorViolation::ContinueOnError(label));
+        }
+    }
+    Ok(())
+}
+
+fn check_no_extra_build_steps(steps: &[Step], allowed: &[usize]) -> Result<(), FloorViolation> {
+    for (idx, step) in steps.iter().enumerate() {
+        if allowed.contains(&idx) {
+            continue;
+        }
+        let builds = step
+            .run
+            .as_deref()
+            .is_some_and(|r| r.contains("cargo build") || r.contains("linux-release.sh build"));
+        if builds {
+            let label = step.name.clone().unwrap_or_else(|| format!("step {idx}"));
+            return Err(FloorViolation::UnexpectedBuildStep(label));
+        }
+    }
+    Ok(())
 }
 
 fn require_step_if(
@@ -138,6 +185,7 @@ fn check_release_glibc_floor(release_yml: &str) -> Result<(), FloorViolation> {
     let wf =
         Workflow::parse(release_yml).map_err(|e| FloorViolation::WorkflowParse(e.to_string()))?;
     let build = wf.job("build").ok_or(FloorViolation::MissingJob("build"))?;
+    check_no_continue_on_error("build", build)?;
     let steps = &build.steps;
 
     let linux_build_idx = step_index(steps, "build (linux at glibc floor)")?;
@@ -146,6 +194,8 @@ fn check_release_glibc_floor(release_yml: &str) -> Result<(), FloorViolation> {
     let tar_idx = step_index(steps, "package")?;
     let pkg_idx = step_index(steps, "package (linux .deb and .rpm)")?;
     let attest_idx = step_index(steps, "attest packaged binary and checksum")?;
+
+    check_no_extra_build_steps(steps, &[linux_build_idx, macos_build_idx])?;
 
     let lb = &steps[linux_build_idx];
     require_step_if(lb, "build (linux at glibc floor)", "matrix.nfpm_arch")?;
@@ -215,11 +265,14 @@ fn check_release_glibc_floor(release_yml: &str) -> Result<(), FloorViolation> {
     ])
 }
 
+const CI_RELEASE_BIN: &str = "target/x86_64-unknown-linux-gnu/release/brokkr";
+
 fn check_ci_release_binary_floor(ci_yml: &str) -> Result<(), FloorViolation> {
     let wf = Workflow::parse(ci_yml).map_err(|e| FloorViolation::WorkflowParse(e.to_string()))?;
     let job = wf
         .job("release-binary")
         .ok_or(FloorViolation::MissingJob("release-binary"))?;
+    check_no_continue_on_error("release-binary", job)?;
 
     let runner = job.runs_on.as_ref().and_then(|r| r.as_str());
     if runner != Some("ubuntu-24.04") {
@@ -245,11 +298,17 @@ fn check_ci_release_binary_floor(ci_yml: &str) -> Result<(), FloorViolation> {
             .ok_or(FloorViolation::MissingStep(needle))
     };
 
-    let build_idx = find_run("bash scripts/linux-release.sh build")?;
-    let floor_idx = find_run("bash scripts/glibc-floor.sh target/release/brokkr")?;
-    let verify_idx = find_run("bash scripts/linux-release.sh verify target/release/brokkr")?;
-    let size_idx =
-        find_run("bash scripts/binary-size.sh target/release/brokkr quality/binary-size.json")?;
+    let build_idx =
+        find_run("bash scripts/linux-release.sh build --target x86_64-unknown-linux-gnu")?;
+    let floor_idx =
+        find_run("bash scripts/glibc-floor.sh target/x86_64-unknown-linux-gnu/release/brokkr")?;
+    let verify_idx = find_run(
+        "bash scripts/linux-release.sh verify target/x86_64-unknown-linux-gnu/release/brokkr",
+    )?;
+    let size_idx = find_run(
+        "bash scripts/binary-size.sh target/x86_64-unknown-linux-gnu/release/brokkr quality/binary-size.json",
+    )?;
+    check_no_extra_build_steps(&job.steps, &[build_idx])?;
     let upload_idx = job
         .steps
         .iter()
@@ -260,6 +319,13 @@ fn check_ci_release_binary_floor(ci_yml: &str) -> Result<(), FloorViolation> {
             )
         })
         .ok_or(FloorViolation::MissingStep("actions/upload-artifact"))?;
+    let upload_path = job.steps[upload_idx].with_str("path");
+    if upload_path != Some(CI_RELEASE_BIN) {
+        return Err(FloorViolation::WrongUploadPath {
+            expected: CI_RELEASE_BIN,
+            found: upload_path.map(str::to_string),
+        });
+    }
 
     require_order(&[
         ("build", build_idx, "glibc-floor", floor_idx),
@@ -267,6 +333,33 @@ fn check_ci_release_binary_floor(ci_yml: &str) -> Result<(), FloorViolation> {
         ("verify", verify_idx, "binary-size", size_idx),
         ("binary-size", size_idx, "upload-artifact", upload_idx),
     ])
+}
+
+/// Extract every `<version>` token immediately following `glibc ` or `GLIBC_`
+/// (ASCII case-insensitive), up to the next non-digit/non-dot character.
+fn extract_glibc_versions(text: &str) -> Vec<String> {
+    let lower = text.to_ascii_lowercase();
+    let bytes = lower.as_bytes();
+    let mut versions = Vec::new();
+    let mut i = 0;
+    while i + 6 < bytes.len() {
+        let is_prefix = &bytes[i..i + 5] == b"glibc" && matches!(bytes[i + 5], b' ' | b'_');
+        if is_prefix && bytes[i + 6].is_ascii_digit() {
+            let start = i + 6;
+            let mut end = start;
+            while end < bytes.len() && (bytes[end].is_ascii_digit() || bytes[end] == b'.') {
+                end += 1;
+            }
+            let token = lower[start..end].trim_end_matches('.');
+            if !token.is_empty() {
+                versions.push(token.to_string());
+            }
+            i = end;
+        } else {
+            i += 1;
+        }
+    }
+    versions
 }
 
 fn check_recorded_floor_and_docs(
@@ -279,9 +372,9 @@ fn check_recorded_floor_and_docs(
         return Err(FloorViolation::InvalidFloor(raw_floor.trim().to_string()));
     }
     let floor = lines[0].to_string();
-    let expected = format!("glibc {floor}");
     for &(doc, text) in docs {
-        if !text.contains(&expected) {
+        let mentioned = extract_glibc_versions(text);
+        if mentioned.is_empty() || mentioned.iter().any(|v| v != &floor) {
             return Err(FloorViolation::DocFloorDrift {
                 doc: doc.to_string(),
                 floor,
@@ -342,9 +435,9 @@ fn split_pinned_image_line(line: &str) -> Option<(&str, &str, &str, &str)> {
 
 fn parse_pinned_images(
     images_text: &str,
-) -> Result<(BTreeMap<String, String>, Vec<&str>), FloorViolation> {
+) -> Result<(BTreeMap<String, String>, Vec<String>), FloorViolation> {
     let mut pins = BTreeMap::new();
-    let mut raw_lines = Vec::new();
+    let mut ordered_refs = Vec::new();
     for line in images_text.lines() {
         let trimmed = line.trim();
         if trimmed.is_empty() || trimmed.starts_with('#') {
@@ -353,11 +446,11 @@ fn parse_pinned_images(
         let Some((key, ..)) = split_pinned_image_line(line) else {
             return Err(FloorViolation::MalformedImagePin(line.to_string()));
         };
-        let image = line.split_once(' ').unwrap().1;
-        if pins.insert(key.to_string(), image.to_string()).is_some() {
+        let image = line.split_once(' ').unwrap().1.to_string();
+        if pins.insert(key.to_string(), image.clone()).is_some() {
             return Err(FloorViolation::MalformedImagePin(line.to_string()));
         }
-        raw_lines.push(line);
+        ordered_refs.push(image);
     }
     let expected: Vec<String> = [
         "build-aarch64",
@@ -372,11 +465,46 @@ fn parse_pinned_images(
     if found != expected {
         return Err(FloorViolation::WrongImageKeys { expected, found });
     }
-    Ok((pins, raw_lines))
+    Ok((pins, ordered_refs))
+}
+
+/// Evaluate Renovate's `custom.regex` pattern in whole-file global mode (`"g"`,
+/// without `"m"`) against the full image-table contents, matching Renovate's
+/// default extraction behaviour.
+fn run_renovate_regex(pattern: &str, content: &str) -> Result<Vec<String>, FloorViolation> {
+    let pat_json = serde_json::to_string(pattern).expect("serialize pattern");
+    let content_json = serde_json::to_string(content).expect("serialize content");
+    let script = format!(
+        r#"(() => {{
+  const re = new RegExp({pat_json}, "g");
+  const text = {content_json};
+  const out = [];
+  let m;
+  while ((m = re.exec(text)) !== null) {{
+    if (m[0].length === 0) {{ re.lastIndex++; continue; }}
+    const g = m.groups || {{}};
+    out.push((g.depName || "") + ":" + (g.currentValue || "") + "@" + (g.currentDigest || ""));
+  }}
+  return out.join("\n");
+}})()"#
+    );
+    let mut ctx = boa_engine::Context::default();
+    let val = ctx
+        .eval(boa_engine::Source::from_bytes(script.as_bytes()))
+        .map_err(|e| FloorViolation::RenovateRegexInvalid(e.to_string()))?;
+    let joined = val
+        .as_string()
+        .ok_or_else(|| FloorViolation::RenovateRegexInvalid("non-string result".to_string()))?
+        .to_std_string_escaped();
+    if joined.is_empty() {
+        return Ok(Vec::new());
+    }
+    Ok(joined.lines().map(str::to_string).collect())
 }
 
 fn check_renovate_image_rules(
-    raw_lines: &[&str],
+    images_text: &str,
+    expected_refs: &[String],
     renovate_json5: &str,
 ) -> Result<(), FloorViolation> {
     let parsed = json5::parse_json5(renovate_json5)
@@ -391,33 +519,22 @@ fn check_renovate_image_rules(
             let matches_file = pats
                 .iter()
                 .any(|p| p.as_str() == Some("/^packaging/linux-release-images\\.txt$/"));
-            if matches_file {
+            let is_docker_regex = m.get("customType").and_then(|v| v.as_str()) == Some("regex")
+                && m.get("datasourceTemplate").and_then(|v| v.as_str()) == Some("docker");
+            if matches_file && is_docker_regex {
                 m.get("matchStrings")?.as_array()?.first()?.as_str()
             } else {
                 None
             }
         })
-        .ok_or_else(|| FloorViolation::RenovateMissedImage("customManager missing".to_string()))?;
+        .ok_or_else(|| FloorViolation::RenovateRegexInvalid("customManager missing".to_string()))?;
 
-    let expected_suffix =
-        " (?<depName>[a-z0-9._/-]+):(?<currentValue>[A-Za-z0-9._-]+)@(?<currentDigest>sha256:[0-9a-f]{64})";
-    let key_class = pattern
-        .strip_prefix("^[")
-        .and_then(|s| s.strip_suffix(&format!("]+{expected_suffix}")));
-    for &line in raw_lines {
-        let Some((key, ..)) = split_pinned_image_line(line) else {
-            return Err(FloorViolation::MalformedImagePin(line.to_string()));
-        };
-        let key_ok = key_class.is_some_and(|cls| {
-            key.chars().all(|c| {
-                (c.is_ascii_lowercase() && cls.contains("a-z"))
-                    || (c.is_ascii_digit() && cls.contains("0-9"))
-                    || cls.contains(c)
-            })
+    let found = run_renovate_regex(pattern, images_text)?;
+    if found != expected_refs {
+        return Err(FloorViolation::RenovateExtractionMismatch {
+            expected: expected_refs.to_vec(),
+            found,
         });
-        if !key_ok {
-            return Err(FloorViolation::RenovateMissedImage(key.to_string()));
-        }
     }
 
     let rules = obj["packageRules"].as_array().expect("packageRules");
@@ -452,8 +569,8 @@ fn check_images_and_renovate(
     images_text: &str,
     renovate_json5: &str,
 ) -> Result<BTreeMap<String, String>, FloorViolation> {
-    let (pins, raw_lines) = parse_pinned_images(images_text)?;
-    check_renovate_image_rules(&raw_lines, renovate_json5)?;
+    let (pins, ordered_refs) = parse_pinned_images(images_text)?;
+    check_renovate_image_rules(images_text, &ordered_refs, renovate_json5)?;
     Ok(pins)
 }
 
@@ -546,6 +663,30 @@ fn release_workflow_builds_linux_at_glibc_floor_and_verifies_before_packaging() 
             later: "package",
         })
     );
+
+    let swallowed = release.replacen(
+        "      - name: verify glibc floor and older distributions\n",
+        "      - name: verify glibc floor and older distributions\n        continue-on-error: true\n",
+        1,
+    );
+    assert_eq!(
+        check_release_glibc_floor(&swallowed),
+        Err(FloorViolation::ContinueOnError(
+            "verify glibc floor and older distributions".to_string()
+        ))
+    );
+
+    let rebuilt = release.replacen(
+        "      - name: package\n",
+        "      - name: sneaky rebuild\n        run: cargo build --release --locked -p brokkr-cli --target ${{ matrix.target }}\n      - name: package\n",
+        1,
+    );
+    assert_eq!(
+        check_release_glibc_floor(&rebuilt),
+        Err(FloorViolation::UnexpectedBuildStep(
+            "sneaky rebuild".to_string()
+        ))
+    );
 }
 
 #[test]
@@ -566,26 +707,38 @@ fn ci_release_binary_runs_on_hosted_runner_with_floor_build_and_checks() {
     );
 
     let no_floor = ci.replacen(
-        "      - run: bash scripts/glibc-floor.sh target/release/brokkr\n",
+        "      - run: bash scripts/glibc-floor.sh target/x86_64-unknown-linux-gnu/release/brokkr\n",
         "",
         1,
     );
     assert_eq!(
         check_ci_release_binary_floor(&no_floor),
         Err(FloorViolation::MissingStep(
-            "bash scripts/glibc-floor.sh target/release/brokkr"
+            "bash scripts/glibc-floor.sh target/x86_64-unknown-linux-gnu/release/brokkr"
         ))
     );
 
     let no_verify = ci.replacen(
-        "      - run: bash scripts/linux-release.sh verify target/release/brokkr\n",
+        "      - run: bash scripts/linux-release.sh verify target/x86_64-unknown-linux-gnu/release/brokkr\n",
         "",
         1,
     );
     assert_eq!(
         check_ci_release_binary_floor(&no_verify),
         Err(FloorViolation::MissingStep(
-            "bash scripts/linux-release.sh verify target/release/brokkr"
+            "bash scripts/linux-release.sh verify target/x86_64-unknown-linux-gnu/release/brokkr"
+        ))
+    );
+
+    let swallowed = ci.replacen(
+        "      - run: bash scripts/glibc-floor.sh target/x86_64-unknown-linux-gnu/release/brokkr\n",
+        "      - run: bash scripts/glibc-floor.sh target/x86_64-unknown-linux-gnu/release/brokkr\n        continue-on-error: true\n",
+        1,
+    );
+    assert_eq!(
+        check_ci_release_binary_floor(&swallowed),
+        Err(FloorViolation::ContinueOnError(
+            "release-binary step 4".to_string()
         ))
     );
 }
@@ -596,15 +749,15 @@ fn recorded_glibc_floor_matches_every_doc_and_is_not_duplicated_in_workflows() {
     let quickstart = read("docs/guides/quickstart.md");
     let pkg_readme = read("packaging/README.md");
     let pages_index = read("packaging/pages/index.html");
-    let unreleased = read("docs/releases/unreleased.md");
     let release_yml = read(".github/workflows/release.yml");
     let ci_yml = read(".github/workflows/ci.yml");
 
+    // Only persistent living docs are bound here; docs/releases/unreleased.md
+    // is reset on each release tag and is intentionally excluded.
     let docs = [
         ("docs/guides/quickstart.md", quickstart.as_str()),
         ("packaging/README.md", pkg_readme.as_str()),
         ("packaging/pages/index.html", pages_index.as_str()),
-        ("docs/releases/unreleased.md", unreleased.as_str()),
     ];
     let wfs = [
         (".github/workflows/release.yml", release_yml.as_str()),
@@ -624,17 +777,37 @@ fn recorded_glibc_floor_matches_every_doc_and_is_not_duplicated_in_workflows() {
         })
     );
 
-    let drifted_pkg = pkg_readme.replace("glibc 2.28", "glibc 2.31");
-    let drifted_docs = [
-        ("docs/guides/quickstart.md", quickstart.as_str()),
-        ("packaging/README.md", drifted_pkg.as_str()),
+    for (replacement, label) in [
+        ("glibc 2.31", "minor drift"),
+        ("glibc 2.280", "prefix drift"),
+        ("glibc 2.28.1", "patch drift"),
+    ] {
+        let drifted_pkg = pkg_readme.replace("glibc 2.28", replacement);
+        let drifted_docs = [
+            ("docs/guides/quickstart.md", quickstart.as_str()),
+            ("packaging/README.md", drifted_pkg.as_str()),
+            ("packaging/pages/index.html", pages_index.as_str()),
+        ];
+        assert_eq!(
+            check_recorded_floor_and_docs(&floor_raw, &drifted_docs, &wfs),
+            Err(FloorViolation::DocFloorDrift {
+                doc: "packaging/README.md".to_string(),
+                floor: "2.28".to_string(),
+            }),
+            "{label}"
+        );
+    }
+
+    let conflicting = format!("{quickstart}\nOlder builds needed glibc 2.39.\n");
+    let conflicting_docs = [
+        ("docs/guides/quickstart.md", conflicting.as_str()),
+        ("packaging/README.md", pkg_readme.as_str()),
         ("packaging/pages/index.html", pages_index.as_str()),
-        ("docs/releases/unreleased.md", unreleased.as_str()),
     ];
     assert_eq!(
-        check_recorded_floor_and_docs(&floor_raw, &drifted_docs, &wfs),
+        check_recorded_floor_and_docs(&floor_raw, &conflicting_docs, &wfs),
         Err(FloorViolation::DocFloorDrift {
-            doc: "packaging/README.md".to_string(),
+            doc: "docs/guides/quickstart.md".to_string(),
             floor: "2.28".to_string(),
         })
     );
@@ -661,23 +834,38 @@ fn linux_release_images_are_digest_pinned_and_matched_by_renovate() {
     let pins = check_images_and_renovate(&images, &renovate).expect("pins and renovate match");
     assert_eq!(pins.len(), 4);
 
-    let unpinned = images.replacen(
-        "@sha256:13fcfc34ebda190dc5781b8abef30bb4ebd41b947cc9e48af93a21ce73492fd4",
-        "",
-        1,
-    );
+    let x86_digest = pins["build-x86_64"]
+        .split_once("@sha256:")
+        .expect("digest")
+        .1;
+    let unpinned = images.replacen(&format!("@sha256:{x86_digest}"), "", 1);
     assert!(matches!(
         check_images_and_renovate(&unpinned, &renovate),
         Err(FloorViolation::MalformedImagePin(_))
     ));
 
-    let broken_renovate = renovate.replace("^[a-z0-9_-]+ ", "^[a-z0-9-]+ ");
-    assert_eq!(
-        check_images_and_renovate(&images, &broken_renovate),
-        Err(FloorViolation::RenovateMissedImage(
-            "build-x86_64".to_string()
-        ))
+    // A comment carrying an image@digest example must not be extracted as a pin.
+    let commented = format!(
+        "# example-key ubuntu:20.04@sha256:{}\n{images}",
+        "0".repeat(64)
     );
+    assert!(check_images_and_renovate(&commented, &renovate).is_ok());
+
+    // Anchoring `^` without matching `\n` extracts zero pins on a comment-led table.
+    let anchored_start_only = renovate.replace(r"(?:^|\\n)[a-z0-9_-]+ ", "^[a-z0-9_-]+ ");
+    assert_ne!(anchored_start_only, renovate);
+    assert!(matches!(
+        check_images_and_renovate(&images, &anchored_start_only),
+        Err(FloorViolation::RenovateExtractionMismatch { found, .. }) if found.is_empty()
+    ));
+
+    let no_underscore = renovate.replace(r"(?:^|\\n)[a-z0-9_-]+ ", r"(?:^|\\n)[a-z0-9-]+ ");
+    assert_ne!(no_underscore, renovate);
+    assert!(matches!(
+        check_images_and_renovate(&images, &no_underscore),
+        Err(FloorViolation::RenovateExtractionMismatch { found, expected })
+            if found.len() + 1 == expected.len() && !found.contains(&pins["build-x86_64"])
+    ));
 }
 
 #[test]
@@ -729,9 +917,34 @@ Version needs section '.gnu.version_r' contains 1 entries:
         .unwrap()
         .contains("glibc floor refusal:"));
 
+    let with_relr = "\
+Version needs section '.gnu.version_r' contains 1 entries:
+  000000: Version: 1  File: libc.so.6  Cnt: 2
+  0x0010:   Name: GLIBC_2.28  Flags: none  Version: 2
+  0x0020:   Name: GLIBC_ABI_DT_RELR  Flags: none  Version: 3";
+    let relr_fail = run_case(with_relr, None);
+    assert_eq!(relr_fail.status.code(), Some(1));
+    assert!(String::from_utf8(relr_fail.stdout).unwrap().contains(
+        "needs non-numeric GLIBC_ABI_DT_RELR (highest numeric GLIBC_2.28); the floor is GLIBC_2.28"
+    ));
+    assert!(String::from_utf8(relr_fail.stderr)
+        .unwrap()
+        .contains("glibc floor refusal:"));
+
+    let private_only = "\
+Version needs section '.gnu.version_r' contains 1 entries:
+  0x0010:   Name: GLIBC_PRIVATE  Flags: none  Version: 2";
+    let private_fail = run_case(private_only, None);
+    assert_eq!(private_fail.status.code(), Some(1));
+    assert!(String::from_utf8(private_fail.stdout)
+        .unwrap()
+        .contains("needs non-numeric GLIBC_PRIVATE; the floor is GLIBC_2.28"));
+    assert!(String::from_utf8(private_fail.stderr)
+        .unwrap()
+        .contains("glibc floor refusal:"));
+
     for bad_readelf in [
         "Version needs section '.gnu.version_r' contains 1 entries:\n  0x0010:   Name: GLIBC_2.28.1  Flags: none  Version: 2",
-        "Version needs section '.gnu.version_r' contains 1 entries:\n  0x0010:   Name: GLIBC_PRIVATE  Flags: none  Version: 2",
         "No version information found in this file.",
     ] {
         assert_eq!(run_case(bad_readelf, None).status.code(), Some(1));
@@ -771,8 +984,15 @@ fn setup_linux_release_stubs(tmp: &Path) -> (PathBuf, PathBuf) {
     (stub_dir, log_file)
 }
 
+fn assert_contains_all(line: &str, needles: &[&str]) {
+    for needle in needles {
+        assert!(line.contains(needle), "missing `{needle}` in `{line}`");
+    }
+}
+
 #[test]
 fn linux_release_script_invokes_pinned_offline_containers_with_host_uid() {
+    let (pins, _) = parse_pinned_images(&read("packaging/linux-release-images.txt")).unwrap();
     let tmp = TempDir::new().unwrap();
     let (stub_dir, log_file) = setup_linux_release_stubs(tmp.path());
 
@@ -806,32 +1026,69 @@ fn linux_release_script_invokes_pinned_offline_containers_with_host_uid() {
     let lines: Vec<&str> = log.lines().collect();
     assert_eq!(lines.len(), 6, "log:\n{log}");
     assert_eq!(lines[0], "cargo fetch --locked");
-    for needle in [
-        "--network none",
-        "--user ",
-        ":/src:ro",
-        ":/toolchain:ro",
-        "quay.io/pypa/manylinux_2_28_x86_64:2026.12.01-1@sha256:13fcfc34ebda190dc5781b8abef30bb4ebd41b947cc9e48af93a21ce73492fd4",
-        "cargo build --release --locked --offline -p brokkr-cli",
-    ] {
-        assert!(lines[1].contains(needle), "missing `{needle}` in {}", lines[1]);
-    }
+    assert_contains_all(
+        lines[1],
+        &[
+            "--network none",
+            "--user ",
+            ":/src:ro",
+            ":/toolchain:ro",
+            pins["build-x86_64"].as_str(),
+            "cargo build --release --locked --offline -p brokkr-cli",
+            "--target x86_64-unknown-linux-gnu",
+        ],
+    );
     assert_eq!(lines[2], "cargo fetch --locked");
-    assert!(lines[3].contains(
-        "quay.io/pypa/manylinux_2_28_aarch64:2026.12.01-1@sha256:05d90f7f4d0ebc1992532a5da93eaf1e513356ce6c43eed885faf773e41583d5"
-    ));
-    assert!(
-        lines[4].contains("--network none")
-            && lines[4].contains(
-                "ubuntu:22.04@sha256:b000e69a50ff940390233025e7a337fb8469b509e2334fa4d018ac30f3e18cdb"
-            )
+    assert_contains_all(
+        lines[3],
+        &[
+            "--network none",
+            "--user ",
+            ":/src:ro",
+            ":/toolchain:ro",
+            pins["build-aarch64"].as_str(),
+            "cargo build --release --locked --offline -p brokkr-cli",
+            "--target aarch64-unknown-linux-gnu",
+        ],
     );
-    assert!(
-        lines[5].contains("--network none")
-            && lines[5].contains(
-                "almalinux:8@sha256:768bedc30fe0a536adb0a65d2eddb7caad364e514fbddd0ae9e026975f590342"
-            )
+    for (line, pin_key) in [
+        (lines[4], "check-ubuntu-22-04"),
+        (lines[5], "check-floor-almalinux-8"),
+    ] {
+        assert_contains_all(
+            line,
+            &[
+                "--network none",
+                "--user ",
+                ":/usr/local/bin/brokkr:ro",
+                pins[pin_key].as_str(),
+                "sh -eu -c",
+                "/usr/local/bin/brokkr --version",
+                "/usr/local/bin/brokkr init --cli claude .",
+                "/usr/local/bin/brokkr library compile --bundle .brokkr",
+                "/usr/local/bin/brokkr queue sweep --db",
+                "/usr/local/bin/brokkr runs --db",
+            ],
+        );
+    }
+}
+
+#[test]
+fn linux_release_script_refuses_unpinned_images_and_failing_verify_containers() {
+    let tmp = TempDir::new().unwrap();
+    let (stub_dir, _) = setup_linux_release_stubs(tmp.path());
+
+    // A failing check container (e.g. loader error on an old glibc) must fail verify.
+    let fake_bin = tmp.path().join("brokkr");
+    write_executable(&fake_bin, "#!/usr/bin/env sh\nexit 0\n");
+    write_executable(&stub_dir.join("docker"), "#!/usr/bin/env sh\nexit 127\n");
+    let failed_verify = run_with_stub_path(
+        "scripts/linux-release.sh",
+        &["verify", fake_bin.to_str().unwrap()],
+        &stub_dir,
+        &[],
     );
+    assert_eq!(failed_verify.status.code(), Some(127));
 
     let bad_pins = tmp.path().join("bad-images.txt");
     fs::write(
