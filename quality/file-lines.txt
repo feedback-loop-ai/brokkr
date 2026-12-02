@@ -128,7 +128,7 @@
    785 crates/brokkr-core/src/seat/row.rs
     93 crates/brokkr-core/src/stamp.rs
    407 crates/brokkr-core/src/summary.rs
-  6494 crates/brokkr-drivers/src/adapters.rs
+  6018 crates/brokkr-drivers/src/adapters.rs
    800 crates/brokkr-drivers/src/adapters/agy.rs
    554 crates/brokkr-drivers/src/adapters/agy/fold.rs
    400 crates/brokkr-drivers/src/adapters/agy/fold/wire.rs
@@ -157,7 +157,6 @@
    212 crates/brokkr-drivers/src/adapters/dsh_overlay.rs
    170 crates/brokkr-drivers/src/adapters/dsh_stderr.rs
     98 crates/brokkr-drivers/src/adapters/escapes.rs
-   126 crates/brokkr-drivers/src/adapters/exec.rs
     63 crates/brokkr-drivers/src/adapters/final_check.rs
    191 crates/brokkr-drivers/src/adapters/lost.rs
    725 crates/brokkr-drivers/src/adapters/mcp.rs
@@ -171,11 +170,15 @@
    708 crates/brokkr-drivers/src/adapters/route_overlay.rs
    211 crates/brokkr-drivers/src/adapters/route_overlay/refusal.rs
    284 crates/brokkr-drivers/src/adapters/row.rs
-   126 crates/brokkr-drivers/src/adapters/spawn.rs
+   128 crates/brokkr-drivers/src/adapters/spawn.rs
    163 crates/brokkr-drivers/src/adapters/start.rs
    249 crates/brokkr-drivers/src/adapters/stderr.rs
    118 crates/brokkr-drivers/src/adapters/step.rs
    207 crates/brokkr-drivers/src/adapters/stream_turn.rs
+   484 crates/brokkr-drivers/src/drivers.rs
+   618 crates/brokkr-drivers/src/drivers/claude.rs
+   262 crates/brokkr-drivers/src/drivers/exec.rs
+   318 crates/brokkr-drivers/src/drivers/seat_argv.rs
   1457 crates/brokkr-drivers/src/dsh_sandbox.rs
    351 crates/brokkr-drivers/src/dsh_sandbox/errors.rs
    224 crates/brokkr-drivers/src/fake.rs
@@ -683,7 +686,6 @@
    254 crates/brokkr-drivers/src/adapters/dsh_hands/tests/releases.rs
     74 crates/brokkr-drivers/src/adapters/dsh_overlay/tests.rs
    153 crates/brokkr-drivers/src/adapters/dsh_v4_tests.rs
-   113 crates/brokkr-drivers/src/adapters/exec/tests.rs
   1550 crates/brokkr-drivers/src/adapters/final_check/tests.rs
   1259 crates/brokkr-drivers/src/adapters/final_check/tests/departures.rs
   1788 crates/brokkr-drivers/src/adapters/final_check/tests/generated.rs
@@ -723,6 +725,9 @@
    302 crates/brokkr-drivers/src/adapters/tests/decision_0114c.rs
    378 crates/brokkr-drivers/src/adapters/tests/decision_0114d.rs
    112 crates/brokkr-drivers/src/adapters/tests/seat_git.rs
+   442 crates/brokkr-drivers/src/drivers/claude/tests.rs
+   343 crates/brokkr-drivers/src/drivers/exec/tests.rs
+   701 crates/brokkr-drivers/src/drivers/tests.rs
    337 crates/brokkr-drivers/src/dsh_sandbox/errors/tests.rs
   3083 crates/brokkr-drivers/src/dsh_sandbox/tests.rs
    155 crates/brokkr-drivers/src/fake/tests.rs

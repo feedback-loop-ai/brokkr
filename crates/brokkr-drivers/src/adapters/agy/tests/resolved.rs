@@ -5,6 +5,7 @@
 
 use super::judged::{driven, driven_with, stream};
 use super::*;
+use crate::adapters::spawn::{ConcludeError, FedChild};
 use crate::adapters::stream_turn::{streamed_lines, turn_read, Line};
 use fold::Seen;
 
@@ -115,12 +116,7 @@ fn failing() -> std::io::BufReader<Failing> {
 
 /// A spawned child under `dir` that reads nothing and simply exits 0, with
 /// nothing on stderr.
-fn exits(
-    dir: &Path,
-) -> (
-    crate::process::spawned::Spawned,
-    crate::adapters::stderr::StderrCapture,
-) {
+fn exits(dir: &Path) -> FedChild {
     let exits = super::super::super::tests::executable(dir, "exits", "#!/bin/sh\nexit 0\n");
     let command = [exits.to_string_lossy().into_owned()];
     spawn_fed_in(&command, "", (dir.to_str().unwrap(), &[]), &[]).unwrap()
@@ -145,11 +141,15 @@ fn concluded_after(
     let result = dir.join("result.json");
     std::fs::write(&result, "{\"result\":\"complete\"}").unwrap();
     let fed = exits(dir);
-    before(&fed.0);
+    before(fed.child());
     let (mut fold, mut record, mut hold) = (AgyFold::new(FLASH, &[]), Map::new(), cold_hold());
-    let turn = turn_read(fed, reader, |line| {
-        fold.read(line, &mut record, &mut hold, &mut |_| {})
-    });
+    let turn = turn_read(
+        fed,
+        reader,
+        &mut fold,
+        |fold, line| fold.read(line, &mut record, &mut hold, &mut |_| {}),
+        AgyFold::observed_outcome,
+    );
     let turn = turn.unwrap();
     let unread = turn.unread;
     let input = json!({ "result_path": result });
@@ -191,16 +191,21 @@ fn a_stop_after_agy_exited_clean_with_its_result_delivered_ends_late() {
 fn a_turn_that_does_not_conclude_ends_in_the_shared_drivers_words() {
     let root = tempfile::tempdir().unwrap();
     let fed = exits(root.path());
-    let pid = libc::pid_t::try_from(fed.0.id()).unwrap();
+    let pid = libc::pid_t::try_from(fed.child().id()).unwrap();
     let mut status = 0;
     // SAFETY: `pid` is this test's own child, and `status` outlives the call.
     assert_eq!(unsafe { libc::waitpid(pid, &mut status, 0) }, pid);
-    let Err(unconcluded) = streamed_lines(fed, |_| Line::Read) else {
+    let Err(ConcludeError::Unconcluded(unconcluded)) =
+        streamed_lines(fed, &mut (), |_, _| Line::Read, |_| false)
+    else {
         panic!("a reaped harness was waited on")
     };
     assert_eq!(unconcluded.0.raw_os_error(), Some(libc::ECHILD));
     let words = format!("agent CLI did not conclude: {}", unconcluded.0);
-    assert_eq!(Ended::from(unconcluded).to_string(), words);
+    assert_eq!(
+        Ended::from(ConcludeError::Unconcluded(unconcluded)).to_string(),
+        words
+    );
 }
 
 /// A pinned `SUCCESS` and then a read that fails: the production turn is

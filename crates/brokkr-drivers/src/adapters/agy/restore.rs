@@ -276,7 +276,7 @@ pub(super) fn plan_launch_with(
     bindings: &[BoundSecret],
     on_restore: &mut dyn FnMut(CopyPoint<'_>),
 ) -> PlannedLaunch {
-    let Some(offered) = mode.session.filter(|_| !mode.probe) else {
+    let Some(offered) = mode.offered_session() else {
         let version = match prepared.declared_root && !mode.probe {
             true => probe_version(prepared, owned_env),
             false => None,

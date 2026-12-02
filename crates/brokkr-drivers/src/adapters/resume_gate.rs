@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 
 /// What the engine's private start context says about resuming one named
 /// execution shape of this adapter.
-pub(in crate::adapters) enum ResumeGate {
+pub(crate) enum ResumeGate {
     /// Measured, enabled, and qualified against this installed version.
     Enabled { applies_to: String },
     /// Not enabled, with the bounded v5 token that says why.
@@ -17,7 +17,7 @@ pub(in crate::adapters) enum ResumeGate {
 /// context, or `None` when absent, non-object, or empty. One home for the
 /// "is there an assessment at all" rule shared by [`resume_gate`] and the
 /// `agy` pre-version standing check.
-pub(in crate::adapters) fn resume_assessment(input: &Value) -> Option<&Map<String, Value>> {
+pub(crate) fn resume_assessment(input: &Value) -> Option<&Map<String, Value>> {
     input
         .pointer("/resume_context/assessment")
         .and_then(Value::as_object)
@@ -38,7 +38,7 @@ pub(in crate::adapters) fn resume_assessment(input: &Value) -> Option<&Map<Strin
 /// [`crate::adapter_data::resume_shape_covers`], the same covering check the
 /// engine's offer calls) is `restrictions-unavailable` — the restrictions
 /// were measured somewhere else, so they are not measured here.
-pub(in crate::adapters) fn resume_gate(input: &Value, shape: &str) -> ResumeGate {
+pub(crate) fn resume_gate(input: &Value, shape: &str) -> ResumeGate {
     let Some(entry) = resume_assessment(input).and_then(|map| map.get(shape)) else {
         return ResumeGate::Disabled("unsupported-resume");
     };

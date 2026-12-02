@@ -7,11 +7,13 @@ use std::path::{Path, PathBuf};
 use serde_json::{Map, Value};
 
 use super::capability_calls::{onto_row, read_claude};
+#[cfg(test)]
+use super::claude_refusal;
 use super::row::{CapturedId, FoldInput, Ident, Row};
 use super::step::{Emitted, Step};
 use super::{
-    add_usage, claude_refusal, effort_in_json, fold_result_meta, model_in_json,
-    plain_claude_session, EFFORT_NOT_REPORTED, MODEL_NOT_REPORTED, USAGE_FIELDS,
+    add_usage, effort_in_json, fold_result_meta, model_in_json, plain_claude_session,
+    EFFORT_NOT_REPORTED, MODEL_NOT_REPORTED, USAGE_FIELDS,
 };
 use crate::transcript::{Locator, Transcript};
 use crate::PreSessionRefusal;
@@ -32,9 +34,11 @@ const REASONING: &str = "reasoning_output_tokens";
 /// reads and one of its turns (swarmail, epic-120-batch-1-of-6-smtp-
 /// and-p-2c675a1a).
 #[derive(Default)]
-pub(super) struct ClaudeFold {
+pub(crate) struct ClaudeFold {
     /// Assistant records counted: the live turn count until a result.
     pub(super) turns: u64,
+    /// Whether at least one `result` row has been folded.
+    settled_result: bool,
     /// Every result's usage and turns so far, summed.
     settled: Map<String, Value>,
     /// The session cost a resumed process started from, read before it
@@ -60,7 +64,7 @@ impl ClaudeFold {
     /// is: the one value taken is a number, nothing but a subtraction is
     /// derived from it, and at worst the record holds a cost a compromised
     /// seat chose.
-    pub(super) fn rejoining(home: &Path, session: Option<&str>) -> ClaudeFold {
+    pub(crate) fn rejoining(home: &Path, session: Option<&str>) -> ClaudeFold {
         ClaudeFold {
             restored: session.and_then(|session| restored_cost(home, session)),
             ..ClaudeFold::default()
@@ -83,7 +87,15 @@ impl ClaudeFold {
     /// what earlier results settled, and the sums written over the live
     /// estimate, which repeats a message's usage per content block and
     /// reads its output before it is final.
+    /// Whether the stream has observed any assistant turn or settled `result`
+    /// row, used by `claude`/`lanetally` and `qoder` to absorb a prompt
+    /// `BrokenPipe` when the child exited 0 after producing work or a result.
+    pub(crate) fn observed_work_or_result(&self) -> bool {
+        self.turns > 0 || self.settled_result
+    }
+
     pub(super) fn settle(&mut self, event: &Row<'_>, session_meta: &mut Map<String, Value>) {
+        self.settled_result = true;
         let mut reported = claude_usage(event.at("/usage"));
         for (key, pointer) in [
             ("num_turns", "/num_turns"),
@@ -128,7 +140,7 @@ enum Event {
 }
 
 #[derive(Clone, Copy)]
-pub(super) enum Source<'a> {
+pub(crate) enum Source<'a> {
     Claude,
     Qoder { model: Option<&'a str> },
 }
@@ -151,7 +163,8 @@ impl Source<'_> {
 }
 
 /// Classify a raw refusal before folding anything this row reported.
-pub(super) fn fold_stream_event(
+#[cfg(test)]
+pub(crate) fn fold_stream_event(
     event: &Row<'_>,
     source: Source<'_>,
     fold: &mut ClaudeFold,
@@ -159,7 +172,22 @@ pub(super) fn fold_stream_event(
     transcript: &mut Transcript,
     emit: &mut impl FnMut(&Emitted),
 ) -> Option<PreSessionRefusal> {
-    let refusal = (fold.turns == 0).then(|| claude_refusal(event)).flatten();
+    fold_stream_event_with(event, source, fold, meta, transcript, emit, claude_refusal)
+}
+
+/// Classify a raw refusal with `classify` before folding anything this row
+/// reported, so [`crate::drivers::HarnessDriver::classify_refusal`] is the
+/// single refusal classifier in live stream folding (proposed decision 0133).
+pub(crate) fn fold_stream_event_with(
+    event: &Row<'_>,
+    source: Source<'_>,
+    fold: &mut ClaudeFold,
+    meta: &mut Map<String, Value>,
+    transcript: &mut Transcript,
+    emit: &mut impl FnMut(&Emitted),
+    classify: impl FnOnce(&Row<'_>) -> Option<PreSessionRefusal>,
+) -> Option<PreSessionRefusal> {
+    let refusal = (fold.turns == 0).then(|| classify(event)).flatten();
     FoldInput {
         row: event,
         refusal,
