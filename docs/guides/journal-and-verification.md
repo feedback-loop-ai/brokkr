@@ -313,3 +313,36 @@ not JSON. Before you point Brokkr at a recovered copy, check that every
 run in it passes `brokkr journal export` and `brokkr journal verify`, which verify
 its chain and not only SQLite's pages. Brokkr does not make that check
 for you yet: a supported recovery verb is a later slice of #1000.
+
+## Storage backends, split copies and PostgreSQL
+
+Decision 0128 puts the store behind three synchronous ports: the run
+event log, the projections rebuilt from it, and the queue's
+coordination. Alongside the monolithic SQLite journal (`forge.db`),
+Brokkr provides a local split layout (`fs:<dir>`, with
+`<dir>/runs/<run-id>/manifest.json`, an append-only
+`<dir>/runs/<run-id>/events.ndjson` per run, a rebuildable
+`<dir>/index.db` and `<dir>/queue.db`) and a PostgreSQL backend in
+`brokkr-store-pg`.
+
+`brokkr journal migrate --to <dir>` (or `postgres://<user>@<host>/<db>`) copies every run of
+a monolithic SQLite journal (`forge.db`) or a local split store
+(`fs:<dir>`) into a local split directory or an empty PostgreSQL
+database without modifying the source. Into PostgreSQL, schema setup,
+emptiness admission, run import, projection rebuild, cool-down sync and
+parity verification run in one serialized `READ COMMITTED` transaction
+(decision 0130). `brokkr journal reindex` rebuilds projections from the
+event log (`<dir>/index.db` for a split store, or PostgreSQL projections
+via `--store`).
+
+`brokkr runs`, `brokkr runs list`, `brokkr runs inspect`, `brokkr
+doctor`, and `brokkr queue add`, `list` and `cooldowns` accept
+`--store` (`sqlite:<path>`, `fs:<dir>`, `postgres://<user>@<host>/<db>`)
+or fall back to `BROKKR_STORE_URL` (with `PGPASSWORD` when a PostgreSQL
+URL omits a password; decision 0131). `brokkr run`, `resume`,
+`dispatch`, the other queue and journal commands, and the engine loop
+still open `forge.db` (Slice 2B of
+[#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455)).
+Migration is optional. The
+[command reference](../reference/cli.md#brokkr-journal-migrate) lists
+each command's flags.

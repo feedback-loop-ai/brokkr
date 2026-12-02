@@ -233,19 +233,29 @@ seat at launch.
   reading its runs, events or listing, refuses it by name; see the guide's
   [A damaged journal](guides/journal-and-verification.md#a-damaged-journal)
   ([#1000](https://github.com/feedback-loop-ai/brokkr/issues/1000)).
-- **Resume is live for one shape.** Only Codex's harness work seat
-  rejoins its session on a retry. The claude, dsh and LaneTally shapes
-  are unmeasured, so their retries start cold, and `exec` has no session
+- **Resume is live for three shapes.** Codex's harness work seat
+  rejoins its session on a retry, and, under the example
+  [`agy` adapter](examples/adapters/agy.json), both an unboxed
+  Antigravity CLI work seat with no hands (`stream-work-site`) and a
+  boxed Antigravity CLI work seat (`stream-work-site-boxed`) rejoin the
+  conversation they kept, on agy 1.5.20 exactly and on Linux
+  ([#1227](https://github.com/feedback-loop-ai/brokkr/issues/1227),
+  [#1492](https://github.com/feedback-loop-ai/brokkr/issues/1492)). The
+  claude, dsh and LaneTally shapes are unmeasured, so their retries
+  start cold, and `exec` has no session
   ([#226](https://github.com/feedback-loop-ai/brokkr/issues/226)).
 - **dsh seats cannot commit**
   ([#282](https://github.com/feedback-loop-ai/brokkr/issues/282)).
 - **dsh per-turn telemetry is unverified**
   ([#281](https://github.com/feedback-loop-ai/brokkr/issues/281)).
-- **dsh seats can search and fetch the web.** dsh 0.1.5's base profile
-  turns on `web_search` (DeepSeek's own search) and `web_fetch` in
-  every seat. Its adapter declares its native inventory unmeasured, so
-  Brokkr switches neither off and no realm grant is asked
-  ([#462](https://github.com/feedback-loop-ai/brokkr/issues/462)).
+- **dsh's shell can still reach the web without a grant.** On Linux,
+  `adapters/dsh.json` declares `web-fetch` and `web-search` from dsh
+  0.2.1-rc.2 and switches both OFF unless the realm grants them
+  (decision 0126, [#1329](https://github.com/feedback-loop-ai/brokkr/issues/1329)),
+  while an unboxed dsh seat's shell still has network access and dsh
+  0.1.5, macOS and gate grants remain unmeasured
+  ([#462](https://github.com/feedback-loop-ai/brokkr/issues/462),
+  [#1052](https://github.com/feedback-loop-ai/brokkr/issues/1052)).
 - **Seats inherit the operator's harness configuration.** Brokkr
   switches off only the native powers it names. A claude seat whose
   agent lists no tools and declares no hands, such as the `triage`

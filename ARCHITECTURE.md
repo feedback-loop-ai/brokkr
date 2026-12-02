@@ -99,6 +99,19 @@ relocates one run; journals never merge (decision 0027). The anchor is
 evidence, not proof: the ref is unsigned, and decision 0008 defers the
 signing service.
 
+`brokkr-store` reaches its three concerns — the run event log, the
+rebuildable projections and the queue's coordination — through three
+synchronous ports, with one `Journal` facade holding the domain rules
+over any backend (decision 0128). Alongside monolithic `forge.db`, the
+local split backend (per-run event files, `index.db` and `queue.db`) and
+`brokkr-store-pg` implement those ports. `brokkr-cli` selects a backend
+via `--store` (`sqlite:`, `fs:`, `postgres://`) or `BROKKR_STORE_URL`
+for `runs`, `runs list`, `runs inspect`, `doctor`, `journal migrate`
+and `reindex` (decision 0130), and `queue add`, `list` and `cooldowns`
+(decision 0131); `run`, `resume`, `dispatch` and the engine loop still
+open `forge.db` (Slice 2B of
+[#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455)).
+
 ## Every effect, in order
 
 ```mermaid
