@@ -43,14 +43,24 @@ review lows:
   `brokkr-drivers` are all new).
 - **Storage backend selection (#1507, decisions 0130 & 0131):** replaced
   Round 1's claim that no command selects a backend with what 0.17.0
-  actually wires (`--store` / `BROKKR_STORE_URL` on `runs`, `runs list`,
-  `runs inspect`, `doctor`, `journal migrate` and `reindex` including
-  PostgreSQL, and `queue add|list|cooldowns`) and what remains on
-  `forge.db` (`run`, `resume`, `dispatch`, the other queue/journal
-  commands and the engine loop, Slice 2B of #1455).
+  actually wires (`--store` / `BROKKR_STORE_URL` across `sqlite:`, `fs:`
+  and `postgres://` on `runs`, `runs list`, `runs inspect`, `doctor`,
+  and `queue add|list|cooldowns`; `--store` / `BROKKR_STORE_URL` on
+  `journal reindex` for `fs:` and `postgres://`, refusing `sqlite:`;
+  `journal migrate` via `--from`/`--to` without reading `--store` or
+  `BROKKR_STORE_URL`), noted `brokkr-store-pg`'s plain-TCP/no-TLS and
+  cleartext/trust auth limits, noted `queue
+  judge|move|hold|release|repin|drop|merged` route
+  `BROKKR_STORE_URL=sqlite:<path>` and fail closed on `fs:`/`postgres://`
+  (`JournalOnly`, decision 0130 ruling 5), and named what remains on
+  `forge.db` (`run`, `resume`, `dispatch`, the other journal commands,
+  `operator`, `stats` and the engine loop, Slice 2B of #1455).
 - **Provider waits (#1505, #1517, decision 0029 addendum):** expanded
   from four slices to six; operator `retry` now lifts a waiting run's
-  cool-down, leaving only provider-wide `lift` (slice 0106c4) unbuilt.
+  cool-down, leaving provider-wide `lift` (slice `0106c4`), the
+  dispatcher's infrastructure retry budget (slice `0106d`, insertion
+  point marked in `dispatch/pass.rs`) and optional `dsh` classification
+  (slice `0106e`) unbuilt.
 - **Antigravity CLI rejoin (#1511, #1526):** updated from unboxed-only
   on 1.5.19 to both unboxed and boxed work seats on 1.5.20, replaced
   `AGY_REJOIN_STANDING` with `AGY_REJOIN_STANDINGS`, removed Round 1's
@@ -103,14 +113,15 @@ review lows:
 
 | Target | Disposition | Evidence |
 |---|---|---|
-| `README.md` | updated | Untouched above line 24 (front-page opening preserved verbatim; 129 lines, under 150). Release paragraph updated to v0.17.0 “Mjölnir” (storage ports and `--store` scope, crate split, provider waits and retry lift, candidate-bound verify, host secrets, `stats graph`, boxed and unboxed agy 1.5.20 rejoin); cargo-binstall row updated for ten crates from v0.17.0. Historical "live from" labels kept. |
-| `ARCHITECTURE.md` | updated | Crate diagram and composition-root paragraph already showed all eleven crates including `brokkr-store-pg`, `brokkr-hands` and `brokkr-drivers` (#1507, #1509). Added one paragraph under "The journal is the run" covering the three synchronous ports, `StoreTarget` (`--store` / `BROKKR_STORE_URL`) scope, `journal migrate`/`reindex`, `queue add|list|cooldowns` and #1455 Slice 2B. |
+| `README.md` | updated | Untouched above line 24 (front-page opening preserved verbatim; 130 lines, under 150). Release paragraph updated to v0.17.0 “Mjölnir” (storage ports, `--store` scope for reads and `queue add|list|cooldowns`, `journal reindex` and `--from`/`--to` `journal migrate`, crate split, provider waits and retry lift, candidate-bound verify, host secrets, `stats graph`, boxed and unboxed agy 1.5.20 rejoin); cargo-binstall row updated for ten crates from v0.17.0. Historical "live from" labels kept. |
+| `ARCHITECTURE.md` | updated | Crate diagram and composition-root paragraph already showed all eleven crates including `brokkr-store-pg`, `brokkr-hands` and `brokkr-drivers` (#1507, #1509). Added one paragraph under "The journal is the run" covering the three synchronous ports, `StoreTarget` (`--store` / `BROKKR_STORE_URL`) scope on reads and `queue add|list|cooldowns`, `journal reindex` (`fs:`/`postgres://`), `journal migrate` (`--from`/`--to`), `JournalOnly` on the remaining `queue` verbs and #1455 Slice 2B. |
 | `CONTRIBUTING.md` | unchanged | Reconciled in the range (#1460, #1494 section 7, #1441). Twelve required checks match `.github/branch-protection.json`. No stale version or crate count. |
 | `docs/guides/quickstart.md` | updated | `brokkr --version` and `brokkr doctor` samples moved to `0.17.0` (bound by `doc_samples`); cargo channel row updated to ten crates from v0.17.0. Historical v0.9.1 sentence kept. |
 | `docs/guides/versioning.md` | updated | Five current-version references and the release-notes link moved from `0.16.1` to `0.17.0`. Contract table already lists `provider-wait/v2` (#1418). |
-| `docs/guides/journal-and-verification.md` | updated | Added "Storage backends, split copies and PostgreSQL": three ports (0128), `journal migrate` into split or empty PostgreSQL (0130), `journal reindex`, `--store` / `BROKKR_STORE_URL` on `runs`, `runs list`, `runs inspect`, `doctor` and `queue add|list|cooldowns` (0131), and Slice 2B of #1455. |
+| `docs/guides/journal-and-verification.md` | updated | Added "Storage backends, split copies and PostgreSQL": three ports (0128), `journal migrate` (`--from`/`--to`, no `--store`/`BROKKR_STORE_URL`) into split or empty PostgreSQL (0130), `journal reindex` (`fs:`/`postgres://`, refusing `sqlite:`), `brokkr-store-pg`'s plain-TCP/no-TLS and auth limits, `--store` / `BROKKR_STORE_URL` on `runs`, `runs list`, `runs inspect`, `doctor` and `queue add|list|cooldowns` (0131), `JournalOnly` on the remaining `queue` verbs, and Slice 2B of #1455. |
 | `docs/guides/repository-layout.md` | updated | Added `brokkr-store-pg` to the `crates/` listing beside `brokkr-store`, `brokkr-hands` and `brokkr-drivers`. |
-| other `docs/guides/` | unchanged | `provider-adapters.md` (agy 1.5.20 unboxed & boxed rejoin #1511/#1526; dsh native web #1441), `read-surfaces.md` (waiting #1431; `stats graph` #1180), `secrets.md` (#1482), `recipe-authoring.md` (`verified_candidate` #1294), `driver-authoring.md`, `dsh-console.md` ("until 0.17" flat spellings still true until #1169 lands) and `contributing-by-hand.md` match the tree. `0.16.0` references in `provider-adapters.md` are historical measurement records. |
+| `docs/guides/dsh-console.md` | updated | Replaced stale "until 0.17" flat-spelling wording at line 15 with "while the 0.15 aliases remain (until #1169 removes them)", because #1169 has not landed in 0.17.0 (`extensions/dsh/brokkr-console/README.md` still names 0.17 alongside `moved.rs`). |
+| other `docs/guides/` | unchanged | `provider-adapters.md` (agy 1.5.20 unboxed & boxed rejoin #1511/#1526; dsh native web #1441), `read-surfaces.md` (waiting #1431; `stats graph` #1180), `secrets.md` (#1482), `recipe-authoring.md` (`verified_candidate` #1294), `driver-authoring.md` and `contributing-by-hand.md` match the tree. `0.16.0` references in `provider-adapters.md` are historical measurement records. |
 | `packaging/README.md` | updated | `cargo binstall` row updated to ten crates from v0.17.0 (`brokkr-store-pg`, `brokkr-hands`, `brokkr-drivers`). Publish snippet at line 299 already listed all ten (#1509). |
 | `docs/status.md` | updated | "Resume is live for one shape" updated to three shapes (Codex harness work seat plus unboxed and boxed agy 1.5.20 work seats on Linux). Reconciled the stale dsh native-web limitation bullet with the page's own native-powers table (#1441, decision 0126). |
 | `recipes/release/README.md` | updated | Sample command feature moved from `v0.16.1` to `v0.17.0`. |
@@ -201,7 +212,9 @@ Additional gates (lane tool directory present and on `PATH`):
 **The 0.15 flat command spellings are still in this candidate.** Decision
 0113 ruling 6 (accepted) says "The aliases are removed in 0.17", and the
 v0.16.0 and v0.16.1 notes repeat it; `crates/brokkr-cli/src/cli_args/moved.rs`
-still answers each flat name with "the old spelling goes in 0.17". The
+still answers each flat name with "the old spelling goes in 0.17" (and
+`extensions/dsh/brokkr-console/README.md` still says the console moves in
+0.17 when the aliases go). The
 removal (#1169) is not in `v0.16.1..89f5f0969`, and this preparation
 changes no behaviour. The notes say plainly that the aliases remain. The
 operator chooses: ship 0.17.0 with them and re-date the promise in a

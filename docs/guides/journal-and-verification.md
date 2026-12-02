@@ -325,23 +325,33 @@ Brokkr provides a local split layout (`fs:<dir>`, with
 `<dir>/index.db` and `<dir>/queue.db`) and a PostgreSQL backend in
 `brokkr-store-pg`.
 
-`brokkr journal migrate --to <dir>` (or `postgres://<user>@<host>/<db>`) copies every run of
-a monolithic SQLite journal (`forge.db`) or a local split store
-(`fs:<dir>`) into a local split directory or an empty PostgreSQL
+`brokkr journal migrate` takes `--from` (`sqlite:<path>` or `fs:<dir>`,
+omitted to read `--db` or the workspace `forge.db`), `--to`
+(`<dir>`/`fs:<dir>` or `postgres://<user>@<host>/<db>`), `--db` and
+`--realms` — it does not take `--store` or read `BROKKR_STORE_URL`. It
+copies every run into a local split directory or an empty PostgreSQL
 database without modifying the source. Into PostgreSQL, schema setup,
 emptiness admission, run import, projection rebuild, cool-down sync and
 parity verification run in one serialized `READ COMMITTED` transaction
 (decision 0130). `brokkr journal reindex` rebuilds projections from the
-event log (`<dir>/index.db` for a split store, or PostgreSQL projections
-via `--store`).
+event log (`<dir>/index.db` for a split store, or via `--store` /
+`BROKKR_STORE_URL` for `fs:<dir>` and PostgreSQL; a `sqlite:` target is
+refused). `brokkr-store-pg` connects over plain TCP with no TLS
+(supporting `SCRAM-SHA-256`, cleartext password and `trust`
+authentication), so a TLS-required PostgreSQL server needs a local
+tunnel or proxy in front of it.
 
 `brokkr runs`, `brokkr runs list`, `brokkr runs inspect`, `brokkr
 doctor`, and `brokkr queue add`, `list` and `cooldowns` accept
 `--store` (`sqlite:<path>`, `fs:<dir>`, `postgres://<user>@<host>/<db>`)
 or fall back to `BROKKR_STORE_URL` (with `PGPASSWORD` when a PostgreSQL
-URL omits a password; decision 0131). `brokkr run`, `resume`,
-`dispatch`, the other queue and journal commands, and the engine loop
-still open `forge.db` (Slice 2B of
+URL omits a password; decision 0131). The remaining `queue` verbs
+(`judge|move|hold|release|repin|drop|merged`) act on the SQLite journal
+only, routing `BROKKR_STORE_URL=sqlite:<path>` to that journal and
+failing closed (`JournalOnly`, decision 0130 ruling 5) when
+`BROKKR_STORE_URL` names `fs:` or `postgres://`. `brokkr run`, `resume`,
+`dispatch`, the other journal commands, `operator`, `stats` and the
+engine loop still open `forge.db` (Slice 2B of
 [#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455)).
 Migration is optional. The
 [command reference](../reference/cli.md#brokkr-journal-migrate) lists

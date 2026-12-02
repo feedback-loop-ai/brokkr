@@ -23,9 +23,10 @@ Stop letting AI agents grade their own homework. Brokkr compiles your software d
 
 The [v0.17.0 “Mjölnir” release](docs/releases/v0.17.0.md) puts the
 journal's storage behind three ports with `--store` backend selection
-(`sqlite:`, `fs:`, `postgres://`) for reads, `journal migrate`/`reindex`
-and `queue add|list|cooldowns` (while `run`, `resume` and `dispatch`
-still open `forge.db`, [#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455)),
+(`sqlite:`, `fs:`, `postgres://`) for reads and `queue add|list|cooldowns`,
+`journal reindex` (`fs:`, `postgres://`) and `journal migrate` (`--from`/`--to`)
+(while `run`, `resume` and `dispatch` still open `forge.db`,
+[#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455)),
 splits `brokkr-protocol` into wire, hands and drivers crates, holds
 provider waits as waiting and lets operator `retry` lift them (queue
 storage v8), binds judge and ship to what verification passed, adds a
