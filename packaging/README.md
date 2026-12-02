@@ -12,6 +12,17 @@ That is the whole design constraint. If a change here would make a
 channel install something the release did not attest, it is the wrong
 change.
 
+## Linux runtime floor
+
+Starting with v0.17.0, both published Linux architectures (`x86_64` and
+`aarch64`) target **glibc 2.28 or later**, recorded once in
+`packaging/glibc-floor.txt`. On `x86_64`,
+`--version` was measured on Ubuntu 20.04, Ubuntu 22.04, Debian 12, Rocky Linux
+8 and Rocky Linux 9; `aarch64` was not measured separately and is held to the
+same floor by the release job's `scripts/glibc-floor.sh` and
+`scripts/linux-release.sh verify` checks before anything is packaged or
+attested. Neither architecture ships a static musl build today.
+
 ## What is live, and what it took
 
 The accuracy law for this directory: a channel is written as live only
@@ -239,6 +250,8 @@ moment the release's own pull request merged.
 ```
 packaging/nfpm.yaml           .deb and .rpm metadata; the binary only
 packaging/nfpm-version.txt    the pinned nfpm both workflows install
+packaging/glibc-floor.txt     the recorded Linux glibc floor checked by CI and release
+packaging/linux-release-images.txt  digest-pinned build and check containers
 packaging/apt/build-repo.sh   pool + dists + Packages(.gz) + Release
 packaging/rpm/build-repo.sh   per-$basearch tree + repodata + brokkr.repo
 packaging/bump-from-sums.sh   renders the channel templates from SHA256SUMS

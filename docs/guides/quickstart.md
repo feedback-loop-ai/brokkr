@@ -53,6 +53,14 @@ together.
 
 On Windows, use WSL2: it is Linux, and every Linux row above serves it (decision [0063](../decisions/0063-windows-is-not-a-host.md)).
 
+Starting with v0.17.0, the published Linux binaries (x86_64 and aarch64) require **glibc 2.28 or
+later** (the floor recorded in
+[`packaging/glibc-floor.txt`](../../packaging/glibc-floor.txt)): for example
+Ubuntu 20.04/22.04, Debian 12, or Rocky Linux 8/9, where `--version` was
+measured on x86_64. The aarch64 binary has not been measured on a host; its
+floor is held by the release workflow's own glibc-floor and container checks.
+Static musl builds are not published yet.
+
 Every row above was exercised by a real release: v0.9.0 (2026-09-05)
 lit the apt and dnf site, the tap and the flake, and v0.9.1
 (2026-09-06) put the seven crates on crates.io. Each channel serves the

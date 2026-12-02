@@ -9,7 +9,7 @@ administration.
 | --- | --- | --- | --- |
 | engine | Linux workspace tests | 0-7,16-17 | 12 GiB |
 | coverage | Exact coverage and its ratchets | 8-15 | 14 GiB |
-| build | Clippy/contracts and the Linux release binary | 18-23 | 6 GiB |
+| build | Clippy/contracts | 18-23 | 6 GiB |
 
 The CPU sets match this workstation's i7-13700: the two long jobs each get
 four performance cores and their siblings. Engine also gets two efficiency
@@ -83,8 +83,9 @@ host's user-namespace sysctl.
 The `profile` command installs this one profile using a temporary Docker
 helper with MAC_ADMIN. This is not a VM security boundary.
 
-The macOS jobs and short Linux checks continue on hosted runners so they
-do not queue behind the long local jobs. Tagged release publication keeps
+The macOS jobs, short Linux checks, and `release-binary` (which builds and
+verifies inside Docker containers, where the local workers deliberately omit
+the Docker socket) stay on hosted runners. Tagged release publication keeps
 its existing cold hosted builds and attestation path.
 
 ## Operation
