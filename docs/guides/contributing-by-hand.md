@@ -533,11 +533,11 @@ workers.
 The release profile compiles the same code, so compilation rarely fails once
 the suite is green; what shows up here is anything conditioned on the debug
 profile, such as an item behind `#[cfg(debug_assertions)]` or a `cargo
-test`-only path that hid a warning. For the last line, a local build by `scripts/linux-release.sh build` is
-comparable to CI's (it runs inside the same pinned image with the tree mounted
-at `/src`, and measured the same byte count on a local host as on the hosted
-runner); a plain host release build outside the container embeds host paths
-and is not comparable.
+test`-only path that hid a warning. For the last line, a local build by
+`scripts/linux-release.sh build` is comparable to CI's (it runs inside the same
+pinned image with the tree mounted at `/src`, and measured the same byte count
+on a local host as on the hosted runner); a plain host release build outside
+the container embeds host paths and is not comparable.
 
 ### The checks you cannot fully reproduce
 

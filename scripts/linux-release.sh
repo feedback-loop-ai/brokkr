@@ -115,7 +115,7 @@ cmd_build() {
 
   # Fetch crate dependencies on the runner first so the build container runs
   # with --network none and never fetches anything over the network.
-  (cd "$repo_root" && cargo fetch --locked)
+  (cd "$repo_root" && CARGO_HOME="$cargo_home" CARGO_TARGET_DIR="$target_dir" cargo fetch --locked)
 
   if [ -n "$target" ]; then
     set -- --target "$target"

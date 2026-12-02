@@ -730,29 +730,6 @@ fn release_workflow_builds_linux_at_glibc_floor_and_verifies_before_packaging() 
         ))
     );
 
-    let verify_block = concat!(
-        "      - name: verify glibc floor and older distributions\n",
-        "        if: matrix.nfpm_arch\n",
-        "        env:\n",
-        "          BROKKR_BINARY: target/${{ matrix.target }}/release/brokkr\n",
-        "        run: |\n",
-        "          bash scripts/glibc-floor.sh \"${BROKKR_BINARY}\"\n",
-        "          bash scripts/linux-release.sh verify \"${BROKKR_BINARY}\"\n",
-    );
-    assert!(release.contains(verify_block));
-    let swapped = release.replacen(verify_block, "", 1).replacen(
-        "      - uses: actions/setup-go@",
-        &format!("{verify_block}      - uses: actions/setup-go@"),
-        1,
-    );
-    assert_eq!(
-        check_release_glibc_floor(&swapped),
-        Err(FloorViolation::WrongOrder {
-            earlier: "verify glibc floor and older distributions",
-            later: "package",
-        })
-    );
-
     let swallowed = release.replacen(
         "      - name: verify glibc floor and older distributions\n",
         "      - name: verify glibc floor and older distributions\n        continue-on-error: true\n",
@@ -859,38 +836,117 @@ fn release_workflow_binds_step_commands_by_exact_equality() {
     );
 }
 
+fn move_release_step_before(yaml: &str, step_name: &str, anchor_name: &str) -> String {
+    let header = format!("      - name: {step_name}\n");
+    let start = yaml
+        .find(&header)
+        .unwrap_or_else(|| panic!("missing step header `{step_name}`"));
+    let mut end = start + header.len();
+    for line in yaml[end..].split_inclusive('\n') {
+        if line.starts_with("      - ")
+            || line.starts_with("      #")
+            || (!line.trim().is_empty() && !line.starts_with("      "))
+        {
+            break;
+        }
+        end += line.len();
+    }
+    let block = &yaml[start..end];
+    let without = format!("{}{}", &yaml[..start], &yaml[end..]);
+    let anchor = format!("      - name: {anchor_name}\n");
+    let anchor_pos = without
+        .find(&anchor)
+        .unwrap_or_else(|| panic!("missing anchor header `{anchor_name}`"));
+    format!(
+        "{}{}{}",
+        &without[..anchor_pos],
+        block,
+        &without[anchor_pos..]
+    )
+}
+
 #[test]
 fn release_workflow_refuses_wrong_step_if_and_env() {
     let release = read(".github/workflows/release.yml");
 
-    let wrong_if = release.replacen(
-        "      - name: build (linux at glibc floor)\n        if: matrix.nfpm_arch\n",
-        "      - name: build (linux at glibc floor)\n        if: always()\n",
-        1,
-    );
-    assert_eq!(
-        check_release_glibc_floor(&wrong_if),
-        Err(FloorViolation::WrongStepIf {
-            step: "build (linux at glibc floor)",
-            expected: "matrix.nfpm_arch",
-            found: Some("always()".to_string()),
-        })
-    );
+    for (step, expected_if) in [
+        ("build (linux at glibc floor)", "matrix.nfpm_arch"),
+        (
+            "verify glibc floor and older distributions",
+            "matrix.nfpm_arch",
+        ),
+        ("build (macOS)", "matrix.os == 'macos-latest'"),
+    ] {
+        let needle = format!("      - name: {step}\n        if: {expected_if}\n");
+        let replacement = format!("      - name: {step}\n        if: always()\n");
+        let mutated = release.replacen(&needle, &replacement, 1);
+        assert_ne!(mutated, release, "{step}");
+        assert_eq!(
+            check_release_glibc_floor(&mutated),
+            Err(FloorViolation::WrongStepIf {
+                step,
+                expected: expected_if,
+                found: Some("always()".to_string()),
+            }),
+            "{step}"
+        );
+    }
 
-    let wrong_env = release.replacen(
-        "          BROKKR_BINARY: target/${{ matrix.target }}/release/brokkr\n",
-        "          BROKKR_BINARY: target/release/brokkr\n",
-        1,
-    );
-    assert_eq!(
-        check_release_glibc_floor(&wrong_env),
-        Err(FloorViolation::WrongEnv {
-            step: "verify glibc floor and older distributions",
-            key: "BROKKR_BINARY",
-            expected: "target/${{ matrix.target }}/release/brokkr",
-            found: Some("target/release/brokkr".to_string()),
-        })
-    );
+    for (step, key, expected_val, wrong_val) in [
+        (
+            "build (linux at glibc floor)",
+            "BROKKR_TARGET",
+            "${{ matrix.target }}",
+            "x86_64-unknown-linux-gnu",
+        ),
+        (
+            "verify glibc floor and older distributions",
+            "BROKKR_BINARY",
+            "target/${{ matrix.target }}/release/brokkr",
+            "target/release/brokkr",
+        ),
+    ] {
+        let needle = format!("          {key}: {expected_val}\n");
+        let replacement = format!("          {key}: {wrong_val}\n");
+        let mutated = release.replacen(&needle, &replacement, 1);
+        assert_ne!(mutated, release, "{step}:{key}");
+        assert_eq!(
+            check_release_glibc_floor(&mutated),
+            Err(FloorViolation::WrongEnv {
+                step,
+                key,
+                expected: expected_val,
+                found: Some(wrong_val.to_string()),
+            }),
+            "{step}:{key}"
+        );
+    }
+}
+
+#[test]
+fn release_workflow_refuses_out_of_order_steps_across_the_full_chain() {
+    let release = read(".github/workflows/release.yml");
+
+    for (earlier, later) in [
+        (
+            "build (linux at glibc floor)",
+            "verify glibc floor and older distributions",
+        ),
+        ("verify glibc floor and older distributions", "package"),
+        ("package", "package (linux .deb and .rpm)"),
+        (
+            "package (linux .deb and .rpm)",
+            "attest packaged binary and checksum",
+        ),
+    ] {
+        let reordered = move_release_step_before(&release, later, earlier);
+        assert_ne!(reordered, release, "{earlier} -> {later}");
+        assert_eq!(
+            check_release_glibc_floor(&reordered),
+            Err(FloorViolation::WrongOrder { earlier, later }),
+            "{earlier} -> {later}"
+        );
+    }
 }
 
 #[test]
@@ -973,16 +1029,8 @@ fn ci_release_binary_binds_step_commands_by_exact_equality() {
     );
 
     let extra_line = ci.replacen(
-        &format!(
-            "      - run: {verify_cmd}
-"
-        ),
-        &format!(
-            "      - run: |
-          {verify_cmd}
-          echo extra
-"
-        ),
+        &format!("      - run: {verify_cmd}\n"),
+        &format!("      - run: |\n          {verify_cmd}\n          echo extra\n"),
         1,
     );
     assert_eq!(
@@ -999,10 +1047,8 @@ fn ci_release_binary_refuses_cache_upload_and_build_step_mutations() {
 
     // R4: MissingCacheImageKey, WrongUploadPath, missing build step, extra build step.
     let no_cache_key = ci.replacen(
-        "          key: ${{ hashFiles('packaging/linux-release-images.txt') }}
-",
-        "          key: static-cache-key
-",
+        "          key: ${{ hashFiles('packaging/linux-release-images.txt') }}\n",
+        "          key: static-cache-key\n",
         1,
     );
     assert_eq!(
@@ -1011,10 +1057,8 @@ fn ci_release_binary_refuses_cache_upload_and_build_step_mutations() {
     );
 
     let wrong_upload = ci.replacen(
-        "          path: target/x86_64-unknown-linux-gnu/release/brokkr
-",
-        "          path: target/release/brokkr
-",
+        "          path: target/x86_64-unknown-linux-gnu/release/brokkr\n",
+        "          path: target/release/brokkr\n",
         1,
     );
     assert_eq!(
@@ -1025,29 +1069,16 @@ fn ci_release_binary_refuses_cache_upload_and_build_step_mutations() {
         })
     );
 
-    let no_build = ci.replacen(
-        &format!(
-            "      - run: {build_cmd}
-"
-        ),
-        "",
-        1,
-    );
+    let no_build = ci.replacen(&format!("      - run: {build_cmd}\n"), "", 1);
     assert_eq!(
         check_ci_release_binary_floor(&no_build),
         Err(FloorViolation::MissingStep(build_cmd))
     );
 
     let extra_build = ci.replacen(
+        &format!("      - run: {floor_cmd}\n"),
         &format!(
-            "      - run: {floor_cmd}
-"
-        ),
-        &format!(
-            "      - name: extra build
-        run: cargo build --release --locked -p brokkr-cli
-      - run: {floor_cmd}
-"
+            "      - name: extra build\n        run: cargo build --release --locked -p brokkr-cli\n      - run: {floor_cmd}\n"
         ),
         1,
     );
@@ -1063,24 +1094,16 @@ fn ci_release_binary_refuses_cache_upload_and_build_step_mutations() {
 fn ci_release_binary_refuses_out_of_order_steps_across_the_full_chain() {
     let ci = read(".github/workflows/ci.yml");
     let build_line =
-        "      - run: bash scripts/linux-release.sh build --target x86_64-unknown-linux-gnu
-";
+        "      - run: bash scripts/linux-release.sh build --target x86_64-unknown-linux-gnu\n";
     let floor_line =
-        "      - run: bash scripts/glibc-floor.sh target/x86_64-unknown-linux-gnu/release/brokkr
-";
-    let verify_line = "      - run: bash scripts/linux-release.sh verify target/x86_64-unknown-linux-gnu/release/brokkr
-";
-    let size_line = "      - run: bash scripts/binary-size.sh target/x86_64-unknown-linux-gnu/release/brokkr quality/binary-size.json
-";
+        "      - run: bash scripts/glibc-floor.sh target/x86_64-unknown-linux-gnu/release/brokkr\n";
+    let verify_line = "      - run: bash scripts/linux-release.sh verify target/x86_64-unknown-linux-gnu/release/brokkr\n";
+    let size_line = "      - run: bash scripts/binary-size.sh target/x86_64-unknown-linux-gnu/release/brokkr quality/binary-size.json\n";
     let upload_block = concat!(
-        "      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-",
-        "        with:
-",
-        "          name: brokkr-linux-x86_64
-",
-        "          path: target/x86_64-unknown-linux-gnu/release/brokkr
-",
+        "      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2\n",
+        "        with:\n",
+        "          name: brokkr-linux-x86_64\n",
+        "          path: target/x86_64-unknown-linux-gnu/release/brokkr\n",
     );
 
     let swap_build_floor = ci.replacen(
@@ -1280,21 +1303,35 @@ fn unreleased_notes_floor_claim_binds_while_present_and_passes_when_removed() {
     let floor = read("packaging/glibc-floor.txt").trim().to_string();
     let unreleased = read("docs/releases/unreleased.md");
 
-    // The live entry holds one floor claim matching the recorded floor, while
-    // its historical note (`before, glibc 2.39`) is not treated as a claim.
-    assert!(unreleased.contains("before, glibc 2.39"));
-    assert_eq!(extract_glibc_floor_claims(&unreleased), vec![floor.clone()]);
+    // Bind the live file only through `check_unreleased_floor_claims` so the
+    // suite stays green after a release tag resets `unreleased.md` to empty.
     assert_eq!(
         check_unreleased_floor_claims(&floor, "docs/releases/unreleased.md", &unreleased),
         Ok(())
     );
 
+    // Exercise claim extraction, history exclusion (`before, glibc 2.39`),
+    // drift refusal, and tag-reset removal against a fixture entry.
+    let fixture = format!(
+        "# Unreleased\n\n## Changed\n\n\
+         - **Published Linux release binaries now run on glibc {floor} and later** \
+         (before, glibc 2.39; #1530).\n\
+         - Other unrelated entry.\n"
+    );
+    assert_eq!(extract_glibc_floor_claims(&fixture), vec![floor.clone()]);
+    assert_eq!(
+        check_unreleased_floor_claims(&floor, "docs/releases/unreleased.md", &fixture),
+        Ok(())
+    );
+
+    let wrong_floor = if floor == "2.31" { "2.35" } else { "2.31" };
+    let target_phrase = format!("glibc {floor} and later");
     for (replacement, label) in [
-        ("glibc 2.31 and later", "and later drift"),
-        ("glibc 2.31 or later", "or later drift"),
+        (format!("glibc {wrong_floor} and later"), "and later drift"),
+        (format!("glibc {wrong_floor} or later"), "or later drift"),
     ] {
-        let drifted = unreleased.replacen("glibc 2.28 and later", replacement, 1);
-        assert_ne!(drifted, unreleased, "{label}");
+        let drifted = fixture.replacen(&target_phrase, &replacement, 1);
+        assert_ne!(drifted, fixture, "{label}");
         assert_eq!(
             check_unreleased_floor_claims(&floor, "docs/releases/unreleased.md", &drifted),
             Err(FloorViolation::DocFloorDrift {
@@ -1305,17 +1342,23 @@ fn unreleased_notes_floor_claim_binds_while_present_and_passes_when_removed() {
         );
     }
 
-    // When the entry is removed (as on a release tag reset), the check passes.
-    let emptied: String = unreleased
+    // When the entry is removed (or the file is reset at a release tag), the check passes.
+    let removed_entry: String = fixture
         .lines()
-        .filter(|line| !line.contains("glibc 2.28 and later"))
+        .filter(|line| !line.contains(&target_phrase))
         .collect::<Vec<_>>()
         .join("\n");
-    assert!(extract_glibc_floor_claims(&emptied).is_empty());
-    assert_eq!(
-        check_unreleased_floor_claims(&floor, "docs/releases/unreleased.md", &emptied),
-        Ok(())
-    );
+    for (text, label) in [
+        (removed_entry.as_str(), "entry removed"),
+        ("# Unreleased\n\nNothing yet.\n", "tag reset"),
+    ] {
+        assert!(extract_glibc_floor_claims(text).is_empty(), "{label}");
+        assert_eq!(
+            check_unreleased_floor_claims(&floor, "docs/releases/unreleased.md", text),
+            Ok(()),
+            "{label}"
+        );
+    }
 }
 
 #[test]
@@ -1712,4 +1755,59 @@ fn linux_release_script_queries_rustc_from_repo_root_and_refuses_cross_arch() {
             "must refuse before calling cargo/docker"
         );
     }
+}
+
+#[test]
+fn linux_release_script_uses_canonical_relative_cargo_home_for_fetch_and_mount() {
+    let tmp = TempDir::new().unwrap();
+    let (stub_dir, log_file) = setup_linux_release_stubs(tmp.path());
+
+    // Record CARGO_HOME, CARGO_TARGET_DIR and cwd seen by `cargo fetch`.
+    let cargo_env_log = tmp.path().join("cargo-env.log");
+    write_executable(
+        &stub_dir.join("cargo"),
+        &format!(
+            "#!/usr/bin/env sh\nprintf '%s|%s|%s\\n' \"$CARGO_HOME\" \"$CARGO_TARGET_DIR\" \"$(pwd -P)\" >> '{}'\n",
+            cargo_env_log.display()
+        ),
+    );
+
+    let elsewhere = tmp.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let script = workspace().join("scripts/linux-release.sh");
+    let out = run_script_in_dir(
+        &elsewhere,
+        &script,
+        &["build", "--target", "x86_64-unknown-linux-gnu"],
+        &stub_dir,
+        &[
+            ("CARGO_HOME", "rel-cargo-home"),
+            ("CARGO_TARGET_DIR", "rel-target"),
+        ],
+    );
+    assert!(out.status.success(), "{out:?}");
+
+    let expected_cargo_home = fs::canonicalize(elsewhere.join("rel-cargo-home")).unwrap();
+    let expected_target = fs::canonicalize(elsewhere.join("rel-target")).unwrap();
+    let expected_root = fs::canonicalize(workspace()).unwrap();
+
+    let recorded = fs::read_to_string(&cargo_env_log).unwrap();
+    assert_eq!(
+        recorded.trim(),
+        format!(
+            "{}|{}|{}",
+            expected_cargo_home.display(),
+            expected_target.display(),
+            expected_root.display()
+        )
+    );
+
+    let docker_log = fs::read_to_string(&log_file).unwrap();
+    assert_contains_all(
+        docker_log.trim(),
+        &[
+            &format!("-v {}:/cargo-home", expected_cargo_home.display()),
+            &format!("-v {}:/target", expected_target.display()),
+        ],
+    );
 }
