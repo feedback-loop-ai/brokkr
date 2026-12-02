@@ -35,9 +35,22 @@ fn own_engine(test: &str) -> bool {
     brokkr_protocol::process::in_its_own_engine(&format!("route_overlay_driver::{test}"))
 }
 
-fn write(path: &Path, body: &[u8]) {
+pub(crate) fn write(path: &Path, body: &[u8]) {
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(path, body).unwrap();
+}
+
+/// The one-step recipe's policy: `work` to `review` to `done`.
+pub(crate) fn policy() -> Value {
+    json!({
+        "phases": ["work", "review", "done"],
+        "initial": "work",
+        "terminal": ["done"],
+        "rules": [
+            {"id": "advance", "from": "work", "result": "complete", "next": "review", "reason": "w"},
+            {"id": "close", "from": "review", "result": "clean", "next": "done", "reason": "r"},
+        ],
+    })
 }
 
 /// A composed driver that logs the one `start` it is sent and answers it,
@@ -68,7 +81,7 @@ fn shim(root: &Path) -> PathBuf {
     path
 }
 
-fn make_executable(path: &Path) {
+pub(crate) fn make_executable(path: &Path) {
     let mut permissions = std::fs::metadata(path).unwrap().permissions();
     permissions.set_mode(0o755);
     std::fs::set_permissions(path, permissions).unwrap();
@@ -120,16 +133,7 @@ fn tree(root: &Path) -> PathBuf {
     let recipe = root.join("recipe");
     write(
         &recipe.join("policy.json"),
-        &serde_json::to_vec(&json!({
-            "phases": ["work", "review", "done"],
-            "initial": "work",
-            "terminal": ["done"],
-            "rules": [
-                {"id": "advance", "from": "work", "result": "complete", "next": "review", "reason": "w"},
-                {"id": "close", "from": "review", "result": "clean", "next": "done", "reason": "r"},
-            ],
-        }))
-        .unwrap(),
+        &serde_json::to_vec(&policy()).unwrap(),
     );
     write(
         &recipe.join("bundle.json"),
@@ -174,7 +178,7 @@ fn patch_candidate(candidate: &mut Candidate, from: &str, to: &str) {
 /// Point every composed `{brokkr}` at `to`: the compiler expanded it to
 /// this test's executable, and the run needs either the driver shim or
 /// the built binary.
-fn patch(bundle: &mut Bundle, to: &str) {
+pub(crate) fn patch(bundle: &mut Bundle, to: &str) {
     let from = std::env::current_exe()
         .unwrap()
         .to_string_lossy()

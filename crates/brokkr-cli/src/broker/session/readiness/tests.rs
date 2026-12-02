@@ -689,11 +689,11 @@ impl HeldStore {
 }
 
 #[test]
-fn a_store_its_peer_holds_answers_at_once_with_its_read_cause() {
+fn a_store_its_peer_holds_is_refused_at_once_by_its_type() {
     // The store a FIFO whose writer is open and silent: a read that waited
     // would wait on that peer, so it answers at once, long before the
-    // deadline, with the store's read cause; the box is not ended by the
-    // sender's supervisor and no frame is sent.
+    // deadline, refusing a handle that is not a regular file (#1461); the box
+    // is not ended by the sender's supervisor and no frame is sent.
     let dir = tempfile::tempdir().unwrap();
     let store = HeldStore::new(dir.path());
     let mut admitted = admitted(std::fs::File::open("/bin/true").unwrap().into());
@@ -716,7 +716,7 @@ fn a_store_its_peer_holds_answers_at_once_with_its_read_cause() {
     drop(control);
     let mut carried = Vec::new();
     reader.read_to_end(&mut carried).unwrap();
-    let cause = "cannot read secrets store /store: Resource temporarily unavailable (os error 11)";
+    let cause = "refusing secrets store /store: it is a FIFO, not a regular file";
     let refused = Err(Refusal::Name(cause.to_string()));
     assert_eq!((answer, carried), (refused, Vec::new()));
     assert!(taken < Duration::from_secs(2), "{taken:?}");

@@ -480,12 +480,35 @@ pub type brokkr_hands::protected::Synced<'s> = &'s dyn core::ops::function::Fn(&
 pub mod brokkr_hands::secret
 pub use brokkr_hands::secret::valid_name
 pub enum brokkr_hands::secret::BindError
+pub brokkr_hands::secret::BindError::HoldsNul(alloc::string::String)
 pub brokkr_hands::secret::BindError::NotUtf8(alloc::string::String)
 pub enum brokkr_hands::secret::MaskedSplit
 pub brokkr_hands::secret::MaskedSplit::Parts
 pub brokkr_hands::secret::MaskedSplit::Parts::left: alloc::string::String
 pub brokkr_hands::secret::MaskedSplit::Parts::right: alloc::string::String
 pub brokkr_hands::secret::MaskedSplit::Whole(alloc::string::String)
+pub enum brokkr_hands::secret::StoreError
+pub brokkr_hands::secret::StoreError::BroadMode
+pub brokkr_hands::secret::StoreError::BroadMode::mode: u32
+pub brokkr_hands::secret::StoreError::BroadMode::path: std::path::PathBuf
+pub brokkr_hands::secret::StoreError::IllFormedName
+pub brokkr_hands::secret::StoreError::IllFormedName::line: usize
+pub brokkr_hands::secret::StoreError::IllFormedName::path: std::path::PathBuf
+pub brokkr_hands::secret::StoreError::Io
+pub brokkr_hands::secret::StoreError::Io::path: std::path::PathBuf
+pub brokkr_hands::secret::StoreError::Io::source: core::io::error::Error
+pub brokkr_hands::secret::StoreError::MissingName
+pub brokkr_hands::secret::StoreError::MissingName::name: alloc::string::String
+pub brokkr_hands::secret::StoreError::MissingName::path: std::path::PathBuf
+pub brokkr_hands::secret::StoreError::NonUtf8Name
+pub brokkr_hands::secret::StoreError::NonUtf8Name::line: usize
+pub brokkr_hands::secret::StoreError::NonUtf8Name::path: std::path::PathBuf
+pub brokkr_hands::secret::StoreError::NotAssignment
+pub brokkr_hands::secret::StoreError::NotAssignment::line: usize
+pub brokkr_hands::secret::StoreError::NotAssignment::path: std::path::PathBuf
+pub brokkr_hands::secret::StoreError::NotRegularFile
+pub brokkr_hands::secret::StoreError::NotRegularFile::file_type: &'static str
+pub brokkr_hands::secret::StoreError::NotRegularFile::path: std::path::PathBuf
 pub struct brokkr_hands::secret::BoundSecret
 impl brokkr_hands::secret::BoundSecret
 pub fn brokkr_hands::secret::BoundSecret::mask_ansi_evidence(&[u8], &[Self]) -> alloc::string::String
@@ -521,6 +544,7 @@ pub const brokkr_hands::secret::SHORT_VALUE_WARN_BYTES: usize
 pub fn brokkr_hands::secret::bind_environment(&mut std::process::Command, &[brokkr_hands::secret::BoundSecret]) -> core::result::Result<(), brokkr_hands::secret::BindError>
 pub fn brokkr_hands::secret::denylisted(&str) -> bool
 pub fn brokkr_hands::secret::exec_confined(impl alloc::io::read::Read, &[alloc::string::String], alloc::vec::Vec<(std::ffi::os_str::OsString, std::ffi::os_str::OsString)>, (&std::path::Path, &[alloc::string::String]), impl core::ops::function::FnOnce() -> bool) -> brokkr_hands::broker::Refusal
+pub fn brokkr_hands::secret::file_type_label(std::fs::FileType) -> &'static str
 pub fn brokkr_hands::secret::json_numbers(&[u8]) -> alloc::vec::Vec<&[u8]>
 pub fn brokkr_hands::secret::mask_bytes(&[u8], &[brokkr_hands::secret::BoundSecret]) -> alloc::vec::Vec<u8>
 pub fn brokkr_hands::secret::mask_intersects(&str, &[brokkr_hands::secret::BoundSecret], core::ops::range::Range<usize>) -> bool
@@ -529,8 +553,12 @@ pub fn brokkr_hands::secret::mask_projected(&str, &[brokkr_hands::secret::BoundS
 pub fn brokkr_hands::secret::mask_split(&str, &[brokkr_hands::secret::BoundSecret], usize, core::ops::range::Range<usize>) -> brokkr_hands::secret::MaskedSplit
 pub fn brokkr_hands::secret::mask_text(&[u8], &[brokkr_hands::secret::BoundSecret]) -> alloc::string::String
 pub fn brokkr_hands::secret::resolve_bindings(&std::path::Path, &[alloc::string::String]) -> core::result::Result<alloc::vec::Vec<brokkr_hands::secret::BoundSecret>, alloc::string::String>
+pub fn brokkr_hands::secret::resolve_bindings_typed(&std::path::Path, &[alloc::string::String]) -> core::result::Result<alloc::vec::Vec<brokkr_hands::secret::BoundSecret>, brokkr_hands::secret::StoreError>
+pub fn brokkr_hands::secret::resolve_optional_binding(&std::path::Path, &str) -> core::result::Result<core::option::Option<brokkr_hands::secret::BoundSecret>, brokkr_hands::secret::StoreError>
 pub fn brokkr_hands::secret::scan_secret_refs(&str) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, alloc::string::String>
 pub fn brokkr_hands::secret::send_environment(std::os::fd::owned::BorrowedFd<'_>, &std::path::Path, &[alloc::string::String], impl core::ops::function::FnOnce(alloc::vec::Vec<brokkr_hands::secret::BoundSecret>), impl core::ops::function::FnOnce(&[u8]) -> core::result::Result<(), brokkr_hands::broker::Refusal>) -> core::result::Result<(), brokkr_hands::broker::Refusal>
+pub fn brokkr_hands::secret::store_bindability(&std::path::Path) -> core::result::Result<alloc::vec::Vec<(alloc::string::String, core::result::Result<(), brokkr_hands::secret::BindError>)>, brokkr_hands::secret::StoreError>
+pub fn brokkr_hands::secret::store_bindings(&std::path::Path) -> core::result::Result<alloc::vec::Vec<brokkr_hands::secret::BoundSecret>, brokkr_hands::secret::StoreError>
 pub fn brokkr_hands::secret::store_names(&std::path::Path) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, alloc::string::String>
 pub fn brokkr_hands::secret::store_remove(&std::path::Path, &str) -> core::result::Result<bool, alloc::string::String>
 pub fn brokkr_hands::secret::store_set(&std::path::Path, &str, &str) -> core::result::Result<core::option::Option<alloc::string::String>, alloc::string::String>

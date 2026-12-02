@@ -426,12 +426,23 @@ fn probe_providers(
 /// ruling 4: doctor says what it checked, so it must not tell an
 /// operator holding a broken bundle that they passed none.
 #[derive(Clone, Copy)]
+struct BundleCredentials<'a> {
+    declared: &'a BTreeSet<String>,
+    routes: &'a [brokkr_runtime::bundle::RouteCredentialSite],
+    /// Why launch would refuse the bundle on this host, if it would.
+    unlaunchable: Option<&'a str>,
+}
+
+#[derive(Clone, Copy)]
 enum Seats<'a> {
-    /// Every name declared in some seat's `secrets`, through the
-    /// composed bundle.
-    Declared(&'a BTreeSet<String>),
+    /// Every name declared in some seat's `secrets`, plus every compiled site
+    /// candidate carrying an adapter-declared route credential (R7).
+    Declared(BundleCredentials<'a>),
     NoBundleGiven,
     BundleDidNotCompile,
+    /// The realms map cannot be read, for this reason: no boundary is known,
+    /// so no route credential's delivery is answered (#1461).
+    MapUnread(&'a str),
 }
 
 /// Per agent, which model would be chosen HERE — by calling the same
@@ -506,13 +517,16 @@ pub(crate) fn doctor(
     // replace every house, dialect and boundary line in this report with
     // a single "realms map" one (decision 0057).
     let world = brokkr_runtime::realms::World::inspect(&workspace, realms);
-    let boundary = match &world {
-        Ok(Some(world)) => world.boundary_for(&workspace),
-        _ => Boundary::Namespace,
-    };
+    let boundary = world
+        .as_ref()
+        .map(|mapped| brokkr_runtime::boundary::resolved(mapped.as_ref(), &workspace))
+        .map_err(ToString::to_string);
     let resolved = paths::resolve_store(db, store, realms.is_some(), &world, defaults);
     let mapped = world.as_ref().ok().and_then(Option::as_ref);
     let inspected = folder::bundle(bundle, defaults, realms, &world);
+    // The search path a launch from this shell looks for its boundary's
+    // tool on, read as the run verbs read it.
+    let search_path = std::env::var_os("PATH").unwrap_or_default();
     let (mut report, availability) = doctor_observed(
         &inspected,
         Paths {
@@ -520,10 +534,12 @@ pub(crate) fn doctor(
             library_root: &defaults.agents,
             adapters_root: &defaults.adapters,
             secrets_store: &defaults.secrets,
+            search_path: &search_path,
         },
         tool_probed,
         ambient_variable,
-        boundary,
+        &boundary,
+        secrets::run_refusal(&world).as_deref(),
         dsh_provider_line,
     );
     floors::report(&mut report, &defaults.adapters);
@@ -820,13 +836,29 @@ fn doctor_in(
             library_root,
             adapters_root,
             secrets_store: &secrets_store,
+            // No boundary tool: a test of delivery names its own path.
+            search_path: std::ffi::OsStr::new(""),
         },
         probe,
         ambient,
-        boundary,
+        &Ok(boundary),
+        None,
         composite,
     )
     .0
+}
+
+/// The seats the credential lines read: with the realms map unread, no
+/// boundary is known, so no launch's delivery is asked of any (#1461).
+fn credential_seats<'a>(
+    boundary: &'a Result<Boundary, String>,
+    bundle: &folder::Inspected,
+    creds: Option<BundleCredentials<'a>>,
+) -> Seats<'a> {
+    match boundary {
+        Ok(_) => bundle.seats(creds),
+        Err(unread) => Seats::MapUnread(unread),
+    }
 }
 
 fn doctor_observed(
@@ -834,7 +866,8 @@ fn doctor_observed(
     paths: Paths<'_>,
     probe: fn(&str) -> Probe,
     ambient: fn(&str) -> bool,
-    boundary: Boundary,
+    boundary: &Result<Boundary, String>,
+    run_refused: Option<&str>,
     composite: CompositeProbe,
 ) -> (Report, Availability) {
     let Paths {
@@ -842,6 +875,7 @@ fn doctor_observed(
         library_root,
         adapters_root,
         secrets_store,
+        search_path,
     } = paths;
     let mut report = Report {
         healthy: true,
@@ -879,7 +913,12 @@ fn doctor_observed(
     // consequence, generalised). The boundary is never simulated.
     let offers = boundary::offered(&|tool| probe(tool).version());
     report.ok("boundaries", boundary::doctor_line(&offers));
-    match boundary::hands_line(boundary, &offers[&boundary], hands) {
+    // With the realms map unread, the `hands` line is judged as `namespace`,
+    // as it always has been. That answer judges this line alone and decides
+    // no delivery: the credential lines below read the unread map itself
+    // ([`credential_seats`]).
+    let judged = boundary.as_ref().map_or(Boundary::Namespace, |read| *read);
+    match boundary::hands_line(judged, &offers[&judged], hands) {
         (true, line) => report.ok("hands", line),
         (false, line) => report.warn("hands", line),
     }
@@ -923,7 +962,21 @@ fn doctor_observed(
             .flat_map(|seat| seat.secrets.iter().cloned())
             .collect()
     });
-    let seats = bundle.seats(declared.as_ref());
+    let route_sites = bundle
+        .compiled()
+        .map(brokkr_runtime::Bundle::route_credential_sites)
+        .unwrap_or_default();
+    // Asked of the very function launch calls, so no credential is reported
+    // delivered where launch would refuse the bundle (#1461).
+    let unlaunchable = bundle
+        .compiled()
+        .and_then(|bundle| secrets::launch_refusal(bundle, search_path));
+    let creds = declared.as_ref().map(|declared| BundleCredentials {
+        declared,
+        routes: &route_sites,
+        unlaunchable: unlaunchable.as_deref(),
+    });
+    let seats = (credential_seats(boundary, bundle, creds), run_refused);
     secrets::report(&mut report, adapters_root, secrets_store, seats, ambient);
     paths::report_store(&mut report, db);
 

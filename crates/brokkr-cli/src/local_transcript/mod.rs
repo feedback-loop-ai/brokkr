@@ -13,6 +13,8 @@ use brokkr_view::transcript::{Snapshot, TranscriptRead, Unavailable};
 use brokkr_view::Subject;
 
 mod discover;
+mod mask;
+pub(crate) use mask::{further_notices, mask_run_secrets, pinned_store, PinnedStoreError};
 mod safe_fs;
 
 use discover::acquisition_is_current;
@@ -164,44 +166,12 @@ pub(crate) fn store_beside(journal: &Path) -> PathBuf {
 /// what any seat could have bound from this store. A value rotated or
 /// removed since the run is no longer here and cannot be masked, which is
 /// why the notice names what was masked against and says so. A store that
-/// is absent, holds no values, or cannot be read masks nothing and says
-/// so, naming the path, never the contents. A read with no turns has no
-/// prose to mask.
-pub(crate) fn mask_secrets(mut read: TranscriptRead, store: &Path) -> TranscriptRead {
-    use brokkr_hands::secret;
-    if read.turns.is_empty() {
-        return read;
-    }
-    let bindings = match secret::store_names(store)
-        .and_then(|names| secret::resolve_bindings(store, &names))
-    {
-        Ok(bindings) => bindings,
-        Err(error) => {
-            read.notices.push(format!("secrets not masked: {error}"));
-            return read;
-        }
-    };
-    if bindings.is_empty() {
-        read.notices.push(format!(
-            "secrets not masked: no values found in {}; a value bound from another store, or \
-             removed since the run, is shown as written",
-            store.display()
-        ));
-        return read;
-    }
-    for turn in &mut read.turns {
-        turn.ts = secret::mask_projected(&turn.ts, &bindings);
-        for block in &mut turn.blocks {
-            block.text = secret::mask_projected(&block.text, &bindings);
-        }
-    }
-    let names: Vec<&str> = bindings.iter().map(secret::BoundSecret::name).collect();
-    read.notices.push(format!(
-        "secrets masked against the store's current values for {}; a value rotated or \
-         removed since the run is not masked",
-        names.join(", ")
-    ));
-    read
+/// is absent or holds no values masks nothing and says so, naming the path,
+/// never the contents. One that stands and cannot be read refuses the read,
+/// so nothing of it is shown unmasked (#1461). [`mask::mask_against`] is the
+/// path, here with the one store.
+pub(crate) fn mask_secrets(read: TranscriptRead, store: &Path) -> TranscriptRead {
+    mask::mask_against(read, &[store.to_path_buf()])
 }
 
 /// The fail-closed read-boundary refusal: a fresh acquisition that no

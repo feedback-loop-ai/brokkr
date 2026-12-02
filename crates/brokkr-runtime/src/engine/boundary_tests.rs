@@ -34,8 +34,7 @@ impl Engine {
     }
 }
 
-/// [`exec_segments`] over one authored segment: the argv these tests
-/// compose an exec dispatch from.
+/// [`exec_segments`] over one authored segment for exec dispatch tests.
 fn exec_spawn(command: Vec<String>, roots: &[PathBuf]) -> SiteSpawn {
     exec_segments(vec![Segment::new(Origin::Authored, &command)], roots)
 }
@@ -69,6 +68,7 @@ fn candidate(provider: &str, hands_fragment: Vec<&str>, harness: HarnessHands) -
         }),
         hands_notice: None,
         route_overlay: None,
+        route_credential: None,
     }
 }
 

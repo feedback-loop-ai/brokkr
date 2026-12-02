@@ -104,12 +104,19 @@ fn a_restarted_engine_settles_an_exec_failure_indeterminate_and_executes_nothing
     restarted_after(&world, &json!({"failed": {"refused": "exec"}}));
 }
 
+/// A store whose one value is past the binding frame's bound (1 MiB), which
+/// the broker refuses to send: the handoff's cause, reached with a value the
+/// binder takes.
+fn over_the_frame() -> String {
+    format!("DOCS_TOKEN={}\n", "v".repeat(1 << 20))
+}
+
 #[test]
 fn a_restarted_engine_settles_a_handoff_failure_indeterminate_and_executes_nothing_again() {
     let Some(world) = World::new() else {
         return;
     };
-    world.store(b"DOCS_TOKEN=ab\0cd\n");
+    world.store(over_the_frame());
     restarted_after(&world, &json!({"failed": {"refused": "handoff"}}));
 }
 
@@ -122,15 +129,16 @@ fn a_restarted_engine_settles_status_eof_indeterminate_and_executes_nothing_agai
     restarted_after(&world, &json!({"failed": "protocol"}));
 }
 
-/// The bootstrap's handoff tag: a bound value holding NUL crosses whole to a
-/// bootstrap that refuses it, after the store's one lookup and with no
-/// server started.
+/// The handoff's cause: a bound value past the binding frame's bound, which
+/// the broker never sends, after the store's one lookup and with no server
+/// started. (A value holding NUL no longer reaches the handoff: the binder
+/// refuses it first, #1461.)
 #[test]
 fn the_handoff_failure_tag_fails_its_attempt_past_the_harness_success() {
     let Some(world) = World::new() else {
         return;
     };
-    world.store(b"DOCS_TOKEN=ab\0cd\n");
+    world.store(over_the_frame());
     let started = world.server_reads();
     parked_by(&world, Refusal::Handoff.to_string());
     assert_eq!(started.lookups(), 0, "no server started");

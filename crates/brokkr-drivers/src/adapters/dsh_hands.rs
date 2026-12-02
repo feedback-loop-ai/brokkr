@@ -475,7 +475,7 @@ fn scalar(value: &str) -> Result<String, Refusal> {
 }
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 /// The composed-tree check as the launch states it, before any child
 /// spawns (#896 round 2, D1). The command is the one

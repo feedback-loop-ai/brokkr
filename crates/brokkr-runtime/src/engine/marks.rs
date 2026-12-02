@@ -5,6 +5,8 @@
 //! spawns it with rather than from a second copy of it (decision 0071
 //! ruling 5).
 
+use std::path::Path;
+
 use brokkr_core::realms::Boundary;
 use brokkr_protocol::adapter_data::{HandsNotice, ACCESS};
 use brokkr_protocol::native_controls::Access;
@@ -19,6 +21,11 @@ use crate::capabilities::{Holding, Implementation, Outcome};
 /// beside its hands (U7c; MB1, D8): written and cleared by the engine
 /// alone, outside the requested digest, for U7d's guidance to render.
 pub(super) const SELECTED_SERVERS: &str = "capability_servers";
+
+/// The per-candidate route credential variable name (decision 0012's
+/// 2026-11-30 addendum, #1461 item 5, R2): written beside `secrets_file` for
+/// the serving candidate alone, outside the requested digest.
+pub(super) use brokkr_protocol::adapter_data::ROUTE_CREDENTIAL;
 
 /// One MCP holding the serving candidate's own intended set brokers
 /// (U7c; MB1): its capability, its `cap-<capability>` server and the
@@ -327,6 +334,45 @@ pub(super) fn brokered_at<'a>(
         })
     };
     servers.into_iter().filter_map(held).collect()
+}
+
+/// Stamp the serving candidate's route credential name and the kept store path
+/// onto `input` (decision 0012's 2026-11-30 addendum, R2). Always
+/// clears any prior `route_credential` first so a fallback or reused input
+/// never keeps another candidate's variable name. Leaves `secrets` untouched.
+pub(super) fn stamp_route_credential(
+    facts: Option<&SiteFacts>,
+    link: Option<&Candidate>,
+    store: &Path,
+    spawn: &mut super::SiteSpawn,
+    input: &mut Value,
+) {
+    // Every driver input the engine composes is an object.
+    let _ = input
+        .as_object_mut()
+        .map(|object| object.remove(ROUTE_CREDENTIAL));
+    let credential = match link {
+        Some(link) => link.route_credential.as_ref(),
+        None => facts.and_then(|facts| facts.inline_route_credential.as_ref()),
+    };
+    let Some(credential) = credential else {
+        return;
+    };
+    match store.to_str() {
+        Some(path) => {
+            input[ROUTE_CREDENTIAL] = json!(credential.variable);
+            input["secrets_file"] = json!(path);
+        }
+        None => {
+            spawn.refusal.get_or_insert_with(|| {
+                super::input::Unspelled {
+                    which: super::input::RunPath::Store,
+                    path: store.to_path_buf(),
+                }
+                .to_string()
+            });
+        }
+    }
 }
 
 #[cfg(test)]

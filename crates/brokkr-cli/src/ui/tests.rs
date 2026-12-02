@@ -987,12 +987,12 @@ function __traceText() { return JSON.stringify(__trace); }
 function __snapshotText() { return JSON.stringify(__controller.snapshot()); }
 "#;
 
-struct Boa {
+pub(super) struct Boa {
     context: boa_engine::Context,
 }
 
 impl Boa {
-    fn boot() -> Boa {
+    pub(super) fn boot() -> Boa {
         let mut context = boa_engine::Context::default();
         let block = controller_block();
         context
@@ -1006,7 +1006,7 @@ impl Boa {
         harness
     }
 
-    fn call(&mut self, source: &str) -> String {
+    pub(super) fn call(&mut self, source: &str) -> String {
         let value = self
             .context
             .eval(boa_engine::Source::from_bytes(source.as_bytes()))

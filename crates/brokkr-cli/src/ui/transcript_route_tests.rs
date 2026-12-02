@@ -224,10 +224,11 @@ fn the_session_drill_masks_a_bound_value_and_says_what_it_covered() {
     );
     assert_eq!(
         parsed["notices"],
-        json!([
-            "secrets masked against the store's current values for GH_TOKEN; a value \
-                rotated or removed since the run is not masked"
-        ])
+        json!([format!(
+            "secrets masked against current values from {} for GH_TOKEN; a value rotated or \
+             removed since the run is not masked",
+            store.display()
+        )])
     );
     assert!(PAGE.contains("for (const notice of (view.body && view.body.notices) ?? [])"));
 
@@ -258,20 +259,121 @@ fn the_session_drill_masks_a_bound_value_and_says_what_it_covered() {
         brokkr_hands::secret::store_set(&store, "GH_TOKEN", "ghp-bound-7f3a9c").unwrap();
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o644)).unwrap();
-        let parsed = drill();
-        assert_eq!(
-            parsed["turns"][0]["blocks"][0]["text"],
-            "echo says ghp-bound-7f3a9c"
+        // A store that stands and cannot be read refuses the drill (#1461).
+        let response = transcript_route(&db, &key);
+        assert_eq!(response.status, "404 Not Found", "{}", response.body);
+        assert!(
+            !response.body.contains("ghp-bound-7f3a9c"),
+            "{}",
+            response.body
         );
-        assert_eq!(
-            parsed["notices"],
-            json!([format!(
-                "secrets not masked: refusing secrets store {}: permissions 644 are broader \
-                 than 0600",
+        // The document carries the refusal's closed token, nothing of the
+        // read, and in its notices the store and why (#1461).
+        assert_withheld(
+            &response.body,
+            &format!(
+                "refusing secrets store {}: permissions 644 are broader than 0600",
                 store.display()
-            )])
+            ),
         );
     }
+}
+
+/// The v1 document of a withheld transcript: every member it always has, no
+/// turn, and one notice carrying the refusal's words, `reason` among them.
+fn assert_withheld(body: &str, reason: &str) {
+    let parsed: Value = serde_json::from_str(body).unwrap();
+    let members: Vec<&str> = parsed
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        members,
+        [
+            "full_session",
+            "legacy",
+            "notices",
+            "path",
+            "run_id",
+            "schema",
+            "seat",
+            "skipped_lines",
+            "transcript",
+            "truncated",
+            "turn",
+            "turns",
+            "unavailable",
+            "unrecognized_records",
+        ]
+    );
+    assert_eq!(parsed["schema"], "brokkr.transcript/v1");
+    assert_eq!(parsed["unavailable"], "unreadable");
+    assert_eq!(parsed["turns"], json!([]));
+    assert_eq!(
+        parsed["notices"],
+        json!([format!(
+            "transcript not shown, since a secrets store it must be masked against cannot be \
+             read: {reason}"
+        )])
+    );
+}
+
+/// #1461: a run pinned to a store that cannot be read withholds the browser's
+/// transcript, and the 404's document names that store and why.
+#[test]
+fn a_run_pinned_to_an_unreadable_store_names_it_in_the_404() {
+    use std::os::unix::fs::PermissionsExt;
+    let mut env = EnvGuard::lock();
+    let (home, projects) = claude_projects_home();
+    let said = "{\"type\":\"assistant\",\"message\":{\"content\":\"says fake?pinned*1461\"}}\n";
+    std::fs::write(projects.join("seat/abcd-1234.jsonl"), said).unwrap();
+    env.set("HOME", home.path());
+    let held = tempfile::tempdir().unwrap();
+    let pinned = held.path().join("kept.env");
+    brokkr_hands::secret::store_set(&pinned, "GH_TOKEN", "fake?pinned*1461").unwrap();
+    let (_dir, db, key) = pinned_to(&pinned);
+    std::fs::set_permissions(&pinned, std::fs::Permissions::from_mode(0o000)).unwrap();
+
+    let response = transcript_route(&db, &key);
+
+    assert_eq!(response.status, "404 Not Found", "{}", response.body);
+    assert!(
+        !response.body.contains("fake?pinned*1461"),
+        "{}",
+        response.body
+    );
+    assert_withheld(
+        &response.body,
+        &format!(
+            "cannot read secrets store {}: Permission denied (os error 13)",
+            pinned.display()
+        ),
+    );
+}
+
+/// `participant_fixture`'s Claude journal again, its run pinned to `store` on
+/// `run/started`.
+fn pinned_to(store: &std::path::Path) -> (tempfile::TempDir, std::path::PathBuf, String) {
+    let (_source, unpinned, key) = participant_fixture(None, Some("claude"), Some("abcd-1234"));
+    let events = Store::open(&unpinned).unwrap().load("r1").unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let db = dir.path().join("forge.db");
+    let mut journal = Store::open(&db).unwrap();
+    journal
+        .create_run("r1", "feat", "self", &json!({"files": {}}))
+        .unwrap();
+    for event in events {
+        let mut payload = event.payload;
+        if event.event_type == brokkr_core::envelope::EventType::RunStarted {
+            payload["secrets_store"] = json!(store);
+        }
+        journal
+            .append_next("r1", event.event_type, payload, None, None)
+            .unwrap();
+    }
+    (dir, db, key)
 }
 
 /// A drilled seat's prose lands BETWEEN journal checkpoints, so the

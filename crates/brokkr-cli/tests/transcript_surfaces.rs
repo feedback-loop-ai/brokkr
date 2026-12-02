@@ -191,6 +191,16 @@ fn journal_with_manifest(db: &Path, manifest: Value, started: Value, checkpoint:
 
 /// The shared reader's result for `world`'s recorded reference. A
 /// recorded reference needs no projects home, so the shell passes none.
+/// The one masked notice for `names`, naming the store beside `world`'s
+/// journal.
+fn masked_notice(world: &World, names: &str) -> String {
+    format!(
+        "secrets masked against current values from {} for {names}; a value rotated or removed \
+         since the run is not masked",
+        world.db.with_file_name("secrets.env").display()
+    )
+}
+
 fn world_subject(world: &World) -> brokkr_view::Subject {
     brokkr_view::Subject {
         run: "r222".to_string(),
@@ -1144,12 +1154,10 @@ fn the_command_masks_a_bound_value_and_states_what_a_rotation_leaves() {
         "ghp-bound-7f3a9c",
     )
     .unwrap();
-    let notice = "secrets masked against the store's current values for GH_TOKEN; a value \
-                  rotated or removed since the run is not masked";
 
     let json_face = command(&world, &["--json"]);
     assert!(json_face.status.success());
-    let document = parse(&json_face);
+    let (notice, document) = (masked_notice(&world, "GH_TOKEN"), parse(&json_face));
     assert_eq!(
         document["turns"][0]["blocks"][0]["text"],
         "now [secret:GH_TOKEN], before ghp-rotated-0c11"
@@ -1303,11 +1311,7 @@ fn assert_metadata_stays_out_of_surfaces(
     assert_eq!(format!("{}\n", browser.body).as_bytes(), json_face.stdout);
     assert_eq!(
         document["notices"],
-        json!([
-            notice,
-            "secrets masked against the store's current values for GH_TOKEN; a value \
-             rotated or removed since the run is not masked"
-        ])
+        json!([notice, masked_notice(&world, "GH_TOKEN")])
     );
 }
 
@@ -1535,6 +1539,59 @@ fn agy_masks_json_text_secret_in_command_line_on_all_three_surfaces() {
         doc["turns"][0]["blocks"][1]["text"],
         r#"run_command CommandLine="echo [secret:JSON_SECRET]""#
     );
+}
+
+/// #1461: a store beside the journal that stands and cannot be read refuses
+/// the transcript on every surface. The command names the store and why, the
+/// terminal draws the same words, the browser answers its refused document,
+/// and the value the session file holds reaches none of them.
+#[test]
+fn a_store_that_cannot_be_read_refuses_every_surface_and_shows_no_prose() {
+    use std::os::unix::fs::PermissionsExt;
+    let _env = EnvGuard::lock();
+    const SENTINEL: &str = "fake?surface*sentinel-1461br2";
+
+    let body = format!(
+        "{{\"type\":\"assistant\",\"message\":{{\"role\":\"assistant\",\"content\":\"said \
+         {SENTINEL}\"}}}}\n"
+    );
+    let world = make_world("claude-session", "abcd-1234", &body);
+    let store = world.dir.path().join("secrets.env");
+    brokkr_hands::secret::store_set(&store, "SURFACE_SECRET", SENTINEL).unwrap();
+    std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let why = format!(
+        "cannot be read: refusing secrets store {}: permissions 644 are broader than 0600",
+        store.display()
+    );
+
+    let text_face = command(&world, &[]);
+    assert!(!text_face.status.success(), "{text_face:?}");
+    let stderr = String::from_utf8_lossy(&text_face.stderr);
+    assert_eq!(stderr.matches(&why).count(), 1, "said once: {stderr}");
+    let json_face = command(&world, &["--json"]);
+    assert_eq!(parse(&json_face)["unavailable"], "unreadable");
+    assert_eq!(parse(&json_face)["turns"], json!([]));
+    assert_eq!(
+        parse(&json_face)["notices"],
+        json!([format!(
+            "transcript not shown, since a secrets store it must be masked against {why}"
+        )])
+    );
+    same_bytes_in_the_browser(&world, &json_face, "404 Not Found");
+
+    // The terminal's refused pane paints the read's explanation.
+    let read =
+        brokkr_cli::tui_transcript_for_test(&world.db, "r222", &world_subject(&world)).unwrap();
+    assert!(read.turns.is_empty(), "{:?}", read.turns);
+    let explanation = read.explanation.as_deref().unwrap_or("");
+    assert!(explanation.contains(&why), "{explanation}");
+
+    let terminal = format!("{read:?}");
+    assert!(!terminal.contains(SENTINEL), "{terminal}");
+    for shown in [&text_face.stdout, &text_face.stderr, &json_face.stdout] {
+        let shown = String::from_utf8_lossy(shown);
+        assert!(!shown.contains(SENTINEL), "{shown}");
+    }
 }
 
 /// #1227 Y1: `local_transcript::mask_secrets` visits `Turn.ts` alongside block

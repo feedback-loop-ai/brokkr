@@ -647,8 +647,8 @@ impl World {
     }
 
     /// The refusal [`World::load`] gives for this world's crossings, or
-    /// `None` when every one of them is what its map says it is.
-    fn crossing_failure(&self) -> Option<WorldError> {
+    /// `None` when every one of them is what its map says it is, as read.
+    pub fn crossing_failure(&self) -> Option<WorldError> {
         first_crossing_failure(&self.reports)
     }
 

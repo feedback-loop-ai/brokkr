@@ -319,14 +319,9 @@ fn route_name(name: &str) -> bool {
 
 /// The grammar decision 0012 gives a bindable name, quoted verbatim in
 /// the refusal above: a credential a route names is the same variable a
-/// binding would carry.
+/// binding would carry, so `auth::credentials` judges it by the binding's
+/// own rule, `brokkr_hands::secret::validate_name`.
 pub(super) const SECRET_NAME_GRAMMAR: &str = "^[A-Z][A-Z0-9_]*$";
-
-fn secret_name(name: &str) -> bool {
-    let mut characters = name.chars();
-    matches!(characters.next(), Some(first) if first.is_ascii_uppercase())
-        && characters.all(|c| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_')
-}
 
 /// Decision 0036 ruling 2's route resolver, and the whole of it. Three
 /// cases, and the asymmetry between the last two is the whole point:

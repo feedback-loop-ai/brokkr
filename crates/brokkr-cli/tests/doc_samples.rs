@@ -245,7 +245,7 @@ const fn added(place: Place, exit: Exit) -> Sample {
     }
 }
 
-const SAMPLED: [Sample; 33] = [
+const SAMPLED: [Sample; 34] = [
     Sample {
         doc: "docs/guides/agent-library.md",
         prompt: "$ brokkr library agents list",
@@ -518,6 +518,15 @@ const SAMPLED: [Sample; 33] = [
         stream: Stream::Stderr,
         exit: Exit::Success,
         stdin: None,
+    },
+    Sample {
+        doc: "docs/guides/secrets.md",
+        prompt: "$ brokkr system secrets set --host DASHSCOPE_API_KEY",
+        argv: &["system", "secrets", "set", "--host", "DASHSCOPE_API_KEY"],
+        place: Place::Folder("rust"),
+        stream: Stream::Stderr,
+        exit: Exit::Success,
+        stdin: Some(SECRET),
     },
 ];
 
@@ -1442,6 +1451,7 @@ fn the_scaffolds_samples_wait_for_a_box() {
             "$ brokkr system secrets set GITHUB_TOKEN",
             "$ brokkr system secrets list",
             "$ brokkr system secrets remove GITHUB_TOKEN",
+            "$ brokkr system secrets set --host DASHSCOPE_API_KEY",
         ]
     );
 }

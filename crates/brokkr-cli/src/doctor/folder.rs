@@ -6,7 +6,6 @@
 //! runtime's one judgement ([`places::Layout::old`]), read without the
 //! moves a refusal lists, and its words are the refusal's own openings.
 
-use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use brokkr_runtime::bundle::Bundle;
@@ -14,7 +13,7 @@ use brokkr_runtime::launch::compile_for;
 use brokkr_runtime::places::{self, Kind, Old, FOLDER};
 use brokkr_runtime::realms::{World, WorldError};
 
-use super::{Report, Seats};
+use super::{BundleCredentials, Report, Seats};
 use crate::dsh_key::{Line, Reach, Source};
 use crate::folder::{DoctorDefaults, FolderError, Found, Opening};
 use crate::recipes::personal::{Origin, ShelfPath};
@@ -66,9 +65,9 @@ impl Inspected {
     /// (decision 0040 ruling 4), `declared` the names the compiled
     /// bundle's seats declare. A folder whose compile refuses is a bundle
     /// that did not compile, never no bundle given.
-    pub(super) fn seats<'a>(&self, declared: Option<&'a BTreeSet<String>>) -> Seats<'a> {
-        match (self, declared) {
-            (_, Some(declared)) => Seats::Declared(declared),
+    pub(super) fn seats<'a>(&self, creds: Option<BundleCredentials<'a>>) -> Seats<'a> {
+        match (self, creds) {
+            (_, Some(creds)) => Seats::Declared(creds),
             (Inspected::Given(..) | Inspected::Folder { .. }, None) => Seats::BundleDidNotCompile,
             (Inspected::Neither, None) => Seats::NoBundleGiven,
         }

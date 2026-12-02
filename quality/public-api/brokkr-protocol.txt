@@ -29,6 +29,14 @@ pub enum brokkr_protocol::adapter_data::HarnessAuthError
 pub brokkr_protocol::adapter_data::HarnessAuthError::Name(alloc::string::String)
 pub brokkr_protocol::adapter_data::HarnessAuthError::Repeated(alloc::string::String)
 pub brokkr_protocol::adapter_data::HarnessAuthError::Shape(alloc::string::String)
+pub enum brokkr_protocol::adapter_data::NotDeliveredReason
+pub brokkr_protocol::adapter_data::NotDeliveredReason::NoHands
+pub brokkr_protocol::adapter_data::NotDeliveredReason::UnboxedBoundary(brokkr_protocol::native_controls::SealedBoundary)
+pub brokkr_protocol::adapter_data::NotDeliveredReason::UnsealedLaunch
+pub enum brokkr_protocol::adapter_data::RouteCredentialDelivery
+pub brokkr_protocol::adapter_data::RouteCredentialDelivery::DeclaredNotDelivered(brokkr_protocol::adapter_data::NotDeliveredReason)
+pub brokkr_protocol::adapter_data::RouteCredentialDelivery::Delivered
+pub brokkr_protocol::adapter_data::RouteCredentialDelivery::NotDsh
 pub enum brokkr_protocol::adapter_data::ServingShape
 pub brokkr_protocol::adapter_data::ServingShape::Agy
 pub brokkr_protocol::adapter_data::ServingShape::Claude
@@ -76,12 +84,15 @@ pub const brokkr_protocol::adapter_data::ACCESS: &str
 pub const brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2]
 pub const brokkr_protocol::adapter_data::CLAUDE_SELECTORS_BARE: [&str; 8]
 pub const brokkr_protocol::adapter_data::OBSERVATION_KEY: &str
+pub const brokkr_protocol::adapter_data::ROUTE_CREDENTIAL: &str
 pub const brokkr_protocol::adapter_data::TOOL_IDENTIFIER_LIMIT: usize
 pub fn brokkr_protocol::adapter_data::driver_kind(brokkr_protocol::adapter_data::AdapterKind) -> core::option::Option<&'static str>
 pub fn brokkr_protocol::adapter_data::driver_kinds() -> [&'static str; 3]
 pub fn brokkr_protocol::adapter_data::dsh_route(&str) -> &str
 pub fn brokkr_protocol::adapter_data::harness_auth(&serde_json::value::Value) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_protocol::adapter_data::HarnessAuthError>
 pub fn brokkr_protocol::adapter_data::resume_shape_covers(&[&str], &[&str], core::option::Option<&str>, &str, &str, &str) -> bool
+pub fn brokkr_protocol::adapter_data::route_credential_delivery(core::option::Option<brokkr_protocol::adapter_data::AdapterKind>, core::option::Option<&brokkr_protocol::native_controls::SealedServing>) -> brokkr_protocol::adapter_data::RouteCredentialDelivery
+pub fn brokkr_protocol::adapter_data::sealed_servers(&brokkr_protocol::native_controls::SealedServing) -> brokkr_protocol::native_controls::mcp::SealedServers
 pub fn brokkr_protocol::adapter_data::split_route(&str) -> (core::option::Option<&str>, &str)
 pub fn brokkr_protocol::adapter_data::tool_identifier(&str) -> core::result::Result<(), alloc::string::String>
 pub mod brokkr_protocol::base64

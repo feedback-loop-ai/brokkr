@@ -322,10 +322,10 @@ fn diagnosed(sealed: &Sealed, digest: &str, taken: Duration) -> String {
 
 #[test]
 fn a_handoff_that_fails_after_the_lookup_starts_no_server() {
-    // A name the store lacks and a value no environment holds are decision
-    // 0012's own causes; a value with NUL the bootstrap refuses after the
-    // whole frame, and one past the frame's bound the broker never sends:
-    // each the handoff's cause. None starts the server. The value no
+    // A name the store lacks, a value no environment holds and a value
+    // holding NUL are decision 0012's own causes (the binder refuses a NUL
+    // before any frame since #1461); one past the frame's bound the broker
+    // never sends: the handoff's cause. None starts the server. The value no
     // environment holds is long enough that no listed encoding of it
     // occurs by chance in what the broker writes ([`CHANCE_FREE`]).
     let not_utf8 = b"\xff\xfe".repeat(8);
@@ -338,6 +338,9 @@ fn a_handoff_that_fails_after_the_lookup_starts_no_server() {
             sealed.path("store/secrets.env").display()
         )),
         "not UTF-8" => Refusal::Name("secret 'DOCS_TOKEN' is not valid UTF-8".into()),
+        "NUL" => Refusal::Name(
+            "secret 'DOCS_TOKEN' holds a NUL byte, which no environment value can carry".into(),
+        ),
         _ => Refusal::Handoff,
     };
     let not_utf8 = [b"DOCS_TOKEN=".as_slice(), &not_utf8, b"\n"].concat();

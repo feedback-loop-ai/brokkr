@@ -23,6 +23,8 @@ const PINS: &[(&str, &[&str])] = &[
             "driver_conformance.rs",
             // The compiler composed the engine's arguments before retargeting.
             "qoder_driver.rs",
+            // The engine wrapper execs the built image behind its own fakes.
+            "route_credential_delivery.rs",
             // The compile fixture substitutes only the composed engine path.
             "route_overlay_driver.rs",
             // The fake adapter config also names its provider executable.

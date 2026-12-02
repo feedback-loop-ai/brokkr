@@ -303,7 +303,14 @@ fn brokkr_runtime_production_code_never_touches_the_secret_store() {
         }
         let source = std::fs::read_to_string(&path).unwrap();
         let production = source.split("#[cfg(test)]").next().unwrap();
-        for needle in ["resolve_bindings", "read_store", "store_names", "store_set"] {
+        for needle in [
+            "resolve_bindings",
+            "read_store",
+            "store_names",
+            "store_bindings",
+            "store_bindability",
+            "store_set",
+        ] {
             assert!(
                 !production.contains(needle),
                 "{} names secret-store function '{needle}' in production code",

@@ -85,6 +85,7 @@ pub(super) fn judge_mapped_hands(
                 resume: Default::default(),
                 hands_notice: None,
                 route_overlay: entry.route_overlay.clone(),
+                route_credential: entry.route_credential.clone(),
                 // The entry's own lowering, refused or composed, never a
                 // valid empty one standing in for it (design D5.7).
                 lowering: entry.lowering.clone(),
@@ -139,6 +140,7 @@ pub(super) fn resolved_candidates(
             resume: candidate.resume.clone(),
             hands_notice: candidate.hands_notice.clone(),
             route_overlay: candidate.route_overlay.clone(),
+            route_credential: candidate.route_credential.clone(),
             lowering: expand_lowering(engine, dir, &candidate.lowering),
         });
     }
