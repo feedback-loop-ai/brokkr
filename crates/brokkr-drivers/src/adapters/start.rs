@@ -122,7 +122,7 @@ pub(super) fn start_prompt(
 
 /// [`super::serve_with`] for the suites' starts that seal no broker.
 #[cfg(test)]
-pub(super) fn serve_io(
+pub(crate) fn serve_io(
     kind: AdapterKind,
     extra: &[String],
     input: impl std::io::BufRead,
@@ -134,7 +134,7 @@ pub(super) fn serve_io(
 /// The `hello` and the `start` of `effect`/`attempt` on seat `work` that
 /// the suites' wires open with, `input` the start's.
 #[cfg(test)]
-pub(super) fn hello_and_start(input: Value) -> (String, String) {
+pub(crate) fn hello_and_start(input: Value) -> (String, String) {
     let line = |message: crate::EngineMessage| {
         serde_json::to_string(&crate::Message::new(message.into())).unwrap()
     };

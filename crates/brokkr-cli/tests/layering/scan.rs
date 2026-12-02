@@ -117,19 +117,30 @@ const SOURCES: [&str; 8] = [
 const LITERAL: &str = "<literal>";
 
 /// A token and the line it starts on.
-type Token = (usize, String);
+pub(super) type Token = (usize, String);
 
 /// The token at `at`, or `""` past the end.
-fn text(tokens: &[Token], at: usize) -> &str {
+pub(super) fn text(tokens: &[Token], at: usize) -> &str {
     tokens.get(at).map_or("", |(_, token)| token.as_str())
 }
 
-fn is_word(c: char) -> bool {
-    c.is_alphanumeric() || c == '_'
+/// Rust `Pattern_White_Space` (including LRM/RLM) plus standard Unicode whitespace.
+fn is_space(c: char) -> bool {
+    c.is_whitespace() || matches!(c, '\u{200E}' | '\u{200F}')
 }
 
-fn is_ident(token: &str) -> bool {
-    token.starts_with(|c: char| c.is_alphabetic() || c == '_') && token.chars().all(is_word)
+/// Whether `c` continues a Rust word token: ASCII alphanumeric, `_`, or any
+/// non-ASCII non-whitespace scalar (covering Unicode `XID_Start`/`XID_Continue`
+/// including combining marks, connector punctuation, and `Other_ID_*`, since
+/// every Rust punctuator and delimiter outside literals/comments is ASCII).
+fn is_word(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_' || (!c.is_ascii() && !is_space(c))
+}
+
+pub(super) fn is_ident(token: &str) -> bool {
+    token.starts_with(|c: char| {
+        c.is_ascii_alphabetic() || c == '_' || (!c.is_ascii() && !is_space(c))
+    }) && token.chars().all(is_word)
 }
 
 fn word_end(chars: &[char], at: usize) -> usize {
@@ -143,7 +154,10 @@ fn word_end(chars: &[char], at: usize) -> usize {
 /// every other non-space character is its own. Beside the tokens, the
 /// source text of every [`LITERAL`] token, keyed by the token's index,
 /// quotes and prefixes included.
-fn lex_with_literals(source: &str) -> (Vec<Token>, BTreeMap<usize, String>) {
+pub(super) fn lex_with_literals(source: &str) -> (Vec<Token>, BTreeMap<usize, String>) {
+    // rustc strips a leading UTF-8 BOM (U+FEFF) before lexing; stripping it
+    // here prevents `is_word` from fusing a BOM onto the file's first token.
+    let source = source.strip_prefix('\u{FEFF}').unwrap_or(source);
     let chars: Vec<char> = source.chars().collect();
     let (mut tokens, mut literals) = (Vec::new(), BTreeMap::new());
     let (mut at, mut line) = (0, 1);
@@ -171,7 +185,7 @@ fn next_token(chars: &[char], at: usize) -> (usize, Option<String>) {
         ('\'', _) => char_or_lifetime(chars, at),
         (':', Some(':')) => (at + 2, Some("::".into())),
         (c, _) if is_word(c) => word_or_literal(chars, at),
-        (c, _) if c.is_whitespace() => (at + 1, None),
+        (c, _) if is_space(c) => (at + 1, None),
         (c, _) => (at + 1, Some(c.to_string())),
     }
 }
@@ -258,12 +272,26 @@ fn word_or_literal(chars: &[char], at: usize) -> (usize, Option<String>) {
 /// A `use` tree in a form the reader does not know.
 struct Unreadable;
 
-/// One path a `use` tree imports, the line of its last segment, and
-/// whether it is renamed.
-struct Import {
-    line: usize,
-    path: Vec<String>,
-    renamed: bool,
+/// One path a `use` tree imports, the line of its last segment, and its
+/// alias when renamed (`as <alias>`).
+pub(super) struct Import {
+    pub(super) line: usize,
+    pub(super) path: Vec<String>,
+    pub(super) alias: Option<String>,
+}
+
+/// Parse a `use` item starting at `*at` (immediately after `use`) into
+/// flattened [`Import`]s, returning `None` if unreadable or not terminated by
+/// `;`. Advances `*at` to the terminating `;` when `Some`.
+pub(super) fn parse_use_item(tokens: &[Token], at: &mut usize) -> Option<Vec<Import>> {
+    let mut end = *at;
+    let mut imports = Vec::new();
+    if use_tree(tokens, &mut end, Vec::new(), &mut imports).is_ok() && text(tokens, end) == ";" {
+        *at = end;
+        Some(imports)
+    } else {
+        None
+    }
 }
 
 /// Resolves the `use` tree at `at` onto `path`, nested groups, `self`,
@@ -292,11 +320,15 @@ fn use_tree(
         match (glob, text(tokens, *at)) {
             (false, "::") => *at += 1,
             (false, "as") => {
+                let alias = text(tokens, *at + 1);
+                if !is_ident(alias) {
+                    return Err(Unreadable);
+                }
                 *at += 2;
                 imports.push(Import {
                     line,
                     path,
-                    renamed: true,
+                    alias: Some(alias.to_string()),
                 });
                 return Ok(());
             }
@@ -304,7 +336,7 @@ fn use_tree(
                 imports.push(Import {
                     line,
                     path,
-                    renamed: false,
+                    alias: None,
                 });
                 return Ok(());
             }
@@ -358,7 +390,7 @@ fn import_refusal(import: &Import) -> Option<(usize, String)> {
     if path.len() > 1 && path.last().is_some_and(|segment| segment == "self") {
         path.pop();
     }
-    if path.len() == 1 && import.renamed {
+    if path.len() == 1 && import.alias.is_some() {
         return Some((import.line, format!("a rename of {}", path[0])));
     }
     (!pure_std(&path)).then(|| {
@@ -393,10 +425,8 @@ fn std_refusals(tokens: &[Token]) -> Vec<(usize, String)> {
     while at < tokens.len() {
         let line = tokens[at].0;
         if text(tokens, at) == "use" && text(tokens, at + 1) != "<" {
-            let (mut end, mut imports) = (at + 1, Vec::new());
-            if use_tree(tokens, &mut end, Vec::new(), &mut imports).is_ok()
-                && text(tokens, end) == ";"
-            {
+            let mut end = at + 1;
+            if let Some(imports) = parse_use_item(tokens, &mut end) {
                 found.extend(imports.iter().filter_map(import_refusal));
                 at = end + 1;
                 continue;
@@ -597,7 +627,7 @@ fn admitted_exemption(tokens: &[Token], blocks: &Blocks, at: usize, end: usize) 
 
 /// The index of the bracket closing the one opening at `open`, `(`, `[`
 /// or `{`, counting only brackets of that kind, or `None` if it never does.
-fn closing(tokens: &[Token], open: usize) -> Option<usize> {
+pub(super) fn closing(tokens: &[Token], open: usize) -> Option<usize> {
     let (opener, closer) = match text(tokens, open) {
         "(" => ("(", ")"),
         "[" => ("[", "]"),
@@ -668,7 +698,7 @@ fn gated_by_cfg_test(tokens: &[Token], attributes: &[(usize, usize)]) -> bool {
 
 /// Whether the item or attribute at `at` sits under exactly
 /// `#[cfg(test)]`, among the outer attributes written before it.
-fn cfg_test_gated(tokens: &[Token], at: usize) -> bool {
+pub(super) fn cfg_test_gated(tokens: &[Token], at: usize) -> bool {
     gated_by_cfg_test(tokens, &outer_attributes(tokens, at))
 }
 
@@ -1210,10 +1240,10 @@ fn the_scanner_refuses_every_form_its_allowlists_do_not_name() {
 /// reaches outside exactly `#[cfg(test)]`, the files only test code
 /// reaches, and each production declaration the scan cannot follow.
 #[derive(Default)]
-struct ModuleTree {
-    production: BTreeSet<PathBuf>,
-    test_only: BTreeSet<PathBuf>,
-    refused: Vec<String>,
+pub(super) struct ModuleTree {
+    pub(super) production: BTreeSet<PathBuf>,
+    pub(super) test_only: BTreeSet<PathBuf>,
+    pub(super) refused: Vec<String>,
 }
 
 /// The directory a file's child modules live in: its own for `lib.rs`,
@@ -1288,7 +1318,7 @@ fn module_file(
 /// `#[cfg(test)]`, or inside one, is test code. Every production `mod` the
 /// resolver does not follow, one generated in a `macro_rules!` body
 /// included, is refused rather than skipped.
-fn resolve_modules(root: &Path, lib: &Path) -> ModuleTree {
+pub(super) fn resolve_modules(root: &Path, lib: &Path) -> ModuleTree {
     let mut tree = ModuleTree::default();
     let mut pending = vec![(lib.to_path_buf(), false)];
     let mut seen = BTreeSet::new();

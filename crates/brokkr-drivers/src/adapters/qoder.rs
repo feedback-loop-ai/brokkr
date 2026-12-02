@@ -28,21 +28,23 @@
 //! `hook_diagnostics`, are rows the fold passes over as it passes over any
 //! row it does not read.
 
-use std::io::BufRead;
 use std::path::Path;
 
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use super::claude_fold::{ClaudeFold, Source};
+use super::claude_fold::{fold_stream_event_with, ClaudeFold, Source};
 use super::escapes::plain_evidence;
 use super::mcp::{self, McpRefusal};
 use super::row::{Pin, Row};
-use super::stream_turn::{plain, Observed, STOPPED_AT_REFUSAL, UNCONCLUDED};
-use super::{
-    fold_stream_event, io_context, lost, model_token, secret, spawn_fed, Emitted, Invocation,
-    LaunchTerminal,
-};
+use super::spawn::FedChild;
+use super::stderr::StderrEnd;
+#[cfg(test)]
+use super::stream_turn::STOPPED_AT_REFUSAL;
+use super::stream_turn::{plain, turn_read, Line, Observed, Turn};
+use super::{model_token, secret, spawn_fed, Emitted, Invocation, LaunchTerminal};
+use crate::drivers::qoder::QoderDriver;
+use crate::drivers::{ArgvBuilder, HarnessDriver};
 use crate::native_controls::mcp::qoder::isolation;
 use crate::transcript::{Kind as TranscriptKind, Transcript};
 use crate::{PreSessionRefusal, RefusalClass};
@@ -94,7 +96,7 @@ const CRASHED: &str = "unexpected critical error";
 /// Why a seat's argv is not launched. Each names what was written, never a
 /// value (AS3).
 #[derive(Debug, Error)]
-pub(super) enum LaunchError {
+pub(crate) enum LaunchError {
     /// Qoder keeps no session (`--no-session-persistence`), so a start
     /// offered a rejoin has nothing to rejoin and is refused (U4).
     #[error(
@@ -151,10 +153,10 @@ pub(super) enum LaunchError {
 /// A qoder seat's `-m` value, built once at launch and only from a
 /// [`plain`] id (Z1), compared in [`Row::pin`].
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct ModelPin(String);
+pub(crate) struct ModelPin(String);
 
 impl ModelPin {
-    pub(super) fn parse(value: &str) -> Option<ModelPin> {
+    pub(crate) fn parse(value: &str) -> Option<ModelPin> {
         plain(value).then(|| ModelPin(value.to_string()))
     }
 
@@ -175,9 +177,9 @@ impl std::fmt::Display for ModelPin {
 
 /// One qoder launch: the command spawned and the id it pins.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Launch {
-    command: Vec<String>,
-    pin: ModelPin,
+pub(crate) struct Launch {
+    pub(crate) command: Vec<String>,
+    pub(crate) pin: ModelPin,
 }
 
 /// The launch for `extra`, the arguments behind the driver's `--`, served
@@ -210,14 +212,15 @@ fn launch(bin: &str, extra: &[String], engine: Engine<'_>) -> Result<Launch, Lau
         }
     }
     let pin = pin.ok_or(LaunchError::Unpinned)?;
-    let mut command = vec![bin.to_string()];
-    command.extend(HEAD.iter().map(|part| part.to_string()));
-    command.extend(granted(extra, engine.grants));
-    command.extend(isolation(engine.file));
-    command.extend(TOOLS.iter().map(|part| part.to_string()));
+    let mut builder = ArgvBuilder::new(bin)
+        .args(HEAD)
+        .args(granted(extra, engine.grants))
+        .args(isolation(engine.file))
+        .args(TOOLS);
     if engine.grants.is_empty() {
-        command.extend(META_DENIED.iter().map(|part| part.to_string()));
+        builder = builder.args(META_DENIED);
     }
+    let command = builder.build();
     Ok(Launch { command, pin })
 }
 
@@ -239,6 +242,22 @@ fn granted(extra: &[String], grants: &[String]) -> Vec<String> {
     seat
 }
 
+/// Plan one qoder launch before any provider work: refuse an offered resume,
+/// compose native controls, admit MCP isolation, stage the private MCP file,
+/// and construct the launch argv.
+pub(crate) fn plan_turn(
+    bin: &str,
+    extra: &[String],
+    offered: bool,
+    input: &Value,
+) -> Result<(tempfile::TempDir, Launch), String> {
+    if offered {
+        return Err(LaunchError::Resumed.to_string());
+    }
+    let composed = super::composed_launch("qoder", extra, input)?;
+    prepared(bin, &composed.extra, input, &std::env::temp_dir()).map_err(|error| error.to_string())
+}
+
 /// One qoder seat, start to end: its composed arguments, the launch
 /// [`prepared`] from them, and its turn. `offered` is whether the start
 /// offered a rejoin: the qoder adapter declares no resume, so an offer is
@@ -248,6 +267,7 @@ fn granted(extra: &[String], grants: &[String]) -> Vec<String> {
 /// and the turn's own error alike, and the refusal its invocation carries,
 /// passes the seat's bindings once, last (V4, Z4), through the mask for
 /// re-escaped text, so a value a rendering escaped is masked too (Y2).
+#[cfg(test)]
 pub(super) fn drive(
     bin: &str,
     extra: &[String],
@@ -259,13 +279,8 @@ pub(super) fn drive(
 ) -> Result<Invocation, String> {
     // The seat before its one mask: its errors rendered, not masked.
     let mut driven = || {
-        if offered {
-            return Err(LaunchError::Resumed.to_string());
-        }
-        let composed = super::composed_launch("qoder", extra, input)?;
-        let prepared = prepared(bin, &composed.extra, input, &std::env::temp_dir());
         // The file lives until the turn ends.
-        let (_staged, launch) = prepared.map_err(|error| error.to_string())?;
+        let (_staged, launch) = plan_turn(bin, extra, offered, input)?;
         invoke(&launch, prompt, input, bindings, emit)
     };
     match driven() {
@@ -276,7 +291,10 @@ pub(super) fn drive(
 
 /// `invocation` with its refusal's words masked by `bindings`, as
 /// [`drive`]'s errors are: once, last (Z4).
-fn words_masked(mut invocation: Invocation, bindings: &[secret::BoundSecret]) -> Invocation {
+pub(crate) fn words_masked(
+    mut invocation: Invocation,
+    bindings: &[secret::BoundSecret],
+) -> Invocation {
     invocation.refusal = invocation.refusal.map(|refusal| {
         let words = secret::mask_projected(refusal.words(), bindings);
         refusal.with_words(words)
@@ -323,7 +341,7 @@ fn staged(document: &Value, root: &Path) -> Result<tempfile::TempDir, LaunchErro
 }
 
 /// Qoder's pin admission, before the shared fold reads each row.
-struct QoderFold {
+pub(crate) struct QoderFold {
     pin: ModelPin,
     /// Every measured stream carries exactly one init (Y1).
     initialised: bool,
@@ -337,7 +355,7 @@ struct ConfirmedPin {
 }
 
 /// Why the fold stopped a stream at a row.
-enum Stop {
+pub(crate) enum Stop {
     /// The row itself is refused: a line that is no JSON object, a second
     /// init, or an init naming another model than the pin.
     Refused(PreSessionRefusal),
@@ -347,7 +365,7 @@ enum Stop {
 }
 
 impl QoderFold {
-    fn new(pin: &ModelPin) -> QoderFold {
+    pub(crate) fn new(pin: &ModelPin) -> QoderFold {
         QoderFold {
             pin: pin.clone(),
             initialised: false,
@@ -359,6 +377,11 @@ impl QoderFold {
     /// Whether a row has been folded as a turn of the seat's.
     fn worked(&self) -> bool {
         self.claude.turns > 0
+    }
+
+    /// Whether stdout observed a work turn or settled `result` row.
+    fn observed_work_or_result(&self) -> bool {
+        self.claude.observed_work_or_result()
     }
 
     /// Decide Qoder's admission before folding the row. A provider
@@ -378,15 +401,18 @@ impl QoderFold {
         let row = Row::new(&event, bindings);
         self.confirm(&row, bindings, session_meta)?;
         let model = self.confirmed.as_ref().and_then(|pin| pin.model.as_deref());
-        let classified = fold_stream_event(
+        let driver = QoderDriver;
+        let classify = |row: &Row<'_>| driver.classify_refusal(row);
+        let classified = fold_stream_event_with(
             &row,
             Source::Qoder { model },
             &mut self.claude,
             session_meta,
             transcript,
             emit,
+            classify,
         );
-        Ok(classified.map(provider_refused))
+        Ok(classified)
     }
 
     /// A second init, a different model or work before confirmation stops
@@ -446,10 +472,22 @@ impl QoderFold {
     /// `observed` is Qoder's stderr NOT masked, so no binding can erase a
     /// marker it overlaps (U2). It is only matched here: no byte of it
     /// enters the refusal's words.
+    #[cfg(test)]
     fn ended(
         &self,
         stop: Option<Stop>,
         observed: &Observed,
+        exit_code: i32,
+    ) -> Option<PreSessionRefusal> {
+        self.ended_reading(stop, false, observed, &StderrEnd::Eof, exit_code)
+    }
+
+    pub(crate) fn ended_reading(
+        &self,
+        stop: Option<Stop>,
+        unread: bool,
+        observed: &Observed,
+        stderr_end: &StderrEnd,
         exit_code: i32,
     ) -> Option<PreSessionRefusal> {
         if observed.fell_back() {
@@ -458,7 +496,14 @@ impl QoderFold {
         match stop {
             Some(Stop::Refused(refused)) => Some(refused),
             Some(Stop::Unconfirmed) => Some(unconfirmed(&self.pin)),
-            None => (exit_code == 0 && self.confirmed.is_none()).then(|| unconfirmed(&self.pin)),
+            None if unread => Some(unmeasured_line()),
+            None if exit_code == 0 && self.confirmed.is_none() => Some(unconfirmed(&self.pin)),
+            None if exit_code == 0 => match stderr_end {
+                StderrEnd::Eof => None,
+                StderrEnd::Unreadable(_) => Some(stderr_unverified(&self.pin, "failed")),
+                StderrEnd::Incomplete => Some(stderr_unverified(&self.pin, "ended incomplete")),
+            },
+            None => None,
         }
     }
 
@@ -535,6 +580,19 @@ fn unconfirmed(pin: &ModelPin) -> PreSessionRefusal {
     )
 }
 
+/// Fail closed when Qoder exited 0 after a confirmed init but stderr capture
+/// did not reach EOF: a queued model-fallback notice on stderr cannot be ruled
+/// out. Fixed words only, never echoing raw stderr bytes (U2).
+fn stderr_unverified(pin: &ModelPin, reason: &str) -> PreSessionRefusal {
+    own(
+        "model_unconfirmed",
+        format!(
+            "the seat pinned '{pin}' and Qoder's stderr capture {reason} before EOF, so a model \
+             fallback notice cannot be ruled out"
+        ),
+    )
+}
+
 /// One refusal in the driver's own words, `token: words`, built directly:
 /// no clipping step reads them, so a plain id they name is named whole
 /// (H2). Every one is of the class `other`.
@@ -546,7 +604,7 @@ fn own(token: &str, words: String) -> PreSessionRefusal {
 /// words (H2): none of the provider's text, no excerpt and no other value
 /// of the row reaches them. The HTTP status and the retry-after it parsed
 /// stay as the refusal's fields (decision 0103).
-fn provider_refused(classified: PreSessionRefusal) -> PreSessionRefusal {
+pub(crate) fn provider_refused(classified: PreSessionRefusal) -> PreSessionRefusal {
     let words = match classified.class() {
         RefusalClass::RateLimit => {
             "rate_limit: Qoder's provider refused the turn at its rate limit"
@@ -565,74 +623,101 @@ impl Observed {
     }
 }
 
+/// Mutable fold state carried across one Qoder turn's streamed lines.
+struct QoderTurn {
+    fold: QoderFold,
+    transcript: Transcript,
+    session_meta: Map<String, Value>,
+    refusal: Option<PreSessionRefusal>,
+    stopped: Option<Stop>,
+}
+
 /// Run one qoder turn: the prompt on stdin, every row through
 /// [`QoderFold`], the harness stopped at a refusing row, and the turn's
 /// end read for a refusal its stream did not state. `input` names the
 /// workdir and the result path, as it does for every driver.
-fn invoke(
+pub(crate) fn invoke(
     launch: &Launch,
     prompt: &str,
     input: &Value,
     bindings: &[secret::BoundSecret],
     emit: &mut impl FnMut(&Emitted),
 ) -> Result<Invocation, String> {
-    let path = |key: &str| input.get(key).and_then(Value::as_str).unwrap_or("");
-    let (workdir, result_path) = (path("workdir"), path("result_path"));
-    let mut transcript = Transcript::resolve(TranscriptKind::None)?;
-    let mut fold = QoderFold::new(&launch.pin);
-    let (mut child, stderr_thread) = spawn_fed(&launch.command, prompt, workdir, bindings)?;
-    let stdout = child.stdout.take().expect("piped");
-    let mut session_meta = Map::new();
-    let mut refusal = None;
-    let mut stopped = None;
-    for line in std::io::BufReader::new(stdout).split(b'\n') {
-        // Every line is read, as bytes: one that cannot be read is no JSON
-        // object, so it stops the stream as one that is not (Z3).
-        let line = line.unwrap_or_default();
-        match fold.read(&line, bindings, &mut session_meta, &mut transcript, emit) {
-            Ok(classified) => refusal = refusal.or(classified),
-            Err(stop) => {
-                stopped = Some(stop);
-                break;
+    let workdir = input.get("workdir").and_then(Value::as_str).unwrap_or("");
+    let mut fed = spawn_fed(&launch.command, prompt, workdir, bindings)?;
+    let stdout = std::io::BufReader::new(fed.take_stdout());
+    invoke_on(launch, fed, stdout, input, bindings, emit)
+}
+
+/// Production body of [`invoke`] over an already-spawned [`FedChild`] and
+/// stdout [`std::io::BufRead`] reader so tests can inject stdout read errors
+/// or simulated stderr poll errors without bypassing any turn logic.
+pub(crate) fn invoke_on(
+    launch: &Launch,
+    fed: FedChild,
+    stdout: impl std::io::BufRead,
+    input: &Value,
+    bindings: &[secret::BoundSecret],
+    emit: &mut impl FnMut(&Emitted),
+) -> Result<Invocation, String> {
+    let result_path = input
+        .get("result_path")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let transcript = Transcript::resolve(TranscriptKind::None)?;
+    let mut state = QoderTurn {
+        fold: QoderFold::new(&launch.pin),
+        transcript,
+        session_meta: Map::new(),
+        refusal: None,
+        stopped: None,
+    };
+    let Turn {
+        exit_code,
+        clean,
+        unread,
+        captured,
+    } = turn_read(
+        fed,
+        stdout,
+        &mut state,
+        |state, line| match state.fold.read(
+            line,
+            bindings,
+            &mut state.session_meta,
+            &mut state.transcript,
+            emit,
+        ) {
+            Ok(classified) => {
+                state.refusal = state.refusal.take().or(classified);
+                Line::Read
             }
-        }
-    }
-    let status = match stopped {
-        Some(_) => super::conclude_harness(&mut child)?,
-        None => io_context(child.wait(), UNCONCLUDED)?,
-    };
-    transcript.finish(&mut session_meta, emit);
-    let captured = stderr_thread.take(stopped.is_some());
-    let exit_code = match stopped {
-        Some(_) => STOPPED_AT_REFUSAL,
-        None => lost::exit_code(status),
-    };
+            Err(stop) => {
+                state.stopped = Some(stop);
+                Line::Unsettled
+            }
+        },
+        |state| state.refusal.is_some() || state.fold.observed_work_or_result(),
+    )?;
+    state.transcript.finish(&mut state.session_meta, emit);
     // Read unmasked so no binding erases a marker (U2), and only matched:
     // no refusal, error or late message below carries a byte of it.
     let observed = Observed::of(captured.bytes());
-    let ended = fold.ended(stopped, &observed, exit_code);
+    let ended =
+        state
+            .fold
+            .ended_reading(state.stopped, unread, &observed, captured.end(), exit_code);
     // A seat refused behind a turn already folded, or a result already
-    // written, is no refusal to start, whether the stream stopped at a row
-    // or the model was refused at its end (Z5), and the answer of a model
-    // nobody confirmed is never accepted: the turn ends lost, with no
-    // result of its own, its words the error `lost::invocation_failed`
-    // prints (H4, decision 0006). They pass the seat's bindings in `drive`,
-    // once and last (V4). Delivery is read from the child's real status,
-    // never the stop's reported code: it exited 0 on its own and its result
-    // file exists (H3).
-    let delivered = status.success() && Path::new(result_path).exists();
-    if let Some(late) = ended.as_ref().filter(|_| fold.worked() || delivered) {
+    // written, is no refusal to start (Z5, H3, H4).
+    let delivered = clean && Path::new(result_path).exists();
+    if let Some(late) = ended.as_ref().filter(|_| state.fold.worked() || delivered) {
         return Err(late.words().to_string());
     }
-    let refusal = (ended.or(refusal)).or_else(|| QoderFold::failed(&observed, exit_code));
+    let refusal = (ended.or(state.refusal)).or_else(|| QoderFold::failed(&observed, exit_code));
     Ok(Invocation {
         exit_code,
-        session_meta,
+        session_meta: state.session_meta,
         notes: String::new(),
-        // Stripped first, so a value an escape split is whole when the mask
-        // reads it (U3). It is evidence, no word of the driver's: the shared
-        // driver tells it on its own stderr as it tells every adapter's, and
-        // the journal names it by evidence alone (#1199).
         stderr: captured.evidence(|raw| plain_evidence(raw, bindings)),
         state: None,
         refusal,
@@ -643,4 +728,4 @@ fn invoke(
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;

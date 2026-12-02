@@ -45,7 +45,7 @@ pub(super) fn begins_work(step: Step) -> bool {
 }
 
 pub(crate) struct Emitted {
-    pub(super) step: Step,
+    pub(crate) step: Step,
     pub(crate) row: Value,
     pub(super) identity: Option<CapturedId>,
 }
@@ -76,7 +76,7 @@ impl super::LaunchHold {
     /// Claude and Codex attach the raw identity to their transcript
     /// checkpoint. Dsh confirms its session separately from its retained
     /// directory locator.
-    pub(super) fn observe(&mut self, data: &Emitted, emit: &mut impl FnMut(&Emitted)) {
+    pub(crate) fn observe(&mut self, data: &Emitted, emit: &mut impl FnMut(&Emitted)) {
         emit(data);
         if begins_work(data.step) {
             self.began_work = true;

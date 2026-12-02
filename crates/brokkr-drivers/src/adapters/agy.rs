@@ -23,14 +23,15 @@ use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 use serde_json::{Map, Value};
-use thiserror::Error;
 
 use super::escapes::plain_evidence;
-use super::mcp::{self, McpRefusal};
-use super::spawn::{spawn_fed_in, Unstarted};
-use super::stream_turn::{streamed_lines, Turn, Unconcluded};
+use super::mcp;
+use super::spawn::spawn_fed_in;
+use super::stream_turn::{streamed_lines, Turn};
 use super::{secret, Emitted, Invocation, LaunchTerminal};
+use crate::drivers::ArgvBuilder;
 
+mod errors;
 mod fold;
 mod gate;
 mod hands;
@@ -39,11 +40,17 @@ mod keep;
 mod rejoin;
 mod restore;
 
-use super::stream_turn::{plain, Observed, PLAIN_ID_LIMIT};
+#[cfg(test)]
+use super::mcp::McpRefusal;
+use super::stream_turn::{plain, Observed};
 use super::LaunchHold;
+#[cfg(test)]
 use crate::native_controls::SealedBoundary;
 use crate::PreSessionRefusal;
-use fold::{AgyFold, Failed, Verdict};
+pub(crate) use errors::{Ended, LaunchError};
+#[cfg(test)]
+use fold::Failed;
+use fold::{AgyFold, Verdict};
 pub(super) use gate::{gate, gate_listed};
 use hands::Hands;
 use home::{Home, Homes, Written};
@@ -83,204 +90,6 @@ const OWNED: [&str; 3] = [HOME, PWD, AUTO_UPDATE];
 /// not (`updater-disabled`).
 const NO_UPDATE: &str = "true";
 
-/// Why a seat is not launched. Each names what was written, never a value
-/// (AS3).
-#[derive(Debug, Error)]
-pub(super) enum LaunchError {
-    /// A seat binding one of [`OWNED`] would start agy under its own HOME,
-    /// with the operator's servers, plugins and hooks (J1), walking up
-    /// another `PWD` than the one the workspace check read (L2), or free to
-    /// let agy replace the binary its facts were measured on.
-    #[error(
-        "refusing to invoke the agent CLI: the seat binds a secret named {0}, which the engine \
-         owns for an agy seat (#1200)"
-    )]
-    Owned(&'static str),
-    /// An option the driver does not admit, by its name up to its first
-    /// `=` and never what follows (J6).
-    #[error(
-        "refusing to invoke the agent CLI: the seat's arguments carry '{0}', which brokkr \
-         driver agy does not admit; an agy seat's arguments are --model, --effort and --allow, \
-         each once (#1200)"
-    )]
-    Unadmitted(String),
-    #[error(
-        "refusing to invoke the agent CLI: the seat's arguments carry a value with no option \
-         before it, which brokkr driver agy does not admit (#1200)"
-    )]
-    Positional,
-    #[error("refusing to invoke the agent CLI: the seat's arguments carry '{0}' more than once")]
-    Doubled(&'static str),
-    #[error("refusing to invoke the agent CLI: the seat's arguments carry '{0}' with no value")]
-    Valueless(&'static str),
-    #[error(
-        "refusing to invoke the agent CLI: the seat pins no model with --model; a provisional \
-         seat pins its id (#1200)"
-    )]
-    Unpinned,
-    /// The pin is not a plain model id ([`plain`]), so the words that name
-    /// it could escape it past the mask. They name no byte of it (#1178 Z1).
-    #[error(
-        "refusing to invoke the agent CLI: the agy model pin is not a plain model id (1 to {} \
-         characters: an ASCII letter or digit, then ASCII letters, digits, '.', '_' and '-')",
-        PLAIN_ID_LIMIT
-    )]
-    Unplain,
-    #[error(
-        "refusing to invoke the agent CLI: the seat's --allow carries a rule that is neither \
-         command(…) nor mcp(…), which agy would ignore without a word (#1200)"
-    )]
-    Unruled,
-    /// A rule's target agy could read otherwise than the seat meant (J12).
-    #[error(
-        "refusing to invoke the agent CLI: the seat's --allow carries a rule whose target is \
-         blank, has a blank at an end, or holds a control character or a parenthesis (#1200)"
-    )]
-    Untargeted,
-    #[error(
-        "refusing to invoke the agent CLI: the engine's HOME or executable for the agy seat has \
-         a path that is not UTF-8, so nothing names it exactly (#1200)"
-    )]
-    Unnamed,
-    /// A working directory that cannot be canonicalized, named as the seat
-    /// gave it (K4).
-    #[error(
-        "refusing to invoke the agent CLI: the agy seat's working directory {0} cannot be \
-         resolved: {1}"
-    )]
-    Unrooted(String, #[source] std::io::Error),
-    /// A resolved working directory the child's `PWD` cannot name (L2).
-    /// Nothing of the path is named: escaped, a bound value standing in it
-    /// would no longer match the mask (#1200 U1).
-    #[error(
-        "refusing to invoke the agent CLI: the agy seat's working directory resolves to a path \
-         that is not UTF-8, so the child's PWD cannot name it (#1200)"
-    )]
-    Untexted,
-    /// A workspace that carries agy's own configuration (G6), in the
-    /// working directory or a directory above it (L1, M6).
-    #[error(
-        "refusing to invoke the agent CLI: {} stands in the agy seat's working directory or a \
-         directory above it, and brokkr driver agy refuses a seat there; remove it, or run the \
-         seat elsewhere (#1200)",
-        .0.display()
-    )]
-    Configured(PathBuf),
-    /// A path of the walk that cannot be read is no absence (J8).
-    #[error(
-        "refusing to invoke the agent CLI: the agy seat's workspace path {} cannot be read, so \
-         whether it carries agy's configuration is unknown: {} (#1200)",
-        .0.display(),
-        .1
-    )]
-    Unread(PathBuf, #[source] std::io::Error),
-    #[error(
-        "refusing to invoke the agent CLI: Antigravity CLI is signed out: run `agy` once and \
-         sign in; the login is ~/.gemini/antigravity-cli/antigravity-oauth-token (#1200)"
-    )]
-    SignedOut,
-    /// The engine's HOME could not be made.
-    #[error(
-        "refusing to invoke the agent CLI: the engine's HOME for the agy seat was not made: {0}"
-    )]
-    Unhomed(#[source] std::io::Error),
-    /// The engine HOME's session, which records its owner, was not made.
-    #[error(
-        "refusing to invoke the agent CLI: the engine's HOME for the agy seat was not made: \
-         hands session: {0}"
-    )]
-    Unsessioned(#[source] std::io::Error),
-    /// The engine HOME's session could not take its lock. Like every
-    /// refusal below the temporary directory, it carries no path: one that
-    /// is not UTF-8 renders lossily, and a bound value standing in it would
-    /// no longer match the mask (#1200 V1).
-    #[error(
-        "refusing to invoke the agent CLI: the engine's HOME for the agy seat was not made: its \
-         session's lock could not be taken: {0}"
-    )]
-    Unlocked(#[source] std::io::Error),
-    /// The one parent of the engine's HOME directories, under the
-    /// temporary directory, is not this user's alone (J5). It names no path
-    /// (#1200 V1).
-    #[error(
-        "refusing to invoke the agent CLI: the parent of the engine's HOME directories under the \
-         temporary directory is not a directory of this user's that nobody else may enter, so it \
-         holds no engine HOME for the agy seat (#1200)"
-    )]
-    Unowned,
-    /// A boxed seat granted a native tool: every native tool is switched
-    /// off beside boxed hands, so the grant would do nothing, and it is
-    /// refused rather than dropped (#1224). Its value is never named.
-    #[error(
-        "refusing to invoke the agent CLI: the seat's arguments carry '--allow', and an agy seat \
-         whose hands are boxed takes no native grant: its gate switches off every native tool, \
-         so the grant would do nothing (#1224)"
-    )]
-    BoxedGrant,
-    /// The sealed inputs stand under a boundary that boxes the seat's
-    /// hands, named by its word, and the box's hands were not served: the
-    /// standing fence served the shape as before, or no hands were declared
-    /// (#1224).
-    #[error(
-        "refusing to invoke the agent CLI: the agy seat stands under the {} boundary, which \
-         boxes its hands, and the box's hands were not served, so agy would run with its native \
-         tools; an agy seat under a boundary that boxes is boxed or refused (#1224)",
-        .0.word()
-    )]
-    Unboxed(SealedBoundary),
-    /// The sealed inputs stand under a boundary that boxes the seat's
-    /// hands, and the launch's one MCP admission refused them, for the
-    /// cause it states (#1224).
-    #[error(
-        "refusing to invoke the agent CLI: the agy seat stands under the {} boundary, which \
-         boxes its hands, and the box's hands were not served: {}; an agy seat under a boundary \
-         that boxes is boxed or refused (#1224)",
-        .0.word(),
-        .1
-    )]
-    Unserved(SealedBoundary, #[source] McpRefusal),
-    /// The launch's one MCP admission refused it, in the words every
-    /// driver states it with ([`McpRefusal::at_launch`]).
-    #[error("{}", .0.at_launch())]
-    Mcp(#[from] McpRefusal),
-    /// `resume_context.declared_transcript_kind` was present with a value the
-    /// driver cannot read as [`crate::DeclaredTranscriptKind`] (#1227 W6).
-    #[error("refusing to invoke the agent CLI: {0}")]
-    DeclaredTranscriptKind(#[source] crate::InvalidDeclaredTranscriptKind),
-    /// `resume_context.declared_root_session_kind` was present with a value the
-    /// driver cannot read as a declared root session kind (#1227).
-    #[error("refusing to invoke the agent CLI: {0}")]
-    DeclaredRootSessionKind(#[source] crate::InvalidDeclaredRootSessionKind),
-}
-
-/// How a seat ended with no invocation, typed until [`drive`] renders it
-/// once (#1178 T4): its launch refused, agy not started or not waited on,
-/// its turn failed, a refusal behind work already done, or a shared
-/// helper's own error, which arrives rendered at its own boundary and is
-/// the one end that does (K10).
-#[derive(Debug, Error)]
-enum Ended {
-    #[error(transparent)]
-    Launch(#[from] LaunchError),
-    #[error(transparent)]
-    Unstarted(#[from] Unstarted),
-    #[error(transparent)]
-    Unconcluded(#[from] Unconcluded),
-    #[error(transparent)]
-    Failed(#[from] Failed),
-    #[error("{}", .0.words())]
-    Late(PreSessionRefusal),
-    #[error("{0}")]
-    Driver(String),
-}
-
-/// The shared driver's helpers end in their own words.
-impl From<String> for Ended {
-    fn from(words: String) -> Ended {
-        Ended::Driver(words)
-    }
-}
-
 /// The words the invocation's stderr holds in place of a signed-out agy's:
 /// its sign-in block is a prompt to the operator holding a URL made for one
 /// attempt, and is not evidence (J4).
@@ -290,8 +99,8 @@ const SIGN_IN_WITHHELD: &str =
 
 /// One agy launch: the command spawned and the id it pins.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Launch {
-    pub(super) command: Vec<String>,
+pub(crate) struct Launch {
+    pub(crate) command: Vec<String>,
     pub(super) pin: String,
 }
 
@@ -339,14 +148,13 @@ fn launch(bin: &str, extra: &[String], hands: Hands<'_>) -> Result<Launch, Launc
     for rule in &allowed {
         targeted(target(rule).ok_or(LaunchError::Unruled)?)?;
     }
-    let mut command = vec![bin.to_string()];
-    command.extend(HEAD.iter().map(|part| part.to_string()));
-    command.extend(hands.mode().iter().map(|part| part.to_string()));
-    command.extend([CONTROLS[0].to_string(), pin.clone()]);
-    if let Some(effort) = effort {
-        command.extend([CONTROLS[1].to_string(), effort.clone()]);
-    }
-    command.extend([SETTINGS.to_string(), settings(&allowed)]);
+    let command = ArgvBuilder::new(bin)
+        .args(HEAD)
+        .args(hands.mode().iter().copied())
+        .flag_opt(CONTROLS[0], Some(pin.as_str()))
+        .flag_opt(CONTROLS[1], effort.map(String::as_str))
+        .args([SETTINGS, &settings(&allowed)])
+        .build();
     Ok(Launch {
         command,
         pin: pin.clone(),
@@ -414,14 +222,34 @@ fn stdin_line(prompt: &str) -> String {
 /// How the caller started this agy seat: any offered conversation id and
 /// whether this is a one-turn probe whose checkpoints are discarded (#1227 U4).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(super) struct StartMode<'a> {
-    pub(super) session: Option<&'a str>,
-    pub(super) probe: bool,
+pub(crate) struct StartMode<'a> {
+    pub(crate) session: Option<&'a str>,
+    pub(crate) probe: bool,
+}
+
+impl<'a> StartMode<'a> {
+    /// The conversation id offered for rejoin, or `None` for a cold start
+    /// (including every probe, which never rejoins a prior conversation).
+    ///
+    /// Single source of truth shared by `AgyDriver::plan_launch`,
+    /// `restore::plan_launch_with`, and test helpers (decision 0071 ruling 5)
+    /// so MCP isolation admission (`Cold` vs `Replacement`) and launch
+    /// execution can never diverge.
+    pub(crate) fn offered_session(self) -> Option<&'a str> {
+        self.session.filter(|_| !self.probe)
+    }
+
+    /// Whether this start offers a conversation for rejoin (`Replacement` MCP
+    /// isolation rather than `Cold`).
+    pub(crate) fn is_offered(self) -> bool {
+        self.offered_session().is_some()
+    }
 }
 
 /// One agy seat, start to end. Every error the seat ends with, its launch's
 /// and its turn's alike, is rendered here, once, and passes the seat's
 /// bindings last: no shared path masks an error a driver returns.
+#[cfg(test)]
 pub(super) fn drive(
     pinned: super::Pinned<'_>,
     mode: StartMode<'_>,
@@ -435,7 +263,7 @@ pub(super) fn drive(
 
 /// How a seat `ended`, in its words, masked once through `bindings`: the
 /// one render [`drive`] gives every end.
-fn rendered(ended: &Ended, bindings: &[secret::BoundSecret]) -> String {
+pub(crate) fn rendered(ended: &Ended, bindings: &[secret::BoundSecret]) -> String {
     secret::mask_text(ended.to_string().as_bytes(), bindings)
 }
 
@@ -443,6 +271,7 @@ fn rendered(ended: &Ended, bindings: &[secret::BoundSecret]) -> String {
 /// the driver's own temporary root, HOME and executable, and its turn,
 /// before the one mask. A seat binding a name of [`OWNED`] is refused before
 /// anything else.
+#[cfg(test)]
 fn turn(
     pinned: super::Pinned<'_>,
     mode: StartMode<'_>,
@@ -458,6 +287,7 @@ fn turn(
     )
 }
 
+#[cfg(test)]
 fn turn_with(
     pinned: super::Pinned<'_>,
     mode: StartMode<'_>,
@@ -465,40 +295,56 @@ fn turn_with(
     emit: &mut impl FnMut(&Emitted),
     on_restore: &mut dyn FnMut(rejoin::CopyPoint<'_>),
 ) -> Result<Invocation, Ended> {
+    let prepared = plan_turn(
+        pinned.binary,
+        pinned.extra,
+        input,
+        mode.is_offered(),
+        bindings,
+    )?;
+    invoke_with(&prepared, mode, input, prompt, bindings, emit, on_restore)
+}
+
+/// Validate bindings, compose native controls, and prepare the engine HOME
+/// before any kept conversation is touched (#1227 L7).
+pub(crate) fn plan_turn(
+    bin: &str,
+    extra: &[String],
+    input: &Value,
+    offered: bool,
+    bindings: &[secret::BoundSecret],
+) -> Result<Prepared, Ended> {
     let bound = |name: &&str| bindings.iter().any(|binding| binding.name() == *name);
     if let Some(name) = OWNED.into_iter().find(bound) {
         return Err(LaunchError::Owned(name).into());
     }
-    let composed = super::composed_launch("agy", pinned.extra, input)?;
+    let composed = super::composed_launch("agy", extra, input)?;
     let (temp, operator) = (std::env::temp_dir(), std::env::var_os("HOME"));
     let homes = Homes {
         temp: &temp,
         operator: operator.as_deref().map(Path::new),
     };
     let brokkr = mcp::engine_executable();
-    // Composed fresh before any kept conversation is touched (#1227 L7); the
-    // engine HOME lives until the turn ends.
-    let prepared = prepared(
-        pinned.binary,
+    Ok(prepared(
+        bin,
         &composed.extra,
         input,
-        mode.session.is_some() && !mode.probe,
+        offered,
         homes,
         &brokkr,
-    )?;
-    invoke_with(&prepared, mode, input, prompt, bindings, emit, on_restore)
+    )?)
 }
 
 /// What one launch runs with: the engine's HOME, the launch, and the
 /// resolved working directory, which the child runs in, its `PWD` names
 /// (L2) and the workspace check reads directly before the spawn (M1).
-struct Prepared {
+pub(crate) struct Prepared {
     home: Home,
     operator_home: Option<PathBuf>,
     declared: bool,
     declared_root: bool,
     isolated_resumes: bool,
-    launch: Launch,
+    pub(crate) launch: Launch,
     workdir: String,
 }
 
@@ -561,6 +407,25 @@ fn prepared_with(
     })
 }
 
+pub(crate) fn invoke_prepared(
+    prepared: &Prepared,
+    mode: StartMode<'_>,
+    input: &Value,
+    prompt: &str,
+    bindings: &[secret::BoundSecret],
+    emit: &mut impl FnMut(&Emitted),
+) -> Result<Invocation, Ended> {
+    invoke_with(
+        prepared,
+        mode,
+        input,
+        prompt,
+        bindings,
+        emit,
+        &mut rejoin::noop_hook,
+    )
+}
+
 #[cfg(test)]
 fn invoke(
     prepared: &Prepared,
@@ -609,7 +474,7 @@ fn invoke_with(
     home::unconfigured(&prepared.workdir)?;
     let fed = spawn_fed_in(&command, &line, (&prepared.workdir, &owned), bindings)?;
     let mut session_meta = Map::new();
-    let ended = streamed_lines(fed, |line| {
+    let mut read = |fold: &mut AgyFold<'_>, line: &[u8]| {
         let step = fold.read(line, &mut session_meta, &mut hold, &mut *emit);
         if let Some(lease) = lease.as_mut() {
             if hold.terminal() == LaunchTerminal::Resumed {
@@ -617,9 +482,9 @@ fn invoke_with(
             }
         }
         step
-    })?;
-    let conversation = fold.take_conversation();
-    let pin_confirmed = fold.pinned();
+    };
+    let ended = streamed_lines(fed, &mut fold, &mut read, AgyFold::observed_outcome)?;
+    let (conversation, pin_confirmed) = (fold.take_conversation(), fold.pinned());
     let launch_terminal = hold.terminal();
     let Concluded {
         mut outcome,
@@ -758,4 +623,4 @@ fn judged(
 }
 
 #[cfg(test)]
-pub(super) mod tests;
+pub(crate) mod tests;

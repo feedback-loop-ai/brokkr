@@ -18,10 +18,9 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::{
-    codex_effort_config, codex_launch_and_cold, effort_split, picked, sandbox_split, LaunchPlan,
-    ServingShape,
-};
+use super::{codex_effort_config, effort_split, picked, sandbox_split, LaunchPlan, ServingShape};
+use crate::drivers::codex::codex_launch_and_cold_seat;
+use crate::drivers::SeatArgv;
 use crate::native_controls::grammar::{self, Bound, Pins};
 use crate::native_controls::SERVING_INPUTS;
 
@@ -30,7 +29,7 @@ use crate::native_controls::SERVING_INPUTS;
 /// whether or not the seat binds a secret. `None` where the input hands
 /// none: a launch the engine sealed then refuses ([`Unlaunchable::Storeless`]),
 /// and a driver run by hand carries its own class into the final grammar read.
-pub(super) fn store(input: &Value) -> Option<&str> {
+pub(crate) fn store(input: &Value) -> Option<&str> {
     input.get("secrets_file").and_then(Value::as_str)
 }
 
@@ -49,7 +48,7 @@ pub(super) fn isolating(shape: Option<ServingShape>, input: &Value) -> Vec<Strin
 /// the engine's permission profile bound to `bound`, which leads the
 /// command: where no store is handed, or no class the profile renders is
 /// written, the profile is empty and the passthrough is whole.
-pub(super) fn profiled(passthrough: Vec<String>, bound: Bound<'_>) -> (Vec<String>, Vec<String>) {
+pub(crate) fn profiled(passthrough: Vec<String>, bound: Bound<'_>) -> (Vec<String>, Vec<String>) {
     let (class, kept) = sandbox_split(&passthrough);
     match class.and_then(|class| grammar::rendered(&class, bound)) {
         Some(profile) => (profile, picked(&passthrough, &kept)),
@@ -60,7 +59,7 @@ pub(super) fn profiled(passthrough: Vec<String>, bound: Bound<'_>) -> (Vec<Strin
 /// The class a rejoin re-imposes: the engine's permission profile bound to
 /// `bound`, or, where no store is handed or the class is not one the
 /// profile renders, the assignment `codex exec resume` reads it from.
-pub(super) fn rejoined(class: &str, bound: Bound<'_>) -> Vec<String> {
+pub(crate) fn rejoined(class: &str, bound: Bound<'_>) -> Vec<String> {
     grammar::rendered(class, bound)
         .unwrap_or_else(|| vec!["-c".into(), format!("sandbox_mode=\"{class}\"")])
 }
@@ -70,7 +69,7 @@ pub(super) fn rejoined(class: &str, bound: Bound<'_>) -> Vec<String> {
 /// under `--ignore-user-config`, so a host holding one refuses every Codex
 /// seat.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(super) enum HostConfig {
+pub(crate) enum HostConfig {
     #[error(
         "refusing to invoke the agent CLI: this host holds codex's system configuration at \
          '/etc/codex/config.toml', which codex loads whatever options it is passed, so an MCP \
@@ -106,14 +105,14 @@ impl HostConfig {
 
 /// Whether the host holds `path`: anything but its observed absence, so a
 /// path that cannot be looked at is held, and refuses.
-pub(super) fn present(path: &Path) -> bool {
+pub(crate) fn present(path: &Path) -> bool {
     !matches!(path.try_exists(), Ok(false))
 }
 
 /// Why a Codex launch is refused at the driver's door, before any provider
 /// work (U9c2; SI2; operator ruling of 2026-10-23).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(super) enum Unlaunchable {
+pub(crate) enum Unlaunchable {
     #[error(transparent)]
     Host(#[from] HostConfig),
     #[error(
@@ -152,7 +151,7 @@ pub(super) enum Unlaunchable {
 /// mounts on Linux, where a folder named as written is pinned against a
 /// move, and by matching paths on macOS, where nothing pins one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Sandboxing {
+pub(crate) enum Sandboxing {
     Mounts,
     Paths,
 }
@@ -235,22 +234,44 @@ pub(super) fn admitted(
 /// Why the driver's Codex launch was not composed: refused at its door, or
 /// refused by the composition, which keeps its own words.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(super) enum Unlaunched {
+pub(crate) enum Unlaunched {
     #[error(transparent)]
     Door(#[from] Unlaunchable),
     #[error("{0}")]
     Composition(String),
 }
 
-/// The driver's text of a refused launch, at the one boundary that returns
-/// text, `invoke_with_stager`, the driver's spawn of an agent CLI.
-impl From<Unlaunched> for String {
-    fn from(unlaunched: Unlaunched) -> String {
-        unlaunched.to_string()
-    }
+/// [`launch_on_seat`] under this host's [`Sandboxing`].
+pub(crate) fn launch_on_host_seat(
+    bin: &str,
+    seat: &SeatArgv,
+    workdir: &str,
+    session: Option<&str>,
+    input: &Value,
+    exists: impl Fn(&Path) -> bool,
+) -> Result<(LaunchPlan, Vec<String>), Unlaunched> {
+    launch_on_seat(bin, seat, workdir, session, input, exists, HOST)
 }
 
-/// [`launch_on`] under this host's [`Sandboxing`].
+/// [`codex_launch_and_cold_seat`] on a host `exists` observes, its sandbox
+/// holding paths by `sandboxing`, refused before any provider work, the version
+/// probe included, where [`admitted`] or [`pinnable`] refuses. The refusal
+/// stays typed here; the driver's spawn turns it into its text.
+pub(crate) fn launch_on_seat(
+    bin: &str,
+    seat: &SeatArgv,
+    workdir: &str,
+    session: Option<&str>,
+    input: &Value,
+    exists: impl Fn(&Path) -> bool,
+    sandboxing: Sandboxing,
+) -> Result<(LaunchPlan, Vec<String>), Unlaunched> {
+    admitted(input, workdir, exists)?;
+    pinnable(input, seat.raw(), workdir, sandboxing)?;
+    codex_launch_and_cold_seat(bin, seat, workdir, session, input).map_err(Unlaunched::Composition)
+}
+
+#[cfg(test)]
 pub(super) fn launch_on_host(
     bin: &str,
     extra: &[String],
@@ -262,10 +283,7 @@ pub(super) fn launch_on_host(
     launch_on(bin, extra, workdir, session, input, exists, HOST)
 }
 
-/// [`codex_launch_and_cold`] on a host `exists` observes, its sandbox holding
-/// paths by `sandboxing`, refused before any provider work, the version probe
-/// included, where [`admitted`] or [`pinnable`] refuses. The refusal stays
-/// typed here; the driver's spawn turns it into its text.
+#[cfg(test)]
 pub(super) fn launch_on(
     bin: &str,
     extra: &[String],
@@ -275,9 +293,8 @@ pub(super) fn launch_on(
     exists: impl Fn(&Path) -> bool,
     sandboxing: Sandboxing,
 ) -> Result<(LaunchPlan, Vec<String>), Unlaunched> {
-    admitted(input, workdir, exists)?;
-    pinnable(input, extra, workdir, sandboxing)?;
-    codex_launch_and_cold(bin, extra, workdir, session, input).map_err(Unlaunched::Composition)
+    let seat = SeatArgv::parse_for(crate::adapter_data::AdapterKind::Codex, extra);
+    launch_on_seat(bin, &seat, workdir, session, input, exists, sandboxing)
 }
 
 /// Rebuild unit 5d-fix-c2 (chief F2 of runs
@@ -304,7 +321,7 @@ pub(super) fn launch_on(
 /// from a sealed record. A record naming no `local` class goes on to the
 /// sealed final check. Native controls without a record go on to the
 /// sealed input refusal.
-pub(super) fn inline_final(
+pub(crate) fn inline_final(
     input: &Value,
     composed: &crate::native_controls::Composed,
     isolating: &[String],

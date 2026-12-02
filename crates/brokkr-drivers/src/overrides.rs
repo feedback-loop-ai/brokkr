@@ -111,17 +111,8 @@ impl Override {
     }
 
     /// The override that names what a driver of `kind` runs as.
-    pub(crate) const fn of_driver(kind: crate::adapters::AdapterKind) -> Override {
-        use crate::adapters::AdapterKind;
-        match kind {
-            AdapterKind::Claude => Override::ClaudeBin,
-            AdapterKind::Lanetally => Override::LanetallyBin,
-            AdapterKind::Codex => Override::CodexBin,
-            AdapterKind::Dsh => Override::DshBin,
-            AdapterKind::Qoder => Override::QoderBin,
-            AdapterKind::Agy => Override::AgyBin,
-            AdapterKind::Exec => Override::ExecName,
-        }
+    pub(crate) fn of_driver(kind: crate::adapters::AdapterKind) -> Override {
+        crate::drivers::Driver::of(kind).binary_override()
     }
 }
 

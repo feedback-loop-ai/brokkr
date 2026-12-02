@@ -364,7 +364,7 @@ fn init() -> String {
 /// The tool-less turn's init, assistant and result rows, which name
 /// `Fast`: a whole Qoder stream for a test outside this module (#1199's
 /// all-adapter stderr sentinel).
-pub(in crate::adapters) fn tool_less_rows() -> String {
+pub(crate) fn tool_less_rows() -> String {
     [
         init(),
         row_of(TOOL_LESS, "assistant"),

@@ -6,7 +6,6 @@
 
 use serde_json::Value;
 
-use super::refusal::claude_refusal;
 use super::{row::Row, AdapterKind, Emitted, Step};
 use crate::native_controls::grammar;
 use crate::Probe;
@@ -31,20 +30,20 @@ pub(super) fn requested(start: &Value) -> Result<bool, ProbeRequest> {
 /// One invocation's probe bound: the first answer's checkpoint, and
 /// nothing after it.
 #[derive(Default)]
-pub(super) struct ProbeAnswer {
+pub(crate) struct ProbeAnswer {
     requested: bool,
     answer: Option<Value>,
 }
 
 impl ProbeAnswer {
-    pub(super) fn new(requested: bool) -> ProbeAnswer {
+    pub(crate) fn new(requested: bool) -> ProbeAnswer {
         ProbeAnswer {
             requested,
             answer: None,
         }
     }
 
-    pub(super) fn requested(&self) -> bool {
+    pub(crate) fn requested(&self) -> bool {
         self.requested
     }
 
@@ -57,7 +56,7 @@ impl ProbeAnswer {
 
     /// Has the first answer been admitted? The adapter stops its harness
     /// at that point (decision 0103 ruling 4(a)).
-    pub(super) fn answered(&self) -> bool {
+    pub(crate) fn answered(&self) -> bool {
         self.answer.is_some()
     }
 
@@ -70,24 +69,14 @@ impl ProbeAnswer {
         self.answer = emitted.first().cloned();
     }
 
-    pub(super) fn take(&mut self) -> Option<Value> {
+    pub(crate) fn take(&mut self) -> Option<Value> {
         self.answer.take()
     }
 }
 
 /// Is this event the adapter's model-output answer for a probe?
 pub(super) fn is_answer(kind: AdapterKind, event: &Row<'_>) -> bool {
-    match kind {
-        AdapterKind::Claude | AdapterKind::Lanetally => {
-            event.is("/type", "assistant") && claude_refusal(event).is_none()
-        }
-        AdapterKind::Codex => {
-            event.is("/type", "item.completed")
-                && super::capability_calls::codex_item_is(event, "agent_message")
-        }
-        AdapterKind::Dsh => event.is("/type", "assistant/message"),
-        AdapterKind::Qoder | AdapterKind::Agy | AdapterKind::Exec => false,
-    }
+    crate::drivers::Driver::of(kind).is_probe_answer(event)
 }
 
 /// One checkpoint as a seat row: masked on the parsed strings (decision
@@ -106,51 +95,20 @@ pub(super) fn seat_row(
     let checkpoint = data
         .as_object_mut()
         .expect("driver checkpoints are JSON objects");
-    checkpoint.entry("model").or_insert_with(|| {
-        Value::String(
-            if kind == AdapterKind::Exec {
-                super::MODEL_NOT_APPLICABLE
-            } else {
-                super::MODEL_NOT_REPORTED
-            }
-            .to_string(),
-        )
-    });
+    let (default_model, default_effort) = crate::drivers::Driver::of(kind).default_sentinels();
+    checkpoint
+        .entry("model")
+        .or_insert_with(|| Value::String(default_model.to_string()));
     // The same default, one field over (decision 0035 ruling 3): a fold
     // that read its harness's echo has already written the level.
-    checkpoint.entry("effort").or_insert_with(|| {
-        Value::String(
-            if kind == AdapterKind::Exec {
-                super::EFFORT_NOT_APPLICABLE
-            } else {
-                super::EFFORT_NOT_REPORTED
-            }
-            .to_string(),
-        )
-    });
+    checkpoint
+        .entry("effort")
+        .or_insert_with(|| Value::String(default_effort.to_string()));
     data
 }
 
-/// The seat's validated passthrough has the pin in the compiler's split
-/// or equals form, or in attached form for the adapter's short flag.
-pub(super) fn pinned_model<'a>(extra: &'a [String], model_flag: Option<&str>) -> Option<&'a str> {
-    let mut parts = extra.iter();
-    while let Some(part) = parts.next() {
-        if part == "--model" || Some(part.as_str()) == model_flag {
-            return parts.next().map(String::as_str);
-        }
-        if let Some(value) = part.strip_prefix("--model=") {
-            return Some(value);
-        }
-        if let Some(value) = model_flag.and_then(|flag| part.strip_prefix(flag)) {
-            return Some(value.strip_prefix('=').unwrap_or(value));
-        }
-    }
-    None
-}
-
 /// The short alias for `--model` in `kind`'s native command grammar.
-pub(super) fn model_flag(kind: AdapterKind) -> Option<&'static str> {
+pub(crate) fn model_flag(kind: AdapterKind) -> Option<&'static str> {
     // Qoder reads its declared short flag at its own launch (#1178).
     // The shared reader has no grammar for Qoder (#1256, item 6).
     grammar::grammar(kind.command_name())?
@@ -283,12 +241,12 @@ pub(super) fn accept_and_flush(
 /// a probe can admit the first answer and no second. The capture wraps
 /// the same `watch` the ordinary path uses, so a probe's answer is the
 /// checkpoint that event emitted — never one rebuilt here.
-pub(super) fn fold_capturing(
+pub(crate) fn fold_capturing<T>(
     probe: &mut ProbeAnswer,
     answer_event: bool,
     watch: &mut impl FnMut(&Emitted),
-    fold: impl FnOnce(&mut dyn FnMut(&Emitted)) -> Option<crate::PreSessionRefusal>,
-) -> Option<crate::PreSessionRefusal> {
+    fold: impl FnOnce(&mut dyn FnMut(&Emitted)) -> T,
+) -> T {
     let mut emitted: Vec<Value> = Vec::new();
     let classified = {
         let mut capture = |data: &Emitted| {

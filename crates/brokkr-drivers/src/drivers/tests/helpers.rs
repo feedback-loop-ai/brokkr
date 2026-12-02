@@ -1,0 +1,323 @@
+//! Shared test fixtures and invocation helpers for `drivers::*` unit tests
+//! (decision 0071 rulings 5 and 9).
+
+use std::io::Write;
+use std::os::unix::fs::PermissionsExt;
+use std::path::Path;
+use std::sync::mpsc;
+use std::time::Duration;
+
+use serde_json::{json, Value};
+
+use crate::adapter_data::AdapterKind;
+use crate::adapters::probe::ProbeAnswer;
+use crate::adapters::step::{Emitted, Step};
+use crate::adapters::Invocation;
+use crate::drivers::{
+    invoke_driver, Driver, DriverError, DriverRun, HarnessDriver, LaunchContext, PromptStageError,
+    SeatArgv,
+};
+
+pub(crate) fn strings(items: &[&str]) -> Vec<String> {
+    items.iter().map(|item| (*item).to_string()).collect()
+}
+
+/// Single-quote `raw` for POSIX `/bin/sh`, escaping embedded apostrophes so
+/// `TMPDIR`-derived paths containing `'` never break test scripts.
+pub(crate) fn shell_quote(raw: &str) -> String {
+    format!("'{}'", raw.replace('\'', "'\\''"))
+}
+
+pub(crate) fn executable(dir: &Path, name: &str, body: &str) -> String {
+    let path = dir.join(name);
+    std::fs::write(&path, body).unwrap();
+    let mut perms = std::fs::metadata(&path).unwrap().permissions();
+    perms.set_mode(0o755);
+    std::fs::set_permissions(&path, perms).unwrap();
+    path.to_string_lossy().into_owned()
+}
+
+fn build_argv_recorder(
+    dir: &Path,
+    name: &str,
+    version_line: Option<&str>,
+    argv_log: &Path,
+    after_record: &str,
+    stdout_body: &str,
+) -> String {
+    let stdout_file = dir.join(format!("{name}.stdout"));
+    std::fs::write(&stdout_file, stdout_body).unwrap();
+    let version_hook = version_line
+        .map(|line| {
+            format!(
+                "if [ \"$1\" = \"--version\" ]; then printf '%s\\n' {}; exit 0; fi\n",
+                shell_quote(line)
+            )
+        })
+        .unwrap_or_default();
+    let hook = if after_record.is_empty() {
+        String::new()
+    } else {
+        format!("{after_record}\n")
+    };
+    let log_q = shell_quote(&argv_log.to_string_lossy());
+    let out_q = shell_quote(&stdout_file.to_string_lossy());
+    executable(
+        dir,
+        name,
+        &format!(
+            "#!/bin/sh\nset -e\n{version_hook}if [ \"$#\" -gt 0 ]; then printf '%s\\0' \"$@\" > {log_q}; else : > {log_q}; fi\n{hook}cat >/dev/null\ncat {out_q}\n"
+        ),
+    )
+}
+
+/// Build an executable shell harness that records its outgoing argv as
+/// NUL-terminated records to `argv_log` (0 bytes for zero arguments, one
+/// trailing NUL per argument otherwise), drains stdin, and replays
+/// `stdout_body` on stdout. When `version_line` is `Some(line)`, a `--version`
+/// probe prints `line` and exits 0 without touching `argv_log`.
+pub(crate) fn argv_recorder_with_version(
+    dir: &Path,
+    name: &str,
+    version_line: Option<&str>,
+    argv_log: &Path,
+    stdout_body: &str,
+) -> String {
+    build_argv_recorder(dir, name, version_line, argv_log, "", stdout_body)
+}
+
+/// Build an executable shell harness that records its outgoing argv as
+/// NUL-terminated records to `argv_log`, runs `after_record` (with `set -e`
+/// active), drains stdin, and replays `stdout_body` on stdout.
+pub(crate) fn argv_recorder_with_hook(
+    dir: &Path,
+    name: &str,
+    argv_log: &Path,
+    after_record: &str,
+    stdout_body: &str,
+) -> String {
+    build_argv_recorder(dir, name, None, argv_log, after_record, stdout_body)
+}
+
+/// Build an executable shell harness that records its outgoing argv as
+/// NUL-terminated records to `argv_log`, drains stdin, and replays
+/// `stdout_body` on stdout.
+pub(crate) fn argv_recorder(dir: &Path, name: &str, argv_log: &Path, stdout_body: &str) -> String {
+    build_argv_recorder(dir, name, None, argv_log, "", stdout_body)
+}
+
+/// Read exact NUL-delimited argv records written by [`argv_recorder`].
+///
+/// Using NUL (`0x00`) rather than newline delimiters binds argument boundaries
+/// byte-for-byte even when an argument contains newlines or is empty, while an
+/// empty file unambiguously represents zero arguments.
+pub(crate) fn read_logged_argv(path: &Path) -> Vec<String> {
+    let bytes = std::fs::read(path).expect("readable argv log");
+    if bytes.is_empty() {
+        return Vec::new();
+    }
+    let trimmed = bytes.strip_suffix(&[0]).expect("NUL-terminated argv log");
+    trimmed
+        .split(|&byte| byte == 0)
+        .map(|arg| String::from_utf8(arg.to_vec()).expect("utf-8 argv element"))
+        .collect()
+}
+
+/// Build a minimal qualified `resume_context` seat input for `shape` at
+/// `version`, shared across driver unit and shipped-argv tests (decision 0071
+/// ruling 5).
+pub(crate) fn resume_input(shape: &str, version: &str, workdir: &str) -> Value {
+    json!({
+        "workdir": workdir,
+        "role_path": "/dev/null",
+        "boundary": "namespace",
+        "hands": "none",
+        "resume_context": {
+            "originating_harness_version": version,
+            "assessment": {
+                shape: {
+                    "status": "supported",
+                    "identity": { "version": version, "applies_to": version },
+                    "classes": ["work"],
+                    "boundaries": ["namespace"],
+                    "hands": "none",
+                    "evidence": {
+                        "interface": "i",
+                        "restrictions": "r",
+                        "root": "o",
+                        "accounting": "a"
+                    },
+                    "limitations": [],
+                    "reason": null
+                }
+            }
+        }
+    })
+}
+
+/// Run `body` on a worker thread and fail loudly with `timeout_msg` if the
+/// worker (including thread-local teardown) does not finish within `deadline`,
+/// so a deadlock regression fails `cargo test` instead of hanging the test
+/// runner. Panics from the worker thread are propagated via
+/// [`std::panic::resume_unwind`] rather than reported as deadlocks.
+pub(crate) fn run_bounded<T: Send + 'static>(
+    deadline: Duration,
+    timeout_msg: &str,
+    body: impl FnOnce() -> T + Send + 'static,
+) -> T {
+    let (tx, rx) = mpsc::channel();
+    let worker = std::thread::spawn(body);
+    std::thread::spawn(move || {
+        let _ = tx.send(worker.join());
+    });
+    match rx.recv_timeout(deadline) {
+        Ok(Ok(value)) => value,
+        Ok(Err(payload)) => std::panic::resume_unwind(payload),
+        Err(_) => panic!("{timeout_msg}"),
+    }
+}
+
+pub(crate) fn launch_ctx<'a>(
+    bin: &'a str,
+    seat: &'a SeatArgv,
+    workdir: &'a str,
+    input: &'a Value,
+) -> LaunchContext<'a> {
+    LaunchContext {
+        bin,
+        seat,
+        prompt: "hi",
+        workdir,
+        input,
+        session: None,
+        bindings: &[],
+    }
+}
+
+pub(crate) fn run_with<T>(
+    probe: bool,
+    body: impl FnOnce(&mut DriverRun<'_>) -> Result<T, DriverError>,
+) -> Result<(T, Vec<(Step, Value)>), DriverError> {
+    let mut probe_answer = ProbeAnswer::new(probe);
+    let mut emitted = Vec::new();
+    let mut emit = |data: &Emitted| emitted.push((data.step, data.row.clone()));
+    let mut stage = |prompt: &str| stage_temp_prompt(prompt);
+    let mut run = DriverRun::new(&mut probe_answer, &mut emit, &mut stage);
+    let value = body(&mut run)?;
+    Ok((value, emitted))
+}
+
+pub(crate) fn invoke_kind(
+    kind: AdapterKind,
+    ctx: &LaunchContext<'_>,
+    probe: bool,
+) -> Result<(Invocation, Vec<(Step, Value)>), DriverError> {
+    run_with(probe, |run| Driver::of(kind).invoke(ctx, run))
+}
+
+pub(crate) fn invoke_custom<D: HarnessDriver>(
+    driver: &D,
+    ctx: &LaunchContext<'_>,
+    probe: bool,
+) -> Result<(Invocation, Vec<(Step, Value)>), DriverError> {
+    run_with(probe, |run| invoke_driver(driver, ctx, run))
+}
+
+pub(crate) fn stage_temp_prompt(prompt: &str) -> Result<tempfile::NamedTempFile, PromptStageError> {
+    let mut file = tempfile::NamedTempFile::new().expect("temp prompt file");
+    file.write_all(prompt.as_bytes())
+        .expect("write staged prompt");
+    Ok(file)
+}
+
+#[test]
+fn argv_recorder_distinguishes_zero_from_empty_arg_and_survives_apostrophe_paths() {
+    let dir = tempfile::tempdir().unwrap();
+    let quoted_dir = dir.path().join("operator's-tests");
+    std::fs::create_dir(&quoted_dir).unwrap();
+    let log = quoted_dir.join("o'clock.argv");
+    let bin = argv_recorder(&quoted_dir, "rec", &log, "ok\n");
+
+    let run_with_args = |args: &[&str]| {
+        let output = std::process::Command::new(&bin)
+            .args(args)
+            .stdin(std::process::Stdio::null())
+            .output()
+            .expect("recorder runs");
+        assert!(output.status.success(), "{output:?}");
+        assert_eq!(output.stdout, b"ok\n");
+        read_logged_argv(&log)
+    };
+
+    assert_eq!(run_with_args(&[]), Vec::<String>::new());
+    assert_eq!(run_with_args(&[""]), strings(&[""]));
+    assert_eq!(run_with_args(&["", ""]), strings(&["", ""]));
+    assert_eq!(
+        run_with_args(&["a\nb", "", "c'd"]),
+        strings(&["a\nb", "", "c'd"])
+    );
+}
+
+#[test]
+fn run_bounded_propagates_worker_panic_and_reports_timeout() {
+    use std::cell::RefCell;
+
+    assert_eq!(run_bounded(Duration::from_secs(5), "never", || 42usize), 42);
+
+    let panicked = std::panic::catch_unwind(|| {
+        run_bounded(Duration::from_secs(5), "reported as deadlock", || {
+            panic!("worker boom");
+        });
+    });
+    let payload = panicked.expect_err("worker panic must propagate");
+    assert_eq!(
+        payload.downcast_ref::<&str>().copied(),
+        Some("worker boom"),
+        "worker panic must not be masked as timeout"
+    );
+
+    // Bounded worker wait (>> 20ms deadline) ensures an indefinite-wait mutant
+    // in `run_bounded` fails `expect_err` instead of hanging the test runner.
+    let worker_cap = Duration::from_secs(1);
+    let (release_tx, release_rx) = mpsc::channel::<()>();
+    let timed_out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_bounded(Duration::from_millis(20), "worker timed out", move || {
+            let _ = release_rx.recv_timeout(worker_cap);
+        });
+    }));
+    let _ = release_tx.send(());
+    let timeout_payload = timed_out.expect_err("timeout must panic");
+    assert_eq!(
+        timeout_payload.downcast_ref::<String>().map(String::as_str),
+        Some("worker timed out")
+    );
+
+    struct BlockOnDrop(Option<(mpsc::Receiver<()>, Duration)>);
+    impl Drop for BlockOnDrop {
+        fn drop(&mut self) {
+            if let Some((rx, cap)) = self.0.take() {
+                let _ = rx.recv_timeout(cap);
+            }
+        }
+    }
+    thread_local! {
+        static TEARDOWN_BLOCK: RefCell<Option<BlockOnDrop>> = const { RefCell::new(None) };
+    }
+    let (teardown_tx, teardown_rx) = mpsc::channel::<()>();
+    let teardown_timed_out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        run_bounded(Duration::from_millis(20), "teardown timed out", move || {
+            TEARDOWN_BLOCK.with(|cell| {
+                *cell.borrow_mut() = Some(BlockOnDrop(Some((teardown_rx, worker_cap))));
+            });
+            7usize
+        });
+    }));
+    let _ = teardown_tx.send(());
+    let teardown_payload = teardown_timed_out.expect_err("blocking TLS drop must time out");
+    assert_eq!(
+        teardown_payload
+            .downcast_ref::<String>()
+            .map(String::as_str),
+        Some("teardown timed out")
+    );
+}
