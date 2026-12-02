@@ -1433,7 +1433,7 @@ fn a_candidate_is_delivered_only_where_the_rule_launch_and_the_binder_let_it() {
 
     let open = UnboxedBoundary(SealedBoundary::named("open").unwrap());
     let refusal = Some("launch's words");
-    let refused = Answer::Withheld(Withheld::Unlaunchable("launch's words"));
+    let refused = Answer::Withheld(Withheld::Refusing(Refusal::Launch("launch's words")));
     let cause = brokkr_hands::secret::BindError::HoldsNul("DASHSCOPE_API_KEY".into());
     for stored in [Stored::Nothing, Stored::Bindable, Stored::Refused(&cause)] {
         assert_eq!(host_answer(NotDsh, refusal, stored), Answer::NotDsh);

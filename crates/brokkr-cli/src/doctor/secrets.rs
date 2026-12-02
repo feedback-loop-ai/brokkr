@@ -176,7 +176,7 @@ fn refused_candidates<'r>(
     };
     route_sites(bundle, route, variable)
         .filter(|site| site.delivery != RouteCredentialDelivery::NotDsh)
-        .map(|site| (format_site(site), Withheld::RunRefused(refused)))
+        .map(|site| (format_site(site), Withheld::Refusing(Refusal::Run(refused))))
         .collect()
 }
 
@@ -392,13 +392,32 @@ fn format_site(site: &RouteCredentialSite) -> String {
 enum Withheld<'a> {
     /// The delivery rule's own reason.
     Rule(NotDeliveredReason),
-    /// Launch refuses the bundle on this host, in these words.
-    Unlaunchable(&'a str),
+    /// Launch or `brokkr run` refuses before any driver starts, so no
+    /// candidate is handed anything.
+    Refusing(Refusal<'a>),
     /// The driver's binder refuses the value the store holds, for this cause.
     Refused(&'a BindError),
-    /// `brokkr run` refuses the realms map, in these words, so no driver
-    /// starts and no candidate is handed anything.
-    RunRefused(&'a str),
+}
+
+/// What refuses before any driver starts, in its own words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Refusal<'a> {
+    /// Launch refuses the bundle on this host.
+    Launch(&'a str),
+    /// `brokkr run` refuses the realms map.
+    Run(&'a str),
+}
+
+impl Refusal<'_> {
+    /// The refusal as a candidate's reason reads it.
+    fn phrase(self) -> String {
+        match self {
+            Refusal::Launch(refusal) => {
+                format!("launch refuses this bundle on this host: {refusal}")
+            }
+            Refusal::Run(refusal) => format!("`brokkr run` refuses this realms map: {refusal}"),
+        }
+    }
 }
 
 /// A candidate's route credential on this host.
@@ -425,7 +444,7 @@ fn host_answer<'a>(
         (NotDsh, _) => Answer::NotDsh,
         (DeclaredNotDelivered(NoHands), _) => Answer::Withheld(Withheld::Rule(NoHands)),
         (Delivered | DeclaredNotDelivered(UnboxedBoundary(_) | UnsealedLaunch), Some(refusal)) => {
-            Answer::Withheld(Withheld::Unlaunchable(refusal))
+            Answer::Withheld(Withheld::Refusing(Refusal::Launch(refusal)))
         }
         (DeclaredNotDelivered(reason), None) => Answer::Withheld(Withheld::Rule(reason)),
         (Delivered, None) => stored.refusal().map_or(Answer::Delivered, |cause| {
@@ -488,9 +507,8 @@ fn warn_undelivered(
                  sealed boxed hands receive route credentials from the store)"
             ),
             Withheld::Rule(NotDeliveredReason::UnsealedLaunch)
-            | Withheld::Unlaunchable(_)
-            | Withheld::Refused(_)
-            | Withheld::RunRefused(_) => {
+            | Withheld::Refusing(_)
+            | Withheld::Refused(_) => {
                 format!("'{variable}' is declared, not proven delivered for {sites} because {why}")
             }
         };
@@ -502,14 +520,9 @@ fn warn_undelivered(
 fn reason_phrase(why: Withheld<'_>) -> String {
     match why {
         Withheld::Rule(reason) => rule_phrase(reason),
-        Withheld::Unlaunchable(refusal) => {
-            format!("launch refuses this bundle on this host: {refusal}")
-        }
+        Withheld::Refusing(refusal) => refusal.phrase(),
         Withheld::Refused(cause) => {
             format!("the driver's binder refuses the value the store holds: {cause}")
-        }
-        Withheld::RunRefused(refusal) => {
-            format!("`brokkr run` refuses this realms map: {refusal}")
         }
     }
 }
