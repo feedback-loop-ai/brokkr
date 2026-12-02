@@ -25,8 +25,8 @@ pub enum NotDeliveredReason {
 }
 
 /// Whether a candidate's launch receives its adapter-declared route credential
-/// from the run's kept store (decision 0012 proposed 2026-11-30 addendum,
-/// decision 0040 ruling 4 proposed addendum, #1461 item 5).
+/// from the run's kept store (decision 0012's 2026-11-30 addendum,
+/// decision 0040 ruling 4's addendum, #1461 item 5).
 ///
 /// Decided by one shared rule ([`route_credential_delivery`]), called by both
 /// the driver at spawn and `brokkr doctor` from the compiled bundle and its

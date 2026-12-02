@@ -14,7 +14,7 @@ use brokkr_view::transcript::{TranscriptRead, Unavailable};
 use thiserror::Error;
 
 /// Why a run's pinned `secrets_store` could not be read from `run/started`
-/// (decision 0012 proposed addendum, #1461 L1).
+/// (decision 0012's addendum, #1461 L1).
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 pub(crate) enum PinnedStoreError {
     #[error("run '{run_id}' could not be loaded to read its secrets_store pin: {error}")]

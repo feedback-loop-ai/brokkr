@@ -1,5 +1,5 @@
 //! Driver-side route-credential delivery, refusal, and layer-5 masking proofs
-//! (decision 0012 proposed 2026-11-30 addendum, #1461 item 5, R3–R5).
+//! (decision 0012's 2026-11-30 addendum, #1461 item 5, R3–R5).
 
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};

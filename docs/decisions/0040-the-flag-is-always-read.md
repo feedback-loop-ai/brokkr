@@ -180,10 +180,10 @@ and the compiler's job is to read what is written.
 
 ## Addendum (2026-11-30, #1461 item 5): route credentials delivered under 0012 are not ambient
 
-Status: proposed; only the operator accepts this addendum.
+Status: accepted — operator ruled in chat 2026-12-02 ("go with recommended on the 1461 landing"), recorded on #1461 (c-7340255036).
 
 This addendum amends ruling 4 of this decision. It pairs with the
-proposed 2026-11-30 addendum to decision 0012 (operator ruling `#1461`,
+2026-11-30 addendum to decision 0012 (operator ruling `#1461`,
 "1461 - 1", option 1 of c-7272836384):
 
 - **Delivered is not ambient.** A route's credential counts as delivered,

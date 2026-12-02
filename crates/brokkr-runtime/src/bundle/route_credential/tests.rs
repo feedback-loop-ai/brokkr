@@ -1,4 +1,4 @@
-//! Compile-time route-credential recording proofs (decision 0012 proposed
+//! Compile-time route-credential recording proofs (decision 0012's
 //! 2026-11-30 addendum, #1461 item 5, R1–R2).
 
 use std::path::{Path, PathBuf};

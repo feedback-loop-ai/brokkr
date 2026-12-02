@@ -1,4 +1,4 @@
-//! Pinned-store transcript masking proofs (decision 0012 proposed 2026-11-30
+//! Pinned-store transcript masking proofs (decision 0012's 2026-11-30
 //! addendum, #1461 item 5, R8).
 
 use std::os::unix::fs::PermissionsExt;

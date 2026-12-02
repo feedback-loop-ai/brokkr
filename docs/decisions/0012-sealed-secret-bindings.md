@@ -218,7 +218,7 @@ Layer 2 originally defaulted to a single workspace-local store (`.forge/secrets.
 
 ## Addendum (2026-11-30, #1461 item 5): a route's credential reaches only its route's harness
 
-Status: proposed; only the operator accepts this addendum.
+Status: accepted — operator ruled in chat 2026-12-02 ("go with recommended on the 1461 landing"), recorded on #1461 (c-7340255036).
 
 Operator ruling (#1461, "1461 - 1", option 1 of c-7272836384):
 

@@ -71,7 +71,7 @@ fn only_a_boxed_site_with_hands_carries_its_access() {
     assert_eq!(input[ACCESS], json!("writes"));
 }
 
-/// Spawn-time route credential stamping (decision 0012 proposed 2026-11-30
+/// Spawn-time route credential stamping (decision 0012's 2026-11-30
 /// addendum, #1461 item 5, R2): per candidate, with `secrets_file`, cleared
 /// on fallback to a candidate without one, never merged into `secrets`, and
 /// refusing a non-UTF-8 store path on `spawn.refusal`.

@@ -417,7 +417,7 @@ pub fn resolve_bindings(path: &Path, names: &[String]) -> Result<Vec<BoundSecret
     resolve_bindings_typed(path, names).map_err(|error| error.to_string())
 }
 
-/// Resolve one optional route credential from `path` (decision 0012 proposed
+/// Resolve one optional route credential from `path` (decision 0012's
 /// 2026-11-30 addendum, #1461 item 5, R5). Absent file or absent variable
 /// yields `Ok(None)`; broad mode (`> 0600`), unreadable file, dangling
 /// symlink, or malformed entry fails closed naming the store.

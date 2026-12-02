@@ -189,8 +189,8 @@ refused at compile).
 
 Provider keys declared in an adapter's `credentials` map (such as
 `adapters/dsh.json`) can be delivered straight from the run's kept store
-without declaring `secrets` on each seat (decision 0012's proposed
-2026-11-30 addendum, #1461 item 5):
+without declaring `secrets` on each seat (decision 0012's 2026-11-30
+addendum, #1461 item 5):
 
 - **Where they come from.** Each candidate's served route is matched
   against its adapter's `credentials` map (for example, `dashscope` →

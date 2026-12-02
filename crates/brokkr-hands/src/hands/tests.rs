@@ -1906,7 +1906,7 @@ fn the_unboxed_environment_has_exact_keys_on_both_platforms() {
     );
 }
 
-/// Decision 0012 proposed 2026-11-30 addendum (#1461 item 5, R4): a route
+/// Decision 0012's 2026-11-30 addendum (#1461 item 5, R4): a route
 /// credential held in the parent (`brokkr hands serve`) environment never
 /// enters a command the model runs inside the namespace box (`--clearenv`).
 #[cfg(target_os = "linux")]

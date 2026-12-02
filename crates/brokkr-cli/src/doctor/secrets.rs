@@ -1,5 +1,5 @@
 //! Doctor's secrets-store and per-route credential reporting (decisions 0012,
-//! 0036 ruling 5, 0040 ruling 4 and its proposed 2026-11-30 addendum, and
+//! 0036 ruling 5, 0040 ruling 4 and its 2026-11-30 addendum, and
 //! #1461 rulings A–C and R7).
 //!
 //! Doctor first names the one secrets store a run here would use and why

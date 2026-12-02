@@ -1,4 +1,4 @@
-//! Inline site route-credential recording (decision 0012 proposed 2026-11-30
+//! Inline site route-credential recording (decision 0012's 2026-11-30
 //! addendum, #1461 item 5, R1–R2). Kept in its own private submodule beside
 //! `bundle.rs` (which is at its frozen line ceiling).
 
@@ -52,7 +52,7 @@ fn inline_credential(
 }
 
 /// One site candidate's route-credential posture in a compiled bundle, for
-/// `brokkr doctor` (decision 0040 ruling 4 proposed 2026-11-30 addendum,
+/// `brokkr doctor` (decision 0040 ruling 4's 2026-11-30 addendum,
 /// #1461 item 5, R7). Names only — never a value.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RouteCredentialSite {
@@ -93,7 +93,7 @@ impl Bundle {
     /// credential, with its delivery answer under the boundary this bundle was
     /// compiled under, the one the engine seals each launch from, in
     /// deterministic site and candidate order, for `brokkr doctor` (decision
-    /// 0040 ruling 4 proposed addendum, #1461 item 5, R7).
+    /// 0040 ruling 4's addendum, #1461 item 5, R7).
     pub fn route_credential_sites(&self) -> Vec<RouteCredentialSite> {
         let mut out = Vec::new();
         for (site, facts) in &self.sites {

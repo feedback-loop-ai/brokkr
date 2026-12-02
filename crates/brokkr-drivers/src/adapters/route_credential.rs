@@ -1,5 +1,5 @@
 //! Driver-side attempt secret resolution, including optional route-credential
-//! delivery for dsh hands launches (decision 0012 proposed 2026-11-30
+//! delivery for dsh hands launches (decision 0012's 2026-11-30
 //! addendum, #1461 item 5, R3–R5).
 //!
 //! Lives in its own private submodule beside `adapters.rs` so `run_seat_with`

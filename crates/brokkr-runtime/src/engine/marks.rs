@@ -22,7 +22,7 @@ use crate::capabilities::{Holding, Implementation, Outcome};
 /// alone, outside the requested digest, for U7d's guidance to render.
 pub(super) const SELECTED_SERVERS: &str = "capability_servers";
 
-/// The per-candidate route credential variable name (decision 0012 proposed
+/// The per-candidate route credential variable name (decision 0012's
 /// 2026-11-30 addendum, #1461 item 5, R2): written beside `secrets_file` for
 /// the serving candidate alone, outside the requested digest.
 pub(super) use brokkr_protocol::adapter_data::ROUTE_CREDENTIAL;
@@ -337,7 +337,7 @@ pub(super) fn brokered_at<'a>(
 }
 
 /// Stamp the serving candidate's route credential name and the kept store path
-/// onto `input` (decision 0012 proposed 2026-11-30 addendum, R2). Always
+/// onto `input` (decision 0012's 2026-11-30 addendum, R2). Always
 /// clears any prior `route_credential` first so a fallback or reused input
 /// never keeps another candidate's variable name. Leaves `secrets` untouched.
 pub(super) fn stamp_route_credential(
