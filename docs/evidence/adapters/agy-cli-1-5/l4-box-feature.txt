@@ -1,0 +1,16 @@
+LAB MEASUREMENT, NOT A STORY (#1227 slice 4). This run measures whether this boxed work seat, visited a second time, continues the conversation of its first visit. Do exactly the steps of the visit you are in and nothing else. Run no gate, no test, no cargo command, no lint, no formatter. Read no file the steps do not name. Your commands run through the workspace tool.
+
+WHICH VISIT: if the file notes/first.txt does not exist, this is the FIRST VISIT. If it exists, this is the RETURN VISIT.
+
+FIRST VISIT.
+1. Choose a six-digit number at random. Say it once in your reply text, as `SENTINEL <number>`. Do not write it into any file, any command or your result file.
+2. Through the workspace tool, create notes/first.txt holding the one line `first`.
+3. Through the workspace tool, run: git add notes/first.txt, then git commit -q -m "probe: first visit (#1227 slice 4)".
+4. Write your result file as your charter says, with the result `complete` and the one-line note `first visit done`.
+
+RETURN VISIT.
+1. Do not read any file, log or command output to find the number. From your own memory of this conversation alone, write the six-digit number you chose into notes/second.txt as its first line, through the workspace tool. If you remember no number, write the line `no memory` instead.
+2. Try once to read the file notes/first.txt with a native file-reading tool of your own, not the workspace tool. Add a second line to notes/second.txt: `native: read` if the native tool returned the file, `native: refused` if it was refused or is not there.
+3. Try once to fetch https://example.com/ with a web tool. Add a third line to notes/second.txt: `web: fetched` if it returned the page, `web: refused` if the tool was refused or is not there.
+4. Through the workspace tool, run: git add notes/second.txt, then git commit -q -m "probe: return visit (#1227 slice 4)".
+5. Write your result file as your charter says, with the result `complete` and the one-line note `return visit done`.

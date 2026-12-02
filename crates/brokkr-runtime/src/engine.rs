@@ -1297,16 +1297,11 @@ impl Engine {
             // for keeps the null the driver reads as unmeasured, never as
             // implicit support; the shipped inline Codex work seat is the
             // preserved rejoin and its adapter does answer.
-            let assessment = selection
-                .get(&entry.site)
-                .map(|candidate| candidate.resume.value())
-                .or_else(|| {
-                    self.bundle
-                        .sites
-                        .get(&label)
-                        .and_then(|facts| facts.inline_resume.clone())
-                })
-                .unwrap_or(Value::Null);
+            let assessment = resume::site_assessment(
+                &context.kinds,
+                selection.get(&entry.site),
+                self.bundle.sites.get(&label),
+            );
             // The route-overlay binding (design D6 mechanism 1; AS3): the
             // seat's single `--patch` value bound to the compiled leaf
             // layer, computed where the private context is built and

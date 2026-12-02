@@ -9,8 +9,10 @@ pub enum AdapterKind {
     /// Qoder CLI, a provisional harness at level 1 (#1178; decision 0075):
     /// unboxed, never a gate, and never resumed.
     Qoder,
-    /// Antigravity CLI, a provisional harness at level 1 (#1200; decision
-    /// 0075): unboxed, never a gate, never resumed, under the engine's HOME.
+    /// Antigravity CLI, a trusted harness (#1200; decision 0075): unboxed,
+    /// except where its site boxes its hands (level 3, #1224). An unboxed or
+    /// boxed work seat rejoins the conversation it kept when the engine offers
+    /// it (#1227 slices 3 and 4, #1492, rules R5 and R6).
     Agy,
     Exec,
 }

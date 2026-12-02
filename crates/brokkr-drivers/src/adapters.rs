@@ -41,6 +41,9 @@ mod qoder;
 #[cfg(all(test, target_os = "linux"))]
 mod reaper_tests;
 mod refusal;
+mod resume_gate;
+pub use resume_gate::resume_enabled;
+use resume_gate::{resume_assessment, resume_gate, ResumeGate};
 #[cfg(test)]
 mod round430_tests;
 mod route_credential;
@@ -71,7 +74,9 @@ pub use final_check::{check_final, Checked};
 // drivers (decision 0132 ruling 8); the public names a driver's consumer
 // reads stay here, and the rest have their one path in `adapter_data`.
 use crate::adapter_data::{dsh_route, tool_identifier, ServingShape, CLAUDE_SELECTORS_BARE};
-pub use crate::adapter_data::{split_route, AdapterKind, HandsNotice, StrictCause, ACCESS};
+pub use crate::adapter_data::{
+    split_route, AdapterKind, HandsNotice, StrictCause, ACCESS, AGY_REJOIN_STANDINGS,
+};
 // The served-home decision's public names, which doctor reads beside the
 // driver that serves them.
 pub use crate::served_home::{dsh_served, holds_dotenv, DshRefusal, DshServed};
@@ -120,13 +125,6 @@ pub const MODEL_NOT_APPLICABLE: &str = "not applicable";
 pub const EFFORT_NOT_REPORTED: &str = MODEL_NOT_REPORTED;
 pub const EFFORT_NOT_APPLICABLE: &str = MODEL_NOT_APPLICABLE;
 
-/// The one site standing measured for an `agy` rejoin through the driver,
-/// as `(boundary, hands)`: a work seat with no hands and no box (#1227
-/// slice 3, decision 0075 addendum of 2026-11-29, rules R2, R5 and R6). It
-/// has one home: the engine offers an agy seat its declared root only at
-/// this standing, and the agy driver rejoins only an input that states it.
-pub use brokkr_protocol::adapter_data::AGY_REJOIN_STANDING;
-
 const USAGE_FIELDS: [&str; 5] = [
     "input_tokens",
     "output_tokens",
@@ -152,9 +150,10 @@ const RESULT_RECORD_FIELDS: [&str; 9] = [
 /// `resume` is **offer receipt** only (decision 0056 ruling 4): the adapter
 /// knows what a handle is, correlates it, and decides whether to resume or
 /// decline based on its measured execution shape. All five resuming model
-/// adapters (including Agy's `--conversation` rejoin on 1.5.20, #1227)
-/// declare receipt (#226); Exec and Qoder (`--no-session-persistence`, #1178)
-/// declare none and are never handed a handle.
+/// adapters (including Agy's `--conversation` rejoin on 1.5.20, #1227, #1492,
+/// for `stream-work-site` and `stream-work-site-boxed`) declare receipt
+/// (#226); Exec and Qoder (`--no-session-persistence`, #1178) declare none
+/// and are never handed a handle.
 fn supports(kind: AdapterKind) -> Vec<String> {
     match kind {
         AdapterKind::Exec | AdapterKind::Qoder => Vec::new(),
@@ -1165,100 +1164,6 @@ impl LaunchHold {
     }
 }
 
-/// What the engine's private start context says about resuming one named
-/// execution shape of this adapter.
-enum ResumeGate {
-    /// Measured, enabled, and qualified against this installed version.
-    Enabled { applies_to: String },
-    /// Not enabled, with the bounded v5 token that says why.
-    Disabled(&'static str),
-}
-
-/// Read the selected adapter's assessment out of the private start
-/// context and decide whether THIS invocation may rejoin (proposed
-/// decision 0056 ruling 5).
-///
-/// Every failure here is fail-closed and named: an absent assessment, an
-/// unnamed shape and a non-`supported` status are all
-/// `unsupported-resume`, while a shape whose measured boundary or hands
-/// mode is not the one standing at this site is
-/// `restrictions-unavailable` — the restrictions were measured
-/// somewhere else, so they are not measured here.
-fn resume_gate(input: &Value, shape: &str) -> ResumeGate {
-    let Some(entry) = input.pointer(&format!("/resume_context/assessment/{shape}")) else {
-        return ResumeGate::Disabled("unsupported-resume");
-    };
-    if entry.get("status").and_then(Value::as_str) != Some("supported") {
-        return ResumeGate::Disabled("unsupported-resume");
-    }
-    // The accounting rule, enforced where it can actually be enforced
-    // (proposed decision 0056 ruling 9). A rejoined invocation counts
-    // only ITS OWN new turns, tools, targets and usage; whether a
-    // provider's resumed stream replays the old ones is a fact about
-    // that provider, and the only honest way to hold the rule without
-    // that fact is not to rejoin at all. So a shape whose current-work
-    // boundary has never been measured cannot be enabled — which is why
-    // a `supported` entry names its accounting evidence beside its
-    // interface, restriction and root evidence, and why the loader
-    // refuses one that does not.
-    //
-    // Checked again here rather than trusted from the loader, because
-    // this is the point of USE: an assessment that reached this input by
-    // some other road must not be able to buy a rejoin whose totals
-    // nobody can attribute.
-    if entry
-        .pointer("/evidence/accounting")
-        .and_then(Value::as_str)
-        .is_none()
-    {
-        return ResumeGate::Disabled("unsupported-resume");
-    }
-    let names = |key: &str, wanted: &str| {
-        entry
-            .get(key)
-            .and_then(Value::as_array)
-            .is_some_and(|items| items.iter().any(|item| item.as_str() == Some(wanted)))
-    };
-    // The site's own facts, as the engine wrote them into this input:
-    // the boundary that stands here (decision 0046 ruling 3) and whether
-    // Brokkr built the box (decision 0043). The engine now writes BOTH
-    // for every registered site — `not applicable`/`none` for a resolved
-    // no-hands site, the boundary word and `boxed`/`none` for a hands
-    // site — so a missing or non-string marker is not the engine's
-    // statement of `none`: it means this site's confinement is UNKNOWN,
-    // and unknown declines (design D10 F1). Absence must never enable.
-    let Some(boundary) = input.get("boundary").and_then(Value::as_str) else {
-        return ResumeGate::Disabled("restrictions-unavailable");
-    };
-    let Some(hands) = input.get("hands").and_then(Value::as_str) else {
-        return ResumeGate::Disabled("restrictions-unavailable");
-    };
-    if !names("boundaries", boundary) || entry.get("hands").and_then(Value::as_str) != Some(hands) {
-        return ResumeGate::Disabled("restrictions-unavailable");
-    }
-    match entry
-        .pointer("/identity/applies_to")
-        .and_then(Value::as_str)
-    {
-        Some(version) => ResumeGate::Enabled {
-            applies_to: version.to_string(),
-        },
-        // A supported entry without a measured identity cannot load —
-        // the adapter loader refuses it — so this arm is reached only by
-        // data that never came through that loader.
-        None => ResumeGate::Disabled("unverified-harness"),
-    }
-}
-
-/// Whether the resume gate enables `shape` for the driver input `input`
-/// (`resume_gate`), the gate itself and never a copy of it. Its one
-/// consumer is the test that holds the engine's offer of a root of a new
-/// kind to this gate, row for row, on the input the engine wrote
-/// (`engine::kinds_tests`; the controller's ruling R11 of 2026-11-21).
-pub fn resume_enabled(input: &Value, shape: &str) -> bool {
-    matches!(resume_gate(input, shape), ResumeGate::Enabled { .. })
-}
-
 /// Ask the selected executable which version it is, once, through the
 /// interface that was measured for it (proposed decision 0056 ruling 5).
 ///
@@ -2242,7 +2147,6 @@ const CODEX_SHAPE: &str = "work-site";
 const CLAUDE_SHAPE: &str = "boxed-workspace";
 const LANETALLY_SHAPE: &str = "wrapper-work-site";
 const DSH_SHAPE: &str = "headless-work";
-const AGY_SHAPE: &str = "stream-work-site";
 
 /// The shape a claude stream-json seat runs: the wrapper's own when it is
 /// LaneTally's, otherwise claude's.

@@ -184,7 +184,7 @@ pub struct BoundaryError(pub String);
 
 impl Boundary {
     /// The word the operator writes and the record carries.
-    pub fn word(self) -> &'static str {
+    pub const fn word(self) -> &'static str {
         match self {
             Boundary::Namespace => "namespace",
             Boundary::Seatbelt => "seatbelt",

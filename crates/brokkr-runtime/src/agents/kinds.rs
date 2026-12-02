@@ -17,13 +17,13 @@
 
 use std::collections::BTreeMap;
 
-use brokkr_protocol::adapter_data::AdapterKind;
+use brokkr_protocol::adapter_data::{AdapterKind, AGY_REJOIN_STANDINGS};
 use brokkr_protocol::{driver_kind, driver_kinds, AttemptOutcome, AttemptReport};
 use serde::de::IgnoredAny;
 use serde::Deserialize;
 use serde_json::Value;
 
-use super::{Adapter, Adapters, ResumeShape, ResumeStatus};
+use super::{Adapter, Adapters, ResumeAssessment, ResumeShape, ResumeStatus};
 use crate::argv::Dispatch;
 use crate::bundle::built_in_model_driver;
 
@@ -99,23 +99,30 @@ pub struct RecordKinds {
     pub(crate) root_session: Option<RootKind>,
 }
 
-/// A declared root session kind, and `resume_shape`, the one shape of
-/// the adapter's `resume` its seats rejoin by (the controller's ruling
-/// R14 of 2026-11-22).
+/// A declared root session kind, and `resume_shape`, the non-empty list
+/// of distinct shapes of the adapter's `resume` its seats rejoin by
+/// (the controller's ruling R14 of 2026-11-22; decision 0075 addendum
+/// of 2026-12-01, #1492). A string and a one-member list normalize to
+/// the same vector.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct RootKind {
     pub(crate) kind: String,
-    pub(crate) resume_shape: String,
+    pub(crate) resume_shape: Vec<String>,
 }
 
-/// How an adapter's `record_kinds` fails to name the one shape its root
-/// session kind rejoins by (the controller's ruling R14 of 2026-11-22).
+/// How an adapter's `record_kinds` fails to name the shape or non-empty
+/// list of distinct shapes its root session kind rejoins by (ruling R14;
+/// decision 0075 addendum of 2026-12-01, #1492).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum RootShapeUnmet {
     #[error("declares a 'root_session' kind and no 'resume_shape' it rejoins by")]
     Unnamed,
     #[error("names a 'resume_shape' and declares no 'root_session' kind to rejoin")]
     Rootless,
+    #[error("names an empty 'resume_shape' list")]
+    Empty,
+    #[error("names 'resume_shape' '{0}' more than once")]
+    Repeated(String),
     #[error("names 'resume_shape' '{0}', which its 'resume' does not declare")]
     Undeclared(String),
 }
@@ -133,25 +140,40 @@ pub(crate) struct SeatKinds {
     driver: Option<AdapterKind>,
 }
 
-/// What one adapter adds to a seat's harness: its `record_kinds`, and the
-/// one shape of its `resume` its root session kind names as the shape its
-/// seats rejoin by, kept only where its status is `supported`, the only
-/// status a driver's resume gate enables (decision 0056 ruling 5: any
-/// other is `unsupported-resume`). No other shape buys an offer (the
-/// controller's ruling R14). Never a driver.
+/// What one adapter adds to a seat's harness: its `record_kinds`, and where
+/// `record_kinds` names a root session kind and `resume_shape`, the root kind
+/// paired with the adapter's rejoin set — only the shapes named in
+/// `resume_shape` whose status is `supported`, the only status a driver's
+/// resume gate enables (decision 0056 ruling 5). Both [`SeatKinds::rejoins`]
+/// and [`SeatKinds::rejoin_assessment`] read that one rejoin set so an unnamed
+/// shape buys no offer and never enters the driver's assessment (ruling R14;
+/// decision 0075 addendum of 2026-12-01, rule R5; #1492). Never a driver.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AdapterKinds {
     declared: Option<RecordKinds>,
-    rejoin: Option<ResumeShape>,
+    rejoin: Option<(String, ResumeAssessment)>,
 }
 
 impl AdapterKinds {
     fn of(adapter: &Adapter) -> AdapterKinds {
         let root = (adapter.record_kinds.as_ref()).and_then(|kinds| kinds.root_session.as_ref());
-        let named = root.and_then(|root| adapter.resume.shape(&root.resume_shape));
+        let rejoin = root.map(|root| {
+            let shapes = root
+                .resume_shape
+                .iter()
+                .filter_map(|name| {
+                    let shape = adapter
+                        .resume
+                        .shape(name)
+                        .filter(|shape| shape.status == ResumeStatus::Supported)?;
+                    Some((name.clone(), shape.clone()))
+                })
+                .collect();
+            (root.kind.clone(), ResumeAssessment::new(shapes))
+        });
         AdapterKinds {
             declared: adapter.record_kinds.clone(),
-            rejoin: (named.filter(|shape| shape.status == ResumeStatus::Supported)).cloned(),
+            rejoin,
         }
     }
 }
@@ -240,19 +262,18 @@ impl SeatKinds {
     /// offered a root of `kind` (the controller's rulings R4 and R11 of
     /// 2026-11-21): one of the three kinds a built-in driver writes, only
     /// where this driver keeps v7's roads open ([`keeps_v7_rejoin`]);
-    /// otherwise, where this driver rejoins a declared root at `standing`
-    /// ([`rejoins_declared_root`]), only the root session kind this harness's
-    /// adapter declares, where the one shape it names as the shape it rejoins
-    /// by (`resume_shape`) is `supported` and covers the site, so the engine
-    /// offers no wider than the driver's resume gate, asked about that
-    /// shape, would rejoin (the controller's ruling R14 of 2026-11-22).
-    /// Unknown standing declines. A Qoder seat keeps every road closed
-    /// (ruling Y1 of 2026-11-22); an agy seat keeps v7's roads closed and
-    /// reaches only its declared root at the unboxed standing
-    /// (`boundary: "not applicable"`, `hands: "none"`, [`AGY_REJOIN_STANDING`])
-    /// under a `supported` covering shape — an adapter's declaration can narrow
-    /// that standing and cannot widen it (#1227 slice 3, decision 0075 addendum
-    /// of 2026-11-29, rules R2, R4 and R5).
+    /// otherwise, only the root session kind this harness's adapter declares
+    /// where this driver rejoins a declared root at `standing` under its
+    /// named `supported` covering shapes ([`rejoins_declared_root`]), so the
+    /// engine offers no wider than the driver's resume gate would rejoin (the
+    /// controller's ruling R14 of 2026-11-22). Unknown standing declines. A
+    /// Qoder seat keeps every road closed (ruling Y1 of 2026-11-22); an agy
+    /// seat keeps v7's roads closed and reaches only its declared root at a
+    /// standing listed in [`AGY_REJOIN_STANDINGS`] when the shape paired with
+    /// that standing is named in `resume_shape`, `supported`, and covers the
+    /// site — an adapter's declaration can narrow this and cannot widen it
+    /// (#1227 slices 3 and 4, #1492, decision 0075 addendum of 2026-12-01,
+    /// rules R2, R4 and R5).
     pub(crate) fn rejoins(&self, kind: &str, standing: Option<Standing>) -> bool {
         if driver_kinds().contains(&kind) {
             return keeps_v7_rejoin(self.driver);
@@ -260,14 +281,30 @@ impl SeatKinds {
         let (Some(adapter), Some(standing)) = (&self.adapter, standing) else {
             return false;
         };
-        if !rejoins_declared_root(self.driver, standing) {
-            return false;
+        adapter.rejoin.as_ref().is_some_and(|(root_kind, shapes)| {
+            root_kind == kind && rejoins_declared_root(self.driver, standing, shapes)
+        })
+    }
+
+    /// The resume assessment this harness hands its driver (decision 0075
+    /// addendum of 2026-12-01, rule R5; #1492): for an adapter that declares
+    /// `record_kinds.resume_shape`, only the shapes in its rejoin set (named
+    /// in `resume_shape` and `supported`), taken from the same value
+    /// [`Self::rejoins`] decides declared-root offers by, whatever its driver.
+    /// A built-in driver whose adapter declares `record_kinds.resume_shape`
+    /// without naming its own built-in shape is still offered its v7 root and
+    /// fails closed (`unsupported-resume`) because the narrowed assessment
+    /// omits the unnamed shape. An adapter with no `resume_shape` (every
+    /// shipped built-in) keeps `full` unchanged.
+    pub(crate) fn rejoin_assessment(&self, full: Value) -> Value {
+        match self
+            .adapter
+            .as_ref()
+            .and_then(|adapter| adapter.rejoin.as_ref())
+        {
+            Some((_, shapes)) => shapes.value(),
+            None => full,
         }
-        let declared = adapter.declared.as_ref();
-        let root = declared.and_then(|kinds| kinds.root_session.as_ref());
-        root.is_some_and(|root| root.kind == kind)
-            && (adapter.rejoin.as_ref())
-                .is_some_and(|shape| shape.covers("work", standing.boundary, standing.hands))
     }
 
     /// `record`, which seat `seat` wrote, refused unless each of its kind
@@ -333,28 +370,37 @@ fn keeps_v7_rejoin(driver: Option<AdapterKind>) -> bool {
     }
 }
 
-/// The one site standing measured for an `agy` rejoin through the driver:
-/// a work seat with no hands and no box (#1227 slice 3, decision 0075
-/// addendum of 2026-11-29, rule R5). Its one home is
-/// `brokkr_protocol::adapter_data::AGY_REJOIN_STANDING`, which the driver reads
-/// at the launch (rule R6).
-const AGY_REJOIN_STANDING: Standing = Standing {
-    boundary: brokkr_protocol::adapter_data::AGY_REJOIN_STANDING.0,
-    hands: brokkr_protocol::adapter_data::AGY_REJOIN_STANDING.1,
-};
+/// The resume shape name paired in [`AGY_REJOIN_STANDINGS`] with `standing`
+/// (#1227 slices 3 and 4, #1492, decision 0075 addendum of 2026-12-01,
+/// rule R5). Its one home is
+/// `brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS`, which the driver
+/// reads at the launch (rule R6).
+fn agy_rejoin_shape(standing: Standing) -> Option<&'static str> {
+    AGY_REJOIN_STANDINGS
+        .iter()
+        .find(|&((boundary, hands), _)| Standing { boundary, hands } == standing)
+        .map(|(_, shape)| *shape)
+}
 
 /// Whether a seat whose own command runs `driver` at `standing` may be offered
-/// a root of the kind its own adapter declares in `record_kinds.root_session`
-/// when the named `resume_shape` is `supported` and covers the site. Qoder
-/// keeps this road closed too (#1178, ruling Y1); Agy reaches it only at
-/// [`AGY_REJOIN_STANDING`] whatever its adapter's shape declares — a
-/// declaration can narrow what an agy seat is offered and cannot widen it
-/// (#1227 slice 3, decision 0075 addendum of 2026-11-29, rule R5). Every other
-/// driver keeps its behaviour from main.
-fn rejoins_declared_root(driver: Option<AdapterKind>, standing: Standing) -> bool {
+/// its adapter's declared `record_kinds.root_session` given the adapter's
+/// named `supported` `rejoin` shapes. Qoder keeps this road closed (#1178,
+/// ruling Y1); Agy reaches it only at a standing listed in
+/// [`AGY_REJOIN_STANDINGS`] when the paired shape name is among `rejoin` and
+/// covers the site — a declaration can narrow this and cannot widen it (#1492,
+/// decision 0075 addendum of 2026-12-01, rule R5). Every other driver offers
+/// a declared root where any named `supported` shape covers the site.
+fn rejoins_declared_root(
+    driver: Option<AdapterKind>,
+    standing: Standing,
+    rejoin: &ResumeAssessment,
+) -> bool {
+    let covers = |shape: &ResumeShape| shape.covers("work", standing.boundary, standing.hands);
     match driver {
         Some(AdapterKind::Qoder) => false,
-        Some(AdapterKind::Agy) => standing == AGY_REJOIN_STANDING,
+        Some(AdapterKind::Agy) => agy_rejoin_shape(standing)
+            .and_then(|paired| rejoin.shape(paired))
+            .is_some_and(covers),
         None
         | Some(
             AdapterKind::Claude
@@ -362,7 +408,7 @@ fn rejoins_declared_root(driver: Option<AdapterKind>, standing: Standing) -> boo
             | AdapterKind::Codex
             | AdapterKind::Dsh
             | AdapterKind::Exec,
-        ) => true,
+        ) => rejoin.0.values().any(covers),
     }
 }
 

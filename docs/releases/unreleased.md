@@ -4,6 +4,57 @@ Changes merged since v0.16.1 that the next release's notes carry.
 
 ## Added
 
+- **Antigravity CLI boxed work-seat rejoin switched on beside the unboxed one
+  on 1.5.20** (#1492, slice 4 of #1227, decision 0075 addendum of 2026-12-01,
+  proposed).
+  - *For lane operators:* a boxed Antigravity CLI work seat (`boundary:
+    "namespace"`, `hands: "boxed"`) on Linux now continues its kept
+    `agy-conversation` on a return visit on Antigravity CLI `1.5.20`, beside
+    the unboxed work seat (twelfth measurement, turns `l4-03` to `l4-10`,
+    `l4-13` and `l4-14`). The boxed standing does not read network or binds —
+    the box's reach is the engine's and is rebuilt on every visit from the
+    site, so a boxed seat with toolchain binds rejoins under it — while the
+    twelfth measurement ran with no network and no binds, so a boxed rejoin
+    with either is not measured. Neither standing is widened to any third
+    standing or macOS.
+  - *For adapter authors:* `record_kinds.resume_shape` now accepts either a
+    single shape name or a non-empty list of distinct declared shape names (a
+    string and a one-member list parse to the same declaration and behave the
+    same, but an adapter's digest is of its source bytes so the two spellings
+    pin differently and a run started under one does not get its offer under
+    the other; the loader refuses an empty list, a repeated name, or an
+    undeclared name via `RootShapeUnmet`, which gains `Empty` and
+    `Repeated(String)`, and `resume_shape` is still never serialized).
+    `docs/examples/adapters/agy.json` names both `stream-work-site` and
+    `stream-work-site-boxed`, adds `resume.stream-work-site-boxed` (`supported`
+    at exact `1.5.20`, `work`, `namespace`, `boxed`, with its own evidence and
+    limitations) and its Linux boxed resume MCP isolation row. Version matching
+    stays exact per shape, the engine's offer and the drivers' `resume_gate`
+    now share one covering check (`brokkr_protocol::adapter_data::resume_shape_covers`,
+    checking `classes` for `"work"` beside `boundaries` and `hands`), the
+    engine and `agy` driver pair each standing strictly with its own shape name
+    and with the launch's actual hands, and for any adapter declaring
+    `record_kinds.resume_shape` the engine narrows the driver's resume
+    assessment to its named `supported` shapes whatever its driver (rules R5
+    and R6): if a built-in driver (`claude`, `codex`, `dsh`, `lanetally`) uses
+    an adapter declaring `record_kinds.resume_shape` while also declaring that
+    driver's own shape without naming it, the v7 rule still offers its built-in
+    root while the narrowed assessment omits that shape so the driver declines
+    cold with `unsupported-resume` (failing closed; no shipped adapter is such
+    an adapter). As a change from slice 3, because the standing selects which
+    shape is asked about, an unlisted standing or absent marker with a
+    non-empty assessment now declines cold with `restrictions-unavailable`
+    (even when the assessment holds `stream-work-site` at a status other than
+    `supported`, where slice 3 journaled `unsupported-resume`), while
+    `unsupported-resume` remains the token for an absent or empty assessment
+    and for a listed standing whose paired shape is absent or not `supported`.
+  - *Breaking change to an unreleased item:*
+    `brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS` (re-exported by
+    `brokkr_drivers::adapters`) replaces `AGY_REJOIN_STANDING` at both paths
+    (the singular constant had shipped in no release and is removed), pairing
+    each measured agy standing with its resume shape name in one place
+    ([provider adapters](../guides/provider-adapters.md#antigravity-cli-a-trusted-harness)).
+
 - **The Antigravity CLI example's rejoin moves to 1.5.20** (#1227, decision
   0075 addendum of 2026-12-01, proposed). `docs/examples/adapters/agy.json`
   now stands at Antigravity CLI `1.5.20`: the `stream-work-site` identity, its
@@ -37,15 +88,13 @@ Changes merged since v0.16.1 that the next release's notes carry.
   entry above), and added the strict MCP
   isolation row for `{"resume": "stream-work-site"}` without hands so bundles
   seating an unboxed agy work seat compile (a boxed agy seat compiled without
-  it). A boxed agy rejoin was
-  recorded without the driver on `1.5.18` (`l2c-12`, `l2c-13`), while a boxed
-  rejoin through the driver is not measured and is not switched on; inline
-  adapterless seats and older libraries without `record_kinds` or a `supported`
-  shape are offered nothing and launch cold with no notice, and so are boxed
-  agy seats (whatever their adapter declares) whose command the engine reads
-  as the `agy` driver, while a boxed agy seat reached by another command can
-  be offered a session, which the driver declines cold with `resume_refusal:
-  "restrictions-unavailable"` (rule R6); another installed `agy` version (including
+  it). At slice 3 only the unboxed standing was switched on (a boxed agy rejoin was
+  subsequently measured and switched on by slice 4, entry above); inline
+  adapterless seats, older libraries without `record_kinds` or the standing's
+  paired `supported` shape, and any third standing are offered nothing and
+  launch cold with no notice (while an unlisted standing reached by another
+  command is declined cold by the driver with `resume_refusal:
+  "restrictions-unavailable"`, rule R6); another installed `agy` version (including
   after a self-update) is declined cold by the driver's gate with
   `unverified-harness` until the new version is measured
   ([provider adapters](../guides/provider-adapters.md#antigravity-cli-a-trusted-harness)).

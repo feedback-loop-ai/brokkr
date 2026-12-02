@@ -1312,8 +1312,14 @@ another adapter's — naming the kind and the seat, and the attempt fails
 on that refusal. An adapter declares
 its kinds in the optional `record_kinds` member, a `transcript` kind and,
 where the harness confirms one, a `root_session` kind. Beside a
-`root_session` kind, and only there, `resume_shape` names the one shape
-of the adapter's `resume` its seats rejoin by. The built-in
+`root_session` kind, and only there, `resume_shape` names the shape — or
+a non-empty list of distinct shapes — of the adapter's `resume` its seats
+rejoin by (a single string and a one-member list parse to the same
+declaration and behave the same in the loader, offer, compile and driver,
+but an adapter's digest is of its source bytes, so the two spellings pin
+differently and a run started under one does not get its offer under the
+other; every named shape must be declared in `resume`, and `resume_shape`
+is never serialized). The built-in
 drivers declare the kinds they write, so no shipped adapter carries the
 member, and `none` needs no declaration. Verifiers — export, import
 verification and offline verification — judge a record by this schema

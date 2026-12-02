@@ -81,7 +81,7 @@ pub brokkr_protocol::adapter_data::Observation::call: core::option::Option<alloc
 pub brokkr_protocol::adapter_data::Observation::format: brokkr_protocol::adapter_data::Format
 pub brokkr_protocol::adapter_data::Observation::tool: brokkr_protocol::adapter_data::Tool
 pub const brokkr_protocol::adapter_data::ACCESS: &str
-pub const brokkr_protocol::adapter_data::AGY_REJOIN_STANDING: (&str, &str)
+pub const brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2]
 pub const brokkr_protocol::adapter_data::CLAUDE_SELECTORS_BARE: [&str; 8]
 pub const brokkr_protocol::adapter_data::OBSERVATION_KEY: &str
 pub const brokkr_protocol::adapter_data::ROUTE_CREDENTIAL: &str
@@ -90,6 +90,7 @@ pub fn brokkr_protocol::adapter_data::driver_kind(brokkr_protocol::adapter_data:
 pub fn brokkr_protocol::adapter_data::driver_kinds() -> [&'static str; 3]
 pub fn brokkr_protocol::adapter_data::dsh_route(&str) -> &str
 pub fn brokkr_protocol::adapter_data::harness_auth(&serde_json::value::Value) -> core::result::Result<alloc::vec::Vec<alloc::string::String>, brokkr_protocol::adapter_data::HarnessAuthError>
+pub fn brokkr_protocol::adapter_data::resume_shape_covers(&[&str], &[&str], core::option::Option<&str>, &str, &str, &str) -> bool
 pub fn brokkr_protocol::adapter_data::route_credential_delivery(core::option::Option<brokkr_protocol::adapter_data::AdapterKind>, core::option::Option<&brokkr_protocol::native_controls::SealedServing>) -> brokkr_protocol::adapter_data::RouteCredentialDelivery
 pub fn brokkr_protocol::adapter_data::sealed_servers(&brokkr_protocol::native_controls::SealedServing) -> brokkr_protocol::native_controls::mcp::SealedServers
 pub fn brokkr_protocol::adapter_data::split_route(&str) -> (core::option::Option<&str>, &str)

@@ -12,7 +12,10 @@ use super::super::super::rejoin::{REJOIN_BRAIN_DIR, REJOIN_DB_FILE, REJOIN_DIR};
 use super::super::super::restore::LOCK_FILE;
 use super::super::boxed::boxed_input;
 use super::super::*;
-use crate::adapters::{LaunchHold, LaunchPlan, Step, AGY_SHAPE};
+use crate::adapters::{LaunchHold, LaunchPlan, Step, AGY_REJOIN_STANDINGS};
+
+pub(super) const UNBOXED_SHAPE: &str = AGY_REJOIN_STANDINGS[0].1;
+pub(super) const BOXED_SHAPE: &str = AGY_REJOIN_STANDINGS[1].1;
 
 pub(super) const UUID_A: &str = "764607c1-0f06-4973-9fa7-1a1054494a3b";
 pub(super) const UUID_B: &str = "e7836a32-679d-4c0a-8a59-5f30096b1719";
@@ -25,22 +28,33 @@ pub(super) fn conv_dir(operator_home: impl AsRef<Path>, uuid: &str) -> PathBuf {
         .join(uuid)
 }
 
-pub(super) fn enabled_assessment(version: &str, boundary: &str, hands: &str) -> Value {
+pub(super) fn shape_entry(version: &str, boundary: &str, hands: &str) -> Value {
     json!({
-        AGY_SHAPE: {
-            "status": "supported",
-            "identity": { "version": version, "applies_to": version },
-            "classes": ["work"],
-            "boundaries": [boundary],
-            "hands": hands,
-            "evidence": {
-                "interface": "l2c-01..03",
-                "restrictions": "l2c-19..22",
-                "root": "l2c-02",
-                "accounting": "l2c-01..13"
-            }
+        "status": "supported",
+        "identity": { "version": version, "applies_to": version },
+        "classes": ["work"],
+        "boundaries": [boundary],
+        "hands": hands,
+        "evidence": {
+            "interface": "l2c-01..03",
+            "restrictions": "l2c-19..22",
+            "root": "l2c-02",
+            "accounting": "l2c-01..13"
         }
     })
+}
+
+pub(super) fn enabled_assessment_for(
+    shape: &str,
+    version: &str,
+    boundary: &str,
+    hands: &str,
+) -> Value {
+    json!({ shape: shape_entry(version, boundary, hands) })
+}
+
+pub(super) fn enabled_assessment(version: &str, boundary: &str, hands: &str) -> Value {
+    enabled_assessment_for(UNBOXED_SHAPE, version, boundary, hands)
 }
 
 pub(super) fn owned_target_for(operator_home: impl AsRef<Path>, uuid: &str) -> Value {
@@ -78,22 +92,36 @@ pub(super) fn rejoin_input_for(
     input
 }
 
-pub(super) fn boxed_rejoin_input(world: &World, version: &str, resume_measured: bool) -> Value {
+pub(super) fn boxed_rejoin_input_for(
+    world: &World,
+    shape: &str,
+    version: &str,
+    measured_shape: Option<&str>,
+) -> Value {
     let mut input = boxed_input(world);
     input["boundary"] = json!("namespace");
     input["hands"] = json!("boxed");
     input["resume_context"] = json!({
-        "assessment": enabled_assessment(version, "namespace", "boxed"),
+        "assessment": enabled_assessment_for(shape, version, "namespace", "boxed"),
         "declared_transcript_kind": "agy-conversation",
         "declared_root_session_kind": "agy-conversation",
         "originating_harness_version": version,
         "owned_target": owned_target_for(world.operator_home(), UUID_A),
     });
-    if resume_measured {
+    if let Some(measured) = measured_shape {
         input[crate::native_controls::SERVING_INPUTS]["isolation"]["resume"] =
-            json!({ AGY_SHAPE: "measured" });
+            json!({ measured: "measured" });
     }
     input
+}
+
+pub(super) fn boxed_rejoin_input(world: &World, version: &str, resume_measured: bool) -> Value {
+    boxed_rejoin_input_for(
+        world,
+        BOXED_SHAPE,
+        version,
+        resume_measured.then_some(BOXED_SHAPE),
+    )
 }
 
 pub(super) struct FakeAgySpec<'a> {

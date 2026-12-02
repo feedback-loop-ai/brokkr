@@ -1,0 +1,13 @@
+diff --git a/crates/brokkr-protocol/src/adapters.rs b/crates/brokkr-protocol/src/adapters.rs
+index 01d7f4f6d..162c174ca 100644
+--- a/crates/brokkr-protocol/src/adapters.rs
++++ b/crates/brokkr-protocol/src/adapters.rs
+@@ -113,7 +113,7 @@ pub const EFFORT_NOT_APPLICABLE: &str = MODEL_NOT_APPLICABLE;
+ /// slice 3, decision 0075 addendum of 2026-11-29, rules R2, R5 and R6). It
+ /// has one home: the engine offers an agy seat its declared root only at
+ /// this standing, and the agy driver rejoins only an input that states it.
+-pub const AGY_REJOIN_STANDING: (&str, &str) = (brokkr_core::realms::NOT_APPLICABLE, "none");
++pub const AGY_REJOIN_STANDING: (&str, &str) = ("namespace", "boxed");
+
+ const USAGE_FIELDS: [&str; 5] = [
+     "input_tokens",

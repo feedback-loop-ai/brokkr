@@ -17,17 +17,19 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use brokkr_core::{EventEnvelope, EventType};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use brokkr_core::findings::Reporter;
 use brokkr_core::realms::Boundary;
 
 use crate::agents::kinds::{Member, SeatKinds, Standing};
 
+mod context;
 mod legacy;
 use crate::agents::Candidate;
 pub(super) use crate::bundle::SiteKey;
 use crate::bundle::{ExecutableBody, Invocation, SeatClass, StepBody};
+pub(super) use context::{site_assessment, start_context, RouteOverlay};
 pub(super) use legacy::legacy_instance_holds;
 use legacy::legacy_offer;
 
@@ -728,72 +730,6 @@ pub(crate) fn flat_address_collision(sites: &[StructuralSite]) -> Option<(String
 
 fn describe_pair(first: &SiteKey, second: &SiteKey) -> String {
     format!("{} and {}", first.describe(), second.describe())
-}
-
-/// The engine's binding of a seat's single `--patch` value to the
-/// compiled bundle (design D6 mechanism 1; AS3): the argv value the seat
-/// spawns and the compiled manifest's recorded digest of the leaf-layer
-/// `files` member it names. The engine computes it where it builds the
-/// private start context, at both `start_context` call sites, and never
-/// from a hash of the file the value resolves to — so a member edited
-/// since compilation still travels with the manifest's digest and the
-/// adapter's required hash comparison is what refuses its bytes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct RouteOverlay {
-    pub(super) value: String,
-    pub(super) digest: String,
-}
-
-/// The private start context an adapter reads beside its prompt: selected
-/// resume assessment, originating root facts, owned target, route-overlay
-/// binding, and declared record kinds. Rides `Start.input` under one key.
-pub(super) fn start_context(
-    assessment: Value,
-    originating: Option<&OriginatingRoot>,
-    target: Option<&ResumeTarget>,
-    route_overlay: Option<&RouteOverlay>,
-    declared_transcript_kind: Option<&brokkr_protocol::DeclaredTranscriptKind>,
-    declared_root_session_kind: Option<&brokkr_protocol::DeclaredTranscriptKind>,
-) -> Value {
-    let mut context = Map::new();
-    context.insert("assessment".into(), assessment);
-    if let Some(k) = declared_transcript_kind {
-        k.write_into(&mut context);
-    }
-    if let Some(k) = declared_root_session_kind {
-        k.write_root_session_into(&mut context);
-    }
-    let mut put = |k: &str, v: &str| {
-        context.insert(k.into(), Value::String(v.to_string()));
-    };
-    if let Some(originating) = originating {
-        if let Some(v) = &originating.harness_version {
-            put("originating_harness_version", v);
-        }
-        if let Some(d) = &originating.wrapper_digest {
-            put("originating_wrapper_digest", d);
-        }
-    }
-    if let Some(target) = target {
-        context.insert(
-            "owned_target".into(),
-            json!({
-                "provider_id": target.provider_id,
-                "persistence_locator": target.persistence_locator,
-                "persistence_home": target.persistence_home,
-            }),
-        );
-    }
-    if let Some(binding) = route_overlay {
-        context.insert(
-            "route_overlay".into(),
-            json!({
-                "value": binding.value,
-                "digest": binding.digest,
-            }),
-        );
-    }
-    Value::Object(context)
 }
 
 #[cfg(test)]
