@@ -15,6 +15,8 @@
 //!   it the apt test builds a synthetic `.deb` with `dpkg-deb`, which
 //!   exercises the same script against the same file format.
 
+mod glibc_floor;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::Command;
