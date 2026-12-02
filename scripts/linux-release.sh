@@ -24,7 +24,7 @@ usage() {
 
 script_dir="$(cd "$(dirname "$0")" && pwd -P)"
 repo_root="$(cd "${script_dir}/.." && pwd -P)"
-images_file="${BROKKR_LINUX_RELEASE_IMAGES:-${repo_root}/packaging/linux-release-images.txt}"
+images_file="${repo_root}/packaging/linux-release-images.txt"
 
 lookup_pinned_image() {
   local want="$1"
@@ -68,18 +68,25 @@ cmd_build() {
     esac
   done
 
+  local host_machine host_arch
+  host_machine="$(uname -m)"
+  case "$host_machine" in
+    x86_64) host_arch="x86_64" ;;
+    aarch64|arm64) host_arch="aarch64" ;;
+    *) fail "unsupported host architecture: ${host_machine}" ;;
+  esac
+
   if [ -n "$target" ]; then
     case "$target" in
       x86_64-unknown-linux-gnu) arch="x86_64" ;;
       aarch64-unknown-linux-gnu) arch="aarch64" ;;
       *) fail "unsupported Linux release target: ${target}" ;;
     esac
+    if [ "$arch" != "$host_arch" ]; then
+      fail "target ${target} (${arch}) does not match host architecture ${host_arch} (${host_machine}); cross-architecture container builds are not supported"
+    fi
   else
-    case "$(uname -m)" in
-      x86_64) arch="x86_64" ;;
-      aarch64|arm64) arch="aarch64" ;;
-      *) fail "unsupported host architecture: $(uname -m)" ;;
-    esac
+    arch="$host_arch"
   fi
 
   local image
@@ -91,7 +98,7 @@ cmd_build() {
   done
 
   local sysroot cargo_home target_dir
-  sysroot="$(rustc --print sysroot)" || fail "rustc --print sysroot failed"
+  sysroot="$(cd "$repo_root" && rustc --print sysroot)" || fail "rustc --print sysroot failed"
   sysroot="$(cd "$sysroot" && pwd -P)"
   [ -x "${sysroot}/bin/cargo" ] && [ -x "${sysroot}/bin/rustc" ] || {
     fail "toolchain sysroot lacks bin/cargo or bin/rustc: ${sysroot}"

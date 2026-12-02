@@ -14,8 +14,9 @@ change.
 
 ## Linux runtime floor
 
-Both published Linux architectures (`x86_64` and `aarch64`) target **glibc 2.28
-or later**, recorded once in `packaging/glibc-floor.txt`. On `x86_64`,
+Starting with v0.17.0, both published Linux architectures (`x86_64` and
+`aarch64`) target **glibc 2.28 or later**, recorded once in
+`packaging/glibc-floor.txt`. On `x86_64`,
 `--version` was measured on Ubuntu 20.04, Ubuntu 22.04, Debian 12, Rocky Linux
 8 and Rocky Linux 9; `aarch64` was not measured separately and is held to the
 same floor by the release job's `scripts/glibc-floor.sh` and
