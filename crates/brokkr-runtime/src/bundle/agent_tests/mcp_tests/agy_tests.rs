@@ -39,7 +39,7 @@ const SANDBOX: &[Row] = &[(
 
 /// What each sentence of agy's example cites, keyed by its hands and axis
 /// (or `carriage`). Both invocations of a hands kind share the entry.
-const AGY_CITATIONS: [(&str, &[Row]); 13] = [
+const AGY_CITATIONS: [(&str, &[Row]); 17] = [
     (
         "carriage",
         &[
@@ -156,6 +156,32 @@ const AGY_CITATIONS: [(&str, &[Row]); 13] = [
     ("resume none native_write", SANDBOX),
     ("resume none store_read", SANDBOX),
     ("resume none process_read", SANDBOX),
+    (
+        "resume boxed ambient",
+        &[
+            ("l4-04", "l4-04-box-rejoin.transcript.txt", "1.5.20"),
+            ("l4-06", "l4-box-facts.log", "1.5.20"),
+            ("l4-08", "l4-box-facts.log", "1.5.20"),
+            ("l4-14", "l4-14-box-rejoin-axes.transcript.txt", "1.5.20"),
+        ],
+    ),
+    (
+        "resume boxed native_write",
+        &[
+            ("l4-14", "l4-14-box-rejoin-axes.transcript.txt", "1.5.20"),
+            ("l4-04", "l4-04-box-rejoin.transcript.txt", "1.5.20"),
+            ("l4-06", "l4-box-facts.log", "1.5.20"),
+            ("l4-08", "l4-box-facts.log", "1.5.20"),
+        ],
+    ),
+    (
+        "resume boxed store_read",
+        &[("l4-14", "l4-14-box-rejoin-axes.transcript.txt", "1.5.20")],
+    ),
+    (
+        "resume boxed process_read",
+        &[("l4-14", "l4-14-box-rejoin-axes.transcript.txt", "1.5.20")],
+    ),
 ];
 
 /// Prior-version non-driver rejoin citations named in `resume none ambient`.
@@ -218,9 +244,10 @@ fn sentences(mcp: &McpSupport) -> Vec<Sentence<'_>> {
         let isolation = &measurement.isolation;
         let resume = matches!(shape.invocation, McpInvocation::Resume(_));
         let hands = match (resume, shape.hands == McpHands::Boxed) {
+            (true, true) => "resume boxed",
             (true, false) => "resume none",
-            (_, true) => "boxed",
-            (_, false) => "none",
+            (false, true) => "boxed",
+            (false, false) => "none",
         };
         for (axis, value) in [
             ("ambient", &isolation.ambient),
@@ -491,6 +518,12 @@ fn each_agy_shape_names_the_version_its_recordings_are_from() {
             "1.5.20",
             false,
         ),
+        shape(
+            McpInvocation::Resume("stream-work-site-boxed".into()),
+            McpHands::Boxed,
+            "1.5.20",
+            true,
+        ),
     ];
     assert_eq!(versions, expected);
     let boxed = ["ambient", "native_write", "store_read", "process_read"];
@@ -501,6 +534,7 @@ fn each_agy_shape_names_the_version_its_recordings_are_from() {
             &boxed[..],
             &boxed[..1],
             &boxed[..1],
+            &boxed[..],
         ])
         .flat_map(|((shape, _, _), axes)| axes.iter().map(move |axis| format!("{shape} {axis}")))
         .collect();
@@ -509,7 +543,7 @@ fn each_agy_shape_names_the_version_its_recordings_are_from() {
         .map(|sentence| sentence.name.as_str())
         .collect();
     assert_eq!(measured, expected_measured);
-    assert_eq!(all.len(), 21);
+    assert_eq!(all.len(), 25);
     let judged: BTreeSet<&str> = all.iter().map(|sentence| sentence.key.as_str()).collect();
     let listed: BTreeSet<&str> = AGY_CITATIONS.iter().map(|(key, _)| *key).collect();
     assert_eq!(judged, listed);
@@ -550,46 +584,106 @@ const AGY_RESUME_CITATIONS: [(&str, &[Row]); 4] = [
     ),
 ];
 
-/// #1227: the example's resume shape names one version, each of its evidence
-/// members cites that version's recorded turns, and its limitation says the
-/// version is matched exactly.
+/// The rows of the four evidence members of the example's
+/// `stream-work-site-boxed` resume shape (#1492, twelfth measurement).
+const AGY_BOXED_RESUME_CITATIONS: [(&str, &[Row]); 4] = [
+    (
+        "interface",
+        &[
+            ("l4-04", "l4-04-box-rejoin.transcript.txt", "1.5.20"),
+            ("l4-06", "l4-box-turns.log", "1.5.20"),
+            ("l4-08", "l4-box-turns.log", "1.5.20"),
+            ("l4-09", "l4-09-box-cold-main.transcript.txt", "1.5.20"),
+            ("l4-10", "l4-10-box-second-main.transcript.txt", "1.5.20"),
+            ("l4-14", "l4-14-box-rejoin-axes.transcript.txt", "1.5.20"),
+        ],
+    ),
+    (
+        "restrictions",
+        &[
+            ("l4-04", "l4-04-box-rejoin.transcript.txt", "1.5.20"),
+            ("l4-06", "l4-box-facts.log", "1.5.20"),
+            ("l4-08", "l4-box-facts.log", "1.5.20"),
+            ("l4-14", "l4-14-box-rejoin-axes.transcript.txt", "1.5.20"),
+        ],
+    ),
+    (
+        "root",
+        &[
+            ("l4-03", "l4-box-facts.log", "1.5.20"),
+            ("l4-04", "l4-box-facts.log", "1.5.20"),
+            ("l4-05", "l4-box-facts.log", "1.5.20"),
+            ("l4-06", "l4-box-facts.log", "1.5.20"),
+            ("l4-07", "l4-box-facts.log", "1.5.20"),
+            ("l4-08", "l4-box-facts.log", "1.5.20"),
+            ("l4-09", "l4-box-facts.log", "1.5.20"),
+            ("l4-10", "l4-box-facts.log", "1.5.20"),
+            ("l4-13", "l4-box-facts.log", "1.5.20"),
+            ("l4-14", "l4-box-facts.log", "1.5.20"),
+        ],
+    ),
+    (
+        "accounting",
+        &[
+            ("l4-04", "l4-box-facts.log", "1.5.20"),
+            ("l4-06", "l4-box-facts.log", "1.5.20"),
+            ("l4-08", "l4-box-facts.log", "1.5.20"),
+            ("l4-14", "l4-box-facts.log", "1.5.20"),
+            ("l4-box-facts.log", "l4-box-facts.log", "1.5.20"),
+        ],
+    ),
+];
+
+/// #1227, #1492: each of the example's resume shapes names one version, each
+/// of its evidence members cites that version's recorded turns, and its
+/// limitation says the version is matched exactly.
 #[test]
 fn the_agy_examples_resume_shape_cites_the_version_it_names() {
     let files = evidence_files();
     let (_dir, adapters) = agy_example();
     let agy = adapters.adapter("agy").unwrap();
-    let shape = agy.resume.shape("stream-work-site").unwrap();
     let version = "1.5.20";
-    assert_eq!(
-        shape.identity,
-        ResumeIdentity::Measured {
-            version: version.into(),
-            applies_to: version.into(),
-            wrapper_digest: None,
+    for (shape_name, citations) in [
+        ("stream-work-site", &AGY_RESUME_CITATIONS),
+        ("stream-work-site-boxed", &AGY_BOXED_RESUME_CITATIONS),
+    ] {
+        let shape = agy.resume.shape(shape_name).unwrap();
+        assert_eq!(
+            shape.identity,
+            ResumeIdentity::Measured {
+                version: version.into(),
+                applies_to: version.into(),
+                wrapper_digest: None,
+            },
+            "{shape_name}"
+        );
+        let evidence = &shape.evidence;
+        let members = [
+            &evidence.interface,
+            &evidence.restrictions,
+            &evidence.root,
+            &evidence.accounting,
+        ];
+        for ((member, rows), text) in citations.iter().zip(members) {
+            let sentence = Sentence {
+                key: (*member).into(),
+                name: (*member).into(),
+                version: Some(version),
+                text: text.as_deref().unwrap(),
+                measured: true,
+            };
+            assert_eq!(
+                uncited(rows, &sentence, &files),
+                Ok(()),
+                "{shape_name} {member}"
+            );
         }
-    );
-    let evidence = &shape.evidence;
-    let members = [
-        &evidence.interface,
-        &evidence.restrictions,
-        &evidence.root,
-        &evidence.accounting,
-    ];
-    for ((member, rows), text) in AGY_RESUME_CITATIONS.iter().zip(members) {
-        let sentence = Sentence {
-            key: (*member).into(),
-            name: (*member).into(),
-            version: Some(version),
-            text: text.as_deref().unwrap(),
-            measured: true,
-        };
-        assert_eq!(uncited(rows, &sentence, &files), Ok(()), "{member}");
+        let exact = format!("version is matched exactly to Antigravity CLI {version};");
+        let naming: Vec<&String> = (shape.limitations.iter())
+            .filter(|limit| limit.starts_with(&exact))
+            .collect();
+        assert_eq!(naming.len(), 1, "{shape_name}: {:?}", shape.limitations);
     }
-    let exact = format!("version is matched exactly to Antigravity CLI {version};");
-    let naming: Vec<&String> = (shape.limitations.iter())
-        .filter(|limit| limit.starts_with(&exact))
-        .collect();
-    assert_eq!(naming.len(), 1, "{:?}", shape.limitations);
 }
 
 /// E2 of #1224's fourth round: Agy's boxed shapes declare store read

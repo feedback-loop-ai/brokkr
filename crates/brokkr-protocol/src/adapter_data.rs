@@ -26,11 +26,26 @@ pub use route::{dsh_route, split_route};
 pub use serving_shape::ServingShape;
 pub use transcript_kind::{driver_kind, driver_kinds, Kind as TranscriptKind};
 
-/// The one execution standing at which Antigravity CLI's conversation
-/// rejoin was measured (decision 0075 level 2, #1227 slice 3): unboxed,
-/// with no hands. Owned here in pure data so both `brokkr-runtime` and
-/// `brokkr-drivers` read one source.
-pub const AGY_REJOIN_STANDING: (&str, &str) = (brokkr_core::realms::NOT_APPLICABLE, "none");
+/// The site standings measured for an `agy` rejoin through the driver, each
+/// paired as `((boundary, hands), resume_shape)`: the unboxed work seat
+/// (`not applicable`, `none`) with `stream-work-site` (#1227 slice 3,
+/// decision 0075 addenda of 2026-11-29 and 2026-12-01), and the boxed work
+/// seat (`namespace`, `boxed`) with `stream-work-site-boxed` (#1492, #1227
+/// slice 4, decision 0075 addendum of 2026-12-01). Owned here in pure data
+/// (decision 0132 ruling 8) as the one home of both the standings and their
+/// shape names: `brokkr-runtime` offers an agy seat its declared root only
+/// for a pair listed here (R5), and `brokkr-drivers` rejoins only an input
+/// stating a listed standing against its paired shape (R6).
+pub const AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2] = [
+    (
+        (brokkr_core::realms::NOT_APPLICABLE, "none"),
+        "stream-work-site",
+    ),
+    (
+        (brokkr_core::realms::Boundary::Namespace.word(), "boxed"),
+        "stream-work-site-boxed",
+    ),
+];
 
 /// Claude's session selectors that stand alone, taking no value. The Claude
 /// launch refuses them beside the ones that take one, and the capability
@@ -46,3 +61,25 @@ pub const CLAUDE_SELECTORS_BARE: [&str; 8] = [
     "-w",
     "--worktree",
 ];
+
+/// Whether a resume shape's declared `(classes, boundaries, hands)` covers a
+/// site standing at `(class, boundary, hands)`: `class` among `classes`,
+/// `boundary` among `boundaries`, and `shape_hands == Some(hands)`.
+///
+/// Owned here in pure data (decision 0132 ruling 8) as the one statement of
+/// covering called by both the engine's offer (`brokkr-runtime`) and the
+/// drivers' `resume_gate` (`brokkr-drivers`), so neither can check a subset of
+/// the three members.
+pub fn resume_shape_covers(
+    classes: &[&str],
+    boundaries: &[&str],
+    shape_hands: Option<&str>,
+    class: &str,
+    boundary: &str,
+    hands: &str,
+) -> bool {
+    classes.contains(&class) && boundaries.contains(&boundary) && shape_hands == Some(hands)
+}
+
+#[cfg(test)]
+mod tests;

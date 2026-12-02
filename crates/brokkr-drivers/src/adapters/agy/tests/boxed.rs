@@ -26,7 +26,12 @@ pub(super) fn recorded_box(name: &str) -> String {
 fn a_boxed_launch_carries_no_mode_and_the_engines_rules_alone() {
     let rules = [RULE.to_string()];
     let seat = argv(&["--effort", "high", "--model", "gemini-4-neon"]);
-    let launched = launch("agy", &seat, Hands::Boxed(&rules)).unwrap();
+    let launched = launch(
+        "agy",
+        &seat,
+        Hands::Boxed(SealedBoundary::Namespace, &rules),
+    )
+    .unwrap();
     let golden = [
         "agy",
         "--input-format",
@@ -51,7 +56,12 @@ fn a_boxed_seat_granting_a_native_tool_is_refused_naming_allow_alone() {
     let rules = [RULE.to_string()];
     for grant in ["command(git)", RULE, "command(cargo),command(ls)"] {
         let seat = argv(&["--model", "gemini-4-neon", "--allow", grant]);
-        let refused = launch("agy", &seat, Hands::Boxed(&rules)).unwrap_err();
+        let refused = launch(
+            "agy",
+            &seat,
+            Hands::Boxed(SealedBoundary::Namespace, &rules),
+        )
+        .unwrap_err();
         assert!(matches!(refused, LaunchError::BoxedGrant), "{refused:?}");
         assert!(!refused.to_string().contains(grant), "{refused}");
         assert!(launch("agy", &seat, Hands::Native).is_ok(), "{grant}");

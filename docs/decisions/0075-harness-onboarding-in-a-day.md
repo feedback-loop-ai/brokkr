@@ -980,3 +980,123 @@ So:
   head with the tree's own example adapter before opening a pull request.
 - Nothing else of the addendum of 2026-11-29 changes: the standing is the
   unboxed one, and a boxed agy seat does not rejoin.
+
+## Addendum — 2026-12-01, the boxed standing
+
+Addendum status: proposed
+
+Slice 3 (addendum of 2026-11-29) switched Antigravity CLI rejoin on at one
+standing only, the unboxed work seat (`boundary: "not applicable"`,
+`hands: "none"`), while boxed work seats — which story lanes run — still
+started a new conversation on every return. `#1492` (slice 4 of `#1227`) opens
+rejoin for the boxed work seat beside the unboxed one on Antigravity CLI
+`1.5.20`, on the twelfth measurement (`docs/evidence/adapters/agy-cli-1-5.md`,
+turns `l4-03` to `l4-10`, `l4-13` and `l4-14`).
+
+The operator ruled on 2026-12-01, by question dialog:
+
+- **"Both"**: the boxed and the unboxed standing both rejoin, and the contract
+  changes so that an adapter can name more than one resume shape.
+- **"Replace it"**: one plural public constant
+  (`brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS`, re-exported by
+  `brokkr_drivers::adapters`) replaces `AGY_REJOIN_STANDING` at both paths; the
+  singular constant is removed, not kept beside it (it has shipped in no
+  release).
+- **"Exact, move to 1.5.20"**: the version rule stays exact, per shape.
+- **"Small PR first"**: the 1.5.20 move for the unboxed standing landed first
+  in its own addendum above.
+
+What changes:
+
+- **Contract (`record_kinds.resume_shape`).** `record_kinds.resume_shape` is
+  either one shape name (as before) or a non-empty list of distinct shape
+  names; every name must be declared in the adapter's `resume`. A single name
+  written as a string and the same name written as a one-member list parse to
+  the same declaration and behave the same in the loader, the offer, the
+  compile, and the driver; however, an adapter's digest is of its source bytes
+  (the witness rule), so the two spellings pin differently and a run started
+  under one does not get its offer under the other. The loader refuses an empty
+  list, a repeated name, an undeclared name, a `root_session` with no
+  `resume_shape`, and a `resume_shape` with no `root_session`. `resume_shape`
+  is still never serialized: no wire, journal, export, or contract-schema
+  change.
+- **One constant, two shapes.** `brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS`
+  is the one home of both measured standings and their paired shape names:
+  `("not applicable", "none")` with `stream-work-site`, and
+  `("namespace", "boxed")` with `stream-work-site-boxed`. Each shape carries
+  its own identity, evidence, boundaries, hands, limitations, and MCP isolation
+  row; nothing is shared between them by inheritance or default.
+- **R1 (live repeat before PR).** The twelfth measurement's four lab pairs ran
+  on `main` at `7137e21a3` with `l4-lab.patch`. Before opening any pull
+  request, the controller repeats both rejoins live on the judged head with the
+  tree's own example adapter and no lab patch — unboxed and boxed — and does
+  not open one if either fails.
+- **R2 (two measured standings).** `supported` now covers two Linux work-seat
+  standings on Antigravity CLI `1.5.20`: the unboxed work seat
+  (`boundary: "not applicable"`, `hands: "none"`, shape `stream-work-site`) and
+  the boxed work seat (`boundary: "namespace"`, `hands: "boxed"`, shape
+  `stream-work-site-boxed`). The boxed standing does not read network or binds
+  — the box's reach is the engine's and is rebuilt on every visit from the site
+  — while the twelfth measurement ran with no network and no binds, so a boxed
+  rejoin with either is not measured. No third standing is covered.
+- **R3 (exact version, per shape).** Exact version matching holds per shape, so
+  one shape can be declined by version (`unverified-harness`) while the other
+  rejoins if its version matches.
+- **R4 and R5 (engine offer).** An agy seat's only road to an offer remains
+  its declared `agy-conversation` root (never decision 0030's flat session id
+  or a built-in driver's root kind; Qoder stays closed on every road). The
+  engine offers an agy seat its declared root only when all four hold: the
+  site's standing is listed in `AGY_REJOIN_STANDINGS`; the adapter's
+  `record_kinds.resume_shape` names the shape paired with that standing; that
+  shape is `supported`; and that shape covers the site (`class: "work"`, the
+  standing's boundary and hands). A declaration can narrow this (for example,
+  naming only one of the two shapes) and cannot widen it: a shape of another
+  name that covers a standing buys nothing, and a third standing is never
+  offered whatever is declared. For an adapter that declares
+  `record_kinds.resume_shape`, a shape of its `resume` that `resume_shape` does
+  not name does not exist for rejoin downstream of the loader — neither at a
+  declared-root offer nor in the assessment the engine hands a driver, enforced
+  in one place from the same rejoin set (named and `supported`), whatever its
+  driver. For a built-in driver (`claude`, `codex`, `dsh`, `lanetally`) whose
+  adapter declares `record_kinds` with `resume_shape` and also declares that
+  driver's own shape without naming it, the engine's v7 rule still offers its
+  built-in root while the narrowed assessment omits that unnamed shape, so the
+  driver declines cold with `unsupported-resume` (failing closed: an adapter
+  that names its rejoin shapes rejoins by the named ones only, whatever its
+  driver; no shipped adapter is such an adapter). An adapter that declares no
+  `record_kinds` (every shipped built-in) is handed its full assessment
+  unchanged.
+- **R6 (driver launch).** If the `agy` driver rejoins, then an engine that read
+  the seat's command as the `agy` driver would have offered that root. Offered
+  a conversation, `brokkr driver agy` looks up the standing the input states in
+  `AGY_REJOIN_STANDINGS` and asks every launch question — the shared
+  `resume_gate` (status, accounting evidence, covering of `class: "work"`,
+  boundary and hands through the shared
+  `brokkr_protocol::adapter_data::resume_shape_covers` check the engine's offer
+  also calls, and exact version), the declared root, and the measured resume MCP
+  row — about that paired shape and no other. The driver also binds the stated
+  standing to the hands the launch will actually run with: the boxed shape is
+  rejoined only by a launch whose hands are the engine's box built from a
+  sealed serving intent for that boundary (no `--mode`, workspace tool alone on
+  the gate), and the unboxed shape only by a launch with no box; either
+  mismatch declines cold with `restrictions-unavailable` and runs whatever cold
+  launch the input would have had. Because the standing decides which shape is
+  asked about, it is read ahead of `resume_gate` once a non-empty assessment is
+  confirmed — a change from slice 3: every input that states no listed standing
+  (or omits either marker) and carries a non-empty assessment declines cold
+  before the version is read with `restrictions-unavailable` (including when
+  that assessment holds `stream-work-site` at a status other than `supported`,
+  where slice 3 journaled `unsupported-resume`), while `unsupported-resume`
+  remains the token for an absent or empty assessment and for a listed standing
+  whose paired shape is absent or not `supported`. The driver never rejoins on
+  the strength of any shape other than the one paired with the stated standing;
+  a call made by hand outside the engine can still hand the driver any
+  assessment, and the driver judges that assessment against the paired shape
+  alone.
+- **Out of scope.** The same-user limit of earlier addenda stands. macOS; any
+  model other than `gemini-4-neon` (including the Claude slugs); a boxed seat
+  with network or extra binds; any third standing; a second rejoin of one
+  conversation or a driver-declined boxed rejoin on a live turn; tee'd stream
+  capture of a boxed rejoin; a sealed/unsealed store-read control pair on a
+  rejoin; version-matching policy beyond exact match; `#1323`; `#1324`; and
+  `#1245` remain out of scope of this slice.

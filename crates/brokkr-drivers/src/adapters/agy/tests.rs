@@ -636,8 +636,8 @@ fn a_seat_writes_only_its_three_controls_once_each_with_a_value_a_pin_and_rules(
         let error = refused(&["--model", "gemini-4-neon", "--allow", rule]);
         assert!(matches!(error, LaunchError::Unruled), "{rule}");
     }
-    let rules = ["mcp()".to_string()];
-    let untargeted = launch("agy", &argv(&["--model", "m"]), Hands::Boxed(&rules));
+    let (ns, rules) = (SealedBoundary::Namespace, ["mcp()".to_string()]);
+    let untargeted = launch("agy", &argv(&["--model", "m"]), Hands::Boxed(ns, &rules));
     assert!(matches!(untargeted, Err(LaunchError::Untargeted)));
 }
 

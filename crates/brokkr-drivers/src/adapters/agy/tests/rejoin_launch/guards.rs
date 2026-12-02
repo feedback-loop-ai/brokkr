@@ -332,7 +332,7 @@ fn r5_rejoin_fails_on_malformed_result_usage_or_num_turns() {
 fn r7_declined_offer_masking_judges_resume_refusal_token() {
     let cold_stdout = recorded_box("l2c-01-cold.ndjson").replace(UUID_A, UUID_B);
     let (mut world, conv, mut input) = seeded_rejoin_world(b"orig-db", b"orig-brain");
-    input["resume_context"]["assessment"][AGY_SHAPE]["status"] = json!("unsupported");
+    input["resume_context"]["assessment"][UNBOXED_SHAPE]["status"] = json!("unsupported");
     let spec = FakeAgySpec::turn(
         UUID_B,
         &cold_stdout,
@@ -504,7 +504,7 @@ fn t2_sealed_standing_fence_unbuilt_intent_declines_cold_before_lock() {
         ("no-resume-assessment", json!({})),
         (
             "measured-resume-unbuilt-replacement",
-            json!({ AGY_SHAPE: "measured" }),
+            json!({ UNBOXED_SHAPE: "measured" }),
         ),
     ] {
         let (world, conv, mut input) = seeded_rejoin_world(b"orig-db", b"orig-brain");
@@ -518,6 +518,112 @@ fn t2_sealed_standing_fence_unbuilt_intent_declines_cold_before_lock() {
             started_row(&emitted).unwrap()["resume_refusal"],
             json!("restrictions-unavailable"),
             "{label}"
+        );
+    }
+}
+
+/// H1 (#1492): rejoin must bind the stated standing's shape to the launch's
+/// actual `Hands` built from the sealed serving intent: a boxed claim with no
+/// sealed intent (native hands), an unboxed claim on a boxed launch, and a
+/// boxed claim whose sealed boxing boundary differs from the stated standing
+/// must each decline cold with `restrictions-unavailable` and launch whatever
+/// cold launch the input would have had.
+#[test]
+fn h1_stated_standing_and_actual_launch_hands_mismatch_declines_cold() {
+    use crate::native_controls::SERVING_INPUTS;
+
+    // 1. Boxed claim with NO sealed serving intent -> runs native hands cold.
+    {
+        let (mut world, conv, _) = seeded_rejoin_world(b"orig-db", b"orig-brain");
+        let mut no_seal = boxed_rejoin_input(&world, "1.5.20", true);
+        no_seal.as_object_mut().unwrap().remove(SERVING_INPUTS);
+        assert_declined(
+            &mut world,
+            &no_seal,
+            UUID_A,
+            ("1.5.20", 0),
+            "restrictions-unavailable",
+            None,
+        );
+        let argv = read_argv(&world.seat());
+        assert!(
+            argv.windows(2).any(|w| w == ["--mode", "accept-edits"]),
+            "unsealed boxed claim must fall back to its native cold launch: {argv:?}"
+        );
+        assert!(!conv.join(LOCK_FILE).exists());
+        assert_kept_state(
+            &conv.join(REJOIN_DIR),
+            &[
+                (REJOIN_DB_FILE, b"orig-db"),
+                ("brain/note.txt", b"orig-brain"),
+            ],
+            "boxed claim without sealed intent",
+        );
+    }
+
+    // 2. Unboxed claim on a boxed launch -> runs boxed cold (no --mode).
+    {
+        let (mut world, conv, _) = seeded_rejoin_world(b"orig-db", b"orig-brain");
+        let mut unboxed_on_boxed =
+            boxed_rejoin_input_for(&world, UNBOXED_SHAPE, "1.5.20", Some(UNBOXED_SHAPE));
+        unboxed_on_boxed["boundary"] = json!("not applicable");
+        unboxed_on_boxed["hands"] = json!("none");
+        unboxed_on_boxed["resume_context"]["assessment"] =
+            enabled_assessment_for(UNBOXED_SHAPE, "1.5.20", "not applicable", "none");
+        assert_declined(
+            &mut world,
+            &unboxed_on_boxed,
+            UUID_A,
+            ("1.5.20", 0),
+            "restrictions-unavailable",
+            None,
+        );
+        let argv = read_argv(&world.seat());
+        assert!(
+            !argv.iter().any(|a| a == "--mode"),
+            "boxed cold fallback must carry no --mode: {argv:?}"
+        );
+        assert!(!conv.join(LOCK_FILE).exists());
+        assert_kept_state(
+            &conv.join(REJOIN_DIR),
+            &[
+                (REJOIN_DB_FILE, b"orig-db"),
+                ("brain/note.txt", b"orig-brain"),
+            ],
+            "unboxed claim on boxed launch",
+        );
+    }
+
+    // 3. Boxed claim stating `namespace` whose sealed box stands under `seatbelt`.
+    {
+        let (mut world, conv, _) = seeded_rejoin_world(b"orig-db", b"orig-brain");
+        let mut wrong_box = boxed_rejoin_input(&world, "1.5.20", true);
+        let mut serving = sealed(
+            crate::native_controls::SealedBoundary::Seatbelt,
+            "hands",
+            json!("measured"),
+            "standing",
+        );
+        serving["isolation"]["resume"] = json!({ BOXED_SHAPE: "measured" });
+        wrong_box[SERVING_INPUTS] = serving;
+        assert_declined(
+            &mut world,
+            &wrong_box,
+            UUID_A,
+            ("1.5.20", 0),
+            "restrictions-unavailable",
+            None,
+        );
+        let argv = read_argv(&world.seat());
+        assert!(!argv.iter().any(|a| a == "--mode"));
+        assert!(!conv.join(LOCK_FILE).exists());
+        assert_kept_state(
+            &conv.join(REJOIN_DIR),
+            &[
+                (REJOIN_DB_FILE, b"orig-db"),
+                ("brain/note.txt", b"orig-brain"),
+            ],
+            "boxed claim on seatbelt sealed boundary",
         );
     }
 }
@@ -973,4 +1079,90 @@ fn confirmed_rejoin_with_absent_or_null_init_model_refuses_unconfirmed_and_drops
         assert!(started_row(&emitted).is_none(), "{label}");
         assert_lock_free(&conv);
     }
+}
+
+/// H3 (#1492): reviewer's construction at the driver — a boxed work seat
+/// (`namespace`, `boxed`) whose assessment holds both `stream-work-site`
+/// (hand-edited to cover `work`, `namespace`, `boxed`) and
+/// `stream-work-site-boxed` (`supported` at `1.5.20` with `classes: ["gate"]`)
+/// must decline cold with `restrictions-unavailable` and pass no
+/// `--conversation`, while flipping `stream-work-site-boxed`'s `classes` to
+/// `["work"]` rejoins with `--conversation`.
+#[test]
+fn h3_boxed_shape_excluding_work_class_declines_cold_even_when_unboxed_covers() {
+    let mut gate_only_boxed = shape_entry("1.5.20", "namespace", "boxed");
+    gate_only_boxed["classes"] = json!(["gate"]);
+    let unboxed_covering_boxed = shape_entry("1.5.20", "namespace", "boxed");
+
+    {
+        let (mut world, conv, _) = seeded_rejoin_world(b"orig-db", b"orig-brain");
+        let mut input = boxed_rejoin_input(&world, "1.5.20", true);
+        input["resume_context"]["assessment"] = json!({
+            UNBOXED_SHAPE: unboxed_covering_boxed.clone(),
+            BOXED_SHAPE: gate_only_boxed,
+        });
+        assert_declined(
+            &mut world,
+            &input,
+            UUID_A,
+            ("1.5.20", 0),
+            "restrictions-unavailable",
+            None,
+        );
+        let argv = read_argv(&world.seat());
+        assert!(!argv.iter().any(|a| a == "--conversation"), "{argv:?}");
+        assert!(!conv.join(LOCK_FILE).exists());
+        assert_kept_state(
+            &conv.join(REJOIN_DIR),
+            &[
+                (REJOIN_DB_FILE, b"orig-db"),
+                ("brain/note.txt", b"orig-brain"),
+            ],
+            "h3 gate-only boxed shape",
+        );
+    }
+
+    // Positive control: changing ONLY `stream-work-site-boxed`'s `classes` to
+    // `["work"]` rejoins with `--conversation`.
+    {
+        let (mut world, _conv, _) = seeded_rejoin_world(b"orig-db", b"orig-brain");
+        let mut input = boxed_rejoin_input(&world, "1.5.20", true);
+        input["resume_context"]["assessment"] = json!({
+            UNBOXED_SHAPE: unboxed_covering_boxed,
+            BOXED_SHAPE: shape_entry("1.5.20", "namespace", "boxed"),
+        });
+        let l2c_02 = recorded_box("l2c-02-rejoin-kept.ndjson");
+        let mut spec = FakeAgySpec::turn(UUID_A, &l2c_02, Some("new-db"), ("n", "b"));
+        spec.version = ("1.5.20", 0);
+        let (inv, emitted) = drive_offer(&mut world, &spec, &input, Some(UUID_A), &[]);
+        assert_eq!(inv.launch, LaunchTerminal::Resumed);
+        let row = started_row(&emitted).expect("harness-started");
+        assert_eq!(row["launch"], "resumed");
+        let argv = read_argv(&world.seat());
+        assert!(
+            argv.windows(2).any(|w| w == ["--conversation", UUID_A]),
+            "{argv:?}"
+        );
+    }
+}
+
+/// L16 (#1492): `Hands::standing` derives both standing words by meaning from
+/// the `Hands` value the launch is built from, with no index into
+/// `AGY_REJOIN_STANDINGS`, and its two standings match the constant's set.
+#[test]
+fn l16_hands_standing_derives_both_words_by_meaning_and_matches_constant() {
+    use std::collections::BTreeSet;
+    let rules = vec!["mcp(brokkr/workspace)".to_string()];
+    let native = Hands::Native.standing();
+    let boxed = Hands::Boxed(crate::native_controls::SealedBoundary::Namespace, &rules).standing();
+    assert_eq!(native, ("not applicable", "none"));
+    assert_eq!(boxed, ("namespace", "boxed"));
+    assert_ne!(native, ("namespace", "boxed"));
+    assert_ne!(boxed, ("not applicable", "none"));
+    let derived = BTreeSet::from([native, boxed]);
+    let listed: BTreeSet<_> = crate::adapters::AGY_REJOIN_STANDINGS
+        .iter()
+        .map(|(standing, _)| *standing)
+        .collect();
+    assert_eq!(derived, listed);
 }

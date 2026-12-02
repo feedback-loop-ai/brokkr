@@ -31,9 +31,10 @@ use super::rejoin::{
     REJOIN_BRAIN_DIR, REJOIN_DB_FILE, REJOIN_DEPTH_CAP, REJOIN_DIR,
 };
 use super::{Prepared, StartMode};
+use crate::adapter_data::AGY_REJOIN_STANDINGS;
 use crate::adapters::{
-    originating_harness_version, resume_gate, spawn, version_qualifies, LaunchPlan, ResumeGate,
-    AGY_REJOIN_STANDING, AGY_SHAPE,
+    originating_harness_version, resume_assessment, resume_gate, spawn, version_qualifies,
+    LaunchPlan, ResumeGate,
 };
 use crate::secret::BoundSecret;
 
@@ -205,32 +206,47 @@ fn declined_cold(
     }
 }
 
-/// Whether the input's own `boundary` and `hands` are the one standing the
-/// rejoin was measured at ([`AGY_REJOIN_STANDING`], decision 0075 addendum
-/// of 2026-11-29, rule R6). Checked here, at the point of use, whatever the
-/// assessment in the input declares: a command or an adapter text that
-/// reached this driver by another road must not buy a rejoin the engine
-/// would not have offered. An absent marker is no statement of the standing.
-fn states_rejoin_standing(input: &Value) -> bool {
-    let (boundary, hands) = AGY_REJOIN_STANDING;
-    input.get("boundary").and_then(Value::as_str) == Some(boundary)
-        && input.get("hands").and_then(Value::as_str) == Some(hands)
+/// The listed `((boundary, hands), resume_shape)` pair in
+/// [`AGY_REJOIN_STANDINGS`] matching the `(boundary, hands)` standing `input`
+/// states, or `None` when either marker is absent or the standing is not
+/// listed (decision 0075 addendum of 2026-12-01, rule R6).
+pub(super) fn agy_rejoin_standing(
+    input: &Value,
+) -> Option<((&'static str, &'static str), &'static str)> {
+    let standing = (
+        input.get("boundary").and_then(Value::as_str)?,
+        input.get("hands").and_then(Value::as_str)?,
+    );
+    AGY_REJOIN_STANDINGS
+        .iter()
+        .copied()
+        .find(|(listed, _)| *listed == standing)
 }
 
+/// Checks the input's standing against [`AGY_REJOIN_STANDINGS`]
+/// (decision 0075 addendum of 2026-12-01, rule R6) and asks the shared
+/// `resume_gate`, declared-root and MCP-isolation questions about that
+/// standing's paired shape and no other. An absent or empty assessment keeps
+/// `unsupported-resume`; any unlisted standing or absent marker declines before
+/// the version is read with `restrictions-unavailable`, whatever the
+/// assessment in the input declares.
 fn pre_version_gate(
     prepared: &Prepared,
     offered: &str,
     input: &Value,
 ) -> Result<(String, PathBuf), PreVersionDecline> {
-    let applies_to = match resume_gate(input, AGY_SHAPE) {
-        ResumeGate::Disabled(reason) => return Err(PreVersionDecline::Gate(reason)),
-        ResumeGate::Enabled { applies_to } => applies_to,
-    };
-    if !states_rejoin_standing(input) {
+    if resume_assessment(input).is_none() {
+        return Err(PreVersionDecline::Gate("unsupported-resume"));
+    }
+    let Some((_, shape)) = agy_rejoin_standing(input) else {
         return Err(PreVersionDecline::Agy(
             AgyResumeRefusal::RestrictionsUnavailable,
         ));
-    }
+    };
+    let applies_to = match resume_gate(input, shape) {
+        ResumeGate::Disabled(reason) => return Err(PreVersionDecline::Gate(reason)),
+        ResumeGate::Enabled { applies_to } => applies_to,
+    };
     if !prepared.declared_root {
         return Err(PreVersionDecline::Agy(AgyResumeRefusal::UnsupportedResume));
     }

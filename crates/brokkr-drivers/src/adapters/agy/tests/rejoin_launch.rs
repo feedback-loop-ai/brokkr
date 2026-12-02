@@ -24,7 +24,7 @@ use super::boxed::recorded_box;
 use super::judged::bound;
 use super::*;
 use crate::adapters::stream_turn::Line;
-use crate::adapters::{LaunchHold, LaunchPlan, LaunchTerminal, Step, AGY_SHAPE};
+use crate::adapters::{LaunchHold, LaunchPlan, LaunchTerminal, Step};
 
 mod support;
 use support::*;
@@ -192,8 +192,11 @@ fn l1_l4_l5_l7_unboxed_rejoin_chains_locks_replaces_and_composes_fresh() {
     assert_turn3_kept(&conv, &seat_dir);
 }
 
+/// #1492 (slice 4, rule R6): a boxed offer (`namespace`, `boxed`) rejoins on
+/// 1.5.20 under `stream-work-site-boxed`, passing `--conversation <id>` and no
+/// `--mode`, confirming `launch: "resumed"` and replacing kept state.
 #[test]
-fn l1_l7_boxed_offer_declines_cold_at_the_widened_standing_and_carries_no_mode() {
+fn l1_l7_boxed_offer_rejoins_with_boxed_shape_and_carries_no_mode() {
     let mut world = World::new();
     let conv = seed_kept(
         world.operator_home(),
@@ -201,19 +204,18 @@ fn l1_l7_boxed_offer_declines_cold_at_the_widened_standing_and_carries_no_mode()
         b"boxed-db-1",
         &[("note.txt", b"boxed-brain-1")],
     );
-    // The reviewer's widened adapter: an assessment that declares exactly
-    // boundary `namespace` and hands `boxed` `supported`, with the boxed
-    // resume row measured. Only the driver's own standing check declines it.
-    let input = boxed_rejoin_input(&world, "1.5.18", true);
-    assert_declined(
-        &mut world,
-        &input,
-        UUID_A,
-        ("1.5.18", 0),
-        "restrictions-unavailable",
-        None,
-    );
+    let input = boxed_rejoin_input(&world, "1.5.20", true);
+    let stdout = recorded_box("l2c-02-rejoin-kept.ndjson");
+    let mut spec = FakeAgySpec::turn(UUID_A, &stdout, Some("boxed-db-2"), ("note.txt", "boxed-2"));
+    spec.version = ("1.5.20", 0);
+    let (inv, emitted) = drive_offer(&mut world, &spec, &input, Some(UUID_A), &[]);
+    assert_eq!(inv.launch, LaunchTerminal::Resumed);
+    let started = started_row(&emitted).expect("boxed rejoin emits harness-started");
+    assert_eq!(started["launch"], json!("resumed"));
+    assert_eq!(started["root_session"]["harness_version"], json!("1.5.20"));
+    assert_eq!(started["root_session"]["persistent"], json!(true));
     let argv = read_argv(&world.seat());
+    assert!(argv.windows(2).any(|w| w == ["--conversation", UUID_A]));
     assert!(
         !argv.iter().any(|a| a == "--mode"),
         "boxed carries no --mode"
@@ -221,25 +223,104 @@ fn l1_l7_boxed_offer_declines_cold_at_the_widened_standing_and_carries_no_mode()
     assert_kept_state(
         &conv.join(REJOIN_DIR),
         &[
-            (REJOIN_DB_FILE, b"boxed-db-1"),
-            ("brain/note.txt", b"boxed-brain-1"),
+            (REJOIN_DB_FILE, b"boxed-db-2"),
+            ("brain/note.txt", b"boxed-2"),
+            (
+                "brain/.system_generated/logs/transcript.jsonl",
+                b"{\"turn\":2}\n",
+            ),
         ],
-        "boxed kept state is untouched",
+        "boxed kept state replaced",
     );
-    assert!(!conv.join(LOCK_FILE).exists());
+    assert!(conv.join(LOCK_FILE).exists());
 }
 
-/// Rule R6 (decision 0075 addendum of 2026-11-29): the driver rejoins only
-/// at the input's own standing `not applicable` and `none`, whatever the
-/// assessment in the input declares; every other standing, and an absent
-/// marker, declines cold. Two rows are the driver's own check: "hands none at
-/// namespace" and "boxed at not applicable" each carry an assessment that
-/// enables the rejoin at exactly that standing, so only the driver's check
-/// declines them, with `restrictions-unavailable`. The two absent-marker rows
-/// are declined by the shared gate before the driver's check is reached, and
-/// stay as true behaviour, not as a proof of that check.
+/// #1492 (rule R6): each listed standing asks only its paired shape — boxed
+/// cannot rejoin on `stream-work-site` or a foreign name, unboxed cannot be
+/// rescued by `stream-work-site-boxed`, MCP isolation checks the paired shape,
+/// and exact version matching holds per shape independently.
 #[test]
-fn r6_driver_declines_every_standing_but_the_measured_one_whatever_the_assessment() {
+fn r6_driver_pairs_each_standing_strictly_with_its_own_shape() {
+    let cases = [
+        (
+            "boxed with unboxed shape only",
+            true,
+            UNBOXED_SHAPE,
+            Some(UNBOXED_SHAPE),
+            "unsupported-resume",
+        ),
+        (
+            "boxed with foreign shape name",
+            true,
+            "custom-boxed",
+            Some("custom-boxed"),
+            "unsupported-resume",
+        ),
+        (
+            "boxed with only unboxed mcp row",
+            true,
+            BOXED_SHAPE,
+            Some(UNBOXED_SHAPE),
+            "restrictions-unavailable",
+        ),
+        (
+            "unboxed with boxed shape only",
+            false,
+            BOXED_SHAPE,
+            None,
+            "unsupported-resume",
+        ),
+    ];
+    for (label, boxed, shape, measured, refusal) in cases {
+        let (mut world, conv, _) = seeded_rejoin_world(b"db", b"b");
+        let input = if boxed {
+            boxed_rejoin_input_for(&world, shape, "1.5.20", measured)
+        } else {
+            let mut inp = rejoin_input(&world, "1.5.20", "not applicable", "none");
+            inp["resume_context"]["assessment"] =
+                enabled_assessment_for(shape, "1.5.20", "not applicable", "none");
+            inp
+        };
+        assert_declined_untouched(&mut world, &conv, &input, refusal, label);
+    }
+
+    // Per-shape version independence (R3): unboxed at 1.5.19, boxed at 1.5.20.
+    let (mut world, conv, mut unboxed_inp) = seeded_rejoin_world(b"db", b"b");
+    let both = json!({
+        UNBOXED_SHAPE: shape_entry("1.5.19", "not applicable", "none"),
+        BOXED_SHAPE: shape_entry("1.5.20", "namespace", "boxed"),
+    });
+    unboxed_inp["resume_context"]["assessment"] = both.clone();
+    unboxed_inp["resume_context"]["originating_harness_version"] = json!("1.5.20");
+    assert_declined(
+        &mut world,
+        &unboxed_inp,
+        UUID_A,
+        ("1.5.20", 0),
+        "unverified-harness",
+        None,
+    );
+    assert_kept_state(
+        &conv.join(REJOIN_DIR),
+        &[(REJOIN_DB_FILE, b"db"), ("brain/note.txt", b"b")],
+        "unboxed declined",
+    );
+
+    let mut boxed_inp = boxed_rejoin_input(&world, "1.5.20", true);
+    boxed_inp["resume_context"]["assessment"] = both;
+    let stdout = recorded_box("l2c-02-rejoin-kept.ndjson");
+    let mut spec = FakeAgySpec::turn(UUID_A, &stdout, Some("db-2"), ("note.txt", "b-2"));
+    spec.version = ("1.5.20", 0);
+    let (inv, _) = drive_offer(&mut world, &spec, &boxed_inp, Some(UUID_A), &[]);
+    assert_eq!(inv.launch, LaunchTerminal::Resumed);
+}
+
+/// Rule R6 (decision 0075 addendum of 2026-12-01): the driver rejoins only at
+/// a standing listed in `AGY_REJOIN_STANDINGS`; every third standing and every
+/// absent marker declines cold with `restrictions-unavailable` before reading
+/// the version, even when both shapes in the assessment cover that standing.
+#[test]
+fn r6_driver_declines_every_standing_but_the_measured_ones_whatever_the_assessment() {
     for (label, boundary, hands) in [
         ("hands none at namespace", Some("namespace"), Some("none")),
         (
@@ -247,16 +328,21 @@ fn r6_driver_declines_every_standing_but_the_measured_one_whatever_the_assessmen
             Some("not applicable"),
             Some("boxed"),
         ),
+        ("boxed at seatbelt", Some("seatbelt"), Some("boxed")),
         ("absent boundary", None, Some("none")),
         ("absent hands", Some("not applicable"), None),
+        ("absent hands at namespace", Some("namespace"), None),
     ] {
         let (mut world, conv, _) = seeded_rejoin_world(b"db", b"b");
-        let mut input = rejoin_input(
-            &world,
-            "1.5.18",
+        let (b, h) = (
             boundary.unwrap_or("not applicable"),
             hands.unwrap_or("none"),
         );
+        let mut input = rejoin_input(&world, "1.5.20", b, h);
+        input["resume_context"]["assessment"] = json!({
+            UNBOXED_SHAPE: shape_entry("1.5.20", b, h),
+            BOXED_SHAPE: shape_entry("1.5.20", b, h),
+        });
         for (key, word) in [("boundary", boundary), ("hands", hands)] {
             match word {
                 Some(word) => input[key] = json!(word),
@@ -265,21 +351,24 @@ fn r6_driver_declines_every_standing_but_the_measured_one_whatever_the_assessmen
                 }
             }
         }
-        assert_declined(
-            &mut world,
-            &input,
-            UUID_A,
-            ("1.5.18", 0),
-            "restrictions-unavailable",
-            None,
-        );
-        assert!(!conv.join(LOCK_FILE).exists(), "{label}");
-        assert_kept_state(
-            &conv.join(REJOIN_DIR),
-            &[(REJOIN_DB_FILE, b"db"), ("brain/note.txt", b"b")],
-            label,
-        );
+        assert_declined_untouched(&mut world, &conv, &input, "restrictions-unavailable", label);
     }
+}
+
+fn assert_declined_untouched(
+    world: &mut World,
+    conv: &Path,
+    input: &Value,
+    refusal: &str,
+    label: &str,
+) {
+    assert_declined(world, input, UUID_A, ("1.5.20", 0), refusal, None);
+    assert!(!conv.join(LOCK_FILE).exists(), "{label}");
+    assert_kept_state(
+        &conv.join(REJOIN_DIR),
+        &[(REJOIN_DB_FILE, b"db"), ("brain/note.txt", b"b")],
+        label,
+    );
 }
 
 #[test]
@@ -504,22 +593,86 @@ fn assert_declined(
     );
 }
 
+fn decline_row(
+    mut w: World,
+    conv: PathBuf,
+    inp: Value,
+    offered: &str,
+    ver: (&str, i32),
+    refusal: &str,
+) {
+    assert_declined(&mut w, &inp, offered, ver, refusal, None);
+    assert!(!conv.join(LOCK_FILE).exists());
+    assert_kept_state(
+        &conv.join(REJOIN_DIR),
+        &[(REJOIN_DB_FILE, b"db"), ("brain/note.txt", b"b")],
+        refusal,
+    );
+}
+
+/// M1 (#1492): pin the three standing/assessment decline-token cases in the
+/// driver's decline table: absent or empty assessment keeps `unsupported-resume`
+/// (even at an unlisted standing); listed standing with absent or non-`supported`
+/// paired shape keeps `unsupported-resume`; unlisted standing or absent marker
+/// with a non-empty assessment holding `stream-work-site` at non-`supported`
+/// declines with `restrictions-unavailable` (changed from slice 3).
+fn assert_standing_and_assessment_declines() {
+    let cases: [(Option<&str>, Option<Value>, &str); 6] = [
+        (Some("seatbelt"), None, "unsupported-resume"),
+        (Some("seatbelt"), Some(json!({})), "unsupported-resume"),
+        (
+            Some("not applicable"),
+            Some(json!({ UNBOXED_SHAPE: { "status": "unsupported" } })),
+            "unsupported-resume",
+        ),
+        (
+            Some("not applicable"),
+            Some(enabled_assessment_for(
+                BOXED_SHAPE,
+                "1.5.18",
+                "namespace",
+                "boxed",
+            )),
+            "unsupported-resume",
+        ),
+        (
+            Some("seatbelt"),
+            Some(json!({ UNBOXED_SHAPE: { "status": "unsupported" } })),
+            "restrictions-unavailable",
+        ),
+        (
+            None,
+            Some(json!({ UNBOXED_SHAPE: { "status": "unsupported" } })),
+            "restrictions-unavailable",
+        ),
+    ];
+    for (boundary, assessment, refusal) in cases {
+        let (w, conv, mut inp) = seeded_rejoin_world(b"db", b"b");
+        match boundary {
+            Some(word) => inp["boundary"] = json!(word),
+            None => {
+                inp.as_object_mut().unwrap().remove("boundary");
+            }
+        }
+        match assessment {
+            Some(val) => inp["resume_context"]["assessment"] = val,
+            None => {
+                inp["resume_context"]
+                    .as_object_mut()
+                    .unwrap()
+                    .remove("assessment");
+            }
+        }
+        decline_row(w, conv, inp, UUID_A, ("1.5.18", 0), refusal);
+    }
+}
+
 #[test]
 fn l2_gate_isolation_id_target_and_version_declines_run_cold() {
     let base = || seeded_rejoin_world(b"db", b"b");
-    let decline = |mut w: World, conv: PathBuf, inp: Value, offered, ver, refusal| {
-        assert_declined(&mut w, &inp, offered, ver, refusal, None);
-        assert!(!conv.join(LOCK_FILE).exists());
-        assert_kept_state(
-            &conv.join(REJOIN_DIR),
-            &[(REJOIN_DB_FILE, b"db"), ("brain/note.txt", b"b")],
-            refusal,
-        );
-    };
+    let decline = decline_row;
 
-    let (w, conv, mut inp) = base();
-    inp["resume_context"]["assessment"][AGY_SHAPE]["status"] = json!("unsupported");
-    decline(w, conv, inp, UUID_A, ("1.5.18", 0), "unsupported-resume");
+    assert_standing_and_assessment_declines();
 
     let (w, conv, mut inp) = base();
     inp["resume_context"]
