@@ -1054,7 +1054,7 @@ impl brokkr_core::realms::Boundary
 pub fn brokkr_core::realms::Boundary::from_recorded(&str) -> core::option::Option<core::option::Option<brokkr_core::realms::Boundary>>
 pub fn brokkr_core::realms::Boundary::is_boxed(self) -> bool
 pub fn brokkr_core::realms::Boundary::recorded(core::option::Option<brokkr_core::realms::Boundary>) -> &'static str
-pub fn brokkr_core::realms::Boundary::word(self) -> &'static str
+pub const fn brokkr_core::realms::Boundary::word(self) -> &'static str
 impl core::fmt::Display for brokkr_core::realms::Boundary
 pub fn brokkr_core::realms::Boundary::fmt(&self, &mut core::fmt::Formatter<'_>) -> core::fmt::Result
 impl core::str::traits::FromStr for brokkr_core::realms::Boundary

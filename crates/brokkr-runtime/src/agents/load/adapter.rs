@@ -55,8 +55,9 @@ pub(super) const ADAPTER_KEYS: [&str; 21] = [
 /// nothing, which every shipped adapter is: the built-in drivers declare
 /// their own kinds by writing them. `none` needs no declaration, so it is
 /// refused here as a declaration of nothing. A `root_session` kind names
-/// in `resume_shape` the one shape of `resume` its seats rejoin by, and a
-/// `resume_shape` stands only beside one (the controller's ruling R14).
+/// in `resume_shape` the shape (or non-empty list of distinct shapes) of
+/// `resume` its seats rejoin by, and a `resume_shape` stands only beside one
+/// (the controller's ruling R14; decision 0075 addendum of 2026-12-01, #1492).
 pub(super) fn record_kinds(
     map: &Map<String, Value>,
     what: &str,
@@ -127,30 +128,77 @@ fn root_needs_resume(
     }
 }
 
-/// The root kind paired with the one `resume` shape its seats rejoin by,
-/// each named only beside the other (the controller's ruling R14).
+/// Collect a JSON array's string items, optionally refusing empty strings,
+/// with the caller's exact refusal text. Shared by `string_array` and
+/// `resume_shape_names` so the list walk lives once.
+pub(super) fn string_items(
+    items: &[Value],
+    allow_empty: bool,
+    refusal: impl FnOnce() -> String,
+) -> Result<Vec<String>, LibraryError> {
+    let mut out = Vec::with_capacity(items.len());
+    for item in items {
+        match item.as_str() {
+            Some(text) if allow_empty || !text.is_empty() => out.push(text.to_string()),
+            _ => return invalid(refusal()),
+        }
+    }
+    Ok(out)
+}
+
+/// Parse `record_kinds.resume_shape` as one non-empty shape name or a list of
+/// non-empty shape names. A single string and a one-member list normalize to
+/// the same vector (#1492).
+fn resume_shape_names(
+    raw: &Map<String, Value>,
+    what: &str,
+) -> Result<Option<Vec<String>>, LibraryError> {
+    let Some(value) = raw.get("resume_shape") else {
+        return Ok(None);
+    };
+    match value {
+        Value::String(text) if !text.is_empty() => Ok(Some(vec![text.clone()])),
+        Value::Array(items) => Ok(Some(string_items(items, false, || {
+            format!("{what} 'resume_shape' must hold non-empty strings only")
+        })?)),
+        _ => invalid(format!(
+            "{what} 'resume_shape' must be a non-empty string or an array of non-empty strings"
+        )),
+    }
+}
+
+/// The root kind paired with the `resume` shape or non-empty list of distinct
+/// `resume` shapes its seats rejoin by, each named only beside the other (the
+/// controller's ruling R14; decision 0075 addendum of 2026-12-01, #1492).
 fn root_kind(
     root: DeclaredRoot<'_>,
     adapter: &str,
     resume: &ResumeAssessment,
 ) -> Result<Option<RootKind>, LibraryError> {
-    let shape = match root.raw.contains_key("resume_shape") {
-        true => Some(string(root.raw, "resume_shape", &root.what)?),
-        false => None,
-    };
+    let shapes = resume_shape_names(root.raw, &root.what)?;
     let refused = |unmet| {
         let adapter = adapter.to_string();
         Err(LibraryError::RootShape { adapter, unmet })
     };
-    match (root.kind, shape) {
-        (None, None) => Ok(None),
-        (Some(_), None) => refused(RootShapeUnmet::Unnamed),
-        (None, Some(_)) => refused(RootShapeUnmet::Rootless),
-        (Some(_), Some(shape)) if resume.shape(&shape).is_none() => {
-            refused(RootShapeUnmet::Undeclared(shape))
-        }
-        (Some(kind), Some(resume_shape)) => Ok(Some(RootKind { kind, resume_shape })),
+    let (kind, resume_shape) = match (root.kind, shapes) {
+        (None, None) => return Ok(None),
+        (Some(_), None) => return refused(RootShapeUnmet::Unnamed),
+        (None, Some(_)) => return refused(RootShapeUnmet::Rootless),
+        (Some(kind), Some(shapes)) => (kind, shapes),
+    };
+    if resume_shape.is_empty() {
+        return refused(RootShapeUnmet::Empty);
     }
+    let mut seen = BTreeSet::new();
+    for shape in &resume_shape {
+        if !seen.insert(shape.as_str()) {
+            return refused(RootShapeUnmet::Repeated(shape.clone()));
+        }
+        if resume.shape(shape).is_none() {
+            return refused(RootShapeUnmet::Undeclared(shape.clone()));
+        }
+    }
+    Ok(Some(RootKind { kind, resume_shape }))
 }
 
 /// Who the provider is and how it is invoked, with the native inventory

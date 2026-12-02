@@ -1764,13 +1764,13 @@ fn the_engine_offers_a_new_root_kind_only_where_the_drivers_resume_gate_enables_
             resume_shaped(true, (NO_HANDS.0, "boxed")),
             (false, false),
         ),
-        // The class is the engine's check alone (the controller's ruling
-        // R15): the gate reads no class, and only the engine knows a
-        // site's, so here the engine declines what the gate would enable.
+        // Both the engine's offer and `resume_gate` call the shared
+        // `resume_shape_covers` check with class `"work"` (#1492, H3), so a
+        // gate-only shape is declined by both.
         (
             "class",
             shape_with(&json!({"classes": ["gate"]})),
-            (false, true),
+            (false, false),
         ),
         ("status", unmeasured, (false, false)),
     ];
@@ -1827,6 +1827,15 @@ fn agy_work_site(
     SiteContext::new("a".repeat(64), "b".repeat(64), SeatClass::Work).of_harness(kinds, standing)
 }
 
+fn agy_resume_target(uuid: &str, home: &str) -> resume::ResumeTarget {
+    resume::ResumeTarget {
+        provider_id: uuid.into(),
+        persistence_locator: Some(uuid.into()),
+        persistence_home: Some(home.into()),
+        root_kind: Some("agy-conversation".into()),
+    }
+}
+
 fn agy_first_visit_row(uuid: &str, home: &str) -> Value {
     json!({
         "step": "s", "model": "gemini-4-neon",
@@ -1870,12 +1879,7 @@ fn agy_work_site_second_visit_is_offered_its_kept_root_and_controls_are_not() {
 
     assert_eq!(
         journal.offer(&unboxed_site, false),
-        Some(resume::ResumeTarget {
-            provider_id: uuid.into(),
-            persistence_locator: Some(uuid.into()),
-            persistence_home: Some(home.into()),
-            root_kind: Some("agy-conversation".into()),
-        })
+        Some(agy_resume_target(uuid, home))
     );
     assert_eq!(journal.offer(&boxed_site, false), None);
     assert_eq!(journal.offer(&unsupported_site, false), None);
@@ -1897,13 +1901,49 @@ fn agy_work_site_second_visit_is_offered_its_kept_root_and_controls_are_not() {
     assert_eq!(target_over(&agy_no_kinds, legacy_events, true), None);
 }
 
-/// #1227 slice 3, rule R5: two visits of one boxed agy work site under an
-/// adapter whose `supported` shape widens `boundaries` and `hands` to cover
-/// boxed hands — the adapter loads, visit 1 keeps its `agy-conversation` root,
-/// and visit 2 is offered nothing through `eligible_offer`.
+/// #1492 (slice 4, rule R5): a boxed agy work site (`namespace`, `boxed`) is
+/// offered its kept `agy-conversation` root on the shipped example adapter,
+/// and declines (`None`) whenever any S3 condition is removed — naming only
+/// `stream-work-site` (even widened to `namespace`/`boxed`), omitting
+/// `stream-work-site-boxed` from `resume_shape`, marking it `unsupported`,
+/// narrowing its coverage, or standing at a third standing (`seatbelt`/`boxed`).
 #[test]
-fn widened_agy_adapter_offers_nothing_to_a_boxed_work_site() {
-    let mut widened = crate::agents::kinds::tests::shipped_agy_example();
+fn boxed_agy_work_site_offer_requires_all_four_s3_conditions() {
+    let shipped = crate::agents::kinds::tests::shipped_agy_example();
+    let boxed = Some(Standing {
+        boundary: "namespace",
+        hands: "boxed",
+    });
+    let uuid = "ed1b5fb6-2b56-4c0c-afb1-2056bb534763";
+    let home = "/h/.local/state/brokkr/agy-conversations";
+    let offer_for = |adapter: &Value, standing: Option<Standing>| {
+        let site = agy_work_site(load_agy_seat(adapter), standing);
+        let mut journal = Journal::new();
+        journal
+            .attempt("visit-1")
+            .wrote(&site, agy_first_visit_row(uuid, home), None);
+        journal.offer(&site, false)
+    };
+    assert_eq!(
+        offer_for(&shipped, boxed),
+        Some(agy_resume_target(uuid, home))
+    );
+    // 1. Unlisted third standing (even when boxed shape widened to cover it).
+    let mut third = shipped.clone();
+    third["resume"]["stream-work-site-boxed"]["boundaries"] = json!(["seatbelt"]);
+    assert_eq!(
+        offer_for(
+            &third,
+            Some(Standing {
+                boundary: "seatbelt",
+                hands: "boxed"
+            })
+        ),
+        None
+    );
+    // 2. Adapter names only `stream-work-site` (even widened to namespace/boxed).
+    let mut widened = shipped.clone();
+    widened["record_kinds"]["resume_shape"] = json!("stream-work-site");
     widened["resume"]["stream-work-site"]["boundaries"] = json!(["namespace"]);
     widened["resume"]["stream-work-site"]["hands"] = json!("boxed");
     for row in widened["mcp"]["shapes"].as_array_mut().unwrap() {
@@ -1911,19 +1951,16 @@ fn widened_agy_adapter_offers_nothing_to_a_boxed_work_site() {
             row["hands"] = json!("boxed");
         }
     }
-    let boxed_site = agy_work_site(
-        load_agy_seat(&widened),
-        Some(Standing {
-            boundary: "namespace",
-            hands: "boxed",
-        }),
-    );
-
-    let uuid = "ed1b5fb6-2b56-4c0c-afb1-2056bb534763";
-    let home = "/h/.local/state/brokkr/agy-conversations";
-    let mut journal = Journal::new();
-    journal
-        .attempt("visit-1")
-        .wrote(&boxed_site, agy_first_visit_row(uuid, home), None);
-    assert_eq!(journal.offer(&boxed_site, false), None);
+    assert_eq!(offer_for(&widened, boxed), None);
+    // 3. Paired shape is `unsupported`.
+    let mut unsupported = shipped.clone();
+    unsupported["resume"]["stream-work-site-boxed"]["status"] = json!("unsupported");
+    unsupported["resume"]["stream-work-site-boxed"]["reason"] = json!("inline control");
+    assert_eq!(offer_for(&unsupported, boxed), None);
+    // 4. Paired shape does not cover `work`/`namespace`/`boxed`.
+    let mut wrong_cov = shipped;
+    wrong_cov["resume"]["stream-work-site-boxed"]["classes"] = json!(["gate"]);
+    assert_eq!(offer_for(&wrong_cov, boxed), None);
 }
+
+mod rejoin_assessment_tests;

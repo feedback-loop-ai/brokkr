@@ -180,14 +180,9 @@ fn string_array(
     let Some(items) = map.get(key).and_then(Value::as_array) else {
         return invalid(format!("{what} needs '{key}' as an array of strings"));
     };
-    let mut out = Vec::with_capacity(items.len());
-    for item in items {
-        match item.as_str() {
-            Some(text) => out.push(text.to_string()),
-            None => return invalid(format!("{what} '{key}' must hold strings only")),
-        }
-    }
-    Ok(out)
+    adapter::string_items(items, true, || {
+        format!("{what} '{key}' must hold strings only")
+    })
 }
 
 fn named(names: &[String], key: &str, what: &str) -> Result<(), LibraryError> {

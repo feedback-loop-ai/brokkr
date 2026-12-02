@@ -767,8 +767,8 @@ fn seed_rejoin_driver_fixture(
     dir: &Path,
     offered: &str,
     keep_db: bool,
-) -> (PathBuf, PathBuf, Value) {
-    use std::os::unix::fs::PermissionsExt;
+    boxed: bool,
+) -> (PathBuf, PathBuf, PathBuf, Value) {
     const L2C_02: &str =
         include_str!("../../../docs/evidence/adapters/agy-cli-1-5/l2c-02-rejoin-kept.ndjson");
 
@@ -778,11 +778,188 @@ fn seed_rejoin_driver_fixture(
     let charter = seat_dir.join("charter.md");
     std::fs::write(&charter, "# charter\n").unwrap();
     let result_path = seat_dir.join("result.json");
+    let parent = seed_kept_conversation(&op_home, offered);
 
+    let stdout_path = seat_dir.join("turn.stdout");
+    std::fs::write(&stdout_path, L2C_02).unwrap();
+    let db_action = if keep_db {
+        format!("mkdir -p \"$HOME/.gemini/antigravity-cli/conversations\"\nprintf 't2-db' > \"$HOME/.gemini/antigravity-cli/conversations/{offered}.db\"\n")
+    } else {
+        format!("rm -f \"$HOME/.gemini/antigravity-cli/conversations/{offered}.db\"\n")
+    };
+    let argv_log = seat_dir.join("argv.log");
+    let bin = seat_dir.join("agy");
+    write_mode(
+        &bin,
+        format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then printf '1.5.20\\n'; exit 0; fi\n\
+             printf '%s\\n' \"$@\" > '{}'\n\
+             cat >/dev/null\n\
+             {db_action}\
+             mkdir -p \"$HOME/.gemini/antigravity-cli/brain/{offered}/.system_generated/logs\"\n\
+             printf 't2' > \"$HOME/.gemini/antigravity-cli/brain/{offered}/note.txt\"\n\
+             printf '{{\"turn\":2}}\\n' > \"$HOME/.gemini/antigravity-cli/brain/{offered}/.system_generated/logs/transcript.jsonl\"\n\
+             printf '{{\"result\":\"complete\"}}' > '{}'\n\
+             cat '{}'\n",
+            argv_log.display(),
+            result_path.display(),
+            stdout_path.display(),
+        )
+        .as_bytes(),
+        0o755,
+    );
+    let ((boundary, hands), shape) =
+        brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS[usize::from(boxed)];
+    let mut input = json!({
+        "workdir": workdir,
+        "role_path": charter,
+        "allowed_results": ["complete"],
+        "result_path": result_path,
+        "context": {},
+        "boundary": boundary,
+        "hands": hands,
+        "resume_context": {
+            "assessment": {
+                shape: {
+                    "status": "supported",
+                    "identity": { "version": "1.5.20", "applies_to": "1.5.20" },
+                    "classes": ["work"],
+                    "boundaries": [boundary],
+                    "hands": hands,
+                    "evidence": {
+                        "interface": "l4-04",
+                        "restrictions": "l4-14",
+                        "root": "l4-04",
+                        "accounting": "l4-box-facts.log"
+                    }
+                }
+            },
+            "declared_transcript_kind": "agy-conversation",
+            "declared_root_session_kind": "agy-conversation",
+            "originating_harness_version": "1.5.20",
+            "owned_target": {
+                "provider_id": offered,
+                "persistence_locator": offered,
+                "persistence_home": parent,
+            }
+        }
+    });
+    if boxed {
+        attach_boxed_rejoin_serving(dir, &op_home, &workdir, shape, &mut input);
+    }
+    (op_home, bin, argv_log, input)
+}
+
+fn attach_boxed_rejoin_serving(
+    dir: &Path,
+    op_home: &Path,
+    workdir: &Path,
+    shape: &str,
+    input: &mut Value,
+) {
+    let mut serving = brokkr_protocol::native_controls::SealedServing {
+        dialect: brokkr_protocol::native_controls::SealedDialect {
+            stands: Some(brokkr_protocol::native_controls::SealedBoundary::Namespace),
+            ..Default::default()
+        },
+        pins: Vec::new(),
+        spec: Some(brokkr_hands::hands::HandsSpec::default()),
+        isolation: brokkr_protocol::native_controls::SealedIsolation::default(),
+    }
+    .value();
+    serving["isolation"] = json!({
+        "fence": "lifted",
+        "servers": "hands",
+        "cold": "measured",
+        "replacement": "measured",
+        "resume": { shape: "measured" },
+    });
+    let reach = brokkr_hands::hands::seal(
+        &Default::default(),
+        op_home,
+        workdir,
+        &Default::default(),
+        None,
+    );
+    input[brokkr_protocol::native_controls::SERVING_INPUTS] = serving;
+    input[brokkr_hands::hands::SEALED_REACH] = serde_json::to_value(reach).unwrap();
+    input[brokkr_protocol::native_controls::ARTIFACT_ROOT] = json!(dir.join("artifacts"));
+}
+
+#[test]
+fn rejoin_emitted_resumed_row_passes_v8_seat_record_with_site_ref() {
+    use brokkr_store::{validate_seat_record, SeatRecordError, SeatRecordVersion};
+    const OFFERED: &str = "764607c1-0f06-4973-9fa7-1a1054494a3b";
+
+    for (standing, boxed) in [("unboxed", false), ("boxed", true)] {
+        for (kind, keep_db, expect_persistent) in
+            [("persistent", true, true), ("non-persistent", false, false)]
+        {
+            let label = format!("{standing}-{kind}");
+            let dir = tempfile::tempdir().unwrap();
+            let (op_home, bin, argv_log, input) =
+                seed_rejoin_driver_fixture(dir.path(), OFFERED, keep_db, boxed);
+            let started = drive_agy_wire(
+                &op_home,
+                &bin,
+                &["--model", "gemini-3.8-flash-low"],
+                OFFERED,
+                input,
+                &label,
+            );
+            assert_eq!(started["launch"], "resumed", "{label}");
+            assert_eq!(
+                started["root_session"]["persistent"],
+                json!(expect_persistent),
+                "{label}"
+            );
+            let argv: Vec<String> = std::fs::read_to_string(&argv_log)
+                .unwrap()
+                .lines()
+                .map(str::to_string)
+                .collect();
+            assert!(
+                argv.windows(2).any(|w| w == ["--conversation", OFFERED]),
+                "{label}: {argv:?}"
+            );
+            assert_eq!(
+                argv.iter().any(|a| a == "--mode"),
+                !boxed,
+                "{label}: {argv:?}"
+            );
+
+            let mut stamped = started.clone();
+            let obj = stamped.as_object_mut().unwrap();
+            obj.insert("site_ref".into(), json!("a".repeat(64)));
+            obj.insert("instance_ref".into(), json!("b".repeat(64)));
+            validate_seat_record(&stamped, 1, SeatRecordVersion::V8).unwrap_or_else(|e| {
+                panic!("{label}: v8 rejected stamped resumed row: {e}: {stamped}")
+            });
+
+            let mut without_root = stamped.clone();
+            without_root.as_object_mut().unwrap().remove("root_session");
+            assert_eq!(
+                validate_seat_record(&without_root, 1, SeatRecordVersion::V8),
+                Err(SeatRecordError {
+                    seq: 1,
+                    path: "/".to_string(),
+                    contract: "contracts/seat-record.v8.schema.json",
+                    settled_member: None,
+                }),
+                "{label}: v8 must refuse stamped launch: resumed without root_session"
+            );
+        }
+    }
+}
+
+/// Seed operator login and kept persistent conversation state under `op_home`
+/// for `offered`, returning the `agy-conversations` parent directory.
+fn seed_kept_conversation(op_home: &Path, offered: &str) -> PathBuf {
+    use std::os::unix::fs::PermissionsExt;
     let login_dir = op_home.join(".gemini/antigravity-cli");
     std::fs::create_dir_all(&login_dir).unwrap();
     std::fs::write(login_dir.join("antigravity-oauth-token"), b"fake-token").unwrap();
-
     let parent = op_home.join(".local/state/brokkr/agy-conversations");
     let conv = parent.join(offered);
     let brain = conv.join("rejoin/brain");
@@ -795,149 +972,399 @@ fn seed_rejoin_driver_fixture(
     std::fs::set_permissions(&db, std::fs::Permissions::from_mode(0o600)).unwrap();
     std::fs::write(conv.join("transcript.jsonl"), b"{\"turn\":1}\n").unwrap();
     std::fs::write(brain.join("note.txt"), b"t1").unwrap();
+    parent
+}
 
-    let stdout_path = seat_dir.join("turn.stdout");
-    std::fs::write(&stdout_path, L2C_02).unwrap();
-    let db_action = if keep_db {
-        format!("mkdir -p \"$HOME/.gemini/antigravity-cli/conversations\"\nprintf 't2-db' > \"$HOME/.gemini/antigravity-cli/conversations/{offered}.db\"\n")
+/// Write an opaque-wrapper boxed work-seat adapter and recipe under `root_dir`,
+/// starting from the shipped `agy.json` with `stream-work-site` widened to
+/// `namespace`/`boxed` and `mutate_adapter` applying the scenario's own shape
+/// setup (H2 or H3).
+fn seed_opaque_wrapper_recipe(
+    root_dir: &Path,
+    wrapper: String,
+    mutate_adapter: impl FnOnce(&mut Value),
+) -> PathBuf {
+    let shipped = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut agy: Value = serde_json::from_slice(
+        &std::fs::read(shipped.join("docs/examples/adapters/agy.json")).unwrap(),
+    )
+    .unwrap();
+    agy["driver"] = json!(["sh", "-c", wrapper]);
+    agy["resume"]["stream-work-site"]["boundaries"] = json!(["namespace"]);
+    agy["resume"]["stream-work-site"]["hands"] = json!("boxed");
+    let host = if cfg!(target_os = "macos") {
+        "macos"
     } else {
-        format!("rm -f \"$HOME/.gemini/antigravity-cli/conversations/{offered}.db\"\n")
+        "linux"
     };
-    let bin = seat_dir.join("agy");
+    for row in agy["mcp"]["shapes"].as_array_mut().unwrap() {
+        row["measured_on"]["harness"] = json!("<custom>");
+        row["measured_on"]["host"] = json!(host);
+        if row["invocation"].get("resume").and_then(Value::as_str) == Some("stream-work-site") {
+            row["hands"] = json!("boxed");
+        }
+    }
+    mutate_adapter(&mut agy);
+    write(
+        &root_dir.join("adapters/agy.json"),
+        &serde_json::to_vec_pretty(&agy).unwrap(),
+    );
+    write(
+        &root_dir.join("adapters/exec.json"),
+        &std::fs::read(shipped.join("adapters/exec.json")).unwrap(),
+    );
+    write(&root_dir.join("agents/charters/work.md"), b"# work\n");
+    write(
+        &root_dir.join("agents/work.json"),
+        json!({
+            "description": "boxed opaque agy worker",
+            "charter": "charters/work.md",
+            "models": ["agy-neon"],
+            "efforts": {"agy-neon": "low"},
+            "hands": {"kind": "workspace"},
+            "limits": {"max_attempts": 2, "timeout_seconds": 20},
+        })
+        .to_string()
+        .as_bytes(),
+    );
+    let recipe = root_dir.join("recipe");
+    let (policy, mut bundle_json) = standard_policy_and_bundle("h2-e2e");
+    write(
+        &recipe.join("policy.json"),
+        policy
+            .to_string()
+            .replace("\"scout\"", "\"work\"")
+            .as_bytes(),
+    );
+    bundle_json["seats"] = json!({
+        "work": {"results": ["complete"], "agent": "work"},
+        "review": {"results": ["complete"], "driver": {"command": ["{brokkr}", "driver", "exec", "--", "true"]}},
+    });
+    write(
+        &recipe.join("bundle.json"),
+        bundle_json.to_string().as_bytes(),
+    );
+    recipe
+}
+
+/// Run two visits of an opaque-wrapper boxed work-seat recipe through the real
+/// engine and return the wire messages (`resume` + `start`) captured on disk.
+fn run_opaque_wrapper_engine(
+    root_dir: &Path,
+    offered: &str,
+    parent: &Path,
+    mutate_adapter: impl FnOnce(&mut Value),
+) -> Vec<Value> {
+    let (workdir, wire_dir) = (root_dir.join("work"), root_dir.join("wire"));
+    std::fs::create_dir_all(&workdir).unwrap();
+    std::fs::create_dir_all(&wire_dir).unwrap();
+    let first_cp = json!({
+        "step": "harness-started",
+        "launch": "cold",
+        "model": "gemini-4-neon",
+        "transcript": {"kind": "agy-conversation", "locator": offered, "home": parent},
+        "root_session": {
+            "kind": "agy-conversation",
+            "id": offered,
+            "harness_version": "1.5.20",
+            "persistent": true,
+        }
+    });
+    let done = json!({
+        "result": "complete",
+        "model": "gemini-4-neon",
+        "transcript": {"kind": "agy-conversation", "locator": offered, "home": parent},
+    });
+    let wrapper = format!(
+        r#"n=$(cat '{w}/n' 2>/dev/null || echo 0); n=$((n+1)); printf '%s' "$n" > '{w}/n'
+read -r hello
+printf '%s\n' '{{"proto":"forge-driver/v1","msg_id":"cap","type":"capabilities","driver":"opaque-agy","version":"1","supports":["resume"]}}'
+while read -r line; do printf '%s\n' "$line" >> '{w}/log'; case "$line" in *'"type":"start"'*) break ;; esac; done
+eid=$(printf '%s' "$line" | sed -n 's/.*"effect_id":"\([^"]*\)".*/\1/p')
+aid=$(printf '%s' "$line" | sed -n 's/.*"attempt_id":"\([^"]*\)".*/\1/p')
+head='{{"proto":"forge-driver/v1","msg_id":"m","effect_id":"'"$eid"'","attempt_id":"'"$aid"'"'
+printf '%s,"type":"accepted","session_ref":null}}\n' "$head"
+printf '%s,"type":"checkpoint","data":%s}}\n' "$head" '{cp}'
+if [ "$n" = "1" ]; then
+  printf '%s,"type":"result","status":"failed","error":"visit 1"}}\n' "$head"
+else
+  printf '%s,"type":"result","status":"succeeded","result":%s,"error":null}}\n' "$head" '{done}'
+fi
+read -r shutdown"#,
+        w = wire_dir.display(),
+        cp = first_cp,
+        done = done,
+    );
+
+    let recipe = seed_opaque_wrapper_recipe(root_dir, wrapper, mutate_adapter);
+    let law = RealmLaw {
+        boundary: Boundary::Namespace,
+        provisional_offices: Vec::new(),
+    };
+    let bundle = Bundle::compile_under(
+        &recipe,
+        &root_dir.join("agents"),
+        &root_dir.join("adapters"),
+        law,
+    )
+    .unwrap();
+    let store = Store::open(&root_dir.join("forge.db")).unwrap();
+    let mut engine = Engine::start(store, bundle, "h2-e2e", Some(workdir)).unwrap();
+    engine.drive().unwrap();
+    std::fs::read_to_string(wire_dir.join("log"))
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect()
+}
+
+/// Drive `brokkr driver agy` over a stub 1.5.20 `agy` binary with the engine's
+/// exact `Start.input` and `offered` session, returning the `harness-started`
+/// checkpoint data and the argv passed to `agy`.
+fn drive_agy_wire(
+    op_home: &Path,
+    bin: &Path,
+    extra_args: &[&str],
+    offered: &str,
+    input: Value,
+    label: &str,
+) -> Value {
+    use std::process::Stdio;
+    let msg = |id: &str, ty: &str, extra: Value| {
+        let mut obj = json!({"proto": "forge-driver/v1", "msg_id": id, "type": ty});
+        obj.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        format!("{obj}\n")
+    };
+    let payload = [
+        msg("m1", "hello", json!({"engine_version": "test"})),
+        msg(
+            "m2",
+            "resume",
+            json!({"effect_id": "fx", "attempt_id": "a1", "session_ref": offered}),
+        ),
+        msg(
+            "m3",
+            "start",
+            json!({"effect_id": "fx", "attempt_id": "a1", "seat": "work", "input": input}),
+        ),
+        msg("m4", "shutdown", json!({})),
+    ]
+    .concat();
+
+    let mut args = vec!["driver", "agy", "--"];
+    args.extend_from_slice(extra_args);
+    let mut proc = crate::built::brokkr(args);
+    proc.envs([
+        ("BROKKR_AGY_BIN", bin.as_os_str()),
+        ("HOME", op_home.as_os_str()),
+    ])
+    .stdin(Stdio::piped())
+    .stdout(Stdio::piped())
+    .stderr(Stdio::piped());
+    let mut child = proc.spawn().unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(payload.as_bytes())
+        .unwrap();
+    let out = child.wait_with_output().unwrap();
+    assert!(
+        out.status.success(),
+        "{label}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let rows: Vec<Value> = String::from_utf8(out.stdout)
+        .unwrap()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    rows.iter()
+        .find(|m| m["type"] == "checkpoint" && m["data"]["step"] == "harness-started")
+        .unwrap_or_else(|| panic!("{label}: missing harness-started in {rows:?}"))["data"]
+        .clone()
+}
+
+fn run_agy_driver_with_engine_input(
+    root_dir: &Path,
+    op_home: &Path,
+    offered: &str,
+    engine_input: Value,
+) -> (Value, Vec<String>) {
+    const L2C_02: &str =
+        include_str!("../../../docs/evidence/adapters/agy-cli-1-5/l2c-02-rejoin-kept.ndjson");
+    let result_path = PathBuf::from(engine_input["result_path"].as_str().unwrap());
+    if let Some(p) = result_path.parent() {
+        std::fs::create_dir_all(p).unwrap();
+    }
+    let stdout_path = root_dir.join("turn.stdout");
+    std::fs::write(
+        &stdout_path,
+        L2C_02.replace("gemini-3.8-flash-low", "gemini-4-neon"),
+    )
+    .unwrap();
+    let argv_log = root_dir.join("agy-argv.log");
+    let fake_bin = root_dir.join("fake-agy");
     write_mode(
-        &bin,
+        &fake_bin,
         format!(
             "#!/bin/sh\n\
-             if [ \"$1\" = \"--version\" ]; then printf '1.5.18\\n'; exit 0; fi\n\
+             if [ \"$1\" = \"--version\" ]; then printf '1.5.20\\n'; exit 0; fi\n\
+             printf '%s\\n' \"$@\" > '{}'\n\
              cat >/dev/null\n\
-             {db_action}\
-             mkdir -p \"$HOME/.gemini/antigravity-cli/brain/{offered}/.system_generated/logs\"\n\
-             printf 't2' > \"$HOME/.gemini/antigravity-cli/brain/{offered}/note.txt\"\n\
-             printf '{{\"turn\":2}}\\n' > \"$HOME/.gemini/antigravity-cli/brain/{offered}/.system_generated/logs/transcript.jsonl\"\n\
              printf '{{\"result\":\"complete\"}}' > '{}'\n\
              cat '{}'\n",
+            argv_log.display(),
             result_path.display(),
             stdout_path.display(),
         )
         .as_bytes(),
         0o755,
     );
-    let input = json!({
-        "workdir": workdir,
-        "role_path": charter,
-        "allowed_results": ["complete"],
-        "result_path": result_path,
-        "context": {},
-        "boundary": "not applicable",
-        "hands": "none",
-        "resume_context": {
-            "assessment": {
-                "stream-work-site": {
-                    "status": "supported",
-                    "identity": { "version": "1.5.18", "applies_to": "1.5.18" },
-                    "classes": ["work"],
-                    "boundaries": ["not applicable"],
-                    "hands": "none",
-                    "evidence": {
-                        "interface": "l2c-01..03",
-                        "restrictions": "l2c-19..22",
-                        "root": "l2c-02",
-                        "accounting": "l2c-01..13"
-                    }
-                }
-            },
-            "declared_transcript_kind": "agy-conversation",
-            "declared_root_session_kind": "agy-conversation",
-            "originating_harness_version": "1.5.18",
-            "owned_target": {
-                "provider_id": offered,
-                "persistence_locator": offered,
-                "persistence_home": parent,
-            }
-        }
-    });
-    (op_home, bin, input)
+    let started = drive_agy_wire(
+        op_home,
+        &fake_bin,
+        &["--model", "gemini-4-neon", "--effort", "low"],
+        offered,
+        engine_input,
+        "h2-e2e",
+    );
+    let argv = std::fs::read_to_string(&argv_log)
+        .unwrap()
+        .lines()
+        .map(str::to_string)
+        .collect();
+    (started, argv)
 }
 
-#[test]
-fn rejoin_emitted_resumed_row_passes_v8_seat_record_with_site_ref() {
-    use brokkr_store::{validate_seat_record, SeatRecordError, SeatRecordVersion};
-    use std::process::Stdio;
-
+/// Run an opaque-wrapper boxed work-seat scenario end to end through the real
+/// engine and `brokkr driver agy`, asserting the engine offers `OFFERED`, hands
+/// `expected_shapes` in `Start.input`'s assessment, and `brokkr driver agy`
+/// declines cold with `expected_refusal` and no `--conversation`. Returns the
+/// temporary directory, operator home, offered UUID, and exact engine-built
+/// `Start.input` so a caller can run a positive control on the same input.
+fn opaque_wrapper_boxed_decline(
+    mutate_adapter: impl FnOnce(&mut Value),
+    expected_shapes: &[&str],
+    expected_refusal: &str,
+) -> (tempfile::TempDir, PathBuf, &'static str, Value) {
+    use std::collections::BTreeSet;
     const OFFERED: &str = "764607c1-0f06-4973-9fa7-1a1054494a3b";
 
-    for (label, keep_db, expect_persistent) in
-        [("persistent", true, true), ("non-persistent", false, false)]
-    {
-        let dir = tempfile::tempdir().unwrap();
-        let (op_home, bin, input) = seed_rejoin_driver_fixture(dir.path(), OFFERED, keep_db);
-        let payload: String = [
-            json!({"proto": "forge-driver/v1", "msg_id": "m1", "type": "hello", "engine_version": "test"}),
-            json!({"proto": "forge-driver/v1", "msg_id": "m2", "type": "resume", "effect_id": "fx", "attempt_id": "a1", "session_ref": OFFERED}),
-            json!({"proto": "forge-driver/v1", "msg_id": "m3", "type": "start", "effect_id": "fx", "attempt_id": "a1", "seat": "work", "input": input}),
-            json!({"proto": "forge-driver/v1", "msg_id": "m4", "type": "shutdown"}),
-        ]
-        .iter()
-        .map(|row| format!("{row}\n"))
+    let dir = tempfile::tempdir().unwrap();
+    let op_home = dir.path().join("home");
+    let parent = seed_kept_conversation(&op_home, OFFERED);
+
+    let wire = run_opaque_wrapper_engine(dir.path(), OFFERED, &parent, mutate_adapter);
+    let resumes: Vec<&Value> = wire.iter().filter(|m| m["type"] == "resume").collect();
+    let starts: Vec<&Value> = wire.iter().filter(|m| m["type"] == "start").collect();
+    assert_eq!(starts.len(), 2, "engine retried visit 1");
+    assert_eq!(resumes.len(), 1, "engine offered kept root by named entry");
+    assert_eq!(resumes[0]["session_ref"], OFFERED);
+
+    let engine_input = starts[1]["input"].clone();
+    assert_eq!(engine_input["boundary"], "namespace");
+    assert_eq!(engine_input["hands"], "boxed");
+    assert_eq!(
+        engine_input["resume_context"]["owned_target"]["provider_id"],
+        OFFERED
+    );
+    let assessment_keys: BTreeSet<&str> = engine_input["resume_context"]["assessment"]
+        .as_object()
+        .expect("assessment object")
+        .keys()
+        .map(String::as_str)
         .collect();
+    let expected: BTreeSet<&str> = expected_shapes.iter().copied().collect();
+    assert_eq!(assessment_keys, expected);
 
-        let mut proc =
-            crate::built::brokkr(["driver", "agy", "--", "--model", "gemini-3.8-flash-low"]);
-        proc.envs([
-            ("BROKKR_AGY_BIN", bin.as_os_str()),
-            ("HOME", op_home.as_os_str()),
-        ])
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-        let mut child = proc.spawn().unwrap();
-        child
-            .stdin
-            .take()
-            .unwrap()
-            .write_all(payload.as_bytes())
-            .unwrap();
-        let out = child.wait_with_output().unwrap();
-        assert!(
-            out.status.success(),
-            "{label}: {}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        let rows: Vec<Value> = String::from_utf8(out.stdout)
-            .unwrap()
-            .lines()
-            .map(|l| serde_json::from_str(l).unwrap())
-            .collect();
-        let started = rows
-            .iter()
-            .find(|m| m["type"] == "checkpoint" && m["data"]["step"] == "harness-started")
-            .unwrap_or_else(|| panic!("{label}: missing harness-started in {rows:?}"))["data"]
-            .clone();
-        assert_eq!(started["launch"], "resumed", "{label}");
-        assert_eq!(
-            started["root_session"]["persistent"],
-            json!(expect_persistent),
-            "{label}"
-        );
+    let declined_dir = dir.path().join("declined");
+    std::fs::create_dir_all(&declined_dir).unwrap();
+    let (started, argv) =
+        run_agy_driver_with_engine_input(&declined_dir, &op_home, OFFERED, engine_input.clone());
+    assert_eq!(started["launch"], "cold", "{started}");
+    assert_eq!(started["resume_refusal"], expected_refusal, "{started}");
+    assert!(!argv.iter().any(|a| a == "--conversation"), "{argv:?}");
+    (dir, op_home, OFFERED, engine_input)
+}
 
-        let mut stamped = started.clone();
-        let obj = stamped.as_object_mut().unwrap();
-        obj.insert("site_ref".into(), json!("a".repeat(64)));
-        obj.insert("instance_ref".into(), json!("b".repeat(64)));
-        validate_seat_record(&stamped, 1, SeatRecordVersion::V8)
-            .unwrap_or_else(|e| panic!("{label}: v8 rejected stamped resumed row: {e}: {stamped}"));
-
-        let mut without_root = stamped.clone();
-        without_root.as_object_mut().unwrap().remove("root_session");
-        assert_eq!(
-            validate_seat_record(&without_root, 1, SeatRecordVersion::V8),
-            Err(SeatRecordError {
-                seq: 1,
-                path: "/".to_string(),
-                contract: "contracts/seat-record.v8.schema.json",
-                settled_member: None,
-            }),
-            "{label}: v8 must refuse stamped launch: resumed without root_session"
-        );
+/// H2 (#1492, decision 0075 addendum of 2026-12-01, rule R5): the reviewer's
+/// construction end to end through both the real engine and `brokkr driver agy`.
+/// An opaque adapter command on a boxed work seat (`namespace`, `boxed`) names
+/// only `stream-work-site` in `record_kinds.resume_shape` (hand-edited to cover
+/// `namespace`/`boxed`), while declaring `stream-work-site-boxed` `supported`
+/// at `1.5.20` with its measured MCP row and NOT naming it. The engine's generic
+/// arm offers the kept root by the named entry, narrows `Start.input`'s
+/// assessment to hold ONLY `stream-work-site`, and `brokkr driver agy` — given
+/// that exact engine-built `Start.input` at `("namespace", "boxed")` — declines
+/// cold with `unsupported-resume` and passes no `--conversation`.
+#[test]
+fn h2_opaque_wrapper_unnamed_boxed_shape_is_offered_by_engine_and_declined_cold_by_agy_driver() {
+    let test = concat!(
+        "agy_driver::",
+        "h2_opaque_wrapper_unnamed_boxed_shape_is_offered_by_engine_and_declined_cold_by_agy_driver",
+    );
+    if !brokkr_protocol::process::in_its_own_engine(test) {
+        return;
     }
+    opaque_wrapper_boxed_decline(
+        |agy| {
+            agy["record_kinds"]["resume_shape"] = json!("stream-work-site");
+        },
+        &["stream-work-site"],
+        "unsupported-resume",
+    );
+}
+
+/// H3 (#1492, decision 0075 addendum of 2026-12-01, rule R6): the reviewer's
+/// construction end to end through both the real engine and `brokkr driver agy`.
+/// Both shapes are named in `record_kinds.resume_shape`; `stream-work-site` is
+/// hand-edited to cover (`work`, `namespace`, `boxed`); `stream-work-site-boxed`
+/// stays `supported` at `1.5.20` with its measured MCP row and `classes: ["gate"]`.
+/// The engine's generic arm offers the kept root (earned by `stream-work-site`)
+/// and hands both named shapes in `Start.input`. `brokkr driver agy`, given that
+/// exact engine-built `Start.input`, pairs `("namespace", "boxed")` with
+/// `stream-work-site-boxed`, refuses its `classes` through the shared
+/// `resume_shape_covers` gate, declines cold with `restrictions-unavailable`,
+/// and passes no `--conversation`. Flipping ONLY `stream-work-site-boxed`'s
+/// `classes` to `["work"]` on that same `Start.input` rejoins with
+/// `--conversation`.
+#[test]
+fn h3_opaque_wrapper_gate_only_boxed_shape_is_offered_by_engine_and_declined_cold_by_agy_driver() {
+    let test = concat!(
+        "agy_driver::",
+        "h3_opaque_wrapper_gate_only_boxed_shape_is_offered_by_engine_and_declined_cold_by_agy_driver",
+    );
+    if !brokkr_protocol::process::in_its_own_engine(test) {
+        return;
+    }
+    let (dir, op_home, offered, mut work_input) = opaque_wrapper_boxed_decline(
+        |agy| {
+            agy["resume"]["stream-work-site-boxed"]["classes"] = json!(["gate"]);
+        },
+        &["stream-work-site", "stream-work-site-boxed"],
+        "restrictions-unavailable",
+    );
+
+    // Control: on that exact engine-built Start.input, flipping ONLY
+    // `stream-work-site-boxed`'s `classes` to `["work"]` rejoins.
+    let control_dir = dir.path().join("control");
+    std::fs::create_dir_all(&control_dir).unwrap();
+    work_input["resume_context"]["assessment"]["stream-work-site-boxed"]["classes"] =
+        json!(["work"]);
+    let (resumed, resumed_argv) =
+        run_agy_driver_with_engine_input(&control_dir, &op_home, offered, work_input);
+    assert_eq!(resumed["launch"], "resumed", "{resumed}");
+    assert!(
+        resumed_argv
+            .windows(2)
+            .any(|w| w == ["--conversation", offered]),
+        "{resumed_argv:?}"
+    );
+    assert!(
+        !resumed_argv.iter().any(|a| a == "--mode"),
+        "{resumed_argv:?}"
+    );
 }

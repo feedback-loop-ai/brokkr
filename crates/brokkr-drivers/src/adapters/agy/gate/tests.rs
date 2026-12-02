@@ -3,6 +3,7 @@
 use serde_json::{json, Value};
 
 use super::*;
+use crate::native_controls::SealedBoundary;
 
 fn names(listed: &[&str]) -> Vec<String> {
     listed.iter().map(|name| name.to_string()).collect()
@@ -137,7 +138,10 @@ fn the_hook_runs_the_gate_on_every_tool_with_the_level_one_list_or_the_mcp_tool_
     let rules = ["mcp(brokkr/workspace)".to_string()];
     let lists: [(Hands<'_>, &[&str]); 2] = [
         (Hands::Native, &level_one),
-        (Hands::Boxed(&rules), &["call_mcp_tool"]),
+        (
+            Hands::Boxed(SealedBoundary::Namespace, &rules),
+            &["call_mcp_tool"],
+        ),
     ];
     for (hands, list) in lists {
         let written = hooks(Path::new(BROKKR), hands).unwrap();
@@ -196,7 +200,7 @@ fn recorded_box_names() -> std::collections::BTreeSet<String> {
 #[test]
 fn the_boxed_gate_leaves_the_mcp_tool_and_denies_every_native_the_record_saw() {
     let rules = ["mcp(brokkr/workspace)".to_string()];
-    let boxed = names(listed(Hands::Boxed(&rules)));
+    let boxed = names(listed(Hands::Boxed(SealedBoundary::Namespace, &rules)));
     let call = |name: &str| json!({"toolCall": {"name": name}}).to_string();
     let answer = |name: &str| {
         let mut printed = Vec::new();

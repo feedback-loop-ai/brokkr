@@ -369,6 +369,8 @@ pub brokkr_runtime::agents::ResumeStatus::Unsupported
 impl brokkr_runtime::agents::ResumeStatus
 pub fn brokkr_runtime::agents::ResumeStatus::word(self) -> &'static str
 pub enum brokkr_runtime::agents::RootShapeUnmet
+pub brokkr_runtime::agents::RootShapeUnmet::Empty
+pub brokkr_runtime::agents::RootShapeUnmet::Repeated(alloc::string::String)
 pub brokkr_runtime::agents::RootShapeUnmet::Rootless
 pub brokkr_runtime::agents::RootShapeUnmet::Undeclared(alloc::string::String)
 pub brokkr_runtime::agents::RootShapeUnmet::Unnamed

@@ -663,8 +663,16 @@ impl ResumeShape {
     /// the driver's input and the driver's resume gate matches (proposed
     /// decision 0056 ruling 5; the controller's ruling R4 of 2026-11-21).
     pub(crate) fn covers(&self, class: &str, boundary: &str, hands: &str) -> bool {
-        let names = |words: &[String], word: &str| words.iter().any(|named| named == word);
-        names(&self.classes, class) && names(&self.boundaries, boundary) && self.hands == hands
+        let classes: Vec<&str> = self.classes.iter().map(String::as_str).collect();
+        let boundaries: Vec<&str> = self.boundaries.iter().map(String::as_str).collect();
+        brokkr_protocol::adapter_data::resume_shape_covers(
+            &classes,
+            &boundaries,
+            Some(self.hands.as_str()),
+            class,
+            boundary,
+            hands,
+        )
     }
 }
 
