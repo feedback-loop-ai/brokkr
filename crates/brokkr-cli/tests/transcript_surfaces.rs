@@ -21,7 +21,10 @@ mod env_guard;
 
 #[path = "support/built.rs"]
 mod built;
+#[path = "../../../tests/support/own_paths.rs"]
+mod own_paths;
 use env_guard::EnvGuard;
+use own_paths::{tempdir_named, without_own_paths};
 
 struct World {
     dir: tempfile::TempDir,
@@ -127,6 +130,16 @@ fn make_world_with_manifest(
     manifest: Value,
 ) -> World {
     let dir = tempfile::tempdir().unwrap();
+    make_world_in(dir, (kind, locator, body), home_name, manifest)
+}
+
+/// [`make_world_with_manifest`] laid out in `dir`.
+fn make_world_in(
+    dir: tempfile::TempDir,
+    (kind, locator, body): (&str, &str, &str),
+    home_name: &str,
+    manifest: Value,
+) -> World {
     let db = dir.path().join("forge.db");
     let home = dir.path().join(home_name);
     std::fs::create_dir_all(&home).unwrap();
@@ -1555,7 +1568,11 @@ fn a_store_that_cannot_be_read_refuses_every_surface_and_shows_no_prose() {
         "{{\"type\":\"assistant\",\"message\":{{\"role\":\"assistant\",\"content\":\"said \
          {SENTINEL}\"}}}}\n"
     );
-    let world = make_world("claude-session", "abcd-1234", &body);
+    // The temporary directory is named like the sentinel: every surface names
+    // its paths, which are not the value shown.
+    let dir = tempdir_named(SENTINEL);
+    let source = ("claude-session", "abcd-1234", body.as_str());
+    let world = make_world_in(dir, source, "home", json!({"files": {}}));
     let store = world.dir.path().join("secrets.env");
     brokkr_hands::secret::store_set(&store, "SURFACE_SECRET", SENTINEL).unwrap();
     std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o644)).unwrap();
@@ -1586,10 +1603,11 @@ fn a_store_that_cannot_be_read_refuses_every_surface_and_shows_no_prose() {
     let explanation = read.explanation.as_deref().unwrap_or("");
     assert!(explanation.contains(&why), "{explanation}");
 
-    let terminal = format!("{read:?}");
+    let own = [world.dir.path()];
+    let terminal = without_own_paths(&format!("{read:?}"), &own);
     assert!(!terminal.contains(SENTINEL), "{terminal}");
     for shown in [&text_face.stdout, &text_face.stderr, &json_face.stdout] {
-        let shown = String::from_utf8_lossy(shown);
+        let shown = without_own_paths(&String::from_utf8_lossy(shown), &own);
         assert!(!shown.contains(SENTINEL), "{shown}");
     }
 }

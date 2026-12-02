@@ -7,6 +7,7 @@ use std::path::Path;
 
 use super::*;
 use crate::folder::DoctorDefaults;
+use crate::tests::own_paths::{tempdir_named, without_own_paths};
 use brokkr_runtime::places::{SecretsStore, SecretsStoreSource};
 
 fn write_adapters(dir: &Path) -> std::path::PathBuf {
@@ -357,7 +358,13 @@ fn dsh_host_store_fixture(
 }
 
 fn dsh_adapter_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
+    dsh_adapter_fixture_in(tempfile::tempdir().unwrap())
+}
+
+/// [`dsh_adapter_fixture`] laid out in `dir`.
+fn dsh_adapter_fixture_in(
+    dir: tempfile::TempDir,
+) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
     let root = dir.path().canonicalize().unwrap();
     let adapters = root.join("adapters");
     std::fs::create_dir_all(&adapters).unwrap();
@@ -556,9 +563,14 @@ fn observed(
 }
 
 fn s1_boundary_fixture() -> S1Fixture {
+    s1_boundary_fixture_in(tempfile::tempdir().unwrap())
+}
+
+/// [`s1_boundary_fixture`] laid out in `dir`.
+fn s1_boundary_fixture_in(dir: tempfile::TempDir) -> S1Fixture {
     use serde_json::{json, Value};
 
-    let (_dir, root, adapters) = dsh_adapter_fixture();
+    let (_dir, root, adapters) = dsh_adapter_fixture_in(dir);
     let dsh_path = adapters.join("dsh.json");
     let mut dsh: Value =
         serde_json::from_str(&std::fs::read_to_string(&dsh_path).unwrap()).unwrap();
@@ -1062,10 +1074,13 @@ fn public_doctor_delivers_nothing_in_a_world_run_refuses() {
     if rerun(&tools.each_ref().map(|(name, at)| (*name, at.as_path()))) {
         return;
     }
-    let fx = s1_boundary_fixture();
+    // The ambient value names the temporary directory, whose paths the report
+    // prints: they are not the value shown.
+    let ambient_value = "fake?ambient value*1461";
+    let fx = s1_boundary_fixture_in(tempdir_named(ambient_value));
     let root = fx.db.parent().unwrap().to_path_buf();
     let mut env = crate::tests::env_guard::EnvGuard::lock();
-    env.set("DASHSCOPE_API_KEY", "fake?ambient value*1461");
+    env.set("DASHSCOPE_API_KEY", ambient_value);
     let mut defaults = DoctorDefaults::of(root.clone(), Some(fx.store_path.clone()));
     defaults.agents = fx.agents.clone();
     defaults.adapters = fx.adapters.clone();
@@ -1107,7 +1122,8 @@ fn public_doctor_delivers_nothing_in_a_world_run_refuses() {
         );
         assert_eq!(moved.contains(&withheld), bundle.is_some(), "{moved}");
         assert!(moved.contains("MISSING  crossings beta"), "{moved}");
-        assert!(!moved.contains("fake?ambient value*"), "{moved}");
+        let shown = without_own_paths(&moved, &[&root]);
+        assert!(!shown.contains("fake?ambient value*"), "{shown}");
     }
     let compiled = doctored(Some(&fx.hands_bundle));
     assert!(compiled.contains("ok       bundle:"), "{compiled}");
