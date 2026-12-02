@@ -796,6 +796,100 @@ fn doctor_warns_the_ambient_variable_wherever_a_candidate_is_not_delivered() {
     assert!(!mixed.contains("fake?mixed*1461br2"), "{mixed}");
 }
 
+/// #1461 L2: where `brokkr run` refuses the realms map, the route's
+/// undelivered warning and its ambient line name each dsh candidate the
+/// inspected bundle declares, with run's refusal as the reason, as the
+/// ordinary ambient path names them; no candidate is named, or invented,
+/// where no bundle compiled or none of the route's is dsh's, and the map that
+/// cannot be read keeps its own line.
+#[test]
+fn doctor_names_each_candidate_run_withholds_where_it_refuses_the_realms_map() {
+    use RouteCredentialDelivery::{DeclaredNotDelivered, Delivered, NotDsh};
+
+    let (_dir, _root, adapters, store) = dsh_host_store_fixture("fake?refused*1461c");
+    let refusal = "realm 'beta' pins a crossing that moved";
+    let rendered = |seats: Seats<'_>| {
+        let mut out = Report {
+            healthy: true,
+            lines: Vec::new(),
+        };
+        let placed = Ok(store.clone());
+        let asked = (seats, Some(refusal));
+        report(&mut out, &adapters, &placed, asked, ambient_dashscope);
+        out.render()
+    };
+    let declared = BTreeSet::new();
+    let routes = [
+        dash_site("implement", Delivered),
+        dash_site("review", DeclaredNotDelivered(NotDeliveredReason::NoHands)),
+        dash_site("plan", NotDsh),
+    ];
+    let bundle = |routes| {
+        Seats::Declared(BundleCredentials {
+            declared: &declared,
+            routes,
+            unlaunchable: None,
+        })
+    };
+    let why = format!("because `brokkr run` refuses this realms map: {refusal}");
+
+    let named = rendered(bundle(&routes));
+    assert!(
+        named.contains(&format!(
+            "so no delivery was proven (decision 0040 ruling 4); route 'dashscope' declares \
+             'DASHSCOPE_API_KEY', but it is not delivered {why}, for implement, review \
+             (decision 0040 ruling 4)"
+        )),
+        "{named}"
+    );
+    assert!(
+        named.contains(&format!(
+            "warn     route dashscope undelivered: 'DASHSCOPE_API_KEY' is declared, not proven \
+             delivered for implement, review {why}\n"
+        )),
+        "{named}"
+    );
+    assert!(
+        !named.contains("plan") && !named.contains(DELIVERED),
+        "{named}"
+    );
+
+    for (seats, unchecked) in [
+        (
+            Seats::NoBundleGiven,
+            "no bundle given to check seat declarations",
+        ),
+        (
+            Seats::BundleDidNotCompile,
+            "bundle did not compile; seat declarations unchecked",
+        ),
+    ] {
+        let unnamed = rendered(seats);
+        assert!(
+            unnamed.contains(&format!("; no candidate is named: {unchecked}")),
+            "{unnamed}"
+        );
+        assert!(
+            !unnamed.contains("route dashscope undelivered"),
+            "{unnamed}"
+        );
+        assert!(!unnamed.contains("implement"), "{unnamed}");
+    }
+
+    let not_dsh = rendered(bundle(&routes[2..]));
+    assert!(
+        !not_dsh.contains("route dashscope undelivered"),
+        "{not_dsh}"
+    );
+    assert!(!not_dsh.contains("is not delivered"), "{not_dsh}");
+    assert!(!not_dsh.contains("fake?refused*1461c"), "{not_dsh}");
+
+    assert_eq!(
+        refused_note(Seats::MapUnread("its own words"), ("dashscope", "K"), &[]),
+        None
+    );
+}
+
 /// #1461: with the realms map unread, the report reads no boundary at all.
 /// Even a bundle that compiled, with a store holding the variable, has no
 /// delivery answered: the credential is declared, not proven delivered, and
@@ -992,11 +1086,26 @@ fn public_doctor_delivers_nothing_in_a_world_run_refuses() {
     crossing_map(&root, "what was published before");
     let refusal = run_reads().unwrap_err().to_string();
     let store = format!("store {} (flag) holds it", fx.store_path.display());
-    let [line, warning] = run_refused_lines(&refusal, &store);
-    for bundle in [Some(fx.hands_bundle.as_path()), None] {
+    let named = format!(
+        "; route 'dashscope' declares 'DASHSCOPE_API_KEY', but it is not delivered because \
+         `brokkr run` refuses this realms map: {refusal}, for work (dash-hands (qwen4-max)) \
+         (decision 0040 ruling 4)"
+    );
+    let unnamed = "; no candidate is named: no bundle given to check seat declarations";
+    for (bundle, named) in [
+        (Some(fx.hands_bundle.as_path()), &named[..]),
+        (None, unnamed),
+    ] {
+        let [line, warning] = run_refused_lines(&refusal, &store, named);
         let moved = doctored(bundle);
         assert!(!moved.contains(DELIVERED), "{moved}");
         assert!(moved.contains(&line) && moved.contains(&warning), "{moved}");
+        let withheld = format!(
+            "warn     route dashscope undelivered: 'DASHSCOPE_API_KEY' is declared, not proven \
+             delivered for work (dash-hands (qwen4-max)) because `brokkr run` refuses this \
+             realms map: {refusal}"
+        );
+        assert_eq!(moved.contains(&withheld), bundle.is_some(), "{moved}");
         assert!(moved.contains("MISSING  crossings beta"), "{moved}");
         assert!(!moved.contains("fake?ambient value*"), "{moved}");
     }
@@ -1063,7 +1172,10 @@ fn public_doctor_names_runs_refusal_where_no_store_can_be_placed() {
     let unplaced = defaults.secrets.as_ref().unwrap_err().to_string();
 
     let store = format!("no secrets store can be placed: {unplaced}");
-    let [line, warning] = run_refused_lines(&refusal, &store);
+    // The folder's own bundle is what doctor compiles where none is given, and
+    // it does not compile over this map: no candidate is named either way.
+    let named = "; no candidate is named: bundle did not compile; seat declarations unchecked";
+    let [line, warning] = run_refused_lines(&refusal, &store, named);
     for bundle in [Some(fx.hands_bundle.as_path()), None] {
         let journal = (Some(fx.db.as_path()), None);
         let out = crate::doctor::doctor(bundle, journal, &defaults, Some(&map)).render();
@@ -1078,8 +1190,9 @@ fn public_doctor_names_runs_refusal_where_no_store_can_be_placed() {
 
 /// The dashscope route's two lines where run refuses the world in `refusal`'s
 /// words, `of_the_store` being what its credential line says of the secrets
-/// store: that line, and the ambient warning.
-fn run_refused_lines(refusal: &str, of_the_store: &str) -> [String; 2] {
+/// store and `named` how the ambient warning ends, with its candidates: that
+/// line, and the ambient warning.
+fn run_refused_lines(refusal: &str, of_the_store: &str, named: &str) -> [String; 2] {
     [
         format!(
             "warn     credential dashscope: 'DASHSCOPE_API_KEY' is declared, not proven \
@@ -1089,7 +1202,7 @@ fn run_refused_lines(refusal: &str, of_the_store: &str) -> [String; 2] {
         format!(
             "{AMBIENT} — an ambient value is journaled nowhere and moves no digest (decision \
              0036 ruling 5); `brokkr run` refuses this realms map ({refusal}), so no delivery \
-             was proven (decision 0040 ruling 4)"
+             was proven (decision 0040 ruling 4){named}"
         ),
     ]
 }

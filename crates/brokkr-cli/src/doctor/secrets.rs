@@ -27,7 +27,7 @@ use brokkr_runtime::realms::{World, WorldError};
 use brokkr_runtime::{Adapters, Bundle};
 
 use super::{BundleCredentials, Report, Seats};
-use ambient::{ambient_checked, ambient_line, warn_ambient, RouteAmbient};
+use ambient::{ambient_checked, ambient_line, undelivered_note, warn_ambient, RouteAmbient};
 
 mod ambient;
 
@@ -108,7 +108,7 @@ fn report_placed(
         None => report_route(report, declared, secrets_store, held, seats, ambient),
         Some(refused) => {
             let held = holding(secrets_store, Stored::of(held, declared.1));
-            report_run_refused(report, declared, &held, refused, ambient);
+            report_run_refused(report, declared, &held, (seats, refused), ambient);
         }
     }
 }
@@ -147,15 +147,55 @@ fn report_run_refused(
     report: &mut Report,
     declared: (&str, &str),
     of_the_store: &str,
-    refused: &str,
+    (seats, refused): (Seats<'_>, &str),
     ambient: fn(&str) -> bool,
 ) {
+    let withheld = refused_candidates(seats, declared, refused);
+    let named = refused_note(seats, declared, &withheld)
+        .map(|note| format!("; {note}"))
+        .unwrap_or_default();
     let because = format!("`brokkr run` refuses this realms map: {refused}; {of_the_store}");
     let checked = format!(
         "`brokkr run` refuses this realms map ({refused}), so no delivery was proven (decision \
-         0040 ruling 4)"
+         0040 ruling 4){named}"
     );
     report_unproven(report, declared, &because, &checked, ambient);
+    warn_undelivered(report, declared.0, declared.1, &withheld);
+}
+
+/// Each dsh candidate of `(route, variable)` that the inspected bundle
+/// declares, withheld for run's `refused`: none where no bundle was
+/// inspected (#1461).
+fn refused_candidates<'r>(
+    seats: Seats<'_>,
+    (route, variable): (&str, &str),
+    refused: &'r str,
+) -> Vec<(String, Withheld<'r>)> {
+    let Seats::Declared(bundle) = seats else {
+        return Vec::new();
+    };
+    route_sites(bundle, route, variable)
+        .filter(|site| site.delivery != RouteCredentialDelivery::NotDsh)
+        .map(|site| (format_site(site), Withheld::RunRefused(refused)))
+        .collect()
+}
+
+/// What a run-refused route's ambient line says of its candidates: those
+/// `withheld`, in [`undelivered_note`]'s words, or that none is named where no
+/// bundle was inspected. Nothing where the bundle declares none, or where the
+/// map cannot be read, which keeps its own line and no refusal of run's.
+fn refused_note(
+    seats: Seats<'_>,
+    (route, variable): (&str, &str),
+    withheld: &[(String, Withheld<'_>)],
+) -> Option<String> {
+    match seats {
+        Seats::Declared(_) => undelivered_note(route, variable, withheld),
+        Seats::NoBundleGiven | Seats::BundleDidNotCompile => {
+            Some(format!("no candidate is named: {}", unchecked_note(seats)))
+        }
+        Seats::MapUnread(_) => None,
+    }
 }
 
 /// The resolved store's own line, and what it holds: a warning, and nothing
@@ -199,7 +239,7 @@ fn report_unplaced(
     let unplaced = unplaced_cause(unplaced, seats);
     let because = format!("no secrets store can be placed: {unplaced}");
     if let Some(refused) = named_refusal(seats, run_refused) {
-        report_run_refused(report, declared, &because, refused, ambient);
+        report_run_refused(report, declared, &because, (seats, refused), ambient);
     } else {
         let checked = format!(
             "no secrets store can be placed ({unplaced}), so no delivery was proven (decision \
@@ -356,6 +396,9 @@ enum Withheld<'a> {
     Unlaunchable(&'a str),
     /// The driver's binder refuses the value the store holds, for this cause.
     Refused(&'a BindError),
+    /// `brokkr run` refuses the realms map, in these words, so no driver
+    /// starts and no candidate is handed anything.
+    RunRefused(&'a str),
 }
 
 /// A candidate's route credential on this host.
@@ -391,6 +434,18 @@ fn host_answer<'a>(
     }
 }
 
+/// The compiled bundle's site candidates carrying `(route, variable)`.
+fn route_sites<'b>(
+    bundle: BundleCredentials<'b>,
+    route: &'b str,
+    variable: &'b str,
+) -> impl Iterator<Item = &'b RouteCredentialSite> {
+    bundle
+        .routes
+        .iter()
+        .filter(move |site| site.route == route && site.variable == variable)
+}
+
 /// Partition the dsh site candidates of `(route, variable)` into those
 /// delivered here and those withheld, each with why ([`host_answer`]).
 fn partition_dsh_sites<'a>(
@@ -401,11 +456,7 @@ fn partition_dsh_sites<'a>(
 ) -> (Vec<String>, Vec<(String, Withheld<'a>)>) {
     let mut delivered = Vec::new();
     let mut undelivered = Vec::new();
-    let wanted = bundle
-        .routes
-        .iter()
-        .filter(|site| site.route == route && site.variable == variable);
-    for site in wanted {
+    for site in route_sites(bundle, route, variable) {
         match host_answer(site.delivery, bundle.unlaunchable, stored) {
             Answer::Delivered => delivered.push(format_site(site)),
             Answer::Withheld(why) => undelivered.push((format_site(site), why)),
@@ -438,7 +489,8 @@ fn warn_undelivered(
             ),
             Withheld::Rule(NotDeliveredReason::UnsealedLaunch)
             | Withheld::Unlaunchable(_)
-            | Withheld::Refused(_) => {
+            | Withheld::Refused(_)
+            | Withheld::RunRefused(_) => {
                 format!("'{variable}' is declared, not proven delivered for {sites} because {why}")
             }
         };
@@ -455,6 +507,9 @@ fn reason_phrase(why: Withheld<'_>) -> String {
         }
         Withheld::Refused(cause) => {
             format!("the driver's binder refuses the value the store holds: {cause}")
+        }
+        Withheld::RunRefused(refusal) => {
+            format!("`brokkr run` refuses this realms map: {refusal}")
         }
     }
 }
