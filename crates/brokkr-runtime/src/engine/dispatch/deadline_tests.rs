@@ -12,26 +12,14 @@ use serde_json::json;
 
 use super::super::{DriverRun, Selection};
 use super::deadline::{Cause, Deadline};
-use crate::agents::{Candidate, HarnessHands, Lowering};
+use crate::agents::Candidate;
 use crate::bundle::{Invocation, Limits, SeatBody, SeatClass, SiteFacts};
 use crate::capabilities::manifest::{ModelPins, Served};
 use crate::engine::tests::{bundle, templated};
 use crate::engine::Engine;
 
 fn link(provider: &str, model: &str) -> Candidate {
-    Candidate {
-        agent: "worker".into(),
-        model: model.into(),
-        effort: None,
-        provider: provider.into(),
-        argv: vec!["unused".into()],
-        hands_fragment: Vec::new(),
-        harness: HarnessHands::default(),
-        resume: Default::default(),
-        lowering: Lowering::Unavailable,
-        hands_notice: None,
-        route_overlay: None,
-    }
+    Candidate::test_stub("worker", provider, model, None, vec!["unused".into()])
 }
 
 fn served(route: Option<&str>) -> ModelPins {
@@ -623,19 +611,13 @@ const LATE_SEAT: u64 = 5;
 /// file `host` where one is placed (an absent or unreadable one keeps the
 /// seat's limit).
 fn attempt(dir: &Path, host: Option<PathBuf>, script: Vec<String>, timeout: u64) -> Engine {
-    let link = templated(Candidate {
-        agent: "worker".into(),
-        model: "glm-flash".into(),
-        effort: None,
-        provider: "dsh".into(),
-        argv: script.clone(),
-        hands_fragment: Vec::new(),
-        harness: HarnessHands::default(),
-        resume: Default::default(),
-        lowering: Lowering::Unavailable,
-        hands_notice: None,
-        route_overlay: None,
-    });
+    let link = templated(Candidate::test_stub(
+        "worker",
+        "dsh",
+        "glm-flash",
+        None,
+        script.clone(),
+    ));
     let body = SeatBody::Invocation(Invocation::Single {
         role_path: PathBuf::from("role.md"),
         command: script,

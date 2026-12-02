@@ -71,6 +71,16 @@ pub enum Unboxable {
     Overlay { site: String, reason: String },
 }
 
+/// The boundary the engine runs `operated` under (decision 0046 ruling 1):
+/// the realm's declared boundary when a realms map is loaded, else `namespace`.
+/// One resolver read by the engine's entry fence and by `brokkr doctor`.
+pub fn resolved(world: Option<&crate::realms::World>, operated: &std::path::Path) -> Boundary {
+    match world {
+        Some(world) => world.boundary_for(operated),
+        None => Boundary::Namespace,
+    }
+}
+
 /// The table, from one lookup: `look(tool)` answers with a detail when
 /// the tool is available (its path on a search path, its version under
 /// `doctor`'s probe) and `None` when it is not.

@@ -74,14 +74,16 @@ pub(super) fn resolve_store<'a>(
 }
 
 /// The paths a report reads, one parameter (decision 0071 ruling 10):
-/// the journal or store target, the agent library, the adapters and
-/// the secrets store.
+/// the journal or store target, the agent library, the adapters, the
+/// secrets store, and the search path a launch here finds its boundary's
+/// tool on.
 pub(super) struct Paths<'a> {
     pub(super) db: StoreProbe<'a>,
     pub(super) library_root: &'a Path,
     pub(super) adapters_root: &'a Path,
     pub(super) secrets_store:
         &'a Result<brokkr_runtime::places::SecretsStore, brokkr_runtime::places::SecretsStoreError>,
+    pub(super) search_path: &'a std::ffi::OsStr,
 }
 
 /// Dispatch doctor's store health check across SQLite, `sqlite:`, `fs:<dir>`,

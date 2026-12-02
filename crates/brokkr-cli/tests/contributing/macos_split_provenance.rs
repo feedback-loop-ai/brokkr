@@ -743,7 +743,7 @@ fn release_provenance_closes_matrix_path_pages_upload_and_indentation_gaps() {
             probs.as_slice(),
             [ProvenanceProblem::ClosedForm(r)]
                 if r.file == "release.yml"
-                    && r.place == "job build step 5 if"
+                    && r.place == "job build step 3 if"
                     && r.kind == RefusalKind::ConditionBarePath
         ));
         let falsy_macos = release.replacen(
@@ -756,7 +756,7 @@ fn release_provenance_closes_matrix_path_pages_upload_and_indentation_gaps() {
             mac_probs.as_slice(),
             [ProvenanceProblem::ClosedForm(r)]
                 if r.file == "release.yml"
-                    && r.place == "job build step 5 if"
+                    && r.place == "job build step 3 if"
                     && r.kind == RefusalKind::ConditionBarePath
         ));
     }
@@ -1181,7 +1181,7 @@ fn release_provenance_closes_round_2_closed_form_findings() {
         release_artifact_provenance_problems(&cross_cmp, &called).as_slice(),
         [ProvenanceProblem::ClosedForm(r)]
             if r.file == "release.yml"
-                && r.place == "job build step 5 if"
+                && r.place == "job build step 3 if"
                 && r.kind == RefusalKind::ConditionTypeMismatch
     ));
 
@@ -1211,7 +1211,7 @@ fn release_provenance_closes_round_2_closed_form_findings() {
         release_artifact_provenance_problems(&misspelled_axis, &called).as_slice(),
         [ProvenanceProblem::ClosedForm(r)]
             if r.file == "release.yml"
-                && r.place == "job build step 5 if"
+                && r.place == "job build step 3 if"
                 && r.kind == RefusalKind::ConditionBarePath
     ));
 

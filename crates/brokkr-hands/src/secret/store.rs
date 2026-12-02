@@ -8,14 +8,14 @@
 //! causes at their own edge.
 
 use std::io::Read;
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{FileTypeExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 
 use super::{valid_name, wipe, BoundSecret, Secret};
 
 /// Why the store yielded no binding.
 #[derive(Debug, thiserror::Error)]
-pub(super) enum StoreError {
+pub enum StoreError {
     #[error("cannot read secrets store {}: {source}", .path.display())]
     Io {
         path: PathBuf,
@@ -26,6 +26,14 @@ pub(super) enum StoreError {
         .path.display()
     )]
     BroadMode { path: PathBuf, mode: u32 },
+    #[error(
+        "refusing secrets store {}: it is a {file_type}, not a regular file",
+        .path.display()
+    )]
+    NotRegularFile {
+        path: PathBuf,
+        file_type: &'static str,
+    },
     #[error("secrets store {} line {line} is not NAME=value", .path.display())]
     NotAssignment { path: PathBuf, line: usize },
     #[error("secrets store {} line {line} has a non-UTF-8 name", .path.display())]
@@ -73,10 +81,99 @@ pub(super) enum WriteRefusal {
     },
 }
 
+/// Whether anything stands at `path`. A store is absent only where
+/// `symlink_metadata` reports `NotFound` (#1461): any other lookup error
+/// refuses, naming the path and the cause, so a store that cannot be looked
+/// up is never read as holding nothing. A dangling link stands, and its open
+/// refuses.
+pub(super) fn stands(path: &Path) -> Result<bool, StoreError> {
+    match std::fs::symlink_metadata(path) {
+        Ok(_) => Ok(true),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(source) => Err(StoreError::Io {
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+/// Every entry the store at `path` holds, through the one handle the reader
+/// checks and reads; none where nothing stands there ([`stands`]).
+pub(super) fn read_standing(path: &Path) -> Result<Vec<(String, Secret)>, StoreError> {
+    match stands(path)? {
+        true => super::open_store(path),
+        false => Ok(Vec::new()),
+    }
+}
+
+/// Every binding the store at `path` holds, from one open, for a read
+/// surface to mask against: none where nothing stands there, and a refusal
+/// for anything else that yields none, so no second lookup answers for a
+/// store the first one saw (#1461).
+pub fn store_bindings(path: &Path) -> Result<Vec<BoundSecret>, StoreError> {
+    read_standing(path).map(|entries| {
+        let bound = entries.into_iter();
+        bound
+            .map(|(name, secret)| BoundSecret { name, secret })
+            .collect()
+    })
+}
+
+/// One name a store holds, with the binder's answer for its value.
+type Answered = (String, Result<(), BindError>);
+
+/// Each name the store at `path` holds, from one read, with whether the
+/// driver's binder takes its value ([`bindable`]) or why it refuses it, and
+/// never a value: what `brokkr doctor` reads before it calls a credential
+/// delivered (#1461).
+pub fn store_bindability(path: &Path) -> Result<Vec<Answered>, StoreError> {
+    let entries = read_standing(path)?;
+    let answered = entries.into_iter().map(|(name, secret)| {
+        let binds = bindable(&name, &secret.bytes).map(|_| ());
+        (name, binds)
+    });
+    Ok(answered.collect())
+}
+
+/// A binding the spawn injector cannot hand a child. The text names the
+/// binding, never its value.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+pub enum BindError {
+    #[error("secret '{0}' is not valid UTF-8")]
+    NotUtf8(String),
+    #[error("secret '{0}' holds a NUL byte, which no environment value can carry")]
+    HoldsNul(String),
+}
+
+/// The binder's one acceptance rule: the text a child's environment is given
+/// for `name`'s `value`, or why it cannot be given one. It must be UTF-8 and
+/// hold no NUL, the one byte an environment value cannot carry (#1461).
+/// [`super::bind_environment`] binds by it, and [`store_bindability`]
+/// answers by it.
+pub(super) fn bindable<'v>(name: &str, value: &'v [u8]) -> Result<&'v str, BindError> {
+    std::str::from_utf8(value)
+        .map_err(|_| BindError::NotUtf8(name.to_string()))
+        .and_then(|text| {
+            let whole = (!text.contains('\0')).then_some(text);
+            whole.ok_or_else(|| BindError::HoldsNul(name.to_string()))
+        })
+}
+
+/// The store at `path` opened for reading without waiting on a peer
+/// (#1461): a writerless FIFO, or any other special file whose open would
+/// wait, answers at once, and [`read_store_file`] refuses its type. A
+/// regular file reads as it does without the flag.
+pub(super) fn open_unwaiting(path: &Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NONBLOCK)
+        .open(path)
+}
+
 /// Read the store behind `file`, which `path` only names in a cause.
-/// Refuses a store whose permissions are broader than 0600 — ssh's
-/// posture; a silent read of a world-readable file would make the
-/// create-time mode meaningless.
+/// Refuses a handle that is not a regular file, and a store whose
+/// permissions are broader than 0600 — ssh's posture; a silent read of a
+/// world-readable file would make the create-time mode meaningless.
 pub(super) fn read_store_file(
     mut file: std::fs::File,
     path: &Path,
@@ -86,7 +183,7 @@ pub(super) fn read_store_file(
         source,
     };
     let meta = file.metadata().map_err(io)?;
-    check_mode(&meta, path)?;
+    check_handle(&meta, path)?;
     // Sized from the same handle, so a store that does not grow after its
     // metadata is read fills without a reallocation. Best effort only: one
     // that grows meanwhile reallocates, and the abandoned copy is not wiped.
@@ -95,6 +192,33 @@ pub(super) fn read_store_file(
     let parsed = read.and_then(|_| parse_store(&buf, path));
     wipe(&mut buf);
     parsed
+}
+
+/// What an opened store's own `meta` must be: a regular file, no broader
+/// than 0600.
+fn check_handle(meta: &std::fs::Metadata, path: &Path) -> Result<(), StoreError> {
+    if !meta.is_file() {
+        return Err(StoreError::NotRegularFile {
+            path: path.to_path_buf(),
+            file_type: file_type_label(meta.file_type()),
+        });
+    }
+    check_mode(meta, path)
+}
+
+/// A non-regular file's type, in the words an operator acts on: the one
+/// vocabulary this reader and the runtime's store resolver refuse with.
+pub fn file_type_label(file_type: std::fs::FileType) -> &'static str {
+    [
+        (file_type.is_dir(), "directory"),
+        (file_type.is_fifo(), "FIFO"),
+        (file_type.is_socket(), "socket"),
+        (file_type.is_char_device(), "character device"),
+        (file_type.is_block_device(), "block device"),
+    ]
+    .into_iter()
+    .find_map(|(matched, label)| matched.then_some(label))
+    .unwrap_or("non-regular file")
 }
 
 /// The 0600 ceiling on `meta`'s mode, from a handle or from the path.
@@ -181,4 +305,13 @@ pub(super) fn bind_names(
         bindings.push(BoundSecret { name, secret });
     }
     Ok(bindings)
+}
+
+/// Look up one optional binding `name` in `entries`, returning `None` when
+/// absent (decision 0012's 2026-11-30 addendum, #1461 item 5, R5).
+pub(super) fn bind_optional(entries: Vec<(String, Secret)>, name: &str) -> Option<BoundSecret> {
+    entries
+        .into_iter()
+        .find(|(entry, _)| entry == name)
+        .map(|(name, secret)| BoundSecret { name, secret })
 }

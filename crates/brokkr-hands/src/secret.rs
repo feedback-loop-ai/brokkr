@@ -105,14 +105,6 @@ impl BoundSecret {
     }
 }
 
-/// A binding the spawn injector cannot hand a child. The text names the
-/// binding, never its value.
-#[derive(Debug, PartialEq, Eq, thiserror::Error)]
-pub enum BindError {
-    #[error("secret '{0}' is not valid UTF-8")]
-    NotUtf8(String),
-}
-
 /// Injection discipline (decision 0012, layer 3): values reach the child
 /// ONLY through its environment, resolved at spawn time — never argv
 /// (/proc/*/cmdline is world-readable), never the template. Every harness
@@ -126,8 +118,7 @@ pub fn bind_environment(
     bindings: &[BoundSecret],
 ) -> Result<(), BindError> {
     for binding in bindings {
-        let value = std::str::from_utf8(binding.secret.expose_for_spawn())
-            .map_err(|_| BindError::NotUtf8(binding.name.clone()))?;
+        let value = store::bindable(&binding.name, binding.secret.expose_for_spawn())?;
         command.env(&binding.name, value);
     }
     Ok(())
@@ -268,21 +259,22 @@ fn quoted_reference(text: &str, at: usize, name_end: usize) -> &str {
 // ---------------------------------------------------------------------
 
 /// Parse the store at `path` through the one handle the typed reader
-/// checks and reads. The typed cause becomes text only here.
+/// checks and reads; no entry where nothing stands there
+/// ([`store::read_standing`]). The typed cause becomes text only here.
 fn read_store(path: &Path) -> Result<Vec<(String, Secret)>, String> {
-    open_store(path).map_err(|error| error.to_string())
+    store::read_standing(path).map_err(|error| error.to_string())
 }
 
 /// The path's mode refuses before any open, as it always has, so a broad
-/// FIFO cannot block the open and a broad unreadable file refuses on its
-/// mode. The reader then checks the opened handle's own mode again.
+/// unreadable file refuses on its mode. The open waits on no peer, and the
+/// reader then checks the opened handle's own type and mode.
 fn open_store(path: &Path) -> Result<Vec<(String, Secret)>, store::StoreError> {
     let io = |source| store::StoreError::Io {
         path: path.to_path_buf(),
         source,
     };
     store::check_mode(&std::fs::metadata(path).map_err(io)?, path)?;
-    let file = std::fs::File::open(path).map_err(io)?;
+    let file = store::open_unwaiting(path).map_err(io)?;
     store::read_store_file(file, path)
 }
 
@@ -389,9 +381,6 @@ pub fn store_set(path: &Path, name: &str, value: &str) -> Result<Option<String>,
 /// `brokkr system secrets list`: names, never values. There is no value-printing
 /// verb anywhere — that is the one thing decision 0012 exists to prevent.
 pub fn store_names(path: &Path) -> Result<Vec<String>, String> {
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
     Ok(read_store(path)?
         .into_iter()
         .map(|(name, _)| name)
@@ -400,9 +389,6 @@ pub fn store_names(path: &Path) -> Result<Vec<String>, String> {
 
 /// `brokkr system secrets remove`: Ok(true) when the name existed.
 pub fn store_remove(path: &Path, name: &str) -> Result<bool, String> {
-    if !path.exists() {
-        return Ok(false);
-    }
     let mut entries = read_store(path)?;
     let before = entries.len();
     entries.retain(|(n, _)| n != name);
@@ -417,13 +403,34 @@ pub fn store_remove(path: &Path, name: &str) -> Result<bool, String> {
 /// unreadable store) refuses the attempt determinately — naming the
 /// secret and the store path, never the contents, never an empty-string
 /// injection that turns into a downstream 401.
-pub fn resolve_bindings(path: &Path, names: &[String]) -> Result<Vec<BoundSecret>, String> {
+pub fn resolve_bindings_typed(
+    path: &Path,
+    names: &[String],
+) -> Result<Vec<BoundSecret>, StoreError> {
     if names.is_empty() {
         return Ok(Vec::new());
     }
-    open_store(path)
-        .and_then(|entries| store::bind_names(entries, names, path))
-        .map_err(|error| error.to_string())
+    open_store(path).and_then(|entries| store::bind_names(entries, names, path))
+}
+
+pub fn resolve_bindings(path: &Path, names: &[String]) -> Result<Vec<BoundSecret>, String> {
+    resolve_bindings_typed(path, names).map_err(|error| error.to_string())
+}
+
+/// Resolve one optional route credential from `path` (decision 0012's
+/// 2026-11-30 addendum, #1461 item 5, R5). Absent file or absent variable
+/// yields `Ok(None)`; broad mode (`> 0600`), unreadable file, dangling
+/// symlink, or malformed entry fails closed naming the store.
+pub fn resolve_optional_binding(
+    path: &Path,
+    name: &str,
+) -> Result<Option<BoundSecret>, StoreError> {
+    if let Err(err) = std::fs::symlink_metadata(path) {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            return Ok(None);
+        }
+    }
+    open_store(path).map(|entries| store::bind_optional(entries, name))
 }
 
 // ---------------------------------------------------------------------
@@ -748,6 +755,7 @@ pub fn mask_text(bytes: &[u8], bindings: &[BoundSecret]) -> String {
 pub use ansi::without_ansi;
 pub use guard::{json_numbers, Guard};
 pub use handoff::{exec_confined, send_environment};
+pub use store::{file_type_label, store_bindability, store_bindings, BindError, StoreError};
 
 mod ansi;
 mod guard;

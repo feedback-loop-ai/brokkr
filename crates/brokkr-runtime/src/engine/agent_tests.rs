@@ -18,19 +18,13 @@ fn event(event_type: EventType, payload: Value) -> EventEnvelope {
 }
 
 pub(super) fn candidate(agent: &str, model: &str) -> Candidate {
-    templated(Candidate {
-        agent: agent.into(),
-        model: model.into(),
-        effort: Some("high".into()),
-        provider: "provider".into(),
-        argv: vec!["driver".into(), "--model".into(), model.into()],
-        hands_fragment: Vec::new(),
-        harness: HarnessHands::default(),
-        resume: Default::default(),
-        lowering: Lowering::Unavailable,
-        hands_notice: None,
-        route_overlay: None,
-    })
+    templated(Candidate::test_stub(
+        agent,
+        "provider",
+        model,
+        Some("high"),
+        vec!["driver".into(), "--model".into(), model.into()],
+    ))
 }
 
 /// A `driver` single on `role.md` hiring `worker` on opus, its class
@@ -415,6 +409,7 @@ fn a_pre_session_refusal_advances_the_chain_and_keeps_its_reason() {
             resume: Default::default(),
             hands_notice: None,
             route_overlay: None,
+            route_credential: None,
             argv: vec!["driver".into(), "--model".into(), "fable".into()],
             lowering: Lowering::Unavailable,
         }),

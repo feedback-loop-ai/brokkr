@@ -460,10 +460,9 @@ fn resolve_missing_name_names_the_secret_and_the_path_only() {
 #[test]
 fn corrupt_and_unavailable_store_paths_fail_without_exposing_bytes() {
     let dir = tempfile::tempdir().unwrap();
+    // Nothing stands at the path, so the store holds no entry (#1461).
     let missing = dir.path().join("missing.env");
-    assert!(read_store(&missing)
-        .unwrap_err()
-        .contains("cannot read secrets store"));
+    assert_eq!(read_store(&missing).map(|entries| entries.len()), Ok(0));
 
     #[cfg(unix)]
     {
@@ -556,6 +555,115 @@ fn store_write_remove_and_empty_resolve_cover_refusal_boundaries() {
     let missing = dir.path().join("absent.env");
     assert!(!store_remove(&missing, "TOKEN").unwrap());
     assert!(resolve_bindings(&missing, &[]).unwrap().is_empty());
+}
+
+/// #1461: a store is absent only where nothing stands at its path. A lookup
+/// that fails, after the store was found standing or at once, and a dangling
+/// link refuse every reader of the store, naming the path and the cause.
+#[test]
+fn a_store_that_stands_and_cannot_be_looked_up_refuses_every_reader() {
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap();
+    let shut = root.join("shut");
+    std::fs::create_dir(&shut).unwrap();
+    let under_shut = store_at(&shut, "secrets.env", b"TOKEN=fake-value-1461\n", 0o600);
+    // The first lookup finds this link standing; the next one, which follows
+    // it, is refused search permission.
+    let through = root.join("through.env");
+    symlink(&under_shut, &through).unwrap();
+    let dangling = root.join("dangling.env");
+    symlink(root.join("gone.env"), &dangling).unwrap();
+    let mode = |mode| std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(mode));
+    let denied = "Permission denied (os error 13)";
+    let cases = [
+        (&through, denied),
+        (&under_shut, denied),
+        (&dangling, "No such file or directory (os error 2)"),
+    ];
+
+    mode(0o000).unwrap();
+    let answers = cases.map(|(path, _)| {
+        let names = store_names(path).map(|names| names.len());
+        let removed = store_remove(path, "TOKEN");
+        let held = store_bindings(path).map(|held| held.len());
+        let bindable = store_bindability(path);
+        (
+            names,
+            removed,
+            held.map_err(|error| error.to_string()),
+            bindable.map_err(|error| error.to_string()),
+        )
+    });
+    mode(0o700).unwrap();
+
+    for ((path, cause), answer) in cases.into_iter().zip(answers) {
+        let refused = format!("cannot read secrets store {}: {cause}", path.display());
+        let expected = (
+            Err(refused.clone()),
+            Err(refused.clone()),
+            Err(refused.clone()),
+            Err(refused.clone()),
+        );
+        assert_eq!(answer, expected);
+    }
+}
+
+/// #1461: doctor's answer per name is the binder's own: a value the binder
+/// refuses answers with the binder's cause, one it takes answers `Ok`, and
+/// binding agrees.
+#[test]
+fn each_name_answers_whether_the_binder_takes_its_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = store_at(
+        dir.path(),
+        "secrets.env",
+        b"TAKEN=fake-text-value\nRAW=fake-\xff\nENDED=fake-\0cut\n",
+        0o600,
+    );
+    let answered = store_bindability(&path).unwrap();
+    assert_eq!(
+        answered,
+        [
+            ("TAKEN".to_string(), Ok(())),
+            ("RAW".to_string(), Err(BindError::NotUtf8("RAW".into()))),
+            (
+                "ENDED".to_string(),
+                Err(BindError::HoldsNul("ENDED".into()))
+            )
+        ]
+    );
+    let bind = |name: &str| {
+        let bindings = resolve_bindings(&path, &[name.to_string()]).unwrap();
+        bind_environment(&mut std::process::Command::new("true"), &bindings)
+    };
+    assert_eq!(bind("TAKEN"), Ok(()));
+    assert_eq!(bind("RAW"), Err(BindError::NotUtf8("RAW".into())));
+    assert_eq!(bind("ENDED"), Err(BindError::HoldsNul("ENDED".into())));
+    assert_eq!(
+        BindError::HoldsNul("ENDED".into()).to_string(),
+        "secret 'ENDED' holds a NUL byte, which no environment value can carry"
+    );
+}
+
+/// Where nothing stands, every reader finds nothing; where a store stands,
+/// [`store_bindings`] gives each of its bindings, in the store's own order.
+#[test]
+fn only_a_path_nothing_stands_at_holds_no_binding() {
+    let dir = tempfile::tempdir().unwrap();
+    let absent = dir.path().join("absent.env");
+    assert_eq!(store_names(&absent), Ok(Vec::new()));
+    assert_eq!(store_remove(&absent, "TOKEN"), Ok(false));
+    assert!(store_bindings(&absent).unwrap().is_empty());
+    assert!(!absent.exists(), "a remove writes no store");
+
+    let present = store_at(dir.path(), "present.env", b"B=fake-b\nA=fake-a\n", 0o600);
+    let held = store_bindings(&present).unwrap();
+    let pairs: Vec<(&str, &[u8])> = held
+        .iter()
+        .map(|bound| (bound.name(), bound.secret().expose_for_spawn()))
+        .collect();
+    assert_eq!(pairs, [("B", &b"fake-b"[..]), ("A", &b"fake-a"[..])]);
 }
 
 /// Each write refusal reads as the `format!` that built it did, tempfile's
@@ -1045,8 +1153,15 @@ fn the_descriptor_reader_returns_typed_causes() {
     let opened = std::fs::File::open(&directory).unwrap();
     assert!(matches!(
         store::read_store_file(opened, &directory),
+        Err(StoreError::NotRegularFile { path, file_type: "directory" }) if path == directory
+    ));
+    // A regular store whose handle cannot be read is the read's own cause.
+    let unread = store_at(dir.path(), "unread.env", b"A=b\n", 0o600);
+    let write_only = std::fs::OpenOptions::new().write(true).open(&unread);
+    assert!(matches!(
+        store::read_store_file(write_only.unwrap(), &unread),
         Err(StoreError::Io { path, source })
-            if path == directory && source.kind() == std::io::ErrorKind::IsADirectory
+            if path == unread && source.raw_os_error() == Some(libc::EBADF)
     ));
 }
 
@@ -1164,29 +1279,44 @@ fn a_broad_store_path_refuses_on_its_mode_before_any_open() {
     );
 }
 
-/// `resolve_bindings` classifies a miss from its one read: the store is a
-/// FIFO written once, so a second open would wait for a writer that never
-/// comes.
+/// One reader of a store, answering the words it refused with.
+type Reader = fn(&Path) -> Option<String>;
+
+/// #1461: a mode-0600 FIFO that no one writes to, standing at the path
+/// beside a journal or at a pinned one, refuses every reader of the store at
+/// once, by its type: none waits on a peer, and none reads it as a store.
 #[test]
-fn resolve_bindings_classifies_a_miss_from_its_one_read() {
+fn a_writerless_fifo_at_a_store_path_refuses_every_reader_at_once() {
+    let readers: [Reader; 5] = [
+        |path| store_names(path).err(),
+        |path| {
+            let refused = store_bindings(path).err();
+            refused.map(|error| error.to_string())
+        },
+        |path| store_remove(path, "TOKEN").err(),
+        |path| resolve_bindings(path, &["TOKEN".to_string()]).err(),
+        |path| {
+            let refused = resolve_optional_binding(path, "TOKEN").err();
+            refused.map(|error| error.to_string())
+        },
+    ];
     let dir = tempfile::tempdir().unwrap();
-    let fifo = fifo_at(dir.path(), "600");
-    let writer = fifo.clone();
-    std::thread::spawn(move || {
-        std::io::Write::write_all(&mut std::fs::File::create(writer)?, b"PRESENT=somevalue\n")
-    });
-    let at = fifo.clone();
-    let names = vec!["PRESENT".to_string(), "ABSENT".to_string()];
-    let resolved = within_bound(&fifo, move || {
-        resolve_bindings(&at, &names).map(|bindings| bindings.len())
-    });
-    assert_eq!(
-        resolved,
-        Some(Err(format!(
-            "secret 'ABSENT' is not in the store at {} (brokkr system secrets set ABSENT)",
+    for place in ["state", "pinned"] {
+        let at = dir.path().join(place);
+        std::fs::create_dir(&at).unwrap();
+        let fifo = fifo_at(&at, "600");
+        let refused = format!(
+            "refusing secrets store {}: it is a FIFO, not a regular file",
             fifo.display()
-        )))
-    );
+        );
+        for reader in readers {
+            let at = fifo.clone();
+            assert_eq!(
+                within_bound(&fifo, move || reader(&at)),
+                Some(Some(refused.clone()))
+            );
+        }
+    }
 }
 
 /// A store size the allocator refuses is the `out of memory` I/O cause,

@@ -510,7 +510,6 @@ fn events(engine: &Engine) -> Vec<EventEnvelope> {
 }
 
 // ─────────────────────────────── the carrier, as data, per boundary
-
 fn candidate_for(provider: &str, notice: Option<Value>) -> Candidate {
     super::tests::templated(Candidate {
         agent: "office".into(),
@@ -523,6 +522,7 @@ fn candidate_for(provider: &str, notice: Option<Value>) -> Candidate {
         resume: Default::default(),
         hands_notice: notice.map(|value| HandsNotice::parse(&value).unwrap()),
         route_overlay: None,
+        route_credential: None,
         lowering: Lowering::Unavailable,
     })
 }

@@ -65,25 +65,7 @@ impl super::Engine {
     /// (decision 0012 addendum, #1461 M2): absent for legacy runs, pinned when
     /// a string, or malformed when present with a non-string JSON type.
     pub(crate) fn started_secrets_store(&self) -> StartedSecretsStore<'_> {
-        const FIELD: &str = "secrets_store";
-        let Some(event) = self
-            .replay
-            .events
-            .first()
-            .filter(|event| event.event_type == brokkr_core::EventType::RunStarted)
-        else {
-            return StartedSecretsStore::Absent;
-        };
-        let Some(value) = event.payload.get(FIELD) else {
-            return StartedSecretsStore::Absent;
-        };
-        match JsonKind::classify(value) {
-            Ok(store) => StartedSecretsStore::Pinned(store),
-            Err(found) => StartedSecretsStore::Malformed {
-                field: FIELD,
-                found,
-            },
-        }
+        started_secrets_store(&self.replay.events)
     }
 
     /// The secrets store as this run keeps it (U8h, ruling 18): launch always
@@ -225,9 +207,32 @@ impl std::fmt::Display for JsonKind {
     }
 }
 
+/// Decode the `secrets_store` pin from a run's `run/started` event
+/// (decision 0012 addendum, #1461 M2): absent for legacy runs, pinned when a
+/// string, or malformed when present with a non-string JSON type.
+pub fn started_secrets_store(events: &[brokkr_core::EventEnvelope]) -> StartedSecretsStore<'_> {
+    const FIELD: &str = "secrets_store";
+    let Some(event) = events
+        .first()
+        .filter(|event| event.event_type == brokkr_core::EventType::RunStarted)
+    else {
+        return StartedSecretsStore::Absent;
+    };
+    let Some(value) = event.payload.get(FIELD) else {
+        return StartedSecretsStore::Absent;
+    };
+    match JsonKind::classify(value) {
+        Ok(store) => StartedSecretsStore::Pinned(store),
+        Err(found) => StartedSecretsStore::Malformed {
+            field: FIELD,
+            found,
+        },
+    }
+}
+
 /// The `secrets_store` pin decoded from a run's `run/started` event (#1461 M2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum StartedSecretsStore<'a> {
+pub enum StartedSecretsStore<'a> {
     /// No `secrets_store` field was written (run started before #1461).
     Absent,
     /// Valid string pin.

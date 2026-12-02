@@ -13,7 +13,7 @@ use crate::env_guard::EnvGuard;
 use crate::hands::{HandsSpec, SEALED_REACH};
 use crate::native_controls::{SealedBoundary, SealedDialect, ARTIFACT_ROOT, SERVING_INPUTS};
 
-mod composed;
+pub(in crate::adapters) mod composed;
 mod composed_carriers;
 mod composed_controls;
 mod composed_rows;
@@ -80,7 +80,7 @@ fn s(parts: &[&str]) -> Vec<String> {
 
 /// A driver input as dispatch seals it for an office whose hands stand
 /// under `stands`, the hands access marked `access` where one is.
-fn sealed(stands: SealedBoundary, access: Option<&str>) -> Value {
+pub(in crate::adapters) fn sealed(stands: SealedBoundary, access: Option<&str>) -> Value {
     let dialect = SealedDialect {
         stands: Some(stands),
         ..Default::default()
@@ -1668,7 +1668,7 @@ const SPARK_GLM_ROUTE: &str = "\
 /// effectful rows disabled, so the composed-tree gate reads the measured
 /// composition.
 #[cfg(unix)]
-fn measured_dump() -> String {
+pub(in crate::adapters) fn measured_dump() -> String {
     use super::composition::MEASURED_COMPOSITION;
     dump_of(Release::V0_2_1, &MEASURED_COMPOSITION)
 }
@@ -1702,6 +1702,17 @@ fn measured_dump_0_2_2() -> String {
     dump_of(Release::V0_2_2, &rows)
 }
 
+/// Build a fake `dsh` executable under `root` sharing the `--version` and
+/// `--dump-config` detection preamble, followed by `body`.
+#[cfg(target_os = "linux")]
+pub(in crate::adapters) fn dsh_shim_with(root: &std::path::Path, body: &str) -> std::path::PathBuf {
+    let script = format!(
+        "#!/bin/sh\ncase \"$1\" in\n  --version|-V|-v) printf '0.2.1-rc.2\\n'; exit 0 ;;\nesac\n\
+         probe=0\nfor a in \"$@\"; do\n  [ \"$a\" = --dump-config ] && probe=1\ndone\n{body}"
+    );
+    super::super::tests::executable(root, "dsh", &script)
+}
+
 /// A provider shim that records the engine-only home, the working
 /// directory and (for the session) the one `--patch` overlay, and prints
 /// `dump` for the composition probe.
@@ -1711,15 +1722,7 @@ fn probe_shim(
     dump: &std::path::Path,
     observe: &std::path::Path,
 ) -> std::path::PathBuf {
-    let script = r#"#!/bin/sh
-case "$1" in
-  --version|-V|-v) printf '0.2.1-rc.2\n'; exit 0 ;;
-esac
-probe=0
-for a in "$@"; do
-  [ "$a" = --dump-config ] && probe=1
-done
-{
+    let body = r#"{
   printf 'home=%s\n' "${DSH_HOME-<unset>}"
   printf 'cwd=%s\n' "$(pwd)"
   if [ "$probe" = 0 ]; then
@@ -1736,7 +1739,7 @@ exit 0
 "#
     .replace("DUMP", dump.to_str().unwrap())
     .replace("OBSERVE", observe.to_str().unwrap());
-    super::super::tests::executable(root, "dsh", &script)
+    dsh_shim_with(root, &body)
 }
 
 /// The sealed inputs for the boxed hands office, with `servers` as the

@@ -46,6 +46,7 @@ pub use resume_gate::resume_enabled;
 use resume_gate::{resume_assessment, resume_gate, ResumeGate};
 #[cfg(test)]
 mod round430_tests;
+mod route_credential;
 mod route_overlay;
 #[cfg(test)]
 use dsh_overlay::{
@@ -79,6 +80,11 @@ pub use crate::adapter_data::{
 // The served-home decision's public names, which doctor reads beside the
 // driver that serves them.
 pub use crate::served_home::{dsh_served, holds_dotenv, DshRefusal, DshServed};
+// The route-credential delivery rule is pure data the engine and doctor
+// read (decision 0132 ruling 8, #1461); its public path here holds.
+pub use crate::adapter_data::{
+    route_credential_delivery, NotDeliveredReason, RouteCredentialDelivery, ROUTE_CREDENTIAL,
+};
 
 use crate::dsh_sandbox;
 use crate::hands::GitFacts;
@@ -5879,34 +5885,16 @@ fn run_seat_with(
     // argv-side spelling. A missing name (or unreadable store) refuses
     // the attempt determinately, naming the secret and the store path,
     // never an empty-string injection.
-    let declared: Vec<String> = input
-        .get("secrets")
-        .and_then(Value::as_array)
-        .map(|a| {
-            a.iter()
-                .filter_map(Value::as_str)
-                .map(str::to_string)
-                .collect()
-        })
-        .unwrap_or_default();
-    let bindings = if declared.is_empty() {
-        Vec::new()
-    } else {
-        let store = input
-            .get("secrets_file")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        match secret::resolve_bindings(std::path::Path::new(store), &declared) {
-            Ok(bindings) => bindings,
-            Err(error) => {
-                // A missing secret is a determinate configuration refusal,
-                // not a provider's. It keeps the attempt's `accepted`
-                // exactly as it always was, so the fail-to-start boundary
-                // moves for a provider refusal and for nothing else. The
-                // driver has not spawned, so no turn can have begun.
-                probe::determinate_failure(send, &effect_id, &attempt_id, error);
-                return;
-            }
+    let bindings = match route_credential::resolve_attempt_bindings(kind, &input) {
+        Ok(bindings) => bindings,
+        Err(error) => {
+            // A missing secret or unreadable store is a determinate
+            // configuration refusal, not a provider's. It keeps the attempt's
+            // `accepted` exactly as it always was, so the fail-to-start
+            // boundary moves for a provider refusal and for nothing else. The
+            // driver has not spawned, so no turn can have begun.
+            probe::determinate_failure(send, &effect_id, &attempt_id, error.to_string());
+            return;
         }
     };
 

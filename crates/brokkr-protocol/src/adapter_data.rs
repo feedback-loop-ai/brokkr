@@ -2,8 +2,9 @@
 //! lower layers and the engine read (decision 0132 ruling 8): the adapter
 //! kinds, the route each serves on and the serving shapes; the hands notice
 //! and the access carrier; the strict-MCP cause and the harness
-//! authentication declaration; the tool-call observation and the transcript
-//! kinds. Nothing here launches a harness or reads its output.
+//! authentication declaration; the route-credential delivery rule and the
+//! server set sealed serving inputs declare; the tool-call observation and
+//! the transcript kinds. Nothing here launches a harness or reads its output.
 //! `brokkr-drivers`' `adapters` does that, reads these, and re-exports the
 //! names its callers use, as the crate root does the transcript kinds.
 
@@ -13,6 +14,7 @@ mod kind;
 mod mcp;
 mod notice;
 mod route;
+mod route_credential;
 mod serving_shape;
 pub(crate) mod transcript_kind;
 
@@ -23,6 +25,10 @@ pub use mcp::{harness_auth, HarnessAuthError, StrictCause};
 pub use notice::{tool_identifier, HandsNotice, ACCESS, TOOL_IDENTIFIER_LIMIT};
 pub(crate) use route::route_form;
 pub use route::{dsh_route, split_route};
+pub use route_credential::{
+    route_credential_delivery, sealed_servers, NotDeliveredReason, RouteCredentialDelivery,
+    ROUTE_CREDENTIAL,
+};
 pub use serving_shape::ServingShape;
 pub use transcript_kind::{driver_kind, driver_kinds, Kind as TranscriptKind};
 

@@ -215,3 +215,105 @@ Layer 2 originally defaulted to a single workspace-local store (`.forge/secrets.
 - **A run keeps the store it started with.** A run records its resolved store place in `run/started` (`secrets_store`). Continuations (`brokkr resume --run`, `brokkr queue dispatch drive`, and `brokkr runs operator retry --run --member`) re-resolve the store through the same resolver and refuse with a typed error (`LaunchError::SecretsStoreChanged`) naming both places if the order would now pick a different store (for example, if the host store or workspace store was created in between). An operator who needs to continue an older run uses `brokkr resume --run <id> --secrets-file <started-store>` explicitly; nothing switches stores silently.
 - **Single fail-closed resolution and legacy Host refusal (#1461 fix round).** Launch resolves the chosen store once to its canonical kept place (`places::kept_store_place`), pins that lossless UTF-8 place on `run/started`, and hands the engine that canonical place — refusing dangling symlinks, non-UTF-8 store paths, candidate probe errors (such as `EACCES`), non-regular store entries, and unplaced host configuration directories when the host store is consulted. A continuation whose `run/started` carries a malformed `secrets_store` refuses with a typed invalid-record error, and a continuation with no pin (a run started before #1461) refuses fail-closed when the resolver now answers `host`.
   Seats, drivers and boxes bind the store's pinned place; the configured spelling is kept only so that a spelling retargeted during a run refuses (U8h ruling 17).
+
+## Addendum (2026-11-30, #1461 item 5): a route's credential reaches only its route's harness
+
+Status: accepted — operator ruled in chat 2026-12-02 ("go with recommended on the 1461 landing"), recorded on #1461 (c-7340255036).
+
+Operator ruling (#1461, "1461 - 1", option 1 of c-7272836384):
+
+> A route credential reaches only its route's harness. The adapter's
+> `credentials` entry is the declaration. That entry is operator data,
+> written once per route, so the binding stays explicit, but it moves
+> from the seat to the route. When a seat runs on that route, brokkr
+> gives that one variable, from the run's kept store, to the harness
+> process alone: never to the hands (the namespace box still clears the
+> environment), never on argv, and never to another route's harness. It
+> is masked in every output, as layer 5 masks a binding. The egress bar
+> does not apply, because the value goes only to the provider that issued
+> it. This takes ruling C's alternative, so it needs an amendment to 0040
+> ruling 4 and an addendum to 0012, which I would draft for your
+> acceptance.
+
+This addendum takes the 2026-11-29 addendum's ruling C alternative for
+route credentials: "nothing binds implicitly" now reads **"a route
+credential binds from its adapter's `credentials` row, operator data,
+and from nothing else."** Layer 3 holds unchanged: the value reaches the
+child process through its environment alone and never on argv.
+
+Rules (R1–R6 and R8):
+
+- **R1 — Explicit route declaration.** The adapter's `credentials` row
+  for the candidate's served route (`AdapterKind::served_route`, which
+  maps a bare dsh model id to `deepseek-official` and splits prefixed ids
+  on their first `/`) is the sole declaration. No row means no delivery.
+  There is no default-key fallback: dsh's own default for a bare id is
+  dsh's behaviour, not a declaration. The name a row declares obeys the
+  one rule every bound name obeys (`secret::validate_name`: the grammar,
+  and never `PATH`, `IFS`, `LD_PRELOAD`, `LD_LIBRARY_PATH` or the
+  `BROKKR_` prefix). An adapter whose row declares a refused name does
+  not load, naming the route, the variable and the rule, and the driver
+  refuses such a `route_credential` input before it spawns anything.
+- **R2 — Per candidate, names only, a key of its own.** At compile, each
+  candidate whose adapter declares `credentials` and whose served route
+  has a row records that variable name in a dedicated field beside
+  `route_overlay` (`Candidate::route_credential`; inline sites carry it
+  in `SiteFacts::inline_route_credential`). At dispatch, the engine
+  writes that name into that candidate's driver input under
+  `route_credential` alongside `secrets_file` (the run's pinned kept
+  store place). It is never merged into `secrets`: decision 0043's hands
+  refusal and decision 0036 ruling 4's egress check continue to judge
+  seat `secrets` unchanged, and a seat's own `secrets` keep every rule
+  they have today. Each fallback candidate, panel member, or sequence
+  step carries only its own route's variable name (or none).
+- **R3 — Delivery in the driver.** The driver resolves the named variable
+  from `secrets_file` beside the seat's own bindings and adds it to
+  `bindings` for that candidate's attempt alone — covering both the
+  harness spawn and its `--dump-config` composition probe through the
+  single `harness_command` builder (`secret::bind_environment`, child
+  environment only, never argv) and every layer-5 masker (result file,
+  stderr evidence, checkpoints, refusals, and session metadata). If the
+  seat also declares the same name in `secrets`, both name the same
+  value in the same store, so it is bound once.
+- **R4 — Delivered only where Brokkr's hands are the only effectful tool.**
+  For a dsh harness, the route credential is delivered only on a dsh
+  hands launch (decision 0098), where dsh's own effectful tool rows are
+  disabled, `brokkr hands serve` is the seat's only effectful tool, and
+  the composed tree passes the `--dump-config` composition gate. Every
+  command the model runs goes through `brokkr hands serve` into the
+  namespace box, which clears its environment (`--clearenv`). A dsh seat
+  without hands (dsh's own tools live) is not delivered a route
+  credential and keeps its existing behaviour; `brokkr doctor` names it
+  and says why. No non-dsh harness is touched: only adapters that declare
+  `credentials` take part, and only dsh hands launches deliver.
+  **Residual:** the variable is present in the dsh process environment
+  and in its MCP stdio children (`brokkr hands serve`, Brokkr's own
+  binary), and in no command the model runs.
+- **R5 — Absent value is not a refusal; store failure still fails closed.**
+  A store that does not exist or lacks the named variable delivers
+  nothing, and the seat runs as today (relying on the ambient
+  environment, which `brokkr doctor` warns about). This differs from a
+  seat's own `secrets`, which refuse on a missing value. Reading the
+  store fails closed exactly as `resolve_bindings` does: a store wider
+  than `0600`, unreadable, non-regular, dangling, or malformed refuses
+  the attempt by name.
+- **R6 — No egress bar for a route credential.** Because the value goes
+  only to the provider that issued it, decision 0036 ruling 4's egress
+  bar does not apply to a route credential. It still binds a seat's own
+  `secrets`.
+- **R8 — Transcript read masking.** Transcript read surfaces
+  (`brokkr runs transcript`, the TUI transcript pane, and the browser
+  session view) mask against the run's pinned kept store (`run/started`
+  `secrets_store`), and also against the store beside the journal when
+  its path differs as written — a superset of needles. No lookup, link or
+  file identity chooses which stores are read: a path that leads to the
+  other store today is still opened itself, so what stands there when it
+  is read is what masks or refuses. A run with no pin keeps its existing
+  behaviour (masking against the store beside the journal). The notice
+  names each store masked against. Either store, pinned or beside
+  the journal, that exists and cannot be read — broader than `0600`,
+  unreadable, malformed, not a regular file (a FIFO is refused without
+  waiting on it), or a broken link — or whose lookup fails, refuses the
+  transcript read, naming the store and why, in the explanation and the
+  document's notices, and nothing of the transcript is shown. A store
+  holds no values only where nothing stands at its path.

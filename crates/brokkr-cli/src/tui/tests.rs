@@ -6747,6 +6747,10 @@ fn refused_lines_carry_the_reason_and_an_optional_explanation() {
     );
     let with_explanation = refused_lines(&read, reason);
     assert!(with_explanation.len() >= 2);
+    // Words a refusal carries in a notice too are painted once (#1461).
+    let mut twice = read.clone();
+    twice.notices.extend(read.explanation.clone());
+    assert_eq!(refused_lines(&twice, reason), with_explanation);
 
     read.explanation = None;
     let without_explanation = refused_lines(&read, reason);

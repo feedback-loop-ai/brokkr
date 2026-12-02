@@ -4,7 +4,7 @@
 //! modules name no store at all (the TUI's source-level proofs hold that).
 //! #744 moved it here from `lib.rs` and made the fleet a kept read.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use anyhow::Result;
 use brokkr_runtime::realms::Hearth;
@@ -68,20 +68,43 @@ impl SourceStamp {
 /// the final read a concluding participant receives. A concluded,
 /// unchanged subject is not re-read: automatic growth polling has stopped,
 /// and only an explicit refresh re-resolves it.
+/// Read the run's pinned `secrets_store` once when opened and cache it on
+/// `Kept`, avoiding reloading the run journal on every working-subject frame
+/// (`tui-pinned-store-reload`). Invalidated on run switch, journal replacement,
+/// or explicit `force` refresh. Only a pin that read is kept: an error is read
+/// again on the next resolution, and refuses while it stands.
+fn pinned_for(
+    kept: &mut Kept,
+    store: &Store,
+    run_id: &str,
+    force: bool,
+) -> Result<Option<PathBuf>, local_transcript::PinnedStoreError> {
+    let held = kept.pinned.as_ref();
+    if let Some((_, pin)) = held.filter(|(cached, _)| !force && cached == run_id) {
+        return Ok(pin.clone());
+    }
+    kept.pinned = None;
+    let pin = local_transcript::pinned_store(store, run_id)?;
+    kept.pinned = Some((run_id.to_string(), pin.clone()));
+    Ok(pin)
+}
+
 fn resolve_subject(
     subject: &tui::Subject,
     force: bool,
-    seen: &mut Option<SourceStamp>,
-    secrets: &std::path::Path,
+    (kept, seen): (&mut Kept, &mut Option<SourceStamp>),
+    (store, journal): (&Store, &Path),
     projects_home: Option<&str>,
 ) -> (Option<TranscriptRead>, bool) {
     let identity_changed = seen
         .as_ref()
         .is_none_or(|stamp| !stamp.same_subject(subject));
     let fresh = if force || subject.working || identity_changed {
-        Some(local_transcript::mask_secrets(
+        let pinned = pinned_for(kept, store, &subject.run, force);
+        Some(local_transcript::mask_run_secrets(
             local_transcript::read_local(subject, projects_home),
-            secrets,
+            pinned.as_ref().map(Option::as_deref),
+            journal,
         ))
     } else {
         None
@@ -102,15 +125,15 @@ fn resolve_subject(
 
 fn resolve_transcript(
     ask: &tui::Ask,
-    seen: &mut Option<SourceStamp>,
-    secrets: &std::path::Path,
+    state: (&mut Kept, &mut Option<SourceStamp>),
+    stores: (&Store, &Path),
     projects_home: Option<&str>,
 ) -> (Option<TranscriptRead>, bool) {
     let Some(subject) = ask.subject.as_ref() else {
-        *seen = None;
+        *state.1 = None;
         return (None, false);
     };
-    resolve_subject(subject, ask.force, seen, secrets, projects_home)
+    resolve_subject(subject, ask.force, state, stores, projects_home)
 }
 
 /// Rebuild the selected subject from the freshly folded run, so authority
@@ -160,6 +183,18 @@ pub(crate) struct Kept {
     /// The events the last frame read, the fleet's and the run's: the
     /// work a refresh paid for.
     read: usize,
+    /// Cached `secrets_store` pin for the opened run (`(run_id, pin)`), read
+    /// once when opened so working-subject frames do not reload the journal.
+    /// A pin that did not read is never kept.
+    pinned: Option<(String, Option<PathBuf>)>,
+}
+
+impl Kept {
+    fn invalidate_pin(&mut self, replaced: bool) {
+        if replaced {
+            self.pinned = None;
+        }
+    }
 }
 
 /// One refresh for `brokkr tui`: the only place a store is opened on that
@@ -213,14 +248,14 @@ fn read_views(
     // The prose is masked against the secrets store beside this journal
     // before the stamp keeps it, so a refresh compares masked to masked.
     // The projects home is resolved once for both reads this frame makes.
-    let secrets = local_transcript::store_beside(db);
-    let home = crate::local_projects_home();
-    let (transcript, transcript_changed) =
-        resolve_transcript(&ask, seen, &secrets, home.as_deref());
     // A journal that is not the file the fleet was kept from has moved,
     // whatever head the open run still holds in it: the selected run is
-    // opened again with the fleet.
+    // opened again with the fleet, and any cached secrets_store pin is cleared.
     let replaced = kept.fleet.replaced(before);
+    kept.invalidate_pin(replaced);
+    let home = crate::local_projects_home();
+    let (transcript, transcript_changed) =
+        resolve_transcript(&ask, (kept, seen), (&store, db), home.as_deref());
     let moved = current != kept.head || replaced;
     if !refresh_needed(&ask, kept, moved, transcript_changed) {
         // Nothing has moved: the console keeps the frame it has, and
@@ -244,10 +279,12 @@ fn read_views(
         Reconcile {
             prior: ask.subject.as_ref(),
             view: run.as_ref(),
-            secrets: &secrets,
+            store: &store,
+            journal: db,
             home: home.as_deref(),
         },
         transcript,
+        kept,
         seen,
     );
     Ok(Some(tui::Views {
@@ -525,7 +562,8 @@ fn no_journal_yet(
 struct Reconcile<'a> {
     prior: Option<&'a tui::Subject>,
     view: Option<&'a brokkr_view::RunView>,
-    secrets: &'a Path,
+    store: &'a Store,
+    journal: &'a Path,
     home: Option<&'a str>,
 }
 
@@ -537,6 +575,7 @@ struct Reconcile<'a> {
 fn reconciled(
     against: Reconcile<'_>,
     transcript: Option<TranscriptRead>,
+    kept: &mut Kept,
     seen: &mut Option<SourceStamp>,
 ) -> Option<TranscriptRead> {
     let (Some(prior), Some(view)) = (against.prior, against.view) else {
@@ -544,7 +583,14 @@ fn reconciled(
     };
     match refreshed_subject(prior, view) {
         Some(fresh) if &fresh != prior => {
-            resolve_subject(&fresh, true, seen, against.secrets, against.home).0
+            resolve_subject(
+                &fresh,
+                true,
+                (kept, seen),
+                (against.store, against.journal),
+                against.home,
+            )
+            .0
         }
         // An unchanged participant: the resolved read still speaks for
         // it.

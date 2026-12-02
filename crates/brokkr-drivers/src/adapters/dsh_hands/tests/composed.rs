@@ -95,7 +95,7 @@ fn probe_home() -> (EnvGuard, tempfile::TempDir, PathBuf, PathBuf) {
 /// A measured dump with the seat's `sandbox-policy` mode written into its
 /// one row, as the real composed tree carries it. The row shape is the one
 /// dsh wrote (docs/evidence/adapters/dsh-hands-round2).
-pub(super) fn with_sandbox_mode(dump: &str, mode: &str) -> String {
+pub(in crate::adapters) fn with_sandbox_mode(dump: &str, mode: &str) -> String {
     let row = "- id: sandbox-policy\n  name: '@deepseek-ai/dsh-sandbox-policy'\n";
     let replaced = dump.replacen(row, &format!("{row}  config:\n    mode: {mode}\n"), 1);
     assert_ne!(replaced, dump, "the fixture names the sandbox row");

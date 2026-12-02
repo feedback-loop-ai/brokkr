@@ -809,14 +809,16 @@ fn unparsed(word: &str) -> String {
 /// path to it or its crate as a file, a repository or a package to fetch,
 /// build, test or install, never running it. Each is accepted exactly as
 /// written, and an edit to one is refused until it is ruled on here again.
-const NAMED_NOT_RUN: [&str; 13] = [
+const NAMED_NOT_RUN: [&str; 14] = [
     "cargo binstall brokkr-cli",
     "gh repo fork feedback-loop-ai/brokkr --clone",
     "cd ./brokkr",
     "git clone https://github.com/feedback-loop-ai/brokkr ~/src/brokkr",
     "gh attestation verify brokkr-linux-x86_64.tar.gz -R feedback-loop-ai/brokkr",
     "tar xzf brokkr-linux-x86_64.tar.gz            # → ./brokkr",
-    "bash scripts/binary-size.sh target/release/brokkr quality/binary-size.json",
+    "bash scripts/glibc-floor.sh target/x86_64-unknown-linux-gnu/release/brokkr",
+    "bash scripts/linux-release.sh verify target/x86_64-unknown-linux-gnu/release/brokkr",
+    "bash scripts/binary-size.sh target/x86_64-unknown-linux-gnu/release/brokkr quality/binary-size.json",
     "nix profile install github:feedback-loop-ai/brokkr",
     "for crate in brokkr-core brokkr-store brokkr-store-pg brokkr-protocol              \
      brokkr-hands brokkr-drivers brokkr-view brokkr-runtime              \
@@ -826,7 +828,6 @@ const NAMED_NOT_RUN: [&str; 13] = [
     "BROKKR_SUPPRESSION_BASE=origin/main scripts/run-it-tests.sh cargo test --locked -p \
      brokkr-cli --test it \
      -- --ignored --exact suppressions::an_added_suppression_of_a_ratcheted_lint_names_a_ruling",
-    "cargo build --release --locked -p brokkr-cli",
 ];
 
 /// One `brokkr` command a fence carries, continuation lines joined.
@@ -1605,19 +1606,20 @@ fn the_fence_reader_refuses_a_path_to_brokkr_or_its_crate_it_did_not_parse() {
         ]
     );
     // Edited by one trailing space, each is read and refused.
-    let edited = [
+    let edited: [String; NAMED_NOT_RUN.len()] = [
         unparsed("brokkr-cli"),
         unparsed("feedback-loop-ai/brokkr"),
         unparsed("./brokkr"),
         unparsed("https://github.com/feedback-loop-ai/brokkr"),
         unparsed("feedback-loop-ai/brokkr"),
         DROPPED.to_string(),
-        unparsed("target/release/brokkr"),
+        unparsed("target/x86_64-unknown-linux-gnu/release/brokkr"),
+        unparsed("target/x86_64-unknown-linux-gnu/release/brokkr"),
+        unparsed("target/x86_64-unknown-linux-gnu/release/brokkr"),
         unparsed("github:feedback-loop-ai/brokkr"),
         unparsed("brokkr-cli"),
         unparsed("crates/brokkr-cli"),
         unparsed("crates/brokkr-cli"),
-        unparsed("brokkr-cli"),
         unparsed("brokkr-cli"),
     ];
     for (named, refused) in NAMED_NOT_RUN.into_iter().zip(edited) {

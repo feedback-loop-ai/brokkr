@@ -465,7 +465,10 @@ const LEG_LINES: [(&str, &[Line]); 12] = [
         ],
     ),
     ("RustSec dependency audit", &[Line::Written]),
-    ("release binary artifact", &[Line::Written, Line::Written]),
+    (
+        "release binary artifact",
+        &[Line::Written, Line::Written, Line::Written, Line::Written],
+    ),
     ("mutants in the diff: brokkr-core", &[Line::Written]),
 ];
 

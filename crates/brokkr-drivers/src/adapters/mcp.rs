@@ -38,10 +38,14 @@ use super::{claude_restriction_control, last_message_door, placed, ResumeGate, S
 use crate::adapter_data::StrictCause;
 use crate::hands::{serve_args_encoded, Sealed, SEALED_REACH};
 use crate::native_controls::{
-    SealedAssessment, SealedBoundary, SealedBroker, SealedFence, SealedIsolation, SealedServers,
-    SealedServing, Transport, ARTIFACT_ROOT, SERVING_INPUTS,
+    SealedAssessment, SealedBroker, SealedFence, SealedIsolation, SealedServers, SealedServing,
+    Transport, ARTIFACT_ROOT, SERVING_INPUTS,
 };
 use crate::served_home::{dsh_served, DshCause, DshRefusal, DshServed, RouteRefusal};
+// The suites read the boundary through `super::*`; production code here no
+// longer names it since `sealed_servers` moved below the drivers (#1461).
+#[cfg(test)]
+use crate::native_controls::SealedBoundary;
 use crate::transcript::{DshHome, DshHomeError};
 
 mod admit;
@@ -101,7 +105,7 @@ impl<'a> Edge<'a> {
 
     /// The sealed serving inputs, decoded, `None` where the input carries
     /// none.
-    fn sealed(&self) -> Option<&Result<SealedServing, String>> {
+    pub(super) fn sealed(&self) -> Option<&Result<SealedServing, String>> {
         let inputs = self.input.get(SERVING_INPUTS)?;
         Some(
             self.sealed
@@ -527,18 +531,9 @@ impl DshIsolation {
     }
 }
 
-/// The server set `sealed` inputs declare (U1g2): the box's hands server
-/// where they seal typed hands under a boundary that boxes them, and the
-/// empty set otherwise. Under `harness` the harness's own sandbox carries an
-/// office's hands and under `open` nothing does, so hands sealed under
-/// either are served the empty set, as the compile intended it.
-fn sealed_servers(sealed: &SealedServing) -> SealedServers {
-    let boxed = sealed.dialect.stands.is_some_and(SealedBoundary::boxes);
-    match sealed.spec.is_some() && boxed {
-        true => SealedServers::Hands,
-        false => SealedServers::Empty,
-    }
-}
+/// The server set `sealed` inputs declare, which the route-credential rule reads
+/// too: its one home is below the drivers (decision 0132 ruling 8, #1461).
+pub(super) use crate::adapter_data::sealed_servers;
 
 /// Whether the intent's server set is the one `sealed` inputs declare
 /// ([`sealed_servers`]), or at least one broker beside the box's hands
