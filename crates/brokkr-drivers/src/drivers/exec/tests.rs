@@ -297,16 +297,11 @@ fn exec_driver_dialect_state_failure_appends_stderr_evidence_only_when_stderr_no
         session: None,
         bindings: &[],
     };
-    let mut probe = ProbeAnswer::new(false);
-    let mut noop_emit = |_: &Emitted| {};
-    let mut no_stage = |_: &str| unreachable!();
-    let mut run = DriverRun {
-        probe: &mut probe,
-        emit: &mut noop_emit,
-        stage: &mut no_stage,
-    };
     let plan = ExecDriver.plan_launch(&ctx, false).unwrap();
-    let with_stderr = ExecDriver.execute(plan, &ctx, &mut run).err().unwrap();
+    let with_stderr =
+        crate::drivers::tests::helpers::run_with(false, |run| ExecDriver.execute(plan, &ctx, run))
+            .err()
+            .unwrap();
     let evidence = Evidence::of(b"diagnostic\n");
     let expected_with_stderr = format!("{base_err}\nvalidator stderr: {evidence}");
     assert!(
@@ -321,10 +316,11 @@ fn exec_driver_dialect_state_failure_appends_stderr_evidence_only_when_stderr_no
         ..ctx
     };
     let silent_plan = ExecDriver.plan_launch(&silent_ctx, false).unwrap();
-    let without_stderr = ExecDriver
-        .execute(silent_plan, &silent_ctx, &mut run)
-        .err()
-        .unwrap();
+    let without_stderr = crate::drivers::tests::helpers::run_with(false, |run| {
+        ExecDriver.execute(silent_plan, &silent_ctx, run)
+    })
+    .err()
+    .unwrap();
     assert!(matches!(without_stderr, DriverError::ExecCommand(ref msg) if msg == &base_err));
     assert_eq!(without_stderr.to_string(), base_err);
 
@@ -335,9 +331,10 @@ fn exec_driver_dialect_state_failure_appends_stderr_evidence_only_when_stderr_no
         ..ctx
     };
     let missing_plan = ExecDriver.plan_launch(&missing_ctx, false).unwrap();
-    let exec_err = ExecDriver
-        .execute(missing_plan, &missing_ctx, &mut run)
-        .err()
-        .unwrap();
+    let exec_err = crate::drivers::tests::helpers::run_with(false, |run| {
+        ExecDriver.execute(missing_plan, &missing_ctx, run)
+    })
+    .err()
+    .unwrap();
     assert!(matches!(exec_err, DriverError::ExecCommand(ref msg) if msg == &base_err));
 }

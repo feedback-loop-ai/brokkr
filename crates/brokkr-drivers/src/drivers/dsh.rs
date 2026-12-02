@@ -12,7 +12,7 @@ use crate::adapters::row::Row;
 use crate::adapters::spawn::Spawned;
 use crate::adapters::{
     composed_launch_with_overlay, dsh_launch, lost, mcp, parse_dsh_model, served, DshArgv,
-    DshLaunch, Invocation, EFFORT_NOT_REPORTED, MODEL_NOT_REPORTED,
+    DshLaunch, Invocation,
 };
 use crate::overrides::Override;
 use crate::PreSessionRefusal;
@@ -81,10 +81,6 @@ impl HarnessDriver for DshDriver {
 
     fn transcript_kind(&self) -> TranscriptKind {
         TranscriptKind::DshSession
-    }
-
-    fn default_sentinels(&self) -> (&'static str, &'static str) {
-        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED)
     }
 
     fn plan_launch(

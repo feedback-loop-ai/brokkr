@@ -7,7 +7,7 @@ use std::io;
 use serde_json::json;
 
 use super::*;
-use crate::adapter_data::AdapterKind;
+use crate::adapter_data::{AdapterKind, TranscriptKind};
 use crate::adapters::qoder::{tests::tool_less_rows, ModelPin, QoderFold};
 use crate::adapters::spawn::{capture_reader_ready, spawn_fed_custom, StderrEnd, WaitReady};
 use crate::adapters::stream_turn::Observed;
@@ -15,6 +15,30 @@ use crate::adapters::tests::binding;
 use crate::drivers::tests::helpers::{executable, invoke_kind, launch_ctx, run_with, strings};
 use crate::drivers::SeatArgv;
 use crate::RefusalClass;
+
+impl QoderDriver {
+    pub(crate) fn execute_on(
+        &self,
+        plan: QoderPlan,
+        fed: crate::adapters::spawn::FedChild,
+        stdout: impl std::io::BufRead,
+        ctx: &LaunchContext<'_>,
+        run: &mut DriverRun<'_>,
+    ) -> Result<Invocation, DriverError> {
+        let mut emit = |data: &crate::adapters::step::Emitted| (run.emit)(data);
+        Self::finish_turn(
+            qoder::invoke_on(
+                &plan.launch,
+                fed,
+                stdout,
+                ctx.input,
+                ctx.bindings,
+                &mut emit,
+            ),
+            ctx.bindings,
+        )
+    }
+}
 
 #[test]
 fn qoder_shipped_recipe_launch_argv_is_byte_identical_level_1_unboxed() {
@@ -144,6 +168,13 @@ impl io::Read for FailingStdout {
     }
 }
 
+fn qoder_fast_seat(dir: &std::path::Path) -> (SeatArgv, serde_json::Value) {
+    let workdir = dir.to_str().unwrap();
+    let seat = SeatArgv::parse_for(AdapterKind::Qoder, &strings(&["-m", "Fast"]));
+    let input = json!({"workdir": workdir, "result_path": dir.join("result.json")});
+    (seat, input)
+}
+
 #[test]
 fn qoder_driver_execute_stops_child_on_unread_stdout_and_returns_stream_unmeasured() {
     let dir = tempfile::tempdir().unwrap();
@@ -157,8 +188,7 @@ fn qoder_driver_execute_stops_child_on_unread_stdout_and_returns_stream_unmeasur
             survived.display()
         ),
     );
-    let seat = SeatArgv::parse_for(AdapterKind::Qoder, &strings(&["-m", "Fast"]));
-    let input = json!({"workdir": workdir, "result_path": dir.path().join("result.json")});
+    let (seat, input) = qoder_fast_seat(dir.path());
     let ctx = launch_ctx(&bin, &seat, workdir, &input);
     let plan = QoderDriver.plan_launch(&ctx, false).unwrap();
     let fed = spawn_fed_custom(

@@ -2,12 +2,9 @@
 //! (proposed decision 0133; `#1200`, `#1224`, `#1227`).
 
 use super::{DriverError, DriverRun, HarnessDriver, LaunchContext};
-use crate::adapter_data::TranscriptKind;
 use crate::adapters::agy::{self, Prepared, StartMode};
-use crate::adapters::row::Row;
-use crate::adapters::{Invocation, EFFORT_NOT_REPORTED, MODEL_NOT_REPORTED};
+use crate::adapters::Invocation;
 use crate::overrides::Override;
-use crate::PreSessionRefusal;
 
 /// The `agy` driver implementing [`HarnessDriver`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -39,20 +36,6 @@ impl HarnessDriver for AgyDriver {
         true
     }
 
-    fn advertises_probe(&self) -> bool {
-        false
-    }
-
-    fn transcript_kind(&self) -> TranscriptKind {
-        // Decision 0133 ruling 5: agy's transcript persistence is governed
-        // strictly by its adapter's `record_kinds` (`agy-conversation`).
-        TranscriptKind::None
-    }
-
-    fn default_sentinels(&self) -> (&'static str, &'static str) {
-        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED)
-    }
-
     fn plan_launch(&self, ctx: &LaunchContext<'_>, probe: bool) -> Result<Self::Plan, DriverError> {
         let mode = StartMode {
             session: ctx.session,
@@ -67,16 +50,6 @@ impl HarnessDriver for AgyDriver {
         )
         .map_err(|ended| DriverError::MaskedAgy(agy::rendered(&ended, ctx.bindings)))?;
         Ok(AgyPlan { prepared, probe })
-    }
-
-    fn classify_refusal(&self, _event: &Row<'_>) -> Option<PreSessionRefusal> {
-        // Agy classifies refusals through its typed `AgyFold` wire events and
-        // unmasked stderr observations (`#1200`), not the shared row table.
-        None
-    }
-
-    fn is_probe_answer(&self, _event: &Row<'_>) -> bool {
-        false
     }
 
     fn execute(
@@ -103,4 +76,4 @@ impl HarnessDriver for AgyDriver {
 }
 
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;

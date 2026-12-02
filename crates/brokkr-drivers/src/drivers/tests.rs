@@ -833,12 +833,18 @@ fn run_held_on_large_prompt_completes_when_child_fills_stdout_before_reading_std
     );
 }
 
+fn large_prompt_env() -> (EnvGuard, tempfile::TempDir, String) {
+    (
+        EnvGuard::lock(),
+        tempfile::tempdir().unwrap(),
+        "P".repeat(262_144),
+    )
+}
+
 #[test]
 fn run_held_on_epipe_absorbs_refusal_bare_result_and_non_zero_exit() {
-    let _env = EnvGuard::lock();
-    let dir = tempfile::tempdir().unwrap();
+    let (_env, dir, large_prompt) = large_prompt_env();
     let workdir = dir.path().to_str().unwrap();
-    let large_prompt = "P".repeat(262_144);
 
     // 1a. Refusal-only absorb arm (exit 0, not stopped, no result row).
     let refusal_zero =
@@ -975,10 +981,8 @@ impl Read for WouldBlockThenEof {
 
 #[test]
 fn run_held_on_epipe_probe_stop_settles_descendant_and_rejects_unabsorbed_exit_zero() {
-    let _env = EnvGuard::lock();
-    let dir = tempfile::tempdir().unwrap();
+    let (_env, dir, large_prompt) = large_prompt_env();
     let workdir = dir.path().to_str().unwrap();
-    let large_prompt = "P".repeat(262_144);
 
     // 4a. Stopped-only absorb arm: probe answer stops child via SIGKILL.
     let plain_probe =
@@ -1243,31 +1247,50 @@ fn drive_fed_binds_cancelable_worker_pipe_join_and_retries() {
     assert!(matches!(cap.end(), StderrEnd::Eof));
 }
 
-#[test]
-fn drive_fed_binds_fatal_prompt_kill_thread_spawn_error_and_wait_failure_settle() {
-    let _env = EnvGuard::lock();
+fn sleeper_env() -> (EnvGuard, tempfile::TempDir, String, Vec<String>) {
+    let env = EnvGuard::lock();
     let dir = tempfile::tempdir().unwrap();
     let workdir = dir.path().to_str().unwrap().to_string();
-    let sleeper_cmd = strings(&["sh", "-c", "exec sleep 30"]);
+    (env, dir, workdir, strings(&["sh", "-c", "exec sleep 30"]))
+}
+
+fn fed_pid(fed: &FedChild) -> rustix::process::Pid {
+    rustix::process::Pid::from_raw(i32::try_from(fed.child().id()).unwrap()).unwrap()
+}
+
+fn drive_fatal_prompt(
+    cmd: Vec<String>,
+    mut fed: FedChild,
+) -> (
+    DriverError,
+    Duration,
+    rustix::process::Pid,
+    crate::adapters::spawn::ChildKillGate,
+) {
+    let pid = fed_pid(&fed);
+    let gate = fed.kill_gate();
+    let live_stdout = BufReader::new(fed.take_stdout());
+    let started = Instant::now();
+    let err = drive_fed_claude(cmd, fed, live_stdout).err().unwrap();
+    (err, started.elapsed(), pid, gate)
+}
+
+#[test]
+fn drive_fed_binds_fatal_prompt_kill_thread_spawn_error_and_wait_failure_settle() {
+    let (_env, _dir, workdir, sleeper_cmd) = sleeper_env();
 
     // 4a. Fatal non-`BrokenPipe` prompt error unblocks a live child holding
     //     stdout open (`exec sleep 30`), reaps it, disarms gate, and joins stderr.
     let stderr_done = Arc::new(AtomicBool::new(false));
-    let mut fed = spawn_fed_custom(
+    let fed = spawn_fed_custom(
         &sleeper_cmd,
         &workdir,
         Some(capture_reader(SlowEofRead(Arc::clone(&stderr_done)))),
         FailingWrite(io::ErrorKind::PermissionDenied, "stdin denied"),
         b"hi".to_vec(),
     );
-    let pid = rustix::process::Pid::from_raw(i32::try_from(fed.child().id()).unwrap()).unwrap();
-    let gate = fed.kill_gate();
-    let live_stdout = BufReader::new(fed.take_stdout());
-    let started = Instant::now();
-    let prompt_err = drive_fed_claude(sleeper_cmd.clone(), fed, live_stdout)
-        .err()
-        .unwrap();
-    assert!(started.elapsed() < Duration::from_secs(1));
+    let (prompt_err, elapsed, pid, gate) = drive_fatal_prompt(sleeper_cmd.clone(), fed);
+    assert!(elapsed < Duration::from_secs(1));
     assert!(matches!(
         prompt_err,
         DriverError::Unstarted(Unstarted::Prompt(ref io_err))
@@ -1285,7 +1308,7 @@ fn drive_fed_binds_fatal_prompt_kill_thread_spawn_error_and_wait_failure_settle(
     //     error arriving DURING `conclude`'s wait still kills it via `ChildKillGate`
     //     because `conclude` uses `waitid(WNOWAIT)` before disarming and reaping.
     let close_stdout_sleep = strings(&["sh", "-c", "exec 1>&-; exec sleep 30"]);
-    let mut fed = spawn_fed_custom(
+    let fed = spawn_fed_custom(
         &close_stdout_sleep,
         &workdir,
         None,
@@ -1296,17 +1319,10 @@ fn drive_fed_binds_fatal_prompt_kill_thread_spawn_error_and_wait_failure_settle(
         ),
         b"hi".to_vec(),
     );
-    let pid = rustix::process::Pid::from_raw(i32::try_from(fed.child().id()).unwrap()).unwrap();
-    let gate = fed.kill_gate();
-    let live_stdout = BufReader::new(fed.take_stdout());
-    let started = Instant::now();
-    let err = drive_fed_claude(close_stdout_sleep, fed, live_stdout)
-        .err()
-        .unwrap();
+    let (err, elapsed, pid, gate) = drive_fatal_prompt(close_stdout_sleep, fed);
     assert!(
-        started.elapsed() < Duration::from_secs(1),
-        "late fatal prompt error waited on sleeping child after stdout EOF: {:?}",
-        started.elapsed()
+        elapsed < Duration::from_secs(1),
+        "late fatal prompt error waited on sleeping child after stdout EOF: {elapsed:?}"
     );
     assert!(matches!(
         err,
@@ -1319,15 +1335,12 @@ fn drive_fed_binds_fatal_prompt_kill_thread_spawn_error_and_wait_failure_settle(
 
 #[test]
 fn drive_fed_binds_kill_gate_disarm_and_non_brokenpipe_refusal() {
-    let _env = EnvGuard::lock();
-    let dir = tempfile::tempdir().unwrap();
-    let workdir = dir.path().to_str().unwrap().to_string();
-    let sleeper_cmd = strings(&["sh", "-c", "exec sleep 30"]);
+    let (_env, _dir, workdir, sleeper_cmd) = sleeper_env();
 
     // 4c. Directly binds `ChildKillGate::disarm`: disarming prevents `kill()`
     //     from signalling a live child (`exec sleep 30`).
     let fed = spawn_fed_in(&sleeper_cmd, "", (&workdir, &[]), &[]).unwrap();
-    let pid = rustix::process::Pid::from_raw(i32::try_from(fed.child().id()).unwrap()).unwrap();
+    let pid = fed_pid(&fed);
     let gate = fed.kill_gate();
     assert!(gate.is_armed());
     gate.disarm_for_test();
@@ -1520,16 +1533,7 @@ fn legacy_harnesses_feed_concurrently_and_bind_uniform_epipe_disposition() {
         "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"turn.completed\",\"usage\":{\"input_tokens\":1,\"output_tokens\":1}}'\nexit 0\n",
     );
     env.set("BROKKR_CODEX_BIN", codex_done_zero.to_str().unwrap());
-    let inv = invoke(
-        AdapterKind::Codex,
-        &[],
-        &large_prompt,
-        &json!({"workdir": workdir}),
-        None,
-        &[],
-        &mut |_| {},
-    )
-    .unwrap();
+    let inv = invoke_large_prompt(AdapterKind::Codex, &[], &large_prompt, workdir).unwrap();
     assert_eq!(inv.exit_code, 0);
 
     // 1c. Codex exit 0 with typed refusal absorbs BrokenPipe (binds refusal arm
@@ -1540,16 +1544,7 @@ fn legacy_harnesses_feed_concurrently_and_bind_uniform_epipe_disposition() {
         "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"error\",\"status\":429,\"codex_error_info\":\"usage_limit_exceeded\",\"message\":\"usage limit\"}'\nexit 0\n",
     );
     env.set("BROKKR_CODEX_BIN", codex_refuse_zero.to_str().unwrap());
-    let inv = invoke(
-        AdapterKind::Codex,
-        &[],
-        &large_prompt,
-        &json!({"workdir": workdir}),
-        None,
-        &[],
-        &mut |_| {},
-    )
-    .unwrap();
+    let inv = invoke_large_prompt(AdapterKind::Codex, &[], &large_prompt, workdir).unwrap();
     assert_eq!(inv.exit_code, 0);
     assert_eq!(
         inv.refusal.as_ref().map(|r| r.class()),
@@ -1563,18 +1558,27 @@ fn legacy_harnesses_feed_concurrently_and_bind_uniform_epipe_disposition() {
         "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"t-1\"}'\nexit 0\n",
     );
     env.set("BROKKR_CODEX_BIN", codex_empty.to_str().unwrap());
-    let err = invoke(
-        AdapterKind::Codex,
-        &[],
-        &large_prompt,
+    let err = invoke_large_prompt(AdapterKind::Codex, &[], &large_prompt, workdir)
+        .err()
+        .unwrap();
+    assert!(err.contains("could not write the prompt:"));
+}
+
+fn invoke_large_prompt(
+    kind: AdapterKind,
+    extra: &[String],
+    prompt: &str,
+    workdir: &str,
+) -> Result<crate::adapters::Invocation, String> {
+    invoke(
+        kind,
+        extra,
+        prompt,
         &json!({"workdir": workdir}),
         None,
         &[],
         &mut |_| {},
     )
-    .err()
-    .unwrap();
-    assert!(err.contains("could not write the prompt:"));
 }
 
 #[test]
@@ -1599,16 +1603,8 @@ fn legacy_qoder_binds_uniform_epipe_disposition() {
         ),
     );
     env.set("BROKKR_QODER_BIN", qoder_result_only.to_str().unwrap());
-    let inv = invoke(
-        AdapterKind::Qoder,
-        &qoder_extra,
-        &large_prompt,
-        &json!({"workdir": workdir}),
-        None,
-        &[],
-        &mut |_| {},
-    )
-    .unwrap();
+    let inv =
+        invoke_large_prompt(AdapterKind::Qoder, &qoder_extra, &large_prompt, workdir).unwrap();
     assert_eq!(inv.exit_code, 0);
     assert_eq!(inv.session_meta.get("num_turns"), Some(&json!(1)));
 
@@ -1619,17 +1615,9 @@ fn legacy_qoder_binds_uniform_epipe_disposition() {
         "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"system\",\"subtype\":\"init\",\"model\":\"qoder-pin\"}'\nexit 0\n",
     );
     env.set("BROKKR_QODER_BIN", qoder_init_only.to_str().unwrap());
-    let err = invoke(
-        AdapterKind::Qoder,
-        &qoder_extra,
-        &large_prompt,
-        &json!({"workdir": workdir}),
-        None,
-        &[],
-        &mut |_| {},
-    )
-    .err()
-    .unwrap();
+    let err = invoke_large_prompt(AdapterKind::Qoder, &qoder_extra, &large_prompt, workdir)
+        .err()
+        .unwrap();
     assert!(err.contains("could not write the prompt:"));
 }
 
@@ -1691,16 +1679,7 @@ fn legacy_agy_binds_uniform_epipe_disposition() {
         ),
     );
     env.set("BROKKR_AGY_BIN", agy_signed_out.to_str().unwrap());
-    let inv = invoke(
-        AdapterKind::Agy,
-        &agy_extra,
-        &large_prompt,
-        &json!({"workdir": workdir}),
-        None,
-        &[],
-        &mut |_| {},
-    )
-    .unwrap();
+    let inv = invoke_large_prompt(AdapterKind::Agy, &agy_extra, &large_prompt, workdir).unwrap();
     assert_eq!(inv.exit_code, 0);
     assert_eq!(
         inv.refusal.as_ref().map(|r| r.class()),
@@ -1714,17 +1693,9 @@ fn legacy_agy_binds_uniform_epipe_disposition() {
         "#!/bin/sh\nprintf '%s\\n' '{\"event\":\"init\",\"init\":{\"model\":\"agy-pin\"}}'\nexit 0\n",
     );
     env.set("BROKKR_AGY_BIN", agy_init_only.to_str().unwrap());
-    let err = invoke(
-        AdapterKind::Agy,
-        &agy_extra,
-        &large_prompt,
-        &json!({"workdir": workdir}),
-        None,
-        &[],
-        &mut |_| {},
-    )
-    .err()
-    .unwrap();
+    let err = invoke_large_prompt(AdapterKind::Agy, &agy_extra, &large_prompt, workdir)
+        .err()
+        .unwrap();
     assert!(err.contains("could not write the prompt:"));
 }
 
@@ -1918,14 +1889,17 @@ touch '{}'
             survived.display()
         ),
     );
-    let fed = spawn_fed_custom_ready(
-        &[sleeper.to_string_lossy().into_owned()],
-        workdir,
-        None,
-        io::sink(),
-        b"truncated-prompt".to_vec(),
-        || WaitReady::Error(io::Error::new(io::ErrorKind::OutOfMemory, "poll enomem")),
-    );
+    let spawn_enomem = |bin: &std::path::Path| {
+        spawn_fed_custom_ready(
+            &[bin.to_string_lossy().into_owned()],
+            workdir,
+            None,
+            io::sink(),
+            b"truncated-prompt".to_vec(),
+            || WaitReady::Error(io::Error::new(io::ErrorKind::OutOfMemory, "poll enomem")),
+        )
+    };
+    let fed = spawn_enomem(&sleeper);
     let err = fed.conclude(FoldDisposition::Empty).err().unwrap();
     assert!(
         matches!(err, ConcludeError::Unstarted(Unstarted::Prompt(ref e)) if e.kind() == io::ErrorKind::OutOfMemory),
@@ -1940,14 +1914,7 @@ touch '{}'
 exit 0
 ",
     );
-    let fed_obs = spawn_fed_custom_ready(
-        &[clean.to_string_lossy().into_owned()],
-        workdir,
-        None,
-        io::sink(),
-        b"truncated-prompt".to_vec(),
-        || WaitReady::Error(io::Error::new(io::ErrorKind::OutOfMemory, "poll enomem")),
-    );
+    let fed_obs = spawn_enomem(&clean);
     let err_obs = fed_obs
         .conclude(FoldDisposition::ObservedOutcome)
         .err()

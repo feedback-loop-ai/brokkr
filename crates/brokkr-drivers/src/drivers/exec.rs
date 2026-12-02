@@ -6,8 +6,6 @@ use std::io::Write;
 use serde_json::{json, Map, Value};
 
 use super::{ArgvBuilder, DriverError, DriverRun, HarnessDriver, LaunchContext};
-use crate::adapter_data::TranscriptKind;
-use crate::adapters::row::Row;
 use crate::adapters::step::{Emitted, Step};
 use crate::adapters::{
     lost, run_cli, stderr_tail_start, Invocation, LaunchTerminal, EFFORT_NOT_APPLICABLE,
@@ -16,7 +14,6 @@ use crate::adapters::{
 use crate::overrides::{self, Override};
 use crate::secret;
 use crate::transcript::Transcript;
-use crate::PreSessionRefusal;
 
 /// The deterministic `exec` driver.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,18 +63,6 @@ impl HarnessDriver for ExecDriver {
         "exec"
     }
 
-    fn supports_resume(&self) -> bool {
-        false
-    }
-
-    fn advertises_probe(&self) -> bool {
-        false
-    }
-
-    fn transcript_kind(&self) -> TranscriptKind {
-        TranscriptKind::None
-    }
-
     fn default_sentinels(&self) -> (&'static str, &'static str) {
         (MODEL_NOT_APPLICABLE, EFFORT_NOT_APPLICABLE)
     }
@@ -109,18 +94,6 @@ impl HarnessDriver for ExecDriver {
             needs_prompt_file,
             state_argv,
         })
-    }
-
-    fn classify_refusal(&self, _event: &Row<'_>) -> Option<PreSessionRefusal> {
-        // Decision 0053: exec has no model turn and no provider to refuse it.
-        // Its failures are the script's own, and an inline exec site carries
-        // an empty chain anyway, so there is no fallback for a refusal to
-        // reach.
-        None
-    }
-
-    fn is_probe_answer(&self, _event: &Row<'_>) -> bool {
-        false
     }
 
     fn execute(

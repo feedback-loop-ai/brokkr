@@ -271,32 +271,6 @@ pub(crate) fn launch_on_seat(
     codex_launch_and_cold_seat(bin, seat, workdir, session, input).map_err(Unlaunched::Composition)
 }
 
-#[cfg(test)]
-pub(super) fn launch_on_host(
-    bin: &str,
-    extra: &[String],
-    workdir: &str,
-    session: Option<&str>,
-    input: &Value,
-    exists: impl Fn(&Path) -> bool,
-) -> Result<(LaunchPlan, Vec<String>), Unlaunched> {
-    launch_on(bin, extra, workdir, session, input, exists, HOST)
-}
-
-#[cfg(test)]
-pub(super) fn launch_on(
-    bin: &str,
-    extra: &[String],
-    workdir: &str,
-    session: Option<&str>,
-    input: &Value,
-    exists: impl Fn(&Path) -> bool,
-    sandboxing: Sandboxing,
-) -> Result<(LaunchPlan, Vec<String>), Unlaunched> {
-    let seat = SeatArgv::parse_for(crate::adapter_data::AdapterKind::Codex, extra);
-    launch_on_seat(bin, &seat, workdir, session, input, exists, sandboxing)
-}
-
 /// Rebuild unit 5d-fix-c2 (chief F2 of runs
 /// `0065-rebuild-unit-5d-fix-b-see-t-8067eebc` and
 /// `0065-rebuild-unit-5d-fix-c1-see--b800f52a`; operator ruling of

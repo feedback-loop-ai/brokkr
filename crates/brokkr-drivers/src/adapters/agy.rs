@@ -427,24 +427,7 @@ pub(crate) fn invoke_prepared(
 }
 
 #[cfg(test)]
-fn invoke(
-    prepared: &Prepared,
-    mode: StartMode<'_>,
-    input: &Value,
-    prompt: &str,
-    bindings: &[secret::BoundSecret],
-    emit: &mut impl FnMut(&Emitted),
-) -> Result<Invocation, Ended> {
-    invoke_with(
-        prepared,
-        mode,
-        input,
-        prompt,
-        bindings,
-        emit,
-        &mut rejoin::noop_hook,
-    )
-}
+use invoke_prepared as invoke;
 
 fn invoke_with(
     prepared: &Prepared,

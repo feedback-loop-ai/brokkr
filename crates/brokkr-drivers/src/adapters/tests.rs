@@ -5011,14 +5011,22 @@ fn dsh_controls_that_decide_the_session_or_a_restriction_are_refused() {
 #[cfg(unix)]
 #[test]
 fn dsh_session_ids_and_composite_digests_use_their_closed_grammars() {
-    assert!(plain_dsh_session_id("session-019c4b7e-1"));
-    assert!(!plain_dsh_session_id(""));
-    assert!(!plain_dsh_session_id("-starts-with-flag"));
-    assert!(!plain_dsh_session_id("has space"));
-    assert!(recordable_digest(&"a".repeat(64)));
-    assert!(!recordable_digest(&"A".repeat(64)));
-    assert!(!recordable_digest(&"g".repeat(64)));
-    assert!(!recordable_digest(&"a".repeat(63)));
+    for (id, ok) in [
+        ("session-019c4b7e-1", true),
+        ("", false),
+        ("-starts-with-flag", false),
+        ("has space", false),
+    ] {
+        assert_eq!(plain_dsh_session_id(id), ok, "{id:?}");
+    }
+    for (digest, ok) in [
+        ("a".repeat(64), true),
+        ("A".repeat(64), false),
+        ("g".repeat(64), false),
+        ("a".repeat(63), false),
+    ] {
+        assert_eq!(recordable_digest(&digest), ok, "{digest:?}");
+    }
 }
 
 #[cfg(unix)]

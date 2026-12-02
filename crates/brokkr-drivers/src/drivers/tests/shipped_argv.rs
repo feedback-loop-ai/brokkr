@@ -14,14 +14,13 @@ use super::helpers::{
     read_logged_argv, resume_input, shell_quote, stage_temp_prompt, strings,
 };
 use crate::adapter_data::AdapterKind;
-use crate::adapters::agy::tests::{operator_home, FLASH, TOOL_LESS as AGY_TOOL_LESS};
+use crate::adapters::agy::tests::{FLASH, TOOL_LESS as AGY_TOOL_LESS};
 use crate::adapters::probe::ProbeAnswer;
 use crate::adapters::qoder::tests::tool_less_rows as qoder_tool_less_rows;
 use crate::adapters::step::Emitted;
 use crate::drivers::claude::CLAUDE_SHAPE;
 use crate::drivers::codex::CODEX_SHAPE;
 use crate::drivers::{Driver, DriverRun, LaunchContext, SeatArgv};
-use crate::env_guard::EnvGuard;
 
 fn assert_exec_argv(dir: &Path, workdir: &str, log: &Path) {
     let prompt_copy = dir.join("exec.prompt.copy");
@@ -393,13 +392,8 @@ fn assert_qoder_argv(dir: &Path, workdir: &str, log: &Path) {
 /// `Driver::of(kind).invoke(...)`.
 #[test]
 fn all_shipped_recipe_harness_shapes_keep_byte_identical_launch_argv() {
-    let dir = tempfile::tempdir().unwrap();
-    let op_home = operator_home(dir.path());
-    let work = dir.path().join("work");
-    std::fs::create_dir(&work).unwrap();
+    let (dir, _op_home, work, _env) = crate::drivers::agy::tests::agy_work_env();
     let workdir = work.to_str().unwrap();
-    let mut env = EnvGuard::lock();
-    env.set("HOME", &op_home);
 
     for &kind in AdapterKind::ALL {
         let log = dir.path().join(format!("{}.argv", kind.command_name()));

@@ -18,7 +18,6 @@ use crate::adapters::{
     attached, codex_effort_config, composed_launch, delivered_result, lost, mcp, model_in_header,
     originating_harness_version, placed, qualify, resume_gate, served, split_codex_sandbox,
     split_effort, CodexThreadEcho, Invocation, LaunchHold, LaunchPlan, ResumeGate,
-    EFFORT_NOT_REPORTED, MODEL_NOT_REPORTED,
 };
 use crate::native_controls::grammar::{Bound, Command};
 use crate::overrides::Override;
@@ -99,10 +98,6 @@ impl HarnessDriver for CodexDriver {
 
     fn transcript_kind(&self) -> TranscriptKind {
         TranscriptKind::CodexThread
-    }
-
-    fn default_sentinels(&self) -> (&'static str, &'static str) {
-        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED)
     }
 
     fn plan_launch(

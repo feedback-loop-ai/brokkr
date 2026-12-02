@@ -15,7 +15,7 @@ use crate::adapters::row::Row;
 use crate::adapters::step::Emitted;
 use crate::adapters::{
     composed_launch, originating_harness_version, placed, qualify, resume_gate, served, Invocation,
-    LaunchPlan, ResumeGate, EFFORT_NOT_REPORTED, MODEL_NOT_REPORTED,
+    LaunchPlan, ResumeGate,
 };
 use crate::native_controls::grammar::{Command, Effect};
 use crate::overrides::Override;
@@ -230,10 +230,6 @@ impl HarnessDriver for ClaudeDriver {
 
     fn transcript_kind(&self) -> TranscriptKind {
         TranscriptKind::ClaudeSession
-    }
-
-    fn default_sentinels(&self) -> (&'static str, &'static str) {
-        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED)
     }
 
     fn plan_launch(

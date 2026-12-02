@@ -614,7 +614,7 @@ impl FedChild {
     }
 }
 
-fn spawn_fed_with(
+pub(crate) fn spawn_fed_with(
     command: &[String],
     prompt: &str,
     (workdir, env): (&str, &[(&str, &str)]),
@@ -678,27 +678,7 @@ pub(crate) fn spawn_fed_in(
 }
 
 #[cfg(test)]
-pub(crate) fn spawn_fed_with_spawners(
-    command: &[String],
-    prompt: &str,
-    (workdir, env): (&str, &[(&str, &str)]),
-    bindings: &[secret::BoundSecret],
-    spawn_stderr: impl FnOnce(
-        Box<dyn FnOnce() + Send + 'static>,
-    ) -> std::io::Result<std::thread::JoinHandle<()>>,
-    spawn_prompt: impl FnOnce(
-        Box<dyn FnOnce() + Send + 'static>,
-    ) -> std::io::Result<std::thread::JoinHandle<()>>,
-) -> Result<FedChild, Unstarted> {
-    spawn_fed_with(
-        command,
-        prompt,
-        (workdir, env),
-        bindings,
-        spawn_stderr,
-        spawn_prompt,
-    )
-}
+pub(crate) use spawn_fed_with as spawn_fed_with_spawners;
 
 #[cfg(test)]
 pub(crate) fn spawn_fed_custom(

@@ -56,6 +56,9 @@ fn seal_claude_engine_input(
     extra: &[String],
     pins: Vec<String>,
 ) -> Value {
+    let list_flags = ["--tools", "--allowedTools", "--allowed-tools"];
+    let flag_spec = |flag: &str| json!({"flag": flag, "separator": ","});
+    let guard = |capability: &str, tool: &str| json!({"capability": capability, "tools": [tool], "list_flags": list_flags});
     input["native_controls"] = json!({
         "inventory": "known",
         "provider": provider,
@@ -70,16 +73,14 @@ fn seal_claude_engine_input(
             "allow": [],
             "deny": ["WebSearch", "WebFetch"],
             "flags": {
-                "include": {"flag": "--tools", "separator": ","},
-                "allow": {"flag": "--allowedTools", "separator": ","},
-                "deny": {"flag": "--disallowedTools", "separator": ","}
+                "include": flag_spec("--tools"),
+                "allow": flag_spec("--allowedTools"),
+                "deny": flag_spec("--disallowedTools"),
             }
         },
         "guards": [
-            {"capability": "web-search", "tools": ["WebSearch"],
-             "list_flags": ["--tools", "--allowedTools", "--allowed-tools"]},
-            {"capability": "web-fetch", "tools": ["WebFetch"],
-             "list_flags": ["--tools", "--allowedTools", "--allowed-tools"]}
+            guard("web-search", "WebSearch"),
+            guard("web-fetch", "WebFetch"),
         ]
     });
     input["launch_arguments"] = json!({

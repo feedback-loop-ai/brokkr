@@ -2,11 +2,10 @@
 //! (proposed decision 0133; `#1178`).
 
 use super::{DriverError, DriverRun, HarnessDriver, LaunchContext};
-use crate::adapter_data::TranscriptKind;
 use crate::adapters::qoder::{self, Launch};
 use crate::adapters::refusal::claude_refusal;
 use crate::adapters::row::Row;
-use crate::adapters::{Invocation, EFFORT_NOT_REPORTED, MODEL_NOT_REPORTED};
+use crate::adapters::Invocation;
 use crate::overrides::Override;
 use crate::secret;
 use crate::PreSessionRefusal;
@@ -37,22 +36,6 @@ impl HarnessDriver for QoderDriver {
         "qoder"
     }
 
-    fn supports_resume(&self) -> bool {
-        false
-    }
-
-    fn advertises_probe(&self) -> bool {
-        false
-    }
-
-    fn transcript_kind(&self) -> TranscriptKind {
-        TranscriptKind::None
-    }
-
-    fn default_sentinels(&self) -> (&'static str, &'static str) {
-        (MODEL_NOT_REPORTED, EFFORT_NOT_REPORTED)
-    }
-
     fn plan_launch(
         &self,
         ctx: &LaunchContext<'_>,
@@ -67,10 +50,6 @@ impl HarnessDriver for QoderDriver {
 
     fn classify_refusal(&self, event: &Row<'_>) -> Option<PreSessionRefusal> {
         claude_refusal(event).map(qoder::provider_refused)
-    }
-
-    fn is_probe_answer(&self, _event: &Row<'_>) -> bool {
-        false
     }
 
     fn execute(
@@ -88,36 +67,13 @@ impl HarnessDriver for QoderDriver {
 }
 
 impl QoderDriver {
-    fn finish_turn(
+    pub(super) fn finish_turn(
         result: Result<Invocation, String>,
         bindings: &[secret::BoundSecret],
     ) -> Result<Invocation, DriverError> {
         let invocation = result
             .map_err(|err| DriverError::MaskedQoder(secret::mask_projected(&err, bindings)))?;
         Ok(qoder::words_masked(invocation, bindings))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn execute_on(
-        &self,
-        plan: QoderPlan,
-        fed: crate::adapters::spawn::FedChild,
-        stdout: impl std::io::BufRead,
-        ctx: &LaunchContext<'_>,
-        run: &mut DriverRun<'_>,
-    ) -> Result<Invocation, DriverError> {
-        let mut emit = |data: &crate::adapters::step::Emitted| (run.emit)(data);
-        Self::finish_turn(
-            qoder::invoke_on(
-                &plan.launch,
-                fed,
-                stdout,
-                ctx.input,
-                ctx.bindings,
-                &mut emit,
-            ),
-            ctx.bindings,
-        )
     }
 }
 

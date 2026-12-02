@@ -197,18 +197,29 @@ pub(crate) trait HarnessDriver {
     fn provider_name(&self) -> &'static str;
 
     /// Whether `capabilities.supports` includes `"resume"`.
-    fn supports_resume(&self) -> bool;
+    fn supports_resume(&self) -> bool {
+        false
+    }
 
     /// Whether `capabilities.probe` advertises the one-turn probe (decision
     /// 0103 ruling 4(a)).
-    fn advertises_probe(&self) -> bool;
+    fn advertises_probe(&self) -> bool {
+        false
+    }
 
     /// The transcript kind this driver resolves by default.
-    fn transcript_kind(&self) -> TranscriptKind;
+    fn transcript_kind(&self) -> TranscriptKind {
+        TranscriptKind::None
+    }
 
     /// The fallback `(model, effort)` sentinels written onto checkpoints when
     /// the harness reported neither.
-    fn default_sentinels(&self) -> (&'static str, &'static str);
+    fn default_sentinels(&self) -> (&'static str, &'static str) {
+        (
+            crate::adapters::MODEL_NOT_REPORTED,
+            crate::adapters::EFFORT_NOT_REPORTED,
+        )
+    }
 
     /// Validate seat inputs and construct the outgoing launch plan before
     /// emitting checkpoints, staging files, or spawning any process.
@@ -216,11 +227,15 @@ pub(crate) trait HarnessDriver {
 
     /// Classify a pre-session provider refusal on one stream row (decisions
     /// 0053 and 0103).
-    fn classify_refusal(&self, event: &Row<'_>) -> Option<PreSessionRefusal>;
+    fn classify_refusal(&self, _event: &Row<'_>) -> Option<PreSessionRefusal> {
+        None
+    }
 
     /// Whether `event` is this driver's model-output answer to a one-turn
     /// probe (decision 0103 ruling 4(a)).
-    fn is_probe_answer(&self, event: &Row<'_>) -> bool;
+    fn is_probe_answer(&self, _event: &Row<'_>) -> bool {
+        false
+    }
 
     /// Execute a planned launch and return its settled [`Invocation`].
     fn execute(

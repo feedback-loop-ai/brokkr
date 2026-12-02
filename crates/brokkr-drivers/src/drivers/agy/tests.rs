@@ -6,7 +6,7 @@
 use serde_json::json;
 
 use super::*;
-use crate::adapter_data::{AdapterKind, StrictCause};
+use crate::adapter_data::{AdapterKind, StrictCause, TranscriptKind};
 use crate::adapters::agy::tests::rejoin_launch::support::{
     enabled_assessment, owned_target_for, seed_kept,
 };
@@ -22,15 +22,25 @@ use crate::drivers::tests::helpers::{
 use crate::drivers::SeatArgv;
 use crate::native_controls::{SealedBoundary::Open, SERVING_INPUTS};
 
-#[test]
-fn agy_shipped_recipe_launch_argv_is_byte_identical_unboxed() {
+pub(crate) fn agy_work_env() -> (
+    tempfile::TempDir,
+    std::path::PathBuf,
+    std::path::PathBuf,
+    crate::env_guard::EnvGuard,
+) {
     let dir = tempfile::tempdir().unwrap();
     let op_home = operator_home(dir.path());
     let work = dir.path().join("work");
     std::fs::create_dir(&work).unwrap();
-    let workdir = work.to_str().unwrap();
     let mut env = crate::env_guard::EnvGuard::lock();
     env.set("HOME", &op_home);
+    (dir, op_home, work, env)
+}
+
+#[test]
+fn agy_shipped_recipe_launch_argv_is_byte_identical_unboxed() {
+    let (_dir, _op_home, work, _env) = agy_work_env();
+    let workdir = work.to_str().unwrap();
 
     let extra = strings(&[
         "--model",
@@ -69,13 +79,8 @@ fn agy_shipped_recipe_launch_argv_is_byte_identical_unboxed() {
 
 #[test]
 fn agy_driver_masks_bound_secrets_in_launch_errors_and_executes_clean_turn() {
-    let dir = tempfile::tempdir().unwrap();
-    let op_home = operator_home(dir.path());
-    let work = dir.path().join("work");
-    std::fs::create_dir(&work).unwrap();
+    let (dir, _op_home, work, _env) = agy_work_env();
     let workdir = work.to_str().unwrap();
-    let mut env = crate::env_guard::EnvGuard::lock();
-    env.set("HOME", &op_home);
 
     // Owned env binding refusal returns DriverError::MaskedAgy.
     let home_binding = [binding("HOME", "secret-home")];
@@ -193,13 +198,8 @@ fn agy_driver_session_with_probe_admits_and_runs_cold_consistently() {
     // `probe = true` genuinely restores and rejoins `--conversation` instead
     // of falling back cold via an empty resume fixture.
     const SESSION_UUID: &str = "6bed7c60-9c64-42d8-82af-68e59c71cd32";
-    let dir = tempfile::tempdir().unwrap();
-    let op_home = operator_home(dir.path());
-    let work = dir.path().join("work");
-    std::fs::create_dir(&work).unwrap();
+    let (dir, op_home, work, _env) = agy_work_env();
     let workdir = work.to_str().unwrap();
-    let mut env = crate::env_guard::EnvGuard::lock();
-    env.set("HOME", &op_home);
 
     seed_kept(
         &op_home,
