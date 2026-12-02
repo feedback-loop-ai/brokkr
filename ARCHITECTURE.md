@@ -110,11 +110,15 @@ for `runs`, `runs list`, `runs inspect`, `doctor`, and `queue add`,
 `list` and `cooldowns` (decisions 0130, 0131); `journal reindex` accepts
 `--store` / `BROKKR_STORE_URL` for `fs:` and `postgres://` (refusing
 `sqlite:`), and `journal migrate` copies via `--from` and `--to` without
-reading `BROKKR_STORE_URL`. The remaining `queue` verbs
-(`judge|move|hold|release|repin|drop|merged`) act on the SQLite journal
-only (routing `BROKKR_STORE_URL=sqlite:<path>` and refusing
-`fs:`/`postgres://`, decision 0130 ruling 5), while `run`, `resume`,
-`dispatch` and the engine loop still open `forge.db` (Slice 2B of
+reading `BROKKR_STORE_URL` (SQLite to `fs:` or PostgreSQL, or `fs:` to
+PostgreSQL). `queue judge|move|hold|release|repin|drop|merged` take no
+`--store` and act on the SQLite journal only (routing
+`BROKKR_STORE_URL=sqlite:<path>` and refusing `fs:`/`postgres://` when
+the variable is set, decision 0131 R5;
+[#1531](https://github.com/feedback-loop-ai/brokkr/issues/1531)), while
+`queue dispatch`, `queue sweep` (neither takes `--store` or reads
+`BROKKR_STORE_URL`), `run`, `resume` and the engine loop still open
+`forge.db` (Slice 2B of
 [#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455)).
 
 ## Every effect, in order
