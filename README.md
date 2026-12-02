@@ -6,11 +6,11 @@
 
 Stop letting AI agents grade their own homework. Brokkr compiles your software delivery lifecycle, from accepted spec to production, into a checked state machine where agents and deterministic tools each own a step, and nothing verifies its own work.
 
-- **Checked before a token is spent.** The compiler validates every step, pins the workflow, and proves there are no unhandled states before any agent runs.
-- **Your lifecycle outlives your model.** The [provider behind any step](docs/guides/provider-adapters.md) is one line: swap Claude, Codex, Antigravity, Qoder, dsh or a local model, or chain one behind another as a fallback.
-- **Queue it and walk away.** A run [starts automatically](docs/guides/dispatching.md) when your machine has the free RAM and cores it actually needs, learned from that workflow's own past runs.
-- **Every token accounted for.** [Tokens, cost, time and rework](docs/guides/read-surfaces.md) per step, per model and per run, read back from a [journal you can replay and audit](docs/guides/journal-and-verification.md).
-- **Install in a minute, first run in five.** One binary, a 15 MB download, no server. [`brokkr init`](docs/guides/quickstart.md) scaffolds a minimal workflow and proves it compiles. The [size](scripts/binary-size.sh) and [time](scripts/bootstrap-bench.sh) budgets are enforced in CI.
+- **Checked before a token is spent.** The compiler validates every step, pins the workflow, and checks that every outcome leads to a ruling or a safe stop, before any agent runs.
+- **Your lifecycle outlives your model.** The [provider behind a step](docs/guides/provider-adapters.md) is one line: swap Claude, Codex, Antigravity, Qoder, dsh or a local model, or chain one behind another as a fallback. The compiler refuses a provider a step is not allowed to trust.
+- **Queue it and walk away.** A run [starts automatically](docs/guides/dispatching.md) when your machine has the free RAM and cores it needs. Brokkr learns what each workflow needs from its own past runs.
+- **Every run accounted for.** [Tokens, time and rework](docs/guides/read-surfaces.md) per step, per model and per run, and cost where the provider reports it, read back from a [journal you can replay and audit](docs/guides/journal-and-verification.md).
+- **Up in minutes.** One binary, about a 15 MB download, no server. [`brokkr init`](docs/guides/quickstart.md) scaffolds a minimal workflow and proves it compiles. CI holds Brokkr's own install and first-run overhead to [one and five minutes](scripts/bootstrap-bench.sh).
 
 [![ci](https://github.com/feedback-loop-ai/brokkr/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/feedback-loop-ai/brokkr/actions/workflows/ci.yml)
 [![release](https://img.shields.io/github/v/release/feedback-loop-ai/brokkr?label=release&color=blue)](https://github.com/feedback-loop-ai/brokkr/releases/latest)
