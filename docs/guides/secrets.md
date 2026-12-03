@@ -199,9 +199,10 @@ addendum, #1461 item 5):
   spawn time and passed in the harness process's environment alone —
   never on argv and never to another route's harness — and masked on
   every layer-5 surface. A `credentials` row names a variable a binding
-  could carry: a reserved name (`PATH`, `IFS`, `LD_PRELOAD`,
-  `LD_LIBRARY_PATH` or the `BROKKR_` prefix) is refused where the adapter
-  loads, and by the driver before it spawns anything.
+  could carry: a reserved name (the loader prefixes `LD_` and `DYLD_`, the
+  start-up variables `BASH_ENV`, `ENV` and `NODE_OPTIONS`, `PATH`, `IFS` or
+  the `BROKKR_` prefix) is refused where the adapter loads, and by the
+  driver before it spawns anything.
 - **Which seats receive them.** Only dsh seats running with Brokkr's
   boxed hands (decision 0098), where dsh's native effectful tool rows are
   disabled and every command the model runs executes inside the

@@ -250,8 +250,9 @@ Rules (R1–R6 and R8):
   There is no default-key fallback: dsh's own default for a bare id is
   dsh's behaviour, not a declaration. The name a row declares obeys the
   one rule every bound name obeys (`secret::validate_name`: the grammar,
-  and never `PATH`, `IFS`, `LD_PRELOAD`, `LD_LIBRARY_PATH` or the
-  `BROKKR_` prefix). An adapter whose row declares a refused name does
+  and never the loader prefixes `LD_` and `DYLD_`, the start-up variables
+  `BASH_ENV`, `ENV` and `NODE_OPTIONS`, `PATH`, `IFS` or the `BROKKR_`
+  prefix). An adapter whose row declares a refused name does
   not load, naming the route, the variable and the rule, and the driver
   refuses such a `route_credential` input before it spawns anything.
 - **R2 — Per candidate, names only, a key of its own.** At compile, each
