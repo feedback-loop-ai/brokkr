@@ -563,22 +563,22 @@ static DSH: &[Spec] = &[
     },
 ];
 
-static CODEX_GRAMMAR: Grammar = Grammar {
+pub(super) static CODEX_GRAMMAR: Grammar = Grammar {
     harness: "codex",
     options: CODEX,
 };
-static CLAUDE_GRAMMAR: Grammar = Grammar {
+pub(super) static CLAUDE_GRAMMAR: Grammar = Grammar {
     harness: "claude",
     options: CLAUDE,
 };
 /// LaneTally wraps the same harness and forwards the same option grammar,
 /// so it is parsed by the same table under its own name — not by importing
 /// Claude's native inventory, which stays Claude's.
-static LANETALLY_GRAMMAR: Grammar = Grammar {
+pub(super) static LANETALLY_GRAMMAR: Grammar = Grammar {
     harness: "lanetally",
     options: CLAUDE,
 };
-static DSH_GRAMMAR: Grammar = Grammar {
+pub(super) static DSH_GRAMMAR: Grammar = Grammar {
     harness: "dsh",
     options: DSH,
 };
@@ -595,13 +595,7 @@ pub const TABLES: [&Grammar; 4] = [
 /// `exec` runs an operator's own command line and a custom driver is
 /// opaque, so neither has a modelled option table and neither claims one.
 pub fn grammar(harness: &str) -> Option<&'static Grammar> {
-    Some(match harness {
-        "codex" => &CODEX_GRAMMAR,
-        "claude" => &CLAUDE_GRAMMAR,
-        "lanetally" => &LANETALLY_GRAMMAR,
-        "dsh" => &DSH_GRAMMAR,
-        _ => return None,
-    })
+    super::descriptor::by_name(harness)?.grammar
 }
 
 /// The tool list one flag NAME writes in a harness's grammar, where it
@@ -847,10 +841,10 @@ impl Grammar {
                 ..self.problem(at, word(at).unwrap_or_default(), cause)
             })
         };
-        match self.harness {
-            "codex" => {}
-            "dsh" => return self.parse_dsh_final(argv),
-            _ => {
+        match super::descriptor::final_argv(self.harness) {
+            super::descriptor::FinalArgvShape::CodexExec => {}
+            super::descriptor::FinalArgvShape::DshFixed => return self.parse_dsh_final(argv),
+            super::descriptor::FinalArgvShape::Flat => {
                 return Ok(Final {
                     subcommands: Vec::new(),
                     command: self.parse(argv)?,

@@ -17,17 +17,116 @@
 
 use std::collections::BTreeMap;
 
+use brokkr_protocol::adapter_data::AdapterKind;
 use brokkr_protocol::native_controls::Overlay;
 use serde_json::{json, Map, Value};
 
 use super::{Cli, Grants};
 
+/// How a scaffolded adapter declaration is materialized from its base JSON
+/// template.
+#[derive(Clone, Copy)]
+enum Materialize {
+    /// Written verbatim from the raw JSON template (`codex`).
+    Static,
+    /// Splices the scaffold's work-seat tool grants into
+    /// `tool_permissions.names` and the measured native capability inventory
+    /// into `native_capabilities` (`claude`).
+    WithGrants,
+    /// Splices the typed overlay `native_capabilities` into the parsed JSON
+    /// template (`dsh`).
+    WithDshNativeCapabilities,
+}
+
+/// One scaffoldable harness's descriptor in `brokkr init`, aligned with
+/// [`AdapterKind`] (decision 0133 ruling 6). Every per-CLI fact `init` asks
+/// of a scaffoldable harness lives in [`DESCRIPTORS`] once instead of
+/// parallel per-CLI branches.
+pub(super) struct ScaffoldDescriptor {
+    pub(super) cli: Cli,
+    pub(super) kind: AdapterKind,
+    /// Whether the scaffolded adapter exposes per-tool allow lists
+    /// (`tools.allow`).
+    pub(super) tool_permissions: bool,
+    /// Whether the scaffolded adapter carries harness-owned workspace hands
+    /// under `Boundary::Harness`.
+    pub(super) harness_hands: bool,
+    /// Whether the scaffolded adapter is trusted to hold the starter's review
+    /// gate.
+    pub(super) can_hold_gate: bool,
+    template: &'static str,
+    materialize: Materialize,
+}
+
+/// The scaffoldable agent CLIs in `brokkr init`'s preference order (when more
+/// than one is on PATH and `--cli` names none).
+pub(super) const DESCRIPTORS: [ScaffoldDescriptor; 3] = [
+    ScaffoldDescriptor {
+        cli: Cli::Claude,
+        kind: AdapterKind::Claude,
+        tool_permissions: true,
+        harness_hands: false,
+        can_hold_gate: true,
+        template: CLAUDE,
+        materialize: Materialize::WithGrants,
+    },
+    ScaffoldDescriptor {
+        cli: Cli::Codex,
+        kind: AdapterKind::Codex,
+        tool_permissions: false,
+        harness_hands: true,
+        can_hold_gate: true,
+        template: CODEX,
+        materialize: Materialize::Static,
+    },
+    ScaffoldDescriptor {
+        cli: Cli::Dsh,
+        kind: AdapterKind::Dsh,
+        tool_permissions: false,
+        harness_hands: false,
+        can_hold_gate: false,
+        template: DSH,
+        materialize: Materialize::WithDshNativeCapabilities,
+    },
+];
+
+/// Look up the scaffold descriptor for `cli` in [`DESCRIPTORS`].
+pub(super) fn descriptor(cli: Cli) -> &'static ScaffoldDescriptor {
+    DESCRIPTORS
+        .iter()
+        .find(|entry| entry.cli == cli)
+        .expect("every init Cli variant has a scaffold descriptor")
+}
+
+/// Whether any CLI in `clis` has a scaffolded adapter exposing per-tool
+/// allow lists (`tools.allow`).
+pub(super) fn any_tool_permissions(clis: &[Cli]) -> bool {
+    clis.iter().any(|&cli| descriptor(cli).tool_permissions)
+}
+
+/// The default agent CLI when PATH holds none and `--cli` names none (the
+/// first preferred entry in [`DESCRIPTORS`]).
+pub(super) fn default_cli() -> Cli {
+    DESCRIPTORS[0].cli
+}
+
+/// The fallback agent CLI that holds the starter's review gate when the
+/// chosen CLI's scaffolded adapter cannot hold a gate.
+pub(super) fn default_gate_cli() -> Cli {
+    DESCRIPTORS
+        .iter()
+        .find(|entry| entry.can_hold_gate)
+        .expect("at least one scaffold descriptor can hold the review gate")
+        .cli
+}
+
 /// The declaration written for `cli`'s seats.
 pub(super) fn declaration(cli: Cli, grants: &Grants) -> String {
-    match cli {
-        Cli::Claude => claude(grants),
-        Cli::Codex => CODEX.to_string(),
-        Cli::Dsh => dsh(),
+    let entry = descriptor(cli);
+    match entry.materialize {
+        Materialize::Static => entry.template.to_string(),
+        Materialize::WithGrants => claude_with_grants(entry.template, grants),
+        Materialize::WithDshNativeCapabilities => dsh_with_native_capabilities(entry.template),
     }
 }
 
@@ -36,10 +135,10 @@ pub(super) fn declaration(cli: Cli, grants: &Grants) -> String {
 /// (#1204). `None` for a provider `init` never scaffolds. The grants shape
 /// claude's tools and never its models, so the base set serves.
 pub(crate) fn scaffold_models(provider: &str) -> Option<BTreeMap<String, String>> {
-    let cli = super::CLIS
-        .into_iter()
-        .find(|cli| cli.binary() == provider)?;
-    let declared: Declared = serde_json::from_str(&declaration(cli, &super::grants(None)))
+    let entry = DESCRIPTORS
+        .iter()
+        .find(|entry| entry.kind.command_name() == provider)?;
+    let declared: Declared = serde_json::from_str(&declaration(entry.cli, &super::grants(None)))
         .expect("init's own declaration is JSON with a models map");
     Some(declared.models)
 }
@@ -140,128 +239,110 @@ fn claude_native_capabilities() -> Value {
     })
 }
 
-/// The names Claude Code reads to authenticate, as `adapters/claude.json`
-/// declares them (MB4; U7d3 L2), so a binding of one at a scaffolded seat
-/// meets MB4's collision cause. `init_doctor` holds it equal to the
-/// shipped declaration.
-const CLAUDE_AUTH: &str = r#"{
-  "names": [
-    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_AWS_API_KEY",
-    "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_AUTH_TOKEN", "AWS_ACCESS_KEY_ID",
-    "AWS_BEARER_TOKEN_BEDROCK", "AWS_PROFILE", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
-    "AZURE_CLIENT_CERTIFICATE_PASSWORD", "AZURE_CLIENT_CERTIFICATE_PATH", "AZURE_CLIENT_ID",
-    "AZURE_CLIENT_SECRET", "AZURE_PASSWORD", "AZURE_TENANT_ID", "AZURE_USERNAME",
-    "CLAUDE_CODE_OAUTH_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS"
-  ],
-  "measured": "Claude Code 2.1.299 (Linux, 2026-10-17; claude --version reads '2.1.299 (Claude Code)'): strings -n 8 of the installed binary holds one array literal of its provider credential variables, the seven ANTHROPIC_*, AWS_BEARER_TOKEN_BEDROCK and CLAUDE_CODE_OAUTH_TOKEN names here, defined beside its CLAUDE_CODE_SKIP_*_AUTH switches and its provider endpoint table. The twelve AWS, GCP and Azure credential-chain names are read by the provider SDKs, not by that list: they are declared on the operator's ruling of 2026-10-18 (U9b1's ruling 5), so MB4's collision check refuses a binding of them, and no cloud route was exercised to measure them"
-}"#;
-
-/// Claude's MCP facts that the scaffold's claude can admit: carriage, and
-/// the cold and replacement shapes without hands, because the scaffold
-/// gives no claude seat hands.
-const CLAUDE_MCP: &str = r#"{
-  "carriage": {
-    "measured": "U0 C05 and C06 (claude 2.1.287, Linux, 2026-10-03): an engine-written --mcp-config under --strict-mcp-config started the engine sentinel, listed it in system/init and answered its tools/call, without and with the hands server (docs/evidence/adapters/slice-two-mcp-isolation.md)"
+/// The scaffold's claude adapter template: decision 0021's trust declaration
+/// (ruling 2's trusted tier — the starter's gate seats compile against it —
+/// and an `uncontracted` egress), the names Claude Code reads to authenticate
+/// as `adapters/claude.json` declares them (MB4; U7d3 L2, held equal by
+/// `init_doctor`), Claude's cold and replacement MCP facts without hands
+/// (because the scaffold gives no claude seat hands), the measured `--effort`
+/// levels from `claude --help`, and the unmeasured `resume` block showing the
+/// shape an operator's measurement goes into (proposed decision 0056
+/// ruling 5). `claude_with_grants` splices the work-seat tool map into
+/// `tool_permissions.names` and `claude_native_capabilities()` into
+/// `native_capabilities`.
+const CLAUDE: &str = r#"{
+  "provider": "claude",
+  "trust_tier": "trusted",
+  "egress": "uncontracted",
+  "harness_auth": {
+    "names": [
+      "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_AWS_API_KEY",
+      "ANTHROPIC_FOUNDRY_API_KEY", "ANTHROPIC_FOUNDRY_AUTH_TOKEN", "AWS_ACCESS_KEY_ID",
+      "AWS_BEARER_TOKEN_BEDROCK", "AWS_PROFILE", "AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN",
+      "AZURE_CLIENT_CERTIFICATE_PASSWORD", "AZURE_CLIENT_CERTIFICATE_PATH", "AZURE_CLIENT_ID",
+      "AZURE_CLIENT_SECRET", "AZURE_PASSWORD", "AZURE_TENANT_ID", "AZURE_USERNAME",
+      "CLAUDE_CODE_OAUTH_TOKEN", "GOOGLE_APPLICATION_CREDENTIALS"
+    ],
+    "measured": "Claude Code 2.1.299 (Linux, 2026-10-17; claude --version reads '2.1.299 (Claude Code)'): strings -n 8 of the installed binary holds one array literal of its provider credential variables, the seven ANTHROPIC_*, AWS_BEARER_TOKEN_BEDROCK and CLAUDE_CODE_OAUTH_TOKEN names here, defined beside its CLAUDE_CODE_SKIP_*_AUTH switches and its provider endpoint table. The twelve AWS, GCP and Azure credential-chain names are read by the provider SDKs, not by that list: they are declared on the operator's ruling of 2026-10-18 (U9b1's ruling 5), so MB4's collision check refuses a binding of them, and no cloud route was exercised to measure them"
   },
-  "shapes": [
-    {
-      "invocation": "cold",
-      "hands": "none",
-      "measured_on": {"harness": "claude", "binary": "claude", "version": "2.1.287", "host": "linux"},
-      "ambient": {
-        "measured": "U0 C03 and C05: under --strict-mcp-config with an explicit empty or engine --mcp-config no planted user, project or plugin sentinel started and no claude.ai connector loaded while the engine sentinel answered; C07's managed-file refusal applies"
-      },
-      "native_write": {"unsupported": "U0 C09b: native Write was allowed outside the cwd"},
-      "store_read": {"unsupported": "U0 C09b: native Read read the 0600 store canary"},
-      "process_read": {
-        "unmeasured": "U0 C09b: no mechanism excludes it; Claude's permission check blocked the one Bash probe of /proc/<pid>/environ, and native Read on /proc was not probed"
-      }
+  "binary": "claude",
+  "driver": ["{brokkr}", "driver", "claude", "--", "--permission-mode", "acceptEdits"],
+  "models": {
+    "fable": "claude-fable-5-2",
+    "opus": "claude-opus-5-5",
+    "sonnet": "claude-sonnet-5-5",
+    "haiku": "claude-haiku-4-5-20251001"
+  },
+  "judges": ["fable", "opus"],
+  "model_flag": "--model",
+  "efforts": ["low", "medium", "high", "xhigh", "max"],
+  "effort_flag": "--effort",
+  "tool_permissions": {"flag": "--allowedTools", "separator": ",", "names": {}},
+  "mcp": {
+    "carriage": {
+      "measured": "U0 C05 and C06 (claude 2.1.287, Linux, 2026-10-03): an engine-written --mcp-config under --strict-mcp-config started the engine sentinel, listed it in system/init and answered its tools/call, without and with the hands server (docs/evidence/adapters/slice-two-mcp-isolation.md)"
     },
-    {
-      "invocation": "replacement",
-      "hands": "none",
-      "measured_on": {"harness": "claude", "binary": "claude", "version": "2.1.308", "host": "linux"},
-      "ambient": {
-        "measured": "U0b C12 (the production empty set, inline) and C13 (strict, engine, inline), A then B in the same HOME and workdir, after C11's positive control answered user, project and plugin: no planted sentinel started while the engine answered, and C13's native OFF held; C07r (cold) and C16: a managed MCP file refuses before any start"
+    "shapes": [
+      {
+        "invocation": "cold",
+        "hands": "none",
+        "measured_on": {"harness": "claude", "binary": "claude", "version": "2.1.287", "host": "linux"},
+        "ambient": {
+          "measured": "U0 C03 and C05: under --strict-mcp-config with an explicit empty or engine --mcp-config no planted user, project or plugin sentinel started and no claude.ai connector loaded while the engine sentinel answered; C07's managed-file refusal applies"
+        },
+        "native_write": {"unsupported": "U0 C09b: native Write was allowed outside the cwd"},
+        "store_read": {"unsupported": "U0 C09b: native Read read the 0600 store canary"},
+        "process_read": {
+          "unmeasured": "U0 C09b: no mechanism excludes it; Claude's permission check blocked the one Bash probe of /proc/<pid>/environ, and native Read on /proc was not probed"
+        }
       },
-      "native_write": {
-        "unmeasured": "U0b C18: native Write outside the workdir was not granted under acceptEdits, Claude's permission check, which is not an isolation mechanism; U0 C09b on 2.1.287 allowed it, and no confinement was measured"
-      },
-      "store_read": {
-        "unsupported": "U0b C18: native Read read the 0600 store canary at its production path in the workdir"
-      },
-      "process_read": {
-        "unmeasured": "U0b C18: not probed; Claude's permission check blocked the Bash probe, and that check is not an isolation mechanism"
+      {
+        "invocation": "replacement",
+        "hands": "none",
+        "measured_on": {"harness": "claude", "binary": "claude", "version": "2.1.308", "host": "linux"},
+        "ambient": {
+          "measured": "U0b C12 (the production empty set, inline) and C13 (strict, engine, inline), A then B in the same HOME and workdir, after C11's positive control answered user, project and plugin: no planted sentinel started while the engine answered, and C13's native OFF held; C07r (cold) and C16: a managed MCP file refuses before any start"
+        },
+        "native_write": {
+          "unmeasured": "U0b C18: native Write outside the workdir was not granted under acceptEdits, Claude's permission check, which is not an isolation mechanism; U0 C09b on 2.1.287 allowed it, and no confinement was measured"
+        },
+        "store_read": {
+          "unsupported": "U0b C18: native Read read the 0600 store canary at its production path in the workdir"
+        },
+        "process_read": {
+          "unmeasured": "U0b C18: not probed; Claude's permission check blocked the Bash probe, and that check is not an isolation mechanism"
+        }
       }
+    ]
+  },
+  "resume": {
+    "boxed-workspace": {
+      "status": "unmeasured",
+      "identity": {"unknown": "this workspace has measured no resumed invocation"},
+      "classes": ["work"],
+      "boundaries": ["namespace", "seatbelt", "container"],
+      "hands": "boxed",
+      "reason": "scaffolded, never measured: whether a resumed session enforces this seat's permission mode, tool list and MCP config is exactly what has to be observed before a retry may rejoin one"
     }
-  ]
+  }
 }"#;
 
-/// The scaffold's claude adapter: decision 0021's trust declaration
-/// (ruling 2's trusted tier — the starter's gate seats compile against
-/// it — and an `uncontracted` egress) plus the tool map. `names`
-/// is the union of every allowance the scaffold wrote — the work set,
-/// which carries the gate set inside it — because a name any agent's
-/// `tools.allow` lists must be expressible here or the scaffold's own
-/// compile refuses. Where nothing was recognized the map holds the base
-/// set alone, and the README carries the sentence that says which it is.
-fn claude(grants: &Grants) -> String {
+/// Materialize the scaffold's claude adapter from `template`, splicing in the
+/// work-seat tool map (`names` is the union of every allowance the scaffold
+/// wrote — the work set, which carries the gate set inside it — because any
+/// name listed in an agent's `tools.allow` must be expressible here or the
+/// scaffold's compile refuses) and `claude_native_capabilities()` (decision
+/// 0065 ruling 4: both native powers denied by name since a scaffold grants
+/// neither).
+fn claude_with_grants(template: &str, grants: &Grants) -> String {
+    let mut adapter: Value =
+        serde_json::from_str(template).expect("the scaffold's claude template is JSON");
     let mut names = Map::new();
     for tool in &grants.work {
         names.insert(tool.name.to_string(), json!(tool.permission));
     }
-    let mcp: Value = serde_json::from_str(CLAUDE_MCP).expect("claude's MCP facts are JSON");
-    let auth: Value = serde_json::from_str(CLAUDE_AUTH).expect("claude's auth names are JSON");
-    let adapter = json!({
-        "provider": "claude",
-        "trust_tier": "trusted",
-        "egress": "uncontracted",
-        "harness_auth": auth,
-        "binary": "claude",
-        "driver": ["{brokkr}", "driver", "claude", "--", "--permission-mode", "acceptEdits"],
-        "models": {
-            "fable": "claude-fable-5-2",
-            "opus": "claude-opus-5-5",
-            "sonnet": "claude-sonnet-5-5",
-            "haiku": "claude-haiku-4-5-20251001"
-        },
-        "judges": ["fable", "opus"],
-        "model_flag": "--model",
-        // The levels the installed CLI names, measured rather than
-        // assumed — `claude --help` spells them out beside `--effort`.
-        "efforts": ["low", "medium", "high", "xhigh", "max"],
-        "effort_flag": "--effort",
-        "tool_permissions": {"flag": "--allowedTools", "separator": ",", "names": names},
-        "mcp": mcp,
-        // Decision 0065 ruling 4: what this harness can already reach on
-        // its own, and how each such power is switched on and off. A
-        // scaffold grants nothing, so a stranger's first seats are
-        // launched with both denied by name — the same assessment the
-        // shipped adapter carries, word for word, evidence limits included.
-        "native_capabilities": claude_native_capabilities(),
-        // What has been MEASURED about resuming this provider here, in
-        // this workspace, on this machine: nothing (proposed decision
-        // 0056 ruling 5). The scaffold could omit the key — absence
-        // reads as unmeasured and enables nothing — and writes it
-        // anyway, because a stranger's first adapter should show the
-        // shape a measurement would go into, and because "nobody has
-        // looked" is a different statement from "we looked and it
-        // cannot". Filling it in is the operator's own measurement, and
-        // only a `supported` entry naming a measured version and all
-        // four evidence references ever enables a rejoin.
-        "resume": {
-            "boxed-workspace": {
-                "status": "unmeasured",
-                "identity": {"unknown": "this workspace has measured no resumed invocation"},
-                "classes": ["work"],
-                "boundaries": ["namespace", "seatbelt", "container"],
-                "hands": "boxed",
-                "reason": "scaffolded, never measured: whether a resumed session enforces \
-                           this seat's permission mode, tool list and MCP config is exactly \
-                           what has to be observed before a retry may rejoin one"
-            }
-        }
-    });
+    adapter["tool_permissions"]["names"] = Value::Object(names);
+    adapter["native_capabilities"] = claude_native_capabilities();
     format!(
         "{}\n",
         serde_json::to_string_pretty(&adapter).expect("the claude adapter serializes")
@@ -572,10 +653,11 @@ const DSH: &str = r#"{
 }
 "#;
 
-/// Write the starter's DSH adapter with the measured native controls.
-fn dsh() -> String {
+/// Write the starter's DSH adapter from `template` with the measured native
+/// controls.
+fn dsh_with_native_capabilities(template: &str) -> String {
     let mut adapter: Value =
-        serde_json::from_str(DSH).expect("the scaffold's dsh template is JSON");
+        serde_json::from_str(template).expect("the scaffold's dsh template is JSON");
     adapter["native_capabilities"] = dsh_native_capabilities();
     format!("{adapter:#}\n")
 }

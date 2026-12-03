@@ -831,3 +831,49 @@ fn the_scaffolded_ship_seat_calls_the_ledger_by_its_new_path() {
         ]
     );
 }
+
+/// Every scaffoldable CLI descriptor in `init::adapters::DESCRIPTORS` aligns
+/// with `brokkr_protocol::adapter_data::AdapterKind`, the protocol's option
+/// grammar, and the JSON declaration it materializes (decision 0133 ruling 6).
+#[test]
+fn scaffold_descriptors_align_with_adapter_kind_and_protocol_grammar() {
+    use brokkr_protocol::adapter_data::AdapterKind;
+    use brokkr_protocol::native_controls::grammar;
+
+    let clis: Vec<Cli> = super::adapters::DESCRIPTORS.iter().map(|d| d.cli).collect();
+    assert_eq!(clis, [Cli::Claude, Cli::Codex, Cli::Dsh]);
+    assert_eq!(super::adapters::default_cli(), Cli::Claude);
+    assert_eq!(super::adapters::default_gate_cli(), Cli::Claude);
+
+    let base_grants = super::grants(None);
+    for entry in &super::adapters::DESCRIPTORS {
+        let name = entry.kind.command_name();
+        assert_eq!(super::adapters::descriptor(entry.cli).kind, entry.kind);
+        assert_eq!(entry.cli.binary(), name);
+        assert_eq!(AdapterKind::parse(name), Some(entry.kind));
+        assert_eq!(
+            entry.tool_permissions,
+            grammar::list_of(name, "--allowedTools").is_some(),
+            "{name} tool_permissions"
+        );
+        assert_eq!(
+            entry.harness_hands,
+            grammar::grammar(name).is_some_and(|table| table
+                .parse(&["--sandbox".into(), "read-only".into()])
+                .is_ok()),
+            "{name} harness_hands"
+        );
+
+        let declared: serde_json::Value =
+            serde_json::from_str(&super::adapters::declaration(entry.cli, &base_grants))
+                .expect("scaffold declaration is valid JSON");
+        assert_eq!(declared["provider"], name);
+        assert_eq!(declared["binary"], name);
+        assert_eq!(declared["driver"][2], name);
+        assert_eq!(declared["trust_tier"] == "trusted", entry.can_hold_gate);
+        assert_eq!(
+            declared["judges"].as_array().is_some_and(|j| !j.is_empty()),
+            entry.can_hold_gate
+        );
+    }
+}

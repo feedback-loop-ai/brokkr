@@ -11,16 +11,20 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 
+use super::descriptor::{self, McpCarrier};
 use super::grammar::{self, Command, Effect, ListKind};
 use super::State;
+use crate::adapter_data::AdapterKind;
 use crate::hands_data::SERVER_NAME;
 use crate::object::{self, Member};
 
 pub mod agy;
 mod config;
+mod hands_transport;
 pub mod qoder;
 
 pub use config::mcp_config;
+pub(crate) use hands_transport::untransported;
 
 /// One value as the body of a TOML basic string (rebuild unit 13-fix-c,
 /// R2): the ONE encoder every value interpolated into a Codex TOML
@@ -399,7 +403,7 @@ impl<'a> Servers<'a> {
     /// this transport, whose path the final check binds (#896), so its
     /// arguments carry no MCP option and no broker rides beside them.
     fn carried(&self, harness: &str, controls: &[(&str, &Vec<String>)]) -> bool {
-        if harness == "dsh" {
+        if descriptor::mcp_carrier(harness) == McpCarrier::DshOverlay {
             return controls.is_empty() && self.brokers.is_empty() && self.hands.is_some();
         }
         let (Some(owed), Some(read)) = (self.named(), read(harness, controls)) else {
@@ -439,9 +443,11 @@ impl<'a> Servers<'a> {
             .filter(|control| mcp_option(harness, control))
             .collect();
         let empty = controls.is_empty() && self.hands.is_none() && self.brokers.is_empty();
-        let carried = match harness {
-            "claude" | "lanetally" | "codex" => empty || self.carried(harness, &controls),
-            _ => true,
+        let carried = match descriptor::mcp_carrier(harness) {
+            McpCarrier::ClaudeDocument | McpCarrier::CodexConfig => {
+                empty || self.carried(harness, &controls)
+            }
+            McpCarrier::DshOverlay | McpCarrier::OutOfBand => true,
         };
         carried && removes.len() == removed.len() && removes == owed
     }
@@ -456,7 +462,8 @@ impl<'a> Servers<'a> {
 /// no byte.
 fn allowing(fragment: &[String], mut expanded: Vec<String>, allowance: &[String]) -> Vec<String> {
     for (at, flag) in fragment.iter().enumerate() {
-        let allows = grammar::list_of("claude", flag) == Some(ListKind::Allow);
+        let allows =
+            grammar::list_of(AdapterKind::Claude.command_name(), flag) == Some(ListKind::Allow);
         if let (true, Some(value)) = (allows, expanded.get_mut(at + 1)) {
             let allowed = (Some(value.as_str())
                 .filter(|value| !value.is_empty())
@@ -472,13 +479,15 @@ fn allowing(fragment: &[String], mut expanded: Vec<String>, allowance: &[String]
 /// MCP or a document for Claude's grammar, and an assignment into the
 /// `mcp_servers` table for Codex.
 fn mcp_option(harness: &str, (name, values): &(&str, &Vec<String>)) -> bool {
-    match harness {
-        "codex" => {
+    match descriptor::mcp_carrier(harness) {
+        McpCarrier::CodexConfig => {
             *name == "--config"
                 && (values.iter())
                     .any(|value| grammar::config_under(&grammar::config_key(value), "mcp_servers"))
         }
-        _ => matches!(*name, "--strict-mcp-config" | "--mcp-config"),
+        McpCarrier::ClaudeDocument | McpCarrier::DshOverlay | McpCarrier::OutOfBand => {
+            matches!(*name, "--strict-mcp-config" | "--mcp-config")
+        }
     }
 }
 
@@ -501,8 +510,8 @@ fn read_object<T: DeserializeOwned>(text: &str) -> serde_json::Result<T> {
 /// assignments of each server and nothing else. `None` where they are not
 /// exactly one such reading.
 fn read(harness: &str, controls: &[(&str, &Vec<String>)]) -> Option<BTreeMap<String, Entry>> {
-    match harness {
-        "claude" | "lanetally" => {
+    match descriptor::mcp_carrier(harness) {
+        McpCarrier::ClaudeDocument => {
             let (mut strict, mut documents) = (0, Vec::new());
             for (name, values) in controls {
                 match (*name, values.as_slice()) {
@@ -517,8 +526,8 @@ fn read(harness: &str, controls: &[(&str, &Vec<String>)]) -> Option<BTreeMap<Str
             let read = read_object::<Document>(document).ok();
             read.filter(|_| strict == 1).map(|read| read.servers.0)
         }
-        "codex" => codex_entries(controls),
-        _ => None,
+        McpCarrier::CodexConfig => codex_entries(controls),
+        McpCarrier::DshOverlay | McpCarrier::OutOfBand => None,
     }
 }
 
@@ -684,62 +693,6 @@ fn toml_strings(text: &str) -> Option<Vec<String>> {
         }
     }
     Some(values)
-}
-
-/// The first part of the box's whole transport that the typed hands
-/// `hands` do not carry at `provider` (rebuild unit 13-fix-c, R1): strict
-/// MCP and the MCP document for Claude and LaneTally, whose include
-/// restriction and workspace allowance the composer writes itself; the
-/// sandbox class and the server's three bindings for Codex, the class
-/// carried by `--sandbox` or by the engine's permission profile bound to
-/// `bound` (U9c1; operator ruling 4 of 2026-10-23).
-pub(crate) fn untransported(
-    provider: &str,
-    hands: &Command,
-    bound: grammar::Bound<'_>,
-) -> Option<&'static str> {
-    let named = |name: &str| hands.nodes.iter().any(|node| node.name() == name);
-    let profiled = || matches!(grammar::profile(hands, bound), Ok(Some(_)));
-    let bound = |part: &str| {
-        let key = format!("mcp_servers.{}.{part}", crate::hands_data::SERVER_NAME);
-        hands
-            .nodes
-            .iter()
-            .filter(|node| node.name() == "--config")
-            .flat_map(|node| &node.values)
-            .any(|value| grammar::config_key(value) == key)
-    };
-    let owed: Vec<(bool, &'static str)> = match provider {
-        "claude" | "lanetally" => vec![
-            (
-                named("--strict-mcp-config"),
-                "strict MCP configuration ('--strict-mcp-config')",
-            ),
-            (named("--mcp-config"), "MCP document ('--mcp-config')"),
-        ],
-        "codex" => vec![
-            (
-                named("--sandbox") || profiled(),
-                "sandbox class ('--sandbox' or the engine's permission profile)",
-            ),
-            (
-                bound("command"),
-                "server command binding ('mcp_servers.brokkr.command')",
-            ),
-            (
-                bound("args"),
-                "server arguments binding ('mcp_servers.brokkr.args')",
-            ),
-            (
-                bound("default_tools_approval_mode"),
-                "server approval binding ('mcp_servers.brokkr.default_tools_approval_mode')",
-            ),
-        ],
-        _ => Vec::new(),
-    };
-    owed.into_iter()
-        .find(|(present, _)| !present)
-        .map(|(_, what)| what)
 }
 
 /// The first AUTHORED effect that configures a capability server, loads a

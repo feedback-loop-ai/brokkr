@@ -30,6 +30,7 @@ use serde_json::Value;
 use std::collections::BTreeMap;
 mod access;
 mod boundary;
+pub(crate) mod descriptor;
 pub mod dsh;
 pub use access::Access;
 pub use dsh::Overlay;
@@ -38,6 +39,7 @@ mod listed;
 pub mod mcp;
 pub(crate) mod read;
 
+use descriptor::{CompositionKind, DeliveryCheck};
 use grammar::{Command, Effect, ListKind};
 mod floor;
 use floor::floor;
@@ -168,11 +170,7 @@ impl Provenance {
 /// has: a launch answers for every name here, ON or OFF, or it is refused.
 /// Other harnesses carry their own declared uncertainty.
 pub fn known_powers(harness: &str) -> &'static [&'static str] {
-    match harness {
-        "codex" => &["web-search"],
-        "claude" | "dsh" => &["web-search", "web-fetch"],
-        _ => &[],
-    }
+    descriptor::by_name(harness).map_or(&[], |d| d.known_powers)
 }
 
 /// An array of strings at `path`, or what is wrong with it. `None` where
@@ -1486,7 +1484,7 @@ pub fn reassemble(segments: &[Segment], argv: &[String]) -> Result<(), String> {
 /// dropped from a segment that would then claim to be complete.
 pub fn native_segment(harness: &str, controls: &Controls) -> Result<Segment, Refusal> {
     let composed = compose_for_provider(harness, &[], &[], controls)?;
-    if has_selection(controls) && !matches!(harness, "claude" | "lanetally") {
+    if has_selection(controls) && !descriptor::supports_tool_lists(harness) {
         return Err(unconsumed(harness, "a tool selection"));
     }
     Ok(Segment {
@@ -1734,8 +1732,9 @@ pub fn judge_final_with(
     let refuse = |problem: Vec<Piece<'_>>| unchecked(harness, problem);
     // A modelled harness has both its grammar and the shape its driver
     // serves; one without either is read by neither (unit 26c).
-    let shape = ServingShape::of(harness);
-    let (Some(table), Some(shape)) = (grammar::grammar(harness), shape) else {
+    let Some((table, shape)) =
+        descriptor::by_name(harness).and_then(|d| Some((d.grammar?, d.serving_shape?)))
+    else {
         return Err(refuse(vec![Piece::Words(
             "has no modelled grammar, so no capability state can be read from it",
         )]));
@@ -2030,7 +2029,7 @@ fn sealed_inputs(
     if !direct.is_empty() {
         let Some(flag) = dialect
             .permissions
-            .filter(|_| matches!(harness, "claude" | "lanetally"))
+            .filter(|_| descriptor::supports_tool_lists(harness))
         else {
             return refuse(vec![Piece::Words(
                 "is sealed with local permissions its harness has no tool list for",
@@ -2038,7 +2037,7 @@ fn sealed_inputs(
         };
         lowering.extend([flag.flag.clone(), direct.join(&flag.separator)]);
     }
-    if local.sandbox != SandboxIntent::Unspecified && harness != "codex" {
+    if local.sandbox != SandboxIntent::Unspecified && descriptor::sandbox_flag(harness).is_none() {
         return refuse(vec![Piece::Words(
             "is sealed with a sandbox class in its typed local declaration, which its harness \
              has no established mapping for (design D5.3)",
@@ -2190,7 +2189,7 @@ fn sealed_inputs(
     // Each other contribution carries only effects whose meaning is
     // established (F4): the template's one permission mode on a harness
     // with tool lists; a measured OFF in the plan's own controls alone.
-    let lists = matches!(harness, "claude" | "lanetally");
+    let lists = descriptor::supports_tool_lists(harness);
     let mode = ("--permission-mode", &vec!["acceptEdits".to_string()]);
     for (source, state) in [
         (TEMPLATE, &template),
@@ -2294,7 +2293,7 @@ fn sealed_inputs(
             ]);
         }
     }
-    if harness == "codex" {
+    if descriptor::delivery(harness) == DeliveryCheck::MeasuredOff {
         if let Some(capability) = denied
             .iter()
             .find(|capability| !native.off().any(|off| off == capability.as_str()))
@@ -2353,7 +2352,7 @@ fn effect(expressed: &Expressed) -> Vec<Piece<'_>> {
 /// command carries its composition in its staged overlay, not its argv,
 /// and is not judged here.
 fn carried(harness: &str, composition: &State, state: &State) -> Result<(), Refusal> {
-    if harness == "dsh" {
+    if descriptor::composition(harness) == CompositionKind::DshOverlay {
         return Ok(());
     }
     let mut unmatched: Vec<&Expressed> = state.effects.iter().collect();
@@ -2414,22 +2413,23 @@ fn denies(pattern: &str, tool: &str) -> bool {
 /// 2026-09-27).
 fn delivered(harness: &str, controls: &Controls, state: &State) -> Result<(), Refusal> {
     let refuse = |problem: Vec<Piece<'_>>| Err(unchecked(harness, problem));
-    if harness == "codex" {
-        if let Some(capability) = controls
-            .denied
-            .iter()
-            .find(|capability| !state.off().any(|off| off == capability.as_str()))
-        {
-            return refuse(vec![
-                Piece::Words("leaves "),
-                Piece::Capability(capability),
-                Piece::Words(" on, which its plan denies by its measured OFF"),
-            ]);
+    match descriptor::delivery(harness) {
+        DeliveryCheck::MeasuredOff => {
+            if let Some(capability) = controls
+                .denied
+                .iter()
+                .find(|capability| !state.off().any(|off| off == capability.as_str()))
+            {
+                return refuse(vec![
+                    Piece::Words("leaves "),
+                    Piece::Capability(capability),
+                    Piece::Words(" on, which its plan denies by its measured OFF"),
+                ]);
+            }
+            return Ok(());
         }
-        return Ok(());
-    }
-    if !matches!(harness, "claude" | "lanetally") {
-        return Ok(());
+        DeliveryCheck::ToolLists => {}
+        DeliveryCheck::None => return Ok(()),
     }
     let include = state.lists(ListKind::Include).last();
     let deny: Vec<&String> = state.lists(ListKind::Deny).flatten().collect();
@@ -2706,17 +2706,21 @@ pub fn declared_values(harness: &str, node: &grammar::Node) -> Result<(), String
         }
         Effect::Control(grammar::Power::Permission) if !node.values.is_empty() => {
             let classes = CLASSES.map(SandboxIntent::word);
-            match (harness, node.name()) {
-                ("codex", "--sandbox") if classes.contains(&node.values[0].as_str()) => Ok(()),
-                ("codex", "--sandbox") => Err(format!(
-                    "names a value outside its bounded set: {}",
-                    classes.join(", ")
-                )),
-                _ => Err(
+            if descriptor::sandbox_flag(harness) == Some(node.name()) {
+                if classes.contains(&node.values[0].as_str()) {
+                    Ok(())
+                } else {
+                    Err(format!(
+                        "names a value outside its bounded set: {}",
+                        classes.join(", ")
+                    ))
+                }
+            } else {
+                Err(
                     "is a permission control whose values the engine records no bounded \
                           set for, so no declared value of it can be read"
                         .to_string(),
-                ),
+                )
             }
         }
         _ => Ok(()),
@@ -3625,11 +3629,12 @@ fn compose_bound(
         )
     };
     let selects = has_selection(controls);
-    if provider != "dsh" && !controls.overlay.is_empty() {
+    let kind = descriptor::composition(provider);
+    if kind != CompositionKind::DshOverlay && !controls.overlay.is_empty() {
         return Err(unconsumed(provider, "a DSH overlay").into());
     }
-    match provider {
-        "codex" => {
+    match kind {
+        CompositionKind::ManagedArgv => {
             if selects {
                 return Err(unconsumed(provider, "a tool selection").into());
             }
@@ -3639,7 +3644,7 @@ fn compose_bound(
             parse_origin(provider, &controls.argv, false)?;
             Ok(composed(extra, controls.argv.clone(), None))
         }
-        "claude" | "lanetally" => {
+        CompositionKind::ToolLists => {
             let listing = Listing {
                 provider,
                 controls,
@@ -3648,17 +3653,16 @@ fn compose_bound(
             };
             listed(listing, extra).map(|extra| composed(extra, Vec::new(), None))
         }
-        "dsh" | "exec" => {
+        CompositionKind::DshOverlay => {
             dsh::argv_free(provider, controls)?;
-            let web = if provider == "dsh" {
-                Some(dsh::compose(controls)?)
-            } else {
-                None
-            };
-            Ok(composed(extra, Vec::new(), web))
+            Ok(composed(extra, Vec::new(), Some(dsh::compose(controls)?)))
+        }
+        CompositionKind::ArgvFree => {
+            dsh::argv_free(provider, controls)?;
+            Ok(composed(extra, Vec::new(), None))
         }
         // An opaque custom driver: the plan rides its input as data.
-        _ => Ok(composed(extra, controls.argv.clone(), None)),
+        CompositionKind::Opaque => Ok(composed(extra, controls.argv.clone(), None)),
     }
 }
 

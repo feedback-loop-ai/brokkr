@@ -5,11 +5,7 @@
 
 use super::AdapterKind;
 
-/// The provider row dsh's headless profile boots its agent on when the
-/// pinned model names none. A patch overlay replaces the targeted row's
-/// WHOLE config (dsh-base's own words), so the overlay that pins a
-/// model must restate the provider or the boot loses it.
-const DSH_PROVIDER: &str = "deepseek-official";
+use crate::native_controls::descriptor::DSH_DEFAULT_ROUTE as DSH_PROVIDER;
 
 /// A concrete model id split on its FIRST `/`: the route it names, if
 /// any, and the id that route serves.
@@ -41,15 +37,9 @@ pub fn dsh_route(model_id: &str) -> &str {
 impl AdapterKind {
     /// The route this driver serves `model_id` on, where it has one.
     pub fn served_route(self, model_id: &str) -> Option<&str> {
-        match self {
-            AdapterKind::Dsh => Some(dsh_route(model_id)),
-            AdapterKind::Claude
-            | AdapterKind::Lanetally
-            | AdapterKind::Codex
-            | AdapterKind::Qoder
-            | AdapterKind::Agy
-            | AdapterKind::Exec => split_route(model_id).0,
-        }
+        split_route(model_id)
+            .0
+            .or(crate::native_controls::descriptor::of(self).default_route)
     }
 }
 
