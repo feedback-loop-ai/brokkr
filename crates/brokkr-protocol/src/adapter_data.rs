@@ -41,7 +41,11 @@ pub use transcript_kind::{driver_kind, driver_kinds, Kind as TranscriptKind};
 /// (decision 0132 ruling 8) as the one home of both the standings and their
 /// shape names: `brokkr-runtime` offers an agy seat its declared root only
 /// for a pair listed here (R5), and `brokkr-drivers` rejoins only an input
-/// stating a listed standing against its paired shape (R6).
+/// stating a listed standing against its paired shape (R6). R6 continues to
+/// guard a wrapped seat (a custom command that itself invokes
+/// `brokkr driver agy`), while alternate `brokkr driver` spellings such as
+/// `driver -- agy` no longer run the `agy` driver and are refused before
+/// launch (#1481).
 pub const AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2] = [
     (
         (brokkr_core::realms::NOT_APPLICABLE, "none"),

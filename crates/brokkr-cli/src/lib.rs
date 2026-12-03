@@ -121,7 +121,10 @@ enum Cmd {
     Runs(RunsArgs),
     Realms(RealmsArgs),
     CrossRun(verbs::analytics::CrossRunCmd),
-    Driver(DriverArgs),
+    Driver {
+        args: DriverArgs,
+        argv: Vec<std::ffi::OsString>,
+    },
     Hands {
         command: HandsCommand,
     },
@@ -712,11 +715,17 @@ pub fn main() -> ExitCode {
     if let Some(args) = dsh_sandbox_runner_args() {
         return dsh_sandbox_runner(args);
     }
-    let (argv, moved) = respelled(std::env::args_os());
+    let raw_argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let (argv, moved) = respelled(raw_argv.iter().cloned());
     if let Some(moved) = moved {
         eprintln!("{moved}");
     }
-    match Cli::try_parse_from(argv).map(run) {
+    match Cli::try_parse_from(argv).map(|mut parsed| {
+        if let Cmd::Driver { argv, .. } = &mut parsed.command {
+            *argv = raw_argv;
+        }
+        run(parsed)
+    }) {
         Ok(Ok(code)) => code,
         Ok(Err(e)) => report(&e),
         Err(usage) => Exit::of_parse(&usage).into(),
@@ -1380,7 +1389,7 @@ fn run_with(
         Cmd::Hands { command } => hands::run(command),
         Cmd::Probe { command } => probe::probe(workspace, command),
         Cmd::Broker { command } => broker::run(command),
-        Cmd::Driver(args) => setup::driver(args),
+        Cmd::Driver { args, argv } => setup::driver(args, &argv),
         Cmd::Compare(args) => readouts::compare(workspace, args),
         Cmd::Grouped(command) => grouped(workspace, command),
         Cmd::FakeDriver(args) => setup::fake_driver(args),

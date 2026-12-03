@@ -621,6 +621,7 @@ pub mod brokkr_runtime::argv
 pub struct brokkr_runtime::argv::Executable(_)
 impl brokkr_runtime::argv::Executable
 pub fn brokkr_runtime::argv::Executable::current() -> brokkr_runtime::argv::Executable
+pub fn brokkr_runtime::argv::driver_dispatch(&[alloc::string::String]) -> core::option::Option<(&str, &[alloc::string::String])>
 pub mod brokkr_runtime::boundary
 pub enum brokkr_runtime::boundary::Offer
 pub brokkr_runtime::boundary::Offer::MissingTool(&'static str)

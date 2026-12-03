@@ -7,6 +7,14 @@ which of those the provider **cannot** express, written as the explicit
 string `"unsupported"` rather than left to be inferred from an empty
 map. Adding a provider or a model is a file edit, not a release.
 
+A built-in driver is spelled `["{brokkr}", "driver", "<kind>", …]` with an
+optional `--` directly behind `<kind>` (the one spelling the engine's reader
+recognizes); any other spelling of the `driver` verb — such as
+`["{brokkr}", "driver", "--", "<kind>"]`, or two leading `--` escapes on an
+adapter whose payload drops the second — is refused when the seat starts
+before any harness launches, file is written, or protocol line is emitted
+([#1481](https://github.com/feedback-loop-ai/brokkr/issues/1481)).
+
 `brokkr doctor` reports what each adapter can actually reach on this
 machine, and refuses to guess about the rest:
 
@@ -970,7 +978,10 @@ under whatever adapter text it was reached (rule R6). When rejoin does not apply
 an older library whose adapter lacks `record_kinds` or the standing's paired
 `supported` shape, or any agy site at a third standing whose command the engine
 reads as the `agy` driver — the seat is offered nothing and launches cold with
-no notice; a seat reached by another command at an unlisted standing can be
+no notice; a seat reached by another command at an unlisted standing (such as a wrapper
+script; alternate `brokkr driver` spellings like `driver -- agy` no longer run
+the `agy` driver and are refused before launch,
+[#1481](https://github.com/feedback-loop-ai/brokkr/issues/1481)) can be
 offered a session, which the driver declines cold with `resume_refusal:
 "restrictions-unavailable"`. Version matching stays exact per shape: when
 another `agy` version is installed (including after a self-update), the

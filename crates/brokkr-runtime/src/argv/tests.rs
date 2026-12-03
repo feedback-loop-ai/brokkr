@@ -152,3 +152,29 @@ fn an_executable_reads_as_its_path_or_the_empty_one() {
     let current = std::env::current_exe().ok();
     assert_eq!(*ENGINE, Executable(current));
 }
+
+/// `driver_dispatch` is the one public entry into `Dispatch::of` (#1481) and
+/// returns the exact `(kind, tail)` pair or `None` for every shape.
+#[test]
+fn driver_dispatch_returns_the_exact_reading_of_dispatch_of() {
+    let cases = [
+        strings(&["{brokkr}", "driver", "claude", "--", "--model", "m"]),
+        strings(&["{brokkr}", "driver", "claude", "--model", "m"]),
+        strings(&["{brokkr}", "driver", "claude", "--", "--", "y"]),
+        strings(&["{brokkr}", "driver", "--", "agy"]),
+        strings(&["{brokkr}", "driver", "exec"]),
+        strings(&["{brokkr}", "driver"]),
+        strings(&["{brokkr}", "run", "claude"]),
+        strings(&[]),
+    ];
+    for argv in &cases {
+        let expected = match Dispatch::of(argv) {
+            Dispatch::Driver { kind, tail } => Some((kind, tail)),
+            Dispatch::Raw => None,
+        };
+        assert_eq!(driver_dispatch(argv), expected, "{argv:?}");
+    }
+    let escaped = strings(&["{brokkr}", "driver", "--", "agy"]);
+    assert_eq!(driver_dispatch(&escaped), Some(("--", &escaped[3..])));
+    assert_eq!(driver_dispatch(&strings(&["{brokkr}", "driver"])), None);
+}

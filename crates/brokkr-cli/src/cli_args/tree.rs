@@ -449,7 +449,10 @@ impl From<SystemCmd> for Cmd {
 impl From<EngineCmd> for Cmd {
     fn from(command: EngineCmd) -> Cmd {
         match command {
-            EngineCmd::Driver(args) => Cmd::Driver(args),
+            EngineCmd::Driver(args) => Cmd::Driver {
+                args,
+                argv: Vec::new(),
+            },
             EngineCmd::Hands { command } => Cmd::Hands { command },
             EngineCmd::Bridge(args) => Cmd::Bridge(args),
             EngineCmd::Broker { command } => Cmd::Broker { command },
@@ -496,18 +499,23 @@ impl Parser for Cli {
         ) {
             return Err(err);
         }
-        <Self as clap::CommandFactory>::command()
+        match <Self as clap::CommandFactory>::command()
             .try_get_matches_from(&argv)
             .and_then(|mut matches| {
                 <Self as clap::FromArgMatches>::from_arg_matches_mut(&mut matches)
-            })
-            .map_err(|err| {
-                crate::hands::reformat_serve_clap_error(
-                    err,
-                    &argv,
-                    <Self as clap::CommandFactory>::command,
-                )
-            })
+            }) {
+            Ok(mut parsed) => {
+                if let Cmd::Driver { argv: raw, .. } = &mut parsed.command {
+                    *raw = argv;
+                }
+                Ok(parsed)
+            }
+            Err(err) => Err(crate::hands::reformat_serve_clap_error(
+                err,
+                &argv,
+                <Self as clap::CommandFactory>::command,
+            )),
+        }
     }
 }
 

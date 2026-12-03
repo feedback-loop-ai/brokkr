@@ -863,7 +863,12 @@ A seat names your driver as argv:
 
 A `./`-prefixed entry is resolved relative to the bundle directory.
 `{brokkr}` expands to the engine's own executable, which is how the
-built-in adapters are named (`["{brokkr}", "driver", "claude", "--", …]`).
+built-in adapters are named: `["{brokkr}", "driver", "<kind>", …]` with an
+optional `--` directly behind `<kind>` (for example
+`["{brokkr}", "driver", "claude", "--", …]`). Any other spelling of the
+`driver` verb (such as an escape before `<kind>`, or two leading `--` escapes
+where the adapter's payload would differ from the engine reader's tail) is
+refused when the seat starts before any process launches.
 The manifest records driver names, never resolved argv, because the
 expansion is machine-local.
 

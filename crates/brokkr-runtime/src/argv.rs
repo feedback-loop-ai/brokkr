@@ -56,6 +56,20 @@ impl<'a> Dispatch<'a> {
     }
 }
 
+/// The built-in driver dispatch `argv` names, as the engine's own reader
+/// (`Dispatch::of`) reads it: `Some((kind, tail))` for
+/// `<engine> driver <kind> [--] …`, and `None` for any other spelling.
+///
+/// The one public entry into `Dispatch::of` (#1481), so the `driver` verb
+/// and the engine read an invocation through the same function without
+/// exposing `Dispatch` itself.
+pub fn driver_dispatch(argv: &[String]) -> Option<(&str, &[String])> {
+    match Dispatch::of(argv) {
+        Dispatch::Driver { kind, tail } => Some((kind, tail)),
+        Dispatch::Raw => None,
+    }
+}
+
 /// The engine's own executable, as `std::env::current_exe` answered it
 /// once for the entry point that holds this value: `None` when the
 /// platform could not say. Machine-local, so never digested; each reader

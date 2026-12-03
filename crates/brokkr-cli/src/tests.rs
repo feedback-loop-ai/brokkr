@@ -523,12 +523,9 @@ fn summaries_costs_inspect_export_and_error_closures_are_exercised() {
     })))
     .is_err());
 
-    let unknown_driver = run(cli(Cmd::Driver(DriverArgs {
-        kind: "unknown".into(),
-        args: Vec::new(),
-    })))
-    .unwrap_err()
-    .to_string();
+    let unknown_driver = run(Cli::try_parse_from(["brokkr", "driver", "unknown"]).unwrap())
+        .unwrap_err()
+        .to_string();
     assert!(unknown_driver.contains("unknown driver"));
     // The known-driver list and the Driver help text both name the
     // whole fleet, lanetally included.
@@ -1373,9 +1370,10 @@ fn the_driver_payload_keeps_every_argument_the_dsh_command_line_carried() {
             .expect("a driver command line")
             .command
         {
-            Cmd::Driver(DriverArgs { kind, args }) => {
-                driver_payload(AdapterKind::parse(&kind).expect("a known driver"), args)
-            }
+            Cmd::Driver {
+                args: DriverArgs { kind, args },
+                ..
+            } => driver_payload(AdapterKind::parse(&kind).expect("a known driver"), args),
             _ => panic!("driver"),
         }
     };
