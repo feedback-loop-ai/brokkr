@@ -313,3 +313,98 @@ not JSON. Before you point Brokkr at a recovered copy, check that every
 run in it passes `brokkr journal export` and `brokkr journal verify`, which verify
 its chain and not only SQLite's pages. Brokkr does not make that check
 for you yet: a supported recovery verb is a later slice of #1000.
+
+## Storage backends, split copies and PostgreSQL
+
+Decision 0128 puts the store behind three synchronous ports: the run
+event log, the projections rebuilt from it, and the queue's
+coordination. Alongside the monolithic SQLite journal (`forge.db`),
+Brokkr provides a local split layout (`fs:<dir>`, with
+`<dir>/runs/<run-id>/manifest.json`, an append-only
+`<dir>/runs/<run-id>/events.ndjson` per run, a rebuildable
+`<dir>/index.db` and `<dir>/queue.db`) and a PostgreSQL backend in
+`brokkr-store-pg`.
+
+`brokkr journal migrate` copies runs without altering the source, using
+`--from`, `--to`, `--db` and `--realms` (it does not accept `--store`
+and ignores `BROKKR_STORE_URL`). Three source/destination pairs are
+supported:
+
+| Source (`--from`) | Destination (`--to`) |
+|---|---|
+| `sqlite:<path>`, or omitted (uses `--db`, `--realms`, or workspace `forge.db`) | absent or empty `<dir>` or `fs:<dir>` |
+| `sqlite:<path>`, or omitted | `postgres://<user>@<host>/<db>` (or `postgresql://`) with empty Brokkr tables |
+| `fs:<dir>` | `postgres://<user>@<host>/<db>` (or `postgresql://`) with empty Brokkr tables |
+
+A non-empty local split destination directory is refused with
+`migration destination '<dir>' is not empty` (`TargetNotEmpty`; symlinks
+and non-directories are also refused). A PostgreSQL destination that
+already has rows in any of Brokkr's seven tables (`brokkr_runs`,
+`brokkr_events`, `brokkr_projected_runs`, `brokkr_projected_events`,
+`brokkr_queue_entries`, `brokkr_queue_waits`,
+`brokkr_provider_cooldowns`) is refused with `migration destination
+PostgreSQL database '<target>' is not empty` (`PgTargetNotEmpty`);
+populated unrelated tables in the same database are not checked. Migrating `fs:<dir>` to `<dir>` or `fs:<dir>` is
+refused (`migrating from fs:<dir> requires a postgres:// destination`),
+and neither `--from postgres://` nor `--to sqlite:` is supported. PostgreSQL
+migrations run schema setup, emptiness checks, run import, projection
+rebuild, cool-down sync and parity verification inside one serialized
+`READ COMMITTED` transaction (decision 0130). `brokkr journal reindex`
+rebuilds projections from the event log (`<dir>/index.db` or via
+`--store` / `BROKKR_STORE_URL` for `fs:<dir>` and PostgreSQL; `sqlite:`
+is refused). `brokkr-store-pg` opens plain TCP without TLS (supporting
+`SCRAM-SHA-256`, cleartext password and `trust`), so TLS-requiring
+servers need a local tunnel or proxy.
+
+For reads (`brokkr runs`, `runs list`, `runs inspect`, `doctor`;
+[#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455) Slice 1,
+decision 0131) and `brokkr queue add`, `list` and `cooldowns`
+(decision 0131 R5), `--store` (`sqlite:<path>`, `fs:<dir>`,
+`postgres://<user>@<host>/<db>`) or `BROKKR_STORE_URL` (with
+`PGPASSWORD` when omitted from a URL) selects the backend. Two queue
+details to know before using `--store`:
+
+- `queue list --store sqlite:<path>` (or
+  `BROKKR_STORE_URL=sqlite:<path>`) still runs admission judging against
+  that SQLite journal; only `fs:<dir>` and `postgres://` listings are
+  unjudged, printing a note on `stderr`.
+- `queue add --store fs:<dir>` (or `postgres://`) accepts `--reason` and
+  succeeds without journaling the reason, printing on `stderr` only that
+  the reason is not journaled and that no dispatcher reads that queue
+  yet.
+
+**Warning — entry ids are not cross-store safe under one-shot `--store`
+([#1531](https://github.com/feedback-loop-ai/brokkr/issues/1531)):**
+`brokkr queue judge`, `move`, `hold`, `release`, `repin`, `drop` and
+`merged` accept no `--store` flag and act on the SQLite journal only
+(decision 0131 R5; their own refusal message still prints "decision 0130
+ruling 5", #1531). When `--db` and `--realms` are omitted, they check
+`BROKKR_STORE_URL`: a `fs:` or `postgres://` value fails closed as
+`JournalOnly`, and `sqlite:<path>` routes to that journal (an explicit
+`--db` or `--realms` outranks `BROKKR_STORE_URL`). However, that guard
+only sees `BROKKR_STORE_URL` — a `--store` flag passed to `queue list`
+or `queue add` applies to that single invocation alone. If
+`BROKKR_STORE_URL` is unset, `brokkr queue list --store fs:<dir>` prints
+entry `1` of the split store, and running `brokkr queue hold 1 --reason
+"<why>"` afterwards succeeds against entry `1` of your workspace's
+SQLite journal whenever that journal holds a `queued` entry `1` (`hold`
+admits no other standing: an entry already held, launching, claimed or
+dropped is refused, and an absent one is reported missing), leaving the split
+store's entry queued because entry ids are small integers in every store
+and collide. Every other SQLite-only mutation (`move`, `release`,
+`repin`, `drop`, `merged`) likewise acts on the SQLite journal's entry
+id only when its own checks admit it and refuses otherwise (`judge`
+takes no entry id and acts on the SQLite journal only, decision 0131
+R5). Do not pass an id printed by `queue list --store` or `queue add
+--store` to `move`, `hold`, `release`, `repin`, `drop` or `merged`
+unless the same SQLite journal is selected by `--db`, `--realms` or
+`BROKKR_STORE_URL`.
+
+`brokkr queue dispatch` and `brokkr queue sweep` take neither `--store`
+nor an entry id, ignore `BROKKR_STORE_URL`, and open `forge.db`
+(decision 0131 R5), as do `brokkr run`, `resume`, the remaining journal
+verbs, `operator`, `stats` and the engine loop (Slice 2B of
+[#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455)).
+Migration is optional. The
+[command reference](../reference/cli.md#brokkr-journal-migrate) lists
+each command's flags.
