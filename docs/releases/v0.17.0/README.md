@@ -16,20 +16,102 @@ Release description: [v0.17.0.md](../v0.17.0.md).
   `1e7d09fa283fe75d00b25aacb13a83dcafe2a032`, commit
   `1a14c5c3d81e98f899b7a9d1e8daf4cfd2e8d048`, published
   `2026-11-26T16:28:54Z`), verified in Round 2 against `git ls-remote
-  origin` and GitHub's releases API (no network in Round 3's box).
+  origin` and GitHub's releases API (no network in Round 3 or Round 4's
+  box).
 - **Default branch and release range:** `main` at
-  `481a8a313993a68f6411077451d221f37efb1503`, **70 commits** after
-  `v0.16.1` (2026-11-26 to 2026-12-02) — Round 2's 68 commits through
-  `89f5f0969` plus `f03fd7e7d3` (#1461 item 5 / #1524) and `481a8a3139`
-  (#1530 / #1534). This branch (`release-0170-mjolnir-r3`) starts from
-  Round 2's head `837ff2a215` (on `89f5f0969` plus the two operator-ruled
-  README front-page opening commits `22f68d0102` and `955d3a1f44`, left
-  verbatim above line 24) and merges `481a8a3139` (`43b1ec048d`).
-- **Review range:** `git diff 481a8a313 HEAD`, less the `README.md`
+  `97641de4933d0957d066ed33d8313be4c0fb5e4b`, **71 commits** after
+  `v0.16.1` (2026-11-26 to 2026-12-02) — Round 3's 70 commits through
+  `481a8a313` plus `97641de493` (#347 / #1535, proposed decision 0133).
+  This branch (`release-0170-mjolnir-r4`) starts from Round 3's head
+  `a477a019ff` (with the operator-ruled README opening above line 24
+  left verbatim) and merges `97641de493` (`d6e080a5c6`).
+- **Review range:** `git diff 97641de49 HEAD`, less the `README.md`
   lines above the release paragraph (lines 1–23, ruled out of range by
-  the operator and byte-identical). Nothing outside
-  `v0.16.1..481a8a313` is described as product change. The release pull
+  the operator and byte-identical, SHA-256 `90cf6b7e…`). Nothing outside
+  `v0.16.1..97641de49` is described as product change. The release pull
   request records the final head and its remote CI.
+
+## Round 4 reconciliation from Round 3
+
+- **Merged `main` (`97641de493` via `d6e080a5c6`):** clean merge with no
+  conflicts; `docs/releases/unreleased.md` stays reset, `Cargo.toml`
+  and `Cargo.lock` hold `0.17.0` across every workspace member after
+  `cargo update --workspace --offline` (zero lockfile or registry diff),
+  and `witness_digests::` (6 tests) confirms all 19 bundle digests hold.
+- **Per-harness `HarnessDriver` refactor (`97641de493`, #347, #1535,
+  proposed decision 0133):** updated commit count (`70` → `71`) and
+  added full commit-bound coverage in `docs/releases/v0.17.0.md` (title
+  clause `per-harness drivers`, opening paragraph & crate-split bullet,
+  **Workspace crate split and driver architecture**, **Decisions since
+  v0.16.1**, and `brokkr-drivers` public API note), `ARCHITECTURE.md`
+  (Drivers section), `docs/guides/repository-layout.md` (`brokkr-drivers`
+  row), and `README.md` (release paragraph only, lines 1–23 untouched).
+  Recorded: six per-harness modules under
+  `crates/brokkr-drivers/src/drivers/` covering all seven built-in
+  `AdapterKind` variants behind crate-private `HarnessDriver`,
+  `SeatArgv`/`ArgvBuilder`, `spawn_fed`/`FedChild`, `run_held` /
+  `run_held_on`, total static `Driver::of(AdapterKind)`, Agy's `session
+  + probe` single-source MCP admission fix, fake fifth-harness locality
+  proof, `shipped_argv.rs` byte-identical launch argv proof across all
+  seven shipped recipe harness shapes plus resume/gate shapes, zero
+  public API movement (`git diff 481a8a313..97641de49 --
+  quality/public-api/` is empty), decision 0133 status (`proposed`,
+  `partial (#347)` with ruling 6 descriptor-table unification unbuilt),
+  and the new standing cross-crate harness-dispersion layering gate
+  (`crates/brokkr-cli/tests/layering/harness_dispersion.rs`).
+- **Round 3 last review findings answered (prose only, zero behaviour
+  change):**
+  - **C1 (medium):** carried the journal selector (`--db <path>` or
+    `--realms <file>`) through every cutover observation, recovery or
+    conclusion, backup, and restart command in `docs/releases/v0.17.0.md`
+    (**Upgrade and compatibility → Before you upgrade**, with an upfront
+    selector rule and a worked `--db team.db` example, and **Install or
+    upgrade**) and in this handoff; verified `JournalArgs` (`--db`,
+    `--realms`) on every printed verb in both v0.16.1 and HEAD.
+  - **C2 (medium):** added the v0.16.1 dead-driver escape hatch in
+    `docs/releases/v0.17.0.md` (**Upgrade and compatibility → Before you
+    upgrade** and **Install or upgrade**) and this handoff: when a run
+    still reads `running` or `stopping` after its driver exited (so
+    waiting never clears it), either recover it under v0.16.1 via
+    `brokkr queue dispatch drive --entry <entry> --claim <claim> [--db
+    <path> | --realms <file>]` or `brokkr queue list --json` +
+    `brokkr resume --run <id> [--db <path> | --realms <file>]` (per
+    `docs/guides/dispatching.md`), or — if you do not want to finish it
+    and no driver process is alive — close it from its journal alone
+    with `brokkr runs conclude --run <id> --cause operator-stopped
+    --reason "<why>" [--db <path> | --realms <file>]` (verified in
+    v0.16.1 `conclude_racing`: takes the run lock, commands stop if
+    none pending, closes any in-flight attempt indeterminate, appends
+    `run/stopped`).
+  - **C3 (low):** stated the destination emptiness requirement for every
+    `brokkr journal migrate` destination — absent or empty `<dir>` /
+    `fs:<dir>` (`TargetNotEmpty`; symlinks and non-directories also
+    refused, `crates/brokkr-cli/src/verbs/split.rs`) and empty
+    PostgreSQL database (`PgTargetNotEmpty`) — in
+    `docs/releases/v0.17.0.md`, `docs/guides/journal-and-verification.md`
+    (table and prose), and `ARCHITECTURE.md`.
+  - **C4 (low):** qualified the `queue hold 1` collision example to
+    state its precondition — succeeds against SQLite entry `1` whenever
+    that journal holds an entry `1` admitted by `hold`'s own checks
+    (otherwise refuses as missing or not eligible), and every other
+    SQLite-only mutation (`move`, `release`, `repin`, `drop`, `merged`)
+    likewise acts on the SQLite entry id only when its own checks admit
+    it (`judge` takes no entry id, decision 0131 R5) — in
+    `docs/releases/v0.17.0.md`, `docs/guides/journal-and-verification.md`,
+    and `ARCHITECTURE.md`.
+  - **C5 (low):** replaced `decision 0130 Slice 1` in
+    `docs/guides/journal-and-verification.md` (and narrowed the combined
+    citation in `ARCHITECTURE.md`) to cite `#1455` Slice 1 / decision
+    0131 for read commands' `--store` selection, keeping decision 0130
+    solely for the PostgreSQL migration transaction.
+  - **C6 (info):** expanded step 5's Linux-leg failure guidance below to
+    confirm from `.github/workflows/release.yml` that `publish`,
+    `crates`, `pages`, and `channels` all wait on `build` (so nothing is
+    published when a Linux leg fails even though the signed `v0.17.0`
+    tag is already pushed) and to lay out the operator's two options and
+    their costs (moving the signed tag `v0.17.0` vs leaving it
+    unpublished and cutting `v0.17.1`), noting that the house rules do
+    not prescribe one and the choice is the operator's.
 
 ## Round 3 reconciliation from Round 2
 
@@ -82,11 +164,14 @@ Release description: [v0.17.0.md](../v0.17.0.md).
     `docs/releases/v0.17.0.md` (**Upgrade and compatibility** and
     **Install or upgrade**) to stop `brokkr queue dispatch`, wait until
     no v0.16.1 run reads `running` or `stopping` (`brokkr queue dispatch
-    status` and `brokkr runs list --hide-settled`) and every `driver
-    pid` printed on stop and any directly started v0.16.1 `brokkr`
-    process on that journal has exited, and explained in one sentence
-    why (a running v6 writer after v8 migration lands its terminal event
-    without a `provider_cooldowns` row on provider refusal).
+    status` and `brokkr runs list --hide-settled`, with `--db <path>` or
+    `--realms <file>` carried on every command and the v0.16.1
+    dead-driver recovery/`runs conclude` path added in Round 4 C1–C2)
+    and every `driver pid` printed on stop and any directly started
+    v0.16.1 `brokkr` process on that journal has exited, and explained
+    in one sentence why (a running v6 writer after v8 migration lands
+    its terminal event without a `provider_cooldowns` row on provider
+    refusal).
   - **M3:** clarified in `docs/releases/v0.17.0.md` and
     `docs/guides/journal-and-verification.md` that `queue list --store
     sqlite:<path>` is judged while `fs:`/`postgres://` listings are
@@ -122,27 +207,27 @@ Release description: [v0.17.0.md](../v0.17.0.md).
 - **Witness digests (`crates/brokkr-runtime/tests/witnesses.json`):**
   re-pinned in Round 2 (19 bundle digests moved for the `0.17.0` engine
   version plus the `docs/house-rules.md` and `recipes/release/README.md`
-  inputs). Re-measured in Round 3 after merging `481a8a3139` and
+  inputs). Re-measured in Round 4 after merging `97641de493` and
   finishing all documentation edits: `witness_digests::` passes all 6
   tests with zero further drift. These bundle digests are the
   configuration's "compose manifest digests"; there is no other pin.
 - **Notes and changelog:** `docs/releases/v0.17.0.md` updated for the
-  70 commits in `v0.16.1..481a8a313` and Round 2's review;
+  71 commits in `v0.16.1..97641de49` and Round 3's review (C1–C6);
   `docs/releases/unreleased.md` kept reset for `v0.17.0`.
 
 ## Documentation audit
 
 | Target | Disposition | Evidence |
 |---|---|---|
-| `README.md` | updated | Lines 1–23 untouched (SHA-256 `90cf6b7e…`, verified byte-identical; 135 lines total, under 150). Release paragraph (lines 24–41) updated to separate `journal migrate` (`--from`/`--to`) from `--store` backend selection and to include the glibc 2.28 floor (#1530), dsh boxed-hands route-credential delivery (#1461), and `queue sweep` beside `queue dispatch`. |
-| `ARCHITECTURE.md` | updated | Corrected `decision 0130 ruling 5` → `decision 0131 R5`, added `queue sweep` beside `queue dispatch`, narrowed `journal migrate` phrasing to the three supported pairs, and documented both the `BROKKR_STORE_URL` `JournalOnly` guard and the one-shot `--store` entry-id collision caveat (#1531). |
+| `README.md` | updated | Lines 1–23 untouched (SHA-256 `90cf6b7e…`, verified byte-identical; 135 lines total, under 150). Release paragraph (lines 24–41) updated in Round 4 to reflect `per-harness drivers` (#347 / #1535) alongside Round 3's storage, glibc 2.28 (#1530), dsh route-credential (#1461), and `queue sweep` updates. |
+| `ARCHITECTURE.md` | updated | Added per-harness `HarnessDriver` modules and `harness_dispersion` layering gate to the Drivers section (decision 0133, #347 / #1535); narrowed backend-selection citation from `decisions 0130, 0131` to `#1455 Slice 1, decision 0131` (C5), added absent/empty `fs:` and empty PostgreSQL requirements on `journal migrate` (C3), and added the per-verb admission precondition on SQLite id collisions (C4). |
 | `CONTRIBUTING.md` | unchanged | Reconciled in the range (#1460, #1494, #1441). Twelve required checks match `.github/branch-protection.json`. No stale version or crate count. |
-| `docs/guides/journal-and-verification.md` | updated | Replaced `journal migrate` prose with the three-row supported-pairs table plus explicit refusals (M1); added `queue list` judged-on-`sqlite:` vs unjudged-on-backend and `queue add --reason` stderr-only notes (M3); rewrote the `JournalOnly` / one-shot `--store` entry-id collision warning prominently with `#1531` and `decision 0131 R5` (H1, L1); restored `queue sweep` beside `queue dispatch` (L1). |
+| `docs/guides/journal-and-verification.md` | updated | Added absent-or-empty `<dir>`/`fs:<dir>` (`TargetNotEmpty`) and empty PostgreSQL (`PgTargetNotEmpty`) destination requirements to the `journal migrate` table and prose (C3); qualified the `queue hold 1` collision example and sibling mutations with their per-verb admission precondition (C4); replaced `decision 0130 Slice 1` with `#1455 Slice 1, decision 0131` for read commands' `--store` selection (C5). |
 | `docs/guides/quickstart.md` | merged + verified | Carried Round 2's `0.17.0` samples (`doc_samples` passes) and ten-crate `cargo-binstall` note, plus `481a8a3139`'s Linux glibc 2.28 floor paragraph. |
 | `docs/guides/secrets.md` | merged + verified | Updated by `f03fd7e7d3` with the Route credentials section and pinned-store fail-closed transcript masking (R8). |
 | `docs/guides/contributing-by-hand.md` | merged + verified | Updated by `481a8a3139` for `scripts/linux-release.sh` and `scripts/glibc-floor.sh` under `release-binary`. |
 | `docs/guides/versioning.md` | carried (Round 2) | Current-version references at `0.17.0`; contract table lists `provider-wait/v2`. |
-| `docs/guides/repository-layout.md` | carried (Round 2) | Lists `brokkr-store-pg`, `brokkr-hands` and `brokkr-drivers`. |
+| `docs/guides/repository-layout.md` | updated | Updated `brokkr-drivers` row to reflect the per-harness built-in drivers (`#347` / `#1535`). |
 | `docs/guides/dsh-console.md` | carried (Round 2) | Flat-spelling note cites `#1169` instead of stale "until 0.17". |
 | other `docs/guides/` | unchanged | `provider-adapters.md`, `read-surfaces.md`, `recipe-authoring.md`, `driver-authoring.md` match the tree. |
 | `packaging/README.md` | merged + verified | Carried Round 2's ten-crate `cargo binstall` update plus `481a8a3139`'s "Linux runtime floor" section and file-tree entries for `packaging/glibc-floor.txt` and `packaging/linux-release-images.txt`. |
@@ -153,8 +238,9 @@ Stale-reference search after editing: `0.16.1` across `README.md`,
 `ARCHITECTURE.md`, `CONTRIBUTING.md`, `packaging/`, `docs/guides/`,
 `docs/status.md` and `recipes/release/` matches only historical lines
 (`README.md` link to v0.16.1 and "seven until v0.16.1" in the install
-and packaging tables). `0130 ruling 5` in docs matches only the explicit
-quote of the command's existing refusal message tracked in `#1531`.
+and packaging tables). `0130 Slice 1` has zero matches outside this handoff's C5 audit notes; `0130 ruling 5` in docs
+matches only the explicit quote of the command's existing refusal
+message tracked in `#1531`.
 
 Checked and left unchanged: `recipes/preflight/README.md` **lines 12–13**
 (`GATE-CHANGED-TREE` is on **line 13**) already document both
@@ -164,31 +250,35 @@ HEAD reads at both ends (`GATE-CHANGED-TREE`)").
 
 ## Validation results on the candidate
 
-Run in this Round 3 worktree on the merged candidate with
+Run in this Round 4 worktree on the merged candidate with
 `TMPDIR=/var/tmp` and `--test-threads=16`. The lane tool directory was
 present and supplied `actionlint`, `cargo-crap`, `cargo-public-api`,
-`jscpd`, `lychee`, `openspec`, `shellcheck` and `typos`.
+`jscpd`, `lychee`, `openspec`, `shellcheck` and `typos` (none of the
+excluded binaries in that directory were invoked). The workspace tool
+enforces a ~30 s per-call timeout in this box; every command that could
+not finish within that bound is marked **UNVERIFIED** here (not retried)
+and must pass in remote CI.
 
 | Check | Status | Notes |
 |---|---|---|
 | format | passed | `cargo fmt --all -- --check`, exit 0. |
-| clippy | passed | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`, exit 0 (29.74 s after lib warmup). |
-| tests | partial (no failure seen; whole workspace UNVERIFIED here) | The workspace tool enforces a per-call timeout shorter than `cargo test --workspace --all-features --locked` (and shorter than `brokkr-cli --lib` compilation and the full `brokkr-drivers` unit suite), so the whole command is **UNVERIFIED** here and must pass in remote CI. Verified clean on this merged tree: `brokkr-core` 468 + 32 (`it`); `brokkr-store-pg` 53 + 2 (`it`, 1 ignored); `brokkr-protocol` 282 (1 ignored); `brokkr-bridge` 23; `brokkr-view` 470 (3 ignored) + 19 (`it`); `brokkr-seatbelt-probe` 99 (2 ignored); `brokkr-hands` 512 (11 ignored) + 7 (`hands_exits`) + 1 (`secret_drop`) + 1 doc-test; `brokkr-drivers` `route_credential` 11; `brokkr-store` `it` 9; `brokkr-runtime` `witness_digests::` 6; `brokkr-cli` `transcript_surfaces` 23; `brokkr-cli` `it` modules `decisions` + `doc_truth` + `layering` (87), `doc_samples` (16), `status_pages` + `packaging` (including `glibc_floor::`) + `rename_guard` + `private_hosts` (62), and `route_credential_delivery` (1). `target/debug/brokkr --version` prints `brokkr 0.17.0`. |
+| clippy | UNVERIFIED here (workspace tool timeout) | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` timed out at the workspace tool's ~30 s limit while checking `brokkr-cli` (no warnings emitted; Round 4 changed zero Rust source files). Required in remote CI (`format, clippy, contracts`). |
+| tests | partial (no failure seen; whole workspace UNVERIFIED here) | `cargo test --workspace --all-features --locked -- --test-threads=16` timed out at the workspace tool's ~30 s limit and is **UNVERIFIED** here; must pass in remote CI. Verified clean on this merged tree: `brokkr-core` 468 + 32 (`it`); `brokkr-store-pg` 53 + 2 (`it`, 1 ignored); `brokkr-protocol` 282 (1 ignored); `brokkr-bridge` 23; `brokkr-view` 470 (3 ignored) + 19 (`it`); `brokkr-seatbelt-probe` 99 (2 ignored); `brokkr-hands` 512 (11 ignored) + 7 (`hands_exits`) + 1 (`secret_drop`) + 1 doc-test; `brokkr-store` `it` 9; `brokkr-runtime` `it` `witness_digests::` 6. `target/debug/brokkr --version` prints `brokkr 0.17.0`. `brokkr-drivers` unit suite and `brokkr-cli --test it` exceeded the ~30 s compilation timeout and are **UNVERIFIED** here. |
 | self bundle | passed | `library compile --bundle recipes/self`: `policy sweep (decision 0050): 48 valuations over 11 groups, 0 unruled`. |
 | verify bundle | passed | `library compile --bundle recipes/verify`: `policy sweep (decision 0050): 16 valuations over 5 groups, 0 unruled`. |
 | exact coverage | pending | `scripts/coverage-exact.sh` requires creating a namespace that the workspace box deliberately refuses to nest; runs in CI (`exact coverage gate`) and the release workflow. |
-| release binary | passed (host build; glibc-floor container check pending CI) | `cargo build --release --locked -p brokkr-cli`, exit 0 (`target/release/brokkr --version` prints `brokkr 0.17.0`); CI's `release binary artifact` job builds and checks it inside the pinned `manylinux_2_28` container. |
+| release binary | UNVERIFIED here (workspace tool timeout; glibc-floor container check pending CI) | `cargo build --release --locked -p brokkr-cli` timed out at the workspace tool's ~30 s limit during cold release compilation (no Rust source changed in Round 4). Required in remote CI (`release binary artifact`, which builds and checks inside the pinned `manylinux_2_28` container). |
 | remote CI | pending | Candidate is not pushed and has no remote checks on this merged head. Required checks are the twelve in `.github/branch-protection.json`. |
 
 Additional gates (with the lane tool directory on `PATH`):
 
 - `typos --hidden`: exit 0, no findings.
-- `bash scripts/lint-non-rust.sh --seat`: `lint-non-rust: 5 of 6 lints ran clean`; `zizmor --offline` not run (`zizmor is not on PATH`; CI's `non-Rust lints` runs it).
+- `bash scripts/lint-non-rust.sh --seat`: `lint-non-rust: 5 of 6 lints ran clean` (including `lychee`: 4761 total, 0 errors); `zizmor --offline` not run (`zizmor is not on PATH`; CI's `non-Rust lints` runs it).
 - `quality/ratchet.sh files`: `ratchet: file size holds`.
 - `quality/ratchet.sh clones`: `ratchet: duplication holds`.
-- `quality/ratchet.sh api`: `ratchet: public API holds`.
-- `git diff --check 481a8a313 HEAD`: exit 0.
-- `brokkr-cli` `it` documentation and layering modules (`decisions`, `doc_truth`, `doc_samples`, `layering`): 87 + 16 = 103 passed, 0 failed.
+- `quality/ratchet.sh api`: **UNVERIFIED** here (timed out at the workspace tool's ~30 s limit during nightly rustdoc compilation; `git diff 481a8a313..97641de49 -- quality/public-api/` is empty and Round 4 changed zero Rust source files; required in CI `baseline ratchets`).
+- `git diff --check 97641de49 HEAD`: exit 0.
+- `cargo test -p brokkr-cli --test it --locked -- --test-threads=16 decisions doc_truth doc_samples layering`: **UNVERIFIED** here (compiling the monolithic `brokkr-cli` `it` binary exceeded the workspace tool's ~30 s limit; required in remote CI `test (ubuntu-latest)`).
 
 ## Extensions
 
@@ -198,7 +288,7 @@ Additional gates (with the lane tool directory on `PATH`):
    `scripts/coverage-exact.sh` (line 224) read it; no workflow or script
    names a nightly of its own.
 2. **Frozen contracts: one additive version, zero frozen bytes changed.**
-   `git diff v0.16.1..481a8a3139` over `contracts/`, `fixtures/`,
+   `git diff v0.16.1..97641de493` over `contracts/`, `fixtures/`,
    `policy/phase-machine.json` and `reference/` touches only
    `contracts/provider-wait.v2.schema.json` (new, decision 0106, #1418)
    and `contracts/README.md` (its row/section from #1418 and multi-shape
@@ -218,11 +308,12 @@ Additional gates (with the lane tool directory on `PATH`):
   (`refs/heads/main`; "profile: brokkr's row names v0.16.1").
 - **Patch:** [`organization-profile.patch`](organization-profile.patch),
   carried unchanged from Round 2 (verified there with `git apply --check`
-  against that base; no network in Round 3's box to re-fetch). It
-  changes only Brokkr's State cell, from
+  against that base; no network in Round 3 or Round 4's box to
+  re-fetch). It changes only Brokkr's State cell, from
   `[v0.16.1](…/releases/tag/v0.16.1)` to
   `[v0.17.0 “Mjölnir”](…/releases/tag/v0.17.0)`. Nothing in
-  `f03fd7e7d3` or `481a8a3139` invalidates the rest of the profile.
+  `f03fd7e7d3`, `481a8a3139` or `97641de493` invalidates the rest of
+  the profile.
 - **When:** pending; apply only after v0.17.0 publication is verified.
 
 ## Before tagging: one decision for the operator
@@ -233,7 +324,7 @@ v0.16.0 and v0.16.1 notes repeat it; `crates/brokkr-cli/src/cli_args/moved.rs`
 still answers each flat name with "the old spelling goes in 0.17" (and
 `extensions/dsh/brokkr-console/README.md` still says the console moves in
 0.17 when the aliases go). The removal (#1169) is not in
-`v0.16.1..481a8a313`, and this preparation changes no behaviour. The
+`v0.16.1..97641de49`, and this preparation changes no behaviour. The
 notes say plainly that the aliases remain. The operator chooses: ship
 0.17.0 with them and re-date the promise in a later change, or land the
 removal (keeping `dispatch drive`, as ruling 6 requires) before tagging
@@ -249,13 +340,13 @@ split `brokkr-protocol` into `brokkr-protocol`, `brokkr-hands` and
 `.github/workflows/release.yml` publishes ten crates (out of eleven
 workspace members, since `brokkr-seatbelt-probe` is `publish = false`).
 Round 2 updated those two words in `docs/house-rules.md` (net −1 byte,
-no prompt budget moved) and re-pinned `witnesses.json`; Round 3 verified
+no prompt budget moved) and re-pinned `witnesses.json`; Round 3 and Round 4 verified
 the tree and configuration still match.
 
 ## Remaining operator steps (ordered, all pending)
 
 1. **Decide the alias question above.**
-2. **Open the release pull request** from `release-0170-mjolnir-r3` onto
+2. **Open the release pull request** from `release-0170-mjolnir-r4` onto
    `main` and require every required check on the final head, including
    `test (ubuntu-latest)` (covering the full workspace test suite,
    including the tests UNVERIFIED inside this bounded workspace box),
@@ -312,16 +403,33 @@ the tree and configuration still match.
      `scripts/linux-release.sh verify` exits non-zero if the binary
      fails `--version`, `init`, `library compile`, `queue sweep` or
      `runs` inside pinned `ubuntu:22.04` or `almalinux:8` under
-     `--network none`. Because `publish` depends on `build`, a failure
-     on either Linux leg halts publication completely (no GitHub
-     release, crates.io, Pages, Homebrew or Nix update runs). **What to
-     do if a Linux leg fails:** inspect the failing leg's `build (linux
-     at glibc floor)` or `verify glibc floor and older distributions`
-     log. Re-run the job only for a transient runner or container-image
-     pull failure (`quay.io`/`docker.io`). For a genuine glibc-floor
-     refusal or container verification failure, **never lower or bypass
-     `packaging/glibc-floor.txt`**: nothing has been published, so fix
-     the cause on `main`, re-prepare/re-tag, and run the workflow again.
+     `--network none`. In `.github/workflows/release.yml`, `publish` has `needs: [build,
+     macos-tests]`, and `crates`, `pages`, and `channels` each have
+     `needs: publish`. A failure on either Linux leg of `build` therefore
+     halts publication completely: no GitHub release, crates.io upload,
+     Pages repo update, or Homebrew/Nix channel PR runs, even though the
+     signed tag `v0.17.0` is already pushed to the remote. **What to do
+     if a Linux leg fails:** inspect the failing leg's `build (linux at
+     glibc floor)` or `verify glibc floor and older distributions` log.
+     Re-run the job only for a transient runner or container-image pull
+     failure (`quay.io`/`docker.io`). For a genuine glibc-floor refusal
+     or container verification failure, **never lower or bypass
+     `packaging/glibc-floor.txt`**. Because nothing has been published,
+     after fixing the cause on `main` the operator has two ways forward
+     for the already-pushed signed `v0.17.0` tag:
+     - **Move the signed `v0.17.0` tag to the fixed commit on `main`**
+       (delete and force-push the signed tag to trigger `release.yml`
+       for `v0.17.0` again): keeps the `0.17.0` version number and
+       release notes intact, at the cost of rewriting a public git tag
+       ref (any clone or mirror that already fetched the old `v0.17.0`
+       tag sees a moved tag).
+     - **Leave `v0.17.0` untouched (unpublished) and cut `v0.17.1`**
+       from the fixed commit: preserves git tag immutability, at the
+       cost of burning `v0.17.0` as an unreleased tag and running a new
+       patch-release preparation (`Cargo.toml`, `Cargo.lock`, witness
+       digests, release notes, handoff, and profile patch for `0.17.1`).
+     The house rules do not prescribe one option over the other; the
+     choice is the operator's.
 6. **Verify the GitHub release:** four platform archives, Linux `.deb`
    and `.rpm`, `SHA256SUMS` and signed build provenance, using
    `docs/releases/v0.17.0.md` as the description.
