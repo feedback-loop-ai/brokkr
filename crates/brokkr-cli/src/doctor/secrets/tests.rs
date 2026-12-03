@@ -364,11 +364,7 @@ fn dsh_host_store_fixture_in(fake_val: &str, dir: tempfile::TempDir) -> HostStor
     (dir, root, adapters, store)
 }
 
-fn dsh_adapter_fixture() -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
-    dsh_adapter_fixture_in(tempfile::tempdir().unwrap())
-}
-
-/// [`dsh_adapter_fixture`] laid out in `dir`.
+/// The dsh adapters laid out in `dir`: the directory, its root, the adapters.
 fn dsh_adapter_fixture_in(
     dir: tempfile::TempDir,
 ) -> (tempfile::TempDir, std::path::PathBuf, std::path::PathBuf) {
