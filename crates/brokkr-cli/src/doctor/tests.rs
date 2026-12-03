@@ -1408,7 +1408,7 @@ pub(super) fn two_credentialled_routes(adapters: &Path) {
         "efforts": [],
         "effort_flag": "unsupported",
         "binary": "many-cli",
-        "driver": ["many-cli"],
+        "driver": ["{brokkr}", "driver", "many", "--"],
         "egress": "uncontracted",
         "routes": {"nearby": "local", "partner": "local"},
         "credentials": {
