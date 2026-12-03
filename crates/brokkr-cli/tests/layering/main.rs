@@ -27,6 +27,8 @@ use std::sync::OnceLock;
 
 use serde::Deserialize;
 
+#[path = "harness_dispersion.rs"]
+mod harness_dispersion;
 #[path = "projection.rs"]
 mod projection;
 #[path = "scan.rs"]

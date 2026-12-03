@@ -90,7 +90,7 @@ fn refusal_reason_with(
 /// message with `isApiErrorMessage`/`error`; the error `result` with
 /// `is_error`; and the `rate_limit_event` newer CLIs emit. A record with
 /// none of those fields is an ordinary turn and is never read here.
-pub(super) fn claude_refusal(event: &Row<'_>) -> Option<PreSessionRefusal> {
+pub(crate) fn claude_refusal(event: &Row<'_>) -> Option<PreSessionRefusal> {
     claude_refusal_at(event, epoch_now())
 }
 
@@ -188,7 +188,7 @@ fn claude_error(
 /// `turn.failed` before any `turn.started`. A usage limit is the
 /// provider's rate limit (decision 0103 ruling 1(a)); every other error
 /// keeps `api_error`, class `Other`. The reset may be stated here too.
-pub(super) fn codex_refusal(event: &Row<'_>) -> Option<PreSessionRefusal> {
+pub(crate) fn codex_refusal(event: &Row<'_>) -> Option<PreSessionRefusal> {
     if !event.is("/type", "error") && !event.is("/type", "turn.failed") {
         return None;
     }
@@ -270,13 +270,13 @@ fn seconds_between(now: i64, later: i64) -> Option<u64> {
 
 /// The Unix second a reset's civil text is measured from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Now {
+pub(crate) struct Now {
     pub(super) epoch: i64,
 }
 
 impl Now {
     /// The host's clock now, read only on a codex refusal with a reset.
-    pub(super) fn read() -> Option<Now> {
+    pub(crate) fn read() -> Option<Now> {
         Some(Now {
             epoch: epoch_now()?,
         })
@@ -296,7 +296,7 @@ const NANOS_PER_SECOND: i128 = 1_000_000_000;
 
 /// The instant at nanosecond precision: `…:00.900100Z` is not
 /// `…:00.900900Z`, and a coarser boundary reads the first as current.
-pub(super) fn epoch_now_nanos() -> Option<i128> {
+pub(crate) fn epoch_now_nanos() -> Option<i128> {
     system_time_nanos(std::time::SystemTime::now())
 }
 
@@ -478,7 +478,7 @@ fn meridiem(word: &str, hour: u8) -> Option<u8> {
 /// The dsh session record's end-of-turn error: a `QUOTA` code, 402 or 429
 /// is the provider's rate limit (decision 0103 ruling 1(a)); every other
 /// error before the first turn is `Other`. Only machine fields are read.
-pub(super) fn dsh_refusal(event: &Row<'_>) -> Option<PreSessionRefusal> {
+pub(crate) fn dsh_refusal(event: &Row<'_>) -> Option<PreSessionRefusal> {
     if !event.is("/data/reason/kind", "error") {
         return None;
     }
@@ -509,15 +509,7 @@ pub(super) fn dsh_refusal(event: &Row<'_>) -> Option<PreSessionRefusal> {
 /// the one a typed refusal carries (decision 0103 ruling 1(a)). It is filled
 /// from the adapter, never read off a harness's prose.
 pub(super) fn provider_name(kind: AdapterKind) -> &'static str {
-    match kind {
-        AdapterKind::Claude => "claude",
-        AdapterKind::Lanetally => "lanetally",
-        AdapterKind::Codex => "codex",
-        AdapterKind::Dsh => "dsh",
-        AdapterKind::Qoder => "qoder",
-        AdapterKind::Agy => "agy",
-        AdapterKind::Exec => "exec",
-    }
+    crate::drivers::Driver::of(kind).provider_name()
 }
 
 /// Whether an adapter of `kind` advertises the one-turn probe (decision 0103
@@ -527,10 +519,5 @@ pub(super) fn provider_name(kind: AdapterKind) -> &'static str {
 /// advertises nothing; Qoder's and Agy's probes are outside level 1
 /// (#1178, #1200).
 pub(super) fn advertises_probe(kind: AdapterKind) -> bool {
-    match kind {
-        AdapterKind::Claude | AdapterKind::Lanetally | AdapterKind::Codex | AdapterKind::Dsh => {
-            true
-        }
-        AdapterKind::Qoder | AdapterKind::Agy | AdapterKind::Exec => false,
-    }
+    crate::drivers::Driver::of(kind).advertises_probe()
 }

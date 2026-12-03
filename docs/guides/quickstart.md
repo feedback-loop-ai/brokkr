@@ -45,13 +45,21 @@ together.
 | Channel | One line | State |
 |---|---|---|
 | tarball | `tar xzf brokkr-linux-x86_64.tar.gz` (full recipe below) | works today, and it is the path the 60-second budget measures |
-| cargo | `cargo binstall brokkr-cli` | live from v0.9.1 — the release workflow publishes the seven crates to crates.io at each tag, and binstall then reads the attested release asset |
+| cargo | `cargo binstall brokkr-cli` | live from v0.9.1 — the release workflow publishes the workspace's crates to crates.io at each tag (ten from v0.17.0, when `brokkr-store-pg`, `brokkr-hands` and `brokkr-drivers` join the seven), and binstall then reads the attested release asset |
 | nix | `nix profile install github:feedback-loop-ai/brokkr` | live from v0.9.0 — the release renders the flake digests and opens their pull request; nix reads the default branch once it is merged |
 | apt | `sudo apt-get install brokkr` | live from v0.9.0 — a signed repository on GitHub Pages, after the one-time keyring and source lines below |
 | dnf | `sudo dnf install brokkr` | live from v0.9.0 — same site, same signature, after the one-time repo file |
 | brew | `brew install feedback-loop-ai/tap/brokkr` | live from v0.9.0 — the release bumps the tap and the operator merges it |
 
 On Windows, use WSL2: it is Linux, and every Linux row above serves it (decision [0063](../decisions/0063-windows-is-not-a-host.md)).
+
+Starting with v0.17.0, the published Linux binaries (x86_64 and aarch64) require **glibc 2.28 or
+later** (the floor recorded in
+[`packaging/glibc-floor.txt`](../../packaging/glibc-floor.txt)): for example
+Ubuntu 20.04/22.04, Debian 12, or Rocky Linux 8/9, where `--version` was
+measured on x86_64. The aarch64 binary has not been measured on a host; its
+floor is held by the release workflow's own glibc-floor and container checks.
+Static musl builds are not published yet.
 
 Every row above was exercised by a real release: v0.9.0 (2026-09-05)
 lit the apt and dnf site, the tap and the flake, and v0.9.1
@@ -135,7 +143,7 @@ rest are Brokkr-only (decision 0087 ruling 5).
 
 ```text
 $ brokkr --version
-brokkr 0.16.1
+brokkr 0.17.0
 ```
 
 > **Building from a checkout** is a fallback, not a co-equal option: it
@@ -153,7 +161,7 @@ brokkr 0.16.1
 ```text
 $ brokkr doctor
 warn     folder: none from /home/you/my-app up to /home/you/my-app — brokkr init . writes one
-ok       contracts: engine 0.16.1, event_schema 1, database_schema 1, driver_protocol 1
+ok       contracts: engine 0.17.0, event_schema 1, database_schema 1, driver_protocol 1
 …
 warn     adapters: adapters: adapters adapters: No such file or directory (os error 2)
 …

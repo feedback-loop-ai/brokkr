@@ -1120,7 +1120,7 @@ fn closed_form_closes_g3_matrix_g4_bare_axis_and_top_level_key_findings() {
     assert!(has_refusal(
         &wfs.with_release(g4_misspelled).problems(),
         "release.yml",
-        "job build step 5 if",
+        "job build step 3 if",
         RefusalKind::ConditionBarePath,
     ));
 

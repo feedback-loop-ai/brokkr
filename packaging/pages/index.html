@@ -21,6 +21,10 @@
   <a href="https://github.com/feedback-loop-ai/brokkr/releases">GitHub release</a>
   carries, listed in the release's <code>SHA256SUMS</code> and covered by its
   build-provenance attestation. Nothing is built twice.
+  The Linux <code>x86_64</code> and <code>aarch64</code> packages require
+  <strong>glibc 2.28 or later</strong> (for example Ubuntu 22.04, Debian 12 or
+  Rocky Linux 8/9; measured via <code>--version</code> on <code>x86_64</code>,
+  and held on <code>aarch64</code> by the release's own checks).
 </p>
 
 <h2>Debian and Ubuntu (apt)</h2>

@@ -121,7 +121,7 @@ each local command is the job's own, and the sections below explain them:
 | 8 | `dependency licenses (cargo-deny)` | `license-compliance` | [`cargo deny check licenses bans sources`](#dependency-licences) |
 | 9 | `non-Rust lints` | `lint-non-rust` | [`bash scripts/lint-non-rust.sh`](#the-non-rust-lints), then [the diagram render and Renovate's validator](#the-non-rust-lints) |
 | 10 | `RustSec dependency audit` | `dependency-audit` | [`cargo audit`](#the-rustsec-advisory-audit), whose verdict moves with the advisory database |
-| 11 | `release binary artifact` | `release-binary` | [`cargo build --release --locked -p brokkr-cli`](#the-release-binary), then `bash scripts/binary-size.sh target/release/brokkr quality/binary-size.json`; the size budget holds only for CI's build, whose embedded paths yours do not share |
+| 11 | `release binary artifact` | `release-binary` | [`bash scripts/linux-release.sh build --target x86_64-unknown-linux-gnu`](#the-release-binary), `bash scripts/glibc-floor.sh target/x86_64-unknown-linux-gnu/release/brokkr`, `bash scripts/linux-release.sh verify target/x86_64-unknown-linux-gnu/release/brokkr`, then `bash scripts/binary-size.sh target/x86_64-unknown-linux-gnu/release/brokkr quality/binary-size.json`; a build by the script is comparable to CI's (same pinned image and fixed mount path), while a plain host release build is not |
 | 12 | `mutants in the diff: brokkr-core` | `core-gate` (mutants.yml) | `bash scripts/mutants.sh gate origin/main brokkr-core` |
 
 The four checks the list above adds to the older eight:
@@ -515,21 +515,29 @@ ignore list in this repository and adding one would be a decision.
 ### The release binary
 
 ```
-cargo build --release --locked -p brokkr-cli
-bash scripts/binary-size.sh target/release/brokkr quality/binary-size.json
+bash scripts/linux-release.sh build --target x86_64-unknown-linux-gnu
+bash scripts/glibc-floor.sh target/x86_64-unknown-linux-gnu/release/brokkr
+bash scripts/linux-release.sh verify target/x86_64-unknown-linux-gnu/release/brokkr
+bash scripts/binary-size.sh target/x86_64-unknown-linux-gnu/release/brokkr quality/binary-size.json
 ```
 
-Builds `target/release/brokkr`, the only binary this repository ships.
-It rarely fails on its own once the suite is green — the release profile
-compiles the same code. What shows up here and nowhere else is anything
-conditioned on the debug profile: an item behind
-`#[cfg(debug_assertions)]` that non-debug code depends on, or a `cargo
-test`-only path that hid a warning.
+Builds `target/x86_64-unknown-linux-gnu/release/brokkr` offline inside the pinned glibc-floor container
+(`packaging/linux-release-images.txt`) with the pinned Rust toolchain mounted
+read-only, checks its ELF symbol versions against `packaging/glibc-floor.txt`
+and runs it under `--network none` inside the pinned older-distribution images,
+then checks the size budget (#342, #1530). This is the same build and floor
+verification `release.yml` runs on a tag, and `release-binary` always stays on
+the hosted `ubuntu-24.04` runner because Docker is unavailable on the local
+workers.
 
-The second line is the size budget (#342): the binary must not pass
-`quality/binary-size.json`'s ceiling. Run it to see the number, but read
-it as a hint: the ceiling holds CI's build, whose embedded paths yours do
-not share.
+The release profile compiles the same code, so compilation rarely fails once
+the suite is green; what shows up here is anything conditioned on the debug
+profile, such as an item behind `#[cfg(debug_assertions)]` or a `cargo
+test`-only path that hid a warning. For the last line, a local build by
+`scripts/linux-release.sh build` is comparable to CI's (it runs inside the same
+pinned image with the tree mounted at `/src`, and measured the same byte count
+on a local host as on the hosted runner); a plain host release build outside
+the container embeds host paths and is not comparable.
 
 ### The checks you cannot fully reproduce
 

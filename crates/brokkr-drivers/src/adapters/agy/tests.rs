@@ -22,7 +22,7 @@ macro_rules! recorded {
     };
 }
 
-pub(in crate::adapters) const TOOL_LESS: &str = recorded!("tool-less-turn.ndjson");
+pub(crate) const TOOL_LESS: &str = recorded!("tool-less-turn.ndjson");
 const STDIN_TURN: &str = recorded!("stdin-stream-json.ndjson");
 const NEON: &str = recorded!("named-model-neon-base.ndjson");
 const CARBON: &str = recorded!("named-model-carbon-base.ndjson");
@@ -49,7 +49,7 @@ const PRINT_TIMEOUT_STDERR: &str = recorded!("print-timeout.stderr");
 const BAD_FLAG_STDERR: &str = recorded!("bad-flag.stderr");
 
 /// The slug every recorded turn but the named-model ones pinned.
-pub(in crate::adapters) const FLASH: &str = "gemini-3.8-flash-low";
+pub(crate) const FLASH: &str = "gemini-3.8-flash-low";
 
 /// The launch refusals the four model and effort turns end with: each an
 /// `ERROR` result before any turn, exit 1.
@@ -813,7 +813,7 @@ const LOGIN: &str = ".gemini/antigravity-cli/antigravity-oauth-token";
 /// agent configuration, a tool's home, a file, and, on Linux, a name that
 /// is not UTF-8: macOS's filesystem refuses such a name, so it is made only
 /// where the host takes one, and a Linux host that refuses it fails here.
-pub(in crate::adapters) fn operator_home(root: &Path) -> std::path::PathBuf {
+pub(crate) fn operator_home(root: &Path) -> std::path::PathBuf {
     let home = root.join("operator");
     for dir in [
         ".gemini/antigravity-cli",
@@ -1558,7 +1558,7 @@ fn what_refuses_before_spawn_never_starts_agy() {
 /// Serving inputs sealing the default hands spec under `stands` and
 /// `servers`, the cold assessment `cold`, the replacement measured, under
 /// `fence`.
-fn sealed(
+pub(crate) fn sealed(
     stands: crate::native_controls::SealedBoundary,
     servers: &str,
     cold: Value,
@@ -1767,6 +1767,6 @@ mod judged;
 mod keep;
 mod last;
 mod rejoin;
-mod rejoin_launch;
+pub(crate) mod rejoin_launch;
 mod resolved;
 mod whole;

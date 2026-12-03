@@ -68,14 +68,14 @@ pub(super) fn invocation_failed(
 const SIGNALLED: i32 = -1;
 
 /// The code the command exited with, or [`SIGNALLED`] if a signal ended it.
-pub(super) fn exit_code(status: std::process::ExitStatus) -> i32 {
+pub(crate) fn exit_code(status: std::process::ExitStatus) -> i32 {
     status.code().unwrap_or(SIGNALLED)
 }
 
 /// Did the command exit with a code of its own, other than 0? A signal is
 /// no such exit: the command may have acted before it, so it is never a
 /// reason to replace the command within the attempt.
-pub(super) fn exited_non_zero(exit_code: i32) -> bool {
+pub(crate) fn exited_non_zero(exit_code: i32) -> bool {
     exit_code != 0 && exit_code != SIGNALLED
 }
 

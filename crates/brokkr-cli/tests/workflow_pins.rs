@@ -1639,9 +1639,10 @@ fn assert_release_binary_and_gate_b(ci: &workflow::Workflow) {
         .iter()
         .filter(|job| {
             job.steps.iter().any(|s| {
-                s.run
-                    .as_deref()
-                    .is_some_and(|r| r.contains("cargo build --release"))
+                s.run.as_deref().is_some_and(|r| {
+                    r.contains("cargo build --release")
+                        || r.contains("scripts/linux-release.sh build")
+                })
             })
         })
         .map(|job| job.id.as_str())

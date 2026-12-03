@@ -99,6 +99,36 @@ relocates one run; journals never merge (decision 0027). The anchor is
 evidence, not proof: the ref is unsigned, and decision 0008 defers the
 signing service.
 
+`brokkr-store` reaches its three concerns — the run event log, the
+rebuildable projections and the queue's coordination — through three
+synchronous ports, with one `Journal` facade holding the domain rules
+over any backend (decision 0128). Alongside monolithic `forge.db`, the
+local split backend (per-run event files, `index.db` and `queue.db`) and
+`brokkr-store-pg` implement those ports. `brokkr-cli` selects a backend
+via `--store` (`sqlite:`, `fs:`, `postgres://`) or `BROKKR_STORE_URL`
+for `runs`, `runs list`, `runs inspect`, `doctor` (#1455 Slice 1,
+decision 0131), and `queue add`, `list` and `cooldowns` (decision 0131
+R5); `journal reindex` accepts `--store` / `BROKKR_STORE_URL` for `fs:`
+and `postgres://` (refusing `sqlite:`), and `journal migrate` copies via
+`--from` and `--to` without reading `BROKKR_STORE_URL` (SQLite to an
+absent or empty `fs:` directory or a PostgreSQL database whose seven
+Brokkr tables are empty, or `fs:` to a PostgreSQL database whose seven
+Brokkr tables are empty; decision 0130). `queue
+judge|move|hold|release|repin|drop|merged` take no `--store` and act on
+the SQLite journal only (when `--db` and `--realms` are omitted, routing
+`BROKKR_STORE_URL=sqlite:<path>` and refusing `fs:`/`postgres://`; an
+explicit `--db` or `--realms` outranks the variable, decision 0131 R5;
+with `BROKKR_STORE_URL` unset, a one-shot `--store` on `queue list` or
+`queue add` is not remembered, so its small-integer entry id can collide
+with the workspace SQLite journal and act on it whenever that verb's own
+checks admit the SQLite entry if passed to
+`move|hold|release|repin|drop|merged`,
+[#1531](https://github.com/feedback-loop-ai/brokkr/issues/1531)), while
+`queue dispatch`, `queue sweep` (neither takes `--store` or reads
+`BROKKR_STORE_URL`), `run`, `resume` and the engine loop still open
+`forge.db` (Slice 2B of
+[#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455)).
+
 ## Every effect, in order
 
 ```mermaid
@@ -309,10 +339,18 @@ NDJSON over stdio, stdout protocol-only, stderr captured and never
 journaled: the journal names it by content-free evidence alone.
 The adapters for Claude Code, Codex, dsh, LaneTally's Claude Code wrapper,
 Qoder CLI, Antigravity CLI (`agy`) and any prompt-in/result-file-out
-harness (`exec`) are built in as `{brokkr} driver <kind>` (decision 0009);
-Qoder's and agy's adapter declarations ship as examples under
-`docs/examples/adapters/`, not in `adapters/`, while the protocol stays
-language-neutral for third-party drivers. What stands around a seat's
+harness (`exec`) are built in as `{brokkr} driver <kind>` (decision 0009).
+Inside `brokkr-drivers`, the seven built-in `AdapterKind` variants live
+in six modules under `drivers/` (`claude.rs` serving both `claude` and
+`lanetally`, alongside `codex.rs`, `dsh.rs`, `agy.rs`, `qoder.rs` and
+`exec.rs`) behind a crate-private `HarnessDriver` trait dispatched
+statically over `AdapterKind`, with `SeatArgv` / `ArgvBuilder` and a
+shared held-stream loop (proposed decision 0133, partial — #347), bound
+by the cross-crate harness-dispersion layering gate
+(`brokkr-cli/tests/layering/harness_dispersion.rs`). Qoder's and agy's
+adapter declarations ship as examples under `docs/examples/adapters/`,
+not in `adapters/`, while the protocol stays language-neutral for
+third-party drivers. What stands around a seat's
 hands is the realm's **boundary** (decision 0046): `namespace`,
 `seatbelt`, `container`, `harness` or `open`, pinned per site, rendered
 *unboxed* under `harness` or `open`; hands-less seats get none. Decision 0008's `driver.confine` is refused

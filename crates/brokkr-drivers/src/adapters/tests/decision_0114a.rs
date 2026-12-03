@@ -290,11 +290,9 @@ fn claude_id(event: Value) {
 
 pub(super) fn claude_launch(stream: &Stream, offer: Option<&str>) -> (LaunchTerminal, Vec<Value>) {
     let mut hold = hold(stream, "claude-session", offer);
-    let command = hold.plan.command.clone();
     let bindings = bindings(stream);
     let mut wire = Vec::new();
-    invoke_stream_json(
-        &command,
+    crate::drivers::claude::run_claude_on_hold(
         "prompt",
         stream.dir.path().to_str().unwrap(),
         &bindings,
@@ -379,7 +377,7 @@ fn codex_id(home: &Path, bound: bool) {
     let bindings = bindings(&stream);
     let mut hold = hold(&stream, "codex-thread", None);
     let mut rows = Vec::new();
-    let done = invoke_codex(
+    let done = run_codex_on_hold(
         None,
         "prompt",
         stream.dir.path().to_str().unwrap(),

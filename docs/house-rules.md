@@ -126,7 +126,7 @@ not current-version references to replace.
   "default_branch": "main",
   "tag_format": "v{version}",
   "version_files": ["Cargo.toml", "Cargo.lock"],
-  "version_update": "Bump the workspace package and six path-dependency versions together. Run cargo update --workspace --offline without upgrading registry dependencies. Measure and update the witness and compose manifest digests because the engine version participates in their identity.",
+  "version_update": "Bump the workspace package and nine path-dependency versions together. Run cargo update --workspace --offline without upgrading registry dependencies. Measure and update the witness and compose manifest digests because the engine version participates in their identity.",
   "release_notes": "docs/releases/v{version}.md",
   "handoff_directory": "docs/releases/v{version}",
   "scratch_directory": ".forge/release",
@@ -146,7 +146,7 @@ not current-version references to replace.
   ],
   "channels": [
     {"name": "GitHub release", "evidence": "Four platform archives, Linux deb/rpm packages, SHA256SUMS and signed build provenance."},
-    {"name": "crates.io", "evidence": "All seven workspace crates serve the new version."},
+    {"name": "crates.io", "evidence": "All ten workspace crates serve the new version."},
     {"name": "apt and rpm", "evidence": "The signed Pages repositories index the new packages."},
     {"name": "Homebrew and Nix", "evidence": "The generated channel PRs are merged and their versions and digests match the release manifest."}
   ],

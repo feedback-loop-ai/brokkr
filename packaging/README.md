@@ -12,6 +12,17 @@ That is the whole design constraint. If a change here would make a
 channel install something the release did not attest, it is the wrong
 change.
 
+## Linux runtime floor
+
+Starting with v0.17.0, both published Linux architectures (`x86_64` and
+`aarch64`) target **glibc 2.28 or later**, recorded once in
+`packaging/glibc-floor.txt`. On `x86_64`,
+`--version` was measured on Ubuntu 20.04, Ubuntu 22.04, Debian 12, Rocky Linux
+8 and Rocky Linux 9; `aarch64` was not measured separately and is held to the
+same floor by the release job's `scripts/glibc-floor.sh` and
+`scripts/linux-release.sh verify` checks before anything is packaged or
+attested. Neither architecture ships a static musl build today.
+
 ## What is live, and what it took
 
 The accuracy law for this directory: a channel is written as live only
@@ -27,7 +38,7 @@ row through that last step.
 | `.deb` / `.rpm` build (nfpm) | live from v0.9.0 — both ship on every release | CI job `packaging` builds both from the real binary |
 | apt repository (Pages) | **live from v0.9.0** — signed with `BROKKR_APT_SIGNING_KEY`, served from Pages | `packaging/apt/build-repo.sh` is run against real `.deb` files in CI and its `Release` digests are verified |
 | dnf repository (Pages) | **live from v0.9.0** — same secret, same site | `packaging/rpm/build-repo.sh` is run in CI; `createrepo_c` produces real repodata |
-| `cargo binstall` | **live from v0.9.1** — the `crates` job publishes the seven crates in dependency order at each tag with `CARGO_REGISTRY_TOKEN`; v0.9.0 put up six and could not package brokkr-cli (#207) | the binstall metadata is resolved against the release matrix in CI; the job's order and its loud skip are pinned by `packaging.rs` |
+| `cargo binstall` | **live from v0.9.1** — the `crates` job publishes the workspace's crates in dependency order at each tag (seven until v0.16.1; `brokkr-store-pg`, `brokkr-hands` and `brokkr-drivers` make ten from v0.17.0) with `CARGO_REGISTRY_TOKEN`; v0.9.0 put up six and could not package brokkr-cli (#207) | the binstall metadata is resolved against the release matrix in CI; the job's order and its loud skip are pinned by `packaging.rs` |
 | nix flake | live from v0.9.0 — the release renders the digests and opens their pull request through the App | `nix flake check` in CI |
 | homebrew tap | **live from v0.9.0** — the release opens the tap pull request with `BROKKR_TAP_TOKEN`; the operator merges it | the render is tested in CI; the pull request is real |
 | scoop bucket | **retired at decision 0063** — served v0.9.0 through the last release before it; Windows is not a host, and WSL2 takes the Linux channels | — |
@@ -239,6 +250,8 @@ moment the release's own pull request merged.
 ```
 packaging/nfpm.yaml           .deb and .rpm metadata; the binary only
 packaging/nfpm-version.txt    the pinned nfpm both workflows install
+packaging/glibc-floor.txt     the recorded Linux glibc floor checked by CI and release
+packaging/linux-release-images.txt  digest-pinned build and check containers
 packaging/apt/build-repo.sh   pool + dists + Packages(.gz) + Release
 packaging/rpm/build-repo.sh   per-$basearch tree + repodata + brokkr.repo
 packaging/bump-from-sums.sh   renders the channel templates from SHA256SUMS

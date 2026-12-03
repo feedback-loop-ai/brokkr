@@ -108,7 +108,7 @@ fn with_tool(call: Observation, mut row: Value, shown: Option<String>) -> Value 
 const CODEX_ITEM_TYPE: &str = "/item/type";
 
 /// Compare the Codex item category before masking its displayed spelling.
-pub(super) fn codex_item_is(event: &Row<'_>, kind: &str) -> bool {
+pub(crate) fn codex_item_is(event: &Row<'_>, kind: &str) -> bool {
     event.is(CODEX_ITEM_TYPE, kind)
 }
 

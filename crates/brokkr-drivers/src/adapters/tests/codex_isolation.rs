@@ -12,6 +12,31 @@ use super::*;
 use crate::native_controls::grammar::{self, Unisolated};
 use crate::native_controls::{HandsIntent, Origin, SandboxIntent, Segment};
 
+fn launch_on_host(
+    bin: &str,
+    extra: &[String],
+    workdir: &str,
+    session: Option<&str>,
+    input: &Value,
+    exists: impl Fn(&Path) -> bool,
+) -> Result<(LaunchPlan, Vec<String>), codex::Unlaunched> {
+    let seat = SeatArgv::parse_for(AdapterKind::Codex, extra);
+    codex::launch_on_host_seat(bin, &seat, workdir, session, input, exists)
+}
+
+fn launch_on(
+    bin: &str,
+    extra: &[String],
+    workdir: &str,
+    session: Option<&str>,
+    input: &Value,
+    exists: impl Fn(&Path) -> bool,
+    sandboxing: codex::Sandboxing,
+) -> Result<(LaunchPlan, Vec<String>), codex::Unlaunched> {
+    let seat = SeatArgv::parse_for(AdapterKind::Codex, extra);
+    codex::launch_on_seat(bin, &seat, workdir, session, input, exists, sandboxing)
+}
+
 /// The secrets store's path the fixtures' engine hands a Codex seat.
 pub(super) const STORE: &str = "/s/secrets.env";
 
@@ -367,7 +392,7 @@ fn a_host_holding_codex_configuration_refuses_the_seat_before_any_provider_work(
     ] {
         let refusal = codex::Unlaunchable::Host(config);
         assert_eq!(codex::admitted(&input, "/w", held(path)), Err(refusal));
-        let launched = codex::launch_on_host(bin, &extra, "/w", Some(THREAD), &input, held(path));
+        let launched = launch_on_host(bin, &extra, "/w", Some(THREAD), &input, held(path));
         assert_eq!(
             launched.err(),
             Some(codex::Unlaunched::Door(refusal)),
@@ -377,7 +402,7 @@ fn a_host_holding_codex_configuration_refuses_the_seat_before_any_provider_work(
     }
     let other = held("/etc/codex/other.toml");
     assert_eq!(codex::admitted(&input, "/w", other), Ok(()));
-    let launched = codex::launch_on_host(bin, &extra, "/w", Some(THREAD), &input, other);
+    let launched = launch_on_host(bin, &extra, "/w", Some(THREAD), &input, other);
     assert_eq!(launched.err(), None);
     assert!(ran.exists(), "the admitted launch probed its version");
     // The host is observed as held wherever it is not observed absent.
@@ -404,7 +429,7 @@ fn a_sealed_codex_launch_handed_no_store_refuses_at_the_door() {
     let absent = |_: &Path| false;
     let storeless = codex::Unlaunchable::Storeless;
     assert_eq!(codex::admitted(&sealed, "/w", absent), Err(storeless));
-    let launched = codex::launch_on_host("codex", &extra, "/w", None, &sealed, absent);
+    let launched = launch_on_host("codex", &extra, "/w", None, &sealed, absent);
     assert_eq!(launched.err(), Some(codex::Unlaunched::Door(storeless)));
     for key in [
         "launch_record",
@@ -508,7 +533,7 @@ fn the_compile_reading_of_a_site_handed_no_store_keeps_its_class_where_it_was_wr
         let read = codex_command("codex", &extra, "/w", None, &sealed);
         let unprofiled = strings(&[&lead[..], &effort, &local, &off].concat());
         assert_eq!(read, Ok(unprofiled), "{class:?}");
-        let launched = codex::launch_on_host("codex", &extra, "/w", None, &sealed, absent);
+        let launched = launch_on_host("codex", &extra, "/w", None, &sealed, absent);
         let storeless = codex::Unlaunched::Door(codex::Unlaunchable::Storeless);
         assert_eq!(launched.err(), Some(storeless), "{class:?}");
     }
@@ -537,7 +562,7 @@ fn the_rejoin_reading_of_a_site_handed_no_store_reimposes_its_class_as_written()
         let off = ["-c", "web_search=\"disabled\"", THREAD, "-"];
         let unprofiled = strings(&[&lead[..], &effort, &local[2..], &off].concat());
         assert_eq!(offered.command, unprofiled, "{class:?}");
-        let launched = codex::launch_on_host(&bin, &extra, "/w", Some(THREAD), &input, absent);
+        let launched = launch_on_host(&bin, &extra, "/w", Some(THREAD), &input, absent);
         let storeless = codex::Unlaunched::Door(codex::Unlaunchable::Storeless);
         assert_eq!(launched.err(), Some(storeless), "{class:?}");
     }
@@ -906,7 +931,7 @@ fn a_sealed_workspace_write_launch_with_an_inside_store_refuses_where_paths_are_
     let absent = |_: &Path| false;
     let unpinnable = Err(codex::Unlaunchable::Unpinnable);
     assert_eq!(codex::pinnable(&input, &extra, &root, Paths), unpinnable);
-    let launched = codex::launch_on(bin, &extra, &root, Some(THREAD), &input, absent, Paths);
+    let launched = launch_on(bin, &extra, &root, Some(THREAD), &input, absent, Paths);
     let door = codex::Unlaunched::Door(codex::Unlaunchable::Unpinnable);
     assert_eq!(launched.err(), Some(door));
     assert!(!ran.exists(), "no provider work");
@@ -930,7 +955,7 @@ fn a_sealed_workspace_write_launch_with_an_inside_store_refuses_where_paths_are_
         assert_eq!(passed, Ok(()), "{key}");
     }
     assert_eq!(codex::pinnable(&input, &extra, &root, Mounts), Ok(()));
-    let launched = codex::launch_on(bin, &extra, &root, Some(THREAD), &input, absent, Mounts);
+    let launched = launch_on(bin, &extra, &root, Some(THREAD), &input, absent, Mounts);
     assert_eq!(launched.err(), None);
     assert!(ran.exists(), "the admitted launch probed its version");
 }

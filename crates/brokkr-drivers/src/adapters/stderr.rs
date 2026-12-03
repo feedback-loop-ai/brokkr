@@ -2,25 +2,123 @@
 //! thread, the bounded settle a stopped harness gets, and the complete
 //! finish an ended one gets (#430 H1; decision 0098 ruling 4).
 //!
-//! Only EOF is a complete capture. An interrupted read is retried, any
-//! other read error ends the capture UNREADABLE with the error it met, and
-//! a reader still blocked when the bounded settle elapses ends it
+//! Only EOF is a complete capture. An interrupted read or `poll` is retried,
+//! any other read or `poll` error ends the capture UNREADABLE with the error
+//! it met, and a reader still blocked when the bounded settle elapses ends it
 //! INCOMPLETE. No one may mistake either for the end of the child's report
 //! (fix rounds 430s4a4 and 430s4a6 H1; decision 0071 rulings 3 and 9).
 
-use std::io::{ErrorKind, Read};
+use std::io::{ErrorKind, PipeReader, PipeWriter, Read};
+use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
 use std::sync::{Arc, Condvar, Mutex};
 
 /// How long a stopped harness's stderr reader is given to reach EOF before
-/// the caller takes what arrived. A descendant that inherited the pipe can
-/// hold it open indefinitely; the stop removed that hang, so the wait is
-/// bounded and the reader is left detached (fix round 430s4a3 H1).
+/// the caller cancels it and takes what arrived. A descendant that inherited
+/// the pipe can hold it open indefinitely; the stop removed that hang, and
+/// cancelling via the non-blocking poll pipe lets the reader join cleanly
+/// without detaching a live thread (fix round 430s4a3 H1; decision 0133
+/// ruling 4).
 const STDERR_SETTLE: std::time::Duration = std::time::Duration::from_millis(100);
 
-/// A read failure that ended a capture. It keeps the kind and the text the
-/// operating system gave, so the refusal that names it carries the error
-/// rather than a fresh string made at the call site (#430 H1; decision 0071
-/// ruling 8).
+/// Poll timeout slice used by [`wait_ready`] so `EINTR` or idle waits re-check
+/// cleanly while cancel-pipe closure wakes `poll` immediately.
+const POLL_SLICE_MS: i32 = 50;
+
+/// Put a piped stdio descriptor into non-blocking mode so `read`/`write`
+/// never stall past [`wait_ready`].
+pub(super) fn set_nonblocking(fd: BorrowedFd<'_>) {
+    let flags = rustix::fs::fcntl_getfl(fd).expect("piped stdio fcntl_getfl");
+    rustix::fs::fcntl_setfl(fd, flags | rustix::fs::OFlags::NONBLOCK)
+        .expect("piped stdio fcntl_setfl");
+}
+
+/// Outcome of polling a piped stdio descriptor beside its cancel pipe:
+/// distinguishes readiness, operator-requested cancellation, and non-`EINTR`
+/// OS poll errors so callers never collapse poll failure into cancellation.
+pub(crate) enum WaitReady {
+    /// The stdio descriptor is ready (or hung up/errored) and cancellation has not fired.
+    Ready,
+    /// The cancel pipe closed (or became readable), requesting cooperative shutdown.
+    Cancelled,
+    /// `poll(2)` failed with a non-`EINTR` OS error.
+    Error(std::io::Error),
+}
+
+fn poll_fds(fds: &mut [libc::pollfd; 2]) -> (i32, std::io::Error) {
+    // SAFETY: `fds` is a valid 2-element array for the duration of `poll`.
+    let rc = unsafe { libc::poll(fds.as_mut_ptr(), 2, POLL_SLICE_MS) };
+    (rc, std::io::Error::last_os_error())
+}
+
+/// Wait until `fd` is ready for `events` (or hung up/errored), `cancel_fd`
+/// closes, or `poll(2)` fails with a non-`EINTR` error.
+pub(super) fn wait_ready(fd: i32, events: i16, cancel_fd: i32) -> WaitReady {
+    wait_ready_with(fd, events, cancel_fd, &mut poll_fds)
+}
+
+fn wait_ready_with(
+    fd: i32,
+    events: i16,
+    cancel_fd: i32,
+    poll_once: &mut dyn FnMut(&mut [libc::pollfd; 2]) -> (i32, std::io::Error),
+) -> WaitReady {
+    let mut fds = [
+        libc::pollfd {
+            fd,
+            events,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: cancel_fd,
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    loop {
+        match poll_once(&mut fds) {
+            (rc, _) if rc > 0 => {
+                return if fds[1].revents == 0 {
+                    WaitReady::Ready
+                } else {
+                    WaitReady::Cancelled
+                };
+            }
+            (0, _) => continue,
+            (_, err) if err.kind() == ErrorKind::Interrupted => continue,
+            (_, err) => return WaitReady::Error(err),
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn wait_ready_for_test(
+    fd: i32,
+    events: i16,
+    cancel_fd: i32,
+    mut poll_once: impl FnMut(&mut [libc::pollfd; 2]) -> (i32, std::io::Error),
+) -> WaitReady {
+    wait_ready_with(fd, events, cancel_fd, &mut poll_once)
+}
+
+/// Create a cancel pipe and spawn a worker thread owning the read end.
+/// Fallible on both pipe and thread creation so callers can kill/reap the
+/// child rather than panicking with an orphaned process.
+pub(super) fn start_cancelable_worker(
+    spawn_thread: impl FnOnce(
+        Box<dyn FnOnce() + Send + 'static>,
+    ) -> std::io::Result<std::thread::JoinHandle<()>>,
+    make_job: impl FnOnce(PipeReader) -> Box<dyn FnOnce() + Send + 'static>,
+) -> std::io::Result<(PipeWriter, std::thread::JoinHandle<()>)> {
+    std::io::pipe().and_then(|(cancel_r, cancel_w)| {
+        let handle = spawn_thread(make_job(cancel_r))?;
+        Ok((cancel_w, handle))
+    })
+}
+
+/// A read or `poll` failure that ended a capture. It keeps the kind and the
+/// text the operating system gave, so the refusal that names it carries the
+/// error rather than a fresh string made at the call site (#430 H1; decision
+/// 0071 ruling 8).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Unreadable {
     kind: std::io::ErrorKind,
@@ -42,8 +140,8 @@ impl std::fmt::Display for Unreadable {
     }
 }
 
-/// How one capture ended. Only EOF is complete; a read failure is named so
-/// a startup classification never reads it as a clean end (#430 H1).
+/// How one capture ended. Only EOF is complete; a read or `poll` failure is
+/// named so a startup classification never reads it as a clean end (#430 H1).
 #[derive(Debug)]
 pub(crate) enum StderrEnd {
     /// The pipe reached EOF: everything the child wrote was captured.
@@ -73,7 +171,7 @@ impl CapturedStderr {
     /// How the capture ended, matched by every consumer so a new way of
     /// ending needs an explicit disposition (#430 H1; decision 0071 ruling
     /// 2).
-    pub(super) fn end(&self) -> &StderrEnd {
+    pub(crate) fn end(&self) -> &StderrEnd {
         &self.end
     }
 
@@ -82,7 +180,7 @@ impl CapturedStderr {
     /// line naming how it ended. A failed or bounded capture never reads as
     /// a clean end of the child's report (#430 H1; decision 0071 rulings 3
     /// and 9).
-    pub(super) fn evidence(&self, mask: impl FnOnce(&[u8]) -> String) -> String {
+    pub(crate) fn evidence(&self, mask: impl FnOnce(&[u8]) -> String) -> String {
         let mut text = mask(&self.bytes);
         match &self.end {
             StderrEnd::Unreadable(error) => {
@@ -144,66 +242,135 @@ struct StderrBuffer {
 /// these RAW bytes before the gate (decision 0098 ruling 4) — but waiting
 /// for EOF would reintroduce the hang the stop removes when a descendant
 /// holds the inherited pipe (fix round 430s4a3 H1).
-pub(super) struct StderrCapture {
+pub(crate) struct StderrCapture {
     buffer: Arc<StderrBuffer>,
+    cancel: Option<PipeWriter>,
     reader: std::thread::JoinHandle<()>,
 }
 
-/// Drain a child's stderr on its own thread, so a chatty session cannot
-/// deadlock the stdout stream being folded live. The bytes come back
-/// raw: known-plaintext masking (decision 0012, layer 5) runs on them
-/// before any string conversion, in [`secret::mask_text`].
-pub(super) fn drain_stderr(child: &mut std::process::Child) -> StderrCapture {
-    capture(child.stderr.take().expect("piped"))
-}
-
-/// The one capture loop, over any reader. A test drives it through a seam
-/// that fails, so the read dispositions below are proven without a real
-/// pipe (#430 H1).
-fn capture(pipe: impl Read + Send + 'static) -> StderrCapture {
-    let buffer = Arc::new(StderrBuffer {
+fn new_stderr_buffer() -> Arc<StderrBuffer> {
+    Arc::new(StderrBuffer {
         state: Mutex::new(StderrState {
             bytes: Vec::new(),
             finished: false,
             failure: None,
         }),
         finished: Condvar::new(),
-    });
+    })
+}
+
+pub(super) fn spawn_stderr_thread(
+    job: Box<dyn FnOnce() + Send + 'static>,
+) -> std::io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new()
+        .name("brokkr-stderr".into())
+        .spawn(job)
+}
+
+/// Drain a child's stderr on its own named thread using non-blocking `poll`
+/// and a cancel pipe, so a chatty session cannot deadlock stdout folding and
+/// `settle()` cancels and joins cleanly when a descendant holds stderr open.
+/// The bytes come back raw: known-plaintext masking (decision 0012, layer 5)
+/// runs on them before any string conversion, in [`secret::mask_text`].
+pub(super) fn try_drain_stderr_with(
+    child: &mut std::process::Child,
+    spawn_thread: impl FnOnce(
+        Box<dyn FnOnce() + Send + 'static>,
+    ) -> std::io::Result<std::thread::JoinHandle<()>>,
+) -> std::io::Result<StderrCapture> {
+    capture_fd_with(child.stderr.take().expect("piped"), spawn_thread)
+}
+
+/// Non-blocking, cancellable stderr capture over any pipe descriptor.
+pub(crate) fn capture_fd_with<F: Read + AsFd + AsRawFd + Send + 'static>(
+    pipe: F,
+    spawn_thread: impl FnOnce(
+        Box<dyn FnOnce() + Send + 'static>,
+    ) -> std::io::Result<std::thread::JoinHandle<()>>,
+) -> std::io::Result<StderrCapture> {
+    set_nonblocking(pipe.as_fd());
+    let fd = pipe.as_raw_fd();
+    let buffer = new_stderr_buffer();
     let reader_buffer = Arc::clone(&buffer);
-    let reader = std::thread::spawn(move || drain_reader(pipe, &reader_buffer));
-    StderrCapture { buffer, reader }
+    let (cancel, reader) = start_cancelable_worker(spawn_thread, |cancel_r| {
+        Box::new(move || {
+            let cancel_fd = cancel_r.as_raw_fd();
+            drain_reader_ready(
+                pipe,
+                || wait_ready(fd, libc::POLLIN, cancel_fd),
+                &reader_buffer,
+            );
+        })
+    })?;
+    Ok(StderrCapture {
+        buffer,
+        cancel: Some(cancel),
+        reader,
+    })
 }
 
-/// A [`Read`] seam around the capture loop, test-only, so a read failure
-/// can be met without a pipe that fails.
+/// A [`Read`] seam around the capture loop, test-only, so read failures and
+/// blocking mocks can be driven without a real pipe (#430 H1).
 #[cfg(test)]
-pub(super) fn capture_reader(reader: impl Read + Send + 'static) -> StderrCapture {
-    capture(reader)
+pub(crate) fn capture_reader(reader: impl Read + Send + 'static) -> StderrCapture {
+    capture_reader_ready(reader, || WaitReady::Ready)
 }
 
-/// Read until EOF, retrying an interrupted read as `read_to_end` did and
-/// ending the capture UNREADABLE on any other error. Only EOF sets
-/// `finished` without a failure (#430 H1).
-fn drain_reader(mut pipe: impl Read, buffer: &StderrBuffer) {
+/// A [`Read`] + [`WaitReady`] seam around the capture loop, test-only, so
+/// simulated `poll(2)` errors can be driven deterministically.
+#[cfg(test)]
+pub(crate) fn capture_reader_ready(
+    reader: impl Read + Send + 'static,
+    ready: impl FnMut() -> WaitReady + Send + 'static,
+) -> StderrCapture {
+    let buffer = new_stderr_buffer();
+    let reader_buffer = Arc::clone(&buffer);
+    let reader = std::thread::spawn(move || drain_reader_ready(reader, ready, &reader_buffer));
+    StderrCapture {
+        buffer,
+        cancel: None,
+        reader,
+    }
+}
+
+/// Read until EOF, cancellation ([`WaitReady::Cancelled`]), or a poll/read
+/// error, retrying interrupted and would-block reads and ending the capture
+/// UNREADABLE on any poll or read error. Only EOF or an explicit poll/read
+/// error sets `finished`; cancellation leaves `finished = false` so
+/// `state.end()` reports [`StderrEnd::Incomplete`] (#430 H1).
+fn drain_reader_ready(
+    mut pipe: impl Read,
+    mut ready: impl FnMut() -> WaitReady,
+    buffer: &StderrBuffer,
+) {
     let mut chunk = [0u8; 8192];
-    let failure = loop {
+    let outcome = loop {
+        match ready() {
+            WaitReady::Ready => {}
+            WaitReady::Cancelled => break None,
+            WaitReady::Error(error) => break Some(Some(error)),
+        }
         match pipe.read(&mut chunk) {
-            Ok(0) => break None,
+            Ok(0) => break Some(None),
             Ok(read) => buffer
                 .state
                 .lock()
                 .expect("stderr buffer")
                 .bytes
                 .extend_from_slice(&chunk[..read]),
-            Err(error) if error.kind() == ErrorKind::Interrupted => {}
-            Err(error) => break Some(error),
+            Err(error)
+                if error.kind() == ErrorKind::Interrupted
+                    || error.kind() == ErrorKind::WouldBlock => {}
+            Err(error) => break Some(Some(error)),
         }
     };
-    let mut state = buffer.state.lock().expect("stderr buffer");
-    state.finished = true;
-    state.failure = failure;
-    drop(state);
-    buffer.finished.notify_all();
+    if let Some(failure) = outcome {
+        let mut state = buffer.state.lock().expect("stderr buffer");
+        state.finished = true;
+        state.failure = failure;
+        drop(state);
+        buffer.finished.notify_all();
+    }
 }
 
 impl StderrCapture {
@@ -211,7 +378,7 @@ impl StderrCapture {
     /// its harness, complete when the harness ended on its own. The one
     /// home of the stopped/ended disposition (#430 L3; decision 0071
     /// ruling 5).
-    pub(super) fn take(self, stopped: bool) -> CapturedStderr {
+    pub(crate) fn take(self, stopped: bool) -> CapturedStderr {
         if stopped {
             self.settle()
         } else {
@@ -220,9 +387,11 @@ impl StderrCapture {
     }
 
     /// Wait a bounded moment for the reader to reach EOF, then take what it
-    /// has. The reader is detached, not joined: a descendant still holding
-    /// the inherited pipe must not hold this driver. A reader that has not
-    /// ended is named Incomplete, never complete.
+    /// has. If the reader ended within the bound, join it cleanly; otherwise
+    /// close its cancel pipe so `poll` wakes immediately and join it cleanly
+    /// without detaching a live thread (for non-fd test seams without a cancel
+    /// pipe, detach as before). A reader that has not reached EOF is named
+    /// [`StderrEnd::Incomplete`], never complete.
     fn settle(self) -> CapturedStderr {
         let state = self.buffer.state.lock().expect("stderr buffer");
         let (mut state, _) = self
@@ -230,15 +399,27 @@ impl StderrCapture {
             .finished
             .wait_timeout_while(state, STDERR_SETTLE, |state| !state.finished)
             .expect("stderr buffer");
+        let finished = state.finished;
         let bytes = state.bytes.clone();
         let end = state.end();
         drop(state);
-        drop(self.reader);
+        if finished {
+            let _ = self.reader.join();
+        } else if let Some(cancel) = self.cancel {
+            drop(cancel);
+            let _ = self.reader.join();
+        } else {
+            drop(self.reader);
+        }
         CapturedStderr { bytes, end }
     }
 
-    /// Wait for the reader to end and take everything it read. Used where
-    /// the harness was not stopped, so its pipe is expected to close.
+    /// Wait for the reader to reach EOF and take everything it read. Used on
+    /// the ended path (`take(false)`) where the harness exited on its own: it
+    /// intentionally joins to EOF without cancelling so complete startup
+    /// reports (`StderrEnd::Eof`, decision 0098 ruling 4; `#430 H1`) are never
+    /// truncated into `StderrEnd::Incomplete`. Bounded cancel+join is reserved
+    /// for [`Self::settle`] (`take(true)`) on stopped, aborted, and error paths.
     fn finish(self) -> CapturedStderr {
         let _ = self.reader.join();
         let mut state = self.buffer.state.lock().expect("stderr buffer");

@@ -94,6 +94,7 @@ signal-hook = "0.3.18"
 libc = "0.2.189"
 
 [dev-dependencies]
+brokkr-protocol = { workspace = true, features = ["test-support"] }
 brokkr-store = { workspace = true, features = ["test-support"] }
 brokkr-store-pg = { workspace = true, features = ["test-support"] }
 rusqlite = { workspace = true }

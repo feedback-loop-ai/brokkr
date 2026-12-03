@@ -11,9 +11,9 @@ use std::io::BufRead;
 use thiserror::Error;
 
 use super::escapes::without_ansi;
-use super::spawn::Spawned;
-use super::stderr::{CapturedStderr, StderrCapture};
-use super::{lost, stop_harness};
+use super::lost;
+use super::spawn::{ConcludeError, FedChild, FoldDisposition};
+use super::stderr::CapturedStderr;
 use crate::PreSessionRefusal;
 
 /// The exit a refused seat reads when the driver stopped its harness at
@@ -49,14 +49,14 @@ pub(super) struct Read {
 /// The shared driver's words for a harness whose wait failed: their one
 /// home, read by every driver and by [`Unconcluded`] (decision 0071
 /// ruling 5).
-pub(super) const UNCONCLUDED: &str = "agent CLI did not conclude";
+pub(crate) const UNCONCLUDED: &str = "agent CLI did not conclude";
 
 /// Why a turn did not conclude: the wait on its harness failed, its cause
 /// carried. It prints in the shared driver's words, rendered once where
 /// the seat's driver renders its end (decision 0071 ruling 8).
 #[derive(Debug, Error)]
 #[error("{UNCONCLUDED}: {0}")]
-pub(super) struct Unconcluded(#[from] pub(super) std::io::Error);
+pub(crate) struct Unconcluded(#[from] pub(crate) std::io::Error);
 
 /// What a driver makes of one line of its harness's stdout.
 pub(super) enum Line {
@@ -73,35 +73,35 @@ pub(super) enum Line {
 /// stdout that can no longer be read, which the turn reports. A line
 /// `line` stops at stops the harness there, and the turn reads
 /// [`STOPPED_AT_REFUSAL`].
-pub(super) fn streamed_lines(
-    fed: (Spawned, StderrCapture),
-    line: impl FnMut(&[u8]) -> Line,
-) -> Result<Turn, Unconcluded> {
-    let (mut child, stderr) = fed;
-    let stdout = child.stdout.take().expect("piped");
-    turn_read((child, stderr), std::io::BufReader::new(stdout), line)
+pub(super) fn streamed_lines<S>(
+    mut fed: FedChild,
+    state: &mut S,
+    line: impl FnMut(&mut S, &[u8]) -> Line,
+    observed: impl FnOnce(&S) -> bool,
+) -> Result<Turn, ConcludeError> {
+    let stdout = fed.take_stdout();
+    turn_read(fed, std::io::BufReader::new(stdout), state, line, observed)
 }
 
 /// The turn of the harness `fed`, its stdout read from `reader` by
 /// [`read_lines`]: the one place a [`Turn`] is built, whatever the reader.
-pub(super) fn turn_read(
-    fed: (Spawned, StderrCapture),
+pub(super) fn turn_read<S>(
+    fed: FedChild,
     reader: impl BufRead,
-    line: impl FnMut(&[u8]) -> Line,
-) -> Result<Turn, Unconcluded> {
-    let (mut child, stderr) = fed;
+    state: &mut S,
+    mut line: impl FnMut(&mut S, &[u8]) -> Line,
+    observed: impl FnOnce(&S) -> bool,
+) -> Result<Turn, ConcludeError> {
     // The reader is dropped before the wait, so a harness still writing
     // meets a closed pipe rather than a full one.
     let Read {
         stopped,
         unsettled,
         unread,
-    } = read_lines(reader, line);
-    let halted = stopped.is_some() || unsettled;
-    let status = match halted {
-        true => stop_harness(&mut child)?,
-        false => child.wait()?,
-    };
+    } = read_lines(reader, |bytes| line(state, bytes));
+    let halted = stopped.is_some() || unsettled || unread;
+    let disposition = FoldDisposition::of(halted, observed(state));
+    let (status, stderr) = fed.conclude(disposition)?;
     let captured = stderr.take(halted);
     let exit_code = match halted {
         true => STOPPED_AT_REFUSAL,
@@ -189,13 +189,13 @@ pub(super) fn plain(text: &str) -> bool {
 /// missed one accepts a model nobody pinned. Both stay here and are only
 /// matched (U2): neither is returned, emitted, logged or put in any error,
 /// so it has no `Debug`.
-pub(super) struct Observed {
+pub(crate) struct Observed {
     raw: String,
     stripped: String,
 }
 
 impl Observed {
-    pub(super) fn of(bytes: &[u8]) -> Observed {
+    pub(crate) fn of(bytes: &[u8]) -> Observed {
         let raw = String::from_utf8_lossy(bytes).into_owned();
         let stripped = without_ansi(&raw);
         Observed { raw, stripped }
