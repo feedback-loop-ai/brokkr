@@ -86,7 +86,9 @@ use opened::Opened;
 #[cfg(test)]
 use parse::SeatScope;
 use parse::SiteCompiler;
-use reference::{agent_name, bind_charter, judge_mapped_hands, resolved_candidates, ReferenceAt};
+use reference::{
+    agent_name, bind_charter, inline_adapter, judge_mapped_hands, resolved_candidates, ReferenceAt,
+};
 use route_policy::{judge_link, RouteLink};
 use sandbox::{inline_codex_fragment, judge_sandbox_link, refuse_authored_sandbox, SandboxAsk};
 use sequence::parse_sequence;
@@ -1709,7 +1711,9 @@ fn lower_inline_sandbox(
     }
     refuse_authored_sandbox(command, &refuse)?;
     let adapter = adapters
-        .and_then(|adapters| adapters.adapter("codex"))
+        .map(|adapters| inline_adapter(what, "codex", adapters))
+        .transpose()?
+        .flatten()
         .ok_or_else(|| {
             refuse(
                 "for driver 'codex', which no loaded adapter declares; with no sandbox control \
@@ -1731,8 +1735,7 @@ fn lower_inline_sandbox(
             )))
         }
     }
-    let refused = |cause: String| CompileError::Invalid(format!("seat '{what}': {cause}"));
-    let template = crate::agents::inline_template(adapter, "codex").map_err(refused)?;
+    let template = crate::agents::template_segment(adapter);
     let sandboxed = InlineSandbox {
         class,
         segment: Segment::new(Origin::Local, fragment),
@@ -1863,7 +1866,9 @@ fn lower_inline_allow(
         })?;
     refuse_authored_control(&authored, authored_capability_control, "list", &refuse)?;
     let adapter = adapters
-        .and_then(|adapters| adapters.adapter(&driver))
+        .map(|adapters| inline_adapter(what, &driver, adapters))
+        .transpose()?
+        .flatten()
         .ok_or_else(|| {
             refuse(format!(
                 "for driver '{driver}', which no loaded adapter declares; with no tool permission \
@@ -1873,7 +1878,7 @@ fn lower_inline_allow(
         })?;
     let refused = |cause: String| CompileError::Invalid(format!("seat '{what}': {cause}"));
     let lowered = crate::agents::lower_allow(adapter, allow, "site").map_err(refused)?;
-    let template = crate::agents::inline_template(adapter, &driver).map_err(refused)?;
+    let template = crate::agents::template_segment(adapter);
     Ok((
         lowered,
         template,
@@ -2501,10 +2506,9 @@ fn enforce_route_policy(
     let minimum = agents.egress_minimum;
     let adapters = agents.adapters()?;
     let mut authorised = Map::new();
-    for (link, driver, abstract_model, pin) in route_links(raw, candidates, adapters) {
-        let adapter = driver
-            .as_deref()
-            .and_then(|provider| adapters.adapter(provider));
+    for (link, driver, adapter, abstract_model, pin) in
+        route_links(what, raw, candidates, adapters)?
+    {
         let named = match &driver {
             Some(provider) => format!("driver '{provider}'"),
             None => "an unnamed driver (the command is no driver dispatch)".to_string(),
@@ -2538,60 +2542,56 @@ fn enforce_route_policy(
 /// pin): the id is what carries the ROUTE (decision 0036 ruling 2), and
 /// an agent chain's abstract name becomes concrete through the adapter
 /// that maps it.
-fn route_links(
+type RouteEntry<'a> = (
+    usize,
+    Option<String>,
+    Option<&'a crate::agents::Adapter>,
+    Option<String>,
+    ModelPin,
+);
+
+fn route_links<'a>(
+    what: &str,
     raw: &Value,
     candidates: &[Candidate],
-    adapters: &Adapters,
-) -> Vec<(usize, Option<String>, Option<String>, ModelPin)> {
-    match candidates.is_empty() {
-        // An inline site's route is read off its own argv, on the flag
-        // the ADAPTER names (`model_flag`, since decision 0016) AND on
-        // `--model` (decision 0040 ruling 1). A provider the operator
-        // adds that takes `-m` is read on `-m`, so the route named
-        // there is the route this site reaches; and it is read on
-        // `--model` too, because the same CLI commonly honours that as
-        // well, and a pin the engine declined to read there went to an
-        // unruled route on the adapter's own clearance. Both doors,
-        // held shut by one read. Where no adapter answers for the
-        // driver, `enforce_route_policy`'s `(None, _)` arm lands the site
-        // on `Uncontracted` whatever this returns.
-        true => {
-            let parts = command_parts(raw);
-            let driver = dispatch_driver(&parts);
-            let pin = inline_route_pin(
-                &parts,
-                driver
-                    .as_deref()
-                    .and_then(|provider| adapters.adapter(provider)),
-            );
-            let abstract_model = driver
-                .as_deref()
-                .and_then(|provider| adapters.adapter(provider))
-                .and_then(|adapter| match &pin {
-                    ModelPin::Concrete(concrete) => adapter
-                        .models
-                        .iter()
-                        .find_map(|(name, id)| (id == concrete).then(|| name.clone())),
-                    _ => None,
-                });
-            vec![(1, driver, abstract_model, pin)]
-        }
-        false => candidates
-            .iter()
-            .enumerate()
-            .map(|(index, candidate)| {
-                let (_, concrete) = adapters
-                    .serving(&candidate.model)
-                    .expect("resolution mapped every link of the chain");
-                (
-                    index + 1,
-                    Some(candidate.provider.clone()),
-                    Some(candidate.model.clone()),
-                    ModelPin::Concrete(concrete.to_string()),
-                )
-            })
-            .collect(),
+    adapters: &'a Adapters,
+) -> Result<Vec<RouteEntry<'a>>, CompileError> {
+    if candidates.is_empty() {
+        // Inline routes read the adapter's `model_flag` and `--model` (decision
+        // 0040 ruling 1); the borrow goes through `inline_adapter` (#1481).
+        let parts = command_parts(raw);
+        let driver = dispatch_driver(&parts);
+        let adapter = driver
+            .as_deref()
+            .map(|provider| inline_adapter(what, provider, adapters))
+            .transpose()?
+            .flatten();
+        let pin = inline_route_pin(&parts, adapter);
+        let abstract_model = adapter.and_then(|adapter| match &pin {
+            ModelPin::Concrete(concrete) => adapter
+                .models
+                .iter()
+                .find_map(|(name, id)| (id == concrete).then(|| name.clone())),
+            _ => None,
+        });
+        return Ok(vec![(1, driver, adapter, abstract_model, pin)]);
     }
+    Ok(candidates
+        .iter()
+        .enumerate()
+        .map(|(index, candidate)| {
+            let (adapter, concrete) = adapters
+                .serving(&candidate.model)
+                .expect("resolution mapped every link of the chain");
+            (
+                index + 1,
+                Some(candidate.provider.clone()),
+                Some(adapter),
+                Some(candidate.model.clone()),
+                ModelPin::Concrete(concrete.to_string()),
+            )
+        })
+        .collect())
 }
 
 /// What the hands law reads beside a site (decision 0046 ruling 4;
@@ -4161,7 +4161,7 @@ fn parse_command(
         )));
     }
     lint_secret_refs(what, &parts, secrets)?;
-    Ok(expand_command(engine, dir, &parts))
+    expand::expand_inline_command(engine, dir, what, &parts)
 }
 
 /// Constitutional lint (decision 0012): every `{{secret:` occurrence in

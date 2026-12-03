@@ -200,7 +200,6 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
             "literal \"codex\"",
             "literal \"codex\"",
             "literal \"codex\"",
-            "literal \"codex\"",
             "literal \"exec\"",
             "literal \"exec\"",
             "literal \"lanetally\"",
@@ -208,7 +207,7 @@ const ALLOWED_FILES: &[(&str, &[&str])] = &[
     ),
     (
         "crates/brokkr-runtime/src/bundle/capability_record.rs",
-        &["literal \"exec\"", "literal \"exec\""],
+        &["literal \"exec\""],
     ),
     (
         "crates/brokkr-runtime/src/bundle/charters.rs",

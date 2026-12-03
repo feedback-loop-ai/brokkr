@@ -6932,24 +6932,23 @@ fn a_native_control_declared_as_argv_reaches_the_final_claude_command() {
             "WebFetch,WebSearch"
         ]])
     );
-    // Codex takes no tool selection: a bare invocation dispatches no modelled
-    // grammar, so it loads (rebuild unit 11) and the inline launch refuses it.
+    // `exec` takes no tool selection and has no modelled grammar, so it loads
+    // (rebuild unit 11), matches inline `exec` (#1481), and compile refuses it.
     let selecting = copied_adapters();
-    edit_adapter(selecting.path(), "codex", |adapter| {
-        redrive::to(adapter, json!(["codex"]));
-        let native = &mut adapter["native_capabilities"];
-        native["known"]["web-search"]["off"] =
-            json!({"selection": {"include": [], "allow": [], "deny": ["web_search"]}});
-        native["selection"] = json!({
-            "include": {"flag": "--tools", "separator": ","},
-            "allow": {"flag": "--allow", "separator": ","},
-            "deny": {"flag": "--deny", "separator": ","}});
-    });
-    one_inline_seat(&operator, &CODEX_SEAT);
+    let exec_adapter = redrive::selecting_exec(&selecting.path().join("codex.json"));
+    write(selecting.path(), "exec.json", &exec_adapter);
+    write(
+        operator.root(),
+        "solo/bundle.json",
+        &json!({"name": "solo", "policy": "policy.json", "seats": {
+            "work": {"results": ["complete"], "role": "roles/role.md",
+                     "driver": {"command": redrive::exec()}},
+            "review": {"results": ["clean"], "agent": "searcher"}}}),
+    );
     assert_eq!(
         solo(&operator, selecting.path(), &context),
         "bundle: seat 'work' (office 'work') in realm 'private': the capability plan carries a \
-         tool selection for provider 'codex', which its launch does not consume; a control that \
+         tool selection for provider 'exec', which its launch does not consume; a control that \
          cannot reach the final command is refused rather than recorded and dropped (decision \
          0066 ruling 3)"
     );

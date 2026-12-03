@@ -4124,8 +4124,9 @@ fn effortless_routes_excuse_only_their_own_lanes() {
     let seats = json!({"implement": spark()});
 
     // Exempt, with the answering digest witnessed beside the exemption.
-    let (witnessed, _resume, _resume_witness, _notice) =
-        enforce_model_pins(&typed_seats(&seats), Some(&adapters)).unwrap();
+    let witnessed = enforce_model_pins(&typed_seats(&seats), Some(&adapters))
+        .unwrap()
+        .exempted;
     assert_eq!(
         witnessed["implement"]["dsh"],
         Value::String(adapters.adapter("dsh").unwrap().digest.clone()),
@@ -4165,8 +4166,9 @@ fn effortless_routes_excuse_only_their_own_lanes() {
         "--model", "spark/qwen3.8-flash",
         "--effort", "low",
     ]))});
-    let (witnessed, _resume, _resume_witness, _notice) =
-        enforce_model_pins(&typed_seats(&pinned), Some(&adapters)).unwrap();
+    let witnessed = enforce_model_pins(&typed_seats(&pinned), Some(&adapters))
+        .unwrap()
+        .exempted;
     assert!(witnessed.is_empty());
 }
 
@@ -4186,17 +4188,8 @@ fn effort_exempt_with_no_declaration_for_the_seats_driver_claims_nothing() {
     assert!(!effort_exempt(
         "work",
         &command_parts(&raw),
-        Some(&adapters),
-        &mut witnessed
-    ));
-    assert!(witnessed.is_empty());
-    let exec = json!({"driver": {"command": [
-        "{brokkr}", "driver", "exec", "--", "true",
-    ]}});
-    assert!(!effort_exempt(
-        "check",
-        &command_parts(&exec),
-        Some(&adapters),
+        "codex",
+        None,
         &mut witnessed
     ));
     assert!(witnessed.is_empty());

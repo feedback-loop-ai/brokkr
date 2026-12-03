@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use super::{CompileError, DriverDigests, Seat, SeatBody, StepBody};
-use crate::agents::{route_is_effortless, Adapter, Adapters, HandsNotice};
+use crate::agents::{route_credential, route_is_effortless, Adapter, Adapters, HandsNotice};
 use crate::argv::Dispatch;
 
 /// The model-bearing built-in named by one written driver command
@@ -265,6 +265,9 @@ struct Unpinned {
     /// witnessed in `resume_witness`, which pins every adapter an inline
     /// built-in consults, assessment or not.
     hands_notice: BTreeMap<String, HandsNotice>,
+    /// Decision 0012 addendum (#1461 item 5): per inline driver-bearing site,
+    /// the route credential its verified adapter declares for its served route.
+    route_credential: BTreeMap<String, route_credential::RouteCredential>,
 }
 
 /// Decision 0035 addendum 2026-09-11: a seat whose concrete lane
@@ -276,20 +279,12 @@ struct Unpinned {
 pub(super) fn effort_exempt(
     what: &str,
     command: &[String],
-    adapters: Option<&Adapters>,
+    kind: &str,
+    adapter: Option<&Adapter>,
     witnessed: &mut BTreeMap<String, DriverDigests>,
 ) -> bool {
-    let adapters = match adapters {
-        Some(adapters) => adapters,
-        None => return false,
-    };
-    let kind = match built_in_model_driver(command) {
-        Some(kind) => kind,
-        None => return false,
-    };
-    let adapter = match adapters.adapter(kind) {
-        Some(adapter) => adapter,
-        None => return false,
+    let Some(adapter) = adapter else {
+        return false;
     };
     match inline_route_pin(command, Some(adapter)) {
         ModelPin::Concrete(id) if route_is_effortless(adapter, &id) => {
@@ -329,16 +324,27 @@ pub(super) fn written_sites<'a>(what: &str, body: &'a SeatBody) -> Vec<(String, 
 }
 
 /// One site's written command: an inline built-in states both pins.
-fn collect_unpinned(what: &str, argv: &[String], adapters: Option<&Adapters>, out: &mut Unpinned) {
+fn collect_unpinned(
+    what: &str,
+    argv: &[String],
+    adapters: Option<&Adapters>,
+    out: &mut Unpinned,
+) -> Result<(), CompileError> {
     // Both built-in lists are the same list: exec has neither a model to
     // pin nor an effort to pin, and a custom driver owns its own
     // contract. So a site is asked for both pins or for neither, and a
     // seat missing both is named in both halves of one refusal.
     if let Some(kind) = built_in_model_driver(argv) {
+        let adapter = adapters
+            .map(|adapters| super::inline_adapter(what, kind, adapters))
+            .transpose()?
+            .flatten();
         if model_unpinned(argv) {
             out.model.push(what.to_string());
         }
-        if !command_pins_effort(argv) && !effort_exempt(what, argv, adapters, &mut out.witnessed) {
+        if !command_pins_effort(argv)
+            && !effort_exempt(what, argv, kind, adapter, &mut out.witnessed)
+        {
             out.effort.push(what.to_string());
         }
         if kind == "dsh" && dsh_refuses_model_word(argv) {
@@ -351,7 +357,7 @@ fn collect_unpinned(what: &str, argv: &[String], adapters: Option<&Adapters>, ou
         // an adapter with no resume block contributes the null the gate
         // reads as `unsupported-resume` — and a missing or malformed
         // adapters root contributes nothing at all.
-        if let Some(adapter) = adapters.and_then(|adapters| adapters.adapter(kind)) {
+        if let Some(adapter) = adapter {
             out.resume.insert(what.to_string(), adapter.resume.value());
             // The DECLARATION the assessment was read from is pinned
             // beside every other adapter a site consulted: the engine
@@ -372,8 +378,12 @@ fn collect_unpinned(what: &str, argv: &[String], adapters: Option<&Adapters>, ou
             if let Some(notice) = &adapter.hands_notice {
                 out.hands_notice.insert(what.to_string(), notice.clone());
             }
+            if let Some(cred) = super::route_credential::inline_credential(argv, adapter) {
+                out.route_credential.insert(what.to_string(), cred);
+            }
         }
     }
+    Ok(())
 }
 
 fn labels(sites: &[String]) -> String {
@@ -393,12 +403,14 @@ fn labels(sites: &[String]) -> String {
 /// manifest's `drivers` pin beside the first, while the second travels to
 /// the driver's private start context and the fourth to the engine's
 /// per-attempt notice.
-type PinWitness = (
-    BTreeMap<String, DriverDigests>,
-    Map<String, Value>,
-    BTreeMap<String, DriverDigests>,
-    BTreeMap<String, HandsNotice>,
-);
+#[derive(Debug)]
+pub(super) struct PinWitness {
+    pub(super) exempted: BTreeMap<String, DriverDigests>,
+    pub(super) resume: Map<String, Value>,
+    pub(super) resume_witness: BTreeMap<String, DriverDigests>,
+    pub(super) hands_notice: BTreeMap<String, HandsNotice>,
+    pub(super) route_credential: BTreeMap<String, route_credential::RouteCredential>,
+}
 
 /// One refusal names the complete repair set, on BOTH axes. A model pin
 /// without an effort pin is half a hire (decision 0035 ruling 5), so the
@@ -415,7 +427,7 @@ pub(super) fn enforce_model_pins(
     let mut unpinned = Unpinned::default();
     for (phase, seat) in seats {
         for (what, argv) in written_sites(phase, &seat.body) {
-            collect_unpinned(&what, argv, adapters, &mut unpinned);
+            collect_unpinned(&what, argv, adapters, &mut unpinned)?;
         }
     }
     let mut refusals = Vec::new();
@@ -443,12 +455,13 @@ pub(super) fn enforce_model_pins(
         ));
     }
     if refusals.is_empty() {
-        return Ok((
-            unpinned.witnessed,
-            unpinned.resume,
-            unpinned.resume_witness,
-            unpinned.hands_notice,
-        ));
+        return Ok(PinWitness {
+            exempted: unpinned.witnessed,
+            resume: unpinned.resume,
+            resume_witness: unpinned.resume_witness,
+            hands_notice: unpinned.hands_notice,
+            route_credential: unpinned.route_credential,
+        });
     }
     Err(CompileError::Invalid(refusals.join("; ")))
 }

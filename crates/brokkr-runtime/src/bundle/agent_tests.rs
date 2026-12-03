@@ -2174,16 +2174,15 @@ fn an_inline_site_records_its_adapters_permission_template_only_where_its_allow_
          refused (decision 0065 slice one, design D5.3)"
             .to_string(),
     ));
-    let elsewhere = |driver: &str| {
+    let elsewhere = |driver: &str, declared: &str| {
         format!(
-            "bundle: seat 'review': the '{driver}' adapter's own driver does not dispatch the \
-             '{driver}' driver, so the permission template it declares cannot be placed behind \
-             an inline '{driver}' command; the engine emits an adapter's template only as that \
-             adapter's agents receive it, and the site is refused rather than launched without \
-             it (operator ruling of 2026-09-24, the permission template at inline sites)"
+            "bundle: seat 'review': inline command dispatches driver '{driver}', but adapter \
+             '{driver}' declared driver reads as {declared}; the adapter named '{driver}' must \
+             declare a driver that dispatches '{driver}', or be renamed so the inline seat does \
+             not borrow its facts"
         )
     };
-    for (label, driver) in [
+    for (label, driver, declared) in [
         (
             "a driver dispatching another kind",
             json!([
@@ -2194,17 +2193,19 @@ fn an_inline_site_records_its_adapters_permission_template_only_where_its_allow_
                 "--permission-mode",
                 "acceptEdits"
             ]),
+            "driver 'lanetally'",
         ),
         (
             "an opaque driver",
             json!(["claude-wrapper", "--permission-mode", "acceptEdits"]),
+            "raw command",
         ),
     ] {
         with_driver("claude", driver);
         rows.push((
             label.to_string(),
             outcome(compiled(claude_inline("claude", &[]), allow(), false)),
-            elsewhere("claude"),
+            elsewhere("claude", declared),
         ));
     }
     for (label, driver) in [
@@ -2352,7 +2353,8 @@ fn an_inline_codex_seat_lowers_its_sandbox_by_class_and_every_other_shape_refuse
     elsewhere["native_capabilities"]["known"]["web-search"]["off"] =
         json!({"argv": ["--disallowedTools", "web_search"]});
     let long = long_payload();
-    let mut rows: Vec<Row<String>> = vec![
+    let mut rows: Vec<Row<String>> =
+        vec![
         (
             "work, workspace-write".into(),
             compiled(None, &[], "workspace-write", codex()),
@@ -2457,11 +2459,10 @@ fn an_inline_codex_seat_lowers_its_sandbox_by_class_and_every_other_shape_refuse
         (
             "an adapter whose driver is not codex's".into(),
             compiled(None, &[], "workspace-write", elsewhere),
-            "bundle: seat 'review': the 'codex' adapter's own driver does not dispatch the 'codex' \
-             driver, so the permission template it declares cannot be placed behind an inline \
-             'codex' command; the engine emits an adapter's template only as that adapter's \
-             agents receive it, and the site is refused rather than launched without it \
-             (operator ruling of 2026-09-24, the permission template at inline sites)"
+            "bundle: seat 'review': inline command dispatches driver 'codex', but adapter 'codex' \
+             declared driver reads as driver 'claude'; the adapter named 'codex' must declare a \
+             driver that dispatches 'codex', or be renamed so the inline seat does not borrow its \
+             facts"
                 .to_string(),
         ),
         (

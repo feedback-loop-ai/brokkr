@@ -22,7 +22,7 @@ pub fn expand_command(engine: &Executable, dir: &Path, parts: &[String]) -> Vec<
     parts
         .iter()
         .map(|part| {
-            if part == "{brokkr}" {
+            if part == crate::argv::ENGINE_PLACEHOLDER {
                 return brokkr_executable(engine.path());
             }
             match part.strip_prefix("./") {
@@ -31,6 +31,28 @@ pub fn expand_command(engine: &Executable, dir: &Path, parts: &[String]) -> Vec<
             }
         })
         .collect()
+}
+
+/// [`expand_command`] for an inline seat's `driver.command`, refusing when
+/// placeholder expansion alters the dispatch reading between what the bundle
+/// wrote (read at compile time) and what the engine spawns (#1481).
+pub(super) fn expand_inline_command(
+    engine: &Executable,
+    dir: &Path,
+    what: &str,
+    parts: &[String],
+) -> Result<Vec<String>, super::CompileError> {
+    let expanded = expand_command(engine, dir, parts);
+    if let Err(mismatch) = crate::argv::check_argv_dispatch(parts, &expanded) {
+        return Err(super::CompileError::Invalid(format!(
+            "seat '{what}': inline driver.command reads as {}, but expanded \
+             command reads as {} after placeholder expansion; the driver \
+             kind must be written literally in driver.command, not supplied or altered \
+             by expansion",
+            mismatch.expected, mismatch.actual
+        )));
+    }
+    Ok(expanded)
 }
 
 /// [`expand_command`] over a composition, one segment at a time (design
