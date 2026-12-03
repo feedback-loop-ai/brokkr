@@ -326,8 +326,9 @@ Brokkr provides a local split layout (`fs:<dir>`, with
 `brokkr-store-pg`.
 
 `brokkr journal migrate` copies runs without altering the source, using
-`--from`, `--to`, `--db` and `--realms` (it ignores `--store` and
-`BROKKR_STORE_URL`). Three source/destination pairs are supported:
+`--from`, `--to`, `--db` and `--realms` (it does not accept `--store`
+and ignores `BROKKR_STORE_URL`). Three source/destination pairs are
+supported:
 
 | Source (`--from`) | Destination (`--to`) |
 |---|---|
@@ -347,11 +348,12 @@ is refused). `brokkr-store-pg` opens plain TCP without TLS (supporting
 `SCRAM-SHA-256`, cleartext password and `trust`), so TLS-requiring
 servers need a local tunnel or proxy.
 
-For reads (`brokkr runs`, `runs list`, `runs inspect`, `doctor`) and
-`brokkr queue add`, `list` and `cooldowns`, `--store` (`sqlite:<path>`,
-`fs:<dir>`, `postgres://<user>@<host>/<db>`) or `BROKKR_STORE_URL` (with
-`PGPASSWORD` when omitted from a URL) selects the backend (decision 0131
-R5). Two queue details to know before using `--store`:
+For reads (`brokkr runs`, `runs list`, `runs inspect`, `doctor`;
+decision 0130 Slice 1) and `brokkr queue add`, `list` and `cooldowns`
+(decision 0131 R5), `--store` (`sqlite:<path>`, `fs:<dir>`,
+`postgres://<user>@<host>/<db>`) or `BROKKR_STORE_URL` (with
+`PGPASSWORD` when omitted from a URL) selects the backend. Two queue
+details to know before using `--store`:
 
 - `queue list --store sqlite:<path>` (or
   `BROKKR_STORE_URL=sqlite:<path>`) still runs admission judging against
@@ -369,17 +371,19 @@ R5). Two queue details to know before using `--store`:
 (decision 0131 R5; their own refusal message still prints "decision 0130
 ruling 5", #1531). When `--db` and `--realms` are omitted, they check
 `BROKKR_STORE_URL`: a `fs:` or `postgres://` value fails closed as
-`JournalOnly`, and `sqlite:<path>` routes to that journal. However, that
-guard only sees `BROKKR_STORE_URL` — a `--store` flag passed to `queue
-list` or `queue add` applies to that single invocation alone. If
+`JournalOnly`, and `sqlite:<path>` routes to that journal (an explicit
+`--db` or `--realms` outranks `BROKKR_STORE_URL`). However, that guard
+only sees `BROKKR_STORE_URL` — a `--store` flag passed to `queue list`
+or `queue add` applies to that single invocation alone. If
 `BROKKR_STORE_URL` is unset, `brokkr queue list --store fs:<dir>` prints
-entry `1` of the split store, and running `brokkr queue hold 1`
-afterwards reports success while holding entry `1` of your workspace's
-SQLite journal and leaving the split store's entry queued (entry ids are
-small integers in every store and collide). Do not pass an id printed by
-`queue list --store` or `queue add --store` to any entry-changing queue
-command unless the same SQLite journal is selected by `--db`, `--realms`
-or `BROKKR_STORE_URL`.
+entry `1` of the split store, and running `brokkr queue hold 1 --reason
+"<why>"` afterwards reports success while holding entry `1` of your
+workspace's SQLite journal and leaving the split store's entry queued
+(entry ids are small integers in every store and collide). Do not pass
+an id printed by `queue list --store` or `queue add --store` to `move`,
+`hold`, `release`, `repin`, `drop` or `merged` (and note `judge` takes
+no entry id and likewise acts on the SQLite journal) unless the same
+SQLite journal is selected by `--db`, `--realms` or `BROKKR_STORE_URL`.
 
 `brokkr queue dispatch` and `brokkr queue sweep` take neither `--store`
 nor an entry id, ignore `BROKKR_STORE_URL`, and open `forge.db`

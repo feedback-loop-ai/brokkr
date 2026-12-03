@@ -46,10 +46,10 @@ Release description: [v0.17.0.md](../v0.17.0.md).
   floor check (`packaging/glibc-floor.txt`, `scripts/glibc-floor.sh`),
   container smoke checks (`scripts/linux-release.sh verify` in
   `ubuntu:22.04` and `almalinux:8`), CI parity on hosted `ubuntu-24.04`,
-  `x86_64`-only measurements (Ubuntu 20.04/22.04, Debian 12, Rocky Linux
-  8/9, AlmaLinux 8), unmeasured `aarch64` (first built at tag), absence
-  of a static musl build, and the four open low review findings in
-  `#1532`.
+  `x86_64`-only measurements (`--version` on Ubuntu 20.04/22.04, Debian
+  12, Rocky Linux 8/9; full container smoke checks in `ubuntu:22.04` and
+  `almalinux:8`), unmeasured `aarch64` (first built at tag), absence of
+  a static musl build, and the four open low review findings in `#1532`.
 - **Route credential delivery (`f03fd7e7d3`, #1461 item 5, #1524):**
   added to **Secrets and hands**, **Decisions since v0.16.1** (0012 and
   0040 addenda accepted 2026-12-02), **Upgrade and compatibility** (R8
@@ -64,13 +64,15 @@ Release description: [v0.17.0.md](../v0.17.0.md).
   - **H1 (high, security):** rewrote the `queue
     judge|move|hold|release|repin|drop|merged` paragraphs across
     `docs/releases/v0.17.0.md` (opening, Storage, Upgrade and
-    compatibility, Known issues) and
-    `docs/guides/journal-and-verification.md` to distinguish what
-    `BROKKR_STORE_URL` guards (`JournalOnly` / `sqlite:` routing) from
-    what one-shot `--store` on `queue list`/`queue add` does **not**
-    guard (small integer entry ids collide across stores when
-    `BROKKR_STORE_URL` is unset), citing `#1531` prominently before any
-    action.
+    compatibility, Known issues),
+    `docs/guides/journal-and-verification.md` and `ARCHITECTURE.md` to
+    distinguish what `BROKKR_STORE_URL` guards when `--db` and
+    `--realms` are omitted (`JournalOnly` / `sqlite:` routing; explicit
+    `--db` or `--realms` outranks the variable) from what one-shot
+    `--store` on `queue list`/`queue add` does **not** guard (small
+    integer entry ids collide across stores when `BROKKR_STORE_URL` is
+    unset, e.g. `queue hold 1 --reason "<why>"`, excluding `judge` which
+    takes no entry id), citing `#1531` prominently before any action.
   - **M1:** listed the three working `brokkr journal migrate` source →
     destination combinations explicitly and stated that `--from fs:<dir>
     --to <dir>`/`fs:<dir>`, `--from postgres://`, and `--to sqlite:` are
@@ -174,7 +176,7 @@ present and supplied `actionlint`, `cargo-crap`, `cargo-public-api`,
 | self bundle | passed | `library compile --bundle recipes/self`: `policy sweep (decision 0050): 48 valuations over 11 groups, 0 unruled`. |
 | verify bundle | passed | `library compile --bundle recipes/verify`: `policy sweep (decision 0050): 16 valuations over 5 groups, 0 unruled`. |
 | exact coverage | pending | `scripts/coverage-exact.sh` requires creating a namespace that the workspace box deliberately refuses to nest; runs in CI (`exact coverage gate`) and the release workflow. |
-| release binary | UNVERIFIED here (pending CI) | `cargo build --release --locked -p brokkr-cli` hit the workspace tool's per-call timeout while compiling `libsqlite3-sys v0.39.1` (`sqlite3.c`) at `-O3`, and per policy was not retried; CI's `release binary artifact` job builds and checks it inside the pinned `manylinux_2_28` container. |
+| release binary | passed (host build; glibc-floor container check pending CI) | `cargo build --release --locked -p brokkr-cli`, exit 0 (`target/release/brokkr --version` prints `brokkr 0.17.0`); CI's `release binary artifact` job builds and checks it inside the pinned `manylinux_2_28` container. |
 | remote CI | pending | Candidate is not pushed and has no remote checks on this merged head. Required checks are the twelve in `.github/branch-protection.json`. |
 
 Additional gates (with the lane tool directory on `PATH`):
@@ -262,25 +264,34 @@ the tree and configuration still match.
    builds and checks `x86_64` at the glibc 2.28 floor and checks the
    50 MB size budget), `exact coverage gate`, and the `packaging
    channels` job.
-3. **Squash-merge it and push the signed tag `v0.17.0`** on the merge
+3. **Before tagging — check new crate-name availability and
+   `CARGO_REGISTRY_TOKEN`:** **three** crate names are first
+   publications to crates.io — `brokkr-store-pg`, `brokkr-hands` and
+   `brokkr-drivers`. Re-verify right before tagging that all three still
+   return HTTP 404 on `https://crates.io/api/v1/crates/<name>` (Round 2
+   verified 404s, but a name claimed since then must be caught before
+   the GitHub release goes live). Also verify that `CARGO_REGISTRY_TOKEN`
+   is set in repository secrets and holds scopes for publishing **new**
+   crates: a token scoped only to updates or to an old crate-name
+   pattern fails at `brokkr-store-pg`, and `.github/workflows/release.yml`
+   lines 306–309 exit `0` with only a `::warning::` when
+   `CARGO_REGISTRY_TOKEN` is unset (leaving the `publish the crates` job
+   green without publishing; step 7's crates.io verification catches
+   that, and checking beforehand prevents a silent skip).
+4. **Squash-merge it and push the signed tag `v0.17.0`** on the merge
    commit. The squash merge is the signed commit `main` requires; the
    candidate's commits are unsigned seat commits.
-4. **Before the release workflow reaches `publish the crates`:**
-   **three** crate names are first publications to crates.io —
-   `brokkr-store-pg`, `brokkr-hands` and `brokkr-drivers` (each verified
-   HTTP 404 on `crates.io/api/v1/crates/<name>` in Round 2). The job
-   runs `cargo publish -p <crate> --locked` for `brokkr-core`,
-   `brokkr-store`, `brokkr-store-pg`, `brokkr-protocol`, `brokkr-hands`,
-   `brokkr-drivers`, `brokkr-view`, `brokkr-runtime`, `brokkr-bridge`
-   and `brokkr-cli` in that order with `CARGO_REGISTRY_TOKEN`, skipping
-   any version already served. Check that `CARGO_REGISTRY_TOKEN` holds
-   scopes for publishing **new** crates (a token scoped only to updates
-   or to an old crate-name pattern will fail at `brokkr-store-pg`), and
-   be ready for crates.io's new-crate rate limit (re-running the job
-   picks up where it stopped). Afterwards give `brokkr-store-pg`,
-   `brokkr-hands` and `brokkr-drivers` the same owners as `brokkr-core`.
-5. **Watch `.github/workflows/release.yml` — macOS shards and the first
-   tagged run of the changed Linux glibc-floor legs:**
+5. **Watch `.github/workflows/release.yml` — macOS shards, the first
+   tagged run of the changed Linux glibc-floor legs, and `publish the
+   crates`:**
+   - **`publish the crates`:** publishes `brokkr-core`, `brokkr-store`,
+     `brokkr-store-pg`, `brokkr-protocol`, `brokkr-hands`,
+     `brokkr-drivers`, `brokkr-view`, `brokkr-runtime`, `brokkr-bridge`
+     and `brokkr-cli` in that order via `cargo publish -p <crate>
+     --locked`, skipping any version already served. Be ready for
+     crates.io's new-crate rate limit (re-running the job picks up where
+     it stopped), and afterwards give `brokkr-store-pg`, `brokkr-hands`
+     and `brokkr-drivers` the same owners as `brokkr-core`.
    - **macOS test shards (#1383):** the workflow runs the macOS test
      shards and `test (macos-latest)` before `build` and `publish`.
      **If a macOS shard fails, re-run that shard before concluding

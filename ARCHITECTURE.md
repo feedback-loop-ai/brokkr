@@ -112,9 +112,10 @@ for `runs`, `runs list`, `runs inspect`, `doctor`, and `queue add`,
 `sqlite:`), and `journal migrate` copies via `--from` and `--to` without
 reading `BROKKR_STORE_URL` (SQLite to `fs:` or PostgreSQL, or `fs:` to
 PostgreSQL). `queue judge|move|hold|release|repin|drop|merged` take no
-`--store` and act on the SQLite journal only (routing
-`BROKKR_STORE_URL=sqlite:<path>` and refusing `fs:`/`postgres://` when
-the variable is set, decision 0131 R5;
+`--store` and act on the SQLite journal only (when `--db` and
+`--realms` are omitted, routing `BROKKR_STORE_URL=sqlite:<path>` and
+refusing `fs:`/`postgres://`; an explicit `--db` or `--realms` outranks
+the variable, decision 0131 R5;
 [#1531](https://github.com/feedback-loop-ai/brokkr/issues/1531)), while
 `queue dispatch`, `queue sweep` (neither takes `--store` or reads
 `BROKKR_STORE_URL`), `run`, `resume` and the engine loop still open
