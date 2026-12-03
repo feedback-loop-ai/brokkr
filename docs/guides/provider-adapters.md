@@ -9,7 +9,10 @@ map. Adding a provider or a model is a file edit, not a release.
 
 A built-in driver is spelled `["{brokkr}", "driver", "<kind>", …]` with an
 optional `--` directly behind `<kind>` (the one spelling the engine's reader
-recognizes); any other spelling of the `driver` verb — such as
+recognizes), with the kind written directly in the adapter's `driver` array
+rather than supplied or altered by a flag, an argument, or expansion —
+`library compile` refuses a bundle where composition changes the driver
+reading. Any other spelling of the `driver` verb — such as
 `["{brokkr}", "driver", "--", "<kind>"]`, or two leading `--` escapes on an
 adapter whose payload drops the second — is refused when the seat starts
 before any harness launches, file is written, or protocol line is emitted

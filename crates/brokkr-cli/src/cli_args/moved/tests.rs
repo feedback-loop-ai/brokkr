@@ -197,3 +197,29 @@ fn every_old_spelling_parses_as_its_new_one() {
         );
     }
 }
+
+/// (#1481): `respelled` never maps any old spelling into `driver` and
+/// leaves every `driver` invocation byte-identical to its input, so
+/// `Cli::try_parse_from` is the single home that records `Cmd::Driver.argv`
+/// and always sees the exact raw process arguments.
+#[test]
+fn respelled_never_rewrites_into_driver_and_leaves_driver_argv_intact() {
+    for (old, new) in MOVED {
+        assert_ne!(
+            new.first().copied(),
+            Some("driver"),
+            "MOVED entry '{old}' must not rewrite into 'driver'"
+        );
+        assert_ne!(old, "driver", "'driver' must never be a moved alias");
+    }
+    for raw in [
+        &["brokkr", "driver", "exec", "--", "true"][..],
+        &["brokkr", "driver", "--", "agy"][..],
+        &["brokkr", "driver", "claude", "--", "--", "--model", "m"][..],
+    ] {
+        let expected: Vec<OsString> = raw.iter().map(OsString::from).collect();
+        let (out, moved) = respelled(expected.clone());
+        assert_eq!(out, expected);
+        assert_eq!(moved, None);
+    }
+}

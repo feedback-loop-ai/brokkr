@@ -524,8 +524,20 @@ pub(super) fn boxed_spawn(
     segments: Vec<Segment>,
 ) -> super::SiteSpawn {
     let (workdir, boxed, roots) = (site.workdir, site.boxed, site.roots);
+    let before = crate::argv::DispatchKind::of(&command);
+    let exec = super::is_exec_dispatch(&command);
     let rewalk = super::script_directory(&command, roots);
     let (parts, refusal) = match hands_command(command, Some(spec), workdir, boxed, roots) {
+        Ok(mapped) if !exec && crate::argv::DispatchKind::of(&mapped) != before => {
+            let after = crate::argv::DispatchKind::of(&mapped);
+            (
+                segments,
+                Some(format!(
+                    "dispatch refused: hands transport expansion changed the command's \
+                     driver reading from {before} to {after}"
+                )),
+            )
+        }
         Ok(mapped) => (super::behind(mapped, &segments), None),
         Err(reason) => (segments, Some(reason.to_string())),
     };
@@ -534,4 +546,24 @@ pub(super) fn boxed_spawn(
         refusal,
         ..super::SiteSpawn::of(parts)
     }
+}
+
+/// Refuse a candidate composition whose flattened command reads as a
+/// different driver dispatch than its opening adapter `driver` template
+/// segment (#1481).
+pub(super) fn admit_composed_dispatch(
+    segments: &[Segment],
+    command: &[String],
+) -> Result<Vec<Segment>, String> {
+    if let Some(driver) = segments.first() {
+        let declared = crate::argv::DispatchKind::of(&driver.argv);
+        let composed = crate::argv::DispatchKind::of(command);
+        if declared != composed {
+            return Err(format!(
+                "dispatch refused: composed command reads as {composed} while \
+                 adapter driver template reads as {declared}"
+            ));
+        }
+    }
+    Ok(segments.to_vec())
 }

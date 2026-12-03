@@ -18,7 +18,7 @@ use super::{
     InputFault, LibraryRead, SiteFacts, SiteLaw,
 };
 use crate::agents::{Adapters, Candidate, Report, Resolution};
-use crate::argv::Executable;
+use crate::argv::{hands_placeholder_in_kind, Dispatch, DispatchKind, Executable};
 
 /// One agent reference as its site wrote it: the engine executable and the
 /// directory of the layer that declared the site, which its `{brokkr}` and
@@ -62,6 +62,7 @@ pub(super) fn judge_mapped_hands(
         name,
         ..
     } = at;
+    check_report_dispatch(what, report, agents.adapters()?)?;
     // D33: judge every mapped hands link before resolving capability gaps.
     // In particular dsh/LaneTally earn the tier refusal under namespace,
     // and the missing harness.gate refusal under harness. An unmapped
@@ -126,15 +127,18 @@ pub(super) fn resolved_candidates(
     // one (decision 0012), and `{brokkr}` is expanded by the same
     // function, so a resolved seat is an inline seat by construction.
     let mut candidates = Vec::with_capacity(resolution.candidates.len());
+    let boxed_hands = at.boundary.is_boxed() && resolution.hands.is_some();
     for candidate in &resolution.candidates {
         refuse_permission_pins(what, candidate, adapters)?;
         lint_secret_refs(what, &candidate.argv, secrets)?;
+        let expanded = expand_command(engine, dir, &candidate.argv);
+        check_expanded_dispatch(what, candidate, &expanded, adapters, boxed_hands)?;
         candidates.push(Candidate {
             agent: candidate.agent.clone(),
             model: candidate.model.clone(),
             effort: candidate.effort.clone(),
             provider: candidate.provider.clone(),
-            argv: expand_command(engine, dir, &candidate.argv),
+            argv: expanded,
             hands_fragment: candidate.hands_fragment.clone(),
             harness: candidate.harness.clone(),
             resume: candidate.resume.clone(),
@@ -145,6 +149,83 @@ pub(super) fn resolved_candidates(
         });
     }
     Ok(candidates)
+}
+
+/// Refuse any composed link in `report` whose command reads as a different
+/// driver dispatch than its adapter's declared `driver` (#1481).
+///
+/// Every loaded adapter declares a non-empty `driver` (≥ 1 token) and
+/// `agents::compose` places `[model_flag, concrete]` (2 tokens) directly
+/// behind it, so the prefix after the model pin already has ≥ 3 tokens; later
+/// composition segments (`route_overlay`, `effort_flag`, `hands.workspace`,
+/// `tool_permissions`) always land at index ≥ 3 and cannot alter tokens 1–2
+/// (removal-control invariant pinned by
+/// `later_composition_segments_cannot_reach_dispatch_head` in
+/// `agents::compose::tests`).
+fn check_report_dispatch(
+    what: &str,
+    report: &Report,
+    adapters: &Adapters,
+) -> Result<(), CompileError> {
+    for entry in &report.entries {
+        if entry.gap.is_some() {
+            continue;
+        }
+        let Some(provider) = entry.provider.as_deref() else {
+            continue;
+        };
+        let adapter = adapters
+            .adapter(provider)
+            .expect("entry provider came from loaded adapters");
+        let declared = DispatchKind::of(&adapter.driver);
+        let composed = DispatchKind::of(&entry.argv);
+        if declared != composed {
+            return Err(CompileError::Invalid(format!(
+                "seat '{what}': adapter '{provider}' declared driver reads as {declared}, \
+                 but composed command reads as {composed} after model flag and model; \
+                 the driver kind must be declared in the adapter's driver array, not \
+                 supplied or altered by composition"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Refuse a resolved candidate whose expanded command reads as a different
+/// driver dispatch than its adapter's declared `driver`, or whose kind token
+/// carries a `Transport::expand` placeholder under boxed hands (#1481).
+fn check_expanded_dispatch(
+    what: &str,
+    candidate: &Candidate,
+    expanded: &[String],
+    adapters: &Adapters,
+    boxed_hands: bool,
+) -> Result<(), CompileError> {
+    let provider = &candidate.provider;
+    let adapter = adapters
+        .adapter(provider)
+        .expect("resolved candidate provider came from loaded adapters");
+    let declared = DispatchKind::of(&adapter.driver);
+    let after_expand = DispatchKind::of(expanded);
+    if declared != after_expand {
+        return Err(CompileError::Invalid(format!(
+            "seat '{what}': adapter '{provider}' declared driver reads as {declared}, \
+             but composed command reads as {after_expand} after placeholder expansion; \
+             the driver kind must be declared literally in the adapter's driver array, \
+             not supplied or altered by expansion"
+        )));
+    }
+    if boxed_hands && !Dispatch::of(expanded).is_exec() {
+        if let Some(placeholder) = hands_placeholder_in_kind(expanded) {
+            return Err(CompileError::Invalid(format!(
+                "seat '{what}': adapter '{provider}' declared driver reads as {declared}, \
+                 but hands transport expansion would rewrite placeholder '{placeholder}' \
+                 in the driver kind token; the driver kind must be declared literally in \
+                 the adapter's driver array"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// The charter this site will be told, pinned to the read of its library

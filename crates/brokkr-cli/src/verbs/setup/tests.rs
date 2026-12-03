@@ -325,3 +325,84 @@ fn resolve_driver_pins_refusal_wording_and_raw_argv_boundaries() {
     assert_eq!(kind, AdapterKind::Exec);
     assert_eq!(extra, ["true"]);
 }
+
+/// Non-bundle seats (such as `muninn`) enforce the same one-kind-per-seat
+/// check when expanding their composed command (#1481).
+#[test]
+fn expand_checked_command_refuses_when_composition_or_expansion_changes_dispatch() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapters_dir = dir.path().join("adapters");
+    std::fs::create_dir_all(&adapters_dir).unwrap();
+    for (provider, driver, model_flag) in [
+        ("smuggle", serde_json::json!(["{brokkr}", "driver"]), "exec"),
+        (
+            "expand",
+            serde_json::json!(["{brokkr}", "driver", "./exec"]),
+            "--model",
+        ),
+        (
+            "clean",
+            serde_json::json!(["{brokkr}", "driver", "claude", "--"]),
+            "--model",
+        ),
+    ] {
+        let body = serde_json::json!({
+            "provider": provider,
+            "binary": "{brokkr}",
+            "driver": driver,
+            "models": {provider: "true"},
+            "model_flag": model_flag,
+            "efforts": [],
+            "effort_flag": "unsupported",
+            "tool_permissions": "unsupported",
+            "mcp": "unsupported"
+        });
+        std::fs::write(
+            adapters_dir.join(format!("{provider}.json")),
+            serde_json::to_vec_pretty(&body).unwrap(),
+        )
+        .unwrap();
+    }
+    let adapters = brokkr_runtime::Adapters::load(&adapters_dir).unwrap();
+    let argv = |parts: &[&str]| parts.iter().map(|s| (*s).to_string()).collect::<Vec<_>>();
+
+    let smuggle_err = super::expand_checked_command(
+        &adapters,
+        "muninn",
+        "smuggle",
+        dir.path(),
+        &argv(&["{brokkr}", "driver", "exec", "true"]),
+    )
+    .expect_err("smuggled model_flag must refuse");
+    assert_eq!(
+        smuggle_err.to_string(),
+        "seat 'muninn': adapter 'smuggle' declared driver reads as raw command, but composed \
+         command reads as driver 'exec'; the driver kind must be declared in the adapter's driver array"
+    );
+
+    let expand_err = super::expand_checked_command(
+        &adapters,
+        "muninn",
+        "expand",
+        dir.path(),
+        &argv(&["{brokkr}", "driver", "./exec", "--model", "true"]),
+    )
+    .expect_err("placeholder-expanded kind must refuse");
+    assert!(
+        expand_err
+            .to_string()
+            .contains("declared driver reads as driver './exec'"),
+        "{expand_err}"
+    );
+
+    let clean = super::expand_checked_command(
+        &adapters,
+        "muninn",
+        "clean",
+        dir.path(),
+        &argv(&["{brokkr}", "driver", "claude", "--", "--model", "true"]),
+    )
+    .expect("consistent driver must pass");
+    assert_eq!(clean[1], "driver");
+    assert_eq!(clean[2], "claude");
+}

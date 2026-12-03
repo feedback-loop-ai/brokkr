@@ -1359,8 +1359,8 @@ fn bridge_command_covers_credentials_one_shot_and_bounded_follow() {
 /// then made `brokkr driver dsh -- --` and
 /// `brokkr driver dsh -- -- --model p/m` admissible for the same reason:
 /// the terminator the adapter was supposed to refuse never arrived. The
-/// DSH payload is now handed over whole; the four long-standing adapters
-/// keep the head normalisation their own suites measure.
+/// DSH payload is handed over whole; non-DSH adapters drop a leading `--`
+/// here so `resolve_driver`'s tail check refuses two-escape invocations.
 #[test]
 fn the_driver_payload_keeps_every_argument_the_dsh_command_line_carried() {
     use brokkr_drivers::adapters::AdapterKind;
@@ -1408,9 +1408,9 @@ fn the_driver_payload_keeps_every_argument_the_dsh_command_line_carried() {
         payload(&["brokkr", "driver", "claude", "--model", "opus"]),
         ["--model", "opus"]
     );
-    // The four long-standing adapters are untouched by the DSH repair:
-    // each still drops one head token and keeps every other, and the
-    // ordinary payload never carried one to drop.
+    // Non-DSH adapters drop one leading `--` (so `resolve_driver` refuses a
+    // two-escape tail mismatch) and keep every interior `--` and ordinary
+    // argument unchanged.
     for kind in [
         AdapterKind::Claude,
         AdapterKind::Lanetally,

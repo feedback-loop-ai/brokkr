@@ -576,20 +576,18 @@ pub use hands::HandsCommand;
 #[cfg(test)]
 use brokkr_runtime::boundary::refuse_unboxable;
 
-/// The payload the LONG-STANDING adapters (claude, lanetally, codex,
-/// exec) receive: everything the operator's command line carried past
-/// the boundary, less one leading `--`.
+/// Compute the non-`dsh` driver payload behind clap's outer `--` separator,
+/// stripping one leading `--` when present.
 ///
 /// Clap consumes the outer separator itself, so a `--` still standing at
-/// the head of the collected arguments is NOT that boundary — it is a
-/// second terminator the seat wrote. Dropping it is therefore a
-/// normalisation, not a boundary; it is kept here only because these four
-/// adapters have shipped with it, and their conformance suites measure
-/// that behaviour. Searching the whole vector instead cut the payload at
-/// an INTERIOR terminator and handed the adapter a shorter argv than was
-/// typed: `-- --effort --model p/m high --` arrived EMPTY and launched
-/// with no pin, and `-- --model p/m -- --model second` arrived as the
-/// second pair alone. Nothing but that one head token is dropped.
+/// the head of `args` is a second terminator the caller wrote. Since `#1481`
+/// compares this payload against `brokkr_runtime::argv::driver_dispatch`'s
+/// tail in `verbs::setup::resolve_driver`, this drop never shapes an
+/// admitted payload: whenever it removes a leading `--`, the resulting
+/// shorter tail disagrees with the engine reader's tail and `resolve_driver`
+/// refuses the two-escape invocation before any harness process launches.
+/// Interior `--` tokens are left untouched so `driver_payload` agrees with
+/// `driver_dispatch` on every admitted command line.
 ///
 /// The dsh arm does not come through here at all — see `driver_payload`.
 fn driver_extra_args(args: Vec<String>) -> Vec<String> {
@@ -599,19 +597,16 @@ fn driver_extra_args(args: Vec<String>) -> Vec<String> {
     }
 }
 
-/// The payload one named driver's own admission rule judges.
+/// The payload one named driver would receive behind the `driver <kind>` verb.
 ///
-/// DSH opts OUT of the head normalisation above: its admission rule reads
-/// EVERY token exactly as the operator's command line carried it — leading,
-/// interior and trailing alike — because a residual `--` is an argument the
-/// seat wrote and the adapter refuses it, as the option terminator, before
-/// any route read, version probe or launch (proposed decision 0056 rulings
-/// 4 and 6). While the head token was deleted here, `brokkr driver dsh --
-/// --` and `brokkr driver dsh -- -- --model p/m` reached the adapter with
-/// that terminator gone and were ADMITTED — they launched a child, staged
-/// an overlay and allocated a retained root. An adapter can only refuse
-/// what it receives. The other four keep their shipped behaviour, measured
-/// by their own tests, rather than moving under a dsh repair.
+/// `dsh` keeps EVERY token whole — leading, interior and trailing alike —
+/// so `resolve_driver` admits a leading `--` on `dsh` into `dsh`'s own
+/// admission rule, which refuses a residual `--` before any route read,
+/// version probe or launch (proposed decision 0056 rulings 4 and 6). Every
+/// other built-in driver goes through [`driver_extra_args`], which drops a
+/// second leading `--` and therefore causes `resolve_driver`'s tail check
+/// to refuse two leading `--` escapes (such as a dialect or tail beginning
+/// with `--` behind the escape) before any harness launches (`#1481`).
 fn driver_payload(kind: brokkr_drivers::adapters::AdapterKind, args: Vec<String>) -> Vec<String> {
     match kind {
         brokkr_drivers::adapters::AdapterKind::Dsh => args,
@@ -715,17 +710,11 @@ pub fn main() -> ExitCode {
     if let Some(args) = dsh_sandbox_runner_args() {
         return dsh_sandbox_runner(args);
     }
-    let raw_argv: Vec<std::ffi::OsString> = std::env::args_os().collect();
-    let (argv, moved) = respelled(raw_argv.iter().cloned());
+    let (argv, moved) = respelled(std::env::args_os());
     if let Some(moved) = moved {
         eprintln!("{moved}");
     }
-    match Cli::try_parse_from(argv).map(|mut parsed| {
-        if let Cmd::Driver { argv, .. } = &mut parsed.command {
-            *argv = raw_argv;
-        }
-        run(parsed)
-    }) {
+    match Cli::try_parse_from(argv).map(run) {
         Ok(Ok(code)) => code,
         Ok(Err(e)) => report(&e),
         Err(usage) => Exit::of_parse(&usage).into(),

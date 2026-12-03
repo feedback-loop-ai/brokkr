@@ -4161,7 +4161,7 @@ fn parse_command(
         )));
     }
     lint_secret_refs(what, &parts, secrets)?;
-    Ok(expand_command(engine, dir, &parts))
+    expand::expand_inline_command(engine, dir, what, &parts)
 }
 
 /// Constitutional lint (decision 0012): every `{{secret:` occurrence in

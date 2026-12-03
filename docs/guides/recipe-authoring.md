@@ -244,8 +244,11 @@ so it cannot smuggle a route around review.
 Two argv tokens are expanded at spawn time: `{brokkr}` becomes this
 engine's own executable (so a bundle can name the built-in adapters as
 `["{brokkr}", "driver", "<kind>", …]`, with an optional `--` directly behind
-`<kind>`; any other spelling of the `driver` verb is refused when the seat
-starts before any process launches),
+`<kind>`, and the kind written in the adapter's `driver` or inline
+`driver.command` rather than supplied or altered by a flag, an argument, or
+expansion — which is refused at compile time; any other spelling of the
+`driver` verb is refused when the seat starts before any harness process
+launches),
 and a `./`-prefixed entry is bundle-relative. For an exec seat with
 hands under `namespace` that entry is expanded to the read-only
 `/runtime/bundle` mount at spawn, so the operated-on repository need not

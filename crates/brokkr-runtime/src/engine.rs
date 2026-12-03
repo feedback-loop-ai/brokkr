@@ -2696,7 +2696,7 @@ fn supplied(command: &[String], candidate: Option<&Candidate>) -> Result<Vec<Seg
     };
     match &candidate.lowering {
         Lowering::Composed(composition) if flatten(&composition.segments) == command => {
-            Ok(composition.segments.clone())
+            boxed::admit_composed_dispatch(&composition.segments, command)
         }
         Lowering::Composed(_) => Err(
             "dispatch refused: the command handed to composition is not the selected \

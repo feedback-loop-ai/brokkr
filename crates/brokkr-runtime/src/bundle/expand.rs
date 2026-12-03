@@ -33,6 +33,29 @@ pub fn expand_command(engine: &Executable, dir: &Path, parts: &[String]) -> Vec<
         .collect()
 }
 
+/// [`expand_command`] for an inline seat's `driver.command`, refusing when
+/// placeholder expansion alters the dispatch reading between what the bundle
+/// wrote (read at compile time) and what the engine spawns (#1481).
+pub(super) fn expand_inline_command(
+    engine: &Executable,
+    dir: &Path,
+    what: &str,
+    parts: &[String],
+) -> Result<Vec<String>, super::CompileError> {
+    let expanded = expand_command(engine, dir, parts);
+    let declared = crate::argv::DispatchKind::of(parts);
+    let after_expand = crate::argv::DispatchKind::of(&expanded);
+    if declared != after_expand {
+        return Err(super::CompileError::Invalid(format!(
+            "seat '{what}': inline driver.command reads as {declared}, but expanded \
+             command reads as {after_expand} after placeholder expansion; the driver \
+             kind must be written literally in driver.command, not supplied or altered \
+             by expansion"
+        )));
+    }
+    Ok(expanded)
+}
+
 /// [`expand_command`] over a composition, one segment at a time (design
 /// D5.7): each token keeps the origin of the segment that supplied it, and
 /// because the expansion is token for token, the expanded segments are

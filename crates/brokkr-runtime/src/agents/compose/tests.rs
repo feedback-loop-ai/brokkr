@@ -244,3 +244,88 @@ fn an_effort_flag_that_spells_patch_is_the_second_overlay_and_refuses() {
         }
     );
 }
+
+/// Removal-control invariant for `bundle::reference::check_report_dispatch`
+/// (#1481, decision 0071 ruling 9): every loaded adapter declares a non-empty
+/// `driver` (≥ 1 token) and `compose` places `[model_flag, concrete]` (2
+/// tokens) directly behind it, so every later segment (`route_overlay`,
+/// `effort_flag`, `hands.workspace`, `tool_permissions`) always lands at
+/// index ≥ 3 and cannot alter tokens 1–2.
+#[test]
+fn later_composition_segments_cannot_reach_dispatch_head() {
+    let mut adapter = body(json!(["custom-bin"]), json!({}));
+    adapter["routes"] = json!({"spark": "contracted"});
+    adapter["effort_flag"] = json!("driver");
+    adapter["efforts"] = json!(["exec"]);
+    adapter["hands"] = json!({"workspace": ["driver", "exec", "{hands_mcp_json}"]});
+    adapter["tool_permissions"] = json!({
+        "flag": "driver",
+        "separator": ",",
+        "names": {"git": "exec"}
+    });
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    let agents_dir = root.join("agents");
+    let adapters_dir = root.join("adapters");
+    std::fs::create_dir_all(agents_dir.join("charters")).unwrap();
+    std::fs::create_dir_all(&adapters_dir).unwrap();
+    std::fs::write(agents_dir.join("charters/tester.md"), "# tester\n").unwrap();
+    std::fs::write(
+        adapters_dir.join("dsh.json"),
+        serde_json::to_vec_pretty(&adapter).unwrap(),
+    )
+    .unwrap();
+    for (name, extra) in [
+        ("with-allow", json!({"allow": ["git"]})),
+        ("with-hands", json!({"hands": "workspace"})),
+    ] {
+        let mut agent = json!({
+            "description": "t",
+            "charter": "charters/tester.md",
+            "models": ["m"],
+            "efforts": {"m": "exec"},
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            agent[k] = v.clone();
+        }
+        std::fs::write(
+            agents_dir.join(format!("{name}.json")),
+            serde_json::to_vec_pretty(&agent).unwrap(),
+        )
+        .unwrap();
+    }
+    let library = crate::agents::Library::load(&agents_dir).unwrap();
+    let adapters = crate::agents::Adapters::load(&adapters_dir).unwrap();
+    for name in ["with-allow", "with-hands"] {
+        let report = crate::agents::report_narrowed_in(
+            &library,
+            &adapters,
+            &crate::agents::Availability::unspecified(),
+            name,
+            Boundary::Namespace,
+            &crate::agents::LocalTools::default(),
+            root,
+        )
+        .unwrap();
+        let entry = &report.entries[0];
+        let crate::agents::Lowering::Composed(composition) = &entry.lowering else {
+            panic!("expected composed lowering for {name}");
+        };
+        assert_eq!(composition.segments[0].argv, ["custom-bin"]);
+        assert_eq!(composition.segments[1].argv, ["--model", "spark/x"]);
+        let prefix_len = composition.segments[0].argv.len() + composition.segments[1].argv.len();
+        assert!(
+            prefix_len >= 3,
+            "driver + model pin must occupy indices 0..3 so later segments land at >= 3"
+        );
+        assert!(
+            composition.segments.len() >= 4,
+            "effort + allow/hands must be present behind the prefix"
+        );
+        assert_eq!(
+            crate::argv::DispatchKind::of(&entry.argv),
+            crate::argv::DispatchKind::Raw,
+            "later segments spelling 'driver'/'exec' cannot change dispatch kind for {name}"
+        );
+    }
+}

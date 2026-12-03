@@ -70,6 +70,45 @@ pub fn driver_dispatch(argv: &[String]) -> Option<(&str, &[String])> {
     }
 }
 
+/// The driver-kind reading of an argv (`Dispatch::of` without the tail),
+/// formatted uniformly across every refusal that compares two readings (#1481).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum DispatchKind {
+    Driver(String),
+    Raw,
+}
+
+impl DispatchKind {
+    /// Read the dispatch kind of `argv` through `Dispatch::of`.
+    pub(crate) fn of(argv: &[String]) -> Self {
+        match Dispatch::of(argv) {
+            Dispatch::Driver { kind, .. } => Self::Driver(kind.to_owned()),
+            Dispatch::Raw => Self::Raw,
+        }
+    }
+}
+
+impl std::fmt::Display for DispatchKind {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Driver(kind) => write!(f, "driver '{kind}'"),
+            Self::Raw => write!(f, "raw command"),
+        }
+    }
+}
+
+/// Whether a `driver <kind>` dispatch places a `Transport::expand` placeholder
+/// inside `<kind>` (token 2), which spawn-time hands transport expansion would
+/// rewrite into a different kind (#1481).
+pub(crate) fn hands_placeholder_in_kind(argv: &[String]) -> Option<&'static str> {
+    let Dispatch::Driver { kind, .. } = Dispatch::of(argv) else {
+        return None;
+    };
+    ["{brokkr}", "{hands_mcp_json}", "{hands_args_toml}"]
+        .into_iter()
+        .find(|placeholder| kind.contains(placeholder))
+}
+
 /// The engine's own executable, as `std::env::current_exe` answered it
 /// once for the entry point that holds this value: `None` when the
 /// platform could not say. Machine-local, so never digested; each reader

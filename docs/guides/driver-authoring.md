@@ -865,10 +865,14 @@ A `./`-prefixed entry is resolved relative to the bundle directory.
 `{brokkr}` expands to the engine's own executable, which is how the
 built-in adapters are named: `["{brokkr}", "driver", "<kind>", …]` with an
 optional `--` directly behind `<kind>` (for example
-`["{brokkr}", "driver", "claude", "--", …]`). Any other spelling of the
-`driver` verb (such as an escape before `<kind>`, or two leading `--` escapes
-where the adapter's payload would differ from the engine reader's tail) is
-refused when the seat starts before any process launches.
+`["{brokkr}", "driver", "claude", "--", …]`). The kind must be written in
+the adapter's `driver` array, not supplied or altered by a flag, an argument,
+or placeholder expansion — `library compile` refuses a bundle in which the
+declaration's reading and the composed command's reading differ. Any other
+spelling of the `driver` verb (such as an escape before `<kind>`, or two
+leading `--` escapes where the adapter's payload would differ from the engine
+reader's tail) is refused when the seat starts before any harness process
+launches.
 The manifest records driver names, never resolved argv, because the
 expansion is machine-local.
 

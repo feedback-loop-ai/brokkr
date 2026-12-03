@@ -541,6 +541,41 @@ pub(crate) fn resolve_driver(
     Ok((adapter, extra))
 }
 
+/// Expand a non-bundle seat's composed command (e.g. `muninn`) and refuse if
+/// composition or placeholder expansion changed its driver dispatch reading
+/// from its adapter's declared `driver` (#1481).
+pub(crate) fn expand_checked_command(
+    adapters: &brokkr_runtime::Adapters,
+    seat: &str,
+    provider: &str,
+    dir: &Path,
+    composed: &[String],
+) -> Result<Vec<String>> {
+    let adapter = adapters
+        .adapter(provider)
+        .expect("resolved candidate provider came from loaded adapters");
+    let expanded = brokkr_runtime::bundle::expand_command(
+        &brokkr_runtime::argv::Executable::current(),
+        dir,
+        composed,
+    );
+    let declared = brokkr_runtime::argv::driver_dispatch(&adapter.driver).map(|(k, _)| k);
+    let after = brokkr_runtime::argv::driver_dispatch(&expanded).map(|(k, _)| k);
+    if declared != after {
+        let reading = |kind: Option<&str>| match kind {
+            Some(kind) => format!("driver '{kind}'"),
+            None => "raw command".to_string(),
+        };
+        anyhow::bail!(
+            "seat '{seat}': adapter '{provider}' declared driver reads as {}, but composed \
+             command reads as {}; the driver kind must be declared in the adapter's driver array",
+            reading(declared),
+            reading(after),
+        );
+    }
+    Ok(expanded)
+}
+
 /// `brokkr driver`: serve a built-in forge-driver/v1 adapter.
 pub(crate) fn driver(args: DriverArgs, argv: &[OsString]) -> Result<ExitCode> {
     let (kind, extra) = resolve_driver(args, argv)?;

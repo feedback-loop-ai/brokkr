@@ -178,3 +178,43 @@ fn driver_dispatch_returns_the_exact_reading_of_dispatch_of() {
     assert_eq!(driver_dispatch(&escaped), Some(("--", &escaped[3..])));
     assert_eq!(driver_dispatch(&strings(&["{brokkr}", "driver"])), None);
 }
+
+/// `DispatchKind` and `hands_placeholder_in_kind` read through `Dispatch::of`
+/// and cover both `Driver` and `Raw` shapes (#1481).
+#[test]
+fn dispatch_kind_and_hands_placeholder_reading() {
+    let raw = DispatchKind::of(&strings(&["{brokkr}", "driver"]));
+    assert_eq!(raw, DispatchKind::Raw);
+    assert_eq!(raw.to_string(), "raw command");
+
+    let exec = DispatchKind::of(&strings(&["{brokkr}", "driver", "exec", "--", "true"]));
+    assert_eq!(exec, DispatchKind::Driver("exec".into()));
+    assert_eq!(exec.to_string(), "driver 'exec'");
+
+    assert_eq!(
+        hands_placeholder_in_kind(&strings(&["{brokkr}", "driver"])),
+        None
+    );
+    assert_eq!(
+        hands_placeholder_in_kind(&strings(&[
+            "{brokkr}",
+            "driver",
+            "claude",
+            "--",
+            "{hands_mcp_json}"
+        ])),
+        None
+    );
+    assert_eq!(
+        hands_placeholder_in_kind(&strings(&["{brokkr}", "driver", "{hands_mcp_json}"])),
+        Some("{hands_mcp_json}")
+    );
+    assert_eq!(
+        hands_placeholder_in_kind(&strings(&["{brokkr}", "driver", "x{hands_args_toml}"])),
+        Some("{hands_args_toml}")
+    );
+    assert_eq!(
+        hands_placeholder_in_kind(&strings(&["{brokkr}", "driver", "x{brokkr}"])),
+        Some("{brokkr}")
+    );
+}
