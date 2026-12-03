@@ -1157,6 +1157,14 @@ fn public_doctor_delivers_nothing_in_a_world_run_refuses() {
     }
     let compiled = doctored(Some(&fx.hands_bundle));
     assert!(compiled.contains("ok       bundle:"), "{compiled}");
+
+    // With the variable unset in the process, no ambient line is emitted, and
+    // the credential's warning itself says no bundle was checked.
+    env.remove("DASHSCOPE_API_KEY");
+    let [line, _] = run_refused_lines(&refusal, &store, (unnamed, unnamed));
+    let unset = doctored(None);
+    assert!(unset.contains(&line), "{unset}");
+    assert!(!unset.contains("route dashscope:"), "{unset}");
 }
 
 /// #1461: run's refusal is read off the world doctor inspected, never off a
