@@ -1562,10 +1562,16 @@ fn a_store_that_cannot_be_read_refuses_every_surface_and_shows_no_prose() {
     let world = make_world("claude-session", "abcd-1234", &body);
     let store = world.dir.path().join("secrets.env");
     // Every surface names these paths, so none may hold the value it must not
-    // show.
+    // show. The terminal read reports the source path the world made.
     assert_no_path_holds(
         sentinel,
-        &[world.dir.path(), &world.db, &world.home, &store],
+        &[
+            world.dir.path(),
+            &world.db,
+            &world.home,
+            &store,
+            Path::new(&world.path),
+        ],
     );
     brokkr_hands::secret::store_set(&store, "SURFACE_SECRET", sentinel).unwrap();
     std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o644)).unwrap();
