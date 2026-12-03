@@ -13,7 +13,8 @@ pub(crate) use super::stderr::StderrCapture;
 pub(crate) use super::stderr::WaitReady;
 #[cfg(test)]
 pub(crate) use super::stderr::{
-    capture_fd_with, capture_reader, capture_reader_ready, wait_ready_for_test, StderrEnd,
+    capture_fd_with, capture_reader, capture_reader_ready, capture_settled_probe,
+    wait_ready_for_test, StderrEnd,
 };
 use super::stderr::{
     set_nonblocking, spawn_stderr_thread, start_cancelable_worker, try_drain_stderr_with,

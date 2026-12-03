@@ -10,6 +10,8 @@
 
 use std::io::{ErrorKind, PipeReader, PipeWriter, Read};
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd};
+#[cfg(test)]
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 
 /// How long a stopped harness's stderr reader is given to reach EOF before
@@ -426,5 +428,102 @@ impl StderrCapture {
         let bytes = state.bytes.clone();
         let end = state.end();
         CapturedStderr { bytes, end }
+    }
+}
+
+/// Test-only observation handle for [`capture_settled_probe`]: proves that a
+/// held stderr capture was cancelled and joined by `StderrCapture::take(true)`
+/// rather than dropped or left on an unbounded `take(false)`, with zero
+/// wall-clock sleep or OS data-pipe races.
+#[cfg(test)]
+pub(crate) struct StderrSettleProbe {
+    joined: Arc<AtomicBool>,
+    cancelled: Arc<AtomicBool>,
+    buffer_alive_at_exit: Arc<AtomicBool>,
+}
+
+#[cfg(test)]
+impl StderrSettleProbe {
+    pub(crate) fn assert_settled(self) {
+        assert!(
+            self.joined.load(Ordering::SeqCst),
+            "stderr reader thread must be joined before returning"
+        );
+        assert!(
+            self.cancelled.load(Ordering::SeqCst),
+            "stderr reader must be cancelled by settle"
+        );
+        assert!(
+            self.buffer_alive_at_exit.load(Ordering::SeqCst),
+            "stderr must be settled via take(true), not dropped"
+        );
+    }
+}
+
+/// Test-only cancellable [`StderrCapture`] that waits solely on its cancel pipe
+/// (`wait_ready(-1, 0, cancel_fd)`) until `settle()` cancels and joins it.
+/// Because `settle()` keeps `self.buffer` alive until after `reader.join()`
+/// returns (`strong_count == 2`) whereas `drop(StderrCapture)` drops `buffer`
+/// before `cancel` (`strong_count == 1`), `assert_settled` distinguishes
+/// `take(true)` from both `drop` and `take(false)` deterministically at any
+/// scheduling delay.
+#[cfg(test)]
+pub(crate) fn capture_settled_probe() -> (StderrCapture, StderrSettleProbe) {
+    let buffer = new_stderr_buffer();
+    let reader_buffer = Arc::clone(&buffer);
+    let joined = Arc::new(AtomicBool::new(false));
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let buffer_alive_at_exit = Arc::new(AtomicBool::new(false));
+    let joined_flag = Arc::clone(&joined);
+    let cancelled_flag = Arc::clone(&cancelled);
+    let alive_flag = Arc::clone(&buffer_alive_at_exit);
+    let (cancel, reader) = start_cancelable_worker(
+        |job| std::thread::Builder::new().spawn(job),
+        move |cancel_r| {
+            Box::new(move || {
+                let cancel_fd = cancel_r.as_raw_fd();
+                drain_reader_ready(
+                    std::io::empty(),
+                    || {
+                        let ready = wait_ready(-1, 0, cancel_fd);
+                        if matches!(ready, WaitReady::Cancelled) {
+                            cancelled_flag.store(true, Ordering::SeqCst);
+                        }
+                        ready
+                    },
+                    &reader_buffer,
+                );
+                alive_flag.store(Arc::strong_count(&reader_buffer) == 2, Ordering::SeqCst);
+                joined_flag.store(true, Ordering::SeqCst);
+            })
+        },
+    )
+    .expect("create tracked stderr cancel pipe");
+    (
+        StderrCapture {
+            buffer,
+            cancel: Some(cancel),
+            reader,
+        },
+        StderrSettleProbe {
+            joined,
+            cancelled,
+            buffer_alive_at_exit,
+        },
+    )
+}
+
+#[cfg(test)]
+impl StderrCapture {
+    /// Wait until the background reader has recorded EOF or a read/poll error,
+    /// so tests calling `take(true)` on a finished capture never race the
+    /// reader thread's first schedule against `STDERR_SETTLE`.
+    pub(crate) fn wait_finished_for_test(&self) {
+        let state = self.buffer.state.lock().expect("stderr buffer");
+        let _state = self
+            .buffer
+            .finished
+            .wait_while(state, |state| !state.finished)
+            .expect("stderr buffer");
     }
 }

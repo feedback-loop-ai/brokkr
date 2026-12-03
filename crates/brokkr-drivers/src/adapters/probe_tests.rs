@@ -257,9 +257,9 @@ fn review_an_unreadable_stderr_capture_is_named_in_a_stopped_probes_evidence() {
             ))
         }
     }
-    let evidence = super::stderr::capture_reader(Failed)
-        .take(true)
-        .evidence(|_| String::new());
+    let capture = super::stderr::capture_reader(Failed);
+    capture.wait_finished_for_test();
+    let evidence = capture.take(true).evidence(|_| String::new());
     assert!(
         evidence.contains("stderr capture ended unreadable"),
         "the stopped capture's failure is named: {evidence:?}"
