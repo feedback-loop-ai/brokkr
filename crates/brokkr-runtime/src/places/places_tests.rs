@@ -1017,6 +1017,43 @@ fn kept_store_place_still_refuses_what_it_refused_through_a_link() {
     );
 }
 
+/// #1461 S1 (fix round 1461cr1): a run-local folder that is a link to an
+/// absent folder is no place, so a store spelled at that absent folder is
+/// refused as it is in any other absent folder, not taken as the run-local
+/// folder's. A store in the same absent folder where the link leads outside
+/// the run-local folder is judged as before.
+#[test]
+fn kept_store_place_never_takes_a_dangling_run_local_link_as_a_place() {
+    use super::{kept_store_place, SecretsStore, SecretsStoreError, SecretsStoreSource};
+    use std::io::ErrorKind::NotFound;
+
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let state_parent = base.join("repo/.brokkr");
+    std::fs::create_dir_all(&state_parent).unwrap();
+    let absent = base.join("absent");
+    let run_local = state_parent.join("state");
+    std::os::unix::fs::symlink(&absent, &run_local).unwrap();
+    let flag = |path: PathBuf| SecretsStore {
+        path,
+        source: SecretsStoreSource::Flag,
+    };
+
+    for path in [absent.join("secrets.env"), run_local.join("secrets.env")] {
+        match kept_store_place(&flag(path.clone()), &run_local) {
+            Err(SecretsStoreError::Unresolvable { path: at, kind, .. }) if at == path => {
+                assert_eq!(kind, NotFound);
+            }
+            other => panic!("expected Unresolvable for {}: {other:?}", path.display()),
+        }
+    }
+    // The folder made, the same spelling is the folder's, as it was.
+    std::fs::create_dir(&absent).unwrap();
+    let made = kept_store_place(&flag(absent.join("secrets.env")), &run_local).unwrap();
+    assert_eq!(made.place, absent.join("secrets.env"));
+    assert!(made.in_run_local);
+}
+
 /// #1461 L6: every arm of the single store-entry classifier
 /// (`classify_store_entry` / `classify_store_entry_with`): absent, regular
 /// file, `symlink_metadata` error, symlink to file, dangling symlink,

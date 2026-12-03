@@ -305,10 +305,14 @@ fn standing(path: &Path) -> std::io::Result<Standing> {
 }
 
 /// The place of the run-local folder `run_local`, which the engine creates on
-/// demand and so may not stand yet; `None` where it cannot be placed.
+/// demand and so may not stand yet; `None` where it cannot be placed. The
+/// deepest of its entries that stands must stand as a place: a run-local
+/// folder that is a link to a folder that is absent is no place, so a store
+/// in that folder refuses at launch as one in any other absent folder does.
 fn run_local_place(run_local: &Path) -> Option<PathBuf> {
     let abs = std::path::absolute(run_local).ok()?;
-    standing(&abs).ok().map(|found| found.place)
+    let found = standing(&abs).ok()?;
+    (found.missing > 0 || std::fs::symlink_metadata(&found.place).is_ok()).then_some(found.place)
 }
 
 /// Resolve `store` ONCE to its canonical kept place and say whether that

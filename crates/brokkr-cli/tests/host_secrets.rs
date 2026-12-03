@@ -625,3 +625,63 @@ fn set_host_refuses_when_host_directory_cannot_be_created() {
         "expected {expected:?} in stderr: {stderr}"
     );
 }
+
+/// #1461 S1 (fix round 1461cr1): a `--secrets-file` spelled at the absent
+/// folder a dangling `.brokkr/state` link leads to is not the run-local
+/// folder's: `brokkr run` refuses it at launch, exit 1, before any journal is
+/// created at the explicit `--db` outside the folder.
+#[test]
+fn run_refuses_a_store_in_a_dangling_run_local_link_before_any_journal() {
+    let fx = HostSecretsFixture::new();
+    let (lib, workdir) = fx.git_workspace();
+    let (bundle, db) = write_exec_bundle(&lib, "#!/bin/sh\nexit 1\n", &["API_TOKEN"]);
+    // The run-local folder is the fixture repo's `.brokkr/state`, a link to a
+    // sibling of it that is absent; the folder's adapters are the bundle's.
+    let state = fx.repo.join(".brokkr/state");
+    let absent = fx.repo.join(".brokkr/absent");
+    std::fs::remove_dir(&state).unwrap();
+    std::os::unix::fs::symlink(&absent, &state).unwrap();
+    std::fs::create_dir_all(fx.repo.join(".brokkr/adapters")).unwrap();
+    std::fs::copy(
+        lib.join("adapters/exec.json"),
+        fx.repo.join(".brokkr/adapters/exec.json"),
+    )
+    .unwrap();
+    let store = absent.join("secrets.env");
+
+    let out = fx.run_in(
+        &fx.repo,
+        &[
+            "run",
+            "--bundle",
+            bundle.to_str().unwrap(),
+            "--feature",
+            "dangling-run-local",
+            "--db",
+            db.to_str().unwrap(),
+            "--repo",
+            workdir.to_str().unwrap(),
+            "--secrets-file",
+            store.to_str().unwrap(),
+            "--no-view",
+        ],
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "expected a refusal: {stderr}");
+    assert!(
+        stderr.contains(&format!(
+            "secrets store '{}' cannot be resolved to its canonical place",
+            store.display()
+        )),
+        "refusal must name the store: {stderr}"
+    );
+    let journal_files: Vec<_> = std::fs::read_dir(&lib)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .filter(|name| name.to_string_lossy().starts_with("forge.db"))
+        .collect();
+    assert!(
+        journal_files.is_empty(),
+        "no journal file may be made: {journal_files:?}"
+    );
+}
