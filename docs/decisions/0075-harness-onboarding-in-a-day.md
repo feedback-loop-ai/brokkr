@@ -1118,5 +1118,7 @@ that itself invokes `brokkr driver agy`) remains unchanged under R6.
 Bundle compilation likewise refuses any seat whose composed command reads as
 a different driver dispatch than its adapter's declared `driver` (for
 example, when `model_flag` or expansion supplies the kind token behind a
-`Raw` declaration), so composition cannot turn a `Raw` adapter into an `agy`
-(or any other built-in) dispatch either.
+`Raw` declaration), and refuses an inline seat dispatching a built-in driver
+when a loaded library adapter of that kind's name declares a `driver` that
+reads differently, so neither composition nor an inline borrow can pair a
+built-in driver with an adapter declaring another dispatch.

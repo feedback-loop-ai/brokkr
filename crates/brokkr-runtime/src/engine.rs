@@ -2697,6 +2697,7 @@ fn supplied(command: &[String], candidate: Option<&Candidate>) -> Result<Vec<Seg
     match &candidate.lowering {
         Lowering::Composed(composition) if flatten(&composition.segments) == command => {
             boxed::admit_composed_dispatch(&composition.segments, command)
+                .map_err(|e| e.to_string())
         }
         Lowering::Composed(_) => Err(
             "dispatch refused: the command handed to composition is not the selected \

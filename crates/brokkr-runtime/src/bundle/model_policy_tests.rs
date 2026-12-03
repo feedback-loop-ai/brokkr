@@ -4186,17 +4186,8 @@ fn effort_exempt_with_no_declaration_for_the_seats_driver_claims_nothing() {
     assert!(!effort_exempt(
         "work",
         &command_parts(&raw),
-        Some(&adapters),
-        &mut witnessed
-    ));
-    assert!(witnessed.is_empty());
-    let exec = json!({"driver": {"command": [
-        "{brokkr}", "driver", "exec", "--", "true",
-    ]}});
-    assert!(!effort_exempt(
-        "check",
-        &command_parts(&exec),
-        Some(&adapters),
+        "codex",
+        None,
         &mut witnessed
     ));
     assert!(witnessed.is_empty());

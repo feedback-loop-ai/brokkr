@@ -12,7 +12,9 @@ optional `--` directly behind `<kind>` (the one spelling the engine's reader
 recognizes), with the kind written directly in the adapter's `driver` array
 rather than supplied or altered by a flag, an argument, or expansion —
 `library compile` refuses a bundle where composition changes the driver
-reading. Any other spelling of the `driver` verb — such as
+reading, and likewise refuses an inline seat dispatching a built-in driver
+when a library adapter of that kind's name declares a `driver` that reads
+differently. Any other spelling of the `driver` verb — such as
 `["{brokkr}", "driver", "--", "<kind>"]`, or two leading `--` escapes on an
 adapter whose payload drops the second — is refused when the seat starts
 before any harness launches, file is written, or protocol line is emitted

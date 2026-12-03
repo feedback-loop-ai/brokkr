@@ -89,3 +89,33 @@ fn every_report_refusal_reads_as_it_always_has() {
         assert_eq!(refusal.to_string(), text);
     }
 }
+
+/// `muninn::seat` refuses when expanding its resolved command drifts from the
+/// adapter's declared `driver` (#1481).
+#[test]
+fn seat_refuses_when_adapter_composition_drifts_dispatch_kind() {
+    let staged = Staged::new(json!({"max_attempts": 1, "timeout_seconds": 900}));
+    std::fs::write(
+        staged.dir.path().join("adapters/test.json"),
+        serde_json::to_string(&json!({
+            "provider": "test",
+            "binary": "{brokkr}",
+            "driver": ["{brokkr}", "driver"],
+            "models": {"opus": "true", "sonnet": "true"},
+            "model_flag": "exec",
+            "efforts": ["low", "medium", "high"],
+            "effort_flag": "--effort",
+            "tool_permissions": "unsupported",
+            "mcp": "unsupported",
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let Err(error) = staged.seat() else {
+        panic!("drifting composition must refuse muninn::seat");
+    };
+    assert_eq!(
+        error.to_string(),
+        "seat 'muninn': adapter 'test' declared driver reads as raw command, but composed command reads as driver 'exec'; the driver kind must be declared in the adapter's driver array"
+    );
+}

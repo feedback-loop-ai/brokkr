@@ -1024,3 +1024,267 @@ fn positive_control_declared_kind_compiles_and_runs() {
         indeterminate[0]
     );
 }
+
+fn write_inline_fixture(
+    root: &Path,
+    adapter: Option<(&str, serde_json::Value)>,
+    seats: serde_json::Value,
+) -> std::path::PathBuf {
+    write_gate_office(root);
+    if let Some((name, body)) = adapter {
+        std::fs::write(
+            root.join(format!("adapters/{name}.json")),
+            serde_json::to_vec_pretty(&body).unwrap(),
+        )
+        .unwrap();
+    }
+    let bundle = root.join("bundles/inline-dispatch");
+    write_minimal_policy(&bundle);
+    std::fs::write(
+        bundle.join("role.md"),
+        "# work
+",
+    )
+    .unwrap();
+    write_bundle_seats(&bundle, "inline-dispatch", seats);
+    bundle
+}
+
+fn raw_exec_adapter() -> serde_json::Value {
+    crate::fake_office::measured(json!({
+        "provider": "exec",
+        "trust_tier": "trusted",
+        "binary": "/bin/sh",
+        "driver": ["/bin/sh", "-c"],
+        "models": {},
+        "model_flag": "unsupported",
+        "efforts": [],
+        "effort_flag": "unsupported",
+        "tool_permissions": "unsupported"
+    }))
+}
+
+fn inline_work_seat(command: serde_json::Value, hands: bool) -> serde_json::Value {
+    let mut seat = json!({
+        "class": "work",
+        "role": "role.md",
+        "driver": { "command": command },
+        "results": ["complete"],
+        "limits": { "max_attempts": 1, "timeout_seconds": 30 }
+    });
+    if hands {
+        seat["hands"] = json!("workspace");
+    }
+    seat
+}
+
+fn check_inline_case(
+    adapter: Option<(&str, serde_json::Value)>,
+    seats: serde_json::Value,
+    context: &str,
+    expected_refusal: Option<&str>,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let bundle = write_inline_fixture(dir.path(), adapter, seats);
+    match expected_refusal {
+        Some(snippet) => assert_compile_refused(dir.path(), &bundle, context, &[snippet]),
+        None => {
+            let out = compile_in(dir.path(), &bundle);
+            assert_eq!(
+                out.status.code(),
+                Some(0),
+                "{context}: expected compile success; stderr={}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+    }
+}
+
+/// Inline adapter borrow admission (#1481): an inline seat dispatching a built-in driver is
+/// refused at compile time whenever a loaded library adapter of that kind's
+/// name declares a `driver` that reads differently (raw or another kind),
+/// across work seats, hands-bearing model seats, gates, panel members, and
+/// routed inline seats.
+fn inline_mismatched_adapters() -> (serde_json::Value, serde_json::Value) {
+    let claude_raw = crate::fake_office::measured(json!({
+        "provider": "claude",
+        "trust_tier": "trusted",
+        "binary": "/bin/sh",
+        "driver": ["/bin/sh", "-c"],
+        "models": { "sonnet": "claude-sonnet-4-6" },
+        "model_flag": "--model",
+        "efforts": ["high"],
+        "effort_flag": "--effort",
+        "tool_permissions": "unsupported",
+        "hands": { "workspace": ["--mcp-config", "{hands_mcp_json}"] }
+    }));
+    let dsh_as_exec = json!({
+        "provider": "dsh",
+        "trust_tier": "trusted",
+        "binary": "{brokkr}",
+        "driver": ["{brokkr}", "driver", "exec", "--"],
+        "models": { "qwen": "spark/qwen3.8-flash" },
+        "model_flag": "--model",
+        "efforts": ["high"],
+        "effort_flag": "--effort",
+        "tool_permissions": "unsupported",
+        "mcp": { "inapplicable": "exec runs a command and serves no model" }
+    });
+    (claude_raw, dsh_as_exec)
+}
+
+#[test]
+fn compile_refuses_inline_seat_borrowing_mismatched_adapter() {
+    let (claude_raw, dsh_as_exec) = inline_mismatched_adapters();
+    let exec_cmd = json!(["{brokkr}", "driver", "exec", "--", "true"]);
+    let claude_cmd = json!([
+        "{brokkr}",
+        "driver",
+        "claude",
+        "--",
+        "--model",
+        "claude-sonnet-4-6",
+        "--effort",
+        "high"
+    ]);
+    let dsh_cmd = json!([
+        "{brokkr}",
+        "driver",
+        "dsh",
+        "--",
+        "--model",
+        "spark/qwen3.8-flash",
+        "--effort",
+        "high"
+    ]);
+
+    let cases = [
+        (
+            "inline exec beside raw exec adapter",
+            ("exec", raw_exec_adapter()),
+            json!({
+                "work": inline_work_seat(exec_cmd.clone(), false),
+                "review": gate_review_seat(),
+            }),
+            "seat 'work': inline command dispatches driver 'exec', but adapter 'exec' declared driver reads as raw command; the adapter named 'exec' must declare a driver that dispatches 'exec', or be renamed so the inline seat does not borrow its facts",
+        ),
+        (
+            "inline claude with hands beside raw claude adapter",
+            ("claude", claude_raw),
+            json!({
+                "work": inline_work_seat(claude_cmd, true),
+                "review": gate_review_seat(),
+            }),
+            "seat 'work': inline command dispatches driver 'claude', but adapter 'claude' declared driver reads as raw command; the adapter named 'claude' must declare a driver that dispatches 'claude', or be renamed so the inline seat does not borrow its facts",
+        ),
+        (
+            "inline exec gate beside raw exec adapter",
+            ("exec", raw_exec_adapter()),
+            json!({
+                "work": inline_work_seat(json!(["/bin/true"]), false),
+                "review": {
+                    "class": "gate",
+                    "role": "role.md",
+                    "driver": { "command": exec_cmd.clone() },
+                    "results": ["clean", "security-hold"],
+                    "limits": { "max_attempts": 1, "timeout_seconds": 30 }
+                },
+            }),
+            "seat 'review': inline command dispatches driver 'exec', but adapter 'exec' declared driver reads as raw command",
+        ),
+        (
+            "inline exec panel member beside raw exec adapter",
+            ("exec", raw_exec_adapter()),
+            json!({
+                "work": inline_work_seat(json!(["/bin/true"]), false),
+                "review": {
+                    "results": ["clean", "residual", "security-hold"],
+                    "aggregate": "review-panel",
+                    "limits": { "max_attempts": 1, "timeout_seconds": 30 },
+                    "panel": {
+                        "hired": { "class": "gate", "agent": "gate-reviewer" },
+                        "member": {
+                            "class": "gate",
+                            "role": "role.md",
+                            "driver": { "command": exec_cmd }
+                        }
+                    }
+                },
+            }),
+            "seat 'review:member': inline command dispatches driver 'exec', but adapter 'exec' declared driver reads as raw command",
+        ),
+        (
+            "inline dsh routed seat beside dsh adapter declaring exec",
+            ("dsh", dsh_as_exec),
+            json!({
+                "work": inline_work_seat(dsh_cmd, false),
+                "review": gate_review_seat(),
+            }),
+            "seat 'work': inline command dispatches driver 'dsh', but adapter 'dsh' declared driver reads as driver 'exec'; the adapter named 'dsh' must declare a driver that dispatches 'dsh', or be renamed so the inline seat does not borrow its facts",
+        ),
+    ];
+
+    for (context, adapter, seats, expected) in cases {
+        check_inline_case(Some(adapter), seats, context, Some(expected));
+    }
+}
+
+/// Inline adapter borrow positive controls (#1481): an inline seat beside a same-named
+/// adapter whose declared `driver` reads as that kind compiles cleanly; an
+/// inline seat with no adapter of that name compiles cleanly; an inline raw
+/// command borrows no adapter and is judged as `<custom>`.
+#[test]
+fn positive_control_inline_seat_with_matching_or_absent_adapter_compiles() {
+    let exec_matching = json!({
+        "provider": "exec",
+        "trust_tier": "untrusted",
+        "binary": "sh",
+        "driver": ["{brokkr}", "driver", "exec", "--"],
+        "models": {},
+        "model_flag": "unsupported",
+        "efforts": [],
+        "effort_flag": "unsupported",
+        "tool_permissions": "unsupported",
+        "mcp": { "inapplicable": "exec runs a command and serves no model" }
+    });
+    let shipped_claude = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters/claude.json");
+    let claude_matching: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&shipped_claude).unwrap()).unwrap();
+    let exec_seats = || {
+        json!({
+            "work": inline_work_seat(json!(["{brokkr}", "driver", "exec", "--", "true"]), false),
+            "review": gate_review_seat(),
+        })
+    };
+    let claude_seats = json!({
+        "work": inline_work_seat(
+            json!(["{brokkr}", "driver", "claude", "--", "--model", "claude-sonnet-4-6", "--effort", "high"]),
+            true,
+        ),
+        "review": gate_review_seat(),
+    });
+    let raw_seats = json!({
+        "work": inline_work_seat(json!(["/bin/true"]), false),
+        "review": gate_review_seat(),
+    });
+
+    check_inline_case(
+        Some(("exec", exec_matching)),
+        exec_seats(),
+        "matching exec adapter",
+        None,
+    );
+    check_inline_case(None, exec_seats(), "absent exec adapter", None);
+    check_inline_case(
+        Some(("claude", claude_matching)),
+        claude_seats,
+        "matching claude adapter with hands",
+        None,
+    );
+    check_inline_case(
+        Some(("exec", raw_exec_adapter())),
+        raw_seats,
+        "raw inline command borrows no adapter",
+        Some("provider '<custom>' has no measured strict MCP configuration"),
+    );
+}

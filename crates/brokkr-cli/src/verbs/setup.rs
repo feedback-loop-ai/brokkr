@@ -551,9 +551,9 @@ pub(crate) fn expand_checked_command(
     dir: &Path,
     composed: &[String],
 ) -> Result<Vec<String>> {
-    let adapter = adapters
-        .adapter(provider)
-        .expect("resolved candidate provider came from loaded adapters");
+    let adapter = adapters.adapter(provider).ok_or_else(|| {
+        anyhow::anyhow!("seat '{seat}': adapter '{provider}' not found in loaded adapters")
+    })?;
     let expanded = brokkr_runtime::bundle::expand_command(
         &brokkr_runtime::argv::Executable::current(),
         dir,

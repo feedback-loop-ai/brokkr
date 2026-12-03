@@ -97,6 +97,41 @@ impl std::fmt::Display for DispatchKind {
     }
 }
 
+/// The engine executable placeholder rewritten at compile and by hands
+/// transport expansion.
+pub(crate) const ENGINE_PLACEHOLDER: &str = "{brokkr}";
+
+/// The workspace placeholders `Transport::expand` rewrites at spawn; under
+/// `harness` none is served, so a harness fragment may not carry one.
+pub(crate) const WORKSPACE_PLACEHOLDERS: [&str; 2] = ["{hands_mcp_json}", "{hands_args_toml}"];
+
+/// Two dispatch readings that disagree (#1481).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DispatchMismatch {
+    pub(crate) expected: DispatchKind,
+    pub(crate) actual: DispatchKind,
+}
+
+/// Compare two dispatch readings in one home (#1481).
+pub(crate) fn check_dispatch_kind(
+    expected: DispatchKind,
+    actual: DispatchKind,
+) -> Result<(), DispatchMismatch> {
+    if expected == actual {
+        Ok(())
+    } else {
+        Err(DispatchMismatch { expected, actual })
+    }
+}
+
+/// Compare the dispatch readings of two argvs through [`check_dispatch_kind`] (#1481).
+pub(crate) fn check_argv_dispatch(
+    expected: &[String],
+    actual: &[String],
+) -> Result<(), DispatchMismatch> {
+    check_dispatch_kind(DispatchKind::of(expected), DispatchKind::of(actual))
+}
+
 /// Whether a `driver <kind>` dispatch places a `Transport::expand` placeholder
 /// inside `<kind>` (token 2), which spawn-time hands transport expansion would
 /// rewrite into a different kind (#1481).
@@ -104,8 +139,8 @@ pub(crate) fn hands_placeholder_in_kind(argv: &[String]) -> Option<&'static str>
     let Dispatch::Driver { kind, .. } = Dispatch::of(argv) else {
         return None;
     };
-    ["{brokkr}", "{hands_mcp_json}", "{hands_args_toml}"]
-        .into_iter()
+    std::iter::once(ENGINE_PLACEHOLDER)
+        .chain(WORKSPACE_PLACEHOLDERS)
         .find(|placeholder| kind.contains(placeholder))
 }
 

@@ -331,6 +331,9 @@ fn a_fallback_types_its_own_hands_and_equal_bytes_never_supply_their_origin() {
     let inline = |intent: Option<McpIntent>| {
         let serving = InlineServing {
             driver: Some("codex"),
+            adapter: adapters
+                .adapters
+                .and_then(|adapters| adapters.adapter("codex")),
             argv: &argv,
             local: &[],
             hands: &hands,
@@ -1747,6 +1750,7 @@ fn an_inline_site_is_served_with_its_own_adapters_authentication_names() {
         let asks = SiteAsks::at(SeatClass::Work, "research", office, None).unwrap();
         let serving = InlineServing {
             driver,
+            adapter: driver.and_then(|driver| adapters.adapter(driver)),
             argv: &argv,
             local: &[],
             hands: &[],

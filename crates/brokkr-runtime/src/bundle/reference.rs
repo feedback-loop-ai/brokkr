@@ -17,8 +17,11 @@ use super::{
     missing_clause, owned_input, refuse_permission_pins, CharterOwner, CharterPin, CompileError,
     InputFault, LibraryRead, SiteFacts, SiteLaw,
 };
-use crate::agents::{Adapters, Candidate, Report, Resolution};
-use crate::argv::{hands_placeholder_in_kind, Dispatch, DispatchKind, Executable};
+use crate::agents::{Adapter, Adapters, Candidate, Report, Resolution};
+use crate::argv::{
+    check_argv_dispatch, check_dispatch_kind, hands_placeholder_in_kind, Dispatch, DispatchKind,
+    Executable,
+};
 
 /// One agent reference as its site wrote it: the engine executable and the
 /// directory of the layer that declared the site, which its `{brokkr}` and
@@ -162,6 +165,59 @@ pub(super) fn resolved_candidates(
 /// (removal-control invariant pinned by
 /// `later_composition_segments_cannot_reach_dispatch_head` in
 /// `agents::compose::tests`).
+fn loaded_adapter<'a>(
+    what: &str,
+    provider: &str,
+    adapters: &'a Adapters,
+) -> Result<&'a Adapter, CompileError> {
+    adapters.adapter(provider).ok_or_else(|| {
+        CompileError::Invalid(format!(
+            "seat '{what}': adapter '{provider}' not found in loaded adapters"
+        ))
+    })
+}
+
+/// Borrow the library adapter named after an inline seat's dispatched driver
+/// `kind`, refusing when that adapter's declared `driver` does not read as
+/// `kind` (#1481). Every inline adapter borrow in the compiler passes through
+/// this one rule.
+/// The permission template segment behind an inline-verified `adapter`'s
+/// driver verb (#1481).
+pub(super) fn inline_template_segment(
+    adapter: &Adapter,
+) -> Option<brokkr_protocol::native_controls::Segment> {
+    let template = brokkr_protocol::native_controls::harness_arguments(&adapter.driver);
+    (!template.is_empty()).then(|| {
+        brokkr_protocol::native_controls::Segment::new(
+            brokkr_protocol::native_controls::Origin::Template,
+            template,
+        )
+    })
+}
+
+pub(super) fn inline_adapter<'a>(
+    what: &str,
+    kind: &str,
+    adapters: &'a Adapters,
+) -> Result<Option<&'a Adapter>, CompileError> {
+    let Some(adapter) = adapters.adapter(kind) else {
+        return Ok(None);
+    };
+    check_dispatch_kind(
+        DispatchKind::Driver(kind.to_owned()),
+        DispatchKind::of(&adapter.driver),
+    )
+    .map_err(|mismatch| {
+        CompileError::Invalid(format!(
+            "seat '{what}': inline command dispatches {}, but adapter '{kind}' declared \
+             driver reads as {}; the adapter named '{kind}' must declare a driver that \
+             dispatches '{kind}', or be renamed so the inline seat does not borrow its facts",
+            mismatch.expected, mismatch.actual
+        ))
+    })?;
+    Ok(Some(adapter))
+}
+
 fn check_report_dispatch(
     what: &str,
     report: &Report,
@@ -174,17 +230,14 @@ fn check_report_dispatch(
         let Some(provider) = entry.provider.as_deref() else {
             continue;
         };
-        let adapter = adapters
-            .adapter(provider)
-            .expect("entry provider came from loaded adapters");
-        let declared = DispatchKind::of(&adapter.driver);
-        let composed = DispatchKind::of(&entry.argv);
-        if declared != composed {
+        let adapter = loaded_adapter(what, provider, adapters)?;
+        if let Err(mismatch) = check_argv_dispatch(&adapter.driver, &entry.argv) {
             return Err(CompileError::Invalid(format!(
-                "seat '{what}': adapter '{provider}' declared driver reads as {declared}, \
-                 but composed command reads as {composed} after model flag and model; \
+                "seat '{what}': adapter '{provider}' declared driver reads as {}, \
+                 but composed command reads as {} after model flag and model; \
                  the driver kind must be declared in the adapter's driver array, not \
-                 supplied or altered by composition"
+                 supplied or altered by composition",
+                mismatch.expected, mismatch.actual
             )));
         }
     }
@@ -202,21 +255,19 @@ fn check_expanded_dispatch(
     boxed_hands: bool,
 ) -> Result<(), CompileError> {
     let provider = &candidate.provider;
-    let adapter = adapters
-        .adapter(provider)
-        .expect("resolved candidate provider came from loaded adapters");
-    let declared = DispatchKind::of(&adapter.driver);
-    let after_expand = DispatchKind::of(expanded);
-    if declared != after_expand {
+    let adapter = loaded_adapter(what, provider, adapters)?;
+    if let Err(mismatch) = check_argv_dispatch(&adapter.driver, expanded) {
         return Err(CompileError::Invalid(format!(
-            "seat '{what}': adapter '{provider}' declared driver reads as {declared}, \
-             but composed command reads as {after_expand} after placeholder expansion; \
+            "seat '{what}': adapter '{provider}' declared driver reads as {}, \
+             but composed command reads as {} after placeholder expansion; \
              the driver kind must be declared literally in the adapter's driver array, \
-             not supplied or altered by expansion"
+             not supplied or altered by expansion",
+            mismatch.expected, mismatch.actual
         )));
     }
     if boxed_hands && !Dispatch::of(expanded).is_exec() {
         if let Some(placeholder) = hands_placeholder_in_kind(expanded) {
+            let declared = DispatchKind::of(&adapter.driver);
             return Err(CompileError::Invalid(format!(
                 "seat '{what}': adapter '{provider}' declared driver reads as {declared}, \
                  but hands transport expansion would rewrite placeholder '{placeholder}' \
@@ -275,3 +326,6 @@ pub(super) fn bind_charter(
     };
     Ok((pin, read))
 }
+
+#[cfg(test)]
+mod tests;

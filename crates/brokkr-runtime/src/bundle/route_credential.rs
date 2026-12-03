@@ -12,8 +12,8 @@ use crate::agents::{route_credential, Adapters};
 use crate::engine::built_boundary;
 
 use super::{
-    built_in_model_driver, inline_route_pin, model_policy, site_facts, Bundle, HandsState,
-    ModelPin, Seat, SiteFacts,
+    built_in_model_driver, inline_adapter, inline_route_pin, model_policy, site_facts, Bundle,
+    CompileError, HandsState, ModelPin, Seat, SiteFacts,
 };
 
 /// Record the adapter-declared route credential on `SiteFacts` for every
@@ -23,32 +23,38 @@ pub(super) fn record_inline(
     seats: &BTreeMap<String, Seat>,
     adapters: Option<&Adapters>,
     sites: &mut BTreeMap<String, SiteFacts>,
-) {
+) -> Result<(), CompileError> {
     let Some(adapters) = adapters else {
-        return;
+        return Ok(());
     };
     for (phase, seat) in seats {
         for (what, argv) in model_policy::written_sites(phase, &seat.body) {
-            if let Some(cred) = inline_credential(argv, adapters) {
+            if let Some(cred) = inline_credential(&what, argv, adapters)? {
                 site_facts(sites, &what).inline_route_credential = Some(cred);
             }
         }
     }
+    Ok(())
 }
 
 /// The route credential declared for an inline `argv`, if it invokes a
 /// built-in model driver with a concrete model pin whose adapter declares a
 /// `credentials` row for its served route.
 fn inline_credential(
+    what: &str,
     argv: &[String],
     adapters: &Adapters,
-) -> Option<route_credential::RouteCredential> {
-    let kind = built_in_model_driver(argv)?;
-    let adapter = adapters.adapter(kind)?;
-    let ModelPin::Concrete(model) = inline_route_pin(argv, Some(adapter)) else {
-        return None;
+) -> Result<Option<route_credential::RouteCredential>, CompileError> {
+    let Some(kind) = built_in_model_driver(argv) else {
+        return Ok(None);
     };
-    route_credential::for_adapter(adapter, &model)
+    let Some(adapter) = inline_adapter(what, kind, adapters)? else {
+        return Ok(None);
+    };
+    let ModelPin::Concrete(model) = inline_route_pin(argv, Some(adapter)) else {
+        return Ok(None);
+    };
+    Ok(route_credential::for_adapter(adapter, &model))
 }
 
 /// One site candidate's route-credential posture in a compiled bundle, for

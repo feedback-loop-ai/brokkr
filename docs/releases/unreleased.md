@@ -24,6 +24,13 @@ Changes merged since v0.17.0 that the next release's notes carry.
   transport expansion): `library compile` refuses a bundle in which an
   adapter's declared `driver` and a seat's composed command read as
   different dispatches, naming the adapter, the seat, both readings, and
-  the step that changed it. The adapter loader is unchanged: there is no
+  the step that changed it, and likewise refuses an inline seat
+  dispatching a built-in driver when a loaded library adapter of that
+  kind's name declares a `driver` that reads differently. A two-token
+  custom adapter whose second token is the literal `driver` (reading as
+  a raw command on its own, then as a built-in dispatch once composition
+  appends token 2) now meets that compile refusal unless its `driver`
+  array carries an additional token or wrapper so declaration and
+  composition read the same. The adapter loader is unchanged: there is no
   load-time check for alternate `driver` spellings because the engine
   token is never matched on.

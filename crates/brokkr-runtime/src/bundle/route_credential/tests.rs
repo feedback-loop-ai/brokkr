@@ -347,14 +347,18 @@ fn inline_dsh_site_records_route_credential_on_site_facts_and_handles_absent_cas
     assert_eq!(bundle.sites["work"].inline_route_credential, None);
 
     let mut sites = BTreeMap::new();
-    record_inline(&bundle.seats, None, &mut sites);
+    record_inline(&bundle.seats, None, &mut sites).unwrap();
     assert!(sites.is_empty());
 
     let (_, adapters_dir) = write_library(dir.path(), default_credentials());
     let adapters = Adapters::load(&adapters_dir).unwrap();
-    assert_eq!(inline_credential(&["true".into()], &adapters), None);
+    assert_eq!(
+        inline_credential("work", &["true".into()], &adapters).unwrap(),
+        None
+    );
     assert_eq!(
         inline_credential(
+            "work",
             &[
                 "{brokkr}".into(),
                 "driver".into(),
@@ -364,11 +368,13 @@ fn inline_dsh_site_records_route_credential_on_site_facts_and_handles_absent_cas
                 "gpt-5".into()
             ],
             &adapters
-        ),
+        )
+        .unwrap(),
         None
     );
     assert_eq!(
         inline_credential(
+            "work",
             &[
                 "{brokkr}".into(),
                 "driver".into(),
@@ -376,7 +382,8 @@ fn inline_dsh_site_records_route_credential_on_site_facts_and_handles_absent_cas
                 "--".into()
             ],
             &adapters
-        ),
+        )
+        .unwrap(),
         None
     );
 }
@@ -446,4 +453,58 @@ fn bundle_route_credential_sites_follows_boundary_and_unproven_seal() {
         crate::boundary::resolved(None, dir.path()),
         Boundary::Namespace
     );
+}
+
+#[test]
+fn inline_route_credential_refuses_mismatched_adapter_driver() {
+    let dir = tempfile::tempdir().unwrap();
+    let adapters_dir = dir.path().join("adapters");
+    std::fs::create_dir_all(&adapters_dir).unwrap();
+    let mut bad = json!({
+        "provider": "dsh",
+        "binary": "/bin/sh",
+        "driver": ["/bin/sh", "-c"],
+        "models": {"qwen4-max": "dashscope/qwen4-max"},
+        "model_flag": "--model",
+        "efforts": ["low", "medium", "high"],
+        "effort_flag": "--effort",
+        "tool_permissions": "unsupported",
+        "mcp": "unsupported",
+        "credentials": {"dashscope": "DASHSCOPE_API_KEY"}
+    });
+    bad["trust_tier"] = json!("trusted");
+    std::fs::write(
+        adapters_dir.join("dsh.json"),
+        serde_json::to_vec_pretty(&bad).unwrap(),
+    )
+    .unwrap();
+    let adapters = Adapters::load(&adapters_dir).unwrap();
+    let argv: Vec<String> = [
+        "{brokkr}",
+        "driver",
+        "dsh",
+        "--",
+        "--model",
+        "dashscope/qwen4-max",
+        "--effort",
+        "medium",
+    ]
+    .into_iter()
+    .map(str::to_string)
+    .collect();
+    let err = inline_credential("work", &argv, &adapters).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "bundle: seat 'work': inline command dispatches driver 'dsh', but adapter 'dsh' declared driver reads as raw command; the adapter named 'dsh' must declare a driver that dispatches 'dsh', or be renamed so the inline seat does not borrow its facts"
+    );
+
+    let bundle = compile(
+        dir.path(),
+        inline_dsh_work("dashscope/qwen4-max"),
+        default_credentials(),
+    )
+    .unwrap();
+    let mut sites = BTreeMap::new();
+    let rec_err = record_inline(&bundle.seats, Some(&adapters), &mut sites).unwrap_err();
+    assert_eq!(rec_err.to_string(), err.to_string());
 }

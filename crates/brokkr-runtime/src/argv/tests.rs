@@ -218,3 +218,43 @@ fn dispatch_kind_and_hands_placeholder_reading() {
         Some("{brokkr}")
     );
 }
+
+/// `check_dispatch_kind` and `check_argv_dispatch` share one comparison, and
+/// `Transport::expand` rewrites every placeholder named by `ENGINE_PLACEHOLDER`
+/// and `WORKSPACE_PLACEHOLDERS` (#1481).
+#[test]
+fn dispatch_comparison_and_transport_placeholder_list_agree() {
+    let raw = strings(&["/bin/sh", "-c"]);
+    let exec = strings(&["{brokkr}", "driver", "exec", "--", "true"]);
+    assert_eq!(check_argv_dispatch(&exec, &exec), Ok(()));
+    assert_eq!(
+        check_argv_dispatch(&raw, &exec),
+        Err(DispatchMismatch {
+            expected: DispatchKind::Raw,
+            actual: DispatchKind::Driver("exec".into()),
+        })
+    );
+
+    let sealed = brokkr_protocol::hands_data::Sealed::default();
+    let spec = brokkr_protocol::hands_data::HandsSpec::default();
+    let transport = brokkr_protocol::native_controls::Transport {
+        brokkr: Path::new("/usr/bin/brokkr"),
+        workdir: Path::new("/work"),
+        artifacts: Path::new("/artifacts"),
+        sealed: &sealed,
+        spec: &spec,
+    };
+    let placeholders: Vec<String> = std::iter::once(ENGINE_PLACEHOLDER)
+        .chain(WORKSPACE_PLACEHOLDERS)
+        .map(str::to_string)
+        .collect();
+    let expanded = transport
+        .expand(&placeholders)
+        .expect("transport expands every placeholder");
+    for (token, after) in placeholders.iter().zip(&expanded) {
+        assert_ne!(
+            token, after,
+            "Transport::expand must rewrite placeholder {token}"
+        );
+    }
+}

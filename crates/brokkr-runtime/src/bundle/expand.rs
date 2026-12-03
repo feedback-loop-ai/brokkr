@@ -22,7 +22,7 @@ pub fn expand_command(engine: &Executable, dir: &Path, parts: &[String]) -> Vec<
     parts
         .iter()
         .map(|part| {
-            if part == "{brokkr}" {
+            if part == crate::argv::ENGINE_PLACEHOLDER {
                 return brokkr_executable(engine.path());
             }
             match part.strip_prefix("./") {
@@ -43,14 +43,13 @@ pub(super) fn expand_inline_command(
     parts: &[String],
 ) -> Result<Vec<String>, super::CompileError> {
     let expanded = expand_command(engine, dir, parts);
-    let declared = crate::argv::DispatchKind::of(parts);
-    let after_expand = crate::argv::DispatchKind::of(&expanded);
-    if declared != after_expand {
+    if let Err(mismatch) = crate::argv::check_argv_dispatch(parts, &expanded) {
         return Err(super::CompileError::Invalid(format!(
-            "seat '{what}': inline driver.command reads as {declared}, but expanded \
-             command reads as {after_expand} after placeholder expansion; the driver \
+            "seat '{what}': inline driver.command reads as {}, but expanded \
+             command reads as {} after placeholder expansion; the driver \
              kind must be written literally in driver.command, not supplied or altered \
-             by expansion"
+             by expansion",
+            mismatch.expected, mismatch.actual
         )));
     }
     Ok(expanded)

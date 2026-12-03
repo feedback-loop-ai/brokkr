@@ -395,6 +395,19 @@ fn expand_checked_command_refuses_when_composition_or_expansion_changes_dispatch
         "{expand_err}"
     );
 
+    let missing_err = super::expand_checked_command(
+        &adapters,
+        "muninn",
+        "absent",
+        dir.path(),
+        &argv(&["{brokkr}", "driver", "claude", "--", "--model", "true"]),
+    )
+    .expect_err("missing adapter must refuse");
+    assert_eq!(
+        missing_err.to_string(),
+        "seat 'muninn': adapter 'absent' not found in loaded adapters"
+    );
+
     let clean = super::expand_checked_command(
         &adapters,
         "muninn",

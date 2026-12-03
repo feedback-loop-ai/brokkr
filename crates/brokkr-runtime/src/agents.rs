@@ -1192,22 +1192,19 @@ pub fn permission_template(argv: &[String]) -> &[String] {
 /// segment. An adapter whose own driver does not dispatch `kind` declares
 /// no template that could stand behind that command, and is refused.
 pub fn inline_template(adapter: &Adapter, kind: &str) -> Result<Option<Segment>, String> {
-    let driver = driver_template(adapter);
-    match crate::argv::Dispatch::of(&driver.argv) {
-        crate::argv::Dispatch::Driver {
-            kind: dispatched, ..
-        } if dispatched == kind => {
-            let template = brokkr_protocol::native_controls::harness_arguments(&driver.argv);
-            Ok((!template.is_empty()).then(|| Segment::new(driver.origin, template)))
-        }
-        _ => Err(format!(
+    let expected = crate::argv::DispatchKind::Driver(kind.to_owned());
+    let actual = crate::argv::DispatchKind::of(&adapter.driver);
+    crate::argv::check_dispatch_kind(expected, actual).map_err(|_| {
+        format!(
             "the '{kind}' adapter's own driver does not dispatch the '{kind}' driver, so the \
              permission template it declares cannot be placed behind an inline '{kind}' command; \
              the engine emits an adapter's template only as that adapter's agents receive it, \
              and the site is refused rather than launched without it (operator ruling of \
              2026-09-24, the permission template at inline sites)"
-        )),
-    }
+        )
+    })?;
+    let template = brokkr_protocol::native_controls::harness_arguments(&adapter.driver);
+    Ok((!template.is_empty()).then(|| Segment::new(Origin::Template, template)))
 }
 
 /// A direct allow list lowered onto one adapter's tool permissions (design

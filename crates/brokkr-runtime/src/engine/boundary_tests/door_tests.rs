@@ -101,3 +101,53 @@ fn boxed_spawn_refuses_when_hands_transport_expansion_alters_dispatch_kind() {
         "{refusal}"
     );
 }
+
+/// Spawn-time defense-in-depth (#1481): a hand-constructed candidate carrying
+/// no segments at all is refused fail-closed with `ComposedDispatchError::Empty`
+/// rather than silently admitted.
+#[test]
+fn admit_composed_dispatch_refuses_empty_and_drifting_segments_with_typed_error() {
+    use crate::argv::DispatchKind;
+    use crate::engine::boxed::{admit_composed_dispatch, ComposedDispatchError};
+
+    assert_eq!(
+        admit_composed_dispatch(&[], &[]),
+        Err(ComposedDispatchError::Empty)
+    );
+    let drifting = vec![
+        Segment::new(Origin::Template, &argv_tokens(&["/bin/brokkr", "driver"])),
+        Segment::new(Origin::Template, &argv_tokens(&["exec", "true"])),
+    ];
+    assert_eq!(
+        admit_composed_dispatch(
+            &drifting,
+            &argv_tokens(&["/bin/brokkr", "driver", "exec", "true"])
+        ),
+        Err(ComposedDispatchError::Drift {
+            declared: DispatchKind::Raw,
+            composed: DispatchKind::Driver("exec".into()),
+        })
+    );
+
+    let mut empty = candidate("empty", vec![], HarnessHands::default());
+    empty.argv = Vec::new();
+    if let Lowering::Composed(composition) = &mut empty.lowering {
+        composition.segments = Vec::new();
+    }
+    let spawn = compose_site(
+        BuiltBoundary::Open,
+        SeatClass::Work,
+        Vec::new(),
+        None,
+        Some(&empty),
+        Path::new("/work"),
+        (&ENGINE, Path::new("/artifacts"), None),
+        &[],
+        "/r/p.json",
+        None,
+    );
+    assert_eq!(
+        spawn.refusal.as_deref(),
+        Some(ComposedDispatchError::Empty.to_string().as_str())
+    );
+}

@@ -474,6 +474,7 @@ fn typed_hands(intent: Option<McpIntent>, fragment: &[String]) -> usize {
 /// intend.
 pub(super) struct InlineServing<'a> {
     pub(super) driver: Option<&'a str>,
+    pub(super) adapter: Option<&'a Adapter>,
     pub(super) argv: &'a [String],
     pub(super) local: &'a [String],
     pub(super) hands: &'a [String],
@@ -488,10 +489,12 @@ impl<'a> InlineServing<'a> {
     pub(super) fn of(
         facts: &'a SiteFacts,
         driver: Option<&'a str>,
+        adapter: Option<&'a Adapter>,
         argv: &'a [String],
     ) -> InlineServing<'a> {
         InlineServing {
             driver,
+            adapter,
             argv,
             local: facts
                 .inline_local
@@ -513,19 +516,14 @@ fn adapter<'a>(adapters: CapabilityAdapters<'a>, provider: &str) -> Option<&'a A
         .and_then(|adapters| adapters.adapter(provider))
 }
 
-/// What the adapter serving `provider` declares of its native powers, with
-/// the digest that pins it; `None` where no adapter answers for it.
-fn native<'a>(
-    adapters: CapabilityAdapters<'a>,
-    provider: &str,
-) -> Option<(&'a NativeInventory, &'a str)> {
-    adapter(adapters, provider).map(|adapter| (&adapter.native, adapter.digest.as_str()))
+/// What `adapter` declares of its native powers, with the digest that pins it.
+fn native_of(adapter: Option<&Adapter>) -> Option<(&NativeInventory, &str)> {
+    adapter.map(|adapter| (&adapter.native, adapter.digest.as_str()))
 }
 
-/// The names the harness of the adapter serving `provider` reads to
-/// authenticate (MB4); none where no adapter answers for it.
-fn auth<'a>(adapters: CapabilityAdapters<'a>, provider: &str) -> &'a [String] {
-    adapter(adapters, provider).map_or(&[], |adapter| adapter.harness_auth.as_slice())
+/// The names the harness of `adapter` reads to authenticate (MB4).
+fn auth_of(adapter: Option<&Adapter>) -> &[String] {
+    adapter.map_or(&[], |adapter| adapter.harness_auth.as_slice())
 }
 
 /// An agent-backed site's plan (decision 0065 ruling 5; [`Planned`]): its
@@ -631,7 +629,7 @@ pub(super) fn candidate_capabilities_with(
                 provider: &candidate.provider,
                 harness,
                 model: Some(&candidate.model),
-                native: native(adapters, &candidate.provider),
+                native: native_of(adapter(adapters, &candidate.provider)),
                 unloaded: adapters.unloaded,
                 authored,
                 fragment,
@@ -643,7 +641,7 @@ pub(super) fn candidate_capabilities_with(
                 written: &[],
                 // Each candidate's own adapter: a fallback never
                 // borrows another candidate's names.
-                auth: auth(adapters, &candidate.provider),
+                auth: auth_of(adapter(adapters, &candidate.provider)),
             }
         })
         .collect();
@@ -688,11 +686,12 @@ pub(super) fn inline_capabilities(
         hands: typed_hands(inline.intent, inline.hands),
         local: inline.local.to_vec(),
     };
+    let adapter = inline.adapter;
     let serving = Serving {
         provider: harness,
         harness,
         model: None,
-        native: native(adapters, harness),
+        native: native_of(adapter),
         unloaded: adapters.unloaded,
         authored: inline.argv,
         fragment: inline.hands,
@@ -700,11 +699,10 @@ pub(super) fn inline_capabilities(
         written: inline.argv,
         // The names its own driver's adapter reads to authenticate, as a
         // candidate's are (MB4; U7d3 L3): none for an opaque command.
-        auth: auth(adapters, harness),
+        auth: auth_of(adapter),
     };
     // Inline hands are boxed or none: the hands law refuses an inline model
     // harness's hands unboxed (decision 0046 ruling 4).
-    let adapter = adapter(adapters, harness);
     let site = McpSite {
         intent: inline.intent,
         adapter,

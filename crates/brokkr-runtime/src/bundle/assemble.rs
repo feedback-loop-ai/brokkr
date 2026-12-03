@@ -288,7 +288,7 @@ fn pin_drivers(
     for (label, notice) in inline_hands_notice {
         site_facts(sites, &label).inline_hands_notice = Some(notice);
     }
-    super::route_credential::record_inline(seats, agents.loaded(), sites);
+    super::route_credential::record_inline(seats, agents.loaded(), sites)?;
     Ok(())
 }
 
