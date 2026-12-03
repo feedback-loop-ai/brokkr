@@ -45,27 +45,31 @@ fn quote_before(before: Option<char>) -> Option<char> {
     before.filter(|c| matches!(c, '"' | '\''))
 }
 
-/// Whether a path begins where `before` is the character ahead of it: at the
-/// start of the text, after whitespace, a quote, or a mark that opens or
-/// separates a value in output. A longer path that ends in the owned
-/// spelling, with a name character ahead of it, does not.
-fn starts_a_path(before: Option<char>) -> bool {
-    before.is_none_or(|c| {
-        c.is_whitespace()
-            || matches!(
-                c,
-                '"' | '\'' | '(' | '=' | ':' | ',' | '[' | '{' | '<' | '`'
-            )
-    })
+/// Whether a path begins at the end of `ahead`, the text before it: at the
+/// start of the text or after whitespace, or right after a quote or a mark
+/// that opens a value in output when no path separator stands earlier in that
+/// whitespace-separated word. A longer path that ends in the owned spelling
+/// does not begin one: not with a name character or `:` ahead of it, and not
+/// with a longer path before the mark in one word (`/other/x,<owned>`).
+fn starts_a_path(ahead: &str) -> bool {
+    let Some(before) = ahead.chars().next_back() else {
+        return true;
+    };
+    if before.is_whitespace() {
+        return true;
+    }
+    let word = ahead.rsplit(char::is_whitespace).next().unwrap_or(ahead);
+    matches!(before, '"' | '\'' | '(' | '=' | ',' | '[' | '{' | '<' | '`') && !word.contains('/')
 }
 
 /// Whether a path that ends where `rest` begins ends at a boundary: at the
 /// end of the text or at a path separator (the path's children follow).
 /// Inside a quoted name only the closing quote also ends it, so a longer
 /// name carrying `:` or `)` keeps its text. Outside quotes it ends before
-/// whitespace, and before a quote, `:` or `)` that no name character follows
-/// (`:` also before the digits of a line number). A longer name, a sibling
-/// sharing the prefix, does not.
+/// whitespace, and before a quote, `:` or `)` that neither a name character
+/// nor a path separator follows (`:` also past the digits of a line number,
+/// as in `:7:3`). A longer name, a sibling sharing the prefix, does not, and
+/// nor does a child spelled through such a mark (`<owned>:7/x`).
 fn ends_a_path(rest: &str, quote: Option<char>) -> bool {
     let mut chars = rest.chars();
     let Some(next) = chars.next() else {
@@ -77,10 +81,12 @@ fn ends_a_path(rest: &str, quote: Option<char>) -> bool {
     if quote.is_some() {
         return false;
     }
-    let after = chars.next();
+    let then = match next {
+        ':' => chars.find(|c| !c.is_ascii_digit() && *c != ':'),
+        _ => chars.next(),
+    };
     match next {
-        ':' => after.is_none_or(|c| c.is_ascii_digit() || !in_a_name(c)),
-        '"' | '\'' | ')' => after.is_none_or(|c| !in_a_name(c)),
+        ':' | '"' | '\'' | ')' => then.is_none_or(|c| c != '/' && !in_a_name(c)),
         _ => next.is_whitespace(),
     }
 }
@@ -92,8 +98,9 @@ fn take_out(text: &str, spelling: &str) -> String {
     let (mut taken, mut from) = (String::with_capacity(text.len()), 0);
     for (at, found) in text.match_indices(spelling) {
         let end = at + found.len();
-        let before = text[..at].chars().next_back();
-        if starts_a_path(before) && ends_a_path(&text[end..], quote_before(before)) {
+        let ahead = &text[..at];
+        let quote = quote_before(ahead.chars().next_back());
+        if starts_a_path(ahead) && ends_a_path(&text[end..], quote) {
             taken.push_str(&text[from..at]);
             taken.push_str("<own path>");
             from = end;
@@ -164,6 +171,21 @@ mod tests {
         ] {
             let shown = format!("see {sibling} and \"{sibling}\" and '{sibling}'");
             assert_eq!(without_own_paths(&shown, &[owned]), shown);
+        }
+        for foreign in [
+            format!("/other/prefix:{own}/secrets.env"),
+            format!("/other/prefix,{own}/secrets.env"),
+            format!("{own}:7/secrets.env"),
+            format!("{own}:7:3/secrets.env"),
+            format!("{own})/secrets.env"),
+        ] {
+            for shown in [
+                format!("see {foreign}"),
+                format!("see \"{foreign}\" end"),
+                format!("see '{foreign}' end"),
+            ] {
+                assert_eq!(without_own_paths(&shown, &[owned]), shown);
+            }
         }
         let quoted = format!("\"{own}:x\" '{own} y' \"{own}\" and ({own}) at {own}:7");
         assert_eq!(
