@@ -262,8 +262,8 @@ and must pass in remote CI.
 | Check | Status | Notes |
 |---|---|---|
 | format | passed | `cargo fmt --all -- --check`, exit 0. |
-| clippy | UNVERIFIED here (workspace tool timeout) | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings` timed out at the workspace tool's ~30 s limit while checking `brokkr-cli` (no warnings emitted; Round 4 changed zero Rust source files). Required in remote CI (`format, clippy, contracts`). |
-| tests | partial (no failure seen; whole workspace UNVERIFIED here) | `cargo test --workspace --all-features --locked -- --test-threads=16` timed out at the workspace tool's ~30 s limit and is **UNVERIFIED** here; must pass in remote CI. Verified clean on this merged tree: `brokkr-core` 468 + 32 (`it`); `brokkr-store-pg` 53 + 2 (`it`, 1 ignored); `brokkr-protocol` 282 (1 ignored); `brokkr-bridge` 23; `brokkr-view` 470 (3 ignored) + 19 (`it`); `brokkr-seatbelt-probe` 99 (2 ignored); `brokkr-hands` 512 (11 ignored) + 7 (`hands_exits`) + 1 (`secret_drop`) + 1 doc-test; `brokkr-store` `it` 9; `brokkr-runtime` `it` `witness_digests::` 6. `target/debug/brokkr --version` prints `brokkr 0.17.0`. `brokkr-drivers` unit suite and `brokkr-cli --test it` exceeded the ~30 s compilation timeout and are **UNVERIFIED** here. |
+| clippy | passed | `cargo clippy --workspace --all-targets --all-features --locked -- -D warnings`, exit 0. |
+| tests | partial (no failure seen; whole workspace UNVERIFIED here) | `cargo test --workspace --all-features --locked -- --test-threads=16` timed out at the workspace tool's ~30 s limit and is **UNVERIFIED** here; must pass in `verify` and remote CI. Verified clean on this merged tree: `brokkr-core` 468 + 32 (`it`); `brokkr-store-pg` 53 + 2 (`it`, 1 ignored); `brokkr-protocol` 282 (1 ignored); `brokkr-bridge` 23; `brokkr-view` 470 (3 ignored) + 19 (`it`); `brokkr-seatbelt-probe` 99 (2 ignored); `brokkr-hands` 512 (11 ignored) + 7 (`hands_exits`) + 1 (`secret_drop`) + 1 doc-test; `brokkr-store` `it` 9; `brokkr-runtime` `it` `witness_digests::` 6; `brokkr-cli` `decisions`, `doc_truth`, `doc_samples` and `layering` 109 passed, 0 failed. `target/debug/brokkr --version` prints `brokkr 0.17.0`. The `brokkr-drivers` unit suite and the full `brokkr-cli` integration binary exceeded the ~30 s workspace-tool timeout and are **UNVERIFIED** here. |
 | self bundle | passed | `library compile --bundle recipes/self`: `policy sweep (decision 0050): 48 valuations over 11 groups, 0 unruled`. |
 | verify bundle | passed | `library compile --bundle recipes/verify`: `policy sweep (decision 0050): 16 valuations over 5 groups, 0 unruled`. |
 | exact coverage | pending | `scripts/coverage-exact.sh` requires creating a namespace that the workspace box deliberately refuses to nest; runs in CI (`exact coverage gate`) and the release workflow. |
@@ -278,7 +278,7 @@ Additional gates (with the lane tool directory on `PATH`):
 - `quality/ratchet.sh clones`: `ratchet: duplication holds`.
 - `quality/ratchet.sh api`: **UNVERIFIED** here (timed out at the workspace tool's ~30 s limit during nightly rustdoc compilation; `git diff 481a8a313..97641de49 -- quality/public-api/` is empty and Round 4 changed zero Rust source files; required in CI `baseline ratchets`).
 - `git diff --check 97641de49 HEAD`: exit 0.
-- `cargo test -p brokkr-cli --test it --locked -- --test-threads=16 decisions doc_truth doc_samples layering`: **UNVERIFIED** here (compiling the monolithic `brokkr-cli` `it` binary exceeded the workspace tool's ~30 s limit; required in remote CI `test (ubuntu-latest)`).
+- Targeted `brokkr-cli` integration filters (`decisions`, `doc_truth`, `doc_samples`, `layering`): passed (`109 passed; 0 failed; 0 ignored`).
 
 ## Extensions
 
