@@ -12,7 +12,9 @@ Both show the same console, with three views, **Realms**, **Analytics** and
 DSH's light or dark theme, whichever DSH's Settings has chosen. It is a DSH plugin
 kept in this repository at `extensions/dsh/brokkr-console/` (decision 0085).
 It targets DSH `0.2.0-rc.2`. It spawns an installed `brokkr`,
-so until 0.17 it types the verbs as a 0.15 release spells them; its
+so while the 0.15 aliases remain (until
+[#1169](https://github.com/feedback-loop-ai/brokkr/issues/1169) removes
+them) it types the verbs as a 0.15 release spells them; its
 [README](../../extensions/dsh/brokkr-console/README.md) says which.
 
 The console paints Brokkr's own readouts and presses Brokkr's own verbs. It
