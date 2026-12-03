@@ -34,24 +34,66 @@ fn spellings(path: &Path) -> Vec<String> {
         .collect()
 }
 
-/// Whether a path that ends where `rest` begins ends at a boundary: at the
-/// end of the text, at a path separator (the path's children follow), or at
-/// a character no path name in the output continues with, a quote,
-/// whitespace, `:` or `)`. A longer name, a sibling sharing the prefix, does
-/// not.
-fn ends_a_path(rest: &str) -> bool {
-    rest.chars().next().is_none_or(|next| {
-        next == '/' || next.is_whitespace() || matches!(next, '"' | '\'' | ':' | ')')
+/// Whether `c` can continue a path name: a letter, a digit or one of the
+/// marks file names carry.
+fn in_a_name(c: char) -> bool {
+    c.is_alphanumeric() || matches!(c, '-' | '_' | '.' | '~' | '+' | '@' | '%')
+}
+
+/// The quote a path sits inside, when it begins right after one.
+fn quote_before(before: Option<char>) -> Option<char> {
+    before.filter(|c| matches!(c, '"' | '\''))
+}
+
+/// Whether a path begins where `before` is the character ahead of it: at the
+/// start of the text, after whitespace, a quote, or a mark that opens or
+/// separates a value in output. A longer path that ends in the owned
+/// spelling, with a name character ahead of it, does not.
+fn starts_a_path(before: Option<char>) -> bool {
+    before.is_none_or(|c| {
+        c.is_whitespace()
+            || matches!(
+                c,
+                '"' | '\'' | '(' | '=' | ':' | ',' | '[' | '{' | '<' | '`'
+            )
     })
 }
 
-/// `text` with `spelling` taken out wherever it ends at a boundary
-/// ([`ends_a_path`]), and left where a longer name continues it.
+/// Whether a path that ends where `rest` begins ends at a boundary: at the
+/// end of the text or at a path separator (the path's children follow).
+/// Inside a quoted name only the closing quote also ends it, so a longer
+/// name carrying `:` or `)` keeps its text. Outside quotes it ends before
+/// whitespace, and before a quote, `:` or `)` that no name character follows
+/// (`:` also before the digits of a line number). A longer name, a sibling
+/// sharing the prefix, does not.
+fn ends_a_path(rest: &str, quote: Option<char>) -> bool {
+    let mut chars = rest.chars();
+    let Some(next) = chars.next() else {
+        return true;
+    };
+    if next == '/' || Some(next) == quote {
+        return true;
+    }
+    if quote.is_some() {
+        return false;
+    }
+    let after = chars.next();
+    match next {
+        ':' => after.is_none_or(|c| c.is_ascii_digit() || !in_a_name(c)),
+        '"' | '\'' | ')' => after.is_none_or(|c| !in_a_name(c)),
+        _ => next.is_whitespace(),
+    }
+}
+
+/// `text` with `spelling` taken out wherever it begins and ends at a path
+/// boundary ([`starts_a_path`], [`ends_a_path`]), and left where a longer
+/// name continues it on either side.
 fn take_out(text: &str, spelling: &str) -> String {
     let (mut taken, mut from) = (String::with_capacity(text.len()), 0);
     for (at, found) in text.match_indices(spelling) {
         let end = at + found.len();
-        if ends_a_path(&text[end..]) {
+        let before = text[..at].chars().next_back();
+        if starts_a_path(before) && ends_a_path(&text[end..], quote_before(before)) {
             taken.push_str(&text[from..at]);
             taken.push_str("<own path>");
             from = end;
@@ -61,10 +103,10 @@ fn take_out(text: &str, spelling: &str) -> String {
     taken
 }
 
-/// `shown` with every spelling of each of `paths` taken out where it ends at
-/// a path boundary, the longest first, so the paths a test made under one
-/// another leave nothing behind and a sibling named longer than one of them
-/// keeps its text.
+/// `shown` with every spelling of each of `paths` taken out where it begins
+/// and ends at a path boundary, the longest first, so the paths a test made
+/// under one another leave nothing behind and a longer name that holds one of
+/// them keeps its text.
 pub(crate) fn without_own_paths(shown: &str, paths: &[&Path]) -> String {
     let mut spelled: Vec<String> = paths.iter().flat_map(|path| spellings(path)).collect();
     spelled.sort_by_key(|spelling| std::cmp::Reverse(spelling.len()));
@@ -112,6 +154,22 @@ mod tests {
             let shown = format!("see {sibling} and {sibling:?} at {sibling}");
             assert_eq!(without_own_paths(&shown, &[owned]), shown);
         }
+        let own = owned.display();
+        for sibling in [
+            format!("{own}:different"),
+            format!("{own})different"),
+            format!("/x{own}"),
+            format!("/x/{own}/y"),
+            format!("a{own}"),
+        ] {
+            let shown = format!("see {sibling} and \"{sibling}\" and '{sibling}'");
+            assert_eq!(without_own_paths(&shown, &[owned]), shown);
+        }
+        let quoted = format!("\"{own}:x\" '{own} y' \"{own}\" and ({own}) at {own}:7");
+        assert_eq!(
+            without_own_paths(&quoted, &[owned]),
+            format!("\"{own}:x\" '{own} y' \"<own path>\" and (<own path>) at <own path>:7")
+        );
         let mixed = format!(
             "{kept} then {}/a and ({})",
             owned.display(),
