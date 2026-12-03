@@ -277,18 +277,19 @@ fn pin_drivers(
     agents: &Opened<'_>,
     sites: &mut BTreeMap<String, SiteFacts>,
 ) -> Result<(), CompileError> {
-    let (pin_drivers, inline_resume, resume_witness, inline_hands_notice) =
-        enforce_model_pins(seats, agents.loaded())?;
-    for (label, value) in pin_drivers.into_iter().chain(resume_witness) {
+    let witness = enforce_model_pins(seats, agents.loaded())?;
+    for (label, value) in witness.exempted.into_iter().chain(witness.resume_witness) {
         site_facts(sites, &label).pin_drivers = Some(value);
     }
-    for (label, value) in inline_resume {
+    for (label, value) in witness.resume {
         site_facts(sites, &label).inline_resume = Some(value);
     }
-    for (label, notice) in inline_hands_notice {
+    for (label, notice) in witness.hands_notice {
         site_facts(sites, &label).inline_hands_notice = Some(notice);
     }
-    super::route_credential::record_inline(seats, agents.loaded(), sites)?;
+    for (label, cred) in witness.route_credential {
+        site_facts(sites, &label).inline_route_credential = Some(cred);
+    }
     Ok(())
 }
 

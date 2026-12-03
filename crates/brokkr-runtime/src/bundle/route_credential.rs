@@ -2,59 +2,26 @@
 //! addendum, #1461 item 5, R1–R2). Kept in its own private submodule beside
 //! `bundle.rs` (which is at its frozen line ceiling).
 
-use std::collections::BTreeMap;
-
 use brokkr_core::realms::Boundary;
 use brokkr_protocol::adapter_data::{route_credential_delivery, RouteCredentialDelivery};
 use brokkr_protocol::native_controls::{SealedBoundary, SealedDialect, SealedServing};
 
-use crate::agents::{route_credential, Adapters};
+use crate::agents::{route_credential, Adapter};
 use crate::engine::built_boundary;
 
-use super::{
-    built_in_model_driver, inline_adapter, inline_route_pin, model_policy, site_facts, Bundle,
-    CompileError, HandsState, ModelPin, Seat, SiteFacts,
-};
+use super::{inline_route_pin, Bundle, HandsState, ModelPin};
 
-/// Record the adapter-declared route credential on `SiteFacts` for every
-/// inline built-in model driver site whose served route has a `credentials`
-/// row (R1, R2). Agent-backed candidates carry theirs on `Candidate`.
-pub(super) fn record_inline(
-    seats: &BTreeMap<String, Seat>,
-    adapters: Option<&Adapters>,
-    sites: &mut BTreeMap<String, SiteFacts>,
-) -> Result<(), CompileError> {
-    let Some(adapters) = adapters else {
-        return Ok(());
-    };
-    for (phase, seat) in seats {
-        for (what, argv) in model_policy::written_sites(phase, &seat.body) {
-            if let Some(cred) = inline_credential(&what, argv, adapters)? {
-                site_facts(sites, &what).inline_route_credential = Some(cred);
-            }
-        }
-    }
-    Ok(())
-}
-
-/// The route credential declared for an inline `argv`, if it invokes a
-/// built-in model driver with a concrete model pin whose adapter declares a
-/// `credentials` row for its served route.
-fn inline_credential(
-    what: &str,
+/// The route credential declared for an inline `argv` whose built-in driver
+/// adapter was verified by `inline_adapter` (#1481), if `argv` pins a concrete
+/// model whose served route carries a `credentials` row (R1, R2).
+pub(super) fn inline_credential(
     argv: &[String],
-    adapters: &Adapters,
-) -> Result<Option<route_credential::RouteCredential>, CompileError> {
-    let Some(kind) = built_in_model_driver(argv) else {
-        return Ok(None);
-    };
-    let Some(adapter) = inline_adapter(what, kind, adapters)? else {
-        return Ok(None);
-    };
+    adapter: &Adapter,
+) -> Option<route_credential::RouteCredential> {
     let ModelPin::Concrete(model) = inline_route_pin(argv, Some(adapter)) else {
-        return Ok(None);
+        return None;
     };
-    Ok(route_credential::for_adapter(adapter, &model))
+    route_credential::for_adapter(adapter, &model)
 }
 
 /// One site candidate's route-credential posture in a compiled bundle, for

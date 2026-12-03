@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use serde_json::{Map, Value};
 
 use super::{CompileError, DriverDigests, Seat, SeatBody, StepBody};
-use crate::agents::{route_is_effortless, Adapter, Adapters, HandsNotice};
+use crate::agents::{route_credential, route_is_effortless, Adapter, Adapters, HandsNotice};
 use crate::argv::Dispatch;
 
 /// The model-bearing built-in named by one written driver command
@@ -265,6 +265,9 @@ struct Unpinned {
     /// witnessed in `resume_witness`, which pins every adapter an inline
     /// built-in consults, assessment or not.
     hands_notice: BTreeMap<String, HandsNotice>,
+    /// Decision 0012 addendum (#1461 item 5): per inline driver-bearing site,
+    /// the route credential its verified adapter declares for its served route.
+    route_credential: BTreeMap<String, route_credential::RouteCredential>,
 }
 
 /// Decision 0035 addendum 2026-09-11: a seat whose concrete lane
@@ -375,6 +378,9 @@ fn collect_unpinned(
             if let Some(notice) = &adapter.hands_notice {
                 out.hands_notice.insert(what.to_string(), notice.clone());
             }
+            if let Some(cred) = super::route_credential::inline_credential(argv, adapter) {
+                out.route_credential.insert(what.to_string(), cred);
+            }
         }
     }
     Ok(())
@@ -397,12 +403,14 @@ fn labels(sites: &[String]) -> String {
 /// manifest's `drivers` pin beside the first, while the second travels to
 /// the driver's private start context and the fourth to the engine's
 /// per-attempt notice.
-type PinWitness = (
-    BTreeMap<String, DriverDigests>,
-    Map<String, Value>,
-    BTreeMap<String, DriverDigests>,
-    BTreeMap<String, HandsNotice>,
-);
+#[derive(Debug)]
+pub(super) struct PinWitness {
+    pub(super) exempted: BTreeMap<String, DriverDigests>,
+    pub(super) resume: Map<String, Value>,
+    pub(super) resume_witness: BTreeMap<String, DriverDigests>,
+    pub(super) hands_notice: BTreeMap<String, HandsNotice>,
+    pub(super) route_credential: BTreeMap<String, route_credential::RouteCredential>,
+}
 
 /// One refusal names the complete repair set, on BOTH axes. A model pin
 /// without an effort pin is half a hire (decision 0035 ruling 5), so the
@@ -447,12 +455,13 @@ pub(super) fn enforce_model_pins(
         ));
     }
     if refusals.is_empty() {
-        return Ok((
-            unpinned.witnessed,
-            unpinned.resume,
-            unpinned.resume_witness,
-            unpinned.hands_notice,
-        ));
+        return Ok(PinWitness {
+            exempted: unpinned.witnessed,
+            resume: unpinned.resume,
+            resume_witness: unpinned.resume_witness,
+            hands_notice: unpinned.hands_notice,
+            route_credential: unpinned.route_credential,
+        });
     }
     Err(CompileError::Invalid(refusals.join("; ")))
 }

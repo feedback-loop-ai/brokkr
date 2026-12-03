@@ -181,20 +181,6 @@ fn loaded_adapter<'a>(
 /// `kind`, refusing when that adapter's declared `driver` does not read as
 /// `kind` (#1481). Every inline adapter borrow in the compiler passes through
 /// this one rule.
-/// The permission template segment behind an inline-verified `adapter`'s
-/// driver verb (#1481).
-pub(super) fn inline_template_segment(
-    adapter: &Adapter,
-) -> Option<brokkr_protocol::native_controls::Segment> {
-    let template = brokkr_protocol::native_controls::harness_arguments(&adapter.driver);
-    (!template.is_empty()).then(|| {
-        brokkr_protocol::native_controls::Segment::new(
-            brokkr_protocol::native_controls::Origin::Template,
-            template,
-        )
-    })
-}
-
 pub(super) fn inline_adapter<'a>(
     what: &str,
     kind: &str,

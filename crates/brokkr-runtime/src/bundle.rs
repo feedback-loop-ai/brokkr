@@ -87,8 +87,7 @@ use opened::Opened;
 use parse::SeatScope;
 use parse::SiteCompiler;
 use reference::{
-    agent_name, bind_charter, inline_adapter, inline_template_segment, judge_mapped_hands,
-    resolved_candidates, ReferenceAt,
+    agent_name, bind_charter, inline_adapter, judge_mapped_hands, resolved_candidates, ReferenceAt,
 };
 use route_policy::{judge_link, RouteLink};
 use sandbox::{inline_codex_fragment, judge_sandbox_link, refuse_authored_sandbox, SandboxAsk};
@@ -1736,7 +1735,7 @@ fn lower_inline_sandbox(
             )))
         }
     }
-    let template = inline_template_segment(adapter);
+    let template = crate::agents::template_segment(adapter);
     let sandboxed = InlineSandbox {
         class,
         segment: Segment::new(Origin::Local, fragment),
@@ -1879,7 +1878,7 @@ fn lower_inline_allow(
         })?;
     let refused = |cause: String| CompileError::Invalid(format!("seat '{what}': {cause}"));
     let lowered = crate::agents::lower_allow(adapter, allow, "site").map_err(refused)?;
-    let template = inline_template_segment(adapter);
+    let template = crate::agents::template_segment(adapter);
     Ok((
         lowered,
         template,

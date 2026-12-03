@@ -1203,8 +1203,13 @@ pub fn inline_template(adapter: &Adapter, kind: &str) -> Result<Option<Segment>,
              2026-09-24, the permission template at inline sites)"
         )
     })?;
+    Ok(template_segment(adapter))
+}
+
+/// The permission template segment behind a verified `adapter`'s driver verb (#1481).
+pub(crate) fn template_segment(adapter: &Adapter) -> Option<Segment> {
     let template = brokkr_protocol::native_controls::harness_arguments(&adapter.driver);
-    Ok((!template.is_empty()).then(|| Segment::new(Origin::Template, template)))
+    (!template.is_empty()).then(|| Segment::new(Origin::Template, template))
 }
 
 /// A direct allow list lowered onto one adapter's tool permissions (design

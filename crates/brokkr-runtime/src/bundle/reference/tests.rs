@@ -188,3 +188,91 @@ fn inline_borrow_refuses_in_model_policy_and_capability_record_passes() {
          that dispatches 'exec', or be renamed so the inline seat does not borrow its facts"
     );
 }
+
+#[test]
+fn inline_borrow_refuses_in_tier_and_route_links_and_raw_inline_borrows_no_adapter() {
+    let dir = tempfile::tempdir().unwrap();
+    let exec_adapters = write_raw_adapter(dir.path(), "exec");
+    let exec_cmd: Vec<String> = ["{brokkr}", "driver", "exec", "--", "true"]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+    let expected = concat!(
+        "bundle: seat 'work': inline command dispatches driver 'exec', but adapter 'exec' ",
+        "declared driver reads as raw command; the adapter named 'exec' must declare a driver ",
+        "that dispatches 'exec', or be renamed so the inline seat does not borrow its facts",
+    );
+
+    let tier_err = crate::bundle::tier::judge(
+        ("work", &exec_cmd),
+        &[],
+        crate::bundle::SeatClass::Work,
+        &exec_adapters,
+        &[],
+    )
+    .unwrap_err();
+    assert_eq!(tier_err.to_string(), expected);
+
+    let raw_exec = json!({
+        "class": "gate",
+        "driver": {"command": ["{brokkr}", "driver", "exec", "--", "true"]}
+    });
+    let Err(route_err) = crate::bundle::route_links("work", &raw_exec, &[], &exec_adapters) else {
+        panic!("mismatched exec adapter must refuse in route_links");
+    };
+    assert_eq!(route_err.to_string(), expected);
+
+    // Raw inline command borrows no adapter: `route_links` returns (None, None)
+    // and `record_inline_capabilities` seals `<custom>` with no adapter facts,
+    // even when raw adapters named `exec` and `true` are loaded.
+    let adapters_dir = dir.path().join("adapters");
+    std::fs::write(
+        adapters_dir.join("true.json"),
+        serde_json::to_vec_pretty(&json!({
+            "provider": "true",
+            "trust_tier": "trusted",
+            "binary": "/bin/true",
+            "driver": ["/bin/true"],
+            "models": {},
+            "model_flag": "unsupported",
+            "efforts": [],
+            "effort_flag": "unsupported",
+            "tool_permissions": "unsupported",
+            "mcp": "unsupported"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    let both = Adapters::load(&adapters_dir).unwrap();
+    let raw_cmd = json!({
+        "class": "work",
+        "driver": {"command": ["/bin/true"]}
+    });
+    let links = crate::bundle::route_links("work", &raw_cmd, &[], &both).unwrap();
+    assert_eq!(links.len(), 1);
+    assert_eq!(links[0].1, None);
+    assert!(links[0].2.is_none());
+
+    let authority = Authority::nothing("test", dir.path());
+    let at = CapabilitySite {
+        authority: &authority,
+        adapters: CapabilityAdapters::loaded(&both),
+        what: "work",
+        raw: &raw_cmd,
+    };
+    let mut sites = BTreeMap::new();
+    let mut refusals = Refusals::Compile;
+    record_inline_capabilities(&at, (&ENGINE, dir.path()), &mut sites, &mut refusals).unwrap();
+    let facts = &sites["work"];
+    let caps = facts.capabilities.as_ref().unwrap();
+    assert_eq!(caps.outcomes.len(), 1);
+    assert_eq!(caps.outcomes[0].provider, "<custom>");
+    assert_eq!(caps.outcomes[0].harness, "<custom>");
+    assert!(matches!(
+        caps.outcomes[0].native,
+        crate::capabilities::NativePlan::Unmeasured { .. }
+    ));
+    assert_eq!(facts.driver, None);
+    assert_eq!(facts.inline_route_credential, None);
+    assert_eq!(facts.pins, crate::bundle::pins::exec());
+}

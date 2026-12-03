@@ -1232,7 +1232,10 @@ fn compile_refuses_inline_seat_borrowing_mismatched_adapter() {
 /// Inline adapter borrow positive controls (#1481): an inline seat beside a same-named
 /// adapter whose declared `driver` reads as that kind compiles cleanly; an
 /// inline seat with no adapter of that name compiles cleanly; an inline raw
-/// command borrows no adapter and is judged as `<custom>`.
+/// command borrows no library adapter (host-independent gate tier check: even
+/// beside trusted raw adapters named `exec` and `true`, the inline raw gate is
+/// refused as an unnamed driver rather than borrowing either adapter's trust
+/// tier or tripping the inline mismatch check).
 #[test]
 fn positive_control_inline_seat_with_matching_or_absent_adapter_compiles() {
     let exec_matching = json!({
@@ -1263,9 +1266,15 @@ fn positive_control_inline_seat_with_matching_or_absent_adapter_compiles() {
         ),
         "review": gate_review_seat(),
     });
-    let raw_seats = json!({
-        "work": inline_work_seat(json!(["/bin/true"]), false),
-        "review": gate_review_seat(),
+    let raw_gate_seats = json!({
+        "work": work_agent_seat("gate-reviewer", 1),
+        "review": {
+            "class": "gate",
+            "role": "role.md",
+            "driver": { "command": ["/bin/true"] },
+            "results": ["clean", "security-hold"],
+            "limits": { "max_attempts": 1, "timeout_seconds": 30 }
+        },
     });
 
     check_inline_case(
@@ -1281,10 +1290,29 @@ fn positive_control_inline_seat_with_matching_or_absent_adapter_compiles() {
         "matching claude adapter with hands",
         None,
     );
-    check_inline_case(
-        Some(("exec", raw_exec_adapter())),
-        raw_seats,
-        "raw inline command borrows no adapter",
-        Some("provider '<custom>' has no measured strict MCP configuration"),
-    );
+    {
+        let dir = tempfile::tempdir().unwrap();
+        let bundle = write_inline_fixture(
+            dir.path(),
+            Some(("exec", raw_exec_adapter())),
+            raw_gate_seats,
+        );
+        let mut raw_true = raw_exec_adapter();
+        raw_true["provider"] = json!("true");
+        raw_true["binary"] = json!("/bin/true");
+        raw_true["driver"] = json!(["/bin/true"]);
+        std::fs::write(
+            dir.path().join("adapters/true.json"),
+            serde_json::to_vec_pretty(&crate::fake_office::measured(raw_true)).unwrap(),
+        )
+        .unwrap();
+        assert_compile_refused(
+            dir.path(),
+            &bundle,
+            "raw inline command borrows no adapter",
+            &[
+                "seat 'review' is gate class but seats an unnamed driver (the command is no driver dispatch), which does not hold the trusted tier",
+            ],
+        );
+    }
 }
