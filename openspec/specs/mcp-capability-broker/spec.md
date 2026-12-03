@@ -591,8 +591,10 @@ A declared code-loading name permitted by decision 0012, such as
 `PHPRC`, SHALL NOT be rejected merely for affecting code loading. It exists
 only in the boxed server environment: host path targets are approved read-only
 binds or absent; private tmpfs is initially empty and only that server can
-populate it. Existing `PATH`, `IFS`, `LD_PRELOAD`, `LD_LIBRARY_PATH` and
-`BROKKR_` refusals remain. `_JAVA_OPTIONS` is already invalid under the
+populate it. The shared decision-0012 validation (`secret::validate_name`)
+refuses the loader prefixes `LD_` and `DYLD_`, the start-up variables
+`BASH_ENV`, `ENV` and `NODE_OPTIONS`, `PATH`, `IFS` and the `BROKKR_` prefix.
+`_JAVA_OPTIONS` is already invalid under the
 shared `[A-Z][A-Z0-9_]*` grammar and remains refused, not newly admitted.
 No growing broker-specific loader denylist or
 semantic inspection of secret values replaces the box. Operator-selected

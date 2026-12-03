@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::*;
 use crate::folder::DoctorDefaults;
-use crate::tests::own_paths::{tempdir_named, without_own_paths};
+use crate::tests::fresh_value::{assert_no_path_holds, fresh_value};
 use brokkr_runtime::places::{SecretsStore, SecretsStoreSource};
 
 fn write_adapters(dir: &Path) -> std::path::PathBuf {
@@ -566,14 +566,9 @@ fn observed(
 }
 
 fn s1_boundary_fixture() -> S1Fixture {
-    s1_boundary_fixture_in(tempfile::tempdir().unwrap())
-}
-
-/// [`s1_boundary_fixture`] laid out in `dir`.
-fn s1_boundary_fixture_in(dir: tempfile::TempDir) -> S1Fixture {
     use serde_json::{json, Value};
 
-    let (_dir, root, adapters) = dsh_adapter_fixture_in(dir);
+    let (_dir, root, adapters) = dsh_adapter_fixture_in(tempfile::tempdir().unwrap());
     let dsh_path = adapters.join("dsh.json");
     let mut dsh: Value =
         serde_json::from_str(&std::fs::read_to_string(&dsh_path).unwrap()).unwrap();
@@ -1067,13 +1062,18 @@ fn public_doctor_over_an_unreadable_realms_map_prints_no_delivery() {
 
 /// A realms map under `root` with a crossing no recipe here uses: `beta` pins
 /// the file `alpha` publishes at the digest of `pinned`.
-fn crossing_map(root: &Path, pinned: &str) {
+fn crossing_map(root: &Path, pinned: &str) -> Vec<std::path::PathBuf> {
     use serde_json::json;
 
+    let mut made = Vec::new();
     for realm in ["alpha", "beta"] {
-        std::fs::create_dir_all(root.join(realm)).unwrap();
+        let at = root.join(realm);
+        std::fs::create_dir_all(&at).unwrap();
+        made.push(at);
     }
-    std::fs::write(root.join("alpha/orders.json"), "published").unwrap();
+    let published = root.join("alpha/orders.json");
+    std::fs::write(&published, "published").unwrap();
+    made.push(published);
     let publishes = json!([{"name": "orders.api", "path": "orders.json"}]);
     let consumes = json!([{
         "name": "orders.api",
@@ -1088,7 +1088,10 @@ fn crossing_map(root: &Path, pinned: &str) {
         ],
         "journal": ".forge/forge.db",
     });
-    std::fs::write(root.join("realms.json"), map.to_string()).unwrap();
+    let at = root.join("realms.json");
+    std::fs::write(&at, map.to_string()).unwrap();
+    made.push(at);
+    made
 }
 
 /// #1461: `brokkr doctor` says delivered only where `brokkr run` would take
@@ -1104,13 +1107,11 @@ fn public_doctor_delivers_nothing_in_a_world_run_refuses() {
     if rerun(&tools.each_ref().map(|(name, at)| (*name, at.as_path()))) {
         return;
     }
-    // The ambient value names the temporary directory, whose paths the report
-    // prints: they are not the value shown.
-    let ambient_value = "fake?ambient value*1461";
-    let fx = s1_boundary_fixture_in(tempdir_named(ambient_value));
+    let ambient_value = fresh_value("fake-ambient-1461");
+    let fx = s1_boundary_fixture();
     let root = fx.db.parent().unwrap().to_path_buf();
     let mut env = crate::tests::env_guard::EnvGuard::lock();
-    env.set("DASHSCOPE_API_KEY", ambient_value);
+    env.set("DASHSCOPE_API_KEY", &ambient_value);
     let mut defaults = DoctorDefaults::of(root.clone(), Some(fx.store_path.clone()));
     defaults.agents = fx.agents.clone();
     defaults.adapters = fx.adapters.clone();
@@ -1120,7 +1121,28 @@ fn public_doctor_delivers_nothing_in_a_world_run_refuses() {
     };
     let run_reads = || brokkr_runtime::realms::World::discover(&root, None);
 
-    crossing_map(&root, "published");
+    // The report names these paths, so none may hold the value it must not
+    // show: the fixture's, and each path `crossing_map` made, as it made them
+    // (the two realms, the file `alpha` publishes, whose map-declared name a
+    // moved-crossing refusal echoes, and the map).
+    let crossing_made = crossing_map(&root, "published");
+    let made = [
+        &root,
+        &fx.db,
+        &fx.store_path,
+        &fx.adapters,
+        &fx.agents,
+        &fx.hands_bundle,
+        &fx.plain_bundle,
+        &fx.tools,
+        &fx.no_tools,
+    ];
+    let made: Vec<&Path> = made
+        .into_iter()
+        .chain(&crossing_made)
+        .map(|path| path.as_path())
+        .collect();
+    assert_no_path_holds(&ambient_value, &made);
     assert!(run_reads().is_ok());
     let sound = doctored(Some(&fx.hands_bundle));
     assert!(
@@ -1152,8 +1174,7 @@ fn public_doctor_delivers_nothing_in_a_world_run_refuses() {
         );
         assert_eq!(moved.contains(&withheld), bundle.is_some(), "{moved}");
         assert!(moved.contains("MISSING  crossings beta"), "{moved}");
-        let shown = without_own_paths(&moved, &[&root]);
-        assert!(!shown.contains("fake?ambient value*"), "{shown}");
+        assert!(!moved.contains(&ambient_value), "{moved}");
     }
     let compiled = doctored(Some(&fx.hands_bundle));
     assert!(compiled.contains("ok       bundle:"), "{compiled}");

@@ -5,7 +5,7 @@
 use super::tests::{participant_fixture, percent_encode, transcript_route, Boa};
 use super::*;
 use crate::tests::env_guard::EnvGuard;
-use crate::tests::own_paths::{tempdir_named, without_own_paths};
+use crate::tests::fresh_value::{assert_no_path_holds, fresh_value};
 use serde_json::json;
 
 /// The served page's text from `start` up to `end`.
@@ -63,20 +63,24 @@ fn painted(boa: &mut Boa) -> Vec<(String, String)> {
 fn the_pane_paints_why_a_transcript_was_withheld() {
     use std::os::unix::fs::PermissionsExt;
     let mut env = EnvGuard::lock();
-    let value = "fake?pane value*never shown";
-    // The temporary directories are named like the value: the output names
-    // their paths, which are not the value shown.
-    let home = tempdir_named(value);
+    let value = fresh_value("fake-pane-never-shown");
+    let value = value.as_str();
+    let home = tempfile::tempdir().unwrap();
     let projects = home.path().join(".claude/projects");
     std::fs::create_dir_all(projects.join("seat")).unwrap();
     let said = json!({"type": "assistant", "message": {"content": format!("says {value}")}});
     std::fs::write(projects.join("seat/abcd-1234.jsonl"), format!("{said}\n")).unwrap();
     env.set("HOME", home.path());
     let (_made, made_db, key) = participant_fixture(None, Some("claude"), Some("abcd-1234"));
-    let dir = tempdir_named(value);
+    let dir = tempfile::tempdir().unwrap();
     let db = dir.path().join("forge.db");
     std::fs::copy(&made_db, &db).unwrap();
     let store = crate::local_transcript::store_beside(&db);
+    // The pane names these paths, so none may hold the value it must not show.
+    assert_no_path_holds(
+        value,
+        &[home.path(), &projects, dir.path(), &db, &store, &made_db],
+    );
     brokkr_hands::secret::store_set(&store, "GH_TOKEN", value).unwrap();
     std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o644)).unwrap();
 
@@ -123,7 +127,7 @@ fn the_pane_paints_why_a_transcript_was_withheld() {
     .map(|(tag, text)| (tag.to_string(), text.to_string()));
     let first = painted(&mut boa);
     assert!(first.ends_with(&tail), "{first:?}");
-    let shown = without_own_paths(&format!("{first:?}"), &[dir.path(), home.path()]);
+    let shown = format!("{first:?}");
     assert!(!shown.contains(value), "{shown}");
 
     boa.call("transcriptController.repaint();");
