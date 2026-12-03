@@ -63,42 +63,17 @@ Release description: [v0.17.0.md](../v0.17.0.md).
   (`crates/brokkr-cli/tests/layering/harness_dispersion.rs`).
 - **Round 3 last review findings answered (prose only, zero behaviour
   change):**
-  - **C1 (medium):** carried an absolute `--db <abs-path>` journal
-    selector through every cutover observation, recovery or conclusion,
-    backup, and restart command in `docs/releases/v0.17.0.md` (**Upgrade
-    and compatibility → Before you upgrade**, with an upfront selector
-    rule, `db=$(realpath team.db)` resolution before any `cd`, and the
-    multi-hearth `--realms` distinction — `runs list --realms` reads all
-    hearths while `dispatch`, `dispatch status`, `dispatch drive`,
-    `queue list`, `resume`, `runs conclude` and `journal backup` resolve
-    only `World::journal`, so a multi-hearth map repeats steps 1–4 per
-    journal with each journal's absolute `--db <abs-path>`, while a
-    single-hearth map may pass `--realms <abs-file>` — and **Install or
-    upgrade**) and in this handoff; verified `JournalArgs` (`--db`,
-    `--realms`) on every printed verb in both v0.16.1 and HEAD.
-  - **C2 (medium):** added the v0.16.1 recovery paths in
+  - **C1 (medium):** every cutover command in
     `docs/releases/v0.17.0.md` (**Upgrade and compatibility → Before you
-    upgrade** and **Install or upgrade**) and this handoff: (a) if
-    `dispatch status` names an entry `launching` or `linked with no
-    spawn row` (`queue dispatch drive` refuses unspawned entries with
-    `Unspawned` and `resume`/`runs conclude` write no `spawn` row),
-    start v0.16.1 `brokkr queue dispatch [--db <abs-path>]` so its first
-    pass reconciles, stop it, wait for any started driver to exit, and
-    re-check Step 2; (b) if `dispatch status` is clear of those and a
-    run still reads `running` or `stopping` with no live driver, finish
-    it under v0.16.1 via the dispatcher's `driver exited:` / `spawn
-    failed:` recovery command `brokkr queue dispatch drive
-    --entry=<entry> --claim=<claim> --db=<abs-path>`, or (without that
-    line) `brokkr queue list --json --db <abs-path>` + `brokkr resume
-    --run <id> --db <abs-path>` from the entry's `launch.workspace` (for
-    a directly started run, which has no queue entry, `brokkr resume
-    --run <id> --db <abs-path>` from its original workspace with its
-    original flags), or — if you do not want to finish it and no driver
-    process is alive — close it from its journal alone with `brokkr runs
-    conclude --run <id> --cause operator-stopped --reason "<why>" [--db
-    <abs-path>]` (noting `--by-run` / optional `--by-realm` for
-    `superseded` and `--by-ref` for `delivered-elsewhere`; verified in
-    v0.16.1 `conclude_racing` and `ConcludeArgs`).
+    upgrade**) names its journal by an absolute `--db` path, the
+    workspace's default journal included, and a `--realms` map is
+    handled one journal at a time with `--db` (`JournalArgs` carries
+    `--db` and `--realms` on every printed verb in v0.16.1 and HEAD).
+  - **C2 (medium):** a journal that does not settle is recovered under
+    v0.16.1 by that release's own dispatching guide, which the notes
+    link at the `v0.16.1` tag instead of restating; the notes add only
+    that a reconciling dispatcher pass is a whole pass, and the `runs
+    conclude` command for a run not to be finished.
   - **C3 (low):** stated the destination emptiness requirement and
     operator refusal text for every `brokkr journal migrate` destination
     — absent or empty `<dir>` / `fs:<dir>` (`migration destination
@@ -155,6 +130,22 @@ Release description: [v0.17.0.md](../v0.17.0.md).
   `~30 s` timeout claim). Left `docs/status.md:169` untouched (main's
   stale `adapters.rs` note from `#1535`, outside this candidate's
   changed lines and configured documentation targets).
+- **Round 4 last review findings answered (prose only, zero behaviour
+  change; review of `d355c559b0`, four medium, three low, two info):**
+  the four medium findings and the inverted reconciliation sentence all
+  sat in the notes' paraphrase of the v0.16.1 dispatching guide, so
+  **Before you upgrade** is cut from 124 lines to the end condition, the
+  selector rule and a link to that guide at the `v0.16.1` tag. What the
+  findings asked for stays stated: an absolute `--db` even for the
+  default journal; one pass per journal of a `--realms` map, its default
+  journal included, never `--realms` itself; a reconciling dispatcher
+  pass is a whole pass that starts admitted entries, so hold them first.
+  The personal-shelf exclusion and the spawn-row rule are the guide's
+  own text and are no longer repeated. Also: `hold` admits only a
+  `queued` entry (notes and `docs/guides/journal-and-verification.md`);
+  a moved tag leaves earlier clones with a differing local tag (step 5
+  below); `shipped_argv.rs` pins the `dsh` overlay argument by shape,
+  not by path. `docs/status.md:169` stays as named above.
 
 ## Round 3 reconciliation from Round 2
 
@@ -207,9 +198,9 @@ Release description: [v0.17.0.md](../v0.17.0.md).
     `docs/releases/v0.17.0.md` (**Upgrade and compatibility** and
     **Install or upgrade**) to stop `brokkr queue dispatch`, wait until
     no v0.16.1 run reads `running` or `stopping` (`brokkr queue dispatch
-    status` and `brokkr runs list --hide-settled`, with `--db <path>` or
-    `--realms <file>` carried on every command and the v0.16.1
-    dead-driver recovery/`runs conclude` path added in Round 4 C1–C2)
+    status` and `brokkr runs list --hide-settled`, each naming its
+    journal by an absolute `--db` path, with recovery left to the
+    v0.16.1 dispatching guide as C1–C2 of Round 4 above say)
     and every `driver pid` printed on stop and any directly started
     v0.16.1 `brokkr` process on that journal has exited, and explained
     in one sentence why (a running v6 writer after v8 migration lands
@@ -468,8 +459,10 @@ the tree and configuration still match.
        (delete and force-push the signed tag to trigger `release.yml`
        for `v0.17.0` again): keeps the `0.17.0` version number and
        release notes intact, at the cost of rewriting a public git tag
-       ref (any clone or mirror that already fetched the old `v0.17.0`
-       tag sees a moved tag) **and** leaving the failed run's passing
+       ref (a clone or mirror that already fetched the old `v0.17.0`
+       tag keeps it, since a plain `git fetch` does not replace a local
+       tag, so its tag differs from the remote's until someone updates
+       it on purpose) **and** leaving the failed run's passing
        legs as a second, never-released set of attested artifacts
        recorded under `v0.17.0` alongside the re-run's attestations.
      - **Leave `v0.17.0` untouched (unpublished) and cut `v0.17.1`**

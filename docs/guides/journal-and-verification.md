@@ -387,9 +387,9 @@ or `queue add` applies to that single invocation alone. If
 `BROKKR_STORE_URL` is unset, `brokkr queue list --store fs:<dir>` prints
 entry `1` of the split store, and running `brokkr queue hold 1 --reason
 "<why>"` afterwards succeeds against entry `1` of your workspace's
-SQLite journal whenever that journal holds an entry `1` admitted by
-`hold`'s own checks (queued and not already held, launching, claimed or
-dropped; otherwise it refuses as missing or not eligible), leaving the split
+SQLite journal whenever that journal holds a `queued` entry `1` (`hold`
+admits no other standing: an entry already held, launching, claimed or
+dropped is refused, and an absent one is reported missing), leaving the split
 store's entry queued because entry ids are small integers in every store
 and collide. Every other SQLite-only mutation (`move`, `release`,
 `repin`, `drop`, `merged`) likewise acts on the SQLite journal's entry
