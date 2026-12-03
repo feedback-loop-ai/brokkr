@@ -5,6 +5,7 @@
 //! reads this crate.
 
 pub mod adapters;
+pub(crate) mod drivers;
 pub mod dsh_sandbox;
 pub mod fake;
 pub mod oneshot;

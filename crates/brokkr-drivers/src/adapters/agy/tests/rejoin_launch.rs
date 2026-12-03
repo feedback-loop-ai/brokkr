@@ -26,7 +26,7 @@ use super::*;
 use crate::adapters::stream_turn::Line;
 use crate::adapters::{LaunchHold, LaunchPlan, LaunchTerminal, Step};
 
-mod support;
+pub(crate) mod support;
 use support::*;
 
 fn assert_turn2_kept(conv: &Path, emitted: &[(Step, Value)]) {

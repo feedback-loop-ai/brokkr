@@ -43,7 +43,7 @@ impl DshFoldState<'_> {
 /// Production watches nothing; a test reads here exactly what the watcher
 /// consumed — never a second walk of its own — and only once the watcher
 /// has ruled on it.
-pub(super) fn invoke_dsh_launch_observed(
+pub(crate) fn invoke_dsh_launch_observed(
     mut launch: DshLaunch,
     command: Vec<String>,
     bindings: &[secret::BoundSecret],

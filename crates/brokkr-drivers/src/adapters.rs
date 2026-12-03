@@ -19,31 +19,30 @@ use std::process::{Command, Stdio};
 
 use serde_json::{json, Map, Value};
 
-mod agy;
+pub(crate) mod agy;
 pub mod capability_calls;
-mod claude_fold;
-mod codex;
-mod codex_fold;
+pub(crate) mod claude_fold;
+pub(crate) mod codex;
+pub(crate) mod codex_fold;
 mod composite;
 mod discovery;
 mod dsh_effort;
 mod dsh_hands;
-mod dsh_launch;
+pub(crate) mod dsh_launch;
 mod dsh_overlay;
-mod dsh_stderr;
+pub(crate) mod dsh_stderr;
 pub(crate) mod escapes;
-mod exec;
 mod final_check;
-mod lost;
+pub(crate) mod lost;
 pub(crate) mod mcp;
-mod probe;
-mod qoder;
+pub(crate) mod probe;
+pub(crate) mod qoder;
 #[cfg(all(test, target_os = "linux"))]
 mod reaper_tests;
-mod refusal;
-mod resume_gate;
+pub(crate) mod refusal;
+pub(crate) mod resume_gate;
 pub use resume_gate::resume_enabled;
-use resume_gate::{resume_assessment, resume_gate, ResumeGate};
+pub(crate) use resume_gate::{resume_assessment, resume_gate, ResumeGate};
 #[cfg(test)]
 mod round430_tests;
 mod route_credential;
@@ -52,12 +51,12 @@ mod route_overlay;
 use dsh_overlay::{
     dsh_seat_overlay_in, dsh_seat_overlay_with, dsh_staging_calls, reset_dsh_staging_calls,
 };
-mod row;
-mod spawn;
-mod start;
+pub(crate) mod row;
+pub(crate) mod spawn;
+pub(crate) mod start;
 mod stderr;
-mod step;
-mod stream_turn;
+pub(crate) mod step;
+pub(crate) mod stream_turn;
 use step::begins_work;
 pub(crate) use step::{Emitted, Step};
 // Design D6 (b) seals the producer: the seams, the structured
@@ -73,10 +72,33 @@ pub use final_check::{check_final, Checked};
 // The pure data the lower layers and the engine read lives below the
 // drivers (decision 0132 ruling 8); the public names a driver's consumer
 // reads stay here, and the rest have their one path in `adapter_data`.
-use crate::adapter_data::{dsh_route, tool_identifier, ServingShape, CLAUDE_SELECTORS_BARE};
+#[cfg(test)]
+use crate::adapter_data::CLAUDE_SELECTORS_BARE;
+use crate::adapter_data::{dsh_route, tool_identifier, ServingShape};
 pub use crate::adapter_data::{
     split_route, AdapterKind, HandsNotice, StrictCause, ACCESS, AGY_REJOIN_STANDINGS,
 };
+pub use crate::drivers::claude::{claude_command, lanetally_command};
+#[cfg(test)]
+use crate::drivers::claude::{
+    claude_launch, claude_restriction_conflict, claude_selector_conflict,
+    CLAUDE_SELECTORS_WITH_VALUE, CLAUDE_SHAPE, LANETALLY_SHAPE,
+};
+use crate::drivers::claude::{claude_serving, plain_claude_session};
+pub use crate::drivers::codex::codex_command;
+use crate::drivers::codex::{codex_cold, codex_rejoin, plain_thread_id};
+#[cfg(test)]
+use crate::drivers::codex::{
+    codex_launch, codex_launch_and_cold, codex_resume_blocker, codex_selector_conflict,
+    run_codex_on_hold, CODEX_RESUME_BARE_FLAGS, CODEX_RESUME_VALUE_FLAGS, CODEX_SHAPE,
+};
+pub use crate::drivers::dsh::dsh_cold_command;
+use crate::drivers::dsh::{dsh_argv, dsh_command, DSH_SHAPE};
+#[cfg(test)]
+use crate::drivers::dsh::{dsh_control_conflict, dsh_launch_command};
+#[cfg(test)]
+use crate::drivers::exec::resolve_exec_part;
+use crate::drivers::{Driver, DriverRun, LaunchContext, PromptStageError, SeatArgv};
 // The served-home decision's public names, which doctor reads beside the
 // driver that serves them.
 pub use crate::served_home::{dsh_served, holds_dotenv, DshRefusal, DshServed};
@@ -88,30 +110,37 @@ pub use crate::adapter_data::{
 
 use crate::dsh_sandbox;
 use crate::hands::GitFacts;
-use crate::native_controls::grammar::Bound;
 use crate::overrides::{Override, OverrideError};
 use crate::secret;
 use crate::transcript::{dsh_transcript_root_under, Kind as TranscriptKind, Locator, Transcript};
 use crate::{Body, Message, PreSessionRefusal, Probe, ResultStatus};
 use capability_calls::{onto_row, read_dsh, shown_tool};
-use claude_fold::{fold_stream_event, ClaudeFold};
+#[cfg(test)]
+use claude_fold::fold_stream_event;
+#[cfg(test)]
+use claude_fold::ClaudeFold;
+#[cfg(test)]
 use codex_fold::fold_codex_row;
 use dsh_stderr::redact_dsh_reasoning;
-use mcp::served;
-use probe::{pinned_model, seat_row, ProbeAnswer};
+pub(crate) use mcp::served;
+use probe::{seat_row, ProbeAnswer};
+#[cfg(test)]
+use refusal::claude_refusal;
+#[cfg(test)]
+use refusal::dsh_refusal;
 use refusal::{
-    bounded_wire_line, claude_refusal, codex_thread_refusal, dsh_refusal, epoch_now_nanos,
-    find_codex_thread, thread_header, Now, REFUSAL_TOKEN_LIMIT,
+    bounded_wire_line, codex_thread_refusal, find_codex_thread, thread_header, Now,
+    REFUSAL_TOKEN_LIMIT,
 };
 #[cfg(test)]
 use refusal::{codex_refusal, refusal_reason};
 pub(crate) use row::CapturedId;
 use row::{FoldInput, Ident, Row};
-use spawn::{spawn_fed, spawn_harness, Spawned};
+use spawn::{spawn_draining, spawn_fed, spawn_harness, Spawned};
 #[cfg(test)]
 use start::serve_io;
 use start::{start_prompt, Confine};
-use stderr::{drain_stderr, CapturedStderr, StderrCapture};
+use stderr::{CapturedStderr, StderrCapture};
 
 const ADAPTER_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MODEL_NOT_REPORTED: &str = "not reported";
@@ -155,32 +184,15 @@ const RESULT_RECORD_FIELDS: [&str; 9] = [
 /// (#226); Exec and Qoder (`--no-session-persistence`, #1178) declare none
 /// and are never handed a handle.
 fn supports(kind: AdapterKind) -> Vec<String> {
-    match kind {
-        AdapterKind::Exec | AdapterKind::Qoder => Vec::new(),
-        AdapterKind::Claude
-        | AdapterKind::Lanetally
-        | AdapterKind::Codex
-        | AdapterKind::Dsh
-        | AdapterKind::Agy => vec!["resume".into()],
+    if Driver::of(kind).supports_resume() {
+        vec!["resume".into()]
+    } else {
+        Vec::new()
     }
 }
 
 fn driver_name(kind: AdapterKind) -> String {
-    match kind {
-        AdapterKind::Claude => "claude-code".to_string(),
-        // The Claude Code harness through LaneTally's session-capture
-        // wrapper; the ledger discriminator is the checkpoint's
-        // `capture` field, never this (forgeable) step-name stem.
-        AdapterKind::Lanetally => "claude-lanetally".to_string(),
-        AdapterKind::Codex => "codex".to_string(),
-        AdapterKind::Dsh => "deepseek-harness".to_string(),
-        AdapterKind::Qoder => "qoder-cli".to_string(),
-        AdapterKind::Agy => "agy-cli".to_string(),
-        // A name the reader refuses labels the driver `exec`, and
-        // `run_seat` refuses every start on it by that name.
-        AdapterKind::Exec => crate::overrides::read(Override::ExecName)
-            .unwrap_or_else(|_| Override::ExecName.fallback().to_string()),
-    }
+    Driver::of(kind).driver_name()
 }
 
 /// The workspace tool the generic boxed paragraph names when no provider
@@ -427,15 +439,15 @@ pub fn render_prompt(input: &Value, kind: AdapterKind) -> Result<String, StartRe
     ))
 }
 
-struct Invocation {
-    exit_code: i32,
-    session_meta: Map<String, Value>,
+pub(crate) struct Invocation {
+    pub(crate) exit_code: i32,
+    pub(crate) session_meta: Map<String, Value>,
     /// A dialect check's notes, which exec builds from its validator's
-    /// masked bytes ([`exec::dialect_notes`]); empty for every model
-    /// harness, which has none.
-    notes: String,
-    stderr: String,
-    state: Option<String>,
+    /// masked bytes (`crate::drivers::exec::dialect_notes`); empty for every
+    /// model harness, which has none.
+    pub(crate) notes: String,
+    pub(crate) stderr: String,
+    pub(crate) state: Option<String>,
     /// A provider refusal the harness recorded BEFORE its first turn
     /// (decision 0053), typed where the text is built (decision 0103
     /// ruling 1(a)). `Some(refusal)` is a candidate refusal to start: no
@@ -450,23 +462,23 @@ struct Invocation {
     /// The "if" is `run_seat`'s to settle, not the fold's: a harness may
     /// report an error and then go on to work, and a session that worked
     /// is not one that refused to start.
-    refusal: Option<PreSessionRefusal>,
+    pub(crate) refusal: Option<PreSessionRefusal>,
     /// A probe's first answer, and the only one this invocation admits
     /// (decision 0103 ruling 4(a)). `None` on every ordinary attempt and
     /// on a probe that ended without one, but an agy seat's, which carries
     /// the response its fold accepted, masked, and is not read (#1200 J7).
-    answer: Option<Value>,
+    pub(crate) answer: Option<Value>,
     /// How this invocation ended against the session it was launched for
     /// (proposed decision 0056 ruling 7, design D7). `run_seat` refuses
     /// to accept a successful seat from an unsettled rejoin even when the
     /// child exited clean and wrote a result file.
-    launch: LaunchTerminal,
+    pub(crate) launch: LaunchTerminal,
     /// Single observation of whether `result_path` existed right after the
     /// harness exited, carried out of `agy::invoke` before its transcript copy
     /// so `agy::invoke` and `run_seat_with` never observe `result_path` twice
     /// (#1227 Y5). `None` for every other adapter, which observes `result_path`
     /// once in `run_seat_with` as on main.
-    result_exists: Option<bool>,
+    pub(crate) result_exists: Option<bool>,
 }
 
 /// Provider-reported model ids are journal data, so admit only the
@@ -516,7 +528,7 @@ fn model_in_json(event: &Row<'_>) -> Option<String> {
 /// harness echoing `_high` is refused HERE, where the cost is one turn
 /// recording no effort, rather than journaled and refused later at
 /// export — which would cost the whole run its export.
-fn effort_token(raw: &str) -> Option<String> {
+pub(crate) fn effort_token(raw: &str) -> Option<String> {
     let raw = raw.trim();
     if raw.is_empty()
         || raw.chars().count() > 40
@@ -629,7 +641,7 @@ fn effort_in_thread(line: &Row<'_>) -> Option<Option<String>> {
 /// only stderr text read, and it counts only when it is `pin`, the model
 /// the engine resolved for this seat: stderr is never journal data
 /// (#1199), so any other token, or a seat with no pin, is not reported.
-fn model_in_header(stderr: &str, pin: Option<&str>) -> Option<String> {
+pub(crate) fn model_in_header(stderr: &str, pin: Option<&str>) -> Option<String> {
     let header = stderr
         .lines()
         .rev()
@@ -653,8 +665,9 @@ struct Pinned<'a> {
 }
 
 /// Under #1247 ruling (a), a broken pipe means the exec command declined its
-/// input, while the model harness prompt writer in `spawn.rs` refuses delivery.
-fn write_prompt(writer: &mut impl Write, payload: &str) -> Result<(), String> {
+/// input, while the model harness prompt writer in `spawn.rs` refuses delivery
+/// unless stopped, absorbed by a stdout refusal/outcome row, or non-zero exit.
+pub(crate) fn write_prompt(writer: &mut impl Write, payload: &str) -> Result<(), String> {
     match writer.write_all(payload.as_bytes()) {
         Err(error) if error.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
         result => io_context(result, "could not write the prompt"),
@@ -722,7 +735,7 @@ fn spawn_piped(
 /// tree, and waiting here would reintroduce the hang the stop removes.
 /// Its one wait failure is typed and converted at the existing text
 /// boundary (#430 L3; decision 0071 ruling 8).
-fn stop_harness(child: &mut Spawned) -> std::io::Result<std::process::ExitStatus> {
+pub(crate) fn stop_harness(child: &mut Spawned) -> std::io::Result<std::process::ExitStatus> {
     let _ = child.kill();
     child.wait()
 }
@@ -736,7 +749,7 @@ fn conclude_harness(child: &mut Spawned) -> Result<std::process::ExitStatus, Str
     io_context(stop_harness(child), stream_turn::UNCONCLUDED)
 }
 
-fn run_cli(
+pub(crate) fn run_cli(
     command: &[String],
     stdin_payload: Option<&str>,
     workdir: &str,
@@ -831,34 +844,34 @@ fn recordable_version(version: &str) -> bool {
 /// argv, the root this launch intends to rejoin (`None` is a fresh
 /// session), why an offer could not be taken, and the facts a confirmed
 /// root will be recorded with.
-struct LaunchPlan {
-    command: Vec<String>,
+pub(crate) struct LaunchPlan {
+    pub(crate) command: Vec<String>,
     /// The exact root this launch was built to rejoin. A confirmation
     /// that names anything else is a mismatch, not a rename.
-    rejoining: Option<String>,
-    refusal: Option<&'static str>,
+    pub(crate) rejoining: Option<String>,
+    pub(crate) refusal: Option<&'static str>,
     /// Codex's re-imposed sandbox class, in v4's three-word vocabulary.
-    sandbox: Option<String>,
-    kind: &'static str,
+    pub(crate) sandbox: Option<String>,
+    pub(crate) kind: &'static str,
     /// The version OBSERVED by this invocation's probe. `None` where no
     /// probe ran — an unmeasured or unsupported shape — under which no
     /// root is recorded and the next retry gets no offer.
-    harness_version: Option<String>,
-    wrapper_digest: Option<String>,
+    pub(crate) harness_version: Option<String>,
+    pub(crate) wrapper_digest: Option<String>,
     /// Whether the shape this launch used persists its root at all.
-    persistent: bool,
+    pub(crate) persistent: bool,
     /// Whether this harness's transcript locator IS its provider session
     /// identifier. True for claude and codex, which announce an id;
     /// false for dsh, whose locator is a retained directory — and a
     /// directory is not a provider handle without measured equivalence
     /// (proposed decision 0056 ruling 3).
-    confirms_from_locator: bool,
+    pub(crate) confirms_from_locator: bool,
     /// The applied effort this harness's launch row states, where the
     /// launch itself knows it. dsh seeds `not applicable` for a seat on
     /// an effortless route, so the row reads the standing from the first
     /// checkpoint (decision 0035 addendum 2026-09-11); the harnesses
     /// whose rows take it from the fold leave this `None`.
-    effort: Option<String>,
+    pub(crate) effort: Option<String>,
 }
 
 impl LaunchPlan {
@@ -866,7 +879,11 @@ impl LaunchPlan {
     /// Its version is deliberately absent: this constructor serves
     /// ruling 8's replacement, and the child it replaces was refused
     /// before it named anything, so there is nothing observed to record.
-    fn cold(command: Vec<String>, kind: &'static str, refusal: Option<&'static str>) -> LaunchPlan {
+    pub(crate) fn cold(
+        command: Vec<String>,
+        kind: &'static str,
+        refusal: Option<&'static str>,
+    ) -> LaunchPlan {
         LaunchPlan {
             command,
             rejoining: None,
@@ -906,7 +923,7 @@ enum Confirmation {
 /// exact-root confirmation makes the attempt failed/indeterminate, never
 /// a successful guessed rejoin.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum LaunchTerminal {
+pub(crate) enum LaunchTerminal {
     /// No rejoin was attempted: an ordinary cold launch, including one
     /// whose fresh root the provider confirmed.
     Cold,
@@ -936,9 +953,9 @@ impl LaunchTerminal {
 /// buffers the pre-session rows inside `run_seat`; this holds one level
 /// further in, so that a row saying `resumed` never reaches that buffer
 /// before the harness has said which session it is in.
-struct LaunchHold {
+pub(crate) struct LaunchHold {
     harness: &'static str,
-    plan: LaunchPlan,
+    pub(crate) plan: LaunchPlan,
     published: bool,
     /// The root the provider actually named, once it has.
     confirmed: Option<RootSession>,
@@ -951,11 +968,11 @@ struct LaunchHold {
     /// Whether any row this invocation emitted proved the harness began
     /// work (decision 0053's own predicate). Ruling 8's replacement is
     /// only ever spent on an invocation for which this is false.
-    began_work: bool,
+    pub(crate) began_work: bool,
 }
 
 impl LaunchHold {
-    fn new(harness: &'static str, plan: LaunchPlan) -> LaunchHold {
+    pub(crate) fn new(harness: &'static str, plan: LaunchPlan) -> LaunchHold {
         LaunchHold {
             harness,
             plan,
@@ -1068,7 +1085,7 @@ impl LaunchHold {
     /// resumable root. A rejoin that was never confirmed publishes
     /// NOTHING: an unconfirmed resume is uncertain, and neither `cold`
     /// nor `resumed` would be true of it.
-    fn finish(&mut self, emit: &mut impl FnMut(&Emitted)) {
+    pub(crate) fn finish(&mut self, emit: &mut impl FnMut(&Emitted)) {
         // Every rejoin has already said what it had to say: a confirmed
         // one published on confirmation, and one that was never
         // confirmed — or that named a different root — publishes
@@ -1142,14 +1159,14 @@ impl LaunchHold {
     /// confirmation — the one shape that may spend ruling 8's single
     /// pre-work cold replacement, and only on top of the separate
     /// machine evidence that no session opened.
-    fn unconfirmed_rejoin(&self) -> bool {
+    pub(crate) fn unconfirmed_rejoin(&self) -> bool {
         self.plan.rejoining.is_some() && self.outcome.is_none()
     }
 
     /// The invocation's session outcome once the child has ended. A
     /// rejoin with no outcome and a rejoin that named a different root
     /// are both unsettled; only an exact match is a confirmed resume.
-    fn terminal(&self) -> LaunchTerminal {
+    pub(crate) fn terminal(&self) -> LaunchTerminal {
         if self.plan.rejoining.is_none() {
             return LaunchTerminal::Cold;
         }
@@ -1210,14 +1227,14 @@ pub(super) fn parse_observed_version(stdout: &[u8]) -> Option<String> {
 
 /// What this invocation observed about its own harness, and whether
 /// that observation lets it rejoin.
-struct Qualification {
+pub(crate) struct Qualification {
     /// The version actually observed, recorded on a confirmed root so a
     /// later invocation has something to compare against. Absent where
     /// no probe ran or the probe answered nothing readable.
-    observed: Option<String>,
+    pub(crate) observed: Option<String>,
     /// The bounded reason resume is off for this invocation, or `None`
     /// when it is on.
-    refusal: Option<&'static str>,
+    pub(crate) refusal: Option<&'static str>,
 }
 
 /// Qualify one invocation against its assessment and the installed CLI.
@@ -1236,7 +1253,11 @@ fn version_qualifies(observed: &str, applies_to: &str, originating: Option<&str>
     observed == applies_to && originating.is_none_or(|opened_under| opened_under == observed)
 }
 
-fn qualify(gate: &ResumeGate, probe: &[String], originating: Option<&str>) -> Qualification {
+pub(crate) fn qualify(
+    gate: &ResumeGate,
+    probe: &[String],
+    originating: Option<&str>,
+) -> Qualification {
     let applies_to = match gate {
         ResumeGate::Disabled(reason) => {
             return Qualification {
@@ -1267,13 +1288,13 @@ fn qualify(gate: &ResumeGate, probe: &[String], originating: Option<&str>) -> Qu
 /// A session that exited clean with its result written is never
 /// discarded and re-run because something else about the invocation
 /// looked like a refusal.
-fn delivered_result(input: &Value) -> bool {
+pub(crate) fn delivered_result(input: &Value) -> bool {
     lost::ResultFile::observe(input).delivered()
 }
 
 /// The harness version the offered root was opened under, as the engine
 /// read it back off the row the offer came from.
-fn originating_harness_version(input: &Value) -> Option<&str> {
+pub(crate) fn originating_harness_version(input: &Value) -> Option<&str> {
     input
         .pointer("/resume_context/originating_harness_version")
         .and_then(Value::as_str)
@@ -1357,7 +1378,7 @@ const CODEX_THREAD_DEPTH: usize = 6;
 /// derived from any of it. A driver whose harness offers a real stdout
 /// stream should use it rather than inherit this.
 #[derive(Default)]
-struct CodexThreadEcho<'a> {
+pub(crate) struct CodexThreadEcho<'a> {
     bindings: &'a [secret::BoundSecret],
     /// The sessions root and the thread id codex announced, held
     /// together because neither is ever known without the other.
@@ -1366,7 +1387,7 @@ struct CodexThreadEcho<'a> {
 }
 
 impl<'a> CodexThreadEcho<'a> {
-    fn new(bindings: &'a [secret::BoundSecret]) -> Self {
+    pub(crate) fn new(bindings: &'a [secret::BoundSecret]) -> Self {
         Self {
             bindings,
             ..Self::default()
@@ -1377,7 +1398,7 @@ impl<'a> CodexThreadEcho<'a> {
     /// id is held whether or not the file is there yet, because
     /// announcing a thread and filing its rollout are two writes and
     /// codex does not promise the order.
-    fn locate(&mut self, home: &std::path::Path, thread_id: Ident) {
+    pub(crate) fn locate(&mut self, home: &std::path::Path, thread_id: Ident) {
         let Some(thread_id) = Ident::for_rollout(thread_id) else {
             return;
         };
@@ -1413,7 +1434,7 @@ impl<'a> CodexThreadEcho<'a> {
     /// substituting our pin — this is codex's own echo of what served,
     /// which is exactly what decision 0031 ruling 1 asks the record to
     /// carry and what ruling 3 refuses to guess.
-    fn echo(&mut self) -> (Option<String>, Option<String>) {
+    pub(crate) fn echo(&mut self) -> (Option<String>, Option<String>) {
         self.resolve();
         let Some(body) = self
             .path
@@ -1476,7 +1497,7 @@ impl<'a> CodexThreadEcho<'a> {
     /// be this seat's, and its session start at or after this
     /// invocation's, so an announced foreign or older record is never
     /// read (decision 0035).
-    fn refusal(
+    pub(crate) fn refusal(
         &mut self,
         since_nanos: i128,
         workdir: &str,
@@ -1503,7 +1524,7 @@ impl<'a> CodexThreadEcho<'a> {
     /// rather than borrowing another seat's failure. Every candidate is
     /// correlated by its cwd and its session's start before either count
     /// is taken, so a singleton gets the same check (decision 0035).
-    fn unannounced_refusal(
+    pub(crate) fn unannounced_refusal(
         &mut self,
         home: &std::path::Path,
         since_nanos: i128,
@@ -1943,7 +1964,7 @@ impl DshFold<'_> {
             let row = Row::new(&event, self.bindings);
             let answer_event = self.probe.answers(AdapterKind::Dsh, &row);
             let row_refusal = if *self.turns == 0 && dsh_row_is_current(&row, self.first_seq) {
-                dsh_refusal(&row)
+                Driver::of(AdapterKind::Dsh).classify_refusal(&row)
             } else {
                 None
             };
@@ -2045,119 +2066,6 @@ fn stage_prompt(prompt: &str) -> Result<tempfile::NamedTempFile, String> {
     )
 }
 
-/// The claude stream-json invocation, parameterized ONLY by the harness
-/// binary (never an `AdapterKind` — the claude and lanetally arms must
-/// stay byte-identical in behavior, so kind-specific drift is
-/// unrepresentable here). Three invariants, each load-bearing:
-/// stdout is folded LIVE line-by-line (checkpoints are streamed
-/// telemetry — converging on `wait_with_output` buffering is a rejected
-/// design); stderr drains on its own thread so a chatty session — or a
-/// chatty wrapper layer — cannot deadlock the stdout fold; unparseable
-/// stream lines are noise, never repaired (decision 0001), which is
-/// what makes wrapper-interleaved non-JSON output safe.
-fn invoke_stream_json(
-    command: &[String],
-    prompt: &str,
-    workdir: &str,
-    bindings: &[secret::BoundSecret],
-    hold: &mut LaunchHold,
-    probe: &mut ProbeAnswer,
-    emit: &mut impl FnMut(&Emitted),
-) -> Result<Invocation, String> {
-    let mut transcript = Transcript::resolve(TranscriptKind::ClaudeSession)?;
-    // Read before the process can write to the transcript it resumes.
-    let mut fold = ClaudeFold::rejoining(transcript.home(), hold.plan.rejoining.as_deref());
-    let (mut child, stderr_thread) = spawn_fed(command, prompt, workdir, bindings)?;
-    let stdout = child.stdout.take().expect("piped");
-    let mut session_meta = Map::new();
-    // Decision 0053: the FIRST pre-turn refusal is the one reported, and
-    // the fold keeps reading the whole stream after it. A latched
-    // refusal is not a decision to stop listening: a harness that
-    // retried and then worked emits turns behind it, and those turns are
-    // the seat's served model, usage, cost and resumable session id
-    // (decision 0030). Whether the refusal ends the attempt is settled
-    // by whether any work began — `run_seat` reads that from the
-    // checkpoints, not from where the classifier stopped.
-    let mut refusal: Option<PreSessionRefusal> = None;
-    let mut stopped = false;
-    let status = {
-        let mut watch = |data: &Emitted| hold.observe(data, emit);
-        for line in std::io::BufReader::new(stdout).lines() {
-            let Ok(line) = line else { break };
-            // Unparseable stream lines are noise, never repaired
-            // (decision 0001).
-            let Ok(event) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            let row = Row::new(&event, bindings);
-            let answer = probe.answers(AdapterKind::Claude, &row);
-            let classified = probe::fold_capturing(probe, answer, &mut watch, |emit| {
-                fold_stream_event(
-                    &row,
-                    claude_fold::Source::Claude,
-                    &mut fold,
-                    &mut session_meta,
-                    &mut transcript,
-                    &mut |data| emit(data),
-                )
-            });
-            refusal = refusal.or(classified);
-            // The answer is the probe's whole report: stop the harness
-            // here instead of folding to EOF and waiting out a hang.
-            if probe.answered() {
-                stopped = true;
-                break;
-            }
-        }
-        let status = if stopped {
-            conclude_harness(&mut child)?
-        } else {
-            io_context(child.wait(), stream_turn::UNCONCLUDED)?
-        };
-        transcript.finish(&mut session_meta, &mut watch);
-        status
-    };
-    let captured = stderr_thread.take(stopped);
-    let stderr = captured.evidence(|raw| secret::mask_text(raw, bindings));
-    Ok(Invocation {
-        exit_code: lost::exit_code(status),
-        session_meta,
-        notes: String::new(),
-        stderr,
-        state: None,
-        refusal,
-        answer: probe.take(),
-        launch: LaunchTerminal::Cold,
-        result_exists: None,
-    })
-}
-
-/// The sandbox classes `codex exec -s|--sandbox` takes — read-only,
-/// workspace-write, danger-full-access (verified against the installed
-/// codex-cli 0.148.0, `codex exec --help`). A resume re-expresses a
-/// class this list names, or it does not happen: an unknown spelling is
-/// never translated on a guess (decision 0030 ruling 2).
-const CODEX_SANDBOX_CLASSES: [&str; 3] = ["read-only", "workspace-write", "danger-full-access"];
-
-/// The named execution shape each built-in declares its measurements
-/// under (proposed decision 0056 ruling 5). One shape per adapter today
-/// because one shape is what each of them actually runs; a second shape
-/// is a second measurement, not a second guess.
-const CODEX_SHAPE: &str = "work-site";
-const CLAUDE_SHAPE: &str = "boxed-workspace";
-const LANETALLY_SHAPE: &str = "wrapper-work-site";
-const DSH_SHAPE: &str = "headless-work";
-
-/// The shape a claude stream-json seat runs: the wrapper's own when it is
-/// LaneTally's, otherwise claude's.
-const fn claude_shape(wrapped: bool) -> &'static str {
-    if wrapped {
-        LANETALLY_SHAPE
-    } else {
-        CLAUDE_SHAPE
-    }
-}
-
 /// `codex exec` takes no effort FLAG: the level is a configuration key
 /// (`model_reasoning_effort`, verified against codex-cli 0.153.0, whose
 /// own error names the vocabulary), and `-c key=value` is the channel
@@ -2182,12 +2090,12 @@ pub(crate) fn codex_effort_config(effort: &str) -> String {
 /// A flag with nothing after it, or a level that is not one bounded
 /// word, stays in the argv, so the harness refuses it loudly rather
 /// than this adapter dropping a pin in silence.
-fn split_effort(extra: &[String]) -> (Option<String>, Vec<String>) {
+pub(crate) fn split_effort(extra: &[String]) -> (Option<String>, Vec<String>) {
     split_effort_as("codex", extra)
 }
 
 /// [`split_effort`] under `harness`'s grammar: DSH reads its own.
-fn split_effort_as(harness: &str, extra: &[String]) -> (Option<String>, Vec<String>) {
+pub(crate) fn split_effort_as(harness: &str, extra: &[String]) -> (Option<String>, Vec<String>) {
     let (effort, kept) = effort_split_as(harness, extra);
     (effort.map(|(level, _)| level), picked(extra, &kept))
 }
@@ -2202,7 +2110,10 @@ fn split_effort_as(harness: &str, extra: &[String]) -> (Option<String>, Vec<Stri
 /// spelling, which only refuses or declines. An engine launch parses every
 /// origin and refuses what does not parse before it composes (decision
 /// 0066 ruling 6).
-fn placed(harness: &str, argv: &[String]) -> Option<crate::native_controls::grammar::Command> {
+pub(crate) fn placed(
+    harness: &str,
+    argv: &[String],
+) -> Option<crate::native_controls::grammar::Command> {
     crate::native_controls::grammar::parse(harness, argv).and_then(Result::ok)
 }
 
@@ -2210,7 +2121,7 @@ fn placed(harness: &str, argv: &[String]) -> Option<crate::native_controls::gram
 /// rather than split or after `=`. The readers before rebuild unit 13 read
 /// no attached spelling as a class or an admitted flag, and eligibility
 /// stays exactly theirs.
-fn attached(argv: &[String], node: &crate::native_controls::grammar::Node) -> bool {
+pub(crate) fn attached(argv: &[String], node: &crate::native_controls::grammar::Node) -> bool {
     node.joined && !argv[node.at].starts_with(&format!("{}=", node.spelling))
 }
 
@@ -2270,47 +2181,13 @@ fn picked(argv: &[String], kept: &[usize]) -> Vec<String> {
     kept.iter().map(|&at| argv[at].clone()).collect()
 }
 
-/// The cold argv: `codex exec --json -C <workdir>`, the pinned effort as
-/// the config override codex reads, the seat's own passthrough, and LAST
-/// the engine-managed native controls (decision 0065 ruling 4) — the OFF
-/// switch for a native capability the seat does not hold. They arrive
-/// from the driver input and never from `extra`: an authored pair that
-/// spells the same switch was refused before this builder ran. Where a store
-/// is handed, the class leaves the passthrough and leads it as the engine's
-/// permission profile bound to `workdir` and `store` (U9c2).
-fn codex_cold(
-    bin: &str,
-    extra: &[String],
-    workdir: &str,
-    store: Option<&str>,
-    managed: &[String],
-) -> Vec<String> {
-    let (effort, passthrough) = split_effort(extra);
-    let (profile, passthrough) = codex::profiled(passthrough, Bound { workdir, store });
-    let mut command = vec![
-        bin.to_string(),
-        "exec".into(),
-        "--json".into(),
-        "-C".into(),
-        workdir.to_string(),
-    ];
-    command.extend(profile);
-    if let Some(effort) = &effort {
-        command.push("-c".into());
-        command.push(codex_effort_config(effort));
-    }
-    command.extend(passthrough);
-    command.extend(managed.iter().cloned());
-    command
-}
-
 /// The seat's declared sandbox class, taken out of its own passthrough.
 /// `codex exec resume` accepts neither `-C/--cd` nor `-s/--sandbox`
 /// (verified: `codex exec resume --help`, codex-cli 0.148.0), so the
 /// class has to leave the argv here and go back in as
 /// `-c sandbox_mode="<class>"`. A flag with nothing after it declares
 /// nothing, and the resume refuses itself rather than inventing a class.
-fn split_codex_sandbox(extra: &[String]) -> (Option<String>, Vec<String>) {
+pub(crate) fn split_codex_sandbox(extra: &[String]) -> (Option<String>, Vec<String>) {
     let (class, kept) = sandbox_split(extra);
     (class, picked(extra, &kept))
 }
@@ -2352,164 +2229,6 @@ fn sandbox_split(extra: &[String]) -> (Option<String>, Vec<usize>) {
     (class, kept)
 }
 
-/// The passthrough flags that may travel to a resume, each verified
-/// present in `codex exec resume --help` (codex-cli 0.148.0) and unable
-/// to express a sandbox or to say WHICH session is rejoined. The first
-/// list takes a value, the second stands alone.
-///
-/// An allow-list, and deliberately not a deny-list of the flags that
-/// raise a sandbox: the seat's argv is open-ended, `codex exec resume`
-/// takes a strict subset of what `codex exec` takes, and the class has
-/// to be re-imposed through `-c sandbox_mode=…` — a lower-precedence
-/// mechanism than the `--sandbox` flag the cold path uses. Any list of
-/// the ways to outrank it is a list that goes stale the next time codex
-/// grows a flag; a list of what is known safe fails closed instead.
-const CODEX_RESUME_VALUE_FLAGS: [&str; 7] = [
-    "-m",
-    "--model",
-    "-i",
-    "--image",
-    "-o",
-    "--output-last-message",
-    "--output-schema",
-];
-const CODEX_RESUME_BARE_FLAGS: [&str; 4] = [
-    "--json",
-    "--strict-config",
-    "--skip-git-repo-check",
-    "--ephemeral",
-];
-
-/// The first part of the seat's passthrough that may not travel to a
-/// resume, if there is one. Three kinds of part are refused here and
-/// every one of them is a real hazard, not a formality:
-///
-/// - anything that can reach the sandbox — `-c`, `--enable`/`--disable`,
-///   `--dangerously-bypass-approvals-and-sandbox`, `--ignore-rules`;
-/// - `--last` and `--all`, which choose which session is rejoined: the
-///   seat's argv never redirects an offer the engine made (ruling 4);
-/// - a bare word, which `codex exec resume [SESSION_ID] [PROMPT]` would
-///   read positionally as the session id — ahead of the one appended
-///   here;
-///
-/// and with them everything `codex exec` takes that a resume does not:
-/// `--profile`, `--add-dir`, `--approve-for-me` and `-C` are each
-/// rejected outright by `codex exec resume` (verified, 0.148.0), so
-/// passing them on would buy a usage error dressed up as a refusal.
-///
-/// Where the passthrough parses, each option is judged by the canonical
-/// name its node places, so a value is never classified on its own
-/// (rebuild unit 13), and the part returned is the option's own token; an
-/// attached short spelling is refused as it always was. The measured
-/// isolation options travel (U9c2): each only narrows what codex loads.
-fn codex_resume_blocker(passthrough: &[String]) -> Option<String> {
-    use crate::native_controls::grammar::isolation;
-    if let Some(command) = placed("codex", passthrough) {
-        return command
-            .nodes
-            .iter()
-            .find(|node| {
-                let name = node.name();
-                !(CODEX_RESUME_VALUE_FLAGS.contains(&name)
-                    || CODEX_RESUME_BARE_FLAGS.contains(&name)
-                    || matches!(isolation(node), Some(Ok(_))))
-                    || attached(passthrough, node)
-            })
-            .map(|node| passthrough[node.at].clone());
-    }
-    let mut parts = passthrough.iter();
-    while let Some(part) = parts.next() {
-        if CODEX_RESUME_BARE_FLAGS.contains(&part.as_str()) {
-            continue;
-        }
-        if CODEX_RESUME_VALUE_FLAGS.contains(&part.as_str()) {
-            // The value travels with its flag and is never classified on
-            // its own — a model name is not a flag, whatever it spells.
-            if parts.next().is_some() {
-                continue;
-            }
-            return Some(part.clone());
-        }
-        match part.split_once('=') {
-            Some((name, _)) if CODEX_RESUME_VALUE_FLAGS.contains(&name) => continue,
-            _ => return Some(part.clone()),
-        }
-    }
-    None
-}
-
-/// The one part of a codex seat's argv that selects a session on the
-/// COLD path, refused there as `claude_selector_conflict` and
-/// `dsh_control_conflict` refuse theirs (proposed decision 0056 ruling
-/// 4). A bare `resume` is the subcommand word: `codex exec --json -C
-/// <dir> resume <id>` parses as `codex exec resume`, so a
-/// bundle-authored `resume <id>` after the engine's own flags would turn
-/// a cold spawn into a rejoin the engine never offered. `--last` and
-/// `--all` select nothing on a cold `exec` — they belong to the resume
-/// subcommand alone — so they stay `codex_resume_blocker`'s concern on
-/// the warm path and travel unchanged on the cold one, as they always
-/// have.
-///
-/// The word is read through the codex grammar's one parse (rebuild unit
-/// 13; design D6): an argv that parses has no bare word at all, so a model,
-/// image or output file literally named `resume` is that option's value.
-/// Only where the argv does not parse whole, and so no token can be told
-/// from a value, is the word refused wherever it appears. Bundles are
-/// operator-trusted, so this is a refusal that names its part, never a
-/// silent drop.
-const CODEX_SELECTOR: &str = "resume";
-
-fn codex_selector_conflict(extra: &[String]) -> Option<&'static str> {
-    if placed("codex", extra).is_some() {
-        return None;
-    }
-    extra
-        .iter()
-        .any(|part| part == CODEX_SELECTOR)
-        .then_some(CODEX_SELECTOR)
-}
-
-/// A thread id as codex writes it and the journal displays it: one
-/// plain identifier of ASCII alphanumerics and dashes, not leading with
-/// one. The id reaches argv positionally, so a spelling that could be
-/// read as a flag — or as anything but an id — is refused rather than
-/// passed on, and the attempt spawns cold.
-fn plain_thread_id(id: &str) -> bool {
-    !id.starts_with('-')
-        && !id.is_empty()
-        && id.len() <= 128
-        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
-}
-
-/// How codex is launched for this attempt. A session on offer is taken
-/// ONLY when this shape is measured and enabled against the installed
-/// CLI, and when the seat's declared sandbox class can travel with it:
-/// the resume drops the class it was opened under (measured — a thread
-/// opened `-s read-only` writes files on a bare resume), so a class that
-/// cannot be re-expressed is a cold spawn with the reason journaled,
-/// never a quiet escalation (decision 0030 ruling 2).
-///
-/// The gate is read FIRST on an offer, then the cheaper local checks,
-/// and the version probe runs LAST: a shape that is not enabled at this
-/// site declines with the token that says so (`unsupported-resume`,
-/// `restrictions-unavailable`) rather than with whatever the seat's own
-/// argv happened to lack, and an offer that was already going to be
-/// declined never spends a child process to find out which version
-/// declined it.
-///
-/// Refuses outright — before any provider work — when the seat's argv
-/// carries a session selector (`codex_selector_conflict`), on the cold
-/// path as on the warm one.
-fn codex_launch(
-    bin: &str,
-    extra: &[String],
-    workdir: &str,
-    session: Option<&str>,
-    input: &Value,
-) -> Result<LaunchPlan, String> {
-    codex_launch_and_cold(bin, extra, workdir, session, input).map(|(plan, _)| plan)
-}
-
 /// What the engine's plan composes one provider's launch into: the seat's
 /// argv with every consumed control folded in, and the managed argv that is
 /// appended last (decision 0066 rulings 1 to 4). A driver run by hand
@@ -2520,7 +2239,7 @@ fn codex_launch(
 /// part may not contend with a managed native control, nor configure a
 /// capability server; and the plan must be ready for this provider and
 /// carry only representations its launch consumes.
-fn composed_launch(
+pub(crate) fn composed_launch(
     provider: &str,
     extra: &[String],
     input: &Value,
@@ -2528,7 +2247,7 @@ fn composed_launch(
     composed_launch_with_overlay(provider, extra, input).map(|(argv, _)| argv)
 }
 
-fn composed_launch_with_overlay(
+pub(crate) fn composed_launch_with_overlay(
     provider: &str,
     extra: &[String],
     input: &Value,
@@ -2562,210 +2281,6 @@ fn composed_launch_with_overlay(
     }
     controls::compose_launch(provider, &authored, &fragment, &plan)
         .map_err(|refusal| refusal.at_launch(input))
-}
-
-/// [`codex_launch`], and beside its plan the COLD argv the same validated
-/// controls compose. A rejoin the harness rejects before any work is
-/// replaced by exactly that command, so the replacement carries the control
-/// the launch already proved rather than decoding the plan a second time —
-/// where an error once degraded to no control at all (decision 0066 ruling
-/// 2).
-fn codex_launch_and_cold(
-    bin: &str,
-    extra: &[String],
-    workdir: &str,
-    session: Option<&str>,
-    input: &Value,
-) -> Result<(LaunchPlan, Vec<String>), String> {
-    if let Some(conflict) = codex_selector_conflict(extra) {
-        return Err(format!(
-            "refusing to invoke the agent CLI: the seat's arguments carry '{conflict}', which \
-             selects a codex session to rejoin. The engine decides which session an attempt \
-             rejoins (proposed decision 0056 ruling 4); an argument that decides it instead is \
-             refused before any provider work rather than dropped in silence"
-        ));
-    }
-    // Decision 0065 rulings 4 and 5: the native controls this launch is
-    // composed with are the engine's, read from the driver input. A site
-    // the engine computed no authority for is refused, and so is an
-    // authored argument that reaches the same capability — `--search`, a
-    // `web_search` config assignment, even the OFF pair itself — because
-    // ordering two controls against each other is not a ruling.
-    let composed = composed_launch("codex", extra, input)?;
-    // The engine's isolation intent refuses a shape Codex's declared verdicts
-    // do not admit, before any provider work, and the isolation options
-    // follow the composition (U9c2).
-    let edge = mcp::Edge::new(input);
-    let isolated = mcp::isolated("codex", &edge, &composed.extra, session.is_some())
-        .map_err(|refusal| refusal.at_launch())?;
-    let (argv, store) = (isolated.argv.as_slice(), codex::store(input));
-    let cold = codex_cold(bin, argv, workdir, store, &composed.managed);
-    let mut plan = codex_plan(bin, &isolated, workdir, session, input, &composed.managed);
-    // Both commands this launch can spawn, the rejoin and the cold one a
-    // rejected rejoin is replaced by, are judged as composed.
-    let (rejoin, isolating) = (plan.rejoining.is_some(), &argv[composed.extra.len()..]);
-    codex::inline_final(input, &composed, isolating, workdir, &plan.command, rejoin)?;
-    codex::inline_final(input, &composed, isolating, workdir, &cold, false)?;
-    // Each serves only what the final check returns, checked on its own
-    // (rebuild units 14 and 15): the rejoin with the session it rejoins, and
-    // the cold replacement with none, so a replacement is never checked, or
-    // counted, as the rejoin it replaces. The check is handed the store its
-    // profile denies.
-    let chosen = |session| crate::native_controls::Serving {
-        program: bin,
-        workdir,
-        store,
-        session,
-        ..Default::default()
-    };
-    let session = plan.rejoining.clone();
-    plan.command = served(
-        "codex",
-        plan.command,
-        extra,
-        &edge,
-        chosen(session.as_deref()),
-    )?;
-    let cold = served("codex", cold, extra, &edge, chosen(None))?;
-    Ok((plan, cold))
-}
-
-/// The plan of one validated codex launch: `isolated` holds what
-/// [`composed_launch`] composed with the isolation options behind it, and
-/// `managed` what it appends; nothing here can refuse. An offer is declined
-/// as `restrictions-unavailable` where the launch's isolation does not admit
-/// its resume shape, as every adapter's is (U9c2).
-fn codex_plan(
-    bin: &str,
-    isolated: &mcp::Isolated,
-    workdir: &str,
-    session: Option<&str>,
-    input: &Value,
-    managed: &[String],
-) -> LaunchPlan {
-    let (extra, store) = (isolated.argv.as_slice(), codex::store(input));
-    let gate = match resume_gate(input, CODEX_SHAPE) {
-        ResumeGate::Enabled { .. } if !isolated.resumes("codex", CODEX_SHAPE) => {
-            ResumeGate::Disabled("restrictions-unavailable")
-        }
-        gate => gate,
-    };
-    let probe = vec![bin.to_string(), "--version".to_string()];
-    let cold = |refusal: Option<&'static str>, version: Option<String>| LaunchPlan {
-        command: codex_cold(bin, extra, workdir, store, managed),
-        rejoining: None,
-        refusal,
-        sandbox: None,
-        kind: TranscriptKind::CodexThread.label(),
-        harness_version: version,
-        wrapper_digest: None,
-        // A codex thread is a rollout on disk: it outlives its
-        // invocation, which is what made decision 0030 possible at all.
-        persistent: true,
-        confirms_from_locator: true,
-        effort: None,
-    };
-    // No offer: a cold spawn with no refusal to report, and a version
-    // probe only where the shape is enabled and a confirmed root would
-    // therefore be worth recording for the next retry.
-    let Some(session) = session else {
-        let qualification = qualify(&gate, &probe, None);
-        return cold(None, qualification.observed);
-    };
-    // A closed gate names ITS reason: under an unmeasured shape the
-    // offer is declined because the shape is unmeasured, whatever the
-    // seat's argv did or did not declare.
-    if let ResumeGate::Disabled(reason) = &gate {
-        return cold(Some(reason), None);
-    }
-    if !plain_thread_id(session) {
-        return cold(Some("invalid-session-id"), None);
-    }
-    let (command, class) = match codex_rejoin(bin, extra, workdir, store, managed, session) {
-        Ok(rejoin) => rejoin,
-        Err(refusal) => return cold(Some(refusal), None),
-    };
-    let qualification = qualify(&gate, &probe, originating_harness_version(input));
-    if let Some(refusal) = qualification.refusal {
-        return cold(Some(refusal), qualification.observed);
-    }
-    LaunchPlan {
-        command,
-        rejoining: Some(session.to_string()),
-        refusal: None,
-        sandbox: Some(class),
-        kind: TranscriptKind::CodexThread.label(),
-        harness_version: qualification.observed,
-        wrapper_digest: None,
-        persistent: true,
-        confirms_from_locator: true,
-        effort: None,
-    }
-}
-
-/// The rejoin command of one validated Codex launch and the class it
-/// re-imposes, or the token that declines the rejoin (rebuild unit
-/// 13-fix-c, R4): the ONE builder the driver's plan and the final check's
-/// rebuild ([`serving_command`]) share, so the rejoin checked is the rejoin
-/// spawned. Pure: it reads nothing but its arguments. The class is the
-/// engine's permission profile bound to `workdir` and `store` where a store
-/// is handed (U9c2).
-fn codex_rejoin(
-    bin: &str,
-    extra: &[String],
-    workdir: &str,
-    store: Option<&str>,
-    managed: &[String],
-    session: &str,
-) -> Result<(Vec<String>, String), &'static str> {
-    // The effort pin leaves the argv FIRST, for the same reason the
-    // sandbox class does: `codex exec resume` takes neither as a flag,
-    // and both go back in as `-c key=value`. Splitting it here also
-    // keeps it out of the allow-list check below, which would otherwise
-    // read a pin the engine placed as an incompatible argv and drop the
-    // whole session over it.
-    let (effort, remainder) = split_effort(extra);
-    let (class, passthrough) = split_codex_sandbox(&remainder);
-    let Some(class) = class else {
-        return Err("sandbox-unavailable");
-    };
-    if !CODEX_SANDBOX_CLASSES.contains(&class.as_str()) {
-        return Err("unsupported-sandbox");
-    }
-    // The rest of the seat's argv has to be safe to carry across, part
-    // by part: a second sandbox expression could outrank the one
-    // re-imposed here, and last-write-wins is not a thing to gamble a
-    // restriction on.
-    if codex_resume_blocker(&passthrough).is_some() {
-        return Err("incompatible-argv");
-    }
-    let mut command = vec![
-        bin.to_string(),
-        "exec".into(),
-        "resume".into(),
-        "--json".into(),
-    ];
-    command.extend(codex::rejoined(&class, Bound { workdir, store }));
-    // The rejoined thread carries the effort it was opened under only
-    // because it is re-expressed here: a resume drops what it was given,
-    // exactly as it drops the sandbox class.
-    if let Some(effort) = &effort {
-        command.push("-c".into());
-        command.push(codex_effort_config(effort));
-    }
-    command.extend(passthrough);
-    // The managed native controls ride the rejoin exactly as they ride a
-    // cold spawn (decision 0065 ruling 4): a resume drops what it was
-    // given, so a search switched off cold must be switched off again
-    // here. They never passed through `codex_resume_blocker` — that
-    // allow-list judges what the SEAT wrote, and an authored `-c` still
-    // turns the rejoin cold — and they sit before the two positionals.
-    command.extend(managed.iter().cloned());
-    command.push(session.to_string());
-    // The prompt still arrives on stdin, which `codex exec resume` reads
-    // only when the prompt positional is `-` (verified against 0.148.0).
-    command.push("-".into());
-    Ok((command, class))
 }
 
 /// The complete serving command one built-in driver spawns for a composed
@@ -2836,625 +2351,6 @@ pub(crate) fn serving_command(
         }
         ServingShape::Qoder => Err("a qoder command, which no modelled grammar reads back"),
         ServingShape::Agy => Err("an agy command, which no modelled grammar reads back"),
-    }
-}
-
-/// The command a Codex launch WOULD spawn for this driver argv and input,
-/// composed and refused exactly as a real launch composes it — the same
-/// function, read for its argv. It exists so the chain decision 0065 rests
-/// on can be proved end to end without a provider: a compiled seat's
-/// resolved native controls, handed over as the engine hands them, arriving
-/// in the harness's argv. It reads the composition alone, beneath the
-/// driver's door (`codex::launch_on_host`): it observes no host, requires
-/// no store and checks no path a profile names, so compile, which has no
-/// run's store, can read an adapter's command through it (U9c2).
-pub fn codex_command(
-    bin: &str,
-    extra: &[String],
-    workdir: &str,
-    session: Option<&str>,
-    input: &Value,
-) -> Result<Vec<String>, String> {
-    codex_launch(bin, extra, workdir, session, input).map(|plan| plan.command)
-}
-
-/// The same reading of a Claude launch.
-pub fn claude_command(
-    bin: &str,
-    extra: &[String],
-    session: Option<&str>,
-    input: &Value,
-) -> Result<Vec<String>, String> {
-    claude_launch(bin, extra, session, input, CLAUDE_SHAPE, None).map(|plan| plan.command)
-}
-
-/// The same reading of a LaneTally launch: claude's, composed and checked
-/// under the wrapper's own name and shape, as the launch runs it
-/// (operator ruling of 2026-09-30, unit 22-fix-b).
-pub fn lanetally_command(
-    bin: &str,
-    extra: &[String],
-    session: Option<&str>,
-    input: &Value,
-) -> Result<Vec<String>, String> {
-    claude_launch(bin, extra, session, input, claude_shape(true), None).map(|plan| plan.command)
-}
-
-/// Every claude flag that selects, copies or relocates a conversation.
-/// This list takes a value, [`CLAUDE_SELECTORS_BARE`] stands alone; both
-/// are read from the installed CLI's own help (2.1.266).
-///
-/// This is a list of what may NOT appear rather than an allow-list,
-/// because unlike `codex exec resume` — which takes a strict subset and
-/// therefore fails loudly on anything else — `claude` accepts these
-/// beside `--resume` and resolves the conflict itself. `--bg` with
-/// `--resume` "starts a copy and says so when the session is already
-/// running"; `--fork-session` creates a new id. A copy is not a rejoin,
-/// and neither is a fork. The final check reads the bare list too, so a
-/// switch the grammar types as `Switch` is a selector there as here
-/// (rebuild unit 13, review F4).
-const CLAUDE_SELECTORS_WITH_VALUE: [&str; 5] =
-    ["-r", "--resume", "--session-id", "--from-pr", "--teleport"];
-
-/// The NAME of the first part of the seat's argv that selects a
-/// conversation, if there is one. The name alone: a joined spelling's
-/// value is a session id, a PR number or a URL, and the refusal that
-/// names it reaches `Result.error` and the journal, where no argv value
-/// may be copied (AS3).
-///
-/// Checked on the COLD and gate paths as much as on the resume path
-/// (proposed decision 0056 ruling 6): an ambient `--continue` left in a
-/// seat's passthrough would silently rejoin whatever conversation the
-/// working directory last held, which is worse on a cold path than on a
-/// warm one — nothing chose it. A cold-inadmissible setting refuses
-/// before any provider work rather than being dropped in silence.
-///
-/// Where the argv parses under the claude grammar, LaneTally's too, the
-/// selector is a node whose effect is a session or whose canonical name is
-/// listed, named in the spelling it was written in (rebuild unit 13); a
-/// value is never read as one.
-fn claude_selector_conflict(extra: &[String]) -> Option<&'static str> {
-    if let Some(command) = placed("claude", extra) {
-        let listed = || {
-            CLAUDE_SELECTORS_WITH_VALUE
-                .iter()
-                .chain(CLAUDE_SELECTORS_BARE.iter())
-        };
-        return command
-            .nodes
-            .iter()
-            .find(|node| {
-                node.spec.effect == crate::native_controls::grammar::Effect::Session
-                    || listed().any(|selector| *selector == node.name())
-            })
-            .map(|node| {
-                listed()
-                    .find(|selector| **selector == node.spelling)
-                    .copied()
-                    .unwrap_or(node.name())
-            });
-    }
-    extra.iter().find_map(|part| {
-        let name = part.split_once('=').map_or(part.as_str(), |(name, _)| name);
-        CLAUDE_SELECTORS_WITH_VALUE
-            .iter()
-            .chain(CLAUDE_SELECTORS_BARE.iter())
-            .find(|selector| **selector == name)
-            .copied()
-    })
-}
-
-/// One authoritative claude restriction control, canonicalized across
-/// the spellings the installed 2.1.266 help gives it. The boolean says
-/// whether the measured grammar requires a value: `--strict-mcp-config`
-/// stands alone, while `--permission-mode`, `--model`, `--effort`,
-/// `--tools`, `--mcp-config` and the allowed/disallowed tool lists each
-/// take at least one. `--allowedTools`/`--allowed-tools` are ONE control
-/// under two names, so a second spelling is a duplicate rather than a
-/// companion.
-fn claude_restriction_control(part: &str) -> Option<(&'static str, bool)> {
-    let name = part.split_once('=').map_or(part, |(name, _)| name);
-    Some(match name {
-        "--permission-mode" => ("--permission-mode", true),
-        "--tools" => ("--tools", true),
-        "--strict-mcp-config" => ("--strict-mcp-config", false),
-        "--mcp-config" => ("--mcp-config", true),
-        "--allowedTools" | "--allowed-tools" => ("--allowedTools", true),
-        "--disallowedTools" | "--disallowed-tools" => ("--disallowedTools", true),
-        "--model" => ("--model", true),
-        "--effort" => ("--effort", true),
-        _ => return None,
-    })
-}
-
-/// The first authoritative claude restriction that is duplicated or
-/// malformed, if there is one (AS3; proposed decision 0056 ruling 6).
-///
-/// The controls are the ones the engine composes the current restriction
-/// plan from. A last-wins CLI resolves a second copy in the seat's own
-/// favour, which is how a permission mode, tool list, MCP document,
-/// allowed-tools list, model or effort could silently replace the plan
-/// the operator believes applies — so a duplicate is refused before any
-/// provider work rather than appended and gambled on. The same walk
-/// enforces the measured arity: a value-taking control with nothing after
-/// it, or with the next flag where its value belongs, is malformed.
-///
-/// `false` for a control that stands alone, `true` for one that takes a
-/// value. Only the flag's NAME decides; the value is never classified.
-///
-/// Where the argv parses, the controls are its nodes, each by canonical
-/// name (rebuild unit 13): the grammar has already refused a missing value
-/// and a duplicate of every control it admits once, so what is left is a
-/// repeated `--mcp-config` and a split value that is the lone `-`.
-fn claude_restriction_conflict(extra: &[String]) -> Option<String> {
-    let doubled = |control: &str| {
-        format!(
-            "refusing to invoke the agent CLI: the seat's arguments carry '{control}' more than \
-             once, and the CLI resolves a duplicate last-wins against the current restriction \
-             plan the engine composed (proposed decision 0056 ruling 6)"
-        )
-    };
-    let valueless = |control: &str| {
-        format!(
-            "refusing to invoke the agent CLI: the seat's arguments carry '{control}' with no \
-             value, which the measured grammar requires"
-        )
-    };
-    if let Some(command) = placed("claude", extra) {
-        let mut seen: Vec<&'static str> = Vec::new();
-        for node in &command.nodes {
-            let Some((control, takes_value)) = claude_restriction_control(node.name()) else {
-                continue;
-            };
-            if seen.contains(&control) {
-                return Some(doubled(control));
-            }
-            seen.push(control);
-            if takes_value && !node.joined && node.values[0].starts_with('-') {
-                return Some(valueless(control));
-            }
-        }
-        return None;
-    }
-    let mut seen: Vec<&'static str> = Vec::new();
-    let mut index = 0;
-    while index < extra.len() {
-        let part = &extra[index];
-        if let Some((control, takes_value)) = claude_restriction_control(part) {
-            if seen.contains(&control) {
-                return Some(doubled(control));
-            }
-            seen.push(control);
-            if takes_value && !part.contains('=') {
-                match extra.get(index + 1) {
-                    // A value that starts with `-` is the next flag, not
-                    // this control's value; the empty string `--tools ""`
-                    // is the one admitted empty value and does not.
-                    Some(value) if !value.starts_with('-') => index += 1,
-                    _ => return Some(valueless(control)),
-                }
-            }
-        }
-        index += 1;
-    }
-    None
-}
-
-/// The cold argv for the claude stream: the print/stream-json shape this
-/// driver has always used, then the seat's own composed passthrough —
-/// the permission mode, the model and effort, `--tools ""`, the strict
-/// MCP config and the boxed workspace fragment the engine put there.
-fn claude_cold(bin: &str, extra: &[String]) -> Vec<String> {
-    let mut command = vec![
-        bin.to_string(),
-        "-p".into(),
-        "--output-format".into(),
-        "stream-json".into(),
-        "--verbose".into(),
-    ];
-    command.extend(extra.iter().cloned());
-    command
-}
-
-/// The claude command a launch spawns: [`claude_cold`], and for a rejoin
-/// exactly `--resume <id>` after it. The ONE builder the launch and the
-/// final check's rebuild share (rebuild unit 13-fix-c, R4).
-fn claude_serving(bin: &str, extra: &[String], rejoining: Option<&str>) -> Vec<String> {
-    let mut command = claude_cold(bin, extra);
-    if let Some(id) = rejoining {
-        command.push("--resume".into());
-        command.push(id.to_string());
-    }
-    command
-}
-
-/// A claude session identifier as the CLI mints and takes one: the
-/// installed help calls `--session-id` a UUID, and `--resume` takes that
-/// same identifier. The id reaches argv as `--resume`'s value, so a
-/// spelling that could be read as a flag — or as a picker search term,
-/// which is what a bare `-r` opens — is refused rather than passed on.
-fn plain_claude_session(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 80
-        && id.chars().next().is_some_and(|c| c.is_ascii_alphanumeric())
-        && id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-}
-
-/// How claude — and LaneTally's wrapper over the same harness — is
-/// launched for this attempt.
-///
-/// The resume path is exactly `--resume <owned-id>` appended to the cold
-/// argv, so the current restriction plan the engine composed is the plan
-/// that applies: the permission mode, the model and effort, `--tools ""`,
-/// the strict MCP config, the current MCP document and the allowed
-/// workspace tool where boxed all travel unchanged. Nothing is added on
-/// the resume path that the cold path does not also carry, which is what
-/// makes "the class is re-imposed, never inherited" checkable by reading
-/// one argv rather than reasoning about precedence.
-///
-/// Deliberately NOT done here, each for a measured reason from the
-/// installed 2.1.266 help: no bare `-r`/`--resume` (the value is
-/// optional and omitting it opens an interactive picker); no
-/// `-c/--continue` (it picks by directory, not by identity); no
-/// `--fork-session` and no user `--session-id` beside a resume (both
-/// produce a different session); no background, cloud, teleport or
-/// worktree selector (`--bg` with `--resume` may start a COPY); and no
-/// reliance on new `--system-prompt` text overriding what the
-/// conversation recorded, because `--system-prompt-snapshot` defaults to
-/// `on` and says the recorded prompt is replayed verbatim on every
-/// resume. The current task and result instruction therefore stay on the
-/// current user-input path, which is stdin, exactly as on a cold launch.
-fn claude_launch(
-    bin: &str,
-    extra: &[String],
-    session: Option<&str>,
-    input: &Value,
-    shape: &str,
-    wrapper_digest: Option<String>,
-) -> Result<LaunchPlan, String> {
-    // Decision 0065 rulings 4 and 5, as on the codex path: the engine's
-    // plan or a refusal, and no authored list that admits a native tool
-    // the realm did not grant. The held tools are then folded into the
-    // seat's OWN lists, once, so the hands fragment's empty tool list
-    // gains exactly what is held, `mcp__brokkr__workspace` stays allowed
-    // and strict MCP configuration stays — and the duplicate and arity
-    // refusals below judge the argv that will actually run. A list the
-    // seat wrote as `--allowed-tools` or `--disallowedTools=…` is the same
-    // list (design D6), found through the one alias reading this launch
-    // already owns, so a local permission is kept rather than refused as
-    // a duplicate of the engine's own flag.
-    //
-    // Decision 0066 ruling 3 (finding H3): EVERY representation the plan
-    // carries is consumed here or the launch refuses — a managed list
-    // argument such as `--disallowedTools WebSearch` joins the same deny
-    // list a selection contributes to, and a restriction transport rides
-    // verbatim. Consuming the selection alone recorded such an OFF and
-    // never delivered it. LaneTally forwards claude's grammar, and is
-    // composed under its own name so it inherits no floor but its own.
-    let provider = match shape {
-        LANETALLY_SHAPE => "lanetally",
-        _ => "claude",
-    };
-    // The session and duplicate/arity refusals judge the argv the seat was
-    // handed, BEFORE the plan is composed into it: the composition emits
-    // each list flag exactly once, so a duplicate in the final command can
-    // only have come from the seat, and naming it in the seat's own words
-    // (proposed decision 0056 ruling 6) is more use than naming it in the
-    // grammar's.
-    if let Some(conflict) = claude_selector_conflict(extra) {
-        return Err(format!(
-            "refusing to invoke the agent CLI: the seat's arguments carry '{conflict}', which \
-             selects, copies or relocates a conversation. The engine decides which session an \
-             attempt rejoins (proposed decision 0056 ruling 4); an argument that decides it \
-             instead is refused before any provider work rather than dropped in silence"
-        ));
-    }
-    if let Some(conflict) = claude_restriction_conflict(extra) {
-        return Err(conflict);
-    }
-    let composed = composed_launch(provider, extra, input)?;
-    let handed = extra;
-    // The engine's isolated configuration, cold, replacing and on every
-    // rejoin alike.
-    let edge = mcp::Edge::new(input);
-    let isolated = mcp::isolated(provider, &edge, &composed.extra, session.is_some())
-        .map_err(|refusal| refusal.at_launch())?;
-    let extra = isolated.argv.as_slice();
-    // `--no-session-persistence` is admitted — it is a legitimate thing
-    // for a seat to want — and it makes the shape nonresumable, which is
-    // a fact the launch row reports rather than a setting to strip.
-    // Read as the parsed switch where the argv parses (rebuild unit 13).
-    let switch = "--no-session-persistence";
-    let persistent = match placed(provider, extra) {
-        Some(command) => !command.nodes.iter().any(|node| node.name() == switch),
-        None => !extra.iter().any(|part| part == switch),
-    };
-    let gate = resume_gate(input, shape);
-    let probe = vec![bin.to_string(), "--version".to_string()];
-    let plan = |rejoining: Option<String>,
-                refusal: Option<&'static str>,
-                version: Option<String>| LaunchPlan {
-        command: claude_serving(bin, extra, rejoining.as_deref()),
-        rejoining,
-        refusal,
-        sandbox: None,
-        kind: TranscriptKind::ClaudeSession.label(),
-        harness_version: version,
-        wrapper_digest: wrapper_digest.clone(),
-        persistent,
-        confirms_from_locator: true,
-        effort: None,
-    };
-    // A launch serves only what the final check returns (rebuild units 14
-    // and 15): a cold one with no session, a rejoin with the one it rejoins.
-    let workdir = input.get("workdir").and_then(Value::as_str).unwrap_or("");
-    let served_plan = |mut launch: LaunchPlan| {
-        let chosen = crate::native_controls::Serving {
-            program: bin,
-            workdir,
-            session: launch.rejoining.as_deref(),
-            ..Default::default()
-        };
-        launch.command = served(provider, launch.command, handed, &edge, chosen)?;
-        Ok(launch)
-    };
-    let Some(session) = session else {
-        let qualification = qualify(&gate, &probe, None);
-        return served_plan(plan(None, None, qualification.observed));
-    };
-    // The gate first, as on the codex and dsh paths: a closed gate names
-    // its own reason, whatever the offered id or the seat's argv looks
-    // like.
-    if let ResumeGate::Disabled(reason) = &gate {
-        return served_plan(plan(None, Some(reason), None));
-    }
-    if !isolated.resumes(provider, shape) {
-        return served_plan(plan(None, Some("restrictions-unavailable"), None));
-    }
-    if !plain_claude_session(session) {
-        return served_plan(plan(None, Some("invalid-session-id"), None));
-    }
-    if !persistent {
-        return served_plan(plan(None, Some("nonpersistent-session"), None));
-    }
-    let qualification = qualify(&gate, &probe, originating_harness_version(input));
-    match qualification.refusal {
-        Some(refusal) => served_plan(plan(None, Some(refusal), qualification.observed)),
-        None => served_plan(plan(
-            Some(session.to_string()),
-            None,
-            qualification.observed,
-        )),
-    }
-}
-
-/// Spawn codex, write the prompt to its stdin, and fold its stable
-/// `exec --json` JSONL live. Shared by the cold and resume argvs so the
-/// two paths differ in exactly one thing: the command line.
-fn invoke_codex(
-    model_pin: Option<&str>,
-    prompt: &str,
-    workdir: &str,
-    bindings: &[secret::BoundSecret],
-    hold: &mut LaunchHold,
-    probe_bound: &mut ProbeAnswer,
-    emit: &mut impl FnMut(&Emitted),
-) -> Result<Invocation, String> {
-    let mut transcript = Transcript::resolve(TranscriptKind::CodexThread)?;
-    // A rejoin already knows the thread it is writing to, so the locator
-    // is held before the first byte arrives.
-    let mut echo = CodexThreadEcho::new(bindings);
-    if let Some(handle) = &hold.plan.rejoining {
-        echo.locate(transcript.home(), Ident::from_offered(handle));
-    }
-    // The zero-event fallback's lower bound, at the full precision a
-    // rollout row and file time carry: a turn written at `…:00.100Z`
-    // before this invocation's `…:00.900Z` start is history, not this
-    // seat's refusal (decision 0053's boundary).
-    let started = epoch_now_nanos();
-    let (mut child, stderr_thread) = spawn_fed(&hold.plan.command, prompt, workdir, bindings)?;
-    let mut session_meta = Map::new();
-    let mut turn = 0;
-    let mut refusal: Option<PreSessionRefusal> = None;
-    let mut stopped = false;
-    let status = {
-        let mut watch = |data: &Emitted| hold.observe(data, emit);
-        for line in std::io::BufReader::new(child.stdout.take().expect("piped")).lines() {
-            let Ok(line) = line else { break };
-            let Ok(event) = serde_json::from_str::<Value>(&line) else {
-                continue;
-            };
-            let row = Row::new(&event, bindings);
-            let answer = probe_bound.answers(AdapterKind::Codex, &row);
-            let classified = probe::fold_capturing(probe_bound, answer, &mut watch, |emit| {
-                fold_codex_row(
-                    &row,
-                    &mut turn,
-                    &mut session_meta,
-                    &mut transcript,
-                    &mut echo,
-                    &mut |data| emit(data),
-                )
-            });
-            refusal = refusal.or(classified);
-            // The answer is the probe's whole report: stop the harness
-            // here instead of folding to EOF and waiting out a hang.
-            if probe_bound.answered() {
-                stopped = true;
-                break;
-            }
-        }
-        if stopped {
-            conclude_harness(&mut child)?
-        } else {
-            io_context(child.wait(), stream_turn::UNCONCLUDED)?
-        }
-    };
-    let captured = stderr_thread.take(stopped);
-    let stderr = captured.evidence(|raw| secret::mask_text(raw, bindings));
-    // Read the rollout on exit even if no turn completed. An earlier
-    // stream model still wins over the rollout and the pinned stderr echo.
-    let (model, effort) = echo.echo();
-    if let Some(model) = model {
-        session_meta
-            .entry("model")
-            .or_insert_with(|| Value::String(model));
-    }
-    if let Some(effort) = effort {
-        session_meta
-            .entry("effort")
-            .or_insert_with(|| Value::String(effort));
-    }
-    if !session_meta.contains_key("model") {
-        if let Some(model) = model_in_header(&stderr, model_pin) {
-            session_meta.insert("model".into(), Value::String(model));
-        }
-    }
-    // Decision 0103 ruling 1(a): a codex that ended before its first turn
-    // with no refusal on the stream is read from the thread record's own
-    // error, through the locator decision 0035 already holds. It is read
-    // here alone, on that early exit, so a normal seat pays nothing.
-    if refusal.is_none() && turn == 0 {
-        refusal = codex_early_refusal(&mut echo, transcript.home(), started, workdir);
-    }
-    transcript.finish(&mut session_meta, &mut |data: &Emitted| {
-        hold.observe(data, emit)
-    });
-    Ok(Invocation {
-        exit_code: lost::exit_code(status),
-        session_meta,
-        notes: String::new(),
-        stderr,
-        state: None,
-        refusal,
-        answer: probe_bound.take(),
-        launch: LaunchTerminal::Cold,
-        result_exists: None,
-    })
-}
-
-/// The chain's last resort for a codex that ended before its first turn
-/// with no stream refusal: its announced thread, else the one rollout
-/// this invocation wrote and correlated to it. One clock reading serves
-/// both reads; `started_nanos` is the invocation's start at nanosecond
-/// precision, the boundary the record's rows and file time are held to.
-fn codex_early_refusal(
-    echo: &mut CodexThreadEcho<'_>,
-    home: &std::path::Path,
-    started_nanos: Option<i128>,
-    workdir: &str,
-) -> Option<PreSessionRefusal> {
-    let started_nanos = started_nanos?;
-    let now = Now::read();
-    echo.refusal(started_nanos, workdir, now.as_ref())
-        .or_else(|| echo.unannounced_refusal(home, started_nanos, workdir, now.as_ref()))
-}
-
-/// The dsh headless invocation. It does NOT converge on `run_cli`'s
-/// buffered `wait_with_output`: that is what left a dsh seat silent from
-/// `harness-started` to process exit — the wager challenger run
-/// scaffold-tool-grants-per-stack-b-58476f86 sat at journal seq 5 for an
-/// entire implement seat with no evidence it was alive but a process
-/// table. Instead the child's own session transcript is followed as it
-/// grows, so each assistant turn advances the journal while the seat
-/// works, the way the claude fold does with stream-json.
-///
-/// stdin and stdout are `/dev/null`: the headless runner reads no stdin
-/// and prints only its final answer, which this driver has never
-/// journaled. stderr is piped and drained on its own thread so a chatty
-/// session cannot deadlock the poll loop.
-fn invoke_dsh(
-    pinned: Pinned<'_>,
-    prompt: &str,
-    input: &Value,
-    session: Option<&str>,
-    bindings: &[secret::BoundSecret],
-    probe: &mut ProbeAnswer,
-    emit: &mut impl FnMut(&Emitted),
-) -> Result<Invocation, String> {
-    let workdir = input
-        .get("workdir")
-        .and_then(Value::as_str)
-        .unwrap_or("")
-        .to_string();
-    let launch = dsh_launch(pinned.binary, pinned.extra, &workdir, session, input)?;
-    let command = dsh_launch_command(
-        pinned.binary,
-        &launch,
-        pinned.extra,
-        prompt,
-        &workdir,
-        input,
-    )?;
-    let wait = |child: &mut Spawned| child.try_wait().map(|status| status.map(lost::exit_code));
-    dsh_launch::invoke_dsh_launch_observed(
-        launch,
-        command,
-        bindings,
-        probe,
-        emit,
-        wait,
-        &mut |_| {},
-    )
-    .map(|invocation| dsh_stderr::name_the_pin(invocation, pinned.extra))
-}
-
-/// The DSH plugin's own value-taking selectors and the launcher's control
-/// spellings. The engine decides which session a seat runs (proposed
-/// decision 0056 ruling 4) and composes every restriction the seat applies
-/// (ruling 6); a seat's argv carrying one of these would decide or
-/// override that instead, and a last-wins plugin resolves the conflict in
-/// the seat's favour. So each is refused before any provider work rather
-/// than forwarded. `--patch` is validated separately (AS3): `split_dsh_patch`
-/// admits exactly the one authorized route overlay.
-const DSH_VALUE_SELECTORS: [&str; 7] = [
-    "-o",
-    "--output-format",
-    "-s",
-    "--session",
-    "-w",
-    "--workdir",
-    "--json-schema",
-];
-const DSH_BARE_SELECTORS: [&str; 11] = [
-    "-n",
-    "--new",
-    "-r",
-    "--resume",
-    "-l",
-    "--list",
-    "-h",
-    "--help",
-    "--profile",
-    "--dump-config",
-    "--dump-default-config",
-];
-
-/// The first residual argument in the seat's argv after the engine's own
-/// model, effort and single route overlay have been extracted, as a fixed
-/// category. The engine decides which session a seat runs (proposed
-/// decision 0056 ruling 4) and composes every restriction the seat applies
-/// (ruling 6); any residual argument — a value selector, a profile or
-/// settings override, extra positional text, the option terminator, a
-/// joined/clustered spelling, `--from-default-profile` or an unverified
-/// `--verbose` — is refused before any provider work rather than
-/// forwarded. The returned category never echoes the token, its joined
-/// value, a model, an ID or a path (AS3; tasks 8.8(d)/8.10).
-fn dsh_control_conflict(extra: &[String]) -> Option<&'static str> {
-    let part = extra.first()?;
-    let name = part.split_once('=').map_or(part.as_str(), |(name, _)| name);
-    if DSH_VALUE_SELECTORS.contains(&name) || DSH_BARE_SELECTORS.contains(&name) {
-        Some("a session or restriction control the engine owns")
-    } else if name == "--from-default-profile" || name == "--verbose" {
-        Some("an unverified launcher control")
-    } else if part == "--" {
-        Some("the option terminator")
-    } else if part.starts_with('-') {
-        Some("an unrecognized or joined option")
-    } else {
-        Some("extra positional text")
     }
 }
 
@@ -3827,16 +2723,16 @@ fn resolve_dsh_root(
 /// root it intends to rejoin, the bounded reason an offer was declined,
 /// the version and composite OBSERVED on the enabled path, and the staged
 /// seat overlay that must outlive the child.
-struct DshLaunch {
-    command: Vec<String>,
-    rejoining: Option<String>,
+pub(crate) struct DshLaunch {
+    pub(crate) command: Vec<String>,
+    pub(crate) rejoining: Option<String>,
     refusal: Option<&'static str>,
     observed: Option<String>,
     wrapper_digest: Option<String>,
     /// Whether this invocation uses the plugin's `--output-format
     /// stream-json` exchange. False on the shipped cold route, where the
     /// driver folds the retained transcript instead.
-    stream_json: bool,
+    pub(crate) stream_json: bool,
     /// Fold only transcript events past this sequence: the owned root's
     /// stored boundary when rejoining, and `None` on a fresh root, whose
     /// file is this invocation's from its first event.
@@ -3850,7 +2746,7 @@ struct DshLaunch {
     /// Held for the child's lifetime; dropping it removes the staged file.
     /// Its path is the overlay the final check serves
     /// (`dsh_launch_command`).
-    overlay: DshSeatOverlay,
+    pub(crate) overlay: DshSeatOverlay,
     /// True when the seat pinned no `--effort`, so the absence is the
     /// standing and every row reads `not applicable` (decision 0035
     /// addendum 2026-09-11).
@@ -3913,7 +2809,7 @@ impl DshLaunch {
 /// without the member, or an originating root with no recorded digest
 /// declines as `unverified-harness`, ships the cold route and records no
 /// offerable root.
-fn dsh_launch(
+pub(crate) fn dsh_launch(
     bin: &str,
     extra: &[String],
     workdir: &str,
@@ -3947,66 +2843,12 @@ fn dsh_launch_resolving(
 /// What a DSH launch reads from the seat's argv once it is judged: the
 /// engine's own model, effort and single route overlay, and the serving
 /// the engine's isolation intent admits (U1c2).
-struct DshArgv {
-    model: Option<String>,
-    effort: Option<String>,
-    route: Option<String>,
-    isolation: mcp::DshIsolation,
-    web: crate::native_controls::dsh::Web,
-}
-
-/// The seat's argv as every DSH launch judges it, before any route is
-/// claimed, version probed or overlay staged ([`dsh_launch_with`]), and as
-/// doctor's reading of a DSH command judges it ([`dsh_cold_command`]).
-fn dsh_argv(extra: &[String], input: &Value, offered: bool) -> Result<DshArgv, String> {
-    // Refuse missing authority before route, version or overlay work. The
-    // web controls travel with the composition, separate from argv.
-    let (composed, web) = composed_launch_with_overlay("dsh", extra, input)?;
-    // The engine's isolation intent, before any provider work: its shapes
-    // here, and its route below, once the model pin is read (U1c2).
-    let isolated = mcp::isolated("dsh", &mcp::Edge::new(input), &composed.extra, offered)
-        .map_err(|refusal| refusal.at_launch())?;
-    let extra = composed.extra.as_slice();
-    // Original adjacency next: the three extractions below are
-    // sequential, so a control standing in another control's value slot
-    // would vanish before that slot is read (see `dsh_input_boundaries`).
-    dsh_input_boundaries(extra)?;
-    let (model, passthrough) = split_dsh_model(extra)?;
-    let (effort, passthrough) = split_effort_as("dsh", &passthrough);
-    let (route_arg, passthrough) = split_dsh_patch(&passthrough)?;
-    // The inherited selector-only deny-list is not the admission rule:
-    // after the engine's own model, effort and single route overlay are
-    // extracted, EVERY residual argument is refused before any route read,
-    // version probe, composite call or staging. The fixed category never
-    // echoes the token (AS3; tasks 8.8(d)/8.10).
-    if let Some(category) = dsh_control_conflict(&passthrough) {
-        return Err(format!(
-            "refusing to invoke the agent CLI: the seat's arguments carry {category}, which the \
-             engine owns or does not recognize (proposed decision 0056 rulings 4 and 6); it is \
-             refused before any provider work rather than resolved last-wins by the harness"
-        ));
-    }
-    // Validate the extracted model and the effort/model relationship before
-    // any provider observation, so a malformed pin refuses on the cold,
-    // offered and disabled paths alike (task 8.8(d)).
-    let pinned = model.as_deref().map(parse_dsh_model).transpose()?;
-    if effort.is_some() && model.is_none() {
-        return Err(
-            "dsh driver: `--effort` needs a `--model` beside it: the level rides the seat's \
-             default-model selection, which names its provider and model, and this driver does \
-             not read the profile's default back to restate it"
-                .to_string(),
-        );
-    }
-    let served = isolated.dsh(pinned.map(|pinned| pinned.provider), route_arg.is_some());
-    let isolation = served.map_err(|refusal| refusal.at_launch())?;
-    Ok(DshArgv {
-        model,
-        effort,
-        route: route_arg,
-        isolation,
-        web: web.unwrap_or_default(),
-    })
+pub(crate) struct DshArgv {
+    pub(crate) model: Option<String>,
+    pub(crate) effort: Option<String>,
+    pub(crate) route: Option<String>,
+    pub(crate) isolation: mcp::DshIsolation,
+    pub(crate) web: crate::native_controls::dsh::Web,
 }
 
 /// `dsh_launch` over an injected composite producer, so every drift and
@@ -4157,33 +2999,6 @@ fn dsh_launch_with(
     })
 }
 
-/// A DSH serving command up to its prompt: `<bin> --profile headless
-/// --patch <overlay>`, and where the driver qualified its stream reading,
-/// `--output-format stream-json` and then `--session <id>` for a rejoin or
-/// `--new`. The ONE builder the launch and the final check's rebuild share
-/// (rebuild unit 13-fix-c, R4); the prompt is appended last, as data.
-fn dsh_command(bin: &str, overlay: &str, stream: bool, rejoining: Option<&str>) -> Vec<String> {
-    let mut command = vec![
-        bin.to_string(),
-        "--profile".into(),
-        "headless".into(),
-        "--patch".into(),
-        overlay.to_string(),
-    ];
-    if stream {
-        command.push("--output-format".into());
-        command.push("stream-json".into());
-        match rejoining {
-            Some(id) => {
-                command.push("--session".into());
-                command.push(id.to_string());
-            }
-            None => command.push("--new".into()),
-        }
-    }
-    command
-}
-
 /// The offered root resolved beneath the admitted home, plus the sequence
 /// boundary a warm fold starts after. The complete owned target is
 /// required: a string provider ID equal to the negotiated ID, a
@@ -4255,91 +3070,6 @@ fn owned_dsh_root(
     Ok((root, boundary))
 }
 
-/// The command one DSH launch spawns: its command, then the prompt as data,
-/// and only what the final check returns, cold or with the session it
-/// rejoins (rebuild units 14 and 15).
-fn dsh_launch_command(
-    bin: &str,
-    launch: &DshLaunch,
-    handed: &[String],
-    prompt: &str,
-    workdir: &str,
-    input: &Value,
-) -> Result<Vec<String>, String> {
-    let overlay = launch.overlay.path().to_string_lossy();
-    DshServing {
-        command: launch.command.clone(),
-        overlay: &overlay,
-        stream: launch.stream_json,
-        session: launch.rejoining.as_deref(),
-    }
-    .served(bin, handed, prompt, workdir, input)
-}
-
-/// A DSH command up to its prompt and the engine's serving choices for
-/// it: the staged overlay it names, whether its stream reading
-/// qualified, and the session it rejoins (`None` cold).
-struct DshServing<'a> {
-    command: Vec<String>,
-    overlay: &'a str,
-    stream: bool,
-    session: Option<&'a str>,
-}
-
-impl DshServing<'_> {
-    /// The command ended by `prompt`, as data, and served only as the final
-    /// check returns it ([`served`]).
-    fn served(
-        self,
-        bin: &str,
-        handed: &[String],
-        prompt: &str,
-        workdir: &str,
-        input: &Value,
-    ) -> Result<Vec<String>, String> {
-        let mut command = self.command;
-        command.push(prompt.to_string());
-        let chosen = crate::native_controls::Serving {
-            program: bin,
-            workdir,
-            session: self.session,
-            overlay: Some(self.overlay),
-            stream: self.stream,
-            prompt: Some(prompt),
-            ..Default::default()
-        };
-        served("dsh", command, handed, &mcp::Edge::new(input), chosen)
-    }
-}
-
-/// The same reading of a cold DSH launch as [`codex_command`] and
-/// [`claude_command`] give of theirs (operator ruling of 2026-09-30, unit
-/// 22-fix-b): the seat's argv judged as every DSH launch judges it
-/// ([`dsh_argv`]), then the one serving command [`dsh_command`] builds,
-/// unqualified and rejoining nothing, ended by `prompt` and handed to the
-/// same final check a DSH launch serves its command through
-/// ([`dsh_launch_command`]). The overlay is named, never staged: the check reads it
-/// only as the argument it is. No route is claimed, no version probed and
-/// nothing spawned, so its admission or refusal is the final validation's
-/// alone.
-pub fn dsh_cold_command(
-    bin: &str,
-    extra: &[String],
-    workdir: &str,
-    overlay: &str,
-    prompt: &str,
-    input: &Value,
-) -> Result<Vec<String>, String> {
-    dsh_argv(extra, input, false)?;
-    DshServing {
-        command: dsh_command(bin, overlay, false, None),
-        overlay,
-        stream: false,
-        session: None,
-    }
-    .served(bin, extra, prompt, workdir, input)
-}
-
 /// `invoke_dsh` over an already-settled launch, so the qualified
 /// stream-json arm is reachable from a test without a real composite
 /// install and its node probe. Production never reaches it: its launches
@@ -4386,9 +3116,7 @@ fn spawn_dsh(
     bindings: &[secret::BoundSecret],
 ) -> Result<(Spawned, StderrCapture), String> {
     let env = dsh_child_env(launch);
-    let mut child = spawn_harness(command, workdir, Stdio::null(), stdout, &env, bindings)?;
-    let stderr_thread = drain_stderr(&mut child);
-    Ok((child, stderr_thread))
+    spawn_draining(command, workdir, Stdio::null(), stdout, &env, bindings)
 }
 
 /// Every dsh child's fixed environment: unsigned commits (CONTRIBUTING),
@@ -4529,7 +3257,7 @@ enum DshDisposition {
 /// reading the watcher did not take — it had already settled, or the line
 /// itself refused — reports no census.
 #[derive(Debug, Clone, PartialEq)]
-struct DshObservation {
+pub(crate) struct DshObservation {
     line: DshStreamLine,
     #[cfg(test)]
     census: Option<Vec<(String, std::path::PathBuf)>>,
@@ -4994,7 +3722,7 @@ fn invoke_with_stager(
     bindings: &[secret::BoundSecret],
     probe: bool,
     emit: &mut impl FnMut(&Emitted),
-    stage: impl FnMut(&str) -> Result<tempfile::NamedTempFile, String>,
+    mut stage: impl FnMut(&str) -> Result<tempfile::NamedTempFile, String>,
 ) -> Result<Invocation, String> {
     let Pinned { binary: bin, extra } = pinned;
     // MB4: every spawn of this attempt, probe and model alike, removes its sealed names.
@@ -5004,119 +3732,33 @@ fn invoke_with_stager(
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    let seat = SeatArgv::parse_for(kind, extra);
+    let model_pin = seat.model.clone();
+    let ctx = LaunchContext {
+        bin,
+        seat: &seat,
+        prompt,
+        workdir: &workdir,
+        input,
+        session,
+        bindings,
+    };
     let mut probe = ProbeAnswer::new(probe);
-    let model_pin = pinned_model(extra, probe::model_flag(kind));
-    let invocation = match kind {
-        // Same harness, same stream: LaneTally's wrapper is
-        // argv-compatible with claude (including stream-json), so the
-        // only differences ARE the binary and the shape it is measured
-        // under. No spawn-time fallback to plain `claude` when the
-        // wrapper is missing — that would silently un-capture sessions;
-        // doctor is the advisory surface, and substituting plain claude
-        // to make a resume work would be the same silent un-capture one
-        // ruling later (proposed decision 0056 ruling 5: a wrapper is
-        // qualified on its own wrapper).
-        AdapterKind::Claude | AdapterKind::Lanetally => {
-            let shape = claude_shape(kind == AdapterKind::Lanetally);
-            let plan = claude_launch(bin, extra, session, input, shape, None)?;
-            let command = plan.command.clone();
-            let mut hold = LaunchHold::new("claude", plan);
-            let mut invocation = invoke_stream_json(
-                &command, prompt, &workdir, bindings, &mut hold, &mut probe, emit,
-            )?;
-            hold.finish(emit);
-            invocation.launch = hold.terminal();
-            Ok(invocation)
-        }
-        AdapterKind::Codex => {
-            let (plan, validated_cold) =
-                codex::launch_on_host(bin, extra, &workdir, session, input, codex::present)?;
-            let mut hold = LaunchHold::new("codex", plan);
-            let mut invocation = invoke_codex(
-                model_pin, prompt, &workdir, bindings, &mut hold, &mut probe, emit,
-            )?;
-            hold.finish(emit);
-            invocation.launch = hold.terminal();
-            // Ruling 8's ONE pre-work replacement, and only on evidence
-            // that no session opened at all: the rejoin was never
-            // confirmed, no row proved the harness began work, the
-            // process ended non-zero, and no result file was delivered.
-            // A generic nonzero exit, stderr prose, missing telemetry or
-            // elapsed time proves none of that on its own, which is why
-            // all four terms are here.
-            //
-            // "Never confirmed" is load-bearing and measured, not
-            // assumed: a successful `codex exec resume --json` emits
-            // `thread.started` carrying the SAME thread id it was
-            // handed, before any turn begins. So a rejoin that actually
-            // ran can never reach this arm, whatever it exits with, and
-            // the seat is never charged twice for one attempt. A signal is
-            // no non-zero exit: the killed rejoin may have acted, so it
-            // ends lost and is never replaced (`lost`).
-            if !probe.requested()
-                && hold.unconfirmed_rejoin()
-                && !hold.began_work
-                && lost::exited_non_zero(invocation.exit_code)
-                && !delivered_result(input)
-            {
-                // The rejected child's candidates go with it: a
-                // replacement inherits none of its launch, root,
-                // locator or accounting. The cold argv IS the one the
-                // launch composed from the arguments and the capability
-                // plan it validated before the first spawn — the selector,
-                // provenance and native-control guards all ran on them —
-                // so the replacement carries the same delivered control,
-                // and nothing is decoded a second time where an error
-                // could degrade to no control (decision 0066 ruling 2).
-                // It is the command the final check returned for a cold
-                // launch, checked on its own (rebuild unit 15).
-                let cold =
-                    LaunchPlan::cold(validated_cold, "codex-thread", Some("harness-refused"));
-                let mut replacement = LaunchHold::new("codex", cold);
-                let mut outcome = invoke_codex(
-                    model_pin,
-                    prompt,
-                    &workdir,
-                    bindings,
-                    &mut replacement,
-                    &mut probe,
-                    emit,
-                )?;
-                replacement.finish(emit);
-                outcome.launch = replacement.terminal();
-                // No recursion: a failed replacement reports its own
-                // outcome, whatever that is.
-                Ok(outcome)
-            } else {
-                Ok(invocation)
-            }
-        }
-        AdapterKind::Dsh => invoke_dsh(pinned, prompt, input, session, bindings, &mut probe, emit),
-        AdapterKind::Qoder => {
-            qoder::drive(bin, extra, session.is_some(), prompt, input, bindings, emit)
-        }
-        AdapterKind::Agy => agy::drive(
-            pinned,
-            agy::StartMode {
-                session,
-                probe: probe.requested(),
-            },
-            prompt,
-            input,
-            bindings,
-            emit,
-        ),
-        AdapterKind::Exec => {
-            exec::invoke_exec(extra, prompt, &workdir, input, bindings, emit, stage)
-        }
-    }?;
+    let mut forward = |data: &Emitted| emit(data);
+    let mut typed_stage = |p: &str| stage(p).map_err(PromptStageError);
+    let mut run = DriverRun::new(&mut probe, &mut forward, &mut typed_stage);
+    let invocation = Driver::of(kind)
+        .invoke(&ctx, &mut run)
+        .map_err(|e| e.to_string())?;
     // Decision 0103 ruling 1(a): the provider and route are filled from
     // the adapter and the launch facts the driver already resolved. A
     // bare model id on a driver with no default route is a typed
     // absence, never a guess. A route outside the one form the wire reads
     // refuses the refusal before emission, by name, rather than being
     // rewritten or sent unreadable (fix round 430s4a6 L2).
-    let route = model_pin.and_then(|model| kind.served_route(model));
+    let route = model_pin
+        .as_deref()
+        .and_then(|model| kind.served_route(model));
     let mut invocation = invocation;
     if let Some(refusal) = invocation.refusal.take() {
         invocation.refusal = Some(
@@ -5142,12 +3784,12 @@ fn invoke_with_stager(
 /// and the driver has no business reading a vendor's naming as a
 /// second route. Every segment is one plain identifier and none is
 /// empty, so nothing that reaches the YAML overlay can open a row.
-struct DshModel<'a> {
-    provider: &'a str,
-    model: &'a str,
+pub(crate) struct DshModel<'a> {
+    pub(crate) provider: &'a str,
+    pub(crate) model: &'a str,
 }
 
-fn parse_dsh_model(pinned: &str) -> Result<DshModel<'_>, String> {
+pub(crate) fn parse_dsh_model(pinned: &str) -> Result<DshModel<'_>, String> {
     let plain = |part: &str| {
         !part.is_empty()
             && part
@@ -5163,167 +3805,6 @@ fn parse_dsh_model(pinned: &str) -> Result<DshModel<'_>, String> {
         );
     }
     Ok(DshModel { provider, model })
-}
-
-/// The dsh launcher takes no model flag: the model is one row of the
-/// composed profile tree (`agent-default-model`), and the launcher's
-/// only override channel is `--patch <overlay.yml>`, applied last. So
-/// the adapter data says `model_flag: "--model"` — the pinning grammar
-/// every provider shares — and this driver is where `--model <id>`
-/// becomes the overlay dsh actually reads. Everything after `--` that
-/// is not that pair passes through to the launcher unchanged.
-///
-/// Where the argv parses under the dsh grammar the model is its one
-/// `--model` node, read from the grammar's parse (rebuild unit 13); the
-/// grammar admits the same separate spelling alone, so both readings agree
-/// on every argv both accept.
-fn split_dsh_model(extra: &[String]) -> Result<(Option<String>, Vec<String>), String> {
-    if let Some(command) = placed("dsh", extra) {
-        return dsh_placed(
-            extra,
-            &command,
-            "--model",
-            "dsh driver: --model needs a model id after it",
-        );
-    }
-    let mut model = None;
-    let mut passthrough = Vec::with_capacity(extra.len());
-    let mut parts = extra.iter();
-    while let Some(part) = parts.next() {
-        if part == "--model" {
-            let id = parts
-                .next()
-                .ok_or_else(|| "dsh driver: --model needs a model id after it".to_string())?;
-            if id.is_empty() || id.starts_with('-') {
-                return Err("dsh driver: --model needs a model id after it".to_string());
-            }
-            if model.replace(id.clone()).is_some() {
-                return Err("dsh driver: --model given twice".to_string());
-            }
-        } else if part.starts_with("--model") {
-            // Only the separate `--model <id>` spelling is admitted; a
-            // joined spelling is refused before any provider observation.
-            return Err("dsh driver: --model needs a model id after it".to_string());
-        } else {
-            passthrough.push(part.clone());
-        }
-    }
-    Ok((model, passthrough))
-}
-
-/// Each authorized DSH control's value slot, read in the argv the SEAT
-/// actually wrote. The three extractions below run in sequence, and each
-/// removes its own flag with its value before the next one looks; so a
-/// control that stood in a LATER control's value slot disappears by the
-/// time that later control is split, and what was positional text behind
-/// it slides into the emptied slot. `--effort --model <id> high` would
-/// then read as a valid level, and `--patch --model <id> <path>` or
-/// `--patch --effort[=]<level> <path>` as a valid overlay path — three
-/// arguments admitted from an argv that never offered any of them.
-///
-/// So DSH-local admission checks the original adjacency first: a value
-/// slot occupied by a flag-shaped token is refused by the field that
-/// owns the slot, before any extraction, route read, version probe,
-/// composite call or staging. The shared effort splitter is untouched
-/// and keeps its behaviour for every other adapter; this pass only
-/// refuses argv the DSH arm must never admit. The fixed field never
-/// echoes the occupying token, its joined value, a model or a path
-/// (AS3; tasks 8.8(d)/8.10).
-///
-/// A slot with nothing in it at all is not this pass's business: a bare
-/// `--model` or `--patch` is refused by arity in its own splitter, and a
-/// bare `--effort` stays in the argv as the residual the shared splitter
-/// declines to drop in silence.
-fn dsh_input_boundaries(extra: &[String]) -> Result<(), String> {
-    let mut parts = extra.iter();
-    while let Some(part) = parts.next() {
-        let refusal = match part.as_str() {
-            "--model" => "dsh driver: --model needs a model id after it",
-            "--patch" => "dsh driver: --patch needs an overlay path after it",
-            "--effort" => "dsh driver: --effort needs a level after it",
-            // Every other spelling — a joined control, a residual, a
-            // value — claims no separate slot, so the walk moves on by
-            // one and the splitters and the residual rule judge it.
-            _ => continue,
-        };
-        // The one part after the flag is its value. It is consumed here
-        // either way: a control's value is never re-read as a control.
-        if parts.next().is_some_and(|value| value.starts_with('-')) {
-            return Err(refusal.to_string());
-        }
-    }
-    Ok(())
-}
-
-/// Split the seat's single `--patch` value out of the passthrough. One
-/// exact `--patch` with a non-empty, non-flag value is the only admitted
-/// shape; a second `--patch`, a bare `--patch` and any other `--patch…`
-/// spelling are refused by arity before staging, never forwarded and never
-/// dropped to make the launch admissible (AS3; design D6 mechanism 1).
-/// Where the argv parses under the dsh grammar the overlay is its one
-/// `--patch` node, as [`split_dsh_model`] reads the model (rebuild unit 13).
-fn split_dsh_patch(extra: &[String]) -> Result<(Option<String>, Vec<String>), String> {
-    if let Some(command) = placed("dsh", extra) {
-        return dsh_placed(
-            extra,
-            &command,
-            "--patch",
-            "dsh driver: --patch needs an overlay path after it",
-        );
-    }
-    let mut route = None;
-    let mut passthrough = Vec::with_capacity(extra.len());
-    let mut parts = extra.iter();
-    while let Some(part) = parts.next() {
-        if part == "--patch" {
-            let value = parts
-                .next()
-                .ok_or_else(|| "dsh driver: --patch needs an overlay path after it".to_string())?;
-            // A flag-shaped value is refused HERE, by arity, exactly as
-            // `split_dsh_model` refuses one: any leading `-`, not only a
-            // long option's `--`. A single-dash launcher spelling taken
-            // as the overlay path would otherwise be carried past the
-            // admission rule into the route read (AS3; task 8.8(d)).
-            if value.is_empty() || value.starts_with('-') {
-                return Err("dsh driver: --patch needs an overlay path after it".to_string());
-            }
-            if route.replace(value.clone()).is_some() {
-                return Err("dsh driver: --patch given twice".to_string());
-            }
-        } else if part.starts_with("--patch") {
-            return Err(
-                "dsh driver: only the one separate `--patch <overlay>` spelling is admitted"
-                    .to_string(),
-            );
-        } else {
-            passthrough.push(part.clone());
-        }
-    }
-    Ok((route, passthrough))
-}
-
-/// The value of the one dsh option `name` in a parsed argv, and the parts
-/// that pass through, which are every part the option did not occupy
-/// (rebuild unit 13). The grammar places the option once, in its separate
-/// spelling, with a value that does not read as an option; an empty value
-/// is refused as the splitter always refused it.
-fn dsh_placed(
-    extra: &[String],
-    command: &crate::native_controls::grammar::Command,
-    name: &str,
-    refusal: &str,
-) -> Result<(Option<String>, Vec<String>), String> {
-    let node = command.nodes.iter().find(|node| node.name() == name);
-    let taken = node.map_or(0..0, |node| node.at..node.at + node.tokens);
-    let value = node.map(|node| node.values[0].clone());
-    if value.as_deref() == Some("") {
-        return Err(refusal.to_string());
-    }
-    let passthrough = (0..extra.len())
-        .filter(|at| !taken.contains(at))
-        .map(|at| extra[at].clone())
-        .collect();
-    Ok((value, passthrough))
 }
 
 /// The pinned-model row of the seat overlay, in the loader-patch
@@ -5453,7 +3934,7 @@ fn dsh_transcript_row(root: &std::path::Path) -> Result<String, String> {
 /// file only because dsh reads a level from its settings layer and from
 /// nowhere else.
 #[derive(Debug)]
-struct DshSeatOverlay {
+pub(crate) struct DshSeatOverlay {
     patch: tempfile::NamedTempFile,
     /// Held for the child's lifetime, never read back by this driver:
     /// dsh reads the document live, and a path that vanished mid-seat
@@ -5469,7 +3950,7 @@ struct DshSeatOverlay {
 }
 
 impl DshSeatOverlay {
-    fn path(&self) -> &std::path::Path {
+    pub(crate) fn path(&self) -> &std::path::Path {
         self.patch.path()
     }
 }
@@ -5674,31 +4155,7 @@ fn dsh_settings_row(path: &std::path::Path) -> Result<String, String> {
     ))
 }
 
-/// Resolve one exec template part: `{workdir}`, `{prompt_file}`, and
-/// each declared `{{secret:NAME}}` → the literal shell env reference
-/// `$NAME` — never the value. `$NAME` expands only when the template
-/// itself invokes a shell (`bash -c '…'`); env injection is the
-/// mechanism that always works, and no `sh -c` wrapping is added (it
-/// would change quoting semantics for every existing exec bundle).
-fn resolve_exec_part(
-    part: &str,
-    workdir: &str,
-    prompt_path: &str,
-    bindings: &[secret::BoundSecret],
-) -> String {
-    let mut part = part
-        .replace("{workdir}", workdir)
-        .replace("{prompt_file}", prompt_path);
-    for binding in bindings {
-        part = part.replace(
-            &format!("{{{{secret:{}}}}}", binding.name()),
-            &format!("${}", binding.name()),
-        );
-    }
-    part
-}
-
-fn stderr_tail_start(stderr: &str) -> usize {
+pub(crate) fn stderr_tail_start(stderr: &str) -> usize {
     let mut start = stderr.len().saturating_sub(4000);
     while !stderr.is_char_boundary(start) {
         start -= 1;

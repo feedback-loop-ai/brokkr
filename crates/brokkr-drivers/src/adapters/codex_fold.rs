@@ -3,12 +3,14 @@
 use serde_json::{json, Map, Value};
 
 use super::capability_calls::{onto_codex_row, read_codex};
+#[cfg(test)]
 use super::refusal::codex_refusal;
 use super::row::FoldInput;
 use super::{
-    add_usage, fold_result_meta, model_in_json, CapturedId, CodexThreadEcho, Emitted, Locator,
-    PreSessionRefusal, Row, Step, Transcript, EFFORT_NOT_REPORTED, MODEL_NOT_REPORTED,
+    add_usage, fold_result_meta, model_in_json, CapturedId, CodexThreadEcho, Emitted, Locator, Row,
+    Step, Transcript, EFFORT_NOT_REPORTED, MODEL_NOT_REPORTED,
 };
+use crate::drivers::{RefusalClassifier, RowOutcome};
 
 #[derive(Clone, Copy)]
 enum Event {
@@ -30,6 +32,7 @@ const EVENT_KINDS: &[(&str, Event)] = &[
 
 /// Classify a refusal only before the first counted turn (0053). Keep
 /// folding later rows so a recovered invocation retains its work.
+#[cfg(test)]
 pub(super) fn fold_codex_row(
     row: &Row<'_>,
     turn: &mut u64,
@@ -37,16 +40,44 @@ pub(super) fn fold_codex_row(
     transcript: &mut Transcript,
     echo: &mut CodexThreadEcho<'_>,
     emit: &mut impl FnMut(&Emitted),
-) -> Option<PreSessionRefusal> {
-    FoldInput {
+) -> RowOutcome {
+    fold_codex_row_with(
         row,
-        refusal: (*turn == 0).then(|| codex_refusal(row)).flatten(),
+        turn,
+        session_meta,
+        transcript,
+        echo,
+        emit,
+        &codex_refusal,
+    )
+}
+
+/// [`fold_codex_row`] with an explicit refusal classifier supplied by
+/// [`crate::drivers::run_held_on`] from `HarnessDriver::classify_refusal`.
+pub(crate) fn fold_codex_row_with(
+    row: &Row<'_>,
+    turn: &mut u64,
+    session_meta: &mut Map<String, Value>,
+    transcript: &mut Transcript,
+    echo: &mut CodexThreadEcho<'_>,
+    emit: &mut impl FnMut(&Emitted),
+    classify: RefusalClassifier<'_>,
+) -> RowOutcome {
+    let mut produced_result = false;
+    let refusal = FoldInput {
+        row,
+        refusal: (*turn == 0).then(|| classify(row)).flatten(),
         identity: CapturedId::codex(row),
     }
     .fold(|row, identity| {
-        fold_codex_event(row, identity, turn, session_meta, transcript, echo, emit);
+        produced_result =
+            fold_codex_event(row, identity, turn, session_meta, transcript, echo, emit);
         None
-    })
+    });
+    RowOutcome {
+        refusal,
+        produced_result,
+    }
 }
 
 /// Fold Codex's stable `exec --json` JSONL into bounded live telemetry.
@@ -61,8 +92,9 @@ fn fold_codex_event(
     transcript: &mut Transcript,
     echo: &mut CodexThreadEcho<'_>,
     emit: &mut impl FnMut(&Emitted),
-) {
-    match row.kind("/type", EVENT_KINDS) {
+) -> bool {
+    let kind = row.kind("/type", EVENT_KINDS);
+    match kind {
         Some(Event::Thread) => {
             if let Some(identity) = identity {
                 echo.locate(transcript.home(), identity.ident.clone());
@@ -121,6 +153,7 @@ fn fold_codex_event(
         }
         None => {}
     }
+    matches!(kind, Some(Event::Start | Event::Complete | Event::Result))
 }
 
 fn turn_checkpoint(

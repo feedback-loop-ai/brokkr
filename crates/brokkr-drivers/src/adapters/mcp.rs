@@ -34,8 +34,9 @@ use std::path::{Path, PathBuf};
 
 use serde_json::Value;
 
-use super::{claude_restriction_control, last_message_door, placed, ResumeGate, ServingShape};
+use super::{last_message_door, placed, ResumeGate, ServingShape};
 use crate::adapter_data::StrictCause;
+use crate::drivers::claude::claude_restriction_control;
 use crate::hands::{serve_args_encoded, Sealed, SEALED_REACH};
 use crate::native_controls::{
     SealedAssessment, SealedBroker, SealedFence, SealedIsolation, SealedServers, SealedServing,
@@ -88,14 +89,14 @@ pub(super) const UNSEALED: &str =
 /// ([`isolated`]) and the final check ([`served`]). Beside it, the isolated
 /// configuration [`isolated`] built behind the launch's arguments, which
 /// the final check rebuilds and requires.
-pub(super) struct Edge<'a> {
+pub(crate) struct Edge<'a> {
     input: &'a Value,
     sealed: OnceCell<Result<SealedServing, String>>,
     built: OnceCell<Vec<String>>,
 }
 
 impl<'a> Edge<'a> {
-    pub(super) fn new(input: &'a Value) -> Self {
+    pub(crate) fn new(input: &'a Value) -> Self {
         Edge {
             input,
             sealed: OnceCell::new(),
@@ -276,7 +277,7 @@ fn dsh_hands_at(
 ///
 /// [`check_final`]: super::check_final
 /// [`Checked::into_argv`]: super::Checked::into_argv
-pub(super) fn served(
+pub(crate) fn served(
     harness: &'static str,
     command: Vec<String>,
     handed: &[String],
@@ -356,7 +357,7 @@ enum Invocation<'a> {
 /// Why no isolated configuration is served (requirement SI2). Each renders
 /// as the cause after the driver's prefix ([`McpRefusal::at_launch`]).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-pub(super) enum McpRefusal {
+pub(crate) enum McpRefusal {
     #[error(
         "the engine's MCP isolation intent cannot be read, so no strict MCP configuration is built"
     )]
@@ -409,7 +410,7 @@ impl From<DshRefusal> for McpRefusal {
 
 impl McpRefusal {
     /// The refusal as a driver states it, before any provider work.
-    pub(super) fn at_launch(&self) -> String {
+    pub(crate) fn at_launch(&self) -> String {
         format!("refusing to invoke the agent CLI: {self}")
     }
 }
@@ -419,8 +420,8 @@ impl McpRefusal {
 /// or the standing fence serves its shape as before, and whether the
 /// launch was offered a rejoin.
 #[derive(Debug)]
-pub(super) struct Isolated {
-    pub(super) argv: Vec<String>,
+pub(crate) struct Isolated {
+    pub(crate) argv: Vec<String>,
     isolation: Option<SealedIsolation>,
     offered: bool,
 }
@@ -430,7 +431,7 @@ impl Isolated {
     /// with. A launch with no intent rejoins as before; one whose resume
     /// shape is not measured for `provider` declines the offer and is
     /// served as the cold replacement [`isolated`] already admitted.
-    pub(super) fn resumes(&self, provider: &'static str, shape: &str) -> bool {
+    pub(crate) fn resumes(&self, provider: &'static str, shape: &str) -> bool {
         self.isolation
             .as_ref()
             .is_none_or(|isolation| admit(isolation, provider, Invocation::Resume(shape)).is_ok())
@@ -480,7 +481,7 @@ fn past_fence(fence: SealedFence, refusal: McpRefusal) -> Result<(), McpRefusal>
 /// carries no intent, as before, or from an engine-only home, rejoining an
 /// offered session only where the intent's resume shape is admitted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum DshIsolation {
+pub(crate) enum DshIsolation {
     Operator,
     Engine { rejoins: bool },
 }
@@ -491,7 +492,7 @@ impl Isolated {
     /// the seat carries a route overlay, as the one served-home decision
     /// rules it ([`dsh_served`]); an engine-only home rejoins an offered
     /// session only where the intent's resume shape is admitted.
-    pub(super) fn dsh(
+    pub(crate) fn dsh(
         &self,
         route: Option<&str>,
         routed: bool,
@@ -664,7 +665,7 @@ fn with_empty_set(
 /// is admitted for it ([`admits`]), and the rejoin itself
 /// separately ([`Isolated::resumes`]). A shape not admitted refuses past the
 /// fence and, while it stands, is served as before.
-pub(super) fn isolated(
+pub(crate) fn isolated(
     provider: &'static str,
     edge: &Edge<'_>,
     extra: &[String],

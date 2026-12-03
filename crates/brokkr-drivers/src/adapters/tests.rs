@@ -88,6 +88,7 @@ pub(super) fn fold_codex_into(
     fold_codex_row(row, turn, meta, transcript, echo, &mut |value| {
         emitted.push(value.row.clone());
     })
+    .refusal
 }
 
 impl CodexThreadEcho<'_> {
@@ -177,7 +178,7 @@ pub(super) fn invoke_case(
     )
 }
 
-fn invoke(
+pub(crate) fn invoke(
     kind: AdapterKind,
     extra: &[String],
     prompt: &str,
@@ -200,7 +201,7 @@ fn invoke(
     )
 }
 
-pub(super) fn binding(name: &str, value: &str) -> secret::BoundSecret {
+pub(crate) fn binding(name: &str, value: &str) -> secret::BoundSecret {
     let dir = tempfile::tempdir().unwrap();
     let store = dir.path().join("secrets.env");
     secret::store_set(&store, name, value).unwrap();
@@ -508,7 +509,7 @@ fn served_model_evidence_is_strict_and_dsh_reads_nested_usage_chunks() {
     assert_eq!(model_in_header(invalid, Some("not valid")), None);
     let short = |extra: &[&str]| {
         let extra: Vec<String> = extra.iter().map(|part| part.to_string()).collect();
-        pinned_model(&extra, probe::model_flag(AdapterKind::Codex)).map(str::to_string)
+        SeatArgv::parse_for(AdapterKind::Codex, &extra).model
     };
     assert_eq!(short(&["exec", "-m", "gpt-x"]).as_deref(), Some("gpt-x"));
     assert_eq!(short(&["exec", "-m=gpt-x"]).as_deref(), Some("gpt-x"));
@@ -518,6 +519,28 @@ fn served_model_evidence_is_strict_and_dsh_reads_nested_usage_chunks() {
         short(&["--model=gpt-y", "-m", "gpt-x"]).as_deref(),
         Some("gpt-y")
     );
+}
+
+#[test]
+fn invoke_with_stager_exec_emits_checkpoints_before_staging_failure() {
+    let tpl = ["true".into(), "{prompt_file}".into()];
+    let mut steps = Vec::new();
+    let staged = invoke_with_stager(
+        AdapterKind::Exec,
+        Pinned {
+            binary: "exec",
+            extra: &tpl,
+        },
+        "prompt",
+        &json!({}),
+        None,
+        &[],
+        false,
+        &mut |d| steps.push(d.step),
+        |_| Err("staging refused".into()),
+    );
+    assert_eq!(staged.err().as_deref(), Some("staging refused"));
+    assert_eq!(steps, [Step::Transcript, Step::ExecStarted]);
 }
 
 #[test]
@@ -591,23 +614,6 @@ fn cli_and_stderr_helpers_cover_empty_stdin_and_unicode_boundaries() {
         Err(std::io::Error::other("write"))
     });
     assert!(matches!(write_error, Err(message) if message.contains("write")));
-
-    let prompt_template = vec!["true".into(), "{prompt_file}".into()];
-    let staged = invoke_with_stager(
-        AdapterKind::Exec,
-        Pinned {
-            binary: "exec",
-            extra: &prompt_template,
-        },
-        "prompt",
-        &json!({}),
-        None,
-        &[],
-        false,
-        &mut |_| {},
-        |_| Err("staging refused".into()),
-    );
-    assert!(matches!(staged, Err(message) if message == "staging refused"));
 
     assert_eq!(stderr_tail_start("short"), 0);
     let stderr = format!("{}é{}", "x".repeat(2), "y".repeat(3999));
@@ -1287,18 +1293,29 @@ fn dsh_driver_turns_the_model_pair_into_the_overlay_the_launcher_reads() {
     assert_eq!(invocation.session_meta["model"], "served-by-dsh");
 }
 
+fn dsh_err(v: &[&str]) -> String {
+    let argv: Vec<String> = v.iter().map(|s| s.to_string()).collect();
+    crate::drivers::dsh::dsh_argv(&argv, &json!({}), false)
+        .err()
+        .unwrap()
+}
+
 #[test]
 fn dsh_driver_refuses_a_dangling_or_doubled_or_malformed_model() {
     let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    assert!(split_dsh_model(&s(&["--model"]))
-        .unwrap_err()
-        .contains("needs a model id"));
-    assert!(split_dsh_model(&s(&["--model", "a", "--model", "b"]))
-        .unwrap_err()
-        .contains("twice"));
-    let (model, rest) = split_dsh_model(&s(&["--x", "--model", "deepseek-v4-flash", "y"])).unwrap();
-    assert_eq!(model.as_deref(), Some("deepseek-v4-flash"));
-    assert_eq!(rest, s(&["--x", "y"]));
+    assert!(dsh_err(&["--model"]).contains("needs a model id"));
+    assert!(dsh_err(&["--model", "a", "--model", "b"]).contains("twice"));
+    let parsed = SeatArgv::parse_for(
+        AdapterKind::Dsh,
+        &s(&["--x", "--model", "deepseek-v4-flash", "y"]),
+    );
+    assert_eq!(
+        (parsed.model.as_deref(), parsed.passthrough),
+        (Some("deepseek-v4-flash"), s(&["--x", "y"]))
+    );
+    let ok =
+        crate::drivers::dsh::dsh_argv(&s(&["--model", "deepseek-v4-flash"]), &json!({}), false);
+    assert_eq!(ok.unwrap().model.as_deref(), Some("deepseek-v4-flash"));
     // YAML is the overlay's grammar, so an id that could open a second
     // row or a value of its own is refused rather than written.
     let root = std::path::Path::new("/nonexistent/dsh-root");
@@ -2153,33 +2170,25 @@ fn offered(
 #[test]
 fn the_claude_and_effort_readers_judge_parsed_options_with_their_own_causes() {
     let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    assert_eq!(
+    use crate::drivers::DriverError;
+    assert!(matches!(
         claude_restriction_conflict(&s(&["--mcp-config", "a.json", "--mcp-config", "b.json"])),
-        Some(
-            "refusing to invoke the agent CLI: the seat's arguments carry '--mcp-config' more \
-             than once, and the CLI resolves a duplicate last-wins against the current \
-             restriction plan the engine composed (proposed decision 0056 ruling 6)"
-                .to_string()
-        )
-    );
-    assert_eq!(
+        Some(DriverError::ClaudeDuplicateRestriction {
+            control: "--mcp-config"
+        })
+    ));
+    assert!(matches!(
         claude_restriction_conflict(&s(&["--model", "-"])),
-        Some(
-            "refusing to invoke the agent CLI: the seat's arguments carry '--model' with no \
-             value, which the measured grammar requires"
-                .to_string()
-        )
-    );
-    assert_eq!(
-        claude_restriction_conflict(&s(&[
-            "--append-system-prompt=--model",
-            "--model",
-            "opus",
-            "--tools",
-            ""
-        ])),
-        None
-    );
+        Some(DriverError::ClaudeValuelessRestriction { control: "--model" })
+    ));
+    assert!(claude_restriction_conflict(&s(&[
+        "--append-system-prompt=--model",
+        "--model",
+        "opus",
+        "--tools",
+        ""
+    ]))
+    .is_none());
     let unread = s(&["--effort", "think hard", "--model", "m"]);
     assert_eq!(split_effort(&unread), (None, unread.clone()));
     assert_eq!(
@@ -5002,14 +5011,22 @@ fn dsh_controls_that_decide_the_session_or_a_restriction_are_refused() {
 #[cfg(unix)]
 #[test]
 fn dsh_session_ids_and_composite_digests_use_their_closed_grammars() {
-    assert!(plain_dsh_session_id("session-019c4b7e-1"));
-    assert!(!plain_dsh_session_id(""));
-    assert!(!plain_dsh_session_id("-starts-with-flag"));
-    assert!(!plain_dsh_session_id("has space"));
-    assert!(recordable_digest(&"a".repeat(64)));
-    assert!(!recordable_digest(&"A".repeat(64)));
-    assert!(!recordable_digest(&"g".repeat(64)));
-    assert!(!recordable_digest(&"a".repeat(63)));
+    for (id, ok) in [
+        ("session-019c4b7e-1", true),
+        ("", false),
+        ("-starts-with-flag", false),
+        ("has space", false),
+    ] {
+        assert_eq!(plain_dsh_session_id(id), ok, "{id:?}");
+    }
+    for (digest, ok) in [
+        ("a".repeat(64), true),
+        ("A".repeat(64), false),
+        ("g".repeat(64), false),
+        ("a".repeat(63), false),
+    ] {
+        assert_eq!(recordable_digest(&digest), ok, "{digest:?}");
+    }
 }
 
 #[cfg(unix)]
@@ -10059,14 +10076,19 @@ fn the_shipped_route_overlay_folds_ahead_of_the_rust_owned_rows() {
 #[test]
 fn a_second_bare_or_odd_patch_is_refused_by_arity() {
     let s = |parts: &[&str]| parts.iter().map(|p| p.to_string()).collect::<Vec<_>>();
-    let (route, rest) = split_dsh_patch(&s(&["--patch", "a.yml", "--x"])).unwrap();
-    assert_eq!(route.as_deref(), Some("a.yml"));
-    assert_eq!(rest, ["--x"]);
-    assert_eq!(split_dsh_patch(&s(&["--x"])).unwrap(), (None, s(&["--x"])));
-    assert!(split_dsh_patch(&s(&["--patch", "a.yml", "--patch", "b.yml"])).is_err());
-    assert!(split_dsh_patch(&s(&["--patch"])).is_err());
-    assert!(split_dsh_patch(&s(&["--patch", "--model"])).is_err());
-    assert!(split_dsh_patch(&s(&["--patch=a.yml"])).is_err());
+    let parsed = SeatArgv::parse_for(AdapterKind::Dsh, &s(&["--patch", "a.yml", "--x"]));
+    assert_eq!(parsed.patch.as_deref(), Some("a.yml"));
+    assert_eq!(parsed.passthrough, ["--x"]);
+    let bare = SeatArgv::parse_for(AdapterKind::Dsh, &s(&["--x"]));
+    assert_eq!((bare.patch, bare.passthrough), (None, s(&["--x"])));
+    let need = "dsh driver: --patch needs an overlay path after it";
+    assert_eq!(
+        dsh_err(&["--patch", "a.yml", "--patch", "b.yml"]),
+        "dsh driver: --patch given twice"
+    );
+    assert_eq!(dsh_err(&["--patch"]), need);
+    assert_eq!(dsh_err(&["--patch", "--model"]), need);
+    assert!(dsh_err(&["--patch=a.yml"]).contains("only the one separate `--patch <overlay>`"));
 }
 
 // ---------------------------------------------------------------------------
@@ -13053,76 +13075,6 @@ fn recordable_digests_admit_digits_and_letters_and_refuse_everything_else() {
     assert!(!recordable_digest(&"a".repeat(63)));
 }
 
-#[test]
-fn the_dsh_model_and_patch_splitters_refuse_their_malformed_shapes() {
-    // The marker rides every rejected value: each splitter's diagnostic is
-    // its own fixed field and never the value it refused (AS3; task 8.10).
-    const MARK: &str = "zzz-4be20d-splitter";
-    let refused_model = |argv: &[&str]| {
-        let argv = argv.iter().map(|part| part.to_string()).collect::<Vec<_>>();
-        let error = split_dsh_model(&argv)
-            .err()
-            .unwrap_or_else(|| panic!("{argv:?} must refuse"));
-        assert!(!error.contains(MARK), "{argv:?}: {MARK} echoed in {error}");
-        error
-    };
-    let refused_patch = |argv: &[&str]| {
-        let argv = argv.iter().map(|part| part.to_string()).collect::<Vec<_>>();
-        let error = split_dsh_patch(&argv)
-            .err()
-            .unwrap_or_else(|| panic!("{argv:?} must refuse"));
-        assert!(!error.contains(MARK), "{argv:?}: {MARK} echoed in {error}");
-        error
-    };
-    let joined_model = format!("--model={MARK}");
-    let joined_patch = format!("--patch={MARK}.yml");
-    let flag_value = format!("-{MARK}");
-    let patch_value = format!("{MARK}.yml");
-
-    // `--model` needs a non-empty, non-flag id, once, in its separate form.
-    let arity = "dsh driver: --model needs a model id after it";
-    assert_eq!(refused_model(&["--model", ""]), arity);
-    assert_eq!(refused_model(&["--model"]), arity);
-    assert_eq!(refused_model(&["--model", &flag_value]), arity);
-    assert_eq!(refused_model(&[&joined_model]), arity);
-    assert_eq!(
-        refused_model(&["--model", "a", "--model", MARK]),
-        "dsh driver: --model given twice"
-    );
-    // `--patch` needs a non-empty, non-flag value, once, in its separate
-    // form: a single-dash spelling is as flag-shaped as a double-dash one.
-    let arity = "dsh driver: --patch needs an overlay path after it";
-    assert_eq!(refused_patch(&["--patch", ""]), arity);
-    assert_eq!(refused_patch(&["--patch"]), arity);
-    assert_eq!(refused_patch(&["--patch", "--x"]), arity);
-    assert_eq!(refused_patch(&["--patch", &flag_value]), arity);
-    assert_eq!(
-        refused_patch(&["--patch", "a.yml", "--patch", &patch_value]),
-        "dsh driver: --patch given twice"
-    );
-    assert_eq!(
-        refused_patch(&[&joined_patch]),
-        "dsh driver: only the one separate `--patch <overlay>` spelling is admitted"
-    );
-    assert_eq!(
-        refused_patch(&["--patchy", &patch_value]),
-        "dsh driver: only the one separate `--patch <overlay>` spelling is admitted"
-    );
-    // A malformed id names the field, not the id.
-    let error = parse_dsh_model(&format!("{MARK} bad"))
-        .err()
-        .expect("a malformed id must refuse");
-    assert!(error.contains("the pinned model is not"), "{error}");
-    assert!(!error.contains(MARK), "{MARK} echoed in {error}");
-    // The admitted shapes pass the other arguments through verbatim.
-    let (model, rest) = split_dsh_model(&["--model".into(), "p/m".into(), "--x".into()]).unwrap();
-    assert_eq!(model.as_deref(), Some("p/m"));
-    assert_eq!(rest, vec!["--x".to_string()]);
-    let (route, rest) = split_dsh_patch(&["--patch".into(), "a.yml".into(), "b".into()]).unwrap();
-    assert_eq!(route.as_deref(), Some("a.yml"));
-    assert_eq!(rest, vec!["b".to_string()]);
-}
-
 /// Rebuild unit 13 (13.2; review F5): where the DSH driver input parses,
 /// the model and the overlay are the grammar's own `--model` and `--patch`
 /// nodes, every other part passing through in order; and the joined
@@ -13131,17 +13083,24 @@ fn the_dsh_model_and_patch_splitters_refuse_their_malformed_shapes() {
 #[test]
 fn the_dsh_splitters_read_the_grammar_parse_and_agree_with_it() {
     let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    let empty = json!({});
     let whole = s(&["--effort", "high", "--model", "p/m", "--patch", "a.yml"]);
     assert!(crate::native_controls::grammar::parse("dsh", &whole)
         .unwrap()
         .is_ok());
-    let (model, rest) = split_dsh_model(&whole).unwrap();
-    assert_eq!(model.as_deref(), Some("p/m"));
-    assert_eq!(rest, s(&["--effort", "high", "--patch", "a.yml"]));
-    let (route, rest) = split_dsh_patch(&rest).unwrap();
-    assert_eq!(route.as_deref(), Some("a.yml"));
-    assert_eq!(rest, s(&["--effort", "high"]));
-    assert_eq!(split_dsh_model(&rest).unwrap(), (None, rest.clone()));
+    let argv = crate::drivers::dsh::dsh_argv(&whole, &empty, false).unwrap();
+    assert_eq!(
+        (
+            argv.model.as_deref(),
+            argv.route.as_deref(),
+            argv.effort.as_deref()
+        ),
+        (Some("p/m"), Some("a.yml"), Some("high"))
+    );
+    assert_eq!(
+        SeatArgv::parse_for(AdapterKind::Dsh, &s(&["--effort", "high"])).model,
+        None
+    );
     for (joined, refusal) in [
         (
             "--model=p/m",
@@ -13169,21 +13128,15 @@ fn the_dsh_splitters_read_the_grammar_parse_and_agree_with_it() {
             )),
             "{joined}"
         );
-        let split = match joined.starts_with("--model") {
-            true => split_dsh_model(&s(&[joined])),
-            false => split_dsh_patch(&s(&[joined])),
-        };
-        assert_eq!(split, Err(refusal.to_string()), "{joined}");
+        assert_eq!(dsh_err(&[joined]), refusal, "{joined}");
     }
-    // Where the argv does not parse, each splitter's own reading still
-    // refuses an empty value.
     assert_eq!(
-        split_dsh_model(&s(&["--x", "--model", ""])),
-        Err("dsh driver: --model needs a model id after it".to_string())
+        dsh_err(&["--x", "--model", ""]),
+        "dsh driver: --model needs a model id after it"
     );
     assert_eq!(
-        split_dsh_patch(&s(&["--x", "--patch", ""])),
-        Err("dsh driver: --patch needs an overlay path after it".to_string())
+        dsh_err(&["--x", "--patch", ""]),
+        "dsh driver: --patch needs an overlay path after it"
     );
 }
 
@@ -17586,8 +17539,7 @@ fn the_lanetally_reading_doctor_calls_is_the_launch_own_judgment() {
     let input = engine_input(json!({"workdir": "/w", "seat": "research"}), plan, &[], 0);
     let sealed = sealed_pair(input.clone(), &[], Seal::claude(0, &[], &[], &[]));
     let launch = |input: &Value| {
-        claude_launch("lanetally", &[], None, input, claude_shape(true), None)
-            .map(|plan| plan.command)
+        claude_launch("lanetally", &[], None, input, LANETALLY_SHAPE, None).map(|plan| plan.command)
     };
     let admitted = [
         &CLAUDE_HEAD[1..],

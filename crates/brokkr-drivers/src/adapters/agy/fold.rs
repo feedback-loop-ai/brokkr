@@ -115,7 +115,7 @@ impl Seen {
 /// A failure, with what the turn's result and exit add to its words.
 #[derive(Debug, Clone, PartialEq, Eq, Error)]
 #[error("{}", .seen.around(&self.failure))]
-pub(super) struct Failed {
+pub(crate) struct Failed {
     pub(super) failure: Failure,
     pub(super) seen: Seen,
 }
@@ -189,6 +189,13 @@ impl<'a> AgyFold<'a> {
     /// Whether a model response has been folded as a turn of the seat's.
     pub(super) fn worked(&self) -> bool {
         self.turns > 0
+    }
+
+    /// Whether stdout observed a model turn or typed `result` row (including
+    /// refusal/error results), used to absorb prompt `BrokenPipe` uniformly
+    /// with every other stdin-fed model harness (decision 0133 ruling 4).
+    pub(super) fn observed_outcome(&self) -> bool {
+        self.worked() || self.status.is_some()
     }
 
     /// Take what the turn's `init` row named as its conversation id.

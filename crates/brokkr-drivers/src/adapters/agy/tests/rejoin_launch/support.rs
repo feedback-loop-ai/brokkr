@@ -53,11 +53,11 @@ pub(super) fn enabled_assessment_for(
     json!({ shape: shape_entry(version, boundary, hands) })
 }
 
-pub(super) fn enabled_assessment(version: &str, boundary: &str, hands: &str) -> Value {
+pub(crate) fn enabled_assessment(version: &str, boundary: &str, hands: &str) -> Value {
     enabled_assessment_for(UNBOXED_SHAPE, version, boundary, hands)
 }
 
-pub(super) fn owned_target_for(operator_home: impl AsRef<Path>, uuid: &str) -> Value {
+pub(crate) fn owned_target_for(operator_home: impl AsRef<Path>, uuid: &str) -> Value {
     let home = operator_home
         .as_ref()
         .join(".local/state/brokkr/agy-conversations");
@@ -267,7 +267,7 @@ pub(super) fn assert_lock_free(conv: &Path) {
     assert!(!is_lock_held(conv), "conversation lock must be free");
 }
 
-pub(super) fn seed_kept(
+pub(crate) fn seed_kept(
     operator_home: impl AsRef<Path>,
     uuid: &str,
     db: &[u8],

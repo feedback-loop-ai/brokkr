@@ -3,7 +3,11 @@
 //! when the child fails. The journal quotes none of it; it names the
 //! driver's stderr by content-free evidence alone (#1199).
 
-use super::{parse_dsh_model, split_dsh_model, Invocation};
+use super::{parse_dsh_model, Invocation};
+#[cfg(test)]
+use crate::adapter_data::AdapterKind;
+#[cfg(test)]
+use crate::drivers::SeatArgv;
 
 /// The line dsh's headless profile prints where its session's reasoning
 /// begins. Every line after it, until the next `dsh: ` line or the end of
@@ -71,9 +75,8 @@ pub(super) fn redact_dsh_reasoning(stderr: &str) -> String {
 /// 0053). A clean exit, and a seat that pinned no model, add nothing.
 /// The pin was validated before launch, so the parse here cannot refuse;
 /// should it, the line names the pin whole as its route.
-pub(super) fn name_the_pin(mut invocation: Invocation, extra: &[String]) -> Invocation {
-    let pinned = split_dsh_model(extra).ok().and_then(|(model, _)| model);
-    if let (true, Some(model)) = (invocation.exit_code != 0, pinned.as_deref()) {
+pub(crate) fn name_the_pin_model(mut invocation: Invocation, pinned: Option<&str>) -> Invocation {
+    if let (true, Some(model)) = (invocation.exit_code != 0, pinned) {
         let route = parse_dsh_model(model).map_or(model, |pin| pin.provider);
         let stderr = &mut invocation.stderr;
         if !stderr.is_empty() && !stderr.ends_with('\n') {
@@ -85,6 +88,12 @@ pub(super) fn name_the_pin(mut invocation: Invocation, extra: &[String]) -> Invo
         ));
     }
     invocation
+}
+
+#[cfg(test)]
+pub(super) fn name_the_pin(invocation: Invocation, extra: &[String]) -> Invocation {
+    let seat = SeatArgv::parse_for(AdapterKind::Dsh, extra);
+    name_the_pin_model(invocation, seat.model.as_deref())
 }
 
 #[cfg(test)]

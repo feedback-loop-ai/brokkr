@@ -14,7 +14,7 @@ use super::stream_turn::plain;
 use crate::secret::{self, BoundSecret, MaskedSplit};
 use crate::PreSessionRefusal;
 
-pub(super) struct Row<'a> {
+pub(crate) struct Row<'a> {
     raw: &'a Value,
     bindings: &'a [BoundSecret],
     fallback: Option<&'a Value>,
@@ -28,7 +28,7 @@ pub(super) enum Pin {
 }
 
 impl<'a> Row<'a> {
-    pub(super) fn new(raw: &'a Value, bindings: &'a [BoundSecret]) -> Self {
+    pub(crate) fn new(raw: &'a Value, bindings: &'a [BoundSecret]) -> Self {
         Self {
             raw,
             bindings,
@@ -58,7 +58,7 @@ impl<'a> Row<'a> {
             .find_map(|&(key, kind)| (word == key).then_some(kind))
     }
 
-    pub(super) fn is(&self, path: &str, word: &str) -> bool {
+    pub(crate) fn is(&self, path: &str, word: &str) -> bool {
         self.equals(path, word)
     }
 
@@ -100,7 +100,7 @@ impl<'a> Row<'a> {
         self.value(path)?.as_bool()
     }
 
-    pub(super) fn count(&self, path: &str) -> Option<i64> {
+    pub(crate) fn count(&self, path: &str) -> Option<i64> {
         self.value(path)?.as_i64()
     }
 
@@ -130,7 +130,7 @@ impl<'a> Row<'a> {
         Some(Ident(self.string(path)?.to_owned()))
     }
 
-    pub(super) fn text(&self, path: &str) -> Option<String> {
+    pub(crate) fn text(&self, path: &str) -> Option<String> {
         self.string(path).map(|text| self.masked(text))
     }
 
@@ -191,10 +191,10 @@ pub(super) fn mcp_separator(rest: &str) -> Option<Range<usize>> {
 
 /// A raw session id is only compared. Its spelling never reaches the wire.
 #[derive(Clone, PartialEq, Eq)]
-pub(super) struct Ident(String);
+pub(crate) struct Ident(String);
 
 impl Ident {
-    pub(super) fn from_offered(handle: &str) -> Self {
+    pub(crate) fn from_offered(handle: &str) -> Self {
         Self(handle.to_owned())
     }
 
