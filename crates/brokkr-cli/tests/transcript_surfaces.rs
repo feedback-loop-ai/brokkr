@@ -21,10 +21,10 @@ mod env_guard;
 
 #[path = "support/built.rs"]
 mod built;
-#[path = "../../../tests/support/own_paths.rs"]
-mod own_paths;
+#[path = "../../../tests/support/fresh_value.rs"]
+mod fresh_value;
 use env_guard::EnvGuard;
-use own_paths::{tempdir_named, without_own_paths};
+use fresh_value::{assert_no_path_holds, fresh_value};
 
 struct World {
     dir: tempfile::TempDir,
@@ -130,16 +130,6 @@ fn make_world_with_manifest(
     manifest: Value,
 ) -> World {
     let dir = tempfile::tempdir().unwrap();
-    make_world_in(dir, (kind, locator, body), home_name, manifest)
-}
-
-/// [`make_world_with_manifest`] laid out in `dir`.
-fn make_world_in(
-    dir: tempfile::TempDir,
-    (kind, locator, body): (&str, &str, &str),
-    home_name: &str,
-    manifest: Value,
-) -> World {
     let db = dir.path().join("forge.db");
     let home = dir.path().join(home_name);
     std::fs::create_dir_all(&home).unwrap();
@@ -1562,19 +1552,22 @@ fn agy_masks_json_text_secret_in_command_line_on_all_three_surfaces() {
 fn a_store_that_cannot_be_read_refuses_every_surface_and_shows_no_prose() {
     use std::os::unix::fs::PermissionsExt;
     let _env = EnvGuard::lock();
-    const SENTINEL: &str = "fake?surface*sentinel-1461br2";
+    let sentinel = fresh_value("fake-surface-sentinel");
+    let sentinel = sentinel.as_str();
 
     let body = format!(
         "{{\"type\":\"assistant\",\"message\":{{\"role\":\"assistant\",\"content\":\"said \
-         {SENTINEL}\"}}}}\n"
+         {sentinel}\"}}}}\n"
     );
-    // The temporary directory is named like the sentinel: every surface names
-    // its paths, which are not the value shown.
-    let dir = tempdir_named(SENTINEL);
-    let source = ("claude-session", "abcd-1234", body.as_str());
-    let world = make_world_in(dir, source, "home", json!({"files": {}}));
+    let world = make_world("claude-session", "abcd-1234", &body);
     let store = world.dir.path().join("secrets.env");
-    brokkr_hands::secret::store_set(&store, "SURFACE_SECRET", SENTINEL).unwrap();
+    // Every surface names these paths, so none may hold the value it must not
+    // show.
+    assert_no_path_holds(
+        sentinel,
+        &[world.dir.path(), &world.db, &world.home, &store],
+    );
+    brokkr_hands::secret::store_set(&store, "SURFACE_SECRET", sentinel).unwrap();
     std::fs::set_permissions(&store, std::fs::Permissions::from_mode(0o644)).unwrap();
     let why = format!(
         "cannot be read: refusing secrets store {}: permissions 644 are broader than 0600",
@@ -1603,12 +1596,11 @@ fn a_store_that_cannot_be_read_refuses_every_surface_and_shows_no_prose() {
     let explanation = read.explanation.as_deref().unwrap_or("");
     assert!(explanation.contains(&why), "{explanation}");
 
-    let own = [world.dir.path()];
-    let terminal = without_own_paths(&format!("{read:?}"), &own);
-    assert!(!terminal.contains(SENTINEL), "{terminal}");
+    let terminal = format!("{read:?}");
+    assert!(!terminal.contains(sentinel), "{terminal}");
     for shown in [&text_face.stdout, &text_face.stderr, &json_face.stdout] {
-        let shown = without_own_paths(&String::from_utf8_lossy(shown), &own);
-        assert!(!shown.contains(SENTINEL), "{shown}");
+        let shown = String::from_utf8_lossy(shown);
+        assert!(!shown.contains(sentinel), "{shown}");
     }
 }
 

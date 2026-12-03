@@ -7,7 +7,7 @@ use std::path::Path;
 
 use super::*;
 use crate::folder::DoctorDefaults;
-use crate::tests::own_paths::{tempdir_named, without_own_paths};
+use crate::tests::fresh_value::{assert_no_path_holds, fresh_value};
 use brokkr_runtime::places::{SecretsStore, SecretsStoreSource};
 
 fn write_adapters(dir: &Path) -> std::path::PathBuf {
@@ -566,14 +566,9 @@ fn observed(
 }
 
 fn s1_boundary_fixture() -> S1Fixture {
-    s1_boundary_fixture_in(tempfile::tempdir().unwrap())
-}
-
-/// [`s1_boundary_fixture`] laid out in `dir`.
-fn s1_boundary_fixture_in(dir: tempfile::TempDir) -> S1Fixture {
     use serde_json::{json, Value};
 
-    let (_dir, root, adapters) = dsh_adapter_fixture_in(dir);
+    let (_dir, root, adapters) = dsh_adapter_fixture_in(tempfile::tempdir().unwrap());
     let dsh_path = adapters.join("dsh.json");
     let mut dsh: Value =
         serde_json::from_str(&std::fs::read_to_string(&dsh_path).unwrap()).unwrap();
@@ -1104,13 +1099,24 @@ fn public_doctor_delivers_nothing_in_a_world_run_refuses() {
     if rerun(&tools.each_ref().map(|(name, at)| (*name, at.as_path()))) {
         return;
     }
-    // The ambient value names the temporary directory, whose paths the report
-    // prints: they are not the value shown.
-    let ambient_value = "fake?ambient value*1461";
-    let fx = s1_boundary_fixture_in(tempdir_named(ambient_value));
+    let ambient_value = fresh_value("fake-ambient-1461");
+    let fx = s1_boundary_fixture();
     let root = fx.db.parent().unwrap().to_path_buf();
+    // The report names these paths, so none may hold the value it must not show.
+    let made = [
+        &root,
+        &fx.db,
+        &fx.store_path,
+        &fx.adapters,
+        &fx.agents,
+        &fx.hands_bundle,
+        &fx.plain_bundle,
+        &fx.tools,
+        &fx.no_tools,
+    ];
+    assert_no_path_holds(&ambient_value, &made.map(|path| path.as_path()));
     let mut env = crate::tests::env_guard::EnvGuard::lock();
-    env.set("DASHSCOPE_API_KEY", ambient_value);
+    env.set("DASHSCOPE_API_KEY", &ambient_value);
     let mut defaults = DoctorDefaults::of(root.clone(), Some(fx.store_path.clone()));
     defaults.agents = fx.agents.clone();
     defaults.adapters = fx.adapters.clone();
@@ -1152,8 +1158,7 @@ fn public_doctor_delivers_nothing_in_a_world_run_refuses() {
         );
         assert_eq!(moved.contains(&withheld), bundle.is_some(), "{moved}");
         assert!(moved.contains("MISSING  crossings beta"), "{moved}");
-        let shown = without_own_paths(&moved, &[&root]);
-        assert!(!shown.contains("fake?ambient value*"), "{shown}");
+        assert!(!moved.contains(&ambient_value), "{moved}");
     }
     let compiled = doctored(Some(&fx.hands_bundle));
     assert!(compiled.contains("ok       bundle:"), "{compiled}");
