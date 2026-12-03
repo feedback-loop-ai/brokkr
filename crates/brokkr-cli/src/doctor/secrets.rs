@@ -154,7 +154,14 @@ fn report_run_refused(
     let named = refused_note(seats, declared, &withheld)
         .map(|note| format!("; {note}"))
         .unwrap_or_default();
-    let because = format!("`brokkr run` refuses this realms map: {refused}; {of_the_store}");
+    // Where no bundle was checked the credential warning says so itself: the
+    // ambient line that also carries it is emitted only where the variable
+    // is set.
+    let unchecked = unchecked_candidates(seats)
+        .map(|note| format!("; {note}"))
+        .unwrap_or_default();
+    let because =
+        format!("`brokkr run` refuses this realms map: {refused}; {of_the_store}{unchecked}");
     let checked = format!(
         "`brokkr run` refuses this realms map ({refused}), so no delivery was proven (decision \
          0040 ruling 4){named}"
@@ -191,11 +198,15 @@ fn refused_note(
 ) -> Option<String> {
     match seats {
         Seats::Declared(_) => undelivered_note(route, variable, withheld),
-        Seats::NoBundleGiven | Seats::BundleDidNotCompile => {
-            Some(format!("no candidate is named: {}", unchecked_note(seats)))
-        }
+        Seats::NoBundleGiven | Seats::BundleDidNotCompile => unchecked_candidates(seats),
         Seats::MapUnread(_) => None,
     }
+}
+
+/// That no candidate is named, and why, where no bundle was checked.
+fn unchecked_candidates(seats: Seats<'_>) -> Option<String> {
+    matches!(seats, Seats::NoBundleGiven | Seats::BundleDidNotCompile)
+        .then(|| format!("no candidate is named: {}", unchecked_note(seats)))
 }
 
 /// The resolved store's own line, and what it holds: a warning, and nothing
