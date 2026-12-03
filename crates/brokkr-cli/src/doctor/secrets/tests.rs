@@ -1062,13 +1062,18 @@ fn public_doctor_over_an_unreadable_realms_map_prints_no_delivery() {
 
 /// A realms map under `root` with a crossing no recipe here uses: `beta` pins
 /// the file `alpha` publishes at the digest of `pinned`.
-fn crossing_map(root: &Path, pinned: &str) {
+fn crossing_map(root: &Path, pinned: &str) -> Vec<std::path::PathBuf> {
     use serde_json::json;
 
+    let mut made = Vec::new();
     for realm in ["alpha", "beta"] {
-        std::fs::create_dir_all(root.join(realm)).unwrap();
+        let at = root.join(realm);
+        std::fs::create_dir_all(&at).unwrap();
+        made.push(at);
     }
-    std::fs::write(root.join("alpha/orders.json"), "published").unwrap();
+    let published = root.join("alpha/orders.json");
+    std::fs::write(&published, "published").unwrap();
+    made.push(published);
     let publishes = json!([{"name": "orders.api", "path": "orders.json"}]);
     let consumes = json!([{
         "name": "orders.api",
@@ -1083,7 +1088,10 @@ fn crossing_map(root: &Path, pinned: &str) {
         ],
         "journal": ".forge/forge.db",
     });
-    std::fs::write(root.join("realms.json"), map.to_string()).unwrap();
+    let at = root.join("realms.json");
+    std::fs::write(&at, map.to_string()).unwrap();
+    made.push(at);
+    made
 }
 
 /// #1461: `brokkr doctor` says delivered only where `brokkr run` would take
@@ -1102,11 +1110,22 @@ fn public_doctor_delivers_nothing_in_a_world_run_refuses() {
     let ambient_value = fresh_value("fake-ambient-1461");
     let fx = s1_boundary_fixture();
     let root = fx.db.parent().unwrap().to_path_buf();
-    // The report names these paths, so none may hold the value it must not show.
-    // `crossing_map` makes the rest: the two realms, the file `alpha` publishes
-    // (whose map-declared name a moved-crossing refusal echoes) and the map.
-    let crossing_made =
-        ["alpha", "beta", "alpha/orders.json", "realms.json"].map(|at| root.join(at));
+    let mut env = crate::tests::env_guard::EnvGuard::lock();
+    env.set("DASHSCOPE_API_KEY", &ambient_value);
+    let mut defaults = DoctorDefaults::of(root.clone(), Some(fx.store_path.clone()));
+    defaults.agents = fx.agents.clone();
+    defaults.adapters = fx.adapters.clone();
+    let doctored = |bundle: Option<&Path>| {
+        let journal = (Some(fx.db.as_path()), None);
+        crate::doctor::doctor(bundle, journal, &defaults, None).render()
+    };
+    let run_reads = || brokkr_runtime::realms::World::discover(&root, None);
+
+    // The report names these paths, so none may hold the value it must not
+    // show: the fixture's, and each path `crossing_map` made, as it made them
+    // (the two realms, the file `alpha` publishes, whose map-declared name a
+    // moved-crossing refusal echoes, and the map).
+    let crossing_made = crossing_map(&root, "published");
     let made = [
         &root,
         &fx.db,
@@ -1124,18 +1143,6 @@ fn public_doctor_delivers_nothing_in_a_world_run_refuses() {
         .map(|path| path.as_path())
         .collect();
     assert_no_path_holds(&ambient_value, &made);
-    let mut env = crate::tests::env_guard::EnvGuard::lock();
-    env.set("DASHSCOPE_API_KEY", &ambient_value);
-    let mut defaults = DoctorDefaults::of(root.clone(), Some(fx.store_path.clone()));
-    defaults.agents = fx.agents.clone();
-    defaults.adapters = fx.adapters.clone();
-    let doctored = |bundle: Option<&Path>| {
-        let journal = (Some(fx.db.as_path()), None);
-        crate::doctor::doctor(bundle, journal, &defaults, None).render()
-    };
-    let run_reads = || brokkr_runtime::realms::World::discover(&root, None);
-
-    crossing_map(&root, "published");
     assert!(run_reads().is_ok());
     let sound = doctored(Some(&fx.hands_bundle));
     assert!(
