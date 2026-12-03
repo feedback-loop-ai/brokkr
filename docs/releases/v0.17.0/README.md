@@ -81,11 +81,12 @@ Release description: [v0.17.0.md](../v0.17.0.md).
   - **M2:** expanded the upgrade cutover instructions in
     `docs/releases/v0.17.0.md` (**Upgrade and compatibility** and
     **Install or upgrade**) to stop `brokkr queue dispatch`, wait until
-    no live v0.16.1 driver or run remains (checking the driver PIDs
-    printed on stop, `brokkr queue dispatch status`, and `brokkr runs
-    list --hide-settled`), and explained in one sentence why (a running
-    v6 writer after v8 migration lands its terminal event without a
-    `provider_cooldowns` row on provider refusal).
+    no v0.16.1 run reads `running` or `stopping` (`brokkr queue dispatch
+    status` and `brokkr runs list --hide-settled`) and every `driver
+    pid` printed on stop and any directly started v0.16.1 `brokkr`
+    process on that journal has exited, and explained in one sentence
+    why (a running v6 writer after v8 migration lands its terminal event
+    without a `provider_cooldowns` row on provider refusal).
   - **M3:** clarified in `docs/releases/v0.17.0.md` and
     `docs/guides/journal-and-verification.md` that `queue list --store
     sqlite:<path>` is judged while `fs:`/`postgres://` listings are
@@ -133,8 +134,8 @@ Release description: [v0.17.0.md](../v0.17.0.md).
 
 | Target | Disposition | Evidence |
 |---|---|---|
-| `README.md` | updated | Lines 1–23 untouched (SHA-256 `90cf6b7e…`, verified byte-identical; 134 lines total, under 150). Release paragraph (lines 24–39) updated to include the glibc 2.28 floor (#1530), dsh boxed-hands route-credential delivery (#1461), and `queue sweep` beside `queue dispatch`. |
-| `ARCHITECTURE.md` | updated | Corrected `decision 0130 ruling 5` → `decision 0131 R5`, added `queue sweep` beside `queue dispatch`, narrowed `journal migrate` phrasing to the three supported pairs, and kept `JournalOnly` scoped to `BROKKR_STORE_URL` (#1531). |
+| `README.md` | updated | Lines 1–23 untouched (SHA-256 `90cf6b7e…`, verified byte-identical; 135 lines total, under 150). Release paragraph (lines 24–41) updated to separate `journal migrate` (`--from`/`--to`) from `--store` backend selection and to include the glibc 2.28 floor (#1530), dsh boxed-hands route-credential delivery (#1461), and `queue sweep` beside `queue dispatch`. |
+| `ARCHITECTURE.md` | updated | Corrected `decision 0130 ruling 5` → `decision 0131 R5`, added `queue sweep` beside `queue dispatch`, narrowed `journal migrate` phrasing to the three supported pairs, and documented both the `BROKKR_STORE_URL` `JournalOnly` guard and the one-shot `--store` entry-id collision caveat (#1531). |
 | `CONTRIBUTING.md` | unchanged | Reconciled in the range (#1460, #1494, #1441). Twelve required checks match `.github/branch-protection.json`. No stale version or crate count. |
 | `docs/guides/journal-and-verification.md` | updated | Replaced `journal migrate` prose with the three-row supported-pairs table plus explicit refusals (M1); added `queue list` judged-on-`sqlite:` vs unjudged-on-backend and `queue add --reason` stderr-only notes (M3); rewrote the `JournalOnly` / one-shot `--store` entry-id collision warning prominently with `#1531` and `decision 0131 R5` (H1, L1); restored `queue sweep` beside `queue dispatch` (L1). |
 | `docs/guides/quickstart.md` | merged + verified | Carried Round 2's `0.17.0` samples (`doc_samples` passes) and ten-crate `cargo-binstall` note, plus `481a8a3139`'s Linux glibc 2.28 floor paragraph. |

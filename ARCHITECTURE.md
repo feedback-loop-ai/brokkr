@@ -115,7 +115,10 @@ PostgreSQL). `queue judge|move|hold|release|repin|drop|merged` take no
 `--store` and act on the SQLite journal only (when `--db` and
 `--realms` are omitted, routing `BROKKR_STORE_URL=sqlite:<path>` and
 refusing `fs:`/`postgres://`; an explicit `--db` or `--realms` outranks
-the variable, decision 0131 R5;
+the variable, decision 0131 R5; with `BROKKR_STORE_URL` unset, a
+one-shot `--store` on `queue list` or `queue add` is not remembered, so
+its small-integer entry id can collide with the workspace SQLite journal
+if passed to `move|hold|release|repin|drop|merged`,
 [#1531](https://github.com/feedback-loop-ai/brokkr/issues/1531)), while
 `queue dispatch`, `queue sweep` (neither takes `--store` or reads
 `BROKKR_STORE_URL`), `run`, `resume` and the engine loop still open

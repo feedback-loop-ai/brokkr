@@ -22,11 +22,12 @@ Stop letting AI agents grade their own homework. Brokkr compiles your software d
 [![rust](https://img.shields.io/badge/rust-1.89%2B-orange)](Cargo.toml)
 
 The [v0.17.0 “Mjölnir” release](docs/releases/v0.17.0.md) puts the
-journal's storage behind three ports with `--store` backend selection
-(`sqlite:`, `fs:`, `postgres://`) for reads and `queue add|list|cooldowns`,
-`journal reindex` (`fs:`, `postgres://`) and `journal migrate` (`--from`/`--to`)
-(while `run`, `resume`, `queue dispatch` and `queue sweep` still open
-`forge.db`, [#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455)),
+journal's storage behind three ports, adds `--store` backend selection
+for reads, `queue add|list|cooldowns` (`sqlite:`, `fs:`, `postgres://`)
+and `journal reindex` (`fs:`, `postgres://`), adds `journal migrate`
+(`--from`/`--to`) to copy into `fs:` or PostgreSQL (while `run`,
+`resume`, `queue dispatch` and `queue sweep` still open `forge.db`,
+[#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455)),
 lowers the published Linux binaries' glibc floor to 2.28
 ([#1530](https://github.com/feedback-loop-ai/brokkr/issues/1530)),
 splits `brokkr-protocol` into wire, hands and drivers crates, holds
