@@ -311,8 +311,14 @@ fn standing(path: &Path) -> std::io::Result<Standing> {
 /// in that folder refuses at launch as one in any other absent folder does.
 fn run_local_place(run_local: &Path) -> Option<PathBuf> {
     let abs = std::path::absolute(run_local).ok()?;
-    let found = standing(&abs).ok()?;
-    (found.missing > 0 || std::fs::symlink_metadata(&found.place).is_ok()).then_some(found.place)
+    standing(&abs).ok().filter(stands).map(|found| found.place)
+}
+
+/// Whether what [`standing`] found is a place: entries are missing below its
+/// deepest ancestor, which the engine makes, or that ancestor's place exists,
+/// as a link that leads nowhere does not.
+fn stands(found: &Standing) -> bool {
+    found.missing > 0 || std::fs::symlink_metadata(&found.place).is_ok()
 }
 
 /// Resolve `store` ONCE to its canonical kept place and say whether that
