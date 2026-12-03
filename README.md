@@ -30,7 +30,7 @@ and `journal reindex` (`fs:`, `postgres://`), adds `journal migrate`
 [#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455)),
 lowers the published Linux binaries' glibc floor to 2.28
 ([#1530](https://github.com/feedback-loop-ai/brokkr/issues/1530)),
-splits `brokkr-protocol` into wire, hands and per-harness drivers crates, holds
+splits `brokkr-protocol` into wire, hands and drivers crates (with per-harness modules in `brokkr-drivers`), holds
 provider waits as waiting and lets operator `retry` lift them (queue
 storage v8), binds judge and ship to what verification passed, adds a
 host secrets store with dsh boxed-hands route-credential delivery

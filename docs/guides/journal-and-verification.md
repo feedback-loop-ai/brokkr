@@ -333,13 +333,18 @@ supported:
 | Source (`--from`) | Destination (`--to`) |
 |---|---|
 | `sqlite:<path>`, or omitted (uses `--db`, `--realms`, or workspace `forge.db`) | absent or empty `<dir>` or `fs:<dir>` |
-| `sqlite:<path>`, or omitted | empty `postgres://<user>@<host>/<db>` (or `postgresql://`) |
-| `fs:<dir>` | empty `postgres://<user>@<host>/<db>` (or `postgresql://`) |
+| `sqlite:<path>`, or omitted | `postgres://<user>@<host>/<db>` (or `postgresql://`) with empty Brokkr tables |
+| `fs:<dir>` | `postgres://<user>@<host>/<db>` (or `postgresql://`) with empty Brokkr tables |
 
 A non-empty local split destination directory is refused with
-`TargetNotEmpty` (and symlinks or non-directories are refused), and a
-non-empty PostgreSQL destination database is refused with
-`PgTargetNotEmpty`. Migrating `fs:<dir>` to `<dir>` or `fs:<dir>` is
+`migration destination '<dir>' is not empty` (`TargetNotEmpty`; symlinks
+and non-directories are also refused). A PostgreSQL destination that
+already has rows in any of Brokkr's seven tables (`brokkr_runs`,
+`brokkr_events`, `brokkr_projected_runs`, `brokkr_projected_events`,
+`brokkr_queue_entries`, `brokkr_queue_waits`,
+`brokkr_provider_cooldowns`) is refused with `migration destination
+PostgreSQL database '<target>' is not empty` (`PgTargetNotEmpty`);
+populated unrelated tables in the same database are not checked. Migrating `fs:<dir>` to `<dir>` or `fs:<dir>` is
 refused (`migrating from fs:<dir> requires a postgres:// destination`),
 and neither `--from postgres://` nor `--to sqlite:` is supported. PostgreSQL
 migrations run schema setup, emptiness checks, run import, projection
@@ -383,8 +388,8 @@ or `queue add` applies to that single invocation alone. If
 entry `1` of the split store, and running `brokkr queue hold 1 --reason
 "<why>"` afterwards succeeds against entry `1` of your workspace's
 SQLite journal whenever that journal holds an entry `1` admitted by
-`hold`'s own checks (pending and not already held, claimed or dropped;
-otherwise it refuses as missing or not eligible), leaving the split
+`hold`'s own checks (queued and not already held, launching, claimed or
+dropped; otherwise it refuses as missing or not eligible), leaving the split
 store's entry queued because entry ids are small integers in every store
 and collide. Every other SQLite-only mutation (`move`, `release`,
 `repin`, `drop`, `merged`) likewise acts on the SQLite journal's entry

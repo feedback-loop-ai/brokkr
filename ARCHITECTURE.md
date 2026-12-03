@@ -111,8 +111,9 @@ decision 0131), and `queue add`, `list` and `cooldowns` (decision 0131
 R5); `journal reindex` accepts `--store` / `BROKKR_STORE_URL` for `fs:`
 and `postgres://` (refusing `sqlite:`), and `journal migrate` copies via
 `--from` and `--to` without reading `BROKKR_STORE_URL` (SQLite to an
-absent or empty `fs:` directory or an empty PostgreSQL database, or
-`fs:` to an empty PostgreSQL database; decision 0130). `queue
+absent or empty `fs:` directory or a PostgreSQL database whose seven
+Brokkr tables are empty, or `fs:` to a PostgreSQL database whose seven
+Brokkr tables are empty; decision 0130). `queue
 judge|move|hold|release|repin|drop|merged` take no `--store` and act on
 the SQLite journal only (when `--db` and `--realms` are omitted, routing
 `BROKKR_STORE_URL=sqlite:<path>` and refusing `fs:`/`postgres://`; an
@@ -339,8 +340,10 @@ journaled: the journal names it by content-free evidence alone.
 The adapters for Claude Code, Codex, dsh, LaneTally's Claude Code wrapper,
 Qoder CLI, Antigravity CLI (`agy`) and any prompt-in/result-file-out
 harness (`exec`) are built in as `{brokkr} driver <kind>` (decision 0009).
-Inside `brokkr-drivers`, each built-in harness lives in its own module
-under `drivers/` behind a crate-private `HarnessDriver` trait dispatched
+Inside `brokkr-drivers`, the seven built-in `AdapterKind` variants live
+in six modules under `drivers/` (`claude.rs` serving both `claude` and
+`lanetally`, alongside `codex.rs`, `dsh.rs`, `agy.rs`, `qoder.rs` and
+`exec.rs`) behind a crate-private `HarnessDriver` trait dispatched
 statically over `AdapterKind`, with `SeatArgv` / `ArgvBuilder` and a
 shared held-stream loop (proposed decision 0133, partial — #347), bound
 by the cross-crate harness-dispersion layering gate
