@@ -1103,6 +1103,10 @@ fn public_doctor_delivers_nothing_in_a_world_run_refuses() {
     let fx = s1_boundary_fixture();
     let root = fx.db.parent().unwrap().to_path_buf();
     // The report names these paths, so none may hold the value it must not show.
+    // `crossing_map` makes the rest: the two realms, the file `alpha` publishes
+    // (whose map-declared name a moved-crossing refusal echoes) and the map.
+    let crossing_made =
+        ["alpha", "beta", "alpha/orders.json", "realms.json"].map(|at| root.join(at));
     let made = [
         &root,
         &fx.db,
@@ -1114,7 +1118,12 @@ fn public_doctor_delivers_nothing_in_a_world_run_refuses() {
         &fx.tools,
         &fx.no_tools,
     ];
-    assert_no_path_holds(&ambient_value, &made.map(|path| path.as_path()));
+    let made: Vec<&Path> = made
+        .into_iter()
+        .chain(&crossing_made)
+        .map(|path| path.as_path())
+        .collect();
+    assert_no_path_holds(&ambient_value, &made);
     let mut env = crate::tests::env_guard::EnvGuard::lock();
     env.set("DASHSCOPE_API_KEY", &ambient_value);
     let mut defaults = DoctorDefaults::of(root.clone(), Some(fx.store_path.clone()));
