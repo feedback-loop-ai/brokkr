@@ -14,7 +14,15 @@ fn each_name_check_refuses_in_its_own_variant() {
     for name in ["lower", "9BAD", "A-B"] {
         assert_eq!(checked_name(name), Err(NameRefusal::Grammar { name }));
     }
-    for name in ["PATH", "LD_PRELOAD", "BROKKR_", "BROKKR_X"] {
+    for name in [
+        "PATH",
+        "LD_PRELOAD",
+        "LD_AUDIT",
+        "DYLD_INSERT_LIBRARIES",
+        "BASH_ENV",
+        "BROKKR_",
+        "BROKKR_X",
+    ] {
         assert_eq!(checked_name(name), Err(NameRefusal::Denylisted { name }));
     }
     assert_eq!(checked_name("GH_TOKEN"), Ok(()));
@@ -120,8 +128,9 @@ fn every_secret_refusal_reads_as_it_always_has() {
         ),
         (
             "PATH",
-            "secret name 'PATH' is denylisted (PATH, IFS, LD_PRELOAD, \
-             LD_LIBRARY_PATH, and the BROKKR_ prefix are never bindable)",
+            "secret name 'PATH' is denylisted (the loader prefixes LD_ and DYLD_, the \
+             start-up variables BASH_ENV, ENV and NODE_OPTIONS, PATH, IFS and the BROKKR_ \
+             prefix are never bindable)",
         ),
     ] {
         assert_eq!(validate_name(name), Err(text.to_string()));

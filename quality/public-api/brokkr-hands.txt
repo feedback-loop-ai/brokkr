@@ -536,8 +536,8 @@ impl brokkr_hands::secret::SecretMatcher
 pub fn brokkr_hands::secret::SecretMatcher::feed(&mut self, &[u8]) -> bool
 pub fn brokkr_hands::secret::SecretMatcher::new(&[brokkr_hands::secret::BoundSecret]) -> Self
 pub fn brokkr_hands::secret::SecretMatcher::reset(&mut self)
-pub const brokkr_hands::secret::DENYLIST: [&str; 4]
-pub const brokkr_hands::secret::DENYLIST_PREFIXES: [&str; 1]
+pub const brokkr_hands::secret::DENYLIST: [&str; 5]
+pub const brokkr_hands::secret::DENYLIST_PREFIXES: [&str; 3]
 pub const brokkr_hands::secret::MIN_VALUE_BYTES: usize
 pub const brokkr_hands::secret::NEEDLE_ENCODINGS: [(&str, brokkr_hands::secret::Encoder); 9]
 pub const brokkr_hands::secret::SHORT_VALUE_WARN_BYTES: usize

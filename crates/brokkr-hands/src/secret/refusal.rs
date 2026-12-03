@@ -13,8 +13,9 @@ pub(super) enum NameRefusal<'a> {
     #[error("secret name '{name}' does not match [A-Z][A-Z0-9_]*")]
     Grammar { name: &'a str },
     #[error(
-        "secret name '{name}' is denylisted (PATH, IFS, LD_PRELOAD, \
-         LD_LIBRARY_PATH, and the BROKKR_ prefix are never bindable)"
+        "secret name '{name}' is denylisted (the loader prefixes LD_ and DYLD_, the \
+         start-up variables BASH_ENV, ENV and NODE_OPTIONS, PATH, IFS and the BROKKR_ \
+         prefix are never bindable)"
     )]
     Denylisted { name: &'a str },
 }

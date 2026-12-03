@@ -21,6 +21,8 @@ mod dispatch_fixture;
 pub(crate) mod env_guard;
 #[path = "../../../tests/support/envelope.rs"]
 pub(crate) mod envelope_builder;
+#[path = "../../../tests/support/own_paths.rs"]
+pub(crate) mod own_paths;
 #[path = "../../../tests/support/rate_limited.rs"]
 pub(crate) mod rate_limited;
 #[path = "../../../tests/support/run_state.rs"]

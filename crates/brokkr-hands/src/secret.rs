@@ -18,15 +18,21 @@ use std::iter::Peekable;
 use std::path::Path;
 
 /// Names a seat may never bind: grammar-legal names that would turn the
-/// env injector into a code-loading or harness-spoofing primitive.
+/// env injector into a code-loading or harness-spoofing primitive: the
+/// search path, the field separator, and the variables a shell or Node
+/// reads at start-up to run what they name (`BASH_ENV`, `ENV`,
+/// `NODE_OPTIONS`). The loader's own are [`DENYLIST_PREFIXES`]'s.
 /// Enforced at bundle compile AND at `brokkr system secrets set`.
-pub const DENYLIST: [&str; 4] = ["PATH", "IFS", "LD_PRELOAD", "LD_LIBRARY_PATH"];
+pub const DENYLIST: [&str; 5] = ["PATH", "IFS", "BASH_ENV", "ENV", "NODE_OPTIONS"];
 
-/// The harness-owned prefix: `BROKKR_*` names configure the harness
-/// itself (BROKKR_CODEX_BIN and friends) and are never bindable. The
-/// pre-rename spelling left the denylist (#355): the harness reads it
-/// only to refuse it (`overrides`), so it can stop a seat, never aim one.
-pub const DENYLIST_PREFIXES: [&str; 1] = ["BROKKR_"];
+/// The prefixes no bound name may start with (operator ruling, #1461):
+/// `LD_*` and `DYLD_*` are the dynamic loaders' variables
+/// (`LD_PRELOAD`, `LD_AUDIT`, `DYLD_INSERT_LIBRARIES` and the rest, a
+/// code-loading primitive each), and `BROKKR_*` names configure the
+/// harness itself (BROKKR_CODEX_BIN and friends). The pre-rename spelling
+/// left the denylist (#355): the harness reads it only to refuse it
+/// (`overrides`), so it can stop a seat, never aim one.
+pub const DENYLIST_PREFIXES: [&str; 3] = ["LD_", "DYLD_", "BROKKR_"];
 
 /// Values shorter than this are refused at `set`: masking a 2-byte
 /// value turns the journal into `[secret:X]` confetti.

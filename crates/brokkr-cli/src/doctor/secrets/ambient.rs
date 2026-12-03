@@ -130,7 +130,7 @@ fn declared_ambient_note(
 }
 
 /// The candidates of a route not delivered its variable, with why, if any.
-fn undelivered_note(
+pub(super) fn undelivered_note(
     route: &str,
     variable: &str,
     undelivered: &[(String, Withheld<'_>)],

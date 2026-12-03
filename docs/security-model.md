@@ -406,7 +406,8 @@ lookup; one the harness authenticates by, Claude's cloud credential
 names among them, refuses "MCP secret binding '<name>' collides with
 harness authentication". These are the broker's checks. The shared
 secret grammar is unchanged (`[A-Z][A-Z0-9_]*`, with `PATH`, `IFS`,
-`LD_PRELOAD`, `LD_LIBRARY_PATH` and `BROKKR_` refused first), and so is
+`BASH_ENV`, `ENV`, `NODE_OPTIONS` and the `LD_`, `DYLD_` and `BROKKR_`
+prefixes refused first), and so is
 the legacy `mask_json` every other surface uses, which still leaves a
 digits-only value carried as a bare JSON number unrewritten (below).
 
@@ -718,7 +719,8 @@ Bundles and journals carry secret **names** only (decision 0012).
   the file `--secrets-file` names (decision 0083). `brokkr secrets set` reads a value from stdin
   and writes the store `0600`, and a store whose permissions are broader
   is refused on read. Names match `[A-Z][A-Z0-9_]*`. `PATH`, `IFS`,
-  `LD_PRELOAD`, `LD_LIBRARY_PATH` and every `BROKKR_` name are refused.
+  `BASH_ENV`, `ENV`, `NODE_OPTIONS` and every `LD_`, `DYLD_` and `BROKKR_`
+  name are refused.
   So is a value shorter than four bytes, and one shorter than eight
   draws a warning. Every workspace box hides the store and pins the
   folders around it, and refuses a store it cannot place safely; the

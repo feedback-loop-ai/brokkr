@@ -706,13 +706,17 @@ fn kept_store_place_resolves_once_and_refuses_dangling_link() {
         path: link.join(".brokkr/state/secrets.env"),
         source: SecretsStoreSource::Default,
     };
-    let before = kept_store_place(&default_before, &link.join(".brokkr/state")).unwrap();
+    let before = kept_store_place(&default_before, &link.join(".brokkr/state"))
+        .unwrap()
+        .place;
     std::fs::create_dir_all(real.join(".brokkr/state")).unwrap();
     let default_after = SecretsStore {
         path: real.join(".brokkr/state/secrets.env"),
         source: SecretsStoreSource::Default,
     };
-    let after = kept_store_place(&default_after, &real.join(".brokkr/state")).unwrap();
+    let after = kept_store_place(&default_after, &real.join(".brokkr/state"))
+        .unwrap()
+        .place;
     assert_eq!(before, after);
     assert_eq!(
         before,
@@ -830,7 +834,7 @@ fn resolve_secrets_store_refuses_probe_errors_dangling_links_and_non_regular_fil
     let chosen = resolve_secrets_store(None, ws_link.clone(), Ok(host)).unwrap();
     assert_eq!(chosen.source, SecretsStoreSource::Workspace);
     assert_eq!(
-        kept_store_place(&chosen, dir.path()).unwrap(),
+        kept_store_place(&chosen, dir.path()).unwrap().place,
         real_ws.canonicalize().unwrap()
     );
 }
@@ -879,49 +883,175 @@ fn unplaced_host_refuses_when_consulted_and_skips_for_workspace_or_flag() {
     assert_eq!(chosen.path, workspace);
 }
 
-/// #1461 L5: `store_in_run_local` is the one rule shared by `kept_store_place`
-/// and launch pinning: true for `Default` and for any store whose parent equals
-/// `run_local`, false for external flags and host stores.
+/// #1461 L5, S1: `kept_store_place` is the one rule shared by launch pinning
+/// and the kept place: a store is the run-local folder's for `Default` and for
+/// any store whose resolved parent is `run_local`'s place, and not for external
+/// flags and host stores.
 #[test]
-fn store_in_run_local_classifies_default_run_local_and_external_stores() {
-    use super::{store_in_run_local, SecretsStore, SecretsStoreSource};
+fn kept_store_place_classifies_default_run_local_and_external_stores() {
+    use super::{kept_store_place, SecretsStore, SecretsStoreSource};
 
-    let rl = Path::new("/tmp/repo/.brokkr/state");
-    assert!(store_in_run_local(
-        &SecretsStore {
-            path: PathBuf::from("/tmp/other/secrets.env"),
-            source: SecretsStoreSource::Default,
-        },
-        rl,
+    let dir = tempfile::tempdir().unwrap();
+    let rl = dir.path().join(".brokkr/state");
+    let other = dir.path().join("other");
+    std::fs::create_dir_all(&rl).unwrap();
+    std::fs::create_dir_all(&other).unwrap();
+    let in_run_local = |path: PathBuf, source| {
+        kept_store_place(&SecretsStore { path, source }, &rl)
+            .unwrap()
+            .in_run_local
+    };
+    let (flag, default) = (SecretsStoreSource::Flag, SecretsStoreSource::Default);
+    assert!(in_run_local(other.join("secrets.env"), default));
+    assert!(in_run_local(rl.join("secrets.env"), flag));
+    assert!(in_run_local(
+        rl.join("secrets.env"),
+        SecretsStoreSource::Workspace
     ));
-    assert!(store_in_run_local(
-        &SecretsStore {
-            path: rl.join("secrets.env"),
-            source: SecretsStoreSource::Flag,
-        },
-        rl,
+    assert!(!in_run_local(
+        other.join("secrets.env"),
+        SecretsStoreSource::Host
     ));
-    assert!(store_in_run_local(
-        &SecretsStore {
-            path: rl.join("secrets.env"),
-            source: SecretsStoreSource::Workspace,
-        },
-        rl,
-    ));
-    assert!(!store_in_run_local(
-        &SecretsStore {
-            path: PathBuf::from("/tmp/xdg/brokkr/secrets.env"),
-            source: SecretsStoreSource::Host,
-        },
-        rl,
-    ));
-    assert!(!store_in_run_local(
-        &SecretsStore {
-            path: PathBuf::from("/tmp/elsewhere/secrets.env"),
-            source: SecretsStoreSource::Flag,
-        },
-        rl,
-    ));
+    assert!(!in_run_local(other.join("secrets.env"), flag));
+}
+
+/// #1461 S1: a `--secrets-file` spelled through a linked ancestor of a
+/// run-local folder that does not stand yet is judged by its place: it is the
+/// run-local folder's, and its kept place is the canonical spelling's.
+#[test]
+fn kept_store_place_judges_a_store_through_a_linked_ancestor_by_its_place() {
+    use super::{kept_store_place, KeptStore, SecretsStore, SecretsStoreSource};
+
+    let dir = tempfile::tempdir().unwrap();
+    let hidden = dir.path().join("real/.brokkr");
+    std::fs::create_dir_all(&hidden).unwrap();
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(dir.path().join("real"), &link).unwrap();
+    let run_local = hidden.canonicalize().unwrap().join("state");
+    let flag = |path: PathBuf| SecretsStore {
+        path,
+        source: SecretsStoreSource::Flag,
+    };
+
+    let canonical = kept_store_place(&flag(run_local.join("secrets.env")), &run_local).unwrap();
+    assert_eq!(
+        canonical,
+        KeptStore {
+            place: run_local.join("secrets.env"),
+            in_run_local: true,
+        }
+    );
+    let spelled = flag(link.join(".brokkr/state/secrets.env"));
+    assert_eq!(kept_store_place(&spelled, &run_local).unwrap(), canonical);
+    // The run-local folder spelled through the link, too.
+    let linked_run_local = link.join(".brokkr/state");
+    assert_eq!(
+        kept_store_place(&spelled, &linked_run_local).unwrap(),
+        canonical
+    );
+    assert!(!run_local.exists());
+}
+
+/// #1461 S1: nothing else loosens. A link that leads outside the run-local
+/// folder, a `..` path and a link to nowhere are each judged as before: a
+/// store beside the folder is not its folder's, one in a folder that is
+/// missing, or reached through one that is, refuses, and a dangling store
+/// link refuses naming the link and its target.
+#[test]
+fn kept_store_place_still_refuses_what_it_refused_through_a_link() {
+    use super::{kept_store_place, SecretsStore, SecretsStoreError, SecretsStoreSource};
+    use std::io::ErrorKind::NotFound;
+
+    let dir = tempfile::tempdir().unwrap();
+    let real = dir.path().join("real");
+    let elsewhere = dir.path().join("elsewhere");
+    std::fs::create_dir_all(real.join(".brokkr")).unwrap();
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    let (out, gone) = (dir.path().join("out"), dir.path().join("gone"));
+    std::os::unix::fs::symlink(&elsewhere, &out).unwrap();
+    std::os::unix::fs::symlink(dir.path().join("nowhere"), &gone).unwrap();
+    let run_local = real.canonicalize().unwrap().join(".brokkr/state");
+    let flag = |path: PathBuf| SecretsStore {
+        path,
+        source: SecretsStoreSource::Flag,
+    };
+    let refused = |path: PathBuf| match kept_store_place(&flag(path.clone()), &run_local) {
+        Err(SecretsStoreError::Unresolvable { path: at, kind, .. }) if at == path => kind,
+        other => panic!("expected Unresolvable for {}: {other:?}", path.display()),
+    };
+
+    // A link leading outside the run-local folder: a store in a folder that
+    // stands is its own place, not the run-local folder's.
+    let beside = kept_store_place(&flag(out.join("secrets.env")), &run_local).unwrap();
+    assert_eq!(
+        beside.place,
+        elsewhere.canonicalize().unwrap().join("secrets.env")
+    );
+    assert!(!beside.in_run_local);
+    // ... and one in a folder that does not stand refuses, though the same
+    // spelling would be accepted in the run-local folder.
+    assert_eq!(refused(out.join("state/secrets.env")), NotFound);
+    // A `..` path cannot reach through a run-local folder that does not stand,
+    // and, where it stands, reaches its neighbour, not the folder.
+    assert_eq!(refused(run_local.join("../secrets.env")), NotFound);
+    // A link that stands but leads nowhere, with entries below it, refuses.
+    assert_eq!(refused(gone.join("state/secrets.env")), NotFound);
+    std::fs::create_dir_all(&run_local).unwrap();
+    let up = kept_store_place(&flag(run_local.join("../secrets.env")), &run_local).unwrap();
+    assert_eq!(up.place, run_local.parent().unwrap().join("secrets.env"));
+    assert!(!up.in_run_local);
+    // A dangling store link refuses naming the link and its target, through
+    // a linked ancestor of the folder it lies in.
+    let link = dir.path().join("link");
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    let target = dir.path().join("missing.env");
+    std::os::unix::fs::symlink(&target, run_local.join("secrets.env")).unwrap();
+    let spelled = link.join(".brokkr/state/secrets.env");
+    let err = kept_store_place(&flag(spelled.clone()), &run_local).unwrap_err();
+    assert!(
+        matches!(
+            &err,
+            SecretsStoreError::DanglingLink { link, target: t } if *link == spelled && t == &target
+        ),
+        "unexpected error: {err:?}"
+    );
+}
+
+/// #1461 S1 (fix round 1461cr1): a run-local folder that is a link to an
+/// absent folder is no place, so a store spelled at that absent folder is
+/// refused as it is in any other absent folder, not taken as the run-local
+/// folder's. A store in the same absent folder where the link leads outside
+/// the run-local folder is judged as before.
+#[test]
+fn kept_store_place_never_takes_a_dangling_run_local_link_as_a_place() {
+    use super::{kept_store_place, SecretsStore, SecretsStoreError, SecretsStoreSource};
+    use std::io::ErrorKind::NotFound;
+
+    let dir = tempfile::tempdir().unwrap();
+    let base = dir.path().canonicalize().unwrap();
+    let state_parent = base.join("repo/.brokkr");
+    std::fs::create_dir_all(&state_parent).unwrap();
+    let absent = base.join("absent");
+    let run_local = state_parent.join("state");
+    std::os::unix::fs::symlink(&absent, &run_local).unwrap();
+    let flag = |path: PathBuf| SecretsStore {
+        path,
+        source: SecretsStoreSource::Flag,
+    };
+
+    for path in [absent.join("secrets.env"), run_local.join("secrets.env")] {
+        match kept_store_place(&flag(path.clone()), &run_local) {
+            Err(SecretsStoreError::Unresolvable { path: at, kind, .. }) if at == path => {
+                assert_eq!(kind, NotFound);
+            }
+            other => panic!("expected Unresolvable for {}: {other:?}", path.display()),
+        }
+    }
+    // The folder made, the same spelling is the folder's, as it was.
+    std::fs::create_dir(&absent).unwrap();
+    let made = kept_store_place(&flag(absent.join("secrets.env")), &run_local).unwrap();
+    assert_eq!(made.place, absent.join("secrets.env"));
+    assert!(made.in_run_local);
 }
 
 /// #1461 L6: every arm of the single store-entry classifier
@@ -1131,23 +1261,38 @@ fn resolve_secrets_store_refuses_fifo_socket_and_char_device_by_kind() {
     );
 }
 
-/// #1461r4 C1: `store_in_run_local` falls back cleanly when either `store.path`
-/// or `run_local` is empty (the one input `std::path::absolute` refuses).
+/// #1461r4 C1, S1: a `run_local` that cannot be placed (the one input
+/// `std::path::absolute` refuses) is no folder a store is in, and a store link
+/// that loops is refused by the walk, not taken for a place.
 #[test]
-fn store_in_run_local_handles_empty_paths_as_false() {
-    use super::{store_in_run_local, SecretsStore, SecretsStoreSource};
+fn kept_store_place_handles_an_unplaced_run_local_and_a_looping_link() {
+    use super::{kept_store_place, SecretsStore, SecretsStoreError, SecretsStoreSource};
 
-    let rl = Path::new("/tmp/repo/.brokkr/state");
-    for (path, run_local) in [
-        (PathBuf::new(), rl),
-        (rl.join("secrets.env"), Path::new("")),
-    ] {
-        let store = SecretsStore {
-            path,
-            source: SecretsStoreSource::Flag,
-        };
-        assert!(!store_in_run_local(&store, run_local));
-    }
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("secrets.env");
+    let flag = SecretsStore {
+        path: path.clone(),
+        source: SecretsStoreSource::Flag,
+    };
+    let kept = kept_store_place(&flag, Path::new("")).unwrap();
+    assert_eq!(
+        kept.place,
+        dir.path().canonicalize().unwrap().join("secrets.env")
+    );
+    assert!(!kept.in_run_local);
+
+    let (a, b) = (dir.path().join("a"), dir.path().join("b"));
+    std::os::unix::fs::symlink(&b, &a).unwrap();
+    std::os::unix::fs::symlink(&a, &b).unwrap();
+    let looped = SecretsStore {
+        path: a.clone(),
+        source: SecretsStoreSource::Default,
+    };
+    let err = kept_store_place(&looped, dir.path()).unwrap_err();
+    assert!(
+        matches!(&err, SecretsStoreError::Unresolvable { path, .. } if *path == a),
+        "unexpected error: {err:?}"
+    );
 }
 
 /// #1461r4 C1: `kept_store_place` covers empty path (`absolute` refusal),
@@ -1191,7 +1336,7 @@ fn kept_store_place_handles_empty_root_eacces_and_missing_grandparent() {
         source: SecretsStoreSource::Default,
     };
     assert_eq!(
-        kept_store_place(&root_store, &rl).unwrap(),
+        kept_store_place(&root_store, &rl).unwrap().place,
         PathBuf::from("/")
     );
 

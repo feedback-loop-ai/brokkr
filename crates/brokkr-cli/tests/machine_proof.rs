@@ -2870,6 +2870,9 @@ fn secrets_cli_round_trips_and_never_prints_values() {
         ("SHORT", "abc\n"),
         ("PATH", "longenough\n"),
         ("BROKKR_X", "longenough\n"),
+        ("LD_AUDIT", "longenough\n"),
+        ("DYLD_LIBRARY_PATH", "longenough\n"),
+        ("BASH_ENV", "longenough\n"),
         ("lower", "longenough\n"),
     ] {
         let (code, _, stderr) = secrets("set", name, payload);

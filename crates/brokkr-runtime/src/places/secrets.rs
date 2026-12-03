@@ -250,32 +250,95 @@ fn probe_store_candidate(path: &Path) -> Result<bool, SecretsStoreError> {
     Ok(true)
 }
 
-/// Whether `store` belongs to the run's own `run_local` directory, which the
-/// engine creates on demand (#1461 L5): always true for
-/// [`SecretsStoreSource::Default`], and true when `store.path`'s parent equals
-/// `run_local` (comparing both made absolute).
-pub(crate) fn store_in_run_local(store: &SecretsStore, run_local: &Path) -> bool {
-    if store.source == SecretsStoreSource::Default {
-        return true;
-    }
-    let abs_store = std::path::absolute(&store.path).unwrap_or_else(|_| store.path.clone());
-    let abs_run_local = std::path::absolute(run_local).unwrap_or_else(|_| run_local.to_path_buf());
-    abs_store.parent() == Some(abs_run_local.as_path())
+/// A secrets store's one resolution (#1461): its canonical kept place, and
+/// whether that place lies in the run's own run-local folder, both read off
+/// the same walk by [`kept_store_place`].
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct KeptStore {
+    pub(crate) place: PathBuf,
+    pub(crate) in_run_local: bool,
 }
 
-/// Resolve `store` ONCE to its canonical kept place (#1461 H1; U8h rulings 17
-/// and 18), using the one [`brokkr_hands::hands::store_place`] walk.
+/// What [`standing`] found of a path: its place, how many entries at its
+/// end are missing, and the answer the file system gave for the first of them.
+struct Standing {
+    place: PathBuf,
+    missing: usize,
+    absence: Option<std::io::Error>,
+}
+
+/// The place of the absolute `path`, by the one
+/// [`brokkr_hands::hands::store_place`] walk of its deepest ancestor that
+/// stands, with the entries below it, which are missing, re-appended as
+/// spelled. A link that stands but leads nowhere, with entries below it,
+/// refuses as a missing folder does. Nothing is created.
+fn standing(path: &Path) -> std::io::Result<Standing> {
+    let (mut at, mut tail, mut absence) = (path, Vec::new(), None);
+    loop {
+        match std::fs::symlink_metadata(at) {
+            Ok(_) => break,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                match (at.parent(), at.file_name()) {
+                    (Some(parent), Some(name)) => {
+                        tail.push(name);
+                        at = parent;
+                        absence.get_or_insert(error);
+                    }
+                    _ => return Err(error),
+                }
+            }
+            Err(error) => return Err(error),
+        }
+    }
+    let place = brokkr_hands::hands::store_place(at)?;
+    if !tail.is_empty() {
+        std::fs::symlink_metadata(&place)?;
+    }
+    Ok(Standing {
+        missing: tail.len(),
+        place: tail
+            .iter()
+            .rev()
+            .fold(place, |place, name| place.join(name)),
+        absence,
+    })
+}
+
+/// The place of the run-local folder `run_local`, which the engine creates on
+/// demand and so may not stand yet; `None` where it cannot be placed. The
+/// deepest of its entries that stands must stand as a place: a run-local
+/// folder that is a link to a folder that is absent is no place, so a store
+/// in that folder refuses at launch as one in any other absent folder does.
+fn run_local_place(run_local: &Path) -> Option<PathBuf> {
+    let abs = std::path::absolute(run_local).ok()?;
+    standing(&abs).ok().filter(stands).map(|found| found.place)
+}
+
+/// Whether what [`standing`] found is a place: entries are missing below its
+/// deepest ancestor, which the engine makes, or that ancestor's place exists,
+/// as a link that leads nowhere does not.
+fn stands(found: &Standing) -> bool {
+    found.missing > 0 || std::fs::symlink_metadata(&found.place).is_ok()
+}
+
+/// Resolve `store` ONCE to its canonical kept place and say whether that
+/// place is the run's own `run_local` folder's (#1461 H1, S1; U8h rulings 17
+/// and 18), by the one [`brokkr_hands::hands::store_place`] walk: a store is
+/// the run-local folder's by its place, not its spelling, so a path through a
+/// linked ancestor of a run-local folder that does not stand yet is judged as
+/// the canonical spelling is. A [`SecretsStoreSource::Default`] store is
+/// always the run-local folder's.
 ///
-/// A store that is a symlink whose target leaf does not exist is refused with
-/// [`SecretsStoreError::DanglingLink`], naming the link and its target. For a
-/// [`SecretsStoreSource::Default`] store whose run-local directory has not yet
-/// been created, the missing run-local folder itself is resolved through
-/// `store_place` without creating it so the pin and the kept place agree before
-/// and after the folder is made.
+/// The store and the run-local folder may be missing, and nothing else may:
+/// a store that is not the run-local folder's stands in a folder that stands,
+/// and one that is, in a folder that stands or whose parent does, as the
+/// engine makes it. A store that is a symlink whose target leaf does not exist
+/// is refused with [`SecretsStoreError::DanglingLink`], naming the link and its
+/// target.
 pub(crate) fn kept_store_place(
     store: &SecretsStore,
     run_local: &Path,
-) -> Result<PathBuf, SecretsStoreError> {
+) -> Result<KeptStore, SecretsStoreError> {
     let abs =
         std::path::absolute(&store.path).map_err(|source| SecretsStoreError::Unresolvable {
             path: store.path.clone(),
@@ -285,26 +348,26 @@ pub(crate) fn kept_store_place(
     if store.source == SecretsStoreSource::Flag {
         classify_store_entry(&abs)?;
     }
-    if let (Some(parent), Some(name)) = (abs.parent(), abs.file_name()) {
-        if store_in_run_local(store, run_local)
-            && matches!(
-                std::fs::symlink_metadata(parent),
-                Err(ref err) if err.kind() == std::io::ErrorKind::NotFound
-            )
-        {
-            let resolved_parent = brokkr_hands::hands::store_place(parent).map_err(|source| {
-                SecretsStoreError::Unresolvable {
-                    path: abs.clone(),
-                    kind: source.kind(),
-                    source,
-                }
-            })?;
-            return Ok(resolved_parent.join(name));
-        }
-    }
-    brokkr_hands::hands::store_place(&abs).map_err(|source| SecretsStoreError::Unresolvable {
-        path: abs,
+    let unresolvable = |source: std::io::Error| SecretsStoreError::Unresolvable {
+        path: abs.clone(),
         kind: source.kind(),
         source,
-    })
+    };
+    let Standing {
+        place,
+        missing,
+        absence,
+    } = standing(&abs).map_err(&unresolvable)?;
+    let in_run_local = store.source == SecretsStoreSource::Default
+        || place
+            .parent()
+            .zip(run_local_place(run_local).as_deref())
+            .is_some_and(|(parent, folder)| parent == folder);
+    match absence {
+        Some(error) if missing > 1 + usize::from(in_run_local) => Err(unresolvable(error)),
+        _ => Ok(KeptStore {
+            place,
+            in_run_local,
+        }),
+    }
 }

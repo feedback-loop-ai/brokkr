@@ -10,6 +10,7 @@ use brokkr_view::transcript::{Block, BlockKind, TranscriptKind, TranscriptRead, 
 use serde_json::json;
 
 use super::*;
+use crate::tests::own_paths::{tempdir_named, without_own_paths};
 
 fn empty_read() -> TranscriptRead {
     TranscriptRead::readable(
@@ -25,7 +26,11 @@ fn empty_read() -> TranscriptRead {
 }
 
 fn mask_dirs() -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf, PathBuf) {
-    let dir = tempfile::tempdir().unwrap();
+    mask_dirs_in(tempfile::tempdir().unwrap())
+}
+
+/// [`mask_dirs`] laid out in `dir`.
+fn mask_dirs_in(dir: tempfile::TempDir) -> (tempfile::TempDir, PathBuf, PathBuf, PathBuf, PathBuf) {
     let root = dir.path().canonicalize().unwrap();
     let journal = root.join("state/forge.db");
     let beside = root.join("state/secrets.env");
@@ -354,7 +359,7 @@ fn a_writerless_fifo(path: &Path) {
 fn a_writerless_fifo_at_either_store_refuses_the_transcript_at_once() {
     let value = "fake?fifo value*never shown";
     for at_the_pin in [true, false] {
-        let (_dir, _root, journal, beside, host) = mask_dirs();
+        let (_dir, root, journal, beside, host) = mask_dirs_in(tempdir_named(value));
         let (fifo, other) = match at_the_pin {
             true => (&host, &beside),
             false => (&beside, &host),
@@ -374,9 +379,36 @@ fn a_writerless_fifo_at_either_store_refuses_the_transcript_at_once() {
             .expect("masking answers without waiting on a writer");
 
         assert_refused_naming(&read, fifo, "it is a FIFO, not a regular file");
-        let shown = format!("{read:?}");
+        let shown = without_own_paths(&format!("{read:?}"), &[&root]);
         assert!(!shown.contains(value), "{shown}");
     }
+}
+
+/// #1461 (fix round 1461cr1): the absence check strips only whole paths. A
+/// store in a sibling of the owned directory, named longer and so holding the
+/// value too, is a path the test never made: its text stays, and the check
+/// fails, as it must.
+#[test]
+#[should_panic(expected = "TranscriptRead")]
+fn a_store_in_a_longer_named_sibling_of_the_owned_directory_fails_the_absence_check() {
+    let value = "fake?sibling value*never shown";
+    let owned = tempdir_named(value);
+    let sibling = tempfile::Builder::new()
+        .prefix(&format!(
+            "{}-different",
+            owned.path().file_name().unwrap().to_string_lossy()
+        ))
+        .tempdir_in(owned.path().parent().unwrap())
+        .unwrap();
+    let (_sibling, _root, journal, beside, _host) = mask_dirs_in(sibling);
+    store_set(&beside, "GH_TOKEN", value).unwrap();
+    too_wide(&beside);
+
+    let read = mask_run_secrets(sample_read("plain"), Ok(None), &journal);
+
+    assert_refused_naming(&read, &beside, "permissions 644 are broader than 0600");
+    let shown = without_own_paths(&format!("{read:?}"), &[owned.path()]);
+    assert!(!shown.contains(value), "{shown}");
 }
 
 #[test]
@@ -513,7 +545,7 @@ fn masking_a_pinned_run_reads_both_paths_of_an_alias() {
 fn a_store_that_replaces_an_alias_of_the_pin_still_refuses_the_transcript() {
     let replaced = "fake?replacement value*never shown";
     for after_the_choice in [true, false] {
-        let (_dir, _root, journal, beside, host) = mask_dirs();
+        let (_dir, root, journal, beside, host) = mask_dirs_in(tempdir_named(replaced));
         store_set(&host, "DASHSCOPE_API_KEY", "fake-pinned-host-value").unwrap();
         std::os::unix::fs::symlink(&host, &beside).unwrap();
         let replace = || {
@@ -533,7 +565,7 @@ fn a_store_that_replaces_an_alias_of_the_pin_still_refuses_the_transcript() {
         };
 
         assert_refused_naming(&read, &beside, "permissions 644 are broader than 0600");
-        let shown = format!("{read:?}");
+        let shown = without_own_paths(&format!("{read:?}"), &[&root]);
         assert!(!shown.contains(replaced), "{shown}");
     }
 }

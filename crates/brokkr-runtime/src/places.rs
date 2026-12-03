@@ -164,7 +164,7 @@ pub use secrets::{
     host_secrets, host_secrets_here, resolve_secrets_store, resolve_secrets_store_here,
     SecretsStore, SecretsStoreError, SecretsStoreSource,
 };
-pub(crate) use secrets::{kept_store_place, store_in_run_local};
+pub(crate) use secrets::{kept_store_place, KeptStore};
 
 /// The journal's name in the run-local directory, which a command opens
 /// when neither a map nor `--db` names one (ruling 2).
