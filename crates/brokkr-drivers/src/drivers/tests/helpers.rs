@@ -2,7 +2,6 @@
 //! (decision 0071 rulings 5 and 9).
 
 use std::io::Write;
-use std::os::unix::fs::PermissionsExt;
 use std::path::Path;
 use std::sync::mpsc;
 use std::time::Duration;
@@ -28,13 +27,12 @@ pub(crate) fn shell_quote(raw: &str) -> String {
     format!("'{}'", raw.replace('\'', "'\\''"))
 }
 
+/// Stage an executable shim via the crate's child-staged helper (#255) so
+/// parallel tests never hit `ETXTBSY` on a freshly written script.
 pub(crate) fn executable(dir: &Path, name: &str, body: &str) -> String {
-    let path = dir.join(name);
-    std::fs::write(&path, body).unwrap();
-    let mut perms = std::fs::metadata(&path).unwrap().permissions();
-    perms.set_mode(0o755);
-    std::fs::set_permissions(&path, perms).unwrap();
-    path.to_string_lossy().into_owned()
+    crate::adapters::tests::executable(dir, name, body)
+        .to_string_lossy()
+        .into_owned()
 }
 
 fn build_argv_recorder(
