@@ -384,6 +384,33 @@ fn a_writerless_fifo_at_either_store_refuses_the_transcript_at_once() {
     }
 }
 
+/// #1461 (fix round 1461cr1): the absence check strips only whole paths. A
+/// store in a sibling of the owned directory, named longer and so holding the
+/// value too, is a path the test never made: its text stays, and the check
+/// fails, as it must.
+#[test]
+#[should_panic(expected = "TranscriptRead")]
+fn a_store_in_a_longer_named_sibling_of_the_owned_directory_fails_the_absence_check() {
+    let value = "fake?sibling value*never shown";
+    let owned = tempdir_named(value);
+    let sibling = tempfile::Builder::new()
+        .prefix(&format!(
+            "{}-different",
+            owned.path().file_name().unwrap().to_string_lossy()
+        ))
+        .tempdir_in(owned.path().parent().unwrap())
+        .unwrap();
+    let (_sibling, _root, journal, beside, _host) = mask_dirs_in(sibling);
+    store_set(&beside, "GH_TOKEN", value).unwrap();
+    too_wide(&beside);
+
+    let read = mask_run_secrets(sample_read("plain"), Ok(None), &journal);
+
+    assert_refused_naming(&read, &beside, "permissions 644 are broader than 0600");
+    let shown = without_own_paths(&format!("{read:?}"), &[owned.path()]);
+    assert!(!shown.contains(value), "{shown}");
+}
+
 #[test]
 fn the_unreadable_store_refusal_says_the_stores_own_words() {
     let (_dir, _root, journal, beside, _host) = mask_dirs();
