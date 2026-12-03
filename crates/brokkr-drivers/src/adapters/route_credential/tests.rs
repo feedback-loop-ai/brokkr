@@ -574,9 +574,12 @@ fn route_credential_edge_cases_deduplicate_ignore_non_dsh_and_fail_closed() {
 fn a_reserved_route_credential_name_refuses_before_any_spawn() {
     let (_dir, root, work, store) = work_and_store("fake-replaced-value-1461");
     let result_path = root.join("result.json");
-    let reserved = crate::secret::DENYLIST
-        .into_iter()
-        .chain(["BROKKR_DSH_BIN"]);
+    let reserved = crate::secret::DENYLIST.into_iter().chain([
+        "BROKKR_DSH_BIN",
+        "LD_PRELOAD",
+        "LD_AUDIT",
+        "DYLD_INSERT_LIBRARIES",
+    ]);
     for name in reserved {
         std::fs::write(&store, format!("{name}=fake?reserved value*never given\n")).unwrap();
         let input = dsh_hands_input(&work, &result_path, &store, Some(name));

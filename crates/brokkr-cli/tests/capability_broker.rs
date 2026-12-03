@@ -1701,10 +1701,9 @@ fn binding_names_are_checked_then_fixed_keys_refuse_before_lookup() {
         "secret name 'lower' does not match [A-Z][A-Z0-9_]*"
     );
     assert_eq!(named("lower"), refused(Refusal::Name(cause("lower"))));
-    assert_eq!(
-        named("LD_PRELOAD"),
-        refused(Refusal::Name(cause("LD_PRELOAD")))
-    );
+    for reserved in ["LD_PRELOAD", "LD_AUDIT", "NODE_OPTIONS"] {
+        assert_eq!(named(reserved), refused(Refusal::Name(cause(reserved))));
+    }
     // A fixed key of the server box's own refuses before any lookup.
     let store = sealed.path("store/secrets.env");
     for fixed in ["HOME", "TMPDIR", "LANG", "USER"] {

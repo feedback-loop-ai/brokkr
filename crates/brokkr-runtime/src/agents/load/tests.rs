@@ -84,15 +84,24 @@ fn a_route_declaring_a_reserved_credential_name_does_not_load() {
             json!({"credentials": {"spark": "PATH"}}),
             "{what} 'credentials.spark' is \"PATH\"; a credential is the NAME of an environment \
              variable (^[A-Z][A-Z0-9_]*$), never a value: secret name 'PATH' is denylisted \
-             (PATH, IFS, LD_PRELOAD, LD_LIBRARY_PATH, and the BROKKR_ prefix are never \
-             bindable)",
+             (the loader prefixes LD_ and DYLD_, the start-up variables BASH_ENV, ENV and \
+             NODE_OPTIONS, PATH, IFS and the BROKKR_ prefix are never bindable)",
         ),
         (
             json!({"credentials": {"dashscope": "BROKKR_DSH_BIN"}}),
             "{what} 'credentials.dashscope' is \"BROKKR_DSH_BIN\"; a credential is the NAME of \
              an environment variable (^[A-Z][A-Z0-9_]*$), never a value: secret name \
-             'BROKKR_DSH_BIN' is denylisted (PATH, IFS, LD_PRELOAD, LD_LIBRARY_PATH, and the \
-             BROKKR_ prefix are never bindable)",
+             'BROKKR_DSH_BIN' is denylisted (the loader prefixes LD_ and DYLD_, the start-up \
+             variables BASH_ENV, ENV and NODE_OPTIONS, PATH, IFS and the BROKKR_ prefix are \
+             never bindable)",
+        ),
+        (
+            json!({"credentials": {"spark": "LD_AUDIT"}}),
+            "{what} 'credentials.spark' is \"LD_AUDIT\"; a credential is the NAME of an \
+             environment variable (^[A-Z][A-Z0-9_]*$), never a value: secret name 'LD_AUDIT' \
+             is denylisted (the loader prefixes LD_ and DYLD_, the start-up variables \
+             BASH_ENV, ENV and NODE_OPTIONS, PATH, IFS and the BROKKR_ prefix are never \
+             bindable)",
         ),
     ];
     let (observed, expected) = adapter_refusals(&rows);

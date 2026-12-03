@@ -157,7 +157,13 @@ fn malformed_references_refuse_at_compile() {
 fn ill_formed_and_denylisted_declarations_refuse() {
     let error = compile_error(json!(["gh_token"]), json!(["true"]));
     assert!(error.contains("[A-Z][A-Z0-9_]*"), "{error}");
-    for name in ["PATH", "BROKKR_X"] {
+    for name in [
+        "PATH",
+        "BROKKR_X",
+        "LD_AUDIT",
+        "DYLD_INSERT_LIBRARIES",
+        "NODE_OPTIONS",
+    ] {
         let error = compile_error(json!([name]), json!(["true"]));
         assert!(error.contains("denylisted"), "{name}: {error}");
         assert!(error.contains(name), "{name}: {error}");

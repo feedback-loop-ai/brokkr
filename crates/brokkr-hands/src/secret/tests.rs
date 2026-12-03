@@ -41,8 +41,16 @@ fn denylist_covers_exact_names_and_the_harness_prefix() {
     for name in [
         "PATH",
         "IFS",
+        "BASH_ENV",
+        "ENV",
+        "NODE_OPTIONS",
         "LD_PRELOAD",
         "LD_LIBRARY_PATH",
+        "LD_AUDIT",
+        "LD_",
+        "DYLD_INSERT_LIBRARIES",
+        "DYLD_LIBRARY_PATH",
+        "DYLD_",
         "BROKKR_X",
         "BROKKR_",
         "BROKKR_CODEX_BIN",
@@ -50,8 +58,24 @@ fn denylist_covers_exact_names_and_the_harness_prefix() {
         assert!(denylisted(name), "{name} must be denylisted");
         assert!(validate_name(name).is_err(), "{name} must not validate");
     }
-    for name in ["PATHS", "GH_TOKEN", "LD", "FORG_X", "BROKKR", "BROKK_X"] {
+    // Exact names and the prefixes with their underscore only: a longer or
+    // shorter name that merely begins alike stays bindable.
+    for name in [
+        "PATHS",
+        "GH_TOKEN",
+        "LD",
+        "LDAP_TOKEN",
+        "DYLD",
+        "DYLDX",
+        "ENV_KEY",
+        "NODE_OPTIONS_X",
+        "BASH_ENVIRONMENT",
+        "FORG_X",
+        "BROKKR",
+        "BROKK_X",
+    ] {
         assert!(!denylisted(name), "{name} must not be denylisted");
+        assert_eq!(validate_name(name), Ok(()), "{name} must validate");
     }
 }
 
