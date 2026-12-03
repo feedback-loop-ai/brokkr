@@ -483,6 +483,72 @@ impl clap::FromArgMatches for Cli {
     }
 }
 
+/// Parse `brokkr driver ...` through `brokkr-protocol`'s canonical
+/// decision 0009 parser so the CLI and the engine agree on every spelling
+/// (#1481, #1540).
+///
+/// Returns `None` when `argv` does not invoke `driver`, omits `<KIND>`, or
+/// asks for `driver`'s own help (`-h` / `--help`). Never lets clap swallow a
+/// leading `--` before `<KIND>` (`brokkr driver -- <kind> ...`).
+fn parse_driver_verb(
+    argv: &[std::ffi::OsString],
+    command: impl FnOnce() -> clap::Command,
+) -> Option<Result<Cli, clap::Error>> {
+    use brokkr_protocol::adapter_data::{DriverDispatch, DRIVER_VERB};
+    use clap::error::ErrorKind;
+
+    if argv.get(1).and_then(|arg| arg.to_str()) != Some(DRIVER_VERB) {
+        return None;
+    }
+    let third = argv.get(2)?;
+    if matches!(third.to_str(), Some("-h" | "--help")) {
+        return None;
+    }
+    let mut tokens = Vec::with_capacity(argv.len());
+    tokens.push(argv[0].to_string_lossy().into_owned());
+    for arg in &argv[1..] {
+        let Some(text) = arg.to_str() else {
+            return Some(Err(driver_subcommand(command).error(
+                ErrorKind::InvalidUtf8,
+                "driver arguments must be valid UTF-8",
+            )));
+        };
+        tokens.push(text.to_owned());
+    }
+    match DriverDispatch::parse(&tokens) {
+        DriverDispatch::Driver { kind, tail } => Some(Ok(Cli {
+            command: Cmd::Driver(DriverArgs {
+                kind: kind.to_owned(),
+                args: tail.to_vec(),
+            }),
+        })),
+        DriverDispatch::Raw => Some(Err(refuse_driver_raw(&tokens[2], command))),
+    }
+}
+
+fn driver_subcommand(command: impl FnOnce() -> clap::Command) -> clap::Command {
+    let mut root = command();
+    root.build();
+    root.find_subcommand(brokkr_protocol::adapter_data::DRIVER_VERB)
+        .expect("driver subcommand")
+        .clone()
+}
+
+fn refuse_driver_raw(token: &str, command: impl FnOnce() -> clap::Command) -> clap::Error {
+    use brokkr_protocol::adapter_data::DRIVER_ESCAPE;
+    use clap::error::ErrorKind;
+
+    let mut sub = driver_subcommand(command);
+    if token == DRIVER_ESCAPE {
+        sub.error(
+            ErrorKind::InvalidValue,
+            "unexpected '--' before <KIND>: write 'brokkr driver <KIND> [-- <ARGS>...]' (the optional '--' follows <KIND>, never precedes it)",
+        )
+    } else {
+        sub.error(ErrorKind::InvalidValue, "<KIND> must not be empty")
+    }
+}
+
 impl Parser for Cli {
     fn try_parse_from<I, T>(itr: I) -> Result<Self, clap::Error>
     where
@@ -490,6 +556,9 @@ impl Parser for Cli {
         T: Into<std::ffi::OsString> + Clone,
     {
         let argv: Vec<std::ffi::OsString> = itr.into_iter().map(Into::into).collect();
+        if let Some(parsed) = parse_driver_verb(&argv, <Self as clap::CommandFactory>::command) {
+            return parsed;
+        }
         if let Some(err) = crate::hands::refuse_encoded_option_as_value(
             &argv,
             <Self as clap::CommandFactory>::command,

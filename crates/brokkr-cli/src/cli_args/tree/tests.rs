@@ -243,3 +243,87 @@ fn secrets_store_changed_remedy_parses_to_resume_with_secrets_file() {
         }
     }
 }
+
+#[test]
+fn driver_verb_parsing_delegates_to_canonical_decision_0009_parser() {
+    use brokkr_protocol::adapter_data::DriverDispatch;
+    use clap::error::ErrorKind;
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+
+    let valid: &[&[&str]] = &[
+        &["brokkr", "driver", "claude"],
+        &["brokkr", "driver", "claude", "--"],
+        &["brokkr", "driver", "claude", "--model", "opus"],
+        &["brokkr", "driver", "claude", "--", "--model", "opus"],
+        &["brokkr", "driver", "dsh", "--", "--", "--model", "p/m"],
+        &["brokkr", "driver", "claude", "--help"],
+        &["brokkr", "driver", "unknown", "--", "--flag"],
+        &["brokkr", "driver", "unknown", "--flag"],
+    ];
+    for line in valid {
+        let owned: Vec<String> = line.iter().map(|part| (*part).to_owned()).collect();
+        let DriverDispatch::Driver { kind, tail } = DriverDispatch::parse(&owned) else {
+            panic!("expected canonical driver dispatch for {line:?}");
+        };
+        let parsed = Cli::try_parse_from(*line).unwrap_or_else(|e| panic!("{line:?}: {e}"));
+        match parsed.command {
+            Cmd::Driver(args) => {
+                assert_eq!(args.kind, kind, "{line:?}");
+                assert_eq!(args.args, tail, "{line:?}");
+            }
+            _ => panic!("expected Cmd::Driver for {line:?}"),
+        }
+    }
+
+    let refused: &[(&[&str], ErrorKind)] = &[
+        // The #1481 divergence case: `--` before `<KIND>`.
+        (
+            &["brokkr", "driver", "--", "claude", "--model", "opus"],
+            ErrorKind::InvalidValue,
+        ),
+        (
+            &["brokkr", "driver", "--", "exec", "true"],
+            ErrorKind::InvalidValue,
+        ),
+        (&["brokkr", "driver", "--"], ErrorKind::InvalidValue),
+        (&["brokkr", "driver", ""], ErrorKind::InvalidValue),
+        (&["brokkr", "driver"], ErrorKind::MissingRequiredArgument),
+        (
+            &["brokkr", "--", "driver", "claude"],
+            ErrorKind::UnknownArgument,
+        ),
+    ];
+    for (line, expected_kind) in refused {
+        let owned: Vec<String> = line.iter().map(|part| (*part).to_owned()).collect();
+        assert_eq!(
+            DriverDispatch::parse(&owned),
+            DriverDispatch::Raw,
+            "{line:?}"
+        );
+        let err = Cli::try_parse_from(*line).err().expect("refused");
+        assert_eq!(err.kind(), *expected_kind, "{line:?}: {err}");
+        assert!(err.use_stderr(), "{line:?} must exit non-zero");
+    }
+
+    for help in [
+        &["brokkr", "driver", "--help"][..],
+        &["brokkr", "driver", "-h"],
+    ] {
+        let err = Cli::try_parse_from(help).err().expect("help");
+        assert_eq!(err.kind(), ErrorKind::DisplayHelp, "{help:?}");
+        assert!(!err.use_stderr(), "{help:?} exits 0");
+    }
+
+    let non_utf8 = vec![
+        OsString::from("brokkr"),
+        OsString::from("driver"),
+        OsString::from("exec"),
+        OsString::from_vec(vec![0xff]),
+    ];
+    let err = Cli::try_parse_from(non_utf8)
+        .err()
+        .expect("non-utf8 refused");
+    assert_eq!(err.kind(), ErrorKind::InvalidUtf8);
+    assert!(err.use_stderr());
+}

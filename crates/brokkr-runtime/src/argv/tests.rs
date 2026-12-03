@@ -47,17 +47,22 @@ fn answers<'a>(claude: &crate::agents::Adapter, argv: &'a [String]) -> Answers<'
     )
 }
 
+fn shipped_claude() -> crate::agents::Adapter {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters");
+    let shipped = Adapters::load(&root).expect("the shipped adapters load");
+    shipped
+        .adapter("claude")
+        .expect("the shipped claude adapter")
+        .clone()
+}
+
 /// Each of the convention's readers answers each argv as it did before
 /// one type read it (#349, ask 8): the kind behind `driver`, the tail less
 /// exactly one escape, and every other argv dispatching nothing.
 #[test]
 fn every_reader_of_the_dispatch_convention_answers_from_one_reading() {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../adapters");
-    let shipped = Adapters::load(&root).expect("the shipped adapters load");
-    let adapter = shipped
-        .adapter("claude")
-        .expect("the shipped claude adapter");
-    let answers = |argv| answers(adapter, argv);
+    let adapter = shipped_claude();
+    let answers = |argv| answers(&adapter, argv);
     let exec = strings(&["{brokkr}", "driver", "exec", "--", "x"]);
     let model = strings(&["/abs/brokkr", "driver", "claude", "--", "--model", "m"]);
     let bare = strings(&["x", "driver", "claude", "--model", "m"]);
@@ -135,6 +140,48 @@ fn every_reader_of_the_dispatch_convention_answers_from_one_reading() {
         assert_eq!(answers(raw), refused, "{raw:?}");
     }
     assert_eq!(answers(&strings(&["x", "driver", "claude"])).6, Ok(None));
+}
+
+/// `--` before `<kind>` (#1481), option-like tokens, and empty `<kind>` are
+/// read as `Raw` by every engine reader, while an unknown non-option kind
+/// parses as `Driver` without being treated as a built-in driver.
+#[test]
+fn escape_before_kind_and_option_tokens_are_read_as_raw_by_every_reader() {
+    let adapter = shipped_claude();
+    let none: &[String] = &[];
+    let refused = (
+        Dispatch::Raw,
+        None,
+        None,
+        false,
+        none,
+        crate::capabilities::OPAQUE_HARNESS,
+        Err(()),
+    );
+    for raw in [
+        strings(&["x", "driver", "--", "claude", "--model", "m"]),
+        strings(&["x", "driver", "--", "exec", "true"]),
+        strings(&["x", "driver", "--"]),
+        strings(&["x", "driver", ""]),
+    ] {
+        assert_eq!(answers(&adapter, &raw), refused, "{raw:?}");
+    }
+    let unknown = strings(&["x", "driver", "unknown", "--", "--flag"]);
+    assert_eq!(
+        answers(&adapter, &unknown),
+        (
+            Dispatch::Driver {
+                kind: "unknown",
+                tail: &unknown[4..],
+            },
+            None,
+            Some("unknown".into()),
+            false,
+            &unknown[4..],
+            "unknown",
+            Err(()),
+        )
+    );
 }
 
 /// The executable as each reader spells it, readable and not: the compile's

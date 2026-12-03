@@ -3513,6 +3513,18 @@ fn only_what_follows_the_dispatch_terminator_reaches_the_harness() {
             argv(&["--verbose"]),
         ),
         (argv(&["{brokkr}", "driver", "claude"]), Vec::new()),
+        // `--` before `<kind>` (#1481) and missing/option `<kind>` are not
+        // decision 0009 dispatches, so they stay whole rather than stripping
+        // the prefix as if they dispatched a built-in driver.
+        (
+            argv(&["{brokkr}", "driver", "--", "claude", "--verbose"]),
+            argv(&["{brokkr}", "driver", "--", "claude", "--verbose"]),
+        ),
+        (
+            argv(&["{brokkr}", "driver", "--"]),
+            argv(&["{brokkr}", "driver", "--"]),
+        ),
+        (argv(&["{brokkr}", "driver"]), argv(&["{brokkr}", "driver"])),
         // Already the harness's own argv, as the driver is handed it.
         (argv(&["--verbose"]), argv(&["--verbose"])),
         (Vec::new(), Vec::new()),

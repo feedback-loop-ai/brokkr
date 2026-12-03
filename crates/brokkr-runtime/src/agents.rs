@@ -1195,10 +1195,10 @@ pub fn inline_template(adapter: &Adapter, kind: &str) -> Result<Option<Segment>,
     let driver = driver_template(adapter);
     match crate::argv::Dispatch::of(&driver.argv) {
         crate::argv::Dispatch::Driver {
-            kind: dispatched, ..
+            kind: dispatched,
+            tail,
         } if dispatched == kind => {
-            let template = brokkr_protocol::native_controls::harness_arguments(&driver.argv);
-            Ok((!template.is_empty()).then(|| Segment::new(driver.origin, template)))
+            Ok((!tail.is_empty()).then(|| Segment::new(driver.origin, tail)))
         }
         _ => Err(format!(
             "the '{kind}' adapter's own driver does not dispatch the '{kind}' driver, so the \

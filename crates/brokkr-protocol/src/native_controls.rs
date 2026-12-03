@@ -2524,12 +2524,9 @@ pub fn verified_role(input: &Value) -> Result<(), String> {
 /// and is returned whole, so the compiler and the driver parse the same
 /// tokens under the same grammar.
 pub fn harness_arguments(argv: &[String]) -> &[String] {
-    match argv {
-        [_, marker, _, rest @ ..] if marker == "driver" => match rest {
-            [terminator, tail @ ..] if terminator == "--" => tail,
-            _ => rest,
-        },
-        _ => argv,
+    match crate::adapter_data::DriverDispatch::parse(argv) {
+        crate::adapter_data::DriverDispatch::Driver { tail, .. } => tail,
+        crate::adapter_data::DriverDispatch::Raw => argv,
     }
 }
 
@@ -2634,9 +2631,9 @@ pub fn pin_fault(driver: &[String], pin: &[String]) -> Option<&'static str> {
     if value.starts_with('-') {
         return Some("carries a value that reads as an option");
     }
-    let harness = match driver {
-        [_, marker, kind, ..] if marker == "driver" => grammar::grammar(kind),
-        _ => None,
+    let harness = match crate::adapter_data::DriverDispatch::parse(driver) {
+        crate::adapter_data::DriverDispatch::Driver { kind, .. } => grammar::grammar(kind),
+        crate::adapter_data::DriverDispatch::Raw => None,
     };
     match harness.map(|grammar| grammar.parse(pin)) {
         None => None,
