@@ -809,7 +809,8 @@ fn unparsed(word: &str) -> String {
 /// path to it or its crate as a file, a repository or a package to fetch,
 /// build, test or install, never running it. Each is accepted exactly as
 /// written, and an edit to one is refused until it is ruled on here again.
-const NAMED_NOT_RUN: [&str; 14] = [
+const NAMED_NOT_RUN: [&str; 15] = [
+    "brew install feedback-loop-ai/tap/brokkr",
     "cargo binstall brokkr-cli",
     "gh repo fork feedback-loop-ai/brokkr --clone",
     "cd ./brokkr",
@@ -1607,6 +1608,7 @@ fn the_fence_reader_refuses_a_path_to_brokkr_or_its_crate_it_did_not_parse() {
     );
     // Edited by one trailing space, each is read and refused.
     let edited: [String; NAMED_NOT_RUN.len()] = [
+        unparsed("feedback-loop-ai/tap/brokkr"),
         unparsed("brokkr-cli"),
         unparsed("feedback-loop-ai/brokkr"),
         unparsed("./brokkr"),

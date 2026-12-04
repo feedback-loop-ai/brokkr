@@ -19,7 +19,7 @@ request names a run all the same (decision 0051).
 
 Download the checksum-verified archive from the
 [latest release](https://github.com/feedback-loop-ai/brokkr/releases/latest)
-exactly as the [main README](README.md#60-second-bootstrap) shows, or build the
+exactly as the [main README](README.md#install) shows, or build the
 binary from your clone after step 2:
 
 ```console

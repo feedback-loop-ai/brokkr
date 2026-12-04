@@ -280,18 +280,16 @@ fn front_page_is_brief_proof_first_and_points_to_owners() {
     );
 
     let install = readme.find("## Install").expect("install section");
-    let quickstart = readme
-        .find("## 60-second bootstrap")
-        .expect("quickstart section");
+    let quickstart = readme.find("## Quickstart").expect("quickstart section");
     let map = readme.find("## Read next").expect("documentation map");
     assert!(install < quickstart && quickstart < map, "{readme}");
 
     for proof in [
         "brokkr run --recipe brokkr-fast",
         "brokkr runs inspect --run latest",
-        "The inspection is derived from the journal",
-        "review      succeeded",
-        "graph",
+        "brokkr stats graph",
+        "assets/delivery-graph.svg",
+        "REVIEW-SECURITY-HOLD",
     ] {
         assert!(readme.contains(proof), "front page lost proof: {proof}");
     }
@@ -329,6 +327,92 @@ fn front_page_is_brief_proof_first_and_points_to_owners() {
             .count(),
         1,
         "contributing must remain one map entry"
+    );
+
+    // Decision 0134 rulings 2 and 3: no acknowledgment heading, no decision
+    // cited by number or file, and the decision record linked once.
+    assert_eq!(
+        acknowledgment_headings(&readme),
+        Vec::<&str>::new(),
+        "an acknowledgment heading returned to the front page"
+    );
+    assert_eq!(
+        readme.matches("docs/decisions/README.md").count(),
+        1,
+        "the decision record must be linked once on the front page"
+    );
+    assert_eq!(
+        readme.matches("docs/decisions/").count(),
+        1,
+        "only the decision index may be linked from the front page"
+    );
+    assert_eq!(
+        decision_citations(&readme),
+        Vec::<String>::new(),
+        "the front page cites a decision"
+    );
+}
+
+fn is_heading_line(line: &str) -> bool {
+    let lower = line.trim_start().to_ascii_lowercase();
+    lower.starts_with('#')
+        || (lower.starts_with("<h") && lower.as_bytes().get(2).is_some_and(u8::is_ascii_digit))
+}
+
+fn acknowledgment_headings(text: &str) -> Vec<&str> {
+    text.lines()
+        .filter(|line| is_heading_line(line) && line.to_ascii_lowercase().contains("acknowledg"))
+        .collect()
+}
+
+fn decision_citations(text: &str) -> Vec<String> {
+    let tokens: Vec<&str> = text
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|token| !token.is_empty())
+        .collect();
+    let mut found = Vec::new();
+    for (idx, token) in tokens.iter().enumerate() {
+        let all_digits = token.bytes().all(|b| b.is_ascii_digit());
+        let four_digit_zero = all_digits && token.len() == 4 && token.starts_with('0');
+        let after_word = all_digits
+            && idx > 0
+            && (tokens[idx - 1].eq_ignore_ascii_case("decision")
+                || tokens[idx - 1].eq_ignore_ascii_case("decisions"));
+        if four_digit_zero || after_word {
+            found.push((*token).to_string());
+        }
+    }
+    found
+}
+
+#[test]
+fn front_page_guards_catch_acknowledgment_and_citation_bypasses() {
+    assert_eq!(
+        acknowledgment_headings(
+            "## Acknowledgments
+## Acknowledgements
+### Acknowledgments
+<h2>Acknowledgements</h2>
+Normal prose mentioning acknowledgment.
+"
+        ),
+        vec![
+            "## Acknowledgments",
+            "## Acknowledgements",
+            "### Acknowledgments",
+            "<h2>Acknowledgements</h2>",
+        ]
+    );
+    assert_eq!(
+        decision_citations(
+            "See decisions 0004 and 0005, decision
+0019, 0037 ruling 1, decision 7, and docs/decisions/0134-x.md."
+        ),
+        vec!["0004", "0005", "0019", "0037", "7", "0134"]
+    );
+    assert_eq!(
+        decision_citations("Read the [Decision record](docs/decisions/README.md) from 2026."),
+        Vec::<String>::new()
     );
 }
 
