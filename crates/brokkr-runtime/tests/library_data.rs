@@ -1295,3 +1295,64 @@ fn dsh_qwen4_max_effort_bounds_at_compile() {
         assert_dsh_qwen4_command(command, level);
     }
 }
+
+/// #1518: house rules and the implementer/correctness-review charters prohibit
+/// trimming doc comments for file-size ceilings, require splits along cohesive
+/// responsibility and state-owning boundaries rather than mechanical `impl`
+/// slicing, and instruct review to flag god-struct `impl` scatter.
+#[test]
+fn house_rules_and_charters_require_responsibility_driven_splits_without_trimming_docs() {
+    let cases: [(&str, &str, &[&str]); 4] = [
+        (
+            "docs/house-rules.md",
+            "house rules",
+            &[
+                "800 code lines",
+                "2,000 code lines",
+                "Never trim doc comments",
+                "cohesive responsibility and state-owning boundary",
+                "slicing one type's `impl Foo` blocks across sibling files",
+                "god-struct's `impl` blocks scattered mechanically across files",
+            ],
+        ),
+        (
+            "agents/charters/implementer.md",
+            "implementer charter",
+            &[
+                "never trim doc comments to pass a file-size ceiling",
+                "cohesive responsibility and state-owning boundary",
+                "mechanically slicing `impl Foo` blocks",
+            ],
+        ),
+        (
+            "agents/charters/implementer-sdd.md",
+            "SDD implementer charter",
+            &[
+                "Keep doc comments intact",
+                "cohesive responsibility and state-owning boundary",
+                "scattering one type's `impl` methods",
+            ],
+        ),
+        (
+            "agents/charters/review-correctness.md",
+            "correctness review charter",
+            &[
+                "type-cohesion decay",
+                "god-struct `impl` scatter",
+                "state-owning responsibility boundary",
+                "doc comments trimmed to satisfy a file-size gate",
+            ],
+        ),
+    ];
+
+    for (relative, label, clauses) in cases {
+        let flat = std::fs::read_to_string(workspace().join(relative))
+            .unwrap_or_else(|e| panic!("{label} must be readable: {e}"))
+            .split_whitespace()
+            .collect::<Vec<_>>()
+            .join(" ");
+        for clause in clauses {
+            assert!(flat.contains(clause), "{label} omits {clause:?}");
+        }
+    }
+}

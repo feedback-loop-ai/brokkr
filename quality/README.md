@@ -5,7 +5,7 @@ The measurements every code-moving story in epic #330 is judged against. #335 re
 | File | What it holds |
 |---|---|
 | `crap-baseline.json` | cargo-crap's per-function report: cyclomatic complexity, coverage and CRAP for every production function, sorted by file. The packages the exact gate excludes by name (`coverage_exclusions` in `scripts/coverage-exact.sh`) are excluded here too, since the LCOV holds none of their code |
-| `file-lines.txt` | Lines per Rust file, production and test apart, sorted by path |
+| `file-lines.txt` | Code lines per Rust file (excluding `//`, `///`, `//!` comment lines and blank lines), production and test apart, sorted by path (#1518) |
 | `jscpd-baseline-prod.json` | Clone fingerprints in production Rust |
 | `jscpd-baseline-tests.json` | Clone fingerprints in test Rust |
 | `jscpd-baseline-data.json` | Clone fingerprints in JSON and Markdown. What is left out, and why, is listed in `lib.sh`: frozen copies and their pinned in-crate twins, append-only history (`openspec/changes/archive/`, `docs/evidence/`), the lint tools' generated lockfile, and build and run output |
@@ -13,7 +13,7 @@ The measurements every code-moving story in epic #330 is judged against. #335 re
 | `too-many-lines.txt` | Every function over clippy's default 100 lines, production and test apart, with its line count and location. #337's reference |
 | `suppressions.txt` | Every `#[expect]` and `#[allow]` in the Rust sources, by lint, production and test apart. The suppressions test (`crates/brokkr-cli/tests/suppressions.rs`) holds the tree to it exactly, so a count moves only by an edit of this file (#337) |
 | `duplicate-skips.txt` | Every duplicate crate version `deny.toml`'s `[bans]` skips, as `name@version`. The layering test (`crates/brokkr-cli/tests/layering/`) holds the skip list to it exactly, so a new skip needs an edit of this file (#337) |
-| `ceilings.json` | The ceilings decision 0071 ruling 4 ruled: CC 15 for a new function, 800 lines per production file, 2,000 per test file |
+| `ceilings.json` | The ceilings decision 0071 ruling 4 ruled: CC 15 for a new function, 800 code lines per production file, 2,000 code lines per test file |
 | `lib.sh` | One home for every measuring command, shared by the two scripts below |
 | `measure.sh` | Regenerates every baseline except `duplicate-skips.txt`, which is edited by hand beside `deny.toml` |
 | `ratchet.sh` | Holds the tree to the baselines. Its one table names every file under `quality/` (`ratchet.sh table`, `ratchet.sh listings`) |

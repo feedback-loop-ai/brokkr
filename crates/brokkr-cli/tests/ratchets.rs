@@ -39,7 +39,7 @@ fn write(repo: &Path, path: &str, text: &str) {
 }
 
 fn rust_lines(count: usize) -> String {
-    "// line\n".repeat(count)
+    "let _ = 0;\n".repeat(count)
 }
 
 /// A scratch repository with the ratchet, its shared definitions, the
@@ -108,7 +108,7 @@ fn assert_holds(output: &Output, what: &str) {
     assert!(stdout.contains(what), "{stdout}");
 }
 
-const FILE_LINES: &str = "# produced by quality/measure.sh with git ls-files and wc -l
+const FILE_LINES: &str = "# produced by quality/measure.sh with git ls-files and awk (code lines)
 # production
    900 crates/demo/src/big.rs
     10 crates/demo/src/small.rs
@@ -171,6 +171,70 @@ fn the_file_ratchet_holds_each_file_to_its_baseline_or_ceiling() {
     assert_refused(
         &ratchet(at, &["files"], None),
         &["quality/file-lines.txt: no baseline entry parsed"],
+    );
+}
+
+/// #1518: `rs_lines` counts code lines only (excluding `//`, `///`, `//!`
+/// comment lines and blank lines), so adding documentation never trips the
+/// ceiling, deleting doc comments buys zero headroom, trailing comments on
+/// code lines still count, and edge filenames (`=`) or comment-only/empty
+/// files are handled fail-closed.
+#[test]
+fn the_file_ratchet_counts_code_lines_and_ignores_comments_and_blanks() {
+    let repo = scratch();
+    let at = repo.path();
+    write(at, "quality/file-lines.txt", FILE_LINES);
+    let doc_padding = concat!(
+        "//! module doc\n",
+        "/// item doc\n",
+        "// plain comment\n",
+        "    // indented comment\n",
+        "\t/// tabbed doc comment\n",
+        "\n",
+        "   \n",
+        "\t\n",
+    )
+    .repeat(50); // 400 non-code lines
+
+    write(
+        at,
+        "crates/demo/src/big.rs",
+        &format!("{doc_padding}{}", rust_lines(900)),
+    );
+    write(
+        at,
+        "crates/demo/src/small.rs",
+        &format!("{doc_padding}{}", rust_lines(800)),
+    );
+    write(
+        at,
+        "crates/demo/tests/t.rs",
+        &format!("{doc_padding}{}", rust_lines(2000)),
+    );
+    write(at, "crates/demo/src/docs_only.rs", &doc_padding);
+    write(at, "crates/demo/src/empty.rs", "");
+    write(at, "crates/demo/src/a=b.rs", &rust_lines(5));
+    git(at, &["add", "-A"]);
+    assert_holds(&ratchet(at, &["files"], None), "ratchet: file size holds");
+
+    // Removing every doc comment while adding a single code line (including a
+    // trailing comment) still refuses: trimming docs never buys headroom.
+    write(
+        at,
+        "crates/demo/src/small.rs",
+        &format!("{}let _ = 1; // trailing comment\n", rust_lines(800)),
+    );
+    write(at, "crates/demo/src/big.rs", &rust_lines(901));
+    write(at, "crates/demo/src/a=b.rs", &rust_lines(801));
+    git(at, &["add", "-A"]);
+    assert_refused(
+        &ratchet(at, &["files"], None),
+        &[
+            "crates/demo/src/a=b.rs: 801 lines, over 800",
+            "crates/demo/src/big.rs: 901 lines, over 900",
+            "crates/demo/src/small.rs: 801 lines, over 800",
+            "ratchet refusal: file size: 3 finding(s)",
+        ],
     );
 }
 

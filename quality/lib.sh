@@ -121,8 +121,15 @@ api_file() {
   cargo "+$nightly" public-api -p "$1" -sss --color never
 }
 
-# Lines per Rust file, production and test apart, sorted by path.
-rs_lines() { while IFS= read -r file; do printf '%6d %s\n' "$(wc -l < "$file")" "$file"; done; }
+# Code lines per Rust file (excluding //, ///, //! comment lines and blank
+# lines), production and test apart, sorted by path (#1518).
+rs_lines() {
+  local file count
+  while IFS= read -r file; do
+    count="$(awk '!/^[[:space:]]*$/ && !/^[[:space:]]*\/\// { n++ } END { print n + 0 }' < "$file")"
+    printf '%6d %s\n' "$count" "$file"
+  done
+}
 file_lines() {
   printf '# production\n'
   git ls-files '*.rs' | { grep -v -E "$test_re" || true; } | sort | rs_lines

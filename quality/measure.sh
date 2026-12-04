@@ -29,9 +29,9 @@ producedBy() {
 crap_report "$lcov" "$out/crap-baseline.json"
 producedBy "$out/crap-baseline.json" "$(cargo crap --version)"
 
-# 2. Lines per Rust file.
+# 2. Code lines per Rust file (excluding //, ///, //! comment lines and blank lines).
 {
-  printf '# produced by quality/measure.sh with git ls-files and wc -l\n'
+  printf '# produced by quality/measure.sh with git ls-files and awk (code lines)\n'
   file_lines
 } > "$out/file-lines.txt"
 
