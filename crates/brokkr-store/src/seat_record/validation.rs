@@ -24,7 +24,7 @@ fn validator(version: SeatRecordVersion) -> &'static jsonschema::Validator {
 }
 
 /// Each contract's result branch alone, compiled once, by version.
-static RESULT_BRANCH: [OnceLock<jsonschema::Validator>; 8] = [const { OnceLock::new() }; 8];
+static RESULT_BRANCH: [OnceLock<jsonschema::Validator>; 9] = [const { OnceLock::new() }; 9];
 
 /// `version`'s contract with its top-level `oneOf` narrowed to the result
 /// branch (fix round 0109a1r7, X3): every published seat-record contract
@@ -90,16 +90,74 @@ fn validated_by(
         return Err(refuse("/"));
     }
     for (at, result) in results_of(record, version) {
-        for (subset, total) in SUBSETS {
-            if let (Some(part), Some(whole)) = (
-                result.get(subset).and_then(Value::as_u64),
-                result.get(total).and_then(Value::as_u64),
-            ) {
-                if part > whole {
-                    return Err(refuse(&format!("{at}/{subset}")));
-                }
+        check_subsets(result, at, &refuse)?;
+        check_cache_write_tiers(result, at, &refuse)?;
+        check_model_usage_subsets(result, at, &refuse)?;
+    }
+    Ok(())
+}
+
+/// Enforce [`SUBSETS`] on one accounting object (`cache_read_tokens <= input_tokens`,
+/// `reasoning_output_tokens <= output_tokens`).
+fn check_subsets(
+    object: &Value,
+    at: &str,
+    refuse: &impl Fn(&str) -> SeatRecordError,
+) -> Result<(), SeatRecordError> {
+    for (subset, total) in SUBSETS {
+        if let (Some(part), Some(whole)) = (
+            object.get(subset).and_then(Value::as_u64),
+            object.get(total).and_then(Value::as_u64),
+        ) {
+            if part > whole {
+                return Err(refuse(&format!("{at}/{subset}")));
             }
         }
+    }
+    Ok(())
+}
+
+/// Enforce the v9 cache-write tier subset invariant: neither
+/// `cache_write_5m_tokens` nor `cache_write_1h_tokens` may appear without
+/// `cache_write_tokens`, and their sum may never exceed `cache_write_tokens`.
+fn check_cache_write_tiers(
+    object: &Value,
+    at: &str,
+    refuse: &impl Fn(&str) -> SeatRecordError,
+) -> Result<(), SeatRecordError> {
+    let write_5m = object.get("cache_write_5m_tokens").and_then(Value::as_u64);
+    let write_1h = object.get("cache_write_1h_tokens").and_then(Value::as_u64);
+    if write_5m.is_none() && write_1h.is_none() {
+        return Ok(());
+    }
+    let Some(total) = object.get("cache_write_tokens").and_then(Value::as_u64) else {
+        let missing = if write_5m.is_some() {
+            "cache_write_5m_tokens"
+        } else {
+            "cache_write_1h_tokens"
+        };
+        return Err(refuse(&format!("{at}/{missing}")));
+    };
+    let sum = write_5m.unwrap_or(0).checked_add(write_1h.unwrap_or(0));
+    if !sum.is_some_and(|sum| sum <= total) {
+        return Err(refuse(&format!("{at}/cache_write_tokens")));
+    }
+    Ok(())
+}
+
+/// Enforce [`SUBSETS`] within each entry of a v9 `model_usage` map.
+/// The offending model key is not echoed in the refusal path.
+fn check_model_usage_subsets(
+    object: &Value,
+    at: &str,
+    refuse: &impl Fn(&str) -> SeatRecordError,
+) -> Result<(), SeatRecordError> {
+    let Some(models) = object.get("model_usage").and_then(Value::as_object) else {
+        return Ok(());
+    };
+    let prefix = format!("{at}/model_usage");
+    for entry in models.values() {
+        check_subsets(entry, &prefix, refuse)?;
     }
     Ok(())
 }

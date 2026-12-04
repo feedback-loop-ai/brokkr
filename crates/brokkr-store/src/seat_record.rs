@@ -42,6 +42,7 @@ const SCHEMA_V5: &str = include_str!("seat-record.v5.schema.json");
 const SCHEMA_V6: &str = include_str!("seat-record.v6.schema.json");
 const SCHEMA_V7: &str = include_str!("seat-record.v7.schema.json");
 const SCHEMA_V8: &str = include_str!("seat-record.v8.schema.json");
+const SCHEMA_V9: &str = include_str!("seat-record.v9.schema.json");
 
 const CONTRACT_V1: &str = "contracts/seat-record.v1.schema.json";
 const CONTRACT_V2: &str = "contracts/seat-record.v2.schema.json";
@@ -51,6 +52,7 @@ const CONTRACT_V5: &str = "contracts/seat-record.v5.schema.json";
 const CONTRACT_V6: &str = "contracts/seat-record.v6.schema.json";
 const CONTRACT_V7: &str = "contracts/seat-record.v7.schema.json";
 const CONTRACT_V8: &str = "contracts/seat-record.v8.schema.json";
+const CONTRACT_V9: &str = "contracts/seat-record.v9.schema.json";
 
 /// The engine line in which seat-record v2 landed. A run whose
 /// `run/started` manifest names an older engine is read under v1.
@@ -140,6 +142,13 @@ const V7_ENGINE: (u64, u64, u64) = (0, 14, 0);
 /// engine string selects v7: the newest contract in a line wins.
 const V8_ENGINE: (u64, u64, u64) = V7_ENGINE;
 
+/// The engine line in which seat-record v9 landed: cache-write tier
+/// breakdown (`cache_write_5m_tokens`, `cache_write_1h_tokens`) and bounded
+/// per-model `model_usage`. Strictly additive on v8, so every v1..v8 record
+/// remains valid under v9 without back-filling, while engines before 0.17
+/// dispatch to v8 (or their earlier line) and refuse v9-only fields.
+const V9_ENGINE: (u64, u64, u64) = (0, 17, 0);
+
 /// Which seat-record contract a record is judged against.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SeatRecordVersion {
@@ -151,6 +160,7 @@ pub enum SeatRecordVersion {
     V6,
     V7,
     V8,
+    V9,
 }
 
 impl SeatRecordVersion {
@@ -171,6 +181,7 @@ impl SeatRecordVersion {
         // draws v6's (decision 0109 ruling 1). v7 is v2's case again: v8
         // shares its line (see `V8_ENGINE`), so dispatch never chooses v7.
         match semver_triple(engine) {
+            Some(version) if version >= V9_ENGINE => SeatRecordVersion::V9,
             Some(version) if version >= V8_ENGINE => SeatRecordVersion::V8,
             Some(version) if version >= V6_ENGINE => SeatRecordVersion::V6,
             Some(version) if version >= V5_ENGINE => SeatRecordVersion::V5,
@@ -210,6 +221,7 @@ impl SeatRecordVersion {
             SeatRecordVersion::V6 => CONTRACT_V6,
             SeatRecordVersion::V7 => CONTRACT_V7,
             SeatRecordVersion::V8 => CONTRACT_V8,
+            SeatRecordVersion::V9 => CONTRACT_V9,
         }
     }
 
@@ -223,6 +235,7 @@ impl SeatRecordVersion {
             SeatRecordVersion::V6 => SCHEMA_V6,
             SeatRecordVersion::V7 => SCHEMA_V7,
             SeatRecordVersion::V8 => SCHEMA_V8,
+            SeatRecordVersion::V9 => SCHEMA_V9,
         }
     }
 
@@ -237,7 +250,7 @@ impl SeatRecordVersion {
             | SeatRecordVersion::V4
             | SeatRecordVersion::V5
             | SeatRecordVersion::V6 => false,
-            SeatRecordVersion::V7 | SeatRecordVersion::V8 => true,
+            SeatRecordVersion::V7 | SeatRecordVersion::V8 | SeatRecordVersion::V9 => true,
         }
     }
 
@@ -254,6 +267,7 @@ impl SeatRecordVersion {
             SeatRecordVersion::V6 => &VALIDATOR_V6,
             SeatRecordVersion::V7 => &VALIDATOR_V7,
             SeatRecordVersion::V8 => &VALIDATOR_V8,
+            SeatRecordVersion::V9 => &VALIDATOR_V9,
         }
     }
 }
@@ -297,6 +311,7 @@ static VALIDATOR_V5: OnceLock<jsonschema::Validator> = OnceLock::new();
 static VALIDATOR_V6: OnceLock<jsonschema::Validator> = OnceLock::new();
 static VALIDATOR_V7: OnceLock<jsonschema::Validator> = OnceLock::new();
 static VALIDATOR_V8: OnceLock<jsonschema::Validator> = OnceLock::new();
+static VALIDATOR_V9: OnceLock<jsonschema::Validator> = OnceLock::new();
 
 #[cfg(test)]
 mod tests;
@@ -304,3 +319,5 @@ mod tests;
 mod v7_tests;
 #[cfg(test)]
 mod v8_tests;
+#[cfg(test)]
+mod v9_tests;

@@ -774,6 +774,7 @@ fn seat_variant(number: u16) -> Option<brokkr_store::SeatRecordVersion> {
         6 => brokkr_store::SeatRecordVersion::V6,
         7 => brokkr_store::SeatRecordVersion::V7,
         8 => brokkr_store::SeatRecordVersion::V8,
+        9 => brokkr_store::SeatRecordVersion::V9,
         _ => return None,
     })
 }

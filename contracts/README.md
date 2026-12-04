@@ -21,7 +21,7 @@ those bytes:
 |---|---|---|
 | Attempt-bound dispatch | `dispatch-envelope.v2.schema.json` | Looper, brokkr-core, Brokkr bridge |
 | Looper-bound run manifest | `run-manifest.v2.schema.json` | brokkr-runtime, brokkr-store export/resume, Brokkr bridge |
-| Seat record | `seat-record.v1.schema.json` | every driver, brokkr-store append/export/verify, every seat readout (superseded for new runs by `seat-record.v8.schema.json`, below) |
+| Seat record | `seat-record.v1.schema.json` | every driver, brokkr-store append/export/verify, every seat readout (superseded for new runs by `seat-record.v9.schema.json`, below) |
 
 The v2 manifest embeds the complete canonical dispatch envelope. The existing
 `runs.manifest` immutability trigger therefore makes Looper correlation,
@@ -1330,9 +1330,36 @@ checkpoint's `transcript` and `root_session`, and a result's
 0075's 2026-11-21 addendum states: a seat readout renders a kind it does
 not know as its kind, locator and home, and acts on nothing of it.
 
-v8 stands at v7's own engine line: the store dispatches the 0.14 line
-and later to v8, and the 0.12 and 0.13 lines to v6. As with v2, no engine
+v8 stands at v7's own engine line: the store dispatches the 0.14 through
+0.16 lines to v8, and the 0.12 and 0.13 lines to v6. As with v2, no engine
 string selects v7; it stays published, pinned and nameable.
+
+### Seat record v9 (cache-write tiers and bounded per-model accounting)
+
+| Contract | File | Consumers |
+|---|---|---|
+| Seat record with cache-write tier breakdown and bounded per-model `model_usage` | `seat-record.v9.schema.json` | brokkr-store append/export/verify (an embedded symlink held byte-equal by test), every seat readout |
+
+`seat-record.v9` is strictly additive on `v8` and leaves `v1` through `v8`
+untouched. It adds three optional accounting members to checkpoints and
+results:
+
+- `cache_write_5m_tokens` and `cache_write_1h_tokens`: positive integers
+  (absent when zero) naming the 5-minute and 1-hour ephemeral cache-write
+  subsets of `cache_write_tokens`. Neither may appear without
+  `cache_write_tokens`, and their sum must never exceed
+  `cache_write_tokens`.
+- `model_usage`: a bounded object (`1..=16` entries) keyed by valid
+  `$defs/model` identifiers whose values are closed per-model accounting
+  objects (`input_tokens`, `output_tokens`, `cache_read_tokens`,
+  `cache_write_tokens`, `reasoning_output_tokens`, and non-negative finite
+  `cost_usd`, with at least one property present). Within each entry,
+  `cache_read_tokens <= input_tokens` and
+  `reasoning_output_tokens <= output_tokens`.
+
+Every valid `v1` through `v8` record remains valid under `v9` without
+back-filling. The store dispatches the `0.17` engine line and later to
+`v9`, and `0.14` through `0.16` to `v8`.
 
 ## Work order (decision 0116)
 
