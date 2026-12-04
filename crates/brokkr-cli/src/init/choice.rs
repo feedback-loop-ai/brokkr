@@ -9,7 +9,7 @@
 
 use std::ffi::OsStr;
 
-use super::{Cli, CLIS};
+use super::{adapters, Cli};
 
 /// What a scaffold with no agent CLI on PATH and none named says.
 const NONE_FOUND: &str = "No agent CLI (claude, codex or dsh) was found on PATH, so this \
@@ -35,7 +35,11 @@ pub(super) fn chosen(path: &OsStr, named: Option<Cli>) -> (Cli, Vec<String>) {
                 cli.binary()
             ),
         ),
-        None => match CLIS.into_iter().find(|&cli| on_path(cli)) {
+        None => match adapters::DESCRIPTORS
+            .iter()
+            .map(|entry| entry.cli)
+            .find(|&cli| on_path(cli))
+        {
             Some(cli) => (
                 cli,
                 format!(
@@ -43,11 +47,12 @@ pub(super) fn chosen(path: &OsStr, named: Option<Cli>) -> (Cli, Vec<String>) {
                     cli.binary()
                 ),
             ),
-            None => (Cli::Claude, NONE_FOUND.to_string()),
+            None => (adapters::default_cli(), NONE_FOUND.to_string()),
         },
     };
     let mut notes = vec![said];
-    if cli != Cli::Claude {
+    let desc = adapters::descriptor(cli);
+    if !desc.tool_permissions {
         notes.push(format!(
             "`{}` cannot express a tool name, so no `{}`-hired agent carries a \
              tool allowance; where this README speaks of tool grants, it speaks \
@@ -56,10 +61,10 @@ pub(super) fn chosen(path: &OsStr, named: Option<Cli>) -> (Cli, Vec<String>) {
             cli.binary()
         ));
     }
-    if cli == Cli::Dsh {
+    if !desc.can_hold_gate {
         // PATH order reaches dsh only where claude is absent; `--cli dsh`
         // reaches it beside a claude the gate can already run.
-        let claude = if on_path(Cli::Claude) {
+        let claude = if on_path(adapters::default_gate_cli()) {
             "."
         } else {
             ", which is not on PATH — install claude before a run reaches review."

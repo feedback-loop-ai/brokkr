@@ -305,16 +305,10 @@ pub(crate) enum Cli {
     Dsh,
 }
 
-const CLIS: [Cli; 3] = [Cli::Claude, Cli::Codex, Cli::Dsh];
-
 impl Cli {
     /// The binary on PATH, which is also the adapter's provider name.
     fn binary(self) -> &'static str {
-        match self {
-            Cli::Claude => "claude",
-            Cli::Codex => "codex",
-            Cli::Dsh => "dsh",
-        }
+        adapters::descriptor(self).kind.command_name()
     }
 }
 
@@ -637,10 +631,12 @@ fn agent_json(
 /// codex and dsh cannot express a tool name, and an allowance their
 /// adapter cannot express refuses the compile.
 fn allowance<'a>(spec: &AgentSpec, provider: Cli, grants: &'a Grants) -> Option<&'a [Tool]> {
-    match (provider, spec.class) {
-        (Cli::Claude, Class::Work) => Some(&grants.work),
-        (Cli::Claude, Class::Gate) => Some(&grants.gate),
-        (Cli::Codex | Cli::Dsh, _) => None,
+    if !adapters::descriptor(provider).tool_permissions {
+        return None;
+    }
+    match spec.class {
+        Class::Work => Some(&grants.work),
+        Class::Gate => Some(&grants.gate),
     }
 }
 
@@ -657,8 +653,8 @@ fn allowance<'a>(spec: &AgentSpec, provider: Cli, grants: &'a Grants) -> Option<
 fn stack_readme(detected: Option<&Detected>, written: &[Cli], claims: Claims) -> String {
     let header = stack_header(detected, written, claims);
     let first = written.first().copied();
-    if !first.is_some_and(|cli| hired(cli).contains(&Cli::Claude)) {
-        let grants = match written.contains(&Cli::Claude) {
+    if !first.is_some_and(|cli| adapters::any_tool_permissions(&hired(cli))) {
+        let grants = match adapters::any_tool_permissions(written) {
             true => FURTHER_TOOL_MAP,
             false => NO_TOOL_MAP,
         };
@@ -1484,7 +1480,9 @@ pub(crate) fn init(
         // A codex seat's hands are what its adapter's fragment serves;
         // without them it would run at codex's own default, which writes
         // nothing.
-        let hands = (provider == Cli::Codex).then(|| codex_hands(detected));
+        let hands = adapters::descriptor(provider)
+            .harness_hands
+            .then(|| codex_hands(detected));
         let definition = agent_json(spec, models, allowance, hands);
         files.push((library.join(format!("{}.json", spec.agent)), definition));
     }

@@ -19,16 +19,10 @@ pub enum AdapterKind {
 
 impl AdapterKind {
     pub fn parse(name: &str) -> Option<AdapterKind> {
-        match name {
-            "claude" => Some(Self::Claude),
-            "lanetally" => Some(Self::Lanetally),
-            "codex" => Some(Self::Codex),
-            "dsh" => Some(Self::Dsh),
-            "qoder" => Some(Self::Qoder),
-            "agy" => Some(Self::Agy),
-            "exec" => Some(Self::Exec),
-            _ => None,
-        }
+        crate::native_controls::descriptor::ALL
+            .iter()
+            .find(|entry| entry.command_name == name)
+            .map(|entry| entry.kind)
     }
 
     /// Every kind, for the suites that walk them.
@@ -45,14 +39,6 @@ impl AdapterKind {
 
     /// The word `brokkr driver <word>` names this kind by.
     pub fn command_name(self) -> &'static str {
-        match self {
-            Self::Claude => "claude",
-            Self::Lanetally => "lanetally",
-            Self::Codex => "codex",
-            Self::Dsh => "dsh",
-            Self::Qoder => "qoder",
-            Self::Agy => "agy",
-            Self::Exec => "exec",
-        }
+        crate::native_controls::descriptor::of(self).command_name
     }
 }

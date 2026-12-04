@@ -3,7 +3,7 @@
 Status: proposed
 Date: 2026-12-01
 
-Built: partial (#347) — ruling 7 slices 1, 2, and 3 are landed (proposed decision, `HarnessDriver` trait, `DriverError`, `SeatArgv` parser and `ArgvBuilder`, `run_held` / `stream_turn` shared driver loops, total static `Driver::of(AdapterKind)` dispatch, all seven built-in harnesses migrated under `crates/brokkr-drivers/src/drivers/`, single-source `session+probe` MCP admission on `agy`, fake-harness locality proof, shipped-recipe argv regression suite, and cross-crate harness-dispersion gate); ruling 6 (unifying `brokkr-protocol/src/native_controls/` and `brokkr-cli/src/init/adapters.rs` per-harness descriptor tables) remains unbuilt and deferred to a follow-up
+Built: built — #347: ruling 7 slices 1, 2, and 3 and ruling 6 are landed (proposed decision, `HarnessDriver` trait, `DriverError`, `SeatArgv` parser and `ArgvBuilder`, `run_held` / `stream_turn` shared driver loops, total static `Driver::of(AdapterKind)` dispatch, all seven built-in harnesses migrated under `crates/brokkr-drivers/src/drivers/`, single-source `session+probe` MCP admission on `agy`, fake-harness locality proof, shipped-recipe argv regression suite, cross-crate harness-dispersion gate, and unified per-harness descriptor tables in `brokkr-protocol::native_controls::descriptor` and `brokkr-cli::init::adapters`)
 
 ## Context
 
@@ -249,17 +249,29 @@ about twenty call sites spread across `brokkr-drivers`, `brokkr-protocol`, and
      harness-dispersion gate (`crates/brokkr-cli/tests/layering/harness_dispersion.rs`)
      bound to `AdapterKind::ALL` and pinning exact sorted per-file hit lists across
      all non-driver/non-protocol crates (binding decision 0075 ruling 1 and this
-     decision). Ruling 6's unification of the `native_controls` and
-     `init/adapters.rs` per-harness descriptor tables was not part of `347c1`
-     and remains unbuilt as follow-up work under #347.
+     decision).
+   - **Ruling 6 (landed — `347r6`):** Consolidated every duplicated
+     per-harness metadata table across `brokkr-protocol::adapter_data` and
+     `brokkr-protocol::native_controls` (`grammar`, `mcp`, `known_powers`,
+     `ServingShape`, `ColdCommand`, `driver_kind`, `served_route`, composition,
+     delivery checks, and sandbox flag) behind one exhaustive
+     `HarnessDescriptor` table keyed by `AdapterKind` in
+     `crates/brokkr-protocol/src/native_controls/descriptor.rs` (zero public
+     API drift, zero I/O), and unified `brokkr-cli`'s scaffoldable harness
+     descriptors behind `ScaffoldDescriptor` / `DESCRIPTORS` in
+     `crates/brokkr-cli/src/init/adapters.rs` (preserving byte-identical
+     scaffolded JSON while removing `init/choice.rs` and `init/claims.rs` from
+     `harness_dispersion.rs`'s `ALLOWED_FILES` and shrinking `init.rs` and
+     `init/adapters.rs`).
 
 ## Consequences
 
-- Adding a harness after Slice 3 requires one `HarnessDriver` module under
-  `crates/brokkr-drivers/src/drivers/`, one exhaustive arm in `Driver::of`, its
-  pure-data metadata in `brokkr-protocol`, and its declarative
-  `adapters/<harness>.json` file (with `native_controls` and `init/adapters.rs`
-  descriptor-table unification under ruling 6 still pending as follow-up work).
+- Adding a harness requires one `HarnessDriver` module under
+  `crates/brokkr-drivers/src/drivers/`, one exhaustive arm in `Driver::of`, one
+  entry in `brokkr-protocol::native_controls::descriptor`'s exhaustive
+  `AdapterKind` table, and its declarative `adapters/<harness>.json` file (plus
+  one row in `brokkr-cli::init::adapters::DESCRIPTORS` if `brokkr init`
+  scaffolds it).
 - `HarnessDriver`, `DriverError`, `SeatArgv`, `ArgvBuilder`, `run_held`, and
   `Driver` stay crate-private (`pub(crate)`) inside `brokkr-drivers` (decision
   0071 ruling 6), keeping `quality/public-api/brokkr-drivers.txt` unchanged and

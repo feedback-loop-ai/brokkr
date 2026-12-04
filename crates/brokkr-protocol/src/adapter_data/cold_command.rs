@@ -17,13 +17,7 @@ pub enum ColdCommand {
 impl ColdCommand {
     /// `kind`'s reading, none for a kind no driver reads a cold command of.
     pub fn of(kind: AdapterKind) -> Option<ColdCommand> {
-        match kind {
-            AdapterKind::Claude => Some(ColdCommand::Claude),
-            AdapterKind::Lanetally => Some(ColdCommand::Lanetally),
-            AdapterKind::Codex => Some(ColdCommand::Codex),
-            AdapterKind::Dsh => Some(ColdCommand::Dsh),
-            AdapterKind::Qoder | AdapterKind::Agy | AdapterKind::Exec => None,
-        }
+        crate::native_controls::descriptor::of(kind).cold_command
     }
 }
 
