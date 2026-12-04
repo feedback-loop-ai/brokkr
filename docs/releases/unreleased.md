@@ -34,11 +34,10 @@ Changes merged since v0.17.0 that the next release's notes carry.
   fails on the temporary staging file created while replacing a kept
   `transcript.jsonl` after a confirmed rejoin, the empty staging sibling is
   removed through the same inode-checked cleanup while the previous transcript
-  stays intact and persistence still declines. Clarifying the v0.17.0 notes:
-  `persistent: false` applies when a `root_session` is emitted, and a declined
-  offer records `resume_refusal` when its cold turn is not refused before work
-  (a cold turn refused before work, such as when cold `init` names a substitute
-  model, emits no `harness-started` checkpoint).
+  stays intact and persistence still declines. Clarifying the v0.17.0 notes: a
+  declined offer records `resume_refusal` when its cold turn is not refused
+  before work (a cold turn refused before work, such as when cold `init` names
+  a substitute model, emits no `harness-started` checkpoint).
 - A built-in driver now runs only under the one spelling the engine's
   reader reads as that same driver (`{brokkr} driver <kind>`, with an
   optional `--` directly behind `<kind>`, and the same tail on both
