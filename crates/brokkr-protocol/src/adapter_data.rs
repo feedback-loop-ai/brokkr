@@ -10,6 +10,7 @@
 
 mod capability_calls;
 mod cold_command;
+mod driver_argv;
 mod kind;
 mod mcp;
 mod notice;
@@ -20,6 +21,7 @@ pub(crate) mod transcript_kind;
 
 pub use capability_calls::{Format, Observation, Tool, OBSERVATION_KEY};
 pub use cold_command::ColdCommand;
+pub use driver_argv::{DriverDispatch, DRIVER_ESCAPE, DRIVER_VERB};
 pub use kind::AdapterKind;
 pub use mcp::{harness_auth, HarnessAuthError, StrictCause};
 pub use notice::{tool_identifier, HandsNotice, ACCESS, TOOL_IDENTIFIER_LIMIT};
