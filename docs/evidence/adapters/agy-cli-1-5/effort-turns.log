@@ -1,0 +1,5 @@
+effort-01-neon-high exit=0 argv: -p <prompt> --model gemini-4-neon --output-format stream-json --print-timeout 150s --effort high
+effort-02-neon-rejoin-low exit=0 argv: -p <prompt> --model gemini-4-neon --output-format stream-json --print-timeout 150s --conversation 632ed8ae-6b12-48b9-a5ad-4c0c2b047231 --effort low
+effort-03-neon-no-effort exit=0 argv: -p <prompt> --model gemini-4-neon --output-format stream-json --print-timeout 150s
+effort-04-carbon-medium exit=0 argv: -p <prompt> --model gemini-4-carbon --output-format stream-json --print-timeout 150s --effort medium
+effort-05-sonnet-high exit=0 argv: -p <prompt> --model claude-sonnet-5-5 --output-format stream-json --print-timeout 150s --effort high

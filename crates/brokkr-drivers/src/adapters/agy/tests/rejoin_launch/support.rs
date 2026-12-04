@@ -17,7 +17,7 @@ use crate::adapters::{LaunchHold, LaunchPlan, Step, AGY_REJOIN_STANDINGS};
 pub(super) const UNBOXED_SHAPE: &str = AGY_REJOIN_STANDINGS[0].1;
 pub(super) const BOXED_SHAPE: &str = AGY_REJOIN_STANDINGS[1].1;
 
-pub(super) const UUID_A: &str = "764607c1-0f06-4973-9fa7-1a1054494a3b";
+pub(in super::super) const UUID_A: &str = "764607c1-0f06-4973-9fa7-1a1054494a3b";
 pub(super) const UUID_B: &str = "e7836a32-679d-4c0a-8a59-5f30096b1719";
 pub(super) const UUID_OTHER: &str = "00000000-0000-4000-8000-000000000000";
 
@@ -72,7 +72,7 @@ pub(super) fn rejoin_input(world: &World, version: &str, boundary: &str, hands: 
     rejoin_input_for(world, UUID_A, version, boundary, hands)
 }
 
-pub(super) fn rejoin_input_for(
+pub(in super::super) fn rejoin_input_for(
     world: &World,
     offered: &str,
     version: &str,

@@ -995,6 +995,8 @@ fn version_observer_and_refused_to_start_bind() {
             engine_home: vdir.path(),
             operator_home: Some(vdir.path()),
             bindings: &[],
+            base_model: super::FLASH,
+            prior_transcript_rows: 0,
         },
         &mut hold,
         &mut outcome,

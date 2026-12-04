@@ -114,6 +114,8 @@ pub(super) struct TurnKeep<'a> {
     pub(super) engine_home: &'a Path,
     pub(super) operator_home: Option<&'a Path>,
     pub(super) bindings: &'a [BoundSecret],
+    pub(super) base_model: &'a str,
+    pub(super) prior_transcript_rows: usize,
 }
 
 /// Deterministic observation points inside [`keep_rejoin_with`] so tests can
@@ -224,7 +226,12 @@ pub(super) fn copy_rejoin_into_dir(
     state: &mut CopyState<'_>,
 ) -> Result<RecordedDir, RejoinNotice> {
     let (rejoin_fd, rejoin_node) = guard.create_dir(conv_fd, conv_node, dir_name)?;
-    let dest = |fd, node| DestDir { fd, node, depth: 0 };
+    let dest = |fd, node| DestDir {
+        fd,
+        node,
+        depth: 0,
+        transcript: super::effort::TranscriptTrack::Off,
+    };
     state.charge_entry()?;
     let (rdest, db_dst) = (
         dest(rejoin_fd.as_fd(), rejoin_node),
@@ -294,6 +301,7 @@ pub(super) struct CopyState<'a> {
     used_bytes: u64,
     used_entries: usize,
     matcher: SecretMatcher,
+    prior_transcript_rows: super::effort::LineCounter,
     pub(super) on_point: &'a mut dyn FnMut(CopyPoint<'_>),
 }
 
@@ -304,8 +312,13 @@ impl<'a> CopyState<'a> {
             used_bytes: 0,
             used_entries: 0,
             matcher: SecretMatcher::new(bindings),
+            prior_transcript_rows: super::effort::LineCounter::default(),
             on_point,
         }
+    }
+
+    pub(super) fn prior_transcript_rows(&self) -> usize {
+        self.prior_transcript_rows.count()
     }
 
     pub(super) fn charge_entry(&mut self) -> Result<(), RejoinNotice> {
@@ -330,6 +343,7 @@ pub(super) struct DestDir<'a> {
     pub(super) fd: BorrowedFd<'a>,
     pub(super) node: usize,
     pub(super) depth: usize,
+    pub(super) transcript: super::effort::TranscriptTrack,
 }
 
 pub(super) struct RecordedDir {
@@ -376,6 +390,7 @@ pub(super) fn copy_brain_dir(
                     fd: child_fd.as_fd(),
                     node: child_node,
                     depth: dest.depth + 1,
+                    transcript: dest.transcript.step_dir(&name),
                 };
                 RecordedEntry::Dir(copy_brain_dir(entry_fd, entry_stat, next, guard, state)?)
             }
@@ -500,7 +515,8 @@ pub(super) fn copy_opened_file(
     (state.on_point)(CopyPoint::ReadFile(src_name));
     let mut src_file = File::from(src_fd);
     let mut dest_file = File::from(dest_fd);
-    let copied = stream_copy_and_screen(&mut src_file, &mut dest_file, state)?;
+    let count_rows = dest.transcript.is_transcript_file(dest_name);
+    let copied = stream_copy_and_screen(&mut src_file, &mut dest_file, count_rows, state)?;
     if copied != apparent {
         return Err(RejoinNotice::ChangedUnderfoot);
     }
@@ -510,6 +526,7 @@ pub(super) fn copy_opened_file(
 fn stream_copy_and_screen(
     src: &mut File,
     dest: &mut File,
+    count_rows: bool,
     state: &mut CopyState<'_>,
 ) -> Result<u64, RejoinNotice> {
     state.matcher.reset();
@@ -519,9 +536,14 @@ fn stream_copy_and_screen(
         src,
         dest,
         remaining,
-        |chunk| match state.matcher.feed(chunk) {
-            true => Err(RejoinNotice::BoundValueAppeared),
-            false => Ok(()),
+        |chunk| {
+            if state.matcher.feed(chunk) {
+                return Err(RejoinNotice::BoundValueAppeared);
+            }
+            if count_rows {
+                state.prior_transcript_rows.feed(chunk);
+            }
+            Ok(())
         },
         || RejoinNotice::TooLarge(cap),
         |e| RejoinNotice::Io(e.kind()),
@@ -543,7 +565,7 @@ pub(super) fn stream_copy_for_test(
     };
     let mut hook = noop_hook;
     let mut state = CopyState::new(caps, &[], &mut hook);
-    stream_copy_and_screen(src, dest, &mut state)
+    stream_copy_and_screen(src, dest, false, &mut state)
 }
 
 struct RollbackDir {

@@ -31,6 +31,7 @@ use super::stream_turn::{streamed_lines, Turn};
 use super::{secret, Emitted, Invocation, LaunchTerminal};
 use crate::drivers::ArgvBuilder;
 
+mod effort;
 mod errors;
 mod fold;
 mod gate;
@@ -500,6 +501,10 @@ fn invoke_with(
             engine_home: Path::new(prepared.home.path()),
             operator_home: prepared.operator_home.as_deref(),
             bindings,
+            base_model: &prepared.launch.pin,
+            prior_transcript_rows: lease
+                .as_ref()
+                .map_or(0, restore::RejoinLease::prior_transcript_rows),
         },
         &mut hold,
         &mut outcome,
