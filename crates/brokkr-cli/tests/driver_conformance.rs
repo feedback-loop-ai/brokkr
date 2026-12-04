@@ -303,7 +303,7 @@ fn dsh_refusal_has_no_machine_readable_shape_and_stays_mid_session() {
 /// The DSH admission rule judges the WHOLE payload the operator's
 /// command line carried, through the built binary.
 ///
-/// Clap consumes the outer `--` itself, so a terminator still standing in
+/// `DriverDispatch::parse` consumes the outer `--`, so a terminator left in
 /// the collected arguments is one the seat wrote. While the CLI cut the
 /// payload at that inner terminator, these two argv reached the adapter
 /// SHORTER than they were typed and launched: the first arrived empty and
@@ -337,9 +337,9 @@ fn the_dsh_admission_rule_reads_the_whole_payload_the_command_line_carried() {
 /// A residual `--` is refused wherever it stands, on every launch path,
 /// before any provider work — through the BUILT binary (R1).
 ///
-/// Clap consumes the outer separator, so every terminator below is one the
-/// seat wrote. While the CLI deleted a LEADING one after clap had already
-/// taken the boundary, `brokkr driver dsh -- --` and
+/// `DriverDispatch::parse` consumes the outer separator, so every terminator
+/// below is one the seat wrote. While the CLI deleted a LEADING one after the
+/// parser had already taken the boundary, `brokkr driver dsh -- --` and
 /// `brokkr driver dsh -- -- --model <id>` reached admission with that token
 /// gone and were ADMITTED: each launched a child, staged an overlay,
 /// allocated a retained root and checkpointed. The adapter could only

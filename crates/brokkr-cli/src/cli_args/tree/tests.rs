@@ -348,3 +348,77 @@ fn driver_verb_parsing_delegates_to_canonical_decision_0009_parser() {
         assert!(err.use_stderr());
     }
 }
+
+#[test]
+fn driver_empty_kind_refusal_pins_exact_message() {
+    use clap::error::ErrorKind;
+
+    let empty_err = Cli::try_parse_from(["brokkr", "driver", ""])
+        .err()
+        .expect("empty kind refused");
+    assert_eq!(empty_err.kind(), ErrorKind::InvalidValue);
+    assert!(empty_err.use_stderr());
+    assert!(
+        empty_err.to_string().contains("<KIND> must not be empty"),
+        "{empty_err}"
+    );
+}
+
+#[test]
+fn driver_refusal_escapes_control_and_format_characters_in_rejected_token() {
+    use brokkr_protocol::adapter_data::DriverDispatch;
+    use clap::error::ErrorKind;
+
+    for (token, expected_escaped) in [
+        ("--bad\rlabel", "--bad\\rlabel"),
+        ("--bad\nfake", "--bad\\nfake"),
+        ("--bad\x1b[31m", "--bad\\u{1b}[31m"),
+        ("--bad\u{009b}31m", "--bad\\u{9b}31m"),
+        ("--bad\u{202e}x", "--bad\\u{202e}x"),
+        ("--bad'quote", "--bad\\'quote"),
+    ] {
+        let argv = vec!["brokkr".to_owned(), "driver".to_owned(), token.to_owned()];
+        assert_eq!(
+            DriverDispatch::parse(&argv),
+            DriverDispatch::Raw,
+            "{token:?}"
+        );
+
+        let err = Cli::try_parse_from(["brokkr", "driver", token])
+            .err()
+            .expect("hostile option token refused");
+        assert_eq!(err.kind(), ErrorKind::UnknownArgument, "{token:?}: {err}");
+        assert!(err.use_stderr(), "{token:?} must exit non-zero");
+
+        let rendered = err.render().to_string();
+        let error_line = rendered.lines().next().expect("clap error line");
+        assert!(
+            error_line.contains(&format!(
+                "unexpected argument '{expected_escaped}' before <KIND>"
+            )),
+            "{token:?}: {rendered:?}"
+        );
+        assert!(
+            !rendered.bytes().any(|b| b == b'\r' || b == 0x1b),
+            "{token:?}: raw CR or ESC survived in {rendered:?}"
+        );
+        assert!(
+            !rendered.chars().any(|c| (c.is_control() && c != '\n')
+                || matches!(c, '\u{202e}' | '\u{061c}' | '\u{200b}')),
+            "{token:?}: raw control or format char survived in {rendered:?}"
+        );
+    }
+}
+
+#[test]
+fn cli_from_arg_matches_refuses_clap_driver_matches() {
+    // Clap's matcher strips `--` before `<KIND>`, so `Cli::from_arg_matches`
+    // must never reconstruct `Cmd::Driver` from clap matches.
+    let matches = Cli::command()
+        .try_get_matches_from(["brokkr", "driver", "--", "exec", "true"])
+        .expect("clap's driver subcommand matches");
+    let err = Cli::from_arg_matches(&matches)
+        .err()
+        .expect("Tree::from_arg_matches must refuse driver matches");
+    assert!(err.use_stderr(), "{err}");
+}

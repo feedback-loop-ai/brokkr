@@ -577,7 +577,7 @@ use brokkr_runtime::boundary::refuse_unboxable;
 /// exec) receive: everything the operator's command line carried past
 /// the boundary, less one leading `--`.
 ///
-/// Clap consumes the outer separator itself, so a `--` still standing at
+/// `DriverDispatch::parse` consumes the outer separator, so a `--` still at
 /// the head of the collected arguments is NOT that boundary — it is a
 /// second terminator the seat wrote. Dropping it is therefore a
 /// normalisation, not a boundary; it is kept here only because these four

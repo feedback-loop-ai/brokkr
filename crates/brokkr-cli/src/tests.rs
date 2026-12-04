@@ -1349,7 +1349,7 @@ fn bridge_command_covers_credentials_one_shot_and_bounded_follow() {
 /// The complete payload the operator's command line carries reaches the
 /// DSH adapter, so the driver's own admission rule judges all of it.
 ///
-/// Clap consumes the outer `--` itself, so any `--` still standing in the
+/// `DriverDispatch::parse` consumes the outer `--`, so any `--` left in the
 /// collected arguments is a residual argument the seat wrote — one the DSH
 /// admission rule refuses as the option terminator (proposed decision 0056
 /// rulings 4 and 6), before any route read, version probe or launch.

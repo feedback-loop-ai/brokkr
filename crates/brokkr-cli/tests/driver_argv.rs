@@ -168,3 +168,31 @@ fn built_binary_refuses_escape_before_kind_missing_kind_unknown_kind_and_non_dri
         assert!(help_out.contains("Usage: brokkr driver"), "{help_out}");
     }
 }
+
+/// Hostile control and format characters in a rejected `<kind>` token never
+/// reach stderr raw from the built binary, and an empty `<kind>` pins its
+/// exact refusal text.
+#[test]
+fn built_binary_escapes_control_characters_in_rejected_driver_kind_diagnostic() {
+    assert_refused_raw(&["driver", ""], Some("<KIND> must not be empty"));
+
+    let hostile = "--bad\rlabel\x1b[31m\u{202e}x";
+    assert_refused_raw(
+        &["driver", hostile],
+        Some("unexpected argument '--bad\\rlabel\\u{1b}[31m\\u{202e}x' before <KIND>"),
+    );
+
+    let out = run_with_hello(&["driver", hostile]);
+    assert_eq!(out.status.code(), Some(2));
+    assert!(out.stdout.is_empty());
+    assert!(
+        !out.stderr.contains(&b'\r') && !out.stderr.contains(&0x1b),
+        "raw CR or ESC byte survived in stderr: {:?}",
+        out.stderr
+    );
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(
+        !stderr.contains('\u{202e}'),
+        "raw bidi override survived in stderr: {stderr:?}"
+    );
+}

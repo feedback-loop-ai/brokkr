@@ -453,8 +453,6 @@ impl From<EngineCmd> for Cmd {
     }
 }
 
-// `Cli` is parsed through the tree and holds the command it folds into, so
-// `Cli::try_parse_from` and `Cli::command()` answer with the tree's shape.
 /// Build the hidden `driver` subcommand definition for `Cli::command()`
 /// (help text, usage errors, and completions). Runtime parsing of
 /// `brokkr driver ...` runs exclusively through `parse_driver_verb` and
@@ -489,6 +487,9 @@ fn with_driver_subcommand(command: clap::Command) -> clap::Command {
     )
 }
 
+// `Cli::command()` exposes `Tree`'s shape plus the hidden `driver` subcommand
+// for help, usage errors, and completions; `Cli::try_parse_from` routes
+// `driver` through `DriverDispatch::parse` before clap's matcher runs.
 impl clap::CommandFactory for Cli {
     fn command() -> clap::Command {
         with_driver_subcommand(Tree::command())
@@ -499,6 +500,10 @@ impl clap::CommandFactory for Cli {
     }
 }
 
+// `FromArgMatches` intentionally delegates only to `Tree` and never constructs
+// `Cmd::Driver` from clap `ArgMatches`: clap strips `--` before `<KIND>`, so
+// decoding `driver` from `ArgMatches` would bypass `DriverDispatch::parse`'s
+// refusal of `brokkr driver -- <kind>`.
 impl clap::FromArgMatches for Cli {
     fn from_arg_matches(matches: &clap::ArgMatches) -> Result<Self, clap::Error> {
         Tree::from_arg_matches(matches).map(|tree| Cli {
@@ -578,7 +583,8 @@ fn refuse_driver_raw(token: &str, command: impl FnOnce() -> clap::Command) -> cl
         sub.error(
             ErrorKind::UnknownArgument,
             format!(
-                "unexpected argument '{token}' before <KIND>: write 'brokkr driver <KIND> [-- <ARGS>...]'"
+                "unexpected argument '{}' before <KIND>: write 'brokkr driver <KIND> [-- <ARGS>...]'",
+                token.escape_debug()
             ),
         )
     } else {
