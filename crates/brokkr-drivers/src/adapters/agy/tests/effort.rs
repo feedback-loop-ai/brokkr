@@ -9,13 +9,16 @@ use std::path::{Path, PathBuf};
 use serde_json::json;
 
 use super::super::effort::{
-    read_effort, read_kept_bytes, split_rows, EffortNotice, EffortReading, LineCounter,
+    read_effort, read_kept, read_kept_bytes, split_rows, EffortNotice, EffortReading, LineCounter,
     TranscriptTrack,
 };
+use super::super::keep::{self, KeepNotice};
 use super::super::{invoke, plan_turn, StartMode};
 use super::judged::bound;
 use super::rejoin_launch::support::{rejoin_input_for, UUID_A};
 use super::World;
+use crate::adapters::Invocation;
+use crate::secret::BoundSecret;
 
 fn evidence_transcript(name: &str) -> Vec<u8> {
     std::fs::read(
@@ -427,6 +430,58 @@ fn read_kept_bytes_fails_closed_on_unsafe_or_oversized_kept_files() {
     assert_eq!(read_kept_bytes(&parent, UUID_A, 1024), None);
 }
 
+/// A6: when a kept transcript's kept copy cannot be read at effort-read time
+/// (non-private kept directory or missing kept file), `read_kept` returns
+/// `NotReported(None)` without modifying what was kept.
+#[test]
+fn read_kept_returns_not_reported_without_notice_when_kept_copy_unreadable() {
+    let tmp = tempfile::tempdir().unwrap();
+    let engine_home = tmp.path().join("engine");
+    let op_home = tmp.path().join("op");
+    let logs = engine_home
+        .join(".gemini/antigravity-cli/brain")
+        .join(UUID_A)
+        .join(".system_generated/logs");
+    std::fs::create_dir_all(&logs).unwrap();
+    std::fs::create_dir_all(&op_home).unwrap();
+
+    let source = evidence_transcript("effort-03-neon-no-effort.transcript.ndjson");
+    let src_file = logs.join("transcript.jsonl");
+    std::fs::write(&src_file, &source).unwrap();
+    std::fs::set_permissions(&src_file, std::fs::Permissions::from_mode(0o644)).unwrap();
+
+    let kept = keep::keep_with_cap(UUID_A, &engine_home, Some(&op_home), 1024)
+        .expect("keep valid transcript");
+    let kept_conv = kept.home().join(kept.locator());
+    let kept_file = kept_conv.join("transcript.jsonl");
+    let kept_ref = kept.transcript_value();
+    assert_eq!(
+        read_kept(&kept, "gemini-4-neon", 0, &[]),
+        EffortReading::Applied("high".to_string()),
+    );
+
+    // Non-private kept conversation dir: `read_kept` settles as NotReported(None)
+    // and leaves the kept file and reference untouched.
+    std::fs::set_permissions(&kept_conv, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        read_kept(&kept, "gemini-4-neon", 0, &[]),
+        EffortReading::NotReported(None),
+    );
+    assert_eq!(std::fs::read(&kept_file).unwrap(), source);
+    assert_eq!(kept.transcript_value(), kept_ref);
+
+    // Missing kept copy after permissions are restored: `read_kept` still settles
+    // as NotReported(None) without recreating the file.
+    std::fs::set_permissions(&kept_conv, std::fs::Permissions::from_mode(0o700)).unwrap();
+    std::fs::remove_file(&kept_file).unwrap();
+    assert_eq!(
+        read_kept(&kept, "gemini-4-neon", 0, &[]),
+        EffortReading::NotReported(None),
+    );
+    assert!(!kept_file.exists());
+    assert_eq!(kept.transcript_value(), kept_ref);
+}
+
 fn fake_agy_script(
     dir: &Path,
     name: &str,
@@ -557,6 +612,22 @@ fn driver_cold_and_rejoin_turns_record_each_invocations_own_effort() {
     assert_eq!(inv2.session_meta.get("effort"), Some(&json!("low")));
 }
 
+fn declared_transcript_input(mut input: serde_json::Value) -> serde_json::Value {
+    input["resume_context"] = json!({ "declared_transcript_kind": "agy-conversation" });
+    input
+}
+
+fn run_cold_turn(
+    bin: &Path,
+    extra: &[String],
+    input: &serde_json::Value,
+    mode: StartMode,
+    bindings: &[BoundSecret],
+) -> Invocation {
+    let prep = plan_turn(bin.to_str().unwrap(), extra, input, false, bindings).unwrap();
+    invoke(&prep, mode, input, "p", bindings, &mut |_| {}).unwrap()
+}
+
 /// A5 & A6 through the driver:
 /// - A probe turn, an undeclared transcript kind, and a refusal to start keep
 ///   nothing, leave `session_meta["effort"]` absent, and emit no effort notice.
@@ -570,56 +641,57 @@ fn driver_a5_a6_secret_probe_undeclared_and_boxed_turns_bind() {
     let seat_dir = world.seat();
     let bin = fake_agy_script(&seat_dir, "agy-a6", UUID_A, "gemini-4-neon", &effort_03);
     world.set(&bin);
-    let extra = [
-        "--model".to_string(),
-        "gemini-4-neon".to_string(),
-        "--effort".to_string(),
-        "high".to_string(),
-    ];
+    let extra = ["--model", "gemini-4-neon", "--effort", "high"].map(str::to_string);
+    let kept_path = world
+        .operator_home()
+        .join(".local/state/brokkr/agy-conversations")
+        .join(UUID_A)
+        .join("transcript.jsonl");
 
     // Undeclared transcript kind: nothing kept, no effort, no notice.
-    let undeclared = world.input(None);
-    let prep = plan_turn(bin.to_str().unwrap(), &extra, &undeclared, false, &[]).unwrap();
-    let inv = invoke(
-        &prep,
-        StartMode::default(),
-        &undeclared,
-        "p",
-        &[],
-        &mut |_| {},
-    )
-    .unwrap();
+    let inv = run_cold_turn(&bin, &extra, &world.input(None), StartMode::default(), &[]);
     assert_eq!(inv.session_meta.get("effort"), None);
     assert_eq!(inv.stderr, "");
+    assert!(!kept_path.exists());
 
     // Probe turn with declared transcript kind: nothing kept, no effort, no notice.
-    let mut declared = world.input(None);
-    declared["resume_context"] = json!({
-        "declared_transcript_kind": "agy-conversation",
-    });
-    let prep = plan_turn(bin.to_str().unwrap(), &extra, &declared, false, &[]).unwrap();
-    let inv = invoke(
-        &prep,
-        StartMode {
-            session: None,
-            probe: true,
-        },
-        &declared,
-        "p",
-        &[],
-        &mut |_| {},
-    )
-    .unwrap();
+    let declared = declared_transcript_input(world.input(None));
+    let probe = StartMode {
+        session: None,
+        probe: true,
+    };
+    let inv = run_cold_turn(&bin, &extra, &declared, probe, &[]);
     assert_eq!(inv.session_meta.get("effort"), None);
     assert_eq!(inv.stderr, "");
+    assert!(!kept_path.exists());
+
+    // Refusal to start (substituted model): nothing kept, no effort, only the
+    // keeper's RefusedToStart notice (no effort notice).
+    let sub_bin = fake_agy_script(&seat_dir, "agy-sub", UUID_A, "gemini-4-carbon", &effort_03);
+    world.set(&sub_bin);
+    let inv = run_cold_turn(&sub_bin, &extra, &declared, StartMode::default(), &[]);
+    assert_eq!(
+        inv.refusal,
+        Some(crate::PreSessionRefusal::from_parts(
+            crate::RefusalClass::Other,
+            "model_substituted: the seat pinned \"gemini-4-neon\" and agy served \"gemini-4-carbon\""
+                .to_string(),
+            None,
+            None,
+        )),
+    );
+    assert_eq!(inv.session_meta.get("effort"), None);
+    assert_eq!(
+        inv.session_meta["transcript"],
+        json!({"kind": "none", "locator": "", "home": ""}),
+    );
+    assert_eq!(inv.stderr, format!("{}\n", KeepNotice::RefusedToStart));
+    assert!(!kept_path.exists());
+    world.set(&bin);
 
     // Boxed cold turn with declared transcript kind records its echoed effort.
-    let mut boxed = super::boxed::boxed_input(&world);
-    boxed["resume_context"] = json!({
-        "declared_transcript_kind": "agy-conversation",
-    });
-    let prep = plan_turn(bin.to_str().unwrap(), &extra, &boxed, false, &[]).unwrap();
-    let inv = invoke(&prep, StartMode::default(), &boxed, "p", &[], &mut |_| {}).unwrap();
+    let boxed = declared_transcript_input(super::boxed::boxed_input(&world));
+    let inv = run_cold_turn(&bin, &extra, &boxed, StartMode::default(), &[]);
     assert_eq!(inv.session_meta.get("effort"), Some(&json!("high")));
     assert_eq!(inv.stderr, "");
 
@@ -627,39 +699,25 @@ fn driver_a5_a6_secret_probe_undeclared_and_boxed_turns_bind() {
     // Kept transcript with a bound secret inside the effort slot settles as
     // absent in session_meta and emits MaskedSlug without leaking the secret.
     let mut secret_world = World::new();
-    let secret_dir = secret_world.seat();
     let tok = "BoundValForEffort77";
     let secret_row = planner_row(&format!("\"gemini-4-neon-{tok}\""));
     let secret_bin = fake_agy_script(
-        &secret_dir,
+        &secret_world.seat(),
         "agy-secret",
         UUID_A,
         "gemini-4-neon",
         &secret_row,
     );
     secret_world.set(&secret_bin);
-    let mut secret_in = secret_world.input(None);
-    secret_in["resume_context"] = json!({
-        "declared_transcript_kind": "agy-conversation",
-    });
+    let secret_in = declared_transcript_input(secret_world.input(None));
     let bindings = [bound("MY_SECRET", tok)];
-    let prep = plan_turn(
-        secret_bin.to_str().unwrap(),
+    let inv = run_cold_turn(
+        &secret_bin,
         &extra,
         &secret_in,
-        false,
-        &bindings,
-    )
-    .unwrap();
-    let inv = invoke(
-        &prep,
         StartMode::default(),
-        &secret_in,
-        "p",
         &bindings,
-        &mut |_| {},
-    )
-    .unwrap();
+    );
     assert_eq!(inv.session_meta.get("effort"), None);
     assert_eq!(inv.stderr, format!("{}\n", EffortNotice::MaskedSlug));
     assert!(!inv.stderr.contains(tok));
