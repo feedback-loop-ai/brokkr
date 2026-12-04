@@ -85,7 +85,12 @@ raster no test can hold to its source.
 
 - The print is a snapshot. Refreshing it is one change: a new print, the
   SVG rendered again (`BROKKR_REGENERATE_DRAWING=1`), and the page's
-  figures moved with it. The test fails any one of the three done alone.
+  figures moved with it. The test fails a print changed without its SVG,
+  an SVG changed without its print, and a page whose counts are not the
+  ones the print draws. Some figures the drawing does not draw are held
+  by no test: the tables' P90, cost and cache cells, how a count is split
+  among rules that share one arrow, and the dates are as the journal gave
+  them.
 - The 108 runs sit in one journal per lane. The print was taken from a
   scratch journal those runs were exported from and imported into. It
   leaves out the line that counts never-fired rules, which that scratch
