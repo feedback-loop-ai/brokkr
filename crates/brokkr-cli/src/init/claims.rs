@@ -90,10 +90,13 @@ pub(super) const MACOS: Claims = Claims {
 pub(super) fn claims(cli: Cli, boundary: Option<Boundary>) -> Claims {
     match boundary {
         None | Some(Boundary::Namespace) => NAMESPACE,
-        Some(Boundary::Harness) => match cli {
-            Cli::Codex => CODEX,
-            Cli::Claude | Cli::Dsh => MACOS,
-        },
+        Some(Boundary::Harness) => {
+            if super::adapters::descriptor(cli).harness_hands {
+                CODEX
+            } else {
+                MACOS
+            }
+        }
         Some(Boundary::Seatbelt | Boundary::Container | Boundary::Open) => UNBOXED,
     }
 }

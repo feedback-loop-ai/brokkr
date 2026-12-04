@@ -38,10 +38,7 @@ pub fn driver_kinds() -> [&'static str; 3] {
 /// admitted only where the seat's loaded adapter declares it in `record_kinds`
 /// (#1227 U2).
 pub fn driver_kind(driver: AdapterKind) -> Option<&'static str> {
-    match driver {
-        AdapterKind::Claude | AdapterKind::Lanetally => Some(Kind::ClaudeSession.label()),
-        AdapterKind::Codex => Some(Kind::CodexThread.label()),
-        AdapterKind::Dsh => Some(Kind::DshSession.label()),
-        AdapterKind::Exec | AdapterKind::Qoder | AdapterKind::Agy => None,
-    }
+    crate::native_controls::descriptor::of(driver)
+        .transcript_kind
+        .map(Kind::label)
 }

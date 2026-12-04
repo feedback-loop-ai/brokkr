@@ -18,13 +18,6 @@ pub enum ServingShape {
 
 impl ServingShape {
     pub fn of(harness: &str) -> Option<ServingShape> {
-        match harness {
-            "claude" | "lanetally" => Some(ServingShape::Claude),
-            "codex" => Some(ServingShape::Codex),
-            "dsh" => Some(ServingShape::Dsh),
-            "qoder" => Some(ServingShape::Qoder),
-            "agy" => Some(ServingShape::Agy),
-            _ => None,
-        }
+        crate::native_controls::descriptor::by_name(harness)?.serving_shape
     }
 }

@@ -1,0 +1,210 @@
+//! Exhaustive contract tests for the single per-harness descriptor table
+//! (decision 0133 ruling 6).
+
+use std::collections::BTreeSet;
+
+use crate::adapter_data::transcript_kind::Kind as TranscriptKind;
+use crate::adapter_data::{driver_kind, AdapterKind, ColdCommand, ServingShape};
+use crate::native_controls::{grammar, known_powers};
+
+use super::{
+    by_name, composition, delivery, final_argv, mcp_carrier, of, sandbox_flag, supports_tool_lists,
+    CompositionKind, DeliveryCheck, FinalArgvShape, McpCarrier, ALL, DSH_DEFAULT_ROUTE,
+};
+
+struct Expected {
+    kind: AdapterKind,
+    name: &'static str,
+    shape: Option<ServingShape>,
+    cold: Option<ColdCommand>,
+    transcript: Option<TranscriptKind>,
+    route: Option<&'static str>,
+    argv_shape: FinalArgvShape,
+    powers: &'static [&'static str],
+    comp: CompositionKind,
+    mcp: McpCarrier,
+    deliv: DeliveryCheck,
+    sandbox: Option<&'static str>,
+}
+
+const OPAQUE_EXPECTED: Expected = Expected {
+    kind: AdapterKind::Exec,
+    name: "",
+    shape: None,
+    cold: None,
+    transcript: None,
+    route: None,
+    argv_shape: FinalArgvShape::Flat,
+    powers: &[],
+    comp: CompositionKind::Opaque,
+    mcp: McpCarrier::OutOfBand,
+    deliv: DeliveryCheck::None,
+    sandbox: None,
+};
+
+const EXPECTED: [Expected; 7] = [
+    Expected {
+        kind: AdapterKind::Claude,
+        name: "claude",
+        shape: Some(ServingShape::Claude),
+        cold: Some(ColdCommand::Claude),
+        transcript: Some(TranscriptKind::ClaudeSession),
+        powers: &["web-search", "web-fetch"],
+        comp: CompositionKind::ToolLists,
+        mcp: McpCarrier::ClaudeDocument,
+        deliv: DeliveryCheck::ToolLists,
+        ..OPAQUE_EXPECTED
+    },
+    Expected {
+        kind: AdapterKind::Lanetally,
+        name: "lanetally",
+        shape: Some(ServingShape::Claude),
+        cold: Some(ColdCommand::Lanetally),
+        transcript: Some(TranscriptKind::ClaudeSession),
+        comp: CompositionKind::ToolLists,
+        mcp: McpCarrier::ClaudeDocument,
+        deliv: DeliveryCheck::ToolLists,
+        ..OPAQUE_EXPECTED
+    },
+    Expected {
+        kind: AdapterKind::Codex,
+        name: "codex",
+        shape: Some(ServingShape::Codex),
+        cold: Some(ColdCommand::Codex),
+        transcript: Some(TranscriptKind::CodexThread),
+        argv_shape: FinalArgvShape::CodexExec,
+        powers: &["web-search"],
+        comp: CompositionKind::ManagedArgv,
+        mcp: McpCarrier::CodexConfig,
+        deliv: DeliveryCheck::MeasuredOff,
+        sandbox: Some("--sandbox"),
+        ..OPAQUE_EXPECTED
+    },
+    Expected {
+        kind: AdapterKind::Dsh,
+        name: "dsh",
+        shape: Some(ServingShape::Dsh),
+        cold: Some(ColdCommand::Dsh),
+        transcript: Some(TranscriptKind::DshSession),
+        route: Some(DSH_DEFAULT_ROUTE),
+        argv_shape: FinalArgvShape::DshFixed,
+        powers: &["web-search", "web-fetch"],
+        comp: CompositionKind::DshOverlay,
+        mcp: McpCarrier::DshOverlay,
+        ..OPAQUE_EXPECTED
+    },
+    Expected {
+        kind: AdapterKind::Qoder,
+        name: "qoder",
+        shape: Some(ServingShape::Qoder),
+        ..OPAQUE_EXPECTED
+    },
+    Expected {
+        kind: AdapterKind::Agy,
+        name: "agy",
+        shape: Some(ServingShape::Agy),
+        ..OPAQUE_EXPECTED
+    },
+    Expected {
+        kind: AdapterKind::Exec,
+        name: "exec",
+        comp: CompositionKind::ArgvFree,
+        ..OPAQUE_EXPECTED
+    },
+];
+
+#[test]
+fn descriptor_table_matches_every_adapter_kind_uniquely_and_in_order() {
+    let from_kinds: Vec<AdapterKind> = AdapterKind::ALL.to_vec();
+    let from_table: Vec<AdapterKind> = ALL.iter().map(|d| d.kind).collect();
+    assert_eq!(from_table, from_kinds);
+
+    let mut names = BTreeSet::new();
+    for &kind in AdapterKind::ALL {
+        let entry = of(kind);
+        assert_eq!(entry.kind, kind);
+        assert!(
+            names.insert(entry.command_name),
+            "duplicate command_name '{}'",
+            entry.command_name
+        );
+        assert_eq!(kind.command_name(), entry.command_name);
+        assert_eq!(AdapterKind::parse(entry.command_name), Some(kind));
+        assert_eq!(by_name(entry.command_name).map(|d| d.kind), Some(kind));
+    }
+    assert_eq!(AdapterKind::parse("<custom>"), None);
+    assert!(by_name("<custom>").is_none());
+}
+
+#[test]
+fn descriptor_grammars_agree_exactly_with_grammar_tables() {
+    let mut from_descriptors: Vec<&str> = ALL
+        .iter()
+        .filter_map(|d| d.grammar.map(|g| g.harness))
+        .collect();
+    from_descriptors.sort_unstable();
+
+    let mut from_tables: Vec<&str> = grammar::TABLES.iter().map(|g| g.harness).collect();
+    from_tables.sort_unstable();
+
+    assert_eq!(from_descriptors, from_tables);
+
+    for &kind in AdapterKind::ALL {
+        let entry = of(kind);
+        let lookup = grammar::grammar(entry.command_name);
+        assert_eq!(lookup.map(|g| g.harness), entry.grammar.map(|g| g.harness));
+        if let Some(table) = entry.grammar {
+            assert_eq!(table.harness, entry.command_name);
+            assert!(
+                entry.serving_shape.is_some(),
+                "modelled grammar '{}' must carry a serving shape",
+                entry.command_name
+            );
+        }
+    }
+    assert!(grammar::grammar("<custom>").is_none());
+}
+
+#[test]
+fn every_adapter_kind_carries_its_exact_descriptor_facts() {
+    for e in &EXPECTED {
+        let d = of(e.kind);
+        assert_eq!(d.command_name, e.name, "{:?}", e.kind);
+        assert_eq!(d.serving_shape, e.shape, "{:?}", e.kind);
+        assert_eq!(ServingShape::of(e.name), e.shape, "{:?}", e.kind);
+        assert_eq!(d.cold_command, e.cold, "{:?}", e.kind);
+        assert_eq!(ColdCommand::of(e.kind), e.cold, "{:?}", e.kind);
+        assert_eq!(d.transcript_kind, e.transcript, "{:?}", e.kind);
+        assert_eq!(
+            driver_kind(e.kind),
+            e.transcript.map(TranscriptKind::label),
+            "{:?}",
+            e.kind
+        );
+        assert_eq!(d.default_route, e.route, "{:?}", e.kind);
+        assert_eq!(final_argv(e.name), e.argv_shape, "{:?}", e.kind);
+        assert_eq!(known_powers(e.name), e.powers, "{:?}", e.kind);
+        assert_eq!(composition(e.name), e.comp, "{:?}", e.kind);
+        assert_eq!(mcp_carrier(e.name), e.mcp, "{:?}", e.kind);
+        assert_eq!(delivery(e.name), e.deliv, "{:?}", e.kind);
+        assert_eq!(sandbox_flag(e.name), e.sandbox, "{:?}", e.kind);
+        assert_eq!(
+            supports_tool_lists(e.name),
+            e.comp == CompositionKind::ToolLists,
+            "{:?}",
+            e.kind
+        );
+    }
+}
+
+#[test]
+fn unknown_harness_name_falls_back_to_opaque_defaults() {
+    assert_eq!(ServingShape::of("<custom>"), None);
+    assert_eq!(known_powers("<custom>"), &[] as &[&str]);
+    assert!(!supports_tool_lists("<custom>"));
+    assert_eq!(sandbox_flag("<custom>"), None);
+    assert_eq!(composition("<custom>"), CompositionKind::Opaque);
+    assert_eq!(mcp_carrier("<custom>"), McpCarrier::OutOfBand);
+    assert_eq!(delivery("<custom>"), DeliveryCheck::None);
+    assert_eq!(final_argv("<custom>"), FinalArgvShape::Flat);
+}
