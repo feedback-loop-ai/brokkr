@@ -1,10 +1,10 @@
-//! `brokkr queue` over a decoupled storage backend (decision 0130 ruling
-//! 5): `--store fs:<dir>` and `--store postgres://…` (or `BROKKR_STORE_URL`)
+//! `brokkr queue` over a decoupled storage backend (decision 0131 R5):
+//! `--store fs:<dir>` and `--store postgres://…` (or `BROKKR_STORE_URL`)
 //! route `add`, `list` and `cooldowns` through [`CoordinationStore`], while
 //! `sqlite:<path>` and no target at all keep the SQLite journal's own path.
-//! The commands that change an entry have no backend form and refuse a
-//! backend the environment names. `brokkr-cli` is the one crate that names
-//! `brokkr-store-pg`.
+//! The commands that change or judge an entry have no backend form and
+//! refuse a backend named by `--store` or `BROKKR_STORE_URL`. `brokkr-cli`
+//! is the one crate that names `brokkr-store-pg`.
 
 use std::path::{Path, PathBuf};
 
@@ -16,7 +16,7 @@ use thiserror::Error;
 
 use crate::cli_args::JournalArgs;
 use crate::store_target::read::{existing_fs_store, PortReadError};
-use crate::store_target::{connect_pg, pg_label, FsStorePaths, StoreTarget};
+use crate::store_target::{connect_pg, pg_label, FsStorePaths, StoreTarget, STORE_URL_ENV};
 
 /// Where a queue verb goes: the SQLite journal (the path `--db` or a
 /// `sqlite:` target named, if any), or a storage backend.
@@ -52,24 +52,57 @@ pub(super) fn route(
     Ok(Route::Port(coordination))
 }
 
-/// A queue command with no backend form, refused because
+/// Where a refused storage backend target came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum TargetSource {
+    Flag,
+    Env,
+}
+
+impl TargetSource {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Flag => "--store",
+            Self::Env => STORE_URL_ENV,
+        }
+    }
+
+    fn clear(self) -> &'static str {
+        match self {
+            Self::Flag => "omit --store",
+            Self::Env => "unset BROKKR_STORE_URL",
+        }
+    }
+}
+
+/// A queue command with no backend form, refused because `--store` or
 /// `BROKKR_STORE_URL` names a backend: the entry id it was given may be
-/// one that backend's listing printed (decision 0130 ruling 5).
+/// one that backend's listing printed (decision 0131 R5).
 #[derive(Debug, Error)]
 #[error(
-    "BROKKR_STORE_URL names {0}, and this command acts on the SQLite journal only (decision 0130 \
-     ruling 5): name the journal with --db <path> or --realms <map>, or unset BROKKR_STORE_URL"
+    "{named_by} names {backend}, and this command acts on the SQLite journal only (decision 0131 \
+     R5): name the journal with --store sqlite:<path>, --db <path> or --realms <map>, or {clear}",
+    named_by = self.from.name(),
+    clear = self.from.clear(),
 )]
-pub(super) struct JournalOnly(pub(super) String);
+pub(super) struct JournalOnly {
+    pub(super) from: TargetSource,
+    pub(super) backend: String,
+}
 
 /// The journal arguments of a command that changes or judges entries and
-/// takes no `--store`. With no `--db` and no `--realms`,
-/// `BROKKR_STORE_URL` moves it as it moves `list`, so an id that listing
-/// printed is never changed in another store: `sqlite:<path>` is the
-/// journal, and a backend is refused as [`JournalOnly`].
-pub(super) fn journal_only(journal: JournalArgs) -> Result<JournalArgs> {
+/// acts on the SQLite journal only (decision 0131 R5). `--store`, `--db`,
+/// `--realms` and `BROKKR_STORE_URL` follow the precedence of `list`, so an
+/// id a listing printed is never changed in another store: `sqlite:<path>`
+/// is the journal, and a backend is refused as [`JournalOnly`] before any
+/// journal or backend is opened.
+pub(super) fn journal_only(journal: JournalArgs, store: Option<&str>) -> Result<JournalArgs> {
     let named =
-        StoreTarget::explicit_from_env(None, journal.db.as_deref(), journal.realms.is_some());
+        StoreTarget::explicit_from_env(store, journal.db.as_deref(), journal.realms.is_some());
+    let from = match store {
+        Some(_) => TargetSource::Flag,
+        None => TargetSource::Env,
+    };
     let backend = match named.transpose()? {
         None => return Ok(journal),
         Some(StoreTarget::Sqlite(path)) => {
@@ -81,7 +114,7 @@ pub(super) fn journal_only(journal: JournalArgs) -> Result<JournalArgs> {
         Some(StoreTarget::Fs(dir)) => FsStorePaths::of(&dir).label(),
         Some(StoreTarget::Postgres(cfg)) => pg_label(&cfg),
     };
-    Err(JournalOnly(backend).into())
+    Err(JournalOnly { from, backend }.into())
 }
 
 /// A queue is started only in an `fs:` store, one that holds an event log

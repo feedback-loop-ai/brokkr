@@ -28,7 +28,7 @@ pub enum AdmissionStanding {
     /// Where a pass's verdict puts it.
     Judged(Standing),
     /// No pass judged it: it is listed from a storage backend, which
-    /// admission does not read (decision 0130 ruling 5).
+    /// admission does not read (decision 0131 R5).
     Unjudged,
 }
 
