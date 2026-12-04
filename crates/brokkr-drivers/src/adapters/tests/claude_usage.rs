@@ -171,7 +171,7 @@ fn a_message_streamed_line_by_block_is_one_turn_counted_once() {
 
 /// A claude home holding one project whose transcript of `session` is
 /// `lines`, one record a line as Claude Code writes them.
-fn home_with(session: &str, lines: &[String]) -> tempfile::TempDir {
+pub(super) fn home_with(session: &str, lines: &[String]) -> tempfile::TempDir {
     let home = tempfile::tempdir().unwrap();
     let project = home.path().join("-work-repo");
     std::fs::create_dir(&project).unwrap();
@@ -221,14 +221,25 @@ fn a_resumed_process_journals_its_own_cost_not_the_session_it_restored() {
     );
     // A total below what was restored cannot be split, so it is absent.
     assert_eq!(resumed_cost(home.path(), id, 0.05), None);
-    // With nothing restored, a result's cost is the process's own: no
-    // transcript of that session, no claude home, an id that is no id.
+    // On a cold launch (`session: None`), the result's cost is the process's own.
+    let mut cold = ClaudeFold::rejoining(home.path(), None);
+    let mut cold_meta = Map::new();
+    cold.settle(
+        &Row::new(&json!({"type": "result", "total_cost_usd": 0.25}), &[]),
+        &mut cold_meta,
+    );
+    assert_eq!(cold_meta.get("total_cost_usd"), Some(&json!(0.25)));
+
+    // On a resumed launch with no valid `cost-state` baseline (missing
+    // transcript, missing claude home, invalid session id), fail closed and
+    // omit `total_cost_usd` rather than attributing a cumulative Visit 1 +
+    // Visit 2 total to Visit 2 alone.
     let nowhere = home.path().join("absent");
     for (home, session) in [
         (home.path(), "c0ffee"),
         (&*nowhere, id),
         (home.path(), "-r"),
     ] {
-        assert_eq!(resumed_cost(home, session, 0.25), Some(json!(0.25)));
+        assert_eq!(resumed_cost(home, session, 0.25), None);
     }
 }

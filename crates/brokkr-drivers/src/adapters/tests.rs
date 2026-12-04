@@ -129,6 +129,7 @@ impl CodexFold {
     }
 }
 
+mod claude_accounting;
 mod claude_usage;
 mod codex_isolation;
 mod decision_0114a;

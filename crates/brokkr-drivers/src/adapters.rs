@@ -154,22 +154,27 @@ pub const MODEL_NOT_APPLICABLE: &str = "not applicable";
 pub const EFFORT_NOT_REPORTED: &str = MODEL_NOT_REPORTED;
 pub const EFFORT_NOT_APPLICABLE: &str = MODEL_NOT_APPLICABLE;
 
-const USAGE_FIELDS: [&str; 5] = [
+const USAGE_FIELDS: [&str; 7] = [
     "input_tokens",
     "output_tokens",
     "cache_read_tokens",
     "cache_write_tokens",
+    "cache_write_5m_tokens",
+    "cache_write_1h_tokens",
     "reasoning_output_tokens",
 ];
 
-const RESULT_RECORD_FIELDS: [&str; 9] = [
+const RESULT_RECORD_FIELDS: [&str; 12] = [
     "num_turns",
     "input_tokens",
     "output_tokens",
     "cache_read_tokens",
     "cache_write_tokens",
+    "cache_write_5m_tokens",
+    "cache_write_1h_tokens",
     "reasoning_output_tokens",
     "total_cost_usd",
+    "model_usage",
     "session_id",
     "transcript",
 ];

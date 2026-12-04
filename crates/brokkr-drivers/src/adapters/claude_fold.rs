@@ -2,23 +2,30 @@
 //! records counted so far, the usage its `result`s have settled, and the
 //! cost a resumed process started from.
 
-use std::path::{Path, PathBuf};
+use std::collections::BTreeMap;
+use std::path::Path;
 
 use serde_json::{Map, Value};
 
+mod model_usage;
+
+use self::model_usage::{fold_model_usage, restored_cost_state, RawModelUsage};
 use super::capability_calls::{onto_row, read_claude};
 #[cfg(test)]
 use super::claude_refusal;
 use super::row::{CapturedId, FoldInput, Ident, Row};
 use super::step::{Emitted, Step};
 use super::{
-    add_usage, effort_in_json, fold_result_meta, model_in_json, plain_claude_session,
-    EFFORT_NOT_REPORTED, MODEL_NOT_REPORTED, USAGE_FIELDS,
+    add_usage, effort_in_json, fold_result_meta, model_in_json, EFFORT_NOT_REPORTED,
+    MODEL_NOT_REPORTED, USAGE_FIELDS,
 };
 use crate::transcript::{Locator, Transcript};
 use crate::PreSessionRefusal;
 
 const REASONING: &str = "reasoning_output_tokens";
+const CACHE_WRITE: &str = "cache_write_tokens";
+const CACHE_WRITE_5M: &str = "cache_write_5m_tokens";
+const CACHE_WRITE_1H: &str = "cache_write_1h_tokens";
 
 /// A claude stream's fold across its `result`s.
 ///
@@ -41,9 +48,15 @@ pub(crate) struct ClaudeFold {
     settled_result: bool,
     /// Every result's usage and turns so far, summed.
     settled: Map<String, Value>,
+    /// Whether this launch rejoins an existing Claude session (`--resume`).
+    rejoining: bool,
     /// The session cost a resumed process started from, read before it
-    /// launched; `None` on a cold launch or with nothing to restore.
-    restored: Option<f64>,
+    /// launched; `None` on a cold launch or when no valid `cost-state` existed.
+    restored_cost: Option<f64>,
+    /// The per-model cumulative usage a resumed process started from, read
+    /// from the newest valid `cost-state` record before launch; `None` on a
+    /// cold launch or when no valid `cost-state.modelUsage` existed.
+    restored_model_usage: Option<BTreeMap<String, RawModelUsage>>,
     /// The id of the message the last assistant line carried.
     message: Option<Ident>,
 }
@@ -51,22 +64,22 @@ pub(crate) struct ClaudeFold {
 impl ClaudeFold {
     /// The fold for a launch that rejoins `session`, or a cold one.
     ///
-    /// `--resume` restores the session's running cost from the newest
-    /// `cost-state` record in its transcript, and each `result` after it
-    /// reports that cost plus this process's own. Measured on Claude Code
-    /// 2.1.302 (2026-10-18): a session whose record said $0.0553188 was
-    /// resumed for one short query, and the result said $0.057847. The
-    /// record is read before the process launches, so the figure is the
-    /// one it restored, and an attempt journals its own spend rather than
-    /// its predecessor's a second time.
-    ///
-    /// The transcript is a weaker source than the stream, as the dsh tail
-    /// is: the one value taken is a number, nothing but a subtraction is
-    /// derived from it, and at worst the record holds a cost a compromised
-    /// seat chose.
+    /// `--resume` restores the session's running cost and per-model usage from
+    /// the newest `cost-state` record in its transcript, and each `result`
+    /// after it reports those cumulative totals plus this process's own. The
+    /// record is read before the process launches so this attempt journals
+    /// only its own incremental delta rather than double-counting earlier
+    /// visits. On a resumed launch where no valid `cost-state` baseline can be
+    /// read (for example after an earlier visit crashed before flushing
+    /// `cost-state`), cumulative `total_cost_usd` and `model_usage` fail
+    /// closed (omitted) while incremental `result.usage` tokens remain intact.
     pub(crate) fn rejoining(home: &Path, session: Option<&str>) -> ClaudeFold {
+        let rejoining = session.is_some();
+        let state = session.and_then(|session| restored_cost_state(home, session));
         ClaudeFold {
-            restored: session.and_then(|session| restored_cost(home, session)),
+            rejoining,
+            restored_cost: state.as_ref().map(|state| state.total_cost_usd),
+            restored_model_usage: state.and_then(|state| state.model_usage),
             ..ClaudeFold::default()
         }
     }
@@ -109,6 +122,11 @@ impl ClaudeFold {
             let value = value.as_u64().expect("claude usage is a positive integer");
             add_usage(&mut self.settled, &key, value);
         }
+        for key in [CACHE_WRITE_5M, CACHE_WRITE_1H, REASONING] {
+            if !self.settled.contains_key(key) {
+                session_meta.remove(key);
+            }
+        }
         session_meta.extend(self.settled.clone());
         // Claude's thinking is a session figure, on the session record
         // only (decision 0035 ruling 4), and a SUBSET of output_tokens
@@ -119,14 +137,54 @@ impl ClaudeFold {
         if thought.is_some_and(|thought| output.is_none_or(|output| output < thought)) {
             session_meta.remove(REASONING);
         }
-        // The process's cost so far, less what `--resume` restored. A
-        // total below the restored figure cannot be split, so it is absent.
-        if let Some(total) = event.number("/total_cost_usd").filter(|total| *total > 0.0) {
-            let own = total - self.restored.unwrap_or_default();
-            if own > 0.0 {
-                session_meta.insert("total_cost_usd".into(), Value::from(own));
-            } else {
+        enforce_cache_write_tiers(session_meta);
+        self.settle_cost(event, session_meta);
+        self.settle_model_usage(event, session_meta);
+    }
+
+    fn settle_cost(&self, event: &Row<'_>, session_meta: &mut Map<String, Value>) {
+        // The process's cumulative cost so far, less what `--resume` restored.
+        // On a resumed launch with no valid `cost-state` baseline, fail closed
+        // (omit `total_cost_usd`) rather than risking double-counting Visit 1.
+        let Some(total) = event
+            .number("/total_cost_usd")
+            .filter(|total| total.is_finite() && *total > 0.0)
+        else {
+            if self.rejoining || event.has("/total_cost_usd") {
                 session_meta.remove("total_cost_usd");
+            }
+            return;
+        };
+        let baseline = if self.rejoining {
+            let Some(restored) = self.restored_cost else {
+                session_meta.remove("total_cost_usd");
+                return;
+            };
+            restored
+        } else {
+            0.0
+        };
+        let own = total - baseline;
+        if own.is_finite() && own > 0.0 {
+            session_meta.insert("total_cost_usd".into(), Value::from(own));
+        } else {
+            session_meta.remove("total_cost_usd");
+        }
+    }
+
+    fn settle_model_usage(&self, event: &Row<'_>, session_meta: &mut Map<String, Value>) {
+        if !event.has("/modelUsage") {
+            if self.rejoining && self.restored_model_usage.is_none() {
+                session_meta.remove("model_usage");
+            }
+            return;
+        }
+        match fold_model_usage(event, self.rejoining, self.restored_model_usage.as_ref()) {
+            Some(usage) => {
+                session_meta.insert("model_usage".into(), usage);
+            }
+            None => {
+                session_meta.remove("model_usage");
             }
         }
     }
@@ -279,6 +337,7 @@ impl ClaudeFold {
                 );
                 base.insert(key, value);
             }
+            enforce_cache_write_tiers(meta);
         }
         base
     }
@@ -316,50 +375,55 @@ fn emit_turn(event: &Row<'_>, mut base: Map<String, Value>, emit: &mut impl FnMu
     }
 }
 
+/// Drop cache-write tier counters from `meta` if their sum exceeds
+/// `cache_write_tokens` or if `cache_write_tokens` is absent.
+fn enforce_cache_write_tiers(meta: &mut Map<String, Value>) {
+    let write_5m = meta.get(CACHE_WRITE_5M).and_then(Value::as_u64);
+    let write_1h = meta.get(CACHE_WRITE_1H).and_then(Value::as_u64);
+    if write_5m.is_none() && write_1h.is_none() {
+        return;
+    }
+    let write = meta.get(CACHE_WRITE).and_then(Value::as_u64);
+    let valid = write.is_some_and(|total| {
+        write_5m
+            .unwrap_or(0)
+            .checked_add(write_1h.unwrap_or(0))
+            .is_some_and(|sum| sum <= total)
+    });
+    if !valid {
+        meta.remove(CACHE_WRITE_5M);
+        meta.remove(CACHE_WRITE_1H);
+    }
+}
+
 /// Claude reports cache reads and cache creations beside its uncached
 /// input count. The seat record's input count is inclusive of reads,
-/// while cache creations retain their own cache_write_tokens name.
+/// while cache creations retain their own `cache_write_tokens` name and
+/// optional 5m / 1h ephemeral subsets (dropped fail-closed if their sum
+/// exceeds `cache_write_tokens`).
 fn claude_usage(usage: Option<Row<'_>>) -> Map<String, Value> {
     let Some(usage) = usage else {
         return Map::new();
     };
     let raw = |path| usage.unsigned_count(path).unwrap_or_default();
     let read = raw("/cache_read_input_tokens");
+    let write = raw("/cache_creation_input_tokens");
+    let write_5m = raw("/cache_creation/ephemeral_5m_input_tokens");
+    let write_1h = raw("/cache_creation/ephemeral_1h_input_tokens");
+    let tiers_valid = write > 0
+        && write_5m
+            .checked_add(write_1h)
+            .is_some_and(|sum| sum <= write);
     [
         ("input_tokens", raw("/input_tokens").saturating_add(read)),
         ("output_tokens", raw("/output_tokens")),
         ("cache_read_tokens", read),
-        ("cache_write_tokens", raw("/cache_creation_input_tokens")),
+        (CACHE_WRITE, write),
+        (CACHE_WRITE_5M, if tiers_valid { write_5m } else { 0 }),
+        (CACHE_WRITE_1H, if tiers_valid { write_1h } else { 0 }),
     ]
     .into_iter()
     .filter(|(_, count)| *count != 0)
     .map(|(key, count)| (key.to_owned(), Value::from(count)))
     .collect()
-}
-
-/// The newest `totalCostUSD` a `cost-state` record of `session` holds in
-/// `<home>/<project>/<session>.jsonl`: found by the id the launch rejoins,
-/// never by the newest file, so another seat's session lends it nothing.
-fn restored_cost(home: &Path, session: &str) -> Option<f64> {
-    if !plain_claude_session(session) {
-        return None;
-    }
-    let name = format!("{session}.jsonl");
-    let entries = std::fs::read_dir(home).ok()?.flatten();
-    let mut projects: Vec<PathBuf> = entries.map(|entry| entry.path()).collect();
-    projects.sort();
-    let body = projects
-        .iter()
-        .find_map(|project| std::fs::read_to_string(project.join(&name)).ok())?;
-    let mut named = body
-        .lines()
-        .rev()
-        .filter(|line| line.contains("cost-state"));
-    named.find_map(|line| {
-        let record = serde_json::from_str::<Value>(line).ok()?;
-        let ours = record["type"] == "cost-state" && record["sessionId"] == session;
-        record["totalCostUSD"]
-            .as_f64()
-            .filter(|cost| ours && *cost >= 0.0)
-    })
 }
