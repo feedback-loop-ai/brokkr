@@ -9,6 +9,7 @@
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use brokkr_core::envelope::{EventEnvelope, EventType};
 use brokkr_core::realms::Boundary;
 use brokkr_protocol::process::DriverStderr;
 use brokkr_runtime::bundle::RealmLaw;
@@ -1047,14 +1048,21 @@ fn seed_opaque_wrapper_recipe(
     recipe
 }
 
+struct OpaqueWrapperRun {
+    wire: Vec<Value>,
+    outcome: Result<brokkr_runtime::DriveEnd, brokkr_runtime::EngineError>,
+    events: Vec<EventEnvelope>,
+}
+
 /// Run two visits of an opaque-wrapper boxed work-seat recipe through the real
-/// engine and return the wire messages (`resume` + `start`) captured on disk.
+/// engine and return the wire messages (`resume` + `start`) captured on disk,
+/// the drive's outcome, and the run's journal events.
 fn run_opaque_wrapper_engine(
     root_dir: &Path,
     offered: &str,
     parent: &Path,
     mutate_adapter: impl FnOnce(&mut Value),
-) -> Vec<Value> {
+) -> OpaqueWrapperRun {
     let (workdir, wire_dir) = (root_dir.join("work"), root_dir.join("wire"));
     std::fs::create_dir_all(&workdir).unwrap();
     std::fs::create_dir_all(&wire_dir).unwrap();
@@ -1101,21 +1109,105 @@ read -r shutdown"#,
         boundary: Boundary::Namespace,
         provisional_offices: Vec::new(),
     };
-    let bundle = Bundle::compile_under(
+    let mut bundle = Bundle::compile_under(
         &recipe,
         &root_dir.join("agents"),
         &root_dir.join("adapters"),
         law,
     )
     .unwrap();
+    patch(&mut bundle);
     let store = Store::open(&root_dir.join("forge.db")).unwrap();
     let mut engine = Engine::start(store, bundle, "h2-e2e", Some(workdir)).unwrap();
-    engine.drive().unwrap();
-    std::fs::read_to_string(wire_dir.join("log"))
-        .unwrap()
+    let run_id = engine.run_id.clone();
+    let outcome = engine.drive();
+    let events = engine.store.load(&run_id).unwrap();
+    let wire = std::fs::read_to_string(wire_dir.join("log"))
+        .unwrap_or_default()
         .lines()
         .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    OpaqueWrapperRun {
+        wire,
+        outcome,
+        events,
+    }
+}
+
+fn failed_or_indeterminate_attempts(events: &[EventEnvelope]) -> Vec<String> {
+    use std::collections::BTreeMap;
+    let seats: BTreeMap<&str, &str> = events
+        .iter()
+        .filter(|e| e.event_type == EventType::EffectRequested)
+        .filter_map(|e| {
+            Some((
+                e.payload["effect_id"].as_str()?,
+                e.payload["seat"].as_str()?,
+            ))
+        })
+        .collect();
+    events
+        .iter()
+        .filter_map(|e| {
+            let (kind, reason_key) = match e.event_type {
+                EventType::EffectFailed => ("failed", "error"),
+                EventType::EffectIndeterminate => ("indeterminate", "reason"),
+                _ => return None,
+            };
+            let eid = e.payload["effect_id"].as_str().unwrap_or("<unknown>");
+            let seat = seats.get(eid).copied().unwrap_or("<unknown>");
+            let aid = e.payload["attempt_id"].as_str().unwrap_or("<unknown>");
+            let reason = e.payload[reason_key].as_str().unwrap_or("<missing>");
+            Some(format!(
+                "{kind}(seat={seat}, effect={eid}, attempt={aid}): {reason}"
+            ))
+        })
         .collect()
+}
+
+fn assert_review_seat_ran_built_brokkr(run: &OpaqueWrapperRun) {
+    let failures = failed_or_indeterminate_attempts(&run.events);
+    assert!(
+        run.outcome.is_ok(),
+        "engine drive failed: {:?}; failed/indeterminate attempts: {failures:?}",
+        run.outcome
+    );
+    let review_effect_id = run
+        .events
+        .iter()
+        .find(|e| e.event_type == EventType::EffectRequested && e.payload["seat"] == "review")
+        .and_then(|e| e.payload["effect_id"].as_str())
+        .unwrap_or_else(|| {
+            panic!(
+                "review seat was never requested; outcome: {:?}; failed/indeterminate attempts: {failures:?}",
+                run.outcome
+            )
+        });
+    let expected_argv = crate::built_argv!(["driver", "exec", "--", "true"]);
+    let started_driver = run
+        .events
+        .iter()
+        .find(|e| {
+            e.event_type == EventType::EffectStarted && e.payload["effect_id"] == review_effect_id
+        })
+        .and_then(|e| e.payload["driver"].as_str());
+    assert_eq!(
+        started_driver,
+        Some(expected_argv[0].as_str()),
+        "review seat must start under the patched built brokkr binary (not the test binary); outcome: {:?}; failed/indeterminate attempts: {failures:?}",
+        run.outcome
+    );
+    assert!(
+        run.events.iter().any(|e| {
+            e.event_type == EventType::EffectIndeterminate
+                && e.payload["effect_id"] == review_effect_id
+                && e.payload["reason"]
+                    .as_str()
+                    .is_some_and(|r| r.contains("driver exited after accepting, before a result"))
+        }),
+        "review seat did not accept under `brokkr driver exec -- true`; outcome: {:?}; failed/indeterminate attempts: {failures:?}",
+        run.outcome
+    );
 }
 
 /// Drive `brokkr driver agy` over a stub 1.5.20 `agy` binary with the engine's
@@ -1257,10 +1349,17 @@ fn opaque_wrapper_boxed_decline(
     let op_home = dir.path().join("home");
     let parent = seed_kept_conversation(&op_home, OFFERED);
 
-    let wire = run_opaque_wrapper_engine(dir.path(), OFFERED, &parent, mutate_adapter);
-    let resumes: Vec<&Value> = wire.iter().filter(|m| m["type"] == "resume").collect();
-    let starts: Vec<&Value> = wire.iter().filter(|m| m["type"] == "start").collect();
-    assert_eq!(starts.len(), 2, "engine retried visit 1");
+    let run = run_opaque_wrapper_engine(dir.path(), OFFERED, &parent, mutate_adapter);
+    let resumes: Vec<&Value> = run.wire.iter().filter(|m| m["type"] == "resume").collect();
+    let starts: Vec<&Value> = run.wire.iter().filter(|m| m["type"] == "start").collect();
+    assert_eq!(
+        starts.len(),
+        2,
+        "engine retried visit 1; outcome: {:?}; failed/indeterminate attempts: {:?}",
+        run.outcome,
+        failed_or_indeterminate_attempts(&run.events),
+    );
+    assert_review_seat_ran_built_brokkr(&run);
     assert_eq!(resumes.len(), 1, "engine offered kept root by named entry");
     assert_eq!(resumes[0]["session_ref"], OFFERED);
 
