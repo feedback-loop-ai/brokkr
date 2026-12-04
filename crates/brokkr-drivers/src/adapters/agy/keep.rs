@@ -23,14 +23,14 @@
 //!   (existing directories' modes are never changed); when the umask makes a
 //!   directory the keeper has just created impossible for its owner to open,
 //!   no transcript is kept and removal of that directory through
-//!   `unlink_if_same` is attempted (an unlink I/O error can leave the staged
-//!   directory even as persistence is refused), and a replaced entry is left
-//!   untouched with nothing
-//!   kept (#1227 K2, Q2); the kept file is mode 0600 through `fchmod`,
+//!   `unlink_if_same` is attempted (an unlink I/O error is reported in the
+//!   keep notice and can leave the staged directory even as persistence is
+//!   refused), and a replaced entry is left untouched with nothing kept
+//!   (#1227 K2, Q2, #1432); the kept file is mode 0600 through `fchmod`,
 //!   regardless of the 0644 mode agy writes;
 //! - the copy is bounded at [`TRANSCRIPT_SOURCE_CAP`] (32 MiB, the one cap
-//!   shared with `brokkr-view`); anything larger is not kept and any
-//!   partial directory is removed;
+//!   shared with `brokkr-view`); anything larger is not kept and removal of
+//!   any partial directory is attempted;
 //! - no seat-chosen id, path or content reaches a notice.
 //!
 //! **Kept-file rule (#1227 U4, W3, W4, Y3, Y4, Y9):** the driver and the
@@ -148,6 +148,15 @@ pub(super) enum ParentError {
     ParentIo(io::ErrorKind),
     #[error("a newly created kept directory was replaced before it could be opened")]
     ReplacedDirectory,
+    #[error(
+        "could not open newly created kept directory ({}) and rollback could not remove it ({})",
+        io::Error::from(*.open),
+        io::Error::from(*.cleanup)
+    )]
+    CleanupFailed {
+        open: io::ErrorKind,
+        cleanup: io::ErrorKind,
+    },
 }
 
 /// Shared classification of source open/stat errnos under the engine HOME
@@ -407,44 +416,50 @@ pub(super) fn same_entry_at(dir_fd: BorrowedFd<'_>, name: &OsStr, expected: &Sta
 }
 
 /// Attempt to remove `(dir_fd, name)` when its `(st_dev, st_ino)` still match
-/// `expected` (mechanism (m4)). Ignores `unlinkat` I/O errors, so cleanup is
-/// best-effort and can leave a partial directory even as persistence is refused.
+/// `expected` (mechanism (m4)). Returns `Some(errno)` when `unlinkat` ran and
+/// failed, or `None` when the entry was removed or no longer matched `expected`.
 pub(super) fn unlink_if_same(
     dir_fd: BorrowedFd<'_>,
     name: &OsStr,
     expected: &Stat,
     flags: AtFlags,
-) {
+) -> Option<Errno> {
     if same_entry_at(dir_fd, name, expected) {
-        let _ = unlinkat(dir_fd, name, flags);
+        unlinkat(dir_fd, name, flags).err()
+    } else {
+        None
     }
 }
 
 /// Open a directory this call just created at `(parent_fd, name)`, verify
 /// through `fstat` that the opened handle has the same `(st_dev, st_ino)` as
 /// `created_stat` (#1227 Q2), and attempt to remove the created entry through
-/// `unlink_if_same` if opening fails (an unlink I/O error can leave the staged
-/// directory even as persistence is refused, #1227 K2). If the entry was replaced
-/// before the open, returns `replaced` (e.g. [`ParentError::ReplacedDirectory`]) without touching
-/// the replacement.
-pub(super) fn open_created_dir<E: Clone>(
+/// `unlink_if_same` if opening fails; a failed removal is reported via
+/// [`ParentError::CleanupFailed`] without an extra filesystem check (#1227 K2,
+/// #1432). If the entry was replaced before the open, returns
+/// [`ParentError::ReplacedDirectory`] without touching the replacement.
+pub(super) fn open_created_dir<E: From<ParentError>>(
     parent_fd: BorrowedFd<'_>,
     name: &OsStr,
     created_stat: &Stat,
-    replaced: E,
     on_open_err: fn(Errno) -> E,
 ) -> Result<(OwnedFd, Stat), E> {
     let (fd, opened_stat) = openat(parent_fd, name, dir_flags(), Mode::empty())
         .and_then(|fd| fstat(&fd).map(|stat| (fd, stat)))
         .map_err(|errno| {
-            unlink_if_same(parent_fd, name, created_stat, AtFlags::REMOVEDIR);
-            match errno {
-                Errno::LOOP | Errno::NOTDIR => replaced.clone(),
-                other => on_open_err(other),
+            let cleanup = unlink_if_same(parent_fd, name, created_stat, AtFlags::REMOVEDIR);
+            match (errno, cleanup) {
+                (Errno::LOOP | Errno::NOTDIR, None) => ParentError::ReplacedDirectory.into(),
+                (open, Some(cleanup)) => ParentError::CleanupFailed {
+                    open: io::Error::from(open).kind(),
+                    cleanup: io::Error::from(cleanup).kind(),
+                }
+                .into(),
+                (other, None) => on_open_err(other),
             }
         })?;
     if !same_entry(created_stat, &opened_stat) {
-        return Err(replaced);
+        return Err(ParentError::ReplacedDirectory.into());
     }
     Ok((fd, opened_stat))
 }
@@ -460,8 +475,9 @@ pub(super) fn open_created_dir<E: Clone>(
 /// the `statat` recorded right after `mkdirat` (#1227 Q2), and set to mode 0700
 /// through the verified handle with `fchmod` (#1227 K2). When the umask makes a
 /// newly created `dir` impossible for its owner to open, removal through
-/// `unlink_if_same` is attempted (an unlink I/O error can leave the staged
-/// directory even as persistence is refused). An existing `dir` is
+/// `unlink_if_same` is attempted and any unlink error is reported via
+/// [`ParentError::CleanupFailed`] (leaving the staged directory even as
+/// persistence is refused). An existing `dir` is
 /// opened without changing its mode (W8).
 fn ensure_parent_dir(
     dir: &Path,
@@ -478,13 +494,7 @@ fn ensure_parent_dir(
             let created_stat =
                 statat(CWD, dir, AtFlags::SYMLINK_NOFOLLOW).map_err(parent_err_errno)?;
             before_open();
-            let (fd, _) = open_created_dir(
-                CWD,
-                dir.as_os_str(),
-                &created_stat,
-                ParentError::ReplacedDirectory,
-                parent_err_errno,
-            )?;
+            let (fd, _) = open_created_dir(CWD, dir.as_os_str(), &created_stat, parent_err_errno)?;
             after_verify();
             fchmod(&fd, mode).map_err(parent_err_errno)?;
             Ok(fd)
@@ -569,13 +579,8 @@ impl<'a> ConvGuard<'a> {
         })?;
         let created_stat = statat(parent_fd, id, AtFlags::SYMLINK_NOFOLLOW).map_err(io_errno)?;
         before_open(parent_fd, id);
-        let (conv_fd, conv_stat) = open_created_dir(
-            parent_fd.as_fd(),
-            OsStr::new(id),
-            &created_stat,
-            KeepNotice::Parent(ParentError::ReplacedDirectory),
-            io_errno,
-        )?;
+        let (conv_fd, conv_stat) =
+            open_created_dir(parent_fd.as_fd(), OsStr::new(id), &created_stat, io_errno)?;
         let guard = Self {
             parent_fd: Some(parent_fd),
             conv_fd,
@@ -609,14 +614,14 @@ impl Drop for ConvGuard<'_> {
     fn drop(&mut self) {
         if let Some(parent_fd) = self.parent_fd.take() {
             if let Some(dest_stat) = &self.dest_stat {
-                unlink_if_same(
+                let _ = unlink_if_same(
                     self.conv_fd.as_fd(),
                     OsStr::new(AGY_TRANSCRIPT_FILE),
                     dest_stat,
                     AtFlags::empty(),
                 );
             }
-            unlink_if_same(
+            let _ = unlink_if_same(
                 parent_fd.as_fd(),
                 OsStr::new(self.id),
                 &self.conv_stat,

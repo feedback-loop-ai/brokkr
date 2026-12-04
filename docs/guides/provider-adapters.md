@@ -808,7 +808,7 @@ own shape (`stream-work-site-boxed`), as the paragraph on kept transcripts and
 rejoin state says; any third standing — or a boxed seat whose adapter does not
 name `stream-work-site-boxed` — is offered no conversation where the engine
 reads the command as the `agy` driver, and one reached by another command is
-declined cold by the driver (rule R6).
+declined cold by the driver.
 Store reads are measured boxed, on 1.5.14, the version of every cold and
 replacement boxed axis, as two facts kept apart
 (the boxed rejoin MCP row is on 1.5.20, below). The box's reach: with the
@@ -936,7 +936,7 @@ now declares `resume` offer receipt and implements the `--conversation <id>`
 rejoin launch — checking every `owned_target` coordinate (strictly those three
 members), `originating_harness_version` (required non-empty string), and
 resumed-row masking fail-closed before locking or restoring, refusing a
-zero-byte `conversation.db` on both keep (`persistent: false`) and restore
+zero-byte `conversation.db` on both keep (`persistent: false` on any emitted `root_session`) and restore
 (`unverified-harness`), restoring kept `conversation.db` and `brain/` whole
 under an exclusive per-conversation advisory lock (`<id>/.rejoin.lock`),
 renaming the live `rejoin/` aside before spawn (putting it back by one rename
@@ -964,9 +964,14 @@ and that shape covers the site (rule R5) — never decision 0030's flat session
 id or a built-in driver's root kind. For an adapter declaring
 `record_kinds.resume_shape`, the engine also narrows the assessment it hands
 the driver from that same rejoin set (named and `supported`), so an unnamed
-shape does not exist for rejoin at either check and the offer and the driver's
-input cannot disagree (while an adapter with no `record_kinds` keeps its full
-assessment unchanged). An adapter can narrow this (for example, naming only one
+shape does not exist for rejoin downstream of the loader — neither at a
+declared-root offer nor in the assessment the engine hands a driver, whatever
+its driver. For a built-in driver (`claude`, `codex`, `dsh`, `lanetally`) whose
+adapter declares `record_kinds.resume_shape` without naming that driver's own
+shape, the engine's v7 rule still offers its built-in root while the narrowed
+assessment omits that unnamed shape, so the driver declines cold with
+`unsupported-resume` (failing closed; no shipped adapter is such an adapter,
+and an adapter with no `record_kinds` keeps its full assessment unchanged). An adapter can narrow this (for example, naming only one
 of the two shapes) and cannot widen it: another shape name buys nothing, and no
 third standing is ever offered. At launch (where a call made by hand can still
 pass any assessment), `brokkr driver agy` looks up the standing the input states
@@ -992,7 +997,10 @@ offered a session, which the driver declines cold with `resume_refusal:
 another `agy` version is installed (including after a self-update), the
 driver's gate declines that shape cold with `resume_refusal:
 "unverified-harness"` until the new version is measured and the shape is
-updated. `agy-conversation`
+updated. A declined offer records `resume_refusal` on its `harness-started`
+checkpoint when the cold turn is not refused before work; a cold turn refused
+before work (for instance when cold `init` names a substitute model) emits no
+`harness-started` checkpoint. `agy-conversation`
 is admitted only where the seat's loaded adapter declares it in `record_kinds`,
 carried from the engine to the driver through one shared type
 (`DeclaredTranscriptKind` under `resume_context.declared_transcript_kind`,
@@ -1004,12 +1012,15 @@ inline `{brokkr} driver agy` seat with no adapter, or an adapter without
 `record_kinds`, keeps nothing and records `none` with no notice. When
 declared, on every ending that records a transcript — clean, failed after
 `init`, or a late refusal after work — after `agy` exits and before the engine
-HOME is removed, `brokkr driver agy` copies only
+HOME is removed, `brokkr driver agy` copies
 `<HOME>/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl`
 out of the engine HOME into
 `<operator HOME>/.local/state/brokkr/agy-conversations/<id>/transcript.jsonl`
 and records `transcript: {"kind": "agy-conversation", "locator": "<id>", "home": "<operator HOME>/.local/state/brokkr/agy-conversations"}`
-(beside `~/.local/state/brokkr/dsh-homes/`, dsh's precedent).
+(beside `~/.local/state/brokkr/dsh-homes/`, dsh's precedent); for a work seat
+declaring `record_kinds.root_session`, the driver also keeps the conversation's
+database and brain beside it as below, so a qualifying offer restores them into
+the next turn's fresh engine HOME.
 
 For a **work seat** whose adapter declares `record_kinds.root_session: "agy-conversation"`
 (carried from the engine for work seats alone in
@@ -1028,8 +1039,9 @@ directory levels), and records a `harness-started` checkpoint with
 row). When any part is missing, unreadable, non-regular, over a bound, or
 changed underfoot — or when a bound secret value appears in the conversation,
 since the SQLite database cannot be masked and still be read by `agy` — the
-driver refuses rejoin persistence (`persistent: false`, never `persistent:
-true`) and attempts to clean up staged rejoin entries in reverse order via
+driver refuses rejoin persistence (`persistent: false` on any emitted
+`root_session`, never `persistent: true`) and attempts to clean up staged
+rejoin entries in reverse order via
 `unlink_if_same`, without disturbing any kept transcript; an I/O error while
 unlinking can still leave a partial `rejoin/` directory behind. Probes, gate seats,
 undeclared seats, turns whose `init` row did not confirm the seat's pinned
@@ -1104,7 +1116,7 @@ succeeds). Before anything is written, no mode is changed by pathname:
 created with `mkdirat` at mode 0700, opened with `O_NOFOLLOW`, verified by
 `(st_dev, st_ino)` against the identity recorded right after `mkdirat`, and set
 to mode 0700 through that verified handle with `fchmod`, while an existing
-directory's mode is never changed. If the process umask blocks opening a freshly created directory, keeping stops and removal via `unlink_if_same` is attempted (an unlink I/O error can leave the staged directory behind even as persistence is refused). Openable directories created under looser umasks (such as 0100 yielding 0600) are tightened to 0700 through their verified handle and succeed; replaced entries are never touched. The `agy-conversations` parent is verified to
+directory's mode is never changed. If the process umask blocks opening a freshly created directory, keeping stops and removal via `unlink_if_same` is attempted (an unlink I/O error is reported in the keep notice and can leave the staged directory behind even as persistence is refused). Openable directories created under looser umasks (such as 0100 yielding 0600) are tightened to 0700 through their verified handle and succeed; replaced entries are never touched. The `agy-conversations` parent is verified to
 be a real directory (never a symlink) owned by the effective UID with no group
 or other access (`mode & 0o077 == 0`); a parent the owner cannot write fails
 keeping with a typed notice and leaves the turn unchanged. The kept file is set

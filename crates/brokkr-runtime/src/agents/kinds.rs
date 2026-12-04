@@ -395,7 +395,13 @@ fn rejoins_declared_root(
     standing: Standing,
     rejoin: &ResumeAssessment,
 ) -> bool {
-    let covers = |shape: &ResumeShape| shape.covers("work", standing.boundary, standing.hands);
+    let covers = |shape: &ResumeShape| {
+        shape.covers(
+            brokkr_protocol::adapter_data::REJOIN_SEAT_CLASS,
+            standing.boundary,
+            standing.hands,
+        )
+    };
     match driver {
         Some(AdapterKind::Qoder) => false,
         Some(AdapterKind::Agy) => agy_rejoin_shape(standing)

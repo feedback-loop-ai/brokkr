@@ -414,7 +414,8 @@ level 2).
   directory's mode is never changed. When the umask makes a directory the
   keeper has just created impossible for its owner to open, no transcript is
   kept and removal of that directory through `unlink_if_same` is attempted (an
-  unlink I/O error can leave the staged directory after persistence is refused;
+  unlink I/O error is reported in the keep notice and can leave the staged
+  directory after persistence is refused;
   a umask that leaves a newly created directory openable, such
   as 0100 leaving mode 0600, is opened, set to 0700 through the verified
   handle, and keeps the transcript); a replaced entry is left untouched
@@ -570,7 +571,7 @@ addendum (`#1227`, decision 0075 level 2, slice 1 of 2; launch is slice 2).
   check, persistence is refused (`persistent: true` is never recorded) and
   rollback attempts to remove every created rejoin file and directory in
   reverse order through `unlink_if_same`, leaving any kept `transcript.jsonl`
-  untouched. Because `unlink_if_same` ignores unlink errors, an I/O failure
+  untouched. Because drop rollback ignores unlink errors, an I/O failure
   during removal can leave a partial `rejoin/` directory on disk even as
   persistence is refused (as can a same-user process under the stated limit
   above).
@@ -680,12 +681,15 @@ and the seventh measurement on 1.5.14 (`l2-*`, `l2b-*`).
     would rewrite either confirmed-rejoin launch row form (see below), or the
     lock is held or any kept part is absent, non-regular, linked, empty
     (including a zero-byte `conversation.db`, which keeping also refuses with
-    `persistent: false` and a typed notice so nothing un-restorable is ever
-    recorded as rejoinable), over a bound, or unreadable (`unverified-harness`,
+    `persistent: false` on any emitted `root_session` and a typed notice so
+    nothing un-restorable is ever recorded as rejoinable), over a bound, or unreadable (`unverified-harness`,
     matching DSH's retained-store rule in decision 0056, with a typed
     non-echoing `RestoreNotice` on stderr), anything partly written to the engine HOME is removed, the lock
-    is released, no `--conversation` reaches `agy`, and the seat runs cold
-    recording `launch: "cold"` and the bounded `resume_refusal` token.
+    is released, no `--conversation` reaches `agy`, and the seat runs cold,
+    recording `launch: "cold"` and the bounded `resume_refusal` token whenever
+    the cold turn is not refused before work (a cold turn refused before work,
+    such as when cold `init` names a substitute model, emits no
+    `harness-started` checkpoint).
 - **Same-user stated limit carried by reference.** Restoring kept state and
   holding the advisory lock operate under the same stated limit as the
   2026-11-24 and 2026-11-26 addenda (operator rulings of 2026-11-25 and

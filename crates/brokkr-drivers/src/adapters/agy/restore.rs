@@ -645,6 +645,18 @@ pub(super) fn stage_replace_transcript(
     src_fd: OwnedFd,
     cap: u64,
 ) -> Result<(), KeepNotice> {
+    stage_replace_transcript_with(parent_fd, conversation_id, src_fd, cap, |fd, mode| {
+        fchmod(fd, mode)
+    })
+}
+
+pub(super) fn stage_replace_transcript_with(
+    parent_fd: &OwnedFd,
+    conversation_id: &str,
+    src_fd: OwnedFd,
+    cap: u64,
+    chmod_staged: impl FnOnce(&OwnedFd, Mode) -> Result<(), Errno>,
+) -> Result<(), KeepNotice> {
     let conv_fd = openat(parent_fd, conversation_id, keep::dir_flags(), Mode::empty())
         .map_err(keep::io_errno)?;
     let conv_stat = fstat(&conv_fd).map_err(keep::io_errno)?;
@@ -660,11 +672,14 @@ pub(super) fn stage_replace_transcript(
     let dest_fd =
         openat(&conv_fd, &stage, keep::dest_file_flags(), mode).map_err(keep::io_errno)?;
     let dest_stat = fstat(&dest_fd).map_err(keep::io_errno)?;
-    fchmod(&dest_fd, mode).map_err(keep::io_errno)?;
-    if let Err(err) = keep::copy_bounded(src_fd, dest_fd, cap).and_then(|()| {
-        renameat(&conv_fd, &stage, &conv_fd, AGY_TRANSCRIPT_FILE).map_err(keep::io_errno)
-    }) {
-        keep::unlink_if_same(
+    if let Err(err) = chmod_staged(&dest_fd, mode)
+        .map_err(keep::io_errno)
+        .and_then(|()| keep::copy_bounded(src_fd, dest_fd, cap))
+        .and_then(|()| {
+            renameat(&conv_fd, &stage, &conv_fd, AGY_TRANSCRIPT_FILE).map_err(keep::io_errno)
+        })
+    {
+        let _ = keep::unlink_if_same(
             conv_fd.as_fd(),
             OsStr::new(&stage),
             &dest_stat,
@@ -744,7 +759,7 @@ pub(super) fn remove_entry_tree(parent_fd: BorrowedFd<'_>, name: &OsStr, budget:
         return;
     };
     if FileType::from_raw_mode(stat.st_mode) != FileType::Directory {
-        keep::unlink_if_same(parent_fd, name, &stat, AtFlags::empty());
+        let _ = keep::unlink_if_same(parent_fd, name, &stat, AtFlags::empty());
         return;
     }
     if budget > 0 {
@@ -759,7 +774,7 @@ pub(super) fn remove_entry_tree(parent_fd: BorrowedFd<'_>, name: &OsStr, budget:
             }
         }
     }
-    keep::unlink_if_same(parent_fd, name, &stat, AtFlags::REMOVEDIR);
+    let _ = keep::unlink_if_same(parent_fd, name, &stat, AtFlags::REMOVEDIR);
 }
 
 mod publish;

@@ -672,7 +672,7 @@ impl RejoinRollback {
     fn rollback_entry(&self, parent_fd: BorrowedFd<'_>, entry: &RollbackEntry) {
         match entry {
             RollbackEntry::File(name, stat) => {
-                keep::unlink_if_same(parent_fd, name, stat, AtFlags::empty());
+                let _ = keep::unlink_if_same(parent_fd, name, stat, AtFlags::empty());
             }
             RollbackEntry::Dir(idx) => {
                 let dir = &self.dirs[*idx];
@@ -685,7 +685,8 @@ impl RejoinRollback {
                     }
                 }
                 if dir.created {
-                    keep::unlink_if_same(parent_fd, &dir.name, &dir.stat, AtFlags::REMOVEDIR);
+                    let _ =
+                        keep::unlink_if_same(parent_fd, &dir.name, &dir.stat, AtFlags::REMOVEDIR);
                 }
             }
         }
@@ -715,13 +716,7 @@ fn create_verified_dir(
     })?;
     let created_stat = statat(parent_fd, name, AtFlags::SYMLINK_NOFOLLOW).map_err(io_errno)?;
     before_open();
-    keep::open_created_dir(
-        parent_fd,
-        name,
-        &created_stat,
-        RejoinNotice::Parent(ParentError::ReplacedDirectory),
-        io_errno,
-    )
+    keep::open_created_dir(parent_fd, name, &created_stat, io_errno)
 }
 
 pub(super) fn open_same_dir(
