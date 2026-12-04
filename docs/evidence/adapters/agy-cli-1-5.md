@@ -28,7 +28,7 @@ No implementing seat can re-run these figures, because none has a signed-in
 | Item | Value |
 | --- | --- |
 | Host | Linux x86-64, Ubuntu, `kernel.apparmor_restrict_unprivileged_userns = 1`. macOS: pending |
-| Antigravity CLI | 1.5.13 (`version.txt`) for everything but the fifth, sixth and seventh measurements, which ran on 1.5.14, the eighth, which ran on 1.5.17, the ninth, which ran on 1.5.18, the tenth, which ran on 1.5.19, and the eleventh, which ran on 1.5.20; one native binary of 270,103,240 bytes that Google's installer (`https://antigravity.google/cli/install.sh`, SHA-512 checked against its manifest) put at `~/.local/bin/agy` |
+| Antigravity CLI | 1.5.13 (`version.txt`) for everything but the fifth, sixth and seventh measurements, which ran on 1.5.14, the eighth, which ran on 1.5.17, the ninth, which ran on 1.5.18, the tenth, which ran on 1.5.19, the eleventh and twelfth, which ran on 1.5.20, and the thirteenth, which ran on 1.5.23; one native binary of 270,103,240 bytes that Google's installer (`https://antigravity.google/cli/install.sh`, SHA-512 checked against its manifest) put at `~/.local/bin/agy` |
 | Account | a personal Google account on the Google AI Ultra plan, signed in through the browser; the login is one file, `~/.gemini/antigravity-cli/antigravity-oauth-token`, mode 0600 |
 | Working directory | a scratch directory under `/var/tmp/probe-agy/` for each lab turn (the eighth measurement's two engine seats ran in linked git worktrees) |
 | Model | `--model gemini-3.8-flash-low` for the first through seventh measurements and the ninth, except the named-model and model-refusal turns and the ninth's three `gemini-4-neon` turns; the eighth measurement ran on `claude-opus-5-5`, `claude-sonnet-5-5`, `claude-sonnet-5-5-high` and `claude-sonnet-5-5-low` as its section states |
@@ -1307,8 +1307,8 @@ during a driver rejoin; and the nine other native tools of cold
 
 Five turns measured by the controller on Antigravity CLI 1.5.23 on Linux
 (#1324), run by hand as the seventh measurement's `l2-12` and `l2-13` were:
-`agy -p <prompt> --model <slug> --output-format stream-json`, in a HOME that
-held only the login link, one gate hook that lists no tool and an empty MCP
+`agy -p <prompt> --model <slug> --output-format stream-json --print-timeout 150s`,
+in a HOME that held only the login link, one gate hook that lists no tool and an empty MCP
 set. The host's `agy` binary was last replaced on 2026-12-03; the twelfth
 measurement, on 2026-12-01, was on 1.5.20. Each
 prompt is `Reply with exactly READY. Use no tools.`, and the rejoin's says
@@ -1328,7 +1328,7 @@ none carries an effort.
 
 ### The turns
 
-| Turn | Arguments beside the prompt | The stream's `init.model` | The `model` of the turn's `PLANNER_RESPONSE` row |
+| Turn | Arguments beside the prompt, `--output-format stream-json` and `--print-timeout 150s` | The stream's `init.model` | The `model` of the turn's `PLANNER_RESPONSE` row |
 | --- | --- | --- | --- |
 | `effort-01-neon-high` | `--model gemini-4-neon --effort high` | `gemini-4-neon` | `gemini-4-neon-high` |
 | `effort-02-neon-rejoin-low` | `--model gemini-4-neon --conversation <id of effort-01> --effort low` | `gemini-4-neon` | `gemini-4-neon-low` |
