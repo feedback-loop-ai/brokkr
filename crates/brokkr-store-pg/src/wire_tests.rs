@@ -10,9 +10,9 @@ use sha2::{Digest, Sha256};
 
 use crate::config::{
     PgConfig, DEFAULT_CONNECT_TIMEOUT, DEFAULT_IO_TIMEOUT, DEFAULT_PORT, ERR_HOST_EMPTY_LABEL,
-    ERR_HOST_NOT_PRIVATE, ERR_HOST_PERCENT_OUTSIDE_ZONE, ERR_IPV6_ZONE_ESCAPE,
-    ERR_IPV6_ZONE_INVALID, ERR_IPV6_ZONE_LINK_LOCAL_ONLY, ERR_NON_CANONICAL_IPV4,
-    ERR_RESOLVED_HOST_NOT_PRIVATE, ERR_SSLMODE_UNSUPPORTED,
+    ERR_HOST_NOT_PRIVATE, ERR_HOST_PERCENT_OUTSIDE_ZONE, ERR_INVALID_IPV6_HOST,
+    ERR_IPV6_ZONE_ESCAPE, ERR_IPV6_ZONE_INVALID, ERR_IPV6_ZONE_LINK_LOCAL_ONLY,
+    ERR_NON_CANONICAL_IPV4, ERR_RESOLVED_HOST_NOT_PRIVATE, ERR_SSLMODE_UNSUPPORTED,
 };
 use crate::error::PgError;
 use crate::schema::{decode_pg_text, encode_pg_text};
@@ -1561,6 +1561,7 @@ fn config_admits_local_and_private_hosts_and_refuses_public_and_unspecified() {
         ("10.0.0.1.example.test", "10.0.0.1.example.test"),
         ("1.2.3.4.5", "1.2.3.4.5"),
         ("0x", "0x"),
+        ("0xzz", "0xzz"),
         ("10.0.0.1", "10.0.0.1"),
         ("10.255.255.254", "10.255.255.254"),
         ("172.16.0.1", "172.16.0.1"),
@@ -1606,6 +1607,8 @@ fn config_admits_local_and_private_hosts_and_refuses_public_and_unspecified() {
         "169.255.0.0",
         "100.63.255.255",
         "100.128.0.0",
+        "8.100.0.1",
+        "101.64.0.1",
         "[::]",
         "[2001:4860:4860::8888]",
         "[fbff::1]",
@@ -1754,6 +1757,7 @@ fn config_and_wire_refuse_numeric_ipv4_and_trailing_dot_hosts() {
 
     let trailing_dot = [
         "localhost.",
+        "db.corp.example.",
         "10.0.0.1.",
         "127.0.0.1.",
         "8.8.8.8.",
@@ -1812,6 +1816,12 @@ fn config_and_wire_support_ipv6_link_local_zone_ids() {
         ),
         ("[fe80::1%25eth0.]", "fe80::1%eth0.", "[fe80::1%25eth0.]"),
         ("[fe80::1%25.eth0]", "fe80::1%.eth0", "[fe80::1%25.eth0]"),
+        (
+            "[fe80::1%25lan%2B1]",
+            "fe80::1%lan+1",
+            "[fe80::1%25lan%2B1]",
+        ),
+        ("[fe80::1%25lo%25x]", "fe80::1%lo%x", "[fe80::1%25lo%25x]"),
         ("[febf::1%25en0]", "febf::1%en0", "[febf::1%25en0]"),
     ] {
         let url = format!("postgres://u:TOPSECRET@{raw_host}:5432/brokkr");
@@ -1873,11 +1883,18 @@ fn config_and_wire_refuse_invalid_ipv6_zones_and_percent_hosts() {
             ERR_IPV6_ZONE_INVALID,
             Some("invalid postgres url: invalid IPv6 zone identifier"),
         ),
-        ("[fe80::1%25lo%25x]", ERR_IPV6_ZONE_INVALID, None),
-        ("[fe80::1%25bad%2Fzone]", ERR_IPV6_ZONE_INVALID, None),
+        ("[fe80::1%25lan%ZZ]", ERR_IPV6_ZONE_INVALID, None),
+        ("[fe80::1%25lan%Z2]", ERR_IPV6_ZONE_INVALID, None),
+        ("[fe80::1%25lan%2Z]", ERR_IPV6_ZONE_INVALID, None),
+        ("[fe80::1%25lan%2]", ERR_IPV6_ZONE_INVALID, None),
+        ("[fe80::1%25lan+1]", ERR_IPV6_ZONE_INVALID, None),
         ("[2001:4860:4860::8888%25lo]", ERR_HOST_NOT_PRIVATE, None),
         ("[::ffff:8.8.8.8%25lo]", ERR_HOST_NOT_PRIVATE, None),
-        ("[not-ipv6%25lo]", "invalid IPv6 host literal", None),
+        (
+            "[not-ipv6%25lo]",
+            ERR_INVALID_IPV6_HOST,
+            Some("invalid postgres url: invalid IPv6 host literal"),
+        ),
         (
             "my%25host",
             ERR_HOST_PERCENT_OUTSIDE_ZONE,
@@ -1899,6 +1916,7 @@ fn config_and_wire_refuse_invalid_ipv6_zones_and_percent_hosts() {
         ("2001:4860:4860::8888%lo", ERR_HOST_NOT_PRIVATE),
         ("::1%lo", ERR_IPV6_ZONE_LINK_LOCAL_ONLY),
         ("fe80::1%", ERR_IPV6_ZONE_INVALID),
+        ("fe80::1%lo\0", ERR_IPV6_ZONE_INVALID),
     ] {
         assert_mutated_host_refused(&base, bad_host, expected);
     }

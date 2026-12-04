@@ -52,6 +52,7 @@ pub(crate) const ERR_NON_CANONICAL_IPV4: &str =
     "non-canonical IPv4 host literal is not allowed; use dotted-quad notation (decision 0134)";
 pub(crate) const ERR_HOST_EMPTY_LABEL: &str =
     "host must not contain an empty label or trailing dot";
+pub(crate) const ERR_INVALID_IPV6_HOST: &str = "invalid IPv6 host literal";
 pub(crate) const ERR_IPV6_ZONE_ESCAPE: &str =
     "IPv6 zone identifier in URL must be escaped with %25 (RFC 6874)";
 pub(crate) const ERR_IPV6_ZONE_LINK_LOCAL_ONLY: &str =
@@ -163,7 +164,7 @@ impl PgConfig {
     fn formatted_host(&self) -> String {
         if self.host.contains(':') {
             if let Some((addr, zone)) = self.host.split_once('%') {
-                format!("[{addr}%25{zone}]")
+                format!("[{addr}%25{}]", percent_encode_component(zone))
             } else {
                 format!("[{}]", self.host)
             }
@@ -318,21 +319,43 @@ fn is_rfc3986_unreserved(b: u8) -> bool {
     b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')
 }
 
-fn is_valid_ipv6_zone_id(zone: &str) -> bool {
-    !zone.is_empty() && zone.bytes().all(is_rfc3986_unreserved)
+/// Validate RFC 6874 `ZoneID = 1*( unreserved / pct-encoded )` on the raw
+/// percent-encoded slice before decoding.
+fn is_valid_ipv6_zone_id(raw_zone: &str) -> bool {
+    let bytes = raw_zone.as_bytes();
+    if bytes.is_empty() {
+        return false;
+    }
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            let Some([hi, lo]) = bytes.get(i + 1..i + 3) else {
+                return false;
+            };
+            if !hi.is_ascii_hexdigit() || !lo.is_ascii_hexdigit() {
+                return false;
+            }
+            i += 3;
+        } else if is_rfc3986_unreserved(bytes[i]) {
+            i += 1;
+        } else {
+            return false;
+        }
+    }
+    true
 }
 
 fn validate_zoned_ipv6(addr_part: &str, zone: &str) -> Result<(), PgError> {
     let v6 = addr_part
         .parse::<Ipv6Addr>()
-        .map_err(|_| PgError::InvalidUrl("invalid IPv6 host literal"))?;
+        .map_err(|_| PgError::InvalidUrl(ERR_INVALID_IPV6_HOST))?;
     if !is_private_or_local_ip(IpAddr::V6(v6)) {
         return Err(PgError::InvalidUrl(ERR_HOST_NOT_PRIVATE));
     }
     if !v6.is_unicast_link_local() {
         return Err(PgError::InvalidUrl(ERR_IPV6_ZONE_LINK_LOCAL_ONLY));
     }
-    if !is_valid_ipv6_zone_id(zone) {
+    if zone.is_empty() || zone.as_bytes().contains(&0) {
         return Err(PgError::InvalidUrl(ERR_IPV6_ZONE_INVALID));
     }
     Ok(())
@@ -371,12 +394,15 @@ fn parse_bracketed_ipv6_host(bracketed: &str) -> Result<String, PgError> {
         let raw_zone = after_pct
             .strip_prefix("25")
             .ok_or(PgError::InvalidUrl(ERR_IPV6_ZONE_ESCAPE))?;
+        if !is_valid_ipv6_zone_id(raw_zone) {
+            return Err(PgError::InvalidUrl(ERR_IPV6_ZONE_INVALID));
+        }
         let zone = decode_cstr_component(raw_zone)?;
         format!("{addr_part}%{zone}")
     } else {
         bracketed
             .parse::<Ipv6Addr>()
-            .map_err(|_| PgError::InvalidUrl("invalid IPv6 host literal"))?;
+            .map_err(|_| PgError::InvalidUrl(ERR_INVALID_IPV6_HOST))?;
         bracketed.to_string()
     };
     validate_plaintext_host(&host)?;
