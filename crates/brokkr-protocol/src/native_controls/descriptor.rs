@@ -23,7 +23,7 @@ pub(crate) const DSH_DEFAULT_ROUTE: &str = "deepseek-official";
 /// How a harness's final serving command (after its binary) is parsed by
 /// [`Grammar::parse_final`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum FinalArgvShape {
+pub(super) enum FinalArgvShape {
     /// Flat option list parsed whole by [`Grammar::parse`].
     Flat,
     /// Codex's `exec` / `exec resume ... <session> -` subcommand grammar.
@@ -35,7 +35,7 @@ pub(crate) enum FinalArgvShape {
 /// How [`super::compose_bound`] composes a seat's native controls for a
 /// harness.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum CompositionKind {
+pub(super) enum CompositionKind {
     /// Reconciles tool include/allow/deny lists into the seat's argv
     /// (`claude`, `lanetally`).
     ToolLists,
@@ -55,7 +55,7 @@ pub(crate) enum CompositionKind {
 /// How a harness carries its engine-sealed MCP server set in its serving
 /// command.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum McpCarrier {
+pub(super) enum McpCarrier {
     /// `--strict-mcp-config` beside an inline JSON `--mcp-config` document
     /// (`claude`, `lanetally`).
     ClaudeDocument,
@@ -72,7 +72,7 @@ pub(crate) enum McpCarrier {
 /// How [`super::delivered`] proves a final command delivers its plan's
 /// capability denials.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum DeliveryCheck {
+pub(super) enum DeliveryCheck {
     /// Every denied capability carries its measured OFF in the command
     /// state (`codex`).
     MeasuredOff,
@@ -93,13 +93,13 @@ pub(crate) struct HarnessDescriptor {
     pub(crate) cold_command: Option<ColdCommand>,
     pub(crate) transcript_kind: Option<TranscriptKind>,
     pub(crate) default_route: Option<&'static str>,
-    pub(crate) grammar: Option<&'static Grammar>,
-    pub(crate) final_argv: FinalArgvShape,
-    pub(crate) known_powers: &'static [&'static str],
-    pub(crate) composition: CompositionKind,
-    pub(crate) mcp: McpCarrier,
-    pub(crate) delivery: DeliveryCheck,
-    pub(crate) sandbox_flag: Option<&'static str>,
+    pub(super) grammar: Option<&'static Grammar>,
+    pub(super) final_argv: FinalArgvShape,
+    pub(super) known_powers: &'static [&'static str],
+    pub(super) composition: CompositionKind,
+    pub(super) mcp: McpCarrier,
+    pub(super) delivery: DeliveryCheck,
+    pub(super) sandbox_flag: Option<&'static str>,
 }
 
 static CLAUDE: HarnessDescriptor = HarnessDescriptor {
@@ -166,41 +166,10 @@ static DSH: HarnessDescriptor = HarnessDescriptor {
     sandbox_flag: None,
 };
 
-static QODER: HarnessDescriptor = HarnessDescriptor {
-    kind: AdapterKind::Qoder,
-    command_name: "qoder",
-    serving_shape: Some(ServingShape::Qoder),
-    cold_command: None,
-    transcript_kind: None,
-    default_route: None,
-    grammar: None,
-    final_argv: FinalArgvShape::Flat,
-    known_powers: &[],
-    composition: CompositionKind::Opaque,
-    mcp: McpCarrier::OutOfBand,
-    delivery: DeliveryCheck::None,
-    sandbox_flag: None,
-};
-
-static AGY: HarnessDescriptor = HarnessDescriptor {
-    kind: AdapterKind::Agy,
-    command_name: "agy",
-    serving_shape: Some(ServingShape::Agy),
-    cold_command: None,
-    transcript_kind: None,
-    default_route: None,
-    grammar: None,
-    final_argv: FinalArgvShape::Flat,
-    known_powers: &[],
-    composition: CompositionKind::Opaque,
-    mcp: McpCarrier::OutOfBand,
-    delivery: DeliveryCheck::None,
-    sandbox_flag: None,
-};
-
-static EXEC: HarnessDescriptor = HarnessDescriptor {
+/// Shared defaults for harnesses without a modelled native-control grammar.
+const OPAQUE_BASE: HarnessDescriptor = HarnessDescriptor {
     kind: AdapterKind::Exec,
-    command_name: "exec",
+    command_name: "",
     serving_shape: None,
     cold_command: None,
     transcript_kind: None,
@@ -208,10 +177,31 @@ static EXEC: HarnessDescriptor = HarnessDescriptor {
     grammar: None,
     final_argv: FinalArgvShape::Flat,
     known_powers: &[],
-    composition: CompositionKind::ArgvFree,
+    composition: CompositionKind::Opaque,
     mcp: McpCarrier::OutOfBand,
     delivery: DeliveryCheck::None,
     sandbox_flag: None,
+};
+
+static QODER: HarnessDescriptor = HarnessDescriptor {
+    kind: AdapterKind::Qoder,
+    command_name: "qoder",
+    serving_shape: Some(ServingShape::Qoder),
+    ..OPAQUE_BASE
+};
+
+static AGY: HarnessDescriptor = HarnessDescriptor {
+    kind: AdapterKind::Agy,
+    command_name: "agy",
+    serving_shape: Some(ServingShape::Agy),
+    ..OPAQUE_BASE
+};
+
+static EXEC: HarnessDescriptor = HarnessDescriptor {
+    kind: AdapterKind::Exec,
+    command_name: "exec",
+    composition: CompositionKind::ArgvFree,
+    ..OPAQUE_BASE
 };
 
 /// Every built-in harness descriptor, in [`AdapterKind`] declaration order.

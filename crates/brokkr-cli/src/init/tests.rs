@@ -842,6 +842,7 @@ fn scaffold_descriptors_align_with_adapter_kind_and_protocol_grammar() {
 
     let clis: Vec<Cli> = super::adapters::DESCRIPTORS.iter().map(|d| d.cli).collect();
     assert_eq!(clis, [Cli::Claude, Cli::Codex, Cli::Dsh]);
+    assert_eq!(clis, <Cli as clap::ValueEnum>::value_variants());
     assert_eq!(super::adapters::default_cli(), Cli::Claude);
     assert_eq!(super::adapters::default_gate_cli(), Cli::Claude);
 

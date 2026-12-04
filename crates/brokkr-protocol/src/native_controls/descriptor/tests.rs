@@ -27,6 +27,21 @@ struct Expected {
     sandbox: Option<&'static str>,
 }
 
+const OPAQUE_EXPECTED: Expected = Expected {
+    kind: AdapterKind::Exec,
+    name: "",
+    shape: None,
+    cold: None,
+    transcript: None,
+    route: None,
+    argv_shape: FinalArgvShape::Flat,
+    powers: &[],
+    comp: CompositionKind::Opaque,
+    mcp: McpCarrier::OutOfBand,
+    deliv: DeliveryCheck::None,
+    sandbox: None,
+};
+
 const EXPECTED: [Expected; 7] = [
     Expected {
         kind: AdapterKind::Claude,
@@ -34,13 +49,11 @@ const EXPECTED: [Expected; 7] = [
         shape: Some(ServingShape::Claude),
         cold: Some(ColdCommand::Claude),
         transcript: Some(TranscriptKind::ClaudeSession),
-        route: None,
-        argv_shape: FinalArgvShape::Flat,
         powers: &["web-search", "web-fetch"],
         comp: CompositionKind::ToolLists,
         mcp: McpCarrier::ClaudeDocument,
         deliv: DeliveryCheck::ToolLists,
-        sandbox: None,
+        ..OPAQUE_EXPECTED
     },
     Expected {
         kind: AdapterKind::Lanetally,
@@ -48,13 +61,10 @@ const EXPECTED: [Expected; 7] = [
         shape: Some(ServingShape::Claude),
         cold: Some(ColdCommand::Lanetally),
         transcript: Some(TranscriptKind::ClaudeSession),
-        route: None,
-        argv_shape: FinalArgvShape::Flat,
-        powers: &[],
         comp: CompositionKind::ToolLists,
         mcp: McpCarrier::ClaudeDocument,
         deliv: DeliveryCheck::ToolLists,
-        sandbox: None,
+        ..OPAQUE_EXPECTED
     },
     Expected {
         kind: AdapterKind::Codex,
@@ -62,13 +72,13 @@ const EXPECTED: [Expected; 7] = [
         shape: Some(ServingShape::Codex),
         cold: Some(ColdCommand::Codex),
         transcript: Some(TranscriptKind::CodexThread),
-        route: None,
         argv_shape: FinalArgvShape::CodexExec,
         powers: &["web-search"],
         comp: CompositionKind::ManagedArgv,
         mcp: McpCarrier::CodexConfig,
         deliv: DeliveryCheck::MeasuredOff,
         sandbox: Some("--sandbox"),
+        ..OPAQUE_EXPECTED
     },
     Expected {
         kind: AdapterKind::Dsh,
@@ -81,50 +91,25 @@ const EXPECTED: [Expected; 7] = [
         powers: &["web-search", "web-fetch"],
         comp: CompositionKind::DshOverlay,
         mcp: McpCarrier::DshOverlay,
-        deliv: DeliveryCheck::None,
-        sandbox: None,
+        ..OPAQUE_EXPECTED
     },
     Expected {
         kind: AdapterKind::Qoder,
         name: "qoder",
         shape: Some(ServingShape::Qoder),
-        cold: None,
-        transcript: None,
-        route: None,
-        argv_shape: FinalArgvShape::Flat,
-        powers: &[],
-        comp: CompositionKind::Opaque,
-        mcp: McpCarrier::OutOfBand,
-        deliv: DeliveryCheck::None,
-        sandbox: None,
+        ..OPAQUE_EXPECTED
     },
     Expected {
         kind: AdapterKind::Agy,
         name: "agy",
         shape: Some(ServingShape::Agy),
-        cold: None,
-        transcript: None,
-        route: None,
-        argv_shape: FinalArgvShape::Flat,
-        powers: &[],
-        comp: CompositionKind::Opaque,
-        mcp: McpCarrier::OutOfBand,
-        deliv: DeliveryCheck::None,
-        sandbox: None,
+        ..OPAQUE_EXPECTED
     },
     Expected {
         kind: AdapterKind::Exec,
         name: "exec",
-        shape: None,
-        cold: None,
-        transcript: None,
-        route: None,
-        argv_shape: FinalArgvShape::Flat,
-        powers: &[],
         comp: CompositionKind::ArgvFree,
-        mcp: McpCarrier::OutOfBand,
-        deliv: DeliveryCheck::None,
-        sandbox: None,
+        ..OPAQUE_EXPECTED
     },
 ];
 
@@ -170,6 +155,11 @@ fn descriptor_grammars_agree_exactly_with_grammar_tables() {
         assert_eq!(lookup.map(|g| g.harness), entry.grammar.map(|g| g.harness));
         if let Some(table) = entry.grammar {
             assert_eq!(table.harness, entry.command_name);
+            assert!(
+                entry.serving_shape.is_some(),
+                "modelled grammar '{}' must carry a serving shape",
+                entry.command_name
+            );
         }
     }
     assert!(grammar::grammar("<custom>").is_none());

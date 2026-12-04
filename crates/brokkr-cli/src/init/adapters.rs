@@ -241,15 +241,22 @@ fn claude_native_capabilities() -> Value {
 
 /// The scaffold's claude adapter template: decision 0021's trust declaration
 /// (ruling 2's trusted tier — the starter's gate seats compile against it —
-/// and an `uncontracted` egress), the names Claude Code reads to authenticate
-/// as `adapters/claude.json` declares them (MB4; U7d3 L2, held equal by
-/// `init_doctor`), Claude's cold and replacement MCP facts without hands
-/// (because the scaffold gives no claude seat hands), the measured `--effort`
-/// levels from `claude --help`, and the unmeasured `resume` block showing the
-/// shape an operator's measurement goes into (proposed decision 0056
-/// ruling 5). `claude_with_grants` splices the work-seat tool map into
-/// `tool_permissions.names` and `claude_native_capabilities()` into
-/// `native_capabilities`.
+/// and an `uncontracted` egress); the names Claude Code reads to authenticate,
+/// as `adapters/claude.json` declares them (MB4; U7d3 L2), so a binding of one
+/// at a scaffolded seat meets MB4's collision cause (`init_doctor` holds it
+/// equal to the shipped declaration); Claude's MCP facts that the scaffold's
+/// claude can admit (carriage, and the cold and replacement shapes without
+/// hands, because the scaffold gives no claude seat hands); the effort levels
+/// the installed CLI names, measured rather than assumed (`claude --help`
+/// spells them out beside `--effort`); and what has been MEASURED about
+/// resuming this provider here, in this workspace, on this machine: nothing
+/// (proposed decision 0056 ruling 5). The scaffold could omit `resume` —
+/// absence reads as unmeasured and enables nothing — and writes it anyway,
+/// because a stranger's first adapter should show the shape a measurement
+/// would go into, and because "nobody has looked" is a different statement
+/// from "we looked and it cannot". Filling it in is the operator's own
+/// measurement, and only a `supported` entry naming a measured version and all
+/// four evidence references ever enables a rejoin.
 const CLAUDE: &str = r#"{
   "provider": "claude",
   "trust_tier": "trusted",
@@ -315,6 +322,7 @@ const CLAUDE: &str = r#"{
       }
     ]
   },
+  "native_capabilities": {},
   "resume": {
     "boxed-workspace": {
       "status": "unmeasured",
@@ -328,12 +336,16 @@ const CLAUDE: &str = r#"{
 }"#;
 
 /// Materialize the scaffold's claude adapter from `template`, splicing in the
-/// work-seat tool map (`names` is the union of every allowance the scaffold
-/// wrote — the work set, which carries the gate set inside it — because any
-/// name listed in an agent's `tools.allow` must be expressible here or the
-/// scaffold's compile refuses) and `claude_native_capabilities()` (decision
-/// 0065 ruling 4: both native powers denied by name since a scaffold grants
-/// neither).
+/// work-seat tool map and `claude_native_capabilities()`. `names` is the union
+/// of every allowance the scaffold wrote — the work set, which carries the
+/// gate set inside it — because a name any agent's `tools.allow` lists must be
+/// expressible here or the scaffold's own compile refuses. Where nothing was
+/// recognized the map holds the base set alone, and the README carries the
+/// sentence that says which it is. `native_capabilities` carries decision 0065
+/// ruling 4: what this harness can already reach on its own, and how each such
+/// power is switched on and off; a scaffold grants nothing, so a stranger's
+/// first seats are launched with both denied by name — the same assessment the
+/// shipped adapter carries, word for word, evidence limits included.
 fn claude_with_grants(template: &str, grants: &Grants) -> String {
     let mut adapter: Value =
         serde_json::from_str(template).expect("the scaffold's claude template is JSON");

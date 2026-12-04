@@ -1733,7 +1733,7 @@ pub fn judge_final_with(
     // A modelled harness has both its grammar and the shape its driver
     // serves; one without either is read by neither (unit 26c).
     let Some((table, shape)) =
-        descriptor::by_name(harness).and_then(|d| Some((d.grammar?, d.serving_shape?)))
+        descriptor::by_name(harness).and_then(|d| d.grammar.zip(d.serving_shape))
     else {
         return Err(refuse(vec![Piece::Words(
             "has no modelled grammar, so no capability state can be read from it",
