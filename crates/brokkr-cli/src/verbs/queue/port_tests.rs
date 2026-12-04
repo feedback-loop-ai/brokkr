@@ -1,5 +1,5 @@
 //! `brokkr queue add`, `list` and `cooldowns` over a decoupled storage
-//! backend (decision 0130 ruling 5): `fs:<dir>` and `postgres://…`
+//! backend (decision 0131 R5): `fs:<dir>` and `postgres://…`
 //! (`MockPgServer`) route through [`CoordinationStore`], `sqlite:<path>`
 //! and no target keep the journal, and no refusal echoes a password.
 
@@ -12,7 +12,9 @@ use brokkr_store_pg::PgStore;
 use clap::Parser;
 use serde_json::{json, Value};
 
-use super::port::{journal_only, Coordination, JournalOnly};
+use std::collections::BTreeMap;
+
+use super::port::{journal_only, Coordination, JournalOnly, TargetSource};
 use super::tests::{library, map_of, own_host};
 use super::*;
 use crate::fleet::page::tests::Refusing;
@@ -482,7 +484,8 @@ fn a_claimed_entry_alone_carries_no_admission_over_a_backend() {
     );
 }
 
-/// The commands that change or judge an entry and take no `--store`.
+/// The commands that go through [`journal_only`]: each accepts `--store`
+/// and acts on the SQLite journal only.
 const JOURNAL_COMMANDS: [&[&str]; 7] = [
     &["move", "1", "--to", "1", "--reason", "r"],
     &["hold", "1", "--reason", "r"],
@@ -493,11 +496,60 @@ const JOURNAL_COMMANDS: [&[&str]; 7] = [
     &["judge", "--reason", "r"],
 ];
 
-/// An id `queue list` printed from a backend is never changed in the
-/// journal behind it.
-#[test]
-fn a_command_with_no_backend_form_refuses_a_backend_the_environment_names() {
-    let mut host = Host::new();
+/// Every file's exact bytes under `dir` (non-recursively for a store root
+/// or journal directory), to prove a refused command opened nothing.
+fn dir_bytes(dir: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_file() {
+            out.insert(path.clone(), std::fs::read(&path).unwrap());
+        }
+    }
+    out
+}
+
+/// Exact bytes of a SQLite database file and any WAL/SHM siblings.
+fn db_bytes(db: &Path) -> BTreeMap<String, Vec<u8>> {
+    let mut out = BTreeMap::new();
+    for suffix in ["", "-wal", "-shm"] {
+        let mut os = db.as_os_str().to_os_string();
+        os.push(suffix);
+        let path = PathBuf::from(os);
+        if path.exists() {
+            out.insert(suffix.to_string(), std::fs::read(&path).unwrap());
+        }
+    }
+    out
+}
+
+fn expected_journal_only(from: TargetSource, label: &str) -> String {
+    let (named_by, clear) = match from {
+        TargetSource::Flag => ("--store", "omit --store"),
+        TargetSource::Env => ("BROKKR_STORE_URL", "unset BROKKR_STORE_URL"),
+    };
+    format!(
+        "{named_by} names {label}, and this command acts on the SQLite journal only (decision 0131 R5): name the journal with --store sqlite:<path>, --db <path> or --realms <map>, or {clear}"
+    )
+}
+
+fn assert_refused_journal_only(
+    err: &anyhow::Error,
+    from: TargetSource,
+    label: &str,
+    context: &[&str],
+) {
+    let refused: &JournalOnly = err.downcast_ref().expect("refused as journal only");
+    assert_eq!(refused.from, from, "{context:?}");
+    assert_eq!(refused.backend, label, "{context:?}");
+    let said = err.to_string();
+    assert!(!said.contains("s3cret"), "{said}");
+    assert_eq!(said, expected_journal_only(from, label), "{context:?}");
+}
+
+/// A mapped workspace with one queued entry in its journal and an `fs:` store dir.
+fn mapped_host_with_entry() -> (Host, PathBuf, String, PathBuf) {
+    let host = Host::new();
     let (store, target) = host.fs();
     let ws = host.dir.path();
     let journal = mapped_journal(ws);
@@ -506,7 +558,27 @@ fn a_command_with_no_backend_form_refuses_a_backend_the_environment_names() {
         &["add", "--bundle", "b", "--feature", "f", "--reason", "r"],
     )
     .unwrap();
+    (host, store, target, journal)
+}
+
+fn assert_all_refused_with_flag(ws: &Path, targets: &[(&str, String)]) {
+    for (flag, label) in targets {
+        for words in JOURNAL_COMMANDS {
+            let argv = [words, &["--store", flag]].concat();
+            let err = queue_of(ws, &argv).unwrap_err();
+            assert_refused_journal_only(&err, TargetSource::Flag, label, &argv);
+        }
+    }
+}
+
+/// An id `queue list` printed from a backend is never changed in the
+/// journal behind it.
+#[test]
+fn a_command_with_no_backend_form_refuses_a_backend_the_environment_names() {
+    let (mut host, store, target, journal) = mapped_host_with_entry();
+    let ws = host.dir.path();
     let before = Store::open(&journal).unwrap().queue_list().unwrap();
+    let journal_before = db_bytes(&journal);
     assert_eq!(before.len(), 1);
 
     let pg = "postgres://operator:s3cret@127.0.0.1:1/brokkr";
@@ -518,18 +590,10 @@ fn a_command_with_no_backend_form_refuses_a_backend_the_environment_names() {
         host.env.set("BROKKR_STORE_URL", url);
         for words in JOURNAL_COMMANDS {
             let err = queue_of(ws, words).unwrap_err();
-            let JournalOnly(backend) = err.downcast_ref().expect("refused as journal only");
-            assert_eq!(*backend, label, "{words:?}");
-            assert_eq!(
-                err.to_string(),
-                format!(
-                    "BROKKR_STORE_URL names {label}, and this command acts on the SQLite journal \
-                     only (decision 0130 ruling 5): name the journal with --db <path> or --realms \
-                     <map>, or unset BROKKR_STORE_URL"
-                )
-            );
+            assert_refused_journal_only(&err, TargetSource::Env, &label, words);
         }
     }
+    assert_eq!(db_bytes(&journal), journal_before);
     assert_eq!(Store::open(&journal).unwrap().queue_list().unwrap(), before);
 
     // A journal named by flag outranks the environment.
@@ -538,6 +602,144 @@ fn a_command_with_no_backend_form_refuses_a_backend_the_environment_names() {
     queue_of(ws, &words).unwrap();
     let held = Store::open(&journal).unwrap().queue_list().unwrap();
     assert_eq!(held[0].state, EntryState::Held);
+}
+
+/// Every command that goes through [`journal_only`] accepts `--store`,
+/// refuses `fs:` and `postgres://` before opening anything (leaving journal
+/// and backend byte-for-byte unchanged), and rejects `--store` with `--db`.
+#[test]
+fn each_journal_only_command_refuses_a_backend_flag_without_touching_any_store() {
+    let (mut host, store, target, journal) = mapped_host_with_entry();
+    let ws = host.dir.path();
+    add(ws, &target, "split", &[]);
+    let journal_before = db_bytes(&journal);
+    let store_before = dir_bytes(&store);
+    assert!(store_before.contains_key(&store.join("queue.db")));
+
+    let missing = ws.join("absent-store");
+    let missing_target = format!("fs:{}", missing.display());
+    let pg = "postgres://operator:s3cret@127.0.0.1:1/brokkr";
+    let pg_label_expected = "postgres://operator:***@127.0.0.1:1/brokkr";
+    assert_all_refused_with_flag(
+        ws,
+        &[
+            (target.as_str(), format!("fs:{}", store.display())),
+            (missing_target.as_str(), missing_target.clone()),
+            (pg, pg_label_expected.to_string()),
+        ],
+    );
+
+    // PGPASSWORD is also redacted and never echoed.
+    host.env.set("PGPASSWORD", "s3cret");
+    let pg_env_pw = "postgres://operator@127.0.0.1:1/brokkr";
+    let argv = [JOURNAL_COMMANDS[1], &["--store", pg_env_pw]].concat();
+    let err = queue_of(ws, &argv).unwrap_err();
+    assert_refused_journal_only(&err, TargetSource::Flag, pg_label_expected, &argv);
+
+    assert_eq!(db_bytes(&journal), journal_before);
+    assert_eq!(dir_bytes(&store), store_before);
+    assert!(!missing.exists());
+
+    // `--store` conflicts with `--db` on every journal-only command.
+    for words in JOURNAL_COMMANDS {
+        let argv = [
+            &["brokkr", "queue"][..],
+            words,
+            &["--store", &target, "--db", journal.to_str().unwrap()],
+        ]
+        .concat();
+        let err = Cli::try_parse_from(argv).err().unwrap();
+        assert_eq!(
+            err.kind(),
+            clap::error::ErrorKind::ArgumentConflict,
+            "{words:?}"
+        );
+    }
+}
+
+/// `--store sqlite:<path>` acts on that journal alone across every
+/// journal-only command, and `--store` outranks `BROKKR_STORE_URL` in both
+/// directions.
+#[test]
+fn store_flag_acts_on_sqlite_target_alone_and_outranks_the_environment() {
+    let (mut host, store, fs_target, default) = mapped_host_with_entry();
+    let ws = host.dir.path();
+    let other = ws.join("other.db");
+    let other_flag = format!("sqlite:{}", other.display());
+    for feat in ["one", "two", "started"] {
+        add(ws, &other_flag, feat, &[]);
+    }
+    let mut other_store = Store::open(&other).unwrap();
+    let manifest = json!({"schema": "run-manifest/v1"});
+    other_store
+        .create_run("run-1", "started", "b", &manifest)
+        .unwrap();
+    brokkr_store::test_support::linked(&mut other_store, EntryId(3), "run-1");
+    drop(other_store);
+    let default_before = db_bytes(&default);
+
+    // Direction 1: flag `sqlite:` outranks a backend in `BROKKR_STORE_URL`.
+    host.env.set("BROKKR_STORE_URL", &fs_target);
+    let run_other = |words: &[&str]| {
+        let argv = [words, &["--store", &other_flag]].concat();
+        queue_of(ws, &argv).unwrap()
+    };
+    let entry_of = |id: i64| {
+        Store::open(&other)
+            .unwrap()
+            .queue_entry(EntryId(id))
+            .unwrap()
+    };
+    run_other(&["hold", "1", "--reason", "r"]);
+    assert_eq!(entry_of(1).state, EntryState::Held);
+    run_other(&["release", "1", "--reason", "r"]);
+    run_other(&["move", "2", "--to", "1", "--reason", "r"]);
+    let ids = || -> Vec<EntryId> {
+        Store::open(&other)
+            .unwrap()
+            .queue_list()
+            .unwrap()
+            .into_iter()
+            .map(|e| e.id)
+            .collect()
+    };
+    assert_eq!(ids(), [EntryId(2), EntryId(1), EntryId(3)]);
+
+    map_of(ws, "harness");
+    run_other(&["judge", "--reason", "r"]);
+    assert!(entry_of(1).latch.is_some());
+    run_other(&["repin", "1", "--reason", "r"]);
+    assert!(entry_of(1).latch.is_none());
+
+    host.env.set(
+        "BROKKR_STORE_URL",
+        "postgres://operator:s3cret@127.0.0.1:1/brokkr",
+    );
+    run_other(&["merged", "3", "--reason", "r"]);
+    assert_eq!(
+        entry_of(3).state,
+        EntryState::Claimed {
+            run: "run-1".to_string(),
+            merged: true,
+        }
+    );
+    run_other(&["drop", "2", "--reason", "r"]);
+    assert_eq!(ids(), [EntryId(1), EntryId(3)]);
+    assert_eq!(db_bytes(&default), default_before);
+
+    // Direction 2: flag backend outranks `sqlite:` in `BROKKR_STORE_URL`.
+    let other_before = db_bytes(&other);
+    host.env.set("BROKKR_STORE_URL", &other_flag);
+    let pg = "postgres://operator:s3cret@127.0.0.1:1/brokkr";
+    assert_all_refused_with_flag(
+        ws,
+        &[
+            (fs_target.as_str(), format!("fs:{}", store.display())),
+            (pg, "postgres://operator:***@127.0.0.1:1/brokkr".to_string()),
+        ],
+    );
+    assert_eq!(db_bytes(&other), other_before);
+    assert_eq!(db_bytes(&default), default_before);
 }
 
 /// Under `BROKKR_STORE_URL=sqlite:<path>` the ids `list` prints are the
@@ -581,25 +783,49 @@ fn a_sqlite_target_in_the_environment_is_the_journal_every_command_changes() {
 #[test]
 fn the_environment_moves_a_journal_command_only_where_no_flag_names_the_journal() {
     let mut host = Host::new();
-    let named = |db: Option<&str>, realms: Option<&str>| {
-        journal_only(JournalArgs {
-            db: db.map(PathBuf::from),
-            realms: realms.map(PathBuf::from),
-        })
+    let named = |store: Option<&str>, db: Option<&str>, realms: Option<&str>| {
+        journal_only(
+            JournalArgs {
+                db: db.map(PathBuf::from),
+                realms: realms.map(PathBuf::from),
+            },
+            store,
+        )
     };
     let paths = |args: JournalArgs| (args.db, args.realms);
-    assert_eq!(paths(named(None, None).unwrap()), (None, None));
+    assert_eq!(paths(named(None, None, None).unwrap()), (None, None));
 
     host.env.set("BROKKR_STORE_URL", "sqlite:env.db");
     let moved = (Some(PathBuf::from("env.db")), None);
-    assert_eq!(paths(named(None, None).unwrap()), moved);
+    assert_eq!(paths(named(None, None, None).unwrap()), moved);
     let typed = (Some(PathBuf::from("typed.db")), None);
-    assert_eq!(paths(named(Some("typed.db"), None).unwrap()), typed);
+    assert_eq!(paths(named(None, Some("typed.db"), None).unwrap()), typed);
     let mapped = (None, Some(PathBuf::from("realms.json")));
-    assert_eq!(paths(named(None, Some("realms.json")).unwrap()), mapped);
+    assert_eq!(
+        paths(named(None, None, Some("realms.json")).unwrap()),
+        mapped
+    );
+    let flagged = (Some(PathBuf::from("flag.db")), None);
+    assert_eq!(
+        paths(named(Some("sqlite:flag.db"), None, None).unwrap()),
+        flagged
+    );
+
+    let conflict = named(Some("sqlite:a.db"), Some("b.db"), None)
+        .err()
+        .unwrap();
+    assert!(matches!(
+        conflict.downcast_ref::<StoreTargetError>(),
+        Some(StoreTargetError::ConflictingFlags)
+    ));
+    let bad_flag = named(Some("mysql://x"), None, None).err().unwrap();
+    assert!(matches!(
+        bad_flag.downcast_ref::<StoreTargetError>(),
+        Some(StoreTargetError::UnsupportedScheme)
+    ));
 
     host.env.set("BROKKR_STORE_URL", "mysql://x");
-    let err = named(None, None).err().unwrap();
+    let err = named(None, None, None).err().unwrap();
     assert!(matches!(
         err.downcast_ref::<StoreTargetError>(),
         Some(StoreTargetError::UnsupportedScheme)

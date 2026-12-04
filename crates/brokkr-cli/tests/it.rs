@@ -97,6 +97,7 @@ mod portable_recipes;
 mod private_hosts;
 mod provenance;
 mod qoder_driver;
+mod queue_store;
 mod ratchets;
 mod readable_profiles;
 mod realms;

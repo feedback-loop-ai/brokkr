@@ -1,4 +1,4 @@
-//! `brokkr queue cooldowns` (decision 0130 ruling 5): the provider
+//! `brokkr queue cooldowns` (decision 0131 R5): the provider
 //! cool-downs in force now, read from the SQLite journal or through
 //! [`CoordinationStore::active_cooldowns`] on a storage backend. A look,
 //! so nothing is opened for writing and nothing is created.

@@ -101,7 +101,7 @@ fn add(
             let id = coordination.enqueue(&entry, &crate::now_rfc3339())?;
             eprintln!(
                 "{}: --reason is not journaled, and no dispatcher reads this queue yet: `queue \
-                 dispatch` and `queue judge` read the SQLite journal only (decision 0130 ruling 5)",
+                 dispatch` and `queue judge` read the SQLite journal only (decision 0131 R5)",
                 coordination.label()
             );
             id
@@ -124,19 +124,25 @@ pub(super) fn attributed<T>(reason: &str, act: impl FnOnce(Attribution<'_>) -> T
     })
 }
 
+/// Open the journal for an entry-changing queue command, refusing any
+/// backend named by `--store` or `BROKKR_STORE_URL` before opening.
+fn open_entry_journal(
+    workspace: &Path,
+    args: QueueEntryArgs,
+) -> Result<(brokkr_store::EntryId, String, brokkr_store::Store)> {
+    let journal = journal_only(args.journal, args.backend.store.as_deref())?.journal(workspace)?;
+    let store = open_journal(&journal, Access::Append)?;
+    Ok((args.entry, args.reason, store))
+}
+
 /// `brokkr queue move|hold|release|drop|merged`.
 fn change(
     workspace: &Path,
-    QueueEntryArgs {
-        entry,
-        reason,
-        journal,
-    }: QueueEntryArgs,
+    args: QueueEntryArgs,
     command: QueueCommand,
     stderr: &mut impl Write,
 ) -> Result<ExitCode> {
-    let journal = journal_only(journal)?.journal(workspace)?;
-    let mut store = open_journal(&journal, Access::Append)?;
+    let (entry, reason, mut store) = open_entry_journal(workspace, args)?;
     let place = attributed(&reason, |by| store.queue_command(entry, command, by))?;
     let said = match command {
         // Priority orders first, so the place held can be other than the
@@ -163,17 +169,8 @@ fn change(
 /// Admission compares the entry against the map it stands for from then
 /// on. The differences are the latch's, read from the journal, so the
 /// line `stderr` is told passes through [`Safe`] as the table's cells do.
-fn repin(
-    workspace: &Path,
-    QueueEntryArgs {
-        entry,
-        reason,
-        journal,
-    }: QueueEntryArgs,
-    stderr: &mut impl Write,
-) -> Result<ExitCode> {
-    let journal = journal_only(journal)?.journal(workspace)?;
-    let mut store = open_journal(&journal, Access::Append)?;
+fn repin(workspace: &Path, args: QueueEntryArgs, stderr: &mut impl Write) -> Result<ExitCode> {
+    let (entry, reason, mut store) = open_entry_journal(workspace, args)?;
     let accepted = attributed(&reason, |by| {
         admission::release(&mut store, entry, by).map_err(anyhow::Error::from)
     })?;
@@ -185,7 +182,7 @@ fn repin(
 
 /// `brokkr queue list` over the journal, or over the storage backend
 /// `--store` names: there the queue is shown as the backend stores it,
-/// unjudged, and `stderr` says so (decision 0130 ruling 5).
+/// unjudged, and `stderr` says so (decision 0131 R5).
 fn list(
     workspace: &Path,
     QueueShowArgs { list, backend }: QueueShowArgs,
@@ -261,11 +258,13 @@ fn judge(
     QueueJudgeArgs {
         reason,
         list: QueueListArgs { journal, json },
+        backend,
     }: QueueJudgeArgs,
     out: &mut impl Write,
     stderr: &mut impl Write,
 ) -> Result<ExitCode> {
-    let (journal, journals) = admission_target(workspace, journal_only(journal)?)?;
+    let journal = journal_only(journal, backend.store.as_deref())?;
+    let (journal, journals) = admission_target(workspace, journal)?;
     let mut store = open_journal(&journal, Access::Append)?;
     let (entries, unstarted) = on_this_host(&journals, |host| {
         attributed(&reason, |by| {

@@ -78,8 +78,7 @@ pub(crate) struct QueueAddArgs {
     pub(crate) backend: QueueStoreArg,
 }
 
-/// The storage backend a queue verb that reads or writes the port reaches
-/// (decision 0130 ruling 5).
+/// The storage backend a queue verb accepts (decision 0131 R5).
 #[derive(clap::Args)]
 #[group(skip)]
 pub(crate) struct QueueStoreArg {
@@ -130,6 +129,8 @@ pub(crate) struct QueueJudgeArgs {
     pub(crate) reason: String,
     #[command(flatten)]
     pub(crate) list: QueueListArgs,
+    #[command(flatten)]
+    pub(crate) backend: QueueStoreArg,
 }
 
 #[derive(clap::Args)]
@@ -152,4 +153,6 @@ pub(crate) struct QueueEntryArgs {
     pub(crate) reason: String,
     #[command(flatten)]
     pub(crate) journal: JournalArgs,
+    #[command(flatten)]
+    pub(crate) backend: QueueStoreArg,
 }
