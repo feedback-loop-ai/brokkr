@@ -33,6 +33,7 @@ use brokkr_core::seat::{AGY_TRANSCRIPT_FILE, TRANSCRIPT_SOURCE_CAP};
 use rustix::fs::{fstat, openat, FileType, Mode};
 use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde::Deserialize;
+use serde_json::{Map, Value};
 use thiserror::Error;
 
 use super::keep;
@@ -120,6 +121,28 @@ pub(super) enum EffortNotice {
 pub(super) enum EffortReading {
     Applied(String),
     NotReported(Option<EffortNotice>),
+}
+
+/// Read this invocation's applied effort from `kept`, write it into
+/// `session_meta` when present, and return any notice for the caller to report.
+/// On a resumed turn, rows restored from earlier turns are skipped; on a cold
+/// turn, all rows of the kept transcript belong to this invocation.
+pub(super) fn record_kept(
+    kept: &keep::Kept,
+    base_model: &str,
+    resumed: bool,
+    prior_transcript_rows: usize,
+    bindings: &[BoundSecret],
+    session_meta: &mut Map<String, Value>,
+) -> Option<EffortNotice> {
+    let prior_rows = if resumed { prior_transcript_rows } else { 0 };
+    match read_kept(kept, base_model, prior_rows, bindings) {
+        EffortReading::Applied(level) => {
+            session_meta.insert("effort".into(), Value::String(level));
+            None
+        }
+        EffortReading::NotReported(notice) => notice,
+    }
 }
 
 /// Read the applied effort for this invocation from `kept`'s already-kept
