@@ -25,6 +25,19 @@ Changes merged since v0.17.0 that the next release's notes carry.
 
 ## Fixed
 
+- Antigravity CLI (`brokkr driver agy`) keeper and restorer cleanup on two
+  failure paths now reports errors and leaves no empty staging file
+  ([#1432](https://github.com/feedback-loop-ai/brokkr/issues/1432)): when
+  opening a newly created kept directory fails and removing it through
+  `unlink_if_same` also fails, the keep notice now reports both the open and
+  cleanup errors instead of discarding the removal result; and when `fchmod`
+  fails on the temporary staging file created while replacing a kept
+  `transcript.jsonl` after a confirmed rejoin, the empty staging sibling is
+  removed through the same inode-checked cleanup while the previous transcript
+  stays intact and persistence still declines. Clarifying the v0.17.0 notes: a
+  declined offer records `resume_refusal` when its cold turn is not refused
+  before work (a cold turn refused before work, such as when cold `init` names
+  a substitute model, emits no `harness-started` checkpoint).
 - A built-in driver now runs only under the one spelling the engine's
   reader reads as that same driver (`{brokkr} driver <kind>`, with an
   optional `--` directly behind `<kind>`, and the same tail on both

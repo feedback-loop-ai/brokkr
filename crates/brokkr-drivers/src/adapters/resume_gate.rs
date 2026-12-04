@@ -94,7 +94,7 @@ pub(crate) fn resume_gate(input: &Value, shape: &str) -> ResumeGate {
         &words("classes"),
         &words("boundaries"),
         entry.get("hands").and_then(Value::as_str),
-        "work",
+        crate::adapter_data::REJOIN_SEAT_CLASS,
         boundary,
         hands,
     ) {

@@ -72,6 +72,12 @@ pub const CLAUDE_SELECTORS_BARE: [&str; 8] = [
     "--worktree",
 ];
 
+/// The seat class word that rejoin offers and resume gates ask about
+/// (`"work"`). Held once here beside [`resume_shape_covers`] so both the
+/// engine's offer (`brokkr-runtime`) and the drivers' `resume_gate`
+/// (`brokkr-drivers`) ask about the same class (decision 0071 ruling 5).
+pub const REJOIN_SEAT_CLASS: &str = "work";
+
 /// Whether a resume shape's declared `(classes, boundaries, hands)` covers a
 /// site standing at `(class, boundary, hands)`: `class` among `classes`,
 /// `boundary` among `boundaries`, and `shape_hands == Some(hands)`.

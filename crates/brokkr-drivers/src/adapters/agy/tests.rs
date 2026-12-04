@@ -1763,6 +1763,7 @@ fn a_bound_secret_in_agys_stderr_or_error_text_reaches_no_word() {
 }
 
 mod boxed;
+mod cleanup;
 mod judged;
 mod keep;
 mod last;
