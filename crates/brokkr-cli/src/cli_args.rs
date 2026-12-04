@@ -605,15 +605,16 @@ pub(super) struct RealmsArgs {
     pub(super) json: bool,
 }
 
-#[derive(clap::Args)]
-#[group(skip)]
+/// Arguments carried into `setup::driver`, parsed once by
+/// `brokkr_protocol::adapter_data::DriverDispatch::parse` rather than clap's
+/// derived subcommand parser so the CLI and engine share one canonical
+/// decision 0009 parser (#1481, #1540).
 pub(super) struct DriverArgs {
     /// The adapter to run: claude, lanetally, codex, dsh, qoder, agy or exec.
     pub(super) kind: String,
     /// Arguments after -- pass to the agent CLI
     /// (claude/lanetally/codex/dsh/qoder/agy) or form the command template
     /// (exec).
-    #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
     pub(super) args: Vec<String>,
 }
 

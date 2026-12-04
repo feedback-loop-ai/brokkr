@@ -162,6 +162,11 @@ fn escape_before_kind_and_option_tokens_are_read_as_raw_by_every_reader() {
         strings(&["x", "driver", "--", "claude", "--model", "m"]),
         strings(&["x", "driver", "--", "exec", "true"]),
         strings(&["x", "driver", "--"]),
+        strings(&["x", "driver", "--help"]),
+        strings(&["x", "driver", "-h"]),
+        strings(&["x", "driver", "--foo", "claude"]),
+        strings(&["x", "driver", "-x"]),
+        strings(&["x", "driver", "-"]),
         strings(&["x", "driver", ""]),
     ] {
         assert_eq!(answers(&adapter, &raw), refused, "{raw:?}");

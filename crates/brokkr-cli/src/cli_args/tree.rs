@@ -302,10 +302,6 @@ enum SystemCmd {
 /// every bundle, adapter and running engine keeps reaching them.
 #[derive(Subcommand)]
 enum EngineCmd {
-    /// Run a built-in forge-driver/v1 adapter (claude | lanetally | codex | dsh | qoder | agy | exec).
-    /// Bundles reference these as {brokkr} driver <kind> -- <extra args>.
-    #[command(hide = true)]
-    Driver(DriverArgs),
     /// The model's hands are one tool, and the tool runs in an empty root:
     /// serve the `workspace` tool over MCP on stdio, or run one command
     /// whole inside the same box.
@@ -449,7 +445,6 @@ impl From<SystemCmd> for Cmd {
 impl From<EngineCmd> for Cmd {
     fn from(command: EngineCmd) -> Cmd {
         match command {
-            EngineCmd::Driver(args) => Cmd::Driver(args),
             EngineCmd::Hands { command } => Cmd::Hands { command },
             EngineCmd::Bridge(args) => Cmd::Bridge(args),
             EngineCmd::Broker { command } => Cmd::Broker { command },
@@ -460,13 +455,47 @@ impl From<EngineCmd> for Cmd {
 
 // `Cli` is parsed through the tree and holds the command it folds into, so
 // `Cli::try_parse_from` and `Cli::command()` answer with the tree's shape.
+/// Build the hidden `driver` subcommand definition for `Cli::command()`
+/// (help text, usage errors, and completions). Runtime parsing of
+/// `brokkr driver ...` runs exclusively through `parse_driver_verb` and
+/// `DriverDispatch::parse` so clap never parses `driver` with its own `--`
+/// handling and no dead clap `FromArgMatches` path remains (#1481, #1540).
+fn with_driver_subcommand(command: clap::Command) -> clap::Command {
+    command.subcommand(
+        clap::Command::new(brokkr_protocol::adapter_data::DRIVER_VERB)
+            .hide(true)
+            .about(
+                "Run a built-in forge-driver/v1 adapter (claude | lanetally | codex | dsh | qoder | agy | exec).\n\
+                 Bundles reference these as {brokkr} driver <kind> -- <extra args>.",
+            )
+            .arg(
+                clap::Arg::new("kind")
+                    .value_name("KIND")
+                    .required(true)
+                    .help(
+                        "The adapter to run: claude, lanetally, codex, dsh, qoder, agy or exec.",
+                    ),
+            )
+            .arg(
+                clap::Arg::new("args")
+                    .value_name("ARGS")
+                    .trailing_var_arg(true)
+                    .allow_hyphen_values(true)
+                    .num_args(0..)
+                    .help(
+                        "Arguments after -- pass to the agent CLI (claude/lanetally/codex/dsh/qoder/agy) or form the command template (exec).",
+                    ),
+            ),
+    )
+}
+
 impl clap::CommandFactory for Cli {
     fn command() -> clap::Command {
-        Tree::command()
+        with_driver_subcommand(Tree::command())
     }
 
     fn command_for_update() -> clap::Command {
-        Tree::command_for_update()
+        with_driver_subcommand(Tree::command_for_update())
     }
 }
 
@@ -506,7 +535,8 @@ fn parse_driver_verb(
     }
     let mut tokens = Vec::with_capacity(argv.len());
     tokens.push(argv[0].to_string_lossy().into_owned());
-    for arg in &argv[1..] {
+    tokens.push(DRIVER_VERB.to_owned());
+    for arg in &argv[2..] {
         let Some(text) = arg.to_str() else {
             return Some(Err(driver_subcommand(command).error(
                 ErrorKind::InvalidUtf8,
@@ -543,6 +573,13 @@ fn refuse_driver_raw(token: &str, command: impl FnOnce() -> clap::Command) -> cl
         sub.error(
             ErrorKind::InvalidValue,
             "unexpected '--' before <KIND>: write 'brokkr driver <KIND> [-- <ARGS>...]' (the optional '--' follows <KIND>, never precedes it)",
+        )
+    } else if token.starts_with('-') {
+        sub.error(
+            ErrorKind::UnknownArgument,
+            format!(
+                "unexpected argument '{token}' before <KIND>: write 'brokkr driver <KIND> [-- <ARGS>...]'"
+            ),
         )
     } else {
         sub.error(ErrorKind::InvalidValue, "<KIND> must not be empty")

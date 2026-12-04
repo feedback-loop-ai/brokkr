@@ -80,6 +80,13 @@ fn refuses_escape_before_kind_missing_kind_options_and_non_driver_commands() {
         &["brokkr", "driver", "--", "exec", "true"],
         &["brokkr", "driver", "--", "unknown"],
         &["brokkr", "driver", "--"],
+        // Option tokens in the `<kind>` slot.
+        &["brokkr", "driver", "--help"],
+        &["brokkr", "driver", "-h"],
+        &["brokkr", "driver", "--help", "claude"],
+        &["brokkr", "driver", "--foo", "claude"],
+        &["brokkr", "driver", "-x"],
+        &["brokkr", "driver", "-"],
         // Empty string in the `<kind>` slot.
         &["brokkr", "driver", ""],
         // Missing `<kind>` and non-driver commands.

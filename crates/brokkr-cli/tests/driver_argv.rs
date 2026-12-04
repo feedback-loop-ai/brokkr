@@ -73,10 +73,37 @@ fn built_in_driver_launches_for_both_escaped_and_unescaped_decision_0009_spellin
     }
 }
 
-/// The `#1481` divergence case (`<engine> driver -- <kind> ...`), missing
-/// kind, unknown kind, and non-driver commands agree across the canonical
-/// parser and the built binary: the CLI never runs a built-in driver when
-/// `DriverDispatch::parse` returns `Raw`.
+fn assert_refused_raw(args: &[&str], expected_stderr: Option<&str>) {
+    let argv = full_argv(args);
+    assert_eq!(
+        DriverDispatch::parse(&argv),
+        DriverDispatch::Raw,
+        "{args:?}"
+    );
+    assert_eq!(harness_arguments(&argv), argv.as_slice(), "{args:?}");
+
+    let out = run_with_hello(args);
+    assert_eq!(
+        out.status.code(),
+        Some(2),
+        "{args:?}: expected usage exit 2, stderr={}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        out.stdout.is_empty(),
+        "{args:?} must never launch a driver: stdout={}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    if let Some(needle) = expected_stderr {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(needle), "{args:?} stderr: {stderr}");
+    }
+}
+
+/// The `#1481` divergence case (`<engine> driver -- <kind> ...`), option
+/// tokens before `<kind>`, missing kind, unknown kind, and non-driver
+/// commands agree across the canonical parser and the built binary: the CLI
+/// never runs a built-in driver when `DriverDispatch::parse` returns `Raw`.
 #[test]
 fn built_binary_refuses_escape_before_kind_missing_kind_unknown_kind_and_non_driver_commands() {
     // `--` preceding `<kind>` must be refused by both parser (Raw) and CLI (exit 2, no driver).
@@ -85,31 +112,21 @@ fn built_binary_refuses_escape_before_kind_missing_kind_unknown_kind_and_non_dri
         &["driver", "--", "claude", "--model", "opus"],
         &["driver", "--"],
     ] {
-        let argv = full_argv(args);
-        assert_eq!(
-            DriverDispatch::parse(&argv),
-            DriverDispatch::Raw,
-            "{args:?}"
-        );
-        assert_eq!(harness_arguments(&argv), argv.as_slice(), "{args:?}");
+        assert_refused_raw(args, Some("unexpected '--' before <KIND>"));
+    }
 
-        let out = run_with_hello(args);
-        assert_eq!(
-            out.status.code(),
-            Some(2),
-            "{args:?}: expected usage exit 2, stderr={}",
-            String::from_utf8_lossy(&out.stderr)
-        );
-        assert!(
-            out.stdout.is_empty(),
-            "{args:?} must never launch a driver: stdout={}",
-            String::from_utf8_lossy(&out.stdout)
-        );
-        let stderr = String::from_utf8_lossy(&out.stderr);
-        assert!(
-            stderr.contains("unexpected '--' before <KIND>"),
-            "{args:?} stderr: {stderr}"
-        );
+    // Option tokens before `<kind>` parse as Raw and are refused as usage errors (exit 2).
+    for args in [
+        &["driver", "--foo", "exec", "true"][..],
+        &["driver", "-x"],
+        &["driver", "-"],
+    ] {
+        assert_refused_raw(args, Some("before <KIND>"));
+    }
+
+    // Missing kind and non-driver commands parse as Raw and never launch a driver.
+    for args in [&["driver"][..], &["--", "driver", "exec", "true"]] {
+        assert_refused_raw(args, None);
     }
 
     // Unknown kind parses as Driver { kind: "unknown", .. } and is refused by setup::driver.
@@ -140,24 +157,14 @@ fn built_binary_refuses_escape_before_kind_missing_kind_unknown_kind_and_non_dri
         assert!(stderr.contains("unknown driver 'unknown'"), "{stderr}");
     }
 
-    // Missing kind and non-driver commands parse as Raw and never launch a driver.
-    for args in [&["driver"][..], &["--", "driver", "exec", "true"]] {
-        let argv = full_argv(args);
-        assert_eq!(
-            DriverDispatch::parse(&argv),
-            DriverDispatch::Raw,
-            "{args:?}"
-        );
-        assert_eq!(harness_arguments(&argv), argv.as_slice(), "{args:?}");
-
-        let out = run_with_hello(args);
-        assert_eq!(out.status.code(), Some(2), "{args:?}");
-        assert!(out.stdout.is_empty(), "{args:?}");
+    // `brokkr driver --help` and `-h` parse as Raw and print help (exit 0) without running a driver.
+    for help_args in [&["driver", "--help"][..], &["driver", "-h"]] {
+        let argv = full_argv(help_args);
+        assert_eq!(DriverDispatch::parse(&argv), DriverDispatch::Raw);
+        assert_eq!(harness_arguments(&argv), argv.as_slice());
+        let help = run_with_hello(help_args);
+        assert!(help.status.success(), "{help_args:?} must exit 0");
+        let help_out = String::from_utf8_lossy(&help.stdout);
+        assert!(help_out.contains("Usage: brokkr driver"), "{help_out}");
     }
-
-    // `brokkr driver --help` still prints help and exits 0 without running a driver.
-    let help = run_with_hello(&["driver", "--help"]);
-    assert!(help.status.success(), "driver --help must exit 0");
-    let help_out = String::from_utf8_lossy(&help.stdout);
-    assert!(help_out.contains("Usage: brokkr driver"), "{help_out}");
 }

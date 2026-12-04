@@ -5,11 +5,13 @@
 //!
 //! The engine token (`argv[0]`) is never matched on: a bundle may spell it
 //! `{brokkr}` or an absolute binary path, and both are the same dispatch.
-//! `<kind>` must immediately follow `driver`, be non-empty, and must not be
-//! the escape token `--` (`<engine> driver -- <kind> ...`), so an escape
-//! preceding `<kind>` never parses as a driver dispatch. At most one `--`
-//! directly behind `<kind>` is consumed as the convention's separator; any
-//! further `--` belongs to `tail`.
+//! `<kind>` must immediately follow `driver`, be non-empty, and must not
+//! start with `-` — rejecting both the escape token `--`
+//! (`<engine> driver -- <kind> ...`) and option tokens (`-h`, `--help`,
+//! `--flag`, `-`) — so neither an escape nor an option preceding `<kind>`
+//! ever parses as a driver dispatch. At most one `--` directly behind
+//! `<kind>` is consumed as the convention's separator; any further `--`
+//! belongs to `tail`.
 
 /// The literal token behind the engine executable that marks a decision 0009
 /// driver dispatch (`<engine> driver <kind> [--] ...`).
@@ -28,8 +30,8 @@ pub enum DriverDispatch<'a> {
     /// behind `<kind>`.
     Driver { kind: &'a str, tail: &'a [String] },
     /// Any other argv — a raw process, an empty or short argv missing
-    /// `<kind>`, an empty `<kind>`, or `--` in the `<kind>` slot —
-    /// dispatches no built-in driver.
+    /// `<kind>`, an empty `<kind>`, or `--` or any option token starting
+    /// with `-` in the `<kind>` slot — dispatches no built-in driver.
     Raw,
 }
 
@@ -39,7 +41,7 @@ impl<'a> DriverDispatch<'a> {
     pub fn parse(argv: &'a [String]) -> DriverDispatch<'a> {
         match argv {
             [_, marker, kind, rest @ ..]
-                if marker == DRIVER_VERB && !kind.is_empty() && kind != DRIVER_ESCAPE =>
+                if marker == DRIVER_VERB && !kind.is_empty() && !kind.starts_with('-') =>
             {
                 let tail = match rest {
                     [escape, tail @ ..] if escape == DRIVER_ESCAPE => tail,

@@ -415,10 +415,13 @@ fn an_opaque_command_is_judged_by_name_behind_its_driver_prefix_alone() {
         (argv(&["run", "--search"]), found.clone()),
         (
             argv(&["/bin/brokkr", "driver", "mine", "--", "--search=live"]),
-            found,
+            found.clone(),
         ),
         // The prefix is the engine's dispatch, never the recipe's words.
-        (argv(&["--search", "driver", "--search", "run"]), None),
+        (argv(&["--search", "driver", "mine", "run"]), None),
+        // An option token in the `<kind>` slot is not a driver dispatch, so it
+        // cannot hide a guarded option behind a `driver` token.
+        (argv(&["my-tool", "driver", "--search", "run"]), found),
         (argv(&["run", "--model", "m"]), None),
     ] {
         assert_eq!(
@@ -3523,6 +3526,14 @@ fn only_what_follows_the_dispatch_terminator_reaches_the_harness() {
         (
             argv(&["{brokkr}", "driver", "--"]),
             argv(&["{brokkr}", "driver", "--"]),
+        ),
+        (
+            argv(&["{brokkr}", "driver", "--help"]),
+            argv(&["{brokkr}", "driver", "--help"]),
+        ),
+        (
+            argv(&["{brokkr}", "driver", "--foo", "claude"]),
+            argv(&["{brokkr}", "driver", "--foo", "claude"]),
         ),
         (argv(&["{brokkr}", "driver"]), argv(&["{brokkr}", "driver"])),
         // Already the harness's own argv, as the driver is handed it.

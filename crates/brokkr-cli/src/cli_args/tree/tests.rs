@@ -287,6 +287,12 @@ fn driver_verb_parsing_delegates_to_canonical_decision_0009_parser() {
             ErrorKind::InvalidValue,
         ),
         (&["brokkr", "driver", "--"], ErrorKind::InvalidValue),
+        (
+            &["brokkr", "driver", "--foo", "claude"],
+            ErrorKind::UnknownArgument,
+        ),
+        (&["brokkr", "driver", "-x"], ErrorKind::UnknownArgument),
+        (&["brokkr", "driver", "-"], ErrorKind::UnknownArgument),
         (&["brokkr", "driver", ""], ErrorKind::InvalidValue),
         (&["brokkr", "driver"], ErrorKind::MissingRequiredArgument),
         (
@@ -309,21 +315,36 @@ fn driver_verb_parsing_delegates_to_canonical_decision_0009_parser() {
     for help in [
         &["brokkr", "driver", "--help"][..],
         &["brokkr", "driver", "-h"],
+        &["brokkr", "driver", "--help", "claude"],
     ] {
+        let owned: Vec<String> = help.iter().map(|part| (*part).to_owned()).collect();
+        assert_eq!(
+            DriverDispatch::parse(&owned),
+            DriverDispatch::Raw,
+            "{help:?}"
+        );
         let err = Cli::try_parse_from(help).err().expect("help");
         assert_eq!(err.kind(), ErrorKind::DisplayHelp, "{help:?}");
         assert!(!err.use_stderr(), "{help:?} exits 0");
     }
 
-    let non_utf8 = vec![
-        OsString::from("brokkr"),
-        OsString::from("driver"),
-        OsString::from("exec"),
-        OsString::from_vec(vec![0xff]),
-    ];
-    let err = Cli::try_parse_from(non_utf8)
-        .err()
-        .expect("non-utf8 refused");
-    assert_eq!(err.kind(), ErrorKind::InvalidUtf8);
-    assert!(err.use_stderr());
+    for non_utf8 in [
+        vec![
+            OsString::from("brokkr"),
+            OsString::from("driver"),
+            OsString::from_vec(vec![0xff]),
+        ],
+        vec![
+            OsString::from("brokkr"),
+            OsString::from("driver"),
+            OsString::from("exec"),
+            OsString::from_vec(vec![0xff]),
+        ],
+    ] {
+        let err = Cli::try_parse_from(non_utf8)
+            .err()
+            .expect("non-utf8 refused");
+        assert_eq!(err.kind(), ErrorKind::InvalidUtf8);
+        assert!(err.use_stderr());
+    }
 }
