@@ -60,15 +60,17 @@ raster no test can hold to its source.
    where it is recorded, in that decision and in the research registry.
 
    **Enforcement binding:** `crates/brokkr-cli/tests/rename_guard.rs`
-   refuses a front page with an `## Acknowledgments` heading.
+   refuses a front page with an acknowledgment heading (at any level, either
+   spelling).
 
 3. **The front page cites no decision by number.** It states the fact and
    links the decision record once, as a place to read. The operator's
    words name the documentation too. This decision rules the front page
    only, and the guides keep their citations until a decision of their own.
 
-   **Enforcement binding:** the same test refuses a front-page line that
-   names a decision by number or links a decision's file.
+   **Enforcement binding:** the same test refuses any decision number or
+   decision-file link on the front page and holds the decision record to one
+   link.
 
 4. **The front page's proof is a month of the product's own traffic.** The
    print is of the workflow that ships Brokkr, over the 30 days to
