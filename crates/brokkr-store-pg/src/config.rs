@@ -1,7 +1,11 @@
 //! PostgreSQL connection configuration parsed from `postgres://` URLs.
+//!
+//! Plaintext `postgres://` and `postgresql://` connections are restricted to
+//! local and private hosts (decision 0134); remote and public multi-host
+//! access goes through `https://` `HttpStore` (`#1463`).
 
 use std::fmt;
-use std::net::Ipv6Addr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::time::Duration;
 
 use crate::PgError;
@@ -12,6 +16,10 @@ pub const DEFAULT_PORT: u16 = 5432;
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default TCP read/write timeout.
 pub const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(30);
+
+pub(crate) const ERR_HOST_NOT_PRIVATE: &str = "plaintext postgres:// host must be a local or private address (loopback, RFC 1918 private, RFC 6598 shared, RFC 4193 unique-local, or link-local; use https:// HttpStore for remote/public access; decision 0134)";
+pub(crate) const ERR_RESOLVED_HOST_NOT_PRIVATE: &str = "plaintext postgres:// host resolved to a non-private address (loopback, RFC 1918 private, RFC 6598 shared, RFC 4193 unique-local, or link-local required; use https:// HttpStore for remote/public access; decision 0134)";
+pub(crate) const ERR_SSLMODE_UNSUPPORTED: &str = "sslmode is not supported: plaintext postgres:// is restricted to local/private hosts (use https:// HttpStore for remote/public access; decision 0134)";
 
 /// Connection settings for [`crate::PgStore`] and its port adapters.
 #[derive(Clone, PartialEq, Eq)]
@@ -45,7 +53,8 @@ impl PgConfig {
     /// Parse a `postgres://` or `postgresql://` connection URL with
     /// `user[:password]@host[:port]/database` authority and path, refusing
     /// missing components, fragments, invalid percent-escapes, NUL bytes,
-    /// non-IPv6 bracketed hosts, or unknown query parameters.
+    /// non-IPv6 bracketed hosts, non-private/non-local IP literals
+    /// (decision 0134), `sslmode`, or unknown query parameters.
     pub fn parse(url: &str) -> Result<Self, PgError> {
         if url.as_bytes().contains(&0) {
             return Err(PgError::InvalidUrl(
@@ -202,6 +211,54 @@ fn parse_userinfo(userinfo: &str) -> Result<(String, Option<String>), PgError> {
     Ok((user, password))
 }
 
+/// Whether `ip` falls inside an admitted local or private range for plaintext
+/// `postgres://` connections (decision 0134):
+///
+/// - IPv4 loopback (`127.0.0.0/8`), RFC 1918 private (`10/8`, `172.16/12`,
+///   `192.168/16`), RFC 3927 link-local (`169.254/16`), and RFC 6598 shared
+///   address space (`100.64/10`, CGNAT and private overlays such as Tailscale).
+/// - IPv6 loopback (`::1`), RFC 4193 unique-local (`fc00::/7`), and RFC 4291
+///   unicast link-local (`fe80::/10`).
+/// - IPv4-mapped IPv6 (`::ffff:0:0/96`) is unwrapped and checked against the
+///   IPv4 allowlist so public or unspecified IPv4 addresses cannot bypass via
+///   an IPv6 literal.
+///
+/// Unspecified (`0.0.0.0`, `::`), broadcast, multicast, documentation, and
+/// globally routable public addresses are refused.
+pub(crate) fn is_private_or_local_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_private_or_local_ipv4(v4),
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => is_private_or_local_ipv4(v4),
+            None => v6.is_loopback() || v6.is_unique_local() || v6.is_unicast_link_local(),
+        },
+    }
+}
+
+fn is_private_or_local_ipv4(v4: Ipv4Addr) -> bool {
+    let [first, second, ..] = v4.octets();
+    v4.is_loopback()
+        || v4.is_private()
+        || v4.is_link_local()
+        || (first == 100 && (64..=127).contains(&second))
+}
+
+/// Validate a plaintext `postgres://` host before DNS resolution or dialing
+/// (decision 0134): refuse empty hosts and any IPv4 or IPv6 literal outside
+/// [`is_private_or_local_ip`]. Hostnames pass here and are checked again on
+/// every resolved `SocketAddr` before any TCP connect.
+pub(crate) fn validate_plaintext_host(host: &str) -> Result<(), PgError> {
+    if host.is_empty() {
+        return Err(PgError::InvalidUrl("host must not be empty"));
+    }
+    if let Ok(ip) = host.trim_end_matches('.').parse::<IpAddr>() {
+        if !is_private_or_local_ip(ip) {
+            return Err(PgError::InvalidUrl(ERR_HOST_NOT_PRIVATE));
+        }
+    }
+    Ok(())
+}
+
 fn parse_host_port(hostport: &str) -> Result<(String, u16), PgError> {
     if let Some(after_open) = hostport.strip_prefix('[') {
         let (host, rest) = after_open
@@ -209,6 +266,7 @@ fn parse_host_port(hostport: &str) -> Result<(String, u16), PgError> {
             .ok_or(PgError::InvalidUrl("unclosed IPv6 host bracket"))?;
         host.parse::<Ipv6Addr>()
             .map_err(|_| PgError::InvalidUrl("invalid IPv6 host literal"))?;
+        validate_plaintext_host(host)?;
         let port = match rest {
             "" => DEFAULT_PORT,
             _ => parse_port(
@@ -223,14 +281,12 @@ fn parse_host_port(hostport: &str) -> Result<(String, u16), PgError> {
         None => (hostport, DEFAULT_PORT),
     };
     let host = decode_cstr_component(raw_host)?;
-    if host.is_empty() {
-        return Err(PgError::InvalidUrl("host must not be empty"));
-    }
     if host.contains(':') {
         return Err(PgError::InvalidUrl(
             "IPv6 host must be enclosed in brackets",
         ));
     }
+    validate_plaintext_host(&host)?;
     Ok((host, port))
 }
 
@@ -261,6 +317,7 @@ fn parse_query_options(
             "connect_timeout" => connect = parse_timeout_secs(val)?,
             "io_timeout" => io = parse_timeout_secs(val)?,
             "search_path" => search_path = Some(validate_search_path(val)?),
+            "sslmode" => return Err(PgError::InvalidUrl(ERR_SSLMODE_UNSUPPORTED)),
             _ => return Err(PgError::InvalidUrl("unsupported query parameter")),
         }
     }

@@ -8,7 +8,10 @@ use std::time::Duration;
 
 use sha2::{Digest, Sha256};
 
-use crate::config::{PgConfig, DEFAULT_CONNECT_TIMEOUT, DEFAULT_IO_TIMEOUT, DEFAULT_PORT};
+use crate::config::{
+    PgConfig, DEFAULT_CONNECT_TIMEOUT, DEFAULT_IO_TIMEOUT, DEFAULT_PORT, ERR_HOST_NOT_PRIVATE,
+    ERR_RESOLVED_HOST_NOT_PRIVATE, ERR_SSLMODE_UNSUPPORTED,
+};
 use crate::error::PgError;
 use crate::schema::{decode_pg_text, encode_pg_text};
 use crate::scram::{
@@ -209,6 +212,7 @@ fn config_parses_valid_urls_and_refuses_malformed_ones() {
         "postgres://u@[::1]:abc/db",
         "postgres://u@host/db?sslmode=disable",
         "postgres://u@host/db?sslmode=5",
+        "postgres://u@host/db?application_name=brokkr",
         "postgres://u%00@host/db",
         "postgres://u%ZZ@host/db",
         "postgres://u%2@host/db",
@@ -1521,4 +1525,177 @@ fn wire_address_fallback_and_nul_text_codec() {
             Err(PgError::Protocol(_))
         ));
     }
+}
+
+fn assert_redacted_invalid_url(err: &PgError, expected_reason: &'static str, secret: &str) {
+    assert!(
+        matches!(err, PgError::InvalidUrl(msg) if *msg == expected_reason),
+        "expected InvalidUrl({expected_reason:?}), got {err:?}"
+    );
+    let shown = err.to_string();
+    let dbg = format!("{err:?}");
+    assert!(!shown.contains(secret), "Display leaked secret: {shown}");
+    assert!(!dbg.contains(secret), "Debug leaked secret: {dbg}");
+}
+
+#[test]
+fn config_admits_local_and_private_hosts_and_refuses_public_and_unspecified() {
+    let admitted = [
+        ("127.0.0.1", "127.0.0.1"),
+        ("127.255.255.254", "127.255.255.254"),
+        ("[::1]", "::1"),
+        ("localhost", "localhost"),
+        ("localhost.", "localhost."),
+        ("10.0.0.1", "10.0.0.1"),
+        ("10.255.255.254", "10.255.255.254"),
+        ("172.16.0.1", "172.16.0.1"),
+        ("172.31.255.254", "172.31.255.254"),
+        ("192.168.0.1", "192.168.0.1"),
+        ("192.168.255.254", "192.168.255.254"),
+        ("169.254.0.1", "169.254.0.1"),
+        ("169.254.255.254", "169.254.255.254"),
+        ("100.64.0.1", "100.64.0.1"),
+        ("100.127.255.254", "100.127.255.254"),
+        ("[fc00::1]", "fc00::1"),
+        ("[fd12:3456:789a::1]", "fd12:3456:789a::1"),
+        ("[fe80::1]", "fe80::1"),
+        ("[febf::1]", "febf::1"),
+        ("[::ffff:127.0.0.1]", "::ffff:127.0.0.1"),
+        ("[::ffff:10.0.0.1]", "::ffff:10.0.0.1"),
+        ("[::ffff:172.16.0.1]", "::ffff:172.16.0.1"),
+        ("[::ffff:192.168.1.1]", "::ffff:192.168.1.1"),
+        ("[::ffff:169.254.1.1]", "::ffff:169.254.1.1"),
+        ("[::ffff:100.64.0.1]", "::ffff:100.64.0.1"),
+    ];
+    for (raw_host, expected_host) in admitted {
+        let url = format!("postgres://u:TOPSECRET@{raw_host}:5432/brokkr");
+        let cfg = PgConfig::parse(&url).unwrap_or_else(|e| panic!("admit {raw_host}: {e}"));
+        assert_eq!(cfg.host, expected_host);
+    }
+
+    let refused = [
+        "8.8.8.8",
+        "1.1.1.1",
+        "93.184.216.34",
+        "8.8.8.8.",
+        "%38.8.8.8",
+        "0.0.0.0",
+        "0.1.2.3",
+        "255.255.255.255",
+        "224.0.0.1",
+        "192.0.2.1",
+        "172.15.255.255",
+        "172.32.0.0",
+        "192.167.255.255",
+        "192.169.0.0",
+        "169.253.255.255",
+        "169.255.0.0",
+        "100.63.255.255",
+        "100.128.0.0",
+        "[::]",
+        "[2001:4860:4860::8888]",
+        "[fbff::1]",
+        "[fe00::1]",
+        "[fe7f::1]",
+        "[fec0::1]",
+        "[ff02::1]",
+        "[64:ff9b::8.8.8.8]",
+        "[::8.8.8.8]",
+        "[::ffff:8.8.8.8]",
+        "[::ffff:0808:0808]",
+        "[::FFFF:1.1.1.1]",
+        "[::ffff:0.0.0.0]",
+        "[0:0:0:0:0:ffff:0808:0808]",
+    ];
+    for raw_host in refused {
+        let url = format!("postgres://u:TOPSECRET@{raw_host}:5432/brokkr");
+        let err = PgConfig::parse(&url).unwrap_err();
+        assert_redacted_invalid_url(&err, ERR_HOST_NOT_PRIVATE, "TOPSECRET");
+    }
+
+    for ssl_url in [
+        "postgres://u:TOPSECRET@localhost/db?sslmode=require",
+        "postgres://u:TOPSECRET@127.0.0.1/db?sslmode=disable",
+    ] {
+        let err = PgConfig::parse(ssl_url).unwrap_err();
+        assert_redacted_invalid_url(&err, ERR_SSLMODE_UNSUPPORTED, "TOPSECRET");
+        assert!(err.to_string().contains("HttpStore"));
+    }
+    let unknown_err = PgConfig::parse("postgres://u:TOPSECRET@localhost/db?unknown=1").unwrap_err();
+    assert_redacted_invalid_url(&unknown_err, "unsupported query parameter", "TOPSECRET");
+}
+
+#[test]
+fn wire_refuses_mutated_public_host_and_hostname_resolving_to_public_ip() {
+    use std::net::SocketAddr;
+
+    // 1. Mutated PgConfig.host is refused before DNS resolution even runs.
+    let base = PgConfig::parse("postgres://u:TOPSECRET@127.0.0.1:5432/db").unwrap();
+    for bad_host in [
+        "8.8.8.8",
+        "0.0.0.0",
+        "::",
+        "2001:4860:4860::8888",
+        "::ffff:8.8.8.8",
+    ] {
+        let mut mutated = base.clone();
+        mutated.host = bad_host.to_string();
+        let err = PgClient::connect_with_resolver(&mutated, |_| {
+            panic!("resolver must not be called for disallowed IP literal {bad_host}")
+        })
+        .err()
+        .expect("mutated host refused");
+        assert_redacted_invalid_url(&err, ERR_HOST_NOT_PRIVATE, "TOPSECRET");
+    }
+    let mut empty_host = base.clone();
+    empty_host.host.clear();
+    let empty_err = PgClient::connect_with_resolver(&empty_host, |_| {
+        panic!("resolver must not be called for empty host")
+    })
+    .err()
+    .expect("empty host refused");
+    assert_redacted_invalid_url(&empty_err, "host must not be empty", "TOPSECRET");
+
+    // 2. Hostname resolving to a public, unspecified, or IPv4-mapped public IP is refused.
+    let named = PgConfig::parse("postgres://u:TOPSECRET@public.example.test:5432/db").unwrap();
+    for bad_addr in [
+        "8.8.8.8:5432",
+        "1.1.1.1:5432",
+        "0.0.0.0:5432",
+        "[::]:5432",
+        "[2001:4860:4860::8888]:5432",
+        "[::ffff:8.8.8.8]:5432",
+    ] {
+        let addr: SocketAddr = bad_addr.parse().unwrap();
+        let err = PgClient::connect_with_resolver(&named, |_| Ok(vec![addr]))
+            .err()
+            .expect("public resolved addr refused");
+        assert_redacted_invalid_url(&err, ERR_RESOLVED_HOST_NOT_PRIVATE, "TOPSECRET");
+    }
+
+    // 3. Mixed private + public resolution fails closed with zero TCP connect attempts.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let local_addr = listener.local_addr().unwrap();
+    let public_addr: SocketAddr = "8.8.8.8:5432".parse().unwrap();
+    for pair in [[local_addr, public_addr], [public_addr, local_addr]] {
+        let err = connect_first_reachable(&pair, "mixed.example.test", Duration::from_millis(200))
+            .unwrap_err();
+        assert_redacted_invalid_url(&err, ERR_RESOLVED_HOST_NOT_PRIVATE, "TOPSECRET");
+    }
+    assert_eq!(
+        listener.accept().unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+
+    // 4. Hostname resolving to loopback connects and completes startup cleanly.
+    let (port, handle) = spawn_one_shot(|mut s| {
+        complete_trust_startup(&mut s);
+        let _ = read_client_frame(&mut s);
+    });
+    let ok_cfg = PgConfig::parse(&format!("postgres://u@local.example.test:{port}/db")).unwrap();
+    let ok_addr: SocketAddr = format!("127.0.0.1:{port}").parse().unwrap();
+    let client = PgClient::connect_with_resolver(&ok_cfg, |_| Ok(vec![ok_addr])).unwrap();
+    drop(client);
+    handle.join().unwrap();
 }

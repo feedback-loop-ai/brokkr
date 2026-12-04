@@ -4,7 +4,7 @@ Status: accepted — operator ruled 2026-11-25 ("go with recommended on all ques
 Date: 2026-11-25
 
 Built: built — #1362 (Slices 1–3: ports & SqlitePorts, local split FsEventLog/SqliteProjectionStore/SqliteCoordinationStore, and PostgreSQL backend crate brokkr-store-pg).
-Amended by: 0130, 0131
+Amended by: 0130, 0131, 0134
 
 ## Context
 
