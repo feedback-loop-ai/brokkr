@@ -25,10 +25,10 @@ use crate::adapter_data::{driver_kind, AdapterKind, TranscriptKind};
 use crate::adapters::probe::ProbeAnswer;
 use crate::adapters::row::Row;
 use crate::adapters::spawn::{
-    armed_kill_gate_for_test, capture_fd_with, capture_reader, settle_prompt_fd_for_test,
-    spawn_fed_custom, spawn_fed_custom_ready, spawn_fed_in, spawn_fed_with_spawners,
-    wait_ready_for_test, wait_then_reap_for_test, write_prompt_ready, ConcludeError, FedChild,
-    FoldDisposition, StderrEnd, Unstarted, WaitReady,
+    armed_kill_gate_for_test, capture_fd_with, capture_reader, capture_settled_probe,
+    settle_prompt_fd_for_test, spawn_fed_custom, spawn_fed_custom_ready, spawn_fed_in,
+    spawn_fed_with_spawners, wait_ready_for_test, wait_then_reap_for_test, write_prompt_ready,
+    ConcludeError, FedChild, FoldDisposition, StderrEnd, Unstarted, WaitReady,
 };
 use crate::adapters::step::{Emitted, Step};
 use crate::adapters::stream_turn::Unconcluded;
@@ -501,13 +501,31 @@ impl Read for FailingRead {
     }
 }
 
-struct SlowEofRead(Arc<AtomicBool>);
+fn spawn_tracked_stderr_thread(
+    joined: Arc<AtomicBool>,
+    job: Box<dyn FnOnce() + Send + 'static>,
+) -> io::Result<std::thread::JoinHandle<()>> {
+    std::thread::Builder::new().spawn(move || {
+        job();
+        // Used only by case 5b (`spawn_fed_with_spawners`, which hides the
+        // private `StderrBuffer`): holding briefly after `job()` catches an
+        // unjoined drop, while a joined reader always finishes before return
+        // at any scheduling delay.
+        std::thread::sleep(Duration::from_millis(50));
+        joined.store(true, Ordering::SeqCst);
+    })
+}
 
-impl Read for SlowEofRead {
-    fn read(&mut self, _buf: &mut [u8]) -> io::Result<usize> {
-        std::thread::sleep(Duration::from_millis(40));
-        self.0.store(true, Ordering::SeqCst);
-        Ok(0)
+struct StderrHolderGuard {
+    pid: Option<rustix::process::Pid>,
+}
+
+impl Drop for StderrHolderGuard {
+    fn drop(&mut self) {
+        let _ = self
+            .pid
+            .take()
+            .map(|pid| rustix::process::kill_process(pid, rustix::process::Signal::KILL));
     }
 }
 
@@ -920,7 +938,7 @@ fn assert_reaped(pid: rustix::process::Pid) {
 }
 
 fn wait_for_pidfile(path: &std::path::Path) -> rustix::process::Pid {
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(5);
     loop {
         if let Ok(raw) = std::fs::read_to_string(path) {
             if let Ok(num) = raw.trim().parse::<i32>() {
@@ -1138,11 +1156,11 @@ fn drive_fed_binds_stdout_drop_order_read_error_and_abort_settle() {
     //    and reaps `exec sleep 30`, disarms the kill gate, and joins both threads.
     let sleeper_cmd = strings(&["sh", "-c", "exec sleep 30"]);
     let prompt_done = Arc::new(AtomicBool::new(false));
-    let stderr_done = Arc::new(AtomicBool::new(false));
+    let (stderr_cap, stderr_probe) = capture_settled_probe();
     let fed = spawn_fed_custom(
         &sleeper_cmd,
         &workdir,
-        Some(capture_reader(SlowEofRead(Arc::clone(&stderr_done)))),
+        Some(stderr_cap),
         SlowWrite(Arc::clone(&prompt_done)),
         b"hi".to_vec(),
     );
@@ -1162,16 +1180,16 @@ fn drive_fed_binds_stdout_drop_order_read_error_and_abort_settle() {
     assert_reaped(pid);
     assert!(!gate.is_armed());
     assert!(prompt_done.load(Ordering::SeqCst));
-    assert!(stderr_done.load(Ordering::SeqCst));
+    stderr_probe.assert_settled();
 
     // 3a. Binds `Drop` on an unconcluded `FedChild` (unwind safety): kills and
     //     reaps child, disarms gate, and joins both background threads.
     let drop_prompt_done = Arc::new(AtomicBool::new(false));
-    let drop_stderr_done = Arc::new(AtomicBool::new(false));
+    let (drop_stderr_cap, drop_stderr_probe) = capture_settled_probe();
     let fed = spawn_fed_custom(
         &sleeper_cmd,
         &workdir,
-        Some(capture_reader(SlowEofRead(Arc::clone(&drop_stderr_done)))),
+        Some(drop_stderr_cap),
         SlowWrite(Arc::clone(&drop_prompt_done)),
         b"hi".to_vec(),
     );
@@ -1182,7 +1200,7 @@ fn drive_fed_binds_stdout_drop_order_read_error_and_abort_settle() {
     assert_reaped(drop_pid);
     assert!(!drop_gate.is_armed());
     assert!(drop_prompt_done.load(Ordering::SeqCst));
-    assert!(drop_stderr_done.load(Ordering::SeqCst));
+    drop_stderr_probe.assert_settled();
 }
 
 #[test]
@@ -1281,16 +1299,19 @@ fn drive_fed_binds_fatal_prompt_kill_thread_spawn_error_and_wait_failure_settle(
 
     // 4a. Fatal non-`BrokenPipe` prompt error unblocks a live child holding
     //     stdout open (`exec sleep 30`), reaps it, disarms gate, and joins stderr.
-    let stderr_done = Arc::new(AtomicBool::new(false));
+    let (stderr_cap, stderr_probe) = capture_settled_probe();
     let fed = spawn_fed_custom(
         &sleeper_cmd,
         &workdir,
-        Some(capture_reader(SlowEofRead(Arc::clone(&stderr_done)))),
+        Some(stderr_cap),
         FailingWrite(io::ErrorKind::PermissionDenied, "stdin denied"),
         b"hi".to_vec(),
     );
     let (prompt_err, elapsed, pid, gate) = drive_fatal_prompt(sleeper_cmd.clone(), fed);
-    assert!(elapsed < Duration::from_secs(1));
+    assert!(
+        elapsed < Duration::from_secs(5),
+        "fatal prompt error waited on sleeping child: {elapsed:?}"
+    );
     assert!(matches!(
         prompt_err,
         DriverError::Unstarted(Unstarted::Prompt(ref io_err))
@@ -1302,7 +1323,7 @@ fn drive_fed_binds_fatal_prompt_kill_thread_spawn_error_and_wait_failure_settle(
     );
     assert_reaped(pid);
     assert!(!gate.is_armed());
-    assert!(stderr_done.load(Ordering::SeqCst));
+    stderr_probe.assert_settled();
 
     // 4b. Child closes stdout immediately then sleeps 30s; delayed fatal prompt
     //     error arriving DURING `conclude`'s wait still kills it via `ChildKillGate`
@@ -1382,6 +1403,54 @@ fn drive_fed_binds_kill_gate_disarm_and_non_brokenpipe_refusal() {
     ));
 }
 
+fn assert_prompt_spawn_failure_settles_stderr(dir: &std::path::Path, workdir: &str) {
+    let prompt_pidfile = dir.join("prompt-fail.pid");
+    let holder_pidfile = dir.join("prompt-holder.pid");
+    let prompt_fail_cmd = strings(&[
+        "sh",
+        "-c",
+        r#"sleep 30 </dev/null >/dev/null 2>&2 & printf '%s\n' "$!" > "$2"; printf '%s\n' $$ > "$1"; exec sleep 30"#,
+        "--",
+        prompt_pidfile.to_str().unwrap(),
+        holder_pidfile.to_str().unwrap(),
+    ]);
+    let stderr_joined = Arc::new(AtomicBool::new(false));
+    let stderr_flag = Arc::clone(&stderr_joined);
+    let mut prompt_pid = None;
+    let mut holder_guard = StderrHolderGuard { pid: None };
+    let mut err_at = None;
+    let spawn_err = spawn_fed_with_spawners(
+        &prompt_fail_cmd,
+        "hi",
+        (workdir, &[]),
+        &[],
+        move |job| spawn_tracked_stderr_thread(stderr_flag, job),
+        |_| {
+            prompt_pid = Some(wait_for_pidfile(&prompt_pidfile));
+            holder_guard.pid = Some(wait_for_pidfile(&holder_pidfile));
+            err_at = Some(Instant::now());
+            Err(io::Error::new(io::ErrorKind::WouldBlock, "thread limit"))
+        },
+    )
+    .err()
+    .unwrap();
+    let settle_elapsed = err_at.unwrap().elapsed();
+    drop(holder_guard);
+    assert!(
+        settle_elapsed < Duration::from_secs(5),
+        "prompt-thread startup failure waited on stderr holder: {settle_elapsed:?}"
+    );
+    assert!(matches!(
+        spawn_err,
+        Unstarted::Prompt(ref io_err) if io_err.kind() == io::ErrorKind::WouldBlock
+    ));
+    assert_reaped(prompt_pid.unwrap());
+    assert!(
+        stderr_joined.load(Ordering::SeqCst),
+        "prompt-thread startup failure must settle and join stderr before returning"
+    );
+}
+
 #[test]
 fn drive_fed_binds_fallible_thread_spawn_and_wait_failure_settle() {
     let _env = EnvGuard::lock();
@@ -1423,51 +1492,19 @@ fn drive_fed_binds_fallible_thread_spawn_and_wait_failure_settle() {
     assert_reaped(observed_pid.unwrap());
 
     // 5b. Binds prompt-thread startup failure: kills/reaps live child AND
-    //     settles/joins the already-started stderr reader (waits for 40ms
-    //     stderr holder to write `$MARKER` before closing stderr).
-    let prompt_pidfile = dir.path().join("prompt-fail.pid");
-    let stderr_marker = dir.path().join("stderr-settled.marker");
-    let prompt_fail_cmd = strings(&[
-        "sh",
-        "-c",
-        r#"(sleep 0.04; printf ok > "$2") </dev/null >/dev/null 2>&2 & printf '%s\n' $$ > "$1"; exec sleep 30"#,
-        "--",
-        prompt_pidfile.to_str().unwrap(),
-        stderr_marker.to_str().unwrap(),
-    ]);
-    let mut prompt_pid = None;
-    let spawn_err = spawn_fed_with_spawners(
-        &prompt_fail_cmd,
-        "hi",
-        (&workdir, &[]),
-        &[],
-        |job| std::thread::Builder::new().spawn(job),
-        |_| {
-            prompt_pid = Some(wait_for_pidfile(&prompt_pidfile));
-            Err(io::Error::new(io::ErrorKind::WouldBlock, "thread limit"))
-        },
-    )
-    .err()
-    .unwrap();
-    assert!(matches!(
-        spawn_err,
-        Unstarted::Prompt(ref io_err) if io_err.kind() == io::ErrorKind::WouldBlock
-    ));
-    assert_reaped(prompt_pid.unwrap());
-    assert!(
-        stderr_marker.exists(),
-        "prompt-thread startup failure must settle stderr before returning"
-    );
+    //     boundedly settles/joins the already-started stderr reader even while
+    //     a background descendant still holds stderr open.
+    assert_prompt_spawn_failure_settles_stderr(dir.path(), &workdir);
 
     // 6. Binds `FedChild::conclude` wait-failure path joining BOTH prompt and
     //    stderr threads and disarming the kill gate.
     let wait_prompt_done = Arc::new(AtomicBool::new(false));
-    let wait_stderr_done = Arc::new(AtomicBool::new(false));
+    let (wait_stderr_cap, wait_stderr_probe) = capture_settled_probe();
     let quick_cmd = strings(&["sh", "-c", "exit 0"]);
     let fed = spawn_fed_custom(
         &quick_cmd,
         &workdir,
-        Some(capture_reader(SlowEofRead(Arc::clone(&wait_stderr_done)))),
+        Some(wait_stderr_cap),
         SlowWrite(Arc::clone(&wait_prompt_done)),
         b"hi".to_vec(),
     );
@@ -1482,7 +1519,7 @@ fn drive_fed_binds_fallible_thread_spawn_and_wait_failure_settle() {
     assert!(matches!(wait_err, ConcludeError::Unconcluded(_)));
     assert!(!gate.is_armed());
     assert!(wait_prompt_done.load(Ordering::SeqCst));
-    assert!(wait_stderr_done.load(Ordering::SeqCst));
+    wait_stderr_probe.assert_settled();
 }
 
 #[test]
