@@ -17,9 +17,46 @@ pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// Default TCP read/write timeout.
 pub const DEFAULT_IO_TIMEOUT: Duration = Duration::from_secs(30);
 
-pub(crate) const ERR_HOST_NOT_PRIVATE: &str = "plaintext postgres:// host must be a local or private address (loopback, RFC 1918 private, RFC 6598 shared, RFC 4193 unique-local, or link-local; use https:// HttpStore for remote/public access; decision 0134)";
-pub(crate) const ERR_RESOLVED_HOST_NOT_PRIVATE: &str = "plaintext postgres:// host resolved to a non-private address (loopback, RFC 1918 private, RFC 6598 shared, RFC 4193 unique-local, or link-local required; use https:// HttpStore for remote/public access; decision 0134)";
-pub(crate) const ERR_SSLMODE_UNSUPPORTED: &str = "sslmode is not supported: plaintext postgres:// is restricted to local/private hosts (use https:// HttpStore for remote/public access; decision 0134)";
+macro_rules! admitted_ranges_text {
+    () => {
+        "loopback, RFC 1918 private, RFC 6598 shared, RFC 4193 unique-local, or link-local"
+    };
+}
+
+macro_rules! remote_remedy_text {
+    () => {
+        "use a local TLS tunnel/proxy today, or planned https:// HttpStore (#1463) for remote/public access; decision 0134"
+    };
+}
+
+pub(crate) const ERR_HOST_NOT_PRIVATE: &str = concat!(
+    "plaintext postgres:// host must be a local or private address (",
+    admitted_ranges_text!(),
+    "; ",
+    remote_remedy_text!(),
+    ")",
+);
+pub(crate) const ERR_RESOLVED_HOST_NOT_PRIVATE: &str = concat!(
+    "plaintext postgres:// host resolved to a non-private address (",
+    admitted_ranges_text!(),
+    "; ",
+    remote_remedy_text!(),
+    ")",
+);
+pub(crate) const ERR_SSLMODE_UNSUPPORTED: &str = concat!(
+    "sslmode is not supported: plaintext postgres:// is restricted to local or private hosts (",
+    remote_remedy_text!(),
+    ")",
+);
+pub(crate) const ERR_NON_CANONICAL_IPV4: &str =
+    "non-canonical IPv4 host literal is not allowed; use dotted-quad notation (decision 0134)";
+pub(crate) const ERR_HOST_EMPTY_LABEL: &str =
+    "host must not contain an empty label or trailing dot";
+pub(crate) const ERR_IPV6_ZONE_ESCAPE: &str =
+    "IPv6 zone identifier in URL must be escaped with %25 (RFC 6874)";
+pub(crate) const ERR_IPV6_ZONE_LINK_LOCAL_ONLY: &str =
+    "IPv6 zone identifier is only allowed for link-local (fe80::/10) addresses";
+pub(crate) const ERR_IPV6_ZONE_INVALID: &str = "invalid IPv6 zone identifier";
 
 /// Connection settings for [`crate::PgStore`] and its port adapters.
 #[derive(Clone, PartialEq, Eq)]
@@ -53,8 +90,11 @@ impl PgConfig {
     /// Parse a `postgres://` or `postgresql://` connection URL with
     /// `user[:password]@host[:port]/database` authority and path, refusing
     /// missing components, fragments, invalid percent-escapes, NUL bytes,
-    /// non-IPv6 bracketed hosts, non-private/non-local IP literals
-    /// (decision 0134), `sslmode`, or unknown query parameters.
+    /// non-IPv6 bracketed hosts, non-private/non-local IP literals,
+    /// non-canonical `inet_aton` IPv4 spellings, trailing-dot hosts,
+    /// malformed or non-link-local IPv6 zone identifiers (link-local
+    /// `fe80::/10` accepts RFC 6874 `%25<zone>`), `sslmode`, or unknown query
+    /// parameters (decision 0134).
     pub fn parse(url: &str) -> Result<Self, PgError> {
         if url.as_bytes().contains(&0) {
             return Err(PgError::InvalidUrl(
@@ -120,7 +160,11 @@ impl PgConfig {
 
     fn formatted_host(&self) -> String {
         if self.host.contains(':') {
-            format!("[{}]", self.host)
+            if let Some((addr, zone)) = self.host.split_once('%') {
+                format!("[{addr}%25{}]", percent_encode_component(zone))
+            } else {
+                format!("[{}]", self.host)
+            }
         } else {
             percent_encode_component(&self.host)
         }
@@ -243,30 +287,105 @@ fn is_private_or_local_ipv4(v4: Ipv4Addr) -> bool {
         || (first == 100 && (64..=127).contains(&second))
 }
 
+// Callers (`validate_plaintext_host`) reject any empty dot-separated label
+// first (pinned by `config_and_wire_refuse_numeric_ipv4_and_trailing_dot_hosts`),
+// so `part` is non-empty here.
+fn is_inet_aton_part(part: &str) -> bool {
+    if let Some(hex) = part.strip_prefix("0x").or_else(|| part.strip_prefix("0X")) {
+        !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit())
+    } else {
+        part.bytes().all(|b| b.is_ascii_digit())
+    }
+}
+
+/// Detect non-canonical `inet_aton` numeric IPv4 spellings (1 to 4 dot-separated
+/// decimal, octal, or `0x`/`0X` hex parts) after canonical `IpAddr` parsing
+/// has already been attempted.
+fn is_numeric_ipv4_spelling(host: &str) -> bool {
+    let mut count = 0usize;
+    for part in host.split('.') {
+        count += 1;
+        if count > 4 || !is_inet_aton_part(part) {
+            return false;
+        }
+    }
+    true
+}
+
+fn is_valid_ipv6_zone_id(zone: &str) -> bool {
+    !zone.is_empty()
+        && zone
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
+}
+
+fn validate_zoned_ipv6(addr_part: &str, zone: &str) -> Result<(), PgError> {
+    let v6 = addr_part
+        .parse::<Ipv6Addr>()
+        .map_err(|_| PgError::InvalidUrl("invalid IPv6 host literal"))?;
+    if !is_private_or_local_ip(IpAddr::V6(v6)) {
+        return Err(PgError::InvalidUrl(ERR_HOST_NOT_PRIVATE));
+    }
+    if !v6.is_unicast_link_local() {
+        return Err(PgError::InvalidUrl(ERR_IPV6_ZONE_LINK_LOCAL_ONLY));
+    }
+    if !is_valid_ipv6_zone_id(zone) {
+        return Err(PgError::InvalidUrl(ERR_IPV6_ZONE_INVALID));
+    }
+    Ok(())
+}
+
 /// Validate a plaintext `postgres://` host before DNS resolution or dialing
-/// (decision 0134): refuse empty hosts and any IPv4 or IPv6 literal outside
+/// (decision 0134): refuse empty hosts, trailing dots, non-canonical
+/// `inet_aton` IPv4 spellings, malformed or non-link-local IPv6 zone
+/// identifiers, and any IPv4 or IPv6 literal outside
 /// [`is_private_or_local_ip`]. Hostnames pass here and are checked again on
 /// every resolved `SocketAddr` before any TCP connect.
 pub(crate) fn validate_plaintext_host(host: &str) -> Result<(), PgError> {
     if host.is_empty() {
         return Err(PgError::InvalidUrl("host must not be empty"));
     }
-    if let Ok(ip) = host.trim_end_matches('.').parse::<IpAddr>() {
+    if host.split('.').any(str::is_empty) {
+        return Err(PgError::InvalidUrl(ERR_HOST_EMPTY_LABEL));
+    }
+    if let Some((addr_part, zone)) = host.split_once('%') {
+        return validate_zoned_ipv6(addr_part, zone);
+    }
+    if let Ok(ip) = host.parse::<IpAddr>() {
         if !is_private_or_local_ip(ip) {
             return Err(PgError::InvalidUrl(ERR_HOST_NOT_PRIVATE));
         }
+        return Ok(());
+    }
+    if is_numeric_ipv4_spelling(host) {
+        return Err(PgError::InvalidUrl(ERR_NON_CANONICAL_IPV4));
     }
     Ok(())
 }
 
+fn parse_bracketed_ipv6_host(bracketed: &str) -> Result<String, PgError> {
+    let host = if let Some((addr_part, after_pct)) = bracketed.split_once('%') {
+        let raw_zone = after_pct
+            .strip_prefix("25")
+            .ok_or(PgError::InvalidUrl(ERR_IPV6_ZONE_ESCAPE))?;
+        let zone = decode_cstr_component(raw_zone)?;
+        format!("{addr_part}%{zone}")
+    } else {
+        bracketed
+            .parse::<Ipv6Addr>()
+            .map_err(|_| PgError::InvalidUrl("invalid IPv6 host literal"))?;
+        bracketed.to_string()
+    };
+    validate_plaintext_host(&host)?;
+    Ok(host)
+}
+
 fn parse_host_port(hostport: &str) -> Result<(String, u16), PgError> {
     if let Some(after_open) = hostport.strip_prefix('[') {
-        let (host, rest) = after_open
+        let (bracketed, rest) = after_open
             .split_once(']')
             .ok_or(PgError::InvalidUrl("unclosed IPv6 host bracket"))?;
-        host.parse::<Ipv6Addr>()
-            .map_err(|_| PgError::InvalidUrl("invalid IPv6 host literal"))?;
-        validate_plaintext_host(host)?;
+        let host = parse_bracketed_ipv6_host(bracketed)?;
         let port = match rest {
             "" => DEFAULT_PORT,
             _ => parse_port(
@@ -274,7 +393,7 @@ fn parse_host_port(hostport: &str) -> Result<(String, u16), PgError> {
                     .ok_or(PgError::InvalidUrl("expected :port after IPv6 host"))?,
             )?,
         };
-        return Ok((host.to_string(), port));
+        return Ok((host, port));
     }
     let (raw_host, port) = match hostport.rsplit_once(':') {
         Some((h, p)) => (h, parse_port(p)?),

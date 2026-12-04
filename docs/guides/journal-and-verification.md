@@ -353,8 +353,17 @@ rebuild, cool-down sync and parity verification inside one serialized
 rebuilds projections from the event log (`<dir>/index.db` or via
 `--store` / `BROKKR_STORE_URL` for `fs:<dir>` and PostgreSQL; `sqlite:`
 is refused). `brokkr-store-pg` opens plain TCP without TLS (supporting
-`SCRAM-SHA-256`, cleartext password and `trust`), so TLS-requiring
-servers need a local tunnel or proxy.
+`SCRAM-SHA-256`, cleartext password and `trust`) and enforces decision 0134:
+`postgres://` and `postgresql://` targets are restricted to local and private
+addresses (loopback `127.0.0.0/8` and `::1`, RFC 1918 `10/8`, `172.16/12`,
+`192.168/16`, RFC 6598 `100.64/10`, RFC 4193 `fc00::/7`, and link-local
+`169.254/16` and `fe80::/10` with RFC 6874 `%25<zone>` identifiers;
+IPv4-mapped IPv6 `::ffff:0:0/96` is unwrapped against the IPv4 allowlist).
+Non-private or non-canonical IPv4 literals, trailing-dot hosts, `sslmode`
+query parameters, and any hostname resolving (even partially) to a non-private
+address are refused fail-closed before dialing. TLS-requiring or remote/public
+servers need a local TLS tunnel or proxy today (remote multi-host access is
+planned through `https://` `HttpStore`, `#1463`).
 
 For reads (`brokkr runs`, `runs list`, `runs inspect`, `doctor`;
 [#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455) Slice 1,

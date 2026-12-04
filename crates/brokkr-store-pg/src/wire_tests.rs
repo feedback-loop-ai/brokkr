@@ -9,8 +9,10 @@ use std::time::Duration;
 use sha2::{Digest, Sha256};
 
 use crate::config::{
-    PgConfig, DEFAULT_CONNECT_TIMEOUT, DEFAULT_IO_TIMEOUT, DEFAULT_PORT, ERR_HOST_NOT_PRIVATE,
-    ERR_RESOLVED_HOST_NOT_PRIVATE, ERR_SSLMODE_UNSUPPORTED,
+    PgConfig, DEFAULT_CONNECT_TIMEOUT, DEFAULT_IO_TIMEOUT, DEFAULT_PORT, ERR_HOST_EMPTY_LABEL,
+    ERR_HOST_NOT_PRIVATE, ERR_IPV6_ZONE_ESCAPE, ERR_IPV6_ZONE_INVALID,
+    ERR_IPV6_ZONE_LINK_LOCAL_ONLY, ERR_NON_CANONICAL_IPV4, ERR_RESOLVED_HOST_NOT_PRIVATE,
+    ERR_SSLMODE_UNSUPPORTED,
 };
 use crate::error::PgError;
 use crate::schema::{decode_pg_text, encode_pg_text};
@@ -1538,6 +1540,17 @@ fn assert_redacted_invalid_url(err: &PgError, expected_reason: &'static str, sec
     assert!(!dbg.contains(secret), "Debug leaked secret: {dbg}");
 }
 
+fn assert_mutated_host_refused(base: &PgConfig, bad_host: &str, expected: &'static str) {
+    let mut mutated = base.clone();
+    mutated.host = bad_host.to_string();
+    let err = PgClient::connect_with_resolver(&mutated, |_| {
+        panic!("resolver must not be called for disallowed host {bad_host}")
+    })
+    .err()
+    .expect("mutated host refused");
+    assert_redacted_invalid_url(&err, expected, "TOPSECRET");
+}
+
 #[test]
 fn config_admits_local_and_private_hosts_and_refuses_public_and_unspecified() {
     let admitted = [
@@ -1545,7 +1558,8 @@ fn config_admits_local_and_private_hosts_and_refuses_public_and_unspecified() {
         ("127.255.255.254", "127.255.255.254"),
         ("[::1]", "::1"),
         ("localhost", "localhost"),
-        ("localhost.", "localhost."),
+        ("10.0.0.1.example.test", "10.0.0.1.example.test"),
+        ("0x", "0x"),
         ("10.0.0.1", "10.0.0.1"),
         ("10.255.255.254", "10.255.255.254"),
         ("172.16.0.1", "172.16.0.1"),
@@ -1577,7 +1591,6 @@ fn config_admits_local_and_private_hosts_and_refuses_public_and_unspecified() {
         "8.8.8.8",
         "1.1.1.1",
         "93.184.216.34",
-        "8.8.8.8.",
         "%38.8.8.8",
         "0.0.0.0",
         "0.1.2.3",
@@ -1608,10 +1621,14 @@ fn config_admits_local_and_private_hosts_and_refuses_public_and_unspecified() {
         "[0:0:0:0:0:ffff:0808:0808]",
     ];
     for raw_host in refused {
-        let url = format!("postgres://u:TOPSECRET@{raw_host}:5432/brokkr");
-        let err = PgConfig::parse(&url).unwrap_err();
+        let err =
+            PgConfig::parse(&format!("postgres://u:TOPSECRET@{raw_host}:5432/brokkr")).unwrap_err();
         assert_redacted_invalid_url(&err, ERR_HOST_NOT_PRIVATE, "TOPSECRET");
     }
+    assert_eq!(
+        PgConfig::parse("postgres://u:TOPSECRET@8.8.8.8:5432/brokkr").unwrap_err().to_string(),
+        "invalid postgres url: plaintext postgres:// host must be a local or private address (loopback, RFC 1918 private, RFC 6598 shared, RFC 4193 unique-local, or link-local; use a local TLS tunnel/proxy today, or planned https:// HttpStore (#1463) for remote/public access; decision 0134)",
+    );
 
     for ssl_url in [
         "postgres://u:TOPSECRET@localhost/db?sslmode=require",
@@ -1619,8 +1636,11 @@ fn config_admits_local_and_private_hosts_and_refuses_public_and_unspecified() {
     ] {
         let err = PgConfig::parse(ssl_url).unwrap_err();
         assert_redacted_invalid_url(&err, ERR_SSLMODE_UNSUPPORTED, "TOPSECRET");
-        assert!(err.to_string().contains("HttpStore"));
     }
+    assert_eq!(
+        PgConfig::parse("postgres://u:TOPSECRET@localhost/db?sslmode=require").unwrap_err().to_string(),
+        "invalid postgres url: sslmode is not supported: plaintext postgres:// is restricted to local or private hosts (use a local TLS tunnel/proxy today, or planned https:// HttpStore (#1463) for remote/public access; decision 0134)",
+    );
     let unknown_err = PgConfig::parse("postgres://u:TOPSECRET@localhost/db?unknown=1").unwrap_err();
     assert_redacted_invalid_url(&unknown_err, "unsupported query parameter", "TOPSECRET");
 }
@@ -1638,49 +1658,49 @@ fn wire_refuses_mutated_public_host_and_hostname_resolving_to_public_ip() {
         "2001:4860:4860::8888",
         "::ffff:8.8.8.8",
     ] {
-        let mut mutated = base.clone();
-        mutated.host = bad_host.to_string();
-        let err = PgClient::connect_with_resolver(&mutated, |_| {
-            panic!("resolver must not be called for disallowed IP literal {bad_host}")
-        })
-        .err()
-        .expect("mutated host refused");
-        assert_redacted_invalid_url(&err, ERR_HOST_NOT_PRIVATE, "TOPSECRET");
+        assert_mutated_host_refused(&base, bad_host, ERR_HOST_NOT_PRIVATE);
     }
-    let mut empty_host = base.clone();
-    empty_host.host.clear();
-    let empty_err = PgClient::connect_with_resolver(&empty_host, |_| {
-        panic!("resolver must not be called for empty host")
-    })
-    .err()
-    .expect("empty host refused");
-    assert_redacted_invalid_url(&empty_err, "host must not be empty", "TOPSECRET");
+    assert_mutated_host_refused(&base, "", "host must not be empty");
 
     // 2. Hostname resolving to a public, unspecified, or IPv4-mapped public IP is refused.
     let named = PgConfig::parse("postgres://u:TOPSECRET@public.example.test:5432/db").unwrap();
-    for bad_addr in [
+    for (idx, bad_addr) in [
         "8.8.8.8:5432",
         "1.1.1.1:5432",
         "0.0.0.0:5432",
         "[::]:5432",
         "[2001:4860:4860::8888]:5432",
         "[::ffff:8.8.8.8]:5432",
-    ] {
+    ]
+    .iter()
+    .enumerate()
+    {
         let addr: SocketAddr = bad_addr.parse().unwrap();
         let err = PgClient::connect_with_resolver(&named, |_| Ok(vec![addr]))
             .err()
             .expect("public resolved addr refused");
         assert_redacted_invalid_url(&err, ERR_RESOLVED_HOST_NOT_PRIVATE, "TOPSECRET");
+        if idx == 0 {
+            assert_eq!(
+                err.to_string(),
+                "invalid postgres url: plaintext postgres:// host resolved to a non-private address (loopback, RFC 1918 private, RFC 6598 shared, RFC 4193 unique-local, or link-local; use a local TLS tunnel/proxy today, or planned https:// HttpStore (#1463) for remote/public access; decision 0134)",
+            );
+        }
     }
 
-    // 3. Mixed private + public resolution fails closed with zero TCP connect attempts.
+    // 3. Mixed private + public resolution fails closed with zero TCP connect attempts
+    // and never leaks credentials from the config.
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let local_addr = listener.local_addr().unwrap();
     let public_addr: SocketAddr = "8.8.8.8:5432".parse().unwrap();
+    let mixed_cfg = PgConfig::parse("postgres://u:TOPSECRET@mixed.example.test:5432/db")
+        .unwrap()
+        .with_connect_timeout(Duration::from_millis(200));
     for pair in [[local_addr, public_addr], [public_addr, local_addr]] {
-        let err = connect_first_reachable(&pair, "mixed.example.test", Duration::from_millis(200))
-            .unwrap_err();
+        let err = PgClient::connect_with_resolver(&mixed_cfg, |_| Ok(pair.to_vec()))
+            .err()
+            .expect("mixed addr set refused");
         assert_redacted_invalid_url(&err, ERR_RESOLVED_HOST_NOT_PRIVATE, "TOPSECRET");
     }
     assert_eq!(
@@ -1698,4 +1718,200 @@ fn wire_refuses_mutated_public_host_and_hostname_resolving_to_public_ip() {
     let client = PgClient::connect_with_resolver(&ok_cfg, |_| Ok(vec![ok_addr])).unwrap();
     drop(client);
     handle.join().unwrap();
+}
+
+#[test]
+fn config_and_wire_refuse_numeric_ipv4_and_trailing_dot_hosts() {
+    let numeric_ipv4 = [
+        "134744072",
+        "8.8.2056",
+        "0",
+        "0.0",
+        "0.0.0",
+        "010.0.0.1",
+        "012.0.0.1",
+        "0177.0.0.1",
+        "0x08080808",
+        "0X08080808",
+        "0x7f000001",
+        "127.1",
+        "08.0.0.1",
+        "256.0.0.1",
+        "%3010.0.0.1",
+    ];
+    for (idx, raw_host) in numeric_ipv4.iter().enumerate() {
+        let url = format!("postgres://u:TOPSECRET@{raw_host}:5432/brokkr");
+        let err = PgConfig::parse(&url).unwrap_err();
+        assert_redacted_invalid_url(&err, ERR_NON_CANONICAL_IPV4, "TOPSECRET");
+        if idx == 0 {
+            assert_eq!(
+                err.to_string(),
+                "invalid postgres url: non-canonical IPv4 host literal is not allowed; use dotted-quad notation (decision 0134)",
+            );
+        }
+    }
+
+    let trailing_dot = [
+        "localhost.",
+        "10.0.0.1.",
+        "127.0.0.1.",
+        "8.8.8.8.",
+        "134744072.",
+        ".",
+        "..",
+        ".localhost",
+        "127..1",
+    ];
+    for (idx, raw_host) in trailing_dot.iter().enumerate() {
+        let url = format!("postgres://u:TOPSECRET@{raw_host}:5432/brokkr");
+        let err = PgConfig::parse(&url).unwrap_err();
+        assert_redacted_invalid_url(&err, ERR_HOST_EMPTY_LABEL, "TOPSECRET");
+        if idx == 0 {
+            assert_eq!(
+                err.to_string(),
+                "invalid postgres url: host must not contain an empty label or trailing dot",
+            );
+        }
+    }
+
+    let base = PgConfig::parse("postgres://u:TOPSECRET@127.0.0.1:5432/db").unwrap();
+    for (bad_host, expected) in [
+        ("134744072", ERR_NON_CANONICAL_IPV4),
+        ("010.0.0.1", ERR_NON_CANONICAL_IPV4),
+        ("0", ERR_NON_CANONICAL_IPV4),
+        ("8.8.2056", ERR_NON_CANONICAL_IPV4),
+        ("10.0.0.1.", ERR_HOST_EMPTY_LABEL),
+        ("localhost.", ERR_HOST_EMPTY_LABEL),
+    ] {
+        assert_mutated_host_refused(&base, bad_host, expected);
+    }
+}
+
+#[test]
+fn config_and_wire_support_ipv6_link_local_zone_ids() {
+    use std::net::{Ipv6Addr, SocketAddr, ToSocketAddrs};
+
+    for (raw_host, expected_host, expected_formatted) in [
+        ("[fe80::1%25lo]", "fe80::1%lo", "[fe80::1%25lo]"),
+        ("[fe80::1%251]", "fe80::1%1", "[fe80::1%251]"),
+        (
+            "[fe80::1%25eth0.10]",
+            "fe80::1%eth0.10",
+            "[fe80::1%25eth0.10]",
+        ),
+        (
+            "[fe80::1%25eth0%2E10]",
+            "fe80::1%eth0.10",
+            "[fe80::1%25eth0.10]",
+        ),
+        ("[febf::1%25en0]", "febf::1%en0", "[febf::1%25en0]"),
+    ] {
+        let url = format!("postgres://u:TOPSECRET@{raw_host}:5432/brokkr");
+        let cfg = PgConfig::parse(&url).unwrap_or_else(|e| panic!("admit {raw_host}: {e}"));
+        assert_eq!(cfg.host, expected_host);
+        assert_eq!(
+            cfg.hint_url(),
+            format!("postgres://u@{expected_formatted}:5432/brokkr"),
+        );
+        assert_eq!(
+            cfg.redacted_url(),
+            format!("postgres://u:***@{expected_formatted}:5432/brokkr"),
+        );
+        assert_eq!(
+            PgConfig::parse(&cfg.hint_url()).unwrap().host,
+            expected_host
+        );
+    }
+
+    // Numeric zone resolves through OS ToSocketAddrs with scope_id preserved.
+    let zoned_cfg = PgConfig::parse("postgres://u@[fe80::1%251]:5432/brokkr").unwrap();
+    let resolved: Vec<SocketAddr> = zoned_cfg
+        .host_port()
+        .to_socket_addrs()
+        .expect("fe80::1%1 resolves")
+        .collect();
+    assert!(matches!(
+        resolved.as_slice(),
+        [SocketAddr::V6(v6)] if *v6.ip() == "fe80::1".parse::<Ipv6Addr>().unwrap() && v6.scope_id() == 1
+    ));
+
+    let refused_zones = [
+        (
+            "[fe80::1%lo]",
+            ERR_IPV6_ZONE_ESCAPE,
+            Some("invalid postgres url: IPv6 zone identifier in URL must be escaped with %25 (RFC 6874)"),
+        ),
+        (
+            "[::1%25lo]",
+            ERR_IPV6_ZONE_LINK_LOCAL_ONLY,
+            Some("invalid postgres url: IPv6 zone identifier is only allowed for link-local (fe80::/10) addresses"),
+        ),
+        ("[fc00::1%25lo]", ERR_IPV6_ZONE_LINK_LOCAL_ONLY, None),
+        (
+            "[fe80::1%25]",
+            ERR_IPV6_ZONE_INVALID,
+            Some("invalid postgres url: invalid IPv6 zone identifier"),
+        ),
+        ("[fe80::1%25lo%25x]", ERR_IPV6_ZONE_INVALID, None),
+        ("[fe80::1%25bad%2Fzone]", ERR_IPV6_ZONE_INVALID, None),
+        ("[2001:4860:4860::8888%25lo]", ERR_HOST_NOT_PRIVATE, None),
+        ("[::ffff:8.8.8.8%25lo]", ERR_HOST_NOT_PRIVATE, None),
+        ("[not-ipv6%25lo]", "invalid IPv6 host literal", None),
+        ("[fe80::1%25lo%00]", "NUL byte not allowed in connection URL", None),
+    ];
+    for (raw_host, expected_reason, pinned_display) in refused_zones {
+        let url = format!("postgres://u:TOPSECRET@{raw_host}:5432/brokkr");
+        let err = PgConfig::parse(&url).unwrap_err();
+        assert_redacted_invalid_url(&err, expected_reason, "TOPSECRET");
+        if let Some(expected_display) = pinned_display {
+            assert_eq!(err.to_string(), expected_display);
+        }
+    }
+
+    let base = PgConfig::parse("postgres://u:TOPSECRET@[fe80::1%25lo]:5432/db").unwrap();
+    for (bad_host, expected) in [
+        ("2001:4860:4860::8888%lo", ERR_HOST_NOT_PRIVATE),
+        ("::1%lo", ERR_IPV6_ZONE_LINK_LOCAL_ONLY),
+        ("fe80::1%", ERR_IPV6_ZONE_INVALID),
+    ] {
+        assert_mutated_host_refused(&base, bad_host, expected);
+    }
+}
+
+#[test]
+fn wire_bounds_empty_resolution_host_diagnostic() {
+    let short_err =
+        connect_first_reachable(&[], "empty.invalid", Duration::from_millis(50)).unwrap_err();
+    assert_eq!(
+        short_err.to_string(),
+        "postgres protocol: could not resolve host 'empty.invalid'",
+    );
+
+    let long_ascii = "a".repeat(4096);
+    let long_err =
+        connect_first_reachable(&[], &long_ascii, Duration::from_millis(50)).unwrap_err();
+    assert!(matches!(long_err, PgError::Protocol(_)));
+    let long_msg = long_err.to_string();
+    assert!(
+        long_msg.len() < 256,
+        "diagnostic too long: {}",
+        long_msg.len()
+    );
+    assert!(
+        long_msg.ends_with("...(truncated, 4096 bytes)'"),
+        "{long_msg}"
+    );
+
+    let long_utf8 = format!("a{}", "é".repeat(100));
+    let utf8_err = connect_first_reachable(&[], &long_utf8, Duration::from_millis(50)).unwrap_err();
+    let utf8_msg = utf8_err.to_string();
+    assert!(
+        utf8_msg.len() < 256,
+        "diagnostic too long: {}",
+        utf8_msg.len()
+    );
+    assert!(
+        utf8_msg.ends_with(&format!("...(truncated, {} bytes)'", long_utf8.len())),
+        "{utf8_msg}",
+    );
 }

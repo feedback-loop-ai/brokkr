@@ -648,6 +648,19 @@ pub(crate) fn validate_resolved_addrs(addrs: &[SocketAddr]) -> Result<(), PgErro
     Ok(())
 }
 
+const MAX_DIAGNOSTIC_HOST_BYTES: usize = 128;
+
+fn bounded_diagnostic_host(host: &str) -> String {
+    if host.len() <= MAX_DIAGNOSTIC_HOST_BYTES {
+        return host.to_string();
+    }
+    let mut end = MAX_DIAGNOSTIC_HOST_BYTES;
+    while !host.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}...(truncated, {} bytes)", &host[..end], host.len())
+}
+
 pub(crate) fn connect_first_reachable(
     addrs: &[SocketAddr],
     host: &str,
@@ -662,7 +675,10 @@ pub(crate) fn connect_first_reachable(
         }
     }
     Err(last_err.map_or_else(
-        || proto(format!("could not resolve host '{host}'")),
+        || {
+            let shown = bounded_diagnostic_host(host);
+            proto(format!("could not resolve host '{shown}'"))
+        },
         PgError::Io,
     ))
 }

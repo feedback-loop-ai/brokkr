@@ -31,7 +31,11 @@ plaintext PostgreSQL port across the public Internet.
      NAT and encrypted private overlays such as Tailscale),
    - IPv6 loopback (`::1`, RFC 4291),
    - IPv6 unique-local addresses (RFC 4193: `fc00::/7`),
-   - IPv6 unicast link-local addresses (RFC 4291: `fe80::/10`).
+   - IPv6 unicast link-local addresses (RFC 4291: `fe80::/10`), including
+     RFC 6874 `%25<zone>` interface zone identifiers in URLs (decoded to
+     `<addr>%<zone>` for OS `ToSocketAddrs` resolution and re-encoded as `%25`
+     in redacted/hint URLs; zone identifiers are refused for non-link-local
+     addresses).
 
    IPv4-mapped IPv6 addresses (`::ffff:0:0/96`) are unwrapped and judged against
    the IPv4 allowlist so a public or unspecified IPv4 address cannot bypass the
@@ -42,7 +46,10 @@ plaintext PostgreSQL port across the public Internet.
 2. **R2 — Dual enforcement before resolution and on every resolved `SocketAddr`.**
    `PgConfig::parse` and `PgClient::connect` both validate the configured host
    string before any DNS resolution or TCP dial, rejecting disallowed IP
-   literals immediately (even when `PgConfig.host` is mutated after parsing).
+   literals, non-canonical `inet_aton` numeric IPv4 spellings (integer,
+   shorthand, octal, or hex forms), trailing-dot hosts, and malformed or
+   non-link-local IPv6 zone identifiers immediately (even when `PgConfig.host`
+   is mutated after parsing).
    After `ToSocketAddrs` resolution, `PgClient::connect` verifies every resolved
    `SocketAddr` against the allowlist before attempting any
    `TcpStream::connect_timeout`. If any resolved address is outside the
@@ -51,7 +58,9 @@ plaintext PostgreSQL port across the public Internet.
 
 3. **R3 — Explicit `sslmode` refusal and credential-free diagnostics.**
    Query parameter `sslmode` is explicitly refused with a bounded diagnostic
-   stating that `postgres://` is plaintext-only for local/private hosts and that
-   remote/public multi-host access uses `https://` `HttpStore` (#1463). All host
+   stating that `postgres://` is plaintext-only for local or private hosts,
+   pointing operators to a local TLS tunnel or proxy today and to planned
+   `https://` `HttpStore` (#1463) for remote/public multi-host access. All host
    and `sslmode` refusal errors return `PgError::InvalidUrl` with static
-   diagnostic text and never echo passwords or raw credentials from the URL.
+   diagnostic text and never echo passwords or raw credentials from the URL;
+   empty-resolution protocol diagnostics bound the echoed host string.
