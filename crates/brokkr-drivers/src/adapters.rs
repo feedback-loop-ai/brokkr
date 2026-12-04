@@ -77,12 +77,13 @@ use crate::adapter_data::CLAUDE_SELECTORS_BARE;
 use crate::adapter_data::{dsh_route, tool_identifier, ServingShape};
 pub use crate::adapter_data::{
     split_route, AdapterKind, HandsNotice, StrictCause, ACCESS, AGY_REJOIN_STANDINGS,
+    CLAUDE_REJOIN_STANDINGS,
 };
 pub use crate::drivers::claude::{claude_command, lanetally_command};
 #[cfg(test)]
 use crate::drivers::claude::{
     claude_launch, claude_restriction_conflict, claude_selector_conflict,
-    CLAUDE_SELECTORS_WITH_VALUE, CLAUDE_SHAPE, LANETALLY_SHAPE,
+    CLAUDE_SELECTORS_WITH_VALUE, CLAUDE_SHAPE, CLAUDE_WORK_SITE_SHAPE, LANETALLY_SHAPE,
 };
 use crate::drivers::claude::{claude_serving, plain_claude_session};
 pub use crate::drivers::codex::codex_command;

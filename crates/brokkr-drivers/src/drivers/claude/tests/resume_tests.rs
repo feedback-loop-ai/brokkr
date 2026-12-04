@@ -1,0 +1,344 @@
+//! Multi-standing Claude resume and fail-closed standing-to-hands binding
+//! matrix (`CLAUDE_REJOIN_STANDINGS`; decision 0056 addendum; decision 0075 R6;
+//! #226).
+
+use serde_json::{json, Value};
+
+use super::super::{ClaudeDriver, CLAUDE_SHAPE, CLAUDE_WORK_SITE_SHAPE};
+use super::{
+    fake_versioned_cli, plan_via_driver, seal_claude_boxed_launch, seal_claude_unboxed_launch,
+};
+use crate::adapter_data::{AdapterKind, CLAUDE_REJOIN_STANDINGS};
+use crate::drivers::tests::helpers::{resume_input_standing, strings};
+use crate::drivers::DriverError;
+use crate::native_controls::{SealedAssessment, SealedBoundary};
+
+const VERSION: &str = "2.1.280";
+const SESSION: &str = "019c4b7e-0000-7000-8000-000000000226";
+
+fn supported_entry(boundary: &str, hands: &str) -> Value {
+    json!({
+        "status": "supported",
+        "identity": { "version": VERSION, "applies_to": VERSION },
+        "classes": ["work"],
+        "boundaries": [boundary],
+        "hands": hands,
+        "evidence": { "interface": "i", "restrictions": "r", "root": "o", "accounting": "a" },
+        "limitations": [],
+        "reason": null
+    })
+}
+
+fn assert_declined(bin: &str, extra: &[String], input: &Value, refusal: &str, label: &str) {
+    let declined = plan(bin, extra, Some(SESSION), input);
+    assert_eq!(declined.rejoining, None, "{label}");
+    assert_eq!(declined.refusal, Some(refusal), "{label}");
+}
+
+fn plan(
+    bin: &str,
+    extra: &[String],
+    session: Option<&str>,
+    input: &Value,
+) -> crate::adapters::LaunchPlan {
+    plan_via_driver(
+        ClaudeDriver::plain(),
+        AdapterKind::Claude,
+        bin,
+        extra,
+        session,
+        input,
+    )
+    .expect("plan succeeds")
+}
+
+#[test]
+fn every_listed_claude_standing_rejoins_its_paired_shape_and_probes_version_cold() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fake_versioned_cli(dir.path(), "claude", "2.1.280 (Claude Code)");
+    let prefix = strings(&[
+        "--permission-mode",
+        "acceptEdits",
+        "--model",
+        "claude-opus-5-5",
+    ]);
+    let pins = strings(&["--model", "claude-opus-5-5"]);
+
+    for ((boundary, hands), shape) in CLAUDE_REJOIN_STANDINGS {
+        let raw = resume_input_standing(shape, VERSION, boundary, hands, "/work/repo");
+        let (extra, input) = match hands {
+            "boxed" => seal_claude_boxed_launch(
+                raw,
+                "/work/repo",
+                SealedBoundary::named(boundary).expect("boxed boundary"),
+                &prefix,
+                pins.clone(),
+                &[(shape, SealedAssessment::Measured)],
+            ),
+            "none" => (
+                prefix.clone(),
+                seal_claude_unboxed_launch(
+                    raw,
+                    &prefix,
+                    pins.clone(),
+                    &[(shape, SealedAssessment::Measured)],
+                ),
+            ),
+            other => panic!("unexpected hands mode: {other}"),
+        };
+
+        let cold = plan(&bin, &extra, None, &input);
+        assert_eq!(cold.rejoining, None, "{boundary}/{hands}");
+        assert_eq!(cold.refusal, None, "{boundary}/{hands}");
+        assert_eq!(
+            cold.harness_version.as_deref(),
+            Some(VERSION),
+            "{boundary}/{hands}: cold launch must probe and record originating version"
+        );
+
+        let warm = plan(&bin, &extra, Some(SESSION), &input);
+        assert_eq!(
+            warm.rejoining.as_deref(),
+            Some(SESSION),
+            "{boundary}/{hands}"
+        );
+        assert_eq!(warm.refusal, None, "{boundary}/{hands}");
+        assert_eq!(warm.harness_version.as_deref(), Some(VERSION));
+        assert_eq!(
+            warm.command.windows(2).find(|w| w[0] == "--resume"),
+            Some(&["--resume".to_string(), SESSION.to_string()][..]),
+            "{boundary}/{hands}"
+        );
+    }
+}
+
+#[test]
+fn cross_standing_and_standing_to_hands_mismatches_decline_cold() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fake_versioned_cli(dir.path(), "claude", "2.1.280 (Claude Code)");
+    let prefix = strings(&["--permission-mode", "acceptEdits"]);
+    let both_measured = [
+        (CLAUDE_SHAPE, SealedAssessment::Measured),
+        (CLAUDE_WORK_SITE_SHAPE, SealedAssessment::Measured),
+    ];
+
+    // 1. Boxed standing with only `work-site` supported (even hand-edited to
+    //    cover `namespace/boxed`) declines `unsupported-resume`.
+    let raw = resume_input_standing(
+        CLAUDE_WORK_SITE_SHAPE,
+        VERSION,
+        "namespace",
+        "boxed",
+        "/work/repo",
+    );
+    let (boxed_extra, boxed_only_work_site) = seal_claude_boxed_launch(
+        raw,
+        "/work/repo",
+        SealedBoundary::Namespace,
+        &prefix,
+        Vec::new(),
+        &both_measured,
+    );
+    let declined = plan(&bin, &boxed_extra, Some(SESSION), &boxed_only_work_site);
+    assert_eq!(declined.rejoining, None);
+    assert_eq!(declined.refusal, Some("unsupported-resume"));
+    assert_eq!(declined.harness_version, None);
+
+    // 2. Unboxed standing with only `boxed-workspace` supported declines
+    //    `unsupported-resume`.
+    let raw = resume_input_standing(
+        CLAUDE_SHAPE,
+        VERSION,
+        "not applicable",
+        "none",
+        "/work/repo",
+    );
+    let unboxed_only_boxed = seal_claude_unboxed_launch(raw, &prefix, Vec::new(), &both_measured);
+    let declined = plan(&bin, &prefix, Some(SESSION), &unboxed_only_boxed);
+    assert_eq!(declined.rejoining, None);
+    assert_eq!(declined.refusal, Some("unsupported-resume"));
+
+    // 3. Boxed standing where `work-site` covers `namespace/boxed` while
+    //    `boxed-workspace` has `classes: ["gate"]` declines `restrictions-unavailable`.
+    let mut gate_only_boxed = boxed_only_work_site;
+    let mut gate_shape = supported_entry("namespace", "boxed");
+    gate_shape["classes"] = json!(["gate"]);
+    gate_only_boxed["resume_context"]["assessment"][CLAUDE_SHAPE] = gate_shape;
+    let declined = plan(&bin, &boxed_extra, Some(SESSION), &gate_only_boxed);
+    assert_eq!(declined.rejoining, None);
+    assert_eq!(declined.refusal, Some("restrictions-unavailable"));
+
+    // 4. Unboxed launch (unsealed OR empty sealed set) claiming `boxed-workspace`
+    //    declines `restrictions-unavailable`.
+    let raw_boxed =
+        resume_input_standing(CLAUDE_SHAPE, VERSION, "namespace", "boxed", "/work/repo");
+    let declined_unsealed = plan(&bin, &prefix, Some(SESSION), &raw_boxed);
+    assert_eq!(declined_unsealed.rejoining, None);
+    assert_eq!(declined_unsealed.refusal, Some("restrictions-unavailable"));
+    assert_eq!(declined_unsealed.harness_version, None);
+
+    let sealed_empty = seal_claude_unboxed_launch(raw_boxed, &prefix, Vec::new(), &both_measured);
+    let declined_empty = plan(&bin, &prefix, Some(SESSION), &sealed_empty);
+    assert_eq!(declined_empty.rejoining, None);
+    assert_eq!(declined_empty.refusal, Some("restrictions-unavailable"));
+
+    // 5. Boxed `namespace` launch claiming `work-site` (`not applicable/none`,
+    //    `container/none`) or another boxed boundary (`container/boxed`,
+    //    `seatbelt/boxed`) declines `restrictions-unavailable`.
+    for (shape, boundary, hands) in [
+        (CLAUDE_WORK_SITE_SHAPE, "not applicable", "none"),
+        (CLAUDE_WORK_SITE_SHAPE, "container", "none"),
+        (CLAUDE_SHAPE, "container", "boxed"),
+        (CLAUDE_SHAPE, "seatbelt", "boxed"),
+    ] {
+        let raw = resume_input_standing(shape, VERSION, boundary, hands, "/work/repo");
+        let (extra, input) = seal_claude_boxed_launch(
+            raw,
+            "/work/repo",
+            SealedBoundary::Namespace,
+            &prefix,
+            Vec::new(),
+            &both_measured,
+        );
+        assert_declined(
+            &bin,
+            &extra,
+            &input,
+            "restrictions-unavailable",
+            &format!("{boundary}/{hands}"),
+        );
+    }
+}
+
+#[test]
+fn unlisted_missing_and_empty_assessment_standings_fail_closed() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fake_versioned_cli(dir.path(), "claude", "2.1.280 (Claude Code)");
+    let extra = strings(&["--permission-mode", "acceptEdits"]);
+
+    for assessment in [None, Some(json!({}))] {
+        let mut input = json!({"workdir": "/work/repo", "boundary": "harness", "hands": "none"});
+        if let Some(map) = assessment {
+            input["resume_context"] = json!({"assessment": map});
+        }
+        let declined = plan(&bin, &extra, Some(SESSION), &input);
+        assert_eq!(declined.rejoining, None);
+        assert_eq!(declined.refusal, Some("unsupported-resume"));
+    }
+
+    for (boundary, hands) in [
+        ("harness", "none"),
+        ("open", "none"),
+        ("namespace", "none"),
+        ("seatbelt", "none"),
+        ("not applicable", "boxed"),
+        ("harness", "boxed"),
+        ("open", "boxed"),
+    ] {
+        let input = resume_input_standing(
+            CLAUDE_WORK_SITE_SHAPE,
+            VERSION,
+            boundary,
+            hands,
+            "/work/repo",
+        );
+        assert_declined(
+            &bin,
+            &extra,
+            &input,
+            "restrictions-unavailable",
+            &format!("{boundary}/{hands}"),
+        );
+    }
+
+    for key in ["boundary", "hands"] {
+        let mut input = resume_input_standing(
+            CLAUDE_WORK_SITE_SHAPE,
+            VERSION,
+            "not applicable",
+            "none",
+            "/work/repo",
+        );
+        input.as_object_mut().unwrap().remove(key);
+        assert_declined(&bin, &extra, &input, "restrictions-unavailable", key);
+    }
+}
+
+#[test]
+fn mcp_version_persistence_and_selector_guards_hold_for_both_shapes() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fake_versioned_cli(dir.path(), "claude", "2.1.280 (Claude Code)");
+    let prefix = strings(&["--permission-mode", "acceptEdits"]);
+
+    // Missing MCP resume row for the paired shape (while the OTHER shape IS
+    // measured) declines `restrictions-unavailable`.
+    let raw = resume_input_standing(CLAUDE_SHAPE, VERSION, "namespace", "boxed", "/work/repo");
+    let (boxed_extra, boxed_missing_mcp) = seal_claude_boxed_launch(
+        raw,
+        "/work/repo",
+        SealedBoundary::Namespace,
+        &prefix,
+        Vec::new(),
+        &[(CLAUDE_WORK_SITE_SHAPE, SealedAssessment::Measured)],
+    );
+    let declined = plan(&bin, &boxed_extra, Some(SESSION), &boxed_missing_mcp);
+    assert_eq!(declined.rejoining, None);
+    assert_eq!(declined.refusal, Some("restrictions-unavailable"));
+
+    // Version mismatch declines `unverified-harness`.
+    let wrong_version = resume_input_standing(
+        CLAUDE_WORK_SITE_SHAPE,
+        "2.1.279",
+        "not applicable",
+        "none",
+        "/work/repo",
+    );
+    let declined = plan(&bin, &prefix, Some(SESSION), &wrong_version);
+    assert_eq!(declined.rejoining, None);
+    assert_eq!(declined.refusal, Some("unverified-harness"));
+
+    // `--no-session-persistence` declines `nonpersistent-session`.
+    let nonpersistent = strings(&[
+        "--permission-mode",
+        "acceptEdits",
+        "--no-session-persistence",
+    ]);
+    let ok_unboxed = resume_input_standing(
+        CLAUDE_WORK_SITE_SHAPE,
+        VERSION,
+        "not applicable",
+        "none",
+        "/work/repo",
+    );
+    let declined = plan(&bin, &nonpersistent, Some(SESSION), &ok_unboxed);
+    assert_eq!(declined.rejoining, None);
+    assert_eq!(declined.refusal, Some("nonpersistent-session"));
+    assert!(!declined.persistent);
+
+    // Unmeasured gate declines `unsupported-resume`.
+    let mut unmeasured = ok_unboxed.clone();
+    unmeasured["resume_context"]["assessment"][CLAUDE_WORK_SITE_SHAPE]["status"] =
+        json!("unmeasured");
+    let declined = plan(&bin, &prefix, Some(SESSION), &unmeasured);
+    assert_eq!(declined.rejoining, None);
+    assert_eq!(declined.refusal, Some("unsupported-resume"));
+
+    // Authored selector conflicts refuse before planning on both cold & resume.
+    for selector in ["--fork-session", "--bg", "-c"] {
+        let bad = strings(&["--permission-mode", "acceptEdits", selector]);
+        let err = plan_via_driver(
+            ClaudeDriver::plain(),
+            AdapterKind::Claude,
+            &bin,
+            &bad,
+            Some(SESSION),
+            &ok_unboxed,
+        )
+        .err()
+        .expect("selector refused");
+        assert!(
+            matches!(err, DriverError::ClaudeSessionSelector { selector: s } if s == selector),
+            "expected selector {selector}, got {err:?}"
+        );
+    }
+}

@@ -106,7 +106,7 @@ impl<'a> Edge<'a> {
 
     /// The sealed serving inputs, decoded, `None` where the input carries
     /// none.
-    pub(super) fn sealed(&self) -> Option<&Result<SealedServing, String>> {
+    pub(crate) fn sealed(&self) -> Option<&Result<SealedServing, String>> {
         let inputs = self.input.get(SERVING_INPUTS)?;
         Some(
             self.sealed

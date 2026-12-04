@@ -125,31 +125,34 @@ pub(crate) fn read_logged_argv(path: &Path) -> Vec<String> {
 /// `version`, shared across driver unit and shipped-argv tests (decision 0071
 /// ruling 5).
 pub(crate) fn resume_input(shape: &str, version: &str, workdir: &str) -> Value {
+    resume_input_standing(shape, version, "not applicable", "none", workdir)
+}
+
+/// [`resume_input`] for an explicit `(boundary, hands)` standing.
+pub(crate) fn resume_input_standing(
+    shape: &str,
+    version: &str,
+    boundary: &str,
+    hands: &str,
+    workdir: &str,
+) -> Value {
+    let evidence = json!({"interface": "i", "restrictions": "r", "root": "o", "accounting": "a"});
+    let entry = json!({
+        "status": "supported",
+        "identity": {"version": version, "applies_to": version},
+        "classes": ["work"],
+        "boundaries": [boundary],
+        "hands": hands,
+        "evidence": evidence,
+        "limitations": [],
+        "reason": null,
+    });
     json!({
         "workdir": workdir,
         "role_path": "/dev/null",
-        "boundary": "namespace",
-        "hands": "none",
-        "resume_context": {
-            "originating_harness_version": version,
-            "assessment": {
-                shape: {
-                    "status": "supported",
-                    "identity": { "version": version, "applies_to": version },
-                    "classes": ["work"],
-                    "boundaries": ["namespace"],
-                    "hands": "none",
-                    "evidence": {
-                        "interface": "i",
-                        "restrictions": "r",
-                        "root": "o",
-                        "accounting": "a"
-                    },
-                    "limitations": [],
-                    "reason": null
-                }
-            }
-        }
+        "boundary": boundary,
+        "hands": hands,
+        "resume_context": {"originating_harness_version": version, "assessment": {shape: entry}},
     })
 }
 

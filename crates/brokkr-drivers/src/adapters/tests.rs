@@ -3955,7 +3955,13 @@ fn a_claude_resume_is_the_cold_argv_plus_exactly_one_owned_selector() {
     ];
     let extra: Vec<String> = restrictions.iter().map(|part| part.to_string()).collect();
     let session = "019c4b7e-0000-7000-8000-000000000001";
-    let enabled = enabled_input(CLAUDE_SHAPE, CLAUDE_VERSION, std::path::Path::new("/w"));
+    let mut enabled = enabled_assessment(
+        CLAUDE_WORK_SITE_SHAPE,
+        CLAUDE_VERSION,
+        "not applicable",
+        "none",
+    );
+    enabled["workdir"] = json!("/w");
 
     let cold = claude_launch(bin, &extra, None, &enabled, CLAUDE_SHAPE, None).unwrap();
     assert_eq!(
@@ -4044,7 +4050,7 @@ fn a_claude_resume_is_the_cold_argv_plus_exactly_one_owned_selector() {
     // And a `supported` entry with no measured current-work boundary
     // cannot buy a rejoin whose totals nobody can attribute (ruling 9).
     let mut unaccounted = enabled.clone();
-    unaccounted["resume_context"]["assessment"][CLAUDE_SHAPE]["evidence"]
+    unaccounted["resume_context"]["assessment"][CLAUDE_WORK_SITE_SHAPE]["evidence"]
         .as_object_mut()
         .unwrap()
         .remove("accounting");
@@ -4056,7 +4062,7 @@ fn a_claude_resume_is_the_cold_argv_plus_exactly_one_owned_selector() {
     // adapter loader refuses it — so this arm is only ever reached by
     // data that came by some other road. It still fails closed.
     let mut identityless = enabled.clone();
-    identityless["resume_context"]["assessment"][CLAUDE_SHAPE]["identity"] = json!({});
+    identityless["resume_context"]["assessment"][CLAUDE_WORK_SITE_SHAPE]["identity"] = json!({});
     let launch = claude_launch(
         bin,
         &extra,
@@ -4095,7 +4101,9 @@ fn a_claude_resume_is_the_cold_argv_plus_exactly_one_owned_selector() {
 #[test]
 fn a_claude_argument_that_selects_a_conversation_refuses_before_any_provider_work() {
     let s = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-    let enabled = enabled_input(CLAUDE_SHAPE, "2.1.266", std::path::Path::new("/w"));
+    let mut enabled =
+        enabled_assessment(CLAUDE_WORK_SITE_SHAPE, "2.1.266", "not applicable", "none");
+    enabled["workdir"] = json!("/w");
     for conflicting in [
         "-c",
         "--continue",
@@ -4255,7 +4263,13 @@ fn the_lanetally_wrapper_resumes_on_its_own_shape_and_its_own_binary() {
 
     // A claude measurement is not a wrapper measurement: the same input
     // read at claude's shape enables, and at the wrapper's it does not.
-    let claude_only = enabled_input(CLAUDE_SHAPE, WRAPPER_VERSION, std::path::Path::new("/w"));
+    let mut claude_only = enabled_assessment(
+        CLAUDE_WORK_SITE_SHAPE,
+        WRAPPER_VERSION,
+        "not applicable",
+        "none",
+    );
+    claude_only["workdir"] = json!("/w");
     assert!(claude_launch(
         wrapper,
         &restrictions,
@@ -4376,7 +4390,9 @@ fn the_lanetally_wrapper_resumes_on_its_own_shape_and_its_own_binary() {
 #[test]
 fn claude_refuses_a_duplicate_or_valueless_authoritative_restriction() {
     let s = |v: &[&str]| v.iter().map(|x| x.to_string()).collect::<Vec<_>>();
-    let enabled = enabled_input(CLAUDE_SHAPE, "2.1.266", std::path::Path::new("/w"));
+    let mut enabled =
+        enabled_assessment(CLAUDE_WORK_SITE_SHAPE, "2.1.266", "not applicable", "none");
+    enabled["workdir"] = json!("/w");
     let session = "019c4b7e-0000-7000-8000-000000000001";
     for (case, extra) in [
         (
@@ -4727,7 +4743,10 @@ fn an_unsettled_claude_rejoin_is_never_accepted_even_when_it_delivers_a_result()
                 result = result.display()
             ),
         );
-        let mut input = enabled_input(CLAUDE_SHAPE, "2.1.266", dir.path());
+        let mut input =
+            enabled_assessment(CLAUDE_WORK_SITE_SHAPE, "2.1.266", "not applicable", "none");
+        input["workdir"] = json!(dir.path());
+        input["role_path"] = json!("/dev/null");
         input["result_path"] = json!(result);
         env.set("BROKKR_CLAUDE_BIN", &shim);
         let mut messages = Vec::new();
@@ -16145,7 +16164,7 @@ fn a_compiled_managed_read_limit_is_served_whole_cold_and_on_an_eligible_resume(
                              "include": {"flag": "--tools", "separator": ","}}}})
     };
     let served = |plan: Value, offered: Option<&str>| {
-        let mut input = enabled_assessment(CLAUDE_SHAPE, CLAUDE_VERSION, "not applicable", "none");
+        let mut input = enabled_assessment("work-site", CLAUDE_VERSION, "not applicable", "none");
         input["workdir"] = json!("/w");
         input["seat"] = json!("work");
         let input = sealed_pair(

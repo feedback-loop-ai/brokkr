@@ -35,7 +35,8 @@ pub(super) fn claude_rejoined_at(
 ) -> Result<Vec<String>, String> {
     let work = brokkr_runtime::SeatClass::Work;
     let (extra, mut input) = dispatched(bundle, label, candidate, work, "/w")?;
-    input["resume_context"] = json!({"assessment": {"boxed-workspace": {
+    let shape = claude_rejoin_shape(&input);
+    input["resume_context"] = json!({"assessment": {shape: {
         "status": "supported",
         "identity": {"version": "2.1.266", "applies_to": "2.1.266"},
         "classes": ["work"], "boundaries": [input["boundary"].clone()],
@@ -46,10 +47,22 @@ pub(super) fn claude_rejoined_at(
     brokkr_drivers::adapters::claude_command(bin.to_str().unwrap(), &extra, Some(session), &input)
 }
 
-/// `input`'s sealed intent with the `boxed-workspace` rejoin measured, the
-/// shape a supported Claude assessment here is handed under.
+/// The Claude resume shape paired in `CLAUDE_REJOIN_STANDINGS` with `input`'s
+/// stated `(boundary, hands)` standing.
+pub(super) fn claude_rejoin_shape(input: &Value) -> &'static str {
+    let boundary = input["boundary"].as_str().unwrap_or("");
+    let hands = input["hands"].as_str().unwrap_or("");
+    brokkr_protocol::adapter_data::CLAUDE_REJOIN_STANDINGS
+        .iter()
+        .find(|((b, h), _)| *b == boundary && *h == hands)
+        .map(|(_, shape)| *shape)
+        .unwrap_or("boxed-workspace")
+}
+
+/// `input`'s sealed intent with its standing's Claude rejoin shape measured.
 pub(super) fn measured_rejoin(input: &mut Value) {
-    input["serving_inputs"]["isolation"]["resume"]["boxed-workspace"] = json!("measured");
+    let shape = claude_rejoin_shape(input);
+    input["serving_inputs"]["isolation"]["resume"][shape] = json!("measured");
 }
 
 /// A Claude rejoin of `session` whose shape is sealed measured, beside the

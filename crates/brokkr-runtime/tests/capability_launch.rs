@@ -4572,7 +4572,7 @@ fn a_compiled_rejoin_is_served_only_as_its_final_check_returns_it() {
 
     // The Claude rejoin: the cold command, then the session it rejoins.
     let enabled = |boundary: &str, hands: &str| {
-        json!({"boxed-workspace": {
+        json!({if hands == "boxed" { "boxed-workspace" } else { "work-site" }: {
             "status": "supported",
             "identity": {"version": "2.1.266", "applies_to": "2.1.266"},
             "classes": ["work"], "boundaries": [boundary], "hands": hands,
@@ -4752,7 +4752,7 @@ fn a_compiled_rejoin_is_served_only_as_its_final_check_returns_it() {
             &unboxed,
             "work",
             0,
-            ["harness", "none"],
+            ["not applicable", "none"],
             untouched(),
             rejoined_claude(&[], &[]),
         ),

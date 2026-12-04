@@ -9,18 +9,24 @@ use serde_json::{json, Value};
 
 use super::{
     claude_command, claude_held_fold, lanetally_command, open_claude_stream, ClaudeDriver,
-    CLAUDE_SHAPE, LANETALLY_SHAPE,
+    CLAUDE_SHAPE, CLAUDE_WORK_SITE_SHAPE, LANETALLY_SHAPE,
 };
+
+mod resume_tests;
 use crate::adapter_data::AdapterKind;
 use crate::adapters::probe::ProbeAnswer;
 use crate::adapters::step::Emitted;
 use crate::adapters::{Invocation, LaunchHold, LaunchPlan};
 use crate::drivers::tests::helpers::{executable, launch_ctx, resume_input, strings};
 use crate::drivers::{run_held_on, DriverError, HarnessDriver, LaunchContext, SeatArgv};
+use std::collections::BTreeMap;
+
+use crate::hands::HandsSpec;
 use crate::native_controls::{
     AllowIntent, Application, Expected, HandsIntent, Identity, LaunchRecord, LocalExpectation,
-    NativeExpectation, Origin, SandboxIntent, SealedDialect, SealedIsolation, SealedServing,
-    Segment, TemplateExpectation, ARTIFACT_ROOT, SERVING_INPUTS,
+    NativeExpectation, Origin, SandboxIntent, SealedAssessment, SealedBoundary, SealedDialect,
+    SealedFence, SealedIsolation, SealedServers, SealedServing, Segment, TemplateExpectation,
+    Transport, ARTIFACT_ROOT, SERVING_INPUTS,
 };
 
 fn plan_via_driver(
@@ -48,6 +54,131 @@ fn fake_versioned_cli(dir: &Path, name: &str, version_line: &str) -> String {
             "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then printf '%s\\n' '{version_line}'; exit 0; fi\nexit 1\n"
         ),
     )
+}
+
+pub(crate) const CLAUDE_HANDS_FRAGMENT: [&str; 7] = [
+    "--tools",
+    "",
+    "--strict-mcp-config",
+    "--mcp-config",
+    "{hands_mcp_json}",
+    "--allowedTools",
+    "mcp__brokkr__workspace",
+];
+
+/// Seal a boxed Claude launch for `workdir` under `boundary` with `resume`
+/// MCP isolation assessments, returning `(extra, input)` ready for `ClaudeDriver`.
+pub(crate) fn seal_claude_boxed_launch(
+    mut input: Value,
+    workdir: &str,
+    boundary: SealedBoundary,
+    prefix: &[String],
+    pins: Vec<String>,
+    resume: &[(&str, SealedAssessment)],
+) -> (Vec<String>, Value) {
+    let spec = HandsSpec::default();
+    let reach = crate::hands::seal(
+        &Default::default(),
+        Path::new("/h"),
+        Path::new(workdir),
+        &Default::default(),
+        None,
+    );
+    let exe = std::env::current_exe().unwrap();
+    let fragment = strings(&CLAUDE_HANDS_FRAGMENT);
+    let transport = Transport {
+        brokkr: &exe,
+        workdir: Path::new(workdir),
+        artifacts: Path::new("/a"),
+        sealed: &reach,
+        spec: &spec,
+    };
+    let expanded_hands = transport.expand(&fragment).expect("hands fragment expands");
+    let extra = [prefix.to_vec(), expanded_hands.clone()].concat();
+    let mut sealed = seal_claude_engine_input(input.clone(), "claude", prefix, pins.clone());
+    sealed["native_controls"]["hands"] = json!(expanded_hands.len());
+    sealed["launch_arguments"] = json!({"authored": prefix, "managed": expanded_hands});
+    let mut segments = vec![Segment::new(Origin::Template, &prefix[..2])];
+    if prefix.len() > 2 {
+        segments.push(Segment::new(Origin::Template, &prefix[2..]));
+    }
+    segments.push(Segment::new(Origin::Hands, &expanded_hands));
+    let record = LaunchRecord {
+        segments,
+        expected: claude_expected("claude", HandsIntent::Required, prefix[..2].to_vec()),
+    };
+    sealed["launch_record"] = record.value();
+    sealed[crate::hands::SEALED_REACH] = serde_json::to_value(reach).unwrap();
+    sealed[SERVING_INPUTS] = SealedServing {
+        dialect: SealedDialect {
+            hands: fragment,
+            stands: Some(boundary),
+            ..Default::default()
+        },
+        pins,
+        spec: Some(spec),
+        isolation: lifted_isolation(SealedServers::Hands, resume),
+    }
+    .value();
+    input = sealed;
+    (extra, input)
+}
+
+fn claude_expected(provider: &str, hands: HandsIntent, template: Vec<String>) -> Expected {
+    Expected {
+        identity: Identity {
+            provider: provider.into(),
+            harness: provider.into(),
+            model: None,
+        },
+        native: NativeExpectation::Known {
+            held: Vec::new(),
+            denied: strings(&["web-search", "web-fetch"]),
+        },
+        local: LocalExpectation {
+            allow: AllowIntent::Unspecified,
+            sandbox: SandboxIntent::Unspecified,
+            application: Application::Unrestricted,
+        },
+        hands,
+        template: TemplateExpectation::Declared(template),
+    }
+}
+
+fn lifted_isolation(
+    servers: SealedServers,
+    resume: &[(&str, SealedAssessment)],
+) -> SealedIsolation {
+    let resume: BTreeMap<String, SealedAssessment> = resume
+        .iter()
+        .map(|(shape, status)| ((*shape).to_string(), status.clone()))
+        .collect();
+    SealedIsolation {
+        servers,
+        cold: SealedAssessment::Measured,
+        replacement: SealedAssessment::Measured,
+        resume,
+        fence: SealedFence::Lifted,
+    }
+}
+
+/// Seal an unboxed Claude launch under the lifted MCP fence with `resume`
+/// isolation assessments.
+pub(super) fn seal_claude_unboxed_launch(
+    input: Value,
+    extra: &[String],
+    pins: Vec<String>,
+    resume: &[(&str, SealedAssessment)],
+) -> Value {
+    let mut sealed = seal_claude_engine_input(input, "claude", extra, pins.clone());
+    sealed[SERVING_INPUTS] = SealedServing {
+        dialect: SealedDialect::default(),
+        pins,
+        spec: None,
+        isolation: lifted_isolation(SealedServers::Empty, resume),
+    }
+    .value();
+    sealed
 }
 
 fn seal_claude_engine_input(
@@ -92,24 +223,7 @@ fn seal_claude_engine_input(
             Segment::new(Origin::Template, &extra[..2]),
             Segment::new(Origin::Template, &extra[2..]),
         ],
-        expected: Expected {
-            identity: Identity {
-                provider: provider.into(),
-                harness: provider.into(),
-                model: None,
-            },
-            native: NativeExpectation::Known {
-                held: Vec::new(),
-                denied: strings(&["web-search", "web-fetch"]),
-            },
-            local: LocalExpectation {
-                allow: AllowIntent::Unspecified,
-                sandbox: SandboxIntent::Unspecified,
-                application: Application::Unrestricted,
-            },
-            hands: HandsIntent::None,
-            template: TemplateExpectation::Declared(extra[..2].to_vec()),
-        },
+        expected: claude_expected(provider, HandsIntent::None, extra[..2].to_vec()),
     };
     input["launch_record"] = record.value();
     input[crate::native_controls::ROLE_TEXT] = json!("");
@@ -202,13 +316,14 @@ fn claude_shipped_recipe_launch_argv_is_byte_identical_cold_and_resumed() {
         driver: ClaudeDriver::plain(),
         kind: AdapterKind::Claude,
         bin_name: "claude",
-        shape: CLAUDE_SHAPE,
+        shape: CLAUDE_WORK_SITE_SHAPE,
         provider: "claude",
         model: "claude-opus-5-5",
         effort: "high",
         session: "019c4b7e-0000-7000-8000-000000000001",
         command_fn: claude_command,
     });
+    assert_eq!(CLAUDE_WORK_SITE_SHAPE, "work-site");
 }
 
 #[test]
@@ -396,7 +511,7 @@ pub(crate) fn claude_launch(
     wrapper_digest: Option<String>,
 ) -> Result<LaunchPlan, String> {
     let driver = match shape {
-        CLAUDE_SHAPE => ClaudeDriver::plain(),
+        CLAUDE_SHAPE | CLAUDE_WORK_SITE_SHAPE => ClaudeDriver::plain(),
         LANETALLY_SHAPE => ClaudeDriver::lanetally(),
         other => panic!("unexpected claude launch shape in test: {other}"),
     };

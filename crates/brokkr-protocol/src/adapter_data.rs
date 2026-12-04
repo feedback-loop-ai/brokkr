@@ -59,6 +59,36 @@ pub const AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2] = [
     ),
 ];
 
+/// The site standings recognized for a `claude` rejoin through the driver,
+/// each paired as `((boundary, hands), resume_shape)`: the three boxed work
+/// standings (`namespace`, `seatbelt`, `container` with `boxed`) paired with
+/// `boxed-workspace`, and the two unboxed work standings (`not applicable`,
+/// `container` with `none`) paired with `work-site` (#226; decision 0056
+/// addendum; decision 0075 rule R6). Owned here in pure data (decision 0132
+/// ruling 8) as the one home of both the standings and their shape names:
+/// `brokkr-drivers` resolves a resume offer's `(boundary, hands)` standing
+/// against this table alone and binds the paired shape to the launch's actual
+/// hands mode.
+pub const CLAUDE_REJOIN_STANDINGS: [((&str, &str), &str); 5] = [
+    (
+        (brokkr_core::realms::Boundary::Namespace.word(), "boxed"),
+        "boxed-workspace",
+    ),
+    (
+        (brokkr_core::realms::Boundary::Seatbelt.word(), "boxed"),
+        "boxed-workspace",
+    ),
+    (
+        (brokkr_core::realms::Boundary::Container.word(), "boxed"),
+        "boxed-workspace",
+    ),
+    ((brokkr_core::realms::NOT_APPLICABLE, "none"), "work-site"),
+    (
+        (brokkr_core::realms::Boundary::Container.word(), "none"),
+        "work-site",
+    ),
+];
+
 /// Claude's session selectors that stand alone, taking no value. The Claude
 /// launch refuses them beside the ones that take one, and the capability
 /// grammar reads a switch among them as a selector too (rebuild unit 13,
