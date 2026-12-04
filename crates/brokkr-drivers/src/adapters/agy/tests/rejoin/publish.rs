@@ -161,6 +161,8 @@ fn direct_probe_with_eligible_version_is_stopped_by_publication_probe_guard() {
             engine_home: &engine,
             operator_home: Some(&op),
             bindings: &[],
+            base_model: "gemini-4-neon",
+            prior_transcript_rows: 0,
         },
         &mut hold,
         &mut outcome,

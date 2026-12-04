@@ -6,6 +6,7 @@ use std::path::Path;
 use brokkr_core::seat::AGY_TRANSCRIPT_KIND;
 use serde_json::{Map, Value};
 
+use super::super::effort::{self, EffortReading};
 use super::super::fold::Conversation;
 use super::super::keep;
 use super::super::rejoin::{self, RejoinCaps, RejoinNotice, TurnKeep};
@@ -48,8 +49,30 @@ pub(in crate::adapters::agy) fn publish_turn(
     } else {
         keep::publish_transcript(ctx, target_meta, emit)
     };
+    let prior_rows = if resumed {
+        turn.prior_transcript_rows
+    } else {
+        0
+    };
+    let effort_notice = match &transcript_outcome {
+        keep::TranscriptOutcome::Kept(kept) => {
+            match effort::read_kept(kept, turn.base_model, prior_rows, turn.bindings) {
+                EffortReading::Applied(level) => {
+                    target_meta.insert("effort".into(), Value::String(level));
+                    None
+                }
+                EffortReading::NotReported(notice) => notice,
+            }
+        }
+        keep::TranscriptOutcome::NotKept(_) => None,
+    };
     let kept_transcript = match &transcript_outcome {
-        keep::TranscriptOutcome::Kept(kept) => Some(kept),
+        keep::TranscriptOutcome::Kept(kept) => {
+            if let Some(notice) = effort_notice {
+                keep::report_notice(outcome, &notice);
+            }
+            Some(kept)
+        }
         keep::TranscriptOutcome::NotKept(notice) => {
             if let Some(notice) = notice {
                 keep::report_notice(outcome, notice);

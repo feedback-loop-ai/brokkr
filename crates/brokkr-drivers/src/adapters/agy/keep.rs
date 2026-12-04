@@ -120,7 +120,6 @@ impl Kept {
     }
 }
 
-#[cfg(test)]
 impl Kept {
     pub(super) fn home(&self) -> &Path {
         self.transcript.home()

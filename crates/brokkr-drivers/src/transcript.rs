@@ -81,7 +81,6 @@ impl Transcript {
         &self.home
     }
 
-    #[cfg(test)]
     pub(crate) fn locator(&self) -> &str {
         &self.locator
     }

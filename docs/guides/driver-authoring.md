@@ -421,8 +421,11 @@ turn.** It is the effort the model was configured with, as *the harness
 itself echoes it back* — the value that applied after every profile and
 plugin layer, which is strictly better evidence than reading back our
 own bundle's pin, and is the reason this is read rather than copied.
-Both harnesses that report one report it per turn, so a thread that
-changes effort mid-seat says so turn by turn. It is never dressed as a
+Claude, Codex and dsh report it per turn, so a thread that changes effort
+mid-seat says so turn by turn; Antigravity CLI prints no effort on its stream,
+so its driver reads the echoed effort from the kept transcript after the turn
+ends, leaving per-turn `seat-turn` rows at `not reported` and recording the
+agreed level on the finishing checkpoint and successful result. It is never dressed as a
 report of what the model did: a configured effort is worth recording and
 is not worth trusting, and `deepseek-v4-flash` is the lane that proves
 it — measured on 2026-09-03, it spent roughly a *seventh* as much
@@ -441,6 +444,10 @@ and the distinction between them is load-bearing:
   row written before the first request went out, a release that echoes
   nothing, or a header whose level is the adapter's default
   (`adapterDefaults.reasoningEffort: true`), which is never the seat's.
+  On an Antigravity CLI seat, per-turn `seat-turn` rows carry `not reported`,
+  and the finishing record carries `not reported` whenever the transcript is
+  not kept, this invocation added no `PLANNER_RESPONSE` row, or a row's
+  `model` slug is malformed, masked, mismatched, invalid, or disagreed.
 - `not applicable` — the driver has no model turn at all. This is `exec`.
   Since decision 0035's 2026-09-11 addendum it is also a dsh seat whose
   lane resolves to a route the adapter lists as effortless: no level to

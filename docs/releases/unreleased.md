@@ -6,6 +6,23 @@ Changes merged since v0.17.0 that the next release's notes carry.
 
 ## Changed
 
+- **Antigravity CLI seats record the harness-echoed applied effort from their
+  kept transcript** (#1324, decision 0035 rulings 3 and 6): after an
+  Antigravity CLI turn whose `transcript.jsonl` is kept, the driver reads this
+  invocation's own `PLANNER_RESPONSE` rows from the kept copy (skipping prior
+  turns' restored rows on a confirmed rejoin) and records the agreed applied
+  effort on the finishing `agy-cli-session-finished` checkpoint and successful
+  result, where `brokkr stats costs` and the run view's seat row now show it
+  beside the pinned effort without comparing or refusing on mismatch. Per-turn
+  `seat-turn` checkpoints still carry `not reported`, and the finishing record
+  still carries `not reported` when no transcript is kept (probes, refusals to
+  start, undeclared transcript kinds, or keep refusals), when this invocation
+  added no `PLANNER_RESPONSE` row, or when a row's `model` slug is malformed,
+  matches a bound secret, does not begin with `<base_model>-`, has a hyphenated
+  or `effort_token`-refused remainder, or disagrees with another row of the
+  same invocation (each malformed, masked, mismatched, invalid-remainder or
+  disagreeing case reports a typed notice on stderr without exposing unclamped
+  content or bound secrets).
 - **The journal-only queue commands accept `--store` and fail closed on a
   storage backend** (#1531, decision 0131 R5): `brokkr queue judge`, `move`,
   `hold`, `release`, `repin`, `drop` and `merged` now accept `--store <TARGET>`
