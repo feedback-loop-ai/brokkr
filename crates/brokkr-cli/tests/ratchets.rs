@@ -47,7 +47,13 @@ fn rust_lines(count: usize) -> String {
 /// `lib.sh` reads), copied from this tree.
 fn scratch() -> tempfile::TempDir {
     let dir = tempfile::tempdir().unwrap();
-    for name in ["lib.sh", "ratchet.sh", "measure.sh", "ceilings.json"] {
+    for name in [
+        "lib.sh",
+        "ratchet.sh",
+        "measure.sh",
+        "ceilings.json",
+        "rs-lines.py",
+    ] {
         write(
             dir.path(),
             &format!("quality/{name}"),
@@ -108,7 +114,8 @@ fn assert_holds(output: &Output, what: &str) {
     assert!(stdout.contains(what), "{stdout}");
 }
 
-const FILE_LINES: &str = "# produced by quality/measure.sh with git ls-files and awk (code lines)
+const FILE_LINES: &str =
+    "# produced by quality/measure.sh with git ls-files and quality/rs-lines.py
 # production
    900 crates/demo/src/big.rs
     10 crates/demo/src/small.rs
@@ -174,11 +181,11 @@ fn the_file_ratchet_holds_each_file_to_its_baseline_or_ceiling() {
     );
 }
 
-/// #1518: `rs_lines` counts code lines only (excluding `//`, `///`, `//!`
-/// comment lines and blank lines), so adding documentation never trips the
-/// ceiling, deleting doc comments buys zero headroom, trailing comments on
-/// code lines still count, and edge filenames (`=`) or comment-only/empty
-/// files are handled fail-closed.
+/// #1518 (proposed decision 0134): `rs_lines` counts code lines only
+/// (excluding line/block comments and blank lines), so adding documentation
+/// never trips the ceiling, deleting doc comments buys zero headroom, trailing
+/// comments on code lines still count, and root-level edge filenames (`a=b.rs`)
+/// or comment-only/empty files are handled fail-closed.
 #[test]
 fn the_file_ratchet_counts_code_lines_and_ignores_comments_and_blanks() {
     let repo = scratch();
@@ -213,7 +220,7 @@ fn the_file_ratchet_counts_code_lines_and_ignores_comments_and_blanks() {
     );
     write(at, "crates/demo/src/docs_only.rs", &doc_padding);
     write(at, "crates/demo/src/empty.rs", "");
-    write(at, "crates/demo/src/a=b.rs", &rust_lines(5));
+    write(at, "a=b.rs", &rust_lines(5));
     git(at, &["add", "-A"]);
     assert_holds(&ratchet(at, &["files"], None), "ratchet: file size holds");
 
@@ -225,16 +232,117 @@ fn the_file_ratchet_counts_code_lines_and_ignores_comments_and_blanks() {
         &format!("{}let _ = 1; // trailing comment\n", rust_lines(800)),
     );
     write(at, "crates/demo/src/big.rs", &rust_lines(901));
-    write(at, "crates/demo/src/a=b.rs", &rust_lines(801));
+    write(at, "a=b.rs", &rust_lines(801));
     git(at, &["add", "-A"]);
     assert_refused(
         &ratchet(at, &["files"], None),
         &[
-            "crates/demo/src/a=b.rs: 801 lines, over 800",
+            "a=b.rs: 801 lines, over 800",
             "crates/demo/src/big.rs: 901 lines, over 900",
             "crates/demo/src/small.rs: 801 lines, over 800",
             "ratchet refusal: file size: 3 finding(s)",
         ],
+    );
+}
+
+/// #1518 (proposed decision 0134): `quality/rs-lines.py` lexes Rust comments,
+/// strings, raw strings, and char literals accurately: block doc comments and
+/// nested block comments never count as code, `'"'` and lifetimes do not
+/// desynchronise string state, lines starting with `//` inside multi-line raw
+/// or normal strings still count as code (preventing fail-open), and an
+/// unterminated block comment is refused fail-closed.
+#[test]
+fn the_file_ratchet_lexes_raw_strings_block_comments_and_char_literals() {
+    let repo = scratch();
+    let at = repo.path();
+    write(at, "quality/file-lines.txt", FILE_LINES);
+
+    let block_padding = concat!(
+        "/*! Module doc. */\n",
+        "/** Item doc.\n",
+        " *  Second line.\n",
+        " */\n",
+        "/* outer /* inner */ still comment */\n",
+        "/* outer\n",
+        "   /* nested\n",
+        "      block */\n",
+        "   still outer */\n",
+    )
+    .repeat(20);
+    // 798 code lines + 2 code lines (char literal `'"'` and lifetime fn) = 800,
+    // surrounded by block doc comments and nested block comments.
+    let char_and_lifetime = concat!(
+        "const QUOTE: char = '\"';\n",
+        "fn keep<'a>(s: &'a str) -> &'a str { s } /* trailing */\n",
+    );
+    write(
+        at,
+        "crates/demo/src/small.rs",
+        &format!(
+            "{block_padding}{char_and_lifetime}{block_padding}{}",
+            rust_lines(798)
+        ),
+    );
+    write(at, "crates/demo/src/big.rs", &rust_lines(10));
+    write(at, "crates/demo/tests/t.rs", &rust_lines(10));
+    git(at, &["add", "-A"]);
+    assert_holds(&ratchet(at, &["files"], None), "ratchet: file size holds");
+
+    // Multi-line raw strings (r#""#, br#""#, cr#""#) and normal strings with
+    // `//` lines MUST count those lines as code: 799 + 2 = 801 -> refused.
+    write(
+        at,
+        "crates/demo/src/raw.rs",
+        &format!(
+            "{}const UNC: &str = r#\"quote: \"\n//server/share\"#; fn run() {{}}\n",
+            rust_lines(799)
+        ),
+    );
+    write(
+        at,
+        "crates/demo/src/raw_byte.rs",
+        &format!(
+            "{}const B: &[u8] = br#\"quote: \"\n//byte/raw\"#;\n",
+            rust_lines(799)
+        ),
+    );
+    write(
+        at,
+        "crates/demo/src/raw_cstr.rs",
+        &format!(
+            "{}const C: &core::ffi::CStr = cr#\"quote: \"\n//c/raw\"#;\n",
+            rust_lines(799)
+        ),
+    );
+    write(
+        at,
+        "crates/demo/src/quoted.rs",
+        &format!(
+            "{}const Q: &str = \"escaped \\\"\\\n//still-string\";\n",
+            rust_lines(799)
+        ),
+    );
+    git(at, &["add", "-A"]);
+    assert_refused(
+        &ratchet(at, &["files"], None),
+        &[
+            "crates/demo/src/quoted.rs: 801 lines, over 800",
+            "crates/demo/src/raw.rs: 801 lines, over 800",
+            "crates/demo/src/raw_byte.rs: 801 lines, over 800",
+            "crates/demo/src/raw_cstr.rs: 801 lines, over 800",
+            "ratchet refusal: file size: 4 finding(s)",
+        ],
+    );
+
+    // An unterminated block comment cannot hide code: refused fail-closed.
+    write(
+        at,
+        "crates/demo/src/raw.rs",
+        "/* unclosed comment\nfn hidden() {}\n",
+    );
+    assert_refused(
+        &ratchet(at, &["files"], None),
+        &["rs-lines: crates/demo/src/raw.rs: unterminated block comment"],
     );
 }
 
@@ -937,6 +1045,13 @@ fn a_lowered_baseline_needs_no_ruling_but_a_changed_rule_does() {
     assert_refused(
         &ratchet(at, &["baselines", "HEAD"], None),
         &["quality/ceilings.json: the measuring rules changed"],
+    );
+    write(at, "quality/ceilings.json", &ceilings);
+    let scanner = read_at(at, "quality/rs-lines.py");
+    write(at, "quality/rs-lines.py", &format!("{scanner}# drift\n"));
+    assert_refused(
+        &ratchet(at, &["baselines", "HEAD"], None),
+        &["quality/rs-lines.py: the measuring rules changed"],
     );
     assert_refused(
         &ratchet(at, &["baselines", "no-such-revision"], None),

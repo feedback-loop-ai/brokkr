@@ -121,14 +121,11 @@ api_file() {
   cargo "+$nightly" public-api -p "$1" -sss --color never
 }
 
-# Code lines per Rust file (excluding //, ///, //! comment lines and blank
-# lines), production and test apart, sorted by path (#1518).
+# Code lines per Rust file (excluding line and nested block comments and blank
+# lines, with Rust string/char lexing), production and test apart, sorted by
+# path (#1518, proposed decision 0134).
 rs_lines() {
-  local file count
-  while IFS= read -r file; do
-    count="$(awk '!/^[[:space:]]*$/ && !/^[[:space:]]*\/\// { n++ } END { print n + 0 }' < "$file")"
-    printf '%6d %s\n' "$count" "$file"
-  done
+  python3 -B quality/rs-lines.py
 }
 file_lines() {
   printf '# production\n'

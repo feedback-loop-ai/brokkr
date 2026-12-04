@@ -340,6 +340,7 @@ quality/ceilings.json           rule
 quality/lib.sh                  rule
 quality/measure.sh              rule
 quality/ratchet.sh              rule
+quality/rs-lines.py             rule
 quality/crap-baseline.json      listing crap-entries   never
 quality/file-lines.txt          listing file-lines     never
 quality/public-api/*.txt        listing public-items   never

@@ -52,7 +52,7 @@ the authority, and a finding it would catch is the gate's.
   and its baseline, so a new function stays within 15, an existing one may
   change freely up to 15, and one already over 15 may only shrink.
   Production files stay within 800 code lines and test files within 2,000 code
-  lines (excluding `//`, `///`, `//!` comment lines and blank lines), and a
+  lines (excluding comments and blank lines; proposed decision 0134), and a
   file already over may not grow. Never trim doc comments or compress
   identifiers to clear a file-size ceiling. When a file grows past its ceiling,
   split along a cohesive responsibility and state-owning boundary (giving the

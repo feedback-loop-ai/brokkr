@@ -1,4 +1,4 @@
-# produced by quality/measure.sh with git ls-files and awk (code lines)
+# produced by quality/measure.sh with git ls-files and quality/rs-lines.py
 # production
    598 crates/brokkr-bridge/src/lib.rs
    140 crates/brokkr-bridge/src/sync.rs
@@ -849,7 +849,7 @@
    112 crates/brokkr-cli/src/muninn/tests/endings.rs
    532 crates/brokkr-cli/src/muninn/tests/pins.rs
    112 crates/brokkr-cli/src/muninn/tests/refusals.rs
-   533 crates/brokkr-cli/src/opened_tests.rs
+   534 crates/brokkr-cli/src/opened_tests.rs
    617 crates/brokkr-cli/src/realms/tests.rs
    423 crates/brokkr-cli/src/recipes/agents/agents_tests.rs
    359 crates/brokkr-cli/src/recipes/personal/personal_tests.rs
@@ -985,7 +985,7 @@
    186 crates/brokkr-cli/tests/dispatch/pass_report.rs
   1372 crates/brokkr-cli/tests/doc_samples.rs
    256 crates/brokkr-cli/tests/doc_truth.rs
-   436 crates/brokkr-cli/tests/doc_truth/citations.rs
+   437 crates/brokkr-cli/tests/doc_truth/citations.rs
    518 crates/brokkr-cli/tests/doc_truth/paths.rs
    216 crates/brokkr-cli/tests/doc_truth/retired.rs
    285 crates/brokkr-cli/tests/doc_truth/versions.rs
@@ -1025,7 +1025,7 @@
   1333 crates/brokkr-cli/tests/init_stacks.rs
    121 crates/brokkr-cli/tests/it.rs
    134 crates/brokkr-cli/tests/journal_backup.rs
-   902 crates/brokkr-cli/tests/layering/harness_dispersion.rs
+   903 crates/brokkr-cli/tests/layering/harness_dispersion.rs
    952 crates/brokkr-cli/tests/layering/main.rs
    110 crates/brokkr-cli/tests/layering/projection.rs
   1233 crates/brokkr-cli/tests/layering/scan.rs
@@ -1052,7 +1052,7 @@
    176 crates/brokkr-cli/tests/provenance.rs
    265 crates/brokkr-cli/tests/qoder_driver.rs
    143 crates/brokkr-cli/tests/queue_store.rs
-   943 crates/brokkr-cli/tests/ratchets.rs
+  1043 crates/brokkr-cli/tests/ratchets.rs
    168 crates/brokkr-cli/tests/readable_profiles.rs
   1227 crates/brokkr-cli/tests/realms.rs
     79 crates/brokkr-cli/tests/recipe_usage.rs
@@ -1070,12 +1070,12 @@
   1638 crates/brokkr-cli/tests/shelf.rs
    157 crates/brokkr-cli/tests/shelf/selected.rs
    512 crates/brokkr-cli/tests/shell_completion.rs
-  1542 crates/brokkr-cli/tests/status_pages.rs
+  1578 crates/brokkr-cli/tests/status_pages.rs
     91 crates/brokkr-cli/tests/support/built.rs
-   165 crates/brokkr-cli/tests/support/engine.rs
+   168 crates/brokkr-cli/tests/support/engine.rs
    113 crates/brokkr-cli/tests/support/fake_office.rs
    214 crates/brokkr-cli/tests/support/isolated.rs
-   485 crates/brokkr-cli/tests/support/json5.rs
+   486 crates/brokkr-cli/tests/support/json5.rs
      6 crates/brokkr-cli/tests/support/namespace.rs
     32 crates/brokkr-cli/tests/support/numbered.rs
    123 crates/brokkr-cli/tests/support/pidns.rs
@@ -1303,7 +1303,7 @@
     96 crates/brokkr-protocol/src/hands_data/bind_refusal/tests.rs
     48 crates/brokkr-protocol/src/hands_data/sealed/tests.rs
    140 crates/brokkr-protocol/src/hands_data/spec_refusal/tests.rs
-   634 crates/brokkr-protocol/src/module_layers_tests.rs
+   636 crates/brokkr-protocol/src/module_layers_tests.rs
    194 crates/brokkr-protocol/src/native_controls/descriptor/tests.rs
     35 crates/brokkr-protocol/src/native_controls/dsh/tests.rs
     28 crates/brokkr-protocol/src/native_controls/grammar/managed/tests.rs
