@@ -1303,6 +1303,61 @@ hands-tool denial in `l4-box-facts.log`'s `after:` line, and the host-side
 during a driver rejoin; and the nine other native tools of cold
 `box-other-natives-v14` or the extra box-visibility checks of `box-reach-v14`.
 
+## Thirteenth measurement, on 1.5.23: the effort a transcript row names (2026-12-04)
+
+Five turns measured by the controller on Antigravity CLI 1.5.23 on Linux
+(#1324), run by hand as the seventh measurement's `l2-12` and `l2-13` were:
+`agy -p <prompt> --model <slug> --output-format stream-json`, in a HOME that
+held only the login link, one gate hook that lists no tool and an empty MCP
+set. The host's `agy` binary was last replaced on 2026-12-03; the twelfth
+measurement, on 2026-12-01, was on 1.5.20. Each
+prompt is `Reply with exactly READY. Use no tools.`, and the rejoin's says
+`AGAIN`. All five exited 0 with a `SUCCESS` result.
+
+### Provenance
+
+| Figure | Source |
+| --- | --- |
+| The pass (`effort-01` to `effort-05`, `effort-turns.log`) | controller, 2026-12-04, Linux workstation, Antigravity CLI 1.5.23 |
+| Four transcripts copied byte for byte from `brain/<id>/.system_generated/logs/transcript.jsonl` | controller (`effort-01-neon-high-then-low.transcript.ndjson`, `effort-03-neon-no-effort.transcript.ndjson`, `effort-04-carbon-medium.transcript.ndjson`, `effort-05-sonnet-high.transcript.ndjson`) |
+
+`effort-turns.log` is the controller's own list of each turn's exit code and
+arguments, with the prompt written `<prompt>`. The five streams are not in
+this record: each names the working directory of the controller's lab, and
+none carries an effort.
+
+### The turns
+
+| Turn | Arguments beside the prompt | The stream's `init.model` | The `model` of the turn's `PLANNER_RESPONSE` row |
+| --- | --- | --- | --- |
+| `effort-01-neon-high` | `--model gemini-4-neon --effort high` | `gemini-4-neon` | `gemini-4-neon-high` |
+| `effort-02-neon-rejoin-low` | `--model gemini-4-neon --conversation <id of effort-01> --effort low` | `gemini-4-neon` | `gemini-4-neon-low` |
+| `effort-03-neon-no-effort` | `--model gemini-4-neon` | `gemini-4-neon` | `gemini-4-neon-high` |
+| `effort-04-carbon-medium` | `--model gemini-4-carbon --effort medium` | `gemini-4-carbon` | `gemini-4-carbon-medium` |
+| `effort-05-sonnet-high` | `--model claude-sonnet-5-5 --effort high` | `claude-sonnet-5-5` | `claude-sonnet-5-5-high` |
+
+### What the pass establishes
+
+- **The row's slug is the launch's base slug, a hyphen and the effort that
+  ran.** This holds for a Gemini 4 model with four efforts, one with three,
+  and a Claude model, on 1.5.23 as it did for Neon on 1.5.14.
+- **A launch that names no effort still runs at one, and the row names it.**
+  `effort-03` named none and its row reads `gemini-4-neon-high`.
+- **A rejoined conversation's transcript holds the earlier turns' rows too.**
+  `effort-01-neon-high-then-low.transcript.ndjson` is one file with both
+  turns: the first turn's row at step 1 reads `-high`, and the rejoin's row
+  at step 4 reads `-low`, after the rejoin's own `USER_INPUT` row at step 2
+  and a `SYSTEM_MESSAGE` row at step 3. A reader that wants the effort of one
+  turn has to tell that turn's rows from the ones before it.
+- **Only `PLANNER_RESPONSE` rows carry a `model`** in these four
+  transcripts. The `USER_INPUT` and `SYSTEM_MESSAGE` rows have none.
+- **The stream does not carry the effort.** `init.model` is the base slug in
+  all five streams.
+
+Not measured in this pass: a turn with more than one model response, a turn
+through the engine's driver, a boxed seat, `xhigh`, and the other three models
+(`gemini-4-hydrogen`, `gemini-4-argon`, `claude-opus-5-5`).
+
 ## Not measured
 
 - macOS.
