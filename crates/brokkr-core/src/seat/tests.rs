@@ -247,6 +247,8 @@ fn a_stored_checkpoint_counts_by_its_sites_rule() {
         output_tokens: Some(2),
         cache_read_tokens: Some(80),
         cache_write_tokens: Some(8),
+        cache_write_5m_tokens: Some(3),
+        cache_write_1h_tokens: Some(5),
         reasoning_output_tokens: Some(1),
         total_tokens: Some(102),
     };
@@ -261,6 +263,8 @@ fn a_stored_checkpoint_counts_by_its_sites_rule() {
         output_tokens: Some(2),
         cache_read_tokens: None,
         cache_write_tokens: None,
+        cache_write_5m_tokens: None,
+        cache_write_1h_tokens: None,
         reasoning_output_tokens: Some(1),
         total_tokens: None,
     });

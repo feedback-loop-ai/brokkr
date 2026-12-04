@@ -109,8 +109,9 @@ fn own<'a>(columns: &[(&'a str, Datum)]) -> Vec<(&'a str, Datum)> {
     let costs = SeatRow::COLUMNS
         .iter()
         .filter(|(name, _)| name.starts_with("costs_"));
-    own.extend(costs.map(|(name, kind)| match *kind {
-        "TEXT" => (*name, text(&format!("{}:{name}", name.len()))),
+    own.extend(costs.map(|(name, kind)| match (*name, *kind) {
+        ("costs_model_usage", _) => (*name, text(r#"{"m":{"input_tokens":1}}"#)),
+        (_, "TEXT") => (*name, text(&format!("{}:{name}", name.len()))),
         _ => (*name, Datum::Integer(1)),
     }));
     own.extend_from_slice(columns);

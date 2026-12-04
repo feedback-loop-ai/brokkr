@@ -16,6 +16,8 @@ pub fn sum_usage(usages: impl Iterator<Item = TokenUsage>) -> Option<TokenUsage>
         add_token(&mut sum.output_tokens, usage.output_tokens);
         add_token(&mut sum.cache_read_tokens, usage.cache_read_tokens);
         add_token(&mut sum.cache_write_tokens, usage.cache_write_tokens);
+        add_token(&mut sum.cache_write_5m_tokens, usage.cache_write_5m_tokens);
+        add_token(&mut sum.cache_write_1h_tokens, usage.cache_write_1h_tokens);
         add_token(
             &mut sum.reasoning_output_tokens,
             usage.reasoning_output_tokens,

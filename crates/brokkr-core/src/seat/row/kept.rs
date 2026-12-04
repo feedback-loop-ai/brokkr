@@ -22,14 +22,17 @@
 //! read back all or none, and none without the rest of it; on a request's
 //! own row alone, and on every one naming a seat.
 
+mod costs;
+
 use std::collections::BTreeSet;
 
+use self::costs::{accounting, kept_model_usage};
 use super::listed::{entries, kept, Listed};
 use super::{
     CarriedFrom, Carry, Finish, Last, Member, Outcome, Pin, Provider, SeatRow, Session, Stamp,
     Turned,
 };
-use crate::seat::costs::{Cost, EffectAccounting, Usage};
+use crate::seat::costs::{EffectAccounting, Usage};
 use crate::seat::meter::{Meter, Metering};
 use crate::seat::{finish_usage, TokenUsage, Transcript};
 use crate::stamp::parse_millis;
@@ -103,11 +106,13 @@ impl Put {
     }
 
     fn usage(&mut self, usage: Option<&TokenUsage>) {
-        let counts: [fn(&TokenUsage) -> Option<u64>; 6] = [
+        let counts: [fn(&TokenUsage) -> Option<u64>; 8] = [
             |usage| usage.input_tokens,
             |usage| usage.output_tokens,
             |usage| usage.cache_read_tokens,
             |usage| usage.cache_write_tokens,
+            |usage| usage.cache_write_5m_tokens,
+            |usage| usage.cache_write_1h_tokens,
             |usage| usage.reasoning_output_tokens,
             |usage| usage.total_tokens,
         ];
@@ -145,6 +150,8 @@ impl Put {
                 self.int(count);
             }
         }
+        let models = costs.and_then(|costs| kept_model_usage(&costs.model_usage));
+        self.text(models.as_deref());
     }
 }
 
@@ -334,6 +341,8 @@ impl<I: Iterator<Item = Datum>> Take<I> {
             output_tokens: self.int()?,
             cache_read_tokens: self.int()?,
             cache_write_tokens: self.int()?,
+            cache_write_5m_tokens: self.int()?,
+            cache_write_1h_tokens: self.int()?,
             reasoning_output_tokens: self.int()?,
             total_tokens: self.int()?,
         };
@@ -401,51 +410,22 @@ impl<I: Iterator<Item = Datum>> Take<I> {
             output: self.int()?,
             cache_read: self.int()?,
             cache_write: self.int()?,
+            cache_write_5m: self.int()?,
+            cache_write_1h: self.int()?,
             reasoning: self.int()?,
         })
     }
 
     /// An effect's accounting as [`Put::costs`] keeps it: its start count,
-    /// turns and cost, a cost summed as `spent` is, all or none; its sets
-    /// ([`set`]); and none where it keeps no count, nor any set or counter.
+    /// turns and cost, a cost summed as `spent` is, all or none; its sets,
+    /// its counters, and its per-model breakdown.
     fn costs(&mut self) -> Option<Option<EffectAccounting>> {
         let counted = both(both(self.int()?, self.int()?)?, self.spent()?)?;
         let sets = [self.text()?, self.text()?, self.text()?];
-        accounting(counted, sets, [self.counters()?, self.counters()?])
+        let usages = [self.counters()?, self.counters()?];
+        let model_usage = self.text()?;
+        accounting(counted, sets, usages, model_usage)
     }
-}
-
-/// The accounting its columns hold, [`Take::costs`]' read: its counts and
-/// cost, its sets' columns and its counters.
-fn accounting(
-    counted: Option<((u64, u64), f64)>,
-    sets: [Option<String>; 3],
-    usages: [Usage; 2],
-) -> Option<Option<EffectAccounting>> {
-    let Some(((attempts, turns), cost)) = counted else {
-        let none = [None, None, None];
-        return ((sets, usages) == (none, Default::default())).then_some(None);
-    };
-    let [models, efforts, boundaries] = sets;
-    let [turns_usage, finishing_usage] = usages;
-    Some(Some(EffectAccounting {
-        attempts,
-        turns,
-        cost: Cost(cost),
-        models: set(models)?,
-        efforts: set(efforts)?,
-        boundaries: set(boundaries)?,
-        turns_usage,
-        finishing_usage,
-    }))
-}
-
-/// The set a column [`Put::costs`] keeps holds, none for `None`, or `None`
-/// where its entries are cut short, out of order or not each once.
-fn set(text: Option<String>) -> Option<BTreeSet<String>> {
-    let read = text.as_deref().map_or(Some(Vec::new()), entries)?;
-    let set: BTreeSet<String> = read.into_iter().map(str::to_string).collect();
-    (kept(set.iter().map(String::as_str)) == text).then_some(set)
 }
 
 impl SeatRow {
@@ -496,7 +476,7 @@ impl SeatRow {
 
     /// The columns a row is kept in, by name and SQL type, in the order
     /// [`SeatRow::data`] gives their values.
-    pub const COLUMNS: [(&'static str, &'static str); 91] = [
+    pub const COLUMNS: [(&'static str, &'static str); 100] = [
         ("request_seq", INTEGER),
         ("effect_id", TEXT),
         ("attempt_id", TEXT),
@@ -539,6 +519,8 @@ impl SeatRow {
         ("metered_output_tokens", INTEGER),
         ("metered_cache_read_tokens", INTEGER),
         ("metered_cache_write_tokens", INTEGER),
+        ("metered_cache_write_5m_tokens", INTEGER),
+        ("metered_cache_write_1h_tokens", INTEGER),
         ("metered_reasoning_output_tokens", INTEGER),
         ("metered_total_tokens", INTEGER),
         ("session_seq", INTEGER),
@@ -548,6 +530,8 @@ impl SeatRow {
         ("session_output_tokens", INTEGER),
         ("session_cache_read_tokens", INTEGER),
         ("session_cache_write_tokens", INTEGER),
+        ("session_cache_write_5m_tokens", INTEGER),
+        ("session_cache_write_1h_tokens", INTEGER),
         ("session_reasoning_output_tokens", INTEGER),
         ("session_total_tokens", INTEGER),
         ("session_cost", INTEGER),
@@ -576,12 +560,17 @@ impl SeatRow {
         ("costs_turn_output_tokens", INTEGER),
         ("costs_turn_cache_read_tokens", INTEGER),
         ("costs_turn_cache_write_tokens", INTEGER),
+        ("costs_turn_cache_write_5m_tokens", INTEGER),
+        ("costs_turn_cache_write_1h_tokens", INTEGER),
         ("costs_turn_reasoning_output_tokens", INTEGER),
         ("costs_finishing_input_tokens", INTEGER),
         ("costs_finishing_output_tokens", INTEGER),
         ("costs_finishing_cache_read_tokens", INTEGER),
         ("costs_finishing_cache_write_tokens", INTEGER),
+        ("costs_finishing_cache_write_5m_tokens", INTEGER),
+        ("costs_finishing_cache_write_1h_tokens", INTEGER),
         ("costs_finishing_reasoning_output_tokens", INTEGER),
+        ("costs_model_usage", TEXT),
         ("started_ms", INTEGER),
         ("phase_key", TEXT),
         ("provider_key", TEXT),

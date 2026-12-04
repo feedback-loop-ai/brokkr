@@ -16,11 +16,13 @@ use crate::residual::text as field;
 use crate::seat::reported_cost;
 
 /// The token counters one record can carry, by the seat-record names.
-const USAGE_KEYS: [&str; 5] = [
+const USAGE_KEYS: [&str; 7] = [
     "input_tokens",
     "output_tokens",
     "cache_read_tokens",
     "cache_write_tokens",
+    "cache_write_5m_tokens",
+    "cache_write_1h_tokens",
     "reasoning_output_tokens",
 ];
 
@@ -36,6 +38,16 @@ pub(crate) struct Usage {
     pub(crate) cache_read: Option<u64>,
     #[serde(rename = "cache_write_tokens", skip_serializing_if = "Option::is_none")]
     pub(crate) cache_write: Option<u64>,
+    #[serde(
+        rename = "cache_write_5m_tokens",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) cache_write_5m: Option<u64>,
+    #[serde(
+        rename = "cache_write_1h_tokens",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub(crate) cache_write_1h: Option<u64>,
     /// A reported subset of `output`, summed on its own key and
     /// never folded into it a second time (decision 0035 ruling 4)
     /// — the same treatment `cache_read` gets inside `input`.
@@ -48,13 +60,15 @@ pub(crate) struct Usage {
 
 impl Usage {
     /// Every counter beside its seat-record name, in [`USAGE_KEYS`] order.
-    fn counters(&mut self) -> [(&mut Option<u64>, &'static str); 5] {
+    fn counters(&mut self) -> [(&mut Option<u64>, &'static str); 7] {
         [
             (&mut self.input, USAGE_KEYS[0]),
             (&mut self.output, USAGE_KEYS[1]),
             (&mut self.cache_read, USAGE_KEYS[2]),
             (&mut self.cache_write, USAGE_KEYS[3]),
-            (&mut self.reasoning, USAGE_KEYS[4]),
+            (&mut self.cache_write_5m, USAGE_KEYS[4]),
+            (&mut self.cache_write_1h, USAGE_KEYS[5]),
+            (&mut self.reasoning, USAGE_KEYS[6]),
         ]
     }
 
@@ -67,12 +81,14 @@ impl Usage {
     }
 
     /// Every counter, in [`USAGE_KEYS`] order.
-    pub(crate) fn counts(&self) -> [Option<u64>; 5] {
+    pub(crate) fn counts(&self) -> [Option<u64>; 7] {
         [
             self.input,
             self.output,
             self.cache_read,
             self.cache_write,
+            self.cache_write_5m,
+            self.cache_write_1h,
             self.reasoning,
         ]
     }
@@ -92,6 +108,8 @@ impl Usage {
             (&mut self.output, other.output),
             (&mut self.cache_read, other.cache_read),
             (&mut self.cache_write, other.cache_write),
+            (&mut self.cache_write_5m, other.cache_write_5m),
+            (&mut self.cache_write_1h, other.cache_write_1h),
             (&mut self.reasoning, other.reasoning),
         ] {
             if let Some(value) = value {
@@ -114,6 +132,97 @@ impl PartialEq for Cost {
     }
 }
 
+/// Per-model token and cost breakdown reported on a finishing checkpoint or result.
+#[derive(Debug, Clone, Default, PartialEq, Serialize)]
+pub(crate) struct ModelUsage {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) input_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) output_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cache_read_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cache_write_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reasoning_output_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cost_usd: Option<Cost>,
+}
+
+impl ModelUsage {
+    pub(crate) fn is_empty(&self) -> bool {
+        self.input_tokens.is_none()
+            && self.output_tokens.is_none()
+            && self.cache_read_tokens.is_none()
+            && self.cache_write_tokens.is_none()
+            && self.reasoning_output_tokens.is_none()
+            && self.cost_usd.is_none()
+    }
+
+    fn merge(&mut self, other: &Self) {
+        for (total, value) in [
+            (&mut self.input_tokens, other.input_tokens),
+            (&mut self.output_tokens, other.output_tokens),
+            (&mut self.cache_read_tokens, other.cache_read_tokens),
+            (&mut self.cache_write_tokens, other.cache_write_tokens),
+            (
+                &mut self.reasoning_output_tokens,
+                other.reasoning_output_tokens,
+            ),
+        ] {
+            if let Some(value) = value {
+                *total = Some(total.unwrap_or_default().saturating_add(value));
+            }
+        }
+        if let Some(cost) = other.cost_usd {
+            self.cost_usd = Some(match self.cost_usd {
+                Some(existing) => Cost(existing.0 + cost.0),
+                None => cost,
+            });
+        }
+    }
+}
+
+fn read_model_usage(record: &Value) -> BTreeMap<String, ModelUsage> {
+    let Some(map) = record.get("model_usage").and_then(Value::as_object) else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for (model, entry) in map {
+        let Some(obj) = entry.as_object() else {
+            continue;
+        };
+        let usage = ModelUsage {
+            input_tokens: obj.get("input_tokens").and_then(Value::as_u64),
+            output_tokens: obj.get("output_tokens").and_then(Value::as_u64),
+            cache_read_tokens: obj.get("cache_read_tokens").and_then(Value::as_u64),
+            cache_write_tokens: obj.get("cache_write_tokens").and_then(Value::as_u64),
+            reasoning_output_tokens: obj.get("reasoning_output_tokens").and_then(Value::as_u64),
+            cost_usd: obj
+                .get("cost_usd")
+                .and_then(Value::as_f64)
+                .filter(|c| c.is_finite() && *c >= 0.0)
+                .map(Cost),
+        };
+        if !usage.is_empty() {
+            out.insert(model.clone(), usage);
+        }
+    }
+    out
+}
+
+fn merge_model_usage(
+    target: &mut BTreeMap<String, ModelUsage>,
+    source: &BTreeMap<String, ModelUsage>,
+) {
+    for (model, usage) in source {
+        target
+            .entry(model.clone())
+            .and_modify(|existing| existing.merge(usage))
+            .or_insert_with(|| usage.clone());
+    }
+}
+
 /// One effect's accounting, as its events fold it in journal order.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct EffectAccounting {
@@ -133,6 +242,7 @@ pub(crate) struct EffectAccounting {
     pub(crate) boundaries: BTreeSet<String>,
     pub(crate) turns_usage: Usage,
     pub(crate) finishing_usage: Usage,
+    pub(crate) model_usage: BTreeMap<String, ModelUsage>,
 }
 
 /// The word a record carries beside its model, if it names one: a
@@ -204,12 +314,19 @@ impl EffectAccounting {
             self.finishing_usage = Usage::default();
             self.finishing_usage.add_record(checkpoint);
         }
+        let models = read_model_usage(checkpoint);
+        if !models.is_empty() {
+            merge_model_usage(&mut self.model_usage, &models);
+        }
     }
 
     fn add_result(&mut self, result: &Value) {
         self.add_claims(result);
         if !self.finishing_usage.has_any() {
             self.finishing_usage.add_record(result);
+        }
+        if self.model_usage.is_empty() {
+            merge_model_usage(&mut self.model_usage, &read_model_usage(result));
         }
         if self.turns == 0 {
             self.turns = result.get("num_turns").and_then(Value::as_u64).unwrap_or(0);
@@ -252,6 +369,7 @@ struct SeatAccounting {
     efforts: BTreeSet<String>,
     boundaries: BTreeSet<String>,
     usage: Usage,
+    model_usage: BTreeMap<String, ModelUsage>,
 }
 
 impl SeatAccounting {
@@ -267,6 +385,7 @@ impl SeatAccounting {
         } else {
             &effect.finishing_usage
         });
+        merge_model_usage(&mut self.model_usage, &effect.model_usage);
     }
 }
 
@@ -313,6 +432,8 @@ pub struct SeatCost {
     effort: String,
     #[serde(flatten)]
     usage: Usage,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    model_usage: BTreeMap<String, ModelUsage>,
 }
 
 impl SeatCost {
@@ -325,6 +446,7 @@ impl SeatCost {
             boundary: reduce(accounting.boundaries, "not recorded"),
             effort: reduce(accounting.efforts, "not reported"),
             usage: accounting.usage,
+            model_usage: accounting.model_usage,
         }
     }
 }

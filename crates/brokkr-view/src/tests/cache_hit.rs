@@ -122,3 +122,88 @@ fn a_claude_seats_output_and_thinking_are_what_its_results_reported() {
         participant.usage_cell.text
     );
 }
+
+#[test]
+fn usage_text_and_seat_view_render_cache_write_tiers_and_secondary_models() {
+    let usage = crate::finish_usage(crate::TokenUsage {
+        input_tokens: Some(100_000),
+        output_tokens: Some(2_000),
+        cache_read_tokens: Some(90_000),
+        cache_write_tokens: Some(15_000),
+        cache_write_5m_tokens: Some(5_000),
+        cache_write_1h_tokens: Some(10_000),
+        ..Default::default()
+    })
+    .unwrap();
+    let rendered = crate::usage_text(&usage, "");
+    assert!(rendered.contains("cache write 15k tok"), "{rendered}");
+    assert!(rendered.contains("cache write 5m 5k tok"), "{rendered}");
+    assert!(rendered.contains("cache write 1h 10k tok"), "{rendered}");
+
+    let events = vec![
+        ev(
+            1,
+            EventType::EffectRequested,
+            json!({"effect_id": "eff1", "phase": "implement", "seat": "implement"}),
+            T0,
+        ),
+        ev(
+            2,
+            EventType::EffectStarted,
+            json!({"effect_id": "eff1", "attempt_id": "att1"}),
+            T0,
+        ),
+        ev(
+            3,
+            EventType::EffectCheckpointed,
+            json!({
+                "effect_id": "eff1",
+                "attempt_id": "att1",
+                "checkpoint": {
+                    "step": "claude-code-session-finished",
+                    "model": "claude-opus-5-5",
+                    "input_tokens": 100_000,
+                    "output_tokens": 2_000,
+                    "cache_write_tokens": 15_000,
+                    "cache_write_5m_tokens": 5_000,
+                    "cache_write_1h_tokens": 10_000,
+                    "model_usage": {
+                        "claude-opus-5-5": {"input_tokens": 100_000, "cost_usd": 1.2},
+                        "claude-haiku-4-5": {"input_tokens": 20_000, "cost_usd": 0.1}
+                    }
+                }
+            }),
+            T1,
+        ),
+    ];
+    let view = crate::run_view(&events, None);
+    let seat = view.participants.first().unwrap();
+    assert!(
+        seat.usage_cell.text.contains("cache write 5m 5k tok"),
+        "{}",
+        seat.usage_cell.text
+    );
+    assert!(
+        seat.usage_cell.text.contains("cache write 1h 10k tok"),
+        "{}",
+        seat.usage_cell.text
+    );
+    let row = seat.checkpoints.first().unwrap();
+    assert!(
+        row.usage.text.contains("cache write 5m 5k tok"),
+        "{}",
+        row.usage.text
+    );
+    assert!(
+        row.usage.text.contains("cache write 1h 10k tok"),
+        "{}",
+        row.usage.text
+    );
+    assert!(
+        row.usage
+            .text
+            .contains("models claude-haiku-4-5, claude-opus-5-5"),
+        "{}",
+        row.usage.text
+    );
+}

@@ -276,3 +276,126 @@ fn seat_costs_reduce_the_boundary_exactly_as_the_model() {
     assert_eq!(costs["verify"]["model"], "not reported");
     assert_eq!(costs["verify"]["boundary"], "not recorded");
 }
+
+#[test]
+fn seat_costs_fold_cache_write_tiers_and_merge_multi_model_usage() {
+    let events = vec![
+        event(
+            EventType::EffectRequested,
+            json!({"effect_id": "fx-1", "seat": "implement"}),
+        ),
+        event(EventType::EffectStarted, json!({"effect_id": "fx-1"})),
+        event(
+            EventType::EffectCheckpointed,
+            json!({"effect_id": "fx-1", "checkpoint": {
+                "step": "claude-code-session-finished",
+                "model": "claude-opus-5-5",
+                "effort": "high",
+                "num_turns": 10,
+                "total_cost_usd": 3.51,
+                "input_tokens": 2_454_158,
+                "output_tokens": 95_240,
+                "cache_read_tokens": 2_454_100,
+                "cache_write_tokens": 139_270,
+                "cache_write_5m_tokens": 9_270,
+                "cache_write_1h_tokens": 130_000,
+                "model_usage": {
+                    "claude-opus-5-5": {
+                        "input_tokens": 2_454_158,
+                        "output_tokens": 95_240,
+                        "cache_read_tokens": 2_454_100,
+                        "cache_write_tokens": 139_270,
+                        "cost_usd": 3.51
+                    }
+                }
+            }}),
+        ),
+        // Result repeats model_usage — must NOT double-count what checkpoint reported.
+        event(
+            EventType::EffectSucceeded,
+            json!({"effect_id": "fx-1", "result": {
+                "result": "complete",
+                "model": "claude-opus-5-5",
+                "effort": "high",
+                "num_turns": 10,
+                "total_cost_usd": 3.51,
+                "model_usage": {
+                    "claude-opus-5-5": {
+                        "input_tokens": 2_454_158,
+                        "output_tokens": 95_240,
+                        "cost_usd": 3.51
+                    }
+                }
+            }}),
+        ),
+        event(
+            EventType::EffectRequested,
+            json!({"effect_id": "fx-2", "seat": "implement"}),
+        ),
+        event(EventType::EffectStarted, json!({"effect_id": "fx-2"})),
+        event(
+            EventType::EffectCheckpointed,
+            json!({"effect_id": "fx-2", "checkpoint": {
+                "step": "claude-code-session-finished",
+                "model": "claude-opus-5-5",
+                "effort": "high",
+                "num_turns": 16,
+                "total_cost_usd": 1.7525,
+                "input_tokens": 3_059_203,
+                "output_tokens": 23_330,
+                "cache_read_tokens": 3_059_171,
+                "cache_write_tokens": 71_742,
+                "cache_write_1h_tokens": 71_742,
+                "model_usage": {
+                    "claude-opus-5-5": {
+                        "input_tokens": 3_059_203,
+                        "output_tokens": 23_330,
+                        "cache_read_tokens": 3_059_171,
+                        "cache_write_tokens": 71_742,
+                        "cost_usd": 1.6525
+                    },
+                    "claude-haiku-4-5": {
+                        "input_tokens": 50_000,
+                        "output_tokens": 1_200,
+                        "cache_read_tokens": 40_000,
+                        "cost_usd": 0.10
+                    }
+                }
+            }}),
+        ),
+    ];
+    let (costs, total) = seat_costs(&events);
+    let seat = &costs["implement"];
+    assert_eq!(seat["cache_write_tokens"], 211_012);
+    assert_eq!(seat["cache_write_5m_tokens"], 9_270);
+    assert_eq!(seat["cache_write_1h_tokens"], 201_742);
+    assert_eq!(
+        seat["model_usage"]["claude-opus-5-5"]["input_tokens"],
+        5_513_361
+    );
+    assert_eq!(
+        seat["model_usage"]["claude-opus-5-5"]["output_tokens"],
+        118_570
+    );
+    assert_eq!(
+        seat["model_usage"]["claude-haiku-4-5"]["input_tokens"],
+        50_000
+    );
+    assert!(
+        (seat["model_usage"]["claude-opus-5-5"]["cost_usd"]
+            .as_f64()
+            .unwrap()
+            - 5.1625)
+            .abs()
+            < 1e-9
+    );
+    assert!(
+        (seat["model_usage"]["claude-haiku-4-5"]["cost_usd"]
+            .as_f64()
+            .unwrap()
+            - 0.10)
+            .abs()
+            < 1e-9
+    );
+    assert!((total - 5.2625).abs() < 1e-9);
+}

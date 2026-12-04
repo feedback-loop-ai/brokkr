@@ -218,6 +218,8 @@ fn row(realm: String, recipe: String, group: Retained) -> RecipeRow {
         output_tokens: per_run(sum.output_tokens),
         cache_read_tokens: per_run(sum.cache_read_tokens),
         cache_write_tokens: per_run(sum.cache_write_tokens),
+        cache_write_5m_tokens: per_run(sum.cache_write_5m_tokens),
+        cache_write_1h_tokens: per_run(sum.cache_write_1h_tokens),
         ..TokenUsage::default()
     };
     let (providers, providers_more) = providers.finish();

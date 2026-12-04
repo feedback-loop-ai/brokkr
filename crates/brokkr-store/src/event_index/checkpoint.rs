@@ -63,7 +63,7 @@ pub(super) const RETIRED: [&str; 2] = [
 /// all. Each is NULL on a row that is not a checkpoint; `turn` is NULL on a
 /// row a writer from before it left, and a lag until the next writable open
 /// writes it (decision 0089 rulings 4 and 7).
-pub(super) const COLUMNS: [&str; 13] = [
+pub(super) const COLUMNS: [&str; 15] = [
     "at_ms",
     "phase",
     "usd",
@@ -72,6 +72,8 @@ pub(super) const COLUMNS: [&str; 13] = [
     "output_tokens",
     "cache_read_tokens",
     "cache_write_tokens",
+    "cache_write_5m_tokens",
+    "cache_write_1h_tokens",
     "reasoning_output_tokens",
     "session",
     "turn",
@@ -199,6 +201,14 @@ pub(super) fn facts(checkpoint: Option<&Checkpoint>) -> Result<[Value; COLUMNS.l
         count(
             "cache_write_tokens",
             usage.and_then(|usage| usage.cache_write_tokens),
+        )?,
+        count(
+            "cache_write_5m_tokens",
+            usage.and_then(|usage| usage.cache_write_5m_tokens),
+        )?,
+        count(
+            "cache_write_1h_tokens",
+            usage.and_then(|usage| usage.cache_write_1h_tokens),
         )?,
         count(
             "reasoning_output_tokens",

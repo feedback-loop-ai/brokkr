@@ -895,7 +895,7 @@ fn a_seat_table_without_the_accounting_s_columns_gains_them_at_a_writable_open()
     let columns: i64 = reader.conn.query_row(count, [], |row| row.get(0)).unwrap();
     // Its run and place, the seat view's 69 columns, the seats' six dated
     // ones, and the digest.
-    assert_eq!(columns, 2 + 69 + 6 + 1);
+    assert_eq!(columns, 2 + 73 + 6 + 1);
     assert!(!seats_intact(&reader.conn).unwrap());
     assert_eq!(reader.seat_rows("r").unwrap(), SeatRows::Stale);
     let mut store = Store::open(&path).unwrap();
@@ -939,7 +939,7 @@ fn written_by_the_seat_view_s_build(store: &Store, run_id: &str) {
     let older: Vec<&str> = columns
         .take_while(|name| !name.starts_with("costs_"))
         .collect();
-    assert_eq!(older.len(), 69);
+    assert_eq!(older.len(), 73);
     let bound: Vec<String> = (1..=older.len() + 3).map(|at| format!("?{at}")).collect();
     let insert = format!(
         "INSERT OR REPLACE INTO seat_summary (run_id, opened, {}, digest) VALUES ({})",

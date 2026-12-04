@@ -417,6 +417,8 @@ fn sites_statement(order: &str, intact: bool) -> String {
                    e.input_tokens AS input_tokens, e.output_tokens AS output_tokens,
                    e.cache_read_tokens AS cache_read_tokens,
                    e.cache_write_tokens AS cache_write_tokens,
+                   e.cache_write_5m_tokens AS cache_write_5m_tokens,
+                   e.cache_write_1h_tokens AS cache_write_1h_tokens,
                    e.reasoning_output_tokens AS reasoning_output_tokens,
                    ({}) AS opened
               FROM event_index AS e INDEXED BY event_index_checkpoint
@@ -436,6 +438,8 @@ fn sites_statement(order: &str, intact: bool) -> String {
                w.output_tokens AS output_tokens,
                w.cache_read_tokens AS cache_read_tokens,
                w.cache_write_tokens AS cache_write_tokens,
+               w.cache_write_5m_tokens AS cache_write_5m_tokens,
+               w.cache_write_1h_tokens AS cache_write_1h_tokens,
                w.reasoning_output_tokens AS reasoning_output_tokens
           FROM metered AS w
           JOIN run_summary AS r ON r.run_id = w.run_id
@@ -446,7 +450,7 @@ fn sites_statement(order: &str, intact: bool) -> String {
         SELECT s.run_id, s.opened, r.realm, r.recipe,
                (r.lane IN ({open})), r.finished_ms,
                s.phase_key, s.provider_key, s.model_key, s.started_ms, s.metering,
-               1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
+               1, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL
           FROM seat_summary AS s INDEXED BY seat_summary_started
           JOIN run_summary AS r ON r.run_id = s.run_id
          WHERE s.site IS NOT NULL AND s.started_ms >= ?1 AND s.started_ms < ?2
@@ -571,7 +575,9 @@ fn usage(row: &Row<'_>, at: usize) -> Result<Option<TokenUsage>, StoreError> {
         output_tokens: row.get(at + 1)?,
         cache_read_tokens: row.get(at + 2)?,
         cache_write_tokens: row.get(at + 3)?,
-        reasoning_output_tokens: row.get(at + 4)?,
+        cache_write_5m_tokens: row.get(at + 4)?,
+        cache_write_1h_tokens: row.get(at + 5)?,
+        reasoning_output_tokens: row.get(at + 6)?,
         total_tokens: None,
     }))
 }

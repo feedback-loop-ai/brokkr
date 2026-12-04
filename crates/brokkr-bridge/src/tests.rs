@@ -1328,3 +1328,20 @@ fn checkpoint_fields_outside_the_producer_vocabulary_stay_withheld() {
     }));
     assert_eq!(safe, json!({"step": "seat-turn", "input_tokens": 12}));
 }
+
+#[test]
+fn cache_write_tier_fields_pass_through_safe_checkpoint_and_observed_usage() {
+    let checkpoint = json!({
+        "step": "seat-turn",
+        "input_tokens": 100,
+        "cache_write_tokens": 80,
+        "cache_write_5m_tokens": 30,
+        "cache_write_1h_tokens": 50,
+    });
+    let safe = safe_checkpoint(&checkpoint);
+    assert_eq!(safe["cache_write_5m_tokens"], 30);
+    assert_eq!(safe["cache_write_1h_tokens"], 50);
+    let usage = observed_usage(&json!({"checkpoint": checkpoint}));
+    assert_eq!(usage["cache_write_5m_tokens"], 30);
+    assert_eq!(usage["cache_write_1h_tokens"], 50);
+}

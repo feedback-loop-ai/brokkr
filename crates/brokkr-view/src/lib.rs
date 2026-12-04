@@ -60,9 +60,7 @@ pub use analytics::{
 pub use analytics::{recipe_usage, Ledger, PhaseUsage, Range, Spread};
 pub use brokkr_core::policy::RuleSeverity;
 use brokkr_core::seat::meter;
-use brokkr_core::seat::{
-    add_token, boundary_entries, count_item, finish_usage, stamp_of, transcript_of,
-};
+use brokkr_core::seat::{boundary_entries, count_item, finish_usage, stamp_of, transcript_of};
 pub use brokkr_core::seat::{reported_cost, seat_costs, SeatCost, TokenUsage, Transcript};
 pub use clarify::Clarify;
 use clarify::{clarify, worktree};
@@ -1498,6 +1496,8 @@ fn usage_text(usage: &TokenUsage, prefix: &str) -> String {
         ("out", usage.output_tokens),
         ("cache read", usage.cache_read_tokens),
         ("cache write", usage.cache_write_tokens),
+        ("cache write 5m", usage.cache_write_5m_tokens),
+        ("cache write 1h", usage.cache_write_1h_tokens),
         // Last, and outside the total above it, so the cell reads as
         // what it is: a part of `out`, shown rather than summed.
         ("reasoning", usage.reasoning_output_tokens),
@@ -1580,18 +1580,7 @@ fn participants(events: &[EventEnvelope], scan: &Scan) -> Vec<Participant> {
                 .collect();
             let member_turns: Vec<u64> = members.iter().filter_map(|other| other.turns).collect();
             if usage.is_none() && !member_usage.is_empty() {
-                let mut total = TokenUsage::default();
-                for member in &member_usage {
-                    add_token(&mut total.input_tokens, member.input_tokens);
-                    add_token(&mut total.output_tokens, member.output_tokens);
-                    add_token(&mut total.cache_read_tokens, member.cache_read_tokens);
-                    add_token(&mut total.cache_write_tokens, member.cache_write_tokens);
-                    add_token(
-                        &mut total.reasoning_output_tokens,
-                        member.reasoning_output_tokens,
-                    );
-                }
-                usage = finish_usage(total);
+                usage = brokkr_core::seat::meter::sum_usage(member_usage.into_iter());
                 usage_aggregated = true;
             }
             if turns.is_none() && !member_turns.is_empty() {

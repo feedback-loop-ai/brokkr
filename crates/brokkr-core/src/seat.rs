@@ -35,6 +35,10 @@ pub struct TokenUsage {
     pub output_tokens: Option<u64>,
     pub cache_read_tokens: Option<u64>,
     pub cache_write_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_write_5m_tokens: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_write_1h_tokens: Option<u64>,
     pub reasoning_output_tokens: Option<u64>,
     pub total_tokens: Option<u64>,
 }
@@ -75,6 +79,8 @@ pub fn finish_usage(mut usage: TokenUsage) -> Option<TokenUsage> {
     if usage.total_tokens.is_some()
         || usage.cache_read_tokens.is_some()
         || usage.cache_write_tokens.is_some()
+        || usage.cache_write_5m_tokens.is_some()
+        || usage.cache_write_1h_tokens.is_some()
         || usage.reasoning_output_tokens.is_some()
     {
         Some(usage)
@@ -90,6 +96,8 @@ pub fn token_usage<'a>(records: impl Iterator<Item = &'a Value>) -> Option<Token
         output_tokens: count(record, "output_tokens"),
         cache_read_tokens: count(record, "cache_read_tokens"),
         cache_write_tokens: count(record, "cache_write_tokens"),
+        cache_write_5m_tokens: count(record, "cache_write_5m_tokens"),
+        cache_write_1h_tokens: count(record, "cache_write_1h_tokens"),
         reasoning_output_tokens: count(record, "reasoning_output_tokens"),
         total_tokens: None,
     }))
