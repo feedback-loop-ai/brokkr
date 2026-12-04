@@ -985,11 +985,6 @@ fn hands_notice(
         .map_err(|problem| LibraryError::Invalid(format!("{what} 'hands.notice' {problem}")))
 }
 
-/// The two workspace tokens the engine expands only where it serves the
-/// workspace tool; under `harness` none is served, so a fragment that
-/// names one is a fragment that would run with a literal token in it.
-const WORKSPACE_TOKENS: [&str; 2] = ["{hands_mcp_json}", "{hands_args_toml}"];
-
 /// An adapter's `hands.harness` (decision 0046 ruling 4): an object of
 /// at most three members — `gate` and `work`, each an argv fragment or
 /// `{"unsupported": "<measured reason>"}` on the three-shape convention
@@ -1014,10 +1009,11 @@ fn harness_hands(hands: &Map<String, Value>, what: &str) -> Result<HarnessHands,
             }
             Some(_) => {
                 let fragment = string_array(raw, name, &what)?;
-                if let Some(token) = fragment
-                    .iter()
-                    .find(|token| WORKSPACE_TOKENS.iter().any(|name| token.contains(name)))
-                {
+                if let Some(token) = fragment.iter().find(|token| {
+                    crate::argv::WORKSPACE_PLACEHOLDERS
+                        .iter()
+                        .any(|name| token.contains(name))
+                }) {
                     return invalid(format!(
                         "{what} names '{token}', but no workspace tool is served under the \
                          `harness` boundary — a fragment there may carry {{result_path}} and \

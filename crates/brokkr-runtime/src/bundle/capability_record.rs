@@ -202,10 +202,13 @@ pub(super) fn record_inline_capabilities(
     // fragment its driver's adapter declares, as `agents::compose`
     // carries an agent's. Its hands are boxed: the hands law refuses an
     // inline model harness's hands unboxed (decision 0046 ruling 4).
-    let declared = adapters
+    let adapter = adapters
         .adapters
         .zip(driver.as_deref())
-        .and_then(|(adapters, driver)| adapters.adapter(driver))
+        .map(|(adapters, driver)| super::inline_adapter(what, driver, adapters))
+        .transpose()?
+        .flatten();
+    let declared = adapter
         .and_then(|adapter| adapter.hands.as_ref())
         .filter(|_| facts.hands_spec().is_some());
     if let (Some(dialect), Some(fragment)) = (facts.inline_dialect.as_mut(), declared) {
@@ -219,13 +222,13 @@ pub(super) fn record_inline_capabilities(
     }
     // U1f: the MCP set this serving intends, never read from its bytes.
     facts.inline_mcp = Some(McpIntent::inline(driver.as_deref(), facts.hands_spec()));
-    let serving = mcp::InlineServing::of(facts, driver.as_deref(), &parts);
+    let serving = mcp::InlineServing::of(facts, driver.as_deref(), adapter, &parts);
     let planned = mcp::inline_capabilities(authority, adapters, asks, &serving);
     let site = refusals.planned(what, planned)?;
     // Rebuild unit 5d-fix-b: an inline class the engine lowered is
     // judged with its whole launch, the resolved native plan included.
     admit_inline_launch(what, &parts, facts, &site)?;
-    facts.seal(site, pins::inline(raw, adapters));
+    facts.seal(site, pins::inline(raw, adapter));
     Ok(())
 }
 
@@ -250,10 +253,17 @@ pub(super) fn record_dialect_capabilities(
         // The validator judges: a gate, as its compiled step's `class`.
         let asks = crate::capabilities::SiteAsks::at(SeatClass::Gate, what, None, None)
             .map_err(CompileError::Invalid)?;
+        let driver = "exec";
+        let adapter = adapters
+            .adapters
+            .map(|adapters| super::inline_adapter(what, driver, adapters))
+            .transpose()?
+            .flatten();
         let facts = site_facts(sites, what);
-        facts.inline_mcp = Some(McpIntent::inline(Some("exec"), facts.hands_spec()));
+        facts.inline_mcp = Some(McpIntent::inline(Some(driver), facts.hands_spec()));
         let serving = mcp::InlineServing {
-            driver: Some("exec"),
+            driver: Some(driver),
+            adapter,
             argv: &[],
             local: &[],
             hands: &[],

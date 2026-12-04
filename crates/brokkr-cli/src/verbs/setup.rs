@@ -2,7 +2,7 @@
 //! `init`, `doctor`, `library compile`, `library recipes`, `library agents`,
 //! `runs muninn`, `system secrets`, `driver` and the hidden `fake-driver`.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
@@ -429,14 +429,156 @@ fn secrets_remove(store: &SecretsStore, name: &str) -> Result<()> {
     Ok(())
 }
 
-/// `brokkr driver`: serve a built-in forge-driver/v1 adapter.
-pub(crate) fn driver(DriverArgs { kind, args }: DriverArgs) -> Result<ExitCode> {
-    let kind = brokkr_drivers::adapters::AdapterKind::parse(&kind).ok_or_else(|| {
+/// Why `brokkr driver` refused its own process arguments before starting any
+/// built-in adapter (#1481). Held in one place so every refusal names what the
+/// engine's reader saw and the one spelling it reads.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "refused driver '{requested}': {reading}; the engine reads a built-in driver only as <engine> driver <kind> [--] ..."
+)]
+pub(crate) struct DriverDispatchRefusal {
+    requested: String,
+    reading: DriverReading,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DriverReading {
+    /// `Dispatch::of` returned `Raw` (or non-UTF-8 arguments behind `argv[0]`).
+    Raw,
+    /// `Dispatch::of` read a different driver token than the verb parsed
+    /// (for example `brokkr driver -- <kind>`, where the engine reads `'--'`).
+    OtherKind(String),
+    /// `Dispatch::of` read the same kind, but the tail it computed differs
+    /// from the payload the verb would hand the adapter (for example two
+    /// leading `--` escapes on an adapter whose payload drops the second).
+    TailMismatch {
+        engine_tail: Vec<String>,
+        driver_tail: Vec<String>,
+    },
+}
+
+impl std::fmt::Display for DriverReading {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Raw => write!(f, "engine read no built-in driver (raw command)"),
+            Self::OtherKind(kind) => write!(f, "engine read driver '{kind}'"),
+            Self::TailMismatch {
+                engine_tail,
+                driver_tail,
+            } => write!(
+                f,
+                "engine read tail [{}] while the driver would receive [{}]",
+                format_tokens(engine_tail),
+                format_tokens(driver_tail),
+            ),
+        }
+    }
+}
+
+fn format_tokens(tokens: &[String]) -> String {
+    tokens
+        .iter()
+        .map(|token| format!("'{token}'"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn argv_strings(argv: &[OsString]) -> Option<Vec<String>> {
+    let (program, rest) = argv.split_first()?;
+    let mut out = Vec::with_capacity(argv.len());
+    out.push(program.to_string_lossy().into_owned());
+    for token in rest {
+        out.push(token.to_str()?.to_owned());
+    }
+    Some(out)
+}
+
+/// Admit `brokkr driver` only when the engine's own reader
+/// ([`brokkr_runtime::argv::driver_dispatch`]) reads the process argv as a
+/// built-in dispatch of the exact same `kind` and computes the exact same tail
+/// the driver will receive (#1481).
+pub(crate) fn resolve_driver(
+    DriverArgs { kind, args }: DriverArgs,
+    argv: &[OsString],
+) -> Result<(brokkr_drivers::adapters::AdapterKind, Vec<String>)> {
+    let raw = argv_strings(argv);
+    let (dispatched, tail) = match raw
+        .as_deref()
+        .and_then(brokkr_runtime::argv::driver_dispatch)
+    {
+        Some((dispatched, tail)) if dispatched == kind => (dispatched, tail),
+        Some((dispatched, _)) => {
+            return Err(DriverDispatchRefusal {
+                requested: kind,
+                reading: DriverReading::OtherKind(dispatched.to_owned()),
+            }
+            .into());
+        }
+        None => {
+            return Err(DriverDispatchRefusal {
+                requested: kind,
+                reading: DriverReading::Raw,
+            }
+            .into());
+        }
+    };
+    let adapter = brokkr_drivers::adapters::AdapterKind::parse(dispatched).ok_or_else(|| {
         anyhow::anyhow!(
-            "unknown driver '{kind}'; known: claude, lanetally, codex, dsh, qoder, agy, exec"
+            "unknown driver '{dispatched}'; known: claude, lanetally, codex, dsh, qoder, agy, exec"
         )
     })?;
-    let extra = driver_payload(kind, args);
+    let extra = driver_payload(adapter, args);
+    if extra.as_slice() != tail {
+        return Err(DriverDispatchRefusal {
+            requested: kind,
+            reading: DriverReading::TailMismatch {
+                engine_tail: tail.to_vec(),
+                driver_tail: extra,
+            },
+        }
+        .into());
+    }
+    Ok((adapter, extra))
+}
+
+/// Expand a non-bundle seat's composed command (e.g. `muninn`) and refuse if
+/// composition or placeholder expansion changed its driver dispatch reading
+/// from its adapter's declared `driver` (#1481).
+pub(crate) fn expand_checked_command(
+    adapters: &brokkr_runtime::Adapters,
+    seat: &str,
+    provider: &str,
+    dir: &Path,
+    composed: &[String],
+) -> Result<Vec<String>> {
+    let adapter = adapters.adapter(provider).ok_or_else(|| {
+        anyhow::anyhow!("seat '{seat}': adapter '{provider}' not found in loaded adapters")
+    })?;
+    let expanded = brokkr_runtime::bundle::expand_command(
+        &brokkr_runtime::argv::Executable::current(),
+        dir,
+        composed,
+    );
+    let declared = brokkr_runtime::argv::driver_dispatch(&adapter.driver).map(|(k, _)| k);
+    let after = brokkr_runtime::argv::driver_dispatch(&expanded).map(|(k, _)| k);
+    if declared != after {
+        let reading = |kind: Option<&str>| match kind {
+            Some(kind) => format!("driver '{kind}'"),
+            None => "raw command".to_string(),
+        };
+        anyhow::bail!(
+            "seat '{seat}': adapter '{provider}' declared driver reads as {}, but composed \
+             command reads as {}; the driver kind must be declared in the adapter's driver array",
+            reading(declared),
+            reading(after),
+        );
+    }
+    Ok(expanded)
+}
+
+/// `brokkr driver`: serve a built-in forge-driver/v1 adapter.
+pub(crate) fn driver(args: DriverArgs, argv: &[OsString]) -> Result<ExitCode> {
+    let (kind, extra) = resolve_driver(args, argv)?;
     brokkr_drivers::adapters::serve(kind, extra, confine)?;
     Ok(Exit::Completed.into())
 }

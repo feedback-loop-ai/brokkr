@@ -43,3 +43,23 @@ pub(crate) fn harness(adapter: &mut Value, fragment: Value) {
 pub(crate) fn exec() -> Value {
     json!(["{brokkr}", "driver", "exec", "--", "true"])
 }
+
+/// An `exec`-dispatched adapter copied from a shipped template with a
+/// `selection` OFF control: `exec` has no modelled grammar so it loads, matches
+/// an inline `exec` seat under #1481, and compile admission refuses the
+/// unconsumed selection.
+pub(crate) fn selecting_exec(template: &std::path::Path) -> Value {
+    let mut adapter: Value = serde_json::from_slice(&std::fs::read(template).unwrap()).unwrap();
+    adapter["provider"] = json!("exec");
+    adapter["models"] = json!({});
+    adapter["judges"] = json!([]);
+    to(&mut adapter, exec());
+    adapter["mcp"] = json!({"inapplicable": "exec runs a command and serves no model"});
+    adapter["native_capabilities"]["known"]["web-search"]["off"] =
+        json!({"selection": {"include": [], "allow": [], "deny": ["web_search"]}});
+    adapter["native_capabilities"]["selection"] = json!({
+        "include": {"flag": "--tools", "separator": ","},
+        "allow": {"flag": "--allow", "separator": ","},
+        "deny": {"flag": "--deny", "separator": ","}});
+    adapter
+}

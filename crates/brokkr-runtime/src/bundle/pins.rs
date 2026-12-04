@@ -14,7 +14,7 @@ use super::{
     built_in_model_driver, command_parts, inline_route_pin, route_pin, CapabilityAdapters,
     ModelPin, SiteFacts,
 };
-use crate::agents::Candidate;
+use crate::agents::{Adapter, Candidate};
 use crate::capabilities::manifest::{ModelPins, Served};
 use crate::capabilities::{harness_of, SiteCapabilities};
 
@@ -53,14 +53,11 @@ fn agent(adapters: CapabilityAdapters<'_>, provider: &str, model: &str) -> Model
 /// its model pin, read as decision 0040 reads it, and its fallback pin; a
 /// pin that cannot be read as one concrete id makes the whole unreadable,
 /// naming its flags. `exec` and a custom command take no model.
-pub(super) fn inline(raw: &Value, adapters: CapabilityAdapters<'_>) -> Vec<ModelPins> {
+pub(super) fn inline(raw: &Value, own: Option<&Adapter>) -> Vec<ModelPins> {
     let parts = command_parts(raw);
     let Some(kind) = built_in_model_driver(&parts) else {
         return exec();
     };
-    let own = adapters
-        .adapters
-        .and_then(|adapters| adapters.adapter(kind));
     let (mut read, mut flags) = (Vec::new(), Vec::new());
     for pin in [
         inline_route_pin(&parts, own),

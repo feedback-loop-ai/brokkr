@@ -14,7 +14,7 @@ const UNLOADED: CapabilityAdapters<'static> = CapabilityAdapters {
 
 fn read(command: &[&str]) -> Vec<ModelPins> {
     let raw = json!({"driver": {"command": command}});
-    inline(&raw, UNLOADED)
+    inline(&raw, None)
 }
 
 #[test]

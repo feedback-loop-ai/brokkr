@@ -3,7 +3,6 @@
 //! (proposed decision 0133).
 
 use std::io::{self, BufRead, BufReader, Cursor, Read, Write};
-use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -713,13 +712,11 @@ fn run_held_on_finishes_transcript_before_joining_stderr_and_classifies_live_ref
     assert!(emitted_steps.contains(&Step::Transcript));
     assert_eq!(invocation.stderr.trim(), "marker-seen");
 
-    let fake_cli = dir.path().join("fake-claude");
-    std::fs::write(
-        &fake_cli,
+    let fake_cli = write_exec_script(
+        dir.path(),
+        "fake-claude",
         "#!/bin/sh\nprintf '%s\\n' '{\"type\":\"rate_limit_event\",\"message\":\"quota exceeded\"}'\nexit 1\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&fake_cli, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
 
     let driver = ClaudeDriver::plain();
     let seat = SeatArgv::parse_for(AdapterKind::Claude, &[]);
@@ -953,11 +950,10 @@ fn wait_for_pidfile(path: &std::path::Path) -> rustix::process::Pid {
     }
 }
 
+/// Stage an executable shim via the crate's child-staged helper (#255) so
+/// parallel tests never hit `ETXTBSY` on a freshly written script.
 fn write_exec_script(dir: &std::path::Path, name: &str, body: &str) -> PathBuf {
-    let path = dir.join(name);
-    std::fs::write(&path, body).unwrap();
-    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
-    path
+    crate::adapters::tests::executable(dir, name, body)
 }
 
 struct DelayedFailingWrite(Duration, io::ErrorKind, &'static str);

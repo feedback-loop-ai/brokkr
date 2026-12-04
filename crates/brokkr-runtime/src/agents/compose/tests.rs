@@ -244,3 +244,81 @@ fn an_effort_flag_that_spells_patch_is_the_second_overlay_and_refuses() {
         }
     );
 }
+
+/// Removal-control invariant for `bundle::reference::check_report_dispatch`
+/// (#1481, decision 0071 ruling 9): every loaded adapter declares a non-empty
+/// `driver` (≥ 1 token) and `compose` places `[model_flag, concrete]` (2
+/// tokens) directly behind it, so every later segment (`route_overlay`,
+/// `effort_flag`, `hands.workspace`, `tool_permissions`) always lands at
+/// index ≥ 3 and cannot alter tokens 1–2.
+#[test]
+fn later_composition_segments_cannot_reach_dispatch_head() {
+    let mut adapter = body(json!(["custom-bin"]), json!({"spark": "contracted"}));
+    adapter["models"] = json!({"m": "spark/x"});
+    adapter["effort_flag"] = json!("driver");
+    adapter["efforts"] = json!(["exec"]);
+    adapter["hands"] = json!({"workspace": ["driver", "exec", "{hands_mcp_json}"]});
+    adapter["tool_permissions"] = json!({
+        "flag": "driver",
+        "separator": ",",
+        "names": {"git": "exec"}
+    });
+    let tree = Tree::new();
+    tree.write("adapters/dsh.json", &adapter);
+    for (name, extra) in [
+        (
+            "with-allow",
+            json!({"tools": {"allow": ["git"], "mcp": []}}),
+        ),
+        (
+            "with-hands",
+            json!({"hands": {"kind": "workspace", "network": false, "binds": []}}),
+        ),
+    ] {
+        let mut agent = json!({
+            "description": "t",
+            "charter": "charters/c.md",
+            "models": ["m"],
+            "efforts": {"m": "exec"},
+        });
+        for (k, v) in extra.as_object().unwrap() {
+            agent[k] = v.clone();
+        }
+        tree.write(&format!("agents/{name}.json"), &agent);
+    }
+    let library = tree.library();
+    let adapters = tree.adapters();
+    for (name, tail) in [
+        ("with-allow", &["driver", "exec"][..]),
+        ("with-hands", &["driver", "exec", "{hands_mcp_json}"][..]),
+    ] {
+        let report = crate::agents::report_narrowed_in(
+            &library,
+            &adapters,
+            &crate::agents::Availability::unspecified(),
+            name,
+            Boundary::Namespace,
+            &crate::agents::LocalTools::default(),
+            &tree.root,
+        )
+        .unwrap();
+        let entry = &report.entries[0];
+        let crate::agents::Lowering::Composed(composition) = &entry.lowering else {
+            panic!("expected composed lowering for {name}");
+        };
+        assert_eq!(composition.segments[0].argv, ["custom-bin"]);
+        assert_eq!(composition.segments[1].argv, ["--model", "spark/x"]);
+        assert_eq!(composition.segments[2].argv, ["driver", "exec"]);
+        assert_eq!(composition.segments[3].argv, tail);
+        let prefix_len = composition.segments[0].argv.len() + composition.segments[1].argv.len();
+        assert!(
+            prefix_len >= 3,
+            "driver + model pin must occupy indices 0..3 so later segments land at >= 3"
+        );
+        assert_eq!(
+            crate::argv::DispatchKind::of(&entry.argv),
+            crate::argv::DispatchKind::Raw,
+            "later segments spelling 'driver'/'exec' cannot change dispatch kind for {name}"
+        );
+    }
+}

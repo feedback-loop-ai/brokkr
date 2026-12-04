@@ -181,8 +181,7 @@ pub(super) fn judge(
     adapters: &Adapters,
     offices: &[String],
 ) -> Result<(), CompileError> {
-    let links = provisional_links(what, command, candidates, adapters)
-        .map_err(CompileError::Provisional)?;
+    let links = provisional_links(what, command, candidates, adapters)?;
     for link in links {
         let (seat, model, adapter) = (
             what.to_string(),
@@ -220,7 +219,7 @@ fn provisional_links<'a>(
     command: &[String],
     candidates: &'a [Candidate],
     adapters: &'a Adapters,
-) -> Result<Vec<Link<'a>>, ProvisionalRefusal> {
+) -> Result<Vec<Link<'a>>, CompileError> {
     if candidates.is_empty() {
         return inline_link(what, command, adapters);
     }
@@ -292,11 +291,11 @@ fn inline_link<'a>(
     what: &str,
     command: &[String],
     adapters: &'a Adapters,
-) -> Result<Vec<Link<'a>>, ProvisionalRefusal> {
+) -> Result<Vec<Link<'a>>, CompileError> {
     let Some(driver) = dispatch_driver(command) else {
         return Ok(Vec::new());
     };
-    let own = adapters.adapter(&driver);
+    let own = super::inline_adapter(what, &driver, adapters)?;
     let declares = |adapter: &&Adapter| !adapter.provisional.is_empty();
     let Some(declarer) = own
         .filter(declares)
@@ -307,16 +306,17 @@ fn inline_link<'a>(
     if own.is_some_and(|own| own.models.is_empty() && own.model_flag.is_none()) {
         return Ok(Vec::new());
     }
-    let pins = inline_pins(what, command, own, &declarer.provider)?;
+    let pins =
+        inline_pins(what, command, own, &declarer.provider).map_err(CompileError::Provisional)?;
     let mut links = Vec::new();
     for (index, (flags, concrete)) in pins.into_iter().enumerate() {
         if !own.is_some_and(|own| own.models.values().any(|id| *id == concrete)) {
-            return Err(ProvisionalRefusal::Undeclared {
+            return Err(CompileError::Provisional(ProvisionalRefusal::Undeclared {
                 seat: what.to_string(),
                 adapter: declarer.provider.clone(),
                 flags,
                 value: concrete,
-            });
+            }));
         }
         links.extend(
             declaring(adapters, own, &concrete).map(|(adapter, model)| Link {

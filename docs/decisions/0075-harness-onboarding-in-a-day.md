@@ -1100,3 +1100,25 @@ What changes:
   capture of a boxed rejoin; a sealed/unsealed store-read control pair on a
   rejoin; version-matching policy beyond exact match; `#1323`; `#1324`; and
   `#1245` remain out of scope of this slice.
+
+## Addendum — 2026-12-03, `driver -- agy` no longer runs the `agy` driver (#1481)
+
+Addendum status: proposed
+
+In the 2026-11-29 addendum's rule R6 note, two paths were named by which a
+command the engine does not read as the `agy` driver could reach the `agy`
+driver and be offered a session outside R5: a wrapper script, and the CLI
+spelling `driver -- agy`. With `#1481`, `brokkr driver` reads its own process
+arguments through the engine's reader (`brokkr_runtime::argv::driver_dispatch`,
+the public entry into `Dispatch::of`) and refuses any spelling whose kind or
+tail differs — including `driver -- agy` — before any harness starts, file is
+written, or protocol line is emitted. That spelling therefore no longer runs
+the `agy` driver. The wrapped-seat case (a custom command or wrapper script
+that itself invokes `brokkr driver agy`) remains unchanged under R6.
+Bundle compilation likewise refuses any seat whose composed command reads as
+a different driver dispatch than its adapter's declared `driver` (for
+example, when `model_flag` or expansion supplies the kind token behind a
+`Raw` declaration), and refuses an inline seat dispatching a built-in driver
+when a loaded library adapter of that kind's name declares a `driver` that
+reads differently, so neither composition nor an inline borrow can pair a
+built-in driver with an adapter declaring another dispatch.

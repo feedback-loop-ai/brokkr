@@ -524,8 +524,23 @@ pub(super) fn boxed_spawn(
     segments: Vec<Segment>,
 ) -> super::SiteSpawn {
     let (workdir, boxed, roots) = (site.workdir, site.boxed, site.roots);
+    let before = crate::argv::DispatchKind::of(&command);
+    let exec = super::is_exec_dispatch(&command);
     let rewalk = super::script_directory(&command, roots);
     let (parts, refusal) = match hands_command(command, Some(spec), workdir, boxed, roots) {
+        Ok(mapped) if !exec => {
+            match crate::argv::check_dispatch_kind(before, crate::argv::DispatchKind::of(&mapped)) {
+                Ok(()) => (super::behind(mapped, &segments), None),
+                Err(mismatch) => (
+                    segments,
+                    Some(format!(
+                        "dispatch refused: hands transport expansion changed the command's \
+                     driver reading from {} to {}",
+                        mismatch.expected, mismatch.actual
+                    )),
+                ),
+            }
+        }
         Ok(mapped) => (super::behind(mapped, &segments), None),
         Err(reason) => (segments, Some(reason.to_string())),
     };
@@ -534,4 +549,41 @@ pub(super) fn boxed_spawn(
         refusal,
         ..super::SiteSpawn::of(parts)
     }
+}
+
+/// Why a candidate composition's dispatch check refuses spawn (#1481).
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub(super) enum ComposedDispatchError {
+    #[error(
+        "dispatch refused: composed candidate carries no driver template segment \
+         to verify its dispatch kind"
+    )]
+    Empty,
+    #[error(
+        "dispatch refused: composed command reads as {composed} while \
+         adapter driver template reads as {declared}"
+    )]
+    Drift {
+        declared: crate::argv::DispatchKind,
+        composed: crate::argv::DispatchKind,
+    },
+}
+
+/// Refuse a candidate composition that carries no opening driver template
+/// segment or whose flattened command reads as a different driver dispatch
+/// than that opening segment (#1481).
+pub(super) fn admit_composed_dispatch(
+    segments: &[Segment],
+    command: &[String],
+) -> Result<Vec<Segment>, ComposedDispatchError> {
+    let Some(driver) = segments.first() else {
+        return Err(ComposedDispatchError::Empty);
+    };
+    crate::argv::check_argv_dispatch(&driver.argv, command).map_err(|mismatch| {
+        ComposedDispatchError::Drift {
+            declared: mismatch.expected,
+            composed: mismatch.actual,
+        }
+    })?;
+    Ok(segments.to_vec())
 }
