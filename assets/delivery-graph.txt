@@ -1,0 +1,17 @@
+$ brokkr stats graph --range 30d
+
+             153              121           13 ↻12      12
+   ∙ 108 · 23m──ᐳ∙ 105 · 1h 13m──ᐳ∙ 92 · 24m──ᐳ∙ 13 · 0m──ᐳ⏺ 12 · 0m
+    implement       verify         review        ship       ⊗ done
+        ├ᐸ─── ×18 ─────╯              │
+        ├ᐸ─────────── ×38 ────────────┤
+        ╰─ 4 ─ᐳ ⊗ stop                ╰─ 57 ─ᐳ ⊗ stop
+   ⏺ 61 · 0m
+    ⊗ stop
+  implement ──ᐳ review  3
+  review ⊙ park  10 · REVIEW-REFORGE-EXHAUSTED-MEDIUM
+
+nodes: runs entered · median stay · ∙ a live run · · never entered
+arrows: runs moved · ↻ to itself · ×n back · none where no run moved
+⊗ a terminal · ╰─ n ─ᐳ ⊗ the road down to one beneath the row
+› ‹ a rail the next continues, with its arrows and arcs

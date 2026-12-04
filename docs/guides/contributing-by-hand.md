@@ -321,8 +321,8 @@ or not.
 cargo +1.89.0 check --workspace --all-targets --all-features --locked
 ```
 
-The README's badge says 1.89+, and this check is what makes that a fact
-rather than prose. CI installs 1.89.0 and runs this same command, across
+`Cargo.toml` says `rust-version = "1.89"`, and this check is what makes
+that a fact rather than prose. CI installs 1.89.0 and runs this same command, across
 all targets and features. The explicit `+1.89.0` is needed
 in both places because `rust-toolchain.toml` selects the newer stable pin,
 which would not notice.
@@ -331,7 +331,7 @@ A refusal here is almost always a language or standard-library feature
 newer than 1.89, or a dependency bump that raised its own MSRV. The fix
 is to use the older form, or — if the newer floor is genuinely
 necessary — to say so in the pull request and let the operator rule on
-moving the badge, the CI pin and the README together. Do not raise the
+moving `rust-version` and the CI pin together. Do not raise the
 floor silently.
 
 ### The bundles compile
@@ -871,7 +871,7 @@ that was not true before, and what it deliberately does not do.>
 `<area>` is the part of the tree the change lands in — `engine`,
 `store`, `view`, `tui`, `cli`, `docs`, `recipes`, `protocol` — and may
 be a comma-separated list for a change that crosses several. Cite
-decisions by number where one governs the change; the README, the error
+decisions by number where one governs the change; the guides, the error
 messages and the tests all do, and they all mean the same paragraph.
 
 ### Signing: what you actually need to do
@@ -1000,7 +1000,7 @@ directory of `docs/` or every tracked file must be in it.
 
 Every semantic change is a numbered operator ruling in
 [`docs/decisions/`](../decisions/), kept in full and cited by number
-in the code that enforces it. That is why the README, an error message
+in the code that enforces it. That is why a guide, an error message
 and a test can all say "decision 0007" and mean one paragraph.
 
 The rule that matters to you: **an author may write a decision, only

@@ -1,8 +1,14 @@
-<p align="center"><img src="assets/logo.svg" width="132" alt="Brokkr — sealed anvil mark, terminal rail node pulsing"></p>
-
-# Brokkr
-
-**Delivery-as-code for coding agents, compiled.**
+<p align="center"><img src="assets/logo.svg" width="112" alt="Brokkr — sealed anvil mark, terminal rail node pulsing"></p>
+<h1 align="center">Brokkr</h1>
+<h3 align="center">Delivery-as-code for coding agents, compiled.</h3>
+<p align="center">
+  <a href="https://github.com/feedback-loop-ai/brokkr/actions/workflows/ci.yml"><img src="https://github.com/feedback-loop-ai/brokkr/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status on main"></a>
+  <a href="https://github.com/feedback-loop-ai/brokkr/releases/latest"><img src="https://img.shields.io/github/v/release/feedback-loop-ai/brokkr?label=release&color=7c5cff" alt="Latest release"></a>
+  <a href="scripts/coverage-exact.sh"><img src="https://img.shields.io/badge/coverage-100%25-2ea043" alt="Test coverage: 100%"></a>
+  <a href="https://github.com/feedback-loop-ai/brokkr/releases/latest"><img src="https://img.shields.io/badge/runs%20on-Linux%20%C2%B7%20macOS-64748b" alt="Runs on Linux and macOS"></a>
+  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-64748b" alt="License: MIT or Apache-2.0"></a>
+</p>
+<p align="center"><a href="#install">Install</a> · <a href="#quickstart">Quickstart</a> · <a href="docs/guides/README.md">Guides</a> · <a href="docs/status.md">What works today</a> · <a href="docs/releases/v0.17.0.md">New in v0.17.0</a></p>
 
 Stop letting AI agents grade their own homework. Brokkr compiles your software delivery lifecycle, from accepted spec to production, into a checked state machine where agents and deterministic tools each own a step, and nothing verifies its own work.
 
@@ -12,124 +18,112 @@ Stop letting AI agents grade their own homework. Brokkr compiles your software d
 - **Every run accounted for.** [Tokens, time and rework](docs/guides/read-surfaces.md) per step, per model and per run, and cost where the provider reports it, read back from a [journal you can replay and audit](docs/guides/journal-and-verification.md).
 - **Up in minutes.** One binary, about a 15 MB download, no server. [`brokkr init`](docs/guides/quickstart.md) scaffolds a minimal workflow and proves it compiles. CI holds Brokkr's own install and first-run overhead to [one and five minutes](scripts/bootstrap-bench.sh).
 
-[![ci](https://github.com/feedback-loop-ai/brokkr/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/feedback-loop-ai/brokkr/actions/workflows/ci.yml)
-[![release](https://img.shields.io/github/v/release/feedback-loop-ai/brokkr?label=release&color=blue)](https://github.com/feedback-loop-ai/brokkr/releases/latest)
-[![license: MIT OR Apache-2.0](https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue)](#license)
-[![clippy · -D warnings](https://img.shields.io/badge/clippy%20%C2%B7%20--D%20warnings-orange)](.github/workflows/ci.yml)
-[![coverage · literal 100%](https://img.shields.io/badge/coverage%20%C2%B7%20literal%20100%25-brightgreen)](scripts/coverage-exact.sh)
-[![deps · permissive-only](https://img.shields.io/badge/deps%20%C2%B7%20permissive--only-brightgreen)](deny.toml)
-[![platforms](https://img.shields.io/badge/linux%20x86__64%2Faarch64%20%C2%B7%20macos%20x86__64%2Farm64-blue)](https://github.com/feedback-loop-ai/brokkr/releases/latest)
-[![rust](https://img.shields.io/badge/rust-1.89%2B-orange)](Cargo.toml)
-
-The [v0.17.0 “Mjölnir” release](docs/releases/v0.17.0.md) puts the
-journal's storage behind three ports, adds `--store` backend selection
-for reads, `queue add|list|cooldowns` (`sqlite:`, `fs:`, `postgres://`)
-and `journal reindex` (`fs:`, `postgres://`), adds `journal migrate`
-(`--from`/`--to`) to copy into `fs:` or PostgreSQL (while `run`,
-`resume`, `queue dispatch` and `queue sweep` still open `forge.db`,
-[#1455](https://github.com/feedback-loop-ai/brokkr/issues/1455)),
-lowers the published Linux binaries' glibc floor to 2.28
-([#1530](https://github.com/feedback-loop-ai/brokkr/issues/1530)),
-splits `brokkr-protocol` into wire, hands and drivers crates (with per-harness modules in `brokkr-drivers`), holds
-provider waits as waiting and lets operator `retry` lift them (queue
-storage v8), binds judge and ship to what verification passed, adds a
-host secrets store with dsh boxed-hands route-credential delivery
-([#1461](https://github.com/feedback-loop-ai/brokkr/issues/1461)), adds
-`brokkr stats graph`, and rejoins Antigravity CLI 1.5.20 work seats both
-unboxed and boxed.
-[v0.16.1](docs/releases/v0.16.1.md) added `brokkr orders` and
-per-provider tool dialects under `forge.realms/v9`.
-
 ## Install
 
-Pick one channel. Each row is the channel's published command; the availability labels and the checksum-first release path are explained in the [quickstart](docs/guides/quickstart.md#step-1--install).
+```sh
+brew install feedback-loop-ai/tap/brokkr
+```
 
-| Channel | One command | Availability |
-|---|---|---|
-| Release tarball (Linux x86_64) | `curl -LO https://github.com/feedback-loop-ai/brokkr/releases/latest/download/brokkr-linux-x86_64.tar.gz && curl -LO https://github.com/feedback-loop-ai/brokkr/releases/latest/download/SHA256SUMS && sha256sum --ignore-missing -c SHA256SUMS && tar xzf brokkr-linux-x86_64.tar.gz` | working today |
-| cargo-binstall | `cargo binstall brokkr-cli` | live — the workspace's crates are on crates.io from v0.9.1, published by the release workflow at each tag (seven until v0.16.1; `brokkr-store-pg`, `brokkr-hands` and `brokkr-drivers` make ten from v0.17.0) |
-| Nix | `nix profile install github:feedback-loop-ai/brokkr` | live from v0.9.0 — the release renders the flake digests and opens their pull request; nix reads the default branch |
-| apt (repository configured) | `sudo apt-get install brokkr` | live from v0.9.0 — a signed repository on GitHub Pages; the one-time keyring and source lines are in [packaging/README.md](packaging/README.md) |
-| dnf (repository configured) | `sudo dnf install brokkr` | live from v0.9.0 — same site, same signature; the repo file is in [packaging/README.md](packaging/README.md) |
-| Homebrew | `brew install feedback-loop-ai/tap/brokkr` | live from v0.9.0 — the tap is bumped by the release and merged by the operator |
+Homebrew covers macOS and Linux. Or use the package manager you already have:
 
-On Windows, use WSL2: it is Linux, and every Linux row above serves it (decision [0063](docs/decisions/0063-windows-is-not-a-host.md)).
+| Channel | Command |
+|---|---|
+| apt | `sudo apt-get install brokkr` |
+| dnf | `sudo dnf install brokkr` |
+| Nix | `nix profile install github:feedback-loop-ai/brokkr` |
+| Cargo | `cargo binstall brokkr-cli` |
 
-## 60-second bootstrap
+<details>
+<summary>No package manager? Download the release, check it, unpack it</summary>
 
-Sixty seconds from a fresh machine to a lit run, then five minutes to a completed run. Both budgets are measured in CI on Ubuntu and macOS by [`scripts/bootstrap-bench.sh`](scripts/bootstrap-bench.sh), which prints what it mocks. You need:
+```sh
+curl -LO https://github.com/feedback-loop-ai/brokkr/releases/latest/download/brokkr-linux-x86_64.tar.gz \
+  && curl -LO https://github.com/feedback-loop-ai/brokkr/releases/latest/download/SHA256SUMS \
+  && sha256sum --ignore-missing -c SHA256SUMS \
+  && tar xzf brokkr-linux-x86_64.tar.gz
+```
+
+The [latest release](https://github.com/feedback-loop-ai/brokkr/releases/latest) has an archive for each platform. Put `brokkr` on your `PATH`; the [quickstart](docs/guides/quickstart.md#step-1--install) also shows how to check the build's signed provenance.
+</details>
+
+<sub>Every channel serves the same attested release binary: Linux x86_64 and aarch64 (glibc 2.28 or newer), macOS Apple silicon and Intel. apt and dnf need a [one-time repository setup](packaging/README.md#using-the-channels). Homebrew, apt, dnf and Nix are live from v0.9.0, crates.io from v0.9.1. WSL2 is Linux, and every Linux channel serves it.</sub>
+
+## Quickstart
+
+You need `git`, `bash`, a repository you are willing to let an agent edit, and `claude` or `codex` on your `PATH` (`dsh` can join either, but cannot review alone). Linux also needs bubblewrap 0.11 or newer; macOS needs nothing more.
+
+```sh
+brokkr doctor                        # checks tools, drivers and models; runs no agent
+cd your-repo && brokkr init .        # scaffolds one .brokkr/ folder for your stack
+git add .brokkr/ && git commit -m "starter bundle"   # ship needs a clean tree
+brokkr stats graph                   # draws the workflow you just compiled
+brokkr run --feature "add one visible improvement"
+brokkr runs inspect --run latest     # the proof, read back from the journal
+```
+
+`runs inspect` shows each step's model, turns and tokens, the rule behind every move, and the path the run took. The run's [exit code](docs/reference/cli.md#exit-codes) says whether it completed, parked for you or stopped. The [full quickstart](docs/guides/quickstart.md) covers `init` per stack, parks, the read surfaces and the evidence commands.
+
+<details>
+<summary>Requirements in full</summary>
 
 - **Every host:** `git`, `bash`, a git repository you are willing to let an agent edit, and `claude` or `codex` on `PATH`. `init` scaffolds for the first of `claude`, `codex` or `dsh` it finds, or for the one `--cli` names; `--cli` may name several, the first hired from and the rest given their adapters. `dsh` alone is not enough: it cannot hold the review gate, because its adapter is untrusted and names no judges, so a dsh scaffold keeps the reviewer on `claude`.
 - **Linux:** bubblewrap (`bwrap`) 0.11 or newer on `PATH`, with unprivileged user namespaces allowed, on Linux 5.11 or newer, whose `close_range` with `CLOSE_RANGE_CLOEXEC` the box needs; an older kernel fails every boxed launch with `hands could not spawn bwrap: Invalid argument (os error 22)` (or `Function not implemented (os error 38)` before 5.9). The scaffold's verify and ship gates run boxed under the default `namespace` boundary. A codex scaffold's model seats run their commands in that box too.
 - **macOS:** nothing more. `init` declares the `harness` boundary, because `namespace` is Linux-only, so verify and ship run their pinned scripts unboxed.
+</details>
 
-```mermaid
-flowchart LR
-  subgraph a["≤ 60 s — measured"]
-    direction LR
-    install["1 · install<br/>the verified tarball above"] --> doctor["2 · brokkr doctor<br/>tools · drivers · models"]
-  end
-  subgraph b["≤ 5 min to the first effect — measured"]
-    direction LR
-    init["3 · brokkr init .<br/>a recipe for your stack"] --> run["4 · brokkr run<br/>implement → verify → review → ship"]
-  end
-  doctor --> init
-  run --> inspect["5 · brokkr runs inspect<br/>the proof, from the journal"]
-```
+<details>
+<summary>Trying it inside a clone of this repository?</summary>
 
-```console
-brokkr doctor                       # ok / warn / MISSING per tool and driver; executes no agent
-cd your-repo && brokkr init .       # writes one .brokkr/ folder: bundle.json, policy.json, realms.json, agents/, adapters/, scripts/, .gitignore (and dialects/ for a spec repo) — open it
-git add .brokkr/ && git commit -m "starter bundle"   # ship closes out on a clean tree; .brokkr/state/ stays ignored
-brokkr run --feature "add one visible improvement" && brokkr runs inspect --run latest
-```
+Skip `init`: `brokkr run --recipe brokkr-fast --repo . --feature "…"` resolves the library's own Rust recipe under `./recipes`. `fast` and `node` are Brokkr's two portable recipes, which also install onto the shelf of any folder `brokkr init` made; the rest are Brokkr-only.
+</details>
 
-From a clone of this repository skip `init`: `brokkr run --recipe brokkr-fast --repo . --feature "…"` resolves the library's own Rust recipe under `./recipes`. `fast` and `node` are Brokkr's two portable recipes, which also install onto the shelf of any folder `brokkr init` made; the rest are Brokkr-only ([decision 0087](docs/decisions/0087-the-base-offices-are-the-ones-init-writes.md) ruling 5). Its [exit code](docs/reference/cli.md#exit-codes) says whether the run completed, parked for you or stopped; every verb and flag is in the [CLI reference](docs/reference/cli.md).
+## A month of real runs
 
-The inspection is derived from the journal; it shows the reviewer's verdict, the exact rule that accepted it and the phase graph. The sample is abridged: a real trail lists every event, and each finished seat carries its duration.
+<p align="center"><img src="assets/delivery-graph.svg" width="664" alt="Terminal print of brokkr stats graph over 30 days. 108 runs entered implement, 105 verify, 92 review, 13 ship and 12 done. Verify sent work back to implement 18 times and review 38 times. Review stopped 57 runs and implement 4."></p>
+
+That is Brokkr's own drawing of the workflow that ships Brokkr itself, with a month of its real traffic: 108 runs from 3 November to 3 December 2026, read back from the journal. One agent writes, the test suite verifies, three other models review, and a script ships. The tests sent work back 18 times and the reviewers 38 times. The reviewers refused 57 runs outright, and 12 shipped. A refused run comes back as a new run, so these count rounds, not stories. All 2.8 billion tokens are accounted for.
+
+<details>
+<summary>The same month in numbers: the tables <code>brokkr stats graph --range 30d</code> prints under the drawing</summary>
 
 ```text
-run  add-one-visible-improvement-8bf6d692
-     status completed · ending shipped · phase done · seq 31
-ruling  SHIP-COMPLETE  ship → done · shipped
+STATE      ENTERED  MEDIAN     P90          COST                              TOKENS  CACHE
+implement      108     23m     51m  not reported  Σ 1579.27M tok ↑ 1566.25M ↓ 13.02M  96.4%
+verify         105  1h 13m  1h 16m  not reported                                   —      —
+review          92     24m     34m  not reported  Σ 1226.05M tok ↑ 1215.96M ↓ 10.09M  93.8%
+stop            61      0m      0m  not reported                                   —      —
+ship            13      0m      0m  not reported                                   —      —
+done            12      0m      0m  not reported                                   —      —
 
-seats
-  participant status    attempts turns cost activity
-  implement   succeeded 1        —     —    complete
-  verify      succeeded 1        —     —    pass
-  review      succeeded 1        —     —    clean
-  ship        succeeded 1        —     —    shipped
-
-trail
-  22 transition/decided REVIEW-CLEAN-NO-FIXES review → ship · clean
-  29 transition/decided SHIP-COMPLETE ship → done · shipped
-  31 run/completed      completed
-
-graph
-  implement ×1 → verify ×1 → review ×1 → ship ×1 → done ×1  ←current
+RULE                             COUNT  FROM       TO         KIND
+IMPL-OK                            153  implement  verify     forward
+VERIFY-PASS                        121  verify     review     forward
+VERIFY-FAIL                         18  verify     implement  back
+REVIEW-SECURITY-HOLD                57  review     stop       terminal
+REVIEW-REFORGE                      38  review     implement  back
+REVIEW-REFORGE-EXHAUSTED-MEDIUM     10  review     park       self
+REVIEW-RESIDUAL-OK                  10  review     ship       forward
+SHIP-READY                          12  ship       ship       self
+SHIP-COMPLETE                       12  ship       done       terminal
+IMPL-BLOCKED                         4  implement  stop       terminal
+IMPL-OK-DOCS-RETURN                  3  implement  review     forward
+REVIEW-REFORGE-EXHAUSTED-DEBT        1  review     ship       forward
+REVIEW-CLEAN                         2  review     ship       forward
+ends   12 done · 61 stop by a rule · 15 stopped by you · 20 open
+ledger 12 of 69 shipped (17%) · 19 excluded: 4 blocked, 3 delivered-elsewhere, 12 withdrawn · 0 unclassified
 ```
-
-The [full quickstart](docs/guides/quickstart.md) covers `init` per stack, parks, the read surfaces and the evidence commands.
+</details>
 
 ## Read next
 
-- [Guides](docs/guides/README.md) — the task map: first run, recipes, agents, adapters, secrets, journals and repository anatomy.
-- [What works today](docs/status.md) — per harness: gates, hands, native powers, resume, telemetry, secrets and web search, with every known limitation linked to its issue.
-- [Security model](docs/security-model.md) — what the box does and does not contain, how secrets flow, and how seat output is treated.
-- [Decision record](docs/decisions/README.md) — the constitution: every semantic rule, its status and its enforcement binding.
-- [Research registry](docs/research/README.md) — source-backed findings and comparisons, including GitHub peers for graphs, agents and charters.
-- [Essays](docs/essays/README.md) — the paradigm argued against the repository's own history and evidence.
-- [Lore](docs/lore/README.md) — why Brokkr works the bellows, and why story is commentary rather than specification.
-- [Evidence shelf](docs/evidence/README.md) — redacted journal exports that let the project's claims be inspected.
-- [Contributing](CONTRIBUTING.md) — the mandatory sixty-second path from a fork to a pull request backed by a completed Brokkr run.
-- [Architecture](ARCHITECTURE.md) — the implemented crates, journal, effect discipline and verification layers.
+| Use it | Trust it | Understand it |
+|---|---|---|
+| **[Guides](docs/guides/README.md)**<br>First run, recipes, agents, adapters, secrets and journals. | **[What works today](docs/status.md)**<br>Per harness, with every known limit linked to its issue. | **[Architecture](ARCHITECTURE.md)**<br>The crates, the journal and the verification layers. |
+| **[CLI reference](docs/reference/cli.md)**<br>Every verb, every flag, every exit code. | **[Security model](docs/security-model.md)**<br>What the box contains, how secrets flow, how agent output is treated. | **[Decision record](docs/decisions/README.md)**<br>Every semantic rule, its status and what enforces it. |
+| **[Release notes](docs/releases/v0.17.0.md)**<br>v0.17.0 “Mjölnir”: storage you choose, a lower glibc floor. | **[Evidence shelf](docs/evidence/README.md)**<br>Redacted journal exports that let the claims be inspected. | **[Essays](docs/essays/README.md)**, **[research](docs/research/README.md)** and **[lore](docs/lore/README.md)**<br>The argument, the sources and the story. |
 
-## Acknowledgments
-
-The standing-overseer concept reached this product by way of the lieutenant in Robert C. Martin's [SwarmForge](https://github.com/unclebob/swarm-forge), as [decision 0019 ruling 7](docs/decisions/0019-brokkr.md#decision) records. The idea is credited here and nothing else is taken: SwarmForge carries no license, which means all rights reserved, so no code, scripts, prompts or prose from it has entered — or may enter — this tree.
-
-**Muninn** is an independent design with an inverted authority model, described in decision 0020 (amended for the crossings a map draws by decision 0059) and built as `brokkr runs muninn`: it reads the journal and the world's crossings, proposes to the operator, and rules nothing.
+Want to change Brokkr itself? [Contributing](CONTRIBUTING.md) is the path from a fork to a pull request backed by a completed Brokkr run.
 
 ## License
 
-Licensed under [Apache-2.0](LICENSE-APACHE) OR [MIT](LICENSE-MIT), at your option; [decision 0018](docs/decisions/0018-dual-license.md) records why.
+Licensed under [Apache-2.0](LICENSE-APACHE) OR [MIT](LICENSE-MIT), at your option.

@@ -10,6 +10,10 @@
 //! sequence against the `forge-driver` contracts, and the policy inputs
 //! against core's engine-owned inputs. A diagram of a structure that
 //! gains a check later is added to this file.
+//!
+//! Decision 0134 admits one picture that is not mermaid: the front page's
+//! drawing, `brokkr stats graph`'s print rendered on a character grid. It
+//! is rendered here from the print kept beside it and held to it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -490,7 +494,8 @@ fn the_phase_diagram_is_the_fast_table() {
 }
 
 /// Ruling 2's determinable edge: the architecture page stays a page of
-/// pictures with prose around them, and the front page carries one. Its
+/// pictures with prose around them, and the front page carries one: a
+/// mermaid block, or the drawing decision 0134 ruling 1 admits. Its
 /// word cap went with its verb list (#364): the verbs live in the
 /// generated CLI reference, and the page is the as-built map.
 #[test]
@@ -500,10 +505,711 @@ fn the_architecture_page_is_pictures_first() {
         mermaid_blocks(&architecture).len() >= 6,
         "ARCHITECTURE.md lost its diagrams"
     );
+    let front = read("README.md");
     assert!(
-        !mermaid_blocks(&read("README.md")).is_empty(),
-        "the front page lost its bootstrap picture"
+        !mermaid_blocks(&front).is_empty() || front.contains(&format!("<img src=\"{DRAWING}\"")),
+        "the front page lost its picture"
     );
+}
+
+/// The front page's drawing and the print it is rendered from (decision
+/// 0134 ruling 1).
+const DRAWING: &str = "assets/delivery-graph.svg";
+const PRINT: &str = "assets/delivery-graph.txt";
+
+/// The rendering's measures in tenths of a pixel, so it is whole-number
+/// arithmetic and one byte sequence on every host: a cell's width, a
+/// row's height, the baseline's drop within a row, and the window's side,
+/// top and bottom padding and title bar.
+const CELL: usize = 90;
+const ROW: usize = 190;
+const BASELINE: usize = 123;
+const SIDE: usize = 260;
+const TOP: usize = 220;
+const BOTTOM: usize = 200;
+const BAR: usize = 380;
+
+/// The window's inks: the print, the legend under it, and the prompt.
+const INK: &str = "#e9e7f5";
+const DIM: &str = "#8f8ca8";
+const PROMPT: &str = "#45e08c";
+
+/// `tenths` of a pixel as an SVG length.
+fn px(tenths: usize) -> String {
+    format!("{}.{}", tenths / 10, tenths % 10)
+}
+
+/// Whether a terminal draws `c` in one cell, which is the only width
+/// this renderer places: a combining mark, a wide character or an emoji
+/// in the print is refused, never drawn out of line.
+fn one_cell(c: char) -> bool {
+    !matches!(
+        u32::from(c),
+        0x0300..=0x036F
+            | 0x1100..=0x115F
+            | 0x200B..=0x200F
+            | 0x2E80..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE00..=0xFE6F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F000..=0x3FFFF
+    )
+}
+
+/// One row of the print as SVG text: every character that is not a space
+/// at the centre of its own cell, so no font's advance moves the next.
+fn row_svg(line: &str, row: usize, fill: &str) -> String {
+    let placed: Vec<(usize, char)> = line
+        .chars()
+        .enumerate()
+        .filter(|(_, c)| *c != ' ')
+        .collect();
+    let xs: Vec<String> = placed
+        .iter()
+        .map(|(column, _)| px(SIDE + (2 * column + 1) * CELL / 2))
+        .collect();
+    let text: String = placed
+        .iter()
+        .map(|(_, c)| match c {
+            '&' => "&amp;".to_string(),
+            '<' => "&lt;".to_string(),
+            '>' => "&gt;".to_string(),
+            c => c.to_string(),
+        })
+        .collect();
+    let y = px(BAR + TOP + row * ROW + BASELINE);
+    format!(
+        "<text x=\"{}\" y=\"{y}\" fill=\"{fill}\">{text}</text>\n",
+        xs.join(" ")
+    )
+}
+
+/// `print` as a terminal window in SVG. The print is three blocks with a
+/// blank line between them: the command, the drawing and its legend.
+fn terminal_svg(print: &str) -> String {
+    let lines: Vec<&str> = print.lines().collect();
+    assert!(
+        lines.iter().flat_map(|line| line.chars()).all(one_cell),
+        "{PRINT} holds a character this renderer cannot place in one cell"
+    );
+    assert!(
+        lines[0].starts_with("$ ") && lines.iter().filter(|line| line.is_empty()).count() == 2,
+        "{PRINT} is a command, a drawing and a legend, a blank line between them"
+    );
+    let columns = lines.iter().map(|line| line.chars().count()).max();
+    let width = (columns.unwrap_or(0) * CELL + 2 * SIDE) / 10;
+    let height = (BAR + TOP + lines.len() * ROW + BOTTOM) / 10;
+    let mut svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-labelledby="t">
+<title id="t">brokkr stats graph: the delivery graph of the workflow that ships Brokkr, with 30 days of real traffic</title>
+<rect x="0.5" y="0.5" width="{}" height="{}" rx="12" fill="#13121c" stroke="#34324a"/>
+<path d="M0.5 {bar}H{}.5" stroke="#2a2840"/>
+<circle cx="22" cy="19" r="6" fill="#ff5f57"/><circle cx="42" cy="19" r="6" fill="#febc2e"/><circle cx="62" cy="19" r="6" fill="#28c840"/>
+<text x="{}" y="24" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="{DIM}">brokkr stats graph</text>
+<g font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="15" text-anchor="middle">
+"##,
+        width - 1,
+        height - 1,
+        width - 1,
+        px(width * 5),
+        bar = BAR / 10,
+    );
+    let mut block = 0;
+    for (row, line) in lines.iter().enumerate() {
+        match (line.is_empty(), block) {
+            (true, _) => block += 1,
+            (false, 0) => {
+                svg.push_str(&row_svg("$", row, PROMPT));
+                svg.push_str(&row_svg(&line.replacen('$', " ", 1), row, INK));
+            }
+            (false, 1) => svg.push_str(&row_svg(line, row, INK)),
+            (false, _) => svg.push_str(&row_svg(line, row, DIM)),
+        }
+    }
+    svg.push_str("</g>\n</svg>\n");
+    svg
+}
+
+type EdgeKey = (String, String, String);
+
+struct RailState {
+    name: String,
+    center: usize,
+    terminal: bool,
+}
+
+struct DrawnGraph {
+    range_days: u64,
+    nodes: BTreeMap<String, (u64, String)>,
+    edges: BTreeMap<EdgeKey, u64>,
+    park_rules: BTreeMap<String, u64>,
+}
+
+struct FrontTables {
+    nodes: BTreeMap<String, (u64, String)>,
+    edges: BTreeMap<EdgeKey, u64>,
+    rules: BTreeMap<String, u64>,
+    total_tokens_hundredths_m: u64,
+    ends: String,
+    ledger: String,
+    mismatches: Vec<String>,
+}
+
+fn edge_key(from: &str, to: &str, kind: &str) -> EdgeKey {
+    (from.to_string(), to.to_string(), kind.to_string())
+}
+
+fn parse_node_badge(segment: &str) -> (u64, String) {
+    let body = segment.trim().trim_start_matches(['∙', '⏺', '·']).trim();
+    let (entered, median) = body
+        .split_once(" · ")
+        .unwrap_or_else(|| panic!("malformed node badge: {segment}"));
+    (
+        entered.trim().parse().expect("node entered count"),
+        median.trim().to_string(),
+    )
+}
+
+fn parse_rail_names(line: &str) -> Vec<RailState> {
+    let chars: Vec<char> = line.chars().collect();
+    let mut rail = Vec::new();
+    let mut i = 0;
+    let mut saw_terminal = false;
+    while i < chars.len() {
+        if chars[i] == '⊗' {
+            saw_terminal = true;
+            i += 1;
+        } else if chars[i].is_ascii_alphabetic() {
+            let start = i;
+            while i < chars.len() && (chars[i].is_ascii_alphanumeric() || chars[i] == '-') {
+                i += 1;
+            }
+            rail.push(RailState {
+                name: chars[start..i].iter().collect(),
+                center: usize::midpoint(start, i),
+                terminal: std::mem::take(&mut saw_terminal),
+            });
+        } else {
+            i += 1;
+        }
+    }
+    rail
+}
+
+fn nearest_rail(rail: &[RailState], col: usize) -> &str {
+    rail.iter()
+        .min_by_key(|state| state.center.abs_diff(col))
+        .expect("non-empty rail")
+        .name
+        .as_str()
+}
+
+fn parse_top_row(line: &str, rail: &[RailState], edges: &mut BTreeMap<EdgeKey, u64>) {
+    let chars: Vec<char> = line.chars().collect();
+    let mut forward_counts = Vec::new();
+    let mut i = 0;
+    while i < chars.len() {
+        if chars[i].is_whitespace() {
+            i += 1;
+            continue;
+        }
+        let start = i;
+        while i < chars.len() && !chars[i].is_whitespace() {
+            i += 1;
+        }
+        let token: String = chars[start..i].iter().collect();
+        if let Some(rest) = token.strip_prefix('↻') {
+            let state = nearest_rail(rail, usize::midpoint(start, i));
+            edges.insert(
+                edge_key(state, state, "self"),
+                rest.parse().expect("self n"),
+            );
+        } else {
+            forward_counts.push(token.parse::<u64>().expect("rail edge count"));
+        }
+    }
+    assert_eq!(
+        forward_counts.len() + 1,
+        rail.len(),
+        "rail edge count mismatch"
+    );
+    for (pair, count) in rail.windows(2).zip(forward_counts) {
+        let kind = if pair[1].terminal {
+            "terminal"
+        } else {
+            "forward"
+        };
+        edges.insert(edge_key(&pair[0].name, &pair[1].name, kind), count);
+    }
+}
+
+fn parse_back_arc(line: &str, rail: &[RailState], edges: &mut BTreeMap<EdgeKey, u64>) {
+    let to_col = line.chars().position(|c| c == '├').expect("back-arc head");
+    let from_col = line
+        .chars()
+        .enumerate()
+        .skip(to_col + 1)
+        .find_map(|(col, c)| matches!(c, '╯' | '┤').then_some(col))
+        .expect("back-arc tail");
+    let digits: String = line
+        .split_once('×')
+        .expect("back-arc count")
+        .1
+        .chars()
+        .take_while(char::is_ascii_digit)
+        .collect();
+    let count: u64 = digits.parse().expect("back-arc number");
+    edges.insert(
+        edge_key(
+            nearest_rail(rail, from_col),
+            nearest_rail(rail, to_col),
+            "back",
+        ),
+        count,
+    );
+}
+
+fn parse_drop_downs(line: &str, rail: &[RailState], edges: &mut BTreeMap<EdgeKey, u64>) {
+    for (char_col, (byte_idx, ch)) in line.char_indices().enumerate() {
+        if ch != '╰' {
+            continue;
+        }
+        let rest = line[byte_idx..]
+            .strip_prefix("╰─ ")
+            .expect("drop-down prefix");
+        let (count_str, after) = rest.split_once(" ─ᐳ ⊗ ").expect("drop-down target");
+        let count: u64 = count_str.trim().parse().expect("drop-down count");
+        let target = after.split_whitespace().next().expect("drop-down state");
+        edges.insert(
+            edge_key(nearest_rail(rail, char_col), target, "terminal"),
+            count,
+        );
+    }
+}
+
+fn parse_below_rail(
+    lines: &[&str],
+    rail: &[RailState],
+    nodes: &mut BTreeMap<String, (u64, String)>,
+    edges: &mut BTreeMap<EdgeKey, u64>,
+    park_rules: &mut BTreeMap<String, u64>,
+) {
+    for (idx, line) in lines.iter().enumerate() {
+        if line.contains("├ᐸ") && line.contains('×') {
+            parse_back_arc(line, rail, edges);
+        } else if line.contains("╰─ ") {
+            parse_drop_downs(line, rail, edges);
+        } else if let Some((from, rhs)) = line.split_once(" ⊙ ") {
+            let (left, rule) = rhs.split_once(" · ").expect("park rule line");
+            let mut parts = left.split_whitespace();
+            let target = parts.next().expect("park target");
+            let count: u64 = parts.next().expect("park count").parse().expect("park n");
+            edges.insert(edge_key(from.trim(), target, "self"), count);
+            park_rules.insert(rule.trim().to_string(), count);
+        } else if let Some((from, rhs)) = line.split_once("──ᐳ") {
+            let mut parts = rhs.split_whitespace();
+            let target = parts.next().expect("skip target");
+            let count: u64 = parts.next().expect("skip count").parse().expect("skip n");
+            edges.insert(edge_key(from.trim(), target, "forward"), count);
+        } else if line.trim_start().starts_with('⏺') {
+            let next = lines[idx + 1]
+                .trim()
+                .strip_prefix('⊗')
+                .expect("terminal name");
+            nodes.insert(next.trim().to_string(), parse_node_badge(line));
+        }
+    }
+}
+
+fn parse_drawn_graph(print: &str) -> DrawnGraph {
+    let blocks: Vec<Vec<&str>> = print
+        .split(
+            "
+
+",
+        )
+        .map(|b| b.lines().collect())
+        .collect();
+    let range_days = blocks[0][0]
+        .split_once("--range ")
+        .and_then(|(_, rest)| rest.split_whitespace().next())
+        .and_then(|tok| tok.strip_suffix('d'))
+        .expect("command --range days")
+        .parse()
+        .expect("range days");
+    let drawing = &blocks[1];
+    let rail = parse_rail_names(drawing[2]);
+    let mut nodes = BTreeMap::new();
+    let rail_badges: Vec<&str> = drawing[1].split("──ᐳ").collect();
+    assert_eq!(rail_badges.len(), rail.len(), "rail badge count mismatch");
+    for (state, badge) in rail.iter().zip(rail_badges) {
+        nodes.insert(state.name.clone(), parse_node_badge(badge));
+    }
+    let mut edges = BTreeMap::new();
+    let mut park_rules = BTreeMap::new();
+    parse_top_row(drawing[0], &rail, &mut edges);
+    parse_below_rail(
+        &drawing[3..],
+        &rail,
+        &mut nodes,
+        &mut edges,
+        &mut park_rules,
+    );
+    DrawnGraph {
+        range_days,
+        nodes,
+        edges,
+        park_rules,
+    }
+}
+
+fn parse_million_hundredths(token: &str) -> Option<u64> {
+    let (whole, frac) = token.strip_suffix('M')?.split_once('.')?;
+    if frac.len() != 2 {
+        return None;
+    }
+    Some(whole.parse::<u64>().ok()? * 100 + frac.parse::<u64>().ok()?)
+}
+
+fn parse_state_row(line: &str, tables: &mut FrontTables) {
+    let cells: Vec<&str> = line
+        .split("  ")
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .collect();
+    let entered: u64 = cells[1].parse().expect("state entered");
+    tables
+        .nodes
+        .insert(cells[0].to_string(), (entered, cells[2].to_string()));
+    if cells[5] == "—" {
+        return;
+    }
+    let toks: Vec<&str> = cells[5].split_whitespace().collect();
+    let sigma = parse_million_hundredths(toks[1]).expect("sigma tokens");
+    let input = parse_million_hundredths(toks[4]).expect("input tokens");
+    let output = parse_million_hundredths(toks[6]).expect("output tokens");
+    if sigma != input + output {
+        tables.mismatches.push(format!(
+            "state {} token sum: Σ {} != ↑ {} + ↓ {}",
+            cells[0], toks[1], toks[4], toks[6]
+        ));
+    }
+    tables.total_tokens_hundredths_m += sigma;
+}
+
+fn parse_front_tables(front: &str) -> FrontTables {
+    let start = front
+        .find("```text\nSTATE ")
+        .expect("front page lost STATE table")
+        + "```text\n".len();
+    let block = front[start..]
+        .split_once("\n```")
+        .expect("front page table fence closed")
+        .0;
+    let mut tables = FrontTables {
+        nodes: BTreeMap::new(),
+        edges: BTreeMap::new(),
+        rules: BTreeMap::new(),
+        total_tokens_hundredths_m: 0,
+        ends: String::new(),
+        ledger: String::new(),
+        mismatches: Vec::new(),
+    };
+    let mut in_rules = false;
+    for line in block.lines() {
+        if line.starts_with("STATE ") || line.trim().is_empty() {
+            continue;
+        }
+        if line.starts_with("RULE ") {
+            in_rules = true;
+            continue;
+        }
+        if line.starts_with("ends ") {
+            tables.ends = line.to_string();
+        } else if line.starts_with("ledger ") {
+            tables.ledger = line.to_string();
+        } else if in_rules {
+            let parts: Vec<&str> = line.split_whitespace().collect();
+            let count: u64 = parts[1].parse().expect("rule count");
+            tables.rules.insert(parts[0].to_string(), count);
+            *tables
+                .edges
+                .entry(edge_key(parts[2], parts[3], parts[4]))
+                .or_insert(0) += count;
+        } else {
+            parse_state_row(line, &mut tables);
+        }
+    }
+    tables
+}
+
+fn check_ends(tables: &FrontTables, mismatches: &mut Vec<String>) -> u64 {
+    let parts: Vec<&str> = tables
+        .ends
+        .strip_prefix("ends")
+        .expect("ends line")
+        .trim()
+        .split(" · ")
+        .collect();
+    let done: u64 = parts[0]
+        .strip_suffix(" done")
+        .expect("ends done")
+        .parse()
+        .expect("done n");
+    let stop: u64 = parts[1]
+        .strip_suffix(" stop by a rule")
+        .expect("ends stop")
+        .parse()
+        .expect("stop n");
+    let user_stop: u64 = parts[2]
+        .strip_suffix(" stopped by you")
+        .expect("ends user")
+        .parse()
+        .expect("user n");
+    let open: u64 = parts[3]
+        .strip_suffix(" open")
+        .expect("ends open")
+        .parse()
+        .expect("open n");
+    let implement = tables.nodes["implement"].0;
+    if done != tables.nodes["done"].0
+        || stop != tables.nodes["stop"].0
+        || done + stop + user_stop + open != implement
+    {
+        mismatches.push(format!(
+            "ends line disagrees with state totals: {}",
+            tables.ends
+        ));
+    }
+    open
+}
+
+fn check_ledger(tables: &FrontTables, open: u64, mismatches: &mut Vec<String>) {
+    let parts: Vec<&str> = tables
+        .ledger
+        .strip_prefix("ledger")
+        .expect("ledger line")
+        .trim()
+        .split(" · ")
+        .collect();
+    let ship_toks: Vec<&str> = parts[0].split_whitespace().collect();
+    let shipped: u64 = ship_toks[0].parse().expect("ledger shipped");
+    let denom: u64 = ship_toks[2].parse().expect("ledger denom");
+    let pct: u64 = ship_toks[4]
+        .trim_matches(|c| matches!(c, '(' | ')' | '%'))
+        .parse()
+        .expect("ledger pct");
+    let (excl_head, excl_tail) = parts[1]
+        .split_once(':')
+        .map_or((parts[1], None), |(h, t)| (h, Some(t)));
+    let excluded: u64 = excl_head
+        .split_whitespace()
+        .next()
+        .expect("ledger excluded")
+        .parse()
+        .expect("excluded n");
+    let breakdown_sum: u64 = excl_tail.map_or(0, |tail| {
+        tail.split(',')
+            .map(|item| {
+                item.split_whitespace()
+                    .next()
+                    .expect("excluded item")
+                    .parse::<u64>()
+                    .expect("item n")
+            })
+            .sum()
+    });
+    let unclassified: u64 = parts[2]
+        .split_whitespace()
+        .next()
+        .expect("ledger unclassified")
+        .parse()
+        .expect("unclassified n");
+    let expected_pct = (shipped * 100 + denom / 2) / denom;
+    let closed = tables.nodes["implement"].0.saturating_sub(open);
+    if shipped != tables.nodes["done"].0
+        || pct != expected_pct
+        || excluded != breakdown_sum
+        || denom + excluded + unclassified != closed
+    {
+        mismatches.push(format!(
+            "ledger line disagrees with ends and state totals: {}",
+            tables.ledger
+        ));
+    }
+}
+
+fn check_prose_and_alt(
+    front: &str,
+    drawn: &DrawnGraph,
+    total_tokens_hundredths_m: u64,
+    mismatches: &mut Vec<String>,
+) {
+    let implement = drawn.nodes["implement"].0;
+    let verify = drawn.nodes["verify"].0;
+    let review = drawn.nodes["review"].0;
+    let ship = drawn.nodes["ship"].0;
+    let done = drawn.nodes["done"].0;
+    let verify_back = drawn.edges[&edge_key("verify", "implement", "back")];
+    let review_back = drawn.edges[&edge_key("review", "implement", "back")];
+    let review_stop = drawn.edges[&edge_key("review", "stop", "terminal")];
+    let impl_stop = drawn.edges[&edge_key("implement", "stop", "terminal")];
+    let tenths_b = (total_tokens_hundredths_m + 5_000) / 10_000;
+    let billions = format!("{}.{}", tenths_b / 10, tenths_b % 10);
+
+    let expected_alt = format!(
+        "Terminal print of brokkr stats graph over {} days. \
+         {implement} runs entered implement, {verify} verify, {review} review, \
+         {ship} ship and {done} done. Verify sent work back to implement \
+         {verify_back} times and review {review_back} times. Review stopped \
+         {review_stop} runs and implement {impl_stop}.",
+        drawn.range_days
+    );
+    let actual_alt = front
+        .lines()
+        .find(|line| line.contains(DRAWING))
+        .and_then(|line| line.split_once("alt=\""))
+        .and_then(|(_, rest)| rest.split_once('"'))
+        .map(|(alt, _)| alt)
+        .unwrap_or_default();
+    if actual_alt != expected_alt {
+        mismatches.push(format!("img alt disagrees with print: {actual_alt}"));
+    }
+
+    for required in [
+        format!(": {implement} runs from "),
+        format!(
+            "The tests sent work back {verify_back} times and the reviewers \
+             {review_back} times. The reviewers refused {review_stop} runs \
+             outright, and {done} shipped."
+        ),
+        format!("All {billions} billion tokens are accounted for."),
+        format!("brokkr stats graph --range {}d", drawn.range_days),
+    ] {
+        if !front.contains(&required) {
+            mismatches.push(format!(
+                "front page prose disagrees with print: missing '{required}'"
+            ));
+        }
+    }
+}
+
+fn front_page_count_mismatches(front: &str, print: &str) -> Vec<String> {
+    let drawn = parse_drawn_graph(print);
+    let tables = parse_front_tables(front);
+    let mut mismatches = tables.mismatches.clone();
+    if tables.nodes != drawn.nodes {
+        mismatches.push(format!(
+            "STATE table nodes disagree with print: table={:?} print={:?}",
+            tables.nodes, drawn.nodes
+        ));
+    }
+    if tables.edges != drawn.edges {
+        mismatches.push(format!(
+            "RULE table edges disagree with print: table={:?} print={:?}",
+            tables.edges, drawn.edges
+        ));
+    }
+    for (rule, count) in &drawn.park_rules {
+        if tables.rules.get(rule) != Some(count) {
+            mismatches.push(format!("park rule {rule} disagrees with print: {count}"));
+        }
+    }
+    let open = check_ends(&tables, &mut mismatches);
+    check_ledger(&tables, open, &mut mismatches);
+    check_prose_and_alt(
+        front,
+        &drawn,
+        tables.total_tokens_hundredths_m,
+        &mut mismatches,
+    );
+    mismatches
+}
+
+/// Decision 0134 ruling 1: the committed drawing is the print rendered,
+/// byte for byte, and the counts the front page states are the print's.
+/// Regenerate: BROKKR_REGENERATE_DRAWING=1 cargo test -p brokkr-cli --test it diagrams::
+#[test]
+fn the_front_page_drawing_is_its_print_rendered() {
+    let print = read(PRINT);
+    let rendered = terminal_svg(&print);
+    if std::env::var_os("BROKKR_REGENERATE_DRAWING").is_some() {
+        std::fs::write(workspace().join(DRAWING), &rendered).unwrap();
+    }
+    assert_eq!(
+        read(DRAWING),
+        rendered,
+        "{DRAWING} is no longer {PRINT} rendered; render it again \
+         (BROKKR_REGENERATE_DRAWING=1), never edit it"
+    );
+
+    let front = read("README.md");
+    let mismatches = front_page_count_mismatches(&front, &print);
+    assert!(
+        mismatches.is_empty(),
+        "front page counts disagree with {PRINT}:\n{}",
+        mismatches.join("\n")
+    );
+}
+
+#[test]
+fn front_page_count_check_refuses_single_count_drift() {
+    let print = read(PRINT);
+    let front = read("README.md");
+    for (label, from, to) in [
+        (
+            "colliding VERIFY-FAIL swap",
+            "VERIFY-FAIL                         18",
+            "VERIFY-FAIL                         38",
+        ),
+        (
+            "colliding IMPL-BLOCKED swap",
+            "IMPL-BLOCKED                         4",
+            "IMPL-BLOCKED                        57",
+        ),
+        (
+            "multi-rule REVIEW-CLEAN drift",
+            "REVIEW-CLEAN                         2",
+            "REVIEW-CLEAN                         3",
+        ),
+        (
+            "state ENTERED drift",
+            "implement      108",
+            "implement      109",
+        ),
+        (
+            "state MEDIAN drift",
+            "implement      108     23m",
+            "implement      108     24m",
+        ),
+        ("state token sum drift", "Σ 1579.27M", "Σ 1579.28M"),
+        ("prose runs drift", ": 108 runs from ", ": 109 runs from "),
+        ("prose shipped drift", "and 12 shipped.", "and 13 shipped."),
+        (
+            "prose tokens drift",
+            "All 2.8 billion tokens",
+            "All 2.9 billion tokens",
+        ),
+        (
+            "img alt drift",
+            "105 verify, 92 review",
+            "106 verify, 92 review",
+        ),
+        ("ends open drift", "20 open", "21 open"),
+        ("ledger breakdown drift", "12 withdrawn", "13 withdrawn"),
+        ("ledger pct drift", "shipped (17%)", "shipped (18%)"),
+        ("ledger denom drift", "12 of 69 shipped", "12 of 70 shipped"),
+    ] {
+        let mutated = front.replacen(from, to, 1);
+        assert_ne!(mutated, front, "mutation '{label}' did not match README.md");
+        let mismatches = front_page_count_mismatches(&mutated, &print);
+        assert!(
+            !mismatches.is_empty(),
+            "mutation '{label}' passed front_page_count_mismatches unexpectedly"
+        );
+    }
 }
 
 fn markdown_files(dir: &Path, found: &mut Vec<PathBuf>) {
