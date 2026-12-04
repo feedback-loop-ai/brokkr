@@ -234,3 +234,25 @@ refusal echoes a password. One `#[ignore]` live test, gated on `BROKKR_TEST_PG_U
 schema of its own: several workers on their own connections enqueue and claim
 against one shared database and claim disjoint entries, with no run exported
 or imported.
+
+## Addendum — 2026-12-04, proposed (#1531): the journal-only queue commands accept `--store` and fail closed on a backend
+
+Addendum status: proposed
+
+This addendum amends ruling R5's sentence stating that `judge`, `move`,
+`hold`, `release`, `repin`, `drop` and `merged` take no `--store`:
+
+- Those seven commands now accept `--store <TARGET>` with the same
+  meaning, precedence over `BROKKR_STORE_URL` and `--db` conflict as
+  `queue list`.
+- `--store sqlite:<path>` acts on the SQLite journal at `<path>`,
+  matching `BROKKR_STORE_URL=sqlite:<path>`.
+- `--store fs:<dir>` and `--store postgres://…` are refused with a
+  non-zero exit before any journal or backend is opened, using the same
+  `JournalOnly` refusal as `BROKKR_STORE_URL`: naming the backend as the
+  listing names it (with any PostgreSQL password redacted), stating the
+  command acts on the SQLite journal only, citing decision 0131 R5, and
+  saying whether `--store` or `BROKKR_STORE_URL` named the backend.
+- None of those seven commands gains a backend form before Slice 2B, and
+  `brokkr queue dispatch` and `brokkr queue sweep` still take no
+  `--store` and do not read `BROKKR_STORE_URL`.

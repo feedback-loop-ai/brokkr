@@ -114,16 +114,15 @@ and `postgres://` (refusing `sqlite:`), and `journal migrate` copies via
 absent or empty `fs:` directory or a PostgreSQL database whose seven
 Brokkr tables are empty, or `fs:` to a PostgreSQL database whose seven
 Brokkr tables are empty; decision 0130). `queue
-judge|move|hold|release|repin|drop|merged` take no `--store` and act on
-the SQLite journal only (when `--db` and `--realms` are omitted, routing
-`BROKKR_STORE_URL=sqlite:<path>` and refusing `fs:`/`postgres://`; an
-explicit `--db` or `--realms` outranks the variable, decision 0131 R5;
-with `BROKKR_STORE_URL` unset, a one-shot `--store` on `queue list` or
-`queue add` is not remembered, so its small-integer entry id can collide
-with the workspace SQLite journal and act on it whenever that verb's own
-checks admit the SQLite entry if passed to
-`move|hold|release|repin|drop|merged`,
-[#1531](https://github.com/feedback-loop-ai/brokkr/issues/1531)), while
+judge|move|hold|release|repin|drop|merged` accept `--store` (conflicting
+with `--db`, with the same precedence over `BROKKR_STORE_URL` as `queue
+list`) and act on the SQLite journal only (decision 0131 R5,
+[#1531](https://github.com/feedback-loop-ai/brokkr/issues/1531)):
+`sqlite:<path>` names that journal and `fs:`/`postgres://` fails closed
+as `JournalOnly` before opening any store, naming the redacted backend
+and whether `--store` or `BROKKR_STORE_URL` named it (an invocation
+given no target cannot know that an earlier one-shot `--store` listing
+named a backend, and acts on the workspace SQLite journal), while
 `queue dispatch`, `queue sweep` (neither takes `--store` or reads
 `BROKKR_STORE_URL`), `run`, `resume` and the engine loop still open
 `forge.db` (Slice 2B of
