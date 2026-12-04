@@ -10,6 +10,10 @@
 //! sequence against the `forge-driver` contracts, and the policy inputs
 //! against core's engine-owned inputs. A diagram of a structure that
 //! gains a check later is added to this file.
+//!
+//! Decision 0134 admits one picture that is not mermaid: the front page's
+//! drawing, `brokkr stats graph`'s print rendered on a character grid. It
+//! is rendered here from the print kept beside it and held to it.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
@@ -490,7 +494,8 @@ fn the_phase_diagram_is_the_fast_table() {
 }
 
 /// Ruling 2's determinable edge: the architecture page stays a page of
-/// pictures with prose around them, and the front page carries one. Its
+/// pictures with prose around them, and the front page carries one: a
+/// mermaid block, or the drawing decision 0134 ruling 1 admits. Its
 /// word cap went with its verb list (#364): the verbs live in the
 /// generated CLI reference, and the page is the as-built map.
 #[test]
@@ -500,9 +505,183 @@ fn the_architecture_page_is_pictures_first() {
         mermaid_blocks(&architecture).len() >= 6,
         "ARCHITECTURE.md lost its diagrams"
     );
+    let front = read("README.md");
     assert!(
-        !mermaid_blocks(&read("README.md")).is_empty(),
-        "the front page lost its bootstrap picture"
+        !mermaid_blocks(&front).is_empty() || front.contains(&format!("<img src=\"{DRAWING}\"")),
+        "the front page lost its picture"
+    );
+}
+
+/// The front page's drawing and the print it is rendered from (decision
+/// 0134 ruling 1).
+const DRAWING: &str = "assets/delivery-graph.svg";
+const PRINT: &str = "assets/delivery-graph.txt";
+
+/// The rendering's measures in tenths of a pixel, so it is whole-number
+/// arithmetic and one byte sequence on every host: a cell's width, a
+/// row's height, the baseline's drop within a row, and the window's side,
+/// top and bottom padding and title bar.
+const CELL: usize = 90;
+const ROW: usize = 190;
+const BASELINE: usize = 123;
+const SIDE: usize = 260;
+const TOP: usize = 220;
+const BOTTOM: usize = 200;
+const BAR: usize = 380;
+
+/// The window's inks: the print, the legend under it, and the prompt.
+const INK: &str = "#e9e7f5";
+const DIM: &str = "#8f8ca8";
+const PROMPT: &str = "#45e08c";
+
+/// `tenths` of a pixel as an SVG length.
+fn px(tenths: usize) -> String {
+    format!("{}.{}", tenths / 10, tenths % 10)
+}
+
+/// Whether a terminal draws `c` in one cell, which is the only width
+/// this renderer places: a combining mark, a wide character or an emoji
+/// in the print is refused, never drawn out of line.
+fn one_cell(c: char) -> bool {
+    !matches!(
+        u32::from(c),
+        0x0300..=0x036F
+            | 0x1100..=0x115F
+            | 0x200B..=0x200F
+            | 0x2E80..=0xA4CF
+            | 0xAC00..=0xD7A3
+            | 0xF900..=0xFAFF
+            | 0xFE00..=0xFE6F
+            | 0xFF00..=0xFF60
+            | 0xFFE0..=0xFFE6
+            | 0x1F000..=0x3FFFF
+    )
+}
+
+/// One row of the print as SVG text: every character that is not a space
+/// at the centre of its own cell, so no font's advance moves the next.
+fn row_svg(line: &str, row: usize, fill: &str) -> String {
+    let placed: Vec<(usize, char)> = line
+        .chars()
+        .enumerate()
+        .filter(|(_, c)| *c != ' ')
+        .collect();
+    let xs: Vec<String> = placed
+        .iter()
+        .map(|(column, _)| px(SIDE + (2 * column + 1) * CELL / 2))
+        .collect();
+    let text: String = placed
+        .iter()
+        .map(|(_, c)| match c {
+            '&' => "&amp;".to_string(),
+            '<' => "&lt;".to_string(),
+            '>' => "&gt;".to_string(),
+            c => c.to_string(),
+        })
+        .collect();
+    let y = px(BAR + TOP + row * ROW + BASELINE);
+    format!(
+        "<text x=\"{}\" y=\"{y}\" fill=\"{fill}\">{text}</text>\n",
+        xs.join(" ")
+    )
+}
+
+/// `print` as a terminal window in SVG. The print is three blocks with a
+/// blank line between them: the command, the drawing and its legend.
+fn terminal_svg(print: &str) -> String {
+    let lines: Vec<&str> = print.lines().collect();
+    assert!(
+        lines.iter().flat_map(|line| line.chars()).all(one_cell),
+        "{PRINT} holds a character this renderer cannot place in one cell"
+    );
+    assert!(
+        lines[0].starts_with("$ ") && lines.iter().filter(|line| line.is_empty()).count() == 2,
+        "{PRINT} is a command, a drawing and a legend, a blank line between them"
+    );
+    let columns = lines.iter().map(|line| line.chars().count()).max();
+    let width = (columns.unwrap_or(0) * CELL + 2 * SIDE) / 10;
+    let height = (BAR + TOP + lines.len() * ROW + BOTTOM) / 10;
+    let mut svg = format!(
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}" viewBox="0 0 {width} {height}" role="img" aria-labelledby="t">
+<title id="t">brokkr stats graph: the delivery graph of the workflow that ships Brokkr, with 30 days of real traffic</title>
+<rect x="0.5" y="0.5" width="{}" height="{}" rx="12" fill="#13121c" stroke="#34324a"/>
+<path d="M0.5 {bar}H{}.5" stroke="#2a2840"/>
+<circle cx="22" cy="19" r="6" fill="#ff5f57"/><circle cx="42" cy="19" r="6" fill="#febc2e"/><circle cx="62" cy="19" r="6" fill="#28c840"/>
+<text x="{}" y="24" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif" font-size="13" fill="{DIM}">brokkr stats graph</text>
+<g font-family="ui-monospace, SFMono-Regular, 'SF Mono', Menlo, Consolas, 'DejaVu Sans Mono', 'Liberation Mono', monospace" font-size="15" text-anchor="middle">
+"##,
+        width - 1,
+        height - 1,
+        width - 1,
+        px(width * 5),
+        bar = BAR / 10,
+    );
+    let mut block = 0;
+    for (row, line) in lines.iter().enumerate() {
+        match (line.is_empty(), block) {
+            (true, _) => block += 1,
+            (false, 0) => {
+                svg.push_str(&row_svg("$", row, PROMPT));
+                svg.push_str(&row_svg(&line.replacen('$', " ", 1), row, INK));
+            }
+            (false, 1) => svg.push_str(&row_svg(line, row, INK)),
+            (false, _) => svg.push_str(&row_svg(line, row, DIM)),
+        }
+    }
+    svg.push_str("</g>\n</svg>\n");
+    svg
+}
+
+/// The count the front page's rules table gives `rule`.
+fn fired(front: &str, rule: &str) -> String {
+    front
+        .lines()
+        .find_map(|line| line.strip_prefix(rule).filter(|rest| rest.starts_with(' ')))
+        .and_then(|rest| rest.split_whitespace().next())
+        .unwrap_or_else(|| panic!("the front page's rules table lost {rule}"))
+        .to_string()
+}
+
+/// Decision 0134 ruling 1: the committed drawing is the print rendered,
+/// byte for byte, and the counts the front page states are the print's.
+/// Regenerate: BROKKR_REGENERATE_DRAWING=1 cargo test -p brokkr-cli --test it diagrams::
+#[test]
+fn the_front_page_drawing_is_its_print_rendered() {
+    let print = read(PRINT);
+    let rendered = terminal_svg(&print);
+    if std::env::var_os("BROKKR_REGENERATE_DRAWING").is_some() {
+        std::fs::write(workspace().join(DRAWING), &rendered).unwrap();
+    }
+    assert_eq!(
+        read(DRAWING),
+        rendered,
+        "{DRAWING} is no longer {PRINT} rendered; render it again \
+         (BROKKR_REGENERATE_DRAWING=1), never edit it"
+    );
+
+    let front = read("README.md");
+    let failed = fired(&front, "VERIFY-FAIL");
+    let reforged = fired(&front, "REVIEW-REFORGE");
+    let held = fired(&front, "REVIEW-SECURITY-HOLD");
+    let blocked = fired(&front, "IMPL-BLOCKED");
+    for drawn in [
+        format!("×{failed} "),
+        format!("×{reforged} "),
+        format!("╰─ {held} ─ᐳ ⊗ stop"),
+        format!("╰─ {blocked} ─ᐳ ⊗ stop"),
+    ] {
+        assert!(
+            print.contains(&drawn),
+            "the front page's tables give a count the print does not draw: {drawn}"
+        );
+    }
+    let said = format!(
+        "sent work back {failed} times and the reviewers {reforged} times. \
+         The reviewers refused {held} runs"
+    );
+    assert!(
+        front.contains(&said),
+        "the front page's sentence and its tables disagree: {said}"
     );
 }
 

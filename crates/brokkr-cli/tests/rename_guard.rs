@@ -280,18 +280,16 @@ fn front_page_is_brief_proof_first_and_points_to_owners() {
     );
 
     let install = readme.find("## Install").expect("install section");
-    let quickstart = readme
-        .find("## 60-second bootstrap")
-        .expect("quickstart section");
+    let quickstart = readme.find("## Quickstart").expect("quickstart section");
     let map = readme.find("## Read next").expect("documentation map");
     assert!(install < quickstart && quickstart < map, "{readme}");
 
     for proof in [
         "brokkr run --recipe brokkr-fast",
         "brokkr runs inspect --run latest",
-        "The inspection is derived from the journal",
-        "review      succeeded",
-        "graph",
+        "brokkr stats graph",
+        "assets/delivery-graph.svg",
+        "REVIEW-SECURITY-HOLD",
     ] {
         assert!(readme.contains(proof), "front page lost proof: {proof}");
     }
@@ -330,6 +328,20 @@ fn front_page_is_brief_proof_first_and_points_to_owners() {
         1,
         "contributing must remain one map entry"
     );
+
+    // Decision 0134 rulings 2 and 3: no acknowledgment section, and no
+    // decision cited by number. The record is linked once, as a place.
+    assert!(
+        !readme.contains("## Acknowledgments"),
+        "the acknowledgment section returned to the front page"
+    );
+    let cited: Vec<&str> = readme
+        .lines()
+        .filter(|line| {
+            line.contains("docs/decisions/0") || line.to_lowercase().contains("decision 0")
+        })
+        .collect();
+    assert_eq!(cited, Vec::<&str>::new(), "the front page cites a decision");
 }
 
 #[test]
