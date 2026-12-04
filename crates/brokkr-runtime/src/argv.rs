@@ -9,11 +9,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// The literal that marks a built-in dispatch, behind the engine token.
-const DRIVER: &str = "driver";
-
-/// The escape a dispatch may write directly behind its verb.
-const ESCAPE: &str = "--";
+use brokkr_protocol::adapter_data::DriverDispatch;
 
 /// One argv as decision 0009's convention reads it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -27,17 +23,12 @@ pub(crate) enum Dispatch<'a> {
 }
 
 impl<'a> Dispatch<'a> {
-    /// `argv` read as a dispatch.
+    /// `argv` read as a dispatch through `brokkr-protocol`'s canonical
+    /// decision 0009 parser (#1540).
     pub(crate) fn of(argv: &'a [String]) -> Dispatch<'a> {
-        match argv {
-            [_, marker, kind, rest @ ..] if marker == DRIVER => Dispatch::Driver {
-                kind: kind.as_str(),
-                tail: match rest {
-                    [escape, tail @ ..] if escape == ESCAPE => tail,
-                    _ => rest,
-                },
-            },
-            _ => Dispatch::Raw,
+        match DriverDispatch::parse(argv) {
+            DriverDispatch::Driver { kind, tail } => Dispatch::Driver { kind, tail },
+            DriverDispatch::Raw => Dispatch::Raw,
         }
     }
 

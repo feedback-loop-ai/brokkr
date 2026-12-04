@@ -21,6 +21,13 @@ pub brokkr_protocol::adapter_data::ColdCommand::Dsh
 pub brokkr_protocol::adapter_data::ColdCommand::Lanetally
 impl brokkr_protocol::adapter_data::ColdCommand
 pub fn brokkr_protocol::adapter_data::ColdCommand::of(brokkr_protocol::adapter_data::AdapterKind) -> core::option::Option<brokkr_protocol::adapter_data::ColdCommand>
+pub enum brokkr_protocol::adapter_data::DriverDispatch<'a>
+pub brokkr_protocol::adapter_data::DriverDispatch::Driver
+pub brokkr_protocol::adapter_data::DriverDispatch::Driver::kind: &'a str
+pub brokkr_protocol::adapter_data::DriverDispatch::Driver::tail: &'a [alloc::string::String]
+pub brokkr_protocol::adapter_data::DriverDispatch::Raw
+impl<'a> brokkr_protocol::adapter_data::DriverDispatch<'a>
+pub fn brokkr_protocol::adapter_data::DriverDispatch<'a>::parse(&'a [alloc::string::String]) -> brokkr_protocol::adapter_data::DriverDispatch<'a>
 pub enum brokkr_protocol::adapter_data::Format
 pub brokkr_protocol::adapter_data::Format::Claude
 pub brokkr_protocol::adapter_data::Format::Codex
@@ -83,6 +90,8 @@ pub brokkr_protocol::adapter_data::Observation::tool: brokkr_protocol::adapter_d
 pub const brokkr_protocol::adapter_data::ACCESS: &str
 pub const brokkr_protocol::adapter_data::AGY_REJOIN_STANDINGS: [((&str, &str), &str); 2]
 pub const brokkr_protocol::adapter_data::CLAUDE_SELECTORS_BARE: [&str; 8]
+pub const brokkr_protocol::adapter_data::DRIVER_ESCAPE: &str
+pub const brokkr_protocol::adapter_data::DRIVER_VERB: &str
 pub const brokkr_protocol::adapter_data::OBSERVATION_KEY: &str
 pub const brokkr_protocol::adapter_data::REJOIN_SEAT_CLASS: &str
 pub const brokkr_protocol::adapter_data::ROUTE_CREDENTIAL: &str
