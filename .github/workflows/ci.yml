@@ -701,7 +701,7 @@ jobs:
   # timed run drives a stub standing in for the `claude` binary, so no
   # agent session is spawned and nothing is billed.
   #
-  # Both hosts the README's bootstrap names (decision 0063): on Linux the
+  # Both hosts the README's quickstart names (decision 0063): on Linux the
   # scaffold's verify and ship gates run boxed under `namespace`; on
   # macOS `init` declares `harness`, and the same steps run unboxed.
   #

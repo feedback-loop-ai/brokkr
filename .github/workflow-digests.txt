@@ -6,7 +6,7 @@
 9e4d3ce0b1f7e9f07edca75174c70e5b3db8324c61124e4d1102026be0fd09d4  .github/actions/setup-lychee/action.yml
 97d27471368a6faec02feeb476ca12270013a54e91a1056aff1c21b457464739  .github/renovate-global.json5
 c67f1c50dcbf0c0b4db4eb189d633a738ff2d5f7f4b46e39259d72a1311ad7ad  .github/renovate.json5
-b4bee8f7459939a46e7ba64bb42f5df2bb7dcf6d61ab494c15786e10825fcf58  .github/workflows/ci.yml
+0a64f2558857cc3ad09af2d36c206d42ac849fc88a4a73e1c8128f906396f55a  .github/workflows/ci.yml
 89d904819201b25e35e48f873df292c3733c77c6e5c1f793f5b2018318572cb5  .github/workflows/cpu-budgets.yml
 992e517117cd2d36e3b5aeb21aa7e4d16d8c73e0e87a57b30966ce4eec56bff2  .github/workflows/links-weekly.yml
 a8ba2e8f15d805a9aba10a04172c9755b487841ed4dbdd6c0d1fcdd9aab0a224  .github/workflows/macos-test-shards.yml
