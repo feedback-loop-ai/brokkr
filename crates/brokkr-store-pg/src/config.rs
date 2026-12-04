@@ -57,6 +57,8 @@ pub(crate) const ERR_IPV6_ZONE_ESCAPE: &str =
 pub(crate) const ERR_IPV6_ZONE_LINK_LOCAL_ONLY: &str =
     "IPv6 zone identifier is only allowed for link-local (fe80::/10) addresses";
 pub(crate) const ERR_IPV6_ZONE_INVALID: &str = "invalid IPv6 zone identifier";
+pub(crate) const ERR_HOST_PERCENT_OUTSIDE_ZONE: &str =
+    "host must not contain '%' outside a bracketed IPv6 zone";
 
 /// Connection settings for [`crate::PgStore`] and its port adapters.
 #[derive(Clone, PartialEq, Eq)]
@@ -161,7 +163,7 @@ impl PgConfig {
     fn formatted_host(&self) -> String {
         if self.host.contains(':') {
             if let Some((addr, zone)) = self.host.split_once('%') {
-                format!("[{addr}%25{}]", percent_encode_component(zone))
+                format!("[{addr}%25{zone}]")
             } else {
                 format!("[{}]", self.host)
             }
@@ -312,11 +314,12 @@ fn is_numeric_ipv4_spelling(host: &str) -> bool {
     true
 }
 
+fn is_rfc3986_unreserved(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~')
+}
+
 fn is_valid_ipv6_zone_id(zone: &str) -> bool {
-    !zone.is_empty()
-        && zone
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~'))
+    !zone.is_empty() && zone.bytes().all(is_rfc3986_unreserved)
 }
 
 fn validate_zoned_ipv6(addr_part: &str, zone: &str) -> Result<(), PgError> {
@@ -345,11 +348,11 @@ pub(crate) fn validate_plaintext_host(host: &str) -> Result<(), PgError> {
     if host.is_empty() {
         return Err(PgError::InvalidUrl("host must not be empty"));
     }
-    if host.split('.').any(str::is_empty) {
-        return Err(PgError::InvalidUrl(ERR_HOST_EMPTY_LABEL));
-    }
     if let Some((addr_part, zone)) = host.split_once('%') {
         return validate_zoned_ipv6(addr_part, zone);
+    }
+    if host.split('.').any(str::is_empty) {
+        return Err(PgError::InvalidUrl(ERR_HOST_EMPTY_LABEL));
     }
     if let Ok(ip) = host.parse::<IpAddr>() {
         if !is_private_or_local_ip(ip) {
@@ -404,6 +407,9 @@ fn parse_host_port(hostport: &str) -> Result<(String, u16), PgError> {
         return Err(PgError::InvalidUrl(
             "IPv6 host must be enclosed in brackets",
         ));
+    }
+    if host.contains('%') {
+        return Err(PgError::InvalidUrl(ERR_HOST_PERCENT_OUTSIDE_ZONE));
     }
     validate_plaintext_host(&host)?;
     Ok((host, port))
@@ -473,7 +479,7 @@ fn percent_encode_component(raw: &str) -> String {
     use std::fmt::Write;
     let mut out = String::with_capacity(raw.len());
     for &b in raw.as_bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+        if is_rfc3986_unreserved(b) {
             out.push(b as char);
         } else {
             let _ = write!(out, "%{b:02X}");

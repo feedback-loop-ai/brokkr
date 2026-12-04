@@ -47,9 +47,11 @@ plaintext PostgreSQL port across the public Internet.
    `PgConfig::parse` and `PgClient::connect` both validate the configured host
    string before any DNS resolution or TCP dial, rejecting disallowed IP
    literals, non-canonical `inet_aton` numeric IPv4 spellings (integer,
-   shorthand, octal, or hex forms), trailing-dot hosts, and malformed or
-   non-link-local IPv6 zone identifiers immediately (even when `PgConfig.host`
-   is mutated after parsing).
+   shorthand, octal, or hex forms), trailing-dot and empty-label hosts (to
+   prevent trailing-dot bypasses of IPv4 literal classification such as
+   `8.8.8.8.` or `134744072.` and keep host spellings canonical before
+   resolution), and malformed or non-link-local IPv6 zone identifiers
+   immediately (even when `PgConfig.host` is mutated after parsing).
    After `ToSocketAddrs` resolution, `PgClient::connect` verifies every resolved
    `SocketAddr` against the allowlist before attempting any
    `TcpStream::connect_timeout`. If any resolved address is outside the

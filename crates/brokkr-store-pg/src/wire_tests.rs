@@ -10,9 +10,9 @@ use sha2::{Digest, Sha256};
 
 use crate::config::{
     PgConfig, DEFAULT_CONNECT_TIMEOUT, DEFAULT_IO_TIMEOUT, DEFAULT_PORT, ERR_HOST_EMPTY_LABEL,
-    ERR_HOST_NOT_PRIVATE, ERR_IPV6_ZONE_ESCAPE, ERR_IPV6_ZONE_INVALID,
-    ERR_IPV6_ZONE_LINK_LOCAL_ONLY, ERR_NON_CANONICAL_IPV4, ERR_RESOLVED_HOST_NOT_PRIVATE,
-    ERR_SSLMODE_UNSUPPORTED,
+    ERR_HOST_NOT_PRIVATE, ERR_HOST_PERCENT_OUTSIDE_ZONE, ERR_IPV6_ZONE_ESCAPE,
+    ERR_IPV6_ZONE_INVALID, ERR_IPV6_ZONE_LINK_LOCAL_ONLY, ERR_NON_CANONICAL_IPV4,
+    ERR_RESOLVED_HOST_NOT_PRIVATE, ERR_SSLMODE_UNSUPPORTED,
 };
 use crate::error::PgError;
 use crate::schema::{decode_pg_text, encode_pg_text};
@@ -1559,6 +1559,7 @@ fn config_admits_local_and_private_hosts_and_refuses_public_and_unspecified() {
         ("[::1]", "::1"),
         ("localhost", "localhost"),
         ("10.0.0.1.example.test", "10.0.0.1.example.test"),
+        ("1.2.3.4.5", "1.2.3.4.5"),
         ("0x", "0x"),
         ("10.0.0.1", "10.0.0.1"),
         ("10.255.255.254", "10.255.255.254"),
@@ -1804,6 +1805,13 @@ fn config_and_wire_support_ipv6_link_local_zone_ids() {
             "fe80::1%eth0.10",
             "[fe80::1%25eth0.10]",
         ),
+        (
+            "[fe80::1%25vlan..10]",
+            "fe80::1%vlan..10",
+            "[fe80::1%25vlan..10]",
+        ),
+        ("[fe80::1%25eth0.]", "fe80::1%eth0.", "[fe80::1%25eth0.]"),
+        ("[fe80::1%25.eth0]", "fe80::1%.eth0", "[fe80::1%25.eth0]"),
         ("[febf::1%25en0]", "febf::1%en0", "[febf::1%25en0]"),
     ] {
         let url = format!("postgres://u:TOPSECRET@{raw_host}:5432/brokkr");
@@ -1823,6 +1831,16 @@ fn config_and_wire_support_ipv6_link_local_zone_ids() {
         );
     }
 
+    // Dotted zone passes pre-connect host validation and reaches the resolver.
+    let dotted_cfg = PgConfig::parse("postgres://u@[fe80::1%25vlan..10]:5432/brokkr").unwrap();
+    let empty_err = PgClient::connect_with_resolver(&dotted_cfg, |_| Ok(Vec::new()))
+        .err()
+        .expect("empty resolution returns protocol error");
+    assert_eq!(
+        empty_err.to_string(),
+        "postgres protocol: could not resolve host 'fe80::1%vlan..10'",
+    );
+
     // Numeric zone resolves through OS ToSocketAddrs with scope_id preserved.
     let zoned_cfg = PgConfig::parse("postgres://u@[fe80::1%251]:5432/brokkr").unwrap();
     let resolved: Vec<SocketAddr> = zoned_cfg
@@ -1834,7 +1852,10 @@ fn config_and_wire_support_ipv6_link_local_zone_ids() {
         resolved.as_slice(),
         [SocketAddr::V6(v6)] if *v6.ip() == "fe80::1".parse::<Ipv6Addr>().unwrap() && v6.scope_id() == 1
     ));
+}
 
+#[test]
+fn config_and_wire_refuse_invalid_ipv6_zones_and_percent_hosts() {
     let refused_zones = [
         (
             "[fe80::1%lo]",
@@ -1857,6 +1878,11 @@ fn config_and_wire_support_ipv6_link_local_zone_ids() {
         ("[2001:4860:4860::8888%25lo]", ERR_HOST_NOT_PRIVATE, None),
         ("[::ffff:8.8.8.8%25lo]", ERR_HOST_NOT_PRIVATE, None),
         ("[not-ipv6%25lo]", "invalid IPv6 host literal", None),
+        (
+            "my%25host",
+            ERR_HOST_PERCENT_OUTSIDE_ZONE,
+            Some("invalid postgres url: host must not contain '%' outside a bracketed IPv6 zone"),
+        ),
         ("[fe80::1%25lo%00]", "NUL byte not allowed in connection URL", None),
     ];
     for (raw_host, expected_reason, pinned_display) in refused_zones {
@@ -1887,31 +1913,41 @@ fn wire_bounds_empty_resolution_host_diagnostic() {
         "postgres protocol: could not resolve host 'empty.invalid'",
     );
 
+    let exact_128 = "a".repeat(128);
+    let exact_err =
+        connect_first_reachable(&[], &exact_128, Duration::from_millis(50)).unwrap_err();
+    assert_eq!(
+        exact_err.to_string(),
+        format!("postgres protocol: could not resolve host '{exact_128}'"),
+    );
+
+    let over_129 = "a".repeat(129);
+    let over_err = connect_first_reachable(&[], &over_129, Duration::from_millis(50)).unwrap_err();
+    assert_eq!(
+        over_err.to_string(),
+        format!("postgres protocol: could not resolve host '{exact_128}...(truncated, 129 bytes)'"),
+    );
+
     let long_ascii = "a".repeat(4096);
     let long_err =
         connect_first_reachable(&[], &long_ascii, Duration::from_millis(50)).unwrap_err();
     assert!(matches!(long_err, PgError::Protocol(_)));
-    let long_msg = long_err.to_string();
-    assert!(
-        long_msg.len() < 256,
-        "diagnostic too long: {}",
-        long_msg.len()
-    );
-    assert!(
-        long_msg.ends_with("...(truncated, 4096 bytes)'"),
-        "{long_msg}"
+    assert_eq!(
+        long_err.to_string(),
+        format!(
+            "postgres protocol: could not resolve host '{exact_128}...(truncated, 4096 bytes)'"
+        ),
     );
 
+    // 1 ASCII byte + 63 two-byte 'é' = 127 bytes; byte 128 splits the 64th 'é'.
     let long_utf8 = format!("a{}", "é".repeat(100));
     let utf8_err = connect_first_reachable(&[], &long_utf8, Duration::from_millis(50)).unwrap_err();
-    let utf8_msg = utf8_err.to_string();
-    assert!(
-        utf8_msg.len() < 256,
-        "diagnostic too long: {}",
-        utf8_msg.len()
-    );
-    assert!(
-        utf8_msg.ends_with(&format!("...(truncated, {} bytes)'", long_utf8.len())),
-        "{utf8_msg}",
+    assert_eq!(
+        utf8_err.to_string(),
+        format!(
+            "postgres protocol: could not resolve host 'a{}...(truncated, {} bytes)'",
+            "é".repeat(63),
+            long_utf8.len(),
+        ),
     );
 }

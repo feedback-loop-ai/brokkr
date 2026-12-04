@@ -359,7 +359,7 @@ addresses (loopback `127.0.0.0/8` and `::1`, RFC 1918 `10/8`, `172.16/12`,
 `192.168/16`, RFC 6598 `100.64/10`, RFC 4193 `fc00::/7`, and link-local
 `169.254/16` and `fe80::/10` with RFC 6874 `%25<zone>` identifiers;
 IPv4-mapped IPv6 `::ffff:0:0/96` is unwrapped against the IPv4 allowlist).
-Non-private or non-canonical IPv4 literals, trailing-dot hosts, `sslmode`
+Non-private IPv4 or IPv6 literals, non-canonical IPv4 literals, trailing-dot hosts, `sslmode`
 query parameters, and any hostname resolving (even partially) to a non-private
 address are refused fail-closed before dialing. TLS-requiring or remote/public
 servers need a local TLS tunnel or proxy today (remote multi-host access is
