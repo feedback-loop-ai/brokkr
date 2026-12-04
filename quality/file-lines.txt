@@ -1052,7 +1052,7 @@
    176 crates/brokkr-cli/tests/provenance.rs
    265 crates/brokkr-cli/tests/qoder_driver.rs
    143 crates/brokkr-cli/tests/queue_store.rs
-  1043 crates/brokkr-cli/tests/ratchets.rs
+  1094 crates/brokkr-cli/tests/ratchets.rs
    168 crates/brokkr-cli/tests/readable_profiles.rs
   1227 crates/brokkr-cli/tests/realms.rs
     79 crates/brokkr-cli/tests/recipe_usage.rs

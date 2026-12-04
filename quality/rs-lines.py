@@ -5,12 +5,13 @@ Reads repository-relative file paths from stdin (one path per line) and
 prints ``%6d %s`` lines matching ``quality/file-lines.txt``.
 
 A line counts as a code line iff it contains at least one non-whitespace
-character outside comments. The scanner tracks Rust line comments
-(``//``, ``///``, ``//!``), nested block comments (``/* ... */``,
-``/** ... */``, ``/*! ... */``), normal/byte/C string literals with
-backslash escapes and line continuations, raw/raw-byte/raw-C string
-literals (``r"..."``, ``r#"..."#``, ``br#"..."#``, ``cr#"..."#``), and
-char/byte literals (``'a'``, ``'"'``, ``'\''``, ``'\x22'``,
+character (per Rust ``Pattern_White_Space``) outside comments and any
+leading ``rustc`` shebang line (after an optional UTF-8 BOM). The scanner
+tracks Rust line comments (``//``, ``///``, ``//!``), nested block comments
+(``/* ... */``, ``/** ... */``, ``/*! ... */``), normal/byte/C string
+literals with backslash escapes and line continuations, raw/raw-byte/raw-C
+string literals (``r"..."``, ``r#"..."#``, ``br#"..."#``, ``cr#"..."#``),
+and char/byte literals (``'a'``, ``'"'``, ``'\''``, ``'\x22'``,
 ``'\u{0022}'``) without confusing them with lifetimes (``'a``, ``'_``,
 ``'static``). Unterminated comments or string literals are refused
 fail-closed.
@@ -24,6 +25,66 @@ _NORMAL = 0
 _BLOCK_COMMENT = 1
 _STRING = 2
 _RAW_STRING = 3
+
+# Rust Pattern_White_Space (The Rust Reference, § Whitespace).
+_RUST_WHITESPACE = frozenset("\t\n\x0b\x0c\r \u0085\u200e\u200f\u2028\u2029")
+
+
+def _shebang_end(src: str, n: int) -> int:
+    """If ``src`` begins with a Rust shebang, return the index past line 1, else 0.
+
+    Matches ``rustc_lexer::strip_shebang``: a leading ``#!`` (with no preceding
+    whitespace) is stripped to the end of its line unless the first token after
+    ``#!`` that is neither Rust ``Pattern_White_Space`` nor a non-doc comment
+    is ``[``.
+    """
+    if not src.startswith("#!"):
+        return 0
+    j = 2
+    while j < n:
+        ch = src[j]
+        if ch in _RUST_WHITESPACE:
+            j += 1
+        elif src.startswith("//", j):
+            # Non-doc line comment iff not `//!` and not `///` (unless `////...`).
+            if j + 2 < n and src[j + 2] == "!":
+                break
+            if j + 2 < n and src[j + 2] == "/" and (j + 3 >= n or src[j + 3] != "/"):
+                break
+            nl = src.find("\n", j + 2)
+            if nl == -1:
+                j = n
+                break
+            j = nl + 1
+        elif src.startswith("/*", j):
+            # Non-doc block comment iff not `/*!` and not `/**` (unless `/**/`, `/***...`).
+            if j + 2 < n and src[j + 2] == "!":
+                break
+            if (
+                j + 2 < n
+                and src[j + 2] == "*"
+                and (j + 3 >= n or src[j + 3] not in ("*", "/"))
+            ):
+                break
+            depth = 1
+            j += 2
+            while j < n and depth > 0:
+                if src.startswith("/*", j):
+                    depth += 1
+                    j += 2
+                elif src.startswith("*/", j):
+                    depth -= 1
+                    j += 2
+                else:
+                    j += 1
+            if depth > 0:
+                break
+        else:
+            break
+    if j < n and src[j] == "[":
+        return 0
+    nl = src.find("\n", 2)
+    return n if nl == -1 else nl + 1
 
 
 def _raw_string_open(src: str, i: int, n: int) -> tuple[int, int] | None:
@@ -78,8 +139,10 @@ def _char_literal_end(src: str, i: int, n: int) -> int | None:
 
 def count_code_lines(src: str) -> int:
     """Count lines in Rust source ``src`` with non-whitespace outside comments."""
+    if src.startswith("\ufeff"):
+        src = src[1:]
     n = len(src)
-    i = 0
+    i = _shebang_end(src, n)
     state = _NORMAL
     block_depth = 0
     raw_end = ""
@@ -135,7 +198,7 @@ def count_code_lines(src: str) -> int:
                     has_code = True
                     prev_is_ident = False
                     continue
-            if ch.isspace():
+            if ch in _RUST_WHITESPACE:
                 prev_is_ident = False
             else:
                 has_code = True
@@ -163,7 +226,7 @@ def count_code_lines(src: str) -> int:
                 prev_is_ident = False
                 i += 1
             else:
-                if not ch.isspace():
+                if ch not in _RUST_WHITESPACE:
                     has_code = True
                 i += 1
         else:  # _RAW_STRING
@@ -173,7 +236,7 @@ def count_code_lines(src: str) -> int:
                 state = _NORMAL
                 prev_is_ident = False
             else:
-                if not ch.isspace():
+                if ch not in _RUST_WHITESPACE:
                     has_code = True
                 i += 1
 
@@ -194,7 +257,7 @@ def main() -> int:
         if not path:
             continue
         try:
-            with open(path, "r", encoding="utf-8-sig", newline="") as handle:
+            with open(path, "r", encoding="utf-8", newline="") as handle:
                 count = count_code_lines(handle.read())
         except (OSError, UnicodeDecodeError, ValueError) as exc:
             sys.stderr.write(f"rs-lines: {path}: {exc}\n")
