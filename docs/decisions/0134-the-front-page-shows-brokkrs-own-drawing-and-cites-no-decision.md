@@ -1,6 +1,6 @@
 # 0134 — The front page shows Brokkr's own drawing, cites no decision, and carries no acknowledgment
 
-Status: proposed
+Status: accepted — operator ruled in chat 2026-12-04, "accepted, go ahead" (https://github.com/feedback-loop-ai/brokkr/issues/1552#issuecomment-7411402966)
 Date: 2026-12-04
 
 Built: built
