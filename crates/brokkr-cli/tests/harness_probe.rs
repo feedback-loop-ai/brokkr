@@ -160,6 +160,12 @@ fn the_verb_writes_the_shipped_adapter_s_report_and_its_drift_on_a_new_version()
                 "differs"
             ],
             [
+                "resume.work-site.identity.version",
+                "unknown: full 4-axis host qualification has not yet been captured for this shape",
+                "1.0.0 (Fake)",
+                "differs"
+            ],
+            [
                 "native_capabilities.tools",
                 "WebFetch, WebSearch",
                 "WebFetch, WebSearch",
@@ -383,7 +389,7 @@ fn the_adapter_s_native_declaration_is_read_typed_and_its_uncomposed_off_is_unme
     });
     let native_rows = report["adapter_fields"].as_array().unwrap();
     assert_eq!(
-        json!(native_rows[3..]),
+        json!(native_rows[4..]),
         rows(&[
             [
                 "native_capabilities.tools",
@@ -423,7 +429,7 @@ fn the_adapter_s_native_declaration_is_read_typed_and_its_uncomposed_off_is_unme
     });
     assert_eq!(
         (
-            &report["adapter_fields"][3],
+            &report["adapter_fields"][4],
             &report["facts"]["capabilities"]
         ),
         (

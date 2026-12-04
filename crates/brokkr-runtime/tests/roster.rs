@@ -1262,22 +1262,31 @@ fn the_dsh_route_overlay_is_the_research_lanes_alone_and_its_role_is_the_charter
 #[test]
 fn every_shipped_adapter_declares_the_shape_its_gate_and_doctor_read() {
     let root = workspace();
-    for (adapter, shape) in [
-        ("claude", "boxed-workspace"),
-        ("codex", "work-site"),
-        ("dsh", "headless-work"),
-        ("lanetally", "wrapper-work-site"),
+    let claude_shapes: Vec<&str> = {
+        let mut names: Vec<&str> = brokkr_protocol::adapter_data::CLAUDE_REJOIN_STANDINGS
+            .iter()
+            .map(|(_, shape)| *shape)
+            .collect();
+        names.sort_unstable();
+        names.dedup();
+        names
+    };
+    for (adapter, expected) in [
+        ("claude", claude_shapes.as_slice()),
+        ("codex", &["work-site"][..]),
+        ("dsh", &["headless-work"][..]),
+        ("lanetally", &["wrapper-work-site"][..]),
     ] {
         let declared = json(&root.join(format!("adapters/{adapter}.json")));
-        let shapes: Vec<&String> = declared["resume"]
+        let shapes: Vec<&str> = declared["resume"]
             .as_object()
             .unwrap_or_else(|| panic!("adapters/{adapter}.json declares a resume map"))
             .keys()
+            .map(String::as_str)
             .collect();
         assert_eq!(
-            shapes,
-            [shape],
-            "adapters/{adapter}.json declares exactly the shape its gate reads"
+            shapes, expected,
+            "adapters/{adapter}.json declares exactly the shapes its gate reads"
         );
     }
 }
