@@ -1596,12 +1596,17 @@ fn an_engine_run_records_agy_applied_effort_in_journal_costs_and_run_view() {
     assert_cold_driver_effort_notice(
         uuid,
         disagree.as_bytes(),
-        "agy applied effort not reported: PLANNER_RESPONSE rows disagreed on effort \
-         (\"gemini-4-neon-high\" vs \"gemini-4-neon-low\")",
+        "agy applied effort not reported: PLANNER_RESPONSE rows disagreed on effort",
+        &["gemini-4-neon-high", "gemini-4-neon-low"],
     );
 }
 
-fn assert_cold_driver_effort_notice(uuid: &str, transcript: &[u8], expected_notice: &str) {
+fn assert_cold_driver_effort_notice(
+    uuid: &str,
+    transcript: &[u8],
+    expected_notice: &str,
+    withheld: &[&str],
+) {
     let (_home, root_dir) = root();
     seed_agy_adapters_and_login(&root_dir);
     let work = root_dir.join("work");
@@ -1629,6 +1634,12 @@ fn assert_cold_driver_effort_notice(uuid: &str, transcript: &[u8], expected_noti
         stderr.contains(expected_notice),
         "expected notice in driver stderr: {stderr}"
     );
+    for slug in withheld {
+        assert!(
+            !stderr.contains(slug),
+            "seat-chosen slug {slug:?} leaked into driver stderr: {stderr}"
+        );
+    }
     let fin = rows
         .iter()
         .find(|m| m["type"] == "checkpoint" && m["data"]["step"] == "agy-cli-session-finished")

@@ -917,20 +917,23 @@ receive the adapter's declared `efforts` list). When this invocation's
 `effort_token` into `session_meta` so the finishing `agy-cli-session-finished`
 checkpoint and successful result carry it, without comparing against or
 refusing on the pinned `--effort` (decision 0035 rulings 3 and 6); `brokkr
-stats costs` and the run view's seat row then show it beside the pinned effort.
+stats costs` then shows it, and the run view's seat row shows it beside the
+pinned effort.
 The record still says `not reported` on any turn where the keeper does not keep
 a transcript (a probe, a refusal to start, no conversation, an undeclared
 transcript kind, an invalid id, a source over the copy limit, or any other keep
 refusal), when this invocation added no `PLANNER_RESPONSE` row (including a
 rejoin that adds none), when a `PLANNER_RESPONSE` row has an absent, non-string
-or repeated `model` (or repeated `type`), when a `model` slug matches a bound
+or repeated `model` (or repeated `type`), when an unparseable (non-UTF-8,
+truncated or non-object) row appears beside a `PLANNER_RESPONSE` row in this
+invocation's slice, when a `model` slug matches a bound
 secret, does not begin with `<base_model>-` (including another model's slug or
 the base slug alone), or has an empty, hyphenated or `effort_token`-refused
 remainder, or when this invocation's `PLANNER_RESPONSE` rows disagree on the
-effort. For the malformed, masked, mismatched, invalid-remainder and
-disagreeing cases, the driver reports a typed notice on stderr; a clean slug
-that passes `model_token` unchanged is named, while any slug that fails that
-clamp or matches a bound secret is withheld. This value is the harness's own
+effort. For the malformed-model, malformed-row, masked, mismatched,
+invalid-remainder and disagreeing cases, the driver reports a typed notice on
+stderr; every notice withholds the transcript's `model` slug so no seat-chosen
+id, path or content reaches a notice. This value is the harness's own
 echo (configuration, never a measurement of what the model did), and an unboxed
 seat whose commands rewrite the transcript file in the engine HOME can falsify
 it, as decision 0035 says of every echoed effort.

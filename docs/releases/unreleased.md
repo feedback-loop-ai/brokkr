@@ -12,17 +12,18 @@ Changes merged since v0.17.0 that the next release's notes carry.
   invocation's own `PLANNER_RESPONSE` rows from the kept copy (skipping prior
   turns' restored rows on a confirmed rejoin) and records the agreed applied
   effort on the finishing `agy-cli-session-finished` checkpoint and successful
-  result, where `brokkr stats costs` and the run view's seat row now show it
-  beside the pinned effort without comparing or refusing on mismatch. Per-turn
-  `seat-turn` checkpoints still carry `not reported`, and the finishing record
-  still carries `not reported` when no transcript is kept (probes, refusals to
-  start, undeclared transcript kinds, or keep refusals), when this invocation
-  added no `PLANNER_RESPONSE` row, or when a row's `model` slug is malformed,
+  result, where `brokkr stats costs` now shows it and the run view's seat row
+  shows it beside the pinned effort without comparing or refusing on mismatch.
+  Per-turn `seat-turn` checkpoints still carry `not reported`, and the finishing
+  record still carries `not reported` when no transcript is kept (probes,
+  refusals to start, undeclared transcript kinds, or keep refusals), when this
+  invocation added no `PLANNER_RESPONSE` row, when an unparseable row appears
+  beside a `PLANNER_RESPONSE` row, or when a row's `model` slug is malformed,
   matches a bound secret, does not begin with `<base_model>-`, has a hyphenated
   or `effort_token`-refused remainder, or disagrees with another row of the
-  same invocation (each malformed, masked, mismatched, invalid-remainder or
-  disagreeing case reports a typed notice on stderr without exposing unclamped
-  content or bound secrets).
+  same invocation (each such case reports a typed notice on stderr that
+  withholds the transcript's `model` slug so no seat-chosen content or bound
+  secret reaches stderr).
 - **The journal-only queue commands accept `--store` and fail closed on a
   storage backend** (#1531, decision 0131 R5): `brokkr queue judge`, `move`,
   `hold`, `release`, `repin`, `drop` and `merged` now accept `--store <TARGET>`

@@ -446,8 +446,9 @@ and the distinction between them is load-bearing:
   (`adapterDefaults.reasoningEffort: true`), which is never the seat's.
   On an Antigravity CLI seat, per-turn `seat-turn` rows carry `not reported`,
   and the finishing record carries `not reported` whenever the transcript is
-  not kept, this invocation added no `PLANNER_RESPONSE` row, or a row's
-  `model` slug is malformed, masked, mismatched, invalid, or disagreed.
+  not kept, this invocation added no `PLANNER_RESPONSE` row, an unparseable row
+  appears beside a `PLANNER_RESPONSE` row, or a row's `model` slug is
+  malformed, masked, mismatched, invalid, or disagreed.
 - `not applicable` — the driver has no model turn at all. This is `exec`.
   Since decision 0035's 2026-09-11 addendum it is also a dsh seat whose
   lane resolves to a route the adapter lists as effortless: no level to

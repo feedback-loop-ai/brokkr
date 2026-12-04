@@ -12,13 +12,16 @@
 //! engine HOME before keeping, every `model` slug is treated as untrusted
 //! input:
 //! - any slug that changes under [`secret::mask_text`] settles as
-//!   `not reported` and is withheld from the notice;
+//!   `not reported`;
 //! - the effort is strictly what remains after `<base_model>-`, with no
 //!   hyphen and passing [`super::super::effort_token`] unchanged (the driver
 //!   does not hold the adapter's declared `efforts` list);
-//! - any slug named in a notice must first pass [`super::super::model_token`]
-//!   unchanged (and contain no bound secret); anything failing that clamp is
-//!   withheld completely.
+//! - any unparseable (non-UTF-8, truncated, or non-object) row in this
+//!   invocation's slice invalidates an otherwise-agreed effort so a truncated
+//!   disagreeing row cannot leave an earlier row's effort standing;
+//! - every notice withholds the seat-chosen `model` slug completely so the
+//!   keeper's rule (no seat-chosen id, path, or content reaches a notice)
+//!   holds without exception.
 
 use std::ffi::OsStr;
 use std::fmt;
@@ -86,44 +89,30 @@ impl LineCounter {
 }
 
 /// Why no applied effort was recorded from this invocation's `PLANNER_RESPONSE`
-/// rows. Reported via [`keep::report_notice`]; any named slug has already
-/// passed [`super::super::model_token`] unchanged and contains no bound secret.
-#[derive(Debug, Clone, PartialEq, Eq, Error)]
+/// rows. Reported via [`keep::report_notice`]; every variant withholds the
+/// transcript's `model` slug so no seat-chosen id, path, or content reaches a
+/// notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
 pub(super) enum EffortNotice {
     #[error("agy applied effort not reported: a PLANNER_RESPONSE row had no valid model string")]
     MalformedModel,
+    #[error(
+        "agy applied effort not reported: a transcript row could not be parsed as a JSON object"
+    )]
+    MalformedRow,
     #[error("agy applied effort not reported: transcript model slug matched a bound secret")]
     MaskedSlug,
     #[error(
-        "agy applied effort not reported: transcript model slug{} does not carry an effort for \
-         the launched model",
-        slug_clause(.0)
+        "agy applied effort not reported: transcript model slug does not carry an effort for \
+         the launched model"
     )]
-    UnexpectedSlug(Option<String>),
+    UnexpectedSlug,
     #[error(
-        "agy applied effort not reported: transcript model slug{} has an invalid effort remainder",
-        slug_clause(.0)
+        "agy applied effort not reported: transcript model slug has an invalid effort remainder"
     )]
-    InvalidEffort(Option<String>),
-    #[error(
-        "agy applied effort not reported: PLANNER_RESPONSE rows disagreed on effort{}",
-        disagreement_clause(.0, .1)
-    )]
-    Disagreed(Option<String>, Option<String>),
-}
-
-fn slug_clause(slug: &Option<String>) -> String {
-    match slug {
-        Some(slug) => format!(" \"{slug}\""),
-        None => String::new(),
-    }
-}
-
-fn disagreement_clause(first: &Option<String>, second: &Option<String>) -> String {
-    match (first, second) {
-        (Some(a), Some(b)) => format!(" (\"{a}\" vs \"{b}\")"),
-        _ => String::new(),
-    }
+    InvalidEffort,
+    #[error("agy applied effort not reported: PLANNER_RESPONSE rows disagreed on effort")]
+    Disagreed,
 }
 
 /// Outcome of reading the echoed applied effort for one kept agy transcript.
@@ -185,10 +174,15 @@ pub(super) fn read_effort(
     prior_rows: usize,
     bindings: &[BoundSecret],
 ) -> EffortReading {
-    let mut agreed: Option<(String, String)> = None;
+    let mut agreed: Option<String> = None;
+    let mut saw_unparseable = false;
     for line in split_rows(bytes).skip(prior_rows) {
         let slug = match parse_transcript_row(line) {
             TranscriptRow::Other => continue,
+            TranscriptRow::Unparseable => {
+                saw_unparseable = true;
+                continue;
+            }
             TranscriptRow::PlannerMalformedModel => {
                 return EffortReading::NotReported(Some(EffortNotice::MalformedModel));
             }
@@ -199,19 +193,15 @@ pub(super) fn read_effort(
             Err(notice) => return EffortReading::NotReported(Some(notice)),
         };
         match &agreed {
-            None => agreed = Some((level, slug)),
-            Some((prev, _)) if prev == &level => {}
-            Some((_, prev_slug)) => {
-                return EffortReading::NotReported(Some(EffortNotice::Disagreed(
-                    clamped_slug(prev_slug),
-                    clamped_slug(&slug),
-                )));
-            }
+            None => agreed = Some(level),
+            Some(prev) if prev == &level => {}
+            Some(_) => return EffortReading::NotReported(Some(EffortNotice::Disagreed)),
         }
     }
-    match agreed {
-        Some((level, _)) => EffortReading::Applied(level),
-        None => EffortReading::NotReported(None),
+    match (agreed, saw_unparseable) {
+        (Some(_), true) => EffortReading::NotReported(Some(EffortNotice::MalformedRow)),
+        (Some(level), false) => EffortReading::Applied(level),
+        (None, _) => EffortReading::NotReported(None),
     }
 }
 
@@ -233,32 +223,29 @@ fn extract_effort(
         .strip_prefix(base_model)
         .and_then(|rest| rest.strip_prefix('-'))
     else {
-        return Err(EffortNotice::UnexpectedSlug(clamped_slug(slug)));
+        return Err(EffortNotice::UnexpectedSlug);
     };
     if remainder.contains('-') {
-        return Err(EffortNotice::InvalidEffort(clamped_slug(slug)));
+        return Err(EffortNotice::InvalidEffort);
     }
     match super::super::effort_token(remainder) {
         Some(level) if level == remainder => Ok(level),
-        _ => Err(EffortNotice::InvalidEffort(clamped_slug(slug))),
+        _ => Err(EffortNotice::InvalidEffort),
     }
-}
-
-fn clamped_slug(slug: &str) -> Option<String> {
-    super::super::model_token(slug).filter(|tok| tok == slug)
 }
 
 enum TranscriptRow {
     Other,
+    Unparseable,
     PlannerModel(String),
     PlannerMalformedModel,
 }
 
 fn parse_transcript_row(line: &[u8]) -> TranscriptRow {
     let Ok(text) = std::str::from_utf8(line) else {
-        return TranscriptRow::Other;
+        return TranscriptRow::Unparseable;
     };
-    serde_json::from_str::<RowWrapper>(text).map_or(TranscriptRow::Other, |w| w.0)
+    serde_json::from_str::<RowWrapper>(text).map_or(TranscriptRow::Unparseable, |w| w.0)
 }
 
 struct RowWrapper(TranscriptRow);

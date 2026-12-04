@@ -104,56 +104,32 @@ fn a3_exact_split_rejects_mismatched_unclamped_and_malformed_rows() {
     let too_long_slug = format!("{base}-{}", "a".repeat(80));
 
     let unexpected = [
-        (
-            "other-model",
-            "gemini-4-carbon-medium",
-            Some("gemini-4-carbon-medium"),
-        ),
-        ("base-alone", "gemini-4-neon", Some("gemini-4-neon")),
-        (
-            "prefix-no-hyphen",
-            "gemini-4-neon2-high",
-            Some("gemini-4-neon2-high"),
-        ),
-        ("other-unclamped", "other model!", None),
+        ("other-model", "gemini-4-carbon-medium"),
+        ("base-alone", "gemini-4-neon"),
+        ("prefix-no-hyphen", "gemini-4-neon2-high"),
+        ("other-unclamped", "other model!"),
     ];
-    for (label, slug, named) in unexpected {
+    for (label, slug) in unexpected {
         assert_eq!(
             read_effort(&planner_row(&format!("\"{slug}\"")), base, 0, &[]),
-            EffortReading::NotReported(Some(EffortNotice::UnexpectedSlug(
-                named.map(str::to_string),
-            ))),
+            EffortReading::NotReported(Some(EffortNotice::UnexpectedSlug)),
             "{label}",
         );
     }
 
     let invalid_effort = [
-        ("empty-remainder", "gemini-4-neon-", Some("gemini-4-neon-")),
-        (
-            "hyphen-remainder",
-            "gemini-4-neon-high-extra",
-            Some("gemini-4-neon-high-extra"),
-        ),
-        (
-            "leading-underscore",
-            "gemini-4-neon-_high",
-            Some("gemini-4-neon-_high"),
-        ),
-        (
-            "over-40-chars",
-            too_long_effort.as_str(),
-            Some(too_long_effort.as_str()),
-        ),
-        ("over-80-slug", too_long_slug.as_str(), None),
-        ("disallowed-bang", "gemini-4-neon-bad!", None),
-        ("trailing-space", "gemini-4-neon-high ", None),
+        ("empty-remainder", "gemini-4-neon-"),
+        ("hyphen-remainder", "gemini-4-neon-high-extra"),
+        ("leading-underscore", "gemini-4-neon-_high"),
+        ("over-40-chars", too_long_effort.as_str()),
+        ("over-80-slug", too_long_slug.as_str()),
+        ("disallowed-bang", "gemini-4-neon-bad!"),
+        ("trailing-space", "gemini-4-neon-high "),
     ];
-    for (label, slug, named) in invalid_effort {
+    for (label, slug) in invalid_effort {
         assert_eq!(
             read_effort(&planner_row(&format!("\"{slug}\"")), base, 0, &[]),
-            EffortReading::NotReported(Some(EffortNotice::InvalidEffort(
-                named.map(str::to_string),
-            ))),
+            EffortReading::NotReported(Some(EffortNotice::InvalidEffort)),
             "{label}",
         );
     }
@@ -181,7 +157,8 @@ fn a3_exact_split_rejects_mismatched_unclamped_and_malformed_rows() {
         );
     }
 
-    // Non-UTF-8, non-JSON, non-object, and non-PLANNER_RESPONSE lines are ignored.
+    // With no PLANNER_RESPONSE row, non-UTF-8, non-JSON, non-object, and
+    // non-PLANNER_RESPONSE lines settle as NotReported(None) with no notice.
     let mut mixed = Vec::new();
     mixed.extend_from_slice(b"\xff\xfe\n");
     mixed.extend_from_slice(b"not json\n");
@@ -196,7 +173,7 @@ fn a3_exact_split_rejects_mismatched_unclamped_and_malformed_rows() {
 
 /// A4: rows of this invocation that disagree yield `not reported` with a typed
 /// notice; agreeing rows yield their shared effort; a valid row beside an
-/// invalid row settles as `not reported`.
+/// invalid or truncated/unparseable row settles as `not reported`.
 #[test]
 fn a4_disagreeing_and_mixed_rows_settle_not_reported() {
     let base = "gemini-4-neon";
@@ -204,10 +181,7 @@ fn a4_disagreeing_and_mixed_rows_settle_not_reported() {
     disagree.extend_from_slice(&planner_row("\"gemini-4-neon-low\""));
     assert_eq!(
         read_effort(&disagree, base, 0, &[]),
-        EffortReading::NotReported(Some(EffortNotice::Disagreed(
-            Some("gemini-4-neon-high".to_string()),
-            Some("gemini-4-neon-low".to_string()),
-        ))),
+        EffortReading::NotReported(Some(EffortNotice::Disagreed)),
     );
 
     let mut agree = planner_row("\"gemini-4-neon-medium\"");
@@ -221,32 +195,39 @@ fn a4_disagreeing_and_mixed_rows_settle_not_reported() {
     valid_then_bad.extend_from_slice(&planner_row("\"gemini-4-carbon-high\""));
     assert_eq!(
         read_effort(&valid_then_bad, base, 0, &[]),
-        EffortReading::NotReported(Some(EffortNotice::UnexpectedSlug(Some(
-            "gemini-4-carbon-high".to_string(),
-        )))),
+        EffortReading::NotReported(Some(EffortNotice::UnexpectedSlug)),
     );
 
-    // Disagreement where the full slug exceeds model_token's 80-char clamp
-    // withholds both slugs from the notice text.
-    let long_base = "m".repeat(76);
-    let mut long_disagree = planner_row(&format!("\"{long_base}-medium\""));
-    long_disagree.extend_from_slice(&planner_row(&format!("\"{long_base}-high\"")));
-    let reading = read_effort(&long_disagree, &long_base, 0, &[]);
+    // A truncated, non-object, or non-UTF-8 row beside a valid PLANNER_RESPONSE
+    // row fails closed so a truncated disagreeing row cannot leave the first
+    // row's effort standing.
+    let mut valid_then_truncated = planner_row("\"gemini-4-neon-high\"");
+    valid_then_truncated
+        .extend_from_slice(b"{\"type\":\"PLANNER_RESPONSE\",\"model\":\"gemini-4-neon-lo");
     assert_eq!(
-        reading,
-        EffortReading::NotReported(Some(EffortNotice::Disagreed(None, None))),
+        read_effort(&valid_then_truncated, base, 0, &[]),
+        EffortReading::NotReported(Some(EffortNotice::MalformedRow)),
     );
-    if let EffortReading::NotReported(Some(notice)) = reading {
-        assert_eq!(
-            notice.to_string(),
-            "agy applied effort not reported: PLANNER_RESPONSE rows disagreed on effort",
-        );
-    }
+
+    let mut truncated_then_valid =
+        b"{\"type\":\"PLANNER_RESPONSE\",\"model\":\"gemini-4-neon-lo\n".to_vec();
+    truncated_then_valid.extend_from_slice(&planner_row("\"gemini-4-neon-high\""));
+    assert_eq!(
+        read_effort(&truncated_then_valid, base, 0, &[]),
+        EffortReading::NotReported(Some(EffortNotice::MalformedRow)),
+    );
+
+    let mut valid_then_non_utf8 = planner_row("\"gemini-4-neon-high\"");
+    valid_then_non_utf8.extend_from_slice(b"\xff\xfe\n");
+    assert_eq!(
+        read_effort(&valid_then_non_utf8, base, 0, &[]),
+        EffortReading::NotReported(Some(EffortNotice::MalformedRow)),
+    );
 }
 
-/// A5: bound secret values inside a transcript slug appear in clear in neither
-/// the record nor any notice; unclamped seat prose is withheld; every notice
-/// variant's display text is pinned once.
+/// A5: bound secret values and any seat-chosen slug (paths, URLs, clean slugs,
+/// or unclamped prose) appear in clear in neither the record nor any notice;
+/// every notice variant's display text is pinned once.
 #[test]
 fn a5_bound_values_and_unclamped_prose_never_reach_record_or_notice() {
     let tok = "SuperSecretToken99";
@@ -275,15 +256,59 @@ fn a5_bound_values_and_unclamped_prose_never_reach_record_or_notice() {
         EffortReading::NotReported(Some(EffortNotice::MaskedSlug)),
     );
 
-    // Unclamped seat prose never appears in the rendered notice.
-    let prose = "gemini-4-neon-bad! seat prose\ninjection";
-    let prose_reading = read_effort(&planner_row(&format!("{prose:?}")), base, 0, &[]);
-    let prose_notice = match prose_reading {
+    // Seat-chosen paths, URLs, model-shaped slugs, and unclamped prose are all
+    // withheld from every rendered notice (keep.rs invariant: no seat-chosen
+    // id, path, or content reaches a notice).
+    let seat_chosen = [
+        (
+            "path-slug",
+            "/home/op/.ssh/id_ed25519",
+            EffortNotice::UnexpectedSlug,
+        ),
+        (
+            "url-slug",
+            "https://example.test/exfil",
+            EffortNotice::UnexpectedSlug,
+        ),
+        (
+            "other-model-slug",
+            "gemini-4-carbon-medium",
+            EffortNotice::UnexpectedSlug,
+        ),
+        (
+            "invalid-effort-slug",
+            "gemini-4-neon-_bad",
+            EffortNotice::InvalidEffort,
+        ),
+        (
+            "unclamped-prose",
+            "gemini-4-neon-bad! seat prose\ninjection",
+            EffortNotice::InvalidEffort,
+        ),
+    ];
+    for (label, slug, expected_notice) in seat_chosen {
+        let reading = read_effort(&planner_row(&format!("{slug:?}")), base, 0, &[]);
+        let notice = match reading {
+            EffortReading::NotReported(Some(n)) => n,
+            other => panic!("{label}: expected {expected_notice:?}, got {other:?}"),
+        };
+        assert_eq!(notice, expected_notice, "{label}");
+        let text = notice.to_string();
+        assert!(!text.contains(slug), "{label}: {text}");
+        assert!(!text.contains("id_ed25519"), "{label}: {text}");
+        assert!(!text.contains("example.test"), "{label}: {text}");
+        assert!(!text.contains("seat prose"), "{label}: {text}");
+    }
+
+    // Disagreeing slugs are also withheld from the notice text.
+    let mut disagree = planner_row("\"gemini-4-neon-high\"");
+    disagree.extend_from_slice(&planner_row("\"gemini-4-neon-low\""));
+    let disagree_notice = match read_effort(&disagree, base, 0, &[]) {
         EffortReading::NotReported(Some(n)) => n,
-        other => panic!("expected InvalidEffort(None), got {other:?}"),
+        other => panic!("expected Disagreed, got {other:?}"),
     };
-    assert_eq!(prose_notice, EffortNotice::InvalidEffort(None));
-    assert!(!prose_notice.to_string().contains("seat prose"));
+    assert_eq!(disagree_notice, EffortNotice::Disagreed);
+    assert!(!disagree_notice.to_string().contains("gemini-4-neon"));
 
     // Pin Display text of each EffortNotice variant once (decision 0071 ruling 8).
     assert_eq!(
@@ -291,36 +316,25 @@ fn a5_bound_values_and_unclamped_prose_never_reach_record_or_notice() {
         "agy applied effort not reported: a PLANNER_RESPONSE row had no valid model string",
     );
     assert_eq!(
+        EffortNotice::MalformedRow.to_string(),
+        "agy applied effort not reported: a transcript row could not be parsed as a JSON object",
+    );
+    assert_eq!(
         EffortNotice::MaskedSlug.to_string(),
         "agy applied effort not reported: transcript model slug matched a bound secret",
     );
     assert_eq!(
-        EffortNotice::UnexpectedSlug(Some("gemini-4-carbon-low".into())).to_string(),
-        "agy applied effort not reported: transcript model slug \"gemini-4-carbon-low\" does not \
-         carry an effort for the launched model",
-    );
-    assert_eq!(
-        EffortNotice::UnexpectedSlug(None).to_string(),
+        EffortNotice::UnexpectedSlug.to_string(),
         "agy applied effort not reported: transcript model slug does not carry an effort for the \
          launched model",
     );
     assert_eq!(
-        EffortNotice::InvalidEffort(Some("gemini-4-neon-_bad".into())).to_string(),
-        "agy applied effort not reported: transcript model slug \"gemini-4-neon-_bad\" has an \
-         invalid effort remainder",
-    );
-    assert_eq!(
-        EffortNotice::InvalidEffort(None).to_string(),
+        EffortNotice::InvalidEffort.to_string(),
         "agy applied effort not reported: transcript model slug has an invalid effort remainder",
     );
     assert_eq!(
-        EffortNotice::Disagreed(
-            Some("gemini-4-neon-high".into()),
-            Some("gemini-4-neon-low".into()),
-        )
-        .to_string(),
-        "agy applied effort not reported: PLANNER_RESPONSE rows disagreed on effort \
-         (\"gemini-4-neon-high\" vs \"gemini-4-neon-low\")",
+        EffortNotice::Disagreed.to_string(),
+        "agy applied effort not reported: PLANNER_RESPONSE rows disagreed on effort",
     );
 }
 
