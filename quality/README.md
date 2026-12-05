@@ -5,7 +5,7 @@ The measurements every code-moving story in epic #330 is judged against. #335 re
 | File | What it holds |
 |---|---|
 | `crap-baseline.json` | cargo-crap's per-function report: cyclomatic complexity, coverage and CRAP for every production function, sorted by file. The packages the exact gate excludes by name (`coverage_exclusions` in `scripts/coverage-exact.sh`) are excluded here too, since the LCOV holds none of their code |
-| `file-lines.txt` | Lines per Rust file, production and test apart, sorted by path |
+| `file-lines.txt` | Code lines per Rust file (excluding line/block comments and blank lines, via `rs-lines.py`), production and test apart, sorted by path (#1518, proposed decision 0135) |
 | `jscpd-baseline-prod.json` | Clone fingerprints in production Rust |
 | `jscpd-baseline-tests.json` | Clone fingerprints in test Rust |
 | `jscpd-baseline-data.json` | Clone fingerprints in JSON and Markdown. What is left out, and why, is listed in `lib.sh`: frozen copies and their pinned in-crate twins, append-only history (`openspec/changes/archive/`, `docs/evidence/`), the lint tools' generated lockfile, and build and run output |
@@ -13,8 +13,9 @@ The measurements every code-moving story in epic #330 is judged against. #335 re
 | `too-many-lines.txt` | Every function over clippy's default 100 lines, production and test apart, with its line count and location. #337's reference |
 | `suppressions.txt` | Every `#[expect]` and `#[allow]` in the Rust sources, by lint, production and test apart. The suppressions test (`crates/brokkr-cli/tests/suppressions.rs`) holds the tree to it exactly, so a count moves only by an edit of this file (#337) |
 | `duplicate-skips.txt` | Every duplicate crate version `deny.toml`'s `[bans]` skips, as `name@version`. The layering test (`crates/brokkr-cli/tests/layering/`) holds the skip list to it exactly, so a new skip needs an edit of this file (#337) |
-| `ceilings.json` | The ceilings decision 0071 ruling 4 ruled: CC 15 for a new function, 800 lines per production file, 2,000 per test file |
+| `ceilings.json` | The ceilings decision 0071 ruling 4 ruled: CC 15 for a new function, 800 code lines per production file, 2,000 code lines per test file |
 | `lib.sh` | One home for every measuring command, shared by the two scripts below |
+| `rs-lines.py` | Rust-aware code-line scanner used by `lib.sh` (excludes line/block comments and blank lines while lexing strings, raw strings and char literals; fails closed on unterminated comments or strings) |
 | `measure.sh` | Regenerates every baseline except `duplicate-skips.txt`, which is edited by hand beside `deny.toml` |
 | `ratchet.sh` | Holds the tree to the baselines. Its one table names every file under `quality/` (`ratchet.sh table`, `ratchet.sh listings`) |
 | `mutants/*.missed.txt` | #289's mutation allow-lists, which `ratchet.sh baselines` also holds: a new miss needs a ruling |
@@ -63,7 +64,7 @@ A from-empty listing that genuinely reaches zero (the last long function split, 
 - more items in brokkr-core's public API naming `serde_json::Value`, which decision 0071 ruling 3 ratchets;
 - a lint count that rose in `suppressions.txt`, or a new skip in `duplicate-skips.txt` (#337);
 - a removed baseline;
-- any change to `ceilings.json`, `lib.sh`, `ratchet.sh` or `measure.sh`, since changing how a number is measured changes the number.
+- any change to `ceilings.json`, `lib.sh`, `rs-lines.py`, `ratchet.sh` or `measure.sh`, since changing how a number is measured changes the number.
 
 The check reads the pull request body from the event. It lives in `.github/workflows/pr-gates.yml` with `delivered by brokkr`, which re-runs on `edited` (#1295), so an edited body is judged again without a close and reopen, and without re-running the suite.
 

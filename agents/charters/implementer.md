@@ -45,3 +45,7 @@ Result:
   the mismatch so the bounded return to triage can rule again.
 
 Never report `complete` while required work remains.
+
+File boundaries: never trim doc comments to pass a file-size ceiling; when a
+file grows too large, split along a cohesive responsibility and state-owning
+boundary instead of mechanically slicing `impl Foo` blocks across files.

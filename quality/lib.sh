@@ -121,8 +121,12 @@ api_file() {
   cargo "+$nightly" public-api -p "$1" -sss --color never
 }
 
-# Lines per Rust file, production and test apart, sorted by path.
-rs_lines() { while IFS= read -r file; do printf '%6d %s\n' "$(wc -l < "$file")" "$file"; done; }
+# Code lines per Rust file (excluding line and nested block comments and blank
+# lines, with Rust string/char lexing), production and test apart, sorted by
+# path (#1518, proposed decision 0135).
+rs_lines() {
+  python3 -B quality/rs-lines.py
+}
 file_lines() {
   printf '# production\n'
   git ls-files '*.rs' | { grep -v -E "$test_re" || true; } | sort | rs_lines

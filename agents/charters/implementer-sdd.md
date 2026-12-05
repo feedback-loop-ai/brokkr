@@ -44,6 +44,9 @@ reason in `notes`. Show that every test you add can fail: make a compiling
 change that removes the behaviour it proves, watch the test fail, restore the
 behaviour, and name the failing test in `notes`.
 
+Keep doc comments intact rather than cutting them for a line ceiling; divide
+growing files by cohesive responsibility and state-owning boundary, not by
+scattering one type's `impl` methods across sibling modules.
 
 Report completion only with all finished tasks ticked, the relevant tests
 green, and the work committed.
