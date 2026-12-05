@@ -10,30 +10,8 @@ use std::path::Path;
 use brokkr_core::fold::{FoldError, Status};
 
 use super::*;
+use crate::ports::{SqliteCoordinationStore, SqliteProjectionStore};
 use crate::{ManifestRefusal, SeatRecordVersion};
-
-fn v8_succeeded_event() -> NewEvent<'static> {
-    NewEvent {
-        event_type: EventType::EffectSucceeded,
-        payload: v8_only_succeeded_payload(),
-        causation_id: None,
-        attempt_id: Some("att-1"),
-        ts: "2026-11-25T10:00:05Z",
-    }
-}
-
-fn assert_v8_refused_under_v1(
-    journal: &Journal<SqlitePorts<'_>, SqlitePorts<'_>, SqlitePorts<'_>>,
-    run_id: &str,
-) {
-    let err = journal
-        .append_event(run_id, v8_succeeded_event())
-        .unwrap_err();
-    assert!(matches!(
-        err,
-        StoreError::SeatRecord(ref e) if e.contract == SeatRecordVersion::V1.contract()
-    ));
-}
 
 fn assert_invalid_manifest(
     journal: &Journal<MemEventLog, MemProjectionStore, MemCoordinationStore>,
@@ -1036,4 +1014,300 @@ fn live_projection_uses_manifest_feature_fallback_before_reindex() {
     assert_eq!(journal.projections().list_runs().unwrap(), expected);
     assert_eq!(journal.reindex().unwrap(), 1);
     assert_eq!(journal.projections().list_runs().unwrap(), expected);
+}
+
+struct CountingProjectionStore<P> {
+    inner: P,
+    apply_calls: Cell<usize>,
+    applied_envelopes: Cell<usize>,
+}
+
+impl<P> CountingProjectionStore<P> {
+    fn new(inner: P) -> Self {
+        Self {
+            inner,
+            apply_calls: Cell::new(0),
+            applied_envelopes: Cell::new(0),
+        }
+    }
+}
+
+impl<P: ProjectionStore> ProjectionStore for CountingProjectionStore<P> {
+    fn apply_envelopes(
+        &self,
+        run_id: &str,
+        manifest: Option<&Value>,
+        envelopes: &[EventEnvelope],
+    ) -> Result<(), StoreError> {
+        self.apply_calls.set(self.apply_calls.get() + 1);
+        self.applied_envelopes
+            .set(self.applied_envelopes.get() + envelopes.len());
+        self.inner.apply_envelopes(run_id, manifest, envelopes)
+    }
+
+    delegate_projection_reads!();
+}
+
+#[test]
+fn append_checked_performs_o1_work_per_append_without_full_stream_reads() {
+    let dir = tempdir().unwrap();
+    let store = Store::open(&dir.path().join("scale-coloc.db")).unwrap();
+    let proj = SqliteProjectionStore::open(dir.path().join("scale-index.db")).unwrap();
+    let coord = SqliteCoordinationStore::open(dir.path().join("scale-queue.db")).unwrap();
+
+    let read_stream_calls = Cell::new(0usize);
+    let head_calls = Cell::new(0usize);
+    let log = InterceptingLog {
+        inner: SqlitePorts::new(&store),
+        on_head: Some(Box::new(|| head_calls.set(head_calls.get() + 1))),
+        on_list_run_ids: None,
+        on_read_stream: Some(Box::new(|| {
+            read_stream_calls.set(read_stream_calls.get() + 1)
+        })),
+        override_run_ids: None,
+    };
+    let counting_proj = CountingProjectionStore::new(&proj);
+    let journal = Journal::new(log, counting_proj, &coord);
+    let manifest = sample_manifest("scale-o1");
+    journal.create_run("scale-1", &manifest).unwrap();
+
+    let _ = super::super::sqlite::take_full_local_loads();
+    let e1 = journal
+        .append_event(
+            "scale-1",
+            plain_event(
+                EventType::RunStarted,
+                started_payload("scale-o1"),
+                None,
+                "2026-11-25T10:00:00Z",
+            ),
+        )
+        .unwrap();
+    let mut head = (e1.seq, e1.event_hash.clone());
+    const TOTAL: u64 = 64;
+    for seq in 2..=TOTAL {
+        let ts = format!("2026-11-25T10:{:02}:{:02}Z", seq / 60, seq % 60);
+        let ev = if seq % 2 == 0 {
+            journal
+                .append_event(
+                    "scale-1",
+                    plain_event(
+                        EventType::PhaseEntered,
+                        json!({"phase": format!("p-{seq}")}),
+                        None,
+                        &ts,
+                    ),
+                )
+                .unwrap()
+        } else {
+            journal
+                .append_if_head(
+                    "scale-1",
+                    (head.0, &head.1),
+                    plain_event(
+                        EventType::PhaseEntered,
+                        json!({"phase": format!("p-{seq}")}),
+                        None,
+                        &ts,
+                    ),
+                )
+                .unwrap()
+        };
+        assert_eq!(ev.seq, seq);
+        head = (ev.seq, ev.event_hash);
+    }
+
+    // Zero full-stream reads across all 64 appends; 1 envelope projected per append (O(1)).
+    assert_eq!(read_stream_calls.get(), 0);
+    assert_eq!(super::super::sqlite::take_full_local_loads(), 0);
+    assert_eq!(journal.projections().apply_calls.get(), TOTAL as usize);
+    assert_eq!(
+        journal.projections().applied_envelopes.get(),
+        TOTAL as usize
+    );
+    // Parity between incremental projection and full EventLog stream holds exactly.
+    let verified = super::super::read_verified_log(&SqlitePorts::new(&store)).unwrap();
+    let (headers, events) =
+        SqliteProjectionStore::read_projection_snapshot_read_only(proj.path()).unwrap();
+    let parity = super::super::evaluate_projection_parity(&verified, &headers, &events).unwrap();
+    assert_eq!(parity.projected_runs, 1);
+    assert_eq!(parity.orphan_runs, 0);
+    assert_eq!(parity.unindexed_runs, 0);
+    assert_eq!(parity.lagging_runs, 0);
+    assert_eq!(parity.divergent_runs, 0);
+}
+
+#[test]
+fn colocated_sqlite_journal_append_scales_o1_with_exact_summary_parity() {
+    const TOTAL: u64 = 64;
+    let dir = tempdir().unwrap();
+    let manifest = sample_manifest("scale-o1");
+    let coloc_store = Store::open(&dir.path().join("scale-coloc-self.db")).unwrap();
+    let coloc_journal = sqlite_journal(&coloc_store);
+    coloc_journal.create_run("coloc-1", &manifest).unwrap();
+    let _ = super::super::sqlite::take_full_local_loads();
+    let c1 = coloc_journal
+        .append_event(
+            "coloc-1",
+            plain_event(
+                EventType::RunStarted,
+                started_payload("scale-o1"),
+                None,
+                "2026-11-25T10:00:00Z",
+            ),
+        )
+        .unwrap();
+    let mut c_head = (c1.seq, c1.event_hash.clone());
+    let mut steps_at_10 = 0i64;
+    let mut steps_at_64 = 0i64;
+    for seq in 2..=TOTAL {
+        let _ = crate::terminal::take_steps();
+        let ts = format!("2026-11-25T10:{:02}:{:02}Z", seq / 60, seq % 60);
+        let ev = coloc_journal
+            .append_if_head(
+                "coloc-1",
+                (c_head.0, &c_head.1),
+                plain_event(
+                    EventType::PhaseEntered,
+                    json!({"phase": format!("p-{seq}")}),
+                    None,
+                    &ts,
+                ),
+            )
+            .unwrap();
+        let steps = crate::terminal::take_steps();
+        if seq == 10 {
+            steps_at_10 = steps;
+        }
+        if seq == TOTAL {
+            steps_at_64 = steps;
+        }
+        c_head = (ev.seq, ev.event_hash);
+    }
+    assert_eq!(super::super::sqlite::take_full_local_loads(), 0);
+    assert_eq!(
+        steps_at_10, steps_at_64,
+        "terminal check VM steps must not grow with stream length"
+    );
+    assert!(coloc_store.summary_disagreements().unwrap().is_empty());
+
+    // Fail-closed invariants remain enforced after N bounded appends.
+    assert!(matches!(
+        coloc_journal.append_if_head(
+            "coloc-1",
+            (TOTAL - 1, &c1.event_hash),
+            plain_event(
+                EventType::PhaseEntered,
+                json!({"phase": "stale"}),
+                None,
+                "2026-11-25T10:02:00Z",
+            )
+        ),
+        Err(StoreError::HeadMoved {
+            expected_seq: 63,
+            found_seq: 64
+        })
+    ));
+    let done = coloc_journal
+        .append_event(
+            "coloc-1",
+            plain_event(
+                EventType::RunCompleted,
+                json!({}),
+                None,
+                "2026-11-25T10:02:01Z",
+            ),
+        )
+        .unwrap();
+    assert_eq!(done.seq, TOTAL + 1);
+    assert!(matches!(
+        coloc_journal.append_event(
+            "coloc-1",
+            plain_event(
+                EventType::PhaseEntered,
+                json!({"phase": "after-done"}),
+                None,
+                "2026-11-25T10:02:02Z",
+            )
+        ),
+        Err(StoreError::AfterTerminal {
+            status: Status::Completed,
+            event_type: EventType::PhaseEntered,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn incremental_suffix_projection_enforces_gaps_forks_and_idempotency() {
+    let dir = tempdir().unwrap();
+    let proj = SqliteProjectionStore::open(dir.path().join("suffix-proj.db")).unwrap();
+    let manifest = sample_manifest("suffix-feat");
+    let e1 = started_event("suf-1", "suffix-feat", "2026-11-25T10:00:00Z");
+    let e2 = sealed_event(
+        "suf-1",
+        2,
+        EventType::PhaseEntered,
+        json!({"phase": "implement"}),
+        &e1.event_hash,
+        "2026-11-25T10:00:05Z",
+    );
+    let e3 = sealed_event(
+        "suf-1",
+        3,
+        EventType::RunCompleted,
+        json!({}),
+        &e2.event_hash,
+        "2026-11-25T10:00:10Z",
+    );
+    let forked_e2 = sealed_event(
+        "suf-1",
+        2,
+        EventType::PhaseEntered,
+        json!({"phase": "forked"}),
+        "deadbeef",
+        "2026-11-25T10:00:05Z",
+    );
+
+    // Suffix on unprojected run refuses with SeqGap.
+    assert!(matches!(
+        proj.apply_envelopes("suf-1", Some(&manifest), std::slice::from_ref(&e2)),
+        Err(StoreError::Chain(ChainError::SeqGap {
+            seq: 2,
+            expected: 1
+        }))
+    ));
+
+    // Project seq 1, then refuse gap [e3] and fork [forked_e2].
+    proj.apply_envelopes("suf-1", Some(&manifest), std::slice::from_ref(&e1))
+        .unwrap();
+    assert!(matches!(
+        proj.apply_envelopes("suf-1", Some(&manifest), std::slice::from_ref(&e3)),
+        Err(StoreError::Chain(ChainError::SeqGap {
+            seq: 3,
+            expected: 2
+        }))
+    ));
+    assert!(matches!(
+        proj.apply_envelopes("suf-1", Some(&manifest), std::slice::from_ref(&forked_e2)),
+        Err(StoreError::DivergentEventLog { ref run_id }) if run_id == "suf-1"
+    ));
+
+    // Apply [e2] incrementally, replay [e2] idempotently, then apply overlapping [e2, e3].
+    proj.apply_envelopes("suf-1", Some(&manifest), std::slice::from_ref(&e2))
+        .unwrap();
+    proj.apply_envelopes("suf-1", Some(&manifest), std::slice::from_ref(&e2))
+        .unwrap();
+    proj.apply_envelopes("suf-1", Some(&manifest), &[e2, e3])
+        .unwrap();
+
+    // Listing preserves seq 1 created_at and RunStarted feature.
+    assert_eq!(
+        proj.list_runs().unwrap(),
+        vec![(
+            "suf-1".to_string(),
+            "suffix-feat".to_string(),
+            "2026-11-25T10:00:00Z".to_string(),
+        )]
+    );
 }

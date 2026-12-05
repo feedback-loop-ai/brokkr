@@ -1403,3 +1403,43 @@ fn a_summary_from_before_the_park_cause_column_gains_it_and_keeps_null() {
     assert!(summary_intact(&store.conn).unwrap());
     assert_eq!(row(&store, "r", "park_cause"), vec![Value::Null]);
 }
+
+/// Decision 0089 ruling 5: streaming `triggers_intact` verifies every named
+/// summary trigger and the head trigger's exact definition alongside
+/// unrelated triggers in `sqlite_master`, while failing closed if any named
+/// trigger is dropped or the head trigger drifts.
+#[test]
+fn triggers_intact_streams_names_and_head_alongside_unrelated_triggers() {
+    let (_dir, store) = store();
+    let filler = "x".repeat(64 * 1024);
+    store
+        .conn
+        .execute_batch(&format!(
+            "CREATE TRIGGER unrelated_large_trigger
+             AFTER INSERT ON meta
+             BEGIN
+                 SELECT '{filler}';
+             END;"
+        ))
+        .unwrap();
+    assert!(
+        columns::triggers_intact(&store.conn, &columns::TRIGGERS).unwrap(),
+        "intact summary alongside unrelated large trigger"
+    );
+
+    store
+        .conn
+        .execute_batch("DROP TRIGGER run_summary_of_a_run;")
+        .unwrap();
+    assert!(
+        !columns::triggers_intact(&store.conn, &columns::TRIGGERS).unwrap(),
+        "dropping a named summary trigger must fail intactness"
+    );
+
+    migrate_summary(&store.conn).unwrap();
+    install_older_head_trigger(&store);
+    assert!(
+        !columns::triggers_intact(&store.conn, &columns::TRIGGERS).unwrap(),
+        "drifting the head trigger body must fail intactness"
+    );
+}

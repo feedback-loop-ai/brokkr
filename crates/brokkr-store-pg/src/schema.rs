@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 
+use brokkr_core::fold::TERMINAL_EVENTS;
 use serde_json::Value;
 
 use crate::wire::PgClient;
@@ -31,7 +32,12 @@ const UPSERT_SCHEMA_META_SQL: &str = "INSERT INTO brokkr_pg_schema_meta (compone
 const SELECT_SCHEMA_META_SQL: &str =
     "SELECT version FROM brokkr_pg_schema_meta WHERE component = $1";
 const SELECT_CURRENT_SCHEMA_SQL: &str = "SELECT current_schema()";
-const SELECT_LEGACY_INDEX_SQL: &str = "SELECT 1
+macro_rules! index_lookup_sql {
+    ($select:literal) => {
+        concat!(
+            "SELECT ",
+            $select,
+            "
     FROM pg_index ix
     JOIN pg_class i ON i.oid = ix.indexrelid
     JOIN pg_class t ON t.oid = ix.indrelid
@@ -39,7 +45,12 @@ const SELECT_LEGACY_INDEX_SQL: &str = "SELECT 1
     WHERE n.nspname = $1
       AND t.relnamespace = n.oid
       AND t.relname = $2
-      AND i.relname = $3";
+      AND i.relname = $3"
+        )
+    };
+}
+const SELECT_LEGACY_INDEX_SQL: &str = index_lookup_sql!("1");
+const SELECT_INDEX_DEF_SQL: &str = index_lookup_sql!("pg_get_indexdef(i.oid)");
 
 #[derive(Clone, Copy)]
 pub(crate) enum PgColType {
@@ -124,6 +135,14 @@ pub(crate) struct CheckSpec {
     pub(crate) expr: &'static str,
 }
 
+struct ExtraIndexSpec {
+    table: &'static str,
+    name: &'static str,
+    create_sql: String,
+    required_tokens: Vec<String>,
+    forbidden_tokens: &'static [&'static str],
+}
+
 #[derive(Clone, Copy)]
 pub(crate) struct TableSpec {
     pub(crate) name: &'static str,
@@ -181,6 +200,13 @@ impl SchemaKind {
         }
     }
 
+    fn extra_indexes(self) -> Vec<ExtraIndexSpec> {
+        match self {
+            SchemaKind::EventLog => event_log_extra_indexes(),
+            SchemaKind::Projection | SchemaKind::Coordination => Vec::new(),
+        }
+    }
+
     fn legacy_indexes(self) -> &'static [LegacyIndexSpec] {
         match self {
             SchemaKind::Projection => &[LegacyIndexSpec {
@@ -190,6 +216,113 @@ impl SchemaKind {
             SchemaKind::EventLog | SchemaKind::Coordination => &[],
         }
     }
+}
+
+fn event_log_extra_indexes() -> Vec<ExtraIndexSpec> {
+    let mut terminal_tokens: Vec<String> = vec!["envelope is null".into(), "event_type".into()];
+    for (event, _) in TERMINAL_EVENTS {
+        terminal_tokens.push(format!("'{}'", event.as_str()));
+    }
+    vec![
+        ExtraIndexSpec {
+            table: "brokkr_events",
+            name: "brokkr_events_terminal_idx",
+            create_sql: format!(
+                "CREATE INDEX IF NOT EXISTS brokkr_events_terminal_idx
+            ON brokkr_events (run_id, seq)
+            WHERE {}",
+                terminal_predicate()
+            ),
+            required_tokens: terminal_tokens,
+            forbidden_tokens: &["envelope_json"],
+        },
+        ExtraIndexSpec {
+            table: "brokkr_events",
+            name: "brokkr_events_started_idx",
+            create_sql: format!(
+                "CREATE INDEX IF NOT EXISTS brokkr_events_started_idx
+            ON brokkr_events (run_id, seq)
+            WHERE {FIRST_STARTED_PREDICATE}"
+            ),
+            required_tokens: vec![
+                "envelope is null".into(),
+                "'run/started'".into(),
+                "event_type".into(),
+            ],
+            forbidden_tokens: &["envelope_json"],
+        },
+        ExtraIndexSpec {
+            table: "brokkr_events",
+            name: "brokkr_events_checkpoint_attempt_idx",
+            create_sql: format!(
+                "CREATE INDEX IF NOT EXISTS brokkr_events_checkpoint_attempt_idx
+            ON brokkr_events (run_id, ({CHECKPOINT_ATTEMPT_KEY_EXPR}), seq)
+            WHERE {CHECKPOINT_PREDICATE}"
+            ),
+            required_tokens: vec![
+                "md5(".into(),
+                "'effect/checkpointed'".into(),
+                "'attempt_id'".into(),
+                "envelope is not null".into(),
+                "event_type".into(),
+            ],
+            forbidden_tokens: &["envelope_json"],
+        },
+        ExtraIndexSpec {
+            table: "brokkr_events",
+            name: "brokkr_events_nul_envelope_idx",
+            create_sql: "CREATE INDEX IF NOT EXISTS brokkr_events_nul_envelope_idx
+            ON brokkr_events (run_id, seq)
+            WHERE envelope IS NULL"
+                .into(),
+            required_tokens: vec!["envelope is null".into()],
+            forbidden_tokens: &["envelope_json"],
+        },
+    ]
+}
+
+/// Candidate `run/started` predicate over `brokkr_events` (including
+/// `envelope IS NULL` for `\u0000`-bearing rows and both `envelope->>'type'`
+/// and `event_type`), shared by `brokkr_events_started_idx` and
+/// `event_log::load_first_started` (decision 0071 ruling 5). Callers always
+/// parse canonical `envelope_json` to decide event type and payload.
+pub(crate) const FIRST_STARTED_PREDICATE: &str =
+    "envelope IS NULL OR (envelope->>'type') = 'run/started' OR event_type = 'run/started'";
+
+/// Candidate non-NUL `effect/checkpointed` predicate over `brokkr_events`,
+/// shared by `brokkr_events_checkpoint_attempt_idx` and
+/// `event_log::load_marked_members` (decision 0071 ruling 5). NUL-bearing rows
+/// (`envelope IS NULL`) are indexed separately by
+/// `brokkr_events_nul_envelope_idx`, and callers always parse canonical
+/// `envelope_json` before recording any checkpoint mark.
+pub(crate) const CHECKPOINT_PREDICATE: &str =
+    "envelope IS NOT NULL AND ((envelope->>'type') = 'effect/checkpointed' OR event_type = 'effect/checkpointed')";
+
+/// Fixed-width (32-byte MD5) checkpoint `attempt_id` expression over JSONB
+/// `brokkr_events.envelope`: avoids PostgreSQL's 2704-byte B-tree tuple
+/// ceiling for 16 KiB+ `attempt_id` values without calling `json ->>` on
+/// `\u0000`-bearing `envelope_json` (which raises SQLSTATE `22P05`). Shared by
+/// `brokkr_events_checkpoint_attempt_idx` and `event_log::load_marked_members`
+/// (decision 0071 ruling 5).
+pub(crate) const CHECKPOINT_ATTEMPT_KEY_EXPR: &str = "md5(COALESCE(
+    CASE WHEN jsonb_typeof(envelope->'payload'->'attempt_id') = 'string'
+         THEN envelope->'payload'->>'attempt_id'
+    END,
+    ''
+))";
+
+/// Candidate terminal-event predicate over `brokkr_events` (including
+/// `envelope IS NULL` for `\u0000`-bearing rows so PostgreSQL never runs
+/// `json ->>` on `\u0000` payloads). Shared by `brokkr_events_terminal_idx`
+/// and `event_log::load_terminal_status` (decision 0071 ruling 5). Callers
+/// always parse canonical `envelope_json` to confirm terminal status.
+pub(crate) fn terminal_predicate() -> String {
+    let names: Vec<String> = TERMINAL_EVENTS
+        .into_iter()
+        .map(|(event, _)| format!("'{}'", event.as_str()))
+        .collect();
+    let list = names.join(", ");
+    format!("envelope IS NULL OR (envelope->>'type') IN ({list}) OR event_type IN ({list})")
 }
 
 pub(crate) const SCHEMA_META_TABLE: TableSpec = TableSpec {
@@ -381,6 +514,7 @@ pub(crate) fn init_schema_tx(tx: &mut PgClient, kind: SchemaKind) -> Result<(), 
             tx.query(index_sql, &[])?;
         }
     }
+    ensure_extra_indexes(tx, &kind.extra_indexes())?;
     drop_legacy_indexes(tx, kind.legacy_indexes())?;
     verify_schema_version(tx, kind.component())
 }
@@ -473,6 +607,57 @@ fn normalize_check_expr(expr: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .to_ascii_lowercase()
+}
+
+fn index_key_order_holds(name: &str, def: &str) -> bool {
+    let key_part = def.split(" where ").next().unwrap_or(def);
+    let ordered: &[&str] = if name == "brokkr_events_checkpoint_attempt_idx" {
+        &["run_id", "md5(", "seq"]
+    } else {
+        &["run_id", "seq"]
+    };
+    let mut cursor = 0usize;
+    for tok in ordered {
+        let Some(rel) = key_part[cursor..].find(tok) else {
+            return false;
+        };
+        cursor += rel + tok.len();
+    }
+    true
+}
+
+fn ensure_extra_indexes(
+    tx: &mut PgClient,
+    extra_indexes: &[ExtraIndexSpec],
+) -> Result<(), PgError> {
+    if extra_indexes.is_empty() {
+        return Ok(());
+    }
+    let schema = current_schema(tx)?;
+    let quoted_schema = quote_pg_ident(&schema);
+    for spec in extra_indexes {
+        let params = [Some(schema.as_str()), Some(spec.table), Some(spec.name)];
+        let existing = tx.query(SELECT_INDEX_DEF_SQL, &params)?;
+        if let Some(row) = existing.rows.first() {
+            let def = row.get_str(0)?.to_ascii_lowercase();
+            let valid = spec
+                .required_tokens
+                .iter()
+                .all(|tok| def.contains(tok.as_str()))
+                && spec.forbidden_tokens.iter().all(|tok| !def.contains(tok))
+                && index_key_order_holds(spec.name, &def);
+            if valid {
+                continue;
+            }
+            let drop_sql = format!(
+                "DROP INDEX IF EXISTS {quoted_schema}.{}",
+                quote_pg_ident(spec.name)
+            );
+            tx.query(&drop_sql, &[])?;
+        }
+        tx.query(&spec.create_sql, &[])?;
+    }
+    Ok(())
 }
 
 fn drop_legacy_indexes(

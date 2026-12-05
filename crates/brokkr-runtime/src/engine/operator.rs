@@ -486,7 +486,8 @@ pub(super) fn conclude_racing(
     // `run/stopped` be appended somewhere it does not belong.
     let head = Head::tip(&events);
     between(store);
-    let payload = json!({"reason": operator_stop_reason(&events)});
+    let reason = operator_stop_reason(&events);
+    let payload = super::payloads::run_stopped(&reason);
     let stopped = fenced_append(
         store,
         run_id,
@@ -562,12 +563,12 @@ fn close_riding_attempt(
     while let Some((effect_id, attempt_id)) = riding_attempt(run_id, &fold(&events)?)? {
         let head = Head::tip(&events);
         between(store);
-        let payload = json!({
-            "effect_id": effect_id,
-            "attempt_id": attempt_id,
-            "reason": "the run was concluded from its journal while the attempt \
-                       was in flight; completion cannot be established",
-        });
+        let payload = super::payloads::effect_indeterminate(
+            &effect_id,
+            &attempt_id,
+            "the run was concluded from its journal while the attempt \
+             was in flight; completion cannot be established",
+        );
         let event_type = EventType::EffectIndeterminate;
         let closed = fenced_append(
             store,
@@ -734,8 +735,12 @@ fn fenced_commanded(
     wire: &FencedCommand,
     head: &Head,
 ) -> Result<Option<EventEnvelope>, StoreError> {
-    let (id, word, operator) = (wire.command_id, wire.command.as_str(), wire.operator);
-    let payload = json!({"command_id": id, "command": word, "args": {}, "operator": operator});
+    let payload = super::payloads::into_value(&super::payloads::OperatorCommandedPayload {
+        command_id: wire.command_id,
+        command: wire.command.as_str(),
+        operator: wire.operator,
+        args: super::payloads::EmptyArgs {},
+    });
     let (cause, kind) = (&head.event_id, EventType::OperatorCommanded);
     match fenced_append(store, run_id, head, cause, kind, payload, None) {
         Err(StoreError::HeadMoved { .. }) => Ok(None),
@@ -776,8 +781,11 @@ fn fenced_acceptance(
 ) -> Result<FencedCommandOutcome, EngineError> {
     let head = Head::of(commanded);
     let (cause, kind) = (&commanded.event_id, EventType::OperatorAccepted);
-    let payload =
-        json!({"command_id": wire.command_id, "operator": wire.operator, "reason": wire.reason});
+    let payload = super::payloads::into_value(&super::payloads::OperatorDispositionPayload {
+        command_id: wire.command_id,
+        operator: wire.operator,
+        reason: wire.reason,
+    });
     match fenced_append(store, run_id, &head, cause, kind, payload, None) {
         Ok(acceptance) => {
             #[cfg(test)]

@@ -59,7 +59,6 @@ use brokkr_protocol::{AttemptReport, Cleanup};
 use brokkr_store::{SeatRecordError, Store, StoreError};
 use rustix::fs::Dir;
 use serde::Deserialize;
-use serde_json::json;
 use thiserror::Error;
 
 use super::admission::Held;
@@ -343,8 +342,19 @@ impl Engine {
         [effect, attempt]: [&str; 2],
         tallies: &[Tally],
     ) -> Result<(), EngineError> {
-        let (event, key, said) = restarted(tallies);
-        let ended = json!({"effect_id": effect, "attempt_id": attempt, key: said});
+        let (event, _, said) = restarted(tallies);
+        let ended = match event {
+            EventType::EffectFailed => {
+                crate::engine::payloads::into_value(&crate::engine::payloads::EffectFailedPayload {
+                    effect_id: effect,
+                    attempt_id: attempt,
+                    error: &said,
+                })
+            }
+            _ => crate::engine::payloads::into_value(
+                &crate::engine::payloads::EffectIndeterminatePayload::new(effect, attempt, &said),
+            ),
+        };
         self.append(event, ended, Some(attempt.to_string()))
             .map(drop)
     }

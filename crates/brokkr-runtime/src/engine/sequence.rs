@@ -243,11 +243,8 @@ impl SequenceRun<'_> {
     /// The `effect/failed` payload for a step: its problem, and the sites
     /// that failed to start.
     fn failed_payload(&self, at: &StepAt, problem: &str, start_failures: &[Site]) -> Value {
-        let mut payload = json!({
-            "effect_id": self.effect_id,
-            "attempt_id": self.attempt_id,
-            "error": format!("sequence step '{}': {problem}", at.step.name),
-        });
+        let error = format!("sequence step '{}': {problem}", at.step.name);
+        let mut payload = super::payloads::effect_failed(self.effect_id, self.attempt_id, &error);
         start_failure_fields(&mut payload, self.selection, start_failures.to_vec());
         payload
     }
@@ -700,8 +697,13 @@ impl Engine {
             Ok(()) => refused,
             Err(refusal) => return self.end_failed(run, refused(refusal.to_string())),
         };
-        let payload = json!({"effect_id": effect_id, "attempt_id": attempt_id, "result": result,
-                             "step": at.step.name});
+        let payload = super::payloads::effect_succeeded_step(
+            effect_id,
+            attempt_id,
+            &result,
+            &at.step.name,
+            None,
+        );
         self.append_succeeded_under_fence(payload, attempt_id, refused)?;
         Ok(StepVerdict::Ended)
     }
@@ -746,17 +748,14 @@ impl Engine {
         if let Err(refusal) = self.record_ending_gate_step(run, at, result)? {
             return self.end_failed(run, refused(refusal.to_string()));
         }
-        self.append_succeeded_under_fence(
-            json!({
-                "effect_id": run.effect_id,
-                "attempt_id": run.attempt_id,
-                "result": result,
-                "step": at.step.name,
-                "why": why,
-            }),
+        let payload = super::payloads::effect_succeeded_step(
+            run.effect_id,
             run.attempt_id,
-            refused,
-        )?;
+            result,
+            &at.step.name,
+            Some(why),
+        );
+        self.append_succeeded_under_fence(payload, run.attempt_id, refused)?;
         Ok(StepVerdict::Ended)
     }
 

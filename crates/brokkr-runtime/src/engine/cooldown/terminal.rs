@@ -7,7 +7,7 @@
 use brokkr_core::park::{Park, ParkCause};
 use brokkr_core::{provider_refusal, EventEnvelope, ProviderRefusal, ProviderWait, RefusalCause};
 use brokkr_protocol::{PreSessionRefusal, RefusalClass};
-use serde_json::{json, Value};
+use serde_json::Value;
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
@@ -174,28 +174,41 @@ pub(super) fn representable_end(until: OffsetDateTime) -> Option<OffsetDateTime>
 }
 
 /// A sealed wait, as the terminal event's JSON spells it.
+#[derive(serde::Serialize)]
+struct WaitRecord<'a> {
+    provider: &'a str,
+    route: &'a str,
+    words: &'a str,
+    seconds: u64,
+    until: String,
+    rounds: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    site: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    retry_after_seconds: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    held: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    max_seconds: Option<u64>,
+}
+
 pub(super) fn waiter(wait: &ProviderWait, until: OffsetDateTime) -> Value {
-    let mut value = json!({
-        "provider": wait.provider,
-        "route": wait.route,
-        "words": wait.words,
-        "seconds": wait.seconds,
-        "until": until.format(&Rfc3339).expect("an RFC 3339 time formats as RFC 3339"),
-        "rounds": wait.rounds,
-    });
-    if let Some(site) = &wait.site {
-        value["site"] = json!(site);
-    }
-    if let Some(seconds) = wait.retry_after_seconds {
-        value["retry_after_seconds"] = json!(seconds);
-    }
     // `provider-wait/v2` (decision 0106 ruling 2): a held wait names itself
     // and the declared maximum its provider-stated end exceeded.
-    if let Some(held) = wait.held {
-        value["held"] = json!(true);
-        value["max_seconds"] = json!(held.max_seconds);
-    }
-    value
+    crate::engine::payloads::into_value(&WaitRecord {
+        provider: &wait.provider,
+        route: &wait.route,
+        words: &wait.words,
+        seconds: wait.seconds,
+        until: until
+            .format(&Rfc3339)
+            .expect("an RFC 3339 time formats as RFC 3339"),
+        rounds: wait.rounds,
+        site: wait.site.as_deref(),
+        retry_after_seconds: wait.retry_after_seconds,
+        held: wait.held.map(|_| true),
+        max_seconds: wait.held.map(|held| held.max_seconds),
+    })
 }
 
 /// The facts a refusal's park needs beyond the typed refusal: the episode
@@ -391,7 +404,7 @@ impl Engine {
             held,
         });
         if let Some(wait) = &wait {
-            payload["waits"] = json!([waiter(wait, wait.until)]);
+            payload["waits"] = Value::Array(vec![waiter(wait, wait.until)]);
         }
         // The refusal that ends in a park is written on the failed event, not
         // only on the `run/parked` after it: a crash between the two appends

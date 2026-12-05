@@ -2,7 +2,8 @@
 //! show` prints it (#697 ruling 5): one derivation from the compile, so
 //! the journal and the CLI cannot tell two chains.
 
-use serde_json::{json, Value};
+use serde::Serialize;
+use serde_json::Value;
 
 use super::Bundle;
 use crate::places::{ComposedLayer, Origin};
@@ -36,16 +37,28 @@ impl Bundle {
         entry: Option<&brokkr_core::entry::RunEntry>,
         secrets_store: Option<&str>,
     ) -> Value {
-        let mut started = json!({"feature": feature, "manifest": manifest, "charters": charters, "phases": self.machine.phases});
-        if let Some(layers) = self.layers() {
-            started["layers"] = json!(layers);
+        #[derive(Serialize)]
+        struct RunStartedPayload<'a> {
+            feature: &'a str,
+            manifest: &'a Value,
+            charters: Value,
+            phases: &'a [String],
+            #[serde(skip_serializing_if = "Option::is_none")]
+            layers: Option<Vec<ComposedLayer>>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            entry: Option<&'a brokkr_core::entry::RunEntry>,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            secrets_store: Option<&'a str>,
         }
-        if let Some(entry) = entry {
-            started["entry"] = json!(entry);
-        }
-        if let Some(store) = secrets_store {
-            started["secrets_store"] = json!(store);
-        }
-        started
+        serde_json::to_value(RunStartedPayload {
+            feature,
+            manifest,
+            charters,
+            phases: &self.machine.phases,
+            layers: self.layers(),
+            entry,
+            secrets_store,
+        })
+        .expect("run/started payload serializes to JSON")
     }
 }

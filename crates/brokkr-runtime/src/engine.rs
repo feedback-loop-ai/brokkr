@@ -77,6 +77,7 @@ mod operator;
 mod panel;
 #[cfg(test)]
 mod panel_tests;
+mod payloads;
 mod worktree;
 use worktree::git_dirty;
 pub use worktree::git_head;
@@ -920,8 +921,7 @@ impl Engine {
                 self.land_held_outcome(held, &effect_id)?;
                 return Ok(None);
             }
-            let settled =
-                json!({"effect_id": effect_id, "attempt_id": attempt_id, "reason": reason});
+            let settled = payloads::effect_indeterminate(&effect_id, &attempt_id, &reason);
             self.settle_contended_attempt(kept_stderr, settled, attempt_id)?;
             state = self.replay.caught_up(&mut self.store, &self.run_id)?;
         }
@@ -959,7 +959,7 @@ impl Engine {
                     "the journal refused the result a peer's lock had held back: {refusal}"
                 );
                 let settled =
-                    json!({"effect_id": effect_id, "attempt_id": attempt_id, "reason": reason});
+                    payloads::effect_indeterminate_opt(effect_id, attempt_id.as_deref(), &reason);
                 self.append(EventType::EffectIndeterminate, settled, attempt_id)
             }
             landed => landed,
@@ -1012,9 +1012,9 @@ impl Engine {
                     .and_then(|d| d.rule_id.present())
                     .map(|r| format!("hard stop ruled by {r}"))
                     .unwrap_or("stopped".to_string());
-                self.append(EventType::RunStopped, json!({"reason": reason}), None)?;
+                self.append(EventType::RunStopped, payloads::run_stopped(&reason), None)?;
             } else {
-                self.append(EventType::RunCompleted, json!({}), None)?;
+                self.append(EventType::RunCompleted, payloads::run_completed(), None)?;
             }
             return Ok(());
         }
@@ -1022,17 +1022,14 @@ impl Engine {
         let input = self.seat_input(state, &phase, &effect_id)?;
         let digest = brokkr_core::canonical::sha256_hex(&input);
         let seq = state.seq + 1;
-        self.append(
-            EventType::EffectRequested,
-            json!({
-                "effect_id": effect_id,
-                "phase": phase,
-                "seat": phase,
-                "idempotency_key": format!("{}:{seq}", self.run_id),
-                "input_digest": digest,
-            }),
-            None,
-        )?;
+        let req = payloads::into_value(&payloads::EffectRequestedPayload {
+            effect_id: &effect_id,
+            phase: &phase,
+            seat: &phase,
+            idempotency_key: format!("{}:{seq}", self.run_id),
+            input_digest: digest,
+        });
+        self.append(EventType::EffectRequested, req, None)?;
         Ok(())
     }
 
@@ -1370,10 +1367,10 @@ impl Engine {
                 let label = site_label(site_name, &site);
                 let boundary = self.site_boundary(&label);
                 any_hands |= boundary.is_some();
-                json!({
-                    "member": site,
-                    "boundary": Boundary::recorded(boundary),
-                    "gate": site.as_deref().map_or(gate, step_gate),
+                payloads::into_value(&payloads::SiteBoundaryEntry {
+                    member: site.as_deref(),
+                    boundary: Boundary::recorded(boundary),
+                    gate: site.as_deref().map_or(gate, step_gate),
                 })
             })
             .collect();
@@ -1477,11 +1474,7 @@ impl Engine {
                 // A driver binary that is absent satisfies the structural
                 // predicate trivially: nothing was accepted and nothing
                 // checkpointed, because nothing ran.
-                let mut payload = json!({
-                    "effect_id": effect_id,
-                    "attempt_id": attempt_id,
-                    "error": error,
-                });
+                let mut payload = payloads::effect_failed(effect_id, attempt_id, &error);
                 start_failure_fields(&mut payload, selection, vec![None]);
                 self.append(
                     EventType::EffectFailed,
@@ -1500,15 +1493,11 @@ impl Engine {
             AttemptOutcome::Succeeded { result } => {
                 let result = stamp_boundary(result, boundary);
                 self.append_succeeded(effect_id, attempt_id, result, |refusal| {
-                    json!({"effect_id": effect_id, "attempt_id": attempt_id, "error": refusal})
+                    payloads::effect_failed(effect_id, attempt_id, &refusal)
                 })?;
             }
             AttemptOutcome::Failed { error } => {
-                let mut payload = json!({
-                    "effect_id": effect_id,
-                    "attempt_id": attempt_id,
-                    "error": error,
-                });
+                let mut payload = payloads::effect_failed(effect_id, attempt_id, &error);
                 if start_failure {
                     start_failure_fields(&mut payload, selection, vec![None]);
                     // A typed refusal is a FAILURE TO START (decision 0053);
@@ -1657,11 +1646,8 @@ impl Engine {
         result: Value,
         failed: impl FnOnce(String) -> Value,
     ) -> Result<(), EngineError> {
-        self.append_succeeded_under_fence(
-            json!({"effect_id": effect_id, "attempt_id": attempt_id, "result": result}),
-            attempt_id,
-            failed,
-        )
+        let payload = payloads::effect_succeeded(effect_id, attempt_id, &result);
+        self.append_succeeded_under_fence(payload, attempt_id, failed)
     }
 }
 
@@ -1861,19 +1847,19 @@ fn select_candidates(
         }
         let index = chain_index(events, effect_id, &site, chain.len());
         let candidate = chain[index].clone();
-        provenance.push(json!({
-            "member": site,
-            "agent": candidate.agent,
-            "model": candidate.model,
+        provenance.push(payloads::into_value(&payloads::SiteProvenanceEntry {
+            member: site.as_deref(),
+            agent: &candidate.agent,
+            model: &candidate.model,
             // The other half of the hire, journaled beside the model it
             // was pinned with (decision 0035 ruling 5). Additive, like
             // `model` before it: a candidate an effortless provider
             // serves carries `null`, and a run journaled before this
             // decision carries no key at all — which is exactly what
             // ruling 6 wants the view to show as absent.
-            "effort": candidate.effort,
-            "provider": candidate.provider,
-            "chain_index": index,
+            effort: candidate.effort.as_deref(),
+            provider: &candidate.provider,
+            chain_index: index,
         }));
         chains.insert(site.clone(), index);
         selection.insert(site, candidate);
@@ -3064,15 +3050,12 @@ impl Engine {
     /// read, and published as `contracts/phase-entered-head.v1.schema.json`;
     /// `fold` never reads it.
     fn phase_entered_payload(&self, phase: &str, state: &RunState) -> Value {
-        let mut payload = json!({"phase": phase});
-        if let Some((_, Some(case))) = self
+        let case = self
             .bundle
             .seats
             .get(phase)
             .and_then(|seat| seat.body.selected(state.strategy.as_deref()))
-        {
-            payload["case"] = Value::String(case.to_string());
-        }
+            .and_then(|(_, case)| case);
         let returning_implement = phase == phase_name::IMPLEMENT
             && state
                 .visits
@@ -3080,12 +3063,10 @@ impl Engine {
                 .copied()
                 .unwrap_or(0)
                 > 0;
-        if phase == self.bundle.protected_phase || returning_implement {
-            if let Some(head) = self.heads.read(&self.repo) {
-                payload["head"] = Value::String(head);
-            }
-        }
-        payload
+        let head = (phase == self.bundle.protected_phase || returning_implement)
+            .then(|| self.heads.read(&self.repo))
+            .flatten();
+        payloads::into_value(&payloads::PhaseEnteredPayload { phase, case, head })
     }
 
     /// Decision 0039: whether every commit the protected phase added

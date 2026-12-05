@@ -246,7 +246,11 @@ fn repair(conn: &mut Connection, found: u32, path: &std::path::Path) -> Result<(
     // absent or behind (#440). Additive and definition-checked, so a
     // journal a writable open finds without it gets it.
     let missing = !crate::terminal::intact(conn)?;
-    repair_if(conn, missing, crate::terminal::migrate)
+    repair_if(conn, missing, crate::terminal::migrate)?;
+    // Fourteenth: partial `run/started` + checkpoint-attempt indexes for
+    // bounded seat-record append probes (#1515).
+    let missing = !crate::ports::sqlite_probes::intact(conn)?;
+    repair_if(conn, missing, crate::ports::sqlite_probes::migrate)
 }
 
 /// The first four of [`repair`]'s additive repairs, in its
@@ -370,6 +374,8 @@ fn initialize_additions(conn: &Connection) -> Result<(), StoreError> {
     aggregate::migrate_unreadable(conn)?;
     // The append's terminal index, additive and definition-checked (#440).
     crate::terminal::migrate(conn)?;
+    // Bounded probe partial indexes (`run/started` and checkpoint-attempt) (#1515).
+    crate::ports::sqlite_probes::migrate(conn)?;
     // No index backfill is marked here: a journal with no schema recorded
     // may still carry events, and the open's walk, one read on an empty
     // journal, records the mark once every event has its row.

@@ -12,6 +12,7 @@
 //! decoupled SQLite projections (`index.db`) belong to Slice 2 (decision 0128
 //! ruling 4).
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 
 use brokkr_core::canonical::ZERO_HASH;
@@ -25,25 +26,42 @@ use crate::event_index::{IndexFault, IndexReading};
 use crate::start::Row;
 use crate::summary::Listed;
 use crate::{
-    damage, event_index, head_of, import, origin, patiently, queue, refuse_existing, seat_summary,
-    start, summary, Attribution, Cooldown, EntryId, NewEntry, QueueEntry, Store, StoreError,
+    damage, event_index, import, origin, patiently, queue, refuse_existing, seat_summary, start,
+    summary, terminal, Attribution, Cooldown, EntryId, NewEntry, QueueEntry, Store, StoreError,
 };
 
+use super::sqlite_probes::{
+    load_first_started, load_marked_members, load_verified_head, read_local_event,
+    read_verified_range, CarriedCache,
+};
 use super::{
     checked_seq, divergent, manifest_meta, parse_clock, read_verified_log, started_feature,
-    started_feature_of, validate_append_batch, validate_import_stream, validate_manifest,
-    ClaimOutcome, ClaimRequest, CoordinationStore, EventLog, Judge, ProjectionStore, VerifiedRun,
+    started_feature_of, validate_append_batch_bounded, validate_import_stream, validate_manifest,
+    BoundedAppendChecks, ClaimOutcome, ClaimRequest, CoordinationStore, EventLog, Judge,
+    ProjectionStore, VerifiedRun,
 };
+
+struct SqlitePortsInner<'a> {
+    store: &'a Store,
+    carried: RefCell<CarriedCache>,
+}
 
 /// Thin co-located adapter exposing a SQLite [`Store`] through the
 /// [`EventLog`], [`ProjectionStore`], and [`CoordinationStore`] traits without
 /// shadowing [`Store`]'s inherent methods.
-pub struct SqlitePorts<'a>(&'a Store);
+pub struct SqlitePorts<'a>(SqlitePortsInner<'a>);
 
 impl<'a> SqlitePorts<'a> {
     /// Wrap a [`Store`] reference as a co-located port implementation.
     pub fn new(store: &'a Store) -> Self {
-        Self(store)
+        Self(SqlitePortsInner {
+            store,
+            carried: RefCell::new(CarriedCache::new()),
+        })
+    }
+
+    fn store(&self) -> &'a Store {
+        self.0.store
     }
 }
 
@@ -106,10 +124,6 @@ fn refuse_row_before_chain(conn: &Connection, run_id: &str) -> Result<(), StoreE
     Ok(())
 }
 
-fn read_local_event(r: &rusqlite::Row<'_>) -> rusqlite::Result<(i64, String, String)> {
-    Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-}
-
 fn read_verified_rows(
     conn: &Connection,
     run_id: &str,
@@ -152,11 +166,23 @@ fn read_verified_rows(
     Ok(events)
 }
 
+#[cfg(test)]
+thread_local! {
+    static FULL_LOCAL_LOADS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(super) fn take_full_local_loads() -> usize {
+    FULL_LOCAL_LOADS.with(std::cell::Cell::take)
+}
+
 fn load_verified_local(
     tx: &Connection,
     run_id: &str,
     on_mismatch: &dyn Fn(ChainError) -> StoreError,
 ) -> Result<Vec<EventEnvelope>, StoreError> {
+    #[cfg(test)]
+    FULL_LOCAL_LOADS.with(|c| c.set(c.get() + 1));
     refuse_row_before_chain(tx, run_id)?;
     let local = read_verified_rows(tx, run_id, None, on_mismatch)?;
     verify_chain_after(run_id, 0, ZERO_HASH, &local)?;
@@ -263,13 +289,35 @@ fn write_colocated_projection(
     tx: &Connection,
     run_id: &str,
     events: &[EventEnvelope],
-) -> Result<(), StoreError> {
+) -> Result<summary::Carried, StoreError> {
     let listed = Listed::of(tx, run_id)?;
     let account = Account::whole(run_id, events);
     summary::upsert(tx, run_id, &Summary::of(&account, listed.listing()))?;
     seat_summary::write(tx, &account, None)?;
     sync_event_index(tx, run_id, events, &account)?;
-    Ok(())
+    Ok(summary::Carried {
+        account: account.carried(),
+        listed: Some(listed),
+    })
+}
+
+fn summary_folded_at(
+    tx: &Connection,
+    run_id: &str,
+    seq: u64,
+    hash: &str,
+) -> Result<bool, StoreError> {
+    let expected_seq = checked_seq(seq)?;
+    let row: Option<(Option<i64>, Option<String>)> = tx
+        .query_row(
+            "SELECT folded_seq, folded_hash FROM run_summary WHERE run_id = ?1",
+            params![run_id],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()?;
+    Ok(row.is_some_and(|(folded_seq, folded_hash)| {
+        folded_seq == Some(expected_seq) && folded_hash.as_deref() == Some(hash)
+    }))
 }
 
 fn clear_projections(tx: &Connection) -> Result<(), StoreError> {
@@ -330,8 +378,9 @@ impl EventLog for SqlitePorts<'_> {
         let (feature, bundle_name) = manifest_meta(manifest);
         let manifest_json = serde_json::to_string(manifest)?;
         let host = origin::local_host();
-        patiently("create_run", self.0.patience, &self.0.path, || {
-            let tx = Transaction::new_unchecked(&self.0.conn, TransactionBehavior::Immediate)?;
+        let store = self.store();
+        patiently("create_run", store.patience, &store.path, || {
+            let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)?;
             let row = Row {
                 run_id,
                 feature,
@@ -351,11 +400,25 @@ impl EventLog for SqlitePorts<'_> {
         expected_head: (u64, &str),
         envelopes: &[EventEnvelope],
     ) -> Result<(), StoreError> {
-        patiently("append", self.0.patience, &self.0.path, || {
-            let tx = Transaction::new_unchecked(&self.0.conn, TransactionBehavior::Immediate)?;
+        let store = self.store();
+        patiently("append", store.patience, &store.path, || {
+            let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)?;
             let manifest = require_local_manifest(&tx, run_id)?;
-            let local = load_verified_local(&tx, run_id, &StoreError::Chain)?;
-            validate_append_batch(run_id, &manifest, &local, expected_head, envelopes)?;
+            let (head_seq, head_hash) = load_verified_head(&tx, run_id, &StoreError::Chain)?;
+            let mut conn: &Connection = &tx;
+            validate_append_batch_bounded(
+                &mut conn,
+                run_id,
+                &manifest,
+                (head_seq, &head_hash),
+                expected_head,
+                envelopes,
+                BoundedAppendChecks {
+                    existing_terminal: |c, id| terminal::any_terminal(c, id),
+                    first_started: |c, id| load_first_started(c, id),
+                    marked_members: |c, id, attempts| load_marked_members(c, id, attempts),
+                },
+            )?;
             insert_events(&tx, run_id, envelopes)?;
             tx.commit()?;
             Ok(())
@@ -377,8 +440,9 @@ impl EventLog for SqlitePorts<'_> {
         let created_at = envelopes
             .first()
             .map_or("", |first| first.recorded_at.as_str());
-        patiently("import_run", self.0.patience, &self.0.path, || {
-            let tx = Transaction::new_unchecked(&self.0.conn, TransactionBehavior::Immediate)?;
+        let store = self.store();
+        patiently("import_run", store.patience, &store.path, || {
+            let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)?;
             refuse_existing(&tx, run_id)?;
             tx.execute(
                 "INSERT INTO runs (run_id, feature, bundle_name, manifest, created_at)
@@ -392,36 +456,40 @@ impl EventLog for SqlitePorts<'_> {
     }
 
     fn head(&self, run_id: &str) -> Result<(u64, String), StoreError> {
-        patiently("head", self.0.patience, &self.0.path, || {
-            ensure_run_exists(&self.0.conn, run_id)?;
-            refuse_row_before_chain(&self.0.conn, run_id)?;
-            head_of(&self.0.conn, run_id)
+        let store = self.store();
+        patiently("head", store.patience, &store.path, || {
+            let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Deferred)?;
+            ensure_run_exists(&tx, run_id)?;
+            let head = load_verified_head(&tx, run_id, &StoreError::Chain)?;
+            tx.commit()?;
+            Ok(head)
         })
     }
 
     fn read_stream(&self, run_id: &str, from_seq: u64) -> Result<Vec<EventEnvelope>, StoreError> {
-        patiently("load", self.0.patience, &self.0.path, || {
-            ensure_run_exists(&self.0.conn, run_id)?;
+        let store = self.store();
+        patiently("load", store.patience, &store.path, || {
+            ensure_run_exists(&store.conn, run_id)?;
             let rows = if from_seq <= 1 {
-                read_verified_rows(&self.0.conn, run_id, None, &StoreError::Chain)?
+                read_verified_rows(&store.conn, run_id, None, &StoreError::Chain)?
             } else if let Ok(after) = i64::try_from(from_seq - 1) {
-                read_verified_rows(&self.0.conn, run_id, Some(after), &StoreError::Chain)?
+                read_verified_rows(&store.conn, run_id, Some(after), &StoreError::Chain)?
             } else {
                 Vec::new()
             };
-            refuse_row_before_chain(&self.0.conn, run_id)?;
+            refuse_row_before_chain(&store.conn, run_id)?;
             Ok(rows)
         })
     }
 
     fn manifest(&self, run_id: &str) -> Result<Value, StoreError> {
-        Store::manifest(self.0, run_id)
+        Store::manifest(self.store(), run_id)
     }
 
     fn run_metadata(&self, run_id: &str) -> Result<Option<super::RunMetadata>, StoreError> {
-        patiently("run_metadata", self.0.patience, &self.0.path, || {
-            let row: Option<(String, String, i64)> = self
-                .0
+        let store = self.store();
+        patiently("run_metadata", store.patience, &store.path, || {
+            let row: Option<(String, String, i64)> = store
                 .conn
                 .query_row(
                     "SELECT feature, created_at, rowid FROM runs WHERE run_id = ?1",
@@ -441,13 +509,78 @@ impl EventLog for SqlitePorts<'_> {
     }
 
     fn list_run_ids(&self) -> Result<Vec<String>, StoreError> {
-        patiently("list_runs", self.0.patience, &self.0.path, || {
+        let store = self.store();
+        patiently("list_runs", store.patience, &store.path, || {
             query_strings(
-                &self.0.conn,
+                &store.conn,
                 "SELECT run_id FROM runs ORDER BY created_at, run_id",
             )
         })
     }
+}
+
+fn verified_incremental_batch(
+    tx: &Connection,
+    run_id: &str,
+    envelopes: &[EventEnvelope],
+) -> Result<Option<bool>, StoreError> {
+    let (Some(first), Some(last)) = (envelopes.first(), envelopes.last()) else {
+        return Ok(None);
+    };
+    let single_start = first.seq == 1 && envelopes.len() == 1;
+    if !single_start && first.seq <= 1 {
+        return Ok(None);
+    }
+    let contiguous = envelopes
+        .iter()
+        .enumerate()
+        .all(|(i, e)| e.seq == first.seq + i as u64);
+    if !contiguous {
+        return Ok(None);
+    }
+    let (local_head_seq, local_head_hash) = load_verified_head(tx, run_id, &|_| divergent(run_id))?;
+    if local_head_seq != last.seq || local_head_hash != last.event_hash {
+        return Ok(None);
+    }
+    let matched = read_verified_range(tx, run_id, first.seq, last.seq, &|_| divergent(run_id))?;
+    if serde_json::to_vec(&matched)? != serde_json::to_vec(envelopes)? {
+        return Err(divergent(run_id));
+    }
+    Ok(Some(single_start))
+}
+
+fn try_apply_incremental(
+    tx: &Connection,
+    run_id: &str,
+    envelopes: &[EventEnvelope],
+    carried: Option<&summary::Carried>,
+) -> Result<Option<summary::Settled>, StoreError> {
+    let Some(single_start) = verified_incremental_batch(tx, run_id, envelopes)? else {
+        return Ok(None);
+    };
+    if single_start {
+        let next = write_colocated_projection(tx, run_id, envelopes)?;
+        return Ok(Some(summary::Settled::Carried(Box::new(next))));
+    }
+    let first = &envelopes[0];
+    let last = &envelopes[envelopes.len() - 1];
+    let Some(prev) =
+        carried.filter(|c| c.account.head() == (first.seq - 1, first.previous_hash.as_str()))
+    else {
+        return Ok(None);
+    };
+    if !summary_folded_at(tx, run_id, first.seq - 1, &first.previous_hash)?
+        || max_indexed_seq(tx, run_id)? != Some(checked_seq(last.seq)?)
+    {
+        return Ok(None);
+    }
+    let settled = summary::judge(
+        tx,
+        Some(prev),
+        (first.seq - 1, &first.previous_hash),
+        envelopes,
+    )?;
+    Ok(Some(settled))
 }
 
 impl ProjectionStore for SqlitePorts<'_> {
@@ -460,14 +593,22 @@ impl ProjectionStore for SqlitePorts<'_> {
         if envelopes.iter().any(|envelope| envelope.run_id != run_id) {
             return Err(divergent(run_id));
         }
-        patiently("apply_envelopes", self.0.patience, &self.0.path, || {
-            let tx = Transaction::new_unchecked(&self.0.conn, TransactionBehavior::Immediate)?;
+        let store = self.store();
+        let next_carried = patiently("apply_envelopes", store.patience, &store.path, || {
+            let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)?;
             let local_manifest = require_local_manifest(&tx, run_id)?;
             if let Some(expected) = manifest {
                 if &local_manifest != expected {
                     return Err(divergent(run_id));
                 }
             }
+            let prev = self.0.carried.borrow();
+            if let Some(settled) = try_apply_incremental(&tx, run_id, envelopes, prev.get(run_id))?
+            {
+                tx.commit()?;
+                return Ok(settled);
+            }
+            drop(prev);
             let local = load_verified_local(&tx, run_id, &|_| divergent(run_id))?;
             if !envelopes.is_empty() {
                 let matched: Vec<EventEnvelope> = local
@@ -480,30 +621,43 @@ impl ProjectionStore for SqlitePorts<'_> {
                     return Err(divergent(run_id));
                 }
             }
-            write_colocated_projection(&tx, run_id, &local)?;
+            let carried = write_colocated_projection(&tx, run_id, &local)?;
             tx.commit()?;
-            Ok(())
-        })
+            Ok(if local.is_empty() {
+                summary::Settled::Lost
+            } else {
+                summary::Settled::Carried(Box::new(carried))
+            })
+        })?;
+        let mut cache = self.0.carried.borrow_mut();
+        match next_carried {
+            summary::Settled::Carried(carried) => cache.insert(run_id.to_string(), *carried),
+            summary::Settled::Lost | summary::Settled::Kept => cache.remove(run_id),
+        }
+        Ok(())
     }
 
     fn list_runs(&self) -> Result<Vec<(String, String, String)>, StoreError> {
-        self.0.list_runs()
+        self.store().list_runs()
     }
 
     fn rebuild_from(&self, log: &dyn EventLog) -> Result<u64, StoreError> {
-        patiently("rebuild", self.0.patience, &self.0.path, || {
-            let tx = Transaction::new_unchecked(&self.0.conn, TransactionBehavior::Immediate)?;
+        let store = self.store();
+        let total = patiently("rebuild", store.patience, &store.path, || {
+            let tx = Transaction::new_unchecked(&store.conn, TransactionBehavior::Immediate)?;
             let verified = read_verified_log(log)?;
             verify_local_events_match(&tx, &verified)?;
             clear_projections(&tx)?;
             let mut total = 0u64;
             for run in &verified {
-                write_colocated_projection(&tx, &run.run_id, &run.events)?;
+                let _ = write_colocated_projection(&tx, &run.run_id, &run.events)?;
                 total += run.events.len() as u64;
             }
             tx.commit()?;
             Ok(total)
-        })
+        })?;
+        self.0.carried.borrow_mut().clear();
+        Ok(total)
     }
 }
 
@@ -514,18 +668,19 @@ impl CoordinationStore for SqlitePorts<'_> {
             operator: "port",
             reason: "enqueue",
         };
-        patiently("queue_add", self.0.patience, &self.0.path, || {
-            queue::add_at(&self.0.conn, *entry, by, now)
+        let store = self.store();
+        patiently("queue_add", store.patience, &store.path, || {
+            queue::add_at(&store.conn, *entry, by, now)
         })
     }
 
     fn list_queue(&self) -> Result<Vec<QueueEntry>, StoreError> {
-        Store::queue_list(self.0)
+        Store::queue_list(self.store())
     }
 
     fn active_cooldowns(&self, now: &str) -> Result<Vec<Cooldown>, StoreError> {
         let parsed = parse_clock(now)?;
-        self.0.cooldowns_in_force(parsed)
+        self.store().cooldowns_in_force(parsed)
     }
 
     fn claim_next(
@@ -533,8 +688,9 @@ impl CoordinationStore for SqlitePorts<'_> {
         ask: &ClaimRequest<'_>,
         judge: Judge<'_>,
     ) -> Result<ClaimOutcome, StoreError> {
-        patiently("queue_claim", self.0.patience, &self.0.path, || {
-            queue::claim_next_at_journal(&self.0.conn, ask, &mut *judge)
+        let store = self.store();
+        patiently("queue_claim", store.patience, &store.path, || {
+            queue::claim_next_at_journal(&store.conn, ask, &mut *judge)
         })
     }
 }

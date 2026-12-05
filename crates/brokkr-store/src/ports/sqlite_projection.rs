@@ -22,7 +22,7 @@ use crate::{damage, patiently, StoreError, BUSY_TIMEOUT};
 use super::sqlite_schema::{read_user_version, ExpectedSchema, SchemaMatch};
 
 use super::{
-    checked_seq, divergent, missing_manifest_feature, normalize_storage_path,
+    checked_seq, divergent, envelope_seq_bounds, missing_manifest_feature, normalize_storage_path,
     open_standalone_store, projection_ops::resolve_projection_listing, read_only_store,
     read_verified_log, rebuild_run_header, reconcile_projection_batch, sort_verified_runs,
     validate_projection_apply, EventLog, ProjectionBatchOps, ProjectionPlan, ProjectionSnapshot,
@@ -131,13 +131,15 @@ const LIST_ALL_PROJECTED_EVENTS_SQL: &str =
     "SELECT run_id, seq, event_id, event_type, attempt_id, member, event_hash, recorded_at, payload
      FROM projected_events
      ORDER BY run_id, seq";
-const SELECT_PREFIX_ROWS_SQL: &str =
+const SELECT_RANGE_ROWS_SQL: &str =
     "SELECT seq, event_id, event_type, attempt_id, member, event_hash, recorded_at, payload
      FROM projected_events
-     WHERE run_id = ?1 AND seq <= ?2
+     WHERE run_id = ?1 AND seq >= ?2 AND seq <= ?3
      ORDER BY seq";
-const SELECT_OUT_OF_RANGE_EVENTS_SQL: &str =
-    "SELECT COUNT(*) FROM projected_events WHERE run_id = ?1 AND (seq < 1 OR seq > ?2)";
+const SELECT_MIN_EVENT_SEQ_SQL: &str =
+    "SELECT seq FROM projected_events WHERE run_id = ?1 ORDER BY seq ASC LIMIT 1";
+const SELECT_MAX_EVENT_SEQ_SQL: &str =
+    "SELECT seq FROM projected_events WHERE run_id = ?1 ORDER BY seq DESC LIMIT 1";
 const SELECT_PROJECTED_EVENT_COUNT_SQL: &str =
     "SELECT COUNT(*) FROM projected_events WHERE run_id = ?1";
 const SELECT_EVENT_HASH_AT_SQL: &str =
@@ -431,9 +433,16 @@ fn refuse_out_of_range_events(
     head_seq: u64,
 ) -> Result<(), StoreError> {
     let limit = checked_seq(head_seq)?;
-    let args = params![run_id, limit];
-    let count: i64 = tx.query_row(SELECT_OUT_OF_RANGE_EVENTS_SQL, args, |row| row.get(0))?;
-    if count > 0 {
+    let lowest: Option<i64> = tx
+        .query_row(SELECT_MIN_EVENT_SEQ_SQL, params![run_id], |row| row.get(0))
+        .optional()?;
+    if lowest.is_some_and(|seq| seq < 1) {
+        return Err(divergent(run_id));
+    }
+    let highest: Option<i64> = tx
+        .query_row(SELECT_MAX_EVENT_SEQ_SQL, params![run_id], |row| row.get(0))
+        .optional()?;
+    if highest.is_some_and(|seq| seq > limit) {
         return Err(divergent(run_id));
     }
     Ok(())
@@ -469,14 +478,15 @@ fn verify_stored_head_event_hash(
     Ok(())
 }
 
-fn verify_stored_prefix(
+fn verify_stored_prefix_range(
     tx: &Connection,
     run_id: &str,
+    start: i64,
+    limit: i64,
     envelopes: &[EventEnvelope],
 ) -> Result<BTreeSet<u64>, StoreError> {
-    let limit = checked_seq(envelopes.len() as u64)?;
-    let mut stmt = tx.prepare(SELECT_PREFIX_ROWS_SQL)?;
-    let rows = stmt.query_map(params![run_id, limit], |row| {
+    let mut stmt = tx.prepare(SELECT_RANGE_ROWS_SQL)?;
+    let rows = stmt.query_map(params![run_id, start, limit], |row| {
         Ok(ProjectedEventRow {
             seq: row.get(0)?,
             event_id: row.get(1)?,
@@ -491,7 +501,7 @@ fn verify_stored_prefix(
     let mut present = BTreeSet::new();
     for row in rows {
         let stored = row?;
-        let idx = usize::try_from(stored.seq - 1).expect("prefix query filters seq >= 1");
+        let idx = usize::try_from(stored.seq - start).expect("range query filters seq >= start");
         let expected = &envelopes[idx];
         let indexed = Indexed::of(expected);
         let expected_payload = serde_json::to_string(&expected.payload)?;
@@ -590,7 +600,11 @@ fn apply_batch_tx(
                 verify_stored_event_count(c, id, row.head_seq)?;
                 verify_stored_head_event_hash(c, id, row)
             },
-            verify_prefix: |c, id, prefix| verify_stored_prefix(c, id, prefix),
+            verify_prefix: |c, id, prefix| {
+                let (start, limit) =
+                    envelope_seq_bounds(prefix)?.expect("verify_prefix receives non-empty prefix");
+                verify_stored_prefix_range(c, id, start, limit, prefix)
+            },
             insert_events: |c, id, batch| insert_projected_events(c, id, batch),
         },
     )?;
