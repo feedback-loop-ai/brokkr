@@ -309,3 +309,127 @@ fn v9_is_strictly_additive_on_v1_through_v8_and_dispatches_at_0_17() {
         assert_eq!(judged(&legacy, SeatRecordVersion::V9), Ok(()), "{legacy}");
     }
 }
+
+#[test]
+fn v9_refuses_float_encoded_integers_across_tiers_subsets_and_model_usage() {
+    let cases = [
+        (
+            r#"{"step": "seat-turn", "turn": 1, "cache_write_5m_tokens": 1.0}"#,
+            "/cache_write_5m_tokens",
+        ),
+        (
+            r#"{"step": "seat-turn", "turn": 1, "cache_write_tokens": 5, "cache_write_5m_tokens": 6.0}"#,
+            "/cache_write_5m_tokens",
+        ),
+        (
+            r#"{"step": "seat-turn", "turn": 1, "cache_write_tokens": 5, "cache_write_1h_tokens": 6.0}"#,
+            "/cache_write_1h_tokens",
+        ),
+        (
+            r#"{"step": "seat-turn", "turn": 1, "cache_write_tokens": 5.0}"#,
+            "/cache_write_tokens",
+        ),
+        (
+            r#"{"step": "seat-turn", "turn": 1, "input_tokens": 5, "cache_read_tokens": 10.0}"#,
+            "/cache_read_tokens",
+        ),
+        (
+            r#"{"step": "seat-turn", "turn": 1, "output_tokens": 5, "reasoning_output_tokens": 6.0}"#,
+            "/reasoning_output_tokens",
+        ),
+        (
+            r#"{"step": "claude-code-session-finished", "model_usage": {"claude-opus-5-5": {"input_tokens": 5, "cache_read_tokens": 10.0}}}"#,
+            "/model_usage/cache_read_tokens",
+        ),
+        (
+            r#"{"step": "claude-code-session-finished", "model_usage": {"claude-opus-5-5": {"cache_write_tokens": 1.0}}}"#,
+            "/model_usage/cache_write_tokens",
+        ),
+    ];
+    for (raw, expected_path) in cases {
+        let record: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            judged(&record, SeatRecordVersion::V9),
+            Err(SeatRecordError {
+                seq: 7,
+                path: expected_path.into(),
+                contract: CONTRACT_V9,
+                settled_member: None,
+            }),
+            "v9 must refuse float-encoded count in {raw}"
+        );
+    }
+
+    // Legacy v1..v8 behavior is preserved (non-strict u64 check on v8).
+    let legacy_float: Value =
+        serde_json::from_str(r#"{"step": "seat-turn", "turn": 1, "input_tokens": 1.0}"#).unwrap();
+    assert_eq!(judged(&legacy_float, SeatRecordVersion::V8), Ok(()));
+}
+
+#[test]
+fn v9_multi_attempt_model_usage_fallback_agrees_between_seat_summary_and_seat_costs() {
+    use brokkr_core::EventType;
+    let (_dir, mut store) = crate::tests::store();
+    store
+        .create_run("r", "feature", "self", &json!({"engine": "0.17.0"}))
+        .unwrap();
+    let mut emit = |kind, payload| {
+        store.append_next("r", kind, payload, None, None).unwrap();
+    };
+    emit(
+        EventType::RunStarted,
+        json!({"feature": "feature", "manifest": {"engine": "0.17.0"}}),
+    );
+    emit(EventType::PhaseEntered, json!({"phase": "work"}));
+    emit(
+        EventType::EffectRequested,
+        json!({"effect_id": "fx", "seat": "implement", "phase": "work"}),
+    );
+    emit(
+        EventType::EffectStarted,
+        json!({"effect_id": "fx", "attempt_id": "att-a"}),
+    );
+    emit(
+        EventType::EffectCheckpointed,
+        json!({
+            "effect_id": "fx",
+            "attempt_id": "att-a",
+            "checkpoint": {
+                "step": "claude-code-session-finished",
+                "model": "claude-opus-5-5",
+                "model_usage": {"claude-opus-5-5": {"output_tokens": 10, "cost_usd": 0.10}}
+            }
+        }),
+    );
+    emit(
+        EventType::EffectFailed,
+        json!({"effect_id": "fx", "attempt_id": "att-a"}),
+    );
+    emit(
+        EventType::EffectStarted,
+        json!({"effect_id": "fx", "attempt_id": "att-b"}),
+    );
+    emit(
+        EventType::EffectSucceeded,
+        json!({
+            "effect_id": "fx",
+            "attempt_id": "att-b",
+            "result": {
+                "result": "complete",
+                "model": "claude-opus-5-5",
+                "model_usage": {"claude-opus-5-5": {"output_tokens": 5, "cost_usd": 0.05}}
+            }
+        }),
+    );
+    let crate::SeatRows::Current(rows) = store.seat_rows("r").unwrap() else {
+        panic!("expected current seat_summary rows");
+    };
+    let events = store.load("r").unwrap();
+    let expected = brokkr_core::seat::seat_costs(&events);
+    assert_eq!(brokkr_core::seat::row::costs(&rows), expected);
+    let json_costs = serde_json::to_value(&expected.0).unwrap();
+    assert_eq!(
+        json_costs["implement"]["model_usage"]["claude-opus-5-5"]["output_tokens"],
+        15
+    );
+}

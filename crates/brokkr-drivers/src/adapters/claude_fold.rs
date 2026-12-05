@@ -9,7 +9,10 @@ use serde_json::{Map, Value};
 
 mod model_usage;
 
-use self::model_usage::{fold_model_usage, restored_cost_state, RawModelUsage};
+use self::model_usage::{
+    diff_against_baseline, format_model_usage, is_monotonic_from, read_stream_model_usage,
+    restored_cost_state, RawModelUsage, RestoredModelUsage,
+};
 use super::capability_calls::{onto_row, read_claude};
 #[cfg(test)]
 use super::claude_refusal;
@@ -40,6 +43,26 @@ const CACHE_WRITE_1H: &str = "cache_write_1h_tokens";
 /// last-result-only, a seat journaled 310,250 of its 26,882,705 cache
 /// reads and one of its turns (swarmail, epic-120-batch-1-of-6-smtp-
 /// and-p-2c675a1a).
+/// Monotonicity state for cumulative `result.total_cost_usd` across queued
+/// `result` rows inside one Claude process.
+#[derive(Default)]
+enum CumulativeCost {
+    #[default]
+    Unseen,
+    Seen(f64),
+    Inconsistent,
+}
+
+/// Monotonicity state for cumulative `result.modelUsage` across queued
+/// `result` rows inside one Claude process.
+#[derive(Default)]
+enum CumulativeModelUsage {
+    #[default]
+    Unseen,
+    Seen(BTreeMap<String, RawModelUsage>),
+    Inconsistent,
+}
+
 #[derive(Default)]
 pub(crate) struct ClaudeFold {
     /// Assistant records counted: the live turn count until a result.
@@ -56,7 +79,13 @@ pub(crate) struct ClaudeFold {
     /// The per-model cumulative usage a resumed process started from, read
     /// from the newest valid `cost-state` record before launch; `None` on a
     /// cold launch or when no valid `cost-state.modelUsage` existed.
-    restored_model_usage: Option<BTreeMap<String, RawModelUsage>>,
+    restored_model_usage: Option<BTreeMap<String, RestoredModelUsage>>,
+    /// High-water cumulative `total_cost_usd` across `result` rows; latches
+    /// `Inconsistent` if any subsequent `result` regresses.
+    cumulative_cost: CumulativeCost,
+    /// High-water cumulative `modelUsage` across `result` rows; latches
+    /// `Inconsistent` if any subsequent `result` regresses or drops a model.
+    cumulative_model_usage: CumulativeModelUsage,
     /// The id of the message the last assistant line carried.
     message: Option<Ident>,
 }
@@ -142,20 +171,36 @@ impl ClaudeFold {
         self.settle_model_usage(event, session_meta);
     }
 
-    fn settle_cost(&self, event: &Row<'_>, session_meta: &mut Map<String, Value>) {
+    fn settle_cost(&mut self, event: &Row<'_>, session_meta: &mut Map<String, Value>) {
         // The process's cumulative cost so far, less what `--resume` restored.
-        // On a resumed launch with no valid `cost-state` baseline, fail closed
-        // (omit `total_cost_usd`) rather than risking double-counting Visit 1.
+        // On a resumed launch with no valid `cost-state` baseline, or whenever
+        // a cumulative `result` regresses below the launch baseline or a prior
+        // `result`, fail closed (omit `total_cost_usd`).
         // `serde_json` numbers are always finite (invariant pinned by
         // `serde_json_numbers_are_always_finite`), so both `total` and
         // `baseline` are finite and non-negative, making `total - baseline`
         // finite without an unreachable `.is_finite()` branch.
-        let Some(total) = event.number("/total_cost_usd").filter(|total| *total > 0.0) else {
-            if self.rejoining || event.has("/total_cost_usd") {
+        if matches!(self.cumulative_cost, CumulativeCost::Inconsistent) {
+            session_meta.remove("total_cost_usd");
+            return;
+        }
+        let Some(total) = event
+            .number("/total_cost_usd")
+            .filter(|total| *total >= 0.0)
+        else {
+            if event.has("/total_cost_usd") {
+                self.cumulative_cost = CumulativeCost::Inconsistent;
+                session_meta.remove("total_cost_usd");
+            } else if self.rejoining {
                 session_meta.remove("total_cost_usd");
             }
             return;
         };
+        if matches!(self.cumulative_cost, CumulativeCost::Seen(prev) if total < prev) {
+            self.cumulative_cost = CumulativeCost::Inconsistent;
+            session_meta.remove("total_cost_usd");
+            return;
+        }
         let baseline = if self.rejoining {
             let Some(restored) = self.restored_cost else {
                 session_meta.remove("total_cost_usd");
@@ -165,6 +210,12 @@ impl ClaudeFold {
         } else {
             0.0
         };
+        if total < baseline {
+            self.cumulative_cost = CumulativeCost::Inconsistent;
+            session_meta.remove("total_cost_usd");
+            return;
+        }
+        self.cumulative_cost = CumulativeCost::Seen(total);
         let own = total - baseline;
         if own > 0.0 {
             session_meta.insert("total_cost_usd".into(), Value::from(own));
@@ -173,11 +224,50 @@ impl ClaudeFold {
         }
     }
 
-    fn settle_model_usage(&self, event: &Row<'_>, session_meta: &mut Map<String, Value>) {
+    fn settle_model_usage(&mut self, event: &Row<'_>, session_meta: &mut Map<String, Value>) {
+        if matches!(
+            self.cumulative_model_usage,
+            CumulativeModelUsage::Inconsistent
+        ) {
+            session_meta.remove("model_usage");
+            return;
+        }
         if !event.has("/modelUsage") {
             return;
         }
-        match fold_model_usage(event, self.rejoining, self.restored_model_usage.as_ref()) {
+        let Some(current) = read_stream_model_usage(event, self.rejoining) else {
+            self.cumulative_model_usage = CumulativeModelUsage::Inconsistent;
+            session_meta.remove("model_usage");
+            return;
+        };
+        if matches!(
+            &self.cumulative_model_usage,
+            CumulativeModelUsage::Seen(prev) if !is_monotonic_from(&current, prev)
+        ) {
+            self.cumulative_model_usage = CumulativeModelUsage::Inconsistent;
+            session_meta.remove("model_usage");
+            return;
+        }
+        let deltas = if self.rejoining {
+            let Some(restored) = self.restored_model_usage.as_ref() else {
+                session_meta.remove("model_usage");
+                return;
+            };
+            let Some(deltas) = diff_against_baseline(&current, restored) else {
+                self.cumulative_model_usage = CumulativeModelUsage::Inconsistent;
+                session_meta.remove("model_usage");
+                return;
+            };
+            deltas
+        } else {
+            current.clone()
+        };
+        let nonzero: BTreeMap<String, RawModelUsage> = current
+            .into_iter()
+            .filter(|(_, usage)| !usage.is_zero())
+            .collect();
+        self.cumulative_model_usage = CumulativeModelUsage::Seen(nonzero);
+        match format_model_usage(deltas) {
             Some(usage) => {
                 session_meta.insert("model_usage".into(), usage);
             }

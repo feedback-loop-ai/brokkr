@@ -254,6 +254,23 @@ impl SeatRecordVersion {
         }
     }
 
+    /// Whether this version enforces v9 accounting invariants (cache-write
+    /// tiers, per-model `model_usage`, and strict `u64` integer decoding on
+    /// accounting count fields).
+    pub(crate) fn carries_v9_accounting(self) -> bool {
+        match self {
+            SeatRecordVersion::V1
+            | SeatRecordVersion::V2
+            | SeatRecordVersion::V3
+            | SeatRecordVersion::V4
+            | SeatRecordVersion::V5
+            | SeatRecordVersion::V6
+            | SeatRecordVersion::V7
+            | SeatRecordVersion::V8 => false,
+            SeatRecordVersion::V9 => true,
+        }
+    }
+
     /// Where this version's compiled validator is kept, compiled once on
     /// first use by [`validation`]. A version's bytes, contract and cache
     /// are its row of this table, so a new version is added here alone.

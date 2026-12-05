@@ -4659,8 +4659,13 @@ fn run_seat_with(
         result.insert("model".into(), Value::String(served_model));
         result.insert("effort".into(), Value::String(applied_effort));
         for key in RESULT_RECORD_FIELDS {
-            if let Some(value) = result_record.get(key) {
-                result.insert(key.into(), value.clone());
+            match result_record.get(key) {
+                Some(value) => {
+                    result.insert(key.into(), value.clone());
+                }
+                None => {
+                    result.remove(key);
+                }
             }
         }
     }

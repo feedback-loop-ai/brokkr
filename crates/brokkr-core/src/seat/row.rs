@@ -22,7 +22,7 @@
 //! message once. A request's own row also keeps its effect's accounting,
 //! what `brokkr stats costs` reads ([`costs`]; decision 0089 slice 3).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use super::meter::{sum_usage, Meter, Metering};
 use super::{TokenUsage, Transcript};
@@ -291,6 +291,10 @@ pub(crate) struct Seats {
     /// asked its effect. No kept row represents that order exactly, so the
     /// head is not kept for the run (decision 0089 ruling 8).
     before_request: bool,
+    /// Effects whose current attempt observed a checkpoint carrying
+    /// `model_usage`, so a fallback `result.model_usage` is read per attempt
+    /// rather than suppressed by an earlier attempt's checkpoint.
+    attempt_model_usage: BTreeSet<String>,
     aside: listed::Aside,
 }
 

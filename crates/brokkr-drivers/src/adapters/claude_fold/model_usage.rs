@@ -4,12 +4,14 @@
 //! `result.modelUsage` and `result.total_cost_usd` are cumulative across
 //! queries inside one process AND across `--resume` visits of the same
 //! session. On a resumed launch, this module reads the newest valid
-//! `cost-state` record from `<home>/<project>/<session>.jsonl` before launch
-//! and subtracts its per-model baseline from the latest `result.modelUsage`,
-//! failing closed whenever the baseline is absent or any counter regressed.
+//! `cost-state` record from the unique `<home>/<project>/<session>.jsonl`
+//! before launch and subtracts its per-model baseline from each `result`'s
+//! `modelUsage`, failing closed whenever the baseline is absent, ambiguous
+//! across multiple project directories, missing a measured counter that became
+//! positive, or regressed.
 
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use serde_json::{Map, Value};
 
@@ -19,8 +21,8 @@ use crate::adapters::row::Row;
 /// Maximum entries allowed by `seat-record.v9` (`$defs/model_usage`).
 pub(super) const MAX_MODEL_USAGE_ENTRIES: usize = 16;
 
-/// Cumulative counters for one model as reported by Claude Code's `modelUsage`
-/// in either a stream `result` or a transcript `cost-state` record.
+/// Cumulative counters for one model as reported by a Claude Code stream
+/// `result.modelUsage` row.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(super) struct RawModelUsage {
     pub(super) uncached_input: u64,
@@ -32,7 +34,7 @@ pub(super) struct RawModelUsage {
 }
 
 impl RawModelUsage {
-    fn is_zero(&self) -> bool {
+    pub(super) fn is_zero(&self) -> bool {
         *self == Self::default()
     }
 
@@ -45,16 +47,27 @@ impl RawModelUsage {
         self.cost_usd += other.cost_usd;
     }
 
-    fn checked_sub(&self, base: &Self) -> Option<Self> {
+    pub(super) fn checked_sub(&self, base: &Self) -> Option<Self> {
         if self.cost_usd < base.cost_usd {
             return None;
         }
+        let pairs = [
+            (self.uncached_input, base.uncached_input),
+            (self.output, base.output),
+            (self.cache_read, base.cache_read),
+            (self.cache_write, base.cache_write),
+            (self.thinking, base.thinking),
+        ];
+        let mut out = [0u64; 5];
+        for (slot, (cur, prev)) in out.iter_mut().zip(pairs) {
+            *slot = cur.checked_sub(prev)?;
+        }
         Some(Self {
-            uncached_input: self.uncached_input.checked_sub(base.uncached_input)?,
-            output: self.output.checked_sub(base.output)?,
-            cache_read: self.cache_read.checked_sub(base.cache_read)?,
-            cache_write: self.cache_write.checked_sub(base.cache_write)?,
-            thinking: self.thinking.checked_sub(base.thinking)?,
+            uncached_input: out[0],
+            output: out[1],
+            cache_read: out[2],
+            cache_write: out[3],
+            thinking: out[4],
             cost_usd: self.cost_usd - base.cost_usd,
         })
     }
@@ -83,6 +96,96 @@ impl RawModelUsage {
     }
 }
 
+/// Measured per-model baseline from a transcript `cost-state` record.
+///
+/// Each field distinguishes an explicitly measured value (`Some(n)`) from an
+/// absent or `null` field (`None`). On `--resume`, a nonzero cumulative result
+/// counter against an unmeasured (`None`) baseline fails closed instead of
+/// treating `null` as `0`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct RestoredModelUsage {
+    pub(super) uncached_input: Option<u64>,
+    pub(super) output: Option<u64>,
+    pub(super) cache_read: Option<u64>,
+    pub(super) cache_write: Option<u64>,
+    pub(super) thinking: Option<u64>,
+    pub(super) cost_usd: Option<f64>,
+}
+
+impl RestoredModelUsage {
+    fn counts(&self) -> [Option<u64>; 5] {
+        [
+            self.uncached_input,
+            self.output,
+            self.cache_read,
+            self.cache_write,
+            self.thinking,
+        ]
+    }
+
+    fn has_nonzero(&self) -> bool {
+        self.counts().iter().any(|c| c.is_some_and(|v| v > 0))
+            || self.cost_usd.is_some_and(|c| c > 0.0)
+    }
+
+    fn merge(&mut self, other: &Self) {
+        for (target, value) in [
+            (&mut self.uncached_input, other.uncached_input),
+            (&mut self.output, other.output),
+            (&mut self.cache_read, other.cache_read),
+            (&mut self.cache_write, other.cache_write),
+            (&mut self.thinking, other.thinking),
+        ] {
+            *target = match (*target, value) {
+                (Some(a), Some(b)) => Some(a.saturating_add(b)),
+                _ => None,
+            };
+        }
+        self.cost_usd = match (self.cost_usd, other.cost_usd) {
+            (Some(a), Some(b)) => Some(a + b),
+            _ => None,
+        };
+    }
+
+    fn delta_to(&self, cur: &RawModelUsage) -> Option<RawModelUsage> {
+        let pairs = [
+            (cur.uncached_input, self.uncached_input),
+            (cur.output, self.output),
+            (cur.cache_read, self.cache_read),
+            (cur.cache_write, self.cache_write),
+            (cur.thinking, self.thinking),
+        ];
+        let mut out = [0u64; 5];
+        for (slot, (now, base)) in out.iter_mut().zip(pairs) {
+            *slot = diff_count(now, base)?;
+        }
+        Some(RawModelUsage {
+            uncached_input: out[0],
+            output: out[1],
+            cache_read: out[2],
+            cache_write: out[3],
+            thinking: out[4],
+            cost_usd: diff_cost(cur.cost_usd, self.cost_usd)?,
+        })
+    }
+}
+
+fn diff_count(cur: u64, base: Option<u64>) -> Option<u64> {
+    match base {
+        Some(base) => cur.checked_sub(base),
+        None if cur == 0 => Some(0),
+        None => None,
+    }
+}
+
+fn diff_cost(cur: f64, base: Option<f64>) -> Option<f64> {
+    match base {
+        Some(base) if cur >= base => Some(cur - base),
+        None if cur == 0.0 => Some(0.0),
+        _ => None,
+    }
+}
+
 fn insert_positive(map: &mut Map<String, Value>, key: &str, value: u64) {
     if value > 0 {
         map.insert(key.into(), Value::from(value));
@@ -93,7 +196,7 @@ fn insert_positive(map: &mut Map<String, Value>, key: &str, value: u64) {
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct RestoredCostState {
     pub(super) total_cost_usd: f64,
-    pub(super) model_usage: Option<BTreeMap<String, RawModelUsage>>,
+    pub(super) model_usage: Option<BTreeMap<String, RestoredModelUsage>>,
 }
 
 /// Whether `s` satisfies `seat-record`'s `$defs/model` pattern
@@ -129,19 +232,27 @@ pub(super) fn normalize_model_key(raw: &str) -> Option<String> {
     }
 }
 
-/// Read the newest valid `cost-state` record for `session` in
+/// Read the newest valid `cost-state` record for `session` in the unique
 /// `<home>/<project>/<session>.jsonl`.
+///
+/// If more than one project directory under `home` holds `<session>.jsonl`,
+/// this fails closed (`None`) rather than subtracting a stale snapshot from an
+/// earlier-sorted directory.
 pub(super) fn restored_cost_state(home: &Path, session: &str) -> Option<RestoredCostState> {
     if !plain_claude_session(session) {
         return None;
     }
     let name = format!("{session}.jsonl");
-    let entries = std::fs::read_dir(home).ok()?.flatten();
-    let mut projects: Vec<PathBuf> = entries.map(|entry| entry.path()).collect();
-    projects.sort();
-    let body = projects
-        .iter()
-        .find_map(|project| std::fs::read_to_string(project.join(&name)).ok())?;
+    let mut matches = std::fs::read_dir(home)
+        .ok()?
+        .flatten()
+        .map(|entry| entry.path().join(&name))
+        .filter(|path| path.is_file());
+    let path = matches.next()?;
+    if matches.next().is_some() {
+        return None;
+    }
+    let body = std::fs::read_to_string(path).ok()?;
     body.lines()
         .rev()
         .filter(|line| line.contains("cost-state"))
@@ -163,45 +274,58 @@ fn parse_cost_state_line(line: &str, session: &str) -> Option<RestoredCostState>
     let model_usage = record
         .get("modelUsage")
         .and_then(parse_value_model_usage)
-        .filter(|usage| total_cost_usd == 0.0 || usage.values().any(|entry| !entry.is_zero()));
+        .filter(|usage| {
+            total_cost_usd == 0.0 || usage.values().any(RestoredModelUsage::has_nonzero)
+        });
     Some(RestoredCostState {
         total_cost_usd,
         model_usage,
     })
 }
 
-fn parse_value_count(obj: &Map<String, Value>, key: &str) -> Option<u64> {
+fn parse_value_count(obj: &Map<String, Value>, key: &str) -> Result<Option<u64>, ()> {
     match obj.get(key) {
-        None | Some(Value::Null) => Some(0),
-        Some(value) => value.as_u64(),
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value.as_u64().map(Some).ok_or(()),
     }
 }
 
-fn parse_value_cost(obj: &Map<String, Value>, key: &str) -> Option<f64> {
+fn parse_value_cost(obj: &Map<String, Value>, key: &str) -> Result<Option<f64>, ()> {
     match obj.get(key) {
-        None | Some(Value::Null) => Some(0.0),
+        None | Some(Value::Null) => Ok(None),
         // `serde_json` numbers are always finite (`serde_json_numbers_are_always_finite`).
-        Some(value) => value.as_f64().filter(|c| *c >= 0.0),
+        Some(value) => value.as_f64().filter(|c| *c >= 0.0).map(Some).ok_or(()),
     }
 }
 
-fn parse_value_model_usage(value: &Value) -> Option<BTreeMap<String, RawModelUsage>> {
+fn parse_value_model_usage(value: &Value) -> Option<BTreeMap<String, RestoredModelUsage>> {
     let entries = value.as_object()?;
     let mut parsed = BTreeMap::new();
     for (raw_key, raw_entry) in entries {
         let model = normalize_model_key(raw_key)?;
         let obj = raw_entry.as_object()?;
-        let usage = RawModelUsage {
-            uncached_input: parse_value_count(obj, "inputTokens")?,
-            output: parse_value_count(obj, "outputTokens")?,
-            cache_read: parse_value_count(obj, "cacheReadInputTokens")?,
-            cache_write: parse_value_count(obj, "cacheCreationInputTokens")?,
-            thinking: parse_value_count(obj, "thinkingTokens")?,
-            cost_usd: parse_value_cost(obj, "costUSD")?,
+        let keys = [
+            "inputTokens",
+            "outputTokens",
+            "cacheReadInputTokens",
+            "cacheCreationInputTokens",
+            "thinkingTokens",
+        ];
+        let mut counts = [None; 5];
+        for (slot, key) in counts.iter_mut().zip(keys) {
+            *slot = parse_value_count(obj, key).ok()?;
+        }
+        let usage = RestoredModelUsage {
+            uncached_input: counts[0],
+            output: counts[1],
+            cache_read: counts[2],
+            cache_write: counts[3],
+            thinking: counts[4],
+            cost_usd: parse_value_cost(obj, "costUSD").ok()?,
         };
         parsed
             .entry(model)
-            .and_modify(|existing: &mut RawModelUsage| existing.add_assign(&usage))
+            .and_modify(|existing: &mut RestoredModelUsage| existing.merge(&usage))
             .or_insert(usage);
     }
     Some(parsed)
@@ -236,7 +360,7 @@ fn parse_row_entry(row: &Row<'_>) -> Option<RawModelUsage> {
     })
 }
 
-fn read_stream_model_usage(
+pub(super) fn read_stream_model_usage(
     event: &Row<'_>,
     strict: bool,
 ) -> Option<BTreeMap<String, RawModelUsage>> {
@@ -260,41 +384,42 @@ fn read_stream_model_usage(
     Some(current)
 }
 
-fn diff_against_baseline(
-    current: BTreeMap<String, RawModelUsage>,
-    baseline: &BTreeMap<String, RawModelUsage>,
+/// Whether `current` is monotonically non-decreasing from `prev`: every
+/// nonzero model reported in `prev` remains present with every counter and
+/// cost greater than or equal to its prior value.
+pub(super) fn is_monotonic_from(
+    current: &BTreeMap<String, RawModelUsage>,
+    prev: &BTreeMap<String, RawModelUsage>,
+) -> bool {
+    prev.iter().all(|(model, prior)| {
+        current
+            .get(model)
+            .is_some_and(|cur| cur.checked_sub(prior).is_some())
+    })
+}
+
+pub(super) fn diff_against_baseline(
+    current: &BTreeMap<String, RawModelUsage>,
+    baseline: &BTreeMap<String, RestoredModelUsage>,
 ) -> Option<BTreeMap<String, RawModelUsage>> {
     for (model, base) in baseline {
-        if !base.is_zero() && !current.contains_key(model) {
+        if base.has_nonzero() && !current.contains_key(model) {
             return None;
         }
     }
     let mut deltas = BTreeMap::new();
     for (model, cur) in current {
-        let base = baseline.get(&model).cloned().unwrap_or_default();
-        let delta = cur.checked_sub(&base)?;
-        deltas.insert(model, delta);
+        let delta = match baseline.get(model) {
+            Some(base) => base.delta_to(cur)?,
+            None => cur.clone(),
+        };
+        deltas.insert(model.clone(), delta);
     }
     Some(deltas)
 }
 
-/// Fold `result.modelUsage` into a bounded `seat-record.v9` `model_usage` map.
-///
-/// On a resumed launch (`rejoining == true`), every model's cumulative counts
-/// are diffed against `restored`; if `restored` is `None` or any counter
-/// regressed below `restored`, this returns `None` (fail closed) so Visit 1 is
-/// never double-counted.
-pub(super) fn fold_model_usage(
-    event: &Row<'_>,
-    rejoining: bool,
-    restored: Option<&BTreeMap<String, RawModelUsage>>,
-) -> Option<Value> {
-    let baseline = if rejoining { Some(restored?) } else { None };
-    let current = read_stream_model_usage(event, rejoining)?;
-    let deltas = match baseline {
-        Some(base) => diff_against_baseline(current, base)?,
-        None => current,
-    };
+/// Format per-model deltas into a bounded `seat-record.v9` `model_usage` map.
+pub(super) fn format_model_usage(deltas: BTreeMap<String, RawModelUsage>) -> Option<Value> {
     let mut non_empty: Vec<(String, RawModelUsage, Value)> = deltas
         .into_iter()
         .filter_map(|(model, usage)| {

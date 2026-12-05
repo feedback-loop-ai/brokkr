@@ -13,7 +13,7 @@ use serde_json::Value;
 
 use crate::envelope::{EventEnvelope, EventType};
 use crate::residual::text as field;
-use crate::seat::reported_cost;
+use crate::seat::{enforce_cache_write_tiers, reported_cost};
 
 /// The token counters one record can carry, by the seat-record names.
 const USAGE_KEYS: [&str; 7] = [
@@ -78,6 +78,11 @@ impl Usage {
                 *total = Some(total.unwrap_or_default().saturating_add(value));
             }
         }
+        enforce_cache_write_tiers(
+            self.cache_write,
+            &mut self.cache_write_5m,
+            &mut self.cache_write_1h,
+        );
     }
 
     /// Every counter, in [`USAGE_KEYS`] order.
@@ -116,6 +121,11 @@ impl Usage {
                 *total = Some(total.unwrap_or_default().saturating_add(value));
             }
         }
+        enforce_cache_write_tiers(
+            self.cache_write,
+            &mut self.cache_write_5m,
+            &mut self.cache_write_1h,
+        );
     }
 }
 
@@ -254,12 +264,19 @@ fn boundary_beside_model(record: &Value) -> Option<&str> {
 impl EffectAccounting {
     /// One event of a seated effect: a start is an attempt, and its
     /// checkpoints and results are read; no other event is.
-    pub(crate) fn note(&mut self, event: &EventEnvelope) {
+    pub(crate) fn note(&mut self, event: &EventEnvelope, attempt_model_usage: &mut bool) {
         let payload = &event.payload;
         match event.event_type {
-            EventType::EffectStarted => self.attempts += 1,
-            EventType::EffectCheckpointed => self.add_checkpoint(&payload["checkpoint"]),
-            EventType::EffectSucceeded => self.add_result(&payload["result"]),
+            EventType::EffectStarted => {
+                self.attempts += 1;
+                *attempt_model_usage = false;
+            }
+            EventType::EffectCheckpointed => {
+                self.add_checkpoint(&payload["checkpoint"], attempt_model_usage);
+            }
+            EventType::EffectSucceeded => {
+                self.add_result(&payload["result"], *attempt_model_usage);
+            }
             EventType::RunStarted
             | EventType::PhaseEntered
             | EventType::EffectRequested
@@ -289,7 +306,7 @@ impl EffectAccounting {
         }
     }
 
-    fn add_checkpoint(&mut self, checkpoint: &Value) {
+    fn add_checkpoint(&mut self, checkpoint: &Value, attempt_model_usage: &mut bool) {
         // The contract bounds a count below and never above, so a sum
         // past `u64::MAX` saturates as the token counts do: a sealed
         // journal folds, never panics or wraps (decision 0071 ruling 8).
@@ -315,15 +332,16 @@ impl EffectAccounting {
         let models = read_model_usage(checkpoint);
         if !models.is_empty() {
             merge_model_usage(&mut self.model_usage, &models);
+            *attempt_model_usage = true;
         }
     }
 
-    fn add_result(&mut self, result: &Value) {
+    fn add_result(&mut self, result: &Value, attempt_model_usage: bool) {
         self.add_claims(result);
         if !self.finishing_usage.has_any() {
             self.finishing_usage.add_record(result);
         }
-        if self.model_usage.is_empty() {
+        if !attempt_model_usage {
             merge_model_usage(&mut self.model_usage, &read_model_usage(result));
         }
         if self.turns == 0 {
@@ -339,8 +357,8 @@ impl EffectAccounting {
 /// last `effect/requested` naming one names: attempts from
 /// `effect/started`, turns, cost and usage from the checkpoints and the
 /// result. Evidence for an effect no request seated is not read.
-fn effects_of(events: &[EventEnvelope]) -> BTreeMap<String, (String, EffectAccounting)> {
-    let mut effects: BTreeMap<String, (String, EffectAccounting)> = BTreeMap::new();
+fn effects_of(events: &[EventEnvelope]) -> BTreeMap<String, (String, EffectAccounting, bool)> {
+    let mut effects: BTreeMap<String, (String, EffectAccounting, bool)> = BTreeMap::new();
     for event in events {
         let payload = &event.payload;
         let id = field(payload, "effect_id");
@@ -351,8 +369,8 @@ fn effects_of(events: &[EventEnvelope]) -> BTreeMap<String, (String, EffectAccou
             }
             continue;
         }
-        if let Some((_, accounting)) = id.and_then(|id| effects.get_mut(id)) {
-            accounting.note(event);
+        if let Some((_, accounting, attempt_model_usage)) = id.and_then(|id| effects.get_mut(id)) {
+            accounting.note(event, attempt_model_usage);
         }
     }
     effects
@@ -477,7 +495,7 @@ pub fn seat_costs(events: &[EventEnvelope]) -> (BTreeMap<String, SeatCost>, f64)
     summed(
         effects
             .values()
-            .map(|(seat, accounting)| (seat.as_str(), accounting)),
+            .map(|(seat, accounting, _)| (seat.as_str(), accounting)),
     )
 }
 

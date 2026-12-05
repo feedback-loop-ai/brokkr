@@ -439,3 +439,110 @@ fn seat_costs_model_usage_edge_cases() {
     assert_eq!(mu["claude-opus-5-5"]["output_tokens"], 10);
     assert!((mu["claude-opus-5-5"]["cost_usd"].as_f64().unwrap() - 0.25).abs() < 1e-9);
 }
+
+#[test]
+fn seat_costs_drops_cache_write_tiers_when_saturation_breaks_subset_invariant() {
+    let half = i64::MAX as u64;
+    // 1. Within one effect across three seat-turn checkpoints (`Usage::add_record`).
+    let turn = |total: u64, tier_key: &str, tier_val: u64| {
+        event(
+            EventType::EffectCheckpointed,
+            json!({
+                "effect_id": "fx-sat",
+                "checkpoint": {
+                    "step": "seat-turn",
+                    "turn": 1,
+                    "cache_write_tokens": total,
+                    tier_key: tier_val
+                }
+            }),
+        )
+    };
+    let single_effect = vec![
+        event(
+            EventType::EffectRequested,
+            json!({"effect_id": "fx-sat", "seat": "implement"}),
+        ),
+        event(EventType::EffectStarted, json!({"effect_id": "fx-sat"})),
+        turn(half, "cache_write_5m_tokens", half),
+        turn(half, "cache_write_5m_tokens", half),
+        turn(2, "cache_write_1h_tokens", 2),
+    ];
+    // 2. Across three separate effects merged into one seat (`Usage::merge`).
+    let mut multi_effect = Vec::new();
+    for (id, total, key, val) in [
+        ("fx-1", half, "cache_write_5m_tokens", half),
+        ("fx-2", half, "cache_write_5m_tokens", half),
+        ("fx-3", 2, "cache_write_1h_tokens", 2),
+    ] {
+        multi_effect.extend(finished_effect(
+            id,
+            json!({
+                "step": "claude-code-session-finished",
+                "cache_write_tokens": total,
+                key: val
+            }),
+        ));
+    }
+    for events in [&single_effect, &multi_effect] {
+        let (costs, _) = seat_costs(events);
+        let seat = &costs["implement"];
+        assert_eq!(seat["cache_write_tokens"], u64::MAX);
+        assert!(seat.get("cache_write_5m_tokens").is_none());
+        assert!(seat.get("cache_write_1h_tokens").is_none());
+    }
+}
+
+#[test]
+fn multi_attempt_effect_reads_attempt_b_result_model_usage_after_attempt_a_checkpoint() {
+    let events = vec![
+        event(
+            EventType::EffectRequested,
+            json!({"effect_id": "fx-retry", "seat": "implement"}),
+        ),
+        event(
+            EventType::EffectStarted,
+            json!({"effect_id": "fx-retry", "attempt_id": "att-a"}),
+        ),
+        event(
+            EventType::EffectCheckpointed,
+            json!({
+                "effect_id": "fx-retry",
+                "attempt_id": "att-a",
+                "checkpoint": {
+                    "step": "claude-code-session-finished",
+                    "model": "claude-opus-5-5",
+                    "model_usage": {
+                        "claude-opus-5-5": {"output_tokens": 10, "cost_usd": 0.10}
+                    }
+                }
+            }),
+        ),
+        event(
+            EventType::EffectFailed,
+            json!({"effect_id": "fx-retry", "attempt_id": "att-a"}),
+        ),
+        event(
+            EventType::EffectStarted,
+            json!({"effect_id": "fx-retry", "attempt_id": "att-b"}),
+        ),
+        event(
+            EventType::EffectSucceeded,
+            json!({
+                "effect_id": "fx-retry",
+                "attempt_id": "att-b",
+                "result": {
+                    "result": "complete",
+                    "model": "claude-opus-5-5",
+                    "model_usage": {
+                        "claude-opus-5-5": {"output_tokens": 5, "cost_usd": 0.05}
+                    }
+                }
+            }),
+        ),
+    ];
+    let (costs, _) = seat_costs(&events);
+    let opus = &costs["implement"]["model_usage"]["claude-opus-5-5"];
+    assert_eq!(opus["output_tokens"], 15);
+    assert!((opus["cost_usd"].as_f64().unwrap() - 0.15).abs() < 1e-9);
+}

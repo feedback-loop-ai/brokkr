@@ -89,12 +89,36 @@ fn validated_by(
         // and the offending value is never echoed.
         return Err(refuse("/"));
     }
+    let strict = version.carries_v9_accounting();
     for (at, result) in results_of(record, version) {
-        check_subsets(result, at, &refuse)?;
-        check_cache_write_tiers(result, at, &refuse)?;
-        check_model_usage_subsets(result, at, &refuse)?;
+        check_subsets(result, at, strict, &refuse)?;
+        if strict {
+            check_cache_write_tiers(result, at, &refuse)?;
+            check_model_usage_subsets(result, at, &refuse)?;
+        }
     }
     Ok(())
+}
+
+/// Read an integer count field as `u64`. Under `strict` (v9), any present
+/// value that `as_u64()` rejects — such as a JSON float-encoded integer `1.0`
+/// or an integer above `u64::MAX` that draft-07's `"type": "integer"` admits —
+/// is explicitly refused rather than treated as absent.
+fn u64_count(
+    object: &Value,
+    key: &str,
+    at: &str,
+    strict: bool,
+    refuse: &impl Fn(&str) -> SeatRecordError,
+) -> Result<Option<u64>, SeatRecordError> {
+    let Some(value) = object.get(key) else {
+        return Ok(None);
+    };
+    match value.as_u64() {
+        Some(count) => Ok(Some(count)),
+        None if strict => Err(refuse(&format!("{at}/{key}"))),
+        None => Ok(None),
+    }
 }
 
 /// Enforce [`SUBSETS`] on one accounting object (`cache_read_tokens <= input_tokens`,
@@ -102,13 +126,13 @@ fn validated_by(
 fn check_subsets(
     object: &Value,
     at: &str,
+    strict: bool,
     refuse: &impl Fn(&str) -> SeatRecordError,
 ) -> Result<(), SeatRecordError> {
     for (subset, total) in SUBSETS {
-        if let (Some(part), Some(whole)) = (
-            object.get(subset).and_then(Value::as_u64),
-            object.get(total).and_then(Value::as_u64),
-        ) {
+        let part = u64_count(object, subset, at, strict, refuse)?;
+        let whole = u64_count(object, total, at, strict, refuse)?;
+        if let (Some(part), Some(whole)) = (part, whole) {
             if part > whole {
                 return Err(refuse(&format!("{at}/{subset}")));
             }
@@ -125,12 +149,13 @@ fn check_cache_write_tiers(
     at: &str,
     refuse: &impl Fn(&str) -> SeatRecordError,
 ) -> Result<(), SeatRecordError> {
-    let write_5m = object.get("cache_write_5m_tokens").and_then(Value::as_u64);
-    let write_1h = object.get("cache_write_1h_tokens").and_then(Value::as_u64);
+    let write_5m = u64_count(object, "cache_write_5m_tokens", at, true, refuse)?;
+    let write_1h = u64_count(object, "cache_write_1h_tokens", at, true, refuse)?;
+    let total = u64_count(object, "cache_write_tokens", at, true, refuse)?;
     if write_5m.is_none() && write_1h.is_none() {
         return Ok(());
     }
-    let Some(total) = object.get("cache_write_tokens").and_then(Value::as_u64) else {
+    let Some(total) = total else {
         let missing = if write_5m.is_some() {
             "cache_write_5m_tokens"
         } else {
@@ -145,8 +170,9 @@ fn check_cache_write_tiers(
     Ok(())
 }
 
-/// Enforce [`SUBSETS`] within each entry of a v9 `model_usage` map.
-/// The offending model key is not echoed in the refusal path.
+/// Enforce [`SUBSETS`] and strict `u64` count decoding within each entry of a
+/// v9 `model_usage` map. The offending model key is not echoed in the refusal
+/// path.
 fn check_model_usage_subsets(
     object: &Value,
     at: &str,
@@ -157,7 +183,8 @@ fn check_model_usage_subsets(
     };
     let prefix = format!("{at}/model_usage");
     for entry in models.values() {
-        check_subsets(entry, &prefix, refuse)?;
+        check_subsets(entry, &prefix, true, refuse)?;
+        u64_count(entry, "cache_write_tokens", &prefix, true, refuse)?;
     }
     Ok(())
 }

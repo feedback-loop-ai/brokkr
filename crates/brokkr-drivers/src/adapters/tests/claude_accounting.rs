@@ -5,6 +5,10 @@
 use super::super::claude_fold::Source::Claude;
 use super::super::*;
 use super::claude_usage::home_with;
+#[cfg(unix)]
+use super::{enabled_input, executable, CLAUDE_SHAPE};
+#[cfg(unix)]
+use crate::env_guard::EnvGuard;
 
 fn fold_events(fold: &mut ClaudeFold, events: &[Value]) -> Map<String, Value> {
     let mut meta = Map::new();
@@ -549,8 +553,8 @@ fn resumed_model_usage_edge_cases_fail_closed_without_double_counting() {
             id,
             3.50,
             json!({
-                "claude-opus-5-5": {"inputTokens": 10, "outputTokens": 100},
-                "claude-opus-5-5[1m]": {"inputTokens": 10, "outputTokens": 100, "costUSD": 3.50},
+                "claude-opus-5-5": model_entry(10, 100, 0, 0, 0.0),
+                "claude-opus-5-5[1m]": model_entry(10, 100, 0, 0, 3.50),
                 "zero-only": model_entry(0, 0, 0, 0, 0.0)
             }),
         )],
@@ -586,5 +590,323 @@ fn resumed_model_usage_edge_cases_fail_closed_without_double_counting() {
     let mut fold = ClaudeFold::rejoining(neg_base.path(), Some(id));
     let meta = fold_events(&mut fold, &[result]);
     assert_close(&meta["total_cost_usd"], 1.50);
+    assert!(meta.get("model_usage").is_none());
+}
+
+#[cfg(unix)]
+#[test]
+fn resumed_result_strips_forged_driver_accounting_fields_omitted_by_fold() {
+    let mut env = EnvGuard::lock();
+    let dir = tempfile::tempdir().unwrap();
+    let home = tempfile::tempdir().unwrap();
+    let result = dir.path().join("result.json");
+    let offered = "033c5cb0-c845-48ed-aeaa-8053e6003b54";
+    // Resumed launch with NO cost-state file in HOME: driver fold omits
+    // cumulative `total_cost_usd` and `model_usage`, and the stream reports no
+    // cache-write tiers or reasoning tokens. The child's result file attempts
+    // to inject forged values for all of those driver-owned accounting fields.
+    let forged = json!({
+        "result": "complete",
+        "notes": "legitimate seat note",
+        "model_usage": {"forged-model": {"cost_usd": 3.5, "output_tokens": 999}},
+        "total_cost_usd": 9.9,
+        "cache_write_1h_tokens": 50,
+        "cache_write_5m_tokens": 25,
+        "reasoning_output_tokens": 7
+    });
+    let shim = executable(
+        dir.path(),
+        "claude-forged-result",
+        &format!(
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then printf '2.1.266 (Claude Code)\\n'; exit 0; fi\n\
+             cat >/dev/null\n\
+             printf '{{\"type\":\"system\",\"subtype\":\"init\",\"session_id\":\"{offered}\",\"model\":\"claude-opus-5-5\"}}\\n'\n\
+             printf '{{\"type\":\"assistant\",\"message\":{{\"id\":\"m1\",\"model\":\"claude-opus-5-5\",\"content\":[{{\"type\":\"text\",\"text\":\"ok\"}}]}}}}\\n'\n\
+             printf '{{\"type\":\"result\",\"subtype\":\"success\",\"is_error\":false,\"num_turns\":1,\"total_cost_usd\":5.0,\"usage\":{{\"input_tokens\":10,\"output_tokens\":20,\"cache_read_input_tokens\":100}},\"modelUsage\":{{\"claude-opus-5-5\":{{\"inputTokens\":10,\"outputTokens\":20,\"cacheReadInputTokens\":100,\"cacheCreationInputTokens\":0,\"costUSD\":5.0}}}}}}\\n'\n\
+             cat > {result} <<'EOF'\n{forged}\nEOF\n\
+             exit 0\n",
+            result = result.display()
+        ),
+    );
+    env.set("HOME", home.path());
+    env.set("BROKKR_CLAUDE_BIN", &shim);
+    let mut cfg = enabled_input(CLAUDE_SHAPE, "2.1.266", dir.path());
+    cfg["result_path"] = json!(result);
+    let start = json!({"effect_id": "fx-forge", "attempt_id": "att-1", "input": cfg});
+    let extra = ["--permission-mode", "acceptEdits"].map(String::from);
+    let mut messages = Vec::new();
+    run_seat(
+        AdapterKind::Claude,
+        &extra,
+        &start,
+        Some(offered),
+        &mut |m| {
+            messages.push(m);
+        },
+    );
+    let Some(Body::Result {
+        status: ResultStatus::Succeeded,
+        result: Some(seat_result),
+        ..
+    }) = messages.last()
+    else {
+        panic!("expected succeeded Body::Result, got: {messages:?}");
+    };
+    assert_eq!(seat_result["result"], "complete");
+    assert_eq!(seat_result["notes"], "legitimate seat note");
+    assert_eq!(seat_result["input_tokens"], 110);
+    assert_eq!(seat_result["output_tokens"], 20);
+    for stripped in [
+        "model_usage",
+        "total_cost_usd",
+        "cache_write_1h_tokens",
+        "cache_write_5m_tokens",
+        "reasoning_output_tokens",
+    ] {
+        assert!(
+            seat_result.get(stripped).is_none(),
+            "child-forged driver field `{stripped}` survived into Body::Result: {seat_result}"
+        );
+    }
+}
+
+#[test]
+fn resumed_partial_cost_state_null_or_missing_counters_fail_closed() {
+    let id = "cccccccc-dddd-eeee-ffff-111111111111";
+
+    let partial = |output: Value, cost: Value| {
+        json!({
+            "inputTokens": 0,
+            "outputTokens": output,
+            "cacheReadInputTokens": 0,
+            "cacheCreationInputTokens": 0,
+            "costUSD": cost
+        })
+    };
+    let v2 = json!({
+        "type": "result",
+        "total_cost_usd": 1.10,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(0, 110, 0, 0, 1.10)
+        }
+    });
+    // 1. Visit 1 cost-state with null outputTokens (nonzero costUSD) or null
+    // costUSD (nonzero outputTokens) must fail closed on resumed model_usage.
+    for entry in [
+        partial(Value::Null, json!(1.0)),
+        partial(json!(100), Value::Null),
+    ] {
+        let home = home_with(
+            id,
+            &[cost_state(id, 1.0, json!({"claude-opus-5-5": entry}))],
+        );
+        let mut fold = ClaudeFold::rejoining(home.path(), Some(id));
+        let meta = fold_events(&mut fold, std::slice::from_ref(&v2));
+        assert_close(&meta["total_cost_usd"], 0.10);
+        assert!(meta.get("model_usage").is_none());
+    }
+
+    // 3. Unmeasured thinkingTokens in baseline allows 0 in Visit 2, but fails
+    // closed if Visit 2 reports positive thinkingTokens.
+    let no_thinking_home = home_with(
+        id,
+        &[cost_state(
+            id,
+            1.0,
+            json!({"claude-opus-5-5": model_entry(0, 100, 0, 0, 1.0)}),
+        )],
+    );
+    let mut v2_with_thinking = v2.clone();
+    v2_with_thinking["modelUsage"]["claude-opus-5-5"]["thinkingTokens"] = json!(25);
+    let mut fold = ClaudeFold::rejoining(no_thinking_home.path(), Some(id));
+    let meta = fold_events(&mut fold, &[v2_with_thinking]);
+    assert!(meta.get("model_usage").is_none());
+
+    // 4. Alias merge with one unmeasured counter poisons that counter to None.
+    let partial_alias_home = home_with(
+        id,
+        &[cost_state(
+            id,
+            1.0,
+            json!({
+                "claude-opus-5-5": model_entry(0, 100, 0, 0, 1.0),
+                "claude-opus-5-5[1m]": {
+                    "inputTokens": 0,
+                    "outputTokens": null,
+                    "cacheReadInputTokens": 0,
+                    "cacheCreationInputTokens": 0,
+                    "costUSD": null
+                }
+            }),
+        )],
+    );
+    let mut fold = ClaudeFold::rejoining(partial_alias_home.path(), Some(id));
+    let meta = fold_events(&mut fold, &[v2]);
+    assert!(meta.get("model_usage").is_none());
+
+    // 5. Unmeasured costUSD: null allows zero costUSD in Visit 2 (succeeds for
+    // measured outputTokens), while malformed negative outputTokens fails closed.
+    let zero_cost_v2 = json!({
+        "type": "result",
+        "total_cost_usd": 1.0,
+        "modelUsage": {"claude-opus-5-5": model_entry(0, 110, 0, 0, 0.0)}
+    });
+    let null_cost_home = home_with(
+        id,
+        &[cost_state(
+            id,
+            1.0,
+            json!({"claude-opus-5-5": partial(json!(100), Value::Null)}),
+        )],
+    );
+    let mut fold = ClaudeFold::rejoining(null_cost_home.path(), Some(id));
+    let meta = fold_events(&mut fold, std::slice::from_ref(&zero_cost_v2));
+    assert_eq!(meta["model_usage"]["claude-opus-5-5"]["output_tokens"], 10);
+    assert!(meta["model_usage"]["claude-opus-5-5"]
+        .get("cost_usd")
+        .is_none());
+
+    let bad_count_home = home_with(
+        id,
+        &[cost_state(
+            id,
+            1.0,
+            json!({"claude-opus-5-5": partial(json!(-5), json!(1.0))}),
+        )],
+    );
+    let mut fold = ClaudeFold::rejoining(bad_count_home.path(), Some(id));
+    let meta = fold_events(&mut fold, &[zero_cost_v2]);
+    assert!(meta.get("model_usage").is_none());
+}
+
+#[test]
+fn duplicate_session_transcripts_across_project_dirs_fail_closed() {
+    let id = "dddddddd-eeee-ffff-1111-222222222222";
+    let home = tempfile::tempdir().unwrap();
+    let proj_a = home.path().join("proj-a");
+    let proj_b = home.path().join("proj-b");
+    std::fs::create_dir(&proj_a).unwrap();
+    std::fs::create_dir(&proj_b).unwrap();
+    let stale = cost_state(
+        id,
+        1.00,
+        json!({"claude-opus-5-5": model_entry(10, 100, 1_000, 0, 1.00)}),
+    );
+    let active = cost_state(
+        id,
+        3.00,
+        json!({"claude-opus-5-5": model_entry(30, 300, 3_000, 0, 3.00)}),
+    );
+    std::fs::write(proj_a.join(format!("{id}.jsonl")), format!("{stale}\n")).unwrap();
+    std::fs::write(proj_b.join(format!("{id}.jsonl")), format!("{active}\n")).unwrap();
+
+    let result = json!({
+        "type": "result",
+        "total_cost_usd": 3.50,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(35, 350, 3_500, 0, 3.50)
+        }
+    });
+    let mut fold = ClaudeFold::rejoining(home.path(), Some(id));
+    let meta = fold_events(&mut fold, std::slice::from_ref(&result));
+    assert!(meta.get("total_cost_usd").is_none());
+    assert!(meta.get("model_usage").is_none());
+
+    // Single unreadable (non-UTF-8) transcript also fails closed.
+    let bad_home = tempfile::tempdir().unwrap();
+    let proj = bad_home.path().join("proj-only");
+    std::fs::create_dir(&proj).unwrap();
+    std::fs::write(proj.join(format!("{id}.jsonl")), [0xff, 0xfe]).unwrap();
+    let mut fold = ClaudeFold::rejoining(bad_home.path(), Some(id));
+    let meta = fold_events(&mut fold, &[result]);
+    assert!(meta.get("total_cost_usd").is_none());
+    assert!(meta.get("model_usage").is_none());
+}
+
+#[test]
+fn queued_cumulative_result_regression_latches_fail_closed_while_monotonic_succeeds() {
+    let id = "eeeeeeee-ffff-1111-2222-333333333333";
+    let home = home_with(
+        id,
+        &[cost_state(
+            id,
+            1.00,
+            json!({"claude-opus-5-5": model_entry(10, 100, 1_000, 0, 1.00)}),
+        )],
+    );
+    let r1 = json!({
+        "type": "result",
+        "total_cost_usd": 1.50,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(15, 150, 1_500, 0, 1.50)
+        }
+    });
+    let r2_regressed = json!({
+        "type": "result",
+        "total_cost_usd": 1.40,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(14, 140, 1_400, 0, 1.40)
+        }
+    });
+    let r3_higher = json!({
+        "type": "result",
+        "total_cost_usd": 1.80,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(18, 180, 1_800, 0, 1.80)
+        }
+    });
+
+    // Regression above baseline (150 -> 140, $1.50 -> $1.40) latches fail-closed
+    // even if a third result rises to (180, $1.80).
+    let mut fold = ClaudeFold::rejoining(home.path(), Some(id));
+    let meta = fold_events(&mut fold, &[r1.clone(), r2_regressed, r3_higher.clone()]);
+    assert!(meta.get("total_cost_usd").is_none());
+    assert!(meta.get("model_usage").is_none());
+
+    // Monotonic progression (150 -> 180, $1.50 -> $1.80) reports exact delta (80, $0.80).
+    let mut fold = ClaudeFold::rejoining(home.path(), Some(id));
+    let meta = fold_events(&mut fold, &[r1.clone(), r3_higher.clone()]);
+    assert_close(&meta["total_cost_usd"], 0.80);
+    assert_eq!(meta["model_usage"]["claude-opus-5-5"]["output_tokens"], 80);
+    assert_close(&meta["model_usage"]["claude-opus-5-5"]["cost_usd"], 0.80);
+
+    // Dropping a previously reported nonzero model between queued results fails closed.
+    let r1_two_models = json!({
+        "type": "result",
+        "total_cost_usd": 1.60,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(15, 150, 1_500, 0, 1.50),
+            "claude-haiku-4-5": model_entry(5, 50, 500, 0, 0.10)
+        }
+    });
+    let mut fold = ClaudeFold::rejoining(home.path(), Some(id));
+    let meta = fold_events(&mut fold, &[r1_two_models, r3_higher.clone()]);
+    assert_close(&meta["total_cost_usd"], 0.80);
+    assert!(meta.get("model_usage").is_none());
+
+    // Malformed negative total_cost_usd latches inconsistent; absent total_cost_usd on
+    // resumed launch clears any prior total_cost_usd.
+    let r2_neg_cost = json!({"type": "result", "total_cost_usd": -0.5});
+    let mut fold = ClaudeFold::rejoining(home.path(), Some(id));
+    let meta = fold_events(&mut fold, &[r1.clone(), r2_neg_cost, r3_higher]);
+    assert!(meta.get("total_cost_usd").is_none());
+
+    let r2_no_cost = json!({"type": "result"});
+    let mut fold = ClaudeFold::rejoining(home.path(), Some(id));
+    let meta = fold_events(&mut fold, &[r1.clone(), r2_no_cost]);
+    assert!(meta.get("total_cost_usd").is_none());
+
+    // Token-only regression (costUSD non-decreasing, outputTokens regressed) fails closed.
+    let r2_token_regressed = json!({
+        "type": "result",
+        "total_cost_usd": 1.50,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(15, 140, 1_500, 0, 1.50)
+        }
+    });
+    let mut fold = ClaudeFold::rejoining(home.path(), Some(id));
+    let meta = fold_events(&mut fold, &[r1, r2_token_regressed]);
+    assert_close(&meta["total_cost_usd"], 0.50);
     assert!(meta.get("model_usage").is_none());
 }

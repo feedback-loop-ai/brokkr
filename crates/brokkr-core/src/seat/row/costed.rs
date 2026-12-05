@@ -30,7 +30,13 @@ impl Seats {
         let at = self.own(request);
         if event.event_type != EventType::EffectRequested {
             if let Some(costs) = &mut self.rows[at].costs {
-                costs.note(event);
+                let mut seen = self.attempt_model_usage.contains(effect_id);
+                costs.note(event, &mut seen);
+                if seen {
+                    self.attempt_model_usage.insert(effect_id.to_string());
+                } else {
+                    self.attempt_model_usage.remove(effect_id);
+                }
             }
             return;
         }

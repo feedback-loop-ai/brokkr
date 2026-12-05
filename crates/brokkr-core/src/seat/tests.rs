@@ -446,3 +446,54 @@ fn shared_record_kind_grammar_and_transcript_home_rule_bind() {
         assert!(!is_valid_transcript_home(bad_home), "rejected {bad_home:?}");
     }
 }
+
+#[test]
+fn sum_usage_drops_cache_write_tiers_on_u64_saturation_and_orphans() {
+    let half = i64::MAX as u64;
+    let usages = [
+        TokenUsage {
+            cache_write_tokens: Some(half),
+            cache_write_5m_tokens: Some(half),
+            ..TokenUsage::default()
+        },
+        TokenUsage {
+            cache_write_tokens: Some(half),
+            cache_write_5m_tokens: Some(half),
+            ..TokenUsage::default()
+        },
+        TokenUsage {
+            cache_write_tokens: Some(2),
+            cache_write_1h_tokens: Some(2),
+            ..TokenUsage::default()
+        },
+    ];
+    let summed = sum_usage(usages.into_iter()).unwrap();
+    assert_eq!(summed.cache_write_tokens, Some(u64::MAX));
+    assert_eq!(summed.cache_write_5m_tokens, None);
+    assert_eq!(summed.cache_write_1h_tokens, None);
+
+    // Removal-control for `finish_usage`: orphan tier counters without
+    // `cache_write_tokens` are dropped fail-closed, returning `None`.
+    let orphan_5m = TokenUsage {
+        cache_write_5m_tokens: Some(10),
+        ..TokenUsage::default()
+    };
+    let orphan_1h = TokenUsage {
+        cache_write_1h_tokens: Some(10),
+        ..TokenUsage::default()
+    };
+    assert_eq!(finish_usage(orphan_5m), None);
+    assert_eq!(finish_usage(orphan_1h), None);
+
+    // Non-overflowing tier sum exceeding cache_write_tokens also drops tiers.
+    let exceeded = finish_usage(TokenUsage {
+        cache_write_tokens: Some(10),
+        cache_write_5m_tokens: Some(6),
+        cache_write_1h_tokens: Some(5),
+        ..TokenUsage::default()
+    })
+    .unwrap();
+    assert_eq!(exceeded.cache_write_tokens, Some(10));
+    assert_eq!(exceeded.cache_write_5m_tokens, None);
+    assert_eq!(exceeded.cache_write_1h_tokens, None);
+}

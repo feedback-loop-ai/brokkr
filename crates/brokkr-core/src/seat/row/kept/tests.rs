@@ -67,7 +67,13 @@ fn full() -> Vec<Datum> {
             ("pin", _) => text("failed"),
             ("boundary" | "stamp", _) => text("namespace"),
             ("metered_settles" | "session_turn", _) => Datum::Integer(0),
-            ("metered_total_tokens" | "session_total_tokens", _) => Datum::Integer(2),
+            (
+                "metered_total_tokens"
+                | "session_total_tokens"
+                | "metered_cache_write_tokens"
+                | "session_cache_write_tokens",
+                _,
+            ) => Datum::Integer(2),
             ("started_ms", _) => Datum::Null,
             ("phase_key", _) => text("phase"),
             ("provider_key", _) => text("provider"),
