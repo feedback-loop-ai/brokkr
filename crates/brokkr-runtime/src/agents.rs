@@ -1533,4 +1533,6 @@ pub(crate) fn resolve_report(
 }
 
 #[cfg(test)]
+mod claude_resume_tests;
+#[cfg(test)]
 mod tests;

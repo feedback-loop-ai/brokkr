@@ -336,7 +336,7 @@ const CLAUDE: &str = r#"{
       "status": "unmeasured",
       "identity": {"unknown": "this workspace has measured no resumed invocation"},
       "classes": ["work"],
-      "boundaries": ["not applicable", "container"],
+      "boundaries": ["not applicable"],
       "hands": "none",
       "reason": "scaffolded, never measured: complete 4-axis host qualification on the installed Claude CLI is required before an unboxed work seat may rejoin a session"
     }

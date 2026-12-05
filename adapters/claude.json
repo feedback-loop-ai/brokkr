@@ -260,7 +260,7 @@
           }
         },
         "restrictions": {
-          "unsupported": "no native transport for a restriction on Claude Code's WebFetch has been established; a WebFetch(domain:\u2026) permission pattern was not measured as a host allowlist"
+          "unsupported": "no native transport for a restriction on Claude Code's WebFetch has been established; a WebFetch(domain:…) permission pattern was not measured as a host allowlist"
         },
         "evidence": {
           "source": "adapters/claude.json and the installed 2.1.266 help: --tools, --allowedTools and --disallowedTools each take tool names",
@@ -336,17 +336,13 @@
         "work"
       ],
       "boundaries": [
-        "not applicable",
-        "container"
+        "not applicable"
       ],
       "hands": "none",
-      "evidence": {
-        "interface": ".forge/controller-host-provider-interface.json (2026-09-09) and the installed 2.1.266 help: -r/--resume [value], --permission-mode, --tools, --strict-mcp-config, --mcp-config, --allowedTools, --no-session-persistence, --system-prompt-snapshot"
-      },
-      "reason": "main does not perform this rejoin: the 2026-12-04 TestSuiteBench paired A/B on Claude Code 2.1.280 (2 tasks) showed live warm --resume root continuity and turn/latency/USD savings on unboxed container work seats, but complete 4-axis host qualification on the current host CLI remains owed to the controller, so this shape stays disabled",
+      "reason": "main does not perform this rejoin: the 2026-12-04 TestSuiteBench cleanroom runs (2 tasks, Claude Code 2.1.280) showed live warm --resume root continuity and turn/latency/USD savings, but complete 4-axis host qualification on the current host CLI remains owed to the controller, so this shape stays disabled",
       "limitations": [
-        "the 2026-12-04 TestSuiteBench paired A/B on Claude Code 2.1.280 (2 tasks) observed live warm --resume root continuity with -50.7% turns, -21.7% wall time, and -33.6% incremental USD while matching or beating cold quality, and identified that result.usage is incremental while result.modelUsage and result.total_cost_usd are cumulative across visits (#1557)",
-        "complete 4-axis host qualification on the current host CLI remains owed to the controller (via scripts/qualify-claude-resume.sh), so no restriction, root, or accounting evidence reference is claimed and this shape stays unmeasured",
+        "the 2026-12-04 TestSuiteBench cleanroom runs (2 tasks, Claude Code 2.1.280) observed live warm --resume root continuity with -50.7% turns, -21.7% wall time, and -33.6% incremental USD while matching or beating cold quality, and identified that result.usage is incremental while result.modelUsage and result.total_cost_usd are cumulative across visits (#1557)",
+        "complete 4-axis host qualification on the current host CLI remains owed to the controller (via scripts/qualify-claude-resume.sh), so no interface, restriction, root, or accounting evidence reference is claimed and this shape stays unmeasured",
         "unboxed Claude seats carry no Brokkr hands box; native Write and Read confinement is unmeasured or unsupported (see mcp.shapes)"
       ]
     }

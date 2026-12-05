@@ -2885,7 +2885,6 @@ fn the_shipped_adapters_declare_their_harness_as_the_record_says() {
     }
     for (provider, shape) in [
         ("claude", "boxed-workspace"),
-        ("claude", "work-site"),
         ("dsh", "headless-work"),
         ("lanetally", "wrapper-work-site"),
     ] {
@@ -2900,8 +2899,13 @@ fn the_shipped_adapters_declare_their_harness_as_the_record_says() {
             ResumeStatus::Unmeasured,
             "{provider} is not enabled by the Codex ruling"
         );
-        let reason = entry.reason.as_deref().unwrap_or("");
-        assert!(reason.contains("main does not perform"), "{provider}");
+        assert!(
+            entry
+                .reason
+                .as_deref()
+                .is_some_and(|why| why.contains("main does not perform")),
+            "{provider} names its non-shipping disposition"
+        );
     }
     match &adapters
         .adapter("dsh")

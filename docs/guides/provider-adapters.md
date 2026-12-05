@@ -1305,19 +1305,20 @@ against one shared table (`CLAUDE_REJOIN_STANDINGS` in
 | Standing `(boundary, hands)` | Resume shape | Launch hands binding |
 |---|---|---|
 | `("namespace", "boxed")`, `("seatbelt", "boxed")`, `("container", "boxed")` | `boxed-workspace` | Must run sealed boxed hands under that exact boundary |
-| `("not applicable", "none")`, `("container", "none")` | `work-site` | Must run unboxed (`hands: "none"`) |
+| `("not applicable", "none")` | `work-site` | Must run sealed unboxed (`hands: "none"`) with strict empty MCP isolation |
 
 `adapters/claude.json` and the `brokkr init` scaffold declare both
 `resume.boxed-workspace` and `resume.work-site` at `status: "unmeasured"`. Any
-unlisted standing, cross-standing borrow, standing-to-hands mismatch, or
-missing MCP resume row declines cold with `restrictions-unavailable` (or
-`unsupported-resume` when the assessment or paired shape is absent or
-unmeasured). Gate-class seats never receive a resume offer (decision 0042 R2).
-`lanetally` stays on `wrapper-work-site` unchanged.
+unsealed input, unlisted standing, cross-standing borrow, standing-to-hands
+mismatch, or missing MCP resume row declines cold with
+`restrictions-unavailable` (or `unsupported-resume` when the assessment or
+paired shape is absent or unmeasured). Gate-class seats never receive a resume
+offer. `lanetally` stays on `wrapper-work-site` unchanged.
 
-To capture the four Decision 0056 qualification axes against an installed host
-`claude` CLI without mutating tracked repository files, run
-`scripts/qualify-claude-resume.sh`:
+To capture the four resume qualification axes (root continuity, restriction
+re-imposition and MCP isolation, boxed workspace confinement, and reconciled
+accounting) against an installed host `claude` CLI without mutating tracked
+repository files, run `scripts/qualify-claude-resume.sh`:
 
 ```sh
 # Validate arguments and write a dry-run qualification plan (no live calls):
