@@ -270,16 +270,21 @@ pub(crate) fn not_behind(prefix: &str) -> String {
 /// Any stamp off the folded head sends the row behind, whichever writer
 /// folded it.
 pub(super) fn stale(prefix: &str) -> String {
-    let [stopping, ended] = [super::stop::PART, super::ending::PART].map(|part| part.stale(prefix));
+    let [stopping, ended, late, crew] = [
+        super::stop::PART,
+        super::ending::PART,
+        super::late::PART,
+        super::crew::PART,
+    ]
+    .map(|part| part.stale(prefix));
     format!(
-        "{} OR {stopping} OR {ended} OR {late}",
+        "{} OR {stopping} OR {ended} OR {late} OR {crew}",
         super::aggregate::stale(prefix),
-        late = super::late::PART.stale(prefix)
     )
 }
 
 /// The triggers the summary's intact check lists, by name.
-pub(super) const TRIGGERS: [&str; 8] = [
+pub(super) const TRIGGERS: [&str; 9] = [
     "run_summary_of_a_run",
     HEAD_TRIGGER,
     "run_summary_of_an_acknowledgement",
@@ -287,5 +292,6 @@ pub(super) const TRIGGERS: [&str; 8] = [
     super::stop::PART.trigger,
     super::ending::PART.trigger,
     super::late::PART.trigger,
+    super::crew::PART.trigger,
     super::aggregate::TRIGGER,
 ];

@@ -452,6 +452,8 @@ pub(crate) fn bundled(bundle: std::path::PathBuf) -> DeliveryArgs {
         recipe: None,
         recipes_dir: Some(workspace().join("recipes")),
         secrets_file: None,
+        crew: None,
+        seat: Vec::new(),
     }
 }
 
@@ -2939,18 +2941,13 @@ fn an_operator_stop_mid_flight_lists_with_its_real_status() {
     );
     let entries = [
         listed.entry(),
-        brokkr_view::RunEntry {
-            waits: Default::default(),
-            park_cause: None,
-            run_id: "healthy",
-            feature: "feature",
-            created_at: "2026-08-30T22:21:00Z",
-            last_recorded_at: None,
-            state: None,
-            detail: None,
-            residuals: &[],
-            closing: None,
-        },
+        crate::fleet::page::tests::run_entry(
+            "healthy",
+            "feature",
+            "2026-08-30T22:21:00Z",
+            None,
+            None,
+        ),
     ];
     let view = serde_json::to_value(brokkr_view::run_rows(&entries, &[])).unwrap();
     let row = &view["runs"]
@@ -3548,18 +3545,13 @@ fn import_adopts_an_export_and_the_readouts_cannot_tell_it_apart() {
     let listed = store.list_runs().unwrap();
     let events = store.load("r1").unwrap();
     let state = fold(&events).unwrap();
-    let entries = vec![brokkr_view::RunEntry {
-        waits: Default::default(),
-        park_cause: None,
-        run_id: &listed[0].0,
-        feature: &listed[0].1,
-        created_at: &listed[0].2,
-        last_recorded_at: None,
-        state: Some(&state),
-        detail: None,
-        residuals: &[],
-        closing: None,
-    }];
+    let entries = vec![crate::fleet::page::tests::run_entry(
+        &listed[0].0,
+        &listed[0].1,
+        &listed[0].2,
+        Some(&state),
+        None,
+    )];
     let fleet = serde_json::to_string(&brokkr_view::run_rows(&entries, &[])).unwrap();
     assert!(!fleet.contains("import"), "{fleet}");
     let native_listing = Store::open(&native).unwrap().list_runs().unwrap();

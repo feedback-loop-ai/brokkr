@@ -15,8 +15,9 @@ use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
 use crate::canonical::ZERO_HASH;
+use crate::crew::{CrewLabel, CrewManifestRecord};
 use crate::ending::{self, Closing};
-use crate::envelope::EventEnvelope;
+use crate::envelope::{EventEnvelope, EventType};
 use crate::fold::late::is_repair;
 use crate::fold::{fold, fold_onto, FoldError, RunState, Status};
 use crate::page::LateRange;
@@ -250,6 +251,8 @@ pub struct Account {
     sites: Siting,
     /// What its ending is read from (decision 0064, addendum choice 5).
     ending: ending::Reading,
+    /// The bounded launch crew label from `run/started` (decision 0136 ruling 7).
+    crew: Option<Box<CrewLabel>>,
 }
 
 impl Account {
@@ -270,6 +273,7 @@ impl Account {
             checkpoints: Checking::default(),
             sites: Siting::default(),
             ending: ending::Reading::default(),
+            crew: None,
         }
     }
 
@@ -357,9 +361,17 @@ impl Account {
                 .iter()
                 .map(|residual| Stated::of(residual, None)),
         );
+        let mut begun = self.head.0 > 0;
         for event in suffix {
             if !applies(event) {
                 continue;
+            }
+            if !begun {
+                begun = true;
+                if event.event_type == EventType::RunStarted {
+                    self.crew = CrewManifestRecord::of_started(&event.payload)
+                        .map(|record| CrewLabel::boxed(record.label()));
+                }
             }
             note_closing(&mut self.marks, event);
             let replayed = self.seats.note(event);
@@ -567,6 +579,9 @@ pub struct Summary {
     /// The late tail a repair named (decision 0108 ruling 4), so a summary
     /// row carries the sentence a whole read prints.
     pub late_tail: Option<LateRange>,
+    /// The bounded launch crew summary label (decision 0136 ruling 7), when
+    /// bound at start: a page fact kept beside `closing` and `late_tail`.
+    pub crew: Option<Box<CrewLabel>>,
 }
 
 impl Summary {
@@ -622,6 +637,7 @@ impl Summary {
             late_tail: state
                 .and_then(|state| state.late_tail.as_ref())
                 .map(LateRange::of),
+            crew: account.crew.clone(),
         }
     }
 }

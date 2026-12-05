@@ -88,6 +88,7 @@ fn launch_under(ws: &Path, map: RunMap, repo: Option<&str>) -> String {
         repo: repo.map(Into::into),
         secrets: None,
         host_path: OsString::new(),
+        crew: None,
     };
     let run = NewRun {
         entry: None,

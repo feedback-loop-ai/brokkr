@@ -271,6 +271,7 @@ pub(crate) fn dossier_of(
             state,
             residuals,
             waits,
+            crew: _,
         } in listed
         {
             let state = match state {

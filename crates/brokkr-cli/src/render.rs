@@ -369,6 +369,10 @@ fn under_row(run: &RunRow, now: &str, style: &Style) -> Vec<String> {
             .as_str()
         )
     });
+    let crew = run
+        .crew
+        .as_deref()
+        .map(|crew| format!("    crew  {}", Safe::new(crew.as_str()).as_str()));
     let waits = run
         .waits
         .lines(now)
@@ -379,6 +383,7 @@ fn under_row(run: &RunRow, now: &str, style: &Style) -> Vec<String> {
         .chain(acknowledged)
         .chain(stopping)
         .chain(late)
+        .chain(crew)
         .chain(waits)
         .chain(ending::ended_line(run, style))
         .collect()
@@ -616,6 +621,12 @@ pub(crate) fn inspect(
         push_line(
             &mut out,
             &format!("     boundary {}", Safe::new(&view.boundary.text).as_str()),
+        );
+    }
+    if let Some(crew) = &view.crew {
+        push_line(
+            &mut out,
+            &format!("     crew  {}", Safe::new(&crew.label).as_str()),
         );
     }
     if let Some(ruling) = &view.ruling {

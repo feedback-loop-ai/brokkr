@@ -169,8 +169,11 @@ pub(crate) fn doctor(
 
 /// `brokkr library compile`: validate a bundle and print its pinned manifest,
 /// and decision 0050's sweep of its table on stderr.
-pub(crate) fn compile(workspace: &Path, CompileArgs { bundle }: CompileArgs) -> Result<ExitCode> {
-    print_compiled(workspace, (&bundle, None))
+pub(crate) fn compile(
+    workspace: &Path,
+    CompileArgs { bundle, crew, seat }: CompileArgs,
+) -> Result<ExitCode> {
+    print_compiled_with_crew(workspace, (&bundle, None), crew.as_deref(), &seat)
 }
 
 /// What `library compile` and `library recipes show` both print: the bundle at `leaf`'s
@@ -180,12 +183,23 @@ pub(crate) fn compile(workspace: &Path, CompileArgs { bundle }: CompileArgs) -> 
 /// #697). The workspace is the discovered folder's root, where there is
 /// one.
 fn print_compiled(workspace: &Path, leaf: (&Path, Option<&Path>)) -> Result<ExitCode> {
+    print_compiled_with_crew(workspace, leaf, None, &[])
+}
+
+fn print_compiled_with_crew(
+    workspace: &Path,
+    leaf: (&Path, Option<&Path>),
+    crew: Option<&str>,
+    seat: &[String],
+) -> Result<ExitCode> {
     // An old layout is refused as every verb refuses it (ruling 4).
     let layout = Layout::discover(workspace)?;
     layout.refuse_old()?;
+    let crew = super::delivery::parse_crew(&layout, crew, seat)?;
     let workspace = &layout.workspace();
     let world = World::discover(workspace, None)?;
-    let bundle = launch::compile_on(workspace, leaf, world.as_ref(), workspace)?;
+    let bundle =
+        launch::compile_on_with_crew(workspace, leaf, world.as_ref(), workspace, crew.as_ref())?;
     println!(
         "{}",
         serde_json::to_string_pretty(&compiled_view(&bundle, world.as_ref()))?

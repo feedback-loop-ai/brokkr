@@ -103,6 +103,7 @@ pub(super) fn fleet_to_act_on() -> Views {
     let entry = |run_id, feature, created_at, state, residuals| brokkr_view::RunEntry {
         waits: Default::default(),
         park_cause: None,
+        crew: None,
         run_id,
         feature,
         created_at,
@@ -171,6 +172,7 @@ pub(super) fn fleet_with_a_dead_run() -> Views {
     let dead = brokkr_view::RunEntry {
         waits: Default::default(),
         park_cause: None,
+        crew: None,
         run_id: DEAD,
         feature: "LANDING PR #420: the fleet lists who must act first",
         created_at: "2025-12-25T00:00:00Z",
@@ -373,6 +375,7 @@ fn a_title_is_clamped_to_the_width_of_emoji_and_joiner_marks() {
     let entry = brokkr_view::RunEntry {
         waits: Default::default(),
         park_cause: None,
+        crew: None,
         run_id: "a-family-of-emoji-5d6e7f80",
         feature: &feature,
         created_at: T0,
@@ -586,6 +589,7 @@ fn the_detail_pane_scrolls_a_one_paragraph_feature_to_its_last_line() {
         &[brokkr_view::RunEntry {
             waits: Default::default(),
             park_cause: None,
+            crew: None,
             run_id: "one-paragraph-0a1b2c3d",
             feature: &feature,
             created_at: T0,
@@ -750,6 +754,7 @@ fn a_stopping_run_wears_its_mark_and_its_detail_names_the_way_out() {
     let entry = brokkr_view::RunEntry {
         waits: Default::default(),
         park_cause: None,
+        crew: None,
         run_id: STOPPING,
         feature: "LANDING PR #909: a stop with no ending stands as stopping",
         created_at: T0,
@@ -791,6 +796,7 @@ fn every_way_out_names_a_command_brokkr_parses_and_the_run_admits() {
     let unloaded = brokkr_view::RunEntry {
         waits: Default::default(),
         park_cause: None,
+        crew: None,
         run_id: "journal-that-will-not-load-1a2b3c4d",
         feature: "A journal whose chain does not verify",
         created_at: T0,
@@ -1309,6 +1315,7 @@ fn the_staleness_bound_is_the_longest_shipped_deadline_and_an_hour() {
         let mut entry = brokkr_view::RunEntry {
             waits: Default::default(),
             park_cause: None,
+            crew: None,
             run_id: "quiet",
             feature: "a run",
             created_at: T0,

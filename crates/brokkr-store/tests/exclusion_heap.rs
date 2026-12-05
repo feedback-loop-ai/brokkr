@@ -107,8 +107,27 @@ fn costs(store: &Store) -> [i64; 6] {
     least
 }
 
+/// Every stamp column `run_summary` carries (`aggregated_seq` and every
+/// `*_folded_seq`), read from the table itself so adding a new stamped part
+/// cannot leave this fixture stale-by-omission (decision 0071 ruling 5).
+fn stamp_columns(conn: &Connection) -> Vec<String> {
+    let mut stmt = conn
+        .prepare(
+            "SELECT name FROM pragma_table_info('run_summary')
+             WHERE name = 'aggregated_seq' OR name LIKE '%_folded_seq'",
+        )
+        .unwrap();
+    let cols: Vec<String> = stmt
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(!cols.is_empty(), "run_summary carries its stamp columns");
+    cols
+}
+
 /// One stale run's row (no seat head) and its summary stamps.
-fn run(conn: &Connection, run_id: &str) {
+fn run(conn: &Connection, update: &str, run_id: &str) {
     conn.execute(
         "INSERT INTO runs (run_id, feature, bundle_name, manifest, created_at)
          VALUES (?1, 'feat', 'self', '{}', '2026-01-01T00:00:00Z')",
@@ -116,12 +135,7 @@ fn run(conn: &Connection, run_id: &str) {
     )
     .unwrap();
     conn.execute(
-        "UPDATE run_summary SET realm = 'alpha', status = ?2, started_ms = ?3,
-            finished_ms = ?3, ending = ?4, folded_seq = 0, folded_hash = ?5,
-            aggregated_seq = 0, stop_folded_seq = 0, ending_folded_seq = 0,
-            late_folded_seq = 0, implement_visits = 0, review_first = 0,
-            review_second = 0, review_back = 0
-          WHERE run_id = ?1",
+        update,
         params![run_id, "completed", FROM + 30_000, "shipped", ZERO_HASH],
     )
     .unwrap();
@@ -131,12 +145,42 @@ fn run(conn: &Connection, run_id: &str) {
 fn journal(path: &Path, stale: usize) -> Store {
     drop(Store::open(path).unwrap());
     let conn = Connection::open(path).unwrap();
+    let stamps = stamp_columns(&conn)
+        .into_iter()
+        .map(|col| format!("{col} = 0"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let update = format!(
+        "UPDATE run_summary SET realm = 'alpha', status = ?2, started_ms = ?3,
+            finished_ms = ?3, ending = ?4, folded_seq = 0, folded_hash = ?5,
+            {stamps}, implement_visits = 0, review_first = 0,
+            review_second = 0, review_back = 0
+          WHERE run_id = ?1"
+    );
     for index in 0..stale {
         let run_id = format!("stale-{index}");
-        run(&conn, &run_id);
+        run(&conn, &update, &run_id);
     }
     drop(conn);
-    Store::open_read_only(path).unwrap()
+    let store = Store::open_read_only(path).unwrap();
+    // Prove the fixture populated the stale set being measured (not the behind
+    // lane), so a future stamp column cannot make this gate vacuous
+    // (decision 0071 ruling 9).
+    let mut behind = 0usize;
+    store.behind_runs(|_, _| behind += 1).unwrap();
+    assert_eq!(
+        behind, 0,
+        "stale fixture rows must not read behind their summary"
+    );
+    let mut fallbacks = 0usize;
+    store
+        .window_fallbacks(FROM, TO, None, |_| fallbacks += 1)
+        .unwrap();
+    assert_eq!(
+        fallbacks, stale,
+        "stale fixture must populate all {stale} fallback rows"
+    );
+    store
 }
 
 /// The test the child process runs, by the name the test binary lists it.

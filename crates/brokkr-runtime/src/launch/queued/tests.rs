@@ -35,6 +35,7 @@ fn request(bundle: BundleSource) -> LaunchRequest {
         repo: Some(PathBuf::from("/repo")),
         secrets: Some(PathBuf::from("secrets.env")),
         host_path: "/usr/bin".into(),
+        crew: None,
     }
 }
 
@@ -418,7 +419,7 @@ fn a_payload_this_encoding_cannot_read_is_refused() {
         (
             text.replacen('{', "{\"host_path\":\"/usr/bin\",", 1),
             "unknown field `host_path`, expected one of `encoding`, `workspace`, `bundle`, \
-             `repo`, `secrets`, `feature`, `map`, `dispatch` at line 1 column 12",
+             `repo`, `secrets`, `feature`, `map`, `dispatch`, `crew` at line 1 column 12",
         ),
         (
             text.replace(

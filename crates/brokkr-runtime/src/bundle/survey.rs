@@ -161,7 +161,7 @@ fn plan(
 ) -> Result<(), CompileError> {
     let (engine, charters) = (Executable::current(), Charters::default());
     let at = (authority, resolved, &engine, &charters);
-    let mut seated = seat(at, roots, (dialect, law), table, Path::new(""))?;
+    let mut seated = seat(at, roots, (dialect, law), table, Path::new(""), None)?;
     let refusals = &mut Refusals::Survey(&mut *survey);
     let passed = (seated.settle(&table.machine, roots.1, refusals))
         .and_then(|()| seated.wrap(wrapped_verify(table.uses_dialect, dialect), refusals));
@@ -181,6 +181,7 @@ pub(super) fn seat<'s>(
     (dialect, law): (Option<&'s Dialect>, RealmLaw),
     table: &phases::Table,
     workdir: &'s Path,
+    crew: Option<super::crew::ResolvedCrew>,
 ) -> Result<Seated<'s, 's>, CompileError> {
     let RealmLaw {
         boundary,
@@ -202,12 +203,18 @@ pub(super) fn seat<'s>(
     let (roots, case_origin) = (&resolved.roots, &resolved.case_origin);
     let at = (boundary, engine);
     let mut compiler =
-        SiteCompiler::new(agents, at, dialect, charters, roots, case_origin, workdir);
+        SiteCompiler::new(agents, at, dialect, charters, roots, case_origin, workdir)
+            .with_crew(crew);
     let machine = &table.machine;
     let (seats, verify_agent_hands) =
         compile_seats(&mut compiler, machine, resolved, wrapped_verify)?;
     hold_own_drivers(&compiler, machine, resolved, wrapped_verify)?;
-    let SiteCompiler { agents, sites, .. } = compiler;
+    let SiteCompiler {
+        agents,
+        sites,
+        crew,
+        ..
+    } = compiler;
     Ok(Seated {
         authority,
         boundary,
@@ -217,6 +224,7 @@ pub(super) fn seat<'s>(
         sites,
         seats,
         verify_agent_hands,
+        crew,
     })
 }
 

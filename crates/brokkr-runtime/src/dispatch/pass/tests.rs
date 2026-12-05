@@ -154,6 +154,7 @@ fn queue_named(store: &mut Store, root: &Path, realms: serde_json::Value) -> Ent
         repo: None,
         secrets: None,
         host_path: OsString::new(),
+        crew: None,
     };
     let run = NewRun {
         entry: None,

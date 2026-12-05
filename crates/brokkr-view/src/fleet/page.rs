@@ -168,6 +168,7 @@ pub fn summary_row(
             seat: shown(&hired.seat).to_string(),
             attempt: hired.failed_attempts + 1,
         }),
+        crew: row.crew.clone(),
         order_at: row.order_at,
         paged_at: None,
         waits,

@@ -142,6 +142,7 @@ impl Fixture {
             repo: None,
             secrets: None,
             host_path: OsString::new(),
+            crew: None,
         };
         let run = NewRun {
             entry: None,

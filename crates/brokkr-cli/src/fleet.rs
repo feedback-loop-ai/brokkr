@@ -198,6 +198,7 @@ pub(crate) struct ListedRun {
     pub state: Result<RunState, Quarantine>,
     pub residuals: Vec<brokkr_view::ResidualFinding>,
     pub waits: WaitFact,
+    pub crew: Option<Box<brokkr_core::crew::CrewLabel>>,
 }
 
 /// A run's journal and its fold or refusal.
@@ -213,6 +214,7 @@ impl ListedRun {
             &run_id,
             WaitFact::applied(&events, state.as_ref().ok()),
         );
+        let crew = brokkr_core::crew::CrewLabel::of_events(&events);
         Self {
             run_id,
             feature,
@@ -221,6 +223,7 @@ impl ListedRun {
             state,
             residuals,
             waits,
+            crew,
         }
     }
 
@@ -237,7 +240,12 @@ impl ListedRun {
             state,
             (&self.residuals, ended(&self.events, state)),
             &self.waits,
-            brokkr_core::CauseRead::latest(&self.events).map(Box::new),
+            (
+                brokkr_core::CauseRead::latest(&self.events).map(Box::new),
+                self.crew
+                    .as_deref()
+                    .map(brokkr_core::crew::CrewLabel::as_str),
+            ),
         )
     }
 }
@@ -266,10 +274,11 @@ fn entry<'a>(
     state: Result<&'a RunState, &'a Quarantine>,
     (residuals, closing): (&'a [brokkr_view::ResidualFinding], Option<Closing>),
     waits: &brokkr_view::WaitFact,
-    park_cause: Option<Box<brokkr_core::CauseRead>>,
+    (park_cause, crew): (Option<Box<brokkr_core::CauseRead>>, Option<&'a str>),
 ) -> brokkr_view::RunEntry<'a> {
     brokkr_view::RunEntry {
         park_cause,
+        crew,
         run_id: listing.run_id,
         feature: listing.feature,
         created_at: listing.created_at,

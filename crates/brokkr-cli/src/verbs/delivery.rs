@@ -79,6 +79,22 @@ pub(super) fn new_run(workspace: &Path, args: LaunchArgs) -> Result<(LaunchReque
     Ok((request, new))
 }
 
+/// Parse `--crew` and `--seat` flags, resolving any explicit crew path
+/// against the directory where it was typed (`layout.typed`).
+pub(super) fn parse_crew(
+    layout: &Layout,
+    crew: Option<&str>,
+    seats: &[String],
+) -> Result<Option<brokkr_runtime::bundle::CrewRequest>> {
+    let Some(mut request) = brokkr_runtime::bundle::CrewRequest::from_cli(crew, seats)? else {
+        return Ok(None);
+    };
+    if let Some(brokkr_runtime::bundle::CrewSource::Path(path)) = request.crew {
+        request.crew = Some(brokkr_runtime::bundle::CrewSource::Path(layout.typed(path)));
+    }
+    Ok(Some(request))
+}
+
 /// Who an operator command is recorded as issued by.
 pub(super) fn operator_name() -> String {
     std::env::var("USER").unwrap_or("operator".into())
@@ -109,6 +125,8 @@ fn request(
         recipe,
         recipes_dir,
         secrets_file,
+        crew,
+        seat,
     }: DeliveryArgs,
     (journal, escape): (PathBuf, bool),
     repo: Option<PathBuf>,
@@ -119,6 +137,7 @@ fn request(
     // selects is the one the bundle composes across too (ruling 3).
     let (project, shelf) = layout.selecting(typed(recipes_dir));
     let recipes_dir = recipes::personal::holding(recipe.as_deref(), project)?;
+    let crew = parse_crew(layout, crew.as_deref(), &seat)?;
     Ok(LaunchRequest {
         workspace: layout.workspace(),
         bundle: recipes::source(typed(bundle), recipe, recipes_dir, || layout.bundle())?,
@@ -127,6 +146,7 @@ fn request(
         repo: typed(repo).or_else(|| layout.operated()),
         secrets: typed(secrets_file),
         host_path: std::env::var_os("PATH").unwrap_or_default(),
+        crew,
     })
 }
 

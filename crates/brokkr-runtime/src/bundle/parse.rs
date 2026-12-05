@@ -40,6 +40,8 @@ pub(super) struct SiteCompiler<'a> {
     /// The run's working directory, where a declared route overlay's
     /// `--patch` value is spelled relative to.
     pub(super) workdir: &'a Path,
+    /// Optional resolved launch crew (decision 0136, Slice 1).
+    pub(super) crew: Option<super::crew::ResolvedCrew>,
 }
 
 /// What a body inherits from its seat: the layer that wrote it, and the
@@ -84,7 +86,14 @@ impl<'a> SiteCompiler<'a> {
             roots,
             case_origin,
             workdir,
+            crew: None,
         }
+    }
+
+    /// Attach a resolved launch crew to this site compiler (decision 0136).
+    pub(super) fn with_crew(mut self, crew: Option<super::crew::ResolvedCrew>) -> Self {
+        self.crew = crew;
+        self
     }
 
     /// A compiler under the same law with nothing opened and no site
@@ -124,18 +133,10 @@ impl<'a> SiteCompiler<'a> {
         if raw.get("secrets").is_some() {
             self.agents.adapters()?;
         }
+        let shape = super::crew::bind::check_seat_binding(self.crew.as_mut(), phase, shape)?;
         match shape {
             SeatShape::Agent => {
-                let agent_seat =
-                    resolve_reference(self, at.dir, phase, raw, at.secrets, SEAT.role)?;
-                refuse_results_beyond_agent(phase, at.results, &agent_seat)?;
-                let body = SeatBody::Invocation(Invocation::Single {
-                    role_path: agent_seat.role_path.clone(),
-                    command: agent_seat.command.clone(),
-                    candidates: agent_seat.candidates.clone(),
-                    written: Vec::new(),
-                    class: parse_class(phase, raw)?,
-                });
+                let (agent_seat, body) = self.parse_agent_seat(at, phase, raw)?;
                 Ok((Some(agent_seat), body, None))
             }
             SeatShape::Panel => {
@@ -150,6 +151,24 @@ impl<'a> SiteCompiler<'a> {
             SeatShape::Select => Ok((None, self.parse_select(at, phase, raw)?, None)),
             SeatShape::Inline => Ok((None, self.parse_inline_seat(at, phase, raw)?, None)),
         }
+    }
+
+    fn parse_agent_seat(
+        &mut self,
+        at: SeatScope<'_>,
+        phase: &str,
+        raw: &Value,
+    ) -> Result<(ResolvedSeat, SeatBody), CompileError> {
+        let agent_seat = resolve_reference(self, at.dir, phase, raw, at.secrets, SEAT.role)?;
+        refuse_results_beyond_agent(phase, at.results, &agent_seat)?;
+        let body = SeatBody::Invocation(Invocation::Single {
+            role_path: agent_seat.role_path.clone(),
+            command: agent_seat.command.clone(),
+            candidates: agent_seat.candidates.clone(),
+            written: Vec::new(),
+            class: parse_class(phase, raw)?,
+        });
+        Ok((agent_seat, body))
     }
 
     /// A seat written inline: its command as written, then its role, its
@@ -204,7 +223,9 @@ impl<'a> SiteCompiler<'a> {
         what: &str,
         raw: &Value,
     ) -> Result<SeatBody, CompileError> {
-        match classify(what, raw, &CASE)? {
+        let shape = classify(what, raw, &CASE)?;
+        let shape = super::crew::bind::check_case_binding(self.crew.as_mut(), what, shape)?;
+        match shape {
             CaseShape::Agent => self.parse_agent_case(at, what, raw),
             CaseShape::Panel => {
                 let (members, aggregate) = self.parse_panel(at, what, raw)?;
@@ -325,6 +346,7 @@ impl<'a> SiteCompiler<'a> {
     ) -> Result<PanelMember, CompileError> {
         let site = format!("{what}:{name}");
         let shape = classify(&site, raw, &MEMBER)?;
+        let shape = super::crew::bind::check_member_binding(self.crew.as_mut(), &site, shape)?;
         let (role_path, command, candidates, agent_hands, written, declared) = match shape {
             MemberShape::Inline => {
                 let written = self.inline_written(at, &site, raw, false)?;

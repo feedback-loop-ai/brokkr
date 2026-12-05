@@ -162,6 +162,7 @@ impl Harness {
             repo: Some(self.work_dir.clone()),
             secrets: flag,
             host_path: std::env::var_os("PATH").unwrap_or_default(),
+            crew: None,
         }
     }
 }
@@ -977,6 +978,7 @@ fn member_retry_refuses_when_store_moves_and_keeps_started_store() {
         repo: Some(work_dir.clone()),
         secrets: flag,
         host_path: std::env::var_os("PATH").unwrap_or_default(),
+        crew: None,
     };
 
     let mut engine =

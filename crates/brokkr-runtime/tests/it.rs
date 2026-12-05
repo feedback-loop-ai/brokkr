@@ -26,6 +26,7 @@ mod anchor_test;
 mod budgets;
 mod capability_broker_launch;
 mod capability_ledger;
+mod crews;
 mod crucible_review_sequence;
 mod dispatch_seam;
 mod fenced_commands;

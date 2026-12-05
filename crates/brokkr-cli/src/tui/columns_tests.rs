@@ -696,6 +696,7 @@ fn many_older(count: usize) -> Views {
         .map(|id| brokkr_view::RunEntry {
             waits: Default::default(),
             park_cause: None,
+            crew: None,
             run_id: id,
             feature: "An older run",
             created_at: OLDER,

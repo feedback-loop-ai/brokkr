@@ -91,7 +91,13 @@ pub(super) fn record_capabilities(
         what,
         raw,
     };
-    if let Some(name) = raw.get("agent").and_then(Value::as_str) {
+    let resolved_agent = sites
+        .get(what)
+        .and_then(|facts| facts.chain.first().map(|candidate| candidate.agent.clone()));
+    if let Some(name) = resolved_agent
+        .as_deref()
+        .or_else(|| raw.get("agent").and_then(Value::as_str))
+    {
         let at = (&at, walk.library, walk.boundary);
         let recorded = record_agent_capabilities(at, name, sites, refusals);
         return refusals.meet(what, recorded);

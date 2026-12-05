@@ -777,9 +777,22 @@ fn refused_after_every_shard(metadata: &Metadata, env: &[(&str, &str)], refusal:
 /// ctrl_c test does, sees the child end by the signal (128 plus 2).
 #[test]
 fn every_shard_receives_sigint_with_its_default_disposition() {
+    use std::os::unix::process::CommandExt;
     let real = metadata();
     let scratch = Scratch::new(&real, &script());
-    let run = scratch.run(&["test"], &[]);
+    let mut command = scratch.command(&["test"], &[]);
+    // Start the shard script with SIGINT at its default disposition even when
+    // the test runner itself inherited SIG_IGN, so the test still proves
+    // `test-shards.sh` never leaves shards with SIGINT ignored.
+    // SAFETY: `libc::signal(SIGINT, SIG_DFL)` is async-signal-safe and
+    // touches only the forked child before exec.
+    unsafe {
+        command.pre_exec(|| {
+            libc::signal(libc::SIGINT, libc::SIG_DFL);
+            Ok(())
+        });
+    }
+    let run = command.output().expect("the script runs");
     assert_eq!(run.status.code(), Some(0), "{run:?}");
     let signals =
         std::fs::read_to_string(scratch.dir.path().join("signals")).expect("signals recorded");

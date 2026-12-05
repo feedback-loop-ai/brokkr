@@ -18,6 +18,8 @@ use serde_json::{json, Value};
 use time::format_description::well_known::Rfc3339;
 use time::OffsetDateTime;
 
+mod crew;
+pub(crate) use crew::run_entry;
 mod wait_rounds;
 
 use super::rows::lists_here;

@@ -51,6 +51,9 @@ pub struct Summary {
     /// terminal run's ending, and `stopping` where the fold still words its
     /// status `running` (decision 0102 ruling 5).
     pub status_word: String,
+    /// The launch crew summary label, when bound at start (decision 0136).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub crew: Option<String>,
     pub strategy: Option<String>,
     /// What the run asks of the operator: a ruling, an action, or nothing.
     pub wants: Option<Wants>,
@@ -108,6 +111,7 @@ pub(crate) fn summary_with_waits(
         standing,
         status_word: said.status_word,
         status,
+        crew: brokkr_core::crew::CrewManifestRecord::of_events(events).map(|record| record.label()),
         strategy: state.strategy.clone(),
         wants: said.wants,
     }

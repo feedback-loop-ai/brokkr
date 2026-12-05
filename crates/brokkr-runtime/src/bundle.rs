@@ -40,6 +40,8 @@ mod assemble;
 mod capability_record;
 mod charters;
 pub mod compose;
+pub mod crew;
+pub use crew::{CrewError, CrewRequest, CrewSeatSpec, CrewSource, DEFAULT_CREWS_DIR};
 pub mod entry;
 mod expand;
 mod gate;
@@ -87,7 +89,7 @@ use opened::Opened;
 use parse::SeatScope;
 use parse::SiteCompiler;
 use reference::{
-    agent_name, bind_charter, inline_adapter, judge_mapped_hands, resolved_candidates, ReferenceAt,
+    bind_charter, inline_adapter, judge_mapped_hands, resolved_candidates, ReferenceAt,
 };
 use route_policy::{judge_link, RouteLink};
 use sandbox::{inline_codex_fragment, judge_sandbox_link, refuse_authored_sandbox, SandboxAsk};
@@ -105,9 +107,7 @@ use walk::{
 
 #[cfg(test)]
 use crate::agents::{resolve_route, Lowering, TrustTier};
-use crate::agents::{
-    Adapter, Adapters, Availability, Candidate, EgressClass, HandsNotice, Sandbox,
-};
+use crate::agents::{Adapter, Adapters, Candidate, EgressClass, HandsNotice, Sandbox};
 use crate::argv::{Dispatch, Executable};
 use crate::dialect::{Dialect, DialectPhase};
 use crate::phase_name;
@@ -156,6 +156,9 @@ pub enum CompileError {
     /// A body the engine can never take (decision 0109 follow-ups, #1221).
     #[error("bundle: {0}")]
     Body(BodyRefusal),
+    /// A crew binding refusal (decision 0136, Slice 1).
+    #[error("bundle: {0}")]
+    Crew(#[from] crew::CrewError),
 }
 /// How [`CompileError::Capability`] renders.
 fn capability_line(reason: &str) -> String {
@@ -803,10 +806,11 @@ impl<'a> CapabilityAdapters<'a> {
 /// given, and the law its boundary and provisional offices come from. A
 /// parameter object so `compile_as` and `assemble` do not repeat the same
 /// tuple, which also keeps the two signatures from reading as one clone.
-struct CompileRealm<'a> {
-    name: Option<&'a str>,
-    dialect: Option<&'a Dialect>,
-    law: RealmLaw,
+pub(in crate::bundle) struct CompileRealm<'a> {
+    pub(in crate::bundle) name: Option<&'a str>,
+    pub(in crate::bundle) dialect: Option<&'a Dialect>,
+    pub(in crate::bundle) law: RealmLaw,
+    pub(in crate::bundle) crew: Option<&'a crew::CrewRequest>,
 }
 
 impl Bundle {
@@ -864,7 +868,7 @@ impl Bundle {
         operator_root: &Path,
     ) -> Result<Bundle, CompileError> {
         let leaf = (dir, &Shelves::default());
-        Self::compile_unmapped_on(leaf, library_root, adapters_root, law, operator_root)
+        Self::compile_unmapped_on(leaf, library_root, adapters_root, law, operator_root, None)
     }
 
     /// [`Bundle::compile_unmapped`] of the bundle at `leaf`'s directory,
@@ -875,6 +879,7 @@ impl Bundle {
         adapters_root: &Path,
         law: impl Into<RealmLaw>,
         operator_root: &Path,
+        crew: Option<&crew::CrewRequest>,
     ) -> Result<Bundle, CompileError> {
         let default_path = library_root
             .parent()
@@ -889,7 +894,7 @@ impl Bundle {
         } else {
             None
         };
-        Self::compile_as(
+        Self::compile_as_with_crew(
             &Executable::current(),
             leaf,
             (library_root, adapters_root),
@@ -898,7 +903,7 @@ impl Bundle {
                 crate::capabilities::UNMAPPED,
                 operator_root,
             ),
-            operator_root,
+            (operator_root, crew),
         )
     }
 
@@ -969,48 +974,20 @@ impl Bundle {
     /// 8).
     pub(crate) fn compile_as(
         engine: &Executable,
-        (dir, shelves): (&Path, &Shelves),
+        leaf: (&Path, &Shelves),
         roots: (&Path, &Path),
-        (realm_name, dialect, law): (Option<&str>, Option<&Dialect>, RealmLaw),
+        realm: (Option<&str>, Option<&Dialect>, RealmLaw),
         capabilities: &crate::capabilities::CapabilityContext,
         workdir: &Path,
     ) -> Result<Bundle, CompileError> {
-        let (dir, resolved) = survey::composed(dir, shelves)?;
-        // The run's working directory, canonical once here so a declared
-        // route overlay's `--patch` value is spelled relative to the same
-        // tree the driver resolves it in. An uncanonicalizable directory
-        // composes the declaration's own spelling, which the driver's
-        // binding check then refuses rather than binding something else.
-        let workdir = workdir
-            .canonicalize()
-            .unwrap_or_else(|_| workdir.to_path_buf());
-        let note = resolved.chain_note();
-        let realm = CompileRealm {
-            name: realm_name,
-            dialect,
-            law,
-        };
-        Bundle::assemble(&dir, resolved, roots, engine, realm, capabilities, &workdir)
-            // A composed bundle's failure is wrapped ONCE with the chain: a
-            // capability keeps its raw words, a policy refusal its type. A
-            // folder seat's refusal rises as the resolver's do, unwrapped.
-            .map_err(|error| match (note, error) {
-                (Some(note), CompileError::Capability(reason)) => {
-                    CompileError::Capability(format!("bundle: {reason} ({note})"))
-                }
-                (Some(note), CompileError::Policy(error)) => {
-                    CompileError::ComposedPolicy(Box::new(error), note)
-                }
-                (_, error @ CompileError::Folder(_)) | (None, error) => error,
-                (Some(note), error) => CompileError::Invalid(format!("{error} ({note})")),
-            })
+        Self::compile_as_with_crew(engine, leaf, roots, realm, capabilities, (workdir, None))
     }
 
     /// The agent roots ride through: composition resolves the bundle,
     /// then agent references inside the RESOLVED seats resolve against
     /// the library and adapters (decisions 0016 and 0017 layered), and
     /// every `{brokkr}` expands to `engine`.
-    fn assemble(
+    pub(in crate::bundle) fn assemble(
         dir: &Path,
         mut resolved: compose::Resolved,
         (library_root, adapters_root): (&Path, &Path),
@@ -1023,6 +1000,7 @@ impl Bundle {
             name: realm_name,
             dialect,
             law,
+            crew,
         } = realm;
         // Decision 0065 (design D4 steps 1 and 2): the operated realm's
         // grants are judged BEFORE any seat is looked at — every
@@ -1040,8 +1018,12 @@ impl Bundle {
         let wrapped_verify = assemble::wrapped_verify(table.uses_dialect, dialect);
         let charters = Charters::default();
         let roots = (library_root, adapters_root);
+        let crew = crew
+            .filter(|req| !req.is_empty())
+            .map(|req| crew::ResolvedCrew::load(req, &crew::crews_dir_for(library_root), workdir))
+            .transpose()?;
         let at = (&authority, &resolved, engine, &charters);
-        let mut seated = survey::seat(at, roots, (dialect, law), &table, workdir)?;
+        let mut seated = survey::seat(at, roots, (dialect, law), &table, workdir, crew)?;
         let compile = &mut survey::Refusals::Compile;
         seated.settle(&table.machine, adapters_root, compile)?;
         seated.wrap(wrapped_verify, compile)?;
@@ -1062,6 +1044,7 @@ impl Bundle {
             agents,
             sites,
             seats,
+            crew,
             ..
         } = seated;
         let phases::Table {
@@ -1091,6 +1074,9 @@ impl Bundle {
         )?;
         let folder = resolved.pin_folder(&mut manifest);
         resolved.check_leaf(manifest["files"].as_object().expect("manifest files"))?;
+        if let Some(crew) = &crew {
+            crew::bind::pin_crew_manifest(crew, &mut manifest);
+        }
         let charters = assemble::charter_pins(&sites);
         Ok(Bundle {
             declared_kinds,
@@ -1339,25 +1325,13 @@ fn resolve_reference(
     site: SiteRole,
 ) -> Result<ResolvedSeat, CompileError> {
     let (boundary, engine) = (compiler.boundary, compiler.engine);
-    let workdir = compiler.workdir;
-    let SiteCompiler { agents, sites, .. } = compiler;
-    let name = agent_name(what, raw)?;
-    let (library, adapters) = agents.agent_roots()?;
     // Decision 0065 slice one (design D5.2): the site's own typed `tools`
     // narrows a PRIVATE clone of the office before composition. Shape is
     // judged here, narrowing inside the resolver, and the effective value
     // is what the chain below is composed from.
     let requested = decode_site_tools(what, raw)?;
-    let report = crate::agents::report_narrowed_in(
-        library,
-        adapters,
-        &Availability::unspecified(),
-        name,
-        boundary,
-        &requested,
-        workdir,
-    )
-    .map_err(|e| CompileError::Invalid(format!("seat '{what}': {e}")))?;
+    let (name, report) = crew::bind::resolve_bound_report(compiler, what, raw, &requested)?;
+    let SiteCompiler { agents, sites, .. } = compiler;
     let effective = report.agent.local();
     let access = report.agent.access;
     let at = ReferenceAt {
@@ -1367,13 +1341,13 @@ fn resolve_reference(
         raw,
         secrets,
         boundary,
-        name,
+        name: &name,
     };
     judge_mapped_hands(at, &report, agents, sites)?;
     let adapters = agents.adapters()?;
     let resolution = crate::agents::resolve_report(report, adapters)
         .map_err(|e| CompileError::Invalid(format!("seat '{what}': {e}")))?;
-    refuse_member_declarations(what, name, site, &resolution)?;
+    refuse_member_declarations(what, &name, site, &resolution)?;
     let candidates = resolved_candidates(at, &resolution, adapters)?;
     site_facts(sites, what).record = Some(resolution.record.clone());
     let (pin, read) = bind_charter(what, &resolution)?;

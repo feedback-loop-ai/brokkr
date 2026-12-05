@@ -184,6 +184,7 @@ fn a_run_with_no_event_reads_as_an_empty_journal_at_the_zero_head() {
             aggregate: unread(None),
             closing: None,
             late_tail: None,
+            crew: None,
         }
     );
 }
@@ -235,6 +236,7 @@ fn a_parked_run_reads_its_ruling_its_reason_and_its_open_residuals() {
             aggregate: unread(Some(1_767_225_601_000)),
             closing: None,
             late_tail: None,
+            crew: None,
         }
     );
 }
@@ -622,4 +624,65 @@ fn the_summary_carries_a_cause_that_does_not_read_as_its_named_refusal() {
         panic!("a malformed cause is a refusal, not a cause or an absence");
     };
     assert!(why.contains("not-a-cause"), "{why}");
+}
+
+/// `Account::carry` extracts the crew label strictly from the first event
+/// when it is `RunStarted` (seq 1 on a fresh account), never from a later
+/// `RunStarted` in the same suffix, a later `carry` call, or a non-`RunStarted`
+/// first event carrying a `manifest.crew` payload.
+#[test]
+fn account_carry_records_crew_only_from_first_run_started() {
+    let crew_payload = |name: &str| {
+        json!({
+            "feature": "crew-test",
+            "manifest": {
+                "crew": {
+                    "base_recipe_digest": "a".repeat(64),
+                    "name": name,
+                    "bindings": {
+                        "implement": {"origin": "crew", "models": ["flash"]}
+                    }
+                }
+            }
+        })
+    };
+    let make_event = |seq: u64, event_type: EventType, name: &str| EventEnvelope {
+        run_id: "r1".to_string(),
+        seq,
+        event_id: format!("e-{seq}"),
+        event_schema_version: 1,
+        event_type,
+        payload: crew_payload(name),
+        causation_id: None,
+        correlation_id: "r1".to_string(),
+        attempt_id: None,
+        recorded_at: "2026-12-04T00:00:00Z".to_string(),
+        previous_hash: "0".repeat(64),
+        event_hash: format!("{seq:064x}"),
+    };
+
+    // 1. Fresh account: first event is RunStarted ("alpha"); second RunStarted ("beta")
+    //    in the same suffix and a subsequent carry ("gamma") must NOT overwrite it.
+    let fresh = Account::empty("r1").carry(&[
+        make_event(1, EventType::RunStarted, "alpha"),
+        make_event(2, EventType::RunStarted, "beta"),
+    ]);
+    assert_eq!(fresh.crew.as_ref().map(|c| c.as_str()), Some("alpha"));
+    let fresh = fresh.carry(&[make_event(3, EventType::RunStarted, "gamma")]);
+    assert_eq!(fresh.crew.as_ref().map(|c| c.as_str()), Some("alpha"));
+
+    // 2. Fresh account whose first event is NOT RunStarted (even carrying manifest.crew)
+    //    followed by a RunStarted must record None (never reads non-RunStarted or past seq 1).
+    let non_start = Account::empty("r1").carry(&[
+        make_event(1, EventType::PhaseEntered, "bogus"),
+        make_event(2, EventType::RunStarted, "late"),
+    ]);
+    assert_eq!(non_start.crew, None);
+
+    // 3. Account that already carried a non-RunStarted event at head > 0 ignores a
+    //    RunStarted arriving in a later carry call.
+    let resumed = Account::empty("r1").carry(&[make_event(1, EventType::PhaseEntered, "first")]);
+    assert_eq!(resumed.crew, None);
+    let resumed = resumed.carry(&[make_event(2, EventType::RunStarted, "after-head")]);
+    assert_eq!(resumed.crew, None);
 }

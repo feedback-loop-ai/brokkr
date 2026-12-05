@@ -145,18 +145,29 @@ fn role() {
 /// `nohup`, it returns, which is how its raise is measured at all.
 #[test]
 fn ctrl_c_is_raised_as_the_sigint_a_terminal_sends() {
+    use std::os::unix::process::CommandExt;
     let played = |prelude: &str| {
         let script = format!("{prelude}\"$0\" --exact run_view::tests::role --ignored; exit $?");
-        let status = Command::new("sh")
+        let mut command = Command::new("sh");
+        command
             .args(["-c", &script])
             .arg(std::env::current_exe().unwrap())
             .env(ROLE, "interrupt")
             .stdin(Stdio::null())
             .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .unwrap();
-        status.code()
+            .stderr(Stdio::null());
+        // Reset SIGINT to SIG_DFL in the child before exec so a runner that
+        // inherited SIG_IGN still proves the unhandled case; `trap '' INT`
+        // re-ignores it for the second assertion.
+        // SAFETY: `libc::signal(SIGINT, SIG_DFL)` is async-signal-safe and
+        // touches only the forked child before exec.
+        unsafe {
+            command.pre_exec(|| {
+                libc::signal(libc::SIGINT, libc::SIG_DFL);
+                Ok(())
+            });
+        }
+        command.status().unwrap().code()
     };
     assert_eq!(played(""), Some(130));
     assert_eq!(played("trap '' INT; "), Some(0));

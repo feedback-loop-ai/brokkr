@@ -82,9 +82,9 @@ pub use host::{
     declared_routes, free_bytes, host_file, host_upgrade, runs_undeclared, HostError, HostRoutes,
     Place, RouteClass, RouteDecl, Undeclared, CURRENT_HOST_SCHEMA,
 };
-// The engine's cool-down read (decision 0103 slice 4c1): the same one
-// loader and bounds admission reads, at the host file the launch names.
-pub(crate) use host::{read as read_host, Bounds, Hosting};
+// The engine's cool-down read (decision 0103 slice 4c1) and the shared
+// non-blocking regular-file reader (`read_regular_file`, also used by `bundle::crew`).
+pub(crate) use host::{read as read_host, regular as read_regular_file, Bounds, Hosting};
 
 /// Why an entry may not start now.
 #[derive(Debug, Clone, PartialEq, Eq)]

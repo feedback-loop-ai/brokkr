@@ -39,6 +39,7 @@ use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 
+use brokkr_core::crew::CrewLabel;
 use brokkr_core::ending::{closing, Closing};
 use brokkr_core::fold::{fold_onto, RunState};
 use brokkr_core::{CauseRead, EventEnvelope, EventType};
@@ -166,7 +167,10 @@ impl KeptFleet {
                     state,
                     (&run.residuals, run.closing.clone()),
                     &run.waits,
-                    run.cause.clone(),
+                    (
+                        run.cause.clone(),
+                        run.crew.as_deref().map(CrewLabel::as_str),
+                    ),
                 )
             })
             .collect()
@@ -290,6 +294,9 @@ struct KeptRun {
     /// reads it (decision 0106 ruling 1): kept beside the rulings so this
     /// read paints the cause `inspect` does.
     cause: Option<Box<CauseRead>>,
+    /// The bounded launch crew label from `run/started` (decision 0136),
+    /// kept so `Pages::Kept` paints the same crew as paged reads.
+    crew: Option<Box<CrewLabel>>,
 }
 
 /// How far a kept run has been read.
@@ -331,6 +338,7 @@ impl KeptRun {
             recorded_waits: WaitFact::NoWait,
             waits: WaitFact::NoWait,
             cause: None,
+            crew: None,
         };
         let read = events.len();
         (run.ruled_by(run_id, events), read)
@@ -398,6 +406,9 @@ impl KeptRun {
                 }
             }
             Read::Refused { .. } => self.recorded_waits = WaitFact::NoWait,
+        }
+        if self.crew.is_none() && events.first().is_some_and(|event| event.seq == 1) {
+            self.crew = CrewLabel::of_events(&events);
         }
         // A later park that states none leaves none: the latest park's.
         if let Some(parked) = events

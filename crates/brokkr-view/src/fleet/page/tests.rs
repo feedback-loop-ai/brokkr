@@ -92,6 +92,7 @@ fn row_of(summary: &Summary) -> Row {
         late_tail: summary.late_tail.clone(),
         lane_running: summary.status == Some(brokkr_core::fold::Status::Running)
             && summary.stop_accepted_seq.is_none(),
+        crew: summary.crew.clone(),
     }
 }
 
@@ -131,9 +132,11 @@ fn closed(events: &[EventEnvelope], ended: Option<Closing>) -> (RunRow, Summary)
     // Each leg derives its own cause: the summary's from `Summary::of`
     // above, the whole read's as the fleet's listing does, so a divergence
     // between the two derivations fails the parity tests.
+    let crew = brokkr_core::crew::CrewLabel::of_events(events);
     let entry = RunEntry {
         waits: Default::default(),
         park_cause: brokkr_core::CauseRead::latest(events).map(Box::new),
+        crew: crew.as_deref().map(brokkr_core::crew::CrewLabel::as_str),
         run_id: "run",
         feature: FEATURE,
         created_at: CREATED,
@@ -670,4 +673,45 @@ fn a_paged_row_and_a_whole_read_paint_the_same_cause_for_a_cap_with_a_long_reaso
     assert_eq!(paged.verdict.reason.as_deref(), Some(reason.as_str()));
     let listed = listed_row(&row_of(&summary), None);
     assert_eq!(listed.verdict.cause, paged.verdict.cause);
+}
+
+/// An over-bound crew label produces the exact same cut `CrewLabel` on a
+/// paged summary row and a whole read (decision 0071 ruling 7).
+#[test]
+fn a_paged_row_and_a_whole_read_agree_on_an_over_bound_crew_label() {
+    let odd_name = format!("a{}", "é".repeat(brokkr_core::crew::CREW_BYTES));
+    let expected = format!("a{}", "é".repeat((brokkr_core::crew::CREW_BYTES - 1) / 2));
+    let events = journal(&[(
+        EventType::RunStarted,
+        json!({
+            "feature": FEATURE,
+            "manifest": {
+                "crew": {
+                    "base_recipe_digest": "a".repeat(64),
+                    "name": odd_name,
+                    "bindings": {
+                        "implement": {"origin": "crew", "models": ["flash"]},
+                        "review": {"origin": "cli", "models": ["pro"]}
+                    }
+                }
+            }
+        }),
+    )]);
+    let (whole, summary) = both(&events);
+    let paged = listed_row(&row_of(&summary), Some(&whole_of(&summary, None)));
+    assert_eq!(wire(&paged), wire(&whole));
+    assert_eq!(
+        paged
+            .crew
+            .as_deref()
+            .map(brokkr_core::crew::CrewLabel::as_str),
+        Some(expected.as_str())
+    );
+    assert_eq!(
+        whole
+            .crew
+            .as_deref()
+            .map(brokkr_core::crew::CrewLabel::as_str),
+        Some(expected.as_str())
+    );
 }

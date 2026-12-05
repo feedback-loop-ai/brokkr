@@ -114,6 +114,9 @@ pub(super) fn compile_seats(
         )?;
         seats.insert(phase.clone(), seat);
     }
+    if let Some(crew) = &compiler.crew {
+        crew.refuse_unmatched()?;
+    }
     Ok((seats, verify_agent_hands))
 }
 
@@ -200,6 +203,7 @@ fn compile_seat(
     }
     judge_seat_driver(compiler, at, phase, raw, &body, &agent_seat, wrapped_verify)?;
     let limits = seat_limits(phase, raw, &agent_seat)?;
+    let limits = super::crew::bind::apply_seat_limits(limits, compiler.crew.as_ref(), phase);
     let inputs = match &agent_seat {
         Some(_) => seat_inputs(machine, phase, raw, &agent_seat)?,
         None => unhired,
@@ -331,6 +335,7 @@ pub(super) struct Seated<'s, 'a> {
     pub(super) sites: BTreeMap<String, SiteFacts>,
     pub(super) seats: BTreeMap<String, Seat>,
     pub(super) verify_agent_hands: Option<HandsSpec>,
+    pub(super) crew: Option<super::crew::ResolvedCrew>,
 }
 
 impl Seated<'_, '_> {

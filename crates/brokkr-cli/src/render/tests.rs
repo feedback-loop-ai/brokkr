@@ -167,6 +167,7 @@ fn runs_view() -> brokkr_view::RunsView {
         brokkr_view::RunEntry {
             waits: Default::default(),
             park_cause: None,
+            crew: None,
             run_id: "run-old",
             feature: "an older feature whose text runs well past any terminal width \
                       and must be clamped rather than wrapped",
@@ -180,6 +181,7 @@ fn runs_view() -> brokkr_view::RunsView {
         brokkr_view::RunEntry {
             waits: Default::default(),
             park_cause: None,
+            crew: None,
             run_id: "run-7",
             feature: "one derivation, two surfaces",
             created_at: T1,
@@ -226,6 +228,7 @@ fn fleet_view() -> brokkr_view::FleetView {
     let alpha = [brokkr_view::RunEntry {
         waits: Default::default(),
         park_cause: None,
+        crew: None,
         run_id: "run-a",
         feature: "alpha's work",
         created_at: T1,
@@ -239,6 +242,7 @@ fn fleet_view() -> brokkr_view::FleetView {
         brokkr_view::RunEntry {
             waits: Default::default(),
             park_cause: None,
+            crew: None,
             run_id: "run-b1",
             feature: "beta's older work",
             created_at: T0,
@@ -251,6 +255,7 @@ fn fleet_view() -> brokkr_view::FleetView {
         brokkr_view::RunEntry {
             waits: Default::default(),
             park_cause: None,
+            crew: None,
             run_id: "run-b2",
             feature: "beta's newer work",
             created_at: T1,
@@ -455,6 +460,7 @@ fn a_hostile_feature_and_result_token_render_as_inert_text() {
     let entries = [brokkr_view::RunEntry {
         waits: Default::default(),
         park_cause: None,
+        crew: None,
         run_id: "r\x1b[31m1",
         feature: "feature\rforged",
         created_at: T0,
@@ -652,6 +658,7 @@ fn a_multibyte_feature_truncates_on_a_char_boundary() {
     let entries = [brokkr_view::RunEntry {
         waits: Default::default(),
         park_cause: None,
+        crew: None,
         run_id: "r1",
         feature: "ééééééééééééééééééééééééééééééééééééééééééééééééé",
         created_at: T0,
@@ -705,6 +712,7 @@ fn a_run_whose_journal_does_not_fold_still_lists() {
     let entries = [brokkr_view::RunEntry {
         waits: Default::default(),
         park_cause: None,
+        crew: None,
         run_id: "r1",
         feature: "unfoldable",
         created_at: "not a time",
@@ -733,6 +741,7 @@ fn a_quarantined_row_prints_the_fold_error_under_itself() {
         brokkr_view::RunEntry {
             waits: Default::default(),
             park_cause: None,
+            crew: None,
             run_id: "poisoned",
             feature: "the stop that came mid-flight",
             created_at: T0,
@@ -748,6 +757,7 @@ fn a_quarantined_row_prints_the_fold_error_under_itself() {
         brokkr_view::RunEntry {
             waits: Default::default(),
             park_cause: None,
+            crew: None,
             run_id: "healthy",
             feature: "still readable",
             created_at: T1,
@@ -791,6 +801,7 @@ fn an_acknowledged_row_prints_its_acknowledgement_under_its_refusal() {
     let entries = [brokkr_view::RunEntry {
         waits: Default::default(),
         park_cause: None,
+        crew: None,
         run_id: "unit-12",
         feature: "see the unit",
         created_at: T0,
@@ -1682,6 +1693,7 @@ fn a_park_cause_that_does_not_read_is_refused_by_name_on_inspect_and_runs() {
         let entry = brokkr_view::RunEntry {
             waits: Default::default(),
             park_cause: brokkr_core::CauseRead::latest(&events).map(Box::new),
+            crew: None,
             run_id: "run-7",
             feature: "one derivation, two surfaces",
             created_at: T0,
@@ -1754,6 +1766,7 @@ fn the_view_runs_and_inspect_paint_the_same_park_cause() {
     let entry = brokkr_view::RunEntry {
         waits: Default::default(),
         park_cause: Some(cause.clone()),
+        crew: None,
         run_id: "run-7",
         feature: "one derivation, two surfaces",
         created_at: T0,

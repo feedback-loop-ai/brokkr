@@ -261,6 +261,8 @@ pub struct QueuedLaunch {
     pub feature: String,
     pub map: MapSource,
     pub dispatch: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub crew: Option<crate::bundle::CrewRequest>,
 }
 
 impl QueuedLaunch {
@@ -289,6 +291,7 @@ impl QueuedLaunch {
             feature: run.feature.clone(),
             map: MapSource::of(&run.map, &workspace.join(request.operated()))?,
             dispatch: run.dispatch.as_ref().map(at),
+            crew: request.crew.as_ref().map(|c| c.anchor(workspace)),
         })
     }
 
@@ -327,6 +330,7 @@ impl QueuedLaunch {
             secrets: self.secrets.map(at),
             host_path,
             workspace: self.workspace,
+            crew: self.crew.map(|c| c.anchor(&workspace)),
         };
         let run = NewRun {
             entry: None,
@@ -348,11 +352,12 @@ impl QueuedLaunch {
     pub(crate) fn compiled(&self) -> Result<Bundle, LaunchError> {
         let (request, run) = self.clone().rebuild(PathBuf::new(), OsString::new())?;
         let dir = request.bundle.resolve()?;
-        super::compile_for(
+        super::compile_on_with_crew(
             &request.workspace,
-            &dir,
+            (&dir, None),
             run.map.world(),
             request.operated(),
+            request.crew.as_ref(),
         )
     }
 
