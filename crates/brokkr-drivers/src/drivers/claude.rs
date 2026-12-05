@@ -8,7 +8,7 @@ use super::{
     LaunchContext, RefusalClassifier, RowOutcome, SeatArgv,
 };
 use crate::adapter_data::{
-    sealed_servers, AdapterKind, TranscriptKind, CLAUDE_REJOIN_STANDINGS, CLAUDE_SELECTORS_BARE,
+    AdapterKind, TranscriptKind, CLAUDE_REJOIN_STANDINGS, CLAUDE_SELECTORS_BARE,
 };
 use crate::adapters::claude_fold::{fold_stream_event_with, ClaudeFold, Source};
 use crate::adapters::mcp;
@@ -20,7 +20,7 @@ use crate::adapters::{
     served, Invocation, LaunchPlan, ResumeGate,
 };
 use crate::native_controls::grammar::{Command, Effect};
-use crate::native_controls::{SealedBoundary, SealedServers};
+use crate::native_controls::SealedBoundary;
 use crate::overrides::Override;
 use crate::transcript::Transcript;
 use crate::PreSessionRefusal;
@@ -219,19 +219,20 @@ impl ClaudeDriver {
                 if matches!(gate, ResumeGate::Disabled(_)) {
                     return (gate, false);
                 }
-                if !ClaudeLaunchHands::of(edge).matches(standing) {
+                if !ClaudeLaunchHands::of(edge).is_some_and(|hands| hands.matches(standing)) {
                     return (ResumeGate::Disabled("restrictions-unavailable"), false);
                 }
-                (gate, isolated.resumes(provider, shape))
+                (gate, isolated.resumes_sealed(provider, shape))
             }
         }
     }
 }
 
 /// The hands mode a `claude` launch is actually running with, derived from
-/// its sealed serving inputs: `Boxed(boundary)` only when the engine sealed
-/// typed hands under a boxing boundary (`sealed_servers == Hands`), and
-/// `Unboxed` otherwise.
+/// its sealed serving inputs: `Some(Boxed(boundary))` when the engine sealed
+/// typed hands under a boxing boundary, `Some(Unboxed)` when the engine sealed
+/// an unboxed launch, and `None` when no sealed serving inputs are present (so
+/// an unsealed hand-invoked launch never satisfies any rejoin standing).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ClaudeLaunchHands {
     Unboxed,
@@ -239,16 +240,14 @@ enum ClaudeLaunchHands {
 }
 
 impl ClaudeLaunchHands {
-    fn of(edge: &mcp::Edge<'_>) -> Self {
+    fn of(edge: &mcp::Edge<'_>) -> Option<Self> {
         let Some(Ok(sealed)) = edge.sealed() else {
-            return Self::Unboxed;
+            return None;
         };
-        if sealed_servers(sealed) == SealedServers::Hands {
-            if let Some(boundary) = sealed.dialect.stands.filter(|b| b.boxes()) {
-                return Self::Boxed(boundary);
-            }
+        match (sealed.spec.is_some(), sealed.dialect.stands) {
+            (true, Some(boundary)) if boundary.boxes() => Some(Self::Boxed(boundary)),
+            _ => Some(Self::Unboxed),
         }
-        Self::Unboxed
     }
 
     fn matches(self, (boundary, hands): (&str, &str)) -> bool {
@@ -704,4 +703,7 @@ fn qualify_claude_plan(inputs: &ClaudePlanInputs<'_>, session: Option<&str>) -> 
 #[cfg(test)]
 mod tests;
 #[cfg(test)]
-pub(crate) use tests::{claude_launch, run_claude_on_hold, seal_claude_boxed_launch};
+pub(crate) use tests::{
+    claude_launch, lifted_work_site_isolation, run_claude_on_hold, seal_claude_boxed_launch,
+    seal_claude_unboxed_launch, seal_claude_work_site,
+};

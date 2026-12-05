@@ -182,12 +182,11 @@ fn cross_standing_and_standing_to_hands_mismatches_decline_cold() {
     assert_eq!(declined_empty.rejoining, None);
     assert_eq!(declined_empty.refusal, Some("restrictions-unavailable"));
 
-    // 5. Boxed `namespace` launch claiming `work-site` (`not applicable/none`,
-    //    `container/none`) or another boxed boundary (`container/boxed`,
-    //    `seatbelt/boxed`) declines `restrictions-unavailable`.
+    // 5. Boxed `namespace` launch claiming `work-site` (`not applicable/none`)
+    //    or another boxed boundary (`container/boxed`, `seatbelt/boxed`)
+    //    declines `restrictions-unavailable`.
     for (shape, boundary, hands) in [
         (CLAUDE_WORK_SITE_SHAPE, "not applicable", "none"),
-        (CLAUDE_WORK_SITE_SHAPE, "container", "none"),
         (CLAUDE_SHAPE, "container", "boxed"),
         (CLAUDE_SHAPE, "seatbelt", "boxed"),
     ] {
@@ -227,6 +226,7 @@ fn unlisted_missing_and_empty_assessment_standings_fail_closed() {
     }
 
     for (boundary, hands) in [
+        ("container", "none"),
         ("harness", "none"),
         ("open", "none"),
         ("namespace", "none"),
@@ -286,12 +286,17 @@ fn mcp_version_persistence_and_selector_guards_hold_for_both_shapes() {
     assert_eq!(declined.refusal, Some("restrictions-unavailable"));
 
     // Version mismatch declines `unverified-harness`.
-    let wrong_version = resume_input_standing(
-        CLAUDE_WORK_SITE_SHAPE,
-        "2.1.279",
-        "not applicable",
-        "none",
-        "/work/repo",
+    let wrong_version = seal_claude_unboxed_launch(
+        resume_input_standing(
+            CLAUDE_WORK_SITE_SHAPE,
+            "2.1.279",
+            "not applicable",
+            "none",
+            "/work/repo",
+        ),
+        &prefix,
+        Vec::new(),
+        &[(CLAUDE_WORK_SITE_SHAPE, SealedAssessment::Measured)],
     );
     let declined = plan(&bin, &prefix, Some(SESSION), &wrong_version);
     assert_eq!(declined.rejoining, None);
@@ -299,9 +304,9 @@ fn mcp_version_persistence_and_selector_guards_hold_for_both_shapes() {
 
     // `--no-session-persistence` declines `nonpersistent-session`.
     let nonpersistent = strings(&[
+        "--no-session-persistence",
         "--permission-mode",
         "acceptEdits",
-        "--no-session-persistence",
     ]);
     let ok_unboxed = resume_input_standing(
         CLAUDE_WORK_SITE_SHAPE,
@@ -310,7 +315,13 @@ fn mcp_version_persistence_and_selector_guards_hold_for_both_shapes() {
         "none",
         "/work/repo",
     );
-    let declined = plan(&bin, &nonpersistent, Some(SESSION), &ok_unboxed);
+    let sealed_nonpersistent = seal_claude_unboxed_launch(
+        ok_unboxed.clone(),
+        &nonpersistent,
+        Vec::new(),
+        &[(CLAUDE_WORK_SITE_SHAPE, SealedAssessment::Measured)],
+    );
+    let declined = plan(&bin, &nonpersistent, Some(SESSION), &sealed_nonpersistent);
     assert_eq!(declined.rejoining, None);
     assert_eq!(declined.refusal, Some("nonpersistent-session"));
     assert!(!declined.persistent);
@@ -341,4 +352,88 @@ fn mcp_version_persistence_and_selector_guards_hold_for_both_shapes() {
             "expected selector {selector}, got {err:?}"
         );
     }
+}
+
+/// Security regression (#226; decision 0075 R6): an unsealed `work-site` input
+/// (missing `serving_inputs`), or a sealed `work-site` input whose MCP
+/// isolation fell back unbuilt under `SealedFence::Standing` (no
+/// `--strict-mcp-config`), MUST fail closed with `restrictions-unavailable`
+/// and NEVER emit `--resume` with ambient MCP configuration. A sealed launch
+/// carrying typed hands under a non-boxing boundary (`harness`) classifies as
+/// `Unboxed` and rejoins only with strict empty MCP isolation.
+#[test]
+fn unsealed_and_unisolated_work_site_inputs_decline_cold_without_resume() {
+    let dir = tempfile::tempdir().unwrap();
+    let bin = fake_versioned_cli(dir.path(), "claude", "2.1.280 (Claude Code)");
+    let prefix = strings(&["--permission-mode", "acceptEdits"]);
+
+    // 1. Hand-invoked unsealed `work-site` input (matching version, supported
+    //    `work-site` assessment, NO `serving_inputs`): declines cold, NO `--resume`.
+    let unsealed = resume_input_standing(
+        CLAUDE_WORK_SITE_SHAPE,
+        VERSION,
+        "not applicable",
+        "none",
+        "/work/repo",
+    );
+    let declined = plan(&bin, &prefix, Some(SESSION), &unsealed);
+    assert_eq!(declined.rejoining, None);
+    assert_eq!(declined.refusal, Some("restrictions-unavailable"));
+    assert!(
+        !declined.command.iter().any(|arg| arg == "--resume"),
+        "unsealed work-site must never emit --resume: {:?}",
+        declined.command
+    );
+
+    // 2. Sealed `work-site` input whose `isolation` fell back unbuilt under
+    //    `SealedFence::Standing` (e.g. cold/replacement unmeasured -> no
+    //    `--strict-mcp-config`): declines cold, NO `--resume`.
+    let mut standing_fallback = seal_claude_unboxed_launch(
+        unsealed.clone(),
+        &prefix,
+        Vec::new(),
+        &[(CLAUDE_WORK_SITE_SHAPE, SealedAssessment::Measured)],
+    );
+    standing_fallback[crate::native_controls::SERVING_INPUTS]["isolation"]["cold"] =
+        json!("unmeasured");
+    standing_fallback[crate::native_controls::SERVING_INPUTS]["isolation"]["replacement"] =
+        json!("unmeasured");
+    standing_fallback[crate::native_controls::SERVING_INPUTS]["isolation"]["fence"] =
+        json!("standing");
+    let declined_standing = plan(&bin, &prefix, Some(SESSION), &standing_fallback);
+    assert_eq!(declined_standing.rejoining, None);
+    assert_eq!(declined_standing.refusal, Some("restrictions-unavailable"));
+    assert!(
+        !declined_standing
+            .command
+            .iter()
+            .any(|arg| arg == "--resume"),
+        "unisolated standing-fence fallback must never emit --resume: {:?}",
+        declined_standing.command
+    );
+
+    // 3. Sealed input carrying typed `spec: Some(...)` under a non-boxing
+    //    boundary (`harness`, `boxes() == false`) classifies as `Unboxed`,
+    //    while an unsealed input classifies as `None`.
+    let mut non_boxing_spec = seal_claude_unboxed_launch(
+        unsealed.clone(),
+        &prefix,
+        Vec::new(),
+        &[(CLAUDE_WORK_SITE_SHAPE, SealedAssessment::Measured)],
+    );
+    let mut serving = crate::native_controls::SealedServing::decode(Some(
+        &non_boxing_spec[crate::native_controls::SERVING_INPUTS],
+    ))
+    .unwrap();
+    serving.spec = Some(crate::hands::HandsSpec::default());
+    serving.dialect.stands = Some(SealedBoundary::Harness);
+    non_boxing_spec[crate::native_controls::SERVING_INPUTS] = serving.value();
+    assert_eq!(
+        super::super::ClaudeLaunchHands::of(&crate::adapters::mcp::Edge::new(&unsealed)),
+        None
+    );
+    assert_eq!(
+        super::super::ClaudeLaunchHands::of(&crate::adapters::mcp::Edge::new(&non_boxing_spec)),
+        Some(super::super::ClaudeLaunchHands::Unboxed)
+    );
 }

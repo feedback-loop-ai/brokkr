@@ -56,7 +56,6 @@ fn claude_rejoin_standings_pairs_boxed_and_unboxed_work_shapes() {
             (("seatbelt", "boxed"), "boxed-workspace"),
             (("container", "boxed"), "boxed-workspace"),
             (("not applicable", "none"), "work-site"),
-            (("container", "none"), "work-site"),
         ]
     );
     let keys: BTreeSet<(&str, &str)> = CLAUDE_REJOIN_STANDINGS
@@ -67,7 +66,7 @@ fn claude_rejoin_standings_pairs_boxed_and_unboxed_work_shapes() {
     for ((boundary, hands), shape) in CLAUDE_REJOIN_STANDINGS {
         let (boundaries, expected_hands) = match shape {
             "boxed-workspace" => (&["namespace", "seatbelt", "container"][..], "boxed"),
-            "work-site" => (&["not applicable", "container"][..], "none"),
+            "work-site" => (&["not applicable"][..], "none"),
             other => panic!("unexpected claude resume shape: {other}"),
         };
         assert!(resume_shape_covers(

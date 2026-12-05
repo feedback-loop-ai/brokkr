@@ -77,7 +77,6 @@ use crate::adapter_data::CLAUDE_SELECTORS_BARE;
 use crate::adapter_data::{dsh_route, tool_identifier, ServingShape};
 pub use crate::adapter_data::{
     split_route, AdapterKind, HandsNotice, StrictCause, ACCESS, AGY_REJOIN_STANDINGS,
-    CLAUDE_REJOIN_STANDINGS,
 };
 pub use crate::drivers::claude::{claude_command, lanetally_command};
 #[cfg(test)]

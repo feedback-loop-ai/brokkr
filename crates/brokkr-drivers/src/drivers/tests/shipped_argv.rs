@@ -105,10 +105,24 @@ fn assert_claude_resume_argv(dir: &Path, workdir: &str) {
         "claude-opus-5-5",
         "--effort",
         "high",
+        "--disallowedTools",
+        "WebSearch,WebFetch",
+        "--strict-mcp-config",
+        "--mcp-config",
+        r#"{"mcpServers":{}}"#,
         "--resume",
         "sess-resume-1",
     ]);
-    let unboxed_input = resume_input(CLAUDE_WORK_SITE_SHAPE, "2.1.114", workdir);
+    let unboxed_raw = resume_input(CLAUDE_WORK_SITE_SHAPE, "2.1.114", workdir);
+    let unboxed_input = crate::drivers::claude::seal_claude_unboxed_launch(
+        unboxed_raw,
+        &extra,
+        strings(&["--model", "claude-opus-5-5", "--effort", "high"]),
+        &[(
+            CLAUDE_WORK_SITE_SHAPE,
+            crate::native_controls::SealedAssessment::Measured,
+        )],
+    );
     let ctx = LaunchContext {
         session: Some("sess-resume-1"),
         ..launch_ctx(&rec, &seat, workdir, &unboxed_input)

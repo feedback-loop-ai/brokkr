@@ -436,6 +436,13 @@ impl Isolated {
             .as_ref()
             .is_none_or(|isolation| admit(isolation, provider, Invocation::Resume(shape)).is_ok())
     }
+
+    /// Fail-closed variant of [`Self::resumes`]: requires admitted sealed MCP isolation.
+    pub(crate) fn resumes_sealed(&self, provider: &'static str, shape: &str) -> bool {
+        self.isolation
+            .as_ref()
+            .is_some_and(|isolation| admit(isolation, provider, Invocation::Resume(shape)).is_ok())
+    }
 }
 
 /// The serving inputs sealed beside `edge`'s launch and the engine's intent

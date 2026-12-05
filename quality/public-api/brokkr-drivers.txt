@@ -4,7 +4,6 @@ pub mod brokkr_drivers::adapters
 pub use brokkr_drivers::adapters::ACCESS
 pub use brokkr_drivers::adapters::AGY_REJOIN_STANDINGS
 pub use brokkr_drivers::adapters::AdapterKind
-pub use brokkr_drivers::adapters::CLAUDE_REJOIN_STANDINGS
 pub use brokkr_drivers::adapters::HandsNotice
 pub use brokkr_drivers::adapters::NotDeliveredReason
 pub use brokkr_drivers::adapters::ROUTE_CREDENTIAL
