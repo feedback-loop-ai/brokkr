@@ -4,17 +4,17 @@ Changes merged since v0.17.0 that the next release's notes carry.
 
 ## Added
 
-- **Multi-standing Claude session resumption and host qualification harness**
-  (#226, decision 0056 addendum): `brokkr_protocol::adapter_data::CLAUDE_REJOIN_STANDINGS`
-  is now the single home pairing Claude's three boxed work standings
-  (`namespace`, `seatbelt`, `container` with `boxed` → `boxed-workspace`) and
-  its unboxed work standing (`not applicable` with `none` → `work-site`).
-  `brokkr driver claude` enforces fail-closed sealed standing-to-hands and MCP
-  isolation binding (mirroring decision 0075 R6) before any rejoin. Both
-  `boxed-workspace` and `work-site` are
-  declared in `adapters/claude.json` and `brokkr init` at `status: "unmeasured"`
-  until live host qualification is captured with the new non-destructive
-  `scripts/qualify-claude-resume.sh` harness.
+- **Multi-standing Claude session resumption** (#226, decision 0056 addendum):
+  `brokkr_protocol::adapter_data::CLAUDE_REJOIN_STANDINGS` is now the single
+  home pairing Claude's three boxed work standings (`namespace`, `seatbelt`,
+  `container` with `boxed` → `boxed-workspace`) and its unboxed work standing
+  (`not applicable` with `none` → `work-site`). `brokkr driver claude`
+  enforces fail-closed sealed standing-to-hands and MCP isolation binding
+  (mirroring decision 0075 R6) before any rejoin, proved end-to-end by hermetic
+  `Engine` + `ClaudeDriver` reforge tests. Both `boxed-workspace` and
+  `work-site` are declared in `adapters/claude.json` and `brokkr init` at
+  `status: "unmeasured"` until live 4-axis host qualification is captured on
+  the installed Claude CLI.
 
 ## Changed
 

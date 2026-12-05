@@ -1315,20 +1315,13 @@ mismatch, or missing MCP resume row declines cold with
 paired shape is absent or unmeasured). Gate-class seats never receive a resume
 offer. `lanetally` stays on `wrapper-work-site` unchanged.
 
-To capture the four resume qualification axes (root continuity, restriction
-re-imposition and MCP isolation, boxed workspace confinement, and reconciled
-accounting) against an installed host `claude` CLI without mutating tracked
-repository files, run `scripts/qualify-claude-resume.sh`:
-
-```sh
-# Validate arguments and write a dry-run qualification plan (no live calls):
-scripts/qualify-claude-resume.sh --dry-run --standing all --out-dir /tmp/claude-qual-plan
-
-# Live host qualification for one or both standings
-# (each writes its own <out-dir>/<standing>/host-meta.json and axis reports):
-scripts/qualify-claude-resume.sh --standing boxed-workspace --out-dir /tmp/claude-qual
-scripts/qualify-claude-resume.sh --standing work-site --out-dir /tmp/claude-qual
-```
+Promoting either `boxed-workspace` or `work-site` from `unmeasured` to
+`supported` requires live host qualification against the installed `claude`
+CLI capturing all four axes: exact root continuity with no sibling root,
+restriction and flag re-imposition with MCP isolation against a planted
+ambient sentinel, store, outside-worktree, and `/proc` confinement for
+`boxed-workspace`, and reconciled incremental accounting across cold and warm
+turns.
 
 ### `hands.harness`
 

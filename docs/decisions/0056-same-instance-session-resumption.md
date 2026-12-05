@@ -726,10 +726,10 @@ scaffold. Although the 2026-12-04 TestSuiteBench cleanroom runs (2 tasks,
 Claude Code 2.1.280) demonstrated live warm `--resume` root continuity and
 turn/latency/USD savings (and surfaced
 cumulative `modelUsage`/`total_cost_usd` reporting in `#1557`), flipping either
-shape to `supported` requires running `scripts/qualify-claude-resume.sh` on the
-host against the installed `claude` CLI to capture all four axes: (1) exact
-root continuity with no sibling root, (2) restriction/flag re-imposition and
-MCP isolation against a planted ambient sentinel, (3) store, outside-worktree,
-and `/proc` confinement for `boxed-workspace`, and (4) reconciled incremental
-accounting across cold and warm turns. Once captured, enabling either shape is
-a pure adapter-data and evidence update with no Rust code changes.
+shape to `supported` requires live 4-axis host qualification measurement on the
+installed `claude` CLI capturing: (1) exact root continuity with no sibling
+root, (2) restriction/flag re-imposition and MCP isolation against a planted
+ambient sentinel, (3) store, outside-worktree, and `/proc` confinement for
+`boxed-workspace`, and (4) reconciled incremental accounting across cold and
+warm turns. Once captured, enabling either shape is a pure adapter-data and
+evidence update with no Rust code changes.

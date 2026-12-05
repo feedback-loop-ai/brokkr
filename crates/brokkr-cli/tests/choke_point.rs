@@ -15,8 +15,6 @@ const PINS: &[(&str, &[&str])] = &[
         &[
             // The adapter config names the available provider executable.
             "agent_fallback.rs",
-            // The qualification harness invokes the built binary's hands server.
-            "claude_resume.rs",
             // The gate script chooses the verifier's journal command.
             "delivered_by_brokkr.rs",
             // The native dsh fixture is a symlink to the real built image.
