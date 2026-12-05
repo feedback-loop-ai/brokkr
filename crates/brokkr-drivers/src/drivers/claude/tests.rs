@@ -203,6 +203,92 @@ pub(crate) fn seal_claude_work_site(
     )
 }
 
+/// Proves a Claude `work-site` measurement enables on `claude` (when sealed)
+/// and declines `unsupported-resume` on the LaneTally wrapper shape.
+pub(crate) fn assert_claude_measurement_does_not_enable_wrapper(
+    wrapper: &str,
+    version: &str,
+    restrictions: &[String],
+    session: &str,
+) {
+    let unboxed_args = &restrictions[..6];
+    let claude_only = seal_claude_work_site(
+        version,
+        "/w",
+        unboxed_args,
+        &["--model", "claude-opus-5", "--effort", "high"],
+    );
+    let on_claude = claude_launch(
+        wrapper,
+        unboxed_args,
+        Some(session),
+        &claude_only,
+        CLAUDE_SHAPE,
+        None,
+    )
+    .unwrap();
+    assert!(on_claude.refusal.is_none());
+    let claude_raw = crate::drivers::tests::helpers::resume_input_standing(
+        CLAUDE_WORK_SITE_SHAPE,
+        version,
+        "not applicable",
+        "none",
+        "/w",
+    );
+    let borrowed = claude_launch(
+        wrapper,
+        restrictions,
+        Some(session),
+        &claude_raw,
+        LANETALLY_SHAPE,
+        None,
+    )
+    .unwrap();
+    assert_eq!(borrowed.refusal, Some("unsupported-resume"));
+    assert!(borrowed.rejoining.is_none());
+}
+
+/// Compiled Claude managed read-limit plan fixture shared with `adapters::tests`.
+pub(crate) fn compiled_claude_read_limit_plan(off: &[&str]) -> Value {
+    let mut plan = crate::adapters::tests::claude_plan(&[], &[], &["WebFetch"]);
+    let empty = [
+        "config_flags",
+        "config_keys",
+        "feature_flags",
+        "features",
+        "flags",
+    ];
+    let list_flags = ["--tools", "--allowedTools", "--allowed-tools"];
+    let val_flags = ["--model", "--effort", "--permission-mode", "--mcp-config"];
+    let guards: Vec<Value> = [("web-fetch", "WebFetch"), ("web-search", "WebSearch")]
+        .into_iter()
+        .map(|(cap, tool)| {
+            let mut e: serde_json::Map<_, _> =
+                empty.into_iter().map(|k| (k.into(), json!([]))).collect();
+            for (k, v) in [
+                ("capability", json!(cap)),
+                ("list_flags", json!(list_flags)),
+                ("tools", json!([tool])),
+                ("value_flags", json!(val_flags)),
+            ] {
+                e.insert(k.into(), v);
+            }
+            Value::Object(e)
+        })
+        .collect();
+    for (k, v) in [
+        ("argv", json!(off)),
+        ("guards", Value::Array(guards)),
+        ("hands", json!(0)),
+        ("local", json!([])),
+        ("off", json!(["web-fetch", "web-search"])),
+        ("on", json!([])),
+    ] {
+        plan[k] = v;
+    }
+    plan
+}
+
 /// Lifted empty-set MCP isolation JSON with `work-site` resume measured.
 pub(crate) fn lifted_work_site_isolation() -> Value {
     json!({

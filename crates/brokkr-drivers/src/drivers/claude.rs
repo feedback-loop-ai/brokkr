@@ -704,6 +704,7 @@ fn qualify_claude_plan(inputs: &ClaudePlanInputs<'_>, session: Option<&str>) -> 
 mod tests;
 #[cfg(test)]
 pub(crate) use tests::{
-    claude_launch, lifted_work_site_isolation, run_claude_on_hold, seal_claude_boxed_launch,
-    seal_claude_unboxed_launch, seal_claude_work_site,
+    assert_claude_measurement_does_not_enable_wrapper, claude_launch,
+    compiled_claude_read_limit_plan, lifted_work_site_isolation, run_claude_on_hold,
+    seal_claude_boxed_launch, seal_claude_unboxed_launch, seal_claude_work_site,
 };

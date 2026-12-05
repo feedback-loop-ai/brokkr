@@ -734,12 +734,7 @@ print(json.dumps(res))
 
 fn write_fake_live_claude(dir: &Path) -> PathBuf {
     let bin = dir.join("fake-claude");
-    std::fs::write(&bin, FAKE_LIVE_CLAUDE).expect("write fake claude");
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755)).unwrap();
-    }
+    write_mode(&bin, FAKE_LIVE_CLAUDE.as_bytes(), 0o755);
     bin
 }
 
@@ -752,7 +747,7 @@ fn run_qualify_live(
 ) -> std::process::Output {
     let script =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/qualify-claude-resume.sh");
-    let brokkr = env!("CARGO_BIN_EXE_brokkr");
+    let brokkr = crate::built::bare_path();
     std::process::Command::new("bash")
         .arg(&script)
         .args([

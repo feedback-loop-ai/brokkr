@@ -4004,17 +4004,11 @@ fn a_claude_resume_is_the_cold_argv_plus_exactly_one_owned_selector() {
     }
     // An argv the grammar cannot place is still read for the switch by spelling.
     let unplaced = [extra.clone(), s(&["--no-session-persistence", "--debug"])].concat();
+    let probe = &json!({"workdir": "/w"});
     assert!(
-        !claude_launch(
-            bin,
-            &unplaced,
-            None,
-            &json!({"workdir": "/w"}),
-            CLAUDE_SHAPE,
-            None
-        )
-        .unwrap()
-        .persistent
+        !claude_launch(bin, &unplaced, None, probe, CLAUDE_SHAPE, None)
+            .unwrap()
+            .persistent
     );
 
     // An unmeasured shape declines every offer with the token that says
@@ -4261,35 +4255,12 @@ fn the_lanetally_wrapper_resumes_on_its_own_shape_and_its_own_binary() {
 
     // A claude measurement is not a wrapper measurement: the same input
     // read at claude's shape enables (when sealed), and at the wrapper's it does not.
-    let unboxed_args = &restrictions[..6];
-    let claude_only = crate::drivers::claude::seal_claude_work_site(
+    crate::drivers::claude::assert_claude_measurement_does_not_enable_wrapper(
+        wrapper,
         WRAPPER_VERSION,
-        "/w",
-        unboxed_args,
-        &["--model", "claude-opus-5", "--effort", "high"],
-    );
-    assert!(claude_launch(
-        wrapper,
-        unboxed_args,
-        Some(session),
-        &claude_only,
-        CLAUDE_SHAPE,
-        None
-    )
-    .unwrap()
-    .refusal
-    .is_none());
-    let borrowed = claude_launch(
-        wrapper,
         &restrictions,
-        Some(session),
-        &claude_only,
-        LANETALLY_SHAPE,
-        None,
-    )
-    .unwrap();
-    assert_eq!(borrowed.refusal, Some("unsupported-resume"));
-    assert!(borrowed.rejoining.is_none());
+        session,
+    );
 
     // Unsupported hands stay unsupported: a wrapper measured with no
     // hands cannot open a session at a site whose hands Brokkr built.
@@ -15816,7 +15787,7 @@ fn every_model_launch_path_refuses_a_site_with_no_computed_authority() {
     }
 }
 
-pub(super) fn claude_plan(include: &[&str], allow: &[&str], deny: &[&str]) -> Value {
+pub(crate) fn claude_plan(include: &[&str], allow: &[&str], deny: &[&str]) -> Value {
     // The plan answers for both of Claude's known powers: OFF where its
     // tool is denied by name, ON otherwise.
     let powers = [("web-search", "WebSearch"), ("web-fetch", "WebFetch")];
@@ -16123,24 +16094,6 @@ fn an_explicitly_restrictive_managed_tool_list_reaches_the_final_command() {
 /// cold, and on an actual eligible resume that rejoins the offered session:
 /// the effective empty include list beside the WebFetch denial, or, for the
 /// deny-list positive control, both denials in one list.
-fn compiled_claude_read_limit_plan(off: &[&str]) -> Value {
-    let guard = |capability: &str, tool: &str| {
-        json!({"capability": capability, "config_flags": [], "config_keys": [],
-               "feature_flags": [], "features": [], "flags": [],
-               "list_flags": ["--tools", "--allowedTools", "--allowed-tools"],
-               "tools": [tool],
-               "value_flags": ["--model", "--effort", "--permission-mode", "--mcp-config"]})
-    };
-    json!({"admits": {}, "argv": off,
-           "guards": [guard("web-fetch", "WebFetch"), guard("web-search", "WebSearch")],
-           "hands": 0, "harness": "claude", "inventory": "known", "local": [],
-           "off": ["web-fetch", "web-search"], "on": [], "provider": "claude",
-           "selection": {"allow": [], "deny": ["WebFetch"], "include": [],
-               "flags": {"allow": {"flag": "--allowedTools", "separator": ","},
-                         "deny": {"flag": "--disallowedTools", "separator": ","},
-                         "include": {"flag": "--tools", "separator": ","}}}})
-}
-
 #[cfg(unix)]
 #[test]
 fn a_compiled_managed_read_limit_is_served_whole_cold_and_on_an_eligible_resume() {
@@ -16164,7 +16117,7 @@ fn a_compiled_managed_read_limit_is_served_whole_cold_and_on_an_eligible_resume(
         .chain(&pins)
         .map(|part| part.to_string())
         .collect();
-    let compiled = compiled_claude_read_limit_plan;
+    let compiled = crate::drivers::claude::compiled_claude_read_limit_plan;
     let served = |plan: Value, offered: Option<&str>| {
         let mut input = enabled_assessment("work-site", CLAUDE_VERSION, "not applicable", "none");
         input["workdir"] = json!("/w");
