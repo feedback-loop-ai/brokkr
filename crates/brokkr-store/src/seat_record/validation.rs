@@ -90,14 +90,16 @@ fn validated_by(
         return Err(refuse("/"));
     }
     for (at, result) in results_of(record, version) {
-        // Scope v9's new refusals (strict `u64` count decoding, tier subset
-        // invariants, and `model_usage` checks) on the v9-only accounting
-        // fields that v8's closed schema refuses, matching `V5_ENGINE`'s
-        // `site_ref` and `V7_ENGINE`'s `authored` scoping so every record
-        // tagged 0.17.0 wrote under v8 validates under v9 identically.
-        let strict = version.carries_v9_accounting() && has_v9_accounting(result);
+        // Under v9, enforce strict `u64` integer decoding on every integer
+        // count field (real v8 engine records serialize Rust `u64` integers,
+        // never floats), along with tier subset and `model_usage` invariants;
+        // v1..v8 remain non-strict so legacy pre-0.17 journals stay readable.
+        let strict = version.carries_v9_accounting();
         check_subsets(result, at, strict, &refuse)?;
         if strict {
+            for key in ["turn", "num_turns"] {
+                u64_count(result, key, at, true, &refuse)?;
+            }
             check_cache_write_tiers(result, at, &refuse)?;
             check_model_usage_subsets(result, at, &refuse)?;
         }
@@ -105,20 +107,8 @@ fn validated_by(
     Ok(())
 }
 
-/// Whether `object` carries any accounting member introduced by `seat-record.v9`
-/// (each refused by `v8`'s closed schema).
-fn has_v9_accounting(object: &Value) -> bool {
-    [
-        "cache_write_5m_tokens",
-        "cache_write_1h_tokens",
-        "model_usage",
-    ]
-    .iter()
-    .any(|key| object.get(*key).is_some())
-}
-
-/// Read an integer count field as `u64`. Under `strict` (a v9 record carrying
-/// v9-only accounting fields), any present
+/// Read an integer count field as `u64`. Under `strict` (`SeatRecordVersion::V9`),
+/// any present
 /// value that `as_u64()` rejects — such as a JSON float-encoded integer `1.0`
 /// or an integer above `u64::MAX` that draft-07's `"type": "integer"` admits —
 /// is explicitly refused rather than treated as absent.

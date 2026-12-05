@@ -5,6 +5,7 @@
 
 use brokkr_core::envelope::{ChainError, EventEnvelope, EventType};
 use brokkr_core::fold::concluded;
+use brokkr_core::seat::meter::sum_usage;
 use brokkr_core::seat::row::{Datum, SeatRow};
 use brokkr_core::stamp::parse_millis;
 use brokkr_core::summary::{
@@ -1880,4 +1881,39 @@ fn a_refused_or_acknowledged_run_contributes_no_metered_row() {
         )
         .unwrap();
     assert_eq!(read(&store), both, "the control reads both again");
+}
+
+#[test]
+fn window_sites_four_term_tier_overflow_does_not_repopulate_tiers() {
+    let half = i64::MAX as u64;
+    let at = "2026-04-01T12:00:00Z";
+    let mut j = Journal::new("r-ovf");
+    j.started_recipe(at, Some("brokkr"), Some("self"));
+    j.phase(at, "implement");
+    j.effect(at, "fx", "a1", "anthropic");
+    let payloads = [
+        json!({"step": "seat-turn", "turn": 1, "cache_write_tokens": half, "cache_write_5m_tokens": half}),
+        json!({"step": "seat-turn", "turn": 2, "cache_write_tokens": half - 1, "cache_write_5m_tokens": half - 1}),
+        json!({"step": "seat-turn", "turn": 3, "cache_write_tokens": 3, "cache_write_1h_tokens": 3}),
+        json!({"step": "seat-turn", "turn": 4, "cache_write_tokens": 5, "cache_write_1h_tokens": 5}),
+    ];
+    for (idx, cp) in payloads.into_iter().enumerate() {
+        let ts = format!("2026-04-01T12:00:0{}Z", idx + 1);
+        j.checkpoint(&ts, "fx", "a1", cp);
+    }
+    let (_dir, store, _events) = j.plant();
+
+    let from = ms("2026-04-01T11:00:00Z");
+    let to = ms("2026-04-01T13:00:00Z");
+    let mut observed = Vec::new();
+    store
+        .window_sites(from, to, None, SiteOrder::RecipeProvider, |site| {
+            observed.push(site.usage.clone());
+        })
+        .unwrap();
+    assert_eq!(observed.len(), 1);
+    let usage = observed[0].as_ref().unwrap();
+    assert_eq!(usage.cache_write_tokens, Some(u64::MAX));
+    assert_eq!(usage.cache_write_5m_tokens, None);
+    assert_eq!(usage.cache_write_1h_tokens, None);
 }

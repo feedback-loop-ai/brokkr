@@ -566,11 +566,7 @@ fn multi_attempt_effect_falls_back_all_accounting_fields_per_attempt() {
     assert_eq!(seat["turns"], 3);
     assert!((seat["cost_usd"].as_f64().unwrap() - 0.15).abs() < 1e-9);
     assert!((total - 0.15).abs() < 1e-9);
-    assert_eq!(seat["input_tokens"], 150);
-    assert_eq!(seat["output_tokens"], 15);
-    assert_eq!(seat["cache_write_tokens"], 60);
-    assert_eq!(seat["cache_write_5m_tokens"], 40);
-    assert_eq!(seat["cache_write_1h_tokens"], 20);
+    assert_usage_totals(seat, (150, 15, 60, 40, 20));
     let opus = &seat["model_usage"]["claude-opus-5-5"];
     assert_eq!(opus["output_tokens"], 15);
     assert!((opus["cost_usd"].as_f64().unwrap() - 0.15).abs() < 1e-9);
@@ -688,4 +684,191 @@ fn non_finishing_seat_turn_model_usage_does_not_suppress_result_model_usage() {
     let opus = &costs["implement"]["model_usage"]["claude-opus-5-5"];
     assert_eq!(opus["output_tokens"], 12);
     assert!((opus["cost_usd"].as_f64().unwrap() - 0.12).abs() < 1e-9);
+}
+
+#[test]
+fn panel_members_in_one_attempt_preserve_and_sum_model_usage() {
+    let events = vec![
+        event(
+            EventType::EffectRequested,
+            json!({"effect_id": "fx-panel", "seat": "review"}),
+        ),
+        event(
+            EventType::EffectStarted,
+            json!({"effect_id": "fx-panel", "attempt_id": "att-1"}),
+        ),
+        event(
+            EventType::EffectCheckpointed,
+            json!({
+                "effect_id": "fx-panel",
+                "attempt_id": "att-1",
+                "checkpoint": {
+                    "step": "claude-code-session-finished",
+                    "member": "adversarial",
+                    "model": "claude-opus-5-5",
+                    "output_tokens": 10,
+                    "model_usage": {
+                        "claude-opus-5-5": {"output_tokens": 10, "cost_usd": 0.10}
+                    }
+                }
+            }),
+        ),
+        event(
+            EventType::EffectCheckpointed,
+            json!({
+                "effect_id": "fx-panel",
+                "attempt_id": "att-1",
+                "checkpoint": {
+                    "step": "claude-code-session-finished",
+                    "member": "correctness",
+                    "model": "claude-sonnet-5",
+                    "output_tokens": 20,
+                    "model_usage": {
+                        "claude-opus-5-5": {"output_tokens": 5, "cost_usd": 0.05},
+                        "claude-sonnet-5": {"output_tokens": 20, "cost_usd": 0.04}
+                    }
+                }
+            }),
+        ),
+    ];
+    let (costs, _) = seat_costs(&events);
+    let seat = &costs["review"];
+    assert_eq!(seat["output_tokens"], 30);
+    assert_eq!(seat["model_usage"]["claude-opus-5-5"]["output_tokens"], 15);
+    assert!(
+        (seat["model_usage"]["claude-opus-5-5"]["cost_usd"]
+            .as_f64()
+            .unwrap()
+            - 0.15)
+            .abs()
+            < 1e-9
+    );
+    assert_eq!(seat["model_usage"]["claude-sonnet-5"]["output_tokens"], 20);
+    assert!(
+        (seat["model_usage"]["claude-sonnet-5"]["cost_usd"]
+            .as_f64()
+            .unwrap()
+            - 0.04)
+            .abs()
+            < 1e-9
+    );
+}
+
+#[test]
+fn attempt_with_turns_does_not_discard_later_attempts_finishing_result_fallback() {
+    // Attempt A fails after emitting turn tokens; Attempt B succeeds with ONLY
+    // a result fallback (no turn checkpoints). Total tokens must equal A + B.
+    let events = vec![
+        event(
+            EventType::EffectRequested,
+            json!({"effect_id": "fx-mix", "seat": "implement"}),
+        ),
+        event(
+            EventType::EffectStarted,
+            json!({"effect_id": "fx-mix", "attempt_id": "att-a"}),
+        ),
+        event(
+            EventType::EffectCheckpointed,
+            json!({
+                "effect_id": "fx-mix",
+                "attempt_id": "att-a",
+                "checkpoint": {
+                    "step": "seat-turn",
+                    "turn": 1,
+                    "input_tokens": 100,
+                    "output_tokens": 10,
+                    "cache_write_tokens": 40,
+                    "cache_write_5m_tokens": 40
+                }
+            }),
+        ),
+        event(
+            EventType::EffectFailed,
+            json!({"effect_id": "fx-mix", "attempt_id": "att-a"}),
+        ),
+        event(
+            EventType::EffectStarted,
+            json!({"effect_id": "fx-mix", "attempt_id": "att-b"}),
+        ),
+        event(
+            EventType::EffectSucceeded,
+            json!({
+                "effect_id": "fx-mix",
+                "attempt_id": "att-b",
+                "result": {
+                    "result": "complete",
+                    "input_tokens": 50,
+                    "output_tokens": 5,
+                    "cache_write_tokens": 20,
+                    "cache_write_1h_tokens": 20
+                }
+            }),
+        ),
+    ];
+    let (costs, _) = seat_costs(&events);
+    let seat = &costs["implement"];
+    assert_usage_totals(seat, (150, 15, 60, 40, 20));
+}
+
+#[test]
+fn non_finishing_transcript_checkpoint_does_not_suppress_result_model_usage_fallback() {
+    let events = vec![
+        event(
+            EventType::EffectRequested,
+            json!({"effect_id": "fx-tr", "seat": "implement"}),
+        ),
+        event(
+            EventType::EffectStarted,
+            json!({"effect_id": "fx-tr", "attempt_id": "att-1"}),
+        ),
+        event(
+            EventType::EffectCheckpointed,
+            json!({
+                "effect_id": "fx-tr",
+                "attempt_id": "att-1",
+                "checkpoint": {
+                    "step": "transcript",
+                    "output_tokens": 4,
+                    "model_usage": {
+                        "claude-opus-5-5": {"output_tokens": 4, "cost_usd": 0.04}
+                    }
+                }
+            }),
+        ),
+        event(
+            EventType::EffectSucceeded,
+            json!({
+                "effect_id": "fx-tr",
+                "attempt_id": "att-1",
+                "result": {
+                    "result": "complete",
+                    "output_tokens": 12,
+                    "model_usage": {
+                        "claude-opus-5-5": {"output_tokens": 12, "cost_usd": 0.12}
+                    }
+                }
+            }),
+        ),
+    ];
+    let (costs, _) = seat_costs(&events);
+    let seat = &costs["implement"];
+    assert_eq!(seat["output_tokens"], 12);
+    assert_eq!(seat["model_usage"]["claude-opus-5-5"]["output_tokens"], 12);
+    assert!(
+        (seat["model_usage"]["claude-opus-5-5"]["cost_usd"]
+            .as_f64()
+            .unwrap()
+            - 0.12)
+            .abs()
+            < 1e-9
+    );
+}
+
+fn assert_usage_totals(seat: &Value, expected: (u64, u64, u64, u64, u64)) {
+    let (input, output, write, write_5m, write_1h) = expected;
+    assert_eq!(seat["input_tokens"], input);
+    assert_eq!(seat["output_tokens"], output);
+    assert_eq!(seat["cache_write_tokens"], write);
+    assert_eq!(seat["cache_write_5m_tokens"], write_5m);
+    assert_eq!(seat["cache_write_1h_tokens"], write_1h);
 }

@@ -45,7 +45,7 @@
 use std::sync::LazyLock;
 
 use brokkr_core::page::Lane;
-use brokkr_core::seat::meter::{counted, sum_usage, Metering};
+use brokkr_core::seat::meter::{add_usage, counted, Metering};
 use brokkr_core::seat::{finish_usage, TokenUsage};
 use rusqlite::types::Value;
 use rusqlite::{params_from_iter, Row, StatementStatus};
@@ -486,7 +486,7 @@ struct Held {
 #[derive(Default)]
 struct Facts {
     reported: bool,
-    usage: Option<TokenUsage>,
+    usage: TokenUsage,
 }
 
 /// The site the stream is folding, its held columns and its in-window
@@ -536,7 +536,9 @@ impl Folding {
         let repeat = row.get::<_, Option<i64>>(17)?.is_some_and(|set| set != 0);
         let usage = usage(row, 18)?;
         let counted = counted(metering, turn, session, usage.filter(|_| !repeat));
-        self.facts.usage = sum_usage(self.facts.usage.take().into_iter().chain(counted));
+        if let Some(counted) = counted {
+            add_usage(&mut self.facts.usage, &counted);
+        }
         Ok(())
     }
 
@@ -555,7 +557,7 @@ impl Folding {
             started_ms: held.started_ms,
             metering: held.metering,
             reported: self.facts.reported,
-            usage: self.facts.usage.clone(),
+            usage: finish_usage(self.facts.usage.clone()),
         });
     }
 }

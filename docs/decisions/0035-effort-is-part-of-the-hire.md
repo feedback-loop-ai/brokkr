@@ -575,3 +575,52 @@ two disagree. The `recipes/research-dsh` row of
 `crates/brokkr-runtime/tests/witnesses.json` holds ruling 3. The
 2026-09-05 addendum's text above is left as written, since it was true
 when written. On dsh 0.2 this addendum is what a dsh row means.
+
+## Addendum — 2026-12-05, proposed: seat-record v9 cache-write tiers and per-model accounting
+
+Addendum status: proposed (the operator accepts at PR time).
+
+### Context
+
+Claude Code separates cache creation into 5-minute (`ephemeral_5m_input_tokens`)
+and 1-hour (`ephemeral_1h_input_tokens`) billing tiers and reports per-model
+breakdowns (`modelUsage`) when subagents run on secondary models beside the
+primary model. On `--resume`, Claude Code reports cumulative session
+`total_cost_usd` and `modelUsage` across visits and persists its pre-launch
+baseline in transcript `cost-state` records.
+
+### Rulings
+
+1. **`seat-record/v9` (`contracts/seat-record.v9.schema.json`).** Additive on
+   `seat-record/v8` (whose bytes remain frozen), dispatched for the `0.17`
+   engine line and later (`V9_ENGINE = (0, 17, 0)`). Tagged `0.17.0` wrote
+   `seat-record/v8` records; every real `v8` record serializes Rust `u64`
+   integers and validates under `v9`.
+2. **Cache-write tier subsets.** Optional `cache_write_5m_tokens` and
+   `cache_write_1h_tokens` (`positive_count`, absent when zero) never appear
+   without `cache_write_tokens` and satisfy
+   `cache_write_5m_tokens + cache_write_1h_tokens <= cache_write_tokens`.
+   Violations are refused at the `v9` validation fence and dropped fail-closed
+   by folding readers.
+3. **Bounded per-model `model_usage` and fail-closed `--resume` delta.**
+   Optional `model_usage` maps 1..=16 valid `$defs/model` keys to positive token
+   counters and non-negative finite `cost_usd`. Resumed Claude launches subtract
+   the newest valid pre-launch `cost-state` baseline once across queued `result`
+   rows and fail closed (omitting `total_cost_usd` and `model_usage`) whenever
+   the baseline is absent, corrupt, ambiguous, or regressed, whenever
+   `hasUnknownModelCost` is not absent/`false` and an unlisted model appears, or
+   whenever cumulative `total_cost_usd` or `modelUsage` regresses.
+4. **Strict `u64` count decoding on `v9`.** Every integer count field of a `v9`
+   seat record (`input_tokens`, `output_tokens`, `cache_read_tokens`,
+   `cache_write_tokens`, `cache_write_5m_tokens`, `cache_write_1h_tokens`,
+   `reasoning_output_tokens`, `turn`, `num_turns`, and every `model_usage.*`
+   count) must decode as `u64`; JSON float-encoded integers (`1.0`, `10.0`) are
+   refused under `v9` while `v1..v8` legacy validation stays unchanged.
+
+### Enforcement binding
+
+`SeatRecordVersion::V9` and strict `u64_count` validation in
+`brokkr-store::seat_record::validation`, Claude stream folding in
+`brokkr-drivers::adapters::claude_fold`, per-attempt/per-member accounting and
+settled cache-tier metering in `brokkr-core::seat::{costs, meter}`, and
+`docs/guides/versioning.md`'s lifecycle table.

@@ -250,6 +250,10 @@ impl ClaudeFold {
     }
 
     fn settle_model_usage(&mut self, event: &Row<'_>, session_meta: &mut Map<String, Value>) {
+        if matches!(self.cumulative_cost, CumulativeCost::Inconsistent) {
+            self.fail_model_usage(session_meta);
+            return;
+        }
         if matches!(
             self.cumulative_model_usage,
             CumulativeModelUsage::Inconsistent

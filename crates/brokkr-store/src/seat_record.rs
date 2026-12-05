@@ -146,13 +146,12 @@ const V8_ENGINE: (u64, u64, u64) = V7_ENGINE;
 /// breakdown (`cache_write_5m_tokens`, `cache_write_1h_tokens`) and bounded
 /// per-model `model_usage`. Drawn at the 0.17 line on the same argument as
 /// `V5_ENGINE` and `V7_ENGINE`: `engine` carries no position within a line,
-/// and the tagged 0.17.0 engine wrote v8 records. v9 therefore adds only
-/// optional properties and scopes its new refusals (cache-write tier
-/// invariants, `model_usage` subsets, and strict `u64` count decoding) on
-/// those v9-only accounting fields, which v8's closed schema refuses, so no
-/// v8-era row carries them. Every record the tagged 0.17.0 engine wrote
-/// validates under v9 exactly as it did under v8, while engines before 0.17
-/// dispatch to v8 (or their earlier line) and refuse v9-only fields.
+/// and the tagged 0.17.0 engine wrote v8 records. v9 adds only optional
+/// properties and enforces strict `u64` integer decoding on every v9 count
+/// field (real 0.17.0 engine records serialize Rust `u64` integers, never
+/// JSON floats), so every valid record the tagged 0.17.0 engine wrote
+/// validates under v9 while engines before 0.17 dispatch to v8 (or their
+/// earlier line) and refuse v9-only fields.
 const V9_ENGINE: (u64, u64, u64) = (0, 17, 0);
 
 /// Which seat-record contract a record is judged against.

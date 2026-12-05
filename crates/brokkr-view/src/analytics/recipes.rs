@@ -11,7 +11,7 @@ use super::figures::cost_parts;
 use super::ledger::Tally;
 use super::ranked::Ranked;
 use super::RecipeRow;
-use crate::meter::sum_usage;
+use crate::meter::add_usage;
 use crate::{finish_usage, js, TokenUsage};
 
 /// One recipe's accumulator: its runs, their endings, the cost they
@@ -23,7 +23,7 @@ struct Retained {
     ledger: Tally,
     spent: Option<f64>,
     providers: Ranked<String, bool, ()>,
-    usage: Option<TokenUsage>,
+    usage: TokenUsage,
     /// The recipe's done rate where any run was judged, and its cost per
     /// run where any reported one; the frontier reads these as it folds.
     rate: Option<f64>,
@@ -135,12 +135,7 @@ fn add_sites(
         let provider_name = name_key(&fact.provider).to_string();
         if let Some(position) = index.get(&(realm.clone(), recipe.clone())) {
             if let Some(usage) = &fact.usage {
-                let group = &mut kept[*position].1;
-                group.usage = sum_usage(
-                    [group.usage.take(), Some(usage.clone())]
-                        .into_iter()
-                        .flatten(),
-                );
+                add_usage(&mut kept[*position].1.usage, usage);
             }
         }
         let reported = fact.reported;
@@ -210,7 +205,7 @@ fn row(realm: String, recipe: String, group: Retained) -> RecipeRow {
     };
     // The tokens a run spent: each kind summed over the range, then
     // averaged over its runs, so the cache hit is the share it read.
-    let sum = usage.unwrap_or_default();
+    let sum = finish_usage(usage).unwrap_or_default();
     let per_run =
         |tokens: Option<u64>| tokens.map(|tokens| js::round_half_up(tokens as f64 / count) as u64);
     let averaged = TokenUsage {
@@ -244,5 +239,67 @@ fn row(realm: String, recipe: String, group: Retained) -> RecipeRow {
         cost_per_run: cost_parts(providers, spent.map(|usd| usd / count), providers_more),
         tokens_per_run: crate::tokens::usage_cells(finish_usage(averaged).as_ref(), "").1,
         on_frontier,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::analytics::facts::{ParkFact, RunFacts, SiteFact, SpendFact};
+    use crate::meter::sum_usage;
+
+    struct FourSiteOverflow {
+        sites: Vec<SiteFact>,
+    }
+
+    impl FactSource for FourSiteOverflow {
+        fn runs(&self, _visit: &mut dyn FnMut(RunFacts)) {}
+        fn runs_in(&self, _order: RunOrder, _visit: &mut dyn FnMut(RunFacts)) {}
+        fn durations(&self, _visit: &mut dyn FnMut(&str, i64)) {}
+        fn parks(&self, _visit: &mut dyn FnMut(ParkFact)) {}
+        fn spends(&self, _visit: &mut dyn FnMut(SpendFact)) {}
+        fn sites_in(&self, _order: SiteOrder, visit: &mut dyn FnMut(SiteFact)) {
+            for site in &self.sites {
+                visit(site.clone());
+            }
+        }
+    }
+
+    #[test]
+    fn recipe_sites_four_term_tier_overflow_matches_one_shot_sum_usage() {
+        let half = i64::MAX as u64;
+        let mk = |write, t5m, t1h| SiteFact {
+            realm: "brokkr".into(),
+            recipe: Some("self".into()),
+            open: true,
+            ended: None,
+            at: 100,
+            provider: "anthropic".into(),
+            model: Some("claude-opus-5-5".into()),
+            reported: false,
+            usage: Some(TokenUsage {
+                cache_write_tokens: Some(write),
+                cache_write_5m_tokens: t5m,
+                cache_write_1h_tokens: t1h,
+                ..TokenUsage::default()
+            }),
+        };
+        let sites = vec![
+            mk(half, Some(half), None),
+            mk(half, Some(half), None),
+            mk(2, None, Some(2)),
+            mk(5, None, Some(5)),
+        ];
+        let one_shot = sum_usage(sites.iter().filter_map(|s| s.usage.clone())).unwrap();
+        let source = FourSiteOverflow { sites };
+        let key = ("brokkr".to_string(), "self".to_string());
+        let mut kept = vec![(key.clone(), Retained::default())];
+        let index = BTreeMap::from([(key, 0)]);
+        add_sites(&source, Window { from: 0, to: 1_000 }, &mut kept, &index);
+        let folded = finish_usage(kept.pop().unwrap().1.usage).unwrap();
+        assert_eq!(folded.cache_write_tokens, Some(u64::MAX));
+        assert_eq!(folded.cache_write_5m_tokens, None);
+        assert_eq!(folded.cache_write_1h_tokens, None);
+        assert_eq!(folded, one_shot);
     }
 }

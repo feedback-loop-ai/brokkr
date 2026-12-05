@@ -307,8 +307,9 @@ pub(super) fn restored_cost_state(home: &Path, session: &str) -> Option<Restored
 fn is_complete_baseline(
     entries: &BTreeMap<String, RestoredModelUsage>,
     total_cost_usd: f64,
+    has_unknown_model_cost: bool,
 ) -> bool {
-    if !entries.values().all(RestoredModelUsage::has_core_fields) {
+    if has_unknown_model_cost || !entries.values().all(RestoredModelUsage::has_core_fields) {
         return false;
     }
     let sum: f64 = entries.values().filter_map(|u| u.cost_usd).sum();
@@ -333,6 +334,13 @@ fn classify_cost_state_line(line: &str, session: &str) -> CostStateLine {
     let Some(total_cost_usd) = record["totalCostUSD"].as_f64().filter(|cost| *cost >= 0.0) else {
         return CostStateLine::Corrupt;
     };
+    // Any `hasUnknownModelCost` other than absent or `false` marks the baseline
+    // incomplete so an unlisted model's cumulative counts can never be credited
+    // to the resumed visit.
+    let has_unknown_model_cost = !matches!(
+        record.get("hasUnknownModelCost"),
+        None | Some(Value::Bool(false))
+    );
     // A positive session cost with an empty or all-zero `modelUsage` baseline
     // cannot safely diff resumed `modelUsage` without double-counting Visit 1,
     // so fail closed (`None`) on `model_usage`.
@@ -343,7 +351,7 @@ fn classify_cost_state_line(line: &str, session: &str) -> CostStateLine {
             total_cost_usd == 0.0 || usage.values().any(RestoredModelUsage::has_nonzero)
         })
         .map(|entries| {
-            let complete = is_complete_baseline(&entries, total_cost_usd);
+            let complete = is_complete_baseline(&entries, total_cost_usd, has_unknown_model_cost);
             RestoredModelBaseline { entries, complete }
         });
     CostStateLine::Valid(RestoredCostState {

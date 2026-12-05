@@ -360,25 +360,60 @@ fn v9_refuses_float_encoded_integers_on_v9_records_while_staying_additive_on_v8(
         );
     }
 
-    // Strict additivity on v8: records without v9-only accounting fields (such
-    // as journals written by the tagged 0.17.0 engine under v8) are judged
-    // identically under v8 and v9, including float-encoded counts v8 admitted.
-    for raw in [
-        r#"{"step": "seat-turn", "turn": 1, "input_tokens": 1.0}"#,
-        r#"{"step": "seat-turn", "turn": 1, "cache_write_tokens": 5.0}"#,
-        r#"{"step": "seat-turn", "turn": 1, "input_tokens": 5, "cache_read_tokens": 10.0}"#,
-        r#"{"result": "complete", "output_tokens": 5.0, "reasoning_output_tokens": 6.0}"#,
-    ] {
+    // Under v9, strict `u64` integer decoding applies to ALL integer count
+    // fields even when no v9-only accounting fields are present, while v8
+    // legacy validation remains untouched.
+    let v8_shared_floats = [
+        (
+            r#"{"step": "seat-turn", "turn": 1, "input_tokens": 5, "cache_read_tokens": 10.0}"#,
+            "/cache_read_tokens",
+        ),
+        (
+            r#"{"step": "seat-turn", "turn": 1, "cache_read_tokens": 1.0}"#,
+            "/cache_read_tokens",
+        ),
+        (
+            r#"{"step": "seat-turn", "turn": 1, "output_tokens": 5, "reasoning_output_tokens": 6.0}"#,
+            "/reasoning_output_tokens",
+        ),
+        (
+            r#"{"step": "seat-turn", "turn": 1, "input_tokens": 1.0}"#,
+            "/input_tokens",
+        ),
+        (
+            r#"{"step": "seat-turn", "turn": 1, "cache_write_tokens": 5.0}"#,
+            "/cache_write_tokens",
+        ),
+        (
+            r#"{"result": "complete", "output_tokens": 5.0, "reasoning_output_tokens": 6.0}"#,
+            "/reasoning_output_tokens",
+        ),
+        (
+            r#"{"result": "complete", "output_tokens": 5.0}"#,
+            "/output_tokens",
+        ),
+        (r#"{"step": "seat-turn", "turn": 1.0}"#, "/turn"),
+        (
+            r#"{"step": "claude-code-session-finished", "num_turns": 2.0}"#,
+            "/num_turns",
+        ),
+    ];
+    for (raw, expected_path) in v8_shared_floats {
         let legacy_float: Value = serde_json::from_str(raw).unwrap();
         assert_eq!(
             judged(&legacy_float, SeatRecordVersion::V8),
             Ok(()),
-            "{raw}"
+            "v8 must remain unchanged for {raw}"
         );
         assert_eq!(
             judged(&legacy_float, SeatRecordVersion::V9),
-            Ok(()),
-            "{raw}"
+            Err(SeatRecordError {
+                seq: 7,
+                path: expected_path.into(),
+                contract: CONTRACT_V9,
+                settled_member: None,
+            }),
+            "v9 must refuse float-encoded v8-shared count in {raw}"
         );
     }
 }

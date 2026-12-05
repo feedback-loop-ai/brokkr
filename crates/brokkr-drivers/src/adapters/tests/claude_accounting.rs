@@ -1089,3 +1089,103 @@ fn queued_result_omitting_model_usage_or_cost_latches_fail_closed_and_clears_sta
     assert!(meta.get("model_usage").is_none());
     assert!(meta.get("total_cost_usd").is_none());
 }
+
+#[test]
+fn regressing_total_cost_fails_closed_on_model_usage_even_when_model_usage_is_monotonic() {
+    let id = "cdcdcdcd-1212-3434-5656-787878787878";
+    let r1 = json!({
+        "type": "result",
+        "total_cost_usd": 1.50,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(15, 150, 1_500, 0, 1.50)
+        }
+    });
+    let r2_regressed_cost = json!({
+        "type": "result",
+        "total_cost_usd": 1.40,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(16, 160, 1_600, 0, 1.60)
+        }
+    });
+
+    // Cold launch: regressing total_cost_usd ($1.50 -> $1.40) omits both
+    // total_cost_usd and model_usage fail-closed.
+    let mut cold = ClaudeFold::default();
+    let meta = fold_events(&mut cold, &[r1.clone(), r2_regressed_cost.clone()]);
+    assert!(meta.get("total_cost_usd").is_none());
+    assert!(meta.get("model_usage").is_none());
+
+    // Resumed launch: same fail-closed omission even if a later result reports
+    // a higher total_cost_usd again.
+    let home = home_with(
+        id,
+        &[cost_state(
+            id,
+            1.00,
+            json!({"claude-opus-5-5": model_entry(10, 100, 1_000, 0, 1.00)}),
+        )],
+    );
+    let r3_later = json!({
+        "type": "result",
+        "total_cost_usd": 1.80,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(18, 180, 1_800, 0, 1.80)
+        }
+    });
+    let mut resumed = ClaudeFold::rejoining(home.path(), Some(id));
+    let meta = fold_events(&mut resumed, &[r1, r2_regressed_cost, r3_later]);
+    assert!(meta.get("total_cost_usd").is_none());
+    assert!(meta.get("model_usage").is_none());
+}
+
+#[test]
+fn cost_state_with_unknown_model_cost_marks_baseline_incomplete_for_unlisted_models() {
+    let id = "efefefef-1212-3434-5656-787878787878";
+    let result_with_unlisted = json!({
+        "type": "result",
+        "total_cost_usd": 1.30,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(12, 120, 1_000, 0, 1.20),
+            "claude-haiku-4-5": model_entry(5, 50, 0, 0, 0.10)
+        }
+    });
+
+    // When `hasUnknownModelCost` is true or non-boolean, an unlisted model in
+    // Visit 2 fails closed even when known baseline entries sum to totalCostUSD.
+    for unknown_flag in [json!(true), json!("true"), json!(1)] {
+        let state = json!({
+            "type": "cost-state",
+            "sessionId": id,
+            "totalCostUSD": 1.00,
+            "hasUnknownModelCost": unknown_flag,
+            "modelUsage": {
+                "claude-opus-5-5": model_entry(10, 100, 1_000, 0, 1.00)
+            }
+        })
+        .to_string();
+        let home = home_with(id, &[state]);
+        let mut fold = ClaudeFold::rejoining(home.path(), Some(id));
+        let meta = fold_events(&mut fold, std::slice::from_ref(&result_with_unlisted));
+        assert_close(&meta["total_cost_usd"], 0.30);
+        assert!(meta.get("model_usage").is_none());
+    }
+
+    // Explicit `"hasUnknownModelCost": false` preserves complete baseline
+    // attribution for genuinely new Visit 2 subagent models.
+    let explicit_false = json!({
+        "type": "cost-state",
+        "sessionId": id,
+        "totalCostUSD": 1.00,
+        "hasUnknownModelCost": false,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(10, 100, 1_000, 0, 1.00)
+        }
+    })
+    .to_string();
+    let home = home_with(id, &[explicit_false]);
+    let mut fold = ClaudeFold::rejoining(home.path(), Some(id));
+    let meta = fold_events(&mut fold, &[result_with_unlisted]);
+    assert_close(&meta["total_cost_usd"], 0.30);
+    assert_eq!(meta["model_usage"]["claude-haiku-4-5"]["output_tokens"], 50);
+    assert_close(&meta["model_usage"]["claude-haiku-4-5"]["cost_usd"], 0.10);
+}

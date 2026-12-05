@@ -13,6 +13,7 @@ use serde_json::Value;
 
 use crate::envelope::{EventEnvelope, EventType};
 use crate::residual::text as field;
+use crate::seat::meter::{is_finishing_step, is_turn_step};
 use crate::seat::{enforce_cache_write_tiers, reported_cost};
 
 /// The token counters one record can carry, by the seat-record names.
@@ -251,14 +252,37 @@ fn boundary_beside_model(record: &Value) -> Option<&str> {
     record.get("boundary").and_then(Value::as_str)
 }
 
-/// Per-attempt checkpoint state for one effect, reset on each `EffectStarted`
-/// so an earlier attempt's finishing checkpoint neither suppresses a later
-/// attempt's result fallbacks nor gets wiped by a later attempt's finishing
-/// checkpoint.
+/// Per-member token and model accounting within a single attempt of an effect:
+/// a panel's members each keep their own turns/finishing usage and `model_usage`
+/// so a second member's finishing checkpoint accumulates alongside the first
+/// instead of overwriting it, while a repeated finishing checkpoint for the same
+/// member replaces only that member's finishing state.
+#[derive(Debug, Clone, Default, PartialEq)]
+struct MemberAttempt {
+    turns_usage: Usage,
+    finishing_usage: Usage,
+    model_usage: BTreeMap<String, ModelUsage>,
+}
+
+impl MemberAttempt {
+    fn effective_usage(&self) -> &Usage {
+        if self.turns_usage.has_any() {
+            &self.turns_usage
+        } else {
+            &self.finishing_usage
+        }
+    }
+}
+
+/// Per-attempt checkpoint state for one effect, flushed on each `EffectStarted`
+/// so per-attempt turn precedence, panel-member finishing checkpoints, and
+/// result fallbacks are resolved per attempt and summed cleanly across attempts.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct AttemptState {
-    prior_finishing: Usage,
+    prior_usage: Usage,
+    prior_has_turns: bool,
     prior_model_usage: BTreeMap<String, ModelUsage>,
+    members: BTreeMap<Option<String>, MemberAttempt>,
     seen: u8,
 }
 
@@ -268,10 +292,43 @@ impl AttemptState {
     const TURNS: u8 = 1 << 2;
     const COST: u8 = 1 << 3;
 
-    fn start_attempt(&mut self, accounting: &EffectAccounting) {
-        self.prior_finishing = accounting.finishing_usage.clone();
-        self.prior_model_usage = accounting.model_usage.clone();
+    fn start_attempt(&mut self) {
+        for member in self.members.values() {
+            if member.turns_usage.has_any() {
+                self.prior_has_turns = true;
+            }
+            self.prior_usage.merge(member.effective_usage());
+            merge_model_usage(&mut self.prior_model_usage, &member.model_usage);
+        }
+        self.members.clear();
         self.seen = 0;
+    }
+
+    fn has_any_turns(&self) -> bool {
+        self.members
+            .values()
+            .any(|member| member.turns_usage.has_any())
+    }
+
+    fn sync(&self, accounting: &mut EffectAccounting) {
+        let mut total_usage = self.prior_usage.clone();
+        let mut total_models = self.prior_model_usage.clone();
+        let mut has_turns = self.prior_has_turns;
+        for member in self.members.values() {
+            if member.turns_usage.has_any() {
+                has_turns = true;
+            }
+            total_usage.merge(member.effective_usage());
+            merge_model_usage(&mut total_models, &member.model_usage);
+        }
+        if has_turns {
+            accounting.turns_usage = total_usage;
+            accounting.finishing_usage = Usage::default();
+        } else {
+            accounting.turns_usage = Usage::default();
+            accounting.finishing_usage = total_usage;
+        }
+        accounting.model_usage = total_models;
     }
 
     fn mark(&mut self, flag: u8) {
@@ -291,7 +348,7 @@ impl EffectAccounting {
         match event.event_type {
             EventType::EffectStarted => {
                 self.attempts += 1;
-                attempt.start_attempt(self);
+                attempt.start_attempt();
             }
             EventType::EffectCheckpointed => {
                 self.add_checkpoint(&payload["checkpoint"], attempt);
@@ -349,33 +406,68 @@ impl EffectAccounting {
             }
         }
         self.add_claims(checkpoint);
-        if matches!(
-            checkpoint.get("step").and_then(Value::as_str),
-            Some("seat-turn" | "turn-completed")
-        ) {
-            self.turns_usage.add_record(checkpoint);
-        } else {
+        let step = checkpoint.get("step").and_then(Value::as_str);
+        let member_key = field(checkpoint, "member").map(str::to_string);
+        if is_turn_step(step) {
+            attempt
+                .members
+                .entry(member_key)
+                .or_default()
+                .turns_usage
+                .add_record(checkpoint);
+            attempt.sync(self);
+        } else if is_finishing_step(step) {
+            let mut changed = false;
             if USAGE_KEYS.iter().any(|key| checkpoint.get(*key).is_some()) {
-                self.finishing_usage = attempt.prior_finishing.clone();
-                self.finishing_usage.add_record(checkpoint);
+                let mut usage = Usage::default();
+                usage.add_record(checkpoint);
+                attempt
+                    .members
+                    .entry(member_key.clone())
+                    .or_default()
+                    .finishing_usage = usage;
                 attempt.mark(AttemptState::FINISHING_USAGE);
+                changed = true;
             }
             let models = read_model_usage(checkpoint);
             if !models.is_empty() {
-                self.model_usage = attempt.prior_model_usage.clone();
-                merge_model_usage(&mut self.model_usage, &models);
+                attempt.members.entry(member_key).or_default().model_usage = models;
                 attempt.mark(AttemptState::MODEL_USAGE);
+                changed = true;
+            }
+            if changed {
+                attempt.sync(self);
             }
         }
     }
 
-    fn add_result(&mut self, result: &Value, attempt: &AttemptState) {
+    fn add_result(&mut self, result: &Value, attempt: &mut AttemptState) {
         self.add_claims(result);
-        if !attempt.has(AttemptState::FINISHING_USAGE) {
-            self.finishing_usage.add_record(result);
+        let mut changed = false;
+        if !attempt.has(AttemptState::FINISHING_USAGE)
+            && !attempt.has_any_turns()
+            && USAGE_KEYS.iter().any(|key| result.get(*key).is_some())
+        {
+            attempt
+                .members
+                .entry(None)
+                .or_default()
+                .finishing_usage
+                .add_record(result);
+            changed = true;
         }
         if !attempt.has(AttemptState::MODEL_USAGE) {
-            merge_model_usage(&mut self.model_usage, &read_model_usage(result));
+            let models = read_model_usage(result);
+            if !models.is_empty() {
+                merge_model_usage(
+                    &mut attempt.members.entry(None).or_default().model_usage,
+                    &models,
+                );
+                changed = true;
+            }
+        }
+        if changed {
+            attempt.sync(self);
         }
         if !attempt.has(AttemptState::TURNS) {
             let turns = result.get("num_turns").and_then(Value::as_u64).unwrap_or(0);

@@ -232,6 +232,17 @@ and the release window in that ruling's slice 2.
 | `brokkr.evidence-archive/v1` | `contracts/evidence-archive.v1.schema.json` | input | 0105 | operator | load brokkr_runtime::engine::evidence::read_archive | current | | decision |
 | `work-order/v1` | `contracts/work-order.v1.schema.json` | input | 0116 | engine crates/brokkr-core/src/work_order.rs | load brokkr_core::work_order::Header::read | current | | decision |
 
+`seat-record/v9` landed on the `0.17` development line after the `v0.17.0`
+tag: tagged `0.17.0` wrote `seat-record/v8` records, while the engine-line
+dispatch table records `0.16` as `seat-record/v8`'s last whole engine line
+(`Last written: 0.16`) and dispatches `0.17`+ to `seat-record/v9` (strictly
+additive on real `v8` engine records, with strict `u64` integer decoding on
+all `v9` count fields). Its cache-write tier and per-model `model_usage`
+rules are recorded in [Decision 0035](../decisions/0035-effort-is-part-of-the-hire.md)'s
+`2026-12-05` proposed addendum (`Addendum status: proposed`); the table's
+`Minted under` cell cites accepted `0035` until the operator accepts that
+addendum (decision 0082 ruling 1).
+
 Journal backups write `brokkr.journal-backup.v2`. Its closed inventory
 adds `schemas.orders`, the work-order schema recorded in the snapshot or
 `null` when no marker is recorded. Restore reads v1 and v2 inventories

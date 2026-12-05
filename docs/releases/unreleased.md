@@ -18,12 +18,14 @@ Changes merged since v0.17.0 that the next release's notes carry.
   pre-launch `cost-state` once across queued results, and fails closed
   (omitting unattributable cumulative `total_cost_usd` / `model_usage`
   while keeping incremental `result.usage`) when a resumed launch has no
-  valid `cost-state` baseline or a regressed counter. `brokkr stats costs`,
-  `brokkr runs compare`, SQLite `seat_summary`, and `brokkr-view` seat
-  checkpoint rows carry both the cache-write tiers and per-model `model_usage`
-  when present; SQLite `event_index`, the bridge allowlists (`safe_checkpoint`,
-  `observed_usage`), and `brokkr-view` usage totals carry the cache-write tier
-  fields.
+  valid `cost-state` baseline or a regressed counter. `brokkr stats costs
+  --json`, `brokkr runs compare --json`, and SQLite `seat_summary` carry both
+  the cache-write tiers and the full per-model `model_usage` token and cost
+  breakdown when present; `brokkr-view` seat checkpoint rows render cache-write
+  tiers and append the model names (`models ...`) when `model_usage` records
+  more than one model (omitting the suffix for a single-model map); SQLite
+  `event_index`, the bridge allowlists (`safe_checkpoint`, `observed_usage`),
+  and `brokkr-view` usage totals carry the cache-write tier fields.
 
 ## Changed
 
