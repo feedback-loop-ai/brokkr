@@ -910,3 +910,182 @@ fn queued_cumulative_result_regression_latches_fail_closed_while_monotonic_succe
     assert_close(&meta["total_cost_usd"], 0.50);
     assert!(meta.get("model_usage").is_none());
 }
+
+#[test]
+fn partial_cost_state_baseline_refuses_unlisted_nonzero_model_and_excess_delta_cost() {
+    let id = "ffffffff-1111-2222-3333-444444444444";
+
+    // 1. Partial cost-state where totalCostUSD ($3.50) exceeds listed models ($1.00):
+    // an unlisted nonzero model (haiku, $2.50 from Visit 1) must fail closed rather
+    // than attributing its full cumulative total to Visit 2.
+    let partial_map = home_with(
+        id,
+        &[cost_state(
+            id,
+            3.50,
+            json!({"claude-opus-5-5": model_entry(10, 100, 0, 0, 1.00)}),
+        )],
+    );
+    // Even when result.total_cost_usd leaves enough room for the delta (or omits
+    // cost), a partial cost-state baseline must refuse any unlisted nonzero model.
+    let v2_with_haiku = json!({
+        "type": "result",
+        "total_cost_usd": 6.10,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(12, 120, 0, 0, 1.10),
+            "claude-haiku-4-5": model_entry(50, 500, 0, 0, 2.50)
+        }
+    });
+    let mut fold = ClaudeFold::rejoining(partial_map.path(), Some(id));
+    let meta = fold_events(&mut fold, std::slice::from_ref(&v2_with_haiku));
+    assert_close(&meta["total_cost_usd"], 2.60);
+    assert!(meta.get("model_usage").is_none());
+
+    // 2. Partial cost-state with a null core field (costUSD: null) rejects any
+    // unlisted nonzero model, while ignoring an unlisted zero-only model.
+    let null_cost_base = home_with(
+        id,
+        &[cost_state(
+            id,
+            1.00,
+            json!({
+                "claude-opus-5-5": {
+                    "inputTokens": 0,
+                    "outputTokens": 100,
+                    "cacheReadInputTokens": 0,
+                    "cacheCreationInputTokens": 0,
+                    "costUSD": null
+                }
+            }),
+        )],
+    );
+    let mut fold = ClaudeFold::rejoining(null_cost_base.path(), Some(id));
+    let meta = fold_events(&mut fold, &[v2_with_haiku]);
+    assert!(meta.get("model_usage").is_none());
+
+    let v2_zero_unlisted = json!({
+        "type": "result",
+        "total_cost_usd": 1.00,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(0, 110, 0, 0, 0.0),
+            "claude-haiku-4-5": model_entry(0, 0, 0, 0, 0.0)
+        }
+    });
+    let mut fold = ClaudeFold::rejoining(null_cost_base.path(), Some(id));
+    let meta = fold_events(&mut fold, &[v2_zero_unlisted]);
+    assert_eq!(meta["model_usage"]["claude-opus-5-5"]["output_tokens"], 10);
+    assert!(meta["model_usage"].get("claude-haiku-4-5").is_none());
+
+    // 3. Even against a complete baseline, if per-model delta cost exceeds the
+    // visit's own total_cost_usd delta, fail closed on model_usage.
+    let complete_base = home_with(
+        id,
+        &[cost_state(
+            id,
+            1.00,
+            json!({"claude-opus-5-5": model_entry(10, 100, 0, 0, 1.00)}),
+        )],
+    );
+    let inflated_new_model = json!({
+        "type": "result",
+        "total_cost_usd": 1.10,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(11, 105, 0, 0, 1.05),
+            "claude-haiku-4-5": model_entry(50, 500, 0, 0, 0.50)
+        }
+    });
+    let mut fold = ClaudeFold::rejoining(complete_base.path(), Some(id));
+    let meta = fold_events(&mut fold, &[inflated_new_model]);
+    assert_close(&meta["total_cost_usd"], 0.10);
+    assert!(meta.get("model_usage").is_none());
+
+    // 4. Against a complete baseline when result omits total_cost_usd, valid
+    // modelUsage deltas still succeed without requiring a session cost cross-check.
+    let no_total_cost = json!({
+        "type": "result",
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(15, 150, 0, 0, 1.25)
+        }
+    });
+    let mut fold = ClaudeFold::rejoining(complete_base.path(), Some(id));
+    let meta = fold_events(&mut fold, &[no_total_cost]);
+    assert!(meta.get("total_cost_usd").is_none());
+    assert_eq!(meta["model_usage"]["claude-opus-5-5"]["output_tokens"], 50);
+    assert_close(&meta["model_usage"]["claude-opus-5-5"]["cost_usd"], 0.25);
+}
+
+#[test]
+fn corrupt_newest_cost_state_fails_closed_instead_of_using_stale_older_baseline() {
+    let id = "12121212-3434-5656-7878-909090909090";
+    let older_valid = cost_state(
+        id,
+        1.00,
+        json!({"claude-opus-5-5": model_entry(10, 100, 1_000, 0, 1.00)}),
+    );
+    let result = json!({
+        "type": "result",
+        "total_cost_usd": 3.50,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(35, 350, 3_500, 0, 3.50)
+        }
+    });
+    for newest_corrupt in [
+        json!({"type": "cost-state", "sessionId": id, "totalCostUSD": -2.0}).to_string(),
+        json!({"type": "cost-state", "sessionId": id, "totalCostUSD": "bad"}).to_string(),
+        json!({"type": "cost-state", "totalCostUSD": 3.0}).to_string(),
+        format!(r#"{{"type":"cost-state","sessionId":"{id}","totalCostUSD":3."#),
+    ] {
+        let home = home_with(id, &[older_valid.clone(), newest_corrupt]);
+        let mut fold = ClaudeFold::rejoining(home.path(), Some(id));
+        let meta = fold_events(&mut fold, std::slice::from_ref(&result));
+        assert!(meta.get("total_cost_usd").is_none());
+        assert!(meta.get("model_usage").is_none());
+    }
+}
+
+#[test]
+fn queued_result_omitting_model_usage_or_cost_latches_fail_closed_and_clears_stale_delta() {
+    let id = "abababab-cdcd-efef-0101-232323232323";
+    let r1 = json!({
+        "type": "result",
+        "total_cost_usd": 1.50,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(15, 150, 1_500, 0, 1.50)
+        }
+    });
+    let r2_omits_both = json!({
+        "type": "result",
+        "usage": {"input_tokens": 5, "output_tokens": 20}
+    });
+    let r3_resumes_both = json!({
+        "type": "result",
+        "total_cost_usd": 1.80,
+        "modelUsage": {
+            "claude-opus-5-5": model_entry(18, 180, 1_800, 0, 1.80)
+        }
+    });
+
+    // Cold launch: omission after a seen result clears stale figures and latches
+    // fail-closed even if a third result reports them again.
+    let mut cold = ClaudeFold::default();
+    let meta = fold_events(&mut cold, &[r1.clone(), r2_omits_both.clone()]);
+    assert!(meta.get("model_usage").is_none());
+    assert!(meta.get("total_cost_usd").is_none());
+    let meta = fold_events(&mut cold, std::slice::from_ref(&r3_resumes_both));
+    assert!(meta.get("model_usage").is_none());
+    assert!(meta.get("total_cost_usd").is_none());
+
+    // Resumed launch: same fail-closed latch on omission after a seen result.
+    let home = home_with(
+        id,
+        &[cost_state(
+            id,
+            1.00,
+            json!({"claude-opus-5-5": model_entry(10, 100, 1_000, 0, 1.00)}),
+        )],
+    );
+    let mut resumed = ClaudeFold::rejoining(home.path(), Some(id));
+    let meta = fold_events(&mut resumed, &[r1, r2_omits_both, r3_resumes_both]);
+    assert!(meta.get("model_usage").is_none());
+    assert!(meta.get("total_cost_usd").is_none());
+}

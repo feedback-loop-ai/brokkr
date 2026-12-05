@@ -89,8 +89,13 @@ fn validated_by(
         // and the offending value is never echoed.
         return Err(refuse("/"));
     }
-    let strict = version.carries_v9_accounting();
     for (at, result) in results_of(record, version) {
+        // Scope v9's new refusals (strict `u64` count decoding, tier subset
+        // invariants, and `model_usage` checks) on the v9-only accounting
+        // fields that v8's closed schema refuses, matching `V5_ENGINE`'s
+        // `site_ref` and `V7_ENGINE`'s `authored` scoping so every record
+        // tagged 0.17.0 wrote under v8 validates under v9 identically.
+        let strict = version.carries_v9_accounting() && has_v9_accounting(result);
         check_subsets(result, at, strict, &refuse)?;
         if strict {
             check_cache_write_tiers(result, at, &refuse)?;
@@ -100,7 +105,20 @@ fn validated_by(
     Ok(())
 }
 
-/// Read an integer count field as `u64`. Under `strict` (v9), any present
+/// Whether `object` carries any accounting member introduced by `seat-record.v9`
+/// (each refused by `v8`'s closed schema).
+fn has_v9_accounting(object: &Value) -> bool {
+    [
+        "cache_write_5m_tokens",
+        "cache_write_1h_tokens",
+        "model_usage",
+    ]
+    .iter()
+    .any(|key| object.get(*key).is_some())
+}
+
+/// Read an integer count field as `u64`. Under `strict` (a v9 record carrying
+/// v9-only accounting fields), any present
 /// value that `as_u64()` rejects — such as a JSON float-encoded integer `1.0`
 /// or an integer above `u64::MAX` that draft-07's `"type": "integer"` admits —
 /// is explicitly refused rather than treated as absent.

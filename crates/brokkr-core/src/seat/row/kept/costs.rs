@@ -43,7 +43,9 @@ impl KeptModelUsage {
             None => None,
             Some(bits) => {
                 let value = f64::from_bits(bits);
-                if !value.is_finite() {
+                // Summed per-model costs can overflow finite `f64` to `+inf`
+                // (just like `spent` and `costs_cost`), never to `NaN` or `< 0.0`.
+                if value.is_nan() || value < 0.0 {
                     return None;
                 }
                 Some(Cost(value))

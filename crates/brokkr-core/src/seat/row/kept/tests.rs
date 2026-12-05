@@ -540,10 +540,22 @@ fn a_non_site_row_s_provider_key_is_checked_beside_its_model() {
 }
 
 #[test]
-fn costs_model_usage_rejects_non_finite_cost_bits_and_empty_entries() {
-    let nan_bits = f64::NAN.to_bits();
-    let bad_nan = format!(r#"{{"m":{{"cost_bits":{nan_bits}}}}}"#);
-    assert!(SeatRow::of_data(with(&own(&[("costs_model_usage", text(&bad_nan))]))).is_none());
+fn costs_model_usage_roundtrips_positive_infinity_and_rejects_nan_negative_and_empty_entries() {
+    // Two valid finite 1e308 per-model costs sum to +inf, matching `spent` and
+    // `costs_cost`; +inf must round-trip cleanly rather than leaving the row stale.
+    let inf_bits = f64::INFINITY.to_bits();
+    let inf_json = format!(r#"{{"m":{{"cost_bits":{inf_bits}}}}}"#);
+    let inf_row = SeatRow::of_data(with(&own(&[("costs_model_usage", text(&inf_json))])));
+    assert!(inf_row.is_some());
+
+    for bad_cost in [f64::NAN, f64::NEG_INFINITY, -1.0] {
+        let bits = bad_cost.to_bits();
+        let bad = format!(r#"{{"m":{{"cost_bits":{bits}}}}}"#);
+        assert!(
+            SeatRow::of_data(with(&own(&[("costs_model_usage", text(&bad))]))).is_none(),
+            "must reject {bad_cost}"
+        );
+    }
     assert!(SeatRow::of_data(with(&own(&[("costs_model_usage", text(r#"{"m":{}}"#))]))).is_none());
     assert!(SeatRow::of_data(with(&own(&[(
         "costs_model_usage",

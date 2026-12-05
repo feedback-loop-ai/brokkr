@@ -128,6 +128,18 @@ impl RestoredModelUsage {
             || self.cost_usd.is_some_and(|c| c > 0.0)
     }
 
+    fn has_core_fields(&self) -> bool {
+        [
+            self.uncached_input,
+            self.output,
+            self.cache_read,
+            self.cache_write,
+        ]
+        .iter()
+        .all(Option::is_some)
+            && self.cost_usd.is_some()
+    }
+
     fn merge(&mut self, other: &Self) {
         for (target, value) in [
             (&mut self.uncached_input, other.uncached_input),
@@ -192,11 +204,36 @@ fn insert_positive(map: &mut Map<String, Value>, key: &str, value: u64) {
     }
 }
 
+/// A restored `cost-state.modelUsage` map together with whether it accounts
+/// for the whole prior session cost.
+///
+/// A model absent from `entries` is treated as genuinely new to this visit
+/// only when `complete` holds (every baseline entry measured all core fields
+/// and their costs reconcile with `totalCostUSD`). Against a partial baseline,
+/// any nonzero model absent from `entries` fails closed rather than
+/// attributing prior-visit cumulative totals to this visit.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct RestoredModelBaseline {
+    pub(super) entries: BTreeMap<String, RestoredModelUsage>,
+    pub(super) complete: bool,
+}
+
 /// The newest valid `cost-state` baseline read before a resumed Claude launch.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct RestoredCostState {
     pub(super) total_cost_usd: f64,
-    pub(super) model_usage: Option<BTreeMap<String, RestoredModelUsage>>,
+    pub(super) model_usage: Option<RestoredModelBaseline>,
+}
+
+enum CostStateLine {
+    /// Not a `cost-state` record for this session (prose or foreign session).
+    Skip,
+    /// The newest matching `cost-state` record, parsed cleanly.
+    Valid(RestoredCostState),
+    /// The newest matching `cost-state` record (or a truncated `cost-state`
+    /// line) is corrupt: stop immediately rather than falling back to a stale
+    /// older baseline.
+    Corrupt,
 }
 
 /// Whether `s` satisfies `seat-record`'s `$defs/model` pattern
@@ -253,21 +290,49 @@ pub(super) fn restored_cost_state(home: &Path, session: &str) -> Option<Restored
         return None;
     }
     let body = std::fs::read_to_string(path).ok()?;
-    body.lines()
+    for line in body
+        .lines()
         .rev()
         .filter(|line| line.contains("cost-state"))
-        .find_map(|line| parse_cost_state_line(line, session))
+    {
+        match classify_cost_state_line(line, session) {
+            CostStateLine::Skip => continue,
+            CostStateLine::Valid(state) => return Some(state),
+            CostStateLine::Corrupt => return None,
+        }
+    }
+    None
 }
 
-fn parse_cost_state_line(line: &str, session: &str) -> Option<RestoredCostState> {
-    let record = serde_json::from_str::<Value>(line).ok()?;
-    let ours = record["type"] == "cost-state" && record["sessionId"] == session;
+fn is_complete_baseline(
+    entries: &BTreeMap<String, RestoredModelUsage>,
+    total_cost_usd: f64,
+) -> bool {
+    if !entries.values().all(RestoredModelUsage::has_core_fields) {
+        return false;
+    }
+    let sum: f64 = entries.values().filter_map(|u| u.cost_usd).sum();
+    (sum - total_cost_usd).abs() <= 1e-6 * total_cost_usd.max(1.0)
+}
+
+fn classify_cost_state_line(line: &str, session: &str) -> CostStateLine {
+    let Ok(record) = serde_json::from_str::<Value>(line) else {
+        return CostStateLine::Corrupt;
+    };
+    if record.get("type").and_then(Value::as_str) != Some("cost-state") {
+        return CostStateLine::Skip;
+    }
+    match record.get("sessionId").and_then(Value::as_str) {
+        Some(other) if other != session => return CostStateLine::Skip,
+        None => return CostStateLine::Corrupt,
+        Some(_) => {}
+    }
     // `serde_json` numbers are always finite (invariant pinned by
     // `serde_json_numbers_are_always_finite`), so `as_f64()` cannot yield NaN
     // or infinity.
-    let total_cost_usd = record["totalCostUSD"]
-        .as_f64()
-        .filter(|cost| ours && *cost >= 0.0)?;
+    let Some(total_cost_usd) = record["totalCostUSD"].as_f64().filter(|cost| *cost >= 0.0) else {
+        return CostStateLine::Corrupt;
+    };
     // A positive session cost with an empty or all-zero `modelUsage` baseline
     // cannot safely diff resumed `modelUsage` without double-counting Visit 1,
     // so fail closed (`None`) on `model_usage`.
@@ -276,8 +341,12 @@ fn parse_cost_state_line(line: &str, session: &str) -> Option<RestoredCostState>
         .and_then(parse_value_model_usage)
         .filter(|usage| {
             total_cost_usd == 0.0 || usage.values().any(RestoredModelUsage::has_nonzero)
+        })
+        .map(|entries| {
+            let complete = is_complete_baseline(&entries, total_cost_usd);
+            RestoredModelBaseline { entries, complete }
         });
-    Some(RestoredCostState {
+    CostStateLine::Valid(RestoredCostState {
         total_cost_usd,
         model_usage,
     })
@@ -400,18 +469,20 @@ pub(super) fn is_monotonic_from(
 
 pub(super) fn diff_against_baseline(
     current: &BTreeMap<String, RawModelUsage>,
-    baseline: &BTreeMap<String, RestoredModelUsage>,
+    baseline: &RestoredModelBaseline,
 ) -> Option<BTreeMap<String, RawModelUsage>> {
-    for (model, base) in baseline {
+    for (model, base) in &baseline.entries {
         if base.has_nonzero() && !current.contains_key(model) {
             return None;
         }
     }
     let mut deltas = BTreeMap::new();
     for (model, cur) in current {
-        let delta = match baseline.get(model) {
+        let delta = match baseline.entries.get(model) {
             Some(base) => base.delta_to(cur)?,
-            None => cur.clone(),
+            None if cur.is_zero() => RawModelUsage::default(),
+            None if baseline.complete => cur.clone(),
+            None => return None,
         };
         deltas.insert(model.clone(), delta);
     }

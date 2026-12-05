@@ -311,7 +311,7 @@ fn v9_is_strictly_additive_on_v1_through_v8_and_dispatches_at_0_17() {
 }
 
 #[test]
-fn v9_refuses_float_encoded_integers_across_tiers_subsets_and_model_usage() {
+fn v9_refuses_float_encoded_integers_on_v9_records_while_staying_additive_on_v8() {
     let cases = [
         (
             r#"{"step": "seat-turn", "turn": 1, "cache_write_5m_tokens": 1.0}"#,
@@ -326,15 +326,15 @@ fn v9_refuses_float_encoded_integers_across_tiers_subsets_and_model_usage() {
             "/cache_write_1h_tokens",
         ),
         (
-            r#"{"step": "seat-turn", "turn": 1, "cache_write_tokens": 5.0}"#,
+            r#"{"step": "seat-turn", "turn": 1, "cache_write_tokens": 5.0, "cache_write_5m_tokens": 1}"#,
             "/cache_write_tokens",
         ),
         (
-            r#"{"step": "seat-turn", "turn": 1, "input_tokens": 5, "cache_read_tokens": 10.0}"#,
+            r#"{"step": "seat-turn", "turn": 1, "cache_write_tokens": 5, "cache_write_5m_tokens": 1, "input_tokens": 5, "cache_read_tokens": 10.0}"#,
             "/cache_read_tokens",
         ),
         (
-            r#"{"step": "seat-turn", "turn": 1, "output_tokens": 5, "reasoning_output_tokens": 6.0}"#,
+            r#"{"step": "seat-turn", "turn": 1, "cache_write_tokens": 5, "cache_write_1h_tokens": 1, "output_tokens": 5, "reasoning_output_tokens": 6.0}"#,
             "/reasoning_output_tokens",
         ),
         (
@@ -360,10 +360,27 @@ fn v9_refuses_float_encoded_integers_across_tiers_subsets_and_model_usage() {
         );
     }
 
-    // Legacy v1..v8 behavior is preserved (non-strict u64 check on v8).
-    let legacy_float: Value =
-        serde_json::from_str(r#"{"step": "seat-turn", "turn": 1, "input_tokens": 1.0}"#).unwrap();
-    assert_eq!(judged(&legacy_float, SeatRecordVersion::V8), Ok(()));
+    // Strict additivity on v8: records without v9-only accounting fields (such
+    // as journals written by the tagged 0.17.0 engine under v8) are judged
+    // identically under v8 and v9, including float-encoded counts v8 admitted.
+    for raw in [
+        r#"{"step": "seat-turn", "turn": 1, "input_tokens": 1.0}"#,
+        r#"{"step": "seat-turn", "turn": 1, "cache_write_tokens": 5.0}"#,
+        r#"{"step": "seat-turn", "turn": 1, "input_tokens": 5, "cache_read_tokens": 10.0}"#,
+        r#"{"result": "complete", "output_tokens": 5.0, "reasoning_output_tokens": 6.0}"#,
+    ] {
+        let legacy_float: Value = serde_json::from_str(raw).unwrap();
+        assert_eq!(
+            judged(&legacy_float, SeatRecordVersion::V8),
+            Ok(()),
+            "{raw}"
+        );
+        assert_eq!(
+            judged(&legacy_float, SeatRecordVersion::V9),
+            Ok(()),
+            "{raw}"
+        );
+    }
 }
 
 #[test]
@@ -397,6 +414,10 @@ fn v9_multi_attempt_model_usage_fallback_agrees_between_seat_summary_and_seat_co
             "checkpoint": {
                 "step": "claude-code-session-finished",
                 "model": "claude-opus-5-5",
+                "num_turns": 2,
+                "total_cost_usd": 0.10,
+                "cache_write_tokens": 40,
+                "cache_write_5m_tokens": 40,
                 "model_usage": {"claude-opus-5-5": {"output_tokens": 10, "cost_usd": 0.10}}
             }
         }),
@@ -417,6 +438,10 @@ fn v9_multi_attempt_model_usage_fallback_agrees_between_seat_summary_and_seat_co
             "result": {
                 "result": "complete",
                 "model": "claude-opus-5-5",
+                "num_turns": 1,
+                "total_cost_usd": 0.05,
+                "cache_write_tokens": 20,
+                "cache_write_1h_tokens": 20,
                 "model_usage": {"claude-opus-5-5": {"output_tokens": 5, "cost_usd": 0.05}}
             }
         }),
@@ -428,6 +453,9 @@ fn v9_multi_attempt_model_usage_fallback_agrees_between_seat_summary_and_seat_co
     let expected = brokkr_core::seat::seat_costs(&events);
     assert_eq!(brokkr_core::seat::row::costs(&rows), expected);
     let json_costs = serde_json::to_value(&expected.0).unwrap();
+    assert_eq!(json_costs["implement"]["turns"], 3);
+    assert_eq!(json_costs["implement"]["cache_write_5m_tokens"], 40);
+    assert_eq!(json_costs["implement"]["cache_write_1h_tokens"], 20);
     assert_eq!(
         json_costs["implement"]["model_usage"]["claude-opus-5-5"]["output_tokens"],
         15

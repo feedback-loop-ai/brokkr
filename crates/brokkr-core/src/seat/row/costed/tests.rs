@@ -158,6 +158,10 @@ fn multi_attempt_model_usage_fallback_matches_between_seat_costs_and_seat_rows()
             json!({
                 "step": "claude-code-session-finished",
                 "model": "claude-opus-5-5",
+                "num_turns": 2,
+                "total_cost_usd": 0.10,
+                "cache_write_tokens": 40,
+                "cache_write_5m_tokens": 40,
                 "model_usage": {"claude-opus-5-5": {"output_tokens": 10, "cost_usd": 0.10}}
             }),
         ),
@@ -177,6 +181,10 @@ fn multi_attempt_model_usage_fallback_matches_between_seat_costs_and_seat_rows()
                 "result": {
                     "result": "complete",
                     "model": "claude-opus-5-5",
+                    "num_turns": 1,
+                    "total_cost_usd": 0.05,
+                    "cache_write_tokens": 20,
+                    "cache_write_1h_tokens": 20,
                     "model_usage": {"claude-opus-5-5": {"output_tokens": 5, "cost_usd": 0.05}}
                 }
             }),

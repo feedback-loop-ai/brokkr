@@ -458,6 +458,8 @@ fn seat_costs_drops_cache_write_tiers_when_saturation_breaks_subset_invariant() 
             }),
         )
     };
+    // Include a fourth 1h-only record AFTER u64::MAX saturation to prove tiers
+    // stay omitted rather than repopulating a partial 1h count (matching sum_usage).
     let single_effect = vec![
         event(
             EventType::EffectRequested,
@@ -467,13 +469,15 @@ fn seat_costs_drops_cache_write_tiers_when_saturation_breaks_subset_invariant() 
         turn(half, "cache_write_5m_tokens", half),
         turn(half, "cache_write_5m_tokens", half),
         turn(2, "cache_write_1h_tokens", 2),
+        turn(5, "cache_write_1h_tokens", 5),
     ];
-    // 2. Across three separate effects merged into one seat (`Usage::merge`).
+    // 2. Across four separate effects merged into one seat (`Usage::merge`).
     let mut multi_effect = Vec::new();
     for (id, total, key, val) in [
         ("fx-1", half, "cache_write_5m_tokens", half),
         ("fx-2", half, "cache_write_5m_tokens", half),
         ("fx-3", 2, "cache_write_1h_tokens", 2),
+        ("fx-4", 5, "cache_write_1h_tokens", 5),
     ] {
         multi_effect.extend(finished_effect(
             id,
@@ -494,7 +498,10 @@ fn seat_costs_drops_cache_write_tiers_when_saturation_breaks_subset_invariant() 
 }
 
 #[test]
-fn multi_attempt_effect_reads_attempt_b_result_model_usage_after_attempt_a_checkpoint() {
+fn multi_attempt_effect_falls_back_all_accounting_fields_per_attempt() {
+    // Attempt A finishes with a checkpoint (turns, cost, finishing usage + 5m tier, model_usage)
+    // and fails; Attempt B has no finishing checkpoint and succeeds via result fallback
+    // (turns, cost, finishing usage + 1h tier, model_usage). Every field must sum A + B.
     let events = vec![
         event(
             EventType::EffectRequested,
@@ -512,6 +519,12 @@ fn multi_attempt_effect_reads_attempt_b_result_model_usage_after_attempt_a_check
                 "checkpoint": {
                     "step": "claude-code-session-finished",
                     "model": "claude-opus-5-5",
+                    "num_turns": 2,
+                    "total_cost_usd": 0.10,
+                    "input_tokens": 100,
+                    "output_tokens": 10,
+                    "cache_write_tokens": 40,
+                    "cache_write_5m_tokens": 40,
                     "model_usage": {
                         "claude-opus-5-5": {"output_tokens": 10, "cost_usd": 0.10}
                     }
@@ -534,6 +547,12 @@ fn multi_attempt_effect_reads_attempt_b_result_model_usage_after_attempt_a_check
                 "result": {
                     "result": "complete",
                     "model": "claude-opus-5-5",
+                    "num_turns": 1,
+                    "total_cost_usd": 0.05,
+                    "input_tokens": 50,
+                    "output_tokens": 5,
+                    "cache_write_tokens": 20,
+                    "cache_write_1h_tokens": 20,
                     "model_usage": {
                         "claude-opus-5-5": {"output_tokens": 5, "cost_usd": 0.05}
                     }
@@ -541,8 +560,132 @@ fn multi_attempt_effect_reads_attempt_b_result_model_usage_after_attempt_a_check
             }),
         ),
     ];
-    let (costs, _) = seat_costs(&events);
-    let opus = &costs["implement"]["model_usage"]["claude-opus-5-5"];
+    let (costs, total) = seat_costs(&events);
+    let seat = &costs["implement"];
+    assert_eq!(seat["attempts"], 2);
+    assert_eq!(seat["turns"], 3);
+    assert!((seat["cost_usd"].as_f64().unwrap() - 0.15).abs() < 1e-9);
+    assert!((total - 0.15).abs() < 1e-9);
+    assert_eq!(seat["input_tokens"], 150);
+    assert_eq!(seat["output_tokens"], 15);
+    assert_eq!(seat["cache_write_tokens"], 60);
+    assert_eq!(seat["cache_write_5m_tokens"], 40);
+    assert_eq!(seat["cache_write_1h_tokens"], 20);
+    let opus = &seat["model_usage"]["claude-opus-5-5"];
     assert_eq!(opus["output_tokens"], 15);
     assert!((opus["cost_usd"].as_f64().unwrap() - 0.15).abs() < 1e-9);
+}
+
+#[test]
+fn multi_attempt_finishing_checkpoints_accumulate_across_attempts() {
+    // When Attempt B emits a finishing checkpoint twice, its second checkpoint
+    // replaces its own first without wiping Attempt A's finishing totals.
+    let two_finishing = vec![
+        event(
+            EventType::EffectRequested,
+            json!({"effect_id": "fx-two", "seat": "implement"}),
+        ),
+        event(
+            EventType::EffectStarted,
+            json!({"effect_id": "fx-two", "attempt_id": "att-a"}),
+        ),
+        event(
+            EventType::EffectCheckpointed,
+            json!({
+                "effect_id": "fx-two",
+                "attempt_id": "att-a",
+                "checkpoint": {
+                    "step": "claude-code-session-finished",
+                    "output_tokens": 10,
+                    "model_usage": {"claude-opus-5-5": {"output_tokens": 10}}
+                }
+            }),
+        ),
+        event(
+            EventType::EffectFailed,
+            json!({"effect_id": "fx-two", "attempt_id": "att-a"}),
+        ),
+        event(
+            EventType::EffectStarted,
+            json!({"effect_id": "fx-two", "attempt_id": "att-b"}),
+        ),
+        event(
+            EventType::EffectCheckpointed,
+            json!({
+                "effect_id": "fx-two",
+                "attempt_id": "att-b",
+                "checkpoint": {
+                    "step": "claude-code-session-finished",
+                    "output_tokens": 3,
+                    "model_usage": {"claude-opus-5-5": {"output_tokens": 3}}
+                }
+            }),
+        ),
+        event(
+            EventType::EffectCheckpointed,
+            json!({
+                "effect_id": "fx-two",
+                "attempt_id": "att-b",
+                "checkpoint": {
+                    "step": "claude-code-session-finished",
+                    "output_tokens": 5,
+                    "model_usage": {"claude-opus-5-5": {"output_tokens": 5}}
+                }
+            }),
+        ),
+    ];
+    let (costs, _) = seat_costs(&two_finishing);
+    assert_eq!(costs["implement"]["output_tokens"], 15);
+    assert_eq!(
+        costs["implement"]["model_usage"]["claude-opus-5-5"]["output_tokens"],
+        15
+    );
+}
+
+#[test]
+fn non_finishing_seat_turn_model_usage_does_not_suppress_result_model_usage() {
+    let events = vec![
+        event(
+            EventType::EffectRequested,
+            json!({"effect_id": "fx-turn", "seat": "implement"}),
+        ),
+        event(
+            EventType::EffectStarted,
+            json!({"effect_id": "fx-turn", "attempt_id": "att-1"}),
+        ),
+        event(
+            EventType::EffectCheckpointed,
+            json!({
+                "effect_id": "fx-turn",
+                "attempt_id": "att-1",
+                "checkpoint": {
+                    "step": "seat-turn",
+                    "turn": 1,
+                    "total_cost_usd": 0.0,
+                    "output_tokens": 4,
+                    "model_usage": {
+                        "claude-opus-5-5": {"output_tokens": 4, "cost_usd": 0.04}
+                    }
+                }
+            }),
+        ),
+        event(
+            EventType::EffectSucceeded,
+            json!({
+                "effect_id": "fx-turn",
+                "attempt_id": "att-1",
+                "result": {
+                    "result": "complete",
+                    "model": "claude-opus-5-5",
+                    "model_usage": {
+                        "claude-opus-5-5": {"output_tokens": 12, "cost_usd": 0.12}
+                    }
+                }
+            }),
+        ),
+    ];
+    let (costs, _) = seat_costs(&events);
+    let opus = &costs["implement"]["model_usage"]["claude-opus-5-5"];
+    assert_eq!(opus["output_tokens"], 12);
+    assert!((opus["cost_usd"].as_f64().unwrap() - 0.12).abs() < 1e-9);
 }

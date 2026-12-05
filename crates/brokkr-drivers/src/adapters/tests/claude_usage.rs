@@ -201,9 +201,9 @@ fn a_resumed_process_journals_its_own_cost_not_the_session_it_restored() {
         let record = json!({"type": "cost-state", "sessionId": session, "totalCostUSD": cost});
         record.to_string()
     };
-    // Newest last. A cut-off line, a negative figure, a message naming the
-    // record's type and another session's record are none of them what
-    // was restored.
+    // Newest last. A message naming the record's type and another session's
+    // record are skipped, so the newest valid record for `id` wins over an
+    // older one.
     let home = home_with(
         id,
         &[
@@ -211,14 +211,26 @@ fn a_resumed_process_journals_its_own_cost_not_the_session_it_restored() {
             state(id, 0.055_318_8),
             state("b0b0", 0.04),
             json!({"type": "user", "message": {"content": "cost-state"}}).to_string(),
-            state(id, -1.0),
-            r#"{"type": "cost-state", "sessionId": "#.to_string(),
         ],
     );
     assert_eq!(
         resumed_cost(home.path(), id, 0.057_847),
         Some(json!(0.057_847 - 0.055_318_8))
     );
+    // A corrupt newest `cost-state` row (negative cost, missing sessionId, or
+    // truncated JSON) fails closed instead of falling back to the stale older
+    // baseline and over-attributing the delta.
+    for corrupt_tail in [
+        state(id, -1.0),
+        json!({"type": "cost-state", "totalCostUSD": 0.06}).to_string(),
+        r#"{"type": "cost-state", "sessionId": "#.to_string(),
+    ] {
+        let bad = home_with(
+            id,
+            &[state(id, 0.012), state(id, 0.055_318_8), corrupt_tail],
+        );
+        assert_eq!(resumed_cost(bad.path(), id, 0.057_847), None);
+    }
     // A total below what was restored cannot be split, so it is absent.
     assert_eq!(resumed_cost(home.path(), id, 0.05), None);
     // On a cold launch (`session: None`), the result's cost is the process's own.

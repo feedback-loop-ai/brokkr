@@ -11,7 +11,7 @@ mod model_usage;
 
 use self::model_usage::{
     diff_against_baseline, format_model_usage, is_monotonic_from, read_stream_model_usage,
-    restored_cost_state, RawModelUsage, RestoredModelUsage,
+    restored_cost_state, RawModelUsage, RestoredModelBaseline,
 };
 use super::capability_calls::{onto_row, read_claude};
 #[cfg(test)]
@@ -30,19 +30,6 @@ const CACHE_WRITE: &str = "cache_write_tokens";
 const CACHE_WRITE_5M: &str = "cache_write_5m_tokens";
 const CACHE_WRITE_1H: &str = "cache_write_1h_tokens";
 
-/// A claude stream's fold across its `result`s.
-///
-/// A `result` reports its own query's usage and turn count, not the
-/// session's. A message queued into the session (a background task's
-/// notice) runs another query, and that query ends in a result of its
-/// own. Measured on Claude Code 2.1.302 (2026-10-18): a session whose
-/// background task finished reported 33,845 cache reads over two turns,
-/// then 22,923 over one, and `modelUsage` carried both. So the results
-/// are summed. `modelUsage` is no substitute: on `--resume` it also
-/// carries the earlier process's usage, as `total_cost_usd` does. Kept
-/// last-result-only, a seat journaled 310,250 of its 26,882,705 cache
-/// reads and one of its turns (swarmail, epic-120-batch-1-of-6-smtp-
-/// and-p-2c675a1a).
 /// Monotonicity state for cumulative `result.total_cost_usd` across queued
 /// `result` rows inside one Claude process.
 #[derive(Default)]
@@ -63,6 +50,19 @@ enum CumulativeModelUsage {
     Inconsistent,
 }
 
+/// A claude stream's fold across its `result`s.
+///
+/// A `result` reports its own query's usage and turn count, not the
+/// session's. A message queued into the session (a background task's
+/// notice) runs another query, and that query ends in a result of its
+/// own. Measured on Claude Code 2.1.302 (2026-10-18): a session whose
+/// background task finished reported 33,845 cache reads over two turns,
+/// then 22,923 over one, and `modelUsage` carried both. So the results
+/// are summed. `modelUsage` is no substitute: on `--resume` it also
+/// carries the earlier process's usage, as `total_cost_usd` does. Kept
+/// last-result-only, a seat journaled 310,250 of its 26,882,705 cache
+/// reads and one of its turns (swarmail, epic-120-batch-1-of-6-smtp-
+/// and-p-2c675a1a).
 #[derive(Default)]
 pub(crate) struct ClaudeFold {
     /// Assistant records counted: the live turn count until a result.
@@ -79,7 +79,7 @@ pub(crate) struct ClaudeFold {
     /// The per-model cumulative usage a resumed process started from, read
     /// from the newest valid `cost-state` record before launch; `None` on a
     /// cold launch or when no valid `cost-state.modelUsage` existed.
-    restored_model_usage: Option<BTreeMap<String, RestoredModelUsage>>,
+    restored_model_usage: Option<RestoredModelBaseline>,
     /// High-water cumulative `total_cost_usd` across `result` rows; latches
     /// `Inconsistent` if any subsequent `result` regresses.
     cumulative_cost: CumulativeCost,
@@ -102,6 +102,13 @@ impl ClaudeFold {
     /// read (for example after an earlier visit crashed before flushing
     /// `cost-state`), cumulative `total_cost_usd` and `model_usage` fail
     /// closed (omitted) while incremental `result.usage` tokens remain intact.
+    ///
+    /// The transcript is a weaker source than the stream, as the dsh tail is:
+    /// the seat can write its own home, so only the numeric cost and per-model
+    /// baseline counters are read from the unique `<session>.jsonl` before
+    /// launch, nothing but subtraction is derived from them, any missing,
+    /// ambiguous, corrupt, partial, or regressed baseline fails closed, and at
+    /// worst the record holds a baseline a compromised seat chose.
     pub(crate) fn rejoining(home: &Path, session: Option<&str>) -> ClaudeFold {
         let rejoining = session.is_some();
         let state = session.and_then(|session| restored_cost_state(home, session));
@@ -125,10 +132,6 @@ impl ClaudeFold {
         repeat
     }
 
-    /// One `result` folded: its usage, thinking count and turns added to
-    /// what earlier results settled, and the sums written over the live
-    /// estimate, which repeats a message's usage per content block and
-    /// reads its output before it is final.
     /// Whether the stream has observed any assistant turn or settled `result`
     /// row, used by `claude`/`lanetally` and `qoder` to absorb a prompt
     /// `BrokenPipe` when the child exited 0 after producing work or a result.
@@ -136,6 +139,10 @@ impl ClaudeFold {
         self.turns > 0 || self.settled_result
     }
 
+    /// One `result` folded: its usage, thinking count and turns added to
+    /// what earlier results settled, and the sums written over the live
+    /// estimate, which repeats a message's usage per content block and
+    /// reads its output before it is final.
     pub(super) fn settle(&mut self, event: &Row<'_>, session_meta: &mut Map<String, Value>) {
         self.settled_result = true;
         let mut reported = claude_usage(event.at("/usage"));
@@ -188,7 +195,9 @@ impl ClaudeFold {
             .number("/total_cost_usd")
             .filter(|total| *total >= 0.0)
         else {
-            if event.has("/total_cost_usd") {
+            if event.has("/total_cost_usd")
+                || matches!(self.cumulative_cost, CumulativeCost::Seen(_))
+            {
                 self.cumulative_cost = CumulativeCost::Inconsistent;
                 session_meta.remove("total_cost_usd");
             } else if self.rejoining {
@@ -224,6 +233,22 @@ impl ClaudeFold {
         }
     }
 
+    fn fail_model_usage(&mut self, session_meta: &mut Map<String, Value>) {
+        self.cumulative_model_usage = CumulativeModelUsage::Inconsistent;
+        session_meta.remove("model_usage");
+    }
+
+    fn deltas_exceed_own_cost(&self, deltas: &BTreeMap<String, RawModelUsage>) -> bool {
+        let (CumulativeCost::Seen(total), Some(restored_cost)) =
+            (&self.cumulative_cost, self.restored_cost)
+        else {
+            return false;
+        };
+        let delta_cost: f64 = deltas.values().map(|u| u.cost_usd).sum();
+        let own_cost = total - restored_cost;
+        delta_cost > own_cost + 1e-6 * total.max(1.0)
+    }
+
     fn settle_model_usage(&mut self, event: &Row<'_>, session_meta: &mut Map<String, Value>) {
         if matches!(
             self.cumulative_model_usage,
@@ -233,19 +258,22 @@ impl ClaudeFold {
             return;
         }
         if !event.has("/modelUsage") {
+            if matches!(self.cumulative_model_usage, CumulativeModelUsage::Seen(_)) {
+                self.fail_model_usage(session_meta);
+            } else {
+                session_meta.remove("model_usage");
+            }
             return;
         }
         let Some(current) = read_stream_model_usage(event, self.rejoining) else {
-            self.cumulative_model_usage = CumulativeModelUsage::Inconsistent;
-            session_meta.remove("model_usage");
+            self.fail_model_usage(session_meta);
             return;
         };
         if matches!(
             &self.cumulative_model_usage,
             CumulativeModelUsage::Seen(prev) if !is_monotonic_from(&current, prev)
         ) {
-            self.cumulative_model_usage = CumulativeModelUsage::Inconsistent;
-            session_meta.remove("model_usage");
+            self.fail_model_usage(session_meta);
             return;
         }
         let deltas = if self.rejoining {
@@ -254,10 +282,13 @@ impl ClaudeFold {
                 return;
             };
             let Some(deltas) = diff_against_baseline(&current, restored) else {
-                self.cumulative_model_usage = CumulativeModelUsage::Inconsistent;
-                session_meta.remove("model_usage");
+                self.fail_model_usage(session_meta);
                 return;
             };
+            if self.deltas_exceed_own_cost(&deltas) {
+                self.fail_model_usage(session_meta);
+                return;
+            }
             deltas
         } else {
             current.clone()
