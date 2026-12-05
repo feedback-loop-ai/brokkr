@@ -521,25 +521,22 @@ fn a_fixture_checkpoint_keeps_the_facts_its_record_states() {
     let (_dir, mut store) = store();
     crate::test_support::planted_fixtures(&store);
     store.checkpoint_behind_with(|_| {}).unwrap();
+    let mut expected = vec![
+        Value::Integer(1_788_127_917_000),
+        text("intake"),
+        Value::Real(0.8165567999999999),
+        Value::Integer(1),
+    ];
+    expected.extend(std::iter::repeat_n(Value::Null, 7));
+    expected.extend([
+        Value::Integer(1),
+        Value::Integer(0),
+        Value::Integer(0),
+        Value::Integer(1),
+    ]);
     assert_eq!(
         kept(&store, "tui-graph-the-selection-box-gets-80f98deb", 25),
-        [
-            Value::Integer(1_788_127_917_000),
-            text("intake"),
-            Value::Real(0.8165567999999999),
-            Value::Integer(1),
-            Value::Null,
-            Value::Null,
-            Value::Null,
-            Value::Null,
-            Value::Null,
-            Value::Null,
-            Value::Null,
-            Value::Integer(1),
-            Value::Integer(0),
-            Value::Integer(0),
-            Value::Integer(1),
-        ]
+        expected
     );
 }
 

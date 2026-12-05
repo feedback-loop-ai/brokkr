@@ -205,7 +205,7 @@ fn resume_deltas_visit2_and_visit3_against_cost_state_without_double_counting() 
     let v1_opus = model_entry(58, 95_240, 2_454_100, 139_270, 3.5100);
     let v2_opus = model_entry(90, 118_570, 5_513_271, 211_012, 5.1625);
     let v1_state = cost_state(id, 3.5100, json!({"claude-opus-5-5": v1_opus}));
-    let home = home_with(id, &[v1_state.clone()]);
+    let home = home_with(id, std::slice::from_ref(&v1_state));
 
     let v2_result = json!({
         "type": "result",
@@ -357,7 +357,7 @@ fn resumed_process_fails_closed_on_missing_corrupt_or_regressed_cost_state() {
     // incremental usage stays intact.
     let truncated = home_with(id, &[r#"{"type":"cost-state","sessionId":"#.to_string()]);
     let mut fold = ClaudeFold::rejoining(truncated.path(), Some(id));
-    let meta = fold_events(&mut fold, &[result.clone()]);
+    let meta = fold_events(&mut fold, std::slice::from_ref(&result));
     assert!(meta.get("total_cost_usd").is_none());
     assert!(meta.get("model_usage").is_none());
     assert_eq!(meta["input_tokens"], 5_020);
@@ -368,7 +368,7 @@ fn resumed_process_fails_closed_on_missing_corrupt_or_regressed_cost_state() {
     let legacy = json!({"type": "cost-state", "sessionId": id, "totalCostUSD": 3.50}).to_string();
     let legacy_home = home_with(id, &[legacy]);
     let mut fold = ClaudeFold::rejoining(legacy_home.path(), Some(id));
-    let meta = fold_events(&mut fold, &[result.clone()]);
+    let meta = fold_events(&mut fold, std::slice::from_ref(&result));
     assert_close(&meta["total_cost_usd"], 1.50);
     assert!(meta.get("model_usage").is_none());
     assert_eq!(meta["output_tokens"], 300);
@@ -381,7 +381,7 @@ fn resumed_process_fails_closed_on_missing_corrupt_or_regressed_cost_state() {
     );
     let regressed_home = home_with(id, &[regressed]);
     let mut fold = ClaudeFold::rejoining(regressed_home.path(), Some(id));
-    let meta = fold_events(&mut fold, &[result.clone()]);
+    let meta = fold_events(&mut fold, std::slice::from_ref(&result));
     assert!(meta.get("model_usage").is_none());
     assert_eq!(meta["input_tokens"], 5_020);
 

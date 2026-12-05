@@ -686,100 +686,49 @@ fn costs_round_trips_v9_cache_write_tiers_and_model_usage_through_rows_and_journ
     store
         .create_run(run, "accounting", "self", &manifest)
         .unwrap();
-    store
-        .append_next(
-            run,
+    let checkpoint = json!({
+        "step": "claude-code-session-finished",
+        "model": "claude-opus-5-5",
+        "effort": "high",
+        "num_turns": 12,
+        "input_tokens": 900_050,
+        "output_tokens": 14_200,
+        "cache_read_tokens": 900_000,
+        "cache_write_tokens": 82_500,
+        "cache_write_5m_tokens": 2_500,
+        "cache_write_1h_tokens": 80_000,
+        "total_cost_usd": 2.15,
+        "model_usage": {
+            "claude-opus-5-5": {"input_tokens": 900_050, "output_tokens": 14_200, "cost_usd": 2.00},
+            "claude-sonnet-5-5": {"input_tokens": 35_000, "output_tokens": 800, "cost_usd": 0.15}
+        }
+    });
+    for (kind, payload) in [
+        (
             EventType::RunStarted,
-            json!({
-                "feature": "accounting",
-                "manifest": {"engine": "0.17.0", "bundle_name": "self"}
-            }),
-            None,
-            None,
-        )
-        .unwrap();
-    store
-        .append_next(
-            run,
+            json!({"feature": "accounting", "manifest": manifest}),
+        ),
+        (
             EventType::EffectRequested,
-            json!({"effect_id": "eff-1", "phase": "implement", "seat": "implement"}),
-            None,
-            None,
-        )
-        .unwrap();
-    store
-        .append_next(
-            run,
+            json!({"effect_id": "e1", "phase": "work", "seat": "work"}),
+        ),
+        (
             EventType::EffectStarted,
-            json!({"effect_id": "eff-1", "attempt_id": "att-1"}),
-            None,
-            None,
-        )
-        .unwrap();
-    store
-        .append_next(
-            run,
+            json!({"effect_id": "e1", "attempt_id": "a1"}),
+        ),
+        (
             EventType::EffectCheckpointed,
-            json!({
-                "effect_id": "eff-1",
-                "attempt_id": "att-1",
-                "checkpoint": {
-                    "step": "claude-code-session-finished",
-                    "model": "claude-opus-5-5",
-                    "effort": "high",
-                    "num_turns": 16,
-                    "input_tokens": 3_059_203,
-                    "output_tokens": 23_330,
-                    "cache_read_tokens": 3_059_171,
-                    "cache_write_tokens": 71_742,
-                    "cache_write_5m_tokens": 1_742,
-                    "cache_write_1h_tokens": 70_000,
-                    "total_cost_usd": 1.7525,
-                    "model_usage": {
-                        "claude-opus-5-5": {
-                            "input_tokens": 3_059_203,
-                            "output_tokens": 23_330,
-                            "cache_read_tokens": 3_059_171,
-                            "cache_write_tokens": 71_742,
-                            "cost_usd": 1.6525
-                        },
-                        "claude-haiku-4-5": {
-                            "input_tokens": 50_000,
-                            "output_tokens": 1_200,
-                            "cache_read_tokens": 40_000,
-                            "cost_usd": 0.10
-                        }
-                    }
-                }
-            }),
-            None,
-            None,
-        )
-        .unwrap();
-    store
-        .append_next(
-            run,
+            json!({"effect_id": "e1", "attempt_id": "a1", "checkpoint": checkpoint}),
+        ),
+        (
             EventType::EffectSucceeded,
-            json!({
-                "effect_id": "eff-1",
-                "attempt_id": "att-1",
-                "result": {
-                    "result": "complete",
-                    "model": "claude-opus-5-5",
-                    "effort": "high"
-                }
-            }),
-            None,
-            None,
-        )
-        .unwrap();
-    store
-        .append_next(run, EventType::RunCompleted, json!({}), None, None)
-        .unwrap();
+            json!({"effect_id": "e1", "attempt_id": "a1", "result": {"result": "complete", "model": "claude-opus-5-5"}}),
+        ),
+        (EventType::RunCompleted, json!({})),
+    ] {
+        store.append_next(run, kind, payload, None, None).unwrap();
+    }
 
-    // SeatRows::Current path (SQLite projection) and SeatRows::Stale path (raw journal)
-    // must produce byte-identical JSON with cache_write_5m_tokens, cache_write_1h_tokens,
-    // and multi-model model_usage.
     let opened = store.open_run(run).unwrap();
     assert!(matches!(
         store.seat_rows_at(run, &opened).unwrap(),
@@ -795,16 +744,16 @@ fn costs_round_trips_v9_cache_write_tiers_and_model_usage_through_rows_and_journ
     assert_eq!(from_rows, from_journal);
 
     let parsed: Value = serde_json::from_str(&from_rows).unwrap();
-    let seat = &parsed["seats"]["implement"];
-    assert_eq!(seat["cache_write_tokens"], 71_742);
-    assert_eq!(seat["cache_write_5m_tokens"], 1_742);
-    assert_eq!(seat["cache_write_1h_tokens"], 70_000);
+    let seat = &parsed["seats"]["work"];
+    assert_eq!(seat["cache_write_tokens"], 82_500);
+    assert_eq!(seat["cache_write_5m_tokens"], 2_500);
+    assert_eq!(seat["cache_write_1h_tokens"], 80_000);
     assert_eq!(
         seat["model_usage"]["claude-opus-5-5"]["input_tokens"],
-        3_059_203
+        900_050
     );
     assert_eq!(
-        seat["model_usage"]["claude-haiku-4-5"]["input_tokens"],
-        50_000
+        seat["model_usage"]["claude-sonnet-5-5"]["input_tokens"],
+        35_000
     );
 }
