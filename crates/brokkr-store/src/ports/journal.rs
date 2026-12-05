@@ -199,19 +199,6 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
             .ok_or(ChainError::SeqOverflow {
                 after: expected_head.0,
             })?;
-        let mut events = self.event_log.read_stream(run_id, 1)?;
-        verify_chain_after(run_id, 0, ZERO_HASH, &events)?;
-        let (found_seq, found_hash) = events
-            .last()
-            .map_or((0, ZERO_HASH), |last| (last.seq, last.event_hash.as_str()));
-        if found_seq != expected_head.0 || found_hash != expected_head.1 {
-            return Err(StoreError::HeadMoved {
-                expected_seq: expected_head.0,
-                found_seq,
-            });
-        }
-        super::refuse_after_terminal(run_id, &events, &[event.event_type])?;
-        super::validate_started_manifest(run_id, event.event_type, &event.payload)?;
         let manifest = self.event_log.manifest(run_id)?;
         let envelope = event.seal(
             run_id,
@@ -219,12 +206,65 @@ impl<E: EventLog, P: ProjectionStore, C: CoordinationStore> Journal<E, P, C> {
             uuid::Uuid::new_v4().to_string(),
             expected_head.1,
         );
-        super::validate_seat_records(&manifest, &events, std::slice::from_ref(&envelope))?;
+        let batch = std::slice::from_ref(&envelope);
         self.event_log
-            .append_envelopes(run_id, expected_head, std::slice::from_ref(&envelope))?;
-        events.push(envelope.clone());
-        self.apply_projections(run_id, &manifest, &events)?;
+            .append_envelopes(run_id, expected_head, batch)?;
+        self.apply_appended_projection(run_id, &manifest, &envelope)?;
         Ok(envelope)
+    }
+
+    fn apply_appended_projection(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        envelope: &EventEnvelope,
+    ) -> Result<(), StoreError> {
+        let first_try = self.projections.apply_envelopes(
+            run_id,
+            Some(manifest),
+            std::slice::from_ref(envelope),
+        );
+        let after_suffix = match first_try {
+            Ok(()) => return Ok(()),
+            Err(StoreError::Chain(ChainError::SeqGap { expected, .. }))
+                if expected >= 1 && expected < envelope.seq =>
+            {
+                self.catchup_projection(run_id, manifest, expected, envelope)
+            }
+            Err(other) => Err(other),
+        };
+        let final_res = match after_suffix {
+            Ok(()) => return Ok(()),
+            Err(StoreError::DivergentEventLog { .. }) => {
+                self.load_verified(run_id).and_then(|full| {
+                    self.projections
+                        .apply_envelopes(run_id, Some(manifest), &full)
+                })
+            }
+            Err(other) => Err(other),
+        };
+        final_res.map_err(|source| StoreError::ProjectionLag {
+            run_id: run_id.to_string(),
+            source: Box::new(source),
+        })
+    }
+
+    fn catchup_projection(
+        &self,
+        run_id: &str,
+        manifest: &Value,
+        expected: u64,
+        envelope: &EventEnvelope,
+    ) -> Result<(), StoreError> {
+        let events = if expected == 1 {
+            self.load_verified(run_id)?
+        } else {
+            let mut suffix = self.event_log.read_stream(run_id, expected)?;
+            suffix.retain(|event| event.seq <= envelope.seq);
+            suffix
+        };
+        self.projections
+            .apply_envelopes(run_id, Some(manifest), &events)
     }
 
     fn apply_projections(

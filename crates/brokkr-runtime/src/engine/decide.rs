@@ -11,7 +11,7 @@ use std::path::Path;
 use brokkr_core::envelope::EventType;
 use brokkr_core::findings::{bind_journaled, CheckedHead, ResidualPair};
 use brokkr_core::fold::{computed_inputs, RunState};
-use brokkr_core::policy::{Outcome, CHANGE, CONSECUTIVE_FAILURES, VISIT_PREFIX};
+use brokkr_core::policy::{Outcome, RuleSeverity, CHANGE, CONSECUTIVE_FAILURES, VISIT_PREFIX};
 use brokkr_core::realms::LEGACY_REALM_KEY;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
@@ -84,19 +84,17 @@ impl Engine {
             .or_else(|| observation.map(ToString::to_string))
             .or_else(|| word_problem(seat, state, &raw_result));
         if let Some(problem) = problem {
-            self.append(
-                EventType::TransitionDecided,
-                json!({
-                    "from": phase,
-                    "result": "__schema-invalid__",
-                    "rule_id": null,
-                    "next": null,
-                    "severity": null,
-                    "inputs": {"raw_result": raw_result},
-                    "problem": format!("result failed schema validation: {problem}"),
-                }),
-                None,
-            )?;
+            let inputs = super::payloads::schema_invalid_inputs(raw_result);
+            let payload = super::payloads::into_value(&super::payloads::TransitionDecidedPayload {
+                from: &phase,
+                result: "__schema-invalid__",
+                rule_id: None,
+                next: None,
+                severity: None,
+                inputs: &inputs,
+                problem: Some(format!("result failed schema validation: {problem}")),
+            });
+            self.append(EventType::TransitionDecided, payload, None)?;
             return Ok(());
         }
 
@@ -299,10 +297,16 @@ impl Engine {
         inputs: &Map<String, Value>,
         object: &Map<String, Value>,
     ) -> Value {
-        // No ruling: the pair matched no rule, or the machine refused one.
-        let unruled = |problem: String| {
-            json!({"from": phase, "result": result, "rule_id": null, "next": null,
-                   "severity": null, "inputs": inputs, "problem": problem})
+        let decided = |rule_id, next, severity, problem| {
+            super::payloads::into_value(&super::payloads::TransitionDecidedPayload {
+                from: phase,
+                result,
+                rule_id,
+                next,
+                severity,
+                inputs,
+                problem,
+            })
         };
         match self.bundle.machine.evaluate(phase, result, inputs) {
             Outcome::Ruling {
@@ -319,29 +323,20 @@ impl Engine {
                 // seat is asked, no seat attests (decision 0001).
                 let failures = artifact_failures(&self.workdir(), &requires_artifacts);
                 if failures.is_empty() {
-                    json!({
-                        "from": phase,
-                        "result": result,
-                        "rule_id": rule_id,
-                        "next": next_phase,
-                        "severity": severity,
-                        "inputs": inputs,
-                        "problem": null,
-                    })
+                    let severity = RuleSeverity::named(&severity)
+                        .expect("validated phase-machine ruling carries a RuleSeverity");
+                    decided(Some(&rule_id), Some(&next_phase), Some(severity), None)
                 } else {
                     // Severity is a property of a taken transition; none
                     // is taken. rule_id stays: the rule DID match, and
                     // that identity distinguishes a gate block from
                     // an unmatched pair in the journal.
-                    json!({
-                        "from": phase,
-                        "result": result,
-                        "rule_id": rule_id,
-                        "next": null,
-                        "severity": null,
-                        "inputs": inputs,
-                        "problem": artifact_problem(&rule_id, &failures),
-                    })
+                    decided(
+                        Some(&rule_id),
+                        None,
+                        None,
+                        Some(artifact_problem(&rule_id, &failures)),
+                    )
                 }
             }
             // A rule-driven park (decision 0022). The v1 event vocabulary
@@ -349,17 +344,14 @@ impl Engine {
             // exactly "a rule matched and no transition was taken" — the
             // shape the artifact gate writes. `severity` stays null
             // because severity is a property of a taken transition.
-            Outcome::Park { rule_id, reason } => json!({
-                "from": phase,
-                "result": result,
-                "rule_id": rule_id,
-                "next": null,
-                "severity": null,
-                "inputs": inputs,
-                "problem": park_problem(object, &reason),
-            }),
-            Outcome::Unmatched => unruled("no rule matched".to_string()),
-            Outcome::Refused { problem } => unruled(problem.to_string()),
+            Outcome::Park { rule_id, reason } => decided(
+                Some(&rule_id),
+                None,
+                None,
+                Some(park_problem(object, &reason).to_string()),
+            ),
+            Outcome::Unmatched => decided(None, None, None, Some("no rule matched".to_string())),
+            Outcome::Refused { problem } => decided(None, None, None, Some(problem.to_string())),
         }
     }
 }

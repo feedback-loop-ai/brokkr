@@ -7,7 +7,7 @@ use brokkr_core::envelope::EventType;
 use brokkr_core::findings::EngineMarker;
 use brokkr_core::realms::Boundary;
 use brokkr_store::{SeatRecordError, StoreError};
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use super::super::{stamp_boundary, Engine, EngineError};
 use super::{SequenceRun, StepAt};
@@ -50,19 +50,18 @@ impl Engine {
             .unwrap_or("not reported")
             .to_string();
         let marker = stamp_boundary(
-            EngineMarker::StepFinished.record(json!({
-                "step_name": at.step.name,
-                "member": at.step.name,
-                "model": model,
-                "result": result,
-            })),
+            EngineMarker::StepFinished.record(crate::engine::payloads::into_value(
+                &crate::engine::payloads::StepFinishedMarker {
+                    step_name: &at.step.name,
+                    member: &at.step.name,
+                    model: &model,
+                    result,
+                },
+            )),
             boundary,
         );
-        let payload = json!({
-            "effect_id": run.effect_id,
-            "attempt_id": run.attempt_id,
-            "checkpoint": marker,
-        });
+        let payload =
+            crate::engine::payloads::effect_checkpointed(run.effect_id, run.attempt_id, &marker);
         let attempt_id = Some(run.attempt_id.to_string());
         match self.append(EventType::EffectCheckpointed, payload, attempt_id) {
             Ok(_) => Ok(Ok(())),

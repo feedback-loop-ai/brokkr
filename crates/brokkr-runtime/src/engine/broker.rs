@@ -312,11 +312,8 @@ impl Engine {
             }
             Err(refusal) => refusal,
         };
-        let failed = serde_json::json!({
-            "effect_id": attempt.effect,
-            "attempt_id": attempt.attempt,
-            "error": refusal.to_string(),
-        });
+        let error = refusal.to_string();
+        let failed = super::payloads::effect_failed(attempt.effect, attempt.attempt, &error);
         let id = Some(attempt.attempt.to_string());
         self.append(EventType::EffectFailed, failed, id)?;
         Ok(false)

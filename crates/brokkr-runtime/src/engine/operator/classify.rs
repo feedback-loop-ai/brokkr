@@ -13,7 +13,6 @@ use brokkr_core::fold::Status;
 use brokkr_core::summary::Account;
 use brokkr_core::EventEnvelope;
 use brokkr_store::Store;
-use serde_json::json;
 use uuid::Uuid;
 
 use super::ending::{checked, Named, Shaped, Verb};
@@ -102,14 +101,14 @@ pub(super) fn classified(
     shaped: &Shaped,
     ask: &Named,
 ) -> Result<EventEnvelope, EngineError> {
-    let mut args = shaped.args();
-    args["reason"] = json!(ask.reason);
-    let payload = json!({
-        "command_id": Uuid::new_v4().to_string(),
-        "command": CLASSIFY,
-        "operator": ask.operator,
-        "args": args,
-    });
+    let command_id = Uuid::new_v4().to_string();
+    let payload =
+        crate::engine::payloads::into_value(&crate::engine::payloads::OperatorCommandedPayload {
+            command_id: &command_id,
+            command: CLASSIFY,
+            operator: ask.operator,
+            args: shaped.args_with_reason(ask.reason),
+        });
     // A head that moved comes back in the store's own words — `head
     // moved: expected seq N, found seq M` — rather than paraphrased into
     // a refusal of this verb's own. Nothing was written either way, and

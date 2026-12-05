@@ -1,0 +1,299 @@
+//! Bounded head-tip verification and append-batch validation shared across
+//! SQLite, PostgreSQL, and in-memory [`super::EventLog`] implementations
+//! (decision 0071 ruling 5; `#1515`).
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use brokkr_core::canonical::ZERO_HASH;
+use brokkr_core::envelope::{ChainError, EventEnvelope, EventType, EVENT_SCHEMA_VERSION};
+use brokkr_core::fold::{lawful_after_terminal, terminal_event, Status};
+use serde_json::Value;
+
+use crate::{seat_record, SeatRecordVersion, StoreError};
+
+use super::{validate_started_manifests, verify_chain_checked};
+
+/// A stored event row `(sql_seq, sql_hash, envelope)` passed to
+/// [`verify_stored_head`].
+#[doc(hidden)]
+pub struct StoredHeadRow<'a> {
+    pub sql_seq: i64,
+    pub sql_hash: &'a str,
+    pub envelope: &'a EventEnvelope,
+}
+
+/// Result of probing existing stored events for the run's first `run/started`
+/// event, distinguishing "no `run/started` yet" from "first `run/started`
+/// existed without `/manifest/engine`" (decision 0071 ruling 3).
+#[doc(hidden)]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FirstStarted {
+    None,
+    Found(Option<String>),
+}
+
+pub(super) fn verify_stored_row(run_id: &str, row: &StoredHeadRow<'_>) -> Result<(), StoreError> {
+    if row.sql_seq < 1 {
+        return Err(StoreError::RowBeforeChain {
+            run_id: run_id.to_string(),
+            seq: row.sql_seq,
+        });
+    }
+    if row.envelope.run_id != run_id {
+        return Err(StoreError::Chain(ChainError::ForeignRun {
+            seq: row.envelope.seq,
+        }));
+    }
+    if row.sql_seq as u64 != row.envelope.seq {
+        return Err(StoreError::Chain(ChainError::SeqGap {
+            seq: row.envelope.seq,
+            expected: row.sql_seq as u64,
+        }));
+    }
+    if row.sql_hash != row.envelope.event_hash
+        || row.envelope.event_hash != row.envelope.compute_hash()
+    {
+        return Err(StoreError::Chain(ChainError::BadHash {
+            seq: row.envelope.seq,
+        }));
+    }
+    if row.envelope.event_schema_version != EVENT_SCHEMA_VERSION {
+        return Err(StoreError::Chain(ChainError::BadSchemaVersion {
+            seq: row.envelope.seq,
+            found: row.envelope.event_schema_version,
+        }));
+    }
+    Ok(())
+}
+
+/// Verify the stored head `tail` (up to the two highest rows in descending
+/// `seq` order) against `row_count` and `run_id` in bounded reads, refusing
+/// missing interior rows (`row_count != head_seq`) and broken head-to-previous
+/// links, and returning `(head_seq, head_hash)`.
+#[doc(hidden)]
+pub fn verify_stored_head(
+    run_id: &str,
+    row_count: u64,
+    tail: &[StoredHeadRow<'_>],
+) -> Result<(u64, String), StoreError> {
+    let Some(head) = tail.first() else {
+        if row_count != 0 {
+            return Err(StoreError::Chain(ChainError::SeqGap {
+                seq: 0,
+                expected: row_count,
+            }));
+        }
+        return Ok((0, ZERO_HASH.to_string()));
+    };
+    verify_stored_row(run_id, head)?;
+    if row_count != head.envelope.seq {
+        return Err(StoreError::Chain(ChainError::SeqGap {
+            seq: head.envelope.seq,
+            expected: row_count,
+        }));
+    }
+    if head.envelope.seq == 1 {
+        if head.envelope.previous_hash != ZERO_HASH {
+            return Err(StoreError::Chain(ChainError::BrokenChain {
+                seq: 1,
+                prev_seq: 0,
+            }));
+        }
+    } else {
+        let Some(prev) = tail.get(1) else {
+            return Err(StoreError::Chain(ChainError::SeqGap {
+                seq: head.envelope.seq,
+                expected: head.envelope.seq - 1,
+            }));
+        };
+        verify_stored_row(run_id, prev)?;
+        if prev.envelope.seq != head.envelope.seq - 1 {
+            return Err(StoreError::Chain(ChainError::SeqGap {
+                seq: head.envelope.seq,
+                expected: prev.envelope.seq + 1,
+            }));
+        }
+        if head.envelope.previous_hash != prev.envelope.event_hash {
+            return Err(StoreError::Chain(ChainError::BrokenChain {
+                seq: head.envelope.seq,
+                prev_seq: prev.envelope.seq,
+            }));
+        }
+    }
+    Ok((head.envelope.seq, head.envelope.event_hash.clone()))
+}
+
+/// Verify decoded `(sql_seq, sql_hash, envelope)` head-tail rows via
+/// [`verify_stored_head`].
+#[doc(hidden)]
+pub fn verify_decoded_head(
+    run_id: &str,
+    row_count: u64,
+    decoded: &[(i64, String, EventEnvelope)],
+) -> Result<(u64, String), StoreError> {
+    let tail: Vec<StoredHeadRow<'_>> = decoded
+        .iter()
+        .map(|(sql_seq, sql_hash, envelope)| StoredHeadRow {
+            sql_seq: *sql_seq,
+            sql_hash,
+            envelope,
+        })
+        .collect();
+    verify_stored_head(run_id, row_count, &tail)
+}
+
+/// Refuse any non-annotation event in `incoming` once `terminal` (from the
+/// existing run or an earlier event in `incoming`) has been reached.
+pub(crate) fn refuse_after_terminal_from(
+    run_id: &str,
+    mut terminal: Option<Status>,
+    incoming: &[EventEnvelope],
+) -> Result<(), StoreError> {
+    for envelope in incoming {
+        if let Some(status) = terminal {
+            if !lawful_after_terminal(envelope.event_type) {
+                return Err(StoreError::AfterTerminal {
+                    run_id: run_id.to_string(),
+                    status,
+                    event_type: envelope.event_type,
+                });
+            }
+        } else {
+            terminal = terminal_event(envelope.event_type);
+        }
+    }
+    Ok(())
+}
+
+/// Inspect a single envelope for `run/started` and its embedded
+/// `/manifest/engine`, returning [`FirstStarted::Found`] even when the
+/// manifest omits `engine` so callers never scan past the first `run/started`.
+#[doc(hidden)]
+pub fn first_started_of(envelope: &EventEnvelope) -> FirstStarted {
+    if envelope.event_type != EventType::RunStarted {
+        return FirstStarted::None;
+    }
+    let engine = envelope
+        .payload
+        .pointer("/manifest/engine")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
+    FirstStarted::Found(engine)
+}
+
+/// Find the first `run/started` event in `envelopes` (matching export's
+/// `seat_record::version_of_events`), inspecting only that first `run/started`
+/// and never skipping past an empty manifest to a later `run/started`.
+#[doc(hidden)]
+pub fn first_started_in(envelopes: &[EventEnvelope]) -> FirstStarted {
+    envelopes
+        .iter()
+        .find(|event| event.event_type == EventType::RunStarted)
+        .map_or(FirstStarted::None, first_started_of)
+}
+
+/// Record any engine-marked settled member from a checkpoint `payload` into
+/// `marked` when its `attempt_id` is in `attempts`.
+#[doc(hidden)]
+pub fn record_marked_checkpoint(
+    marked: &mut BTreeMap<String, BTreeSet<String>>,
+    event_type: EventType,
+    payload: &Value,
+    attempts: &BTreeSet<&str>,
+) {
+    let Some(member) = seat_record::marked_member(event_type, payload) else {
+        return;
+    };
+    let attempt = payload["attempt_id"].as_str().unwrap_or_default();
+    if attempts.contains(attempt) {
+        marked
+            .entry(attempt.to_owned())
+            .or_default()
+            .insert(member.to_owned());
+    }
+}
+
+/// Engine-marked settled members grouped by `attempt_id`.
+type MarkedMembers = BTreeMap<String, BTreeSet<String>>;
+
+/// Bounded backend queries invoked by [`validate_append_batch_bounded`] inside
+/// an `EventLog::append_envelopes` transaction so only the tip, terminal index,
+/// and (when required by a seat record) the first `run/started` / target
+/// attempt checkpoints are read — never the full stream.
+#[doc(hidden)]
+pub struct BoundedAppendChecks<Ctx> {
+    pub existing_terminal: fn(&mut Ctx, &str) -> Result<Option<Status>, StoreError>,
+    pub first_started: fn(&mut Ctx, &str) -> Result<FirstStarted, StoreError>,
+    pub marked_members: fn(&mut Ctx, &str, &BTreeSet<&str>) -> Result<MarkedMembers, StoreError>,
+}
+
+/// Validate `envelopes` against `head`, `expected_head`, and bounded storage
+/// probes, enforcing head fencing, chain integrity, post-terminal refusal,
+/// embedded `RunStarted` manifests, and seat-record / settled-member contracts
+/// in bounded reads per append.
+#[doc(hidden)]
+pub fn validate_append_batch_bounded<Ctx>(
+    ctx: &mut Ctx,
+    run_id: &str,
+    manifest: &Value,
+    head: (u64, &str),
+    expected_head: (u64, &str),
+    envelopes: &[EventEnvelope],
+    checks: BoundedAppendChecks<Ctx>,
+) -> Result<(), StoreError> {
+    if head.0 != expected_head.0 || head.1 != expected_head.1 {
+        return Err(StoreError::HeadMoved {
+            expected_seq: expected_head.0,
+            found_seq: head.0,
+        });
+    }
+    verify_chain_checked(run_id, expected_head, envelopes)?;
+    let needs_terminal = envelopes
+        .iter()
+        .any(|event| !lawful_after_terminal(event.event_type));
+    let existing_terminal = if needs_terminal {
+        (checks.existing_terminal)(ctx, run_id)?
+    } else {
+        None
+    };
+    refuse_after_terminal_from(run_id, existing_terminal, envelopes)?;
+    validate_started_manifests(run_id, envelopes)?;
+    if seat_record::needs_validation(envelopes) {
+        validate_seat_records_bounded(ctx, run_id, manifest, head.0, envelopes, checks)?;
+    }
+    Ok(())
+}
+
+fn validate_seat_records_bounded<Ctx>(
+    ctx: &mut Ctx,
+    run_id: &str,
+    manifest: &Value,
+    head_seq: u64,
+    envelopes: &[EventEnvelope],
+    checks: BoundedAppendChecks<Ctx>,
+) -> Result<(), StoreError> {
+    let from_existing = if head_seq > 0 {
+        (checks.first_started)(ctx, run_id)?
+    } else {
+        FirstStarted::None
+    };
+    let started_engine = match from_existing {
+        FirstStarted::Found(engine) => engine,
+        FirstStarted::None => match first_started_in(envelopes) {
+            FirstStarted::Found(engine) => engine,
+            FirstStarted::None => None,
+        },
+    };
+    let manifest_version =
+        SeatRecordVersion::of_manifest(manifest.get("engine").and_then(Value::as_str));
+    let started_version = SeatRecordVersion::of_manifest(started_engine.as_deref());
+    let version = manifest_version.stricter(started_version);
+    let attempts = seat_record::settled_attempts(envelopes);
+    let mut marked = if attempts.is_empty() {
+        BTreeMap::new()
+    } else {
+        (checks.marked_members)(ctx, run_id, &attempts)?
+    };
+    seat_record::validate_incoming_with_marked(&mut marked, envelopes, version)?;
+    Ok(())
+}

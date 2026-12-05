@@ -1878,3 +1878,108 @@ fn mock_pg_server_bounded_wait_repeatable_read_committed_snapshot_and_disconnect
     c3.query("ROLLBACK", &[]).unwrap();
     assert!(srv.db.lock().unwrap().created_tables.is_empty());
 }
+
+#[test]
+fn pg_journal_append_scales_o1_without_full_stream_reads_or_prefix_scans() {
+    let srv = MockPgServer::start();
+    let store = PgStore::connect(&srv.config()).expect("connect");
+    let journal = Journal::new(&store, &store, &store);
+    let manifest = sample_manifest("pg-o1");
+    journal.create_run("pg-scale-1", &manifest).unwrap();
+
+    let e1 = journal
+        .append_event(
+            "pg-scale-1",
+            NewEvent {
+                event_type: EventType::RunStarted,
+                payload: json!({"feature": "pg-o1", "manifest": manifest}),
+                causation_id: None,
+                attempt_id: None,
+                ts: "2026-11-27T10:00:00Z",
+            },
+        )
+        .unwrap();
+    let mut head = (e1.seq, e1.event_hash.clone());
+    let mut queries_at_5 = 0usize;
+    let mut queries_at_50 = 0usize;
+    const TOTAL: u64 = 50;
+    for seq in 2..=TOTAL {
+        let before = srv.db.lock().unwrap().queries.len();
+        let ts = format!("2026-11-27T10:{:02}:{:02}Z", seq / 60, seq % 60);
+        let ev = journal
+            .append_if_head(
+                "pg-scale-1",
+                (head.0, &head.1),
+                NewEvent {
+                    event_type: EventType::PhaseEntered,
+                    payload: json!({"phase": format!("p-{seq}")}),
+                    causation_id: None,
+                    attempt_id: None,
+                    ts: &ts,
+                },
+            )
+            .unwrap();
+        let delta = srv.db.lock().unwrap().queries.len() - before;
+        if seq == 5 {
+            queries_at_5 = delta;
+        }
+        if seq == TOTAL {
+            queries_at_50 = delta;
+        }
+        assert_eq!(ev.seq, seq);
+        head = (ev.seq, ev.event_hash);
+    }
+
+    assert_eq!(queries_at_5, queries_at_50);
+    let queries = srv.db.lock().unwrap().queries.clone();
+    assert!(
+        !queries.iter().any(|q| q == "SELECT seq, event_hash, envelope_json FROM brokkr_events WHERE run_id = $1 ORDER BY seq ASC"),
+        "append_checked must never full-scan brokkr_events"
+    );
+    assert!(
+        !queries.iter().any(|q| q.starts_with("SELECT seq, event_id, event_type, attempt_id, member, event_hash, recorded_at, payload_json FROM brokkr_projected_events")),
+        "incremental append_checked must never rescan brokkr_projected_events prefix"
+    );
+    let (_, parity) = store.inspect_doctor_snapshot().unwrap();
+    assert_eq!(
+        parity.unwrap(),
+        brokkr_store::ports::ProjectionParity {
+            projected_runs: 1,
+            orphan_runs: 0,
+            unindexed_runs: 0,
+            lagging_runs: 0,
+            divergent_runs: 0,
+        }
+    );
+
+    // Fail-closed invariants still hold on PG after N bounded appends.
+    let done = journal
+        .append_event(
+            "pg-scale-1",
+            NewEvent {
+                event_type: EventType::RunCompleted,
+                payload: json!({}),
+                causation_id: None,
+                attempt_id: None,
+                ts: "2026-11-27T10:02:00Z",
+            },
+        )
+        .unwrap();
+    assert_eq!(done.seq, TOTAL + 1);
+    assert!(matches!(
+        journal.append_event(
+            "pg-scale-1",
+            NewEvent {
+                event_type: EventType::PhaseEntered,
+                payload: json!({"phase": "illegal"}),
+                causation_id: None,
+                attempt_id: None,
+                ts: "2026-11-27T10:02:01Z",
+            },
+        ),
+        Err(StoreError::AfterTerminal {
+            event_type: EventType::PhaseEntered,
+            ..
+        })
+    ));
+}

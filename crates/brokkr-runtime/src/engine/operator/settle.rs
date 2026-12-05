@@ -28,7 +28,6 @@ use brokkr_core::envelope::EventType;
 use brokkr_core::fold::{terminal_event, SETTLE};
 use brokkr_core::EventEnvelope;
 use brokkr_store::Store;
-use serde_json::json;
 use thiserror::Error;
 use uuid::Uuid;
 
@@ -145,16 +144,18 @@ fn settle_with(
     let _held = run_lock::held_at(store.path(), run_id).map_err(EngineError::RunLock)?;
     let attempts = proved(&reservations)
         .map_err(|live| EngineError::SettleRefused(SettleRefusal::Live(live)))?;
-    let payload = json!({
-        "command_id": Uuid::new_v4().to_string(),
-        "command": SETTLE,
-        "operator": ask.operator,
-        "args": SettleArgs {
-            run: run_id.to_string(),
-            attempts,
-            reason: ask.reason.to_string(),
-        },
-    });
+    let command_id = Uuid::new_v4().to_string();
+    let payload =
+        crate::engine::payloads::into_value(&crate::engine::payloads::OperatorCommandedPayload {
+            command_id: &command_id,
+            command: SETTLE,
+            operator: ask.operator,
+            args: SettleArgs {
+                run: run_id.to_string(),
+                attempts,
+                reason: ask.reason.to_string(),
+            },
+        });
     let head = Head::tip(&events);
     before_write(store);
     let cause = &head.event_id;

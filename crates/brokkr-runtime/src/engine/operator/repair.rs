@@ -10,7 +10,6 @@ use brokkr_core::fold::{fold, terminal_event, FoldError, REPAIR};
 use brokkr_core::summary::Account;
 use brokkr_core::EventEnvelope;
 use brokkr_store::Store;
-use serde_json::json;
 use uuid::Uuid;
 
 use super::{fenced_append, read_back, EngineError, Head};
@@ -112,18 +111,20 @@ fn repair_with(
         }
     }
     let head = Head::tip(&events);
-    let payload = json!({
-        "command_id": Uuid::new_v4().to_string(),
-        "command": REPAIR,
-        "operator": ask.operator,
-        "args": {
-            "first_seq": terminal.seq + 1,
-            "last_seq": head.seq,
-            "terminal_seq": terminal.seq,
-            "event_types": tail.iter().map(|event| event.event_type.as_str()).collect::<Vec<_>>(),
-            "reason": ask.reason,
-        },
-    });
+    let command_id = Uuid::new_v4().to_string();
+    let payload =
+        crate::engine::payloads::into_value(&crate::engine::payloads::OperatorCommandedPayload {
+            command_id: &command_id,
+            command: REPAIR,
+            operator: ask.operator,
+            args: crate::engine::payloads::RepairArgs {
+                first_seq: terminal.seq + 1,
+                last_seq: head.seq,
+                terminal_seq: terminal.seq,
+                event_types: tail.iter().map(|event| event.event_type.as_str()).collect(),
+                reason: ask.reason,
+            },
+        });
     let cause = &head.event_id;
     // The deciding read's account goes to the store, as every writer's
     // does, so the append writes the summary it seals. The carried

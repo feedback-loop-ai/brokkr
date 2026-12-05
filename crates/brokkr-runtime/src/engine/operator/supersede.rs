@@ -8,7 +8,6 @@ use brokkr_core::fold::Status;
 use brokkr_core::residual::{residuals_of, SUPERSEDE};
 use brokkr_core::EventEnvelope;
 use brokkr_store::Store;
-use serde_json::json;
 use uuid::Uuid;
 
 use super::{decided, fenced_append, read_back, EngineError};
@@ -127,16 +126,22 @@ pub(in crate::engine) fn operator_supersede_racing(
             ask.by_seq, ask.by_run
         )));
     }
-    let payload = json!({
-        "command_id": Uuid::new_v4().to_string(),
-        "command": SUPERSEDE,
-        "operator": ask.operator,
-        "args": {
-            "findings": ask.findings,
-            "by": {"realm": ask.by_realm, "run_id": ask.by_run, "seq": ask.by_seq},
-            "reason": ask.reason,
-        },
-    });
+    let command_id = Uuid::new_v4().to_string();
+    let payload =
+        crate::engine::payloads::into_value(&crate::engine::payloads::OperatorCommandedPayload {
+            command_id: &command_id,
+            command: SUPERSEDE,
+            operator: ask.operator,
+            args: crate::engine::payloads::SupersedeArgs {
+                findings: ask.findings,
+                by: crate::engine::payloads::SupersedeBy {
+                    realm: ask.by_realm,
+                    run_id: ask.by_run,
+                    seq: ask.by_seq,
+                },
+                reason: ask.reason,
+            },
+        });
     between(store);
     // A head that moved comes back in the store's own words — `head
     // moved: expected seq N, found seq M` — rather than paraphrased

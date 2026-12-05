@@ -445,11 +445,8 @@ impl Engine {
         attempt: &str,
         refusal: Unadmitted,
     ) -> Result<bool, EngineError> {
-        let failed = serde_json::json!({
-            "effect_id": effect,
-            "attempt_id": attempt,
-            "error": refusal.to_string(),
-        });
+        let error = refusal.to_string();
+        let failed = crate::engine::payloads::effect_failed(effect, attempt, &error);
         self.append(EventType::EffectFailed, failed, Some(attempt.to_string()))?;
         Ok(false)
     }

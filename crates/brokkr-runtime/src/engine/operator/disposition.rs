@@ -70,7 +70,11 @@ fn preflight(
 }
 
 pub(super) fn payload(command_id: &str, operator: &str, reason: &str) -> Value {
-    json!({"command_id": command_id, "operator": operator, "reason": reason})
+    crate::engine::payloads::into_value(&crate::engine::payloads::OperatorDispositionPayload {
+        command_id,
+        operator,
+        reason,
+    })
 }
 
 fn append_acceptance(
@@ -152,10 +156,17 @@ pub(super) fn disposed(
     // What the run already refused before the command was even journaled
     // is not a race, and is not reported as one.
     let illegal_when_asked = acceptance_refusal(&asked, command).is_some();
+    let commanded_payload =
+        crate::engine::payloads::into_value(&crate::engine::payloads::OperatorCommandedPayload {
+            command_id: &command_id,
+            command: command.as_str(),
+            operator,
+            args,
+        });
     let commanded = store.append_next(
         run_id,
         EventType::OperatorCommanded,
-        json!({"command_id": command_id, "command": command.as_str(), "args": args, "operator": operator}),
+        commanded_payload,
         Some(head.event_id),
         None,
     )?;

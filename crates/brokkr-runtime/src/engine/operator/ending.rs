@@ -14,7 +14,8 @@ use std::fmt;
 use brokkr_core::ending::{Citation, Ended, Ending, UnknownEnding};
 use brokkr_core::fold::OperatorCommand;
 use brokkr_store::{Store, StoreError};
-use serde_json::{json, Value};
+use serde::Serialize;
+use serde_json::Value;
 use thiserror::Error;
 
 use super::disposition::{disposed, Commanded, Disposition};
@@ -202,18 +203,41 @@ pub(super) struct Shaped<'a> {
     by_ref: Option<&'a str>,
 }
 
+#[derive(Serialize)]
+pub(super) struct EndingBy<'a> {
+    realm: Option<&'a str>,
+    run_id: &'a str,
+}
+
+#[derive(Serialize)]
+pub(super) struct EndingArgs<'a> {
+    cause: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    by: Option<EndingBy<'a>>,
+    #[serde(rename = "ref", skip_serializing_if = "Option::is_none")]
+    by_ref: Option<&'a str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reason: Option<&'a str>,
+}
+
 impl Shaped<'_> {
     /// The cause as `operator-ending.v1` writes it in `args`: `cause`,
     /// with `by` for `superseded` and `ref` for `delivered-elsewhere`.
     pub(super) fn args(&self) -> Value {
-        let mut args = json!({"cause": self.ending.word()});
-        if let Some((realm, run_id)) = self.by {
-            args["by"] = json!({"realm": realm, "run_id": run_id});
+        serde_json::to_value(self.args_typed(None)).expect("ending args serialize to JSON")
+    }
+
+    pub(super) fn args_with_reason<'a>(&'a self, reason: &'a str) -> EndingArgs<'a> {
+        self.args_typed(Some(reason))
+    }
+
+    fn args_typed<'a>(&'a self, reason: Option<&'a str>) -> EndingArgs<'a> {
+        EndingArgs {
+            cause: self.ending.word(),
+            by: self.by.map(|(realm, run_id)| EndingBy { realm, run_id }),
+            by_ref: self.by_ref,
+            reason,
         }
-        if let Some(by_ref) = self.by_ref {
-            args["ref"] = json!(by_ref);
-        }
-        args
     }
 
     /// The ending a reading of what the verb writes returns.

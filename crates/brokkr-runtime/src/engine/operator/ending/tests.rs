@@ -8,6 +8,7 @@ use brokkr_core::envelope::EventType;
 use brokkr_core::fold::{fold, Status};
 use brokkr_core::EventEnvelope;
 use brokkr_core::RunState;
+use serde_json::json;
 use std::path::Path;
 
 use crate::engine::operator::{
