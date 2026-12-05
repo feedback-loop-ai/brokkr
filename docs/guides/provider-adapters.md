@@ -1324,7 +1324,8 @@ repository files, run `scripts/qualify-claude-resume.sh`:
 # Validate arguments and write a dry-run qualification plan (no live calls):
 scripts/qualify-claude-resume.sh --dry-run --standing all --out-dir /tmp/claude-qual-plan
 
-# Live host qualification for one or both standings:
+# Live host qualification for one or both standings
+# (each writes its own <out-dir>/<standing>/host-meta.json and axis reports):
 scripts/qualify-claude-resume.sh --standing boxed-workspace --out-dir /tmp/claude-qual
 scripts/qualify-claude-resume.sh --standing work-site --out-dir /tmp/claude-qual
 ```
